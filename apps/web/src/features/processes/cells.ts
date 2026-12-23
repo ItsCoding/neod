@@ -1,5 +1,6 @@
 import type { Shown } from "./held-order";
 import type { ListRow } from "./order";
+import { shareColor } from "./share-color";
 import {
 	cpuText,
 	memText,
@@ -17,19 +18,13 @@ export interface Cells {
 	/** Null shows "–". */
 	net: { rx: string; tx: string; tcpOnly: boolean } | null;
 	netNote: string | null;
-	/** `color`: the share's place among the shares. */
+	/** `color`: the share's own, see `shareColor`. */
 	chips: (ShareChip & { color: number })[];
 }
 
-export type ShareColor = (share: string) => number;
-
-/** An ended row keeps its name and says nothing about what it uses. */
-export function cellsOf(
-	row: ListRow,
-	ended: boolean,
-	color: ShareColor,
-): Cells {
-	if (ended)
+/** A row whose process is `gone` from the list keeps its name and says nothing about what it uses. */
+export function cellsOf(row: ListRow, gone: boolean): Cells {
+	if (gone)
 		return {
 			cpu: "–",
 			mem: "–",
@@ -54,13 +49,15 @@ export function cellsOf(
 					}
 				: null,
 		netNote: row.netNote,
-		chips: row.nas.map((chip) => ({ ...chip, color: color(chip.share) })),
+		chips: row.nas.map((chip) => ({ ...chip, color: shareColor(chip.share) })),
 	};
 }
 
 export interface Line {
 	row: ListRow;
 	ended: boolean;
+	/** Not in a list that does not have every process. */
+	unlisted: boolean;
 	/** A process under its unfolded app. */
 	child: boolean;
 	/** An app that is unfolded. */
@@ -74,15 +71,18 @@ export interface Line {
 export function linesOf(
 	shown: readonly Shown[],
 	unfolded: ReadonlySet<string>,
-	color: ShareColor,
 ): Line[] {
 	const lines: Line[] = [];
-	const add = ({ row, ended, children }: Shown, child: boolean) => {
+	const add = (
+		{ row, ended, unlisted = false, children }: Shown,
+		child: boolean,
+	) => {
 		const open = row.type === "group" && unfolded.has(row.id);
-		const cells = cellsOf(row, ended, color);
+		const cells = cellsOf(row, ended || unlisted);
 		lines.push({
 			row,
 			ended,
+			unlisted,
 			child,
 			open,
 			cells,
@@ -92,6 +92,7 @@ export function linesOf(
 				row.app,
 				row.type,
 				ended,
+				unlisted,
 				child,
 				open,
 				cells,
@@ -111,5 +112,8 @@ export const hasButton = (row: ListRow): boolean =>
 	row.type === "group" || row.process !== null;
 
 /** A click opens an app, or the details of a process that runs. */
-export const clickable = (line: Pick<Line, "row" | "ended">): boolean =>
-	line.row.type === "group" || (!line.ended && line.row.process !== null);
+export const clickable = (
+	line: Pick<Line, "row" | "ended" | "unlisted">,
+): boolean =>
+	line.row.type === "group" ||
+	(!line.ended && !line.unlisted && line.row.process !== null);

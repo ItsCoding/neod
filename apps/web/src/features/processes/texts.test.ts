@@ -2,6 +2,8 @@ import "@/test/locale-en-gb";
 import { describe, expect, it } from "vitest";
 import { file, IMMICH, KB, MB, NFS, PG1, proc } from "./fixtures";
 import {
+	APP_KIND,
+	appLabel,
 	chipText,
 	cpuText,
 	detailFiles,
@@ -145,6 +147,14 @@ describe("the network line of the details", () => {
 			"This process shares its network with 2 others in immich › database. Turn on Group by app to see it.",
 		);
 		expect(networkLine(proc({ pid: 1, name: "p" }))).toBe("Network: –");
+	});
+});
+
+describe("the app of a program that was never described", () => {
+	it("is – , for the history that has such", () => {
+		const unknown = { kind: "unknown" as const, name: "", service: null };
+		expect(appLabel(unknown)).toBe("–");
+		expect(APP_KIND[unknown.kind]).toBe("–");
 	});
 });
 

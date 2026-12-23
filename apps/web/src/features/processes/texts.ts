@@ -1,4 +1,9 @@
-import { formatSize, type ProcessUse } from "@neo/shared";
+import {
+	formatSize,
+	type HistoryApp,
+	type ProcessUse,
+	type ShareLive,
+} from "@neo/shared";
 import { formatShortDate, formatTime } from "@/lib/format";
 
 /** The copy of the Processes part (design 5.1, as the approved mock has it) and the small sentences made from data. */
@@ -33,6 +38,25 @@ export const DETAILS_FOOT =
 	"File names are shown only here and in the history of the last 7 days.";
 export const NOBODY_ON_THE_NAS =
 	"No process has files open on a NAS share right now.";
+
+/* ---- what is not known, said the same way by every part ------------------------------------------ */
+
+export const NOT_ALL_READ =
+	"Not every process could be read, so open files on the NAS are not known.";
+export const FIRST_LOOK = "neod is taking its first look.";
+export const CUT_LIST = "The list does not show every process of this host.";
+export const NOT_CURRENT = "These values are not current.";
+export const HAS_ENDED = "This process has ended.";
+export const SHARED_NOT_COUNTED =
+	"Processes that share an app's network are counted only in Group by app.";
+
+/** The last look did not see everything: "nothing open" and "nobody" would be guesses (design 13.15). */
+export const notAllRead = (shares: readonly ShareLive[]): boolean =>
+	shares.some((share) => share.judgement.partial);
+
+/** Before the second look there is no rate. */
+export const firstLook = (sample: { windowMs: number }): boolean =>
+	sample.windowMs === 0;
 
 /* ---- numbers: below 500 B and what is unknown are "–", never zero ------------------------------ */
 
@@ -70,9 +94,11 @@ export const netRates = (rxBps: number, txBps: number): string =>
 
 /* ---- apps -------------------------------------------------------------------------------------- */
 
-type App = ProcessUse["app"];
+/** A running process's app, or one of the history, which also has `unknown`. */
+type App = HistoryApp;
 
 export const appLabel = (app: App): string => {
+	if (app.kind === "unknown") return "–";
 	if (app.kind === "stack" && app.service)
 		return `${app.name} › ${app.service}`;
 	if (app.kind === "host") return "Host";
@@ -88,6 +114,7 @@ export const APP_KIND: Record<App["kind"], string> = {
 	service: "Service",
 	host: "Host",
 	kernel: "Kernel",
+	unknown: "–",
 };
 
 export const processCount = (n: number): string =>

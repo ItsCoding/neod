@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { memo } from "react";
+import { memo, useId } from "react";
 import { Icon } from "@/components/icons";
 import { ShareChips } from "./Chips";
 import { clickable, hasButton, type Line } from "./cells";
@@ -27,13 +27,13 @@ function Th({
 		sortKey !== undefined &&
 		(order.key === sortKey ||
 			(order.key === "disk" && (sortKey === "read" || sortKey === "write")));
+	// Only one header says how the list is ordered. By disk use that is neither up nor down of the column: "other".
+	let sort: "ascending" | "descending" | "other" | undefined;
+	if (on && order.key !== "disk")
+		sort = order.dir === "asc" ? "ascending" : "descending";
+	else if (on && sortKey === "read") sort = "other";
 	return (
-		<th
-			className={className}
-			aria-sort={
-				on ? (order.dir === "asc" ? "ascending" : "descending") : undefined
-			}
-		>
+		<th className={className} aria-sort={sort} data-sorted={on || undefined}>
 			{sortKey ? (
 				<button type="button" className="sort" onClick={() => onSort(sortKey)}>
 					{label}
@@ -52,17 +52,20 @@ function Th({
 interface RowProps {
 	line: Line;
 	selected: boolean;
-	onActivate: (line: Line) => void;
+	onActivate: (id: string) => void;
 }
 
 /** Drawn again only when what it says changed: a list of hundreds renews every few seconds. */
 const Row = memo(
 	function Row({ line, selected, onActivate }: RowProps) {
-		const { row, cells, ended, child, open } = line;
+		const { row, cells, ended, unlisted, child, open } = line;
 		const click = clickable(line);
+		// the row's button is named by the process, with the command line beside it rather than in the name
+		const nameId = useId();
+		const subId = useId();
 		const name = (
 			<span className="name-2">
-				<b className="mono">
+				<b className="mono" id={nameId}>
 					{row.type === "group" ? (
 						<span className="prc-exp" aria-hidden="true">
 							{open ? "▾" : "▸"}
@@ -70,7 +73,7 @@ const Row = memo(
 					) : null}
 					{row.name}
 				</b>
-				<span className="mono" title={row.sub}>
+				<span className="mono" id={subId} title={row.sub}>
 					{row.sub}
 				</span>
 			</span>
@@ -79,13 +82,14 @@ const Row = memo(
 			<tr
 				data-row={row.id}
 				data-ended={ended || undefined}
+				data-unlisted={unlisted || undefined}
 				className={clsx(
 					click && "click",
 					child && "prc-child",
 					selected && "is-selected",
 				)}
 				title={row.type === "kernel" ? KERNEL_TITLE : undefined}
-				onClick={click ? () => onActivate(line) : undefined}
+				onClick={click ? () => onActivate(row.id) : undefined}
 			>
 				<td>
 					{hasButton(row) ? (
@@ -94,6 +98,8 @@ const Row = memo(
 							className="prc-open"
 							aria-expanded={row.type === "group" ? open : undefined}
 							aria-disabled={!click || undefined}
+							aria-labelledby={nameId}
+							aria-describedby={subId}
 						>
 							{name}
 						</button>
@@ -135,7 +141,6 @@ const Row = memo(
 	},
 	(a, b) =>
 		a.line.sig === b.line.sig &&
-		a.line.row.process === b.line.row.process &&
 		a.selected === b.selected &&
 		a.onActivate === b.onActivate,
 );
@@ -151,7 +156,7 @@ export function LiveTable({
 	order: Order;
 	onSort: (key: OrderKey) => void;
 	selected: string | null;
-	onActivate: (line: Line) => void;
+	onActivate: (id: string) => void;
 }) {
 	const head = { order, onSort };
 	return (

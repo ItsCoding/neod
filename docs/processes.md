@@ -16,8 +16,8 @@ front on a phone asks for nothing.
 | **Network** | Data sent and received. An app with its own network has one total; a program of the host counts TCP only (below). |
 | **NAS** | The shares the process had files or folders open on when neod last looked, and how many. |
 
-Read and Write can include programs a process started that have ended. **"–" means nothing to show**: less than 500 B,
-or not known. It never means a measured zero.
+Read and Write can include programs a process started that have ended. **"–" means less than 500 B (nothing included)
+or not known**; the list does not tell the two apart.
 
 - **Order by** disk use (read and write together, the default), Read, Write, Network, CPU, Memory or name; a click on a
   column header does the same and a second click turns it. In a window narrower than 1240 px CPU and Memory are not
@@ -26,7 +26,11 @@ or not known. It never means a measured zero.
   reading or writing, or using the network.
 - **The order holds** while the pointer is over the list, the keyboard focus is in it, a finger touches it (and 3 s
   after) or a process's details are open. The values go on changing, new processes come in at the bottom and one that
-  ended stays, dimmed. Let go, the list is ordered again.
+  was there when the order began to hold and has ended stays, dimmed. Let go, the list is ordered again. Closing the
+  details puts the keyboard focus back on their row, or on the nearest one when that process has ended.
+- **What neod did not see is said as not known.** When the last look could not read every process, an empty "Open on the
+  NAS" does not say that nothing is open. A list that does not have every process says so and calls none of the missing
+  ones ended.
 - **Group by app** adds up the processes of one stack, virtual machine or service, of the host's own programs and of the
   kernel. Choose an app to see its processes.
 - **A process that shares its network** with others of its container has no network number of its own: turn on Group by

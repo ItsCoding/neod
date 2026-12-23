@@ -18,12 +18,12 @@ function orderedBy(line: Line, key: OrderKey): string | null {
 interface CardProps {
 	line: Line;
 	orderKey: OrderKey;
-	onActivate: (line: Line) => void;
+	onActivate: (id: string) => void;
 }
 
 const ProcessCard = memo(
 	function ProcessCard({ line, orderKey, onActivate }: CardProps) {
-		const { row, cells, ended, child, open } = line;
+		const { row, cells, ended, unlisted, child, open } = line;
 		const extra = orderedBy(line, orderKey);
 		const body = (
 			<>
@@ -57,6 +57,7 @@ const ProcessCard = memo(
 		const shared = {
 			"data-row": row.id,
 			"data-ended": ended || undefined,
+			"data-unlisted": unlisted || undefined,
 			className: clsx("prc-card", child && "prc-child"),
 		};
 		return hasButton(row) ? (
@@ -65,7 +66,7 @@ const ProcessCard = memo(
 				{...shared}
 				aria-expanded={row.type === "group" ? open : undefined}
 				aria-disabled={!clickable(line) || undefined}
-				onClick={clickable(line) ? () => onActivate(line) : undefined}
+				onClick={clickable(line) ? () => onActivate(row.id) : undefined}
 			>
 				{body}
 			</button>
@@ -77,7 +78,6 @@ const ProcessCard = memo(
 	},
 	(a, b) =>
 		a.line.sig === b.line.sig &&
-		a.line.row.process === b.line.row.process &&
 		a.orderKey === b.orderKey &&
 		a.onActivate === b.onActivate,
 );
@@ -90,7 +90,7 @@ export function LiveCards({
 }: {
 	lines: readonly Line[];
 	orderKey: OrderKey;
-	onActivate: (line: Line) => void;
+	onActivate: (id: string) => void;
 }) {
 	return (
 		<div className="card prc-cards">

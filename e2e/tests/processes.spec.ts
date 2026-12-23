@@ -106,6 +106,46 @@ test("the list is searched, ordered, filtered and grouped, and says what immich 
 	await expect(panel).toHaveCount(0);
 });
 
+test("after the details close the keyboard focus is back on its row, and the order still holds", async ({
+	page,
+	server,
+}, info) => {
+	test.setTimeout(120_000);
+	await firstRunSetup(page, server);
+	const part = await open(page);
+	const named = page.locator("b", { hasText: /^tailscaled$/ });
+	const button =
+		info.project.name === "desktop"
+			? part.locator("tbody tr").filter({ has: named }).getByRole("button")
+			: part.locator("button.prc-card").filter({ has: named });
+	await expect(button).toBeVisible(RATES);
+	// reached with the keyboard: a focus ring, which is what holds the order
+	await button.focus();
+	await page.keyboard.press("Shift+Tab");
+	await page.keyboard.press("Tab");
+	await expect(button).toBeFocused();
+	await expect(part.getByText("Live, order held")).toBeVisible();
+	const order = () =>
+		part
+			.locator("[data-row]")
+			.evaluateAll((rows) => rows.map((r) => r.getAttribute("data-row")));
+	const before = await order();
+
+	await page.keyboard.press("Enter");
+	const panel = page.getByRole("dialog", { name: /^tailscaled \(process / });
+	await expect(panel).toBeVisible();
+	// two more looks behind the open details
+	await page.waitForTimeout(7_000);
+	await page.keyboard.press("Escape");
+	await expect(panel).toHaveCount(0);
+	await expect(button).toBeFocused();
+	await expect(part.getByText("Live, order held")).toBeVisible();
+	// and one more look with the focus on the row
+	await page.waitForTimeout(4_000);
+	await expect(button).toBeFocused();
+	expect((await order()).slice(0, before.length)).toEqual(before);
+});
+
 test("on the phone the list is cards, and the details say why a database has no network numbers", async ({
 	page,
 	server,

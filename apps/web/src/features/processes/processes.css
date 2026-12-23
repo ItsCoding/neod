@@ -155,6 +155,19 @@
 	outline: 2px solid var(--accent);
 	outline-offset: -2px;
 }
+/* both headers carry the arrow of "Disk use", though only one has `aria-sort` */
+.prc-tbl th[data-sorted] {
+	color: var(--fg);
+}
+.prc-tbl th[data-sorted] .i {
+	opacity: 1;
+}
+/* what the open details say about their own age */
+.prc-note p {
+	margin: 0 0 8px;
+	font-weight: 500;
+	color: var(--fg);
+}
 .prc-exp {
 	display: inline-block;
 	width: 12px;

@@ -3,33 +3,46 @@ import { Badge } from "@/components/ui/badge";
 import { Dialog } from "@/components/ui/dialog";
 import {
 	appLabel,
+	CUT_LIST,
 	cpuText,
 	DETAILS_FOOT,
 	detailFiles,
+	HAS_ENDED,
 	memText,
 	NO_FILES,
+	NOT_ALL_READ,
+	NOT_CURRENT,
 	networkLine,
 	runningSince,
 } from "./texts";
 
 /**
  * One process: who it is and what it has open on the NAS. A panel on the right of the window, a sheet on a phone. A
- * process that ended while the panel was open keeps its names and says "–" for what it used.
+ * process that left the list while the panel was open keeps its names and says "–" for what it used.
  */
 export function DetailsPanel({
 	process: p,
-	ended,
+	missing,
+	old,
+	partial,
 	startedAt,
 	onClose,
 }: {
 	process: ProcessUse;
-	ended: boolean;
+	/** It is not in the list any more: ended, or left out of a list that does not have every process. */
+	missing: "ended" | "unlisted" | null;
+	/** neod has nothing newer than what is shown. */
+	old: boolean;
+	/** The last look at the processes did not see everything. */
+	partial: boolean;
 	/** When it started, or null while neod does not know when the host did. */
 	startedAt: number | null;
 	onClose: () => void;
 }) {
 	const known = p.command !== "" || p.user !== "";
-	const files = detailFiles(ended ? [] : p.nas);
+	const files = detailFiles(missing ? [] : p.nas);
+	// an ended process has nothing open; else an empty list means "none" only when everything was looked at
+	const unsure = missing === "unlisted" || (missing === null && partial);
 	return (
 		<Dialog
 			drawer
@@ -41,6 +54,11 @@ export function DetailsPanel({
 			footer={<span className="grow-l">{DETAILS_FOOT}</span>}
 		>
 			<div className="prc-details">
+				<div className="prc-note" role="status">
+					{missing === "ended" ? <p>{HAS_ENDED}</p> : null}
+					{missing === "unlisted" ? <p>{CUT_LIST}</p> : null}
+					{old ? <p>{NOT_CURRENT}</p> : null}
+				</div>
 				<div className="prc-kv">
 					<p>App: {known ? appLabel(p.app) : "–"}</p>
 					<p>User: {p.user || "–"}</p>
@@ -49,10 +67,10 @@ export function DetailsPanel({
 						Command: <code>{p.command || "–"}</code>
 					</p>
 					<p>
-						CPU {ended ? "–" : cpuText(p.cpuPct)} · Memory{" "}
-						{ended ? "–" : memText(p.rssBytes)}
+						CPU {missing ? "–" : cpuText(p.cpuPct)} · Memory{" "}
+						{missing ? "–" : memText(p.rssBytes)}
 					</p>
-					<p>{ended ? "Network: –" : networkLine(p)}</p>
+					<p>{missing ? "Network: –" : networkLine(p)}</p>
 				</div>
 				<h3>Open on the NAS</h3>
 				{files.lines.length > 0 ? (
@@ -64,6 +82,8 @@ export function DetailsPanel({
 									{file.inUse ? (
 										<span title={file.inUse}>
 											<Badge kind="info">In use</Badge>
+											{/* the title is for a pointer; this is for a screen reader */}
+											<span className="sr-only">: {file.inUse}</span>
 										</span>
 									) : null}
 								</div>
@@ -75,7 +95,7 @@ export function DetailsPanel({
 						) : null}
 					</ul>
 				) : (
-					<p className="dim">{NO_FILES}</p>
+					<p className="dim">{unsure ? NOT_ALL_READ : NO_FILES}</p>
 				)}
 			</div>
 		</Dialog>

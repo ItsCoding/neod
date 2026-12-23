@@ -1,7 +1,14 @@
 import "@/test/locale-en-gb";
 import type { ProcessesOverviewEvent, ProcessUse } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	render,
+	renderHook,
+	screen,
+	within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
@@ -18,8 +25,10 @@ import {
 	PG1,
 	proc,
 	sample,
+	share,
 } from "./fixtures";
 import { ProcessesTab } from "./index";
+import { useOverview } from "./useOverview";
 
 type Observer = {
 	onData: (event: ProcessesOverviewEvent) => void;
@@ -30,7 +39,18 @@ const mocks = vi.hoisted(() => ({
 	subscribe: vi.fn(),
 	confirm: vi.fn(),
 	system: vi.fn(),
+	chips: vi.fn(),
 }));
+// Counts how often a row draws its chips.
+vi.mock("./Chips", async (load) => {
+	const real = await load<typeof import("./Chips")>();
+	return {
+		ShareChips: (props: Parameters<typeof real.ShareChips>[0]) => {
+			mocks.chips();
+			return real.ShareChips(props);
+		},
+	};
+});
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
 		processes: { overview: { subscribe: mocks.subscribe } },
@@ -260,8 +280,9 @@ describe("order, filter and search", () => {
 		renderTab();
 		show();
 		const header = (name: RegExp) => screen.getByRole("columnheader", { name });
-		expect(header(/^Read/).getAttribute("aria-sort")).toBe("descending");
-		expect(header(/^Write/).getAttribute("aria-sort")).toBe("descending");
+		// disk use is read and write together: one header says so, and "neither up nor down of this column"
+		expect(header(/^Read/).getAttribute("aria-sort")).toBe("other");
+		expect(header(/^Write/).getAttribute("aria-sort")).toBeNull();
 		await user.click(screen.getByRole("button", { name: "CPU" }));
 		expect(rowNames()[0]).toBe("python3");
 		expect(header(/^CPU/).getAttribute("aria-sort")).toBe("descending");
@@ -639,18 +660,20 @@ describe("what the server says about the list", () => {
 		expect(list().classList.contains("prc-stale")).toBe(false);
 	});
 
-	it("is cut: more processes than the list reads", () => {
+	it("is cut: says so without numbers, which the server does not have", () => {
 		renderTab();
-		show(ALL, { truncated: true, totalProcesses: 20_000 });
-		expect(
-			screen.getByText(
-				"This host has more than 16,384 processes; the list shows the first 10.",
-			),
-		).toBeTruthy();
 		show(ALL, { truncated: true, totalProcesses: 2_500 });
 		expect(
+			screen.getByText("The list does not show every process of this host."),
+		).toBeTruthy();
+	});
+
+	it("says that an old list is old", () => {
+		renderTab();
+		show(ALL, { stale: true });
+		expect(
 			screen.getByText(
-				"This host has 2,500 processes; the list shows 10 of them.",
+				"The host did not answer the latest request. This list is old and updates when it answers again.",
 			),
 		).toBeTruthy();
 	});
@@ -819,6 +842,372 @@ describe("on a phone", () => {
 		expect((await screen.findByRole("dialog")).textContent).toContain(
 			"This process shares its network with 2 others in immich › database.",
 		);
+	});
+});
+
+/** A share whose judgement says that the last look did not see everything. */
+const partialShare = () =>
+	share("photos", {
+		judgement: { ...share("photos").judgement, partial: true },
+	});
+const NOT_ALL_READ =
+	"Not every process could be read, so open files on the NAS are not known.";
+
+describe("rows that change places while held", () => {
+	it("shows a process once when it is folded into its app", async () => {
+		const user = userEvent.setup();
+		renderTab();
+		show([PG1]);
+		await user.click(screen.getByRole("switch", { name: "Group by app" }));
+		await user.click(rowOf("immich"));
+		fireEvent.pointerEnter(list(), { pointerType: "mouse" });
+		const late = proc({ pid: 9, name: "sh", command: "", user: "" });
+		show([PG1, late]);
+		show([PG1, { ...late, command: "sh -c true", user: "0", app: PG1.app }]);
+		expect(rowNames()).toEqual(["immich", "postgres", "sh"]);
+	});
+});
+
+describe("after the details close", () => {
+	const a = proc({ pid: 1, name: "a", readBps: 3 * MB });
+	const b = proc({ pid: 2, name: "b", readBps: 2 * MB });
+	const c = proc({ pid: 3, name: "c", readBps: 1 * MB });
+	const faster = { ...c, readBps: 9 * MB };
+	const button = (name: string) => within(rowOf(name)).getByRole("button");
+	/** Radix gives its own focus back one task after the dialog is gone. */
+	const settled = () =>
+		act(() => new Promise<void>((done) => setTimeout(done, 20)));
+	const openByKeyboard = async (name: string) => {
+		const user = userEvent.setup();
+		renderTab();
+		show([a, b, c]);
+		act(() => {
+			fireEvent.keyDown(document.body, { key: "Tab" });
+			button(name).focus();
+		});
+		await user.keyboard("{Enter}");
+		await screen.findByRole("dialog");
+		await settled();
+		return user;
+	};
+	const close = async (user: ReturnType<typeof userEvent.setup>) => {
+		await user.keyboard("{Escape}");
+		await settled();
+		expect(screen.queryByRole("dialog")).toBeNull();
+	};
+
+	it("the keyboard focus is back on the row, and the order still holds", async () => {
+		const user = await openByKeyboard("b");
+		show([a, b, faster]);
+		await close(user);
+		expect(document.activeElement).toBe(button("b"));
+		expect(rowNames()).toEqual(["a", "b", "c"]);
+		expect(screen.getByText("Live, order held")).toBeTruthy();
+		await user.click(search());
+		expect(rowNames()).toEqual(["c", "a", "b"]);
+	});
+
+	// An app window makes its body inert while a dialog is open, and lifts that one draw after the dialog is gone.
+	// jsdom lets an inert element take the focus, so the case looks at when it is asked to.
+	it("waits for the window to stop being inert, and holds the order until then", async () => {
+		const user = await openByKeyboard("b");
+		const windowBody = list().closest(".prc")?.parentElement as HTMLElement;
+		windowBody.setAttribute("inert", "");
+		show([a, b, faster]);
+		await close(user);
+		expect(document.activeElement).not.toBe(button("b"));
+		expect(rowNames()).toEqual(["a", "b", "c"]);
+		windowBody.removeAttribute("inert");
+		await settled();
+		await settled();
+		expect(document.activeElement).toBe(button("b"));
+		expect(rowNames()).toEqual(["a", "b", "c"]);
+	});
+
+	it("goes to the next row when the process has ended", async () => {
+		const user = await openByKeyboard("a");
+		show([b, faster]);
+		await close(user);
+		expect(document.activeElement).toBe(button("b"));
+		expect(rowNames()).toEqual(["a", "b", "c"]);
+		// and stays there when the ended one leaves with the hold
+		await user.click(search());
+		expect(rowNames()).toEqual(["c", "b"]);
+	});
+
+	it("goes to the row above when the last one has ended", async () => {
+		const user = await openByKeyboard("c");
+		show([a, b]);
+		await close(user);
+		expect(document.activeElement).toBe(button("b"));
+	});
+
+	it("goes back to the card on a phone", async () => {
+		mockViewport(false);
+		const user = userEvent.setup();
+		renderTab();
+		show([a, b]);
+		const card = () =>
+			document.querySelector('.prc-card[data-row="2:102"]') as HTMLElement;
+		act(() => {
+			fireEvent.keyDown(document.body, { key: "Tab" });
+			card().focus();
+		});
+		await user.keyboard("{Enter}");
+		await screen.findByRole("dialog");
+		await close(user);
+		expect(document.activeElement).toBe(card());
+	});
+});
+
+describe("when not everything was looked at", () => {
+	it("does not say that no files are open, in the details", async () => {
+		const user = userEvent.setup();
+		renderTab();
+		show([CADDY], { shares: [partialShare()] });
+		await user.click(rowOf("caddy"));
+		const panel = await screen.findByRole("dialog");
+		expect(panel.textContent).toContain(NOT_ALL_READ);
+		expect(panel.textContent).not.toContain("No files open on a NAS share.");
+	});
+
+	it("does not say that no process has files open", async () => {
+		const user = userEvent.setup();
+		renderTab();
+		show([CADDY], { shares: [partialShare()] });
+		await user.click(screen.getByRole("button", { name: "Using the NAS" }));
+		expect(screen.getByText(NOT_ALL_READ)).toBeTruthy();
+		expect(
+			screen.queryByText("No process has files open on a NAS share right now."),
+		).toBeNull();
+		await user.type(search(), "caddy");
+		expect(screen.getByText(NOT_ALL_READ)).toBeTruthy();
+		expect(screen.queryByText(/matches “caddy”/)).toBeNull();
+	});
+
+	it("keeps the chips of what was seen", () => {
+		renderTab();
+		show([IMMICH], { shares: [partialShare()] });
+		expect(cells("immich-server").at(-1)).toBe("photos · 12 files");
+	});
+});
+
+describe("a list without every process", () => {
+	it("calls no missing process ended", async () => {
+		const user = userEvent.setup();
+		renderTab();
+		show([IMMICH, CADDY], { truncated: true });
+		await user.click(rowOf("immich-server"));
+		const panel = await screen.findByRole("dialog");
+		show([CADDY], { truncated: true });
+		expect(panel.textContent).toContain(
+			"The list does not show every process of this host.",
+		);
+		expect(panel.textContent).not.toContain("This process has ended.");
+		expect(panel.textContent).toContain("CPU – · Memory –");
+		expect(panel.textContent).toContain(NOT_ALL_READ);
+		expect(rowOf("immich-server").dataset.ended).toBeUndefined();
+		// by the element: the open drawer hides the list from role queries
+		expect(
+			[...rowOf("immich-server").querySelectorAll("td")]
+				.slice(2, 4)
+				.map((td) => td.textContent),
+		).toEqual(["–", "–"]);
+	});
+
+	it.each([
+		["plex", "All", "No listed process matches “plex”."],
+		[
+			"",
+			"Reading or writing",
+			"No listed process is reading or writing right now.",
+		],
+		[
+			"",
+			"Using the network",
+			"No listed process is using the network right now.",
+		],
+	])("claims nothing about all of them: “%s” %s", async (query, chip, text) => {
+		const user = userEvent.setup();
+		renderTab();
+		show([{ ...JELLYFIN, net: null }], { truncated: true });
+		await user.click(screen.getByRole("button", { name: chip }));
+		if (query) await user.type(search(), query);
+		expect(screen.getByText(text)).toBeTruthy();
+	});
+});
+
+describe("open details that are not current", () => {
+	const OLD = "These values are not current.";
+	const open = async () => {
+		const user = userEvent.setup();
+		renderTab();
+		show([IMMICH]);
+		await user.click(rowOf("immich-server"));
+		return screen.findByRole("dialog");
+	};
+
+	it("say so while the list is stale", async () => {
+		const panel = await open();
+		expect(panel.textContent).not.toContain(OLD);
+		show([IMMICH], { stale: true });
+		expect(panel.textContent).toContain(OLD);
+		show([IMMICH]);
+		expect(panel.textContent).not.toContain(OLD);
+	});
+
+	it("say so while reconnecting and when the list is not available", async () => {
+		const panel = await open();
+		act(() => {
+			last().observer.onConnectionStateChange?.({ state: "connecting" });
+		});
+		expect(panel.textContent).toContain(OLD);
+		send({
+			kind: "unavailable",
+			message: "The host did not answer",
+			answer: sample().answer,
+			shares: [],
+		});
+		expect(panel.textContent).toContain(OLD);
+		expect(panel.textContent).not.toContain("This process has ended.");
+	});
+
+	it("say that the process has ended", async () => {
+		const panel = await open();
+		show([CADDY]);
+		expect(panel.textContent).toContain("This process has ended.");
+		expect(panel.textContent).toContain("No files open on a NAS share.");
+	});
+});
+
+describe("empty sentences", () => {
+	it("names the filter when a search finds nothing under it", async () => {
+		const user = userEvent.setup();
+		renderTab();
+		show();
+		await user.click(screen.getByRole("button", { name: "Using the NAS" }));
+		await user.type(search(), "caddy");
+		expect(
+			screen.getByText("No process under “Using the NAS” matches “caddy”."),
+		).toBeTruthy();
+	});
+
+	it.each(["Reading or writing", "Using the network"])(
+		"claims no rates before the second look: %s",
+		async (chip) => {
+			const user = userEvent.setup();
+			renderTab();
+			show([{ ...JELLYFIN, net: null }], { windowMs: 0 });
+			await user.click(screen.getByRole("button", { name: chip }));
+			expect(screen.getByText("neod is taking its first look.")).toBeTruthy();
+		},
+	);
+
+	it("says that a shared network counts only in Group by app", async () => {
+		const user = userEvent.setup();
+		renderTab();
+		show([PG1]);
+		await user.click(screen.getByRole("button", { name: "Using the network" }));
+		expect(
+			screen.getByText(
+				"Nothing in the 214 processes is using the network right now. Processes that share an app's network are counted only in Group by app.",
+			),
+		).toBeTruthy();
+	});
+});
+
+describe("drawing again", () => {
+	it("skips the rows that say the same as before", () => {
+		renderTab();
+		show([IMMICH]);
+		mocks.chips.mockClear();
+		show([{ ...IMMICH }]);
+		expect(mocks.chips).not.toHaveBeenCalled();
+		show([{ ...IMMICH, cpuPct: 12 }]);
+		expect(mocks.chips).toHaveBeenCalled();
+	});
+
+	it("opens the details of the process as it is now", async () => {
+		const user = userEvent.setup();
+		renderTab();
+		show([IMMICH]);
+		// the row says the same, so it is not drawn again; the user of the process is only in the details
+		show([{ ...IMMICH, user: "1000" }]);
+		await user.click(rowOf("immich-server"));
+		expect((await screen.findByRole("dialog")).textContent).toContain(
+			"User: 1000",
+		);
+	});
+});
+
+describe("for a screen reader", () => {
+	it("names a row by the process, with the command line beside it", () => {
+		renderTab();
+		show([CADDY]);
+		expect(
+			screen.getByRole("button", {
+				name: "caddy",
+				description: "/opt/neo/caddy/caddy run",
+			}),
+		).toBeTruthy();
+	});
+
+	it("announces that the order holds", () => {
+		renderTab();
+		show([CADDY]);
+		const status = screen
+			.getByText("Live, every 3 s")
+			.closest('[role="status"]');
+		expect(status).not.toBeNull();
+		fireEvent.pointerEnter(list(), { pointerType: "mouse" });
+		expect(status?.textContent).toBe("Live, order held");
+		show([CADDY], { stale: true });
+		expect(status?.isConnected).toBe(true);
+		expect(status?.textContent).toBe("");
+	});
+
+	it("says what In use means", async () => {
+		const user = userEvent.setup();
+		renderTab();
+		show([IMMICH]);
+		await user.click(rowOf("immich-server"));
+		const panel = await screen.findByRole("dialog");
+		expect(panel.querySelector(".sr-only")?.textContent).toContain(
+			"Its read or write position moved 24 MB since the last look.",
+		);
+	});
+});
+
+describe("what the parts to come need", () => {
+	it("keeps the answer and the shares of a list that is not available", () => {
+		const { result } = renderHook(() => useOverview("nas"), {
+			wrapper: ({ children }) => (
+				<QueryClientProvider client={new QueryClient()}>
+					{children}
+				</QueryClientProvider>
+			),
+		});
+		expect(last().input).toEqual({ view: "nas" });
+		send({
+			kind: "unavailable",
+			message: "The host did not answer",
+			answer: sample().answer,
+			shares: [share("photos")],
+		});
+		expect(result.current.unavailable?.answer).toEqual(sample().answer);
+		expect(result.current.unavailable?.shares).toEqual([share("photos")]);
+	});
+
+	it("gives a share its colour by name, wherever it stands in the list", () => {
+		const media = () =>
+			rowOf("jellyfin").querySelector(".prc-sq")?.getAttribute("data-s");
+		renderTab();
+		show([JELLYFIN]);
+		const before = media();
+		show([{ ...JELLYFIN, cpuPct: 9 }], {
+			shares: [share("media"), share("backups"), share("photos")],
+		});
+		expect(media()).toBe(before);
 	});
 });
 
