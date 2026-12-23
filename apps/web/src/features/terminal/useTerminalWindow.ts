@@ -1,7 +1,14 @@
 import { useRouterState } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import {
+	useCallback,
+	useEffect,
+	useMemo,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { useOptionalController } from "@/features/desktop/context";
 import type { Win, WinId } from "@/features/desktop/types";
+import { trpcClient } from "@/lib/trpc";
 import { useWindow } from "@/lib/window";
 import {
 	instanceOf,
@@ -102,40 +109,61 @@ const NO_TABS: readonly string[] = [];
 
 /**
  * The tabs of this window, in order; the session on screen is added and taken from every other window. `sessions` is the
- * session list, undefined while it loads. Once it is there, tabs of sessions that no longer exist leave the stored list,
- * so they never count against the cap and never are the neighbour a window moves to.
+ * session list, undefined while it loads. A tab of a session that no longer exists leaves the stored list, so it never
+ * counts against the cap. The list in hand may be behind (another browser tab started a session since), so what it does
+ * not hold is dropped only once the server, asked again, does not hold it either.
  */
 export function useOpenTabs(
 	currentId: string | undefined,
-	sessions?: readonly { id: string }[],
+	sessions?: readonly { id: string; state?: "running" | "ended" }[],
 ) {
 	const { name } = useTerminalWindow();
 	const tabs = useTerminalLists()[name] ?? NO_TABS;
-	// One string, so the effect runs when a session appears or goes and not on every new copy of the list.
-	const listed = sessions?.map((s) => s.id).join();
+	// Strings, so the effects run when something changes and not on every new copy of the list.
+	const unknown = sessions
+		? tabs
+				.filter((id) => id !== currentId && !sessions.some((s) => s.id === id))
+				.join()
+		: undefined;
+	const ended = (sessions ?? [])
+		.filter((s) => s.state === "ended")
+		.map((s) => s.id)
+		.join();
+	const [checked, setChecked] = useState("");
 	useEffect(() => {
+		if (!unknown) return;
+		const asked = unknown.split(",");
+		trpcClient.terminal.sessions.list.query().then(
+			(now) => {
+				const gone = new Set(
+					asked.filter((id) => !now.some((s) => s.id === id)),
+				);
+				updateTerminalWindows((lists) =>
+					dropUnknown(
+						lists,
+						name,
+						new Set((lists[name] ?? []).filter((id) => !gone.has(id))),
+					),
+				);
+				setChecked(unknown);
+			},
+			// No answer: nothing is known to be gone.
+			() => {},
+		);
+	}, [unknown, name]);
+	// A full window takes a tab only once it is known which of its tabs are gone.
+	const waiting =
+		unknown === undefined || (unknown !== "" && unknown !== checked);
+	useEffect(() => {
+		if (!currentId) return;
 		updateTerminalWindows((lists) => {
+			const mine = lists[name] ?? [];
 			// The open session stays whatever the list says: a new one may not be in it yet.
-			const next =
-				listed === undefined
-					? lists
-					: dropUnknown(
-							lists,
-							name,
-							new Set([...listed.split(","), currentId ?? ""]),
-						);
-			if (!currentId) return next;
-			const mine = next[name] ?? [];
-			// A full window takes a tab only once the list says which of its tabs are gone.
-			if (
-				listed === undefined &&
-				mine.length >= MAX_TABS &&
-				!mine.includes(currentId)
-			)
+			if (waiting && mine.length >= MAX_TABS && !mine.includes(currentId))
 				return lists;
-			return addTab(next, name, currentId);
+			return addTab(lists, name, currentId, new Set(ended.split(",")));
 		});
-	}, [currentId, name, listed]);
+	}, [currentId, name, waiting, ended]);
 	const close = useCallback(
 		(id: string) =>
 			void updateTerminalWindows((lists) => removeTab(lists, name, id)),

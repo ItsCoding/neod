@@ -9,7 +9,6 @@ import type { TabMoves } from "./TabStrip";
 import { NEW_WINDOW, newWindowAt, readDragScene } from "./tab-drag";
 import { type OtherWindow, useTerminalWindow } from "./useTerminalWindow";
 import {
-	dropUnknown,
 	MAIN_WINDOW,
 	moveTab,
 	ownerOf,
@@ -67,14 +66,9 @@ export function useTabMoves(
 	/** Into another window, before `beforeId` or at its end. False: that window is full. */
 	const dock = (id: string, target: OtherWindow, beforeId: string | null) => {
 		const myId = myWindow();
-		const lists = updateTerminalWindows((current) => {
-			// Tabs of sessions that are gone do not count against the target's room.
-			const known = sessions && new Set(sessions.map((s) => s.id));
-			const cleared = known
-				? dropUnknown(current, target.name, known)
-				: current;
-			return moveTab(cleared, id, target.name, beforeId);
-		});
+		const lists = updateTerminalWindows((current) =>
+			moveTab(current, id, target.name, beforeId),
+		);
 		if (ownerOf(lists, id) !== target.name) {
 			toast(`Window ${target.number} is full`, {
 				kind: "warn",

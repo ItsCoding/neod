@@ -598,6 +598,13 @@ export function Workspace({
 		return () => setTitle.current?.("Terminal");
 	}, [sessionName]);
 
+	/** The tab to show when the one at `at` leaves `rest`: the nearest to its left whose session exists, else the first. */
+	const neighbour = (rest: readonly string[], at: number) => {
+		const exists = (id: string) =>
+			!sessions.data || sessions.data.some((s) => s.id === id);
+		return rest.slice(0, at).findLast(exists) ?? rest.find(exists);
+	};
+
 	// The session on screen is now a tab of another open window (moved there, or claimed by it): show the neighbour, so this
 	// window lets go of the session and two sockets of this device never fight for it. The session runs on either way.
 	const place = useRef(0);
@@ -607,8 +614,7 @@ export function Workspace({
 		const lists = readTerminalWindows();
 		const owner = ownerOf(lists, sessionId);
 		if (!tw.others.some((other) => other.name === owner)) return;
-		const rest = lists[tw.name] ?? [];
-		const next = rest[Math.max(0, place.current - 1)];
+		const next = neighbour(lists[tw.name] ?? [], place.current);
 		go(tw.href(next ? `/terminal/${next}` : "/terminal/sessions"));
 	}, [tabs, tw.others, sessionId]);
 
@@ -816,12 +822,11 @@ export function Workspace({
 		close(id);
 		if (id !== sessionId) return;
 		socket.detach();
-		const rest = tabs.filter((t) => t !== id);
-		go(
-			rest.length
-				? tw.href(`/terminal/${rest[Math.max(0, tabs.indexOf(id) - 1)]}`)
-				: tw.href("/terminal/sessions"),
+		const next = neighbour(
+			tabs.filter((t) => t !== id),
+			tabs.indexOf(id),
 		);
+		go(tw.href(next ? `/terminal/${next}` : "/terminal/sessions"));
 	};
 	const closeTab = (id: string) => {
 		const listedTab = sessions.data?.find((s) => s.id === id);

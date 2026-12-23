@@ -236,18 +236,33 @@ describe("TerminalWindowsKeeper", () => {
 		expect(names).not.toContain("w01");
 	});
 
+	/** More lists than the window limit: only then is anything pruned at all. */
+	const spareLists = (count: number) => {
+		for (let i = 0; i < count; i += 1)
+			updateTerminalWindows((lists) =>
+				addTab(
+					lists,
+					`w${String(i).padStart(2, "0")}`,
+					`s${String(i).padStart(9, "0")}`,
+				),
+			);
+	};
+
 	it("does nothing on the phone, which has no window manager and prunes no list", () => {
-		updateTerminalWindows((lists) => addTab(lists, "w9", B));
+		spareLists(30);
 		render(<TerminalWindowsKeeper />);
-		expect(readTerminalWindows().w9).toEqual([B]);
+		expect(Object.keys(readTerminalWindows())).toHaveLength(30);
 	});
 
-	it("leaves a list that another browser tab of neod made while this one runs", async () => {
+	it("keeps the newest list another browser tab of neod made while this one runs", async () => {
 		const { controller } = desktop(A);
 		await renderMoves(controller);
-		updateTerminalWindows((lists) => addTab(lists, "w5", B));
-		act(() => controller.store.dispatch({ type: "focus", id: "w1" }));
+		spareLists(30);
+		updateTerminalWindows((lists) => addTab(lists, "wz", B));
 		act(() => void openWindow(controller, "files:1"));
-		expect(readTerminalWindows().w5).toEqual([B]);
+		const lists = readTerminalWindows();
+		expect(Object.keys(lists)).toHaveLength(MAX_WINDOWS);
+		expect(lists.wz).toEqual([B]);
+		expect(lists.main).toEqual([A]);
 	});
 });

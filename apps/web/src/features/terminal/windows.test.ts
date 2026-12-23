@@ -86,12 +86,12 @@ describe("parseTerminalWindows", () => {
 
 	it("caps the number of windows", () => {
 		const windows = Object.fromEntries(
-			Array.from({ length: 40 }, (_, i) => [`w${i}`, [id(100 + i)]]),
+			Array.from({ length: 60 }, (_, i) => [`w${i}`, [id(100 + i)]]),
 		);
 		// A bound against garbage only: the lists are kept to 24 by `pruneWindows`, which knows which are open.
 		expect(
 			Object.keys(parseTerminalWindows(stored(windows), null)),
-		).toHaveLength(40);
+		).toHaveLength(48);
 	});
 });
 
@@ -110,6 +110,20 @@ describe("one session, one window", () => {
 		expect(next).toHaveLength(MAX_TABS);
 		expect(next[0]).toBe(id(1));
 		expect(next.at(-1)).toBe(id(99));
+	});
+
+	it("addTab into a full window lets ended sessions go before running ones, never the added one", () => {
+		const full = { main: Array.from({ length: MAX_TABS }, (_, i) => id(i)) };
+		const ended = new Set([id(3), id(9), id(99)]);
+		const next = addTab(full, "main", id(99), ended).main ?? [];
+		expect(next).toEqual([...full.main.filter((s) => s !== id(3)), id(99)]);
+		// a list that is far over: every ended one goes, then the oldest
+		const long = {
+			main: Array.from({ length: MAX_TABS + 4 }, (_, i) => id(i)),
+		};
+		expect(addTab(long, "main", id(99), ended).main).toEqual(
+			[...long.main.filter((s) => !ended.has(s)), id(99)].slice(-MAX_TABS),
+		);
 	});
 
 	it("ignores what is not a session id", () => {

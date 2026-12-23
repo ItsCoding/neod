@@ -497,6 +497,58 @@ describe("in a desktop window", () => {
 		expect(barTabs().map((t) => t.textContent)).toEqual(["logs", "build"]);
 	});
 
+	// Another browser tab of neod shares the stored lists: what this one has not heard of yet is not gone.
+	it("asks the server again before a tab the cached list does not know is dropped", async () => {
+		mocks.list
+			.mockResolvedValueOnce([session({ id: ID, name: "build" })])
+			.mockResolvedValue([
+				session({ id: ID, name: "build" }),
+				session({ id: OTHER, name: "logs" }),
+			]);
+		localStorage.setItem(
+			"neo-terminal-windows:v1",
+			JSON.stringify({ v: 1, windows: { main: { tabs: [OTHER, ID] } } }),
+		);
+		renderWorkspace({}, fakeWindow());
+		await live();
+		await waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(2));
+		await act(async () => {});
+		expect(storedMain()).toEqual([OTHER, ID]);
+	});
+
+	it("drops no tab while the server does not answer", async () => {
+		mocks.list
+			.mockResolvedValueOnce([session({ id: ID, name: "build" })])
+			.mockRejectedValue(new Error("offline"));
+		localStorage.setItem(
+			"neo-terminal-windows:v1",
+			JSON.stringify({ v: 1, windows: { main: { tabs: [OTHER, ID] } } }),
+		);
+		renderWorkspace({}, fakeWindow());
+		await live();
+		await waitFor(() => expect(mocks.list).toHaveBeenCalledTimes(2));
+		await act(async () => {});
+		expect(storedMain()).toEqual([OTHER, ID]);
+	});
+
+	it("lets an ended session go before a running one when the window is full", async () => {
+		const ended = deadIds.slice(0, 15);
+		mocks.list.mockResolvedValue([
+			session({ id: ID, name: "build" }),
+			session({ id: OTHER, name: "main shell", controller: null }),
+			...ended.map((id) => session({ id, name: id, state: "ended" })),
+		]);
+		localStorage.setItem(
+			"neo-terminal-tabs",
+			JSON.stringify([OTHER, ...ended]),
+		);
+		renderWorkspace({}, fakeWindow());
+		await live();
+		await waitFor(() =>
+			expect(storedMain()).toEqual([OTHER, ...ended.slice(1), ID]),
+		);
+	});
+
 	it("moves to a tab that still exists when the one beside the closed tab is gone", async () => {
 		const user = userEvent.setup();
 		const GONE = "klmno13579";
@@ -514,6 +566,7 @@ describe("in a desktop window", () => {
 		await live();
 		await waitFor(() => expect(barTabs()).toHaveLength(3));
 		// removed elsewhere (the sessions page, another device) while the window is open
+		mocks.list.mockResolvedValue(three.slice(0, 2));
 		act(() => {
 			lastQueryClient?.setQueryData(sessionsKey, three.slice(0, 2));
 		});

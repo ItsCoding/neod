@@ -114,20 +114,29 @@ const inserted = (
 	return rest;
 };
 
-/** The session as a tab of `name` and of no other window. A full window lets its oldest tab go (the session keeps running). */
+/**
+ * The session as a tab of `name` and of no other window. A full window lets tabs go, those of `ended` sessions before
+ * those of running ones, the oldest first (a running session keeps running).
+ */
 export function addTab(
 	lists: TerminalWindows,
 	name: string,
 	id: string,
+	ended: ReadonlySet<string> = new Set(),
 ): TerminalWindows {
 	if (!isSession(id)) return lists;
 	const owner = ownerOf(lists, id);
 	if (owner === name) return lists;
 	const without = owner === undefined ? lists : removeTab(lists, owner, id);
+	const tabs = [...(without[name] ?? []), id];
+	const over = Math.max(0, tabs.length - MAX_TABS);
+	const gone = new Set(
+		tabs.filter((tab) => tab !== id && ended.has(tab)).slice(0, over),
+	);
 	return withList(
 		without,
 		name,
-		[...(without[name] ?? []), id].slice(-MAX_TABS),
+		tabs.filter((tab) => !gone.has(tab)).slice(-MAX_TABS),
 	);
 }
 
