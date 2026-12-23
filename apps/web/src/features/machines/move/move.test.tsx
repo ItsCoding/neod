@@ -834,6 +834,49 @@ describe("what the dialogs say about the states of a move", () => {
 		).toBeTruthy();
 	});
 
+	it.each([
+		["gone, its disk is left and was written", true, true],
+		["gone, its disk is left as it was", true, false],
+		["there and was written", false, true],
+		["there, and nothing says that it was written", false, false],
+	])(
+		"the dialog of going back says what is deleted: the copy is %s",
+		async (_what, gone, written) => {
+			mocks.list.mockResolvedValue(
+				gone ? [haos] : [machine({ ...DEBIAN, box: SECOND.id }), haos],
+			);
+			mocks.originals.mockResolvedValue([original()]);
+			mocks.onlyOnCopy.mockResolvedValue({
+				kinds: [],
+				disks: ["left-disk0.qcow2"],
+				written,
+			});
+			renderPage();
+			const u = user();
+			await u.click(
+				await screen.findByRole("button", {
+					name: `Actions for the original of ${DEBIAN.name}`,
+				}),
+			);
+			await u.click(
+				await screen.findByRole("menuitem", { name: "Go back to neo-host…" }),
+			);
+			const dialog = await screen.findByRole("dialog");
+			await waitFor(() => expect(mocks.onlyOnCopy).toHaveBeenCalled());
+			if (gone)
+				await within(dialog).findByText(
+					written
+						? /It also deletes what is left of the copy on box-2, which was written since the move: left-disk0\.qcow2\. To keep it, use "Settle this move" on Home instead\./
+						: /It also deletes what is left of the copy on box-2: left-disk0\.qcow2\. To keep it/,
+				);
+			else if (written)
+				await within(dialog).findByText(
+					/The copy was written to since the move\./,
+				);
+			else expect(dialog.textContent).not.toMatch(/written to since/);
+		},
+	);
+
 	it("a copy that was renamed outside the panel is still the copy that going back deletes", async () => {
 		mocks.list.mockResolvedValue([
 			machine({ ...DEBIAN, box: SECOND.id, name: "renamed-by-hand" }),

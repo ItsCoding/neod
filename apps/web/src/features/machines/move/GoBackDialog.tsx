@@ -87,7 +87,7 @@ export function GoBackDialog({
 				uuid: original?.uuid as string,
 				back: true,
 			}),
-		enabled: jobId === null && original?.state === "kept" && !copyGone,
+		enabled: jobId === null && original?.state === "kept",
 		retry: false,
 		gcTime: 0,
 	});
@@ -95,6 +95,8 @@ export function GoBackDialog({
 		.map((kind) => (kind === "tpm" ? "TPM state" : "UEFI variables"))
 		.join(" and ");
 	const refused = only.data?.noWayBack ?? null;
+	const disks = only.data?.disks ?? [];
+	const written = only.data?.written ?? false;
 	const looking = originals.isPending || only.isLoading;
 	const result = job?.result as {
 		started?: boolean;
@@ -190,12 +192,18 @@ export function GoBackDialog({
 							{copyGone
 								? `${name} is not on ${toName} any more. This brings the original on ${fromName} back, as it was when you moved it.`
 								: `This deletes the copy of ${name} on ${toName} and brings the original on ${fromName} back, as it was when you moved it. If ${name} runs now, it is shut down first and the original is started.`}
+							{copyGone && disks.length > 0
+								? ` It also deletes what is left of the copy on ${toName}${written ? ", which was written since the move" : ""}: ${disks.join(", ")}. To keep it, use "Settle this move" on Home instead.`
+								: ""}
+							{!copyGone && written
+								? " The copy was written to since the move."
+								: ""}
 						</Banner>
 						{refused ? (
 							<Banner kind="error" title={`${name} cannot go back now`}>
 								{refused}
 							</Banner>
-						) : onlyThere ? (
+						) : onlyThere && !copyGone ? (
 							<Banner kind="warn">
 								{toName} has {onlyThere} of {name} that {fromName} may not have.
 								neod does not delete it: it stays on {toName}, and neod says
