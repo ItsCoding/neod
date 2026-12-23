@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	chmodSync,
+	createReadStream,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -14,6 +15,8 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import {
 	afterAll,
@@ -25,8 +28,33 @@ import {
 	test,
 } from "vitest";
 import { chunkText } from "../../scripts/memory-bench/lib/chunk.mjs";
+import {
+	createEmbedder,
+	loadEmbedder,
+	MODELS,
+} from "../../scripts/memory-bench/lib/embed.mjs";
 import { fetchPinned } from "../../scripts/memory-bench/lib/fetch.mjs";
+import {
+	ftsQuery,
+	hashOrder,
+	measureGroups,
+	missingPaths,
+	rankedPaths,
+	reciprocalRank,
+	selectEval,
+} from "../../scripts/memory-bench/lib/score.mjs";
+import {
+	cpuTicks,
+	outsideCpus,
+	realNew,
+	summarise,
+} from "../../scripts/memory-bench/lib/speed.mjs";
 import { runStage } from "../../scripts/memory-bench/lib/stage.mjs";
+import {
+	embedToFile,
+	movedCopy,
+	openPieces,
+} from "../../scripts/memory-bench/lib/vector-file.mjs";
 import { buildPieces } from "../../scripts/memory-bench/prepare.mjs";
 
 let dir: string;
@@ -318,6 +346,7 @@ describe("run.sh", () => {
 echo "$*" >>"${dir}/docker.log"
 case "$1" in
 inspect) echo "\${FAKE_OOM:-false}" ;;
+ps) echo "\${FAKE_PS:-}" ;;
 run) case "$*" in *"--network none"*) exit "\${FAKE_EXIT:-0}" ;; esac ;;
 esac
 `,
@@ -329,6 +358,10 @@ esac
 				...process.env,
 				PATH: `${join(dir, "bin")}:${process.env.PATH}`,
 				MEMORY_BENCH_DIR: join(dir, "data"),
+				MEMORY_BENCH_SAMPLE_SECONDS: "0",
+				MEMORY_BENCH_MAX_BUSY: "1000",
+				MEMORY_BENCH_VECTOR_MODEL: "",
+				MEMORY_BENCH_MODELS: "",
 				...env,
 			},
 		});
@@ -375,5 +408,444 @@ esac
 	});
 	test("stops when a measurement fails otherwise", () => {
 		expect(run("check", { FAKE_EXIT: "1" }).status).toBe(1);
+	});
+	test("measures one model per container, after the words-only run", () => {
+		expect(run("models").status).toBe(0);
+		const measured = calls().filter((call) => call.startsWith("run "));
+		expect(measured.map((call) => call.split("embed-models.mjs ")[1])).toEqual([
+			"words",
+			"e5-small",
+			"granite-107m",
+			"arctic-m-v2",
+		]);
+		for (const call of measured) expect(call).toContain("--network none");
+	});
+	test("measures only the models named, when some are", () => {
+		expect(run("models", { MEMORY_BENCH_MODELS: "granite-107m" }).status).toBe(
+			0,
+		);
+		const measured = calls().filter((call) => call.startsWith("run "));
+		expect(measured.map((call) => call.split("embed-models.mjs ")[1])).toEqual([
+			"words",
+			"granite-107m",
+		]);
+	});
+	test("makes the vectors under the limits, of the model named", () => {
+		expect(
+			run("vectors", { MEMORY_BENCH_VECTOR_MODEL: "e5-small" }).status,
+		).toBe(0);
+		const line = calls().find((call) => call.startsWith("run "));
+		expect(line).toContain("--network none");
+		expect(line).toMatch(/node vectors\.mjs e5-small$/);
+	});
+	test("measures speed in three rounds, the models one after another", () => {
+		put("data/results/speed-old.json", "{}");
+		expect(run("speed").status).toBe(0);
+		const measured = calls()
+			.filter((call) => call.startsWith("run "))
+			.map((call) => call.split("speed.mjs ")[1] ?? "");
+		const models = ["e5-small", "granite-107m", "arctic-m-v2"];
+		expect(measured.map((args) => args.split(" ").slice(0, 2))).toEqual([
+			...[1, 2, 3].flatMap((turn) => models.map((model) => [model, `${turn}`])),
+			["summary"],
+		]);
+		// The load from outside goes with each measurement.
+		expect(measured[0]).toContain('"busyCpus":');
+		expect(measured[0]).toContain('"loadavg":[');
+		expect(existsSync(join(dir, "data/results/speed-old.json"))).toBe(false);
+	});
+	test("measures no speed while something else is busy", () => {
+		put("data/results/speed.json", "{}");
+		for (const env of [
+			{ MEMORY_BENCH_MAX_BUSY: "-1" },
+			{ FAKE_PS: "neod-memory-bench-engines-rehearsal" },
+		]) {
+			const result = run("speed", env);
+			expect(result.status).not.toBe(0);
+			expect(result.stderr).toContain("not quiet");
+		}
+		expect(calls().some((call) => call.startsWith("run "))).toBe(false);
+		// An earlier result stays until a new run begins.
+		expect(existsSync(join(dir, "data/results/speed.json"))).toBe(true);
+	});
+});
+
+type Query = {
+	q: string;
+	lang: "de" | "en";
+	target: "de" | "en" | "code";
+	expect: string[];
+};
+const queries: Query[] = JSON.parse(
+	readFileSync(
+		new URL("../../scripts/memory-bench/queries.json", import.meta.url),
+		"utf8",
+	),
+);
+const groupOf = (query: Query) => `${query.lang}-${query.target}`;
+const neodPath = (path: string) => /^(docs|apps|packages|install)\//.test(path);
+const piecesFile = join(
+	process.env.MEMORY_BENCH_DIR ??
+		join(process.env.HOME ?? "", ".cache/neod-memory-bench"),
+	"pieces.jsonl",
+);
+
+describe("queries.json", () => {
+	test("holds the five groups, each question once", () => {
+		const count: Record<string, number> = {};
+		for (const query of queries)
+			count[groupOf(query)] = (count[groupOf(query)] ?? 0) + 1;
+		expect(count).toEqual({
+			"de-de": 10,
+			"de-en": 10,
+			"en-en": 10,
+			"de-code": 5,
+			"en-code": 5,
+		});
+		expect(new Set(queries.map((query) => query.q)).size).toBe(40);
+		for (const query of queries) expect(query.expect.length).toBeGreaterThan(0);
+	});
+	test("asks German pages of MDN or Wikipedia, and neod for the rest", () => {
+		const german = queries.filter((query) => groupOf(query) === "de-de");
+		const external = german.filter((query) =>
+			query.expect.some(
+				(path) => path.startsWith("files/de/") || !path.includes("/"),
+			),
+		);
+		expect(external.length).toBeGreaterThanOrEqual(8);
+		for (const query of queries.filter((one) => one.target !== "de"))
+			for (const path of query.expect) expect(neodPath(path)).toBe(true);
+		for (const query of queries.filter((one) => one.target === "en"))
+			for (const path of query.expect) expect(path).toMatch(/^docs\/.*\.md$/);
+	});
+	// The corpus is not in the repository: without a `prepare` on this machine there is nothing to check against, and the
+	// `models` stage checks the same before it measures.
+	test.skipIf(!existsSync(piecesFile))(
+		"expects only paths that are in the corpus",
+		async () => {
+			const paths = new Set<string>();
+			for await (const line of createInterface({
+				input: createReadStream(piecesFile),
+				crlfDelay: Number.POSITIVE_INFINITY,
+			}))
+				paths.add(JSON.parse(line).path);
+			expect(missingPaths(queries, paths)).toEqual([]);
+		},
+		120_000,
+	);
+});
+
+// A tokenizer that gives each character its code, between a start (101) and an end (102) token, and a session whose hidden
+// state depends only on the token and its place. At padded places it gives nonsense, as a real model may.
+const fake = (spec: Record<string, unknown>) => {
+	const seen: string[] = [];
+	const lengths: number[] = [];
+	const embedder = createEmbedder(
+		{
+			dims: 3,
+			native: 3,
+			maxTokens: 512,
+			pooling: "mean",
+			prefix: { query: "", passage: "" },
+			...spec,
+		},
+		{
+			padId: 1,
+			tokenize: (text: string) => {
+				seen.push(text);
+				return [101, ...[...text].map((c) => c.charCodeAt(0)), 102];
+			},
+			run: async (ids: number[][], mask: number[][]) => {
+				const hidden = Number(spec.native ?? 3);
+				const length = ids[0]?.length ?? 0;
+				lengths.push(length);
+				const data = new Float32Array(ids.length * length * hidden);
+				ids.forEach((row, r) => {
+					row.forEach((id, t) => {
+						for (let h = 0; h < hidden; h++)
+							data[(r * length + t) * hidden + h] = mask[r]?.[t]
+								? ((id * (h + 3)) % 17) + t + h
+								: 999;
+					});
+				});
+				return { data, hidden };
+			},
+		},
+	);
+	return { embedder, seen, lengths };
+};
+const lengthOf = (vector: Float32Array) => Math.hypot(...vector);
+const close = (a: Float32Array, b: ArrayLike<number>) => {
+	expect(a.length).toBe(b.length);
+	a.forEach((x, i) => {
+		expect(x).toBeCloseTo(b[i] ?? 0, 5);
+	});
+};
+const unit = (values: number[]) => values.map((x) => x / Math.hypot(...values));
+
+describe("embed", () => {
+	const texts = ["ab", "a much longer text than the others", "xyz"];
+	for (const pooling of ["mean", "cls"])
+		test(`${pooling}: unit length, the same alone and in a batch`, async () => {
+			const { embedder } = fake({ pooling });
+			const batch = await embedder.embed(texts, "passage");
+			expect(batch.length).toBe(3);
+			for (const [i, text] of texts.entries()) {
+				expect(lengthOf(batch[i] as Float32Array)).toBeCloseTo(1, 5);
+				const [alone] = await embedder.embed([text], "passage");
+				close(batch[i] as Float32Array, alone as Float32Array);
+			}
+		});
+	test("takes the mean of the real tokens, or the first one", async () => {
+		const state = (id: number, t: number) =>
+			[0, 1, 2].map((h) => ((id * (h + 3)) % 17) + t + h);
+		const tokens = [101, 97, 102].map((id, t) => state(id, t));
+		const mean = [0, 1, 2].map(
+			(h) => tokens.reduce((sum, row) => sum + (row[h] ?? 0), 0) / 3,
+		);
+		const [averaged] = await fake({}).embedder.embed(["a"], "passage");
+		close(averaged as Float32Array, unit(mean));
+		const [first] = await fake({ pooling: "cls" }).embedder.embed(
+			["a"],
+			"passage",
+		);
+		close(first as Float32Array, unit(state(101, 0)));
+	});
+	test("puts the model's prefix before each text", async () => {
+		const { embedder, seen } = fake({
+			prefix: { query: "query: ", passage: "passage: " },
+		});
+		await embedder.embed(["a"], "query");
+		await embedder.embed(["b"], "passage");
+		expect(seen).toEqual(["query: a", "passage: b"]);
+		await expect(embedder.embed(["a"], "title" as "query")).rejects.toThrow(
+			/role/,
+		);
+	});
+	test("cuts to the wanted numbers and normalises again", async () => {
+		const [full] = await fake({ native: 5, dims: 5 }).embedder.embed(
+			["ab"],
+			"passage",
+		);
+		const [cut] = await fake({ native: 5, dims: 3 }).embedder.embed(
+			["ab"],
+			"passage",
+		);
+		close(cut as Float32Array, unit([...(full as Float32Array).slice(0, 3)]));
+	});
+	test("cuts a long text at the maximum and keeps the end token", async () => {
+		const long = fake({ maxTokens: 6, pooling: "cls" });
+		await long.embedder.embed(["abcdefghij"], "passage");
+		expect(long.lengths).toEqual([6]);
+		const [cut] = await fake({ maxTokens: 6 }).embedder.embed(
+			["abcdefghij"],
+			"passage",
+		);
+		const [same] = await fake({}).embedder.embed(["abcd"], "passage");
+		close(cut as Float32Array, same as Float32Array);
+	});
+	test("has the three models as their cards describe them", async () => {
+		expect(
+			Object.fromEntries(
+				Object.entries(MODELS).map(([name, model]) => {
+					const { dims, pooling, maxTokens, prefix } = model as {
+						dims: number;
+						pooling: string;
+						maxTokens: number;
+						prefix: { query: string; passage: string };
+					};
+					return [
+						name,
+						[dims, pooling, maxTokens, prefix.query, prefix.passage],
+					];
+				}),
+			),
+		).toEqual({
+			"e5-small": [384, "mean", 512, "query: ", "passage: "],
+			"granite-107m": [384, "cls", 512, "", ""],
+			"arctic-m-v2": [256, "cls", 8192, "query: ", ""],
+		});
+		await expect(loadEmbedder("other", dir)).rejects.toThrow(/unknown model/);
+	});
+});
+
+describe("score", () => {
+	test("turns any text into a words query that the word search takes", () => {
+		const db = new DatabaseSync(":memory:");
+		db.exec("create virtual table w using fts5(t)");
+		db.prepare("insert into w values (?)").run("C++ and ERR_X:42 failed");
+		const search = db.prepare("select count(*) as n from w where w match ?");
+		for (const text of ['say "hi" - *', "C++", "ERR_X:42", "a:b^c (NOT OR)"]) {
+			const match = ftsQuery(text);
+			expect(() => search.get(match)).not.toThrow();
+		}
+		expect(search.get(ftsQuery("ERR_X:42"))).toEqual({ n: 1 });
+		expect(ftsQuery('" - * ++')).toBe("");
+	});
+	test("counts hits per path", () => {
+		expect(rankedPaths(["a", "a", "b", "a", "c"])).toEqual(["a", "b", "c"]);
+	});
+	test("joins two rankings by reciprocal rank", () => {
+		// 2 is in both lists: 1/62 + 1/61 beats 1/61 alone.
+		expect(
+			reciprocalRank(
+				[
+					[1, 2, 3],
+					[2, 4],
+				],
+				60,
+			),
+		).toEqual([2, 1, 4, 3]);
+	});
+	test("measures found in the first 10 and the reciprocal rank per group", () => {
+		const q = (lang: string, expected: string) => ({
+			q: expected,
+			lang,
+			target: "de",
+			expect: [expected, "other"],
+		});
+		const ranking = Array.from({ length: 12 }, (_, i) => `p${i}`);
+		const result = measureGroups(
+			[q("de", "p0"), q("de", "p3"), q("en", "p10")],
+			[ranking, ranking, ranking],
+		);
+		expect(result["de-de"]).toEqual({ queries: 2, found10: 2, mrr10: 0.625 });
+		expect(result["en-de"]).toEqual({ queries: 1, found10: 0, mrr10: 0 });
+		expect(result.all).toEqual({ queries: 3, found10: 2, mrr10: 0.417 });
+	});
+	test("says which expected paths are not there", () => {
+		expect(
+			missingPaths([{ expect: ["a", "b"] }, { expect: ["c"] }], new Set(["b"])),
+		).toEqual(["a", "c"]);
+	});
+	test("orders pieces so that the first part holds its share of each project", () => {
+		const ids = Array.from({ length: 10_000 }, (_, i) => i);
+		const order = hashOrder(ids);
+		expect([...order].sort((a, b) => a - b)).toEqual(ids);
+		expect(hashOrder(ids)).toEqual(order);
+		// The pieces 0 to 999 are a tenth, as one project could be.
+		const part = order.slice(0, 2000).filter((id) => id < 1000).length;
+		expect(part).toBeGreaterThan(150);
+		expect(part).toBeLessThan(250);
+	});
+	test("takes every expected piece and fills up by hash", () => {
+		const paths = Array.from({ length: 100 }, (_, i) => `p${i % 50}`);
+		const chosen = selectEval(paths, new Set(["p7"]), 20);
+		expect(chosen.length).toBe(20);
+		expect(chosen).toContain(7);
+		expect(chosen).toContain(57);
+		expect([...chosen].sort((a, b) => a - b)).toEqual(chosen);
+		expect(selectEval(paths, new Set(["p7"]), 20)).toEqual(chosen);
+		expect(() => selectEval(paths, new Set(["p7"]), 1)).toThrow(/expected/);
+	});
+});
+
+describe("vector file", () => {
+	const floats = (file: string) => {
+		const bytes = readFileSync(file);
+		return [
+			...new Float32Array(bytes.buffer, bytes.byteOffset, bytes.length / 4),
+		];
+	};
+	const job = (calls: string[][], failAt = Number.POSITIVE_INFINITY) => ({
+		file: join(dir, "v.f32"),
+		fingerprint: "one",
+		rows: 6,
+		count: 5,
+		dims: 2,
+		window: 2,
+		// Every text goes to its own row, in another order than asked; row 0 stays empty here.
+		slotOf: (i: number) => 5 - i,
+		textOf: (i: number) => `${i}`,
+		embed: async (texts: string[]) => {
+			if (calls.length === failAt) throw new Error("stopped");
+			calls.push(texts);
+			return texts.map((text) => new Float32Array([Number(text), 1]));
+		},
+	});
+	const whole = [0, 0, 4, 1, 3, 1, 2, 1, 1, 1, 0, 1];
+
+	test("goes on where a stopped run was, and never takes it as finished", async () => {
+		const first: string[][] = [];
+		await expect(embedToFile(job(first, 1))).rejects.toThrow("stopped");
+		expect(existsSync(join(dir, "v.f32"))).toBe(false);
+		const second: string[][] = [];
+		const result = await embedToFile(job(second));
+		expect(second.flat()).toEqual(["2", "3", "4"]);
+		expect(result.done).toBe(5);
+		expect(floats(result.partial)).toEqual(whole);
+		result.finish();
+		expect(floats(join(dir, "v.f32"))).toEqual(whole);
+		const third: string[][] = [];
+		expect((await embedToFile(job(third))).done).toBe(5);
+		expect(third).toEqual([]);
+	});
+	test("starts again for other texts or another model", async () => {
+		(await embedToFile(job([]))).finish();
+		const calls: string[][] = [];
+		await embedToFile({ ...job(calls), fingerprint: "two" });
+		expect(calls.flat()).toEqual(["0", "1", "2", "3", "4"]);
+	});
+	test("moves a copy a little, always the same way", () => {
+		const source = new Float32Array(unit(Array.from({ length: 384 }, () => 1)));
+		const copy = movedCopy(source, 42);
+		expect(lengthOf(copy)).toBeCloseTo(1, 5);
+		close(copy, movedCopy(source, 42));
+		expect([...copy]).not.toEqual([...movedCopy(source, 43)]);
+		const cosine = copy.reduce((sum, x, i) => sum + x * (source[i] ?? 0), 0);
+		expect(cosine).toBeGreaterThan(0.95);
+		expect(cosine).toBeLessThan(0.999);
+	});
+	test("reads one piece by its number", () => {
+		put(
+			"p.jsonl",
+			`${[0, 1, 2].map((id) => JSON.stringify({ id, path: `ü${id}`, text: "ß".repeat(id) })).join("\n")}\n`,
+		);
+		const pieces = openPieces(join(dir, "p.jsonl"));
+		expect(pieces.count).toBe(3);
+		expect(pieces.piece(2)).toEqual({ id: 2, path: "ü2", text: "ßß" });
+		expect(pieces.piece(0).path).toBe("ü0");
+		pieces.close();
+	});
+});
+
+describe("speed", () => {
+	const run = (model: string, turn: number, perSecond: number) => ({
+		model,
+		turn,
+		values: { piecesPerSecond: perSecond, queryMs: 5 },
+	});
+	test("reports the middle of three runs and says when they differ much", () => {
+		const summary = summarise([
+			run("a", 1, 20),
+			run("a", 2, 25),
+			run("a", 3, 21),
+			run("b", 1, 10),
+			run("b", 2, 10.5),
+			run("b", 3, 10.2),
+		]);
+		expect(summary.a.piecesPerSecond).toEqual({
+			median: 21,
+			min: 20,
+			max: 25,
+			spreadPercent: 23.8,
+		});
+		expect(summary.a.unstable).toEqual(["piecesPerSecond"]);
+		expect(summary.a.queryMs.spreadPercent).toBe(0);
+		expect(summary.b.unstable).toEqual([]);
+		expect(summary.a.runs).toBe(3);
+	});
+	test("counts the processors that others kept busy", () => {
+		const stat = (user: number, idle: number) =>
+			`cpu  ${user} 0 100 ${idle} 50 0 0 0 0 0\ncpu0 1 2 3 4\n`;
+		const before = cpuTicks(stat(1000, 5000));
+		const after = cpuTicks(stat(7000, 9000));
+		// 60 busy seconds in 20 seconds, 40 of them our own: one processor was someone else's.
+		expect(outsideCpus(before, after, 40, 20)).toBe(1);
+		expect(outsideCpus(before, after, 90, 20)).toBe(0);
+	});
+	test("embeds as many as 5 hours at the measured speed allow", () => {
+		expect(realNew(950_000, 10)).toBe(180_000);
+		expect(realNew(950_000, 100)).toBe(950_000);
 	});
 });

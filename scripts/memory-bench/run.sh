@@ -4,12 +4,57 @@
 set -eu
 
 # Every stage, in the order `all` runs them. A new one is a name here and a function stage_<name> below.
-STAGES="prepare check"
+STAGES="prepare check models speed vectors"
 
 # `prepare` downloads the pinned sources and model files: the only stage with network.
 stage_prepare() { fetching node prepare.mjs; }
 # Every package and program loads under the limits of a measurement.
 stage_check() { measure check node check.mjs; }
+# What the embedding models find, each in its own container; `words` first, the models join with its ranking. These are no
+# speed numbers, so other work may run beside it.
+stage_models() {
+	measure words node embed-models.mjs words
+	for model in ${MEMORY_BENCH_MODELS:-$MODELS}; do
+		measure "model-$model" node embed-models.mjs "$model"
+	done
+}
+# How fast and how big they are: only on a quiet machine, all models directly after each other, three rounds.
+stage_speed() {
+	quiet
+	rm -f "$data"/results/speed*.json
+	for turn in 1 2 3; do
+		for model in $MODELS; do
+			quiet
+			measure "speed-$model-$turn" node speed.mjs "$model" "$turn" "$outside"
+		done
+	done
+	measure speed node speed.mjs summary
+}
+# One million vectors for the database measurements, of the model in MEMORY_BENCH_VECTOR_MODEL or else the fastest one. No
+# measurement: it may run beside other work, and stopped half way, it goes on where it was.
+stage_vectors() { measure vectors node vectors.mjs ${MEMORY_BENCH_VECTOR_MODEL:+"$MEMORY_BENCH_VECTOR_MODEL"}; }
+
+MODELS="e5-small granite-107m arctic-m-v2"
+
+# The processor ticks of the whole machine so far: busy ones, and all.
+cpu_ticks() { awk '/^cpu /{busy = $2+$3+$4+$7+$8+$9; print busy, busy+$5+$6}' /proc/stat; }
+
+# Looks from outside the containers whether something else works on this machine, and sets `outside` to what it saw. Busy
+# are more than MEMORY_BENCH_MAX_BUSY processors (default 1) over a few seconds, or another container of this tool.
+quiet() {
+	names=$(docker ps --format '{{.Names}}')
+	before=$(cpu_ticks)
+	sleep "${MEMORY_BENCH_SAMPLE_SECONDS:-5}"
+	busy=$(echo "$before $(cpu_ticks)" | awk -v n="$(nproc)" '{all = $4-$2; printf "%.2f", (all > 0 ? ($3-$1)/all*n : 0)}')
+	read -r load1 load5 load15 _ </proc/loadavg
+	containers=$(printf '%s\n' "$names" | grep -c . || true)
+	outside="{\"loadavg\":[$load1,$load5,$load15],\"busyCpus\":$busy,\"containers\":$containers}"
+	ours=$(printf '%s\n' "$names" | grep '^neod-memory-bench' || true)
+	if [ -n "$ours" ] || awk -v busy="$busy" -v most="${MEMORY_BENCH_MAX_BUSY:-1}" 'BEGIN { exit !(busy > most) }'; then
+		echo "not quiet: $busy processors busy, ${ours:-no} other container of this tool; $outside" >&2
+		return 3
+	fi
+}
 
 LIMITS="--cpus 4 --cpuset-cpus 0-3 --memory 8g --memory-swap 8g --network none"
 IMAGE=neod-memory-bench

@@ -73,7 +73,65 @@
 			"exclude": ["drivers/gpu/drm/amd/include/asic_reg"]
 		}
 	],
-	"files": [],
+	"files": [
+		{
+			"url": "https://huggingface.co/Xenova/multilingual-e5-small/resolve/761b726dd34fb83930e26aab4e9ac3899aa1fa78/onnx/model_quantized.onnx",
+			"sha256": "f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193",
+			"dest": "models/e5-small/model.onnx",
+			"license": "MIT",
+			"precision": "int8"
+		},
+		{
+			"url": "https://huggingface.co/intfloat/multilingual-e5-small/resolve/614241f622f53c4eeff9890bdc4f31cfecc418b3/tokenizer.json",
+			"sha256": "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39",
+			"dest": "models/e5-small/tokenizer.json",
+			"license": "MIT"
+		},
+		{
+			"url": "https://huggingface.co/intfloat/multilingual-e5-small/resolve/614241f622f53c4eeff9890bdc4f31cfecc418b3/tokenizer_config.json",
+			"sha256": "a1d6bc8734a6f635dc158508bef000f8e2e5a759c7d92f984b2c86e5ff53425b",
+			"dest": "models/e5-small/tokenizer_config.json",
+			"license": "MIT"
+		},
+		{
+			"url": "https://huggingface.co/ibm-granite/granite-embedding-107m-multilingual/resolve/d6cffd338414d6a1c1f5decfad5fec62eebc90d5/model.onnx",
+			"sha256": "387e6f91dce3c651cb3dc06661d74fb1d3947f20ed9c3ecf49d2b3b77086b954",
+			"dest": "models/granite-107m/model.onnx",
+			"license": "Apache-2.0",
+			"precision": "full"
+		},
+		{
+			"url": "https://huggingface.co/ibm-granite/granite-embedding-107m-multilingual/resolve/d6cffd338414d6a1c1f5decfad5fec62eebc90d5/tokenizer.json",
+			"sha256": "7fc9e475f2ac473f070052d92b0c46ec2b91d9cd672935feb6fd837a65d33f78",
+			"dest": "models/granite-107m/tokenizer.json",
+			"license": "Apache-2.0"
+		},
+		{
+			"url": "https://huggingface.co/ibm-granite/granite-embedding-107m-multilingual/resolve/d6cffd338414d6a1c1f5decfad5fec62eebc90d5/tokenizer_config.json",
+			"sha256": "740c9d63e16f34a7915b4c2be299db105d1fd2e6753f2a981769a353f8902280",
+			"dest": "models/granite-107m/tokenizer_config.json",
+			"license": "Apache-2.0"
+		},
+		{
+			"url": "https://huggingface.co/Snowflake/snowflake-arctic-embed-m-v2.0/resolve/95c2741480856aa9666782eb4afe11959938017f/onnx/model_int8.onnx",
+			"sha256": "03d923bb1850ebdccb068e2f3abd8aa43fe81c50d07d037ef103fe3d0fb78e3b",
+			"dest": "models/arctic-m-v2/model.onnx",
+			"license": "Apache-2.0",
+			"precision": "int8"
+		},
+		{
+			"url": "https://huggingface.co/Snowflake/snowflake-arctic-embed-m-v2.0/resolve/95c2741480856aa9666782eb4afe11959938017f/tokenizer.json",
+			"sha256": "f1cc44ad7faaeec47241864835473fd5403f2da94673f3f764a77ebcb0a803ec",
+			"dest": "models/arctic-m-v2/tokenizer.json",
+			"license": "Apache-2.0"
+		},
+		{
+			"url": "https://huggingface.co/Snowflake/snowflake-arctic-embed-m-v2.0/resolve/95c2741480856aa9666782eb4afe11959938017f/tokenizer_config.json",
+			"sha256": "6f00514620aff01ba8b7291b2394e98daca5be264cb743805232d9ae27494b2a",
+			"dest": "models/arctic-m-v2/tokenizer_config.json",
+			"license": "Apache-2.0"
+		}
+	],
 	"projects": [
 		{
 			"name": "neod",

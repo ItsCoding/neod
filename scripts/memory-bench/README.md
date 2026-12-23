@@ -14,6 +14,9 @@ sh scripts/memory-bench/run.sh <stage>...   # or: all
 | --------- | ------- | ---------------------------------------------------------------------------------- |
 | `prepare` | yes     | fetches the pinned sources and model files, writes `pieces.jsonl`                  |
 | `check`   | no      | every native package and the Qdrant server start under the limits of a measurement |
+| `models`  | no      | what three local embedding models find                                             |
+| `speed`   | no      | how fast and how big they are, on a quiet machine                                  |
+| `vectors` | no      | `vectors.f32`, one million rows for the database measurements                      |
 
 Needs Docker, four CPUs and, for the measurements, 8 GB of memory for one container. Data goes to `$MEMORY_BENCH_DIR`
 (default `~/.cache/neod-memory-bench`), never into the repository; containers run as the calling user. The corpus takes 3.5 GB
@@ -38,6 +41,42 @@ when `pieces.jsonl` is gone; delete the other results then, they belong to the o
 Left out: binary files, JSON (data, not text to search), files over 1 MB, lock files, `*.gen.ts`, minified files, the kernel's generated register headers, and
 pieces that repeat an earlier one exactly.
 
+## Embedding models
+
+`models` runs one container per model, plus one for the words-only baseline. Each model is used as its card says
+(`lib/embed.mjs` quotes it), and its vectors for five texts are compared with `reference.json`, which holds what the reference
+implementation (sentence-transformers, full precision) says: cosine at least 0.98 for an int8 file, 0.999 for full precision.
+`sh scripts/memory-bench/reference/run-reference.sh` makes that file again, in a throwaway Python container with network; the
+bench image has no Python.
+
+| model          | numbers | file                                    | licence    |
+| -------------- | ------- | --------------------------------------- | ---------- |
+| `e5-small`     | 384     | int8, 7-bit weights (for AVX2, no VNNI) | MIT        |
+| `granite-107m` | 384     | full precision (there is no other)      | Apache-2.0 |
+| `arctic-m-v2`  | 256     | int8, 7-bit weights                     | Apache-2.0 |
+
+The int8 file of e5-small is the conversion in `Xenova/multilingual-e5-small`: the one in the model's own repository uses all
+8 bits of the weights, which is right for AVX-512 VNNI and can overflow on a processor with AVX2 only.
+
+Quality is measured with the 40 questions of `queries.json` (German and English, asking German pages, English docs and code) on
+50,000 pieces that hold every expected one; a question counts when an expected path is among the first 10 paths. `words` is
+SQLite FTS5 with bm25 on the same pieces (words joined by OR), and each model is also measured joined with it (reciprocal rank,
+k = 60, the best 100 pieces of each).
+
+`speed` is the only source of speed numbers, because `models` may run beside other work. It refuses to start while more than
+`MEMORY_BENCH_MAX_BUSY` processors (default 1) are busy or another container of this tool runs, and looks again before each
+model. Three rounds, the models one after another: each embeds the same 3,000 pieces one at a time, answers single questions,
+is started with its file out of the page cache and in it, and has its peak memory taken. `results/speed.json` holds the middle
+of the three, the spread, and which values differ by more than 10 %; each run also stores what others used of the processors
+before and during it.
+
+`vectors` writes `vectors.f32` (little-endian 32 bit floats, one row per piece in the order of `pieces.jsonl`, length 1),
+`vectors-real.u8` (1 for an embedded row, 0 for a slightly moved copy of one). The model is the one in
+`MEMORY_BENCH_VECTOR_MODEL`, or the fastest one of `speed` that passed the reference check; the vectors of the questions are in
+`eval/queries-<model>.f32`. It embeds, beside the 50,000 pieces already there, as many as 5 hours allow at the speed of the
+`speed` stage, spread over all projects and kinds, and fills up with copies; `results/vectors.json` says how many are real.
+Stopped half way, it goes on where it was. It is no measurement and may run beside other work.
+
 ## Sources
 
 `sources.json` pins each one: a full commit id for a git repository (checked after the fetch), a SHA-256 for a file (checked
@@ -54,6 +93,8 @@ before use, a mismatch stops the run).
 
 Projects have uneven sizes on purpose: `kernel-drivers` holds 30 % of the pieces, `kernel-core` 1 %, `kernel-mm` 0.1 %. A
 project in `sources.json` takes `all` its pieces, a `count` of them, or a share of what is left.
+
+The model files are pinned the same way, at a commit of their repository on Hugging Face and by SHA-256.
 
 The image also downloads: the base image (by digest), the npm packages of `package-lock.json` (by their integrity hashes) and
 the Qdrant v1.21.0 server (by SHA-256, the static musl build).
