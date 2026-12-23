@@ -35,3 +35,17 @@ given by a link inside the stack's folder or a projects folder.
 
 Values of secret variables are not kept per revision. Where neod would have to know what a secret was back then (a stack on a
 second server, or a rollback to a revision from before the update) and that secret decides the setting, it asks once.
+
+An approval that was open during the update is shown again. If it held a password, approving it the first time only brings up
+the new dialog: tick there.
+
+## Passwords
+
+A compose file can hold passwords in places no one looks: the options of a network share, the address of a log server, a driver
+option. The approval dialog, the job log and the Assistant name such a setting and show `[redacted]` in place of the value. neod
+still notices a change: it keeps a keyed hash of the value, made with a key that never leaves this server. The stack's own
+compose file, in the editor, shows what you wrote.
+
+The same key makes the hashes for a stack on a second server, because this server is the one that decides. After a restore onto a
+server with another key, or if the key is lost, the old hashes match nothing and neod asks for those settings once more. Without
+a key (`neo secrets init` was never run) a setting that needs a hash cannot be deployed.

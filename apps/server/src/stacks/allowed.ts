@@ -18,6 +18,7 @@ import {
 	riskFlags,
 	riskKey,
 } from "./risk.js";
+import type { Seal } from "./seal.js";
 import type { RevisionRow, StackRow } from "./store.js";
 
 /**
@@ -56,13 +57,20 @@ export async function modelKeys(
 		policy: Policy;
 		others: Footprint[];
 		panel: PanelMount[];
+		seal: Seal;
 	},
 ): Promise<string[]> {
 	if (!model) return [];
 	const existing = await externalInventory(model, o.docker);
-	return riskFlags(model, o.dirs, o.policy, existing, o.others, o.panel).map(
-		riskKey,
-	);
+	return riskFlags(
+		model,
+		o.dirs,
+		o.policy,
+		existing,
+		o.others,
+		o.panel,
+		o.seal,
+	).map(riskKey);
 }
 
 /** The model the containers of a stack of this server were made from; null when there is none to read. */

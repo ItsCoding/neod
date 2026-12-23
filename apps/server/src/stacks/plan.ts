@@ -73,6 +73,7 @@ import {
 	TOP_LEVEL,
 	unreviewed,
 } from "./risk.js";
+import { serverSeal } from "./seal.js";
 import type { RevisionRow, StackRow, StackStore } from "./store.js";
 
 const AUTO_TRIGGERS = ["webhook", "poll", "image-update"];
@@ -274,6 +275,8 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		plain: revision.envPlain,
 	});
 	e.redactor.learn(probe.secretValues);
+	// What keys are made with here: this server's key, also for a stack on another box (this server decides).
+	const seal = serverSeal(deps.secrets, probe.secretValues);
 	// The project's `.env` is read once, into the state folder; the check and the start both use that copy
 	// (a container with a writable project folder cannot change it in between).
 	const frozenEnv = readTextOrNull(layout.dotEnv) ?? "";
@@ -378,6 +381,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		homeDown: p.homeDown === true,
 		strictHome: true,
 		policy,
+		seal,
 	});
 	const failure = analysis.issues.find((i) => i.severity === "error");
 	if (failure)
@@ -419,6 +423,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 			policy: { ...policy, ...(p.home ? { home: p.home.folder } : {}) },
 			others,
 			panel: mine,
+			seal,
 		});
 	const remade = (of: RevisionRow) =>
 		revisionModel({
@@ -523,6 +528,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		await footprints(true),
 		mine,
 		existing,
+		seal,
 	).filter((key) => !riskKeys.includes(key));
 	if (fresh.length > 0)
 		throw new NeoError(

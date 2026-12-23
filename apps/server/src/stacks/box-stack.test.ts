@@ -8,6 +8,7 @@ import {
 	boxHarness,
 	boxInput,
 } from "./box-test-support.js";
+import { leaks, PLANTED } from "./secrets-test-support.js";
 import { opId, waitFor } from "./test-support.js";
 
 // A stack on another box, from `create` to a settled deploy, and what is refused for it.
@@ -335,6 +336,27 @@ describe("a stack on another box", () => {
 		expect((await deploy()).revision?.note).toBe(
 			"acknowledge network_driver (on box-2)",
 		);
+	});
+
+	// this server decides: its key makes the hashes, and the box gets no say in them
+	test("its keys are the ones this server's check makes, and spell no password", async () => {
+		const compose = `services:\n  web:\n    image: traefik/whoami:latest\n    logging:\n      driver: syslog\n      options:\n        syslog-address: tcp://logger:${PLANTED}@192.168.1.9:514\n    networks: [lan]\nnetworks:\n  lan:\n    driver: macvlan\n    driver_opts:\n      parent: eth0\n      com.example.password: ${PLANTED}\n`;
+		await service().create(boxInput("web", { compose }));
+		const check = await service().validate({ name: "web", text: compose });
+		const done = await deploy("web", ["network_driver"] as never[]);
+		expect(done.revision).toMatchObject({ result: "succeeded" });
+		expect(done.revision?.riskKeys).toEqual(check.riskKeys);
+		expect(
+			leaks(
+				JSON.stringify([
+					check.riskKeys,
+					done.revision?.riskKeys,
+					done.job,
+					t.h.jobs.logLines(done.jobId, 0, 5000, true),
+					await service().get("web"),
+				]),
+			),
+		).toEqual([]);
 	});
 
 	test("an older approval does not cover a value that a secret has changed since", async () => {

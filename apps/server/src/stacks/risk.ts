@@ -17,6 +17,9 @@ import {
 import type { ComposeModel, NetworkRecord, VolumeRecord } from "@neo/host";
 import {
 	type ComposeIssue,
+	hideAddress,
+	hideRiskValue,
+	hideUserinfo,
 	isNeoWorkerImageRef,
 	RISK_MORE,
 	type RiskCode,
@@ -30,6 +33,7 @@ import { parse as parseYaml } from "yaml";
 import { homeClass, plainPath } from "./home-path.js";
 import { cidrOverlaps } from "./ipam.js";
 import { isInside } from "./layout.js";
+import { type Seal, unkeptSeal } from "./seal.js";
 
 type Obj = Record<string, unknown>;
 const isObj = (value: unknown): value is Obj =>
@@ -585,14 +589,21 @@ function volumeMount(value: unknown): {
 	return { kind: "other", device };
 }
 
+const PASSWORD_OPTION = /^(password2?|passwd|pass)$/i;
+const PASSWORD_PIECE = /(?<=^|,)\s*(password2?|passwd|pass)=[^,]*/gi;
+const NETWORK_URL = /\b(?:https?|wss?|tcp|udp):\/\/[^,\s]*/gi;
+
 /** Absolute paths inside the option values of a volume (overlay `lowerdir=`, a plugin's `mountpoint`, ...). */
 function pathsInOptions(value: unknown, skip: string[]): string[] {
 	const opts =
 		isObj(value) && isObj(value.driver_opts) ? value.driver_opts : {};
 	const out: string[] = [];
 	for (const [key, v] of Object.entries(opts)) {
-		if (skip.includes(key) || typeof v !== "string") continue;
-		for (const m of v.matchAll(/(?:^|[=,:\s])(\/[^,\s:]*)/g))
+		if (skip.includes(key) || PASSWORD_OPTION.test(key)) continue;
+		if (typeof v !== "string") continue;
+		// a password is not a folder to mount, and neither is the path of a web address (a key would spell out either)
+		const paths = v.replace(PASSWORD_PIECE, "").replace(NETWORK_URL, "");
+		for (const m of paths.matchAll(/(?:^|[=,:\s])(\/[^,\s:]*)/g))
 			if (m[1]) out.push(m[1]);
 	}
 	return out;
@@ -1201,9 +1212,9 @@ function networkUsers(model: ComposeModel, key: string): string[] {
 	return Object.keys(model.services).filter((name) => on(name, new Set()));
 }
 
-/** A hash of a value of the model, the stack's own folder written as a word so that a check and a deploy agree. */
+/** A keyed hash of a value of the model, the stack's own folder written as a word so that a check and a deploy agree. */
 const hasher =
-	(folders: string[]) =>
+	(folders: string[], seal: Seal) =>
 	(value: unknown): string => {
 		const sorted = (v: unknown): unknown =>
 			Array.isArray(v)
@@ -1219,24 +1230,21 @@ const hasher =
 			(out, folder) => out.split(folder).join(STACK_FOLDER),
 			JSON.stringify(sorted(value)) ?? "",
 		);
-		return createHash("sha256").update(text).digest("hex").slice(0, 16);
+		return seal.mac(text);
 	};
 
 /** `seccomp:<file>`: a profile of its own, not `unconfined`, `builtin` or written out. */
 const SECCOMP_FILE = /^seccomp[:=](?!unconfined$|builtin$|\{)(.+)$/i;
 const MAX_PROFILE = 1024 * 1024;
 
-/** A hash of what a profile file says; `unread` for one that is not a small readable file of the owner's. */
-function fileHash(path: string): string {
+/** A keyed hash of what a profile file says; `unread` for one that is not a small readable file of the owner's. */
+function fileHash(path: string, seal: Seal): string {
 	try {
 		const real = realPath(path);
 		const stat = statSync(real);
 		if (!stat.isFile() || stat.size > MAX_PROFILE || isRefusedPath(real))
 			return "unread";
-		return createHash("sha256")
-			.update(readFileSync(real))
-			.digest("hex")
-			.slice(0, 16);
+		return seal.mac(readFileSync(real));
 	} catch {
 		return "unread";
 	}
@@ -1379,8 +1387,9 @@ export function crossKeys(
 	others: Footprint[],
 	panel: PanelMount[] = [],
 	existing?: ExternalInventory,
+	seal: Seal = unkeptSeal,
 ): string[] {
-	return riskFlags(model, projectDir, undefined, existing, others, panel)
+	return riskFlags(model, projectDir, undefined, existing, others, panel, seal)
 		.filter((f) => f.detail.startsWith("cross:"))
 		.map(riskKey);
 }
@@ -1467,12 +1476,19 @@ export function riskFlags(
 	others: Footprint[] = [],
 	/** The owner's panel mounts of this stack: inner paths and, when writable, parents of the nested rule (G1-4 I-12). */
 	panel: PanelMount[] = [],
+	/** The key of the hashes and the values that are never spelled out. */
+	seal: Seal = unkeptSeal,
 ): RiskFlag[] {
 	const projectDir = dirsOf(dirs).root;
 	const original = model;
 	model = withExternal(model, existing);
 	const out: RiskFlag[] = [];
-	/** Returns whether the flag asks for something the list did not have. */
+	const project = realPath(projectDir);
+	const hashOf = hasher([project, projectDir], seal);
+	/**
+	 * Returns whether the flag asks for something the list did not have. A value that may hold a secret is not spelled out;
+	 * the keyed hash of what it was notices a change.
+	 */
 	const add = (
 		code: RiskCode,
 		service: string,
@@ -1481,8 +1497,19 @@ export function riskFlags(
 		more?: RiskMore,
 		extra: Pick<RiskFlag, "was" | "unrecorded"> = {},
 	): boolean => {
-		const detail = more ? riskDetail(value, more) : value;
-		const flag = { code, service, message, detail, ...extra };
+		const safe = seal.hide(hideRiskValue(code, value));
+		const sealed =
+			safe === value
+				? more
+				: { ...more, hash: hashOf([more?.hash ?? "", value]) };
+		const detail = sealed ? riskDetail(safe, sealed) : safe;
+		const flag = {
+			code,
+			service,
+			message: seal.hide(hideUserinfo(message)),
+			detail,
+			...extra,
+		};
 		const key = riskKey(flag);
 		if (out.some((f) => riskCovers(riskKey(f), key))) return false;
 		// a stronger one takes the place of the weaker one of the same setting
@@ -1491,11 +1518,9 @@ export function riskFlags(
 		else out[weaker] = flag;
 		return true;
 	};
-	const project = realPath(projectDir);
 	const roots = BIND_ROOTS.map((r) => realPath(r));
 	const stacksRoot = realPath(policy.projectsRoot);
 	const services = new Set(Object.keys(model.services));
-	const hashOf = hasher([project, projectDir]);
 	const mounted = mountsByService(model);
 	const volumeDefs = isObj(model.volumes) ? model.volumes : {};
 	/** The services that get the volume, and whether each can write to it. */
@@ -1781,15 +1806,19 @@ export function riskFlags(
 		const logDriver = typeof logging.driver === "string" ? logging.driver : "";
 		if (logDriver !== "" && !LOG_DRIVERS.has(logDriver)) {
 			const opts = isObj(logging.options) ? logging.options : {};
-			const address = Object.entries(opts)
+			const addresses = Object.entries(opts)
 				.filter(([key]) => /address|url|endpoint|host/i.test(key))
+				.sort(([a], [b]) => (a < b ? -1 : 1));
+			const address = addresses
 				.map(([key, v]) => `${key}=${String(v)}`)
-				.sort()
+				.join(",");
+			const shown = addresses
+				.map(([key, v]) => `${key}=${hideAddress(String(v))}`)
 				.join(",");
 			add(
 				"network_driver",
 				name,
-				`uses the log driver ${logDriver}${address ? ` (${address})` : ""}: the Docker daemon connects to it from the host, past neod's firewall`,
+				`uses the log driver ${logDriver}${shown ? ` (${shown})` : ""}: the Docker daemon connects to it from the host, past neod's firewall`,
 				`logging=${logDriver}${address ? `:${address}` : ""}`,
 				{ hash: hashOf(opts) },
 			);
@@ -1875,7 +1904,7 @@ export function riskFlags(
 						: `changes the confinement (${opt})`,
 					opt,
 					profile
-						? { hash: fileHash(resolve(dirsOf(dirs).base, profile)) }
+						? { hash: fileHash(resolve(dirsOf(dirs).base, profile), seal) }
 						: undefined,
 					profile ? { unrecorded: true } : {},
 				);

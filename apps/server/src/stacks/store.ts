@@ -4,6 +4,7 @@ import {
 	type DeployResult,
 	type DeployTrigger,
 	type DockerRetentionSettings,
+	hideRiskKey,
 	RestartPolicy,
 	type RiskCode,
 	ServiceName,
@@ -124,6 +125,32 @@ function columns(
 type StackRecord = typeof stack.$inferSelect;
 type RevisionRecord = typeof stackRevision.$inferSelect;
 
+type Waiting = NonNullable<StackRow["approval"]>;
+
+/**
+ * The token of an approval whose keys are not those that were stored: no deploy's token is this, so approving it gets
+ * the revision looked at again.
+ */
+const STALE_TOKEN = "review-again";
+
+/**
+ * An older neod spelled passwords out in the keys of what waits. They are hidden here, before anything reads them; the
+ * stored token, a hash over the spelled keys, goes with them.
+ */
+function hiddenApproval(approval: Waiting): Waiting {
+	const details = approval.details.map(hideRiskKey);
+	const allowed = approval.allowed?.map(hideRiskKey);
+	const changed =
+		details.some((key, i) => key !== approval.details[i]) ||
+		(allowed?.some((key, i) => key !== approval.allowed?.[i]) ?? false);
+	return {
+		...approval,
+		details,
+		...(allowed ? { allowed } : {}),
+		token: changed ? STALE_TOKEN : approval.token,
+	};
+}
+
 const toStack = (r: StackRecord): StackRow => ({
 	id: r.id,
 	name: r.name,
@@ -140,7 +167,7 @@ const toStack = (r: StackRecord): StackRow => ({
 	draftSha256: r.draftSha256,
 	deployedRev: r.deployedRev,
 	approval: r.approval
-		? (Approval.parse(r.approval) as StackRow["approval"])
+		? hiddenApproval(Approval.parse(r.approval) as Waiting)
 		: null,
 	direct: r.direct ? Direct.parse(r.direct) : null,
 	createdAt: r.createdAt,
@@ -161,7 +188,7 @@ const toRevision = (r: RevisionRecord): RevisionRow => ({
 	overrideText: r.overrideText,
 	images: r.images,
 	risks: codesOf(r.risks),
-	riskKeys: r.risks,
+	riskKeys: r.risks.map(hideRiskKey),
 	lanAccess: r.lanAccess,
 	result: r.result as DeployResult,
 	durationMs: r.durationMs,

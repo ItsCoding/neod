@@ -36,6 +36,7 @@ import {
 	type FilesRestorePlan,
 	type FilesRestorePlanInput,
 	type FilesStatus,
+	hideUserinfo,
 	NeoError,
 	ONESHOT_LABEL,
 	type PathEntry,
@@ -125,6 +126,7 @@ import {
 	type RiskFlag,
 	riskKey,
 } from "./risk.js";
+import { type Seal, serverSeal } from "./seal.js";
 import type { StorageGates } from "./storage-gate.js";
 import {
 	type RevisionRow,
@@ -911,6 +913,24 @@ export class StackService {
 		return out;
 	}
 
+	/**
+	 * What waits, as the browser gets it. The store hides what a key of an older neod spells by its place in the key; a
+	 * secret variable's value can stand anywhere in one.
+	 */
+	private shownApproval(
+		row: StackRow,
+		approval: NonNullable<StackRow["approval"]>,
+	): NonNullable<StackRow["approval"]> {
+		const seal = serverSeal(this.opts.secrets, this.env.secretValues(row));
+		return {
+			...approval,
+			details: approval.details.map((key) => seal.hide(key)),
+			...(approval.allowed
+				? { allowed: approval.allowed.map((key) => seal.hide(key)) }
+				: {}),
+		};
+	}
+
 	async list(): Promise<Stack[]> {
 		return this.views(
 			this.store.list().sort((a, b) => a.name.localeCompare(b.name)),
@@ -959,7 +979,7 @@ export class StackService {
 					? true
 					: deployed.composeSha256 !== sha256Hex(text),
 			envDirty: this.env.dirty(row),
-			approval: row.approval,
+			approval: row.approval && this.shownApproval(row, row.approval),
 			services,
 			containerList: containers.map(
 				(c): Container => ({
@@ -1414,9 +1434,22 @@ export class StackService {
 			const written = far
 				? asIssues(boxWrittenRules(directory, input.text))
 				: [];
+			// what a key is made with, and what no sentence of this check may hold
+			const seal = serverSeal(
+				this.opts.secrets,
+				row ? this.env.secretValues(row) : [],
+			);
 			const unreadable = (error: unknown): ComposeCheck => {
 				const check = failedCheck(error);
-				return written.length > 0 ? { ...check, issues: written } : check;
+				return written.length > 0
+					? { ...check, issues: written }
+					: {
+							...check,
+							issues: check.issues.map((i) => ({
+								...i,
+								message: seal.hide(hideUserinfo(i.message)),
+							})),
+						};
 			};
 			const compose = this.opts.docker.compose;
 			let raw: Awaited<ReturnType<typeof compose.config>>["model"] | undefined;
@@ -1479,6 +1512,7 @@ export class StackService {
 					: await externalInventory(interpolated.model, this.opts.docker).catch(
 							() => undefined,
 						),
+				seal,
 			});
 			const { flags, ...found } = result;
 			const allowed = row
@@ -1489,6 +1523,7 @@ export class StackService {
 						home: home?.folder,
 						others,
 						panel,
+						seal,
 					})
 				: undefined;
 			const refusals = far
@@ -1544,6 +1579,7 @@ export class StackService {
 			home: string | undefined;
 			others: Footprint[];
 			panel: PanelMount[];
+			seal: Seal;
 		},
 	): Promise<string[] | undefined> {
 		const deployed =
@@ -1583,6 +1619,7 @@ export class StackService {
 						policy: { ...policy, ...(o.home ? { home: o.home } : {}) },
 						others: o.others,
 						panel: o.panel,
+						seal: o.seal,
 					},
 				),
 			),
