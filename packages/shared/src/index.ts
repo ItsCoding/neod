@@ -72,6 +72,7 @@ export * from "./stack-apply.js";
 export * from "./stack-env.js";
 export * from "./stack-risk-keys.js";
 export * from "./stack-risk-text.js";
+export * from "./stack-secrets.js";
 export * from "./stack-templates.js";
 export * from "./stacks.js";
 export * from "./statelock.js";
