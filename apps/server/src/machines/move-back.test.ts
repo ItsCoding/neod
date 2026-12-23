@@ -3,9 +3,15 @@ import { join } from "node:path";
 import { NeoError } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
 import { finished } from "../backups/test-rig.js";
-import { MoveRecovery } from "./move-recovery.js";
-import { type MoveRig, MV, moveRig, NVRAM, TPM } from "./move-rig.js";
-import { envFor, startOriginalDelete } from "./move-start.js";
+import {
+	type MoveRig,
+	MV,
+	moveRig,
+	NVRAM,
+	restartedRecovery,
+	TPM,
+} from "./move-rig.js";
+import { startOriginalDelete } from "./move-start.js";
 
 // Going back, deleting the original, and what protects the original while it is kept (second box, phase 2, milestone 3).
 
@@ -20,14 +26,7 @@ const moved = async (running = false) => {
 	const view = await finished(m.rig.jobs, (await m.move()).jobId);
 	expect(view.state, view.message).toBe("succeeded");
 };
-const recovery = () =>
-	new MoveRecovery({
-		originals: m.rig.machines.originals,
-		activeJobs: () => [],
-		env: (row) => envFor(m.startDeps, row),
-		watch: () => () => {},
-		log: () => {},
-	});
+const recovery = () => restartedRecovery(m);
 const never = () => new Promise<void>(() => {});
 function at(vm: object, method: string, hook: () => void | Promise<void>) {
 	const target = vm as Record<string, (...a: unknown[]) => Promise<unknown>>;

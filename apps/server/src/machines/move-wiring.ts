@@ -60,6 +60,7 @@ export function createMoves(o: MovesOptions): Moves {
 			const view = o.jobs.get(id);
 			return { state: view?.state ?? "unknown", message: view?.message ?? "" };
 		},
+		cancelJob: (id) => o.jobs.cancel(id),
 		boxLabel,
 		rememberSpeed: (from, to, bytesPerSecond) =>
 			writeMoveSpeed(o.db, from, to, bytesPerSecond, o.clock()),

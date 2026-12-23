@@ -7,7 +7,6 @@ import {
 	type MoveEnv,
 	machineThere,
 	onSide,
-	removeTargetVolumes,
 	undoMove,
 } from "./move-ops.js";
 import type { OriginalRow, OriginalStore } from "./originals.js";
@@ -37,7 +36,13 @@ export interface MoveRecoveryDeps {
 }
 
 export type Recovered =
-	"finished" | "undone" | "left" | "waiting" | "carried-on";
+	| "finished"
+	| "undone"
+	| "left"
+	| "waiting"
+	| "carried-on"
+	/** Another party of this process acts on the move now: nothing was done. */
+	| "busy";
 
 export class MoveRecovery {
 	private timer: NodeJS.Timeout | null = null;
@@ -121,8 +126,24 @@ export class MoveRecovery {
 			if (!this.d.originals.get(uuid)) this.stuck.delete(uuid);
 	}
 
-	/** Decides by the facts of both boxes. Public for the tests. */
-	async recover(row: OriginalRow): Promise<Recovered> {
+	/**
+	 * Decides by the facts of both boxes. Public for the tests. The recovery acts on a move only when no other party of this process does
+	 * (`OriginalStore.claim`): a job that is cancelled but still undoes, a job that is between two steps, a deletion of the original. The
+	 * row is read again once the claim is held, so a decision is never taken on a picture that a job has changed since.
+	 */
+	async recover(first: OriginalRow): Promise<Recovered> {
+		const release = this.d.originals.claim(first.uuid);
+		if (!release) return "busy";
+		try {
+			const row = this.d.originals.get(first.uuid);
+			if (!row || row.state === "kept") return "carried-on";
+			return await this.recoverClaimed(row);
+		} finally {
+			release();
+		}
+	}
+
+	private async recoverClaimed(row: OriginalRow): Promise<Recovered> {
 		const env = this.d.env(row);
 		try {
 			const result = await this.decide(env, row);
@@ -178,7 +199,7 @@ export class MoveRecovery {
 			const target = await machineThere(env, env.to, row);
 			if (row.startAfter && target?.state === "stopped")
 				await onSide(env, env.to, () =>
-					env.to.vm.power(row.name, "start"),
+					env.to.vm.power(target.name, "start"),
 				).catch((error: unknown) =>
 					this.d.log(
 						`${row.name} could not be started on ${env.to.label}: ${error instanceof Error ? error.message : "?"}`,
@@ -187,10 +208,14 @@ export class MoveRecovery {
 			return "finished";
 		}
 		if (!there.from && !row.xml) {
-			// the machine had left its box without the move having kept its definition: there is nothing to put back
-			await removeTargetVolumes(env, row);
-			this.d.originals.remove(row.uuid);
-			return "undone";
+			// The machine is on neither box and the row holds no definition (a row that did not survive a power cut, or a write that was
+			// lost). Nothing is deleted on a guess: the disks of the original and of the copy stay, and the owner is told where they are.
+			const disks = row.volumes.map((v) => v.volume).join(", ");
+			this.stuck.set(
+				row.uuid,
+				`The definition of ${row.name} was not kept. neod deleted nothing: its disks${disks ? ` (${disks})` : ""} are on ${env.from.label}${row.targetCreated.length > 0 ? `, and a copy of them is on ${env.to.label}` : ""}. Create the machine again from these disks, or restore it from a backup`,
+			);
+			return "left";
 		}
 		await undoMove(env, row);
 		return "undone";

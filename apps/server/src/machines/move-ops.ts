@@ -1,4 +1,10 @@
-import type { HelperClient, VmDriver } from "@neo/host";
+import {
+	assertDefinitionDisksSelfContained,
+	auditAgentDomain,
+	type HelperClient,
+	hardDiskVolumes,
+	type VmDriver,
+} from "@neo/host";
 import {
 	type BoxId,
 	type FirmwareFile,
@@ -179,17 +185,71 @@ export async function revertFirmware(
 
 // ---- facts ----
 
-/** The machine of this name on a side when it is the one with this UUID; null when the box has none (or another one of that name). */
+/**
+ * The machine with this UUID on a side; null when the box has none. A copy is identified by its UUID, never by its name: the owner may
+ * rename it after the move, and a machine of the same name may be another one. The name is tried first (one call); when it does not
+ * lead to this UUID the box's list is searched by UUID, and the result carries the name the box knows the machine by (`.name`), which
+ * every later call (power, delete) has to use.
+ */
 export async function machineThere(
 	env: MoveEnv,
 	side: MoveSide,
 	row: Pick<OriginalRow, "name" | "uuid">,
 ): Promise<MachineDetail | null> {
-	const found = await onSide(env, side, () => side.vm.get(row.name));
+	const byName = await onSide(env, side, () => side.vm.get(row.name));
+	if (byName && byName.id === row.uuid) return byName;
+	const listed = (await onSide(env, side, () => side.vm.list())).find(
+		(m) => m.id === row.uuid,
+	);
+	if (!listed) return null;
+	const found = await onSide(env, side, () => side.vm.get(listed.name));
 	return found && found.id === row.uuid ? found : null;
 }
 
-const exists = async (
+/**
+ * Refuses a definition that came from another box before it is defined on this one. A box is not trusted: it may have been taken over.
+ * Only what neod itself writes is accepted (the allow-list of a restore: no `qemu:commandline`, host devices, shared folders, disks outside
+ * the machine pool, other loaders); nothing is defined, deleted or started before this passes. `side` is the box that would define it.
+ */
+export async function assertDefinitionAllowed(
+	env: MoveEnv,
+	side: MoveSide,
+	xml: string,
+	sender: MoveSide,
+): Promise<void> {
+	const bridges = (await onSide(env, side, () => side.vm.capabilities()))
+		.bridges;
+	const problems = auditAgentDomain(xml, bridges);
+	if (problems.length > 0)
+		throw new NeoError(
+			"INVALID",
+			`${sender.label} sent a machine definition that neod does not accept (${problems.slice(0, 3).join("; ")}). Nothing was changed on ${side.label}, and the machine stays where it is`,
+		);
+}
+
+/**
+ * Refuses disks that were copied onto this box when a qcow2 image names another file (a backing file, a data file) or is not what its
+ * definition says: libvirt and QEMU (root) would open and relabel that file. The format is what the definition says it is, as the agent of
+ * a box looks at a disk it is going to open.
+ */
+export async function assertDisksSelfContained(
+	side: MoveSide,
+	xml: string,
+): Promise<void> {
+	try {
+		await assertDefinitionDisksSelfContained(side.vm, hardDiskVolumes(xml));
+	} catch (error) {
+		if (error instanceof NeoError && error.code === "INVALID")
+			throw new NeoError(
+				"INVALID",
+				`A disk of the machine is not safe to use on ${side.label}: ${error.message.replace(/^That disk image is not safe to use: /, "")}. Nothing was changed, and the machine stays where it is`,
+			);
+		throw error;
+	}
+}
+
+/** Whether the volume is in the pool of the box, asked of the box itself (the pool is read again, not taken from a list that may be old). */
+export const volumeExists = async (
 	env: MoveEnv,
 	side: MoveSide,
 	pool: string,
@@ -202,6 +262,29 @@ const exists = async (
 	).some((v) => v.name === volume);
 
 /**
+ * Before anything of a copy is deleted: the original's disks are on its box, and the row lists them. A row that looks empty (its list of
+ * disks did not survive) or a disk that is gone means the copy may be the last one: nothing is deleted then, the move waits for the owner.
+ */
+async function assertOriginalIntact(
+	env: MoveEnv,
+	row: OriginalRow,
+	deleting: boolean,
+): Promise<void> {
+	if (!deleting) return;
+	if (row.volumes.length === 0)
+		throw new NeoError(
+			"CONFLICT",
+			`neod does not know the disks of ${row.name} any more, so nothing of its copy on ${env.to.label} is deleted`,
+		);
+	for (const v of row.volumes)
+		if (!(await volumeExists(env, env.from, v.pool, v.volume)))
+			throw new NeoError(
+				"CONFLICT",
+				`The disk ${v.volume} of ${row.name} is not on ${env.from.label}, so the copy on ${env.to.label} may be the only one and is kept`,
+			);
+}
+
+/**
  * Removes the volumes a move made on the target that no machine holds. A volume the machine of the target holds goes with that machine
  * (`deleteMachine` with disks), never alone.
  */
@@ -210,7 +293,7 @@ export async function removeTargetVolumes(
 	row: OriginalRow,
 ): Promise<void> {
 	for (const v of [...row.targetCreated].reverse()) {
-		if (!(await exists(env, env.to, v.pool, v.volume))) continue;
+		if (!(await volumeExists(env, env.to, v.pool, v.volume))) continue;
 		const holders = await onSide(env, env.to, () =>
 			env.to.vm.volumeHolders(v.pool as never, v.volume),
 		);
@@ -295,9 +378,14 @@ export async function undoMove(
 		env.originals.update(row.uuid, { state: "kept" });
 		return "target-runs";
 	}
+	await assertOriginalIntact(
+		env,
+		row,
+		target !== null || row.targetCreated.length > 0,
+	);
 	if (target)
 		await onSide(env, env.to, () =>
-			env.to.vm.deleteMachine(row.name, { deleteDisks: true }),
+			env.to.vm.deleteMachine(target.name, { deleteDisks: true }),
 		);
 	await revertFirmware(env, env.to, row.name, row.uuid).catch(
 		(error: unknown) =>
@@ -361,7 +449,7 @@ export async function goBack(
 	opts: { signal?: AbortSignal; waitMs?: number } = {},
 ): Promise<{ started: boolean }> {
 	for (const v of row.volumes)
-		if (!(await exists(env, env.from, v.pool, v.volume)))
+		if (!(await volumeExists(env, env.from, v.pool, v.volume)))
 			throw new NeoError(
 				"CONFLICT",
 				`The disk ${v.volume} of the original is not on ${env.from.label} any more, so the machine cannot go back and the copy on ${env.to.label} is left alone`,
@@ -372,7 +460,7 @@ export async function goBack(
 	try {
 		if (target && target.state !== "stopped") {
 			wasRunning = target.state === "running";
-			await shutDownClean(env, env.to, row.name, {
+			await shutDownClean(env, env.to, target.name, {
 				...opts,
 			});
 			target = await machineThere(env, env.to, row);
@@ -384,7 +472,7 @@ export async function goBack(
 	}
 	if (target)
 		await onSide(env, env.to, () =>
-			env.to.vm.deleteMachine(row.name, { deleteDisks: true }),
+			env.to.vm.deleteMachine(target.name, { deleteDisks: true }),
 		);
 	await removeTargetVolumes(env, row);
 	await defineOriginal(env, row);
@@ -408,13 +496,24 @@ export async function deleteOriginal(
 	env: MoveEnv,
 	row: OriginalRow,
 ): Promise<void> {
-	if (await onSide(env, env.from, () => env.from.vm.get(row.name)))
+	if (
+		(await machineThere(env, env.from, row)) ||
+		(await onSide(env, env.from, () => env.from.vm.get(row.name)))
+	)
 		throw new NeoError(
 			"CONFLICT",
 			`${row.name} is defined on ${env.from.label} again: it is not an original`,
 		);
+	// The original is the last copy when the machine on the other box is gone (the owner deleted it first): then it is not deleted. This
+	// is asked of the box itself and by UUID (the copy may have been renamed). A deletion that is already under way (`deleting`) is carried
+	// on: part of the disks are gone and only the owner can say what is right then.
+	if (row.state !== "deleting" && !(await machineThere(env, env.to, row)))
+		throw new NeoError(
+			"CONFLICT",
+			`${row.name} is not on ${env.to.label} any more, so its original on ${env.from.label} is the only copy and is kept. Go back to it, or keep it`,
+		);
 	for (const v of row.volumes) {
-		if (!(await exists(env, env.from, v.pool, v.volume))) continue;
+		if (!(await volumeExists(env, env.from, v.pool, v.volume))) continue;
 		const holders = await onSide(env, env.from, () =>
 			env.from.vm.volumeHolders(v.pool as never, v.volume),
 		);

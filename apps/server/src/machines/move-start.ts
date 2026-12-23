@@ -161,5 +161,35 @@ export async function startOriginalDelete(
 			"UNAVAILABLE",
 			`${info?.name ?? deps.boxLabel(row.fromBox)} is offline`,
 		);
-	await deleteOriginal(envFor(deps, row), row);
+	// the box the copy is on must answer too: the original is deleted only when the copy is seen to be there
+	const to = deps.box(row.toBox);
+	if (!to?.online)
+		throw new NeoError(
+			"UNAVAILABLE",
+			`${to?.name ?? deps.boxLabel(row.toBox)} is offline, so it cannot be checked that the copy is there. The original is kept`,
+		);
+	// Nobody else acts on this move meanwhile (going back, the recovery); the machine is held against the other actions of the panel.
+	const release = deps.machines.originals.claim(row.uuid);
+	if (!release)
+		throw new NeoError(
+			"CONFLICT",
+			`Something else is working on the move of ${row.name} right now`,
+		);
+	try {
+		const held = await deps.machines.hold(row.name, "move");
+		try {
+			// read again under the claim: the move may have gone back since the check above
+			const fresh = deps.machines.originals.get(row.uuid);
+			if (fresh?.state !== "kept")
+				throw new NeoError(
+					"CONFLICT",
+					`The move of ${row.name} changed, so its original is not deleted`,
+				);
+			await deleteOriginal(envFor(deps, fresh), fresh);
+		} finally {
+			held();
+		}
+	} finally {
+		release();
+	}
 }

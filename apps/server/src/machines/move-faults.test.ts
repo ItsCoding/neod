@@ -6,9 +6,15 @@ import { afterEach, describe, expect, test } from "vitest";
 import { finished } from "../backups/test-rig.js";
 import { BoxLeftovers } from "../boxes/leftovers.js";
 import { readLeftovers } from "../jobs/leftovers.js";
-import { MoveRecovery } from "./move-recovery.js";
-import { type MoveRig, MV, moveRig, NVRAM, TPM } from "./move-rig.js";
-import { envFor } from "./move-start.js";
+import {
+	liveRecovery,
+	type MoveRig,
+	MV,
+	moveRig,
+	NVRAM,
+	restartedRecovery,
+	TPM,
+} from "./move-rig.js";
 
 // A move with a failure injected at every step, an abort at every step, a panel that dies at every step, and a box that goes away at
 // every step (second box, phase 2, milestone 3). Each test ends with the promise of the milestone: the machine is defined on exactly one
@@ -281,23 +287,37 @@ describe("a failure injected at every step", () => {
 	});
 });
 
+/** From the retire on the move finishes whatever is asked: a cancel is refused (see `JobContext.uncancellable`). */
+const PAST_NO_RETURN = new Set(["retire", "define", "commit", "start"]);
+
 describe("a move that is cancelled at every step", () => {
 	test.each(POINTS.filter((p) => !p.lost))("$id", async (p) => {
 		m = await moveRig({ running: p.running });
+		let refused: unknown = null;
 		p.install(m, async () => {
-			await m.rig.jobs.cancel(activeJob());
+			try {
+				await m.rig.jobs.cancel(activeJob());
+			} catch (error) {
+				refused = error;
+			}
 		});
 		const job = await start(p.backup);
 		const view = await finished(m.rig.jobs, job.jobId);
-		expect(view.state).toBe("cancelled");
-		// before the point of no return the cancel takes the move back; after it, the move is finished (the copy is complete and checked)
-		const d = await defined();
-		expect(d.source !== d.target).toBe(true);
-		await exactlyOne(d.source ? "source" : "target");
-		if (d.target)
+		if (PAST_NO_RETURN.has(p.id)) {
+			// the cancel is refused and the job finishes the move: no "Cancelled" is shown for a machine that arrives
+			expect(refused).toMatchObject({ code: "CONFLICT" });
+			expect(view.state, view.message).toBe("succeeded");
+			await exactlyOne("target");
 			expect(m.rig.machines.originals.get(m.uuid)).toMatchObject({
 				state: "kept",
 			});
+			return;
+		}
+		expect(refused).toBeNull();
+		expect(view.state).toBe("cancelled");
+		// before the point of no return the cancel takes the move back
+		await exactlyOne("source");
+		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
 	});
 });
 
@@ -372,14 +392,7 @@ describe("a backup first", () => {
 });
 
 describe("a panel that dies at every step (the recovery decides by the facts)", () => {
-	const recovery = () =>
-		new MoveRecovery({
-			originals: m.rig.machines.originals,
-			activeJobs: () => [],
-			env: (row) => envFor(m.startDeps, row),
-			watch: () => () => {},
-			log: () => {},
-		});
+	const recovery = () => restartedRecovery(m);
 
 	test.each(POINTS.filter((p) => !p.lost))("$id", async (p) => {
 		dies = true;
@@ -418,14 +431,7 @@ describe("a panel that dies at every step (the recovery decides by the facts)", 
 });
 
 describe("a box that goes away at every step", () => {
-	const recovery = () =>
-		new MoveRecovery({
-			originals: m.rig.machines.originals,
-			activeJobs: () => [],
-			env: (row) => envFor(m.startDeps, row),
-			watch: () => () => {},
-			log: () => {},
-		});
+	const recovery = () => liveRecovery(m);
 	const away: Hook = () => {
 		m.box.setAway(true);
 		throw new NeoError("UNAVAILABLE", "the box went away");
@@ -520,13 +526,7 @@ describe("the disks of the target leave the leftover list at the point of no ret
 		await s.sweep();
 		// never deleted on a guess
 		expect(await names(m.dst)).toContain(DISK);
-		await new MoveRecovery({
-			originals: m.rig.machines.originals,
-			activeJobs: () => [],
-			env: (row) => envFor(m.startDeps, row),
-			watch: () => () => {},
-			log: () => {},
-		}).sweep();
+		await restartedRecovery(m).sweep();
 		expect(await names(m.dst)).not.toContain(DISK);
 		await exactlyOne("source");
 	});
@@ -604,13 +604,7 @@ describe("a move from box 2 to box 1", () => {
 		m.box.setAway(false);
 		for (let i = 0; i < 200 && m.box.connection.state.link !== "online"; i++)
 			await new Promise((r) => setTimeout(r, 10));
-		const recovery = new MoveRecovery({
-			originals: m.rig.machines.originals,
-			activeJobs: () => [],
-			env: (row) => envFor(m.startDeps, row),
-			watch: () => () => {},
-			log: () => {},
-		});
+		const recovery = liveRecovery(m);
 		await recovery.sweep();
 		await exactlyOne("source");
 		expect(await names(m.dst)).not.toContain(DISK);

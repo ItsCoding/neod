@@ -19,8 +19,15 @@ import {
 	type MoveJobDeps,
 } from "../jobs/kinds/machine-move.js";
 import type { JobImpl } from "../jobs/service.js";
+import { MoveRecovery } from "./move-recovery.js";
 import { readMoveSpeed, writeMoveSpeed } from "./move-speed.js";
-import { type MoveStartDeps, startMove, startMoveBack } from "./move-start.js";
+import {
+	envFor,
+	type MoveStartDeps,
+	startMove,
+	startMoveBack,
+} from "./move-start.js";
+import { OriginalStore } from "./originals.js";
 
 // Two boxes for the tests of a move: box 1 (a mock host, with its own firmware helper) and box 2 (the real agent in this process behind a
 // pipe, with its own firmware helper), a composite driver over both, the backup rig with its machine service and jobs, and the move jobs.
@@ -146,6 +153,7 @@ export function moveDeps(o: {
 			const view = rig.jobs.get(id);
 			return { state: view?.state ?? "unknown", message: view?.message ?? "" };
 		},
+		cancelJob: (id) => rig.jobs.cancel(id),
 		boxLabel: (id) => (id === "local" ? "box 1" : "box 2"),
 		rememberSpeed: (from, to, bps) =>
 			writeMoveSpeed(rig.db, from, to, bps, rig.now.value),
@@ -269,4 +277,34 @@ export async function moveRig(o: MoveRigOptions = {}): Promise<MoveRig> {
 			await box.stop();
 		},
 	};
+}
+
+/**
+ * The recovery of a panel that was restarted: a new process has none of the claims the old one held (`OriginalStore.claim` lives in
+ * memory), and none of its jobs. The tests of a panel that "dies" use this one; the tests of a recovery that runs next to a live job use
+ * `liveRecovery`.
+ */
+export function restartedRecovery(m: MoveRig): MoveRecovery {
+	return new MoveRecovery({
+		originals: new OriginalStore(m.rig.db),
+		activeJobs: () => [],
+		env: (row) => envFor(m.startDeps, row),
+		watch: () => () => {},
+		log: () => {},
+	});
+}
+
+/** The recovery of the panel that runs the job: the same store (the same claims), so it sees what the job holds. */
+export function liveRecovery(
+	m: MoveRig,
+	log: (line: string) => void = () => {},
+): MoveRecovery {
+	return new MoveRecovery({
+		originals: m.rig.machines.originals,
+		// what the wiring gives it: the jobs whose row is active (a cancelled job is no longer in that list while it still undoes)
+		activeJobs: () => m.rig.jobs.list({ active: true }).map((j) => j.id),
+		env: (row) => envFor(m.startDeps, row),
+		watch: () => () => {},
+		log,
+	});
 }
