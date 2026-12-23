@@ -50,15 +50,59 @@ export const hostPattern = (address: string, port: number): string =>
 
 const SAFE = /^[A-Za-z0-9_@%+=:,./-]+$/;
 
+/** `[name, value]` pairs of ssh options: the one list `sshOptions` (as `-o Name=value`) and the config of a saved server draw on. */
+export type SshOption = readonly [name: string, value: string];
+
+/** Login: no agent, the one key, no prompts. */
+export const STRICT_LOGIN_OPTIONS: readonly SshOption[] = [
+	["BatchMode", "yes"],
+	["IdentitiesOnly", "yes"],
+	["IdentityAgent", "none"],
+	["PreferredAuthentications", "publickey"],
+	["StrictHostKeyChecking", "yes"],
+];
+
+/** Trust: only the given known_hosts file, no lookups of any other kind. */
+export const STRICT_TRUST_OPTIONS: readonly SshOption[] = [
+	["GlobalKnownHostsFile", "/dev/null"],
+	["CheckHostIP", "no"],
+	["UpdateHostKeys", "no"],
+	["VerifyHostKeyDNS", "no"],
+];
+
+/** Nothing leaves the connection and nothing runs locally: no forwarding of any kind, no multiplexing, quiet. */
+export const STRICT_CLOSED_OPTIONS: readonly SshOption[] = [
+	["ForwardAgent", "no"],
+	["ForwardX11", "no"],
+	["ClearAllForwardings", "yes"],
+	["PermitLocalCommand", "no"],
+];
+
+/** Timeouts and quiet logging. */
+export const STRICT_LINK_OPTIONS: readonly SshOption[] = [
+	["ControlMaster", "no"],
+	["ControlPath", "none"],
+	["LogLevel", "ERROR"],
+	["ConnectTimeout", "10"],
+	["ServerAliveInterval", "15"],
+	["ServerAliveCountMax", "4"],
+];
+
+/** `ssh-rsa` is the key type, and as a signature algorithm it means RSA with SHA-1, which current OpenSSH servers no longer offer. */
+export function hostKeyAlgorithmsOf(hostKey: string | null): string | null {
+	const storedType = hostKey?.split(" ")[0] ?? null;
+	return storedType === "ssh-rsa" ? "rsa-sha2-512,rsa-sha2-256" : storedType;
+}
+
+const asArgs = (options: readonly SshOption[]): string[] =>
+	options.flatMap(([name, value]) => ["-o", `${name}=${value}`]);
+
 /** The options every call has: ssh does not read a config file, forwards nothing, never asks, trusts only the given known_hosts. */
 export function sshOptions(
 	conn: Pick<RemoteConn, "port" | "hostKey">,
 	files: { keyFile: string; knownHostsFile: string },
 ): string[] {
-	const storedType = conn.hostKey?.split(" ")[0] ?? null;
-	// `ssh-rsa` is the key type, and as a signature algorithm it means RSA with SHA-1, which current OpenSSH servers no longer offer
-	const hostKeyType =
-		storedType === "ssh-rsa" ? "rsa-sha2-512,rsa-sha2-256" : storedType;
+	const hostKeyType = hostKeyAlgorithmsOf(conn.hostKey);
 	return [
 		"-F",
 		"/dev/null",
@@ -66,51 +110,17 @@ export function sshOptions(
 		String(conn.port),
 		"-i",
 		files.keyFile,
-		"-o",
-		"BatchMode=yes",
-		"-o",
-		"IdentitiesOnly=yes",
-		"-o",
-		"IdentityAgent=none",
-		"-o",
-		"PreferredAuthentications=publickey",
-		"-o",
-		"StrictHostKeyChecking=yes",
+		...asArgs(STRICT_LOGIN_OPTIONS),
 		"-o",
 		`UserKnownHostsFile=${files.knownHostsFile}`,
-		"-o",
-		"GlobalKnownHostsFile=/dev/null",
-		"-o",
-		"CheckHostIP=no",
-		"-o",
-		"UpdateHostKeys=no",
-		"-o",
-		"VerifyHostKeyDNS=no",
+		...asArgs(STRICT_TRUST_OPTIONS),
 		...(hostKeyType ? ["-o", `HostKeyAlgorithms=${hostKeyType}`] : []),
-		"-o",
-		"ForwardAgent=no",
-		"-o",
-		"ForwardX11=no",
-		"-o",
-		"ClearAllForwardings=yes",
-		"-o",
-		"PermitLocalCommand=no",
+		...asArgs(STRICT_CLOSED_OPTIONS),
 		"-o",
 		"ProxyCommand=none",
 		"-o",
 		"ProxyJump=none",
-		"-o",
-		"ControlMaster=no",
-		"-o",
-		"ControlPath=none",
-		"-o",
-		"LogLevel=ERROR",
-		"-o",
-		"ConnectTimeout=10",
-		"-o",
-		"ServerAliveInterval=15",
-		"-o",
-		"ServerAliveCountMax=4",
+		...asArgs(STRICT_LINK_OPTIONS),
 	];
 }
 

@@ -54,7 +54,8 @@ const FLAGS_PANEL = [
 	"--no-cloudflared",
 	"--no-netflows",
 ];
-const FLAGS_BOX = "--allow-tcg --skip-bridge --no-tailscale";
+// --no-docker: Docker on a box is worker-docker.test.ts; here it would only add its download to the run.
+const FLAGS_BOX = "--allow-tcg --skip-bridge --no-tailscale --no-docker";
 const MIB = 1024 * 1024;
 const ARCH = "arm64";
 const ROOT = "/var/lib/neo-update";

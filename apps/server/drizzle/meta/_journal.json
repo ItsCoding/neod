@@ -526,6 +526,20 @@
 			"when": 1793500082000,
 			"tag": "0085_machine_original",
 			"breakpoints": true
+		},
+		{
+			"idx": 75,
+			"version": "6",
+			"when": 1793500086000,
+			"tag": "0086_box_docker",
+			"breakpoints": true
+		},
+		{
+			"idx": 76,
+			"version": "6",
+			"when": 1793500086500,
+			"tag": "0088_ssh_server",
+			"breakpoints": true
 		}
 	]
 }

@@ -1,4 +1,5 @@
 import type { Duplex, Readable, Writable } from "node:stream";
+import type { IPty } from "@lydell/node-pty";
 import type {
 	BootDevice,
 	BoxId,
@@ -30,11 +31,20 @@ import type {
 	TerminalTarget,
 	VideoModel,
 } from "@neo/shared";
+import type { BoxedDocker } from "./box/boxed-docker.js";
 import type { ClaudeReadOptions, ClaudeReadResult } from "./claude-read.js";
 import type { VolumeReadSpec } from "./docker/volume-read.js";
 import type { LanDriver } from "./lan.js";
 import type { PasteStored, PasteStoreOptions } from "./paste.js";
 import type { NeoUnit } from "./real/units.js";
+import type { ServerFacts } from "./remote/server-key-install.js";
+import type {
+	HostKeyProbe,
+	ServerAuthReport,
+	ServerEndpoint,
+	ServerHop,
+	ServerPlace,
+} from "./remote/server-ssh.js";
 import type { RemoteServerDriver } from "./remote/types.js";
 import type {
 	ReverseTunnelOptions,
@@ -259,6 +269,23 @@ export interface ResolvedTerminalTarget {
 	 * the target is a VM, reached with the vault's key.
 	 */
 	pinned?: PinnedSshTarget;
+	/**
+	 * A saved ssh server: reached through the generated ssh config of `remote/server-ssh.ts` (its key and pinned host key, and a jump
+	 * host when it has one). `host`, `port` and `user` repeat the endpoint's. Only sessions, pasted files and the sftp subsystem run over it.
+	 */
+	server?: ResolvedServer;
+}
+
+/** How a saved server is reached, and where its sessions live. */
+export interface ResolvedServer {
+	endpoint: ServerEndpoint;
+	/** `tmux`: in neod's own tmux server on the server (as a machine's). `neod`: an `ssh -tt` login shell kept by this process. */
+	keep: "tmux" | "neod";
+	/** The owner's name for the server and for its jump host, for the sentences of a failure (`web-02`); the address when missing. */
+	label?: string;
+	jumpLabel?: string;
+	/** Told what a login with a saved password came to (once per login check), before the calls that wait for it go on. */
+	report?: (r: ServerAuthReport) => void;
 }
 
 /** The terminal key of a box and the host key it is pinned to. The private key is never logged and never put in a message. */
@@ -346,6 +373,11 @@ export interface TerminalDriver {
 	targets?(): Promise<TerminalTarget[]>;
 	/** Gives a driver that has none the resolver of VM targets (the app builds it once the machines are known). */
 	useResolver?(resolver: TerminalTargetResolver): void;
+	/**
+	 * Ends the shells neod keeps itself for a target (a saved server without tmux), or only the one named; returns their ids.
+	 * Nothing is asked of the server for it, so it works for one that is gone or refuses.
+	 */
+	endKept?(target: string, id?: string): string[];
 	/** Shutdown: ends the programs still attached and resolves once their key files are gone. Sessions on the host live on. */
 	drain?(): Promise<void>;
 	/**
@@ -386,6 +418,55 @@ export interface TerminalDriver {
 	 * opens nothing new on the machine: one ssh connection per call, closed when the command ends.
 	 */
 	spawnRemote?(options: SpawnRemoteOptions): Promise<RemoteProcess>;
+	/**
+	 * Opens the sftp subsystem of a saved server (`target` is `srv-...`) over its generated ssh config: binary pipes (the SFTP client of
+	 * `sftp/` speaks over them), `exited` resolving once the process and its key files are gone. Only a saved server has one; anything
+	 * else is refused. ssh itself failing (no route, refused key, a changed host key) shows in `exited.failure`.
+	 */
+	openSftp?(target: string): Promise<RemoteProcess>;
+}
+
+/** What a login with a saved password of one of these calls came to; see `ServerAuthReport`. */
+export type ServerReportHandler = (report: ServerAuthReport) => void;
+
+/** Putting neod's key on a saved server, logging in once with the account's password. */
+export interface SshServerKeyInstall {
+	/** The server (its host key is the pin) and its jump host. */
+	target: ServerPlace & { hostKey: string; jump?: ServerHop };
+	/** What the owner calls the server and its jump host, for the sentences. */
+	name?: string;
+	jumpName?: string;
+	/** Typed now (a string), or a saved one with its login gate. Never kept, never in argv, env, a log or a message. */
+	password: string | { saved: () => string | null; gate: string };
+	/** `<type> <base64>` of the public key. */
+	publicKeyLine: string;
+	/** `neod-<id>`: how neod finds its line again. */
+	comment: string;
+	report?: ServerReportHandler;
+}
+
+/**
+ * The saved ssh servers, as far as neod's server side needs them beyond terminal sessions and files. Every call goes through
+ * the login gates of the saved passwords. Failures: `probe` returns them, `installKey` throws a `NeoError` with the sentence,
+ * `test` and `removeKey` throw a `RemoteError` (`serverFailureText` makes its sentence) or a `NeoError`.
+ */
+export interface SshServerDriver {
+	/** First contact: the host key and the offered login methods; sends no secret to the server. */
+	probe(
+		target: ServerPlace & { jump?: ServerHop },
+		report?: ServerReportHandler,
+	): Promise<HostKeyProbe>;
+	installKey(call: SshServerKeyInstall): Promise<void>;
+	test(
+		endpoint: ServerEndpoint,
+		report?: ServerReportHandler,
+	): Promise<ServerFacts>;
+	/** Takes neod's line (the one that ends in `comment`) out of the account's `authorized_keys`. */
+	removeKey(
+		endpoint: ServerEndpoint,
+		comment: string,
+		report?: ServerReportHandler,
+	): Promise<"removed" | "absent">;
 }
 
 /** One command of the Assistant's host shell (`HostShell.run`). */
@@ -1248,6 +1329,12 @@ export interface ExecStreamSpec {
 	stderrMaxBytes?: number;
 }
 
+/** A program under a pseudo-terminal, as node-pty gives it: a shell in a container, on this host or on another box. */
+export type ShellPty = Pick<
+	IPty,
+	"onData" | "onExit" | "write" | "resize" | "pause" | "resume" | "kill"
+>;
+
 /** The only way neo talks to Docker (D1):the `docker` and `docker compose` CLIs, never the Engine socket. */
 export interface DockerDriver {
 	info(): Promise<DockerInfo>;
@@ -1309,7 +1396,15 @@ export interface DockerDriver {
 			at: number;
 			text: string;
 		}) => void,
-	): { stop(): void; done: Promise<void> };
+	): {
+		stop(): void;
+		done: Promise<void>;
+		/**
+		 * A driver of another box only: settles when the box has answered that its logs follow, and rejects (as `done` does)
+		 * when it did not. This server's own Docker is just there, so its driver has no such thing.
+		 */
+		started?: Promise<void>;
+	};
 	runOnce(spec: RunOnceSpec): Promise<{ code: number }>;
 	/**
 	 * `runOnce` for a container whose stdout is DATA (the bytes of a file restic dumps): the caller reads `stdout` as a stream, so it
@@ -1532,7 +1627,10 @@ export interface HostDrivers {
 	hardware: HardwareDriver;
 	terminal: TerminalDriver;
 	vm: VmDriver;
+	/** This server's own Docker. */
 	docker: DockerDriver;
+	/** `docker` and the Docker of the other boxes: only what shows or operates containers, images, volumes and networks uses it. */
+	dockers: BoxedDocker;
 	tailscale: TailscaleDriver;
 	helper: HelperClient;
 	caddy: CaddyAdmin;
@@ -1546,4 +1644,6 @@ export interface HostDrivers {
 	shell?: HostShell;
 	/** Other servers over SSH (B6): the host's ssh, ssh-keyscan and rsync, or a fake server in the mock host. */
 	remote?: RemoteServerDriver;
+	/** The saved ssh servers: the host's ssh, or the pretend computers of the mock host. */
+	sshServers?: SshServerDriver;
 }

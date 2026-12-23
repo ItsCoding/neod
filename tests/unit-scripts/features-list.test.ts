@@ -36,7 +36,8 @@ const ACTIVITY = ["activity"];
 const ASSISTANT = ["assistant"];
 
 // Features the owner switches on by hand (NEO_FEATURES in /etc/neo/neo.env): in no default list of the installer, new or old.
-const OPT_IN = ["vscode"];
+// `terminal.servers` stays off until there are screens for the saved servers (slice S2).
+const OPT_IN = ["vscode", "terminal.servers"];
 
 describe("the default feature list of the installer", () => {
 	const all = listOf("NEO_ALL_FEATURES");
@@ -52,7 +53,7 @@ describe("the default feature list of the installer", () => {
 		);
 		expect(missing).toEqual([]);
 	});
-	test("an opt-in feature (VS Code) is in no default list, so an install never turns it on and a hand-edited list keeps it", () => {
+	test("an opt-in feature is in no default list, so an install never turns it on and a hand-edited list keeps it", () => {
 		for (const name of [
 			"NEO_ALL_FEATURES",
 			"NEO_3_FEATURES",

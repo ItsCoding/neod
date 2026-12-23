@@ -3,6 +3,7 @@ import type { PtyAttachment, TerminalDriver } from "@neo/host";
 import {
 	ClientFrame,
 	type DeviceInfo,
+	isServerTarget,
 	type ServerFrame,
 	SessionId,
 	TERMINAL_CLOSE,
@@ -351,7 +352,9 @@ export function registerTerminalWs(
 		// reconcile already in flight may predate the exit); a tmux detach or a dropped ssh leaves it alive.
 		const ptyExited = async (code: number | null) => {
 			exited = { code };
-			await registry.reconcile({ fresh: true }).catch(() => {});
+			// The saved servers are waited for only when this session is on one: a slow one holds up no other tab.
+			const servers = isServerTarget(registry.get(id)?.target ?? "");
+			await registry.reconcile({ fresh: true, servers }).catch(() => {});
 			if (closed) return;
 			const current = registry.get(id);
 			if (!current || current.state === "ended") {

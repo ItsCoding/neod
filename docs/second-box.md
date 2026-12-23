@@ -136,6 +136,62 @@ back), it compares the two releases.
 - **Once, after this update:** terminal access that was set up for a machine of the second box while it was on that box's NAT
   network: remove it on the machine's page and set it up again.
 
+## Docker on the second box
+
+The second box gets Docker the same way the first one has it: with the setup command when you add it, and, for a box you added
+before, with the update that brings this release. neod installs it in no other way; a run of `install.sh` by hand on the second
+box installs it too, unless you add `--no-docker`. While Docker should be there and does not answer, the box's card says "Docker
+on box-2 is not answering yet." (with your box's name). A box without Docker by choice says nothing.
+
+- **Machines keep running.** The firewall rules go in before the Docker package, so a machine on the bridge `br0` keeps its
+  network. The update takes a few minutes longer than usual, and the box needs to reach `download.docker.com`. If Docker cannot
+  be installed, the update fails, the box goes back to its old release and the card shows why. What was already done stays: the
+  agent's account remains in the group `docker`, and a Docker you had keeps neod's firewall rules.
+- **If a machine on the second box has lost its network**, run `sudo iptables -P FORWARD ACCEPT` on that box. Docker sets this
+  policy to drop, and it stays so when Docker is stopped. Do not run `neo-docker-firewall.sh remove` while the policy is `DROP`:
+  its rules are what lets the machines through, so removing them cuts the machines off. Stopping the unit
+  `neo-docker-firewall` changes no rule. If Docker has to go, then run `sudo systemctl disable --now docker.service docker.socket`,
+  change the line `NEO_DOCKER=1` in `/etc/neo/neo.env` to `NEO_DOCKER=0` (add the line if there is none; otherwise the next update
+  starts Docker again) and reboot the box.
+- **What this means for safety.** The agent's account on the second box is in the group `docker`, which is the same as root on
+  that computer. **Whoever controls the first box can get root on the second.**
+- **Address ranges.** A box you add now gets the Docker address ranges of the first box. A box added earlier gets the defaults.
+  If one of them is already in use on your network, or you changed them on the first box, put `NEO_DOCKER_POOL`,
+  `NEO_DOCKER_PROXY_SUBNET` and `NEO_DOCKER_LAN_SUBNET` into `/etc/neo/neo.env` on the second box before you update.
+- **A second box without Docker.** Put `NEO_DOCKER=0` into `/etc/neo/neo.env` on the second box before the update (for a new
+  box, add `--no-docker` to the end of the setup command). This works after a failed try too: the next run takes the agent's
+  account out of the group `docker` again. If `neo.env` already has a line `NEO_DOCKER=1` (the try got as far as installing
+  Docker), change that line to `NEO_DOCKER=0` instead of adding a second one: the first line counts. If you remove Docker from
+  the box, `docker-ce-cli` included, the next update records `NEO_DOCKER=0` as well; while the `docker` command is still there,
+  set `NEO_DOCKER=0` yourself. Delete that line if a later update should install Docker again.
+- **Docker you installed yourself** is used as it is when it is 28.0 or newer with Compose 2.33 or newer; older versions
+  (Debian's `docker.io` among them) make the update fail. neod adds log rotation and address ranges to
+  `/etc/docker/daemon.json` where they are missing and then restarts Docker: without `live-restore` your containers stop, and
+  only those with the restart policy `always` or `unless-stopped` come back by themselves. Its firewall also keeps your
+  containers off your LAN and tailnet (DNS stays open), even when `daemon.json` did not change.
+- **Removing neod** from the second box keeps Docker, its containers and volumes, and what is in `/srv/stacks`.
+
+### Using it from the first box
+
+The Assistant (and Claude Code over MCP) lists the containers, images, volumes and networks of both boxes and says which box each
+one is on. It can read a container's log, start, stop and restart a container, run a command in one, pull and prune images and
+delete volumes on the second box. To change something or run something there, it has to name the box, also when only that box has
+the name, and the approval you are asked for shows the box. A shell in a container of the second box opens from the Terminal
+app, also while the box's own terminal is switched off. It needs the access level of the host's terminal. The Docker pages of
+the panel still show the first box only, and apps (stacks) cannot be put on the second box yet.
+
+Logs and shells that are open on the second box take memory there for as long as they are open, so at most 8 of them can be open
+at once, logs and shells together. The next one is refused: close a log view or a terminal shell and try again. A log stays open
+for a few seconds after its view is closed.
+
+While the second box is away, its last lists are still shown, marked as away with the time each was seen, and nothing on it can
+be changed. A second box that hangs holds each of the first box's lists up once, for a few seconds, and not again until it
+answers.
+
+A command in a container of the second box can run for at most 120 seconds. To pull a private image there, the registry login you
+entered on the first box is sent to the second box for that one pull and is not kept there. Whoever controls the second box could
+still keep it, so **use a read-only registry token** for the registries you pull from there.
+
 ## Backing up and restoring machines of the second box
 
 A machine on the second box is backed up like one on the first: **Backups** lists it, the schedule and the retention are the same,

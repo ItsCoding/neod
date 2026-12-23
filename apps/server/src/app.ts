@@ -259,6 +259,8 @@ import { SecretStore } from "./secrets/store.js";
 import { readDropSettings } from "./settings/drop.js";
 import { SLEEP_PATHS, StackSleep } from "./sleep/service.js";
 import { createSpeedtest } from "./speedtest/wire.js";
+import type { ServerTerminalTargets } from "./ssh-servers/targets.js";
+import { wireSshServers } from "./ssh-servers/wiring.js";
 import { HomeBinds } from "./stacks/home-binds.js";
 import {
 	LanSubnets,
@@ -406,6 +408,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	let terminalTargets: TerminalTargets | undefined;
 	// The boxes come later too: a box is a terminal target by its id, with its own account.
 	let boxTerminal: BoxTerminalTargets | undefined;
+	// The saved ssh servers too.
+	let serverTargets: ServerTerminalTargets | undefined;
 	// ... and the boxes themselves: a job in a process of its own is given what it takes to reach the boxes its machines live on.
 	let boxCredentials: ((ids: BoxId[]) => BoxCredentials) | undefined;
 	const terminal =
@@ -415,7 +419,11 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			driver: deps.host.terminal,
 			user: config.loginUser ?? "neo",
 			userFor: (target) =>
-				terminalTargets?.userOf(target) ?? boxTerminal?.userOf(target),
+				terminalTargets?.userOf(target) ??
+				boxTerminal?.userOf(target) ??
+				serverTargets?.userOf(target),
+			serverBlocked: (target) => serverTargets?.blocked(target) ?? false,
+			noteSession: (target, error) => serverTargets?.noteSession(target, error),
 			clock: deps.clock,
 			scrollbackLines: () => readTerminalSettings(deps.db).scrollbackLines,
 			onError: (error) =>
@@ -974,6 +982,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		dockerServices = new DockerServices({
 			db: deps.db,
 			docker: deps.host.docker,
+			boxes: deps.host.dockers,
 			jobs,
 			secrets,
 			clock: deps.clock,
@@ -1345,8 +1354,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				: {}),
 		});
 		icloud = wired;
+		// Not waited for: a container stuck on a NAS that is off stops only when the NAS answers, and the start would fail.
 		app.addHook("onReady", async () => {
-			await wired.sweep().catch(failed("icloud container sweep failed"));
+			void wired.sweep().catch(failed("icloud container sweep failed"));
 		});
 	}
 	// The Google Photos import: jobs that run a confined worker over a Takeout folder; no backup item, no secret.
@@ -1396,8 +1406,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		attentionSources.push(() =>
 			takeoutAttention(wired.store, { icloudLastRunAt: wired.icloudLastRunAt }),
 		);
+		// Not waited for, like the iCloud sweep.
 		app.addHook("onReady", async () => {
-			await wired.service
+			void wired.service
 				.sweep()
 				.catch(failed("takeout container sweep failed"));
 		});
@@ -1709,6 +1720,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			publishing,
 			jobs,
 			docker: deps.host.docker,
+			dockers: deps.host.dockers,
 			ipam: new ProxyIpam(deps.db, stackRoots.proxySubnet ?? "172.30.0.0/16"),
 			assertLocalFolder: (dir) => assertLocalFolder(dir, MOUNT_ROOT),
 			clock: deps.clock,
@@ -2713,6 +2725,24 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			why === "removed" ? terminal.endTarget(id) : terminal.closeTarget(id),
 		);
 	}
+	// Saved ssh servers (Terminal > Servers) are terminal targets as well, next to everything above.
+	const sshServers =
+		terminalOn && deps.host.sshServers
+			? wireSshServers({
+					db: deps.db,
+					secrets,
+					dataKey: deps.dataKey,
+					clock: deps.clock,
+					driver: deps.host.sshServers,
+					sessions: () => terminal,
+				})
+			: undefined;
+	if (sshServers) {
+		serverTargets = sshServers.targets;
+		deps.host.terminal.useResolver?.(
+			new TerminalResolvers(terminalTargets, boxTerminal, serverTargets),
+		);
+	}
 	if (boxesParts) {
 		app.addHook("onReady", async () => boxesParts.start());
 		app.addHook("onClose", async () => boxesParts.stop());
@@ -3032,6 +3062,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		speedtest,
 		lan,
 		boxes,
+		sshServers: sshServers?.service,
 		hwcheck,
 		vscode,
 		claudeView,
@@ -3317,7 +3348,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					? terminal.get(sessionId)?.target
 					: undefined;
 			// a machine's shell is `shells`; a container's is `hostTerminal`, except an app's proven dev container (`shells`)
-			target = await terminalAppOf(deps.host.docker, of, devProofOf(apps));
+			target = await terminalAppOf(
+				deps.host.docker,
+				of,
+				devProofOf(apps),
+				() => deps.host.dockers.boxes().length > 0,
+			);
 		}
 		const kind = kindOfRoute(request.method, routeUrl);
 		try {

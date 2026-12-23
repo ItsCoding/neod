@@ -1,3 +1,4 @@
+import { createBoxedDocker } from "./box/boxed-docker.js";
 import { createCompositeVm } from "./box/composite-vm.js";
 import {
 	dockerShellSpawner,
@@ -18,6 +19,7 @@ import { createMockLan, type MockLanOptions } from "./mock/lan.js";
 import { createMockMetrics } from "./mock/metrics.js";
 import { createMockNetflows, type MockFlowOptions } from "./mock/netflows.js";
 import { createMockRemote } from "./mock/remote-server.js";
+import { createMockSshServers } from "./mock/ssh-servers.js";
 import {
 	createMockAdvertisedRoutes,
 	createMockTailscale,
@@ -48,7 +50,9 @@ import { createRealTailscale } from "./real/tailscale.js";
 import { createRealTerminal } from "./real/terminal.js";
 import { createRealUnits } from "./real/units.js";
 import { createRealRemote } from "./remote/real.js";
+import { createRealSshServers } from "./remote/server-ssh-driver.js";
 
+export { SPLIT_AUTHORIZED_KEYS } from "./authorized-keys.js";
 export * from "./box/index.js";
 export {
 	CLAUDE_READ_MAX_BYTES,
@@ -60,9 +64,12 @@ export {
 	type ClaudeReadResult,
 	isClaudeReadPath,
 } from "./claude-read.js";
+export type { ContainerShellOptions } from "./container-shell.js";
 export {
 	CONTAINER_SHELL_SCRIPT,
 	containerShellArgs,
+	dockerShellSpawner,
+	localShellSpawner,
 	targetIdOf,
 	withContainerShells,
 } from "./container-shell.js";
@@ -187,6 +194,12 @@ export {
 	type MockRemoteOptions,
 } from "./mock/remote-server.js";
 export {
+	createMockSshServers,
+	MOCK_JUMP_PASSWORD,
+	MOCK_SERVER_PASSWORD,
+	type MockSshServers,
+} from "./mock/ssh-servers.js";
+export {
 	createMockAdvertisedRoutes,
 	createMockTailscale,
 	type MockAdvertisedRoutes,
@@ -260,6 +273,7 @@ export type {
 	RemoteExit,
 	RemoteProcess,
 	RemoteSession,
+	ResolvedServer,
 	ResolvedTerminalTarget,
 	ReverseTunnelOptions,
 	RunOnceSpec,
@@ -268,8 +282,12 @@ export type {
 	RunScriptResult,
 	ScopeCounters,
 	ScopeSnapshot,
+	ServerReportHandler,
+	ShellPty,
 	SpawnRemoteOptions,
 	SpawnStream,
+	SshServerDriver,
+	SshServerKeyInstall,
 	TailscaleDriver,
 	TerminalDriver,
 	TerminalSpec,
@@ -286,6 +304,8 @@ export type {
 	VolumeRecord,
 	VolumeSpec,
 } from "./ports.js";
+export { chunkOf, writePty } from "./pty.js";
+export { type PasswordRun, runWithPassword } from "./pty-password.js";
 export {
 	type SpawnTextPty,
 	spawnTextPty,
@@ -310,7 +330,52 @@ export {
 	type NeoUnit,
 } from "./real/units.js";
 export { resolveCoolifyFolders } from "./remote/coolify.js";
+export { createLoginGates, type LoginGates } from "./remote/login-gate.js";
 export { createRealRemote, type RealRemoteOptions } from "./remote/real.js";
+export { runSsh, type SshRunOptions } from "./remote/run-ssh.js";
+export {
+	type InstallServerKeyOptions,
+	installServerKey,
+	removeServerKey,
+	SERVER_KEY_OPTIONS,
+	type ServerFacts,
+	type ServerTestDeps,
+	testServer,
+} from "./remote/server-key-install.js";
+export {
+	checkServerHop,
+	classifyServerFailure,
+	closedAfterTyped,
+	type HostKeyProbe,
+	isServerAddress,
+	type LoginRefusal,
+	loginMethodsOf,
+	makeServerSshFiles,
+	NOT_SHOWN,
+	probeServerHostKey,
+	type ServerAuthReport,
+	type ServerEndpoint,
+	type ServerExecResult,
+	type ServerHop,
+	type ServerSignIn,
+	ServerSignInError,
+	type ServerSshCall,
+	type ServerSshDeps,
+	type ServerSshFiles,
+	type ServerSshOptions,
+	type ServerWords,
+	serverFailureText,
+	serverSshArgs,
+	serverSshConfig,
+	serverSshEnv,
+	silentAfterTyped,
+	TypedPasswordError,
+	withoutServerWords,
+} from "./remote/server-ssh.js";
+export {
+	createRealSshServers,
+	type RealSshServersOptions,
+} from "./remote/server-ssh-driver.js";
 export { describeRsyncFailure, RSYNC_STATS } from "./remote/ssh.js";
 export {
 	type RemoteConn,
@@ -384,6 +449,8 @@ export function createHost(
 	if (env.NEO_HOST === "real") {
 		const tailscale = createRealTailscale(options.tailscale ?? {});
 		const docker = createRealDocker(options.docker ?? {});
+		// no other box until one is adopted and attached
+		const dockers = createBoxedDocker({ local: () => docker });
 		return {
 			metrics: createRealMetrics({ root: options.root }),
 			activity: createRealActivity({ root: options.root }),
@@ -395,10 +462,12 @@ export function createHost(
 					: unconfiguredTerminal,
 				docker,
 				spawnShell: dockerShellSpawner(options.docker ?? {}),
+				boxes: dockers,
 			}),
 			// box 1 only until a box is adopted: with no other box every call is the local driver's
 			vm: createCompositeVm({ local: createRealVm(options.vm ?? {}) }),
 			docker,
+			dockers,
 			tailscale,
 			helper: createRealHelper(options.helper ?? {}),
 			caddy: createRealCaddy(options.caddy ?? {}),
@@ -407,6 +476,7 @@ export function createHost(
 			netflows: { scripted: null },
 			lan: createRealLan({ root: options.root }),
 			remote: createRealRemote(),
+			sshServers: createRealSshServers(),
 			...(options.terminal && {
 				shell: createRealHostShell(options.terminal),
 			}),
@@ -418,17 +488,22 @@ export function createHost(
 	const tailscale = createMockTailscale({ routes: advertisedRoutes });
 	const vm = createMockVm(options.mockVm);
 	const docker = createMockDocker(options.mockDocker);
+	const dockers = createBoxedDocker({ local: () => docker });
+	// one set of pretend servers: what a session and what a test sees of them is the same
+	const sshServers = createMockSshServers();
 	return {
 		metrics: createMockMetrics(),
 		activity: createMockActivity({ docker, vm }),
 		hardware: createMockHardware(),
 		terminal: withContainerShells({
-			inner: createMockTerminal(),
+			inner: createMockTerminal(Date.now, { sshServers }),
 			docker,
 			spawnShell: localShellSpawner(),
+			boxes: dockers,
 		}),
 		vm: createCompositeVm({ local: vm }),
 		docker,
+		dockers,
 		tailscale,
 		helper: createMockHelper({
 			...options.mockHelper,
@@ -441,5 +516,6 @@ export function createHost(
 		netflows: createMockNetflows(options.mockNetflows),
 		lan: createMockLan(options.mockLan),
 		remote: createMockRemote(),
+		sshServers,
 	};
 }

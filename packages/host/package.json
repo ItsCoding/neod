@@ -12,6 +12,18 @@
 		"./box": {
 			"types": "./dist/box/index.d.ts",
 			"default": "./dist/box/index.js"
+		},
+		"./box/frames": {
+			"types": "./dist/box/frames.d.ts",
+			"default": "./dist/box/frames.js"
+		},
+		"./box/lines": {
+			"types": "./dist/box/lines.d.ts",
+			"default": "./dist/box/lines.js"
+		},
+		"./agent-streams": {
+			"types": "./dist/agent-streams.d.ts",
+			"default": "./dist/agent-streams.js"
 		}
 	},
 	"dependencies": {

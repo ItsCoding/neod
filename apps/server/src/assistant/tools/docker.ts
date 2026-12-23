@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
 	AutoDeploy,
+	type BoxId,
 	ComposeFileName,
 	ComposePath,
 	ComposeText,
@@ -34,6 +35,7 @@ import {
 	type ToolRegistry,
 	type ToolResult,
 } from "../registry.js";
+import { boxIdOf, boxNames, namesOtherBox } from "./machines.js";
 
 // The Assistant's Docker tools (spec 5, "Docker, full", milestone A3b). Every call goes through the owner's session
 // (`ctx.caller`), so every guard of the stacks, containers, images and volumes routers stays in force: the
@@ -47,6 +49,10 @@ import {
 //    revision waits for the owner in the panel and gives the stack's link.
 //  - Text that came from a container, a job or a compose file is untrusted: it only ever travels in a result (which the
 //    harness fences), never in a `ToolFailure` message.
+//
+// Containers, images, volumes and networks of the other boxes are listed with the others, each saying its box, and are acted on
+// where they are. A call that changes or runs something names the box whenever the target is not on this server, so that the
+// approval shows it: without one it is answered with which box the thing is on. Reading a log finds the box itself and says it.
 
 const MASK = "[redacted]";
 /** A secret shorter than this is only found by its name (`KEY=value`), not by its value, which would shred other text. */
@@ -211,6 +217,60 @@ function rows(lines: string[], empty: string, max = LIST_MAX_ROWS): string {
 
 const cut = (text: string, max: number) =>
 	text.length > max ? `${text.slice(0, max)}...` : text;
+
+// ---- boxes ----
+
+const BoxByName = z
+	.string()
+	.min(1)
+	.max(64)
+	.optional()
+	.describe(
+		'The name of the box, or "this server". Needed whenever the thing is not on this server.',
+	);
+
+/** The class of a call that is `safe` on this server: on another box the owner is asked, as for a command there. */
+const askedElsewhere = (input: { box?: string | undefined }) => {
+	try {
+		return namesOtherBox(input?.box) ? ("control" as const) : ("safe" as const);
+	} catch {
+		return "control" as const;
+	}
+};
+
+/** What a box is called in an answer. */
+type BoxLabel = (box: string | undefined) => string;
+async function boxLabels(ctx: ToolCtx): Promise<BoxLabel> {
+	const names = await boxNames(ctx);
+	return (box) =>
+		box === undefined || box === "local"
+			? "this server"
+			: (names.get(box) ?? box);
+}
+
+/** The id of the box a call names ("local" for this server); undefined when it names none. */
+async function namedBox(
+	ctx: ToolCtx,
+	name: string | undefined,
+): Promise<BoxId | undefined> {
+	return name === undefined
+		? undefined
+		: ((await boxIdOf(ctx, name)) ?? "local");
+}
+
+/** Whether this panel has another box at all: without one nothing has to be looked up first. */
+async function otherBoxes(ctx: ToolCtx): Promise<boolean> {
+	return [...(await boxNames(ctx)).keys()].some((id) => id !== "local");
+}
+
+/** `, on <box>` for a row of something that is not on this server. */
+function onBox(
+	entry: { box?: string; offline?: boolean; seenAt?: number | null },
+	label: BoxLabel,
+): string {
+	if (entry.box === undefined || entry.box === "local") return "";
+	return `, on ${label(entry.box)}${entry.offline ? ` (the box is away; last seen ${when(entry.seenAt)})` : ""}`;
+}
 
 // ---- errors ----
 
@@ -392,7 +452,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 	async function readSnapshot(
 		ctx: ToolCtx,
 		input: { stack?: string; containers?: string[]; tail: number },
-	): Promise<LogLine[] | typeof STOPPED> {
+	): Promise<{ lines: LogLine[]; problems: string[] } | typeof STOPPED> {
 		if (ctx.signal.aborted) return STOPPED;
 		const stream = await untilStopped(
 			ctx.signal,
@@ -407,8 +467,8 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 			const first = await untilStopped(ctx.signal, it.next());
 			if (first === STOPPED) return STOPPED;
 			return !first.done && first.value.kind === "snapshot"
-				? first.value.lines
-				: [];
+				? { lines: first.value.lines, problems: first.value.problems ?? [] }
+				: { lines: [], problems: [] };
 		} finally {
 			closeLater(it);
 		}
@@ -446,8 +506,21 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 		return `${header}\n${out.join("\n")}`;
 	}
 
-	async function containerOf(ctx: ToolCtx, ref: string) {
-		const all = await ctx.caller.docker.containers.list({ all: true });
+	async function containerOf(
+		ctx: ToolCtx,
+		ref: string,
+		boxName: string | undefined,
+		use: "read" | "change",
+	) {
+		const box = await namedBox(ctx, boxName);
+		const listed = await ctx.caller.docker.containers.list({
+			all: true,
+			boxes: true,
+		});
+		const all =
+			box === undefined
+				? listed
+				: listed.filter((c) => (c.box ?? "local") === box);
 		const exact = all.filter((c) => c.name === ref || c.id === ref);
 		const found =
 			exact.length > 0
@@ -457,11 +530,28 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 					: [];
 		if (found.length === 0)
 			throw new ToolFailure("No container has that name or id.");
-		if (found.length > 1)
+		if (found.length > 1) {
+			const boxes = [...new Set(found.map((c) => c.box ?? "local"))];
+			if (boxes.length > 1) {
+				const label = await boxLabels(ctx);
+				throw new ToolFailure(
+					`Say which box: that name or id is on ${boxes.map(label).join(" and ")}.`,
+				);
+			}
 			throw new ToolFailure(
 				"More than one container matches; use its full id.",
 			);
-		return found[0] as (typeof all)[number];
+		}
+		const only = found[0] as (typeof all)[number];
+		if (
+			use === "change" &&
+			box === undefined &&
+			(only.box ?? "local") !== "local"
+		) {
+			const label = await boxLabels(ctx);
+			throw new ToolFailure(`Say which box: ${ref} is on ${label(only.box)}.`);
+		}
+		return only;
 	}
 
 	// ---- deploy ----
@@ -750,8 +840,8 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 					);
 					return formatLogs(
 						input.service
-							? read.filter((l) => l.service === input.service)
-							: read,
+							? read.lines.filter((l) => l.service === input.service)
+							: read.lines,
 						scrub,
 						keys,
 					);
@@ -771,13 +861,15 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 				respond(undefined, async () => {
 					const list = await ctx.caller.docker.containers.list({
 						all: input.all,
+						boxes: true,
 					});
+					const label = await boxLabels(ctx);
 					return rows(
 						list
 							.filter((c) => !input.stack || c.stack === input.stack)
 							.map(
 								(c) =>
-									`${c.name} [${c.id.slice(0, 12)}] ${c.state}${c.health ? ` (${c.health})` : ""}${c.exitCode !== null && c.state !== "running" ? ` exit ${c.exitCode}` : ""}, ${c.stack ? `stack ${c.stack}` : "no stack"}, image ${c.image}${c.restartCount > 0 ? `, restarts ${c.restartCount}` : ""}${c.ports.length > 0 ? `, ports ${c.ports.join(" ")}` : ""}${c.memoryBytes !== null ? `, memory ${size(c.memoryBytes)}` : ""}`,
+									`${c.name} [${c.id.slice(0, 12)}] ${c.state}${c.health ? ` (${c.health})` : ""}${c.exitCode !== null && c.state !== "running" ? ` exit ${c.exitCode}` : ""}, ${c.stack ? `stack ${c.stack}` : "no stack"}, image ${c.image}${c.restartCount > 0 ? `, restarts ${c.restartCount}` : ""}${c.ports.length > 0 ? `, ports ${c.ports.join(" ")}` : ""}${c.memoryBytes !== null ? `, memory ${size(c.memoryBytes)}` : ""}${onBox(c, label)}`,
 							),
 						"There are no containers.",
 					);
@@ -790,11 +882,17 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 			risk: "read",
 			input: z.object({
 				container: z.string().min(1).max(128),
+				box: BoxByName,
 				tail: LogsTail,
 			}),
 			execute: (input, ctx) =>
 				respond(undefined, async () => {
-					const found = await containerOf(ctx, input.container);
+					const found = await containerOf(
+						ctx,
+						input.container,
+						input.box,
+						"read",
+					);
 					// The container's own stack decides what is secret in its output, as in stack_logs.
 					const scrub = scrubberFor(found.stack ?? undefined);
 					const read = await readSnapshot(ctx, {
@@ -813,7 +911,15 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 							.filter((v) => v.kind === "secret")
 							.map((v) => v.key),
 					);
-					return formatLogs(read, scrub, keys);
+					if (read.lines.length === 0 && read.problems.length > 0)
+						throw new ToolFailure(
+							`${read.problems.join(". ")}. The log was not read, which does not mean that it is empty.`,
+						);
+					const where =
+						(found.box ?? "local") === "local"
+							? ""
+							: `Container on ${(await boxLabels(ctx))(found.box)}.\n`;
+					return `${where}${formatLogs(read.lines, scrub, keys)}`;
 				}),
 		});
 
@@ -825,11 +931,12 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 			input: z.object({}),
 			execute: (_input, ctx) =>
 				respond(undefined, async () => {
-					const images = await ctx.caller.docker.images.list();
+					const images = await ctx.caller.docker.images.list({ boxes: true });
+					const label = await boxLabels(ctx);
 					return rows(
 						images.map(
 							(i) =>
-								`${i.repo ? `${i.repo}:${i.tag ?? "<none>"}` : "<untagged>"} [${i.id.replace(/^sha256:/, "").slice(0, 12)}] ${size(i.sizeBytes)}, ${i.containers} containers${i.usedBy.length > 0 ? ` (${i.usedBy.join(", ")})` : ""}${i.update?.available ? ", UPDATE AVAILABLE" : ""}`,
+								`${i.repo ? `${i.repo}:${i.tag ?? "<none>"}` : "<untagged>"} [${i.id.replace(/^sha256:/, "").slice(0, 12)}] ${size(i.sizeBytes)}, ${i.containers} containers${i.usedBy.length > 0 ? ` (${i.usedBy.join(", ")})` : ""}${i.update?.available ? ", UPDATE AVAILABLE" : ""}${onBox(i, label)}`,
 						),
 						"There are no images.",
 					);
@@ -843,12 +950,14 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 			risk: "read",
 			input: z.object({}),
 			execute: (_input, ctx) =>
-				respond(undefined, async () =>
-					rows(
-						(await ctx.caller.docker.volumes.list()).map(describeVolume),
+				respond(undefined, async () => {
+					const volumes = await ctx.caller.docker.volumes.list({ boxes: true });
+					const label = await boxLabels(ctx);
+					return rows(
+						volumes.map((v) => `${describeVolume(v)}${onBox(v, label)}`),
 						"There are no volumes.",
-					),
-				),
+					);
+				}),
 		});
 
 		registry.registerTool({
@@ -858,15 +967,19 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 			risk: "read",
 			input: z.object({}),
 			execute: (_input, ctx) =>
-				respond(undefined, async () =>
-					rows(
-						(await ctx.caller.docker.networks.list()).map(
+				respond(undefined, async () => {
+					const networks = await ctx.caller.docker.networks.list({
+						boxes: true,
+					});
+					const label = await boxLabels(ctx);
+					return rows(
+						networks.map(
 							(n) =>
-								`${n.name} ${n.driver}${n.subnet ? ` ${n.subnet}` : ""}${n.internal ? " internal" : ""}${n.stack ? `, stack ${n.stack}` : ""}, ${n.containers} containers${n.system ? ", system" : ""}${n.neoManaged ? ", managed by neod" : ""}`,
+								`${n.name} ${n.driver}${n.subnet ? ` ${n.subnet}` : ""}${n.internal ? " internal" : ""}${n.stack ? `, stack ${n.stack}` : ""}, ${n.containers} containers${n.system ? ", system" : ""}${n.neoManaged ? ", managed by neod" : ""}${onBox(n, label)}`,
 						),
 						"There are no networks.",
-					),
-				),
+					);
+				}),
 		});
 
 		// ---- change: stacks ----
@@ -1257,19 +1370,27 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 		registry.registerTool({
 			name: "container_power",
 			description: "Start, stop or restart one container (by name or id).",
-			risk: "safe",
+			risk: askedElsewhere,
 			input: z.object({
 				container: z.string().min(1).max(128),
 				action: z.enum(["start", "stop", "restart"]),
+				box: BoxByName,
 			}),
 			execute: (input, ctx) =>
 				respond(undefined, async () => {
-					const found = await containerOf(ctx, input.container);
+					const found = await containerOf(
+						ctx,
+						input.container,
+						input.box,
+						"change",
+					);
 					await ctx.caller.docker.containers.action({
 						id: found.id,
 						action: input.action,
+						...(found.box ? { box: found.box } : {}),
 					});
-					return `Container ${found.name}: ${input.action} done.`;
+					const where = found.box ? onBox(found, await boxLabels(ctx)) : "";
+					return `Container ${found.name}${where}: ${input.action} done.`;
 				}),
 		});
 
@@ -1277,16 +1398,25 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 			name: "image_pull",
 			description:
 				"Pull an image (for example `nginx:1.27`) and wait for the pull to finish.",
-			risk: "safe",
-			input: z.object({ ref: z.string().min(1).max(255) }),
+			// on another box the pull also sends the registry's login there
+			risk: askedElsewhere,
+			input: z.object({ ref: z.string().min(1).max(255), box: BoxByName }),
 			execute: (input, ctx) =>
 				respond(undefined, async () => {
+					const box = await namedBox(ctx, input.box);
 					const started = await ctx.caller.docker.images.pull({
 						ref: input.ref,
 						opId: randomUUID(),
+						...(box ? { box } : {}),
 					});
 					const end = await waitForJob(ctx, started.jobId, pullWaitMs);
-					return jobSentence(`Pull of ${input.ref}`, started.jobId, end);
+					const where =
+						box && box !== "local" ? onBox({ box }, await boxLabels(ctx)) : "";
+					return jobSentence(
+						`Pull of ${input.ref}${where.replace(/^,/, "")}`,
+						started.jobId,
+						end,
+					);
 				}),
 		});
 
@@ -1351,29 +1481,51 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 			description:
 				"Delete one Docker volume and the data in it. Docker refuses a volume a container uses. The owner always has to approve this.",
 			risk: "always",
-			input: z.object({ name: VolumeName }),
+			input: z.object({ name: VolumeName, box: BoxByName }),
 			execute: (input, ctx) =>
 				respond(undefined, async () => {
+					const box = await namedBox(ctx, input.box);
+					// without a box, a name that another box has too (or only) is not taken for this server's
+					if (box === undefined && (await otherBoxes(ctx))) {
+						const all = await ctx.caller.docker.volumes.list({ boxes: true });
+						const on = all
+							.filter((v) => v.name === input.name)
+							.map((v) => v.box ?? "local");
+						if (on.some((b) => b !== "local")) {
+							const label = await boxLabels(ctx);
+							throw new ToolFailure(
+								`Say which box: that volume is on ${on.map(label).join(" and ")}.`,
+							);
+						}
+					}
 					await ctx.caller.docker.volumes.remove({
 						name: input.name,
 						confirm: input.name,
+						...(box ? { box } : {}),
 					});
-					return `Deleted the volume ${input.name}.`;
+					const where = box ? onBox({ box }, await boxLabels(ctx)) : "";
+					return `Deleted the volume ${input.name}${where}.`;
 				}),
 		});
 
 		registry.registerTool({
 			name: "image_prune",
 			description:
-				"Remove unused images: only dangling ones, or with `all` every image no container uses. The owner always has to approve this.",
+				"Remove unused images: only dangling ones, or with `all` every image no container uses. Without `box` on this server. The owner always has to approve this.",
 			risk: "always",
-			input: z.object({ all: z.boolean().default(false) }),
+			input: z.object({ all: z.boolean().default(false), box: BoxByName }),
 			execute: (input, ctx) =>
 				respond(undefined, async () => {
+					const box = await namedBox(ctx, input.box);
 					const result = await ctx.caller.docker.images.prune({
 						all: input.all,
+						...(box ? { box } : {}),
 					});
-					return `Removed ${result.removed.length} images, freed ${size(result.reclaimedBytes)}.${
+					const where =
+						box && box !== "local"
+							? onBox({ box }, await boxLabels(ctx)).replace(/^,/, "")
+							: "";
+					return `Removed ${result.removed.length} images${where}, freed ${size(result.reclaimedBytes)}.${
 						result.removed.length > 0
 							? `\n${result.removed.slice(0, 50).join("\n")}`
 							: ""
@@ -1384,14 +1536,36 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 		registry.registerTool({
 			name: "volume_prune",
 			description:
-				"Delete unused volumes and the data in them: volumes that belong to no stack, are not NAS volumes, have no backup and no container uses. Pass `names` (from volumes_list) so the owner sees exactly what goes; without names every such volume goes. The owner always has to approve this.",
+				"Delete unused volumes and the data in them: volumes that belong to no stack, are not NAS volumes, have no backup and no container uses. Pass `names` (from volumes_list) so the owner sees exactly what goes; without names every such volume goes. Without `box` only this server's volumes. The owner always has to approve this.",
 			risk: "always",
 			input: z.object({
 				names: z.array(VolumeName).min(1).max(100).optional(),
+				box: BoxByName,
 			}),
 			execute: (input, ctx) =>
 				respond(undefined, async () => {
-					const all = await ctx.caller.docker.volumes.list();
+					const named = await namedBox(ctx, input.box);
+					// without a box, a name that another box has too (or only) is not taken for this server's
+					if (named === undefined && input.names && (await otherBoxes(ctx))) {
+						const away = (
+							await ctx.caller.docker.volumes.list({ boxes: true })
+						).filter(
+							(v) =>
+								input.names?.includes(v.name) && (v.box ?? "local") !== "local",
+						);
+						if (away.length > 0) {
+							const label = await boxLabels(ctx);
+							throw new ToolFailure(
+								`Say which box: ${[...new Set(away.map((v) => `${v.name} is on ${label(v.box)}`))].join(", ")}.`,
+							);
+						}
+					}
+					const box = named ?? "local";
+					const all = (
+						await ctx.caller.docker.volumes.list(
+							box === "local" ? undefined : { boxes: true },
+						)
+					).filter((v) => (v.box ?? "local") === box);
 					const prunable = (v: DockerVolume) =>
 						v.stack === null &&
 						!v.inUse &&
@@ -1410,6 +1584,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 							await ctx.caller.docker.volumes.remove({
 								name: volume.name,
 								confirm: volume.name,
+								...(box === "local" ? {} : { box }),
 							});
 							removed.push(volume.name);
 						} catch (error) {

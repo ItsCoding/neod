@@ -11,6 +11,7 @@ RELEASE_ARCH='amd64'
 PANEL_ADDRESSES='192.168.1.10 fd00::10'
 AGENT_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOZ3jrOxVDTkqVNn2Zy5pcTrmWDtq1mDkXxlpX8kQ1Dp'
 TERMINAL_KEY='ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGq0YkRmVXq9mJz6Nn0wQ3xJ8m1yTq7h2cV4bZpK5aLs'
+DOCKER_FLAGS=''
 OS_RELEASE=/etc/os-release
 NEO_ENV=/etc/neo/neo.env
 MACHINE_ID_FILE=/etc/machine-id
@@ -84,7 +85,9 @@ write_keys() {
 run_installer() {
 	say "Installing neo on this computer. This takes a few minutes."
 	say "If the installer moves the network card into a bridge, it asks you to confirm from a second ssh session: sudo neo-net-confirm"
-	bash "$WORK/neo/install/install.sh" --role worker --agent-keys "$WORK/keys" --release-archive "$WORK/$RELEASE_FILE" --yes "$@" ||
+	# the panel's Docker ranges, split into words on purpose; flags you pass yourself come after them and win
+	# shellcheck disable=SC2086
+	bash "$WORK/neo/install/install.sh" --role worker --agent-keys "$WORK/keys" --release-archive "$WORK/$RELEASE_FILE" --yes $DOCKER_FLAGS "$@" ||
 		die "the installer failed; the panel was not told"
 }
 

@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { ResourceName } from "./ids.js";
+import { BoxColor } from "./colors.js";
+import { BoxId, ResourceName } from "./ids.js";
 
 // Times are UTC epoch milliseconds.
 export const EpochMs = z.number().int().nonnegative();
@@ -231,8 +232,9 @@ export const TerminalTarget = z.object({
 	/**
 	 * `container`: a running container (its `id` is the container id; `label` its name); a shell in it is `docker exec -it`, with no tmux.
 	 * `box`: a second server of this panel (its `id` is the box id, `label` its name); a shell as the box's login user, in tmux, judged as the host's terminal.
+	 * `server`: a saved ssh server (its `id` is `srv-` and 8 hex digits, `label` the owner's name); a shell as the account neod logs in as there, in tmux on the server or, without tmux, kept in neod.
 	 */
-	kind: z.enum(["host", "vm", "container", "box"]),
+	kind: z.enum(["host", "vm", "container", "box", "server"]),
 	/** VM and box targets only: `stopped` when the machine is not running, `unreachable` after a failed listing of its sessions (a box that is offline). */
 	state: z.enum(["available", "stopped", "unreachable"]).optional(),
 	/**
@@ -242,6 +244,8 @@ export const TerminalTarget = z.object({
 	secondBox: z.literal(true).optional(),
 	/** A machine of another box that is away: the box's name. Its sessions and its terminal access are kept meanwhile. */
 	away: z.string().min(1).optional(),
+	/** Container targets on another box only: that box (the label names it). */
+	box: BoxId.optional(),
 	/** Container targets only: the stack the container belongs to, when it does. */
 	stack: z.string().min(1).optional(),
 	/**
@@ -251,6 +255,10 @@ export const TerminalTarget = z.object({
 	app: z.enum(["hostTerminal", "shells"]).optional(),
 	/** Container targets only: "This container can reach the host (why)". Information; it decides nothing. */
 	warning: z.string().min(1).optional(),
+	/** Server targets only: the colour the owner gave it. */
+	colour: BoxColor.optional(),
+	/** Server targets only: the name of the jump host neod goes through. */
+	via: z.string().min(1).optional(),
 });
 export type TerminalTarget = z.infer<typeof TerminalTarget>;
 

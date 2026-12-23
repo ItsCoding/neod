@@ -139,11 +139,13 @@ export function containerRiskReason(
  * app's own proven dev container (`isDev`, the dev-container proof of the app service), `shells` for a machine and for a dev
  * container. `target` is what a session names (`host`, a box id, a machine's name or a container id); a container that cannot be inspected, or
  * without a proof to ask, is judged as the host. What the container is (privileged, the Docker socket, ...) does not matter.
+ * With other boxes (`otherBoxes`), an id this server's Docker does not know may be a container of one of them: the host's terminal.
  */
 export async function terminalAppOf(
 	docker: Pick<DockerDriver, "container">,
 	target: string | undefined,
 	isDev?: (containerId: string) => Promise<boolean>,
+	otherBoxes?: () => boolean,
 ): Promise<Extract<AppId, "hostTerminal" | "shells">> {
 	// the host, a box and a machine are judged by their name alone (the rule `map.ts` shares); only a container id needs Docker
 	const byName = terminalAppOfName(target);
@@ -156,7 +158,7 @@ export async function terminalAppOf(
 		return "hostTerminal";
 	}
 	// not a container (a machine whose name looks like an id, or one that is gone): the machines' shells
-	if (!container) return "shells";
+	if (!container) return otherBoxes?.() ? "hostTerminal" : "shells";
 	const dev = await isDev?.(container.id).catch(() => false);
 	return dev === true ? "shells" : "hostTerminal";
 }

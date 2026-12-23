@@ -27,6 +27,7 @@ import {
 } from "@neo/shared";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
+import { refuseServerFiles } from "../files/machines.js";
 import { auditPath } from "../files/routes.js";
 import type { FilesService } from "../files/service.js";
 import { router, terminalShellProcedure } from "../trpc.js";
@@ -39,12 +40,13 @@ import { Ok } from "./stub.js";
  */
 export function filesOf(
 	ctx: Context,
-	where: { session?: string; device?: string } = {},
+	where: FilesWhere = {},
 	mutating = false,
 ): FilesService {
 	if (!ctx.deps.config.features.includes("terminal")) {
 		throw new NeoError("UNAVAILABLE", "The terminal is not enabled");
 	}
+	refuseServerFiles(where);
 	if (where.session !== undefined) {
 		const machines = ctx.services.machineFiles;
 		if (!machines) throw new NeoError("UNAVAILABLE", "Files are not available");

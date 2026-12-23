@@ -30,6 +30,7 @@ const info = async () => ({
 	diskFreeBytes: 1,
 	mac: null,
 	address: null,
+	docker: null,
 });
 
 /** One request on a control session. */
