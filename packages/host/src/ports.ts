@@ -35,6 +35,7 @@ import type { VolumeReadSpec } from "./docker/volume-read.js";
 import type { LanDriver } from "./lan.js";
 import type { PasteStored, PasteStoreOptions } from "./paste.js";
 import type { NeoUnit } from "./real/units.js";
+import type { ServerEndpoint } from "./remote/server-ssh.js";
 import type { RemoteServerDriver } from "./remote/types.js";
 import type {
 	ReverseTunnelOptions,
@@ -259,6 +260,21 @@ export interface ResolvedTerminalTarget {
 	 * the target is a VM, reached with the vault's key.
 	 */
 	pinned?: PinnedSshTarget;
+	/**
+	 * A saved ssh server: reached through the generated ssh config of `remote/server-ssh.ts` (its key and pinned host key, and a jump
+	 * host when it has one). `host`, `port` and `user` repeat the endpoint's. Only sessions, pasted files and the sftp subsystem run over it.
+	 */
+	server?: ResolvedServer;
+}
+
+/** How a saved server is reached, and where its sessions live. */
+export interface ResolvedServer {
+	endpoint: ServerEndpoint;
+	/** `tmux`: in neod's own tmux server on the server (as a machine's). `neod`: an `ssh -tt` login shell kept by this process. */
+	keep: "tmux" | "neod";
+	/** The owner's name for the server and for its jump host, for the sentences of a failure (`web-02`); the address when missing. */
+	label?: string;
+	jumpLabel?: string;
 }
 
 /** The terminal key of a box and the host key it is pinned to. The private key is never logged and never put in a message. */
@@ -386,6 +402,12 @@ export interface TerminalDriver {
 	 * opens nothing new on the machine: one ssh connection per call, closed when the command ends.
 	 */
 	spawnRemote?(options: SpawnRemoteOptions): Promise<RemoteProcess>;
+	/**
+	 * Opens the sftp subsystem of a saved server (`target` is `srv-...`) over its generated ssh config: binary pipes (the SFTP client of
+	 * `sftp/` speaks over them), `exited` resolving once the process and its key files are gone. Only a saved server has one; anything
+	 * else is refused. ssh itself failing (no route, refused key, a changed host key) shows in `exited.failure`.
+	 */
+	openSftp?(target: string): Promise<RemoteProcess>;
 }
 
 /** One command of the Assistant's host shell (`HostShell.run`). */

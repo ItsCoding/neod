@@ -99,12 +99,14 @@ const GROUP_ICON = {
 	vm: "monitor",
 	container: "container",
 	box: "box",
+	server: "globe",
 } as const;
 const GROUP_KIND = {
 	host: "Host",
 	vm: "Virtual machine",
 	container: "Container",
 	box: "Other computer",
+	server: "Server",
 } as const;
 
 const STATE_BADGE: Record<

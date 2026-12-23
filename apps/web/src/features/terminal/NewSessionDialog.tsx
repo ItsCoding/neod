@@ -30,6 +30,7 @@ const TARGET_ICON = {
 	vm: "monitor",
 	container: "container",
 	box: "box",
+	server: "server",
 } as const;
 
 /** The target list is grouped by what it is; a search field shows from this many targets on. */
