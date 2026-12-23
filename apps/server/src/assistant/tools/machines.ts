@@ -190,7 +190,7 @@ function activityFields<T>(
 }
 
 /** The id of the box with this name (the name the owner gave it); box 1 is "this server" and has no id to give. */
-async function boxIdOf(
+export async function boxIdOf(
 	ctx: ToolCtx,
 	name: string | undefined,
 ): Promise<BoxId | undefined> {
@@ -210,7 +210,7 @@ async function boxIdOf(
 }
 
 /** Box id to box name, for the lists (empty when there is no other box or the boxes cannot be read). */
-async function boxNames(ctx: ToolCtx): Promise<Map<string, string>> {
+export async function boxNames(ctx: ToolCtx): Promise<Map<string, string>> {
 	const boxes = await ctx.caller.boxes.list().catch(() => []);
 	return new Map(boxes.map((b) => [b.id, b.name]));
 }

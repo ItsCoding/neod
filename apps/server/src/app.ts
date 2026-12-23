@@ -1703,6 +1703,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			publishing,
 			jobs,
 			docker: deps.host.docker,
+			dockers: deps.host.dockers,
 			ipam: new ProxyIpam(deps.db, stackRoots.proxySubnet ?? "172.30.0.0/16"),
 			assertLocalFolder: (dir) => assertLocalFolder(dir, MOUNT_ROOT),
 			clock: deps.clock,

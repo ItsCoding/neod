@@ -1,3 +1,4 @@
+import { createMockDocker, type MockDocker } from "@neo/host";
 import {
 	AutonomyLevel,
 	decideApproval,
@@ -5,7 +6,7 @@ import {
 	type ToolRisk,
 } from "@neo/shared";
 import { TRPCError } from "@trpc/server";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Context } from "../../context.js";
 import { DockerServices } from "../../docker/services.js";
 import { createImagePullJob } from "../../jobs/kinds/image-pull.js";
@@ -1602,5 +1603,126 @@ describe("errors", () => {
 		await expect(run("images_list", {}, toolCtx({ caller }))).rejects.toThrow(
 			"Docker is not enabled",
 		);
+	});
+});
+
+describe("the Docker tools with a second box", () => {
+	const BOX = "box-00000b02";
+	let far: MockDocker;
+
+	beforeEach(() => {
+		far = createMockDocker({ seed: "box-2" });
+		h.host.dockers.attach(BOX, far, {
+			name: "box-2",
+			onChange: () => () => {},
+		});
+		docker.stop();
+		docker = new DockerServices({
+			db: h.db,
+			docker: h.host.docker,
+			boxes: h.host.dockers,
+			jobs: h.jobs,
+			secrets: h.secrets,
+			clock: () => h.now.value,
+			proxySubnet: "172.30.0.0/16",
+			redeploy: async () => {},
+		});
+	});
+
+	/** The owner's caller, with the box list of a panel that has the second box. */
+	const boxed = () => {
+		const real = realCaller();
+		return toolCtx({
+			caller: new Proxy(real, {
+				get: (target, key) =>
+					key === "boxes"
+						? { list: async () => [{ id: BOX, name: "box-2" }] }
+						: Reflect.get(target, key),
+			}),
+		});
+	};
+	const call = (name: string, raw: unknown) => run(name, raw, boxed());
+	const farContainer = async (name: string) =>
+		(await far.containers({ all: true })).find((c) => c.name === name)
+			?.id as string;
+
+	test("the lists name the box of what is not on this server", async () => {
+		for (const [tool, thing] of [
+			["containers_list", "uptime-web-1"],
+			["images_list", "louislam/uptime-kuma"],
+			["volumes_list", "uptime_data"],
+			["networks_list", "uptime_default"],
+		] as const) {
+			const out = await call(tool, {});
+			const rows = out.split("\n");
+			expect(rows.find((r) => r.includes(thing))).toContain("on box-2");
+			expect(
+				rows.filter((r) => !r.includes("on box-2")).length,
+			).toBeGreaterThan(1);
+		}
+	});
+
+	test("container_power and container_logs act on the box the container is on", async () => {
+		const id = await farContainer("uptime-web-1");
+		expect(await call("container_logs", { container: "uptime-web-1" })).toMatch(
+			/lines:\n/,
+		);
+		expect(
+			await call("container_power", {
+				container: "uptime-web-1",
+				action: "stop",
+			}),
+		).toContain("on box-2");
+		expect((await far.container(id))?.state).not.toBe("running");
+	});
+
+	test("a name on this server and on the box asks which box; naming one settles it", async () => {
+		const near = (await h.host.docker.containers({ all: true }))[0];
+		const list = await far.containers({ all: true });
+		far.containers = async () =>
+			list.map((c, i) => (i === 0 ? { ...c, name: near?.name as string } : c));
+		await expect(
+			call("container_power", { container: near?.name, action: "restart" }),
+		).rejects.toThrow(/Say which box: .*this server.*box-2/);
+		expect(
+			await call("container_power", {
+				container: near?.name,
+				action: "restart",
+				box: "this server",
+			}),
+		).not.toContain("on box-2");
+		await expect(
+			call("container_power", {
+				container: near?.name,
+				action: "restart",
+				box: "box-9",
+			}),
+		).rejects.toThrow(/no box named box-9/);
+	});
+
+	test("pull, prune and delete take the box; without one a thing only the box has is not touched", async () => {
+		const pulled = vi.spyOn(far, "pullImage");
+		await call("image_pull", { ref: "nginx:1.27", box: "box-2" });
+		expect(pulled).toHaveBeenCalledOnce();
+
+		await expect(
+			call("volume_delete", { name: "uptime_data" }),
+		).rejects.toThrow(/Say which box/);
+		await far.createVolume({
+			name: "spare",
+			driver: "local",
+			options: {},
+			labels: {},
+		});
+		await call("volume_prune", {});
+		expect((await far.volumes()).map((v) => v.name)).toContain("spare");
+		expect(await call("volume_prune", { box: "box-2" })).toContain("spare");
+		expect((await far.volumes()).map((v) => v.name)).toEqual(["uptime_data"]);
+
+		const here = vi.spyOn(h.host.docker, "pruneImages");
+		const there = vi.spyOn(far, "pruneImages");
+		await call("image_prune", { all: true, box: "box-2" });
+		expect(there).toHaveBeenCalledOnce();
+		expect(here).not.toHaveBeenCalled();
 	});
 });

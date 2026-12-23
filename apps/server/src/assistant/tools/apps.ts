@@ -11,6 +11,7 @@ import {
 	type ToolResult,
 } from "../registry.js";
 import { failureOf } from "./docker.js";
+import { boxIdOf } from "./machines.js";
 
 // The Assistant's app tools (docs/superpowers/specs/2026-12-12-assistant-app-builder-design.md, section 3): `app_create`,
 // `app_release` and `app_undo` go through the owner's session like every Docker tool (`ctx.caller.apps`, so the routers' guards and
@@ -57,6 +58,14 @@ const ExecInput = z
 			.optional()
 			.describe(
 				"The program and its arguments, run directly (not through a shell by you; the call itself needs /bin/sh in the container)",
+			),
+		box: z
+			.string()
+			.min(1)
+			.max(64)
+			.optional()
+			.describe(
+				'The name of the box the container is on, or "this server"; needed when the name is on more than one.',
 			),
 		timeoutSec: z.number().int().min(1).max(EXEC_MAX_SECONDS).optional(),
 		workdir: z
@@ -155,7 +164,10 @@ export const appTools: ToolModule = (registry: ToolRegistry, deps) => {
 			}),
 	});
 
+	// a call that names another box is never about an app's dev container: apps are on this server
 	const devClass = (input: ExecInput): boolean =>
+		(input.box === undefined ||
+			/^(local|this server)$/i.test(input.box.trim())) &&
 		apps.appOfDevName(input.container) !== null;
 
 	registry.registerTool<ExecInput>({
@@ -175,8 +187,13 @@ export const appTools: ToolModule = (registry: ToolRegistry, deps) => {
 					input.command !== undefined
 						? ["/bin/sh", "-c", input.command]
 						: (input.argv as string[]);
+				const box =
+					input.box === undefined
+						? undefined
+						: ((await boxIdOf(ctx, input.box)) ?? "local");
 				const answer = await apps.exec({
 					container: input.container,
+					...(box ? { box } : {}),
 					argv,
 					...(input.workdir !== undefined ? { workdir: input.workdir } : {}),
 					timeoutSec: timeout,
@@ -186,7 +203,7 @@ export const appTools: ToolModule = (registry: ToolRegistry, deps) => {
 						// every container but the app's own proven dev container needs the access level of the host's terminal
 						ctx.access(found.app ? "docker" : "hostTerminal", "change");
 						ctx.audit(
-							`container.exec ${found.container}`,
+							`container.exec ${found.container}${found.box ? ` on ${found.box}` : ""}`,
 							redact(
 								(input.command ?? (input.argv ?? []).join(" ")).slice(
 									0,
