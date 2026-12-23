@@ -301,8 +301,15 @@ export interface StreamFromResticOptions {
 	inspect?: (head: Buffer) => void;
 }
 
+const stopped = () =>
+	new NeoError("UNAVAILABLE", "The disk transfer was stopped");
+/** A sink that was destroyed says nothing any more: whoever waits for it would wait for ever. */
+const gone = (sink: NodeJS.WritableStream): boolean =>
+	(sink as { destroyed?: boolean }).destroyed === true;
+
 /** Writes with back-pressure; rejects when the sink breaks or closes before it took the chunk. */
 function writeTo(sink: NodeJS.WritableStream, chunk: Buffer): Promise<void> {
+	if (gone(sink)) return Promise.reject(stopped());
 	if (sink.write(chunk)) return Promise.resolve();
 	return new Promise<void>((resolve, reject) => {
 		const done = () => {
@@ -320,7 +327,7 @@ function writeTo(sink: NodeJS.WritableStream, chunk: Buffer): Promise<void> {
 		};
 		const onClose = () => {
 			done();
-			reject(new NeoError("UNAVAILABLE", "The disk transfer was stopped"));
+			reject(stopped());
 		};
 		sink.on("drain", onDrain);
 		sink.on("error", onError);
@@ -401,6 +408,7 @@ export async function streamDiskFromRestic(
 		// only a dump that ended cleanly ends the sink: a sink that is ended is a disk that is complete
 		if (sink) {
 			const target = sink;
+			if (gone(target)) throw stopped();
 			await new Promise<void>((resolve, reject) => {
 				target.once("error", reject);
 				target.end(() => resolve());

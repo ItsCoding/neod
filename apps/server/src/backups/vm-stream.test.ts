@@ -411,6 +411,28 @@ describe("streamDiskFromRestic", () => {
 		expect(out.sink.writableEnded).toBe(false);
 	});
 
+	test("a sink that breaks while the dump is read fails the call instead of waiting for it", async () => {
+		const snapshotId = await stored(bytesOf(5 * MIB));
+		// takes everything at once, and is destroyed without a word after the first piece
+		const sink: PassThrough = new PassThrough({ highWaterMark: 64 * MIB });
+		let seen = 0;
+		const write = sink.write.bind(sink);
+		sink.write = ((chunk: Buffer) => {
+			const room = write(chunk);
+			if (seen++ === 0) sink.destroy();
+			return room;
+		}) as typeof sink.write;
+		await expect(
+			streamDiskFromRestic({
+				setup: setup(),
+				snapshotId,
+				filename: "vda.qcow2",
+				sink,
+				signal: new AbortController().signal,
+			}),
+		).rejects.toThrow("The disk transfer was stopped");
+	});
+
 	test("without a sink the bytes are only hashed", async () => {
 		const data = bytesOf(3 * MIB);
 		const snapshotId = await stored(data);
