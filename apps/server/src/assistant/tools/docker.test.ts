@@ -1039,7 +1039,8 @@ describe("stack_deploy and the approval gates", () => {
 			{ name: "web1" },
 			toolCtx({ caller }),
 		);
-		expect(text).toContain("succeeded");
+		// the job ended well, but nothing was deployed: the answer must not say it succeeded
+		expect(text).not.toContain("succeeded");
 		expect(text).toContain("waiting for your approval in the panel");
 		expect(text).toContain("docker_socket");
 	});

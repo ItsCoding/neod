@@ -622,8 +622,14 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 		);
 		if (end.state === "stopped") return sentence;
 		const after = await untilIdle(ctx, name);
-		if (after.approval)
-			return `${sentence}\n${waitingForOwner(name, after.approval.risks)}`;
+		if (after.approval) {
+			// a deploy that parked for the owner ends its job well, but nothing was deployed: do not say it succeeded
+			const head =
+				end.state === "succeeded"
+					? `Job ${started.jobId} (revision ${started.rev}) did not start ${name}.`
+					: sentence;
+			return `${head}\n${waitingForOwner(name, after.approval.risks)}`;
+		}
 		return `${sentence}\nStack ${name} is ${after.state}, ${after.containers.up} of ${after.containers.total} containers up.`;
 	}
 
