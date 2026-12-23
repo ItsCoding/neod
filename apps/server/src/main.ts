@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { createHost, E2E_FLOWS, type HostSshIdentity } from "@neo/host";
 import { FeatureId, FILES } from "@neo/shared";
 import { z } from "zod";
+import { seedMockHistory } from "./activity/procs/mock-seed.js";
 import { createApp } from "./app.js";
 import { mockPasskeyRpId } from "./auth/passkeys.js";
 import { createAuth } from "./auth/sessions.js";
@@ -257,6 +258,8 @@ const webDist =
 
 const db = openDb(env.NEO_DB);
 runMigrations(db);
+// Mock host only (the guard is inside): 7 scripted days for Activity > Processes > History.
+seedMockHistory(db, { host: env.NEO_HOST, now: Date.now() });
 const now = () => Date.now();
 // A key file that exists but is unreadable or has the wrong mode stops the start; a missing one only disables the vault.
 const dataKey = existsSync(env.NEO_SECRET_KEY)
