@@ -225,3 +225,130 @@ export type ProcessesEvent = z.infer<typeof ProcessesEvent>;
 /** How long one `processes.live` subscription lives before the tab must renew it, and how often it gets a new sample. */
 export const PROCESSES_LEASE_MS = 5 * 60_000;
 export const PROCESSES_INTERVAL_MS = 3000;
+
+// ---- the process overview: what neod works out and sends to the browser ----
+
+/** Files of one share a process row carries, and the names the one-line answer carries. */
+export const PROC_USE_FILES_MAX = 5;
+export const NAS_ANSWER_NAMES_MAX = 2;
+export const NAS_ANSWER_OPEN_NAMES_MAX = 3;
+
+/** How sure neod is that a holder causes a share's traffic; `open` is a holder that is only seen to hold something. */
+export const HolderCertainty = z.enum(["likely", "possible", "open"]);
+export type HolderCertainty = z.infer<typeof HolderCertainty>;
+
+export const TrafficDirection = z.enum(["read", "write"]);
+export type TrafficDirection = z.infer<typeof TrafficDirection>;
+
+export const ShareJudgement = z.object({
+	/** The share group's label. */
+	share: z.string(),
+	/** `requests`: no bytes, but listings or checks beyond neod's own. */
+	traffic: z.enum(["none", "neod-check", "requests", "data"]),
+	named: z.enum(["likely", "possible", "nobody"]),
+	/** Set only when nobody is named and there was traffic other than neod's own check. */
+	reason: z.enum(["nobody-open", "idle", "no-fit"]).nullable(),
+	holders: z.array(
+		z.object({
+			/** The program: all processes with one app and one program name. */
+			key: z.string(),
+			certainty: HolderCertainty,
+			/** The direction the certainty comes from; null for `open`. */
+			direction: TrafficDirection.nullable(),
+			/** Likely in `direction`, and possible in this other one. */
+			alsoPossible: TrafficDirection.nullable(),
+			/** A position in one of its files moved since the last look, and that is why it is named. */
+			moved: z.boolean(),
+		}),
+	),
+});
+export type ShareJudgement = z.infer<typeof ShareJudgement>;
+
+/** The one-line answer (above the process list) and the answer of the NAS part. The sentences are the web's. */
+export const NasAnswer = z.object({
+	state: z.enum(["first-look", "no-shares", "idle", "requests", "data"]),
+	share: z.string().nullable(),
+	direction: TrafficDirection.nullable(),
+	rateBps: z.number().nonnegative(),
+	requestsPerSec: z.number().nonnegative(),
+	who: z
+		.object({
+			certainty: z.enum(["likely", "possible"]),
+			names: z.array(z.string()).max(NAS_ANSWER_NAMES_MAX),
+			more: Count,
+		})
+		.nullable(),
+	why: z
+		.enum(["moved", "fits", "possible", "nobody-open", "holders", "no-list"])
+		.nullable(),
+	/** The file that moved, for `why: "moved"`. */
+	file: z.string().nullable(),
+	/** Who has files open while only requests are seen. */
+	openNames: z.array(z.string()).max(NAS_ANSWER_OPEN_NAMES_MAX),
+	/** Other busy shares. */
+	moreShares: Count,
+});
+export type NasAnswer = z.infer<typeof NasAnswer>;
+
+export const ShareFile = z.object({
+	/** The path in the share, or as the app sees it (`place: "app"`); null for a deleted one. */
+	path: z.string().nullable(),
+	place: z.enum(["share", "app"]),
+	/** The path as the app sees it, when that differs from the path in the share. */
+	inside: z.string().nullable(),
+	kind: z.enum(["file", "folder", "cwd"]),
+	movedBytes: Count.nullable(),
+	deleted: z.boolean(),
+});
+export type ShareFile = z.infer<typeof ShareFile>;
+
+export const ProcessUse = z.object({
+	pid: Pid,
+	startTime: Count,
+	name: z.string(),
+	command: z.string(),
+	user: z.string(),
+	app: z.object({
+		kind: z.enum(["stack", "container", "vm", "service", "host", "kernel"]),
+		name: z.string(),
+		service: z.string().nullable(),
+	}),
+	kernel: z.boolean(),
+	cpuPct: z.number().nonnegative(),
+	rssBytes: Count,
+	readBps: z.number().nonnegative(),
+	writeBps: z.number().nonnegative(),
+	net: z
+		.object({
+			rxBps: z.number().nonnegative(),
+			txBps: z.number().nonnegative(),
+			/** The process's own, its app's total, or TCP only. */
+			basis: z.enum(["own", "app", "tcp"]),
+		})
+		.nullable(),
+	/** Other processes that share the network the numbers would be for. */
+	netSharedWith: Count,
+	nas: z.array(
+		z.object({
+			share: z.string(),
+			certainty: HolderCertainty,
+			files: z.array(ShareFile).max(PROC_USE_FILES_MAX),
+			folders: z.boolean(),
+			more: Count,
+		}),
+	),
+});
+export type ProcessUse = z.infer<typeof ProcessUse>;
+
+export const ShareLive = z.object({
+	share: z.string(),
+	members: z.array(MountName),
+	mounted: z.boolean(),
+	readBps: z.number().nonnegative(),
+	writeBps: z.number().nonnegative(),
+	requestsPerSec: z.number().nonnegative(),
+	ops: z.object({ data: Count, list: Count, check: Count }),
+	neodChecks: Count,
+	judgement: ShareJudgement,
+});
+export type ShareLive = z.infer<typeof ShareLive>;
