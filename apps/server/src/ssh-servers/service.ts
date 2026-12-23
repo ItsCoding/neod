@@ -88,6 +88,10 @@ interface Endpoint {
 const sameEndpoint = (a: Endpoint, b: Endpoint): boolean =>
 	a.address === b.address && a.port === b.port && a.user === b.user;
 
+type ChosenKey = Pick<SshServerRow, "keySource" | "vaultKeyId">;
+const sameKey = (a: ChosenKey, b: ChosenKey): boolean =>
+	a.keySource === b.keySource && a.vaultKeyId === b.vaultKeyId;
+
 const changedMeanwhile = (name: string): NeoError =>
 	new NeoError("CONFLICT", `The sign-in of ${name} was changed. Try again.`);
 
@@ -611,7 +615,9 @@ export class SshServerService {
 			}
 			const now = this.#o.clock();
 			const saved = store.transaction(() => {
-				if (!sameEndpoint(store.require(row.id), row))
+				const current = store.require(row.id);
+				// another key chosen meanwhile is not on the server
+				if (!sameEndpoint(current, row) || !sameKey(current, row))
 					throw changedMeanwhile(row.name);
 				return store.update(row.id, {
 					keyInstalledAt: now,
@@ -807,7 +813,9 @@ export class SshServerService {
 		if (current && sameEndpoint(current, row))
 			store.update(id, {
 				...this.#seen(facts),
-				...(current.signIn === "key" && current.keyInstalledAt === null
+				...(current.signIn === "key" &&
+				current.keyInstalledAt === null &&
+				sameKey(current, row)
 					? { keyInstalledAt: this.#o.clock() }
 					: {}),
 			});

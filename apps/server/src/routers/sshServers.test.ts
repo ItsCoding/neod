@@ -1,5 +1,5 @@
 import { createHost } from "@neo/host";
-import { SshServerPasswordInput } from "@neo/shared";
+import { CONFIRM_MESSAGE, SshServerPasswordInput } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
 import { signIn } from "../../test/signin.js";
 import { createAuth } from "../auth/sessions.js";
@@ -155,5 +155,30 @@ describe("who may call about saved servers", () => {
 					message: "Saved servers are not available to the Assistant.",
 				});
 		}
+	});
+
+	test("what changes how a server signs in, or whom neod trusts, asks for password and code", async () => {
+		const t = await setup();
+		const caller = appRouter.createCaller(t.context({}))
+			.sshServers as unknown as Record<string, () => Promise<unknown>>;
+		const asking: string[] = [];
+		for (const [name] of procedures) {
+			const said = await caller[name]?.().then(
+				() => "",
+				(error: Error) => error.message,
+			);
+			if (said === CONFIRM_MESSAGE) asking.push(name);
+		}
+		expect(asking.sort()).toEqual([
+			"add",
+			"chooseKey",
+			"installKey",
+			"remove",
+			"removePassword",
+			"retryPassword",
+			"setPassword",
+			"trustHostKey",
+			"useKeyInstead",
+		]);
 	});
 });

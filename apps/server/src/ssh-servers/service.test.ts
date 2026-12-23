@@ -185,6 +185,8 @@ describe("add", () => {
 			vaultKeyName: "work",
 		});
 		expect(t.secrets.list("ssh-servers/")).toEqual([]);
+		await t.service.installKey({ id: view.id, password: PASSWORD }, WHO);
+		expect(t.store.require(view.id).keyInstalledAt).toBe(t.clock.now);
 		t.db.$client.prepare("delete from ssh_key").run();
 		// the list still works when the key is gone
 		expect(t.service.get(view.id).signIn).toMatchObject({
@@ -215,6 +217,35 @@ describe("add", () => {
 			t.service.chooseKey({ id: view.id, key: { source: "own" } }, WHO),
 		).toThrow("web-02 has its key.");
 	});
+
+	test.each(["test", "installKey"] as const)(
+		"another key chosen while %s runs is not said to be installed",
+		async (how) => {
+			const t = setup();
+			const view = await t.service.add(
+				t.addInput({
+					signIn: { kind: "key", key: { source: "vault", id: "work" } },
+				}),
+				WHO,
+			);
+			const signIn = t.driver.test.bind(t.driver);
+			vi.spyOn(t.driver, "test").mockImplementationOnce(async (ep, report) => {
+				const facts = await signIn(ep, report);
+				t.db.$client.prepare("delete from ssh_key").run();
+				t.service.chooseKey({ id: view.id, key: { source: "own" } }, WHO);
+				return facts;
+			});
+			if (how === "test")
+				await expect(t.service.test(view.id)).resolves.toMatchObject({
+					ok: true,
+				});
+			else
+				await expect(
+					t.service.installKey({ id: view.id, password: PASSWORD }, WHO),
+				).rejects.toThrow("The sign-in of web-02 was changed.");
+			expect(t.store.require(view.id).keyInstalledAt).toBeNull();
+		},
+	);
 
 	test("a key that is gone can be replaced by another of Security & keys; not on a server with a password", async () => {
 		const t = setup();
@@ -638,6 +669,8 @@ describe("trustHostKey", () => {
 			WHO,
 		);
 		expect(trusted.hostKey?.fingerprint).toBe(hostKey("n").fingerprint);
+		// the session list asks the server again now, not after its wait
+		expect(t.events).toContain(`again ${view.id}`);
 		expect(t.passwords.getter(view.id, 1)()).toBe(PASSWORD);
 		expect(t.auditLines()).toContain(
 			`ssh-server.trust-host-key ${hostKey("n").fingerprint}`,
