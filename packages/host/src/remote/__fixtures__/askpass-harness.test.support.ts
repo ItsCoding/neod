@@ -42,6 +42,8 @@ export interface FakeServer {
 	hangup?: string;
 	/** Printed (exit 255) before any password question. */
 	drop?: string;
+	/** The unix socket where the test serves SFTP itself: the subsystem is piped to it. Without it, only a version answer. */
+	sftp?: string;
 	/** Says nothing more once it has the password ("sftp": only to the SFTP subsystem). */
 	stall?: boolean | "sftp";
 	/** How long it checks the password before it says yes or no, in ms. */

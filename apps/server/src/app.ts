@@ -186,6 +186,7 @@ import {
 	type ArchiveTicketValue,
 	registerFilesRoutes,
 } from "./files/routes.js";
+import { ServerFiles } from "./files/servers.js";
 import { Tickets } from "./files/tickets.js";
 import { TUNNEL_DEFAULT_PORT } from "./gateway/caddy-config.js";
 import { Gateway } from "./gateway/service.js";
@@ -419,6 +420,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	let boxTerminal: BoxTerminalTargets | undefined;
 	// The saved ssh servers too.
 	let serverTargets: ServerTerminalTargets | undefined;
+	// ... and their files, with `terminal.servers` only.
+	let serverFiles: ServerFiles | undefined;
 	// ... and the boxes themselves: a job in a process of its own is given what it takes to reach the boxes its machines live on.
 	let boxCredentials: ((ids: BoxId[]) => BoxCredentials) | undefined;
 	const terminal =
@@ -460,6 +463,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			registry: terminal,
 			driver: () => deps.host.terminal,
 			vmsEnabled: () => config.features.includes("terminal.vms"),
+			servers: () => serverFiles,
 		});
 	const archiveTickets =
 		deps.services?.archiveTickets ??
@@ -2829,11 +2833,34 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					dataKey: deps.dataKey,
 					clock: deps.clock,
 					driver: deps.host.sshServers,
-					sessions: () => terminal,
+					// a change that lets the sessions go ends the files' connection too
+					sessions: () => ({
+						list: () => terminal.list(),
+						endTarget: (target) => {
+							serverFiles?.drop(target);
+							terminal.endTarget(target);
+						},
+						closeTarget: (target) => {
+							serverFiles?.drop(target);
+							terminal.closeTarget(target);
+						},
+						endKept: (target) => terminal.endKept(target),
+						askAgain: (target) => terminal.askAgain(target),
+					}),
 				})
 			: undefined;
 	if (sshServers) {
 		serverTargets = sshServers.targets;
+		if (config.features.includes("terminal.servers")) {
+			serverFiles = new ServerFiles({
+				store: sshServers.store,
+				registry: terminal,
+				driver: () => deps.host.terminal,
+				maxUploadBytes: deps.files?.maxUploadBytes,
+			});
+			const files = serverFiles;
+			app.addHook("onClose", async () => files.close());
+		}
 		deps.host.terminal.useResolver?.(
 			new TerminalResolvers(terminalTargets, boxTerminal, serverTargets),
 		);
@@ -3605,6 +3632,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			service: () => deps.files,
 			machines: machineFiles,
 			archiveTickets,
+			refusedAccess: (reason, ip, actor) =>
+				accessService.refused(reason, ip, actor),
 			enabled: () => terminalOn,
 		},
 		deps.files?.maxUploadBytes ?? FILES.DEFAULT_MAX_UPLOAD_BYTES,
