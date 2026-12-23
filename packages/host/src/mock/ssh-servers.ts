@@ -21,7 +21,7 @@ import { keyOf } from "./remote-server.js";
 
 export const MOCK_SERVER_PASSWORD = "mock-password";
 export const MOCK_JUMP_PASSWORD = "mock-jump-password";
-/** What 192.168.1.57 takes once a session has used the old password there. */
+/** What 192.168.1.57 takes once a session was opened there with the old one. */
 export const MOCK_CHANGED_PASSWORD = "mock-new-password";
 const CHANGING = "192.168.1.57";
 const BASTION = "bastion.example.com";
@@ -66,7 +66,7 @@ const SERVERS: Record<string, MockServer> = {
 	},
 	// the password has expired
 	"192.168.1.56": { ...ORDINARY, keys: false, after: "change" },
-	// its password is changed on the server after the first session login: the saved one is refused from then on
+	// its password is changed on the server once a session was opened: the first attach to it is refused
 	[CHANGING]: { ...ORDINARY },
 	[BASTION]: { ...ORDINARY, password: MOCK_JUMP_PASSWORD },
 };
@@ -101,8 +101,8 @@ export function createMockSshServers(
 	const timeoutMs = options.timeoutMs ?? 1000;
 	/** 192.168.1.52 once someone signed in with its first key. */
 	let rekeyed = false;
-	/** 192.168.1.57 once a session signed in there. */
-	let passwordChanged = false;
+	/** The logins of sessions on 192.168.1.57: opening one takes two (the create, then its listing). */
+	let sessionLogins = 0;
 	/** `address user comment` of every line of neod's that was put on a server. */
 	const installed = new Set<string>();
 
@@ -150,7 +150,7 @@ export function createMockSshServers(
 		const password = at.signIn.password();
 		if (password === null) throw new ServerSignInError(hop, "changed");
 		const right =
-			at.address === CHANGING && passwordChanged
+			at.address === CHANGING && sessionLogins >= 2
 				? MOCK_CHANGED_PASSWORD
 				: server.password;
 		const reason = password === right ? server.after : ("password" as const);
@@ -240,7 +240,7 @@ export function createMockSshServers(
 		},
 		async login(endpoint, report) {
 			const server = await login(endpoint, report);
-			if (endpoint.address === CHANGING) passwordChanged = true;
+			if (endpoint.address === CHANGING) sessionLogins += 1;
 			return server;
 		},
 	};
