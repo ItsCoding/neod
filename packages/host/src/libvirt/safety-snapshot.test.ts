@@ -383,16 +383,22 @@ describe("safetySnapshot", () => {
 	});
 
 	// a virsh that was killed says nothing about libvirtd, which may still switch the disk to the overlay
-	test("a failed snapshot call deletes nothing: libvirt removes what it made itself", async () => {
+	// these words reach Home in the failed run, which shows 119 characters of them after its own 32
+	test.each([
+		[
+			"a lost connection",
+			"error: End of file while reading data\n",
+			"libvirt gave no answer; the VM may still move to a safety layer. Run it again to check",
+		],
+		["a refusal", "error: internal error: no space\n", "no space"],
+	])("a snapshot call that fails with %s deletes nothing and says what it means", async (_what, stderr, said) => {
 		const r = rig({
 			table: {
 				[`snapshot-create-as --domain fx-linux --name neo-au-${ID} --disk-only --atomic --no-metadata --diskspec vda,snapshot=external,file=${DIR}/${OVERLAY} --diskspec sda,snapshot=no`]:
-					{ code: 1, stderr: "error: End of file while reading data\n" },
+					{ code: 1, stderr },
 			},
 		});
-		await expect(r.safety.safetySnapshot("fx-linux", ID)).rejects.toThrow(
-			"End of file",
-		);
+		await expect(r.safety.safetySnapshot("fx-linux", ID)).rejects.toThrow(said);
 		expect(commandNames(r.calls)).not.toContain("vol-delete");
 	});
 

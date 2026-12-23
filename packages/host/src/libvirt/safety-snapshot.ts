@@ -1,8 +1,10 @@
 import { basename } from "node:path";
 import { IsoName, NeoError } from "@neo/shared";
 import type { VmDriver } from "../ports.js";
+import { LOST_ANSWER } from "./backup-snapshot.js";
 import type { Domains } from "./domains.js";
 import { domainRef } from "./domains.js";
+import { virshError } from "./errors.js";
 import { isNeoOverlay, overlayName as overlayNameOf } from "./overlay-name.js";
 import {
 	type ParsedDisk,
@@ -217,8 +219,11 @@ export function createSafetySnapshot(virsh: Virsh, domains: Domains): Methods {
 					specs.push("--diskspec", `${d.target},snapshot=no`);
 			for (const cd of found.parsed.cdroms)
 				specs.push("--diskspec", `${cd.target},snapshot=no`);
+			// nothing is deleted when this fails: libvirt removes what it made itself, and after a killed virsh libvirtd may
+			// still switch the disk to the overlay
+			let answer: { code: number; stderr: string } | null = null;
 			try {
-				await virsh.run(
+				answer = await virsh.raw(
 					[
 						"snapshot-create-as",
 						"--domain",
@@ -232,11 +237,18 @@ export function createSafetySnapshot(virsh: Virsh, domains: Domains): Methods {
 					],
 					{ timeoutMs: LONG_MS },
 				);
+			} catch {
+				// killed or timed out: no answer
 			} finally {
-				// nothing is deleted when this fails: libvirt removes what it made itself, and after a killed virsh
-				// libvirtd may still switch the disk to the overlay
 				domains.invalidate(name);
 			}
+			if (!answer || (answer.code !== 0 && LOST_ANSWER.test(answer.stderr)))
+				// the run's failure on Home: short enough to be shown whole
+				throw new NeoError(
+					"UNAVAILABLE",
+					"libvirt gave no answer; the VM may still move to a safety layer. Run it again to check",
+				);
+			if (answer.code !== 0) throw virshError(answer.stderr);
 			// the overlay is a new file in the pool
 			await virsh.raw(["pool-refresh", "--pool", "neo-vms"]);
 			return { id, overlays: [overlay], savedXml: found.inactiveXml };

@@ -64,7 +64,7 @@ const LATE_STEP_MS = 2_000;
 const BUSY_LOOKS = 5;
 const BUSY_STEP_MS = 1_000;
 /** What virsh says when it lost libvirtd on the way: the call may be running there all the same. */
-const LOST =
+export const LOST_ANSWER =
 	/end of file while reading|cannot (?:recv|receive|write) data|connection reset|client socket is closed|connection (?:is )?closed|broken pipe|keepalive|failed to (?:re)?connect/i;
 /** virsh's words for a volume that is not there. */
 const NO_VOLUME = /Storage volume not found|no storage vol with matching/i;
@@ -109,7 +109,7 @@ export function createBackupSnapshot(
 			if (result.code === 0) return { ok: true };
 			return {
 				ok: false,
-				answered: !LOST.test(result.stderr),
+				answered: !LOST_ANSWER.test(result.stderr),
 				error: virshError(result.stderr),
 			};
 		} catch (error) {
