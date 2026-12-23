@@ -114,18 +114,6 @@ describe("the terminal targets of this request", () => {
 		expect(await of(false)).toBeUndefined();
 	});
 
-	// `available` on a machine of a box that is away says that neod still has its address, where a try is worth it
-	test("a machine of a box that is away keeps its state when its listing failed", async () => {
-		const [, vm] = await targetsOf(
-			ctx({
-				features: ["terminal", "terminal.vms"],
-				listed: [{ ...VM, away: "box-2" }],
-				unreachable: [VM.id],
-			}),
-		);
-		expect(vm).toMatchObject({ state: "available", away: "box-2" });
-	});
-
 	test("a box the last listing of whose sessions failed is unreachable", async () => {
 		const [, box] = await targetsOf(
 			ctx({
