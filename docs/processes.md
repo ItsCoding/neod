@@ -70,7 +70,7 @@ tokens or the Assistant), are written to no log, and names of deleted files and 
 - **Removal:** rows older than 7 days are removed at the start and every hour, also when the feature `activity` has
   been switched off since they were recorded. Removed rows are overwritten in the database file. Rows more than a day
   in the future, left by a clock that was ahead, go too. After the clock was set by more than an hour, one removal is
-  left out.
+  left out, never two in a row (a server that is often suspended looks the same to neod).
 - **After going back to an older neod** that has no process history, nothing removes these rows: they stay in the
   database and in new backups until the next upgrade. To remove them yourself, stop neod and run on its database:
   `DELETE FROM process_recorded; DELETE FROM share_minute; DELETE FROM process_minute;`

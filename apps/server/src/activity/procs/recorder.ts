@@ -183,7 +183,7 @@ export class ProcessRecorder {
 		if (this.#prunedAt === null || entry.at - this.#prunedAt >= PRUNE_MS) {
 			this.#prunedAt = entry.at;
 			const may = this.#clock.check(tick.at, entry.at);
-			if (may) this.#deps.store.prune(tick.at, may);
+			if (may) this.#deps.store.prune(may.now, may);
 		}
 	}
 

@@ -1157,6 +1157,20 @@ describe("pruning", () => {
 		}
 	});
 
+	it("removes old rows on a server that is suspended again and again", () => {
+		const h = harness();
+		run(h, 1);
+		h.db.$client
+			.prepare("insert into process_recorded (minute, seconds) values (?, 60)")
+			.run(T - 8 * 24 * 3_600_000);
+		// asleep for two hours between two hours of the monotonic clock: it looks like a clock that was set
+		for (let i = 0; i < 3; i += 1) {
+			h.step(2 * 3_600_000);
+			run(h, 61);
+		}
+		expect(minutes(h)).not.toContain(T - 8 * 24 * 3_600_000);
+	});
+
 	it("is not held up by a clock corrected by minutes", () => {
 		const h = harness();
 		run(h, 1);

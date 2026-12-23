@@ -85,7 +85,7 @@ export function createHistoryKeeper(options: {
 	const prune = () => {
 		const now = options.clock();
 		const may = trusted.check(now, performance.now());
-		if (may) store.prune(now, may);
+		if (may) store.prune(may.now, may);
 	};
 	let timer: NodeJS.Timeout | undefined;
 	return {

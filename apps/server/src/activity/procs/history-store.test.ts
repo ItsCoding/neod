@@ -6,7 +6,11 @@ import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import { runMigrations } from "../../db/migrate.js";
 import { openDb } from "../../db/open.js";
-import { HistoryStore, type MinuteRecord } from "./history-store.js";
+import {
+	HistoryStore,
+	type MinuteRecord,
+	PruneClock,
+} from "./history-store.js";
 
 const MINUTE = 60_000;
 /** The start of a minute. */
@@ -211,5 +215,32 @@ describe("how long it is kept", () => {
 			{ program: "p4" },
 		]);
 		expect(count("process_recorded")).toBe(5);
+	});
+});
+
+describe("PruneClock", () => {
+	const H = 3_600_000;
+	const T0 = 1_700_000_000_000;
+
+	it("never leaves out two prunes in a row, and then goes by the earlier of the two readings", () => {
+		const clock = new PruneClock();
+		expect(clock.check(T0, 0)).toEqual({ now: T0, ahead: false });
+		// asleep for two hours
+		expect(clock.check(T0 + 3 * H, H)).toBeNull();
+		expect(clock.check(T0 + 6 * H, 2 * H)).toEqual({
+			now: T0 + 4 * H,
+			ahead: false,
+		});
+		expect(clock.check(T0 + 9 * H, 3 * H)).toBeNull();
+	});
+
+	it("set back and then far ahead, removes nothing newer than the reading before says", () => {
+		const clock = new PruneClock();
+		clock.check(T0, 0);
+		expect(clock.check(T0 - 3 * H, H)).toBeNull();
+		expect(clock.check(T0 + 10_000 * H, 2 * H)).toEqual({
+			now: T0 - 2 * H,
+			ahead: false,
+		});
 	});
 });

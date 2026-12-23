@@ -48,17 +48,32 @@ const AHEAD_MS = 24 * 3_600_000;
  * Whether a prune may go by the wall clock. The one after a jump is left out: a clock that is far ahead for a moment
  * would take the whole week with it. A clock that held since the prune before is trusted to say what lies in the
  * future, too. The first prune of a process has nothing to compare with.
+ *
+ * Never two are left out in a row: the monotonic clock stands still while a server is suspended, so one that sleeps
+ * often seems to have a clock that jumps every time. The second goes by the earlier of the wall clock and what the
+ * reading before says it is now, so it removes nothing that either of the two would keep.
  */
 export class PruneClock {
 	#last: { wall: number; monotonic: number } | null = null;
+	#leftOut = false;
 
-	/** Null: leave this prune out. */
-	check(wall: number, monotonic: number): { ahead: boolean } | null {
+	/** Null: leave this prune out. Else `now` is the time to prune by. */
+	check(
+		wall: number,
+		monotonic: number,
+	): { now: number; ahead: boolean } | null {
 		const last = this.#last;
 		this.#last = { wall, monotonic };
-		if (!last) return { ahead: false };
-		const moved = wall - last.wall - (monotonic - last.monotonic);
-		return Math.abs(moved) > CLOCK_JUMP_MS ? null : { ahead: true };
+		if (!last) return { now: wall, ahead: false };
+		const expected = last.wall + (monotonic - last.monotonic);
+		if (Math.abs(wall - expected) <= CLOCK_JUMP_MS) {
+			this.#leftOut = false;
+			return { now: wall, ahead: true };
+		}
+		this.#leftOut = !this.#leftOut;
+		return this.#leftOut
+			? null
+			: { now: Math.min(wall, expected), ahead: false };
 	}
 }
 
