@@ -43,8 +43,8 @@ in its messages: it says what it made of the failure (refused, closed, a changed
 command there answers (the system's name, the session list, a folder) is searched for the password before it is shown. What a
 server writes into a terminal is shown as it is.
 
-A server that once had the password, because neod put a key on it with the password, signs in with a key afterwards, and neod
-shows its words in failures again. A hostile one could repeat the password there: change it on a server you no longer trust.
+A server that signed in with a password once and uses a key afterwards counts as a key server again, its words included. It
+has seen the password: change it if you no longer trust the server.
 
 **One try.** neod takes a password as accepted only when its own ssh says so: right after a login was taken, ssh leaves an empty
 file in the connection's private folder. When a server got the password and there is no such file once the connection has ended,
