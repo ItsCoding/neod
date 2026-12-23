@@ -15,8 +15,12 @@ import {
 	type MoveEnv,
 	type MoveSide,
 	machineThere,
+	noteBeforeDefine,
+	noteKeptOriginal,
+	onlyOnTarget,
 	onSide,
 	shutDownClean,
+	stagedFilesStay,
 	tidyFirmware,
 	volumeExists,
 } from "./move-ops.js";
@@ -369,9 +373,11 @@ export async function settleMove(
 			: () => {};
 	try {
 		if (choice.id === "define-original" && row) {
+			await noteBeforeDefine(env, row);
 			// A box that is only cut off may still run the copy: the next start of this box must not start the original beside it.
 			await defineOriginal(env, row, { autostart: lost === null });
-			await letGo(env, row, lost);
+			// it was on no box until now: its files must still be the ones that were moved
+			await letGo(env, row, lost, true);
 		} else if (choice.id === "keep-copy" && row) {
 			await closeMove(env, row);
 		} else if (choice.id === "forget" && row) {
@@ -386,6 +392,7 @@ export async function settleMove(
 					`${subject.name} is not on ${drop.label} any more. Look again`,
 				);
 			await shutDownClean(env, drop, there.name);
+			if (row && drop.box === row.fromBox) await noteKeptOriginal(env, row);
 			await onSide(env, drop, () => drop.vm.retire(there.name));
 			if (row) {
 				const fresh = env.originals.get(row.uuid) ?? row;
@@ -405,6 +412,11 @@ export async function settleMove(
 		throw error;
 	}
 	if (row) env.originals.dropNote(row.uuid);
+	// Files that were kept on purpose are told where the owner is looking.
+	if (row && row.toBox !== lost && (await stagedFilesStay(quick(env), row)))
+		return {
+			message: `${choice.will} Copies of the UEFI or TPM files of ${row.name} stay on ${env.to.label} and may be the only ones: the next restore or move of ${row.name} to that box removes them, and so does deleting it there.`,
+		};
 	return { message: choice.will };
 }
 
@@ -417,7 +429,8 @@ export async function settleMove(
  *                               move's own last steps follow (`finishMove`: they also stage again what a power cut took).
  *                               When the first box is gone for good and the commit is refused, the staged files stay (`keepStaged`):
  *                               nobody else has the original's state any more.
- *   only the original is there → its own files are the state, the staged ones are copies of them
+ *   only the original is there → its own files are the state, the staged ones are copies of them; when the first box no longer
+ *                               has them, the staged ones stay (`keepStaged`)
  *   no box has the machine     → never: they stay as files
  *
  * Any other failure is thrown: the row and the files stay and the owner is told what to do. The ways out are to settle again once the
@@ -427,6 +440,8 @@ async function letGo(
 	envFull: MoveEnv,
 	row: OriginalRow,
 	lost: BoxId | null,
+	/** The original had no definition when the settle began (see `onlyOnTarget`). */
+	exact?: boolean,
 ): Promise<void> {
 	if (!moveOver(row) && row.toBox !== lost) {
 		const env = quick(envFull);
@@ -453,8 +468,15 @@ async function letGo(
 						`the machine has written state of its own and ${env.from.label} is gone`,
 					);
 				else await tidyFirmware(env, row);
-			} else if (await machineThere(env, env.from, row))
-				await tidyFirmware(env, row);
+			} else if (await machineThere(env, env.from, row)) {
+				if (await onlyOnTarget(env, row, { stagedOnly: true, exact }))
+					await keepStaged(
+						env,
+						row,
+						`${env.from.label} no longer has the original's own files`,
+					);
+				else await tidyFirmware(env, row);
+			}
 		} catch (error) {
 			const why = error instanceof Error ? error.message : "?";
 			env.log(

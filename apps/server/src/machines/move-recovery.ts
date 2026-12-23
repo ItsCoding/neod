@@ -13,6 +13,7 @@ import {
 	goBack,
 	type MoveEnv,
 	machineThere,
+	noteOff,
 	undoMove,
 } from "./move-ops.js";
 import type { OriginalRow, OriginalStore } from "./originals.js";
@@ -53,6 +54,8 @@ export interface MoveRecoveryDeps {
 	watch(listener: (event: { type: string }) => void): () => void;
 	log(line: string): void;
 	intervalMs?: number;
+	/** Reads the list of machines again, so that whoever looks after a pass sees where they are (the events may be late). */
+	relist?(): Promise<void>;
 	/** The state of a machine by name as the panel knows it (null: not known any more). A note about a machine that runs is dropped. */
 	stateOf?(name: string): string | null;
 	/** Whether a box is offline now: a kept original whose box is away is told on Home, with the way out. */
@@ -170,8 +173,19 @@ export class MoveRecovery {
 				},
 			];
 		});
+		const ran = this.d.originals
+			.notes()
+			.filter((n) => n.kind === "ran" && this.d.originals.get(n.uuid))
+			.map((n) => ({
+				id: `machine-move-ran:${n.uuid}`,
+				level: "warn" as const,
+				title: `Check ${n.name} before you delete its original`,
+				detail: n.text.slice(0, 500),
+				href: "/machines",
+			}));
 		const off = this.d.originals
 			.notes()
+			.filter((n) => n.kind === "off")
 			.filter((n) => this.d.stateOf?.(n.name) === "stopped" || !this.d.stateOf)
 			.map((n) => ({
 				id: `machine-move-off:${n.uuid}`,
@@ -180,7 +194,7 @@ export class MoveRecovery {
 				detail: n.text.slice(0, 500),
 				href: "/machines",
 			}));
-		return [...twins, ...moves, ...off];
+		return [...twins, ...moves, ...ran, ...off];
 	}
 
 	/** One pass over every move that is not finished; a pass asked for while one runs makes it go round again. */
@@ -258,6 +272,7 @@ export class MoveRecovery {
 		// A machine that runs again (or is gone from a box that answers) needs no note; a box that is away says nothing about it
 		if (this.d.stateOf)
 			for (const n of this.d.originals.notes()) {
+				if (n.kind !== "off") continue;
 				const state = this.d.stateOf(n.name);
 				if (state === "stopped") continue;
 				if (state === null && this.d.offline?.(n.box)) continue;
@@ -270,17 +285,6 @@ export class MoveRecovery {
 		const state = this.d.stateOf?.(name);
 		if (!state) return "";
 		return `${name} ${state === "stopped" ? "is switched off" : "is running"}. `;
-	}
-
-	/** The machine ran before the move; the recovery does not start it (it cannot know what the owner did meanwhile), and says so. */
-	private noteOff(row: OriginalRow, box: BoxId, label: string): void {
-		if (!row.startAfter) return;
-		this.d.originals.addNote({
-			uuid: row.uuid,
-			name: row.name,
-			box,
-			text: `${row.name} ran before the move. It is defined and stopped on ${label}, and neod does not start it after a move it could not see through: start it when you want it`,
-		});
 	}
 
 	/**
@@ -304,6 +308,13 @@ export class MoveRecovery {
 			try {
 				return await this.recoverClaimed(row);
 			} finally {
+				await this.d
+					.relist?.()
+					.catch((error: unknown) =>
+						this.d.log(
+							`the list of machines could not be read: ${error instanceof Error ? error.message : "?"}`,
+						),
+					);
 				held?.();
 			}
 		} finally {
@@ -348,14 +359,14 @@ export class MoveRecovery {
 			case "going-back":
 				// a copy that was shut down before the restart is not told apart from one that was off: say it, as after a move
 				if (!(await goBack(env, row)).started)
-					this.noteOff(row, row.fromBox, env.from.label);
+					noteOff(this.d.originals, row, row.fromBox, env.from.label);
 				return "carried-on";
 			case "deleting":
 				await deleteOriginal(env, row);
 				return "carried-on";
 			case "undoing":
 				if ((await undoMove(env, row)) === "restored")
-					this.noteOff(row, row.fromBox, env.from.label);
+					noteOff(this.d.originals, row, row.fromBox, env.from.label);
 				return "undone";
 			case "kept":
 				return "carried-on";
@@ -376,7 +387,7 @@ export class MoveRecovery {
 			// the job that was killed after the target started is not seen through: the machine is not started here either
 			const target = await machineThere(env, env.to, row);
 			if (target?.state === "stopped")
-				this.noteOff(row, row.toBox, env.to.label);
+				noteOff(this.d.originals, row, row.toBox, env.to.label);
 			return "finished";
 		}
 		if (!there.from && !row.xml) {
@@ -392,7 +403,7 @@ export class MoveRecovery {
 			return "left";
 		}
 		if ((await undoMove(env, row)) === "restored")
-			this.noteOff(row, row.fromBox, env.from.label);
+			noteOff(this.d.originals, row, row.fromBox, env.from.label);
 		return "undone";
 	}
 }

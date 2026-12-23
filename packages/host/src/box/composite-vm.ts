@@ -97,6 +97,8 @@ interface Attached {
 	listing: Promise<void> | null;
 	/** When the list that is being asked now was asked (ms): a box is called away only when it has been silent twice the limit. */
 	askedAt: number;
+	/** How often a machine was made or removed on the box through this driver: a list asked before the last time is old news. */
+	changes: number;
 }
 
 /** How long a list waits for a box before that box counts as away for it (its machines stay as they were). */
@@ -282,12 +284,33 @@ export function createCompositeVm(o: {
 		if (box === "local") return;
 		const entry = attached.get(box);
 		if (!entry) return;
+		// the request that is out may have been answered before the change: the next list asks again
+		entry.changes += 1;
+		entry.listing = null;
 		if (present) entry.added.set(name, ++seq);
 		else {
 			entry.added.delete(name);
 			entry.last = entry.last.filter((m) => m.name !== name);
 		}
 	}
+
+	/** The box has no machine of this name any more. */
+	function gone(box: BoxId, name: string): void {
+		if (owners.get(name) === box) owners.delete(name);
+		noted(box, name, false);
+	}
+
+	/**
+	 * For a removal that fails: a box that says it has no such machine has none (an earlier answer may have been lost), so the name is
+	 * forgotten too. The error is passed on.
+	 */
+	const goneFrom =
+		(box: BoxId, name: string) =>
+		(error: unknown): never => {
+			if (error instanceof NeoError && error.code === "NOT_FOUND")
+				gone(box, name);
+			throw error;
+		};
 
 	const tagLocal = (m: Machine): Machine => ({ ...m, box: "local" });
 
@@ -334,9 +357,12 @@ export function createCompositeVm(o: {
 	function ask(box: BoxId, entry: Attached): Promise<void> {
 		if (!entry.listing) {
 			const asked = seq;
+			const changes = entry.changes;
 			entry.askedAt = Date.now();
 			const run = entry.driver.list().then(
-				(fresh) => answered(box, entry, fresh, asked),
+				(fresh) => {
+					if (changes === entry.changes) answered(box, entry, fresh, asked);
+				},
 				(error: unknown) =>
 					failed(
 						entry,
@@ -478,14 +504,12 @@ export function createCompositeVm(o: {
 				return made;
 			},
 			async deleteMachine(name, opts) {
-				await target.deleteMachine(name, opts);
-				if (owners.get(name) === box) owners.delete(name);
-				noted(box, name, false);
+				await target.deleteMachine(name, opts).catch(goneFrom(box, name));
+				gone(box, name);
 			},
 			async retire(name) {
-				const result = await target.retire(name);
-				if (owners.get(name) === box) owners.delete(name);
-				noted(box, name, false);
+				const result = await target.retire(name).catch(goneFrom(box, name));
+				gone(box, name);
 				return result;
 			},
 		};
@@ -651,6 +675,7 @@ export function createCompositeVm(o: {
 				failing: null,
 				listing: null,
 				askedAt: 0,
+				changes: 0,
 			};
 			attached.set(box, entry);
 			for (const m of entry.last) owners.set(m.name, box);

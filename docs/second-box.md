@@ -240,7 +240,10 @@ and the Disk app lists them as owned by the original. It takes room: delete it w
 
 - **Go back** shuts the machine down on the other box, deletes it there with its disks (what was written since the move is lost) and
   defines the original again; it runs again if it ran when you went back. It refuses, and deletes nothing, when a disk of the
-  original is gone.
+  original is gone, and when the copy has UEFI variables or TPM state and the first box's own files are not exactly the ones that were
+  moved (the copy keeps running, and the message says which file is missing, empty or different). To have the machine back there with
+  the copy's files, delete the original and then move the machine. When somebody defined the original again by hand beside the copy
+  and it ran, "Settle" on Home comes first.
 - **Delete the original** removes its disks. It never removes a disk that a machine uses. The machine can move back to that box later.
 
 **Until the move is over** (or taken back) the machine on the other box does not start from neod and gets no autostart, from the
@@ -254,6 +257,29 @@ is done, the original is kept). When a box is away, nothing is started on either
 the two boxes say (which machine is defined, which disk is stored), never by what it was told last, and after a restart or a power
 cut it carries every unfinished move to its end, or takes it back, by the same facts. Home lists a move that cannot be settled
 (a machine defined on both boxes, which neod leaves alone).
+
+**The last copy of the UEFI and TPM files is never deleted.** A move only copies them, so the first box normally still has them.
+The move notes the checksum of each file it copied. While the original is not defined on the first box, nothing can have written those
+files, so they must be exactly the ones that were copied: none missing, empty, different or added. When they are not, and the other box
+has UEFI or TPM state, neither taking the move back nor going back deletes anything there: the move says what differs and stays. An
+original that is defined there may have run and changed them, so then it is enough that the files are there, until they were once found
+gone. When
+no machine is defined on the other box at that moment, the original is defined on the first box again, switched off and without
+autostart. Put the files back (the UEFI variables are `/var/lib/libvirt/qemu/nvram/<name>_VARS.qcow2`, the TPM state is the folder
+`/var/lib/libvirt/swtpm/<uuid>/tpm2/`) and it is tried again, or use "Settle this move". A machine that was moved before its first boot has
+no such files and is taken back as usual. For a move made before neod kept that note, a machine that never started on the first box
+cannot be told from one that lost its files, and going back is refused for it once the copy has made some. A move that is taken back
+also keeps the copy when the copy wrote to its disks since they were checked: it was started some other way, and the move stands. A copy that is off then gets what still waits put in place, unless it has written its own state, and Home says
+to check it before you delete the original (and that it is off, when the machine ran before the move).
+
+A first box that answers but cannot read those files (a failing disk; also one on which neod's helper does not answer in time
+while the box does) counts as not having them: taking the move back and going back
+are refused, and finishing the move and "Settle this move" carry on and keep what waits on the other box. When a move is finished
+and neod could not compare the two, Home says so until the original is deleted.
+
+When the other box cannot read its own copy of those files, the first box's files decide. A move whose copy is not defined there, or was
+started, is taken back or closed as usual when they are the ones that were moved. "Go back" then deletes nothing and says so: delete the
+machine on the other box in the Machines app (its UEFI and TPM files go with it), then go back.
 
 **The UEFI and TPM state of the copy** goes through the same helper steps as a restore (stage, commit, settle, revert), and each can
 be run again where it was cut off: a commit that was cut off is finished by running it again, or put back by a revert. The move
@@ -271,8 +297,10 @@ them, so a move whose last step could not be reached stays open and is finished 
 copy that was started some other way can have booted with an empty TPM. So when such a copy has written its own state, but the
 first box is gone for good, or cannot show the original's UEFI and TPM files any more, the move is closed and the waiting files
 stay on the other box, beside the live ones, with `.neo-new` in their names (in libvirt's NVRAM folder and in the machine's swtpm
-folder). The panel's log says so. neod does not put them in place, and the next restore or move of that machine to that box
-removes them: copy them away first if you may need them.
+folder). The panel's log says so, and so does the answer of "Settle this move". neod does not put them in place. The next restore
+or move of that machine to that box removes them, and so do two other things, for the TPM part: deleting the machine on that box, and
+going back (libvirt takes the whole TPM folder with a machine it deletes; going back is refused while the first box lacks what waits
+there). Copy them away first if you may need them.
 
 **A move and a restore of one machine never run together.** The check of a move and the restore of that machine (and its check of
 the UEFI and TPM state) take the machine's own hold. A restore over a machine whose move is open is refused; a machine whose

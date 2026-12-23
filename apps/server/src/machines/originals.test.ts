@@ -26,6 +26,37 @@ beforeEach(() => {
 afterEach(() => db.$client.close());
 
 describe("the originals of moved machines", () => {
+	test("what a move noted beside its row goes with the row, and a new move starts with nothing", () => {
+		store.begin(row);
+		store.setFacts(UUID, { original: {}, lost: ["tpm"] });
+		store.addNote({
+			kind: "ran",
+			uuid: UUID,
+			name: "dev",
+			box: "local",
+			text: "it ran",
+		});
+		store.remove(UUID);
+		expect(store.facts(UUID)).toBeNull();
+		expect(store.notes()).toEqual([]);
+		// left behind by a panel that died between the two writes
+		store.setFacts(UUID, { lost: ["tpm"] });
+		store.begin(row);
+		expect(store.facts(UUID)).toBeNull();
+	});
+
+	test("one damaged note hides only itself", () => {
+		store.begin(row);
+		store.setFacts(UUID, { lost: ["tpm"] });
+		db.$client
+			.prepare(
+				"update setting set value = json_set(value, '$.other', 'broken') where key = 'box.move.firmware'",
+			)
+			.run();
+		expect(store.facts(UUID)?.lost).toEqual(["tpm"]);
+		expect(store.facts("other")).toBeNull();
+	});
+
 	test("a row holds the volumes of its first box and the name, and a second row for the same name or UUID is refused", () => {
 		store.begin(row);
 		expect(store.isKept("local", "neo-vms", "dev-disk0.qcow2")).toBe(true);

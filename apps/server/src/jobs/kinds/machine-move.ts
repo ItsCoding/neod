@@ -18,6 +18,7 @@ import {
 	finishMove,
 	flushBoth,
 	goBack,
+	LastCopyError,
 	type MoveEnv,
 	type MoveSide,
 	machineThere,
@@ -32,6 +33,7 @@ import {
 } from "../../machines/move-ops.js";
 import { writeSparse } from "../../machines/move-sparse.js";
 import type { OriginalRow, OriginalStore } from "../../machines/originals.js";
+import { fingerprintOf } from "../firmware-pending.js";
 import { volumePicture } from "../leftovers.js";
 import { defineJob, type JobContext } from "../service.js";
 import {
@@ -566,6 +568,19 @@ async function moveMachine(
 		// On disk before the stage: whoever finishes or undoes this move, also after a restart, knows what was there before it.
 		row = { ...row, firmwareBefore: await targetFirmware(env, forFirmware) };
 		deps.originals.update(p.uuid, { firmwareBefore: row.firmwareBefore });
+		// What is copied and what the copy's disks look like now: whoever takes the move back tells a copy that lost nothing from the
+		// only one (`onlyOnTarget`, `copyWrote` in move-ops).
+		const disks: Record<string, string> = {};
+		for (const v of volumes) {
+			const seen = await onSide(env, to, () =>
+				volumePicture(to.vm, v.pool, v.volume),
+			);
+			if (seen !== null) disks[`${v.pool}/${v.volume}`] = seen;
+		}
+		deps.originals.setFacts(p.uuid, {
+			original: fingerprintOf(firmware),
+			disks,
+		});
 		await stageFirmware(env, to, p.name, p.uuid, firmware);
 		step("UEFI and TPM state", "done");
 		ctx.signal.throwIfAborted();
@@ -646,22 +661,41 @@ async function moveMachine(
 		// without waiting for that box, and what the move made there is cleaned up when it answers. After the retire it is not certain
 		// (the machine may be defined over there): the undo asks first, and a machine that cannot be told about stays off, and says so.
 		const early = !retireStarted;
-		if (early && row.startAfter) await startOriginalNow(env, row);
+		const off =
+			early && row.startAfter ? await startOriginalNow(env, row) : null;
 		let undoFailed: string | null = null;
-		await undoMove(env, row, { start: !early }).catch((undoError) => {
-			undoFailed = undoError instanceof Error ? undoError.message : "?";
-			ctx.log(
-				`The move could not be taken back yet: ${undoFailed}. It is finished when the boxes are back (the original is kept)`,
+		let refused = false;
+		const undone = await undoMove(env, row, { start: !early }).catch(
+			(undoError) => {
+				undoFailed = undoError instanceof Error ? undoError.message : "?";
+				refused = undoError instanceof LastCopyError;
+				ctx.log(
+					`The move could not be taken back yet: ${undoFailed}. It is finished when the boxes are back (the original is kept)`,
+				);
+				return null;
+			},
+		);
+		const left =
+			undoFailed === null
+				? undone === "restored"
+					? off
+					: `${p.name} stays on ${to.label}: it was started or written to there. The original is kept`
+				: refused
+					? undoFailed
+					: early
+						? `${p.name} was never taken out of ${from.label}; what the move made on ${to.label} is cleaned up when it answers`
+						: row.startAfter
+							? `${p.name} stays off: neod could not tell whether it can run on ${from.label} (${undoFailed}), and does not start it on a guess. The original is kept`
+							: `The move is not taken back yet (${undoFailed}); the original is kept`;
+		// a job's message is cut at 500: what the owner has to do is at the end, so the error gives way
+		if (left !== null && error instanceof NeoError)
+			throw new NeoError(
+				error.code,
+				`${error.message.slice(0, Math.max(80, 498 - left.length))}. ${left}`.slice(
+					0,
+					500,
+				),
 			);
-		});
-		if (undoFailed !== null && error instanceof NeoError) {
-			const note = early
-				? `${p.name} was never taken out of ${from.label}; what the move made on ${to.label} is cleaned up when it answers`
-				: row.startAfter
-					? `${p.name} stays off: neod could not tell whether it can run on ${from.label} (${undoFailed}), and does not start it on a guess. The original is kept`
-					: `The move is not taken back yet (${undoFailed}); the original is kept`;
-			throw new NeoError(error.code, `${error.message}. ${note}`.slice(0, 500));
-		}
 		throw error;
 	}
 

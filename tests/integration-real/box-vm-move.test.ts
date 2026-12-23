@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import {
 	mkdirSync,
 	mkdtempSync,
@@ -13,6 +13,11 @@ import { Readable } from "node:stream";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { boxHelper } from "../../apps/server/src/backups/box-test-helper.js";
 import { makeRig } from "../../apps/server/src/backups/test-rig.js";
+import {
+	createMachineCreateJob,
+	MachineCreateParams,
+} from "../../apps/server/src/jobs/kinds/machine-create.js";
+import { volumePicture } from "../../apps/server/src/jobs/leftovers.js";
 import { moveChecks } from "../../apps/server/src/machines/move.js";
 import { deleteOriginal } from "../../apps/server/src/machines/move-ops.js";
 import { MoveRecovery } from "../../apps/server/src/machines/move-recovery.js";
@@ -33,6 +38,7 @@ import { minimalSpec } from "../../packages/host/src/contract/vm.contract.js";
 import { readQcow2Head } from "../../packages/host/src/libvirt/image-guard.js";
 import { qcow2Header } from "../../packages/host/src/libvirt/qcow2-fixture.js";
 import { createMockVm } from "../../packages/host/src/mock/vm.js";
+import type { HostDrivers } from "../../packages/host/src/ports.js";
 import {
 	type BoxId,
 	FIRMWARE_MAX_BYTES,
@@ -544,6 +550,12 @@ describe.skipIf(skipRealHost)(
 			const info = await driver.get(name);
 			expect(info?.id).toBe(uuid);
 			expect(info?.state).toBe("stopped");
+			// The disk's picture that the move wrote down is still the one the box gives after the define and the commit: the undo of a
+			// move takes another one for a copy that has run or was written to.
+			const noted =
+				rig.machines.originals.facts(uuid)?.disks[`neo-vms/${volume}`];
+			expect(noted).toBeTruthy();
+			expect(await volumePicture(driver, "neo-vms", volume)).toBe(noted);
 			// the file on box 2 is the file of box 1, byte for byte
 			const read = await driver.readVolume("neo-vms", volume);
 			const parts: Buffer[] = [];
@@ -576,6 +588,95 @@ describe.skipIf(skipRealHost)(
 			expect((await local.volumes("neo-vms")).map((v) => v.name)).toContain(
 				volume,
 			);
+		}, 900_000);
+
+		test("a machine renamed on box 2 with virsh keeps its UEFI file: a new machine and a move under the old name are refused", async () => {
+			const old = "mv-old";
+			const renamed = "mv-renamed";
+			// a disk name of its own, so that the refusal is not about the disk
+			const volume = `${renamed}-disk0.qcow2`;
+			await driver.createVolume("neo-vms", volume, 64 * MIB, "qcow2");
+			const base = minimalSpec(old, await driver.capabilities(), {});
+			await driver.define({
+				...base,
+				disks: base.disks.map((d) => ({ ...d, volume })),
+			});
+			// it has run once, so libvirt made the UEFI file from the template
+			await driver.power(old, "start");
+			await waitState(old, "running");
+			await driver.power(old, "forceOff");
+			await waitState(old, "stopped");
+			virsh("domrename", old, renamed);
+			const file = `${NVRAM_DIR}/${old}_VARS.qcow2`;
+			// libvirt keeps the file of the old name: this is what every refusal below is about
+			expect(virsh("dumpxml", renamed)).toContain(file);
+			const sum = () => second(["sha256sum", file]).split(" ")[0];
+			const before = sum();
+			await rig.machines.refresh();
+
+			const create = createMachineCreateJob({
+				stagingDir: work,
+				stepDelayMs: () => 0,
+			});
+			await expect(
+				create.run({
+					signal: new AbortController().signal,
+					step: () => {},
+					progress: () => {},
+					log: () => {},
+					id: "abcdef012345",
+					params: MachineCreateParams.parse({
+						name: old,
+						preset: "linux",
+						source: { kind: "blank" },
+						vcpus: 1,
+						memoryMiB: 1024,
+						diskGiB: 1,
+						diskBus: "virtio",
+						network: { kind: "nat" },
+						startAfter: false,
+						uuid: randomUUID(),
+						box: BOX_ID,
+					}),
+					host: { vm: deps.startDeps.vm } as unknown as HostDrivers,
+				} as never),
+			).rejects.toThrow(/belongs to a machine that is there \(mv-renamed\)/);
+			expect(await driver.get(old)).toBeNull();
+
+			// a machine of the old name on box 1, with variables of its own, is not moved onto that file
+			const mine = `${old}-disk0.qcow2`;
+			await local.createVolume("neo-vms", mine, 64 * MIB, "qcow2");
+			await local.define({
+				...base,
+				disks: base.disks.map((d) => ({ ...d, volume: mine })),
+			});
+			const uuid = (await local.get(old))?.id as string;
+			h1.state.set(
+				uuid,
+				{ nvram: randomBytes(64 * 1024).toString("base64"), tpm: null },
+				old,
+			);
+			await rig.machines.refresh();
+			const moved = await startJob("machine.move", {
+				name: old,
+				uuid,
+				from: "local",
+				to: BOX_ID,
+				backup: false,
+			});
+			expect(moved.state).toBe("failed");
+			expect(moved.message).toMatch(
+				/belong to a machine defined there \(mv-renamed\)/,
+			);
+			expect((await local.get(old))?.id).toBe(uuid);
+			expect(await driver.get(old)).toBeNull();
+
+			// the renamed machine's file is what it was, and it still starts from it
+			expect(sum()).toBe(before);
+			await driver.power(renamed, "start");
+			await waitState(renamed, "running");
+			await driver.power(renamed, "forceOff");
+			await waitState(renamed, "stopped");
 		}, 900_000);
 
 		test("the connection is cut while the disk is copied: the job fails, nothing of the move is left on box 2, the machine is defined on box 1 only", async () => {

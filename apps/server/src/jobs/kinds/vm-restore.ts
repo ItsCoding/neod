@@ -54,6 +54,7 @@ import {
 import {
 	type AwayWait,
 	boxesOf,
+	goneIsDone,
 	helperOfJob,
 	JobBox,
 	leftoverNotes,
@@ -288,16 +289,16 @@ export function createVmRestoreJob(
 					`A machine named ${p.name} already exists`,
 				);
 			}
-			// libvirt's UEFI file goes by the name, and a machine that was renamed keeps the one of its old name: a new machine must not take it.
-			// A backup of a BIOS machine can carry such a file too (the helper reads it by name), and the restore would write it.
+			// libvirt's UEFI file goes by the name, and a machine that was renamed keeps the one of its old name: a restore must not take or
+			// write it. It is asked when a file would be written (a backup of a BIOS machine can carry one too, the helper reads by name) and
+			// for a new UEFI machine, whose definition names the file also when nothing is written.
 			const assertUefiFileFree = async () => {
-				const noUefiFile =
-					manifest.machine.firmware === "bios" && manifest.nvram === null;
-				if (overwrite || noUefiFile) return;
-				const owners = await vm.firmwareHolders({
-					name: p.name,
-					uuid: p.uuid,
-				});
+				const newUefi = !overwrite && manifest.machine.firmware !== "bios";
+				if (!firmware?.nvram && !newUefi) return;
+				// the machine that is restored over is no reason
+				const owners = (
+					await vm.firmwareHolders({ name: p.name, uuid: p.uuid })
+				).filter((owner) => !overwrite || owner !== p.name);
 				if (owners.length > 0)
 					throw new NeoError(
 						"CONFLICT",
@@ -670,16 +671,18 @@ export function createVmRestoreJob(
 				if (machineThere)
 					onRestored = await away(() =>
 						vm.deleteMachine(p.name, { deleteDisks: true }),
-					).then(
-						() => {
-							left.clear({ kind: "machine", name: p.name });
-							return false;
-						},
-						(e: unknown) => {
-							failed("the new machine could not be removed")(e);
-							return true;
-						},
-					);
+					)
+						.catch(goneIsDone)
+						.then(
+							() => {
+								left.clear({ kind: "machine", name: p.name });
+								return false;
+							},
+							(e: unknown) => {
+								failed("the new machine could not be removed")(e);
+								return true;
+							},
+						);
 				// The firmware state goes back to what it was, but only when the machine is off the restored disks: a machine that is
 				// still on them keeps the state that belongs to them, and the server finishes that by the facts (`recoverFirmware`).
 				// The owner is told when the machine is left with a state that is not the one of the disks it stands on (m-4).
