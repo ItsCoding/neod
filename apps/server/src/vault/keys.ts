@@ -79,6 +79,27 @@ export function publicKeyOf(env: VaultEnv, name: string): string {
 	return mustFind(env, name).publicKey;
 }
 
+/** The row id of a key, by its name: what a lasting choice of a key stores (a new key of the same name is another key). */
+export function keyIdOf(env: VaultEnv, name: string): string {
+	return mustFind(env, name).id;
+}
+
+/** The public side of the key with this row id; null when it was deleted. */
+export function keyOfId(env: VaultEnv, id: string): SshKeyInfo | null {
+	const row = env.db.select().from(sshKey).where(eq(sshKey.id, id)).get();
+	return row ? info(row) : null;
+}
+
+/** The private half of the key with this row id, for a connection that is about to be made; null when it was deleted. */
+export function privateKeyOf(
+	env: VaultEnv,
+	who: Actor,
+	id: string,
+): string | null {
+	const row = env.db.select().from(sshKey).where(eq(sshKey.id, id)).get();
+	return row ? opened(env, who, row) : null;
+}
+
 /** The first key in the vault becomes the default. */
 function add(
 	env: VaultEnv,
@@ -220,6 +241,11 @@ export function openDefaultKey(
 		.get();
 	if (!row)
 		throw new NeoError("UNAVAILABLE", "The vault has no default SSH key");
+	return { name: row.name, privateKey: opened(env, who, row) };
+}
+
+/** Decrypts a key's private half and records the use. */
+function opened(env: VaultEnv, who: Actor, row: Row): string {
 	const privateKey = decrypt(env.dataKey, row.privateKeyEnc, row.name);
 	// lastUsedAt is stamped on every use; the audit row is rate-limited.
 	if (usedAuditDue(env, who, row.name))
@@ -229,5 +255,5 @@ export function openDefaultKey(
 		.set({ lastUsedAt: env.now() })
 		.where(eq(sshKey.id, row.id))
 		.run();
-	return { name: row.name, privateKey };
+	return privateKey;
 }
