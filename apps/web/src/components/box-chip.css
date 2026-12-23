@@ -116,3 +116,39 @@ html[data-theme="light"] {
 	border-style: dashed;
 	color: var(--fg-3);
 }
+
+/* ---- lists of two boxes: the note about a box that is away, and its rows ---------------------------------------------- */
+.bx-away {
+	display: grid;
+	gap: 10px;
+	margin-bottom: 14px;
+}
+.mch-tbl tr[data-off] td,
+.bx-tbl tr[data-off] td,
+.bx-tbl .lrow.is-off {
+	background: color-mix(in srgb, var(--surface-2) 55%, transparent);
+}
+.mch-tbl tr[data-off] .name-2,
+.mch-tbl tr[data-off] .tile,
+.mch-tbl tr[data-off] .bx-chip,
+.mch-tbl tr[data-off] .mono,
+.bx-tbl tr[data-off] .name-2,
+.bx-tbl tr[data-off] .tile,
+.bx-tbl tr[data-off] .bx-chip,
+.bx-tbl tr[data-off] .mono,
+.bx-tbl tr[data-off] .dkr-sc,
+.bx-tbl .lrow.is-off .name-2,
+.bx-tbl .lrow.is-off > .tile {
+	opacity: 0.55;
+}
+/* a name and the chip of its box on one line, wrapping when the column is narrow; in a phone row the chip has its own */
+.bx-nl {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 4px 8px;
+}
+.bx-tbl .lrow .name-2 > .bx-chip {
+	align-self: flex-start;
+	margin-top: 4px;
+}
