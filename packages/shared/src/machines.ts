@@ -25,7 +25,11 @@ export const ExistingMachineName = z
 export const MachineName = ExistingMachineName.refine(
 	(value) => !value.startsWith("neo-backup-"),
 	{ message: "'neo-backup-' is reserved for backup scratch volumes" },
-);
+)
+	// The id of a saved server is a terminal target too, and would win over a machine of that name.
+	.refine((value) => !/^srv-[0-9a-f]{8}$/.test(value), {
+		message: "'srv-' with 8 of 0-9 and a-f is reserved for saved servers",
+	});
 export type MachineName = z.infer<typeof MachineName>;
 
 /** Any existing libvirt domain, also ones made with plain virsh. Never starts with `-`. */
