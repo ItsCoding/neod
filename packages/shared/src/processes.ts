@@ -14,6 +14,8 @@ export type ProcSort = z.infer<typeof ProcSort>;
 export const PROC_TOP_MAX = 100;
 /** Characters of a command line in the answer, after redaction. */
 export const PROC_COMMAND_CHARS = 200;
+/** Characters of what the process history keeps of one: the program and its first argument. */
+export const PROC_BRIEF_CHARS = 80;
 
 export const ProcTopArgs = z.strictObject({
 	sort: ProcSort,

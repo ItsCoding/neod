@@ -1,15 +1,22 @@
-import { PROC_COMMAND_CHARS } from "@neo/shared";
+import { PROC_BRIEF_CHARS, PROC_COMMAND_CHARS } from "@neo/shared";
 import { redact } from "../jobs/redact.js";
 
 /**
  * What `proc.top` shows of a process's command line (4.1m, spec 2026-11-07 component 3). The helper reads the bytes as
  * root, so this runs before anything leaves it: a secret that reaches the answer reaches the browser, the audit and any
  * log. It is BEST EFFORT: it knows the usual shapes (a flag that names a secret, `NAME=value` words, credentials in URLs,
- * Authorization headers, well-known token formats) and a short list of programs whose arguments are hidden whole. A
- * secret passed as a bare positional argument to a program it does not know is not recognised; `environ` is never read.
+ * Authorization headers, well-known token formats), the secret options of some programs and a short list of programs
+ * whose arguments are hidden whole. A secret passed as a bare positional argument to a program it does not know is not
+ * recognised; `environ` is never read.
+ *
+ * The process history keeps less of it (`briefCommandLine`): the program and its first argument.
  */
 
 const PLACEHOLDER = "[redacted]";
+const HIDDEN = "[arguments hidden]";
+
+/** Only so much of a command line is looked at: the patterns run on the helper's one thread. */
+const INPUT_CHARS = 1024;
 
 /** Programs whose arguments are mostly secrets (or whose point is to take one): only the program is shown. */
 const HIDDEN_ARGUMENTS = new Set([
@@ -21,11 +28,17 @@ const HIDDEN_ARGUMENTS = new Set([
 	"mount.cifs",
 	"ldappasswd",
 	"mysqladmin",
+	"lftp",
+	"sqlplus",
+	"wpa_passphrase",
 ]);
+/** MinIO's client, hidden like those above; `mc` is also a file manager and a folder's name, so only as the client. */
+const isMinioClient = (name: string, index: number, next: string | undefined) =>
+	name === "mc" && (index === 0 || next === "alias" || next === "config");
 
 /** The names (of flags and of `NAME=value` words) whose value is a secret. Deliberately wide: hiding too much is the safe error. */
 const SENSITIVE_NAME =
-	/(?:pass|pwd|secret|token|credential|auth|bearer|cookie|signature|api[-_]?key|access[-_]?key|private[-_]?key|encryption[-_]?key|master[-_]?key|(?:^|[-_.])key$)/i;
+	/(?:pass|pwd|secret|token|credential|auth|bearer|cookie|signature|psk|jwt|api[-_]?key|access[-_]?key|private[-_]?key|encryption[-_]?key|master[-_]?key|(?:^|[-_.])key$)/i;
 
 const FLAG = /^-{1,2}[A-Za-z0-9_.-]+$/;
 /** Flags of one program whose next word is a secret (`redis-cli -a pw`, `openssl enc -k pw`, `ldapsearch -w pw`). */
@@ -46,10 +59,52 @@ const PROGRAM_SECRET_FLAGS: Record<string, Set<string>> = {
 	sqlcmd: new Set(["-P"]),
 	zip: new Set(["-P"]),
 	unzip: new Set(["-P"]),
+	ipmitool: new Set(["-P"]),
+	mosquitto_pub: new Set(["-P"]),
+	mosquitto_sub: new Set(["-P"]),
+	mosquitto_rr: new Set(["-P"]),
 };
+const SNMP_FLAGS = new Set(["-c", "-A", "-X"]);
+/** Programs with a `login` that takes `-p <password>`; elsewhere their `-p` is a port. */
+const LOGIN_PROGRAMS = new Set([
+	"docker",
+	"podman",
+	"nerdctl",
+	"buildah",
+	"skopeo",
+	"helm",
+	"oras",
+	"crane",
+]);
+const LOGIN_FLAGS = new Set(["-p"]);
+const REDIS = new Set(["redis-cli", "valkey-cli"]);
+/** The programs above whose short option may have its value stuck to it (`-Psecret`). */
+const STUCK_PROGRAMS =
+	/^(?:snmp|mosquitto_|ldap|ipmitool$|zip$|unzip$|sqlcmd$)/;
+
+const isKnown = (name: string): boolean =>
+	name in PROGRAM_SECRET_FLAGS ||
+	LOGIN_PROGRAMS.has(name) ||
+	REDIS.has(name) ||
+	STUCK_PROGRAMS.test(name) ||
+	name.includes("freerdp") ||
+	name === "rar" ||
+	name === "unrar";
+
+/** The options of `program` whose next word is a secret, after the words `before`. */
+function secretFlags(
+	program: string,
+	before: readonly string[],
+): ReadonlySet<string> | undefined {
+	if (program.startsWith("snmp")) return SNMP_FLAGS;
+	if (LOGIN_PROGRAMS.has(program))
+		return before.includes("login") ? LOGIN_FLAGS : undefined;
+	return PROGRAM_SECRET_FLAGS[program];
+}
+
 /** A JSON member whose name hints at a secret: `"pass": "x"`. */
 const JSON_SECRET =
-	/("[\w.-]{0,40}(?:pass|pwd|secret|token|auth|key)[\w.-]{0,40}"\s*:\s*)"[^"]*"/gi;
+	/("[\w.-]{0,40}(?:pass|pwd|secret|token|auth|key|psk|jwt)[\w.-]{0,40}"\s*:\s*)"[^"]*"/gi;
 /** `--user`, `-u` and friends take `name:password` (curl) or `name%password` (Samba); only that shape is cut. */
 const USER_FLAGS = new Set(["-u", "--user", "--proxy-user", "-U"]);
 /** OpenSSL style single-dash flags that start with `-p` and take a secret as the next word. */
@@ -58,7 +113,10 @@ const SINGLE_DASH_SECRET_FLAGS = new Set([
 	"-passin",
 	"-passout",
 	"-password",
+	"-passwd",
 ]);
+/** A word whose next one is a secret: `nmcli ... password x`, `wifi-sec.psk x`. */
+const SECRET_WORD = /(?:^|\.)(?:password|psk)$/i;
 /** Programs whose single-dash words are long options (`-proto`, `-port`), not `-p<password>`. */
 const LONG_SINGLE_DASH = new Set(["docker-proxy"]);
 
@@ -66,10 +124,10 @@ const TOKEN_SHAPES =
 	/(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})/g;
 /** `?access_token=x&a=1`: the value of a query or matrix parameter whose name hints at a secret. */
 const QUERY_SECRET =
-	/([?&;][\w.-]{0,40}(?:token|key|secret|pass(?:word)?|sig(?:nature)?|auth|credential)[\w.-]{0,40}=)[^&\s"']*/gi;
+	/([?&;][\w.-]{0,40}(?:token|key|secret|pass(?:word)?|sig(?:nature)?|auth|credential|psk|jwt)[\w.-]{0,40}=)[^&\s"']*/gi;
 /** A flag that names a secret followed by its value in a command line that is one string (a program that rewrote its title). */
 const FLAG_THEN_VALUE =
-	/(^|\s)(--?[\w.-]{0,40}(?:pass|pwd|secret|token|credential|auth)[\w.-]{0,40})(\s+|=)(?!-)\S+/gi;
+	/(^|\s)(--?[\w.-]{0,40}(?:pass|pwd|secret|token|credential|auth|psk|jwt)[\w.-]{0,40})(\s+|=)(?!-)\S+/gi;
 /** `--user=name:password`. */
 const USER_EQUALS = /(--(?:proxy-)?user=[^:%\s]{1,64}[:%])\S+/gi;
 
@@ -114,9 +172,9 @@ function redactAssignment(word: string): string | null {
 	return null;
 }
 
-/** Headers whose value is a secret, as one word: `Authorization: Bearer x`, `Cookie: sid=x; a=b`. */
+/** Headers whose value is a secret, as one word: `Authorization: Bearer x`, `Cookie: sid=x; a=b`, `X-Plex-Token:x`. */
 const SECRET_HEADER =
-	/^\s*((?:proxy-)?authorization|(?:set-)?cookie|x-api-key|x-auth-token|x-csrf-token)\s*:/i;
+	/^\s*((?:proxy-)?authorization|(?:set-)?cookie|x-[\w-]{0,60}?(?:token|secret|key|auth)[\w-]{0,40})\s*:/i;
 
 /** A flag that looks like a flag (a following word that is one means the flag had no value). */
 const LOOKS_LIKE_FLAG = /^(?:--[A-Za-z][\w-]*(?:=|$)|-[A-Za-z]$)/;
@@ -130,6 +188,17 @@ function userPassSeparator(word: string): number {
 	return Math.min(colon, percent);
 }
 
+/** A header given to `-H` whose name hints at a secret, with any name. */
+function secretHeader(word: string, before: string | undefined): boolean {
+	if (SECRET_HEADER.test(word)) return true;
+	const name = /^([\w-]{1,80}):/.exec(word)?.[1];
+	return (
+		name !== undefined &&
+		(before === "-H" || before === "--header") &&
+		sensitive(name)
+	);
+}
+
 /**
  * The words of one command (or of one argument that held a whole command, as `sh -c "..."` and a rewritten process title
  * do) after the per-word rules: a flag's secret value, `NAME=value`, `-p<password>`, `user:password`, secret headers, and
@@ -137,10 +206,15 @@ function userPassSeparator(word: string): number {
  */
 function redactWords(words: string[], program: string): string[] {
 	const out: string[] = [];
-	const own = PROGRAM_SECRET_FLAGS[program];
-	// The previous word was a flag whose value is a secret (or `name:password`).
-	let next: "secret" | "userpass" | null = null;
+	// the program whose options these are: one behind `sudo`, `env` and the like brings its own
+	let current = program;
+	// The previous word was a flag whose value is a secret (or `name:password`); `rest`: everything that follows is.
+	let next: "secret" | "userpass" | "rest" | null = null;
 	for (const [index, word] of words.entries()) {
+		if (next === "rest") {
+			out.push(PLACEHOLDER);
+			continue;
+		}
 		if (next && !LOOKS_LIKE_FLAG.test(word)) {
 			// The value of the flag before it, even when it holds spaces.
 			const at = next === "userpass" ? userPassSeparator(word) : -1;
@@ -155,13 +229,22 @@ function redactWords(words: string[], program: string): string[] {
 			continue;
 		}
 		next = null;
-		if (HIDDEN_ARGUMENTS.has(baseName(word)) && !/\s/.test(word)) {
-			out.push(word);
-			if (index < words.length - 1) out.push("[arguments hidden]");
-			break;
+		if (!word.startsWith("-") && !/\s/.test(word)) {
+			const name = baseName(word);
+			if (
+				HIDDEN_ARGUMENTS.has(name) ||
+				isMinioClient(name, index, words[index + 1])
+			) {
+				out.push(word);
+				if (index < words.length - 1) out.push(HIDDEN);
+				break;
+			}
+			if (isKnown(name)) current = name;
 		}
-		if (SECRET_HEADER.test(word)) {
+		if (secretHeader(word, words[index - 1])) {
 			out.push(`${word.slice(0, word.indexOf(":") + 1)} ${PLACEHOLDER}`);
+			// a name of its own: its value is the next word
+			if (word.endsWith(":")) next = "secret";
 			continue;
 		}
 		// A word that holds a whole command (`sh -c "mysqladmin ping -pS3cret"`): its own words get the same rules.
@@ -188,7 +271,42 @@ function redactWords(words: string[], program: string): string[] {
 			out.push(`${stuck[1]}${stuck[2]}:${PLACEHOLDER}`);
 			continue;
 		}
+		const own = secretFlags(current, words.slice(0, index));
 		if (SINGLE_DASH_SECRET_FLAGS.has(word) || own?.has(word)) {
+			out.push(word);
+			next = "secret";
+			continue;
+		}
+		// the value stuck to the option: `-Psecret`
+		if (
+			word.length > 2 &&
+			STUCK_PROGRAMS.test(current) &&
+			own?.has(word.slice(0, 2))
+		) {
+			out.push(`${word.slice(0, 2)}${PLACEHOLDER}`);
+			continue;
+		}
+		if ((current === "rar" || current === "unrar") && /^-hp./.test(word)) {
+			out.push(`-hp${PLACEHOLDER}`);
+			continue;
+		}
+		// freerdp's `/p:secret`, also inside `/gateway:...,p:secret`
+		if (current.includes("freerdp") && word.startsWith("/")) {
+			out.push(
+				word.replace(
+					/^(\/(?:p|gp|pth|password):|\/.*?,p:).+/i,
+					`$1${PLACEHOLDER}`,
+				),
+			);
+			continue;
+		}
+		if (REDIS.has(current) && /^auth$/i.test(word)) {
+			out.push(word);
+			// `AUTH password` and `AUTH user password`
+			next = "rest";
+			continue;
+		}
+		if (word === "AUTH" || SECRET_WORD.test(word)) {
 			out.push(word);
 			next = "secret";
 			continue;
@@ -222,6 +340,32 @@ function redactText(text: string): string {
 }
 
 /**
+ * The arguments that are looked at: without controls and direction marks (they must not split `--pass<newline>word=x`
+ * into something the rules miss), the first `INPUT_CHARS` of them. The word the cut falls into keeps its beginning when
+ * that is where the answer shows it anyway, and goes when it is far behind: half a secret has no known shape.
+ */
+function inputOf(args: readonly string[]): { args: string[]; cut: boolean } {
+	const kept: string[] = [];
+	let used = 0;
+	for (const raw of args) {
+		const arg = raw.replace(UNSAFE, "");
+		const left = INPUT_CHARS - used;
+		if (arg.length <= left) {
+			kept.push(arg);
+			used += arg.length + 1;
+			continue;
+		}
+		const piece = arg.slice(0, Math.max(0, left));
+		// -1: the argument is one word
+		const space = piece.search(/\s\S*$/);
+		if (used + space + 1 < PROC_COMMAND_CHARS) kept.push(piece);
+		else if (space > 0) kept.push(piece.slice(0, space));
+		return { args: kept, cut: true };
+	}
+	return { args: kept, cut: false };
+}
+
+/**
  * The command line of a process as shown: redacted, cleaned and cut to 200 characters. `args` are the NUL-separated
  * arguments, already decoded; an empty list gives an empty string (the caller shows the kernel name instead).
  */
@@ -229,9 +373,56 @@ export function redactCommandLine(
 	args: string[],
 	max = PROC_COMMAND_CHARS,
 ): string {
-	if (args.length === 0) return "";
-	// Controls and direction marks go first: they must not split `--pass<newline>word=x` into something the rules miss.
-	const clean = args.map((a) => a.replace(UNSAFE, ""));
-	const words = redactWords(clean, baseName(clean[0] ?? ""));
-	return cleanText(redactText(words.join(" ")), max);
+	const input = inputOf(args);
+	if (input.args.length === 0) return "";
+	const words = redactWords(input.args, baseName(input.args[0] ?? ""));
+	const text = redactText(words.join(" "));
+	return cleanText(input.cut ? `${text} …` : text, max);
+}
+
+/** Programs whose first argument is an address, which can hold a token in its path. */
+const ADDRESS_PROGRAMS = /^(?:curl|wget|http|https|xh)$|freerdp/;
+
+/** The first argument that is neither an option nor, maybe, the value of one; null when there is none. */
+function firstArgument(words: readonly string[]): number | null {
+	for (let i = 1; i < words.length; i += 1) {
+		const word = words[i] as string;
+		if (word === "--") return i + 1 < words.length ? i + 1 : null;
+		if (word === "") continue;
+		if (!word.startsWith("-")) return i;
+		// which options take a value is not known: the word after one is taken for its value
+		if (!word.includes("=") && !words[i + 1]?.startsWith("-")) i += 1;
+	}
+	return null;
+}
+
+/**
+ * What the process history keeps of a command line, in at most 80 characters: the program and its first argument that is
+ * not an option and not a value of an option. The program alone when that argument could be a secret: the masking
+ * changes or hides it, or it is an address, an assignment or holds white space.
+ */
+export function briefCommandLine(
+	args: string[],
+	max = PROC_BRIEF_CHARS,
+): string {
+	const input = inputOf(args).args;
+	// a program that rewrote its title has one string for all of it
+	const words =
+		input.length === 1
+			? (input[0] as string).split(/\s+/).filter((w) => w !== "")
+			: input;
+	if (words[0] === undefined) return "";
+	const program = baseName(words[0]);
+	const masked = redactWords(words, program);
+	const name = baseName(redactText(masked[0] ?? ""));
+	const at = firstArgument(words);
+	const arg = at === null ? undefined : words[at];
+	const unsafe =
+		at === null ||
+		arg === undefined ||
+		ADDRESS_PROGRAMS.test(program) ||
+		masked[at] !== arg ||
+		redactText(arg) !== arg ||
+		/[\s=]|:\/\//.test(arg);
+	return cleanText(unsafe ? name : `${name} ${arg}`, max);
 }

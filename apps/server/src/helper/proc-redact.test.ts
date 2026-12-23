@@ -1,5 +1,9 @@
 import { describe, expect, test } from "vitest";
-import { cleanText, redactCommandLine } from "./proc-redact.js";
+import {
+	briefCommandLine,
+	cleanText,
+	redactCommandLine,
+} from "./proc-redact.js";
 
 const R = "[redacted]";
 const show = (...args: string[]) => redactCommandLine(args);
@@ -335,6 +339,155 @@ describe("hostile and large input", () => {
 				"8080",
 			),
 		).toBe("/usr/bin/node /opt/neo/current/app/dist/main.js --port 8080");
+	});
+});
+
+// The command lines the review of the process history tried. S3cretPw is the secret of each.
+describe("command lines a home server runs", () => {
+	const lines = [
+		"mosquitto_sub -h localhost -u user -P S3cretPw -t x",
+		"mosquitto_pub -u user -P S3cretPw -t x -m 1",
+		"docker login -u user -p S3cretPw registry.example.com",
+		"ipmitool -H 192.168.1.9 -U admin -P S3cretPw power status",
+		"redis-cli AUTH S3cretPw",
+		"redis-cli -a S3cretPw ping",
+		"nmcli dev wifi connect home password S3cretPw",
+		"rclone mount remote: /mnt --rc-pass S3cretPw",
+		"restic -r rest:https://user:S3cretPw@192.168.1.10:8000/ backup /srv",
+		"ffmpeg -i rtsp://user:S3cretPw@192.168.1.20/stream out.mp4",
+		"mariadb-dump -uroot -pS3cretPw db",
+		"mysqldump --user=root --password=S3cretPw db",
+		"psql postgresql://user:S3cretPw@db/app",
+		"cloudflared tunnel run --token S3cretPwS3cretPw",
+		"openvpn --config x --auth-user-pass /etc/x",
+		"rar a -hpS3cretPw a.rar b",
+		"7z a -pS3cretPw a.7z b",
+		"smbclient //nas/x -U user%S3cretPw",
+		"snmpwalk -v3 -u user -A S3cretPw -X S3cretPw 192.168.1.1",
+		"snmpwalk -v2c -c S3cretPw 192.168.1.1",
+		"sqlplus user/S3cretPw@db",
+		"lftp -u user,S3cretPw ftp.example.com",
+		"curl -u user:S3cretPw https://example.com",
+		"curl -H X-Plex-Token:S3cretPw https://example.com",
+		"node server.js --jwt S3cretPw",
+		"minio server --psk S3cretPw",
+		"xfreerdp /u:user /p:S3cretPw /v:192.168.1.5",
+		"vncviewer -passwd S3cretPw",
+		"borg create --encryption-passphrase S3cretPw x",
+		"wpa_passphrase home S3cretPw",
+		"mc alias set nas http://192.168.1.10:9000 user S3cretPw",
+		"influx -username user -password S3cretPw",
+		"pg_dump --dbname=postgres://user:S3cretPw@db/app",
+		"java -Dspring.datasource.password=S3cretPw -jar app.jar",
+		"tailscale up --authkey S3cretPw",
+		"wget --user=user --password=S3cretPw http://example.com",
+	];
+
+	test("are all 36 of them", () => {
+		expect(lines).toHaveLength(36);
+	});
+
+	test.each(lines)("%s", (line) => {
+		const args = line.split(" ");
+		for (const given of [
+			args,
+			// the same as one string: a rewritten title, or what stands behind `sh -c`
+			[line],
+			["sh", "-c", line],
+			["sudo", ...args],
+		]) {
+			expect(redactCommandLine(given)).not.toContain("S3cretPw");
+			expect(briefCommandLine(given)).not.toContain("S3cretPw");
+		}
+	});
+
+	test.each([
+		[["mosquitto_sub", "-PS3cretPw", "-t", "x"], `mosquitto_sub -P${R} -t x`],
+		[["snmpwalk", "-cS3cretPw", "192.168.1.1"], `snmpwalk -c${R} 192.168.1.1`],
+		[["vncviewer", "-passwd", "S3cretPw", "nas"], `vncviewer -passwd ${R} nas`],
+		[["podman", "login", "-p", "S3cretPw"], `podman login -p ${R}`],
+		[["redis-cli", "AUTH", "user", "S3cretPw"], `redis-cli AUTH ${R} ${R}`],
+		[["mc", "config", "host", "add", "S3cretPw"], "mc [arguments hidden]"],
+		[
+			["nmcli", "c", "modify", "wifi-sec.psk", "S3cretPw"],
+			`nmcli c modify wifi-sec.psk ${R}`,
+		],
+		[["xfreerdp", "/u:user", "/p:S3cretPw"], `xfreerdp /u:user /p:${R}`],
+	])("%j", (args, expected) => {
+		expect(show(...args)).toBe(expected);
+	});
+
+	test.each([
+		["docker run -p 8080:80 -c 512 nginx"],
+		["java -Duser.dir=/srv/mc -jar server.jar"],
+		["rsync -a -P /srv/mc /mnt/x"],
+		["ssh -p 22 -c aes128-ctr host"],
+		["tar -czf /tmp/mc /srv"],
+	])("nothing is hidden that is no secret: %s", (line) => {
+		expect(redactCommandLine(line.split(" "))).toBe(line);
+	});
+
+	test("at most the first KiB is looked at, and the answer says it was cut", () => {
+		const long = `--token=${"x".repeat(2000)}`;
+		expect(show("app", long, "after")).toBe(`app --token=${R} …`);
+		// a word the cut falls into, far behind what is shown, goes as a whole: half a secret has no known shape
+		const out = show(
+			"app",
+			`--token=${"x".repeat(990)}`,
+			"https://user:S3cretPwS3cretPw@example.com/",
+		);
+		expect(out).toBe(`app --token=${R} …`);
+	});
+
+	test("many addresses in one command line are masked at once", () => {
+		const hostile = "a://b:c".repeat(585);
+		const started = performance.now();
+		for (let i = 0; i < 64; i += 1) show("app", hostile);
+		expect(performance.now() - started).toBeLessThan(250);
+	});
+});
+
+// What the history keeps of a command line: the program and its first argument.
+describe("briefCommandLine", () => {
+	test.each([
+		[
+			["/usr/bin/node", "/app/server.js", "--port", "8080"],
+			"node /app/server.js",
+		],
+		[["restic", "-r", "/mnt/repo", "backup", "/srv"], "restic backup"],
+		[["restic", "--repo=/mnt/repo", "backup"], "restic backup"],
+		[["tailscale", "up", "--authkey", "tskey-x"], "tailscale up"],
+		[["caddy", "run", "--config", "/etc/c.json"], "caddy run"],
+		// what follows an option may be its value: left out
+		[["java", "-Xmx2g", "-jar", "app.jar"], "java"],
+		[["qemu-system-x86_64", "-name", "guest=web-01"], "qemu-system-x86_64"],
+		[["app", "--", "run"], "app run"],
+		[["postgres: immich immich [local] idle"], "postgres: immich"],
+		[["sh", "-c", "mysqldump -pS3cretPw db"], "sh"],
+		// an argument that is, or may hold, a secret
+		[["curl", "https://example.com/hook/S3cretPw"], "curl"],
+		[["curl", "example.com/hook/S3cretPw"], "curl"],
+		[["app", "https://example.com/hook/S3cretPw"], "app"],
+		[["app", "PASSWORD=S3cretPw"], "app"],
+		[["env", "API=S3cretPw", "server"], "env"],
+		[["app", "connect user S3cretPw"], "app"],
+		[["sshpass", "-p", "S3cretPw", "ssh", "host"], "sshpass"],
+		[["mc", "alias", "set"], "mc"],
+		[["xfreerdp", "/u:user", "/p:S3cretPw"], "xfreerdp"],
+		[["echo", `ghp_${"a".repeat(36)}`], "echo"],
+		[["app"], "app"],
+	])("%j", (args, expected) => {
+		expect(briefCommandLine(args)).toBe(expected);
+	});
+
+	test("is at most 80 characters", () => {
+		const out = briefCommandLine(["app", `/${"x".repeat(300)}`]);
+		expect(out).toHaveLength(80);
+		expect(out.endsWith("…")).toBe(true);
+	});
+
+	test("of an empty command line is empty", () => {
+		expect(briefCommandLine([])).toBe("");
 	});
 });
 
