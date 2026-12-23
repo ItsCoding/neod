@@ -315,7 +315,7 @@ export async function planSettle(
 		if (whole)
 			return one(
 				"define-original",
-				`${name} is on no box that neod can look at, and its definition and every disk of the original are on ${env.from.label}. Settling defines it there again from the saved definition, and forgets the move. It is not started. Nothing is deleted.${stay(env.to.label, copyDisks)}`,
+				`${name} is on no box that neod can look at, and its definition and every disk of the original are on ${env.from.label}. Settling defines it there again from the saved definition, and forgets the move. It is not started${lostLabel === null ? "" : ` and does not start by itself, because it may still run on ${lostLabel}${row.autostart ? `; switch autostart on again once you know that ${lostLabel} is gone` : ""}`}. Nothing is deleted.${stay(env.to.label, copyDisks)}`,
 			);
 		return one(
 			"forget",
@@ -365,7 +365,8 @@ export async function settleMove(
 			: () => {};
 	try {
 		if (choice.id === "define-original" && row) {
-			await defineOriginal(env, row);
+			// A box that is only cut off may still run the copy: the next start of this box must not start the original beside it.
+			await defineOriginal(env, row, { autostart: lost === null });
 			env.originals.remove(row.uuid);
 		} else if (choice.id === "keep-copy" && row) {
 			await closeMove(env, row);

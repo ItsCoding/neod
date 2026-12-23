@@ -501,11 +501,13 @@ async function originalReady(
 
 /**
  * Defines the original on its first box again from the definition the row holds (the disks, UEFI variables and TPM state never left).
- * Returns the name the original has on its box.
+ * Its autostart is as it was, unless `autostart` is false (the other box could not be asked and may run the copy). Returns the name the
+ * original has on its box.
  */
 export async function defineOriginal(
 	env: MoveEnv,
 	row: OriginalRow,
+	opts: { autostart?: boolean } = {},
 ): Promise<string> {
 	const ready = await originalReady(env, row);
 	if (ready) return ready;
@@ -515,7 +517,12 @@ export async function defineOriginal(
 		// an answer that never came: the machine is there when the box has it with this UUID
 		if (!(await machineThere(env, env.from, row))) throw error;
 	}
-	await restoreAutostart(env, env.from, row.name, row.autostart);
+	await restoreAutostart(
+		env,
+		env.from,
+		row.name,
+		row.autostart && opts.autostart !== false,
+	);
 	return row.name;
 }
 

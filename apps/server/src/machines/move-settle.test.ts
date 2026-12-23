@@ -346,6 +346,41 @@ describe("a box that does not answer", () => {
 		expect(await names(m.src)).toEqual([DISK]);
 	});
 
+	test("the original that is defined again after 'gone for good' does not start by itself, and the plan says so (I-4)", async () => {
+		m = await moveRig();
+		await m.src.updateHardware(MV, { autostart: true });
+		const view = await finished(m.rig.jobs, (await m.move()).jobId);
+		expect(view.state, view.message).toBe("succeeded");
+		expect(m.rig.machines.originals.get(m.uuid)?.autostart).toBe(true);
+		stuckToo();
+		offline();
+		const seen = await plan(m.startDeps, m.dstBox);
+		expect(willOf(seen)).toMatch(
+			/It is not started and does not start by itself, because it may still run on box 2; switch autostart on again once you know that box 2 is gone\./,
+		);
+		await settle(m.startDeps, { lost: m.dstBox });
+		expect(await m.src.get(MV)).toMatchObject({
+			id: m.uuid,
+			state: "stopped",
+			autostart: false,
+		});
+	});
+
+	test("the original that is defined again while box 2 answers and has no copy keeps its autostart", async () => {
+		m = await moveRig();
+		await m.src.updateHardware(MV, { autostart: true });
+		await finished(m.rig.jobs, (await m.move()).jobId);
+		stuckToo();
+		await m.dst.deleteMachine(MV, { deleteDisks: true });
+		await m.composite.list();
+		expect(willOf(await plan())).not.toMatch(/start by itself/);
+		await settle();
+		expect(await m.src.get(MV)).toMatchObject({
+			state: "stopped",
+			autostart: true,
+		});
+	});
+
 	test("a box that answers is not called gone", async () => {
 		await moved();
 		await expect(
