@@ -110,6 +110,41 @@ describe("jobs on box 2", () => {
 		expect(await host.composite.boxOf("made-on-two")).toBe(host.box.id);
 	});
 
+	test("a machine is not made on box 2 under the old name of one that was renamed there", async () => {
+		const vm = host.box.vm;
+		const real = vm.definitions.bind(vm);
+		vm.definitions = async (name) =>
+			(await real(name)).map((d) => ({
+				...d,
+				xml: d.xml.replace("nvram/box-vm-1_VARS", "nvram/made-on-two_VARS"),
+			}));
+		const job = createMachineCreateJob({
+			stagingDir: dir,
+			stepDelayMs: () => 0,
+		});
+		await expect(
+			job.run({
+				...noop,
+				id: "abcdef012345",
+				params: MachineCreateParams.parse({
+					name: "made-on-two",
+					preset: "linux",
+					source: { kind: "blank" },
+					vcpus: 1,
+					memoryMiB: 1024,
+					diskGiB: 1,
+					diskBus: "virtio",
+					network: { kind: "nat" },
+					startAfter: false,
+					uuid: UUID,
+					box: host.box.id,
+				}),
+				host: hostOf(),
+			} as never),
+		).rejects.toThrow(/belongs to a machine that is there \(box-vm-1\)/);
+		expect(await vm.get("made-on-two")).toBeNull();
+	});
+
 	test("a clone of a machine on box 2 is made on box 2", async () => {
 		const job = createMachineCreateJob({
 			stagingDir: dir,
