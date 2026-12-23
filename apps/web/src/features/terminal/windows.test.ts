@@ -88,9 +88,10 @@ describe("parseTerminalWindows", () => {
 		const windows = Object.fromEntries(
 			Array.from({ length: 40 }, (_, i) => [`w${i}`, [id(100 + i)]]),
 		);
+		// A bound against garbage only: the lists are kept to 24 by `pruneWindows`, which knows which are open.
 		expect(
 			Object.keys(parseTerminalWindows(stored(windows), null)),
-		).toHaveLength(24);
+		).toHaveLength(40);
 	});
 });
 
@@ -164,10 +165,15 @@ describe("one session, one window", () => {
 		});
 	});
 
-	it("pruneWindows keeps main and the windows that are open", () => {
-		const three = { main: [A], w1: [B], w2: [C] };
-		expect(pruneWindows(three, ["w2"])).toEqual({ main: [A], w2: [C] });
-		expect(pruneWindows(three, ["w1", "w2"])).toBe(three);
+	it("pruneWindows lets lists go only beyond the limit, the oldest first, never main or an open one", () => {
+		const four = { main: [A], w3: [B], w1: [C], w2: [id(4)] };
+		expect(pruneWindows(four, [])).toBe(four);
+		expect(pruneWindows(four, ["w1"], 3)).toEqual({
+			main: [A],
+			w3: [B],
+			w1: [C],
+		});
+		expect(pruneWindows(four, [], 2)).toEqual({ main: [A], w3: [B] });
 	});
 
 	it("dropUnknown takes away the tabs of sessions that are gone", () => {
@@ -203,10 +209,11 @@ describe("the stored lists", () => {
 		expect(listener).toHaveBeenCalledTimes(1);
 	});
 
-	it("pruneTerminalWindows drops the list of a window that is not open", () => {
+	// Another browser tab of neod shares these lists and may show a window that this one does not have.
+	it("pruneTerminalWindows keeps the list of a window that is not open here", () => {
 		localStorage.setItem(WINDOWS_KEY, stored({ main: [A], w1: [B] }));
 		pruneTerminalWindows([]);
-		expect(readTerminalWindows()).toEqual({ main: [A] });
+		expect(readTerminalWindows()).toEqual({ main: [A], w1: [B] });
 	});
 });
 

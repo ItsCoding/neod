@@ -57,7 +57,8 @@ export function parseTerminalWindows(
 	const names = Object.keys(windows)
 		.filter(isWindow)
 		.sort((a, b) => Number(b === MAIN_WINDOW) - Number(a === MAIN_WINDOW))
-		.slice(0, MAX_WINDOWS);
+		// A bound against garbage only: `pruneWindows` keeps the lists to the window limit, and it knows which are open.
+		.slice(0, 2 * MAX_WINDOWS);
 	const seen = new Set<string>();
 	const result: Record<string, readonly string[]> = {};
 	for (const name of names) {
@@ -177,17 +178,26 @@ export function openTab(
 	return { lists: addTab(lists, fallback, id), window: fallback };
 }
 
-/** Drops the lists of windows that are not open (`keep`); the main list always stays. */
+/**
+ * The list of a window that is not open here stays: another browser tab of neod shares these lists and may show it. Only
+ * beyond `limit` lists the oldest of those go; never the main one, never one of an open window (`keep`).
+ */
 export function pruneWindows(
 	lists: TerminalWindows,
 	keep: readonly string[],
+	limit = MAX_WINDOWS,
 ): TerminalWindows {
 	const names = Object.keys(lists);
-	const kept = names.filter(
-		(name) => name === MAIN_WINDOW || keep.includes(name),
+	const spare = names
+		.filter((name) => name !== MAIN_WINDOW && !keep.includes(name))
+		.sort();
+	const gone = new Set(spare.slice(0, Math.max(0, names.length - limit)));
+	if (gone.size === 0) return lists;
+	return Object.fromEntries(
+		names
+			.filter((name) => !gone.has(name))
+			.map((name) => [name, lists[name] ?? []]),
 	);
-	if (kept.length === names.length) return lists;
-	return Object.fromEntries(kept.map((name) => [name, lists[name] ?? []]));
 }
 
 /** Takes away the tabs of sessions that are not in `known` (they no longer exist). */
@@ -247,7 +257,7 @@ export function subscribeTerminalWindows(listener: () => void): () => void {
 	};
 }
 
-/** After the layout is restored: the lists of windows that did not come back go. Their sessions are not touched. */
+/** Applies `pruneWindows` to the stored lists, with the windows that are open here. No session is touched. */
 export function pruneTerminalWindows(live: readonly string[]): void {
 	updateTerminalWindows((lists) => pruneWindows(lists, live));
 }

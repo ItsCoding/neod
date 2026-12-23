@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { DesktopProvider } from "@/features/desktop/context";
 import type { DesktopController } from "@/features/desktop/store";
+import { MAX_WINDOWS } from "@/features/desktop/limits";
 import { openWindow, testController } from "@/features/desktop/test-utils";
 import { WindowContext } from "@/lib/window";
 import type { TabMoves } from "./TabStrip";
@@ -22,6 +23,10 @@ import {
 	readTerminalWindows,
 	updateTerminalWindows,
 } from "./windows";
+
+const untouched = () => {
+	for (const mock of Object.values(mocks)) expect(mock).not.toHaveBeenCalled();
+};
 
 const mocks = vi.hoisted(() => ({
 	kill: vi.fn(),
@@ -116,11 +121,6 @@ describe("moving a tab to another window", () => {
 		for (const mock of Object.values(mocks)) mock.mockReset();
 	});
 
-	const untouched = () => {
-		for (const mock of Object.values(mocks))
-			expect(mock).not.toHaveBeenCalled();
-	};
-
 	it("opens a new window with that tab, and ends nothing", async () => {
 		const { controller } = desktop(A, B);
 		const moves = await renderMoves(controller);
@@ -200,18 +200,41 @@ describe("moving a tab to another window", () => {
 describe("TerminalWindowsKeeper", () => {
 	beforeEach(() => localStorage.clear());
 
-	it("drops the list of a window that did not come back, and of one that closes", async () => {
+	// A second browser tab of neod starts from the same saved layout and the same lists: what it reloads or closes must not
+	// empty a window the first tab still shows.
+	it("keeps the list of a window that did not come back here, or that is closed here", async () => {
 		const { controller } = desktop(A);
 		openWindow(controller, "terminal:w1", { app: "terminal" });
 		updateTerminalWindows((lists) => addTab(lists, "w1", B));
 		updateTerminalWindows((lists) => addTab(lists, "w9", "cccccccccc"));
 		await renderMoves(controller);
-		expect(readTerminalWindows()).toEqual({ main: [A], w1: [B] });
+		const all = { main: [A], w1: [B], w9: ["cccccccccc"] };
+		expect(readTerminalWindows()).toEqual(all);
 		act(() => controller.store.dispatch({ type: "close", id: "w2" }));
-		expect(readTerminalWindows()).toEqual({ main: [A] });
-		// the main window's list stays for the next launch
 		act(() => controller.store.dispatch({ type: "close", id: "w1" }));
-		expect(readTerminalWindows()).toEqual({ main: [A] });
+		expect(readTerminalWindows()).toEqual(all);
+		untouched();
+	});
+
+	it("lets the oldest lists go once there are more than the window limit, never an open window's", async () => {
+		const { controller } = desktop(A);
+		openWindow(controller, "terminal:w00", { app: "terminal" });
+		const spare = Array.from(
+			{ length: 30 },
+			(_, i) => `w${String(i).padStart(2, "0")}`,
+		);
+		spare.forEach((name, i) =>
+			updateTerminalWindows((lists) =>
+				addTab(lists, name, `s${String(i).padStart(9, "0")}`),
+			),
+		);
+		await renderMoves(controller);
+		const names = Object.keys(readTerminalWindows());
+		expect(names).toHaveLength(MAX_WINDOWS);
+		expect(names).toContain("main");
+		expect(names).toContain("w00");
+		expect(names).toContain("w29");
+		expect(names).not.toContain("w01");
 	});
 
 	it("does nothing on the phone, which has no window manager and prunes no list", () => {

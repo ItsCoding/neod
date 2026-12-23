@@ -87,12 +87,16 @@ describe("restoring a layout saved before the Terminal was one window", () => {
 		]);
 	});
 
-	it("drops the list of a window that did not come back, only reads the old key and ends nothing", () => {
+	it("keeps the list of a window that did not come back, only reads the old key and ends nothing", () => {
 		const tabs = JSON.stringify(["abcde12345"]);
 		localStorage.setItem("neo-terminal-tabs", tabs);
 		updateTerminalWindows((lists) => addTab(lists, "w9", "fghij67890"));
 		pruneTerminalWindows(["main"]);
-		expect(readTerminalWindows()).toEqual({ main: ["abcde12345"] });
+		// another browser tab of neod may show that window
+		expect(readTerminalWindows()).toEqual({
+			main: ["abcde12345"],
+			w9: ["fghij67890"],
+		});
 		expect(localStorage.getItem("neo-terminal-tabs")).toBe(tabs);
 		expect(mocks.kill).not.toHaveBeenCalled();
 		expect(mocks.detach).not.toHaveBeenCalled();
