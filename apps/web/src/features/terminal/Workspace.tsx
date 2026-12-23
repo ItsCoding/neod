@@ -173,9 +173,11 @@ function Overlay({
 						<Icon name="loader" size="lg" />
 						<b>Attaching to “{name}”</b>
 						<span>
-							{server?.kept
-								? `A shell on ${server.name}, kept in neod`
-								: `tmux attach -t neo-${sessionId}`}
+							{socket.waiting
+								? `neod is waiting for another sign-in to ${server?.name ?? "this server"}.`
+								: server?.kept
+									? `A shell on ${server.name}, kept in neod`
+									: `tmux attach -t neo-${sessionId}`}
 						</span>
 					</div>
 				</div>

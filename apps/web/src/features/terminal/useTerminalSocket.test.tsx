@@ -107,6 +107,38 @@ describe("connecting", () => {
 	});
 });
 
+describe("waiting for another sign-in", () => {
+	it("does not count the wait as a session that does not answer", () => {
+		const { socket, result } = setup();
+		act(() => {
+			socket().open();
+			socket().serverSend({ t: "waiting", on: true });
+		});
+		act(() => vi.advanceTimersByTime(60_000));
+		expect(result.current.state).toBe("connecting");
+		expect(result.current.waiting).toBe(true);
+		expect(FakeWebSocket.instances).toHaveLength(1);
+		// after the wait the sign-in has the usual 15 seconds
+		act(() => socket().serverSend({ t: "waiting", on: false }));
+		expect(result.current.waiting).toBe(false);
+		act(() => vi.advanceTimersByTime(14_000));
+		expect(result.current.state).toBe("connecting");
+		act(() => vi.advanceTimersByTime(1_500));
+		expect(result.current.state).toBe("unreachable");
+	});
+
+	it("is over with the hello", () => {
+		const { socket, result } = setup();
+		act(() => {
+			socket().open();
+			socket().serverSend({ t: "waiting", on: true });
+		});
+		act(() => socket().serverSend(hello("controller")));
+		expect(result.current.state).toBe("live");
+		expect(result.current.waiting).toBe(false);
+	});
+});
+
 describe("input and output", () => {
 	it("sends keystrokes as binary frames", () => {
 		const { socket, result } = setup();

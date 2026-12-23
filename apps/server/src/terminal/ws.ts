@@ -189,6 +189,8 @@ export function registerTerminalWs(
 		let helloSent = false;
 		let generation = 0;
 		let pty: PtyAttachment | undefined;
+		/** Fires when this socket is over: an attach that still waits for a sign-in leaves. */
+		const gone = new AbortController();
 		let pump: ReturnType<typeof createOutputPump> | undefined;
 		let timer: ReturnType<typeof setInterval> | undefined;
 		let key = "";
@@ -211,6 +213,7 @@ export function registerTerminalWs(
 		const teardown = () => {
 			if (tornDown) return;
 			tornDown = true;
+			gone.abort();
 			clearInterval(timer);
 			clearTimeout(redrawTimer);
 			generation += 1;
@@ -308,6 +311,8 @@ export function registerTerminalWs(
 				cols,
 				rows,
 				replay,
+				signal: gone.signal,
+				waiting: (on) => send({ t: "waiting", on }),
 			});
 
 		/** Connects the PTY to the socket. Output that came in before this call is held back by the driver. */
@@ -380,6 +385,8 @@ export function registerTerminalWs(
 		let chain: Promise<void> = Promise.resolve();
 		const enqueue = (task: () => Promise<void> | void) => {
 			chain = chain.then(task).catch((error: unknown) => {
+				// an attach that left because the socket is over has failed nothing
+				if (gone.signal.aborted) return;
 				app.log.error(
 					{ name: error instanceof Error ? error.name : "unknown" },
 					"terminal socket failed",
@@ -489,6 +496,7 @@ export function registerTerminalWs(
 			try {
 				first = await attachPty(true);
 			} catch (error) {
+				if (closed) return;
 				app.log.error(
 					{ name: error instanceof Error ? error.name : "unknown" },
 					"terminal attach failed",

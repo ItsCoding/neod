@@ -276,6 +276,21 @@ describe("a session on a saved server", () => {
 		},
 	);
 
+	it("says that neod waits for another sign-in to the server", async () => {
+		renderWorkspace();
+		await waitFor(() =>
+			expect(FakeWebSocket.instances.length).toBeGreaterThan(0),
+		);
+		await screen.findByText("user@web-02");
+		act(() => {
+			FakeWebSocket.last.open();
+			FakeWebSocket.last.serverSend({ t: "waiting", on: true });
+		});
+		expect(
+			await screen.findByText("neod is waiting for another sign-in to web-02."),
+		).toBeTruthy();
+	});
+
 	// a tmux session on a server that neod stops finding may well run on: neod says only what it knows
 	it("does not say that the server's tmux session is gone for good", async () => {
 		renderWorkspace();

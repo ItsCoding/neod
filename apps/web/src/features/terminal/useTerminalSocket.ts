@@ -70,6 +70,8 @@ export type TerminalSocket = {
 	restarted: boolean;
 	/** `forbidden` only: no socket because neod starts nothing for the session's saved server, not because of a policy. */
 	heldForServer: boolean;
+	/** Connecting only: neod waits for another sign-in to the session's saved server before it signs in for this one. */
+	waiting: boolean;
 	/** Keystrokes and paste. Ignored unless this device controls the session. */
 	send: (data: string | Uint8Array) => void;
 	resize: (cols: number, rows: number) => void;
@@ -99,6 +101,7 @@ const INITIAL: Snapshot = {
 	attempt: 0,
 	restarted: false,
 	heldForServer: false,
+	waiting: false,
 };
 
 const BACKOFF_MS = [1000, 2000, 5000, 10_000];
@@ -273,6 +276,7 @@ export function useTerminalSocket(
 					clearTimeout(attachTimer);
 					live = true;
 					attempt = 0;
+					patch({ waiting: false });
 					role = frame.role;
 					ioRef.current.onReset();
 					patch({
@@ -301,6 +305,13 @@ export function useTerminalSocket(
 					return;
 				case "moved":
 					patch({ moved: frame.to });
+					return;
+				case "waiting":
+					// A wait in the queue of a saved password is not a session that does not answer: the limit starts again after it.
+					if (live || !socket) return;
+					clearTimeout(attachTimer);
+					if (!frame.on) limitAttach(socket);
+					patch({ waiting: frame.on });
 					return;
 				case "redrawn":
 					// What follows is the repainted screen.
@@ -334,11 +345,7 @@ export function useTerminalSocket(
 			}
 		};
 
-		const open = () => {
-			const ws = new WebSocket(wsUrl(sessionId, role, size));
-			socket = ws;
-			ws.binaryType = "arraybuffer";
-			lastError = null;
+		const limitAttach = (ws: WebSocket) => {
 			clearTimeout(attachTimer);
 			attachTimer = setTimeout(() => {
 				if (socket !== ws || live) return;
@@ -350,6 +357,15 @@ export function useTerminalSocket(
 					retryAt: null,
 				});
 			}, ATTACH_TIMEOUT_MS);
+		};
+
+		const open = () => {
+			const ws = new WebSocket(wsUrl(sessionId, role, size));
+			socket = ws;
+			ws.binaryType = "arraybuffer";
+			lastError = null;
+			patch({ waiting: false });
+			limitAttach(ws);
 			ws.onmessage = (event: MessageEvent) => {
 				if (socket !== ws) return;
 				if (typeof event.data === "string") onFrame(event.data);
