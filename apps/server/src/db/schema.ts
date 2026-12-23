@@ -297,6 +297,10 @@ export const terminalSession = sqliteTable("terminal_session", {
 	createdAt: integer("created_at").notNull(),
 	lastActivityAt: integer("last_activity_at").notNull(),
 	paneCommand: text("pane_command"),
+	/** The owner named it; NULL: from before, or a name sent without saying so (0093). */
+	named: integer("named", { mode: "boolean" }),
+	/** The repository around `cwd`, as the last listing found it. */
+	repo: text("repo"),
 	scrollbackLines: integer("scrollback_lines").notNull(),
 	state: text("state", { enum: ["running", "ended"] })
 		.notNull()

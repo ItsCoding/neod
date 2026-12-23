@@ -181,6 +181,7 @@ describe("create, rename, kill", () => {
 			createdAt: 1_000_000,
 			lastActivityAt: 1_000_000,
 			paneCommand: "bash",
+			named: false,
 			scrollbackLines: 5000,
 			state: "running",
 			controller: null,
@@ -777,5 +778,83 @@ describe("reconcile and restart", () => {
 		expect(t.registry.get(id)?.state).toBe("running");
 		t.registry.stop();
 		expect(t.manual.intervals.size).toBe(0);
+	});
+});
+
+describe("what a session is titled by", () => {
+	const only = (t: ReturnType<typeof setup>) => t.remote[0] as RemoteSession;
+
+	test("a session neod named is not the owner's; a rename makes it the owner's", async () => {
+		const t = setup();
+		const { id, named } = await t.registry.create({ target: "host" });
+		expect(named).toBe(false);
+		expect(t.registry.rename(id, "build").named).toBe(true);
+	});
+
+	test("a typed name is the owner's; a name sent without saying so is judged by what it says", async () => {
+		const t = setup();
+		const typed = await t.registry.create({
+			target: "host",
+			name: "build",
+			named: true,
+		});
+		expect(typed.named).toBe(true);
+		const sent = await t.registry.create({ target: "host", name: "This host" });
+		expect(sent).not.toHaveProperty("named");
+	});
+
+	test("an adopted session keeps the name its owner gave it in tmux", async () => {
+		const t = setup();
+		t.remote.push({
+			id: null,
+			name: "my work",
+			createdAt: 700,
+			attachedClients: 1,
+			paneCommand: "bash",
+			cwd: "/home/user/work",
+		});
+		await t.registry.reconcile();
+		expect(t.registry.list()[0]).toMatchObject({
+			name: "my work",
+			named: true,
+		});
+	});
+
+	test("the repository follows the listing and stays while a listing cannot say", async () => {
+		const t = setup();
+		const { id } = await t.registry.create({ target: "host", cwd: "/srv/app" });
+		const repo = () => t.registry.get(id)?.repo;
+		only(t).repo = "app";
+		await t.registry.reconcile();
+		expect(repo()).toBe("app");
+		const changes = t.changes();
+		// the folder could not be looked at this time
+		delete only(t).repo;
+		await t.registry.reconcile();
+		expect(repo()).toBe("app");
+		expect(t.changes()).toBe(changes);
+		// another folder, and nothing is known of it: not the old one's repository
+		only(t).cwd = "/tmp";
+		await t.registry.reconcile();
+		expect(repo()).toBeUndefined();
+		only(t).repo = "tmp";
+		await t.registry.reconcile();
+		only(t).repo = null;
+		await t.registry.reconcile();
+		expect(repo()).toBeUndefined();
+	});
+
+	test("the title for a push says program, repository and, among alike, the machine", async () => {
+		const t = setup();
+		const a = await t.registry.create({ target: "host", cwd: "/srv/app" });
+		expect(t.registry.title(a.id)?.full).toBe("This host");
+		Object.assign(only(t), { paneCommand: "npm", repo: "app" });
+		await t.registry.reconcile();
+		expect(t.registry.title(a.id)).toEqual({
+			name: "npm · app",
+			subtitle: "This host",
+			full: "npm · app",
+		});
+		expect(t.registry.title("nosuchsess")).toBeUndefined();
 	});
 });

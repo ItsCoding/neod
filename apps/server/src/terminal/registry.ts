@@ -15,6 +15,8 @@ import {
 	isServerTarget,
 	NeoError,
 	type SessionId,
+	type SessionTitle,
+	sessionTitles,
 	TARGET_SLOW_MS,
 	type TargetAnswer,
 	type TerminalEvent,
@@ -167,6 +169,8 @@ function toSession(row: SessionRow, rows: AttachmentRow[]): TerminalSession {
 		createdAt: time(row.createdAt),
 		lastActivityAt: time(row.lastActivityAt),
 		paneCommand: row.paneCommand?.slice(0, 128) ?? null,
+		...(row.named === null ? {} : { named: row.named }),
+		...(row.repo ? { repo: row.repo.slice(0, 128) } : {}),
 		scrollbackLines: row.scrollbackLines,
 		state: row.state,
 		controller: controller ? toAttachment(controller) : null,
@@ -212,6 +216,8 @@ export class TerminalRegistry {
 	readonly #asking = new Map<string, Promise<void>>();
 	/** The listing of a server that has not started yet: it answers every call that comes before it does. */
 	readonly #queued = new Map<string, Promise<void>>();
+	/** What the targets are called, as the last round read them: the titles of a push need no question of their own. */
+	#labels = new Map<string, string>();
 	/** Saved servers whose last listing failed: when to ask again, and how long was waited. */
 	readonly #serverWait = new Map<string, { until: number; delay: number }>();
 	/** Ids being created: the host has (or will have) the session before the row exists. */
@@ -354,10 +360,25 @@ export class TerminalRegistry {
 		return this.list().find((s) => s.id === id);
 	}
 
+	/** What every session is called (`sessionTitles`), by id. */
+	titles(): Map<string, SessionTitle> {
+		return sessionTitles(
+			this.list(),
+			(target) =>
+				this.#labels.get(target) ??
+				(target === "host" ? "This host" : undefined),
+		);
+	}
+
+	title(id: string): SessionTitle | undefined {
+		return this.titles().get(id);
+	}
+
 	// Sessions
 
 	async create(input: {
 		name?: string;
+		named?: boolean;
 		target: string;
 		cwd?: string;
 		command?: string;
@@ -402,6 +423,9 @@ export class TerminalRegistry {
 					createdAt: now,
 					lastActivityAt: now,
 					paneCommand: remote?.paneCommand ?? null,
+					// a name sent without saying who chose it is judged by what it says (`sessionTitles`)
+					named: input.named ? true : input.name === undefined ? false : null,
+					repo: remote?.repo ?? null,
 					scrollbackLines: this.#scrollbackLines(),
 				})
 				.run();
@@ -489,7 +513,7 @@ export class TerminalRegistry {
 		this.#require(id);
 		this.#db
 			.update(terminalSession)
-			.set({ name })
+			.set({ name, named: true })
 			.where(eq(terminalSession.id, id))
 			.run();
 		this.#changed();
@@ -799,6 +823,8 @@ export class TerminalRegistry {
 		// A machine that is stopped or cannot be listed keeps its sessions `running`: they may well be alive in it.
 		const listed = await this.#driver.targets?.().catch(() => undefined);
 		const targets = listed ?? [];
+		if (listed)
+			this.#labels = new Map(listed.map((t) => [t.id, t.label] as const));
 		const machinesUp = targets.filter(
 			(t) => (t.kind === "vm" || t.kind === "box") && t.state !== "stopped",
 		);
@@ -1115,11 +1141,24 @@ export class TerminalRegistry {
 			// a row belongs to its target: what another computer lists says nothing about it
 			if (row.target !== target) return false;
 			const back = row.state === "ended";
-			if (!back && row.cwd === r.cwd && row.paneCommand === r.paneCommand)
+			// a listing that could not look at the folder leaves what was seen there
+			const repo =
+				r.repo !== undefined ? r.repo : row.cwd === r.cwd ? row.repo : null;
+			if (
+				!back &&
+				row.cwd === r.cwd &&
+				row.paneCommand === r.paneCommand &&
+				row.repo === repo
+			)
 				return false;
 			this.#db
 				.update(terminalSession)
-				.set({ cwd: r.cwd, paneCommand: r.paneCommand, state: "running" })
+				.set({
+					cwd: r.cwd,
+					paneCommand: r.paneCommand,
+					repo,
+					state: "running",
+				})
 				.where(eq(terminalSession.id, row.id))
 				.run();
 			if (back)
@@ -1156,6 +1195,9 @@ export class TerminalRegistry {
 				id,
 				// `neo-<id>` is no name to show: a session whose row is gone comes back under the name of a new one
 				name: r.id === null ? r.name : defaultSessionName(r.id),
+				// a name its owner gave it in tmux
+				named: r.id === null,
+				repo: r.repo ?? null,
 				target,
 				user: this.#userFor(target) ?? this.#user,
 				cwd: r.cwd,

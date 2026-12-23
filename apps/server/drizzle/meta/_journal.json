@@ -554,6 +554,13 @@
 			"when": 1793500092000,
 			"tag": "0092_stack_box",
 			"breakpoints": true
+		},
+		{
+			"idx": 79,
+			"version": "6",
+			"when": 1793500093000,
+			"tag": "0093_terminal_titles",
+			"breakpoints": true
 		}
 	]
 }
