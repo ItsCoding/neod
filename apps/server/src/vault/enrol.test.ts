@@ -311,6 +311,28 @@ describe("enrolVm", () => {
 	});
 });
 
+/** Lines of other people that are not valid text: a Latin-1 byte, a NUL, a carriage return, bytes no encoding has. */
+const NOT_TEXT = [
+	"ssh-ed25519 AAAAOTHERLATINLATINLATIN M\xfcller@old-laptop",
+	"ssh-ed25519 AAAAOTHERNULNULNULNULNULNUL a\x00b@example.com",
+	"ssh-ed25519 AAAAOTHERCRCRCRCRCRCRCRCR windows@example.com\r",
+	"# \xff\xfe\x80 a note",
+];
+const latin1Lines = (...lines: string[]): Buffer =>
+	Buffer.from(lines.map((line) => `${line}\n`).join(""), "latin1");
+
+/** A `grep` that does what GNU grep does with a line it cannot decode: leaves it out and still says all is well. */
+function lossyGrepPath(dir: string): string {
+	const bin = join(dir, "bin");
+	mkdirSync(bin, { recursive: true });
+	writeFileSync(
+		join(bin, "grep"),
+		"#!/bin/sh\n/usr/bin/grep \"$@\" | /usr/bin/sed '/colleague/d'\n",
+		{ mode: 0o755 },
+	);
+	return `${bin}:${process.env.PATH}`;
+}
+
 describe("the script that runs on the machine", () => {
 	const home = () => join(base, "home");
 	function run(
@@ -385,6 +407,58 @@ describe("the script that runs on the machine", () => {
 		for (const name of ["pwned", "pwned2", "pwned3"])
 			expect(() => statSync(join(home(), name))).toThrow();
 	});
+
+	const keyFile = () => join(home(), ".ssh", "authorized_keys");
+	const withKeys = (content: Buffer) => {
+		mkdirSync(join(home(), ".ssh"), { recursive: true, mode: 0o700 });
+		writeFileSync(keyFile(), content, { mode: 0o600 });
+	};
+	const enrolWithPath = (path: string) =>
+		execFileSync(
+			"sh",
+			["-c", ENROL_SCRIPT, "neo-enrol", `ssh-ed25519 ${BLOB}`, "x"],
+			{
+				env: {
+					PATH: path,
+					HOME: home(),
+					SSH_CONNECTION: "10.0.0.1 5555 10.0.0.2 22",
+					LC_ALL: "en_US.UTF-8",
+				},
+				stdio: ["ignore", "pipe", "pipe"],
+			},
+		);
+	const LINE = `from="10.0.0.1",restrict,pty,port-forwarding ssh-ed25519 ${BLOB} neo-terminal`;
+
+	test("lines that are not valid text survive enrolment byte for byte", () => {
+		withKeys(latin1Lines(...NOT_TEXT, "ssh-ed25519 OLDKEY neo-terminal"));
+		enrolWithPath(process.env.PATH ?? "");
+		expect(readFileSync(keyFile()).toString("latin1")).toBe(
+			latin1Lines(...NOT_TEXT, LINE).toString("latin1"),
+		);
+		expect(
+			execFileSync("ls", ["-A", join(home(), ".ssh")], { encoding: "utf8" }),
+		).toBe("authorized_keys\n");
+	});
+
+	test("a filter that loses a line of somebody else is caught: the file is not replaced", () => {
+		const before = latin1Lines("ssh-rsa AAAAowner colleague@example.com");
+		withKeys(before);
+		expect(() => enrolWithPath(lossyGrepPath(base))).toThrow();
+		expect(readFileSync(keyFile())).toEqual(before);
+	});
+
+	// root reads a file whatever its mode says, so the failing read cannot be made there
+	test.skipIf(process.getuid?.() === 0)(
+		"a key file that cannot be read is left as it is",
+		() => {
+			const before = latin1Lines("ssh-rsa AAAAowner user@laptop");
+			withKeys(before);
+			chmodSync(keyFile(), 0o200);
+			expect(() => enrolWithPath(process.env.PATH ?? "")).toThrow();
+			chmodSync(keyFile(), 0o600);
+			expect(readFileSync(keyFile())).toEqual(before);
+		},
+	);
 });
 
 describe("the line neod installs allows a forward and nothing else beyond a terminal", () => {
@@ -435,6 +509,37 @@ describe("the script that gives neod's key on an enrolled machine the current op
 				.trim()
 				.split("\n"),
 		).toEqual(["authorized_keys"]);
+	});
+
+	test("lines that are not valid text survive the rewrite byte for byte", () => {
+		writeFileSync(file(), latin1Lines(...NOT_TEXT, OLD), { mode: 0o600 });
+		expect(run(`ssh-ed25519 ${BLOB}`)).toContain("neo-access:updated");
+		expect(readFileSync(file()).toString("latin1")).toBe(
+			latin1Lines(
+				...NOT_TEXT,
+				`from="10.0.0.1",restrict,pty,port-forwarding ssh-ed25519 ${BLOB} neo-terminal`,
+			).toString("latin1"),
+		);
+	});
+
+	test("a rewrite that loses a line of somebody else is caught: the file is not replaced", () => {
+		const before = latin1Lines("ssh-rsa AAAAowner colleague@example.com", OLD);
+		writeFileSync(file(), before, { mode: 0o600 });
+		expect(() =>
+			execFileSync(
+				"sh",
+				["-c", ACCESS_SCRIPT, "neo-access", `ssh-ed25519 ${BLOB}`],
+				{
+					env: {
+						PATH: lossyGrepPath(base),
+						HOME: home(),
+						SSH_CONNECTION: "10.0.0.1 5555 10.0.0.2 22",
+					},
+					stdio: ["ignore", "pipe", "pipe"],
+				},
+			),
+		).toThrow();
+		expect(readFileSync(file())).toEqual(before);
 	});
 
 	test("touches only the line of neod's own key: another key with the same comment stays, no line means nothing is written", () => {

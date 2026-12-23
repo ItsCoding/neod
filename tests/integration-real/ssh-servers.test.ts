@@ -3,6 +3,10 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+	ACCESS_SCRIPT,
+	ENROL_SCRIPT,
+} from "../../apps/server/src/vault/enrol.js";
 import { spawnTextPty } from "../../packages/host/src/pty-text.js";
 import {
 	createRealTerminal,
@@ -284,12 +288,14 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 				"latin1",
 			);
 		/** The script as the account, in the UTF-8 locale a Debian server gives an ssh command. */
+		let client = "10.0.0.1";
 		const asAccount = (script: string, ...args: string[]) =>
 			runSecond(
 				[
 					"env",
 					`HOME=/home/${ACCOUNT}`,
 					"LC_ALL=C.UTF-8",
+					`SSH_CONNECTION=${client} 5555 10.0.0.2 22`,
 					"sh",
 					"-c",
 					script,
@@ -313,6 +319,15 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 			"neod-key:removed",
 		);
 		expect(read()).toBe(others.toString("latin1"));
+
+		// the same for the key of a machine (apps/server vault/enrol.ts): enrolment, then the rewrite of its line
+		const lineFrom = (from: string) =>
+			`from="${from}",restrict,pty,port-forwarding ${key} neo-terminal\n`;
+		expect(asAccount(ENROL_SCRIPT, key, "set -g status off\n").status).toBe(0);
+		expect(read()).toBe(`${others.toString("latin1")}${lineFrom("10.0.0.1")}`);
+		client = "10.0.0.9";
+		expect(asAccount(ACCESS_SCRIPT, key).out.trim()).toBe("neo-access:updated");
+		expect(read()).toBe(`${others.toString("latin1")}${lineFrom("10.0.0.9")}`);
 	});
 
 	describe("the terminal driver on the server", () => {

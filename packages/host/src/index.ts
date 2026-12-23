@@ -49,6 +49,7 @@ import { createRealTerminal } from "./real/terminal.js";
 import { createRealUnits } from "./real/units.js";
 import { createRealRemote } from "./remote/real.js";
 
+export { SPLIT_AUTHORIZED_KEYS } from "./authorized-keys.js";
 export * from "./box/index.js";
 export {
 	CLAUDE_READ_MAX_BYTES,
