@@ -16,11 +16,14 @@ import { useFeatures } from "@/lib/features";
 export function SetUpAccessList({
 	targets,
 	query,
+	onLeave,
 }: {
 	/** What can be opened already. */
 	targets: readonly TerminalTarget[] | undefined;
 	/** The search of the target list, lower case. */
 	query: string;
+	/** A machine's page is opened from here: the dialog closes (on a phone it would stay over that page). */
+	onLeave: () => void;
 }) {
 	const features = useFeatures();
 	const levels = useAccess()?.levels;
@@ -40,11 +43,17 @@ export function SetUpAccessList({
 	const rest = (machines.data ?? []).filter(
 		(m) => !enrolled.has(m.name) && m.name.toLowerCase().includes(query),
 	);
-	return rest.length > 0 ? <Rows machines={rest} /> : null;
+	return rest.length > 0 ? <Rows machines={rest} onLeave={onLeave} /> : null;
 }
 
 /** The boxes are read only when there is a row to name one on. */
-function Rows({ machines }: { machines: readonly Machine[] }) {
+function Rows({
+	machines,
+	onLeave,
+}: {
+	machines: readonly Machine[];
+	onLeave: () => void;
+}) {
 	const boxes = useMachineBoxes();
 	return (
 		<fieldset className="trm-tg-grp">
@@ -62,6 +71,7 @@ function Rows({ machines }: { machines: readonly Machine[] }) {
 							<NavLink
 								href={`/machines/${encodeURIComponent(m.name)}`}
 								className="btn btn-sm"
+								onClick={onLeave}
 								aria-label={`Set up terminal access for ${m.name}`}
 							>
 								Set up

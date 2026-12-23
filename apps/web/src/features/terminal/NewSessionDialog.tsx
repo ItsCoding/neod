@@ -303,7 +303,11 @@ export function NewSessionDialog({
 							</fieldset>
 						);
 					})}
-					<SetUpAccessList targets={targets.data} query={query} />
+					<SetUpAccessList
+						targets={targets.data}
+						query={query}
+						onLeave={() => onOpenChange(false)}
+					/>
 					{filter && shown.length === 0 ? (
 						<p className="dim">Nothing matches “{filter.trim()}”.</p>
 					) : null}
