@@ -129,7 +129,7 @@ sessions only: the shells neod holds on the same server work and do not carry it
 - the `neod-<id>` line in `~/.ssh/authorized_keys` (key sign-in),
 - `~/.config/neo/tmux.conf` and a tmux socket,
 - files you pasted into a session, in `~/.neo/uploads`; those older than a day go at the next paste,
-- what you save or upload there over files. A `.neo-save-*.part` or `.neo-upload-*.part` file stays only when the connection was lost and neod stopped before it could remove it.
+- what you save or upload there over files. A `.neo-save-*.part` or `.neo-upload-*.part` file can stay when the connection was lost during a save or an upload and neod was restarted before it connected to that account again, when neod was killed, or when the server did not let it be removed in time. You can delete such a file by hand.
 
 Removing a server ends its sessions in neod's list and deletes its keys and password here. It can also take neod's line off the
 server; when that does not work, neod says which line to remove.

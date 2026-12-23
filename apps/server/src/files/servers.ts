@@ -14,6 +14,8 @@ import { createSftpExecutor, type SftpExecutor } from "./sftp-executor.js";
 
 /** A delete on a server is a walk over the network: longer than a quick call, but not for ever. */
 const REMOVE_TIMEOUT_MS = 10 * 60_000;
+/** A save reads the old file and sends the new one over the server's uplink: longer than a quick call. */
+const WRITE_TIMEOUT_MS = 5 * 60_000;
 /** How long the shutdown waits for the connections to be gone (their key files go with them). */
 const CLOSE_TIMEOUT_MS = 3000;
 
@@ -69,6 +71,11 @@ const signInOf = (row: SshServerRow | undefined) =>
 export class ServerFiles {
 	readonly #o: ServerFilesOptions;
 	readonly #held = new Map<string, Held>();
+	/**
+	 * The temporary files of neod's that a lost connection left on each server: handed to the next connection for as long as
+	 * it is the same account on the same machine.
+	 */
+	readonly #leftovers = new Map<string, { at: string; paths: Set<string> }>();
 
 	constructor(options: ServerFilesOptions) {
 		this.#o = options;
@@ -168,18 +175,28 @@ export class ServerFiles {
 			held = undefined;
 		}
 		if (!held) {
+			const at = JSON.stringify([row.address, row.port, row.user, row.hostKey]);
+			let left = this.#leftovers.get(row.id);
+			if (left?.at !== at) {
+				left = { at, paths: new Set() };
+				this.#leftovers.set(row.id, left);
+			}
 			const executor = createSftpExecutor({
 				open: () => this.#open(row.id),
 				name: row.name,
 				user: row.user,
 				idleMs: this.#o.idleMs,
+				leftovers: left.paths,
 			});
 			held = { identity, executor, service: this.#service(row, executor) };
 			this.#held.set(row.id, held);
 		}
-		// renamed: the connection and its running transfers stay, and the audit takes the new name
-		if (held.service.machine !== row.name)
-			held.service = this.#service(row, held.executor);
+		// renamed: the connection, its running transfers and the order of saves stay, and messages and the audit take the new
+		// name
+		if (held.service.machine !== row.name) {
+			held.executor.renameServer(row.name);
+			held.service.renameMachine(row.name, `server ${row.name}`);
+		}
 		return held.service;
 	}
 
@@ -195,6 +212,7 @@ export class ServerFiles {
 			maxQuick: 4,
 			maxTransfers: 2,
 			removeTimeoutMs: REMOVE_TIMEOUT_MS,
+			writeTimeoutMs: WRITE_TIMEOUT_MS,
 		});
 	}
 

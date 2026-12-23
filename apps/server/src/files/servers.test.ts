@@ -1,8 +1,10 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import {
 	createFakeSftpServer,
+	type FakeSftpOptions,
 	type FakeSftpServer,
 	type RemoteExit,
 	type RemoteProcess,
@@ -269,13 +271,77 @@ describe("the connection that is kept", () => {
 		expect(openSftp).toHaveBeenCalledTimes(2);
 	});
 
-	test("a new name keeps the connection, and the audit takes the name", async () => {
-		await listed();
+	test("a new name keeps the connection and the service, and the audit takes the name", async () => {
+		const before = await listed();
 		s.store.update(id, { name: "web-03" });
 		const after = await listed();
+		// the same one: what runs, the limits and the order of saves go on as they were
+		expect(after).toBe(before);
+		expect(after.machine).toBe("web-03");
 		expect(after.auditAs).toBe("server web-03");
 		expect(openSftp).toHaveBeenCalledTimes(1);
 	});
+
+	const sftpOn = async (options: Omit<FakeSftpOptions, "root">) => {
+		openSftp.mockImplementationOnce(async () => {
+			const fake = createFakeSftpServer({ root, ...options });
+			fakes.push(fake);
+			const exited = new Promise<RemoteExit>((resolve) => {
+				fake.io.stdout.once("close", () => resolve({ code: 0, stderr: "" }));
+			});
+			return { ...fake.io, exited, kill: () => fake.close() };
+		});
+	};
+	const parts = () => readdirSync(root).filter((n) => n.endsWith(".part"));
+	const upload = (service: FilesService, stream: PassThrough) => {
+		const done = service.upload({
+			dir: "/",
+			name: "up",
+			size: 4096,
+			overwrite: false,
+			stream,
+		});
+		done.catch(() => {});
+		stream.write(Buffer.alloc(1000));
+		return done;
+	};
+
+	test("a change of the sign-in during an upload takes the part file away", async () => {
+		const service = await listed();
+		const uploading = upload(service, new PassThrough());
+		await vi.waitFor(() => expect(parts()).toHaveLength(1));
+		files.drop(id);
+		await expect(uploading).rejects.toThrow("is closed");
+		await vi.waitFor(() => expect(parts()).toEqual([]));
+	});
+
+	const later: Array<[string, () => void, number]> = [
+		[
+			"is taken away by the next connection to the same account",
+			() => s.store.update(id, { passwordEpoch: 9 }),
+			0,
+		],
+		[
+			"stays when the next connection is another account's",
+			() => s.store.update(id, { user: "other" }),
+			1,
+		],
+	];
+	test.each(later)(
+		"a part file of a lost connection %s",
+		async (_name, apply, left) => {
+			await sftpOn({ hostile: { mode: "drop-during-write" } });
+			const service = read({ server: id });
+			await expect(upload(service, new PassThrough())).rejects.toThrow(
+				"dropped",
+			);
+			expect(parts()).toHaveLength(1);
+			apply();
+			await listed();
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			expect(parts()).toHaveLength(left);
+		},
+	);
 
 	test("drop and close end it", async () => {
 		const service = await listed();
