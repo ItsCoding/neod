@@ -132,13 +132,17 @@ function PlaceMenu({
 	const go = useGo();
 	const [removing, setRemoving] = useState<SshServerView>();
 	const files = filesAccess(target, targets);
+	// a machine that is off, or gone from the list, cannot be started on
+	const startable =
+		targets.data === undefined ||
+		targets.data.some((t) => t.id === target && t.state !== "stopped");
 
 	const items: MenuItem[] = [
 		{
 			label: "New session here",
 			icon: "plus",
 			href: win.href(`/terminal/new?target=${encodeURIComponent(target)}`),
-			disabled: targets.data?.find((t) => t.id === target)?.state === "stopped",
+			disabled: !startable,
 		},
 		// servers get their files with the next update: said, not hidden, as their pages do
 		...(files.available || files.text === FILES_LATER

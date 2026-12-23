@@ -186,6 +186,20 @@ describe("the sidebar's menus", () => {
 		expect(router.state.location.href).toBe("/terminal/new?target=host");
 	});
 
+	it("offers no new session on a machine that is gone", async () => {
+		mocks.targets.mockResolvedValue(TARGETS.slice(1));
+		renderSidebar();
+		await link("build");
+		fireEvent.contextMenu(screen.getByText("This host"));
+		await vi.waitFor(() =>
+			expect(
+				screen
+					.getByRole("menuitem", { name: "New session here" })
+					.getAttribute("aria-disabled"),
+			).toBe("true"),
+		);
+	});
+
 	it("offers a saved server its own entries too, Files greyed until servers have them", async () => {
 		renderSidebar();
 		fireEvent.contextMenu(await link(`^${SRV.name}`));
