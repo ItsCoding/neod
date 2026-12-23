@@ -31,6 +31,8 @@ beforeEach(() => {
 	sudoMode = "ok";
 	installWrites = [];
 	nics = [{ source: { kind: "nat" } }];
+	freshId = UUID;
+	freshIp = "192.168.122.41";
 	db = openDb(":memory:");
 	runMigrations(db);
 	features = ["machines", "terminal", "terminal.vms"];
@@ -112,6 +114,9 @@ const fakePty: SpawnTextPty = (_file, args) => {
 };
 
 let nics: { source: { kind: string } }[];
+/** What the machine's box answers right now, beside what the list remembers. */
+let freshId: string;
+let freshIp: string | null;
 
 function context(): Context {
 	const vault: VaultEnv = { db, dataKey: Buffer.alloc(32, 1), now: () => 5 };
@@ -139,7 +144,9 @@ function context(): Context {
 		spawnPty: fakePty,
 		timeoutMs: 500,
 		onEnrolled: (m) => void enrolledNames.push(m.name),
-		detail: async () => ({ nics }) as Pick<MachineDetail, "nics">,
+		detail: async () =>
+			({ id: freshId, nics }) as Pick<MachineDetail, "id" | "nics">,
+		address: async () => freshIp,
 	});
 	return {
 		session: { id: "s1", ownerId: "owner-1" },
@@ -179,7 +186,54 @@ describe("machines.terminal", () => {
 		machines = [{ ...machines[0], box: "box-0000b0b2" }];
 		const error = await failure(caller().machines.terminal.enroll(input));
 		expect(code(error)).toBe("CONFLICT");
-		expect((error as Error).message).toContain("NAT network");
+		expect((error as Error).message).toBe(
+			"dev-box has a network card that is not on the LAN bridge of its box, so neod may not reach it from here. Connect it to the LAN bridge in its hardware settings, restart it, and try again",
+		);
+		expect(spawned).toEqual([]);
+		// any card that is not on a bridge, not only a NAT one
+		nics = [{ source: { kind: "bridge" } }, { source: { kind: "other" } }];
+		expect(code(await failure(caller().machines.terminal.enroll(input)))).toBe(
+			"CONFLICT",
+		);
+		expect(spawned).toEqual([]);
+	});
+
+	test.each([
+		[
+			"another machine answers to the name",
+			() => {
+				freshId = "6b1f0c2e-3d5a-4f6b-9a0e-000000000000";
+			},
+			/Another machine answers to the name dev-box/,
+		],
+		[
+			"the box has another address for it now",
+			() => {
+				freshIp = "192.168.122.99";
+			},
+			/dev-box has the address 192\.168\.122\.99 now, not 192\.168\.122\.41/,
+		],
+		[
+			"the box answers no address for it",
+			() => {
+				freshIp = null;
+			},
+			/cannot read the address of dev-box/,
+		],
+		[
+			"two machines have the name",
+			() => {
+				machines = [...machines, { ...machines[0], box: "local" }];
+			},
+			/Two machines are named dev-box/,
+		],
+	])("no password goes out when %s", async (_, change, text) => {
+		machines = [{ ...machines[0], box: "box-0000b0b2" }];
+		nics = [{ source: { kind: "bridge" } }];
+		change();
+		const error = await failure(caller().machines.terminal.enroll(input));
+		expect(code(error)).toBe("CONFLICT");
+		expect((error as Error).message).toMatch(text);
 		expect(spawned).toEqual([]);
 	});
 
