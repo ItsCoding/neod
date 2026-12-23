@@ -666,6 +666,19 @@ describe("installKey", () => {
 		expect(t.passwords.has(view.id)).toBe(false);
 	});
 
+	test("is not told as done when the key does not sign in afterwards", async () => {
+		const t = setup();
+		const view = await t.service.add(t.addInput(), WHO);
+		t.driver.hosts["192.168.1.50"] = { password: PASSWORD, keyRefused: true };
+		await expect(
+			t.service.installKey({ id: view.id, password: PASSWORD }, WHO),
+		).rejects.toThrow(
+			/^neod put its key on web-02, but the key did not sign in\. web-02 refused neod's key for user\./,
+		);
+		expect(t.service.get(view.id).signIn).toMatchObject({ installedAt: null });
+		expect(t.auditLines().at(-1)).toMatch(/failed \(UNAVAILABLE\)$/);
+	});
+
 	test("wrong passwords are limited, and audited as failed", async () => {
 		const t = setup();
 		const view = await t.service.add(t.addInput(), WHO);
@@ -777,7 +790,8 @@ describe("installKey", () => {
 			const refusal =
 				"b's address, port or user was changed while this waited. Nothing was sent; try again.";
 			expect(await Promise.all(second)).toEqual([refusal, refusal]);
-			expect(t.driver.calls.map((c) => c.op)).toEqual(["installKey"]);
+			// the one that was on its way: its install, and the login with its key
+			expect(t.driver.calls.map((c) => c.op)).toEqual(["installKey", "test"]);
 			expect(t.service.get(b.id).name).toBe("b");
 		},
 	);

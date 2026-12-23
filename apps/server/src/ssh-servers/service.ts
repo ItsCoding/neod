@@ -5,6 +5,7 @@ import {
 	RemoteError,
 	type ServerEndpoint,
 	type ServerFacts,
+	type ServerReportHandler,
 	ServerSignInError,
 	type ServerWords,
 	type SshServerDriver,
@@ -551,26 +552,28 @@ export class SshServerService {
 			const jump = jumpRow ? connections.hop(jumpRow) : undefined;
 			const key =
 				row.keySource === "own" ? keys.ensure(row.id) : keys.publicOf(row);
+			const target = {
+				address: row.address,
+				port: row.port,
+				user: row.user,
+				hostKey: row.hostKey,
+				...(jump ? { jump } : {}),
+			};
+			const report = connections.report({
+				server: row.id,
+				dest: null,
+				jump: boundPassword(jumpRow),
+			});
 			const taken = this.#take(who);
 			try {
 				await driver.installKey({
-					target: {
-						address: row.address,
-						port: row.port,
-						user: row.user,
-						hostKey: row.hostKey,
-						...(jump ? { jump } : {}),
-					},
+					target,
 					name: row.name,
 					jumpName: jumpRow?.name,
 					password: input.password,
 					publicKeyLine: key.publicKey,
 					comment: `neod-${row.id}`,
-					report: connections.report({
-						server: row.id,
-						dest: null,
-						jump: boundPassword(jumpRow),
-					}),
+					report,
 				});
 			} catch (error) {
 				if (!(error instanceof TypedPasswordError)) taken.back();
@@ -580,6 +583,18 @@ export class SshServerService {
 				throw error;
 			}
 			taken.back();
+			// the key is looked for by signing in with it: two names of one account are two queues, and their lines can cross
+			try {
+				await this.#signsInWithKey(row, target, report);
+			} catch (error) {
+				const why = textOf(error, connections.words(row, jumpRow));
+				const failed = new NeoError(
+					"UNAVAILABLE",
+					`neod put its key on ${row.name}, but the key did not sign in. ${messageOf(why)}`,
+				);
+				this.#keyAudit(who, row, key.fingerprint, failed);
+				throw failed;
+			}
 			const now = this.#o.clock();
 			const saved = store.transaction(() => {
 				if (!sameEndpoint(store.require(row.id), row))
@@ -595,6 +610,19 @@ export class SshServerService {
 			this.#o.sessions()?.askAgain(saved.id);
 			return this.#view(saved);
 		});
+	}
+
+	/** One login with the server's key, as the session that comes next will make it. */
+	async #signsInWithKey(
+		row: SshServerRow,
+		at: Omit<ServerEndpoint, "signIn">,
+		report: ServerReportHandler,
+	): Promise<void> {
+		const privateKey = this.#o.keys.privateOf(row);
+		await this.#o.driver.test(
+			{ ...at, signIn: { kind: "key", privateKey } },
+			report,
+		);
 	}
 
 	/**
