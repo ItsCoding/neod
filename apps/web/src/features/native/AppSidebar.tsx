@@ -180,8 +180,15 @@ export function AppSidebar({
 				}
 			/>
 		);
-		// a menu needs an element of its own around the heading
-		return section.menu ? section.menu(<div>{drawn}</div>) : drawn;
+		// a menu needs an element of its own around the heading; the arrows reach it, and Shift+F10 or the menu key opens
+		return section.menu
+			? section.menu(
+					// biome-ignore lint/a11y/noNoninteractiveTabindex: the keyboard way to the heading's menu
+					<div className="nv-hm" tabIndex={0} data-nx-focus>
+						{drawn}
+					</div>,
+				)
+			: drawn;
 	};
 
 	return (

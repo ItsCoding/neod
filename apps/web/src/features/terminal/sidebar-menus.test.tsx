@@ -186,6 +186,19 @@ describe("the sidebar's menus", () => {
 		expect(router.state.location.href).toBe("/terminal/new?target=host");
 	});
 
+	it("reaches a machine's heading with the arrows and opens its menu from the keyboard", async () => {
+		renderSidebar();
+		(await link("build")).focus();
+		await userEvent.keyboard("{ArrowUp}");
+		expect(document.activeElement?.textContent).toBe("This host");
+		await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+		expect(items()).toEqual(["New session here", "Files"]);
+		await userEvent.keyboard("{Escape}");
+		expect(document.activeElement?.textContent).toBe("This host");
+		await userEvent.keyboard("{ArrowDown}");
+		expect(document.activeElement).toBe(await link("build"));
+	});
+
 	it("offers no new session on a machine that is gone", async () => {
 		mocks.targets.mockResolvedValue(TARGETS.slice(1));
 		renderSidebar();
