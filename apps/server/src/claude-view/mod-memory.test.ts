@@ -774,6 +774,8 @@ describe("when neod says later, no, or that it cannot read a delivery", () => {
 			await pass(pc, DAY);
 			expect(pc.toasts).toHaveLength(1);
 			expect(pc.toasts[0]).toContain("Connect this computer again");
+			// and how to take it off instead, with the one command
+			expect(pc.toasts[0]).toContain("claude plugin marketplace remove neo-os");
 			// the next session, connected again, sends what waited
 			neod.status = undefined;
 			await claudeCode(pc, neod).start();
@@ -1225,6 +1227,11 @@ describe("sending", () => {
 		await pass(pc, 3_600_000);
 		expect(pc.toasts).toHaveLength(1);
 		expect(neod.paths()).not.toContain("rows");
+		// asked, it says the same again and puts no question
+		const asked = pc.asked.length;
+		expect((await claude.command()).text).toBe(pc.toasts[0]);
+		expect(pc.asked).toHaveLength(asked);
+		expect(pc.toasts).toHaveLength(1);
 	});
 
 	it("loses and doubles nothing while neod is away", async () => {

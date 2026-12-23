@@ -40,6 +40,14 @@ describe("the plugin a computer gets", () => {
 		expect(manifest.userConfig.memory_token.sensitive).toBe(true);
 	});
 
+	// with the hooks left out, this is all that runs: it can write no file (only Claude Code's own store) and start nothing
+	it("has no code that writes a file or starts a program", () => {
+		for (const file of files.filter((file) => file.path.endsWith(".ts")))
+			expect(file.content, file.path).not.toMatch(
+				/\$\.fs\.(write|rename|mkdir|remove)\(|\$\.process\.(run|spawn)\(/,
+			);
+	});
+
 	it("says only what it does there", () => {
 		expect(manifest.description).toContain("Yes");
 		expect(manifest.description).not.toMatch(/permission|chat view|waits for/i);

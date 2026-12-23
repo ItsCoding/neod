@@ -194,6 +194,10 @@ function retryAfter(body: string): number {
 		: LATER_S;
 }
 
+/** Once per process, and when `/neo-memory` is typed: what happens now and the two ways on. */
+export const REFUSED =
+	"neod refused this computer, so nothing is sent. Connect this computer again with a new command from neod’s Memory app (Computers, Add a computer), or remove the plugin: claude plugin marketplace remove neo-os";
+
 /** The one way out. */
 async function post(
 	$: Api,
@@ -219,10 +223,7 @@ async function post(
 		return { why: "away" };
 	}
 	if (reply.status === 401 || reply.status === 403) {
-		if (!rt.refused)
-			$.ui.toast(
-				"neod refused this computer. Connect this computer again in neod’s Memory app; nothing is sent until then.",
-			);
+		if (!rt.refused) $.ui.toast(REFUSED);
 		rt.refused = true;
 		return { why: "refused" };
 	}

@@ -3,7 +3,14 @@
 
 import type { MemoryAnswer } from "./memory.js";
 import { logFiles } from "./rows.js";
-import { later, newRuntime, type Runtime, send, sync } from "./send.js";
+import {
+	later,
+	newRuntime,
+	REFUSED,
+	type Runtime,
+	send,
+	sync,
+} from "./send.js";
 import {
 	type Api,
 	forgetCursors,
@@ -477,6 +484,7 @@ async function askAgain($: Api, rt: Runtime): Promise<string> {
 		const undone = !!localId && (await undo($, localId));
 		const took = "neod memory: undone, nothing of that answer was sent.";
 		if (reason) return undone ? `${took} ${reason}` : reason;
+		if (rt.refused) return undone ? `${took} ${REFUSED}` : REFUSED;
 		rt.booted = true;
 		if (!localId) return "neod memory: nothing to ask here.";
 		if (undone) void send($, rt);
