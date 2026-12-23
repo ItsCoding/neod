@@ -22,6 +22,7 @@ import {
 	type Policy,
 	type RiskFlag,
 	realPath,
+	profileIssues,
 	refusedPaths,
 	riskFlags,
 	riskKey,
@@ -401,6 +402,7 @@ export function analyzeCompose(
 	);
 	issues.push(
 		...refusedPaths(model, dirs, ctx.rawModel, ctx.policy, ctx.existing),
+		...profileIssues(model, dirs),
 	);
 	if (ctx.home)
 		issues.push(...homeIssues(model, dirs, ctx.home, ctx.strictHome === true));

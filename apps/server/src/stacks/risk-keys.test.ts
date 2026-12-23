@@ -10,10 +10,12 @@ import { join } from "node:path";
 import type { ComposeModel, NetworkRecord, VolumeRecord } from "@neo/host";
 import { riskValueText } from "@neo/shared";
 import { describe, expect, test } from "vitest";
+import { analyzeCompose } from "./analyze.js";
 import {
 	type ExternalInventory,
 	inStackFolder,
 	newRisks,
+	refusedPaths,
 	riskFlags,
 	riskKey,
 } from "./risk.js";
@@ -439,5 +441,138 @@ describe("the words of a key", () => {
 			"/opt/tapes",
 		);
 		expect(riskValueText("cap_add|web|NET_ADMIN")).toBe("NET_ADMIN");
+	});
+});
+
+describe("a folder that a volume option holds beside a web address", () => {
+	const overlay = (o: string, driver?: string) =>
+		model(
+			{ web: svc({ volumes: [{ type: "volume", source: "v", target: "/v" }] }) },
+			{
+				volumes: {
+					v: {
+						...(driver ? { driver } : {}),
+						driver_opts: { type: "overlay", o, device: "overlay" },
+					},
+				},
+			},
+		);
+	const refused = (m: ComposeModel) =>
+		refusedPaths(m, DIR).map((i) => i.code);
+
+	test.each([
+		"lowerdir=/srv/stacks/demo/tcp:///etc/neo:/root",
+		"upperdir=/srv/stacks/demo/tcp:///var/lib/neo",
+		"lowerdir=/srv/stacks/demo/a:tcp:///etc/neo",
+		"x=tcp:///etc/neo",
+		"x=tcp://h/../etc/neo",
+	])("the local driver: %s is refused", (o) => {
+		expect(refused(overlay(o))).toContain("refused-path");
+		expect(refused(overlay(o, "local"))).toContain("refused-path");
+	});
+
+	test("a plugin's address is no folder, a path that only looks like one is", () => {
+		const plugin = (url: string) =>
+			model(
+				{ web: svc() },
+				{ volumes: { v: { driver: "rclone", driver_opts: { url } } } },
+			);
+		expect(refused(plugin("https://example.com/etc/neo"))).toEqual([]);
+		expect(refused(plugin("tcp:///etc/neo"))).toContain("refused-path");
+		expect(refused(plugin("/srv/x/tcp://h/../../etc/neo"))).toContain(
+			"refused-path",
+		);
+	});
+});
+
+describe("a seccomp profile that cannot be read", () => {
+	const m = model({ web: svc({ security_opt: ["seccomp:profile.json"] }) });
+	const issues = (base: string) =>
+		analyzeCompose(m, { projectDir: base, nasMounts: [], warnings: [] })
+			.issues.filter((i) => i.severity === "error")
+			.map((i) => i.message);
+
+	test("is an error of the check: missing, too large, a folder", () => {
+		const base = mkdtempSync(join(tmpdir(), "neo-risk-"));
+		const file = join(base, "profile.json");
+		try {
+			expect(issues(base)).toEqual([
+				expect.stringContaining("The seccomp profile profile.json"),
+			]);
+			writeFileSync(file, "x".repeat(1024 * 1024 + 1));
+			expect(issues(base)).toEqual([
+				expect.stringContaining("cannot be read or is larger than 1 MB"),
+			]);
+			rmSync(file);
+			mkdirSync(file);
+			expect(issues(base)).toHaveLength(1);
+			rmSync(file, { recursive: true });
+			writeFileSync(file, "{}");
+			expect(issues(base)).toEqual([]);
+		} finally {
+			rmSync(base, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("what a key is made of", () => {
+	test("a value holds nothing that reads as the second part of a key", () => {
+		const [key] = keys(
+			model({ web: svc({ cgroup_parent: "a\u001fwrite;;other" }) }),
+		);
+		expect(riskValueText(key as string)).not.toContain("used by");
+		expect(riskValueText(key as string)).toContain("write;;other");
+	});
+
+	test("a device path that walks out of /dev is followed like any other", () => {
+		const base = mkdtempSync(join(tmpdir(), "neo-risk-"));
+		try {
+			mkdirSync(join(base, "p"));
+			const link = join(base, "p", "tun");
+			const m = model({
+				web: svc({ devices: [`/dev/..${link}:/dev/net/tun`] }),
+			});
+			symlinkSync("/dev/net/tun", link);
+			const before = keys(m, undefined, join(base, "p"));
+			rmSync(link);
+			symlinkSync("/dev/sda", link);
+			expect(newRisks(keys(m, undefined, join(base, "p")), before)).not.toEqual(
+				[],
+			);
+		} finally {
+			rmSync(base, { recursive: true, force: true });
+		}
+	});
+
+	test("neod's own words stay when a secret variable holds the same one", () => {
+		const seal = { mac: () => "0".repeat(16), hide: (t: string) =>
+			t.split("true").join("[redacted]") };
+		const flags = riskFlags(
+			model({ web: svc({ privileged: true }) }),
+			DIR,
+			undefined,
+			undefined,
+			[],
+			[],
+			seal,
+		);
+		expect(flags.map(riskKey)).toEqual(["privileged|web|true"]);
+	});
+
+	test("a log address that holds a comma does not read as a second address", () => {
+		const [key] = keys(
+			model({
+				web: svc({
+					logging: {
+						driver: "gelf",
+						options: {
+							"gelf-address":
+								"udp://198.51.100.7:1,gelf-address=udp://192.168.1.9:2",
+						},
+					},
+				}),
+			}),
+		);
+		expect(key).not.toContain("192.168.1.9");
 	});
 });

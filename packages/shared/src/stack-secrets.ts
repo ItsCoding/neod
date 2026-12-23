@@ -175,7 +175,9 @@ function inJson(
 
 /** The options of a log driver as `logging=<driver>:name=value,...` spells the addresses among them. */
 function hideLogging(value: string): string {
-	const cut = value.indexOf(":");
+	// (a plugin's name holds a ":" itself: the options start after the last one before the first name)
+	const first = value.indexOf("=", "logging=".length);
+	const cut = first < 0 ? -1 : value.lastIndexOf(":", first);
 	if (cut < 0) return value;
 	const options = value
 		.slice(cut + 1)

@@ -20,6 +20,7 @@ import {
 	hideAddress,
 	hideRiskValue,
 	hideUserinfo,
+	isRiskMarker,
 	isNeoWorkerImageRef,
 	RISK_MORE,
 	type RiskCode,
@@ -30,6 +31,7 @@ import {
 	splitRiskKey,
 } from "@neo/shared";
 import { parse as parseYaml } from "yaml";
+import { SECCOMP_FILE } from "./box-rules.js";
 import { homeClass, plainPath } from "./home-path.js";
 import { cidrOverlaps } from "./ipam.js";
 import { isInside } from "./layout.js";
@@ -591,18 +593,24 @@ function volumeMount(value: unknown): {
 
 const PASSWORD_OPTION = /^(password2?|passwd|pass)$/i;
 const PASSWORD_PIECE = /(?<=^|,)\s*(password2?|passwd|pass)=[^,]*/gi;
-const NETWORK_URL = /\b(?:https?|wss?|tcp|udp):\/\/[^,\s]*/gi;
+/** An address with a host of its own, where a value starts: what a plugin connects to. */
+const PLUGIN_URL =
+	/(?<=^|[=,\s])(?:https?|wss?|tcp|udp):\/\/[^/,\s]+(?:\/[^,\s]*)?/gi;
 
 /** Absolute paths inside the option values of a volume (overlay `lowerdir=`, a plugin's `mountpoint`, ...). */
 function pathsInOptions(value: unknown, skip: string[]): string[] {
 	const opts =
 		isObj(value) && isObj(value.driver_opts) ? value.driver_opts : {};
+	const driver = isObj(value) && typeof value.driver === "string" ? value.driver : "";
+	// the local driver mounts what its options say: nothing in them is set aside as an address
+	const plugin = driver !== "" && driver !== "local";
 	const out: string[] = [];
 	for (const [key, v] of Object.entries(opts)) {
 		if (skip.includes(key) || PASSWORD_OPTION.test(key)) continue;
 		if (typeof v !== "string") continue;
-		// a password is not a folder to mount, and neither is the path of a web address (a key would spell out either)
-		const paths = v.replace(PASSWORD_PIECE, "").replace(NETWORK_URL, "");
+		// a password is not a folder to mount, and neither is the path of a plugin's address (a key would spell out either)
+		const bare = v.replace(PASSWORD_PIECE, "");
+		const paths = plugin ? bare.replace(PLUGIN_URL, "") : bare;
 		for (const m of paths.matchAll(/(?:^|[=,:\s])(\/[^,\s:]*)/g))
 			if (m[1]) out.push(m[1]);
 	}
@@ -1233,21 +1241,52 @@ const hasher =
 		return seal.mac(text);
 	};
 
-/** `seccomp:<file>`: a profile of its own, not `unconfined`, `builtin` or written out. */
-const SECCOMP_FILE = /^seccomp[:=](?!unconfined$|builtin$|\{)(.+)$/i;
 const MAX_PROFILE = 1024 * 1024;
 
-/** A keyed hash of what a profile file says; `unread` for one that is not a small readable file of the owner's. */
-function fileHash(path: string, seal: Seal): string {
+/** What a profile file says; null for one that is not a small readable file of the owner's. */
+function readProfile(path: string): Buffer | null {
 	try {
 		const real = realPath(path);
 		const stat = statSync(real);
 		if (!stat.isFile() || stat.size > MAX_PROFILE || isRefusedPath(real))
-			return "unread";
-		return seal.mac(readFileSync(real));
+			return null;
+		return readFileSync(real);
 	} catch {
-		return "unread";
+		return null;
 	}
+}
+
+/**
+ * The profile files of the model that cannot be read: what they say cannot be kept with the approval, so a stack that
+ * names one is not deployed.
+ */
+export function profileIssues(
+	model: ComposeModel,
+	dirs: string | ProjectDirs,
+): ComposeIssue[] {
+	const { base } = dirsOf(dirs);
+	return Object.entries(model.services).flatMap(([name, value]) =>
+		strings(isObj(value) ? value.security_opt : []).flatMap((opt) => {
+			const profile = SECCOMP_FILE.exec(opt)?.[1];
+			if (!profile) return [];
+			if (refusedEither(profile, base, true))
+				return [
+					issue(
+						"refused-path",
+						name,
+						`the seccomp profile ${profile} is not allowed (it belongs to neod or to the host's system)`,
+					),
+				];
+			if (readProfile(resolve(base, profile)) !== null) return [];
+			return [
+				issue(
+					"security_opt_unconfined",
+					name,
+					`The seccomp profile ${profile} cannot be read or is larger than 1 MB`,
+				),
+			];
+		}),
+	);
 }
 
 /** Where the `devices` entries named by a link that may be pointed elsewhere (`leads`) really lead. */
@@ -1262,7 +1301,12 @@ function deviceLinks(
 			: typeof entry === "string"
 				? entry.split(":")[0]
 				: undefined;
-		if (typeof source !== "string" || source.startsWith("/dev/")) continue;
+		// (as Docker resolves it: `/dev/..` walks out of `/dev`)
+		if (
+			typeof source !== "string" ||
+			(isAbsolute(source) && resolve(source).startsWith("/dev/"))
+		)
+			continue;
 		const real = leads(source);
 		if (real !== null) out.push(real);
 	}
@@ -1497,7 +1541,10 @@ export function riskFlags(
 		more?: RiskMore,
 		extra: Pick<RiskFlag, "was" | "unrecorded"> = {},
 	): boolean => {
-		const safe = seal.hide(hideRiskValue(code, value));
+		// (a value may hold the separator of a key itself: it is not one there)
+		const safe = isRiskMarker(code, value)
+			? value
+			: seal.hide(hideRiskValue(code, value)).split(RISK_MORE).join("\uFFFD");
 		const sealed =
 			safe === value
 				? more
@@ -1809,11 +1856,17 @@ export function riskFlags(
 			const addresses = Object.entries(opts)
 				.filter(([key]) => /address|url|endpoint|host/i.test(key))
 				.sort(([a], [b]) => (a < b ? -1 : 1));
-			const address = addresses
-				.map(([key, v]) => `${key}=${String(v)}`)
-				.join(",");
-			const shown = addresses
-				.map(([key, v]) => `${key}=${hideAddress(String(v))}`)
+			// a comma in a name or a value would read as one more address
+			const pairs = addresses.map(
+				([key, v]) =>
+					[
+						key.replace(/[,=]/g, "_"),
+						String(v).split(",").join("%2C"),
+					] as const,
+			);
+			const address = pairs.map(([key, v]) => `${key}=${v}`).join(",");
+			const shown = pairs
+				.map(([key, v]) => `${key}=${hideAddress(v)}`)
 				.join(",");
 			add(
 				"network_driver",
@@ -1904,7 +1957,12 @@ export function riskFlags(
 						: `changes the confinement (${opt})`,
 					opt,
 					profile
-						? { hash: fileHash(resolve(dirsOf(dirs).base, profile), seal) }
+						? {
+								hash: seal.mac(
+									readProfile(resolve(dirsOf(dirs).base, profile)) ??
+										"unreadable profile",
+								),
+							}
 						: undefined,
 					profile ? { unrecorded: true } : {},
 				);

@@ -208,3 +208,35 @@ describe("boxStackRules", () => {
 		expect(boxRefusalFrom("something else")).toBeNull();
 	});
 });
+
+describe("a seccomp profile on a second computer", () => {
+	test.each([
+		"seccomp:profile.json",
+		"seccomp=./p.json",
+		"seccomp:/etc/p.json",
+	])("%s is refused: the file is not there", (opt) => {
+		expect(codes(model({ security_opt: [opt] }))).toEqual(["profile"]);
+		expect(
+			codes(model({}), {
+				composeText: `services:\n  app:\n    security_opt: ["${opt}"]\n`,
+			}),
+		).toEqual(["profile"]);
+	});
+
+	test.each([
+		"seccomp:unconfined",
+		"seccomp=builtin",
+		'seccomp={"defaultAction":"SCMP_ACT_ALLOW"}',
+		"no-new-privileges:true",
+	])("%s names no file", (opt) => {
+		expect(codes(model({ security_opt: [opt] }))).toEqual([]);
+	});
+
+	test("the box's code for it is read back, with a sentence", () => {
+		const refusal = { code: "profile" as const, service: "app" };
+		expect(boxRefusalFrom(boxRefusalStatus(refusal))).toEqual(refusal);
+		expect(
+			boxRefusalText(refusal, { box: "box-2", thisName: "box-1" }),
+		).toContain("seccomp profile");
+	});
+});
