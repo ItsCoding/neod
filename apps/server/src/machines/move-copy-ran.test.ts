@@ -263,7 +263,9 @@ describe("Settle that forgets an open move", () => {
 		);
 	});
 
-	test("the first box answers but was set up again (no disk, no UEFI or TPM files): a running copy does not cost the staged files", async () => {
+	// Settle only: the rig calls the move stuck. With both boxes answering the recovery closes such a move itself before Settle is
+	// offered, and what it does with the staged files is tested below.
+	test("Settle over a running copy is refused and deletes nothing, also when the first box was set up again (no disk, no UEFI or TPM files)", async () => {
 		await cutInCommit(2);
 		await m.src.deleteVolume("neo-vms", DISK);
 		m.srcHelper.state.set(m.uuid, { nvram: null, tpm: null }, MV);
