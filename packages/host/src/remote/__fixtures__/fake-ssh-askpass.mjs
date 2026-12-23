@@ -328,8 +328,7 @@ if (forward) {
 	process.exit(0);
 }
 
-if (server.lag)
-	await new Promise((resolve) => setTimeout(resolve, server.lag));
+if (server.lag) await new Promise((resolve) => setTimeout(resolve, server.lag));
 if (server.expired === "no-shell") {
 	err(
 		"WARNING: Your password has expired.\r\nPassword change required but no TTY available.\r\n",
