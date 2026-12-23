@@ -79,6 +79,70 @@ test("findHolders opens only cwd, root, fd/* and comm of a process", async () =>
 	);
 });
 
+const POINT = "/mnt/neo/nas";
+const rootMount = () => mountLine(20, "8:2", "/", "ext4", "/dev/sda2");
+/** A container with one mount of the share's file system, from `source`, at `at`. */
+const containerMounts = (id: number, at: string, source: string) => [
+	mountLine(id - 1, "0:90", "/", "overlay", "overlay"),
+	mountLine(id, "0:41", at, "nfs", source),
+];
+
+test("a holder through the share's own mount comes before those through another, whatever their numbers", async () => {
+	plantProcess(proc, {
+		pid: 1,
+		mounts: [rootMount(), mountLine(31, "0:41", POINT, "nfs", `${NAS}/nas`)],
+	});
+	for (const pid of [30, 31])
+		plantProcess(proc, {
+			pid,
+			comm: "db",
+			ns: "mnt:[4026532001]",
+			mounts: containerMounts(863, "/data", `${NAS}/nas`),
+			fds: { 3: { link: "/data/f", mnt: 863 } },
+		});
+	// the one that keeps the share from being unmounted, with the highest number
+	plantProcess(proc, {
+		pid: 90000,
+		comm: "rsync",
+		mounts: [rootMount(), mountLine(31, "0:41", POINT, "nfs", `${NAS}/nas`)],
+		fds: { 3: `${POINT}/a` },
+	});
+	expect((await findHolders(proc, POINT)).map((h) => h.pid)).toEqual([
+		90000, 30, 31,
+	]);
+});
+
+test("another share of the same file system on the NAS has the same device: its holders are not named", async () => {
+	const host = [
+		rootMount(),
+		mountLine(31, "0:41", POINT, "nfs", `${NAS}/nas`),
+		mountLine(32, "0:41", "/mnt/neo/media", "nfs", `${NAS}/media`),
+	];
+	plantProcess(proc, { pid: 1, mounts: host });
+	plantProcess(proc, {
+		pid: 7,
+		comm: "player",
+		mounts: host,
+		fds: { 3: { link: "/mnt/neo/media/film.mkv", mnt: 32 } },
+	});
+	const bind = (pid: number, source: string) =>
+		plantProcess(proc, {
+			pid,
+			comm: `c${pid}`,
+			ns: `mnt:[402653${pid}]`,
+			mounts: containerMounts(800 + pid, "/data", source),
+			fds: { 3: { link: "/data/f", mnt: 800 + pid } },
+		});
+	bind(30, `${NAS}/media`);
+	// a folder of the share, and one whose name only starts like the share's
+	bind(31, `${NAS}/nas/sub`);
+	bind(32, `${NAS}/nas-old`);
+	bind(33, `${NAS}/nas/`);
+	// the parent of the share is not the share
+	bind(34, NAS);
+	expect((await findHolders(proc, POINT)).map((h) => h.pid)).toEqual([31, 33]);
+});
+
 test("a container that holds the share through a bind is a holder, and nothing outside /proc is touched", async () => {
 	const point = "/mnt/neo/nas";
 	const root = mountLine(20, "8:2", "/", "ext4", "/dev/sda2");

@@ -19,7 +19,7 @@ import {
 	type NfsMountStatus,
 } from "@neo/shared";
 import type { z } from "zod";
-import { parseMountinfo } from "../mountinfo.js";
+import { parseMountinfo, trimSlash } from "../mountinfo.js";
 import {
 	FIXED,
 	LIMITS,
@@ -174,12 +174,17 @@ export interface HolderLimits {
 }
 
 /**
- * The processes that hold a share: with their cwd, root or an open file at the mount point or below it, or with a file or
- * cwd on any other mount of the share (a container has it at a path of its own; see share-files.ts). Only `readlink` is used
- * on `cwd`, `root` and `fd/*`, plus reads of `comm` and, for the other mounts, of `ns/mnt`, `mountinfo` and `fdinfo`: the
- * kernel's own records, which never touch the NFS server, and nothing else of a process is opened (never `mem`, `environ`,
- * `maps`). Never throws: a pid that vanished or cannot be read (EACCES) is skipped. Bounded: at most `maxFds` fds per
- * process (4096) and `deadlineMs` for all (5 s), after which what was found so far is returned.
+ * The processes that hold a share. First those with their cwd, root or an open file at the mount point or below it: one of
+ * them is what keeps it from being unmounted, so they must not fall off the end of a refusal that names five. Then those
+ * with a file or cwd on another mount of the share (a container has it at a path of its own; see share-files.ts). Such a
+ * mount is told by the share's device AND by its source being the share's or a folder below it: the shares of one file
+ * system on the NAS have one device. Both lists are in the order of the process numbers.
+ *
+ * Only `readlink` is used on `cwd`, `root` and `fd/*`, plus reads of `comm` and, for the other mounts, of `ns/mnt`,
+ * `mountinfo` and `fdinfo`: the kernel's own records, which never touch the NFS server, and nothing else of a process is
+ * opened (never `mem`, `environ`, `maps`). Never throws: a pid that vanished or cannot be read (EACCES) is skipped.
+ * Bounded: at most `maxFds` fds per process (4096) and `deadlineMs` for all (5 s), after which what was found so far is
+ * returned.
  */
 export async function findHolders(
 	procRoot: string,
@@ -220,28 +225,39 @@ export async function findHolders(
 		join(procRoot, "1", "mountinfo"),
 		LIMITS.procMountinfoBytes,
 	);
-	const device = nfsMountAt(parseMountinfo(host.text), point)?.dev;
-	if (device !== undefined && !late()) {
+	const share = nfsMountAt(parseMountinfo(host.text), point);
+	const elsewhere = new Set<number>();
+	if (share !== null && !late()) {
 		const walked = await walkShareFiles({
 			procRoot,
-			devices: new Set([device]),
+			devices: new Set([share.dev]),
 			hostMountinfo: host.text,
 			late,
 			limits: { ...LIMITS, shareFilesMaxFds: maxFds },
 		});
-		for (const held of walked.held) holding.add(held.pid);
+		const source = trimSlash(share.source);
+		for (const held of walked.held) {
+			const from = trimSlash(held.mount.source);
+			if (
+				!holding.has(held.pid) &&
+				source !== "" &&
+				(from === source || from.startsWith(`${source}/`))
+			)
+				elsewhere.add(held.pid);
+		}
 	}
+	const inOrder = (pids: Set<number>) => [...pids].sort((a, b) => a - b);
 	return Promise.all(
-		[...holding]
-			.sort((a, b) => a - b)
-			.map(async (pid): Promise<MountHolder> => {
+		[...inOrder(holding), ...inOrder(elsewhere)].map(
+			async (pid): Promise<MountHolder> => {
 				const comm = await readFile(
 					join(procRoot, String(pid), "comm"),
 					"utf8",
 				).catch(() => "");
 				// A process names itself (prctl PR_SET_NAME): the text is cleaned before it can reach a message or a log.
 				return { pid, comm: cleanText(comm, 40) || "unknown" };
-			}),
+			},
+		),
 	);
 }
 
