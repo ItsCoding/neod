@@ -165,7 +165,17 @@ export async function removeFromBox(
 		const now = entryAt(layout.projectDir);
 		if (now && !now.isDirectory()) throw isLink(layout.projectDir);
 		// links inside it are removed as links: nothing is followed out of the folder
-		if (now) await rm(layout.projectDir, { recursive: true, force: true });
+		if (now)
+			try {
+				await rm(layout.projectDir, { recursive: true, force: true });
+			} catch (error) {
+				const { code } = error as NodeJS.ErrnoException;
+				if (code !== "EACCES" && code !== "EPERM") throw error;
+				// a container that runs as root writes folders this unit's user cannot empty
+				throw new Error(
+					`${layout.projectDir} holds files that neod may not remove (a container wrote them as another user). Delete the app again without removing its folder, or remove the folder on that computer with sudo first`,
+				);
+			}
 	}
 	await point("remove:state");
 	for (const entry of readdirSync(layout.neoDir))

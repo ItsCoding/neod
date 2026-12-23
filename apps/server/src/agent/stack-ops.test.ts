@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	readdirSync,
@@ -904,6 +905,30 @@ describe("a delete or an action on a second box", () => {
 		});
 		expect(await containers()).toEqual([]);
 		expect(await networks()).not.toContain("web_default");
+	});
+
+	// what a container that runs as root leaves in a folder below the app's: this box's user cannot remove it
+	test("says what to do about a folder it may not remove, and either way out works", async () => {
+		await deployed();
+		const locked = join(projectDir(), "data");
+		mkdirSync(locked);
+		writeFileSync(join(locked, "by-the-container"), "x");
+		chmodSync(locked, 0o500);
+		try {
+			const refused = await unit("job000000009", "remove");
+			expect(refused).toMatchObject(
+				failed("holds files that neod may not remove"),
+			);
+			expect(refused.message).toContain("without removing its folder");
+			expect(existsSync(join(stateDir(), "owner.json"))).toBe(true);
+			await expect(
+				unit("job000000010", "remove", { removeProjectDir: false }),
+			).resolves.toMatchObject({ state: "succeeded" });
+			expect(existsSync(join(locked, "by-the-container"))).toBe(true);
+			expect(existsSync(stateDir())).toBe(false);
+		} finally {
+			chmodSync(locked, 0o700);
+		}
 	});
 
 	test("never goes through a link put in place of the project folder", async () => {
