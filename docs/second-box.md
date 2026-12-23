@@ -151,8 +151,14 @@ the connection, so nothing is written to the second box's own disks except a tem
   things right, the panel's next check (at the start, every hour, and when the box is back) looks at what the box says: a machine
   that stands on the restored disks gets the state of the backup, a machine on its old disks gets its old state back, but only
   while the machine's firmware files are still exactly what the restore left. A machine that has run since (started by you, or by
-  the box after a reboot) keeps the state it ran with: neo changes nothing, keeps every copy and says so on Home; restoring the
-  machine again ends it. The state from before a restore is also kept as long as the old disks it belongs to are there (an
+  the box after a reboot) keeps the state it ran with: neo changes nothing, keeps every copy and says so on Home. The Home item
+  stays until you decide: **Leave it as it is** keeps the machine's state and deletes what the restore staged and kept; **Put the
+  old state back** (only for a machine that is back on its old disks, and only while it is shut down) gives it the state it had
+  before the restore, and what it wrote to its UEFI and TPM state since is lost. Each asks you to type the machine's name, and
+  restoring the machine again ends it too. If neo gets an error from the box each time it tries to finish a restore, it asks the
+  same way on its second try, instead of trying for ever. A box that loses power, or a helper that is restarted, in the middle of
+  moving the firmware files leaves nothing half done for good: the same step, run again by the restore or by the check, picks up
+  where it stopped. The state from before a restore is also kept as long as the old disks it belongs to are there (an
   interrupted restore lists them on Home); it goes when they do. A new restore of the same machine first finishes an earlier one
   that did not end, or is refused at once (before anything is copied) while that needs the box or a stopped machine. A machine
   restored as a new machine has no old state, so nothing is kept for it. All of this holds for machines on this server as well:
