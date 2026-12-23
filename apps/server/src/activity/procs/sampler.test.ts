@@ -1103,6 +1103,28 @@ describe("when the helper or the server is slow", () => {
 		expect(w.sampled().answer.state).toBe("data");
 	});
 
+	it("NFS tables unreadable since the start: the answer does not know, it does not say no share is set up", async () => {
+		const w = world();
+		reading(w);
+		w.state.tablesDown = true;
+		await watched(w);
+		await w.advance(15_000);
+		expect(w.sampled().answer.state).toBe("first-look");
+		w.state.tablesDown = false;
+		await w.advance(6000);
+		expect(w.sampled().answer.state).toBe("data");
+	});
+
+	it("tables that were read and list no share: no share is set up, also while they cannot be read later", async () => {
+		const w = world();
+		await watched(w);
+		await w.advance(3000);
+		expect(w.sampled().answer.state).toBe("no-shares");
+		w.state.tablesDown = true;
+		await w.advance(15_000);
+		expect(w.sampled().answer.state).toBe("no-shares");
+	});
+
 	it("a wall clock set back an hour changes nothing but the time shown", async () => {
 		const w = world();
 		const { photos, immich } = reading(w);

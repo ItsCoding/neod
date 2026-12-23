@@ -148,6 +148,8 @@ export interface OverviewState {
 export interface AssembleInput {
 	at: number;
 	groups: readonly ShareGroup[];
+	/** The NFS tables were read at least once: until then an empty `groups` says nothing about what is set up. */
+	tablesRead: boolean;
 	windows: RollingWindows;
 	identify: (pid: number, startTime: number) => Identity;
 	/** The look of this tick; null when the helper did not answer. */
@@ -231,6 +233,7 @@ export function assemble(given: AssembleInput): OverviewState {
 		{
 			helper: down ? "down" : "ok",
 			looked: read !== null && read.sharesMs > 0,
+			tablesRead: input.tablesRead,
 		},
 	);
 	return {
