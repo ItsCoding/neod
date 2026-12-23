@@ -42,7 +42,8 @@ export function FolderPicker({
 	const images = (entries.data ?? []).filter((e: NasEntry) => !e.dir);
 	const share = `/mnt/neo/${mount}`;
 	return (
-		<div className="fb-pick">
+		// in the image library the picker stands in a form, which must keep its buttons in view
+		<div className={via === "iso" ? "fb-pick is-fit" : "fb-pick"}>
 			<div className="fb-pick-bar">
 				<Button
 					variant="ghost"

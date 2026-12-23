@@ -658,6 +658,37 @@
 	flex-wrap: wrap;
 	min-height: 28px;
 }
+/* a crumb wider than the dialog wraps inside itself */
+.fb-pick .fb-crumbs li {
+	flex: 0 1 auto;
+	min-width: 0;
+}
+.fb-pick .fb-crumbs button {
+	white-space: normal;
+	text-align: left;
+}
+/* the list clips what is drawn outside it, so the focus ring is drawn inside the crumb */
+.fb-pick .fb-crumbs button:focus-visible {
+	outline-offset: -2px;
+}
+/* an error is not mistaken for the "nothing here" of an empty folder */
+.fb-pick .fb-note > [role] {
+	color: var(--bad);
+}
+/* a full-screen phone dialog has the room for a longer list */
+@media (max-width: 719.98px) {
+	.fb-pick .fb-pick-list {
+		height: auto;
+		min-height: 240px;
+		max-height: 50dvh;
+	}
+}
+/* a picker inside a longer form: the list is as high as what it holds */
+.fb-pick.is-fit .fb-pick-list {
+	height: auto;
+	min-height: 0;
+	max-height: 240px;
+}
 @media (pointer: coarse) {
 	.fb-pick .fb-pick-bar .btn-sm {
 		min-width: 44px;
