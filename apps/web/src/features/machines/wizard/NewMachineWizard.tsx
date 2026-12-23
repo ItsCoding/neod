@@ -99,6 +99,9 @@ const STEP_LABEL: Record<Step, string> = {
 const leftClone = (s: WizardState): string =>
 	s.source === "clone" ? "local" : s.box;
 
+/** The box of a clone whose source is not in the list any more: no box has this id, so the clone is held, not made here. */
+const SOURCE_GONE = "";
+
 /** A CONFLICT about the name sends the person back to Hardware; any other conflict stays on Review. */
 const isNameConflict = (message: string) =>
 	/name|already exists/i.test(message);
@@ -256,9 +259,11 @@ function WizardForm({
 	const boxList: BoxView[] = boxes.multi
 		? boxes.boxes
 		: (keptBoxes?.filter((b) => b.id === "local") ?? []);
+	// A clone whose source went away with its box (removed) has no box: it is held below, never made on this box instead.
 	const boxId =
 		state.source === "clone"
-			? (machines.find((m) => m.name === state.cloneOf)?.box ?? "local")
+			? (machines.find((m) => m.name === state.cloneOf)?.box ??
+				(twoBoxes ? SOURCE_GONE : "local"))
 			: // with one box there is no other place to make it
 				twoBoxes
 				? state.box

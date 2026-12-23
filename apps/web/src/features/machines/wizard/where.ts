@@ -171,7 +171,9 @@ export function whereGate(o: {
 			? " Pick another box first."
 			: " Go back to Where and pick another box.";
 	if (!o.verdict)
-		return `The box this machine was meant for is not there any more.${again}`;
+		return o.clone
+			? "The machine to clone is not there any more (its box was removed). Go back to Source and pick another one."
+			: `The box this machine was meant for is not there any more.${again}`;
 	if (o.verdict.state === "fits") return undefined;
 	if (o.clone && o.verdict.state !== "away") return undefined;
 	return `${o.verdict.reason}${again}`;

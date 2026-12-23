@@ -758,6 +758,37 @@ describe("NewMachineWizard with a second box: what it cannot know (fix round 1)"
 		});
 	});
 
+	it("a clone whose source went away with its removed box is held with the reason, not made on this box", async () => {
+		mocks.list.mockResolvedValue([
+			machine({ ...DEBIAN, box: "local" }),
+			machine({ ...WIN11_ON_TWO, box: SECOND.id, state: "stopped" }),
+		]);
+		renderWizard(`/machines/new?source=clone&clone=${WIN11_ON_TWO.name}`);
+		await screen.findByRole("button", { name: "Next" });
+		await next(1);
+		const [, machinesWatch] = mocks.watch.mock.calls[0] as [
+			unknown,
+			{ onData: (event: unknown) => void },
+		];
+		pushBoxes([LOCAL]);
+		act(() =>
+			machinesWatch.onData({
+				kind: "snapshot",
+				machines: [machine({ ...DEBIAN, box: "local" })],
+			}),
+		);
+		await waitFor(() => {
+			const button = screen.getByRole("button", { name: "Next" });
+			expect(button.getAttribute("aria-disabled")).toBe("true");
+			expect(
+				document.getElementById(button.getAttribute("aria-describedby") ?? "")
+					?.textContent,
+			).toMatch(/machine to clone is not there any more/);
+		});
+		await userEvent.setup().click(screen.getByRole("button", { name: "Next" }));
+		expect(mocks.create).not.toHaveBeenCalled();
+	});
+
 	it("waits for the boxes before it shows a step, so the steps do not change under the owner's feet", async () => {
 		mocks.boxesList.mockImplementation(() => new Promise(() => {}));
 		renderWizard("/machines/new");

@@ -283,6 +283,12 @@ describe("what holds Next or Create back because of the box (fix round 1)", () =
 		);
 	});
 
+	it("holds a clone whose source is gone with its box, and says to pick another source", () => {
+		expect(
+			whereGate({ ...o, clone: true, step: "review", verdict: undefined }),
+		).toMatch(/machine to clone is not there any more.*Go back to Source/);
+	});
+
 	it("does not hold the steps before Where", () => {
 		expect(
 			whereGate({ ...o, step: "hardware", verdict: offline }),
