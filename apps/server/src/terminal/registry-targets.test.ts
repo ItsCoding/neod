@@ -6,7 +6,7 @@ import type {
 	TerminalSpec,
 } from "@neo/host";
 import type { DeviceInfo, TerminalTarget } from "@neo/shared";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import { TerminalRegistry } from "./registry.js";
@@ -83,6 +83,7 @@ function rig() {
 	runMigrations(db);
 	let n = 0;
 	let now = 1_000_000;
+	const errors: unknown[] = [];
 	const registry = new TerminalRegistry({
 		db,
 		driver,
@@ -90,9 +91,12 @@ function rig() {
 		userFor: (target) => (target === "dev-box" ? "devuser" : undefined),
 		clock: () => now,
 		newId: () => `session${String(n++).padStart(3, "0")}`,
+		onError: (e) => errors.push(e),
 	});
 	return {
 		registry,
+		driver,
+		errors,
 		sessions,
 		down,
 		calls,
@@ -488,5 +492,95 @@ describe("sessions on a box", () => {
 		t.registry.events.on("ended", (e) => ended.push(e.sessionId));
 		t.registry.endTarget(BOX);
 		expect(ended).toEqual([session.id]);
+	});
+});
+
+/** Whether `work` is over within a second: a start that waits for a silent computer never is. */
+const overSoon = (work: Promise<unknown>): Promise<boolean> =>
+	Promise.race([
+		work.then(() => true),
+		new Promise<boolean>((resolve) => setTimeout(resolve, 1_000, false)),
+	]);
+
+// neod starts the registry in an `onReady` hook, and Fastify fails the whole start when one takes 10 s.
+describe("start, with a computer that never answers", () => {
+	const far: [string, TerminalTarget][] = [
+		[
+			"a machine",
+			{ id: "dev-box", label: "dev-box", kind: "vm", state: "available" },
+		],
+		[
+			"a box",
+			{ id: "box-0000000a", label: "shed", kind: "box", state: "available" },
+		],
+		[
+			"a saved server",
+			{ id: "srv-0000000a", label: "web", kind: "server", state: "available" },
+		],
+	];
+
+	test.each(far)("%s does not hold it up", async (_what, target) => {
+		const t = rig();
+		t.sessions.set(target.id, []);
+		t.setTargets([{ id: "host", label: "This host", kind: "host" }, target]);
+		const there = await t.registry.create({ target: target.id });
+		const gone = await t.registry.create({ target: "host" });
+		t.sessions.set("host", [
+			{
+				id: null,
+				name: "work",
+				createdAt: 5,
+				attachedClients: 0,
+				paneCommand: "bash",
+				cwd: "/",
+			},
+		]);
+		t.advance(1_000);
+
+		let answer: () => void = () => {};
+		const answered = new Promise<void>((resolve) => {
+			answer = resolve;
+		});
+		let asked = 0;
+		const list = t.driver.list.bind(t.driver);
+		t.driver.list = async (id) => {
+			if (id === target.id) {
+				asked++;
+				await answered;
+			} else await new Promise((resolve) => setImmediate(resolve));
+			return list(id);
+		};
+		const before = t.registry.get(there.id);
+
+		expect(await overSoon(t.registry.start())).toBe(true);
+		// this host's sessions are right already: the dead one has ended, the one started outside neo is listed
+		expect(t.registry.get(gone.id)?.state).toBe("ended");
+		expect(
+			t.registry.list().filter((s) => s.target === "host" && s.name === "work"),
+		).toMatchObject([{ state: "running" }]);
+		expect(t.registry.get(there.id)).toEqual(before);
+
+		// the periodic round joins the one in flight
+		const periodic = t.registry.reconcile();
+		await vi.waitFor(() => expect(asked).toBe(1));
+		let stopped = false;
+		const stopping = t.registry.stop().then(() => {
+			stopped = true;
+		});
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(stopped).toBe(false);
+		answer();
+		await periodic;
+		await stopping;
+		expect(asked).toBe(1);
+		expect(t.registry.get(there.id)).toEqual(before);
+	});
+
+	test("a host that cannot be listed is reported and does not fail the start", async () => {
+		const t = rig();
+		t.down.add("host");
+		expect(await overSoon(t.registry.start())).toBe(true);
+		expect(t.errors).toHaveLength(1);
+		await t.registry.stop();
 	});
 });

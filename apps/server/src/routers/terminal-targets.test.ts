@@ -39,7 +39,36 @@ function ctx(o: {
 	} as unknown as Context;
 }
 
+const SERVER: TerminalTarget = {
+	id: "srv-0a1b2c3d",
+	label: "web-02",
+	kind: "server",
+	state: "available",
+};
+
 describe("the terminal targets of this request", () => {
+	test("a saved server is listed only with terminal.servers, and never counts as a container", async () => {
+		for (const features of [["terminal"], ["terminal", "docker"]])
+			expect(
+				(await targetsOf(ctx({ features, listed: [SERVER] }))).map((t) => t.id),
+			).toEqual(["host"]);
+		const on = await targetsOf(
+			ctx({ features: ["terminal", "terminal.servers"], listed: [SERVER] }),
+		);
+		expect(on.map((t) => t.id)).toEqual(["host", SERVER.id]);
+	});
+
+	test("a server whose last listing failed is unreachable", async () => {
+		const [, server] = await targetsOf(
+			ctx({
+				features: ["terminal", "terminal.servers"],
+				listed: [SERVER],
+				unreachable: [SERVER.id],
+			}),
+		);
+		expect(server?.state).toBe("unreachable");
+	});
+
 	test("a box is listed when boxes exist, with or without machines and containers", async () => {
 		const withBoxes = await targetsOf(
 			ctx({ features: ["terminal"], listed: [BOX], boxes: true }),

@@ -179,6 +179,16 @@ describe("which service answers", () => {
 		expect(vm.started).toBe(0);
 	});
 
+	test("a session on a saved server is not served yet: nothing is opened for it, nor answered from elsewhere", () => {
+		const id = "srvsession";
+		sessions.set(id, session(id, "srv-0a1b2c3d"));
+		for (const mutating of [false, true])
+			expect(() =>
+				machines.forCall({ session: id, device: CONTROLLER }, { mutating }),
+			).toThrow("Files on saved servers are not available here yet.");
+		expect(vm.started).toBe(0);
+	});
+
 	test("reading is for any device, changing is for the controller only", () => {
 		const read = (device?: string) =>
 			machines.forCall({ session: VM_SESSION, device }, { mutating: false });

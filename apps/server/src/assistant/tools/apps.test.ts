@@ -339,6 +339,10 @@ describe("container_exec: running a command", () => {
 		await expect(exec("nothing-here", "true")).rejects.toThrow(
 			"There is no container nothing-here.",
 		);
+		// nor is a saved server one
+		await expect(exec("srv-0a1b2c3d", "true")).rejects.toThrow(
+			"There is no container srv-0a1b2c3d.",
+		);
 		expect(
 			registry.tool("container_exec")?.input.safeParse({
 				container: "-rf",

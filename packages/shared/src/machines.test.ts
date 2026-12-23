@@ -30,12 +30,17 @@ const valid =
 
 describe("MachineName", () => {
 	const ok = valid(MachineName);
-	test.each(["dev-debian-01", "ab", "x".repeat(40), "9lives", "neo-backups"])(
-		"accepts %s",
-		(v) => {
-			expect(ok(v)).toBe(true);
-		},
-	);
+	test.each([
+		"dev-debian-01",
+		"ab",
+		"x".repeat(40),
+		"9lives",
+		"neo-backups",
+		"srv-web",
+		"srv-0a1b2c3d-db",
+	])("accepts %s", (v) => {
+		expect(ok(v)).toBe(true);
+	});
 	test.each([
 		"a",
 		"-x",
@@ -48,6 +53,7 @@ describe("MachineName", () => {
 		"host", // the terminal target of this computer
 		"neo-backup-veeamserver1", // the name of a backup's scratch volume (I-3)
 		"neo-backup-",
+		"srv-0a1b2c3d", // the id of a saved server, which is a terminal target too
 	])("rejects %j", (v) => {
 		expect(ok(v)).toBe(false);
 	});

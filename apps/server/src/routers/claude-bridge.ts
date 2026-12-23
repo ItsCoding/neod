@@ -31,7 +31,8 @@ async function machinesWithPlugin(ctx: Context): Promise<string[]> {
 	const run = driver.runScript.bind(driver) as RunScript;
 	const out: string[] = [];
 	for (const target of await targetsOf(ctx)) {
-		if (target.kind === "container") continue;
+		// nothing of neo's is installed in a container or on a saved server
+		if (target.kind === "container" || target.kind === "server") continue;
 		if (target.kind === "vm" && target.state === "stopped") continue;
 		try {
 			const status = await pluginStatus(

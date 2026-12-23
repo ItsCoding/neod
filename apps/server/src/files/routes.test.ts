@@ -152,6 +152,35 @@ const preview = (
 		),
 	});
 
+describe("a call about a saved server, which cannot be served yet", () => {
+	// an answer from the host's own files would be a change or a read on the wrong computer
+	test("is refused by every route, and the host's files are not touched", async () => {
+		writeFileSync(join(root, "a.txt"), "of the host");
+		writeFileSync(join(root, "p.png"), "of the host");
+		const server = "server=srv-0a1b2c3d";
+		const uploaded = await put(`dir=%2F&name=b.txt&${server}`, "x");
+		expect(uploaded.statusCode).toBe(501);
+		expect(existsSync(join(root, "b.txt"))).toBe(false);
+		for (const url of [
+			`/api/files/download?path=%2Fa.txt&${server}`,
+			`/api/files/preview?path=%2Fp.png&${server}`,
+		]) {
+			const res = await app.inject({
+				method: "GET",
+				url,
+				headers: {
+					cookie: COOKIE,
+					origin: ORIGIN,
+					referer: `${ORIGIN}/`,
+					"sec-fetch-site": "same-origin",
+				},
+			});
+			expect([url, res.statusCode]).toEqual([url, 501]);
+			expect(res.body).not.toContain("of the host");
+		}
+	});
+});
+
 describe("GET /api/files/preview", () => {
 	const put_ = (name: string, content: string | Buffer = "0123456789") =>
 		writeFileSync(join(root, name), content);

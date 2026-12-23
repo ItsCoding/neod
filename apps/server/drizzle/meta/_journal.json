@@ -537,6 +537,13 @@
 		{
 			"idx": 76,
 			"version": "6",
+			"when": 1793500086500,
+			"tag": "0088_ssh_server",
+			"breakpoints": true
+		},
+		{
+			"idx": 77,
+			"version": "6",
 			"when": 1793500091000,
 			"tag": "0091_process_history",
 			"breakpoints": true

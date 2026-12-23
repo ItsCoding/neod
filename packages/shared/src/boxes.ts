@@ -17,6 +17,7 @@ import {
 } from "./agent-wire.js";
 import { DOCKER_OPS } from "./box-docker.js";
 import { VM_OPS } from "./box-vm.js";
+import { BOX_COLORS, BoxColor } from "./colors.js";
 import { BoxId } from "./ids.js";
 
 export * from "./agent-wire.js";
@@ -270,18 +271,7 @@ export function isCoreOp(op: string, table: AgentOpTable = AGENT_OPS): boolean {
 
 // ---- Adding, showing and removing a box (box 1's own side) ----
 
-export const BOX_COLORS = [
-	"blue",
-	"green",
-	"amber",
-	"red",
-	"violet",
-	"teal",
-	"pink",
-	"gray",
-] as const;
-export const BoxColor = z.enum(BOX_COLORS);
-export type BoxColor = z.infer<typeof BoxColor>;
+export { BOX_COLORS, BoxColor };
 
 /** What the owner calls a box: letters, digits, spaces, dots, dashes and underscores. `local` is box 1's own id, never a name. */
 export const BoxName = z

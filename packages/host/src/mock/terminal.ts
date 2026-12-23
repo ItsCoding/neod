@@ -22,12 +22,15 @@ import type {
 	TerminalTargetResolver,
 } from "../ports.js";
 import { chunkOf, writePty } from "../pty.js";
+import { serverFailureText } from "../remote/server-ssh.js";
+import { RemoteError } from "../remote/types.js";
 import {
 	collectBytes,
 	collectScript,
 	SOCKET_PATH,
 	SOCKET_PATH_MAX,
 } from "../script.js";
+import type { MockSshServers } from "./ssh-servers.js";
 
 /** Output kept per session: replayed to a new attachment (tmux repaints the screen) and returned by `capture`. */
 const RING_BYTES = 256 * 1024;
@@ -59,11 +62,16 @@ interface Entry {
 	/** Attachments that asked to pause: the one shared PTY is read only while nobody has. */
 	paused: number;
 	exits: Set<(code: number | null) => void>;
-	/** The target the session was made for: `host`, or a box (whose shell is a local one here, as the mock has no second machine). */
+	/** The target the session was made for: `host`, a box or a saved server (their shells are local ones here: there is no second machine). */
 	target: string;
+	/** A saved server's session that the real driver would keep in neod, not in tmux. */
+	kept: boolean;
 }
 
-/** The id of a box (see BoxId in @neo/shared): the only target other than the host that the mock keeps sessions for. */
+/** The id of a saved server (see SshServerId in @neo/shared). */
+const SERVER_TARGET = /^srv-[0-9a-f]{8}$/;
+
+/** The id of a box (see BoxId in @neo/shared). */
 const BOX_TARGET = /^box-[0-9a-f]{8}$/;
 
 /**
@@ -81,6 +89,8 @@ export function createMockTerminal(
 		 * tested for it. Defaults to the options neo installs.
 		 */
 		keyOptions?: string | (() => string);
+		/** The pretend saved servers: a connection to one asks them first, like ssh would. */
+		sshServers?: Pick<MockSshServers, "login">;
 	} = {},
 ): TerminalDriver {
 	const sessions = new Map<string, Entry>();
@@ -92,10 +102,39 @@ export function createMockTerminal(
 		return entry;
 	};
 
-	/** A box answers like the real driver: a box that is switched off, offline or unknown is refused before anything runs. */
-	const reach = async (target: string | undefined): Promise<void> => {
-		if (target !== undefined && BOX_TARGET.test(target))
-			await resolver?.resolve(target);
+	/**
+	 * A box and a saved server answer like the real driver: one that cannot be reached or refuses is refused before anything
+	 * runs. A server's `opening` connection logs in; listing and attaching do only where its sessions live in tmux there. The
+	 * line a server's session starts with is returned.
+	 */
+	const reach = async (
+		target: string | undefined,
+		opening = false,
+	): Promise<{ line: string; kept: boolean } | undefined> => {
+		if (target === undefined) return;
+		if (BOX_TARGET.test(target)) await resolver?.resolve(target);
+		if (!SERVER_TARGET.test(target)) return;
+		const server = (await resolver?.resolve(target))?.server;
+		if (!server || (!opening && server.keep === "neod")) return;
+		const { endpoint, label = endpoint.address, jumpLabel } = server;
+		try {
+			await options.sshServers?.login(endpoint, server.report);
+		} catch (error) {
+			if (!(error instanceof RemoteError)) throw error;
+			throw serverFailureText(error, {
+				name: label,
+				address: endpoint.address,
+				port: endpoint.port,
+				user: endpoint.user,
+				...(endpoint.jump
+					? { jumpName: jumpLabel, jumpUser: endpoint.jump.user }
+					: {}),
+			});
+		}
+		return {
+			line: `mock server ${label} (${endpoint.address}): a local shell stands in for it`,
+			kept: server.keep === "neod",
+		};
 	};
 
 	return {
@@ -104,14 +143,14 @@ export function createMockTerminal(
 		},
 
 		async targets() {
-			const boxes = ((await resolver?.targets()) ?? []).filter(
-				(target) => target.kind === "box",
+			const others = ((await resolver?.targets()) ?? []).filter(
+				(target) => target.kind === "box" || target.kind === "server",
 			);
-			return [{ id: "host", label: "This host", kind: "host" }, ...boxes];
+			return [{ id: "host", label: "This host", kind: "host" }, ...others];
 		},
 
 		async ensure(spec: TerminalSpec) {
-			await reach(spec.target);
+			const first = await reach(spec.target, true);
 			if (sessions.has(spec.id)) return;
 			const cwd = spec.cwd ?? process.env.HOME ?? process.cwd();
 			const pty = spawn(
@@ -136,7 +175,8 @@ export function createMockTerminal(
 				createdAt: now(),
 				cwd,
 				command: spec.command ?? null,
-				ring: Buffer.alloc(0),
+				ring: first ? Buffer.from(`${first.line}\r\n`) : Buffer.alloc(0),
+				kept: first?.kept ?? false,
 				clients: 0,
 				paused: 0,
 				listeners: new Set(),
@@ -171,6 +211,22 @@ export function createMockTerminal(
 
 		async adopt() {
 			throw new Error("the mock host has no sessions that neod did not start");
+		},
+
+		endKept(target, only) {
+			const ids = [...sessions]
+				.filter(
+					([id, entry]) =>
+						entry.kept &&
+						entry.target === target &&
+						(only === undefined || id === only),
+				)
+				.map(([id]) => id);
+			for (const id of ids) {
+				sessions.get(id)?.pty.kill();
+				sessions.delete(id);
+			}
+			return ids;
 		},
 
 		async attach(id: string, options: AttachOptions): Promise<PtyAttachment> {

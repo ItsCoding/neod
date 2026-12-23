@@ -4,16 +4,8 @@ import { ContainerId } from "@neo/shared/docker";
 import { NeoError } from "@neo/shared/errors";
 import type { BoxedDocker } from "./box/boxed-docker.js";
 import { dockerEnv } from "./docker/env.js";
-import type {
-	AttachOptions,
-	DockerDriver,
-	PtyAttachment,
-	RemoteSession,
-	ShellPty,
-	TerminalDriver,
-	TerminalSpec,
-} from "./ports.js";
-import { chunkOf, writePty } from "./pty.js";
+import { createInProcessShells } from "./in-process-shells.js";
+import type { DockerDriver, TerminalDriver, TerminalSpec } from "./ports.js";
 
 /** What runs in the container: bash when it has one, else sh (the Global Constraints' command, `docker exec -it <id> sh -c '<this>'`). */
 export const CONTAINER_SHELL_SCRIPT =
@@ -32,32 +24,6 @@ export function containerShellArgs(id: string): string[] {
  */
 export const targetIdOf = (containerId: string): string =>
 	containerId.slice(0, 12);
-
-/** Output kept per shell: replayed to a new attachment and returned by `capture`. */
-const RING_BYTES = 256 * 1024;
-
-/** OSC 52 (`ESC ] 52 ; ... BEL|ST`): a copy is an event, not screen content, so a replay leaves it out. */
-// biome-ignore lint/suspicious/noControlCharactersInRegex: ESC and BEL are the sequence
-const CLIPBOARD_WRITE = /\x1b\]52;[^\x07\x1b]*(?:\x07|\x1b\\)/g;
-const withoutClipboardWrites = (ring: Buffer): Buffer =>
-	ring.includes(0x1b)
-		? Buffer.from(
-				ring.toString("latin1").replace(CLIPBOARD_WRITE, ""),
-				"latin1",
-			)
-		: ring;
-
-interface Entry {
-	pty: ShellPty;
-	target: string;
-	createdAt: number;
-	ring: Buffer;
-	clients: number;
-	listeners: Set<(chunk: Uint8Array) => void>;
-	/** Attachments that asked to pause: the one shared pty is read only while nobody has. */
-	paused: number;
-	exits: Set<(code: number | null) => void>;
-}
 
 export interface ContainerShellOptions {
 	/** The driver of the host and the machines; it gets every call that is not about a container. */
@@ -87,76 +53,13 @@ export function withContainerShells(
 	options: ContainerShellOptions,
 ): TerminalDriver {
 	const { inner, docker, spawnShell, boxes } = options;
-	const now = options.now ?? Date.now;
-	const sessions = new Map<string, Entry>();
+	const shells = createInProcessShells({ now: options.now });
 
 	async function isContainerTarget(target: string | undefined) {
 		if (target === undefined || !ContainerId.safeParse(target).success)
 			return false;
 		const machines = (await inner.targets?.().catch(() => [])) ?? [];
 		return !machines.some((t) => t.id === target && t.kind === "vm");
-	}
-
-	const forTarget = (target: string): RemoteSession[] =>
-		[...sessions]
-			.filter(([, entry]) => entry.target === target)
-			.map(([id, entry]) => ({
-				id,
-				name: `neo-${id}`,
-				createdAt: entry.createdAt,
-				attachedClients: entry.clients,
-				paneCommand: "sh",
-				cwd: "",
-			}));
-
-	function attachTo(entry: Entry, attach: AttachOptions): PtyAttachment {
-		const control = attach.mode === "control";
-		if (control) entry.pty.resize(attach.cols, attach.rows);
-		entry.clients += 1;
-		let open = true;
-		let paused = false;
-		const setPaused = (value: boolean) => {
-			if (paused === value) return;
-			paused = value;
-			entry.paused += value ? 1 : -1;
-			if (value && entry.paused === 1) entry.pty.pause();
-			if (!value && entry.paused === 0) entry.pty.resume();
-		};
-		let onData: ((chunk: Uint8Array) => void) | undefined;
-		let onExit: ((code: number | null) => void) | undefined;
-		const forward = (chunk: Uint8Array) => onData?.(chunk);
-		const exited = (code: number | null) => onExit?.(code);
-		entry.listeners.add(forward);
-		entry.exits.add(exited);
-		return {
-			pause: () => open && setPaused(true),
-			resume: () => setPaused(false),
-			onData(cb) {
-				onData = cb;
-				const replay =
-					attach.replay === false
-						? Buffer.alloc(0)
-						: withoutClipboardWrites(entry.ring);
-				if (replay.length > 0) queueMicrotask(() => open && cb(replay));
-			},
-			onExit(cb) {
-				onExit = cb;
-			},
-			write(data) {
-				if (control && open) writePty(entry.pty, data);
-			},
-			resize(cols, rows) {
-				if (control && open) entry.pty.resize(cols, rows);
-			},
-			close() {
-				if (!open) return;
-				setPaused(false);
-				open = false;
-				entry.clients -= 1;
-				entry.listeners.delete(forward);
-				entry.exits.delete(exited);
-			},
-		};
 	}
 
 	return {
@@ -214,76 +117,49 @@ export function withContainerShells(
 				throw new NeoError("NOT_FOUND", "The container does not exist");
 			if (container.state !== "running")
 				throw new NeoError("CONFLICT", `${container.name} is not running`);
-			if (sessions.has(spec.id)) return;
+			if (shells.has(spec.id)) return;
 			const size = { cols: 80, rows: 24 };
 			const pty =
 				away && boxes
 					? await boxes.shell(away.box, away.id, size)
 					: spawnShell(spec.target, size);
 			// opening a shell on another box takes a moment: the same session may have been asked twice
-			if (sessions.has(spec.id)) {
+			if (shells.has(spec.id)) {
 				pty.kill();
 				return;
 			}
-			const entry: Entry = {
-				pty,
-				target: spec.target,
-				createdAt: now(),
-				ring: Buffer.alloc(0),
-				clients: 0,
-				paused: 0,
-				listeners: new Set(),
-				exits: new Set(),
-			};
-			sessions.set(spec.id, entry);
-			pty.onData((data) => {
-				const chunk = Buffer.from(chunkOf(data));
-				entry.ring = Buffer.concat([entry.ring, chunk]).subarray(-RING_BYTES);
-				for (const listener of entry.listeners) listener(chunk);
-			});
-			pty.onExit(({ exitCode }) => {
-				if (sessions.get(spec.id) === entry) sessions.delete(spec.id);
-				for (const cb of entry.exits) cb(exitCode);
-			});
+			shells.start(spec.id, spec.target, pty);
 		},
 
 		async list(target) {
 			if (!(await isContainerTarget(target))) return inner.list(target);
-			return forTarget(target as string);
+			return shells.list(target as string);
 		},
 
 		async attach(id, attach) {
-			const entry = sessions.get(id);
-			if (entry) return attachTo(entry, attach);
+			const attachment = shells.attach(id, attach);
+			if (attachment) return attachment;
 			if (await isContainerTarget(attach.target))
 				throw new NeoError("NOT_FOUND", "The shell in the container has ended");
 			return inner.attach(id, attach);
 		},
 
 		async kill(id, target) {
-			const entry = sessions.get(id);
-			if (entry) {
-				sessions.delete(id);
-				entry.pty.kill();
-				return;
-			}
+			if (shells.kill(id)) return;
 			if (await isContainerTarget(target)) return;
 			return inner.kill(id, target);
 		},
 
 		async capture(id, lines, target) {
-			const entry = sessions.get(id);
-			if (entry) {
-				const text = entry.ring.toString("utf8").replaceAll("\r\n", "\n");
-				return text.split("\n").slice(-lines).join("\n");
-			}
+			const text = shells.capture(id, lines);
+			if (text !== undefined) return text;
 			if (await isContainerTarget(target))
 				throw new NeoError("NOT_FOUND", "The shell in the container has ended");
 			return inner.capture(id, lines, target);
 		},
 
 		async paneCwd(id, target) {
-			if (sessions.has(id) || (await isContainerTarget(target))) return null;
+			if (shells.has(id) || (await isContainerTarget(target))) return null;
 			return inner.paneCwd ? inner.paneCwd(id, target) : null;
 		},
 
@@ -309,10 +185,7 @@ export function withContainerShells(
 		},
 
 		async drain() {
-			for (const [id, entry] of [...sessions]) {
-				sessions.delete(id);
-				entry.pty.kill();
-			}
+			shells.drain();
 			await inner.drain?.();
 		},
 	};

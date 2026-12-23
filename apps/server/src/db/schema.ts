@@ -6,6 +6,7 @@ import type {
 	HistoryNas,
 	LanDeviceKind,
 	Network,
+	PasswordRefusal,
 	RunStep,
 	SafetyRef,
 	SpeedtestPoints,
@@ -2425,4 +2426,56 @@ export const processMinute = sqliteTable(
 		nas: text("nas", { mode: "json" }).$type<HistoryNas[]>(),
 	},
 	(t) => [index("process_minute_minute").on(t.minute)],
+);
+
+// ---- Saved ssh servers (Terminal > Servers) ----
+
+/** One saved server. No column holds a password or a private key: both are sealed in the secret store. */
+export const sshServer = sqliteTable(
+	"ssh_server",
+	{
+		/** `srv-` and 8 hex digits: also the terminal target. */
+		id: text("id").primaryKey(),
+		name: text("name").notNull(),
+		address: text("address").notNull(),
+		port: integer("port").notNull().default(22),
+		user: text("user").notNull(),
+		jumpId: text("jump_id"),
+		hostKeyType: text("host_key_type"),
+		hostKeyFingerprint: text("host_key_fingerprint"),
+		/** The pinned host key, `ssh-ed25519 AAAA...`. */
+		hostKey: text("host_key"),
+		hostKeyTrustedAt: integer("host_key_trusted_at"),
+		signIn: text("sign_in", { enum: ["key", "password"] })
+			.notNull()
+			.default("key"),
+		keySource: text("key_source", { enum: ["own", "vault"] })
+			.notNull()
+			.default("own"),
+		/** The row id of the key in Security & keys (not its name: a new key of the same name is another key). */
+		vaultKeyId: text("vault_key_id"),
+		keyInstalledAt: integer("key_installed_at"),
+		passwordSavedAt: integer("password_saved_at"),
+		/** Grows with every save, clearing and "Try again" of the saved password. */
+		passwordEpoch: integer("password_epoch").notNull().default(0),
+		passwordRefusedAt: integer("password_refused_at"),
+		passwordRefusedReason: text(
+			"password_refused_reason",
+		).$type<PasswordRefusal>(),
+		keep: text("keep", { enum: ["auto", "neod"] })
+			.notNull()
+			.default("auto"),
+		tmuxPresent: integer("tmux_present", { mode: "boolean" }),
+		tmuxCheckedAt: integer("tmux_checked_at"),
+		colour: text("colour").notNull().default("blue"),
+		groupName: text("group_name"),
+		lastAt: integer("last_at"),
+		lastOk: integer("last_ok", { mode: "boolean" }),
+		lastText: text("last_text"),
+		createdAt: integer("created_at").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("ssh_server_name_idx").on(sql`${table.name} COLLATE NOCASE`),
+	],
 );
