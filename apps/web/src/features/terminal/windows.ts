@@ -266,17 +266,22 @@ export function pruneTerminalWindows(live: readonly string[]): void {
 export const windowKeyOf = (name: string) =>
 	name === MAIN_WINDOW ? "terminal" : `terminal:${name}`;
 
-/** The open Terminal windows of the desktop in opening order: the order their numbers ("Window 2") come from. */
+/** The name a Terminal window has in the lists, from its window key. */
+export const windowNameOf = (key: string) =>
+	key.slice("terminal:".length) || MAIN_WINDOW;
+
+/**
+ * The open Terminal windows of the desktop, in the order their numbers ("Window 2") come from: the main window, then by the
+ * age of their tokens (`newInstance`). Window ids would not do: after a reload they follow the stacking order.
+ */
 export function terminalWindows(
 	windows: Readonly<Record<WinId, Win>>,
 ): { name: string; id: WinId }[] {
+	const rank = (name: string) => (name === MAIN_WINDOW ? "" : name);
 	return Object.values(windows)
 		.filter((win) => win.app === "terminal")
-		.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)))
-		.map((win) => ({
-			name: win.key.slice("terminal:".length) || MAIN_WINDOW,
-			id: win.id,
-		}));
+		.map((win) => ({ name: windowNameOf(win.key), id: win.id }))
+		.sort((a, b) => (rank(a.name) < rank(b.name) ? -1 : 1));
 }
 
 /**

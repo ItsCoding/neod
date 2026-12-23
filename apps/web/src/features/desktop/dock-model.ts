@@ -170,10 +170,13 @@ export function magnifiedSize(
 
 /**
  * A token that tells the windows of one multi-instance page app apart (short, lower case, what `/files` accepts). It starts
- * with a letter: the router reads a search value of digits alone as a number, and the page would drop it.
+ * with a letter: the router reads a search value of digits alone as a number, and the page would drop it. A later token
+ * sorts after an earlier one: the Terminal numbers its windows by that, the same after a reload.
  */
 export function newInstance(): string {
-	return `w${Math.random().toString(36).slice(2, 7)}`;
+	// The time first (padded, so the tokens sort in the order they were made), then a few random characters.
+	const time = Date.now().toString(36).padStart(9, "0");
+	return `w${time}${Math.random().toString(36).slice(2, 5)}`;
 }
 
 /** Opens a window for an app, or focuses its existing one (single-instance apps). A page app with several windows (Files) always opens a new one. */

@@ -235,14 +235,13 @@ describe("the Terminal windows of the desktop", () => {
 		return state;
 	};
 
-	it("names them by their keys, in opening order", () => {
-		const state = reduce(desktop("terminal:w1", "files", "terminal"), {
-			type: "focus",
-			id: "w1",
-		});
+	it("names them by their keys, the main window first and then by the age of their tokens", () => {
+		// After a reload the ids follow the stacking order; the numbers ("Window 2") must not.
+		const state = desktop("terminal:wb2", "files", "terminal:wa1", "terminal");
 		expect(terminalWindows(state.windows)).toEqual([
-			{ name: "w1", id: "w1" },
-			{ name: "main", id: "w3" },
+			{ name: "main", id: "w4" },
+			{ name: "wa1", id: "w3" },
+			{ name: "wb2", id: "w1" },
 		]);
 	});
 
