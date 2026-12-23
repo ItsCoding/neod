@@ -109,6 +109,10 @@ function expectNetworkKept(): void {
 	expect(lost).toBeLessThanOrEqual(5);
 }
 
+/** Docker turned forwarding on itself and dropped everything it has no rule for. */
+const expectForwardDropped = () =>
+	expect(onBox("iptables -S FORWARD | head -n 1")).toBe("-P FORWARD DROP");
+
 /** The state of the worker's neo.env for one key. */
 const boxEnv = (key: string) =>
 	onBox(`sed -n 's/^${key}=//p' /etc/neo/neo.env`);
@@ -155,7 +159,7 @@ describe.skipIf(skipRealHost)("Docker on a worker box", () => {
 		);
 		const reply = r.out.split("\n")[1] ?? "";
 		return JSON.parse(reply).result as {
-			docker: { version: string; compose: string } | null;
+			docker: { version: string; compose: string } | "off" | null;
 		};
 	};
 
@@ -251,6 +255,7 @@ describe.skipIf(skipRealHost)("Docker on a worker box", () => {
 			expect(r.status, r.out + r.err).toBe(0);
 			expect(verified(r.out), r.out).toBe(true);
 			expect(boxEnv("NEO_DOCKER")).toBe("0");
+			expect(boxInfo().docker).toBe("off");
 			// a box from before phase 3 has no line at all, and its bridge is the one neod made
 			onBox("sed -i '/^NEO_DOCKER=/d' /etc/neo/neo.env");
 			onBox("echo NEO_BRIDGE=br0 >>/etc/neo/neo.env");
@@ -292,7 +297,8 @@ describe.skipIf(skipRealHost)("Docker on a worker box", () => {
 			expect(onBox("readlink /opt/neo/current")).toBe(
 				`releases/${versions[1]}`,
 			);
-			console.log(onBox("iptables -S FORWARD | head -n 1"));
+			// without the policy the ping above would say nothing about neod's rule
+			expectForwardDropped();
 		},
 		40 * MINUTES,
 	);
@@ -342,7 +348,11 @@ describe.skipIf(skipRealHost)("Docker on a worker box", () => {
 		() => {
 			execFileSync(
 				"bash",
-				[join(root, "install/dev-target/seed-images.sh"), SECOND_NAME],
+				[
+					join(root, "install/dev-target/seed-images.sh"),
+					SECOND_NAME,
+					"busybox",
+				],
 				{ stdio: "inherit", timeout: 10 * MINUTES },
 			);
 			onBox(
@@ -437,6 +447,7 @@ describe.skipIf(skipRealHost)("Docker on a worker box", () => {
 			expect(r.status, r.out + r.err).toBe(0);
 			expect(verified(r.out), r.out).toBe(true);
 			expectNetworkKept();
+			expectForwardDropped();
 			expect(boxEnv("NEO_DOCKER")).toBe("1");
 			expect(
 				onBox(
