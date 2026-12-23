@@ -1,10 +1,12 @@
 import { spawnSync } from "node:child_process";
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	rmSync,
+	statSync,
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
@@ -129,6 +131,8 @@ function run(s: ReturnType<typeof setup>) {
 		'groupadd() { echo "groupadd $*" >>"$CALLS"; }',
 		'id() { if [ "$1" = -nG ]; then cat "$FAKE/groups-$2"; else echo 998; fi; }',
 		'usermod() { echo "usermod $*" >>"$CALLS"; echo "$(cat "$FAKE/groups-$3") $2" >"$FAKE/groups-$3"; }',
+		// gpasswd -d <user> <group>
+		'gpasswd() { echo "gpasswd $*" >>"$CALLS"; local g; g=" $(cat "$FAKE/groups-$2") "; echo ${g/ $3 / } >"$FAKE/groups-$2"; }',
 		`. '${p("72.sh")}'`,
 		"echo STAGE_DONE",
 	].join("\n");
@@ -289,6 +293,52 @@ describe("stage 72 with --no-docker", () => {
 		const r = run(s);
 		expect(r.status, r.stdout + r.stderr).toBe(0);
 		expect(envOf(s)).not.toContain("NEO_DOCKER");
+	});
+});
+
+// Stage 20 of an earlier run (rolled back, or before the owner removed Docker) may have put neo into the group docker, and verify.sh
+// refuses that group unless NEO_DOCKER=1: a run that skips Docker has to take both back, or every later update rolls back.
+describe("stage 72 on a worker that skips Docker after an earlier run", () => {
+	const env = (record: string) =>
+		`NEO_HOST=real\nNEO_ROLE=worker\n${record}NEO_LOGIN_USER=user\n`;
+	const skip = (o: Opts) => {
+		const s = setup({ flags: { noDocker: true }, ...o });
+		writeFileSync(s.p("fake/groups-neo"), "neo libvirt docker\n");
+		chmodSync(s.p("etc/neo/neo.env"), 0o640);
+		const before = statSync(s.p("etc/neo/neo.env"));
+		const r = run(s);
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		const after = statSync(s.p("etc/neo/neo.env"));
+		// rewritten in place: the file keeps its owner, group and mode (root:neo 0640)
+		expect([after.ino, after.mode]).toEqual([before.ino, before.mode]);
+		return { s, r, groups: text(s, "fake/groups-neo").trim().split(" ") };
+	};
+
+	test.each([
+		["an update after a failed one, opted out in neo.env", "NEO_DOCKER=0\n"],
+		["the setup command again with --no-docker", ""],
+		["an update after the owner removed Docker", "NEO_DOCKER=1\n"],
+	])("%s: records 0 and takes neo out of the group docker", (_name, record) => {
+		const { s, groups } = skip({ env: env(record) });
+		expect(envOf(s).match(/^NEO_DOCKER=.*$/gm)).toEqual(["NEO_DOCKER=0"]);
+		expect(groups).toEqual(["neo", "libvirt"]);
+		expect(envOf(s)).toContain("NEO_LOGIN_USER=user\n");
+	});
+
+	test("a box that runs with NEO_DOCKER=1 and has Docker keeps its record and the group", () => {
+		const { s, r, groups } = skip({
+			env: env("NEO_DOCKER=1\n"),
+			installed: true,
+		});
+		expect(envOf(s)).toBe(env("NEO_DOCKER=1\n"));
+		expect(groups).toEqual(["neo", "libvirt", "docker"]);
+		expect(r.calls).toEqual([]);
+	});
+
+	test("a panel keeps its group whatever the flags say", () => {
+		const { r, groups } = skip({ role: "panel" });
+		expect(groups).toContain("docker");
+		expect(r.calls).toEqual([]);
 	});
 });
 

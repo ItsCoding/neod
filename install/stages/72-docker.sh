@@ -11,8 +11,17 @@
 
 if [ "$NO_DOCKER" -eq 1 ]; then
 	log "docker skipped (--no-docker)"
-	# a worker's record of the choice: later updates read it (update/lib.sh, neo_worker_docker_choice)
-	if neo_is_worker; then env_add_missing "$NEO_ENV_FILE" NEO_DOCKER 0; fi
+	# A worker records the choice: later updates read it (update/lib.sh, neo_worker_docker_choice). NEO_DOCKER=1 stays only while that
+	# Docker is there, so that a run by hand with --no-docker takes nothing from a box that uses it.
+	if neo_is_worker && ! { [ "$(env_get "$NEO_ENV_FILE" NEO_DOCKER)" = 1 ] && command -v docker >/dev/null 2>&1; }; then
+		if [ "$(env_get "$NEO_ENV_FILE" NEO_DOCKER)" != 0 ]; then
+			env_unset "$NEO_ENV_FILE" NEO_DOCKER # rewritten in place: owner and mode of neo.env stay
+			env_add_missing "$NEO_ENV_FILE" NEO_DOCKER 0
+		fi
+		# Stage 20 of an earlier run (rolled back, or before Docker was removed) may have joined the group, and verify.sh refuses it
+		# without NEO_DOCKER=1: left there, every later update would roll back.
+		if [[ " $(id -nG "$NEO_USER") " == *" docker "* ]]; then gpasswd -d "$NEO_USER" docker >/dev/null; fi
+	fi
 	return 0
 fi
 
