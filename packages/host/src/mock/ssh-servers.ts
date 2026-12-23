@@ -1,5 +1,4 @@
 import type { PasswordRefusal } from "@neo/shared";
-import { NeoError } from "@neo/shared";
 import type {
 	ServerReportHandler,
 	SshServerDriver,
