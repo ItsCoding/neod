@@ -157,8 +157,15 @@ const restoreOver = (
 	);
 };
 
+// A restore over the copy does not lose anything: neod keeps what it replaces. Only a delete does.
+const restored = (its: string, ones: string) =>
+	`If you restore over this copy, ${its} replaced by the backup's. neod keeps ${ones} it has now on its box, in /var/lib/libvirt/neo-firmware.`;
 const gone = (what: string) =>
-	`The original on neo-host no longer has this machine's TPM state. If you ${what} this copy, the TPM state is gone for good; a disk encrypted with it then needs its recovery key.`;
+	`The original on neo-host no longer has this machine's TPM state. ${
+		what === "delete"
+			? "If you delete this copy, the TPM state is gone for good; a disk encrypted with it then needs its recovery key."
+			: restored("its TPM state is", "the one")
+	}`;
 
 const typeName = async () => {
 	await userEvent.setup().type(screen.getByRole("textbox"), DEBIAN.name);
@@ -239,7 +246,11 @@ describe.each([
 		open();
 		await screen.findByText(/no longer has this machine's UEFI variables/);
 		expect(document.body.textContent).toContain(
-			`The original on neo-host no longer has this machine's UEFI variables. If you ${what} this copy, they are gone for good, with its boot entries and any Secure Boot keys of its own.`,
+			`The original on neo-host no longer has this machine's UEFI variables. ${
+				what === "delete"
+					? "If you delete this copy, they are gone for good, with its boot entries and any Secure Boot keys of its own."
+					: restored("its UEFI variables are", "the ones")
+			}`,
 		);
 	});
 
@@ -248,7 +259,11 @@ describe.each([
 		open();
 		await screen.findByText(/TPM state and UEFI variables/);
 		expect(document.body.textContent).toContain(
-			`The original on neo-host no longer has this machine's TPM state and UEFI variables. If you ${what} this copy, both are gone for good; a disk encrypted with the TPM state then needs its recovery key.`,
+			`The original on neo-host no longer has this machine's TPM state and UEFI variables. ${
+				what === "delete"
+					? "If you delete this copy, both are gone for good; a disk encrypted with the TPM state then needs its recovery key."
+					: restored("its TPM state and UEFI variables are", "the ones")
+			}`,
 		);
 	});
 });

@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
 	features: vi.fn(),
 	boxes: vi.fn(),
 	originals: vi.fn(),
+	onlyOnCopy: vi.fn(),
 	moveCheck: vi.fn(),
 	move: vi.fn(),
 	moveBack: vi.fn(),
@@ -53,6 +54,7 @@ vi.mock("@/lib/trpc", () => ({
 			statsLive: { subscribe: () => ({ unsubscribe: () => {} }) },
 			webAddress: { list: { query: async () => [] } },
 			originals: { query: mocks.originals },
+			originalOnlyOnCopy: { query: mocks.onlyOnCopy },
 			moveCheck: { query: mocks.moveCheck },
 			move: { mutate: mocks.move },
 			moveBack: { mutate: mocks.moveBack },
@@ -212,6 +214,7 @@ beforeEach(() => {
 	mocks.features.mockResolvedValue(["machines", "settings"]);
 	mocks.boxes.mockResolvedValue([LOCAL, SECOND]);
 	mocks.originals.mockResolvedValue([]);
+	mocks.onlyOnCopy.mockResolvedValue({ kinds: [] });
 	mocks.moveCheck.mockResolvedValue(CHECKS);
 	mocks.move.mockResolvedValue({ jobId: "job-move-1" });
 	mocks.moveBack.mockResolvedValue({ jobId: "job-back-1" });
@@ -473,6 +476,18 @@ describe("a kept original", () => {
 		expect(
 			await within(dialog).findByText(/holds the only UEFI files/),
 		).toBeTruthy();
+	});
+
+	it("going back says when only the copy has the TPM state, and that neod keeps it", async () => {
+		mocks.onlyOnCopy.mockResolvedValue({ kinds: ["tpm"] });
+		renderPage();
+		const { dialog } = await openOriginal("Go back to neo-host…");
+		const said = await within(dialog).findByText(/may not have/);
+		expect(said.textContent).toContain(
+			`${SECOND.name} has TPM state of ${DEBIAN.name} that neo-host may not have`,
+		);
+		expect(said.textContent).toContain("/var/lib/libvirt/neo-firmware");
+		expect(mocks.onlyOnCopy).toHaveBeenCalledWith({ uuid: UUID });
 	});
 
 	it("is deleted only after a question that says it cannot be undone", async () => {

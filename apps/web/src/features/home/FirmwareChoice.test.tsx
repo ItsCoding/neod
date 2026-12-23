@@ -66,7 +66,7 @@ describe("the Home item of a restore whose UEFI and TPM state waits for the owne
 			name: "Put the old state back?",
 		});
 		expect(dialog.textContent).toContain(
-			"web gets the UEFI and TPM state back that it had before the restore; what it wrote to its UEFI and TPM state since is lost.",
+			"web gets the UEFI and TPM state back that it had before the restore; what it wrote to its UEFI and TPM state since is replaced (a copy stays on its box, in /var/lib/libvirt/neo-firmware).",
 		);
 		const go = within(dialog).getByRole("button", {
 			name: "Put the old state back",
@@ -89,7 +89,7 @@ describe("the Home item of a restore whose UEFI and TPM state waits for the owne
 		);
 		const leave = screen.getByRole("dialog", { name: "Leave it as it is?" });
 		expect(leave.textContent).toContain(
-			"web keeps the UEFI and TPM state it has now; what the restore staged and the earlier state neo kept are deleted.",
+			"web keeps the UEFI and TPM state it has now; what the restore staged and the earlier state neo kept are cleared away (a copy stays on its box, in /var/lib/libvirt/neo-firmware).",
 		);
 	});
 

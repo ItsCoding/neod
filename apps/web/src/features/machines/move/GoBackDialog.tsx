@@ -1,5 +1,5 @@
 import type { BoxView } from "@neo/shared";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -78,6 +78,20 @@ export function GoBackDialog({
 		original !== undefined &&
 		machines.length > 0 &&
 		!machines.some((m) => m.id === original.uuid && m.box === to);
+	// After "keep the one on the other box" the copy can hold state the first box lost: going back keeps it aside, and says so.
+	const only = useQuery({
+		queryKey: ["machines", "onlyOnCopy", original?.uuid],
+		queryFn: () =>
+			trpcClient.machines.originalOnlyOnCopy.query({
+				uuid: original?.uuid as string,
+			}),
+		enabled: jobId === null && original?.state === "kept" && !copyGone,
+		retry: false,
+		gcTime: 0,
+	});
+	const onlyThere = (only.data?.kinds ?? [])
+		.map((kind) => (kind === "tpm" ? "TPM state" : "UEFI variables"))
+		.join(" and ");
 	const here = machines.find(
 		(m) => m.name === name && m.box === from && !m.offline,
 	);
@@ -161,6 +175,14 @@ export function GoBackDialog({
 								? `${name} is not on ${toName} any more. This brings the original on ${fromName} back, as it was when you moved it.`
 								: `This deletes the copy of ${name} on ${toName} and brings the original on ${fromName} back, as it was when you moved it. If ${name} runs now, it is shut down first and the original is started.`}
 						</Banner>
+						{onlyThere ? (
+							<Banner kind="warn">
+								{toName} has {onlyThere} of {name} that {fromName} may not have.
+								neod does not delete it: a copy stays on {toName}, in
+								/var/lib/libvirt/neo-firmware. Without it, {name} on {fromName}{" "}
+								may not start as before, or may ask for a disk recovery key.
+							</Banner>
+						) : null}
 					</>
 				) : (
 					<>
