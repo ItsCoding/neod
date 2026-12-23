@@ -21,7 +21,7 @@ import {
 import { filterOf } from "./filter.mjs";
 import { vocabularyOf, wordCounts } from "./fts.mjs";
 import { keepOpen, keyOf } from "./lru.mjs";
-import { anyOf, reciprocalRank } from "./rank.mjs";
+import { queriesOf, reciprocalRank } from "./rank.mjs";
 import { bm25, tokensOf, withoutCommon, wordsOf } from "./words.mjs";
 
 const DATABASE = /^p-[0-9a-f]{32}\.db$/;
@@ -144,26 +144,29 @@ export const openPerProject = (
 		return hits.sort(byScore).slice(0, k);
 	};
 
-	/** The best `k` of one file by its own BM25, as `columns` of the pieces. */
-	const matches = (file, words, k, filter, columns = "") => {
+	/** The best `k` of one file for the queries by its own BM25, with `columns` of the pieces. */
+	const matches = (file, queries, k, filter, columns = "") => {
 		const { sql, values } = filterOf(
 			{ kind: filter.kind, since: filter.since },
 			"p.",
 		);
 		const best = `select words.rowid as id, -words.rank as score from words${sql ? " join pieces p on p.id = words.rowid" : ""}
 			where words match ?${sql} order by words.rank limit ?`;
-		return connections
+		const statement = connections
 			.get(file)
 			.statement(
 				columns
 					? `select m.id as id, m.score as score, ${columns} from (${best}) m join pieces p on p.id = m.id`
 					: best,
-			)
-			.all(anyOf(words), ...values, k);
+			);
+		return queries
+			.flatMap((query) => statement.all(query, ...values, k))
+			.sort(byScore)
+			.slice(0, k);
 	};
 
 	const searchText = (text, k, filter = {}, { way = "pruned" } = {}) => {
-		let words = wordsOf(text);
+		const words = wordsOf(text);
 		const searched = filesFor(filter);
 		if (!words.length || !searched.length) return [];
 		const stats = new Map(searched.map((file) => [file, statsOf(file)]));
@@ -178,19 +181,21 @@ export const openPerProject = (
 				);
 			return counted.get(word);
 		};
-		if (way !== "plain") words = withoutCommon(words, df, total, prune);
-		if (!words.length) return [];
+		const choosing =
+			way === "plain" ? words : withoutCommon(words, df, total, prune);
+		if (!choosing.length) return [];
+		const queries = queriesOf(words, choosing);
 		// One project: its own counts are the right ones.
-		if (searched.length === 1) return matches(searched[0], words, k, filter);
+		if (searched.length === 1) return matches(searched[0], queries, k, filter);
 
 		const holding = searched.filter((file) =>
-			words.some((word) => stats.get(file).words.df(word) > 0),
+			choosing.some((word) => stats.get(file).words.df(word) > 0),
 		);
 		const depth = k * PER_PROJECT.wordDepth;
 		if (way === "byRank")
 			return reciprocalRank(
 				holding.map((file) =>
-					matches(file, words, depth, filter).map((hit) => hit.id),
+					matches(file, queries, depth, filter).map((hit) => hit.id),
 				),
 				HYBRID.rrfK,
 			).slice(0, k);
@@ -201,7 +206,7 @@ export const openPerProject = (
 		};
 		return holding
 			.flatMap((file) =>
-				matches(file, words, depth, filter, "p.text, p.tokens"),
+				matches(file, queries, depth, filter, "p.text, p.tokens"),
 			)
 			.map(({ id, text: found, tokens }) => ({
 				id,

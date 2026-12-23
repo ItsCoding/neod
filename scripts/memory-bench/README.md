@@ -139,14 +139,14 @@ sh scripts/memory-bench/run.sh sqlite-per-project   # results/engine-sqlite-per-
 sh scripts/memory-bench/run.sh compare-words        # after sqlite-vec and any others
 ```
 
-| stage | engine | index |
-| --- | --- | --- |
-| `lancedb` | LanceDB | one table |
-| `qdrant` | Qdrant | one collection, its own server |
-| `sqlite-vec` | SQLite, FTS5, sqlite-vec, exact and 1 bit | one file |
-| `sqlite-per-project` | SQLite, FTS5, sqlite-vec 1 bit | one file per project |
-| `vec1-per-project` | SQLite, FTS5, SQLite's `vec1` (built in the Dockerfile) | one file per project |
-| `zvec-per-project` | Zvec | one collection per project |
+| stage                | engine                                                  | index                          |
+| -------------------- | ------------------------------------------------------- | ------------------------------ |
+| `lancedb`            | LanceDB                                                 | one table                      |
+| `qdrant`             | Qdrant                                                  | one collection, its own server |
+| `sqlite-vec`         | SQLite, FTS5, sqlite-vec, exact and 1 bit               | one file                       |
+| `sqlite-per-project` | SQLite, FTS5, sqlite-vec 1 bit                          | one file per project           |
+| `vec1-per-project`   | SQLite, FTS5, SQLite's `vec1` (built in the Dockerfile) | one file per project           |
+| `zvec-per-project`   | Zvec                                                    | one collection per project     |
 
 With one file per project, deleting a project is removing its files. A search of all projects asks each file and joins the
 answers: by distance for meaning, and for words by BM25 computed again with the counts of all files (SQLite), or by the

@@ -18,10 +18,11 @@ export const tokensOf = (text) =>
 		.match(/[\p{L}\p{N}\p{Co}]+/gu) ?? [];
 
 /**
- * The words worth searching: an OR query ranked by BM25 scores every piece that has any of its words, so one common word
- * makes it score a large part of all pieces, while it hardly changes the order (its IDF is near nothing). A word is left
- * out when more than `share` of the pieces have it, but never one of fewer than `minDocs` pieces, which cost little. When
- * that leaves none, the rarest stays. `dfOf` gives the number of pieces that have a word.
+ * The words that choose the pieces of a search. An OR query ranked by BM25 scores every piece that has any of its words,
+ * so one common word makes it score a large part of all pieces, although a piece with only common words hardly ever comes
+ * first. A word does not choose when more than `share` of the pieces have it, but always when fewer than `minDocs` do,
+ * which cost little; when that leaves none, the rarest does. The other words still count in the order (`queriesOf` in
+ * rank.mjs). `dfOf` gives the number of pieces that have a word.
  */
 export const withoutCommon = (words, dfOf, total, { share, minDocs }) => {
 	const limit = Math.max(minDocs, share * total);

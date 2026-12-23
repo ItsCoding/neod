@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { queriesOf } from "../../scripts/memory-bench/lib/rank.mjs";
 import {
 	bm25,
 	tokensOf,
@@ -98,5 +99,17 @@ describe("BM25 with the counts of all pieces", () => {
 	test("gives a word in more than half of the pieces next to nothing", () => {
 		const common = { ...stats, df: () => 900 };
 		expect(bm25(["a"], ["a"], 1, common)).toBeLessThan(1e-5);
+	});
+});
+
+describe("the queries of a search in which some words only rank", () => {
+	test("is one OR query when every word chooses", () => {
+		expect(queriesOf(["a", "b"], ["a", "b"])).toEqual(['"a" OR "b"']);
+	});
+	test("asks for the chosen pieces with and without the other words", () => {
+		expect(queriesOf(["the", "socket", "is"], ["socket"])).toEqual([
+			'("socket") AND ("the" OR "is")',
+			'("socket") NOT ("the" OR "is")',
+		]);
 	});
 });

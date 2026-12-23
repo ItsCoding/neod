@@ -77,10 +77,13 @@ export const SQLITE_VEC = {
 };
 
 /**
- * The word search of the three SQLite engines: a word of more than `share` of the pieces (and of more than `minDocs`) is
- * left out of the OR query, see `withoutCommon` in lib/words.mjs. `way: "plain"` searches all words, to compare.
+ * The word search of the three SQLite engines: a word of more than `share` of the pieces (and of more than `minDocs`) does
+ * not choose pieces, it only counts in their order, see `withoutCommon` in lib/words.mjs and `queriesOf` in lib/rank.mjs.
+ * `way: "plain"` lets every word choose, to compare. Tried on 100,000 real pieces with 200 searches of words (2026-12-23):
+ * with 0.05 the first 10 keep 95 % of those of `plain`, find the piece the words came from as often (152 of 160), and the
+ * slowest 5 % take less than half as long. Leaving such words out altogether was faster, and lost up to 18 of the 152.
  */
-export const WORDS = { share: 0.1, minDocs: 1000 };
+export const WORDS = { share: 0.05, minDocs: 1000 };
 
 /** One database per project (sqlite-per-project and vec1-per-project), and one collection for zvec. */
 export const PER_PROJECT = {

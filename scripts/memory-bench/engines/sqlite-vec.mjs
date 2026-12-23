@@ -2,7 +2,8 @@
 // everything else in its own. Two forms: "exact" compares a search with every vector; "bit" (the small form) picks by one bit
 // per number and ranks those again with the full vectors. Settings and their reasons are in settings.mjs.
 //
-// Words: very common ones are left out of a search (`way: "plain"` keeps them), see lib/words.mjs.
+// Words: very common ones do not choose the pieces of a search, they only count in their order (`way: "plain"` lets every
+// word choose), see lib/words.mjs.
 //
 // Deleting: `secure_delete` overwrites what is deleted with zeros, the FTS5 option `secure-delete` takes the words out of the
 // word index instead of only noting that they are gone, and `compact` empties the write-ahead log.
@@ -13,7 +14,7 @@ import * as sqliteVec from "sqlite-vec";
 import { inChild } from "../lib/engine-process.mjs";
 import { blobOf, filterOf } from "../lib/filter.mjs";
 import { vocabularyOf, wordCounts } from "../lib/fts.mjs";
-import { anyOf, reciprocalRank } from "../lib/rank.mjs";
+import { queriesOf, reciprocalRank } from "../lib/rank.mjs";
 import { withoutCommon, wordsOf } from "../lib/words.mjs";
 import { HYBRID, SQLITE_VEC, WORDS } from "./settings.mjs";
 
@@ -103,16 +104,20 @@ export const openHere = (dir, dims, { form = "exact", prune = WORDS } = {}) => {
 	};
 
 	const searchText = (text, k, filter, { way = "pruned" } = {}) => {
-		let words = wordsOf(text);
-		if (way !== "plain") words = withoutCommon(words, counts.df, total, prune);
-		const query = anyOf(words);
-		if (!query) return [];
+		const words = wordsOf(text);
+		const choosing =
+			way === "plain" ? words : withoutCommon(words, counts.df, total, prune);
+		if (!choosing.length) return [];
 		const { sql, values } = filterOf(filter, "p.");
 		const joined = sql ? " join pieces p on p.id = words.rowid" : "";
-		return statement(
+		const best = statement(
 			`select words.rowid as id, -words.rank as score from words${joined}
 				where words match ?${sql} order by words.rank limit ?`,
-		).all(query, ...values, k);
+		);
+		return queriesOf(words, choosing)
+			.flatMap((query) => best.all(query, ...values, k))
+			.sort((a, b) => b.score - a.score)
+			.slice(0, k);
 	};
 
 	const remove = db.transaction((project) => {

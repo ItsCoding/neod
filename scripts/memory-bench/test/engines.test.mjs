@@ -304,3 +304,41 @@ describe("leaving out very common words", () => {
 			}
 		});
 });
+
+describe("common words still count in the order", () => {
+	// Of 20 pieces, 2 have "zebra" and 8 "apple": "apple" picks no piece, but the zebra with apples comes first.
+	const text = (i) => {
+		if (i === 0) return "zebra stone stone stone";
+		if (i === 1) return "zebra apple apple apple";
+		return i < 9 ? `apple garden${i} window copper` : `signal${i} volume`;
+	};
+	const stripes = () =>
+		Array.from({ length: 20 }, (_, i) => ({
+			...pieceOf(i),
+			project: "main",
+			text: text(i),
+		}));
+	for (const [name, openIn] of Object.entries(FTS5))
+		test(name, async () => {
+			const dir = mkdtempSync(join(tmpdir(), "engine-zebra-"));
+			const engine = await openIn(dir, {
+				prune: { share: 0.2, minDocs: 0 },
+			});
+			try {
+				await engine.insert(stripes());
+				await engine.buildIndex();
+				assert.deepEqual(
+					ids(await engine.searchText("apple zebra", 10)),
+					[1, 0],
+				);
+				const plain = await engine.searchText("apple zebra", 10, undefined, {
+					way: "plain",
+				});
+				assert.equal(plain.length, 9);
+				assert.equal(plain[0].id, 1);
+			} finally {
+				await engine.close();
+				rmSync(dir, { recursive: true, force: true });
+			}
+		});
+});
