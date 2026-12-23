@@ -788,13 +788,15 @@ export function createFirmwareModule(
 
 	/**
 	 * Deletes staged files and puts back the kept state of a commit, also of one that was cut off. With `expect`, only a live file
-	 * that still holds what the commit wrote (or is not there) is replaced: a machine that has run since keeps its state. A revert
-	 * that was cut off is finished by running it again: a file already put back has no kept copy any more and is not looked at.
+	 * that still holds what the commit wrote (or is not there) is replaced, and with `was` no other file may have been made or changed
+	 * since: a machine that has run since keeps its state. A revert that was cut off is finished by running it again: a file it put
+	 * back already has no kept copy any more and holds `was`.
 	 */
 	async function revert(args: {
 		name: string;
 		uuid: string;
 		expect?: FirmwareFingerprint;
+		was?: FirmwareFingerprint;
 	}): Promise<void> {
 		await assertStopped(args.name, args.uuid);
 		await withDirs(
@@ -804,10 +806,20 @@ export function createFirmwareModule(
 			async (dirs) => {
 				const slots = await slotsOf(args.name, args.uuid, dirs);
 				const kept = slots.filter((s) => s.prev || s.none);
-				if (args.expect)
-					for (const s of kept)
-						if (s.live && (await hashOf(s.dir, s.name)) !== args.expect[s.key])
-							throw changed(args.name);
+				const { expect: want, was } = args;
+				// A file with a kept copy must hold what the commit wrote, or be gone (nothing to lose). With `was`, every other file
+				// must hold what the commit wrote or what was there before it (put back by a revert that was cut off): a file a boot made
+				// or changed is the guest's.
+				if (want && kept.length > 0)
+					for (const s of slots) {
+						const isKept = s.prev || s.none;
+						if (!isKept && !was) continue;
+						const live = s.seen ? await hashOf(s.dir, s.name) : undefined;
+						const fine = isKept
+							? live === undefined || live === want[s.key]
+							: live === want[s.key] || live === was?.[s.key];
+						if (!fine) throw changed(args.name);
+					}
 				// 1. the staged files first: a revert cut off after this point has none left, so no commit ever takes it up
 				for (const s of slots) if (s.staged) await remove(side(s, NEW_SUFFIX));
 				// 2. each kept file back with one rename (it replaces the live file at once); a marker: the file the commit made goes

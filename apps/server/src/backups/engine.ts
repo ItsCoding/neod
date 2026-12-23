@@ -1950,7 +1950,11 @@ export class BackupService {
 		note: FirmwarePending,
 		name: string,
 		step: FirmwareStep,
-		extra: { keep?: boolean; expect?: FirmwareFingerprint } = {},
+		extra: {
+			keep?: boolean;
+			expect?: FirmwareFingerprint;
+			was?: FirmwareFingerprint;
+		} = {},
 	): Promise<unknown> {
 		const driver = this.deps.machines.driver;
 		const helper =
@@ -2062,7 +2066,10 @@ export class BackupService {
 		if (onOld) {
 			if (!note.after) return unclear;
 			try {
-				await this.firmwareStep(note, m, "revert", { expect: note.after });
+				await this.firmwareStep(note, m, "revert", {
+					expect: note.after,
+					...(note.before ? { was: note.before } : {}),
+				});
 				return { kind: "done" };
 			} catch (error) {
 				if (!changed(error)) throw error;

@@ -247,9 +247,15 @@ export const FirmwareWriteArgs = z.strictObject({
 	keep: z.boolean().optional(),
 	/**
 	 * `commit` and `revert` only: the live files must hold exactly this, or the step is refused (CONFLICT, `FIRMWARE_CHANGED`) and
-	 * nothing is changed. A revert checks it only when it has a kept copy to put back (otherwise it only removes staged files).
+	 * nothing is changed. A commit that runs again takes the state before it from its kept files. A revert checks it only when it
+	 * has a kept copy to put back (otherwise it only removes staged files); a file it is about to put back may also be gone.
 	 */
 	expect: FirmwareFingerprint.optional(),
+	/**
+	 * `revert` with `expect` only: the state before the commit. A file without a kept copy may hold this too (a revert that was
+	 * cut off had put it back already); any other file, or another content, is state the guest wrote since.
+	 */
+	was: FirmwareFingerprint.optional(),
 });
 
 // ---- apt updates and the reboot (Settings > Updates): the helper only starts five fixed units and reads their state ----

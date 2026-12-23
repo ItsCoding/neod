@@ -678,7 +678,7 @@ export function createVmRestoreJob(
 							name: p.name,
 							uuid: p.uuid,
 							...(commitTried
-								? { step: "revert" as const, expect: after }
+								? { step: "revert" as const, expect: after, was: before }
 								: { step: "discard" as const }),
 						}),
 					).then(

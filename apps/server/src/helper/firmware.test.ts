@@ -722,6 +722,8 @@ describe("a step cut off between any two file operations is finished by running 
 		);
 	const before = fingerprint(OLD);
 	const after = fingerprint(NEW);
+	/** What the restore's undo and the check send with a revert. */
+	const BACK = { expect: after, was: before };
 	/** Where a file of the machine is: `nvram/<file>` or `tpm/<file>`, with a helper suffix. */
 	const at = (key: string, suffix = "") =>
 		key === "nvram"
@@ -851,7 +853,7 @@ describe("a step cut off between any two file operations is finished by running 
 				nothingLost(nth, true);
 				await write("commit", { keep: true, expect: before });
 				expect(files(), `cut ${nth}`).toEqual(KEPT);
-				await write("revert", { expect: after });
+				await write("revert", BACK);
 				expect(files(), `cut ${nth}`).toEqual(only(OLD));
 			},
 		);
@@ -865,7 +867,7 @@ describe("a step cut off between any two file operations is finished by running 
 			"commit",
 			{ keep: true, expect: before },
 			async (nth) => {
-				await write("revert", { expect: after });
+				await write("revert", BACK);
 				expect(files(), `cut ${nth}`).toEqual(only(OLD));
 			},
 		);
@@ -879,10 +881,10 @@ describe("a step cut off between any two file operations is finished by running 
 				await write("commit", { keep: true, expect: before });
 			},
 			"revert",
-			{ expect: after },
+			BACK,
 			async (nth) => {
 				nothingLost(nth, false);
-				await write("revert", { expect: after });
+				await write("revert", BACK);
 				expect(files(), `cut ${nth}`).toEqual(only(OLD));
 				// a commit never takes a cut revert for its own: nothing is staged any more
 				await expect(write("commit", { keep: true })).rejects.toThrow(
@@ -961,10 +963,34 @@ describe("a step cut off between any two file operations is finished by running 
 		).rejects.toThrow(/has changed since/);
 		expect(files()[at("nvram")]).toBe("FRESH-NVRAM-OF-A-START");
 		// the undo also leaves what the guest wrote: the revert refuses on it
-		await expect(write("revert", { expect: after })).rejects.toThrow(
-			/has changed since/,
-		);
+		await expect(write("revert", BACK)).rejects.toThrow(/has changed since/);
 		expect(files()[at("nvram")]).toBe("FRESH-NVRAM-OF-A-START");
+	});
+
+	test("a boot after a kept commit that only made a new TPM file: the revert refuses, the old state stays kept", async () => {
+		seed();
+		await stage();
+		await write("commit", { keep: true, expect: before });
+		// the files the commit wrote are unchanged, but swtpm made one more
+		writeFileSync(join(tpmDir(), "tpm2-02.made-by-a-boot"), "GUEST");
+		await expect(write("revert", BACK)).rejects.toThrow(/has changed since/);
+		expect(files()).toEqual({
+			...KEPT,
+			"tpm/tpm2-02.made-by-a-boot": "GUEST",
+		});
+		// a file the boot changed that had no kept copy (nothing staged for the NVRAM) is the guest's as well
+		seed();
+		await write("stage", {
+			tpm: [{ name: "tpm2-00.permall", data: b64("TPM-NEW") }],
+		});
+		await write("commit", { keep: true });
+		writeFileSync(join(root, "nvram", NV), "NVRAM-WRITTEN-BY-A-BOOT");
+		const kept = fingerprint({ ...OLD, "tpm2-00.permall": "TPM-NEW" });
+		delete kept["tpm/tpm2-00.volatilestate"];
+		await expect(
+			write("revert", { expect: kept, was: before }),
+		).rejects.toThrow(/has changed since/);
+		expect(files()[at("nvram")]).toBe("NVRAM-WRITTEN-BY-A-BOOT");
 	});
 
 	test("the TPM of a machine whose name ends like another's does not count as running (m-E)", async () => {

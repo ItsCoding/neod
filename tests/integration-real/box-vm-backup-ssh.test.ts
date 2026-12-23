@@ -418,7 +418,7 @@ describe.skipIf(skipRealHost)(
 			await stageOther();
 			await write("commit", { keep: true, expect: before });
 			expect(fingerprintOf(await read(name, uuid))).toEqual(after);
-			await write("revert", { expect: after });
+			await write("revert", { expect: after, was: before });
 			expect(fingerprintOf(await read(name, uuid))).toEqual(before);
 			expect(helperFiles()).toBe("");
 
@@ -435,13 +435,14 @@ describe.skipIf(skipRealHost)(
 				`[box-vm-backup-ssh] a boot of ${name} ${wrote ? "changed" : "did not change"} its UEFI and TPM files\n`,
 			);
 			if (wrote) {
-				await expect(write("revert", { expect: after })).rejects.toThrow(
-					FIRMWARE_CHANGED,
-				);
+				// (a boot on CI's dev target writes them: run 51205532351 logged "changed")
+				await expect(
+					write("revert", { expect: after, was: before }),
+				).rejects.toThrow(FIRMWARE_CHANGED);
 				expect(fingerprintOf(await read(name, uuid))).toEqual(booted);
 				await write("settle");
 			} else {
-				await write("revert", { expect: after });
+				await write("revert", { expect: after, was: before });
 				expect(fingerprintOf(await read(name, uuid))).toEqual(before);
 			}
 			expect(helperFiles()).toBe("");
