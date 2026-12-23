@@ -242,8 +242,8 @@ and the Disk app lists them as owned by the original. It takes room: delete it w
   defines the original again; it runs again if it ran when you went back. It refuses, and deletes nothing, when a disk of the
   original is gone, and when the copy has UEFI variables or TPM state and the first box's own files are not exactly the ones that were
   moved (the copy keeps running, and the message says which file is missing, empty or different). To have the machine back there with
-  the copy's files, delete the original and then move the machine. When somebody defined the original again by hand beside the copy
-  and it ran, "Settle" on Home comes first.
+  the copy's files, delete the original and then move the machine. The files are compared exactly also when somebody defined the
+  original again by hand beside the copy; when it ran there, going back is refused.
 - **Delete the original** removes its disks. It never removes a disk that a machine uses. The machine can move back to that box later.
 
 **Until the move is over** (or taken back) the machine on the other box does not start from neod and gets no autostart, from the
@@ -263,10 +263,10 @@ The move notes the checksum of each file it copied. While the original is not de
 files, so they must be exactly the ones that were copied: none missing, empty, different or added. When they are not, and the other box
 has UEFI or TPM state, neither taking the move back nor going back deletes anything there: the move says what differs and stays. An
 original that is defined there may have run and changed them, so then it is enough that the files are there, until they were once found
-gone. When
+gone; going back, and taking back a move whose copy is defined, compare exactly also then. When
 no machine is defined on the other box at that moment, the original is defined on the first box again, switched off and without
 autostart. Put the files back (the UEFI variables are `/var/lib/libvirt/qemu/nvram/<name>_VARS.qcow2`, the TPM state is the folder
-`/var/lib/libvirt/swtpm/<uuid>/tpm2/`) and it is tried again, or use "Settle this move". A machine that was moved before its first boot has
+`/var/lib/libvirt/swtpm/<uuid>/tpm2/`) and it is tried again. A machine that was moved before its first boot has
 no such files and is taken back as usual. For a move made before neod kept that note, a machine that never started on the first box
 cannot be told from one that lost its files, and going back is refused for it once the copy has made some. A move that is taken back
 also keeps the copy when the copy wrote to its disks since they were checked: it was started some other way, and the move stands. A copy that is off then gets what still waits put in place, unless it has written its own state, and Home says
@@ -278,8 +278,9 @@ are refused, and finishing the move and "Settle this move" carry on and keep wha
 and neod could not compare the two, Home says so until the original is deleted.
 
 When the other box cannot read its own copy of those files, the first box's files decide. A move whose copy is not defined there, or was
-started, is taken back or closed as usual when they are the ones that were moved. "Go back" then deletes nothing and says so: delete the
-machine on the other box in the Machines app (its UEFI and TPM files go with it), then go back.
+started, is taken back or closed as usual when they are the ones that were moved. "Go back" then deletes nothing and says so. Delete the
+machine on the other box in the Machines app (its UEFI and TPM files go with it) and then go back **only when the message says so**:
+where the first box's files are damaged or cannot be compared, that would delete the last copy.
 
 **The UEFI and TPM state of the copy** goes through the same helper steps as a restore (stage, commit, settle, revert), and each can
 be run again where it was cut off: a commit that was cut off is finished by running it again, or put back by a revert. The move
