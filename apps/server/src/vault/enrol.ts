@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import {
 	remoteCommand,
+	runWithPassword,
 	type SpawnTextPty,
 	spawnTextPty,
 	TERMINAL_KEY_OPTIONS,
@@ -22,10 +23,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** `<type> <base64>`: nothing a shell or an authorized_keys option parser could take for more. */
 const PUBLIC_KEY =
 	/^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) [A-Za-z0-9+/]{16,8192}={0,3}$/;
-const PASSWORD_PROMPT = /[Pp]assword[^\r\n]*:\s*$/;
 const DEFAULT_TIMEOUT_MS = 30_000;
-/** Enough to find the markers and ssh's error texts; a machine cannot make neo keep more. */
-const KEEP_CHARS = 32_768;
 
 /**
  * Runs on the machine as its user, started as `sh -c <script> neo-enrol <public key> <tmux settings>`: the data arrives
@@ -210,45 +208,18 @@ export async function enrolVm(options: EnrolOptions): Promise<EnrolResult> {
 
 	const files = await identity.open({ host: alias, port: 22, user });
 	try {
-		let secret: string | null = options.password;
-		let output = "";
-		let sawPrompt = false;
-		let rejected = false;
-		const pty = spawnPty(
-			"ssh",
-			enrolArgs({ user, ip: machine.ip, alias }, files.knownHostsFile, remote),
-			// No SSH_ASKPASS, no secret: the password goes in through the terminal, once.
-			{ PATH: process.env.PATH ?? "/usr/bin:/bin", TERM: "dumb", LANG: "C" },
-		);
-		const code = await new Promise<number | null>((resolve) => {
-			const timer = setTimeout(() => {
-				pty.kill();
-				resolve(null);
-			}, timeoutMs);
-			pty.onData((chunk) => {
-				output = (output + chunk).slice(-KEEP_CHARS);
-				// Asked again after the one answer (ssh falls back to keyboard-interactive): the password was wrong.
-				// Never answer twice.
-				if (secret === null && sawPrompt && PASSWORD_PROMPT.test(output)) {
-					rejected = true;
-					pty.kill();
-					return;
-				}
-				if (secret !== null && PASSWORD_PROMPT.test(output)) {
-					pty.write(`${secret}\n`);
-					secret = null;
-					sawPrompt = true;
-					output = "";
-				}
-			});
-			pty.onExit((exit) => {
-				clearTimeout(timer);
-				resolve(exit);
-			});
+		// The password goes into ssh's own prompt, once; `text` has no trace of it (see `runWithPassword`).
+		const { code, text, sawPrompt, rejected } = await runWithPassword({
+			spawnPty,
+			file: "ssh",
+			args: enrolArgs(
+				{ user, ip: machine.ip, alias },
+				files.knownHostsFile,
+				remote,
+			),
+			password: options.password,
+			timeoutMs,
 		});
-		secret = null;
-		// Should the terminal have echoed the password, nothing below may carry it.
-		const text = output.split(options.password).join("").replaceAll("\r", "");
 
 		if (isHostKeyChanged(text))
 			throw new NeoError(
