@@ -1107,6 +1107,27 @@ describe("a note on a single backup", () => {
 		},
 	);
 
+	it("does not say that a stack's copy before an update goes when it is given back to the next update", async () => {
+		api.backups.items.runs.query.mockResolvedValue([
+			run({
+				id: "r-1",
+				itemId: "stack-s1",
+				trigger: "pre-update",
+				keep: "forever",
+			}),
+		]);
+		const tab = await open();
+		await userEvent.click(
+			await within(tab).findByRole("button", { name: /^Add the note/ }),
+		);
+		const dialog = await screen.findByRole("dialog", { name: "Add note" });
+		await userEvent.selectOptions(
+			within(dialog).getByRole("combobox", NOTE_KEEP),
+			"auto",
+		);
+		expect(within(dialog).queryByText(/with the next backup/)).toBeNull();
+	});
+
 	it("does not say that a backup goes when no clean-up gets to it", async () => {
 		api.backups.items.runs.query.mockResolvedValue([
 			run({

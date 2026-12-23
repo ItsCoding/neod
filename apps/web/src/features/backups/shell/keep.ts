@@ -64,7 +64,8 @@ export function goesSoon(
 	const days = BACKUP_KEEP_DAYS[choice];
 	if (days !== undefined)
 		return run.startedAt + days * DAY_MS <= now ? "goes" : null;
-	if (choice !== "auto") return null;
+	// back to "until a later update replaces it": no backup's clean-up removes such a copy
+	if (choice !== "auto" || run.trigger === "pre-update") return null;
 	if (run.trigger === "manual")
 		return spanEnd(run.startedAt, retention) <= now ? "may" : null;
 	// back to the rule from a time of its own: the rule may have no place for it
