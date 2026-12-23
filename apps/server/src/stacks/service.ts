@@ -37,6 +37,7 @@ import {
 	type FilesRestorePlanInput,
 	type FilesStatus,
 	hideUserinfo,
+	mapRiskValue,
 	NeoError,
 	ONESHOT_LABEL,
 	type PathEntry,
@@ -922,11 +923,14 @@ export class StackService {
 		approval: NonNullable<StackRow["approval"]>,
 	): NonNullable<StackRow["approval"]> {
 		const seal = serverSeal(this.opts.secrets, this.env.secretValues(row));
+		// the value alone: a code or a service name is never a secret, and hidden it is another setting
+		const hidden = (key: string) =>
+			mapRiskValue(key, (_code, value) => seal.hide(value));
 		return {
 			...approval,
-			details: approval.details.map((key) => seal.hide(key)),
+			details: approval.details.map(hidden),
 			...(approval.allowed
-				? { allowed: approval.allowed.map((key) => seal.hide(key)) }
+				? { allowed: approval.allowed.map(hidden) }
 				: {}),
 		};
 	}

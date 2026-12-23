@@ -439,3 +439,26 @@ describe("a rollback to a revision of an older neod", () => {
 		]);
 	});
 });
+
+describe("an approval the file no longer needs", () => {
+	test("says that nothing needs approval, and leaves none", async () => {
+		await allowed();
+		await save("app", file(web(PRIVILEGED + PID)));
+		await auto("app");
+		const token = waiting("app")?.token ?? "";
+		await save("app", file(web(PRIVILEGED)));
+		const done = await ended(
+			"app",
+			await h.service.approve({
+				name: "app",
+				opId: opId(),
+				acknowledge: ["pid_host"],
+				token,
+			}),
+		);
+		expect(done.message).toBe(
+			"nothing in this revision needs your approval any more; deploy it",
+		);
+		expect(waiting("app")).toBeNull();
+	});
+});

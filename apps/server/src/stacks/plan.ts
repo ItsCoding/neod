@@ -499,9 +499,13 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 				{ approval: added.length > 0 ? waiting() : null },
 				deps.clock(),
 			);
+			const next =
+				p.trigger === "rollback" ? "roll back again" : "deploy it";
 			throw new NeoError(
 				"INVALID",
-				"the revision changed since you looked at it; review it again",
+				added.length > 0
+					? "the revision changed since you looked at it; review it again"
+					: `nothing in this revision needs your approval any more; ${next}`,
 			);
 		}
 		const missing = codesOf(added).filter((f) => !p.acknowledge.includes(f));

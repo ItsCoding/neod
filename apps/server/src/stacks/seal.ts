@@ -1,5 +1,6 @@
 // What a risk key is made with. A value may hold a password, so no key spells it out or carries a plain hash of it.
 import { createHmac, randomBytes } from "node:crypto";
+import { NeoError } from "@neo/shared";
 import { ValueRedactor } from "../jobs/redact.js";
 import type { SecretStore } from "../secrets/store.js";
 
@@ -33,7 +34,19 @@ const sealOf = (
 export const serverSeal = (
 	store: Pick<SecretStore, "mac">,
 	secrets: readonly string[],
-): Seal => sealOf((data) => store.mac(PURPOSE, data), secrets);
+): Seal =>
+	sealOf((data) => {
+		try {
+			return store.mac(PURPOSE, data);
+		} catch (error) {
+			if (!(error instanceof NeoError) || error.code !== "UNAVAILABLE")
+				throw error;
+			throw new NeoError(
+				"UNAVAILABLE",
+				"neod's secret key is not loaded, so a setting whose value is kept secret cannot be approved or deployed. Restore the key, or take the setting out of the compose file.",
+			);
+		}
+	}, secrets);
 
 const PROCESS_KEY = randomBytes(32);
 

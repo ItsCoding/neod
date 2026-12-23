@@ -374,3 +374,65 @@ describe("what an older neod stored", () => {
 		expect(done.revision?.result).toBe("succeeded");
 	});
 });
+
+describe("a secret variable with an everyday value", () => {
+	const SHARE = `services:
+  web:
+    image: busybox:1.36
+    network_mode: host
+    volumes:
+      - share:/share
+volumes:
+  share:
+    driver_opts:
+      type: cifs
+      o: addr=192.168.1.9,username=media,password=Zq7,file_mode=0660,vers=3.0
+      device: //192.168.1.9/share
+`;
+
+	test.each([
+		"user",
+		"file",
+		"mode",
+		"addr",
+		"username",
+		"host",
+		"network",
+		"volume",
+		"true",
+	])("%s: the approval names its settings and can be given", async (value) => {
+		await create(SHARE, value);
+		expect((await auto())?.result).toBe("needs-approval");
+		const detail = await h.service.get("app");
+		for (const key of detail?.approval?.details ?? [])
+			expect(key).toMatch(
+				/^(network_mode_host\|web\||volume_mount\|\(project\)\|)/,
+			);
+		const done = await approve(detail?.approval?.token ?? "", [
+			"network_mode_host",
+			"volume_mount",
+		]);
+		expect(done.message).not.toContain("review it again");
+		expect(done.revision?.result).toBe("succeeded");
+	});
+});
+
+describe("a server without its secret key", () => {
+	test("says what is missing for a setting it cannot keep", async () => {
+		await h.close();
+		h = stackHarness({ key: null });
+		await h.jobs.startup();
+		await expect(
+			h.service.validate({
+				name: "app",
+				text: `services:
+  web:
+    image: busybox:1.36
+    volumes: ["share:/share"]
+volumes:
+  share: { driver: rclone, driver_opts: { pass: Zq7 } }
+`,
+			}),
+		).rejects.toThrow(/secret key.*cannot be approved/);
+	});
+});
