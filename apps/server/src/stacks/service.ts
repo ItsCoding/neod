@@ -61,6 +61,12 @@ import { OpQueue } from "../ops/queue.js";
 import { defaultLabel } from "../publishing/routes.js";
 import type { SecretStore } from "../secrets/store.js";
 import {
+	frozenModel,
+	modelKeys,
+	notAllowed,
+	revisionModel,
+} from "./allowed.js";
+import {
 	type AnalyzeContext,
 	analyzeCompose,
 	externalInventory,
@@ -110,11 +116,14 @@ import {
 	DIRECTORY_ROOTS,
 } from "./paths.js";
 import {
-	acknowledgeable,
 	DEFAULT_POLICY,
+	type Footprint,
 	homeRefsOf,
 	inStackFolder,
+	type PanelMount,
 	type Policy,
+	type RiskFlag,
+	riskKey,
 } from "./risk.js";
 import type { StorageGates } from "./storage-gate.js";
 import {
@@ -1169,7 +1178,7 @@ export class StackService {
 	) => Promise<void> | void;
 	/**
 	 * The first deploy of a new stack (a job). The ticks of the wizard's Review step go with a pasted file; what they do
-	 * not cover, and any risk of a git stack, waits for the owner. Without ticks a risky file or folder fails there.
+	 * not cover, and any risk of a git or folder stack, waits for the owner. Without ticks a risky file fails there.
 	 */
 	startCreateDeploy?: (
 		row: StackRow,
@@ -1471,7 +1480,17 @@ export class StackService {
 							() => undefined,
 						),
 			});
-			const { flags: _flags, ...found } = result;
+			const { flags, ...found } = result;
+			const allowed = row
+				? await this.allowedOf(row, flags, {
+						work,
+						directory,
+						root: projectRoot ?? directory,
+						home: home?.folder,
+						others,
+						panel,
+					})
+				: undefined;
 			const refusals = far
 				? asIssues(
 						boxStackRules(interpolated.model, directory, {
@@ -1484,6 +1503,7 @@ export class StackService {
 				...found,
 				ok: found.ok && refusals.length === 0,
 				issues: [...refusals, ...found.issues],
+				...(allowed ? { allowed } : {}),
 				// a new file is checked in a private folder: its keys name the stack's own folder by a word, so that the
 				// deploy can compare the ticks of the wizard's Review step with what it finds
 				...(!row && source.kind === "inline"
@@ -1507,6 +1527,71 @@ export class StackService {
 		} finally {
 			rmSync(work, { recursive: true, force: true });
 		}
+	}
+
+	/**
+	 * Which of the flags of a check of `row` its deployed revision was allowed already (the editor's check shows them
+	 * without a tick). The same rule as the deploy's.
+	 */
+	private async allowedOf(
+		row: StackRow,
+		flags: RiskFlag[],
+		o: {
+			work: string;
+			/** Where the check resolved relative paths, and the folder they must stay in. */
+			directory: string;
+			root: string;
+			home: string | undefined;
+			others: Footprint[];
+			panel: PanelMount[];
+		},
+	): Promise<string[] | undefined> {
+		const deployed =
+			row.deployedRev === null
+				? null
+				: this.store.revision(row.id, row.deployedRev);
+		if (!deployed) return undefined;
+		const far = isElsewhere(row);
+		// the check of a stack on another box runs in a private folder: its own folder is named by a word on both sides
+		const folder = this.layoutOf(row).projectDir;
+		const here = (key: string) =>
+			far ? (inStackFolder([key], o.directory)[0] as string) : key;
+		const there = (keys: string[]) =>
+			far ? inStackFolder(keys, folder) : keys;
+		const judged = flags
+			.filter((f) => f.code !== "published_ports")
+			.map((f) => ({ ...f, detail: here(f.detail) }));
+		const policy = this.opts.policy ?? DEFAULT_POLICY;
+		const asked = await notAllowed(judged, there(deployed.riskKeys), async () =>
+			there(
+				await modelKeys(
+					far
+						? await revisionModel({
+								row,
+								revision: deployed,
+								compose: this.opts.docker.compose,
+								env: this.env,
+								work: join(o.work, "running"),
+								folder,
+							})
+						: frozenModel(this.layoutOf(row)),
+					{
+						docker: this.opts.docker,
+						dirs: far
+							? { root: folder, base: folder }
+							: { root: o.root, base: o.directory },
+						policy: { ...policy, ...(o.home ? { home: o.home } : {}) },
+						others: o.others,
+						panel: o.panel,
+					},
+				),
+			),
+		);
+		return flags
+			.filter((f) => f.code !== "published_ports")
+			.flatMap((f, i) =>
+				asked.includes(riskKey(judged[i] as RiskFlag)) ? [] : [riskKey(f)],
+			);
 	}
 
 	/** The env files `validate` interpolates with, in its private folder: plain values, and secrets when the key is loaded. */
@@ -1925,10 +2010,10 @@ export class StackService {
 						"NOT_FOUND",
 						`The stack ${input.name} has no revision ${input.rev}`,
 					);
-				// What the owner acknowledged for that revision is acknowledged again; anything else is a new risk.
+				// What the owner allowed for that revision is allowed again; anything else waits for them.
 				return this.deployer.start(row, {
 					trigger: "rollback",
-					acknowledge: acknowledgeable(target.risks),
+					acknowledge: [],
 					fromRev: input.rev,
 				});
 			},
@@ -1951,11 +2036,13 @@ export class StackService {
 						"CONFLICT",
 						"A different revision is waiting for approval now; look at it first",
 					);
+				const again = row.approval.again;
 				return this.deployer.start(row, {
-					trigger: "approval",
+					trigger: again?.rollback ? "rollback" : "approval",
 					acknowledge: input.acknowledge,
 					commit: row.approval.commit,
 					approvalToken: row.approval.token,
+					...(again ? { fromRev: again.fromRev } : {}),
 				});
 			},
 		);

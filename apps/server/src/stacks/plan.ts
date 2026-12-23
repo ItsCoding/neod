@@ -1,10 +1,11 @@
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import type { ComposeModel, DockerDriver } from "@neo/host";
 import {
 	type BoxId,
 	NeoError,
 	RISK_TEXT,
 	type RiskCode,
+	riskValueText,
 	type StackApplyInput,
 	type StackApplyWire,
 	type StackCheck,
@@ -17,6 +18,12 @@ import { Registries, registryLogins } from "../docker/registries.js";
 import type { StackDeployParams } from "../jobs/kinds/stack-deploy.js";
 import type { ValueRedactor } from "../jobs/redact.js";
 import { publishedServices } from "../publishing/routes.js";
+import {
+	frozenModel,
+	modelKeys,
+	notAllowed,
+	revisionModel,
+} from "./allowed.js";
 import { analyzeCompose, externalInventory } from "./analyze.js";
 import { PREPARE, type StepSink, stepper, VALIDATE, WRITE } from "./apply.js";
 import {
@@ -61,7 +68,6 @@ import {
 	approvalToken,
 	codesOf,
 	crossKeys,
-	newRisks,
 	policyFrom,
 	riskKey,
 	TOP_LEVEL,
@@ -344,6 +350,13 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 	}
 	// fail closed: an external network or volume that cannot be looked at is not joined
 	const existing = await externalInventory(model, box?.docker ?? docker);
+	const policy = policyFrom({
+		projects: deps.roots.projects,
+		proxySubnet: deps.proxySubnet,
+		lanSubnet: deps.lanSubnet,
+		dockerPool: deps.dockerPool,
+	});
+	const others = await footprints(false);
 	const analysis = analyzeCompose(model, {
 		projectDir: at.projectDir,
 		baseDir: at.composeDir,
@@ -356,17 +369,12 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		},
 		existing,
 		strictExternal: true,
-		others: await footprints(false),
+		others,
 		panel: mine,
 		home: p.home ?? null,
 		homeDown: p.homeDown === true,
 		strictHome: true,
-		policy: policyFrom({
-			projects: deps.roots.projects,
-			proxySubnet: deps.proxySubnet,
-			lanSubnet: deps.lanSubnet,
-			dockerPool: deps.dockerPool,
-		}),
+		policy,
 	});
 	const failure = analysis.issues.find((i) => i.severity === "error");
 	if (failure)
@@ -391,16 +399,72 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 	const beyondReview = p.reviewed
 		? unreviewed(riskKeys, p.reviewed, p.acknowledge, at.projectDir)
 		: [];
+	// What the owner allowed this stack before and is unchanged stays allowed; `added` is what is asked for.
+	const deployed =
+		row.deployedRev === null ? null : store.revision(row.id, row.deployedRev);
+	let added = riskKeys;
+	if (deployed) {
+		let running: Promise<string[]> | undefined;
+		const runs = () => {
+			running ??= (async () =>
+				modelKeys(
+					box
+						? await revisionModel({
+								row,
+								revision: deployed,
+								compose,
+								env: e.env,
+								work: join(e.work, "running"),
+								folder: at.projectDir,
+							})
+						: frozenModel(layout),
+					{
+						docker: box?.docker ?? docker,
+						dirs: { root: at.projectDir, base: at.composeDir },
+						policy: { ...policy, ...(p.home ? { home: p.home.folder } : {}) },
+						others,
+						panel: mine,
+					},
+				))();
+			return running;
+		};
+		added = await notAllowed(analysis.flags, deployed.riskKeys, runs);
+	}
+	// A rollback may also do what the revision it goes back to was allowed; the files and variables are that revision's.
+	const target =
+		p.trigger === "rollback" && p.fromRev !== undefined
+			? store.revision(row.id, p.fromRev)
+			: null;
+	if (target) {
+		const beyond = await notAllowed(
+			analysis.flags,
+			target.riskKeys,
+			async () => riskKeys,
+		);
+		added = added.filter((key) => beyond.includes(key));
+	}
+	/** What waits for the owner: the new settings to tick, and the ones that are allowed already. */
+	const waiting = (): NonNullable<StackRow["approval"]> => ({
+		commit: commit ?? null,
+		risks: codesOf(added),
+		details: added,
+		allowed: riskKeys.filter((key) => !added.includes(key)),
+		token,
+		at: deps.clock(),
+		...(p.fromRev === undefined
+			? {}
+			: {
+					again: { fromRev: p.fromRev, rollback: p.trigger === "rollback" },
+				}),
+	});
+	const approving = p.trigger === "approval" || p.approvalToken !== undefined;
 	if (
-		AUTO_TRIGGERS.includes(p.trigger) ||
-		p.gateDetails ||
-		beyondReview.length > 0
+		!approving &&
+		(AUTO_TRIGGERS.includes(p.trigger) ||
+			p.trigger === "rollback" ||
+			p.gateDetails ||
+			beyondReview.length > 0)
 	) {
-		const deployed =
-			row.deployedRev === null
-				? []
-				: (store.revision(row.id, row.deployedRev)?.riskKeys ?? []);
-		const added = newRisks(riskKeys, deployed);
 		if (added.length > 0) {
 			let note = `needs approval: ${codesOf(added).join(", ")}`;
 			// the log says what the ticks did not cover; the approval below asks for all of it, nothing being allowed yet
@@ -408,19 +472,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 			for (const line of approvalLines(asked)) log(line);
 			const notBack = await e.guard.putBack();
 			if (notBack) note = `${note}; ${notBack}`.slice(0, MAX_NOTE);
-			store.update(
-				row.id,
-				{
-					approval: {
-						commit: commit ?? null,
-						risks: codesOf(added),
-						details: added,
-						token,
-						at: deps.clock(),
-					},
-				},
-				deps.clock(),
-			);
+			store.update(row.id, { approval: waiting() }, deps.clock());
 			return {
 				kind: "approval",
 				note,
@@ -430,13 +482,24 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 			};
 		}
 	} else {
-		// The owner approved one revision (commit, compose text and flags); anything else is a new look.
-		if (p.trigger === "approval" && p.approvalToken !== token)
+		// The owner approved one revision (commit, compose text and flags) and the ticks shown with it; anything else is
+		// a new look, at what is there now.
+		if (
+			approving &&
+			(p.approvalToken !== token ||
+				added.some((key) => !row.approval?.details.includes(key)))
+		) {
+			store.update(
+				row.id,
+				{ approval: added.length > 0 ? waiting() : null },
+				deps.clock(),
+			);
 			throw new NeoError(
 				"INVALID",
 				"the revision changed since you looked at it; review it again",
 			);
-		const missing = flags.filter((f) => !p.acknowledge.includes(f));
+		}
+		const missing = codesOf(added).filter((f) => !p.acknowledge.includes(f));
 		if (missing.length > 0)
 			throw new NeoError(
 				"INVALID",
@@ -464,7 +527,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 	if (fresh.length > 0)
 		throw new NeoError(
 			"CONFLICT",
-			`another stack changed while this one was being checked (${fresh.map((k) => k.split("|").slice(2).join("|")).join("; ")}); deploy again`,
+			`another stack changed while this one was being checked (${fresh.map(riskValueText).join("; ")}); deploy again`,
 		);
 	// The first line of the log is the exact command, so the owner can run it by hand.
 	if (box) log(`On ${box.name}:`);

@@ -366,6 +366,8 @@ export const ComposeCheck = z.object({
 	risks: z.array(RiskCode),
 	/** Every flag the deploy will ask for as `code|service|detail` (the codes alone hide which path or stack it is about). */
 	riskKeys: z.array(z.string()).optional(),
+	/** Those of `riskKeys` the deployed revision of this stack was allowed already: they need no tick. */
+	allowed: z.array(z.string()).optional(),
 });
 export type ComposeCheck = z.infer<typeof ComposeCheck>;
 
@@ -459,6 +461,8 @@ export const StackDetail = Stack.extend({
 			risks: z.array(RiskCode),
 			/** `code|service|detail` of what is new. */
 			details: z.array(z.string()),
+			/** Those of the waiting revision that are allowed already: shown without a tick. */
+			allowed: z.array(z.string()).optional(),
 			/** Identifies the revision (commit, compose text, flags) that waits; `approve` must send it back. */
 			token: z.string(),
 			at: EpochMs,

@@ -38,8 +38,12 @@ const Approval = z.object({
 	risks: z.array(z.string()),
 	/** `code|service|detail` of what is new; the owner approves exactly this. */
 	details: z.array(z.string()).default([]),
+	/** The settings of that revision the owner allowed before: shown, not ticked. */
+	allowed: z.array(z.string()).default([]),
 	/** Hash of commit, compose text and details: what the owner looked at. */
 	token: z.string().default(""),
+	/** The waiting deploy is of an earlier revision (a rollback, an image update), not of the stack's files as they are. */
+	again: z.object({ fromRev: z.number(), rollback: z.boolean() }).optional(),
 	at: z.number(),
 });
 const Direct = z.object({
@@ -68,8 +72,10 @@ export interface StackRow {
 		commit: string | null;
 		risks: RiskCode[];
 		details: string[];
+		allowed?: string[];
 		token: string;
 		at: number;
+		again?: { fromRev: number; rollback: boolean } | undefined;
 	} | null;
 	direct: z.infer<typeof Direct> | null;
 	createdAt: number;

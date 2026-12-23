@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { CreateStackInput, RiskCode } from "@neo/shared";
+import { type CreateStackInput, type RiskCode, riskDetail } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	inlineInput,
@@ -125,7 +125,7 @@ describe("create with the ticks of the Review step", () => {
 		expect(done.revision?.result).toBe("needs-approval");
 		expect(done.containers).toEqual([]);
 		expect(done.row.approval?.details).toEqual([
-			"bind_outside_roots|web|/opt/another",
+			`bind_outside_roots|web|${riskDetail("/opt/another", { level: "write" })}`,
 		]);
 		expect(logOf(done.jobId)).toContain(
 			"web: Mounts a host folder outside the stack folders",
@@ -147,7 +147,7 @@ describe("create with the ticks of the Review step", () => {
 		);
 		const review = await reviewed(compose, "bind_outside_roots");
 		expect(review.riskKeys).toEqual([
-			"bind_outside_roots|web|nested:(stack folder)>(stack folder)/site.conf",
+			`bind_outside_roots|web|${riskDetail("nested:(stack folder)>(stack folder)/site.conf", { level: "read" })}`,
 		]);
 		const done = await created("web", { compose, review });
 		expect(done.revision?.result).toBe("succeeded");

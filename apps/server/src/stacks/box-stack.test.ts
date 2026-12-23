@@ -286,6 +286,57 @@ describe("a stack on another box", () => {
 		});
 	});
 
+	const RECORDER =
+		"services:\n  web:\n    image: traefik/whoami:latest\n    privileged: true\n";
+	const save = async (text: string) => {
+		const current = await service().composeGet("web");
+		await service().composeSave({
+			name: "web",
+			text,
+			baseSha256: current.sha256,
+		});
+	};
+
+	test("what was allowed there stays allowed: only what a change adds needs a tick", async () => {
+		await service().create(boxInput("web", { compose: RECORDER }));
+		await deploy("web", ["privileged"] as never[]);
+		// the same file again, by hand: nothing to tick
+		expect((await deploy()).revision).toMatchObject({ result: "succeeded" });
+
+		await save(`${RECORDER}    pid: host\n`);
+		const check = await service().validate({
+			name: "web",
+			text: `${RECORDER}    pid: host\n`,
+		});
+		expect(check.allowed).toEqual(["privileged|web|true"]);
+		expect((await deploy()).revision?.note).toBe(
+			"acknowledge pid_host (on box-2)",
+		);
+		expect(
+			(await deploy("web", ["pid_host"] as never[])).revision,
+		).toMatchObject({ result: "succeeded", risks: ["privileged", "pid_host"] });
+	});
+
+	// the state of this server holds no model of an app on another box: it is made again from the deployed revision
+	test("an approval of an older neod counts for what that revision asks for, and no more", async () => {
+		const network = (parent: string) =>
+			`services:\n  web:\n    image: traefik/whoami:latest\n    networks: [lan]\nnetworks:\n  lan:\n    driver: macvlan\n    driver_opts:\n      parent: ${parent}\n`;
+		await service().create(boxInput("web", { compose: network("eth0") }));
+		await deploy("web", ["network_driver"] as never[]);
+		const older = [
+			"network_driver|(project)|lan:driver=macvlan",
+			"network_driver|(project)|lan:opts=parent",
+		];
+		service().store.updateRevision(rowOf().id, 1, { riskKeys: older });
+		expect((await deploy()).revision).toMatchObject({ result: "succeeded" });
+
+		service().store.updateRevision(rowOf().id, 2, { riskKeys: older });
+		await save(network("eth1"));
+		expect((await deploy()).revision?.note).toBe(
+			"acknowledge network_driver (on box-2)",
+		);
+	});
+
 	test.each([
 		["as shown: it runs there", undefined, "succeeded", ["web"]],
 		// the code was ticked, the capability was not the one shown

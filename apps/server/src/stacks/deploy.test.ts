@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import type { RiskCode } from "@neo/shared";
+import { riskDetail } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { publicHostname, stackExposure, stackMount } from "../db/schema.js";
@@ -1061,7 +1062,7 @@ describe("approval gate", () => {
 		await over(h.service.store.latestRevision(row.id)?.jobId ?? "");
 		expect(revision(row, 3)).toMatchObject({ result: "needs-approval" });
 		expect(h.service.store.byName("binds")?.approval?.details).toEqual([
-			"bind_outside_roots|b|/opt/two",
+			`bind_outside_roots|b|${riskDetail("/opt/two", { level: "write" })}`,
 		]);
 	});
 
