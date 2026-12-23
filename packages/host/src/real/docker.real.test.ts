@@ -164,18 +164,11 @@ describe.skipIf(skipRealHost)("docker driver on a real host", () => {
 			expect(
 				(await driver.images()).some((i) => i.repoTags.includes(AUTH_REF)),
 			).toBe(true);
-			// no `auths` in the config directory of the server, and no per-call directory left on either side
-			// Status 1 and no message is grep having looked and found nothing; 2 would be grep not having looked. A target without
-			// an install may have no such directory, and then nothing can have landed in it: that is the `else`.
-			const found = run(
-				[
-					"bash",
-					"-c",
-					"if [ -e /var/lib/neo/docker ]; then grep -rl auths /var/lib/neo/docker; else exit 1; fi",
-				],
-				"neo",
-			);
-			expect(found).toEqual({ status: 1, out: "", err: "" });
+			// no `auths` in the config directory of the server, and no per-call directory left on either side. Stage 72 makes
+			// the directory; status 1 and no message is grep having looked there and found nothing.
+			expect(
+				run(["grep", "-rl", "auths", "/var/lib/neo/docker"], "neo"),
+			).toEqual({ status: 1, out: "", err: "" });
 			expect(
 				readdirSync(tmpdir()).filter((n) => n.startsWith("neo-docker-")),
 			).toEqual(before);
