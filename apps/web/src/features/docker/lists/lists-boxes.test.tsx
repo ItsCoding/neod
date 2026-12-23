@@ -995,3 +995,41 @@ describe("what the texts say with a second box", () => {
 		expect(mocks.stream).not.toHaveBeenCalled();
 	});
 });
+
+describe("an entry of another box that is no longer what the dialog showed", () => {
+	it("stops nothing when a container is gone from a box that is online", async () => {
+		const queryClient = renderPage(<ContainersPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await screen.findByText("web-far");
+		await select("web-far");
+		const dialog = await bulkStop();
+		mocks.containers.mockResolvedValue([CONTAINERS[0], CONTAINERS[2]]);
+		await act(() => queryClient.refetchQueries());
+		const confirm = () =>
+			within(dialog).getByRole("button", { name: "Stop 1 container" });
+		await waitFor(() => expect(isOff(confirm())).toBe(true));
+		expect(dialog.textContent).toContain(
+			"web-far (box-2) changed since this was opened. Nothing is done.",
+		);
+	});
+
+	it("prunes nothing when the box is removed under the dialog", async () => {
+		const queryClient = renderPage(<ImagesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await userEvent.click(screen.getByRole("button", { name: "Prune unused" }));
+		await screen.findByRole("dialog");
+		queryClient.removeQueries({ queryKey: ["docker", "images"], exact: true });
+		mocks.boxesList.mockResolvedValue([LOCAL]);
+		mocks.images.mockResolvedValue([IMAGES[0]]);
+		await act(() => queryClient.refetchQueries());
+		const confirm = () =>
+			within(screen.getByRole("dialog")).getByRole("button", {
+				name: "Prune 2 images",
+			});
+		await waitFor(() => expect(isOff(confirm())).toBe(true));
+		expect(screen.getByRole("dialog").textContent).toContain(
+			"The images of another computer changed since this was opened. Nothing is pruned.",
+		);
+		expect(mocks.imagePrune).not.toHaveBeenCalled();
+	});
+});
