@@ -406,7 +406,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 	const deployed =
 		row.deployedRev === null ? null : store.revision(row.id, row.deployedRev);
 	let added = riskKeys;
-	if (deployed) {
+	if (deployed && added.length > 0) {
 		let running: Promise<string[]> | undefined;
 		const runs = () => {
 			running ??= (async () =>
@@ -438,7 +438,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		p.trigger === "rollback" && p.fromRev !== undefined
 			? store.revision(row.id, p.fromRev)
 			: null;
-	if (target) {
+	if (target && added.length > 0) {
 		const beyond = await notAllowed(
 			analysis.flags,
 			target.riskKeys,
