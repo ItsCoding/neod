@@ -467,7 +467,7 @@ export class BackupService {
 			level: "warn" as const,
 			title: "A backup layer no machine uses holds data",
 			detail:
-				`${volume} in the machine pool holds data written while a machine was backed up, and no machine uses it now. It may be a leftover of a merge that did finish, or hold writes that are nowhere else. neod keeps it; check the machine, then remove it yourself`.slice(
+				`${volume} is left from a backup and no machine uses it. Often it is a copy that was merged already. Look in the machine whose disk the name starts with: are your newest files there? If not, keep this file, they may be in it. If yes, remove it in Terminal: sudo virsh -c qemu:///system vol-delete --pool neo-vms ${volume}`.slice(
 					0,
 					500,
 				),
@@ -482,7 +482,11 @@ export class BackupService {
 				id: "vm-backup-layers-unknown",
 				level: "warn",
 				title: "neod cannot look for backup layers that were left behind",
-				detail: `${this.layersUnknown.replace(/\.$/, "").slice(0, 380)}. A machine may still run on one. neod looks again every minute`,
+				detail:
+					`neod could not ask which machines still run on a backup's working layer. Nothing was changed, and it asks again every minute. If this message stays, restart the server. If it is still there after that, this is what is broken: ${this.layersUnknown}`.slice(
+						0,
+						500,
+					),
 				href: "/backups",
 			},
 		];

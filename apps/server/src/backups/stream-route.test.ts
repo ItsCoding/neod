@@ -387,7 +387,7 @@ describe("layers a backup left behind", () => {
 			id: `vm-backup-layer-kept:${STRAY}`,
 			level: "warn",
 			title: "A backup layer no machine uses holds data",
-			detail: `${STRAY} in the machine pool holds data written while a machine was backed up, and no machine uses it now. It may be a leftover of a merge that did finish, or hold writes that are nowhere else. neod keeps it; check the machine, then remove it yourself`,
+			detail: `${STRAY} is left from a backup and no machine uses it. Often it is a copy that was merged already. Look in the machine whose disk the name starts with: are your newest files there? If not, keep this file, they may be in it. If yes, remove it in Terminal: sudo virsh -c qemu:///system vol-delete --pool neo-vms ${STRAY}`,
 			href: "/backups",
 		});
 		remove.mockResolvedValue("used");
@@ -404,7 +404,13 @@ describe("layers a backup left behind", () => {
 		await rig.backups.recoverOverlays();
 		expect(look).toHaveBeenCalledTimes(1);
 		// a machine may sit on a layer that nobody looks for: said on Home, not only in the log
-		expect(items()).toContain("vm-backup-layers-unknown");
+		expect(rig.backups.attention()).toContainEqual(
+			expect.objectContaining({
+				id: "vm-backup-layers-unknown",
+				detail:
+					"neod could not ask which machines still run on a backup's working layer. Nothing was changed, and it asks again every minute. If this message stays, restart the server. If it is still there after that, this is what is broken: libvirt is away",
+			}),
+		);
 		await vi.advanceTimersByTimeAsync(60_000);
 		expect(look).toHaveBeenCalledTimes(2);
 		expect(items()).not.toContain("vm-backup-layers-unknown");

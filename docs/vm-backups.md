@@ -55,13 +55,22 @@ for that (nothing in it runs) and turned off again.
 
 neod removes a layer only when libvirt says that no machine uses it and no snapshot call can still be running for it. A
 layer that no machine uses is removed only if nothing was ever written into it, and only after it stayed unused for an hour.
-One that holds data is kept, and Home says "A backup layer no machine uses holds data". That can be a copy that was merged
-already (neod was stopped before it removed the file), so check the machine before you remove it. When libvirt cannot say
-which layers were left behind, Home says "neod cannot look for backup layers that were left behind".
+One that holds data is kept, and Home says "A backup layer no machine uses holds data". That is often a copy that was merged
+already (neod was stopped before it removed the file, or libvirt could not say what another machine uses). Look in the
+machine that your newest files are there, then remove it: `sudo virsh -c qemu:///system vol-delete --pool neo-vms <file>`.
+When libvirt cannot say which layers were left behind, Home says "neod cannot look for backup layers that were left behind".
 
-Do not take or delete snapshots of a machine by hand (`virsh`) while it is being backed up. A snapshot made then lives in
-the working layer, so neod does not merge it: delete that snapshot (`virsh snapshot-delete <machine> <snapshot>`) and the
-merge happens within an hour. A layer that was merged by hand while the backup read the disks makes the backup fail.
+Do not take or delete snapshots of a machine by hand (`virsh`) while it is being backed up. neod does not merge a layer that
+such a snapshot depends on, and Home says why:
+
+- A snapshot inside the layer (`virsh snapshot-create-as` without `--disk-only`): delete it
+  (`virsh snapshot-delete <machine> <snapshot>`).
+- A snapshot in a file of its own (`--disk-only`): merge that file first, while the machine runs
+  (`virsh blockcommit <machine> <disk> --shallow --active --pivot --wait`), then take the snapshot off the list
+  (`virsh snapshot-delete <machine> <snapshot> --metadata`).
+
+neod then merges its layer within an hour. A layer that was merged by hand while the backup read the disks, also the layer of
+one disk only, makes the backup fail.
 
 While a merge is not possible, Home says "neod could not merge the backup layer of <machine>", and new backups, moves,
 exports and restores of that machine wait. So does deleting the machine while keeping its disks, because what it wrote since
