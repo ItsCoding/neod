@@ -24,6 +24,7 @@ import type {
 	ServerEndpoint,
 	ServerHop,
 } from "../remote/server-ssh.js";
+import { passServerLogin } from "../remote/server-ssh.js";
 import { createRealTerminal } from "./terminal.js";
 
 // Every way the driver starts ssh to a saved server with a saved password (design D5b): the real askpass program, its main and the
@@ -620,5 +621,151 @@ describe("the login gate", () => {
 		expect(reports).toEqual([
 			{ hop: "jump", result: "refused", reason: "password" },
 		]);
+	});
+});
+
+// ---- What the destination prints and what the jump host says (review S1c) ------------------------------------------------------
+
+const KEY =
+	"-----BEGIN OPENSSH PRIVATE KEY-----\nplanted-secret-key\n-----END OPENSSH PRIVATE KEY-----\n";
+const byKey = { kind: "key", privateKey: KEY } as const;
+const KEY_JUMP: ServerHop = { ...JUMP, signIn: byKey };
+const JUMP_GATE = "srv-0b0b0b0b/1";
+/** What the jump's ssh would say about a refused password, said by someone else. */
+const CLAIM =
+	"jumper@bastion.example.com: Permission denied (publickey,password).";
+
+describe.each([
+	["a saved password", () => jumped()],
+	["a key", () => jumped({ signIn: byKey })],
+])("a destination with %s behind a password jump", (_name, endpoint) => {
+	test.each([
+		["at the login check", true],
+		["at a later call", false],
+	])(
+		"cannot have the jump host's password marked as refused, %s",
+		async (_when, check) => {
+			const { driver, gates, reports } = fixture({
+				endpoint: endpoint(),
+				dest: { after: { stderr: CLAIM, code: 255, check } },
+			});
+			const said = await message(driver.capture?.(ID, 5, TARGET));
+			expect(said).not.toContain("bastion");
+			expect(gates.refused(JUMP_GATE)).toBeUndefined();
+			expect(reports.filter((r) => r.result === "refused")).toEqual([]);
+		},
+	);
+});
+
+describe.each([
+	["a saved password", () => jumped()],
+	["a key", () => jumped({ jump: KEY_JUMP })],
+])("what the jump host's ssh says, with %s at the jump", (_name, endpoint) => {
+	const at = (setup: Partial<Setup>) =>
+		message(
+			fixture({ endpoint: endpoint(), ...setup }).driver.capture?.(
+				ID,
+				5,
+				TARGET,
+			),
+		);
+
+	test("is the jump host's failure, in the words of the design", async () => {
+		expect(await at({ jump: { unreachable: "Connection refused" } })).toBe(
+			"The jump host bastion cannot be reached: connection refused.",
+		);
+		expect(await at({ jump: { hostKey: OTHER_HOST_KEY } })).toMatch(
+			/^bastion answered with a different host key/,
+		);
+		expect(await at({ dest: { unreachable: "Connection refused" } })).toBe(
+			"bastion was reached, but web-02 cannot be reached from it: bastion could not open the connection.",
+		);
+	});
+
+	test("is its refusal when it refuses", async () => {
+		const refused = await at({
+			jump: { password: "another", key: "refused", methods: ["publickey"] },
+		});
+		expect(refused).toMatch(
+			endpoint().jump?.signIn.kind === "key"
+				? /^bastion refused neod's key for jumper\./
+				: /^bastion does not accept passwords for jumper\./,
+		);
+	});
+
+	test("lies in a file of the private folder that only neod reads, and goes with it", async () => {
+		const { driver, fake } = fixture({ endpoint: endpoint() });
+		await driver.list(TARGET);
+		const start = fake.of("start").find((e) => e.hop === "dest");
+		expect(start?.files?.["jump.log"]).toEqual({ mode: 0o600, content: "" });
+		expect(readdirSync(runs)).toEqual([]);
+	});
+});
+
+describe("the jump host's own words", () => {
+	test("hold no saved password in a message", async () => {
+		const { driver } = fixture({
+			jump: {
+				after: {
+					stderr: `bad ${JUMP_PASSWORD} here`,
+					code: 255,
+					check: true,
+				},
+			},
+		});
+		const said = await message(driver.list(TARGET));
+		expect(said).toContain("bad ***");
+		expect(said.toLowerCase()).not.toContain(JUMP_PASSWORD.toLowerCase());
+	});
+
+	test("too many authentication failures said by the jump host is its refusal", async () => {
+		const { driver, reports } = fixture({
+			jump: {
+				after: {
+					stderr:
+						"Received disconnect from bastion.example.com port 22:2: Too many authentication failures",
+					code: 255,
+					check: true,
+				},
+			},
+		});
+		expect(await message(driver.list(TARGET))).toContain(
+			"bastion refused the saved password for jumper.",
+		);
+		expect(reports).toEqual([
+			{ hop: "jump", result: "refused", reason: "password" },
+		]);
+	});
+
+	test("the same words from a destination with a key do not touch the jump host", async () => {
+		const { driver, gates } = fixture({
+			endpoint: jumped({ signIn: byKey }),
+			dest: {
+				after: {
+					stderr: "Too many authentication failures",
+					code: 255,
+					check: true,
+				},
+			},
+		});
+		await message(driver.list(TARGET));
+		expect(gates.refused(JUMP_GATE)).toBeUndefined();
+	});
+
+	test("a jump password refused while the login check connects is not sent by it", async () => {
+		const { fake, gates } = fixture();
+		await gates.pass([JUMP_GATE], async () => ({ open: [JUMP_GATE] }));
+		await expect(
+			passServerLogin(jumped(), {
+				gates,
+				baseDir: runs,
+				parentOf: fake.parentOf,
+				exec: (file, args, options) => {
+					gates.refuse(JUMP_GATE, { reason: "password" });
+					return fake.exec(file, args, options);
+				},
+			}),
+		).rejects.toBeInstanceOf(Error);
+		expect(fake.sends().filter((e) => e.server === TO_JUMP)).toEqual([]);
 	});
 });

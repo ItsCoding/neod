@@ -11,7 +11,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import type { IPty } from "@lydell/node-pty";
 import { NeoError } from "@neo/shared";
@@ -127,7 +127,8 @@ function fixture(
 	const execs: Seen[] = [];
 	const ptys: Array<Seen & { fake: ReturnType<typeof fakePty> }> = [];
 	const processes: Array<Seen & { child: ReturnType<typeof fakeChild> }> = [];
-	const replies: Array<Partial<ExecResult>> = [];
+	// `jumpSaid`: what the jump host's own ssh writes to its file in the call's folder
+	const replies: Array<Partial<ExecResult> & { jumpSaid?: string }> = [];
 	const missing: string[] = [];
 	const state = { keep: server.keep ?? ("tmux" as "tmux" | "neod") };
 	const resolved = (): ResolvedTerminalTarget => ({
@@ -167,11 +168,16 @@ function fixture(
 		tmuxConf: async () => "set -g mouse on\n",
 		async exec(file, args) {
 			execs.push(inspect(file, args));
+			const { jumpSaid, ...reply } = replies.shift() ?? {};
+			if (jumpSaid) {
+				const config = args[args.indexOf("-F") + 1] as string;
+				writeFileSync(join(dirname(config), "jump.log"), jumpSaid);
+			}
 			return {
 				code: 0,
 				stdout: "OK /home/user/.neo\n",
 				stderr: "",
-				...replies.shift(),
+				...reply,
 			};
 		},
 		spawnPty: ((
@@ -302,7 +308,7 @@ describe("a saved server in tmux: ssh", () => {
 			expect(visible).not.toContain("planted-server-key");
 			expect(visible).not.toContain("planted-jump-key");
 			expect(visible).not.toContain("PRIVATE KEY");
-			expect(seen.config).toContain("ProxyJump neo-jump");
+			expect(seen.config).toContain("  ProxyCommand ssh -E ");
 			expect(seen.config).not.toContain("planted");
 		}
 	});
@@ -392,7 +398,9 @@ describe("a saved server in tmux: ssh", () => {
 		const refused = {
 			code: 255,
 			stdout: "",
-			stderr: "jumper@bastion.example.com: Permission denied (publickey).\r\n",
+			stderr: "Connection closed by UNKNOWN port 65535\r\n",
+			jumpSaid:
+				"jumper@bastion.example.com: Permission denied (publickey).\r\n",
 		};
 		// the tmux settings, then the session
 		replies.push(refused, refused);
@@ -418,8 +426,9 @@ describe("a saved server in tmux: ssh", () => {
 			{},
 			{
 				code: 255,
-				stderr:
-					"Offending ED25519 key in /run/neo/neo-srv-x/jump.known_hosts:1\nHost key verification failed.",
+				stderr: "Connection closed by UNKNOWN port 65535\r\n",
+				jumpSaid:
+					"Offending ED25519 key in /run/neo/neo-srv-x/jump.known_hosts:1\r\nHost key verification failed.\r\n",
 			},
 		);
 		await expect(driver.ensure({ id: ID, target: TARGET })).rejects.toThrow(

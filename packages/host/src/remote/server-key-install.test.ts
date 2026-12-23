@@ -216,6 +216,13 @@ describe("installServerKey", () => {
 		expect(fake.sends()).toEqual([]);
 	});
 
+	test("an expired password is said, not a key that could not be installed", async () => {
+		const { run } = install({ expired: "no-shell" });
+		await expect(run).rejects.toThrow(
+			/^web-02 asks to change the password of user\. Change it on the server first/,
+		);
+	});
+
 	test("a linked authorized_keys is said in a sentence", async () => {
 		const { run } = install({ stdout: "neod-key:link\n" });
 		await expect(run).rejects.toMatchObject({
@@ -344,7 +351,7 @@ describe("installServerKey", () => {
 		const { run, fake } = install({}, { target: { ...TARGET, jump: JUMP } });
 		await run;
 		const config = fake.of("start")[0]?.files?.config?.content ?? "";
-		expect(config).toContain("  ProxyJump neo-jump\n");
+		expect(config).toContain("  ProxyCommand ssh -E ");
 		const jumpBlock = config.slice(0, config.indexOf("Host neo-dest"));
 		expect(jumpBlock).toContain("  BatchMode yes\n");
 		expect(jumpBlock).toContain("  PreferredAuthentications publickey\n");
@@ -803,6 +810,15 @@ describe("with a saved password: test, removal and first contact", () => {
 		await expect(testServer(endpoint, deps)).rejects.toMatchObject({
 			hop: "dest",
 			refusal: { reason: "password" },
+		});
+		expect(fake.calls).toHaveLength(1);
+	});
+
+	test("a test of an account with an expired password says it must be changed", async () => {
+		const { fake, deps } = setup({ expired: "no-shell" });
+		await expect(testServer(endpoint, deps)).rejects.toMatchObject({
+			hop: "dest",
+			refusal: { reason: "change" },
 		});
 		expect(fake.calls).toHaveLength(1);
 	});

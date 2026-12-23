@@ -5,7 +5,8 @@
 //   read and cut at the first `\r` or `\n`; an askpass that failed gives an empty answer, which is sent;
 // - `sshconnect2.c`: the password method asks `user@host's password: ` (host in lower case), keyboard-interactive asks
 //   `(user@host) <text>` and sends a request's answers only when all its prompts are answered;
-// - `sshconnect.c`/`ssh.c`: a jump is a child, `$SHELL -c 'exec ssh ... -W [host]:port neo-jump'`, on the same standard error.
+// - `sshconnect.c`: a `ProxyCommand` is a child, `$SHELL -c 'exec <line>'` with `%h` and `%p` filled in, on the same standard
+//   error; `log.c`: with `-E` what ssh says goes into that file instead. The `ssh` of the line is the one on the PATH.
 // Everything it did goes to the scenario's log, one JSON line each: `send` is what a server would have received.
 import { spawn } from "node:child_process";
 import {
@@ -17,9 +18,7 @@ import {
 	writeSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 
-const SELF = fileURLToPath(import.meta.url);
 const [scenarioFile, ...argv] = process.argv.slice(2);
 const scenario = JSON.parse(readFileSync(scenarioFile, "utf8"));
 
@@ -29,7 +28,9 @@ const record = (event) =>
 		`${JSON.stringify({ pid: process.pid, ...event })}\n`,
 	);
 const out = (text) => writeSync(1, text);
-const err = (text) => writeSync(2, text);
+const logFile = argv.includes("-E") ? argv[argv.indexOf("-E") + 1] : undefined;
+const err = (text) =>
+	logFile ? appendFileSync(logFile, text) : writeSync(2, text);
 const die = (code, message) => {
 	if (message) err(`${message}\r\n`);
 	process.exit(code);
@@ -42,8 +43,9 @@ const option = (name) => {
 const configFile = option("-F");
 const forward = option("-W");
 const separator = argv.indexOf("--");
-const alias = argv[separator + 1];
-const command = argv[separator + 2];
+// the jump's command line has no `--`: its alias is the last word
+const alias = separator === -1 ? argv.at(-1) : argv[separator + 1];
+const command = separator === -1 ? undefined : argv[separator + 2];
 const hopName = alias === "neo-dest" ? "dest" : "jump";
 
 const blocks = {};
@@ -95,25 +97,17 @@ const server = scenario.servers[`${host}:${port}`];
 
 // ---- the jump --------------------------------------------------------------------------------------------------------------------
 
-/** Waits for the jump's tunnel; a jump that ends first ends this ssh too (ssh says no more at LogLevel ERROR). */
-function throughJump() {
-	const jump = spawn(
-		process.env.SHELL || "/bin/sh",
-		[
-			"-c",
-			'exec "$0" "$@"',
-			process.execPath,
-			SELF,
-			scenarioFile,
-			"-F",
-			configFile,
-			"-W",
-			`[${host}]:${port}`,
-			"--",
-			conf.ProxyJump,
-		],
-		{ stdio: ["pipe", "pipe", "inherit"] },
+/** Waits for the proxy's tunnel; one that ends first ends this ssh too (`sshconnect.c` `ssh_proxy_connect`). */
+function throughProxy() {
+	const filled = { "%": "%", h: conf.HostName, p: conf.Port };
+	const line = `exec ${conf.ProxyCommand}`.replace(
+		/%([%hp])/g,
+		(_, what) => filled[what],
 	);
+	const jump = spawn(process.env.SHELL || "/bin/sh", ["-c", line], {
+		stdio: ["pipe", "pipe", "inherit"],
+		env: { ...process.env, PATH: `${scenario.bin}:${process.env.PATH}` },
+	});
 	jump.stdin.on("error", () => {});
 	return new Promise((resolve) => {
 		let open = false;
@@ -124,12 +118,12 @@ function throughJump() {
 			}
 		});
 		jump.once("exit", () => {
-			if (!open) die(255);
+			if (!open) die(255, "Connection closed by UNKNOWN port 65535");
 		});
 	});
 }
 
-if (conf.ProxyJump && conf.ProxyJump !== "none") await throughJump();
+if (conf.ProxyCommand) await throughProxy();
 
 if (!server || server.unreachable)
 	die(
@@ -267,6 +261,12 @@ const untilInputEnds = () =>
 		process.stdin.on("error", resolve);
 		process.stdin.resume();
 	});
+
+// a jump host that ends the connection after the login, before the tunnel
+if (forward && server.after?.check) {
+	err(`${server.after.stderr}\r\n`);
+	process.exit(server.after.code);
+}
 
 if (forward) {
 	const target = /^\[(.+)\]:(\d+)$/.exec(forward);

@@ -37,7 +37,7 @@ import { runSsh } from "../remote/run-ssh.js";
 import {
 	checkServerHop,
 	execServerSsh,
-	guardedHop,
+	guardedEndpoint,
 	makeServerSshFiles,
 	noteSshEnded,
 	passServerLogin,
@@ -507,14 +507,9 @@ export function createRealTerminal(
 		});
 
 	async function openServer(server: ResolvedServer): Promise<ServerSshFiles> {
-		const { endpoint } = server;
-		const { jump } = endpoint;
 		await loggedIn(server);
 		return makeServerSshFiles(
-			{
-				...guardedHop(endpoint, options.gates),
-				...(jump ? { jump: guardedHop(jump, options.gates) } : {}),
-			},
+			guardedEndpoint(server.endpoint, options.gates),
 			options.pinnedKeyDir,
 			{ parentOf: options.parentOf },
 		);

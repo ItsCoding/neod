@@ -100,7 +100,11 @@ describe.skipIf(!hasSsh)("the generated config, read by ssh -G", () => {
 		const files = await makeServerSshFiles(ep, base);
 		try {
 			const dest = effective(files.configFile, "neo-dest");
-			expect(dest.get("proxyjump")).toEqual(["neo-jump"]);
+			const own = join(files.configFile, "..");
+			expect(dest.get("proxycommand")).toEqual([
+				`ssh -E ${join(own, "jump.log")} -F ${files.configFile} -W '[%h]:%p' neo-jump`,
+			]);
+			expect(dest.has("proxyjump")).toBe(false);
 			const jump = effective(files.configFile, "neo-jump");
 			const dir = join(files.configFile, "..");
 			expect(jump.get("hostname")).toEqual(["bastion.example.com"]);

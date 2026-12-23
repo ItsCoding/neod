@@ -63,7 +63,7 @@ interface Call {
 
 /** An ssh that records the config it was given, writes the lines `recorded` into the known_hosts file of the config, and answers. */
 function fakeExec(
-	answer: Partial<ServerExecResult>,
+	{ jumpSaid, ...answer }: Partial<ServerExecResult> & { jumpSaid?: string },
 	recorded: string[] = [],
 	calls: Call[] = [],
 ) {
@@ -77,6 +77,7 @@ function fakeExec(
 				const knownHosts = join(dir, "known_hosts");
 				for (const line of recorded)
 					appendFileSync(knownHosts, `${TARGET.address} ${line}\n`);
+				if (jumpSaid) appendFileSync(join(dir, "jump.log"), jumpSaid);
 				calls.push({
 					file,
 					args,
@@ -172,12 +173,15 @@ describe("probeServerHostKey", () => {
 		expect(jumpBlock).toContain("  PubkeyAuthentication yes\n");
 		expect(jumpBlock).toContain("  ProxyJump none\n");
 		expect(destBlock).toContain("  StrictHostKeyChecking accept-new\n");
-		expect(destBlock).toContain("  ProxyJump neo-jump\n");
+		expect(destBlock).toMatch(
+			/ {2}ProxyCommand ssh -E (\S+)\/jump\.log -F \1\/config -W '\[%h\]:%p' neo-jump\n/,
+		);
 		expect(config).not.toContain("planted-jump-secret");
 		expect(calls[0]?.files).toEqual([
 			"config",
 			"jump.key",
 			"jump.known_hosts",
+			"jump.log",
 			"known_hosts",
 		]);
 	});
@@ -225,8 +229,9 @@ describe("probeServerHostKey", () => {
 
 	test("a jump host that cannot be reached is told as the jump host's", async () => {
 		const { deps } = fakeExec({
-			stderr:
-				"ssh: connect to host bastion.example.com port 22: Connection refused",
+			stderr: "Connection closed by UNKNOWN port 65535",
+			jumpSaid:
+				"ssh: connect to host bastion.example.com port 22: Connection refused\r\n",
 		});
 		const probe = await probeServerHostKey({ ...TARGET, jump: JUMP }, deps);
 		expect(probe.hostKey).toBeNull();
@@ -235,7 +240,8 @@ describe("probeServerHostKey", () => {
 
 	test("a refusal of the jump host does not say which logins the server takes", async () => {
 		const { deps } = fakeExec({
-			stderr:
+			stderr: "Connection closed by UNKNOWN port 65535",
+			jumpSaid:
 				"jumper@bastion.example.com: Permission denied (publickey,password).\r\n",
 		});
 		const probe = await probeServerHostKey({ ...TARGET, jump: JUMP }, deps);
