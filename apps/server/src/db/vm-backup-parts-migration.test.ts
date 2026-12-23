@@ -14,7 +14,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "./migrate.js";
 import { openDb } from "./open.js";
 
-// Migration 0094: the disk snapshots of a streamed VM backup on its row. Found by tag, so a renumber changes the file name and the
+// Migration 0095: the disk snapshots of a streamed VM backup on its row. Found by tag, so a renumber changes the file name and the
 // journal only.
 const drizzleDir = fileURLToPath(new URL("../../drizzle", import.meta.url));
 const journal = JSON.parse(
