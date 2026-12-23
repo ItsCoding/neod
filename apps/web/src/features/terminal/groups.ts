@@ -14,8 +14,13 @@ export type SessionGroup = {
 	ended: number;
 };
 
-export const isOffline = (group: Pick<SessionGroup, "state">): boolean =>
-	group.state !== "online";
+/**
+ * Whether nothing can be done with the sessions of a group but forgetting them. A saved server is never that: neod holds
+ * the connection, so its sessions can still be detached or killed (which says so when the server cannot be reached).
+ */
+export const isOffline = (
+	group: Pick<SessionGroup, "state" | "kind">,
+): boolean => group.state !== "online" && group.kind !== "server";
 
 const stateOf = (target: TerminalTarget): GroupState =>
 	target.kind === "host" || target.state === undefined
@@ -56,9 +61,10 @@ export function groupSessions(
 			ended: list.filter((s) => s.state === "ended").length,
 		});
 	}
+	// this server first, the saved servers last (the order of `places.ts`), the rest by name
+	const rank = (kind: SessionGroup["kind"]) =>
+		kind === "host" ? 0 : kind === "server" ? 2 : 1;
 	return groups.sort(
-		(a, b) =>
-			Number(b.kind === "host") - Number(a.kind === "host") ||
-			a.label.localeCompare(b.label),
+		(a, b) => rank(a.kind) - rank(b.kind) || a.label.localeCompare(b.label),
 	);
 }

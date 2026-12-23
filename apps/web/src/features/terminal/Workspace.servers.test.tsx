@@ -1,0 +1,269 @@
+import { TERMINAL_CLOSE, type TerminalSession } from "@neo/shared";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRouter,
+	RouterProvider,
+} from "@tanstack/react-router";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ToastProvider } from "@/components/ui/toast";
+import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
+import { ThemeProvider } from "@/lib/theme";
+import { mockViewport } from "@/test/media";
+import { passwordSignIn, server } from "./servers/fixtures.test.support";
+import { DEVICE, FakeWebSocket, hello, session } from "./test-socket";
+import { Workspace } from "./Workspace";
+
+// Sessions on saved servers: what the screen says around the terminal, and when a tab does not try to connect.
+
+const mocks = vi.hoisted(() => ({
+	list: vi.fn(),
+	create: vi.fn(),
+	targets: vi.fn(),
+	servers: vi.fn(),
+	features: vi.fn(),
+}));
+
+vi.mock("@/lib/trpc", () => ({
+	trpcClient: {
+		auth: { me: { query: vi.fn().mockResolvedValue({ csrfToken: "csrf" }) } },
+		features: { list: { query: mocks.features } },
+		sshServers: { list: { query: mocks.servers } },
+		terminal: {
+			sessions: {
+				list: { query: mocks.list },
+				watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+				create: { mutate: mocks.create },
+			},
+			settings: {
+				get: { query: vi.fn().mockResolvedValue(undefined) },
+				set: { mutate: vi.fn() },
+			},
+			clipboard: { list: { query: vi.fn() }, clear: { mutate: vi.fn() } },
+			targets: { list: { query: mocks.targets } },
+			claude: {
+				probe: { query: vi.fn().mockResolvedValue({ present: false }) },
+				watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+			},
+		},
+	},
+}));
+vi.mock("@xterm/xterm", () => ({ Terminal: class {} }));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: class {} }));
+vi.mock("./xterm", async (importOriginal) => ({
+	...(await importOriginal<typeof import("./xterm")>()),
+	createXterm: () => ({
+		write: () => {},
+		paste: () => {},
+		reset: () => {},
+		size: () => ({ cols: 100, rows: 30 }),
+		focus: () => {},
+		setFont: () => {},
+		setScheme: () => {},
+		setRenderer: () => {},
+		setReadOnly: () => {},
+		dispose: () => {},
+	}),
+}));
+
+const ID = "abcde12345";
+const SRV = "srv-00000001";
+
+const onServer = (over: Partial<TerminalSession> = {}) =>
+	session({ id: ID, name: "web-02", target: SRV, ...over });
+
+function renderWorkspace() {
+	const root = createRootRoute({
+		component: () => <Workspace sessionId={ID} />,
+	});
+	const router = createRouter({
+		routeTree: root,
+		history: createMemoryHistory({ initialEntries: ["/"] }),
+	});
+	const queryClient = new QueryClient({
+		defaultOptions: { queries: { retry: false } },
+	});
+	render(
+		<QueryClientProvider client={queryClient}>
+			<ThemeProvider>
+				<ToastProvider>
+					<ConfirmProvider>
+						<RouterProvider router={router} />
+					</ConfirmProvider>
+				</ToastProvider>
+			</ThemeProvider>
+		</QueryClientProvider>,
+	);
+	return router;
+}
+
+async function live(over: Partial<TerminalSession> = {}) {
+	await waitFor(() =>
+		expect(FakeWebSocket.instances.length).toBeGreaterThan(0),
+	);
+	const socket = FakeWebSocket.last;
+	act(() => {
+		socket.open();
+		socket.serverSend(hello("controller", { session: onServer(over) }));
+	});
+	return socket;
+}
+
+const close = (socket: FakeWebSocket, code: number, reason = "") =>
+	act(() => {
+		socket.readyState = 3;
+		socket.onclose?.({ code, reason } as { code: number });
+	});
+
+beforeEach(() => {
+	FakeWebSocket.reset();
+	vi.stubGlobal("WebSocket", FakeWebSocket);
+	mockViewport(true);
+	localStorage.setItem("neo-device-id", DEVICE.id);
+	for (const mock of Object.values(mocks)) mock.mockReset();
+	mocks.features.mockResolvedValue(["terminal", "terminal.servers"]);
+	mocks.list.mockResolvedValue([onServer()]);
+	mocks.servers.mockResolvedValue([server()]);
+	mocks.targets.mockResolvedValue([
+		{
+			id: SRV,
+			label: "web-02",
+			kind: "server",
+			state: "available",
+			colour: "blue",
+		},
+	]);
+});
+
+afterEach(() => {
+	cleanup();
+	vi.useRealTimers();
+	vi.unstubAllGlobals();
+	localStorage.clear();
+});
+
+describe("a session on a saved server", () => {
+	it("names the server, not its id, and greys Files with the reason", async () => {
+		renderWorkspace();
+		await live();
+		expect(await screen.findByText("user@web-02")).toBeTruthy();
+		expect(screen.getByText(/tmux session/)).toBeTruthy();
+		expect(screen.queryByRole("note")).toBeNull();
+		const files = screen.getByRole("button", { name: /Files/ });
+		expect(files.getAttribute("aria-disabled")).toBe("true");
+		await userEvent.hover(files);
+		expect((await screen.findByRole("tooltip")).textContent).toContain(
+			"Files on servers come with the next update",
+		);
+	});
+
+	it("does not open a socket while the saved password is refused, and connects once the mark is gone", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		const marked = server({
+			signIn: passwordSignIn(),
+			refused: { at: 1, reason: "password", by: "dest" },
+		});
+		mocks.servers.mockResolvedValue([marked]);
+		renderWorkspace();
+		expect(
+			await screen.findByText("Saved password refused: not signed in"),
+		).toBeTruthy();
+		await act(() => vi.advanceTimersByTimeAsync(60_000));
+		expect(FakeWebSocket.instances).toHaveLength(0);
+		expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+		expect(
+			screen
+				.getByRole("link", { name: "Open server settings" })
+				.getAttribute("href"),
+		).toBe(`/terminal/servers?server=${SRV}`);
+
+		mocks.servers.mockResolvedValue([server({ signIn: passwordSignIn() })]);
+		await act(() => vi.advanceTimersByTimeAsync(15_000));
+		await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+	});
+
+	it("stops retrying when a drop finds the password refused", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		mocks.servers.mockResolvedValue([server({ signIn: passwordSignIn() })]);
+		renderWorkspace();
+		const socket = await live();
+		mocks.servers.mockResolvedValue([
+			server({
+				signIn: passwordSignIn(),
+				refused: { at: 1, reason: "password", by: "dest" },
+			}),
+		]);
+		close(socket, 1011);
+		await act(() => vi.advanceTimersByTimeAsync(60_000));
+		expect(FakeWebSocket.instances).toHaveLength(1);
+		expect(
+			screen.getByText("Saved password refused: not signed in"),
+		).toBeTruthy();
+	});
+
+	it("shows why the server is not reached, with a way to try again", async () => {
+		const text =
+			"web-02 (192.168.1.50:22) cannot be reached: connection refused.";
+		mocks.servers.mockResolvedValue([
+			server({ last: { at: Date.now() - 1000, ok: false, text } }),
+		]);
+		renderWorkspace();
+		await waitFor(() =>
+			expect(FakeWebSocket.instances.length).toBeGreaterThan(0),
+		);
+		close(FakeWebSocket.last, 1011);
+		expect(await screen.findByText(text)).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+		expect(
+			screen.getByRole("link", { name: "Open server settings" }),
+		).toBeTruthy();
+	});
+
+	it("marks a session neod keeps itself, and starts it again once it ended", async () => {
+		mocks.list.mockResolvedValue([onServer({ kept: true })]);
+		mocks.servers.mockResolvedValue([server({ tmux: false })]);
+		mocks.create.mockResolvedValue({ id: "newsess123" });
+		const router = renderWorkspace();
+		const socket = await live({ kept: true });
+		expect((await screen.findByRole("note")).textContent).toBe(
+			"This session lives in neod: it ends if the connection to web-02 drops or neod restarts. Install tmux on web-02 to keep sessions there.",
+		);
+		expect(screen.getByText(/^in neod/)).toBeTruthy();
+		expect(screen.getByRole("img", { name: "Kept in neod" })).toBeTruthy();
+		close(socket, TERMINAL_CLOSE.ENDED);
+		expect(
+			await screen.findByText(
+				"The connection to web-02 dropped. This session was not kept in tmux on the server, so it has ended.",
+			),
+		).toBeTruthy();
+		await userEvent.click(screen.getByRole("button", { name: "Start again" }));
+		expect(mocks.create).toHaveBeenCalledWith({
+			target: SRV,
+			name: "web-02",
+		});
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe("/terminal/newsess123"),
+		);
+	});
+
+	it("says that neod restarted when the socket was closed for it", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		mocks.servers.mockResolvedValue([server({ keep: "neod" })]);
+		renderWorkspace();
+		const socket = await live({ kept: true });
+		expect((await screen.findByRole("note")).textContent).not.toContain(
+			"Install tmux",
+		);
+		close(socket, 1001, "server stopping");
+		await act(() => vi.advanceTimersByTimeAsync(2_000));
+		close(FakeWebSocket.last, TERMINAL_CLOSE.ENDED);
+		expect(
+			await screen.findByText(
+				"neod restarted. Sessions that were not kept in tmux on web-02 have ended.",
+			),
+		).toBeTruthy();
+	});
+});

@@ -33,6 +33,7 @@ import {
 } from "@/test/errors";
 import { mockViewport } from "@/test/media";
 import { SessionsPage } from "./SessionsPage";
+import { server } from "./servers/fixtures.test.support";
 import { TakeoverToast } from "./TakeoverToast";
 import { DEVICE, PHONE, session } from "./test-socket";
 import { instance, ROUTE, status as vsStatus } from "./vscode-fixtures";
@@ -57,11 +58,13 @@ const mocks = vi.hoisted(() => ({
 	vsOpen: vi.fn(),
 	accessMine: vi.fn(),
 	services: vi.fn(),
+	servers: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
 		features: { list: { query: mocks.features } },
+		sshServers: { list: { query: mocks.servers } },
 		vscode: {
 			status: { query: mocks.vsStatus },
 			start: { mutate: mocks.vsStart },
@@ -1077,5 +1080,61 @@ describe("the welcome screen in the native Terminal app", () => {
 				.getByRole("link", { name: "New session" })
 				.getAttribute("href"),
 		).toBe("/terminal/new");
+	});
+});
+
+describe("sessions on saved servers", () => {
+	beforeEach(() => {
+		mocks.features.mockResolvedValue(["terminal", "terminal.servers"]);
+		mocks.servers.mockResolvedValue([
+			server({
+				last: {
+					at: Date.now(),
+					ok: false,
+					text: "web-02 (192.168.1.50:22) cannot be reached: connection refused.",
+				},
+			}),
+		]);
+		mocks.targets.mockResolvedValue([
+			HOST,
+			{
+				id: "srv-00000001",
+				label: "web-02",
+				kind: "server",
+				state: "unreachable",
+				colour: "blue",
+			},
+		]);
+		mocks.list.mockResolvedValue([
+			HERE,
+			session({
+				id: "srvsession",
+				name: "remote",
+				target: "srv-00000001",
+				kept: true,
+			}),
+		]);
+	});
+
+	it("heads the group with the server's address and state, and keeps the session's actions", async () => {
+		renderPage();
+		const group = await screen.findByRole("region", { name: "web-02" });
+		expect(await within(group).findByText("user@192.168.1.50")).toBeTruthy();
+		expect(within(group).getByText(/^Not reachable since /)).toBeTruthy();
+		expect(within(group).getByText("in neod")).toBeTruthy();
+		expect(within(group).queryByText("Machine off")).toBeNull();
+		// neod holds the connection, so the session can be opened or killed; it can also be dropped from the list
+		await pickFromRow("remote", "Forget…");
+		expect(screen.getByRole("dialog")).toBeTruthy();
+	});
+
+	it("has a way to the Servers page", async () => {
+		const router = renderPage();
+		await userEvent.click(
+			(await screen.findAllByRole("button", { name: "Servers" }))[0] as Element,
+		);
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe("/terminal/servers"),
+		);
 	});
 });

@@ -66,6 +66,8 @@ export type TerminalSocket = {
 	/** Epoch ms of the next automatic attempt while reconnecting. */
 	retryAt: number | null;
 	attempt: number;
+	/** The server closed this session's socket because it was stopping: what it kept itself is gone. */
+	restarted: boolean;
 	/** Keystrokes and paste. Ignored unless this device controls the session. */
 	send: (data: string | Uint8Array) => void;
 	resize: (cols: number, rows: number) => void;
@@ -93,6 +95,7 @@ const INITIAL: Snapshot = {
 	gapMs: null,
 	retryAt: null,
 	attempt: 0,
+	restarted: false,
 };
 
 const BACKOFF_MS = [1000, 2000, 5000, 10_000];
@@ -358,6 +361,8 @@ export function useTerminalSocket(
 				clearTimeout(attachTimer);
 				clearInterval(pingTimer);
 				if (finished) return;
+				if (event.code === 1001 && event.reason === "server stopping")
+					patch({ restarted: true });
 				const final = FINAL[event.code];
 				if (final) {
 					if (final.state === "expired") {

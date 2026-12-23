@@ -1,5 +1,6 @@
 import type { TerminalTarget } from "@neo/shared";
 import { describe, expect, it, vi } from "vitest";
+import { NOW, server } from "./servers/fixtures.test.support";
 import { terminalSidebar } from "./sidebar";
 import { DEVICE, PHONE, session } from "./test-socket";
 
@@ -144,5 +145,48 @@ describe("terminalSidebar with several windows", () => {
 			undefined,
 			"Win 2",
 		]);
+	});
+});
+
+describe("saved servers in the sidebar", () => {
+	const SERVERS = [
+		server(),
+		server({ id: "srv-00000002", name: "db-01", last: null }),
+	];
+	const sections = () =>
+		terminalSidebar(
+			input({
+				sessions: [
+					session({ id: "aaaaaaaaaa", name: "build" }),
+					session({ id: "bbbbbbbbbb", name: "web", target: "srv-00000001" }),
+				],
+				servers: SERVERS,
+				now: NOW,
+			}),
+		);
+
+	it("adds a Servers item and lists every server last, with its sessions under it", () => {
+		const all = sections();
+		expect(all[0]?.items.map((i) => i.label)).toEqual([
+			"All sessions",
+			"New session",
+			"Servers",
+		]);
+		const last = all.at(-1);
+		expect(last?.title).toBe("Servers");
+		expect(last?.items.map((i) => [i.label, i.dot, i.href])).toEqual([
+			["web-02", "running", "/terminal/servers?server=srv-00000001"],
+			["web", expect.anything(), "/terminal/bbbbbbbbbb"],
+			["db-01", "neutral", "/terminal/servers?server=srv-00000002"],
+			["Add a server…", undefined, "/terminal/servers?add=true"],
+		]);
+		// the server's sessions are not listed a second time as a group of their own
+		expect(all.map((s) => s.id)).toEqual(["head", "target:host", "servers"]);
+	});
+
+	it("says nothing of servers while the screens are off", () => {
+		expect(
+			terminalSidebar(input())[0]?.items.map((i) => i.label),
+		).not.toContain("Servers");
 	});
 });

@@ -1,0 +1,159 @@
+import { useState } from "react";
+import { Icon } from "@/components/icons";
+import { NavLink, useGo } from "@/components/shell/nav";
+import { Button } from "@/components/ui/button";
+import { useToast } from "@/components/ui/toast";
+import { trpcClient } from "@/lib/trpc";
+import { Banner, Card } from "../OverlayCard";
+import type { SocketState } from "../useTerminalSocket";
+import { useTerminalWindow } from "../useTerminalWindow";
+import type { ServerState } from "./server-state";
+
+/** What a session's screen knows of the saved server it is on. */
+export interface ServerOfSession {
+	name: string;
+	/** The server's id: the session's target. */
+	target: string;
+	/** neod keeps the shell itself: it ends when the connection drops. */
+	kept: boolean;
+	noTmux: boolean;
+	state: ServerState;
+}
+
+/** A terminal that works, ended or was left on purpose says its own words. */
+const OWN_WORDS: readonly SocketState[] = [
+	"live",
+	"ended",
+	"missing",
+	"detached",
+	"replaced",
+	"expired",
+];
+const BROKEN: readonly ServerState["condition"][] = [
+	"unreachable",
+	"failed",
+	"key-refused",
+	"key-missing",
+];
+
+/** Whether the server's card stands over the terminal. */
+export const serverCardFor = (
+	state: ServerState,
+	socket: SocketState,
+): boolean =>
+	!OWN_WORDS.includes(socket) &&
+	(state.blocked ||
+		(BROKEN.includes(state.condition) &&
+			(socket === "reconnecting" || socket === "unreachable")));
+
+/**
+ * A tab on a server that cannot be used (design section 4): the server's reason and the way to its settings. While neod
+ * starts nothing there, no "Try again": the tab connects by itself once the server is in order.
+ */
+export function ServerCard({
+	server,
+	onRetry,
+}: {
+	server: ServerOfSession;
+	onRetry: () => void;
+}) {
+	const win = useTerminalWindow();
+	const { state } = server;
+	return (
+		<Card
+			icon="alert-circle"
+			tone={state.dot === "warn" ? "warn" : "bad"}
+			title={state.line}
+			actions={
+				<>
+					<NavLink
+						href={win.href(`/terminal/servers?server=${state.subject}`)}
+						className="btn btn-sm"
+					>
+						Open server settings
+					</NavLink>
+					{state.blocked ? null : (
+						<Button variant="primary" onClick={onRetry}>
+							Try again
+						</Button>
+					)}
+				</>
+			}
+		>
+			{state.text ?? `${server.name} cannot be used right now.`}
+		</Card>
+	);
+}
+
+/** A session neod kept itself has ended: why, and a new one on the same server. */
+export function ServerEnded({
+	server,
+	name,
+	restarted,
+	actions,
+}: {
+	server: ServerOfSession;
+	/** The session's name, kept for the new one. */
+	name: string;
+	/** The connection closed because neod stopped. */
+	restarted: boolean;
+	actions: React.ReactNode;
+}) {
+	const go = useGo();
+	const win = useTerminalWindow();
+	const toast = useToast();
+	const [busy, setBusy] = useState(false);
+	const start = () => {
+		setBusy(true);
+		trpcClient.terminal.sessions.create
+			.mutate({ target: server.target, name: name.slice(0, 60) })
+			.then(
+				(session) => go(win.href(`/terminal/${session.id}`)),
+				(error: unknown) => {
+					setBusy(false);
+					toast.error("The session was not opened", error);
+				},
+			);
+	};
+	return (
+		<Banner
+			icon="alert-circle"
+			tone="bad"
+			title="Session ended"
+			actions={
+				<>
+					{actions}
+					<Button
+						size="sm"
+						variant="primary"
+						loading={busy}
+						disabled={busy}
+						onClick={start}
+					>
+						Start again
+					</Button>
+				</>
+			}
+		>
+			{restarted
+				? `neod restarted. Sessions that were not kept in tmux on ${server.name} have ended.`
+				: `The connection to ${server.name} dropped. This session was not kept in tmux on the server, so it has ended.`}
+		</Banner>
+	);
+}
+
+/** Under a session that lives in neod: what that means, and how to change it. */
+export function KeptNote({ server }: { server: ServerOfSession }) {
+	return (
+		<div className="trm-kept-note" role="note">
+			<Icon name="alert-triangle" size="sm" />
+			<span>
+				This session lives in neod: it ends if the connection to {server.name}{" "}
+				drops or neod restarts.
+				{server.noTmux
+					? ` Install tmux on ${server.name} to keep sessions there.`
+					: ""}
+			</span>
+		</div>
+	);
+}

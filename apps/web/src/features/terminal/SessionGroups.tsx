@@ -1,4 +1,4 @@
-import type { DeviceInfo, TerminalSession } from "@neo/shared";
+import type { DeviceInfo, SshServerView, TerminalSession } from "@neo/shared";
 import type { ReactNode } from "react";
 import { Icon } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
@@ -7,9 +7,11 @@ import { Button } from "@/components/ui/button";
 import { Kebab, type MenuItem } from "@/components/ui/menu";
 import { ago } from "@/lib/ago";
 import { type GroupState, isOffline, type SessionGroup } from "./groups";
+import { type ServerState, serverState } from "./servers/server-state";
 import { STATUS_LABEL, sessionStatus } from "./status";
 import { dotKind, StateDot } from "./TabStrip";
 import { useTerminalWindow } from "./useTerminalWindow";
+import "@/components/box-chip.css";
 
 /** Controller, mirror and state badges of one session, as this device sees it. */
 export function RoleBadges({
@@ -100,7 +102,7 @@ const GROUP_ICON = {
 	vm: "monitor",
 	container: "container",
 	box: "box",
-	server: "globe",
+	server: "server",
 } as const;
 const GROUP_KIND = {
 	host: "Host",
@@ -118,6 +120,33 @@ const STATE_BADGE: Record<
 	unreachable: { kind: "warn", label: "Unreachable" },
 	unknown: { kind: "warn", label: "Not available" },
 };
+
+const DOT_BADGE = {
+	running: "success",
+	warn: "warn",
+	error: "warn",
+	neutral: "outline",
+	stopped: "stopped",
+	info: "info",
+} as const;
+
+/** The state of a server's group: a word for the badge, the whole line beside it. */
+function ServerHead({
+	server,
+	state,
+}: {
+	server: SshServerView;
+	state: ServerState;
+}) {
+	return (
+		<>
+			<span className="mono dim">
+				{server.user}@{server.address}
+			</span>
+			<Badge kind={DOT_BADGE[state.dot]}>{state.line}</Badge>
+		</>
+	);
+}
 
 const OFFLINE_NOTE: Record<Exclude<GroupState, "online">, string> = {
 	stopped:
@@ -153,6 +182,8 @@ function Row({
 	const win = useTerminalWindow();
 	const ended = session.state === "ended";
 	const offline = isOffline(group);
+	// a server that did not answer keeps every action, and its sessions can also be dropped from the list
+	const away = group.kind === "server" && group.state !== "online";
 	const detail = [session.paneCommand, session.cwd].filter(Boolean).join(" · ");
 	const menu: MenuItem[] = [
 		{ label: "Rename…", onSelect: () => handlers.onRename(session) },
@@ -170,6 +201,9 @@ function Row({
 						onSelect: () => handlers.onKill(session),
 					},
 				]
+			: []),
+		...(!ended && away
+			? [{ label: "Forget…", onSelect: () => handlers.onForget(session) }]
 			: []),
 	];
 	let actions: ReactNode;
@@ -227,6 +261,7 @@ function Row({
 				>
 					{session.name}
 				</NavLink>
+				{session.kept ? <Badge kind="outline">in neod</Badge> : null}
 				<span className="trm-row-detail mono" title={detail}>
 					{detail || STATUS_LABEL[sessionStatus(session, device)]}
 				</span>
@@ -257,25 +292,43 @@ export function SessionGroups({
 	device,
 	now,
 	handlers,
+	servers,
 }: {
 	groups: SessionGroup[];
 	device: DeviceInfo;
 	now: number;
 	handlers: RowHandlers;
+	/** The saved servers, for the state and colour of their groups. */
+	servers?: readonly SshServerView[] | undefined;
 }) {
 	return (
 		<div className="trm-groups">
 			{groups.map((group) => {
 				const headId = `trm-group-${group.id}`;
-				const note =
-					group.state === "online" ? null : OFFLINE_NOTE[group.state];
+				const server = servers?.find((s) => s.id === group.id);
+				const state = server
+					? serverState(server, servers ?? [], now)
+					: undefined;
+				const note = state
+					? state.text
+					: group.state === "online"
+						? null
+						: OFFLINE_NOTE[group.state];
 				return (
-					<section key={group.id} className="trm-grp" aria-labelledby={headId}>
+					<section
+						key={group.id}
+						className="trm-grp"
+						aria-labelledby={headId}
+						data-c={server?.colour}
+					>
 						<header className="trm-grp-h">
 							<Icon name={GROUP_ICON[group.kind]} />
+							{server ? <i className="bx-dot" /> : null}
 							<h2 id={headId}>{group.label}</h2>
 							<Badge kind="outline">{GROUP_KIND[group.kind]}</Badge>
-							{group.state === "online" ? (
+							{server && state ? (
+								<ServerHead server={server} state={state} />
+							) : group.state === "online" ? (
 								<Badge kind="success">Online</Badge>
 							) : (
 								<Badge kind={STATE_BADGE[group.state].kind}>

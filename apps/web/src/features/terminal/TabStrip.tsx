@@ -1,6 +1,11 @@
-import type { DeviceInfo, TerminalSession } from "@neo/shared";
+import {
+	type DeviceInfo,
+	isServerTarget,
+	type TerminalSession,
+} from "@neo/shared";
 import * as ContextMenu from "@radix-ui/react-context-menu";
 import clsx from "clsx";
+import "@/components/box-chip.css";
 import {
 	type ComponentProps,
 	type CSSProperties,
@@ -49,7 +54,11 @@ const DOT_LABEL: Record<DotKind, string> = {
 };
 
 const tabIcon = (session: TerminalSession | undefined) =>
-	!session || session.target === "host" ? "hard-drive" : "monitor";
+	!session || session.target === "host"
+		? "hard-drive"
+		: isServerTarget(session.target)
+			? "server"
+			: "monitor";
 
 export function StateDot({ kind }: { kind: DotKind }) {
 	return kind === "mirror" ? (
@@ -510,6 +519,7 @@ export function TabStrip({
 	moves,
 	windowNumber,
 	onNavigate,
+	colourOf,
 	newHref = "/terminal/new",
 	sessionsHref = "/terminal/sessions",
 }: {
@@ -532,6 +542,8 @@ export function TabStrip({
 	 * it (the classic view) they are ordinary links of the page.
 	 */
 	onNavigate?: (href: string) => void;
+	/** The colour the owner gave a saved server, by target id. */
+	colourOf?: (target: string) => string | undefined;
 	newHref?: string;
 	sessionsHref?: string;
 }) {
@@ -650,9 +662,18 @@ export function TabStrip({
 					const active = id === currentId;
 					const name = session?.name ?? id;
 					const controlledBy = otherController(session, device);
+					const colour = session ? colourOf?.(session.target) : undefined;
 					const icon = (
-						<span className="trm-tg-i">
+						<span className="trm-tg-i" data-c={colour}>
 							<Icon name={tabIcon(session)} />
+							{session?.kept ? (
+								<span
+									className="trm-kept"
+									role="img"
+									aria-label="Kept in neod"
+									title="Kept in neod: it ends if the connection to the server drops"
+								/>
+							) : null}
 						</span>
 					);
 					return (

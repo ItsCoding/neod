@@ -1,4 +1,4 @@
-import type { TerminalSession } from "@neo/shared";
+import { isServerTarget, type TerminalSession } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { Icon } from "@/components/icons";
@@ -21,6 +21,8 @@ import { NewSessionDialog, targetsKey } from "./NewSessionDialog";
 import { nameError } from "./names";
 import { useSessionList } from "./queries";
 import { attachedTo, attachmentsOf, SessionGroups } from "./SessionGroups";
+import { useServers, useServersFeature } from "./servers/queries";
+import { serverState } from "./servers/server-state";
 import { useTitleTabs } from "./TitleTabs";
 import { useTerminalWindow } from "./useTerminalWindow";
 import { WelcomeTiles } from "./WelcomeTiles";
@@ -60,6 +62,13 @@ export function SessionsPage({
 		queryFn: () => trpcClient.terminal.targets.list.query(),
 	});
 	const now = useNow();
+	const serversOn = useServersFeature();
+	const servers = useServers(
+		serversOn || !!sessions.data?.some((s) => isServerTarget(s.target)),
+	).data;
+	const reached = servers?.filter(
+		(s) => serverState(s, servers, now).condition === "reached",
+	).length;
 	const [renaming, setRenaming] = useState<TerminalSession>();
 	const [killing, setKilling] = useState<TerminalSession>();
 	const [forgetting, setForgetting] = useState<TerminalSession>();
@@ -217,6 +226,15 @@ export function SessionsPage({
 						</NavLink>
 					}
 					actions={[
+						...(serversOn
+							? [
+									{
+										label: "Servers",
+										icon: "server" as const,
+										onSelect: () => go(win.href("/terminal/servers")),
+									},
+								]
+							: []),
 						...(clearAll ? [clearAll] : []),
 						...(detachAll ? [detachAll] : []),
 					]}
@@ -224,6 +242,16 @@ export function SessionsPage({
 			)}
 			{hosted ? <WelcomeTiles groups={groups} device={device} /> : null}
 
+			{serversOn && hosted && servers ? (
+				<NavLink href={win.href("/terminal/servers")} className="trm-srv-row">
+					<Icon name="server" size="sm" />
+					<b>Servers</b>
+					<span className="dim">
+						{servers.length} saved · {reached} reached
+					</span>
+					<Icon name="chevron-right" size="sm" />
+				</NavLink>
+			) : null}
 			{sessions.isPending ? <Skeleton lines={4} /> : null}
 			{sessions.isError ? (
 				<Banner kind="error" title="Sessions could not be loaded">
@@ -244,6 +272,7 @@ export function SessionsPage({
 							groups={groups}
 							device={device}
 							now={now}
+							servers={servers}
 							handlers={{
 								onRename: setRenaming,
 								onDetach: (s) => detach([s]),
@@ -314,6 +343,7 @@ export function SessionsPage({
 				initialCwd={initialCwd}
 				initialCommand={initialCommand}
 				sessionHref={(id) => win.href(`/terminal/${id}`)}
+				addServerHref={win.href("/terminal/servers?add=true")}
 				onOpenChange={(open) => {
 					if (!open) go(win.href("/terminal/sessions"));
 				}}

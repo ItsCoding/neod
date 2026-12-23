@@ -14,6 +14,29 @@
 .trm-tchip .i {
 	color: var(--fg-3);
 }
+/* The way to the saved servers in an app of the native shell, which has no page header actions there. */
+.trm-srv-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 10px 14px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-lg);
+	background: var(--surface);
+	color: var(--fg);
+	text-decoration: none;
+}
+.trm-srv-row > .dim {
+	flex: 1;
+}
+.trm-tg.is-add {
+	border-style: dashed;
+	color: var(--fg);
+	text-decoration: none;
+}
+.trm-tg-t > b > .bx-dot {
+	margin-right: 6px;
+}
 .trm-mgr {
 	display: flex;
 	flex-direction: column;

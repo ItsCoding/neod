@@ -20,10 +20,15 @@ export function vsCodeSession(
 	groups: readonly SessionGroup[],
 	device: DeviceInfo,
 ): TerminalSession | undefined {
-	return groups
-		.flatMap((group) => (isOffline(group) ? [] : group.sessions))
-		.filter((s) => s.state === "running" && dotKind(s, device) === "here")
-		.sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0];
+	return (
+		groups
+			// VS Code is opened on machines of this box, not on somebody else's
+			.flatMap((group) =>
+				isOffline(group) || group.kind === "server" ? [] : group.sessions,
+			)
+			.filter((s) => s.state === "running" && dotKind(s, device) === "here")
+			.sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0]
+	);
 }
 
 function Tile({

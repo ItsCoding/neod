@@ -9,6 +9,7 @@ import { currentDevice } from "./device";
 import { sessionIdOf } from "./href";
 import { targetsKey } from "./NewSessionDialog";
 import { useSessionList } from "./queries";
+import { useServers, useServersFeature } from "./servers/queries";
 import { terminalSidebar } from "./sidebar";
 import { useTerminalWindow } from "./useTerminalWindow";
 import { resolveTerminalHref } from "./windows";
@@ -25,7 +26,10 @@ function useTerminalSidebar(): SidebarSection[] {
 	const device = useMemo(() => currentDevice(), []);
 	const win = useTerminalWindow();
 	const currentId = sessionIdOf(pathname);
+	const serversOn = useServersFeature();
+	const servers = useServers(serversOn).data;
 	return terminalSidebar({
+		servers: serversOn ? servers : undefined,
 		sessions: sessions.data ?? [],
 		targets: targets.data,
 		device,

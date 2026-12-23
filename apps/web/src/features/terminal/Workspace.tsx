@@ -1,9 +1,13 @@
-import type { ClipboardEntry, TerminalRole } from "@neo/shared";
+import {
+	type ClipboardEntry,
+	isServerTarget,
+	type TerminalRole,
+} from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import clsx from "clsx";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { Icon, type IconName } from "@/components/icons";
+import { Icon } from "@/components/icons";
 import { NavLink, useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
@@ -35,6 +39,7 @@ import { filesAccess } from "./files-access";
 import { checkGate, type SocketGateControl } from "./gate";
 import { HistoryViewer } from "./HistoryViewer";
 import { targetsKey } from "./NewSessionDialog";
+import { Banner, Card } from "./OverlayCard";
 import {
 	PhoneHeader,
 	PhoneStatus,
@@ -53,6 +58,15 @@ import { useSessionList, useTerminalSettings } from "./queries";
 import { useRenderer } from "./renderer";
 import { startHereHref } from "./SessionGroups";
 import { StatusBar } from "./StatusBar";
+import { serversKey, useServerColours, useServers } from "./servers/queries";
+import {
+	KeptNote,
+	ServerCard,
+	ServerEnded,
+	type ServerOfSession,
+	serverCardFor,
+} from "./servers/ServerOverlay";
+import { serverState } from "./servers/server-state";
 import { TabStrip } from "./TabStrip";
 import { Toolbar } from "./Toolbar";
 import { useTabMoves } from "./tab-moves";
@@ -69,64 +83,6 @@ import "./terminal.css";
 import "./phone.css";
 
 const FALLBACK_SIZE = { cols: 80, rows: 24 };
-
-type Tone = "bad" | "warn" | "info";
-
-function Card({
-	icon,
-	tone,
-	title,
-	children,
-	actions,
-}: {
-	icon: IconName;
-	tone: Tone;
-	title: string;
-	children: ReactNode;
-	actions?: ReactNode;
-}) {
-	return (
-		<div className="trm-scrim">
-			<div
-				className={`trm-card is-${tone}`}
-				role="alertdialog"
-				aria-label={title}
-			>
-				<span className="trm-card-ic">
-					<Icon name={icon} size="lg" />
-				</span>
-				<h3>{title}</h3>
-				<p>{children}</p>
-				{actions ? <div className="trm-card-b">{actions}</div> : null}
-			</div>
-		</div>
-	);
-}
-
-function Banner({
-	icon,
-	tone,
-	title,
-	children,
-	actions,
-}: {
-	icon: IconName;
-	tone: Tone;
-	title: string;
-	children: ReactNode;
-	actions?: ReactNode;
-}) {
-	return (
-		<div className={`trm-banner is-${tone}`} role="status">
-			<Icon name={icon} size="sm" />
-			<div className="trm-banner-t">
-				<b>{title}</b>
-				<span>{children}</span>
-			</div>
-			{actions}
-		</div>
-	);
-}
 
 function AllSessions() {
 	const win = useTerminalWindow();
@@ -150,7 +106,14 @@ function useSecondsUntil(at: number | null) {
 	return at === null ? 0 : Math.max(0, Math.ceil((at - now) / 1000));
 }
 
-function Retrying({ socket }: { socket: TerminalSocket }) {
+function Retrying({
+	socket,
+	where,
+}: {
+	socket: TerminalSocket;
+	/** What the session runs on. */
+	where: string;
+}) {
 	const seconds = useSecondsUntil(socket.retryAt);
 	return (
 		<Banner
@@ -163,7 +126,7 @@ function Retrying({ socket }: { socket: TerminalSocket }) {
 				</Button>
 			}
 		>
-			The session is still running on the host.{" "}
+			The session is still running on {where}.{" "}
 			{socket.retryAt === null
 				? "Reconnecting…"
 				: `Retrying in ${seconds} s${socket.attempt > 1 ? ` (attempt ${socket.attempt})` : ""}`}
@@ -178,6 +141,7 @@ function Overlay({
 	sessionId,
 	controllerLabel,
 	startHere,
+	server,
 }: {
 	socket: TerminalSocket;
 	name: string;
@@ -185,10 +149,19 @@ function Overlay({
 	controllerLabel: string | undefined;
 	/** `/terminal/new` on the machine and in the directory of this session, when they are known. */
 	startHere: string | undefined;
+	/** The saved server the session is on, if it is on one. */
+	server: ServerOfSession | undefined;
 }) {
 	const win = useTerminalWindow();
 	let content: ReactNode = null;
 	let card = true;
+	// a server that cannot be used says why itself, in place of the connection's own words
+	if (server && serverCardFor(server.state, socket.state))
+		return (
+			<div className="trm-ov has-card">
+				<ServerCard server={server} onRetry={socket.retry} />
+			</div>
+		);
 	switch (socket.state) {
 		case "connecting":
 			content = (
@@ -196,7 +169,11 @@ function Overlay({
 					<div className="trm-conning" role="status">
 						<Icon name="loader" size="lg" />
 						<b>Attaching to “{name}”</b>
-						<span>tmux attach -t neo-{sessionId}</span>
+						<span>
+							{server?.kept
+								? `A shell on ${server.name}, kept in neod`
+								: `tmux attach -t neo-${sessionId}`}
+						</span>
 					</div>
 				</div>
 			);
@@ -303,9 +280,25 @@ function Overlay({
 			card = false;
 			const banners: ReactNode[] = [];
 			if (socket.state === "reconnecting") {
-				banners.push(<Retrying key="retry" socket={socket} />);
+				banners.push(
+					<Retrying
+						key="retry"
+						socket={socket}
+						where={server?.name ?? "the host"}
+					/>,
+				);
 			}
-			if (socket.state === "ended") {
+			if (socket.state === "ended" && server?.kept) {
+				banners.push(
+					<ServerEnded
+						key="ended"
+						server={server}
+						name={name}
+						restarted={socket.restarted}
+						actions={<AllSessions />}
+					/>,
+				);
+			} else if (socket.state === "ended") {
 				banners.push(
 					<Banner
 						key="ended"
@@ -519,24 +512,38 @@ export function Workspace({
 		}),
 		[],
 	);
-	// The network policy: a session whose app is hidden or view only from here is not attached to.
+	// The network policy: a session whose app is hidden or view only from here is not attached to. Neither is a session on a
+	// saved server that neod starts nothing for until the owner acts.
 	const access = useAccess();
 	const queryClient = useQueryClient();
-	const gateNow = access ? checkGate(queryClient, sessionId) : null;
-	const gate: SocketGateControl | undefined = access
+	const target = sessions.data?.find((s) => s.id === sessionId)?.target;
+	const onServer = target !== undefined && isServerTarget(target);
+	const servers = useServers(onServer);
+	// until the list says what the session runs on, it may be a server
+	const gated = !!access || onServer || sessions.isPending;
+	const gateNow = gated ? checkGate(queryClient, sessionId) : null;
+	// One plain try: the default retries and the pause while offline would hold a dropped terminal for seconds.
+	const once = { staleTime: 0, retry: false, networkMode: "always" } as const;
+	const gate: SocketGateControl | undefined = gated
 		? {
 				check: () => checkGate(queryClient, sessionId),
-				// One plain try: the default retries and the pause while offline would hold a dropped terminal for seconds.
 				refresh: () =>
-					queryClient
-						.fetchQuery({
-							queryKey: accessMineKey,
-							queryFn: () => trpcClient.access.mine.query(),
-							staleTime: 0,
-							retry: false,
-							networkMode: "always",
-						})
-						.then(() => {}),
+					Promise.all([
+						access
+							? queryClient.fetchQuery({
+									queryKey: accessMineKey,
+									queryFn: () => trpcClient.access.mine.query(),
+									...once,
+								})
+							: null,
+						onServer
+							? queryClient.fetchQuery({
+									queryKey: serversKey,
+									queryFn: () => trpcClient.sshServers.list.query(),
+									...once,
+								})
+							: null,
+					]).then(() => {}),
 				key: gateNow
 					? `${gateNow.state}:${"app" in gateNow ? gateNow.app : ""}`
 					: "open",
@@ -591,6 +598,24 @@ export function Workspace({
 	const listed = sessions.data?.find((s) => s.id === sessionId);
 	const session = listed ?? socket.session;
 	const name = session?.name ?? sessionId;
+
+	// The list says `kept` only while the session runs; what was seen then still holds once it has ended.
+	const keptSeen = useRef(false);
+	if (session?.kept) keptSeen.current = true;
+	const serverView = servers.data?.find((s) => s.id === target);
+	const server: ServerOfSession | undefined = serverView
+		? {
+				name: serverView.name,
+				target: serverView.id,
+				kept:
+					keptSeen.current ||
+					serverView.keep === "neod" ||
+					serverView.tmux === false,
+				noTmux: serverView.tmux === false,
+				state: serverState(serverView, servers.data ?? [], Date.now()),
+			}
+		: undefined;
+	const colourOf = useServerColours(sessions.data);
 
 	// The window is named by the session in front ("Terminal — build"), so several windows can be told apart.
 	const setTitle = useRef(win?.setTitle);
@@ -896,6 +921,7 @@ export function Workspace({
 		onClose: closeTab,
 		onKill: killTab,
 		onReorder: reorder,
+		colourOf,
 		newHref: tw.href("/terminal/new"),
 		sessionsHref: tw.href("/terminal/sessions"),
 	};
@@ -995,6 +1021,7 @@ export function Workspace({
 						sessionId={sessionId}
 						controllerLabel={session?.controller?.device.label}
 						startHere={session ? tw.href(startHereHref(session)) : undefined}
+						server={server}
 					/>
 					{history ? (
 						<HistoryViewer
@@ -1007,8 +1034,10 @@ export function Workspace({
 					) : null}
 				</div>
 			</div>
+			{server?.kept && !chat ? <KeptNote server={server} /> : null}
 			{isDesktop ? (
 				<StatusBar
+					server={server}
 					socket={socket}
 					name={name}
 					session={session}

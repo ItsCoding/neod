@@ -1,10 +1,17 @@
-import type { DeviceInfo, TerminalSession, TerminalTarget } from "@neo/shared";
+import {
+	type DeviceInfo,
+	isServerTarget,
+	type SshServerView,
+	type TerminalSession,
+	type TerminalTarget,
+} from "@neo/shared";
 import type { StatusKind } from "@/components/ui/status-dot";
 import type {
 	SidebarItem,
 	SidebarSection,
 } from "@/features/native/sidebar-model";
 import { groupSessions, type SessionGroup } from "./groups";
+import { serverState } from "./servers/server-state";
 import { dotKind } from "./TabStrip";
 
 /** Why a machine's sessions cannot be opened right now (the manager says the same under the group). */
@@ -45,11 +52,15 @@ export type TerminalSidebarInput = {
 	href?: (path: string) => string;
 	/** The number of the other window that holds a session, if one does. */
 	elsewhere?: (id: string) => number | undefined;
+	/** The saved servers, when their screens are switched on: each is listed, with its sessions under it. */
+	servers?: readonly SshServerView[] | undefined;
+	now?: number;
 };
 
 /**
  * The Terminal's sidebar (native UI spec 9.4): the overview with the number of sessions, New session, History of the session
- * on screen, then every session grouped by the machine it runs on with a state dot and the number of devices attached.
+ * on screen, then every session grouped by the machine it runs on with a state dot and the number of devices attached; the
+ * saved servers last, each with its own state dot.
  */
 export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 	const { sessions, targets, device, currentId, onHistory } = input;
@@ -81,27 +92,61 @@ export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 			onSelect: () => onHistory(currentId),
 		});
 	}
-	const groups = groupSessions(sessions, targets).map(
-		(group): SidebarSection => ({
-			id: `target:${group.id}`,
-			title: group.label,
-			items: group.sessions.map((s) => {
-				const count = attached(s);
-				const window = input.elsewhere?.(s.id);
-				return {
-					id: `session:${s.id}`,
-					label: s.name,
-					href: href(`/terminal/${s.id}`),
-					icon: "terminal" as const,
-					dot: dotOf(s, device),
-					...(count > 0 ? { count } : {}),
-					...(window === undefined ? {} : { tag: `Win ${window}` }),
-				};
+	const item = (s: TerminalSession): SidebarItem => {
+		const count = attached(s);
+		const window = input.elsewhere?.(s.id);
+		return {
+			id: `session:${s.id}`,
+			label: s.name,
+			href: href(`/terminal/${s.id}`),
+			icon: "terminal" as const,
+			dot: dotOf(s, device),
+			...(count > 0 ? { count } : {}),
+			...(window === undefined ? {} : { tag: `Win ${window}` }),
+		};
+	};
+	const { servers } = input;
+	const grouped = groupSessions(sessions, targets);
+	const groups = grouped
+		.filter((group) => !servers || !isServerTarget(group.id))
+		.map(
+			(group): SidebarSection => ({
+				id: `target:${group.id}`,
+				title: group.label,
+				items: group.sessions.map(item),
+				...(group.state === "online"
+					? {}
+					: { footer: OFFLINE_NOTE[group.state] }),
 			}),
-			...(group.state === "online"
-				? {}
-				: { footer: OFFLINE_NOTE[group.state] }),
-		}),
-	);
-	return [{ id: "head", items: head }, ...groups];
+		);
+	if (!servers) return [{ id: "head", items: head }, ...groups];
+	head.splice(2, 0, {
+		id: "servers",
+		label: "Servers",
+		href: href("/terminal/servers"),
+		icon: "server",
+	});
+	const saved: SidebarSection = {
+		id: "servers",
+		title: "Servers",
+		items: [
+			...servers.flatMap((server) => [
+				{
+					id: `server:${server.id}`,
+					label: server.name,
+					href: href(`/terminal/servers?server=${server.id}`),
+					icon: "server" as const,
+					dot: serverState(server, servers, input.now ?? Date.now()).dot,
+				},
+				...(grouped.find((g) => g.id === server.id)?.sessions.map(item) ?? []),
+			]),
+			{
+				id: "add-server",
+				label: "Add a server…",
+				href: href("/terminal/servers?add=true"),
+				icon: "plus",
+			},
+		],
+	};
+	return [{ id: "head", items: head }, ...groups, saved];
 }

@@ -45,7 +45,10 @@ export function StatusBar({
 	session,
 	device,
 	size,
+	server,
 }: {
+	/** The saved server the session is on: its name is shown, not its id. */
+	server?: { name: string; kept: boolean } | undefined;
 	socket: TerminalSocket;
 	name: string;
 	/** The freshest copy of the session: the list, else the last `hello`. */
@@ -65,12 +68,12 @@ export function StatusBar({
 				{text}
 			</span>
 			<span className="trm-st-i trm-tmux">
-				tmux session <b>“{name}”</b>
+				{server?.kept ? "in neod" : "tmux session"} <b>“{name}”</b>
 			</span>
 			<span className="grow" />
 			{session ? (
 				<span className="trm-st-i mono" title="Target and user">
-					{session.user}@{session.target}
+					{session.user}@{server?.name ?? session.target}
 				</span>
 			) : null}
 			<span className="trm-st-i mono trm-hide-m" title="Columns × rows">
