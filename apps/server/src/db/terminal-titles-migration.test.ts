@@ -68,7 +68,9 @@ describe("migration terminal_titles", () => {
 		runMigrations(db);
 		// NULL: a session from before, its name says who gave it, its number comes with the next listing
 		expect(
-			db.$client.prepare("select name, named, repo, number from terminal_session").all(),
+			db.$client
+				.prepare("select name, named, repo, number from terminal_session")
+				.all(),
 		).toEqual([{ name: "build", named: null, repo: null, number: null }]);
 	});
 });

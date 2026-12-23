@@ -113,10 +113,7 @@ export interface ExecResult {
 }
 
 /** What a look for repositories brought with a listing (`list-repo.ts`). */
-type RepoListing = Pick<
-	ReturnType<typeof splitRepoLines>,
-	"repos" | "done"
->;
+type RepoListing = Pick<ReturnType<typeof splitRepoLines>, "repos" | "done">;
 
 export interface RealTerminalOptions {
 	/** `NEO_LOGIN_USER`: the account neo logs in as over ssh to localhost. */

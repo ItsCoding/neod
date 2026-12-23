@@ -523,7 +523,10 @@ describe("real terminal driver: list, kill, capture", () => {
 				"ssh is ended at the time limit and exits by itself",
 				{ code: 255, stdout: whole, stopped: true },
 			],
-			["a server's ssh is ended at the time limit", { code: -1, stdout: whole }],
+			[
+				"a server's ssh is ended at the time limit",
+				{ code: -1, stdout: whole },
+			],
 		])("%s: the listing stands, the next goes without", async (_, reply) => {
 			const { driver, calls } = fixture([reply, { stdout: `${line}\n` }]);
 			expect((await driver.list()).map((s) => s.id)).toEqual([ID]);

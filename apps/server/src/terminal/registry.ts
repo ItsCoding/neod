@@ -411,7 +411,7 @@ export class TerminalRegistry {
 			const remote = (await this.#driver.list(forDriver(input.target))).find(
 				(s) => s.id === id,
 			);
-			const named = input.named ?? (await this.#madeUp(input) ? false : null);
+			const named = input.named ?? ((await this.#madeUp(input)) ? false : null);
 			unchanged();
 			const now = this.#clock();
 			this.#db
