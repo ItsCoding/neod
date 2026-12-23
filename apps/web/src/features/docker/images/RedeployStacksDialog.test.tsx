@@ -161,4 +161,45 @@ describe("Redeploy stacks", () => {
 		);
 		expect(screen.queryByText("Needs your approval")).toBeNull();
 	});
+
+	it("a look at the approved deploy that fails ends the run: the dialog can be closed", async () => {
+		mocks.deploy.mockResolvedValue({ jobId: "job-shop", rev: 2 });
+		mocks.jobGet.mockImplementation(async ({ id }: { id: string }) => {
+			if (id === "job-approved") throw new Error("The server does not answer");
+			return {
+				id,
+				state: "succeeded",
+				message: "",
+				result: { result: "needs-approval" },
+			};
+		});
+		mocks.get.mockResolvedValue({
+			...JELLYFIN_DETAIL,
+			name: "shop",
+			approval: {
+				commit: null,
+				risks: ["privileged"],
+				details: ["privileged|app|true"],
+				token: "tok-1",
+				at: 1,
+			},
+		});
+		mocks.approve.mockResolvedValue({ jobId: "job-approved", rev: 3 });
+		const user = userEvent.setup();
+		renderDialog(["shop"]);
+		await user.click(await screen.findByRole("button", { name: "Redeploy" }));
+		await user.click(
+			await screen.findByRole("button", { name: "Review and deploy" }),
+		);
+		await user.click(await screen.findByRole("checkbox"));
+		await user.click(
+			screen.getByRole("button", { name: "Approve and deploy" }),
+		);
+		expect(await screen.findByText("The server does not answer")).toBeTruthy();
+		const close = screen
+			.getAllByRole("button", { name: "Close" })
+			.at(-1) as HTMLButtonElement;
+		expect(close.disabled).toBe(false);
+		expect(screen.queryByText("Redeploying…")).toBeNull();
+	});
 });

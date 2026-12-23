@@ -103,7 +103,13 @@ export function RedeployStacksDialog({
 		setWaits(undefined);
 		setFinished(false);
 		set(stack, "running");
-		end(stack, await settled(approved.jobId, alive));
+		let outcome: Awaited<ReturnType<typeof settled>>;
+		try {
+			outcome = await settled(approved.jobId, alive);
+		} catch (cause) {
+			outcome = messageOf(cause, "The deploy could not be followed.");
+		}
+		end(stack, outcome);
 		setFinished(true);
 		refresh();
 	};
