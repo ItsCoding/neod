@@ -188,6 +188,31 @@ describe("a restore whose settle did not happen (review I-A a, b)", () => {
 		expect(view.message).toMatch(/belongs to a machine that is there/);
 	});
 
+	test("a restore over a machine does not write the UEFI file that a renamed machine still uses", async () => {
+		const { id } = await b.backup();
+		const vm = b.th.box.vm;
+		await addMachine(vm, "renamed");
+		await b.rig.machines.refresh();
+		// the machine `renamed` was once called as this one is now: its definition names that file
+		const real = vm.definitions.bind(vm);
+		vm.definitions = async (name) =>
+			(await real(name)).map((d) => ({
+				...d,
+				xml: d.xml.replace("nvram/renamed_VARS", `nvram/${NAME}_VARS`),
+			}));
+		b.bh.state.set(b.uuid, USED);
+		const before = await volumes();
+		b.bh.steps.length = 0;
+		const { view } = await overwrite(id);
+		expect(view.state).toBe("failed");
+		expect(view.message).toMatch(
+			/belongs to a machine that is there \(renamed\)/,
+		);
+		expect(b.bh.steps).toEqual([]);
+		expect(await volumes()).toEqual(before);
+		expect(b.bh.state.get(b.uuid)).toEqual(USED);
+	});
+
 	// A BIOS machine with a TPM is read by the helper too, and the helper takes the UEFI file by name: when a renamed machine still
 	// owns the file of that name, its variables are in the BIOS machine's backup, and a restore would write them over the file.
 	test.each([
