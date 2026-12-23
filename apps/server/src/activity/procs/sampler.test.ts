@@ -30,6 +30,8 @@ interface Fake {
 	readBytes: number;
 	writeBytes: number;
 	ticks: number;
+	/** A zombie: it has ended and holds nothing. */
+	ended?: boolean;
 	/** A file it has open on a share; its position moves with what the process reads. */
 	file?: { share: string; path: string; pos: number; more?: number };
 }
@@ -171,7 +173,7 @@ function world(options: { maxRemembered?: number } = {}) {
 				kernel: p.kernel ?? false,
 				faults: 1,
 				childFaults: 0,
-				ended: false,
+				ended: p.ended ?? false,
 				io: {
 					readBytes: Math.round(p.readBytes),
 					writeBytes: Math.round(p.writeBytes),
@@ -346,6 +348,7 @@ function world(options: { maxRemembered?: number } = {}) {
 		state,
 		calls,
 		procs,
+		sockets,
 		advance,
 		listings,
 		addSocket(s: Omit<Sock, "received" | "sent">) {
@@ -1454,8 +1457,43 @@ describe("TCP of the programs in the host's network", () => {
 		expect(row(w, 100)?.net).toBeNull();
 		expect(row(w, 101)?.net).toBeNull();
 		w.state.socketsCut = false;
-		await w.advance(12_000);
+		const asked = w.count("proc.sockets");
+		// after a cut answer the helper is left alone for a minute
+		await w.advance(30_000);
+		expect(w.count("proc.sockets")).toBe(asked);
+		await w.advance(36_000);
 		expect(row(w, 101)?.net).toMatchObject({ rxBps: 300 * KIB, basis: "tcp" });
+	});
+
+	it("asks again whose a socket is when its process has ended", async () => {
+		const w = world();
+		served(w);
+		await watched(w);
+		await w.advance(30_000);
+		const parent = w.procs.find((p) => p.pid === 100);
+		if (!parent) throw new Error("no caddy");
+		// a zombie now; the child it left has the socket
+		parent.ended = true;
+		w.add({ pid: 102, name: "caddy-child" });
+		const held = w.sockets.find((x) => x.inode === 5);
+		if (held) held.pid = 102;
+		await w.advance(12_000);
+		expect(w.count("proc.sockets")).toBe(2);
+		expect(row(w, 102)?.net).toMatchObject({ rxBps: 200 * KIB, basis: "tcp" });
+	});
+
+	it("keeps whose a socket is while a cut list of processes leaves that one out", async () => {
+		const w = world();
+		served(w);
+		await watched(w);
+		await w.advance(30_000);
+		w.state.truncated = true;
+		w.procs.splice(
+			w.procs.findIndex((p) => p.pid === 100),
+			1,
+		);
+		await w.advance(12_000);
+		expect(w.count("proc.sockets")).toBe(1);
 	});
 
 	it("goes on without ss, says so once, and counts again when it is back", async () => {

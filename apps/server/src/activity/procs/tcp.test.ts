@@ -168,13 +168,45 @@ describe("when the helper is asked whose a socket is", () => {
 		expect(l.asked).toEqual([[1, 2, 3]]);
 	});
 
+	it("not again for a socket that was out of six listings, and it counts 0 when it returns", async () => {
+		const l = await settled();
+		await l.look([socket(1, BIG)]);
+		for (let i = 0; i < 6; i += 1) await l.look([]);
+		const next = await l.look([socket(1, 9 * BIG)]);
+		expect(of(next, 100)).toEqual({ rx: 0, tx: 0 });
+		expect(l.asked).toHaveLength(1);
+		const after = await l.look([socket(1, 10 * BIG)]);
+		expect(of(after, 100)).toEqual({ rx: BIG, tx: 0 });
+	});
+
 	it("again when a socket left the listing for good and its number comes back", async () => {
 		const l = await settled();
 		await l.look([socket(1, BIG)]);
-		await l.look([]);
-		await l.look([]);
+		for (let i = 0; i < 7; i += 1) await l.look([]);
 		await l.look([socket(1, BIG)]);
 		expect(l.asked).toHaveLength(2);
+	});
+
+	it("again a minute later about one that no process held and that still moves", async () => {
+		const l = ledger();
+		await l.look([socket(1)]);
+		await l.look([socket(1, BIG)]);
+		// it was on its way from one process to another
+		l.holders.set(1, 100);
+		for (let i = 2; i <= 6; i += 1) await l.look([socket(1, i * BIG)]);
+		expect(l.asked).toHaveLength(1);
+		const next = await l.look([socket(1, 7 * BIG)]);
+		expect(l.asked).toEqual([[1], [1]]);
+		expect(of(next, 100)).toEqual({ rx: BIG, tx: 0 });
+	});
+
+	it("not again about one that no process held and that is quiet, nor about the NAS's", async () => {
+		const l = ledger();
+		await l.look([socket(1), socket(2, 0, 0, true)]);
+		await l.look([socket(1, BIG), socket(2, BIG, 0, true)]);
+		for (let i = 2; i <= 20; i += 1)
+			await l.look([socket(1, BIG), socket(2, i * BIG, 0, true)]);
+		expect(l.asked).toEqual([[1, 2]]);
 	});
 
 	it("again when the process it was is gone", async () => {
@@ -201,7 +233,7 @@ describe("when the helper is asked whose a socket is", () => {
 });
 
 describe("when a number cannot be whole", () => {
-	it("is partial when the helper could not look at every process and moved bytes are left over, and asks again", async () => {
+	it("is partial when the helper could not look at every process and moved bytes are left over, and asks again a minute later", async () => {
 		const l = ledger();
 		l.holders.set(1, 100);
 		l.state.truncated = true;
@@ -209,7 +241,12 @@ describe("when a number cannot be whole", () => {
 		const next = await l.look([socket(1, BIG), socket(2, BIG)]);
 		expect(next.partial).toBe(true);
 		l.state.truncated = false;
-		const after = await l.look([socket(1, 2 * BIG), socket(2, 2 * BIG)]);
+		for (let i = 2; i <= 6; i += 1) {
+			const waiting = await l.look([socket(1, i * BIG), socket(2, i * BIG)]);
+			expect(waiting.partial).toBe(true);
+		}
+		expect(l.asked).toEqual([[1, 2]]);
+		const after = await l.look([socket(1, 7 * BIG), socket(2, 7 * BIG)]);
 		expect(l.asked).toEqual([[1, 2], [2]]);
 		expect(after.partial).toBe(false);
 	});
@@ -249,6 +286,14 @@ describe("the kernel's connection to the NAS", () => {
 		expect(l.asked).toEqual([[1, 2]]);
 		expect(next.nfs).toEqual({ rx: 300, tx: 200 });
 		expect(of(next, 100)).toEqual({ rx: 10, tx: 10 });
+	});
+
+	it("is not what no process holds and goes somewhere else", async () => {
+		const l = ledger();
+		await l.look([socket(1)]);
+		const next = await l.look([socket(1, BIG)]);
+		expect(next).toMatchObject({ nfs: null, partial: false });
+		expect(next.processes.size).toBe(0);
 	});
 
 	it("is not named before the helper looked at every process", async () => {

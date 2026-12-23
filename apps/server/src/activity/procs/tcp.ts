@@ -10,7 +10,9 @@ import { processId } from "./windows.js";
  * TCP per process for the programs in the host's network (design 3.4). `ss` gives every socket with its counts and its
  * number, not whose it is; the helper says that (`proc.sockets`), and is asked only when sockets nobody is known for moved
  * `TCP_ASK_BYTES` together, or the NAS's connection did and is not known yet. What it said stays as long as the socket is
- * listed. What no process holds and goes to the NAS's NFS service is the kernel's own connection.
+ * listed. What no process holds and goes to the NAS's NFS service is the kernel's own connection. Another socket that no
+ * process held may have been on its way from one to the next: it is asked about again while it moves. After an answer
+ * that did not cover every process, the helper is left alone for `TCP_AGAIN_MS`.
  *
  * A count only ever rises, and a socket the look before may have missed counts from its first look: a number is never
  * too high. Where one could be too low without saying whose (`partial`), no program gets one.
@@ -19,6 +21,9 @@ import { processId } from "./windows.js";
 export const TCP_ASK_BYTES = 64 * 1024;
 /** No look further back than this is one to compare with, as for the processes. */
 const MAX_GAP_MS = 25_000;
+const TCP_AGAIN_MS = 60_000;
+/** A socket is forgotten after more listings than this in a row left it out: a listing can miss one. */
+const KEPT_LOOKS = 6;
 
 export interface TcpUse {
 	rx: number;
@@ -47,8 +52,10 @@ interface Socket {
 	nas: boolean;
 	/** Null: every process was looked at and none holds it. Undefined: not known. */
 	owner: Owner | null | undefined;
-	/** False for one that the last listing left out: kept for one look, a listing can miss a socket. */
-	listed: boolean;
+	/** When the helper said that no process holds it. */
+	nobodyAt: number;
+	/** The listings in a row, up to the last one, that left it out. */
+	missed: number;
 	moved: TcpUse;
 }
 
@@ -57,6 +64,8 @@ export class TcpLedger {
 	#at: number | null = null;
 	/** The listing before had every socket: a number that was not in it was made since. */
 	#whole = false;
+	/** When the helper last answered without having looked at every process. */
+	#cutAt: number | null = null;
 
 	/**
 	 * Takes one listing, made at `at` (monotonic). `alive`: whether a process still runs. `ask`: the helper.
@@ -78,43 +87,54 @@ export class TcpLedger {
 					? old
 					: undefined;
 			let moved = { rx: 0, tx: 0 };
-			// one the look before left out has moved since the look before that one: too long a time to count over
-			if (since !== null && same?.listed)
+			// one the look before left out has moved since an earlier one: too long a time to count over
+			if (since !== null && same?.missed === 0)
 				moved = { rx: s.received - same.received, tx: s.sent - same.sent };
 			else if (since !== null && !old && this.#whole)
 				moved = { rx: s.received, tx: s.sent };
 			let owner = same?.owner;
 			if (owner && !alive(owner.pid, owner.startTime)) owner = undefined;
+			const nobodyAt = same?.nobodyAt ?? 0;
+			if (
+				owner === null &&
+				!s.nas &&
+				moved.rx + moved.tx > 0 &&
+				at - nobodyAt >= TCP_AGAIN_MS
+			)
+				owner = undefined;
 			sockets.set(s.inode, {
 				received: s.received,
 				sent: s.sent,
 				nas: s.nas,
 				owner,
-				listed: true,
+				nobodyAt,
+				missed: 0,
 				moved,
 			});
 		}
 		for (const [inode, old] of this.#sockets)
-			if (old.listed && !sockets.has(inode))
-				sockets.set(inode, { ...old, listed: false });
+			if (old.missed < KEPT_LOOKS && !sockets.has(inode))
+				sockets.set(inode, { ...old, missed: old.missed + 1 });
 		this.#sockets = sockets;
 		this.#at = at;
 		this.#whole = !listing.truncated;
 
-		await this.#ask(ask);
+		await this.#ask(ask, at);
 		return this.#entry(since === null ? 0 : at - since, listing.truncated);
 	}
 
 	/** The listed sockets nobody is known for. */
 	#unknown(): [number, Socket][] {
 		return [...this.#sockets].filter(
-			([, s]) => s.listed && s.owner === undefined,
+			([, s]) => s.missed === 0 && s.owner === undefined,
 		);
 	}
 
 	async #ask(
 		ask: (inodes: number[]) => Promise<ProcSocketsResult>,
+		at: number,
 	): Promise<void> {
+		if (this.#cutAt !== null && at - this.#cutAt < TCP_AGAIN_MS) return;
 		const unknown = this.#unknown();
 		const bytes = ([, s]: [number, Socket]) => s.moved.rx + s.moved.tx;
 		if (
@@ -134,13 +154,17 @@ export class TcpLedger {
 			// what is left over says it: `partial`
 			return;
 		}
+		if (answer.truncated) this.#cutAt = at;
 		const found = new Map(answer.found.map((f) => [f.inode, f]));
 		for (const inode of inodes) {
 			const socket = this.#sockets.get(inode);
 			const owner = found.get(inode);
 			if (!socket) continue;
 			if (owner) socket.owner = { pid: owner.pid, startTime: owner.startTime };
-			else if (!answer.truncated) socket.owner = null;
+			else if (!answer.truncated) {
+				socket.owner = null;
+				socket.nobodyAt = at;
+			}
 		}
 	}
 
@@ -149,7 +173,7 @@ export class TcpLedger {
 		let nfs: TcpUse | null = null;
 		let loose = 0;
 		for (const s of this.#sockets.values()) {
-			if (!s.listed) continue;
+			if (s.missed > 0) continue;
 			if (s.owner === undefined) {
 				loose += s.moved.rx + s.moved.tx;
 				continue;
