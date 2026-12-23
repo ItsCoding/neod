@@ -396,13 +396,48 @@ cmd_prepare() {
 
 # ============================================================ check
 
-# the kernel versions that have an initrd image in /boot, newest last
+# a leftover of a build or of a package (mkinitramfs makes <image>.new before it builds; update-initramfs keeps .dpkg-bak and .bak): never judged
+build_leftover() { # version
+	case "$1" in *.new | *.bak | *.dpkg-*) return 0 ;; esac
+	return 1
+}
+
+# the versions with a kernel in /boot, newest last
+installed_kernels() {
+	local f v
+	for f in "$(p /boot)"/vmlinuz-*; do
+		[ -f "$f" ] || continue
+		v="${f##*/vmlinuz-}"
+		build_leftover "$v" || printf '%s\n' "$v"
+	done | sort -V
+}
+
+# the installed kernels that have an initrd image: what is checked and pinned. No build writes any other initrd.img-* again, so a verdict on one could
+# never be repaired.
 kernel_versions() {
-	local f
+	local v
+	for v in $(installed_kernels); do
+		[ ! -f "$(p "/boot/initrd.img-$v")" ] || printf '%s\n' "$v"
+	done
+}
+
+# the installed kernels without an image (a first build that failed): `update-initramfs -u` skips them
+missing_images() {
+	local v
+	for v in $(installed_kernels); do
+		[ -f "$(p "/boot/initrd.img-$v")" ] || printf '%s\n' "$v"
+	done
+}
+
+# says which images are left alone because no installed kernel has their name
+say_orphans() {
+	local f v
 	for f in "$(p /boot)"/initrd.img-*; do
 		[ -f "$f" ] || continue
-		basename "$f" | sed 's/^initrd\.img-//'
-	done | sort -V
+		v="${f##*/initrd.img-}"
+		if build_leftover "$v" || [ -f "$(p "/boot/vmlinuz-$v")" ]; then continue; fi
+		printf 'ignored /boot/initrd.img-%s: no kernel of that name is installed\n' "$v"
+	done
 }
 
 # prints one problem per line for an image's file list (on stdin) against the allow-list; `ts` and `dns` say which conditional lines count
@@ -474,6 +509,7 @@ cmd_check() {
 		versions="$kernel"
 	else
 		versions="$(kernel_versions)"
+		say_orphans
 	fi
 	[ -n "$versions" ] || conv_die "no initramfs image in /boot"
 	default="$(default_kernel)"
@@ -506,9 +542,8 @@ cmd_check() {
 		# the old image of a failed build still passes: only a successful build removes that entry
 		local failed
 		failed="$(build_entry)"
-		printf '[%s%s]\n' "$results" "${failed:+,$failed}" >"$(p "$PB_STATE/check.json")"
+		write_check_json "[$results${failed:+,$failed}]"
 	fi
-	chmod 0644 "$(p "$PB_STATE/check.json")"
 	[ "$first" = 1 ] || true
 	if [ "$have_default" = 1 ]; then
 		[ "$default_ok" = 1 ]
@@ -533,7 +568,17 @@ merge_check_json() { # new-entries versions
 			keep="$keep${keep:+,}$entry"
 		done < <(printf '%s\n' "$old" | sed 's/},{"kernel"/}\n{"kernel"/g') # the newline: `read` drops a last line without one
 	fi
-	printf '[%s%s%s]\n' "$keep" "${new:+${keep:+,}}" "$new" >"$(p "$PB_STATE/check.json")"
+	write_check_json "[$keep${new:+${keep:+,}}$new]"
+}
+
+# check.json is replaced as a whole: the hook of one build, the post-update check of another and a refresh can write at the same time, and a reader
+# must never see half a file
+write_check_json() { # text
+	local f
+	f="$(p "$PB_STATE/check.json")"
+	printf '%s\n' "$1" >"$f.new.$$"
+	chmod 0644 "$f.new.$$"
+	mv -f "$f.new.$$" "$f"
 }
 
 # ============================================================ a failed build
@@ -548,12 +593,13 @@ cmd_build_failed() { # reason
 	[ -f "$(p "$PB_CONF")" ] || return 0
 	mkdir -p "$(p "$PB_STATE")"
 	merge_check_json "{\"kernel\":\"$BUILD_ENTRY\",\"ok\":false,\"missing\":[$(json_str "$1")],\"builtAt\":$(($(conv_now) * 1000))}" "$BUILD_ENTRY"
-	chmod 0644 "$(p "$PB_STATE/check.json")"
 }
 
 cmd_build_ok() {
 	[ $# -eq 0 ] || usage
 	[ -n "$(build_entry)" ] || return 0
+	# the hold ends only when every installed kernel has an image that passed: one good build says nothing about another kernel's
+	[ -z "$(missing_images)" ] && [ -z "$(first_bad_image)" ] || return 0
 	merge_check_json "" "$BUILD_ENTRY"
 }
 
@@ -596,6 +642,9 @@ GRUB_DISABLE_LINUX_UUID=false'
 		break
 	done
 	if [ -z "$chosen" ]; then
+		# a pin of an image that is gone must not let a reboot through (GRUB would take its first entry)
+		v="$(cat "$(p "$PB_STATE/pinned")" 2>/dev/null || true)"
+		[ -z "$v" ] || [ -f "$(p "/boot/initrd.img-$v")" ] || rm -f -- "$(p "$PB_STATE/pinned")"
 		printf 'no kernel has an initramfs image that passed the check: the GRUB default is not changed\n' >&2
 		return 1
 	fi
@@ -643,46 +692,64 @@ cmd_refresh() {
 	# One refresh at a time: the path unit fires for the very change that "Rebuild now" is run for. The second one waits, then reads what the first one left.
 	# A build of apt beside this one is held off by the lock that conf/initramfs.conf.d/neo-preboot.conf takes inside mkinitramfs.
 	mkdir -p "$(p /run)"
-	exec 9>"$(p /run/neo-preboot-refresh.lock)"
+	# root alone: whoever can open the file can hold the lock, and with it every refresh
+	local lock
+	lock="$(p /run/neo-preboot-refresh.lock)"
+	(umask 077 && : >>"$lock")
+	chmod 0600 "$lock"
+	exec 9>"$lock"
 	flock 9 || conv_die "the lock of the refresh could not be taken. Nothing was changed."
 	hash="$(inputs_hash)"
 	old="$(cat "$(p "$PB_STATE/inputs.sha256")" 2>/dev/null || true)"
 	# Pin on every run, rebuilt or not: a kernel update runs `pin` before `update-grub` has written the new entry (the kernel hook
 	# zzz-neo-preboot-pin covers that, this is the safety net). pin only moves the default to an image that passed its check.
 	# A build that failed is tried again whatever the hash says: an input that was removed and put back gives the old hash.
-	local failed started
+	# An image that does not pass (apt wrote it) is built again too, whatever the hash says.
+	local failed bad started v built=1 how="-u -k all"
 	failed="$(build_entry)"
-	if [ -z "$failed" ] && [ "$hash" = "$old" ]; then
+	bad="$(first_bad_image)"
+	if [ -z "$failed$bad" ] && [ "$hash" = "$old" ]; then
 		conv_note "the inputs did not change"
 		cmd_pin >/dev/null || true
 		return 0
 	fi
 	at="$(cat "$(p "$PB_STATE/refresh.at")" 2>/dev/null || echo 0)"
 	[[ "$at" =~ ^[0-9]+$ ]] || at=0
-	if [ -z "$failed" ] && [ "$now" != 1 ] && [ "$(($(conv_now) - at))" -lt "$REFRESH_DEBOUNCE_S" ]; then
+	if [ -z "$failed$bad" ] && [ "$now" != 1 ] && [ "$(($(conv_now) - at))" -lt "$REFRESH_DEBOUNCE_S" ]; then
 		conv_note "the inputs changed, but the images were rebuilt less than an hour ago; the next run picks it up"
 		cmd_pin >/dev/null || true
 		return 0
 	fi
 	if [ -n "$failed" ]; then
 		conv_say "the last build of the unlock environment failed: rebuilding the initramfs images"
+	elif [ -n "$bad" ] && [ "$hash" = "$old" ]; then
+		conv_say "an initramfs image did not pass its check: rebuilding the initramfs images"
 	else
 		conv_say "an input of the unlock environment changed: rebuilding the initramfs images"
 	fi
 	started="$(conv_now)"
-	if ! update-initramfs -u -k all; then
+	# `-u` only updates images that are there: after a failed build, or when asked to, a kernel without one gets it made first
+	if [ -n "$failed" ] || [ "$now" = 1 ]; then
+		for v in $(missing_images); do
+			update-initramfs -c -k "$v" || { built=0 how="-c -k $v"; break; }
+		done
+	fi
+	[ "$built" = 0 ] || update-initramfs -u -k all || built=0
+	if [ "$built" = 0 ]; then
 		# the hook has said what is missing when it was the one that failed; anything else gets a reason of its own
 		at="$(build_entry | sed -n 's/.*"builtAt":\([0-9]*\).*/\1/p')"
-		[ "${at:-0}" -ge "$((started * 1000))" ] || cmd_build_failed "update-initramfs failed: sudo update-initramfs -u -k all shows why"
+		[ "${at:-0}" -ge "$((started * 1000))" ] || cmd_build_failed "update-initramfs failed: sudo update-initramfs $how shows why"
 		conv_warn "update-initramfs failed: the previous images are kept and the rebuild is tried again at the next run"
 		return 1
 	fi
 	mkdir -p "$(p "$PB_STATE")"
-	cmd_build_ok
 	# the exit status of the whole check is that of the kernel that boots next: every rebuilt image is looked at below
 	cmd_check || true
-	local bad
 	bad="$(first_bad_image)"
+	if [ -z "$bad" ] && [ -n "$failed" ]; then
+		v="$(missing_images)"
+		[ -z "$v" ] || bad="there is no initramfs image of the installed kernel ${v%%$'\n'*}"
+	fi
 	if [ -n "$bad" ]; then
 		# held back like a failed build (and built again at the next run), whichever image the pin can still take
 		cmd_build_failed "$bad"
@@ -690,6 +757,8 @@ cmd_refresh() {
 		conv_warn "$bad. A reboot is held back until a build passes"
 		return 1
 	fi
+	# only now, after the check: the hold is never cleared before it
+	cmd_build_ok
 	cmd_pin || true
 	printf '%s\n' "$hash" >"$(p "$PB_STATE/inputs.sha256")"
 	printf '%s\n' "$(conv_now)" >"$(p "$PB_STATE/refresh.at")"

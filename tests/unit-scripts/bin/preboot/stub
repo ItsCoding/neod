@@ -91,7 +91,10 @@ update-initramfs)
 		/bin/sleep 1
 		rmdir "$S/building" 2>/dev/null
 	fi
-	exit "$(cat "$S/fx/update-initramfs-rc" 2>/dev/null || echo 0)"
+	rc="$(cat "$S/fx/update-initramfs-rc" 2>/dev/null || echo 0)"
+	# `-c -k V` makes the image that was not there
+	if [ "$1" = -c ] && [ "$rc" = 0 ]; then echo image >"$NEO_CONV_ROOT/boot/initrd.img-$3"; fi
+	exit "$rc"
 	;;
 flock)
 	# a real lock between the stand-ins: held until the script that asked for it has ended

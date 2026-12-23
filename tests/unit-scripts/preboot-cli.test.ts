@@ -2,6 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import {
 	chmodSync,
 	existsSync,
+	linkSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -842,6 +843,7 @@ describe("the post-update hook", () => {
 		bootHost({ "6.12.1": listing() });
 		h.run(["pin"]);
 		h.put("boot/initrd.img-6.12.2", "image\n");
+		h.put("boot/vmlinuz-6.12.2", "kernel\n");
 		h.fx("lsinitramfs-initrd.img-6.12.2", listing());
 		h.put(
 			"boot/grub/grub.cfg",
@@ -1070,7 +1072,8 @@ describe("refresh", () => {
 			POST_UPDATE,
 		);
 		h.put("boot/grub/grub.cfg", GRUB_WITH("6.12.1", "6.12.2"));
-		expect(h.run(["refresh"]).status).toBe(0);
+		// the hook held a reboot back, so the refresh builds again; the image is as bad as before
+		expect(h.run(["refresh"]).status).toBe(1);
 		expect(h.read("var/lib/neo-preboot/pinned").trim()).toBe("6.12.1");
 	});
 
@@ -1440,5 +1443,164 @@ describe("a failed build of the unlock environment is in check.json until a buil
 			h.run(["refresh", "--now"], { NEO_CONV_NOW: "1766303600" }).status,
 		).toBe(1);
 		expect(failed()?.missing?.[0]).toContain("update-initramfs failed");
+	});
+});
+
+// ---------------------------------------------------------------- review M5: I1, I2 and the minors
+
+describe("an apt build whose image fails the check holds the reboot (review M5, I1)", () => {
+	type Check = { kernel: string; ok: boolean; missing: string[] };
+	const checks = () =>
+		JSON.parse(h.read("var/lib/neo-preboot/check.json")) as Check[];
+	const failed = () => checks().find((c) => c.kernel === "unlock-build");
+	const rebuilds = () =>
+		h.calls().filter((c) => c.startsWith("update-initramfs"));
+	const built = (version: string) =>
+		h.run(
+			[version, `/boot/initrd.img-${version}`],
+			{ NEO_PREBOOT_BIN: CLI },
+			POST_UPDATE,
+		);
+	const BAD = () => listing(["neo-preboot/preboot/main.js"]);
+
+	test("a hold of refresh stays when apt builds the image again and it is bad again, and the next refresh builds again", () => {
+		bootHost({ "6.12.1": listing(), "6.12.2": BAD() });
+		expect(h.run(["refresh", "--now"]).status).toBe(1);
+		expect(built("6.12.2").status).toBe(0);
+		expect(failed()?.missing?.[0]).toMatch(
+			/image of 6\.12\.2 failed the check: .*main\.js/,
+		);
+		const before = rebuilds().length;
+		expect(h.run(["refresh"]).status).toBe(1);
+		expect(rebuilds().length).toBe(before + 1);
+	});
+
+	test("one kernel: apt overwrites its image with a bad one; the hold is there and `refresh --now` really builds", () => {
+		bootHost({ "6.12.1": listing() });
+		h.run(["refresh", "--now"]);
+		h.fx("lsinitramfs-initrd.img-6.12.1", BAD());
+		expect(built("6.12.1").status).toBe(0);
+		expect(failed()?.ok).toBe(false);
+		const before = rebuilds().length;
+		// the build of the refresh gives a good image again
+		h.fx("lsinitramfs-initrd.img-6.12.1", listing());
+		expect(h.run(["refresh", "--now"]).status).toBe(0);
+		expect(rebuilds().length).toBe(before + 1);
+		expect(failed()).toBeUndefined();
+	});
+
+	test("an image that does not pass is rebuilt although no input changed and no hold was recorded", () => {
+		bootHost({ "6.12.1": listing() });
+		h.run(["refresh", "--now"]);
+		h.fx("lsinitramfs-initrd.img-6.12.1", BAD());
+		h.run(["check"]);
+		const before = rebuilds().length;
+		expect(h.run(["refresh", "--now"]).status).toBe(1);
+		expect(rebuilds().length).toBe(before + 1);
+		expect(failed()?.ok).toBe(false);
+	});
+
+	test("a good build of one kernel does not end the hold of a kernel that has no image; `refresh --now` creates it", () => {
+		bootHost({ "6.12.1": listing() });
+		h.run(["refresh", "--now"]);
+		// the first build of a new kernel failed in the hook: there is a kernel and no image
+		h.put("boot/vmlinuz-6.12.2", "kernel\n");
+		h.run(["build-failed", "an authorized ssh key"]);
+		expect(built("6.12.1").status).toBe(0);
+		expect(failed()?.ok).toBe(false);
+		h.fx("lsinitramfs-initrd.img-6.12.2", listing());
+		const before = rebuilds().length;
+		expect(h.run(["refresh", "--now"]).status).toBe(0);
+		expect(rebuilds().slice(before)).toEqual([
+			"update-initramfs -c -k 6.12.2",
+			"update-initramfs -u -k all",
+		]);
+		expect(h.exists("boot/initrd.img-6.12.2")).toBe(true);
+		expect(failed()).toBeUndefined();
+	});
+
+	test("a missing image that cannot be made keeps the hold", () => {
+		bootHost({ "6.12.1": listing() });
+		h.run(["refresh", "--now"]);
+		h.put("boot/vmlinuz-6.12.2", "kernel\n");
+		h.run(["build-failed", "an authorized ssh key"]);
+		h.fx("update-initramfs-rc", "1\n");
+		expect(h.run(["refresh", "--now"]).status).toBe(1);
+		expect(failed()?.ok).toBe(false);
+	});
+});
+
+describe("only the images of installed kernels are judged (review M5, I2)", () => {
+	const kernels = () =>
+		(
+			JSON.parse(h.read("var/lib/neo-preboot/check.json")) as {
+				kernel: string;
+			}[]
+		).map((c) => c.kernel);
+	const leftovers = () => {
+		// mkinitramfs creates <image>.new before it builds; update-initramfs keeps .dpkg-bak and .bak; an orphan has no kernel
+		for (const n of [
+			"6.12.1.new",
+			"6.12.1.dpkg-bak",
+			"6.12.1.bak",
+			"5.10.0",
+		]) {
+			h.put(`boot/initrd.img-${n}`, "");
+			h.fx(`lsinitramfs-initrd.img-${n}`, "nothing\n");
+		}
+	};
+
+	test("leftovers and orphans never make a refresh refuse, and an orphan is named", () => {
+		bootHost({ "6.12.1": listing() });
+		leftovers();
+		const r = h.run(["refresh", "--now"]);
+		expect(r.status, r.stderr).toBe(0);
+		expect(kernels()).toEqual(["6.12.1"]);
+		expect(r.stdout).toContain(
+			"ignored /boot/initrd.img-5.10.0: no kernel of that name is installed",
+		);
+		expect(r.stdout).not.toContain("initrd.img-6.12.1.new");
+		expect(h.read("var/lib/neo-preboot/pinned").trim()).toBe("6.12.1");
+	});
+});
+
+describe("minors of review M5", () => {
+	test("a pinned kernel that was removed while no other image passes is not left pinned", () => {
+		bootHost({ "6.12.1": listing() });
+		h.run(["pin"]);
+		rmSync(h.path("boot/initrd.img-6.12.1"));
+		rmSync(h.path("boot/vmlinuz-6.12.1"));
+		h.put("boot/initrd.img-6.12.2", "image\n");
+		h.put("boot/vmlinuz-6.12.2", "kernel\n");
+		h.fx(
+			"lsinitramfs-initrd.img-6.12.2",
+			listing(["neo-preboot/preboot/main.js"]),
+		);
+		h.run(["check"]);
+		expect(h.run(["pin"]).status).toBe(1);
+		expect(h.exists("var/lib/neo-preboot/pinned")).toBe(false);
+	});
+
+	test("the lock of the refresh is readable by root alone", () => {
+		bootHost({ "6.12.1": listing() });
+		h.put("run/neo-preboot-refresh.lock", "", 0o644);
+		h.run(["refresh", "--now"]);
+		expect(statSync(h.path("run/neo-preboot-refresh.lock")).mode & 0o777).toBe(
+			0o600,
+		);
+	});
+
+	test("check.json is replaced as a whole, never written in place", () => {
+		bootHost({ "6.12.1": listing() });
+		h.run(["check"]);
+		const old = h.read("var/lib/neo-preboot/check.json");
+		linkSync(
+			h.path("var/lib/neo-preboot/check.json"),
+			h.path("var/lib/neo-preboot/check.json.seen"),
+		);
+		h.run(["build-failed", "an authorized ssh key"]);
+		expect(h.read("var/lib/neo-preboot/check.json.seen")).toBe(old);
+		h.run(["check"]);
+		expect(h.read("var/lib/neo-preboot/check.json.seen")).toBe(old);
 	});
 });

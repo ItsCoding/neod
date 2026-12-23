@@ -31,12 +31,12 @@ update_say() {
 
 # update_preboot_refresh: on an encrypted host the initramfs images carry a copy of neod's node and of the unlock program (docs/encrypted-state.md).
 # Called once the new release answers with its own version: an image built earlier would carry a program that was never proven. A rebuild that
-# fails never fails the update: the previous images stay, and the refresh timer tries again.
+# fails never fails the update: neo-preboot holds a reboot back where it has to, and the refresh timer tries again.
 update_preboot_refresh() {
 	[ -f "$NEO_UPDATE_PREBOOT_CONF" ] || return 0
 	update_say "rebuilding the unlock environment's initramfs images for $1"
 	"$NEO_UPDATE_PREBOOT_BIN" refresh --now ||
-		update_say "the unlock environment's images could not be rebuilt; the previous images stay and the daily check tries again (sudo neo-preboot refresh --now)"
+		update_say "the unlock environment's images could not be rebuilt or did not pass their check; look at the Encryption card before a reboot. The daily check tries again (sudo neo-preboot refresh --now)"
 	return 0
 }
 

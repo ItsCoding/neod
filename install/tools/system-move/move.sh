@@ -82,6 +82,9 @@ move_on_exit() {
 # lock goes when the last program of the run has ended (/run is a tmpfs).
 move_take_lock() {
 	mkdir -p "$(mp /run)"
+	# root alone: whoever can open the file can hold the lock
+	(umask 077 && : >>"$(mp /run/neo-move.lock)")
+	chmod 0600 "$(mp /run/neo-move.lock)"
 	exec 9>"$(mp /run/neo-move.lock)"
 	flock -n 9 || conv_die "another move.sh (or a program it started) is still running on this host. Wait for it to end. Nothing was changed."
 }

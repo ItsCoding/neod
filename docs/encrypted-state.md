@@ -162,12 +162,15 @@ then boots **the newest kernel whose image passed the check**, and never one tha
 If a build fails (for example because no ssh key is left, or the network driver was not found), the old image stays and GRUB keeps booting
 it. The failure and what was missing are written to the check results (`sudo neo-preboot status`), Home shows **"Building the unlock
 environment failed: do not reboot"** and the reboot buttons refuse: the old image would still unlock, but it no longer matches this system.
-Fix the cause and run `sudo neo-preboot refresh --now`; a build that succeeds clears the failure. If no image of the kernel that boots next
+Fix the cause and run `sudo neo-preboot refresh --now`; a build whose images pass the check clears the failure. If no image of the kernel that boots next
 passed the check, Home shows **"The unlock environment is incomplete: do not reboot"**: a host whose images are not whole would need a
 keyboard at the box after a reboot.
 
-A refresh that builds an image which then fails the check counts as a failed build in the same way: **Rebuild now** reports it with what is
-missing, and the reboot is held back until a build passes, also when an older kernel's image is still good. A refresh and an update of the
+A build that finishes with an image which then fails the check counts as a failed build in the same way, whether a refresh or a system update
+(apt) built it: the reason is recorded, **Rebuild now** reports it with what is missing, and the reboot is held back, also when an older
+kernel's image is still good. The hold ends when every installed kernel has an image that passes; `refresh` also creates an image that a
+failed first build never wrote. Only the images of installed kernels are checked: an `initrd.img-*` without a kernel of that name is named as
+ignored, and `.new`, `.bak` and `.dpkg-*` files are left alone. A refresh and an update of the
 system (apt) never write an image at the same time: the builds take one lock (`/run/neo-initramfs-build.lock`, taken by
 `/etc/initramfs-tools/conf.d/neo-preboot.conf`), so one waits for the other.
 
