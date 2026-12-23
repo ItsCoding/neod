@@ -339,7 +339,9 @@ export class ItemsService {
 			if (run.kind !== "backup" || run.itemId === ICLOUD_ITEM_ID || run.pruned)
 				return run;
 			const value = values.get(run.id);
-			const noted = value?.note ? { ...run, note: value.note } : run;
+			const stays = !reached(run);
+			const labelled = stays ? { ...run, stays } : run;
+			const noted = value?.note ? { ...labelled, note: value.note } : labelled;
 			// a backup that failed, is still running or is gone cannot be kept
 			if (run.result !== "succeeded") return noted;
 			const keep = value?.keep ?? "auto";
@@ -360,7 +362,7 @@ export class ItemsService {
 			)
 				return chosen;
 			// no clean-up gets there: no time is named
-			if (until !== "forever" && !reached(run)) return chosen;
+			if (until !== "forever" && stays) return chosen;
 			return { ...chosen, keptUntil: until };
 		});
 	}

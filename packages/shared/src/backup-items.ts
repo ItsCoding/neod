@@ -206,6 +206,8 @@ export const BackupRunView = z.strictObject({
 	note: BackupNoteText.optional(),
 	/** The owner's choice how long it stays; absent: the default of its trigger (`auto`). */
 	keep: BackupKeep.optional(),
+	/** No clean-up gets to it (a folder on a share the machine no longer backs up to): it is never said to go. */
+	stays: z.boolean().optional(),
 	/** When it goes, when that is not the schedule's rule: a time, or `forever` (until the owner deletes it). */
 	keptUntil: z.union([EpochMs, z.literal("forever")]).optional(),
 });

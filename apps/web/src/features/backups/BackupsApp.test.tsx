@@ -1107,6 +1107,27 @@ describe("a note on a single backup", () => {
 		},
 	);
 
+	it("does not say that a backup goes when no clean-up gets to it", async () => {
+		api.backups.items.runs.query.mockResolvedValue([
+			run({
+				id: "r-1",
+				itemId: "stack-s1",
+				startedAt: Date.now() - 300 * 86_400_000,
+				stays: true,
+			}),
+		]);
+		const tab = await open();
+		await userEvent.click(
+			await within(tab).findByRole("button", { name: /^Add the note/ }),
+		);
+		const dialog = await screen.findByRole("dialog", { name: "Add note" });
+		await userEvent.selectOptions(
+			within(dialog).getByRole("combobox", NOTE_KEEP),
+			"7d",
+		);
+		expect(within(dialog).queryByText(/with the next backup/)).toBeNull();
+	});
+
 	it("the schedule says that a backup of your own follows these numbers by default", async () => {
 		await open();
 		await userEvent.click(await screen.findByRole("tab", { name: "Schedule" }));

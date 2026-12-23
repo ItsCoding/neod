@@ -55,10 +55,12 @@ function spanEnd(at: number, retention: RetentionPolicy): number {
  */
 export function goesSoon(
 	choice: BackupKeep,
-	run: Pick<BackupRunView, "startedAt" | "trigger" | "keep">,
+	run: Pick<BackupRunView, "startedAt" | "trigger" | "keep" | "stays">,
 	retention: RetentionPolicy,
 	now: number,
 ): "goes" | "may" | null {
+	// no clean-up gets to this one
+	if (run.stays) return null;
 	const days = BACKUP_KEEP_DAYS[choice];
 	if (days !== undefined)
 		return run.startedAt + days * DAY_MS <= now ? "goes" : null;

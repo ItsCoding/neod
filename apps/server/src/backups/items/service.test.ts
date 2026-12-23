@@ -88,6 +88,7 @@ describe("machines as items", () => {
 		rig.db.$client.exec("update vm_backup set mount = 'old-share'");
 		expect(only()).toMatchObject({ keep: "7d" });
 		expect(only()?.keptUntil).toBeUndefined();
+		expect(only()?.stays).toBe(true);
 		rig.backups.isBeingRemoved = () => true;
 		expect(set).toThrow("removing this backup");
 	});
