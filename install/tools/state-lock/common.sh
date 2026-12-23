@@ -36,6 +36,7 @@ CONV_RC=0
 conv_done() { CONV_DONE=1; }
 conv_exit_rc() { # rc -> CONV_RC
 	CONV_RC="$1"
+	conv_echo_on
 	if [ "$CONV_RC" -eq 0 ] && [ "${CONV_DONE:-0}" != 1 ]; then
 		printf 'error: %s stopped unexpectedly (an error in the script itself, such as an unset variable; see above). It did NOT finish: do not go on as if it had.\n' "$(basename "$0")" >&2
 		CONV_RC=70
@@ -47,11 +48,33 @@ conv_exit_guard() {
 	exit "$CONV_RC"
 }
 
+# ---- typed passwords ----
+# The terminal's echo is off from before the first password prompt until after the last. `read -s` alone turns it off only once the read has started,
+# after the prompt is out, and on again between two prompts: what is typed then would be on the screen.
+CONV_TTY=""
+conv_is_tty() { [ -t 0 ]; }
+conv_echo_off() {
+	if ! conv_is_tty || [ -n "$CONV_TTY" ]; then return 0; fi
+	CONV_TTY="$(stty -g)"
+	# a signal would end the script with the echo still off
+	trap 'conv_echo_on; kill -INT "$$"' INT
+	trap 'conv_echo_on; kill -TERM "$$"' TERM
+	trap 'conv_echo_on; kill -HUP "$$"' HUP
+	stty -echo
+}
+conv_echo_on() { # safe to call at any time: every end of a tool calls it
+	[ -n "$CONV_TTY" ] || return 0
+	stty "$CONV_TTY" || true
+	CONV_TTY=""
+	trap - INT TERM HUP
+}
+
 conv_say() { printf '==> %s\n' "$*"; }
 conv_note() { printf '    %s\n' "$*"; }
 conv_warn() { printf 'warning: %s\n' "$*" >&2; }
 conv_die() {
 	printf 'refusing: %s\n' "$*" >&2
+	conv_echo_on
 	exit 1
 }
 
@@ -226,6 +249,7 @@ conv_secret_is_nfc() {
 # A password, asked twice (a terminal reads it without echo). Sets CONV_PASSWORD. Never exported, never in argv.
 conv_ask_new_password() {
 	local a b units jbytes nfc=0
+	conv_echo_off
 	conv_read_secret "New password for the encrypted state ($CONV_MIN_PASSWORD to $CONV_MAX_PASSWORD characters): " a
 	units="$(conv_secret_units "$a")"
 	[ "$units" -ge "$CONV_MIN_PASSWORD" ] || conv_die "the password is shorter than $CONV_MIN_PASSWORD characters."
@@ -241,19 +265,22 @@ conv_ask_new_password() {
 	*) conv_die "this system has no perl with Unicode::Normalize to prove that the password is in Unicode normal form C. Use a password of plain ASCII characters (it opens from every device), or install perl." ;;
 	esac
 	conv_read_secret "Again: " b
+	conv_echo_on
 	[ "$a" = "$b" ] || conv_die "the two entries differ."
 	CONV_PASSWORD="$a"
 }
 
 conv_ask_password() { # prompt
+	conv_echo_off
 	conv_read_secret "${1:-Password: }" CONV_PASSWORD
+	conv_echo_on
 	[ -n "$CONV_PASSWORD" ] || conv_die "no password."
 }
 
 conv_read_secret() { # prompt varname
 	local prompt="$1" __var="$2" __val
 	printf '%s' "$prompt" >&2
-	if [ -t 0 ]; then
+	if conv_is_tty; then
 		IFS= read -rs __val || conv_die "no input."
 		printf '\n' >&2
 	else
