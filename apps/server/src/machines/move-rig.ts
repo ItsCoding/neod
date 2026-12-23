@@ -194,6 +194,7 @@ export function moveDeps(o: {
 			null,
 		speed: (a, b) => readMoveSpeed(rig.db, a, b),
 		backupBlocked: async () => null,
+		restoreOpen: (uuid) => rig.backups.hasOpenFirmware(uuid),
 	};
 	return { deps, startDeps };
 }
@@ -309,6 +310,8 @@ export function liveRecovery(
 		originals: m.rig.machines.originals,
 		// what the wiring gives it: the jobs whose row is active (a cancelled job is no longer in that list while it still undoes)
 		activeJobs: () => m.rig.jobs.list({ active: true }).map((j) => j.id),
+		// the wiring's hold: the one a restore, a backup and a job take for the machine
+		hold: (name) => m.rig.machines.hold(name, "move"),
 		env: (row) => envFor(m.startDeps, row),
 		watch: () => () => {},
 		log,

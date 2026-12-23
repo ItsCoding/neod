@@ -403,7 +403,11 @@ export async function settleMove(
 	return { message: choice.will };
 }
 
-/** The copy is the machine: the move is closed and the original stays kept (the copy's firmware is completed when it can be). */
+/**
+ * The copy is the machine: the move is closed and the original stays kept. The copy's UEFI and TPM state is finished first: the row
+ * owns the files a commit kept until they are settled, so a move whose state could not be finished is not closed (nothing changes, the
+ * owner is told why and tries again).
+ */
 async function closeMove(env: MoveEnv, row: OriginalRow): Promise<void> {
 	try {
 		await finishMove(env, row);
@@ -411,6 +415,13 @@ async function closeMove(env: MoveEnv, row: OriginalRow): Promise<void> {
 		env.log(
 			`the state of ${row.name} on ${env.to.label} could not be completed: ${error instanceof Error ? error.message : "?"}`,
 		);
-		env.originals.update(row.uuid, { state: "kept" });
+		if (error instanceof NeoError && error.code === "UNAVAILABLE") throw error;
+		throw new NeoError(
+			"CONFLICT",
+			`The UEFI and TPM state of ${row.name} on ${env.to.label} could not be finished (${error instanceof Error ? error.message : "?"}). Nothing was changed; shut ${row.name} down if it runs, and settle the move again`.slice(
+				0,
+				500,
+			),
+		);
 	}
 }

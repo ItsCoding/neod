@@ -8,10 +8,13 @@ import {
 } from "@neo/host";
 import {
 	type BoxId,
+	FIRMWARE_CHANGED,
 	type FirmwareFile,
+	type FirmwareFingerprint,
 	type MachineDetail,
 	NeoError,
 } from "@neo/shared";
+import { fingerprintAfter } from "../jobs/firmware-pending.js";
 import { type AwayWait, whileAway } from "../jobs/kinds/on-box.js";
 import type { OriginalRow, OriginalStore } from "./originals.js";
 
@@ -157,8 +160,45 @@ export async function readFirmware(
 	return { nvram: read.nvram, tpm: read.tpm };
 }
 
-const hasFirmware = (f: FirmwareState): boolean =>
+export const hasFirmware = (f: FirmwareState): boolean =>
 	f.nvram !== null || (f.tpm?.length ?? 0) > 0;
+
+// The firmware steps of a move, and what each one leaves when it is cut off (the helper's rules, `helper/firmware.ts`):
+//
+//   stage          cut off: some `.neo-new` files on the target, nothing live changed. `revert` removes them (undo, early or by the recovery).
+//   commit (keep)  cut off: a half commit (each file is live or set aside, never lost). Run `commit` again: it finishes from where it
+//                  stopped (`finishMove`, after a panel that died); or `revert` puts the old state back (`undoMove`, after a failure).
+//                  The helper does not undo a failed commit itself.
+//   settle         cut off: some kept files are left. `finishMove` runs again (the row stays `moving` until `settle` has answered).
+//   revert         cut off: run `revert` again (a file it put back holds the state from before, `was`).
+//
+// The row of the original owns what a commit keeps: it is closed (`kept`) only after `settle`, and removed only after `revert`.
+
+/**
+ * What the live files of the target hold before the move's commit (`was`: nothing, the job refuses a target that has UEFI or TPM files for
+ * the machine, and the commit's own `expect` is that nothing) and after it (`expect`: what the original holds, which the move never
+ * touches). A revert sends both, so that it does not replace state a machine that has run on the target wrote since.
+ */
+export async function firmwareChecks(
+	env: MoveEnv,
+	row: OriginalRow,
+): Promise<{ expect: FirmwareFingerprint; was: FirmwareFingerprint }> {
+	const staged = await onSide(env, env.from, () =>
+		readFirmware(env.from, row.name, row.uuid),
+	);
+	return {
+		was: {},
+		expect: fingerprintAfter(
+			{},
+			{ nvram: staged.nvram, tpm: staged.tpm ?? [] },
+		),
+	};
+}
+
+const firmwareChanged = (error: unknown): boolean =>
+	error instanceof NeoError &&
+	error.code === "CONFLICT" &&
+	error.message.includes(FIRMWARE_CHANGED);
 
 /** Whether two states are the same files with the same bytes (the order of the TPM files does not matter). */
 export function sameFirmware(a: FirmwareState, b: FirmwareState): boolean {
@@ -203,10 +243,17 @@ export async function commitFirmware(
 	side: MoveSide,
 	name: string,
 	uuid: string,
+	expect: FirmwareFingerprint = {},
 ): Promise<void> {
 	await onSide(env, side, () =>
 		side.helper
-			.call("vm.firmware.write", { name, uuid, step: "commit", keep: true })
+			.call("vm.firmware.write", {
+				name,
+				uuid,
+				step: "commit",
+				keep: true,
+				expect,
+			})
 			.then(
 				() => undefined,
 				(error: unknown) => {
@@ -228,14 +275,21 @@ export async function settleFirmware(
 	);
 }
 
+/** Removes what is staged and puts back what a commit kept; with `check` only over live files that still hold what the commit wrote. */
 export async function revertFirmware(
 	env: MoveEnv,
 	side: MoveSide,
 	name: string,
 	uuid: string,
+	check?: { expect: FirmwareFingerprint; was: FirmwareFingerprint },
 ): Promise<void> {
 	await onSide(env, side, () =>
-		side.helper.call("vm.firmware.write", { name, uuid, step: "revert" }),
+		side.helper.call("vm.firmware.write", {
+			name,
+			uuid,
+			step: "revert",
+			...(check ? { expect: check.expect, was: check.was } : {}),
+		}),
 	);
 }
 
@@ -506,16 +560,26 @@ export async function undoMove(
 	);
 	// the original can be defined again: asked before the first deletion
 	await originalReady(env, row);
+	// The UEFI and TPM state first, while the copy is still there to be looked at: the helper does not undo a failed or cut-off commit
+	// itself, so this revert is what puts it back (a half commit too). It is checked against what the commit wrote (and `was`, what a
+	// revert that was cut off had put back): a copy that has run since has written its own state, which is the machine's now. A failure
+	// of the revert itself is not swallowed: the row stays, and the recovery runs it again, so kept files never lose their owner.
+	// Without a definition in the row no commit can have happened (it follows the retire, which follows the row's definition).
+	const checks = row.xml !== "" ? await firmwareChecks(env, row) : undefined;
+	try {
+		await revertFirmware(env, env.to, row.name, row.uuid, checks);
+	} catch (error) {
+		if (!target || !firmwareChanged(error)) throw error;
+		env.log(
+			`${row.name} has run on ${env.to.label} since its UEFI and TPM state was written there, so the move stands and the original is kept`,
+		);
+		env.originals.update(row.uuid, { state: "kept" });
+		return "target-runs";
+	}
 	if (target)
 		await onSide(env, env.to, () =>
 			env.to.vm.deleteMachine(target.name, { deleteDisks: true }),
 		);
-	await revertFirmware(env, env.to, row.name, row.uuid).catch(
-		(error: unknown) =>
-			env.log(
-				`the firmware state on ${env.to.label} could not be put back: ${error instanceof Error ? error.message : "?"}`,
-			),
-	);
 	await removeTargetVolumes(env, row);
 	// the target is proven to have no machine of this UUID: only now is the original defined (and started) again
 	const name = await defineOriginal(env, row);
@@ -553,8 +617,11 @@ export async function startAgain(env: MoveEnv, name: string): Promise<void> {
 }
 
 /**
- * Finishes a move whose machine is defined on the target and whose original is retired: the firmware state is the original's (the
- * original's own is kept untouched, so it is the truth), the kept copy of the old state goes, autostart is as it was, the row is `kept`.
+ * Finishes a move whose machine is defined on the target and whose original is retired: a commit of the firmware state that was cut off
+ * is finished (the helper runs it again from where it stopped; "Nothing is staged" says it is done), the state is the original's (the
+ * original's own is kept untouched, so it is the truth), the kept copy of the old state goes (`settle`), autostart is as it was, the
+ * row is `kept`. A firmware step that fails is thrown and the row stays as it is: the row owns the kept files until `settle` has
+ * answered, and the recovery (every five minutes, and when a box comes back) runs this again.
  */
 export async function finishMove(
 	env: MoveEnv,
@@ -563,22 +630,21 @@ export async function finishMove(
 	const target = await machineThere(env, env.to, row);
 	if (!target)
 		throw new NeoError("NOT_FOUND", `${row.name} is not on ${env.to.label}`);
-	if (target.state === "stopped") {
-		const want = await readFirmware(env.from, row.name, row.uuid);
+	// 1. a commit that was cut off (or never ran) is finished; the helper refuses while the machine runs and files are half swapped
+	await commitFirmware(env, env.to, row.name, row.uuid);
+	// 2. nothing live and nothing kept: the state was never staged (a lost stage), so it is staged now (an empty target cannot lose any)
+	const want = await readFirmware(env.from, row.name, row.uuid);
+	if (hasFirmware(want)) {
 		const have = await readFirmware(env.to, row.name, row.uuid);
-		if (hasFirmware(want) && !sameFirmware(want, have)) {
+		if (!hasFirmware(have) && target.state === "stopped") {
 			await stageFirmware(env, env.to, row.name, row.uuid, want);
 			await commitFirmware(env, env.to, row.name, row.uuid);
 		}
-		await settleFirmware(env, env.to, row.name, row.uuid).catch(
-			(error: unknown) =>
-				env.log(
-					`the old state of the target could not be cleared away: ${error instanceof Error ? error.message : "?"}`,
-				),
-		);
-		if (row.autostart && !target.autostart)
-			await restoreAutostart(env, env.to, row.name, true);
 	}
+	// 3. the old state of the target (nothing, or the empty markers) is final
+	await settleFirmware(env, env.to, row.name, row.uuid);
+	if (target.state === "stopped" && row.autostart && !target.autostart)
+		await restoreAutostart(env, env.to, row.name, true);
 	env.originals.update(row.uuid, { state: "kept" });
 }
 

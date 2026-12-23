@@ -17,12 +17,12 @@ import {
 	finishMove,
 	flushBoth,
 	goBack,
+	hasFirmware,
 	type MoveEnv,
 	type MoveSide,
 	machineThere,
 	onSide,
 	readFirmware,
-	settleFirmware,
 	shutDownClean,
 	stageFirmware,
 	startOriginalNow,
@@ -304,6 +304,15 @@ async function moveMachine(
 				"CONFLICT",
 				`${to.label} has a disk file named ${v.volume} already, so the move does not write over it. Remove or rename that on ${to.label}, and try again`,
 			);
+	// The target holds no UEFI or TPM files of this machine (a deleted machine takes them with it): the commit and the revert of the move
+	// check against "nothing" (`firmwareChecks`), so files that are there are not the move's to replace or to put back.
+	if (
+		hasFirmware(await onSide(env, to, () => readFirmware(to, p.name, p.uuid)))
+	)
+		throw new NeoError(
+			"CONFLICT",
+			`${to.label} has UEFI or TPM files for ${p.name} already, so the move does not write over them. Remove them there (or the machine they belong to), and try again`,
+		);
 	// The definition of a machine that comes from another box is looked at before the machine is touched in any way.
 	if (untrusted)
 		await assertDefinitionAllowed(
@@ -599,6 +608,7 @@ async function moveMachine(
 		} catch (error) {
 			if (!(await machineThere(env, to, row))) throw error;
 		}
+		// A failure here (or a cut) is undone by `undoMove` (`revert`): the helper does not roll a failed commit back itself.
 		await commitFirmware(env, to, p.name, p.uuid);
 		await finishMove(env, row);
 		row = { ...row, state: "kept" };

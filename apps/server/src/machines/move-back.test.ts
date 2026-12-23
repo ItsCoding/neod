@@ -116,9 +116,24 @@ describe("going back", () => {
 	test("a move to the other box can be asked again after going back", async () => {
 		await moved();
 		await finished(m.rig.jobs, (await m.moveBack()).jobId);
+		// libvirt takes the UEFI and TPM files with the machine (`undefine --nvram --tpm`); the mock driver has none of its own to take
+		m.dstHelper.state.set(m.uuid, { nvram: null, tpm: null });
 		const view = await finished(m.rig.jobs, (await m.move()).jobId);
 		expect(view.state, view.message).toBe("succeeded");
 		expect(await m.dst.get(MV)).not.toBeNull();
+	});
+
+	test("a target that still holds UEFI or TPM files of the machine is not written over: the move is refused before anything is touched", async () => {
+		await moved();
+		await finished(m.rig.jobs, (await m.moveBack()).jobId);
+		// files left behind on box 2 (not the move's to replace, and not its to put back)
+		expect(m.dstHelper.state.get(m.uuid)).toMatchObject({ nvram: NVRAM });
+		const view = await finished(m.rig.jobs, (await m.move()).jobId);
+		expect(view.state).toBe("failed");
+		expect(view.message).toMatch(/UEFI or TPM files for mv-1 already/);
+		expect(m.dstHelper.state.get(m.uuid)).toMatchObject({ nvram: NVRAM });
+		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
+		expect(await m.src.get(MV)).not.toBeNull();
 	});
 });
 
