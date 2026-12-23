@@ -20,6 +20,7 @@ interface Proc {
 	name: string;
 	scope?: ProcessScope;
 	kernel?: boolean;
+	command?: string;
 	/** Not described yet: its app is not known. */
 	undescribed?: boolean;
 }
@@ -88,7 +89,7 @@ function harness(options: { diskBps?: number; rowMax?: number } = {}) {
 			pid,
 			startTime: 1,
 			user: "user",
-			command: `${p.name} --serve`,
+			command: p.command ?? `${p.name} --serve`,
 			scope: p.scope ?? { kind: "host", name: "host" },
 		};
 	};
@@ -688,6 +689,100 @@ describe("the NAS", () => {
 		for (let i = 0; i < 4; i += 1) h.look(l);
 		h.look();
 		expect(h.shareRows()[0]?.named).not.toBe("likely");
+	});
+});
+
+describe("what a row may take", () => {
+	/** `nas` of the only row, as stored. */
+	const stored = (h: ReturnType<typeof harness>) => {
+		const [row] = h.rows<{ nas: string; command: string }>(
+			"select nas, command from process_minute",
+		);
+		return {
+			bytes: Buffer.byteLength(row?.nas ?? ""),
+			command: row?.command ?? "",
+			nas: JSON.parse(row?.nas ?? "[]") as {
+				share: string;
+				files: { path: string }[];
+				more: number;
+			}[],
+		};
+	};
+	const reading = (
+		h: ReturnType<typeof harness>,
+		holds: { share: string; paths: string[] }[],
+		command?: string,
+	) => {
+		h.add({ pid: 100, name: "rsync", command });
+		h.minute({
+			bytes: { 100: { read: MIB } },
+			shares: Object.fromEntries(
+				holds.map((s) => [s.share, { readBytes: MIB, dataOps: 1 }]),
+			),
+			holders: holds.map((s) => ({
+				pid: 100,
+				share: s.share,
+				files: s.paths.map((path) => ({ path })),
+			})),
+		});
+	};
+	/** `n` paths of `length` characters. */
+	const paths = (n: number, length: number, fill = "d") =>
+		Array.from({ length: n }, (_, i) => `/${i}${fill.repeat(length - 2)}`);
+
+	it("cuts a command at 200 characters", () => {
+		const h = harness();
+		reading(
+			h,
+			[{ share: "photos", paths: ["/a"] }],
+			`rsync ${"é".repeat(500)}`,
+		);
+		expect([...stored(h).command]).toHaveLength(200);
+	});
+
+	it("cuts a path longer than 300 characters in the middle", () => {
+		const h = harness();
+		const long = `/start/${"𝄞".repeat(150)}${"x".repeat(300)}/end.mov`;
+		reading(h, [{ share: "photos", paths: [long] }]);
+		const path = stored(h).nas[0]?.files[0]?.path ?? "";
+		expect([...path]).toHaveLength(300);
+		expect(path.startsWith("/start/")).toBe(true);
+		expect(path.endsWith("/end.mov")).toBe(true);
+		expect(path).toContain("…");
+		// no character is cut in two
+		expect(path.isWellFormed()).toBe(true);
+	});
+
+	it("keeps nas within 1 KiB and counts the files that do not fit", () => {
+		const h = harness();
+		reading(h, [{ share: "photos", paths: paths(5, 280) }]);
+		const { bytes, nas } = stored(h);
+		expect(bytes).toBeLessThanOrEqual(1024);
+		expect(nas[0]?.files).toHaveLength(3);
+		expect(nas[0]?.more).toBe(2);
+	});
+
+	it("measures the KiB in bytes, not characters", () => {
+		const h = harness();
+		reading(h, [{ share: "photos", paths: paths(5, 200, "ü") }]);
+		const { bytes, nas } = stored(h);
+		expect(bytes).toBeLessThanOrEqual(1024);
+		expect(nas[0]?.files).toHaveLength(2);
+		expect(nas[0]?.more).toBe(3);
+	});
+
+	it("gives every share its first file before any share its second", () => {
+		const h = harness();
+		reading(h, [
+			{ share: "media", paths: paths(5, 250, "m") },
+			{ share: "photos", paths: paths(5, 250, "p") },
+		]);
+		const { bytes, nas } = stored(h);
+		expect(bytes).toBeLessThanOrEqual(1024);
+		expect(nas.map((s) => [s.share, s.files.length, s.more])).toEqual([
+			["media", 2, 3],
+			["photos", 1, 4],
+		]);
 	});
 });
 

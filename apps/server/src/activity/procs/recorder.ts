@@ -41,6 +41,10 @@ const MAX_LOOK_MS = 25_000;
 const REMEMBER_MS = 120_000;
 /** A minute of which less was seen says too little: it is not written. */
 const MIN_SECONDS = 10;
+/** What a row keeps at most: characters of its command and of one path, bytes of its `nas` as stored. */
+const COMMAND_MAX = 200;
+const PATH_MAX = 300;
+const NAS_JSON_MAX = 1024;
 /** The kernel counts CPU time in hundredths of a second. */
 const TICK_MS = 10;
 
@@ -361,7 +365,7 @@ export class ProcessRecorder {
 			const command = this.#seen.get(id)?.command ?? null;
 			if (command === null || !row.who.described) return;
 			if (bytes <= row.commandBytes) return;
-			row.command = command;
+			row.command = [...command].slice(0, COMMAND_MAX).join("");
 			row.commandBytes = bytes;
 		};
 
@@ -442,26 +446,55 @@ export class ProcessRecorder {
 	}
 }
 
-/** The files that moved first, then regular files, folders, working folders; at most five. */
+/** `text` in at most `max` characters; the middle goes, as a path says the most at its ends. */
+function cutMiddle(text: string, max: number): string {
+	const chars = [...text];
+	if (chars.length <= max) return text;
+	const head = Math.ceil((max - 1) / 2);
+	return `${chars.slice(0, head).join("")}…${chars.slice(chars.length - (max - 1 - head)).join("")}`;
+}
+
+/**
+ * The files that moved first, then regular files, folders, working folders; at most five a share, and `NAS_JSON_MAX`
+ * bytes as stored: every share gets its first file before any gets its second, and what does not fit is counted.
+ */
 function nasOf(row: Row): HistoryNas[] {
-	return [...row.nas]
+	const shares = [...row.nas]
 		.sort(
 			([a, x], [b, y]) =>
 				RANK[y.certainty] - RANK[x.certainty] || a.localeCompare(b),
 		)
 		.slice(0, PROCESS_HISTORY_SHARES_MAX)
-		.map(([share, sum]) => {
-			const files = [...sum.files.values()]
-				.sort((a, b) => b.moved - a.moved || a.rank - b.rank)
-				.slice(0, PROC_USE_FILES_MAX)
-				.map((f) => f.file);
-			return {
+		.map(([share, sum]) => ({
+			entry: {
 				share,
 				certainty: sum.certainty,
-				files,
-				more: sum.files.size - files.length + sum.more,
-			};
-		});
+				files: [] as HistoryFile[],
+				more: sum.files.size + sum.more,
+			},
+			files: [...sum.files.values()]
+				.sort((a, b) => b.moved - a.moved || a.rank - b.rank)
+				.slice(0, PROC_USE_FILES_MAX)
+				.map(({ file }) => ({
+					...file,
+					path: cutMiddle(file.path, PATH_MAX),
+				})),
+		}));
+	const nas = shares.map((s) => s.entry);
+	const over = () => Buffer.byteLength(JSON.stringify(nas)) > NAS_JSON_MAX;
+	// long names of share groups alone could fill it
+	while (nas.length > 0 && over()) nas.pop();
+	for (let i = 0; i < PROC_USE_FILES_MAX; i += 1)
+		for (const [j, entry] of nas.entries()) {
+			const file = shares[j]?.files[i];
+			if (!file) continue;
+			entry.files.push(file);
+			entry.more -= 1;
+			if (!over()) continue;
+			entry.files.pop();
+			entry.more += 1;
+		}
+	return nas;
 }
 
 const total = ({ used }: Row) =>
