@@ -18,9 +18,10 @@ import { realFixture, rootVirsh } from "./vm-host.js";
 
 // VM backups without a local copy (the stream route) on a real host, through the running neo.service: the disks of a running
 // machine go from the pool straight into the restic repository on an NFS share, are verified and restored from there, and a
-// backup that is killed on the way leaves no layer and no half backup. The first case proves, with the pinned restic image
-// itself, what the route rests on: restic keeps no snapshot of input that ended early.
-// Not verified here (NUC only): a guest that writes while it is backed up (the machines here boot nothing), KVM speed.
+// backup that is killed or cancelled on the way leaves no layer, no half backup and loses nothing the machine wrote. The first
+// case proves, with the pinned restic image itself, what the route rests on: restic keeps no snapshot of input that ended early.
+// The machines here boot nothing: what a guest writes is written through QEMU (`qemu-io` on the disk's device).
+// Not verified here (NUC only): a guest that writes on its own, KVM speed, a NAS that goes away.
 const remote = `/var/tmp/neo-vm-stream-${process.pid}`;
 const MINUTES = 60_000;
 const RESTIC = TEST_IMAGES.restic?.tag ?? "restic/restic:0.18.1";
@@ -41,6 +42,12 @@ const KEEP = "/var/tmp/sv-keep";
 const ENV_FILE = "/var/tmp/sv-restic.env";
 const POLL = "/var/tmp/sv-poll";
 const PROOF = "/var/tmp/sv-proof";
+/** Stands before /usr/bin/virsh on the PATH of neod's job units while the cancel case runs. */
+const SHIM = "/usr/local/bin/virsh";
+/** Armed by the test; the shim then waits for QEMU to be frozen before it makes the snapshot call. */
+const ARM = "/var/lib/neo/sv-arm";
+const WANT = "/var/lib/neo/sv-want";
+const ALIVE = "/var/tmp/sv-alive";
 /** What the staging folder may hold while disks of 48 MiB each are backed up: the head only. */
 const STAGING_LIMIT = 16 * 2 ** 20;
 
@@ -210,11 +217,38 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			await driver.define(spec);
 		}
 
-		/**
-		 * Starts a backup of `sv-a` and freezes its restic container while a disk is being sent, then kills the job's unit: what a
-		 * crash or a power loss in the middle of a backup leaves behind.
-		 */
-		function killedBackup() {
+		/** `qemu-io` on the device of a disk of a running machine: what the guest writes and reads goes this way. */
+		const inGuest = (name: string, disk: number, command: string) =>
+			rootVirsh([
+				"qemu-monitor-command",
+				name,
+				"--hmp",
+				`qemu-io -d /machine/peripheral/virtio-disk${disk}/virtio-backend "${command}"`,
+			]).out;
+		const guestWrites = (disk: number, pattern: string) =>
+			expect(inGuest("sv-a", disk, `write -P ${pattern} 1M 64k`)).toContain(
+				"wrote 65536/65536",
+			);
+		const guestReads = (disk: number, pattern: string) => {
+			const out = inGuest("sv-a", disk, `read -P ${pattern} 1M 64k`);
+			expect(out).toContain("read 65536/65536");
+			expect(out).not.toContain("Pattern verification failed");
+		};
+		/** The same bytes read from the disk's file (the machine is off, or nothing writes meanwhile). */
+		const fileHolds = (path: string, pattern: string) => {
+			const out = sh(
+				`qemu-io -r -U -f qcow2 -c 'read -P ${pattern} 1M 64k' ${path}`,
+			);
+			expect(out).toContain("read 65536/65536");
+			expect(out).not.toContain("Pattern verification failed");
+		};
+		const marked = () =>
+			rootVirsh(["dumpxml", "--domain", "sv-a", "--inactive"]).out.includes(
+				"urn:neod:backup-merge",
+			);
+
+		/** Starts a backup of `sv-a` and freezes its restic container while a disk is being sent: the machine is on its layers. */
+		function pausedBackup() {
 			const started = api().do<{ backupId: string; jobId: string }>(
 				"backups.machine.run",
 				{ name: "sv-a" },
@@ -224,8 +258,16 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				`for i in $(seq 1 1200); do c=$(docker ps -q --filter label=dev.neo.job=${started.jobId}); if [ -n "$c" ] && virsh -c qemu:///system domblklist sv-a | grep -q neo-bk- && docker pause $c >/dev/null 2>&1; then echo $c; exit 0; fi; sleep 0.1; done; echo "no upload was seen"; exit 1`,
 			).trim();
 			expect(layers()).not.toEqual([]);
-			sh(`systemctl kill -s KILL neo-job-${started.jobId}.service`);
 			return { ...started, container };
+		}
+
+		/**
+		 * Kills the job's unit: what a crash or a power loss in the middle of a backup leaves behind. neod is stopped first, so
+		 * that it does not start to mend it before the case has set the scene; `neo.service` is started by the case.
+		 */
+		function kill(backup: { jobId: string }) {
+			sh("systemctl stop neo.service");
+			sh(`systemctl kill -s KILL neo-job-${backup.jobId}.service`);
 		}
 
 		/** After neo is back: the machine is on its disks, the layers are gone, and the backup is a failed one. */
@@ -310,7 +352,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 		afterAll(() => {
 			thawNfsServer();
 			if (process.env.NEO_TEST_KEEP === "1") return;
-			sh(`rm -f ${POLL}`);
+			sh(`rm -f ${POLL} ${SHIM} ${ARM} ${WANT} ${ALIVE}`);
 			for (const name of rootVirsh(["list", "--all", "--name"])
 				.out.split("\n")
 				.map((n) => n.trim())
@@ -351,11 +393,11 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				]).status;
 			const count = () =>
 				(
-					JSON.parse(
+					(JSON.parse(
 						sh(
 							`${container} ${image} --repo /repo --no-cache snapshots --json`,
 						),
-					) as unknown[]
+					) as unknown[] | null) ?? []
 				).length;
 			sh(`head -c 1001 /dev/urandom > ${PROOF}/input`);
 			expect(feed(999)).not.toBe(0);
@@ -433,6 +475,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				startAfter: false,
 			});
 			const original = disks("sv-a");
+			expect(Object.keys(disks("sv-a-new")).sort()).toEqual(["vda", "vdb"]);
 			for (const [target, path] of Object.entries(disks("sv-a-new")))
 				sh(`qemu-img compare -U -f qcow2 -F qcow2 ${original[target]} ${path}`);
 			await start("sv-a-new");
@@ -465,26 +508,214 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			await start("sv-a");
 		});
 
+		it("deleting a backup forgets its head and its parts", async () => {
+			expect(snapshotsOf(first.id)).toHaveLength(3);
+			api().do("backups.delete", { id: first.id }, 120);
+			await waitFor(
+				"the snapshots to be forgotten",
+				() => snapshotsOf(first.id).length === 0 || null,
+				3 * MINUTES,
+				2000,
+			);
+		});
+
+		it("what the machine writes while it is backed up is there after the merge and after a restart", async () => {
+			const before = disks("sv-a");
+			const frozen = fileSha(before.vda as string);
+			const held = pausedBackup();
+			expect(disks("sv-a").vda).toContain(".neo-bk-");
+			guestWrites(0, "0x5a");
+			guestWrites(1, "0x5b");
+			sh(`docker unpause ${held.container}`);
+			const job = await api().job(held.jobId, 8 * MINUTES);
+			expect(job.state, job.message).toBe("succeeded");
+			expect(disks("sv-a")).toEqual(before);
+			expect(disks("sv-a", "--inactive")).toEqual(before);
+			expect(layers()).toEqual([]);
+			guestReads(0, "0x5a");
+			guestReads(1, "0x5b");
+			await forceOff("sv-a");
+			fileHolds(before.vda as string, "0x5a");
+			fileHolds(before.vdb as string, "0x5b");
+			await start("sv-a");
+			guestReads(0, "0x5a");
+			// and the backup is the disk of the moment before the write
+			const part = snapshotsOf(held.backupId).find((p) =>
+				p.tags.includes("disk:vda"),
+			);
+			expect(
+				restic(`dump ${part?.id} /vda.qcow2 | sha256sum`).split(" ")[0],
+			).toBe(frozen);
+		});
+
+		// the cancel arrives while libvirtd is at the snapshot: a virsh that dies there leaves libvirtd to switch the disks to
+		// files nobody waits for. QEMU is frozen for the call, so that the cancel is certain to fall into it.
+		it("a backup cancelled in the middle of the snapshot call waits for it and merges", async () => {
+			const before = disks("sv-a");
+			const qemu = sh("cat /run/libvirt/qemu/sv-a.pid").trim();
+			sh(
+				`printf '%s\\n' '#!/bin/sh' 'for a in "$@"; do if [ "$a" = snapshot-create-as ] && [ -e ${ARM} ]; then rm -f ${ARM}; touch ${WANT}; while [ -e ${WANT} ]; do sleep 0.1; done; break; fi; done' 'exec /usr/bin/virsh "$@"' > ${SHIM}; chmod 755 ${SHIM}; rm -f ${WANT} ${ALIVE}; touch ${ARM}; chown neo ${ARM}`,
+			);
+			const stop = watch();
+			try {
+				const started = api().do<{ backupId: string; jobId: string }>(
+					"backups.machine.run",
+					{ name: "sv-a" },
+					120,
+				);
+				sh(
+					`for i in $(seq 1 600); do if [ -e ${WANT} ]; then kill -STOP ${qemu}; rm -f ${WANT}; exit 0; fi; sleep 0.1; done; echo "no snapshot call was seen"; exit 1`,
+				);
+				// five seconds after the cancel: is virsh still there? then QEMU goes on
+				sh(
+					`setsid bash -c 'sleep 6; pgrep -f "snapshot-create-a[s]" > ${ALIVE}; kill -CONT ${qemu}' >/dev/null 2>&1 &`,
+				);
+				await new Promise((r) => setTimeout(r, 1000));
+				api().do("jobs.cancel", { id: started.jobId }, 180);
+				const job = await api().job(started.jobId, 8 * MINUTES);
+				expect(job.state, job.message).toBe("cancelled");
+				expect(sh(`cat ${ALIVE}`).trim()).not.toBe("");
+				await waitFor(
+					"the layers to be merged",
+					() => layers().length === 0 || null,
+					MINUTES,
+					1000,
+				);
+				expect(disks("sv-a")).toEqual(before);
+				expect(disks("sv-a", "--inactive")).toEqual(before);
+				expect(
+					api().query<Row>("backups.get", { id: started.backupId }),
+				).toMatchObject({ state: "failed", message: "Cancelled" });
+			} finally {
+				sh(`kill -CONT ${qemu}; rm -f ${SHIM} ${ARM} ${WANT}; true`);
+			}
+			// the snapshot did happen
+			expect([...stop().files].some((f) => f.includes(".neo-bk-"))).toBe(true);
+			guestWrites(0, "0x5c");
+			await forceOff("sv-a");
+			fileHolds(before.vda as string, "0x5c");
+			await start("sv-a");
+		});
+
 		it("a killed backup of a running machine leaves it on its disks, a failed row, and the next backup works", async () => {
 			const before = disks("sv-a");
-			const killed = killedBackup();
-			sh("systemctl restart neo.service");
+			const held = pausedBackup();
+			guestWrites(0, "0x6a");
+			kill(held);
+			sh("systemctl start neo.service");
 			await api().waitHealthy();
-			await expectMerged(killed.backupId, before);
+			await expectMerged(held.backupId, before);
 			expect(domainState("sv-a")).toBe("running");
-			sh(`docker rm -f ${killed.container}`);
+			guestReads(0, "0x6a");
+			sh(`docker rm -f ${held.container}`);
 			expect((await backUp("sv-a")).state).toBe("succeeded");
 		});
 
-		it("the same when the machine stopped meanwhile: it stays stopped, on its disks", async () => {
+		// a virsh that was killed during the merge leaves QEMU with the block job: it is aborted and the layer committed again
+		it("a merge that was cut in the middle is done again, and nothing written is lost", async () => {
 			const before = disks("sv-a");
-			const killed = killedBackup();
-			await forceOff("sv-a");
-			sh("systemctl restart neo.service");
+			const held = pausedBackup();
+			guestWrites(0, "0x6b");
+			expect(inGuest("sv-a", 0, "write -P 0x6c 8M 16M")).toContain("wrote");
+			const commit = rootVirsh([
+				"blockcommit",
+				"sv-a",
+				"vda",
+				"--active",
+				"--bandwidth",
+				"1",
+			]);
+			expect(commit.status, commit.out).toBe(0);
+			expect(rootVirsh(["blockjob", "sv-a", "vda", "--raw"]).out).toContain(
+				"type=",
+			);
+			kill(held);
+			sh("systemctl start neo.service");
 			await api().waitHealthy();
-			await expectMerged(killed.backupId, before);
-			expect(domainState("sv-a")).toBe("shut off");
-			sh(`docker rm -f ${killed.container}`);
+			await expectMerged(held.backupId, before);
+			guestReads(0, "0x6b");
+			expect(inGuest("sv-a", 0, "read -P 0x6c 8M 16M")).not.toContain(
+				"Pattern verification failed",
+			);
+			sh(`docker rm -f ${held.container}`);
+		});
+
+		it("the same when the machine stopped meanwhile: it stays stopped, on its disks, with what it wrote", async () => {
+			const before = disks("sv-a");
+			const held = pausedBackup();
+			guestWrites(0, "0x7a");
+			kill(held);
+			await forceOff("sv-a");
+			sh("systemctl start neo.service");
+			await api().waitHealthy();
+			await expectMerged(held.backupId, before);
+			await waitFor(
+				"sv-a off again",
+				() => (domainState("sv-a") === "shut off" && !marked()) || null,
+				MINUTES,
+				500,
+			);
+			fileHolds(before.vda as string, "0x7a");
+			sh(`docker rm -f ${held.container}`);
+			await start("sv-a");
+		});
+
+		// what a neod that ended between `start --paused` and `destroy` leaves: the machine paused, with its mark
+		it("a stopped machine whose merge neod did not finish is merged and put back off", async () => {
+			const before = disks("sv-a");
+			const held = pausedBackup();
+			guestWrites(0, "0x7b");
+			kill(held);
+			await forceOff("sv-a");
+			const set = rootVirsh([
+				"metadata",
+				"sv-a",
+				"--uri",
+				"urn:neod:backup-merge",
+				"--key",
+				"neomerge",
+				"--set",
+				`<merge run='${held.jobId}'/>`,
+				"--config",
+			]);
+			expect(set.status, set.out).toBe(0);
+			expect(marked()).toBe(true);
+			expect(rootVirsh(["start", "sv-a", "--paused"]).status).toBe(0);
+			sh("systemctl start neo.service");
+			await api().waitHealthy();
+			await expectMerged(held.backupId, before);
+			await waitFor(
+				"sv-a off again",
+				() => (domainState("sv-a") === "shut off" && !marked()) || null,
+				MINUTES,
+				500,
+			);
+			fileHolds(before.vda as string, "0x7b");
+			sh(`docker rm -f ${held.container}`);
+		});
+
+		// the recovery removes a layer no machine uses only when it was never written into: told from the file libvirt made
+		it("a layer libvirt made is seen as empty until something is written into it", async () => {
+			const { driver } = await realFixture();
+			await machine("sv-c", 1);
+			expect(rootVirsh(["start", "sv-c"]).status).toBe(0);
+			await driver.beginBackupSnapshot("sv-c", "emptylayer00", ["vda"]);
+			const layer = layers().find((f) => f.startsWith("sv-c")) ?? "";
+			expect(layer).not.toBe("");
+			expect(await driver.removeBackupLayer(layer, { remove: false })).toBe(
+				"used",
+			);
+			rootVirsh(["destroy", "--domain", "sv-c"]);
+			rootVirsh(["undefine", "--domain", "sv-c", "--nvram"]);
+			expect(await driver.removeBackupLayer(layer, { remove: false })).toBe(
+				"empty",
+			);
+			sh(`qemu-io -f qcow2 -c 'write -P 1 0 64k' ${POOL}/${layer}`);
+			expect(await driver.removeBackupLayer(layer, { remove: true })).toBe(
+				"data",
+			);
+			sh(`rm -f ${POOL}/${layer}`);
+			rootVirsh(["pool-refresh", "--pool", "neo-vms"]);
 		});
 
 		it("a machine with a snapshot of its own is copied the old way and says so", async () => {
@@ -496,17 +727,6 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				true,
 			);
 			expect(layers()).toEqual([]);
-		});
-
-		it("deleting a backup forgets its head and its parts", async () => {
-			expect(snapshotsOf(first.id)).toHaveLength(3);
-			api().do("backups.delete", { id: first.id }, 120);
-			await waitFor(
-				"the snapshots to be forgotten",
-				() => snapshotsOf(first.id).length === 0 || null,
-				3 * MINUTES,
-				2000,
-			);
 		});
 	},
 );
