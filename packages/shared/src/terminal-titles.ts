@@ -101,6 +101,12 @@ export function sessionTitles(
 			const key = keyOf(session.target, program);
 			programs.set(key, (programs.get(key) ?? 0) + 1);
 		}
+	const plain = (base: string, n: number) => (n > 1 ? `${base} ${n}` : base);
+	/** The numbers the waiting shells of a label hold. */
+	const held = new Map<string, number[]>();
+	for (const { session, label, owned, program } of entries)
+		if (!owned && !program && label !== undefined)
+			held.set(label, [...(held.get(label) ?? []), session.number ?? 1]);
 	const named = entries.map(({ session, label, owned, program }) => {
 		const base = owned ? undefined : (program ?? label);
 		if (base === undefined)
@@ -110,12 +116,20 @@ export function sessionTitles(
 			!program || (programs.get(keyOf(session.target, program)) ?? 0) > 1
 				? (session.number ?? 1)
 				: 1;
+		// a shell that steps over the owner's name does not land on another shell's number
+		const others = program
+			? []
+			: (held.get(base) ?? []).filter((n) => n !== own);
 		return {
 			session,
 			label,
 			owned,
 			// what the owner called a session is not taken by an automatic name
-			name: numbered(base, own, owners),
+			name: numbered(
+				base,
+				own,
+				new Set([...owners, ...others.map((n) => plain(base, n))]),
+			),
 			...(program && label ? { subtitle: label } : {}),
 			...(program ? {} : { shell: base }),
 		};

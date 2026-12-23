@@ -137,6 +137,30 @@ describe("sessionTitles", () => {
 		}
 	});
 
+	it("steps a shell over the owner's name without taking another shell's number", () => {
+		const all = titles([
+			s("aaaaaaaaaa", { number: 1 }),
+			s("bbbbbbbbbb", { number: 2 }),
+			s("cccccccccc", { number: 3, name: "claude-code", named: true }),
+		]);
+		expect([...all.values()].map((t) => t.name)).toEqual([
+			"claude-code 3",
+			"claude-code 2",
+			"claude-code",
+		]);
+	});
+
+	// as docs/terminal.md says it: the two must be told apart, whichever of them started the program first
+	it("shows the higher number once two sessions run the same, also if it had the plain title alone", () => {
+		const claude = { paneCommand: "claude", repo: "neo-os" };
+		const b = s("bbbbbbbbbb", { number: 2, createdAt: 2, ...claude });
+		const a = s("aaaaaaaaaa", { number: 1, createdAt: 1 });
+		expect(titles([a, b]).get("bbbbbbbbbb")?.name).toBe("claude · neo-os");
+		const all = titles([{ ...a, ...claude }, b]);
+		expect(all.get("aaaaaaaaaa")?.name).toBe("claude · neo-os");
+		expect(all.get("bbbbbbbbbb")?.name).toBe("claude · neo-os 2");
+	});
+
 	it("says a program's number only beside the same title on the same machine", () => {
 		const npm = (id: string, number: number, over = {}) =>
 			s(id, { number, paneCommand: "npm", repo: "site", ...over });
