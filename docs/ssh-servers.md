@@ -4,7 +4,8 @@ neod keeps a list of computers you sign in to over SSH, next to this server, its
 name (`web-02`), an address (`192.168.1.50`), a port, a user, at most one jump host, the host key you trusted and one way to sign
 in. A terminal session on it is opened like any other.
 
-The screens are switched on with `terminal.servers` in `NEO_FEATURES`; without it the Terminal offers no saved server.
+The screens are part of the default features (`terminal.servers` in `NEO_FEATURES`); without it the Terminal offers no saved
+server.
 
 ## In the Terminal
 
