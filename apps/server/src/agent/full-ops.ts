@@ -11,7 +11,7 @@ import {
 	localShellSpawner,
 } from "@neo/host";
 import type { HelperOp } from "@neo/shared";
-import { dockerSocket, neoEnv } from "./box-env.js";
+import { dockerSocket, loginDir, neoEnv, removeLeftLogins } from "./box-env.js";
 import { MOCK_DOCKER, readBoxDocker } from "./docker-info.js";
 import {
 	type AgentHelper,
@@ -79,6 +79,10 @@ export async function createFullOps(release: string) {
 		loginUser,
 		vm: vmDriver(),
 		docker: await dockerDriver(),
+		sweepLogins: async () => {
+			const dir = loginDir();
+			if (dir) await removeLeftLogins(dir);
+		},
 		dockerHere: process.env.NEO_AGENT_MOCK === "1" ? undefined : dockerSocket,
 		containerShell:
 			process.env.NEO_AGENT_MOCK === "1"

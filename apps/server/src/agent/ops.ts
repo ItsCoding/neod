@@ -150,6 +150,7 @@ export interface AgentDeps {
 	stackLocks?: DockerOpsDeps["stackLocks"];
 	/** `docker exec -it` under a pseudo-terminal, for `docker.shell`. */
 	containerShell?: DockerOpsDeps["shell"];
+	sweepLogins?: DockerOpsDeps["sweepLogins"];
 }
 
 /** The events of several sources on one control session. */
@@ -190,6 +191,7 @@ export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
 				docker: deps.docker,
 				dockerHere: deps.dockerHere,
 				stackLocks: deps.stackLocks,
+				sweepLogins: deps.sweepLogins,
 				shell: deps.containerShell,
 			}),
 			"net.sink": (args, ctx) => net.sink(args, ctx),

@@ -41,6 +41,7 @@ const info = async () => ({
 interface Options {
 	docker?: DockerDriver;
 	stackLocks?: StackLocks;
+	sweepLogins?: () => Promise<void>;
 }
 
 function start(o: Options) {
@@ -57,6 +58,7 @@ function start(o: Options) {
 			now: () => 1,
 			docker: o.docker,
 			stackLocks: o.stackLocks,
+			sweepLogins: o.sweepLogins,
 		}),
 		openTimeoutMs: 2000,
 		log: (line) => logged.push(line),
@@ -483,6 +485,31 @@ describe("pulling an image with a login", () => {
 		expect(text).not.toContain(
 			Buffer.from(`user:${PASSWORD}`).toString("base64"),
 		);
+	});
+
+	test("logins an earlier pull left behind are removed before this one", async () => {
+		const docker = createMockDocker();
+		const order: string[] = [];
+		const s = await open(
+			{
+				docker: {
+					...docker,
+					pullImage: async () => {
+						order.push("pull");
+						return { digest: null };
+					},
+				},
+				sweepLogins: async () => {
+					order.push("sweep");
+				},
+			},
+			"call",
+			"docker.image.pull",
+			{ ref: "registry.example.com/app:1", auth },
+		);
+		const lines = [s.first];
+		while (!("ok" in (lines.at(-1) as object))) lines.push(await s.next());
+		expect(order).toEqual(["sweep", "pull"]);
 	});
 
 	test("an error of the pull does not say it either", async () => {

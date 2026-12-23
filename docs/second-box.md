@@ -168,7 +168,8 @@ be changed. A second box that hangs holds each of the first box's lists up once,
 answers.
 
 A command in a container of the second box can run for at most 120 seconds. To pull a private image there, the registry login you
-entered on the first box is sent to the second box for that one pull and is not kept there. Whoever controls the second box could
+entered on the first box is sent to the second box for that one pull and is not kept there (the pull removes it; if the pull's
+process is killed, it goes at the next hourly clean-up once it is six hours old, or before the next pull). Whoever controls the second box could
 still keep it, so **use a read-only registry token** for the registries you pull from there.
 
 ## Backing up and restoring machines of the second box

@@ -48,6 +48,8 @@ export interface DockerOpsDeps {
 	dockerHere?: () => boolean;
 	/** Default: nothing is being deployed (no apply exists on a box before the stacks of box 2). */
 	stackLocks?: StackLocks;
+	/** Removes the folders with a registry login that a killed pull left behind; run before every pull. */
+	sweepLogins?: () => Promise<void>;
 	/** `docker exec -it` of a container under a pseudo-terminal. */
 	shell?: ContainerShellOptions["spawnShell"];
 }
@@ -345,6 +347,7 @@ export function createDockerHandlers(
 					Buffer.from(`${auth.username}:${auth.password}`).toString("base64"),
 				]);
 			const clean = (text: string): string => redact(secrets.apply(text));
+			await deps.sweepLogins?.();
 			let second = 0;
 			let sent = 0;
 			try {
