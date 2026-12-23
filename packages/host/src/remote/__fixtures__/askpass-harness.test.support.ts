@@ -1,0 +1,249 @@
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { IPty } from "@lydell/node-pty";
+
+// The tests' side of `fake-ssh-askpass.mjs`: the scenario it plays, the log it writes, and the three ways neod starts `ssh`
+// (to the end, with pipes, under a terminal), each mapped to the fake. The process tree is the real one, so the askpass program,
+// its main and the channel run exactly as in production; only `ssh` is fake, and the parent of a process is read with `ps`.
+
+const FAKE = fileURLToPath(new URL("./fake-ssh-askpass.mjs", import.meta.url));
+
+export const DEST_PASSWORD = "pw-PLANTED-7f3a9c";
+export const JUMP_PASSWORD = "pw-JUMP-PLANTED-41b2";
+export const HOST_KEY =
+	"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+export const OTHER_HOST_KEY =
+	"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGNlcnRpZmljYXRlZm9yYXRlc3Q";
+
+/** What one server of the fake does. */
+export interface FakeServer {
+	hostKey?: string;
+	methods?: string[];
+	password?: string;
+	/** The keyboard-interactive requests, each a list of prompts; the first takes the password. */
+	kbdint?: string[][];
+	expired?: "change-request" | "no-shell";
+	/** "refused": the server takes keys but not this one. */
+	key?: "refused";
+	unreachable?: boolean;
+	hang?: boolean;
+	noShell?: boolean;
+	exit?: number;
+	sessions?: string;
+}
+
+export interface FakeEvent {
+	pid: number;
+	event:
+		| "start"
+		| "ask"
+		| "askpass-ended"
+		| "send"
+		| "login"
+		| "command"
+		| string;
+	hop: "dest" | "jump";
+	ppid?: number;
+	argv?: string[];
+	env?: Record<string, string>;
+	dirMode?: number;
+	files?: Record<string, { mode: number; content: string }>;
+	prompt?: string;
+	method?: string;
+	answers?: string[];
+	server?: string;
+	command?: string;
+	code?: number | null;
+}
+
+export function procParent(pid: number): number | null {
+	try {
+		const ppid = Number(
+			execFileSync("ps", ["-o", "ppid=", "-p", String(pid)], {
+				encoding: "utf8",
+				stdio: ["ignore", "pipe", "ignore"],
+			}).trim(),
+		);
+		return Number.isInteger(ppid) && ppid > 0 ? ppid : null;
+	} catch {
+		return null;
+	}
+}
+
+/** One `ssh` neod started: its arguments, the environment it was given (undefined: neod's own) and the process. */
+export interface FakeCall {
+	kind: "exec" | "pipe" | "pty";
+	file: string;
+	args: string[];
+	env: Record<string, string> | undefined;
+	child: ChildProcess;
+}
+
+export function fakeSsh(dir: string, servers: Record<string, FakeServer>) {
+	const scenarioFile = join(dir, "scenario.json");
+	const log = join(dir, "fake.log");
+	const state: Record<string, FakeServer> = {};
+	const save = () =>
+		writeFileSync(scenarioFile, JSON.stringify({ log, servers: state }));
+	const set = (at: string, server: FakeServer) => {
+		state[at] = {
+			hostKey: HOST_KEY,
+			methods: ["publickey", "password"],
+			...server,
+		};
+		save();
+	};
+	for (const [at, server] of Object.entries(servers)) set(at, server);
+
+	const calls: FakeCall[] = [];
+	const start = (
+		kind: FakeCall["kind"],
+		file: string,
+		args: string[],
+		env: Record<string, string> | undefined,
+	): ChildProcess => {
+		const child = spawn(process.execPath, [FAKE, scenarioFile, ...args], {
+			env: env ?? process.env,
+			stdio: ["pipe", "pipe", "pipe"],
+		});
+		child.stdin?.on("error", () => {});
+		calls.push({ kind, file, args, env, child });
+		return child;
+	};
+
+	/** Every `ssh` that runs to its end: what the fake printed, `-1` for one that was killed. */
+	const exec = (
+		file: string,
+		args: string[],
+		options: {
+			env?: Record<string, string>;
+			started?: (pid: number | undefined, kill: () => void) => void;
+			timeoutMs?: number;
+		} = {},
+	): Promise<{ code: number; stdout: string; stderr: string }> =>
+		new Promise((resolve) => {
+			const child = start("exec", file, args, options.env);
+			options.started?.(child.pid, () => child.kill("SIGKILL"));
+			let stdout = "";
+			let stderr = "";
+			child.stdout?.on("data", (chunk) => {
+				stdout += chunk;
+			});
+			child.stderr?.on("data", (chunk) => {
+				stderr += chunk;
+			});
+			const timer = setTimeout(
+				() => child.kill("SIGKILL"),
+				options.timeoutMs ?? 20_000,
+			);
+			child.stdin?.end();
+			child.once("close", (code) => {
+				clearTimeout(timer);
+				resolve({ code: code ?? -1, stdout, stderr });
+			});
+		});
+
+	const spawnProcess = (
+		file: string,
+		args: string[],
+		env?: Record<string, string>,
+	): ChildProcess => start("pipe", file, args, env);
+
+	/** `ssh` under a terminal: both streams as one, as a pty gives them. */
+	const spawnPty = (
+		file: string,
+		args: string[],
+		options: { env?: Record<string, string> },
+	): IPty => {
+		const child = start("pty", file, args, options.env);
+		const output: Buffer[] = [];
+		const listeners = new Set<(chunk: Buffer) => void>();
+		const push = (chunk: Buffer) => {
+			output.push(chunk);
+			for (const listener of listeners) listener(chunk);
+		};
+		child.stdout?.on("data", push);
+		child.stderr?.on("data", push);
+		return {
+			pid: child.pid,
+			onData(cb: (chunk: Buffer) => void) {
+				listeners.add(cb);
+				return { dispose: () => void listeners.delete(cb) };
+			},
+			onExit(cb: (exit: { exitCode: number; signal?: number }) => void) {
+				const exited = () =>
+					cb(
+						child.signalCode
+							? { exitCode: 0, signal: 9 }
+							: { exitCode: child.exitCode ?? 0 },
+					);
+				if (child.exitCode !== null || child.signalCode !== null) exited();
+				else child.once("close", exited);
+				return { dispose: () => {} };
+			},
+			write: (data: string | Buffer) => void child.stdin?.write(data),
+			resize: () => {},
+			pause: () => {},
+			resume: () => {},
+			kill: () => void child.kill("SIGKILL"),
+		} as unknown as IPty;
+	};
+
+	const events = (): FakeEvent[] =>
+		existsSync(log)
+			? readFileSync(log, "utf8")
+					.split("\n")
+					.filter(Boolean)
+					.map((line) => JSON.parse(line) as FakeEvent)
+			: [];
+
+	return {
+		set,
+		exec,
+		spawnProcess,
+		spawnPty,
+		parentOf: procParent,
+		calls,
+		events,
+		/** Every answer a server would have received, the empty ones included. */
+		sends: () => events().filter((e) => e.event === "send"),
+		asks: () => events().filter((e) => e.event === "ask"),
+		of: (event: string) => events().filter((e) => e.event === event),
+	};
+}
+
+export type FakeSsh = ReturnType<typeof fakeSsh>;
+
+/** The forms a secret could hide in: as it is, base64 (at any offset) and escaped as in JSON. */
+export function formsOf(secret: string): string[] {
+	const forms = [secret, JSON.stringify(secret).slice(1, -1)];
+	for (let shift = 0; shift < 3; shift += 1) {
+		const encoded = Buffer.from(`${"x".repeat(shift)}${secret}`).toString(
+			"base64",
+		);
+		// the characters that depend on the secret alone
+		forms.push(
+			encoded.slice(
+				shift === 0 ? 0 : 4,
+				Math.floor(((shift + Buffer.byteLength(secret)) * 4) / 3) - 1,
+			),
+		);
+	}
+	return [...new Set(forms.filter((f) => f.length >= 6))];
+}
+
+/** The names of the places a secret is in (none, for a passing test): `places` maps a name to anything that was seen. */
+export function leaks(
+	places: Record<string, unknown>,
+	secrets: string[] = [DEST_PASSWORD, JUMP_PASSWORD],
+): string[] {
+	const found: string[] = [];
+	for (const [name, value] of Object.entries(places)) {
+		const text = typeof value === "string" ? value : JSON.stringify(value);
+		if (secrets.some((s) => formsOf(s).some((f) => text?.includes(f))))
+			found.push(name);
+	}
+	return found;
+}

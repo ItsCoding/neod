@@ -1,0 +1,9 @@
+#!/bin/sh
+# neod's askpass (design D5b): ssh runs this, with its question as the one argument, and reads the answer from its output. `exec`
+# keeps the process id, so the parent of the program that answers is the ssh that asks. When that program cannot be started, the
+# ssh is ended here: an askpass that only fails makes ssh send an empty password.
+if [ -x "$NEO_ASKPASS_NODE" ] && [ -r "$NEO_ASKPASS_MAIN" ]; then
+	exec "$NEO_ASKPASS_NODE" "$NEO_ASKPASS_MAIN" "$1"
+fi
+kill -9 "$PPID"
+exit 1
