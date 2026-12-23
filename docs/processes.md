@@ -44,7 +44,32 @@ and folders, each with its path in the share, and the path the app sees when tha
 read or write position moved since the last look (reads from memory move it too). Where neod cannot tell where a folder
 comes from, the path is the one the app sees; a file that was deleted while open has no name any more.
 
+The Activity window opens wide enough for all columns where the screen allows it (a screen about 1,370 px wide or more).
 On a phone and in a narrow window the list is cards, ordered by the select beside the search field.
+
+## The NAS: is this server using it, and which program
+
+**The line above the list** says whether this server moves data on a NAS share, only lists folders or checks files
+there, or does not use it, and names a program when neod has one: **likely** or **possibly**. Choose it to open the NAS
+part. It looks at the last 6 s and is not there without a share.
+
+**Activity › Processes › NAS** gives that answer as a sentence, then one card per share: bytes and requests per second,
+the kinds of requests, and who has files or folders open there, with what each read and wrote **on all disks and shares
+together** (the kernel does not count that per share).
+
+| Badge | When it is given |
+|---|---|
+| **Likely cause** | Has a file open on the share, and what it read or wrote, or how far its position in a file moved, fits the share's traffic better than any other program. |
+| **Possible cause** | Has a file open there and also read or wrote, but it fits less well. |
+| **Has files open** | Keeps a file or folder open there. This alone does not mean it causes traffic. |
+
+Which program caused a share's traffic is worked out, never measured. When neod cannot tell, it says why and names
+nobody: no process has a file open there; none of those with one read or wrote; what they read or wrote does not fit; or
+neod could not see everything just now. While the process list is old or not available, no program is named. Requests
+without data (folder listings, file checks) are never blamed on a program: who has files open is said, not who sent them.
+
+A share that is **not mounted** says so: nothing reaches the NAS through it. neod's own share check, once a minute, is not
+counted as use.
 
 ## Command lines
 
