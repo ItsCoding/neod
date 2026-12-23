@@ -183,7 +183,14 @@ function onTarget(path: string, content: string): void {
 
 /** A program as a transient unit, so that it shows up as its own app. */
 function start(unit: string, ...command: string[]): void {
-	ok(["systemd-run", `--unit=${unit}`, "--collect", ...command]);
+	// the shell's `$(…)` is for the shell, not for systemd
+	ok([
+		"systemd-run",
+		`--unit=${unit}`,
+		"--collect",
+		"--expand-environment=no",
+		...command,
+	]);
 }
 const stop = (unit: string) => run(["systemctl", "stop", `${unit}.service`]);
 
