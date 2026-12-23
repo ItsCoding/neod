@@ -63,6 +63,8 @@ export interface ListRow {
 	nas: ShareChip[];
 	/** The process the details are about; null for a row that opens none. */
 	process: ProcessUse | null;
+	/** The id of the app it is folded into; none at the top. */
+	parent?: string;
 	/** The processes of a folded app. */
 	children: ListRow[];
 }
@@ -141,7 +143,7 @@ function groupRow(id: string, members: ProcessUse[]): ListRow {
 		netNote: null,
 		nas: [],
 		process: null,
-		children: members.map(processRow),
+		children: members.map((p) => ({ ...processRow(p), parent: id })),
 	};
 	// The processes of a container all carry its total: it counts once. Two containers of a service differ in it.
 	const counted = new Set<string>();
