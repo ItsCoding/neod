@@ -1,27 +1,53 @@
-import { readFileSync } from "node:fs";
+import {
+	copyFileSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "./migrate.js";
 import { openDb } from "./open.js";
 
-// Migration 0093: whether the owner named a terminal session, and the Git repository around its folder. Found by tag, so a
-// renumber changes the file name and the journal only.
+// Migration 0093: whether the owner named a terminal session, and the Git repository around its folder.
+// Found by tag, so a renumber changes the file name and the journal only.
 const drizzleDir = fileURLToPath(new URL("../../drizzle", import.meta.url));
-const entries = (
-	JSON.parse(
-		readFileSync(join(drizzleDir, "meta", "_journal.json"), "utf8"),
-	) as { entries: { idx: number; tag: string; when: number }[] }
-).entries;
+const journal = JSON.parse(
+	readFileSync(join(drizzleDir, "meta", "_journal.json"), "utf8"),
+) as { entries: { idx: number; tag: string; when: number }[] };
+const { entries } = journal;
+const at = entries.findIndex((e) => e.tag.endsWith("_terminal_titles"));
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
 	for (const fn of cleanup.splice(0)) fn();
 });
 
+/** A database as an install before this migration has it. */
+function dbBefore() {
+	const dir = mkdtempSync(join(tmpdir(), "neo-before-titles-"));
+	cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+	const old = entries.slice(0, at);
+	mkdirSync(join(dir, "meta"));
+	writeFileSync(
+		join(dir, "meta", "_journal.json"),
+		JSON.stringify({ ...journal, entries: old }),
+	);
+	for (const e of old)
+		copyFileSync(join(drizzleDir, `${e.tag}.sql`), join(dir, `${e.tag}.sql`));
+	const db = openDb(":memory:");
+	cleanup.push(() => db.$client.close());
+	migrate(db, { migrationsFolder: dir });
+	return db;
+}
+
 describe("migration terminal_titles", () => {
 	test("is in the journal after what was there, and every `when` is greater than the one before", () => {
-		const at = entries.findIndex((e) => e.tag.endsWith("_terminal_titles"));
 		expect(at).toBeGreaterThan(
 			entries.findIndex((e) => e.tag === "0092_stack_box"),
 		);
@@ -30,20 +56,19 @@ describe("migration terminal_titles", () => {
 			expect(entries[i]?.when).toBeGreaterThan(entries[i - 1]?.when ?? 0);
 	});
 
-	test("adds two empty columns, and a second run of the migrations changes nothing", () => {
-		const db = openDb(":memory:");
-		cleanup.push(() => db.$client.close());
-		runMigrations(db);
-		runMigrations(db);
+	test("a session that was there stays, with the new columns empty; a second run changes nothing", () => {
+		const db = dbBefore();
 		db.$client
 			.prepare(
 				`insert into terminal_session (id, name, target, user, cwd, created_at, last_activity_at, scrollback_lines)
 				 values ('aaaaaaaaaa', 'build', 'host', 'user', '/home/user', 1, 1, 5000)`,
 			)
 			.run();
+		runMigrations(db);
+		runMigrations(db);
 		// NULL: a session from before, whose name says whether the owner gave it
 		expect(
-			db.$client.prepare("select named, repo from terminal_session").get(),
-		).toEqual({ named: null, repo: null });
+			db.$client.prepare("select name, named, repo from terminal_session").all(),
+		).toEqual([{ name: "build", named: null, repo: null }]);
 	});
 });
