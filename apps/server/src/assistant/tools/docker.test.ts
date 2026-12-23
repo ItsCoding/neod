@@ -1763,6 +1763,21 @@ describe("the Docker tools with a second box", () => {
 		},
 	);
 
+	test("an app of a box that was removed is named without the box's id", async () => {
+		const s = farStack({ box: "box-00000c03" });
+		const said = [
+			await s.run("stacks_list", {}),
+			await s.run("stack_get", { name: "web1", include: [] }),
+			await s
+				.run("stack_power", { name: "web1", action: "stop", box: "box-2" })
+				.catch((error: Error) => error.message),
+		].join("\n");
+		expect(said).toContain("on a computer that was removed (not backed up)");
+		expect(said).toContain("Runs on a computer that was removed.");
+		expect(said).toContain("it is on a computer that was removed.");
+		expect(said).not.toContain("box-00000c03");
+	});
+
 	test("with the box named, the call runs and the owner is asked", async () => {
 		const s = farStack();
 		const stop = { name: "web1", action: "stop", box: "box-2" };

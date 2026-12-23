@@ -29,6 +29,7 @@ import {
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { redact } from "../../jobs/redact.js";
+import { REMOVED_BOX } from "../../stacks/boxes.js";
 import {
 	type ToolCtx,
 	ToolFailure,
@@ -266,7 +267,7 @@ async function boxLabels(ctx: ToolCtx): Promise<BoxLabel> {
 	return (box) =>
 		box === undefined || box === "local"
 			? "this server"
-			: (names.get(box) ?? box);
+			: (names.get(box) ?? REMOVED_BOX);
 }
 
 /** The id of the box a call names ("local" for this server); undefined when it names none. */
