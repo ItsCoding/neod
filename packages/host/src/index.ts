@@ -18,6 +18,7 @@ import { createMockLan, type MockLanOptions } from "./mock/lan.js";
 import { createMockMetrics } from "./mock/metrics.js";
 import { createMockNetflows, type MockFlowOptions } from "./mock/netflows.js";
 import { createMockRemote } from "./mock/remote-server.js";
+import { createMockSshServers } from "./mock/ssh-servers.js";
 import {
 	createMockAdvertisedRoutes,
 	createMockTailscale,
@@ -48,6 +49,7 @@ import { createRealTailscale } from "./real/tailscale.js";
 import { createRealTerminal } from "./real/terminal.js";
 import { createRealUnits } from "./real/units.js";
 import { createRealRemote } from "./remote/real.js";
+import { createRealSshServers } from "./remote/server-ssh-driver.js";
 
 export { SPLIT_AUTHORIZED_KEYS } from "./authorized-keys.js";
 export * from "./box/index.js";
@@ -186,6 +188,12 @@ export {
 	type MockRemote,
 	type MockRemoteOptions,
 } from "./mock/remote-server.js";
+export {
+	createMockSshServers,
+	MOCK_JUMP_PASSWORD,
+	MOCK_SERVER_PASSWORD,
+	type MockSshServers,
+} from "./mock/ssh-servers.js";
 export {
 	createMockAdvertisedRoutes,
 	createMockTailscale,
@@ -451,6 +459,7 @@ export function createHost(
 			netflows: { scripted: null },
 			lan: createRealLan({ root: options.root }),
 			remote: createRealRemote(),
+			sshServers: createRealSshServers(),
 			...(options.terminal && {
 				shell: createRealHostShell(options.terminal),
 			}),
@@ -462,12 +471,14 @@ export function createHost(
 	const tailscale = createMockTailscale({ routes: advertisedRoutes });
 	const vm = createMockVm(options.mockVm);
 	const docker = createMockDocker(options.mockDocker);
+	// one set of pretend servers: what a session and what a test sees of them is the same
+	const sshServers = createMockSshServers();
 	return {
 		metrics: createMockMetrics(),
 		activity: createMockActivity({ docker, vm }),
 		hardware: createMockHardware(),
 		terminal: withContainerShells({
-			inner: createMockTerminal(),
+			inner: createMockTerminal(Date.now, { sshServers }),
 			docker,
 			spawnShell: localShellSpawner(),
 		}),
@@ -485,5 +496,6 @@ export function createHost(
 		netflows: createMockNetflows(options.mockNetflows),
 		lan: createMockLan(options.mockLan),
 		remote: createMockRemote(),
+		sshServers,
 	};
 }

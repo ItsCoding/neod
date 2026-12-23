@@ -1582,4 +1582,6 @@ export interface HostDrivers {
 	shell?: HostShell;
 	/** Other servers over SSH (B6): the host's ssh, ssh-keyscan and rsync, or a fake server in the mock host. */
 	remote?: RemoteServerDriver;
+	/** The saved ssh servers: the host's ssh, or the pretend computers of the mock host. */
+	sshServers?: SshServerDriver;
 }

@@ -136,7 +136,7 @@ const sshString = (data: Buffer | string): Buffer => {
 	return Buffer.concat([len, body]);
 };
 
-function keyOf(address: string, generation: number): RemoteHostKey {
+export function keyOf(address: string, generation: number): RemoteHostKey {
 	const raw = createHash("sha256").update(`${address}#${generation}`).digest();
 	const blob = Buffer.concat([sshString("ssh-ed25519"), sshString(raw)]);
 	return {
