@@ -441,7 +441,10 @@ const stagedOn = (skipped: string[], uuid: string) => ({
 	nvram: skipped.some((entry) => isStagedNvram(entry, uuid)),
 });
 
-/** Whether a file of this kind that was copied is missing or empty now (all of them, for a move that noted nothing). */
+/**
+ * Whether a file of this kind that was copied is missing or empty now (all of them, for a move that noted nothing). One that was empty
+ * when it was copied held nothing that could be lost.
+ */
 const missing = (
 	copied: FirmwareFingerprint | null | undefined,
 	own: FirmwareFingerprint,
@@ -449,7 +452,9 @@ const missing = (
 ): boolean =>
 	copied
 		? keysOf(copied, kind).some(
-				(key) => own[key] === undefined || own[key] === EMPTY,
+				(key) =>
+					copied[key] !== EMPTY &&
+					(own[key] === undefined || own[key] === EMPTY),
 			)
 		: keysOf(own, kind).length === 0;
 

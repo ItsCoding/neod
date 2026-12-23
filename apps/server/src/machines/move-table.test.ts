@@ -331,8 +331,10 @@ test("a finished move whose copy was removed by hand: going back says on Home th
 
 describe("an original that never left its box: cut while copying, with the files staged on box 2", () => {
 	/** The panel died while box 1 wrote its disks out: the next step would have marked the move and retired the original. */
-	async function cutWhileCopying(): Promise<void> {
-		m = await moveRig();
+	async function cutWhileCopying(
+		opts: Parameters<typeof moveRig>[0] = {},
+	): Promise<void> {
+		m = await moveRig(opts);
 		const flush = vi.fn(() => new Promise<never>(() => {}));
 		m.src.flushPool = flush;
 		await m.move();
@@ -350,6 +352,21 @@ describe("an original that never left its box: cut while copying, with the files
 		expect(await home()).toBe("");
 		expect(rowOf()).toBeNull();
 		expect(m.srcHelper.state.get(m.uuid)).toEqual(STARTED);
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(false);
+	});
+
+	test("a file that was empty when it was copied is not one that was lost since", async () => {
+		const empty = { name: "tpm2-00.volatilestate", data: "" };
+		await cutWhileCopying({
+			firmware: { nvram: NVRAM, tpm: [...TPM, empty] },
+		});
+		await m.src.power(MV, "start");
+		m.srcHelper.state.set(m.uuid, {
+			nvram: NVRAM,
+			tpm: [...STARTED.tpm, empty],
+		});
+		expect(await home()).toBe("");
+		expect(rowOf()).toBeNull();
 		expect(m.dstHelper.staged.has(m.uuid)).toBe(false);
 	});
 
