@@ -839,6 +839,12 @@ export class ItemsService {
 
 	/** Adds, changes or removes the note of one backup and how long it stays. Nothing is removed at this moment. */
 	setNote(input: ItemSetNoteInput): void {
+		// the restore replaces the database this would be written into
+		if (this.deps.jobs.list({ active: true, kind: "neo.restore" }).length > 0)
+			throw new NeoError(
+				"CONFLICT",
+				"neod is being restored: set this afterwards",
+			);
 		const { driver } = this.driverOfItem(input.id);
 		if (driver.kind === "icloud")
 			throw new NeoError("INVALID", "The iCloud archive has no single backups");
