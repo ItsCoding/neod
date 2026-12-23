@@ -26,6 +26,10 @@ const REASONS: Record<Exclude<NfsMountState, "mounted">, string> = {
 const NOT_FOUND = "Folder not found";
 const DRIVES = "/media/neo";
 
+/** Mounted, or not yet and will be on first use: the share can be opened. */
+const reachable = ({ state, onDemand }: NasMount["status"]): boolean =>
+	state === "mounted" || (state === "unmounted" && onDemand === true);
+
 const within = (folder: string, path: string): boolean =>
 	path === folder || path.startsWith(folder === "/" ? "/" : `${folder}/`);
 
@@ -92,7 +96,9 @@ export async function sidebarPlaces(
 			const share = byName.get(name);
 			if (!share) return NOT_FOUND;
 			const { state } = share.status;
-			return state === "mounted" ? null : REASONS[state];
+			return reachable(share.status)
+				? null
+				: REASONS[state as Exclude<NfsMountState, "mounted">];
 		}
 		try {
 			const entry = await o.stat(path);
@@ -139,12 +145,14 @@ export async function sidebarPlaces(
 		);
 
 	const location = async (id: string, name: string, label: string) => {
-		const state = byName.get(name as never)?.status.state;
+		const status = byName.get(name as never)?.status;
 		places.push(
 			place(id, "locations", label, mount(name), await reasonFor(mount(name)), {
 				kind: "share",
 				name,
-				connected: state === "mounted" || state === "stalled",
+				connected:
+					status !== undefined &&
+					(reachable(status) || status.state === "stalled"),
 			}),
 		);
 	};

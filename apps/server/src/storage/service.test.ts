@@ -18,6 +18,7 @@ import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
+import { nasMount } from "../db/schema.js";
 import { onShare } from "./browse.js";
 import { readLayout, writeLayout } from "./layout.js";
 import { StorageService } from "./service.js";
@@ -406,6 +407,43 @@ describe("state changes and attention", () => {
 			["nas", "stalled"],
 		]);
 		expect(s.calls).toEqual([]);
+	});
+
+	test("idle, mounted, disconnected and not answering are told apart", async () => {
+		const { service } = make();
+		const known = () => {
+			const { state, onDemand } = service.known()[0]?.status ?? {};
+			return [state, onDemand === true];
+		};
+		await service.add(spec("nas"));
+		expect(known()).toEqual(["mounted", false]);
+		// as after a reboot that nothing has touched the share since
+		helper.setMountState("nas", "unmounted");
+		await service.checkHealth();
+		expect(known()).toEqual(["unmounted", true]);
+		await service.unmount("nas" as MountName);
+		expect(known()).toEqual(["unmounted", false]);
+		await service.mount("nas" as MountName);
+		helper.setMountState("nas", "stalled");
+		await service.checkHealth();
+		expect(known()).toEqual(["stalled", false]);
+	});
+
+	test("a share that was not asked yet counts as one that mounts on first use", async () => {
+		const { service, db } = make();
+		db.insert(nasMount)
+			.values({
+				name: "nas",
+				spec: spec("nas"),
+				purposes: [],
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		expect(service.known()[0]?.status).toMatchObject({
+			state: "unmounted",
+			onDemand: true,
+		});
 	});
 
 	test("a helper that is down makes every share failed, not an exception", async () => {

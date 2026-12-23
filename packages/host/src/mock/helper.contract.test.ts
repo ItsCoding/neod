@@ -57,6 +57,25 @@ test("a mock share can be made stalled and starts and stops like a real one", as
 	);
 });
 
+test("a mock share that was written or started mounts on first use until it is disconnected", async () => {
+	const helper = createMockHelperHandle({ now: () => 1234 });
+	const status = () => helper.call("mount.status", { name: "nas" });
+	await helper.call("mount.write", {
+		spec: {
+			name: "nas",
+			server: "192.0.2.10",
+			export: "/volume1/neo",
+			version: "3",
+			readOnly: false,
+		},
+	});
+	expect(await status()).toMatchObject({ state: "unmounted", onDemand: true });
+	await helper.call("mount.start", { name: "nas" });
+	expect(await status()).not.toHaveProperty("onDemand");
+	await helper.call("mount.stop", { name: "nas" });
+	expect(await status()).not.toHaveProperty("onDemand");
+});
+
 test("the mock log is fixture text and the sizes are fixtures", async () => {
 	const helper = createMockHelper();
 	const log = await helper.call("qemu.log.tail", {
