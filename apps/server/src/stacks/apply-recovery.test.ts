@@ -1,9 +1,9 @@
 // A job that is cut off leaves files; the next start of a stack job settles them (I4), and settling a revision twice
 // changes nothing. Through the real job kinds on the mock host.
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { markerPath } from "./apply-journal.js";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { commitSet, markerPath } from "./apply-journal.js";
 import { settleDeploy } from "./settle.js";
 import type { StackRow } from "./store.js";
 import {
@@ -46,8 +46,16 @@ async function deploy(name: string) {
 	return result;
 }
 
-/** What a job leaves that is cut off after `up` worked: the new files beside the old ones, the marker, one rename done. */
-function cutOffAfterTheMarker(row: StackRow): {
+const CUT_ENV = "CUT=1\n";
+
+/**
+ * What a job leaves that is cut off after `up` worked: the new files beside the old ones, the marker, and the renames done up
+ * to the kill point `at` (by default all of them but the commit).
+ */
+function cutOffAfterTheMarker(
+	row: StackRow,
+	at = "renamed:override",
+): {
 	frozen: string;
 	override: string;
 } {
@@ -56,20 +64,17 @@ function cutOffAfterTheMarker(row: StackRow): {
 		'{"services":{"web":{"image":"busybox:1.36","command":"new"}}}';
 	const override = "services:\n  web:\n    labels:\n      new: yes\n";
 	writeFileSync(l.frozenNext, frozen);
-	writeFileSync(l.frozenEnvNext, "");
+	writeFileSync(l.frozenEnvNext, CUT_ENV);
 	writeFileSync(l.overrideNext, override);
 	writeFileSync(l.deployedOverrideNext, "shown: new\n");
-	writeFileSync(
-		markerPath(l),
-		JSON.stringify({
-			v: 1,
-			job: "cut-off",
-			deployed: "absent",
-			runningCommit: false,
-		}),
-	);
-	// the renames got as far as the override
-	renameSync(l.overrideNext, l.override);
+	try {
+		commitSet(l, "cut-off", (point) => {
+			if (point === at) throw new Error("killed");
+		});
+	} catch {
+		// the kill
+	}
+	expect(existsSync(markerPath(l))).toBe(true);
 	return { frozen, override };
 }
 
@@ -107,6 +112,96 @@ describe("the start of a job after a cut-off deploy", () => {
 		expect(existsSync(markerPath(l))).toBe(false);
 	});
 
+	// I-1: the recovery comes before the plan writes anything. A deploy that fails early would otherwise leave the cut-off job's
+	// marker beside a mix of its files and this attempt's.
+	for (const where of ["Validate", "Pull"] as const) {
+		test(`a deploy that fails at ${where} after a cut-off deploy leaves the cut-off job's new set as a whole`, async () => {
+			const row = await make(`cut-then-${where.toLowerCase()}`);
+			await deploy(row.name);
+			const l = h.service.layoutOf(row);
+			// cut off after the marker and the first rename: frozen.json, the override and frozen.env are still to be renamed
+			const next = cutOffAfterTheMarker(row, "renamed:deployedOverride");
+			expect(existsSync(l.frozenNext)).toBe(true);
+			expect(existsSync(l.frozenEnvNext)).toBe(true);
+			if (where === "Validate")
+				vi.spyOn(h.host.docker.compose, "config").mockRejectedValue(
+					new Error("compose is broken"),
+				);
+			else
+				vi.spyOn(h.host.docker.compose, "pull").mockRejectedValue(
+					new Error("pull denied"),
+				);
+			const { jobId } = await deploy(row.name);
+			expect(h.jobs.get(jobId)?.state).toBe("failed");
+			expect(h.jobs.get(jobId)?.message).toContain(
+				where === "Validate" ? "compose is broken" : "pull denied",
+			);
+			// the new set of the cut-off job, every file of it
+			expect(readFileSync(l.frozen, "utf8")).toBe(next.frozen);
+			expect(readFileSync(l.override, "utf8")).toBe(next.override);
+			expect(readFileSync(l.frozenEnv, "utf8")).toBe(CUT_ENV);
+			expect(readFileSync(l.deployedOverride, "utf8")).toBe("shown: new\n");
+			expect(existsSync(markerPath(l))).toBe(false);
+			// what is beside it now is this attempt's
+			expect(readFileSync(l.frozenEnvNext, "utf8")).toBe("");
+			if (where === "Pull")
+				expect(readFileSync(l.frozenNext, "utf8")).toContain("sleep");
+			// and the next action does not promote a mix
+			const action = await h.service.action({
+				name: row.name,
+				action: "stop",
+				opId: opId(),
+			});
+			await over(action.jobId);
+			expect(readFileSync(l.frozen, "utf8")).toBe(next.frozen);
+			expect(readFileSync(l.override, "utf8")).toBe(next.override);
+			expect(readFileSync(l.frozenEnv, "utf8")).toBe(CUT_ENV);
+		});
+	}
+
+	test("neod rolled back, a deploy failed there, neod updated again: the next action promotes nothing of it", async () => {
+		const row = await make("rolled-back");
+		await deploy(row.name);
+		const l = h.service.layoutOf(row);
+		cutOffAfterTheMarker(row, "marker");
+		const old = [l.frozen, l.override, l.frozenEnv, l.deployedOverride].map(
+			(f) => readFileSync(f, "utf8"),
+		);
+		// the older neod: its deploy start drops the views, ignores the marker, writes its own files and fails at `up`
+		rmSync(l.deployedOverrideNext, { force: true });
+		writeFileSync(l.frozenNext, "attempt-of-the-older-neod");
+		writeFileSync(l.overrideNext, "override-of-the-older-neod");
+		const job = await h.service.action({
+			name: "rolled-back",
+			action: "stop",
+			opId: opId(),
+		});
+		await over(job.jobId);
+		expect(
+			[l.frozen, l.override, l.frozenEnv, l.deployedOverride].map((f) =>
+				readFileSync(f, "utf8"),
+			),
+		).toEqual(old);
+		expect(existsSync(markerPath(l))).toBe(false);
+	});
+
+	test("a marker from a newer neod fails the job and stays", async () => {
+		const row = await make("newer");
+		await deploy(row.name);
+		const l = h.service.layoutOf(row);
+		const text = JSON.stringify({ v: 2, job: "later", files: {} });
+		writeFileSync(markerPath(l), text);
+		const job = await h.service.action({
+			name: "newer",
+			action: "stop",
+			opId: opId(),
+		});
+		await over(job.jobId);
+		expect(h.jobs.get(job.jobId)?.state).toBe("failed");
+		expect(h.jobs.get(job.jobId)?.message).toContain("update neod first");
+		expect(readFileSync(markerPath(l), "utf8")).toBe(text);
+	});
+
 	test("files of a version of neod from before the marker (no marker, a rename half done) are deployed over", async () => {
 		const row = await make("legacy");
 		await deploy("legacy");
@@ -122,6 +217,45 @@ describe("the start of a job after a cut-off deploy", () => {
 		expect(readFileSync(l.override, "utf8")).toContain("dev.neo.stack");
 		expect(existsSync(join(l.projectDir, "compose.yaml"))).toBe(true);
 		expect(readFileSync(l.composeFile, "utf8")).toBe(SIMPLE_COMPOSE);
+	});
+});
+
+describe("neod starts", () => {
+	let errors: unknown[];
+	beforeEach(async () => {
+		await h.close();
+		errors = [];
+		h = stackHarness({ onError: (error) => errors.push(error) });
+	});
+
+	test("every stack with a marker gets its set finished, before anything reads it; one broken stack does not stop the others; a stack with a job is left alone", async () => {
+		const newer = await make("a-newer");
+		const cut = await make("b-cut");
+		const busy = await make("c-busy");
+		const clean = await make("d-clean");
+		for (const row of [newer, cut, busy, clean]) await deploy(row.name);
+		const cutSet = cutOffAfterTheMarker(cut);
+		cutOffAfterTheMarker(busy);
+		const text = JSON.stringify({ v: 2, job: "later", files: {} });
+		writeFileSync(markerPath(h.service.layoutOf(newer)), text);
+		vi.spyOn(h.service, "busyByName").mockReturnValue(
+			new Map([["c-busy", { op: "deploy", jobId: "j", since: 0 }]]),
+		);
+		await h.service.start();
+		// the broken one is reported, with the stack's name, and its marker stays
+		expect(errors).toHaveLength(1);
+		expect(String((errors[0] as Error).message)).toContain("a-newer");
+		expect(String((errors[0] as Error).message)).toContain("newer neod");
+		expect(readFileSync(markerPath(h.service.layoutOf(newer)), "utf8")).toBe(
+			text,
+		);
+		// the next one was still done
+		const lc = h.service.layoutOf(cut);
+		expect(readFileSync(lc.frozen, "utf8")).toBe(cutSet.frozen);
+		expect(existsSync(markerPath(lc))).toBe(false);
+		// the one with a job is the job's
+		expect(existsSync(markerPath(h.service.layoutOf(busy)))).toBe(true);
+		expect(existsSync(markerPath(h.service.layoutOf(clean)))).toBe(false);
 	});
 });
 
