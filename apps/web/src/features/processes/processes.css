@@ -133,6 +133,12 @@
 .tbl.prc-tbl tr.prc-child td:first-child {
 	padding-left: 32px;
 }
+/* what a user of the history did, under its row */
+.tbl.prc-tbl tr.prc-sub-row td:first-child {
+	height: auto;
+	padding: 10px 14px;
+	background: var(--surface-2);
+}
 .tbl.prc-tbl tr[data-ended],
 .prc-card[data-ended] {
 	opacity: 0.45;
@@ -219,34 +225,48 @@
 	height: 8px;
 	border-radius: 2px;
 	flex: none;
-	background: #00a888;
+	background: var(--prc-share);
 }
-.prc-sq[data-s="1"] {
-	background: #e76624;
+/* a share's colour, on its square and on its part of a bar */
+.prc-sq,
+.prc-chart [data-s] {
+	--prc-share: #00a888;
 }
-.prc-sq[data-s="2"] {
-	background: #338ced;
+.prc-sq[data-s="1"],
+.prc-chart [data-s="1"] {
+	--prc-share: #e76624;
 }
-.prc-sq[data-s="3"] {
-	background: #a78bfa;
+.prc-sq[data-s="2"],
+.prc-chart [data-s="2"] {
+	--prc-share: #338ced;
 }
-.prc-sq[data-s="4"] {
-	background: #f472b6;
+.prc-sq[data-s="3"],
+.prc-chart [data-s="3"] {
+	--prc-share: #a78bfa;
 }
-html[data-theme="light"] .prc-sq {
-	background: #00b894;
+.prc-sq[data-s="4"],
+.prc-chart [data-s="4"] {
+	--prc-share: #f472b6;
 }
-html[data-theme="light"] .prc-sq[data-s="1"] {
-	background: #f47230;
+html[data-theme="light"] .prc-sq,
+html[data-theme="light"] .prc-chart [data-s] {
+	--prc-share: #00b894;
 }
-html[data-theme="light"] .prc-sq[data-s="2"] {
-	background: #257de0;
+html[data-theme="light"] .prc-sq[data-s="1"],
+html[data-theme="light"] .prc-chart [data-s="1"] {
+	--prc-share: #f47230;
 }
-html[data-theme="light"] .prc-sq[data-s="3"] {
-	background: #7c3aed;
+html[data-theme="light"] .prc-sq[data-s="2"],
+html[data-theme="light"] .prc-chart [data-s="2"] {
+	--prc-share: #257de0;
 }
-html[data-theme="light"] .prc-sq[data-s="4"] {
-	background: #db2777;
+html[data-theme="light"] .prc-sq[data-s="3"],
+html[data-theme="light"] .prc-chart [data-s="3"] {
+	--prc-share: #7c3aed;
+}
+html[data-theme="light"] .prc-sq[data-s="4"],
+html[data-theme="light"] .prc-chart [data-s="4"] {
+	--prc-share: #db2777;
 }
 
 /* cards: the phone and a narrow window */
@@ -650,4 +670,196 @@ html[data-theme="light"] .prc-sq[data-s="4"] {
 		display: inline;
 		margin-left: 6px;
 	}
+}
+
+/* The History part: the range, the chart, the sentence for the chosen time, the shares and the biggest users. */
+.prc-history {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.prc-htools {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px 14px;
+}
+.prc-unit {
+	margin: 0 0 8px;
+}
+.prc-chart {
+	cursor: crosshair;
+	user-select: none;
+}
+.prc-chart rect[data-s] {
+	fill: var(--prc-share);
+}
+.prc-chart .prc-gap {
+	fill: color-mix(in srgb, var(--fg-3) 28%, transparent);
+}
+.prc-chart .prc-chosen {
+	fill: var(--accent-soft);
+	stroke: var(--accent);
+	stroke-width: 1;
+}
+.prc-chart .prc-disk {
+	fill: none;
+	stroke: var(--fg-2);
+	stroke-width: 1.5;
+	stroke-linejoin: round;
+}
+.prc-tip {
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 2px;
+}
+.prc-hlegend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 14px;
+	margin-top: 8px;
+	font-size: 12px;
+	color: var(--fg-2);
+}
+.prc-key {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+.prc-sq.prc-key-unnamed {
+	background: repeating-linear-gradient(
+		45deg,
+		var(--fg-2) 0 2px,
+		transparent 2px 4px
+	);
+}
+.prc-sq.prc-key-unknown {
+	background: radial-gradient(var(--fg-2) 1px, transparent 1.5px) 0 0 / 4px 4px;
+}
+.prc-sq.prc-key-gap {
+	background: color-mix(in srgb, var(--fg-3) 28%, transparent);
+}
+.prc-key-disk {
+	width: 14px;
+	height: 0;
+	border-top: 1.5px solid var(--fg-2);
+}
+.prc-selbar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px 12px;
+	min-height: 28px;
+	margin-top: 8px;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.prc-span {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.prc-headline {
+	margin: 0;
+	font-size: 16px;
+	line-height: 24px;
+	font-weight: 600;
+}
+.prc-coverage {
+	margin: 4px 0 0;
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+.prc-reasons,
+.prc-sharerows,
+.prc-users ul,
+.prc-udetail ul {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+.prc-why {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	margin-top: 8px;
+	color: var(--fg-2);
+}
+.badge.prc-unknown {
+	border-style: dashed;
+}
+.prc-sharerow {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	padding: 9px 14px;
+}
+.prc-sharerow + .prc-sharerow {
+	border-top: 1px solid var(--line);
+}
+.prc-users-title {
+	margin: 4px 0 0;
+	font-size: 13.5px;
+	font-weight: 600;
+}
+.prc-c-used {
+	width: 200px;
+}
+.prc-cmd {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.prc-used {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 4px;
+}
+.prc-use {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	white-space: nowrap;
+}
+.prc-ucard {
+	padding: 10px 14px;
+}
+.prc-ucard + .prc-ucard {
+	border-top: 1px solid var(--line);
+}
+.prc-ubtn {
+	display: block;
+	width: 100%;
+	text-align: left;
+}
+.prc-ucard .prc-used {
+	flex-direction: row;
+	flex-wrap: wrap;
+	margin-top: 6px;
+}
+.prc-udetail {
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.prc-ucard .prc-udetail {
+	margin-top: 8px;
+}
+.prc-udetail p {
+	margin: 0;
+}
+.prc-udetail .prc-files-title {
+	margin-top: 6px;
+	color: var(--fg-2);
+}
+.prc-seen {
+	padding: 1px 0;
+	overflow-wrap: anywhere;
+	font-family: var(--font-mono);
+	color: var(--fg);
+}
+.prc-seen.prc-more {
+	font-family: var(--font-sans);
+	color: var(--fg-3);
 }

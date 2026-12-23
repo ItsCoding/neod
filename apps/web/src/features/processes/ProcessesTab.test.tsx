@@ -168,14 +168,14 @@ describe("the list", () => {
 		expect(screen.getByText("Reading the process list…")).toBeTruthy();
 	});
 
-	it("has the Processes and NAS parts in the switch, and no History yet", () => {
+	it("has the Processes, NAS and History parts in the switch", () => {
 		renderTab();
 		const parts = screen.getByRole("group", { name: "Part" });
 		expect(
 			within(parts)
 				.getAllByRole("button")
 				.map((b) => b.textContent),
-		).toEqual(["Processes", "NAS"]);
+		).toEqual(["Processes", "NAS", "History"]);
 	});
 
 	it("shows the columns, the rows by disk use and what the mock says around them", () => {
@@ -1500,7 +1500,7 @@ describe("the NAS part", () => {
 		expect(screen.queryByRole("searchbox")).toBeNull();
 	});
 
-	it("says that the server is not using the NAS, and points to no History part yet", async () => {
+	it("says that the server is not using the NAS, and points to the History", async () => {
 		await openNas([], {
 			answer: answer(),
 			shares: [share("photos"), share("media")],
@@ -1510,7 +1510,10 @@ describe("the NAS part", () => {
 				name: /^This server is not using the NAS right now\./,
 			}),
 		).toBeTruthy();
-		expect(document.body.textContent).not.toContain("History");
+		expect(document.body.textContent).toContain("Was it busy earlier?");
+		expect(
+			screen.getByRole("button", { name: "Look at the History" }),
+		).toBeTruthy();
 	});
 
 	it("says it is taking its first look before the first list, and on an idle server's first one", async () => {

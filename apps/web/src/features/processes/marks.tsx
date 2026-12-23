@@ -1,14 +1,56 @@
-import { Badge } from "@/components/ui/badge";
+import type { ShareLive } from "@neo/shared";
+import { Badge, type BadgeKind } from "@/components/ui/badge";
 import { shareColor } from "./share-color";
 
-/** The small marks the list, the details and the NAS part draw the same way. */
+/** The small marks the list, the details, the NAS part and the history draw the same way. */
 
 /** How many colours the shares have; the sixth share starts again. */
 export const SHARE_COLORS = 5;
 
+/** The `data-s` of whatever takes a share's colour. */
+export const shareSlot = (share: string): number =>
+	shareColor(share) % SHARE_COLORS;
+
 export const ShareSquare = ({ share }: { share: string }) => (
-	<i className="prc-sq" data-s={shareColor(share) % SHARE_COLORS} />
+	<i className="prc-sq" data-s={shareSlot(share)} />
 );
+
+export type Certainty = ShareLive["judgement"]["holders"][number]["certainty"];
+
+/** How sure neod is that a program is behind a share's traffic, with what that means. */
+export const BADGES: Record<
+	Certainty,
+	{ kind: BadgeKind; className?: string; label: string; means: string }
+> = {
+	likely: {
+		kind: "warn",
+		label: "Likely cause",
+		means:
+			"Has a file open there, and its reading or writing fits the traffic best.",
+	},
+	possible: {
+		kind: "outline",
+		className: "prc-possible",
+		label: "Possible cause",
+		means:
+			"Also has a file open there and also read or wrote, but it fits less well.",
+	},
+	open: {
+		kind: "outline",
+		label: "Has files open",
+		means:
+			"Keeps a file or folder open there. This alone does not mean it causes traffic.",
+	},
+};
+
+export const CertaintyBadge = ({ certainty }: { certainty: Certainty }) => {
+	const badge = BADGES[certainty];
+	return (
+		<Badge kind={badge.kind} className={badge.className}>
+			{badge.label}
+		</Badge>
+	);
+};
 
 /** "In use" with what it means; nothing without a title. */
 export function InUse({ title }: { title: string | null }) {

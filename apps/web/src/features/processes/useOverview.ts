@@ -49,7 +49,8 @@ const RETRY_MS = 5000;
  * are in these events: none of it is ever logged.
  */
 export function useOverview(
-	view: ProcessesOverviewInput["view"] = "processes",
+	/** Null: nothing of the tab shows the server's live state, and nothing is asked for. */
+	view: ProcessesOverviewInput["view"] | null = "processes",
 ): OverviewState & { retry: () => void } {
 	const queryClient = useQueryClient();
 	const { requestConfirm } = useConfirm();
@@ -66,7 +67,7 @@ export function useOverview(
 		const setState = (next: (before: OverviewState) => OverviewState) =>
 			setKept((k) => ({ view, state: next(k.state) }));
 		setState(() => INITIAL);
-		if (!shown) return;
+		if (!shown || !view) return;
 		let subscription: { unsubscribe: () => void } | undefined;
 		let retry: ReturnType<typeof setTimeout> | undefined;
 		let closed = false;

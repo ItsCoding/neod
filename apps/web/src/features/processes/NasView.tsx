@@ -2,11 +2,10 @@ import type { ProcessUse } from "@neo/shared";
 import clsx from "clsx";
 import { type FocusEvent, useRef } from "react";
 import { NavLink } from "@/components/shell/nav";
-import { Badge, type BadgeKind } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Empty } from "@/components/ui/empty";
 import { holdOrder, type Shown } from "./held-order";
-import { InUse, ShareSquare } from "./marks";
+import { BADGES, CertaintyBadge, InUse, ShareSquare } from "./marks";
 import { NotOpened, OldNotices } from "./Notices";
 import {
 	answerFacts,
@@ -24,46 +23,8 @@ import type { useOverview } from "./useOverview";
  * Read-only; a program's name opens its details.
  */
 
-const BADGES: Record<
-	CardPerson["certainty"],
-	{ kind: BadgeKind; className?: string; label: string; means: string }
-> = {
-	likely: {
-		kind: "warn",
-		label: "Likely cause",
-		means:
-			"Has a file open there, and its reading or writing fits the traffic best.",
-	},
-	possible: {
-		kind: "outline",
-		className: "prc-possible",
-		label: "Possible cause",
-		means:
-			"Also has a file open there and also read or wrote, but it fits less well.",
-	},
-	open: {
-		kind: "outline",
-		label: "Has files open",
-		means:
-			"Keeps a file or folder open there. This alone does not mean it causes traffic.",
-	},
-};
-
 const FOOTNOTE =
 	"Share totals are measured by this server's NFS client. Which process caused them is worked out from open files and disk use; it is shown as likely or possible, never as certain.";
-
-const CertaintyBadge = ({
-	certainty,
-}: {
-	certainty: CardPerson["certainty"];
-}) => {
-	const badge = BADGES[certainty];
-	return (
-		<Badge kind={badge.kind} className={badge.className}>
-			{badge.label}
-		</Badge>
-	);
-};
 
 type Open = (row: string, process: ProcessUse) => void;
 
@@ -121,11 +82,13 @@ export function NasView({
 	live,
 	holding,
 	onSelect,
+	onHistory,
 }: {
 	live: ReturnType<typeof useOverview>;
 	/** The details are open, or the focus is on its way back from them: the order holds. */
 	holding: string | null;
 	onSelect: Open;
+	onHistory: () => void;
 }) {
 	const data = live.sample ?? live.unavailable;
 	const said = useRef({ subject: "", text: "" });
@@ -148,8 +111,7 @@ export function NasView({
 	const headline: NasHeadline = answer
 		? nasHeadline(answer, {
 				...answerFacts(answer, shares, cards),
-				// there is no History part to point to yet
-				history: false,
+				history: true,
 			})
 		: {
 				tone: "plain",
@@ -191,7 +153,23 @@ export function NasView({
 							<i />
 							<div>
 								<h2 className="prc-verdict-title">{headline.title}</h2>
-								{headline.second ? <p>{headline.second}</p> : null}
+								{headline.second ? (
+									<p>
+										{headline.second}
+										{answer?.state === "idle" ? (
+											<>
+												{" "}
+												<button
+													type="button"
+													className="btn-link"
+													onClick={onHistory}
+												>
+													Look at the History
+												</button>
+											</>
+										) : null}
+									</p>
+								) : null}
 							</div>
 						</div>
 						{legend.length > 0 ? (

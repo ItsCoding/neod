@@ -4,6 +4,7 @@ import {
 	createTRPCClient,
 	createWSClient,
 	httpBatchLink,
+	httpLink,
 	splitLink,
 	type TRPCClient,
 	type TRPCLink,
@@ -25,6 +26,14 @@ export type RouterOutputs = inferRouterOutputs<AppRouter>;
 export type FeatureId = RouterOutputs["features"]["list"][number];
 
 const CSRF_HEADER = "x-neo-csrf";
+
+const http = {
+	url: "/trpc",
+	headers: (): Record<string, string> => {
+		const token = getCsrfToken();
+		return token ? { [CSRF_HEADER]: token } : {};
+	},
+};
 
 const wsClient = createWSClient({
 	url: () =>
@@ -102,12 +111,11 @@ export const trpcClient: TRPCClient<AppRouter> = createTRPCClient<AppRouter>({
 		splitLink({
 			condition: (op) => op.type === "subscription",
 			true: wsLink({ client: wsClient }),
-			false: httpBatchLink({
-				url: "/trpc",
-				headers: () => {
-					const token = getCsrfToken();
-					return token ? { [CSRF_HEADER]: token } : {};
-				},
+			// `context: { skipBatch: true }` sends a slow call alone: a batch answers when its last call does.
+			false: splitLink({
+				condition: (op) => op.context.skipBatch === true,
+				true: httpLink(http),
+				false: httpBatchLink(http),
 			}),
 		}),
 	],

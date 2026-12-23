@@ -5,31 +5,35 @@ import { useActivityChrome } from "@/features/activity/chrome";
 import { useSystemFacts } from "@/features/activity/useActivity";
 import { DetailsPanel } from "./DetailsPanel";
 import { focusBack, rowsOf } from "./focus-back";
+import { HistoryView } from "./HistoryView";
 import { FIRST_VIEW, type ListView, LiveList } from "./LiveList";
 import { NasLine } from "./NasLine";
 import { NasView } from "./NasView";
 import { filesNotLookedAt, notAllRead, TICKS_PER_SECOND } from "./texts";
+import { FIRST_LOOK_AT_HISTORY, type HistoryLook } from "./useHistory";
 import { useOverview } from "./useOverview";
 import "./processes.css";
 
-type Part = "processes" | "nas";
+type Part = "processes" | "nas" | "history";
 
-/** The parts of the tab. The History part joins this list when it is built. */
+/** The parts of the tab. */
 const PARTS: { value: Part; label: string }[] = [
 	{ value: "processes", label: "Processes" },
 	{ value: "nas", label: "NAS" },
+	{ value: "history", label: "History" },
 ];
 
 /**
  * The Processes tab of the Activity app: every process of the host with what it reads, writes, sends and holds open on the
- * NAS, and the NAS part with who causes its traffic, updated every few seconds while the tab is in front. Read-only:
- * nothing here can stop or change a process. The server sends every process; search, filter, order and grouping happen
- * here.
+ * NAS, and the NAS part with who causes its traffic, updated every few seconds while the tab is in front; and the history
+ * of the last 7 days. Read-only: nothing here can stop or change a process. The server sends every process; search,
+ * filter, order and grouping happen here.
  */
 export function ProcessesTab() {
 	const [part, setPart] = useState<Part>("processes");
 	// one subscription for the part on the screen: the list and the line above it are the same events
-	const live = useOverview(part);
+	const live = useOverview(part === "history" ? null : part);
+	const [history, setHistory] = useState<HistoryLook>(FIRST_LOOK_AT_HISTORY);
 	const { phone } = useActivityChrome();
 	const [view, setView] = useState<ListView>(FIRST_VIEW);
 	const [selected, setSelected] = useState<{
@@ -54,15 +58,23 @@ export function ProcessesTab() {
 		setSelected({ id: `${process.pid}:${process.startTime}`, process });
 	}, []);
 
-	// The line is gone once it has opened the NAS part: the focus goes to the part that is now chosen.
-	const fromLine = useRef(false);
-	const openNas = () => {
-		fromLine.current = true;
-		setPart("nas");
+	const show = (next: Part) => {
+		// the history ends now, unless a time in it was chosen: then it stays as it was left
+		if (next === "history" && part !== "history")
+			setHistory((look) => (look.chosen ? look : { ...look, at: Date.now() }));
+		setPart(next);
 	};
+	// What opened another part (the NAS line, "Look at the History") is gone with the part it was on: the focus goes to
+	// the part that is now chosen.
+	const jumped = useRef(false);
+	const jumpTo = (next: Part) => {
+		jumped.current = true;
+		show(next);
+	};
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the change of part is what moves the focus
 	useEffect(() => {
-		if (part !== "nas" || !fromLine.current) return;
-		fromLine.current = false;
+		if (!jumped.current) return;
+		jumped.current = false;
 		section.current
 			?.querySelector<HTMLElement>('.prc-parts [aria-pressed="true"]')
 			?.focus();
@@ -125,18 +137,25 @@ export function ProcessesTab() {
 					label="Part"
 					value={part}
 					options={PARTS}
-					onValueChange={(value) => setPart(value as Part)}
+					onValueChange={(value) => show(value as Part)}
 				/>
 			</div>
-			{part === "nas" ? (
-				<NasView live={live} holding={returnTo?.id ?? null} onSelect={open} />
+			{part === "history" ? (
+				<HistoryView look={history} onChange={setHistory} />
+			) : part === "nas" ? (
+				<NasView
+					live={live}
+					holding={returnTo?.id ?? null}
+					onSelect={open}
+					onHistory={() => jumpTo("history")}
+				/>
 			) : (
 				<>
 					{live.refused ? null : (
 						<NasLine
 							answer={(sample ?? live.unavailable)?.answer ?? null}
 							stale={sample?.stale ?? false}
-							onOpen={openNas}
+							onOpen={() => jumpTo("nas")}
 						/>
 					)}
 					<LiveList
