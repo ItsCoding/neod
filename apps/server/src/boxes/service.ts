@@ -13,16 +13,17 @@ import {
 	type BoxAddStartInput,
 	type BoxAddStartResult,
 	type BoxAdoptionState,
-	type BoxColor,
 	type BoxCredentials,
 	type BoxId,
 	type BoxInfo,
 	type BoxRenameInput,
 	type BoxUpdateView,
 	type BoxView,
+	type Color,
 	NeoError,
 	SETTLE_APPROVED,
 } from "@neo/shared";
+import { LOCAL_DEFAULT_COLOR } from "../look/store.js";
 import type { SecretStore } from "../secrets/store.js";
 import {
 	type AdoptionDeps,
@@ -58,8 +59,12 @@ export interface BoxServiceDeps {
 	release: string;
 	/** Where ssh keys of the transports are written (a 0700 folder inside is made per box). */
 	tmpDir: string;
-	/** What box 1 is called and where it is, for the first row of the list. */
-	local: () => { name: string; address: string };
+	/**
+	 * What box 1 is called and where it is, for the first row of the list; `color` only once the owner picked one.
+	 */
+	local: () => { name: string; address: string; color?: Color };
+	/** Stores what the owner calls this server and its colour. Without it this server cannot be renamed. */
+	renameLocal?(input: { name: string; color: Color }): void;
 	/** Replaces the ssh transport (tests and the mock box run the agent as a child process). */
 	transportFor?(
 		box: Pick<StoredBox, "id" | "address" | "port" | "hostKey">,
@@ -171,6 +176,7 @@ export class BoxService {
 			secrets: d.secrets,
 			clock: d.clock,
 			...d.adoption,
+			localName: () => d.local().name,
 			admit: (candidate) => this.admit(candidate),
 			onChange: () => this.emit(),
 		});
@@ -205,7 +211,8 @@ export class BoxService {
 		const own: BoxView = {
 			id: "local",
 			name: local.name,
-			color: "blue",
+			color: local.color ?? LOCAL_DEFAULT_COLOR,
+			...(local.color ? { colorPicked: true as const } : {}),
 			address: local.address,
 			link: "online",
 			since: this.startedAt,
@@ -234,7 +241,7 @@ export class BoxService {
 		return {
 			id: box.id as BoxId,
 			name: box.name,
-			color: box.color as BoxColor,
+			color: box.color as Color,
 			address: box.address,
 			link: state.link,
 			// for a box that is not there, since when it was last seen (not since the last retry)
@@ -557,11 +564,32 @@ export class BoxService {
 		return box;
 	}
 
+	/**
+	 * Name and colour of a box, or of this server (`local`). A name is used once across this server and the boxes; a new colour
+	 * with the name as it was is never refused for the name.
+	 */
 	rename(id: string, input: Pick<BoxRenameInput, "name" | "color">): void {
-		const box = this.box(id);
-		if (this.d.store.nameTaken(input.name, id))
-			throw new NeoError("CONFLICT", "That name is already in use");
-		this.d.store.update(box.id, { name: input.name, color: input.color });
+		const wanted = input.name.toLowerCase();
+		const taken = () => new NeoError("CONFLICT", "That name is already in use");
+		if (id === "local") {
+			if (!this.d.renameLocal)
+				throw new NeoError("UNAVAILABLE", "This server cannot be renamed");
+			if (
+				wanted !== this.d.local().name.toLowerCase() &&
+				this.d.store.nameTaken(input.name)
+			)
+				throw taken();
+			this.d.renameLocal({ name: input.name, color: input.color });
+		} else {
+			const box = this.box(id);
+			if (
+				(wanted !== box.name.toLowerCase() &&
+					wanted === this.d.local().name.toLowerCase()) ||
+				this.d.store.nameTaken(input.name, id)
+			)
+				throw taken();
+			this.d.store.update(box.id, { name: input.name, color: input.color });
+		}
 		this.emit();
 	}
 

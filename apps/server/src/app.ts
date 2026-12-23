@@ -212,6 +212,7 @@ import { enabledJobKinds } from "./jobs/kinds/index.js";
 import { RemoteJobs } from "./jobs/remote-jobs.js";
 import { JobService } from "./jobs/service.js";
 import { createLan } from "./lan/wire.js";
+import { LookStore } from "./look/store.js";
 import { restoreCreateClaims } from "./machines/create-claims.js";
 import { MachineEventLog } from "./machines/event-log.js";
 import { registerExportDownload } from "./machines/exports.js";
@@ -2455,7 +2456,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						tmpDir: process.env.NEO_TMP || undefined,
 					},
 					neo: neoUpdate,
-					hostname: () => hostname(),
+					// what the lists call this server: the owner's name for it, else its host name
+					hostname: () => new LookStore(deps.db).local().name ?? hostname(),
 					onError: (what, error) => failed(what)(error),
 					// The changelog reports use the Assistant's key, model and cost meter (tests bring their own address and key).
 					changelogs: {
