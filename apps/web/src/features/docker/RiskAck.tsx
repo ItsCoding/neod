@@ -1,12 +1,43 @@
-import type { RiskCode } from "@neo/shared";
+import { type RiskCode, riskValueText, splitRiskKey } from "@neo/shared";
+import { useId } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Checkbox } from "@/components/ui/fields";
 import { needsAcknowledgement, RISK_TEXT } from "@/features/docker/risk";
+
+/** Values that only mark where a setting sits: nothing the owner could look for in the file. */
+const MARKERS = new Set(["", "true", "build", "hook", "use_api_socket"]);
+
+/** A risk key as a line: the service and the concrete value, or what it means when there is none. */
+export const riskLine = (key: string): string => {
+	const { code, service, value } = splitRiskKey(key);
+	// `(project)` is the server's word for a setting of the whole file, not the name of a service
+	const where = service && service !== "(project)" ? service : "stack";
+	return `${where}: ${MARKERS.has(value) ? RISK_TEXT[code as RiskCode].title : riskValueText(key)}`;
+};
+
+/** What the owner allowed this stack before and the file still asks for: named, with nothing to tick. */
+export function AllowedList({ keys }: { keys: string[] }) {
+	const label = useId();
+	if (keys.length === 0) return null;
+	return (
+		<div>
+			<p className="help" id={label}>
+				Already allowed for this stack
+			</p>
+			<ul className="help" style={{ margin: 0 }} aria-labelledby={label}>
+				{keys.map((key) => (
+					<li key={key}>{riskLine(key)}</li>
+				))}
+			</ul>
+		</div>
+	);
+}
 
 /** The risks of a compose file as checkboxes: Deploy stays disabled until each one that needs it is ticked. */
 export function RiskAck({
 	risks,
 	details = [],
+	allowed = [],
 	acknowledged,
 	onChange,
 	title = "This stack asks for powers beyond a normal container",
@@ -14,13 +45,15 @@ export function RiskAck({
 	risks: RiskCode[];
 	/** The flags as `code|service|detail`: which path, stack or capability each tick is about. */
 	details?: string[];
+	/** The flags that are allowed already: listed without a tick. */
+	allowed?: string[];
 	acknowledged: RiskCode[];
 	onChange: (next: RiskCode[]) => void;
 	title?: string;
 }) {
 	const must = risks.filter(needsAcknowledgement);
 	const info = risks.filter((r) => !needsAcknowledgement(r));
-	if (risks.length === 0) return null;
+	if (risks.length === 0 && allowed.length === 0) return null;
 	return (
 		<div className="stack-8">
 			{must.length ? (
@@ -50,18 +83,19 @@ export function RiskAck({
 					{details
 						.filter((d) => needsAcknowledgement(d.split("|")[0] as RiskCode))
 						.map((d) => {
-							const [, service = "", ...rest] = d.split("|");
+							const { service } = splitRiskKey(d);
 							return (
 								<li key={d}>
 									{service === "(project)" || service === ""
 										? ""
 										: `${service}: `}
-									{rest.join("|")}
+									{riskValueText(d)}
 								</li>
 							);
 						})}
 				</ul>
 			) : null}
+			<AllowedList keys={allowed} />
 			{info.map((risk) => (
 				<p key={risk} className="help">
 					{RISK_TEXT[risk].title}: {RISK_TEXT[risk].detail}

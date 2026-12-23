@@ -1,3 +1,4 @@
+import { riskDetail } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
 	createMemoryHistory,
@@ -148,6 +149,70 @@ describe("DeployDialog", () => {
 		expect(screen.queryByText("Needs your approval")).toBeNull();
 		expect(onDeployed).toHaveBeenCalledTimes(1);
 		expect(onDeployed).toHaveBeenCalledWith(3);
+	});
+
+	it("shows what is allowed already without a tick, and sends the new ticks only", async () => {
+		mocks.validate.mockResolvedValue(
+			composeCheck({
+				risks: ["privileged", "pid_host"],
+				riskKeys: ["privileged|web|true", "pid_host|web|"],
+				allowed: ["privileged|web|true"],
+			}),
+		);
+		const user = userEvent.setup();
+		renderDialog();
+		const list = await screen.findByRole("list", {
+			name: "Already allowed for this stack",
+		});
+		expect(
+			within(list)
+				.getAllByRole("listitem")
+				.map((li) => li.textContent),
+		).toEqual(["web: Runs privileged"]);
+		const boxes = screen.getAllByRole("checkbox");
+		expect(boxes).toHaveLength(1);
+		const cta = screen.getByRole("button", { name: "Redeploy" });
+		expect((cta as HTMLButtonElement).disabled).toBe(true);
+		await user.click(boxes[0] as HTMLElement);
+		await user.click(cta);
+		await waitFor(() =>
+			expect(mocks.deploy).toHaveBeenCalledWith(
+				expect.objectContaining({ acknowledge: ["pid_host"] }),
+			),
+		);
+	});
+
+	it("asks for no tick when everything is allowed already, and says how a new folder is used", async () => {
+		mocks.validate.mockResolvedValue(
+			composeCheck({
+				risks: ["privileged"],
+				riskKeys: ["privileged|web|true"],
+				allowed: ["privileged|web|true"],
+			}),
+		);
+		renderDialog();
+		expect(
+			await screen.findByRole("list", {
+				name: "Already allowed for this stack",
+			}),
+		).toBeTruthy();
+		expect(screen.queryByRole("checkbox")).toBeNull();
+		expect(screen.queryByText(/powers beyond a normal container/)).toBeNull();
+		const cta = screen.getByRole("button", { name: "Redeploy" });
+		expect((cta as HTMLButtonElement).disabled).toBe(false);
+	});
+
+	it("names a path with how it is used, without the marks of the key", async () => {
+		mocks.validate.mockResolvedValue(
+			composeCheck({
+				risks: ["bind_outside_roots"],
+				riskKeys: [
+					riskDetail("bind_outside_roots|web|/opt/tapes", { level: "write" }),
+				],
+			}),
+		);
+		renderDialog();
+		expect(await screen.findByText("web: /opt/tapes (can write)")).toBeTruthy();
 	});
 
 	// A git stack that never ran has an empty checkout (the deploy that stopped put it back): there is no file to check

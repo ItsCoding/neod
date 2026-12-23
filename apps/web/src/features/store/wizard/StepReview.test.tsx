@@ -1,3 +1,4 @@
+import { riskDetail } from "@neo/shared";
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -151,6 +152,20 @@ describe("the install wizard: review", () => {
 				expect.objectContaining({ acknowledge: ["docker_socket"] }),
 			),
 		);
+	});
+
+	it("names a path with how it is used, without the marks of the key", async () => {
+		api.catalog.preview.mutate.mockResolvedValue({
+			...CHECK,
+			risks: ["bind_outside_roots"],
+			riskKeys: [
+				riskDetail("bind_outside_roots|gallery|/opt/photos", {
+					level: "read",
+				}),
+			],
+		});
+		await review();
+		expect(screen.getByText("gallery: /opt/photos (read only)")).toBeTruthy();
 	});
 
 	it("blocks Install while the check reports an error", async () => {

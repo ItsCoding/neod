@@ -9,25 +9,18 @@ import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { stackHref } from "@/features/docker/format";
 import { isJobFailure, JobLog, useJob } from "@/features/docker/JobLog";
 import { stackDetailKey, stacksKey } from "@/features/docker/queries";
-import { allAcknowledged, RiskAck } from "@/features/docker/RiskAck";
+import {
+	AllowedList,
+	allAcknowledged,
+	RiskAck,
+	riskLine,
+} from "@/features/docker/RiskAck";
 import { RISK_TEXT } from "@/features/docker/risk";
 import { messageOf, useStackDetail } from "@/features/docker/useStacks";
 import { trpcClient } from "@/lib/trpc";
 
 /** The deploy an approval started: what the place that showed the banner follows next. */
 export type Approved = { jobId: string; rev: number };
-
-/** Details that only mark where a setting sits: nothing the owner could look for in the file. */
-const MARKERS = new Set(["", "true", "build", "hook", "use_api_socket"]);
-
-/** `code|service|detail` as a line: the service and the concrete value, or what it means when there is none. */
-const detailText = (key: string): string => {
-	const [code = "", service = "", ...rest] = key.split("|");
-	// `(project)` is the server's word for a setting of the whole file, not the name of a service
-	const where = service && service !== "(project)" ? service : "stack";
-	const value = rest.join("|");
-	return `${where}: ${MARKERS.has(value) ? RISK_TEXT[code as RiskCode].title : value}`;
-};
 
 /**
  * The one dialog that approves. What the owner looks at is frozen when it opens (token, flags, details): a refetch that
@@ -128,7 +121,7 @@ function ApprovalDialog({
 						{shown.details.length > 0 ? (
 							<ul className="muted" style={{ fontSize: 12, margin: 0 }}>
 								{shown.details.map((d) => (
-									<li key={d}>{detailText(d)}</li>
+									<li key={d}>{riskLine(d)}</li>
 								))}
 							</ul>
 						) : null}
@@ -137,6 +130,7 @@ function ApprovalDialog({
 							acknowledged={acknowledged}
 							onChange={setAcknowledged}
 						/>
+						<AllowedList keys={shown.allowed ?? []} />
 					</>
 				)}
 				{approve.isError ? (

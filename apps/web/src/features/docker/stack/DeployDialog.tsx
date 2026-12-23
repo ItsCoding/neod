@@ -92,7 +92,14 @@ export function DeployDialog({
 	const succeeded = job?.state === "succeeded" && !waiting;
 	const failed = isJobFailure(job);
 	const errors = errorsOf(check.data?.issues ?? []);
-	const risks = check.data?.risks ?? [];
+	// what was allowed before needs no tick: a code is asked for when something under it is new
+	const allowed = check.data?.allowed ?? [];
+	const keys = check.data?.riskKeys ?? [];
+	const newKeys = keys.filter((key) => !allowed.includes(key));
+	const risks = (check.data?.risks ?? []).filter((code) => {
+		const under = (key: string) => key.startsWith(`${code}|`);
+		return newKeys.some(under) || !keys.some(under);
+	});
 	const ready =
 		unfetched ||
 		(check.data !== undefined &&
@@ -116,7 +123,7 @@ export function DeployDialog({
 				trpcClient.stacks.deploy.mutate({
 					name,
 					opId,
-					acknowledge: acknowledged,
+					acknowledge: acknowledged.filter((code) => risks.includes(code)),
 					...(message ? { message } : {}),
 				}),
 			);
@@ -281,7 +288,8 @@ export function DeployDialog({
 							) : null}
 							<RiskAck
 								risks={risks}
-								details={check.data?.riskKeys ?? []}
+								details={newKeys}
+								allowed={allowed}
 								acknowledged={acknowledged}
 								onChange={setAcknowledged}
 							/>

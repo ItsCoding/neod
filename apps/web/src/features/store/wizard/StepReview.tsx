@@ -1,4 +1,4 @@
-import type { RiskCode } from "@neo/shared";
+import { type RiskCode, riskValueText, splitRiskKey } from "@neo/shared";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useRef } from "react";
 import { useGo } from "@/components/shell/nav";
@@ -200,10 +200,10 @@ export function StepReview({
 						{check?.riskKeys?.length ? (
 							<ul className="muted mono">
 								{check.riskKeys.map((key) => {
-									const [code, service, ...rest] = key.split("|");
+									const { code, service } = splitRiskKey(key);
 									return needsAcknowledgement(code as RiskCode) ? (
 										<li key={key}>
-											{service}: {rest.join("|")}
+											{service}: {riskValueText(key)}
 										</li>
 									) : null;
 								})}
