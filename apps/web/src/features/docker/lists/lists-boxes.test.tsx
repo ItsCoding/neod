@@ -593,3 +593,37 @@ describe("the pull dialog and a box that goes away", () => {
 		expect(mocks.imagePull).not.toHaveBeenCalled();
 	});
 });
+
+describe("a volume of another box whose size is not known", () => {
+	beforeEach(() => {
+		mocks.volumes.mockResolvedValue(
+			VOLUMES.map((v) => (v.box ? { ...v, sizeBytes: null } : v)),
+		);
+	});
+
+	it("is not added up as nothing when volumes are pruned", async () => {
+		renderPage(<VolumesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await screen.findByRole("table");
+		// nor in the total above the list
+		expect(screen.getByText("200 MB, box-2 not counted")).toBeTruthy();
+		await userEvent.click(screen.getByRole("button", { name: "Prune unused" }));
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain(
+			"These volumes and their data (size not known) will be deleted for good.",
+		);
+		expect(dialog.textContent).not.toContain("MB");
+	});
+
+	it("says so when the one volume is deleted", async () => {
+		renderPage(<VolumesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await openMenu(rowOf("cache", "box-2"));
+		await userEvent.click(
+			screen.getByRole("menuitem", { name: "Delete volume…" }),
+		);
+		expect((await screen.findByRole("dialog")).textContent).toContain(
+			"Nothing uses this volume. Its data (size not known) will be deleted for good.",
+		);
+	});
+});

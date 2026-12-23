@@ -143,6 +143,15 @@ export function VolumesPage() {
 	const boxChip = (v: DockerVolume) => (
 		<MachineBoxChip machine={{ box: boxOf(v) }} boxes={boxes} />
 	);
+	/**
+	 * A size a second box has not told yet (or never does): a sum with it in would count it as nothing, so none is given.
+	 * With one box the figures stay as they were.
+	 */
+	const sizeUnknown = (v: DockerVolume) => boxes.multi && v.sizeBytes === null;
+	const dataOf = (v: DockerVolume) =>
+		sizeUnknown(v)
+			? "Its data (size not known)"
+			: `Its ${formatVolumeSize(v.sizeBytes)} of data`;
 
 	/** Deleting leaves the list at once (design rule 5); a refusal puts the row back with the server's reason. */
 	const removeVolume = useOptimisticMutation<unknown, DockerVolume>({
@@ -290,9 +299,13 @@ export function VolumesPage() {
 	const prunable = prunableVolumes(all).filter((v) => inFilter(v) && !away(v));
 	const backedUp = all.filter((v) => v.backup?.enabled);
 	const total = all.reduce((n, v) => n + (v.sizeBytes ?? 0), 0);
-	// the sizes of a box that is away are not known
+	// the sizes of a box that is away, or that has not answered for them, are not known
 	const uncounted = [
-		...new Set(all.filter(away).map((v) => boxName(v, boxes))),
+		...new Set(
+			all
+				.filter((v) => away(v) || sizeUnknown(v))
+				.map((v) => boxName(v, boxes)),
+		),
 	].join(", ");
 	const where = !boxes.multi
 		? "on this host"
@@ -536,8 +549,8 @@ export function VolumesPage() {
 					danger
 					message={
 						deleting.stack
-							? `This volume belongs to the stack ${deleting.stack}, which has no running containers. Its ${formatVolumeSize(deleting.sizeBytes)} of data will be deleted for good, and the stack will start with an empty volume.`
-							: `Nothing uses this volume. Its ${formatVolumeSize(deleting.sizeBytes)} of data will be deleted for good.`
+							? `This volume belongs to the stack ${deleting.stack}, which has no running containers. ${dataOf(deleting)} will be deleted for good, and the stack will start with an empty volume.`
+							: `Nothing uses this volume. ${dataOf(deleting)} will be deleted for good.`
 					}
 					onConfirm={() => removeVolume.mutateAsync(deleting)}
 				/>
@@ -550,7 +563,7 @@ export function VolumesPage() {
 					confirmLabel={`Delete ${prunable.length} volume${prunable.length === 1 ? "" : "s"}`}
 					confirmText="prune"
 					danger
-					message={`${prunable.map(named).join(", ")} ${prunable.length === 1 ? "is" : "are"} not used by any container and ${prunable.length === 1 ? "does" : "do"} not belong to a stack. Volumes of stacks are never deleted here, even when the stack is stopped. ${prunable.length === 1 ? "This volume and its data" : "These volumes and their data"} (${formatVolumeSize(prunableSize)}) will be deleted for good.`}
+					message={`${prunable.map(named).join(", ")} ${prunable.length === 1 ? "is" : "are"} not used by any container and ${prunable.length === 1 ? "does" : "do"} not belong to a stack. Volumes of stacks are never deleted here, even when the stack is stopped. ${prunable.length === 1 ? "This volume and its data" : "These volumes and their data"} (${prunable.some(sizeUnknown) ? "size not known" : formatVolumeSize(prunableSize)}) will be deleted for good.`}
 					onConfirm={() => prune(prunable)}
 				/>
 			) : null}
