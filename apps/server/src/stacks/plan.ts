@@ -79,7 +79,6 @@ export interface PlanEnv extends StepSink {
 	/** A private temporary folder of this job. */
 	work: string;
 	guard: PlanGuard;
-	/** The commit a git stack's checkout is at (set by the guard's owner when the checkout moved the folder). */
 }
 
 export type Planned =
