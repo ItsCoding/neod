@@ -25,10 +25,13 @@ type Phase = "idle" | "shutting-down" | "deleting";
  */
 export function DeleteDialog({
 	machine,
+	originalOn,
 	onClose,
 	onDeleted,
 }: {
 	machine: MachineDetail;
+	/** The box that keeps the original of a machine that was moved, by its name. */
+	originalOn?: string;
 	onClose: () => void;
 	onDeleted: () => void;
 }) {
@@ -145,6 +148,13 @@ export function DeleteDialog({
 						? ""
 						: " The machine is running: it has to be shut down before it can be deleted."}
 				</p>
+				{originalOn ? (
+					<Banner kind="warn">
+						The original of this machine is kept on {originalOn}, and deleting
+						the machine does not delete it. Without this machine it is the only
+						copy.
+					</Banner>
+				) : null}
 				<Checkbox
 					name="deleteDisks"
 					label="Also delete its disks"
