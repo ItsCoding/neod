@@ -67,3 +67,29 @@ export function createProcessOverview(
 	}
 	return new ProcessOverview({ sampler, timers: options.timers });
 }
+
+const HOUR_MS = 3_600_000;
+
+/**
+ * For a panel without the feature `activity`: nothing records there, so nothing else would remove the file names and
+ * command lines that were recorded before. `start` removes what is older than 7 days, then every hour.
+ */
+export function createHistoryKeeper(options: {
+	db: Db;
+	clock: () => number;
+	onError: (error: unknown) => void;
+}): { start(): void; stop(): void } {
+	const store = new HistoryStore(options);
+	const prune = () => store.prune(options.clock());
+	let timer: NodeJS.Timeout | undefined;
+	return {
+		start() {
+			prune();
+			timer ??= setInterval(prune, HOUR_MS).unref();
+		},
+		stop() {
+			clearInterval(timer);
+			timer = undefined;
+		},
+	};
+}

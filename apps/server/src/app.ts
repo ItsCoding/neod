@@ -53,7 +53,10 @@ import { MOCK_NETWORK_HEADER, mockNetworkOf } from "./access/mock-network.js";
 import type { NetworkOfRequest } from "./access/network.js";
 import type { AppId } from "./access/policy.js";
 import { createAccessService } from "./access/service.js";
-import { createProcessOverview } from "./activity/procs/wiring.js";
+import {
+	createHistoryKeeper,
+	createProcessOverview,
+} from "./activity/procs/wiring.js";
 import { createActivity } from "./activity/wiring.js";
 import { tokenAttention } from "./api-tokens/attention.js";
 import { createTokenService } from "./api-tokens/service.js";
@@ -2583,6 +2586,16 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			: undefined);
 	app.addHook("onReady", async () => processOverview?.start());
 	app.addHook("onClose", async () => processOverview?.stop());
+	// Its recorder keeps the process history at 7 days; without the feature this does, for what was recorded before.
+	if (!config.features.includes("activity")) {
+		const history = createHistoryKeeper({
+			db: deps.db,
+			clock: deps.clock,
+			onError: failed("the process history could not be pruned"),
+		});
+		app.addHook("onReady", async () => history.start());
+		app.addHook("onClose", async () => history.stop());
+	}
 	// The connectivity monitor (activity spec, component 4): probes the owner's targets, records outages, feeds Home's attention list.
 	const connectivity =
 		deps.services?.connectivity ??
