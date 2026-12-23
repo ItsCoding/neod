@@ -78,7 +78,8 @@ export function StatusBar({
 			)}
 			<SessionAnswerTag session={session} />
 			<span className="trm-st-i trm-tmux">
-				tmux session <b>“{name}”</b>
+				<span className="trm-tmux-w">tmux session</span>
+				<b>“{name}”</b>
 			</span>
 			<span className="grow" />
 			{session ? (
@@ -90,7 +91,11 @@ export function StatusBar({
 				{size.cols}×{size.rows}
 			</span>
 			{socket.role ? (
-				<Badge kind={socket.role === "controller" ? "success" : "info"} sq>
+				<Badge
+					kind={socket.role === "controller" ? "success" : "info"}
+					className={socket.role === "controller" ? "trm-role-own" : undefined}
+					sq
+				>
 					{socket.role === "controller" ? "Controller" : "Mirror"}
 				</Badge>
 			) : null}

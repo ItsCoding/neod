@@ -15,3 +15,7 @@
 	justify-content: center;
 	padding: 4px 8px;
 }
+/* The tag is wide: beside it the desktop status line drops a label and the badge that "Controlling: …" says again. */
+.trm-status:has(.trm-answer:not(:empty)) :is(.trm-tmux-w, .trm-role-own) {
+	display: none;
+}
