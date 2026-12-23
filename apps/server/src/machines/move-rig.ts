@@ -58,6 +58,11 @@ export interface MoveRigOptions {
 	poolBytesTwo?: number;
 	/** No firmware state for the machine (a BIOS machine). */
 	noFirmware?: boolean;
+	/** The machine's firmware state (default: NVRAM and TPM). */
+	firmware?: {
+		nvram: string | null;
+		tpm: { name: string; data: string }[] | null;
+	};
 }
 
 export interface MoveRig {
@@ -204,6 +209,18 @@ export async function moveRig(o: MoveRigOptions = {}): Promise<MoveRig> {
 	const h2 = boxHelper();
 	const local = await empty({ host: o.hostOne });
 	const remote = await empty({ host: o.hostTwo, poolBytes: o.poolBytesTwo });
+	// A real box takes the UEFI and TPM files with a machine it deletes (`undefine --nvram --tpm`); a retire keeps them.
+	for (const [vm, h] of [
+		[local, h1],
+		[remote, h2],
+	] as const) {
+		const real = vm.deleteMachine.bind(vm);
+		vm.deleteMachine = async (name, opts) => {
+			const id = (await vm.get(name))?.id;
+			await real(name, opts);
+			if (id) h.undefine(name, id);
+		};
+	}
 	const box = await startTestBox({ vm: remote, helper: h2.helper });
 	const composite = createCompositeVm({ local });
 	composite.attach(
@@ -218,7 +235,7 @@ export async function moveRig(o: MoveRigOptions = {}): Promise<MoveRig> {
 	const uuid = (await src.get(MV))?.id as string;
 	if (!o.noFirmware) {
 		const hs = o.onBox2 ? h2 : h1;
-		hs.state.set(uuid, { nvram: NVRAM, tpm: TPM }, MV);
+		hs.state.set(uuid, o.firmware ?? { nvram: NVRAM, tpm: TPM }, MV);
 	}
 	// the disk holds something that is not a bare header
 	const disk = `${MV}-disk0.qcow2`;

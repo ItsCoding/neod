@@ -31,7 +31,10 @@ export type FirmwareState = {
 const NVRAM_SUFFIX = "_VARS.qcow2";
 const SIDE = /\.neo-(new|prev|none)(-[0-9a-f-]+)?$/;
 
-export function boxHelper() {
+export function boxHelper(
+	/** What the helper takes as UEFI and TPM state of one machine (small for the tests of the limit; a real NVRAM needs the real one). */
+	opts: { maxBytes?: number } = {},
+) {
 	const root = realpathSync(mkdtempSync(join(tmpdir(), "neo-box-fw-")));
 	const nvramDir = join(root, "nvram");
 	const swtpmDir = join(root, "swtpm");
@@ -93,7 +96,7 @@ export function boxHelper() {
 		},
 		dirPath: (_handle, opened) => opened,
 		rootUid: process.getuid?.() ?? 0,
-		maxBytes: 1024 * 1024,
+		maxBytes: opts.maxBytes ?? 1024 * 1024,
 	});
 	/** The name of each machine (the NVRAM file is named after it), from the calls and from `state.set`. */
 	const names = new Map<string, string>();
@@ -279,6 +282,14 @@ export function boxHelper() {
 			});
 			gate.push({ step, reached, release: go });
 			return { reached: there, release };
+		},
+		/**
+		 * What `virsh undefine --nvram --tpm` takes with a machine: its NVRAM file and its whole TPM folder (with what is beside the
+		 * files there). The files the helper tags with the UUID in the NVRAM folder stay, as on a real box.
+		 */
+		undefine(name: string, uuid: string) {
+			rmSync(join(nvramDir, `${name}${NVRAM_SUFFIX}`), { force: true });
+			rmSync(join(swtpmDir, uuid), { recursive: true, force: true });
 		},
 		/** The machine runs (libvirt's status file is there) or has stopped again. */
 		running(name: string, on: boolean) {

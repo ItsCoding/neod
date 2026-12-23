@@ -19,6 +19,7 @@ let m: MoveRig;
 afterEach(() => m.dispose());
 
 const DISK = `${MV}-disk0.qcow2`;
+const NVRAM_OTHER = Buffer.from("NVRAM-OF-ANOTHER-MACHINE").toString("base64");
 const names = async (vm: MoveRig["src"]) =>
 	(await vm.volumes("neo-vms")).map((v) => v.name);
 const moved = async (running = false) => {
@@ -116,22 +117,43 @@ describe("going back", () => {
 	test("a move to the other box can be asked again after going back", async () => {
 		await moved();
 		await finished(m.rig.jobs, (await m.moveBack()).jobId);
-		// libvirt takes the UEFI and TPM files with the machine (`undefine --nvram --tpm`); the mock driver has none of its own to take
-		m.dstHelper.state.set(m.uuid, { nvram: null, tpm: null });
+		// libvirt takes the UEFI and TPM files with the copy (`undefine --nvram --tpm`, the rig does the same)
+		expect(m.dstHelper.state.get(m.uuid)).toBeUndefined();
 		const view = await finished(m.rig.jobs, (await m.move()).jobId);
 		expect(view.state, view.message).toBe("succeeded");
 		expect(await m.dst.get(MV)).not.toBeNull();
 	});
 
-	test("a target that still holds UEFI or TPM files of the machine is not written over: the move is refused before anything is touched", async () => {
-		await moved();
-		await finished(m.rig.jobs, (await m.moveBack()).jobId);
-		// files left behind on box 2 (not the move's to replace, and not its to put back)
-		expect(m.dstHelper.state.get(m.uuid)).toMatchObject({ nvram: NVRAM });
-		const view = await finished(m.rig.jobs, (await m.move()).jobId);
+	test("UEFI or TPM files on the target that belong to a machine defined there are not written over: the move is refused before anything is touched", async () => {
+		m = await moveRig();
+		// another machine of that name on box 2, with its own NVRAM file (the panel's checks are passed by, as with a list that is old)
+		await m.dst.createVolume("neo-vms", "other-disk0.qcow2", 2 ** 20, "qcow2");
+		const other = await m.src.dumpXml(MV);
+		await m.dst.defineXml(
+			other
+				.replace(
+					/<uuid>[^<]+<\/uuid>/,
+					"<uuid>11111111-2222-4333-8444-555555555555</uuid>",
+				)
+				.replaceAll(`${MV}-disk0.qcow2`, "other-disk0.qcow2"),
+			"create",
+		);
+		const theirs = { nvram: NVRAM_OTHER, tpm: null };
+		m.dstHelper.state.set(m.uuid, theirs, MV);
+		const job = await m.rig.jobs.start("machine.move", {
+			name: MV,
+			uuid: m.uuid,
+			from: m.srcBox,
+			to: m.dstBox,
+			backup: false,
+		});
+		const view = await finished(m.rig.jobs, job.id);
 		expect(view.state).toBe("failed");
-		expect(view.message).toMatch(/UEFI or TPM files for mv-1 already/);
-		expect(m.dstHelper.state.get(m.uuid)).toMatchObject({ nvram: NVRAM });
+		expect(view.message).toMatch(
+			/UEFI or TPM files of mv-1 that belong to a machine defined there/,
+		);
+		expect(m.dstHelper.state.get(m.uuid)).toEqual(theirs);
+		expect(m.dstHelper.steps).toEqual([]);
 		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
 		expect(await m.src.get(MV)).not.toBeNull();
 	});

@@ -2316,6 +2316,8 @@ export const machineOriginal = sqliteTable(
 		autostart: integer("autostart").notNull().default(0),
 		/** JSON: `[{pool, volume}]` the move made on the target before the machine was defined there. */
 		targetCreated: text("target_created").notNull().default("[]"),
+		/** JSON: `{file: SHA-256}`, the UEFI and TPM files the target held for the machine before the move staged its own. */
+		firmwareBefore: text("firmware_before").notNull().default("{}"),
 	},
 	(t) => [uniqueIndex("machine_original_name").on(t.name)],
 );

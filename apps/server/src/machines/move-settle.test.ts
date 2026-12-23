@@ -255,6 +255,19 @@ describe("the other states", () => {
 		expect((await m.dst.get(MV))?.state).toBe("running");
 	});
 
+	test("a finished move: keeping the one on box 2 leaves the autostart the owner switched off there", async () => {
+		m = await moveRig();
+		await m.src.updateHardware(MV, { autostart: true });
+		await finished(m.rig.jobs, (await m.move()).jobId);
+		await m.dst.updateHardware(MV, { autostart: false });
+		const row = m.rig.machines.originals.get(m.uuid);
+		expect(row?.state).toBe("kept");
+		await m.src.defineXml(row?.xml ?? "", "create");
+		await settle(m.startDeps, { choice: `keep:${m.dstBox}` });
+		expect(await m.dst.get(MV)).toMatchObject({ autostart: false });
+		expect(m.rig.machines.originals.get(m.uuid)?.state).toBe("kept");
+	});
+
 	test("the machine is on no box and the original is complete: it is defined again from the row and not started", async () => {
 		await moved();
 		stuckToo();

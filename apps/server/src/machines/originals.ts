@@ -1,5 +1,6 @@
 import {
 	type BoxId,
+	FirmwareFingerprint,
 	NeoError,
 	type OriginalState,
 	type OriginalView,
@@ -57,6 +58,11 @@ export interface OriginalRow {
 	autostart: boolean;
 	/** The volumes the move made on the target before the machine was defined there. */
 	targetCreated: { pool: string; volume: string }[];
+	/**
+	 * The UEFI and TPM files the target held for this machine before the move staged its own (SHA-256 by file; `{}`: none). They are what a
+	 * deleted original left there. The commit replaces exactly these, and an undo puts exactly these back.
+	 */
+	firmwareBefore: FirmwareFingerprint;
 }
 
 type Raw = typeof machineOriginal.$inferSelect;
@@ -84,6 +90,7 @@ const toRow = (r: Raw): OriginalRow => ({
 	startAfter: r.startAfter !== 0,
 	autostart: r.autostart !== 0,
 	targetCreated: parse(Created, r.targetCreated, []),
+	firmwareBefore: parse(FirmwareFingerprint, r.firmwareBefore, {}),
 });
 
 export class OriginalStore {
@@ -139,8 +146,13 @@ export class OriginalStore {
 
 	/** Writes the row of a move that starts. The name and the UUID are free (CONFLICT when a kept original has them). */
 	begin(
-		row: Omit<OriginalRow, "movedAt" | "state" | "targetCreated" | "xml"> &
-			Partial<Pick<OriginalRow, "xml" | "state" | "targetCreated">>,
+		row: Omit<
+			OriginalRow,
+			"movedAt" | "state" | "targetCreated" | "firmwareBefore" | "xml"
+		> &
+			Partial<
+				Pick<OriginalRow, "xml" | "state" | "targetCreated" | "firmwareBefore">
+			>,
 	): OriginalRow {
 		if (this.byName(row.name) || this.get(row.uuid))
 			throw new NeoError(
@@ -151,6 +163,7 @@ export class OriginalStore {
 			xml: "",
 			state: "copying",
 			targetCreated: [],
+			firmwareBefore: {},
 			...row,
 			movedAt: this.clock(),
 		};
@@ -171,6 +184,7 @@ export class OriginalStore {
 					startAfter: full.startAfter ? 1 : 0,
 					autostart: full.autostart ? 1 : 0,
 					targetCreated: JSON.stringify(full.targetCreated),
+					firmwareBefore: JSON.stringify(full.firmwareBefore),
 				})
 				.run(),
 		);
@@ -187,6 +201,7 @@ export class OriginalStore {
 				| "volumes"
 				| "bytes"
 				| "targetCreated"
+				| "firmwareBefore"
 				| "jobId"
 				| "movedAt"
 			>
@@ -204,6 +219,9 @@ export class OriginalStore {
 					...(patch.bytes !== undefined ? { bytes: patch.bytes } : {}),
 					...(patch.targetCreated !== undefined
 						? { targetCreated: JSON.stringify(patch.targetCreated) }
+						: {}),
+					...(patch.firmwareBefore !== undefined
+						? { firmwareBefore: JSON.stringify(patch.firmwareBefore) }
 						: {}),
 					...(patch.jobId !== undefined ? { jobId: patch.jobId } : {}),
 					...(patch.movedAt !== undefined ? { movedAt: patch.movedAt } : {}),

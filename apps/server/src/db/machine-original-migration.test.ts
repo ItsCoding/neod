@@ -59,6 +59,7 @@ describe("migration 0085_machine_original", () => {
 			"start_after",
 			"autostart",
 			"target_created",
+			"firmware_before",
 		]);
 		expect(
 			db.$client.prepare("select count(*) from machine_original").pluck().get(),

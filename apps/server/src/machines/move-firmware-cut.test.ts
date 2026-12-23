@@ -312,6 +312,8 @@ describe("a failure after a complete commit", () => {
 			state: "kept",
 		});
 		expect(m.dstHelper.state.get(m.uuid)).toEqual(USED);
+		// I-2: what the commit kept beside the guest's files goes too (nothing would ever look at it again)
+		noSideFiles();
 	});
 
 	test("a settle that is not answered keeps the row: the recovery runs it, and only then is the move closed", async () => {

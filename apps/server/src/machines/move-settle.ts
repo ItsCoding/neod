@@ -7,6 +7,7 @@ import {
 } from "@neo/shared";
 import { AWAY_WAIT } from "../jobs/kinds/on-box.js";
 import {
+	commitFirmware,
 	defineOriginal,
 	finishMove,
 	type MoveEnv,
@@ -14,6 +15,7 @@ import {
 	machineThere,
 	onSide,
 	shutDownClean,
+	tidyFirmware,
 	volumeExists,
 } from "./move-ops.js";
 import type { OriginalRow } from "./originals.js";
@@ -367,11 +369,11 @@ export async function settleMove(
 		if (choice.id === "define-original" && row) {
 			// A box that is only cut off may still run the copy: the next start of this box must not start the original beside it.
 			await defineOriginal(env, row, { autostart: lost === null });
-			env.originals.remove(row.uuid);
+			await letGo(env, row, lost);
 		} else if (choice.id === "keep-copy" && row) {
 			await closeMove(env, row);
 		} else if (choice.id === "forget" && row) {
-			env.originals.remove(row.uuid);
+			await letGo(env, row, lost);
 		} else if (choice.id.startsWith("keep:")) {
 			const keepBox = choice.id.slice("keep:".length);
 			const drop = keepBox === env.from.box ? env.to : env.from;
@@ -393,7 +395,7 @@ export async function settleMove(
 					)
 				)
 					await closeMove(env, fresh);
-				else env.originals.remove(row.uuid);
+				else await letGo(env, fresh, lost);
 			}
 		}
 	} catch (error) {
@@ -405,11 +407,47 @@ export async function settleMove(
 }
 
 /**
+ * Forgets the move. When it was still open, the row owned what a stage and a commit left beside the UEFI and TPM files of the target:
+ * a copy that is there and stopped gets the original's state in full first (a commit that was cut off), then those files go. As far as
+ * the box lets it: the owner's way out does not depend on it, and a box that is gone for good is not asked.
+ */
+async function letGo(
+	envFull: MoveEnv,
+	row: OriginalRow,
+	lost: BoxId | null,
+): Promise<void> {
+	if (row.state !== "kept" && row.toBox !== lost) {
+		const env = quick(envFull);
+		const told = (error: unknown) =>
+			env.log(
+				`the UEFI and TPM state of ${row.name} on ${env.to.label} could not be finished: ${error instanceof Error ? error.message : "?"}`,
+			);
+		try {
+			const copy = await machineThere(env, env.to, row);
+			if (copy?.state === "stopped")
+				await commitFirmware(
+					env,
+					env.to,
+					row.name,
+					row.uuid,
+					row.firmwareBefore,
+				).catch(told);
+			await tidyFirmware(env, row);
+		} catch (error) {
+			told(error);
+		}
+	}
+	envFull.originals.remove(row.uuid);
+}
+
+/**
  * The copy is the machine: the move is closed and the original stays kept. The copy's UEFI and TPM state is finished first: the row
  * owns the files a commit kept until they are settled, so a move whose state could not be finished is not closed (nothing changes, the
  * owner is told why and tries again).
  */
 async function closeMove(env: MoveEnv, row: OriginalRow): Promise<void> {
+	// finished before: what the owner changed on the machine since (its autostart, say) is not the move's
+	if (row.state === "kept") return;
 	try {
 		await finishMove(env, row);
 	} catch (error) {
@@ -419,7 +457,7 @@ async function closeMove(env: MoveEnv, row: OriginalRow): Promise<void> {
 		if (error instanceof NeoError && error.code === "UNAVAILABLE") throw error;
 		throw new NeoError(
 			"CONFLICT",
-			`The UEFI and TPM state of ${row.name} on ${env.to.label} could not be finished (${error instanceof Error ? error.message : "?"}). Nothing was changed; shut ${row.name} down if it runs, and settle the move again`.slice(
+			`The UEFI and TPM state of ${row.name} on ${env.to.label} could not be finished (${error instanceof Error ? error.message : "?"}). The move stays open and its original is kept; settle it again`.slice(
 				0,
 				500,
 			),

@@ -17,7 +17,6 @@ import {
 	finishMove,
 	flushBoth,
 	goBack,
-	hasFirmware,
 	type MoveEnv,
 	type MoveSide,
 	machineThere,
@@ -26,6 +25,7 @@ import {
 	shutDownClean,
 	stageFirmware,
 	startOriginalNow,
+	targetFirmware,
 	undoMove,
 	volumeExists,
 } from "../../machines/move-ops.js";
@@ -304,15 +304,9 @@ async function moveMachine(
 				"CONFLICT",
 				`${to.label} has a disk file named ${v.volume} already, so the move does not write over it. Remove or rename that on ${to.label}, and try again`,
 			);
-	// The target holds no UEFI or TPM files of this machine (a deleted machine takes them with it): the commit and the revert of the move
-	// check against "nothing" (`firmwareChecks`), so files that are there are not the move's to replace or to put back.
-	if (
-		hasFirmware(await onSide(env, to, () => readFirmware(to, p.name, p.uuid)))
-	)
-		throw new NeoError(
-			"CONFLICT",
-			`${to.label} has UEFI or TPM files for ${p.name} already, so the move does not write over them. Remove them there (or the machine they belong to), and try again`,
-		);
+	// UEFI or TPM files of a machine that is defined on the target are refused here, before this machine is shut down. Files that nobody
+	// owns (a deleted original left them) are replaced: what they hold is written down right before the stage.
+	await targetFirmware(env, { name: p.name, uuid: p.uuid });
 	// The definition of a machine that comes from another box is looked at before the machine is touched in any way.
 	if (untrusted)
 		await assertDefinitionAllowed(
@@ -549,7 +543,12 @@ async function moveMachine(
 		// ---- 3. UEFI variables and TPM state ----
 		step("UEFI and TPM state", "running");
 		ctx.progress(91, "Copying the UEFI variables and the TPM state");
-		const firmware = await readFirmware(from, p.name, p.uuid);
+		const firmware = await onSide(env, from, () =>
+			readFirmware(from, p.name, p.uuid),
+		);
+		// On disk before the stage: whoever finishes or undoes this move, also after a restart, knows what was there before it.
+		row = { ...row, firmwareBefore: await targetFirmware(env, row) };
+		deps.originals.update(p.uuid, { firmwareBefore: row.firmwareBefore });
 		await stageFirmware(env, to, p.name, p.uuid, firmware);
 		step("UEFI and TPM state", "done");
 		ctx.signal.throwIfAborted();
@@ -609,7 +608,7 @@ async function moveMachine(
 			if (!(await machineThere(env, to, row))) throw error;
 		}
 		// A failure here (or a cut) is undone by `undoMove` (`revert`): the helper does not roll a failed commit back itself.
-		await commitFirmware(env, to, p.name, p.uuid);
+		await commitFirmware(env, to, p.name, p.uuid, row.firmwareBefore);
 		await finishMove(env, row);
 		row = { ...row, state: "kept" };
 		step("Switch over", "done");

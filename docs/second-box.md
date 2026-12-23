@@ -202,7 +202,11 @@ and the Disk app lists them as owned by the original. It takes room: delete it w
 - **Go back** shuts the machine down on the other box, deletes it there with its disks (what was written since the move is lost) and
   defines the original again; it runs again if it ran when you went back. It refuses, and deletes nothing, when a disk of the
   original is gone.
-- **Delete the original** removes its disks. It never removes a disk that a machine uses.
+- **Delete the original** removes its disks. It never removes a disk that a machine uses. The machine can move back to that box later.
+
+**Until the move is over** (or taken back) the machine on the other box does not start from neod and gets no autostart, from the
+Machines app, the assistant or an API token: its UEFI and TPM state may be half written. If it was started some other way, its own state
+counts from then on: neod closes the move, the machine stays there and the original is kept.
 
 **When something goes wrong** the machine is defined on exactly one box, always. A failure before the original is taken out of
 libvirt removes the partial copy and starts the machine again. A failure after it undoes the move in reverse: the copy is deleted
@@ -214,11 +218,12 @@ cut it carries every unfinished move to its end, or takes it back, by the same f
 
 **The UEFI and TPM state of the copy** goes through the same helper steps as a restore (stage, commit, settle, revert), and each can
 be run again where it was cut off: a commit that was cut off is finished by running it again, or put back by a revert. The move
-sends what it expects to find (nothing on the other box before, the original's state after) with its commit and its revert, so a
+sends what it expects to find (what the other box held before, the original's state after) with its commit and its revert, so a
 copy that has run since keeps what the guest wrote: such a move is not undone, the machine stays on the other box and the original is
-kept. A move does not start when the other box already holds UEFI or TPM files under the machine's name. The row of the move owns
-the files a commit keeps until the helper has settled them, so a move whose last step could not be reached stays open and is
-finished (or taken back) by the check every five minutes.
+kept. The other box may still hold UEFI or TPM files of the machine from an original that was deleted there: the move writes down
+their checksums, replaces exactly those files, and puts exactly those back when it is undone. A move does not start when such
+files belong to a machine that is defined there. The row of the move owns the files a commit keeps until the helper has settled
+them, so a move whose last step could not be reached stays open and is finished (or taken back) by the check every five minutes.
 
 **A move and a restore of one machine never run together.** The check of a move and the restore of that machine (and its check of
 the UEFI and TPM state) take the machine's own hold. A restore over a machine whose move is open is refused; a machine whose
@@ -230,7 +235,7 @@ speed; the speed is remembered for the estimate of the next move between the two
 it is on the safe side.
 
 **Not covered:** the UEFI and TPM files of an original that is deleted stay in libvirt's own folders of the first box (no helper
-operation removes them). The terminal of a moved machine opens from the first box at the machine's address on the LAN, as before.
+operation removes them); a later move of the machine to that box replaces them. The terminal of a moved machine opens from the first box at the machine's address on the LAN, as before.
 
 ## Checking the hardware
 
