@@ -41,7 +41,7 @@ function threadsState(c: HostCapacity) {
 		return {
 			free,
 			// the sentence in the headline and the line under the bar
-			sentence: `${free} of ${c.threads} CPU threads are not assigned yet.`,
+			sentence: `${free} of ${c.threads} CPU ${c.threads === 1 ? "thread" : "threads"} ${free === 1 ? "is" : "are"} not assigned yet.`,
 			note: `${free} ${free === 1 ? "thread" : "threads"} free`,
 		};
 	if (free === 0)

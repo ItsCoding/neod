@@ -85,6 +85,14 @@ describe("CapacityCard threads: says what is true for free, exactly full and ove
 		).toBeTruthy();
 	});
 
+	it("one thread free reads 'is', not 'are'", () => {
+		render(<CapacityCard capacity={at(11)} machinesBytes={0} />);
+		expect(screen.getByText("1 thread free")).toBeTruthy();
+		expect(
+			screen.getByText(/1 of 12 CPU threads is not assigned/),
+		).toBeTruthy();
+	});
+
 	it("exactly full is fully assigned", () => {
 		render(<CapacityCard capacity={at(12)} machinesBytes={0} />);
 		expect(screen.getByText("Fully assigned, shared when busy")).toBeTruthy();
