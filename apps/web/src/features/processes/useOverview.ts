@@ -1,4 +1,7 @@
-import type { ProcessesOverviewEvent } from "@neo/shared";
+import type {
+	ProcessesOverviewEvent,
+	ProcessesOverviewInput,
+} from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useVisible } from "@/features/activity/useVisible";
@@ -13,12 +16,17 @@ export type OverviewSample = Extract<
 	{ kind: "sample" }
 >;
 
+export type OverviewUnavailable = Extract<
+	ProcessesOverviewEvent,
+	{ kind: "unavailable" }
+>;
+
 export type OverviewState = {
 	/** `connecting` until the first message, `reconnecting` after the socket or the subscription dropped. */
 	conn: "connecting" | "live" | "reconnecting";
 	sample: OverviewSample | null;
-	/** The helper never answered: there is no list. */
-	unavailable: boolean;
+	/** The helper never answered: there is no list. What it says about the NAS stands all the same. */
+	unavailable: OverviewUnavailable | null;
 	/** The server refused the subscription (too many open, sign-in not confirmed): final, with its own words; `retry` asks again. */
 	refused: string | null;
 };
@@ -26,7 +34,7 @@ export type OverviewState = {
 const INITIAL: OverviewState = {
 	conn: "connecting",
 	sample: null,
-	unavailable: false,
+	unavailable: null,
 	refused: null,
 };
 const RETRY_MS = 5000;
@@ -37,7 +45,9 @@ const RETRY_MS = 5000;
  * subscription for five minutes and ends it with `lease-ended`; this asks again at once. File names and command lines
  * are in these events: none of it is ever logged.
  */
-export function useOverview(): OverviewState & { retry: () => void } {
+export function useOverview(
+	view: ProcessesOverviewInput["view"] = "processes",
+): OverviewState & { retry: () => void } {
 	const queryClient = useQueryClient();
 	const { requestConfirm } = useConfirm();
 	const visible = useVisible();
@@ -56,7 +66,7 @@ export function useOverview(): OverviewState & { retry: () => void } {
 		let closed = false;
 		const subscribe = () => {
 			subscription = trpcClient.processes.overview.subscribe(
-				{ view: "processes" },
+				{ view },
 				{
 					onData(event: ProcessesOverviewEvent) {
 						if (event.kind === "lease-ended") {
@@ -67,7 +77,7 @@ export function useOverview(): OverviewState & { retry: () => void } {
 						setState({
 							conn: "live",
 							sample: event.kind === "sample" ? event : null,
-							unavailable: event.kind === "unavailable",
+							unavailable: event.kind === "unavailable" ? event : null,
 							refused: null,
 						});
 					},
@@ -124,7 +134,7 @@ export function useOverview(): OverviewState & { retry: () => void } {
 			clearTimeout(retry);
 			subscription?.unsubscribe();
 		};
-	}, [shown, queryClient, requestConfirm, attempt]);
+	}, [shown, view, queryClient, requestConfirm, attempt]);
 
 	return { ...state, retry: () => setAttempt((n) => n + 1) };
 }
