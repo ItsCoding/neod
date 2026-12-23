@@ -1074,3 +1074,118 @@ describe("with one box, a volume of unknown size", () => {
 		expect(dialog.textContent).not.toContain("—");
 	});
 });
+
+describe("with one box, a confirmation whose entries change while it is open", () => {
+	const LOCALS = [
+		container({ id: hex("a"), name: "web-local" }),
+		container({ id: hex("e"), name: "db-local" }),
+		container({ id: hex("f"), name: "old-local", state: "exited" }),
+	];
+	beforeEach(() => {
+		mocks.boxesList.mockResolvedValue([LOCAL]);
+		mocks.containers.mockResolvedValue(LOCALS);
+		mocks.images.mockResolvedValue([IMAGES[0]]);
+		mocks.volumes.mockResolvedValue([VOLUMES[0]]);
+	});
+	const again = (queryClient: QueryClient) =>
+		act(() => queryClient.refetchQueries());
+	const openBulk = async () => {
+		const queryClient = renderPage(<ContainersPage />);
+		await screen.findByRole("table");
+		await select("web-local");
+		await select("db-local");
+		return { queryClient, dialog: await bulkStop() };
+	};
+
+	it("names a container that is gone, and says in the result that it was left", async () => {
+		const { queryClient, dialog } = await openBulk();
+		mocks.containers.mockResolvedValue([LOCALS[1]]);
+		await again(queryClient);
+		await within(dialog).findByText("web-local (gone), db-local");
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Stop 1 container" }),
+		);
+		await waitFor(() =>
+			expect(mocks.action.mock.calls.map((c) => c[0])).toEqual([
+				{ id: hex("e"), action: "stop" },
+			]),
+		);
+		expect(
+			await screen.findByText("Not stopped: web-local (gone)."),
+		).toBeTruthy();
+	});
+
+	it("is off, not '0 containers', when all of them are gone", async () => {
+		const { queryClient, dialog } = await openBulk();
+		mocks.containers.mockResolvedValue([]);
+		await again(queryClient);
+		const confirm = () =>
+			within(dialog).getByRole("button", { name: "Stop 2 containers" });
+		await waitFor(() => expect(isOff(confirm())).toBe(true));
+		expect(dialog.textContent).toContain(
+			"web-local (gone), db-local (gone)None of them is there any more. Nothing is done.",
+		);
+		expect(dialog.textContent).not.toContain("0 containers");
+		await userEvent.click(confirm());
+		expect(mocks.action).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		{
+			what: "a container that is gone",
+			page: <ContainersPage />,
+			row: "old-local",
+			entry: "Remove container…",
+			confirm: "Remove container",
+			change: () => mocks.containers.mockResolvedValue([LOCALS[0]]),
+			why: "old-local is gone.",
+		},
+		{
+			what: "a container that runs again",
+			page: <ContainersPage />,
+			row: "old-local",
+			entry: "Remove container…",
+			confirm: "Remove container",
+			change: () =>
+				mocks.containers.mockResolvedValue([
+					{ ...LOCALS[2], state: "running" },
+				]),
+			why: "old-local is running again.",
+		},
+		{
+			what: "an image that is in use",
+			page: <ImagesPage />,
+			row: "busybox",
+			entry: "Remove image",
+			confirm: "Remove image",
+			change: () =>
+				mocks.images.mockResolvedValue([{ ...IMAGES[0], containers: 1 }]),
+			why: "busybox:1.36 is in use.",
+		},
+		{
+			what: "a volume that was made again",
+			page: <VolumesPage />,
+			row: "cache",
+			entry: "Delete volume…",
+			confirm: "Delete volume",
+			change: () =>
+				mocks.volumes.mockResolvedValue([{ ...VOLUMES[0], createdAt: 1 }]),
+			why: "cache is another one now.",
+		},
+	])("removes nothing for $what", async (c) => {
+		const queryClient = renderPage(c.page);
+		await screen.findByRole("table");
+		const named = within(screen.getByRole("table")).getByText(c.row);
+		await openMenu(named.closest("tr") as HTMLElement);
+		await userEvent.click(screen.getByRole("menuitem", { name: c.entry }));
+		const dialog = await screen.findByRole("dialog");
+		const typed = within(dialog).queryByRole("textbox");
+		if (typed) await userEvent.type(typed, c.row);
+		c.change();
+		await again(queryClient);
+		const confirm = () =>
+			within(dialog).getByRole("button", { name: c.confirm });
+		await waitFor(() => expect(isOff(confirm())).toBe(true));
+		expect(dialog.textContent).toContain(`${c.why} Nothing is done.`);
+	});
+});

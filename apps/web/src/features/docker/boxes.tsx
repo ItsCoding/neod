@@ -60,26 +60,43 @@ export function awayReason(
 }
 
 /**
- * What a confirmation is about: what it showed when it was opened. An entry of another box stays in it whatever becomes of
- * it; one of this server that is gone drops out, and the server refuses what it will not do. `why` says that nothing can
- * be done now: the box of one of them is away, or an entry of another box is not there as it was.
+ * What a confirmation is about: what it showed when it was opened, and nothing that turned up since. `changed` says how an
+ * entry is no longer as shown ("gone", "in use"). One of this server that changed is left alone and named so; with one of
+ * another box nothing is done at all. `why` says that nothing can be done now, and why.
  */
 export function held<T extends OnBox>(
 	opened: readonly T[],
 	now: (entry: T) => T | undefined,
 	boxes: MachineBoxes,
 	name: (entry: T) => string,
-): { list: T[]; why?: string } {
-	const list = opened.filter((entry) => elsewhere(entry) || now(entry));
+	changed: (entry: T) => string | undefined = (entry) =>
+		now(entry) ? undefined : "gone",
+) {
+	/** The name as the dialog lists it. */
+	const label = (entry: T) => {
+		const how = changed(entry);
+		return how ? `${name(entry)} (${how})` : name(entry);
+	};
+	const list = opened.filter((entry) => elsewhere(entry) || !changed(entry));
+	const left = opened.filter((entry) => !list.includes(entry));
+	let why: string | undefined;
 	for (const entry of list) {
 		if (!elsewhere(entry)) continue;
-		const current = now(entry);
-		const why =
-			awayReason(current ?? entry, boxes) ??
-			(current ? undefined : `${name(entry)} changed since this was opened.`);
-		if (why) return { list, why };
+		why ??=
+			awayReason(now(entry) ?? entry, boxes) ??
+			(changed(entry)
+				? `${name(entry)} changed since this was opened.`
+				: undefined);
 	}
-	return { list };
+	const [first] = left;
+	if (!why && list.length === 0 && first) {
+		if (left.length === 1) why = `${name(first)} is ${changed(first)}.`;
+		else
+			why = left.every((entry) => changed(entry) === "gone")
+				? "None of them is there any more."
+				: "None of them can be changed any more.";
+	}
+	return { list, left: left.map(label), label, why };
 }
 
 /** A confirmation about entries a box may take away: with `why` it says so and does nothing. */

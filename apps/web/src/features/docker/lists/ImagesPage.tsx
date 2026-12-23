@@ -261,8 +261,14 @@ export function ImagesPage() {
 	};
 
 	const listed = new Map(all.map((i) => [rowKey(i), i]));
+	const stillListed = (i: ImageInfo) => listed.get(rowKey(i));
 	const toRemove =
-		removing && held([removing], (i) => listed.get(rowKey(i)), boxes, tagged);
+		removing &&
+		held([removing], stillListed, boxes, tagged, (i) => {
+			const now = stillListed(i);
+			if (!now) return "gone";
+			return usedBy(now).length || now.containers > 0 ? "in use" : undefined;
+		});
 
 	// images are built on this server; with the filter on another box the new one would not show
 	const noBuild =

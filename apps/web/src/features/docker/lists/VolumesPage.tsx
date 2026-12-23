@@ -312,8 +312,16 @@ export function VolumesPage() {
 	const unused = all.filter((v) => !v.inUse);
 	const prunable = prunableVolumes(all).filter((v) => inFilter(v) && !away(v));
 	const listed = new Map(all.map((v) => [keyOf(v), v]));
+	const stillListed = (v: DockerVolume) => listed.get(keyOf(v));
+	/** How a volume is no longer the one a dialog showed. */
+	const changed = (v: DockerVolume) => {
+		const now = stillListed(v);
+		if (!now) return "gone";
+		if (now.createdAt !== v.createdAt) return "another one now";
+		return now.inUse || now.stack !== v.stack ? "in use" : undefined;
+	};
 	const toDelete =
-		deleting && held([deleting], (v) => listed.get(keyOf(v)), boxes, named);
+		deleting && held([deleting], stillListed, boxes, named, changed);
 	// the dialog deletes what it showed; with one box it follows the list, as before
 	const prunableNow = new Map(prunable.map((v) => [keyOf(v), v]));
 	const toPrune = !pruning

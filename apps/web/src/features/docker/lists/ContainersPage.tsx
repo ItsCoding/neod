@@ -138,7 +138,7 @@ export function ContainersPage() {
 	 * The bulk run (design rules 2 and 6): the dialog stays open while it runs, says how far it is, and keeps the containers that
 	 * failed selected. A failure ends in the dialog's inline error; the dialog closes only when every container was done.
 	 */
-	const bulk = async (op: Op, list: Container[]) => {
+	const bulk = async (op: Op, list: Container[], left: string[]) => {
 		setProgress({ finished: 0, total: list.length });
 		try {
 			const result = await run(list, op, {
@@ -155,6 +155,9 @@ export function ContainersPage() {
 			}
 			toast(`${plural(list.length)} ${OP_WORDS[op].done}`, {
 				kind: "success",
+				...(left.length
+					? { sub: `Not ${OP_WORDS[op].done}: ${left.join(", ")}.` }
+					: {}),
 			});
 		} finally {
 			setProgress(null);
@@ -279,9 +282,16 @@ export function ContainersPage() {
 	const stillListed = (c: Container) => listed.get(keyOf(c));
 	const asked = confirm && {
 		op: confirm.op,
+		asked: confirm.list.length,
 		...held(confirm.list, stillListed, boxes, named),
 	};
-	const toRemove = removing && held([removing], stillListed, boxes, named);
+	const toRemove =
+		removing &&
+		held([removing], stillListed, boxes, named, (c) => {
+			const now = stillListed(c);
+			if (!now) return "gone";
+			return isRemovable(now) ? undefined : "running again";
+		});
 
 	// nothing of a box that is away counts as running, stopped or in trouble
 	const known = all.filter((c) => !away(c));
@@ -556,8 +566,9 @@ export function ContainersPage() {
 					open
 					onOpenChange={(open) => !open && setConfirm(null)}
 					why={asked.why}
-					title={`${OP_WORDS[asked.op].verb} ${plural(asked.list.length)}?`}
-					confirmLabel={`${OP_WORDS[asked.op].verb} ${plural(asked.list.length)}`}
+					// never "0 containers": when none is left, the dialog keeps its number and is off
+					title={`${OP_WORDS[asked.op].verb} ${plural(asked.list.length || asked.asked)}?`}
+					confirmLabel={`${OP_WORDS[asked.op].verb} ${plural(asked.list.length || asked.asked)}`}
 					danger={asked.op === "stop"}
 					message={
 						progress ? (
@@ -566,10 +577,10 @@ export function ContainersPage() {
 								{progress.total}…
 							</span>
 						) : (
-							asked.list.map(named).join(", ")
+							confirm?.list.map(asked.label).join(", ")
 						)
 					}
-					onConfirm={() => bulk(asked.op, asked.list)}
+					onConfirm={() => bulk(asked.op, asked.list, asked.left)}
 				/>
 			) : null}
 			{removing ? (
