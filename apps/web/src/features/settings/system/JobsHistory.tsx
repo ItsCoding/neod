@@ -1,4 +1,4 @@
-import type { Color, JobView } from "@neo/shared";
+import type { Color, JobView, Machine } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { ColourDot } from "@/components/ColourDot";
@@ -11,7 +11,7 @@ import { SectionHead } from "@/components/ui/page-header";
 import { RetryButton } from "@/components/ui/retry-button";
 import { type Column, ResponsiveTable, Tile } from "@/components/ui/table";
 import { JobLog, waitsForApproval } from "@/features/docker/JobLog";
-import { useMachineColourByName } from "@/features/machines/useMachineColours";
+import { useMachineColour } from "@/features/machines/useMachineColours";
 import { trpcClient } from "@/lib/trpc";
 import { errorText, timeAgo } from "../format";
 import { jobKindLabel } from "./job-kinds";
@@ -38,15 +38,29 @@ const STATE_TONE: Record<JobView["state"], BadgeTone> = {
 	cancelled: "neutral",
 };
 
-/** The jobs whose target is a machine's name. */
-const MACHINE_JOBS: ReadonlySet<JobView["kind"]> = new Set([
-	"machine.create",
-	"machine.move",
-	"machine.moveback",
-	"vm.backup",
-	"vm.restore",
-	"maintenance.vm.upgrade",
-]);
+/** Whether `machine` is the one a job's target means. */
+type Names = (target: string) => (machine: Machine) => boolean;
+
+const byName: Names = (target) => (machine) => machine.name === target;
+/** The folder of a machine's backups: `<name>-<first eight of its id>` (the server's `machineDirName`). */
+const byBackupFolder: Names = (target) => (machine) =>
+	target.endsWith(`-${machine.id.slice(0, 8).toLowerCase()}`);
+/** A disk export: `<name> <disk>`. */
+const byNameAndDisk: Names = (target) =>
+	byName(target.slice(0, target.lastIndexOf(" ")));
+
+/** The jobs about one machine, by how their target names it. */
+const MACHINE_JOBS: Partial<Record<JobView["kind"], Names>> = {
+	"machine.create": byName,
+	"machine.move": byName,
+	"machine.moveback": byName,
+	"vm.backup": byName,
+	"vm.restore": byName,
+	"maintenance.vm.upgrade": byName,
+	"vm.backup.folder": byBackupFolder,
+	"vm.backup.prune": byBackupFolder,
+	"disk.export": byNameAndDisk,
+};
 
 /** A job's target, with the machine's colour in front when the job is about one. */
 function Target({
@@ -54,12 +68,13 @@ function Target({
 	colourOf,
 }: {
 	job: JobView;
-	colourOf: (name: string) => Color | undefined;
+	colourOf: (is: (machine: Machine) => boolean) => Color | undefined;
 }) {
+	const names = MACHINE_JOBS[job.kind];
 	return (
 		<>
-			{MACHINE_JOBS.has(job.kind) && job.target ? (
-				<ColourDot color={colourOf(job.target)} />
+			{names && job.target ? (
+				<ColourDot color={colourOf(names(job.target))} />
 			) : null}
 			{job.target}
 		</>
@@ -73,8 +88,8 @@ export function JobsHistory() {
 		queryFn: () => trpcClient.jobs.list.query({}),
 	});
 	const [viewing, setViewing] = useState<JobView>();
-	const colourOf = useMachineColourByName(
-		jobs.data?.some((job) => MACHINE_JOBS.has(job.kind)) === true,
+	const colourOf = useMachineColour(
+		jobs.data?.some((job) => job.kind in MACHINE_JOBS) === true,
 	);
 
 	if (jobs.isPending) return <Skeleton kind="rows" lines={3} />;

@@ -227,4 +227,30 @@ describe("the places that name a machine", () => {
 			dotIn(screen.getAllByText("web01")[0]?.closest("td, .t12")),
 		).toBeUndefined();
 	});
+
+	it("the job list: also a job that names the machine by its backup folder or with a disk", async () => {
+		const id = "1a2b3c4d-0000-4000-8000-000000000000";
+		mocks.list.mockResolvedValue([WEB, { ...DB, id }]);
+		const targets = [
+			["vm.backup.folder", "db01-1a2b3c4d"],
+			["vm.backup.prune", "database-1a2b3c4d"],
+			["disk.export", "db01 vda"],
+		];
+		mocks.jobs.mockResolvedValue(
+			targets.map(([kind, target], i) => ({
+				id: String(i),
+				kind,
+				target,
+				state: "succeeded",
+				createdAt: 1,
+			})),
+		);
+		render(<JobsHistory />, { wrapper });
+		await waitFor(() => {
+			for (const [, target] of targets)
+				expect(
+					dotIn(screen.getAllByText(target as string)[0]?.closest("td, .t12")),
+				).toBe("#a1b2c3");
+		});
+	});
 });

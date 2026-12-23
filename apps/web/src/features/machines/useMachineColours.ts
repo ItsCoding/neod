@@ -1,4 +1,4 @@
-import type { Color } from "@neo/shared";
+import type { Color, Machine } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 import { mayOpen } from "@/features/access/model";
@@ -9,12 +9,12 @@ import { fetchMachines, machinesKey } from "./queries";
 import { useMachineBoxes } from "./useMachineBoxes";
 
 /**
- * The colour of a machine by its name, for the places outside the Machines app that name one. The machines are read only where
- * they may be, and only while `wanted`; without them nothing is marked.
+ * The colour of a machine, for the places outside the Machines app that name one: the first machine `is` says yes to. The
+ * machines are read only where they may be, and only while `wanted`; without them nothing is marked.
  */
-export function useMachineColourByName(
+export function useMachineColour(
 	wanted = true,
-): (name: string) => Color | undefined {
+): (is: (machine: Machine) => boolean) => Color | undefined {
 	const feature = useFeatures()?.includes("machines") === true;
 	const levels = useAccess()?.levels;
 	const on = wanted && feature && mayOpen(levels, "machines");
@@ -31,10 +31,21 @@ export function useMachineColourByName(
 		[boxes, data],
 	);
 	return useCallback(
-		(name: string) => {
-			const machine = on ? data?.find((m) => m.name === name) : undefined;
+		(is: (machine: Machine) => boolean) => {
+			const machine = on ? data?.find(is) : undefined;
 			return machine && colourOf(machine);
 		},
 		[on, data, colourOf],
+	);
+}
+
+/** The colour of the machine of that name. */
+export function useMachineColourByName(
+	wanted = true,
+): (name: string) => Color | undefined {
+	const colour = useMachineColour(wanted);
+	return useCallback(
+		(name: string) => colour((machine) => machine.name === name),
+		[colour],
 	);
 }
