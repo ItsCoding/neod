@@ -1023,15 +1023,18 @@ describe.skipIf(skipRealHost)(
 				expect(sh(`ls ${SHARE}/${target.folder}`)).toContain("config");
 				expect(sh(`stat -c %a ${SHARE}/${target.folder}`).trim()).toBe("700");
 				// the password is in the vault and in no file of neo's, nor in a job
+				// -F -e: a generated password may begin with "-". Status 1 and no message is grep having looked in both folders
+				// (there after the install and this run's jobs) and found nothing.
 				expect(
 					run([
 						"grep",
-						"-rl",
+						"-rlF",
+						"-e",
 						repoPassword,
 						"/etc/neo",
 						"/var/lib/neo/jobs",
-					]).out.trim(),
-				).toBe("");
+					]),
+				).toEqual({ status: 1, out: "", err: "" });
 				expect(api().do("backups.docker.revealPassword", {})).toEqual({
 					password: repoPassword,
 				});
