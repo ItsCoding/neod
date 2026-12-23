@@ -14,9 +14,10 @@ import {
 	type TerminalSession,
 	TRANSPORT_REFUSED_MESSAGE,
 } from "@neo/shared";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { createFakeVm } from "../../../../tests/fakes/fake-vm-ssh.js";
 import { signIn } from "../../test/signin.js";
+import { readPolicy, writePolicy } from "../access/policy.js";
 import { createAuth } from "../auth/sessions.js";
 import { issueSetupToken } from "../auth/setup-token.js";
 import type { Context } from "../context.js";
@@ -169,6 +170,36 @@ describe("files router with a saved server, where none are served", () => {
 });
 
 describe("files router with a terminal session on a machine", () => {
+	test("a share link for a machine's file needs Files on this network", async () => {
+		const t = await setup();
+		writeFileSync(join(t.machine, "a.txt"), "of the machine");
+		const shareFromFiles = vi.fn(async () => ({
+			state: "running" as const,
+			jobId: "j1",
+			copiedBytes: 0,
+			totalBytes: 1,
+		}));
+		const drop = { devices: { touch: () => "d1" }, links: { shareFromFiles } };
+		const caller = appRouter.createCaller({
+			...t.ctx,
+			services: { ...t.ctx.services, drop: drop as never },
+		});
+		const share = () =>
+			caller.drop.links.shareFromFiles({
+				path: join(t.machine, "a.txt"),
+				session: VM,
+			});
+		const policy = readPolicy(t.ctx.deps.db);
+		policy.levels.files.lan = "hidden";
+		writePolicy(t.ctx.deps.db, policy, "owner1", t.clock.now);
+		await expect(share()).rejects.toMatchObject({ code: "FORBIDDEN" });
+		expect(shareFromFiles).not.toHaveBeenCalled();
+		policy.levels.files.lan = "view";
+		writePolicy(t.ctx.deps.db, policy, "owner1", t.clock.now);
+		await share();
+		expect(shareFromFiles).toHaveBeenCalledTimes(1);
+	});
+
 	test("home says which machine, with Home and the machine's root as the only places", async () => {
 		const t = await setup();
 		const home = await t.caller.files.home({ session: VM });
