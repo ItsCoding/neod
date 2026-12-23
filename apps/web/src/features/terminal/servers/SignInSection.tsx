@@ -81,7 +81,7 @@ export function SignInSection({
 				void press(() =>
 					send(
 						() => trpcClient.sshServers.retryPassword.mutate({ id }),
-						`Try the saved password of ${name} again`,
+						`Try the saved password of ${servers.find((s) => s.id === state.subject)?.name ?? name} again`,
 						"The saved password is tried at the next login",
 					),
 				)

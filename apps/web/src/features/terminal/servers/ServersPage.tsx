@@ -93,11 +93,13 @@ export function ServersPage({
 		void refresh();
 	};
 
-	const retryPassword = async (server: SshServerView) => {
+	const retryPassword = async (server: SshServerView, subject: string) => {
+		// the password that will be sent is the one of the server the mark is on: the jump host's, when it is its own
+		const whose = servers.find((s) => s.id === subject) ?? server;
 		try {
 			await retry(
 				() => trpcClient.sshServers.retryPassword.mutate({ id: server.id }),
-				{ summary: [`Try the saved password of ${server.name} again`] },
+				{ summary: [`Try the saved password of ${whose.name} again`] },
 			);
 			toast("The saved password is tried at the next login", {
 				kind: "success",
@@ -138,7 +140,7 @@ export function ServersPage({
 					<Button
 						key={kind}
 						size="sm"
-						onClick={() => void retryPassword(server)}
+						onClick={() => void retryPassword(server, subject)}
 					>
 						Try the saved password again
 					</Button>

@@ -689,6 +689,46 @@ describe("a server's details", () => {
 		expect(mocks.retryPassword).toHaveBeenCalledWith({ id: view.id });
 	});
 
+	// behind a marked jump host it is the jump host's password that will be sent: the question names that server
+	it.each(["list", "details"])(
+		"names the jump host in the question before its password is tried again, from the %s",
+		async (from) => {
+			const jump = bastion({
+				signIn: passwordSignIn(),
+				refused: { at: NOW, reason: "password", by: "dest" },
+			});
+			const web = server({
+				jumpId: jump.id,
+				refused: { at: NOW, reason: "password", by: "jump" },
+			});
+			mocks.list.mockResolvedValue([web, jump]);
+			mocks.retryPassword.mockRejectedValue(confirmRequiredError());
+			renderPage(
+				from === "list"
+					? "/terminal/servers"
+					: `/terminal/servers?server=${web.id}`,
+			);
+			const scope =
+				from === "list"
+					? within(
+							(await screen.findByRole("button", { name: "web-02" })).closest(
+								"li",
+							) as HTMLElement,
+						)
+					: within(await screen.findByRole("dialog", { name: "web-02" }));
+			await userEvent.click(
+				scope.getByRole("button", { name: "Try the saved password again" }),
+			);
+			const question = await screen.findByRole("dialog", {
+				name: "Confirm it's you",
+			});
+			expect(
+				within(question).getByText("Try the saved password of bastion again"),
+			).toBeTruthy();
+			expect(mocks.retryPassword).toHaveBeenCalledWith({ id: web.id });
+		},
+	);
+
 	it("leads to the jump host when the refused password is its own", async () => {
 		const jump = bastion({
 			signIn: passwordSignIn(),
