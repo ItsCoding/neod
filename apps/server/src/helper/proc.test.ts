@@ -704,6 +704,23 @@ describe("proc.sample details", () => {
 		]);
 	});
 
+	test("the details stop at the deadline of the call; the counters are whole and not marked truncated", async () => {
+		const { sample, tick, deps } = make([{ pid: 1 }, { pid: 2 }, { pid: 3 }], {
+			limits: { ...LIMITS, procConcurrency: 1 },
+		});
+		const owner = deps.ownerOf;
+		// every process whose details are read takes 1.5 s
+		deps.ownerOf = async (dir) => {
+			tick(1500);
+			return owner(dir);
+		};
+		const out = await sample({ describe: [1, 2, 3] });
+		expect(out.details.map((d) => d.pid)).toEqual([1, 2]);
+		expect(out.processes).toHaveLength(3);
+		// a truncated look would read as "some processes were not examined"
+		expect(out.truncated).toBe(false);
+	});
+
 	test("a call within a second still gets the details it asks for, from the same look", async () => {
 		const { sample } = make([{ pid: 1 }, { pid: 2 }]);
 		expect((await sample({ describe: [1] })).details).toMatchObject([
