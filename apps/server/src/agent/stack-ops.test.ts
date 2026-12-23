@@ -572,17 +572,39 @@ describe("while a deploy runs on the box", () => {
 	});
 
 	test("of two starts at once, before either unit holds the app, one runs", async () => {
+		// a job of the app that has ended and was not forgotten yet: both starts look at it before they hand over. A look at it
+		// waits for the other start's look (or a moment), so that without the lock both would pass it at the same time.
+		await run(inputOf("job000000001"));
+		const active = stacks.deps.units.active.bind(stacks.deps.units);
+		let looks = 0;
+		let both = () => {};
+		const together = new Promise<void>((resolve) => {
+			both = resolve;
+		});
+		stacks.deps.units.active = async (id) => {
+			if (id === "job000000001") {
+				if (++looks === 2) both();
+				await Promise.race([
+					together,
+					new Promise((done) => setTimeout(done, 200)),
+				]);
+			}
+			return await active(id);
+		};
+		// the unit that starts stays: a start that looks later still sees it run
+		const hold = stacks.holdAt("config");
 		const answers = await Promise.allSettled([
-			startOf(inputOf("job000000001")),
 			startOf(inputOf("job000000002")),
+			startOf(inputOf("job000000003")),
 		]);
 		expect(answers.map((a) => a.status).sort()).toEqual([
 			"fulfilled",
 			"rejected",
 		]);
-		await stacks.ended("job000000001");
+		hold.release();
 		await stacks.ended("job000000002");
-		expect(stacks.ups).toEqual(["web"]);
+		await stacks.ended("job000000003");
+		expect(stacks.ups).toEqual(["web", "web"]);
 	});
 });
 
