@@ -1,4 +1,5 @@
 export * from "./box-helper.js";
+export * from "./boxed-docker.js";
 export * from "./composite-vm.js";
 export * from "./connection.js";
 export * from "./console-bridge.js";
