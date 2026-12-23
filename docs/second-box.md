@@ -203,7 +203,8 @@ and the Disk app lists them as owned by the original. It takes room: delete it w
   defines the original again; it runs again if it ran when you went back. It refuses, and deletes nothing, when a disk of the
   original is gone, and when the copy has UEFI variables or TPM state and the first box's own files are not exactly the ones that were
   moved (the copy keeps running, and the message says which file is missing, empty or different). To have the machine back there with
-  the copy's files, delete the original and then move the machine.
+  the copy's files, delete the original and then move the machine. While the machine is defined on both boxes (somebody defined the
+  original by hand), it refuses until "Settle" on Home has ended that.
 - **Delete the original** removes its disks. It never removes a disk that a machine uses. The machine can move back to that box later.
 
 **Until the move is over** (or taken back) the machine on the other box does not start from neod and gets no autostart, from the

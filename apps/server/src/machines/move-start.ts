@@ -283,7 +283,11 @@ export async function onlyOnCopy(
 	if (row?.state !== "kept") return [];
 	const env = envFor(deps, row);
 	const awayWait = { ...(env.awayWait ?? AWAY_WAIT), maxMs: 3_000 };
-	const only = await onlyOnTarget({ ...env, awayWait }, row, { note: false });
+	// exact also when the original was defined again by hand: a warning too many costs nothing, one too few the keys
+	const only = await onlyOnTarget({ ...env, awayWait }, row, {
+		note: false,
+		exact: true,
+	});
 	return only?.kinds ?? [];
 }
 

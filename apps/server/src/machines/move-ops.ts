@@ -479,7 +479,8 @@ export async function noteBeforeDefine(
 
 /**
  * The original was defined again and is dropped now ("defined on both boxes"): it may have run, so what it holds now is what the kept
- * original holds. Not for a kind that was found lost: what a later start made never stands for what was moved.
+ * original holds. Not for a kind that was found lost, or of which a moved file is missing or empty now: neither a later start nor a
+ * damaged file stands for what was moved.
  */
 export async function noteKeptOriginal(
 	env: MoveEnv,
@@ -492,7 +493,11 @@ export async function noteKeptOriginal(
 	const now = fingerprintOf(read);
 	const original = { ...facts.original };
 	for (const kind of ["tpm", "nvram"] as const) {
-		if (facts.lost.includes(kind) || keysOf(now, kind).length === 0) continue;
+		const damaged = keysOf(original, kind).some(
+			(key) => now[key] === undefined || now[key] === EMPTY,
+		);
+		if (facts.lost.includes(kind) || keysOf(now, kind).length === 0 || damaged)
+			continue;
 		for (const key of keysOf(original, kind)) delete original[key];
 		for (const key of keysOf(now, kind)) original[key] = now[key] as string;
 	}
@@ -1239,6 +1244,12 @@ export async function goBack(
 	let target = await machineThere(env, env.to, row);
 	let wasRunning = false;
 	try {
+		// with the original defined too, its files count by presence alone: the owner says first which one is the machine
+		if (target && !(await notDefined(env, row)))
+			throw new NeoError(
+				"CONFLICT",
+				`${row.name} is defined on both ${env.from.label} and ${env.to.label}: settle it on Home first, then go back. Nothing was deleted`,
+			);
 		// Deleting the copy takes its UEFI and TPM files with it (the staged ones too): asked while it still runs.
 		const blind = target !== null && (await targetBlind(env, row));
 		const only = target ? await onlyOnTarget(env, row) : null;

@@ -943,3 +943,49 @@ describe("a Settle that is cut after it defined the original again", () => {
 		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
 	});
 });
+
+const EMPTIED = {
+	nvram: NVRAM,
+	tpm: [{ name: "tpm2-00.permall", data: "" }],
+};
+const defineByHand = async () => {
+	await m.src.defineXml(rowOf().xml, "create");
+	await m.rig.machines.refresh();
+};
+
+describe("a definition of the original by hand beside the copy", () => {
+	test.each([
+		["empty", EMPTIED],
+		["gone", { nvram: NVRAM, tpm: null }],
+	] as const)(
+		"box 2 kept while the original's TPM file is %s: going back stays refused",
+		async (_what, left) => {
+			await moved();
+			m.srcHelper.state.set(m.uuid, left);
+			await keepBox2();
+			const view = await goBackJob();
+			expect(view?.state).toBe("failed");
+			expect(await m.dst.get(MV)).not.toBeNull();
+		},
+	);
+
+	test("going back while both boxes define the machine is refused: settle it first", async () => {
+		await moved();
+		m.srcHelper.state.set(m.uuid, EMPTIED);
+		await defineByHand();
+		const view = await goBackJob();
+		expect(view?.state).toBe("failed");
+		expect(view?.message).toMatch(
+			/defined on both box 1 and box 2: settle it on Home first, then go back/,
+		);
+		expect(await m.dst.get(MV)).not.toBeNull();
+		expect(rowOf().state).toBe("kept");
+	});
+
+	test("the dialog that deletes the copy is told when the files differ, also then", async () => {
+		await moved();
+		m.srcHelper.state.set(m.uuid, FRESH);
+		await defineByHand();
+		expect(await onlyOnCopy(m.startDeps, { uuid: m.uuid })).toEqual(["tpm"]);
+	});
+});
