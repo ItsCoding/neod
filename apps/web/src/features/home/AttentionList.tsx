@@ -29,6 +29,9 @@ function RebootAction() {
 	);
 }
 
+// The owner has not seen the settle dialog yet (mocks/b/move-settle): until then a stuck move is only the server's text.
+const SETTLE_APPROVED: boolean = false;
+
 /** The "Settle this move" button of a move that cannot finish by itself: it opens what neod sees and what settling does (nothing is deleted). */
 function SettleMoveAction({ itemId }: { itemId: string }) {
 	const [open, setOpen] = useState(false);
@@ -91,7 +94,7 @@ export function AttentionList({ items }: { items: AttentionItem[] }) {
 							</div>
 							<div className="hm-acts">
 								{item.action === "reboot" ? <RebootAction /> : null}
-								{item.action === "settle-move" ? (
+								{SETTLE_APPROVED && item.action === "settle-move" ? (
 									<SettleMoveAction itemId={item.id} />
 								) : null}
 								{typeof item.action === "object" ? (
