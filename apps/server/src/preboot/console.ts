@@ -56,6 +56,9 @@ export interface LineReader {
 /**
  * Reads lines from a terminal (raw mode when it has one: no echo by the line discipline, backspace and ^C handled here) or from a
  * plain stream (a pipe). Input that comes before the next `ask` is kept for it. A line is cut at 4096 characters.
+ *
+ * Raw mode starts before the first prompt and ends with `close()`: in between, the terminal's own echo would show a password that is
+ * typed while the last one is still checked, or in the moment a new prompt is on its way out.
  */
 export function createLineReader(tty: Tty): LineReader {
 	const decoder = new StringDecoder("utf8");
@@ -71,6 +74,10 @@ export function createLineReader(tty: Tty): LineReader {
 		onAbort?: () => void;
 	} | null = null;
 
+	const setRaw = (on: boolean) => {
+		if (tty.isTTY && tty.setRawMode) tty.setRawMode(on);
+	};
+
 	const finish = (r: ReadResult) => {
 		const c = current;
 		if (!c) return;
@@ -78,7 +85,6 @@ export function createLineReader(tty: Tty): LineReader {
 		cur = "";
 		escState = 0;
 		if (c.signal && c.onAbort) c.signal.removeEventListener("abort", c.onAbort);
-		if (tty.isTTY && tty.setRawMode) tty.setRawMode(false);
 		c.resolve(r);
 	};
 
@@ -152,6 +158,7 @@ export function createLineReader(tty: Tty): LineReader {
 		ask(prompt, opts) {
 			return new Promise<ReadResult>((resolve) => {
 				if (opts.signal?.aborted) return resolve({ kind: "aborted" });
+				setRaw(true);
 				tty.write(prompt);
 				current = { echo: opts.echo, resolve };
 				if (opts.signal) {
@@ -164,7 +171,6 @@ export function createLineReader(tty: Tty): LineReader {
 						once: true,
 					});
 				}
-				if (tty.isTTY && tty.setRawMode) tty.setRawMode(true);
 				pump();
 			});
 		},
@@ -173,8 +179,19 @@ export function createLineReader(tty: Tty): LineReader {
 			tty.removeListener("end", onEnd);
 			tty.removeListener("close", onEnd);
 			if (current) finish({ kind: "aborted" });
+			setRaw(false);
 		},
 	};
+}
+
+/** The reader of a prompt that something else can end: the terminal is given back then too, also while an answer is being checked. */
+function createPromptReader(tty: Tty, signal?: AbortSignal): LineReader {
+	const reader = createLineReader(tty);
+	// after the reader's own handler of a running `ask`
+	signal?.addEventListener("abort", () => queueMicrotask(reader.close), {
+		once: true,
+	});
+	return reader;
 }
 
 export const CONSOLE_PROMPT = "neod is locked. Password or recovery key: ";
@@ -209,7 +226,7 @@ export async function runConsolePrompt(
 	client: OpenerClient,
 	opts: { source?: string; signal?: AbortSignal } = {},
 ): Promise<"opened" | "aborted" | "eof"> {
-	const reader = createLineReader(tty);
+	const reader = createPromptReader(tty, opts.signal);
 	const source = opts.source ?? "console";
 	try {
 		for (;;) {
@@ -284,7 +301,7 @@ export async function runSetPasswordPrompt(
 	client: OpenerClient,
 	opts: { source?: string; signal?: AbortSignal; askCode?: boolean } = {},
 ): Promise<"done" | "failed" | "aborted" | "eof"> {
-	const reader = createLineReader(tty);
+	const reader = createPromptReader(tty, opts.signal);
 	const source = opts.source ?? "console";
 	const ask = (prompt: string) =>
 		reader.ask(prompt, {

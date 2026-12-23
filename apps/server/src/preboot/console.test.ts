@@ -51,6 +51,69 @@ function client(answers: { result: string; retryAfterS?: number }[]): {
 
 const tick = () => new Promise((r) => setTimeout(r, 5));
 
+// QEMU proof E6: the serial console showed the disk password. Outside raw mode the terminal itself echoes, and the reader left raw mode after every
+// line and asked for it only after the prompt was out.
+describe("the terminal's own echo", () => {
+	function watched() {
+		const t = fakeTty(true);
+		const events: string[] = [];
+		const write = t.tty.write.bind(t.tty);
+		Object.assign(t.tty, {
+			write: (s: string) => {
+				events.push(`write:${s}`);
+				return write(s);
+			},
+			setRawMode: (on: boolean) => {
+				events.push(`raw:${on}`);
+			},
+		});
+		const raw = () =>
+			events.filter((e) => e.startsWith("raw:")).at(-1) === "raw:true";
+		return { ...t, events, raw };
+	}
+
+	test("is off before the prompt appears, stays off while the answer is checked, and is back afterwards", async () => {
+		const t = watched();
+		let answer: (a: { result: "opened" }) => void = () => {};
+		const c: OpenerClient = {
+			open: () =>
+				new Promise((resolve) => {
+					answer = resolve;
+				}),
+			status: async () => "locked",
+		};
+		const done = runConsolePrompt(t.tty, c);
+		await tick();
+		expect(t.events.indexOf("raw:true")).toBeGreaterThan(-1);
+		expect(t.events.indexOf("raw:true")).toBeLessThan(
+			t.events.findIndex((e) => e.startsWith("write:neod is locked")),
+		);
+		t.type("first try\r");
+		await tick();
+		// the opener is still at work: what is typed now must not show
+		expect(t.raw()).toBe(true);
+		answer({ result: "opened" });
+		expect(await done).toBe("opened");
+		expect(t.raw()).toBe(false);
+	});
+
+	test("is back when something else opens the disk while an answer is checked", async () => {
+		const t = watched();
+		const c: OpenerClient = {
+			open: () => new Promise(() => {}),
+			status: async () => "locked",
+		};
+		const stop = new AbortController();
+		void runConsolePrompt(t.tty, c, { signal: stop.signal });
+		await tick();
+		t.type("first try\r");
+		await tick();
+		stop.abort();
+		await tick();
+		expect(t.raw()).toBe(false);
+	});
+});
+
 describe("the line reader", () => {
 	test("does not echo what is typed when echo is off", async () => {
 		const t = fakeTty();
