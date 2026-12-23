@@ -505,7 +505,7 @@ systemctl)
 		mv -f "$FX/active.new" "$FX/active"
 		;;
 	start) echo "$last" >>"$FX/active" ;;
-	list-units) fx jobs ;;
+	list-units) case "$*" in *--type=timer\ *) fx timers ;; *) fx jobs ;; esac ;;
 	get-default) fx default-target || echo multi-user.target ;;
 	is-enabled) echo enabled ;;
 	cat | list-unit-files)

@@ -174,6 +174,47 @@ describe("cutover, refusals before anything is stopped", () => {
 	});
 });
 
+describe("cutover, timers are still while it copies and verifies", () => {
+	// QEMU proof E4 and D10: apt-listchanges.timer fired in the downtime, its service switched the timer off and rewrote /var/lib/apt, and the
+	// copy no longer matched the stopped system
+	const armed = () => {
+		ready();
+		m.h.set("active", "docker.service\nneo.service\napt-listchanges.timer\n");
+		m.h.set(
+			"timers",
+			"apt-listchanges.timer loaded active waiting Delayed apt-listchanges\n",
+		);
+	};
+
+	test("an armed timer that is not in units.list is stopped before neo and before the final copy, with the service it starts", () => {
+		armed();
+		const before = m.h.calls().length;
+		const r = cut();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		const calls = callsAfter(before);
+		const idx = (c: string) => calls.findIndex((x) => x.startsWith(c));
+		const timer = idx("systemctl stop -- apt-listchanges.timer");
+		expect(timer).toBeGreaterThan(-1);
+		expect(timer).toBeLessThan(idx("systemctl stop -- neo.service"));
+		const service = idx("systemctl stop -- apt-listchanges.service");
+		expect(service).toBeGreaterThan(timer);
+		expect(service).toBeLessThan(
+			calls.findIndex((x) => x.startsWith("rsync ") && x.includes("--delete")),
+		);
+		expect(r.stdout).toContain("apt-listchanges.timer");
+	});
+
+	test("a cut-over that does not get through arms the timer again, and does not run its service", () => {
+		armed();
+		m.h.set("rsync-corrupt", "");
+		const before = m.h.calls().length;
+		expect(cut().status).toBe(1);
+		const calls = callsAfter(before);
+		expect(calls).toContain("systemctl start -- apt-listchanges.timer");
+		expect(calls).not.toContain("systemctl start -- apt-listchanges.service");
+	});
+});
+
 describe("cutover, a copy that does not verify", () => {
 	test("the services are started again, no record is written, no marker, no hold-back; the old disk is unchanged", () => {
 		ready();

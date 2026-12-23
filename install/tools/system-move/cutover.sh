@@ -28,6 +28,16 @@ move_save_running() { # file
 	mv -f "$1.new" "$1"
 }
 
+# The armed timers that are not already in the list. A timer starts its job in the middle of the downtime: on Debian 13 apt-listchanges.timer runs a service
+# that rewrites /var/lib/apt and switches the timer's own link off, between the final copy and the manifest, and the cut-over then refused (found by the QEMU
+# proof E4 and D10). So the timers are stopped with the units, first, and armed again if the cut-over does not get through.
+move_active_timers() { # units
+	local t
+	while read -r t _; do
+		case "$t" in *.timer) case " $1 " in *" $t "*) ;; *) printf '%s ' "$t" ;; esac ;; esac
+	done < <(systemctl list-units --type=timer --state=active --plain --no-legend 2>/dev/null || true)
+}
+
 # The checksummed dry run of one copied file system: it must list nothing. It takes the flags of the copy (MOVE_RSYNC_BASE, with -x) so it walks only what
 # the copy walked, and it fails when rsync itself fails (read error, killed, a mount that went away): the status of rsync is read apart from the
 # differences it lists, never hidden behind the filter. Exit 24 (a file vanished) is the one status that is not a failure. Prints the differences;
@@ -117,6 +127,7 @@ cmd_cutover() {
 	vms="$(conv_running_vms)"
 	jobs="$(conv_running_jobs)"
 	units="$(conv_units_to_stop "$INSTALL/state-lock/units.list")"
+	units="$(move_active_timers "$units")$units"
 	[ -z "$jobs" ] || conv_die "these jobs are running: $(printf '%s' "$jobs" | tr '\n' ' '). Wait for them (or cancel them in neod). Nothing was stopped."
 	conv_confirm "stop neod and move" "Next: the final copy to the new disk $to (serial $(move_record_get "$rec" target.serial)). neod and its services are stopped for a few minutes;
 afterwards this old disk $from (serial $(move_record_get "$rec" source.serial)) is held back: it stays the way back for $MOVE_KEEP_DAYS days.
@@ -128,6 +139,8 @@ The script does not reboot by itself."
 	conv_shut_down_vms
 	# shellcheck disable=SC2086
 	conv_stop_units $units
+	# a run of the timer that is under way (a one-shot notifier: nothing starts it again, its timer does)
+	systemctl stop -- apt-listchanges.service >/dev/null 2>&1 || true
 	conv_say "step 3: the final copy (rsync --delete), services stopped"
 	move_mount_target
 	root="$(move_root_mnt)"
