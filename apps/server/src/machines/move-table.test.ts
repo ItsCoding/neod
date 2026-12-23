@@ -175,14 +175,19 @@ describe("defined on box 1, started after neod put it back", () => {
 		);
 		expect(detail).toMatch(/"Settle this move" on Home ends the move/);
 		kept();
-		// it runs: box 2 is still failing, so the move is tried again; then it is over
+		// it runs: box 2 is still failing, so the move is tried again; then it is over, and what was copied stays there
 		await m.src.power(MV, "start");
+		m.dstHelper.reject.push({
+			step: "settle",
+			error: new NeoError("INTERNAL", "input/output error"),
+		});
 		expect(await home()).toMatch(/neod tries that again/);
 		kept();
 		m.dstHelper.reject.length = 0;
 		expect(await home()).toBe("");
 		expect(rowOf()).toBeNull();
 		expect(m.srcHelper.state.get(m.uuid)).toEqual(STARTED);
+		expect(m.dstHelper.holds(TPM[0]?.data as string)).toBe(true);
 	});
 
 	test("its files were changed when a Settle that was cut defined it: never called the current machine", async () => {

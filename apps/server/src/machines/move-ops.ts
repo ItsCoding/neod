@@ -16,11 +16,7 @@ import {
 	NeoError,
 } from "@neo/shared";
 import { isStagedNvram, NEW_SUFFIX } from "../helper/firmware.js";
-import {
-	fingerprintAfter,
-	fingerprintOf,
-	fingerprintOver,
-} from "../jobs/firmware-pending.js";
+import { fingerprintAfter, fingerprintOf } from "../jobs/firmware-pending.js";
 import { type AwayWait, goneIsDone, whileAway } from "../jobs/kinds/on-box.js";
 import { volumePicture, volumeSeen } from "../jobs/leftovers.js";
 import { type FirstBox, sayCopy, sayOriginal, whatOf } from "./move-says.js";
@@ -1041,17 +1037,25 @@ async function closeOnCopy(
 }
 
 /**
+ * THE one move neod ends by itself although the machine's files are not the ones that were moved any more, and then removes the copy of
+ * its disks on the other box. `false` makes every such move a question for the owner.
+ */
+const NEOD_ENDS_SUCH_A_MOVE: boolean = true;
+
+/**
  * Whether neod is certain that the move it takes back is over for the machine, although the first box's files are not the ones that were
  * moved any more while the other box still has those: they were whole when neod put the original back (`whole`), the machine runs on
  * the first box now, so what differs is what it wrote, and the other box holds nothing but copies (no machine of it, which the caller
  * has asked; no UEFI or TPM file that is neither what was there before the move nor what was copied; no disk written since it was
- * checked). Whatever cannot be told is a no, and the move stays a question for the owner.
+ * checked). Whatever cannot be told is a no, and the move stays a question for the owner. "Runs" proves nothing about the files (one
+ * may have been lost and made anew), so ending such a move never removes a UEFI or TPM file that was copied.
  */
 async function ranSinceItCameBack(
 	env: MoveEnv,
 	row: OriginalRow,
 	original: MachineDetail | null,
 ): Promise<boolean> {
+	if (!NEOD_ENDS_SUCH_A_MOVE) return false;
 	if (!original || original.state === "stopped") return false;
 	const facts = env.originals.facts(row.uuid);
 	const copied = facts?.original;
@@ -1171,21 +1175,17 @@ export async function undoMove(
 	// revert that was cut off had put back): a copy that has run since has written its own state, which is the machine's now. A failure
 	// of the revert itself is not swallowed: the row stays, and the recovery runs it again, so kept files never lose their owner.
 	// Without a definition in the row no commit can have happened (it follows the retire, which follows the row's definition).
-	let checks =
+	// A move that neod ends by itself is not reverted: what was copied differs from the first box's files, and it may be the good one.
+	// Only what a commit set aside goes then, as with "Settle this move"; what was copied stays, staged or in place.
+	const checks =
 		row.xml !== "" && !over ? await firmwareChecks(env, row) : undefined;
-	if (over) {
-		env.log(
-			`${row.name} runs on ${env.from.label} again with what it wrote since it was put back, so the move is taken back now`,
-		);
-		// (not from the first box's files as they are now: the copy of a commit holds what was copied)
-		const copied = env.originals.facts(row.uuid)?.original ?? {};
-		checks = {
-			was: row.firmwareBefore,
-			expect: fingerprintOver(row.firmwareBefore, copied),
-		};
-	}
 	try {
-		await revertFirmware(env, env.to, row.name, row.uuid, checks);
+		if (over) {
+			await settleFirmware(env, env.to, row.name, row.uuid);
+			env.log(
+				`${row.name} runs on ${env.from.label} again with other files than were moved, so neod ends the move. What was copied of the UEFI and TPM files of ${row.name} stays on ${env.to.label} (in /var/lib/libvirt): the next move or restore of ${row.name} to that box removes it, and so does deleting it there`,
+			);
+		} else await revertFirmware(env, env.to, row.name, row.uuid, checks);
 	} catch (error) {
 		if (target && firmwareChanged(error)) {
 			await closeOnCopy(env, row, target);

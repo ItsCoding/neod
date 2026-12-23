@@ -355,7 +355,10 @@ All of this is there only with a second box.
   keeps the move open. When you start the machine before that box is well again, its UEFI and TPM files differ from the ones that
   were moved. neod still ends the move when it is certain: the files were the moved ones when neod put the original back, the
   machine runs there now, both boxes answer, and the other box has nothing but copies (no definition of it, no UEFI or TPM file
-  written there, no disk written since it was checked). In every other case it stays a question for you.
+  written there, no disk written since it was checked). neod then removes the copy of the disks there. It keeps the copied UEFI
+  and TPM files: the ones on the first box differ, and a start that wrote them and a start that made new, empty ones look the same.
+  They are removed by the next move or restore of the machine to that box, and by deleting it there. In every other case the move
+  stays a question for you.
 
 **Before anything stops** the panel checks, and refuses with what to change: both boxes online and on one release; the machine
 running or stopped (not paused, no saved state, no snapshots); every disk in the machine storage and none on a base image, no

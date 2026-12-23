@@ -2,6 +2,7 @@ import { Readable } from "node:stream";
 import { NeoError } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
 import { b64 } from "../backups/box-test-helper.js";
+import { finished } from "../backups/test-rig.js";
 import {
 	type MoveRig,
 	type MoveRigOptions,
@@ -16,7 +17,8 @@ import { OriginalStore } from "./originals.js";
 // The one move neod ends by itself although the machine's files differ from the ones that were moved (owner, 2026-12-23): box 2 could
 // not be cleared for a moment, the original was put back with whole files, and the owner started it before box 2 was well again. neod
 // finishes the undo when it is certain: the files were whole when it put the original back, the machine runs there, both boxes answer,
-// and box 2 has nothing that is not a copy. Every other case stays a question.
+// and box 2 has nothing that is not a copy. Every other case stays a question. It removes the copy of the disks on box 2; the UEFI and
+// TPM files there differ from the ones on box 1, so they stay, as they do with the owner's "Settle this move".
 
 let m: MoveRig;
 afterEach(async () => {
@@ -91,13 +93,20 @@ async function shortFailure(opts: MoveRigOptions = {}): Promise<void> {
 	expect(rowOf()?.state).toBe("undoing");
 }
 
-/** The move is over, as after any move that was taken back. */
+/**
+ * The move is over: the disk copy is gone, the original runs, and what was copied of the UEFI and TPM files is still on box 2, staged
+ * (the commit never ran) or in place (it did).
+ */
 async function takenBack(
-	onBox2: typeof LEFT_BEHIND | undefined = undefined,
+	how: "staged" | "committed" = "staged",
 ): Promise<void> {
 	expect(rowOf()).toBeNull();
-	expect(m.dstHelper.staged.has(m.uuid)).toBe(false);
-	expect(m.dstHelper.state.get(m.uuid)).toEqual(onBox2);
+	expect(m.dstHelper.staged.has(m.uuid)).toBe(how === "staged");
+	expect(m.dstHelper.kept.has(m.uuid)).toBe(false);
+	expect(m.dstHelper.state.get(m.uuid)).toEqual(
+		how === "staged" ? undefined : WHOLE,
+	);
+	expect(m.dstHelper.holds(TPM[0]?.data as string)).toBe(true);
 	expect(await names(m.dst)).toEqual([]);
 	expect(await names(m.src)).toContain(DISK);
 	expect(await m.src.get(MV)).toMatchObject({
@@ -129,7 +138,7 @@ describe("neod ends the move by itself when it is certain", () => {
 	test("box 2 still cannot be cleared at that moment: said, tried again, and ended when it can", async () => {
 		await shortFailure();
 		await start();
-		m.dstHelper.reject.push({ step: "revert", error: failed() });
+		m.dstHelper.reject.push({ step: "settle", error: failed() });
 		const said = await home();
 		expect(said[0]).toMatch(/mv-1 is on box 1, running.*neod tries that again/);
 		await stillAsks(said);
@@ -142,7 +151,7 @@ describe("neod ends the move by itself when it is certain", () => {
 		["nothing", undefined],
 		["files of a deleted original", LEFT_BEHIND],
 	] as const)(
-		"the commit on box 2 was done, and box 2 had %s before: what was there is put back",
+		"the commit on box 2 was done, and box 2 had %s before: what was copied stays there",
 		async (_what, before) => {
 			m = await moveRig({ running: true });
 			if (before) m.dstHelper.state.set(m.uuid, before, MV);
@@ -163,10 +172,45 @@ describe("neod ends the move by itself when it is certain", () => {
 			m.dstHelper.reject.length = 0;
 			await start();
 			expect(await home()).toEqual([]);
-			await takenBack(before);
+			await takenBack("committed");
 		},
 	);
+
+	// box 2 is asked first, so nothing is looked at while it is away: "whole" was noted long before the pass that ends the move
+	test("box 2 is away while box 1 loses its TPM file and a start makes a new one: the one that was moved stays on box 2", async () => {
+		await shortFailure();
+		const lines: string[] = [];
+		m.startDeps.log = (line) => lines.push(line);
+		await boxTwo("away");
+		for (let pass = 0; pass < 3; pass++) await home();
+		// the file is lost, and the start makes a new one that looks like any newer state
+		m.srcHelper.state.set(m.uuid, { nvram: NVRAM, tpm: null });
+		await start(tpm(b64("A-NEW-EMPTY-TPM")));
+		await boxTwo("back");
+		expect(await home()).toEqual([]);
+		expect(rowOf()).toBeNull();
+		expect(m.dstHelper.holds(TPM[0]?.data as string)).toBe(true);
+		expect(await names(m.dst)).toEqual([]);
+		expect(lines.join("\n")).toMatch(
+			/What was copied of the UEFI and TPM files of mv-1 stays on box 2 \(in \/var\/lib\/libvirt\)/,
+		);
+		// the machine can be moved there again, and box 2 then has the newer state
+		await m.src.power(MV, "forceOff");
+		await m.rig.machines.refresh();
+		const view = await finished(m.rig.jobs, (await m.move()).jobId);
+		expect(view.state, view.message).toBe("succeeded");
+		expect(m.dstHelper.state.get(m.uuid)).toEqual(tpm(b64("A-NEW-EMPTY-TPM")));
+	});
 });
+
+async function boxTwo(how: "away" | "back"): Promise<void> {
+	m.box.setAway(how === "away");
+	m.dstHelper.down.value = how === "away";
+	const want = how === "away" ? "offline" : "online";
+	for (let i = 0; i < 200 && m.box.connection.state.link !== want; i++)
+		await new Promise((r) => setTimeout(r, 10));
+	await m.composite.list();
+}
 
 describe("in every other case it stays a question", () => {
 	test("the machine does not run: started and shut down again", async () => {
