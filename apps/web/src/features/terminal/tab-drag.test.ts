@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decideTabDrop, type TabDragWindow } from "./tab-drag";
+import { decideTabDrop, insertionAt, type TabDragWindow } from "./tab-drag";
 
 const area = { x: 0, y: 0, w: 1400, h: 800 };
 const at = (terminal: string | null, x: number, y: number): TabDragWindow => ({
@@ -70,5 +70,32 @@ describe("decideTabDrop", () => {
 
 	it("still docks the only tab of a window", () => {
 		expect(drop(900, 110, 1)).toEqual({ kind: "dock", target: "w1" });
+	});
+});
+
+describe("insertionAt", () => {
+	const rect = (element: Element, x: number, w: number) => {
+		element.getBoundingClientRect = () => new DOMRect(x, 6, w, 26);
+	};
+	/** A title bar whose strip shows x 600..700, scrolled so far that its two chips are left of it. */
+	const scrolled = () => {
+		const window = document.createElement("section");
+		window.innerHTML =
+			'<div class="wm-bar"><div class="trm-tabs-s"><div class="trm-tab" data-tab="a"></div><div class="trm-tab" data-tab="b"></div></div></div>';
+		const [strip, a, b] = ["trm-tabs-s", "a", "b"].map((name) =>
+			window.querySelector(`.${name}, [data-tab="${name}"]`),
+		) as Element[];
+		rect(strip as Element, 600, 100);
+		rect(a as Element, 300, 140);
+		rect(b as Element, 444, 140);
+		return window;
+	};
+
+	it("keeps the caret inside the visible strip", () => {
+		expect(insertionAt(scrolled(), 610)).toEqual({
+			beforeId: null,
+			caret: 600,
+		});
+		expect(insertionAt(scrolled(), 320)).toEqual({ beforeId: "a", caret: 600 });
 	});
 });

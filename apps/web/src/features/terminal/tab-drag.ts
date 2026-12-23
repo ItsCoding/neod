@@ -134,18 +134,22 @@ export function insertionAt(
 		const rect = chip.getBoundingClientRect();
 		return x < rect.x + rect.width / 2;
 	});
-	if (before)
-		return {
-			beforeId: before.dataset.tab ?? null,
-			caret: before.getBoundingClientRect().x - 3,
-		};
+	const strip = (
+		window.querySelector(".wm-bar .trm-tabs-s") ??
+		window.querySelector(".wm-bar")
+	)?.getBoundingClientRect();
 	const last = chips.at(-1)?.getBoundingClientRect();
-	const strip = window.querySelector(".wm-bar .trm-tabs-s, .wm-bar");
-	return {
-		beforeId: null,
-		caret: last
+	const edge = before
+		? before.getBoundingClientRect().x - 3
+		: last
 			? last.x + last.width + 1
-			: (strip?.getBoundingClientRect().x ?? x),
+			: (strip?.x ?? x);
+	return {
+		beforeId: before?.dataset.tab ?? null,
+		// A full strip is scrolled: the caret stays in the part that is seen.
+		caret: strip
+			? Math.min(Math.max(edge, strip.x), strip.x + strip.width)
+			: edge,
 	};
 }
 

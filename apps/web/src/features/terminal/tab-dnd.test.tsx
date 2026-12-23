@@ -270,7 +270,10 @@ describe("dragging a tab out of its title bar", () => {
 	it("at the left or right edge it tiles the new window there", async () => {
 		const { controller } = await desktop([A, B]);
 		const release = drag("beta", 1195, 400);
-		expect(screen.getByText("Release to tile on the right")).toBeTruthy();
+		// the words stay on screen, though the pointer is at the edge
+		expect(screen.getByText("Release to tile on the right").style.left).toBe(
+			"1070px",
+		);
 		release();
 		expect(windows(controller).w3?.tile).toBe("right");
 		expect(windows(controller).w1?.tile).toBeNull();

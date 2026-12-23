@@ -5,6 +5,10 @@ import { zoneRect } from "@/features/desktop/geometry";
 import type { Rect } from "@/features/desktop/types";
 import { newWindowAt, type TabRelease } from "./tab-drag";
 
+/** Half the width of the longest hint, and the room below the lowest one. */
+const HINT_HALF = 130;
+const HINT_ROOM = 40;
+
 const place = (rect: Rect) => ({
 	left: rect.x,
 	top: rect.y,
@@ -49,6 +53,12 @@ export function TabGhost({
 			: drop.kind === "undock"
 				? newWindowAt(at, scene.bounds).outline
 				: undefined;
+	// The words stay inside the layer, however close to an edge the pointer is.
+	const { width, height } = scene.layer.getBoundingClientRect();
+	const hintAt = {
+		left: Math.min(Math.max(at.x, HINT_HALF), width - HINT_HALF),
+		top: Math.min(at.y + 112, height - HINT_ROOM),
+	};
 	const hint = {
 		undock: "Release to open in a new window",
 		tile:
@@ -106,7 +116,7 @@ export function TabGhost({
 				</div>
 			)}
 			{hint ? (
-				<div className="trm-drop-hint" style={{ left: at.x, top: at.y + 112 }}>
+				<div className="trm-drop-hint" style={hintAt}>
 					{hint}
 				</div>
 			) : null}
