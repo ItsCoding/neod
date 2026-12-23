@@ -33,6 +33,7 @@ import {
 	GitAccessResult,
 	GitDeployKeyInput,
 	GitDeployKeyResult,
+	GitDropDraftKeyInput,
 	HostnameAddInput,
 	HostnameRemoveInput,
 	HostnameTestInput,
@@ -259,7 +260,18 @@ export const stacksRouter = router({
 		.output(CreateStackResult)
 		.mutation(async ({ ctx, input }) => {
 			const result = await stacksOf(ctx).create(input);
-			auditStack(ctx, "stack.create", input.name);
+			// the ticks of the wizard's Review step let the first deploy of a pasted file run with root-equivalent power
+			const ticked =
+				input.deploy && input.source.kind === "inline"
+					? (input.review?.acknowledge ?? [])
+					: [];
+			auditStack(
+				ctx,
+				"stack.create",
+				ticked.length > 0
+					? `${input.name} acknowledged ${ticked.join(",")}`
+					: input.name,
+			);
 			return result;
 		}),
 
@@ -588,6 +600,13 @@ export const stacksRouter = router({
 				const result = gitOf(ctx).deployKey(input);
 				auditStack(ctx, "stack.git.deploy-key", input.name ?? "draft");
 				return result;
+			}),
+		// The wizard was closed or left: the key it made goes. Takes only a draft's id, never a stack's key.
+		dropDraftKey: authedProcedure
+			.input(GitDropDraftKeyInput)
+			.mutation(({ ctx, input }) => {
+				gitOf(ctx).dropDraftKey(input);
+				auditStack(ctx, "stack.git.deploy-key.drop", "draft");
 			}),
 		regenerateWebhookSecret: authedProcedure
 			.input(StackRefInput)

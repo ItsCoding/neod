@@ -191,6 +191,7 @@ import { TUNNEL_DEFAULT_PORT } from "./gateway/caddy-config.js";
 import { Gateway } from "./gateway/service.js";
 import { DeployKeys } from "./git/deploy-key.js";
 import { spawnGit } from "./git/git.js";
+import { mockGitCompose, mockGitSource } from "./git/mock.js";
 import { GitPoller } from "./git/poller.js";
 import { GitStacks } from "./git/service.js";
 import { GitSource } from "./git/source.js";
@@ -960,14 +961,17 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			stacks,
 			secrets,
 			keys,
-			source: new GitSource({
-				db: deps.db,
-				secrets,
-				keys,
-				clock: deps.clock,
-				tmpDir: () => deps.git?.tmpDir ?? tmpdir(),
-				...deps.git?.source,
-			}),
+			// the mock host with a pretend repository (end-to-end specs, development) never starts git
+			source: mockGitCompose(process.env)
+				? mockGitSource()
+				: new GitSource({
+						db: deps.db,
+						secrets,
+						keys,
+						clock: deps.clock,
+						tmpDir: () => deps.git?.tmpDir ?? tmpdir(),
+						...deps.git?.source,
+					}),
 			clock: deps.clock,
 			// the public hostname of /hooks/*: the Cloudflare service's (3.11), once it exists
 			hooksHostname:
@@ -982,6 +986,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			clock: deps.clock,
 			intervalOverrideSeconds: deps.git?.pollSeconds,
 			tickMs: deps.git?.pollSeconds ? 1000 : undefined,
+			sweep: () => keys.sweepDrafts(),
 			onError: failed("git poll failed"),
 		});
 		app.addHook("onReady", async () => poller.start());
@@ -1959,7 +1964,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					},
 					hookEvents: (target, cb) =>
 						claudeEventsRef?.subscribe(target, cb) ?? (() => {}),
-					sessionName: (id) => terminal.get(id)?.name,
+					sessionName: (id) => terminal.title(id)?.full,
 					terminalEnded: (id) => {
 						const session = terminal.get(id);
 						return !session || session.state === "ended";
@@ -2071,7 +2076,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			}),
 			roster: claudeView.roster,
 			...(claudeEvents ? { events: claudeEvents } : {}),
-			sessions: () => terminal.list(),
+			// the push says the machine itself, so the title without it
+			sessions: () => {
+				const titles = terminal.titles();
+				return terminal
+					.list()
+					.map((s) => ({ ...s, name: titles.get(s.id)?.name ?? s.name }));
+			},
 			// a machine with terminal access set up; container shells and unknown targets have no chat view
 			isMachine: async (target) =>
 				config.features.includes("terminal.vms") &&

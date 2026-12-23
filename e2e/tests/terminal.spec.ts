@@ -462,6 +462,96 @@ test.describe("the Terminal in the native shell", () => {
 		).toHaveText("2");
 	});
 
+	test("right click and the keyboard open a session's menu in the sidebar, the list and a machine's heading", async ({
+		page,
+		server,
+	}) => {
+		await firstRunSetup(page, server);
+		await gotoApp(page, "/terminal/sessions");
+		await newSession(page, "alpha");
+		const sidebar = page.getByRole("navigation", {
+			name: "Terminal sections",
+		});
+		const entry = (name: string) =>
+			sidebar.getByRole("link", { name: new RegExp(`^${name}`) });
+		const menu = page.getByRole("menu");
+
+		// rename in place, from a right click
+		await entry("alpha").click({ button: "right" });
+		await expect(menu.getByRole("menuitem")).toHaveText([
+			"Open",
+			"Open in a new window",
+			"Rename…",
+			"Detach",
+			"Kill session…",
+		]);
+		await menu.getByRole("menuitem", { name: "Rename…" }).click();
+		const field = sidebar.getByRole("textbox", { name: "Session name" });
+		await expect(field).toBeFocused();
+		await field.fill("release");
+		await field.press("Enter");
+		await expect(entry("release")).toBeVisible();
+		await expect(barTabs(page)).toHaveText(["release"]);
+
+		// Shift+F10 on the focused entry, and Escape gives it the keyboard back
+		await entry("release").focus();
+		await page.keyboard.press("Shift+F10");
+		await expect(menu).toBeVisible();
+		await page.keyboard.press("Escape");
+		await expect(menu).toHaveCount(0);
+		await expect(entry("release")).toBeFocused();
+
+		// the machine's heading
+		await sidebar.getByText("This host").click({ button: "right" });
+		await expect(menu.getByRole("menuitem")).toHaveText([
+			"New session here",
+			"Files",
+		]);
+		await page.keyboard.press("Escape");
+
+		// the row of the sessions list, and its question
+		await sidebar.getByRole("link", { name: /^All sessions/ }).click();
+		const row = appFrame(page, "terminal")
+			.getByRole("listitem")
+			.filter({ hasText: "release" });
+		await row.click({ button: "right", position: { x: 40, y: 10 } });
+		await menu.getByRole("menuitem", { name: "Open in a new window" }).click();
+		await expect(terminalWindow(page)).toHaveCount(2);
+		await expect(tabsOf(page, 1)).toHaveText(["release"]);
+	});
+
+	test("a long press on a row opens its menu on the phone, without following the row", async ({
+		page,
+		server,
+	}) => {
+		await firstRunSetup(page, server);
+		await gotoApp(page, "/terminal/sessions");
+		await newSession(page, "pocket");
+		await page.getByRole("button", { name: "Back to Sessions" }).click();
+		const link = appFrame(page, "terminal")
+			.getByRole("region", { name: "This host" })
+			.getByRole("link", { name: "pocket", exact: true });
+		const box = await link.boundingBox();
+		if (!box) throw new Error("no row");
+		// a finger that rests, then lifts
+		const touch = await page.context().newCDPSession(page);
+		await touch.send("Input.dispatchTouchEvent", {
+			type: "touchStart",
+			touchPoints: [{ x: box.x + 10, y: box.y + box.height / 2 }],
+		});
+		await expect(page.getByRole("menu")).toBeVisible();
+		await touch.send("Input.dispatchTouchEvent", {
+			type: "touchEnd",
+			touchPoints: [],
+		});
+		await expect(page.getByRole("menu")).toBeVisible();
+		await expect(page).toHaveURL(/\/terminal\/sessions$/);
+		await page.getByRole("menuitem", { name: "Rename…" }).tap();
+		await expect(
+			page.getByRole("dialog", { name: "Rename session" }),
+		).toBeVisible();
+	});
+
 	test("the welcome screen offers New session, Files and VS Code; Files opens the Files app and VS Code says why it is off", async ({
 		page,
 		server,

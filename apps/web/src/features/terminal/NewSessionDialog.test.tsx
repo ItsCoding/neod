@@ -140,6 +140,7 @@ describe("New terminal session: containers", () => {
 			expect(mocks.create).toHaveBeenCalledWith({
 				target: WEB,
 				name: "webapp-web-1",
+				named: false,
 			}),
 		);
 		await waitFor(() =>
@@ -298,6 +299,7 @@ describe("New terminal session: saved servers", () => {
 			expect(mocks.create).toHaveBeenCalledWith({
 				target: "srv-00000003",
 				name: "db-01",
+				named: false,
 			}),
 		);
 	});

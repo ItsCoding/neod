@@ -13,6 +13,7 @@ import {
 	JobErrorText,
 	JobLog,
 	useJob,
+	waitsForApproval,
 } from "@/features/docker/JobLog";
 import {
 	deploymentsKey,
@@ -22,8 +23,10 @@ import {
 } from "@/features/docker/queries";
 import { allAcknowledged, RiskAck } from "@/features/docker/RiskAck";
 import { errorsOf } from "@/features/docker/risk";
-import { messageOf } from "@/features/docker/useStacks";
+import { DeployWaiting } from "@/features/docker/stack/Approval";
+import { messageOf, useStackDetail } from "@/features/docker/useStacks";
 import { trpcClient } from "@/lib/trpc";
+import { isJobFinal } from "@/lib/use-watch-job";
 
 export const composeKey = (name: string) =>
 	["docker", "compose", name] as const;
@@ -70,24 +73,31 @@ export function DeployDialog({
 		enabled: open,
 	});
 	const text = compose.data?.text;
+	// A git stack that never ran has an empty checkout: its compose file is first read inside the deploy job, which also
+	// asks the owner for what needs approval. Nothing to check here, and nothing that could hold the deploy back.
+	const empty = text === "";
+	const detail = useStackDetail(empty ? name : "");
+	const unfetched = empty && detail.data?.source === "git";
 	const check = useQuery({
 		queryKey: ["docker", "check", name, compose.data?.sha256],
 		queryFn: () =>
 			// `compose.validate` is a mutation on the wire (it runs `compose config`), used here as a read.
 			trpcClient.stacks.compose.validate.mutate({ name, text: text ?? "" }),
-		enabled: open && text !== undefined,
+		enabled:
+			open && text !== undefined && !(empty && (detail.isLoading || unfetched)),
 	});
 	const { job, linkError } = useJob(started?.jobId ?? null);
-	const running =
-		started !== null && job?.state !== "succeeded" && !isJobFailure(job);
-	const succeeded = job?.state === "succeeded";
+	const running = started !== null && !isJobFinal(job);
+	const waiting = waitsForApproval(job);
+	const succeeded = job?.state === "succeeded" && !waiting;
 	const failed = isJobFailure(job);
 	const errors = errorsOf(check.data?.issues ?? []);
 	const risks = check.data?.risks ?? [];
 	const ready =
-		check.data !== undefined &&
-		errors.length === 0 &&
-		allAcknowledged(risks, acknowledged);
+		unfetched ||
+		(check.data !== undefined &&
+			errors.length === 0 &&
+			allAcknowledged(risks, acknowledged));
 
 	const refresh = () => {
 		void queryClient.invalidateQueries({ queryKey: stacksKey });
@@ -119,12 +129,12 @@ export function DeployDialog({
 		}
 	};
 
-	// The deploy finished: refresh once and tell the caller.
-	const [announced, setAnnounced] = useState(false);
-	if (succeeded && started && !announced) {
-		setAnnounced(true);
+	// The job ended: refresh once per job, and tell the caller only when something was deployed.
+	const [announced, setAnnounced] = useState<string>();
+	if ((succeeded || waiting) && started && announced !== started.jobId) {
+		setAnnounced(started.jobId);
 		refresh();
-		onDeployed?.(started.rev);
+		if (succeeded) onDeployed?.(started.rev);
 	}
 
 	const services = check.data?.services ?? [];
@@ -146,7 +156,7 @@ export function DeployDialog({
 			persistent={running}
 			footer={
 				started ? (
-					succeeded || failed ? (
+					succeeded || failed || waiting ? (
 						<>
 							<Button onClick={() => onOpenChange(false)}>Close</Button>
 							<Button icon="rocket" asChild>
@@ -191,6 +201,15 @@ export function DeployDialog({
 		>
 			{started ? (
 				<div className="stack-12">
+					{waiting ? (
+						<DeployWaiting
+							name={name}
+							onStarted={(approved) => {
+								setStarted(approved);
+								refresh();
+							}}
+						/>
+					) : null}
 					<JobLog
 						jobId={started.jobId}
 						title={`Deploy log · ${name}`}
@@ -218,7 +237,13 @@ export function DeployDialog({
 					<p className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
 						{intro}
 					</p>
-					{compose.isError || check.isError ? (
+					{unfetched ? (
+						<Banner kind="info" title="Not fetched yet">
+							Nothing of the repository is on this server yet: neod fetches it
+							and checks the compose file when the deploy runs. What needs your
+							approval waits for you.
+						</Banner>
+					) : compose.isError || check.isError ? (
 						<Banner kind="error" title="Could not read the compose file">
 							{messageOf(compose.error ?? check.error)}
 						</Banner>

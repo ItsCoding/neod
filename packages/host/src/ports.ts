@@ -275,6 +275,11 @@ export interface RemoteSession {
 	attachedClients: number;
 	paneCommand: string | null;
 	cwd: string;
+	/**
+	 * The folder name of the Git repository around `cwd`; null: there is none; absent: it was not looked for, or the look did
+	 * not finish.
+	 */
+	repo?: string | null;
 }
 
 /** What the real driver needs from the vault's `SshIdentity` (apps/server/src/vault/identity.ts; that interface satisfies this one). */

@@ -232,6 +232,13 @@
 	padding: 9px 4px;
 	border-bottom: 1px solid var(--line);
 }
+/* A finger that rests on a row opens its menu, not the text selection. */
+@media (pointer: coarse) {
+	.trm-row {
+		-webkit-user-select: none;
+		user-select: none;
+	}
+}
 .trm-row:last-child {
 	border-bottom: 0;
 }

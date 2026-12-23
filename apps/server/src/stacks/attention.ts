@@ -65,7 +65,7 @@ export function computeStackAttention(stacks: Stack[]): AttentionItem[] {
 				level: "warn",
 				title: `${s.name} needs your approval`,
 				detail:
-					"An automatic deploy found a new risk in the compose file and did not run. Review it, then approve or leave it.",
+					"A deploy found a risk in the compose file that you have not approved yet, so neod did not start it. Review it, then approve or leave it.",
 				href,
 			});
 		if (s.state === "waiting-nas")

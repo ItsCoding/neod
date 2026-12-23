@@ -2,6 +2,7 @@ import type { DeviceInfo, TerminalSession } from "@neo/shared";
 import { Icon } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
 import { Dialog } from "@/components/ui/dialog";
+import { useSessionTitles } from "./session-info";
 import { dotKind, StateDot } from "./TabStrip";
 import { useTerminalWindow } from "./useTerminalWindow";
 
@@ -23,6 +24,7 @@ export function SessionSwitcher({
 	onOpen: (id: string) => void;
 }) {
 	const win = useTerminalWindow();
+	const titleOf = useSessionTitles(sessions);
 	return (
 		<Dialog
 			open={open}
@@ -45,8 +47,12 @@ export function SessionSwitcher({
 						>
 							<StateDot kind={dotKind(session, device)} />
 							<span className="trm-switch-n">
-								<b>{session.name}</b>
-								<small>{session.paneCommand ?? session.cwd}</small>
+								<b>{titleOf(session).name}</b>
+								<small>
+									{titleOf(session).subtitle ??
+										session.paneCommand ??
+										session.cwd}
+								</small>
 							</span>
 						</button>
 					</li>

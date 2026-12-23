@@ -11,6 +11,7 @@ import { targetsKey } from "./NewSessionDialog";
 import { useSessionList } from "./queries";
 import { useServers, useServersFeature } from "./servers/queries";
 import { terminalSidebar } from "./sidebar";
+import { sidebarMenus } from "./sidebar-menus";
 import { useTerminalWindow } from "./useTerminalWindow";
 import { resolveTerminalHref } from "./windows";
 
@@ -29,6 +30,7 @@ function useTerminalSidebar(): SidebarSection[] {
 	const serversOn = useServersFeature();
 	const servers = useServers(serversOn).data;
 	return terminalSidebar({
+		menus: sidebarMenus,
 		servers: serversOn ? servers : undefined,
 		sessions: sessions.data ?? [],
 		targets: targets.data,

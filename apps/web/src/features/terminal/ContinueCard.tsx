@@ -25,10 +25,12 @@ export function continueCandidate(
 
 export function ContinueCard({
 	session,
+	title,
 	now,
 	targetLabel,
 }: {
 	session: TerminalSession;
+	title: string;
 	now: number;
 	targetLabel: string;
 }) {
@@ -43,7 +45,7 @@ export function ContinueCard({
 				</span>
 				<span className="trm-tchip">{targetLabel}</span>
 			</div>
-			<div className="trm-cont-t">{session.name}</div>
+			<div className="trm-cont-t">{title}</div>
 			{session.paneCommand ? (
 				<div className="trm-cont-cmd mono">
 					<span>{session.paneCommand}</span>
