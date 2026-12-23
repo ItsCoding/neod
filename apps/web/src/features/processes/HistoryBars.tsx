@@ -170,6 +170,8 @@ export function HistoryBars({
 	const handlers = {
 		onPointerDown: (event: PointerEvent<HTMLElement>) => {
 			if (event.button > 0) return;
+			// for Escape and the arrows after it; see `onMouseDown`
+			event.currentTarget.focus({ preventScroll: true });
 			// a drag that leaves the chart goes on
 			event.currentTarget.setPointerCapture?.(event.pointerId);
 			const at = barAt(event);
@@ -177,6 +179,8 @@ export function HistoryBars({
 			setAnchor(at);
 			setActive(at);
 		},
+		// a drag across the chart must not mark the page's text on the way
+		onMouseDown: (event: React.MouseEvent) => event.preventDefault(),
 		onPointerMove: (event: PointerEvent<HTMLElement>) =>
 			setActive(barAt(event)),
 		onPointerUp: (event: PointerEvent<HTMLElement>) => {

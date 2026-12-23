@@ -685,6 +685,10 @@ html[data-theme="light"] .prc-chart [data-s="4"] {
 	justify-content: space-between;
 	gap: 10px 14px;
 }
+/* at the right, also on a line of its own */
+.prc-htools > .seg {
+	margin-left: auto;
+}
 .prc-unit {
 	margin: 0 0 8px;
 }
