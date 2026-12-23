@@ -1,0 +1,13 @@
+{
+  "log-driver": "local",
+  "log-opts": {
+    "max-size": "20m",
+    "max-file": "5"
+  },
+  "default-address-pools": [
+    {
+      "base": "172.20.0.0/14",
+      "size": 24
+    }
+  ]
+}

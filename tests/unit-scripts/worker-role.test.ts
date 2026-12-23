@@ -131,7 +131,7 @@ describe("the stages a worker runs", () => {
 				).status === 0,
 		);
 
-	test("a worker runs 10, 20, 30, 40, 59, 62, 65, 66, 67, 69, 70 and 78", () => {
+	test("a worker runs 10, 20, 30, 40, 59, 62, 65, 66, 67, 69, 70, 72 and 78", () => {
 		expect(runs("worker").map((s) => s.slice(0, 2))).toEqual([
 			"10",
 			"20",
@@ -144,6 +144,7 @@ describe("the stages a worker runs", () => {
 			"67",
 			"69",
 			"70",
+			"72",
 			"78",
 		]);
 	});
@@ -156,7 +157,7 @@ describe("the stages a worker runs", () => {
 		expect(stages).toContain("59-agent.sh");
 		for (const s of ["50", "55", "58", "60", "61", "63", "64", "68", "71"])
 			expect(runs("worker").map((n) => n.slice(0, 2))).not.toContain(s);
-		for (const n of ["72", "73", "74", "75", "76", "77", "79", "89", "90"])
+		for (const n of ["73", "74", "75", "76", "77", "79", "89", "90"])
 			expect(runs("worker").map((x) => x.slice(0, 2))).not.toContain(n);
 	});
 });
@@ -168,16 +169,20 @@ describe("install.sh with the role", () => {
 		const inst = join(dir, "install");
 		mkdirSync(join(inst, "stages"), { recursive: true });
 		cpSync(join(INSTALL, "install.sh"), join(inst, "install.sh"));
-		const lib = read("lib.sh").replace(
-			/^NEO_ETC=\/etc\/neo$/m,
-			`NEO_ETC=${join(dir, "etc/neo")}`,
-		);
+		const lib = read("lib.sh")
+			.replace(/^NEO_ETC=\/etc\/neo$/m, `NEO_ETC=${join(dir, "etc/neo")}`)
+			.replace(
+				/^NEO_STAGED_INSTALL=.*$/m,
+				`NEO_STAGED_INSTALL=${join(dir, "staged/neo/install")}`,
+			);
 		expect(lib).toContain(join(dir, "etc/neo"));
+		expect(lib).toContain(join(dir, "staged/neo/install"));
 		writeFileSync(join(inst, "lib.sh"), lib);
 		for (const s of readdirSync(join(INSTALL, "stages")))
 			writeFileSync(
 				join(inst, "stages", s),
 				`echo "ran ${s.replace(".sh", "")} worker=$(neo_is_worker && echo yes || echo no)"\n` +
+					(s.startsWith("72-") ? 'echo "no-docker=$NO_DOCKER"\n' : "") +
 					// Only stage 73 defines the tidy function, as in the real tree; install.sh calls it after the stages.
 					(s.startsWith("73-")
 						? 'files_home_tidy() { echo "tidy called"; }\n'
@@ -229,6 +234,7 @@ describe("install.sh with the role", () => {
 			"67",
 			"69",
 			"70",
+			"72",
 			"78",
 		]);
 		expect(r.stdout).toContain(
@@ -253,6 +259,79 @@ describe("install.sh with the role", () => {
 		expect(panel.status).toBe(1);
 		expect(panel.stderr).toContain("--role panel was asked for");
 		expect(panel.stdout).not.toContain("ran ");
+	});
+
+	// The updater of a release that did not give a worker Docker passes --no-docker (no docker command is there). Run as that updater
+	// runs it (from the unpacked build), that is not the owner's choice.
+	test.each([
+		["an update of a box from before Docker", "staged", "", "0"],
+		["an update of a box whose owner said no", "staged", "NEO_DOCKER=0\n", "1"],
+		[
+			"an update of a box that lost its Docker",
+			"staged",
+			"NEO_DOCKER=1\n",
+			"1",
+		],
+		["a person's run with --no-docker", "by-hand", "", "1"],
+	])("--no-docker on a worker: %s", (_name, from, record, want) => {
+		const t = tree();
+		write(
+			join(t.etc, "neo.env"),
+			`NEO_HOST=real\nNEO_ROLE=worker\n${record}`,
+			0o640,
+		);
+		write(join(t.etc, "ssh/agent.keys"), 'restrict,from="x" key\n');
+		let inst = t.inst;
+		if (from === "staged") {
+			inst = join(t.dir, "staged/neo/install");
+			cpSync(t.inst, inst, { recursive: true });
+		}
+		const r = spawnSync("bash", [join(inst, "install.sh"), "--no-docker"], {
+			encoding: "utf8",
+		});
+		expect(r.status, r.stderr).toBe(0);
+		expect(r.stdout).toContain(`no-docker=${want}\n`);
+	});
+
+	test("an update of a box whose owner said no keeps Docker out, also when a docker command turned up", () => {
+		const t = tree();
+		write(
+			join(t.etc, "neo.env"),
+			"NEO_HOST=real\nNEO_ROLE=worker\nNEO_DOCKER=0\n",
+			0o640,
+		);
+		write(join(t.etc, "ssh/agent.keys"), 'restrict,from="x" key\n');
+		const inst = join(t.dir, "staged/neo/install");
+		cpSync(t.inst, inst, { recursive: true });
+		const r = spawnSync("bash", [join(inst, "install.sh")], {
+			encoding: "utf8",
+		});
+		expect(r.status, r.stderr).toBe(0);
+		expect(r.stdout).toContain("no-docker=1\n");
+	});
+
+	test("the panel's --no-docker stays as given, staged or not", () => {
+		const t = tree();
+		const inst = join(t.dir, "staged/neo/install");
+		cpSync(t.inst, inst, { recursive: true });
+		const r = spawnSync("bash", [join(inst, "install.sh"), "--no-docker"], {
+			encoding: "utf8",
+		});
+		expect(r.status, r.stderr).toBe(0);
+		expect(r.stdout).toContain("no-docker=1\n");
+	});
+
+	test("the updater unpacks where the installer looks for it", () => {
+		expect(read("update/run.sh")).toContain(
+			'bash "$staged/neo/install/install.sh"',
+		);
+		expect(read("update/run.sh")).toContain('staged="$NEO_UPDATE_ROOT/staged"');
+		expect(read("update/lib.sh")).toContain(
+			'NEO_UPDATE_ROOT="${NEO_UPDATE_ROOT:-/var/lib/neo-update}"',
+		);
+		expect(read("lib.sh")).toContain(
+			"\nNEO_STAGED_INSTALL=/var/lib/neo-update/staged/neo/install\n",
+		);
 	});
 
 	test("a panel refuses --role worker before any stage runs", () => {
@@ -812,6 +891,8 @@ describe("stage 20 on a worker", () => {
 			'install() { local a=() d=0 m=; while [ $# -gt 0 ]; do case "$1" in -o|-g) shift 2 ;; -m) m="$2"; shift 2 ;; -d) d=1; shift ;; *) a+=("$1"); shift ;; esac; done; if [ "$d" = 1 ]; then for x in "${a[@]}"; do mkdir -p "$x"; [ -z "$m" ] || chmod "$m" "$x"; done; else if [ "${a[0]}" = /dev/null ]; then : >"${a[1]}"; else cp "${a[0]}" "${a[1]}"; fi; [ -z "$m" ] || chmod "$m" "${a[1]}"; fi; }',
 			"chown() { :; }",
 			"ensure_notes_mount_point() { echo NOTES-TOUCHED; }",
+			"groupadd() { :; }; usermod() { :; }",
+			'id() { echo "neo docker"; }',
 			'. "$INSTALL/stages/20-user-dirs.sh"',
 			"echo STAGE_DONE",
 		].join("\n");
@@ -837,6 +918,40 @@ describe("stage 20 on a worker", () => {
 			"NEO_HOST=real\nNEO_ROLE=worker\n",
 		);
 	});
+
+	// A session of the agent keeps the groups it started with, and box 1 may open one as soon as stage 40 switched the release.
+	test.each([
+		["with Docker", 0, ["groupadd --system docker", "usermod -aG docker neo"]],
+		["with --no-docker", 1, []],
+	])(
+		"%s: neo is in the group docker before the release is switched",
+		(_n, noDocker, want) => {
+			const dir = fresh();
+			const p = (...s: string[]) => join(dir, ...s);
+			const script = [
+				"set -euo pipefail",
+				'. "$INSTALL/lib.sh"',
+				`NEO_OPT='${p("opt")}'; NEO_STATE='${p("state")}'; NEO_ETC='${p("etc/neo")}'; NEO_ENV_FILE='${p("etc/neo/neo.env")}'`,
+				`NEO_INSTALL_ROLE=worker; NO_DOCKER=${noDocker}; CALLS='${p("calls.log")}'`,
+				'getent() { [ "$1" != group ]; }',
+				'install() { local a=() d=0; while [ $# -gt 0 ]; do case "$1" in -o|-g|-m) shift 2 ;; -d) d=1; shift ;; *) a+=("$1"); shift ;; esac; done; if [ "$d" = 1 ]; then mkdir -p "${a[@]}"; else : >"${a[1]}"; fi; }',
+				"chown() { :; }",
+				'groupadd() { echo "groupadd $*" >>"$CALLS"; }',
+				'usermod() { echo "usermod $*" >>"$CALLS"; }',
+				'id() { echo "neo"; }',
+				'. "$INSTALL/stages/20-user-dirs.sh"',
+			].join("\n");
+			const r = spawnSync("bash", ["-c", script], {
+				encoding: "utf8",
+				env: { ...process.env, INSTALL },
+			});
+			expect(r.status, r.stdout + r.stderr).toBe(0);
+			const calls = existsSync(p("calls.log"))
+				? readFileSync(p("calls.log"), "utf8").trim().split("\n")
+				: [];
+			expect(calls).toEqual(want);
+		},
+	);
 
 	test("the panel's stage 20 is the same as before: the worker branch is the only addition, and ends in return", () => {
 		const stage = read("stages/20-user-dirs.sh");
@@ -886,7 +1001,7 @@ describe("neo_account_guard on a worker", () => {
 });
 
 describe("update_flags", () => {
-	const flags = (envText: string | null) => {
+	const flags = (envText: string | null, docker = true) => {
 		const dir = fresh();
 		const envFile = join(dir, "neo.env");
 		if (envText !== null) write(envFile, envText);
@@ -894,7 +1009,7 @@ describe("update_flags", () => {
 		const marker = join(dir, "test-only");
 		write(marker, "neo-update-test-only\n");
 		return bash(
-			`NEO_UPDATE_ENV='${envFile}'; . "$INSTALL/update/lib.sh"; update_have_cmd() { return 0; }; update_have_file() { return 0; }; update_flags`,
+			`NEO_UPDATE_ENV='${envFile}'; . "$INSTALL/update/lib.sh"; update_have_cmd() { [ "$1" != docker ] || return ${docker ? 0 : 1}; }; update_have_file() { return 0; }; update_flags`,
 			{ NEO_UPDATE_TEST_MARKER: marker },
 		)
 			.stdout.trim()
@@ -918,6 +1033,27 @@ describe("update_flags", () => {
 			"--no-virtio-win",
 		]);
 		expect(flags(null)).toEqual(["--yes", "--skip-bridge", "--no-virtio-win"]);
+	});
+
+	test("a worker with no record of Docker gets it: a missing docker command is not an opt-out there", () => {
+		const env = "NEO_HOST=real\nNEO_ROLE=worker\n";
+		expect(flags(env, false)).not.toContain("--no-docker");
+		expect(flags(env, true)).not.toContain("--no-docker");
+	});
+
+	test("a worker's recorded choice, and a Docker the owner removed, stay out", () => {
+		const env = "NEO_HOST=real\nNEO_ROLE=worker\n";
+		expect(flags(`${env}NEO_DOCKER=0\n`, false)).toContain("--no-docker");
+		expect(flags(`${env}NEO_DOCKER=0\n`, true)).toContain("--no-docker");
+		expect(flags(`${env}NEO_DOCKER=1\n`, false)).toContain("--no-docker");
+		expect(flags(`${env}NEO_DOCKER=1\n`, true)).not.toContain("--no-docker");
+	});
+
+	test("a panel without a docker command leaves Docker out, as before", () => {
+		expect(flags("NEO_PORT=8080\n", false)).toContain("--no-docker");
+		expect(flags("NEO_PORT=8080\nNEO_DOCKER=0\n", true)).not.toContain(
+			"--no-docker",
+		);
 	});
 
 	test("a failed update does not try to start neo.service on a worker", () => {
@@ -1172,6 +1308,57 @@ describe("verify.sh and uninstall.sh on a worker", () => {
 		expect(check(agent, "worker_agent_key_re", 1, 1)).toBe(false);
 		write(agent, `${golden("worker-terminal.keys").split("\n")[1]}\n`);
 		expect(check(agent, "worker_agent_key_re", 1, 1)).toBe(false);
+	});
+
+	test("a worker with Docker is checked for the engine, neo-proxy, the firewall and the group, and for no worker images", () => {
+		const fn = verify.slice(
+			verify.indexOf("verify_worker() {"),
+			verify.indexOf('[ "$(id -u)" -eq 0 ] || {'),
+		);
+		for (const needle of [
+			'[ "$(env_get "$NEO_ENV_FILE" NEO_DOCKER)" = 1 ]',
+			"docker_engine_verify",
+			"docker_state_verify",
+			"worker_images_verify",
+		])
+			expect(fn, needle).toContain(needle);
+		// the functions are defined before the worker's list runs them
+		for (const name of [
+			"docker_engine_verify() {",
+			"docker_state_verify() {",
+			"neo_can_run_docker() {",
+			"docker_user_jump_is_first() {",
+		]) {
+			expect(verify.indexOf(name), name).toBeGreaterThan(-1);
+			expect(verify.indexOf(name), name).toBeLessThan(
+				verify.indexOf("verify_worker() {"),
+			);
+		}
+	});
+
+	test.each([
+		["no worker image", "", "PASS"],
+		["a worker image that is there", "sha256:abc\n", "WARN"],
+	])("worker_images_verify with %s", (_name, images, want) => {
+		const start = verify.indexOf("worker_images_verify() {");
+		const code = verify.slice(start, verify.indexOf("\n}\n", start) + 3);
+		const r = bash(
+			`pass() { echo PASS; }; warn_check() { echo WARN; }; docker() { printf '%s' "$IMAGES"; }\n${code}\nworker_images_verify`,
+			{ IMAGES: images },
+		);
+		expect(r.stdout.trim()).toBe(want);
+	});
+
+	test("uninstall leaves the stacks, the volumes, neo-proxy and Docker alone, and takes neo out of the group docker", () => {
+		const runs = read("uninstall.sh")
+			.split("\n")
+			.filter((l) => !/^\s*(#|echo )/.test(l))
+			.join("\n");
+		expect(runs).not.toMatch(/docker (volume|network) (rm|prune)/);
+		expect(runs).not.toMatch(/docker system prune|compose down/);
+		expect(runs).not.toMatch(/rm -[a-z]+ [^\n]*NEO_STACKS_DIR/);
+		expect(runs).not.toMatch(/apt-get (remove|purge)[^\n]*docker/);
+		expect(runs).toContain('gpasswd -d "$NEO_USER" docker');
 	});
 
 	test("the panel's own service-user check still demands nologin", () => {

@@ -19,6 +19,12 @@ if neo_is_worker; then
 	env_add_missing "$NEO_ENV_FILE" NEO_ROLE worker
 	chown root:"$NEO_USER" "$NEO_ENV_FILE"
 	chmod 0640 "$NEO_ENV_FILE"
+	# Stage 72 brings Docker, but the group is joined here: a session of the agent keeps the groups it started with, and box 1 may
+	# open one as soon as stage 40 has switched the release. Docker's package takes over a group docker that is there already.
+	if [ "${NO_DOCKER:-0}" -ne 1 ]; then
+		getent group docker >/dev/null || groupadd --system docker
+		[[ " $(id -nG "$NEO_USER") " == *" docker "* ]] || usermod -aG docker "$NEO_USER"
+	fi
 	return 0
 fi
 install -d -m 0700 -o "$NEO_USER" -g "$NEO_USER" "$NEO_STATE/catalog"
