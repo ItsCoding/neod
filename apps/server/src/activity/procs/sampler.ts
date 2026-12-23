@@ -5,6 +5,7 @@ import {
 	mountPointOf,
 	NeoError,
 	PROC_DESCRIBE_MAX,
+	PROC_SAMPLE_MAX,
 	PROC_SHARES_MAX,
 	type ProcDetails,
 	type ProcFilesResult,
@@ -51,8 +52,13 @@ export const FILES_WATCHED_MS = 6000;
 const COVER_SLACK_MS = 1500;
 /** And no look further back than this is one to compare with. */
 const MAX_LOOK_GAP_MS = 25_000;
-/** A process that ended is remembered this long: the window still sums its looks. */
-const REMEMBER_MS = 60_000;
+/**
+ * A process that ended, and a container that is gone, keep their names this long: every window still sums their looks.
+ * The history's looks back furthest, a minute and `WRITE_BACK_MS` before it (95 s).
+ */
+const REMEMBER_MS = 120_000;
+/** And no more processes than this, however fast they come and go; those of the newest look are always kept. */
+const REMEMBER_MAX = 2 * PROC_SAMPLE_MAX;
 const NAMES_TTL_MS = 30_000;
 const NAMES_RETRY_MS = 5000;
 
@@ -73,6 +79,8 @@ export interface SamplerDeps {
 	nfsTables: () => Promise<NfsTables>;
 	/** Absent without the `docker` feature: a container keeps its id. */
 	containers?: () => Promise<readonly ContainerRecord[]>;
+	/** `REMEMBER_MAX`, for a test. */
+	maxRemembered?: number;
 	/** Network rates by `container:<name>` and `vm:<name>`. */
 	appNetwork?: () => ReadonlyMap<string, { rxBps: number; txBps: number }>;
 	onError?: (error: unknown) => void;
@@ -140,8 +148,8 @@ export class ProcessSampler {
 	readonly #known = new Map<string, Known>();
 	readonly #details = new Map<string, ProcDetails>();
 	readonly #asked = new Map<string, number>();
-	/** By container id, as Docker gave them last. */
-	#names = new Map<string, ContainerName>();
+	/** By container id, as Docker last gave each, and when a process of it was last seen. */
+	readonly #names = new Map<string, { name: ContainerName; usedAt: number }>();
 	#namesAt = Number.NEGATIVE_INFINITY;
 	/** One request at a time: a slow Docker is not piled onto. */
 	#namesAsked = false;
@@ -490,20 +498,22 @@ export class ProcessSampler {
 	}
 
 	#learn(sample: ProcSampleResult, at: number): void {
-		for (const p of sample.processes)
-			this.#known.set(processId(p.pid, p.startTime), {
-				name: p.name,
-				kernel: p.kernel,
-				seenAt: at,
-			});
+		for (const p of sample.processes) {
+			const id = processId(p.pid, p.startTime);
+			// set anew, so that the map stays in the order of the last sighting
+			this.#known.delete(id);
+			this.#known.set(id, { name: p.name, kernel: p.kernel, seenAt: at });
+		}
 		for (const d of sample.details)
 			this.#details.set(processId(d.pid, d.startTime), d);
-		for (const [id, known] of this.#known)
-			if (at - known.seenAt > REMEMBER_MS) {
-				this.#known.delete(id);
-				this.#details.delete(id);
-				this.#asked.delete(id);
-			}
+		const max = this.#deps.maxRemembered ?? REMEMBER_MAX;
+		for (const [id, known] of this.#known) {
+			if (known.seenAt === at) break;
+			if (at - known.seenAt <= REMEMBER_MS && this.#known.size <= max) break;
+			this.#known.delete(id);
+			this.#details.delete(id);
+			this.#asked.delete(id);
+		}
 	}
 
 	/**
@@ -513,12 +523,18 @@ export class ProcessSampler {
 	 */
 	#nameContainers(sample: ProcSampleResult, at: number): void {
 		const { containers } = this.#deps;
-		if (!containers || this.#namesAsked) return;
-		const ids = sample.processes.flatMap((p) => {
-			const scope = this.#details.get(processId(p.pid, p.startTime))?.scope;
-			return scope?.kind === "container" ? [scope.name] : [];
-		});
-		if (ids.length === 0) return;
+		const ids = [
+			...new Set(
+				sample.processes.flatMap((p) => {
+					const scope = this.#details.get(processId(p.pid, p.startTime))?.scope;
+					return scope?.kind === "container" ? [scope.name] : [];
+				}),
+			),
+		];
+		for (const [full, kept] of this.#names)
+			if (ids.some((id) => full.startsWith(id))) kept.usedAt = at;
+			else if (at - kept.usedAt > REMEMBER_MS) this.#names.delete(full);
+		if (!containers || this.#namesAsked || ids.length === 0) return;
 		const unknown = ids.some((id) => !this.#container(id));
 		const watched = this.#watchers.size > 0;
 		const age = at - this.#namesAt;
@@ -535,25 +551,21 @@ export class ProcessSampler {
 		containers: NonNullable<SamplerDeps["containers"]>,
 	): Promise<void> {
 		try {
-			const list = await containers();
-			this.#names = new Map(
-				list.map((c) => {
-					const mode = c.security?.networkMode;
-					return [
-						c.id,
-						// names only: what the container mounts is not kept
-						{
-							name: c.name,
-							stack: c.stack ?? c.project,
-							service: c.service,
-							ownNetwork:
-								mode !== undefined &&
-								mode !== "host" &&
-								!mode.startsWith("container:"),
-						},
-					];
-				}),
-			);
+			// one that is no longer listed stays: see `#nameContainers`
+			for (const c of await containers()) {
+				const mode = c.security?.networkMode;
+				// names only: what the container mounts is not kept
+				const name: ContainerName = {
+					name: c.name,
+					stack: c.stack ?? c.project,
+					service: c.service,
+					ownNetwork:
+						mode !== undefined &&
+						mode !== "host" &&
+						!mode.startsWith("container:"),
+				};
+				this.#names.set(c.id, { name, usedAt: this.#now() });
+			}
 		} catch {
 			// the old names stay
 		} finally {
@@ -562,8 +574,8 @@ export class ProcessSampler {
 	}
 
 	#container(id: string): ContainerName | undefined {
-		for (const [full, name] of this.#names)
-			if (full.startsWith(id)) return name;
+		for (const [full, kept] of this.#names)
+			if (full.startsWith(id)) return kept.name;
 		return undefined;
 	}
 

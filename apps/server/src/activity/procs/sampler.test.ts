@@ -954,3 +954,75 @@ describe("when the helper or the server is slow", () => {
 		expect(w.sampled().at).toBe(w.wall());
 	});
 });
+
+describe("how long a name is kept", () => {
+	/** A job in a container that reads for half a minute and is gone, container and all. */
+	async function job(w: ReturnType<typeof world>) {
+		const minute = new RollingWindows(60_000);
+		const ticks: SamplerTick[] = [];
+		w.sampler.onTick((tick) => {
+			minute.add(tick.entry);
+			ticks.push(tick);
+		});
+		w.addShare("photos", { rate: 5 * MIB });
+		w.add({ pid: 1, name: "nginx", scope: container("ffffffffffff") });
+		w.add({
+			pid: 50,
+			name: "restic",
+			scope: container("aaaaaaaaaaaa"),
+			read: 5 * MIB,
+			file: { share: "photos", path: "/x", pos: 0 },
+		});
+		w.state.containers = [record("aaaaaaaaaaaa", { name: "nightly-backup" })];
+		await watched(w);
+		await w.advance(30_000);
+		w.procs.pop();
+		w.state.containers = [];
+		return { minute, last: () => ticks.at(-1) as SamplerTick };
+	}
+
+	it("a process and its container stay named as long as the minute looks back", async () => {
+		const w = world();
+		const { minute, last } = await job(w);
+		await w.advance(90_000);
+		const tick = last();
+		expect(tick.identify(50, 1)).toMatchObject({
+			name: "restic",
+			app: { kind: "container", name: "nightly-backup" },
+		});
+		const read = minute.read(tick.groups, tick.identify);
+		expect([...(read?.files.get("photos")?.keys() ?? [])]).toEqual([
+			JSON.stringify(["container", "nightly-backup", null, "restic"]),
+		]);
+	});
+
+	it("and is let go of after two minutes", async () => {
+		const w = world();
+		const { last } = await job(w);
+		await w.advance(150_000);
+		expect(last().identify(50, 1).name).toBe("process 50");
+		expect(last().details(50, 1)).toBeUndefined();
+		w.state.containerCalls = 0;
+		w.add({ pid: 51, name: "sh", scope: container("aaaaaaaaaaaa") });
+		await w.advance(9000);
+		// its name is gone too: asked again
+		expect(w.state.containerCalls).toBeGreaterThan(0);
+	});
+
+	it("only so many ended ones are remembered, and never fewer than run", async () => {
+		const w = world({ maxRemembered: 3 });
+		let tick: SamplerTick | undefined;
+		w.sampler.onTick((t) => {
+			tick = t;
+		});
+		for (const pid of [1, 2, 3, 4, 5]) w.add({ pid, name: `p${pid}` });
+		await watched(w);
+		await w.advance(6000);
+		for (const pid of [1, 2, 3, 4, 5])
+			expect(tick?.identify(pid, 1).name).toBe(`p${pid}`);
+		w.procs.splice(0, 2);
+		await w.advance(3000);
+		expect(tick?.identify(1, 1).name).toBe("process 1");
+		expect(tick?.identify(3, 1).name).toBe("p3");
+	});
+});
