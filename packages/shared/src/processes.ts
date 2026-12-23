@@ -431,3 +431,125 @@ export const HistoryNas = z.object({
 	more: Count,
 });
 export type HistoryNas = z.infer<typeof HistoryNas>;
+
+/** Bar widths in minutes; 2, 30 and 180 are the phone's, so that a bar can be tapped. */
+export const HISTORY_STEPS = [1, 2, 5, 20, 30, 180] as const;
+export const HISTORY_BARS_MAX = 600;
+/** Share groups one bar or one answer carries; past it the smallest are left out. */
+export const HISTORY_SHARES_MAX = 40;
+export const HISTORY_USERS_MAX = 50;
+export const HISTORY_OPEN_PROGRAMS_MAX = 3;
+
+const Time = z.number().int().nonnegative().max(8_640_000_000_000_000);
+
+const historyRange = {
+	/** ms since the epoch; the range is at most the 7 days that are kept. */
+	from: Time,
+	to: Time,
+};
+const inRange = ({ from, to }: { from: number; to: number }) =>
+	to > from && to - from <= PROCESS_HISTORY_KEEP_MS;
+const RANGE_REFUSED =
+	"The range must end after it starts and span at most 7 days";
+
+export const ProcessHistoryRange = z
+	.strictObject(historyRange)
+	.refine(inRange, RANGE_REFUSED);
+export type ProcessHistoryRange = z.infer<typeof ProcessHistoryRange>;
+
+export const ProcessTimelineInput = z
+	.strictObject({ ...historyRange, step: z.literal(HISTORY_STEPS) })
+	.refine(inRange, RANGE_REFUSED)
+	// by whole minutes, as the bars are cut
+	.refine(
+		({ from, to, step }) =>
+			Math.ceil((Math.ceil(to / 60_000) - Math.floor(from / 60_000)) / step) <=
+			HISTORY_BARS_MAX,
+		"Too many bars: take a shorter range or a wider step",
+	);
+export type ProcessTimelineInput = z.infer<typeof ProcessTimelineInput>;
+
+/** `named`: somebody was likely or possible, or it is neod's own check. */
+export const HistoryBarShare = z.object({
+	share: z.string(),
+	namedBytes: Count,
+	unnamedBytes: Count,
+	namedRequests: Count,
+	unnamedRequests: Count,
+});
+export type HistoryBarShare = z.infer<typeof HistoryBarShare>;
+
+export const HistoryBar = z.object({
+	from: Time,
+	to: Time,
+	recordedMinutes: Count,
+	diskBytes: Count,
+	shares: z.array(HistoryBarShare).max(HISTORY_SHARES_MAX),
+});
+export type HistoryBar = z.infer<typeof HistoryBar>;
+
+export const ProcessTimeline = z.object({
+	/** The first minute there is; null before anything was recorded. */
+	start: Time.nullable(),
+	bars: z.array(HistoryBar).max(HISTORY_BARS_MAX),
+});
+export type ProcessTimeline = z.infer<typeof ProcessTimeline>;
+
+/** As `ProcessUse.app`; `unknown`: a program that ran too short to be described. */
+export const HistoryApp = z.object({
+	kind: z.enum([
+		"stack",
+		"container",
+		"vm",
+		"service",
+		"host",
+		"kernel",
+		"unknown",
+	]),
+	name: z.string(),
+	service: z.string().nullable(),
+});
+export type HistoryApp = z.infer<typeof HistoryApp>;
+
+export const HistoryShare = z.object({
+	share: z.string(),
+	readBytes: Count,
+	writeBytes: Count,
+	/** All requests, neod's checks among them. */
+	requests: Count,
+	neodChecks: Count,
+	/** Bytes of the minutes in which nobody was named. */
+	unnamedBytes: Count,
+	likely: z
+		.object({
+			program: z.string(),
+			app: HistoryApp,
+			/** Minutes in which it had files open on the share. */
+			minutesOpen: Count,
+		})
+		.nullable(),
+	openPrograms: z.array(z.string()).max(HISTORY_OPEN_PROGRAMS_MAX),
+});
+export type HistoryShare = z.infer<typeof HistoryShare>;
+
+export const HistoryUser = z.object({
+	app: HistoryApp,
+	program: z.string(),
+	/** The most of them in one minute. */
+	processes: Count,
+	command: z.string().nullable(),
+	readBytes: Count,
+	writeBytes: Count,
+	netBytes: Count,
+	/** Minutes in which it was among the biggest users. */
+	minutes: Count,
+	nas: z.array(HistoryNas).max(PROCESS_HISTORY_SHARES_MAX),
+});
+export type HistoryUser = z.infer<typeof HistoryUser>;
+
+export const ProcessHistoryTop = z.object({
+	recordedMinutes: Count,
+	shares: z.array(HistoryShare).max(HISTORY_SHARES_MAX),
+	users: z.array(HistoryUser).max(HISTORY_USERS_MAX),
+});
+export type ProcessHistoryTop = z.infer<typeof ProcessHistoryTop>;
