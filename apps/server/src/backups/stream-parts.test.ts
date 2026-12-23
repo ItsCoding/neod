@@ -1,0 +1,140 @@
+import type { JobView } from "@neo/shared";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { makeRig, type Rig, T0 } from "./test-rig.js";
+import { backupTag, vmTag } from "./vm-restic.js";
+
+// A streamed backup is several restic snapshots: the head the row's `snapshotId` names, and one per disk. The row keeps the disk
+// snapshots, and whatever forgets the head forgets them too.
+
+const UUID = "6f1d1c52-0f0b-4c35-8f0e-4d7d2f6a0a02";
+const DAY = 86_400_000;
+
+let rig: Rig;
+beforeEach(async () => {
+	rig = await makeRig({ restic: true });
+});
+afterEach(() => rig.dispose());
+
+const hex = (n: number) => n.toString(16).padStart(64, "0");
+
+/** A row and its snapshots in the repository: the head and `parts` disk snapshots. */
+function row(
+	id: string,
+	startedAt: number,
+	head: number,
+	parts: number[],
+	state: "running" | "succeeded" = "succeeded",
+) {
+	for (const n of [head, ...parts])
+		rig.restic?.repo?.snapshots.push({
+			id: hex(n),
+			time: startedAt,
+			tags: ["neo", vmTag(UUID), backupTag(id)],
+			paths: ["/vm"],
+		});
+	rig.backups.store.insert({
+		id,
+		machineUuid: UUID,
+		machineName: "win11-desktop",
+		mount: "nas",
+		path: "restic",
+		kind: "manual",
+		state,
+		startedAt,
+		finishedAt: state === "running" ? null : startedAt,
+		bytes: null,
+		jobId: null,
+		verifiedAt: null,
+		message: null,
+		consistent: null,
+		firmwareEncrypted: false,
+		format: "restic",
+		repoDir: rig.repoDir,
+		...(state === "succeeded"
+			? {
+					snapshotId: hex(head),
+					diskSnapshots: parts.length > 0 ? parts.map(hex) : null,
+				}
+			: {}),
+	});
+}
+
+const left = () => (rig.restic?.repo?.snapshots ?? []).map((s) => s.id).sort();
+
+/** What the engine does when the job of a running row ends. */
+const finish = (id: string, result: Record<string, unknown>) =>
+	rig.backups["finish"](id, {
+		state: "succeeded",
+		message: null,
+		result,
+	} as unknown as JobView);
+
+const result = (parts: unknown) => ({
+	dir: "restic",
+	snapshotId: hex(1),
+	bytes: 10,
+	consistent: "crash-consistent",
+	firmwareEncrypted: false,
+	...(parts === undefined ? {} : { parts }),
+});
+
+describe("the disk snapshots of a streamed backup", () => {
+	test("a result with parts stores them on the row", () => {
+		row("abcabcabcab1", T0, 1, [], "running");
+		finish("abcabcabcab1", result([hex(2), hex(3)]));
+		expect(rig.backups.store.get("abcabcabcab1")).toMatchObject({
+			state: "succeeded",
+			snapshotId: hex(1),
+			diskSnapshots: [hex(2), hex(3)],
+		});
+	});
+
+	test("a result without parts (the copy route) stores none", () => {
+		row("abcabcabcab1", T0, 1, [], "running");
+		finish("abcabcabcab1", result(undefined));
+		expect(rig.backups.store.get("abcabcabcab1")?.diskSnapshots).toBeNull();
+	});
+
+	test.each([[["../etc"]], [[42]], ["abcdef01"], [{ length: 1 }]])(
+		"malformed parts %j fail the row",
+		(parts) => {
+			row("abcabcabcab1", T0, 1, [], "running");
+			finish("abcabcabcab1", result(parts));
+			expect(rig.backups.store.get("abcabcabcab1")).toMatchObject({
+				state: "failed",
+				message: "The backup reported invalid snapshots",
+				diskSnapshots: null,
+			});
+		},
+	);
+
+	test("delete forgets the head and the parts, and nothing of another backup", async () => {
+		row("abcabcabcab1", T0, 1, [2, 3]);
+		row("abcabcabcab2", T0 + DAY, 4, [5]);
+		await rig.backups.delete("abcabcabcab1");
+		expect(left()).toEqual([hex(4), hex(5)]);
+		expect(rig.backups.store.get("abcabcabcab1")).toBeUndefined();
+	});
+
+	test("retention forgets head and parts of the rows it drops; a row without parts forgets only its head", async () => {
+		rig.backups.setDefaults({
+			...rig.backups.defaults(),
+			retention: { daily: 1, weekly: 0, monthly: 0 },
+		});
+		row("abcabcabcab1", T0, 1, [2, 3]);
+		row("abcabcabcab2", T0 + DAY, 4, []);
+		row("abcabcabcab3", T0 + 2 * DAY, 5, [6]);
+		rig.now.value = T0 + 3 * DAY;
+		await rig.backups.prune(UUID, "nas");
+		expect(left()).toEqual([hex(5), hex(6)]);
+		expect(rig.backups.list().map((b) => b.id)).toEqual(["abcabcabcab3"]);
+		const audited = rig.audit.map((a) => a.detail);
+		expect(audited).toContainEqual(
+			expect.objectContaining({
+				backup: "abcabcabcab1",
+				snapshot: hex(1),
+				disks: [hex(2), hex(3)],
+			}),
+		);
+	});
+});

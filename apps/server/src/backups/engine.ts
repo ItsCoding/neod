@@ -91,6 +91,7 @@ import { hostZone, lastPlanned, nextPlanned } from "./time.js";
 import {
 	handOverPassword,
 	type ResticRepoParams,
+	SNAPSHOT_ID,
 	type VmResticPort,
 	vmTag,
 } from "./vm-restic.js";
@@ -186,6 +187,15 @@ const ORPHAN_GRACE_MS = 30 * 60_000;
 /** A planned backup of a machine on another box that is older than this when the box is back is a missed one: the next planned time is its turn. */
 const MISSED_AFTER_MS = 24 * 3_600_000;
 
+/** The `parts` of a job's result: undefined when it has none, null when it is not a list of snapshot ids. */
+function partsOf(value: unknown): string[] | null | undefined {
+	if (value === undefined) return undefined;
+	return Array.isArray(value) &&
+		value.every((id) => typeof id === "string" && SNAPSHOT_ID.test(id))
+		? (value as string[])
+		: null;
+}
+
 const GB = 2 ** 30;
 const gb = (bytes: number): string => (bytes / GB).toFixed(1);
 
@@ -264,11 +274,18 @@ export class BackupService {
 		backup: string,
 		snapshot: string,
 		reason: "policy" | "failed backup",
+		disks: string[] = [],
 	): void {
 		this.deps.audit?.({
 			action: "backup retention forgot a VM backup snapshot",
 			target: `vm:${machine}`,
-			detail: { machine, backup, snapshot, reason },
+			detail: {
+				machine,
+				backup,
+				snapshot,
+				...(disks.length > 0 ? { disks } : {}),
+				reason,
+			},
 		});
 	}
 
@@ -850,9 +867,19 @@ export class BackupService {
 			bytes?: number;
 			consistent?: string;
 			firmwareEncrypted?: boolean;
+			parts?: unknown;
 		};
 		const now = this.deps.clock();
 		const isRestic = row.format === "restic";
+		// The snapshots of the disks of a streamed backup: they go into the row, so anything but snapshot ids fails the backup.
+		const parts = partsOf(result.parts);
+		if (
+			view.state === "succeeded" &&
+			(parts === null || (parts && !isRestic))
+		) {
+			this.failRow(backupId, "The backup reported invalid snapshots", false);
+			return;
+		}
 		if (
 			view.state === "succeeded" &&
 			typeof result.dir === "string" &&
@@ -870,6 +897,7 @@ export class BackupService {
 					? `${split.folder}/${split.machineDir}/${result.dir}`
 					: row.path,
 				...(isRestic ? { snapshotId: result.snapshotId ?? null } : {}),
+				...(parts ? { diskSnapshots: parts } : {}),
 				message: row.message,
 			});
 			const done = this.view(this.store.get(backupId) as typeof row);
@@ -1120,7 +1148,10 @@ export class BackupService {
 		if (restic) {
 			if (restic.row.state === "running")
 				throw new NeoError("CONFLICT", "This backup is still running");
-			await this.deps.restic?.forget([restic.snapshotId], restic.repo);
+			await this.deps.restic?.forget(
+				[restic.snapshotId, ...(restic.row.diskSnapshots ?? [])],
+				restic.repo,
+			);
 			this.store.remove(id);
 			return;
 		}
@@ -1329,7 +1360,10 @@ export class BackupService {
 		for (const [repoDir, rows] of byRepo) {
 			try {
 				await this.deps.restic.forget(
-					rows.map((row) => row.snapshotId as string),
+					rows.flatMap((row) => [
+						row.snapshotId as string,
+						...(row.diskSnapshots ?? []),
+					]),
 					{ repoDir, image: repo.image },
 				);
 			} catch (error) {
@@ -1345,9 +1379,21 @@ export class BackupService {
 				gone.push(row.id);
 				this.deps.onInfo?.(
 					"backup retention forgot a snapshot the policy no longer keeps",
-					{ machine: uuid, backup: row.id, snapshot: row.snapshotId, repoDir },
+					{
+						machine: uuid,
+						backup: row.id,
+						snapshot: row.snapshotId,
+						...(row.diskSnapshots ? { disks: row.diskSnapshots } : {}),
+						repoDir,
+					},
 				);
-				this.auditForget(uuid, row.id, row.snapshotId as string, "policy");
+				this.auditForget(
+					uuid,
+					row.id,
+					row.snapshotId as string,
+					"policy",
+					row.diskSnapshots ?? [],
+				);
 			}
 		}
 		return gone;

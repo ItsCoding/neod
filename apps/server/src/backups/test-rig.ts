@@ -163,6 +163,7 @@ export async function makeRig(
 		restic = new FakeRestic(() => now.value);
 		restic.repo = { password: RIG_PASSWORD, snapshots: [] };
 		host.docker.runOnce = restic.runOnce;
+		host.docker.runOnceStream = restic.runOnceStream;
 		mkdirSync(repoDir, { recursive: true });
 		const setup = (): ResticSetup => ({
 			docker: host.docker,
