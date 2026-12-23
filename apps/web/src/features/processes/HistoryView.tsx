@@ -49,7 +49,7 @@ const UNIT_OPTIONS = [
 ];
 
 const KEPT =
-	"neod keeps the 10 biggest users of each minute for 7 days. Of a command line it keeps only the program, with a sub-command or script name where that is safe.";
+	"neod keeps the 10 biggest users of each minute for 7 days, and up to 5 more with files on a moving share. Of a command line it keeps only the program, with a sub-command or script name where that is safe.";
 
 const loadError = (error: unknown): string =>
 	error instanceof ConfirmCancelledError

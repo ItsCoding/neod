@@ -230,7 +230,7 @@ describe("the History part", () => {
 			"backups: 249 MB read, 13 GB written, 90,000 requests (of these 1,440 neod checks)",
 		);
 		expect(text()).toContain(
-			"neod keeps the 10 biggest users of each minute for 7 days. Of a command line it keeps only the program, with a sub-command or script name where that is safe.",
+			"neod keeps the 10 biggest users of each minute for 7 days, and up to 5 more with files on a moving share. Of a command line it keeps only the program, with a sub-command or script name where that is safe.",
 		);
 		expect(text()).not.toContain("The history starts");
 	});
@@ -290,6 +290,11 @@ describe("the History part", () => {
 			screen.getByText("NAS requests of this server, per minute"),
 		).toBeTruthy();
 		expect(text()).not.toContain("Disk of this server");
+		expect(
+			screen.getByRole("group", {
+				name: /^NAS requests of this server over time/,
+			}),
+		).toBeTruthy();
 		expect(mocks.timeline).toHaveBeenCalledTimes(1);
 		expect(mocks.top).toHaveBeenCalledTimes(1);
 	});
@@ -407,6 +412,45 @@ describe("the History part", () => {
 		expect(tip()).toContain("Seen only in part");
 		await user.keyboard("{ArrowRight}");
 		expect(tip()).not.toContain("Seen only in part");
+	});
+
+	it("says nothing in the tooltip of an amount too small to have a number", async () => {
+		mocks.timeline.mockImplementation(async (input: ProcessTimelineInput) => {
+			const made = bars(input);
+			const first = made.bars[0];
+			if (first)
+				made.bars[0] = {
+					...first,
+					shares: [
+						barShare("backups", { namedBytes: 3 * MB * 300, unknownBytes: 9 }),
+						barShare("media", { unnamedBytes: 9 }),
+					],
+				};
+			return made;
+		});
+		const { user } = await open();
+		await ready();
+		act(() => chart().focus());
+		await user.keyboard("{Home}");
+		expect(chart().querySelector(".ch-tip")?.textContent).toBe(
+			"Tue 22 Dec, 14:30 to 14:35backups3.0 MB/sDisk1.0 MB/s",
+		);
+	});
+
+	it("tells a bar without share counters from one that was not recorded", async () => {
+		mocks.timeline.mockImplementation(async (input: ProcessTimelineInput) => {
+			const made = bars(input);
+			const first = made.bars[0];
+			if (first) made.bars[0] = { ...first, shareSeconds: 0, shares: [] };
+			return made;
+		});
+		const { user } = await open();
+		await ready();
+		act(() => chart().focus());
+		await user.keyboard("{Home}");
+		expect(chart().querySelector(".ch-tip")?.textContent).toBe(
+			"Tue 22 Dec, 14:30 to 14:35Share counters not readDisk1.0 MB/s",
+		);
 	});
 
 	it("never shows an old answer's numbers for a new time", async () => {
