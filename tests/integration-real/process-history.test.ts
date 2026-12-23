@@ -40,6 +40,8 @@ const POINT = "/mnt/neo/nas";
 const PROXY = "neo-p5-proxy";
 const PROXY_SOCKET = "/run/neo-p5/helper.sock";
 const PROXY_LOG = "/run/neo-p5/ops.log";
+/** One line per `proc.sockets` call: the time, and the helper's CPU in microseconds from the call to its answer. */
+const SOCKETS_LOG = "/run/neo-p5/sockets-cpu.log";
 const UNITS = ["sleepers", "writer", "shell", "find", "recv", "send"].map(
 	(u) => `neo-p5-${u}`,
 );
@@ -52,10 +54,12 @@ const HELPER_CPU_BUDGET_US = 2 * 30 * 50_000;
 
 /**
  * Between neod and the helper, to see which operations are asked: passes every byte on and writes one line per call,
- * the time and the operation's name. Nothing of the arguments or answers.
+ * the time and the operation's name. Nothing of the arguments or answers. Around `proc.sockets` it also reads the
+ * helper's CPU counter.
  */
 const PROXY_SCRIPT = `const net = require("net"), fs = require("fs");
-const [, , listen, to, log] = process.argv;
+const [, , listen, to, log, cpuStat, socketsLog] = process.argv;
+const cpu = () => Number(/usage_usec ([0-9]+)/.exec(fs.readFileSync(cpuStat, "utf8"))[1]);
 net.createServer((client) => {
 	const helper = net.connect(to);
 	let head = "", named = false;
@@ -66,6 +70,10 @@ net.createServer((client) => {
 		named = true;
 		const op = /"op":"([a-zA-Z.-]+)"/.exec(head);
 		fs.appendFileSync(log, Date.now() + " " + (op ? op[1] : "?") + "\\n");
+		if (op && op[1] === "proc.sockets") {
+			const at = Date.now(), before = cpu();
+			helper.once("data", () => fs.appendFileSync(socketsLog, at + " " + (cpu() - before) + "\\n"));
+		}
 		head = "";
 	});
 	client.pipe(helper);
@@ -191,6 +199,16 @@ function helperCalls(from: number, to: number): Record<string, number> {
 	return calls;
 }
 
+/** The helper's CPU of each `proc.sockets` call from `from` to `to`, in milliseconds. */
+function socketsCpuMs(from: number, to: number): number[] {
+	return sh(`cat ${SOCKETS_LOG} 2>/dev/null || true`)
+		.split("\n")
+		.filter(Boolean)
+		.map((line) => line.split(" ").map(Number) as [number, number])
+		.filter(([at]) => at >= from && at < to)
+		.map(([, usec]) => usec / 1000);
+}
+
 function onTarget(path: string, content: string): void {
 	execFileSync("docker", ["exec", "-i", container, "tee", path], {
 		input: content,
@@ -262,6 +280,8 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				PROXY_SOCKET,
 				"/run/neo-helper/helper.sock",
 				PROXY_LOG,
+				`/sys/fs/cgroup${controlGroup("neo-helper.service")}/cpu.stat`,
+				SOCKETS_LOG,
 			);
 			setEnv("NEO_HELPER_SOCKET", PROXY_SOCKET);
 			sh("systemctl restart neo.service");
@@ -501,6 +521,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			const calls = helperCalls(from, to);
 			log("tcp", {
 				ssSecondsFor20AndSockets: cost,
+				socketsHelperCpuMs: socketsCpuMs(from, to),
 				calls,
 				events: events.length,
 				live: {
