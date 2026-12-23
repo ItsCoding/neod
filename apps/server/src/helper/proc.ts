@@ -498,8 +498,9 @@ export function createProcModule(
 	}
 
 	/**
-	 * User, command line and scope of the asked processes that are still the ones of the look. Past the call's deadline,
-	 * and without a command line that did not come back, a process goes without (the server asks again).
+	 * User, command line and scope of the asked processes that are still the ones of the look. Past the call's deadline a
+	 * process goes without (the server asks again). One whose command line did not come back has user and scope, which do
+	 * not wait, and `commandPending`.
 	 */
 	async function detailsOf(
 		pids: number[],
@@ -528,19 +529,19 @@ export function createProcModule(
 					),
 					readBounded(join(dir, "cgroup"), limits.procCgroupBytes),
 				]);
-				if (line === null) return null;
 				// Read again, after the two files: they belong to this process only when the number was not used again.
 				const raw = await readBounded(join(dir, "stat"), limits.procStatBytes);
 				const stat = raw && parseStat(raw.toString("utf8"), p.pid);
 				if (stat?.startTime !== p.startTime) return null;
-				const words = argumentsOf(line.value);
+				const words = argumentsOf(line?.value ?? null);
 				return {
 					pid: p.pid,
 					startTime: p.startTime,
 					user: cleanText(users.get(uid) ?? String(uid), 32),
-					command: commandOf(words, stat.comm),
-					brief: briefOf(words, stat.comm),
+					command: line === null ? "" : commandOf(words, stat.comm),
+					brief: line === null ? "" : briefOf(words, stat.comm),
 					scope: scopeOf(cgroup?.toString("utf8") ?? null),
+					...(line === null ? { commandPending: true } : {}),
 				};
 			},
 		);

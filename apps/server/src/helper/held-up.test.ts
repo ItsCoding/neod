@@ -88,8 +88,10 @@ function make() {
 	return createProcModule(deps).ops;
 }
 
-const described = (out: { details: { pid: number }[] }) =>
-	out.details.map((d) => d.pid);
+/** The processes whose command line is in the answer. */
+const described = (out: {
+	details: { pid: number; commandPending?: boolean }[];
+}) => out.details.filter((d) => !d.commandPending).map((d) => d.pid);
 
 describe("a read that does not come back", () => {
 	test("proc.sample answers without that process's details", async () => {
@@ -127,6 +129,26 @@ describe("a read that does not come back", () => {
 		expect(performance.now() - started).toBeLessThan(120);
 		expect(described(out)).toEqual([]);
 		expect(out.processes).toHaveLength(7);
+	});
+
+	test("with both places taken a new process still has its user and app", async () => {
+		for (const pid of [11, 12, 17])
+			plant(pid, pid < 17 ? "cmdline" : undefined);
+		writeFileSync(fileOf(17, "cgroup"), "0::/system.slice/cron.service\n");
+		const ops = make();
+		await ops["proc.sample"]({ describe: [11, 12] });
+		const out = await ops["proc.sample"]({ describe: [17] });
+		expect(out.details).toEqual([
+			{
+				pid: 17,
+				startTime: 1000,
+				user: String(process.getuid?.()),
+				command: "",
+				brief: "",
+				scope: { kind: "unit", name: "cron.service" },
+				commandPending: true,
+			},
+		]);
 	});
 
 	test("when it comes back the process is described again", async () => {

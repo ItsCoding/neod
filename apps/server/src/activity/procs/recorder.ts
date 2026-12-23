@@ -239,9 +239,11 @@ export class ProcessRecorder {
 			last.at = tick.entry.at;
 			return;
 		}
+		const details = tick.details(pid, startTime);
+		const brief = details?.commandPending ? undefined : details?.brief;
 		this.#seen.set(id, {
 			who,
-			command: tick.details(pid, startTime)?.brief ?? last?.command ?? null,
+			command: brief ?? last?.command ?? null,
 			at: tick.entry.at,
 		});
 	}

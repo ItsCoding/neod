@@ -117,6 +117,8 @@ export const ProcDetails = z.object({
 	 */
 	brief: z.string().max(PROC_BRIEF_CHARS),
 	scope: ProcessScope,
+	/** The command line did not come back in time: both are empty, and the process is asked about again. */
+	commandPending: z.boolean().optional(),
 });
 export type ProcDetails = z.infer<typeof ProcDetails>;
 

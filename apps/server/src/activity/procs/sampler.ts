@@ -562,14 +562,16 @@ export class ProcessSampler {
 		return look;
 	}
 
-	/** The processes of the last look nobody has described yet: the never asked first, then the busiest. */
+	/**
+	 * The processes of the last look nobody has described yet, or not with their command line: the never asked first, then
+	 * the busiest.
+	 */
 	#toDescribe(): number[] {
-		const wanted = (this.#good?.sample.processes ?? []).filter(
-			(p) =>
-				!p.kernel &&
-				!p.ended &&
-				!this.#details.has(processId(p.pid, p.startTime)),
-		);
+		const wanted = (this.#good?.sample.processes ?? []).filter((p) => {
+			if (p.kernel || p.ended) return false;
+			const known = this.#details.get(processId(p.pid, p.startTime));
+			return !known || known.commandPending === true;
+		});
 		const asked = (p: { pid: number; startTime: number }) =>
 			this.#asked.get(processId(p.pid, p.startTime)) ?? 0;
 		const chosen = wanted

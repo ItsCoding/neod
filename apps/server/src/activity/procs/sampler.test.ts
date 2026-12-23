@@ -85,6 +85,8 @@ function world(options: { maxRemembered?: number } = {}) {
 		/** The helper answers with the look it gave last. */
 		frozen: false,
 		undescribed: false,
+		/** Processes whose command line did not come back. */
+		pending: new Set<number>(),
 		truncated: false,
 		containers: [] as ContainerRecord[],
 		containerCalls: 0,
@@ -162,6 +164,9 @@ function world(options: { maxRemembered?: number } = {}) {
 						command: `${p.name} --serve`,
 						brief: p.name,
 						scope: p.scope ?? { kind: "host" as const, name: "host" },
+						...(state.pending.has(p.pid)
+							? { command: "", brief: "", commandPending: true }
+							: {}),
 					}));
 		if (state.frozen && lastSample) return { ...lastSample, details };
 		lastSample = {
@@ -532,6 +537,23 @@ describe("what is asked about a process", () => {
 		expect(described(w)).toEqual([[], [1], [1]]);
 		expect(w.sampled().processes[0]?.command).toBe("");
 		w.state.undescribed = false;
+		await w.advance(6000);
+		expect(described(w).slice(3)).toEqual([[1], []]);
+		expect(w.sampled().processes[0]?.command).toBe("systemd --serve");
+	});
+
+	it("is asked again while the command line did not come back, with user and app known", async () => {
+		const w = world();
+		w.add({ pid: 1, name: "systemd" });
+		w.state.pending.add(1);
+		await watched(w);
+		await w.advance(6000);
+		expect(described(w)).toEqual([[], [1], [1]]);
+		expect(w.sampled().processes[0]).toMatchObject({
+			user: "user",
+			command: "",
+		});
+		w.state.pending.clear();
 		await w.advance(6000);
 		expect(described(w).slice(3)).toEqual([[1], []]);
 		expect(w.sampled().processes[0]?.command).toBe("systemd --serve");

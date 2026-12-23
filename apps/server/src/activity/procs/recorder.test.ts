@@ -25,6 +25,8 @@ interface Proc {
 	brief?: string;
 	/** Not described yet: its app is not known. */
 	undescribed?: boolean;
+	/** Described, but the command line did not come back. */
+	pending?: boolean;
 }
 
 interface Bytes {
@@ -106,6 +108,7 @@ function harness(
 			command: p.command ?? `${p.name} --serve`,
 			brief: p.brief ?? p.command ?? `${p.name} --serve`,
 			scope: p.scope ?? { kind: "host", name: "host" },
+			...(p.pending ? { command: "", brief: "", commandPending: true } : {}),
 		};
 	};
 
@@ -1245,6 +1248,22 @@ describe("the TCP traffic of the programs of the host", () => {
 		const quiet = harness();
 		quiet.minute({ tcp: { nfs: { rx: 300, tx: 300 } } });
 		expect(quiet.users()).toEqual([]);
+	});
+});
+
+describe("a command line that did not come back", () => {
+	it("is filed under its app without a command, which comes later", () => {
+		const h = harness();
+		const node = { pid: 100, name: "node", scope: unit("app.service") };
+		h.add({ ...node, pending: true });
+		for (let i = 0; i < 6; i += 1) h.look({ bytes: { 100: { read: MIB } } });
+		h.add({ ...node, brief: "node /app/server.js" });
+		for (let i = 0; i < 7; i += 1) h.look({ bytes: { 100: { read: MIB } } });
+		const node100 = { program: "node", app_kind: "service", app: "app" };
+		expect(h.users()).toMatchObject([{ ...node100, command: null }]);
+		expect(h.users(T + MINUTE)).toMatchObject([
+			{ ...node100, command: "node /app/server.js" },
+		]);
 	});
 });
 
