@@ -31,6 +31,14 @@ export PATH=/usr/local/go/bin:$PATH GOFLAGS=-mod=mod GOTOOLCHAIN=local
 rm -f go.mod go.sum
 go mod init neo.local/caddy
 go get "github.com/caddyserver/caddy/v2@$CADDY" "github.com/caddy-dns/cloudflare@$CF"
+# Modules raised above what this Caddy asks for, because of known vulnerabilities. These are floors: go mod tidy takes a
+# higher version when Caddy or a module requires one. Drop a line when the Caddy release asks for at least that version.
+go mod edit \
+	-require=github.com/go-jose/go-jose/v4@v4.1.6 \
+	-require=github.com/klauspost/compress@v1.20.2 \
+	-require=go.opentelemetry.io/otel/sdk@v1.47.0 \
+	-require=go.opentelemetry.io/otel/sdk/log@v1.47.0 \
+	-require=go.opentelemetry.io/otel/trace@v1.47.0
 go mod tidy
 chown "$(stat -c %u:%g /work/main.go)" go.mod go.sum
 '
