@@ -2,6 +2,7 @@ import {
 	type ClipboardEntry,
 	isServerTarget,
 	type TerminalRole,
+	type TerminalSession,
 } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
@@ -68,6 +69,8 @@ import {
 	serverCardFor,
 } from "./servers/ServerOverlay";
 import { lostTmux, ownState, serverState } from "./servers/server-state";
+import { useSessionActions } from "./session-actions";
+import { useSessionTitles } from "./session-info";
 import { TabStrip } from "./TabStrip";
 import { Toolbar } from "./Toolbar";
 import { useTabMoves } from "./tab-moves";
@@ -618,7 +621,14 @@ export function Workspace({
 
 	const listed = sessions.data?.find((s) => s.id === sessionId);
 	const session = listed ?? socket.session;
-	const name = session?.name ?? sessionId;
+	// what it is called among this window's tabs; a session the list does not hold yet is titled by what the socket said
+	const titleOf = useSessionTitles(
+		sessions.data && !listed && socket.session
+			? [...sessions.data, socket.session]
+			: sessions.data,
+		tabs.includes(sessionId) ? tabs : [...tabs, sessionId],
+	);
+	const name = session ? titleOf(session).full : sessionId;
 	useBackFromEnded(sessionId, listed?.state, socket);
 
 	// The list says `kept` only while the session runs; what was seen then still holds once it has ended. A running one that
@@ -668,7 +678,7 @@ export function Workspace({
 	// The window is named by the session in front ("Terminal — build"), so several windows can be told apart.
 	const setTitle = useRef(win?.setTitle);
 	setTitle.current = win?.setTitle;
-	const sessionName = session?.name;
+	const sessionName = session ? name : undefined;
 	useEffect(() => {
 		if (!sessionName) return;
 		setTitle.current?.(sessionName);
@@ -909,7 +919,7 @@ export function Workspace({
 		const listedTab = sessions.data?.find((s) => s.id === id);
 		const asks =
 			listedTab?.state === "running" && (id !== sessionId || askable);
-		if (asks) setCloseAsk({ id, name: listedTab.name });
+		if (asks) setCloseAsk({ id, name: titleOf(listedTab).full });
 		else finishTabClose(id);
 	};
 	// The question goes by what is true now: a tab dragged to another window takes its question along.
@@ -958,8 +968,9 @@ export function Workspace({
 	const killTab = (id: string) => {
 		const listedTab = sessions.data?.find((s) => s.id === id);
 		if (listedTab?.state !== "running") return;
-		setCloseAsk({ id, name: listedTab.name });
+		setCloseAsk({ id, name: titleOf(listedTab).full });
 	};
+	const actions = useSessionActions(sessions.data);
 	const strip = {
 		currentId: sessionId,
 		tabs,
@@ -968,6 +979,14 @@ export function Workspace({
 		onOpen: (id: string) => go(tw.href(`/terminal/${id}`)),
 		onClose: closeTab,
 		onKill: killTab,
+		onAction: (action: "detach" | "forget" | "remove", of: TerminalSession) => {
+			if (action === "detach") actions.detach([of]);
+			else if (action === "forget") actions.forget(of);
+			else {
+				actions.remove(of);
+				finishTabClose(of.id);
+			}
+		},
 		onReorder: reorder,
 		colourOf,
 		newHref: tw.href("/terminal/new"),
@@ -1125,6 +1144,7 @@ export function Workspace({
 				autoCopies={socket.role === "controller"}
 			/>
 			{windowClose}
+			{actions.dialog}
 			{closeAsk ? (
 				<CloseTerminalDialog
 					name={closeAsk.name}

@@ -13,13 +13,14 @@ import { isTransportRefused } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { nameError } from "./names";
 import { PLACES } from "./places";
+import { targetsKey } from "./queries";
 import { SetUpAccessList } from "./SetUpAccessList";
 import { useServers, useServersFeature } from "./servers/queries";
 import { serverState } from "./servers/server-state";
 import { addressOf } from "./servers/words";
 import "@/components/box-chip.css";
 
-export const targetsKey = ["terminal", "targets"] as const;
+export { targetsKey };
 
 /** The target list is grouped by the kind of place; a search field shows from this many targets on. */
 const SEARCH_FROM = 6;
@@ -117,6 +118,8 @@ export function NewSessionDialog({
 				(inContainer || picking?.kind === "server"
 					? picking?.label.slice(0, 60)
 					: undefined),
+			// a typed name stays; the one filled in above gives way to what runs there
+			...(blankToUndefined(name) ? { named: true } : {}),
 			cwd: inContainer ? undefined : blankToUndefined(cwd),
 			command: inContainer ? undefined : blankToUndefined(command),
 		});

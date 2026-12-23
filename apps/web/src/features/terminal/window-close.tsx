@@ -17,6 +17,7 @@ import {
 } from "./CloseTerminalDialog";
 import { killFailure, otherController } from "./close-ask";
 import { sessionsKey } from "./queries";
+import { useSessionTitles } from "./session-info";
 import { useTerminalLists, useTerminalWindow } from "./useTerminalWindow";
 import {
 	ownerOf,
@@ -118,6 +119,7 @@ export function useWindowClose({
 	const { name } = useTerminalWindow();
 	const tabs = useTerminalLists()[name] ?? NO_TABS;
 	const now = useSessionNow(device, current);
+	const titleOf = useSessionTitles(sessions, tabs);
 
 	const ids =
 		current && !tabs.includes(current.id) && current.askable
@@ -178,7 +180,7 @@ export function useWindowClose({
 		return here && session?.state === "running"
 			? {
 					id,
-					name: session.name,
+					name: titleOf(session).full,
 					kept: session.kept,
 					controlledBy: controlledBy ?? ask?.taken[id],
 				}

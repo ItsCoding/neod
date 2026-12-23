@@ -24,6 +24,42 @@ const input = (over: Partial<Parameters<typeof terminalSidebar>[0]> = {}) => ({
 });
 
 describe("terminalSidebar", () => {
+	it("titles an unnamed session by what runs there, the machine under it", () => {
+		const sections = terminalSidebar(
+			input({
+				targets: [HOST, VM("available")],
+				currentId: "aaaaaaaaaa",
+				sessions: [
+					session({
+						id: "aaaaaaaaaa",
+						name: "Session aaaa",
+						named: false,
+						target: "web01",
+						paneCommand: "npm",
+						cwd: "/home/user/site/web",
+						repo: "site",
+					}),
+					session({
+						id: "bbbbbbbbbb",
+						name: "Session bbbb",
+						named: false,
+						target: "web01",
+						lastActivityAt: 1,
+					}),
+				],
+			}),
+		);
+		expect(
+			sections.at(-1)?.items.map((item) => [item.label, item.sub]),
+		).toEqual([
+			["npm · site", "web01"],
+			["web01", undefined],
+		]);
+		expect(sections[0]?.items.find((i) => i.id === "history")?.sub).toBe(
+			"npm · site",
+		);
+	});
+
 	it("starts with the overview (with the session count) and New session", () => {
 		const sections = terminalSidebar(
 			input({
