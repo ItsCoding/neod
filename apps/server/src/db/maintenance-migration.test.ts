@@ -94,7 +94,15 @@ describe("migration 0039_maintenance_vm", () => {
 		runMigrations(db);
 
 		expect(tables()).toContain("maint_vm_check");
-		expect(sql.prepare("select * from setting").all()).toEqual(kept);
+		// the one row an upgrade writes by itself (0094); what was there stays as it was
+		expect(sql.prepare("select * from setting").all()).toEqual([
+			...kept,
+			{
+				key: "backup.keep-since",
+				value: expect.stringMatching(/^\d{13}$/),
+				updated_at: expect.any(Number),
+			},
+		]);
 		expect(
 			sql.prepare("select count(*) from __drizzle_migrations").pluck().get(),
 		).toBe(all.entries.length);
