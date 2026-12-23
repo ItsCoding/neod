@@ -1,4 +1,9 @@
-import type { ContainerRecord, HelperClient, NfsTables } from "@neo/host";
+import type {
+	ContainerRecord,
+	HelperClient,
+	NfsTables,
+	TcpSockets,
+} from "@neo/host";
 import {
 	MOUNT_ROOT,
 	type MountName,
@@ -27,6 +32,7 @@ import {
 	type OverviewState,
 } from "./overview.js";
 import { type ShareGroup, shareGroups } from "./share-groups.js";
+import { nasAddresses, type TcpEntry, TcpLedger } from "./tcp.js";
 import {
 	CHECK_SLACK_MS,
 	type FilesLook,
@@ -77,6 +83,8 @@ export interface SamplerDeps {
 	/** The shares neod has set up. */
 	shares: () => readonly MountName[];
 	nfsTables: () => Promise<NfsTables>;
+	/** `ss`; absent: programs of the host get no network numbers. */
+	tcpSockets?: (nas: readonly string[]) => Promise<TcpSockets>;
 	/** Absent without the `docker` feature: a container keeps its id. */
 	containers?: () => Promise<readonly ContainerRecord[]>;
 	/** `REMEMBER_MAX`, for a test. */
@@ -149,6 +157,9 @@ export class ProcessSampler {
 	#files: (FilesLook & { raw: ProcFilesResult; recorded: boolean }) | null =
 		null;
 	#probes: Probe[] = [];
+	readonly #sockets = new TcpLedger();
+	/** `ss` failed the last time it was asked: said once, not at every look. */
+	#ssDown = false;
 
 	readonly #known = new Map<string, Known>();
 	readonly #details = new Map<string, ProcDetails>();
@@ -250,6 +261,10 @@ export class ProcessSampler {
 		const at = this.#now();
 		const wall = this.#deps.clock();
 		const tables = await this.#deps.nfsTables().catch(() => null);
+		// Beside the helper, not before it: a slow `ss` must not move the look at the processes. The sockets have their
+		// own time: their counts are compared from one listing to the next.
+		const listedAt = this.#now();
+		const listed = this.#listSockets(tables);
 		let sample: ProcSampleResult | null = null;
 		let message = "";
 		try {
@@ -322,6 +337,14 @@ export class ProcessSampler {
 			if (this.#stopped) return;
 		}
 
+		let tcp: TcpEntry | null = null;
+		const listing = await listed;
+		if (this.#stopped) return;
+		if (sample && listing) {
+			tcp = await this.#countSockets(listing, listedAt, sample);
+			if (this.#stopped) return;
+		}
+
 		const network = this.#deps.appNetwork?.() ?? new Map();
 		if (from !== null) {
 			const entry: SamplerEntry = {
@@ -335,6 +358,7 @@ export class ProcessSampler {
 				truncated: sample?.truncated ?? false,
 				files,
 				failed: sample === null || tables === null || filesFailed,
+				tcp,
 			};
 			this.#windows.add(entry);
 			const tick: SamplerTick = {
@@ -373,6 +397,42 @@ export class ProcessSampler {
 			before: this.#latest,
 		});
 		for (const listener of this.#watchers) this.#tell(listener, this.#latest);
+	}
+
+	/** The TCP sockets of the host's network, at every look: the history records what programs send and receive. */
+	async #listSockets(tables: NfsTables | null): Promise<TcpSockets | null> {
+		if (!this.#deps.tcpSockets) return null;
+		try {
+			const listing = await this.#deps.tcpSockets(
+				nasAddresses(tables?.mountinfo ?? ""),
+			);
+			this.#ssDown = false;
+			return listing;
+		} catch (error) {
+			if (!this.#ssDown) this.#deps.onError?.(error);
+			this.#ssDown = true;
+			return null;
+		}
+	}
+
+	#countSockets(
+		listing: TcpSockets,
+		at: number,
+		sample: ProcSampleResult,
+	): Promise<TcpEntry> {
+		const running = new Set(
+			sample.processes
+				.filter((p) => !p.ended)
+				.map((p) => processId(p.pid, p.startTime)),
+		);
+		return this.#sockets.look(
+			listing,
+			at,
+			// a cut list of processes says nothing about one that is not in it
+			(pid, startTime) =>
+				sample.truncated || running.has(processId(pid, startTime)),
+			(inodes) => this.#deps.helper.call("proc.sockets", { inodes }),
+		);
 	}
 
 	/** A listener that throws does not stop the loop or the others; after `stop` nobody is told. */
@@ -585,6 +645,7 @@ export class ProcessSampler {
 					name: c.name,
 					stack: c.stack ?? c.project,
 					service: c.service,
+					hostNetwork: mode === "host",
 					ownNetwork:
 						mode !== undefined &&
 						mode !== "host" &&

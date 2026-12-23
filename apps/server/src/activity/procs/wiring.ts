@@ -40,6 +40,7 @@ export function createProcessOverview(
 		onError: options.onError,
 		shares: () => storage?.shareNames?.() ?? [],
 		nfsTables: () => host.activity.nfsTables(),
+		tcpSockets: (nas) => host.activity.tcpSockets(nas),
 		containers: options.docker ? () => host.docker.containers() : undefined,
 		appNetwork: () => {
 			const networks = new Map<string, { rxBps: number; txBps: number }>();

@@ -10,6 +10,7 @@ import {
 	WRITE_BACK_MS,
 } from "./judge.js";
 import type { ShareGroup } from "./share-groups.js";
+import type { TcpEntry, TcpUse } from "./tcp.js";
 
 /**
  * The looks of the sampler, kept as long as a judgement needs them, and summed into what `judge` reads: the window itself,
@@ -64,6 +65,8 @@ export interface SamplerEntry {
 	files: FilesLook | null;
 	/** A call of the helper failed. */
 	failed: boolean;
+	/** What the TCP sockets moved; null or absent when they were not listed. */
+	tcp?: TcpEntry | null;
 }
 
 export interface Probe {
@@ -102,6 +105,14 @@ export interface WindowRead {
 		string,
 		{ readBytes: number; writeBytes: number; ticks: number }
 	>;
+	/** TCP of the window; see `TcpEntry`. */
+	tcp: {
+		ms: number;
+		/** By `processId`. */
+		processes: Map<string, TcpUse>;
+		nfs: TcpUse | null;
+		partial: boolean;
+	};
 	/** By share label, then by program: the files it had open in the span. */
 	files: Map<string, Map<string, ProgramFile[]>>;
 }
@@ -217,9 +228,37 @@ export class RollingWindows {
 			sharesMs: recent.reduce((n, e) => n + e.sharesMs, 0),
 			window: { shares, programs, partial },
 			processes,
+			tcp: tcpOf(recent),
 			files,
 		};
 	}
+}
+
+/** The TCP bytes of the looks of a window, added up. */
+function tcpOf(entries: readonly SamplerEntry[]): WindowRead["tcp"] {
+	const sum: WindowRead["tcp"] = {
+		ms: 0,
+		processes: new Map(),
+		nfs: null,
+		partial: false,
+	};
+	const add = (to: TcpUse, more: TcpUse) => {
+		to.rx += more.rx;
+		to.tx += more.tx;
+		return to;
+	};
+	for (const { tcp } of entries) {
+		if (!tcp) continue;
+		sum.ms += tcp.ms;
+		sum.partial ||= tcp.partial;
+		if (tcp.nfs) sum.nfs = add(sum.nfs ?? { rx: 0, tx: 0 }, tcp.nfs);
+		for (const [id, use] of tcp.processes)
+			sum.processes.set(
+				id,
+				add(sum.processes.get(id) ?? { rx: 0, tx: 0 }, use),
+			);
+	}
+	return sum;
 }
 
 /** The programs that held something on a share in the span, with all their processes' bytes (see `JudgeProgram`). */

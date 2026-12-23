@@ -45,6 +45,18 @@ interface Share {
 	checks?: number;
 }
 
+/** A TCP socket `ss` lists, and the process that holds it; none: the kernel's. */
+interface Sock {
+	inode: number;
+	pid?: number;
+	/** Bytes a second. */
+	rx?: number;
+	tx?: number;
+	toNas?: boolean;
+	received: number;
+	sent: number;
+}
+
 /** A host that runs while the fake clock does: processes with counters, shares with counters, and what the helper says. */
 function world(options: { maxRemembered?: number } = {}) {
 	/** The true time (the monotonic clock) and how far the wall clock is off it. */
@@ -54,6 +66,9 @@ function world(options: { maxRemembered?: number } = {}) {
 	let ids = 0;
 	const procs: Fake[] = [];
 	const shares: Share[] = [];
+	const sockets: Sock[] = [];
+	/** The addresses `ss` was read with, one entry per listing. */
+	const listings: (readonly string[])[] = [];
 	const calls: { op: string; args: unknown; at: number }[] = [];
 	const state = {
 		down: false,
@@ -77,6 +92,9 @@ function world(options: { maxRemembered?: number } = {}) {
 		releases: 0,
 		networkBroken: false,
 		errors: [] as unknown[],
+		ssDown: false,
+		/** `proc.sockets` says it did not look at every process, and finds nothing. */
+		socketsCut: false,
 		network: new Map<string, { rxBps: number; txBps: number }>(),
 	};
 	let lastSample: ProcSampleResult | null = null;
@@ -94,6 +112,10 @@ function world(options: { maxRemembered?: number } = {}) {
 			s.read += (s.rate ?? 0) * seconds;
 			s.write += 0;
 		}
+		for (const s of sockets) {
+			s.received += (s.rx ?? 0) * seconds;
+			s.sent += (s.tx ?? 0) * seconds;
+		}
 	};
 
 	const tables = (): NfsTables => {
@@ -103,7 +125,7 @@ function world(options: { maxRemembered?: number } = {}) {
 			if (s.device === null) return;
 			const point = `/mnt/neo/${s.name}`;
 			mountinfo.push(
-				`${60 + i} 25 ${s.device} / ${point} rw - nfs4 ${NAS}/${s.name} rw`,
+				`${60 + i} 25 ${s.device} / ${point} rw - nfs4 ${NAS}/${s.name} rw,addr=192.168.1.10`,
 			);
 			mountstats.push(
 				`device ${NAS}/${s.name} mounted on ${point} with fstype nfs4 statvers=1.1`,
@@ -214,6 +236,20 @@ function world(options: { maxRemembered?: number } = {}) {
 						});
 					return result;
 				}
+				if (op === "proc.sockets") {
+					const { inodes } = args as { inodes: number[] };
+					return {
+						found: state.socketsCut
+							? []
+							: sockets.flatMap((s) => {
+									const p = procs.find((x) => x.pid === s.pid);
+									return p && inodes.includes(s.inode)
+										? [{ inode: s.inode, pid: p.pid, startTime: p.start ?? 1 }]
+										: [];
+								}),
+						truncated: state.socketsCut,
+					};
+				}
 				if (state.filesDown) throw new NeoError("INTERNAL", "no");
 				return files((args as { shares: string[] }).shares);
 			}) as never,
@@ -241,6 +277,19 @@ function world(options: { maxRemembered?: number } = {}) {
 		nfsTables: async () => {
 			if (state.tablesDown) throw new Error("no tables");
 			return tables();
+		},
+		tcpSockets: async (nas) => {
+			listings.push(nas);
+			if (state.ssDown) throw new Error("no ss");
+			return {
+				sockets: sockets.map((s) => ({
+					inode: s.inode,
+					received: Math.round(s.received),
+					sent: Math.round(s.sent),
+					nas: s.toNas === true && nas.includes("192.168.1.10"),
+				})),
+				truncated: false,
+			};
 		},
 		containers: async () => {
 			state.containerCalls += 1;
@@ -298,6 +347,12 @@ function world(options: { maxRemembered?: number } = {}) {
 		calls,
 		procs,
 		advance,
+		listings,
+		addSocket(s: Omit<Sock, "received" | "sent">) {
+			const socket = { ...s, received: 0, sent: 0 };
+			sockets.push(socket);
+			return socket;
+		},
 		add,
 		addShare,
 		now: () => now,
@@ -906,6 +961,7 @@ describe("Docker never holds a look up", () => {
 			stack: "immich",
 			service: "immich-server",
 			ownNetwork: true,
+			hostNetwork: false,
 		});
 		w.procs.splice(w.procs.indexOf(immich), 1);
 		await w.advance(60_000);
@@ -1261,5 +1317,170 @@ describe("when something goes wrong in a look", () => {
 		w.sampler.start();
 		await w.advance(30_000);
 		expect(heard).toBe(1);
+	});
+});
+
+describe("TCP of the programs in the host's network", () => {
+	const KIB = 1024;
+	const row = (w: ReturnType<typeof world>, pid: number) =>
+		w.sampled().processes.find((p) => p.pid === pid);
+	/** `caddy` and `sshd` on the host: one socket each. */
+	const served = (w: ReturnType<typeof world>) => {
+		w.add({
+			pid: 100,
+			name: "caddy",
+			scope: { kind: "unit", name: "neo-caddy.service" },
+		});
+		w.add({
+			pid: 101,
+			name: "sshd",
+			scope: { kind: "unit", name: "ssh.service" },
+		});
+		w.addSocket({ inode: 5, pid: 100, rx: 200 * KIB, tx: 100 * KIB });
+		w.addSocket({ inode: 6, pid: 101, tx: 2 * KIB });
+	};
+
+	it("is a rate per process, marked tcp; ss at every look, each socket asked about once", async () => {
+		const w = world();
+		served(w);
+		await watched(w);
+		await w.advance(30_000);
+		expect(row(w, 100)?.net).toEqual({
+			rxBps: 200 * KIB,
+			txBps: 100 * KIB,
+			basis: "tcp",
+		});
+		// too little to ask for by itself: it was asked about with the other
+		expect(row(w, 101)?.net).toEqual({
+			rxBps: 0,
+			txBps: 2 * KIB,
+			basis: "tcp",
+		});
+		expect(w.listings).toHaveLength(w.count("proc.sample"));
+		expect(w.listings[0]).toEqual([]);
+		expect(w.count("proc.sockets")).toBe(1);
+	});
+
+	it("idle: listed every 10 s for the history, and the helper is not asked about quiet sockets", async () => {
+		const w = world();
+		w.add({ pid: 101, name: "sshd" });
+		w.addSocket({ inode: 6, pid: 101, tx: 2 * KIB });
+		w.sampler.start();
+		await w.advance(60_000);
+		expect(w.listings).toHaveLength(7);
+		expect(w.count("proc.sockets")).toBe(0);
+	});
+
+	it("is read with the addresses of the NAS, and what goes there with no process is the kernel's row", async () => {
+		const w = world();
+		w.addShare("photos", { rate: 12 * MIB });
+		w.add({ pid: 1, name: "systemd" });
+		w.addSocket({ inode: 9, toNas: true, rx: 12 * MIB, tx: 100 * KIB });
+		await watched(w);
+		await w.advance(12_000);
+		expect(w.listings.at(-1)).toEqual(["192.168.1.10"]);
+		expect(row(w, 0)).toEqual({
+			pid: 0,
+			startTime: 0,
+			name: "NFS client (kernel)",
+			program: "nfs-client",
+			command: "",
+			user: "",
+			app: { kind: "kernel", name: "Kernel", service: null },
+			kernel: true,
+			cpuPct: 0,
+			rssBytes: 0,
+			readBps: 0,
+			writeBps: 0,
+			net: { rxBps: 12 * MIB, txBps: 100 * KIB, basis: "tcp" },
+			netSharedWith: 0,
+			nas: [],
+		});
+		expect(w.sampled().totalProcesses).toBe(1);
+		expect(w.sampled("nas").processes.map((p) => p.pid)).not.toContain(0);
+	});
+
+	it("leaves containers and machines their exact totals, and gives a container on the host's network its own programs'", async () => {
+		const w = world();
+		const on = (id: string, pid: number, name: string) => {
+			w.add({ pid, name, scope: container(id) });
+			w.addSocket({ inode: pid, pid, rx: 100 * KIB });
+		};
+		on("aaaaaaaaaaaa", 100, "own");
+		on("bbbbbbbbbbbb", 101, "onhost");
+		on("cccccccccccc", 102, "joined");
+		w.add({
+			pid: 103,
+			name: "qemu-system-x86",
+			scope: { kind: "vm", name: "web-01" },
+		});
+		w.addSocket({ inode: 103, pid: 103, rx: 100 * KIB });
+		w.state.containers = [
+			record("aaaaaaaaaaaa", { name: "own" }),
+			record("bbbbbbbbbbbb", {
+				name: "onhost",
+				security: { networkMode: "host" },
+			} as Partial<ContainerRecord>),
+			record("cccccccccccc", {
+				name: "joined",
+				security: { networkMode: "container:abc" },
+			} as Partial<ContainerRecord>),
+		];
+		w.state.network = new Map([
+			["container:own", { rxBps: 7, txBps: 8 }],
+			["vm:web-01", { rxBps: 9, txBps: 10 }],
+		]);
+		await watched(w);
+		await w.advance(30_000);
+		expect(row(w, 100)?.net).toEqual({ rxBps: 7, txBps: 8, basis: "own" });
+		expect(row(w, 101)?.net).toEqual({
+			rxBps: 100 * KIB,
+			txBps: 0,
+			basis: "tcp",
+		});
+		// its sockets are in another container's network: nothing is known of them here
+		expect(row(w, 102)?.net).toBeNull();
+		expect(row(w, 103)?.net).toEqual({ rxBps: 9, txBps: 10, basis: "own" });
+	});
+
+	it("gives no program a number while some moved bytes could be anybody's", async () => {
+		const w = world();
+		served(w);
+		await watched(w);
+		await w.advance(30_000);
+		w.state.socketsCut = true;
+		w.addSocket({ inode: 7, pid: 101, rx: 300 * KIB });
+		await w.advance(3000);
+		expect(row(w, 100)?.net).toBeNull();
+		expect(row(w, 101)?.net).toBeNull();
+		w.state.socketsCut = false;
+		await w.advance(12_000);
+		expect(row(w, 101)?.net).toMatchObject({ rxBps: 300 * KIB, basis: "tcp" });
+	});
+
+	it("goes on without ss, says so once, and counts again when it is back", async () => {
+		const w = world();
+		served(w);
+		w.state.ssDown = true;
+		await watched(w);
+		await w.advance(12_000);
+		expect(row(w, 100)).toMatchObject({ net: null });
+		expect(w.sampled().stale).toBe(false);
+		expect(w.state.errors).toHaveLength(1);
+		w.state.ssDown = false;
+		await w.advance(12_000);
+		expect(row(w, 100)?.net).toMatchObject({ rxBps: 200 * KIB, basis: "tcp" });
+		w.state.ssDown = true;
+		await w.advance(6000);
+		expect(w.state.errors).toHaveLength(2);
+	});
+
+	it("asks the helper nothing about sockets when the processes could not be read", async () => {
+		const w = world();
+		served(w);
+		w.state.down = true;
+		await watched(w);
+		await w.advance(12_000);
+		expect(w.count("proc.sockets")).toBe(0);
 	});
 });

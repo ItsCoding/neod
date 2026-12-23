@@ -170,8 +170,21 @@ test("the mock host answers the scene: immich likely, then nobody, then only req
 		[100, "own", 0],
 		[200, "app", 2],
 		[300, "own", 0],
-		[undefined, undefined, 0],
+		// neod itself is a program of the host: what its own sockets moved
+		[6 * 1024, "tcp", 0],
 	]);
+	expect(row(busy, "caddy")?.net).toEqual({
+		rxBps: 1200 * 1024,
+		txBps: 1200 * 1024,
+		basis: "tcp",
+	});
+	// no socket of it was ever seen
+	expect(row(busy, "dockerd")?.net).toBeNull();
+	// the kernel's connection to the NAS carries what the share is read at
+	expect(row(busy, "NFS client (kernel)")).toMatchObject({
+		pid: 0,
+		net: { rxBps: 12 * 1024 * 1024 + 900 * 1024, basis: "tcp" },
+	});
 	expect(busy.shares.map((s) => s.share)).toEqual([
 		"backups",
 		"media",

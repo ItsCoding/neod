@@ -338,8 +338,16 @@ export const ShareFile = z.object({
 });
 export type ShareFile = z.infer<typeof ShareFile>;
 
+/**
+ * The row of the kernel's own connection to the NAS (`ss` lists it, no process holds it): `program` of the row, and its
+ * name. It is no process: its `pid` and `startTime` are 0.
+ */
+export const NFS_CLIENT_PROGRAM = "nfs-client";
+export const NFS_CLIENT_NAME = "NFS client (kernel)";
+
 export const ProcessUse = z.object({
-	pid: Pid,
+	/** 0 only for the NFS client's row. */
+	pid: Count,
 	startTime: Count,
 	name: z.string(),
 	/** The program it belongs to: the `key` of a share's judgement. All processes of one app with one name have one. */

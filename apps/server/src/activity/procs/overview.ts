@@ -1,6 +1,8 @@
 import {
 	type NasAnswer,
 	NeoError,
+	NFS_CLIENT_NAME,
+	NFS_CLIENT_PROGRAM,
 	PROC_USE_FILES_MAX,
 	PROCESSES_LEASE_MS,
 	PROCESSES_OVERVIEW_MAX,
@@ -41,6 +43,8 @@ export interface ContainerName {
 	stack: string | null;
 	service: string | null;
 	ownNetwork: boolean;
+	/** It is in the host's network: what its programs send is read from their sockets. */
+	hostNetwork?: boolean;
 }
 
 export interface Identity extends Member {
@@ -50,6 +54,14 @@ export interface Identity extends Member {
 }
 
 const HOST: ProcessUse["app"] = { kind: "host", name: "Host", service: null };
+/** The kernel's connection to the NAS: no process, but a row and a program of its own. */
+export const NFS_CLIENT: Identity = {
+	app: { kind: "kernel", name: "Kernel", service: null },
+	program: NFS_CLIENT_PROGRAM,
+	comm: NFS_CLIENT_NAME,
+	described: true,
+	name: NFS_CLIENT_NAME,
+};
 const KERNEL: Identity = {
 	app: { kind: "kernel", name: "Kernel", service: null },
 	program: "kernel",
@@ -100,6 +112,21 @@ export function identify(
 		described: true,
 		name: app.kind === "vm" ? app.name : process.name,
 	};
+}
+
+/**
+ * Whether a process's network is what its own TCP sockets say. Not so inside a container (its totals are the container's,
+ * or its sockets are in a network `ss` does not list), except on the host's network; and not for a machine's qemu, which
+ * has the machine's totals.
+ */
+export function countsTcp(
+	scope: ProcDetails["scope"] | undefined,
+	name: string,
+	container: (id: string) => ContainerName | undefined,
+): boolean {
+	if (scope?.kind === "container")
+		return container(scope.name)?.hostNetwork === true;
+	return !(scope?.kind === "vm" && name.startsWith("qemu"));
 }
 
 export interface OverviewState {
@@ -341,6 +368,11 @@ function rows(
 ): ProcessUse[] {
 	const seconds = (read?.procMs ?? 0) / 1000;
 	const rate = (n: number) => (seconds > 0 ? n / seconds : 0);
+	const tcp = read?.tcp;
+	const tcpNet = (use: { rx: number; tx: number }): ProcessUse["net"] => {
+		const over = (n: number) => (tcp?.ms ? (n * 1000) / tcp.ms : 0);
+		return { rxBps: over(use.rx), txBps: over(use.tx), basis: "tcp" };
+	};
 	const running = sample.processes.filter((p) => !p.ended);
 	const inContainer = new Map<string, number>();
 	for (const p of running) {
@@ -394,6 +426,9 @@ function rows(
 			const net = input.network.get(`vm:${scope.name}`);
 			if (net) row.net = { ...net, basis: "own" };
 		}
+		// A program whose sockets were never looked up has no number, and none has one while bytes could be anybody's.
+		const use = tcp && !tcp.partial ? tcp.processes.get(id) : undefined;
+		if (use && countsTcp(scope, p.name, input.container)) row.net = tcpNet(use);
 		if (!p.kernel) out.push(row);
 		else if (!kernel)
 			kernel = { ...row, name: KERNEL.name, command: "", user: "" };
@@ -406,6 +441,24 @@ function rows(
 		}
 	}
 	if (kernel) out.push(kernel);
+	if (tcp?.nfs)
+		out.push({
+			pid: 0,
+			startTime: 0,
+			name: NFS_CLIENT.name,
+			program: NFS_CLIENT.program,
+			command: "",
+			user: "",
+			app: NFS_CLIENT.app,
+			kernel: true,
+			cpuPct: 0,
+			rssBytes: 0,
+			readBps: 0,
+			writeBps: 0,
+			net: tcpNet(tcp.nfs),
+			netSharedWith: 0,
+			nas: [],
+		});
 	// Holders first, then the busiest: what a long list loses is the least telling.
 	return out.sort(
 		(a, b) =>
