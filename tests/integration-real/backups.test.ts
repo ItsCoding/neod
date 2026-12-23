@@ -96,6 +96,16 @@ function jobIdOf(answer: TrpcAnswer): string {
 	return data.jobId;
 }
 
+/**
+ * A grep that looked and found nothing: exit status 1 and no output. Status 0 is a match; anything else means grep did not
+ * look (a bad option, a path that is not there, no container) and must not pass as "found nothing". A pattern that is not
+ * a fixed string of this file goes in with -F -e: a generated password may begin with "-".
+ */
+function expectNoMatch(args: string[]): void {
+	const { status, out, err } = run(args);
+	expect({ status, out, err }).toEqual({ status: 1, out: "", err: "" });
+}
+
 /** Runs a busybox container on a volume (no network) and returns its output. */
 const inVolume = (volume: string, script: string): string =>
 	run([
@@ -272,22 +282,20 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			expect(sh(`ls ${REPO}/keys`).trim()).not.toBe("");
 			expect(sh(`stat -c %a ${REPO}`).trim()).toBe("700");
 			// the password is in the vault and nowhere else on the host
-			expect(
-				run([
-					"grep",
-					"-rl",
-					password,
-					"/etc/neo",
-					"/var/lib/neo/jobs",
-				]).out.trim(),
-			).toBe("");
-			expect(
-				run([
-					"bash",
-					"-c",
-					`cat /var/lib/neo/neo.db* | grep -ac '${password}'; true`,
-				]).out.trim(),
-			).toBe("0");
+			expectNoMatch([
+				"grep",
+				"-rlF",
+				"-e",
+				password,
+				"/etc/neo",
+				"/var/lib/neo/jobs",
+			]);
+			// through bash for the glob; base64url has nothing a single-quoted string would not hold
+			expectNoMatch([
+				"bash",
+				"-c",
+				`grep -alF -e '${password}' /var/lib/neo/neo.db*`,
+			]);
 			expect(host.api.do("backups.docker.revealPassword", {})).toEqual({
 				password,
 			});
@@ -342,9 +350,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			expect(last?.snapshotId).toBe(point?.snapshotId);
 			expect(last?.bytesAdded).toBeGreaterThan(0);
 			// the job's own files hold no password either
-			expect(
-				run(["grep", "-rl", password, "/var/lib/neo/jobs"]).out.trim(),
-			).toBe("");
+			expectNoMatch(["grep", "-rlF", "-e", password, "/var/lib/neo/jobs"]);
 			// neo's own state is not in the repository
 			const listed = run([
 				"docker",

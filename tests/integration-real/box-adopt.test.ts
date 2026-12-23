@@ -293,13 +293,19 @@ describe.skipIf(skipRealHost)("adding a box", () => {
 		expect(
 			runSecond(["systemctl", "is-active", "neo.service"]).out.trim(),
 		).not.toBe("active");
-		// the private keys never reached it
+		// the private keys never reached it. A worker has all four folders (stage 20 makes /var/lib/neo too) and root reads all
+		// in them, so status 1 and no message is grep having looked everywhere and found nothing.
 		const found = runSecond([
-			"bash",
-			"-c",
-			"grep -rlx -e '-----BEGIN OPENSSH PRIVATE KEY-----' /etc/neo /opt/neo /var/lib/neo /var/tmp 2>/dev/null; true",
-		]).out.trim();
-		expect(found).toBe("");
+			"grep",
+			"-rlx",
+			"-e",
+			"-----BEGIN OPENSSH PRIVATE KEY-----",
+			"/etc/neo",
+			"/opt/neo",
+			"/var/lib/neo",
+			"/var/tmp",
+		]);
+		expect(found).toEqual({ status: 1, out: "", err: "" });
 	});
 
 	it("the same command cannot be used again", () => {
