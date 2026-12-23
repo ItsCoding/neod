@@ -586,6 +586,26 @@ describe("processes.timeline and processes.top", () => {
 		expect(JSON.stringify(written())).not.toContain("secret");
 	});
 
+	test("a newer top of the same session ends the older one; another session's goes on", async () => {
+		const services = {};
+		const mine = caller({ services });
+		const other = caller({
+			services,
+			session: { id: "other", ownerId: "owner-1" },
+		});
+		const [first, theirs, second] = await Promise.allSettled([
+			mine.processes.top(range),
+			other.processes.top(range),
+			mine.processes.top(range),
+		]);
+		expect(first).toMatchObject({
+			status: "rejected",
+			reason: { code: "CONFLICT" },
+		});
+		expect(theirs.status).toBe("fulfilled");
+		expect(second.status).toBe("fulfilled");
+	});
+
 	test("need a session and the feature, and refuse an API token", async () => {
 		const nobody = appRouter.createCaller(signedOut);
 		await expect(nobody.processes.top(range)).rejects.toMatchObject({

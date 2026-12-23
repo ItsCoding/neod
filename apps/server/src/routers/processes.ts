@@ -11,6 +11,7 @@ import { ProcessesService } from "../activity/processes.js";
 import {
 	historyTimeline,
 	historyTop,
+	LatestOnly,
 } from "../activity/procs/history-query.js";
 import type { ProcessOverview } from "../activity/procs/overview.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
@@ -130,25 +131,34 @@ export const processesRouter = router({
 	/** Bars of the recorded history: what moved on each share and on the server's drives. No file names in it. */
 	timeline: authedProcedure
 		.input(ProcessTimelineInput)
-		.query(({ ctx, input }) => {
+		.query(({ ctx, input, signal }) => {
 			forPanel(ctx);
-			return historyTimeline(ctx.deps.db, input, ctx.deps.clock());
+			return historyTimeline(ctx.deps.db, input, ctx.deps.clock(), { signal });
 		}),
 
 	/**
 	 * Who used the most in a span of the history, with the files seen on the shares. Every call is written down with its
 	 * range: one that cannot be written down gets no answer.
+	 *
+	 * A span of days is read piece by piece. A session has one such reading at a time: a newer request ends the older
+	 * one, which fails with CONFLICT.
 	 */
-	top: authedProcedure.input(ProcessHistoryRange).query(({ ctx, input }) => {
-		forPanel(ctx);
-		writeAudit(ctx.deps.db, ctx.deps.clock(), {
-			...auditActor(ctx),
-			action: "processes.history",
-			target: `${new Date(input.from).toISOString()} ${new Date(input.to).toISOString()}`,
-			ip: ctx.ip,
-		});
-		return historyTop(ctx.deps.db, input, ctx.deps.clock());
-	}),
+	top: authedProcedure
+		.input(ProcessHistoryRange)
+		.query(({ ctx, input, signal }) => {
+			forPanel(ctx);
+			writeAudit(ctx.deps.db, ctx.deps.clock(), {
+				...auditActor(ctx),
+				action: "processes.history",
+				target: `${new Date(input.from).toISOString()} ${new Date(input.to).toISOString()}`,
+				ip: ctx.ip,
+			});
+			// One per app, like the other services.
+			ctx.services.historyRuns ??= new LatestOnly();
+			return ctx.services.historyRuns.run(ctx.session.id, signal, (abort) =>
+				historyTop(ctx.deps.db, input, ctx.deps.clock(), { signal: abort }),
+			);
+		}),
 
 	/**
 	 * The process overview: every process with what it reads, writes and holds open on the NAS shares, and who causes

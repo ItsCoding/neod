@@ -9,6 +9,7 @@ import {
 	type HistoryShare,
 	type HistoryUser,
 	type HolderCertainty,
+	NeoError,
 	PROC_USE_FILES_MAX,
 	PROCESS_HISTORY_KEEP_MS,
 	PROCESS_HISTORY_SHARES_MAX,
@@ -22,9 +23,19 @@ import type { Db } from "../../db/open.js";
 /**
  * What the History part asks: bars over time, and who used the most in a span. Sums are made by SQLite; only the rows
  * with files on a share are read one by one. Nothing older than the 7 days is shown, pruned yet or not.
+ *
+ * SQLite answers on the server's one thread, and 7 days of a full history are seconds of work. So a span is read a
+ * slice at a time (`SLICE_MS`), and between two statements everything else gets its turn.
  */
 
 const MINUTE_MS = 60_000;
+const inSlice = "where minute >= ? and minute < ?";
+/** Half an hour of the most rows the history takes is read in about 15 ms; a whole day of them took 650 ms. */
+const SLICE_MS = 30 * MINUTE_MS;
+// ponytail: past this many distinct files of one program on one share, new names are not kept, so "more" is then a floor and
+// a file seen only late is not listed. Without it a full history held 750,000 names, and collecting them stopped the server
+// for a few hundred ms at a time.
+const FILES_COUNTED_MAX = 500;
 /** A program is named for a span only when its likely minutes hold this part of the share's bytes (design 5.4). */
 const REAL_PART_OF_SPAN = 1 / 4;
 
@@ -44,12 +55,32 @@ function minutesOf({ from, to }: { from: number; to: number }, now: number) {
 const all = <T>(db: Db, sql: string, ...args: unknown[]): T[] =>
 	db.$client.prepare(sql).all(...args) as T[];
 
+/** Lets the event loop run: terminals, live views and health checks are answered between two statements. */
+const giveWay = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+export interface HistoryReadOptions {
+	/** Ends the reading with CONFLICT at its next pause. */
+	signal?: AbortSignal;
+	/** For a test. */
+	pause?: () => Promise<void>;
+}
+
+async function breathe({ signal, pause = giveWay }: HistoryReadOptions) {
+	await pause();
+	if (signal?.aborted)
+		throw new NeoError(
+			"CONFLICT",
+			"A newer request for the history took the place of this one",
+		);
+}
+
 /** `step` in minutes; the bars start at the minute of `from`, and the last may be shorter. */
-export function historyTimeline(
+export async function historyTimeline(
 	db: Db,
 	input: ProcessTimelineInput,
 	now: number,
-): ProcessTimeline {
+	options: HistoryReadOptions = {},
+): Promise<ProcessTimeline> {
 	const { start, end, since } = minutesOf(input, now);
 	const stepMs = input.step * MINUTE_MS;
 	const bars: HistoryBar[] = [];
@@ -63,47 +94,53 @@ export function historyTimeline(
 			shares: [],
 		});
 
+	// whole bars, so that none is summed in two pieces
+	const sliceMs = Math.max(1, Math.floor(SLICE_MS / stepMs)) * stepMs;
 	const inBar = "cast((minute - ?) / ? as integer) as bar";
-	const inRange = "where minute >= ? and minute < ?";
-	for (const row of all<{
-		bar: number;
-		minutes: number;
-		seconds: number;
-		disk: number;
-	}>(
-		db,
-		`select ${inBar}, count(*) as minutes, sum(seconds) as seconds, sum(disk_bytes) as disk from process_recorded ${inRange} group by bar`,
-		start,
-		stepMs,
-		since,
-		end,
-	)) {
-		const bar = bars[row.bar];
-		if (!bar) continue;
-		bar.recordedMinutes = row.minutes;
-		bar.recordedSeconds = row.seconds;
-		bar.diskBytes = row.disk;
-	}
-
 	// neod's own checks are named whatever the judgement: neod knows it sent them
 	const requests = "data_ops + list_ops + check_ops";
-	for (const row of all<{ bar: number } & HistoryBar["shares"][number]>(
-		db,
-		`select ${inBar}, share,
-			sum(case when named <> 'nobody' then read_bytes + write_bytes else 0 end) as namedBytes,
-			sum(case when named = 'nobody' then read_bytes + write_bytes else 0 end) as unnamedBytes,
-			sum(case when named <> 'nobody' then ${requests} else neod_checks end) as namedRequests,
-			sum(case when named = 'nobody' then ${requests} - neod_checks else 0 end) as unnamedRequests
-		from share_minute ${inRange} group by bar, share
-		order by bar, namedBytes + unnamedBytes desc, namedRequests + unnamedRequests desc, share`,
-		start,
-		stepMs,
-		since,
-		end,
-	)) {
-		const { bar, ...share } = row;
-		const shares = bars[bar]?.shares;
-		if (shares && shares.length < HISTORY_SHARES_MAX) shares.push(share);
+	for (let slice = start; slice < end; slice += sliceMs) {
+		const from = Math.max(slice, since);
+		const to = Math.min(end, slice + sliceMs);
+		if (from >= to) continue;
+		for (const row of all<{
+			bar: number;
+			minutes: number;
+			seconds: number;
+			disk: number;
+		}>(
+			db,
+			`select ${inBar}, count(*) as minutes, sum(seconds) as seconds, sum(disk_bytes) as disk from process_recorded ${inSlice} group by bar`,
+			start,
+			stepMs,
+			from,
+			to,
+		)) {
+			const bar = bars[row.bar];
+			if (!bar) continue;
+			bar.recordedMinutes = row.minutes;
+			bar.recordedSeconds = row.seconds;
+			bar.diskBytes = row.disk;
+		}
+		for (const row of all<{ bar: number } & HistoryBar["shares"][number]>(
+			db,
+			`select ${inBar}, share,
+				sum(case when named <> 'nobody' then read_bytes + write_bytes else 0 end) as namedBytes,
+				sum(case when named = 'nobody' then read_bytes + write_bytes else 0 end) as unnamedBytes,
+				sum(case when named <> 'nobody' then ${requests} else neod_checks end) as namedRequests,
+				sum(case when named = 'nobody' then ${requests} - neod_checks else 0 end) as unnamedRequests
+			from share_minute ${inSlice} group by bar, share
+			order by bar, namedBytes + unnamedBytes desc, namedRequests + unnamedRequests desc, share`,
+			start,
+			stepMs,
+			from,
+			to,
+		)) {
+			const { bar, ...share } = row;
+			const shares = bars[bar]?.shares;
+			if (shares && shares.length < HISTORY_SHARES_MAX) shares.push(share);
+		}
+		await breathe(options);
 	}
 
 	const first = all<{ first: number | null }>(
@@ -148,65 +185,186 @@ interface Program {
 	nas: Map<string, Held>;
 }
 
-/** Every program that had files on a share in the span, with what it held there. */
-function holdersOf(db: Db, since: number, end: number): Map<string, Program> {
-	const bytesOf = new Map(
-		all<{ minute: number; share: string; bytes: number }>(
+type ShareSum = Omit<HistoryShare, "likely" | "openPrograms">;
+
+interface UserSum {
+	who: Who;
+	processes: number;
+	readBytes: number;
+	writeBytes: number;
+	netBytes: number;
+	minutes: number;
+	command: string | null;
+	/** The bytes of the minute the command is of. */
+	most: number;
+}
+
+/** What the slices add up to. */
+interface Sums {
+	recordedMinutes: number;
+	recordedSeconds: number;
+	shares: Map<string, ShareSum>;
+	users: Map<string, UserSum>;
+	/** Those with files on a share. */
+	programs: Map<string, Program>;
+}
+
+const byProgram = "group by app_kind, app, service, program";
+
+/** One statement each, over the minutes of one slice; slices come oldest first. */
+const STEPS: ((db: Db, from: number, to: number, sums: Sums) => void)[] = [
+	function addRecorded(db, from, to, sums) {
+		const [row] = all<{ minutes: number; seconds: number }>(
 			db,
-			"select minute, share, read_bytes + write_bytes as bytes from share_minute where minute >= ? and minute < ?",
-			since,
-			end,
-		).map((r) => [`${r.minute} ${r.share}`, r.bytes]),
-	);
-	const programs = new Map<string, Program>();
-	const rows = db.$client
-		.prepare(
-			"select minute, app_kind, app, service, program, read_bytes + write_bytes as bytes, nas from process_minute where minute >= ? and minute < ? and nas is not null order by minute",
-		)
-		.iterate(since, end) as IterableIterator<
-		Who & { minute: number; bytes: number; nas: string }
-	>;
-	for (const row of rows) {
-		const key = keyOf(row);
-		let program = programs.get(key);
-		if (!program) {
-			program = { who: row, nas: new Map() };
-			programs.set(key, program);
+			`select count(*) as minutes, total(seconds) as seconds from process_recorded ${inSlice}`,
+			from,
+			to,
+		);
+		sums.recordedMinutes += row?.minutes ?? 0;
+		sums.recordedSeconds += row?.seconds ?? 0;
+	},
+	function addShares(db, from, to, sums) {
+		for (const row of all<ShareSum>(
+			db,
+			`select share,
+				sum(read_bytes) as readBytes,
+				sum(write_bytes) as writeBytes,
+				sum(data_ops + list_ops + check_ops) as requests,
+				sum(neod_checks) as neodChecks,
+				sum(case when named = 'nobody' then read_bytes + write_bytes else 0 end) as unnamedBytes
+			from share_minute ${inSlice} group by share`,
+			from,
+			to,
+		)) {
+			const sum = sums.shares.get(row.share);
+			if (!sum) {
+				sums.shares.set(row.share, row);
+				continue;
+			}
+			sum.readBytes += row.readBytes;
+			sum.writeBytes += row.writeBytes;
+			sum.requests += row.requests;
+			sum.neodChecks += row.neodChecks;
+			sum.unnamedBytes += row.unnamedBytes;
 		}
-		for (const entry of JSON.parse(row.nas) as HistoryNas[]) {
-			let held = program.nas.get(entry.share);
-			if (!held) {
-				held = {
-					certainty: entry.certainty,
-					minutesOpen: 0,
-					likelyShareBytes: 0,
-					likelyOwnBytes: 0,
-					files: new Map(),
-					seen: 0,
-				};
-				program.nas.set(entry.share, held);
+	},
+	function addUsers(db, from, to, sums) {
+		for (const row of all<Who & Omit<UserSum, "who" | "command" | "most">>(
+			db,
+			`select app_kind, app, service, program,
+				max(processes) as processes,
+				sum(read_bytes) as readBytes,
+				sum(write_bytes) as writeBytes,
+				sum(net_rx_bytes + net_tx_bytes) as netBytes,
+				count(*) as minutes
+			from process_minute ${inSlice} ${byProgram}`,
+			from,
+			to,
+		)) {
+			const key = keyOf(row);
+			const sum = sums.users.get(key);
+			if (!sum) {
+				sums.users.set(key, { ...row, who: row, command: null, most: -1 });
+				continue;
 			}
-			held.minutesOpen += 1;
-			if (RANK[entry.certainty] > RANK[held.certainty])
-				held.certainty = entry.certainty;
-			if (entry.certainty === "likely") {
-				held.likelyShareBytes +=
-					bytesOf.get(`${row.minute} ${entry.share}`) ?? 0;
-				held.likelyOwnBytes += row.bytes;
+			sum.processes = Math.max(sum.processes, row.processes);
+			sum.readBytes += row.readBytes;
+			sum.writeBytes += row.writeBytes;
+			sum.netBytes += row.netBytes;
+			sum.minutes += row.minutes;
+		}
+	},
+	function addCommands(db, from, to, sums) {
+		// SQLite takes `command` from the row that has the max()
+		for (const row of all<Who & { command: string; most: number }>(
+			db,
+			`select app_kind, app, service, program, command, max(read_bytes + write_bytes) as most
+			from process_minute ${inSlice} and command is not null ${byProgram}`,
+			from,
+			to,
+		)) {
+			const sum = sums.users.get(keyOf(row));
+			if (!sum || row.most <= sum.most) continue;
+			sum.command = row.command;
+			sum.most = row.most;
+		}
+	},
+	function addHolders(db, from, to, { programs }) {
+		const bytesOf = new Map(
+			all<{ minute: number; share: string; bytes: number }>(
+				db,
+				`select minute, share, read_bytes + write_bytes as bytes from share_minute ${inSlice}`,
+				from,
+				to,
+			).map((r) => [`${r.minute} ${r.share}`, r.bytes]),
+		);
+		const rows = db.$client
+			.prepare(
+				`select minute, app_kind, app, service, program, read_bytes + write_bytes as bytes, nas from process_minute ${inSlice} and nas is not null order by minute`,
+			)
+			.iterate(from, to) as IterableIterator<
+			Who & { minute: number; bytes: number; nas: string }
+		>;
+		for (const row of rows) {
+			const key = keyOf(row);
+			let program = programs.get(key);
+			if (!program) {
+				program = { who: row, nas: new Map() };
+				programs.set(key, program);
 			}
-			held.seen = Math.max(held.seen, entry.files.length + entry.more);
-			entry.files.forEach((file, place) => {
-				const id = `${file.place} ${file.path}`;
-				const known = held.files.get(id);
-				if (!known) held.files.set(id, { file, best: place, count: 1 });
-				else {
-					known.best = Math.min(known.best, place);
-					known.count += 1;
+			for (const entry of JSON.parse(row.nas) as HistoryNas[]) {
+				let held = program.nas.get(entry.share);
+				if (!held) {
+					held = {
+						certainty: entry.certainty,
+						minutesOpen: 0,
+						likelyShareBytes: 0,
+						likelyOwnBytes: 0,
+						files: new Map(),
+						seen: 0,
+					};
+					program.nas.set(entry.share, held);
 				}
-			});
+				held.minutesOpen += 1;
+				if (RANK[entry.certainty] > RANK[held.certainty])
+					held.certainty = entry.certainty;
+				if (entry.certainty === "likely") {
+					held.likelyShareBytes +=
+						bytesOf.get(`${row.minute} ${entry.share}`) ?? 0;
+					held.likelyOwnBytes += row.bytes;
+				}
+				held.seen = Math.max(held.seen, entry.files.length + entry.more);
+				entry.files.forEach((file, place) => {
+					const id = `${file.place} ${file.path}`;
+					const known = held.files.get(id);
+					if (known) {
+						known.best = Math.min(known.best, place);
+						known.count += 1;
+					} else if (held.files.size < FILES_COUNTED_MAX)
+						held.files.set(id, { file, best: place, count: 1 });
+				});
+			}
 		}
+	},
+];
+
+/** The files to name, in the order of a sort that is not run: a week can hold tens of thousands for one program. */
+function foremost<F extends { best: number; count: number }>(
+	files: Iterable<F>,
+): F[] {
+	const top: F[] = [];
+	for (const f of files) {
+		let at = top.length;
+		while (at > 0) {
+			const other = top[at - 1] as F;
+			if ((f.best - other.best || other.count - f.count) >= 0) break;
+			at -= 1;
+		}
+		if (at >= PROC_USE_FILES_MAX) continue;
+		top.splice(at, 0, f);
+		if (top.length > PROC_USE_FILES_MAX) top.pop();
 	}
-	return programs;
+	return top;
 }
 
 /** Shares by certainty; of each the files that stood first in a minute, then those seen most often. */
@@ -218,10 +376,7 @@ function nasOf(program: Program | undefined): HistoryNas[] {
 		)
 		.slice(0, PROCESS_HISTORY_SHARES_MAX)
 		.map(([share, held]) => {
-			const files = [...held.files.values()]
-				.sort((a, b) => a.best - b.best || b.count - a.count)
-				.slice(0, PROC_USE_FILES_MAX)
-				.map((f) => f.file);
+			const files = foremost(held.files.values()).map((f) => f.file);
 			return {
 				share,
 				certainty: held.certainty,
@@ -231,28 +386,18 @@ function nasOf(program: Program | undefined): HistoryNas[] {
 		});
 }
 
-function sharesOf(
-	db: Db,
-	since: number,
-	end: number,
-	holders: ReadonlyMap<string, Program>,
-): HistoryShare[] {
-	const rows = all<Omit<HistoryShare, "likely" | "openPrograms">>(
-		db,
-		`select share,
-			sum(read_bytes) as readBytes,
-			sum(write_bytes) as writeBytes,
-			sum(data_ops + list_ops + check_ops) as requests,
-			sum(neod_checks) as neodChecks,
-			sum(case when named = 'nobody' then read_bytes + write_bytes else 0 end) as unnamedBytes
-		from share_minute where minute >= ? and minute < ? group by share
-		order by readBytes + writeBytes desc, requests desc, share limit ?`,
-		since,
-		end,
-		HISTORY_SHARES_MAX,
-	);
+/** The busiest shares first, each with who is to be named for it and who had files open. */
+function sharesOf({ shares, programs }: Sums): HistoryShare[] {
+	const rows = [...shares.values()]
+		.sort(
+			(a, b) =>
+				b.readBytes + b.writeBytes - (a.readBytes + a.writeBytes) ||
+				b.requests - a.requests ||
+				a.share.localeCompare(b.share),
+		)
+		.slice(0, HISTORY_SHARES_MAX);
 	return rows.map((row) => {
-		const here = [...holders.values()].flatMap((program) => {
+		const here = [...programs.values()].flatMap((program) => {
 			const held = program.nas.get(row.share);
 			return held ? [{ who: program.who, held }] : [];
 		});
@@ -290,84 +435,86 @@ function sharesOf(
 }
 
 /** Programs with files on a share first, then by disk and network bytes; the cut keeps that order. */
-function usersOf(
-	db: Db,
-	since: number,
-	end: number,
-	holders: ReadonlyMap<string, Program>,
-): HistoryUser[] {
-	const where = "from process_minute where minute >= ? and minute < ?";
-	const group = "group by app_kind, app, service, program";
-	const commands = new Map(
-		// SQLite takes `command` from the row that has the max()
-		all<Who & { command: string }>(
-			db,
-			`select app_kind, app, service, program, command, max(read_bytes + write_bytes) as most ${where} and command is not null ${group}`,
-			since,
-			end,
-		).map((r) => [keyOf(r), r.command]),
-	);
-	return all<
-		Who & {
-			processes: number;
-			readBytes: number;
-			writeBytes: number;
-			netBytes: number;
-			minutes: number;
-		}
-	>(
-		db,
-		`select app_kind, app, service, program,
-			max(processes) as processes,
-			sum(read_bytes) as readBytes,
-			sum(write_bytes) as writeBytes,
-			sum(net_rx_bytes + net_tx_bytes) as netBytes,
-			count(*) as minutes
-		${where} ${group}`,
-		since,
-		end,
-	)
-		.map((row) => ({ row, key: keyOf(row) }))
+function usersOf({ users, programs }: Sums): HistoryUser[] {
+	const bytes = (u: UserSum) => u.readBytes + u.writeBytes + u.netBytes;
+	return [...users]
 		.sort(
-			(a, b) =>
-				Number(holders.has(b.key)) - Number(holders.has(a.key)) ||
-				b.row.readBytes +
-					b.row.writeBytes +
-					b.row.netBytes -
-					(a.row.readBytes + a.row.writeBytes + a.row.netBytes) ||
-				a.key.localeCompare(b.key),
+			([a, x], [b, y]) =>
+				Number(programs.has(b)) - Number(programs.has(a)) ||
+				bytes(y) - bytes(x) ||
+				a.localeCompare(b),
 		)
 		.slice(0, HISTORY_USERS_MAX)
-		.map(({ row, key }) => ({
-			app: appOf(row),
-			program: row.program,
-			processes: row.processes,
-			command: commands.get(key) ?? null,
-			readBytes: row.readBytes,
-			writeBytes: row.writeBytes,
-			netBytes: row.netBytes,
-			minutes: row.minutes,
-			nas: nasOf(holders.get(key)),
+		.map(([key, sum]) => ({
+			app: appOf(sum.who),
+			program: sum.who.program,
+			processes: sum.processes,
+			command: sum.command,
+			readBytes: sum.readBytes,
+			writeBytes: sum.writeBytes,
+			netBytes: sum.netBytes,
+			minutes: sum.minutes,
+			nas: nasOf(programs.get(key)),
 		}));
 }
 
-export function historyTop(
+export async function historyTop(
 	db: Db,
 	range: ProcessHistoryRange,
 	now: number,
-): ProcessHistoryTop {
+	options: HistoryReadOptions = {},
+): Promise<ProcessHistoryTop> {
 	const { end, since } = minutesOf(range, now);
-	const [recorded] = all<{ minutes: number; seconds: number }>(
+	const newest = all<{ newest: number | null }>(
 		db,
-		"select count(*) as minutes, total(seconds) as seconds from process_recorded where minute >= ? and minute < ?",
-		since,
+		"select max(minute) as newest from process_recorded where minute < ?",
 		end,
-	);
-	const holders = holdersOf(db, since, end);
-	return {
-		recordedMinutes: recorded?.minutes ?? 0,
-		recordedSeconds: recorded?.seconds ?? 0,
-		shares: sharesOf(db, since, end, holders),
-		users: usersOf(db, since, end, holders),
+	)[0]?.newest;
+	// what is recorded while this reads stays out, so no part of the answer is a minute ahead of another
+	const until = newest == null ? since : newest + MINUTE_MS;
+	const sums: Sums = {
+		recordedMinutes: 0,
+		recordedSeconds: 0,
+		shares: new Map(),
+		users: new Map(),
+		programs: new Map(),
 	};
+	for (let from = since; from < until; from += SLICE_MS)
+		for (const step of STEPS) {
+			step(db, from, Math.min(until, from + SLICE_MS), sums);
+			await breathe(options);
+		}
+	return {
+		recordedMinutes: sums.recordedMinutes,
+		recordedSeconds: sums.recordedSeconds,
+		shares: sharesOf(sums),
+		users: usersOf(sums),
+	};
+}
+
+/** One piece of long work at a time for a key: a newer one ends the one that runs. */
+export class LatestOnly {
+	readonly #running = new Map<string, AbortController>();
+
+	get size(): number {
+		return this.#running.size;
+	}
+
+	/** `work` must end when its signal says so; the caller's own `signal` ends it too. */
+	async run<T>(
+		key: string,
+		signal: AbortSignal | undefined,
+		work: (signal: AbortSignal) => Promise<T>,
+	): Promise<T> {
+		this.#running.get(key)?.abort();
+		const mine = new AbortController();
+		this.#running.set(key, mine);
+		try {
+			return await work(
+				signal ? AbortSignal.any([signal, mine.signal]) : mine.signal,
+			);
+		} finally {
+			if (this.#running.get(key) === mine) this.#running.delete(key);
+		}
+	}
 }

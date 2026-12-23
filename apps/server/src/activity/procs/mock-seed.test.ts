@@ -24,13 +24,13 @@ function seeded(host = "mock") {
 	seedMockHistory(db, { host, now: NOW });
 	const count = (table: string) =>
 		db.$client.prepare(`select count(*) from ${table}`).pluck().get() as number;
-	const top = (from: number, to: number) =>
-		ProcessHistoryTop.parse(historyTop(db, { from, to }, NOW));
+	const top = async (from: number, to: number) =>
+		ProcessHistoryTop.parse(await historyTop(db, { from, to }, NOW));
 	return { db, count, top };
 }
 
 describe("the mock host's seeded history", () => {
-	it("is never made on a real host, and main asks for it with the host it runs on", () => {
+	it("is never made on a real host, and main asks for it with the host it runs on", async () => {
 		for (const host of ["real", "", "Mock"]) {
 			const h = seeded(host);
 			expect(h.count("process_recorded")).toBe(0);
@@ -47,14 +47,14 @@ describe("the mock host's seeded history", () => {
 		expect(main.match(/seedMockHistory\(/g)).toHaveLength(1);
 	});
 
-	it("leaves a history that is there as it is", () => {
+	it("leaves a history that is there as it is", async () => {
 		const h = seeded();
 		const rows = h.count("process_minute");
 		seedMockHistory(h.db, { host: "mock", now: NOW + 60 * MINUTE });
 		expect(h.count("process_minute")).toBe(rows);
 	});
 
-	it("covers the 7 days up to the minute before this one, with a gap", () => {
+	it("covers the 7 days up to the minute before this one, with a gap", async () => {
 		const h = seeded();
 		const { first, last } = h.db.$client
 			.prepare(
@@ -65,13 +65,13 @@ describe("the mock host's seeded history", () => {
 		expect(first).toBeLessThan(NOW - PROCESS_HISTORY_KEEP_MS + MINUTE);
 		// the recorder writes the running minute itself
 		expect(last).toBe(at(0, 14, 29));
-		expect(h.top(at(0, 5, 40), at(0, 6, 20)).recordedMinutes).toBe(0);
-		expect(h.top(at(0, 6, 20), at(0, 7, 0)).recordedMinutes).toBe(40);
+		expect((await h.top(at(0, 5, 40), at(0, 6, 20))).recordedMinutes).toBe(0);
+		expect((await h.top(at(0, 6, 20), at(0, 7, 0))).recordedMinutes).toBe(40);
 	});
 
-	it("has the night's backup named, and the library scan as listings with jellyfin's folder open", () => {
+	it("has the night's backup named, and the library scan as listings with jellyfin's folder open", async () => {
 		const h = seeded();
-		const night = h.top(at(0, 3), at(0, 3, 30));
+		const night = await h.top(at(0, 3), at(0, 3, 30));
 		const share = (name: string) => night.shares.find((s) => s.share === name);
 		expect(share("backups")?.likely).toMatchObject({
 			program: "restic",
@@ -96,27 +96,27 @@ describe("the mock host's seeded history", () => {
 		expect(restic?.nas[0]?.files).toHaveLength(5);
 	});
 
-	it("has quiet minutes with only neod's check, minutes with the shares away and reads nobody is named for", () => {
+	it("has quiet minutes with only neod's check, minutes with the shares away and reads nobody is named for", async () => {
 		const h = seeded();
-		const quiet = h.top(at(0, 1), at(0, 2));
+		const quiet = await h.top(at(0, 1), at(0, 2));
 		for (const share of quiet.shares)
 			expect(share).toMatchObject({
 				readBytes: 0,
 				requests: 60,
 				neodChecks: 60,
 			});
-		const away = h.top(at(1, 16), at(1, 16, 35));
+		const away = await h.top(at(1, 16), at(1, 16, 35));
 		expect([away.recordedMinutes, away.shares]).toEqual([35, []]);
-		const media = h
-			.top(at(0, 9, 16), at(0, 9, 27))
-			.shares.find((s) => s.share === "media");
+		const media = (await h.top(at(0, 9, 16), at(0, 9, 27))).shares.find(
+			(s) => s.share === "media",
+		);
 		expect(media?.unnamedBytes).toBeGreaterThan(0);
 		expect(media?.likely).toBeNull();
-		const bars = historyTimeline(
+		const { bars } = await historyTimeline(
 			h.db,
 			{ from: at(1, 14, 30), to: NOW, step: 20 },
 			NOW,
-		).bars;
+		);
 		expect(bars.some((b) => b.recordedMinutes === 0)).toBe(true);
 	});
 });
