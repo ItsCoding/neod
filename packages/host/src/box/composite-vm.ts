@@ -9,6 +9,10 @@ import type { BoxConnection } from "./connection.js";
 //
 // A machine can be known by one box only: `define` and `defineXml` refuse a name that another box has (or had, while that box is away:
 // the last list of every box is kept, in memory and through `OfflineMachines`).
+//
+// A machine that is defined on two boxes at once (the same UUID: a box that was called gone for good came back with its copy, a restore,
+// a definition made by hand) is started on neither, and is not deleted by its name: a call by name would reach one of them by chance. The
+// owner chooses on Home which one to keep ("Settle", which works per box). A box that is away counts by its last list.
 
 export interface BoxedVmDriver extends VmDriver {
 	/** The driver of one box. Pool and volume calls must say which box (here); calls with a machine name may use either. */
@@ -59,10 +63,11 @@ export interface CompositeVm extends BoxedVmDriver {
 	/** The machines a box had when it was last asked (empty for a box that is not attached): what a removal checks. */
 	known(box: BoxId): Machine[];
 	/**
-	 * The owner said a box that is gone for good does not have this machine any more: its name is no longer held by that box's last list
-	 * (what "Settle this move" does before it defines the original on another box). Nothing is asked of the box.
+	 * The owner said a box that is gone for good does not have this machine any more: the machine (by name or UUID) is no longer held by
+	 * that box's last list (what "Settle this move" does before it defines the original on another box). Nothing is asked of the box; the
+	 * caller makes sure it is offline, and its next answer is the truth again. Returns how to put the entries back (a settle that failed).
 	 */
-	forgetKnown(box: BoxId, name: string): void;
+	forgetKnown(box: BoxId, machine: { name: string; uuid: string }): () => void;
 	/** Where the last lists are kept; set once the database is there (a list that was stored is read when its box is attached). */
 	setOfflineStore(store: OfflineMachines): void;
 	/** Where a box's failures are told (once for each time it starts to fail, not on every list). */
@@ -380,11 +385,79 @@ export function createCompositeVm(o: {
 		return [...mine, ...others.flat()];
 	}
 
+	const labelOf = (box: BoxId): string =>
+		box === "local" ? "box 1" : (attached.get(box)?.link.name ?? "a box");
+
+	/**
+	 * The machines of the other boxes that are the machine `name` of `box` (the same UUID) or carry its name. A box that does not answer
+	 * counts by its last list; nothing is read as "not there" on an error of `box` itself (the call that follows meets that error).
+	 */
+	async function twinsOf(
+		box: BoxId,
+		name: string,
+	): Promise<{ box: BoxId; machine: Machine }[]> {
+		if (attached.size === 0) return [];
+		const own = await driverOf(box)
+			.get(name)
+			.catch(() => null);
+		const found: { box: BoxId; machine: Machine }[] = [];
+		const boxes: BoxId[] = ["local", ...attached.keys()];
+		for (const other of boxes) {
+			if (other === box) continue;
+			const listed =
+				other === "local"
+					? await local.list().catch(() => [] as Machine[])
+					: await listBox(other, attached.get(other) as Attached);
+			for (const m of listed)
+				if (m.name === name || (own !== null && m.id === own.id))
+					found.push({ box: other, machine: m });
+		}
+		return found;
+	}
+
+	/** CONFLICT, in the owner's words, when the machine `name` of `box` is also defined on another box (see the top of this file). */
+	async function assertNoTwin(
+		box: BoxId,
+		name: string,
+		what: "start" | "delete",
+	): Promise<void> {
+		const twins = await twinsOf(box, name);
+		if (twins.length === 0) return;
+		const own = await driverOf(box)
+			.get(name)
+			.catch(() => null);
+		const same = twins.filter((t) => own !== null && t.machine.id === own.id);
+		const running = [
+			...(own && own.state !== "stopped" ? [labelOf(box)] : []),
+			...same
+				.filter((t) => t.machine.state !== "stopped")
+				.map((t) => labelOf(t.box)),
+		];
+		const where = [labelOf(box), ...twins.map((t) => labelOf(t.box))].join(
+			" and ",
+		);
+		const runs =
+			running.length > 0 ? `${name} runs on ${running.join(" and ")}. ` : "";
+		if (same.length > 0)
+			throw new NeoError(
+				"CONFLICT",
+				`${runs}${name} is defined on ${where}: the same machine (UUID ${own?.id}). neod ${what === "start" ? "starts neither" : "deletes neither by its name"} while both are defined. On Home, settle it and choose the one to keep`,
+			);
+		throw new NeoError(
+			"CONFLICT",
+			`A different machine named ${name} is defined on ${twins.map((t) => labelOf(t.box)).join(" and ")} (UUID ${twins[0]?.machine.id}). neod does not ${what} a machine by a name that two boxes use`,
+		);
+	}
+
 	/** What a call to `target` is: the box's own driver, but a new machine is checked against the names of the other boxes. */
 	function scoped(box: BoxId): VmDriver {
 		const target = driverOf(box);
 		return {
 			...target,
+			async power(name, action) {
+				if (action === "start") await assertNoTwin(box, name, "start");
+				await target.power(name, action);
+			},
 			async define(spec) {
 				await assertNameFree(spec.name, box);
 				await target.define(spec);
@@ -417,7 +490,11 @@ export function createCompositeVm(o: {
 		capabilities: () => local.capabilities(),
 		list,
 		get: (name) => byName(name, (d) => d.get(name)),
-		power: (name, action) => byName(name, (d) => d.power(name, action)),
+		async power(name, action) {
+			if (action === "start" && attached.size > 0)
+				await assertNoTwin((await resolve(name)) ?? "local", name, "start");
+			await byName(name, (d) => d.power(name, action));
+		},
 		watch(listener) {
 			listeners.add(listener);
 			subscriptions.set(listener, new Map());
@@ -437,6 +514,8 @@ export function createCompositeVm(o: {
 			await scoped(box).define(spec);
 		},
 		async deleteMachine(name, opts) {
+			if (attached.size > 0)
+				await assertNoTwin((await resolve(name)) ?? "local", name, "delete");
 			await byName(name, (d) => d.deleteMachine(name, opts));
 			owners.delete(name);
 		},
@@ -465,6 +544,7 @@ export function createCompositeVm(o: {
 			local.createVolume(pool, name, capacity, format, opts),
 		deleteVolume: (pool, name) => local.deleteVolume(pool, name),
 		volumeHolders: (pool, volume) => local.volumeHolders(pool, volume),
+		flushPool: (pool, opts) => local.flushPool(pool, opts),
 		resizeVolume: (pool, name, capacity, format) =>
 			local.resizeVolume(pool, name, capacity, format),
 		cloneVolume: (pool, from, to, format) =>
@@ -578,13 +658,30 @@ export function createCompositeVm(o: {
 		},
 		boxes: () => [...attached.keys()],
 		known: (box) => attached.get(box)?.last ?? [],
-		forgetKnown(box, name) {
+		forgetKnown(box, machine) {
+			// The caller checks that the box is offline (the connection's word); a list that the box gives later is the truth again.
 			const entry = attached.get(box);
-			if (!entry) return;
-			entry.last = entry.last.filter((m) => m.name !== name);
-			entry.added.delete(name);
-			if (owners.get(name) === box) owners.delete(name);
+			if (!entry) return () => {};
+			const is = (m: Machine) =>
+				m.name === machine.name || m.id === machine.uuid;
+			const before = entry.last;
+			const gone = before.filter(is);
+			const added = entry.added.get(machine.name);
+			const owner = owners.get(machine.name);
+			entry.last = before.filter((m) => !is(m));
+			const after = entry.last;
+			entry.added.delete(machine.name);
+			if (owner === box) owners.delete(machine.name);
 			offline?.save(box, entry.last);
+			return () => {
+				// a list that came meanwhile is the truth and is kept as it is
+				if (attached.get(box) !== entry || entry.last !== after) return;
+				entry.last = [...after, ...gone];
+				if (added !== undefined) entry.added.set(machine.name, added);
+				if (owner === box && !owners.has(machine.name))
+					owners.set(machine.name, box);
+				offline?.save(box, entry.last);
+			};
 		},
 		helperOf(box) {
 			const helper = attached.get(box)?.helper;
