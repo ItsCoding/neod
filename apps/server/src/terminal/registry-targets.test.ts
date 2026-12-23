@@ -671,6 +671,20 @@ describe("saved servers, one asked alone and the wait between tries", () => {
 		expect(t.registry.get(onA.id)?.state).toBe("running");
 	});
 
+	// the listing of a refused or silent server fails, but the shell runs in this process and can be ended
+	test("a shell neod holds is not forgotten, whatever the server's listing says", async () => {
+		const { t, onA } = await two();
+		t.driver.kept = (id) => id === onA.id;
+		t.down.add(A);
+		await expect(
+			t.registry.remove(onA.id, { forget: true }),
+		).rejects.toMatchObject({
+			code: "RUNNING",
+			message: "neod holds this shell; kill it instead",
+		});
+		expect(t.registry.get(onA.id)?.state).toBe("running");
+	});
+
 	// a tab whose shell ended is told only after its server was asked: the others, dead ones too, must not hold it up
 	test("a fresh look at one server does not wait for the others", async () => {
 		const { t, onA, onB } = await two();

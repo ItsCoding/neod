@@ -544,6 +544,12 @@ export class TerminalRegistry {
 	async remove(id: string, options?: { forget?: boolean }): Promise<void> {
 		const session = this.#require(id);
 		if (session.state === "running") {
+			// a shell in this process: a listing that fails (a refused or silent server) says nothing about it, and kill works
+			if (this.#driver.kept?.(id))
+				throw new TerminalError(
+					"RUNNING",
+					"neod holds this shell; kill it instead",
+				);
 			if (!options?.forget || (await this.#answers(session, id))) {
 				throw new TerminalError(
 					"RUNNING",
