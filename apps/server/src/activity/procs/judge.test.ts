@@ -37,6 +37,7 @@ const program = (
 	writeBytes: 0,
 	writeBytesSpan: o.writeBytes ?? 0,
 	writeOfChildrenSpan: 0,
+	unknownBytes: false,
 	holds,
 	...o,
 });
@@ -93,7 +94,20 @@ const IMMICH = [
 	],
 ];
 
-// The 26 examples of design 3.6, by number.
+/** A log renamed while open: the same fd and position under a new name. */
+const renamed = (below: string): HeldFile => ({
+	fd: 3,
+	mountPoint: "/mnt/neo/media",
+	below,
+	kind: "file",
+	access: "read",
+	append: false,
+	pos: 100 * MB,
+	deleted: false,
+	source: null,
+});
+
+// The 26 examples of design 3.6, by number; from 27 on the cases found in review.
 const TABLE: [number, string, JudgeWindow, unknown][] = [
 	[
 		1,
@@ -382,12 +396,53 @@ const TABLE: [number, string, JudgeWindow, unknown][] = [
 		),
 		[["backups", "neod-check", "nobody", null, ["restic open"]]],
 	],
+	[
+		27,
+		"a film resumed far into the file beside the real reader",
+		window(
+			[photos(60)],
+			[reader("cp", "photos", 38, 38), reader("jellyfin", "photos", 2000, 20)],
+		),
+		[["photos", "data", "likely", null, ["cp likely", "jellyfin possible"]]],
+	],
+	[
+		28,
+		"the resumed film alone, the real reader unseen",
+		window([photos(60)], [reader("jellyfin", "photos", 2000, 20)]),
+		[["photos", "data", "possible", null, ["jellyfin possible"]]],
+	],
+	[
+		29,
+		"a log renamed while open",
+		window(
+			[share("media", { readBytes: 18 * MB })],
+			[
+				program(
+					"tail",
+					[
+						on(
+							"media",
+							file({
+								movedBytes: movedBytes(
+									[renamed("/app.log")],
+									[renamed("/app.log.1")],
+									false,
+								)[0]?.movedBytes,
+							}),
+						),
+					],
+					{ readBytes: 5 * MB },
+				),
+			],
+		),
+		[["media", "data", "possible", null, ["tail possible"]]],
+	],
 ];
 
 describe("judge: the examples of design 3.6", () => {
-	it("has all 26 rows", () => {
+	it("has all 26 rows, and the cases after them", () => {
 		expect(TABLE.map((row) => row[0])).toEqual(
-			Array.from({ length: 26 }, (_, i) => i + 1),
+			Array.from({ length: 29 }, (_, i) => i + 1),
 		);
 	});
 
@@ -548,7 +603,78 @@ describe("judge: the edges", () => {
 
 	it("bytes of ended children never make likely, a moved position or not", () => {
 		expect(certain(one(worker(S, S, S)))).toEqual(["a possible"]);
-		expect(certain(one(worker(S, S, (S * 3) / 4)))).toEqual(["a likely"]);
+		expect(certain(one(worker(S / 4, S, (S * 3) / 4)))).toEqual(["a likely"]);
+		// only its own bytes say how far a position can have moved by traffic
+		expect(certain(one(worker(S / 2 + 1, S, (S * 3) / 4)))).toEqual([
+			"a possible",
+		]);
+	});
+
+	it("a position that moved more than twice the program's bytes was sought", () => {
+		expect(certain(one(worker(S / 2, S / 4)))).toEqual(["a likely"]);
+		expect(certain(one(worker(S / 2 + 1, S / 4)))).toEqual(["a possible"]);
+		const [sought] = judge(one(worker(S, S / 4)));
+		expect(sought?.holders[0]?.moved).toBe(false);
+	});
+
+	it("counts the files that did not jump", () => {
+		const two = program(
+			"a",
+			[
+				on("photos", file({ movedBytes: 50 * S }), file({ movedBytes: S / 4 })),
+				on("media"),
+			],
+			{ readBytes: S / 4 },
+		);
+		const [judgement] = judge(one(two));
+		expect(judgement?.holders[0]).toMatchObject({
+			certainty: "likely",
+			moved: true,
+		});
+	});
+
+	const blind = (pos: number, read = 0) =>
+		program("blind", [on("photos", file({ movedBytes: pos }))], {
+			readBytes: read,
+			unknownBytes: true,
+		});
+
+	it("with unknown bytes a moved position makes at most possible", () => {
+		expect(certain(one(blind(S)))).toEqual(["blind possible"]);
+		expect(certain(one(blind(S / 4)))).toEqual(["blind possible"]);
+		expect(certain(one(blind(S / 4 - 1)))).toEqual(["blind open"]);
+		// what is known of them is only a part: it never fits
+		expect(certain(one(blind(0, S)))).toEqual(["blind possible"]);
+	});
+
+	const beside = (other: JudgeProgram, a: JudgeProgram) =>
+		window([share("photos", { readBytes: S })], [other, a]);
+
+	it("a holder with unknown bytes stops fits from naming anybody likely", () => {
+		expect(certain(beside(blind(0), still(S)))).toEqual([
+			"a possible",
+			"blind open",
+		]);
+	});
+
+	it("a mover is likely beside a moved position of unknown bytes only twice as far", () => {
+		expect(certain(beside(blind(S / 2), worker(S / 4, S)))).toEqual([
+			"a possible",
+			"blind possible",
+		]);
+		expect(certain(beside(blind(S / 4), worker(S / 2, S)))).toEqual([
+			"a likely",
+			"blind possible",
+		]);
+	});
+
+	it("does not say that holders with unknown bytes were idle", () => {
+		expect(said(one(blind(0)))).toEqual([
+			["photos", "data", "nobody", null, ["blind open"]],
+		]);
+		expect(said(beside(blind(0), still(1)))).toEqual([
+			["photos", "data", "nobody", "no-fit", ["a open", "blind open"]],
+		]);
 	});
 
 	it("with holders missing from the look, only a moved position makes likely", () => {

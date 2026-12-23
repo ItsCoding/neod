@@ -59,6 +59,11 @@ export interface JudgeProgram {
 	writeBytes: number;
 	writeBytesSpan: number;
 	writeOfChildrenSpan: number;
+	/**
+	 * Its bytes are not all known (`io` of one of its processes not read, or the last look was long ago, so that they
+	 * cover more time than the share's): the four numbers above are not the whole, and a moved position proves little.
+	 */
+	unknownBytes: boolean;
 	/** The shares it had something open on in the span, one entry per share. */
 	holds: { share: string; files: JudgeFile[] }[];
 }
@@ -83,6 +88,9 @@ export interface MovedFile {
 /**
  * A path that is open several times counts once, with the largest movement, reading and writing apart. For the files of
  * one process, and again for those of all processes of one program.
+ *
+ * Call it for one share group at a time: a path says nothing about its share, and two binds can show the same one. What
+ * merges wrongly (that, and the deleted files of one mount, which have no path) only counts too little.
  */
 export function oncePerPath(files: readonly MovedFile[]): MovedFile[] {
 	const paths = new Map<
@@ -115,7 +123,8 @@ export function oncePerPath(files: readonly MovedFile[]): MovedFile[] {
  * The forward movement of each file of one process between two looks: the same fd, mount point and path. `before` is what
  * the process held at the previous look (empty: nothing), null when there was no such look. `partial`: that look was
  * truncated or did not list all of the process's files, so a file not in it need not be new. A new file counts from 0,
- * unless opened to append; so does not one that is deleted, as its path is gone and it may be an old one.
+ * unless opened to append; so does not one that is deleted, as its path is gone and it may be an old one. A look long
+ * after the one before is no look before (null): the movement would cover more time than the share's bytes.
  */
 export function movedBytes(
 	before: readonly HeldFile[] | null,
@@ -178,6 +187,13 @@ function filesOn(
 	return open.length > 0 || files.length === 0 ? open : null;
 }
 
+/**
+ * Whether a file's movement can be traffic of the program that holds it: a position that moved much further than the
+ * program's own bytes was sought (a resumed film, the end of an archive, a renamed or inherited descriptor).
+ */
+export const couldBeTraffic = (moved: number, ownBytes: number): boolean =>
+	moved <= RIVAL * ownBytes;
+
 interface Named {
 	certainty: "likely" | "possible";
 	moved: boolean;
@@ -208,9 +224,15 @@ function judgeWay(
 			(f) =>
 				f.kind === "file" && (f.access === way || f.access === "readwrite"),
 		);
-		const m = usable.reduce((sum, f) => sum + moved(f), 0);
-		const worked = m >= S * REAL_PART && b >= S * REAL_PART;
+		const unknown = program.unknownBytes;
+		// With unknown bytes no jump can be told from traffic, and nothing is concluded from the movement beyond "possible".
+		const counted = usable.filter(
+			(f) => unknown || couldBeTraffic(moved(f), own),
+		);
+		const m = counted.reduce((sum, f) => sum + moved(f), 0);
+		const worked = !unknown && m >= S * REAL_PART && b >= S * REAL_PART;
 		const fits =
+			!unknown &&
 			S >= BYTES_FLOOR &&
 			own >= S * FIT[0] &&
 			own <= S * FIT[1] &&
@@ -225,7 +247,10 @@ function judgeWay(
 				worked,
 				fits,
 				weak: b >= S * WEAK_PART,
-				movedNow: usable.some((f) => f.movedBytes > 0),
+				movedNow: counted.some((f) => f.movedBytes > 0),
+				unknown,
+				// Movement alone, as far as a mover's: it could be the one.
+				blindMover: unknown && m >= S * REAL_PART,
 			},
 		];
 	});
@@ -234,7 +259,11 @@ function judgeWay(
 	const [first, next] = movers;
 	let likely: { key: string; certainty: "likely" | "possible" } | null = null;
 	if (first) {
-		const clear = !next || first.m >= RIVAL * next.m;
+		const rival = Math.max(
+			next?.m ?? 0,
+			...rows.filter((r) => r.blindMover).map((r) => r.m),
+		);
+		const clear = first.m >= RIVAL * rival;
 		// Bytes that may be an ended child's make at most "possible".
 		const owned = first.own >= S * REAL_PART;
 		const outdone = rows.some(
@@ -242,7 +271,7 @@ function judgeWay(
 		);
 		if (clear && owned && !outdone)
 			likely = { key: first.key, certainty: "likely" };
-	} else if (!window.partial) {
+	} else if (!window.partial && !rows.some((r) => r.unknown)) {
 		const sole = rows.find(
 			(r) => r.fits && !rows.some((o) => o !== r && o.b >= r.own / RIVAL),
 		);
@@ -253,7 +282,7 @@ function judgeWay(
 		const certainty =
 			r.key === likely?.key
 				? likely.certainty
-				: r.worked || r.fits || r.weak
+				: r.worked || r.fits || r.weak || r.blindMover
 					? "possible"
 					: null;
 		if (certainty)
@@ -325,15 +354,17 @@ function judgeShare(share: JudgeShare, window: JudgeWindow): ShareJudgement {
 	const best = holders[0]?.holder.certainty;
 	const named = best === "likely" || best === "possible" ? best : "nobody";
 	let reason: ShareJudgement["reason"] = null;
-	if (named === "nobody" && (traffic === "data" || traffic === "requests"))
-		reason =
-			holders.length === 0
-				? "nobody-open"
-				: holders.every(
-							({ program: p }) => p.readBytes === 0 && p.writeBytesSpan === 0,
-						)
-					? "idle"
-					: "no-fit";
+	if (named === "nobody" && (traffic === "data" || traffic === "requests")) {
+		const busy = holders.some(
+			({ program: p }) => p.readBytes > 0 || p.writeBytesSpan > 0,
+		);
+		const unknown = holders.some(({ program: p }) => p.unknownBytes);
+		// Only what was seen is said: not "nobody" after a partial look, not "idle" without the bytes.
+		if (holders.length === 0)
+			reason = "nobody-open";
+		else if (busy) reason = "no-fit";
+		else if (!unknown) reason = "idle";
+	}
 	return {
 		share: share.share,
 		traffic,
