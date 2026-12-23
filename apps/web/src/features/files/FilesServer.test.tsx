@@ -848,6 +848,24 @@ describe("a saved server that was changed", () => {
 	});
 });
 
+describe("a server's places", () => {
+	it("link to the server they are of, and to its session", async () => {
+		for (const extra of ["", `&session=${SESSION}`]) {
+			const view = await open(`/files?server=${SRV}${extra}`, "phone");
+			const places = await within(view.frame).findByRole("list", {
+				name: "Places",
+			});
+			const link = await within(places).findByRole("link", {
+				name: /web-02 \(\/\)/,
+			});
+			expect(link.getAttribute("href")).toBe(
+				`/files?server=${SRV}&path=%2F${extra}`,
+			);
+			view.unmount();
+		}
+	});
+});
+
 describe("small truths", () => {
 	it("goes on by the server itself for what still runs when the session ends", async () => {
 		const user = userEvent.setup();

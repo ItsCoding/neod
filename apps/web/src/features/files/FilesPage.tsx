@@ -529,6 +529,15 @@ function FilesScreens({
 			.filter((name): name is string => name != null)
 			.map(baseName)
 			.join(" and ");
+	const placeHref = (to: string) =>
+		filesAddress({
+			instance,
+			target,
+			server,
+			session,
+			path: to,
+			split: shown.current.split,
+		});
 	const screens = (
 		address?: string,
 		saved?: Extract<ServerPlace, { status: "ready" }>,
@@ -565,18 +574,8 @@ function FilesScreens({
 					<>
 						{banner}
 						<PlacesScreen
-							onOpen={(to) =>
-								router.history.replace(
-									filesAddress({
-										instance,
-										target,
-										server,
-										session,
-										path: to,
-										split: shown.current.split,
-									}),
-								)
-							}
+							hrefOf={placeHref}
+							onOpen={(to) => router.history.replace(placeHref(to))}
 							onServer={openServer}
 						/>
 					</>

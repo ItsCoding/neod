@@ -256,9 +256,12 @@ function ServersList({ onOpen }: { onOpen: (id: string) => void }) {
  * long press or a middle click means what it says.
  */
 export function PlacesScreen({
+	hrefOf,
 	onOpen,
 	onServer,
 }: {
+	/** The address of a folder of this place, for a link opened apart. */
+	hrefOf: (path: string) => string;
 	onOpen: (path: string) => void;
 	/** Opens a saved server; the list of them is under this server's own places only. */
 	onServer?: (id: string) => void;
@@ -296,7 +299,7 @@ export function PlacesScreen({
 					{place.available ? (
 						<a
 							className="fb-place-row"
-							href={filesAddress({ path: place.path })}
+							href={hrefOf(place.path)}
 							onClick={(event) => {
 								event.preventDefault();
 								onOpen(place.path);
