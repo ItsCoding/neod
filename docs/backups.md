@@ -30,9 +30,11 @@ started goes after 7 days.
 
 Backups are removed by the clean-up that follows a backup of the same item, so one whose time is over goes with the next backup.
 Changing a choice removes nothing at that moment; the dialog says when a choice lets a backup go soon. **Delete** removes any
-backup, a kept one too. A backup that failed cannot be kept: what it left in the repository goes like any other after its time,
-and you can delete it from its row. Plain-folder machine backups on a share the machine no longer backs up to are not cleaned
-up, and their rows name no date.
+backup, a kept one too. A backup that failed cannot be kept. Of a stack, a folder, another server or neod, what it left in the
+repository goes like any other after its time, and you can delete it from its row. Of a machine there is nothing to delete
+there: neod removes what a failed backup leaves behind; after an interrupted one a snapshot can stay, and Home says so.
+A clean-up works on the share the latest backup went to (the repository's, once backups go there). Plain-folder machine
+backups on any other share are not cleaned up, and their rows name no date.
 
 ## Backups before an automatic update
 
@@ -67,7 +69,8 @@ notes.
 Notes and choices live in neod's database, not in the repository:
 
 - After a **restore of neod in place**, and after a **rollback with the database copy**, neod takes the notes and choices that
-  are missing over from the database it replaced.
+  are missing over from the database it replaced. While a restore of neod runs, a note or choice cannot be changed: set it
+  afterwards. A note typed into **Back up now** at that moment is lost with the replaced database.
 - After a restore of neod on a **new server** there is nothing to take them from: those made since that backup are gone, and the
   backups they belonged to follow the normal rule again.
 - A release of neod **older than this feature ignores notes and choices**. While you run one, its own rule can remove a backup
