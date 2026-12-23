@@ -1764,6 +1764,27 @@ describe("the Docker tools with a second box", () => {
 		);
 	});
 
+	test("container_logs says above the lines that a log broke off", async () => {
+		far.logs = (ids, _opts, onLine) => {
+			const done = (async () => {
+				for (const at of [1, 2, 3])
+					onLine({
+						container: ids[0] as string,
+						stream: "stdout",
+						at,
+						text: `line ${at}`,
+					});
+				throw new NeoError("UNAVAILABLE", "The connection to box-2 was lost.");
+			})();
+			done.catch(() => {});
+			return { stop() {}, done, started: Promise.resolve() };
+		};
+		const text = await call("container_logs", { container: "uptime-web-1" });
+		expect(text).toMatch(
+			/The connection to box-2 was lost\. The log may not be complete\.[\s\S]*line 1[\s\S]*line 3/,
+		);
+	});
+
 	test("a name on this server and on the box asks which box; naming one settles it", async () => {
 		const near = (await h.host.docker.containers({ all: true }))[0];
 		const list = await far.containers({ all: true });

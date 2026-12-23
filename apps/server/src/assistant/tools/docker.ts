@@ -919,7 +919,12 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 						(found.box ?? "local") === "local"
 							? ""
 							: `Container on ${(await boxLabels(ctx))(found.box)}.\n`;
-					return `${where}${formatLogs(read.lines, scrub, keys)}`;
+					// a box that broke off, or started late: the lines there are must not pass for the whole log
+					const partly =
+						read.problems.length > 0
+							? `${read.problems.join(". ").replace(/\.$/, "")}. The log may not be complete.\n`
+							: "";
+					return `${where}${partly}${formatLogs(read.lines, scrub, keys)}`;
 				}),
 		});
 
