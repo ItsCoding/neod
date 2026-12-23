@@ -1038,10 +1038,11 @@ export class StackService {
 					);
 				const box = input.box && input.box !== "local" ? input.box : null;
 				if (box) await this.checkBoxCreate(box, input, seeds !== undefined);
-				else if ((await this.containersByProject()).has(input.name))
+				// a name of this server is taken for an app of a box too: its logs and its disk use are told apart by it
+				if ((await this.containersByProject()).has(input.name))
 					throw new NeoError(
 						"CONFLICT",
-						`a compose project named ${input.name} already runs; pick another name`,
+						`a compose project named ${input.name} already runs${box ? ` on ${this.opts.boxes?.thisName()}` : ""}; pick another name`,
 					);
 				const id = newJobId();
 				const source = await this.checkedSource(input.source, input.name);
@@ -1050,12 +1051,8 @@ export class StackService {
 					name: input.name,
 					source,
 				});
-				// the folder of a stack on another box is made there, by its first apply
-				if (
-					!box &&
-					source.kind !== "directory" &&
-					existsSync(layout.projectDir)
-				)
+				// (the folder of a stack on another box is made there, by its first apply)
+				if (source.kind !== "directory" && existsSync(layout.projectDir))
 					throw new NeoError(
 						"CONFLICT",
 						`The folder ${layout.projectDir} already exists`,

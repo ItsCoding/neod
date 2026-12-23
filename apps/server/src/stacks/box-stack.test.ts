@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -309,6 +309,23 @@ describe("a stack on another box", () => {
 			code: "CONFLICT",
 		});
 		expect(service().store.byName("uptime")).toBeNull();
+	});
+
+	// the log view and Disk know a compose project by its name: this server's and an app of a box must not share one
+	test("a name of a compose project or a folder of this server is refused at create", async () => {
+		await expect(service().create(boxInput("jellyfin"))).rejects.toMatchObject({
+			code: "CONFLICT",
+			message:
+				"a compose project named jellyfin already runs on neo-host; pick another name",
+		});
+		mkdirSync(join(t.h.dirs.projects, "old"), { recursive: true });
+		t.stacks.deps.roots.projects = join(t.stacks.base, "projects");
+		await expect(service().create(boxInput("old"))).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: `The folder ${join(t.h.dirs.projects, "old")} already exists`,
+		});
+		expect(service().store.byName("jellyfin")).toBeNull();
+		expect(service().store.byName("old")).toBeNull();
 	});
 
 	test("what comes later is refused, and nothing happens here or there", async () => {
