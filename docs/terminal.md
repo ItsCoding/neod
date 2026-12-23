@@ -14,16 +14,24 @@ in it:
 | a program runs, in a Git repository | `program · repository`: `npm · site` | the machine's name |
 | a program runs elsewhere | `program · folder`: `htop · log` | the machine's name |
 
-- Each session gets a number when neod first has it: the smallest one no other running session of that machine has. It
-  keeps that number, so starting a program or ending another session never moves a name from one session to another.
-- A program's title carries the number only when another session on the same machine has the same title: `npm · site 2`.
+- Each session gets a number when neod first has it: the smallest one no other running session of that machine has. The
+  number of a running session never changes. A session that had ended and is listed again keeps its number, unless a
+  running one has it by then: it then gets a free one.
+- Where a name you gave is the same as the title a waiting shell would get, the shell shows a higher number that no other
+  waiting shell there has.
+- A program's title says the number only while another session of that machine (an ended one still in the list counts too)
+  runs the same program in the same repository or folder. The two must be told apart, so each shows its number, and number
+  1 is left out: the one with the higher number shows it from then on (`npm · site 2`), also when it had the plain
+  `npm · site` alone before. The plain title is then the other one's.
 - A tab has one line. When two open tabs would have the same title, the machine's name is added: `npm · site · dev-box`.
   Where that does not tell them apart (a waiting shell and an ended one with its old number), the newer gets another number.
+  A notification does the same among the running sessions.
 - The program is the name tmux knows it by (`node`, `python3`), not the command you typed.
 - A shell kept by neod (a container, a server without tmux) shows only the machine's name: neod cannot see what runs there.
 - Sessions from before this existed count as named by you, unless their name is one neod made up ("Session ab12", or the
   machine's, container's or server's name, with or without a number). So if the machine was renamed since, their old name
-  stays as if you had given it. They get their number when they are next listed, oldest first.
+  stays as if you had given it. Those that still run get their number when they are next listed, oldest first; those that
+  had ended get one with the update.
 
 The same titles are used for the window's title and in notifications.
 
@@ -33,7 +41,8 @@ In the same ssh call that lists the sessions, neod looks for a `.git` in each pa
 200 sessions). It runs no `git`, opens no second connection and signs in no more often. The list is printed before the look,
 so whatever happens to the look (a dead network mount, a machine with no process left, the call's time limit) the list is
 what tmux said. A look that does not return is left behind after 2 seconds. After a look that did not finish, that target is
-listed without one for 10 minutes, then 20, 40 and so on up to a day, until one finishes.
+listed without one for 10 minutes, then 20, 40 and so on up to a day, until one finishes. A call that fails before the
+list is out pauses the look too, but does not make the pause longer.
 
 ## Menus
 
