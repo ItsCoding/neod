@@ -130,7 +130,8 @@ on box-2 is not answering yet." (with your box's name). A box without Docker by 
   policy to drop, and it stays so when Docker is stopped. Do not run `neo-docker-firewall.sh remove` while the policy is `DROP`:
   its rules are what lets the machines through, so removing them cuts the machines off. Stopping the unit
   `neo-docker-firewall` changes no rule. If Docker has to go, then run `sudo systemctl disable --now docker.service docker.socket`,
-  put `NEO_DOCKER=0` into `/etc/neo/neo.env` (otherwise the next update starts it again) and reboot the box.
+  change the line `NEO_DOCKER=1` in `/etc/neo/neo.env` to `NEO_DOCKER=0` (add the line if there is none; otherwise the next update
+  starts Docker again) and reboot the box.
 - **What this means for safety.** The agent's account on the second box is in the group `docker`, which is the same as root on
   that computer. **Whoever controls the first box can get root on the second.**
 - **Address ranges.** A box you add now gets the Docker address ranges of the first box. A box added earlier gets the defaults.
@@ -138,8 +139,10 @@ on box-2 is not answering yet." (with your box's name). A box without Docker by 
   `NEO_DOCKER_PROXY_SUBNET` and `NEO_DOCKER_LAN_SUBNET` into `/etc/neo/neo.env` on the second box before you update.
 - **A second box without Docker.** Put `NEO_DOCKER=0` into `/etc/neo/neo.env` on the second box before the update (for a new
   box, add `--no-docker` to the end of the setup command). This works after a failed try too: the next run takes the agent's
-  account out of the group `docker` again. If you remove Docker from the box, the next update records `NEO_DOCKER=0` as well;
-  delete that line if a later update should install it again.
+  account out of the group `docker` again. If `neo.env` already has a line `NEO_DOCKER=1` (the try got as far as installing
+  Docker), change that line to `NEO_DOCKER=0` instead of adding a second one: the first line counts. If you remove Docker from
+  the box, `docker-ce-cli` included, the next update records `NEO_DOCKER=0` as well; while the `docker` command is still there,
+  set `NEO_DOCKER=0` yourself. Delete that line if a later update should install Docker again.
 - **Docker you installed yourself** is used as it is when it is 28.0 or newer with Compose 2.33 or newer; older versions
   (Debian's `docker.io` among them) make the update fail. neod adds log rotation and address ranges to
   `/etc/docker/daemon.json` where they are missing and then restarts Docker: without `live-restore` your containers stop, and
