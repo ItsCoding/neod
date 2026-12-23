@@ -11,9 +11,17 @@ container on the host's network) counts **TCP only**: neod lists the host's TCP 
 root helper says which process holds one.
 
 - Not counted: UDP (Tailscale's own tunnel, DNS, QUIC) and a connection that opened and closed between two looks.
-- The helper is asked whose a socket is once sockets nobody is known for moved 64 KiB between two looks. A program that
-  moves less than that may show no number.
-- While it cannot tell whose some moved bytes are (it could not look at every process in time), no program gets a number.
+- The helper is asked whose a socket is once sockets nobody is known for moved 64 KiB between two looks.
+- While it cannot tell whose 64 KiB or more of moved bytes are (it could not look at every process in time), no program
+  gets a number. It is then not asked again for a minute. In the history such looks are left out, so a figure can be low.
+- A number can be lower than the truth without any mark. Under 64 KiB of unknown sockets together is given to nobody, so
+  a program that moves little may show no number. So is what a connection moved that no process held when the helper
+  looked; while it keeps moving, the helper is asked again after a minute.
+- A connection held by several processes counts for the youngest one: a shell or helper that a server started and that
+  holds the server's connection too gets all of it.
+- A program with a network of its own, other than a container or virtual machine with exact totals, shows no number
+  (for example a service with a private network, or a container that joins another container's network).
+- Traffic inside the server counts on both ends: Caddy and neod, or `docker-proxy` and its container.
 - The kernel's own connection to the NAS belongs to no process: it is the row **NFS client (kernel)**.
 - Addresses of connections are not shown, not stored and not logged.
 
