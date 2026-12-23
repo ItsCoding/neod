@@ -221,17 +221,18 @@ prepare_network() {
 		# ifupdown: the stanza of the interface (or of the bridge it belongs to)
 		local stanza
 		stanza="$(awk -v i="$iface" '$1=="iface" && $2==i {on=1; print; next} $1=="iface" || $1=="auto" || $1=="allow-hotplug" {on=0} on {print}' "$(p /etc/network/interfaces)")"
-		if printf '%s\n' "$stanza" | grep -Eq '^iface[[:space:]]+[^[:space:]]+[[:space:]]+inet[[:space:]]+static'; then
+		# no pipes: under pipefail a reader that stops at its first match fails the writer (a static host read as dhcp)
+		if grep -Eq '^iface[[:space:]]+[^[:space:]]+[[:space:]]+inet[[:space:]]+static' <<<"$stanza"; then
 			mode=static
-			addr="$(printf '%s\n' "$stanza" | awk '$1=="address" {print $2; exit}')"
+			addr="$(awk '$1=="address" {print $2; exit}' <<<"$stanza")"
 			local m
-			m="$(printf '%s\n' "$stanza" | awk '$1=="netmask" {print $2; exit}')"
+			m="$(awk '$1=="netmask" {print $2; exit}' <<<"$stanza")"
 			if [ -n "$m" ] && [[ "$addr" != */* ]]; then
 				prefix="$(prefix_of "$m")" || conv_die "the netmask $m of $iface is not a netmask"
 				addr="$addr/$prefix"
 			fi
-			gw="$(printf '%s\n' "$stanza" | awk '$1=="gateway" {print $2; exit}')"
-			dns="$(printf '%s\n' "$stanza" | awk '$1=="dns-nameservers" {print $2; exit}')"
+			gw="$(awk '$1=="gateway" {print $2; exit}' <<<"$stanza")"
+			dns="$(awk '$1=="dns-nameservers" {print $2; exit}' <<<"$stanza")"
 		fi
 	fi
 	if [ "$mode" = static ]; then

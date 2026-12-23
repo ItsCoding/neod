@@ -163,6 +163,18 @@ describe("prepare: the network", () => {
 		);
 	});
 
+	// under pipefail a `grep -q` that stops at its first match fails the pipeline once the writer is still writing: the host read as dhcp
+	test("ifupdown with a long static stanza is still static", () => {
+		h = new Host({ nmcli: false });
+		h.put(
+			"etc/network/interfaces",
+			`iface enp0s2 inet static\n    address 192.168.1.20/24\n    gateway 192.168.1.1\n${"    up true\n".repeat(20_000)}`,
+		);
+		const r = prepare();
+		expect(r.status, r.stderr).toBe(0);
+		expect(h.read("etc/neo/preboot/net.env")).toContain("MODE=static");
+	});
+
 	test("ifupdown with a static stanza and a netmask", () => {
 		h = new Host({ nmcli: false });
 		h.put(
