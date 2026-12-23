@@ -1,0 +1,340 @@
+import {
+	type BoxId,
+	FirmwareFingerprint,
+	NeoError,
+	type OriginalState,
+	type OriginalView,
+	type OriginalVolume,
+} from "@neo/shared";
+import { eq } from "drizzle-orm";
+import { z } from "zod";
+import type { Db } from "../db/open.js";
+import { machineOriginal, setting } from "../db/schema.js";
+
+// The originals of the machines that were moved to another box (second box, phase 2, milestone 3).
+//
+// A move undefines the machine on its first box and keeps what libvirt keeps beside the definition: the disks, the UEFI variables and the
+// TPM state. Nothing defines that machine there any more, so nothing that works out "who uses this volume" from the definitions can know the
+// disks are in use. This row is what says so. It holds, for as long as it exists, the name, the UUID and the volumes of the original, and
+// every code path that deletes or reuses volumes, names or UUIDs of a box asks here first (`isKept`, `nameReserved`). It also holds what
+// is needed to define the machine on its first box again (`xml`), and how far a move got (`state`), so that a panel that was killed in the
+// middle decides by the facts of both boxes (`move-recovery.ts`).
+
+const Volumes = z.array(
+	z.object({
+		pool: z.string(),
+		volume: z.string(),
+		bytes: z.number().int().min(0),
+	}),
+);
+const Created = z.array(z.object({ pool: z.string(), volume: z.string() }));
+
+const NOTES_KEY = "box.move.notes";
+const Notes = z.array(
+	z.object({
+		uuid: z.string(),
+		name: z.string(),
+		/** The box the machine is defined on and stopped. */
+		box: z.string(),
+		text: z.string().max(400),
+	}),
+);
+/** "The machine is off after a move, and why": shown on Home until it runs again or is gone. */
+export type MoveNote = z.infer<typeof Notes>[number];
+
+export interface OriginalRow {
+	uuid: string;
+	name: string;
+	fromBox: BoxId;
+	toBox: BoxId;
+	xml: string;
+	volumes: OriginalVolume[];
+	bytes: number;
+	movedAt: number;
+	state: OriginalState;
+	jobId: string | null;
+	/** The machine ran before the move: it is started again where it ends up (or where it comes back to). */
+	startAfter: boolean;
+	autostart: boolean;
+	/** The volumes the move made on the target before the machine was defined there. */
+	targetCreated: { pool: string; volume: string }[];
+	/**
+	 * The UEFI and TPM files the target held for this machine before the move staged its own (SHA-256 by file; `{}`: none). They are what a
+	 * deleted original left there. The commit replaces exactly these, and an undo puts exactly these back.
+	 */
+	firmwareBefore: FirmwareFingerprint;
+}
+
+type Raw = typeof machineOriginal.$inferSelect;
+
+const parse = <T>(schema: z.ZodType<T>, text: string, fallback: T): T => {
+	try {
+		const parsed = schema.safeParse(JSON.parse(text));
+		return parsed.success ? parsed.data : fallback;
+	} catch {
+		return fallback;
+	}
+};
+
+const toRow = (r: Raw): OriginalRow => ({
+	uuid: r.uuid,
+	name: r.name,
+	fromBox: r.fromBox as BoxId,
+	toBox: r.toBox as BoxId,
+	xml: r.xml,
+	volumes: parse(Volumes, r.volumes, []),
+	bytes: r.bytes,
+	movedAt: r.movedAt,
+	state: r.state as OriginalState,
+	jobId: r.jobId,
+	startAfter: r.startAfter !== 0,
+	autostart: r.autostart !== 0,
+	targetCreated: parse(Created, r.targetCreated, []),
+	firmwareBefore: parse(FirmwareFingerprint, r.firmwareBefore, {}),
+});
+
+export class OriginalStore {
+	/**
+	 * The moves some party of THIS process acts on now (the job, the recovery, a deletion of an original). The claim lives in memory on
+	 * purpose: a panel that dies has no actor any more, and the recovery of the next one takes the move over.
+	 */
+	private readonly acting = new Set<string>();
+
+	constructor(
+		private readonly db: Db,
+		private readonly clock: () => number = Date.now,
+	) {}
+
+	/**
+	 * The one right to act on a move (to change what it did on a box, or its row). Exactly one party holds it at a time: the job from its
+	 * first step until its undo is over, also after a cancel (a cancel only flips the job's row; the job goes on undoing); the recovery for
+	 * one pass over the row; the deletion of an original. Returns how to let go, or null when somebody else acts on this move.
+	 */
+	claim(uuid: string): (() => void) | null {
+		if (this.acting.has(uuid)) return null;
+		this.acting.add(uuid);
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			this.acting.delete(uuid);
+		};
+	}
+
+	/** Whether a party of this process acts on the move now. */
+	isActing(uuid: string): boolean {
+		return this.acting.has(uuid);
+	}
+
+	/**
+	 * Runs one write with `synchronous = FULL`: the database is in WAL mode with `NORMAL` (a commit may be lost to a power cut until the
+	 * next checkpoint), and the facts the row holds (the definition of a machine that is about to leave its box, where the copy stands)
+	 * must be on disk before anything depends on them. Only these writes pay for the sync; the setting of the database is not changed.
+	 * One connection and a synchronous driver: nothing else runs on it while this does.
+	 */
+	private durably<T>(write: () => T): T {
+		const client = this.db.$client;
+		const before = client.pragma("synchronous", { simple: true });
+		if (before === 2 || before === 3) return write();
+		client.pragma("synchronous = FULL");
+		try {
+			return write();
+		} finally {
+			client.pragma(`synchronous = ${before}`);
+		}
+	}
+
+	/** Writes the row of a move that starts. The name and the UUID are free (CONFLICT when a kept original has them). */
+	begin(
+		row: Omit<
+			OriginalRow,
+			"movedAt" | "state" | "targetCreated" | "firmwareBefore" | "xml"
+		> &
+			Partial<
+				Pick<OriginalRow, "xml" | "state" | "targetCreated" | "firmwareBefore">
+			>,
+	): OriginalRow {
+		if (this.byName(row.name) || this.get(row.uuid))
+			throw new NeoError(
+				"CONFLICT",
+				`${row.name} has an original that was kept from an earlier move`,
+			);
+		const full: OriginalRow = {
+			xml: "",
+			state: "copying",
+			targetCreated: [],
+			firmwareBefore: {},
+			...row,
+			movedAt: this.clock(),
+		};
+		this.durably(() =>
+			this.db
+				.insert(machineOriginal)
+				.values({
+					uuid: full.uuid,
+					name: full.name,
+					fromBox: full.fromBox,
+					toBox: full.toBox,
+					xml: full.xml,
+					volumes: JSON.stringify(full.volumes),
+					bytes: full.bytes,
+					movedAt: full.movedAt,
+					state: full.state,
+					jobId: full.jobId,
+					startAfter: full.startAfter ? 1 : 0,
+					autostart: full.autostart ? 1 : 0,
+					targetCreated: JSON.stringify(full.targetCreated),
+					firmwareBefore: JSON.stringify(full.firmwareBefore),
+				})
+				.run(),
+		);
+		return full;
+	}
+
+	update(
+		uuid: string,
+		patch: Partial<
+			Pick<
+				OriginalRow,
+				| "xml"
+				| "state"
+				| "volumes"
+				| "bytes"
+				| "targetCreated"
+				| "firmwareBefore"
+				| "jobId"
+				| "movedAt"
+			>
+		>,
+	): void {
+		this.durably(() =>
+			this.db
+				.update(machineOriginal)
+				.set({
+					...(patch.xml !== undefined ? { xml: patch.xml } : {}),
+					...(patch.state !== undefined ? { state: patch.state } : {}),
+					...(patch.volumes !== undefined
+						? { volumes: JSON.stringify(patch.volumes) }
+						: {}),
+					...(patch.bytes !== undefined ? { bytes: patch.bytes } : {}),
+					...(patch.targetCreated !== undefined
+						? { targetCreated: JSON.stringify(patch.targetCreated) }
+						: {}),
+					...(patch.firmwareBefore !== undefined
+						? { firmwareBefore: JSON.stringify(patch.firmwareBefore) }
+						: {}),
+					...(patch.jobId !== undefined ? { jobId: patch.jobId } : {}),
+					...(patch.movedAt !== undefined ? { movedAt: patch.movedAt } : {}),
+				})
+				.where(eq(machineOriginal.uuid, uuid))
+				.run(),
+		);
+	}
+
+	get(uuid: string): OriginalRow | null {
+		const r = this.db
+			.select()
+			.from(machineOriginal)
+			.where(eq(machineOriginal.uuid, uuid))
+			.get();
+		return r ? toRow(r) : null;
+	}
+
+	byName(name: string): OriginalRow | null {
+		const r = this.db
+			.select()
+			.from(machineOriginal)
+			.where(eq(machineOriginal.name, name))
+			.get();
+		return r ? toRow(r) : null;
+	}
+
+	list(): OriginalRow[] {
+		return this.db.select().from(machineOriginal).all().map(toRow);
+	}
+
+	remove(uuid: string): void {
+		this.durably(() =>
+			this.db
+				.delete(machineOriginal)
+				.where(eq(machineOriginal.uuid, uuid))
+				.run(),
+		);
+	}
+
+	/**
+	 * Whether this volume of this box is a disk of an original that is kept (or of a move that is under way): it is held by no
+	 * definition, and nothing may delete it, overwrite it or hand its name out again. Every deleter asks this before it deletes by "no machine
+	 * holds it".
+	 */
+	isKept(box: BoxId, pool: string, volume: string): boolean {
+		return this.list().some(
+			(r) =>
+				r.fromBox === box &&
+				r.volumes.some((v) => v.pool === pool && v.volume === volume),
+		);
+	}
+
+	/** Whether a machine name or UUID belongs to a kept original (its name stays reserved). */
+	nameReserved(name: string): boolean {
+		return this.byName(name) !== null;
+	}
+
+	uuidReserved(uuid: string): boolean {
+		return this.get(uuid) !== null;
+	}
+
+	/**
+	 * The notes the recovery leaves on Home for a machine it did not start (it ran before the move, and nobody can tell what the owner
+	 * did meanwhile). They are kept in the settings table, because the row of the move is gone when the note is needed.
+	 */
+	notes(): MoveNote[] {
+		const row = this.db
+			.select()
+			.from(setting)
+			.where(eq(setting.key, NOTES_KEY))
+			.get();
+		const parsed = Notes.safeParse(row?.value);
+		return parsed.success ? parsed.data : [];
+	}
+
+	private writeNotes(notes: MoveNote[]): void {
+		const at = this.clock();
+		this.db
+			.insert(setting)
+			.values({ key: NOTES_KEY, value: notes, updatedAt: at })
+			.onConflictDoUpdate({
+				target: setting.key,
+				set: { value: notes, updatedAt: at },
+			})
+			.run();
+	}
+
+	addNote(note: MoveNote): void {
+		this.writeNotes([
+			...this.notes().filter((n) => n.uuid !== note.uuid),
+			note,
+		]);
+	}
+
+	dropNote(uuid: string): void {
+		const rest = this.notes().filter((n) => n.uuid !== uuid);
+		if (rest.length !== this.notes().length) this.writeNotes(rest);
+	}
+
+	/** What the machines list and the Disk app show: the originals, with what can be done to each. */
+	views(): OriginalView[] {
+		return this.list().map((r) => ({
+			uuid: r.uuid,
+			name: r.name,
+			fromBox: r.fromBox,
+			toBox: r.toBox,
+			state: r.state,
+			movedAt: r.movedAt,
+			bytes: r.bytes,
+			volumes: r.volumes,
+			canGoBack: r.state === "kept",
+			canDelete: r.state === "kept",
+		}));
+	}
+}

@@ -280,6 +280,61 @@ export function seedMachines(now: number): SeedMachine[] {
 	return [dev, win, haos];
 }
 
+/**
+ * The machines of the second box of the dev loop (`NEO_MOCK_BOX=1`): two of their own, with names, UUIDs and MAC addresses that the
+ * machines of box 1 do not have, so that the panel lists every machine once and a move between the boxes has room to happen.
+ */
+export function seedBoxTwoMachines(now: number): SeedMachine[] {
+	const media = machine({
+		name: "media-server",
+		uuid: "6f1d1c52-0f0b-4c35-8f0e-4d7d2f6a0b01",
+		preset: "linux",
+		osLabel: "Debian 13",
+		state: "running",
+		vcpus: 2,
+		memoryGiB: 4,
+		diskGiB: 60,
+		allocGiB: 22,
+		ip: "192.168.1.51",
+		mac: "02:00:00:00:b2:01",
+		autostart: true,
+		firmware: "uefi",
+		tpm: false,
+		keymap: "de",
+		cpuPercent: 5,
+		memoryUsedMiB: 1800,
+		uptimeMs: 3 * DAY,
+		cdrom: null,
+		now,
+		created: Date.UTC(2026, 10, 2),
+	});
+	const lab = machine({
+		name: "test-lab",
+		uuid: "6f1d1c52-0f0b-4c35-8f0e-4d7d2f6a0b02",
+		preset: "linux",
+		osLabel: "Ubuntu 24.04",
+		state: "stopped",
+		vcpus: 2,
+		memoryGiB: 2,
+		diskGiB: 30,
+		allocGiB: 6,
+		ip: null,
+		mac: "02:00:00:00:b2:02",
+		autostart: false,
+		firmware: "uefi",
+		tpm: false,
+		keymap: "en-us",
+		cpuPercent: null,
+		memoryUsedMiB: null,
+		uptimeMs: null,
+		stoppedAgoMs: DAY,
+		cdrom: null,
+		now,
+		created: Date.UTC(2026, 10, 9),
+	});
+	return [media, lab];
+}
+
 /** The six images of the dummy's `ISOS`, in `neo-iso`. */
 export function seedIsos(): SeedVolume[] {
 	const iso = (name: string, gb: number, added: number): SeedVolume => {

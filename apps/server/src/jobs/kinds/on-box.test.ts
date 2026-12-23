@@ -38,6 +38,22 @@ describe("whileAway", () => {
 		expect(w.slept).toBeGreaterThanOrEqual(1000);
 	});
 
+	test("the wait counts from when the box is found away, not from the start of a long call", async () => {
+		const w = wait();
+		let calls = 0;
+		const out = await whileAway(async () => {
+			calls += 1;
+			if (calls === 1) {
+				// the call ran for longer than the whole wait, then the connection broke
+				w.slept += w.maxMs * 2;
+				throw new NeoError("UNAVAILABLE", "the box went away");
+			}
+			return "done";
+		}, w);
+		expect(out).toBe("done");
+		expect(calls).toBe(2);
+	});
+
 	test("does not wait for the refusal that a machine cannot be read: that is not the connection (review m-3)", async () => {
 		const w = wait();
 		let calls = 0;

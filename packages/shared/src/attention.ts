@@ -26,13 +26,15 @@ export const AttentionItem = z.object({
 		.nullable(),
 	/**
 	 * Buttons the card shows besides "Open": `reboot` opens the host's reboot confirmation (the one of Settings > Updates), for an
-	 * auto-update that waits for a reboot while the state lock is configured. `restore-firmware` is a restore whose UEFI and TPM
+	 * auto-update that waits for a reboot while the state lock is configured. `settle-move` opens "Settle this move" on the item
+	 * `machine-move:<uuid>` of a move that cannot finish by itself. `restore-firmware` is a restore whose UEFI and TPM
 	 * state neo left for the owner: "Leave it as it is", and "Put the old state back" where `back` says it fits (each confirmed by
 	 * typing the machine's name, see `backups.firmwareChoice`). Absent for every other item.
 	 */
 	action: z
 		.union([
 			z.literal("reboot"),
+			z.literal("settle-move"),
 			z.strictObject({
 				kind: z.literal("restore-firmware"),
 				jobId: JobId,

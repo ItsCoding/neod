@@ -42,6 +42,11 @@ export type JobContext<P> = {
 	step(index: number, state: JobStep["state"]): void;
 	log(line: string): void;
 	/**
+	 * From now on the job cannot be cancelled: a cancel is refused with `reason` and the job goes on (it is past a point of no return, and a
+	 * state "cancelled" would say something untrue about what it does). A stop of the whole server still aborts it. In-process jobs only.
+	 */
+	uncancellable?(reason: string): void;
+	/**
 	 * The job's own directory (`<jobs root>/<id>`). A secret for the job (a key derived for one backup) is handed over as a
 	 * file in it, never in the parameters, which are kept in the database.
 	 */
@@ -120,6 +125,8 @@ interface InProcess {
 	controller: AbortController;
 	steps: JobStep[];
 	done: Promise<void>;
+	/** Why a cancel is refused now (see `JobContext.uncancellable`). */
+	locked?: string;
 }
 
 /** 12 characters of `[a-z0-9]`, uniformly (bytes above the largest multiple of 36 are dropped). */
@@ -403,6 +410,7 @@ export class JobService {
 		if (isFinal(row.state as JobView["state"]))
 			throw new NeoError("CONFLICT", "The job has already finished");
 		const inProcess = this.running.get(id);
+		if (inProcess?.locked) throw new NeoError("CONFLICT", inProcess.locked);
 		if (inProcess) {
 			inProcess.controller.abort();
 		} else if (this.opts.runner && row.runner === "runner") {
@@ -662,6 +670,9 @@ export class JobService {
 				this.apply(id, { steps: entry.steps });
 			},
 			log: (line) => appendLog(root, id, line),
+			uncancellable: (reason) => {
+				entry.locked = reason;
+			},
 		};
 		this.running.set(id, entry);
 		entry.done = (async () => {

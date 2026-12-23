@@ -141,6 +141,8 @@ export interface EditableDomain {
 	setDiskFile(target: string, file: string, format?: "qcow2" | "raw"): void;
 	/** Restore as a new machine: disks the backup left out are not part of it. */
 	dropDisks(targets: string[]): void;
+	/** Moving a machine to another box: the CD drives stay, with nothing in them (the image library of the other box is not this one's). */
+	ejectCdroms(): void;
 	/** Restore: the NVRAM file of the machine (the template attributes stay). */
 	setNvramPath(path: string): void;
 	/**
@@ -344,6 +346,14 @@ function editable(domain: El): EditableDomain {
 				attrs: {},
 				children: [],
 			});
+		},
+
+		ejectCdroms() {
+			for (const disk of kids(devices(), "disk"))
+				if (disk.attrs.device === "cdrom") {
+					drop(disk, "source");
+					drop(disk, "backingStore");
+				}
 		},
 
 		dropDisks(targets) {

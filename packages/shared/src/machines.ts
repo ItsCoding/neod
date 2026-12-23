@@ -86,6 +86,7 @@ export const MachineOp = z.enum([
 	"rename",
 	"backup",
 	"restore",
+	"move",
 ]);
 export type MachineOp = z.infer<typeof MachineOp>;
 

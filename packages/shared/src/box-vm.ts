@@ -83,6 +83,24 @@ export const VmCapabilitiesWire = z.object({
 	presets: z.array(Preset).max(8),
 	secureBoot: z.boolean(),
 	tpmLiveSnapshots: z.boolean(),
+	host: z
+		.strictObject({
+			cpu: z.strictObject({
+				vendor: z.string().max(60).nullable(),
+				model: z.string().max(100).nullable(),
+				features: z.array(z.string().max(40)).max(512),
+				models: z.array(z.string().max(60)).max(512),
+			}),
+			uefi: z.boolean(),
+			tpm: z.boolean(),
+			gateway: z
+				.strictObject({
+					address: z.string().max(45),
+					mac: z.string().max(17).nullable(),
+				})
+				.nullable(),
+		})
+		.optional(),
 });
 
 export const PoolInfoWire = z.object({
@@ -302,6 +320,8 @@ export const VM_OPS = {
 			name: Volume,
 			capacityBytes: Bytes,
 			format: z.enum(["qcow2", "raw"]),
+			// a raw volume that takes nothing until it is written
+			sparse: z.boolean().optional(),
 		}),
 		result: Nothing,
 		timeoutMs: SHORT_ACTION_MS,
@@ -316,6 +336,23 @@ export const VM_OPS = {
 		args: VolumeRef,
 		result: z.strictObject({ machines: z.array(DomainName).max(2000) }),
 		timeoutMs: SHORT_ACTION_MS,
+	},
+	// The machines of the box that own the UEFI variables file of a name or the TPM state of a UUID, by every definition the box keeps for
+	// them (a move and a restore ask before they put such files there). Names only; nothing is changed.
+	"vm.firmware.holders": {
+		args: z.strictObject({ name: DomainName, uuid: MachineUuid }),
+		result: z.strictObject({ machines: z.array(DomainName).max(2000) }),
+		timeoutMs: SHORT_ACTION_MS,
+	},
+	// What was written to the machine storage is made durable (`sync -f` on its file system, as the agent's own account, no root). The box
+	// gives up after `waitMs` and says so; the panel waits a little longer than that.
+	"vm.pool.flush": {
+		args: z.strictObject({
+			pool: z.literal("neo-vms"),
+			waitMs: z.number().int().min(1_000).max(LONG_MS),
+		}),
+		result: Nothing,
+		timeoutMs: LONG_MS,
 	},
 	// The format of the volume is the caller's word (what it was made as, or what the disk that uses it says): the box never decides
 	// it by the content.
@@ -367,7 +404,13 @@ export const VM_OPS = {
 	},
 	// `bytes` bytes follow the answer and are written into the volume, which exists and is large enough.
 	"vm.volume.write": {
-		args: z.strictObject({ pool: Pool, name: Volume, bytes: Bytes }),
+		args: z.strictObject({
+			pool: Pool,
+			name: Volume,
+			bytes: Bytes,
+			// where in the file they land (a copy that leaves the empty parts of a disk out); the start of the file when absent
+			offset: Bytes.optional(),
+		}),
 		result: Nothing,
 		mode: "stream",
 	},

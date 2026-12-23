@@ -565,6 +565,25 @@ export interface VmCapabilities {
 	presets: Preset[];
 	secureBoot: boolean;
 	tpmLiveSnapshots: boolean;
+	/** What moving a machine to or from this box looks at (absent from a box of an older release). */
+	host?: HostFacts;
+}
+
+/** The facts of a box that decide whether a machine fits it (see `machines/move.ts`). */
+export interface HostFacts {
+	/** The processor as libvirt reports it: vendor (`AMD`, `Intel`), model name and feature names. Null where libvirt says nothing. */
+	cpu: {
+		vendor: string | null;
+		model: string | null;
+		features: string[];
+		/** The named processor models a machine may be given on this box (`usable` in the domain capabilities); empty when unknown. */
+		models: string[];
+	};
+	/** The box can run a UEFI machine (a firmware image is installed) / a machine with a TPM (swtpm is installed). */
+	uefi: boolean;
+	tpm: boolean;
+	/** The default gateway of the box and its hardware address, as the box sees them; null when it has none or cannot tell. */
+	gateway: { address: string; mac: string | null } | null;
 }
 
 export type VmEvent =
@@ -715,11 +734,16 @@ export interface VmDriver {
 	 * the list is what the pool saw when it was started or last refreshed. Other pools are always re-read.
 	 */
 	volumes(pool: PoolName, opts?: { refresh?: boolean }): Promise<VolumeInfo[]>;
+	/**
+	 * A new volume. A raw volume takes its whole capacity at once (libvirt's default), unless `sparse` is set: then it takes nothing
+	 * until something is written, as a file with holes (what a copy that leaves the empty parts of a disk out needs).
+	 */
 	createVolume(
 		pool: PoolName,
 		name: string,
 		capacityBytes: number,
 		format: "qcow2" | "raw",
+		opts?: { sparse?: boolean },
 	): Promise<void>;
 	deleteVolume(pool: PoolName, name: string): Promise<void>;
 	/**
@@ -728,6 +752,19 @@ export interface VmDriver {
 	 * volume nothing holds, or one that is not there.
 	 */
 	volumeHolders(pool: PoolName, volume: string): Promise<string[]>;
+	/**
+	 * The machines of this box that own the UEFI variables file libvirt names after `name`, or the TPM state of `uuid`: a machine of that
+	 * name or UUID, and one that names those files in any definition libvirt keeps for it (a renamed machine keeps the path of its old
+	 * name). Reads only. UNAVAILABLE when no owner is known and a machine cannot be read.
+	 */
+	firmwareHolders(who: { name: string; uuid: string }): Promise<string[]>;
+	/**
+	 * Makes what was written to the machine storage durable: `sync -f` (syncfs, no root) on a path that this account may read on the file
+	 * system of the pool, never a bare `sync` (that would wait for every mount, a stale NAS mount too). Fails (UNAVAILABLE) when the file
+	 * system reports a write error, when no readable path of it is found, or when it has not confirmed within `waitMs`; the `sync` is
+	 * stopped then and not waited for (the kernel goes on writing).
+	 */
+	flushPool(pool: "neo-vms", opts: { waitMs: number }): Promise<void>;
 	/**
 	 * Resize, copy and convert take the volume's format from the caller (`format`: the `driver type` of the disk that uses it, or
 	 * what the volume was made as), never from its content: libvirt keeps no format for a file of a directory pool and decides by
@@ -771,15 +808,16 @@ export interface VmDriver {
 	/**
 	 * Writes `bytes` bytes from `source` into a volume that exists (what `uploadVolume` does with a file). The volume must be at
 	 * least that large (INVALID, nothing written); a source that ends early or runs on fails the write (INVALID) and leaves the
-	 * volume half written: the caller deletes it. `signal` ends the write. The bytes land at the start of the file and nothing after
-	 * them is cut off.
+	 * volume half written: the caller deletes it. `signal` ends the write. The bytes land at the start of the file (at `offset` when
+	 * given: a copy that skips the empty parts of a disk writes the rest piece by piece) and nothing after them is cut off. A raw volume
+	 * must be at least `offset + bytes` long.
 	 */
 	writeVolume(
 		pool: PoolName,
 		name: string,
 		bytes: number,
 		source: Readable,
-		opts?: { signal?: AbortSignal },
+		opts?: { signal?: AbortSignal; offset?: number },
 	): Promise<void>;
 	/**
 	 * Takes a stopped machine out of libvirt without losing anything: the definition is returned (as `dumpXml` writes it), and the
