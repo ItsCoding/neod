@@ -14,35 +14,6 @@
 .fb .grow {
 	flex: 1;
 }
-/* Which machine the panel is on: never mistaken for the host's files. */
-.fb-machine {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	flex: none;
-	padding: 5px 8px;
-	background: var(--accent-soft);
-	border-bottom: 1px solid var(--accent-line);
-	color: var(--fg);
-	font-size: 12px;
-	min-width: 0;
-}
-.fb-machine .i {
-	color: var(--accent);
-	flex: none;
-}
-.fb-machine-text {
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-.fb-machine-note {
-	margin-left: auto;
-	flex: none;
-	color: var(--fg-2);
-	font-size: 11px;
-}
 .fb-bar {
 	display: flex;
 	align-items: center;
@@ -97,6 +68,44 @@
 	flex: 1;
 	min-width: 120px;
 }
+/* the narrow bar: the path has the first row, the buttons the second */
+.fb-bar-break {
+	flex-basis: 100%;
+	height: 0;
+}
+.fb-bar.is-narrow .fb-crumbs,
+.fb-bar.is-narrow .fb-addr {
+	min-width: 0;
+}
+/* a finger gets 44 px on the narrow bar at any width; the look stays the phone's (the hit area is the `::before`, which
+   is measured from inside the 1 px border: -5px makes 36 into 44) */
+@media (pointer: coarse) {
+	.fb-bar.is-narrow {
+		gap: 5px 8px;
+	}
+	.fb-bar.is-narrow .btn-sm {
+		height: 36px;
+	}
+	.fb-bar.is-narrow .btn-sm::before {
+		content: "";
+		position: absolute;
+		inset: -5px 0;
+	}
+	.fb-bar.is-narrow .btn-icon.btn-sm {
+		width: 36px;
+	}
+	.fb-bar.is-narrow .btn-icon.btn-sm::before {
+		inset: -5px;
+	}
+	/* the path is 44 px high to the finger and takes the row no higher than the buttons */
+	.fb-bar.is-narrow .fb-crumbs {
+		margin-block: -4px;
+	}
+	.fb-bar.is-narrow .fb-crumbs button,
+	.fb-bar.is-narrow .fb-addr .control {
+		min-height: 44px;
+	}
+}
 .fb-main {
 	display: flex;
 	flex: 1;
@@ -111,7 +120,14 @@
 	background: var(--surface);
 	scrollbar-width: thin;
 }
-@container fb (max-width: 560px) {
+/* a pane of a split window at its smallest: Split, New, Upload and More stay on one row */
+@container fb (max-width: 339.98px) {
+	.fb-bar.is-narrow .btn-sm:not(.btn-icon) {
+		padding: 0 7px;
+	}
+}
+/* below NARROW_BELOW (layout.ts), where the bar is narrow and the tree is not drawn beside the list */
+@container fb (max-width: 559.98px) {
 	.fb-tree {
 		display: none;
 	}
@@ -834,12 +850,12 @@ a.fb-place-row:focus-visible {
 	padding: 4px 0;
 }
 
-/* ---- the remote view: which machine these files are on ----------------------------------------------------------- */
+/* ---- the remote view: which machine these files are on, never mistaken for the host's ----------------------------- */
 .fb-remote {
 	display: flex;
 	align-items: center;
 	flex-wrap: wrap;
-	gap: 8px;
+	gap: 6px 8px;
 	flex: none;
 	padding: 6px 10px;
 	background: var(--accent-soft);
@@ -852,18 +868,35 @@ a.fb-place-row:focus-visible {
 	flex: none;
 	color: var(--accent);
 }
-.fb-remote-name {
+/* name over address (over "View only"); the buttons go under them when there is no room beside */
+.fb-remote-text {
+	display: flex;
+	flex: 1 1 190px;
+	flex-direction: column;
 	min-width: 0;
+	line-height: 1.35;
+}
+.fb-remote-name,
+.fb-remote-addr {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 .fb-remote-addr {
 	color: var(--fg-2);
-	font: 12px var(--font-mono);
+	font: 11.5px var(--font-mono);
 }
-.fb-remote .grow {
-	flex: 1;
+.fb-remote-note {
+	color: var(--fg-2);
+	font-size: 11.5px;
+}
+.fb-remote-acts {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.fb-remote-acts:empty {
+	display: none;
 }
 /* the name of a pane of a split window */
 .fb-pane-tag {

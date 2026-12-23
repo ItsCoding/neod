@@ -15,6 +15,8 @@ export type RestoreContext = {
 	/** The pools that can hold the restored disks; the choice is shown only with more than one. */
 	pools: readonly string[];
 	zone: string | undefined;
+	/** The boxes a new machine can be made on besides this server, when the owner may see them (none: no choice is offered). */
+	boxes: readonly { id: string; name: string }[];
 	/** The files picked in Browse, when the sheet was opened from there. */
 	paths: readonly string[];
 };

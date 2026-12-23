@@ -24,6 +24,12 @@ export function ConfirmStep({ item, draft, update, ctx }: StepProps) {
 		ctx.config,
 		dumpsAfterFiles(item, draft, point),
 	);
+	// where a new machine is made, when there is a choice (the owner sees it before anything is copied)
+	if (isMachine(item) && draft.vm === "new" && ctx.boxes.length > 0) {
+		const id = draft.box ?? ctx.machine?.box ?? "local";
+		const name = ctx.boxes.find((b) => b.id === id)?.name ?? "This server";
+		rows.splice(3, 0, ["Box", name]);
+	}
 	const replace = replaces(item, draft);
 	const lostDisks = isMachine(item) && draft.vm === "over" && !draft.keepOld;
 	return (

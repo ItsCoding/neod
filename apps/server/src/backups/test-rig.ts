@@ -14,10 +14,11 @@ import {
 	createMockVm,
 	type MockHelper,
 } from "@neo/host";
-import type { JobKind, JobView } from "@neo/shared";
+import type { BoxId, JobKind, JobView } from "@neo/shared";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import type { RunTool } from "../jobs/kinds/machine-create.js";
+import type { AwayWait } from "../jobs/kinds/on-box.js";
 import { createVmBackupJob } from "../jobs/kinds/vm-backup.js";
 import { vmBackupFolderJob } from "../jobs/kinds/vm-backup-folder.js";
 import { vmBackupPruneJob } from "../jobs/kinds/vm-backup-prune.js";
@@ -102,6 +103,10 @@ export async function makeRig(
 		sandbox?: boolean;
 		/** The machines' disk guard (default: one that lets everything through). */
 		guard?: DiskGuard;
+		/** How long a backup job waits for a box that is away when it removes its scratch copy there (default: the real wait). */
+		awayWait?: AwayWait;
+		/** What the engine calls a box (`boxName`). */
+		boxName?: (id: BoxId) => string | undefined;
 	} = {},
 ): Promise<Rig> {
 	const base = realpathSync(mkdtempSync(join(tmpdir(), "neo-backups-")));
@@ -220,6 +225,7 @@ export async function makeRig(
 		...(opts.poolDirOf ? { poolDirOf: opts.poolDirOf as never } : {}),
 		...(opts.jobFreeBytes ? { freeBytes: opts.jobFreeBytes } : {}),
 		...(resticDeps ? { resticDeps } : {}),
+		...(opts.awayWait ? { awayWait: opts.awayWait } : {}),
 	});
 	jobs.register({
 		...backup,
@@ -242,6 +248,7 @@ export async function makeRig(
 			...(resticDeps ? { resticDeps } : {}),
 			stagingRoot: stagingDir,
 			...(opts.poolDirOf ? { poolDirOf: opts.poolDirOf } : {}),
+			...(opts.awayWait ? { awayWait: opts.awayWait } : {}),
 		}) as JobImpl<unknown>,
 	);
 	for (const job of opts.extraJobs ?? []) jobs.register(job);
@@ -275,6 +282,8 @@ export async function makeRig(
 		freeBytes: async (path) =>
 			path.startsWith(stagingDir) ? world.stagingFree : 2 ** 50,
 		stateLocked: () => world.locked,
+		...(opts.boxName ? { boxName: opts.boxName } : {}),
+		helper,
 		...(port ? { restic: port, stagingDir } : {}),
 		onInfo: (message, detail) => info.push({ message, detail }),
 		onError: (what, error) => errors.push({ what, error }),

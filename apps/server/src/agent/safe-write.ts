@@ -1,5 +1,11 @@
 import { Readable } from "node:stream";
-import { holdingsOf, type VmDriver, type VmKeptDefinitions } from "@neo/host";
+import {
+	assertReadable,
+	type Holdings,
+	holdingsOf,
+	type VmDriver,
+	type VmKeptDefinitions,
+} from "@neo/host";
 import { NeoError, type PoolName } from "@neo/shared";
 import { type VolumeLocks, volumeKey } from "./volume-locks.js";
 
@@ -44,9 +50,14 @@ export async function assertNotHeld(
 	pool: PoolName,
 	name: string,
 	text = HELD_TEXT,
+	/** The holdings the caller has read for this operation already (one read per operation, not one per question). */
+	read?: Holdings,
 ): Promise<void> {
 	if (pool !== "neo-vms") return;
-	const holders = (await holdingsOf(vm)).vms.get(name);
+	const h = read ?? (await holdingsOf(vm));
+	// a volume is a thing any machine may hold: one that cannot be read refuses the change (see `assertReadable`)
+	assertReadable(h, { volume: name });
+	const holders = h.vms.get(name);
 	if (holders) throw heldError(holders, text);
 }
 

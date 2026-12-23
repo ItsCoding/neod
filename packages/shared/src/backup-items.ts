@@ -14,6 +14,7 @@ import {
 } from "./backups.js";
 import { StackBackupConfig } from "./docker-backups.js";
 import { ICloudSettings } from "./icloud.js";
+import { BoxId } from "./ids.js";
 import { JobId } from "./jobs.js";
 import { DiskTarget, MachineName, PoolName } from "./machines.js";
 import { SnapshotSelection } from "./snapshot-paths.js";
@@ -415,6 +416,8 @@ const RestoreWhere = z.union([
 	z.strictObject({
 		vm: z.literal("new"),
 		name: MachineName,
+		/** The box the machine is made on (`local` for this server); left out: the box of the machine of the backup, else this server. */
+		box: BoxId.optional(),
 		start: z.boolean(),
 		firmware: z.enum(["restore", "fresh"]).optional(),
 		pool: PoolName.optional(),

@@ -1,7 +1,9 @@
 import type { FileEntry } from "@neo/shared";
+import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import clsx from "clsx";
 import {
+	type ComponentProps,
 	type KeyboardEvent,
 	type SyntheticEvent,
 	useCallback,
@@ -19,6 +21,7 @@ import { ShareLinkDialog } from "@/features/drop/ShareLinkDialog";
 import { useAppHost, useWideLayout } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
 import { useWindow, useWindowCloseGuard } from "@/lib/window";
+import { useFilesApi } from "./client";
 import { DiscardDialog } from "./dialogs";
 import { FilesBrowser } from "./FilesBrowser";
 import { type FilesView, filesAddress } from "./href";
@@ -27,6 +30,7 @@ import { PlacesScreen } from "./places";
 import { RemoteBanner } from "./RemoteBanner";
 import { WithRemote } from "./remote";
 import { useFilesSidebarSlot } from "./sidebar-slot";
+import { useFilesTarget } from "./target";
 import { useTerminalCd } from "./terminal-bridge";
 
 export { filesHref } from "./href";
@@ -35,6 +39,28 @@ const DIRTY_MESSAGE =
 	"The file you are editing has unsaved changes. Closing the window drops them.";
 const UPLOAD_MESSAGE =
 	"An upload is still running. Closing the window cancels it.";
+
+/** The banner of a machine's files, with what the files calls know: who reads them, and whether this device only watches. */
+function MachineBanner(
+	props: Omit<ComponentProps<typeof RemoteBanner>, "user" | "viewOnly">,
+) {
+	const api = useFilesApi();
+	const machine = useFilesTarget();
+	// the browser below asks the same question: one answer serves both
+	const home = useQuery({
+		queryKey: api.homeKey,
+		queryFn: api.home,
+		staleTime: Number.POSITIVE_INFINITY,
+		retry: false,
+	});
+	return (
+		<RemoteBanner
+			{...props}
+			user={home.data?.user}
+			viewOnly={machine?.readOnly === true}
+		/>
+	);
+}
 
 /**
  * The Files app's page (native UI 9.5): the file browser at the address's folder and open file, or, on a compact frame
@@ -102,7 +128,8 @@ function FilesScreens({
 	const [firstKey, setFirstKey] = useState(0);
 	// The foot of the window where the upload trays of a split's panes meet (null until it is on screen).
 	const [traySlot, setTraySlot] = useState<HTMLDivElement | null>(null);
-	const [leaving, setLeaving] = useState(false);
+	// Leaving a machine's files for this server's (at `path`, or where its Files start) would drop unsaved text.
+	const [leaving, setLeaving] = useState<{ path?: string } | null>(null);
 	// "Share link": the file or folder a link is being made for.
 	const [sharing, setSharing] = useState<{
 		path: string;
@@ -323,19 +350,34 @@ function FilesScreens({
 					go(`/terminal/${session}`);
 				}
 			: undefined;
-	const back = () => {
-		if (dirty) setLeaving(true);
-		else router.history.replace(filesAddress({ instance }));
+	const leave = (to?: string) =>
+		router.history.replace(filesAddress({ instance, path: to }));
+	// The ways out of a machine's files (the banner's button, one of this server's places in the sidebar) start the browser
+	// afresh, which would end an upload, so they wait for it; then they ask about unsaved text.
+	const back = (to?: string) => {
+		if (uploading)
+			toast("An upload is still running. Wait until it is done.", {
+				kind: "info",
+			});
+		else if (dirty) setLeaving({ path: to });
+		else leave(to);
 	};
+	const openOwnPlace = target === undefined ? undefined : back;
+	// The files with unsaved text, the first pane's first.
+	const unsaved = () =>
+		[dirtyIn.a ? shown.current.file : undefined, dirtyIn.b ? fileB : undefined]
+			.filter((name): name is string => name != null)
+			.map(baseName)
+			.join(" and ");
 	const screens = (address?: string) => {
 		const banner =
 			target !== undefined ? (
-				<RemoteBanner
+				<MachineBanner
 					target={target}
 					address={address}
 					session={session}
 					path={folder ?? path ?? "/"}
-					onBack={back}
+					onBack={() => back()}
 				/>
 			) : null;
 		return (
@@ -393,6 +435,7 @@ function FilesScreens({
 									onDirtyChange={setDirtyA}
 									onUploadingChange={setUploadingA}
 									sidebarSlot={sidebarFor("a")}
+									onOwnPlace={openOwnPlace}
 									onOpenInTerminal={onOpenInTerminal}
 									onShareLink={onShareLink}
 									barExtra={splitButton}
@@ -418,6 +461,7 @@ function FilesScreens({
 										onDirtyChange={setDirtyB}
 										onUploadingChange={setUploadingB}
 										sidebarSlot={sidebarFor("b")}
+										onOwnPlace={openOwnPlace}
 										onOpenInTerminal={onOpenInTerminal}
 										onShareLink={onShareLink}
 									/>
@@ -447,11 +491,11 @@ function FilesScreens({
 				) : null}
 				{leaving ? (
 					<DiscardDialog
-						name={file === undefined ? "" : baseName(file)}
-						onKeep={() => setLeaving(false)}
+						name={unsaved()}
+						onKeep={() => setLeaving(null)}
 						onDiscard={() => {
-							setLeaving(false);
-							router.history.replace(filesAddress({ instance }));
+							setLeaving(null);
+							leave(leaving.path);
 						}}
 					/>
 				) : null}

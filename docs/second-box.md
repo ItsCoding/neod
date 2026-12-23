@@ -115,6 +115,61 @@ back), it compares the two releases.
 - **A first box installed by hand** has no signed build to send. Update it once in Settings > Updates (or run the installer
   again from a signed release); the panel says so on the box's card.
 
+## Backing up and restoring machines of the second box
+
+A machine on the second box is backed up like one on the first: **Backups** lists it, the schedule and the retention are the same,
+and a backup goes to the same repository or share. Its disks are copied on the box that has them and sent to the first box over
+the connection, so nothing is written to the second box's own disks except a temporary copy of the disk of a running machine.
+
+- **Room.** A backup of a running machine needs room for that temporary copy in the storage of the box the machine is on. A backup
+  into the repository is staged on the first box first and needs room there for the staged copy; a backup to a folder or share
+  needs room at the destination. If a place does not fit, the backup is refused and says how much room it needs and how much is
+  free; it is never saved unencrypted instead.
+- **The box is off.** A scheduled backup of a machine on a box that does not answer counts as missed, not failed: it leaves no
+  failed entry and is not tried again every half minute. When the box is back the backup runs, if that is within the day it was
+  due; a backup that is a day late is left for the next planned time. A backup you start by hand is refused with the reason.
+- **A damaged disk.** A disk file of no bytes (a crash truncated it) is not saved as an empty disk: the backup fails and says which disk
+  looks damaged. The same goes for a UEFI variable store that names a backing file: it is not copied or restored, because libvirt
+  would follow the name.
+- **A connection that breaks during a backup.** The backup fails and the temporary copy is removed as soon as the box answers
+  again; if it does not, the panel removes it when the box is back, by its name (it carries the number of the backup job), even if
+  another machine of that box cannot be read just then. The working folder a killed backup leaves on the first box is removed
+  after an hour.
+- **Mostly empty disks.** A disk is stored on the first box as a sparse file: its empty parts take no room there. Restoring writes
+  the whole disk on the box (libvirt's upload does not keep holes), and the room check counts the whole disk, so it is exact.
+- **Restore asks which box.** A new machine is made on the box you choose; it starts as the box of the machine in the backup. The
+  choice only shows where Settings may be used and a second box has been added. A machine is only ever replaced on the box it is
+  on. A backup of a machine that the other box cannot run (another processor architecture, a network bridge that box does not
+  have) is refused before anything is copied.
+- **A restore that loses its connection.** The restore does not guess from what it was told last: when the box did not answer, it
+  asks the box what is there (which machine is defined, which firmware state is kept) and waits a while for a box that is away.
+  The old firmware state (UEFI variables, TPM) stays on the box, in libvirt's own folders, until the restore is settled, and a
+  restore that fails or is stopped puts the old machine back as it was. If the box does not come back in time, the restore stops
+  and says so; the old machine is still there, and if its firmware state could not be put back yet the message says not to start
+  it until neo has done that. The panel writes down which firmware state it is moving, and a fingerprint of the files before and
+  after, before it touches the box. If the panel is restarted in the middle, or the box is away when the restore wants to put
+  things right, the panel's next check (at the start, every hour, and when the box is back) looks at what the box says: a machine
+  that stands on the restored disks gets the state of the backup, a machine on its old disks gets its old state back, but only
+  while the machine's firmware files are still exactly what the restore left. A machine that has run since (started by you, or by
+  the box after a reboot) keeps the state it ran with: neo changes nothing, keeps every copy and says so on Home. The Home item
+  stays until you decide: **Leave it as it is** keeps the machine's state and deletes what the restore staged and kept; **Put the
+  old state back** (only for a machine that is back on its old disks, and only while it is shut down) gives it the state it had
+  before the restore, and what it wrote to its UEFI and TPM state since is lost. Each asks you to type the machine's name, and
+  restoring the machine again ends it too. If neo gets an error from the box each time it tries to finish a restore, it asks the
+  same way on its second try, instead of trying for ever. A box that loses power, or a helper that is restarted, in the middle of
+  moving the firmware files leaves nothing half done for good: the same step, run again by the restore or by the check, picks up
+  where it stopped. The state from before a restore is also kept as long as the old disks it belongs to are there (an
+  interrupted restore lists them on Home); it goes when they do. A new restore of the same machine first finishes an earlier one
+  that did not end, or is refused at once (before anything is copied) while that needs the box or a stopped machine. A machine
+  restored as a new machine has no old state, so nothing is kept for it. All of this holds for machines on this server as well:
+  a restore over a machine keeps its old firmware state until the restore is settled, on either box.
+- **An old disk that stays.** Restoring over a machine deletes its old disks afterwards. If another machine still stands on one
+  (a copy made from it), it stays: Home says so and the machine's page in Backups lists it with **Remove it** (which asks once
+  more). It is removed by itself as soon as nothing uses it, and never while something does. The panel writes down the old disks
+  before the restore switches to the new ones: if the panel is restarted or the restore is stopped in the middle, the old disks
+  are found again and listed the same way; those of an interrupted restore are never removed by themselves, you decide.
+- **Export.** Exporting a disk of a machine on the second box works the same way: the disk is copied there and sent to the first box.
+
 ## Checking the hardware
 
 The hardware check looks at the memory, the disk, the processor and, between two boxes, the network of either box. It is the

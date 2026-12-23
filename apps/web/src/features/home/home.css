@@ -749,6 +749,8 @@
 	.hm-attn-row .hm-acts {
 		grid-column: 2;
 		margin-top: 6px;
+		/* an item with two choices and Open does not fit one line of a phone */
+		flex-wrap: wrap;
 	}
 	.hm-disk {
 		grid-template-columns: 52px minmax(30px, 1fr);
