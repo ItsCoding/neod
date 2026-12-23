@@ -194,6 +194,108 @@ test("after the details close the keyboard focus is back on its row, and the ord
 	expect((await order()).slice(0, before.length)).toEqual(before);
 });
 
+/**
+ * A time zone for the host in which it is about two in the afternoon now: the night of the seeded history, from three
+ * o'clock, then lies well inside the last 24 hours whenever the test runs.
+ */
+const afternoonZone = (): string => {
+	let east = (14 - new Date().getUTCHours() + 24) % 24;
+	if (east > 12) east -= 24;
+	// the signs of these names run the other way round
+	return east < 0 ? `Etc/GMT+${-east}` : `Etc/GMT-${east}`;
+};
+
+test.describe("the history", () => {
+	// times are the host's, written as the browser's language writes them: here by the 24 hour clock
+	test.use({
+		locale: "en-GB",
+		serverEnv: { NEO_FEATURES: FEATURES, TZ: afternoonZone() },
+	});
+
+	test("says for last night who wrote to backups, and that media was only listed", async ({
+		page,
+		server,
+	}, info) => {
+		test.setTimeout(120_000);
+		await firstRunSetup(page, server);
+		await gotoApp(page, "/activity/processes");
+		const part = appFrame(page, "activity").getByRole("region", {
+			name: "Processes",
+		});
+		await part
+			.getByRole("group", { name: "Part" })
+			.getByRole("button", { name: "History" })
+			.click();
+		await expect(
+			part.getByRole("button", { name: "Last 24 hours" }),
+		).toHaveAttribute("aria-pressed", "true");
+		await expect(
+			part.getByText(
+				/^From .+ this server read .+ from and wrote .+ to the NAS\./,
+			),
+		).toBeVisible();
+
+		const chart = part.getByRole("group", {
+			name: /^NAS traffic of this server over time/,
+		});
+		await chart.scrollIntoViewIfNeeded();
+		const box = await chart.boundingBox();
+		if (!box) throw new Error("no chart");
+		// where 03:00 is, read from the labels under the chart
+		const label = async (text: string) =>
+			Number(
+				await chart
+					.locator("text", { hasText: text })
+					.first()
+					.getAttribute("x"),
+			);
+		const midnight = await label("00:00");
+		const eight = await label("08:00");
+		const x = (hours: number) =>
+			box.x + midnight + ((eight - midnight) * hours) / 8;
+		const y = box.y + box.height / 2;
+		if (info.project.name === "phone") {
+			// bars of half an hour: one tap on the bar of 03:00
+			await page.touchscreen.tap(x(3.25), y);
+		} else {
+			await page.mouse.move(x(3) + 0.5, y);
+			await page.mouse.down();
+			await page.mouse.move(x(3.25), y);
+			await page.mouse.move(x(3.5) - 0.5, y);
+			await page.mouse.up();
+		}
+		await expect(part.getByText("Chosen: 03:00 to 03:30")).toBeVisible();
+		await expect(
+			part.getByText(
+				/^From 03:00 to 03:30 this server read .+ from and wrote .+ to the NAS\./,
+			),
+		).toBeVisible();
+		const why = part.locator(".prc-why");
+		await expect(why.filter({ hasText: "on backups" })).toHaveText(
+			"Likely causerestic (Host) on backups, with its files open in 24 minutes.",
+		);
+		await expect(why.filter({ hasText: "on media" })).toHaveText(
+			"Has files openNo data on media, but 30,400 requests for folder lists and file details. jellyfin had files open there.",
+		);
+		await part.getByRole("button", { name: /restic/ }).click();
+		await expect(part.locator(".prc-udetail")).toContainText(
+			"backups › /neo-host/data/3f/3f9a1c07e4b2",
+		);
+		await expect(part.locator(".prc-udetail")).toContainText(
+			"Active in 24 minutes",
+		);
+
+		// and nothing is wider than the screen
+		expect(
+			await page.evaluate(
+				() =>
+					document.documentElement.scrollWidth -
+					document.documentElement.clientWidth,
+			),
+		).toBeLessThanOrEqual(0);
+	});
+});
+
 test("on the phone the list is cards, and the details say why a database has no network numbers", async ({
 	page,
 	server,
