@@ -4,7 +4,8 @@ import type { SpawnTextPty } from "./pty-text.js";
 // and no text that leaves this module carries it. Shared by the key setup of a machine (apps/server vault/enrol.ts) and of a saved
 // server (remote/server-key-install.ts).
 
-const PASSWORD_PROMPT = /[Pp]assword[^\r\n]*:\s*$/;
+// A prompt leaves its line open. A finished line that talks of a password is somebody else's text (a server's disconnect message).
+const PASSWORD_PROMPT = /[Pp]assword[^\r\n]*:[ \t]*$/;
 /** Enough to find the markers and ssh's error texts; a program cannot make neod keep more. */
 const KEEP_CHARS = 32_768;
 

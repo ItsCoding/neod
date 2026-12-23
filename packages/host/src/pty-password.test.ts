@@ -86,6 +86,20 @@ describe("runWithPassword", () => {
 		expect(record.killed).toBe(true);
 	});
 
+	// ssh's own prompt never ends its line; a finished line that talks of a password is somebody else's text
+	test("a finished line that ends in 'password:' is not a prompt: nothing is typed", async () => {
+		const { done, record } = run(
+			[
+				"Received disconnect from 192.168.1.50 port 22:2: password:\r\n",
+				"Disconnected from 192.168.1.50 port 22\r\n",
+			],
+			255,
+		);
+		const result = await done;
+		expect(record.typed).toEqual([]);
+		expect(result.sawPrompt).toBe(false);
+	});
+
 	test("no prompt: nothing is typed", async () => {
 		const { done, record } = run(["Permission denied (publickey).\r\n"], 255);
 		const result = await done;
