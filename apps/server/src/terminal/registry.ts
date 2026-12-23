@@ -29,6 +29,8 @@ export const SERVER_RECONCILE_MAX_MS = 10 * 60_000;
 /** Saved servers asked at once: sshd drops connections that arrive together (`MaxStartups`), so also at a jump host. */
 const SERVERS_AT_ONCE = 5;
 const SWEEP_MS = 5_000;
+/** How long a start waits for this host's sessions; well under the 10 s Fastify gives an `onReady` hook. */
+const START_WAIT_MS = 3_000;
 /** At most this many devices attached to one session. */
 export const MAX_ATTACHMENTS = 8;
 
@@ -227,13 +229,18 @@ export class TerminalRegistry {
 
 	/**
 	 * Drops attachments left by the previous process (their sockets are gone), starts a first reconcile, then keeps
-	 * reconciling and freeing silent controllers. It waits for this host's own sessions only: neod's start fails when
-	 * this takes 10 s, so a machine, a box or a saved server that does not answer must not be waited for. A failing
-	 * first reconcile is reported, not fatal.
+	 * reconciling and freeing silent controllers. It waits for this host's own sessions only, and for those no longer
+	 * than `START_WAIT_MS`: neod's start fails when this takes 10 s, so nothing that does not answer may be waited for.
+	 * The round goes on in the background. A failing first reconcile is reported, not fatal.
 	 */
 	async start(): Promise<void> {
 		this.#db.delete(terminalAttachment).run();
-		await new Promise<void>((hostListed) => {
+		await new Promise<void>((resolve) => {
+			const limit = setTimeout(resolve, START_WAIT_MS);
+			const hostListed = () => {
+				clearTimeout(limit);
+				resolve();
+			};
 			void this.reconcile({ hostListed })
 				.catch(this.#onError)
 				.finally(hostListed);
