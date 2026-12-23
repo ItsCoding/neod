@@ -589,14 +589,26 @@ export class BackupService {
 		return this.removing.has(backupId);
 	}
 
-	/** Plain-folder backups on another share than the one the machine backs up to now: no clean-up reaches them. */
+	/**
+	 * Plain-folder backups no clean-up reaches: it runs after a backup, on the share that backup went to. That is the
+	 * repository's once backups go there, else the one the machine's schedule names.
+	 */
 	outOfReach(uuid: string): Set<string> {
-		const mount = this.store.settings(uuid).schedule?.target?.mount;
+		const rows = this.store.byMachine(uuid, 1000);
+		// not looked at since the start: the newest backup says where the last one went
+		const last = this.dest
+			? undefined
+			: rows.find((r) => r.state === "succeeded");
+		const mount =
+			this.dest?.value.kind === "repository"
+				? this.dest.value.mount
+				: last?.format === "restic"
+					? last.mount
+					: this.store.settings(uuid).schedule?.target?.mount;
 		return new Set(
 			mount === undefined
 				? []
-				: this.store
-						.byMachine(uuid, 1000)
+				: rows
 						.filter((r) => r.format !== "restic" && r.mount !== mount)
 						.map((r) => r.id),
 		);
@@ -1378,9 +1390,10 @@ export class BackupService {
 			const dir = row.repoDir ?? repo.repoDir;
 			byRepo.set(dir, [...(byRepo.get(dir) ?? []), row]);
 		}
+		// all of them now: a choice for one in the second repository would be answered and lost
+		for (const row of drop) this.removing.add(row.id);
 		const gone: string[] = [];
 		for (const [repoDir, rows] of byRepo) {
-			for (const row of rows) this.removing.add(row.id);
 			try {
 				await this.deps.restic.forget(
 					rows.map((row) => row.snapshotId as string),
@@ -1523,11 +1536,18 @@ export class BackupService {
 				for (const row of victims) this.removing.delete(row.id);
 				continue;
 			}
-			const job = await this.deps.jobs.start("vm.backup.prune", {
-				dir,
-				remove: victims.map((row) => splitBackupRel(row.path)?.dir as string),
-				keepPartial: [...running],
-			});
+			const job = await this.deps.jobs
+				.start("vm.backup.prune", {
+					dir,
+					remove: victims.map((row) => splitBackupRel(row.path)?.dir as string),
+					keepPartial: [...running],
+				})
+				.catch((error) => {
+					// no job holds these: the groups already started keep theirs
+					for (const row of drop)
+						if (!removedIds.includes(row.id)) this.removing.delete(row.id);
+					throw error;
+				});
 			const ids = victims.map((row) => row.id);
 			const unwatch = this.deps.jobs.watch(job.id, (view) => {
 				if (!isFinal(view.state)) return;

@@ -815,3 +815,46 @@ describe("a backup of your own and the schedule (plain folders)", () => {
 		expect(rig.backups.list(WIN_UUID, 10).map((b) => b.id)).toContain(night);
 	});
 });
+
+describe("folder backups the clean-up deletes", () => {
+	test("take no choice from the pick until the job that deletes them ends", async () => {
+		const run = async (at: number) => {
+			rig.now.value = at;
+			const started = await rig.backups.run(
+				{ name: WIN, target: TARGET },
+				"scheduled",
+			);
+			await finished(rig.jobs, started.jobId);
+			await rig.backups.pruned();
+			return started.backupId;
+		};
+		const first = await run(Date.UTC(2027, 0, 19, 2, 0));
+		const start = rig.jobs.start.bind(rig.jobs);
+		const seen: boolean[] = [];
+		rig.jobs.start = (async (kind: string, params: unknown) => {
+			if (kind === "vm.backup.prune")
+				seen.push(rig.backups.isBeingRemoved(first));
+			return start(kind as never, params as never);
+		}) as typeof rig.jobs.start;
+		await rig.backups.setSchedule(
+			WIN,
+			{
+				enabled: false,
+				at: "03:30",
+				days: [],
+				target: TARGET,
+				encryptFirmware: false,
+				excludeDisks: [],
+			},
+			{ daily: 1, weekly: 0, monthly: 0 },
+		);
+		await run(Date.UTC(2027, 0, 20, 2, 0));
+		await vi.waitFor(() =>
+			expect(rig.backups.list(WIN_UUID, 10).map((b) => b.id)).not.toContain(
+				first,
+			),
+		);
+		expect(seen).toEqual([true]);
+		expect(rig.backups.isBeingRemoved(first)).toBe(false);
+	});
+});
