@@ -347,13 +347,17 @@ const printable = (text: string): string =>
 /**
  * What ssh printed when it could not run a call to a saved server, as one failure with the hop it belongs to (`classifySshFailure`
  * plus the jump host: its host key file is named in the text, its address in the connect line, and a server behind it that cannot
- * be reached is a `channel N: open failed`).
+ * be reached is `stdio forwarding failed`).
+ *
+ * Both hops run at `LogLevel ERROR`, so through a jump ssh says no more than that: why the channel failed (`open failed`) and that
+ * the outer connection closed are logged below that level.
  */
 export function classifyServerFailure(
 	stderr: string,
 	hops: { dest: ServerPlace; jump?: ServerPlace },
 ): RemoteError {
-	const text = printable(stderr);
+	// ssh ends its lines with `\r\n`
+	const text = printable(stderr.replaceAll("\r", ""));
 	const base = classifySshFailure(text);
 	const { jump } = hops;
 	if (base.kind === "host-key-changed")
@@ -363,14 +367,12 @@ export function classifyServerFailure(
 			jump && /jump\.known_hosts/.test(text) ? "jump" : "dest",
 		);
 	if (!jump) return new RemoteError(base.kind, base.message, "dest");
-	if (
-		/channel \d+: open failed|stdio forwarding failed|UNKNOWN port/i.test(text)
-	) {
-		const reason =
-			/open failed: (?:connect failed: )?([^\n]{1,160})/i.exec(text)?.[1] ??
-			"the connection was refused";
-		return new RemoteError("unreachable", reason.trim(), "from-jump");
-	}
+	if (/stdio forwarding failed/i.test(text))
+		return new RemoteError(
+			"unreachable",
+			"the jump host could not open the connection",
+			"from-jump",
+		);
 	// ssh writes host names in lower case, whatever the config says
 	const said = text.toLowerCase();
 	const says = (words: string) => said.includes(words.toLowerCase());
@@ -447,10 +449,11 @@ export function serverFailureText(
 				"UNAVAILABLE",
 				`The jump host ${jumpName ?? "(jump)"} cannot be reached: ${reason}.`,
 			);
+		// ssh tells no reason here, so none is given
 		if (error.hop === "from-jump")
 			return new NeoError(
 				"UNAVAILABLE",
-				`${jumpName ?? "The jump host"} was reached, but ${name} cannot be reached from it: ${reason}.`,
+				`${jumpName ?? "The jump host"} was reached, but ${name} cannot be reached from it: ${jumpName ?? "the jump host"} could not open the connection.`,
 			);
 		return new NeoError(
 			"UNAVAILABLE",

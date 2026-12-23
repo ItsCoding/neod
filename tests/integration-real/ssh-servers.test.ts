@@ -292,6 +292,33 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 		});
 	});
 
+	it("through a jump host: a jump that is not there, and a server the jump cannot reach", async () => {
+		const attempt = (port: number, over: Partial<ServerHop> = {}) =>
+			installServerKey({
+				target: {
+					address: addressOf(SECOND_NAME),
+					port,
+					user: ACCOUNT,
+					hostKey: serverHostKey,
+					jump: { ...jump, ...over },
+				},
+				name: "web-02",
+				jumpName: "bastion",
+				password: PASSWORD,
+				publicKeyLine: ownPublic,
+				comment: COMMENT,
+				spawnPty: spawnTextPty,
+			});
+		await expect(attempt(22, { port: 1 })).rejects.toMatchObject({
+			message: "The jump host bastion cannot be reached: connection refused.",
+		});
+		// nothing listens there: the jump's channel fails, and ssh gives no reason at `LogLevel ERROR`
+		await expect(attempt(1)).rejects.toMatchObject({
+			message:
+				"bastion was reached, but web-02 cannot be reached from it: bastion could not open the connection.",
+		});
+	});
+
 	it("the key is taken off again, and then the server refuses it", async () => {
 		const ep = endpoint({ user: ACCOUNT, privateKey: ownKey });
 		await expect(removeServerKey(ep, COMMENT, { exec })).resolves.toBe(

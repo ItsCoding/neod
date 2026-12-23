@@ -394,19 +394,17 @@ describe("failures", () => {
 		).toBe(
 			"web-02 (192.168.1.50:22) cannot be reached: connection timed out after 10 s.",
 		);
+		// real ssh ends every line it logs with `\r\n` (OpenSSH log.c)
 		expect(
 			text(
-				"ssh: connect to host bastion.example.com port 22: Connection refused",
+				"ssh: connect to host bastion.example.com port 22: Connection refused\r\n",
 				true,
 			),
 		).toBe("The jump host bastion cannot be reached: connection refused.");
-		expect(
-			text(
-				"channel 0: open failed: connect failed: No route to host\nstdio forwarding failed",
-				true,
-			),
-		).toBe(
-			"bastion was reached, but web-02 cannot be reached from it: no route to host.",
+		// All ssh says at `LogLevel ERROR` when the jump cannot open the connection, whatever the cause (OpenSSH 10.0 ssh.c
+		// `ssh_stdio_confirm`, fatal). The reason (channels.c `open failed`) and the outer ssh's closing line are INFO.
+		expect(text("stdio forwarding failed\r\n", true)).toBe(
+			"bastion was reached, but web-02 cannot be reached from it: bastion could not open the connection.",
 		);
 		expect(text("REMOTE HOST IDENTIFICATION HAS CHANGED!")).toMatch(
 			/^web-02 answered with a different host key than the one you trusted\. neod did not connect\./,
@@ -451,12 +449,12 @@ describe("failures", () => {
 		);
 		expect(error.message).not.toContain("\u001b");
 		expect(error.message.length).toBeLessThanOrEqual(200);
-		// the reason a jump host gives for the hop behind it is its own text too
+		// nothing a jump host or a server prints beside ssh's own line becomes the reason
 		const behind = classifyServerFailure(
-			`channel 0: open failed: connect failed: \u001b]52;c;aGk=\u0007${"y".repeat(500)}\nstdio forwarding failed`,
+			`\u001b]52;c;aGk=\u0007${"y".repeat(500)}\r\nstdio forwarding failed\r\n`,
 			{ dest, jump },
 		);
 		expect(behind.hop).toBe("from-jump");
-		expect(behind.message).toMatch(/^[\x20-\x7e]{1,200}$/);
+		expect(behind.message).toBe("the jump host could not open the connection");
 	});
 });
