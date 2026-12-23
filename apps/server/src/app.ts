@@ -189,6 +189,7 @@ import { TUNNEL_DEFAULT_PORT } from "./gateway/caddy-config.js";
 import { Gateway } from "./gateway/service.js";
 import { DeployKeys } from "./git/deploy-key.js";
 import { spawnGit } from "./git/git.js";
+import { mockGitCompose, mockGitSource } from "./git/mock.js";
 import { GitPoller } from "./git/poller.js";
 import { GitStacks } from "./git/service.js";
 import { GitSource } from "./git/source.js";
@@ -933,14 +934,17 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			stacks,
 			secrets,
 			keys,
-			source: new GitSource({
-				db: deps.db,
-				secrets,
-				keys,
-				clock: deps.clock,
-				tmpDir: () => deps.git?.tmpDir ?? tmpdir(),
-				...deps.git?.source,
-			}),
+			// the mock host with a pretend repository (end-to-end specs, development) never starts git
+			source: mockGitCompose(process.env)
+				? mockGitSource()
+				: new GitSource({
+						db: deps.db,
+						secrets,
+						keys,
+						clock: deps.clock,
+						tmpDir: () => deps.git?.tmpDir ?? tmpdir(),
+						...deps.git?.source,
+					}),
 			clock: deps.clock,
 			// the public hostname of /hooks/*: the Cloudflare service's (3.11), once it exists
 			hooksHostname:

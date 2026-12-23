@@ -92,7 +92,10 @@ async function created(name: string) {
 	const row = h.service.store.byName(name);
 	if (!row || !jobId) throw new Error("not created");
 	await h.jobs.ended(jobId);
-	await waitFor(() => !h.service.busyByName().has(name), "the stack to be idle");
+	await waitFor(
+		() => !h.service.busyByName().has(name),
+		"the stack to be idle",
+	);
 	return { row, jobId };
 }
 

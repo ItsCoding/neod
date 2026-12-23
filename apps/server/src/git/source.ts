@@ -656,6 +656,10 @@ export async function assertLinksInside(
 	}
 }
 
+/** The last line of a deploy that stopped before the stack had ever run: there is no commit to go back to. */
+export const NOTHING_DEPLOYED_LINE =
+	"git: nothing was deployed yet; the project folder is filled by the first deploy that runs";
+
 /**
  * G1-6 C-5: puts the project folder back when a deploy stops before its model became the deployed one (approval,
  * INVALID, CONFLICT, a failed pull, hook or `up`): to `commit`, the commit the running containers were made from, or,
@@ -722,9 +726,7 @@ export async function restoreCheckout(
 			`git uses an object format neod does not know (${format.slice(0, 20)})`,
 		);
 	await run(["read-tree", "--reset", "-u", empty]);
-	log(
-		"git: nothing was deployed yet; the project folder is filled by the first deploy that runs",
-	);
+	log(NOTHING_DEPLOYED_LINE);
 }
 
 const MODE_LOG_MAX = 10;
