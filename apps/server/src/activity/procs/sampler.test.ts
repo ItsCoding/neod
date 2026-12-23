@@ -9,7 +9,12 @@ import {
 	type ProcSampleResult,
 } from "@neo/shared";
 import { describe, expect, it } from "vitest";
+import { runMigrations } from "../../db/migrate.js";
+import { openDb } from "../../db/open.js";
+import { historyTop } from "./history-query.js";
+import { HistoryStore } from "./history-store.js";
 import { eventOf, type OverviewState } from "./overview.js";
+import { ProcessRecorder } from "./recorder.js";
 import { ProcessSampler, type SamplerTick } from "./sampler.js";
 import { RollingWindows } from "./windows.js";
 
@@ -75,6 +80,8 @@ function world(options: { maxRemembered?: number } = {}) {
 	const state = {
 		down: false,
 		filesDown: false,
+		/** `proc.files` says it did not look at everything, and lists nobody. */
+		filesCut: false,
 		/** The helper answers with the look it gave last. */
 		frozen: false,
 		undescribed: false,
@@ -220,7 +227,8 @@ function world(options: { maxRemembered?: number } = {}) {
 			];
 		}),
 		fdsRead: 10,
-		truncated: false,
+		truncated: state.filesCut,
+		...(state.filesCut ? { holders: [] } : {}),
 	});
 
 	const sampler = new ProcessSampler({
@@ -1548,5 +1556,47 @@ describe("TCP of the programs in the host's network", () => {
 		await watched(w);
 		await w.advance(12_000);
 		expect(w.count("proc.sockets")).toBe(0);
+	});
+});
+
+// the whole way from the helper's answers to the history's: what was not seen is never "nobody"
+describe("what the history says of a share read all the time", () => {
+	it.each([
+		[
+			"neod saw everything",
+			undefined,
+			{ processSeconds: true, unknown: false },
+		],
+		[
+			"the helper does not answer",
+			"down",
+			{ processSeconds: false, unknown: true },
+		],
+		[
+			"every look at the files is cut",
+			"filesCut",
+			{ processSeconds: true, unknown: true },
+		],
+	] as const)("%s", async (_name, broken, expected) => {
+		const db = openDb(":memory:");
+		runMigrations(db);
+		const recorder = new ProcessRecorder({ store: new HistoryStore({ db }) });
+		const w = world();
+		reading(w);
+		w.sampler.onTick((tick) => recorder.record(tick));
+		w.sampler.start();
+		await w.advance(60_000);
+		if (broken) w.state[broken] = true;
+		const from = w.wall() + 60_000;
+		await w.advance(5 * 60_000);
+		const top = await historyTop(db, { from, to: w.wall() }, w.wall());
+		const [photos] = top.shares;
+		expect(top.processSeconds > 0).toBe(expected.processSeconds);
+		expect((photos?.unknownBytes ?? 0) > 0).toBe(expected.unknown);
+		expect(photos?.unnamedBytes).toBe(0);
+		expect(photos?.likely?.program ?? null).toBe(
+			broken ? null : "immich-server",
+		);
+		db.$client.close();
 	});
 });
