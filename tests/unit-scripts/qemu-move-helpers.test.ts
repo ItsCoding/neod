@@ -272,3 +272,40 @@ describe.skipIf(!hasExpect)(
 		}, 100_000);
 	},
 );
+
+describe("prep-runbook.sh ends the base build when the VM gets no system (the download failed, and the base was cached with an empty disk)", () => {
+	test("the download is tried again, and a failure is not a finished preparation", () => {
+		const bin = folder("prep");
+		const calls = join(bin, "calls");
+		program(bin, "apt-get", "exit 0");
+		program(bin, "su", "exit 0");
+		program(bin, "virsh", `echo "virsh $*" >>"${calls}"; echo "shut off"`);
+		program(bin, "curl", `echo "curl $*" >>"${calls}"; exit 7`);
+		const r = guest(readMove("guest/prep-runbook.sh"), [], bin);
+		expect(r.status).toBe(1);
+		expect(r.stdout).toContain("CHECK FAIL prep CirrOS could not be fetched");
+		const log = readFileSync(calls, "utf8");
+		expect(log).toMatch(/curl .*--retry [1-9]/);
+		expect(log).not.toContain("virsh start");
+	});
+});
+
+describe("scenarios.sh stage: a cut-over that refused leaves no checkpoint of a cut host (e6 then waited 30 minutes for its lock page)", () => {
+	test.each(["enc-cut", "plain-cut"])("%s", (name) => {
+		const stage = /^cmd_stage\(\) \{\n[\s\S]*?^\}$/m.exec(
+			readMove("scenarios.sh"),
+		)?.[0];
+		expect(stage).toBeDefined();
+		const script = [
+			"set -euo pipefail",
+			"start_log() { :; }; stage_if_missing() { :; }; cmd_restore() { :; }",
+			"flow_cutover() { return 1; }",
+			'cmd_checkpoint() { echo "saved $1"; }',
+			stage as string,
+			// the scenarios call a stage where set -e does not reach into it
+			`cmd_stage ${name} || echo "failed"`,
+		].join("\n");
+		const r = spawnSync(TEST_BASH, ["-c", script], { encoding: "utf8" });
+		expect(r.stdout, r.stderr).toBe("failed\n");
+	});
+});

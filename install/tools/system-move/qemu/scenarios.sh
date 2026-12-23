@@ -378,7 +378,7 @@ cmd_stage() {
 	plain-cut)
 		stage_if_missing plain-copied
 		cmd_restore plain-copied
-		flow_cutover plain
+		flow_cutover plain || return 1
 		cmd_checkpoint plain-cut
 		;;
 	enc-copied)
@@ -389,7 +389,7 @@ cmd_stage() {
 	enc-cut)
 		stage_if_missing enc-copied
 		cmd_restore enc-copied
-		flow_cutover encrypted
+		flow_cutover encrypted || return 1
 		cmd_checkpoint enc-cut
 		;;
 	*) die "no such stage: $name" ;;

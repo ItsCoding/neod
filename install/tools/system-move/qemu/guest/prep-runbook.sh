@@ -20,7 +20,7 @@ su - user -c "mkdir -p $dir && tar -xzf /home/user/neo-$ver-linux-amd64.tar.gz -
 # emulation inside this guest: it boots in a minute and its acpid shuts it down).
 if ! virsh domstate secretvm 2>/dev/null | grep -q running; then
 	img=/var/lib/libvirt/images/neo-vms/secretvm-disk0.qcow2
-	if curl -fsSL -o /var/tmp/cirros.img https://download.cirros-cloud.net/0.6.2/cirros-0.6.2-x86_64-disk.img &&
+	if curl -fsSL --connect-timeout 30 --retry 5 --retry-delay 30 --retry-all-errors -o /var/tmp/cirros.img https://download.cirros-cloud.net/0.6.2/cirros-0.6.2-x86_64-disk.img &&
 		echo '07e44a73e54c94d988028515403c1ed762055e01b83a767edf3c2b387f78ce00  /var/tmp/cirros.img' | sha256sum -c - >/dev/null 2>&1; then
 		cat /var/tmp/cirros.img >"$img"
 		virsh setmaxmem secretvm 262144 --config >/dev/null 2>&1 || true
@@ -28,6 +28,8 @@ if ! virsh domstate secretvm 2>/dev/null | grep -q running; then
 		pass prep "the disk of secretvm is CirrOS 0.6.2 (it answers ACPI shutdown)"
 	else
 		fail prep "CirrOS could not be fetched or its sha256 differs: the VM keeps an empty disk and will not shut down"
+		# a base with such a VM is cached and then fails every cut-over of every group: end the build instead
+		exit 1
 	fi
 	rm -f /var/tmp/cirros.img
 fi
