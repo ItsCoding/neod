@@ -761,6 +761,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			db: deps.db,
 			targets: terminalTargets,
 			machines: () => machines.list(),
+			detail: (name) => machines.get(name),
 			vault,
 			identity: vault ? createSshIdentity(vault) : undefined,
 			registry: terminal,

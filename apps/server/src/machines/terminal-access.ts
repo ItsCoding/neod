@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import type { SpawnTextPty } from "@neo/host";
 import {
 	type Machine,
+	type MachineDetail,
 	NeoError,
 	type TerminalAccess,
 	type TerminalEnrollInput,
@@ -28,6 +29,8 @@ export interface TerminalAccessOptions {
 	db: Db;
 	targets: TerminalTargets;
 	machines: () => Machine[];
+	/** The network cards of a machine: one of another box is only set up where its address can be reached from here. */
+	detail?: (name: string) => Promise<Pick<MachineDetail, "nics">>;
 	/** The vault; without a data key (no secret key file) enrolment is UNAVAILABLE. */
 	vault?: VaultEnv;
 	identity?: SshIdentity;
@@ -90,6 +93,16 @@ export class TerminalAccessService {
 				"CONFLICT",
 				`${machine.name} has no address yet; try again in a moment`,
 			);
+		// The login goes from this box straight to the machine's address, with the password. A NAT address of another box is one of
+		// that box's own network: from here it is nothing, or another machine.
+		if (machine.box !== "local" && this.#o.detail) {
+			const { nics } = await this.#o.detail(machine.name);
+			if (nics.some((n) => n.source.kind !== "bridge"))
+				throw new NeoError(
+					"CONFLICT",
+					` is on the NAT network of its box, which neod cannot reach from here. Connect it to the LAN bridge in its hardware settings, restart it, and try again`,
+				);
+		}
 		const key = listKeys(vault).find((k) => k.isDefault);
 		if (!key)
 			throw new NeoError(

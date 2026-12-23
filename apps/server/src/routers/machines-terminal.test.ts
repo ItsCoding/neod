@@ -1,5 +1,5 @@
 import type { SpawnTextPty, TextPty } from "@neo/host";
-import { type Machine, NeoError } from "@neo/shared";
+import { type Machine, type MachineDetail, NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
@@ -30,6 +30,7 @@ beforeEach(() => {
 	enrolledNames = [];
 	sudoMode = "ok";
 	installWrites = [];
+	nics = [{ source: { kind: "nat" } }];
 	db = openDb(":memory:");
 	runMigrations(db);
 	features = ["machines", "terminal", "terminal.vms"];
@@ -38,7 +39,13 @@ beforeEach(() => {
 	ended = [];
 	spawned = [];
 	machines = [
-		{ id: UUID, name: "dev-box", state: "running", ip: "192.168.122.41" },
+		{
+			id: UUID,
+			name: "dev-box",
+			box: "local",
+			state: "running",
+			ip: "192.168.122.41",
+		},
 	];
 	// The vault's default key, as the key procedures would have stored it.
 	db.$client
@@ -104,6 +111,8 @@ const fakePty: SpawnTextPty = (_file, args) => {
 	} satisfies TextPty;
 };
 
+let nics: { source: { kind: string } }[];
+
 function context(): Context {
 	const vault: VaultEnv = { db, dataKey: Buffer.alloc(32, 1), now: () => 5 };
 	const targets = new TerminalTargets({
@@ -130,6 +139,7 @@ function context(): Context {
 		spawnPty: fakePty,
 		timeoutMs: 500,
 		onEnrolled: (m) => void enrolledNames.push(m.name),
+		detail: async () => ({ nics }) as Pick<MachineDetail, "nics">,
 	});
 	return {
 		session: { id: "s1", ownerId: "owner-1" },
@@ -164,6 +174,23 @@ const failure = (promise: Promise<unknown>) =>
 	);
 
 describe("machines.terminal", () => {
+	test("a machine on the NAT network of another box is refused before the password goes anywhere", async () => {
+		// its address is one of that box's own network: from here it is nothing, or another machine
+		machines = [{ ...machines[0], box: "box-0000b0b2" }];
+		const error = await failure(caller().machines.terminal.enroll(input));
+		expect(code(error)).toBe("CONFLICT");
+		expect((error as Error).message).toContain("NAT network");
+		expect(spawned).toEqual([]);
+	});
+
+	test("a machine of another box on the LAN bridge, and one of this box on NAT, are set up", async () => {
+		await caller().machines.terminal.enroll(input);
+		machines = [{ ...machines[0], box: "box-0000b0b2" }];
+		nics = [{ source: { kind: "bridge" } }];
+		await caller().machines.terminal.enroll(input);
+		expect(spawned).toHaveLength(2);
+	});
+
 	test("status before and after the enrolment", async () => {
 		expect(
 			await caller().machines.terminal.status({ name: "dev-box" }),
@@ -301,7 +328,13 @@ describe("machines.terminal", () => {
 		// The same name, a new machine: enrolment works and "Remove" finds the new row.
 		const NEW = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 		machines = [
-			{ id: NEW, name: "dev-box", state: "running", ip: "192.168.122.50" },
+			{
+				id: NEW,
+				name: "dev-box",
+				box: "local",
+				state: "running",
+				ip: "192.168.122.50",
+			},
 		];
 		await call().machines.terminal.enroll(input);
 		expect(rows().get()).toBe(1);
@@ -323,7 +356,13 @@ describe("machines.terminal", () => {
 			.run();
 		const NEW = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d";
 		machines = [
-			{ id: NEW, name: "dev-box", state: "running", ip: "192.168.122.50" },
+			{
+				id: NEW,
+				name: "dev-box",
+				box: "local",
+				state: "running",
+				ip: "192.168.122.50",
+			},
 		];
 		expect(await caller().machines.terminal.enroll(input)).toMatchObject({
 			enrolled: true,
