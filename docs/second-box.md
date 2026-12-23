@@ -115,6 +115,29 @@ back), it compares the two releases.
 - **A first box installed by hand** has no signed build to send. Update it once in Settings > Updates (or run the installer
   again from a signed release); the panel says so on the box's card.
 
+## Docker on the second box
+
+The second box gets Docker the same way the first one has it: with the setup command when you add it, and, for a box you added
+before, with the update that brings this release. Nothing installs it by itself outside those two. Until it is there the box's
+card says "Docker is being set up on" and the box's name.
+
+- **Machines keep running.** The firewall rules go in before the Docker package, so a machine on the bridge `br0` keeps its
+  network. The update takes a few minutes longer than usual, and the box needs to reach `download.docker.com`. If Docker cannot
+  be installed, the update fails, the box goes back to its old release and the card shows why.
+- **What this means for safety.** The agent's account on the second box is in the group `docker`, which is the same as root on
+  that computer. **Whoever controls the first box can get root on the second.**
+- **Address ranges.** A box you add now gets the Docker address ranges of the first box. A box added earlier gets the defaults.
+  If one of them is already in use on your network, or you changed them on the first box, put `NEO_DOCKER_POOL`,
+  `NEO_DOCKER_PROXY_SUBNET` and `NEO_DOCKER_LAN_SUBNET` into `/etc/neo/neo.env` on the second box before you update.
+- **A second box without Docker.** Put `NEO_DOCKER=0` into `/etc/neo/neo.env` on the second box before the update (for a new
+  box, add `--no-docker` to the end of the setup command). The card's note then stays.
+- **Docker you installed yourself** is used as it is when it is 28.0 or newer with Compose 2.33 or newer; older versions
+  (Debian's `docker.io` among them) make the update fail. neod adds log rotation and address ranges to
+  `/etc/docker/daemon.json` where they are missing and then restarts Docker: without `live-restore` your containers stop, and
+  only those with the restart policy `always` or `unless-stopped` come back by themselves. Its firewall also keeps your
+  containers off your LAN and tailnet (DNS stays open), even when `daemon.json` did not change.
+- **Removing neod** from the second box keeps Docker, its containers and volumes, and what is in `/srv/stacks`.
+
 ## Backing up and restoring machines of the second box
 
 A machine on the second box is backed up like one on the first: **Backups** lists it, the schedule and the retention are the same,
