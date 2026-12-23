@@ -3,6 +3,7 @@ import {
 	type SshServerView,
 	type TerminalSession,
 } from "@neo/shared";
+import { focusManager } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -36,6 +37,7 @@ const api = vi.hoisted(() => ({
 	save: vi.fn(),
 	rename: vi.fn(),
 	copy: vi.fn(),
+	remove: vi.fn(),
 	servers: vi.fn(),
 	sessions: vi.fn(),
 	share: vi.fn(),
@@ -80,6 +82,7 @@ vi.mock("@/lib/trpc", () => ({
 			save: { mutate: api.save },
 			rename: { mutate: api.rename },
 			copy: { mutate: api.copy },
+			remove: { mutate: api.remove },
 		},
 	},
 }));
@@ -810,27 +813,168 @@ describe("every way out of a place asks first", () => {
 	});
 });
 
-describe("a machine and a server of the same name", () => {
-	it("do not share a listing, a file's text or a cache entry with the host", async () => {
-		const { queryClient, frame } = await openServer();
+describe("a saved server that was changed", () => {
+	it("shows nothing of the old computer when its files are opened again", async () => {
 		const user = userEvent.setup();
+		const { frame, queryClient } = await openServer();
+		await user.click(
+			within(await banner(frame)).getByRole("button", {
+				name: "Back to your files",
+			}),
+		);
+		await within(frame).findByRole("row", { name: "notes.txt" });
+		act(() =>
+			queryClient.setQueryData(serversKey, [
+				{ ...WEB, user: "deploy", address: "192.168.1.60" },
+			]),
+		);
+		// the list as the server would say it now, however often it is asked
+		api.servers.mockResolvedValue([
+			{ ...WEB, user: "deploy", address: "192.168.1.60" },
+		]);
+		const homes = serverCalls(api.home).length;
+		// the new computer has not answered yet
+		api.list.mockReturnValue(new Promise(() => {}));
+		await user.click(
+			within(await nav(frame, "Servers")).getByRole("button", {
+				name: "web-02",
+			}),
+		);
+		expect((await banner(frame)).textContent).toContain("deploy@192.168.1.60");
+		await waitFor(() =>
+			expect(serverCalls(api.home).length).toBeGreaterThan(homes),
+		);
+		expect(within(frame).queryByRole("row", { name: "deploy.sh" })).toBeNull();
+	});
+});
+
+describe("small truths", () => {
+	it("goes on by the server itself for what still runs when the session ends", async () => {
+		const user = userEvent.setup();
+		const view = await openServer(serverHref(ROOT, `&session=${SESSION}`));
+		let done = () => {};
+		const held = new Promise<void>((resolve) => {
+			done = resolve;
+		});
+		api.remove.mockImplementation(() => held);
+		for (let n = 1; n <= 8; n++)
+			remote.nodes.set(`${ROOT}/log${n}`, { type: "file", content: "x" });
+		await act(() => view.queryClient.refetchQueries({ queryKey: ["files"] }));
+		for (let n = 1; n <= 8; n++)
+			await user.click(
+				await within(view.frame).findByRole("checkbox", {
+					name: `Select log${n}`,
+				}),
+			);
+		await user.click(
+			within(
+				within(view.frame).getByRole("toolbar", { name: "Selected items" }),
+			).getByRole("button", { name: /Delete/ }),
+		);
+		await user.click(
+			within(await screen.findByRole("dialog")).getByRole("button", {
+				name: /^Delete/,
+			}),
+		);
+		await waitFor(() => expect(api.remove).toHaveBeenCalled());
+		const before = api.remove.mock.calls.length;
+		expect(before).toBeLessThan(8);
+		const strip = await banner(view.frame);
+		act(() => view.queryClient.setQueryData(sessionsKey, []));
+		// opened from no session any more: nothing is left to go to
+		await waitFor(() =>
+			expect(within(strip).getAllByRole("button")).toHaveLength(1),
+		);
+		done();
+		await waitFor(() => expect(api.remove).toHaveBeenCalledTimes(8));
+		for (const [input] of api.remove.mock.calls.slice(before)) {
+			expect(input).toHaveProperty("server", SRV);
+			expect(input).not.toHaveProperty("session");
+		}
+	});
+
+	const refocus = () =>
+		act(async () => {
+			focusManager.setFocused(false);
+			focusManager.setFocused(true);
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			focusManager.setFocused(undefined);
+		});
+
+	it("asks again on focus for a home folder that failed alone, once the server answers", async () => {
+		api.home.mockRejectedValue(
+			trpcError("The connection to web-02 is closed", "UNAVAILABLE"),
+		);
+		api.list.mockImplementation(async (input: { path: string } & Where) => {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+			return remote.calls.list(input);
+		});
+		await openServer();
+		const homes = serverCalls(api.home).length;
+		await refocus();
+		expect(serverCalls(api.home).length).toBeGreaterThan(homes);
+	});
+
+	it("asks a server again when the tab gets the focus, but not one that refused", async () => {
+		const { frame } = await openServer();
+		const lists = () => serverCalls(api.list).length;
+		let before = lists();
+		await refocus();
+		expect(lists()).toBeGreaterThan(before);
+
+		api.list.mockRejectedValue(
+			trpcError("web-02 refused neod's key", "UNAVAILABLE"),
+		);
+		await refocus();
+		await within(frame).findByText("Cannot show this folder");
+		before = lists();
+		const homes = serverCalls(api.home).length;
+		await refocus();
+		await refocus();
+		expect(lists()).toBe(before);
+		expect(serverCalls(api.home).length).toBe(homes);
+	});
+});
+
+describe("a machine and a server of the same name", () => {
+	it("do not share a listing, a file's text or a cache entry with each other or the host", async () => {
+		api.sessions.mockResolvedValue([
+			{ ...session(true), target: "web-02", name: "web-02" },
+		]);
+		const user = userEvent.setup();
+		const { queryClient, frame } = await open(
+			`/files?target=web-02&session=${SESSION}&path=${encodeURIComponent(ROOT)}`,
+		);
+		await within(frame).findByRole("row", { name: "deploy.sh" });
+		await user.click(
+			within(await nav(frame, "Servers")).getByRole("button", {
+				name: "web-02",
+			}),
+		);
+		await waitFor(async () =>
+			expect((await banner(frame)).textContent).toContain("over SFTP"),
+		);
+		await within(frame).findByRole("row", { name: "deploy.sh" });
 		await type(frame, user, "deploy.sh", "x");
 		const keys = queryClient
 			.getQueryCache()
 			.findAll({ queryKey: ["files"] })
 			.map((q) => JSON.stringify(q.queryKey));
+		const account = "user@192.168.1.50:22";
 		expect(keys).toContain(
-			JSON.stringify(["files", "server", SRV, "list", ROOT]),
+			JSON.stringify(["files", "machine", "web-02", "list", ROOT]),
+		);
+		expect(keys).toContain(
+			JSON.stringify(["files", "server", SRV, "list", account, ROOT]),
 		);
 		expect(keys).toContain(
 			JSON.stringify(["files", "server", SRV, "read", `${ROOT}/deploy.sh`]),
 		);
-		// nothing of the server sits where the host's or a machine's answers are kept
+		// nothing of either sits where the host's answers are kept
 		expect(keys).not.toContain(JSON.stringify(["files", "list", ROOT]));
 		expect(keys).not.toContain(
 			JSON.stringify(["files", "read", `${ROOT}/deploy.sh`]),
 		);
-		expect(keys.some((k) => k.startsWith('["files","machine"'))).toBe(false);
 		expect(HOME).toBe(ROOT);
 	});
 });

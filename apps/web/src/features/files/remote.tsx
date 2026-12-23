@@ -1,6 +1,6 @@
 import { refusalMessage, type SshServerView } from "@neo/shared";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useMemo, useRef } from "react";
+import { type QueryKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 import { useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
@@ -16,6 +16,7 @@ import {
 	useServersFeature,
 } from "@/features/terminal/servers/queries";
 import { serverState } from "@/features/terminal/servers/server-state";
+import { neoCode } from "@/lib/errors";
 import { useFeatures } from "@/lib/features";
 import { type FilesTarget, FilesTargetProvider } from "./target";
 
@@ -184,6 +185,7 @@ export function useServerPlace(
 	const access = useAccess();
 	const now = useNow();
 	const opened = useRef<SshServerView>(undefined);
+	useNoAskingOnFocus();
 	const found = list.data?.find((s) => s.id === id);
 	const state = found && serverState(found, list.data ?? [], now);
 	// a session that has ended, or is another place's, is not gone through: the server is then named itself
@@ -193,16 +195,21 @@ export function useServerPlace(
 	const through = live?.controller ? live.id : undefined;
 	const controls = live?.controller?.device.id === deviceId();
 	const name = found?.name ?? opened.current?.name;
+	const at = found ?? opened.current;
+	const account = at
+		? `${at.user}@${at.address}:${at.port}${at.jumpId ? ` via ${at.jumpId}` : ""}`
+		: "";
 	const files = useMemo<FilesTarget & { kind: "server" }>(
 		() => ({
 			kind: "server",
 			serverId: id,
 			name: name ?? "",
+			account,
 			...(through === undefined
 				? {}
 				: { sessionId: through, device: deviceId(), readOnly: !controls }),
 		}),
-		[id, name, through, controls],
+		[id, name, account, through, controls],
 	);
 	const asked =
 		session === undefined || sessions.data !== undefined || sessions.isError;
@@ -251,19 +258,29 @@ export function useServerPlace(
 }
 
 /**
- * The address or the account of a server was changed while its files are open: the home folder and the listings are asked
- * again. The text open in the editor is left alone (its save compares the file before it writes).
+ * Each call to a saved server that neod cannot reach, or that refused its key, is one ssh sign-in. While the last thing
+ * heard of a server is that, nothing of it is asked again by itself when the tab gets the focus or the network is back:
+ * "Try again" does that, and once something of it was read again, asking goes on as before.
  */
-export function useServerChanged(server: SshServerView) {
+function useNoAskingOnFocus() {
 	const queryClient = useQueryClient();
-	const at = `${server.user}@${server.address}:${server.port}`;
-	const was = useRef(at);
-	useEffect(() => {
-		if (was.current === at) return;
-		was.current = at;
-		for (const what of ["home", "list"])
-			void queryClient.invalidateQueries({
-				queryKey: ["files", "server", server.id, what],
-			});
-	}, [at, server.id, queryClient]);
+	useState(() => {
+		const ask = (query: { queryKey: QueryKey }) => {
+			const all = queryClient
+				.getQueryCache()
+				// ["files", "server", id]
+				.findAll({ queryKey: query.queryKey.slice(0, 3) });
+			const failed = Math.max(
+				0,
+				...all.map((q) =>
+					neoCode(q.state.error) === "UNAVAILABLE" ? q.state.errorUpdatedAt : 0,
+				),
+			);
+			return failed === 0 || all.some((q) => q.state.dataUpdatedAt > failed);
+		};
+		queryClient.setQueryDefaults(["files", "server"], {
+			refetchOnWindowFocus: ask,
+			refetchOnReconnect: ask,
+		});
+	});
 }

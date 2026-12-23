@@ -12,6 +12,7 @@ const SERVER: FilesTarget = {
 	kind: "server",
 	serverId: "srv-00000001",
 	name: "web-02",
+	account: "user@192.168.1.50:22",
 };
 
 describe("whose files", () => {

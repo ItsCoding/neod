@@ -31,12 +31,7 @@ import { type FilesView, filesAddress, filesTitle } from "./href";
 import { baseName, parentOf } from "./paths";
 import { OwnPlacesNav, PlacesScreen, ServersNav } from "./places";
 import { RemoteBanner } from "./RemoteBanner";
-import {
-	type ServerPlace,
-	useServerChanged,
-	useServerPlace,
-	WithRemote,
-} from "./remote";
+import { type ServerPlace, useServerPlace, WithRemote } from "./remote";
 import { useFilesSidebarSlot } from "./sidebar-slot";
 import { FilesTargetProvider, useFilesTarget } from "./target";
 import { useTerminalCd } from "./terminal-bridge";
@@ -193,19 +188,9 @@ function ServerFilesView({
 		);
 	return (
 		<FilesTargetProvider target={place.files}>
-			<ServerChanged place={place} />
 			{children(place)}
 		</FilesTargetProvider>
 	);
-}
-
-function ServerChanged({
-	place,
-}: {
-	place: Extract<ServerPlace, { status: "ready" }>;
-}) {
-	useServerChanged(place.server);
-	return null;
 }
 
 function FilesScreens({

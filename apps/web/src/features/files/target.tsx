@@ -23,6 +23,8 @@ export type FilesTarget =
 			serverId: string;
 			/** The server's name, for the screens only. */
 			name: string;
+			/** The account, address and jump host: what was read from one computer is never shown as another's. */
+			account: string;
 			/** The terminal session on the server the files were opened from, while it runs, and then this browser's device id. */
 			sessionId?: string;
 			device?: string;
