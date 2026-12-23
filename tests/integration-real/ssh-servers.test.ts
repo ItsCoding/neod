@@ -2,7 +2,15 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+} from "vitest";
 import {
 	ACCESS_SCRIPT,
 	ENROL_SCRIPT,
@@ -402,23 +410,72 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 			accounts.push(name);
 			return name;
 		};
+		/** `run` (the main target, the jump host) or `runSecond` (the saved server). */
+		type On = (args: string[]) => { out: string };
+		const shell = (on: On, script: string): string =>
+			on(["sh", "-c", script]).out;
+		// The whole journal (`--merge`): the second container got a new machine id after its journald had started, which keeps
+		// writing where it did. Without the option journalctl reads a persistent journal only from the folder of the id it finds
+		// now (systemd 257, sd-journal.c `add_directory`).
+		const journal = (on: On, options: string): string =>
+			shell(on, `journalctl --sync; journalctl --merge --no-pager ${options}`);
 		/** sshd's lines about logins of an account: what was sent, and whether it was taken. */
-		const logins = (
-			on: (args: string[]) => { out: string },
-			name: string,
-		): string[] => {
-			on(["journalctl", "--sync"]);
-			return on([
-				"sh",
-				"-c",
-				`journalctl --no-pager -o cat | grep -E '^(Accepted|Failed) [^ ]+ for ${name} ' || true`,
-			])
-				.out.split("\n")
+		const logins = (on: On, name: string): string[] =>
+			// filtered in the target: the whole journal is more than `spawnSync` takes
+			journal(
+				on,
+				`-o cat | grep -E '^(Accepted|Failed) [^ ]+ for ${name} ' || true`,
+			)
+				.split("\n")
 				.filter(Boolean)
 				.map((line) => line.split(" ").slice(0, 2).join(" "));
+		// the target's clock when the case began
+		let since = "";
+		/** What a failed log assertion shows: where the journal lies, and what it holds from the case's time. */
+		const raw = (on: On): string =>
+			[
+				shell(
+					on,
+					"cat /etc/machine-id; ls /var/log/journal /run/log/journal 2>&1; systemctl is-active ssh",
+				),
+				journal(on, `-o short-precise --since=@${since} | tail -n 150`),
+			].join("\n");
+		/** The lines of an account once there are `count` of them (journald may take one in late on a busy target). */
+		const atLeast = async (
+			on: On,
+			name: string,
+			count: number,
+		): Promise<string[]> => {
+			let lines = logins(on, name);
+			for (let tries = 0; lines.length < count && tries < 20; tries += 1) {
+				await new Promise((resolve) => setTimeout(resolve, 500));
+				lines = logins(on, name);
+			}
+			return lines;
 		};
-		const failures = (name: string) =>
-			logins(runSecond, name).filter((line) => line.startsWith("Failed"));
+		// An empty answer says nothing about what was sent (the journal may simply not be read), so each check below needs a line.
+		/** Exactly these lines, at least one. */
+		const expectLogins = async (
+			on: On,
+			name: string,
+			expected: [string, ...string[]],
+		): Promise<void> => {
+			const lines = await atLeast(on, name, expected.length);
+			expect(lines, raw(on)).toEqual(expected);
+		};
+		/** At least one accepted password and nothing else. */
+		const expectOnlyAccepted = async (
+			on: On,
+			name: string,
+		): Promise<string[]> => {
+			const lines = await atLeast(on, name, 1);
+			expect(lines.length, raw(on)).toBeGreaterThan(0);
+			expect(
+				lines.filter((line) => line !== "Accepted password"),
+				raw(on),
+			).toEqual([]);
+			return lines;
+		};
 
 		const saved = (value: string, gate: string): ServerEndpoint["signIn"] => ({
 			kind: "password",
@@ -439,6 +496,10 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 				`echo '${JUMP_ACCOUNT}:${JUMP_SAVED}' | chpasswd && printf 'Match User ${JUMP_ACCOUNT}\\nPasswordAuthentication yes\\n' > ${JUMP_CONF} && systemctl reload ssh`,
 			]);
 		}, 120_000);
+
+		beforeEach(() => {
+			since = runSecond(["date", "+%s"]).out.trim();
+		});
 
 		afterEach(async () => {
 			for (const attached of attachments.splice(0)) attached.close();
@@ -539,7 +600,7 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 				await sftp.exited;
 			}
 			await second.kill(ID, TARGET);
-			expect(failures(user)).toEqual([]);
+			await expectOnlyAccepted(runSecond, user);
 			expect(execFileSync("ls", [work]).toString()).not.toMatch(/neo-srv-/);
 		});
 
@@ -556,10 +617,14 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 			});
 			const facts = await testServer(ep, { exec, gates: createLoginGates() });
 			expect(facts.sftp).toBe(true);
-			expect(logins(runSecond, user)).toContain("Accepted password");
-			expect(logins(run, JUMP_ACCOUNT)).toContain("Accepted password");
-			expect(logins(runSecond, JUMP_ACCOUNT)).toEqual([]);
-			expect(logins(run, user)).toEqual([]);
+			// each log shows its own account (which also proves the log is read), and not the other one
+			await expectOnlyAccepted(runSecond, user);
+			// this account is the jump of other cases too
+			expect(await atLeast(run, JUMP_ACCOUNT, 1), raw(run)).toContain(
+				"Accepted password",
+			);
+			expect(logins(runSecond, JUMP_ACCOUNT), raw(runSecond)).toEqual([]);
+			expect(logins(run, user), raw(run)).toEqual([]);
 		});
 
 		it.each(["no", "yes"] as const)(
@@ -577,7 +642,7 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 				for (let reconnect = 0; reconnect < 5; reconnect += 1)
 					expect(await textOf(attach(driver))).toContain(refused);
 				expect(await textOf(driver.list(TARGET))).toContain(refused);
-				expect(logins(runSecond, user)).toEqual(["Failed password"]);
+				await expectLogins(runSecond, user, ["Failed password"]);
 				expect(reports).toEqual([
 					{ hop: "dest", result: "refused", reason: "password" },
 				]);
@@ -591,7 +656,7 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 			const change = `web-02 asks to change the password of ${user}.`;
 			expect(await textOf(driver.list(TARGET))).toContain(change);
 			expect(await textOf(driver.list(TARGET))).toContain(change);
-			expect(logins(runSecond, user)).toEqual(["Accepted password"]);
+			await expectLogins(runSecond, user, ["Accepted password"]);
 			expect(reports).toEqual([
 				{ hop: "dest", result: "refused", reason: "change" },
 			]);
@@ -639,7 +704,7 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 					}),
 				);
 				expect(probe.error?.message ?? "").not.toContain(JUMP_SAVED);
-				expect(logins(run, user)).toEqual(["Accepted password"]);
+				await expectLogins(run, user, ["Accepted password"]);
 			} finally {
 				run(["sh", "-c", `rm -f ${conf}; systemctl reload ssh`]);
 				run(["userdel", "--remove", "--force", user]);
@@ -648,6 +713,12 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 
 		it("a changed host key: no password is sent", async () => {
 			const user = account("neodpin");
+			// a login that does happen first, so that "no new line" below is read from a log that shows this account
+			await testServer(passwordServer(user), {
+				exec,
+				gates: createLoginGates(),
+			});
+			const before = await expectOnlyAccepted(runSecond, user);
 			// any other key than the server's: the pin does not match
 			const { driver } = driverFor(
 				passwordServer(user, { hostKey: keyOf(ownPublic) }),
@@ -655,14 +726,15 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 			expect(await textOf(driver.list(TARGET))).toContain(
 				"web-02 answered with a different host key",
 			);
-			expect(logins(runSecond, user)).toEqual([]);
+			expect(logins(runSecond, user), raw(runSecond)).toEqual(before);
 		});
 
 		// the installed server's limits: it reads its ssh's process tree and runs the askpass program of the release, with its
 		// private folders on a filesystem nothing can be run from
 		it("works under the unit limits of neod: ProtectProc, NoNewPrivileges, a noexec runtime folder", () => {
 			const user = account("neodunit");
-			const remote = "/tmp/neo-s1c-unit";
+			// not under /tmp or /run: those are tmpfs mounts in the target, and `docker cp` writes beneath them
+			const remote = "/var/tmp/neo-s1c-unit";
 			const unpacked = join(work, "release");
 			execFileSync("mkdir", ["-p", unpacked]);
 			execFileSync("tar", ["-xzf", releaseTarball(), "-C", unpacked]);
@@ -691,12 +763,13 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 				`${container}:${remote}/`,
 			]);
 			execFileSync("docker", ["cp", scenario, `${container}:${remote}/`]);
+			// Node 26 needs libatomic1, which not every Debian has (the installer's stage 30 adds it the same way)
 			const node = run([
 				"sh",
 				"-c",
-				`mkdir -p ${remote}/node && tar -xJf ${remote}/neo/node/node-v*.tar.xz -C ${remote}/node --strip-components=1 && chmod -R a+rX ${remote}`,
+				`mkdir -p ${remote}/node && tar -xJf ${remote}/neo/node/node-v*.tar.xz -C ${remote}/node --strip-components=1 && chmod -R a+rX ${remote} && { ! ldd ${remote}/node/bin/node | grep -q 'libatomic.so.1 => not found' || { apt-get update -qq && apt-get install -y -qq --no-install-recommends libatomic1; }; } && ${remote}/node/bin/node --version`,
 			]);
-			expect(node.status, node.err).toBe(0);
+			expect(node.status, node.out + node.err).toBe(0);
 			run([
 				"useradd",
 				"--system",
