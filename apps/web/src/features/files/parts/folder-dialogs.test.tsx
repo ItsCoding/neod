@@ -11,6 +11,7 @@ import { FolderPicker } from "@/features/disk/storage/FolderPicker";
 import { VolumeBrowserDialog } from "@/features/docker/lists/VolumeBrowserDialog";
 import { NasPathPicker } from "@/features/docker/stack/NasPathPicker";
 import { DirectoryPicker } from "@/features/docker/wizard/DirectoryPicker";
+import { FolderSheet } from "@/features/store/wizard/FolderSheet";
 
 const mocks = vi.hoisted(() => ({
 	hostDirs: vi.fn(),
@@ -20,7 +21,19 @@ const mocks = vi.hoisted(() => ({
 	remoteDirs: vi.fn(),
 }));
 
-// Marks every path bar a dialog draws with the shared part, so that a copy of its markup does not count.
+// Marks every path bar and every list of rows a dialog draws with the shared parts, so that a copy of their markup does
+// not count.
+vi.mock("@/features/files/parts/FolderRows", async (original) => {
+	const real = await original<typeof import("./FolderRows")>();
+	return {
+		...real,
+		FolderRows: (props: ComponentProps<typeof real.FolderRows>) => (
+			<div data-testid="folder-rows">
+				<real.FolderRows {...props} />
+			</div>
+		),
+	};
+});
 vi.mock("@/features/files/parts/PathCrumbs", async (original) => {
 	const real = await original<typeof import("./PathCrumbs")>();
 	return {
@@ -50,7 +63,9 @@ vi.mock("@/lib/trpc", () => ({
 			home: { query: vi.fn().mockResolvedValue({ home: "/home/user" }) },
 			list: { query: mocks.filesList },
 		},
-		backups: { servers: { browse: { query: mocks.remoteDirs } } },
+		backups: {
+			servers: { browse: { query: mocks.remoteDirs } },
+		},
 		docker: {
 			volumes: {
 				files: {
@@ -82,19 +97,34 @@ const under = (dir: string, name: string) =>
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	const location: Record<string, [string, boolean][]> = {
+		"/mnt/neo/media": [
+			["photos", true],
+			["note.txt", false],
+		],
+		"/mnt/neo/media/photos": [["2026", true]],
+		"/mnt/neo/media/photos/2026": [],
+	};
 	mocks.hostDirs.mockImplementation(async ({ dir }: { dir: string }) =>
-		dir === "/srv/stacks/website"
-			? [
-					{ name: "config", dir: true, sizeBytes: null, composeFile: null },
-					{ name: ".env", dir: false, sizeBytes: 312, composeFile: null },
-					{
-						name: "compose.yaml",
-						dir: false,
-						sizeBytes: 1946,
-						composeFile: "compose.yaml",
-					},
-				]
-			: [{ name: "website", dir: true, sizeBytes: null, composeFile: null }],
+		location[dir]
+			? location[dir].map(([name, isDir]) => ({
+					name,
+					dir: isDir,
+					sizeBytes: isDir ? null : 3,
+					composeFile: null,
+				}))
+			: dir === "/srv/stacks/website"
+				? [
+						{ name: "config", dir: true, sizeBytes: null, composeFile: null },
+						{ name: ".env", dir: false, sizeBytes: 312, composeFile: null },
+						{
+							name: "compose.yaml",
+							dir: false,
+							sizeBytes: 1946,
+							composeFile: "compose.yaml",
+						},
+					]
+				: [{ name: "website", dir: true, sizeBytes: null, composeFile: null }],
 	);
 	mocks.shares.mockResolvedValue([
 		{
@@ -201,6 +231,21 @@ function Remote({
 	);
 }
 
+const media = {
+	id: "nas:media",
+	label: "Media",
+	path: "/mnt/neo/media",
+} as never;
+
+const sheet = (props: { start?: string; onPick?: (rel: string) => void }) => (
+	<FolderSheet
+		location={media}
+		start={props.start ?? ""}
+		onPick={props.onPick ?? (() => {})}
+		onClose={() => {}}
+	/>
+);
+
 const directory = (
 	props: Partial<ComponentProps<typeof DirectoryPicker>> = {},
 ) => (
@@ -215,49 +260,70 @@ const directory = (
 
 describe("every folder dialog draws its path with PathCrumbs", () => {
 	// BrowseTab is not here: its crumbs have names of their own (bind mounts, "Database dumps"), which PathCrumbs cannot say.
-	it.each<[string, () => ReactNode, string[], string | null]>([
+	// `rows`: the dialog's list is `FolderRows` too (the volume browser has a table with columns of its own)
+	it.each<[string, () => ReactNode, string[], boolean, string | null]>([
 		[
 			"Choose a folder (Docker)",
 			() => directory(),
 			["/", "srv", "stacks", "website"],
+			true,
 			null,
 		],
-		["NAS path (Docker)", () => <Nas onChange={() => {}} />, [], null],
+		[
+			"NAS path (Docker)",
+			() => <Nas onChange={() => {}} />,
+			["/mnt/neo/media"],
+			true,
+			null,
+		],
 		[
 			"folder of a share (Disk, image library)",
 			() => <Disk onPick={() => {}} />,
 			["/mnt/neo/media"],
+			true,
 			null,
 		],
 		[
 			"folder of this host (Backups)",
 			() => <HostFolderPicker onPick={() => {}} onClose={() => {}} />,
 			["/", "home", "user"],
+			true,
 			null,
 		],
 		[
 			"folders of a server (Backups)",
 			() => <Remote onChange={() => {}} />,
 			["/", "home", "backup"],
+			true,
 			null,
 		],
 		[
 			"files of a volume (Docker)",
 			() => <VolumeBrowserDialog volume="app_data" onClose={() => {}} />,
 			["app_data", "keys"],
+			false,
 			"keys",
 		],
-	])("%s", async (name, node, crumbs, open) => {
+		[
+			"folder of a location (Store)",
+			() => sheet({ start: "photos" }),
+			["/mnt/neo/media", "photos"],
+			true,
+			null,
+		],
+	])("%s", async (_name, node, crumbs, rows, open) => {
 		const user = userEvent.setup();
 		wrap(node());
 		if (open) await user.click(await row(open));
-		const expected = name.startsWith("NAS") ? ["/mnt/neo/media"] : crumbs;
 		await waitFor(() =>
 			expect(
 				within(screen.getByTestId("path-crumbs"))
 					.getAllByRole("button")
 					.map((b) => b.textContent),
-			).toEqual(expected),
+			).toEqual(crumbs),
+		);
+		await waitFor(() =>
+			expect(screen.queryAllByTestId("folder-rows")).toHaveLength(rows ? 1 : 0),
 		);
 	});
 });
@@ -404,5 +470,30 @@ describe("the same clicks pick the same path", () => {
 		expect(box.checked).toBe(true);
 		expect(box.disabled).toBe(true);
 		expect(box.title).toBe("The item has this folder already.");
+	});
+
+	it("folder of a location: rows and crumbs give the path inside it, and never the location itself", async () => {
+		const user = userEvent.setup();
+		const onPick = vi.fn();
+		wrap(sheet({ onPick }));
+		const use = () => button("Use this folder") as HTMLButtonElement;
+		await row("photos");
+		expect(use().disabled).toBe(true);
+		// a file is shown and cannot be chosen
+		expect(screen.getByText("note.txt")).toBeTruthy();
+		const file = screen.queryByRole("button", { name: /note\.txt/ });
+		expect(file === null || (file as HTMLButtonElement).disabled).toBe(true);
+		await user.click(await row("photos"));
+		await user.click(use());
+		expect(onPick).toHaveBeenLastCalledWith("photos");
+		await user.click(await row("2026"));
+		await user.click(use());
+		expect(onPick).toHaveBeenLastCalledWith("photos/2026");
+		await screen.findByText("Empty folder.");
+		await user.click(button(/^(\/ )?photos$/));
+		await user.click(use());
+		expect(onPick).toHaveBeenLastCalledWith("photos");
+		await user.click(button("/mnt/neo/media"));
+		expect(use().disabled).toBe(true);
 	});
 });

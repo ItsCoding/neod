@@ -1,10 +1,11 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/fields";
 import { useDirListing } from "@/features/docker/wizard/DirectoryPicker";
+import { FolderRows } from "@/features/files/parts/FolderRows";
+import { PathCrumbs } from "@/features/files/parts/PathCrumbs";
 import { trpcClient } from "@/lib/trpc";
 import { joinPath, type Location } from "./state";
 import { relError } from "./validate";
@@ -28,7 +29,6 @@ export function FolderSheet({
 	const dir = rel ? joinPath(location, rel) : location.path;
 	const listing = useDirListing(dir);
 	const entries = listing.data ?? [];
-	const parts = rel ? rel.split("/") : [];
 	const below = (part: string) => (rel ? `${rel}/${part}` : part);
 	const client = useQueryClient();
 	const make = useMutation({
@@ -67,40 +67,36 @@ export function FolderSheet({
 				</>
 			}
 		>
-			<nav className="sto-crumbs" aria-label="Folder path">
-				<button type="button" onClick={() => setRel("")}>
-					{location.path}
-				</button>
-				{parts.map((part, i) => (
-					<button
-						type="button"
-						key={parts.slice(0, i + 1).join("/")}
-						onClick={() => setRel(parts.slice(0, i + 1).join("/"))}
-					>
-						/ {part}
-					</button>
-				))}
-			</nav>
-			<div className="sto-files">
-				{listing.isPending && listing.fetchStatus !== "idle" ? (
-					<p className="muted">Loading…</p>
-				) : listing.isError ? (
-					<p className="muted">{listing.error.message}</p>
-				) : entries.length === 0 ? (
-					<p className="muted">Empty folder.</p>
-				) : (
-					entries.map((entry) => (
-						<button
-							type="button"
-							key={entry.name}
-							disabled={!entry.dir}
-							onClick={() => setRel(below(entry.name))}
-						>
-							<Icon name={entry.dir ? "folder" : "file-text"} size="sm" />
-							{entry.name}
-						</button>
-					))
-				)}
+			<div className="fb-pick">
+				<div className="fb-pick-bar">
+					<PathCrumbs
+						path={dir}
+						root={location.path}
+						rootLabel={location.path}
+						label="Folder path"
+						onOpen={(path) => setRel(path.slice(location.path.length + 1))}
+					/>
+				</div>
+				<FolderRows
+					folders={entries.map((entry) => ({
+						name: entry.name,
+						file: !entry.dir,
+					}))}
+					state={
+						listing.isPending && listing.fetchStatus !== "idle"
+							? "loading"
+							: listing.isError
+								? "error"
+								: "ready"
+					}
+					error={
+						listing.isError ? (
+							<span role="alert">{listing.error.message}</span>
+						) : undefined
+					}
+					emptyText="Empty folder."
+					onOpen={(name) => setRel(below(name))}
+				/>
 			</div>
 			<form
 				className="sto-join"
