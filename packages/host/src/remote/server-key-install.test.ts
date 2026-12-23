@@ -518,6 +518,28 @@ describe("the scripts, run for real in a scratch home (no ssh)", () => {
 		expect(readdirSync(join(home, ".ssh"))).toEqual(["authorized_keys"]);
 	});
 
+	test("neod's line is removed when the file was saved with CRLF endings, the other lines stay as they are", () => {
+		const other = `${OTHER}\r\n`;
+		const home = homeWith("crlf", Buffer.from(`${other}${OLD}\r\n# a note\r\n`));
+		expect(run(KEY_REMOVE_SCRIPT, home, COMMENT).trim()).toBe(
+			"neod-key:removed",
+		);
+		expect(readFileSync(authorized(home), "utf8")).toBe(`${other}# a note\r\n`);
+		// and in a linked list it is seen
+		const linked = linkedHome("crlf-linked", `${OLD}\r\n`);
+		expect(run(KEY_REMOVE_SCRIPT, linked.home, COMMENT).trim()).toBe(
+			"neod-key:link",
+		);
+	});
+
+	test("install replaces neod's line with a CRLF ending instead of adding a second one", () => {
+		const home = homeWith("crlf-install", Buffer.from(`${OTHER}\r\n${OLD}\r\n`));
+		run(KEY_INSTALL_SCRIPT, home, PUBLIC_KEY, COMMENT);
+		expect(readFileSync(authorized(home), "utf8")).toBe(
+			`${OTHER}\r\nrestrict,pty ${PUBLIC_KEY} ${COMMENT}\n`,
+		);
+	});
+
 	test("a last line without a newline stays whole, and is not taken for neod's", () => {
 		const home = homeWith("nonewline", Buffer.from(OTHER));
 		expect(run(KEY_REMOVE_SCRIPT, home, COMMENT).trim()).toBe(

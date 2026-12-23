@@ -58,7 +58,7 @@ export const KEY_INSTALL_SCRIPT = [
 	// `mv` onto a link would leave a frozen copy where the link was, and writing through it may change a list others use
 	'if [ -L "$file" ]; then echo neod-key:link; exit 0; fi',
 	'touch "$file"',
-	'tmp="$file.neod.$$"; mine="$file.neod-own.$$"; own=" $comment\\$"',
+	'tmp="$file.neod.$$"; mine="$file.neod-own.$$"; own=" $comment""[[:space:]]*\\$"',
 	'trap \'rm -f "$tmp" "$mine"\' EXIT',
 	...SPLIT_AUTHORIZED_KEYS,
 	`printf '%s\\n' "${SERVER_KEY_OPTIONS} $key $comment" >> "$tmp"`,
@@ -76,7 +76,7 @@ export const KEY_REMOVE_SCRIPT = [
 	"umask 077",
 	'comment="$1"; file="$HOME/.ssh/authorized_keys"',
 	'if [ ! -f "$file" ]; then echo neod-key:absent; exit 0; fi',
-	'own=" $comment\\$"',
+	'own=" $comment""[[:space:]]*\\$"',
 	'if [ -L "$file" ]; then',
 	'found=0; LC_ALL=C grep -a -q "$own" "$file" || found=$?',
 	'if [ "$found" -eq 0 ]; then echo neod-key:link; exit 0; fi',

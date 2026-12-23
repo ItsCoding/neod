@@ -421,6 +421,18 @@ describe("the script that runs on the machine", () => {
 		).toEqual(["authorized_keys"]);
 	});
 
+	test("neod's old line with a CRLF ending is found and replaced, the other lines stay as they are", () => {
+		mkdirSync(join(home(), ".ssh"), { recursive: true });
+		writeFileSync(
+			join(home(), ".ssh/authorized_keys"),
+			`ssh-rsa AAAAowner user@laptop\r\nfrom="1.1.1.1",restrict,pty ssh-ed25519 OLDKEY neo-terminal\r\n`,
+		);
+		run(`ssh-ed25519 ${BLOB}`, "x");
+		expect(authorized()).toBe(
+			`ssh-rsa AAAAowner user@laptop\r\nfrom="10.0.0.1",restrict,pty,port-forwarding ssh-ed25519 ${BLOB} neo-terminal\n`,
+		);
+	});
+
 	test("a linked authorized_keys is neither replaced nor written through", () => {
 		const list = join(home(), "key-list");
 		const file = join(home(), ".ssh", "authorized_keys");
@@ -558,6 +570,18 @@ describe("the script that gives neod's key on an enrolled machine the current op
 				.trim()
 				.split("\n"),
 		).toEqual(["authorized_keys"]);
+	});
+
+	test("neod's line with a CRLF ending is found and rewritten, the other lines stay as they are", () => {
+		writeFileSync(
+			file(),
+			`ssh-rsa AAAAowner user@laptop\r\n${OLD}\r\n# a comment\r\n`,
+			{ mode: 0o600 },
+		);
+		expect(run(`ssh-ed25519 ${BLOB}`)).toContain("neo-access:updated");
+		expect(readFileSync(file(), "utf8")).toBe(
+			`ssh-rsa AAAAowner user@laptop\r\nfrom="10.0.0.1",restrict,pty,port-forwarding ssh-ed25519 ${BLOB} neo-terminal\n# a comment\r\n`,
+		);
 	});
 
 	test("lines that are not valid text survive the rewrite byte for byte", () => {
