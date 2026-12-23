@@ -127,7 +127,12 @@ import {
 	type RiskFlag,
 	riskKey,
 } from "./risk.js";
-import { undoRollback } from "./rollback-files.js";
+import {
+	borrowedBy,
+	NOT_BACK,
+	undoRollback,
+	withNotBack,
+} from "./rollback-files.js";
 import { type Seal, serverSeal } from "./seal.js";
 import type { StorageGates } from "./storage-gate.js";
 import {
@@ -551,14 +556,25 @@ export class StackService {
 				this.busyByName().has(row.name)
 			)
 				return;
-			await undoRollback({
+			const layout = this.layoutOf(row);
+			const rev = borrowedBy(layout);
+			if (rev === null) return;
+			const told = await undoRollback({
 				files: this.files,
 				id: row.id,
-				layout: this.layoutOf(row),
-				log: (line, failed) => {
-					if (failed) this.opts.onError?.(new Error(`${row.name}: ${line}`));
-				},
+				name: row.name,
+				layout,
+				docker: this.opts.docker,
+				log: () => {},
 			});
+			if (told === null) return;
+			this.opts.onError?.(new Error(`${row.name}: ${told}`));
+			// where the owner looks: at the rollback itself, once however often it was tried
+			const note = this.store.revision(row.id, rev)?.note ?? "";
+			if (!note.includes(NOT_BACK))
+				this.store.updateRevision(row.id, rev, {
+					note: note === "" ? told : withNotBack(note, told, 500),
+				});
 		} catch (error) {
 			this.opts.onError?.(error);
 		}

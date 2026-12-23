@@ -268,12 +268,14 @@ describe("StackDetailPage", () => {
 				risks: ["privileged"],
 				details: ["privileged|app|true"],
 				token: "tok-1",
+				note: "The files could not be put back.",
 				at: Date.now(),
 			},
 		});
 		const user = userEvent.setup();
 		renderPage("jellyfin");
 		expect(await screen.findByText("Needs your approval")).toBeTruthy();
+		expect(screen.getByText(/The files could not be put back\./)).toBeTruthy();
 		await user.click(screen.getByRole("button", { name: "Review and deploy" }));
 		const approve = await screen.findByRole("button", {
 			name: "Approve and deploy",

@@ -47,6 +47,8 @@ const Approval = z.object({
 	token: z.string().default(""),
 	/** The waiting deploy is of an earlier revision (a rollback, an image update), not of the stack's files as they are. */
 	again: z.object({ fromRev: z.number(), rollback: z.boolean() }).optional(),
+	/** What went wrong while it was set aside: the folder that could not be put back. */
+	note: z.string().optional(),
 	at: z.number(),
 });
 const Direct = z.object({
@@ -79,6 +81,7 @@ export interface StackRow {
 		token: string;
 		at: number;
 		again?: { fromRev: number; rollback: boolean } | undefined;
+		note?: string | undefined;
 	} | null;
 	direct: z.infer<typeof Direct> | null;
 	createdAt: number;

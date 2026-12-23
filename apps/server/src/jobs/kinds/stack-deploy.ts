@@ -26,9 +26,10 @@ import { envJobDeps, type StackJobDeps } from "../../stacks/job-deps.js";
 import { stackLayout } from "../../stacks/layout.js";
 import { type PlanBox, planDeploy } from "../../stacks/plan.js";
 import {
+	borrowedBy,
 	keepRollback,
-	rollbackNoted,
 	undoRollback,
+	withNotBack,
 } from "../../stacks/rollback-files.js";
 import { settleDeploy } from "../../stacks/settle.js";
 import { StackStore } from "../../stacks/store.js";
@@ -196,11 +197,18 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 			// marker, and the next start would promote that mix. A marker from a newer neod fails the job here, before any file
 			// is touched (the server settles the revision as failed).
 			// (nothing of a stack on another box is in this server's folders: its box does this)
-			const borrowed = { files, id: row.id, layout, log };
+			const borrowed = {
+				files,
+				id: row.id,
+				name: row.name,
+				layout,
+				docker,
+				log,
+			};
 			if (!p.box) {
 				recoverApplyState(layout, { deploy: true, log });
 				// a rollback that was cut off before its containers were made
-				if (rollbackNoted(layout)) await undoRollback(borrowed);
+				if (borrowedBy(layout) !== null) await undoRollback(borrowed);
 			}
 			const recorded = readTextOrNull(layout.runningCommit)?.trim() ?? "";
 			let putBackTo: string | null =
@@ -216,7 +224,7 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 				if (swapped) return null;
 				// I-8: the files a rollback restored in an inline stack's folder
 				if (row.source.kind === "inline" && !p.box)
-					await undoRollback(borrowed);
+					return undoRollback(borrowed);
 				if (row.source.kind !== "git" || !deps.gitRestore) return null;
 				try {
 					await deps.gitRestore(row, { log }, putBackTo);
@@ -321,9 +329,6 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 							swapped = true;
 							keepRollback(layout);
 						},
-						made() {
-							keepRollback(layout);
-						},
 					},
 				});
 				settleDeploy(
@@ -360,9 +365,11 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 				}
 				ctx.step(step, "failed");
 				const notBack = await putBack();
-				const message = redactor
-					.apply(notBack ? `${messageOf(error)}; ${notBack}` : messageOf(error))
-					.slice(0, MAX_NOTE);
+				const message = withNotBack(
+					redactor.apply(messageOf(error)),
+					notBack && redactor.apply(notBack),
+					MAX_NOTE,
+				);
 				settleDeploy(
 					deps.db,
 					ref,

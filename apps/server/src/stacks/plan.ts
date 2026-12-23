@@ -74,7 +74,7 @@ import {
 	TOP_LEVEL,
 	unreviewed,
 } from "./risk.js";
-import { noteRollback } from "./rollback-files.js";
+import { noteRollback, withNotBack } from "./rollback-files.js";
 import { serverSeal } from "./seal.js";
 import type { RevisionRow, StackRow, StackStore } from "./store.js";
 
@@ -189,6 +189,17 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		// A rollback puts the files back first: a restore that fails fails the deploy before compose or env are touched.
 		if (p.trigger === "rollback" && p.fromRev !== undefined) {
 			const target = store.revision(row.id, p.fromRev)?.filesCommit ?? null;
+			// I-8: noted before the first change, and put back unless the containers get made (a box does it there)
+			const noteFiles = box
+				? null
+				: await noteRollback({
+						layout,
+						name: row.name,
+						docker,
+						rev: p.rev,
+						composeText: revision.composeText,
+						log,
+					});
 			if (box) {
 				restore = {
 					rev: p.fromRev,
@@ -209,21 +220,15 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 						layout,
 						targetRev: p.fromRev,
 					});
-					const fromRev = p.fromRev;
 					const done = await e.files.restore(
 						{
 							id: row.id,
 							dir: layout.projectDir,
-							rev: fromRev,
+							rev: p.fromRev,
 							targetCommit: target,
 							currentExclude: live,
 						},
-						// I-8: noted before the first change, and put back unless the containers get made
-						(before) =>
-							noteRollback(layout, {
-								rev: fromRev,
-								files: { before, after: target },
-							}),
+						(before) => noteFiles?.({ before, after: target }),
 					);
 					log(`Restored ${done.restored} files, deleted ${done.deleted}`);
 					// the router wrote the row with the owner; this one has the numbers (paths are not in it)
@@ -246,14 +251,6 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 				}
 			}
 		}
-		if (p.trigger === "rollback" && p.fromRev !== undefined && !box)
-			noteRollback(layout, {
-				rev: p.fromRev,
-				compose: {
-					written: sha256Hex(revision.composeText),
-					before: readTextOrNull(layout.composeFile),
-				},
-			});
 		writeComposeFile(layout.composeFile, revision.composeText);
 	} else if (row.source.kind === "directory") {
 		const text = readTextOrNull(layout.composeFile);
@@ -488,16 +485,20 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 			unseen.length > 0)
 	) {
 		if (added.length > 0) {
-			let note = `needs approval: ${codesOf(added).join(", ")}`;
+			const asks = `needs approval: ${codesOf(added).join(", ")}`;
 			// the log says what the ticks did not cover; the approval below asks for all of it, nothing being allowed yet
 			const asked = beyondReview.length > 0 ? beyondReview : added;
 			for (const line of approvalLines(asked)) log(line);
-			const notBack = await e.guard.putBack();
-			if (notBack) note = `${note}; ${notBack}`.slice(0, MAX_NOTE);
-			store.update(row.id, { approval: waiting() }, deps.clock());
+			const failed = await e.guard.putBack();
+			const notBack = failed && e.redactor.apply(failed).slice(0, MAX_NOTE);
+			store.update(
+				row.id,
+				{ approval: { ...waiting(), ...(notBack ? { note: notBack } : {}) } },
+				deps.clock(),
+			);
 			return {
 				kind: "approval",
-				note,
+				note: withNotBack(asks, notBack, MAX_NOTE),
 				risks: flags,
 				riskKeys,
 				commit,

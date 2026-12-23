@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	lstatSync,
+	mkdirSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -530,36 +538,74 @@ describe("a stack on another box", () => {
 		).toContain("command: two");
 	});
 
-	test("a rollback that does not start there leaves the box's files as they were (I-8)", async () => {
-		await service().create(boxInput("web"));
-		const folder = join(t.h.dirs.projects, "web");
-		const read = (name: string) => readFileSync(join(folder, name), "utf8");
-		await deploy();
-		writeFileSync(join(folder, "added.txt"), "after r1");
-		const got = await service().composeGet("web");
-		await service().composeSave({
-			name: "web" as never,
-			baseSha256: got.sha256,
-			text: `${got.text}    command: two\n`,
+	describe("a rollback that does not start there", () => {
+		const folder = () => join(t.h.dirs.projects, "web");
+		const read = (name: string) => readFileSync(join(folder(), name), "utf8");
+		async function twoRevisions() {
+			await service().create(boxInput("web"));
+			await deploy();
+			writeFileSync(join(folder(), "added.txt"), "after r1");
+			const got = await service().composeGet("web");
+			await service().composeSave({
+				name: "web" as never,
+				baseSha256: got.sha256,
+				text: `${got.text}    command: two\n`,
+			});
+			await deploy();
+		}
+		/** The rollback to r1 whose `up` does `during` and then fails. */
+		async function failing(during: () => void = () => {}) {
+			const { up } = t.stacks.docker.compose;
+			t.stacks.docker.compose.up = async () => {
+				during();
+				throw new Error("a service did not become healthy");
+			};
+			const back = await service().rollback({
+				name: "web" as never,
+				rev: 1,
+				opId: opId(),
+			});
+			const revision = () => service().store.revision(rowOf().id, back.rev);
+			await waitFor(
+				() => revision()?.result !== "running",
+				"the revision is settled",
+			);
+			t.stacks.docker.compose.up = up;
+			expect(revision()?.result).toBe("failed");
+			return revision();
+		}
+
+		test("leaves the box's files as they were (I-8)", async () => {
+			await twoRevisions();
+			await failing();
+			expect(read("added.txt")).toBe("after r1");
+			expect(read("compose.yaml")).toContain("command: two");
 		});
-		await deploy();
-		t.stacks.docker.compose.up = async () => {
-			throw new Error("a service did not become healthy");
-		};
-		const back = await service().rollback({
-			name: "web" as never,
-			rev: 1,
-			opId: opId(),
+
+		test("puts back no compose.yaml that was a link", async () => {
+			await twoRevisions();
+			const target = join(t.h.dirs.base, "elsewhere.txt");
+			writeFileSync(target, "not of this stack");
+			rmSync(join(folder(), "compose.yaml"));
+			symlinkSync(target, join(folder(), "compose.yaml"));
+			await failing();
+			expect(lstatSync(join(folder(), "compose.yaml")).isFile()).toBe(true);
+			expect(read("compose.yaml")).not.toContain("not of this stack");
+			expect(read("added.txt")).toBe("after r1");
 		});
-		await waitFor(
-			() =>
-				service().store.revision(rowOf().id, back.rev)?.result !== "running",
-			"the revision is settled",
-		);
-		expect(service().store.revision(rowOf().id, back.rev)?.result).toBe(
-			"failed",
-		);
-		expect(read("added.txt")).toBe("after r1");
-		expect(read("compose.yaml")).toContain("command: two");
+
+		test("says so when the files could not be put back, and a later deploy ends it", async () => {
+			await twoRevisions();
+			const failed = await failing(() => {
+				mkdirSync(join(folder(), "added.txt"));
+				writeFileSync(join(folder(), "added.txt", "x"), "in the way");
+			});
+			expect(failed?.note).toContain("did not become healthy");
+			expect(failed?.note).toContain("could not be put back");
+			const note = join(t.stacks.deps.roots.state, rowOf().id, "rollback.json");
+			expect(existsSync(note)).toBe(true);
+			expect((await deploy()).revision?.result).toBe("succeeded");
+			expect(existsSync(note)).toBe(false);
+		});
 	});
 });

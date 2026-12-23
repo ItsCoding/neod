@@ -29,8 +29,9 @@ A rollback may also do what the revision it goes back to was allowed.
 ## When neod waits for you
 
 - A deploy from git, from a webhook or from an image update waits on the stack's page.
-- A rollback that needs more than is allowed waits too. The stack's folder stays as it is while it waits: the files of the old
-  revision are restored for the run that you approve.
+- A rollback that needs more than is allowed waits too. While it waits, the files in the stack's folder have the content they had
+  before: the files of the old revision are restored for the run that you approve. If the folder could not be put back, the
+  approval says so. The details are in [stack-files.md](stack-files.md).
 - The first deploy of a new stack from git or from a folder waits.
 - If the files change while an approval is open, approving it shows you the new state first. Nothing is deployed from the old one.
 

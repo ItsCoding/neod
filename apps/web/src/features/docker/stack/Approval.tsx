@@ -182,6 +182,7 @@ export function ApprovalBanner({
 							: "This stack"}{" "}
 						asks for: {approval.risks.map((r) => RISK_TEXT[r].title).join(", ")}
 						. neod did not deploy it.
+						{approval.note ? ` ${approval.note}` : null}
 					</Banner>
 				</div>
 			) : null}

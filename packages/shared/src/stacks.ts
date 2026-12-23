@@ -465,6 +465,8 @@ export const StackDetail = Stack.extend({
 			allowed: z.array(z.string()).optional(),
 			/** Identifies the revision (commit, compose text, flags) that waits; `approve` must send it back. */
 			token: z.string(),
+			/** What the owner should know besides: the stack's folder could not be put back. */
+			note: z.string().optional(),
 			at: EpochMs,
 		})
 		.nullable(),

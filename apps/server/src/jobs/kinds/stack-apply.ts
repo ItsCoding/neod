@@ -49,7 +49,6 @@ import {
 import { recordingVolumes } from "../../stacks/box-volumes.js";
 import {
 	readTextOrNull,
-	sha256Hex,
 	writeComposeFile,
 	writeFileAtomic,
 } from "../../stacks/compose-file.js";
@@ -70,6 +69,7 @@ import {
 	keepRollback,
 	noteRollback,
 	undoRollback,
+	withNotBack,
 } from "../../stacks/rollback-files.js";
 import { jobKeyDir } from "../files.js";
 import { ValueRedactor } from "../redact.js";
@@ -146,6 +146,9 @@ interface Unit {
 	started: number;
 }
 
+const composeTextOf = (input: StackApplyWire): string =>
+	input.files[0]?.text ?? "";
+
 const storedFiles = (u: Unit) =>
 	new StackFiles({ stateRoot: u.deps.roots.state, clock: u.deps.clock });
 
@@ -160,6 +163,17 @@ async function restoreFiles(
 	const { restore } = input;
 	const { layout, log } = u;
 	if (!restore) return null;
+	// what follows reads and writes in the folder: never through something put in its place
+	const folder = entryAt(layout.projectDir);
+	if (folder && !folder.isDirectory()) throw outsideError();
+	const noteFiles = await noteRollback({
+		layout,
+		name: input.name,
+		docker: u.docker,
+		rev: input.revision ?? restore.rev,
+		composeText: composeTextOf(input),
+		log,
+	});
 	if (restore.commit === null) {
 		log(`Files are left as they are: r${restore.rev} has no file snapshot`);
 		return null;
@@ -170,10 +184,7 @@ async function restoreFiles(
 		log(note);
 		return note;
 	}
-	// the restore writes into the folder: never through something put in its place
-	const folder = entryAt(layout.projectDir);
 	if (!folder) mkdirSync(layout.projectDir, { recursive: true });
-	else if (!folder.isDirectory()) throw outsideError();
 	const after = restore.commit;
 	const done = await files.restore(
 		{
@@ -189,18 +200,19 @@ async function restoreFiles(
 				protect: restore.protect,
 			}),
 		},
-		(before) =>
-			noteRollback(layout, { rev: restore.rev, files: { before, after } }),
+		(before) => noteFiles({ before, after }),
 	);
 	log(`Restored ${done.restored} files, deleted ${done.deleted}`);
 	return null;
 }
 
 /** The files of a rollback that is not running yet (I-8), in this box's folder of the app. */
-const borrowed = (stackId: string, u: Unit) => ({
+const borrowed = (stack: { stackId: string; name: string }, u: Unit) => ({
 	files: storedFiles(u),
-	id: stackId,
+	id: stack.stackId,
+	name: stack.name,
 	layout: u.layout,
+	docker: u.docker,
 	log: u.log,
 });
 
@@ -222,13 +234,21 @@ async function deploy(input: StackApplyWire, u: Unit) {
 	});
 	// I4: a deploy that was cut off after its marker is finished first; before it, the old set stays
 	recoverApplyState(layout, { deploy: true, log });
-	await undoRollback(borrowed(input.stackId, u));
+	await undoRollback(borrowed(input, u));
 	try {
 		return await restoreAndRun(input, u, containers);
 	} catch (error) {
-		// does nothing once the containers were made: the note is gone by then
-		await undoRollback(borrowed(input.stackId, u));
-		throw error;
+		// does nothing once the containers were made
+		const notBack = await undoRollback(borrowed(input, u));
+		if (!notBack) throw error;
+		const message = error instanceof Error ? error.message : String(error);
+		throw new Error(
+			withNotBack(
+				u.redactor.apply(message),
+				u.redactor.apply(notBack),
+				MAX_MESSAGE,
+			),
+		);
 	}
 }
 
@@ -239,15 +259,7 @@ async function restoreAndRun(
 ) {
 	const { deps, docker, layout, log, sink } = u;
 	const rolledBack = await restoreFiles(input, u);
-	const composeText = input.files[0]?.text ?? "";
-	if (input.restore)
-		noteRollback(layout, {
-			rev: input.restore.rev,
-			compose: {
-				written: sha256Hex(composeText),
-				before: readTextOrNull(layout.composeFile),
-			},
-		});
+	const composeText = composeTextOf(input);
 	writeComposeFile(layout.composeFile, composeText);
 	sink.step(PREPARE, "done");
 
@@ -312,15 +324,8 @@ async function restoreAndRun(
 			started: u.started,
 			files: storedFiles(u),
 			boxed: true,
-			...(input.restore
-				? {
-						running: {
-							record: () => {},
-							swapped: () => keepRollback(layout),
-							made: () => keepRollback(layout),
-						},
-					}
-				: {}),
+			// whatever deploy it is: what runs now goes with the files that are there now
+			running: { record: () => {}, swapped: () => keepRollback(layout) },
 		},
 	);
 	sink.step(VERIFY, "done");
@@ -345,7 +350,7 @@ async function act(input: StackActionWire, u: Unit) {
 	assertProjectIsOwn(await docker.containers({ all: true }), stack, "this box");
 	if (!assertOwner(deps.roots, layout, stack)) throw new Error(NOT_DEPLOYED);
 	recoverApplyState(layout, { deploy: false, log });
-	await undoRollback(borrowed(input.stackId, u));
+	await undoRollback(borrowed(input, u));
 	if (!existsSync(layout.override)) throw new Error(NOT_DEPLOYED);
 	const secret = learnSecrets(u);
 	const frozen = readTextOrNull(layout.frozen);

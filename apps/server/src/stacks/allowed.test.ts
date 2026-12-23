@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { RiskCode } from "@neo/shared";
 import { splitRiskKey } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { StackFiles } from "./files-snapshot.js";
 import {
 	inlineInput,
 	opId,
@@ -260,6 +261,33 @@ describe("rollback", () => {
 		});
 		expect(existsSync(join(folder, "added.txt"))).toBe(false);
 	});
+});
+
+test("a waiting rollback says with the approval that the files could not be put back", async () => {
+	h.jobDeps.files = new (class extends StackFiles {
+		override undo(): Promise<void> {
+			return Promise.reject(new Error("no space left"));
+		}
+	})({ stateRoot: h.dirs.state, clock: () => h.now.value });
+	await create("app", FROM_SECRET);
+	h.service.env.setMany("app", DATA("one"));
+	await deploy("app", "bind_outside_roots");
+	await save("app", file(web()));
+	writeFileSync(
+		join(h.service.layoutOf(rowOf("app")).projectDir, "added.txt"),
+		"after r1",
+	);
+	await deploy("app");
+	h.service.env.setMany("app", DATA("two"));
+	const back = await ended(
+		"app",
+		await h.service.rollback({ name: "app", rev: 1, opId: opId() }),
+	);
+	const told = /could not be put back .*\(no space left\)/;
+	expect(back.revision?.result).toBe("needs-approval");
+	expect(back.revision?.note).toMatch(/^needs approval: bind_outside_roots; /);
+	expect(back.revision?.note).toMatch(told);
+	expect((await h.service.get("app"))?.approval?.note).toMatch(told);
 });
 
 describe("an image update that waits", () => {

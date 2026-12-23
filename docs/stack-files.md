@@ -77,10 +77,22 @@ The job writes `stack.rollback.files` (or `stack.rollback.files.failed`) with th
 paths. A restore that fails stops the rollback before the compose file is written; the log says which path.
 
 **Until the old revision runs, the folder only borrows its files.** A rollback that waits for an approval, fails or is
-cancelled before its containers were made puts the files and `compose.yaml` back. What was there is noted in the stack's state
-folder (`rollback.json`) before the first change, so a job that was killed or a restart does it too: the server when the job ends
-or when neod starts, and the next deploy of the stack (on a second server, the next deploy or action there). A file that was
-changed after the rollback wrote it is left as it is. Once containers were made from the old revision, its files stay.
+cancelled before its containers were made puts the content of the files and of `compose.yaml` back. What was there is noted in the
+stack's state folder (`rollback.json`) before the first change, with the containers the stack had. So a job that was killed or a
+restart does it too: the server when the job ends or when neod starts, and the next deploy of the stack (on a second server, only
+the next deploy or action there, also after a power cut). Details:
+
+- Once Docker has a container of the stack that was not there before the rollback, its files stay, also when the job was cut off
+  while the containers were still starting. When Docker does not answer, nothing is put back yet.
+- A file that was changed after the rollback wrote it is left as it is.
+- Content only: a file that is put back, like one that is restored, belongs to neod and has the modes above, whatever its owner and
+  mode were before. An app that needs its own (a key file it keeps at 0600, say) has to set them again, or bind the file, which a
+  rollback never touches.
+- `compose.yaml` is noted only when it is a plain file. A link or a pipe in its place is replaced by the rollback and not put back;
+  the job log says so. The next deploy writes the file again in any case.
+- When the files cannot be put back (a folder in the way, no space left), the rollback's entry under Deployments says so, and so
+  does the approval that waits. neod tries again at the next deploy; a deploy that succeeds ends it, and its files stay. For a
+  cancelled rollback on a second server only the job log says it.
 
 **What a rollback never touches** (`stacks/files-protect.ts`, the same set for the job and for the dry run). The paths
 that a container may have bind-mounted right now, whether or not a snapshot says so. It is the union of
