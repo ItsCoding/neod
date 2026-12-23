@@ -46,6 +46,10 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
+/** The destination's line for a jump, as neod writes it. */
+const throughJump = (folder: string) =>
+	`ProxyCommand ssh -E ${join(folder, "jump.log")} -F ${join(folder, "config")} -W '[%h]:%p' neo-jump`;
+
 /** A config with two password hop blocks as neod writes them (the parts the fake reads). */
 function configFolder(jump: boolean): string {
 	const folder = mkdtempSync(join(dir, "neo-srv-"));
@@ -57,7 +61,7 @@ function configFolder(jump: boolean): string {
 			`  Port ${place.port}`,
 			`  User ${place.user}`,
 			`  UserKnownHostsFile ${join(folder, `${alias}.known_hosts`)}`,
-			`  ProxyJump ${proxy}`,
+			`  ${proxy}`,
 			"  BatchMode no",
 			"  PubkeyAuthentication no",
 			"  IdentityFile none",
@@ -78,7 +82,7 @@ function configFolder(jump: boolean): string {
 		);
 	writeFileSync(
 		join(folder, "config"),
-		`${jump ? `${block("neo-jump", JUMP, "none")}\n` : ""}${block("neo-dest", DEST, jump ? "neo-jump" : "none")}\n`,
+		`${jump ? `${block("neo-jump", JUMP, "ProxyJump none")}\n` : ""}${block("neo-dest", DEST, jump ? throughJump(folder) : "ProxyJump none")}\n`,
 		{ mode: 0o600 },
 	);
 	return folder;

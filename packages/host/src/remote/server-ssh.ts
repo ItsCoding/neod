@@ -1,3 +1,4 @@
+import { closeSync, openSync, readSync } from "node:fs";
 import { chmod, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { isIPv4, isIPv6 } from "node:net";
 import { tmpdir } from "node:os";
@@ -40,6 +41,10 @@ import { RemoteError, type RemoteHostKey } from "./types.js";
 /** The alias of the server and of its jump host inside the generated file. Nothing else is ever a destination. */
 const DEST = "neo-dest";
 const JUMP = "neo-jump";
+/** Where the jump host's ssh writes what it says, in the private folder. */
+const JUMP_LOG = "jump.log";
+/** How much of it is read: its errors come first, and a server can make ssh write much. */
+const JUMP_LOG_MAX = 16 * 1024;
 
 /** How a hop signs in: with a key of its own, or with a saved password that ssh is given only when it asks (D5b). */
 export type ServerSignIn =
@@ -180,7 +185,8 @@ interface HostBlock {
 	mode: Mode;
 	keyFile: string | null;
 	knownHostsFile: string;
-	proxyJump: string;
+	/** The line that says how the hop is reached. */
+	proxy: string;
 }
 
 const modeOf = (hop: ServerHop): Mode => hop.signIn.kind;
@@ -238,7 +244,7 @@ function renderBlock(block: HostBlock): string[] {
 		`  User ${place.user}`,
 		...(block.keyFile ? [`  IdentityFile ${block.keyFile}`] : []),
 		`  UserKnownHostsFile ${block.knownHostsFile}`,
-		`  ProxyJump ${block.proxyJump}`,
+		`  ${block.proxy}`,
 		...optionsOf(block).map(([name, value]) => `  ${name} ${value}`),
 	];
 }
@@ -265,7 +271,7 @@ function renderConfig(plan: Plan): string {
 			mode: modeOf(jump),
 			keyFile: modeOf(jump) === "key" ? join(plan.dir, "jump.key") : null,
 			knownHostsFile: join(plan.dir, "jump.known_hosts"),
-			proxyJump: "none",
+			proxy: "ProxyJump none",
 		});
 	blocks.push({
 		alias: DEST,
@@ -274,7 +280,12 @@ function renderConfig(plan: Plan): string {
 		mode: plan.dest.mode,
 		keyFile: plan.dest.mode === "key" ? join(plan.dir, "key") : null,
 		knownHostsFile: join(plan.dir, "known_hosts"),
-		proxyJump: jump ? JUMP : "none",
+		// Not `ProxyJump`: the jump host's ssh then writes into a file of its own (`-E`), so that nothing a destination prints can
+		// pass for the jump host's words. ssh runs the line as `$SHELL -c 'exec <line>'`. The folder has plain characters only
+		// (`SAFE_PATH`, checked above); `%h` and `%p` are the checked address and port, quoted as ssh quotes them itself.
+		proxy: jump
+			? `ProxyCommand ssh -E ${join(plan.dir, JUMP_LOG)} -F ${join(plan.dir, "config")} -W '[%h]:%p' ${JUMP}`
+			: "ProxyJump none",
 	});
 	return `${blocks.flatMap((block) => renderBlock(block)).join("\n")}\n`;
 }
@@ -308,8 +319,23 @@ export interface ServerSshFiles {
 	configFile: string;
 	/** Set when a hop signs in with a saved password. Such a folder is for one ssh process only. */
 	askpass?: ServerAskpass;
+	/** What the jump host's ssh said (its file, as far as it is read); "" without a jump. Kept when the folder is gone. */
+	jumpSaid(): string;
 	/** Ends the channel, overwrites the files with zeros and removes the private folder. Safe to call twice. */
 	dispose(): Promise<void>;
+}
+
+function readJumpLog(dir: string): string {
+	let fd: number | undefined;
+	try {
+		fd = openSync(join(dir, JUMP_LOG), "r");
+		const read = Buffer.alloc(JUMP_LOG_MAX);
+		return read.toString("utf8", 0, readSync(fd, read, 0, JUMP_LOG_MAX, 0));
+	} catch {
+		return "";
+	} finally {
+		if (fd !== undefined) closeSync(fd);
+	}
 }
 
 export interface ServerSshOptions {
@@ -337,7 +363,15 @@ async function makeConnectionFolder(
 ): Promise<ServerSshFiles> {
 	const folder = await makePrivateFolder(baseDir, build);
 	const configFile = join(folder.dir, "config");
-	if (!hops.dest && !hops.jump) return { configFile, dispose: folder.dispose };
+	let kept: string | undefined;
+	const jumpSaid = () => kept ?? readJumpLog(folder.dir);
+	// read before the folder goes
+	const remove = () => {
+		kept ??= readJumpLog(folder.dir);
+		return folder.dispose();
+	};
+	if (!hops.dest && !hops.jump)
+		return { configFile, jumpSaid, dispose: remove };
 	let pid: number | undefined;
 	let taken = false;
 	let end = () => {};
@@ -356,6 +390,7 @@ async function makeConnectionFolder(
 	}
 	return {
 		configFile,
+		jumpSaid,
 		askpass: {
 			env: {
 				PATH: process.env.PATH ?? "/usr/bin:/bin",
@@ -374,7 +409,7 @@ async function makeConnectionFolder(
 		},
 		dispose() {
 			channel.close();
-			return folder.dispose();
+			return remove();
 		},
 	};
 }
@@ -435,6 +470,8 @@ const hopFiles = (prefix: string, hop: ServerHop) => [
 		name: `${prefix}known_hosts`,
 		content: knownHostsLine(hop, hop.hostKey),
 	},
+	// made here so that it is 0600 and goes with the folder; the jump's ssh appends to it
+	...(prefix === "jump." ? [{ name: JUMP_LOG, content: "" }] : []),
 ];
 
 /**
@@ -547,12 +584,13 @@ function refusedFirst(stderr: string, hop: ServerPlace): boolean {
 }
 
 /**
- * What ssh printed when it could not run a call to a saved server, as one failure with the hop it belongs to (`classifySshFailure`
- * plus the jump host: its host key file is named in the text, its address in the connect line, and a server behind it that cannot
- * be reached is `stdio forwarding failed`).
+ * What ssh printed when it could not run a call to a saved server, as one failure with the hop it belongs to
+ * (`classifySshFailure` plus the jump host). `stderr` is the destination's ssh; `jumpSaid` is the file of the jump host's ssh,
+ * the only place a failure is taken to be the jump host's from. A server behind a jump host that cannot be reached is its
+ * `stdio forwarding failed`.
  *
- * Both hops run at `LogLevel ERROR`, so through a jump ssh says no more than that: why the channel failed (`open failed`) and that
- * the outer connection closed are logged below that level.
+ * Both hops run at `LogLevel ERROR`, so through a jump ssh says no more than that: why the channel failed (`open failed`) is
+ * logged below that level.
  *
  * `outcome` is what the askpass channel saw, and it wins over what ssh printed (a jump host that was ended looks like a server
  * that cannot be reached from it). `Permission denied` on a hop with a password is that password's refusal.
@@ -561,6 +599,7 @@ export function classifyServerFailure(
 	stderr: string,
 	hops: { dest: FailedHop; jump?: FailedHop },
 	outcome?: ChannelOutcome,
+	jumpSaid = "",
 ): RemoteError {
 	const hasPassword = (hop: "dest" | "jump") =>
 		hops[hop]?.signIn?.kind === "password";
@@ -577,59 +616,42 @@ export function classifyServerFailure(
 			if (outcome[hop] === "sign-in-changed")
 				return new ServerSignInError(hop, "changed");
 	}
-	const failure = classifyPlain(stderr, hops);
+	const failure = classifyPlain(stderr, jumpSaid);
 	if (failure.kind !== "auth") return failure;
-	let hop: "dest" | "jump" = failure.hop === "jump" ? "jump" : "dest";
-	// jump and server with the same account and address: only the jump was asked, so it is the jump that refused
-	const { dest, jump } = hops;
-	if (
-		jump &&
-		dest.user === jump.user &&
-		dest.address.toLowerCase() === jump.address.toLowerCase() &&
-		outcome?.jump === "answered" &&
-		outcome.dest === "not-asked"
-	)
-		hop = "jump";
+	const hop = failure.hop === "jump" ? "jump" : "dest";
 	if (!hasPassword(hop)) return failure;
-	if (!refusedFirst(stderr, hops[hop] ?? dest))
+	// the destination's stream also carries what a server or a command prints
+	if (hop === "dest" && !refusedFirst(stderr, hops.dest))
 		return new RemoteError("failed", failure.message, hop);
 	return new ServerSignInError(hop, {
 		reason: outcome?.[hop] === "answered" ? "password" : "not-offered",
 	});
 }
 
-function classifyPlain(
-	stderr: string,
-	hops: { dest: ServerPlace; jump?: ServerPlace },
-): RemoteError {
+/**
+ * The failure as ssh told it. The jump host's ssh writes into a file of its own, so what stands in `stderr` is the
+ * destination's, however it reads: a server can print any words, and they never count against the jump host.
+ */
+function classifyPlain(stderr: string, jumpSaid: string): RemoteError {
 	// ssh ends its lines with `\r\n`
-	const text = printable(stderr.replaceAll("\r", ""));
-	const base = classifySshFailure(text);
-	const { jump } = hops;
-	if (base.kind === "host-key-changed")
-		return new RemoteError(
-			base.kind,
-			base.message,
-			jump && /jump\.known_hosts/.test(text) ? "jump" : "dest",
-		);
-	if (!jump) return new RemoteError(base.kind, base.message, "dest");
-	if (/stdio forwarding failed/i.test(text))
+	const clean = (said: string) => printable(said.replaceAll("\r", ""));
+	const own = classifySshFailure(clean(stderr));
+	if (/stdio forwarding failed/i.test(jumpSaid))
 		return new RemoteError(
 			"unreachable",
 			"the jump host could not open the connection",
 			"from-jump",
 		);
-	// ssh writes host names in lower case, whatever the config says
-	const said = text.toLowerCase();
-	const says = (words: string) => said.includes(words.toLowerCase());
-	const jumpWords = [
-		`connect to host ${jump.address} port ${jump.port}`,
-		`${jump.user}@${jump.address}: `,
-		`resolve hostname ${jump.address}`,
-	];
-	const ofJump =
-		jumpWords.some(says) && !says(`${hops.dest.user}@${hops.dest.address}: `);
-	return new RemoteError(base.kind, base.message, ofJump ? "jump" : "dest");
+	if (jumpSaid.trim() !== "") {
+		const jump = classifySshFailure(clean(jumpSaid));
+		// words neod does not know are the jump's too, unless the destination got far enough to refuse something itself
+		if (
+			jump.kind !== "failed" ||
+			(own.kind !== "auth" && own.kind !== "host-key-changed")
+		)
+			return new RemoteError(jump.kind, jump.message, "jump");
+	}
+	return new RemoteError(own.kind, own.message, "dest");
 }
 
 /** The names the owner knows the hops by (`web-02`, `bastion`) in the words of design section 6. */
@@ -763,12 +785,14 @@ export function failureIn(
 ): RemoteError {
 	const { askpass } = files;
 	const outcome = askpass?.outcome();
-	const failure = classifyServerFailure(stderr, hops, outcome);
+	const jumpSaid = files.jumpSaid();
+	const failure = classifyServerFailure(stderr, hops, outcome, jumpSaid);
 	if (!askpass || failure instanceof ServerSignInError) return failure;
 	const { message } = classifyServerFailure(
 		askpass.scrub(stderr),
 		hops,
 		outcome,
+		askpass.scrub(jumpSaid),
 	);
 	return new RemoteError(failure.kind, message, failure.hop);
 }
@@ -810,7 +834,21 @@ export function guardedHop<T extends ServerHop>(
 	};
 }
 
-const EXPIRED = /password change required|password has expired/i;
+/** Both hops guarded (`guardedHop`): every ssh is built from this. */
+export function guardedEndpoint(
+	ep: ServerEndpoint,
+	gates?: LoginGates,
+): ServerEndpoint {
+	return {
+		...guardedHop(ep, gates),
+		...(ep.jump ? { jump: guardedHop(ep.jump, gates) } : {}),
+	};
+}
+
+/** What an OpenSSH server says, after a login, when the account's password has expired. */
+export const EXPIRED_PASSWORD =
+	/password change required|password has expired/i;
+const TOO_MANY = /Too many authentication failures/i;
 const DENIED = /^\S+@\S+: Permission denied \(/;
 
 /**
@@ -837,15 +875,21 @@ function loginOutcome(
 		code: ended.code,
 		stderr: denial ?? ended.stderr,
 	});
-	// a server that allows very few tries ends the connection without saying `Permission denied`
-	const last = asked.findLast(({ hop }) => seen?.[hop] === "answered");
+	// A server that allows very few tries ends the connection without saying `Permission denied`. It is charged to the hop whose
+	// ssh said it, and only when that hop's password had been sent.
+	const said = TOO_MANY.test(files.jumpSaid())
+		? "jump"
+		: TOO_MANY.test(ended.stderr)
+			? "dest"
+			: undefined;
 	if (
 		!(failure instanceof ServerSignInError) &&
-		last &&
 		ended.code === 255 &&
-		/Too many authentication failures/i.test(ended.stderr)
+		said &&
+		asked.some(({ hop }) => hop === said) &&
+		seen?.[said] === "answered"
 	)
-		failure = new ServerSignInError(last.hop, { reason: "password" });
+		failure = new ServerSignInError(said, { reason: "password" });
 
 	/** The jump's gate, when its password got it through and what failed is further on. */
 	const through = (failed: RemoteError["hop"]) =>
@@ -869,7 +913,10 @@ function loginOutcome(
 			return refused(failure.hop === "jump" ? "jump" : "dest", failure.refusal);
 	} else {
 		if (ended.ran) return opened;
-		if (EXPIRED.test(ended.stderr) && asked.some((a) => a.hop === "dest"))
+		if (
+			EXPIRED_PASSWORD.test(ended.stderr) &&
+			asked.some((a) => a.hop === "dest")
+		)
 			return refused("dest", { reason: "change" });
 		if (
 			(ended.code !== 255 && ended.code !== -1) ||
@@ -954,7 +1001,7 @@ export function noteSshEnded(
 		const gate = passwordHops(hops).find((a) => a.hop === hop)?.gate;
 		if (gate && gates.refuse(gate, failure.refusal))
 			tell(options.report, refusalReport(hop, failure.refusal));
-	} else if (ended.code === 255 || EXPIRED.test(ended.stderr))
+	} else if (ended.code === 255 || EXPIRED_PASSWORD.test(ended.stderr))
 		gates.close(names);
 }
 
@@ -973,7 +1020,11 @@ export async function passServerLogin(
 ): Promise<void> {
 	const hops = { dest: ep, ...(ep.jump ? { jump: ep.jump } : {}) };
 	await passGates(hops, deps, async () => {
-		const files = await makeServerSshFiles(ep, deps.baseDir, deps);
+		const files = await makeServerSshFiles(
+			guardedEndpoint(ep, deps.gates),
+			deps.baseDir,
+			deps,
+		);
 		try {
 			const remote = remoteCommand("printf", "%s\\n", LOGIN_MARKER);
 			const result = await execServerSsh(
@@ -1020,7 +1071,8 @@ export async function callAsLoginCheck<T extends SshRun>(
 			});
 		});
 	} catch (error) {
-		if (!made) throw error;
+		// what this call's own check refused is its answer, also when ssh did not end with 255 (an expired password)
+		if (!made || error instanceof ServerSignInError) throw error;
 	}
 	if (made) return made.run;
 	const run = await call();

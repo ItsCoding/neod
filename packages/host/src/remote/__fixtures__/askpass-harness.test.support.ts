@@ -1,5 +1,5 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { IPty } from "@lydell/node-pty";
@@ -95,8 +95,16 @@ export function fakeSsh(dir: string, servers: Record<string, FakeServer>) {
 	const scenarioFile = join(dir, "scenario.json");
 	const log = join(dir, "fake.log");
 	const state: Record<string, FakeServer> = {};
+	// the `ssh` a ProxyCommand finds on its PATH is the fake too (same process id: `exec` all the way)
+	const bin = join(dir, "bin");
+	mkdirSync(bin, { recursive: true });
+	writeFileSync(
+		join(bin, "ssh"),
+		`#!/bin/sh\nexec '${process.execPath}' '${FAKE}' '${scenarioFile}' "$@"\n`,
+		{ mode: 0o755 },
+	);
 	const save = () =>
-		writeFileSync(scenarioFile, JSON.stringify({ log, servers: state }));
+		writeFileSync(scenarioFile, JSON.stringify({ log, bin, servers: state }));
 	const set = (at: string, server: FakeServer) => {
 		state[at] = {
 			hostKey: HOST_KEY,

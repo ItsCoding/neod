@@ -5,6 +5,7 @@ import {
 	readFileSync,
 	rmSync,
 	statSync,
+	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -92,7 +93,9 @@ describe("serverSshConfig", () => {
 		expect(config.indexOf("Host neo-jump")).toBeLessThan(
 			config.indexOf("Host neo-dest"),
 		);
-		expect(config).toContain("  ProxyJump neo-jump\n");
+		expect(config).toContain(
+			`  ProxyCommand ssh -E ${DIR}/jump.log -F ${DIR}/config -W '[%h]:%p' neo-jump\n`,
+		);
 		// the jump host is not given a jump of its own
 		const jumpBlock = config.slice(0, config.indexOf("Host neo-dest"));
 		expect(jumpBlock).toContain("  ProxyJump none\n");
@@ -205,8 +208,12 @@ describe("serverSshConfig", () => {
 		])
 			expect(config).toContain(`  ${line}\n`);
 		expect(config).not.toMatch(
-			/^\s*(ProxyCommand|LocalCommand|RemoteCommand|SendEnv|SetEnv)\b/m,
+			/^\s*(LocalCommand|RemoteCommand|SendEnv|SetEnv)\b/m,
 		);
+		// the one command ssh is given to run: its own ssh to the jump host, of this folder's path and fixed words
+		expect(config.match(/^\s*ProxyCommand\b.*$/gm)).toEqual([
+			`  ProxyCommand ssh -E ${DIR}/jump.log -F ${DIR}/config -W '[%h]:%p' neo-jump`,
+		]);
 		expect(config).not.toContain("planted-secret");
 		expect(config).not.toContain("PRIVATE KEY");
 	});
@@ -407,6 +414,19 @@ describe("makeServerSshFiles", () => {
 		}
 	});
 
+	test("of the jump host's file only the first 16 KiB are read, also after the folder is gone", async () => {
+		const made = await makeServerSshFiles(
+			{ ...hop(), jump: jumped().jump },
+			base,
+		);
+		const file = join(made.configFile, "..", "jump.log");
+		writeFileSync(file, "x".repeat(1024 * 1024));
+		expect(made.jumpSaid()).toHaveLength(16 * 1024);
+		await made.dispose();
+		expect(existsSync(file)).toBe(false);
+		expect(made.jumpSaid()).toHaveLength(16 * 1024);
+	});
+
 	test("a key without a newline gets one (ssh refuses it otherwise)", async () => {
 		const made = await makeServerSshFiles(
 			hop({ signIn: { kind: "key", privateKey: PRIVATE_KEY.trimEnd() } }),
@@ -453,9 +473,14 @@ describe("failures", () => {
 	};
 
 	test("the texts of design section 6", () => {
-		const text = (stderr: string, withJump = false) =>
+		const text = (stderr: string, withJump = false, jumpSaid = "") =>
 			serverFailureText(
-				classifyServerFailure(stderr, { dest, ...(withJump ? { jump } : {}) }),
+				classifyServerFailure(
+					stderr,
+					{ dest, ...(withJump ? { jump } : {}) },
+					undefined,
+					jumpSaid,
+				),
 				words,
 			).message;
 		expect(text("Permission denied (publickey).")).toBe(
@@ -476,13 +501,14 @@ describe("failures", () => {
 		// real ssh ends every line it logs with `\r\n` (OpenSSH log.c)
 		expect(
 			text(
-				"ssh: connect to host bastion.example.com port 22: Connection refused\r\n",
+				"",
 				true,
+				"ssh: connect to host bastion.example.com port 22: Connection refused\r\n",
 			),
 		).toBe("The jump host bastion cannot be reached: connection refused.");
 		// All ssh says at `LogLevel ERROR` when the jump cannot open the connection, whatever the cause (OpenSSH 10.0 ssh.c
 		// `ssh_stdio_confirm`, fatal). The reason (channels.c `open failed`) and the outer ssh's closing line are INFO.
-		expect(text("stdio forwarding failed\r\n", true)).toBe(
+		expect(text("", true, "stdio forwarding failed\r\n")).toBe(
 			"bastion was reached, but web-02 cannot be reached from it: bastion could not open the connection.",
 		);
 		expect(text("REMOTE HOST IDENTIFICATION HAS CHANGED!")).toMatch(
@@ -494,8 +520,10 @@ describe("failures", () => {
 	// fatal("%s@%s: Permission denied (%s)."), with the host in lower case (sshconnect.c `ssh_login`) and `\r\n` (log.c).
 	test("a refusal by the jump host names the jump host and its account", () => {
 		const error = classifyServerFailure(
-			"jumper@bastion.example.com: Permission denied (publickey).\r\n",
+			"Connection closed by UNKNOWN port 65535\r\n",
 			{ dest, jump: { ...jump, address: "Bastion.Example.com" } },
+			undefined,
+			"jumper@bastion.example.com: Permission denied (publickey).\r\n",
 		);
 		expect(error.hop).toBe("jump");
 		expect(
@@ -507,8 +535,10 @@ describe("failures", () => {
 
 	test("the jump host's key changed names the jump host", () => {
 		const error = classifyServerFailure(
-			"Offending ED25519 key in /run/neo/neo-srv-x/jump.known_hosts:1\nHost key verification failed.",
+			"Connection closed by UNKNOWN port 65535\r\n",
 			{ dest, jump },
+			undefined,
+			"Offending ED25519 key in /run/neo/neo-srv-x/jump.known_hosts:1\r\nHost key verification failed.\r\n",
 		);
 		expect(error.kind).toBe("host-key-changed");
 		expect(error.hop).toBe("jump");
@@ -530,8 +560,10 @@ describe("failures", () => {
 		expect(error.message.length).toBeLessThanOrEqual(200);
 		// nothing a jump host or a server prints beside ssh's own line becomes the reason
 		const behind = classifyServerFailure(
-			`\u001b]52;c;aGk=\u0007${"y".repeat(500)}\r\nstdio forwarding failed\r\n`,
+			"Connection closed by UNKNOWN port 65535\r\n",
 			{ dest, jump },
+			undefined,
+			`\u001b]52;c;aGk=\u0007${"y".repeat(500)}\r\nstdio forwarding failed\r\n`,
 		);
 		expect(behind.hop).toBe("from-jump");
 		expect(behind.message).toBe("the jump host could not open the connection");

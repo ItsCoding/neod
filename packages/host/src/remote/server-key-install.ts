@@ -9,8 +9,10 @@ import {
 	checkHostKey,
 	checkServerHop,
 	checkServerPlace,
+	EXPIRED_PASSWORD,
 	execServerSsh,
 	failureIn,
+	guardedEndpoint,
 	guardedHop,
 	hopFiles,
 	knownHostsLine,
@@ -267,6 +269,12 @@ export async function installServerKey(
 	if (result.code === -1)
 		throw new NeoError("UNAVAILABLE", `${name} did not answer in time`);
 	if (failure.kind === "unreachable") throw told();
+	// the account's password is not a saved one here, so no login check has said this
+	if (result.code !== 0 && EXPIRED_PASSWORD.test(result.stderr))
+		throw serverFailureText(
+			new ServerSignInError("dest", { reason: "change" }),
+			words,
+		);
 	throw new NeoError("INTERNAL", "The key could not be installed");
 }
 
@@ -279,14 +287,7 @@ const hopsOf = (ep: ServerEndpoint) => ({
 
 /** The files of one ssh to a saved server; a password that was refused meanwhile is not handed out. */
 const filesFor = (ep: ServerEndpoint, deps: ServerSshDeps) =>
-	makeServerSshFiles(
-		{
-			...guardedHop(ep, deps.gates),
-			...(ep.jump ? { jump: guardedHop(ep.jump, deps.gates) } : {}),
-		},
-		deps.baseDir,
-		deps,
-	);
+	makeServerSshFiles(guardedEndpoint(ep, deps.gates), deps.baseDir, deps);
 
 /**
  * One command as the account over ssh, with the sign-in of the endpoint; ssh itself failing (exit 255, or a saved password that
