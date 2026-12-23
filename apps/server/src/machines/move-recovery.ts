@@ -232,14 +232,15 @@ export class MoveRecovery {
 						.map((b) => (b === row.fromBox ? env.from.label : env.to.label))
 						.join(" and ");
 					// a box that is off for the night is no reason to offer a way out yet
-					const long = away.some(
-						(b) => (this.d.awayMs?.(b) ?? 0) >= AWAY_BEFORE_SETTLE_MS,
-					);
+					const gone = away.find((b) => this.awayLong(b));
+					const moved = `${row.name} was moved from ${env.from.label} to ${env.to.label} and its original is kept`;
 					this.stuck.set(row.uuid, {
-						why: long
-							? `${names} does not answer. ${row.name} was moved from ${env.from.label} to ${env.to.label} and its original is kept; going back or deleting it needs both boxes. ${SETTLE_APPROVED ? "If a box is gone for good, settle the move" : "Nothing is deleted meanwhile."}`
-							: `${names} is offline. ${row.name} was moved from ${env.from.label} to ${env.to.label} and its original is kept; going back or deleting it waits until both boxes answer. Nothing needs doing${SETTLE_APPROVED ? "; if the box stays away for a day, Home offers to settle the move" : "."}`,
-						calm: !long,
+						why: !gone
+							? `${names} is offline. ${moved}; going back or deleting it waits until both boxes answer. Nothing needs doing${SETTLE_APPROVED ? "; if the box stays away for a day, Home offers to settle the move" : "."}`
+							: SETTLE_APPROVED
+								? `${names} does not answer. ${moved}; going back or deleting it needs both boxes. If a box is gone for good, settle the move`
+								: `${names} does not answer. Going back and deleting the original of ${row.name} need both boxes. Nothing is deleted meanwhile. ${await this.wayOut(env, row, gone)}`,
+						calm: !gone,
 					});
 				} else this.stuck.delete(row.uuid);
 				continue;
@@ -278,6 +279,41 @@ export class MoveRecovery {
 				if (state === null && this.d.offline?.(n.box)) continue;
 				this.d.originals.dropNote(n.uuid);
 			}
+	}
+
+	/** Whether a box has been away so long that it may be gone for good. */
+	private awayLong(box: BoxId): boolean {
+		return (
+			this.d.offline?.(box) === true &&
+			(this.d.awayMs?.(box) ?? 0) >= AWAY_BEFORE_SETTLE_MS
+		);
+	}
+
+	/**
+	 * What can be done, while the button that settles a move is not there, when a box of a move may be gone for good. Only what works
+	 * in that state is named: the panel cannot bring the original back by itself, a backup restored under another name can be made.
+	 */
+	private async wayOut(
+		env: MoveEnv,
+		row: OriginalRow,
+		gone: BoxId,
+	): Promise<string> {
+		const [lost, here] =
+			gone === row.fromBox ? [env.from, env.to] : [env.to, env.from];
+		const start = `If ${lost.label} is gone for good:`;
+		const restore = `${start} restore the last backup of ${row.name}, if there is one, as a new machine on ${here.label} under another name`;
+		// a finished move whose first box is gone: the machine itself is not touched by that
+		if (row.state === "kept" && gone === row.fromBox)
+			return `${start} ${row.name} on ${here.label} is not affected, and the step that clears its kept original is not in the panel yet`;
+		if (gone === row.fromBox || row.state === "deleting")
+			return `${restore}. The step that ends this move is not in the panel yet`;
+		// a move cut before the definition left its box: there is nothing to restore
+		if (row.state !== "kept") {
+			const there = await here.vm.get(row.name).catch(() => null);
+			if (there?.id === row.uuid)
+				return `${start} ${row.name} is still defined on ${here.label}, and the step that ends this move is not in the panel yet`;
+		}
+		return `${restore}. The original's disks stay on ${here.label}, and the panel cannot bring the original back yet`;
 	}
 
 	/** "X is switched off", as far as the boxes' last lists tell; else empty. */
@@ -331,6 +367,14 @@ export class MoveRecovery {
 			return result;
 		} catch (error) {
 			if (error instanceof NeoError && error.code === "UNAVAILABLE") {
+				const gone = [row.fromBox, row.toBox].find((b) => this.awayLong(b));
+				if (gone && !SETTLE_APPROVED) {
+					const lost = gone === row.fromBox ? env.from : env.to;
+					this.stuck.set(row.uuid, {
+						why: `${lost.label} has not answered for a day, so the move of ${row.name} is not finished and nothing is deleted. ${await this.wayOut(env, row, gone)}`,
+					});
+					return "waiting";
+				}
 				this.stuck.set(row.uuid, {
 					why: stuckText(
 						`A box is away, and neod decides nothing on a guess. ${row.name} is defined on at most one of them meanwhile${row.startAfter ? ", and it is off because neod cannot tell where it may run" : ""}`,

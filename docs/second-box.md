@@ -215,6 +215,11 @@ All of this is there only with a second box.
   with the reason, while a box is away or on another release.
 - **A move that neod cannot finish by itself** is shown on Home and in the Machines app with what neod says about it. The panel has
   no button that settles it yet; neod tries again every five minutes and when a box comes back.
+- **A box that is gone for good.** When a box has been away for a day, Home says what works without it. Usually that is restoring the
+  last backup of the machine as a new machine **under another name** on the box that is left (a restore with no box named goes to
+  this server when the machine's box is away). The original's disks stay where they are, and the panel cannot bring the original
+  back yet. Removing the box is refused while a move or a kept original names it; the step that ends that for a box that is gone is
+  not in the panel yet. A move that is not finished refuses a restore over the machine, never a restore under another name.
 
 **Before anything stops** the panel checks, and refuses with what to change: both boxes online and on one release; the machine
 running or stopped (not paused, no saved state, no snapshots); every disk in the machine storage and none on a base image, no
