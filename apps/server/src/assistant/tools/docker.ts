@@ -23,6 +23,7 @@ import {
 	type StackDetail,
 	StackName,
 	Tag,
+	type ToolRisk,
 	VolumeName,
 } from "@neo/shared";
 import { TRPCError } from "@trpc/server";
@@ -34,7 +35,6 @@ import {
 	type ToolModule,
 	type ToolRegistry,
 	type ToolResult,
-	type ToolRisk,
 } from "../registry.js";
 import { boxIdOf, boxNames, namesOtherBox } from "./machines.js";
 
