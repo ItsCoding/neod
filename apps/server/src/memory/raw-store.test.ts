@@ -542,3 +542,137 @@ describe("moving", () => {
 		await first;
 	});
 });
+
+describe("deleting for good", () => {
+	const gone = (session: RawSession) => () => {
+		h.db.delete(memorySession).where(eq(memorySession.id, session.id)).run();
+	};
+
+	test("the files, then the rows; the project's key goes with its last session", async () => {
+		const s = store();
+		const a = h.session("p1");
+		const b = h.session("p1");
+		await s.append(a, [row("u1")]);
+		await s.append(b, [row("u1", "other")]);
+		await writeFile(`${fileOf(a)}.part`, "sealed bytes of a cut-off move");
+		await s.erase("p1", [a.id], gone(a));
+		expect(await filesBelow(h.disk)).toEqual([`p1/${b.id}.mem`]);
+		expect(stored(a)).toBeUndefined();
+		expect(h.keys.get("p1")).not.toBeNull();
+		await s.erase("p1", [b.id], gone(b));
+		expect(await filesBelow(h.disk)).toEqual([]);
+		expect(h.keys.get("p1")).toBeNull();
+	});
+
+	test("an append that is waiting cannot put anything back: the rows go before it gets its turn", async () => {
+		const s = store();
+		const a = h.session("p1");
+		await s.append(a, [row("u1")]);
+		const erased = s.erase("p1", [a.id], gone(a));
+		const appended = s.append(a, [row("u2")]);
+		await erased;
+		await expect(appended).rejects.toBeInstanceOf(MemoryLater);
+		expect(await filesBelow(h.disk)).toEqual([]);
+		expect(h.keys.get("p1")).toBeNull();
+	});
+
+	test("a whole project: its folder, its key, then what `rows` deletes", async () => {
+		const s = store();
+		const a = h.session("p1");
+		const b = h.session("p2");
+		await s.append(a, [row("u1")]);
+		await s.append(b, [row("u1")]);
+		const order: string[] = [];
+		await s.erase("p1", null, () => {
+			order.push(`rows, key ${h.keys.get("p1") === null ? "gone" : "there"}`);
+		});
+		expect(order).toEqual(["rows, key gone"]);
+		expect(await filesBelow(h.disk)).toEqual([`p2/${b.id}.mem`]);
+		await expect(stat(join(h.disk, "p1"))).rejects.toThrow();
+	});
+
+	test("with the NAS gone the rows still go, and the caller hears 'later'", async () => {
+		h.neoShare();
+		const s = store();
+		const a = h.session("p1");
+		await s.moveTo("nas");
+		await s.append(a, [row("u1")]);
+		h.nas.state.gone = true;
+		await expect(s.erase("p1", [a.id], gone(a))).rejects.toBeInstanceOf(
+			MemoryLater,
+		);
+		expect(stored(a)).toBeUndefined();
+		expect(h.keys.get("p1")).toBeNull();
+	});
+});
+
+describe("stopping a move", () => {
+	const nasRoot = () => join(h.nasRoot, "nas1/box1/memory");
+
+	async function three() {
+		h.neoShare();
+		const sessions = [h.session("p1"), h.session("p1"), h.session("p2")];
+		const s = store();
+		for (const session of sessions) await s.append(session, [row("u1")]);
+		return { s, sessions };
+	}
+
+	test("an abort (the server stops) leaves the move to be gone on with", async () => {
+		const { s } = await three();
+		const stop = new AbortController();
+		await expect(
+			s.moveTo("nas", () => stop.abort(), stop.signal),
+		).rejects.toThrow();
+		expect(h.places.state().at).toEqual({ location: "disk" });
+		expect(h.places.state().moving).toEqual(h.places.target("nas"));
+		expect(await filesBelow(h.disk)).toHaveLength(3);
+		await store().resume();
+		expect(h.places.state()).toEqual({ at: h.places.target("nas") });
+	});
+
+	test("Stop: everything stays where it was, and what was copied goes", async () => {
+		const { s, sessions } = await three();
+		let stopped: Promise<void> | undefined;
+		const moving = s.moveTo("nas", () => {
+			stopped ??= s.stopMove();
+		});
+		moving.catch(() => {});
+		await expect(moving).rejects.toThrow();
+		await stopped;
+		expect(h.places.state()).toEqual({ at: { location: "disk" } });
+		expect(await filesBelow(nasRoot())).toEqual([]);
+		for (const session of sessions)
+			expect(await uuids(s, session)).toEqual(["u1"]);
+		// and a new move works
+		await s.moveTo("nas");
+		expect(h.places.state()).toEqual({ at: h.places.target("nas") });
+	});
+
+	test("with no move running it calls off one that did not finish, or does nothing", async () => {
+		const { s } = await three();
+		await s.stopMove();
+		expect(h.places.state()).toEqual({ at: { location: "disk" } });
+		const stop = new AbortController();
+		await s.moveTo("nas", () => stop.abort(), stop.signal).catch(() => {});
+		await s.stopMove();
+		expect(h.places.state()).toEqual({ at: { location: "disk" } });
+		expect(await filesBelow(nasRoot())).toEqual([]);
+	});
+
+	test("old files on a NAS share that cannot be removed yet are not forgotten by a move to another share", async () => {
+		const { s } = await three();
+		await s.moveTo("nas");
+		// the way back works, the files on the old share cannot be removed yet
+		await chmod(join(nasRoot(), "p1"), 0o500);
+		await s.moveTo("disk").catch(() => {});
+		const old = h.places.state().leftover;
+		expect(old).toMatchObject({ share: "nas1" });
+		h.neoShare("nas2", "box1");
+		await expect(s.moveTo("nas")).rejects.toBeInstanceOf(MemoryLater);
+		expect(h.places.state().leftover).toEqual(old);
+		await chmod(join(nasRoot(), "p1"), 0o700);
+		await s.moveTo("nas");
+		expect(await filesBelow(nasRoot())).toEqual([]);
+		expect(h.places.state().at).toMatchObject({ share: "nas2" });
+	});
+});

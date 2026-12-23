@@ -73,11 +73,27 @@ export interface RawStore {
 	removeProject(project: string): Promise<void>;
 	/** Both of the above, for many at once. Throws `MemoryLater` when a place could not be reached; the keys go anyway. */
 	purge(projects: string[], sessions: RawSession[]): Promise<void>;
-	/** Copies everything to the other place, checks it, switches over, then removes the old files. */
+	/**
+	 * Deletes for good, with nothing written to the project in between: the files of these sessions (null: of the whole
+	 * project), then the key when nothing stored is left, then `rows`, which deletes them from the database (synchronous).
+	 * Throws `MemoryLater` when a place could not be reached; key and rows are gone then too.
+	 */
+	erase(
+		project: string,
+		sessions: string[] | null,
+		rows: () => void,
+	): Promise<void>;
+	/**
+	 * Copies everything to the other place, checks it, switches over, then removes the old files. An aborted `signal` stops
+	 * the copying and leaves the move to be gone on with (`resume`).
+	 */
 	moveTo(
 		target: MemoryLocation,
 		onProgress?: (progress: MoveProgress) => void,
+		signal?: AbortSignal,
 	): Promise<void>;
+	/** The owner's Stop: ends a move that runs or waits; everything stays where it was, what was copied goes. */
+	stopMove(): Promise<void>;
 	/** Goes on with a move or a clean-up that a restart or an error cut off. */
 	resume(): Promise<void>;
 	moveProgress(): MoveProgress | null;
@@ -168,6 +184,17 @@ function framesOf(content: Buffer): Buffer[] {
 const ignoreMissing = (error: unknown) => {
 	if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 };
+
+/** The move was stopped; nothing is wrong. */
+export class MoveStopped extends Error {
+	constructor() {
+		super("the move was stopped");
+		this.name = "MoveStopped";
+	}
+}
+
+const samePlace = (a: RawPlace, b: RawPlace) =>
+	JSON.stringify(a) === JSON.stringify(b);
 
 const sizeOf = async (path: string) => {
 	const found = await stat(path).catch(ignoreMissing);
@@ -275,7 +302,8 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 		{ projectId: string; bytes: number; uuids: Set<string> }
 	>();
 	let progress: MoveProgress | null = null;
-	let moving = false;
+	/** The move that runs: how to stop it, and when it has ended. */
+	let running: { stop: AbortController; ended: Promise<void> } | null = null;
 
 	const checked = (session: RawSession) => {
 		if (
@@ -367,7 +395,7 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 							await openAll(
 								key,
 								session,
-								await places.io(place, () => readUpTo(file, bytes)),
+								await places.io(place, () => readUpTo(file, bytes), bytes),
 								1,
 								Number.MAX_SAFE_INTEGER,
 							)
@@ -447,7 +475,7 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 			// The file lost its end (a restore with older files). The lost rows keep their numbers as placeholders, so no
 			// address ever means another row.
 			const frames = framesOf(
-				await places.io(place, () => readUpTo(file, position)),
+				await places.io(place, () => readUpTo(file, position), position),
 			);
 			position = frames.reduce((sum, frame) => sum + frame.length, 0);
 			number = frames.length;
@@ -472,7 +500,7 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 		}
 		const data = Buffer.concat(sealed);
 		if (await places.low(place, root)) throw new MemoryLater(600);
-		await places.io(place, () => writeAt(file, data, position));
+		await places.io(place, () => writeAt(file, data, position), data.length);
 
 		const times = fresh.map((row) => row.at);
 		const first = Math.min(...times);
@@ -540,16 +568,22 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 		target: At,
 	) {
 		if (bytes === 0) return;
-		const data = await places.io(source.place, () =>
-			readUpTo(fileOf(source.root, session), bytes),
+		const data = await places.io(
+			source.place,
+			() => readUpTo(fileOf(source.root, session), bytes),
+			bytes,
 		);
 		const path = fileOf(target.root, session);
 		const there = () =>
-			places.io(target.place, () => readUpTo(path, data.length + 1));
+			places.io(
+				target.place,
+				() => readUpTo(path, data.length + 1),
+				data.length,
+			);
 		if ((await there()).equals(data)) return;
 		const part = `${path}.part`;
 		try {
-			await places.io(target.place, () => writeAt(part, data, 0));
+			await places.io(target.place, () => writeAt(part, data, 0), data.length);
 			await places.io(target.place, () => rename(part, path));
 		} catch (error) {
 			await places
@@ -594,6 +628,7 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 		}
 		const now = places.state();
 		places.save({ at: now.at, moving: now.moving });
+		await places.release();
 	}
 
 	const cleanQuietly = () =>
@@ -601,24 +636,37 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 			() => {},
 		);
 
+	/** Ends a move that does not run: the place it went to is cleaned like a place moved from. */
+	async function callOff() {
+		const { at, moving } = places.state();
+		if (!moving) return;
+		places.save({ at, leftover: moving });
+		await cleanQuietly();
+	}
+
 	async function move(
 		target: MemoryLocation,
-		onProgress?: (progress: MoveProgress) => void,
+		onProgress: ((progress: MoveProgress) => void) | undefined,
+		signal: AbortSignal,
 	) {
+		const goOn = () => {
+			if (signal.aborted) throw new MoveStopped();
+		};
 		await cleanQuietly();
 		const before = places.state();
 		if (before.at.location === target) {
 			// the move is called off: what it had copied goes
-			if (before.moving) {
-				places.save({ at: before.at, leftover: before.moving });
-				await cleanQuietly();
-			}
+			await callOff();
 			return;
 		}
 		const to: RawPlace =
 			before.moving?.location === target
 				? before.moving
 				: places.target(target);
+		// old files still wait to be removed from another share: they are not forgotten, and only one share can be bound
+		const { leftover } = before;
+		if (leftover?.location === "nas" && !samePlace(leftover, to))
+			throw new MemoryLater(300);
 		const source = await at(before.at);
 		places.save({ at: before.at, moving: to });
 		const dest = await at(to, true);
@@ -627,6 +675,7 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 		progress = { to: target, doneBytes: 0, totalBytes };
 		const copied = new Map<string, number>();
 		for (const session of sessions) {
+			goOn();
 			await locked(session.projectId, async () => {
 				const bytes = rowOf(session.id)?.bytes;
 				if (bytes === undefined) return;
@@ -636,6 +685,7 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 			progress.doneBytes += session.bytes;
 			onProgress?.({ ...progress });
 		}
+		goOn();
 		await gate.exclusive(async () => {
 			// what arrived since
 			for (const session of allSessions())
@@ -646,29 +696,53 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 		await cleanQuietly();
 	}
 
-	const moveTo: RawStore["moveTo"] = async (target, onProgress) => {
-		if (moving)
+	const moveTo: RawStore["moveTo"] = async (target, onProgress, signal) => {
+		if (running)
 			throw new NeoError("CONFLICT", "The conversations are being moved");
-		moving = true;
+		const stop = new AbortController();
+		let done = () => {};
+		running = {
+			stop,
+			ended: new Promise<void>((resolve) => {
+				done = resolve;
+			}),
+		};
 		try {
-			await move(target, onProgress).catch((error) => {
+			await move(
+				target,
+				onProgress,
+				signal ? AbortSignal.any([signal, stop.signal]) : stop.signal,
+			).catch((error) => {
 				// "no NAS share is set up" is the owner's to hear
-				if (error instanceof NeoError) throw error;
+				if (error instanceof NeoError || error instanceof MoveStopped)
+					throw error;
 				return orLater("memory: the move did not finish", () =>
 					Promise.reject(error),
 				);
 			});
 		} finally {
-			moving = false;
+			running = null;
 			progress = null;
+			done();
 		}
+	};
+
+	const stopMove: RawStore["stopMove"] = async () => {
+		// not while a move is between its last copy and the switch: then it is done, and there is nothing to call off
+		if (running) {
+			running.stop.abort();
+			await running.ended;
+		}
+		await callOff();
 	};
 
 	// ----------------------------------------------------------------------------------------------------------------- remove
 
-	async function purge(projects: string[], sessions: RawSession[]) {
-		for (const session of sessions) checked(session);
-		for (const projectId of projects) checked({ id: "x", projectId });
+	/**
+	 * Removes files at every place that may hold them. `whole` projects lose their folder, the others the listed files.
+	 * Returns `remove`, to be called with the project held, and whether a place was missed so far.
+	 */
+	function remover() {
 		let missed = false;
 		const miss = () => {
 			missed = true;
@@ -692,38 +766,73 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 			}
 			return list;
 		};
+		return {
+			missed: () => missed,
+			async session(session: RawSession) {
+				cache.delete(session.id);
+				for (const { place, root } of await roots()) {
+					const file = fileOf(root, session);
+					for (const path of [file, `${file}.part`])
+						await places.io(place, () => rm(path, { force: true })).catch(miss);
+					await places
+						.io(place, () => rmdir(join(root, session.projectId)))
+						.catch(() => {});
+				}
+			},
+			async project(projectId: string) {
+				for (const [id, entry] of cache)
+					if (entry.projectId === projectId) cache.delete(id);
+				for (const { place, root } of await roots())
+					await places
+						.io(place, () =>
+							rm(join(root, projectId), { recursive: true, force: true }),
+						)
+						.catch(miss);
+			},
+		};
+	}
+
+	async function purge(projects: string[], sessions: RawSession[]) {
+		for (const session of sessions) checked(session);
+		for (const projectId of projects) checked({ id: "x", projectId });
+		const remove = remover();
 		for (const session of sessions)
 			await locked(session.projectId, () =>
-				gate.shared(async () => {
-					cache.delete(session.id);
-					for (const { place, root } of await roots()) {
-						const file = fileOf(root, session);
-						for (const path of [file, `${file}.part`])
-							await places
-								.io(place, () => rm(path, { force: true }))
-								.catch(miss);
-						await places
-							.io(place, () => rmdir(join(root, session.projectId)))
-							.catch(() => {});
-					}
-				}),
+				gate.shared(() => remove.session(session)),
 			);
 		for (const projectId of projects)
 			await locked(projectId, () =>
 				gate.shared(async () => {
-					for (const [id, entry] of cache)
-						if (entry.projectId === projectId) cache.delete(id);
-					for (const { place, root } of await roots())
-						await places
-							.io(place, () =>
-								rm(join(root, projectId), { recursive: true, force: true }),
-							)
-							.catch(miss);
+					await remove.project(projectId);
 					keys.remove(projectId);
 				}),
 			);
-		if (missed) throw new MemoryLater(300);
+		if (remove.missed()) throw new MemoryLater(300);
 	}
+
+	const erase: RawStore["erase"] = async (projectId, sessions, rows) => {
+		checked({ id: "x", projectId });
+		const list = sessions?.map((id) => checked({ id, projectId }));
+		const remove = remover();
+		await locked(projectId, () =>
+			gate.shared(async () => {
+				for (const session of list ?? []) await remove.session(session);
+				if (!list) await remove.project(projectId);
+				const going = new Set(sessions);
+				const left =
+					list !== undefined &&
+					db
+						.select({ id: memorySession.id, rows: memorySession.rows })
+						.from(memorySession)
+						.where(eq(memorySession.projectId, projectId))
+						.all()
+						.some((row) => row.rows > 0 && !going.has(row.id));
+				if (!left) keys.remove(projectId);
+				rows();
+			}),
+		);
+		if (remove.missed()) throw new MemoryLater(300);
+	};
 
 	return {
 		append: async (session, rows, options = {}) => {
@@ -746,8 +855,10 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 					if (!key) throw new MemoryLater(3600);
 					const place = places.state().at;
 					const file = fileOf(await places.root(place), session);
-					const content = await places.io(place, () =>
-						readUpTo(file, have.bytes),
+					const content = await places.io(
+						place,
+						() => readUpTo(file, have.bytes),
+						have.bytes,
 					);
 					return openAll(key, session, content, from, count);
 				}),
@@ -756,7 +867,9 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 		removeSession: (session) => purge([], [session]),
 		removeProject: (project) => purge([project], []),
 		purge,
+		erase,
 		moveTo,
+		stopMove,
 		async resume() {
 			const state = places.state();
 			if (state.moving) await moveTo(state.moving.location);
