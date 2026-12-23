@@ -133,7 +133,7 @@ export function useMoves() {
 				vcpus: 0,
 				memoryMiB: 0,
 				diskBytes: 0,
-				running: true,
+				running: null,
 				ip: null,
 			},
 		});

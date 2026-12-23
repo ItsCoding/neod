@@ -24,7 +24,8 @@ export type MoveSubject = {
 	vcpus: number;
 	memoryMiB: number;
 	diskBytes: number;
-	running: boolean;
+	/** Whether it ran before the move; not known for a move that is only looked at later. */
+	running: boolean | null;
 	ip: string | null;
 };
 
@@ -115,6 +116,7 @@ export function MoveDialog({
 	const { machines } = useMachines();
 	const [jobId, setJobId] = useState(running ?? null);
 	const [backup, setBackup] = useState(true);
+	const [ran, setRan] = useState(subject.running);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 	const { job, linkError } = useWatchJob(jobId, {
@@ -226,13 +228,13 @@ export function MoveDialog({
 			? "Looking at both boxes…"
 			: refused
 				? "It cannot move yet."
-				: subject.running
+				: ran
 					? `It stops now and starts again on ${toName}.`
 					: `It is off and stays off on ${toName}.`;
 		const time = check.data
 			? copyTime({
 					name,
-					running: subject.running,
+					running: ran === true,
 					backup,
 					...check.data,
 				})
@@ -263,7 +265,7 @@ export function MoveDialog({
 					<div className="mch-mv-opt">
 						<Checkbox
 							label={`Back up ${name} first`}
-							desc={`Recommended. If the backup fails, the move stops and ${name} ${subject.running ? "starts again" : "stays off"} on ${fromName}.`}
+							desc={`Recommended. If the backup fails, the move stops and ${name} ${ran ? "starts again" : "stays off"} on ${fromName}.`}
 							checked={backup}
 							disabled={busy}
 							onChange={(event) => setBackup(event.target.checked)}
@@ -311,9 +313,10 @@ export function MoveDialog({
 		);
 	} else if (!isJobFinal(job)) {
 		title = `Moving ${name} to ${toName}`;
-		subtitle = subject.running
-			? `${name} is off until the move is done.`
-			: `${name} stays off.`;
+		subtitle =
+			ran === false
+				? `${name} stays off.`
+				: `${name} is off until the move is done.`;
 		body = (
 			<>
 				{route}
@@ -325,7 +328,7 @@ export function MoveDialog({
 						<span>
 							Cancel stops the move, removes the partial copy and leaves {name}{" "}
 							on {fromName}
-							{subject.running ? ", running again" : ""}.
+							{ran ? ", running again" : ""}.
 						</span>
 					</p>
 				) : null}
@@ -421,52 +424,111 @@ export function MoveDialog({
 		);
 	} else if (job) {
 		const cancelled = job.state === "cancelled";
-		const here = machines.find(
-			(m) => m.name === name && m.box === from && !m.offline,
-		);
-		icon = "x-circle";
-		tone = "bad";
-		title = cancelled ? "Move cancelled" : "The move did not finish";
+		// neod was restarted: the job is lost, and it says nothing about how the move ended. The machines and originals do.
+		const restarted = job.state === "interrupted";
+		const at = (box: string | null) =>
+			machines.find((m) => m.name === name && m.box === box && !m.offline);
+		const here = at(from);
+		const there = at(to);
+		const arrived =
+			!undoing && there !== undefined && original?.state === "kept";
+		const now = arrived ? there : here;
+		const where = arrived ? toName : fromName;
+		// it ran and is off now, or nobody here knows whether it ran: never "nothing changed" then
+		const leftOff =
+			!undoing &&
+			originals.data !== undefined &&
+			now?.state === "stopped" &&
+			(ran === true || (restarted && ran === null));
+		const why = restarted
+			? arrived
+				? "neod was restarted while it moved."
+				: "neod was restarted while it moved. It was not moved."
+			: arrived
+				? null
+				: `Nothing changed. What was copied to ${toName} was removed.`;
+		icon = arrived ? "check-circle" : "x-circle";
+		tone = arrived ? undefined : "bad";
+		title = arrived
+			? `${name} is on ${toName}`
+			: restarted
+				? "neod was restarted during the move"
+				: cancelled
+					? "Move cancelled"
+					: "The move did not finish";
 		body = (
 			<>
 				{undoing ? (
-					<Banner kind="warn" title="neod is still taking it back">
-						The original of {name} is kept. neod finishes this when both boxes
-						answer, and Home says so if it cannot.
+					<Banner
+						kind="warn"
+						title={
+							restarted
+								? "neod was restarted while it moved"
+								: "neod is still taking it back"
+						}
+					>
+						{restarted
+							? `neod is finishing the move or taking it back. The original of ${name} is kept. Home says so if neod cannot.`
+							: `The original of ${name} is kept. neod finishes this when both boxes answer, and Home says so if it cannot.`}
 					</Banner>
-				) : here && originals.data ? (
+				) : leftOff ? (
+					<Banner kind="warn" title={`${name} is on ${where}, switched off`}>
+						{restarted ? "neod was restarted while it moved. " : ""}
+						{ran
+							? "It ran before. Start it when you want it."
+							: "Start it if you want it running."}
+					</Banner>
+				) : now && originals.data ? (
 					<Banner
 						kind="success"
 						title={
-							here.state === "running"
-								? `${name} is running again on ${fromName}`
-								: `${name} is on ${fromName}, switched off`
+							now.state === "running"
+								? `${name} is running ${arrived ? "" : "again "}on ${where}`
+								: `${name} is on ${where}, switched off`
 						}
 					>
-						Nothing changed. What was copied to {toName} was removed.
+						{why}
+					</Banner>
+				) : restarted && originals.data ? (
+					<Banner kind="warn" title="neod was restarted while it moved">
+						neod cannot see yet where {name} is. This page follows when both
+						boxes answer.
 					</Banner>
 				) : null}
-				{!cancelled && job.message ? (
+				{arrived ? (
+					<p className="dim">The original is kept on {fromName}.</p>
+				) : null}
+				{!cancelled && !restarted && job.message ? (
 					<Banner kind="error" title="Why">
 						{job.message}
 					</Banner>
 				) : null}
-				<JobSteps job={job} names={names} />
+				{restarted ? null : <JobSteps job={job} names={names} />}
 			</>
 		);
 		footer = (
 			<>
 				<Button onClick={onClose}>Close</Button>
-				{!undoing && here ? (
+				{!undoing && here && !arrived ? (
 					<Button
-						variant="primary"
+						variant={leftOff ? undefined : "primary"}
 						icon="refresh"
 						onClick={() => {
+							setRan(here.state === "running");
 							setJobId(null);
 							setError(undefined);
 						}}
 					>
 						Try again
+					</Button>
+				) : null}
+				{leftOff ? (
+					<Button
+						variant="primary"
+						icon="play"
+						onClick={() => void power(name, "start")}
+					>
+						Start {name}
 					</Button>
 				) : null}
 			</>

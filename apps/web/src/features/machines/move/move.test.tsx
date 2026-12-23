@@ -507,3 +507,114 @@ describe("a move that was interrupted", () => {
 		expect(screen.queryByRole("button", { name: /Settle/ })).toBeNull();
 	});
 });
+
+describe("after neod was restarted in the middle", () => {
+	const stopped = machine({ ...DEBIAN, box: "local", state: "stopped" });
+
+	async function startedMove() {
+		renderPage();
+		const { u, dialog } = await openMove();
+		await within(dialog).findByRole("list", { name: "Checks" });
+		await u.click(
+			within(dialog).getByRole("button", { name: `Move ${DEBIAN.name}` }),
+		);
+		await waitFor(() => expect(mocks.watchJob).toHaveBeenCalled());
+		return { u, dialog };
+	}
+	const interrupted = () =>
+		push(jobView({ state: "interrupted", message: "neod restarted" }));
+
+	it("a machine that ran and was taken back is said to be off, with Start, never that nothing changed", async () => {
+		const { u, dialog } = await startedMove();
+		mocks.list.mockResolvedValue([stopped, haos]);
+		interrupted();
+		expect(
+			await within(dialog).findByText(
+				`${DEBIAN.name} is on neo-host, switched off`,
+			),
+		).toBeTruthy();
+		expect(dialog.textContent).toContain("It ran before.");
+		expect(dialog.textContent).not.toContain("Nothing changed");
+		expect(dialog.textContent).not.toContain("did not finish");
+		expect(
+			within(dialog).getByRole("button", { name: `Start ${DEBIAN.name}` }),
+		).toBeTruthy();
+		// the next try says what is so now
+		await u.click(within(dialog).getByRole("button", { name: "Try again" }));
+		expect(
+			await within(dialog).findByText("It is off and stays off on box-2."),
+		).toBeTruthy();
+	});
+
+	it("a move that was finished all the same says where the machine is", async () => {
+		const { dialog } = await startedMove();
+		mocks.list.mockResolvedValue([moved, haos]);
+		mocks.originals.mockResolvedValue([original()]);
+		interrupted();
+		expect(
+			await screen.findByRole("dialog", { name: `${DEBIAN.name} is on box-2` }),
+		).toBeTruthy();
+		expect(screen.getByRole("dialog").textContent).toContain(
+			"neod was restarted while it moved.",
+		);
+		expect(screen.getByRole("dialog").textContent).not.toContain(
+			"did not finish",
+		);
+		expect(dialog).toBeTruthy();
+	});
+
+	it("while neod is still at it, it is not said which way it goes", async () => {
+		const { dialog } = await startedMove();
+		mocks.originals.mockResolvedValue([original({ state: "moving" })]);
+		interrupted();
+		expect(
+			await within(dialog).findByText(/finishing the move or taking it back/),
+		).toBeTruthy();
+		expect(dialog.textContent).not.toContain("still taking it back");
+		expect(
+			within(dialog).queryByRole("button", { name: "Try again" }),
+		).toBeNull();
+	});
+
+	it("a going back that was finished all the same says the machine is back", async () => {
+		mocks.list.mockResolvedValue([moved, haos]);
+		mocks.originals.mockResolvedValue([original()]);
+		renderPage();
+		const u = user();
+		await u.click(
+			await screen.findByRole("button", {
+				name: `Actions for the original of ${DEBIAN.name}`,
+			}),
+		);
+		await u.click(
+			await screen.findByRole("menuitem", { name: "Go back to neo-host…" }),
+		);
+		await u.click(
+			await screen.findByRole("button", {
+				name: "Delete the copy and go back",
+			}),
+		);
+		await waitFor(() => expect(mocks.watchJob).toHaveBeenCalled());
+		mocks.list.mockResolvedValue([stopped, haos]);
+		mocks.originals.mockResolvedValue([]);
+		push(
+			jobView({
+				id: "job-back-1",
+				kind: "machine.moveback",
+				state: "interrupted",
+				message: "neod restarted",
+				steps: [],
+			}),
+		);
+		expect(
+			await screen.findByRole("dialog", {
+				name: `${DEBIAN.name} is on neo-host again`,
+			}),
+		).toBeTruthy();
+		const dialog = screen.getByRole("dialog");
+		expect(dialog.textContent).not.toContain("did not go back");
+		expect(
+			within(dialog).getByRole("button", { name: `Start ${DEBIAN.name}` }),
+		).toBeTruthy();
+	});
+});

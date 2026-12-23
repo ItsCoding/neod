@@ -1,14 +1,16 @@
 import type { BoxView } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
+import { useMachines, usePower } from "@/features/machines/useMachines";
 import { errorText, isConfirmCancelled } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { isJobFinal, useWatchJob } from "@/lib/use-watch-job";
 import { JobSteps } from "./JobSteps";
+import { useOriginals } from "./queries";
 
 /**
  * Going back to the box a machine came from: what is lost is said first, the action asks for the password, and a refusal of the server
@@ -33,6 +35,9 @@ export function GoBackDialog({
 }) {
 	const queryClient = useQueryClient();
 	const retryAfterConfirm = useRetryAfterConfirm();
+	const power = usePower();
+	const { machines } = useMachines();
+	const originals = useOriginals(true);
 	const [jobId, setJobId] = useState(running ?? null);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
@@ -64,14 +69,34 @@ export function GoBackDialog({
 
 	const final = isJobFinal(job);
 	const done = job?.state === "succeeded";
+	const restarted = job?.state === "interrupted";
+	// A job that did not succeed does not say where the machine is: the machines and originals do.
+	const original = originals.data?.find((o) => o.name === name);
+	const here = machines.find(
+		(m) => m.name === name && m.box === from && !m.offline,
+	);
+	const lost = final && !done;
+	const back = lost && originals.data !== undefined && !original && here;
+	const stayed = lost && original?.state === "kept";
+	const unsettled = lost && original !== undefined && original.state !== "kept";
+	const leftOff = back && back.state === "stopped";
+	const arrived = done || Boolean(back);
+	const refetchOriginals = originals.refetch;
+	useEffect(() => {
+		if (!unsettled) return;
+		const timer = setInterval(() => void refetchOriginals(), 2000);
+		return () => clearInterval(timer);
+	}, [unsettled, refetchOriginals]);
 	const title =
 		jobId === null
 			? `Go back to ${fromName}?`
 			: !final
 				? `Going back to ${fromName}`
-				: done
+				: arrived
 					? `${name} is on ${fromName} again`
-					: `${name} did not go back`;
+					: stayed || !restarted
+						? `${name} did not go back`
+						: "neod was restarted while it went back";
 
 	return (
 		<Dialog
@@ -80,8 +105,8 @@ export function GoBackDialog({
 				if (!open && !busy) onClose();
 			}}
 			title={title}
-			icon={done ? "check-circle" : "undo"}
-			tone={done ? undefined : "bad"}
+			icon={arrived ? "check-circle" : "undo"}
+			tone={arrived ? undefined : "bad"}
 			size="sm"
 			footer={
 				jobId === null ? (
@@ -99,7 +124,18 @@ export function GoBackDialog({
 						</Button>
 					</>
 				) : (
-					<Button onClick={onClose}>Close</Button>
+					<>
+						<Button onClick={onClose}>Close</Button>
+						{leftOff ? (
+							<Button
+								variant="primary"
+								icon="play"
+								onClick={() => void power(name, "start")}
+							>
+								Start {name}
+							</Button>
+						) : null}
+					</>
 				)
 			}
 		>
@@ -125,12 +161,31 @@ export function GoBackDialog({
 									: `${name} is switched off on ${fromName}.`}{" "}
 								The copy on {toName} is gone.
 							</p>
+						) : back ? (
+							<p>
+								{restarted ? "neod was restarted while it went back. " : ""}
+								{back.state === "running"
+									? `${name} is running on ${fromName}.`
+									: `${name} is switched off on ${fromName}. Start it when you want it.`}{" "}
+								The copy on {toName} is gone.
+							</p>
+						) : restarted ? (
+							<Banner kind="warn" title="neod was restarted while it went back">
+								{stayed
+									? `${name} is still on ${toName}, and the original on ${fromName} is kept.`
+									: "neod is finishing this or taking it back. Home says so if neod cannot."}
+							</Banner>
 						) : final && job?.message ? (
 							<Banner kind="error" title="Why">
 								{job.message}
 							</Banner>
 						) : null}
-						<JobSteps job={job} names={{ name, from: fromName, to: toName }} />
+						{restarted ? null : (
+							<JobSteps
+								job={job}
+								names={{ name, from: fromName, to: toName }}
+							/>
+						)}
 						{linkError ? <Banner kind="warn">{linkError}</Banner> : null}
 					</>
 				)}
