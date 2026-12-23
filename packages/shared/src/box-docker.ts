@@ -28,6 +28,8 @@ export const BOX_DOCKER_LIMITS = {
 	EXEC_BYTES: 1024 * 1024,
 	LOG_IDS: 50,
 	LOG_TAIL: 10_000,
+	/** Log streams and shells open on one box at once: each is a process of the agent there. */
+	STREAMS: 8,
 	/** Lines a second one log stream carries; the rest is counted and left out. */
 	LOG_LINES_PER_SEC: 2000,
 	/** Characters of one log line (the driver's cut plus its marker). */

@@ -457,3 +457,75 @@ describe("logs of a box that is slow to answer", () => {
 		await expect(logs.done).rejects.toMatchObject({ code: "UNAVAILABLE" });
 	});
 });
+
+describe("the streams of a box", () => {
+	async function open() {
+		const b = await box({ docker: createMockDocker() });
+		const id = (await b.remoteDocker.containers())[0]?.id as string;
+		const follow = async () => {
+			const logs = b.remoteDocker.logs(
+				[id],
+				{ tail: 1, follow: true },
+				() => {},
+			);
+			await logs.started;
+			return logs;
+		};
+		const shell = () => b.remoteDocker.shell(id, { cols: 80, rows: 24 });
+		return { b, id, follow, shell };
+	}
+	const full = {
+		code: "CONFLICT",
+		message:
+			"Too many logs and shells are open on box-2 (at most 8). Close a log view or a terminal shell there and try again.",
+	};
+
+	test("are at most 8, logs and shells together, and a closed one frees its place", async () => {
+		const s = await open();
+		const logs = [];
+		for (let n = 0; n < 6; n++) logs.push(await s.follow());
+		const shells = [await s.shell(), await s.shell()];
+
+		await expect(s.shell()).rejects.toMatchObject(full);
+		await expect(s.follow()).rejects.toMatchObject(full);
+
+		logs[0]?.stop();
+		await vi.waitFor(async () => {
+			shells.push(await s.shell());
+		});
+		await expect(s.shell()).rejects.toMatchObject(full);
+
+		shells[0]?.kill();
+		await vi.waitFor(async () => {
+			await s.follow();
+		});
+		await expect(s.follow()).rejects.toMatchObject(full);
+	});
+
+	test("that end by themselves, break or never open leave no place taken", async () => {
+		const s = await open();
+		const unknown = "f".repeat(64);
+		for (let n = 0; n < 9; n++) {
+			await expect(
+				s.b.remoteDocker.shell(unknown, { cols: 80, rows: 24 }),
+			).rejects.toMatchObject({ code: "NOT_FOUND" });
+			await expect(
+				s.b.remoteDocker.logs([unknown], { tail: 1, follow: false }, () => {})
+					.done,
+			).rejects.toMatchObject({ code: "NOT_FOUND" });
+			await s.b.remoteDocker.logs([s.id], { tail: 1, follow: false }, () => {})
+				.done;
+		}
+		for (let n = 0; n < 8; n++) await s.follow();
+
+		s.b.setAway(true);
+		await vi.waitFor(() =>
+			expect(s.b.connection.state.link).not.toBe("online"),
+		);
+		s.b.setAway(false);
+		await vi.waitFor(() => expect(s.b.connection.state.link).toBe("online"), {
+			timeout: 10_000,
+		});
+		for (let n = 0; n < 8; n++) await s.follow();
+	});
+});

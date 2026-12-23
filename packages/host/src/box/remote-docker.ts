@@ -88,6 +88,31 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 		),
 	);
 
+	// Every log stream and shell is an agent process of its own on the box, so their number there is held here
+	let streaming = 0;
+	const openStream: BoxConnection["stream"] = async (op, args, opts) => {
+		if (streaming >= L.STREAMS)
+			throw new NeoError(
+				"CONFLICT",
+				`Too many logs and shells are open on ${name} (at most ${L.STREAMS}). Close a log view or a terminal shell there and try again.`,
+			);
+		streaming++;
+		let held = true;
+		const free = (): void => {
+			if (held) streaming--;
+			held = false;
+		};
+		try {
+			const stream = await conn.stream(op, args, opts);
+			stream.once("close", free).once("end", free).once("error", free);
+			if (stream.destroyed) free();
+			return stream;
+		} catch (error) {
+			free();
+			throw error;
+		}
+	};
+
 	/** The stack of a container is box 1's to say (never the box's). */
 	const record = (c: ContainerWire): ContainerRecord => ({ ...c, stack: null });
 
@@ -219,7 +244,7 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 				chunks.push(all.slice(at, at + L.LOG_IDS));
 			return await Promise.all(
 				chunks.map(async (chunk) => {
-					const stream = await conn.stream(
+					const stream = await openStream(
 						"docker.logs",
 						{
 							ids: chunk,
@@ -290,7 +315,7 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 		size: { cols: number; rows: number },
 	): Promise<ShellPty> => {
 		assertDockerId(id);
-		const stream = await conn.stream("docker.shell", {
+		const stream = await openStream("docker.shell", {
 			id: await fullId(id),
 			cols: size.cols,
 			rows: size.rows,
