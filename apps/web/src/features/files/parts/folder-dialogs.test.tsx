@@ -1,3 +1,4 @@
+import type { ICloudDestination } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -5,6 +6,7 @@ import { type ComponentProps, type ReactNode, useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
+import { DestinationField } from "@/features/backups/icloud/DestinationField";
 import { HostFolderPicker } from "@/features/backups/item/included/HostFolderPicker";
 import { RemoteBrowser } from "@/features/backups/servers/RemoteBrowser";
 import { FolderPicker } from "@/features/disk/storage/FolderPicker";
@@ -19,6 +21,8 @@ const mocks = vi.hoisted(() => ({
 	shareDirs: vi.fn(),
 	filesList: vi.fn(),
 	remoteDirs: vi.fn(),
+	cloudDirs: vi.fn(),
+	cloudMake: vi.fn(),
 }));
 
 // Marks every path bar and every list of rows a dialog draws with the shared parts, so that a copy of their markup does
@@ -65,6 +69,10 @@ vi.mock("@/lib/trpc", () => ({
 		},
 		backups: {
 			servers: { browse: { query: mocks.remoteDirs } },
+			icloud: {
+				folders: { query: mocks.cloudDirs },
+				createFolder: { mutate: mocks.cloudMake },
+			},
 		},
 		docker: {
 			volumes: {
@@ -97,6 +105,14 @@ const under = (dir: string, name: string) =>
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	mocks.cloudDirs.mockImplementation(
+		async ({ folder }: { folder: string }) => ({
+			path: folder ? `/srv/icloud/${folder}` : "/srv/icloud",
+			folders: folder === "" ? ["family"] : folder === "family" ? ["2026"] : [],
+			disk: null,
+		}),
+	);
+	mocks.cloudMake.mockResolvedValue({ jobId: "j1" });
 	const location: Record<string, [string, boolean][]> = {
 		"/mnt/neo/media": [
 			["photos", true],
@@ -246,6 +262,28 @@ const sheet = (props: { start?: string; onPick?: (rel: string) => void }) => (
 	/>
 );
 
+function Destination({
+	start = "",
+	onChange = () => {},
+}: {
+	start?: string;
+	onChange?: (next: ICloudDestination) => void;
+}) {
+	const [value, setValue] = useState<ICloudDestination>({
+		share: null,
+		folder: start,
+	});
+	return (
+		<DestinationField
+			value={value}
+			onChange={(next) => {
+				onChange(next);
+				setValue(next);
+			}}
+		/>
+	);
+}
+
 const directory = (
 	props: Partial<ComponentProps<typeof DirectoryPicker>> = {},
 ) => (
@@ -308,6 +346,13 @@ describe("every folder dialog draws its path with PathCrumbs", () => {
 			"folder of a location (Store)",
 			() => sheet({ start: "photos" }),
 			["/mnt/neo/media", "photos"],
+			true,
+			null,
+		],
+		[
+			"destination folder (Backups, iCloud and Takeout)",
+			() => <Destination start="family" />,
+			["/", "family"],
 			true,
 			null,
 		],
@@ -495,5 +540,52 @@ describe("the same clicks pick the same path", () => {
 		expect(onPick).toHaveBeenLastCalledWith("photos");
 		await user.click(button("/mnt/neo/media"));
 		expect(use().disabled).toBe(true);
+	});
+
+	it("destination folder: rows, Up and a new folder give the path below the place", async () => {
+		const user = userEvent.setup();
+		const onChange = vi.fn();
+		wrap(<Destination onChange={onChange} />);
+		const chosen = () => onChange.mock.lastCall?.[0];
+		expect(
+			await screen.findByText("Open or make a folder for the archive."),
+		).toBeTruthy();
+		await user.click(await row("family"));
+		expect(chosen()).toEqual({ share: null, folder: "family" });
+		await user.click(await row("2026"));
+		expect(chosen()).toEqual({ share: null, folder: "family/2026" });
+		expect(await screen.findByText("/srv/icloud/family/2026")).toBeTruthy();
+		await user.click(up());
+		expect(chosen()).toEqual({ share: null, folder: "family" });
+		await user.type(screen.getByLabelText("New folder in here"), "new");
+		await user.click(button("Make folder"));
+		await waitFor(() =>
+			expect(chosen()).toEqual({ share: null, folder: "family/new" }),
+		);
+		expect(mocks.cloudMake).toHaveBeenCalledWith({
+			share: null,
+			folder: "family/new",
+		});
+		await user.click(up());
+		await user.click(up());
+		expect(chosen()).toEqual({ share: null, folder: "" });
+	});
+
+	it("destination folder: a crumb goes to that folder of the place, the first one to its top", async () => {
+		const user = userEvent.setup();
+		const onChange = vi.fn();
+		wrap(<Destination start="family/2026" onChange={onChange} />);
+		const chosen = () => onChange.mock.lastCall?.[0];
+		await user.click(button("family"));
+		expect(chosen()).toEqual({ share: null, folder: "family" });
+		await user.click(button("/"));
+		expect(chosen()).toEqual({ share: null, folder: "" });
+	});
+
+	it("destination folder: a folder that cannot be listed says why", async () => {
+		mocks.cloudDirs.mockRejectedValue(new Error("not mounted"));
+		wrap(<Destination />);
+		expect(await screen.findByText("Cannot list this folder")).toBeTruthy();
+		expect(screen.getByRole("status").textContent).toContain("not mounted");
 	});
 });
