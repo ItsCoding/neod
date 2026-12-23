@@ -42,7 +42,7 @@ import {
  * never asks for them, and the file-name tests in proc.test.ts and proc-access.test.ts are now the only barrier.
  *
  * `cmdline` and `io` can wait for as long as a NAS is gone (a process that maps a file of a hung share keeps its memory
- * map locked), so both are read through `HeldUpReads`: never more than two of a kind out, and an answer goes without what
+ * map locked), so both are read through `HeldUpReads`: never more than two `cmdline` and eight `io` out, and an answer goes without what
  * did not come back.
  *
  * CPU share of `proc.top`: the helper holds no state, so one call reads every `stat` twice, `procSamplePauseMs` apart, and
@@ -384,7 +384,8 @@ type Look = Omit<ProcSampleResult, "details">;
 export function createProcModule(
 	deps: ProcDeps,
 ): OpsModule & { ops: Pick<Handlers, "proc.top" | "proc.sample"> } {
-	const held = { cmdline: new HeldUpReads(), io: new HeldUpReads() };
+	// `io` is read of every process: more places, so that the look is not read two by two
+	const held = { cmdline: new HeldUpReads(2), io: new HeldUpReads(8) };
 	/** A file of a process that can wait; null when it was not read by `until` or cannot be read. */
 	async function guarded(
 		kind: keyof typeof held,

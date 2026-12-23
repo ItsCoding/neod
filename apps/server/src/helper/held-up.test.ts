@@ -174,6 +174,35 @@ describe("a read that does not come back", () => {
 	});
 });
 
+describe("places", () => {
+	// as many as `io` has: threads of the pool are not needed to see it
+	test("a read that stays out keeps its place; when all are taken the next is not made", async () => {
+		const reads = new HeldUpReads(8);
+		const back: (() => void)[] = [];
+		let made = 0;
+		const stuck = (key: number) =>
+			reads.run(
+				String(key),
+				() =>
+					new Promise<number>((resolve) => {
+						made += 1;
+						back.push(() => resolve(key));
+					}),
+				() => 0,
+			);
+		const out = await Promise.all(
+			Array.from({ length: 11 }, (_, i) => stuck(i)),
+		);
+		expect(out).toEqual(out.map(() => null));
+		expect([made, readsOut()]).toEqual([8, 8]);
+		expect(await stuck(99)).toBeNull();
+		expect(await stuck(0)).toBeNull();
+		expect(made).toBe(8);
+		for (const resolve of back) resolve();
+		await vi.waitFor(() => expect(readsOut()).toBe(0));
+	});
+});
+
 describe("many reads that do come back", () => {
 	test("take their turns, never more than two out, and each is made", async () => {
 		const reads = new HeldUpReads();
