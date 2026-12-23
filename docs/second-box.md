@@ -204,7 +204,8 @@ still keep it, so **use a read-only registry token** for the registries you pull
 An app (a stack whose compose file is written in the panel) can be made on the second box and deployed there. It may use images
 from a registry, Docker volumes, folders below its own folder, one direct port on the second box's address, and the same
 root-level settings as on the first box (privileged, devices, the host's network, the Docker socket), with the same question
-before the deploy. **So whoever controls the first box can get root on the second.**
+before the deploy. **So whoever controls the first box can get root on the second.** Its name must be free on both
+boxes: a compose project or a stack folder of that name on the first one is refused.
 
 The deploy is planned on the first box and runs on the second as a unit of its own: a lost connection or a restart of the panel
 does not stop it. While the second box is away the deploy shows "Waiting for box-2"; a deploy that was cut off on the second box
@@ -220,11 +221,19 @@ You can do with it what you do with an app of the first box:
 - **Roll back** to an earlier revision. For an inline app the files in its folder go back too, when the second box still has its
   copy of them; when it does not, only the compose file and the settings go back, and the result says so. Which files would
   change cannot be listed for an app on the second box. The Assistant therefore restores files only after asking you.
-- **Delete.** The second box takes the app down and removes what neod made there for this app, and nothing else: it checks a
-  marker file in the app's own folder and refuses when that is missing while something is there, or names another app. Volumes go
-  only when you tick **Remove volumes**, the folder only when you tick it. The panel forgets the app and its secrets only after
-  the second box said it is done, so a delete that was cut off is started again. It cannot be started while the second box is
-  away.
+- **Delete.** The second box takes the app down and removes what neod made there for this app. It checks a marker file in
+  the app's own folder first, and refuses when that is missing while something is there, or names another app. The panel
+  forgets the app and its secrets only after the second box said it is done, so a delete that was cut off is started again.
+  It cannot be started while the second box is away. (An app left over from a computer that was removed can be deleted:
+  only what the panel kept of it goes.)
+  - With **Remove volumes** ticked, only the volumes this app made itself and still uses are removed. A volume that was
+    there before the app (kept from an earlier app of the same name, or made by hand), one another container or app there
+    uses, an external one, one the compose file no longer names and one neod cannot tell about (made again since, or by a
+    deploy that was cut off before a container had it) stays, and the job says which and why. An unnamed volume whose
+    containers were removed earlier (by **down**) stays too.
+  - With **Remove folder** ticked the app's folder goes. A container that runs as root can leave folders in it that neod
+    may not remove. The job says so: delete again without the folder, or remove the folder on that computer with `sudo`
+    first. The containers, and the volumes you asked for, are removed by then.
 - **Logs** of the app can be read and downloaded as for any other.
 
 The Assistant and Claude Code over MCP do the same, and can make an app on the second box. To change or run one there they name
