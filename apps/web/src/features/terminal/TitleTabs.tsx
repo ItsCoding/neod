@@ -13,6 +13,8 @@ import {
 	useSessionNow,
 	useWindowClose,
 } from "./window-close";
+// the tab strip's rules: the screens that show these tabs (the sessions list is one) may not have loaded the Terminal yet
+import "./terminal.css";
 
 type Ask = {
 	id: string;
