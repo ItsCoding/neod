@@ -24,6 +24,7 @@ export interface Has {
 	digest: string | null;
 	tag?: string;
 	runs?: boolean;
+	byHand?: boolean;
 }
 
 export const runs = (d: string | null, tag = REF): Has => ({
@@ -33,14 +34,28 @@ export const runs = (d: string | null, tag = REF): Has => ({
 });
 export const olderCopy = (d: string): Has => ({ digest: d });
 
-/** This server has `here`; box-2 has `there`. A container runs each image that says so. */
-export function computers(here: Has[], there: Has[]) {
+/**
+ * This server has `here`; box-2 has `there`. A container runs each image that says so: on box-2 that of neod's app `far`,
+ * unless it is `byHand`. With `noApp`, neod has no app on box-2.
+ */
+export function computers(
+	here: Has[],
+	there: Has[],
+	o: { noApp?: boolean } = {},
+) {
 	const now = 1_800_000_000_000;
 	const db = openDb(":memory:");
 	runMigrations(db);
 	const host = createHost({ NEO_HOST: "mock" });
 	/** The references the registry was asked about. */
 	const asked: string[] = [];
+	/** What box-2's Docker was asked, and whether it answers. */
+	const far = { calls: [] as string[], away: false };
+	const answer = async <T>(what: string, rows: () => T): Promise<T> => {
+		far.calls.push(what);
+		if (far.away) throw new Error("box-2 is offline.");
+		return rows();
+	};
 	const imagesOf = (has: Has[], box: string) =>
 		has.map((h, i) => ({
 			box,
@@ -55,6 +70,7 @@ export function computers(here: Has[], there: Has[]) {
 						{
 							box,
 							project: "far",
+							labels: h.byHand ? {} : { "dev.neo.stack": "abcdef123456" },
 							image: h.tag ?? REF,
 							imageId: `sha256:${box}-${i}`,
 						},
@@ -69,11 +85,14 @@ export function computers(here: Has[], there: Has[]) {
 			containers: async () => containersOf(here, "local") as never,
 		},
 		boxes: {
-			remote: {
-				containers: async () => containersOf(there, BOX) as never,
-				images: async () => imagesOf(there, BOX) as never,
-			},
+			on: () => ({
+				containers: () =>
+					answer("containers", () => containersOf(there, BOX) as never),
+				images: () => answer("images", () => imagesOf(there, BOX) as never),
+			}),
 		} as never,
+		boxApps: () =>
+			o.noApp ? [] : [{ id: "abcdef123456", name: "far", box: BOX }],
 		registries: new Registries(
 			db,
 			new SecretStore(db, randomBytes(32), () => now),
@@ -85,5 +104,8 @@ export function computers(here: Has[], there: Has[]) {
 			return NOW[ref] as string;
 		},
 	});
-	return { updates, asked, close: () => db.$client.close() };
+	const close = (): void => {
+		db.$client.close();
+	};
+	return { updates, asked, far, close };
 }

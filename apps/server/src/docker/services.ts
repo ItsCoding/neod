@@ -113,6 +113,12 @@ export class DockerServices {
 			db: o.db,
 			docker: o.docker,
 			boxes: o.boxes,
+			boxApps: () =>
+				rows
+					.list()
+					.flatMap((r) =>
+						r.box ? [{ id: r.id, name: r.name, box: r.box as BoxId }] : [],
+					),
 			registries: this.registries,
 			clock: o.clock,
 			net: o.net,

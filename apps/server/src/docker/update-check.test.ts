@@ -273,8 +273,8 @@ describe("the stored check after a job", () => {
 
 describe("the images of another computer", () => {
 	let made: ReturnType<typeof computers>[] = [];
-	const two = (here: Has[], there: Has[]) => {
-		const c = computers(here, there);
+	const two = (here: Has[], there: Has[], o: { noApp?: boolean } = {}) => {
+		const c = computers(here, there, o);
 		made.push(c);
 		return c;
 	};
@@ -344,6 +344,37 @@ describe("the images of another computer", () => {
 		expect(checker.status(REF, BOX)?.available).toBe(true);
 		// what is scanned for vulnerabilities and offered in Maintenance stays this server's own
 		expect(await checker.usedRefs()).not.toContain(REF);
+	});
+
+	test("a compose project run by hand on the other computer is not asked about", async () => {
+		const { updates: checker, asked } = two(
+			[],
+			[{ ...runs(OLD), byHand: true }],
+		);
+		await checker.checkAll();
+		expect(checker.status(REF, BOX)).toBeNull();
+		expect(asked).toEqual([]);
+	});
+
+	test("a computer without an app of neod's is not asked anything", async () => {
+		const { updates: checker, far } = two([runs(NEW)], [runs(OLD)], {
+			noApp: true,
+		});
+		await checker.checkAll();
+		expect(far.calls).toEqual([]);
+		expect(checker.status(REF)?.available).toBe(false);
+	});
+
+	test("a computer that does not answer keeps what was last found, and this server's check goes on", async () => {
+		const { updates: checker, far } = two([runs(OLD)], [runs(OLD)]);
+		await checker.checkAll();
+		far.away = true;
+		await checker.checkAll({ manual: true });
+		expect(checker.status(REF, BOX)).toMatchObject({
+			available: true,
+			error: null,
+		});
+		expect(checker.status(REF)?.available).toBe(true);
 	});
 
 	test("an image without a digest there is said, not taken for current", async () => {

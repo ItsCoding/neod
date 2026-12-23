@@ -32,6 +32,13 @@ interface Found {
 	error: string | null;
 }
 
+/** An app of neod on another computer: its containers carry its id and run under its name there. */
+export interface BoxApp {
+	id: string;
+	name: string;
+	box: BoxId;
+}
+
 /** The key of a stored check. An image reference has no space, so another computer's cannot be taken for one of here. */
 const keyOf = (ref: string, box: Place): string =>
 	box === null ? ref : `${box} ${ref}`;
@@ -127,8 +134,10 @@ export class ImageUpdates {
 		private readonly o: {
 			db: Db;
 			docker: DockerDriver;
-			/** The Docker of the other computers: their apps are checked too. */
-			boxes?: Pick<BoxedDocker, "remote">;
+			/** The Docker of the other computers, asked only for the apps of `boxApps`: those are checked too. */
+			boxes?: Pick<BoxedDocker, "on">;
+			/** The apps neod has on other computers. Without one, no other computer is asked anything. */
+			boxApps?: () => BoxApp[];
 			registries: Registries;
 			clock: () => number;
 			net?: Pick<RegistryOptions, "testRegistry" | "isSafe">;
@@ -258,16 +267,35 @@ export class ImageUpdates {
 		const out = new Map<string, Place[]>(
 			(await this.usedRefs()).map((ref) => [ref, [null]]),
 		);
-		for (const c of (await this.o.boxes?.remote.containers({ all: true })) ??
-			[]) {
-			// a local image is built here; the other computer has no newer one to offer
-			if (c.project === null || c.image.includes("@")) continue;
-			if (isLocalImageRef(c.image)) continue;
-			const places = out.get(c.image) ?? [];
-			if (!places.includes(c.box)) places.push(c.box);
-			out.set(c.image, places);
+		for (const box of new Set((this.o.boxApps?.() ?? []).map((a) => a.box))) {
+			let containers: ContainerRecord[];
+			try {
+				containers = await this.appContainers(box);
+			} catch {
+				// a computer that does not answer keeps what was last found about its apps
+				continue;
+			}
+			for (const { image } of containers) {
+				// a local image is built here; the other computer has no newer one to offer
+				if (image.includes("@") || isLocalImageRef(image)) continue;
+				const places = out.get(image) ?? [];
+				if (!places.includes(box)) places.push(box);
+				out.set(image, places);
+			}
 		}
 		return new Map([...out].sort(([a], [b]) => (a < b ? -1 : 1)));
+	}
+
+	/** The containers of neod's apps on `box`: nothing else that runs there is this check's business. */
+	private async appContainers(box: BoxId): Promise<ContainerRecord[]> {
+		const apps = (this.o.boxApps?.() ?? []).filter((a) => a.box === box);
+		const docker = this.o.boxes?.on(box);
+		if (!docker || apps.length === 0) return [];
+		return (await docker.containers({ all: true })).filter((c) =>
+			apps.some(
+				(a) => a.id === c.labels["dev.neo.stack"] && a.name === c.project,
+			),
+		);
 	}
 
 	/** This server: an update is there when it has the repository and none of its images of it has the registry's digest. */
@@ -299,16 +327,12 @@ export class ImageUpdates {
 		ref: string,
 		remote: string,
 	): Promise<Found> {
-		const boxes = this.o.boxes?.remote;
-		const [containers, all] = await Promise.all([
-			boxes?.containers({ all: true }) ?? [],
-			boxes?.images() ?? [],
+		const [containers, images] = await Promise.all([
+			this.appContainers(box),
+			this.o.boxes?.on(box).images() ?? [],
 		]);
-		const images = all.filter((i) => i.box === box);
 		const running = new Set(
-			containers
-				.filter((c) => c.box === box && c.project !== null && c.image === ref)
-				.map((c) => c.imageId),
+			containers.filter((c) => c.image === ref).map((c) => c.imageId),
 		);
 		const run = images.filter((i) => running.has(i.id));
 		const judged =
