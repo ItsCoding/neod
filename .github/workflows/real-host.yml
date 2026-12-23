@@ -300,18 +300,28 @@ jobs:
           NEO_DEV_TARGET_MIN_FREE_GB: "6"
       - name: Level the runner with the dev machines
         run: bash install/dev-target/ci-prepare.sh
-      # One test (desktop-forward-auth.spike) drives a real Chromium.
+      # A few test files drive a real Chromium (they import @playwright/test); only the shard that runs one installs it. vitest
+      # itself says which files this shard runs. No test skips without a browser: a shard that lacked it would fail.
+      - name: Does this shard drive a browser?
+        id: browser
+        run: |
+          pnpm exec vitest list --project integration-real --filesOnly --shard=${{ matrix.shard }}/${{ needs.gate.outputs.real_host_shards }} \
+            | sed -n 's/^\[integration-real\] //p' > "$RUNNER_TEMP/shard-files.txt"
+          cat "$RUNNER_TEMP/shard-files.txt"
+          test -s "$RUNNER_TEMP/shard-files.txt"
+          if xargs grep -l '@playwright/test' < "$RUNNER_TEMP/shard-files.txt"; then echo "needed=true" >> "$GITHUB_OUTPUT"; fi
       - name: Cache the Playwright browsers
+        if: steps.browser.outputs.needed == 'true'
         id: browsers
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
       - name: Install the browser
-        if: steps.browsers.outputs.cache-hit != 'true'
+        if: steps.browser.outputs.needed == 'true' && steps.browsers.outputs.cache-hit != 'true'
         run: pnpm exec playwright install --with-deps chromium
       - name: Install the browser's system packages
-        if: steps.browsers.outputs.cache-hit == 'true'
+        if: steps.browser.outputs.needed == 'true' && steps.browsers.outputs.cache-hit == 'true'
         run: pnpm exec playwright install-deps chromium
       - name: Real-host tests (shard ${{ matrix.shard }}/${{ needs.gate.outputs.real_host_shards }})
         run: >

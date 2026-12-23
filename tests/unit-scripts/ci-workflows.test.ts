@@ -136,6 +136,16 @@ describe("real-host.yml (the full run)", () => {
 		expect(shards).not.toContain("run-id:");
 	});
 
+	test("a real-host shard asks vitest for its own files before it leaves the browser out", () => {
+		const shards = job(full, "real-host");
+		const shard =
+			"--shard=${{ matrix.shard }}/${{ needs.gate.outputs.real_host_shards }}";
+		// the listing and the run: the same split
+		expect(shards.split(shard)).toHaveLength(3);
+		expect(shards).toContain("vitest list --project integration-real");
+		expect(shards).toContain("@playwright/test");
+	});
+
 	test("every test job tests the head commit of a pull request (a label run), else its own commit", () => {
 		const ref = "ref: ${{ github.event.pull_request.head.sha || github.sha }}";
 		for (const id of TEST_JOBS) {
