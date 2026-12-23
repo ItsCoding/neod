@@ -56,6 +56,7 @@ import { StatusBar } from "./StatusBar";
 import { TabStrip } from "./TabStrip";
 import { Toolbar } from "./Toolbar";
 import { useTabMoves } from "./tab-moves";
+import { useBackFromEnded } from "./useBackFromEnded";
 import { type TerminalSocket, useTerminalSocket } from "./useTerminalSocket";
 import { useOpenTabs, useTerminalWindow } from "./useTerminalWindow";
 import {
@@ -591,6 +592,7 @@ export function Workspace({
 	const listed = sessions.data?.find((s) => s.id === sessionId);
 	const session = listed ?? socket.session;
 	const name = session?.name ?? sessionId;
+	useBackFromEnded(sessionId, listed?.state, socket);
 
 	// The window is named by the session in front ("Terminal — build"), so several windows can be told apart.
 	const setTitle = useRef(win?.setTitle);

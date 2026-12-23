@@ -1,4 +1,9 @@
-import { APP_IDS, refusalMessage, type TerminalSession } from "@neo/shared";
+import {
+	APP_IDS,
+	refusalMessage,
+	TERMINAL_CLOSE,
+	type TerminalSession,
+} from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
 	createMemoryHistory,
@@ -1587,6 +1592,31 @@ describe("connection loss", () => {
 		expect(screen_.resets).toBe(2);
 		expect(screen_.writes).toEqual(["$ top\r\n"]);
 		expect(screen.queryByText(/Retrying in/)).toBeNull();
+	});
+
+	it("connects again by itself to a session that was shown as ended and runs after all", async () => {
+		renderWorkspace();
+		const first = await live();
+		act(() => first.serverClose(TERMINAL_CLOSE.ENDED));
+		const listed = (state: "running" | "ended") =>
+			act(() => {
+				lastQueryClient?.setQueryData(sessionsKey, [
+					session({ id: ID, name: "build", state }),
+				]);
+			});
+		listed("ended");
+		expect(await screen.findByText(/its tmux session is gone/)).toBeTruthy();
+		expect(FakeWebSocket.instances).toHaveLength(1);
+
+		listed("running");
+		await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2));
+		act(() => {
+			FakeWebSocket.last.open();
+			FakeWebSocket.last.serverSend(hello());
+		});
+		await waitFor(() =>
+			expect(screen.queryByText(/its tmux session is gone/)).toBeNull(),
+		);
 	});
 
 	it("an attach that never says hello ends in an error after 15 s, with Try again", async () => {
