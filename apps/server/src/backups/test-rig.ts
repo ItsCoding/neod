@@ -335,11 +335,14 @@ export async function makeRig(
 	};
 }
 
-/** Waits until a job is final and returns its view. The deadline is for a real host; a mock job ends within seconds. */
+/**
+ * Waits until a job is final and returns its view. A mock job ends within seconds; the deadline stays below the unit tests'
+ * own 30 s, so that a job that hangs is named. A test on a real host passes more.
+ */
 export async function finished(
 	jobs: JobService,
 	id: string,
-	timeoutMs = 60_000,
+	timeoutMs = 25_000,
 ): Promise<JobView> {
 	const end = Date.now() + timeoutMs;
 	while (Date.now() < end) {
