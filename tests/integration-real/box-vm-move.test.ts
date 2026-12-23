@@ -29,6 +29,7 @@ import {
 import { createRemoteVm } from "../../packages/host/src/box/remote-vm.js";
 import { sshTransport } from "../../packages/host/src/box/transport.js";
 import { minimalSpec } from "../../packages/host/src/contract/vm.contract.js";
+import { readQcow2Head } from "../../packages/host/src/libvirt/image-guard.js";
 import { qcow2Header } from "../../packages/host/src/libvirt/qcow2-fixture.js";
 import { createMockVm } from "../../packages/host/src/mock/vm.js";
 import type { BoxId, JobView } from "../../packages/shared/src/index.js";
@@ -383,6 +384,52 @@ describe.skipIf(skipRealHost)(
 			await waitState(name, "running");
 			await driver.power(name, "forceOff");
 			await waitState(name, "stopped");
+		}, 900_000);
+
+		test("a real qcow2 image with data goes from box 2 to box 1 byte for byte, and box 1 looks at its header before the original is given up", async () => {
+			const name = "mv-q2";
+			const volume = `${name}-disk0.qcow2`;
+			await driver.createVolume("neo-vms", volume, 64 * MIB, "qcow2");
+			const path = virsh("vol-path", "--pool", "neo-vms", volume).trim();
+			// real data in a real qcow2 image (not a fixture): random bytes converted into the file of the volume
+			const raw = `${WORK_IN_BOX}/${name}.raw`;
+			second(["sh", "-c", `head -c ${3 * MIB} /dev/urandom > ${raw}`]);
+			second(["qemu-img", "convert", "-f", "raw", "-O", "qcow2", raw, path]);
+			second(["rm", "-f", raw]);
+			virsh("pool-refresh", "neo-vms");
+			const base = minimalSpec(name, await driver.capabilities(), {});
+			await driver.define({
+				...base,
+				disks: base.disks.map((d) => ({ ...d, volume })),
+			});
+			const uuid = (await driver.get(name))?.id as string;
+			await rig.machines.refresh();
+			const onBox2 = second(["sha256sum", path]).split(" ")[0];
+
+			const done = await startJob("machine.move", {
+				name,
+				uuid,
+				from: BOX_ID,
+				to: "local",
+				backup: false,
+			});
+			expect(done.state, done.message).toBe("succeeded");
+			expect((await local.get(name))?.id).toBe(uuid);
+			expect(await driver.get(name)).toBeNull();
+			const read = await local.readVolume("neo-vms", volume);
+			const parts: Buffer[] = [];
+			for await (const c of read.stream) parts.push(c as Buffer);
+			const copy = Buffer.concat(parts);
+			expect(sha(copy)).toBe(onBox2);
+			// a qcow2 image that names nothing else: the header box 1 looked at
+			expect(readQcow2Head(copy.subarray(0, 2 * MIB))).toMatchObject({
+				qcow2: true,
+				backing: null,
+			});
+			// the original on box 2 is kept
+			expect(virsh("vol-list", "--pool", "neo-vms").includes(volume)).toBe(
+				true,
+			);
 		}, 900_000);
 
 		test("a disk that is mostly empty goes from box 1 to box 2 in pieces at their offsets, and the machine is defined there with its firmware state", async () => {
