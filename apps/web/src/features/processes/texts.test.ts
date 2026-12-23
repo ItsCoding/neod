@@ -175,6 +175,13 @@ describe("running since", () => {
 		expect(text).toMatch(/04/);
 	});
 
+	it("is the host's clock, not the browser's", () => {
+		const at = Date.UTC(2026, 11, 22, 23, 30);
+		const later = Date.UTC(2026, 11, 23, 12, 0);
+		expect(runningSince(at, later, "Asia/Tokyo")).toMatch(/^today 0?8:30/);
+		expect(runningSince(at, later, "UTC")).toMatch(/Tue.*22.*(23:30|11:30)/);
+	});
+
 	it("is – when not known", () => {
 		expect(runningSince(null, now)).toBe("–");
 	});

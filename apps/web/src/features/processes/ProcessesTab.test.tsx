@@ -65,6 +65,7 @@ vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
 		processes: { overview: { subscribe: mocks.subscribe } },
 		activity: { system: { query: mocks.system } },
+		host: { info: { query: async () => ({ timeZone: "UTC" }) } },
 	},
 }));
 vi.mock("@/features/auth/ConfirmDialog", () => ({

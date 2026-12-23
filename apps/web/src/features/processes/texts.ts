@@ -4,7 +4,7 @@ import {
 	type ProcessUse,
 	type ShareLive,
 } from "@neo/shared";
-import { formatShortDate, formatTime } from "@/lib/format";
+import { formatDate, formatShortDate, formatTime } from "@/lib/format";
 
 /** The copy of the Processes part (design 5.1, as the approved mock has it) and the small sentences made from data. */
 
@@ -218,14 +218,21 @@ export function detailFiles(nas: ProcessUse["nas"]): {
 
 /* ---- details ----------------------------------------------------------------------------------- */
 
-/** "today 08:12", else "Mon 21 Dec, 22:04"; "–" when neod does not know when the host started. */
-export function runningSince(startedAt: number | null, now: number): string {
+/** "today 08:12", else "Mon 21 Dec, 22:04", on the host's clock; "–" when neod does not know when the host started. */
+export function runningSince(
+	startedAt: number | null,
+	now: number,
+	timeZone?: string,
+): string {
 	if (startedAt === null) return "–";
-	const started = new Date(startedAt);
-	if (started.toDateString() === new Date(now).toDateString())
-		return `today ${formatTime(started)}`;
-	const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
-	return `${weekday.format(started)} ${formatShortDate(started)}, ${formatTime(started)}`;
+	const time = formatTime(startedAt, timeZone);
+	if (formatDate(startedAt, timeZone) === formatDate(now, timeZone))
+		return `today ${time}`;
+	const weekday = new Intl.DateTimeFormat(undefined, {
+		weekday: "short",
+		timeZone,
+	});
+	return `${weekday.format(startedAt)} ${formatShortDate(startedAt, timeZone)}, ${time}`;
 }
 
 /** `/proc/<pid>/stat` counts a start time in hundredths of a second since the host started. */

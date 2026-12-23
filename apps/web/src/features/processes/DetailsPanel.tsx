@@ -1,5 +1,6 @@
 import type { ProcessUse } from "@neo/shared";
 import { Dialog } from "@/components/ui/dialog";
+import { useHostInfo } from "@/lib/host";
 import { InUse } from "./marks";
 import {
 	appLabel,
@@ -47,6 +48,7 @@ export function DetailsPanel({
 	startedAt: number | null;
 	onClose: () => void;
 }) {
+	const timeZone = useHostInfo().data?.timeZone;
 	const known = p.command !== "" || p.user !== "";
 	const files = detailFiles(missing ? [] : p.nas);
 	// an ended process has nothing open; else an empty list means "none" only when everything was looked at
@@ -71,7 +73,7 @@ export function DetailsPanel({
 				<div className="prc-kv">
 					<p>App: {known ? appLabel(p.app) : "–"}</p>
 					<p>User: {p.user || "–"}</p>
-					<p>Running since {runningSince(startedAt, Date.now())}</p>
+					<p>Running since {runningSince(startedAt, Date.now(), timeZone)}</p>
 					<p>
 						Command: <code>{p.command || "–"}</code>
 					</p>
