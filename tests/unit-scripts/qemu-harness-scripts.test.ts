@@ -825,12 +825,12 @@ describe("the CI driver of the proof (workflow preboot-proof.yml)", () => {
 		expect(run).toContain("ask again every half minute");
 	});
 
-	test("the workflow runs at most twelve jobs at a time, a push runs nothing without [proof], and no scenario is in two groups", () => {
+	test("the workflow runs at most two jobs at a time, a push runs nothing without [proof], and no scenario is in two groups", () => {
 		const wf = readFileSync(
 			join(MOVEQ, "../../../../.github/workflows/preboot-proof.yml"),
 			"utf8",
 		);
-		expect(wf).toContain("max-parallel: 12");
+		expect(wf).toContain("max-parallel: 2\n");
 		expect(wf).toContain("contains(github.event.head_commit.message, '[proof]')");
 		const all = readFileSync(join(CI, "groups.txt"), "utf8")
 			.split("\n")

@@ -10,7 +10,7 @@
 #
 # Triggers: by hand (Actions > Preboot proof > Run workflow, or gh workflow run: groups = scenarios or groups, reuse_base = a cached base) and by a push to
 # preboot-proof/** whose commit message says [proof]. ci/failed.sh RUN_ID prints the command that runs again only what failed or never ran.
-# At most twelve scenario jobs run at a time.
+# At most two scenario jobs run at a time (the owner's limit: the other pull requests keep their runners). A full run of every group takes many hours.
 # No secrets, read-only permissions. Everything the guests use is a test value (a throw-away ssh key for localhost, a made-up disk password); the cache holds
 # them with the images and is no artifact. The artifacts hold logs (the recovery key is redacted), console logs and screenshots only: a step checks that.
 
@@ -153,8 +153,8 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
-      # the runners are shared with other lanes: at most twelve guests at a time (the owner raised the runner limit; other lanes need the rest)
-      max-parallel: 12
+      # the runners are shared with other pull requests: at most two proof jobs at a time (the owner's limit)
+      max-parallel: 2
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
