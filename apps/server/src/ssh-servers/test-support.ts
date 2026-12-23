@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import {
+	closedAfterTyped,
 	type HostKeyProbe,
 	RemoteError,
 	type ServerAuthReport,
@@ -11,6 +12,7 @@ import {
 	type SshServerDriver,
 	type SshServerKeyInstall,
 	serverFailureText,
+	TypedPasswordError,
 } from "@neo/host";
 import {
 	NeoError,
@@ -178,8 +180,11 @@ export class FakeDriver implements SshServerDriver {
 		this.#pinned(o.target);
 		if (typeof o.password === "string") {
 			call.sent.push({ hop: "dest", password: o.password });
-			if (o.password !== this.hosts[o.target.address]?.password)
-				throw new NeoError("INVALID", "Wrong user or password.");
+			const host = this.hosts[o.target.address];
+			if (host?.refuse === "closed")
+				throw closedAfterTyped(o.name ?? o.target.address);
+			if (o.password !== host?.password)
+				throw new TypedPasswordError("INVALID", "Wrong user or password.");
 			return;
 		}
 		call.signIn = "password";

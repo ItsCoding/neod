@@ -191,7 +191,11 @@ async function passwordMethod() {
 		if (attempt > 0) err("Permission denied, please try again.\r\n");
 		const answer = await ask(`${user}@${hostLower}'s password: `);
 		send("password", [answer]);
-		if (answer !== server.password) continue;
+		if (answer !== server.password) {
+			// a server that ends the connection instead of asking again
+			if (server.hangup) die(255, server.hangup);
+			continue;
+		}
 		if (server.expired !== "change-request") return true;
 		// SSH2_MSG_USERAUTH_PASSWD_CHANGEREQ
 		const old = await ask(`Enter ${user}@${hostLower}'s old password: `);
@@ -213,7 +217,10 @@ async function keyboardInteractive() {
 			send("keyboard-interactive", answers);
 			// the first request takes the password; a further one wants something neod does not have
 			accepted = round === 0 && answers[0] === server.password;
-			if (!accepted) break;
+			if (!accepted) {
+				if (server.hangup) die(255, server.hangup);
+				break;
+			}
 		}
 		if (accepted) return true;
 	}
@@ -249,6 +256,8 @@ async function logIn() {
 	);
 }
 
+// the connection ends after the host key, before any question
+if (server.drop) die(255, server.drop);
 await logIn();
 record({ event: "login", hop: hopName });
 

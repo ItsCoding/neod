@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+	closedAfterTyped,
 	type HostKeyProbe,
 	RemoteError,
 	type ServerEndpoint,
@@ -8,6 +9,7 @@ import {
 	type ServerWords,
 	type SshServerDriver,
 	serverFailureText,
+	TypedPasswordError,
 } from "@neo/host";
 import {
 	NeoError,
@@ -334,10 +336,14 @@ export class SshServerService {
 			if (
 				error instanceof ServerSignInError &&
 				error.hop !== "jump" &&
-				error.refusal !== "changed" &&
-				error.refusal.reason === "password"
-			)
-				throw new NeoError("INVALID", WRONG_PASSWORD);
+				error.refusal !== "changed"
+			) {
+				// these two stay counted: the password may have been the wrong one
+				if (error.refusal.reason === "password")
+					throw new TypedPasswordError("INVALID", WRONG_PASSWORD);
+				if (error.refusal.reason === "closed")
+					throw closedAfterTyped(words.name);
+			}
 			taken.back();
 			throw textOf(error, words);
 		}
@@ -541,9 +547,7 @@ export class SshServerService {
 					}),
 				});
 			} catch (error) {
-				const wrong =
-					error instanceof NeoError && error.message === WRONG_PASSWORD;
-				if (!wrong) taken.back();
+				if (!(error instanceof TypedPasswordError)) taken.back();
 				this.#keyAudit(who, row, key.fingerprint, error);
 				if (/answered with a different host key/.test(messageOf(error)))
 					await this.#noteHostKeyRefused(row, who);

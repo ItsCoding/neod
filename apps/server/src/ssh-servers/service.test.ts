@@ -141,6 +141,19 @@ describe("add", () => {
 		await expect(t.withPassword()).resolves.toMatchObject({ name: "web-02" });
 	});
 
+	test("a server that hangs up after the password says that, saves nothing, and the try counts", async () => {
+		const t = setup();
+		t.driver.hosts["192.168.1.50"] = { refuse: "closed" };
+		for (let i = 0; i < 5; i += 1)
+			await expect(t.withPassword()).rejects.toMatchObject({
+				message:
+					"web-02 closed the connection after the password, before the login. The password may be wrong, or the connection broke.",
+			});
+		await expect(t.withPassword()).rejects.toThrow("Too many wrong passwords.");
+		expect(sent(t)).toHaveLength(5);
+		expect(t.store.list()).toEqual([]);
+	});
+
 	test("a password that was right does not count", async () => {
 		const t = setup();
 		for (let i = 0; i < 7; i += 1) await t.withPassword({ name: `s${i}` });
@@ -599,6 +612,20 @@ describe("installKey", () => {
 				{ ...WHO, ip: "192.168.1.11" },
 			),
 		).resolves.toMatchObject({ name: "web-02" });
+	});
+
+	test("a server that hangs up at the key setup counts the same", async () => {
+		const t = setup();
+		const view = await t.service.add(t.addInput(), WHO);
+		t.driver.hosts["192.168.1.50"] = { password: PASSWORD, refuse: "closed" };
+		for (let i = 0; i < 5; i += 1)
+			await expect(
+				t.service.installKey({ id: view.id, password: PASSWORD }, WHO),
+			).rejects.toThrow("web-02 closed the connection after the password");
+		await expect(
+			t.service.installKey({ id: view.id, password: PASSWORD }, WHO),
+		).rejects.toThrow("Too many wrong passwords.");
+		expect(sent(t)).toHaveLength(5);
 	});
 
 	test("a server with a saved password is told to use a key instead", async () => {

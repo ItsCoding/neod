@@ -588,6 +588,46 @@ function refusedFirst(stderr: string, hop: ServerPlace): boolean {
 	return first?.toLowerCase().startsWith(own.toLowerCase()) ?? false;
 }
 
+/** How ssh words a connection that ended while it was logging in (in a session it says `closed by remote host`). */
+const ENDED_AT_LOGIN =
+	/^(?:Connection (?:closed|reset) by|Received disconnect from|Disconnected from) \S+ port \d+/;
+
+/** What only an ssh says that was in its session, so its login was taken. */
+const IN_SESSION =
+	/^(?:Connection to \S+ closed by remote host\.|client_loop: |Timeout, server \S+ not responding)/m;
+
+const firstSaid = (text: string): string =>
+	text
+		.split("\n")
+		.map((line) => line.trim())
+		.find(
+			(line) => line !== "" && line !== "Permission denied, please try again.",
+		) ?? "";
+
+/**
+ * Whether ssh ended without anything showing that the login was taken: it failed, neod's command did not run and no words of
+ * an ssh that was in its session stand in `said` (that hop's ssh). With its password handed over, that counts as refused:
+ * a server may just hang up on a password it does not take, in words that cannot be listed.
+ */
+export const hungUp = (
+	ended: { code: number | null; stderr: string; ran: boolean },
+	said: string,
+): boolean =>
+	ended.code === 255 &&
+	!ended.ran &&
+	!/request failed on channel/i.test(ended.stderr) &&
+	!EXPIRED_PASSWORD.test(ended.stderr) &&
+	!IN_SESSION.test(said.replaceAll("\r", ""));
+
+/** The answer to a password that is being typed, when it did not get its owner in. It counts against the limit of tries. */
+export class TypedPasswordError extends NeoError {}
+
+export const closedAfterTyped = (name: string): TypedPasswordError =>
+	new TypedPasswordError(
+		"UNAVAILABLE",
+		`${name} closed the connection after the password, before the login. The password may be wrong, or the connection broke.`,
+	);
+
 /**
  * What ssh printed when it could not run a call to a saved server, as one failure with the hop it belongs to
  * (`classifySshFailure` plus the jump host). `stderr` is the destination's ssh; `jumpSaid` is the file of the jump host's ssh,
@@ -620,6 +660,17 @@ export function classifyServerFailure(
 		for (const hop of ["jump", "dest"] as const)
 			if (outcome[hop] === "sign-in-changed")
 				return new ServerSignInError(hop, "changed");
+		// the password was handed over and the first thing ssh says is that the connection ended at the login
+		const [closed, said] =
+			outcome.dest === "answered"
+				? (["dest", stderr] as const)
+				: outcome.jump === "answered" && outcome.dest === "not-asked"
+					? (["jump", jumpSaid] as const)
+					: ([undefined, ""] as const);
+		if (closed && hasPassword(closed) && ENDED_AT_LOGIN.test(firstSaid(said)))
+			return new ServerSignInError(closed, {
+				reason: TOO_MANY.test(said) ? "password" : "closed",
+			});
 	}
 	const failure = classifyPlain(stderr, jumpSaid);
 	if (failure.kind !== "auth") return failure;
@@ -692,6 +743,7 @@ function signInText(
 		change: `${who} asks to change the password of ${account}. Change it on the server first (for example from another terminal), then enter the new one here.`,
 		other: `${who} asked a question at login that neod does not answer${refusal.question ? `: "${refusal.question}"` : ""}. neod did not answer it.`,
 		"not-offered": `${who} does not accept passwords for ${account}. Sign in with a key.`,
+		closed: `${who} closed the connection after the password for ${account}, before the login. neod will not try the saved password again until you enter it or choose "Try the saved password again" (Servers › ${who} › Sign-in): the password may be wrong, or the connection broke. Your sessions in tmux keep running on the server.`,
 	};
 	return new NeoError("UNAVAILABLE", sentence[refusal.reason]);
 }
@@ -898,6 +950,21 @@ function loginOutcome(
 		seen?.[said] === "answered"
 	)
 		failure = new ServerSignInError(said, { reason: "password" });
+
+	// the hop whose password was handed over last and whose login the ending may be about
+	const last =
+		seen?.dest === "answered"
+			? "dest"
+			: seen?.jump === "answered" && failure?.hop === "jump"
+				? "jump"
+				: undefined;
+	if (
+		last &&
+		!(failure instanceof ServerSignInError) &&
+		asked.some(({ hop }) => hop === last) &&
+		hungUp(ended, last === "jump" ? files.jumpSaid() : ended.stderr)
+	)
+		failure = new ServerSignInError(last, { reason: "closed" });
 
 	/** The jump's gate, when its password got it through and what failed is further on. */
 	const through = (failed: RemoteError["hop"]) =>

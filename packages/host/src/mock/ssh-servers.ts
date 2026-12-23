@@ -11,6 +11,7 @@ import {
 	ServerSignInError,
 	type ServerWords,
 	serverFailureText,
+	TypedPasswordError,
 } from "../remote/server-ssh.js";
 import { RemoteError, type RemoteHostKey } from "../remote/types.js";
 import { keyOf } from "./remote-server.js";
@@ -189,7 +190,7 @@ export function createMockSshServers(
 			if (reason) {
 				if (!typed) call.report?.({ hop: "dest", result: "refused", reason });
 				else if (reason === "password")
-					throw new NeoError("INVALID", "Wrong user or password.");
+					throw new TypedPasswordError("INVALID", "Wrong user or password.");
 				throw new ServerSignInError("dest", { reason });
 			}
 		} catch (error) {

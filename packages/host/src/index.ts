@@ -337,6 +337,7 @@ export {
 export {
 	checkServerHop,
 	classifyServerFailure,
+	closedAfterTyped,
 	type HostKeyProbe,
 	isServerAddress,
 	type LoginRefusal,
@@ -358,6 +359,7 @@ export {
 	serverSshArgs,
 	serverSshConfig,
 	serverSshEnv,
+	TypedPasswordError,
 } from "./remote/server-ssh.js";
 export {
 	createRealSshServers,

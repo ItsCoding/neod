@@ -182,6 +182,7 @@ describe("fields", () => {
 			"change",
 			"other",
 			"not-offered",
+			"closed",
 		]);
 	});
 });

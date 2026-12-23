@@ -38,6 +38,10 @@ export interface FakeServer {
 	};
 	/** The output of the command, instead of the usual one. */
 	stdout?: string;
+	/** Printed (exit 255) after a password it does not take, instead of asking again. */
+	hangup?: string;
+	/** Printed (exit 255) before any password question. */
+	drop?: string;
 	hang?: boolean;
 	noShell?: boolean;
 	exit?: number;

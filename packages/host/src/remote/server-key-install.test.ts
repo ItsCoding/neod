@@ -42,6 +42,7 @@ import {
 	type ServerAuthReport,
 	type ServerEndpoint,
 	type ServerHop,
+	TypedPasswordError,
 } from "./server-ssh.js";
 import { RemoteError } from "./types.js";
 
@@ -198,6 +199,33 @@ describe("installServerKey", () => {
 		expect(fake.sends()).toHaveLength(1);
 	});
 
+	test.each([
+		"Connection closed by 192.168.1.50 port 22",
+		"kex_protocol_error: type 1 seq 3",
+	])(
+		"a server that ends the connection after the password is said as that: %s",
+		async (hangup) => {
+			const { run, fake } = install({ password: "another", hangup });
+			const error = await run.then(
+				() => undefined,
+				(e: unknown) => e,
+			);
+			expect(error).toBeInstanceOf(TypedPasswordError);
+			expect((error as Error).message).toBe(
+				"web-02 closed the connection after the password, before the login. The password may be wrong, or the connection broke.",
+			);
+			expect(fake.sends()).toHaveLength(1);
+		},
+	);
+
+	test("one that ends it before asking says nothing about the password", async () => {
+		const { run, fake } = install({
+			drop: "Connection reset by 192.168.1.50 port 22",
+		});
+		await expect(run).rejects.not.toBeInstanceOf(TypedPasswordError);
+		expect(fake.asks()).toEqual([]);
+	});
+
 	test("a server that never asks for a password does not take password logins", async () => {
 		const { run, fake } = install({ methods: ["publickey"] });
 		await expect(run).rejects.toMatchObject({
@@ -305,7 +333,8 @@ describe("installServerKey", () => {
 			{
 				after: {
 					// capitals in the password: the sentence writes the reason in lower case
-					stderr: `${DEST_PASSWORD}\r\nssh: connect to host 192.168.1.50 port 22: Connection refused`,
+					// from an ssh that was in its session, so that the server's words are what is shown
+					stderr: `${DEST_PASSWORD}\r\nssh: connect to host 192.168.1.50 port 22: Connection refused\r\nclient_loop: send disconnect: Broken pipe`,
 					code: 255,
 				},
 			},
@@ -432,6 +461,27 @@ describe("installServerKey with a saved password", () => {
 		expect(gates.refused("srv-0a1b2c3d/1")?.reason).toBe("password");
 		const again = savedInstall({}, saved(), gates);
 		await expect(again.run).rejects.toThrow(/refused the saved password/);
+		expect(again.fake.calls).toEqual([]);
+	});
+
+	test("a saved one after which the server hangs up is marked like a refused one", async () => {
+		const gates = createLoginGates();
+		const first = savedInstall(
+			{
+				password: "another",
+				hangup: "Connection closed by 192.168.1.50 port 22",
+			},
+			saved(),
+			gates,
+		);
+		await expect(first.run).rejects.toThrow(
+			/^web-02 closed the connection after the password for user/,
+		);
+		expect(first.reports).toEqual([
+			{ hop: "dest", result: "refused", reason: "closed" },
+		]);
+		const again = savedInstall({}, saved(), gates);
+		await expect(again.run).rejects.toThrow(/closed the connection/);
 		expect(again.fake.calls).toEqual([]);
 	});
 

@@ -8,7 +8,8 @@ import { EpochMs, noControl } from "./terminal.js";
 
 /**
  * Why a saved password did not sign in (D5b): `password` wrong, `otp` the server asked for a one-time code, `change` it asked
- * to change the password, `other` another question, `not-offered` it took no password at all. neod does not try such a
+ * to change the password, `other` another question, `not-offered` it took no password at all, `closed` the connection
+ * ended after the password was handed over and before the login (the password may be wrong, or the network broke). neod does not try such a
  * password again until the owner acts.
  */
 export const PasswordRefusal = z.enum([
@@ -17,6 +18,7 @@ export const PasswordRefusal = z.enum([
 	"change",
 	"other",
 	"not-offered",
+	"closed",
 ]);
 export type PasswordRefusal = z.infer<typeof PasswordRefusal>;
 

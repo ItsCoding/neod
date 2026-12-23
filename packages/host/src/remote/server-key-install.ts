@@ -10,12 +10,14 @@ import {
 	checkHostKey,
 	checkServerHop,
 	checkServerPlace,
+	closedAfterTyped,
 	EXPIRED_PASSWORD,
 	execServerSsh,
 	failureIn,
 	guardedEndpoint,
 	guardedHop,
 	hopFiles,
+	hungUp,
 	knownHostsLine,
 	type LoginRefusal,
 	makeConnectionFolder,
@@ -34,6 +36,7 @@ import {
 	serverSshArgs,
 	serverSshEnv,
 	sshFailureOf,
+	TypedPasswordError,
 } from "./server-ssh.js";
 import { RemoteError } from "./types.js";
 
@@ -286,6 +289,15 @@ export async function installServerKey(
 		{ dest: { ...place, signIn }, jump },
 		files,
 	);
+	// a typed password has no gate to judge the ending: handed over, and neod's script did not run
+	if (
+		typed !== null &&
+		files.askpass?.outcome().dest === "answered" &&
+		hungUp({ ...result, ran: said("neod-key:") }, result.stderr) &&
+		(!(failure instanceof ServerSignInError) ||
+			(failure.refusal !== "changed" && failure.refusal.reason === "closed"))
+	)
+		throw closedAfterTyped(name);
 	const told = () => serverFailureText(failure, words);
 	if (failure instanceof ServerSignInError) {
 		const { refusal, hop } = failure;
@@ -293,7 +305,7 @@ export async function installServerKey(
 			markRefused(options, signIn.gate, refusal);
 		if (hop === "dest" && refusal !== "changed" && typed !== null) {
 			if (refusal.reason === "password")
-				throw new NeoError("INVALID", WRONG_PASSWORD);
+				throw new TypedPasswordError("INVALID", WRONG_PASSWORD);
 			if (refusal.reason === "not-offered")
 				throw new NeoError(
 					"INVALID",

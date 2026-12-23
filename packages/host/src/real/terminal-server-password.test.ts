@@ -368,6 +368,89 @@ describe.each(["dest", "jump"] as const)("a refusal at %s", (hop) => {
 	});
 });
 
+const ENDINGS = [
+	"Connection closed by 192.168.1.50 port 22",
+	"Connection reset by 192.168.1.50 port 22",
+	"Received disconnect from 192.168.1.50 port 22:2: Protocol error",
+	// words neod does not know: the login check still sees that nothing came after the password
+	"kex_protocol_error: type 1 seq 3",
+];
+
+describe.each(["dest", "jump"] as const)(
+	"a %s that ends the connection after the password",
+	(hop) => {
+		const who = hop === "dest" ? "web-02" : "bastion";
+		const account = hop === "dest" ? "user" : "jumper";
+
+		test.each(ENDINGS)("%s", async (hangup) => {
+			const { driver, fake, reports } = fixture({
+				[hop]: { password: "something else", hangup },
+			});
+			for (let i = 0; i < 3; i += 1)
+				expect(
+					await message(driver.ensure({ id: ID, target: TARGET })),
+				).toContain(
+					`${who} closed the connection after the password for ${account}`,
+				);
+			const at = hop === "dest" ? TO_DEST : TO_JUMP;
+			expect(fake.sends().filter((e) => e.server === at)).toHaveLength(1);
+			expect(reports).toEqual([{ hop, result: "refused", reason: "closed" }]);
+		});
+
+		test("one that ends it before the password was asked for marks nothing", async () => {
+			const { driver, fake, reports } = fixture({
+				[hop]: { drop: "Connection reset by 192.168.1.50 port 22" },
+			});
+			for (let i = 0; i < 2; i += 1)
+				expect(
+					await message(driver.ensure({ id: ID, target: TARGET })),
+				).not.toContain("password");
+			expect(fake.sends().filter((e) => e.hop === hop)).toEqual([]);
+			expect(reports).toEqual([]);
+			// and it is tried again
+			expect(fake.calls).toHaveLength(2);
+		});
+	},
+);
+
+describe("a connection that ends once the gate is open", () => {
+	test("at the login: the call that saw it marks the password, and no other ssh starts", async () => {
+		const { driver, fake, reports } = fixture({ endpoint: direct() });
+		await driver.list(TARGET);
+		fake.set(AT_DEST, {
+			password: "changed on the server",
+			hangup: "Connection closed by 192.168.1.50 port 22",
+		});
+		const before = fake.sends().length;
+		expect(await message(driver.list(TARGET))).toContain(
+			"web-02 closed the connection after the password",
+		);
+		await message(driver.list(TARGET));
+		expect(fake.sends().length - before).toBe(1);
+		expect(reports.at(-1)).toEqual({
+			hop: "dest",
+			result: "refused",
+			reason: "closed",
+		});
+	});
+
+	test("after the login: nothing is marked, and the next call logs in again", async () => {
+		const { driver, fake, reports } = fixture({ endpoint: direct() });
+		await driver.list(TARGET);
+		fake.set(AT_DEST, {
+			password: DEST_PASSWORD,
+			after: {
+				stderr: "Connection to 192.168.1.50 closed by remote host.",
+				code: 255,
+			},
+		});
+		await message(driver.list(TARGET));
+		await message(driver.list(TARGET));
+		expect(reports.filter((r) => r.result === "refused")).toEqual([]);
+		expect(checks(fake)).toHaveLength(2);
+	});
+});
+
 describe("what a server prints", () => {
 	test("the words of a denial in a command's own output do not refuse the password", async () => {
 		const { driver } = fixture({
@@ -652,7 +735,10 @@ describe.each([
 			const said = await message(driver.capture?.(ID, 5, TARGET));
 			expect(said).not.toContain("bastion");
 			expect(gates.refused(JUMP_GATE)).toBeUndefined();
-			expect(reports.filter((r) => r.result === "refused")).toEqual([]);
+			// the destination's own saved password may be: nothing of neod's ran after it was handed over
+			expect(
+				reports.filter((r) => r.result === "refused" && r.hop === "jump"),
+			).toEqual([]);
 		},
 	);
 });
@@ -707,7 +793,8 @@ describe("the jump host's own words", () => {
 		const { driver } = fixture({
 			jump: {
 				after: {
-					stderr: `bad ${JUMP_PASSWORD} here`,
+					// said by an ssh that was in its session: nothing is marked, and the words are shown
+					stderr: `client_loop: bad ${JUMP_PASSWORD} here`,
 					code: 255,
 					check: true,
 				},

@@ -34,7 +34,8 @@ neod can keep the account's password instead. A key is the better choice where t
 A saved password is stored sealed with neod's vault key. It is given to ssh only when ssh asks for it, over a private channel: it
 is never in a command line, an environment variable, a file, a log, the audit or an answer to the browser, and no call returns it.
 
-**One try.** When a server refuses the password, asks for a one-time code, asks you to change the password or asks something else,
+**One try.** When a server refuses the password, asks for a one-time code, asks you to change the password, asks something else or
+ends the connection after it got the password and before you are in (a wrong password and a broken network look the same then),
 neod marks the sign-in as refused and does not send the password again: not on a reconnect, not when it reads the session list,
 not on Test, and not for another server behind the same jump host. Your sessions in tmux keep running on the server. The mark goes
 when you enter the password again or ask neod to try the saved one once more. neod answers no other question, and it sends each
