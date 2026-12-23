@@ -56,6 +56,17 @@ test("containers of both boxes: chip, filter, and the box in an action and on th
 	await expect(entry(docker, "uptime-whoami-1").first()).toBeVisible();
 	await expect(entry(docker, "jellyfin")).toHaveCount(0);
 
+	// a shell in a box-2 container opens on its box
+	await page.getByRole("button", { name: "Actions for uptime-web-1" }).click();
+	await menuItem(page, "Open shell").first().click();
+	await expect(page).toHaveURL(/\/terminal\/[\w-]+/);
+	await expect(
+		appFrame(page, "terminal").getByText("uptime-web-1").first(),
+	).toBeVisible();
+
+	await gotoApp(page, "/docker/containers");
+	await boxFilter(page, /^box-2/).click();
+
 	// the stop of a box-2 container names its box
 	const sent = page.waitForRequest((r) =>
 		r.url().includes("docker.containers.action"),
