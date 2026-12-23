@@ -169,6 +169,31 @@ describe("LogHub", () => {
 		expect(hub.feedCount).toBe(0);
 	});
 
+	test("two containers whose ids only start alike have a feed of their own each", async () => {
+		// a second box knows the ids of this server's containers from their host names and can list one that starts like it
+		const mine = `${"c".repeat(12)}${"1".repeat(52)}`;
+		const theirs = `${"c".repeat(12)}${"2".repeat(52)}`;
+		const f = fakeDocker(
+			[
+				{ id: theirs, service: "web", project: "other" },
+				{ id: mine, service: "web", project: "blog" },
+			],
+			{
+				[theirs]: [{ container: theirs, stream: "stdout", at: 1, text: "box" }],
+				[mine]: [{ container: mine, stream: "stdout", at: 2, text: "mine" }],
+			},
+		);
+		const hub = hubFor(f.driver);
+		const first = collect(hub, { containers: [theirs], tail: 5 });
+		await sleep(30);
+		const second = collect(hub, { containers: [mine], tail: 5 });
+		await sleep(30);
+		expect(second.lines()).toEqual(["mine"]);
+		expect(hub.feedCount).toBe(2);
+		first.leave();
+		second.leave();
+	});
+
 	test("a subscriber that returns within the grace time keeps the process", async () => {
 		const f = fakeDocker([{ id: A, service: "web", project: "blog" }]);
 		const hub = hubFor(f.driver, { graceMs: 100 });

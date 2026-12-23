@@ -166,14 +166,10 @@ export class LogHub {
 		return this.feeds.size;
 	}
 
-	private key(id: string): string {
-		return id.slice(0, 12);
-	}
-
 	/** Takes a reference on the feed of a container, starting `docker logs --follow` when there is none. */
 	private acquire(id: string, name: string, service: string | null): Feed {
-		const key = this.key(id);
-		let feed = this.feeds.get(key);
+		// by the whole id: a second box knows the start of the ids here (the host names) and can list one that begins alike
+		let feed = this.feeds.get(id);
 		if (feed && !feed.ended) {
 			feed.refs += 1;
 			clearTimeout(feed.stopTimer);
@@ -184,7 +180,7 @@ export class LogHub {
 			throw new NeoError("CONFLICT", "There are too many log streams open");
 		feed = new Feed(id, name, service);
 		feed.refs = 1;
-		this.feeds.set(key, feed);
+		this.feeds.set(id, feed);
 		const started = feed;
 		const spawnedAt = this.clock();
 		// what a line does to the wait for the history
@@ -254,24 +250,22 @@ export class LogHub {
 	private finish(feed: Feed): void {
 		feed.end();
 		clearTimeout(feed.stopTimer);
-		if (feed.refs === 0 && this.feeds.get(this.key(feed.id)) === feed)
-			this.feeds.delete(this.key(feed.id));
+		if (feed.refs === 0 && this.feeds.get(feed.id) === feed)
+			this.feeds.delete(feed.id);
 	}
 
 	private release(feed: Feed): void {
 		feed.refs -= 1;
 		if (feed.refs > 0) return;
 		if (feed.ended) {
-			if (this.feeds.get(this.key(feed.id)) === feed)
-				this.feeds.delete(this.key(feed.id));
+			if (this.feeds.get(feed.id) === feed) this.feeds.delete(feed.id);
 			return;
 		}
 		feed.stopTimer = setTimeout(() => {
 			if (feed.refs > 0) return;
 			feed.stop();
 			feed.end();
-			if (this.feeds.get(this.key(feed.id)) === feed)
-				this.feeds.delete(this.key(feed.id));
+			if (this.feeds.get(feed.id) === feed) this.feeds.delete(feed.id);
 		}, this.graceMs);
 		feed.stopTimer.unref?.();
 	}
@@ -349,7 +343,7 @@ class Subscription {
 			for (const t of targets) {
 				if (this.closed) break;
 				const feed = this.h.acquire(t.id, t.name, t.service);
-				this.held.set(t.id.slice(0, 12), { feed, detach: () => {} });
+				this.held.set(t.id, { feed, detach: () => {} });
 				feeds.push({ feed, service: t.service });
 			}
 			if (this.input.stack) this.watchStack(this.input.stack);
@@ -363,9 +357,7 @@ class Subscription {
 						all.push(this.line(feed, service, e));
 			all.sort((a, b) => a.at - b.at || a.seq - b.seq);
 			this.snapshotSent = true;
-			const problems = [
-				...new Set(feeds.flatMap((f) => f.feed.problem ?? [])),
-			];
+			const problems = [...new Set(feeds.flatMap((f) => f.feed.problem ?? []))];
 			this.emit({
 				kind: "snapshot",
 				lines: all.slice(-this.input.tail),
@@ -394,7 +386,7 @@ class Subscription {
 	}
 
 	private attach(feed: Feed, service: string | null): void {
-		const key = feed.id.slice(0, 12);
+		const key = feed.id;
 		const onLine = (e: Entry) => this.live(this.line(feed, service, e));
 		const onEnd = () => this.containerEnded(feed);
 		feed.listeners.add(onLine);
@@ -412,7 +404,7 @@ class Subscription {
 		if (this.closed) return;
 		this.flush();
 		this.emit({ kind: "ended", container: feed.id });
-		const key = feed.id.slice(0, 12);
+		const key = feed.id;
 		const held = this.held.get(key);
 		if (held?.feed === feed) {
 			held.detach();
@@ -498,7 +490,7 @@ class Subscription {
 				const list = await docker.containers({ project: stack, all: false });
 				for (const c of list) {
 					if (this.closed) return;
-					const key = c.id.slice(0, 12);
+					const key = c.id;
 					if (this.held.has(key)) continue;
 					if (this.held.size >= MAX_TARGETS) return;
 					const feed = this.h.acquire(c.id, c.name, c.service);
