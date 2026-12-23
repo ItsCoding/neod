@@ -67,15 +67,17 @@ export function GoBackDialog({
 		}
 	}
 
-	// the moved machine was deleted meanwhile: there is no copy to delete or to shut down
-	const copyGone =
-		machines.length > 0 &&
-		!machines.some((m) => m.name === name && m.box === to);
 	const final = isJobFinal(job);
 	const done = job?.state === "succeeded";
 	const restarted = job?.state === "interrupted";
 	// A job that did not succeed does not say where the machine is: the machines and originals do.
 	const original = originals.data?.find((o) => o.name === name);
+	// The moved machine was deleted meanwhile: there is no copy to delete or to shut down. Asked by UUID, as the server does: a copy
+	// that was renamed outside the panel is still the one that going back deletes.
+	const copyGone =
+		original !== undefined &&
+		machines.length > 0 &&
+		!machines.some((m) => m.id === original.uuid && m.box === to);
 	const here = machines.find(
 		(m) => m.name === name && m.box === from && !m.offline,
 	);

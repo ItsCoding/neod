@@ -734,6 +734,31 @@ describe("what the dialogs say about the states of a move", () => {
 		).toBeTruthy();
 	});
 
+	it("a copy that was renamed outside the panel is still the copy that going back deletes", async () => {
+		mocks.list.mockResolvedValue([
+			machine({ ...DEBIAN, box: SECOND.id, name: "renamed-by-hand" }),
+			haos,
+		]);
+		mocks.originals.mockResolvedValue([original()]);
+		renderPage();
+		const u = user();
+		await u.click(
+			await screen.findByRole("button", {
+				name: `Actions for the original of ${DEBIAN.name}`,
+			}),
+		);
+		await u.click(
+			await screen.findByRole("menuitem", { name: "Go back to neo-host…" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).not.toContain("is not on box-2 any more");
+		expect(
+			within(dialog).getByRole("button", {
+				name: "Delete the copy and go back",
+			}),
+		).toBeTruthy();
+	});
+
 	it("an original cannot be worked on while a box is away", async () => {
 		mocks.boxes.mockResolvedValue([
 			LOCAL,
