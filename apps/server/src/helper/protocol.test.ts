@@ -198,6 +198,7 @@ describe("helper protocol", () => {
 			"notes.bind.start",
 			"notes.bind.stop",
 			"power.read",
+			"proc.files",
 			"proc.sample",
 			"proc.top",
 			"qemu-img.info",

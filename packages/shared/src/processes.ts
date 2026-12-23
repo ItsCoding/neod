@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MountName } from "./storage.js";
 
 /**
  * The Processes tab of the Activity app: the answer of the helper operation `proc.top` (a list of the busiest processes,
@@ -125,6 +126,75 @@ export const ProcSampleResult = z.object({
 	details: z.array(ProcDetails).max(PROC_DESCRIBE_MAX),
 });
 export type ProcSampleResult = z.infer<typeof ProcSampleResult>;
+
+// ---- `proc.files`: who has what open on the NAS shares ----
+
+/** Most holders one look returns, files of one holder, and characters of a path or a mount's source. */
+export const PROC_HOLDERS_MAX = 200;
+export const PROC_HELD_FILES_MAX = 64;
+export const PROC_PATH_CHARS = 300;
+export const PROC_SHARES_MAX = 20;
+
+export const ProcFilesArgs = z.strictObject({
+	shares: z.array(MountName).min(1).max(PROC_SHARES_MAX),
+});
+export type ProcFilesArgs = z.infer<typeof ProcFilesArgs>;
+
+const HeldPath = z.string().max(PROC_PATH_CHARS);
+/**
+ * The source field of a mount (`server:/export/folder`): it names the folder of the share that is mounted. Private like a
+ * path. Null when it is too long to be given whole (a cut one could name another folder) and for a share not mounted.
+ */
+const MountSource = z.string().max(PROC_PATH_CHARS).nullable();
+
+export const HeldFile = z.object({
+	/** Null for the working folder. */
+	fd: Count.nullable(),
+	/** Where the share is mounted, as the holding process sees it (a container has its own). */
+	mountPoint: HeldPath,
+	/** The path below the mount point, starting with `/`; the end is kept when it is cut. Empty for a deleted one. */
+	below: HeldPath,
+	kind: z.enum(["file", "folder", "cwd"]),
+	/** Null for the working folder. */
+	access: z.enum(["read", "write", "readwrite"]).nullable(),
+	append: z.boolean(),
+	/** The position in the file; null for the working folder. */
+	pos: Count.nullable(),
+	deleted: z.boolean(),
+	source: MountSource,
+});
+export type HeldFile = z.infer<typeof HeldFile>;
+
+export const ShareHolder = z.object({
+	pid: Pid,
+	startTime: Count,
+	/** `major:minor` of the share's file system. */
+	device: z.string().max(20),
+	/** Regular files first, then folders, then the working folder; within that by fd. */
+	files: z.array(HeldFile).max(PROC_HELD_FILES_MAX),
+	/** Files that are not in `files`. */
+	more: Count,
+});
+export type ShareHolder = z.infer<typeof ShareHolder>;
+
+export const ProcFilesResult = z.object({
+	sampledAt: Count,
+	/** One per asked share; `device` is null when it is not mounted. Shares with one device are one file system. */
+	shares: z
+		.array(
+			z.object({
+				name: MountName,
+				device: z.string().max(20).nullable(),
+				source: MountSource,
+			}),
+		)
+		.max(PROC_SHARES_MAX),
+	holders: z.array(ShareHolder).max(PROC_HOLDERS_MAX),
+	fdsRead: Count,
+	/** Not everything was looked at or fits the answer: a file that is missing is not necessarily closed. */
+	truncated: z.boolean(),
+});
+export type ProcFilesResult = z.infer<typeof ProcFilesResult>;
 
 // ---- what the server sends to the Processes tab ----
 

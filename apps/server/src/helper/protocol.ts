@@ -134,8 +134,9 @@ const QUIET_WHEN_OK: ReadonlySet<string> = new Set([
 	"power.read",
 	// The Drives page asks every 5 s while it is open.
 	"disk.drives",
-	// The process overview looks every 10 s, always.
+	// The process overview looks every 10 s, always; at the open files every 6 s while it is watched.
 	"proc.sample",
+	"proc.files",
 ]);
 
 /** The whole of a chunk sent after the request that asks the operation to stop: `stop` and a line end, nothing else. */

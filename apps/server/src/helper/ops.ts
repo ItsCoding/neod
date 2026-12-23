@@ -70,6 +70,11 @@ import {
 } from "./power.js";
 import { createProcModule, defaultProcDeps, type ProcDeps } from "./proc.js";
 import {
+	createShareFilesModule,
+	defaultShareFilesDeps,
+	type ShareFilesDeps,
+} from "./share-files.js";
+import {
 	createLockoutModule,
 	defaultLockoutDeps,
 	type LockoutDeps,
@@ -132,8 +137,10 @@ export interface OpsDeps {
 	neoUpdate?: NeoUpdateDeps;
 	/** `neo.self.restore` (restore of neo in place); tests use a temporary staging folder and stand-ins for systemd. */
 	neoSelfRestore?: NeoSelfRestoreDeps;
-	/** `proc.top` (the Processes tab); tests use a folder of fixtures for /proc. */
+	/** `proc.top` and `proc.sample` (the Processes tab); tests use a folder of fixtures for /proc. */
 	proc?: ProcDeps;
+	/** `proc.files` (who has files of a NAS share open); tests use a folder of fixtures for /proc. */
+	shareFiles?: ShareFilesDeps;
 	/** `power.read` (the RAPL energy counters); tests use a temporary folder for /sys/class/powercap. */
 	power?: PowerDeps;
 	/** `system.poweroff` and `box.release` (a box only); tests use temporary files and a stand-in for systemd. */
@@ -402,6 +409,10 @@ export function createOps(deps: OpsDeps): Handlers {
 		),
 	);
 	registerOps(handlers, createProcModule(deps.proc ?? defaultProcDeps()));
+	registerOps(
+		handlers,
+		createShareFilesModule(deps.shareFiles ?? defaultShareFilesDeps()),
+	);
 	registerOps(handlers, createPowerModule(deps.power ?? defaultPowerDeps()));
 	registerOps(handlers, createBoxModule(deps.box ?? {}));
 	registerOps(

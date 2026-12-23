@@ -41,6 +41,8 @@ import {
 	NeoUpdateStageResult,
 } from "./neo-update.js";
 import {
+	ProcFilesArgs,
+	ProcFilesResult,
 	ProcSampleArgs,
 	ProcSampleResult,
 	ProcTopArgs,
@@ -526,6 +528,13 @@ export const HELPER_OPS = {
 	"proc.sample": {
 		args: ProcSampleArgs,
 		result: ProcSampleResult,
+		timeoutMs: 10_000,
+	},
+	// The process overview: who has which files and folders of the named NAS shares open. Read-only, /proc only: nothing
+	// on a share is looked at. The answer holds file names.
+	"proc.files": {
+		args: ProcFilesArgs,
+		result: ProcFilesResult,
 		timeoutMs: 10_000,
 	},
 	// The unlock page's certificate: copies the panel name's certificate and key (never the wildcard) from Caddy's storage.
