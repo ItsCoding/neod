@@ -422,11 +422,13 @@ describe("every sentence", () => {
 		LOOKS.flatMap((look) =>
 			// a start after the loss: the files are there, and what was seen stays
 			[look, { ...look, nothingNewer: false }].flatMap((first) => [
-				...BOOLS.map((running) => ({
-					first,
-					running,
-					text: sayOriginal({ ...NAMES, running }, first),
-				})),
+				...BOOLS.flatMap((running) =>
+					BOOLS.map((ends) => ({
+						first,
+						running,
+						text: sayOriginal({ ...NAMES, running, ends }, first),
+					})),
+				),
 				...BOOLS.map((both) => ({
 					first,
 					running: false,

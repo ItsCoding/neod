@@ -1166,7 +1166,7 @@ describe("the original was put back and has been started since", () => {
 		m.srcHelper.state.set(m.uuid, FRESH);
 		const message = await said();
 		expect(message).toMatch(
-			/mv-1 is defined on box 1, and its files there are not the ones that were moved\. If it was started there since, that is right: it is the current machine and nothing needs to be done\. Do not copy older UEFI or TPM files over its files\. What was copied stays on box 2\. "Settle this move" on Home ends the move and keeps them$/,
+			/mv-1 is defined on box 1, and its files there are not the ones that were moved\. If it was started there since, that is right: it is the current machine and nothing needs to be done\. Do not copy older UEFI or TPM files over its files\. What was copied stays on box 2\. When it runs again, neod ends the move and removes the copy of its disks\. "Settle this move" on Home ends the move and keeps them$/,
 		);
 		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
 	});

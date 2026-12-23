@@ -42,10 +42,17 @@ export const goneText = (
 
 /** The original is defined on the first box, no copy is, and what waits on the other box may be the only copy. */
 export function sayOriginal(
-	who: { name: string; from: string; to: string; running: boolean },
+	who: {
+		name: string;
+		from: string;
+		to: string;
+		running: boolean;
+		/** neod ends the move by itself once the machine runs, and removes the copy of its disks then. */
+		ends?: boolean;
+	},
 	first: FirstBox,
 ): string {
-	const { name, from, to, running } = who;
+	const { name, from, to, running, ends } = who;
 	const lead = `${name}: ${from} ${first.says}`;
 	const copied = `What was copied stays on ${to}`;
 	if (!first.read)
@@ -59,7 +66,7 @@ export function sayOriginal(
 				? `${name} is defined on ${from}, and its files there are not the ones that were moved. neod cannot tell whether a start changed them or whether they were lost. ${OLDER} them. What was moved is on ${to} and may be the only copy: do not delete it there`
 				: running
 					? `${name} on ${from} is the current machine, and nothing needs to be done. Its files there have changed since the move, as a start changes them: do not copy older UEFI or TPM files over them. ${copied}`
-					: `${name} is defined on ${from}, and its files there are not the ones that were moved. If it was started there since, that is right: it is the current machine and nothing needs to be done. ${OLDER} its files. ${copied}`;
+					: `${name} is defined on ${from}, and its files there are not the ones that were moved. If it was started there since, that is right: it is the current machine and nothing needs to be done. ${OLDER} its files. ${copied}${ends ? ". When it runs again, neod ends the move and removes the copy of its disks" : ""}`;
 	return `${text}. ${SETTLE_KEEPS} them`;
 }
 

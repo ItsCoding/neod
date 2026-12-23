@@ -1084,6 +1084,11 @@ async function closeOnCopy(
 const NEOD_ENDS_SUCH_A_MOVE: boolean = true;
 
 /**
+ * `once-it-runs`: everything holds for ending the move but that the machine is off, so neod ends it when it runs.
+ */
+type OwnEnd = "now" | "once-it-runs" | "no";
+
+/**
  * Whether neod is certain that the move it takes back is over for the machine, although the first box's files are not the ones that were
  * moved any more while the other box still has those: they were whole when neod put the original back (`whole`), the machine runs on
  * the first box now, so what differs is what it wrote, and the other box holds nothing but copies (no machine of it, which the caller
@@ -1091,34 +1096,33 @@ const NEOD_ENDS_SUCH_A_MOVE: boolean = true;
  * checked). Whatever cannot be told is a no, and the move stays a question for the owner. "Runs" proves nothing about the files (one
  * may have been lost and made anew), so ending such a move never removes a UEFI or TPM file that was copied.
  */
-async function ranSinceItCameBack(
+async function ownEnd(
 	env: MoveEnv,
 	row: OriginalRow,
 	original: MachineDetail | null,
-): Promise<boolean> {
-	if (!NEOD_ENDS_SUCH_A_MOVE) return false;
-	if (!original || original.state === "stopped") return false;
+): Promise<OwnEnd> {
+	if (!NEOD_ENDS_SUCH_A_MOVE || !original) return "no";
 	const facts = env.originals.facts(row.uuid);
 	const copied = facts?.original;
-	if (!copied || facts.lost.length > 0 || facts.gone.length > 0) return false;
+	if (!copied || facts.lost.length > 0 || facts.gone.length > 0) return "no";
 	const kinds = (["tpm", "nvram"] as const).filter(
 		(kind) => keysOf(copied, kind).length > 0,
 	);
-	if (!kinds.every((kind) => facts.whole.includes(kind))) return false;
+	if (!kinds.every((kind) => facts.whole.includes(kind))) return "no";
 	const own = await readOriginal(env, row);
-	if (!own) return false;
+	if (!own) return "no";
 	const now = fingerprintOf(own);
-	if (kinds.some((kind) => missing(copied, now, kind))) return false;
+	if (kinds.some((kind) => missing(copied, now, kind))) return "no";
 	const there = await readTarget(env, row).catch(async (error: unknown) => {
 		if (await noAnswer(env.to, row.name, error)) throw error;
 		return null;
 	});
-	if (!there) return false;
+	if (!there) return "no";
 	const foreign = Object.entries(fingerprintOf(there)).some(
 		([key, value]) =>
 			value !== row.firmwareBefore[key] && value !== copied[key],
 	);
-	if (foreign) return false;
+	if (foreign) return "no";
 	for (const v of row.targetCreated) {
 		const held = (
 			await onSide(env, env.to, () =>
@@ -1128,9 +1132,9 @@ async function ranSinceItCameBack(
 		if (!held) continue;
 		const seen = volumeSeen(held);
 		if (seen === null || seen !== facts.disks[`${v.pool}/${v.volume}`])
-			return false;
+			return "no";
 	}
-	return true;
+	return original.state === "stopped" ? "once-it-runs" : "now";
 }
 
 export type UndoResult =
@@ -1199,17 +1203,17 @@ export async function undoMove(
 	const both = target !== null && before !== null; // by hand: neod deletes neither then
 	const only = await onlyOnTarget(env, row);
 	// The machine is back, runs with what it wrote since, and the other box holds nothing but copies: finished like any undo.
-	const over =
-		only !== null &&
-		target === null &&
-		(await ranSinceItCameBack(env, row, before));
+	const end: OwnEnd =
+		only !== null && target === null ? await ownEnd(env, row, before) : "no";
+	const over = end === "now";
 	if (only && !over) {
 		const who = { name: row.name, from: env.from.label, to: env.to.label };
 		if (target) throw new LastCopyError(sayCopy({ ...who, both }, only));
 		// No copy is defined: the machine must not stay on no box. Its definition goes back, switched off and without autostart.
 		await defineOriginal(env, row, { autostart: false });
 		const running = before !== null && before.state !== "stopped";
-		throw new LastCopyError(sayOriginal({ ...who, running }, only));
+		const ends = end === "once-it-runs";
+		throw new LastCopyError(sayOriginal({ ...who, running, ends }, only));
 	}
 	// No definition of the copy any more, but a disk of it was written since it was checked: it ran there, or was written to. Removing
 	// the disk is not what taking a move back means then. The original goes back, switched off, and the owner is asked.

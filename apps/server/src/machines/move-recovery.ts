@@ -35,7 +35,7 @@ import type { OriginalRow, OriginalStore } from "./originals.js";
 // know about, nothing is done and the owner is asked again.
 //
 // An undo that box 2 held up is finished also when the machine has run on box 1 meanwhile and neod is certain that nothing is only on
-// box 2 (`ranSinceItCameBack` in move-ops); in every other case such a move stays a question for the owner.
+// box 2 (`ownEnd` in move-ops); in every other case such a move stays a question for the owner.
 
 const EVERY_MS = 5 * 60_000;
 

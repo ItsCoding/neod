@@ -217,7 +217,12 @@ describe("in every other case it stays a question", () => {
 		await shortFailure();
 		await start();
 		await m.src.power(MV, "forceOff");
-		await stillAsks(await home());
+		const said = await home();
+		await stillAsks(said);
+		// what will happen is said before it happens
+		expect(said[0]).toMatch(
+			/What was copied stays on box 2\. When it runs again, neod ends the move and removes the copy of its disks\. "Settle this move" on Home ends the move and keeps them$/,
+		);
 		// the next pass while it runs ends it
 		await m.src.power(MV, "start");
 		expect(await home()).toEqual([]);
@@ -273,7 +278,12 @@ describe("in every other case it stays a question", () => {
 			bytes.length,
 			Readable.from(bytes),
 		);
-		await stillAsks(await home());
+		const said = await home();
+		await stillAsks(said);
+		// neod will not end this one, also when it runs: nothing of the kind is announced
+		await m.src.power(MV, "forceOff");
+		for (const line of [...said, ...(await home())])
+			expect(line).not.toMatch(/neod ends the move/);
 	});
 
 	test.each([
