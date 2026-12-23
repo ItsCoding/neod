@@ -188,8 +188,9 @@ export interface SftpWriteOptions {
 	/** The permission bits a new file is made with. */
 	mode?: number;
 	/**
-	 * The file this one takes the place of. Its owner and group (as far as the server allows) and its permission bits are
-	 * set on the open file, never by its name: a name may have become a link to something else meanwhile.
+	 * The file this one takes the place of. Its owner and group (as far as the server allows; the group alone where the
+	 * owner is not the account's to give) and its permission bits are set on the open file, never by its name: a name may
+	 * have become a link to something else meanwhile. Without both owner and group the set-id bits are left out.
 	 */
 	like?: { uid?: number; gid?: number; mode: number };
 }
@@ -925,13 +926,6 @@ export class SftpClient extends EventEmitter {
 			acceptOk,
 		);
 	}
-	/** The permission bits of a file (SETSTAT; a link is followed). */
-	chmod(path: string, mode: number): Promise<void> {
-		return this.#link.request(
-			(id) => ({ type: FXP.SETSTAT, id, path, attrs: { permissions: mode } }),
-			acceptOk,
-		);
-	}
 	rmdir(path: string): Promise<void> {
 		return this.#link.request(
 			(id) => ({ type: FXP.RMDIR, id, path }),
@@ -1464,18 +1458,33 @@ class SftpWriteStream extends Writable implements SftpFileWriter {
 				(id, h) => ({ type: FXP.FSETSTAT, id, handle: h, attrs }),
 				acceptOk,
 			);
+		/** False when the server refused. */
+		const may = (attrs: SftpAttrs): Promise<boolean> =>
+			set(attrs).then(
+				() => true,
+				(error: unknown) => {
+					if (!(error instanceof SftpStatusError)) throw error;
+					return false;
+				},
+			);
+		// whether the new file is known to have the owner and the group of the old one
+		let same = false;
 		if (uid !== undefined && gid !== undefined) {
 			const made = await handle.request(
 				(id, h) => ({ type: FXP.FSTAT, id, handle: h }),
 				acceptAttrs,
 			);
-			if (made.uid !== uid || made.gid !== gid)
-				await set({ uid, gid }).catch((error: unknown) => {
-					if (!(error instanceof SftpStatusError)) throw error;
-					this.#ownerKept = false;
-				});
+			same =
+				(made.uid === uid && made.gid === gid) || (await may({ uid, gid }));
+			if (!same) {
+				this.#ownerKept = false;
+				// the two go in one request: another account's owner is refused, and the group may still be this one's to give
+				if (made.uid !== undefined && made.uid !== uid && made.gid !== gid)
+					await may({ uid: made.uid, gid });
+			}
 		}
-		await set({ permissions: mode });
+		// a set-id bit on a file that may be somebody else's than the old one was would hand out their rights
+		await set({ permissions: same ? mode : mode & ~0o6000 });
 	}
 
 	override _construct(cb: (err?: Error | null) => void): void {

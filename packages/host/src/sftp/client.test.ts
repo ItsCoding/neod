@@ -247,7 +247,7 @@ describe("calls", () => {
 		expect(readFileSync(join(root, "b"), "utf8")).toBe("B");
 	});
 
-	test("statvfs names the file system, and chmod changes the mode", async () => {
+	test("statvfs names the file system", async () => {
 		const { client, root } = await up(
 			{},
 			{ fsidOf: (path) => (path.endsWith("mounted") ? 2 : 1) },
@@ -255,11 +255,6 @@ describe("calls", () => {
 		writeFileSync(join(root, "mounted"), "x", { mode: 0o644 });
 		expect((await client.statvfs("/")).fsid).toBe("1");
 		expect((await client.statvfs("/mounted")).fsid).toBe("2");
-		await client.chmod("/mounted", 0o600);
-		expect(statSync(join(root, "mounted")).mode & 0o777).toBe(0o600);
-		expect(await reasonOf(client.chmod("/nothing", 0o600))).toBe(
-			"no-such-file",
-		);
 	});
 
 	test("statvfs gives sizes when offered and is unsupported when not", async () => {
@@ -817,6 +812,45 @@ describe("a file written in the place of another", () => {
 		expect(types.lastIndexOf(FXP.FSETSTAT)).toBeLessThan(
 			types.indexOf(FXP.CLOSE),
 		);
+	});
+
+	test("when owner and group together are refused, the group alone is asked for", async () => {
+		const uid = process.getuid?.() ?? 0;
+		const { file, server } = await written(true, {
+			uid: uid + 1,
+			gid: 4242,
+			mode: 0o640,
+		});
+		expect(file.ownerKept).toBe(false);
+		expect(
+			server.requests.flatMap((r) =>
+				r.type === FXP.FSETSTAT && r.attrs.gid !== undefined ? [r.attrs] : [],
+			),
+		).toEqual([
+			{ uid: uid + 1, gid: 4242 },
+			{ uid, gid: 4242 },
+		]);
+	});
+
+	test("no set-id bit is set on a file whose owner or group could not be given", async () => {
+		const uid = process.getuid?.() ?? 0;
+		const refused = await written(true, { uid, gid: 4242, mode: 0o6755 });
+		expect(refused.made.mode & 0o7777).toBe(0o755);
+		// a server that does not say who owns the old file: nobody can tell that the new one is theirs
+		const unknown = await written(false, { mode: 0o4755 });
+		expect(unknown.made.mode & 0o7777).toBe(0o755);
+	});
+
+	test("set-id bits stay where owner and group are those of the old file", async () => {
+		const { client, root } = await up({ own: "" });
+		const { uid, gid } = statSync(join(root, "own"));
+		const file = client.createWriteStream("/f", {
+			exclusive: true,
+			like: { uid, gid, mode: 0o4755 },
+		});
+		file.end("x");
+		await finished(file);
+		expect(statSync(join(root, "f")).mode & 0o7777).toBe(0o4755);
 	});
 
 	test("an owner it has already is not asked for", async () => {
