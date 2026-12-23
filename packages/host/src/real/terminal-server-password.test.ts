@@ -98,6 +98,8 @@ interface Setup {
 	others?: Record<string, ServerEndpoint>;
 	/** How long a closed terminal waits for the login it gave a password to. */
 	closeGraceMs?: number;
+	/** How long a terminal's ssh may take to log in after it was given a password. */
+	loginLimitMs?: number;
 }
 
 function fixture(setup: Setup = {}) {
@@ -142,6 +144,7 @@ function fixture(setup: Setup = {}) {
 		parentOf: fake.parentOf,
 		gates,
 		closeGraceMs: setup.closeGraceMs,
+		loginLimitMs: setup.loginLimitMs,
 	});
 	drivers.push(driver);
 	return { driver, fake, gates, reports };
@@ -781,6 +784,26 @@ describe("an ssh that is stopped after the password, with nothing heard from the
 		await shown(second, "shell$ ");
 		tab.close();
 		second.close();
+	}, 30_000);
+
+	// the next sign-in waits for this one, so this one must end: the server has the password and says nothing
+	test("a terminal whose sign-in hangs is ended, and what waited for it sends nothing", async () => {
+		const { driver, fake, reports } = fixture({
+			endpoint: direct(),
+			loginLimitMs: 1_500,
+		});
+		const first = await attach(driver);
+		await shown(first, "shell$ ");
+		first.close();
+		fake.set(AT_DEST, { password: DEST_PASSWORD, stall: true });
+		const before = fake.sends().length;
+		const hung = await attach(driver);
+		await asked(fake, before);
+		const ended = new Promise((resolve) => hung.onExit(resolve));
+		expect(await message(driver.list(TARGET))).toMatch(SILENT);
+		await ended;
+		expect(wrong(fake, before)).toHaveLength(1);
+		expect(reports).toContainEqual(silent);
 	}, 30_000);
 
 	const upload = (driver: TerminalDriver, signal: AbortSignal) =>

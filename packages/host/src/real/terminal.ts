@@ -108,6 +108,8 @@ export interface ExecResult {
 /** How long the ssh of a closed terminal may still take to log in with a saved password. */
 const CLOSE_GRACE_MS = 10_000;
 const LOGIN_POLL_MS = 100;
+/** As long as the login check gets: a terminal's sign-in with a saved password that hangs is ended. */
+const LOGIN_LIMIT_MS = 30_000;
 
 export interface RealTerminalOptions {
 	/** `NEO_LOGIN_USER`: the account neo logs in as over ssh to localhost. */
@@ -117,6 +119,8 @@ export interface RealTerminalOptions {
 	resolver?: TerminalTargetResolver;
 	/** How long a closed terminal's ssh may still log in (`CLOSE_GRACE_MS`); a seam for tests. */
 	closeGraceMs?: number;
+	/** How long a terminal's ssh may take to log in once it has a password (`LOGIN_LIMIT_MS`); a seam for tests. */
+	loginLimitMs?: number;
 	/** Runs a command without a terminal. Defaults to `runSsh`; a seam for tests. */
 	exec?: ServerSshDeps["exec"];
 	/** Starts a command under a pseudo-terminal. Defaults to node-pty; a seam for tests. */
@@ -651,6 +655,17 @@ export function createRealTerminal(
 		});
 		if (askpass) {
 			let over = false;
+			// other sign-ins with this password wait for this one: it does not stay open for as long as a server lets it
+			const limit = setTimeout(() => {
+				if (
+					!over &&
+					ep.server &&
+					isServerFiles(files) &&
+					awaitsLogin(hopsOf(ep.server), files)
+				)
+					pty.kill();
+			}, options.loginLimitMs ?? LOGIN_LIMIT_MS);
+			limit.unref();
 			// what ssh itself says comes first; what follows is the session's own output
 			let head = "";
 			pty.onData((data) => {
@@ -659,6 +674,7 @@ export function createRealTerminal(
 			});
 			pty.onExit(({ exitCode, signal }) => {
 				over = true;
+				clearTimeout(limit);
 				// a refusal or a dropped connection counts for the gates, whenever the session ends
 				if (ep.server && isServerFiles(files))
 					noteSshEnded(hopsOf(ep.server), signInOf(ep.server), files, {

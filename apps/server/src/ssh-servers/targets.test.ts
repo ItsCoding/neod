@@ -41,6 +41,12 @@ const fakePty = () => {
 	};
 };
 
+/** As ssh does once a login is taken: the file its config's `LocalCommand` names, for each hop. */
+const loggedIn = (args: string[]) => {
+	const dir = dirname(args[args.indexOf("-F") + 1] ?? "");
+	for (const hop of ["dest", "jump"]) writeFileSync(join(dir, `${hop}.in`), "");
+};
+
 /**
  * The real terminal driver over the real resolver of the servers, with every way of starting a program counted: what is not in
  * `started` was not started.
@@ -83,13 +89,7 @@ function rig() {
 				return { code: 0, stdout: "", stderr: "" };
 			started.push(args);
 			await ssh.held;
-			// as ssh does once a login is taken: the file its config's `LocalCommand` names, for each hop
-			if (ssh.code === 0)
-				for (const hop of ["dest", "jump"])
-					writeFileSync(
-						join(dirname(args[args.indexOf("-F") + 1] ?? ""), `${hop}.in`),
-						"",
-					);
+			if (ssh.code === 0) loggedIn(args);
 			return {
 				code: ssh.code,
 				stdout: ssh.code === 0 ? "neod-login:ok\n" : "",
@@ -98,6 +98,7 @@ function rig() {
 		},
 		spawnPty: ((_file: string, args: string[]) => {
 			started.push(args);
+			if (ssh.code === 0) loggedIn(args);
 			const pty = fakePty();
 			shells.push(pty);
 			return pty;
