@@ -5,6 +5,8 @@ import { Readable } from "node:stream";
 import { qcow2Header } from "@neo/host";
 import type { RestoreInput } from "@neo/shared";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { startTestHost } from "../../agent/test-rig.js";
+import { boxHelper } from "../../backups/box-test-helper.js";
 import { startRestore } from "../../backups/restore.js";
 import { finished, makeRig, type Rig } from "../../backups/test-rig.js";
 import { permissiveGuard } from "../../machines/guard.js";
@@ -23,7 +25,8 @@ const asked: { bytes: number; purpose: string }[] = [];
 afterEach(() => {
 	vi.restoreAllMocks();
 	asked.length = 0;
-	rig.dispose();
+	rig?.dispose();
+	rig = undefined as never;
 });
 
 const volumes = async () =>
@@ -262,6 +265,50 @@ describe("a streamed backup", () => {
 		expect(view.message).toMatch(/the pool is full/);
 		expect(await volumes()).toEqual(before);
 		expect(await rig.vm.get("restored")).toBeNull();
+	});
+});
+
+describe("onto a second box", () => {
+	test("the disks go from the repository straight into that box's pool", async () => {
+		const bh = boxHelper();
+		const th = await startTestHost(["box-vm-1"], undefined, bh.helper);
+		try {
+			rig = await makeRig({
+				restic: true,
+				vm: th.composite as never,
+				boxName: () => "box 2",
+			});
+			const haos = (await rig.vm.get("haos"))?.id ?? "";
+			rig.helper.setFirmware(haos, { nvram: nvramState, tpm: [] });
+			const volume = (await rig.vm.get("haos"))?.disks[0]?.volume as string;
+			const data = Buffer.concat([
+				qcow2Header({ sizeBytes: GIB }),
+				randomBytes(3 * 1024 * 1024),
+			]);
+			await th.local.writeVolume(
+				"neo-vms",
+				volume,
+				data.length,
+				Readable.from([data]),
+			);
+			await rig.machines.refresh();
+			const made = await rig.backups.run({ name: "haos" });
+			expect((await finished(rig.jobs, made.jobId)).state).toBe("succeeded");
+			expect(rig.backups.store.get(made.backupId)?.diskSnapshots).toHaveLength(
+				1,
+			);
+			const view = await restore({
+				...asNew(made.backupId),
+				box: th.box.id,
+			});
+			expect(view.state, view.message ?? "").toBe("succeeded");
+			const there = await th.box.vm.readVolume("neo-vms", "restored-vda.qcow2");
+			expect(sha(Buffer.concat(await there.stream.toArray()))).toBe(sha(data));
+			expect(await th.local.get("restored")).toBeNull();
+		} finally {
+			await th.stop();
+			bh.dispose();
+		}
 	});
 });
 

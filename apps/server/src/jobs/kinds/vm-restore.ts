@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { Transform } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
 import {
 	auditRestoredDomain,
 	editDomain,
@@ -204,14 +204,21 @@ async function streamDiskInto(opts: {
 	);
 	const stop = new AbortController();
 	const signal = AbortSignal.any([opts.signal, stop.signal]);
+	// What the volume is written from ends with the last byte of the manifest's size, not with the dump: a box that has every byte
+	// answers then and drops its source. The dump writes into `sink`, which counts and passes on.
+	const source = new PassThrough();
+	source.on("error", () => {});
 	let got = 0;
-	const sink = new Transform({
-		transform(chunk: Buffer, _encoding, done) {
+	const sink = new Writable({
+		write(chunk: Buffer, _encoding, done) {
 			got += chunk.length;
-			if (got > disk.bytes) done(mismatch);
-			else done(null, chunk);
+			if (got > disk.bytes) return done(mismatch);
+			const room = source.write(chunk);
+			if (got === disk.bytes) source.end();
+			if (room || got === disk.bytes) done();
+			else source.once("drain", () => done());
 		},
-		flush(done) {
+		final(done) {
 			done(got < disk.bytes ? mismatch : null);
 		},
 	});
@@ -221,6 +228,7 @@ async function streamDiskInto(opts: {
 		first ??= error;
 		stop.abort(error);
 		sink.destroy();
+		source.destroy();
 	};
 	let writing: Promise<void> | undefined;
 	const dumped = await streamDiskFromRestic({
@@ -241,7 +249,7 @@ async function streamDiskInto(opts: {
 				);
 			// the volume is only written to from here on
 			writing = vm
-				.writeVolume(opts.pool as never, opts.volume, disk.bytes, sink, {
+				.writeVolume(opts.pool as never, opts.volume, disk.bytes, source, {
 					signal,
 				})
 				.catch(failed);
