@@ -71,7 +71,7 @@ import {
 	type SortKey,
 	sortEntries,
 } from "./paths";
-import { PlacesNav } from "./places";
+import { MachinePlacesNav, PlacesNav } from "./places";
 import { isIOS, openInTab, previewSiblings } from "./preview";
 import {
 	type Checked,
@@ -133,6 +133,11 @@ export interface FilesBrowserProps {
 	 * nor the places in More.
 	 */
 	placeSwitch?: boolean;
+	/**
+	 * For a machine's files in a window with a sidebar column: the column then lists this server's own places, with the
+	 * machine marked as the open one, and calls this when one of them is opened. Without it the column lists the machine's.
+	 */
+	onOwnPlace?: (path: string) => void;
 	/** Where the upload tray is drawn instead of the foot of the pane: the foot of the window, shared by the panes of a split. */
 	traySlot?: HTMLElement | null;
 	/**
@@ -216,6 +221,7 @@ export function FilesBrowser({
 	onUploadingChange,
 	paneLabel,
 	placeSwitch = true,
+	onOwnPlace,
 	traySlot,
 	root,
 	rootLabel,
@@ -1035,20 +1041,6 @@ export function FilesBrowser({
 
 	return (
 		<div ref={box} className={clsx("fb", className)}>
-			{machine ? (
-				<div className="fb-machine" role="status">
-					<Icon name="monitor" size="sm" />
-					<span className="fb-machine-text">
-						Files in the machine <b>{home.data?.machine ?? machine.machine}</b>
-						{home.data?.user ? <> as {home.data.user}</> : null}
-					</span>
-					{readOnly ? (
-						<span className="fb-machine-note" title={WATCHING_MESSAGE}>
-							View only: take the session over to change files
-						</span>
-					) : null}
-				</div>
-			) : null}
 			<FilesToolbar
 				layout={layout}
 				hidden={editorScreen}
@@ -1175,7 +1167,13 @@ export function FilesBrowser({
 			{sidebarSlot
 				? createPortal(
 						<>
-							{places.length > 1 && root === undefined ? (
+							{machine && onOwnPlace ? (
+								<MachinePlacesNav
+									machine={machine.machine}
+									onMachine={() => home.data && go(home.data.home)}
+									onOpen={onOwnPlace}
+								/>
+							) : places.length > 1 && root === undefined ? (
 								<PlacesNav places={places} current={current} onOpen={go} />
 							) : null}
 							<div className="nx-nav fb-folders">

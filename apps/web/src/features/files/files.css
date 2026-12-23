@@ -14,35 +14,6 @@
 .fb .grow {
 	flex: 1;
 }
-/* Which machine the panel is on: never mistaken for the host's files. */
-.fb-machine {
-	display: flex;
-	align-items: center;
-	gap: 6px;
-	flex: none;
-	padding: 5px 8px;
-	background: var(--accent-soft);
-	border-bottom: 1px solid var(--accent-line);
-	color: var(--fg);
-	font-size: 12px;
-	min-width: 0;
-}
-.fb-machine .i {
-	color: var(--accent);
-	flex: none;
-}
-.fb-machine-text {
-	min-width: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-.fb-machine-note {
-	margin-left: auto;
-	flex: none;
-	color: var(--fg-2);
-	font-size: 11px;
-}
 .fb-bar {
 	display: flex;
 	align-items: center;
@@ -879,12 +850,12 @@ a.fb-place-row:focus-visible {
 	padding: 4px 0;
 }
 
-/* ---- the remote view: which machine these files are on ----------------------------------------------------------- */
+/* ---- the remote view: which machine these files are on, never mistaken for the host's ----------------------------- */
 .fb-remote {
 	display: flex;
 	align-items: center;
 	flex-wrap: wrap;
-	gap: 8px;
+	gap: 6px 8px;
 	flex: none;
 	padding: 6px 10px;
 	background: var(--accent-soft);
@@ -897,18 +868,35 @@ a.fb-place-row:focus-visible {
 	flex: none;
 	color: var(--accent);
 }
-.fb-remote-name {
+/* name over address (over "View only"); the buttons go under them when there is no room beside */
+.fb-remote-text {
+	display: flex;
+	flex: 1 1 190px;
+	flex-direction: column;
 	min-width: 0;
+	line-height: 1.35;
+}
+.fb-remote-name,
+.fb-remote-addr {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
 .fb-remote-addr {
 	color: var(--fg-2);
-	font: 12px var(--font-mono);
+	font: 11.5px var(--font-mono);
 }
-.fb-remote .grow {
-	flex: 1;
+.fb-remote-note {
+	color: var(--fg-2);
+	font-size: 11.5px;
+}
+.fb-remote-acts {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+.fb-remote-acts:empty {
+	display: none;
 }
 /* the name of a pane of a split window */
 .fb-pane-tag {
