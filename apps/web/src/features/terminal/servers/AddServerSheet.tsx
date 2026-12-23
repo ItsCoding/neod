@@ -275,7 +275,7 @@ export function AddServerSheet({
 				if (!open) onClose();
 			}}
 			title="Add a server"
-			subtitle="Saved servers get sessions, tabs and files. neod does not manage them."
+			subtitle="Saved servers get sessions and tabs. neod does not manage them."
 			icon="server"
 			size="md"
 			drawer

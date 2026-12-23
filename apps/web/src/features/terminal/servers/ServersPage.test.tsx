@@ -233,7 +233,7 @@ describe("the list", () => {
 		const router = renderPage();
 		expect(
 			await screen.findByText(
-				"Save the servers you reach over ssh. neod keeps their keys and opens sessions and files on them for you.",
+				"Save the servers you reach over ssh. neod keeps their keys and opens sessions on them for you.",
 			),
 		).toBeTruthy();
 		await click("Add a server");
@@ -458,6 +458,17 @@ describe("Add a server", () => {
 			),
 		).toBeTruthy();
 		expect(mocks.probe).not.toHaveBeenCalled();
+	});
+
+	// files on servers are a later milestone: nothing promises them yet
+	it("does not promise files", async () => {
+		renderPage("/terminal/servers?add=true");
+		await screen.findByRole("dialog", { name: "Add a server" });
+		expect(
+			screen.getByText(
+				"Saved servers get sessions and tabs. neod does not manage them.",
+			),
+		).toBeTruthy();
 	});
 
 	it("fills in the address of a backed-up server when asked", async () => {

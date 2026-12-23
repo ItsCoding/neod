@@ -169,7 +169,7 @@ export function ServersPage({
 	const reached = servers.filter(
 		(s) => serverState(s, servers, now).condition === "reached",
 	).length;
-	const lead = `${servers.length} saved · ${reached} reached. neod keeps their keys and opens sessions and files on them for you.`;
+	const lead = `${servers.length} saved · ${reached} reached. neod keeps their keys and opens sessions on them for you.`;
 	const addButton = (
 		<Button variant="primary" icon="plus" onClick={adding}>
 			Add a server
@@ -225,7 +225,7 @@ export function ServersPage({
 				<Empty
 					icon="server"
 					title="No servers yet"
-					text="Save the servers you reach over ssh. neod keeps their keys and opens sessions and files on them for you."
+					text="Save the servers you reach over ssh. neod keeps their keys and opens sessions on them for you."
 					actions={addButton}
 				/>
 			) : null}
