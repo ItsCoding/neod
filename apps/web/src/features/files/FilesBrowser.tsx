@@ -50,6 +50,7 @@ import {
 	startDrag,
 } from "./drag";
 import { ExtractDialog, isZip } from "./ExtractDialog";
+import { type EntryCommand, entryActions } from "./entry-actions";
 import { FileEditor } from "./FileEditor";
 import { type EntryAction, FileList, type RowDrag } from "./FileList";
 import { FilePreview } from "./FilePreview";
@@ -510,105 +511,39 @@ export function FilesBrowser({
 	const menuFor = (entry: FileEntry): MenuItem[] => {
 		if (!current) return [];
 		const path = joinPath(current, entry.name);
-		// Looked at, not edited: a frozen browser, or a file that opens in the preview.
-		const viewed =
-			frozen || (isRegular(entry) && previewKindOf(entry.name) !== null);
-		const items: MenuItem[] = [
-			{
-				label: isFolder(entry) || viewed ? "Open" : "Edit",
-				icon: isFolder(entry) ? "folder" : viewed ? "eye" : "edit",
-				onSelect: () => open(entry),
-				disabled: !isFolder(entry) && !isRegular(entry),
-			},
-		];
-		if (isRegular(entry) && !isFolder(entry))
-			items.push({
-				label: "Download",
-				icon: "download",
-				onSelect: () => void download(path),
-			});
-		if (entry.type === "dir")
-			items.push({
-				label: "Download as zip",
-				icon: "download",
-				onSelect: () => void downloadZip(current, [entry.name]),
-			});
-		items.push({
-			label: "Info",
-			icon: "info",
-			onSelect: () => setDialog({ kind: "info", entry }),
-		});
-		// A read-only browser offers looking and downloading only.
-		if (frozen) return items;
-		if (entry.type === "file" && isZip(entry.name))
-			items.push({
-				label: "Extract…",
-				icon: "archive",
-				onSelect: () =>
-					readOnly ? refuse() : setDialog({ kind: "extract", entry }),
-				disabled: readOnly,
-			});
-		const held = pinned(entry.name);
-		if (entry.type === "file" || entry.type === "dir") {
-			items.push({
-				label: "Move to…",
-				icon: "arrow-right",
-				onSelect: () =>
-					readOnly
-						? refuse()
-						: setDialog({ kind: "pick", verb: "Move", names: [entry.name] }),
-				disabled: readOnly || held,
-			});
-			items.push({
-				label: "Copy to…",
-				icon: "copy",
-				onSelect: () =>
-					readOnly
-						? refuse()
-						: setDialog({ kind: "pick", verb: "Copy", names: [entry.name] }),
-				disabled: readOnly,
-			});
-		}
-		items.push({
-			label: "Rename",
-			icon: "edit",
-			kbd: "F2",
-			onSelect: () => act("rename", entry),
-			disabled: readOnly || held,
-		});
-		items.push({
-			label: "Copy path",
-			icon: "copy",
-			onSelect: () =>
+		const pick = (verb: "Move" | "Copy") =>
+			readOnly
+				? refuse()
+				: setDialog({ kind: "pick", verb, names: [entry.name] });
+		const run: Record<EntryCommand, () => void> = {
+			open: () => open(entry),
+			download: () => void download(path),
+			downloadZip: () => void downloadZip(current, [entry.name]),
+			info: () => setDialog({ kind: "info", entry }),
+			extract: () =>
+				readOnly ? refuse() : setDialog({ kind: "extract", entry }),
+			move: () => pick("Move"),
+			copy: () => pick("Copy"),
+			rename: () => act("rename", entry),
+			copyPath: () =>
 				void copyText(path).then(() =>
 					toast("Path copied", { kind: "success" }),
 				),
+			shareLink: () => onShareLink?.(path, entry),
+			openInTerminal: () => onOpenInTerminal?.(path),
+			delete: () => act("delete", entry),
+		};
+		return entryActions(entry, {
+			frozen,
+			readOnly,
+			pinned: pinned(entry.name),
+			shareLink: onShareLink !== undefined,
+			openInTerminal: onOpenInTerminal !== undefined,
+		}).map((row) => {
+			if ("divider" in row) return row;
+			const { command, ...item } = row;
+			return { ...item, onSelect: run[command] };
 		});
-		// A copy is read, not changed, so it is offered whenever the browser is not frozen (`frozen` returned above).
-		if (onShareLink && (entry.type === "file" || entry.type === "dir")) {
-			items.push({
-				label: "Share link",
-				icon: "link",
-				onSelect: () => onShareLink(path, entry),
-			});
-		}
-		if (onOpenInTerminal && isFolder(entry)) {
-			items.push({
-				label: "Open in terminal",
-				icon: "terminal",
-				onSelect: () => onOpenInTerminal(path),
-			});
-		}
-		items.push({ divider: true });
-		items.push({
-			label: "Delete",
-			icon: "trash",
-			danger: true,
-			kbd: "Del",
-			onSelect: () => act("delete", entry),
-			disabled: readOnly || held,
-		});
-		return items;
 	};
 
 	const onToggle = (path: string) =>
