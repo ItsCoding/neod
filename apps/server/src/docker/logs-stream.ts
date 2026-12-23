@@ -23,6 +23,8 @@ const MAX_FEEDS = 200;
 const MAX_TARGETS = 100;
 /** Lines waiting for the next batch of one subscriber; more than this is counted as skipped. */
 const MAX_PENDING = LOG_LIMITS.MAX_LINES_PER_SEC;
+/** The longest the history of a container of another box is waited for once the box has answered, when lines keep coming. */
+const BOX_HISTORY_MS = 5000;
 
 interface Entry {
 	at: number;
@@ -83,6 +85,8 @@ export class Feed {
 	refs = 0;
 	ended = false;
 	primed = false;
+	/** Why there is no log of this container (a box that did not answer). */
+	problem: string | undefined;
 	stopTimer: NodeJS.Timeout | undefined;
 	stop: () => void = () => {};
 	private readonly primeWaiters: (() => void)[] = [];
@@ -183,6 +187,16 @@ export class LogHub {
 		this.feeds.set(key, feed);
 		const started = feed;
 		const spawnedAt = this.clock();
+		// what a line does to the wait for the history
+		let onArrival = (at: number): void => {
+			// `docker logs --tail N --follow` prints the history first and in order. A line stamped after the
+			// process was started is live, so the history has been read: cut the snapshot here and not on the
+			// timer, which a loaded host overtakes (the history then reached the browser as live lines).
+			// (A line with no parsable timestamp is stamped with the current time by the driver, and a Docker host whose
+			// clock runs ahead of neo's cuts at its first history line: both only cut early, nothing is lost or doubled.)
+			if (at > spawnedAt) started.prime();
+		};
+		let waitsForBox = false;
 		try {
 			const handle = this.o.docker.logs(
 				[id],
@@ -194,26 +208,46 @@ export class LogHub {
 						stream: line.stream,
 						text: line.text,
 					});
-					// `docker logs --tail N --follow` prints the history first and in order. A line stamped after the
-					// process was started is live, so the history has been read: cut the snapshot here and not on the
-					// timer, which a loaded host overtakes (the history then reached the browser as live lines).
-					// (A line with no parsable timestamp is stamped with the current time by the driver, and a Docker host whose
-					// clock runs ahead of neo's cuts at its first history line: both only cut early, nothing is lost or doubled.)
-					if (line.at > spawnedAt) started.prime();
+					onArrival(line.at);
 				},
 			);
 			started.stop = handle.stop;
+			if (handle.started) {
+				// Another box: it first has to answer, and the wait for its history starts then. Its clock is not this one's,
+				// so the history is over when the lines stop coming for a while.
+				waitsForBox = true;
+				onArrival = () => {};
+				handle.started.then(
+					() => {
+						let quiet: NodeJS.Timeout | undefined;
+						onArrival = () => {
+							clearTimeout(quiet);
+							quiet = setTimeout(() => started.prime(), this.primeMs);
+							quiet.unref?.();
+						};
+						onArrival(0);
+						setTimeout(() => started.prime(), BOX_HISTORY_MS).unref?.();
+					},
+					() => {},
+				);
+			}
 			handle.done.then(
 				() => this.finish(started),
-				() => this.finish(started),
+				(error: unknown) => {
+					if (handle.started && !started.primed && error instanceof NeoError)
+						started.problem = error.message;
+					this.finish(started);
+				},
 			);
 		} catch (error) {
 			this.finish(started);
 			this.o.onError?.(error);
 			return started;
 		}
-		const timer = setTimeout(() => started.prime(), this.primeMs);
-		timer.unref?.();
+		if (!waitsForBox) {
+			const timer = setTimeout(() => started.prime(), this.primeMs);
+			timer.unref?.();
+		}
 		return started;
 	}
 
@@ -329,7 +363,14 @@ class Subscription {
 						all.push(this.line(feed, service, e));
 			all.sort((a, b) => a.at - b.at || a.seq - b.seq);
 			this.snapshotSent = true;
-			this.emit({ kind: "snapshot", lines: all.slice(-this.input.tail) });
+			const problems = [
+				...new Set(feeds.flatMap((f) => f.feed.problem ?? [])),
+			];
+			this.emit({
+				kind: "snapshot",
+				lines: all.slice(-this.input.tail),
+				...(problems.length > 0 ? { problems } : {}),
+			});
 			for (const { feed, service } of feeds) this.attach(feed, service);
 			// lines of a container that started while the snapshot was cut wait for their batch
 			if (this.pending.length > 0 || this.skipped > 0) this.schedule();

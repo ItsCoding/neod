@@ -440,7 +440,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 	async function readSnapshot(
 		ctx: ToolCtx,
 		input: { stack?: string; containers?: string[]; tail: number },
-	): Promise<LogLine[] | typeof STOPPED> {
+	): Promise<{ lines: LogLine[]; problems: string[] } | typeof STOPPED> {
 		if (ctx.signal.aborted) return STOPPED;
 		const stream = await untilStopped(
 			ctx.signal,
@@ -455,8 +455,8 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 			const first = await untilStopped(ctx.signal, it.next());
 			if (first === STOPPED) return STOPPED;
 			return !first.done && first.value.kind === "snapshot"
-				? first.value.lines
-				: [];
+				? { lines: first.value.lines, problems: first.value.problems ?? [] }
+				: { lines: [], problems: [] };
 		} finally {
 			closeLater(it);
 		}
@@ -814,8 +814,8 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 					);
 					return formatLogs(
 						input.service
-							? read.filter((l) => l.service === input.service)
-							: read,
+							? read.lines.filter((l) => l.service === input.service)
+							: read.lines,
 						scrub,
 						keys,
 					);
@@ -880,7 +880,11 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 							.filter((v) => v.kind === "secret")
 							.map((v) => v.key),
 					);
-					return formatLogs(read, scrub, keys);
+					if (read.lines.length === 0 && read.problems.length > 0)
+						throw new ToolFailure(
+							`${read.problems.join(". ")}. The log was not read, which does not mean that it is empty.`,
+						);
+					return formatLogs(read.lines, scrub, keys);
 				}),
 		});
 

@@ -55,6 +55,8 @@ export interface RemoteDockerOptions {
 	redact?: (text: string) => string;
 	/** Box 1's log: rows of the box that could not be read. */
 	log?: (message: string) => void;
+	/** How long the box gets to answer that its logs follow (default 10 s). */
+	answerMs?: number;
 }
 
 export type RemoteDockerDriver = DockerDriver & {
@@ -62,6 +64,9 @@ export type RemoteDockerDriver = DockerDriver & {
 	/** A shell in a container of the box, under a pty that the agent opens there. */
 	shell(id: string, size: { cols: number; rows: number }): Promise<ShellPty>;
 };
+
+/** How long a box gets to answer a log stream: a new ssh connection, a new agent and two `docker inspect` on a small box. */
+const ANSWER_MS = 10_000;
 
 export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 	const conn = o.connection;
@@ -187,8 +192,21 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 	const logs: DockerDriver["logs"] = (ids, opts, onLine) => {
 		for (const id of ids) assertDockerId(id);
 		const streams = new Set<Duplex>();
+		const given = new AbortController();
 		let stopped = false;
-		const run = async (): Promise<void> => {
+		let answered: () => void = () => {};
+		let unanswered: (error: unknown) => void = () => {};
+		const started = new Promise<void>((resolve, reject) => {
+			answered = resolve;
+			unanswered = reject;
+		});
+		// not every caller asks when the box answered
+		started.catch(() => {});
+
+		/** Opens the streams of the containers: the box has answered once this is done. */
+		const open = async (): Promise<
+			{ stream: Duplex; asked: Map<string, string> }[]
+		> => {
 			const full = await fullIds(ids);
 			const asked = new Map<string, string>();
 			full.forEach((id, index) => {
@@ -199,19 +217,45 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 			const chunks: string[][] = [];
 			for (let at = 0; at < all.length; at += L.LOG_IDS)
 				chunks.push(all.slice(at, at + L.LOG_IDS));
-			await Promise.all(
+			return await Promise.all(
 				chunks.map(async (chunk) => {
-					if (stopped) return;
-					const stream = await conn.stream("docker.logs", {
-						ids: chunk,
-						tail: Math.min(L.LOG_TAIL, Math.max(0, opts.tail)),
-						...(opts.since === undefined
-							? {}
-							: { since: Math.max(0, Math.floor(opts.since)) }),
-						follow: opts.follow,
-					});
-					if (stopped) return void stream.destroy();
+					const stream = await conn.stream(
+						"docker.logs",
+						{
+							ids: chunk,
+							tail: Math.min(L.LOG_TAIL, Math.max(0, opts.tail)),
+							...(opts.since === undefined
+								? {}
+								: { since: Math.max(0, Math.floor(opts.since)) }),
+							follow: opts.follow,
+						},
+						{ signal: given.signal },
+					);
 					streams.add(stream);
+					if (stopped) stream.destroy();
+					return { stream, asked };
+				}),
+			);
+		};
+		const run = async (): Promise<void> => {
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const late = new Promise<never>((_resolve, reject) => {
+				timer = setTimeout(
+					() =>
+						reject(
+							new NeoError("UNAVAILABLE", `${name} did not answer in time`),
+						),
+					o.answerMs ?? ANSWER_MS,
+				);
+				timer.unref?.();
+			});
+			const opened = await Promise.race([open(), late]).finally(() =>
+				clearTimeout(timer),
+			);
+			if (stopped) return;
+			answered();
+			await Promise.all(
+				opened.map(async ({ stream, asked }) => {
 					try {
 						await readLogStream(stream, asked, onLine, () => stopped);
 					} finally {
@@ -223,16 +267,22 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 		};
 		const stop = (): void => {
 			stopped = true;
+			given.abort();
 			for (const stream of streams) stream.destroy();
 		};
-		const done = run().catch((error: unknown) => {
-			if (stopped) return;
-			stop();
-			throw error;
-		});
+		const done = run().then(
+			// a caller that stopped before the box answered
+			() => answered(),
+			(error: unknown) => {
+				if (stopped) return answered();
+				unanswered(error);
+				stop();
+				throw error;
+			},
+		);
 		// a caller that only stops the logs does not wait for `done`
 		done.catch(() => {});
-		return { stop, done };
+		return { stop, done, started };
 	};
 
 	const shell = async (

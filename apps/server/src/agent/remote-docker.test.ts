@@ -414,3 +414,46 @@ describe("a shell on a box", () => {
 		expect(s.text()).toContain("The connection to box-2 was lost.");
 	});
 });
+
+describe("logs of a box that is slow to answer", () => {
+	/** A box whose `docker inspect` takes `ms`, which the agent does before it answers a log stream. */
+	async function slow(ms: number, answerMs?: number) {
+		const docker = createMockDocker();
+		const [first] = await docker.containers();
+		const real = docker.container.bind(docker);
+		docker.container = async (id) => {
+			await new Promise((resolve) => setTimeout(resolve, ms));
+			return real(id);
+		};
+		const b = await box({ docker, ...(answerMs ? { answerMs } : {}) });
+		return { b, id: first?.id as string };
+	}
+
+	test("says when it answered, and gives its lines", async () => {
+		const { b, id } = await slow(200);
+		const lines: string[] = [];
+		const logs = b.remoteDocker.logs([id], { tail: 5, follow: false }, (l) =>
+			lines.push(l.text),
+		);
+		expect(logs.started).toBeDefined();
+		let answered = false;
+		void logs.started?.then(() => {
+			answered = true;
+		});
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(answered).toBe(false);
+		await logs.started;
+		await logs.done;
+		expect(lines.length).toBeGreaterThan(0);
+	});
+
+	test("is given up after a time, with a sentence that says so", async () => {
+		const { b, id } = await slow(2_000, 100);
+		const logs = b.remoteDocker.logs([id], { tail: 5, follow: true }, () => {});
+		await expect(logs.started).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+			message: "box-2 did not answer in time",
+		});
+		await expect(logs.done).rejects.toMatchObject({ code: "UNAVAILABLE" });
+	});
+});

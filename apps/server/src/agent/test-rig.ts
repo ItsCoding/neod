@@ -67,6 +67,8 @@ export async function startTestBox(
 		stackLocks?: StackLocks;
 		/** Box 1's redactor of the box's log lines. */
 		redact?: (text: string) => string;
+		/** How long box 1 waits for the box to answer a log stream. */
+		answerMs?: number;
 		/** Changes what the agent answers with (a box that was taken over). */
 		agentOps?: (real: AgentOps<typeof AGENT_OPS>) => AgentOps<typeof AGENT_OPS>;
 	} = {},
@@ -145,6 +147,7 @@ export async function startTestBox(
 		box: id,
 		name: o.name ?? "box-2",
 		redact: o.redact,
+		answerMs: o.answerMs,
 	});
 	return {
 		id,

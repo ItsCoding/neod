@@ -378,11 +378,16 @@ export function createBoxedDocker(o: {
 				if (handles.length === 1) return handles[0] as (typeof handles)[number];
 				const done = Promise.all(handles.map((h) => h.done)).then(() => {});
 				done.catch(() => {});
+				const started = Promise.all(handles.map((h) => h.started)).then(
+					() => {},
+				);
+				started.catch(() => {});
 				return {
 					stop() {
 						for (const h of handles) h.stop();
 					},
 					done,
+					started,
 				};
 			},
 		}),

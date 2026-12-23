@@ -400,7 +400,12 @@ export const LogLine = z.object({
 export type LogLine = z.infer<typeof LogLine>;
 
 export const LogEvent = z.discriminatedUnion("kind", [
-	z.object({ kind: z.literal("snapshot"), lines: z.array(LogLine) }),
+	z.object({
+		kind: z.literal("snapshot"),
+		lines: z.array(LogLine),
+		/** Why the log of a container is missing here (a box that did not answer): no lines does not mean an empty log then. */
+		problems: z.array(z.string()).optional(),
+	}),
 	z.object({ kind: z.literal("lines"), lines: z.array(LogLine) }),
 	z.object({ kind: z.literal("skipped"), count: Count }),
 	z.object({ kind: z.literal("ended"), container: z.string() }),

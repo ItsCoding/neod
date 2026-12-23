@@ -8,6 +8,7 @@ import {
 import { TRPCError } from "@trpc/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { Context } from "../../context.js";
+import { startTestBox } from "../../agent/test-rig.js";
 import { DockerServices } from "../../docker/services.js";
 import { createImagePullJob } from "../../jobs/kinds/image-pull.js";
 import type { JobImpl } from "../../jobs/service.js";
@@ -1690,6 +1691,42 @@ describe("the Docker tools with a second box", () => {
 			}),
 		).toContain("on box-2");
 		expect((await far.container(id))?.state).not.toBe("running");
+	});
+
+	test("container_logs waits for a box that answers after more than a second", async () => {
+		const slow = createMockDocker({ seed: "box-2" });
+		const real = slow.container.bind(slow);
+		slow.container = async (id) => {
+			await new Promise((resolve) => setTimeout(resolve, 1_500));
+			return real(id);
+		};
+		const b = await startTestBox({ docker: slow });
+		h.host.dockers.attach(BOX, b.remoteDocker, {
+			name: "box-2",
+			onChange: () => () => {},
+		});
+		try {
+			expect(
+				await call("container_logs", { container: "uptime-web-1" }),
+			).toMatch(/lines:\n/);
+		} finally {
+			await b.stop();
+		}
+	}, 20_000);
+
+	test("container_logs says that the box did not answer, not that there are no lines", async () => {
+		far.logs = () => {
+			const done = Promise.reject(
+				new NeoError("UNAVAILABLE", "box-2 did not answer in time"),
+			);
+			done.catch(() => {});
+			return { stop() {}, done, started: done };
+		};
+		await expect(
+			call("container_logs", { container: "uptime-web-1" }),
+		).rejects.toThrow(
+			/box-2 did not answer in time.*does not mean that it is empty/,
+		);
 	});
 
 	test("a name on this server and on the box asks which box; naming one settles it", async () => {

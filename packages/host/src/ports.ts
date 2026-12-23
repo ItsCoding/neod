@@ -1317,7 +1317,15 @@ export interface DockerDriver {
 			at: number;
 			text: string;
 		}) => void,
-	): { stop(): void; done: Promise<void> };
+	): {
+		stop(): void;
+		done: Promise<void>;
+		/**
+		 * A driver of another box only: settles when the box has answered that its logs follow, and rejects (as `done` does)
+		 * when it did not. This server's own Docker is just there, so its driver has no such thing.
+		 */
+		started?: Promise<void>;
+	};
 	runOnce(spec: RunOnceSpec): Promise<{ code: number }>;
 	/**
 	 * `runOnce` for a container whose stdout is DATA (the bytes of a file restic dumps): the caller reads `stdout` as a stream, so it
