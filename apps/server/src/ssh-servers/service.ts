@@ -596,8 +596,10 @@ export class SshServerService {
 			} catch (error) {
 				if (!(error instanceof TypedPasswordError)) taken.back();
 				this.#keyAudit(who, row, key.fingerprint, error);
-				if (/answered with a different host key/.test(messageOf(error)))
+				if (/answered with a different host key/.test(messageOf(error))) {
+					connections.noteLast(row.id, false, messageOf(error));
 					await this.#noteHostKeyRefused(row, who);
+				}
 				throw error;
 			}
 			taken.back();
@@ -606,6 +608,8 @@ export class SshServerService {
 				await this.#signsInWithKey(row, target, report);
 			} catch (error) {
 				const why = quietTextOf(error, connections.words(row, jumpRow));
+				// shown with the server: a changed host key, say, is met here first
+				connections.noteLast(row.id, false, messageOf(why));
 				const failed = new NeoError(
 					"UNAVAILABLE",
 					`neod put its key on ${row.name}, but the key did not sign in. ${messageOf(why)}`,

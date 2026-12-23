@@ -740,6 +740,11 @@ describe("installKey", () => {
 			/^neod put its key on web-02, but the key did not sign in\. web-02 refused neod's key for user\./,
 		);
 		expect(t.service.get(view.id).signIn).toMatchObject({ installedAt: null });
+		// the server's row says why, whatever it was (another host key is met here first)
+		expect(t.service.get(view.id).last).toMatchObject({
+			ok: false,
+			text: expect.stringContaining("web-02 refused neod's key for user."),
+		});
 		expect(t.auditLines().at(-1)).toMatch(/failed \(UNAVAILABLE\)$/);
 	});
 
