@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Duplex } from "node:stream";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { parseStat } from "../../apps/server/src/helper/proc.js";
 import { createRealHelper } from "../../packages/host/src/helper-client.js";
 import type { HelperClient } from "../../packages/host/src/ports.js";
 import { type Program, startProgram } from "../support/process-programs.js";
@@ -621,10 +622,22 @@ describe.skipIf(skipNfs !== null)(
 			await quiet();
 			const io0 = io(parent.pid);
 			const ms0 = nfs();
+			const stat0 = cat(`/proc/${parent.pid}/stat`);
 			parent.send();
 			const done = await parent.next("done", 120_000);
 			const ms1 = nfs();
 			const io1 = io(parent.pid);
+			const stat1 = cat(`/proc/${parent.pid}/stat`);
+			// minflt and cminflt of the child (fields 10 and 11), and cminflt of the parent (field 11)
+			const childStat = parseStat(
+				String(done.childStat ?? ""),
+				Number(done.childPid),
+			);
+			const childFaults =
+				(childStat?.minflt ?? Number.NaN) + (childStat?.cminflt ?? Number.NaN);
+			const parentChildFaults = [stat0, stat1].map(
+				(line) => parseStat(line, parent.pid)?.cminflt ?? Number.NaN,
+			);
 			const childAlive =
 				run(["test", "-e", `/proc/${done.childPid}`]).status === 0;
 			await stop(parent);
@@ -635,6 +648,9 @@ describe.skipIf(skipNfs !== null)(
 				serverWrite: ms1.serverWrite - ms0.serverWrite,
 				parentIo: { before: io0.raw, after: io1.raw },
 				mountstats: { before: ms0.raw, after: ms1.raw },
+				parentStat: { before: stat0.trim(), after: stat1.trim() },
+				childFaults,
+				parentChildFaults,
 			};
 			log("case-reaped-child", numbers);
 			expect(done.status, JSON.stringify(numbers)).toBe(0);
@@ -649,6 +665,16 @@ describe.skipIf(skipNfs !== null)(
 					"kernel/exit.c (wait_task_zombie, task_io_accounting_add(&psig->ioac, &sig->ioac)) says they ARE included. " +
 					`This expects the kernel's behaviour; if it fails, the design's sentence holds. Measured: ${JSON.stringify(numbers)}`,
 			).toBeGreaterThanOrEqual(8 * MIB);
+			// D2: the witness that a child was added. The child's faults at its end are at least those it printed.
+			expect(childFaults, JSON.stringify(numbers)).toBeGreaterThan(0);
+			expect(
+				(parentChildFaults[1] ?? 0) - (parentChildFaults[0] ?? 0),
+				claim(
+					"3.1.1 rule 5 (D2)",
+					"the kernel adds a reaped child's minor page faults to the parent's cmin_flt (stat field 11)",
+					numbers,
+				),
+			).toBeGreaterThanOrEqual(childFaults);
 		}, 420_000);
 
 		it("3.1: listing folders and checking files is not in read_bytes, and shows as listings and checks", async () => {
