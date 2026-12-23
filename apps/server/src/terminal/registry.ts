@@ -9,6 +9,8 @@ import {
 	isServerTarget,
 	NeoError,
 	type SessionId,
+	TARGET_SLOW_MS,
+	type TargetAnswer,
 	type TerminalEvent,
 	type TerminalRole,
 	type TerminalSession,
@@ -166,6 +168,10 @@ export class TerminalRegistry {
 	readonly #userFor: (target: string) => string | undefined;
 	/** Machine targets whose last listing failed: their sessions stay `running` until a listing says otherwise. */
 	readonly #unreachable = new Set<string>();
+	/** How long the listings of a target take: the one that is still out (`since`) and the last one that is over (`took`). */
+	readonly #timing = new Map<string, { since?: number; took: number }>();
+	/** What the list last said about how the targets answer: a change of that is a change of the list. */
+	#answered = "[]";
 	readonly #clock: () => number;
 	readonly #timers: Timers;
 	readonly #onError: (error: unknown) => void;
@@ -251,9 +257,27 @@ export class TerminalRegistry {
 
 	// Reads
 
-	/** The machine targets that could not be listed at the last reconcile. */
+	/** The targets that could not be listed, or asked about a session, the last time. */
 	unreachable(): ReadonlySet<string> {
 		return this.#unreachable;
+	}
+
+	/** How a target answers, when that is not as usual. */
+	answering(target: string): TargetAnswer | undefined {
+		// a refused saved server is not asked: what is said about its sign-in stands alone
+		if (this.#serverBlocked(target)) return;
+		if (this.#unreachable.has(target))
+			return {
+				state: "silent",
+				retrySeconds:
+					(this.#serverWait.get(target)?.delay ?? RECONCILE_MS) / 1000,
+			};
+		const timing = this.#timing.get(target);
+		if (!timing) return;
+		const out = timing.since === undefined ? 0 : this.#clock() - timing.since;
+		const slowest = Math.max(out, timing.took);
+		if (slowest > TARGET_SLOW_MS)
+			return { state: "slow", seconds: Math.round(slowest / 1000) };
 	}
 
 	list(): TerminalSession[] {
@@ -263,7 +287,12 @@ export class TerminalRegistry {
 			.from(terminalSession)
 			.orderBy(asc(terminalSession.createdAt), asc(terminalSession.id))
 			.all()
-			.map((row) => toSession(row, attachments));
+			.map((row) => {
+				const session = toSession(row, attachments);
+				const answering =
+					row.state === "running" ? this.answering(row.target) : undefined;
+				return answering ? { ...session, answering } : session;
+			});
 	}
 
 	get(id: string): TerminalSession | undefined {
@@ -387,7 +416,7 @@ export class TerminalRegistry {
 			)
 			.all())
 			this.#end(row.id, false);
-		this.#unreachable.delete(target);
+		this.#forgetAnswers(target);
 		this.#serverWait.delete(target);
 		this.#changed();
 	}
@@ -637,6 +666,8 @@ export class TerminalRegistry {
 			.all()) {
 			if (row.lastSeenAt <= cutoff) this.#demote(row);
 		}
+		// a listing that is still out grows slow while nothing else happens
+		this.#announceAnswers();
 	}
 
 	/**
@@ -673,25 +704,33 @@ export class TerminalRegistry {
 		const startedAt = this.#clock();
 		const known = this.#known();
 		// A failing host listing is an error for the caller, as before.
-		const host = await this.#reconcileTarget("host", startedAt, known);
+		const host = await this.#ask("host", startedAt, known);
 		if (host.failure) this.#onError(host.failure.error);
 		let { changed } = host;
 		hostListed?.();
 		// A machine that is stopped or cannot be listed keeps its sessions `running`: they may well be alive in it.
-		const targets = (await this.#driver.targets?.().catch(() => [])) ?? [];
-		for (const target of targets) {
-			if (
-				(target.kind !== "vm" && target.kind !== "box") ||
-				target.state === "stopped"
-			)
-				continue;
+		const listed = await this.#driver.targets?.().catch(() => undefined);
+		const targets = listed ?? [];
+		const machinesUp = targets.filter(
+			(t) => (t.kind === "vm" || t.kind === "box") && t.state !== "stopped",
+		);
+		// a machine that is off, or gone, is not asked: nothing is said about how it answers
+		if (listed) {
+			for (const id of new Set([
+				...this.#timing.keys(),
+				...this.#unreachable,
+			])) {
+				if (id === "host" || isServerTarget(id)) continue;
+				if (!machinesUp.some((t) => t.id === id)) this.#forgetAnswers(id);
+			}
+			this.#announceAnswers();
+		}
+		for (const target of machinesUp) {
 			try {
-				const round = await this.#reconcileTarget(target.id, startedAt, known);
+				const round = await this.#ask(target.id, startedAt, known);
 				changed ||= round.changed;
-				if (round.failure) this.#unreachable.add(target.id);
-				else this.#unreachable.delete(target.id);
 			} catch {
-				this.#unreachable.add(target.id);
+				// it counts as not reached
 			}
 		}
 		// A shell in a container lives in this process, in no tmux: it is gone with the container (which is then no target) or when
@@ -736,9 +775,9 @@ export class TerminalRegistry {
 		);
 		for (const target of this.#serverWait.keys())
 			if (!servers.has(target)) this.#serverWait.delete(target);
-		for (const target of this.#unreachable)
+		for (const target of [...this.#timing.keys(), ...this.#unreachable])
 			if (isServerTarget(target) && !servers.has(target))
-				this.#unreachable.delete(target);
+				this.#forgetAnswers(target);
 		let changed = false;
 		const ask = async (target: string) => {
 			if (this.#serverBlocked(target)) {
@@ -748,19 +787,18 @@ export class TerminalRegistry {
 			const wait = this.#serverWait.get(target);
 			if (wait && startedAt < wait.until) return;
 			try {
-				const round = await this.#reconcileTarget(target, startedAt, known);
+				const round = await this.#ask(target, startedAt, known);
 				if (round.changed) changed = true;
 				if (round.failure) throw round.failure.error;
 				this.#serverWait.delete(target);
-				this.#unreachable.delete(target);
 			} catch {
 				const delay = Math.min(
 					wait ? wait.delay * 2 : RECONCILE_MS,
 					SERVER_RECONCILE_MAX_MS,
 				);
 				this.#serverWait.set(target, { delay, until: startedAt + delay });
-				this.#unreachable.add(target);
 			}
+			this.#announceAnswers();
 		};
 		const left = [...servers];
 		const askNext = async () => {
@@ -768,6 +806,49 @@ export class TerminalRegistry {
 		};
 		await Promise.all(Array.from({ length: SERVERS_AT_ONCE }, askNext));
 		if (changed) this.#changed();
+	}
+
+	/** `#reconcileTarget`, noting how the target answered: how long it took, and whether it did. */
+	async #ask(
+		target: string,
+		startedAt: number,
+		known: Map<string, SessionRow>,
+	): Promise<{ changed: boolean; failure?: { error: unknown } }> {
+		const since = this.#clock();
+		const took = this.#timing.get(target)?.took ?? 0;
+		this.#timing.set(target, { since, took });
+		let answered = false;
+		try {
+			const round = await this.#reconcileTarget(target, startedAt, known);
+			answered = !round.failure;
+			return round;
+		} finally {
+			this.#timing.set(target, { took: this.#clock() - since });
+			if (answered) this.#unreachable.delete(target);
+			else this.#unreachable.add(target);
+			// when a saved server is asked next is decided after this: it is announced then
+			if (!isServerTarget(target)) this.#announceAnswers();
+		}
+	}
+
+	#forgetAnswers(target: string): void {
+		this.#timing.delete(target);
+		this.#unreachable.delete(target);
+	}
+
+	/** Tells the watchers when what is said about a target changed. */
+	#announceAnswers(): void {
+		const answers = JSON.stringify(
+			[...new Set([...this.#timing.keys(), ...this.#unreachable])]
+				.sort()
+				.flatMap((target) => {
+					const answer = this.answering(target);
+					return answer ? [[target, answer]] : [];
+				}),
+		);
+		if (answers === this.#answered) return;
+		this.#answered = answers;
+		this.#changed();
 	}
 
 	#row(id: string): SessionRow | undefined {

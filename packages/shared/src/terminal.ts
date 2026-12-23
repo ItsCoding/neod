@@ -76,6 +76,26 @@ export const Attachment = z.object({
 });
 export type Attachment = z.infer<typeof Attachment>;
 
+/** A listing that takes longer than this makes its target "slow to respond". */
+export const TARGET_SLOW_MS = 5000;
+
+/**
+ * How the target of a session answers neod when that is not as usual. It is all neod knows: why, it cannot tell.
+ * `slow`: the listing that is out, or the last one, took `seconds`. `silent`: the last listing, or the question about one
+ * session, got no certain answer; neod asks again after `retrySeconds`.
+ */
+export const TargetAnswer = z.discriminatedUnion("state", [
+	z.object({
+		state: z.literal("slow"),
+		seconds: z.number().int().positive(),
+	}),
+	z.object({
+		state: z.literal("silent"),
+		retrySeconds: z.number().int().positive(),
+	}),
+]);
+export type TargetAnswer = z.infer<typeof TargetAnswer>;
+
 export const TerminalSession = z.object({
 	id: SessionId,
 	name: z.string().min(1),
@@ -90,6 +110,8 @@ export const TerminalSession = z.object({
 	state: z.enum(["running", "ended"]),
 	controller: Attachment.nullable(),
 	mirrors: z.array(Attachment),
+	/** Running sessions only, and only while their target is slow or does not answer. */
+	answering: TargetAnswer.optional(),
 });
 export type TerminalSession = z.infer<typeof TerminalSession>;
 
