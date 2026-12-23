@@ -1,0 +1,767 @@
+import type { ContainerRecord, NfsTables } from "@neo/host";
+import {
+	type HeldFile,
+	type MountName,
+	NeoError,
+	ProcessesOverviewEvent,
+	type ProcessScope,
+	type ProcFilesResult,
+	type ProcSampleResult,
+} from "@neo/shared";
+import { describe, expect, it } from "vitest";
+import { eventOf, type OverviewState } from "./overview.js";
+import { ProcessSampler, type SamplerTick } from "./sampler.js";
+
+const MIB = 1024 * 1024;
+const NAS = "192.168.1.10:/volume1";
+
+interface Fake {
+	pid: number;
+	name: string;
+	start?: number;
+	scope?: ProcessScope;
+	kernel?: boolean;
+	/** Bytes a second, and ticks a second. */
+	read?: number;
+	write?: number;
+	cpu?: number;
+	/** Counters now. */
+	readBytes: number;
+	writeBytes: number;
+	ticks: number;
+	/** A file it has open on a share; its position moves with what the process reads. */
+	file?: { share: string; path: string; pos: number; more?: number };
+}
+
+interface Share {
+	name: string;
+	device: string | null;
+	read: number;
+	write: number;
+	/** Bytes a second of the server's traffic, and requests a second. */
+	rate?: number;
+	/** Check requests sent so far. */
+	checks?: number;
+}
+
+/** A host that runs while the fake clock does: processes with counters, shares with counters, and what the helper says. */
+function world() {
+	let now = 1_700_000_000_000;
+	let timers: { at: number; run: () => void; id: number }[] = [];
+	let ids = 0;
+	const procs: Fake[] = [];
+	const shares: Share[] = [];
+	const calls: { op: string; args: unknown; at: number }[] = [];
+	const state = {
+		down: false,
+		filesDown: false,
+		/** The helper answers with the look it gave last. */
+		frozen: false,
+		undescribed: false,
+		truncated: false,
+		containers: [] as ContainerRecord[],
+		containerCalls: 0,
+		network: new Map<string, { rxBps: number; txBps: number }>(),
+	};
+	let lastSample: ProcSampleResult | null = null;
+
+	const run = (ms: number) => {
+		now += ms;
+		const seconds = ms / 1000;
+		for (const p of procs) {
+			p.readBytes += (p.read ?? 0) * seconds;
+			p.writeBytes += (p.write ?? 0) * seconds;
+			p.ticks += (p.cpu ?? 0) * seconds;
+			if (p.file) p.file.pos += (p.read ?? 0) * seconds;
+		}
+		for (const s of shares) {
+			s.read += (s.rate ?? 0) * seconds;
+			s.write += 0;
+		}
+	};
+
+	const tables = (): NfsTables => {
+		const mountinfo: string[] = [];
+		const mountstats: string[] = [];
+		shares.forEach((s, i) => {
+			if (s.device === null) return;
+			const point = `/mnt/neo/${s.name}`;
+			mountinfo.push(
+				`${60 + i} 25 ${s.device} / ${point} rw - nfs4 ${NAS}/${s.name} rw`,
+			);
+			mountstats.push(
+				`device ${NAS}/${s.name} mounted on ${point} with fstype nfs4 statvers=1.1`,
+				`\tbytes:\t0 0 0 0 ${s.read} ${s.write} 0 0`,
+				"\tper-op statistics",
+				`\tREAD: ${Math.floor(s.read / MIB)} 0 0`,
+				`\tFSSTAT: ${1 + (s.checks ?? 0)} 0 0`,
+			);
+		});
+		return {
+			mountinfo: `${mountinfo.join("\n")}\n`,
+			mountstats: `${mountstats.join("\n")}\n`,
+		};
+	};
+
+	const sample = (describe: number[]): ProcSampleResult => {
+		const details = state.undescribed
+			? []
+			: procs
+					.filter((p) => describe.includes(p.pid))
+					.map((p) => ({
+						pid: p.pid,
+						startTime: p.start ?? 1,
+						user: "user",
+						command: `${p.name} --serve`,
+						scope: p.scope ?? { kind: "host" as const, name: "host" },
+					}));
+		if (state.frozen && lastSample) return { ...lastSample, details };
+		lastSample = {
+			sampledAt: now,
+			monotonicMs: now - 1_700_000_000_000,
+			cpuCount: 4,
+			memTotalBytes: 8 * 1024 * MIB,
+			totalProcesses: procs.length,
+			truncated: state.truncated,
+			processes: procs.map((p) => ({
+				pid: p.pid,
+				startTime: p.start ?? 1,
+				ppid: 1,
+				name: p.name,
+				ticks: Math.round(p.ticks),
+				rssBytes: 10 * MIB,
+				kernel: p.kernel ?? false,
+				faults: 1,
+				childFaults: 0,
+				ended: false,
+				io: {
+					readBytes: Math.round(p.readBytes),
+					writeBytes: Math.round(p.writeBytes),
+				},
+			})),
+			details,
+		};
+		return lastSample;
+	};
+
+	const files = (names: string[]): ProcFilesResult => ({
+		sampledAt: now,
+		shares: names.map((name) => {
+			const share = shares.find((s) => s.name === name);
+			return {
+				name: name as MountName,
+				device: share?.device ?? null,
+				source: share?.device ? `${NAS}/${name}` : null,
+			};
+		}),
+		holders: procs.flatMap((p) => {
+			const share = shares.find((s) => s.name === p.file?.share);
+			if (!p.file || !share?.device) return [];
+			const held: HeldFile = {
+				fd: 3,
+				mountPoint: `/mnt/neo/${share.name}`,
+				below: p.file.path,
+				kind: "file",
+				access: "read",
+				append: false,
+				pos: Math.round(p.file.pos),
+				deleted: false,
+				source: `${NAS}/${share.name}`,
+			};
+			return [
+				{
+					pid: p.pid,
+					startTime: p.start ?? 1,
+					device: share.device,
+					files: [held],
+					more: p.file.more ?? 0,
+				},
+			];
+		}),
+		fdsRead: 10,
+		truncated: false,
+	});
+
+	const sampler = new ProcessSampler({
+		helper: {
+			call: (async (op: string, args: unknown) => {
+				calls.push({ op, args, at: now });
+				if (state.down)
+					throw new NeoError("UNAVAILABLE", "neo-helper is not running");
+				if (op === "proc.sample")
+					return sample((args as { describe: number[] }).describe);
+				if (state.filesDown) throw new NeoError("INTERNAL", "no");
+				return files((args as { shares: string[] }).shares);
+			}) as never,
+		},
+		clock: () => now,
+		timers: {
+			setTimeout: (run_, ms) => {
+				ids += 1;
+				timers.push({ at: now + ms, run: run_, id: ids });
+				return ids;
+			},
+			clearTimeout: (handle) => {
+				timers = timers.filter((t) => t.id !== handle);
+			},
+		},
+		shares: () => shares.map((s) => s.name as MountName),
+		nfsTables: async () => tables(),
+		containers: async () => {
+			state.containerCalls += 1;
+			return state.containers;
+		},
+		appNetwork: () => state.network,
+	});
+
+	const settle = async () => {
+		for (let i = 0; i < 5; i += 1) await new Promise((r) => setImmediate(r));
+	};
+	/** Lets `ms` pass, running every timer that comes due on the way. */
+	const advance = async (ms: number) => {
+		const end = now + ms;
+		await settle();
+		for (;;) {
+			const next = timers
+				.filter((t) => t.at <= end)
+				.sort((a, b) => a.at - b.at)[0];
+			if (!next) break;
+			timers = timers.filter((t) => t !== next);
+			run(next.at - now);
+			next.run();
+			await settle();
+		}
+		run(end - now);
+	};
+
+	const add = (p: Omit<Fake, "readBytes" | "writeBytes" | "ticks">) => {
+		const fake = { ...p, readBytes: 0, writeBytes: 0, ticks: 0 };
+		procs.push(fake);
+		return fake;
+	};
+	const addShare = (name: string, o: Partial<Share> = {}) => {
+		const share = {
+			name,
+			device: `0:${41 + shares.length}`,
+			read: 0,
+			write: 0,
+			...o,
+		};
+		shares.push(share);
+		return share;
+	};
+	return {
+		sampler,
+		state,
+		calls,
+		procs,
+		advance,
+		add,
+		addShare,
+		now: () => now,
+		count: (op: string) => calls.filter((c) => c.op === op).length,
+		event(view: "processes" | "nas" = "processes") {
+			const latest = sampler.latest as OverviewState;
+			return ProcessesOverviewEvent.parse(eventOf(latest, view));
+		},
+		sampled(view: "processes" | "nas" = "processes") {
+			const event = this.event(view);
+			if (event.kind !== "sample") throw new Error(`got ${event.kind}`);
+			return event;
+		},
+	};
+}
+
+const container = (id: string): ProcessScope => ({
+	kind: "container",
+	name: id,
+});
+const record = (id: string, o: Partial<ContainerRecord>): ContainerRecord =>
+	({
+		id: `${id}${"0".repeat(52)}`,
+		name: "c",
+		stack: null,
+		project: null,
+		service: null,
+		security: { networkMode: "bridge" },
+		...o,
+	}) as ContainerRecord;
+
+/** Runs a sampler with one watcher, as an open page does. */
+async function watched(w: ReturnType<typeof world>) {
+	w.sampler.start();
+	const stop = w.sampler.watch(() => {});
+	await w.advance(0);
+	return stop;
+}
+
+/** A reader of the share `photos`: the server reads 12 MiB/s, the program reads and moves in one file. */
+function reading(w: ReturnType<typeof world>) {
+	const photos = w.addShare("photos", { rate: 12 * MIB });
+	const immich = w.add({
+		pid: 100,
+		name: "immich-server",
+		scope: container("aaaaaaaaaaaa"),
+		read: 12 * MIB,
+		file: { share: "photos", path: "/2024/IMG_0412.HEIC", pos: 0 },
+	});
+	w.state.containers = [
+		record("aaaaaaaaaaaa", {
+			name: "immich_server",
+			project: "immich",
+			service: "immich-server",
+		}),
+	];
+	return { photos, immich };
+}
+
+describe("how often the helper is asked", () => {
+	it("idle: six samples a minute and no look at files, neod's own check included", async () => {
+		const w = world();
+		const photos = w.addShare("photos");
+		w.add({ pid: 1, name: "systemd" });
+		w.sampler.start();
+		await w.advance(0);
+		w.calls.length = 0;
+		// the storage service probes once a minute, and the share's counters show it a moment later
+		for (let minute = 0; minute < 3; minute += 1) {
+			await w.advance(19_999);
+			w.sampler.shareChecked("photos" as MountName, w.now());
+			await w.advance(2);
+			photos.checks = minute + 1;
+			await w.advance(39_999);
+		}
+		expect(w.count("proc.sample")).toBe(18);
+		expect(w.count("proc.files")).toBe(0);
+	});
+
+	it("idle with a share that moves: at most one look at files a tick", async () => {
+		const w = world();
+		reading(w);
+		w.sampler.start();
+		await w.advance(10_000);
+		w.calls.length = 0;
+		await w.advance(60_000);
+		expect(w.count("proc.sample")).toBe(6);
+		expect(w.count("proc.files")).toBe(6);
+	});
+
+	it("watched: twenty samples and ten looks at files a minute, and back to idle afterwards", async () => {
+		const w = world();
+		w.addShare("photos");
+		w.add({ pid: 1, name: "systemd" });
+		const stop = await watched(w);
+		await w.advance(12_000);
+		w.calls.length = 0;
+		await w.advance(60_000);
+		expect(w.count("proc.sample")).toBe(20);
+		expect(w.count("proc.files")).toBe(10);
+		stop();
+		await w.advance(10_000);
+		w.calls.length = 0;
+		await w.advance(60_000);
+		expect(w.count("proc.sample")).toBe(6);
+		expect(w.count("proc.files")).toBe(0);
+	});
+
+	it("a page that opens is served at once from the idle looks, and the next look follows soon", async () => {
+		const w = world();
+		w.add({ pid: 1, name: "systemd" });
+		w.sampler.start();
+		await w.advance(24_000);
+		w.calls.length = 0;
+		w.sampler.watch(() => {});
+		expect(w.sampler.latest).not.toBeNull();
+		await w.advance(0);
+		expect(w.count("proc.sample")).toBe(1);
+	});
+
+	it("stops", async () => {
+		const w = world();
+		await watched(w);
+		w.sampler.stop();
+		w.calls.length = 0;
+		await w.advance(60_000);
+		expect(w.calls).toEqual([]);
+	});
+});
+
+describe("what is asked about a process", () => {
+	const described = (w: ReturnType<typeof world>) =>
+		w.calls
+			.filter((c) => c.op === "proc.sample")
+			.map((c) => (c.args as { describe: number[] }).describe);
+
+	it("details are asked for once per pid and start time", async () => {
+		const w = world();
+		w.add({ pid: 1, name: "systemd" });
+		w.add({ pid: 2, name: "kthreadd", kernel: true });
+		await watched(w);
+		await w.advance(9000);
+		// nothing is known at the first look; kernel threads are never asked about
+		expect(described(w)).toEqual([[], [1], [], []]);
+		w.add({ pid: 7, name: "bash" });
+		await w.advance(9000);
+		expect(described(w).slice(4)).toEqual([[], [7], []]);
+		// the same number again, another process
+		(w.procs[2] as Fake).start = 99;
+		await w.advance(9000);
+		expect(described(w).slice(7)).toEqual([[], [7], []]);
+	});
+
+	it("is asked again when the answer came without details", async () => {
+		const w = world();
+		w.add({ pid: 1, name: "systemd" });
+		w.state.undescribed = true;
+		await watched(w);
+		await w.advance(6000);
+		expect(described(w)).toEqual([[], [1], [1]]);
+		expect(w.sampled().processes[0]?.command).toBe("");
+		w.state.undescribed = false;
+		await w.advance(6000);
+		expect(described(w).slice(3)).toEqual([[1], []]);
+		expect(w.sampled().processes[0]?.command).toBe("systemd --serve");
+	});
+
+	it("names containers, and picks up the new name of one that was made again", async () => {
+		const w = world();
+		w.add({ pid: 5, name: "node", scope: container("aaaaaaaaaaaa") });
+		w.state.containers = [
+			record("aaaaaaaaaaaa", {
+				name: "immich_server",
+				project: "immich",
+				service: "immich-server",
+			}),
+		];
+		await watched(w);
+		await w.advance(3000);
+		expect(w.sampled().processes[0]?.app).toEqual({
+			kind: "stack",
+			name: "immich",
+			service: "immich-server",
+		});
+		const before = w.state.containerCalls;
+		await w.advance(24_000);
+		expect(w.state.containerCalls).toBe(before);
+		// restarted as another container: a new process and a new id, asked for within seconds
+		Object.assign(w.procs[0] as Fake, {
+			pid: 6,
+			start: 50,
+			scope: container("bbbbbbbbbbbb"),
+		});
+		w.state.containers = [record("bbbbbbbbbbbb", { name: "photos-web" })];
+		await w.advance(9000);
+		expect(w.sampled().processes[0]?.app).toEqual({
+			kind: "container",
+			name: "photos-web",
+			service: null,
+		});
+	});
+});
+
+describe("the numbers of the list", () => {
+	it("are rates over the last looks, kernel threads in one row", async () => {
+		const w = world();
+		w.add({ pid: 2, name: "kthreadd", kernel: true, write: 1000 });
+		w.add({ pid: 3, name: "kworker", kernel: true, write: 500, cpu: 2 });
+		w.add({ pid: 8, name: "restic", read: 3000, write: 200, cpu: 50 });
+		await watched(w);
+		expect(w.sampled()).toMatchObject({
+			windowMs: 0,
+			answer: { state: "no-shares" },
+		});
+		await w.advance(12_000);
+		const out = w.sampled();
+		expect(out.windowMs).toBe(6000);
+		expect(out.totalProcesses).toBe(3);
+		expect(
+			out.processes.map((p) => [
+				p.name,
+				p.app.kind,
+				p.readBps,
+				p.writeBps,
+				p.cpuPct,
+				p.rssBytes,
+			]),
+		).toEqual([
+			["restic", "host", 3000, 200, 50, 10 * MIB],
+			["Kernel", "kernel", 0, 1500, 2, 20 * MIB],
+		]);
+	});
+
+	it("a pid that is used again gives no negative rate", async () => {
+		const w = world();
+		const p = w.add({ pid: 8, name: "cp", read: 5 * MIB });
+		await watched(w);
+		await w.advance(12_000);
+		Object.assign(p, { start: 77, readBytes: 10, read: 0 });
+		await w.advance(3000);
+		const rate = w.sampled().processes[0]?.readBps ?? -1;
+		expect(rate).toBeGreaterThanOrEqual(0);
+		// the old one's last half window and the new one's ten bytes
+		expect(rate).toBeLessThan(5 * MIB);
+	});
+
+	it("a look the helper gives twice is counted once", async () => {
+		const w = world();
+		w.add({ pid: 8, name: "cp", read: 6000 });
+		await watched(w);
+		await w.advance(12_000);
+		const at = w.sampled().at;
+		w.state.frozen = true;
+		await w.advance(9000);
+		expect(w.sampled()).toMatchObject({ at });
+		w.state.frozen = false;
+		await w.advance(3000);
+		// the next real look covers the whole time, and so do the share numbers beside it
+		expect(w.sampled()).toMatchObject({ windowMs: 12_000 });
+		expect(w.sampled().processes[0]?.readBps).toBe(6000);
+	});
+
+	it("network: the process's own, its app's total, or none", async () => {
+		const w = world();
+		w.add({ pid: 10, name: "redis", scope: container("aaaaaaaaaaaa") });
+		w.add({ pid: 11, name: "postgres", scope: container("bbbbbbbbbbbb") });
+		w.add({ pid: 12, name: "postgres", scope: container("bbbbbbbbbbbb") });
+		w.add({ pid: 13, name: "caddy", scope: container("cccccccccccc") });
+		w.add({
+			pid: 14,
+			name: "qemu-system-x86",
+			scope: { kind: "vm", name: "web-01" },
+		});
+		w.add({ pid: 15, name: "swtpm", scope: { kind: "vm", name: "web-01" } });
+		w.add({
+			pid: 16,
+			name: "sshd",
+			scope: { kind: "unit", name: "ssh.service" },
+		});
+		w.state.containers = [
+			record("aaaaaaaaaaaa", { name: "redis" }),
+			record("bbbbbbbbbbbb", { name: "db" }),
+			record("cccccccccccc", {
+				name: "proxy",
+				security: { networkMode: "host" } as ContainerRecord["security"],
+			}),
+		];
+		for (const name of ["redis", "db", "proxy"])
+			w.state.network.set(`container:${name}`, { rxBps: 10, txBps: 20 });
+		w.state.network.set("vm:web-01", { rxBps: 30, txBps: 40 });
+		await watched(w);
+		await w.advance(6000);
+		const out = w.sampled();
+		const net = (pid: number) => {
+			const row = out.processes.find((p) => p.pid === pid);
+			return [
+				row?.net?.basis ?? null,
+				row?.net?.rxBps ?? null,
+				row?.netSharedWith,
+			];
+		};
+		expect([10, 11, 12, 13, 14, 15, 16].map(net)).toEqual([
+			["own", 10, 0],
+			["app", 10, 1],
+			["app", 10, 1],
+			[null, null, 0],
+			["own", 30, 0],
+			[null, null, 0],
+			[null, null, 0],
+		]);
+		expect(out.processes.find((p) => p.pid === 16)?.app).toEqual({
+			kind: "service",
+			name: "ssh",
+			service: null,
+		});
+	});
+});
+
+describe("the NAS", () => {
+	it("names the reader likely, with its file, and lists the holders in the nas view", async () => {
+		const w = world();
+		reading(w);
+		w.add({ pid: 1, name: "systemd" });
+		await watched(w);
+		expect(w.sampled().answer.state).toBe("first-look");
+		await w.advance(15_000);
+		const out = w.sampled("nas");
+		expect(out.answer).toMatchObject({
+			state: "data",
+			share: "photos",
+			direction: "read",
+			rateBps: 12 * MIB,
+			who: { certainty: "likely", names: ["immich-server"], more: 0 },
+			why: "moved",
+			file: "/2024/IMG_0412.HEIC",
+		});
+		expect(out.processes.map((p) => p.pid)).toEqual([100]);
+		expect(out.processes[0]?.nas).toEqual([
+			{
+				share: "photos",
+				certainty: "likely",
+				folders: false,
+				more: 0,
+				files: [
+					{
+						path: "/2024/IMG_0412.HEIC",
+						place: "share",
+						inside: null,
+						kind: "file",
+						movedBytes: 72 * MIB,
+						deleted: false,
+					},
+				],
+			},
+		]);
+		expect(out.shares[0]).toMatchObject({
+			share: "photos",
+			members: ["photos"],
+			mounted: true,
+			readBps: 12 * MIB,
+			judgement: { named: "likely" },
+		});
+		expect(out.shares[0]?.judgement.holders[0]?.key).toBe(
+			out.processes[0]?.program,
+		);
+		expect(w.sampled().processes).toHaveLength(2);
+		// no source of a mount leaves the server
+		expect(JSON.stringify(out)).not.toContain(NAS);
+	});
+
+	it("a process nobody has described yet may belong to the holder's program: that one is not likely", async () => {
+		const w = world();
+		reading(w);
+		await watched(w);
+		await w.advance(15_000);
+		expect(w.sampled().answer.who).toMatchObject({ certainty: "likely" });
+		// a second immich-server, holding nothing, that read more than the share moved
+		w.add({
+			pid: 101,
+			name: "immich-server",
+			scope: container("aaaaaaaaaaaa"),
+			read: 60 * MIB,
+		});
+		await w.advance(3000);
+		expect(w.sampled().answer.who).toMatchObject({ certainty: "possible" });
+	});
+
+	it("shares of one file system on the NAS are counted once", async () => {
+		const w = world();
+		w.addShare("media", { device: "0:41", rate: 3 * MIB });
+		w.addShare("photos", { device: "0:41", rate: 3 * MIB });
+		await watched(w);
+		await w.advance(9000);
+		const out = w.sampled();
+		expect(out.shares.map((s) => [s.share, s.members, s.readBps])).toEqual([
+			["media, photos", ["media", "photos"], 3 * MIB],
+		]);
+		expect(out.answer).toMatchObject({ rateBps: 3 * MIB, moreShares: 0 });
+	});
+
+	it("a helper that is down keeps the list as stale, the shares go on, and no program is named", async () => {
+		const w = world();
+		reading(w);
+		await watched(w);
+		await w.advance(15_000);
+		w.state.down = true;
+		await w.advance(12_000);
+		const out = w.sampled();
+		expect(out.stale).toBe(true);
+		expect(out.processes.map((p) => p.pid)).toEqual([100]);
+		expect(out.processes[0]?.readBps).toBe(12 * MIB);
+		expect(out.answer).toMatchObject({
+			state: "data",
+			rateBps: 12 * MIB,
+			who: null,
+			why: "no-list",
+		});
+		expect(out.shares[0]?.judgement).toMatchObject({
+			named: "nobody",
+			reason: "partial-list",
+			holders: [],
+		});
+
+		w.state.down = false;
+		await w.advance(3000);
+		// the bytes since the last good look cover more time than the share's: it counts as no look before
+		const back = w.sampled();
+		expect(back.stale).toBe(false);
+		expect(back.processes[0]?.readBps).toBe(0);
+		expect(back.processes[0]?.nas[0]?.files[0]?.movedBytes).toBeNull();
+		expect(back.answer.who?.certainty).not.toBe("likely");
+		// the look before has left the span: named again
+		await w.advance(48_000);
+		expect(w.sampled().answer.who).toMatchObject({ certainty: "likely" });
+	});
+
+	it("a helper that never answered is unavailable, with the shares", async () => {
+		const w = world();
+		reading(w);
+		w.state.down = true;
+		await watched(w);
+		await w.advance(6000);
+		expect(w.event()).toMatchObject({
+			kind: "unavailable",
+			message: "neo-helper is not running",
+			answer: { state: "data", why: "no-list" },
+			shares: [{ share: "photos" }],
+		});
+	});
+
+	it("when only the open files cannot be read, the list is current and the look partial", async () => {
+		const w = world();
+		reading(w);
+		w.state.filesDown = true;
+		await watched(w);
+		await w.advance(15_000);
+		const out = w.sampled();
+		expect(out.stale).toBe(false);
+		expect(out.answer).toMatchObject({ who: null, why: "partial-list" });
+	});
+
+	it("after a truncated look nobody is likely, until it has left the span", async () => {
+		const w = world();
+		reading(w);
+		await watched(w);
+		await w.advance(15_000);
+		w.state.truncated = true;
+		await w.advance(3000);
+		w.state.truncated = false;
+		await w.advance(3000);
+		expect(w.sampled().answer.who).toMatchObject({ certainty: "possible" });
+		await w.advance(48_000);
+		expect(w.sampled().answer.who).toMatchObject({ certainty: "likely" });
+	});
+
+	it("a holder with more files than are listed, the last listed a regular one, leaves nobody likely", async () => {
+		const w = world();
+		const { immich } = reading(w);
+		(immich.file as NonNullable<Fake["file"]>).more = 1;
+		await watched(w);
+		await w.advance(15_000);
+		expect(w.sampled().answer.who).toMatchObject({ certainty: "possible" });
+		expect(w.sampled().processes[0]?.nas[0]?.more).toBe(1);
+	});
+});
+
+describe("what the recorder gets", () => {
+	it("a tick for every look after the first, with its changes, share numbers, files and probes", async () => {
+		const w = world();
+		reading(w);
+		const ticks: SamplerTick[] = [];
+		w.sampler.onTick((tick) => ticks.push(tick));
+		w.sampler.start();
+		await w.advance(10_000);
+		w.sampler.shareChecked("photos" as MountName, w.now() + 1);
+		await w.advance(10_000);
+		expect(ticks).toHaveLength(2);
+		const [, last] = ticks as [SamplerTick, SamplerTick];
+		expect(last.entry.at - last.entry.from).toBe(10_000);
+		expect(last.entry.shares.get("photos")?.readBytes).toBe(120 * MIB);
+		expect(last.entry.changes?.[0]?.readBytes).toBe(120 * MIB);
+		expect(last.entry.files?.holders[0]?.share).toBe("photos");
+		expect(last.probes.map((p) => p.share)).toEqual(["photos"]);
+		expect(last.identify(100, 1)).toMatchObject({
+			name: "immich-server",
+			app: { kind: "stack", name: "immich" },
+		});
+	});
+});

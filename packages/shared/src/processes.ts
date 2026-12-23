@@ -319,6 +319,8 @@ export const ProcessUse = z.object({
 	pid: Pid,
 	startTime: Count,
 	name: z.string(),
+	/** The program it belongs to: the `key` of a share's judgement. All processes of one app with one name have one. */
+	program: z.string(),
 	command: z.string(),
 	user: z.string(),
 	app: z.object({
@@ -346,7 +348,9 @@ export const ProcessUse = z.object({
 			share: z.string(),
 			certainty: HolderCertainty,
 			files: z.array(ShareFile).max(PROC_USE_FILES_MAX),
+			/** Only folders and working folders are open: the chip says "folder", not "file". */
 			folders: z.boolean(),
+			/** What is open and not in `files`: the chip's number is both together. */
 			more: Count,
 		}),
 	),
@@ -365,3 +369,38 @@ export const ShareLive = z.object({
 	judgement: ShareJudgement,
 });
 export type ShareLive = z.infer<typeof ShareLive>;
+
+/** Most process rows one event holds. */
+export const PROCESSES_OVERVIEW_MAX = 2000;
+
+export const ProcessesOverviewInput = z.strictObject({
+	/** `nas`: only the processes of programs that hold something on a share. */
+	view: z.enum(["processes", "nas"]),
+});
+export type ProcessesOverviewInput = z.infer<typeof ProcessesOverviewInput>;
+
+/** One message of `processes.overview`. The last one of a subscription that ran out is `lease-ended`. */
+export const ProcessesOverviewEvent = z.discriminatedUnion("kind", [
+	z.object({
+		kind: z.literal("sample"),
+		at: Count,
+		/** The time the rates and the share numbers cover; 0 before the second look. */
+		windowMs: Count,
+		/** The helper did not answer: the process list is the last good one, the share numbers are current. */
+		stale: z.boolean(),
+		answer: NasAnswer,
+		processes: z.array(ProcessUse).max(PROCESSES_OVERVIEW_MAX),
+		totalProcesses: Count,
+		/** Not every process of the host is in the list. */
+		truncated: z.boolean(),
+		shares: z.array(ShareLive),
+	}),
+	z.object({
+		kind: z.literal("unavailable"),
+		message: z.string().max(300),
+		answer: NasAnswer,
+		shares: z.array(ShareLive),
+	}),
+	z.object({ kind: z.literal("lease-ended") }),
+]);
+export type ProcessesOverviewEvent = z.infer<typeof ProcessesOverviewEvent>;
