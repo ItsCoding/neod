@@ -1,8 +1,4 @@
-import {
-	type ChildProcess,
-	execFile,
-	spawn as spawnChild,
-} from "node:child_process";
+import { type ChildProcess, spawn as spawnChild } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import type { Readable, Writable } from "node:stream";
 import { type IPty, spawn } from "@lydell/node-pty";
@@ -37,6 +33,7 @@ import type {
 } from "../ports.js";
 import { chunkOf, writePty } from "../pty.js";
 import { remoteCommand, shellQuote } from "../quote.js";
+import { runSsh } from "../remote/run-ssh.js";
 import {
 	checkServerHop,
 	classifyServerFailure,
@@ -85,7 +82,6 @@ const LOGIN_USER = /^[a-z_][a-z0-9_.-]*$/;
 const SSH_PORT = 22;
 /** How much of a remote command's standard error is kept (for a message about why it failed). */
 const REMOTE_STDERR_BYTES = 64 * 1024;
-const ONE_SHOT_TIMEOUT_MS = 15_000;
 const DRAIN_TIMEOUT_MS = 3000;
 /** `ssh` itself failed (connection or authentication), as opposed to the remote command. */
 const SSH_FAILED = 255;
@@ -153,19 +149,6 @@ type SshFiles =
 	| ServerSshFiles;
 const isServerFiles = (files: SshFiles): files is ServerSshFiles =>
 	"configFile" in files;
-
-const execFileResult = (file: string, args: string[]): Promise<ExecResult> =>
-	new Promise((resolve, reject) => {
-		execFile(
-			file,
-			args,
-			{ timeout: ONE_SHOT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 },
-			(error, stdout, stderr) => {
-				if (error && typeof error.code !== "number") reject(error);
-				else resolve({ code: Number(error?.code ?? 0), stdout, stderr });
-			},
-		);
-	});
 
 // name:created:attached:command:path. tmux has already replaced ':' and '.' in the name, and a name never has
 // control characters; the path is last and absolute.
@@ -274,7 +257,7 @@ export function createRealTerminal(
 	if (!LOGIN_USER.test(loginUser)) {
 		throw new Error(`not a valid login user name: ${loginUser}`);
 	}
-	const exec = options.exec ?? execFileResult;
+	const exec = options.exec ?? runSsh;
 	const spawnPty = options.spawnPty ?? spawn;
 	const spawnProcess =
 		options.spawnProcess ??
