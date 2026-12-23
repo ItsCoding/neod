@@ -342,7 +342,9 @@ export function RetentionFields({
 			</div>
 			<p className="bk-help">
 				These count scheduled backups only. Backups you start yourself do not
-				count and never push one out.
+				count and never push one out. By default such a backup stays as long as
+				the longest of these numbers reaches, so lowering them can remove older
+				ones.
 			</p>
 		</div>
 	);

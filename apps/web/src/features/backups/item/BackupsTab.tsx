@@ -52,6 +52,7 @@ export function pointOfRun(
 	return points.find(
 		(p) =>
 			p.pointId === run.id ||
+			p.runId === run.id ||
 			(run.snapshotId !== null &&
 				(p.pointId === run.snapshotId || p.snapshotId === run.snapshotId)),
 	);
@@ -218,6 +219,11 @@ export function BackupsTab({
 									? pointOfRun(run, points.data ?? [])
 									: undefined;
 							const pointId = point?.pointId;
+							// what a failed run left in the repository can only be deleted
+							const left =
+								result === "failed"
+									? pointOfRun(run, points.data ?? [])?.pointId
+									: undefined;
 							const label = formatDateTime(run.startedAt, zone);
 							const canBrowse = browseAvailable && canBrowseKind(item.kind);
 							// a backup that failed or is gone cannot be kept; the iCloud archive has no single backups
@@ -280,6 +286,18 @@ export function BackupsTab({
 													runBlock(gate, item.kind, item.target) !== null,
 												onSelect: onRun,
 											},
+											...(left
+												? [
+														{ divider: true as const },
+														{
+															label: "Delete…",
+															icon: "trash" as const,
+															danger: true,
+															disabled: gate.blocker !== null,
+															onSelect: () => onDelete(left, label, run.note),
+														},
+													]
+												: []),
 										]
 									: canNote
 										? [noteItem]
@@ -426,6 +444,20 @@ export function BackupsTab({
 														Retry now
 													</Button>
 												)}
+												{left ? (
+													<Button
+														variant="ghost"
+														size="sm"
+														icon="trash"
+														aria-label={`Delete the backup of ${label}`}
+														{...(gate.blocker
+															? { disabledReason: gate.blocker }
+															: {})}
+														onClick={() => onDelete(left, label, run.note)}
+													>
+														Delete
+													</Button>
+												) : null}
 											</>
 										) : (
 											<Menu

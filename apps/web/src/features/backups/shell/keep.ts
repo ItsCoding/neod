@@ -37,14 +37,36 @@ export function keepOptions(
 	];
 }
 
-/** A choice of days that is over already: the backup goes at the next clean-up. */
-export function keepIsOver(
-	keep: BackupKeep,
-	startedAt: number,
+const DAY_MS = 86_400_000;
+
+/** How long after `at` the longest span of the rule is over. */
+function spanEnd(at: number, retention: RetentionPolicy): number {
+	const { unit, count } = longestSpan(retention);
+	if (unit !== "months")
+		return at + count * (unit === "weeks" ? 7 : 1) * DAY_MS;
+	const end = new Date(at);
+	end.setMonth(end.getMonth() + count);
+	return end.getTime();
+}
+
+/**
+ * Whether a choice makes a backup go soon: `goes` with the next clean-up (its days are over), `may` (the rule decides, and
+ * may have no place or time left for it), null: neither.
+ */
+export function goesSoon(
+	choice: BackupKeep,
+	run: Pick<BackupRunView, "startedAt" | "trigger" | "keep">,
+	retention: RetentionPolicy,
 	now: number,
-): boolean {
-	const days = BACKUP_KEEP_DAYS[keep];
-	return days !== undefined && startedAt + days * 86_400_000 <= now;
+): "goes" | "may" | null {
+	const days = BACKUP_KEEP_DAYS[choice];
+	if (days !== undefined)
+		return run.startedAt + days * DAY_MS <= now ? "goes" : null;
+	if (choice !== "auto") return null;
+	if (run.trigger === "manual")
+		return spanEnd(run.startedAt, retention) <= now ? "may" : null;
+	// back to the rule from a time of its own: the rule may have no place for it
+	return run.keep === undefined ? null : "may";
 }
 
 /** What a backup's row says about how long it stays, when that is not the normal rule. */

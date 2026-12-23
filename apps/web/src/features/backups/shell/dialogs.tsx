@@ -19,7 +19,7 @@ import { BACKUPS_KEY, useItemActions, useItemConfig } from "../queries";
 import { RestoreSheet } from "../restore/RestoreSheet";
 import { blockerFor, useBackupBlocker } from "./BackupsFrame";
 import { JobSteps } from "./job-progress";
-import { keepIsOver } from "./keep";
+import { goesSoon } from "./keep";
 import { keepWords, runAllText, scheduleLine } from "./model";
 import { NoteFields, useNoteValue } from "./NoteFields";
 
@@ -176,6 +176,12 @@ export function BackUpNowDialog({
 				{failed ? (
 					<Banner kind="error" title="The backup failed">
 						{job?.message || "The backup did not finish."}
+					</Banner>
+				) : null}
+				{runNow.data?.noteSaved === false ? (
+					<Banner kind="warn" title="The note was not saved">
+						The backup runs, but neither the note nor how long to keep it was
+						stored. Set them from its row under Backups.
 					</Banner>
 				) : null}
 				{runNow.isError ? (
@@ -366,6 +372,7 @@ export function NoteDialog({
 		note: run.note ?? "",
 		keep: run.keep ?? "auto",
 	});
+	const soon = goesSoon(form.keep, run, item.schedule.retention, Date.now());
 	const save = () =>
 		setNote.mutate(
 			{ id: item.id, runId: run.id, note: form.note.trim(), keep: form.keep },
@@ -407,9 +414,17 @@ export function NoteDialog({
 					trigger={run.trigger}
 					retention={item.schedule.retention}
 				/>
-				{keepIsOver(form.keep, run.startedAt, Date.now()) ? (
+				{soon === "goes" ? (
 					<Banner kind="warn" title="This backup is older than that">
 						It goes with the next backup of {item.name}.
+					</Banner>
+				) : null}
+				{soon === "may" ? (
+					<Banner kind="warn" title="This backup may go soon">
+						{run.trigger === "manual"
+							? "It is older than that time."
+							: "The rule decides about it again."}{" "}
+						It may go with the next backup of {item.name}.
 					</Banner>
 				) : null}
 				{setNote.isError ? (
