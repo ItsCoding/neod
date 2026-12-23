@@ -166,7 +166,8 @@ export type ServerPlace =
 
 /**
  * The saved server whose files are shown. It is named by its id and needs no terminal session; files opened from one of its
- * terminals go through that session while it runs, so a device that only watches it cannot change them. A server neod does not
+ * terminals go through that session while it runs and a device controls it, so a device that only watches it cannot change
+ * them. With no controller (the Terminal page was left) there is no one to watch. A server neod does not
  * sign in to (a refused password, a host key that is not the trusted one) is not opened, and nothing is asked of it.
  *
  * Once the files are open they stay open whatever the list or the sessions say next: the browser holds unsaved text and
@@ -189,6 +190,7 @@ export function useServerPlace(
 	const live = sessions.data?.find(
 		(s) => s.id === session && s.target === id && s.state !== "ended",
 	);
+	const through = live?.controller ? live.id : undefined;
 	const controls = live?.controller?.device.id === deviceId();
 	const name = found?.name ?? opened.current?.name;
 	const files = useMemo<FilesTarget & { kind: "server" }>(
@@ -196,11 +198,11 @@ export function useServerPlace(
 			kind: "server",
 			serverId: id,
 			name: name ?? "",
-			...(live?.id === undefined
+			...(through === undefined
 				? {}
-				: { sessionId: live.id, device: deviceId(), readOnly: !controls }),
+				: { sessionId: through, device: deviceId(), readOnly: !controls }),
 		}),
-		[id, name, live?.id, controls],
+		[id, name, through, controls],
 	);
 	const asked =
 		session === undefined || sessions.data !== undefined || sessions.isError;

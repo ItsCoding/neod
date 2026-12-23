@@ -41,6 +41,13 @@ const api = vi.hoisted(() => ({
 	share: vi.fn(),
 	dropSettings: vi.fn(),
 	send: vi.fn(),
+	access: vi.fn(),
+}));
+
+// what the network of this browser may do (null: the server has not said, and nothing is restricted)
+vi.mock("@/features/access/useAccess", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@/features/access/useAccess")>()),
+	useAccess: () => api.access() ?? null,
 }));
 
 vi.mock("./upload", async (importOriginal) => ({
@@ -143,6 +150,7 @@ const session = (controller: boolean): TerminalSession => ({
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	api.access.mockReturnValue(undefined);
 	localStorage.clear();
 	host.seed();
 	remote.seed();
@@ -360,6 +368,21 @@ describe("a server's files", () => {
 		expect(within(frame).queryByText(/View only/)).toBeNull();
 	});
 
+	// leaving the Terminal page (the phone has one screen) lets go of the session: there is no one left to watch
+	it("goes by the server itself when no device controls the session, and may change", async () => {
+		api.sessions.mockResolvedValue([{ ...session(true), controller: null }]);
+		const { frame } = await openServer(serverHref(ROOT, `&session=${SESSION}`));
+		await waitFor(() =>
+			expect(api.list).toHaveBeenLastCalledWith({ path: ROOT, server: SRV }),
+		);
+		expect(within(frame).queryByText(/View only/)).toBeNull();
+		expect(
+			within(frame)
+				.getByRole("button", { name: "Upload" })
+				.getAttribute("aria-disabled"),
+		).not.toBe("true");
+	});
+
 	it("only looks while another device controls the session", async () => {
 		api.sessions.mockResolvedValue([session(false)]);
 		const { frame } = await openServer(serverHref(ROOT, `&session=${SESSION}`));
@@ -430,6 +453,49 @@ describe("a server's files", () => {
 		act(() => view.queryClient.setQueryData(serversKey, []));
 		expect(box.isConnected).toBe(true);
 		expect((box as HTMLTextAreaElement).value).toContain("x");
+	});
+
+	it("changes nothing from a network that may only look at terminals", async () => {
+		api.access.mockReturnValue({
+			network: "tailscale",
+			levels: { shells: "view", files: "full" },
+		});
+		const { frame } = await openServer();
+		expect((await banner(frame)).textContent).toContain(
+			"Terminals and consoles is view only from Tailscale. Changes need your LAN.",
+		);
+		for (const name of ["Upload", "New"])
+			expect(within(frame).queryByRole("button", { name })).toBeNull();
+	});
+
+	it("says how many names of a folder cannot be shown", async () => {
+		api.list.mockImplementation(async (input: { path: string } & Where) => ({
+			...(await remote.calls.list(input)),
+			skipped: 2,
+		}));
+		const { frame } = await openServer();
+		expect(
+			within(frame).getByText("2 items have names that cannot be shown here."),
+		).toBeTruthy();
+	});
+
+	it("asks again for the folder when the server's address was changed, and keeps the text", async () => {
+		const user = userEvent.setup();
+		const view = await openServer();
+		const box = await type(view.frame, user, "deploy.sh", "x");
+		const homes = serverCalls(api.home).length;
+		const reads = api.read.mock.calls.length;
+		act(() =>
+			view.queryClient.setQueryData(serversKey, [
+				{ ...WEB, address: "192.168.1.60" },
+			]),
+		);
+		await waitFor(() =>
+			expect(serverCalls(api.home).length).toBeGreaterThan(homes),
+		);
+		expect(api.read.mock.calls.length).toBe(reads);
+		expect((box as HTMLTextAreaElement).value).toContain("x");
+		expect((await banner(view.frame)).textContent).toContain("192.168.1.60");
 	});
 
 	it("says that there is no such server for an id that is not saved", async () => {

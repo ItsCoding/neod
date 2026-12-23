@@ -961,7 +961,8 @@ a.fb-place-row:focus-visible {
 /* name over address (over "View only"); the buttons go under them when there is no room beside */
 .fb-remote-text {
 	display: flex;
-	flex: 1 1 190px;
+	/* wide enough for an address line, so that on a phone a button goes below before the address is cut */
+	flex: 1 1 215px;
 	flex-direction: column;
 	min-width: 0;
 	line-height: 1.35;
