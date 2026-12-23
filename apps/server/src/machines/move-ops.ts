@@ -495,6 +495,8 @@ const clip = (said: string[]) =>
 export interface OnlyThere {
 	kinds: FirmwareKind[];
 	says: string;
+	/** A copy of one of them waits beside the live files: a move takes the live ones, and it and a restore remove what waits. */
+	waiting: boolean;
 }
 
 /**
@@ -542,6 +544,7 @@ export async function onlyOnTarget(
 		says: read
 			? `no longer has the ${whatOf(only)} of ${row.name}${said.length > 0 ? ` that was moved (${clip(said)})` : ""}`
 			: `cannot read the ${whatOf(only)} of ${row.name}`,
+		waiting: only.some((kind) => staged[kind]),
 	};
 }
 
@@ -974,7 +977,7 @@ export async function undoMove(
 		const lead = `${row.name}: ${env.from.label} ${only.says}, and what is on ${env.to.label} may be the only copy, so nothing is deleted.`;
 		if (target)
 			throw new LastCopyError(
-				`${lead} "Settle this move" on Home keeps ${row.name} on ${env.to.label}; or put the files back on ${env.from.label} and neod tries again`,
+				`${lead} "Settle this move" on Home keeps ${row.name} on ${env.to.label}; or put the files back in /var/lib/libvirt on ${env.from.label} and neod tries again`,
 			);
 		// No copy is defined: the machine must not stay on no box. Its definition goes back, switched off and without autostart.
 		await defineOriginal(env, row, { autostart: false });
@@ -1175,8 +1178,14 @@ export async function goBack(
 				!row.startAfter && !env.originals.facts(row.uuid)?.original
 					? `. A machine that never started on ${env.from.label} has no such files there; neod cannot tell that for this move`
 					: "";
+			const way = only.waiting
+				? `What was copied waits on ${env.to.label} as files ending in .neo-new in /var/lib/libvirt: neod does not put them in place, and a move or a restore of ${row.name} to that box removes them`
+				: `To have it on ${env.from.label} with these files, delete the original and then move it there`;
 			throw new LastCopyError(
-				`${row.name} cannot go back: ${env.from.label} ${only.says}, and deleting the copy could delete the only one. Nothing was deleted, it stays on ${env.to.label}. To have it on ${env.from.label} with these files, delete the original and then move it there${untold}`,
+				`${row.name} cannot go back: ${env.from.label} ${only.says}, and deleting the copy could delete the only one. Nothing was deleted, it stays on ${env.to.label}. ${way}${untold}`.slice(
+					0,
+					500,
+				),
 			);
 		}
 		if (target && target.state !== "stopped") {

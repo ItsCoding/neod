@@ -739,3 +739,22 @@ describe("a copy that is off but was written to", () => {
 		expect(m.dstHelper.state.get(m.uuid)).toEqual(WHOLE);
 	});
 });
+
+describe("what the refusals say", () => {
+	test("when what was copied only waits beside the copy, going back does not advise a move", async () => {
+		await moved();
+		// what was copied still waits beside the files of the copy (the move was closed on what the copy had written)
+		await m.dstHelper.helper.call(
+			"vm.firmware.write",
+			{ name: MV, uuid: m.uuid, step: "stage", tpm: TPM },
+			{ signal: new AbortController().signal },
+		);
+		m.srcHelper.state.set(m.uuid, FRESH);
+		m.dstHelper.state.set(m.uuid, TWO, MV);
+		const view = await goBackJob();
+		expect(view?.state).toBe("failed");
+		expect(view?.message).toMatch(/\.neo-new.*a move or a restore.*removes/);
+		expect(view?.message).not.toMatch(/then move it there/);
+	});
+
+});

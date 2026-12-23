@@ -225,7 +225,8 @@ has UEFI or TPM state, neither taking the move back nor going back deletes anyth
 original that is defined there may have run and changed them, so then it is enough that the files are there, until they were once found
 gone. When
 no machine is defined on the other box at that moment, the original is defined on the first box again, switched off and without
-autostart. Put the files back and it is tried again, or use "Settle this move". A machine that was moved before its first boot has
+autostart. Put the files back (the UEFI variables are `/var/lib/libvirt/qemu/nvram/<name>_VARS.qcow2`, the TPM state is the folder
+`/var/lib/libvirt/swtpm/<uuid>/tpm2/`) and it is tried again, or use "Settle this move". A machine that was moved before its first boot has
 no such files and is taken back as usual. For a move made before neod kept that note, a machine that never started on the first box
 cannot be told from one that lost its files, and going back is refused for it once the copy has made some. A move that is taken back
 also keeps the copy when the copy wrote to its disks since they were checked: it was started some other way, and the move stands. A copy that is off then gets what still waits put in place, unless it has written its own state, and Home says
