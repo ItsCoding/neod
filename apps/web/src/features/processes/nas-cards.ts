@@ -8,6 +8,7 @@ import {
 	FIRST_LOOK,
 	fileLine,
 	NOT_ALL_READ_FILES,
+	plural,
 	sizeText,
 } from "./texts";
 
@@ -79,8 +80,6 @@ const WHY =
 	"The requests come from a short access between two looks, from changes written out later, or from checks of folders and file details.";
 const RANK: Record<Certainty, number> = { likely: 0, possible: 1, open: 2 };
 
-const plural = (n: number, word: string) =>
-	`${count(n)} ${word}${n === 1 ? "" : "s"}`;
 const bytes = (p: { readBps: number; writeBps: number }) =>
 	p.readBps + p.writeBps;
 

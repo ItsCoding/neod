@@ -243,3 +243,7 @@ export function runningSince(
 export const TICKS_PER_SECOND = 100;
 
 export const count = (n: number): string => n.toLocaleString("en-US");
+
+/** "1 minute", "1,440 minutes". */
+export const plural = (n: number, word: string): string =>
+	`${count(n)} ${word}${n === 1 ? "" : "s"}`;

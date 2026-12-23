@@ -5,7 +5,7 @@ import type {
 	ProcessHistoryTop,
 } from "@neo/shared";
 import { formatShortDate, formatTime } from "@/lib/format";
-import { appLabel, count, QUIET_BYTES, sizeText } from "./texts";
+import { appLabel, count, plural, QUIET_BYTES, sizeText } from "./texts";
 import { zoneParts } from "./zone";
 
 /**
@@ -95,9 +95,6 @@ export function spanText(span: Span, timeZone?: string): [string, string] {
 			: formatTime(at, timeZone);
 	return [end(span.from), end(span.to)];
 }
-
-const plural = (n: number, word: string) =>
-	`${count(n)} ${word}${n === 1 ? "" : "s"}`;
 
 const total = (
 	shares: readonly HistoryShare[],
