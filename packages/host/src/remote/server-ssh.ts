@@ -454,13 +454,18 @@ async function makeConnectionFolder(
 		throw error;
 	}
 	// a login that was taken lets the next one start, while this ssh goes on for as long as it likes
-	const signing = signingHops(hops);
+	// the passwords still being signed in with: the look ends with the last of them
+	let signing = signingHops(hops);
 	const marks =
 		signing.length === 0
 			? undefined
 			: setInterval(() => {
-					for (const { hop, gate } of signing)
-						if (loggedIn(hop)) giveBack(gate);
+					signing = signing.filter(({ hop, gate }) => {
+						if (!existsSync(markOf(folder.dir, hop))) return true;
+						giveBack(gate);
+						return false;
+					});
+					if (signing.length === 0) clearInterval(marks);
 				}, MARK_POLL_MS);
 	marks?.unref();
 	return {
