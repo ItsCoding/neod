@@ -30,7 +30,12 @@ export interface FakeServer {
 	/** true: the connection times out; a string: the reason ssh prints. */
 	unreachable?: boolean | string;
 	/** After the login: what is printed on standard error and the exit code, instead of the command. */
-	after?: { stderr: string; code: number };
+	after?: {
+		stderr: string;
+		code: number;
+		/** The login check gets it too, not only the calls after it. */
+		check?: boolean;
+	};
 	/** The output of the command, instead of the usual one. */
 	stdout?: string;
 	hang?: boolean;

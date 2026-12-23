@@ -5,15 +5,19 @@ import { remoteCommand } from "../quote.js";
 import { runSsh } from "./run-ssh.js";
 import {
 	askedOf,
+	callAsLoginCheck,
 	checkHostKey,
 	checkServerHop,
 	checkServerPlace,
 	execServerSsh,
 	failureIn,
+	guardedHop,
 	hopFiles,
 	knownHostsLine,
 	makeConnectionFolder,
 	makeServerSshFiles,
+	noteSshEnded,
+	passServerLogin,
 	renderConfig,
 	type ServerEndpoint,
 	type ServerHop,
@@ -178,77 +182,92 @@ export async function installServerKey(
 		password: () => password,
 		gate: "key-install",
 	} as const;
-	const folder = await makeConnectionFolder(
-		options.baseDir,
-		(dir) => [
-			{ name: "known_hosts", content: knownHostsLine(place, hostKey) },
-			...(jump ? hopFiles("jump.", jump) : []),
+	const words = {
+		name,
+		address: place.address,
+		port: place.port,
+		user: place.user,
+		jumpName: options.jumpName,
+		jumpUser: jump?.user,
+	};
+	const call = async () => {
+		const guarded = jump ? guardedHop(jump, options.gates) : undefined;
+		const files = await makeConnectionFolder(
+			options.baseDir,
+			(dir) => [
+				{ name: "known_hosts", content: knownHostsLine(place, hostKey) },
+				...(guarded ? hopFiles("jump.", guarded) : []),
+				{
+					name: "config",
+					content: renderConfig({
+						dir,
+						dest: { place, hostKey, mode: "password" },
+						jump: guarded,
+					}),
+				},
+			],
 			{
-				name: "config",
-				content: renderConfig({
-					dir,
-					dest: { place, hostKey, mode: "password" },
-					jump,
-				}),
+				dest: { place, password: signIn.password },
+				jump: guarded ? askedOf(guarded) : undefined,
 			},
-		],
-		{
-			dest: { place, password: signIn.password },
-			jump: jump ? askedOf(jump) : undefined,
-		},
-		options,
-	);
-	try {
-		const result = await execServerSsh(
-			folder,
-			serverSshArgs(folder, { tty: false, remote }),
-			{ exec: options.exec ?? runSsh },
-			{ timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS },
+			options,
 		);
-		// looked for in what ssh printed as it is: a password that is part of a marker must not hide it
-		const said = (marker: string) => result.stdout.includes(marker);
-		if (result.code === 0 && said("neod-key:ok")) return;
-		if (result.code === 0 && said("neod-key:link"))
-			throw new NeoError(
-				"CONFLICT",
-				`${linkedFile(place.user, name)} Add neod's key to that file yourself (Servers › ${name} › Sign-in).`,
+		try {
+			const result = await execServerSsh(
+				files,
+				serverSshArgs(files, { tty: false, remote }),
+				{ exec: options.exec ?? runSsh },
+				{ timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS },
 			);
-		const failure = failureIn(
-			result.stderr,
-			{ dest: { ...place, signIn }, jump },
-			folder,
-		);
-		const words = {
-			name,
-			address: place.address,
-			port: place.port,
-			user: place.user,
-			jumpName: options.jumpName,
-			jumpUser: jump?.user,
-		};
-		const told = () => serverFailureText(failure, words);
-		if (failure instanceof ServerSignInError) {
-			const { refusal, hop } = failure;
-			if (hop === "dest" && refusal !== "changed") {
-				if (refusal.reason === "password")
-					throw new NeoError("INVALID", WRONG_PASSWORD);
-				if (refusal.reason === "not-offered")
-					throw new NeoError(
-						"INVALID",
-						`${name} does not accept passwords for ${place.user}. Sign in with a key.`,
-					);
-			}
-			throw told();
+			return { files, result };
+		} finally {
+			await files.dispose().catch(() => undefined);
 		}
-		if (failure.kind === "host-key-changed" || failure.hop === "jump")
-			throw told();
-		if (result.code === -1)
-			throw new NeoError("UNAVAILABLE", `${name} did not answer in time`);
-		if (failure.kind === "unreachable") throw told();
-		throw new NeoError("INTERNAL", "The key could not be installed");
-	} finally {
-		await folder.dispose().catch(() => undefined);
+	};
+	// only the jump host's password is a saved one: the account's is being typed now and has no gate
+	const { files, result } = await callAsLoginCheck(
+		{ dest: place, ...(jump ? { jump } : {}) },
+		options,
+		call,
+		(stdout) => stdout.includes("neod-key:"),
+	).catch((error: unknown) => {
+		throw error instanceof RemoteError
+			? serverFailureText(error, words)
+			: error;
+	});
+	// looked for in what ssh printed as it is: a password that is part of a marker must not hide it
+	const said = (marker: string) => result.stdout.includes(marker);
+	if (result.code === 0 && said("neod-key:ok")) return;
+	if (result.code === 0 && said("neod-key:link"))
+		throw new NeoError(
+			"CONFLICT",
+			`${linkedFile(place.user, name)} Add neod's key to that file yourself (Servers › ${name} › Sign-in).`,
+		);
+	const failure = failureIn(
+		result.stderr,
+		{ dest: { ...place, signIn }, jump },
+		files,
+	);
+	const told = () => serverFailureText(failure, words);
+	if (failure instanceof ServerSignInError) {
+		const { refusal, hop } = failure;
+		if (hop === "dest" && refusal !== "changed") {
+			if (refusal.reason === "password")
+				throw new NeoError("INVALID", WRONG_PASSWORD);
+			if (refusal.reason === "not-offered")
+				throw new NeoError(
+					"INVALID",
+					`${name} does not accept passwords for ${place.user}. Sign in with a key.`,
+				);
+		}
+		throw told();
 	}
+	if (failure.kind === "host-key-changed" || failure.hop === "jump")
+		throw told();
+	if (result.code === -1)
+		throw new NeoError("UNAVAILABLE", `${name} did not answer in time`);
+	if (failure.kind === "unreachable") throw told();
+	throw new NeoError("INTERNAL", "The key could not be installed");
 }
 
 // ---- Test and removal --------------------------------------------------------------------------------------------------------
@@ -258,37 +277,64 @@ const hopsOf = (ep: ServerEndpoint) => ({
 	...(ep.jump ? { jump: ep.jump } : {}),
 });
 
+/** The files of one ssh to a saved server; a password that was refused meanwhile is not handed out. */
+const filesFor = (ep: ServerEndpoint, deps: ServerSshDeps) =>
+	makeServerSshFiles(
+		{
+			...guardedHop(ep, deps.gates),
+			...(ep.jump ? { jump: guardedHop(ep.jump, deps.gates) } : {}),
+		},
+		deps.baseDir,
+		deps,
+	);
+
 /**
  * One command as the account over ssh, with the sign-in of the endpoint; ssh itself failing (exit 255, or a saved password that
- * was not accepted) throws a classified `RemoteError`.
+ * was not accepted) throws a classified `RemoteError`. `checks`: with a saved password this command is its own login check, and
+ * otherwise one runs before it.
  */
 async function signedInCommand(
 	ep: ServerEndpoint,
 	script: string,
 	args: string[],
 	deps: ServerSshDeps,
+	/** What this command prints when it ran; missing: it is not the login check. */
+	checks?: string,
 ): Promise<{ code: number; stdout: string }> {
-	const files = await makeServerSshFiles(ep, deps.baseDir, deps);
-	try {
-		const remote = remoteCommand("sh", "-c", script, "neo-server", ...args);
-		const result = await execServerSsh(
-			files,
-			serverSshArgs(files, { tty: false, remote }),
-			deps,
-		);
-		const failure = sshFailureOf(hopsOf(ep), files, result);
-		if (failure) throw failure;
-		// only a call with a saved password comes back when it was ended
-		if (result.code === -1)
-			throw new RemoteError(
-				"failed",
-				"the server did not answer in time",
-				"dest",
+	const call = async () => {
+		const files = await filesFor(ep, deps);
+		try {
+			const remote = remoteCommand("sh", "-c", script, "neo-server", ...args);
+			const result = await execServerSsh(
+				files,
+				serverSshArgs(files, { tty: false, remote }),
+				deps,
 			);
-		return result;
-	} finally {
-		await files.dispose().catch(() => undefined);
-	}
+			return { files, result };
+		} finally {
+			await files.dispose().catch(() => undefined);
+		}
+	};
+	let run: Awaited<ReturnType<typeof call>>;
+	if (checks === undefined) {
+		await passServerLogin(ep, deps);
+		run = await call();
+		noteSshEnded(hopsOf(ep), deps, run.files, run.result);
+	} else
+		run = await callAsLoginCheck(hopsOf(ep), deps, call, (stdout) =>
+			stdout.includes(checks),
+		);
+	const { files, result } = run;
+	const failure = sshFailureOf(hopsOf(ep), files, result);
+	if (failure) throw failure;
+	// only a call with a saved password comes back when it was ended
+	if (result.code === -1)
+		throw new RemoteError(
+			"failed",
+			"the server did not answer in time",
+			"dest",
+		);
+	return result;
 }
 
 export interface ServerFacts {
@@ -315,13 +361,19 @@ export interface ServerTestDeps extends ServerSshDeps {
 /**
  * Signs in and looks: the system, whether tmux is there (one command with markers), and whether the SFTP subsystem answers (a
  * second call that sends the version request and reads the version packet). Throws a `RemoteError` when ssh fails; a refused
- * first call is the last one.
+ * first call is the last one (and is the login check of a saved password, so a password being tried is sent once).
  */
 export async function testServer(
 	ep: ServerEndpoint,
 	deps: ServerTestDeps,
 ): Promise<ServerFacts> {
-	const result = await signedInCommand(ep, SERVER_TEST_SCRIPT, [], deps);
+	const result = await signedInCommand(
+		ep,
+		SERVER_TEST_SCRIPT,
+		[],
+		deps,
+		"neod-test:",
+	);
 	if (!/^neod-test:done$/m.test(result.stdout))
 		throw new RemoteError(
 			"failed",
@@ -344,7 +396,8 @@ async function sftpAnswers(
 	ep: ServerEndpoint,
 	deps: ServerTestDeps,
 ): Promise<boolean> {
-	const files = await makeServerSshFiles(ep, deps.baseDir, deps);
+	await passServerLogin(ep, deps);
+	const files = await filesFor(ep, deps);
 	let child: ChildProcess | undefined;
 	try {
 		const spawnProcess =
@@ -362,6 +415,7 @@ async function sftpAnswers(
 		child = started;
 		files.askpass?.started(started.pid, () => started.kill("SIGKILL"));
 		let stderr = "";
+		let code: number | null = null;
 		const answered = await new Promise<boolean>((resolve) => {
 			let received = Buffer.alloc(0);
 			const done = (answer: boolean) => {
@@ -381,9 +435,13 @@ async function sftpAnswers(
 				done(length >= 5 && length <= 4096 && received[4] === 2);
 			});
 			started.once("error", () => done(false));
-			started.once("close", () => done(false));
+			started.once("close", (status) => {
+				code = typeof status === "number" ? status : null;
+				done(false);
+			});
 			started.stdin?.write(SFTP_INIT);
 		});
+		noteSshEnded(hopsOf(ep), deps, files, { code, stderr });
 		// a sign-in that was refused is that, not a server without SFTP
 		const refused = sshFailureOf(hopsOf(ep), files, { code: null, stderr });
 		if (!answered && refused) throw refused;

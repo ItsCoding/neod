@@ -283,7 +283,8 @@ if (server.expired === "no-shell") {
 	);
 	process.exit(1);
 }
-if (server.after) {
+const isCheck = (command ?? "").includes("neod-login:ok");
+if (server.after && (!isCheck || server.after.check)) {
 	err(`${server.after.stderr}\r\n`);
 	process.exit(server.after.code);
 }

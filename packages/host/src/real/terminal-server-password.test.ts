@@ -18,7 +18,12 @@ import {
 	leaks,
 	OTHER_HOST_KEY,
 } from "../remote/__fixtures__/askpass-harness.test.support.js";
-import type { ServerEndpoint, ServerHop } from "../remote/server-ssh.js";
+import { createLoginGates } from "../remote/login-gate.js";
+import type {
+	ServerAuthReport,
+	ServerEndpoint,
+	ServerHop,
+} from "../remote/server-ssh.js";
 import { createRealTerminal } from "./terminal.js";
 
 // Every way the driver starts ssh to a saved server with a saved password (design D5b): the real askpass program, its main and the
@@ -85,6 +90,8 @@ interface Setup {
 	keep?: ResolvedServer["keep"];
 	dest?: FakeServer;
 	jump?: FakeServer;
+	/** More saved servers, by target id. */
+	others?: Record<string, ServerEndpoint>;
 }
 
 function fixture(setup: Setup = {}) {
@@ -92,6 +99,8 @@ function fixture(setup: Setup = {}) {
 		[AT_DEST]: { password: DEST_PASSWORD, ...setup.dest },
 		[AT_JUMP]: { password: JUMP_PASSWORD, ...setup.jump },
 	});
+	const reports: ServerAuthReport[] = [];
+	const gates = createLoginGates();
 	const driver = createRealTerminal({
 		loginUser: "user",
 		identity: {
@@ -100,16 +109,17 @@ function fixture(setup: Setup = {}) {
 			},
 		},
 		resolver: {
-			resolve: async () => ({
+			resolve: async (target) => ({
 				host: "192.168.1.50",
 				port: 22,
 				user: "user",
 				hostKeyAlias: null,
 				server: {
-					endpoint: setup.endpoint ?? jumped(),
+					endpoint: setup.others?.[target] ?? setup.endpoint ?? jumped(),
 					keep: setup.keep ?? "tmux",
 					label: "web-02",
 					jumpLabel: "bastion",
+					report: (report) => reports.push(report),
 				},
 			}),
 			targets: async () => [],
@@ -120,10 +130,23 @@ function fixture(setup: Setup = {}) {
 		spawnProcess: fake.spawnProcess,
 		spawnPty: fake.spawnPty as unknown as typeof spawn,
 		parentOf: fake.parentOf,
+		gates,
 	});
 	drivers.push(driver);
-	return { driver, fake };
+	return { driver, fake, gates, reports };
 }
+
+/** The login checks among the calls. */
+const checks = (fake: FakeSsh) =>
+	fake.calls.filter((c) => c.args.at(-1)?.includes("neod-login:ok"));
+
+const attach = (driver: TerminalDriver) =>
+	driver.attach(ID, {
+		mode: "control",
+		cols: 80,
+		rows: 24,
+		target: TARGET,
+	});
 
 async function shown(attached: PtyAttachment, text: string): Promise<string> {
 	let seen = "";
@@ -216,11 +239,12 @@ describe("a saved server with a saved password: every kind of ssh", () => {
 		expect(readdirSync(runs)).toEqual([]);
 	}, 60_000);
 
-	test("kept in neod: the login shell signs in once, with no other ssh", async () => {
+	test("kept in neod: the login check, then the login shell, and no other ssh", async () => {
 		const { driver, fake } = fixture({ keep: "neod" });
 		await driver.ensure({ id: ID, target: TARGET });
 		expect((await driver.list(TARGET)).map((s) => s.id)).toEqual([ID]);
-		expect(fake.calls.map((c) => c.kind)).toEqual(["pty"]);
+		// the login check, then the shell
+		expect(fake.calls.map((c) => c.kind)).toEqual(["exec", "pty"]);
 		expectClean(fake, fake.calls);
 		await driver.kill(ID, TARGET);
 		await driver.drain?.();
@@ -234,8 +258,7 @@ describe("a saved server with a saved password: every kind of ssh", () => {
 			await message(tmux.driver.ensure({ id: ID, target: TARGET })),
 		).toMatch(/^web-02 answered with a different host key/);
 		await message(tmux.driver.sweepPaste?.(TARGET));
-		const sftp = await tmux.driver.openSftp?.(TARGET);
-		expect((await sftp?.exited)?.failure?.message).toMatch(
+		expect(await message(tmux.driver.openSftp?.(TARGET))).toMatch(
 			/different host key/,
 		);
 		const kept = fixture({ endpoint: direct(), keep: "neod", dest: changed });
@@ -396,4 +419,195 @@ describe("what a server prints", () => {
 		},
 		30_000,
 	);
+});
+
+// ---- The login gate ------------------------------------------------------------------------------------------------------------
+
+describe("the login gate", () => {
+	test("five attaches on a closed gate: one login check, then five", async () => {
+		const { driver, fake, reports } = fixture({ endpoint: direct() });
+		const attached = await Promise.all(
+			Array.from({ length: 5 }, () => attach(driver)),
+		);
+		await Promise.all(attached.map((a) => shown(a, "shell$ ")));
+		expect(checks(fake)).toHaveLength(1);
+		// nothing else started before the check had ended
+		expect(fake.calls[0]).toBe(checks(fake)[0]);
+		expect(fake.calls.filter((c) => c.kind === "pty")).toHaveLength(5);
+		expect(reports).toEqual([{ hop: "dest", result: "ok" }]);
+		// an open session does not hold the gate
+		await driver.list(TARGET);
+		expect(checks(fake)).toHaveLength(1);
+	}, 30_000);
+
+	test("after a refusal nothing more starts, and every call gets the text", async () => {
+		const { driver, fake, reports } = fixture({
+			endpoint: direct(),
+			dest: { password: "changed on the server" },
+		});
+		const said = await Promise.all(
+			Array.from({ length: 5 }, () => message(attach(driver))),
+		);
+		for (const text of said)
+			expect(text).toContain("web-02 refused the saved password for user.");
+		await message(driver.list(TARGET));
+		await message(driver.sweepPaste?.(TARGET));
+		await message(driver.openSftp?.(TARGET));
+		expect(fake.calls).toHaveLength(1);
+		expect(fake.sends()).toHaveLength(1);
+		expect(reports).toEqual([
+			{ hop: "dest", result: "refused", reason: "password" },
+		]);
+	}, 30_000);
+
+	test("a call that was resolved before the refusal and starts after it starts nothing", async () => {
+		const { driver, fake, gates } = fixture({ endpoint: direct() });
+		await driver.list(TARGET);
+		const before = fake.calls.length;
+		gates.refuse(`${TARGET}/1`, { reason: "password" });
+		expect(await message(driver.list(TARGET))).toContain(
+			"refused the saved password",
+		);
+		expect(fake.calls).toHaveLength(before);
+	});
+
+	test("a server that cannot be reached fails every waiting call with one ssh, and the next call tries again", async () => {
+		const { driver, fake, reports } = fixture({
+			endpoint: direct(),
+			dest: { unreachable: "Connection refused" },
+		});
+		const said = await Promise.all(
+			Array.from({ length: 5 }, () => message(driver.list(TARGET))),
+		);
+		for (const text of said)
+			expect(text).toBe(
+				"web-02 (192.168.1.50:22) cannot be reached: connection refused.",
+			);
+		expect(fake.calls).toHaveLength(1);
+		await message(driver.list(TARGET));
+		expect(fake.calls).toHaveLength(2);
+		expect(reports).toEqual([]);
+	}, 30_000);
+
+	test("ten sessions drop at once and reconnect after the password was changed on the server: one wrong password", async () => {
+		const { driver, fake, reports } = fixture({ endpoint: direct() });
+		const attached = await Promise.all(
+			Array.from({ length: 10 }, () => attach(driver)),
+		);
+		await Promise.all(attached.map((a) => shown(a, "shell$ ")));
+		fake.set(AT_DEST, { password: "changed on the server" });
+		const ended = attached.map(
+			(a) => new Promise((resolve) => a.onExit(resolve)),
+		);
+		// the connections die: ssh says so and ends with 255
+		for (const call of fake.calls)
+			if (call.kind === "pty") call.child.kill("SIGUSR2");
+		expect(await Promise.all(ended)).toEqual(Array(10).fill(255));
+		const before = fake.sends().length;
+		const said = await Promise.all(
+			Array.from({ length: 10 }, () => message(attach(driver))),
+		);
+		for (const text of said)
+			expect(text).toContain("refused the saved password");
+		expect(fake.sends()).toHaveLength(before + 1);
+		expect(reports.filter((r) => r.result === "refused")).toHaveLength(1);
+	}, 60_000);
+
+	test("a password refused by a call after the gate opened is marked, and nothing more starts", async () => {
+		const { driver, fake, reports } = fixture({ endpoint: direct() });
+		await driver.list(TARGET);
+		fake.set(AT_DEST, { password: "changed on the server" });
+		await message(driver.list(TARGET));
+		const calls = fake.calls.length;
+		expect(await message(driver.list(TARGET))).toContain(
+			"refused the saved password",
+		);
+		expect(fake.calls).toHaveLength(calls);
+		expect(reports).toEqual([
+			{ hop: "dest", result: "ok" },
+			{ hop: "dest", result: "refused", reason: "password" },
+		]);
+	});
+
+	test("a session kept in neod reports its login once", async () => {
+		const { driver, reports } = fixture({
+			endpoint: direct(),
+			keep: "neod",
+		});
+		await driver.ensure({ id: ID, target: TARGET });
+		expect(reports).toEqual([{ hop: "dest", result: "ok" }]);
+	});
+
+	test.each([
+		{ expired: "change-request" as const },
+		{ expired: "no-shell" as const },
+	])(
+		"an expired password ($expired) is refused at the login check",
+		async (server) => {
+			const { driver, fake, reports } = fixture({
+				endpoint: direct(),
+				dest: server,
+			});
+			expect(await message(driver.list(TARGET))).toContain(
+				"web-02 asks to change the password of user.",
+			);
+			await message(driver.list(TARGET));
+			expect(fake.calls).toHaveLength(1);
+			expect(reports).toEqual([
+				{ hop: "dest", result: "refused", reason: "change" },
+			]);
+		},
+	);
+
+	test("a server without a shell for commands lets the login through", async () => {
+		const { driver, fake, reports } = fixture({
+			endpoint: direct(),
+			dest: { noShell: true },
+		});
+		await message(driver.list(TARGET));
+		expect(reports).toEqual([{ hop: "dest", result: "ok" }]);
+		expect(checks(fake)).toHaveLength(1);
+	});
+
+	test("too many authentication failures after the password counts as a refusal", async () => {
+		const { driver, fake } = fixture({
+			endpoint: direct(),
+			dest: {
+				after: {
+					stderr:
+						"Received disconnect from 192.168.1.50 port 22:2: Too many authentication failures",
+					code: 255,
+					check: true,
+				},
+			},
+		});
+		expect(await message(driver.list(TARGET))).toContain(
+			"refused the saved password",
+		);
+		await message(driver.list(TARGET));
+		expect(fake.calls).toHaveLength(1);
+	});
+
+	test("two servers behind one jump with a wrong jump password: one try at the jump", async () => {
+		const second = "srv-0c0c0c0c";
+		const { driver, fake, reports } = fixture({
+			jump: { password: "changed on the jump" },
+			others: {
+				[second]: jumped({
+					port: 2022,
+					signIn: password(DEST_PASSWORD, `${second}/1`),
+				}),
+			},
+		});
+		const said = await Promise.all([
+			message(driver.list(TARGET)),
+			message(driver.list(second)),
+		]);
+		for (const text of said)
+			expect(text).toContain("bastion refused the saved password for jumper.");
+		expect(fake.sends()).toHaveLength(1);
+		expect(reports).toEqual([
+			{ hop: "jump", result: "refused", reason: "password" },
+		]);
+	});
 });

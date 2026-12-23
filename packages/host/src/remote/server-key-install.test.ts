@@ -26,6 +26,7 @@ import {
 	leaks,
 	OTHER_HOST_KEY,
 } from "./__fixtures__/askpass-harness.test.support.js";
+import { createLoginGates } from "./login-gate.js";
 import {
 	type InstallServerKeyOptions,
 	installServerKey,
@@ -104,6 +105,7 @@ function install(
 		parentOf: fake.parentOf,
 		baseDir: runs,
 		timeoutMs: 10_000,
+		gates: createLoginGates(),
 		...over,
 	});
 	return { run, fake, runs };
@@ -763,6 +765,7 @@ describe("with a saved password: test, removal and first contact", () => {
 				spawnProcess: fake.spawnProcess,
 				parentOf: fake.parentOf,
 				baseDir: runs,
+				gates: createLoginGates(),
 			},
 		};
 	}
@@ -809,7 +812,7 @@ describe("with a saved password: test, removal and first contact", () => {
 		await expect(removeServerKey(endpoint, COMMENT, deps)).resolves.toBe(
 			"removed",
 		);
-		expect(fake.sends()).toHaveLength(2);
+		expect(fake.sends()).toHaveLength(4);
 	});
 
 	const probe = (deps: ReturnType<typeof setup>["deps"]) =>

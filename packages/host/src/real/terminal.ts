@@ -37,7 +37,10 @@ import { runSsh } from "../remote/run-ssh.js";
 import {
 	checkServerHop,
 	execServerSsh,
+	guardedHop,
 	makeServerSshFiles,
+	noteSshEnded,
+	passServerLogin,
 	ServerSignInError,
 	type ServerSshDeps,
 	type ServerSshFiles,
@@ -47,6 +50,7 @@ import {
 	sshFailureOf,
 } from "../remote/server-ssh.js";
 import { makeSshFiles, parseHostKey, sshOptions } from "../remote/ssh.js";
+import { RemoteError } from "../remote/types.js";
 import {
 	collectBytes,
 	collectScript,
@@ -119,6 +123,8 @@ export interface RealTerminalOptions {
 	) => ChildProcess;
 	/** The parent of a process, for the askpass of a saved password (default: `/proc/<pid>/stat`); a seam for tests. */
 	parentOf?: ServerSshOptions["parentOf"];
+	/** The login gates of the saved passwords (default: those of this process); a seam for tests. */
+	gates?: ServerSshOptions["gates"];
 	/** Where the key files of a box's terminal are made (a private folder inside); `RUNTIME_DIRECTORY`, else the temp folder. */
 	pinnedKeyDir?: string;
 	/**
@@ -395,9 +401,7 @@ export function createRealTerminal(
 	const openIdentity = (ep: Endpoint): Promise<SshFiles> =>
 		ep.server
 			? // a saved server has its own key, pin and (maybe) jump host in one generated config
-				makeServerSshFiles(ep.server.endpoint, options.pinnedKeyDir, {
-					parentOf: options.parentOf,
-				})
+				openServer(ep.server)
 			: ep.pinned
 				? // a box has its own key and its own pin: the vault's key and trusted hosts are not involved
 					makeSshFiles(
@@ -474,6 +478,49 @@ export function createRealTerminal(
 	const nameOf = (server: ResolvedServer) =>
 		server.label ?? server.endpoint.address;
 
+	/** A failure of a saved server in the owner's words; anything else as it is. */
+	function inWords(server: ResolvedServer, error: unknown): unknown {
+		if (!(error instanceof RemoteError)) return error;
+		const { endpoint, jumpLabel } = server;
+		return serverFailureText(error, {
+			name: nameOf(server),
+			address: endpoint.address,
+			port: endpoint.port,
+			user: endpoint.user,
+			jumpName: jumpLabel ?? endpoint.jump?.address,
+			jumpUser: endpoint.jump?.user,
+		});
+	}
+
+	/** What a call to a saved server needs of the driver for its saved passwords. */
+	const signInOf = (server: ResolvedServer) => ({
+		exec,
+		baseDir: options.pinnedKeyDir,
+		parentOf: options.parentOf,
+		gates: options.gates,
+		report: server.report,
+	});
+
+	/** The files of one ssh to a saved server. With a saved password, only after a login with it has worked (D5b). */
+	const loggedIn = (server: ResolvedServer): Promise<void> =>
+		passServerLogin(server.endpoint, signInOf(server)).catch((error) => {
+			throw inWords(server, error);
+		});
+
+	async function openServer(server: ResolvedServer): Promise<ServerSshFiles> {
+		const { endpoint } = server;
+		const { jump } = endpoint;
+		await loggedIn(server);
+		return makeServerSshFiles(
+			{
+				...guardedHop(endpoint, options.gates),
+				...(jump ? { jump: guardedHop(jump, options.gates) } : {}),
+			},
+			options.pinnedKeyDir,
+			{ parentOf: options.parentOf },
+		);
+	}
+
 	/**
 	 * What an ssh of these files that has ended (`code` null: it was ended) is told as; undefined when ssh itself got through. With
 	 * a saved password, what its askpass channel refused counts whatever the status says.
@@ -486,17 +533,10 @@ export function createRealTerminal(
 	): Error | undefined {
 		if (!ep.server || !isServerFiles(files))
 			return code === SSH_FAILED ? sshFailure(ep, stderr) : undefined;
-		const failure = sshFailureOf(hopsOf(ep.server), files, { code, stderr });
-		if (!failure) return undefined;
-		const { endpoint, jumpLabel } = ep.server;
-		return serverFailureText(failure, {
-			name: nameOf(ep.server),
-			address: endpoint.address,
-			port: endpoint.port,
-			user: endpoint.user,
-			jumpName: jumpLabel ?? endpoint.jump?.address,
-			jumpUser: endpoint.jump?.user,
-		});
+		const hops = hopsOf(ep.server);
+		noteSshEnded(hops, signInOf(ep.server), files, { code, stderr });
+		const failure = sshFailureOf(hops, files, { code, stderr });
+		return failure && (inWords(ep.server, failure) as Error);
 	}
 
 	/** `text` as a message may hold it: without a saved password that a server sent back. */
@@ -537,6 +577,7 @@ export function createRealTerminal(
 
 	/** The same under a pseudo-terminal. */
 	function startPty(
+		ep: Endpoint,
 		files: SshFiles,
 		args: string[],
 		size: { cols: number; rows: number },
@@ -552,8 +593,20 @@ export function createRealTerminal(
 		});
 		if (askpass) {
 			let over = false;
-			pty.onExit(() => {
+			// what ssh itself says comes first; what follows is the session's own output
+			let head = "";
+			pty.onData((data) => {
+				if (head.length < 2048)
+					head += Buffer.from(chunkOf(data)).toString("utf8");
+			});
+			pty.onExit(({ exitCode, signal }) => {
 				over = true;
+				// a refusal or a dropped connection counts for the gates, whenever the session ends
+				if (ep.server && isServerFiles(files))
+					noteSshEnded(hopsOf(ep.server), signInOf(ep.server), files, {
+						code: signal ? null : exitCode,
+						stderr: failureLines(head),
+					});
 			});
 			// after the exit the process id may be another's
 			askpass.started(pty.pid, () => {
@@ -688,7 +741,7 @@ export function createRealTerminal(
 					// files of their own for each call: a folder with a saved password is for one ssh
 					const files = await openIdentity(ep);
 					try {
-						await execOn(
+						const result = await execOn(
 							files,
 							sshArgsFor(
 								ep,
@@ -704,6 +757,8 @@ export function createRealTerminal(
 								),
 							),
 						);
+						// a refused password is marked wherever it shows up
+						if (ep.server) failureOf(ep, files, result.code, result.stderr);
 					} finally {
 						await files.dispose();
 					}
@@ -912,6 +967,8 @@ export function createRealTerminal(
 	async function writeServerConf(ep: Endpoint): Promise<void> {
 		const key = ep.target ?? "";
 		if (confWritten.has(key)) return;
+		// a saved password that cannot log in fails the create here, not after a second try
+		if (ep.server) await loggedIn(ep.server);
 		confWritten.add(key);
 		let refused: Error | undefined;
 		try {
@@ -975,10 +1032,8 @@ export function createRealTerminal(
 		const files = await openIdentity(ep);
 		let pty: IPty;
 		try {
-			pty = startPty(files, sshArgsFor(ep, files, true, loginCommand(spec)), {
-				cols: 80,
-				rows: 24,
-			});
+			const args = sshArgsFor(ep, files, true, loginCommand(spec));
+			pty = startPty(ep, files, args, { cols: 80, rows: 24 });
 		} catch (error) {
 			await files.dispose();
 			throw error;
@@ -1122,7 +1177,7 @@ export function createRealTerminal(
 			const files = await openIdentity(ep);
 			let pty: IPty;
 			try {
-				pty = startPty(files, sshArgsFor(ep, files, true, remote), {
+				pty = startPty(ep, files, sshArgsFor(ep, files, true, remote), {
 					cols: attachOptions.cols,
 					rows: attachOptions.rows,
 				});
