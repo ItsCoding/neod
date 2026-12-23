@@ -6,6 +6,7 @@ import { createAuth } from "../auth/sessions.js";
 import { issueSetupToken } from "../auth/setup-token.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
+import { LookStore } from "../look/store.js";
 
 const ORIGIN = "https://neo.test";
 const PASSWORD = "correct horse battery";
@@ -50,7 +51,7 @@ async function setup() {
 		payload: JSON.stringify({ password: PASSWORD }),
 	});
 	const cookie = sessionCookieOf(login.headers["set-cookie"]) as string;
-	return { app, cookie };
+	return { app, cookie, db };
 }
 
 describe("host.info", () => {
@@ -81,6 +82,19 @@ describe("host.info", () => {
 		expect(Number.isInteger(data.uptimeSeconds)).toBe(true);
 		expect(data.uptimeSeconds).toBeGreaterThanOrEqual(0);
 		expect(data.neoVersion).toBe("0.4.2-abc1234");
+	});
+
+	test("adds the name the owner gave this server, and keeps the network name", async () => {
+		const { app, cookie, db } = await setup();
+		new LookStore(db).renameLocal({ name: "Attic", color: "blue" }, "neo-host");
+		const res = await app.inject({
+			method: "GET",
+			url: "/trpc/host.info",
+			headers: { cookie },
+		});
+		const data = res.json().result.data;
+		expect(data.name).toBe("Attic");
+		expect(data.hostname).not.toBe("Attic");
 	});
 
 	test("needs a signed-in session", async () => {

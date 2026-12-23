@@ -1065,6 +1065,7 @@ describe("editing the name and colour of a box", () => {
 		api.boxes.list.query.mockResolvedValue([local, second]);
 		const user = await openEdit();
 		lastClient.setQueryData(["terminal", "targets"], []);
+		lastClient.setQueryData(["host", "info"], { hostname: "neo-host" });
 		api.boxes.list.query.mockResolvedValue([
 			{ ...local, name: "Attic" },
 			second,
@@ -1085,6 +1086,10 @@ describe("editing the name and colour of a box", () => {
 		expect(
 			lastClient.getQueryState(["terminal", "targets"])?.isInvalidated,
 		).toBe(true);
+		// the menu bar and Home name this server from it
+		expect(lastClient.getQueryState(["host", "info"])?.isInvalidated).toBe(
+			true,
+		);
 	});
 
 	it("keeps the dialog and says why when the server refuses", async () => {

@@ -3,14 +3,15 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useId, useState } from "react";
 import { BoxChip, BoxTile } from "@/components/BoxChip";
 import { ColourField } from "@/components/ColourField";
-import { colourMark } from "@/components/colour";
 import { Icon } from "@/components/icons";
+import { TabPreview } from "@/components/TabPreview";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/fields";
 import { targetsKey } from "@/features/terminal/queries";
 import { errorText } from "@/lib/errors";
+import { hostInfoKey } from "@/lib/host";
 import { trpcClient } from "@/lib/trpc";
 import { boxesKey } from "./queries";
 
@@ -80,6 +81,9 @@ export function EditBoxDialog({
 			// every list that names a box reads these; nothing pushes the terminal's targets
 			void queryClient.invalidateQueries({ queryKey: boxesKey });
 			void queryClient.invalidateQueries({ queryKey: targetsKey });
+			// the menu bar and Home name this server from `host.info`
+			if (box.id === "local")
+				void queryClient.invalidateQueries({ queryKey: hostInfoKey });
 		},
 	});
 	const submit = (event: FormEvent) => {
@@ -162,11 +166,11 @@ export function EditBoxDialog({
 					<div className="bx-preview">
 						<BoxChip name={shown} color={color} large />
 						<BoxTile color={color} local={self} />
-						<span className="bx-ptab" {...colourMark(color)}>
-							<Icon name={self ? "server" : "box"} size="sm" />
-							<span className="truncate">{shown}</span>
-							<i />
-						</span>
+						<TabPreview
+							color={color}
+							icon={self ? "server" : "box"}
+							name={shown}
+						/>
 					</div>
 				</div>
 				{save.isError ? (

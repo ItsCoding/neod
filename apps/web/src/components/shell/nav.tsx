@@ -5,16 +5,23 @@ import {
 	useCallback,
 	useContext,
 } from "react";
+import { panelName } from "@/lib/host";
 import { useWindow } from "@/lib/window";
 import { Mark } from "../brand";
 
-/** The host as the shell names it: `hostname · os` from host.info, the browser's own host name until that is known. */
-export const hostLabel = (info?: { hostname: string; os: string }) =>
-	info ? `${info.hostname} · ${info.os}` : location.hostname;
+/** The host as the shell names it: `name · os` from host.info, the browser's own host name until that is known. */
+export const hostLabel = (info?: {
+	name?: string;
+	hostname: string;
+	os: string;
+}) => (info ? `${hostName(info)} · ${info.os}` : location.hostname);
 
-/** Just the name of the host (the top bar label); the operating system goes into its tooltip. */
-export const hostName = (info?: { hostname: string }) =>
-	info ? info.hostname : location.hostname;
+/**
+ * Just the name of the host (the top bar label): the one the owner gave this server, else its host name. The operating system
+ * goes into its tooltip.
+ */
+export const hostName = (info?: { name?: string; hostname: string }) =>
+	info ? panelName(info) : location.hostname;
 
 const isMac = () => /Mac|iPhone|iPad/.test(navigator.platform);
 /** The command-menu modifier as shown to the user. */
