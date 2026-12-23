@@ -426,6 +426,35 @@ describe("publishing: the internal name", { timeout: 30_000 }, () => {
 		expect(stackRoutes()[0]?.auth).toBe("neo");
 	});
 
+	test("a name that asks for sign-in with neod is not opened by an edit, switched on or off", async () => {
+		await make("blog");
+		await addName("blog");
+		await deployed("blog");
+		await waitFor(() => stackRoutes().length === 1, "the route");
+		const id = h.service.store.byName("blog")?.id ?? "";
+		const slot = await nameId("blog");
+		const stored = () => publishing.routes.exposure(id, slot)?.auth;
+		await publishing.setAuth(id, slot, "login");
+
+		// what the name dialog sends for an address it does not know
+		await expect(editName("blog", { auth: "none" })).rejects.toThrow(
+			/sign-in with neod/,
+		);
+		await expect(publishing.setAuth(id, slot, "none")).rejects.toThrow(
+			/sign-in with neod/,
+		);
+		expect(stored()).toBe("login");
+		expect(stackRoutes()[0]?.auth).toBe("login");
+
+		await editName("blog", { enabled: false });
+		await expect(
+			editName("blog", { enabled: true, auth: "none" }),
+		).rejects.toThrow(/sign-in with neod/);
+		await editName("blog", { enabled: true });
+		expect(stored()).toBe("login");
+		await waitFor(() => stackRoutes()[0]?.auth === "login", "the route");
+	});
+
 	test("a stack created with an internal address (the wizard) has it as its first name, with the defaults, and it is put at the first deploy", async () => {
 		await h.service.create(
 			inlineInput("wizard", {
@@ -1461,9 +1490,9 @@ describe("tunnelInput for machine names", { timeout: 30_000 }, () => {
 				};
 			};
 		};
-		return loaded.apps?.http?.servers?.tunnel?.routes?.find((r) =>
-			r.match?.some((m) => m.host?.includes(host)),
-		)?.handle?.find((h) => h.upstreams)?.upstreams?.[0]?.dial;
+		return loaded.apps?.http?.servers?.tunnel?.routes
+			?.find((r) => r.match?.some((m) => m.host?.includes(host)))
+			?.handle?.find((h) => h.upstreams)?.upstreams?.[0]?.dial;
 	};
 
 	/** What `Publishing.machineRoute` does: the pure function of the row, the machine and the gateway's policy. */

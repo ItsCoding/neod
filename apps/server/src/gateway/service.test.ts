@@ -839,6 +839,28 @@ describe("route auth and custom app routes (Desktop view)", () => {
 		});
 	});
 
+	test("`login` is served behind the check like desktop-only, and narrowing to it fails visibly too", async () => {
+		const { gateway } = await configured();
+		const r = await gateway.putRoute({
+			owner: STACK("a"),
+			label: "notes",
+			upstream: UPSTREAM,
+		});
+		const load = caddy.load.bind(caddy);
+		caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		await expect(gateway.setRouteAuth(r.id, "login")).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+			message: expect.stringContaining("still open"),
+		});
+		caddy.load = load;
+		await gateway.apply({ force: true });
+		expect(
+			JSON.stringify(await loadedRoute("notes.lab.example.test")),
+		).toContain("handle_response");
+	});
+
 	test("the panel origins that may frame: the panel's own, plus published names of the same site, nothing else", async () => {
 		let extra: string[] = [];
 		const { gateway } = setup({ extraPanelOrigins: () => extra });

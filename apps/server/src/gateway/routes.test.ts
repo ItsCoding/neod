@@ -196,3 +196,35 @@ describe("RouteStore slots", () => {
 		expect(routes.allOf("stack", "none")).toEqual([]);
 	});
 });
+
+describe("RouteStore and an address that asks for sign-in with neod", () => {
+	const put = (
+		routes: RouteStore,
+		over: Partial<Parameters<RouteStore["put"]>[0]> = {},
+	) =>
+		routes.put({
+			owner: stack("wiki"),
+			label: "wiki",
+			upstream: UPSTREAM,
+			access: ACCESS,
+			...over,
+		});
+
+	test("`none` never replaces `login`, so an edit that only knows open or desktop-only cannot open it", () => {
+		const routes = store();
+		const { id } = put(routes, { auth: "login" });
+		expect(() => routes.setAuth(id, "none")).toThrow(/sign-in with neod/);
+		expect(() => put(routes, { auth: "none", label: "wiki2" })).toThrow(
+			/sign-in with neod/,
+		);
+		expect(routes.list()).toMatchObject([{ label: "wiki", auth: "login" }]);
+	});
+
+	test("moved without a choice it keeps `login`, and it can be made desktop-only", () => {
+		const routes = store();
+		const { id } = put(routes, { auth: "login" });
+		expect(put(routes, { label: "wiki2" }).auth).toBe("login");
+		expect(routes.setAuth(id, "neo").auth).toBe("neo");
+		expect(routes.setAuth(id, "none").auth).toBe("none");
+	});
+});

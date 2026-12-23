@@ -416,9 +416,9 @@ export class Gateway implements GatewayService {
 			throw new NeoError("INVALID", "That route access is not valid");
 		const route = this.store.setAuth(id, parsed.data);
 		const applied = await this.apply();
-		// Narrowing must not claim success while Caddy still serves the app openly. The stored choice stays `neo` (the safe
+		// Narrowing must not claim success while Caddy still serves the app openly. The stored choice stays (the safe
 		// direction: the next successful apply puts it in place); the caller is told it is not live yet.
-		if (parsed.data === "neo" && !applied.ok)
+		if (parsed.data !== "none" && !applied.ok)
 			throw new NeoError(
 				"UNAVAILABLE",
 				`Saved, but the gateway could not apply it yet, so the app is still open: ${applied.message ?? "Caddy did not load the configuration"}`,

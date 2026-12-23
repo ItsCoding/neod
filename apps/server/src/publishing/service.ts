@@ -27,7 +27,11 @@ import {
 	stackExposure,
 	stackPendingChange,
 } from "../db/schema.js";
-import { labelHolders, sameOwner } from "../gateway/routes.js";
+import {
+	assertStaysProtected,
+	labelHolders,
+	sameOwner,
+} from "../gateway/routes.js";
 import type { GatewayService } from "../gateway/service.js";
 import { stackHref } from "../stacks/attention.js";
 import type { ProxyIpam } from "../stacks/ipam.js";
@@ -534,6 +538,8 @@ export class Publishing {
 	async updateInternal(input: InternalUpdateInput): Promise<Exposure> {
 		const row = this.require(input.name);
 		const previous = this.nameRow(row.id, input.id);
+		// before anything is written: a name that is switched off has no route that would refuse it later
+		assertStaysProtected(previous.auth, input.auth);
 		const next = {
 			label: input.label ?? previous.label,
 			service: input.service ?? previous.service,

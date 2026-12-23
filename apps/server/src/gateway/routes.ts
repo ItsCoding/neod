@@ -95,6 +95,21 @@ function rowToRoute(row: typeof gatewayRoute.$inferSelect): GatewayRoute {
 	});
 }
 
+/**
+ * An address that asks for sign-in with neod (`login`) is never opened by a plain `none`: a dialog that knows only open and
+ * desktop-only sends `none` for it. Making it desktop-only stays possible.
+ */
+export function assertStaysProtected(
+	stored: string,
+	wanted: RouteAuth | undefined,
+): void {
+	if (stored === "login" && wanted === "none")
+		throw new NeoError(
+			"INVALID",
+			"This address asks for sign-in with neod, so it cannot be opened to everyone from here. Make it desktop-only first, then open it.",
+		);
+}
+
 /** The `gateway_route` table: one route per owner and slot, one owner and slot per label. */
 export class RouteStore {
 	constructor(
@@ -184,6 +199,7 @@ export class RouteStore {
 			)
 			.get();
 		if (existing) {
+			assertStaysProtected(existing.auth, wanted);
 			const auth = wanted ?? existing.auth;
 			this.db
 				.update(gatewayRoute)
@@ -235,6 +251,7 @@ export class RouteStore {
 				"INVALID",
 				"The VS Code server is only reachable through the neod desktop; that cannot be changed",
 			);
+		assertStaysProtected(existing.auth, auth);
 		const updatedAt = this.clock();
 		this.db
 			.update(gatewayRoute)
