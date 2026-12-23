@@ -210,6 +210,11 @@ describe("SettleMoveDialog", () => {
 				}) as HTMLInputElement
 			).checked,
 		).toBe(true);
+		// ticked, its line says only what it is: the risk stands above the choice
+		expect(
+			screen.getByText("It is offline now, and neod cannot see it."),
+		).toBeTruthy();
+		expect(screen.queryByText(/mv-1 may still run there/)).toBeNull();
 		mocks.settle.mockResolvedValue({ message: "done" });
 		await user.click(screen.getByRole("button", { name: "Settle this move" }));
 		expect(mocks.settle).toHaveBeenCalledWith(

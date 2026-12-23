@@ -778,8 +778,9 @@ describe("what the refusals say", () => {
 		};
 		const { jobId } = await m.move();
 		await m.rig.jobs.ended(jobId);
+		// the end of the message, where what to do stands
 		expect(m.rig.jobs.get(jobId)?.message).toMatch(
-			/Put the files back in \/var\/lib\/libvirt on box 1 and neod tries again$/,
+			/Put the files back.*and neod tries again\. "Settle this move" on Home ends the move and keeps the files$/,
 		);
 	});
 });
@@ -994,7 +995,7 @@ describe("a definition of the original by hand beside the copy", () => {
 		const view = await goBackJob();
 		expect(view?.state).toBe("failed");
 		expect(view?.message).toMatch(
-			/defined on box 1 too, and neod deletes neither while the files differ/,
+			/defined on box 1 too: if it ran there since the move, settle it on Home first, then go back/,
 		);
 		expect(await m.dst.get(MV)).not.toBeNull();
 		expect(rowOf().state).toBe("kept");
@@ -1069,12 +1070,12 @@ describe("taking a move back where the files cannot be trusted or the helper is 
 		await expect(recovery.recover(rowOf())).rejects.toThrow(
 			/may be the only copy/,
 		);
-		// Home says all of it, and nothing about a button that is not there; both define it, so no file is to be copied anywhere
+		// Home says all of it; both define it, so no file is to be copied anywhere
 		const detail = recovery.attention()[0]?.detail;
 		expect(detail).toMatch(
-			/mv-1 is defined on box 1 too, and neod deletes neither while the files differ/,
+			/mv-1 is defined on box 1 too: "Settle this move" on Home lets you choose the one to keep/,
 		);
-		expect(detail).not.toMatch(/settle|Put the files back/i);
+		expect(detail).not.toMatch(/Put the files back/i);
 		// an empty file is written down whoever defined the original: a start there would hide it
 		expect(m.rig.machines.originals.facts(m.uuid)).toMatchObject({
 			lost: ["tpm"],
@@ -1159,7 +1160,7 @@ describe("the original was put back and has been started since", () => {
 		m.srcHelper.state.set(m.uuid, FRESH);
 		const message = await said();
 		expect(message).toMatch(
-			/mv-1 is defined on box 1, and its files there are not the ones that were moved\. If it was started there since, that is right: it is the current machine and nothing needs to be done\. Do not copy older UEFI or TPM files over its files\. What was copied stays on box 2$/,
+			/mv-1 is defined on box 1, and its files there are not the ones that were moved\. If it was started there since, that is right: it is the current machine and nothing needs to be done\. Do not copy older UEFI or TPM files over its files\. What was copied stays on box 2\. "Settle this move" on Home ends the move and keeps them$/,
 		);
 		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
 	});
@@ -1211,7 +1212,7 @@ describe("taking a move back while both boxes define the machine", () => {
 			(error: unknown) => (error as Error).message,
 		);
 		expect(message).toMatch(
-			/box 2 could not clear.*box 1 defines mv-1 too, so neod deletes neither/,
+			/box 2 could not clear.*box 1 defines mv-1 too: settle it on Home first/,
 		);
 		expect(message).not.toMatch(/[Dd]elete mv-1 on box 2/);
 		expect(await m.dst.get(MV)).not.toBeNull();

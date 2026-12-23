@@ -491,20 +491,30 @@ describe("a kept original", () => {
 });
 
 describe("a move that was interrupted", () => {
-	it("is a plain banner with the server's text and no settle step", async () => {
-		const item: AttentionItem = {
-			id: `machine-move:${UUID}`,
-			level: "warn",
-			title: `The move of ${DEBIAN.name} is not finished`,
-			detail: "A box is away. neod finishes the move when both boxes answer.",
-			href: "/machines",
-			action: "settle-move",
-		};
+	const item: AttentionItem = {
+		id: `machine-move:${UUID}`,
+		level: "warn",
+		title: `The move of ${DEBIAN.name} is not finished`,
+		detail: "A box is away. neod finishes the move when both boxes answer.",
+		href: "/machines",
+		action: "settle-move",
+	};
+
+	it("is a banner with the server's text and the button that settles it", async () => {
+		const user = userEvent.setup();
 		mocks.attention.mockResolvedValue([item]);
 		renderPage();
 		expect(await screen.findByText(item.title)).toBeTruthy();
 		expect(screen.getByText(item.detail)).toBeTruthy();
-		expect(screen.queryByRole("button", { name: /Settle/ })).toBeNull();
+		await user.click(screen.getByRole("button", { name: "Settle this move…" }));
+		expect(await screen.findByRole("dialog")).toBeTruthy();
+	});
+
+	it("is an error for a machine that runs and is defined twice", async () => {
+		mocks.attention.mockResolvedValue([{ ...item, level: "error" }]);
+		renderPage();
+		const banner = (await screen.findByText(item.title)).closest(".banner");
+		expect(banner?.className).toMatch(/banner-error/);
 	});
 });
 

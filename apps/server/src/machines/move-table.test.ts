@@ -10,30 +10,15 @@ import {
 	restartedRecovery,
 	TPM,
 } from "./move-rig.js";
-import {
-	type FirstBox,
-	type Here,
-	sayCopy,
-	sayOriginal,
-	wayOut,
-} from "./move-says.js";
+import { type FirstBox, sayCopy, sayOriginal } from "./move-says.js";
 import { envFor } from "./move-start.js";
 
 // The state table of a move that does not end by itself: where the machine is defined × what the first box still has of the UEFI and TPM
 // files × whether the original has run since × which box answers. For each state: what neod may delete, what it writes down, and the one
-// sentence for the owner, with the button that settles a move switched off and on. The files that were moved wait on box 2 in every row.
-
-const approved = vi.hoisted(() => ({ value: false }));
-vi.mock("@neo/shared", async (original) => ({
-	...(await original<typeof import("@neo/shared")>()),
-	get SETTLE_APPROVED() {
-		return approved.value;
-	},
-}));
+// sentence for the owner. The files that were moved wait on box 2 in every row.
 
 let m: MoveRig;
 afterEach(async () => {
-	approved.value = false;
 	await m?.dispose();
 });
 
@@ -167,12 +152,9 @@ describe("defined on box 1, started after neod put it back", () => {
 				expect(detail).toMatch(said);
 				expect(detail).not.toMatch(FINE);
 				expect(detail).not.toMatch(/put the files/i);
+				expect(detail).toMatch(/"Settle this move" on Home ends the move/);
 				kept();
 			}
-			approved.value = true;
-			const detail = await home();
-			expect(detail).toMatch(said);
-			expect(detail).toMatch(/"Settle this move" on Home ends the move/);
 		},
 	);
 
@@ -191,9 +173,7 @@ describe("defined on box 1, started after neod put it back", () => {
 		expect(detail).toMatch(
 			/If it was started there since, that is right: it is the current machine and nothing needs to be done/,
 		);
-		expect(detail).toMatch(
-			/This notice stays until the step that ends the move is in the panel$/,
-		);
+		expect(detail).toMatch(/"Settle this move" on Home ends the move/);
 		kept();
 		// it runs: box 2 is still failing, so the move is tried again; then it is over
 		await m.src.power(MV, "start");
@@ -304,7 +284,7 @@ describe("defined on both boxes by hand", () => {
 		const row = rowOf();
 		if (!row) throw new Error("no row");
 		await expect(goBack(envFor(m.startDeps, row), row)).rejects.toThrow(
-			/neod deletes neither/,
+			/settle it on Home first/,
 		);
 		expect(facts()).toMatchObject({ lost: ["tpm"], gone: ["tpm"] });
 	});
@@ -432,16 +412,15 @@ const LOOKS: (FirstBox & { id: First | "changed, whole before" })[] = [
 	},
 ];
 
-describe.each(BOOLS)("every sentence (approved: %s)", (value) => {
-	const all = () => {
-		approved.value = value;
-		return LOOKS.flatMap((look) =>
+describe("every sentence", () => {
+	const all = () =>
+		LOOKS.flatMap((look) =>
 			// a start after the loss: the files are there, and what was seen stays
 			[look, { ...look, nothingNewer: false }].flatMap((first) => [
 				...BOOLS.map((running) => ({
 					first,
 					running,
-					text: sayOriginal({ ...NAMES, running }, first).text,
+					text: sayOriginal({ ...NAMES, running }, first),
 				})),
 				...BOOLS.map((both) => ({
 					first,
@@ -450,7 +429,6 @@ describe.each(BOOLS)("every sentence (approved: %s)", (value) => {
 				})),
 			]),
 		);
-	};
 
 	test("advises older files only where nothing newer can be", () => {
 		for (const { first, running, text } of all())
@@ -468,63 +446,8 @@ describe.each(BOOLS)("every sentence (approved: %s)", (value) => {
 			}
 	});
 
-	test("names the button only when it is there, and fits on Home with normal names", () => {
-		for (const { text } of all()) {
-			expect(/settle/i.test(text), text).toBe(value);
-			if (!value)
-				expect(
-					`neod could not finish this move by itself. ${text}.`.length,
-					text,
-				).toBeLessThanOrEqual(500);
-		}
-	});
-});
-
-describe("a box that is gone for good", () => {
-	const RESTORE = /restore the last backup/;
-	const say = (state: OriginalState, firstGone: boolean, here: Here) =>
-		wayOut({
-			name: MV,
-			state,
-			firstGone,
-			lost: firstGone ? "box 1" : "box 2",
-			left: firstGone ? "box 2" : "box 1",
-			here,
-			gone: [],
-		});
-	const STATES = [
-		"copying",
-		"moving",
-		"undoing",
-		"kept",
-		"going-back",
-		"deleting",
-	] as const;
-
-	test.each(
-		STATES.flatMap((s) => BOOLS.map((firstGone) => [s, firstGone] as const)),
-	)(
-		"%s, first box gone: %s: a backup is the first advice only when the machine is on no box that is left",
-		(state, firstGone) => {
-			expect(say(state, firstGone, "none")).toMatch(
-				/^If box \d is gone for good: restore the last backup/,
-			);
-			expect(say(state, firstGone, "running")).not.toMatch(RESTORE);
-			expect(say(state, firstGone, "off")).not.toMatch(
-				/^If box \d is gone for good: restore/,
-			);
-			const unknown = say(state, firstGone, "unknown");
-			expect(unknown).not.toMatch(/defined|affected|disks|restore/);
-		},
-	);
-
-	test("a start is named only where neod allows it", () => {
-		expect(say("moving", false, "off")).toMatch(/can be started there/);
-		expect(say("moving", true, "off")).toMatch(/neod does not start it/);
-		// the disks of an original that was being deleted may be gone
-		expect(say("deleting", false, "off")).not.toMatch(/can be started/);
-		expect(say("deleting", true, "off")).toBe(
-			"If box 1 is gone for good: mv-1 on box 2 is not affected, and the step that clears its kept original is not in the panel yet",
-		);
+	test("names the button", () => {
+		for (const { text } of all())
+			expect(text).toMatch(/"Settle this move" on Home|settle it on Home/);
 	});
 });

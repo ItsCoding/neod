@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Duplex, PassThrough } from "node:stream";
 import type { BoxSession, BoxTransport } from "@neo/host";
 import type { AgentHello } from "@neo/shared";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createAgentOps, hashMachineId, readBoxInfo } from "../agent/ops.js";
 import { runAgentSession } from "../agent/session.js";
 import { runMigrations } from "../db/migrate.js";
@@ -26,17 +26,6 @@ import {
 	PLANNED_OFFLINE_MS,
 } from "./service.js";
 import { BoxStore, type StoredBox } from "./store.js";
-
-const approved = vi.hoisted(() => ({ value: false }));
-vi.mock("@neo/shared", async (original) => ({
-	...(await original<typeof import("@neo/shared")>()),
-	get SETTLE_APPROVED() {
-		return approved.value;
-	},
-}));
-afterEach(() => {
-	approved.value = false;
-});
 
 // The box service over `BoxConnection`s that talk to a real agent session (the agent's own code) through in-memory streams, so a
 // box can be switched off and on, refuse, or answer another release, with no process and no ssh.
@@ -649,13 +638,8 @@ describe("remove", () => {
 		"remove is refused in the app while the box has machines, through the wiring",
 	);
 
-	/** The refusal of a removal for a box that is online or away, with either value of the settle switch. */
-	async function refusal(
-		online: boolean,
-		settle: boolean,
-		kept = true,
-	): Promise<string> {
-		approved.value = settle;
+	/** The refusal of a removal for a box that is online or away. */
+	async function refusal(online: boolean, kept = true): Promise<string> {
 		const r = rig({ movesOn: () => [{ name: "mv-1", kept }] });
 		const row = seed(r);
 		r.box.up = online;
@@ -673,42 +657,23 @@ describe("remove", () => {
 	const NAMES =
 		"The move of mv-1 names box 2: an original is kept there or a move is not finished.";
 
-	test.each([false, true])(
-		"is refused while a kept original names a box that is online, and says where the way out is (approved: %s)",
-		async (settle) => {
-			expect(await refusal(true, settle)).toBe(
-				`${NAMES} First go back or delete the original of mv-1`,
-			);
-		},
-	);
+	test("is refused while a kept original names a box that is online, and says where the way out is", async () => {
+		expect(await refusal(true)).toBe(
+			`${NAMES} First go back or delete the original of mv-1`,
+		);
+	});
 
-	test.each([
-		[false, ""],
-		[true, ', and "Settle this move" there ends it when neod cannot'],
-	])(
-		"a move that is not finished can neither go back nor lose its original: only Home is named (approved: %s)",
-		async (settle, button) => {
-			expect(await refusal(true, settle, false)).toBe(
-				`${NAMES} First let the move of mv-1 finish (Home says what it waits for${button})`,
-			);
-		},
-	);
+	test("a move that is not finished can neither go back nor lose its original: Home and its button are named", async () => {
+		expect(await refusal(true, false)).toBe(
+			`${NAMES} First let the move of mv-1 finish (Home says what it waits for, and "Settle this move" there ends it when neod cannot)`,
+		);
+	});
 
-	test.each([
-		[
-			false,
-			"box 2 cannot be removed while this is open. It is not connected: once it is, go back or delete the original of mv-1. The step that ends this for a box that is gone for good is not in the panel yet",
-		],
-		[
-			true,
-			'box 2 cannot be removed while this is open. It is not connected. If box 2 is gone for good, use "Settle this move" on Home; for a finished move it is offered once the box has been away for a day',
-		],
-	])(
-		"a box that is away: no way that needs it is offered as if it worked now (approved: %s)",
-		async (settle, rest) => {
-			expect(await refusal(false, settle)).toBe(`${NAMES} ${rest}`);
-		},
-	);
+	test("a box that is away: no way that needs it is offered as if it worked now", async () => {
+		expect(await refusal(false)).toBe(
+			`${NAMES} box 2 cannot be removed while this is open. It is not connected. If box 2 is gone for good, use "Settle this move" on Home; for a finished move it is offered once the box has been away for a day`,
+		);
+	});
 
 	test("is refused while machines are listed on the box, unless they are forgotten", async () => {
 		const r = rig({ machinesOn: () => 2 });

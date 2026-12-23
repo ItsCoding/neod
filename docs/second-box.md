@@ -276,16 +276,23 @@ All of this is there only with a second box.
   left (the original on the first box no longer has what was moved). The button waits while neod looks. When neod cannot look, the
   dialog says so, and typing the machine's name stands for your own look. A restore that leaves the UEFI and TPM state alone says
   nothing about it.
-- **A move that neod cannot finish by itself** is shown on Home and in the Machines app with what neod says about it. The panel has
-  no button that settles it yet; neod tries again every five minutes and when a box comes back.
-- **A box that is gone for good.** When a box has been away for a day, Home says what works without it. neod asks the box that is left
-  first. When the machine is defined there, Home says so, and whether it can be started; a machine whose move was over is not
-  affected at all, also while its original was being deleted. Only when it is not defined there the advice is to restore the last
-  backup of the machine as a new machine **under another name** on the box that is left. The original's disks stay where they are,
-  and the panel cannot bring the original back yet. The restore goes to the box the dialog shows, and the result names it; a box
-  that is away is refused (a request to the API that names no box goes to this server then, and the answer says so). Removing
-  the box is refused while a move or a kept original names it; the step that ends that for a box that is gone is not in the panel
-  yet. A move that is not finished refuses a restore over the machine, never a restore under another name.
+- **A move that neod cannot finish by itself** is shown on Home and in the Machines app with what neod says about it and
+  **Settle this move…**. neod also tries again every five minutes and when a box comes back.
+- **Settle this move** shows what neod sees on each box and what settling would do, and deletes no disk. It closes the move
+  (the machine is on the other box, the original stays kept), forgets it (the machine is where it is), or defines the original
+  again from what was kept. A machine that both boxes define gets one button per box: the other one is shut down the normal way
+  first if it runs, and only its definition is removed. It asks for the password, and it refuses when what neod sees is no longer
+  what you read.
+- **A box that does not answer** is not guessed about. When it is offline you can say it is gone for good: neod then decides from
+  the other box alone, after telling what you risk if the box was only cut off (the machine may still run there; if it comes back,
+  the machine is on both boxes, neod starts neither, and Home asks which one to keep). For a move that was finished, Home offers
+  this once the box has been away for a day. Removing the box is refused while a move or a kept original names it, so settle
+  first. A move that is not finished refuses a restore over the machine, never a restore under another name.
+- **A move neod ends by itself after all.** When clearing the other box failed for a moment, neod puts the original back and
+  keeps the move open. When you start the machine before that box is well again, its UEFI and TPM files differ from the ones that
+  were moved. neod still ends the move when it is certain: the files were the moved ones when neod put the original back, the
+  machine runs there now, both boxes answer, and the other box has nothing but copies (no definition of it, no UEFI or TPM file
+  written there, no disk written since it was checked). In every other case it stays a question for you.
 
 **Before anything stops** the panel checks, and refuses with what to change: both boxes online and on one release; the machine
 running or stopped (not paused, no saved state, no snapshots); every disk in the machine storage and none on a base image, no
@@ -326,8 +333,8 @@ libvirt removes the partial copy and starts the machine again. A failure after i
 and the original is defined again. A failure when the machine is already on the other box leaves both copies and says so (the move
 is done, the original is kept). When a box is away, nothing is started on either box until both answer. The panel decides by what
 the two boxes say (which machine is defined, which disk is stored), never by what it was told last, and after a restart or a power
-cut it carries every unfinished move to its end, or takes it back, by the same facts. Home lists a move that cannot be settled
-(a machine defined on both boxes, which neod leaves alone).
+cut it carries every unfinished move to its end, or takes it back, by the same facts. Home lists a move it cannot end by itself,
+such as a machine defined on both boxes, which neod leaves alone until you settle it.
 
 **The last copy of the UEFI and TPM files is never deleted.** A move only copies them, so the first box normally still has them.
 The move notes the checksum of each file it copied. Once the original has left the first box, its files there must be exactly the ones
@@ -343,7 +350,8 @@ autostart. Put the files back (the UEFI variables are `/var/lib/libvirt/qemu/nvr
 files over newer ones. neod writes down what it finds on the first box before a start can hide it, and the message follows that:
 
 - the files were the ones that were moved when neod put the original back, and differ now: a start changed them. The original is the
-  current machine and nothing needs to be done; what was copied stays on the other box.
+  current machine and nothing needs to be done. Once it runs, neod ends the move itself (see above); until then what was copied
+  stays on the other box.
 - a file was missing or empty there at any look: what a start made there is new and empty. The state that was moved is on the other box
   and may be the only copy. Do not delete it there, and keep the recovery key of encrypted disks ready.
 - neod cannot tell which of the two it was: the message says that, copy nothing over the files and delete nothing on the other box.

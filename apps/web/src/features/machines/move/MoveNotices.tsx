@@ -1,6 +1,10 @@
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { useAttention } from "@/features/home/AttentionCard";
+import {
+	SettleMoveButton,
+	useSettleMove,
+} from "@/features/home/SettleMoveDialog";
 import { formatDateTime } from "@/lib/format";
 import { useMoveJobs } from "./queries";
 import type { Moves } from "./useMoves";
@@ -20,6 +24,7 @@ export function MoveNotices({
 	const { boxes, originals } = moves;
 	const jobs = useMoveJobs(boxes.multi);
 	const attention = useAttention({ enabled: boxes.multi });
+	const settle = useSettleMove();
 	if (!boxes.multi) return null;
 	const name = (id: string) => boxes.byId.get(id)?.name ?? "the other box";
 	const running = (jobs.data ?? []).filter(
@@ -38,7 +43,8 @@ export function MoveNotices({
 					o.state === "kept",
 			)
 		: undefined;
-	if (running.length === 0 && stuck.length === 0 && !kept) return null;
+	if (running.length === 0 && stuck.length === 0 && !kept && !settle.isOpen)
+		return null;
 
 	return (
 		<div className="mch-mv-notices">
@@ -71,7 +77,16 @@ export function MoveNotices({
 				);
 			})}
 			{stuck.map((item) => (
-				<Banner key={item.id} kind="warn" title={item.title}>
+				<Banner
+					key={item.id}
+					kind={item.level === "error" ? "error" : "warn"}
+					title={item.title}
+					action={
+						item.action === "settle-move" ? (
+							<SettleMoveButton onClick={() => settle.open(item.id)} />
+						) : undefined
+					}
+				>
 					{item.detail}
 				</Banner>
 			))}
@@ -113,6 +128,7 @@ export function MoveNotices({
 						: ""}
 				</Banner>
 			) : null}
+			{settle.dialog}
 		</div>
 	);
 }

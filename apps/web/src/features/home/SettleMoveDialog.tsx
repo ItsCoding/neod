@@ -13,6 +13,30 @@ import { attentionKey } from "./AttentionCard";
 export const moveUuidOf = (itemId: string): string =>
 	itemId.slice("machine-move:".length);
 
+/** The way into the dialog, on Home and in Machines. */
+export function SettleMoveButton({ onClick }: { onClick: () => void }) {
+	return (
+		<Button size="sm" onClick={onClick}>
+			Settle this move…
+		</Button>
+	);
+}
+
+/**
+ * The open dialog of a list of notices. It is held by the list, not by the notice it was opened from: settling takes that notice away,
+ * and the dialog still has to say what was done.
+ */
+export function useSettleMove() {
+	const [uuid, setUuid] = useState<string>();
+	return {
+		isOpen: uuid !== undefined,
+		open: (itemId: string) => setUuid(moveUuidOf(itemId)),
+		dialog: uuid ? (
+			<SettleMoveDialog uuid={uuid} onClose={() => setUuid(undefined)} />
+		) : null,
+	};
+}
+
 /**
  * "Settle this move": a move that cannot finish by itself. It shows what neod sees on each box and what settling does about it, in
  * plain words, and it deletes nothing. A box that does not answer and is offline can be called gone for good: neod then decides from
@@ -64,7 +88,11 @@ export function SettleMoveDialog({
 			);
 			setDone(out.message);
 			void queryClient.invalidateQueries({ queryKey: attentionKey });
-			void queryClient.invalidateQueries({ queryKey: ["machines"] });
+			// (not the plan on the screen: the result is said under the title it was read with)
+			void queryClient.invalidateQueries({
+				queryKey: ["machines"],
+				predicate: (query) => query.queryKey[1] !== "moveSettlePlan",
+			});
 		} catch (cause) {
 			setError(errorText(cause));
 			void plan.refetch();
@@ -163,7 +191,12 @@ export function SettleMoveDialog({
 							<Checkbox
 								key={a.box}
 								label={`${a.label} is gone for good`}
-								desc={`It is offline now, and neod cannot see it. neod then decides from the other box alone. If ${a.label} is only unreachable, ${data.name} may still run there; if it comes back, ${data.name} is on both boxes, neod starts neither, and Home asks you which one to keep. What is only on ${a.label} is not on the other box.`}
+								// once it is ticked, the warning above the choice says what that risks
+								desc={
+									lost?.box === a.box
+										? "It is offline now, and neod cannot see it."
+										: `It is offline now, and neod cannot see it. neod then decides from the other box alone. If ${a.label} is only unreachable, ${data.name} may still run there; if it comes back, ${data.name} is on both boxes, neod starts neither, and Home asks you which one to keep. What is only on ${a.label} is not on the other box.`
+								}
 								checked={lost?.box === a.box}
 								onChange={(event) =>
 									setLost(
