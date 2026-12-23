@@ -137,7 +137,7 @@ server; when that does not work, neod says which line to remove.
 ## What is refused
 
 - The Assistant and API tokens have no access to saved servers, and no tool of theirs takes one.
-- Zip, unzip, copy, search and the folder size are not offered for files on a saved server. neod serves those files over SFTP (`docs/files-browser.md`, "Files on a saved server"); the screens for them follow.
+- Zip, unzip, copy, search and the folder size are not offered for files on a saved server. neod serves those files over SFTP and the Files app shows them (`docs/files-browser.md`, "Files on a saved server").
 - "Open in VS Code", the Claude chat view and its plugin are not offered for a session on a saved server.
 
 Saved servers follow the "Terminals and consoles" row of the network access rules, and the terminal's transport rule. Adding or
