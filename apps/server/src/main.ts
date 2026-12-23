@@ -13,6 +13,7 @@ import { FeatureId, FILES } from "@neo/shared";
 import { z } from "zod";
 import { seedMockHistory } from "./activity/procs/mock-seed.js";
 import { createApp } from "./app.js";
+import { featuresWithAppLogin, nameOwnerPerson } from "./app-login/ground.js";
 import { mockPasskeyRpId } from "./auth/passkeys.js";
 import { createAuth } from "./auth/sessions.js";
 import { createCatchUpGate } from "./catchup.js";
@@ -347,9 +348,15 @@ const mockUpdate =
 				return { update, running, base };
 			})()
 		: undefined;
-const { features, unknown: unknownFeatures } = parseFeatureList(
+const { features: listedFeatures, unknown: unknownFeatures } = parseFeatureList(
 	env.NEO_FEATURES,
 );
+// app-login stays off while an app holds the name of its sign-in host; the warning is logged with the others below
+const { features, warning: appLoginWarning } = featuresWithAppLogin(
+	db,
+	listedFeatures,
+);
+nameOwnerPerson(db, env.NEO_LOGIN_USER, Date.now());
 // Mock host only (the guard is inside): 7 scripted days for Activity > Processes > History.
 seedMockHistory(db, { host: env.NEO_HOST, features, now: Date.now() });
 // The file browser. On the real host two systemd socket units serve it, each starting a helper per connection: the
@@ -663,6 +670,7 @@ if (stateLockConfigError !== null) {
 	);
 }
 
+if (appLoginWarning) app.log.warn(appLoginWarning);
 if (unknownFeatures.length > 0) {
 	app.log.warn(
 		`NEO_FEATURES names ids this release does not know, ignored: ${unknownFeatures.join(", ")}`,
