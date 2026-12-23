@@ -1,10 +1,17 @@
-import type { DockerDriver, VolumeRecord, VolumeSpec } from "@neo/host";
+import type {
+	BoxedDocker,
+	DockerDriver,
+	VolumeRecord,
+	VolumeSpec,
+} from "@neo/host";
 import {
+	type BoxId,
 	type DockerVolume,
 	NeoError,
 	type StackName,
 	type VolumeCreateInput,
 } from "@neo/shared";
+import { driverOf, otherBox } from "./box-of.js";
 
 const SIZE_TTL_MS = 5 * 60_000;
 const SYSTEM_LABELS = {
@@ -14,6 +21,7 @@ const SYSTEM_LABELS = {
 
 export interface VolumeHost {
 	docker: DockerDriver;
+	boxes?: BoxedDocker;
 	clock: () => number;
 	/**
 	 * The spec of an NFS volume on a NAS share (3.18's `nfsVolumeSpec`): the fixed options, an address resolved once.
@@ -34,6 +42,10 @@ export interface VolumeHost {
 /** Volumes: list with sizes (slow, cached 5 minutes), owner stack, NFS info; create local or NFS; remove with a typed name. */
 export class VolumeService {
 	private sizes: { at: number; value: Record<string, number> } | null = null;
+	private readonly boxSizes = new Map<
+		BoxId,
+		{ at: number; asking: boolean; value: Record<string, number> }
+	>();
 
 	constructor(private readonly h: VolumeHost) {}
 
@@ -50,7 +62,74 @@ export class VolumeService {
 		}
 	}
 
-	async list(): Promise<DockerVolume[]> {
+	/** The last sizes of a box's volumes; new ones are asked for in the background (they take long, and a box may be away). */
+	private sizesOf(box: BoxId): Record<string, number> {
+		let entry = this.boxSizes.get(box);
+		if (!entry) {
+			entry = { at: Number.NEGATIVE_INFINITY, asking: false, value: {} };
+			this.boxSizes.set(box, entry);
+		}
+		const { boxes, clock } = this.h;
+		const current = entry;
+		if (boxes && !current.asking && clock() - current.at >= SIZE_TTL_MS) {
+			current.asking = true;
+			void (async () => boxes.on(box).volumeSizes())()
+				.then((value) => {
+					current.value = value;
+					current.at = clock();
+				})
+				.catch(() => {})
+				.finally(() => {
+					current.asking = false;
+				});
+		}
+		return current.value;
+	}
+
+	/** This server's volumes; with `boxes`, those of the other boxes after them. */
+	async list(o: { boxes?: boolean } = {}): Promise<DockerVolume[]> {
+		const [here, away] = await Promise.all([
+			this.listHere(),
+			o.boxes ? this.ofBoxes() : [],
+		]);
+		return [...here, ...away];
+	}
+
+	/**
+	 * The volumes of the other boxes. `stack` is the compose project on that box, so that a volume of one is not taken for a free
+	 * one; there is no backup of them yet.
+	 */
+	private async ofBoxes(): Promise<DockerVolume[]> {
+		if (!this.h.boxes) return [];
+		const [volumes, containers] = await Promise.all([
+			this.h.boxes.remote.volumes(),
+			this.h.boxes.remote.containers({ all: true }),
+		]);
+		return volumes
+			.map((v): DockerVolume => {
+				const project = v.labels["com.docker.compose.project"] ?? null;
+				const nas = v.labels[SYSTEM_LABELS.nas];
+				return {
+					name: v.name,
+					driver: v.driver,
+					nfs: nas ? { mount: nas, subdir: subdirOf(v) } : null,
+					stack: project as StackName | null,
+					mountpoint: v.mountpoint,
+					sizeBytes: v.offline ? null : (this.sizesOf(v.box)[v.name] ?? null),
+					createdAt: v.createdAt,
+					inUse:
+						project !== null &&
+						containers.some((c) => c.box === v.box && c.project === project),
+					backup: null,
+					box: v.box,
+					offline: v.offline,
+					...(v.seenAt === null ? {} : { seenAt: v.seenAt }),
+				};
+			})
+			.sort((a, b) => a.name.localeCompare(b.name));
+	}
+
+	private async listHere(): Promise<DockerVolume[]> {
 		const [volumes, containers, sizes] = await Promise.all([
 			this.h.docker.volumes(),
 			this.h.docker.containers({ all: true }),
@@ -109,25 +188,27 @@ export class VolumeService {
 	}
 
 	/** The name typed must be the volume's; a volume a container uses is refused by Docker (CONFLICT). */
-	async remove(name: string, confirm: string): Promise<void> {
+	async remove(name: string, confirm: string, box?: BoxId): Promise<void> {
 		if (confirm !== name)
 			throw new NeoError("INVALID", "Type the volume's name to confirm");
-		const volumes = await this.h.docker.volumes();
+		const docker = driverOf(this.h.docker, this.h.boxes, box);
+		const volumes = await docker.volumes();
 		const volume = volumes.find((v) => v.name === name);
 		if (!volume) throw new NeoError("NOT_FOUND", "No such volume");
 		const project = volume.labels["com.docker.compose.project"];
 		if (project) {
-			const using = (await this.h.docker.containers({ all: true })).some(
+			const using = (await docker.containers({ all: true })).some(
 				(c) => c.project === project,
 			);
 			if (using)
 				throw new NeoError(
 					"CONFLICT",
-					`The volume belongs to the stack ${project}, which has containers; remove the stack's containers first`,
+					`The volume belongs to the ${otherBox(box) ? "project" : "stack"} ${project}, which has containers; remove ${otherBox(box) ? "them" : "the stack's containers"} first`,
 				);
 		}
-		await this.h.docker.removeVolume(name);
-		this.sizes = null;
+		await docker.removeVolume(name);
+		if (otherBox(box)) this.boxSizes.delete(box as BoxId);
+		else this.sizes = null;
 	}
 }
 

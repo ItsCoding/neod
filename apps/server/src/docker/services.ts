@@ -1,4 +1,4 @@
-import type { DockerDriver, VolumeSpec } from "@neo/host";
+import type { BoxedDocker, DockerDriver, VolumeSpec } from "@neo/host";
 import type { DockerInfoView } from "@neo/shared";
 import type { Db } from "../db/open.js";
 import { Tickets } from "../files/tickets.js";
@@ -25,6 +25,8 @@ export interface VolumeTicketValue {
 export interface DockerServicesOptions {
 	db: Db;
 	docker: DockerDriver;
+	/** The Docker of the other boxes: their things are listed and operated when a call names a box. */
+	boxes?: BoxedDocker;
 	jobs: JobService;
 	secrets: SecretStore;
 	clock: () => number;
@@ -72,7 +74,8 @@ export class DockerServices {
 
 	constructor(private readonly o: DockerServicesOptions) {
 		this.logs = new LogHub({
-			docker: o.docker,
+			// a container of another box is read from that box
+			docker: o.boxes?.routed(o.docker) ?? o.docker,
 			clock: o.clock,
 			...(o.logs ?? {}),
 			...(o.onError ? { onError: o.onError } : {}),
@@ -90,6 +93,7 @@ export class DockerServices {
 		});
 		this.images = new ImageService({
 			docker: o.docker,
+			boxes: o.boxes,
 			jobs: o.jobs,
 			updates: this.updates,
 			clock: o.clock,
@@ -99,6 +103,7 @@ export class DockerServices {
 		});
 		this.volumes = new VolumeService({
 			docker: o.docker,
+			boxes: o.boxes,
 			clock: o.clock,
 			nfsVolume: o.nfsVolume,
 			backupOf: o.backupOf,
@@ -107,9 +112,10 @@ export class DockerServices {
 			docker: o.docker,
 			image: o.volumeImage ?? (() => undefined),
 		});
-		this.networks = new NetworkService(o.docker);
+		this.networks = new NetworkService(o.docker, o.boxes);
 		this.containers = new ContainerService({
 			docker: o.docker,
+			boxes: o.boxes,
 			clock: o.clock,
 			onError: o.onError,
 		});

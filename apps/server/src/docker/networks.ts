@@ -1,4 +1,4 @@
-import type { DockerDriver, NetworkRecord } from "@neo/host";
+import type { BoxedDocker, DockerDriver, NetworkRecord } from "@neo/host";
 import {
 	cidrOverlaps,
 	DOCKER_PROXY_NETWORK,
@@ -11,28 +11,47 @@ import {
 /** Networks Docker or neo own: they cannot be removed in the panel. */
 const SYSTEM = new Set(["bridge", "host", "none", DOCKER_PROXY_NETWORK]);
 
+const viewOf = (n: NetworkRecord): DockerNetwork => ({
+	id: n.id,
+	name: n.name,
+	driver: n.driver,
+	subnet: n.subnets[0]?.subnet ?? null,
+	gateway: n.subnets[0]?.gateway ?? null,
+	internal: n.internal,
+	stack: (n.labels["com.docker.compose.project"] ?? null) as StackName | null,
+	containers: n.containers.length,
+	system: SYSTEM.has(n.name),
+	neoManaged: n.labels["dev.neo.managed"] === "1",
+});
+
 /** Networks: list with the system flags, create with an overlap check against every existing network, remove. */
 export class NetworkService {
-	constructor(private readonly docker: DockerDriver) {}
+	constructor(
+		private readonly docker: DockerDriver,
+		private readonly boxes?: BoxedDocker,
+	) {}
 
-	async list(): Promise<DockerNetwork[]> {
-		return (await this.docker.networks())
-			.map(
-				(n): DockerNetwork => ({
-					id: n.id,
-					name: n.name,
-					driver: n.driver,
-					subnet: n.subnets[0]?.subnet ?? null,
-					gateway: n.subnets[0]?.gateway ?? null,
-					internal: n.internal,
-					stack: (n.labels["com.docker.compose.project"] ??
-						null) as StackName | null,
-					containers: n.containers.length,
-					system: SYSTEM.has(n.name),
-					neoManaged: n.labels["dev.neo.managed"] === "1",
-				}),
-			)
-			.sort((a, b) => a.name.localeCompare(b.name));
+	/** This server's networks; with `boxes`, those of the other boxes after them (which are only shown). */
+	async list(o: { boxes?: boolean } = {}): Promise<DockerNetwork[]> {
+		const [here, away] = await Promise.all([
+			this.docker.networks(),
+			(o.boxes ? this.boxes?.remote.networks() : undefined) ?? [],
+		]);
+		const byName = (a: DockerNetwork, b: DockerNetwork) =>
+			a.name.localeCompare(b.name);
+		return [
+			...here.map(viewOf).sort(byName),
+			...away
+				.map(
+					(n): DockerNetwork => ({
+						...viewOf(n),
+						box: n.box,
+						offline: n.offline,
+						...(n.seenAt === null ? {} : { seenAt: n.seenAt }),
+					}),
+				)
+				.sort(byName),
+		];
 	}
 
 	async create(input: NetworkCreateInput): Promise<void> {

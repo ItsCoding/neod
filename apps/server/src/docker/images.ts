@@ -1,5 +1,11 @@
-import type { ContainerRecord, DockerDriver, ImageRecord } from "@neo/host";
+import type {
+	BoxedDocker,
+	ContainerRecord,
+	DockerDriver,
+	ImageRecord,
+} from "@neo/host";
 import {
+	type BoxId,
 	type ImageInfo,
 	type ImagePruneResult,
 	type ImagePullInput,
@@ -11,11 +17,13 @@ import {
 import type { JobService } from "../jobs/service.js";
 import { isFinal } from "../jobs/store.js";
 import { OpQueue } from "../ops/queue.js";
+import { driverOf, otherBox } from "./box-of.js";
 import type { ImageUpdates } from "./update-check.js";
 import { localUpdateOf, repoKey } from "./update-check.js";
 
 export interface ImageHost {
 	docker: DockerDriver;
+	boxes?: BoxedDocker;
 	jobs: JobService;
 	updates: ImageUpdates;
 	clock: () => number;
@@ -71,7 +79,51 @@ export class ImageService {
 		return out;
 	}
 
-	async list(): Promise<ImageInfo[]> {
+	/** This server's images; with `boxes`, those of the other boxes after them. */
+	async list(o: { boxes?: boolean } = {}): Promise<ImageInfo[]> {
+		const [here, away] = await Promise.all([
+			this.listHere(),
+			o.boxes ? this.ofBoxes() : [],
+		]);
+		return [...here, ...away];
+	}
+
+	/**
+	 * The images of the other boxes, one entry per tag. Containers of the same box count; no stack is named (none is on another
+	 * box yet) and no update is looked for (the check is this server's).
+	 */
+	private async ofBoxes(): Promise<ImageInfo[]> {
+		if (!this.h.boxes) return [];
+		const [images, containers] = await Promise.all([
+			this.h.boxes.remote.images(),
+			this.h.boxes.remote.containers({ all: true }),
+		]);
+		return images.flatMap((image) => {
+			const tags: (string | null)[] =
+				image.repoTags.length > 0 ? image.repoTags : [null];
+			return tags.map((reference): ImageInfo => {
+				const named = reference === null ? null : splitTag(reference);
+				return {
+					id: image.id,
+					sizeBytes: image.sizeBytes,
+					createdAt: image.createdAt,
+					repo: named?.repo ?? null,
+					tag: named?.tag ?? null,
+					digest: image.repoDigests[0]?.split("@")[1] ?? null,
+					usedBy: [],
+					containers: containers.filter(
+						(c) => c.box === image.box && c.image === reference,
+					).length,
+					update: null,
+					box: image.box,
+					offline: image.offline,
+					...(image.seenAt === null ? {} : { seenAt: image.seenAt }),
+				};
+			});
+		});
+	}
+
+	private async listHere(): Promise<ImageInfo[]> {
 		const [images, containers] = await Promise.all([
 			this.h.docker.images(),
 			this.h.docker.containers({ all: true }),
@@ -133,11 +185,18 @@ export class ImageService {
 	}
 
 	/** Removes an unused image. An image a container (running or not) uses is CONFLICT and names the stack. */
-	async remove(id: string): Promise<void> {
-		const [images, users] = await Promise.all([
-			this.h.docker.images(),
-			this.users(),
+	async remove(id: string, box?: BoxId): Promise<void> {
+		const docker = driverOf(this.h.docker, this.h.boxes, box);
+		const [images, containers] = await Promise.all([
+			docker.images(),
+			docker.containers({ all: true }),
 		]);
+		// on another box a compose project is no stack of this panel: the refusal counts its containers
+		const users = await this.users(
+			otherBox(box)
+				? containers.map((c) => ({ ...c, project: null }))
+				: containers,
+		);
 		const image = this.find(images, id);
 		if (!image) throw new NeoError("NOT_FOUND", "No such image");
 		for (const tag of [
@@ -156,11 +215,14 @@ export class ImageService {
 				);
 			}
 		}
-		await this.h.docker.removeImage(image.id);
+		await docker.removeImage(image.id);
 	}
 
 	/** Dangling images only, or (`all`) every image no container uses. Docker itself never removes an image in use. */
-	async prune(all: boolean): Promise<ImagePruneResult> {
+	async prune(all: boolean, box?: BoxId): Promise<ImagePruneResult> {
+		// what a prune of this server leaves alone says nothing about another box, which keeps its labelled images by itself
+		if (otherBox(box))
+			return driverOf(this.h.docker, this.h.boxes, box).pruneImages({ all });
 		const keep = this.h.keepImages
 			? await this.h.keepImages(await this.h.docker.images())
 			: [];
@@ -178,12 +240,18 @@ export class ImageService {
 	async pull(input: ImagePullInput): Promise<{ jobId: string }> {
 		if (isLocalImageRef(input.ref))
 			throw new NeoError("INVALID", LOCAL_NOT_PULLED);
+		const box = otherBox(input.box);
+		// a box that does not exist is refused before there is a job
+		if (box) driverOf(this.h.docker, this.h.boxes, box);
 		return this.queue.run(
-			`image:${input.ref}`,
+			box ? `image:${box}:${input.ref}` : `image:${input.ref}`,
 			input.opId,
 			"pull",
 			async () => {
-				const job = await this.h.jobs.start("image.pull", { ref: input.ref });
+				const job = await this.h.jobs.start("image.pull", {
+					ref: input.ref,
+					...(box ? { box } : {}),
+				});
 				return { jobId: job.id };
 			},
 		);

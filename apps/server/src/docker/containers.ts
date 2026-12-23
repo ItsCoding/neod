@@ -1,5 +1,6 @@
-import type { ContainerStats, DockerDriver } from "@neo/host";
-import type { Container } from "@neo/shared";
+import type { BoxedDocker, ContainerStats, DockerDriver } from "@neo/host";
+import type { BoxId, Container } from "@neo/shared";
+import { driverOf } from "./box-of.js";
 
 const SAMPLE_MS = 10_000;
 const KEEP_MS = 10 * 60_000;
@@ -21,10 +22,16 @@ export class ContainerService {
 	private timer: ReturnType<typeof setInterval> | null = null;
 	private lastLook = 0;
 	private sampling: Promise<void> | null = null;
+	/** The last sample of each box, by container id, and when it was asked (a box never writes into `history`). */
+	private readonly away = new Map<
+		BoxId,
+		{ at: number; asking: boolean; stats: Map<string, ContainerStats> }
+	>();
 
 	constructor(
 		private readonly o: {
 			docker: DockerDriver;
+			boxes?: BoxedDocker;
 			clock: () => number;
 			sampleMs?: number;
 			onError?: (error: unknown) => void;
@@ -81,11 +88,61 @@ export class ContainerService {
 		return [...(this.history.get(id) ?? [])];
 	}
 
-	async list(all: boolean): Promise<Container[]> {
+	/** The last numbers of a box; asks for new ones in the background, so that a list never waits for a box. */
+	private statsOf(box: BoxId): Map<string, ContainerStats> {
+		let entry = this.away.get(box);
+		if (!entry) {
+			entry = { at: Number.NEGATIVE_INFINITY, asking: false, stats: new Map() };
+			this.away.set(box, entry);
+		}
+		const { boxes, clock } = this.o;
+		const current = entry;
+		if (
+			boxes &&
+			!current.asking &&
+			clock() - current.at >= (this.o.sampleMs ?? SAMPLE_MS)
+		) {
+			current.asking = true;
+			void (async () => boxes.on(box).stats())()
+				.then((stats) => {
+					current.stats = new Map(stats.map((s) => [s.id, s]));
+					current.at = clock();
+				})
+				// a box that does not answer has no numbers; its lists say that it is away
+				.catch(() => current.stats.clear())
+				.finally(() => {
+					current.asking = false;
+				});
+		}
+		return current.stats;
+	}
+
+	/** The containers of the other boxes. None belongs to a stack (no stack is on another box yet). */
+	private async ofBoxes(all: boolean): Promise<Container[]> {
+		const containers = (await this.o.boxes?.remote.containers({ all })) ?? [];
+		return containers.map(({ labels: _labels, seenAt, ...rest }) => {
+			const last = rest.offline
+				? undefined
+				: this.statsOf(rest.box).get(rest.id);
+			return {
+				...rest,
+				stack: null,
+				...(seenAt === null ? {} : { seenAt }),
+				cpuPercent: last?.cpuPercent ?? null,
+				memoryBytes: last?.memoryBytes ?? null,
+			};
+		});
+	}
+
+	/** This server's containers; with `boxes`, those of the other boxes after them. */
+	async list(all: boolean, o: { boxes?: boolean } = {}): Promise<Container[]> {
 		this.look();
-		const containers = await this.o.docker.containers({ all });
+		const [containers, away] = await Promise.all([
+			this.o.docker.containers({ all }),
+			o.boxes ? this.ofBoxes(all) : [],
+		]);
 		if (this.history.size === 0) await this.sample();
-		return containers.map((c) => {
+		const here = containers.map((c) => {
 			const last = this.history.get(c.id)?.at(-1);
 			const { labels, ...rest } = c;
 			return {
@@ -97,12 +154,17 @@ export class ContainerService {
 				memoryBytes: last?.memoryBytes ?? null,
 			};
 		});
+		return [...here, ...away];
 	}
 
 	action(
 		id: string,
 		action: "start" | "stop" | "restart" | "kill" | "remove",
+		box?: BoxId,
 	): Promise<void> {
-		return this.o.docker.containerAction(id, action);
+		return driverOf(this.o.docker, this.o.boxes, box).containerAction(
+			id,
+			action,
+		);
 	}
 }

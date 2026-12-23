@@ -967,6 +967,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		dockerServices = new DockerServices({
 			db: deps.db,
 			docker: deps.host.docker,
+			boxes: deps.host.dockers,
 			jobs,
 			secrets,
 			clock: deps.clock,

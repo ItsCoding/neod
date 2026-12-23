@@ -128,7 +128,7 @@ export class Feed {
 }
 
 export interface LogHubOptions {
-	docker: DockerDriver;
+	docker: Pick<DockerDriver, "container" | "containers" | "logs" | "watch">;
 	/** How long a feed with no subscriber is kept (default 10 s). */
 	graceMs?: number;
 	/**
