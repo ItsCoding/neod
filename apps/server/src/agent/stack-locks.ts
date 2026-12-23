@@ -1,17 +1,18 @@
 import { type SpawnStream, spawnStream } from "@neo/host";
 import { NeoError } from "@neo/shared/errors";
 
-// An apply holds its app alone, across every process of this box: the unit that carries it out and the agent sessions that act
-// on a container or volume of the app. Those actions share the app, so they run together as they do on box 1. The starts of an
-// apply take turns on a lock of their own. A lock on the images, shared by the applies, keeps an image from being removed
-// between an apply's pull and its start; the removals take turns before it, so that a refusal can say which of the two it is.
+// A unit (a deploy, a start or stop, a removal) holds its app alone, across every process of this box: the unit and the agent
+// sessions that act on a container or volume of the app. Those actions share the app, so they run together as they do on box 1.
+// The starts of a unit take turns on a lock of their own. A lock on the images, shared by the units that make containers, keeps
+// an image from being removed between a pull and a start; the removals take turns before it, so that a refusal can say which of
+// the two it is.
 //
 // The real lock is `flock(1)` on a file in `/var/lib/neo/locks`, held by a child process that sits on the holder's pipe (as the
 // volume locks do): the kernel drops it when the child ends, and the child ends when the pipe closes, however the holder ended
 // (a SIGKILL, a stopped unit, a power cut). Nothing is ever stale; the files are empty and stay.
 
 export const APP_BUSY_TEXT =
-	"A deploy of this app is running; try again when it is done";
+	"This app is being changed; try again when that is done";
 export const APP_IN_USE_TEXT =
 	"Containers or volumes of this app are still being changed; try again when that is done";
 export const IMAGES_BUSY_TEXT =

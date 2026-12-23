@@ -1603,7 +1603,7 @@ export class StackService {
 		input: FilesRestorePlanInput,
 	): Promise<FilesRestorePlan> {
 		const row = this.require(input.name);
-		this.here(row, BOX_TEXT.files);
+		this.here(row, BOX_TEXT.restorePlan);
 		const target = this.store.revision(row.id, input.rev);
 		if (!target) {
 			throw new NeoError(
@@ -1745,7 +1745,10 @@ export class StackService {
 			"delete",
 			async () => {
 				const row = this.require(input.name);
-				this.here(row, (box) => BOX_TEXT.later("Removing", box));
+				// an app on another box is removed there: its box has to be at hand
+				const box = isElsewhere(row)
+					? onlineBox(this.opts.boxes, boxOf(row))
+					: null;
 				if (input.confirm !== row.name)
 					throw new NeoError("INVALID", "Type the stack's name to confirm");
 				const active = this.busyByName().get(row.name);
@@ -1756,6 +1759,7 @@ export class StackService {
 					);
 				const l = this.layoutOf(row);
 				const job = await this.opts.jobs.start("stack.delete", {
+					...(box ? { box: { id: box.id, name: box.name } } : {}),
 					stack: row.name,
 					stackId: row.id,
 					sourceKind: row.source.kind,
@@ -1804,13 +1808,29 @@ export class StackService {
 		this.events.emit("change", { kind: "remove", name: row.name as StackName });
 	}
 
-	/** Startup: a delete job that finished while neo was down still has its rows. */
+	/**
+	 * Startup: a delete job that finished while neo was down still has its rows. One that still runs on another box (its
+	 * unit outlives this server) is watched again: the rows go when the box says it is done.
+	 */
 	async settleDeletes(): Promise<void> {
 		for (const view of this.opts.jobs.list({ kind: "stack.delete" })) {
-			if (view.state !== "succeeded" || !view.target) continue;
+			if (!view.target) continue;
 			const row = this.store.byName(view.target);
-			if (row && row.createdAt <= view.createdAt)
-				await this.finalizeDelete(row.name);
+			if (!row || row.createdAt > view.createdAt) continue;
+			// the job of an app on one computer says nothing about an app of that name on another
+			const job = this.opts.jobs.row(view.id);
+			const params = job?.params as { stackId?: string } | undefined;
+			if (
+				(job?.box ?? "local") !== boxOf(row) ||
+				(job?.box && params?.stackId !== row.id)
+			)
+				continue;
+			if (view.state === "succeeded") await this.finalizeDelete(row.name);
+			else if (
+				job?.box &&
+				(view.state === "running" || view.state === "queued")
+			)
+				this.watchDelete(row, view.id);
 		}
 	}
 
@@ -1849,7 +1869,6 @@ export class StackService {
 			"rollback",
 			async () => {
 				const row = this.require(input.name);
-				this.here(row, (box) => BOX_TEXT.later("Rolling back", box));
 				const target = this.store.revision(row.id, input.rev);
 				if (!target)
 					throw new NeoError(
@@ -1914,23 +1933,21 @@ export class StackService {
 			input.action,
 			async () => {
 				const row = this.require(input.name);
-				this.here(row, (box) =>
-					BOX_TEXT.later("Starting, stopping and restarting", box),
-				);
 				const started = await this.deployer.action(row, {
 					action: input.action,
 					...(input.service ? { service: input.service } : {}),
 				});
-				// one service of the stack is not the stack: sleep sees what the containers do
-				const ended = input.service
-					? undefined
-					: this.onPower?.(
-							row.id,
-							input.action === "stop" || input.action === "down"
-								? "stop"
-								: "start",
-							by,
-						);
+				// one service of the stack is not the stack: sleep sees what the containers do. A stack on another box does not sleep.
+				const ended =
+					input.service || isElsewhere(row)
+						? undefined
+						: this.onPower?.(
+								row.id,
+								input.action === "stop" || input.action === "down"
+									? "stop"
+									: "start",
+								by,
+							);
 				if (ended)
 					void this.opts.jobs
 						.ended(started.jobId)

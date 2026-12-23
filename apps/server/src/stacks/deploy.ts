@@ -255,6 +255,8 @@ export class Deployer {
 		row: StackRow,
 		input: { action: StackOp; service?: ServiceName },
 	): Promise<{ jobId: string }> {
+		// first: while a stack's box is away, that is why nothing starts (not what waits for it)
+		const box = this.host.box?.(row);
 		this.ensureIdle(row.name);
 		if (
 			input.action === "up" ||
@@ -269,6 +271,7 @@ export class Deployer {
 			stackId: row.id,
 			action: input.action,
 			...(input.service ? { service: input.service } : {}),
+			...(box ? { box: { id: box.id, name: box.name } } : {}),
 		});
 		const unwatch = this.host.jobs.watch(job.id, (view) => {
 			if (!isFinal(view.state)) return;

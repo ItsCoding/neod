@@ -3,8 +3,11 @@ import { BoxAnswerLost, type BoxStacks } from "@neo/host";
 import {
 	BOX_STACK_LIMITS,
 	NeoError,
+	type StackActionWire,
 	type StackApplyInput,
 	type StackPlanSummary,
+	type StackRemoveWire,
+	StackUnitAction,
 } from "@neo/shared";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { hashMachineId } from "../agent/ops.js";
@@ -42,20 +45,21 @@ export function durably<T>(db: Db, work: () => T): T {
 export async function handOver(o: {
 	db: Db;
 	jobId: string;
-	ref: { stackId: string; rev: number };
-	plan: StackPlanSummary;
-	input: StackApplyInput;
+	/** What the unit there gets: a deploy with its plan, a start or stop, or a removal. */
+	input: StackApplyInput | StackActionWire | StackRemoveWire;
+	/** A deploy: what must be on the revision before the input leaves. */
+	revision?: { stackId: string; rev: number; plan: StackPlanSummary };
 	stacks: BoxStacks;
 	signal: AbortSignal;
 	clock(): number;
 }): Promise<void> {
+	const action = StackUnitAction.parse(o.input.action);
 	const bytes = Buffer.from(JSON.stringify(o.input));
 	if (bytes.length > BOX_STACK_LIMITS.INPUT_BYTES)
 		throw new NeoError(
 			"INVALID",
 			"The settings of this app are too large to send to another computer",
 		);
-	const store = new StackStore(o.db);
 	const mine = and(eq(job.id, o.jobId), inArray(job.state, ACTIVE_STATES));
 	const mark = (remote: "pending" | null) =>
 		o.db
@@ -70,11 +74,13 @@ export async function handOver(o: {
 	durably(o.db, () => {
 		// a cancel that was asked meanwhile is not overwritten: nothing is sent
 		if (!mark("pending")) throw new NeoError("CONFLICT", "cancelled");
-		store.updateRevision(o.ref.stackId, o.ref.rev, {
-			riskKeys: o.plan.riskKeys,
-			overrideText: o.plan.overrideText,
-			commit: o.plan.commit,
-		});
+		const r = o.revision;
+		if (r)
+			new StackStore(o.db).updateRevision(r.stackId, r.rev, {
+				riskKeys: r.plan.riskKeys,
+				overrideText: r.plan.overrideText,
+				commit: r.plan.commit,
+			});
 	});
 	try {
 		await o.stacks.applyStart(
@@ -82,7 +88,7 @@ export async function handOver(o: {
 				jobId: o.jobId,
 				stackId: o.input.stackId,
 				name: o.input.name,
-				action: "deploy",
+				action,
 			},
 			bytes,
 			o.signal,
@@ -90,7 +96,7 @@ export async function handOver(o: {
 	} catch (error) {
 		if (error instanceof BoxAnswerLost)
 			throw new HandOverOpen(
-				"The connection broke while the deploy was sent; neod asks the other computer what became of it",
+				"The connection broke while this was sent; neod asks the other computer what became of it",
 			);
 		// the box said no, or nothing was sent: the job ends here
 		mark(null);

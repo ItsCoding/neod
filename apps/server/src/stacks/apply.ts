@@ -110,15 +110,18 @@ function assertBoxed(input: StackApplyInput): void {
 		const image = (service as { image?: unknown } | null)?.image;
 		return typeof image === "string" && isLocalImageRef(image);
 	});
+	// a box removes an app by its own rules (`box-remove.ts`), never by this one
 	if (
-		input.action !== "deploy" ||
+		input.action === "remove" ||
+		input.action === "pause" ||
+		input.action === "unpause" ||
 		input.sourceKind !== "inline" ||
 		input.commit !== null ||
 		input.hooks.pre !== "" ||
 		input.hooks.post !== "" ||
 		Object.keys(input.proxyIps).length > 0 ||
 		input.remove !== null ||
-		input.service !== null ||
+		(input.action === "deploy" && input.service !== null) ||
 		local
 	)
 		throw new Error("This box does not do that");

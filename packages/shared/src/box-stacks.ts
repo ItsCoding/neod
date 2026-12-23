@@ -3,7 +3,7 @@ import { AgentError, type AgentOpTable } from "./agent-wire.js";
 import { DockerAuthWire, Shown } from "./box-docker.js";
 import { BoxId } from "./ids.js";
 import { JobId } from "./jobs.js";
-import { StackId, StackName } from "./stack-names.js";
+import { ServiceName, StackId, StackName } from "./stack-names.js";
 import { STACK_FILES, StackFilesChange, StackFilesChanged } from "./stacks.js";
 
 // The operations of stacks on a second box (second-box phase 3). The box runs an apply as a `neo-job-<id>` unit that outlives the
@@ -84,8 +84,69 @@ export const StackApplyWire = z.strictObject({
 		.refine((all) => Object.keys(all).length === 0),
 	remove: z.null(),
 	service: z.null(),
+	/**
+	 * A rollback: the files of the folder go back to the copy the box took at that revision, before the compose file is
+	 * written. A box that has no such copy says so in its note and deploys the rest.
+	 */
+	restore: z
+		.strictObject({
+			rev: z.number().int().min(0),
+			/** Null: that revision has no copy of the files. */
+			commit: CommitId.nullable(),
+			/** What the owner calls the box, for the note. */
+			on: z.string().max(100),
+			/** Paths that are live data and left alone: what the compose files since that revision bind. */
+			keep: z.array(z.string().max(4096)).max(5000),
+			/** The copies since that revision: what each held back as live data is left alone too. */
+			protect: z.array(CommitId).max(1000),
+		})
+		.nullable()
+		.optional(),
 });
 export type StackApplyWire = z.infer<typeof StackApplyWire>;
+
+const UnitId = {
+	v: z.literal(1),
+	jobId: JobId,
+	stackId: StackId,
+	name: StackName,
+};
+
+/** Start, stop, restart, down and up: the box has the files of the last deploy and needs no more than which app. */
+export const StackActionWire = z.strictObject({
+	...UnitId,
+	action: z.enum(["up", "down", "restart", "stop", "start"]),
+	service: ServiceName.nullable(),
+});
+export type StackActionWire = z.infer<typeof StackActionWire>;
+
+/** The delete of an app. The box removes only what its owner file says is this app's. */
+export const StackRemoveWire = z.strictObject({
+	...UnitId,
+	action: z.literal("remove"),
+	removeVolumes: z.boolean(),
+	removeProjectDir: z.boolean(),
+});
+export type StackRemoveWire = z.infer<typeof StackRemoveWire>;
+
+export const StackUnitWire = z.discriminatedUnion("action", [
+	StackApplyWire,
+	StackActionWire,
+	StackRemoveWire,
+]);
+export type StackUnitWire = z.infer<typeof StackUnitWire>;
+
+/** What a unit of a box does for an app. */
+export const StackUnitAction = z.enum([
+	"deploy",
+	"up",
+	"down",
+	"restart",
+	"stop",
+	"start",
+	"remove",
+]);
+export type StackUnitAction = z.infer<typeof StackUnitAction>;
 
 /** What the box's unit says it did. Nothing in it decides anything about what was checked: that is box 1's own record. */
 export const StackApplyResultWire = z.strictObject({
@@ -149,7 +210,7 @@ export const StackApplyStartArgs = z.strictObject({
 	jobId: JobId,
 	stackId: StackId,
 	name: StackName,
-	action: z.literal("deploy"),
+	action: StackUnitAction,
 	bytes: z.number().int().min(2).max(L.INPUT_BYTES),
 	sha256: Sha256,
 });

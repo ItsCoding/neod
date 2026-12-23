@@ -268,8 +268,7 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 					await handOver({
 						db: deps.db,
 						jobId: ctx.id,
-						ref,
-						plan: planned.summary,
+						revision: { ...ref, plan: planned.summary },
 						input: planned.input,
 						stacks: ctx.host.dockers.stacksOf(p.box.id),
 						signal: ctx.signal,

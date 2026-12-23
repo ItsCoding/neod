@@ -14,7 +14,7 @@ import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import { execute } from "../jobs/entry.js";
 import { createStackActionJob } from "../jobs/kinds/stack-action.js";
-import { stackDeleteJob } from "../jobs/kinds/stack-delete.js";
+import { createStackDeleteJob } from "../jobs/kinds/stack-delete.js";
 import { createStackDeployJob } from "../jobs/kinds/stack-deploy.js";
 import { type JobImpl, JobService } from "../jobs/service.js";
 import { SecretStore } from "../secrets/store.js";
@@ -186,7 +186,7 @@ export function stackHarness(
 		...extra.jobDeps,
 	};
 	impls.push(
-		stackDeleteJob as JobImpl<unknown>,
+		createStackDeleteJob(() => jobDeps) as JobImpl<unknown>,
 		createStackDeployJob(() => jobDeps) as JobImpl<unknown>,
 		createStackActionJob(() => jobDeps) as JobImpl<unknown>,
 		...(extra.kinds ?? []),

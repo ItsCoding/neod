@@ -53,6 +53,12 @@ const plain = (text: string): string =>
 const paramsOf = (row: Row) =>
 	row.params as { stack: string; stackId: string; rev: number };
 
+/** A deploy (and a rollback) has a revision to end; a start, stop or removal is its job alone. */
+const isDeploy = (row: Row): boolean => row.kind === "stack.deploy";
+
+const labelsOf = (row: Row): string[] =>
+	row.steps?.map((s) => s.label) ?? [...DEPLOY_STEPS];
+
 export class RemoteJobs {
 	private readonly following = new Set<string>();
 	private readonly store: StackStore;
@@ -185,8 +191,13 @@ export class RemoteJobs {
 		return true;
 	}
 
-	private stepsAt(step: number | null, state: JobStep["state"]): JobStep[] {
-		return DEPLOY_STEPS.map((label, i) => ({
+	/** The job's own steps here, filled up to where the box's unit is. */
+	private stepsAt(
+		row: Row,
+		step: number | null,
+		state: JobStep["state"],
+	): JobStep[] {
+		return labelsOf(row).map((label, i) => ({
 			label,
 			state: step === null || i > step ? "pending" : i < step ? "done" : state,
 		}));
@@ -222,7 +233,7 @@ export class RemoteJobs {
 				row.remote === "cancel"
 					? "Cancelling"
 					: this.redactorOf(row)(status.message),
-			steps: this.stepsAt(status.step, "running"),
+			steps: this.stepsAt(row, status.step, "running"),
 		};
 		if (
 			row.state === "running" &&
@@ -267,7 +278,8 @@ export class RemoteJobs {
 	/** Ends the revision, then the job: from here on a second look changes nothing. */
 	private settle(row: Row, box: StackBox, status: BoxJobStatus): void {
 		if (status.state === "succeeded") {
-			this.succeeded(row, status.result ?? null);
+			if (isDeploy(row)) this.succeeded(row, status.result ?? null);
+			else this.done(row, status.result ?? null);
 			return;
 		}
 		if (status.state === "cancelled") {
@@ -282,20 +294,39 @@ export class RemoteJobs {
 						box: box.name,
 						thisName: this.o.boxes.thisName(),
 					})
-				: this.redactorOf(row)(status.message) || "The deploy failed";
+				: this.redactorOf(row)(status.message) || "It failed on that computer";
 			this.end(row, "failed", message, status.step);
 			return;
 		}
 		const where =
 			status.step === null
 				? "before it started there"
-				: `at «${DEPLOY_STEPS[status.step] ?? "a step"}»`;
+				: `at «${labelsOf(row)[status.step] ?? "a step"}»`;
 		this.end(
 			row,
 			"interrupted",
-			`The deploy of ${p.stack} on ${box.name} was cut off ${where}. Deploy again or roll back.`,
+			isDeploy(row)
+				? `The deploy of ${p.stack} on ${box.name} was cut off ${where}. Deploy again or roll back.`
+				: row.kind === "stack.delete"
+					? `The removal of ${p.stack} from ${box.name} was cut off ${where}. Delete it again.`
+					: `«${labelsOf(row)[0]}» of ${p.stack} on ${box.name} was cut off ${where}. Try it again.`,
 			status.step,
 		);
+	}
+
+	/** A start, stop or removal that the box says is done. Nothing of its answer but its note is used. */
+	private done(row: Row, result: BoxJobStatus["result"] | null): void {
+		const params = row.params as { stack: string; action?: string };
+		this.o.jobs.followed(row.id, {
+			state: "succeeded",
+			progress: 100,
+			message: result?.note ? this.redactorOf(row)(result.note) : "",
+			steps: labelsOf(row).map((label) => ({ label, state: "done" as const })),
+			result: {
+				stack: params.stack,
+				...(params.action ? { action: params.action } : {}),
+			},
+		});
 	}
 
 	private succeeded(row: Row, result: BoxJobStatus["result"] | null): void {
@@ -368,7 +399,7 @@ export class RemoteJobs {
 		step: number | null,
 	): void {
 		const p = paramsOf(row);
-		const stack = this.store.byId(p.stackId);
+		const stack = isDeploy(row) ? this.store.byId(p.stackId) : null;
 		if (stack)
 			finishRevision(
 				this.store,
@@ -380,7 +411,7 @@ export class RemoteJobs {
 		this.o.jobs.followed(row.id, {
 			state,
 			message: message.slice(0, 500),
-			steps: this.stepsAt(step, "failed"),
+			steps: this.stepsAt(row, step, "failed"),
 		});
 	}
 

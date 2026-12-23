@@ -315,21 +315,6 @@ describe("a stack on another box", () => {
 		await service().create(boxInput("web"));
 		await deploy();
 		for (const attempt of [
-			() =>
-				service().action({
-					name: "web" as never,
-					action: "stop",
-					opId: opId(),
-				}),
-			() =>
-				service().delete({
-					name: "web" as never,
-					confirm: "web",
-					removeVolumes: true,
-					removeProjectDir: true,
-					opId: opId(),
-				}),
-			() => service().rollback({ name: "web" as never, rev: 1, opId: opId() }),
 			() => service().requestAutoDeploy("web", "image-update"),
 			() => service().deployImageUpdate("web"),
 			() =>

@@ -17,6 +17,19 @@ import type { BoxUnits, StackOpsDeps } from "./stack-ops.js";
 // (`execute`, as the job's entry runs it) over folders in a temporary directory and a mock Docker. A unit can be held at a
 // Compose step, killed (no status is written, its locks are free, as after a kill) or cancelled.
 
+/** A Compose step, or a point of a removal (`remove:*`). */
+export type HoldStep =
+	| "config"
+	| "pull"
+	| "up"
+	| "after-up"
+	| "down"
+	| "action"
+	| "remove:volumes"
+	| "remove:folder"
+	| "remove:state"
+	| "remove:owner";
+
 export interface Hold {
 	/** Resolves when the apply is at the step. */
 	reached: Promise<void>;
@@ -31,8 +44,10 @@ export interface TestStacks {
 	listening: Set<number>;
 	/** Every Compose `up` that ran (the project names). */
 	ups: string[];
-	/** The next apply waits at this Compose step (`after-up`: the containers are there, the job has not heard it). */
-	holdAt(step: "config" | "pull" | "up" | "after-up"): Hold;
+	/** Every Compose `pull` that ran (the project names). */
+	pulls: string[];
+	/** The next unit waits at this step (`after-up`: the containers are there, the job has not heard it). */
+	holdAt(step: HoldStep): Hold;
 	/** The unit of the job dies where it is. */
 	kill(id: string): void;
 	/** Every unit dies, as when the box loses power. */
@@ -59,6 +74,7 @@ export function testStacks(
 	const host = createHost({ NEO_HOST: "mock" });
 	const listening = new Set<number>();
 	const ups: string[] = [];
+	const pulls: string[] = [];
 	const holds = new Map<
 		string,
 		{ reached(): void; wait: Promise<void> } | undefined
@@ -68,6 +84,8 @@ export function testStacks(
 		{ controller: AbortController; done: Promise<void>; dead: boolean }
 	>();
 
+	// a cancel stops a unit wherever it waits, also where Compose takes no signal
+	const stops = new Set<() => void>();
 	const held = async (step: string, signal?: AbortSignal): Promise<void> => {
 		const hold = holds.get(step);
 		if (!hold) return;
@@ -75,9 +93,10 @@ export function testStacks(
 		hold.reached();
 		await Promise.race([
 			hold.wait,
-			new Promise<never>((_resolve, reject) =>
-				signal?.addEventListener("abort", () => reject(new Error("aborted"))),
-			),
+			new Promise<never>((_resolve, reject) => {
+				stops.add(() => reject(new Error("aborted")));
+				signal?.addEventListener("abort", () => reject(new Error("aborted")));
+			}),
 		]);
 	};
 	const docker: DockerDriver = {
@@ -90,6 +109,7 @@ export function testStacks(
 			},
 			async pull(project, opts) {
 				await held("pull", opts.signal);
+				pulls.push(project.name);
 				return real.compose.pull(project, opts);
 			},
 			async up(project, opts) {
@@ -98,6 +118,14 @@ export function testStacks(
 				const done = await real.compose.up(project, opts);
 				await held("after-up", opts.signal);
 				return done;
+			},
+			async down(project, opts) {
+				await held("down", opts.signal);
+				return real.compose.down(project, opts);
+			},
+			async action(project, verb, opts) {
+				await held("action");
+				return real.compose.action(project, verb, opts);
 			},
 		},
 	};
@@ -127,6 +155,7 @@ export function testStacks(
 		listening: async () => new Set(listening),
 		clock: Date.now,
 		lockWaitMs: 200,
+		point: held,
 	}));
 
 	const units: BoxUnits = {
@@ -159,6 +188,8 @@ export function testStacks(
 			});
 			const unit = running.get(id);
 			unit?.controller.abort();
+			for (const stop of stops) stop();
+			stops.clear();
 			await unit?.done;
 		},
 		active: async (id) => running.has(id),
@@ -171,6 +202,7 @@ export function testStacks(
 		docker: real,
 		listening,
 		ups,
+		pulls,
 		holdAt(step) {
 			let reached: () => void = () => {};
 			let release: () => void = () => {};

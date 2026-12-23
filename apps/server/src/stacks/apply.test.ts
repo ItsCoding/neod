@@ -351,9 +351,10 @@ describe("our own bookkeeping after `up` has worked", () => {
 	});
 });
 
-describe("on a box (`boxed`): only what an inline stack's deploy may ask", () => {
+describe("on a box (`boxed`): only what the deploy or a start or stop of an inline stack may ask", () => {
 	test.each<[string, Partial<StackApplyInput>]>([
-		["an action", { action: "stop" }],
+		["a sleep's pause", { action: "pause" }],
+		["a service in a deploy", { service: "web" as never }],
 		["a removal", { action: "remove" }],
 		["a git stack", { sourceKind: "git" }],
 		["a folder stack", { sourceKind: "directory" }],

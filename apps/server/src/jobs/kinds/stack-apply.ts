@@ -1,17 +1,21 @@
 import {
 	existsSync,
 	lstatSync,
-	readdirSync,
+	mkdirSync,
 	realpathSync,
 	rmSync,
 } from "node:fs";
 import { join } from "node:path";
 import { createRealDocker, type DockerDriver } from "@neo/host";
 import {
+	type StackActionWire,
 	StackApplyResultWire,
-	StackApplyWire,
+	type StackApplyWire,
 	StackId,
 	StackName,
+	type StackRemoveWire,
+	StackUnitAction,
+	StackUnitWire,
 } from "@neo/shared";
 import { z } from "zod";
 import { defaultStackLocks, type StackLocks } from "../../agent/stack-locks.js";
@@ -20,6 +24,7 @@ import {
 	DEPLOY_STEPS,
 	nextProjectOf,
 	PREPARE,
+	type StepSink,
 	VALIDATE,
 	VERIFY,
 } from "../../stacks/apply.js";
@@ -30,6 +35,12 @@ import {
 	portInUse,
 	portText,
 } from "../../stacks/box-checks.js";
+import { assertOwner, claimOwner, entryAt } from "../../stacks/box-owner.js";
+import {
+	REMOVE_STEPS,
+	type RemovePoint,
+	removeFromBox,
+} from "../../stacks/box-remove.js";
 import {
 	bindSourcesToResolve,
 	boxRefusalStatus,
@@ -40,7 +51,9 @@ import {
 	writeComposeFile,
 	writeFileAtomic,
 } from "../../stacks/compose-file.js";
+import { parseDotenv } from "../../stacks/dotenv.js";
 import { writeEnvFile } from "../../stacks/envfile.js";
+import { protectedOnBox } from "../../stacks/files-protect.js";
 import { bindExclusions, bindSourcesOf } from "../../stacks/files-set.js";
 import { StackFiles } from "../../stacks/files-snapshot.js";
 import {
@@ -54,32 +67,26 @@ import { realPath } from "../../stacks/risk.js";
 import { jobKeyDir } from "../files.js";
 import { ValueRedactor } from "../redact.js";
 import { defineJob } from "../service.js";
+import { ACTION_LABEL } from "./stack-action.js";
 
-// The kind a second box runs (second-box phase 3): the apply of one deploy of an inline stack, as a `neo-job-<id>` unit that
-// outlives the connection to box 1. It has no database and no vault: everything is in `input.json`, which box 1 sent, the
-// agent wrote 0600, and this unit reads and deletes before it does anything else. Box 1 is not trusted to have checked
-// anything about this box: the input's shape, the folder, the links in it, and that the files and the project are this app's.
+// The kind a second box runs (second-box phase 3): one deploy of an inline stack, one start, stop, restart, down or up of it,
+// or its removal, as a `neo-job-<id>` unit that outlives the connection to box 1. It has no database and no vault: everything
+// is in `input.json`, which box 1 sent, the agent wrote 0600, and this unit reads and deletes before it does anything else.
+// Box 1 is not trusted to have checked anything about this box: the input's shape, the folder, the links in it, and that the
+// files and the project are this app's.
 
 export const StackApplyParams = z.object({
 	stackId: StackId,
 	name: StackName,
-	action: z.literal("deploy"),
+	action: StackUnitAction,
 });
 
 export const INPUT_FILE = "input.json";
-/** Whose files a stack's folders on this box are (invariant I5). */
-export const OWNER_FILE = "owner.json";
-export const StackOwner = z.object({
-	stackId: StackId,
-	name: StackName,
-	/** This box's id on box 1, and a hash of box 1's machine id. */
-	box: z.string().max(64),
-	createdBy: z.string().max(128),
-});
 
 /** Longer than any container action of the agent holds the lock. */
 const LOCK_WAIT_MS = 150_000;
 const MAX_MESSAGE = 500;
+const NOT_DEPLOYED = "the stack has not been deployed yet";
 
 export interface BoxApplyDeps {
 	roots: StackRoots;
@@ -89,6 +96,8 @@ export interface BoxApplyDeps {
 	listening(): Promise<Set<number>>;
 	clock(): number;
 	lockWaitMs?: number;
+	/** Tests only: points of a removal where a unit is held or cut. */
+	point?(at: RemovePoint, signal: AbortSignal): Promise<void>;
 }
 
 export function envBoxApplyDeps(
@@ -105,92 +114,260 @@ export function envBoxApplyDeps(
 	};
 }
 
-/** The stack id that owns the files of `name` on this box, or null. */
-export function ownerOfName(state: string, name: string): string | null {
-	let ids: string[] = [];
-	try {
-		ids = readdirSync(state);
-	} catch {
-		return null;
-	}
-	for (const id of ids) {
-		const text = readTextOrNull(join(state, id, OWNER_FILE));
-		if (text === null) continue;
-		try {
-			const owner = StackOwner.safeParse(JSON.parse(text));
-			if (owner.success && owner.data.name === name) return owner.data.stackId;
-		} catch {
-			// a torn owner file names nobody
-		}
-	}
-	return null;
-}
-
-/**
- * I5: the owner file of a stack is written once, at its first apply, and never replaced. A folder or files of another app's
- * name stay as they are and the apply is refused.
- */
-export function claimOwner(
-	roots: StackRoots,
-	layout: StackLayout,
-	owner: z.infer<typeof StackOwner>,
-): void {
-	const path = join(layout.neoDir, OWNER_FILE);
-	const other = () =>
-		new Error(
-			`The files of an app named ${owner.name} on this box belong to another app; neod leaves them alone`,
-		);
-	const named = ownerOfName(roots.state, owner.name);
-	if (named !== null && named !== owner.stackId) throw other();
-	const text = readTextOrNull(path);
-	if (text !== null) {
-		const parsed = StackOwner.safeParse(jsonOrNull(text));
-		if (!parsed.success)
-			// whose files these are cannot be told any more: nothing is taken over and nothing replaced
-			throw new Error(
-				`${path} is damaged, so neod leaves the files of ${owner.name} alone. Move it and ${layout.projectDir} away, then deploy again`,
-			);
-		if (
-			parsed.data.stackId !== owner.stackId ||
-			parsed.data.name !== owner.name
-		)
-			throw other();
-		return;
-	}
-	if (existsSync(layout.projectDir))
-		throw new Error(
-			`The folder ${layout.projectDir} is already on this box and is not this app's; neod leaves it alone`,
-		);
-	// whole or not there, also after a power cut
-	writeFileAtomic(path, JSON.stringify(owner), { mode: 0o600, durable: true });
-}
-
-function jsonOrNull(text: string): unknown {
-	try {
-		return JSON.parse(text);
-	} catch {
-		return null;
-	}
-}
+const outsideError = () =>
+	new Error(boxRefusalStatus({ code: "outside", service: null }));
 
 /** A link a container put into the folder must not make a bind or a file reach outside it. */
 function assertInFolder(
 	model: Parameters<typeof bindSourcesToResolve>[0],
 	layout: StackLayout,
 ): void {
-	const outside = () =>
-		new Error(boxRefusalStatus({ code: "outside", service: null }));
-	if (lstatSync(layout.projectDir).isSymbolicLink()) throw outside();
+	if (lstatSync(layout.projectDir).isSymbolicLink()) throw outsideError();
 	const root = realpathSync(layout.projectDir);
 	for (const source of bindSourcesToResolve(model, layout.projectDir))
-		if (!isInside(root, realPath(source))) throw outside();
+		if (!isInside(root, realPath(source))) throw outsideError();
+}
+
+interface Unit {
+	deps: BoxApplyDeps;
+	docker: DockerDriver;
+	layout: StackLayout;
+	redactor: ValueRedactor;
+	log(line: string): void;
+	signal: AbortSignal;
+	sink: StepSink;
+	started: number;
+}
+
+const storedFiles = (u: Unit) =>
+	new StackFiles({ stateRoot: u.deps.roots.state, clock: u.deps.clock });
+
+/**
+ * A rollback: the files of the folder as they were at that revision, from this box's own copy, before its compose file is
+ * written. Returns what the owner is told when the box has no such copy.
+ */
+async function restoreFiles(
+	input: StackApplyWire,
+	u: Unit,
+): Promise<string | null> {
+	const { restore } = input;
+	const { layout, log } = u;
+	if (!restore) return null;
+	if (restore.commit === null) {
+		log(`Files are left as they are: r${restore.rev} has no file snapshot`);
+		return null;
+	}
+	const files = storedFiles(u);
+	if (!(await files.has(input.stackId, restore.commit))) {
+		const note = `The files of r${restore.rev} were not on ${restore.on}; the compose file and settings were rolled back.`;
+		log(note);
+		return note;
+	}
+	// the restore writes into the folder: never through something put in its place
+	const folder = entryAt(layout.projectDir);
+	if (!folder) mkdirSync(layout.projectDir, { recursive: true });
+	else if (!folder.isDirectory()) throw outsideError();
+	const done = await files.restore({
+		id: input.stackId,
+		dir: layout.projectDir,
+		rev: restore.rev,
+		targetCommit: restore.commit,
+		currentExclude: await protectedOnBox({
+			files,
+			id: input.stackId,
+			layout,
+			keep: restore.keep,
+			protect: restore.protect,
+		}),
+	});
+	log(`Restored ${done.restored} files, deleted ${done.deleted}`);
+	return null;
+}
+
+async function deploy(input: StackApplyWire, u: Unit) {
+	const { deps, docker, layout, log, sink } = u;
+	sink.step(PREPARE, "running");
+	sink.progress(0, "Preparing the folder");
+	const containers = await docker.containers({ all: true });
+	assertProjectIsOwn(
+		containers,
+		{ id: input.stackId, name: input.name },
+		"this box",
+	);
+	claimOwner(deps.roots, layout, {
+		stackId: input.stackId,
+		name: input.name,
+		box: input.box,
+		createdBy: input.createdBy,
+	});
+	// I4: a deploy that was cut off after its marker is finished first; before it, the old set stays
+	recoverApplyState(layout, { deploy: true, log });
+	const rolledBack = await restoreFiles(input, u);
+	const composeText = input.files[0]?.text ?? "";
+	writeComposeFile(layout.composeFile, composeText);
+	sink.step(PREPARE, "done");
+
+	sink.step(VALIDATE, "running");
+	sink.progress(12, "Checking the compose file");
+	for (const [path, values] of [
+		[layout.stackEnv, input.env.plain],
+		[layout.secretsEnv, input.env.secret],
+	] as const)
+		writeEnvFile(
+			path,
+			Object.entries(values).map(([key, value]) => ({ key, value })),
+		);
+	writeFileAtomic(layout.frozenNext, JSON.stringify(input.frozen), {
+		mode: 0o600,
+	});
+	writeFileAtomic(layout.frozenEnvNext, input.frozenEnv, { mode: 0o600 });
+	writeFileAtomic(layout.overrideNext, input.override, { mode: 0o600 });
+	// the model this box is about to run, as its own Compose reads it, judged by the same rules as on box 1
+	const final = (
+		await docker.compose.config(nextProjectOf(input.name, layout), {
+			interpolate: true,
+		})
+	).model;
+	const [refusal] = boxStackRules(final, layout.projectDir, { composeText });
+	if (refusal) throw new Error(boxRefusalStatus(refusal));
+	assertInFolder(final, layout);
+	if (
+		modelHashOf(input.frozen, input.override, input.frozenEnv) !==
+		input.modelHash
+	)
+		throw new Error("The input of this deploy was changed on the way");
+	const port = portInUse({
+		model: final,
+		directPort: input.directPort,
+		listening: await deps.listening(),
+		own: containers.filter(
+			(c) =>
+				c.project === input.name && c.labels["dev.neo.stack"] === input.stackId,
+		),
+	});
+	if (port !== null) throw new Error(portText(port, "this box"));
+	sink.step(VALIDATE, "done");
+
+	const result = await applyStack(
+		{
+			...input,
+			frozen: input.frozen,
+			// what the snapshot leaves out is worked out here, from the model that runs here
+			snapshot: input.snapshot && {
+				...input.snapshot,
+				exclude: bindExclusions(layout.projectDir, bindSourcesOf(final)),
+			},
+		},
+		{
+			...sink,
+			docker,
+			layout,
+			log,
+			signal: u.signal,
+			clock: deps.clock,
+			started: u.started,
+			files: storedFiles(u),
+			boxed: true,
+		},
+	);
+	sink.step(VERIFY, "done");
+	const note = [rolledBack, result.note].filter(Boolean).join(" ");
+	return { ...result, note: note === "" ? null : note };
+}
+
+/** The values in the stack's `secrets.env` here: nothing Compose prints of them is kept in a log. */
+function learnSecrets(u: Unit): Record<string, string> {
+	const text = readTextOrNull(u.layout.secretsEnv) ?? "";
+	const secret = Object.fromEntries(
+		parseDotenv(text).entries.map((e) => [e.key, e.value]),
+	);
+	u.redactor.learn(Object.values(secret));
+	return secret;
+}
+
+/** Start, stop, restart, down or up of what was deployed here last. */
+async function act(input: StackActionWire, u: Unit) {
+	const { deps, docker, layout, log, sink } = u;
+	const stack = { id: input.stackId, name: input.name };
+	assertProjectIsOwn(await docker.containers({ all: true }), stack, "this box");
+	if (!assertOwner(deps.roots, layout, stack)) throw new Error(NOT_DEPLOYED);
+	recoverApplyState(layout, { deploy: false, log });
+	if (!existsSync(layout.override)) throw new Error(NOT_DEPLOYED);
+	const secret = learnSecrets(u);
+	const frozen = readTextOrNull(layout.frozen);
+	// Docker resolves a bind when a container starts: a link put into the folder since the deploy is looked for again
+	if (input.action !== "stop" && input.action !== "down" && frozen !== null)
+		assertInFolder(JSON.parse(frozen), layout);
+	sink.step(0, "running");
+	sink.progress(null, ACTION_LABEL[input.action]);
+	const result = await applyStack(
+		{
+			v: 1,
+			jobId: input.jobId,
+			stackId: input.stackId,
+			name: input.name,
+			action: input.action,
+			revision: null,
+			sourceKind: "inline",
+			commit: null,
+			env: { plain: {}, secret },
+			frozen: { services: {} },
+			frozenEnv: "",
+			override: "",
+			hooks: { pre: "", post: "" },
+			recreateNetworks: false,
+			registryAuth: [],
+			snapshot: null,
+			proxyIps: {},
+			remove: null,
+			service: input.service,
+		},
+		{
+			...sink,
+			docker,
+			layout,
+			log,
+			signal: u.signal,
+			clock: deps.clock,
+			started: u.started,
+			boxed: true,
+		},
+	);
+	sink.step(0, "done");
+	return result;
+}
+
+async function remove(input: StackRemoveWire, u: Unit) {
+	learnSecrets(u);
+	await removeFromBox(input, {
+		...u.sink,
+		roots: u.deps.roots,
+		docker: u.docker,
+		log: u.log,
+		signal: u.signal,
+		...(u.deps.point ? { point: u.deps.point } : {}),
+	});
+	return {
+		images: [],
+		filesCommit: null,
+		filesChanged: null,
+		filesNote: null,
+		note: null,
+		durationMs: u.deps.clock() - u.started,
+		step: REMOVE_STEPS[1] as string,
+	};
 }
 
 export function createStackApplyJob(getDeps: () => BoxApplyDeps) {
 	return defineJob({
 		kind: "stack.apply",
 		params: StackApplyParams,
-		steps: () => [...DEPLOY_STEPS],
+		steps: (p) =>
+			p.action === "deploy"
+				? [...DEPLOY_STEPS]
+				: p.action === "remove"
+					? REMOVE_STEPS
+					: [ACTION_LABEL[p.action]],
 		target: (p) => p.name,
 		async run(ctx) {
 			const dir = ctx.dir;
@@ -208,153 +385,78 @@ export function createStackApplyJob(getDeps: () => BoxApplyDeps) {
 			} catch {
 				json = null;
 			}
-			const parsed = StackApplyWire.safeParse(json);
+			const parsed = StackUnitWire.safeParse(json);
 			const p = ctx.params;
 			if (
 				!parsed.success ||
 				parsed.data.jobId !== ctx.id ||
 				parsed.data.stackId !== p.stackId ||
-				parsed.data.name !== p.name
+				parsed.data.name !== p.name ||
+				parsed.data.action !== p.action
 			)
 				throw new Error("The input of this deploy is not valid");
 			const input = parsed.data;
 			const redactor = new ValueRedactor();
-			redactor.learn(Object.values(input.env.secret));
-			redactor.learn(
-				input.registryAuth.flatMap((a) => [
-					a.password,
-					Buffer.from(`${a.username}:${a.password}`).toString("base64"),
-				]),
-			);
-			const log = (line: string) => ctx.log(redactor.apply(line));
+			if (input.action === "deploy") {
+				redactor.learn(Object.values(input.env.secret));
+				redactor.learn(
+					input.registryAuth.flatMap((a) => [
+						a.password,
+						Buffer.from(`${a.username}:${a.password}`).toString("base64"),
+					]),
+				);
+			}
 			const deps = getDeps();
-			const docker =
-				deps.docker ??
-				(process.env.NEO_HOST === "mock"
-					? ctx.host.docker
-					: createRealDocker({ tmpDir: jobKeyDir(join(dir, ".."), ctx.id) }));
-			const started = deps.clock();
-			let step = PREPARE;
-			const sink = {
-				step(index: number, state: "running" | "done" | "failed") {
-					if (state === "running") step = index;
-					ctx.step(index, state);
-				},
-				progress: (percent: number | null, message: string) =>
-					ctx.progress(percent, message),
-			};
-
-			const run = async () => {
-				const layout = stackLayout(deps.roots, {
+			let step = 0;
+			const unit: Unit = {
+				deps,
+				docker:
+					deps.docker ??
+					(process.env.NEO_HOST === "mock"
+						? ctx.host.docker
+						: createRealDocker({
+								tmpDir: jobKeyDir(join(dir, ".."), ctx.id),
+							})),
+				layout: stackLayout(deps.roots, {
 					id: input.stackId,
 					name: input.name,
 					source: { kind: "inline" },
-				});
-				sink.step(PREPARE, "running");
-				sink.progress(0, "Preparing the folder");
-				const containers = await docker.containers({ all: true });
-				assertProjectIsOwn(
-					containers,
-					{ id: input.stackId, name: input.name },
-					"this box",
-				);
-				claimOwner(deps.roots, layout, {
-					stackId: input.stackId,
-					name: input.name,
-					box: input.box,
-					createdBy: input.createdBy,
-				});
-				// I4: a deploy that was cut off after its marker is finished first; before it, the old set stays
-				recoverApplyState(layout, { deploy: true, log });
-				const composeText = input.files[0]?.text ?? "";
-				writeComposeFile(layout.composeFile, composeText);
-				sink.step(PREPARE, "done");
-
-				sink.step(VALIDATE, "running");
-				sink.progress(12, "Checking the compose file");
-				for (const [path, values] of [
-					[layout.stackEnv, input.env.plain],
-					[layout.secretsEnv, input.env.secret],
-				] as const)
-					writeEnvFile(
-						path,
-						Object.entries(values).map(([key, value]) => ({ key, value })),
-					);
-				writeFileAtomic(layout.frozenNext, JSON.stringify(input.frozen), {
-					mode: 0o600,
-				});
-				writeFileAtomic(layout.frozenEnvNext, input.frozenEnv, { mode: 0o600 });
-				writeFileAtomic(layout.overrideNext, input.override, { mode: 0o600 });
-				// the model this box is about to run, as its own Compose reads it, judged by the same rules as on box 1
-				const final = (
-					await docker.compose.config(nextProjectOf(input.name, layout), {
-						interpolate: true,
-					})
-				).model;
-				const [refusal] = boxStackRules(final, layout.projectDir, {
-					composeText,
-				});
-				if (refusal) throw new Error(boxRefusalStatus(refusal));
-				assertInFolder(final, layout);
-				if (
-					modelHashOf(input.frozen, input.override, input.frozenEnv) !==
-					input.modelHash
-				)
-					throw new Error("The input of this deploy was changed on the way");
-				const port = portInUse({
-					model: final,
-					directPort: input.directPort,
-					listening: await deps.listening(),
-					own: containers.filter(
-						(c) =>
-							c.project === input.name &&
-							c.labels["dev.neo.stack"] === input.stackId,
-					),
-				});
-				if (port !== null) throw new Error(portText(port, "this box"));
-				sink.step(VALIDATE, "done");
-
-				const result = await applyStack(
-					{
-						...input,
-						frozen: input.frozen,
-						// what the snapshot leaves out is worked out here, from the model that runs here
-						snapshot: input.snapshot && {
-							...input.snapshot,
-							exclude: bindExclusions(layout.projectDir, bindSourcesOf(final)),
-						},
+				}),
+				redactor,
+				log: (line) => ctx.log(redactor.apply(line)),
+				signal: ctx.signal,
+				started: deps.clock(),
+				sink: {
+					step(index, state) {
+						if (state === "running") step = index;
+						ctx.step(index, state);
 					},
-					{
-						...sink,
-						docker,
-						layout,
-						log,
-						signal: ctx.signal,
-						clock: deps.clock,
-						started,
-						files: new StackFiles({
-							stateRoot: deps.roots.state,
-							clock: deps.clock,
-						}),
-						boxed: true,
-					},
-				);
-				sink.step(VERIFY, "done");
+					progress: (percent, message) => ctx.progress(percent, message),
+				},
+			};
+			const wait = deps.lockWaitMs ?? LOCK_WAIT_MS;
+			// every unit holds the app alone: it changes the whole project, and recovers its state files
+			const alone = <T>(work: () => Promise<T>) =>
+				deps.locks.app(input.name, work, wait);
+			// a deploy and `up` make containers from images: none is removed between
+			const withImages = <T>(work: () => Promise<T>) =>
+				deps.locks.images("shared", () => alone(work), wait);
+
+			try {
+				const result =
+					input.action === "deploy"
+						? await withImages(() => deploy(input, unit))
+						: input.action === "remove"
+							? await alone(() => remove(input, unit))
+							: input.action === "up"
+								? await withImages(() => act(input, unit))
+								: await alone(() => act(input, unit));
 				return StackApplyResultWire.parse({
 					...result,
 					images: result.images.slice(0, 200),
 					filesNote: result.filesNote?.slice(0, MAX_MESSAGE) ?? null,
 					note: result.note?.slice(0, MAX_MESSAGE) ?? null,
 				});
-			};
-
-			try {
-				const wait = deps.lockWaitMs ?? LOCK_WAIT_MS;
-				return await deps.locks.images(
-					"shared",
-					() => deps.locks.app(input.name, run, wait),
-					wait,
-				);
 			} catch (error) {
 				ctx.step(step, "failed");
 				const message = error instanceof Error ? error.message : String(error);

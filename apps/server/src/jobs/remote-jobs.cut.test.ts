@@ -553,10 +553,7 @@ describe("what the box answers", () => {
 						{ service: "web", image: "team/secrets:latest", digest: null },
 					],
 					filesCommit: null,
-					filesChanged: {
-						entries: [{ path: told, change: "A", bytes: 1 }],
-						total: 1,
-					},
+					filesChanged: null,
 					filesNote: told,
 					note: told,
 					durationMs: 1,
@@ -570,12 +567,39 @@ describe("what the box answers", () => {
 			result: "succeeded",
 			note: "it was [redacted]",
 			filesNote: "it was [redacted]",
-			filesChanged: { entries: [{ path: "it was [redacted]" }] },
 		});
 		expect(JSON.stringify([done.revision, done.job])).not.toContain(SECRET);
 		// an image reference is no line of a log: its shape alone takes nothing out of it
 		expect(done.revision?.images[1]?.image).toBe("team/secrets:latest");
 		await t.stacks.ended(started.jobId);
+
+		// with a copy of the files, its list of changed names is the box's word too
+		dockers.stacksOf = (id) => ({
+			...real(id),
+			status: async () => ({
+				state: "succeeded",
+				step: 6,
+				percent: 100,
+				message: "",
+				result: {
+					images: [],
+					filesCommit: "a".repeat(40),
+					filesChanged: {
+						entries: [{ path: told, change: "A", bytes: 1 }],
+						total: 1,
+					},
+					filesNote: null,
+					note: null,
+					durationMs: 1,
+					step: "Verify",
+				},
+			}),
+		});
+		const versioned = await settled(await deploy());
+		expect(versioned.revision?.filesChanged?.entries[0]?.path).toBe(
+			"it was [redacted]",
+		);
+		await t.stacks.ended(versioned.revision?.jobId ?? "");
 
 		dockers.stacksOf = (id) => ({
 			...real(id),

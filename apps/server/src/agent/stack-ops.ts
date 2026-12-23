@@ -21,15 +21,13 @@ import {
 	StackApplyResultWire,
 	type StackApplyStartArgs,
 	type StackApplyStarted,
-	StackApplyWire,
+	type StackUnitAction,
+	StackUnitWire,
 } from "@neo/shared";
 import { readProgress, readStatus, writeStatus } from "../jobs/files.js";
-import {
-	INPUT_FILE,
-	ownerOfName,
-	StackApplyParams,
-} from "../jobs/kinds/stack-apply.js";
+import { INPUT_FILE, StackApplyParams } from "../jobs/kinds/stack-apply.js";
 import { redact } from "../jobs/redact.js";
+import { ownerOfName } from "../stacks/box-owner.js";
 import { writeFileAtomic } from "../stacks/compose-file.js";
 import type { StackRoots } from "../stacks/layout.js";
 import type { AgentHandlers } from "./session.js";
@@ -215,7 +213,7 @@ export function createStackHandlers(
 
 	const writeParams = (
 		id: string,
-		params: { stackId: string; name: string; action: "deploy" },
+		params: { stackId: string; name: string; action: StackUnitAction },
 	): void =>
 		writeFileAtomic(
 			join(dirOf(id), PARAMS),
@@ -233,12 +231,13 @@ export function createStackHandlers(
 		} catch {
 			json = null;
 		}
-		const input = StackApplyWire.safeParse(json);
+		const input = StackUnitWire.safeParse(json);
 		if (
 			!input.success ||
 			input.data.jobId !== args.jobId ||
 			input.data.stackId !== args.stackId ||
-			input.data.name !== args.name
+			input.data.name !== args.name ||
+			input.data.action !== args.action
 		)
 			throw new NeoError("INVALID", "The input of the deploy is not valid");
 		const { jobId: id, stackId, name, action } = args;

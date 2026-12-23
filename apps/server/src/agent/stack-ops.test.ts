@@ -4,6 +4,8 @@ import {
 	mkdirSync,
 	readdirSync,
 	readFileSync,
+	renameSync,
+	rmSync,
 	statSync,
 	symlinkSync,
 	writeFileSync,
@@ -745,5 +747,221 @@ describe("following and stopping it", () => {
 			code: "UNAVAILABLE",
 		});
 		await bare.stop();
+	});
+});
+
+describe("a delete or an action on a second box", () => {
+	const deployed = async () => {
+		await run(inputOf("job000000001"));
+	};
+	const stateDir = () => join(stacks.deps.roots.state, STACK);
+	const owner = () => join(stateDir(), "owner.json");
+	const containers = () =>
+		stacks.docker.containers({ project: "web", all: true });
+
+	/** Sends a unit as box 1 would, and waits for its end. */
+	async function unit(
+		jobId: string,
+		action: "remove" | "start" | "stop",
+		over: Record<string, unknown> = {},
+	) {
+		const id = { jobId, stackId: STACK, name: "web" };
+		const input = {
+			v: 1,
+			...id,
+			action,
+			...(action === "remove"
+				? { removeVolumes: true, removeProjectDir: true }
+				: { service: null }),
+			...over,
+		};
+		await client().applyStart(
+			{
+				...id,
+				stackId: (over.stackId as string) ?? STACK,
+				action,
+			} as never,
+			Buffer.from(JSON.stringify(input)),
+		);
+		await stacks.ended(jobId);
+		return await client().status(jobId);
+	}
+
+	/** Nothing of the app went. */
+	async function untouched() {
+		expect((await containers()).map((c) => c.state)).toEqual(["running"]);
+		expect(existsSync(join(projectDir(), "compose.yaml"))).toBe(true);
+		expect(existsSync(join(stateDir(), "secrets.env"))).toBe(true);
+	}
+	const failed = (part: string) => ({
+		state: "failed",
+		message: expect.stringContaining(part),
+	});
+
+	test("a delete removes the containers, the folder and the state", async () => {
+		await deployed();
+		await expect(unit("job000000009", "remove")).resolves.toMatchObject({
+			state: "succeeded",
+		});
+		expect(await containers()).toEqual([]);
+		expect(existsSync(projectDir())).toBe(false);
+		expect(existsSync(stateDir())).toBe(false);
+		// asked again after it was done: there is nothing, and that is fine
+		await expect(unit("job000000010", "remove")).resolves.toMatchObject({
+			state: "succeeded",
+		});
+	});
+
+	test("is refused without the owner file", async () => {
+		await deployed();
+		rmSync(owner());
+		await expect(unit("job000000009", "remove")).resolves.toMatchObject(
+			failed("cannot tell that the files of web on this box are this app"),
+		);
+		await untouched();
+	});
+
+	test.each([
+		["another name", { name: "blog" }],
+		["another id and name", { stackId: "999999999999", name: "blog" }],
+	])("is refused with %s in the owner file", async (_what, other) => {
+		await deployed();
+		writeFileSync(
+			owner(),
+			JSON.stringify({
+				stackId: STACK,
+				box: "box-00000b02",
+				createdBy: "x",
+				...other,
+			}),
+		);
+		await expect(unit("job000000009", "remove")).resolves.toMatchObject(
+			failed("belong to another app"),
+		);
+		await untouched();
+	});
+
+	test("of an app that is not the one whose files these are is refused at once", async () => {
+		await deployed();
+		await expect(
+			unit("job000000009", "remove", { stackId: "999999999999" }),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		await untouched();
+	});
+
+	test.each(["{", ""])(
+		"is refused with an owner file that reads %j",
+		async (text) => {
+			await deployed();
+			writeFileSync(owner(), text);
+			await expect(unit("job000000009", "remove")).resolves.toMatchObject(
+				failed("owner.json is damaged"),
+			);
+			await untouched();
+		},
+	);
+
+	test("never goes through a link put in place of the project folder", async () => {
+		await deployed();
+		const outside = join(stacks.base, "precious");
+		mkdirSync(outside);
+		writeFileSync(join(outside, "keep.txt"), "keep");
+		rmSync(projectDir(), { recursive: true, force: true });
+		symlinkSync(outside, projectDir());
+		await expect(unit("job000000009", "remove")).resolves.toMatchObject(
+			failed("is a link or not a folder"),
+		);
+		expect(readFileSync(join(outside, "keep.txt"), "utf8")).toBe("keep");
+		// nothing was taken down either
+		expect((await containers()).map((c) => c.state)).toEqual(["running"]);
+	});
+
+	test("a link inside the folder goes as a link: what it points to stays", async () => {
+		await deployed();
+		const outside = join(stacks.base, "precious");
+		mkdirSync(outside);
+		writeFileSync(join(outside, "keep.txt"), "keep");
+		symlinkSync(outside, join(projectDir(), "data-link"));
+		await expect(unit("job000000009", "remove")).resolves.toMatchObject({
+			state: "succeeded",
+		});
+		expect(readFileSync(join(outside, "keep.txt"), "utf8")).toBe("keep");
+	});
+
+	test("never goes through a link put in place of the state folder", async () => {
+		await deployed();
+		const moved = join(stacks.base, "moved-state");
+		renameSync(stateDir(), moved);
+		symlinkSync(moved, stateDir());
+		await expect(unit("job000000009", "remove")).resolves.toMatchObject(
+			failed("is a link or not a folder"),
+		);
+		expect(existsSync(join(moved, "secrets.env"))).toBe(true);
+		expect((await containers()).map((c) => c.state)).toEqual(["running"]);
+	});
+
+	test("leaves a Compose project of that name that neod did not put there alone", async () => {
+		const foreign = join(stacks.base, "foreign.yaml");
+		writeFileSync(
+			foreign,
+			"services:\n  web:\n    image: traefik/whoami:latest\n",
+		);
+		await stacks.docker.compose.up(
+			{ name: "web", directory: stacks.base, files: [foreign], envFiles: [] },
+			{
+				pull: "never",
+				build: false,
+				wait: false,
+				waitTimeoutS: 1,
+				onLine: () => {},
+			},
+		);
+		const before = await containers();
+		expect(before.length).toBeGreaterThan(0);
+		await expect(unit("job000000009", "remove")).resolves.toMatchObject(
+			failed("neod leaves it alone"),
+		);
+		expect(await containers()).toEqual(before);
+	});
+
+	test("an action needs the files of this app, and looks again for a link before it starts anything", async () => {
+		await expect(unit("job000000008", "start")).resolves.toMatchObject(
+			failed("has not been deployed yet"),
+		);
+		await run(inputOf("job000000001", { service: { volumes: [] } }));
+		await expect(unit("job000000002", "stop")).resolves.toMatchObject({
+			state: "succeeded",
+		});
+		await expect(unit("job000000003", "start")).resolves.toMatchObject({
+			state: "succeeded",
+		});
+		rmSync(owner());
+		await expect(unit("job000000004", "stop")).resolves.toMatchObject(
+			failed("has not been deployed yet"),
+		);
+		expect((await containers()).map((c) => c.state)).toEqual(["running"]);
+	});
+
+	test("a start is refused when a bind of the app became a link out of its folder", async () => {
+		await run(
+			inputOf("job000000001", {
+				service: {
+					volumes: [
+						{
+							type: "bind",
+							source: join(projectDir(), "data"),
+							target: "/data",
+						},
+					],
+				},
+			}),
+		);
+		await unit("job000000002", "stop");
+		rmSync(join(projectDir(), "data"), { recursive: true, force: true });
+		symlinkSync("/", join(projectDir(), "data"));
+		await expect(unit("job000000003", "start")).resolves.toMatchObject(
+			failed("outside"),
+		);
+		expect((await containers()).map((c) => c.state)).toEqual(["exited"]);
 	});
 });

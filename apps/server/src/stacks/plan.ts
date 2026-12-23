@@ -5,6 +5,7 @@ import {
 	NeoError,
 	type RiskCode,
 	type StackApplyInput,
+	type StackApplyWire,
 	type StackCheck,
 	type StackPlanSummary,
 } from "@neo/shared";
@@ -37,7 +38,7 @@ import {
 	writeFileAtomic,
 } from "./compose-file.js";
 import type { StackEnv } from "./env.js";
-import { protectedPaths } from "./files-protect.js";
+import { protectedForBox, protectedPaths } from "./files-protect.js";
 import { bindExclusions, bindSourcesOf } from "./files-set.js";
 import type { StackFiles } from "./files-snapshot.js";
 import { deployedFootprints } from "./footprint.js";
@@ -151,11 +152,20 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		if (row.lanAccess) throw new NeoError("INVALID", BOX_TEXT.lan(box.name));
 	}
 	let commit = revision.commit;
+	// a rollback of a stack on another box: what its unit restores from the copies it has
+	let restore: StackApplyWire["restore"] = null;
 	if (row.source.kind === "inline") {
 		// A rollback puts the files back first: a restore that fails fails the deploy before compose or env are touched.
 		if (p.trigger === "rollback" && p.fromRev !== undefined) {
 			const target = store.revision(row.id, p.fromRev)?.filesCommit ?? null;
-			if (target === null) {
+			if (box) {
+				restore = {
+					rev: p.fromRev,
+					commit: target,
+					on: box.name,
+					...protectedForBox({ store, row, layout: at, targetRev: p.fromRev }),
+				};
+			} else if (target === null) {
 				log(`Files are left as they are: r${p.fromRev} has no file snapshot`);
 			} else {
 				try {
@@ -590,6 +600,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 						directPort: row.direct?.hostPort ?? null,
 						box: box.id,
 						createdBy: box.createdBy,
+						restore,
 					}
 				: {}),
 		},
