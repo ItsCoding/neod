@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Duplex, PassThrough } from "node:stream";
 import type { BoxSession, BoxTransport } from "@neo/host";
 import type { AgentHello } from "@neo/shared";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createAgentOps, hashMachineId, readBoxInfo } from "../agent/ops.js";
 import { runAgentSession } from "../agent/session.js";
 import { runMigrations } from "../db/migrate.js";
@@ -26,6 +26,17 @@ import {
 	PLANNED_OFFLINE_MS,
 } from "./service.js";
 import { BoxStore, type StoredBox } from "./store.js";
+
+const approved = vi.hoisted(() => ({ value: false }));
+vi.mock("@neo/shared", async (original) => ({
+	...(await original<typeof import("@neo/shared")>()),
+	get SETTLE_APPROVED() {
+		return approved.value;
+	},
+}));
+afterEach(() => {
+	approved.value = false;
+});
 
 // The box service over `BoxConnection`s that talk to a real agent session (the agent's own code) through in-memory streams, so a
 // box can be switched off and on, refuse, or answer another release, with no process and no ssh.
@@ -592,20 +603,50 @@ describe("remove", () => {
 		"remove is refused in the app while the box has machines, through the wiring",
 	);
 
-	test("is refused while a move or a kept original names the box, whatever else is chosen, and says where the way out is", async () => {
+	/** The refusal of a removal for a box that is online or away, with either value of the settle switch. */
+	async function refusal(online: boolean, settle: boolean): Promise<string> {
+		approved.value = settle;
 		const r = rig({ movesOn: () => ["mv-1"] });
 		const row = seed(r);
-		r.box.up = false;
+		r.box.up = online;
 		await r.service.start();
+		if (online) await until(() => linkOf(r, row.id) === "online", "online");
+		let said = "";
 		for (const forget of [false, true])
-			await expect(r.service.remove(row.id, { forget })).rejects.toMatchObject({
-				code: "CONFLICT",
-				message: expect.stringMatching(
-					/move of mv-1 names .*let the move finish first$/,
-				),
+			await r.service.remove(row.id, { forget }).catch((error: unknown) => {
+				expect(error).toMatchObject({ code: "CONFLICT" });
+				said = (error as Error).message.replaceAll(row.name, "box 2");
 			});
 		expect(r.store.get(row.id)).toBeDefined();
-	});
+		return said;
+	}
+	const NAMES =
+		"The move of mv-1 names box 2: an original is kept there or a move is not finished.";
+
+	test.each([false, true])(
+		"is refused while a move or a kept original names a box that is online, and says where the way out is (approved: %s)",
+		async (settle) => {
+			expect(await refusal(true, settle)).toBe(
+				`${NAMES} Go back, delete the original or let the move finish first`,
+			);
+		},
+	);
+
+	test.each([
+		[
+			false,
+			"box 2 cannot be removed while this is open. It is not connected: once it is, go back or delete the original, or let the move finish. The step that ends this for a box that is gone for good is not in the panel yet",
+		],
+		[
+			true,
+			'box 2 cannot be removed while this is open. It is not connected. If box 2 is gone for good, use "Settle this move" on Home; for a finished move it is offered once the box has been away for a day',
+		],
+	])(
+		"a box that is away: no way that needs it is offered as if it worked now (approved: %s)",
+		async (settle, rest) => {
+			expect(await refusal(false, settle)).toBe(`${NAMES} ${rest}`);
+		},
+	);
 
 	test("is refused while machines are listed on the box, unless they are forgotten", async () => {
 		const r = rig({ machinesOn: () => 2 });

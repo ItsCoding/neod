@@ -543,11 +543,17 @@ export class BoxService {
 	): Promise<{ released: boolean }> {
 		const box = this.box(id);
 		const moves = this.d.movesOn?.(id) ?? [];
-		if (moves.length > 0)
+		if (moves.length > 0) {
+			// Going back, deleting and finishing all need the box: while it is away none of them is offered as if it worked now.
+			const connected = this.live.get(id)?.conn.state.link === "online";
+			const way = connected
+				? "Go back, delete the original or let the move finish first"
+				: `${box.name} cannot be removed while this is open. It is not connected${SETTLE_APPROVED ? `. If ${box.name} is gone for good, use "Settle this move" on Home; for a finished move it is offered once the box has been away for a day` : ": once it is, go back or delete the original, or let the move finish. The step that ends this for a box that is gone for good is not in the panel yet"}`;
 			throw new NeoError(
 				"CONFLICT",
-				`The move of ${moves.join(", ")} names ${box.name}: an original is kept there or a move is not finished. Go back, delete the original or let the move finish first${SETTLE_APPROVED ? `. If ${box.name} is gone for good, use "Settle this move" on Home` : ""}`,
+				`The move of ${moves.join(", ")} names ${box.name}: an original is kept there or a move is not finished. ${way}`,
 			);
+		}
 		const machines = this.d.machinesOn?.(id) ?? 0;
 		if (machines > 0 && !o.forget)
 			throw new NeoError(
