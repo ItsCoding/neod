@@ -77,13 +77,12 @@ export function nasLine(answer: NasAnswer): NasLineText | null {
 export const lineSubject = (answer: NasAnswer): string =>
 	JSON.stringify([answer.state, answer.share, answer.who ?? answer.why]);
 
-/** What the cards know beside the answer (`answerFacts`), and whether there is a History part to point to. */
+/** What the cards know beside the answer (`answerFacts`). */
 export interface AnswerFacts {
 	/** The named program still has a file open on the share. */
 	holds: boolean;
 	/** Every other program there that works on the share did less than the named one. */
 	othersLess: boolean;
-	history: boolean;
 }
 
 export interface NasHeadline {
@@ -118,7 +117,7 @@ export function nasHeadline(
 			tone: "quiet",
 			title:
 				"This server is not using the NAS right now. If the NAS is busy, the work comes from the NAS itself or from another device.",
-			second: facts.history ? "Was it busy earlier?" : null,
+			second: "Was it busy earlier?",
 		};
 	if (state === "requests") {
 		const open = answer.openNames;
@@ -151,7 +150,8 @@ export function nasHeadline(
 				: why,
 		);
 	}
-	const cannot = `So neod cannot say which program it is.${facts.history ? " The History part shows whether it keeps coming back." : ""}`;
+	const cannot =
+		"So neod cannot say which program it is. The History part shows whether it keeps coming back.";
 	const head = `${NOW} (${share}, ${rate})`;
 	if (answer.why === "nobody-open")
 		return busy(`${head}, but no process has a file open there.`, cannot);

@@ -153,12 +153,12 @@ describe("the answer of the NAS part", () => {
 	const facts = (over: Partial<AnswerFacts> = {}): AnswerFacts => ({
 		holds: true,
 		othersLess: false,
-		history: false,
 		...over,
 	});
 	const IDLE =
 		"This server is not using the NAS right now. If the NAS is busy, the work comes from the NAS itself or from another device.";
-	const CANNOT = "So neod cannot say which program it is.";
+	const CANNOT =
+		"So neod cannot say which program it is. The History part shows whether it keeps coming back.";
 	const REQUESTS_ALONE = "Requests alone do not show which program sent them.";
 
 	it.each<[string, NasAnswer, Partial<AnswerFacts>, string, string | null]>([
@@ -216,18 +216,11 @@ describe("the answer of the NAS part", () => {
 			CANNOT,
 		],
 		[
-			"data, nobody has a file open, with a history",
-			nobody("nobody-open"),
-			{ history: true },
-			"This server is using the NAS now (media, 3.1 MB/s), but no process has a file open there.",
-			`${CANNOT} The History part shows whether it keeps coming back.`,
-		],
-		[
 			"data, holders that do not fit",
 			nobody("holders"),
-			{ history: true },
+			{},
 			"This server is using the NAS now (media, 3.1 MB/s), but no program with a file open there fits.",
-			`${CANNOT} The History part shows whether it keeps coming back.`,
+			CANNOT,
 		],
 		[
 			"data, no process list",
@@ -264,14 +257,7 @@ describe("the answer of the NAS part", () => {
 			"This server is listing folders or checking files on the NAS now (media, 38 requests/s). No data moves.",
 			`jellyfin, filebrowser and sh have files open there. ${REQUESTS_ALONE}`,
 		],
-		["idle", answer(), {}, IDLE, null],
-		[
-			"idle, with a history",
-			answer(),
-			{ history: true },
-			IDLE,
-			"Was it busy earlier?",
-		],
+		["idle", answer(), {}, IDLE, "Was it busy earlier?"],
 		[
 			"first look",
 			answer({ state: "first-look" }),

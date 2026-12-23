@@ -109,10 +109,7 @@ export function NasView({
 	const held = useHeldPeople(cards, holding);
 	if (live.refused) return <NotOpened live={live} />;
 	const headline: NasHeadline = answer
-		? nasHeadline(answer, {
-				...answerFacts(answer, shares, cards),
-				history: true,
-			})
+		? nasHeadline(answer, answerFacts(answer, shares, cards))
 		: {
 				tone: "plain",
 				title: "neod is taking its first look at the NAS.",
