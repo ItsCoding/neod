@@ -44,7 +44,9 @@ test("add a NAS share, test it, unmount and mount it, and browse its folders", a
 	await settings.getByRole("button", { name: "Browse" }).click();
 	const browse = page.getByRole("dialog", { name: "Browse nas" });
 	await browse.getByRole("button", { name: "isos" }).click();
-	await expect(browse.getByText("/mnt/neo/nas/isos")).toBeVisible();
+	await expect(
+		browse.getByRole("navigation", { name: "Path" }).getByRole("button"),
+	).toHaveText(["/mnt/neo/nas", "isos"]);
 	await expect(
 		browse.getByText("debian-13.1.0-amd64-netinst.iso"),
 	).toBeVisible();

@@ -13,6 +13,7 @@ import { Card } from "@/components/ui/card";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { Select } from "@/components/ui/fields";
 import { useToast } from "@/components/ui/toast";
+import { iconOf } from "@/features/files/entry-icon";
 import { startDownload } from "@/features/files/useDownload";
 import { formatShortDateTime } from "@/lib/format";
 import {
@@ -385,11 +386,7 @@ function Browser({
 												</button>
 											) : (
 												<span className="bk-fn is-file">
-													<Icon
-														name={
-															entry.type === "symlink" ? "link" : "file-text"
-														}
-													/>
+													<Icon name={iconOf(entry)} />
 													<span>{label}</span>
 													{entry.type === "symlink" &&
 													entry.target !== undefined ? (
