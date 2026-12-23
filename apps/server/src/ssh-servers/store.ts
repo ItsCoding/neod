@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { NeoError } from "@neo/shared";
+import { Color, NeoError } from "@neo/shared";
 import { asc, eq, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { sshServer } from "../db/schema.js";
@@ -13,6 +13,10 @@ export type NewSshServer = Omit<Insert, "id" | "createdAt" | "updatedAt">;
 export type SshServerPatch = Partial<NewSshServer>;
 
 const gone = () => new NeoError("NOT_FOUND", "There is no such server");
+
+/** The colour is checked again as it is read: it goes out as data (terminal tabs). A broken one reads as blue, the default. */
+const checked = (row: SshServerRow): SshServerRow =>
+	Color.safeParse(row.colour).success ? row : { ...row, colour: "blue" };
 
 /** The rows of `ssh_server`. It holds no secret; see `keys.ts` for those. */
 export class SshServerStore {
@@ -31,11 +35,17 @@ export class SshServerStore {
 			.select()
 			.from(sshServer)
 			.orderBy(sql`${sshServer.name} COLLATE NOCASE`, asc(sshServer.id))
-			.all();
+			.all()
+			.map(checked);
 	}
 
 	get(id: string): SshServerRow | undefined {
-		return this.db.select().from(sshServer).where(eq(sshServer.id, id)).get();
+		const row = this.db
+			.select()
+			.from(sshServer)
+			.where(eq(sshServer.id, id))
+			.get();
+		return row && checked(row);
 	}
 
 	require(id: string): SshServerRow {
