@@ -195,7 +195,7 @@ export interface AppService {
 		 * When the container is not one, by its labels, stack and mounts, nothing runs.
 		 */
 		judgedAsDev: boolean;
-		/** The box the caller named ("local": this server); without one a container only another box has is found there. */
+		/** The box the caller named ("local": this server); without one only this server's containers are run in. */
 		box?: BoxId;
 		/** Called once the container is found and proven, before anything starts or runs: the caller's policy and audit. */
 		beforeRun?(found: {
@@ -213,6 +213,8 @@ export interface ExecAnswer {
 	container: string;
 	/** The app, when the container is its dev container. */
 	app: string | null;
+	/** The name of the box, when the command ran on another one. */
+	box?: string;
 	/** "The app was loaded back from <share>." when this call did it. */
 	loadedBack: string | null;
 	/** The dev stack was stopped and this call started it. */
@@ -713,7 +715,7 @@ export function createAppService(deps: AppDeps): AppService {
 
 	/**
 	 * The container `ref` when it is one of another box, else null (then it is looked for on this server as before). A named box
-	 * is where it is looked for. Without one, a container of that name or id on two boxes is refused: the caller says which.
+	 * is where it is looked for. Without one, a container of that name or id on another box is refused: the caller says which.
 	 */
 	async function onAnotherBox(ref: string, box: BoxId | undefined) {
 		const { dockers } = deps;
@@ -723,17 +725,17 @@ export function createAppService(deps: AppDeps): AppService {
 		const away = (await dockers.remote.containers({ all: true })).filter(
 			(c) => isNamed(c, ref) && (!box || c.box === box),
 		);
+		// a command never goes to another box that the call did not name: the approval shows what was named
 		if (!box) {
 			if (away.length === 0) return null;
 			const here = (await containersOf()).some((c) => isNamed(c, ref));
-			const on = [...new Set(away.map((c) => c.box))];
-			if (here || on.length > 1) {
-				const names = on.map((b) => dockers.nameOf(b));
-				throw new NeoError(
-					"INVALID",
-					`Say which box: ${ref} is on ${[...(here ? ["this server"] : []), ...names].join(" and ")}.`,
-				);
-			}
+			const names = [...new Set(away.map((c) => c.box))].map((b) =>
+				dockers.nameOf(b),
+			);
+			throw new NeoError(
+				"INVALID",
+				`Say which box: ${ref} is on ${[...(here ? ["this server"] : []), ...names].join(" and ")}.`,
+			);
 		}
 		if (away.length > 1)
 			throw new NeoError(
@@ -1053,6 +1055,7 @@ export function createAppService(deps: AppDeps): AppService {
 					result,
 					container: elsewhere.found.name,
 					app: null,
+					box: elsewhere.name,
 					loadedBack: null,
 					started: false,
 					warning,

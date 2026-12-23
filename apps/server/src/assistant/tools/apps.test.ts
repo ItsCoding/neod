@@ -486,11 +486,12 @@ describe("container_exec on a second box", () => {
 	test("runs on the box the container is on, as the host's terminal, and says so in the audit", async () => {
 		const there = vi.spyOn(far, "exec");
 		const here = vi.spyOn(docker(), "exec");
-		await run(
+		const { text } = await run(
 			"container_exec",
-			{ container: "uptime-web-1", command: "id" },
+			{ container: "uptime-web-1", box: "box-2", command: "id" },
 			boxed(),
 		);
+		expect(text).toContain("Ran on box-2.");
 		expect(there).toHaveBeenCalledOnce();
 		expect(here).not.toHaveBeenCalled();
 		expect(access).toHaveBeenCalledWith("hostTerminal", "change");
@@ -498,6 +499,19 @@ describe("container_exec on a second box", () => {
 			"container.exec uptime-web-1 on box-2",
 			"id",
 		);
+	});
+
+	test("a name only the box has is not run there unless the box is named", async () => {
+		const there = vi.spyOn(far, "exec");
+		await expect(
+			run(
+				"container_exec",
+				{ container: "uptime-web-1", command: "id" },
+				boxed(),
+			),
+		).rejects.toThrow(/Say which box: uptime-web-1 is on box-2/);
+		expect(there).not.toHaveBeenCalled();
+		expect(audit).not.toHaveBeenCalled();
 	});
 
 	test("a call that names a box is never a dev container's", () => {

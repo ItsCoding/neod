@@ -11,7 +11,7 @@ import {
 	type ToolResult,
 } from "../registry.js";
 import { failureOf } from "./docker.js";
-import { boxIdOf } from "./machines.js";
+import { boxIdOf, namesOtherBox } from "./machines.js";
 
 // The Assistant's app tools (docs/superpowers/specs/2026-12-12-assistant-app-builder-design.md, section 3): `app_create`,
 // `app_release` and `app_undo` go through the owner's session like every Docker tool (`ctx.caller.apps`, so the routers' guards and
@@ -43,6 +43,15 @@ const ContainerRef = z
 const ExecInput = z
 	.object({
 		container: ContainerRef.describe("The container's name (or id)"),
+		// right after the container, so that a long command does not push it out of sight on the approval
+		box: z
+			.string()
+			.min(1)
+			.max(64)
+			.optional()
+			.describe(
+				'The name of the box the container is on, or "this server". Needed whenever it is not on this server.',
+			),
 		command: z
 			.string()
 			.min(1)
@@ -58,14 +67,6 @@ const ExecInput = z
 			.optional()
 			.describe(
 				"The program and its arguments, run directly (not through a shell by you; the call itself needs /bin/sh in the container)",
-			),
-		box: z
-			.string()
-			.min(1)
-			.max(64)
-			.optional()
-			.describe(
-				'The name of the box the container is on, or "this server"; needed when the name is on more than one.',
 			),
 		timeoutSec: z.number().int().min(1).max(EXEC_MAX_SECONDS).optional(),
 		workdir: z
@@ -166,9 +167,7 @@ export const appTools: ToolModule = (registry: ToolRegistry, deps) => {
 
 	// a call that names another box is never about an app's dev container: apps are on this server
 	const devClass = (input: ExecInput): boolean =>
-		(input.box === undefined ||
-			/^(local|this server)$/i.test(input.box.trim())) &&
-		apps.appOfDevName(input.container) !== null;
+		!namesOtherBox(input.box) && apps.appOfDevName(input.container) !== null;
 
 	registry.registerTool<ExecInput>({
 		name: "container_exec",
@@ -215,6 +214,7 @@ export const appTools: ToolModule = (registry: ToolRegistry, deps) => {
 				});
 				const { result } = answer;
 				const lines: string[] = [];
+				if (answer.box) lines.push(`Ran on ${answer.box}.`);
 				if (answer.loadedBack) lines.push(answer.loadedBack);
 				if (answer.warning) lines.push(`Note: ${answer.warning}.`);
 				if (answer.started)

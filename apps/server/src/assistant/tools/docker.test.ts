@@ -7,8 +7,8 @@ import {
 } from "@neo/shared";
 import { TRPCError } from "@trpc/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { Context } from "../../context.js";
 import { startTestBox } from "../../agent/test-rig.js";
+import type { Context } from "../../context.js";
 import { DockerServices } from "../../docker/services.js";
 import { createImagePullJob } from "../../jobs/kinds/image-pull.js";
 import type { JobImpl } from "../../jobs/service.js";
@@ -1679,18 +1679,53 @@ describe("the Docker tools with a second box", () => {
 		}
 	});
 
-	test("container_power and container_logs act on the box the container is on", async () => {
+	test("container_logs reads where the container is and names the box", async () => {
+		const out = await call("container_logs", { container: "uptime-web-1" });
+		expect(out).toMatch(/^Container on box-2\.\n/);
+		expect(out).toMatch(/lines:\n/);
+	});
+
+	test("container_power on the box needs the box named, and is asked like a control call", async () => {
 		const id = await farContainer("uptime-web-1");
-		expect(await call("container_logs", { container: "uptime-web-1" })).toMatch(
-			/lines:\n/,
+		const stop = { container: "uptime-web-1", action: "stop" };
+		await expect(call("container_power", stop)).rejects.toThrow(
+			/Say which box: uptime-web-1 is on box-2/,
 		);
-		expect(
-			await call("container_power", {
-				container: "uptime-web-1",
-				action: "stop",
-			}),
-		).toContain("on box-2");
+		expect((await far.container(id))?.state).toBe("running");
+		expect(riskOf("container_power", { ...stop, box: "box-2" })).toBe(
+			"control",
+		);
+		expect(riskOf("container_power", { ...stop, box: "this server" })).toBe(
+			"safe",
+		);
+		expect(riskOf("container_power", stop)).toBe("safe");
+		expect(await call("container_power", { ...stop, box: "box-2" })).toContain(
+			"on box-2",
+		);
 		expect((await far.container(id))?.state).not.toBe("running");
+	});
+
+	test("volume_prune does not take a name of the other box for one of this server", async () => {
+		await far.createVolume({
+			name: "spare",
+			driver: "local",
+			options: {},
+			labels: {},
+		});
+		await expect(call("volume_prune", { names: ["spare"] })).rejects.toThrow(
+			/Say which box: spare is on box-2/,
+		);
+		expect((await far.volumes()).map((v) => v.name)).toContain("spare");
+	});
+
+	test("a pull for the box is asked, and it and a prune say the box", async () => {
+		const pull = { ref: "nginx:1.27" };
+		expect(riskOf("image_pull", pull)).toBe("safe");
+		expect(riskOf("image_pull", { ...pull, box: "box-2" })).toBe("control");
+		expect(await call("image_pull", { ...pull, box: "box-2" })).toContain(
+			"Pull of nginx:1.27 on box-2",
+		);
+		expect(await call("image_prune", { box: "box-2" })).toContain("on box-2");
 	});
 
 	test("container_logs waits for a box that answers after more than a second", async () => {
