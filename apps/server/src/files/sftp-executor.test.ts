@@ -961,6 +961,7 @@ const FXP = {
 	WRITE: 6,
 	LSTAT: 7,
 	SETSTAT: 9,
+	FSETSTAT: 10,
 	OPENDIR: 11,
 	READDIR: 12,
 	REMOVE: 13,
@@ -1123,7 +1124,7 @@ describe("a save that cannot replace the file whole", () => {
 		[
 			"the file has another group",
 			(change) => ({
-				ownerOf: (p) => (p === "/a" ? { gid: 4242 } : undefined),
+				statAs: (p) => (p === "/a" ? { gid: 4242 } : undefined),
 				intercept: (req) => {
 					if (isExtended(req, "fsync")) change();
 					if (req.type === FXP.SETSTAT && "attrs" in req && req.attrs.gid)
@@ -1305,7 +1306,7 @@ describe("a save that cannot replace the file whole", () => {
 	test("an upload over a file of another group asks for that group, and goes on when refused", async () => {
 		const t = setup({
 			fake: {
-				ownerOf: (p) => (p === "/a" ? { gid: 4242 } : undefined),
+				statAs: (p) => (p === "/a" ? { gid: 4242 } : undefined),
 				intercept: (req) =>
 					req.type === FXP.SETSTAT && "attrs" in req && req.attrs.gid
 						? { code: 3 }
@@ -1653,4 +1654,99 @@ describe("a connection that ends under a call", () => {
 			"The connection to web-02 is closed",
 		);
 	});
+});
+
+describe("what is remembered for later is neod's own", () => {
+	const theirs = async (t: ReturnType<typeof setup>) => {
+		writeFileSync(t.at("notes.txt"), "the owner's");
+		await t.service.list("/");
+		await pause(100);
+		expect(readFileSync(t.at("notes.txt"), "utf8")).toBe("the owner's");
+	};
+
+	test("a new file that failed, and could not be taken away, is never removed later", async () => {
+		let broken = true;
+		const leftovers = new Set<string>();
+		const t = setup({
+			executor: { leftovers },
+			fake: {
+				intercept: (req) => {
+					if (!broken) return undefined;
+					if (isExtended(req, "fsync")) return { code: 4 };
+					if (req.type !== FXP.REMOVE) return undefined;
+					broken = false;
+					return "drop";
+				},
+			},
+		});
+		await errorOf(t.service.create("/notes.txt", "file"));
+		expect([...leftovers]).toEqual([]);
+		await theirs(t);
+	});
+
+	test("a new file that failed after the answer was given is left alone", async () => {
+		const held = gate();
+		const t = setup({
+			fake: {
+				intercept: (req) =>
+					isExtended(req, "fsync")
+						? held.shut.then(() => ({ code: 4 }))
+						: undefined,
+			},
+			service: { quickTimeoutMs: 60 },
+		});
+		await errorOf(t.service.create("/notes.txt", "file"));
+		writeFileSync(t.at("notes.txt"), "the owner's");
+		held.open();
+		await pause(100);
+		expect(t.requests().some((r) => r.type === FXP.REMOVE)).toBe(false);
+		await theirs(t);
+	});
+
+	test("a new file that failed is taken away while the call still runs", async () => {
+		const t = setup({ fake: { hostile: { mode: "fail-flush" } } });
+		await errorOf(t.service.create("/notes.txt", "file"));
+		expect(t.all()).toEqual([]);
+	});
+});
+
+describe("files that are not what their listing says", () => {
+	test("one that says it is empty and is not opens in the editor", async () => {
+		const t = setup({
+			fake: { statAs: (p) => (p === "/proc-like" ? { size: 0 } : undefined) },
+		});
+		t.file("proc-like", "made up as it is read");
+		expect(await t.service.read("/proc-like")).toMatchObject({
+			kind: "text",
+			content: "",
+			size: 0,
+		});
+	});
+
+	const second = process
+		.getgroups?.()
+		.find((group) => group !== process.getgid?.());
+
+	test.skipIf(second === undefined || process.getuid?.() === 0)(
+		"an upload over another account's file keeps the group the account may give",
+		async () => {
+			const mine = process.getuid?.() as number;
+			const t = setup({
+				fake: {
+					statAs: (p) =>
+						p === "/a" ? { uid: 4242, gid: second as number } : undefined,
+					intercept: (req) =>
+						req.type === FXP.FSETSTAT &&
+						"attrs" in req &&
+						req.attrs.uid !== undefined &&
+						req.attrs.uid !== mine
+							? { code: 3 }
+							: undefined,
+				},
+			});
+			t.file("a", "old");
+			await t.upload("a", "new", { overwrite: true });
+			expect(statSync(t.at("a")).gid).toBe(second);
+		},
+	);
 });

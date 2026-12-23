@@ -154,8 +154,13 @@ const childOf = (dir: string, name: string): string =>
 	dir === "/" ? `/${name}` : `${dir}/${name}`;
 
 /** A file of neod's own next to `target`: a random name, so that nothing of the owner's is ever in the way or written over. */
-const temporary = (target: string, prefix: string): string =>
-	childOf(dirname(target), `${prefix}${randomBytes(12).toString("hex")}.part`);
+const temporary = (target: string, kind: "save" | "upload"): string =>
+	childOf(
+		dirname(target),
+		`.neo-${kind}-${randomBytes(12).toString("hex")}.part`,
+	);
+/** The names `temporary` makes. Only these are ever removed later: any other path may be the owner's by then. */
+const OWN_TEMPORARY = /\/\.neo-(?:save|upload)-[0-9a-f]{24}\.part$/;
 
 const modeOf = (at: SftpStat): number => (at.permissions ?? 0) & 0o7777;
 const mtimeOf = (at: SftpStat): number => (at.mtime ?? 0) * 1000;
@@ -348,13 +353,18 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 	/** Saves of one file in line: a save that was answered as timed out may still be writing it. */
 	const saves = new PathLocks();
 
+	/** For the next connection to remove. Refuses every name neod did not make. */
+	const remember = (path: string): void => {
+		if (OWN_TEMPORARY.test(path)) leftovers.add(path);
+	};
+
 	/** Takes away a temporary file of neod's; one that cannot be reached now is remembered. */
 	async function discard(client: SftpClient, path: string): Promise<void> {
 		try {
 			await client.remove(path);
 		} catch (error) {
 			// an answer (it is not there, it may not be removed) is the end of it
-			if (!(error instanceof SftpStatusError)) leftovers.add(path);
+			if (!(error instanceof SftpStatusError)) remember(path);
 		}
 	}
 
@@ -608,7 +618,8 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 			maxBytes: most,
 		}))
 			chunks.push(chunk as Buffer);
-		return Buffer.concat(chunks);
+		// a file that says it is empty and is not (`/proc`) opens as empty
+		return size === 0 ? Buffer.alloc(0) : Buffer.concat(chunks);
 	}
 
 	async function write(
@@ -696,7 +707,7 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 		// written in place.
 		let atomic = false;
 		if (!before || client.features.posixRename) {
-			const tmp = temporary(target, ".neo-save-");
+			const tmp = temporary(target, "save");
 			try {
 				const kept = await put(client, tmp, content, {
 					exclusive: true,
@@ -805,9 +816,10 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 						},
 					);
 				} catch (error) {
-					// made by this call and not finished: it does not stay
-					if (opened && error instanceof SftpStatusError)
-						await discard(client, path);
+					// Made by this call and not finished: it does not stay. One try, now: it has the owner's name, so it is never
+					// remembered for later, and not touched once the call has been answered.
+					if (opened && error instanceof SftpStatusError && !job.signal.aborted)
+						await client.remove(path).catch(() => {});
 					throw error;
 				}
 			});
@@ -1028,7 +1040,7 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 				else done(null, chunk);
 			},
 		});
-		const tmp = temporary(target, ".neo-upload-");
+		const tmp = temporary(target, "upload");
 		try {
 			// `pipeline` is done at the file's `finish` only: every byte is written, flushed and closed (never a write callback,
 			// which says "success" for a chunk that a cancel cut short)
