@@ -517,6 +517,7 @@ cmd_check() {
 	done
 	ts="$(conf_value tailscale)"
 	[ -f "$(p "$UNLOCK_DNS/lan.conf")" ] || [ -f "$(p "$UNLOCK_DNS/ts.conf")" ] && dns=1
+	check_locked keys_note || true
 	local versions
 	if [ -n "$image" ]; then
 		versions="${kernel:-image}"
@@ -656,6 +657,14 @@ end_hold() {
 	merge_check_json "" "$BUILD_ENTRY"
 }
 
+# A hold dated after now was recorded before the clock was set back. Called under the lock once every kernel was built and has passed: the hold that is
+# removed is the one that was compared, never one that apt records meanwhile.
+end_future_hold() {
+	local at
+	at="$(build_entry | sed -n 's/.*"builtAt":\([0-9]*\).*/\1/p')"
+	[ -z "$at" ] || [ "$at" -le "$(($(conv_now) * 1000))" ] || merge_check_json "" "$BUILD_ENTRY"
+}
+
 # whether check.json holds a verdict of a kernel (a failed build alone is none)
 check_has_kernels() {
 	local found
@@ -716,6 +725,39 @@ check_json_ok() { # version -> true|false
 	esac
 }
 
+# ============================================================ keys that may be in an image
+
+# Every ssh key that check or refresh saw since all images were last built: any of them may be in an image that can still boot, whatever the input hash says
+# (a kernel that could not be rebuilt, an apt build inside the hour in which refresh pauses). Public keys. Both writers run under the lock of check.json.
+keys_now() { cat "$(p "$PB_DIR/authorized_keys")" 2>/dev/null || true; }
+
+keys_write() { # lines
+	local f
+	f="$(p "$PB_STATE/keys.seen")"
+	mkdir -p "$(p "$PB_STATE")"
+	{ (umask 077 && printf '%s\n' "$1" | sed '/^$/d' | sort -u >"$f.new.$$") && mv -f "$f.new.$$" "$f"; } || {
+		rm -f -- "$f.new.$$"
+		conv_warn "$f could not be written: a removed ssh key may stay in an image until it is rebuilt"
+	}
+}
+
+keys_note() { keys_write "$({ cat "$(p "$PB_STATE/keys.seen")" 2>/dev/null || true; keys_now; })"; }
+
+# after a run that built every image: only the keys it read can be in one. A file that changed meanwhile keeps the list.
+keys_reset() { # keys-at-the-start
+	[ "$(keys_now)" != "$1" ] || keys_write "$1"
+}
+
+# whether a key that may be in an image is not authorized any more
+keys_removed() {
+	local line now
+	now="$(keys_now)"
+	while IFS= read -r line; do
+		grep -qxF -- "$line" <<<"$now" || return 0
+	done < <(cat "$(p "$PB_STATE/keys.seen")" 2>/dev/null || true)
+	return 1
+}
+
 # ============================================================ refresh
 
 inputs_hash() {
@@ -756,28 +798,40 @@ cmd_refresh() {
 	chmod 0600 "$lock"
 	exec 9>"$lock"
 	flock 9 || conv_die "the lock of the refresh could not be taken. Nothing was changed."
+	refresh_locked "$now"
+}
+
+# one refresh, under the lock of cmd_refresh
+refresh_locked() { # 1 when asked with --now
+	local now="$1" hash old at
 	hash="$(inputs_hash)"
 	old="$(cat "$(p "$PB_STATE/inputs.sha256")" 2>/dev/null || true)"
 	# Pin on every run, rebuilt or not: a kernel update runs `pin` before `update-grub` has written the new entry (the kernel hook
 	# zzz-neo-preboot-pin covers that, this is the safety net). pin only moves the default to an image that passed its check.
 	# A build that failed is tried again whatever the hash says: an input that was removed and put back gives the old hash.
 	# An image that does not pass (apt wrote it) is built again too, whatever the hash says.
-	local failed bad started v how broken="" img before unbuilt="" why next
+	local failed bad started v how broken="" img before unbuilt="" why next keys removed=""
+	keys="$(keys_now)"
+	check_locked keys_note || true
+	# a removed key: every image is built at once, whatever the hash and the hour say, and one that cannot be built is not booted by choice
+	! keys_removed || removed=1
 	failed="$(build_entry)"
 	bad="$(first_bad_image)"
-	if [ -z "$failed$bad" ] && [ "$hash" = "$old" ]; then
+	if [ -z "$failed$bad$removed" ] && [ "$hash" = "$old" ]; then
 		conv_note "the inputs did not change"
 		cmd_pin >/dev/null || true
 		return 0
 	fi
 	at="$(cat "$(p "$PB_STATE/refresh.at")" 2>/dev/null || echo 0)"
 	[[ "$at" =~ ^[0-9]+$ ]] || at=0
-	if [ -z "$failed$bad" ] && [ "$now" != 1 ] && [ "$(($(conv_now) - at))" -lt "$REFRESH_DEBOUNCE_S" ]; then
+	if [ -z "$failed$bad$removed" ] && [ "$now" != 1 ] && [ "$(($(conv_now) - at))" -lt "$REFRESH_DEBOUNCE_S" ]; then
 		conv_note "the inputs changed, but the images were rebuilt less than an hour ago; the next run picks it up"
 		cmd_pin >/dev/null || true
 		return 0
 	fi
-	if [ -n "$failed" ]; then
+	if [ -n "$removed" ]; then
+		conv_say "an ssh key was removed: rebuilding the initramfs images at once"
+	elif [ -n "$failed" ]; then
 		conv_say "the last build of the unlock environment failed: rebuilding the initramfs images"
 	elif [ -n "$bad" ] && [ "$hash" = "$old" ]; then
 		conv_say "an initramfs image did not pass its check: rebuilding the initramfs images"
@@ -808,7 +862,7 @@ cmd_refresh() {
 			broken="$broken${broken:+, }sudo update-initramfs $how -k $v"
 			unbuilt=1
 		fi
-		if [ -n "$before" ] && [ "$(image_id "$img" 2>/dev/null)" = "$before" ] && [ "$hash" != "$old" ]; then
+		if [ -n "$before" ] && [ "$(image_id "$img" 2>/dev/null)" = "$before" ] && { [ "$hash" != "$old" ] || [ -n "$removed" ]; }; then
 			mkdir -p "$(p "$PB_STATE/stale")" && printf '%s\n' "$before" >"$(p "$PB_STATE/stale/$v")" ||
 				conv_warn "the image of $v could not be marked as outdated"
 		else
@@ -830,7 +884,9 @@ cmd_refresh() {
 			next="No image passes the check: the next boot takes the one GRUB had, which may still hold what was taken away"
 		fi
 		conv_warn "$why: those kernels keep the image they had, a reboot is held back and the rebuild is tried again at the next run. $next"
-		return 1
+		[ "$(keys_now)" != "$keys" ] || return 1
+		refresh_again
+		return
 	fi
 	mkdir -p "$(p "$PB_STATE")"
 	# the exit status of the whole check is that of the kernel that boots next: every rebuilt image is looked at below
@@ -849,12 +905,18 @@ cmd_refresh() {
 	fi
 	# only now, after the check: the hold is never cleared before it
 	cmd_build_ok
-	# a hold dated after now was recorded before the clock was set back: every kernel has just been built and has passed, so it is over
-	at="$(build_entry | sed -n 's/.*"builtAt":\([0-9]*\).*/\1/p')"
-	[ -z "$at" ] || [ "$at" -le "$(($(conv_now) * 1000))" ] || check_locked merge_check_json "" "$BUILD_ENTRY"
+	check_locked end_future_hold
+	check_locked keys_reset "$keys" || true
 	cmd_pin || true
 	printf '%s\n' "$hash" >"$(p "$PB_STATE/inputs.sha256")"
 	printf '%s\n' "$(conv_now)" >"$(p "$PB_STATE/refresh.at")"
+	[ "$(keys_now)" = "$keys" ] || refresh_again
+}
+
+# The path unit starts no second run while one is running: keys that changed under this one are dealt with before it ends.
+refresh_again() {
+	conv_say "the ssh keys changed while the images were built: looking again"
+	refresh_locked 0
 }
 
 # the first image that did not pass its check, as the reason of a failed build; nothing when all passed

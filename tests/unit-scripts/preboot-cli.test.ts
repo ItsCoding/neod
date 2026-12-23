@@ -1714,6 +1714,75 @@ describe("one kernel that cannot be built does not stop the others (N1)", () => 
 		expect(hold()).toBeUndefined();
 	});
 
+	const authorize = (...keys: string[]) =>
+		h.put("etc/neo/preboot/authorized_keys", `${keys.join("\n")}\n`, 0o600);
+	const image = (version: string) => h.read(`boot/initrd.img-${version}`);
+
+	// review of the merge, m1: the inputs are those of the last full build again, and the newer image still holds the key that came and went
+	test("a key added and removed again while builds fail is in no image that is booted by choice", () => {
+		bootHost({ "6.12.1": listing(), "6.12.2": listing() });
+		authorize("phone");
+		expect(h.run(["refresh", "--now"]).status).toBe(0);
+		authorize("phone", "laptop");
+		h.fx("update-initramfs-fails", "6.12.1\n");
+		expect(h.run(["refresh", "--now"], LATER).status).toBe(1);
+		expect(image("6.12.2")).toContain("laptop");
+		authorize("phone");
+		h.fx("update-initramfs-fails", "6.12.2\n");
+		expect(h.run(["refresh", "--now"], LATER).status).toBe(1);
+		expect(image("6.12.1")).not.toContain("laptop");
+		expect(verdicts().find((c) => c.kernel === "6.12.2")?.ok).toBe(false);
+		expect(h.read("var/lib/neo-preboot/pinned").trim()).toBe("6.12.1");
+	});
+
+	// review of the merge, m2: the path unit runs `refresh` without --now
+	test("a removed key is built out at once, inside the hour in which refresh pauses; an added one waits", () => {
+		bootHost({ "6.12.1": listing(), "6.12.2": listing() });
+		authorize("phone", "laptop");
+		expect(h.run(["refresh"]).status).toBe(0);
+		const built = rebuilds().length;
+		authorize("phone", "laptop", "tablet");
+		expect(h.run(["refresh"]).status).toBe(0);
+		expect(rebuilds()).toHaveLength(built);
+		authorize("phone", "tablet");
+		const r = h.run(["refresh"]);
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(r.stdout).toContain("an ssh key was removed");
+		expect(image("6.12.1")).not.toContain("laptop");
+		expect(image("6.12.2")).not.toContain("laptop");
+		// once: what was removed is in no image any more
+		h.run(["refresh"]);
+		expect(rebuilds()).toHaveLength(built + 2);
+	});
+
+	test("a key that only a build of apt took, and that is gone again, is built out although the inputs are the stored ones", () => {
+		bootHost({ "6.12.1": listing() });
+		authorize("phone");
+		expect(h.run(["refresh"]).status).toBe(0);
+		authorize("phone", "laptop");
+		h.run(["refresh"]);
+		newKernel("6.12.2", listing());
+		h.put("boot/initrd.img-6.12.2", "image\nphone\nlaptop\n");
+		h.run(
+			["6.12.2", "/boot/initrd.img-6.12.2"],
+			{ NEO_PREBOOT_BIN: CLI },
+			POST_UPDATE,
+		);
+		authorize("phone");
+		expect(h.run(["refresh"]).status).toBe(0);
+		expect(image("6.12.2")).not.toContain("laptop");
+	});
+
+	test("a key removed while the images are built is dealt with in the same run", () => {
+		bootHost({ "6.12.1": listing(), "6.12.2": listing() });
+		authorize("phone", "laptop");
+		h.fx("update-initramfs-then-keys", "phone\n");
+		const r = h.run(["refresh", "--now"]);
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(image("6.12.1")).not.toContain("laptop");
+		expect(image("6.12.2")).not.toContain("laptop");
+	});
+
 	test("every installed kernel is tried and every failure is named", () => {
 		lostLaptop(["6.12.1", "6.12.2", "6.12.3"], ["6.12.2", "6.12.3"]);
 		const r = h.run(["refresh", "--now"], LATER);

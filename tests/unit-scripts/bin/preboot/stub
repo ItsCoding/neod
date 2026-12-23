@@ -102,7 +102,9 @@ update-initramfs)
 		[ ! -f "$S/fx/update-initramfs-noop" ] || return 0
 		# as mkinitramfs: a new file beside the old one, moved over it
 		{ echo image; cat "$NEO_CONV_ROOT/etc/neo/preboot/authorized_keys" 2>/dev/null || true; } >"$boot/initrd.img-$1.new" &&
-			/bin/mv -f "$boot/initrd.img-$1.new" "$boot/initrd.img-$1"
+			/bin/mv -f "$boot/initrd.img-$1.new" "$boot/initrd.img-$1" || return 1
+		# fx/update-initramfs-then-keys: the owner changes the keys while the builds run (once)
+		[ ! -f "$S/fx/update-initramfs-then-keys" ] || /bin/mv -f "$S/fx/update-initramfs-then-keys" "$NEO_CONV_ROOT/etc/neo/preboot/authorized_keys"
 	}
 	if [ "${3:-}" = all ]; then
 		# as Debian's: every kernel that has an image, newest first, and the first failure ends the loop (set -e)

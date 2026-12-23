@@ -156,8 +156,16 @@ then boots **the newest kernel whose image passed the check**, and never one tha
 - `sudo neo-preboot status` shows the cipher, key slots, the pinned kernel and the result for each image.
 - `sudo neo-preboot check` checks every image (`ok <kernel>` or `problem <kernel>` and what is missing).
 - `sudo neo-preboot refresh --now` rebuilds the images (also done when ssh keys, network, certificate, Tailscale node or DNS settings
-  change, when neod updates, and daily). The Encryption card in Settings > Security has the same as **Rebuild now**.
+  change, when neod updates or is rolled back, and daily). The Encryption card in Settings > Security has the same as **Rebuild now**.
 - `sudo neo-preboot pin` moves the GRUB default to the newest good image.
+
+**Removing an ssh key** (from `/etc/neo/preboot/authorized_keys`, or by `neo-preboot prepare` after you removed it from your login's keys)
+rebuilds every image at once; the hour in which other changes wait does not apply. Until the build has finished, a power cut boots an image
+that still takes the key. An image that cannot be rebuilt is not picked by GRUB as long as another one passes; if none does, the warning says
+so, the reboot buttons refuse, and the box keeps booting the image it had, which may still take the key.
+
+A computer **without** disk encryption gets the three boot scripts in its initramfs the next time that is rebuilt (`initramfs-tools` copies
+every script, whatever the hook does). Each of them ends at once without the unlock environment.
 
 If a build fails (for example because no ssh key is left, or the network driver was not found), the old image stays and GRUB keeps booting
 it. The failure and what was missing are written to the check results (`sudo neo-preboot status`), Home shows **"Building the unlock
