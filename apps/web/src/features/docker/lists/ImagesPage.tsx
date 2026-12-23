@@ -144,6 +144,11 @@ export function ImagesPage() {
 				(filter === "updates" && hasUpdate(i))),
 	);
 	const prunable = all.filter((i) => inFilter(i) && !away(i));
+	// a prune leaves a box that is away alone: nothing of it can be reclaimed now
+	const reclaimable = unused.filter((i) => !away(i));
+	const notCounted = [
+		...new Set(unused.filter(away).map((i) => boxName(i, boxes))),
+	].join(", ");
 	// the update check asks about this server's images only
 	const unchecked = [
 		...new Set(
@@ -300,7 +305,7 @@ export function ImagesPage() {
 				<Stat
 					k="Unused"
 					v={unused.length}
-					sub={`${formatSize(unused.reduce((n, i) => n + i.sizeBytes, 0))} reclaimable`}
+					sub={`${formatSize(reclaimable.reduce((n, i) => n + i.sizeBytes, 0))} reclaimable${notCounted ? `, ${notCounted} not counted` : ""}`}
 					tone={unused.length ? "warn" : undefined}
 				/>
 				<Stat

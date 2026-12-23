@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { RetryButton } from "@/components/ui/retry-button";
-import { awayReason, boxName } from "@/features/docker/boxes";
+import { awayReason, boxName, boxOf } from "@/features/docker/boxes";
 import { ContainerHero } from "@/features/docker/logs/ContainerHero";
 import { LogView } from "@/features/docker/logs/LogView";
 import { useContainers } from "@/features/docker/queries";
@@ -55,12 +55,15 @@ export function ContainerLogsPage({ id }: { id: string }) {
 		);
 	}
 	const away = awayReason(container, boxes);
+	// a box that is online may still not have answered for the list
+	const online = boxes.byId.get(boxOf(container))?.link === "online";
 	return (
 		<>
 			<ContainerHero container={container} boxes={boxes} away={away} />
 			{away ? (
 				<Banner kind="warn">
-					Logs come back when {boxName(container, boxes)} is online.
+					Logs come back when {boxName(container, boxes)}{" "}
+					{online ? "answers again" : "is online"}.
 				</Banner>
 			) : (
 				<LogView

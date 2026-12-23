@@ -25,6 +25,7 @@ import {
 	SECOND,
 } from "@/features/settings/boxes/hardware/test-fixtures";
 import { mockViewport } from "@/test/media";
+import { formatSize } from "../format";
 import { ContainerLogsPage } from "../logs/ContainerLogsPage";
 import { container } from "../test-fixtures";
 import { ContainersPage } from "./ContainersPage";
@@ -959,5 +960,38 @@ describe("building an image with the filter on another box", () => {
 		expect(
 			reasonOf(screen.getByRole("button", { name: "From Dockerfile" })),
 		).toBeUndefined();
+	});
+});
+
+describe("what the texts say with a second box", () => {
+	it("names the box whose stacks get a pulled image", async () => {
+		renderPage(<ImagesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await openMenu(rowOf("busybox", "box-2"));
+		await userEvent.click(screen.getByRole("menuitem", { name: "Pull again" }));
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain(
+			"docker pull, then it is available to every stack on box-2",
+		);
+	});
+
+	it("does not count the images of an away box as reclaimable", async () => {
+		awayAtFirst();
+		renderPage(<ImagesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		expect(
+			await screen.findByText(
+				`${formatSize(4_000_000)} reclaimable, box-2 not counted`,
+			),
+		).toBeTruthy();
+	});
+
+	it("says a log waits for an answer when the box is online but gave none", async () => {
+		mocks.containers.mockResolvedValue(away(CONTAINERS));
+		renderPage(<ContainerLogsPage id={hex("b")} />);
+		expect(
+			await screen.findByText("Logs come back when box-2 answers again."),
+		).toBeTruthy();
+		expect(mocks.stream).not.toHaveBeenCalled();
 	});
 });

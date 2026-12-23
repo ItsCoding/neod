@@ -112,7 +112,7 @@ export function PullDialog({
 			open
 			onOpenChange={(open) => !open && !running && onClose()}
 			title="Pull image"
-			subtitle="docker pull, then it is available to every stack"
+			subtitle={`docker pull, then it is available to every stack${boxes?.multi ? ` on ${targetName}` : ""}`}
 			icon="download"
 			size="md"
 			persistent={running}
