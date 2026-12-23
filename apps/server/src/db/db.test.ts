@@ -1495,7 +1495,12 @@ describe("wave 2 on a database at exactly 0027 (what the NUC has today)", () => 
 			sql.prepare("select count(*) from __drizzle_migrations").pluck().get(),
 		).toBe(journal.entries.length);
 		expect(journal.entries.length).toBeGreaterThanOrEqual(38);
-		expect(dump()).toEqual(kept);
+		// 0087 gave the audit rows the box they are about: none for what was there before
+		const migrated = {
+			...kept,
+			audit: kept.audit.map((row) => ({ ...(row as object), box: null })),
+		};
+		expect(dump()).toEqual(migrated);
 		expect(sql.pragma("integrity_check", { simple: true })).toBe("ok");
 		expect(sql.pragma("foreign_key_check")).toEqual([]);
 
@@ -1504,7 +1509,7 @@ describe("wave 2 on a database at exactly 0027 (what the NUC has today)", () => 
 		expect(
 			sql.prepare("select count(*) from __drizzle_migrations").pluck().get(),
 		).toBe(journal.entries.length);
-		expect(dump()).toEqual(kept);
+		expect(dump()).toEqual(migrated);
 	});
 });
 

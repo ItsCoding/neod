@@ -271,10 +271,11 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 	const panelOf = (stackId: string) =>
 		stackId === row.id ? mine : panelMountsOf(deps.db, stackId);
 	// a stack on another box shares no path, volume or network with the stacks of this server
-	const footprints = async (skipOwnNext: boolean) =>
+	// not `async`: a stack of this server takes the very same steps as before there were boxes
+	const footprints = (skipOwnNext: boolean) =>
 		box
-			? []
-			: await deployedFootprints(store, deps.roots, row, {
+			? Promise.resolve([])
+			: deployedFootprints(store, deps.roots, row, {
 					panelOf,
 					volumes: () => docker.volumes(),
 					skipOwnNext,
