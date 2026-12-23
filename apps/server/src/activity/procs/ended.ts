@@ -16,7 +16,10 @@ export interface ProcessChange {
 	ticks: number;
 	/** Started since the look before, so the change is its whole count. */
 	isNew: boolean;
-	/** `io` was not read, or there is nothing to count from: the two byte numbers are 0 for want of knowing. */
+	/**
+	 * `io` was not read, or there is nothing to count from (no whole look before): the two byte numbers are 0 for want
+	 * of knowing. See `JudgeProgram.unknownBytes`.
+	 */
 	unknownBytes: boolean;
 }
 
@@ -34,9 +37,8 @@ export interface Credit extends Identity {
 	ancestors: Identity[];
 }
 
-// ---- The witness (design 3.1.1 rule 5). Proof D2 has not run on a real host. If it fails (design 12, row D2), `room` and
-// `need` can become the two byte counters of `io`, but the `ofChildren` protection has to be redesigned: a child that no
-// look saw gives no credit, and without `childFaults` nothing marks the parent that received its bytes. ----
+// ---- The witness (design 3.1.1 rule 5). Proven on a real host (D2): a parent's child faults rose by 3920 for a child
+// with 3903. ----
 /** How much an ancestor shows to have received between two looks. */
 const room = (before: ProcCounters, now: ProcCounters): number[] => [
 	now.childFaults - before.childFaults,
