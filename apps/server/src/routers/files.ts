@@ -179,7 +179,7 @@ export const filesRouter = router({
 			};
 		}),
 
-	/** Favorites of the sidebar, the same for every device. The list is sent whole, in its order. */
+	/** Favorites of the sidebar, the same for every device. The list is sent whole, in its order, with what was taken out. */
 	favorites: router({
 		set: terminalShellProcedure
 			.input(FileFavoritesInput)
@@ -187,7 +187,13 @@ export const filesRouter = router({
 			.mutation(async ({ ctx, input }) => {
 				panelOnly(ctx);
 				const { home } = await filesOf(ctx).home();
-				writeFavorites(ctx.deps.db, home, input.favorites, ctx.deps.clock());
+				writeFavorites(
+					ctx.deps.db,
+					home,
+					input.favorites,
+					input.removed,
+					ctx.deps.clock(),
+				);
 				audit(ctx, "files.favorites", `${input.favorites.length} folders`);
 				return { ok: true as const };
 			}),

@@ -273,7 +273,11 @@ export const FileFavorite = z.strictObject({
 });
 export type FileFavorite = z.infer<typeof FileFavorite>;
 
-/** The whole list, in its order. Home stays in it (the server refuses a list without it). */
+/**
+ * The whole list, in its order, and the folders the owner took out with this change (empty for an add or a reorder). Home
+ * stays in the list (the server refuses a list without it). Only what is named in `removed` counts as removed: a folder a
+ * page never saw (iCloud Drive, set up after it was opened) is missing from its list without the owner having said anything.
+ */
 export const FileFavoritesInput = z.strictObject({
 	favorites: z
 		.array(FileFavorite)
@@ -281,6 +285,7 @@ export const FileFavoritesInput = z.strictObject({
 		.refine((list) => new Set(list.map((f) => f.path)).size === list.length, {
 			message: "names a folder twice",
 		}),
+	removed: z.array(NormalisedAbsolutePath).max(FILE_FAVORITES_MAX),
 });
 
 /** Where the apps keep their folders, and the mount point of neod's share: what `folderKind` needs beside the home folder. */

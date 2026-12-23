@@ -78,18 +78,18 @@ export function writeFavorites(
 	db: Db,
 	home: string,
 	next: FileFavorite[],
+	removed: string[],
 	now: number,
 ): void {
 	const kept = new Set(next.map((f) => f.path));
 	if (!kept.has(home))
 		throw new NeoError("INVALID", "Home cannot be removed from Favorites");
-	const stored = readStored(db);
-	const shown = new Set(list(db, home, stored).map((f) => f.path));
+	const taken = new Set(removed);
 	const value: Stored = {
 		favorites: next,
 		icloudRemoved:
-			stored.icloudRemoved ||
-			icloudDriveFolders(db, home).some((p) => shown.has(p) && !kept.has(p)),
+			readStored(db).icloudRemoved ||
+			icloudDriveFolders(db, home).some((p) => taken.has(p) && !kept.has(p)),
 	};
 	db.insert(setting)
 		.values({ key: FAVORITES_KEY, value, updatedAt: now })

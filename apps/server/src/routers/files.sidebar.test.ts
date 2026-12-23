@@ -35,8 +35,11 @@ afterEach(() => {
 });
 
 interface Options {
-	/** The configured shares and their last state; null: no NAS storage on this host. */
-	shares?: Record<string, NfsMountState> | null;
+	/**
+	 * The configured shares and their last state (`idle`: not mounted yet, its automount waits); null: no NAS storage on this
+	 * host.
+	 */
+	shares?: Record<string, NfsMountState | "idle"> | null;
 	/** Neod's share and the Home share, with display names. */
 	layout?: boolean;
 	/** A folder of each mounted drive below /media/neo. */
@@ -109,7 +112,10 @@ async function setup(options: Options = {}) {
 	const share = (name: string) => ({
 		spec: { name, server: "192.168.1.10", export: "/x" },
 		purposes: [],
-		status: { name, state: shares?.[name], message: null },
+		status:
+			shares?.[name] === "idle"
+				? { name, state: "unmounted", onDemand: true, message: null }
+				: { name, state: shares?.[name], message: null },
 	});
 	// only what reads the last known state: `list` would ask the helper, which a hanging share holds up
 	const storage = shares && { known: () => names.map(share) };
@@ -253,11 +259,14 @@ function addStack(t: T, name: string, id: string) {
 
 const labels = (list: { label: string }[]) => list.map((f) => f.label);
 const favorites = async (t: T) => labels((await t.home()).favorites ?? []);
-const without = async (t: T, label: string) => ({
-	favorites: ((await t.home()).favorites ?? []).filter(
-		(f) => f.label !== label,
-	),
-});
+/** What a page sends when the owner takes a favorite out. */
+const without = async (t: T, label: string) => {
+	const list = (await t.home()).favorites ?? [];
+	return {
+		favorites: list.filter((f) => f.label !== label),
+		removed: list.filter((f) => f.label === label).map((f) => f.path),
+	};
+};
 
 describe("files.home: the sidebar", () => {
 	test("groups and order with a layout: the Home share first, neod's share under System", async () => {
@@ -359,6 +368,7 @@ describe("files.home: the sidebar", () => {
 					{ path: HOME, label: "Home" },
 					{ path: "/mnt/neo/movies/Films", label: "Films" },
 				],
+				removed: [],
 			});
 			t.stats.length = 0;
 			const home = await t.home();
@@ -375,6 +385,33 @@ describe("files.home: the sidebar", () => {
 		},
 	);
 
+	test("an idle share, which mounts on first use, is available and can be disconnected", async () => {
+		const t = await setup({
+			shares: { movies: "idle", nas: "idle", private: "mounted" },
+		});
+		await t.caller.files.favorites.set({
+			favorites: [
+				{ path: HOME, label: "Home" },
+				{ path: "/mnt/neo/movies/Films", label: "Films" },
+			],
+			removed: [],
+		});
+		t.stats.length = 0;
+		const home = await t.home();
+		for (const path of [
+			"/mnt/neo/movies",
+			"/mnt/neo/movies/Films",
+			"/mnt/neo/nas/neo-host/docker",
+		])
+			expect(place(home, path)).toMatchObject({
+				available: true,
+				reason: null,
+			});
+		expect(place(home, "/mnt/neo/movies").detach?.connected).toBe(true);
+		// saying so takes no look at the share, which would mount it
+		expect(t.stats.filter((p) => p.startsWith("/mnt/neo/"))).toEqual([]);
+	});
+
 	test("a favorite on a share that is not configured is not found, without a look over the network", async () => {
 		const t = await setup();
 		await t.caller.files.favorites.set({
@@ -382,6 +419,7 @@ describe("files.home: the sidebar", () => {
 				{ path: HOME, label: "Home" },
 				{ path: "/mnt/neo/gone/x", label: "x" },
 			],
+			removed: [],
 		});
 		t.stats.length = 0;
 		expect(place(await t.home(), "/mnt/neo/gone/x")).toMatchObject({
@@ -436,6 +474,7 @@ describe("files.home: the sidebar", () => {
 		await expect(
 			assistant.files.favorites.set({
 				favorites: [{ path: HOME, label: "Home" }],
+				removed: [],
 			}),
 		).rejects.toMatchObject({ code: "FORBIDDEN" });
 	});
@@ -450,6 +489,7 @@ describe("files.favorites.set", () => {
 				{ path: `${HOME}/scans`, label: "Scans" },
 				{ path: HOME, label: "Home" },
 			],
+			removed: [],
 		});
 		expect(await favorites(t)).toEqual(["Scans", "Home"]);
 		expect((await t.home()).places.slice(0, 2).map((p) => p.id)).toEqual([
@@ -464,6 +504,7 @@ describe("files.favorites.set", () => {
 		await expect(
 			t.caller.files.favorites.set({
 				favorites: [{ path: `${HOME}/Documents`, label: "Documents" }],
+				removed: [],
 			}),
 		).rejects.toMatchObject({ code: "BAD_REQUEST" });
 		const many = Array.from({ length: 50 }, (_, i) => ({
@@ -471,11 +512,15 @@ describe("files.favorites.set", () => {
 			label: `f${i}`,
 		}));
 		await expect(
-			t.caller.files.favorites.set({ favorites: [home, ...many] }),
+			t.caller.files.favorites.set({
+				favorites: [home, ...many],
+				removed: [],
+			}),
 		).rejects.toMatchObject({ code: "BAD_REQUEST" });
 		await expect(
 			t.caller.files.favorites.set({
 				favorites: [home],
+				removed: [],
 				server: "s",
 			} as never),
 		).rejects.toMatchObject({ code: "BAD_REQUEST" });
@@ -510,11 +555,46 @@ describe("files.favorites.set", () => {
 		expect(await favorites(t)).not.toContain("iCloud Drive");
 	});
 
+	test("a page opened before iCloud Drive was set up removes nothing when it saves", async () => {
+		const t = await setup();
+		const seen = (await t.home()).favorites ?? [];
+		icloud(t);
+		await t.caller.files.favorites.set({
+			favorites: [...seen].reverse(),
+			removed: [],
+		});
+		expect(await favorites(t)).toEqual([
+			"Pictures",
+			"Downloads",
+			"Documents",
+			"Home",
+			"iCloud Drive",
+		]);
+	});
+
+	test("a path named as removed that stays in the list is no removal", async () => {
+		const t = await setup();
+		icloud(t);
+		const list = (await t.home()).favorites ?? [];
+		await t.caller.files.favorites.set({
+			favorites: list,
+			removed: [`${HOME}/iCloud Drive`],
+		});
+		await t.caller.files.favorites.set({
+			favorites: list.filter((f) => f.label !== "iCloud Drive"),
+			removed: [],
+		});
+		expect(await favorites(t)).toContain("iCloud Drive");
+	});
+
 	test("a reorder that keeps iCloud Drive is no removal", async () => {
 		const t = await setup();
 		icloud(t);
 		const list = (await t.home()).favorites ?? [];
-		await t.caller.files.favorites.set({ favorites: [...list].reverse() });
+		await t.caller.files.favorites.set({
+			favorites: [...list].reverse(),
+			removed: [],
+		});
 		expect((await favorites(t))[0]).toBe("iCloud Drive");
 		expect(
 			t.db

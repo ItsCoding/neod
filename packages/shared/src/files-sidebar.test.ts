@@ -103,26 +103,29 @@ describe("FilePlace and favorites", () => {
 	const list = (n: number) => Array.from({ length: n }, (_, i) => fav(i));
 
 	test("at most 50, each folder once", () => {
-		expect(FileFavoritesInput.safeParse({ favorites: list(50) }).success).toBe(
-			true,
-		);
-		expect(FileFavoritesInput.safeParse({ favorites: list(51) }).success).toBe(
-			false,
-		);
-		expect(
-			FileFavoritesInput.safeParse({ favorites: [fav(1), fav(1)] }).success,
-		).toBe(false);
+		const ok = (favorites: unknown, removed: unknown = []) =>
+			FileFavoritesInput.safeParse({ favorites, removed }).success;
+		expect(ok(list(50))).toBe(true);
+		expect(ok(list(51))).toBe(false);
+		expect(ok([fav(1), fav(1)])).toBe(false);
+		expect(ok([], ["/f/1"])).toBe(true);
+		expect(ok([], ["relative"])).toBe(false);
+		// what was taken out is always said, also when that is nothing
+		expect(FileFavoritesInput.safeParse({ favorites: [] }).success).toBe(false);
 	});
 
 	test("only folders of this server: unknown keys and relative paths are refused", () => {
 		for (const input of [
 			{ favorites: [], server: "x" },
+			{ favorites: [], removed: [], server: "x" },
 			{ favorites: [{ ...fav(1), server: "x" }] },
 			{ favorites: [{ path: "a/b", label: "b" }] },
 			{ favorites: [{ path: "/a/../b", label: "b" }] },
 			{ favorites: [{ path: "/a", label: "" }] },
 			{ favorites: [{ path: "/a", label: "x".repeat(61) }] },
 		])
-			expect(FileFavoritesInput.safeParse(input).success).toBe(false);
+			expect(
+				FileFavoritesInput.safeParse({ removed: [], ...input }).success,
+			).toBe(false);
 	});
 });
