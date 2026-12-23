@@ -53,7 +53,9 @@ class FakeBox {
 	helperCalls: string[] = [];
 	helperArgs: unknown[] = [];
 	/** Docker as the box reports it; null while it is not there. */
-	docker: { version: string; compose: string } | null = null;
+	docker: { version: string; compose: string } | "off" | null = null;
+	/** How often box.info was asked. */
+	infoAsked = 0;
 	/** The account the box says its terminal opens (`null`: it does not know). */
 	loginUser: string | null = "user";
 	helperFails = false;
@@ -127,8 +129,9 @@ class FakeBox {
 			output: fromAgent,
 			hello,
 			ops: createAgentOps({
-				info: () =>
-					readBoxInfo({
+				info: () => {
+					this.infoAsked += 1;
+					return readBoxInfo({
 						readFile: async (path) => {
 							if (path === "/proc/net/route") return ROUTES;
 							throw new Error("none");
@@ -152,7 +155,8 @@ class FakeBox {
 								},
 							],
 						}),
-					}),
+					});
+				},
 				now: Date.now,
 				loginUser: async () => this.loginUser,
 				helper: {
@@ -399,6 +403,19 @@ describe("Docker on a box", () => {
 		r.box.docker = { version: "28.5.1", compose: "2.40.0" };
 		await until(() => view()?.docker?.version === "28.5.1", "Docker");
 		expect(view()?.docker).toEqual({ version: "28.5.1", compose: "2.40.0" });
+	});
+
+	test("is not told for a box that left Docker out, and that box is not asked again", async () => {
+		const r = rig({ dockerPollMs: 10 });
+		r.box.docker = "off";
+		const { id } = seed(r);
+		await r.service.start();
+		const view = () => r.service.list().find((b) => b.id === id);
+		await until(() => (view()?.threads ?? 0) === 8, "the first answer");
+		expect(view()).not.toHaveProperty("docker");
+		const asked = r.box.infoAsked;
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(r.box.infoAsked).toBe(asked);
 	});
 
 	test("is not told for a box that is away", async () => {

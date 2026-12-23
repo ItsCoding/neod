@@ -230,7 +230,9 @@ export class BoxService {
 			diskBytes: null,
 			diskFreeBytes: bytes(info?.diskFreeBytes),
 			threads: bytes(info?.threads),
-			...(info && state.link === "online" ? { docker: info.docker } : {}),
+			...(info && info.docker !== "off" && state.link === "online"
+				? { docker: info.docker }
+				: {}),
 			terminalEnabled: box.terminalEnabled,
 			canWake: box.mac !== null,
 			...this.updateView(box.id),

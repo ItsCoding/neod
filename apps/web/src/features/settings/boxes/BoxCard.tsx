@@ -226,9 +226,10 @@ export function BoxCard({
 				retrying={retrying}
 			/>
 			{box.link === "online" && box.docker === null ? (
-				<Banner kind="info" title={`Docker is being set up on ${box.name}`}>
-					Machines on {box.name} keep running meanwhile.
-				</Banner>
+				<Banner
+					kind="info"
+					title={`Docker on ${box.name} is not answering yet.`}
+				/>
 			) : null}
 			<dl className="bx-facts">
 				<Fact

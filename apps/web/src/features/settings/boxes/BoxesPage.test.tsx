@@ -225,7 +225,7 @@ describe("Settings > Boxes with a box added", () => {
 		expect(box.queryByRole("button", { name: "Wake box-2" })).toBeNull();
 	});
 
-	it("says that Docker is being set up while an online box has none, and no longer once it is there", async () => {
+	it("says that Docker does not answer while an online box has none, and no longer once it does", async () => {
 		api.boxes.list.query.mockResolvedValue([
 			local,
 			{ ...second, docker: null },
@@ -234,7 +234,7 @@ describe("Settings > Boxes with a box added", () => {
 		await screen.findByRole("article", { name: "box-2" });
 		await waitFor(() => expect(api.boxes.watch.subscribe).toHaveBeenCalled());
 		const box = card("box-2");
-		const note = "Docker is being set up on box-2";
+		const note = "Docker on box-2 is not answering yet.";
 		expect(await box.findByText(note)).toBeTruthy();
 		act(() =>
 			push([

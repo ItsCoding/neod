@@ -12,7 +12,7 @@ import {
 	readRunningRelease,
 	releaseRootOfModule,
 } from "../updates/releases.js";
-import { MOCK_DOCKER, readDockerVersions } from "./docker-info.js";
+import { MOCK_DOCKER, readBoxDocker } from "./docker-info.js";
 import {
 	type AgentHelper,
 	createAgentOps,
@@ -48,18 +48,20 @@ async function machineId(): Promise<string> {
 	}
 }
 
-/** The account of box 1's terminal: `NEO_LOGIN_USER` in neo.env (root's file, readable by the group of neo; the installer wrote it). */
-async function loginUser(): Promise<string | null> {
-	const fromEnv = process.env.NEO_AGENT_LOGIN_USER;
-	if (fromEnv) return fromEnv;
+/** A value of neo.env (root's file, readable by the group of neo; the installer wrote it). */
+async function neoEnv(key: string): Promise<string | null> {
 	try {
 		const text = (await readFile("/etc/neo/neo.env", "utf8")).slice(0, 65536);
-		const line = text.split("\n").find((l) => l.startsWith("NEO_LOGIN_USER="));
-		return line ? line.slice("NEO_LOGIN_USER=".length).trim() : null;
+		const line = text.split("\n").find((l) => l.startsWith(`${key}=`));
+		return line ? line.slice(key.length + 1).trim() : null;
 	} catch {
 		return null;
 	}
 }
+
+/** The account of box 1's terminal. */
+const loginUser = async (): Promise<string | null> =>
+	process.env.NEO_AGENT_LOGIN_USER || (await neoEnv("NEO_LOGIN_USER"));
 
 /** The helper client is made when a helper operation is asked for (the allow-list is `AGENT_HELPER_OPS`). */
 const helper: AgentHelper = {
@@ -109,7 +111,7 @@ async function main(): Promise<number> {
 					docker: async () =>
 						process.env.NEO_AGENT_MOCK === "1"
 							? MOCK_DOCKER
-							: await readDockerVersions(),
+							: await readBoxDocker(await neoEnv("NEO_DOCKER")),
 				}),
 			now: Date.now,
 			loginUser,

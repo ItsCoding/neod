@@ -187,6 +187,9 @@ describe("AGENT_OPS", () => {
 		const docker = { version: "28.5.1", compose: "2.40.3-desktop.1" };
 		expect(BoxInfo.parse({ ...info, docker }).docker).toEqual(docker);
 		expect(BoxInfo.parse({ ...info, docker: null }).docker).toBeNull();
+		// a box whose owner left Docker out says so
+		expect(BoxInfo.parse({ ...info, docker: "off" }).docker).toBe("off");
+		expect(BoxInfo.safeParse({ ...info, docker: "on" }).success).toBe(false);
 		for (const bad of [
 			{ version: "28.5.1" },
 			{ ...docker, extra: "x" },

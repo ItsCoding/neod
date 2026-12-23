@@ -33,3 +33,11 @@ export async function readDockerVersions(
 		return null;
 	}
 }
+
+/** What `box.info` tells: "off" where neo.env says `NEO_DOCKER=0` (`recorded`), else what Docker answers. */
+export async function readBoxDocker(
+	recorded: string | null,
+	run: DockerCommand = docker,
+): Promise<BoxDocker | "off" | null> {
+	return recorded === "0" ? "off" : await readDockerVersions(run);
+}

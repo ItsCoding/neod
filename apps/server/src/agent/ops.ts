@@ -11,7 +11,6 @@ import {
 import {
 	AGENT_HELPER_OPS,
 	AGENT_OPS,
-	type BoxDocker,
 	type BoxInfo,
 	BoxLoginUser,
 	NeoError,
@@ -36,8 +35,8 @@ export interface BoxInfoSources {
 	/** Bytes free to the agent's user on the file system of `/`. */
 	diskFree(): Promise<number>;
 	interfaces(): ReturnType<typeof networkInterfaces>;
-	/** Docker here; a box without this source says it has none (the real agent gives `readDockerVersions`). */
-	docker?(): Promise<BoxDocker | null>;
+	/** Docker here; a box without this source says it has none (the real agent gives `readBoxDocker`). */
+	docker?(): Promise<BoxInfo["docker"]>;
 }
 
 export const realInfoSources: BoxInfoSources = {

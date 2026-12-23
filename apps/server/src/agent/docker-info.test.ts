@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { readDockerVersions } from "./docker-info.js";
+import { readBoxDocker, readDockerVersions } from "./docker-info.js";
 
 const answers =
 	(version: string | Error, compose: string | Error) =>
@@ -32,4 +32,29 @@ describe("the Docker versions of a box", () => {
 	])("is null with %s", async (_name, version, compose) => {
 		expect(await readDockerVersions(answers(version, compose))).toBeNull();
 	});
+});
+
+describe("what a box says about Docker", () => {
+	test("is off where neo.env says NEO_DOCKER=0, and Docker is not asked", async () => {
+		const asked: string[][] = [];
+		const got = await readBoxDocker("0", async (args) => {
+			asked.push(args);
+			return "28.5.1";
+		});
+		expect(got).toBe("off");
+		expect(asked).toEqual([]);
+	});
+
+	test.each(["1", "", null])(
+		"is what Docker answers with a record of %s",
+		async (record) => {
+			expect(await readBoxDocker(record, answers("28.5.1", "2.40.0"))).toEqual({
+				version: "28.5.1",
+				compose: "2.40.0",
+			});
+			expect(
+				await readBoxDocker(record, answers(new Error("no"), "2.40.0")),
+			).toBeNull();
+		},
+	);
 });
