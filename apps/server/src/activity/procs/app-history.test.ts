@@ -5,6 +5,7 @@ import { createApp } from "../../app.js";
 import { createAuth } from "../../auth/sessions.js";
 import { runMigrations } from "../../db/migrate.js";
 import { openDb } from "../../db/open.js";
+import { createHistoryKeeper } from "./wiring.js";
 
 const DAY = 24 * 3_600_000;
 const NOW = 1_800_000_000_000;
@@ -69,7 +70,26 @@ test("without the feature activity what is older than 7 days still goes, at the 
 	await vi.advanceTimersByTimeAsync(1);
 	expect(minutes("process_minute")).toEqual([NOW - DAY]);
 
-	const armed = vi.getTimerCount();
 	await app.close();
-	expect(vi.getTimerCount()).toBeLessThan(armed);
+	// none is left, the history's hourly one among them
+	expect(vi.getTimerCount()).toBe(0);
+});
+
+test("stopping the keeper ends its hourly pruning, however often it was started", () => {
+	vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+	const db = openDb(":memory:");
+	runMigrations(db);
+	cleanup.push(() => db.$client.close());
+	const keeper = createHistoryKeeper({
+		db,
+		clock: () => NOW,
+		onError: (error) => {
+			throw error;
+		},
+	});
+	keeper.start();
+	keeper.start();
+	expect(vi.getTimerCount()).toBe(1);
+	keeper.stop();
+	expect(vi.getTimerCount()).toBe(0);
 });
