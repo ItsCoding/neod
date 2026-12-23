@@ -782,7 +782,9 @@ describe("an error nobody expected while an answer is read", () => {
 		} finally {
 			push.mockRestore();
 		}
-		violation(await failed);
+		const err = await failed;
+		violation(err);
+		expect(err).toMatchObject({ detail: "internal" });
 		expect(server.client.alive).toBe(false);
 	});
 });
