@@ -290,6 +290,20 @@ describe("a session on a saved server", () => {
 		expect(screen.queryByText(/Nothing runs here/)).toBeNull();
 	});
 
+	// the list this tab has may be 15 seconds old when the removal ends its session
+	it("reads the saved servers again when a session on one ended", async () => {
+		renderWorkspace();
+		const socket = await live();
+		await screen.findByText("user@web-02");
+		mocks.servers.mockResolvedValue([]);
+		close(socket, TERMINAL_CLOSE.ENDED);
+		expect(
+			await screen.findByText(
+				"“web-02” ended: its server is no longer saved in neod.",
+			),
+		).toBeTruthy();
+	});
+
 	it("says that a removed server's session is no longer in neod", async () => {
 		mocks.servers.mockResolvedValue([]);
 		renderWorkspace();

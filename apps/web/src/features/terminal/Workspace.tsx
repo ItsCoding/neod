@@ -559,6 +559,11 @@ export function Workspace({
 	const socket = useTerminalSocket(sessionId, mode, io, gate);
 	socketRef.current = socket;
 	useReconnectOnWake(socket, !isDesktop);
+	// a server that was removed or changed ends sessions: what the screen says then needs the list as it is now
+	useEffect(() => {
+		if (socket.state === "ended" && onServer)
+			void queryClient.invalidateQueries({ queryKey: serversKey });
+	}, [socket.state, onServer, queryClient]);
 
 	const router = useRouter();
 	const tookOver = useRef(false);
