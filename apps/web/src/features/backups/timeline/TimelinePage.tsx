@@ -160,7 +160,7 @@ function RunRow({
 			) : null}
 			{run.note || kept ? (
 				<div className="bk-run-label" data-testid="bk-user-note">
-					{run.note ? <span>{run.note}</span> : null}
+					{run.note ? <span className="bk-run-words">{run.note}</span> : null}
 					{kept ? <Badge kind="info">{kept}</Badge> : null}
 				</div>
 			) : null}

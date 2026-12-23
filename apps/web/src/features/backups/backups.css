@@ -729,7 +729,7 @@
 }
 /* the owner's own note on a backup: their words, set apart from what neod says */
 .bk-ev-label,
-.bk-run-label > span:first-child:not(.badge) {
+.bk-run-words {
 	font-size: 12.5px;
 	line-height: 1.5;
 	color: var(--fg);
