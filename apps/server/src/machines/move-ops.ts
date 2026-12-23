@@ -14,6 +14,7 @@ import {
 	type FirmwareFingerprint,
 	type MachineDetail,
 	NeoError,
+	SETTLE_APPROVED,
 } from "@neo/shared";
 import { isStagedNvram, NEW_SUFFIX } from "../helper/firmware.js";
 import { fingerprintAfter, fingerprintOf } from "../jobs/firmware-pending.js";
@@ -1044,12 +1045,12 @@ export async function undoMove(
 		const lead = `${row.name}: ${env.from.label} ${only.says}, and what is on ${env.to.label} may be the only copy, so nothing is deleted.`;
 		if (target)
 			throw new LastCopyError(
-				`${lead} "Settle this move" on Home keeps ${row.name} on ${env.to.label}; or put the files back in /var/lib/libvirt on ${env.from.label} and neod tries again`,
+				`${lead} ${SETTLE_APPROVED ? `"Settle this move" on Home keeps ${row.name} on ${env.to.label}; or put` : "Put"} the files back in /var/lib/libvirt on ${env.from.label} and neod tries again`,
 			);
 		// No copy is defined: the machine must not stay on no box. Its definition goes back, switched off and without autostart.
 		await defineOriginal(env, row, { autostart: false });
 		throw new LastCopyError(
-			`${lead} It is defined on ${env.from.label} and neod does not start it: a start makes new, empty files. "Settle this move" on Home ends the move and keeps the files`,
+			`${lead} It is defined on ${env.from.label} and neod does not start it: a start makes new, empty files. ${SETTLE_APPROVED ? '"Settle this move" on Home ends the move and keeps the files' : `Put the files back in /var/lib/libvirt on ${env.from.label} and neod tries again`}`,
 		);
 	}
 	// The UEFI and TPM state first, while the copy is still there to be looked at: the helper does not undo a failed or cut-off commit
@@ -1278,7 +1279,9 @@ export async function goBack(
 			const way = blind
 				? `${cannot} either: put its disk right first`
 				: both
-					? `${row.name} is defined on ${env.from.label} too: if it ran there since the move, settle it on Home first, then go back`
+					? SETTLE_APPROVED
+						? `${row.name} is defined on ${env.from.label} too: if it ran there since the move, settle it on Home first, then go back`
+						: `${row.name} is defined on ${env.from.label} too, and neod deletes neither while the files differ`
 					: only.waiting
 						? `What was copied waits on ${env.to.label} as files ending in .neo-new in /var/lib/libvirt: neod does not put them in place, and a move or a restore of ${row.name} to that box removes them`
 						: `To have it on ${env.from.label} with these files, delete the original and then move it there`;
@@ -1289,16 +1292,26 @@ export async function goBack(
 				),
 			);
 		}
-		if (blind)
+		if (blind) {
+			// Deleting the copy is only advised where it can be done (not while both boxes define the machine) and where the files of
+			// the first box were compared, not just found.
+			const way = both
+				? SETTLE_APPROVED
+					? `${env.from.label} defines it too: settle it on Home first`
+					: `${env.from.label} defines it too, so neod deletes neither: put the disk of ${env.to.label} right first`
+				: env.originals.facts(row.uuid)?.original
+					? `${env.from.label} still has the files that were moved: delete ${row.name} on ${env.to.label} (what was written there since the move is lost, as with going back), then go back`
+					: `neod cannot compare the files of this move with those on ${env.from.label}: put the disk of ${env.to.label} right first`;
 			throw new NeoError(
 				"CONFLICT",
-				`${row.name} cannot go back yet: ${cannot}. Nothing was deleted. ${env.from.label} still has the files that were moved: delete ${row.name} on ${env.to.label} (what was written there since the move is lost, as with going back), then go back`.slice(
+				`${row.name} cannot go back yet: ${cannot}. Nothing was deleted. ${way}`.slice(
 					0,
 					500,
 				),
 			);
 		if (target && target.state !== "stopped") {
 			wasRunning = target.state === "running";
+		}
 			await shutDownClean(env, env.to, target.name, {
 				signal: opts.signal,
 				waitMs: opts.waitMs,

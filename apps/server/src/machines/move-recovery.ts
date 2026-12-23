@@ -280,11 +280,11 @@ export class MoveRecovery {
 			}
 	}
 
-	/** "X is switched off. ", as far as the boxes' last lists tell. */
+	/** "X is switched off", as far as the boxes' last lists tell; else empty. */
 	private stateSentence(name: string): string {
 		const state = this.d.stateOf?.(name);
 		if (!state) return "";
-		return `${name} ${state === "stopped" ? "is switched off" : "is running"}. `;
+		return `${name} ${state === "stopped" ? "is switched off" : "is running"}`;
 	}
 
 	/**
@@ -339,9 +339,14 @@ export class MoveRecovery {
 				});
 				return "waiting";
 			}
+			// not shortened here: what the owner has to do is in the message, and the item cuts its own end
+			const said = error instanceof Error ? error.message : "It failed";
+			const state = this.stateSentence(row.name);
 			this.stuck.set(row.uuid, {
 				why: stuckText(
-					`${(error instanceof Error ? error.message : "It failed").slice(0, 250)}. ${this.stateSentence(row.name)}The original of ${row.name} and its copy are kept`,
+					SETTLE_APPROVED
+						? `${said}. The original of ${row.name} and its copy are kept`
+						: [said, state].filter(Boolean).join(". "),
 					'"Settle this move" shows what is where and deletes nothing',
 				),
 			});

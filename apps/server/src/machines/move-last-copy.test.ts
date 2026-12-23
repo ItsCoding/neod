@@ -91,7 +91,9 @@ describe("taking a move back", () => {
 			undoing();
 			m.srcHelper.state.set(m.uuid, left);
 			await expect(recover()).rejects.toThrow(
-				new RegExp(`no longer has the ${what} of ${MV}.*Settle`),
+				new RegExp(
+					`no longer has the ${what} of ${MV}.*Put the files back .* and neod tries again`,
+				),
 			);
 			await nothingDeleted();
 			// it is tried again, and refused again
@@ -769,7 +771,7 @@ describe("what the refusals say", () => {
 		const { jobId } = await m.move();
 		await m.rig.jobs.ended(jobId);
 		expect(m.rig.jobs.get(jobId)?.message).toMatch(
-			/ends the move and keeps the files$/,
+			/Put the files back in \/var\/lib\/libvirt on box 1 and neod tries again$/,
 		);
 	});
 });
@@ -976,7 +978,7 @@ describe("a definition of the original by hand beside the copy", () => {
 		const view = await goBackJob();
 		expect(view?.state).toBe("failed");
 		expect(view?.message).toMatch(
-			/defined on box 1 too.*settle it on Home first, then go back/,
+			/defined on box 1 too, and neod deletes neither while the files differ/,
 		);
 		expect(await m.dst.get(MV)).not.toBeNull();
 		expect(rowOf().state).toBe("kept");
