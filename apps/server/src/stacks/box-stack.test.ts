@@ -1,0 +1,268 @@
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import {
+	BOX_ADDRESS,
+	type BoxHarness,
+	boxHarness,
+	boxInput,
+} from "./box-test-support.js";
+import { opId, waitFor } from "./test-support.js";
+
+// A stack on another box, from `create` to a settled deploy, and what is refused for it.
+
+let t: BoxHarness;
+
+beforeEach(async () => {
+	t = await boxHarness();
+});
+afterEach(async () => {
+	await t.close();
+});
+
+const service = () => t.h.service;
+const rowOf = (name = "web") => {
+	const row = service().store.byName(name);
+	if (!row) throw new Error("no stack");
+	return row;
+};
+const deploy = async (name = "web", acknowledge: never[] = []) => {
+	const started = await service().deploy({ name, opId: opId(), acknowledge });
+	await waitFor(
+		() =>
+			service().store.revision(rowOf(name).id, started.rev)?.result !==
+			"running",
+		"the revision is settled",
+	);
+	await waitFor(
+		() => t.h.jobs.get(started.jobId)?.state !== "running",
+		"the job is over",
+	);
+	return {
+		job: t.h.jobs.get(started.jobId),
+		revision: service().store.revision(rowOf(name).id, started.rev),
+		jobId: started.jobId,
+	};
+};
+
+describe("a stack on another box", () => {
+	test("is made without a folder here, deploys there and is shown with its box", async () => {
+		await service().create(
+			boxInput("web", {
+				env: [{ key: "TOKEN", value: "neo-secret-value-42", kind: "secret" }],
+			}),
+		);
+		expect(rowOf().box).toBe("box-00000b02");
+		expect(existsSync(join(t.h.dirs.projects, "web"))).toBe(false);
+
+		const done = await deploy();
+		expect(done.revision).toMatchObject({ result: "succeeded" });
+		expect(done.revision?.images).toHaveLength(1);
+		expect(done.job).toMatchObject({ state: "succeeded", progress: 100 });
+		expect(t.h.jobs.row(done.jobId)).toMatchObject({
+			box: "box-00000b02",
+			remote: "pending",
+		});
+		expect(t.stacks.ups).toEqual(["web"]);
+		// the box has the stack's files; this server keeps no state folder for it
+		expect(existsSync(join(t.h.dirs.state, rowOf().id))).toBe(false);
+		expect(
+			readFileSync(
+				join(t.stacks.deps.roots.state, rowOf().id, "secrets.env"),
+				"utf8",
+			),
+		).toContain("neo-secret-value-42");
+		const log = t.h.jobs.logLines(done.jobId, 0, 500, true).lines.join("\n");
+		expect(log).toContain("On box-2:");
+		expect(log).not.toContain("neo-secret-value-42");
+
+		const [view] = await service().list();
+		expect(view).toMatchObject({
+			box: "box-00000b02",
+			notBackedUp: true,
+			state: "running",
+			containers: { up: 1, total: 1 },
+		});
+		// its containers are not this server's
+		expect(
+			await t.h.host.docker.containers({ project: "web", all: true }),
+		).toEqual([]);
+		// the box forgets the job once it is settled
+		await waitFor(
+			async () => (await t.box.remoteDocker.stacks.list()).length === 0,
+			"the job is forgotten",
+		);
+	});
+
+	test("away: shown as last seen, never running, and takes no deploy", async () => {
+		await service().create(boxInput("web"));
+		await deploy();
+		await t.h.host.dockers.remote.containers({ all: true });
+		t.box.setAway(true);
+		await waitFor(() => t.box.connection.state.link !== "online", "away");
+		const [view] = await service().list();
+		expect(view).toMatchObject({ containers: { up: 0 } });
+		expect(view?.offlineSince).toBeTypeOf("number");
+		await expect(deploy()).rejects.toMatchObject({
+			message: "box-2 is offline.",
+		});
+	});
+
+	test("its direct port is compared with the same computer's only, and its address is the box's", async () => {
+		await service().create(boxInput("web"));
+		service().store.update(
+			rowOf().id,
+			{ direct: { service: "web", containerPort: 80, hostPort: 18080 } },
+			t.h.now.value,
+		);
+		t.stacks.listening.add(18080);
+		const busy = await deploy();
+		expect(busy.revision).toMatchObject({ result: "failed" });
+		expect(busy.revision?.note).toContain("18080");
+		t.stacks.listening.clear();
+		await expect(deploy()).resolves.toMatchObject({
+			revision: { result: "succeeded" },
+		});
+		expect(service().boxAddress(rowOf())).toBe(BOX_ADDRESS);
+	});
+
+	test.each([
+		[
+			"a folder of the host",
+			"services:\n  web:\n    image: traefik/whoami:latest\n    volumes:\n      - /etc:/e\n",
+			"only use its own folder",
+		],
+		[
+			"a build",
+			"services:\n  web:\n    build: .\n",
+			"Building images on box-2",
+		],
+		[
+			"an env_file",
+			"services:\n  web:\n    image: traefik/whoami:latest\n    env_file: ./web.env\n",
+			"cannot read an env_file",
+		],
+	])(
+		"%s is refused here, before anything is sent",
+		async (_what, compose, text) => {
+			await service().create(boxInput("web", { compose }));
+			const done = await deploy();
+			expect(done.revision).toMatchObject({ result: "failed" });
+			expect(done.revision?.note).toContain(text);
+			expect(t.h.jobs.row(done.jobId)?.remote).toBeNull();
+			expect(t.stacks.ups).toEqual([]);
+			expect(await t.box.remoteDocker.stacks.list()).toEqual([]);
+			const check = await service().validate({
+				name: "web" as never,
+				text: compose,
+			});
+			expect(check.ok).toBe(false);
+		},
+	);
+
+	test("privileged needs the same acknowledgement as here, naming the box", async () => {
+		await service().create(
+			boxInput("web", {
+				compose:
+					"services:\n  web:\n    image: traefik/whoami:latest\n    privileged: true\n",
+			}),
+		);
+		const first = await deploy();
+		expect(first.revision?.note).toMatch(
+			/^acknowledge .*privileged.*\(on box-2\)$/,
+		);
+		const done = await deploy("web", ["privileged"] as never[]);
+		expect(done.revision).toMatchObject({
+			result: "succeeded",
+			risks: ["privileged"],
+		});
+	});
+
+	test.each([
+		[
+			"git",
+			{ source: { kind: "git" }, compose: undefined },
+			"from git or a folder",
+		],
+		[
+			"an internal name",
+			{ internal: { service: "web", port: 80 } },
+			"Web addresses",
+		],
+	])("%s is refused at create", async (_what, over, text) => {
+		await expect(
+			service().create(boxInput("web", over as never)),
+		).rejects.toThrow(text);
+		expect(service().store.byName("web")).toBeNull();
+	});
+
+	test("a name that runs on the box already is refused at create", async () => {
+		await expect(service().create(boxInput("uptime"))).rejects.toMatchObject({
+			code: "CONFLICT",
+		});
+		expect(service().store.byName("uptime")).toBeNull();
+	});
+
+	test("what comes later is refused, and nothing happens here or there", async () => {
+		await service().create(boxInput("web"));
+		await deploy();
+		for (const attempt of [
+			() =>
+				service().action({
+					name: "web" as never,
+					action: "stop",
+					opId: opId(),
+				}),
+			() =>
+				service().delete({
+					name: "web" as never,
+					confirm: "web",
+					removeVolumes: true,
+					removeProjectDir: true,
+					opId: opId(),
+				}),
+			() => service().rollback({ name: "web" as never, rev: 1, opId: opId() }),
+			() => service().requestAutoDeploy("web", "image-update"),
+			() => service().deployImageUpdate("web"),
+			() =>
+				service().updateSettings({
+					name: "web" as never,
+					patch: { hooks: { pre: "true", post: "" } },
+				}),
+			() =>
+				service().updateSettings({
+					name: "web" as never,
+					patch: { lanAccess: true },
+				}),
+			() => service().project("web"),
+		])
+			await expect((async () => attempt())()).rejects.toThrow(/box-2|neo-host/);
+		expect(t.h.jobs.list({ kind: "stack.delete" })).toEqual([]);
+		expect(t.h.jobs.list({ kind: "stack.action" })).toEqual([]);
+		expect(await t.stacks.docker.containers({ project: "web" })).toHaveLength(
+			1,
+		);
+	});
+
+	test("an edit is kept here and deployed there", async () => {
+		await service().create(boxInput("web"));
+		await deploy();
+		const got = await service().composeGet("web");
+		await service().composeSave({
+			name: "web" as never,
+			baseSha256: got.sha256,
+			text: `${got.text}    command: two\n`,
+		});
+		expect(existsSync(join(t.h.dirs.projects, "web", "compose.yaml"))).toBe(
+			true,
+		);
+		const onBox = () =>
+			readFileSync(join(t.h.dirs.projects, "web", "compose.yaml"), "utf8");
+		// the box's folder (the same path as here) is written by a deploy, never by the save
+		expect(onBox()).not.toContain("command: two");
+		await deploy();
+		expect(
+			readFileSync(join(t.h.dirs.projects, "web", "compose.yaml"), "utf8"),
+		).toContain("command: two");
+	});
+});

@@ -16,6 +16,12 @@ import { LineReader } from "./lines.js";
 // Box 1's side of the stack operations of a second box (`stack.*` and `job.*`, @neo/shared/box-stacks). The connection checks
 // every answer against its schema; a box that is away fails each call at once.
 
+/**
+ * The line that says what became of a sent input did not come: the box may have it and run it. Every other failure of
+ * `applyStart` means nothing runs.
+ */
+export class BoxAnswerLost extends NeoError {}
+
 export interface BoxStacks {
 	check(name: string): Promise<StackCheck>;
 	/** Sends the input of an apply; `started` is false when the box already had this job. */
@@ -44,7 +50,7 @@ export function createBoxStacks(o: {
 }): BoxStacks {
 	const conn = o.connection;
 	const lost = () =>
-		new NeoError("UNAVAILABLE", `The connection to ${o.name} was lost.`);
+		new BoxAnswerLost("UNAVAILABLE", `The connection to ${o.name} was lost.`);
 	const strange = () =>
 		new NeoError(
 			"INTERNAL",
@@ -72,7 +78,7 @@ export function createBoxStacks(o: {
 				const line = await answer;
 				if (line === null) throw lost();
 				const parsed = parseWireLine(line, StackApplyStarted);
-				if (!parsed.ok) throw strange();
+				if (!parsed.ok) throw new BoxAnswerLost("INTERNAL", strange().message);
 				if ("failed" in parsed.value)
 					throw new NeoError(
 						parsed.value.failed.code,

@@ -59,7 +59,13 @@ export interface PublishingDeps {
 	db: Db;
 	stacks: Pick<
 		StackService,
-		"store" | "get" | "touch" | "onDeployed" | "onDeleted"
+		| "store"
+		| "get"
+		| "touch"
+		| "onDeployed"
+		| "onDeleted"
+		| "assertWeb"
+		| "boxAddress"
 	> & { summaryExtras?: StackService["summaryExtras"] };
 	gateway: GatewayService | undefined;
 	ipam: ProxyIpam;
@@ -350,7 +356,8 @@ export class Publishing {
 				check: (e.check as InternalName["check"]) ?? null,
 			};
 		});
-		const lanIp = this.d.lanIp();
+		// a stack on another box is reached on that box's address
+		const lanIp = this.d.stacks.boxAddress(row) ?? this.d.lanIp();
 		// the decision of `onProxy`, as it was written when the name was saved (and cleared by the next deploy)
 		const pending = this.d.db
 			.select()
@@ -459,9 +466,18 @@ export class Publishing {
 	assertPortFree(hostPort: number, ownStackId?: string): void {
 		if (NEO_PORTS.has(hostPort))
 			throw new NeoError("INVALID", `Port ${hostPort} is used by neod itself`);
+		// each computer has its own ports
+		const box = ownStackId
+			? this.d.stacks.store.byId(ownStackId)?.box
+			: undefined;
 		const clash = this.d.stacks.store
 			.list()
-			.find((s) => s.id !== ownStackId && s.direct?.hostPort === hostPort);
+			.find(
+				(s) =>
+					s.id !== ownStackId &&
+					s.box === box &&
+					s.direct?.hostPort === hostPort,
+			);
 		if (clash)
 			throw new NeoError(
 				"CONFLICT",
@@ -479,6 +495,7 @@ export class Publishing {
 
 	async addInternal(input: InternalAddInput): Promise<Exposure> {
 		const row = this.require(input.name);
+		this.d.stacks.assertWeb(row.name);
 		this.validLabel(input.label);
 		await this.assertService(input.name, input.service);
 		this.assertLabelFree(row, input.label);
@@ -701,6 +718,7 @@ export class Publishing {
 
 	async setLanAccess(input: SetLanAccessInput): Promise<Exposure> {
 		const row = this.require(input.name);
+		if (input.enabled) this.d.stacks.assertWeb(row.name);
 		if (row.lanAccess !== input.enabled) {
 			this.d.stacks.store.update(
 				row.id,

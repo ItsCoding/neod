@@ -51,6 +51,8 @@ const Direct = z.object({
 export interface StackRow {
 	id: string;
 	name: string;
+	/** The box the stack is on; absent: this server. */
+	box?: string;
 	source: StackSource;
 	tags: string[];
 	description: string;
@@ -119,6 +121,7 @@ type RevisionRecord = typeof stackRevision.$inferSelect;
 const toStack = (r: StackRecord): StackRow => ({
 	id: r.id,
 	name: r.name,
+	...(r.box === "local" ? {} : { box: r.box }),
 	source: StackSource.parse(r.source),
 	tags: r.tags,
 	description: r.description,
@@ -200,6 +203,7 @@ export class StackStore {
 			.values({
 				id: row.id,
 				name: row.name,
+				...(row.box ? { box: row.box } : {}),
 				sourceKind: row.source.kind,
 				source: row.source,
 				tags: row.tags,

@@ -33,6 +33,8 @@ export interface DeployHost {
 	nasMounts(): Promise<
 		{ name: string; path: string; mounted: boolean; readOnly?: boolean }[]
 	>;
+	/** The box of a stack that is not on this server, as the job is told; throws while it takes no work. */
+	box?(row: StackRow): StackDeployParams["box"];
 	/** Throws when storage the stack needs is not there (3.18): nothing is created and no job starts. */
 	gate?(row: StackRow): Promise<void>;
 	/**
@@ -101,6 +103,7 @@ export class Deployer {
 	): Promise<{ jobId: string; rev: number }> {
 		this.ensureIdle(row.name);
 		await this.host.gate?.(row);
+		const box = this.host.box?.(row);
 		const { store } = this.host;
 		const snapshot = this.host.env.snapshotOf(row);
 		let composeText: string;
@@ -182,12 +185,14 @@ export class Deployer {
 			sourceKind: row.source.kind,
 			projectDir: layout.projectDir as StackDeployParams["projectDir"],
 			writeProject:
-				row.source.kind !== "directory" ||
-				row.hooks.pre.trim() !== "" ||
-				row.hooks.post.trim() !== "",
+				!box &&
+				(row.source.kind !== "directory" ||
+					row.hooks.pre.trim() !== "" ||
+					row.hooks.post.trim() !== ""),
 			nasMounts:
 				(await this.host.nasMounts()) as StackDeployParams["nasMounts"],
 			...(home === "down" ? { homeDown: true } : home ? { home } : {}),
+			...(box ? { box } : {}),
 		};
 		let job: { id: string };
 		try {

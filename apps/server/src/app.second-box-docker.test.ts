@@ -262,6 +262,9 @@ describe("a second box's Docker does not leak into this server's facts", () => {
 			"docker/volumes.ts",
 			"jobs/boxes.ts",
 			"jobs/kinds/image-pull.ts",
+			// a stack on a box is planned, checked and shown with that box's Docker, and no other stack is
+			"jobs/kinds/stack-deploy.ts",
+			"stacks/boxes.ts",
 			"trpc.ts",
 		]);
 		// what app.ts hands the merged driver to: the Docker lists, `container_exec`, and the check that says a container this
@@ -271,6 +274,8 @@ describe("a second box's Docker does not leak into this server's facts", () => {
 			.filter((line) => line.includes("dockers"))
 			.map((line) => line.trim());
 		expect(uses).toEqual([
+			// the stacks that are on a box
+			"docker: deps.host.dockers,",
 			"boxes: deps.host.dockers,",
 			"dockers: deps.host.dockers,",
 			"() => deps.host.dockers.boxes().length > 0,",

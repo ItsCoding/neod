@@ -27,7 +27,7 @@ function refererOrigin(referer: string | string[] | undefined): string | null {
 export function registerLogsDownload(
 	app: FastifyInstance,
 	deps: {
-		docker: () => DockerDriver | undefined;
+		docker: () => Pick<DockerDriver, "containers" | "logs"> | undefined;
 		auth: Auth;
 		networkOf: NetworkOfRequest;
 		origins: readonly string[];

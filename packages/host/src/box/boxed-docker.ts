@@ -98,6 +98,8 @@ export interface BoxedDocker extends DockerListsOf {
 	 */
 	routed(
 		local?: DockerDriver,
+		/** The stack of a project name that is on another box: its containers and their events come from there. */
+		stackOn?: (project: string) => { box: BoxId; stackId: string } | null,
 	): Pick<DockerDriver, "container" | "containers" | "logs" | "watch">;
 	attach(box: BoxId, driver: BoxDockerDriver, link: DockerBoxLink): () => void;
 	/** The box was removed: its entries leave the lists and its stored lists are forgotten. */
@@ -399,7 +401,7 @@ export function createBoxedDocker(o: {
 			};
 		},
 		locate,
-		routed: (local = o.local()) => ({
+		routed: (local = o.local(), stackOn) => ({
 			async container(id) {
 				const mine = await local.container(id);
 				if (mine) return mine;
@@ -408,8 +410,20 @@ export function createBoxedDocker(o: {
 				where.set(found.record.id, found.box);
 				return found.record;
 			},
-			containers: (filter) => local.containers(filter),
-			watch: (listener) => local.watch(listener),
+			async containers(filter) {
+				const on = filter?.project ? stackOn?.(filter.project) : null;
+				if (!on) return await local.containers(filter);
+				const list = (await self.on(on.box).containers(filter)).filter(
+					(c) => c.labels["dev.neo.stack"] === on.stackId,
+				);
+				for (const c of list) where.set(c.id, on.box);
+				return list;
+			},
+			watch(listener) {
+				if (!stackOn) return local.watch(listener);
+				// a container of a stack on another box that starts later is followed too
+				return self.watch(listener);
+			},
 			logs(ids, opts, onLine) {
 				const byBox = new Map<BoxId, string[]>();
 				for (const id of ids) {

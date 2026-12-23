@@ -38,6 +38,8 @@ export interface StackHarness {
 		tmp: string;
 	};
 	now: { value: number };
+	/** The runner of the jobs (`runner` mode): its "units" outlive a restart of the server. */
+	runner: JobRunner | undefined;
 	close(): Promise<void>;
 }
 
@@ -114,11 +116,14 @@ export function stackHarness(
 		 * the backup rules needs one outside `/tmp`, which a backup never reads and which is the temporary folder on Linux.
 		 */
 		tmpRoot?: string;
+		/** A second server over the same database, folders and units (a restart). */
+		over?: StackHarness;
 	} = {},
 ): StackHarness {
-	const base = realpathSync(
-		mkdtempSync(join(extra.tmpRoot ?? tmpdir(), "neo-stacks-")),
-	);
+	const { over } = extra;
+	const base =
+		over?.dirs.base ??
+		realpathSync(mkdtempSync(join(extra.tmpRoot ?? tmpdir(), "neo-stacks-")));
 	const dirs = {
 		base,
 		projects: join(base, "projects"),
@@ -128,35 +133,37 @@ export function stackHarness(
 	};
 	for (const d of [dirs.projects, dirs.state])
 		mkdirSync(d, { recursive: true });
-	const db = openDb(":memory:");
-	runMigrations(db);
-	const host = createHost({ NEO_HOST: "mock" });
-	const now = { value: 1_800_000_000_000 };
+	const db = over?.db ?? openDb(":memory:");
+	if (!over) runMigrations(db);
+	const host = over?.host ?? createHost({ NEO_HOST: "mock" });
+	const now = over?.now ?? { value: 1_800_000_000_000 };
 	// what a job process of the runner knows (filled below)
 	const impls: JobImpl<unknown>[] = [];
+	const runner =
+		over?.runner ??
+		(extra.runner
+			? new ExecutingRunner({
+					root: dirs.jobs,
+					host,
+					impls,
+					delayMs: extra.runner.delayMs,
+				})
+			: undefined);
 	const jobs = new JobService({
 		db,
 		root: dirs.jobs,
 		clock: () => now.value,
-		mode: extra.runner ? "runner" : "in-process",
-		...(extra.runner
-			? {
-					runner: new ExecutingRunner({
-						root: dirs.jobs,
-						host,
-						impls,
-						delayMs: extra.runner.delayMs,
-					}),
-					pollMs: 20,
-				}
-			: {}),
+		mode: runner ? "runner" : "in-process",
+		...(runner ? { runner, pollMs: 20 } : {}),
 		host,
 	});
-	const secrets = new SecretStore(
-		db,
-		extra.key === null ? undefined : (extra.key ?? randomBytes(32)),
-		() => now.value,
-	);
+	const secrets =
+		over?.secrets ??
+		new SecretStore(
+			db,
+			extra.key === null ? undefined : (extra.key ?? randomBytes(32)),
+			() => now.value,
+		);
 	// What a job process builds from its environment, here the harness's own database and folders.
 	const jobDeps: StackJobDeps = {
 		db,
@@ -182,6 +189,7 @@ export function stackHarness(
 		jobDeps: _deps,
 		runner: _runner,
 		tmpRoot: _tmpRoot,
+		over: _over,
 		...rest
 	} = extra;
 	const service = new StackService({
@@ -205,6 +213,7 @@ export function stackHarness(
 		service,
 		dirs,
 		now,
+		runner,
 		async close() {
 			service.stop();
 			await jobs.stop();

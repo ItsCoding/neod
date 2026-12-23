@@ -1,9 +1,15 @@
 import type { BoxedDocker, DockerDriver, VolumeSpec } from "@neo/host";
-import { type DockerInfoView, shownRows } from "@neo/shared";
+import {
+	type BoxId,
+	type DockerInfoView,
+	type StackName,
+	shownRows,
+} from "@neo/shared";
 import type { Db } from "../db/open.js";
 import { Tickets } from "../files/tickets.js";
 import type { JobService } from "../jobs/service.js";
 import type { SecretStore } from "../secrets/store.js";
+import { StackStore } from "../stacks/store.js";
 import { ContainerService } from "./containers.js";
 import { type ImageHost, ImageService } from "./images.js";
 import { LogHub, type LogHubOptions } from "./logs-stream.js";
@@ -76,11 +82,19 @@ export class DockerServices {
 	readonly networks: NetworkService;
 	readonly containers: ContainerService;
 	readonly logs: LogHub;
+	/** What the logs of this server and of the boxes are read through (the log view and the download). */
+	readonly logDocker: ReturnType<BoxedDocker["routed"]>;
 
 	constructor(private readonly o: DockerServicesOptions) {
+		const rows = new StackStore(o.db);
+		// a container of another box is read from that box, and a stack on a box has its containers there
+		this.logDocker =
+			o.boxes?.routed(o.docker, (project) => {
+				const row = rows.byName(project);
+				return row?.box ? { box: row.box as BoxId, stackId: row.id } : null;
+			}) ?? o.docker;
 		this.logs = new LogHub({
-			// a container of another box is read from that box
-			docker: o.boxes?.routed(o.docker) ?? o.docker,
+			docker: this.logDocker,
 			clock: o.clock,
 			...(o.logs ?? {}),
 			...(o.onError ? { onError: o.onError } : {}),
@@ -130,6 +144,13 @@ export class DockerServices {
 		});
 		this.networks = new NetworkService(o.docker, o.boxes, shown);
 		this.containers = new ContainerService({
+			// D3: a container of a box is a stack's only when the box, the project and the stack's id all fit
+			stackOfFar: (c) => {
+				const row = rows.byId(c.labels["dev.neo.stack"] ?? "");
+				return row && row.box === c.box && row.name === c.project
+					? (row.name as StackName)
+					: null;
+			},
 			shown,
 			docker: o.docker,
 			boxes: o.boxes,

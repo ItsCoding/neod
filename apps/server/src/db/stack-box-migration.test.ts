@@ -29,7 +29,7 @@ const fresh = () => {
 const column = (db: ReturnType<typeof fresh>, table: string, name: string) =>
 	db.$client
 		.prepare(
-			"select type, \"notnull\" as required, dflt_value as fallback from pragma_table_info(?) where name = ?",
+			'select type, "notnull" as required, dflt_value as fallback from pragma_table_info(?) where name = ?',
 		)
 		.get(table, name);
 

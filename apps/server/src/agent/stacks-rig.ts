@@ -42,11 +42,17 @@ export interface TestStacks {
 	stop(): void;
 }
 
-export function testStacks(o: { docker?: DockerDriver } = {}): TestStacks {
+export function testStacks(
+	o: {
+		docker?: DockerDriver;
+		/** The box's `/srv/stacks`: the same path as on the server that plans for it, as on real boxes. */
+		projects?: string;
+	} = {},
+): TestStacks {
 	const base = realpathSync(mkdtempSync(join(tmpdir(), "neo-box-stacks-")));
 	const real = o.docker ?? createMockDocker({ seed: "box-2" });
 	const roots = {
-		projects: join(base, "projects"),
+		projects: o.projects ?? join(base, "projects"),
 		state: join(base, "state"),
 	};
 	const jobsRoot = join(base, "jobs");

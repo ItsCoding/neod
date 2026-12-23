@@ -1,9 +1,11 @@
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import type { ComposeModel, DockerDriver } from "@neo/host";
 import {
+	type BoxId,
 	NeoError,
 	type RiskCode,
 	type StackApplyInput,
+	type StackCheck,
 	type StackPlanSummary,
 } from "@neo/shared";
 import { eq } from "drizzle-orm";
@@ -15,6 +17,14 @@ import type { ValueRedactor } from "../jobs/redact.js";
 import { publishedServices } from "../publishing/routes.js";
 import { analyzeCompose, externalInventory } from "./analyze.js";
 import { PREPARE, type StepSink, stepper, VALIDATE, WRITE } from "./apply.js";
+import {
+	assertProjectIsOwn,
+	portText,
+	publishedPortsOf,
+	takenContainerName,
+} from "./box-checks.js";
+import { boxRefusalText, boxStackRules } from "./box-rules.js";
+import { BOX_TEXT, boxOf, rebasePaths } from "./boxes.js";
 import {
 	readTextOrNull,
 	sha256Hex,
@@ -29,6 +39,7 @@ import { deployedFootprints } from "./footprint.js";
 import { LanSubnets, ProxyIpam } from "./ipam.js";
 import type { StackJobDeps } from "./job-deps.js";
 import { composeProjectOf, type StackLayout } from "./layout.js";
+import { modelHashOf } from "./model-hash.js";
 import {
 	nasMountError,
 	panelHomeVerdict,
@@ -55,6 +66,22 @@ const MAX_NOTE = 500;
 const messageOf = (error: unknown): string =>
 	error instanceof Error ? error.message : String(error);
 
+/** A stack on another box: what plan looks at there. The model is read here and runs there. */
+export interface PlanBox {
+	id: BoxId;
+	name: string;
+	/** What the owner calls this server. */
+	thisName: string;
+	/** Its LAN address. */
+	address: string;
+	/** The paths the stack has on that box. */
+	layout: StackLayout;
+	docker: DockerDriver;
+	check(name: string): Promise<StackCheck>;
+	/** For the owner file there: a hash of this server's machine id. */
+	createdBy: string;
+}
+
 /** What plan asks of the git source's guard (the project folder is put back when a deploy stops before its model runs). */
 export interface PlanGuard {
 	/** The commit the running containers' folder is at; `keep` for the checkout. */
@@ -69,7 +96,9 @@ export interface PlanEnv extends StepSink {
 	store: StackStore;
 	row: StackRow;
 	revision: RevisionRow;
+	/** Where the files are read and written; for a stack on another box, a private folder of this job. */
 	layout: StackLayout;
+	box?: PlanBox;
 	docker: DockerDriver;
 	signal: AbortSignal;
 	log(line: string): void;
@@ -101,12 +130,21 @@ export type Planned =
  * Steps: Prepare source, Validate, and the first part of Write files (apply ends that step).
  */
 export async function planDeploy(e: PlanEnv): Promise<Planned> {
-	const { params: p, deps, store, row, revision, layout, docker, log } = e;
+	const { params: p, deps, store, row, revision, layout, docker, log, box } = e;
+	/** The paths the stack has where it runs. */
+	const at = box?.layout ?? layout;
 	const compose = docker.compose;
 	const steps = stepper(e);
 
 	// ---- 1. prepare the source ----
 	steps.begin(PREPARE, "Preparing the source");
+	if (box) {
+		if (row.source.kind !== "inline")
+			throw new NeoError("INVALID", BOX_TEXT.source(box.thisName, box.name));
+		if (row.hooks.pre.trim() || row.hooks.post.trim())
+			throw new NeoError("INVALID", BOX_TEXT.hooks(box.thisName));
+		if (row.lanAccess) throw new NeoError("INVALID", BOX_TEXT.lan(box.name));
+	}
 	let commit = revision.commit;
 	if (row.source.kind === "inline") {
 		// A rollback puts the files back first: a restore that fails fails the deploy before compose or env are touched.
@@ -200,10 +238,16 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		files: [layout.composeFile],
 		envFiles: [layout.frozenEnvNext, probe.stackEnv, probe.secretsEnv],
 	};
-	const raw = (await compose.config(checkProject, { interpolate: false }))
+	const asWritten = (await compose.config(checkProject, { interpolate: false }))
 		.model;
 	const resolved = await compose.config(checkProject, { interpolate: true });
-	const model: ComposeModel = resolved.model;
+	// for another box: the paths Compose resolved in the folder here are the ones below the stack's folder there
+	const raw = box
+		? rebasePaths(asWritten, layout.projectDir, at.projectDir)
+		: asWritten;
+	const model: ComposeModel = box
+		? rebasePaths(resolved.model, layout.projectDir, at.projectDir)
+		: resolved.model;
 	// The panel mounts are read once: the check, the re-check and the override all use this list.
 	const neoMounts = readNeoMounts(deps.db, row.id);
 	const mine = neoMounts
@@ -226,23 +270,45 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 	}
 	const panelOf = (stackId: string) =>
 		stackId === row.id ? mine : panelMountsOf(deps.db, stackId);
-	const footprints = (skipOwnNext: boolean) =>
-		deployedFootprints(store, deps.roots, row, {
-			panelOf,
-			volumes: () => docker.volumes(),
-			skipOwnNext,
+	// a stack on another box shares no path, volume or network with the stacks of this server
+	const footprints = async (skipOwnNext: boolean) =>
+		box
+			? []
+			: await deployedFootprints(store, deps.roots, row, {
+					panelOf,
+					volumes: () => docker.volumes(),
+					skipOwnNext,
+				});
+	if (box) {
+		if (mine.length > 0 || neoMounts.length > 0)
+			throw new NeoError(
+				"INVALID",
+				boxRefusalText(
+					{ code: "outside", service: null },
+					{ box: box.name, thisName: box.thisName },
+				),
+			);
+		const [refusal] = boxStackRules(model, at.projectDir, {
+			composeText: revision.composeText,
+			rawModel: raw,
 		});
+		if (refusal)
+			throw new NeoError(
+				"INVALID",
+				boxRefusalText(refusal, { box: box.name, thisName: box.thisName }),
+			);
+	}
 	// fail closed: an external network or volume that cannot be looked at is not joined
-	const existing = await externalInventory(model, docker);
+	const existing = await externalInventory(model, box?.docker ?? docker);
 	const analysis = analyzeCompose(model, {
-		projectDir: layout.projectDir,
-		baseDir: layout.composeDir,
+		projectDir: at.projectDir,
+		baseDir: at.composeDir,
 		nasMounts: p.nasMounts,
 		warnings: resolved.warnings,
 		rawModel: raw,
 		composeFile: {
-			path: layout.composeFile,
-			base: dirname(layout.composeFile),
+			path: at.composeFile,
+			base: dirname(at.composeFile),
 		},
 		existing,
 		strictExternal: true,
@@ -318,7 +384,10 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 			);
 		const missing = flags.filter((f) => !p.acknowledge.includes(f));
 		if (missing.length > 0)
-			throw new NeoError("INVALID", `acknowledge ${missing.join(", ")}`);
+			throw new NeoError(
+				"INVALID",
+				`acknowledge ${missing.join(", ")}${box ? ` (on ${box.name})` : ""}`,
+			);
 	}
 	steps.end(VALIDATE);
 
@@ -333,7 +402,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 	// the set judged at Validate stops the deploy; the next one compares with the model written above.
 	const fresh = crossKeys(
 		model,
-		{ root: layout.projectDir, base: layout.composeDir },
+		{ root: at.projectDir, base: at.composeDir },
 		await footprints(true),
 		mine,
 		existing,
@@ -344,12 +413,13 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 			`another stack changed while this one was being checked (${fresh.map((k) => k.split("|").slice(2).join("|")).join("; ")}); deploy again`,
 		);
 	// The first line of the log is the exact command, so the owner can run it by hand.
+	if (box) log(`On ${box.name}:`);
 	log(
 		compose.commandLine(
 			{
-				...composeProjectOf(row.name, layout, () => false),
-				files: [layout.frozenNext, layout.overrideNext],
-				envFiles: [layout.frozenEnvNext, layout.stackEnv, layout.secretsEnv],
+				...composeProjectOf(row.name, at, () => false),
+				files: [at.frozenNext, at.overrideNext],
+				envFiles: [at.frozenEnvNext, at.stackEnv, at.secretsEnv],
 			},
 			"up",
 		),
@@ -372,6 +442,11 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		.all()
 		.filter((h) => h.enabled && h.service && model.services[h.service])
 		.map((h) => h.service as string);
+	if (box && (internalServices.length > 0 || publicServices.length > 0))
+		throw new NeoError(
+			"INVALID",
+			BOX_TEXT.web(box.name, box.address, row.direct?.hostPort ?? null),
+		);
 	const proxy = new ProxyIpam(deps.db, deps.proxySubnet);
 	const served = [...new Set([...internalServices, ...publicServices])];
 	// The dev server of an app is on a network of its own, not on neo-proxy (its address was given by the app builder):
@@ -403,9 +478,9 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		direct: row.direct,
 		otherDirectPorts: store
 			.list()
-			.filter((s) => s.id !== row.id && s.direct)
+			.filter((s) => s.id !== row.id && s.direct && boxOf(s) === boxOf(row))
 			.map((s) => s.direct?.hostPort ?? 0),
-		lanIp: deps.lanIp,
+		lanIp: box?.address ?? deps.lanIp,
 		lanAccess: row.lanAccess,
 		ipFor: (service) => proxy.ipFor(row.id, service),
 		subnetFor: (network) => lan.subnetFor(row.id, network),
@@ -417,6 +492,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 	});
 	const bad = built.issues.find((i) => i.severity === "error");
 	if (bad) throw new NeoError("INVALID", bad.message);
+	if (box) await lookAtBox(box, row, model);
 	// Addresses and subnets the stack no longer needs go back to the pool.
 	const keep = new Set([...published.map((s) => s.service), ...ownNetwork]);
 	// An address on a network of its own (the dev server of an app) is not given back here, also when its name is switched
@@ -449,7 +525,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 					previousCommit:
 						kept.find((r) => r.rev < p.rev && r.filesCommit !== null)
 							?.filesCommit ?? null,
-					exclude: bindExclusions(layout.projectDir, [
+					exclude: bindExclusions(at.projectDir, [
 						...bindSourcesOf(model),
 						...mine.map((m) => m.source),
 					]),
@@ -459,7 +535,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		summary: {
 			risks: flags,
 			riskKeys,
-			overrideText: built.yaml,
+			overrideText: box ? e.redactor.apply(built.yaml) : built.yaml,
 			commit,
 		},
 		input: {
@@ -484,6 +560,54 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 			),
 			remove: null,
 			service: null,
+			...(box
+				? {
+						files: [
+							{ path: "compose.yaml" as const, text: revision.composeText },
+						],
+						modelHash: modelHashOf(model, built.yaml, frozenEnv),
+						directPort: row.direct?.hostPort ?? null,
+						box: box.id,
+						createdBy: box.createdBy,
+					}
+				: {}),
 		},
 	};
+}
+
+/**
+ * What only the box itself knows, asked before anything is sent to it: Docker and the processor there, that the project of
+ * the stack's name is the stack's own, its container names and published ports. The apply there looks again, and at what
+ * listens besides Docker.
+ */
+async function lookAtBox(
+	box: PlanBox,
+	row: StackRow,
+	model: ComposeModel,
+): Promise<void> {
+	const found = await box.check(row.name);
+	if (!found.docker)
+		throw new NeoError("CONFLICT", `Docker does not answer on ${box.name}`);
+	if (found.arch !== process.arch)
+		throw new NeoError(
+			"INVALID",
+			`${box.name} has another kind of processor; apps cannot run there.`,
+		);
+	if (found.owner !== null && found.owner !== row.id)
+		throw new NeoError(
+			"CONFLICT",
+			`The files of an app named ${row.name} on ${box.name} belong to another app`,
+		);
+	const containers = await box.docker.containers({ all: true });
+	assertProjectIsOwn(containers, row, box.name);
+	const taken = takenContainerName(model, containers, row.id);
+	if (taken)
+		throw new NeoError(
+			"CONFLICT",
+			`The container name ${taken} is already used on ${box.name}`,
+		);
+	const port = row.direct?.hostPort;
+	const others = containers.filter((c) => c.labels["dev.neo.stack"] !== row.id);
+	if (port !== undefined && publishedPortsOf(others).has(port))
+		throw new NeoError("CONFLICT", portText(port, box.name));
 }
