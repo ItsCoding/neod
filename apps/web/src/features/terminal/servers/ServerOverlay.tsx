@@ -90,6 +90,7 @@ export function ServerEnded({
 	server,
 	name,
 	restarted,
+	exitCode,
 	actions,
 }: {
 	server: ServerOfSession;
@@ -97,6 +98,8 @@ export function ServerEnded({
 	name: string;
 	/** The connection closed because neod stopped. */
 	restarted: boolean;
+	/** How the shell's ssh ended, when the server said so. */
+	exitCode: number | null | undefined;
 	actions: React.ReactNode;
 }) {
 	const go = useGo();
@@ -115,11 +118,25 @@ export function ServerEnded({
 				},
 			);
 	};
+	// 255 is ssh's own status: the connection. Any other number is the shell's; without one nothing is known.
+	const exited =
+		typeof exitCode === "number" && exitCode !== 255 ? exitCode : null;
+	const why = () => {
+		if (restarted)
+			return `neod restarted. Sessions that were not kept in tmux on ${server.name} have ended.`;
+		if (exitCode === 255)
+			return `The connection to ${server.name} dropped. This session was not kept in tmux on the server, so it has ended.`;
+		return exited === null
+			? `neod no longer has “${name}”.`
+			: `“${name}” on ${server.name} has ended.`;
+	};
 	return (
 		<Banner
 			icon="alert-circle"
 			tone="bad"
-			title="Session ended"
+			title={
+				exited === null ? "Session ended" : `Process exited (code ${exited})`
+			}
 			actions={
 				<>
 					{actions}
@@ -135,9 +152,7 @@ export function ServerEnded({
 				</>
 			}
 		>
-			{restarted
-				? `neod restarted. Sessions that were not kept in tmux on ${server.name} have ended.`
-				: `The connection to ${server.name} dropped. This session was not kept in tmux on the server, so it has ended.`}
+			{why()}
 		</Banner>
 	);
 }

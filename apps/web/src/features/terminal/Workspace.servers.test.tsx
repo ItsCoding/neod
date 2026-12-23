@@ -233,6 +233,8 @@ describe("a session on a saved server", () => {
 		);
 		expect(screen.getByText(/^in neod/)).toBeTruthy();
 		expect(screen.getByRole("img", { name: "Kept in neod" })).toBeTruthy();
+		// 255 is ssh's own: the connection, not the shell
+		act(() => socket.serverSend({ t: "exit", code: 255 }));
 		close(socket, TERMINAL_CLOSE.ENDED);
 		expect(
 			await screen.findByText(
@@ -247,6 +249,55 @@ describe("a session on a saved server", () => {
 		await waitFor(() =>
 			expect(router.state.location.pathname).toBe("/terminal/newsess123"),
 		);
+	});
+
+	it.each([
+		[0, "Process exited (code 0)", "“web-02” on web-02 has ended."],
+		[130, "Process exited (code 130)", "“web-02” on web-02 has ended."],
+		[null, "Session ended", "neod no longer has “web-02”."],
+		[undefined, "Session ended", "neod no longer has “web-02”."],
+	])(
+		"says no dropped connection when a kept shell ended with exit code %s",
+		async (code, title, text) => {
+			mocks.list.mockResolvedValue([onServer({ kept: true })]);
+			mocks.servers.mockResolvedValue([server({ tmux: false })]);
+			renderWorkspace();
+			const socket = await live({ kept: true });
+			await screen.findByRole("note");
+			if (code !== undefined) act(() => socket.serverSend({ t: "exit", code }));
+			close(socket, TERMINAL_CLOSE.ENDED);
+			expect(await screen.findByText(title)).toBeTruthy();
+			expect(screen.getByText(text)).toBeTruthy();
+			expect(screen.queryByText(/dropped/)).toBeNull();
+			expect(screen.getByRole("button", { name: "Start again" })).toBeTruthy();
+		},
+	);
+
+	// a tmux session on a server that neod stops finding may well run on: neod says only what it knows
+	it("does not say that the server's tmux session is gone for good", async () => {
+		renderWorkspace();
+		const socket = await live();
+		await screen.findByText("user@web-02");
+		close(socket, TERMINAL_CLOSE.ENDED);
+		expect(
+			await screen.findByText(
+				"“web-02” ended: neod no longer finds its tmux session on web-02.",
+			),
+		).toBeTruthy();
+		expect(screen.queryByText(/Nothing runs here/)).toBeNull();
+	});
+
+	it("says that a removed server's session is no longer in neod", async () => {
+		mocks.servers.mockResolvedValue([]);
+		renderWorkspace();
+		const socket = await live();
+		close(socket, TERMINAL_CLOSE.ENDED);
+		expect(
+			await screen.findByText(
+				"“web-02” ended: its server is no longer saved in neod.",
+			),
+		).toBeTruthy();
+		expect(screen.queryByText(/tmux session is gone/)).toBeNull();
 	});
 
 	it("says that neod restarted when the socket was closed for it", async () => {

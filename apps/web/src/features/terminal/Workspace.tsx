@@ -142,6 +142,7 @@ function Overlay({
 	controllerLabel,
 	startHere,
 	server,
+	serverRemoved,
 }: {
 	socket: TerminalSocket;
 	name: string;
@@ -151,6 +152,8 @@ function Overlay({
 	startHere: string | undefined;
 	/** The saved server the session is on, if it is on one. */
 	server: ServerOfSession | undefined;
+	/** The session was on a saved server that neod does not have any more. */
+	serverRemoved: boolean;
 }) {
 	const win = useTerminalWindow();
 	let content: ReactNode = null;
@@ -295,6 +298,7 @@ function Overlay({
 						server={server}
 						name={name}
 						restarted={socket.restarted}
+						exitCode={socket.exitCode}
 						actions={<AllSessions />}
 					/>,
 				);
@@ -321,8 +325,11 @@ function Overlay({
 							</>
 						}
 					>
-						“{name}” ended: its tmux session is gone (it was killed, or the
-						machine or tmux restarted). Nothing runs here any more.
+						{serverRemoved
+							? `“${name}” ended: its server is no longer saved in neod.`
+							: server
+								? `“${name}” ended: neod no longer finds its tmux session on ${server.name}.`
+								: `“${name}” ended: its tmux session is gone (it was killed, or the machine or tmux restarted). Nothing runs here any more.`}
 					</Banner>,
 				);
 			}
@@ -1022,6 +1029,12 @@ export function Workspace({
 						controllerLabel={session?.controller?.device.label}
 						startHere={session ? tw.href(startHereHref(session)) : undefined}
 						server={server}
+						serverRemoved={
+							!server &&
+							servers.data !== undefined &&
+							!!session &&
+							isServerTarget(session.target)
+						}
 					/>
 					{history ? (
 						<HistoryViewer
