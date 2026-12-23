@@ -382,6 +382,20 @@ describe("safetySnapshot", () => {
 		]);
 	});
 
+	// a virsh that was killed says nothing about libvirtd, which may still switch the disk to the overlay
+	test("a failed snapshot call deletes nothing: libvirt removes what it made itself", async () => {
+		const r = rig({
+			table: {
+				[`snapshot-create-as --domain fx-linux --name neo-au-${ID} --disk-only --atomic --no-metadata --diskspec vda,snapshot=external,file=${DIR}/${OVERLAY} --diskspec sda,snapshot=no`]:
+					{ code: 1, stderr: "error: End of file while reading data\n" },
+			},
+		});
+		await expect(r.safety.safetySnapshot("fx-linux", ID)).rejects.toThrow(
+			"End of file",
+		);
+		expect(commandNames(r.calls)).not.toContain("vol-delete");
+	});
+
 	test("an unsupported machine is CONFLICT and nothing is created", async () => {
 		const r = rig({ xml: TWO_DISKS });
 		await expect(r.safety.safetySnapshot("fx-linux", ID)).rejects.toMatchObject(

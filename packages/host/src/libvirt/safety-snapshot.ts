@@ -232,11 +232,9 @@ export function createSafetySnapshot(virsh: Virsh, domains: Domains): Methods {
 					],
 					{ timeoutMs: LONG_MS },
 				);
-			} catch (error) {
-				// libvirt removes what it made when the snapshot fails; a stray overlay would only be in the way
-				await deleteOverlays(id).catch(() => undefined);
-				throw error;
 			} finally {
+				// nothing is deleted when this fails: libvirt removes what it made itself, and after a killed virsh
+				// libvirtd may still switch the disk to the overlay
 				domains.invalidate(name);
 			}
 			// the overlay is a new file in the pool
