@@ -4,6 +4,7 @@ import { Icon } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
 import { isOffline, type SessionGroup } from "./groups";
 import { dotKind } from "./TabStrip";
+import { useTerminalWindow } from "./useTerminalWindow";
 import { useVsCodeActions, useVsCodeFeature, useVsCodeStatus } from "./vscode";
 import {
 	FEATURE_OFF_REASON,
@@ -104,9 +105,10 @@ export function WelcomeTiles({
 	groups: readonly SessionGroup[];
 	device: DeviceInfo;
 }) {
+	const win = useTerminalWindow();
 	return (
 		<section className="trm-tiles" aria-label="Start">
-			<NavLink href="/terminal/new" className="trm-tile">
+			<NavLink href={win.href("/terminal/new")} className="trm-tile">
 				<span className="trm-tile-i">
 					<Icon name="plus" />
 				</span>

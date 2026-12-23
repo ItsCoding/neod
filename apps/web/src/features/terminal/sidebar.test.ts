@@ -119,3 +119,30 @@ describe("terminalSidebar", () => {
 		expect(group?.footer).toBeTruthy();
 	});
 });
+
+describe("terminalSidebar with several windows", () => {
+	it("writes every address as the window does and tags the sessions of other windows", () => {
+		const sections = terminalSidebar(
+			input({
+				sessions: [
+					session({ id: "aaaaaaaaaa" }),
+					session({ id: "bbbbbbbbbb" }),
+				],
+				href: (path: string) => `${path}?instance=w1`,
+				elsewhere: (id: string) => (id === "bbbbbbbbbb" ? 2 : undefined),
+			}),
+		);
+		expect(sections.flatMap((s) => s.items).map((item) => item.href)).toEqual([
+			"/terminal/sessions?instance=w1",
+			"/terminal/new?instance=w1",
+			"/terminal/aaaaaaaaaa?instance=w1",
+			"/terminal/bbbbbbbbbb?instance=w1",
+		]);
+		expect(sections.flatMap((s) => s.items).map((item) => item.tag)).toEqual([
+			undefined,
+			undefined,
+			undefined,
+			"Win 2",
+		]);
+	});
+});

@@ -1,16 +1,21 @@
 import type { DeviceInfo, TerminalSession } from "@neo/shared";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { useGo } from "@/components/shell/nav";
 import { trpcClient } from "@/lib/trpc";
 import { type CloseChoice, CloseTerminalDialog } from "./CloseTerminalDialog";
-import { killFailure, otherController } from "./close-ask";
-import { TabStrip, useOpenTabs } from "./TabStrip";
+import { killFailure } from "./close-ask";
+import { TabStrip } from "./TabStrip";
+import { useTabMoves } from "./tab-moves";
+import { useOpenTabs, useTerminalWindow } from "./useTerminalWindow";
+import {
+	useSeenController,
+	useSessionNow,
+	useWindowClose,
+} from "./window-close";
 
 type Ask = {
 	id: string;
 	name: string;
-	/** Another device controls the session: it is not killed from here. */
-	controlledBy?: string;
 	busy?: boolean;
 	error?: string;
 };
@@ -31,21 +36,30 @@ export function useTitleTabs({
 	show: boolean;
 }): { bar: ReactNode | undefined; dialog: ReactNode } {
 	const go = useGo();
-	const { tabs, close } = useOpenTabs(undefined);
+	const win = useTerminalWindow();
+	const { tabs, close, reorder } = useOpenTabs(undefined, sessions);
+	const moves = useTabMoves(sessions);
 	const [ask, setAsk] = useState<Ask | null>(null);
+	// Closing the window from this screen asks about the same tabs.
+	const windowClose = useWindowClose({ sessions, device, busy: ask !== null });
 
+	/** A running session is asked about; any other tab just goes. */
 	const closeTab = (id: string) => {
 		const listed = sessions?.find((s) => s.id === id);
 		if (listed?.state !== "running") {
 			close(id);
 			return;
 		}
-		setAsk({
-			id,
-			name: listed.name,
-			controlledBy: otherController(listed, device),
-		});
+		setAsk({ id, name: listed.name });
 	};
+	// The question goes by what is true now: a tab dragged to another window takes its question along.
+	const sessionNow = useSessionNow(device);
+	const askedNow = ask ? sessionNow(ask.id) : undefined;
+	const askedMoved = askedNow?.here === false && !ask?.busy;
+	useEffect(() => {
+		if (askedMoved) setAsk(null);
+	}, [askedMoved]);
+	const askedBy = useSeenController(ask?.id, askedNow?.controlledBy);
 
 	const answer = async (choice: CloseChoice) => {
 		// While the kill runs nothing else can be chosen.
@@ -54,8 +68,13 @@ export function useTitleTabs({
 			setAsk(null);
 			return;
 		}
+		const at = sessionNow(ask.id);
+		if (!at.here) {
+			setAsk(null);
+			return;
+		}
 		if (choice === "kill") {
-			if (ask.controlledBy !== undefined) return;
+			if (at.controlledBy !== undefined) return;
 			setAsk({ ...ask, busy: true, error: undefined });
 			try {
 				await trpcClient.terminal.sessions.kill.mutate({ id: ask.id });
@@ -81,19 +100,31 @@ export function useTitleTabs({
 					tabs={tabs}
 					sessions={sessions}
 					device={device}
-					onOpen={(id) => go(`/terminal/${id}`)}
+					onOpen={(id) => go(win.href(`/terminal/${id}`))}
 					onClose={closeTab}
+					// "Kill session…" is the same question; it is offered for running sessions only.
+					onKill={closeTab}
+					onReorder={reorder}
+					moves={moves}
+					windowNumber={win.number}
 					onNavigate={go}
+					newHref={win.href("/terminal/new")}
+					sessionsHref={win.href("/terminal/sessions")}
 				/>
 			) : undefined,
-		dialog: ask ? (
-			<CloseTerminalDialog
-				name={ask.name}
-				busy={ask.busy}
-				error={ask.error}
-				controlledBy={ask.controlledBy}
-				onChoice={(choice) => void answer(choice)}
-			/>
-		) : null,
+		dialog: (
+			<>
+				{windowClose}
+				{ask ? (
+					<CloseTerminalDialog
+						name={ask.name}
+						busy={ask.busy}
+						error={ask.error}
+						controlledBy={askedBy}
+						onChoice={(choice) => void answer(choice)}
+					/>
+				) : null}
+			</>
+		),
 	};
 }

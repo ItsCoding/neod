@@ -48,9 +48,9 @@ describe("appKeyOf", () => {
 		expect(appKeyOf("/docker/blog", "desktop", nativeMachines)).toBe(
 			"stack:blog",
 		);
-		expect(appKeyOf("/terminal/abc", "desktop", nativeMachines)).toBe(
-			"terminal:abc",
-		);
+		expect(
+			appKeyOf("/terminal/abc?instance=w1", "desktop", nativeMachines),
+		).toBe("terminal:w1");
 	});
 
 	it("the phone keys every app by its id, native or not", () => {
