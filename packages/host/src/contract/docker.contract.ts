@@ -613,6 +613,16 @@ volumes:
 					for (const image of tagged)
 						expect(after.some((i) => i.id === image.id)).toBe(true);
 				});
+
+				test("pruneImages with a list removes none that is not in it", async () => {
+					const ids = async () => (await driver.images()).map((i) => i.id);
+					const before = (await ids()).sort();
+					expect(await driver.pruneImages({ all: true, only: [] })).toEqual({
+						reclaimedBytes: 0,
+						removed: [],
+					});
+					expect((await ids()).sort()).toEqual(before);
+				});
 			});
 		}
 

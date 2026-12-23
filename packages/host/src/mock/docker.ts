@@ -1272,6 +1272,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 				if (NEO_WORKER_IMAGE_LABELS.some((l) => img.labels?.[l] !== undefined))
 					continue;
 				if (opts.keep?.includes(img.id)) continue;
+				if (opts.only && !opts.only.includes(img.id)) continue;
 				if (!opts.all && img.repoTags.length > 0) continue;
 				images.delete(img.id);
 				removed.push(img.id);
