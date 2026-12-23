@@ -39,6 +39,10 @@ vi.mock("@/lib/trpc", () => ({
 			terminal: { status: { query: mocks.terminalStatus } },
 		},
 		host: { info: { query: mocks.hostInfo } },
+		boxes: {
+			list: { query: async () => [] },
+			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+		},
 		iso: { list: { query: mocks.isoList } },
 	},
 }));

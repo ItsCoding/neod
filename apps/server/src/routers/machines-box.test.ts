@@ -238,6 +238,21 @@ describe("machines on box 2: the router", () => {
 		).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
 	});
 
+	test("an install image that box 2's library does not hold is refused with NOT_FOUND before a job starts", async () => {
+		await expect(
+			caller().machines.create(
+				create({
+					box: host.box.id,
+					source: {
+						kind: "iso",
+						image: { pool: "neo-iso", volume: "only-on-box-one-0000.iso" },
+					},
+				}),
+			),
+		).rejects.toMatchObject({ code: "NOT_FOUND" });
+		expect(started).toEqual([]);
+	});
+
 	test("growing a disk and adding one are asked of box 2's pool", async () => {
 		const detail = await caller().machines.get({ name: "box-vm-1" });
 		const disk = detail.disks[0];

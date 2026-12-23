@@ -109,6 +109,7 @@ export function BoxesPage() {
 					<BoxCard
 						box={local}
 						local={local}
+						lastCheck
 						onWake={() => {}}
 						onReboot={() => {}}
 						onShutdown={() => {}}

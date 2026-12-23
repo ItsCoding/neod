@@ -1,3 +1,4 @@
+import type { BoxColor } from "@neo/shared";
 import clsx from "clsx";
 import type { ReactNode } from "react";
 import { Icon, type IconName } from "@/components/icons";
@@ -42,6 +43,7 @@ export function Chip({
 	pressed,
 	count,
 	icon,
+	color,
 	onClick,
 	onRemove,
 	children,
@@ -49,12 +51,15 @@ export function Chip({
 	pressed?: boolean;
 	count?: number | string;
 	icon?: IconName;
+	/** A box's colour: a dot in front of the name (the filter by box of the Machines list). */
+	color?: BoxColor;
 	onClick?: () => void;
 	onRemove?: () => void;
 	children: string;
 }) {
 	const inner = (
 		<>
+			{color ? <span className="bx-dot" aria-hidden="true" /> : null}
 			{icon ? <Icon name={icon} size="sm" /> : null}
 			{children}
 			{count !== undefined ? <em>{count}</em> : null}
@@ -80,6 +85,7 @@ export function Chip({
 		<button
 			type="button"
 			className="chip"
+			data-c={color}
 			aria-pressed={pressed ?? false}
 			onClick={onClick}
 		>

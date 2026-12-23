@@ -16,11 +16,13 @@ import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { confirmRequiredError, trpcError } from "@/test/errors";
 import { mockViewport } from "@/test/media";
 import { BoxesPage } from "./BoxesPage";
+import { run } from "./hardware/test-fixtures";
 
 const api = vi.hoisted(() => ({
 	auth: { confirm: { mutate: vi.fn() } },
 	features: { list: { query: vi.fn() } },
 	totp: { status: { query: vi.fn() } },
+	hwcheck: { history: { query: vi.fn() } },
 	boxes: {
 		list: { query: vi.fn() },
 		watch: { subscribe: vi.fn() },
@@ -120,6 +122,7 @@ beforeEach(() => {
 		.mockReset()
 		.mockResolvedValue({ enabled: false, recoveryCodesRemaining: 0 });
 	api.auth.confirm.mutate.mockReset().mockResolvedValue({ csrfToken: "fresh" });
+	api.hwcheck.history.query.mockReset().mockResolvedValue([]);
 	api.boxes.list.query.mockReset().mockResolvedValue([local]);
 	api.boxes.watch.subscribe
 		.mockReset()
@@ -863,5 +866,85 @@ describe("the terminal switch of a box", () => {
 		expect(
 			await dialog().findByText(/did not switch its terminal on/),
 		).toBeTruthy();
+	});
+});
+
+describe("Settings > Boxes: Check hardware", () => {
+	it("opens the check of this box when it is the only one, and says what was last found", async () => {
+		api.hwcheck.history.query.mockResolvedValue([run({ box: "local" })]);
+		renderPage();
+		const own = await screen.findByRole("article", { name: "neo-host" });
+		const link = within(own).getByRole("link", {
+			name: "Check hardware of neo-host",
+		});
+		expect(link.getAttribute("href")).toBe("/settings/boxes/check/local");
+		expect(await within(own).findByText(/look fine/)).toBeTruthy();
+		expect(within(own).getByText("Hardware check")).toBeTruthy();
+	});
+
+	it("a check that runs now is told as running, with a way to its progress, not as 'not everything could be judged'", async () => {
+		api.hwcheck.history.query.mockResolvedValue([
+			run({
+				box: "local",
+				state: "running",
+				verdict: null,
+				result: null,
+				endedAt: null,
+			}),
+		]);
+		renderPage();
+		const own = await screen.findByRole("article", { name: "neo-host" });
+		expect(
+			await within(own).findByText("A check is running now."),
+		).toBeTruthy();
+		expect(within(own).queryByText(/judged/)).toBeNull();
+		expect(within(own).queryByText("Not shown")).toBeNull();
+		expect(within(own).getByText("Running")).toBeTruthy();
+		expect(
+			within(own)
+				.getByRole("link", { name: "See progress" })
+				.getAttribute("href"),
+		).toBe("/settings/boxes/check/local");
+		expect(within(own).queryByRole("link", { name: "See result" })).toBeNull();
+	});
+
+	it("says a box was never checked when nothing is saved", async () => {
+		renderPage();
+		const own = await screen.findByRole("article", { name: "neo-host" });
+		expect(
+			await within(own).findByText(
+				/Never checked\. Tests memory, disk and processor\./,
+			),
+		).toBeTruthy();
+	});
+
+	it("is on the card of an added box, and off with the reason while that box is offline", async () => {
+		api.boxes.list.query.mockResolvedValue([local, second]);
+		renderPage();
+		const box = await screen.findByRole("article", { name: "box-2" });
+		expect(
+			within(box)
+				.getByRole("link", { name: "Check hardware of box-2" })
+				.getAttribute("href"),
+		).toBe("/settings/boxes/check/box-00000b02");
+		// the check history line belongs to the single-box card only
+		expect(within(box).queryByText("Hardware check")).toBeNull();
+		act(() => push([local, offline]));
+		await waitFor(() =>
+			expect(
+				within(screen.getByRole("article", { name: "box-2" })).queryByRole(
+					"link",
+					{
+						name: /Check hardware/,
+					},
+				),
+			).toBeNull(),
+		);
+		const button = within(
+			screen.getByRole("article", { name: "box-2" }),
+		).getByRole("button", {
+			name: "Check hardware",
+		});
+		expect(button.getAttribute("aria-disabled")).toBe("true");
 	});
 });

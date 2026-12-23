@@ -17,15 +17,21 @@ import {
 	detailHref,
 	isLive,
 	useCpuSamples,
+	wasLive,
 } from "@/features/machines/MachineTable";
 import { powerMenuItems, QuickPower } from "@/features/machines/PowerButtons";
 import { PendingOp } from "@/features/machines/ShutdownWait";
+import { MachineBoxChip, offlineReason } from "./MachineBox";
+import type { MachineBoxes } from "./useMachineBoxes";
 
 type Props = {
 	rows: Machine[];
 	now: number;
 	request: (machine: Machine, action: PowerAction) => void;
+	boxes?: MachineBoxes;
 };
+
+const SINGLE: MachineBoxes = { multi: false, boxes: [], byId: new Map() };
 
 /** The live CPU of a card: the sparkline once there are samples to draw, the figure alone before (an empty line says nothing). */
 function CardCpu({ machine }: { machine: Machine }) {
@@ -46,7 +52,7 @@ function CardCpu({ machine }: { machine: Machine }) {
 }
 
 /** Phone list: one card per machine with the stats and the main power action. */
-export function MachineCards({ rows, now, request }: Props) {
+export function MachineCards({ rows, now, request, boxes = SINGLE }: Props) {
 	return (
 		<div className="mch-cards">
 			{rows.map((m) => {
@@ -56,27 +62,53 @@ export function MachineCards({ rows, now, request }: Props) {
 						? Math.round((m.diskAllocationBytes / m.diskCapacityBytes) * 100)
 						: 0;
 				return (
-					<article key={m.name} className="card mch-mcard">
+					<article
+						key={m.name}
+						className={`card mch-mcard${m.offline ? " is-off" : ""}`}
+					>
 						<div className="mch-mc-top">
 							<Tile icon={osIcon(m)} lg />
 							<div className="name-2 grow">
 								<b>
-									<NavLink href={detailHref(m.name)}>{m.name}</NavLink>
+									{m.offline ? (
+										m.name
+									) : (
+										<NavLink href={detailHref(m.name)}>{m.name}</NavLink>
+									)}
 								</b>
 								<span>
 									{m.os.label}
-									{m.ip && m.state !== "stopped" ? (
+									{m.ip && m.state !== "stopped" && !m.offline ? (
 										<>
 											{" · "}
 											<span className="mono">{m.ip}</span>
 										</>
 									) : null}
 								</span>
+								{boxes.multi ? (
+									<span className="mch-mc-box">
+										<MachineBoxChip machine={m} boxes={boxes} />
+										{m.offline
+											? ` was ${wasLive(m) ? "running" : "stopped"}`
+											: null}
+									</span>
+								) : null}
 							</div>
-							{m.busy ? null : (
+							{m.offline ? (
+								<Status kind="stopped">Offline</Status>
+							) : m.busy ? null : (
 								<Status kind={stateKind(m.state)}>{stateLabel(m.state)}</Status>
 							)}
-							{m.busy ? null : (
+							{m.offline ? (
+								<Button
+									variant="ghost"
+									size="sm"
+									iconOnly
+									icon="more-horizontal"
+									aria-label={`Actions for ${m.name}`}
+									disabledReason={offlineReason(m, boxes)}
+								/>
+							) : m.busy ? null : (
 								<Kebab
 									items={powerMenuItems(m, request)}
 									label={`Actions for ${m.name}`}
@@ -116,6 +148,9 @@ export function MachineCards({ rows, now, request }: Props) {
 							<div className="mch-mc-sp">
 								{live ? (
 									<CardCpu machine={m} />
+								) : m.offline ? (
+									// nothing is known of it now: the "was running" under its name is all there is
+									<span className="dim mono">—</span>
 								) : (
 									<span className="dim t12">
 										{(m.state === "stopped" && formatRan(m.stoppedAt, now)) ||
@@ -124,7 +159,7 @@ export function MachineCards({ rows, now, request }: Props) {
 								)}
 							</div>
 							<div className="mch-mc-btn">
-								{m.busy ? (
+								{m.offline ? null : m.busy ? (
 									<PendingOp machine={m} request={request} size="sm" />
 								) : (
 									<span className="row g8">

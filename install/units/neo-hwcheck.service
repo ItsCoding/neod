@@ -20,8 +20,9 @@ After=network-online.target
 # systemd sends ONE TERM and, for a stop that is already under way, nothing more (a second `systemctl stop` is a no-op). So the
 # stop does not rest on that one signal: ExecStop (`run.sh stop`) sends the TERM again every 2 s until the script is gone. That
 # is why this is Type=simple and not oneshot: systemd does not run ExecStop for a oneshot unit that is still starting (checked on
-# the dev target); a simple unit is "running" from the start, and ExecStop runs on every stop, also at shutdown. The same ExecStop
-# time counts against TimeoutStopSec.
+# the dev target); a simple unit is "running" from the start, and ExecStop runs on every stop, also at shutdown. A stop that has to
+# wait for apt can take up to twice TimeoutStopSec: when ExecStop times out systemd moves on to the TERM step, which has its own
+# TimeoutStopSec, and only its timeout sends SIGKILL (not verified here). Both are bounded, and apt has timeouts of its own.
 #
 # No start timeout: a full disk test of a big disk takes many hours (about 8 s for each GB, and a 4 TB disk is 9 hours at best).
 # The owner's Cancel ends it.

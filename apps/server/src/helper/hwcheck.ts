@@ -391,14 +391,14 @@ export function createHwcheckModule(deps: HwcheckDeps): OpsModule & {
 					);
 				// A stop that is already under way is not made again by a second `stop` (systemd says nothing and sends nothing), so a
 				// cancel that is repeated sends the TERM itself. To the script alone, as the stop does (KillMode=mixed); a failure
-				// (the unit ended in between) is no failure of the cancel.
+				// (the unit ended in between, or systemctl did not answer in time) is no failure of the cancel.
 				await systemctl([
 					"kill",
 					"--kill-whom=main",
 					"--signal=TERM",
 					"--",
 					HWCHECK_UNIT,
-				]);
+				]).catch(() => undefined);
 				return { ok: true as const };
 			},
 
