@@ -129,6 +129,9 @@ describe("stage 80 on a host that is not encrypted", () => {
 		expect(readlinkSync(join(root, "usr/local/sbin/neo-preboot"))).toBe(
 			"/usr/local/lib/neo/preboot/neo-preboot",
 		);
+		// neo-unlock is what the move tells the owner to run after the move (header-backup, recovery-kit, passwd): a host without the old state lock must get it too
+		expect(same(root, "usr/local/sbin/neo-unlock", "bin/neo-unlock")).toBe(true);
+		expect(mode(root, "usr/local/sbin/neo-unlock")).toBe(0o755);
 		expect(mode(root, "etc/initramfs-tools/hooks/neo-preboot")).toBe(0o755);
 		expect(
 			same(

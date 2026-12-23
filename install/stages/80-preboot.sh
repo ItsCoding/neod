@@ -51,6 +51,11 @@ pb_put 0644 "$pb_src/conf/initramfs.conf.d/neo-preboot.conf" "$pb_lib/conf/initr
 pb_put 0755 "$pb_src/post-kernel/zzz-neo-preboot-pin" "$pb_lib/post-kernel/zzz-neo-preboot-pin"
 install -d -m 0755 -o root -g root "$pb_root/usr/local/sbin"
 ln -sfn /usr/local/lib/neo/preboot/neo-preboot "$pb_root/usr/local/sbin/neo-preboot"
+# neo-unlock (recovery-kit, passwd, header-backup, conversion-check) works on a preboot host and is what the move and the runbook tell the owner to run. Stage 58 installs
+# it only on a host with the old state lock, so a host without one (the NUC) would have had "command not found" after the move. Not part of the unlock image.
+if ! cmp -s "$HERE/bin/neo-unlock" "$pb_root/usr/local/sbin/neo-unlock" 2>/dev/null; then
+	install -m 0755 -o root -g root "$HERE/bin/neo-unlock" "$pb_root/usr/local/sbin/neo-unlock"
+fi
 
 pb_put 0755 "$pb_src/hooks/neo-preboot" "$pb_initramfs/hooks/neo-preboot"
 for pb_phase in init-premount local-top init-bottom; do
