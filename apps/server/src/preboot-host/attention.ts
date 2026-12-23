@@ -142,7 +142,7 @@ export function prebootAttention(
 			level: "error",
 			title: "Building the unlock environment failed: do not reboot",
 			detail:
-				`It failed with: ${failed}. The previous image is kept, but it no longer matches this system. Repair that, then press Rebuild now on the Encryption card or run sudo neo-preboot refresh --now.`.slice(
+				`It failed with: ${failed}. A reboot is held back until a build passes. Repair that, then press Rebuild now on the Encryption card or run sudo neo-preboot refresh --now.`.slice(
 					0,
 					500,
 				),

@@ -1086,6 +1086,34 @@ describe("refresh", () => {
 		expect(h.exists("var/lib/neo-preboot/inputs.sha256")).toBe(true);
 	});
 
+	test("a rebuilt image that fails its check is a failed rebuild: the reason comes last, and the reboot stays held back", () => {
+		// the newer image is broken, the older one (not the pinned default before this run) passes
+		bootHost({
+			"6.12.1": listing(),
+			"6.12.2": listing(["neo-preboot/preboot/main.js"]),
+		});
+		inputs(h);
+		const r = h.run(["refresh", "--now"]);
+		expect(r.status).toBe(1);
+		// "Rebuild now" shows the last line
+		expect(r.stderr.trim().split("\n").at(-1)).toMatch(
+			/rebuilt image of 6\.12\.2 failed the check: .*main\.js.*held back/,
+		);
+		const checks = () =>
+			JSON.parse(h.read("var/lib/neo-preboot/check.json")) as {
+				kernel: string;
+				ok: boolean;
+			}[];
+		expect(checks().find((c) => c.kernel === "unlock-build")?.ok).toBe(false);
+		expect(h.read("var/lib/neo-preboot/pinned").trim()).toBe("6.12.1");
+		expect(h.exists("var/lib/neo-preboot/inputs.sha256")).toBe(false);
+		// the next run builds again, and a good image ends the hold
+		newKernel("6.12.2", listing());
+		expect(h.run(["refresh"]).status).toBe(0);
+		expect(rebuilds()).toHaveLength(2);
+		expect(checks().map((c) => c.kernel)).not.toContain("unlock-build");
+	});
+
 	test("does nothing on a host that is not encrypted", () => {
 		h = new Host();
 		expect(h.run(["refresh", "--now"]).status).toBe(0);

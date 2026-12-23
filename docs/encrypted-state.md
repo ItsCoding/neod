@@ -166,6 +166,11 @@ Fix the cause and run `sudo neo-preboot refresh --now`; a build that succeeds cl
 passed the check, Home shows **"The unlock environment is incomplete: do not reboot"**: a host whose images are not whole would need a
 keyboard at the box after a reboot.
 
+A refresh that builds an image which then fails the check counts as a failed build in the same way: **Rebuild now** reports it with what is
+missing, and the reboot is held back until a build passes, also when an older kernel's image is still good. A refresh and an update of the
+system (apt) never write an image at the same time: the builds take one lock (`/run/neo-initramfs-build.lock`, taken by
+`/etc/initramfs-tools/conf.d/neo-preboot.conf`), so one waits for the other.
+
 ## The separate Tailscale node
 
 While the host is locked, its own Tailscale cannot run: its key is on the encrypted disk. So the unlock environment brings up a **second

@@ -632,7 +632,7 @@ inputs_hash() {
 }
 
 cmd_refresh() {
-	local now=0 hash old last at
+	local now=0 hash old at
 	while [ $# -gt 0 ]; do
 		case "$1" in
 		--now) now=1; shift ;;
@@ -679,12 +679,31 @@ cmd_refresh() {
 	fi
 	mkdir -p "$(p "$PB_STATE")"
 	cmd_build_ok
-	cmd_check || conv_warn "a rebuilt image did not pass the check; pin keeps the default on a good one"
+	# the exit status of the whole check is that of the kernel that boots next: every rebuilt image is looked at below
+	cmd_check || true
+	local bad
+	bad="$(first_bad_image)"
+	if [ -n "$bad" ]; then
+		# held back like a failed build (and built again at the next run), whichever image the pin can still take
+		cmd_build_failed "$bad"
+		cmd_pin || true
+		conv_warn "$bad. A reboot is held back until a build passes"
+		return 1
+	fi
 	cmd_pin || true
 	printf '%s\n' "$hash" >"$(p "$PB_STATE/inputs.sha256")"
 	printf '%s\n' "$(conv_now)" >"$(p "$PB_STATE/refresh.at")"
-	last="$hash"
-	: "$last"
+}
+
+# the first image that did not pass its check, as the reason of a failed build; nothing when all passed
+first_bad_image() {
+	local v why
+	for v in $(kernel_versions); do
+		[ "$(check_json_ok "$v")" = true ] && continue
+		why="$(sed 's/},{"kernel"/}\n{"kernel"/g' "$(p "$PB_STATE/check.json")" | grep "\"kernel\":\"$v\"" | sed -n 's/.*"missing":\["\([^"]*\)".*/\1/p' || true)"
+		printf 'the rebuilt image of %s failed the check: %s' "$v" "${why:-sudo neo-preboot check shows why}"
+		return 0
+	done
 }
 
 # ============================================================ status
