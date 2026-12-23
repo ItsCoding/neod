@@ -1,0 +1,294 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildCaddyConfig } from "../../apps/server/src/gateway/caddy-config.js";
+import { DEFAULT_TOKEN_FILE } from "../../apps/server/src/gateway/placeholders.js";
+import { container, releaseTarball, run, sh, skipRealHost } from "./helpers.js";
+
+// The removal of a visitor's identity headers on a real Caddy: every spelling and case, doubled, over HTTP/1.1 and HTTP/2, on
+// home names and through the tunnel. The app behind is a shell script that answers with the header lines exactly as it got
+// them. Only Caddy is needed in the target: it is taken out of the release, or from NEO_TEST_CADDY (a Linux binary of the
+// target's architecture, for a run without a release: `go build` of install/release/caddy, or an upstream 2.11.8).
+
+const DIR = "/var/tmp/neo-identity-test";
+const UNITS = ["neo-identity-app", "neo-identity-auth", "neo-identity-caddy"];
+const APP_PORT = 3000;
+const TUNNEL_PORT = 8444;
+
+const IDENTITY = [
+	"Remote-User",
+	"Remote-Email",
+	"Remote-Name",
+	"Remote-Groups",
+	"X-Forwarded-User",
+	"X-Forwarded-Email",
+	"X-Forwarded-Preferred-Username",
+	"X-Forwarded-Groups",
+	"X-Webauth-User",
+	"X-Neo-Jwt-Assertion",
+];
+const CF_ACCESS = [
+	"Cf-Access-Authenticated-User-Email",
+	"Cf-Access-Jwt-Assertion",
+];
+
+/** Every way to write a name with `-` or `_` between its words. */
+function spellings(name: string): string[] {
+	const [first = "", ...words] = name.split("-");
+	return words.reduce(
+		(done, word) => done.flatMap((s) => [`${s}-${word}`, `${s}_${word}`]),
+		[first],
+	);
+}
+
+const oddCase = (name: string) =>
+	[...name].map((c, i) => (i % 2 ? c.toUpperCase() : c.toLowerCase())).join("");
+
+/** The header lines a visitor sends: each spelling four times, so every name arrives more than once. */
+const FORGED: string[] = [...IDENTITY, ...CF_ACCESS]
+	.flatMap(spellings)
+	.flatMap((name) => [
+		name,
+		name.toLowerCase(),
+		name.toUpperCase(),
+		oddCase(name),
+	])
+	.concat(["X-Neo-Listener", "x_neo_listener", "X-Neo-Anything", "X_Neo-Thing"])
+	.map((name) => `${name}: forged`);
+
+/** How a CGI-like app reads a header name: no case, and `_` is `-`. */
+const read = (line: string) =>
+	line.slice(0, line.indexOf(":")).toLowerCase().replaceAll("_", "-");
+
+const APP_SCRIPT = `#!/bin/sh
+cr=$(printf '\\r')
+read -r request
+body=$(while IFS= read -r line; do
+	line=\${line%"$cr"}
+	[ -z "$line" ] && break
+	printf '%s\\n' "$line"
+done)
+printf 'HTTP/1.1 200 OK\\r\\nContent-Type: text/plain\\r\\nConnection: close\\r\\nContent-Length: %s\\r\\n\\r\\n%s' "\${#body}" "$body"
+`;
+
+// neod's listener of a desktop-only route: keeps what it was asked with, and lets everything through
+const AUTH_SCRIPT = `#!/bin/sh
+cr=$(printf '\\r')
+while IFS= read -r line; do
+	line=\${line%"$cr"}
+	[ -z "$line" ] && break
+	printf '%s\\n' "$line" >> ${DIR}/auth.log
+done
+printf 'HTTP/1.1 204 No Content\\r\\nConnection: close\\r\\n\\r\\n'
+`;
+
+const route = (label: string, auth: "none" | "neo", id: string) => ({
+	id,
+	label,
+	listener: "internal" as const,
+	owner: { kind: "stack" as const, id: label },
+	upstream: {
+		host: "127.0.0.1",
+		port: APP_PORT,
+		scheme: "http" as const,
+		tlsInsecure: false,
+	},
+	access: { kind: "any" as const },
+	auth,
+	createdAt: 1,
+	updatedAt: 1,
+});
+
+const config = () =>
+	buildCaddyConfig({
+		names: { base: "example.test", sub: "lab" },
+		listen: { lan: "127.0.0.1", tailscale: null },
+		panelPort: APP_PORT,
+		routes: [
+			route("open", "none", "openopenopen"),
+			route("locked", "neo", "lockedlocked"),
+		],
+		issuer: "internal",
+		acmeCa: "staging",
+		tokenFile: DEFAULT_TOKEN_FILE,
+		adminSocket: `unix/${DIR}/admin.sock|0660`,
+		storageRoot: `${DIR}/data`,
+		svcAuthSocket: `${DIR}/auth.sock`,
+		tunnel: {
+			port: TUNNEL_PORT,
+			ingressPort: APP_PORT,
+			hooksHostname: null,
+			panelHostname: "neo.example.com",
+			routes: [
+				{
+					host: "app.example.com",
+					to: {
+						kind: "upstream",
+						upstream: {
+							host: "127.0.0.1",
+							port: APP_PORT,
+							scheme: "http",
+							tlsInsecure: false,
+						},
+					},
+					pathPrefix: null,
+				},
+				{ host: "neo.example.com", to: { kind: "ingress" }, pathPrefix: null },
+			],
+		},
+	});
+
+/** A request from inside the target; the header lines the app got. */
+function get(url: string, headers: string[], extra: string[] = []): string[] {
+	const r = run([
+		"curl",
+		"-sk",
+		"--max-time",
+		"20",
+		"--noproxy",
+		"*",
+		...extra,
+		...headers.flatMap((h) => ["-H", h]),
+		"-w",
+		"\n%{http_code}",
+		url,
+	]);
+	const lines = r.out.trim().split("\n");
+	expect(lines.pop(), `${url}: ${r.err}${r.out}`).toBe("200");
+	return lines;
+}
+
+const home = (name: string, version: "--http1.1" | "--http2") =>
+	get(
+		`https://${name}.lab.example.test/`,
+		[...FORGED, "X-Harmless: yes", "X-Neo-Csrf: token"],
+		[version, "--resolve", `${name}.lab.example.test:443:127.0.0.1`],
+	);
+
+const tunnel = (host: string) =>
+	get(`http://127.0.0.1:${TUNNEL_PORT}/`, [
+		`Host: ${host}`,
+		...FORGED,
+		"X-Harmless: yes",
+		"X-Neo-Csrf: token",
+	]);
+
+const forbidden = new Set(IDENTITY.map((n) => n.toLowerCase()));
+const identityIn = (lines: string[]) =>
+	lines.filter((l) => forbidden.has(read(l)));
+const cloudflareIn = (lines: string[]) =>
+	lines.filter((l) => read(l).startsWith("cf-access-"));
+const has = (lines: string[], name: string) =>
+	lines.some((l) => l.toLowerCase().startsWith(`${name.toLowerCase()}:`));
+/** What an app may get of neod's namespace: only the listener name Caddy writes itself, once. */
+const neoIn = (lines: string[]) =>
+	lines.filter((l) => read(l).startsWith("x-neo-"));
+
+const stopUnits = () =>
+	sh(
+		UNITS.map(
+			(u) =>
+				`systemctl stop ${u}.service 2>/dev/null; systemctl reset-failed ${u}.service 2>/dev/null;`,
+		).join(" ") + " true",
+	);
+
+describe.skipIf(skipRealHost)(
+	"a visitor's identity headers on a real Caddy",
+	() => {
+		beforeAll(() => {
+			const work = mkdtempSync(join(tmpdir(), "neo-identity-"));
+			try {
+				let caddy = process.env.NEO_TEST_CADDY;
+				if (!caddy) {
+					execFileSync("tar", ["-xzf", releaseTarball(), "-C", work]);
+					caddy = join(work, "neo/caddy/caddy");
+				}
+				writeFileSync(join(work, "app.sh"), APP_SCRIPT, { mode: 0o755 });
+				writeFileSync(join(work, "auth.sh"), AUTH_SCRIPT, { mode: 0o755 });
+				writeFileSync(join(work, "caddy.json"), JSON.stringify(config()));
+				stopUnits();
+				sh(`rm -rf ${DIR} && mkdir -p ${DIR}`);
+				for (const [from, to] of [
+					[caddy, "caddy"],
+					[join(work, "app.sh"), "app.sh"],
+					[join(work, "auth.sh"), "auth.sh"],
+					[join(work, "caddy.json"), "caddy.json"],
+				] as const)
+					execFileSync("docker", ["cp", from, `${container}:${DIR}/${to}`]);
+			} finally {
+				rmSync(work, { recursive: true, force: true });
+			}
+			sh(`chmod 755 ${DIR}/caddy ${DIR}/app.sh ${DIR}/auth.sh`);
+			sh(
+				`systemd-run --unit=neo-identity-app socat TCP-LISTEN:${APP_PORT},bind=127.0.0.1,fork,reuseaddr EXEC:${DIR}/app.sh`,
+			);
+			sh(
+				`systemd-run --unit=neo-identity-auth socat UNIX-LISTEN:${DIR}/auth.sock,fork EXEC:${DIR}/auth.sh`,
+			);
+			sh(
+				`systemd-run --unit=neo-identity-caddy --setenv=XDG_CONFIG_HOME=${DIR}/config --setenv=HOME=${DIR} ${DIR}/caddy run --config ${DIR}/caddy.json`,
+			);
+			// the internal CA needs a moment for the wildcard certificate
+			sh(
+				`for i in $(seq 1 60); do curl -sk --noproxy '*' --resolve open.lab.example.test:443:127.0.0.1 -o /dev/null https://open.lab.example.test/ && exit 0; sleep 1; done; journalctl -u neo-identity-caddy --no-pager | tail -30; exit 1`,
+			);
+		}, 180_000);
+
+		afterAll(() => {
+			if (process.env.NEO_TEST_KEEP === "1") return;
+			stopUnits();
+			sh(`rm -rf ${DIR}`);
+		}, 60_000);
+
+		it("the app behind shows them when nothing stands in between (so the checks below can fail)", () => {
+			const lines = get(`http://127.0.0.1:${APP_PORT}/`, FORGED);
+			expect(identityIn(lines).length).toBeGreaterThan(100);
+			expect(cloudflareIn(lines).length).toBeGreaterThan(10);
+		});
+
+		for (const version of ["--http1.1", "--http2"] as const)
+			for (const name of ["open", "locked"])
+				it(`home, ${name} app, ${version}: none of them arrives`, () => {
+					const lines = home(name, version);
+					expect(has(lines, "X-Harmless")).toBe(true);
+					expect(identityIn(lines)).toEqual([]);
+					expect(cloudflareIn(lines)).toEqual([]);
+					expect(neoIn(lines)).toEqual(["X-Neo-Listener: internal"]);
+				});
+
+		it("neod's own listener is not asked with them either", () => {
+			sh(`rm -f ${DIR}/auth.log`);
+			home("locked", "--http2");
+			const asked = sh(`cat ${DIR}/auth.log`).split("\n");
+			expect(has(asked, "X-Harmless")).toBe(true);
+			expect(identityIn(asked)).toEqual([]);
+			expect(cloudflareIn(asked)).toEqual([]);
+			expect(neoIn(asked)).toEqual(["X-Neo-Listener: svc-auth"]);
+		});
+
+		it("the panel gets what its page sends and no identity", () => {
+			const lines = home("neo", "--http2");
+			expect(has(lines, "X-Neo-Csrf")).toBe(true);
+			expect(identityIn(lines)).toEqual([]);
+			expect(cloudflareIn(lines)).toEqual([]);
+		});
+
+		it("tunnel, an app: only Cloudflare's own spelling of its headers is left", () => {
+			const lines = tunnel("app.example.com");
+			expect(has(lines, "X-Harmless")).toBe(true);
+			expect(identityIn(lines)).toEqual([]);
+			expect(neoIn(lines)).toEqual(["X-Neo-Listener: tunnel"]);
+			const left = cloudflareIn(lines).map((l) => l.slice(0, l.indexOf(":")));
+			expect([...new Set(left)].sort()).toEqual([...CF_ACCESS].sort());
+		});
+
+		it("tunnel, the panel: the same, and its page's headers stay", () => {
+			const lines = tunnel("neo.example.com");
+			expect(has(lines, "X-Neo-Csrf")).toBe(true);
+			expect(identityIn(lines)).toEqual([]);
+			expect(cloudflareIn(lines).some((l) => l.includes("_"))).toBe(false);
+		});
+	},
+);
