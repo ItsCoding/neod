@@ -369,6 +369,16 @@ describe("removeBackupLayer", () => {
 		},
 	);
 
+	// neod's own look at a machine's counters is a job of a split second
+	test("a machine that is busy for a moment only does not keep the layer", async () => {
+		const l = stray();
+		const db = l.add("db", { control: "occupied (0.0s)" });
+		l.behaviour.onWait = (n) => {
+			if (n === 2) db.control = "ok";
+		};
+		expect(await drop(l)).toBe("removed");
+	});
+
 	test("a definition that cannot be read deletes nothing", async () => {
 		const l = stray();
 		l.behaviour.unreadable = "web";

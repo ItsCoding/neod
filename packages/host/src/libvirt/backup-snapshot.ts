@@ -60,6 +60,9 @@ const MERGE_MS = 6 * 3_600_000;
 /** How long a snapshot whose answer never came is waited for, and how often it is looked. */
 const LATE_MS = 60_000;
 const LATE_STEP_MS = 2_000;
+/** How often, and how far apart, libvirt is asked whether it works on a machine before the answer is "yes". */
+const BUSY_LOOKS = 5;
+const BUSY_STEP_MS = 1_000;
 /** What virsh says when it lost libvirtd on the way: the call may be running there all the same. */
 const LOST =
 	/end of file while reading|cannot (?:recv|receive|write) data|connection reset|client socket is closed|connection (?:is )?closed|broken pipe|keepalive|failed to (?:re)?connect/i;
@@ -318,8 +321,19 @@ export function createBackupSnapshot(
 				await virsh.run(["vol-delete", "--pool", "neo-vms", "--vol", volume]);
 	}
 
-	/** Whether libvirt works on any machine right now (a snapshot call that is still running is such work). */
+	/**
+	 * Whether libvirt works on a machine (a snapshot call that is still running is such work). A look at a machine's counters is
+	 * a job of a split second: only one that is there at every look of several seconds counts.
+	 */
 	async function libvirtBusy(): Promise<boolean> {
+		for (let look = 0; look < BUSY_LOOKS; look++) {
+			if (!(await busyNow())) return false;
+			await wait(BUSY_STEP_MS);
+		}
+		return true;
+	}
+
+	async function busyNow(): Promise<boolean> {
 		const active = await virsh.run(["list", "--uuid"]);
 		for (const uuid of active.split("\n").map((l) => l.trim())) {
 			if (uuid === "") continue;
