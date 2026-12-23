@@ -59,6 +59,26 @@ const ready = (skip: string[] = []) => {
 const cut = () => m.run(["cutover"], [PW, PHRASE]);
 const count = (text: string, needle: string) => text.split(needle).length - 1;
 
+describe("cutover, encrypted, after a run that was killed with the volume open", () => {
+	test("it closes the volume before the checks and completes (found by the QEMU proof G9)", () => {
+		ready();
+		m.h.set("kill-on-rsync", "--delete");
+		expect(cut().status).not.toBe(0);
+		rmSync(join(m.h.fx, "kill-on-rsync"));
+		// what the kernel shows: the volume open on the third partition, the new root mounted from it
+		const parts = join(m.h.fx, "lsblk-parts/nvme0n1");
+		writeFileSync(
+			parts,
+			`${readFileSync(parts, "utf8")}neo-move-root crypt 0 0\n`,
+		);
+		m.h.set("lsblk/neo-move-root.TYPE", "crypt");
+		m.h.set("lsblk/neo-move-root.MOUNTPOINT", newRoot(""));
+		const r = cut();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(m.record("state")).toBe("superseded");
+	});
+});
+
 describe("cutover, encrypted", () => {
 	test("preboot.conf, the key file (0600) and the markers are in the new root; the chroot work runs in order", () => {
 		ready();

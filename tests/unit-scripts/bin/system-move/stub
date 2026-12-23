@@ -200,7 +200,14 @@ mount)
 umount)
 	grep -vx "$last" "$S/mounts" >"$S/mounts.new" 2>/dev/null
 	mv -f "$S/mounts.new" "$S/mounts"
+	# what lsblk shows for a mount goes with it (the tests of a killed run set these)
+	for f in "$FX"/lsblk/*.MOUNTPOINT; do
+		if [ -f "$f" ] && [ "$(cat "$f")" = "$last" ]; then rm -f "$f"; fi
+	done
 	exit "$(rc_of umount-rc)"
+	;;
+flock)
+	exit "$(rc_of flock-rc)"
 	;;
 cryptsetup)
 	sub="$1"
@@ -259,7 +266,10 @@ cryptsetup)
 		exit "$(rc_of cryptsetup-open-rc)"
 		;;
 	close)
-		rm -f "$R/dev/mapper/$last"
+		rm -f "$R/dev/mapper/$last" "$FX/lsblk/$last.TYPE"
+		for f in "$FX"/lsblk-parts/*; do
+			if grep -q "^$last " "$f" 2>/dev/null; then grep -v "^$last " "$f" >"$f.new"; mv -f "$f.new" "$f"; fi
+		done
 		exit "$(rc_of cryptsetup-close-rc)"
 		;;
 	isLuks)

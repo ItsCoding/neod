@@ -60,6 +60,14 @@ move_clear_stale_target() {
 	if [ "$L_MODE" = encrypted ] && [ -e "$(mp "/dev/mapper/$MOVE_MAPPER")" ]; then MOVE_MAPPER_OPENED=1; fi
 }
 
+# The checks refuse a new disk that is mounted or held, so what a killed run left is released BEFORE them (copy and cutover). Only the move's own mount
+# point and mapper are touched, and the lock of move.sh says that no other run is using them.
+move_release_leftovers() { # encrypted|plain
+	L_MODE="$1"
+	move_clear_stale_target
+	move_umount_target
+}
+
 # move_mount_target: encrypted: asks the password once (CONV_PASSWORD stays in this process) and opens the volume; then root, /boot and the ESP.
 move_mount_target() {
 	local root
@@ -204,6 +212,7 @@ cmd_copy() {
 	to="$(move_record_get "$rec" target.path)"
 	mode="$(move_record_get "$rec" mode)"
 	[ "$mode" != encrypted ] || move_need_cryptsetup
+	move_release_leftovers "$mode"
 	conv_say "step 1: the checks"
 	move_check "$from" "$to" "$mode" copy || conv_die "the checks found problems (above). Nothing was copied."
 	move_load_layout

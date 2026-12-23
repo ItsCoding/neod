@@ -13,9 +13,14 @@
 #   7 the boot entries, the recovery key   cutover again finishes steps 7 and 8 (the key is shown only if it was not yet)
 # The script never reboots by itself.
 
-# The VMs and Compose projects that run now: `finish` checks that they run on the new disk too.
+# The VMs and Compose projects that run now: `finish` checks that they run on the new disk too. With neod down and a list already there, an earlier run
+# was killed in the downtime: what it stopped does not run now, so its list is the one that counts.
 move_save_running() { # file
 	local vm project vms="" projects=""
+	if [ -f "$1" ] && ! systemctl is-active --quiet neo.service; then
+		conv_note "neod is not running: the list of what ran before, written by an earlier run, is kept"
+		return 0
+	fi
 	while read -r vm; do
 		[ -n "$vm" ] || continue
 		if [[ "$vm" =~ ^[A-Za-z0-9._-]+$ ]]; then vms="$vms${vms:+,}$vm"; else conv_warn "the VM '$vm' has a name that finish cannot check: it is not in the list"; fi
@@ -113,6 +118,7 @@ cmd_cutover() {
 	*) conv_die "the record says the state is $state: cutover needs a finished copy (move.sh copy). Nothing was changed." ;;
 	esac
 	[ "$mode" != encrypted ] || move_need_cryptsetup
+	move_release_leftovers "$mode"
 	conv_say "step 1: the checks (backups younger than 24 hours are required now)"
 	move_check "$from" "$to" "$mode" cutover || conv_die "the checks found problems (above). Nothing was stopped or changed."
 	move_load_layout

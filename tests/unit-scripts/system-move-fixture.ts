@@ -36,6 +36,7 @@ const COMMANDS = [
 	"findmnt",
 	"mountpoint",
 	"mount",
+	"flock",
 	"umount",
 	"cryptsetup",
 	"sfdisk",

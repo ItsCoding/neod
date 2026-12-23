@@ -322,6 +322,10 @@ Steps, as you see them:
 | 6 | `==> step 6: the records, then the old system is held back` | The old disk boots **held back**. `move.sh status` says what to do. |
 | 7 | `==> step 7: the firmware boot entries`, and the recovery key. | Run `cutover` again. It finishes steps 7 and the key. |
 
+**If the run is killed without a reboot** (out of memory, a crash of the session), the new disk stays mounted. Run `cutover` (or `copy`)
+again: it unmounts what the killed run left first. What the killed run had stopped stays stopped until a `cutover` gets through or you
+reboot. Only one `move.sh` runs at a time (`another move.sh (or a program it started) is still running on this host`).
+
 When it ends you see the recovery key in a box:
 
 ```

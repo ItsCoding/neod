@@ -78,6 +78,14 @@ move_on_exit() {
 	exit "$CONV_RC"
 }
 
+# One move.sh at a time: two would work on the same disks, and what a run releases as left over (move_release_leftovers) could be another run's. The
+# lock goes when the last program of the run has ended (/run is a tmpfs).
+move_take_lock() {
+	mkdir -p "$(mp /run)"
+	exec 9>"$(mp /run/neo-move.lock)"
+	flock -n 9 || conv_die "another move.sh (or a program it started) is still running on this host. Wait for it to end. Nothing was changed."
+}
+
 cmd_devices() {
 	lsblk -o NAME,SIZE,TYPE,TRAN,MODEL,SERIAL,FSTYPE,PARTLABEL,MOUNTPOINT
 }
@@ -199,6 +207,7 @@ main() {
 	trap move_on_exit EXIT
 	move_require_linux_root
 	parse_disks "$@"
+	case "$cmd" in prepare | copy | cutover | boot-new | finish | way-back) move_take_lock ;; esac
 	case "$cmd" in
 	devices) cmd_devices ;;
 	status) cmd_status ;;

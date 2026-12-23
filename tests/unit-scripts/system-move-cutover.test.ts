@@ -321,6 +321,44 @@ describe("cutover, a copy that does not verify", () => {
 	});
 });
 
+// SIGKILL or the OOM killer: no trap runs and no boot clears anything, so the new disk stays mounted (found by the QEMU proof G9)
+describe("cutover, a run that was killed without a reboot, then cutover again", () => {
+	const killed = () => {
+		ready();
+		m.h.set("compose-projects", "web\n");
+		m.h.set("kill-on-rsync", "--delete");
+		expect(cut().status).not.toBe(0);
+		rmSync(join(m.h.fx, "kill-on-rsync"));
+		// what the kernel shows for the mounts the killed run left behind
+		m.h.set("lsblk/nvme0n1p3.MOUNTPOINT", newRoot(""));
+		m.h.set("lsblk/nvme0n1p2.MOUNTPOINT", newRoot("boot"));
+		m.h.set("lsblk/nvme0n1p1.MOUNTPOINT", newRoot("boot/efi"));
+	};
+
+	test("it unmounts what is left, completes, and keeps the list of what ran before the first try", () => {
+		killed();
+		// the stacks are down: the killed run stopped Docker
+		m.h.set("compose-projects", "");
+		const r = cut();
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(r.stderr).toContain("still mounted from an earlier run");
+		expect(
+			readFileSync(newRoot("var/lib/neo-move/running.env"), "utf8"),
+		).toContain("PROJECTS=web");
+		expect(m.record("state")).toBe("superseded");
+	});
+
+	test("while another move.sh runs it changes nothing", () => {
+		killed();
+		m.h.set("flock-rc", "1");
+		const before = m.h.calls().length;
+		const r = cut();
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("still running on this host");
+		expect(callsAfter(before).some((c) => c.startsWith("umount"))).toBe(false);
+	});
+});
+
 describe("cutover, a power cut at each step, then cutover again", () => {
 	const again = () => {
 		boot();
