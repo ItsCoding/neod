@@ -158,37 +158,51 @@ describe("defined on box 1, started after neod put it back", () => {
 		},
 	);
 
-	test("its files were whole when neod defined it: off, it is told as the current machine; running, the move is ended", async () => {
-		await cut("moving");
-		await removeCopy();
-		m.dstHelper.reject.push({
-			step: "revert",
-			error: new NeoError("INTERNAL", "input/output error"),
-		});
-		expect(await home()).toMatch(/is back on box 1/);
-		expect(facts()).toMatchObject({ lost: [], whole: ["tpm", "nvram"] });
-		await startOnBox1();
-		await m.src.power(MV, "forceOff");
-		const detail = await home();
-		expect(detail).toMatch(
-			/If it was started there since, that is right: it is the current machine and nothing needs to be done/,
-		);
-		expect(detail).toMatch(/"Settle this move" on Home ends the move/);
-		kept();
-		// it runs: box 2 is still failing, so the move is tried again; then it is over, and what was copied stays there
-		await m.src.power(MV, "start");
-		m.dstHelper.reject.push({
-			step: "settle",
-			error: new NeoError("INTERNAL", "input/output error"),
-		});
-		expect(await home()).toMatch(/neod tries that again/);
-		kept();
-		m.dstHelper.reject.length = 0;
-		expect(await home()).toBe("");
-		expect(rowOf()).toBeNull();
-		expect(m.srcHelper.state.get(m.uuid)).toEqual(STARTED);
-		expect(m.dstHelper.holds(TPM[0]?.data as string)).toBe(true);
-	});
+	test.each([true, false])(
+		"its files were whole when neod defined it: off, it is told as the current machine; running, the move is ended (%s: by neod)",
+		async (ends) => {
+			await cut("moving");
+			m.startDeps.endsSuchAMove = ends;
+			await removeCopy();
+			m.dstHelper.reject.push({
+				step: "revert",
+				error: new NeoError("INTERNAL", "input/output error"),
+			});
+			expect(await home()).toMatch(/is back on box 1/);
+			expect(facts()).toMatchObject({ lost: [], whole: ["tpm", "nvram"] });
+			await startOnBox1();
+			await m.src.power(MV, "forceOff");
+			const detail = await home();
+			expect(detail).toMatch(
+				/If it was started there since, that is right: it is the current machine and nothing needs to be done/,
+			);
+			expect(detail).toMatch(/"Settle this move" on Home ends the move/);
+			kept();
+			await m.src.power(MV, "start");
+			if (!ends) {
+				// asked on every pass, and nothing is announced that will not happen
+				for (const said of [detail, await home(), await home()]) {
+					expect(said).not.toMatch(/neod ends the move/);
+					expect(said).toMatch(FINE);
+					expect(said).toMatch(/"Settle this move" on Home ends the move/);
+					kept();
+				}
+				return;
+			}
+			// it runs: box 2 is still failing, so the move is tried again; then it is over, and what was copied stays there
+			m.dstHelper.reject.push({
+				step: "settle",
+				error: new NeoError("INTERNAL", "input/output error"),
+			});
+			expect(await home()).toMatch(/neod tries that again/);
+			kept();
+			m.dstHelper.reject.length = 0;
+			expect(await home()).toBe("");
+			expect(rowOf()).toBeNull();
+			expect(m.srcHelper.state.get(m.uuid)).toEqual(STARTED);
+			expect(m.dstHelper.holds(TPM[0]?.data as string)).toBe(true);
+		},
+	);
 
 	test("its files were changed when a Settle that was cut defined it: never called the current machine", async () => {
 		await cut("moving");

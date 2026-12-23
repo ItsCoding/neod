@@ -3,6 +3,7 @@ import { NeoError } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
 import { b64 } from "../backups/box-test-helper.js";
 import { finished } from "../backups/test-rig.js";
+import { NEOD_ENDS_SUCH_A_MOVE } from "./move-ops.js";
 import {
 	type MoveRig,
 	type MoveRigOptions,
@@ -12,17 +13,34 @@ import {
 	restartedRecovery,
 	TPM,
 } from "./move-rig.js";
+import { planStuckMove, settleStuckMove } from "./move-start.js";
 import { OriginalStore } from "./originals.js";
 
-// The one move neod ends by itself although the machine's files differ from the ones that were moved (owner, 2026-12-23): box 2 could
-// not be cleared for a moment, the original was put back with whole files, and the owner started it before box 2 was well again. neod
-// finishes the undo when it is certain: the files were whole when it put the original back, the machine runs there, both boxes answer,
-// and box 2 has nothing that is not a copy. Every other case stays a question. It removes the copy of the disks on box 2; the UEFI and
-// TPM files there differ from the ones on box 1, so they stay, as they do with the owner's "Settle this move".
+// The one move neod ends by itself although the machine's files differ from the ones that were moved (the owner decided it,
+// 2026-12-23): box 2 could not be cleared for a moment, the original was put back with whole files, and the owner started it before box
+// 2 was well again. It is one value (`NEOD_ENDS_SUCH_A_MOVE`), and both are covered here:
+//
+//   true   (now) neod finishes the undo when it is certain: the files were whole when it put the original back, the machine runs there, both
+//          boxes answer, and box 2 has nothing that is not a copy. It removes the copy of the disks on box 2; the UEFI and TPM files
+//          there differ from the ones on box 1, so they stay, as they do with the owner's "Settle this move".
+//   false  it stays a question, like every case neod is not certain of, and nothing is removed.
 
 let m: MoveRig;
+/** Undefined: the value neod runs with. */
+let ends: boolean | undefined = true;
 afterEach(async () => {
+	ends = true;
 	await m?.dispose();
+});
+
+// Whoever changes the value also changes `docs/second-box.md` ("A move neod ends by itself", "The last copy").
+test("neod runs with the owner's decision: it ends such a move by itself", async () => {
+	expect(NEOD_ENDS_SUCH_A_MOVE).toBe(true);
+	await shortFailure();
+	ends = undefined;
+	await start();
+	expect(await home()).toEqual([]);
+	await takenBack();
 });
 
 const DISK = `${MV}-disk0.qcow2`;
@@ -46,6 +64,7 @@ const names = async (vm: MoveRig["src"]) =>
 
 /** One pass of the recovery; what Home says after it. */
 async function home(): Promise<string[]> {
+	m.startDeps.endsSuchAMove = ends;
 	await m.rig.machines.refresh();
 	const recovery = restartedRecovery(m, {
 		relist: () => m.rig.machines.refresh(),
@@ -91,6 +110,29 @@ async function shortFailure(opts: MoveRigOptions = {}): Promise<void> {
 	expect(await m.dst.get(MV)).toBeNull();
 	expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
 	expect(rowOf()?.state).toBe("undoing");
+}
+
+/** The same with the commit on box 2 done: the original is put back, switched off, and what was copied is in place on box 2. */
+async function afterTheCommit(
+	before: typeof LEFT_BEHIND | undefined,
+): Promise<void> {
+	m = await moveRig({ running: true });
+	if (before) m.dstHelper.state.set(m.uuid, before, MV);
+	await m.src.updateHardware(MV, { autostart: true });
+	await m.rig.machines.refresh();
+	// the last step on box 2 fails, and so does clearing it
+	m.dstHelper.reject.push(
+		{ step: "settle", error: failed() },
+		{ step: "revert", error: failed() },
+	);
+	const { jobId } = await m.move();
+	await m.rig.jobs.ended(jobId);
+	expect(m.dstHelper.state.get(m.uuid)).toEqual(WHOLE);
+	// the owner removes the definition on box 2; neod puts the original back while box 2 still fails
+	await m.dst.retire(MV);
+	await home();
+	expect(await m.src.get(MV)).toMatchObject({ state: "stopped" });
+	m.dstHelper.reject.length = 0;
 }
 
 /**
@@ -166,23 +208,7 @@ describe("neod ends the move by itself when it is certain", () => {
 	] as const)(
 		"the commit on box 2 was done, and box 2 had %s before: what was copied stays there",
 		async (_what, before) => {
-			m = await moveRig({ running: true });
-			if (before) m.dstHelper.state.set(m.uuid, before, MV);
-			await m.src.updateHardware(MV, { autostart: true });
-			await m.rig.machines.refresh();
-			// the last step on box 2 fails, and so does clearing it
-			m.dstHelper.reject.push(
-				{ step: "settle", error: failed() },
-				{ step: "revert", error: failed() },
-			);
-			const { jobId } = await m.move();
-			await m.rig.jobs.ended(jobId);
-			expect(m.dstHelper.state.get(m.uuid)).toEqual(WHOLE);
-			// the owner removes the definition on box 2; neod puts the original back while box 2 still fails
-			await m.dst.retire(MV);
-			await home();
-			expect(await m.src.get(MV)).toMatchObject({ state: "stopped" });
-			m.dstHelper.reject.length = 0;
+			await afterTheCommit(before);
 			await start();
 			expect(await home()).toEqual([]);
 			await takenBack("committed");
@@ -224,6 +250,93 @@ async function boxTwo(how: "away" | "back"): Promise<void> {
 		await new Promise((r) => setTimeout(r, 10));
 	await m.composite.list();
 }
+
+describe("the same moves when neod asks instead", () => {
+	const GOOD = TPM[0]?.data as string;
+	const CURRENT =
+		/^mv-1 on box 1 is the current machine, and nothing needs to be done\..*What was copied stays on box 2\. "Settle this move" on Home ends the move and keeps them$/;
+	/** Asked, with nothing removed and nothing announced; the machine is left as it is. */
+	async function asks(said: string[]): Promise<void> {
+		expect(said).toEqual([expect.stringMatching(CURRENT)]);
+		expect(said[0]).not.toMatch(/neod ends the move/);
+		expect(rowOf()).not.toBeNull();
+		expect(m.dstHelper.holds(GOOD)).toBe(true);
+		expect(await names(m.dst)).toContain(DISK);
+		expect(await m.src.get(MV)).toMatchObject({ state: "running" });
+	}
+
+	test("box 2 failed for a moment, the owner started the machine: asked on every pass, until the owner settles it", async () => {
+		await shortFailure();
+		ends = false;
+		await start();
+		await asks(await home());
+		// box 2 failing again changes nothing: no step is tried there
+		m.dstHelper.reject.push({ step: "settle", error: failed() });
+		await asks(await home());
+		m.dstHelper.reject.length = 0;
+
+		const deps = {
+			...m.startDeps,
+			jobOn: () => null,
+			stuck: () => true,
+			machines: Object.create(m.startDeps.machines, {
+				hold: { value: async () => () => {} },
+			}),
+		};
+		const plan = await planStuckMove(deps, { uuid: m.uuid });
+		expect(plan.choices.map((c) => c.id)).toEqual(["forget"]);
+		expect(plan.choices[0]?.will).toContain(
+			`Its disks on box 2 (${DISK}) stay there as files; neod deletes nothing.`,
+		);
+		await settleStuckMove(deps, {
+			uuid: m.uuid,
+			choice: "forget",
+			seen: plan.seen,
+		});
+		expect(rowOf()).toBeNull();
+		expect(await home()).toEqual([]);
+		expect(m.dstHelper.holds(GOOD)).toBe(true);
+		expect(await names(m.dst)).toContain(DISK);
+	});
+
+	test.each([
+		["nothing", undefined],
+		["files of a deleted original", LEFT_BEHIND],
+	] as const)(
+		"the commit on box 2 was done, and box 2 had %s before: asked",
+		async (_what, before) => {
+			await afterTheCommit(before);
+			ends = false;
+			await start();
+			await asks(await home());
+			await asks(await home());
+		},
+	);
+
+	test("box 2 is away while box 1 loses its TPM file and a start makes a new one: asked", async () => {
+		await shortFailure();
+		ends = false;
+		await boxTwo("away");
+		for (let pass = 0; pass < 3; pass++) await home();
+		m.srcHelper.state.set(m.uuid, { nvram: NVRAM, tpm: null });
+		await start(tpm(b64("A-NEW-EMPTY-TPM")));
+		await boxTwo("back");
+		await asks(await home());
+	});
+
+	test("started and shut down again: asked, and nothing is announced for when it runs", async () => {
+		await shortFailure();
+		ends = false;
+		await start();
+		await m.src.power(MV, "forceOff");
+		const said = await home();
+		await stillAsks(said);
+		expect(said[0]).toMatch(/it is the current machine/);
+		expect(said[0]).not.toMatch(/neod ends the move/);
+		await m.src.power(MV, "start");
+		await asks(await home());
+	});
+});
 
 describe("in every other case it stays a question", () => {
 	test("the machine does not run: started and shut down again", async () => {
