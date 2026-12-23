@@ -332,10 +332,6 @@ export function createBoxedDocker(o: {
 
 	/** Which box a container the log view asked about is on (filled by `routed().container`). */
 	const where = new Map<string, BoxId>();
-	const boxFor = (id: string): BoxId => {
-		for (const [full, box] of where) if (full.startsWith(id)) return box;
-		return "local";
-	};
 
 	const self: BoxedDocker = {
 		on: (box) => (box === "local" ? o.local() : entryOf(box).driver),
@@ -372,7 +368,7 @@ export function createBoxedDocker(o: {
 			logs(ids, opts, onLine) {
 				const byBox = new Map<BoxId, string[]>();
 				for (const id of ids) {
-					const box = boxFor(id);
+					const box = where.get(id) ?? "local";
 					byBox.set(box, [...(byBox.get(box) ?? []), id]);
 				}
 				if (byBox.size === 0) return local.logs(ids, opts, onLine);
