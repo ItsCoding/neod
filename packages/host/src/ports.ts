@@ -1,4 +1,5 @@
 import type { Duplex, Readable, Writable } from "node:stream";
+import type { IPty } from "@lydell/node-pty";
 import type {
 	BootDevice,
 	BoxId,
@@ -1247,6 +1248,12 @@ export interface ExecStreamSpec {
 	/** The last this many bytes of standard error are returned (default 8 KiB). */
 	stderrMaxBytes?: number;
 }
+
+/** A program under a pseudo-terminal, as node-pty gives it: a shell in a container, on this host or on another box. */
+export type ShellPty = Pick<
+	IPty,
+	"onData" | "onExit" | "write" | "resize" | "pause" | "resume" | "kill"
+>;
 
 /** The only way neo talks to Docker (D1):the `docker` and `docker compose` CLIs, never the Engine socket. */
 export interface DockerDriver {

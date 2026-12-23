@@ -4,5 +4,6 @@ export * from "./connection.js";
 export * from "./console-bridge.js";
 export * from "./frames.js";
 export * from "./lines.js";
+export * from "./remote-docker.js";
 export * from "./remote-vm.js";
 export * from "./transport.js";

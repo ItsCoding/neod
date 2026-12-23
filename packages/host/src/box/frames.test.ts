@@ -27,7 +27,7 @@ describe("shell frames", () => {
 			rows: 40,
 		});
 		expect(exit?.type).toBe("exit");
-		expect((exit?.data as Buffer).readInt32BE(0)).toBe(137);
+		expect(exit?.data.readInt32BE(0)).toBe(137);
 	});
 
 	test("a frame cut into pieces comes out once", () => {

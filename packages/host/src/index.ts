@@ -271,6 +271,7 @@ export type {
 	RunScriptResult,
 	ScopeCounters,
 	ScopeSnapshot,
+	ShellPty,
 	SpawnRemoteOptions,
 	SpawnStream,
 	TailscaleDriver,

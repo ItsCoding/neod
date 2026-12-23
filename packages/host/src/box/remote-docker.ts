@@ -1,0 +1,456 @@
+import type { Duplex } from "node:stream";
+import {
+	AGENT_MAX_LINE_BYTES,
+	BOX_DOCKER_LIMITS,
+	type BoxId,
+	type ContainerWire,
+	DOCKER_EVENT_TOPIC,
+	DockerEventWire,
+	DockerLogWire,
+	isDockerImageRef,
+	isLocalImageRef,
+	NeoError,
+	parseWireLine,
+} from "@neo/shared";
+import {
+	assertDockerId,
+	assertDockerName,
+	assertImageId,
+} from "../docker/ids.js";
+import { cutLongLine, type LogLineOut } from "../docker/logs.js";
+import type {
+	ContainerRecord,
+	DockerDriver,
+	DockerEvent,
+	ShellPty,
+} from "../ports.js";
+import type { BoxConnection } from "./connection.js";
+import { dataFrames, FrameDecoder, resizeFrame } from "./frames.js";
+import { LineError, LineReader } from "./lines.js";
+
+// Box 1's Docker driver for a second box: what the agent offers (`docker.*` in @neo/shared/box-docker) as a `DockerDriver`, so
+// that the lists, the log view and the tools use it like box 1's own. What the agent does not offer (compose, builds, one-off
+// containers, new volumes and networks) says so. Nothing the box answers is trusted: the connection checks every answer against
+// its schema, an answer must be about what was asked, the stack of a container is never taken from the box, its log lines go
+// through box 1's redactor, and a flood of its events becomes one "read again". When the box is away every call fails at once.
+
+const L = BOX_DOCKER_LIMITS;
+const PROJECT_NAME = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+/** Events a second that are passed on; more of them make one `resync`. */
+const EVENTS_PER_SEC = 200;
+
+export interface RemoteDockerOptions {
+	connection: BoxConnection;
+	/** The box's id. */
+	box: BoxId;
+	/** What the owner calls the box. */
+	name: string;
+	/** Box 1's redactor: every log line of the box goes through it. */
+	redact?: (text: string) => string;
+}
+
+export type RemoteDockerDriver = DockerDriver & {
+	readonly box: BoxId;
+	/** A shell in a container of the box, under a pty that the agent opens there. */
+	shell(id: string, size: { cols: number; rows: number }): Promise<ShellPty>;
+};
+
+export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
+	const conn = o.connection;
+	const name = o.name;
+	const clean = o.redact ?? ((text: string) => text);
+
+	const lacking = (what: string) =>
+		new NeoError("UNAVAILABLE", `${what} on ${name} comes in a later version.`);
+	const lost = () =>
+		new NeoError("UNAVAILABLE", `The connection to ${name} was lost.`);
+	const strange = () =>
+		new NeoError("INTERNAL", `${name} sent an answer neod does not understand`);
+	const gone = () => new NeoError("NOT_FOUND", "There is no such container");
+
+	/** The stack of a container is box 1's to say (never the box's). */
+	const record = (c: ContainerWire): ContainerRecord => ({ ...c, stack: null });
+
+	const listContainers = async (filter?: {
+		project?: string;
+		all?: boolean;
+	}): Promise<ContainerRecord[]> => {
+		if (filter?.project !== undefined && !PROJECT_NAME.test(filter.project))
+			throw new NeoError("INVALID", "not a valid project name");
+		const list = await conn.request("docker.containers", {
+			...(filter?.project ? { project: filter.project } : {}),
+			...(filter?.all ? { all: true } : {}),
+		});
+		return list.map(record);
+	};
+
+	/** The whole ids of what was asked (12 to 64 hex digits each); null for one the box does not have. */
+	const fullIds = async (ids: string[]): Promise<(string | null)[]> => {
+		if (ids.every((id) => id.length === 64)) return ids;
+		const all = await listContainers({ all: true });
+		return ids.map((id) => {
+			if (id.length === 64) return id;
+			const found = all.filter((c) => c.id.startsWith(id));
+			if (found.length > 1)
+				throw new NeoError("INVALID", "That id fits more than one container");
+			return found[0]?.id ?? null;
+		});
+	};
+	const fullId = async (id: string): Promise<string> => {
+		const [full] = await fullIds([id]);
+		if (!full) throw gone();
+		return full;
+	};
+
+	// ---- events: one subscription to the connection for all listeners ----
+	const listeners = new Set<(e: DockerEvent) => void>();
+	let offEvent: (() => void) | null = null;
+	let offState: (() => void) | null = null;
+	const emit = (event: DockerEvent): void => {
+		for (const listener of [...listeners]) {
+			try {
+				listener(event);
+			} catch {
+				// a broken listener must not stop the others
+			}
+		}
+	};
+	let second = 0;
+	let passed = 0;
+	let catchUp: ReturnType<typeof setTimeout> | undefined;
+	const onBoxEvent = (data: unknown): void => {
+		const parsed = DockerEventWire.safeParse(data);
+		if (!parsed.success) return;
+		const now = Math.floor(Date.now() / 1000);
+		if (now !== second) {
+			second = now;
+			passed = 0;
+		}
+		if (passed++ < EVENTS_PER_SEC) {
+			emit(parsed.data);
+			return;
+		}
+		catchUp ??= setTimeout(() => {
+			catchUp = undefined;
+			emit({ type: "resync" });
+		}, 1000);
+		catchUp.unref?.();
+	};
+
+	/** Follows the log stream of up to 50 containers until its end line. */
+	const readLogStream = async (
+		stream: Duplex,
+		asked: ReadonlyMap<string, string>,
+		onLine: (line: LogLineOut) => void,
+		stopped: () => boolean,
+	): Promise<void> => {
+		const reader = new LineReader(stream, AGENT_MAX_LINE_BYTES);
+		for (;;) {
+			let line: string | null;
+			try {
+				line = await reader.readLine();
+			} catch (error) {
+				throw error instanceof LineError ? strange() : lost();
+			}
+			if (stopped()) return;
+			if (line === null) throw lost();
+			const parsed = parseWireLine(line, DockerLogWire);
+			if (!parsed.ok) throw strange();
+			const got = parsed.value;
+			if ("end" in got) return;
+			const container = asked.get(got.id);
+			if (!container) throw strange();
+			onLine({
+				container,
+				stream: got.stream,
+				at: got.at,
+				text: cutLongLine(clean(got.text)),
+			});
+		}
+	};
+
+	const logs: DockerDriver["logs"] = (ids, opts, onLine) => {
+		for (const id of ids) assertDockerId(id);
+		const streams = new Set<Duplex>();
+		let stopped = false;
+		const run = async (): Promise<void> => {
+			const full = await fullIds(ids);
+			const asked = new Map<string, string>();
+			full.forEach((id, index) => {
+				if (!id) throw gone();
+				asked.set(id, ids[index] as string);
+			});
+			const all = [...asked.keys()];
+			const chunks: string[][] = [];
+			for (let at = 0; at < all.length; at += L.LOG_IDS)
+				chunks.push(all.slice(at, at + L.LOG_IDS));
+			await Promise.all(
+				chunks.map(async (chunk) => {
+					if (stopped) return;
+					const stream = await conn.stream("docker.logs", {
+						ids: chunk,
+						tail: Math.min(L.LOG_TAIL, Math.max(0, opts.tail)),
+						...(opts.since === undefined
+							? {}
+							: { since: Math.max(0, Math.floor(opts.since)) }),
+						follow: opts.follow,
+					});
+					if (stopped) return void stream.destroy();
+					streams.add(stream);
+					try {
+						await readLogStream(stream, asked, onLine, () => stopped);
+					} finally {
+						stream.destroy();
+						streams.delete(stream);
+					}
+				}),
+			);
+		};
+		const stop = (): void => {
+			stopped = true;
+			for (const stream of streams) stream.destroy();
+		};
+		const done = run().catch((error: unknown) => {
+			if (stopped) return;
+			stop();
+			throw error;
+		});
+		// a caller that only stops the logs does not wait for `done`
+		done.catch(() => {});
+		return { stop, done };
+	};
+
+	const shell = async (
+		id: string,
+		size: { cols: number; rows: number },
+	): Promise<ShellPty> => {
+		assertDockerId(id);
+		const stream = await conn.stream("docker.shell", {
+			id: await fullId(id),
+			cols: size.cols,
+			rows: size.rows,
+		});
+		return ptyOver(stream, `\r\nThe connection to ${name} was lost.\r\n`);
+	};
+
+	const refuse = (what: string) => async (): Promise<never> => {
+		throw lacking(what);
+	};
+
+	return {
+		box: o.box,
+		shell,
+
+		info: () => conn.request("docker.info", {}),
+		containers: listContainers,
+		async container(id) {
+			assertDockerId(id);
+			const [full] = await fullIds([id]);
+			if (!full) return null;
+			const found = await conn.request("docker.container", { id: full });
+			if (found && found.id !== full) throw strange();
+			return found ? record(found) : null;
+		},
+		async containerAction(id, action) {
+			assertDockerId(id);
+			await conn.request("docker.container.action", {
+				id: await fullId(id),
+				action,
+			});
+		},
+		stats: () => conn.request("docker.stats", {}),
+		images: () => conn.request("docker.images", {}),
+		async pullImage(ref, opts) {
+			if (!isDockerImageRef(ref))
+				throw new NeoError("INVALID", "not a valid image reference");
+			if (isLocalImageRef(ref))
+				throw new NeoError("INVALID", "local images are built, not pulled");
+			return await conn.call(
+				"docker.image.pull",
+				{
+					ref,
+					...(opts.auth
+						? {
+								auth: {
+									host: opts.auth.host,
+									username: opts.auth.username,
+									password: opts.auth.password,
+								},
+							}
+						: {}),
+				},
+				{
+					signal: opts.signal,
+					onProgress: (progress) =>
+						opts.onLine?.(clean((progress as { line: string }).line)),
+				},
+			);
+		},
+		async removeImage(id) {
+			assertImageId(id);
+			await conn.request("docker.image.remove", { id });
+		},
+		// `keep` names images of box 1 (its workers): they mean nothing on the box, which keeps its labelled ones by itself
+		pruneImages: ({ all }) => conn.request("docker.image.prune", { all }),
+		volumes: () => conn.request("docker.volumes", {}),
+		volumeSizes: () => conn.request("docker.volume.sizes", {}),
+		async removeVolume(volume) {
+			assertDockerName(volume, "volume name");
+			await conn.request("docker.volume.remove", { name: volume });
+		},
+		networks: () => conn.request("docker.networks", {}),
+		diskUsage: () => conn.request("docker.disk", {}),
+		watch(listener) {
+			listeners.add(listener);
+			if (!offEvent) {
+				offEvent = conn.onEvent((event) => {
+					if (event.topic === DOCKER_EVENT_TOPIC) onBoxEvent(event.data);
+				});
+				let was = conn.state.link;
+				offState = conn.onState((state) => {
+					// after a reconnect things may have changed in the meantime: say so, the readers ask again
+					if (state.link === "online" && was !== "online")
+						emit({ type: "resync" });
+					was = state.link;
+				});
+			}
+			return () => {
+				listeners.delete(listener);
+				if (listeners.size === 0) {
+					offEvent?.();
+					offState?.();
+					offEvent = null;
+					offState = null;
+					clearTimeout(catchUp);
+					catchUp = undefined;
+				}
+			};
+		},
+		logs,
+		async exec(spec) {
+			assertDockerId(spec.container);
+			if (
+				spec.argv.length === 0 ||
+				spec.argv.length > L.EXEC_ARGS ||
+				spec.argv.some((a) => Buffer.byteLength(a) > L.EXEC_ARG_BYTES)
+			)
+				throw new NeoError(
+					"INVALID",
+					`On ${name}, a command takes 1 to ${L.EXEC_ARGS} arguments of at most ${L.EXEC_ARG_BYTES / 1024} KiB each`,
+				);
+			if (spec.timeoutMs > L.EXEC_TIMEOUT_MS)
+				throw new NeoError(
+					"INVALID",
+					`On ${name}, a command can run for at most ${L.EXEC_TIMEOUT_MS / 1000} seconds`,
+				);
+			return await conn.request("docker.exec", {
+				id: await fullId(spec.container),
+				argv: spec.argv,
+				...(spec.workdir === undefined ? {} : { workdir: spec.workdir }),
+				timeoutMs: spec.timeoutMs,
+				maxBytes: Math.min(spec.maxBytes, L.EXEC_BYTES),
+			});
+		},
+
+		buildImage: refuse("Building images"),
+		tagImage: refuse("Tagging images"),
+		removeImageTag: refuse("Building images"),
+		createVolume: refuse("Creating volumes"),
+		createNetwork: refuse("Creating networks"),
+		removeNetwork: refuse("Removing networks"),
+		runOnce: refuse("Running one-off containers"),
+		runOnceStream: () => {
+			throw lacking("Running one-off containers");
+		},
+		execStream: refuse("Copying data out of containers"),
+		readVolume: () => {
+			throw lacking("Looking into volumes");
+		},
+		removeVolumeReaders: refuse("Looking into volumes"),
+		removeLabelled: refuse("Removing containers by label"),
+		compose: {
+			config: refuse("Apps"),
+			mergedText: refuse("Apps"),
+			up: refuse("Apps"),
+			down: refuse("Apps"),
+			action: refuse("Apps"),
+			pull: refuse("Apps"),
+			ps: refuse("Apps"),
+			images: refuse("Apps"),
+			commandLine: () => {
+				throw lacking("Apps");
+			},
+		},
+	};
+}
+
+/** The pty of a shell on the box, over its stream of frames. When the stream ends without the exit code, `lostText` says so. */
+function ptyOver(stream: Duplex, lostText: string): ShellPty {
+	const frames = new FrameDecoder();
+	const data = new Set<(chunk: string) => void>();
+	const exits = new Set<(e: { exitCode: number }) => void>();
+	const early: Buffer[] = [];
+	let exitCode: number | null = null;
+	let killed = false;
+
+	const output = (chunk: Buffer): void => {
+		if (data.size === 0) {
+			early.push(chunk);
+			return;
+		}
+		// bytes, as a pty opened with `encoding: null` gives them (typed as string by the library)
+		for (const listener of data) listener(chunk as unknown as string);
+	};
+	const exit = (code: number): void => {
+		if (exitCode !== null) return;
+		exitCode = code;
+		for (const listener of exits) listener({ exitCode: code });
+		stream.destroy();
+	};
+	const ended = (): void => {
+		if (exitCode !== null) return;
+		if (!killed) output(Buffer.from(lostText));
+		exit(killed ? 0 : 255);
+	};
+	stream.on("data", (chunk: Buffer) => {
+		try {
+			for (const frame of frames.push(chunk)) {
+				if (frame.type === "data") output(frame.data);
+				else if (frame.type === "exit" && frame.data.length === 4)
+					exit(frame.data.readInt32BE(0));
+			}
+		} catch {
+			stream.destroy();
+		}
+	});
+	stream.on("end", ended);
+	stream.on("close", ended);
+	stream.on("error", ended);
+	const send = (bytes: Buffer): void => {
+		if (exitCode === null && !stream.destroyed) stream.write(bytes);
+	};
+
+	return {
+		onData(listener) {
+			data.add(listener);
+			for (const chunk of early.splice(0)) listener(chunk as unknown as string);
+			return { dispose: () => void data.delete(listener) };
+		},
+		onExit(listener) {
+			exits.add(listener);
+			if (exitCode !== null)
+				queueMicrotask(() => listener({ exitCode: exitCode as number }));
+			return { dispose: () => void exits.delete(listener) };
+		},
+		write(input) {
+			for (const frame of dataFrames(Buffer.from(input))) send(frame);
+		},
+		resize: (cols, rows) => send(resizeFrame(cols, rows)),
+		pause: () => void stream.pause(),
+		resume: () => void stream.resume(),
+		kill() {
+			killed = true;
+			stream.destroy();
+		},
+	};
+}
