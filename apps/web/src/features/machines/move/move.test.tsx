@@ -1,0 +1,481 @@
+import type {
+	AttentionItem,
+	JobView,
+	MoveCheckResult,
+	OriginalView,
+} from "@neo/shared";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRouter,
+	RouterProvider,
+} from "@tanstack/react-router";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { axe } from "vitest-axe";
+import { ToastProvider } from "@/components/ui/toast";
+import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
+import {
+	LOCAL,
+	SECOND,
+} from "@/features/settings/boxes/hardware/test-fixtures";
+import { mockViewport } from "@/test/media";
+import { MachinesPage } from "../MachinesPage";
+import { CAPACITY, DEBIAN, HAOS, machine } from "../test-fixtures";
+
+/** Moving a machine to the other box, going back, and the kept original, from the machines list. */
+
+const mocks = vi.hoisted(() => ({
+	list: vi.fn(),
+	features: vi.fn(),
+	boxes: vi.fn(),
+	originals: vi.fn(),
+	moveCheck: vi.fn(),
+	move: vi.fn(),
+	moveBack: vi.fn(),
+	originalDelete: vi.fn(),
+	jobs: vi.fn(),
+	cancel: vi.fn(),
+	watchJob: vi.fn(),
+	attention: vi.fn(),
+	confirm: vi.fn(),
+}));
+
+vi.mock("@/lib/trpc", () => ({
+	trpcClient: {
+		machines: {
+			list: { query: mocks.list },
+			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+			capacity: { query: async () => CAPACITY },
+			power: { mutate: vi.fn() },
+			statsLive: { subscribe: () => ({ unsubscribe: () => {} }) },
+			webAddress: { list: { query: async () => [] } },
+			originals: { query: mocks.originals },
+			moveCheck: { query: mocks.moveCheck },
+			move: { mutate: mocks.move },
+			moveBack: { mutate: mocks.moveBack },
+			originalDelete: { mutate: mocks.originalDelete },
+		},
+		boxes: {
+			list: { query: mocks.boxes },
+			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+			wake: { mutate: vi.fn() },
+		},
+		jobs: {
+			list: { query: mocks.jobs },
+			cancel: { mutate: mocks.cancel },
+			watch: { subscribe: mocks.watchJob },
+		},
+		attention: {
+			list: { query: mocks.attention },
+			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+		},
+		auth: {
+			confirm: { mutate: mocks.confirm },
+			status: { query: async () => ({}) },
+		},
+		totp: {
+			status: {
+				query: async () => ({ enabled: false, recoveryCodesRemaining: 0 }),
+			},
+		},
+		features: { list: { query: mocks.features } },
+		iso: { list: { query: async () => [] } },
+	},
+}));
+
+const UUID = DEBIAN.id;
+const debian = machine({ ...DEBIAN, box: "local" });
+const haos = machine({ ...HAOS, box: SECOND.id });
+const moved = machine({ ...DEBIAN, box: SECOND.id });
+
+const original = (over: Partial<OriginalView> = {}): OriginalView => ({
+	uuid: UUID,
+	name: DEBIAN.name,
+	fromBox: "local",
+	toBox: SECOND.id,
+	state: "kept",
+	movedAt: Date.UTC(2026, 11, 22, 9),
+	bytes: 100e9,
+	volumes: [{ pool: "neo-vms", volume: "dev-disk0.qcow2", bytes: 100e9 }],
+	canGoBack: true,
+	canDelete: true,
+	...over,
+});
+
+const CHECKS: MoveCheckResult = {
+	checks: [
+		{
+			id: "boxes",
+			ok: true,
+			text: "neo-host and box-2 are online and run the same release",
+			fix: null,
+			warning: false,
+		},
+		{
+			id: "cpu",
+			ok: true,
+			text: "box-2's processor lacks 2 features of the processor the machine ran on",
+			fix: null,
+			warning: true,
+		},
+	],
+	copyBytes: 100e9,
+	estimateSeconds: 1800,
+	bytesPerSecond: 112e6,
+};
+
+const REFUSED: MoveCheckResult = {
+	...CHECKS,
+	checks: [
+		...CHECKS.checks,
+		{
+			id: "snapshots",
+			ok: false,
+			text: "The machine has 2 snapshots, which belong to its disks on this box",
+			fix: "Delete the snapshots in the machine's Snapshots tab, and try again",
+			warning: false,
+		},
+	],
+};
+
+const jobView = (over: Partial<JobView> = {}): JobView => ({
+	id: "job-move-1",
+	kind: "machine.move",
+	state: "running",
+	progress: 46,
+	message: "Copying dev-disk0.qcow2: 46 GB of 100 GB, 107 MB/s",
+	steps: [
+		{ label: "Shut down", state: "done" },
+		{ label: "Back up", state: "done" },
+		{ label: "Copy the disks", state: "running" },
+		{ label: "UEFI and TPM state", state: "pending" },
+		{ label: "Switch over", state: "pending" },
+		{ label: "Start", state: "pending" },
+	],
+	target: DEBIAN.name,
+	createdAt: 0,
+	updatedAt: 31 * 60_000,
+	result: null,
+	...over,
+});
+
+let push: (view: JobView) => void = () => {};
+
+function renderPage() {
+	const queryClient = new QueryClient({
+		defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+	});
+	const root = createRootRoute({
+		component: () => (
+			<ToastProvider>
+				<main>
+					<MachinesPage />
+				</main>
+			</ToastProvider>
+		),
+	});
+	const router = createRouter({
+		routeTree: root,
+		history: createMemoryHistory({ initialEntries: ["/machines"] }),
+	});
+	render(
+		<QueryClientProvider client={queryClient}>
+			<ConfirmProvider>
+				<RouterProvider router={router} />
+			</ConfirmProvider>
+		</QueryClientProvider>,
+	);
+}
+
+const user = () => userEvent.setup();
+
+async function openMove(name = DEBIAN.name) {
+	const u = user();
+	await u.click(
+		await screen.findByRole("button", { name: `Actions for ${name}` }),
+	);
+	await u.click(
+		await screen.findByRole("menuitem", { name: "Move to box-2…" }),
+	);
+	const dialog = await screen.findByRole("dialog", {
+		name: `Move ${name} to box-2`,
+	});
+	return { u, dialog };
+}
+
+beforeEach(() => {
+	vi.clearAllMocks();
+	mocks.list.mockResolvedValue([debian, haos]);
+	mocks.features.mockResolvedValue(["machines", "settings"]);
+	mocks.boxes.mockResolvedValue([LOCAL, SECOND]);
+	mocks.originals.mockResolvedValue([]);
+	mocks.moveCheck.mockResolvedValue(CHECKS);
+	mocks.move.mockResolvedValue({ jobId: "job-move-1" });
+	mocks.moveBack.mockResolvedValue({ jobId: "job-back-1" });
+	mocks.originalDelete.mockResolvedValue(undefined);
+	mocks.jobs.mockResolvedValue([]);
+	mocks.cancel.mockResolvedValue(undefined);
+	mocks.attention.mockResolvedValue([]);
+	mocks.watchJob.mockImplementation(
+		(_: unknown, observer: { onData: (v: JobView) => void }) => {
+			push = (view) => act(() => observer.onData(view));
+			return { unsubscribe: () => {} };
+		},
+	);
+	mockViewport(true);
+});
+
+describe("Move to another box", () => {
+	it("is offered only with a second box", async () => {
+		mocks.boxes.mockResolvedValue([LOCAL]);
+		renderPage();
+		await user().click(
+			await screen.findByRole("button", {
+				name: `Actions for ${DEBIAN.name}`,
+			}),
+		);
+		await screen.findByRole("menu");
+		expect(screen.queryByRole("menuitem", { name: /Move to/ })).toBeNull();
+		expect(mocks.originals).not.toHaveBeenCalled();
+	});
+
+	it("shows what was checked, in the server's words, and how long it takes", async () => {
+		renderPage();
+		const { dialog } = await openMove();
+		const checks = await within(dialog).findByRole("list", { name: "Checks" });
+		expect(checks.textContent).toContain("are online and run the same release");
+		expect(within(checks).getByText("Passed:")).toBeTruthy();
+		expect(within(checks).getByText("Note:")).toBeTruthy();
+		expect(
+			within(dialog).getByText(
+				`${DEBIAN.name} will be off for about 30 minutes`,
+			),
+		).toBeTruthy();
+		expect(within(dialog).getByText(/until you delete it/)).toBeTruthy();
+		expect(mocks.moveCheck).toHaveBeenCalledWith({
+			name: DEBIAN.name,
+			to: SECOND.id,
+			backup: true,
+		});
+	});
+
+	it("is axe clean", async () => {
+		renderPage();
+		const { dialog } = await openMove();
+		await within(dialog).findByRole("list", { name: "Checks" });
+		expect((await axe(dialog)).violations).toEqual([]);
+	});
+
+	it("a refused check says what to change and holds the button", async () => {
+		mocks.moveCheck.mockResolvedValue(REFUSED);
+		renderPage();
+		const { u, dialog } = await openMove();
+		const checks = await within(dialog).findByRole("list", { name: "Checks" });
+		expect(checks.textContent).toContain("Delete the snapshots in the machine");
+		expect(within(dialog).getByText("Refused:")).toBeTruthy();
+		expect(within(dialog).getByText("It cannot move yet.")).toBeTruthy();
+		expect(within(dialog).getByText(/Nothing was stopped/)).toBeTruthy();
+		const go = within(dialog).getByRole("button", {
+			name: `Move ${DEBIAN.name}`,
+		});
+		expect(go.getAttribute("aria-disabled")).toBe("true");
+		await u.click(go);
+		expect(mocks.move).not.toHaveBeenCalled();
+	});
+
+	it("the backup can be left out, and the checks follow", async () => {
+		renderPage();
+		const { u, dialog } = await openMove();
+		await within(dialog).findByRole("list", { name: "Checks" });
+		await u.click(
+			within(dialog).getByRole("checkbox", {
+				name: new RegExp(`Back up ${DEBIAN.name} first`),
+			}),
+		);
+		await waitFor(() =>
+			expect(mocks.moveCheck).toHaveBeenLastCalledWith({
+				name: DEBIAN.name,
+				to: SECOND.id,
+				backup: false,
+			}),
+		);
+		await within(dialog).findByRole("list", { name: "Checks" });
+		await u.click(
+			within(dialog).getByRole("button", { name: `Move ${DEBIAN.name}` }),
+		);
+		expect(mocks.move).toHaveBeenCalledWith(
+			expect.objectContaining({ to: SECOND.id, backup: false }),
+		);
+	});
+
+	it("follows the job, and a move can be cancelled before the switch over", async () => {
+		renderPage();
+		const { u, dialog } = await openMove();
+		await within(dialog).findByRole("list", { name: "Checks" });
+		await u.click(
+			within(dialog).getByRole("button", { name: `Move ${DEBIAN.name}` }),
+		);
+		await waitFor(() => expect(mocks.watchJob).toHaveBeenCalled());
+		push(jobView());
+		const steps = await within(dialog).findByRole("list", { name: "Progress" });
+		expect(steps.textContent).toContain("Copy the disks");
+		expect(steps.textContent).toContain("46 GB of 100 GB");
+		expect(within(dialog).getByRole("progressbar")).toBeTruthy();
+		expect(within(dialog).getByRole("status").textContent).toContain(
+			"Copy the disks",
+		);
+		await u.click(within(dialog).getByRole("button", { name: "Cancel move" }));
+		expect(mocks.cancel).toHaveBeenCalledWith({ id: "job-move-1" });
+
+		push(
+			jobView({
+				steps: jobView().steps.map((s) =>
+					s.label === "Switch over" ? { ...s, state: "running" } : s,
+				),
+			}),
+		);
+		expect(
+			within(dialog).queryByRole("button", { name: "Cancel move" }),
+		).toBeNull();
+	});
+
+	it("says where the machine is after a move that did not finish, with the server's reason", async () => {
+		renderPage();
+		const { u, dialog } = await openMove();
+		await within(dialog).findByRole("list", { name: "Checks" });
+		await u.click(
+			within(dialog).getByRole("button", { name: `Move ${DEBIAN.name}` }),
+		);
+		await waitFor(() => expect(mocks.watchJob).toHaveBeenCalled());
+		push(
+			jobView({
+				state: "failed",
+				message: "The copy is not the same as the original (checksum)",
+			}),
+		);
+		expect(
+			await within(dialog).findByText(
+				`${DEBIAN.name} is running again on neo-host`,
+			),
+		).toBeTruthy();
+		expect(within(dialog).getByText(/\(checksum\)/)).toBeTruthy();
+		expect(
+			within(dialog).getByRole("button", { name: "Try again" }),
+		).toBeTruthy();
+	});
+
+	it("a move that is done says so and offers to go back", async () => {
+		renderPage();
+		const { u, dialog } = await openMove();
+		await within(dialog).findByRole("list", { name: "Checks" });
+		await u.click(
+			within(dialog).getByRole("button", { name: `Move ${DEBIAN.name}` }),
+		);
+		await waitFor(() => expect(mocks.watchJob).toHaveBeenCalled());
+		mocks.list.mockResolvedValue([moved, haos]);
+		mocks.originals.mockResolvedValue([original()]);
+		push(
+			jobView({
+				state: "succeeded",
+				progress: 100,
+				steps: jobView().steps.map((s) => ({ ...s, state: "done" })),
+				result: { started: true, address: DEBIAN.ip },
+			}),
+		);
+		expect(
+			await screen.findByRole("dialog", {
+				name: `${DEBIAN.name} now runs on box-2`,
+			}),
+		).toBeTruthy();
+		const done = screen.getByRole("dialog");
+		expect(done.textContent).toContain("100 GB in 31 minutes");
+		expect(done.textContent).toContain(`${DEBIAN.ip}, unchanged`);
+		expect(done.textContent).toContain("Taken before the move");
+		expect(
+			within(done).getByRole("button", { name: "Go back to neo-host" }),
+		).toBeTruthy();
+	});
+});
+
+describe("a kept original", () => {
+	beforeEach(() => {
+		mocks.list.mockResolvedValue([moved, haos]);
+		mocks.originals.mockResolvedValue([original()]);
+	});
+
+	const openOriginal = async (item: string) => {
+		const u = user();
+		await u.click(
+			await screen.findByRole("button", {
+				name: `Actions for the original of ${DEBIAN.name}`,
+			}),
+		);
+		await u.click(await screen.findByRole("menuitem", { name: item }));
+		return { u, dialog: await screen.findByRole("dialog") };
+	};
+
+	it("is a row of its own that says where the machine went", async () => {
+		renderPage();
+		expect(await screen.findByText("Moved to box-2")).toBeTruthy();
+		expect(screen.getByText(/It cannot be started/)).toBeTruthy();
+		expect(screen.getByText(/1 original kept/)).toBeTruthy();
+	});
+
+	it("going back says what is lost before anything happens, and shows a refusal in the server's words", async () => {
+		mocks.moveBack.mockRejectedValue(
+			new Error("The copy holds the only UEFI files of this machine"),
+		);
+		renderPage();
+		const { u, dialog } = await openOriginal("Go back to neo-host…");
+		expect(dialog.textContent).toContain(
+			"Everything written since the move is lost",
+		);
+		expect(mocks.moveBack).not.toHaveBeenCalled();
+		await u.click(
+			within(dialog).getByRole("button", {
+				name: "Delete the copy and go back",
+			}),
+		);
+		expect(mocks.moveBack).toHaveBeenCalledWith(
+			expect.objectContaining({ name: DEBIAN.name }),
+		);
+		expect(
+			await within(dialog).findByText(/holds the only UEFI files/),
+		).toBeTruthy();
+	});
+
+	it("is deleted only after a question that says it cannot be undone", async () => {
+		renderPage();
+		const { u, dialog } = await openOriginal("Delete the original…");
+		expect(dialog.textContent).toContain("cannot be undone");
+		expect(dialog.textContent).toContain("dev-disk0.qcow2");
+		expect(mocks.originalDelete).not.toHaveBeenCalled();
+		await u.click(
+			within(dialog).getByRole("button", { name: "Delete the original" }),
+		);
+		expect(mocks.originalDelete).toHaveBeenCalledWith(
+			expect.objectContaining({ uuid: UUID }),
+		);
+	});
+});
+
+describe("a move that was interrupted", () => {
+	it("is a plain banner with the server's text and no settle step", async () => {
+		const item: AttentionItem = {
+			id: `machine-move:${UUID}`,
+			level: "warn",
+			title: `The move of ${DEBIAN.name} is not finished`,
+			detail: "A box is away. neod finishes the move when both boxes answer.",
+			href: "/machines",
+			action: "settle-move",
+		};
+		mocks.attention.mockResolvedValue([item]);
+		renderPage();
+		expect(await screen.findByText(item.title)).toBeTruthy();
+		expect(screen.getByText(item.detail)).toBeTruthy();
+		expect(screen.queryByRole("button", { name: /Settle/ })).toBeNull();
+	});
+});

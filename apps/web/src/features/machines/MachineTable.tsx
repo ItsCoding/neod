@@ -1,10 +1,16 @@
-import type { Machine, PowerAction, VmStatsLiveEvent } from "@neo/shared";
+import type {
+	Machine,
+	OriginalView,
+	PowerAction,
+	VmStatsLiveEvent,
+} from "@neo/shared";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { Spark } from "@/components/charts/Spark";
 import { Icon } from "@/components/icons";
 import { NavLink, useGo } from "@/components/shell/nav";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Kebab } from "@/components/ui/menu";
+import { Kebab, type MenuItem } from "@/components/ui/menu";
 import { Status } from "@/components/ui/status-dot";
 import { type Column, MiniBar, NameCell, Table } from "@/components/ui/table";
 import {
@@ -22,6 +28,7 @@ import { PendingOp } from "@/features/machines/ShutdownWait";
 import { trpcClient } from "@/lib/trpc";
 import { useWindowVisible } from "@/lib/window";
 import { MachineBoxChip, offlineReason } from "./MachineBox";
+import { originalState } from "./move/model";
 import type { MachineBoxes } from "./useMachineBoxes";
 
 /** The status of a machine whose box is away: the machine is not known to be anything now, only what it was. */
@@ -113,18 +120,90 @@ export function CpuSpark({
 	);
 }
 
+/** The kept original of a machine that was moved: a row of its own on the box it came from. */
+export type OriginalRowData = {
+	original: OriginalView;
+	items: MenuItem[];
+	/** Why nothing can be done with it now. */
+	reason?: string;
+};
+
+/** The entries of a machine's menu: its power, then what moves it. */
+export const rowMenu = (power: MenuItem[], more: MenuItem[]): MenuItem[] =>
+	power.length > 0 && more.length > 0
+		? [...power, { divider: true }, ...more]
+		: [...power, ...more];
+
 type Props = {
 	rows: Machine[];
 	now: number;
 	request: (machine: Machine, action: PowerAction) => void;
 	/** The boxes: with a second one the table has a Box column and greys the rows of a box that is away. */
 	boxes?: MachineBoxes;
+	/** More entries of a machine's menu (moving it). */
+	extra?: (machine: Machine) => MenuItem[];
+	originals?: OriginalRowData[];
 };
+
+type Row = { machine: Machine } | { kept: OriginalRowData };
+
+const NO_ORIGINALS: OriginalRowData[] = [];
+
+/** One cell of a kept original: it has a name, a box and disks, and nothing else. */
+function originalCell(
+	key: string,
+	{ original, items, reason }: OriginalRowData,
+	boxes: MachineBoxes,
+) {
+	const to = boxes.byId.get(original.toBox)?.name ?? "the other box";
+	const state = originalState(original, to);
+	if (key === "state")
+		return (
+			<Badge kind="warn">
+				<Icon name="lock" size="xs" />
+				{state.badge}
+			</Badge>
+		);
+	if (key === "name")
+		return <NameCell icon="lock" title={original.name} sub={state.sub} />;
+	if (key === "box")
+		return <MachineBoxChip machine={{ box: original.fromBox }} boxes={boxes} />;
+	if (key === "disk")
+		return <span className="mono">{formatBytes(original.bytes)}</span>;
+	if (key === "_actions")
+		return (
+			<div className="cell-actions">
+				{reason ? (
+					<Button
+						variant="ghost"
+						size="sm"
+						iconOnly
+						icon="more-horizontal"
+						aria-label={`Actions for the original of ${original.name}`}
+						disabledReason={reason}
+					/>
+				) : (
+					<Kebab
+						items={items}
+						label={`Actions for the original of ${original.name}`}
+					/>
+				)}
+			</div>
+		);
+	return <span className="dim">—</span>;
+}
 
 const SINGLE: MachineBoxes = { multi: false, boxes: [], byId: new Map() };
 
 /** Desktop machine table. Rows are links; arrow keys move between rows, Enter opens the machine. */
-export function MachineTable({ rows, now, request, boxes = SINGLE }: Props) {
+export function MachineTable({
+	rows,
+	now,
+	request,
+	boxes = SINGLE,
+	extra,
+	originals = NO_ORIGINALS,
+}: Props) {
 	const go = useGo();
 	const webAddresses = useWebAddresses();
 	const wrapRef = useRef<HTMLDivElement>(null);
@@ -134,10 +213,10 @@ export function MachineTable({ rows, now, request, boxes = SINGLE }: Props) {
 		const trs =
 			wrapRef.current?.querySelectorAll<HTMLTableRowElement>("tbody tr");
 		trs?.forEach((tr, i) => {
-			const row = rows[i];
-			if (!row) return;
+			const name = rows[i]?.name ?? originals[i - rows.length]?.original.name;
+			if (!name) return;
 			tr.tabIndex = 0;
-			tr.dataset.id = row.name;
+			tr.dataset.id = name;
 		});
 	});
 
@@ -298,7 +377,7 @@ export function MachineTable({ rows, now, request, boxes = SINGLE }: Props) {
 						{m.busy ? null : <QuickPower machine={m} request={request} />}
 						{m.busy ? null : (
 							<Kebab
-								items={powerMenuItems(m, request)}
+								items={rowMenu(powerMenuItems(m, request), extra?.(m) ?? [])}
 								label={`Actions for ${m.name}`}
 							/>
 						)}
@@ -333,11 +412,32 @@ export function MachineTable({ rows, now, request, boxes = SINGLE }: Props) {
 			onKeyDown={onKeyDown}
 		>
 			<Table
-				columns={columns}
-				rows={rows}
-				rowKey={(m) => m.name}
-				rowHref={(m) => (m.offline ? undefined : detailHref(m.name))}
-				rowAttrs={(m) => ({ "data-off": m.offline ? "" : undefined })}
+				columns={columns.map(
+					({ render, ...column }): Column<Row> => ({
+						...column,
+						render: (row, i) =>
+							"machine" in row
+								? render?.(row.machine, i)
+								: originalCell(column.key, row.kept, boxes),
+					}),
+				)}
+				rows={[
+					...rows.map((machine): Row => ({ machine })),
+					...originals.map((kept): Row => ({ kept })),
+				]}
+				rowKey={(row) =>
+					"machine" in row
+						? row.machine.name
+						: `original:${row.kept.original.uuid}`
+				}
+				rowHref={(row) =>
+					"machine" in row && !row.machine.offline
+						? detailHref(row.machine.name)
+						: undefined
+				}
+				rowAttrs={(row) => ({
+					"data-off": "machine" in row && row.machine.offline ? "" : undefined,
+				})}
 				onNavigate={go}
 			/>
 		</div>

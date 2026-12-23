@@ -1,0 +1,220 @@
+/* Moving a machine to the other box: the checks, the steps of the job and the result (mock "Move a machine"). */
+
+.mch-mv {
+	display: grid;
+	gap: 14px;
+	min-width: 0;
+}
+
+.mch-mv-route {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 10px;
+	font-size: 13px;
+}
+
+.mch-mv-route > span:last-child:not(.bx-chip) {
+	margin-left: auto;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+
+.mch-mv-checks,
+.mch-mv-files {
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	overflow: hidden;
+}
+
+.mch-mv-checks li,
+.mch-mv-files li {
+	display: flex;
+	gap: 10px;
+	align-items: flex-start;
+	padding: 9px 12px;
+	font-size: 13px;
+	overflow-wrap: anywhere;
+}
+
+.mch-mv-checks li + li,
+.mch-mv-files li + li {
+	border-top: 1px solid var(--line);
+}
+
+.mch-mv-files li {
+	justify-content: space-between;
+}
+
+.mch-mv-checks .i {
+	flex: none;
+	margin-top: 2px;
+}
+
+.mch-mv-checks .is-ok .i {
+	color: var(--ok);
+}
+
+.mch-mv-checks .is-no {
+	background: var(--bad-soft);
+}
+
+.mch-mv-checks .is-no .i {
+	color: var(--bad);
+}
+
+.mch-mv-checks .is-info .i {
+	color: var(--warn);
+}
+
+.mch-mv-checks small {
+	display: block;
+	margin-top: 1px;
+	font-size: 12px;
+	line-height: 1.45;
+	color: var(--fg-2);
+}
+
+.mch-mv-opt {
+	padding: 12px 14px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--surface-2);
+}
+
+.mch-mv-est,
+.mch-mv-note {
+	display: flex;
+	gap: 8px;
+	align-items: flex-start;
+	font-size: 13px;
+}
+
+.mch-mv-est .i,
+.mch-mv-note .i {
+	flex: none;
+	margin-top: 2px;
+	color: var(--fg-3);
+}
+
+.mch-mv-est b,
+.mch-mv-est small {
+	display: block;
+}
+
+.mch-mv-est small {
+	font-size: 12px;
+	color: var(--fg-2);
+}
+
+.mch-mv-note {
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+
+.mch-mv-steps li {
+	display: grid;
+	grid-template-columns: 22px minmax(0, 1fr);
+	gap: 10px;
+	padding: 10px 0;
+}
+
+.mch-mv-steps li + li {
+	border-top: 1px solid var(--line);
+}
+
+.mch-mv-steps .i {
+	margin-top: 2px;
+}
+
+.mch-mv-steps b,
+.mch-mv-steps small {
+	display: block;
+	overflow-wrap: anywhere;
+}
+
+.mch-mv-steps b {
+	font-size: 13px;
+	font-weight: 600;
+}
+
+.mch-mv-steps small {
+	margin-top: 2px;
+	font-size: 12px;
+	color: var(--fg-2);
+}
+
+.mch-mv-steps .progress {
+	margin-top: 8px;
+}
+
+.mch-mv-steps .is-pending {
+	color: var(--fg-3);
+}
+
+.mch-mv-steps .is-done .i {
+	color: var(--ok);
+}
+
+.mch-mv-steps .is-running .i {
+	color: var(--accent);
+}
+
+.mch-mv-steps .is-failed .i {
+	color: var(--bad);
+}
+
+.mch-mv-sum {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	overflow: hidden;
+}
+
+.mch-mv-sum > div {
+	min-width: 0;
+	padding: 10px 14px;
+	border-bottom: 1px solid var(--line);
+	overflow-wrap: anywhere;
+}
+
+.mch-mv-sum > div:nth-child(odd) {
+	border-right: 1px solid var(--line);
+}
+
+.mch-mv-sum dt {
+	font-size: 11.5px;
+	color: var(--fg-3);
+}
+
+.mch-mv-sum dd {
+	font-size: 13px;
+	font-weight: 500;
+}
+
+.mch-mv-foot {
+	margin-right: auto;
+	font-size: 12px;
+	color: var(--fg-2);
+}
+
+.mch-mv-notices {
+	display: grid;
+	gap: 10px;
+}
+
+@media (max-width: 719.98px) {
+	.mch-mv-sum {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.mch-mv-sum > div:nth-child(odd) {
+		border-right: 0;
+	}
+
+	.mch-mv-route > span:last-child:not(.bx-chip) {
+		margin-left: 0;
+		flex-basis: 100%;
+	}
+}
