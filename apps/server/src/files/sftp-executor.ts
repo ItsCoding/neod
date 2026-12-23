@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { basename, dirname } from "node:path/posix";
 import { PassThrough, Readable, Transform, Writable } from "node:stream";
 import { finished, pipeline } from "node:stream/promises";
@@ -9,13 +10,16 @@ import {
 	SftpConnectionError,
 	type SftpStat,
 	SftpStatusError,
+	type SftpWriteOptions,
 } from "@neo/host";
 import { FILES, NeoError } from "@neo/shared";
 import {
 	type FilesExecutor,
 	type HelperCall,
 	HelperUnavailable,
+	HelperUnsettled,
 } from "./executor.js";
+import { PathLocks } from "./locks.js";
 import {
 	BINARY_SNIFF_BYTES,
 	checkName,
@@ -43,8 +47,28 @@ const REMOVE_MAX_PATH_BYTES = 16 * 1024 * 1024;
 const CONCURRENCY = 8;
 /** Shown as the owner and group of a file whose server does not say. */
 const NOBODY = 65534;
+/** How long `close` waits for the calls it stopped, over the connection that is still there. */
+const CLOSE_GRACE_MS = 2000;
 
 const UNSUPPORTED = "Not available for files on servers yet.";
+
+// A request that was sent cannot be taken back. These say, when a call ends before its change is known to be made or not,
+// what the owner has to expect.
+const MAY_BE_MADE = "It may still be made: look before you try again.";
+const MAY_BE_RENAMED = "It may still be renamed: look before you try again.";
+const MAY_BE_DELETED = "It may still be deleted: look before you try again.";
+const MAY_BE_SAVED =
+	"The file may or may not have been saved: look at it before you save again.";
+const MAY_BE_UPLOADED =
+	"It may or may not have been uploaded: look in the folder before you try again.";
+const STILL_SAVING =
+	"The save is still going on and may be completed: keep your text and look at the file before you save again.";
+const WAS_SAVED = "The file was saved: reload it before you change it again.";
+const PARTLY_DELETED = "The folder may be partly deleted.";
+
+/** One sentence after another. */
+const and = (first: string, then: string) =>
+	`${first.replace(/\.$/, "")}. ${then}`;
 
 export interface SftpExecutorOptions {
 	/** Opens the sftp subsystem of the server (`TerminalDriver.openSftp`). Its errors are in the owner's words. */
@@ -59,11 +83,21 @@ export interface SftpExecutorOptions {
 	timeoutMs?: number;
 	/** The most entries of one delete (100 000; tests shorten it). */
 	removeMaxEntries?: number;
+	/**
+	 * Temporary files of neod's that a lost connection left on the server, removed over the next one. Given to the executor
+	 * that follows this one for the same account of the same server.
+	 */
+	leftovers?: Set<string>;
 }
 
 export interface SftpExecutor extends FilesExecutor {
-	/** Ends the connection: calls that still run on it fail, and none is taken any more. Resolves when ssh is gone. */
+	/**
+	 * Stops the calls that run, gives them a moment to take their temporary files away, and ends the connection. No call is
+	 * taken any more. Resolves when ssh is gone.
+	 */
 	close(): Promise<void>;
+	/** The server has another name. */
+	renameServer(name: string): void;
 }
 
 interface Connection {
@@ -83,6 +117,12 @@ interface Job {
 	input: Readable;
 	/** The body is on the server's disk: the request's input counts as written from here. */
 	stored(): void;
+	state: CallState;
+}
+
+interface CallState {
+	/** What the owner has to be told if the call ends now: set while a change is on its way, or once part of it is made. */
+	doubt?: string;
 }
 
 /** A promise with its two ends; a rejection nobody waits for is not an error. */
@@ -201,16 +241,69 @@ async function entryOf(
 	};
 }
 
-/** Writes `content` as the whole file and waits until the server has it. */
+/**
+ * Writes `content` as the whole file and waits until the server has it. `opened` is told once the server has the file open:
+ * from then on the file is changed. False when the server would not give it the owner and group of `like`.
+ */
 async function put(
 	client: SftpClient,
 	path: string,
 	content: Buffer,
-	options: { exclusive: boolean; mode?: number },
-): Promise<void> {
+	options: SftpWriteOptions,
+	opened?: () => void,
+): Promise<boolean> {
 	const file = client.createWriteStream(path, options);
+	// an empty write is taken up as soon as the file is open
+	if (opened)
+		file.write(Buffer.alloc(0), (error) => {
+			if (!error) opened();
+		});
 	file.end(content);
 	await finished(file);
+	return file.ownerKept;
+}
+
+/** What a new file takes over from the one it replaces. */
+const likeOf = (at: SftpStat) => ({
+	uid: at.uid,
+	gid: at.gid,
+	mode: modeOf(at),
+});
+
+/**
+ * `stream`, with its failure told in neod's words. Whoever reads a body logs its error, and a pipeline hands the error of its
+ * first stream on as it is: a server's own words must not get that far.
+ */
+function reworded(
+	stream: Readable,
+	words: (error: unknown) => Error,
+): Readable {
+	const out = new PassThrough();
+	finished(stream).catch((error: unknown) => out.destroy(words(error)));
+	// whoever stops reading stops the transfer
+	out.once("close", () => stream.destroy());
+	stream.pipe(out);
+	return out;
+}
+
+/**
+ * Resolves when the stream has something to say: the server has opened the file and answered the first read, so that a file
+ * that may not be read is refused before anything is answered.
+ */
+async function firstAnswer(
+	stream: Readable,
+	signal: AbortSignal,
+): Promise<void> {
+	// stays: an error between this wait and the pipe must not be thrown at nobody
+	stream.on("error", () => {});
+	try {
+		await once(stream, "readable", { signal });
+	} catch (error) {
+		stream.destroy();
+		throw error;
+	}
+	// the listener of `readable` is taken off a tick later, and only then does a pipe let the stream flow
+	await new Promise((resolve) => setImmediate(resolve));
 }
 
 /** A request body that counts as written only when the server has it: the service times the answer from then on. */
@@ -242,14 +335,18 @@ function heldInput(input: PassThrough, stored: Promise<void>): Writable {
 }
 
 export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
-	const { name, user } = options;
+	const { user } = options;
+	let name = options.name;
 	const removeMax = options.removeMaxEntries ?? REMOVE_MAX_ENTRIES;
 	let current: Promise<Connection> | undefined;
 	let active = 0;
 	let idle: ReturnType<typeof setTimeout> | undefined;
 	let closed = false;
-	/** Temporary files a lost connection left on the server: removed over the next one. */
-	const leftovers = new Set<string>();
+	const leftovers = options.leftovers ?? new Set<string>();
+	/** The calls that run, for `close`. */
+	const running = new Set<{ stop: AbortController; over: Promise<unknown> }>();
+	/** Saves of one file in line: a save that was answered as timed out may still be writing it. */
+	const saves = new PathLocks();
 
 	/** Takes away a temporary file of neod's; one that cannot be reached now is remembered. */
 	async function discard(client: SftpClient, path: string): Promise<void> {
@@ -318,7 +415,8 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 		current = undefined;
 		if (!open) return Promise.resolve();
 		// A connection still being made is seen through: an ssh that is ended before its login counts a saved password as
-		// refused (design D5b).
+		// refused (design D5b). Only the client's own limit for the server's hello (30 s) ends one that never gets there, and
+		// that attempt then counts as refused: the safe side.
 		return open.then(
 			async ({ client, remote }) => {
 				client.close();
@@ -362,7 +460,11 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 			case "exists":
 				return new FsError("EXISTS", "Already exists");
 			case "unsupported":
-				return new FsError("UNSUPPORTED", error.message);
+				// as below: only a sentence of the client's own is repeated
+				return new FsError(
+					"UNSUPPORTED",
+					error.text === "" ? error.message : `${name} does not support that`,
+				);
 			case "too-large":
 				return new FsError("TOO_LARGE", "That is too large");
 			default:
@@ -371,6 +473,35 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 					"IO",
 					error.text === "" ? error.message : `The operation failed on ${name}`,
 				);
+		}
+	}
+
+	/** Why it failed, in the words of neod. */
+	const why = (error: unknown): string =>
+		refusalOf(error)?.message ?? unavailable(error).message;
+
+	/**
+	 * One step that changes what the owner sees. It is not begun once the call is stopped. When it ends without the server's
+	 * word (the connection is gone, the call timed out), the answer says that it may have been made all the same.
+	 */
+	async function change<T>(
+		job: Job,
+		doubt: string,
+		step: () => Promise<T>,
+	): Promise<T> {
+		job.signal.throwIfAborted();
+		job.state.doubt = doubt;
+		try {
+			const value = await step();
+			job.state.doubt = undefined;
+			return value;
+		} catch (error) {
+			// a refusal is an answer: nothing was changed
+			if (refusalOf(error)) {
+				job.state.doubt = undefined;
+				throw error;
+			}
+			throw new HelperUnavailable(and(unavailable(error).message, doubt));
 		}
 	}
 
@@ -388,7 +519,8 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 				throw error;
 			});
 		const all = listing.complete ? listing.entries : listing.partialEntries;
-		let truncated = !listing.complete;
+		const skipped = listing.complete ? 0 : listing.skipped;
+		let truncated = !listing.complete && listing.cut;
 		const entries: Awaited<ReturnType<typeof entryOf>>[] = [];
 		let bytes = 0;
 		for (
@@ -412,7 +544,14 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 				entries.push(entry);
 			}
 		}
-		return { result: { path, entries, truncated } };
+		return {
+			result: {
+				path,
+				entries,
+				truncated,
+				...(skipped > 0 ? { skipped } : {}),
+			},
+		};
 	}
 
 	async function read(
@@ -426,7 +565,11 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 		const at = own.kind === "link" ? await client.stat(path) : own;
 		assertRegular(at);
 		const size = at.size ?? 0;
-		if (size > MAX_EDIT_BYTES) return { result: { kind: "toolarge", size } };
+		if (size > MAX_EDIT_BYTES) {
+			// opened as well: one that may not be read is refused, not offered as a large file
+			await contentOf(client, path, 1);
+			return { result: { kind: "toolarge", size } };
+		}
 		const content = await contentOf(client, path, size);
 		if (content.length !== size)
 			throw new FsError("INCOMPLETE", "The file changed while it was read");
@@ -457,20 +600,22 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 		path: string,
 		size: number,
 	): Promise<Buffer> {
-		if (size === 0) return Buffer.alloc(0);
 		const chunks: Buffer[] = [];
+		// an empty file is opened too: one that may not be read is refused, not shown as empty
+		const most = Math.max(size, 1);
 		for await (const chunk of client.createReadStream(path, {
-			end: size - 1,
-			maxBytes: size,
+			end: most - 1,
+			maxBytes: most,
 		}))
 			chunks.push(chunk as Buffer);
 		return Buffer.concat(chunks);
 	}
 
 	async function write(
-		{ client, input }: Job,
+		job: Job,
 		request: Extract<HelperRequest, { op: "write" }>,
 	): Promise<Answer> {
+		const { client, input } = job;
 		const path = checkPath(request.path);
 		if (path === "/") throw new FsError("IS_DIR", "That is a folder");
 		if (request.size > MAX_EDIT_BYTES)
@@ -494,9 +639,22 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 		} catch {
 			throw new FsError("INVALID", "The text is not valid UTF-8");
 		}
-		const force = request.force === true;
 		const own = await find(client, path);
 		const target = own?.kind === "link" ? await linkTarget(client, path) : path;
+		return saves.run(target, () =>
+			save(job, target, content, request.token, request.force === true),
+		);
+	}
+
+	/** Writes `content` to the file at `target` (never a link), unless it is not what the edit started from. */
+	async function save(
+		job: Job,
+		target: string,
+		content: Buffer,
+		token: string,
+		force: boolean,
+	): Promise<Answer> {
+		const { client } = job;
 		const before = await find(client, target, true);
 		const conflict = (now: string | null): Answer => ({
 			result: {
@@ -516,37 +674,43 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 						? undefined
 						: await contentOf(client, target, size),
 				);
-				if (now !== request.token) return conflict(now);
+				if (now !== token) return conflict(now);
 			}
 		}
+		/** The conflict when somebody else changed the file meanwhile; asked right before it is replaced or written. */
+		const changedSince = async (): Promise<Answer | undefined> => {
+			if (force || !before) return undefined;
+			// `lstat`: a file that has become a link would be written through
+			const now = await find(client, target);
+			if (
+				now?.kind === "file" &&
+				now.mtime === before.mtime &&
+				now.size === before.size
+			)
+				return undefined;
+			return conflict(now ? tokenOf(now) : null);
+		};
 
-		// Replace the file whole where that keeps what it is: a new file next to it, renamed over it. A file of another account
-		// or group, one in a folder that may not be written, or a server that cannot rename over a file: written in place.
+		// Replace the file whole where that keeps what it is: a new file next to it, renamed over it. A file whose owner or group
+		// a new one cannot be given, one in a folder that may not be written, or a server that cannot rename over a file:
+		// written in place.
 		let atomic = false;
 		if (!before || client.features.posixRename) {
 			const tmp = temporary(target, ".neo-save-");
 			try {
-				await put(client, tmp, content, {
+				const kept = await put(client, tmp, content, {
 					exclusive: true,
-					mode: before ? 0o600 : 0o666,
+					...(before ? { mode: 0o600, like: likeOf(before) } : { mode: 0o666 }),
 				});
-				const made = before ? await client.lstat(tmp) : undefined;
-				if (!before || (made?.uid === before.uid && made?.gid === before.gid)) {
-					if (before) {
-						await client.chmod(tmp, modeOf(before));
-						// the last look before the swap
-						const now = await find(client, target, true);
-						if (
-							!force &&
-							(!now || now.mtime !== before.mtime || now.size !== before.size)
-						) {
-							await discard(client, tmp);
-							return conflict(now ? tokenOf(now) : null);
-						}
+				if (kept) {
+					const changed = await changedSince();
+					if (changed) {
+						await discard(client, tmp);
+						return changed;
 					}
-					await client.rename(tmp, target, {
-						replace: before !== undefined,
-					});
+					await change(job, MAY_BE_SAVED, () =>
+						client.rename(tmp, target, { replace: before !== undefined }),
+					);
 					atomic = true;
 				} else await discard(client, tmp);
 			} catch (error) {
@@ -558,8 +722,16 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 				if (!folderClosed) throw error;
 			}
 		}
-		if (!atomic) await put(client, target, content, { exclusive: false });
-		const after = await client.stat(target);
+		if (!atomic) {
+			const changed = await changedSince();
+			if (changed) return changed;
+			await writeInPlace(job, target, content);
+		}
+		job.state.doubt = WAS_SAVED;
+		const after = await client.stat(target).catch((error: unknown) => {
+			throw new HelperUnavailable(and(why(error), WAS_SAVED));
+		});
+		job.state.doubt = undefined;
 		return {
 			result: {
 				status: "saved",
@@ -571,35 +743,83 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 		};
 	}
 
+	/**
+	 * Writes over the file itself. Once the server has it open the old content is gone, so it is not stopped half-way, and
+	 * whatever goes wrong then is told with what it means for the file.
+	 */
+	async function writeInPlace(
+		job: Job,
+		target: string,
+		content: Buffer,
+	): Promise<void> {
+		job.signal.throwIfAborted();
+		job.state.doubt = STILL_SAVING;
+		let opened = false;
+		try {
+			await put(job.client, target, content, { exclusive: false }, () => {
+				opened = true;
+			});
+		} catch (error) {
+			job.state.doubt = undefined;
+			// the server refused to open it: nothing was touched
+			if (!opened && error instanceof SftpStatusError) throw error;
+			const half = `The file on ${name} may be incomplete now: keep your text (do not reload the file) and save it again.`;
+			const refusal = refusalOf(error);
+			const message = and(why(error), half);
+			throw refusal
+				? new FsError(refusal.code, message)
+				: new HelperUnavailable(message);
+		}
+	}
+
 	async function create(
-		{ client }: Job,
+		job: Job,
 		request: Extract<HelperRequest, { op: "create" }>,
 	): Promise<Answer> {
+		const { client } = job;
 		const path = checkPath(request.path);
 		if (path === "/") throw new FsError("EXISTS", "Already exists");
 		checkName(basename(path));
 		if (request.kind === "dir") {
-			await client
-				.mkdir(path, { mode: request.mode })
-				.catch(async (error: unknown) => {
-					// the server says only "failure" for a name that is taken
-					if (error instanceof SftpStatusError && (await find(client, path)))
-						throw new FsError("EXISTS", "Already exists");
-					throw error;
-				});
+			await change(job, MAY_BE_MADE, () =>
+				client
+					.mkdir(path, { mode: request.mode })
+					.catch(async (error: unknown) => {
+						// the server says only "failure" for a name that is taken
+						if (error instanceof SftpStatusError && (await find(client, path)))
+							throw new FsError("EXISTS", "Already exists");
+						throw error;
+					}),
+			);
 		} else {
-			await put(client, path, Buffer.alloc(0), {
-				exclusive: true,
-				mode: 0o666,
+			await change(job, MAY_BE_MADE, async () => {
+				let opened = false;
+				try {
+					await put(
+						client,
+						path,
+						Buffer.alloc(0),
+						{ exclusive: true, mode: 0o666 },
+						() => {
+							opened = true;
+						},
+					);
+				} catch (error) {
+					// made by this call and not finished: it does not stay
+					if (opened && error instanceof SftpStatusError)
+						await discard(client, path);
+					throw error;
+				}
 			});
 		}
 		return { result: {} };
 	}
 
 	async function rename(
-		{ client }: Job,
+		job: Job,
 		request: Extract<HelperRequest, { op: "rename" }>,
 	): Promise<Answer> {
+		const { client } = job;
 		const from = checkPath(request.from);
 		const to = checkPath(request.to);
 		if (from === "/" || to === "/")
@@ -611,7 +831,9 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 		await client.lstat(from);
 		// looked at first: not every server refuses to rename over a file
 		if (await find(client, to)) throw new FsError("EXISTS", "Already exists");
-		await client.rename(from, to, { replace: false });
+		await change(job, MAY_BE_RENAMED, () =>
+			client.rename(from, to, { replace: false }),
+		);
 		return { result: {} };
 	}
 
@@ -620,10 +842,8 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 	 * entered, and each folder has to be where it was found (no part of its path turned into a link) before it is listed and
 	 * again before anything in it is deleted. The whole tree is looked at first: a refusal deletes nothing.
 	 */
-	async function removeTree(
-		{ client, signal }: Job,
-		root: string,
-	): Promise<void> {
+	async function removeTree(job: Job, root: string): Promise<void> {
+		const { client, signal } = job;
 		const above = dirname(root);
 		const aboveReal = checkPath(await client.realpath(above));
 		const device = client.features.statvfs
@@ -636,6 +856,11 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 				files: [] as string[],
 			},
 		];
+		// only the name the owner gave is repeated, never one the server's listing made up
+		const called = (folder: { path: string }) =>
+			folder.path === root
+				? basename(root)
+				: `A folder inside ${basename(root)}`;
 		const assertStill = async (folder: { path: string; real: string }) => {
 			const at = await client.lstat(folder.path);
 			if (
@@ -644,7 +869,7 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 			)
 				throw new FsError(
 					"INVALID",
-					`${basename(folder.path)} was changed while it was deleted`,
+					`${called(folder)} was changed while it was deleted`,
 				);
 		};
 		const tooMany = () =>
@@ -663,7 +888,7 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 			)
 				throw new FsError(
 					"INVALID",
-					`${basename(folder.path)} is another file system (a mount point), so nothing was deleted`,
+					`${called(folder)} is another file system (a mount point), so nothing was deleted`,
 				);
 			const listing = await client.readdir(folder.path, {
 				maxEntries: removeMax - entries,
@@ -674,7 +899,7 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 				if (listing.cut) throw tooMany();
 				throw new FsError(
 					"INVALID",
-					`${basename(folder.path)} holds names that cannot be handled here (control characters, or not UTF-8), so nothing was deleted. Delete it in a terminal.`,
+					`${called(folder)} holds names that cannot be handled here (control characters, or not UTF-8), so nothing was deleted. Delete it in a terminal.`,
 				);
 			}
 			for (const entry of listing.entries) {
@@ -697,28 +922,36 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 				else folder.files.push(path);
 			}
 		}
+		let begun = false;
+		/** Asked before every request that deletes. */
+		const next = () => {
+			signal.throwIfAborted();
+			begun = true;
+			job.state.doubt = PARTLY_DELETED;
+		};
 		try {
 			// found folder by folder, level by level: backwards, every folder is empty when its turn comes
 			for (const folder of folders.reverse()) {
 				signal.throwIfAborted();
 				await assertStill(folder);
 				for (let i = 0; i < folder.files.length; i += CONCURRENCY) {
-					signal.throwIfAborted();
+					next();
 					await Promise.all(
 						folder.files
 							.slice(i, i + CONCURRENCY)
 							.map((path) => client.remove(path)),
 					);
 				}
+				next();
 				await client.rmdir(folder.path);
 			}
 		} catch (error) {
+			if (!begun) throw error;
 			const refusal = refusalOf(error);
-			if (!refusal) throw error;
-			throw new FsError(
-				refusal.code,
-				`${refusal.message}; the folder may be partly deleted`,
-			);
+			const message = `${why(error)}; the folder may be partly deleted`;
+			throw refusal
+				? new FsError(refusal.code, message)
+				: new HelperUnavailable(message);
 		}
 	}
 
@@ -733,28 +966,31 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 		const at = await client.lstat(path);
 		if (at.kind !== "dir") {
 			// a link goes, never what it points at
-			await client.remove(path);
+			await change(job, MAY_BE_DELETED, () => client.remove(path));
 		} else if (request.recursive === true) {
 			await removeTree(job, path);
 		} else {
-			await client.rmdir(path).catch(async (error: unknown) => {
-				if (error instanceof SftpStatusError) {
-					const left = await client
-						.readdir(path, { maxEntries: 1 })
-						.catch(without(undefined));
-					if (left && (!left.complete || left.entries.length > 0))
-						throw new FsError("NOT_EMPTY", "The folder is not empty");
-				}
-				throw error;
-			});
+			await change(job, MAY_BE_DELETED, () =>
+				client.rmdir(path).catch(async (error: unknown) => {
+					if (error instanceof SftpStatusError) {
+						const left = await client
+							.readdir(path, { maxEntries: 1 })
+							.catch(without(undefined));
+						if (left && (!left.complete || left.entries.length > 0))
+							throw new FsError("NOT_EMPTY", "The folder is not empty");
+					}
+					throw error;
+				}),
+			);
 		}
 		return { result: {} };
 	}
 
 	async function upload(
-		{ client, input, signal, stored }: Job,
+		job: Job,
 		request: Extract<HelperRequest, { op: "upload" }>,
 	): Promise<Answer> {
+		const { client, input, signal, stored } = job;
 		const dir = checkPath(request.dir);
 		const fileName = checkName(request.name);
 		const { size, maxBytes } = request;
@@ -770,13 +1006,13 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 			throw new FsError("IS_DIR", "A folder with that name exists");
 		if (existing && !overwrite) throw new FsError("EXISTS", "Already exists");
 		let target = dest;
-		let keep: number | undefined;
+		/** What is replaced. */
+		let replaced: SftpStat | undefined;
 		if (existing) {
 			// replacing a link replaces what it points at
 			if (existing.kind === "link") target = await linkTarget(client, dest);
-			const at = await client.stat(target);
-			assertRegular(at);
-			keep = modeOf(at);
+			replaced = await client.stat(target);
+			assertRegular(replaced);
 			if (!client.features.posixRename)
 				throw new FsError(
 					"UNSUPPORTED",
@@ -799,9 +1035,12 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 			await pipeline(
 				input,
 				count,
+				// owner, group and mode of what it replaces; a server that refuses the first two leaves the account's own
 				client.createWriteStream(tmp, {
 					exclusive: true,
-					mode: keep === undefined ? 0o666 : 0o600,
+					...(replaced
+						? { mode: 0o600, like: likeOf(replaced) }
+						: { mode: 0o666 }),
 				}),
 				{ signal },
 			);
@@ -811,14 +1050,14 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 					"The upload ended before all data came",
 				);
 			stored();
-			if (keep !== undefined) await client.chmod(tmp, keep);
-			signal.throwIfAborted();
 			const replace =
 				existing !== undefined || (overwrite && client.features.posixRename);
 			// looked at first: not every server refuses to rename over a file
 			if (!replace && (await find(client, target)))
 				throw new FsError("EXISTS", "Already exists");
-			await client.rename(tmp, target, { replace });
+			await change(job, MAY_BE_UPLOADED, () =>
+				client.rename(tmp, target, { replace }),
+			);
 		} catch (error) {
 			await discard(client, tmp);
 			throw error;
@@ -827,7 +1066,7 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 	}
 
 	async function download(
-		{ client }: Job,
+		{ client, signal }: Job,
 		request: Extract<HelperRequest, { op: "download" }>,
 	): Promise<Answer> {
 		const path = checkPath(request.path);
@@ -839,6 +1078,15 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 				? { start: 0, size: total }
 				: partOf(request.range, total);
 		const { start, size } = part ?? { start: 0, size: 0 };
+		// Opened before anything is answered; with nothing to send, one byte is asked for to that end.
+		const stream = client.createReadStream(
+			path,
+			size === 0
+				? { end: 0, maxBytes: 1 }
+				: { start, end: start + size - 1, maxBytes: size },
+		);
+		await firstAnswer(stream, signal);
+		if (size === 0) stream.destroy();
 		return {
 			result: {
 				size,
@@ -848,14 +1096,7 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 				mtime: mtimeOf(at),
 				name: path === "/" ? "" : basename(path),
 			},
-			body:
-				size === 0
-					? Buffer.alloc(0)
-					: client.createReadStream(path, {
-							start,
-							end: start + size - 1,
-							maxBytes: size,
-						}),
+			body: size === 0 ? Buffer.alloc(0) : stream,
 		};
 	}
 
@@ -943,6 +1184,7 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 		const stored = deferred<void>();
 		const header = deferred<HelperHeader>();
 		const stdin = isUpload ? heldInput(input, stored.promise) : input;
+		const state: CallState = {};
 		let answered = false;
 		const exited = lease(async (client) => {
 			stop.signal.throwIfAborted();
@@ -951,16 +1193,29 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 				signal: stop.signal,
 				input,
 				stored: () => stored.resolve(),
+				state,
 			});
 			answered = true;
 			header.resolve({ ok: true, result: reply.result });
 			if (reply.body instanceof Readable)
-				await pipeline(reply.body, body, { signal: stop.signal });
+				await pipeline(
+					reworded(
+						reply.body,
+						(error) => refusalOf(error) ?? unavailable(error),
+					),
+					body,
+					{ signal: stop.signal },
+				);
 			else body.end(reply.body);
 			return 0;
 		})
 			.catch((error: unknown) => {
-				const refusal = refusalOf(error);
+				// a pipe that was stopped says only that; why it was stopped says more
+				const cause =
+					error instanceof Error && error.name === "AbortError"
+						? (stop.signal.reason ?? error)
+						: error;
+				const refusal = refusalOf(cause);
 				if (!answered && refusal) {
 					answered = true;
 					header.resolve({
@@ -971,8 +1226,10 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 					body.end();
 				} else {
 					answered = true;
-					header.reject(unavailable(error));
-					body.destroy(error as Error);
+					const lost = unavailable(cause);
+					header.reject(lost);
+					// whoever reads the body logs its error: nothing of the server's may be in it
+					body.destroy(refusal ?? lost);
 				}
 				return 1;
 			})
@@ -981,6 +1238,9 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 				// a refused upload: nothing more is read from the request
 				if (isUpload) setImmediate(() => stdin.destroy());
 			});
+		const call = { stop, over: exited };
+		running.add(call);
+		void exited.finally(() => running.delete(call));
 		return {
 			header: header.promise,
 			body,
@@ -989,7 +1249,9 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 			abort() {
 				const reason = new HelperUnavailable("The call was stopped");
 				stop.abort(reason);
-				header.reject(reason);
+				header.reject(
+					state.doubt === undefined ? reason : new HelperUnsettled(state.doubt),
+				);
 				input.destroy();
 				body.destroy();
 			},
@@ -1012,9 +1274,27 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 				abort() {},
 			};
 		},
-		close() {
+		async close() {
 			closed = true;
-			return disconnect();
+			const reason = new HelperUnavailable(
+				`The connection to ${name} is closed`,
+			);
+			const left = [...running].map((call) => {
+				call.stop.abort(reason);
+				return call.over;
+			});
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			await Promise.race([
+				Promise.all(left),
+				new Promise((resolve) => {
+					timer = setTimeout(resolve, CLOSE_GRACE_MS);
+				}),
+			]);
+			clearTimeout(timer);
+			await disconnect();
+		},
+		renameServer(next) {
+			name = next;
 		},
 	};
 }

@@ -10,6 +10,7 @@ import { join } from "node:path";
 import {
 	createFakeSftpServer,
 	createHost,
+	type FakeSftpOptions,
 	type FakeSftpServer,
 	type RemoteExit,
 	type RemoteProcess,
@@ -45,8 +46,9 @@ let id = "";
 let ctx: Context;
 const fakes: FakeSftpServer[] = [];
 const refused = vi.fn();
+let fakeOptions: Omit<FakeSftpOptions, "root"> = {};
 const openSftp = vi.fn(async (_target: string): Promise<RemoteProcess> => {
-	const fake = createFakeSftpServer({ root: remote });
+	const fake = createFakeSftpServer({ root: remote, ...fakeOptions });
 	fakes.push(fake);
 	const exited = new Promise<RemoteExit>((resolve) => {
 		fake.io.stdout.once("close", () => resolve({ code: 0, stderr: "" }));
@@ -61,6 +63,7 @@ beforeEach(async () => {
 	writeFileSync(join(remote, "a.txt"), "of the server");
 	openSftp.mockClear();
 	refused.mockClear();
+	fakeOptions = {};
 	s = servers();
 	id = (await s.service.add(s.addInput(), WHO)).id;
 	files = new ServerFiles({
@@ -264,6 +267,52 @@ describe("the files router with a saved server", () => {
 		}
 		expect(openSftp).not.toHaveBeenCalled();
 		expect(existsSync(join(remote, "a.txt"))).toBe(true);
+	});
+
+	const shareOf = (copy: (source: FreezeSource, path: string) => unknown) => {
+		const shareFromFiles = vi.fn(async (source: FreezeSource, path: string) => {
+			await copy(source, path);
+			return {
+				state: "running" as const,
+				jobId: "j1",
+				copiedBytes: 0,
+				totalBytes: 1,
+			};
+		});
+		const drop = { devices: { touch: () => "d1" }, links: { shareFromFiles } };
+		const call = () =>
+			appRouter
+				.createCaller({
+					...ctx,
+					services: { ...ctx.services, drop: drop as never },
+				})
+				.drop.links.shareFromFiles({ path: "/a.txt", server: id });
+		return { call, shareFromFiles };
+	};
+
+	test("a share link needs Files on this network, like a download", async () => {
+		const policy = readPolicy(s.db);
+		policy.levels.files.lan = "hidden";
+		writePolicy(s.db, policy, "owner1", s.clock.now);
+		const share = shareOf(() => {});
+		await expect(share.call()).rejects.toMatchObject({ code: "FORBIDDEN" });
+		expect(share.shareFromFiles).not.toHaveBeenCalled();
+		expect(openSftp).not.toHaveBeenCalled();
+		expect(refused.mock.calls[0]?.slice(0, 2)).toEqual([
+			"files view",
+			"127.0.0.1",
+		]);
+	});
+
+	test("a share link of a file the account may not read says so", async () => {
+		fakeOptions = {
+			intercept: (req) => (req.type === 3 ? { code: 3 } : undefined),
+		};
+		const share = shareOf((source, path) => source.download(path));
+		await expect(share.call()).rejects.toMatchObject({
+			code: "FORBIDDEN",
+			message: "Permission denied for user",
+		});
 	});
 
 	test("a share link for a server's file copies it from the server, not the host's file of that name", async () => {

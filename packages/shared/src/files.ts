@@ -283,6 +283,11 @@ export const FileListResult = z.object({
 	entries: z.array(FileEntry),
 	/** More entries exist than `FILES.LIST_MAX_ENTRIES`. */
 	truncated: z.boolean(),
+	/**
+	 * Entries left out because their names cannot be shown or addressed (control characters, not UTF-8, the same name twice).
+	 * Only a saved server's listing says it.
+	 */
+	skipped: z.number().int().positive().optional(),
 });
 export type FileListResult = z.infer<typeof FileListResult>;
 

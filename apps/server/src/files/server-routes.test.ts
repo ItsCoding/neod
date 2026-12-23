@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	createFakeSftpServer,
+	type FakeSftpOptions,
 	type FakeSftpServer,
 	type RemoteExit,
 	type RemoteProcess,
@@ -42,8 +43,11 @@ let app: FastifyInstance;
 let id = "";
 const fakes: FakeSftpServer[] = [];
 const refusedAccess = vi.fn();
+let fakeOptions: Omit<FakeSftpOptions, "root"> = {};
+/** Every line Fastify's logger writes. */
+const logged: string[] = [];
 const openSftp = vi.fn(async (_target: string): Promise<RemoteProcess> => {
-	const fake = createFakeSftpServer({ root });
+	const fake = createFakeSftpServer({ root, ...fakeOptions });
 	fakes.push(fake);
 	const exited = new Promise<RemoteExit>((resolve) => {
 		fake.io.stdout.once("close", () => resolve({ code: 0, stderr: "" }));
@@ -77,6 +81,8 @@ beforeEach(async () => {
 	writeFileSync(join(root, "p.png"), "0123456789");
 	openSftp.mockClear();
 	refusedAccess.mockClear();
+	fakeOptions = {};
+	logged.length = 0;
 	s = servers();
 	id = (await s.service.add(s.addInput(), WHO)).id;
 	const session: TerminalSession = {
@@ -106,7 +112,9 @@ beforeEach(async () => {
 		driver: () => ({ openSftp }),
 		maxUploadBytes: 4096,
 	});
-	app = Fastify();
+	app = Fastify({
+		logger: { stream: { write: (line: string) => void logged.push(line) } },
+	});
 	registerFilesRoutes(
 		app,
 		{
@@ -181,6 +189,61 @@ const shells = (level: "hidden" | "view" | "full") => {
 };
 
 describe("a saved server over the HTTP routes", () => {
+	test("a file the account may not read is refused, and audited as not downloaded", async () => {
+		fakeOptions = {
+			intercept: (req) => (req.type === 3 ? { code: 3 } : undefined),
+		};
+		const asked = [
+			await get("download", { server: id, path: "/a.txt" }),
+			await get(
+				"preview",
+				{ server: id, path: "/p.png" },
+				{ "sec-fetch-dest": "image" },
+			),
+			await get(
+				"preview",
+				{ server: id, path: "/p.png" },
+				{ range: "bytes=0-5", "sec-fetch-dest": "image" },
+			),
+		];
+		for (const answer of asked) {
+			expect(answer.statusCode).toBe(403);
+			expect(answer.json()).toEqual({
+				error: "Permission denied for user",
+				code: "PERMISSION",
+			});
+			expect(answer.headers["content-disposition"]).toBeUndefined();
+		}
+		expect(filesAudit()).toEqual([
+			"files.download.failed server web-02:/a.txt",
+			"files.preview.failed server web-02:/p.png",
+			"files.preview.failed server web-02:/p.png",
+		]);
+	});
+
+	test("what a server says while a file is on its way reaches neither the answer nor the log", async () => {
+		const planted = "pw-PLANTED-7f3a9c";
+		writeFileSync(join(root, "big.bin"), Buffer.alloc(1024 * 1024, 1));
+		fakeOptions = {
+			intercept: (req) =>
+				req.type === 5 && "offset" in req && Number(req.offset) > 0
+					? { code: 4, message: planted }
+					: undefined,
+		};
+		const answer = await get("download", {
+			server: id,
+			path: "/big.bin",
+		}).then(
+			(r) => `${JSON.stringify(r.headers)} ${r.body}`,
+			(error: Error) => `${error.message} ${error.stack}`,
+		);
+		await vi.waitFor(() =>
+			expect(logged.join("")).toContain("The operation failed on web-02"),
+		);
+		expect(logged.join("")).not.toContain(planted);
+		expect(answer).not.toContain(planted);
+	});
+
 	test("download, preview with a range and upload, with no session", async () => {
 		const down = await get("download", { server: id, path: "/a.txt" });
 		expect(down.statusCode).toBe(200);

@@ -1,5 +1,6 @@
 import {
 	chmodSync,
+	chownSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
@@ -38,7 +39,11 @@ import {
 	NeoError,
 } from "@neo/shared";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { FilesFailure, FilesService } from "./service.js";
+import {
+	FilesFailure,
+	FilesService,
+	type FilesServiceOptions,
+} from "./service.js";
 import {
 	createSftpExecutor,
 	type SftpExecutor,
@@ -72,6 +77,7 @@ function setup(
 	over: {
 		fake?: Omit<FakeSftpOptions, "root">;
 		executor?: Partial<SftpExecutorOptions>;
+		service?: Partial<FilesServiceOptions>;
 	} = {},
 ) {
 	const root = mkdtempSync(join(tmpdir(), "neo-sftp-exec-"));
@@ -97,6 +103,7 @@ function setup(
 		maxUploadBytes: 64 * 1024 * 1024,
 		maxQuick: 4,
 		maxTransfers: 2,
+		...over.service,
 	});
 	cleanup.push(async () => {
 		await executor.close();
@@ -234,13 +241,23 @@ describe("looking at a server's files", () => {
 		});
 	});
 
-	test("names that cannot be shown are left out and the listing says it is not whole", async () => {
+	test("names that cannot be shown are left out and counted", async () => {
 		const t = setup();
 		t.file("dir/good");
 		t.file("dir/new\nline");
 		const listing = await t.service.list("/dir");
 		expect(listing.entries.map((e) => e.name)).toEqual(["good"]);
+		// not "there are more than are shown": the listing was not too long
+		expect(listing.truncated).toBe(false);
+		expect(FileListResult.parse(listing).skipped).toBe(1);
+	});
+
+	test("a listing that is too long says so, and counts no name as left out", async () => {
+		const t = setup({ fake: { hostile: { mode: "endless-readdir" } } });
+		t.file("dir/a");
+		const listing = FileListResult.parse(await t.service.list("/dir"));
 		expect(listing.truncated).toBe(true);
+		expect(listing.skipped).toBeUndefined();
 	});
 
 	test("a listing of a file, and of nothing", async () => {
@@ -592,7 +609,7 @@ describe("deleting", () => {
 		t.file("tree/sub/new\nline");
 		const before = t.all();
 		expect(await messageOf(t.service.remove("/tree", true))).toContain(
-			"sub holds names that cannot be handled",
+			"A folder inside tree holds names that cannot be handled",
 		);
 		expect(t.all()).toEqual(before);
 	});
@@ -604,7 +621,7 @@ describe("deleting", () => {
 		t.file("tree/mnt/on-another-disk");
 		const before = t.all();
 		expect(await messageOf(t.service.remove("/tree", true))).toContain(
-			"mnt is another file system",
+			"A folder inside tree is another file system",
 		);
 		expect(await messageOf(t.service.remove("/tree/mnt", true))).toContain(
 			"mnt is another file system",
@@ -931,4 +948,709 @@ describe("a server that lies, stalls or drops", () => {
 		},
 		30_000,
 	);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// What a server says, what a save leaves behind, what happens after an answer
+
+/** The request types of SFTP 3, for a server that misbehaves at one of them. */
+const FXP = {
+	OPEN: 3,
+	CLOSE: 4,
+	READ: 5,
+	WRITE: 6,
+	LSTAT: 7,
+	SETSTAT: 9,
+	OPENDIR: 11,
+	READDIR: 12,
+	REMOVE: 13,
+	MKDIR: 14,
+	RMDIR: 15,
+	REALPATH: 16,
+	STAT: 17,
+	RENAME: 18,
+	READLINK: 19,
+	EXTENDED: 200,
+} as const;
+type Request = Parameters<NonNullable<FakeSftpOptions["intercept"]>>[0];
+const isExtended = (req: Request, name: string) =>
+	"name" in req && req.name.startsWith(name);
+const opensToWrite = (req: Request) =>
+	req.type === FXP.OPEN && "pflags" in req && (req.pflags & 2) !== 0;
+const opensToRead = (req: Request) =>
+	req.type === FXP.OPEN && "pflags" in req && (req.pflags & 2) === 0;
+const offsetOf = (req: Request) => ("offset" in req ? Number(req.offset) : 0);
+
+function gate() {
+	let open!: () => void;
+	const shut = new Promise<void>((resolve) => {
+		open = resolve;
+	});
+	return { shut, open };
+}
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const tokenFor = async (t: ReturnType<typeof setup>, path: string) => {
+	const read = await t.service.read(path);
+	if (read.kind !== "text") throw new Error("text expected");
+	return read.token;
+};
+const errorOf = async (call: Promise<unknown>): Promise<Error> => {
+	const error = await call.then(
+		() => undefined,
+		(e: unknown) => e,
+	);
+	expect(error).toBeInstanceOf(Error);
+	return error as Error;
+};
+
+describe("a server's own words", () => {
+	const PLANTED = "pw-PLANTED-7f3a9c";
+
+	test.each([1, 2, 3, 4, 5, 6, 8, 77])(
+		"status %i with a text: the text is in no answer and no error, whichever request it answers",
+		async (code) => {
+			let refused = 0;
+			const t = setup({
+				fake: {
+					intercept: (req) =>
+						req.type === refused ? { code, message: PLANTED } : undefined,
+				},
+			});
+			const seed = () => {
+				for (const name of readdirSync(t.root))
+					rmSync(t.at(name), { recursive: true, force: true });
+				t.file("a", "text");
+				t.file("tree/sub/x");
+				symlinkSync("a", t.at("l"));
+			};
+			const calls: Array<() => Promise<unknown>> = [
+				() => t.service.home(),
+				() => t.service.list("/"),
+				() => t.service.stat("/l"),
+				() => t.service.info("/a"),
+				() => t.service.statfs("/"),
+				() => t.service.read("/l"),
+				() =>
+					t.service.save({
+						path: "/l",
+						content: "new",
+						token: "",
+						force: true,
+					}),
+				() => t.service.create("/dir", "dir"),
+				() => t.service.create("/file", "file"),
+				() => t.service.rename("/a", "/b"),
+				() => t.service.remove("/tree", true),
+				() => t.service.remove("/tree", false),
+				() => t.service.remove("/a", false),
+				() => t.upload("up", "data"),
+				() => t.upload("a", "data", { overwrite: true }),
+				() => t.download("/a"),
+				async () => {
+					const got = await t.service.preview("/a", null);
+					await bytesOf(got.body);
+				},
+			];
+			const said: string[] = [];
+			for (const type of Object.values(FXP)) {
+				for (const call of calls) {
+					refused = 0;
+					seed();
+					refused = type;
+					await call().then(
+						(answer) => said.push(JSON.stringify(answer) ?? ""),
+						(error: Error) => said.push(`${error.message}\n${error.stack}`),
+					);
+				}
+			}
+			expect(said.filter((text) => text.includes(PLANTED))).toEqual([]);
+		},
+		60_000,
+	);
+
+	test("a server that says it cannot do something is told of in neod's words", async () => {
+		const t = setup({
+			fake: { intercept: () => ({ code: 8, message: PLANTED }) },
+		});
+		const error = await errorOf(t.service.list("/"));
+		expect(error.message).toBe("web-02 does not support that");
+		expect((error as FilesFailure).filesCode).toBe("UNSUPPORTED");
+	});
+
+	test("a refusal in the middle of a download ends it with neod's own sentence", async () => {
+		const t = setup({
+			fake: {
+				intercept: (req) =>
+					req.type === FXP.READ && offsetOf(req) > 0
+						? { code: 4, message: PLANTED }
+						: undefined,
+			},
+		});
+		t.file("big", pattern(1024 * 1024));
+		for (const open of [
+			() => t.service.download("/big"),
+			() => t.service.preview("/big", null),
+		]) {
+			const got = await open();
+			const error = await errorOf(bytesOf(got.body));
+			got.done();
+			expect(error.message).toBe("The operation failed on web-02");
+			expect(
+				`${error.stack} ${JSON.stringify(error)} ${String(error.cause)}`,
+			).not.toContain(PLANTED);
+		}
+	});
+
+	test("the name of a folder the server made up is in no message", async () => {
+		const t = setup({ fake: { fsidOf: (p) => (p.endsWith("9c") ? 7 : 1) } });
+		t.file(`tree/${PLANTED}/a`);
+		expect((await errorOf(t.service.remove("/tree", true))).message).toBe(
+			"A folder inside tree is another file system (a mount point), so nothing was deleted",
+		);
+		rmSync(t.at("tree"), { recursive: true });
+		t.file(`tree/${PLANTED}x/new\nline`);
+		expect(
+			(await errorOf(t.service.remove("/tree", true))).message,
+		).not.toContain(PLANTED);
+	});
+});
+
+describe("a save that cannot replace the file whole", () => {
+	/** Each way into writing in place, and the moment after neod looked at the file at which somebody else changes it. */
+	const ways: Array<
+		[string, (change: () => void) => Omit<FakeSftpOptions, "root">]
+	> = [
+		[
+			"the file has another group",
+			(change) => ({
+				ownerOf: (p) => (p === "/a" ? { gid: 4242 } : undefined),
+				intercept: (req) => {
+					if (isExtended(req, "fsync")) change();
+					if (req.type === FXP.SETSTAT && "attrs" in req && req.attrs.gid)
+						return { code: 3 };
+					return undefined;
+				},
+			}),
+		],
+		[
+			"the folder is closed",
+			(change) => ({
+				intercept: (req) => {
+					if (!("path" in req) || !String(req.path).includes(".neo-save-"))
+						return undefined;
+					change();
+					return { code: 3 };
+				},
+			}),
+		],
+		[
+			"the server cannot rename over a file",
+			(change) => ({
+				extensions: { posixRename: false },
+				intercept: (req) => {
+					if (req.type === FXP.CLOSE) change();
+					return undefined;
+				},
+			}),
+		],
+	];
+
+	test.each(ways)(
+		"%s: a change made meanwhile is a conflict, not written over",
+		async (_why, fake) => {
+			// armed for one change, which comes while neod is at work and not before it looked
+			let armed = false;
+			const t = setup({
+				fake: fake(() => {
+					if (!armed) return;
+					armed = false;
+					writeFileSync(t.at("a"), "somebody else's");
+				}),
+			});
+			t.file("a", "one");
+			const token = await tokenFor(t, "/a");
+			armed = true;
+			const answer = await t.service.save({
+				path: "/a",
+				content: "two",
+				token,
+			});
+			expect(answer).toMatchObject({ status: "conflict", reason: "modified" });
+			expect(readFileSync(t.at("a"), "utf8")).toBe("somebody else's");
+			expect(leftovers(t.all())).toEqual([]);
+			// forced, it is written over what is there now
+			expect(
+				await t.service.save({
+					path: "/a",
+					content: "two",
+					token,
+					force: true,
+				}),
+			).toMatchObject({ status: "saved", atomic: false });
+			expect(readFileSync(t.at("a"), "utf8")).toBe("two");
+		},
+	);
+
+	const inPlace = (
+		intercept: NonNullable<FakeSftpOptions["intercept"]>,
+	): Omit<FakeSftpOptions, "root"> => ({
+		extensions: { posixRename: false },
+		intercept,
+	});
+	const HALF =
+		"The file on web-02 may be incomplete now: keep your text (do not reload the file) and save it again.";
+
+	test.each([
+		[
+			"the connection drops",
+			"drop" as const,
+			`The connection to web-02 dropped. ${HALF}`,
+		],
+		[
+			"the disk is full",
+			{ code: 4, message: "Failure" },
+			`The operation failed on web-02. ${HALF}`,
+		],
+	])(
+		"%s while it writes: the answer says the file may be incomplete",
+		async (_why, does, message) => {
+			let arm = false;
+			const t = setup({
+				fake: inPlace((req) =>
+					arm && req.type === FXP.WRITE && offsetOf(req) > 0 ? does : undefined,
+				),
+			});
+			t.file("a", "x".repeat(500_000));
+			const token = await tokenFor(t, "/a");
+			arm = true;
+			const error = await errorOf(
+				t.service.save({ path: "/a", content: "y".repeat(500_000), token }),
+			);
+			expect(error.message).toBe(message);
+		},
+	);
+
+	test("refused before anything was written: just the refusal, and the file is whole", async () => {
+		const t = setup({
+			fake: inPlace((req) => (opensToWrite(req) ? { code: 3 } : undefined)),
+		});
+		t.file("a", "one");
+		const token = await tokenFor(t, "/a");
+		const error = await errorOf(
+			t.service.save({ path: "/a", content: "two", token }),
+		);
+		expect(error.message).toBe("Permission denied for user");
+		expect(readFileSync(t.at("a"), "utf8")).toBe("one");
+	});
+
+	test("saved, but the server is gone before it says how: the answer says it was saved", async () => {
+		let flushed = false;
+		const t = setup({
+			fake: inPlace((req) => {
+				if (isExtended(req, "fsync")) flushed = true;
+				return flushed && req.type === FXP.STAT ? "drop" : undefined;
+			}),
+		});
+		t.file("a", "one");
+		const token = await tokenFor(t, "/a");
+		const error = await errorOf(
+			t.service.save({ path: "/a", content: "two", token }),
+		);
+		expect(error.message).toBe(
+			"The connection to web-02 dropped. The file was saved: reload it before you change it again.",
+		);
+		expect(readFileSync(t.at("a"), "utf8")).toBe("two");
+	});
+
+	test("the connection drops as the new file is moved into place: it may or may not be saved", async () => {
+		const t = setup({
+			fake: {
+				intercept: (req) =>
+					isExtended(req, "posix-rename") ? "drop" : undefined,
+			},
+		});
+		t.file("a", "one");
+		const token = await tokenFor(t, "/a");
+		const error = await errorOf(
+			t.service.save({ path: "/a", content: "two", token }),
+		);
+		expect(error.message).toBe(
+			"The connection to web-02 dropped. The file may or may not have been saved: look at it before you save again.",
+		);
+	});
+
+	// needs an account with a second group (a change of group neod may make)
+	const second = process
+		.getgroups?.()
+		.find((group) => group !== process.getgid?.());
+
+	test.skipIf(second === undefined)(
+		"a file of another group of the account is replaced whole and keeps the group",
+		async () => {
+			const t = setup();
+			t.file("a", "one");
+			chownSync(t.at("a"), -1, second as number);
+			const saved = await t.service.save({
+				path: "/a",
+				content: "two",
+				token: await tokenFor(t, "/a"),
+			});
+			expect(saved).toMatchObject({ status: "saved", atomic: true });
+			expect(statSync(t.at("a")).gid).toBe(second);
+			await t.upload("a", "three", { overwrite: true });
+			expect(statSync(t.at("a")).gid).toBe(second);
+		},
+	);
+
+	test("an upload over a file of another group asks for that group, and goes on when refused", async () => {
+		const t = setup({
+			fake: {
+				ownerOf: (p) => (p === "/a" ? { gid: 4242 } : undefined),
+				intercept: (req) =>
+					req.type === FXP.SETSTAT && "attrs" in req && req.attrs.gid
+						? { code: 3 }
+						: undefined,
+			},
+		});
+		t.file("a", "old");
+		await t.upload("a", "new", { overwrite: true });
+		expect(readFileSync(t.at("a"), "utf8")).toBe("new");
+		expect(
+			t
+				.requests()
+				.flatMap((r) => ("attrs" in r && r.attrs.gid ? [r.attrs] : [])),
+		).toEqual([{ uid: statSync(t.at("a")).uid, gid: 4242 }]);
+	});
+});
+
+describe("after a call was answered as timed out", () => {
+	const LATE = "web-02 did not answer in time";
+	const quick = {
+		quickTimeoutMs: 60,
+		removeTimeoutMs: 60,
+		writeTimeoutMs: 60,
+		uploadAnswerMs: 60,
+	};
+
+	test.each([
+		[
+			"a save",
+			(req: Request) => req.type === FXP.LSTAT,
+			(t: ReturnType<typeof setup>) =>
+				t.service.save({ path: "/a", content: "two", token: "", force: true }),
+		],
+		[
+			"a rename",
+			(req: Request) => req.type === FXP.LSTAT,
+			(t: ReturnType<typeof setup>) => t.service.rename("/a", "/b"),
+		],
+		[
+			"a delete",
+			(req: Request) => req.type === FXP.LSTAT,
+			(t: ReturnType<typeof setup>) => t.service.remove("/a", false),
+		],
+		[
+			"a delete of an empty folder",
+			(req: Request) => req.type === FXP.LSTAT,
+			(t: ReturnType<typeof setup>) => t.service.remove("/empty", false),
+		],
+		[
+			"a delete of a folder",
+			(req: Request) => req.type === FXP.READDIR,
+			(t: ReturnType<typeof setup>) => t.service.remove("/tree", true),
+		],
+	])("%s that had not changed anything yet does not", async (_w, at, call) => {
+		const held = gate();
+		let armed = true;
+		const t = setup({
+			fake: {
+				intercept: (req) => {
+					if (!armed || !at(req)) return undefined;
+					armed = false;
+					return held.shut;
+				},
+			},
+			service: quick,
+		});
+		t.file("a", "one");
+		t.file("tree/x");
+		mkdirSync(t.at("empty"));
+		const before = t.all();
+		expect((await errorOf(call(t))).message).toBe(LATE);
+		held.open();
+		await pause(150);
+		expect(t.all()).toEqual(before);
+		expect(readFileSync(t.at("a"), "utf8")).toBe("one");
+	});
+
+	test.each(["dir", "file"] as const)(
+		"a new %s is not made when the connection took too long",
+		async (kind) => {
+			const held = gate();
+			const t = setup({ service: quick });
+			const open =
+				t.open.getMockImplementation() as () => Promise<RemoteProcess>;
+			t.open.mockImplementation(async () => {
+				await held.shut;
+				return open();
+			});
+			expect((await errorOf(t.service.create("/new", kind))).message).toBe(
+				LATE,
+			);
+			held.open();
+			await pause(150);
+			expect(t.all()).toEqual([]);
+		},
+	);
+
+	test.each([
+		[
+			"a new folder",
+			(req: Request) => req.type === FXP.MKDIR,
+			(t: ReturnType<typeof setup>) => t.service.create("/new", "dir"),
+			"It may still be made: look before you try again.",
+		],
+		[
+			"a rename",
+			(req: Request) => req.type === FXP.RENAME,
+			(t: ReturnType<typeof setup>) => t.service.rename("/a", "/b"),
+			"It may still be renamed: look before you try again.",
+		],
+		[
+			"a delete",
+			(req: Request) => req.type === FXP.REMOVE,
+			(t: ReturnType<typeof setup>) => t.service.remove("/a", false),
+			"It may still be deleted: look before you try again.",
+		],
+		[
+			"a save",
+			(req: Request) => isExtended(req, "posix-rename"),
+			(t: ReturnType<typeof setup>) =>
+				t.service.save({ path: "/a", content: "two", token: "", force: true }),
+			"The file may or may not have been saved: look at it before you save again.",
+		],
+		[
+			"an upload",
+			(req: Request) => req.type === FXP.RENAME,
+			(t: ReturnType<typeof setup>) => t.upload("new", "data"),
+			"It may or may not have been uploaded: look in the folder before you try again.",
+		],
+	])(
+		"%s that was asked for and not answered says it may still happen",
+		async (_w, at, call, doubt) => {
+			const held = gate();
+			const t = setup({
+				fake: { intercept: (req) => (at(req) ? held.shut : undefined) },
+				service: quick,
+			});
+			t.file("a", "one");
+			expect((await errorOf(call(t))).message).toBe(`${LATE}. ${doubt}`);
+			held.open();
+			await pause(50);
+		},
+	);
+
+	test("a save that is still writing in place says so, and the next save waits for it", async () => {
+		const held = gate();
+		let armed = false;
+		const t = setup({
+			fake: {
+				extensions: { posixRename: false },
+				intercept: (req) => {
+					if (!armed || req.type !== FXP.WRITE) return undefined;
+					armed = false;
+					return held.shut;
+				},
+			},
+			service: { writeTimeoutMs: 300 },
+		});
+		t.file("a", "one");
+		armed = true;
+		const save = (content: string) =>
+			t.service.save({ path: "/a", content, token: "", force: true });
+		expect((await errorOf(save("older"))).message).toBe(
+			`${LATE}. The save is still going on and may be completed: keep your text and look at the file before you save again.`,
+		);
+		const next = save("newer");
+		await pause(60);
+		held.open();
+		await next;
+		await pause(60);
+		expect(readFileSync(t.at("a"), "utf8")).toBe("newer");
+	});
+
+	test("a save has longer than a quick call", async () => {
+		let armed = true;
+		const t = setup({
+			fake: {
+				intercept: (req) => {
+					if (!armed || req.type !== FXP.LSTAT) return undefined;
+					armed = false;
+					return pause(200) as Promise<void>;
+				},
+			},
+			service: { quickTimeoutMs: 60, writeTimeoutMs: 2000 },
+		});
+		t.file("a", "one");
+		expect(
+			await t.service.save({
+				path: "/a",
+				content: "two",
+				token: "",
+				force: true,
+			}),
+		).toMatchObject({ status: "saved" });
+	});
+});
+
+describe("a delete that is cut", () => {
+	const folders = (t: ReturnType<typeof setup>) => {
+		for (let i = 0; i < 20; i++) t.file(`tree/d${i}/x`);
+	};
+	const after = (count: number, does: "drop" | Promise<void>) => {
+		let removed = 0;
+		return (req: Request) =>
+			req.type === FXP.REMOVE && ++removed > count ? does : undefined;
+	};
+
+	test("by a lost connection says that part of the folder may be gone", async () => {
+		const t = setup({ fake: { intercept: after(1, "drop") } });
+		folders(t);
+		expect((await errorOf(t.service.remove("/tree", true))).message).toBe(
+			"The connection to web-02 dropped; the folder may be partly deleted",
+		);
+	});
+
+	test("by its time limit says so too, and deletes no more", async () => {
+		const held = gate();
+		const t = setup({
+			fake: { intercept: after(1, held.shut) },
+			service: { removeTimeoutMs: 100 },
+		});
+		folders(t);
+		expect((await errorOf(t.service.remove("/tree", true))).message).toBe(
+			"web-02 did not answer in time. The folder may be partly deleted.",
+		);
+		const left = t.all().length;
+		held.open();
+		await pause(150);
+		// the one request that was on its way may have been done
+		expect(t.all().length).toBeGreaterThanOrEqual(left - 1);
+	});
+});
+
+describe("a file that may not be read", () => {
+	const unreadable = () =>
+		setup({
+			fake: {
+				intercept: (req) =>
+					opensToRead(req)
+						? { code: 3, message: "Permission denied" }
+						: undefined,
+			},
+		});
+
+	test.each([
+		["a download", (t: ReturnType<typeof setup>) => t.service.download("/a")],
+		[
+			"a preview",
+			(t: ReturnType<typeof setup>) => t.service.preview("/a", null),
+		],
+		[
+			"a range",
+			(t: ReturnType<typeof setup>) =>
+				t.service.preview("/a", { start: 1, end: 2 }),
+		],
+		[
+			"a range outside the file",
+			(t: ReturnType<typeof setup>) =>
+				t.service.preview("/a", { start: 100, end: null }),
+		],
+		[
+			"a download of an empty file",
+			(t: ReturnType<typeof setup>) => t.service.download("/empty"),
+		],
+		["the editor", (t: ReturnType<typeof setup>) => t.service.read("/a")],
+		[
+			"the editor on an empty file",
+			(t: ReturnType<typeof setup>) => t.service.read("/empty"),
+		],
+		[
+			"the editor on a file too large for it",
+			(t: ReturnType<typeof setup>) => t.service.read("/large"),
+		],
+	])("%s is refused before anything is answered", async (_what, call) => {
+		const t = unreadable();
+		t.file("a", "secret");
+		t.file("empty", "");
+		t.file("large", Buffer.alloc(3 * 1024 * 1024, "a"));
+		const error = await errorOf(call(t));
+		expect(error.message).toBe("Permission denied for user");
+		expect((error as FilesFailure).filesCode).toBe("PERMISSION");
+		await vi.waitFor(() => expect(t.servers[0]?.stats.openHandles).toBe(0));
+	});
+
+	test("one whose first bytes the server will not give is refused the same way", async () => {
+		const t = setup({
+			fake: {
+				intercept: (req) => (req.type === FXP.READ ? { code: 3 } : undefined),
+			},
+		});
+		t.file("a", "secret");
+		expect(await codeOf(t.service.download("/a"))).toBe("PERMISSION");
+	});
+
+	test("an empty file that may be read is downloaded", async () => {
+		const t = setup();
+		t.file("empty", "");
+		expect(await t.download("/empty")).toEqual(Buffer.alloc(0));
+	});
+});
+
+describe("a connection that ends under a call", () => {
+	test("one that broke while it was opened is not kept", async () => {
+		const t = setup();
+		const open = t.open.getMockImplementation() as () => Promise<RemoteProcess>;
+		t.open.mockImplementationOnce(async () => {
+			const remote = await open();
+			const stdout = new PassThrough();
+			let chunks = 0;
+			remote.stdout.on("data", (chunk: Buffer) => {
+				// the second answer is the one about the limits: an answer nobody asked for comes with it
+				const stray = Buffer.from([
+					0, 0, 0, 17, 101, 0, 0, 39, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+				]);
+				stdout.write(++chunks === 2 ? Buffer.concat([chunk, stray]) : chunk);
+			});
+			return { ...remote, stdout };
+		});
+		await errorOf(t.service.list("/"));
+		await t.service.list("/");
+		expect(t.open).toHaveBeenCalledTimes(2);
+	});
+
+	test("an upload whose browser has stalled ends with it", async () => {
+		const t = setup();
+		const stream = new PassThrough();
+		const uploading = t.upload("a", "", { size: 1024 * 1024, stream });
+		uploading.catch(() => {});
+		stream.write(Buffer.alloc(100_000));
+		await vi.waitFor(() => expect(leftovers(t.all())).toHaveLength(1));
+		t.servers[0]?.close();
+		expect((await errorOf(uploading)).message).toContain("web-02");
+	}, 3000);
+
+	test("closing during an upload takes its part file away first", async () => {
+		const t = setup({ fake: { latencyMs: 5 } });
+		const stream = new PassThrough();
+		const uploading = t.upload("a", "", { size: 1024 * 1024, stream });
+		uploading.catch(() => {});
+		stream.write(Buffer.alloc(100_000));
+		await vi.waitFor(() => expect(leftovers(t.all())).toHaveLength(1));
+		await t.executor.close();
+		expect(t.all()).toEqual([]);
+		expect((await errorOf(uploading)).message).toBe(
+			"The connection to web-02 is closed",
+		);
+	});
 });
