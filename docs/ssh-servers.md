@@ -77,7 +77,8 @@ tabs reloaded at once, say), and not again after that.
 **30 seconds for each login.** A login with a saved password has 30 seconds from the moment the server was given the password.
 After that neod ends the connection and marks the password, as it cannot know what the server would have said; it is not tried
 again until you say so. A connection whose server never asks for the password is ended after 30 seconds without a mark, and the
-next one that waits may try. Behind a jump host with a saved password, each of the two logins has its own 30 seconds.
+next one that waits may try. Behind a jump host with a saved password, each of the two logins has its own 30 seconds, and a
+server there that does not answer is reported after 45 seconds.
 
 Once the login was taken, nothing that comes later marks it: a command that hangs, a session that drops, or a server behind a
 jump host that is switched off. So a jump host that stands still during its own login is marked, and one that let neod in is not.

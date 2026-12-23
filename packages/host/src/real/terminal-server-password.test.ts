@@ -1592,6 +1592,17 @@ describe("waiting for another sign-in", () => {
 		expect(said[0]).toContain("asks to change the password");
 	}, 30_000);
 
+	test("behind a jump host with a password, the jump's login has its whole 30 seconds", async () => {
+		// a second of 200 ms: 7 of them to connect, then 28 of the 30 its login may take
+		const { driver, reports } = fixture({
+			jump: { handshake: 1_400, slow: 5_600 },
+			second: 200,
+			loginLimitMs: 6_000,
+		});
+		await driver.list(TARGET);
+		expect(refusals(reports)).toEqual([]);
+	}, 60_000);
+
 	test("a jump host and the server behind it each have their own: the jump's login lets the others go on", async () => {
 		const other: ServerEndpoint = jumped({
 			address: "192.168.1.51",

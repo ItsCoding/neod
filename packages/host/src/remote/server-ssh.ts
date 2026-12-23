@@ -229,11 +229,14 @@ function optionsOf(block: HostBlock): SshOption[] {
 	const algorithms = hostKeyAlgorithmsOf(block.hostKey);
 	if (algorithms) options.set("HostKeyAlgorithms", algorithms);
 	// the outer ssh starts first: with the jump's 10 s it would give up before a silent jump host is named (below `runSsh`'s 15 s).
-	// A jump host with a saved password may take its whole sign-in limit, and this clock runs all that time.
+	// A jump host with a saved password may take its whole sign-in limit, and this clock runs all that time: on top come the
+	// jump's connect before the question (its 10 s) and the server's banner after it (5 s).
 	if (block.behindJump)
 		options.set(
 			"ConnectTimeout",
-			block.behindJump === "password" ? String(LOGIN_LIMIT_MS / 1000) : "13",
+			block.behindJump === "password"
+				? String((LOGIN_LIMIT_MS * BEHIND_PASSWORD_JUMP) / 1000)
+				: "13",
 		);
 	if (block.mode === "probe") {
 		options.set("StrictHostKeyChecking", "accept-new");
@@ -394,9 +397,15 @@ export function serverSshEnv(
 
 /**
  * How long each hop of a sign-in with a saved password may take (design D5b), from the moment it was given its password; one
- * that is never asked for it, from the start, or behind a jump host from that one's login.
+ * that is never asked for it, from the start.
  */
 export const LOGIN_LIMIT_MS = 30_000;
+/**
+ * Behind a jump host with a saved password, ssh's own limit for the server is this much of `LOGIN_LIMIT_MS` (45 s). A server
+ * that was not asked for its password yet gets the same from neod, counted from the jump's login and so ending later: a server
+ * that does not answer is then ssh's to tell.
+ */
+const BEHIND_PASSWORD_JUMP = 1.5;
 /** How often the mark of a login that is under way is looked for. */
 const MARK_POLL_MS = 100;
 
@@ -440,7 +449,8 @@ function watchSignIn(
 			if (signing.length === 0) return;
 			const since: Partial<Record<Hop, number>> = { jump: Date.now() };
 			// a server behind a jump host with a saved password can be asked only after that one's login
-			if (!signing.some(({ hop }) => hop === "jump")) since.dest = since.jump;
+			const behind = signing.some(({ hop }) => hop === "jump");
+			if (!behind) since.dest = since.jump;
 			const handed = new Set<Hop>();
 			timer = setInterval(() => {
 				const now = Date.now();
@@ -458,7 +468,9 @@ function watchSignIn(
 						handed.add(hop);
 						since[hop] = now;
 					}
-					if (now - (since[hop] ?? now) >= loginLimitMs) overdue = true;
+					const unasked = hop === "dest" && behind && !handed.has(hop);
+					const limit = loginLimitMs * (unasked ? BEHIND_PASSWORD_JUMP : 1);
+					if (now - (since[hop] ?? now) >= limit) overdue = true;
 					return true;
 				});
 				if (signing.length > 0 && !overdue) return;
