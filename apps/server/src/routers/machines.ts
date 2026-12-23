@@ -565,16 +565,34 @@ export const machinesRouter = router({
 			const moves = movesOf(ctx);
 			const name =
 				moves.deps.machines.originals.get(input.uuid)?.name ?? input.uuid;
-			const done = await settleStuckMove(moves.deps, {
-				uuid: input.uuid,
-				lost: input.lost,
-			});
-			auditMachine(
-				ctx,
-				`machine.move.settle${input.lost ? ` lost=${input.lost}` : ""}`,
-				name,
-			);
-			return done;
+			// The attempt is audited before anything is done, with the choice; the outcome (what was done, or why not) gets its own line.
+			const action = `machine.move.settle choice=${input.choice}${input.lost ? ` lost=${input.lost}` : ""}`;
+			const actor = auditActor(ctx);
+			const line = (suffix: string, extra: Record<string, unknown>) =>
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...actor,
+					action: `${action}${suffix}`,
+					target: name,
+					ip: ctx.ip,
+					detail: { ...actor.detail, uuid: input.uuid, ...extra },
+				});
+			line("", {});
+			try {
+				const done = await settleStuckMove(moves.deps, {
+					uuid: input.uuid,
+					lost: input.lost,
+					choice: input.choice,
+					seen: input.seen,
+				});
+				line(" done", { will: done.message.slice(0, 600) });
+				return { message: done.message };
+			} catch (error) {
+				line(" failed", {
+					code: error instanceof NeoError ? error.code : "INTERNAL",
+					why: (error instanceof Error ? error.message : "?").slice(0, 300),
+				});
+				throw error;
+			}
 		}),
 
 	/** The originals that moves keep on the box a machine came from, with where each machine lives now. */

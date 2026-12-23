@@ -5,14 +5,19 @@ import {
 	type VmDriver,
 	vmOn,
 } from "@neo/host";
-import { type BoxId, type MoveSettlePlan, NeoError } from "@neo/shared";
+import {
+	type BoxId,
+	type MoveSettlePlan,
+	NeoError,
+	type SettleChoiceId,
+} from "@neo/shared";
 import type { AwayWait } from "../jobs/kinds/on-box.js";
 import type { JobService } from "../jobs/service.js";
 import { holdUntilEnded } from "./create-claims.js";
 import { boxNeed } from "./guard.js";
 import { type MoveDeps, moveChecks } from "./move.js";
 import { deleteOriginal, type MoveEnv, type MoveSide } from "./move-ops.js";
-import { planSettle, settleMove } from "./move-settle.js";
+import { planSettle, type SettleSubject, settleMove } from "./move-settle.js";
 import type { OriginalRow } from "./originals.js";
 import type { MachineService } from "./service.js";
 
@@ -28,6 +33,8 @@ export interface MoveStartDeps extends MoveDeps {
 	boxLabel(box: BoxId): string;
 	awayWait?: AwayWait;
 	log(line: string): void;
+	/** Whether the recovery lists the move as stuck (it cannot finish it by itself); only such a move is settled, or a machine on two boxes. */
+	stuck?(uuid: string): boolean;
 }
 
 /** The two sides of a move for the facts: the driver and the helper of each box. */
@@ -55,7 +62,10 @@ export function envFor(
 		awayWait: deps.awayWait,
 		log: deps.log,
 		...(isCompositeVm(vm)
-			? { forgetKnown: (box: BoxId, name: string) => vm.forgetKnown(box, name) }
+			? {
+					forgetKnown: (box: BoxId, machine: { name: string; uuid: string }) =>
+						vm.forgetKnown(box, machine),
+				}
 			: {}),
 	};
 }
@@ -212,52 +222,97 @@ const offlineOf =
 	(box: BoxId): boolean =>
 		box !== "local" && !deps.box(box)?.online;
 
-function stuckRow(deps: MoveStartDeps, uuid: string): OriginalRow {
+/**
+ * What is settled for a uuid: the move of the row, or else a machine that two boxes list with this UUID (box 1 first). NOT_FOUND when
+ * neither is there.
+ */
+export async function settleSubject(
+	deps: MoveStartDeps,
+	uuid: string,
+): Promise<SettleSubject> {
 	const row = deps.machines.originals.get(uuid);
-	if (!row) throw new NeoError("NOT_FOUND", "That move is not there any more");
-	return row;
+	if (row)
+		return {
+			uuid,
+			name: row.name,
+			fromBox: row.fromBox,
+			toBox: row.toBox,
+			row,
+		};
+	const listed = (await deps.vm.list()).filter((m) => m.id === uuid);
+	const boxes = [...new Set(listed.map((m) => m.box ?? "local"))].sort(
+		(a, b) => (a === "local" ? -1 : b === "local" ? 1 : a.localeCompare(b)),
+	);
+	const [fromBox, toBox] = boxes;
+	if (!fromBox || !toBox)
+		throw new NeoError(
+			"NOT_FOUND",
+			"That move is not there any more, and no two boxes define this machine",
+		);
+	const name =
+		listed.find((m) => (m.box ?? "local") === fromBox)?.name ??
+		listed[0]?.name ??
+		uuid;
+	return { uuid, name, fromBox, toBox, row: null };
 }
 
-/** What neod sees of a move that is stuck and what settling it would do (reads only). */
+/** What neod sees of a stuck move (or a machine on two boxes) and what settling it would do (reads only). */
 export async function planStuckMove(
 	deps: MoveStartDeps,
 	input: { uuid: string; lost?: BoxId },
 ): Promise<MoveSettlePlan> {
-	const row = stuckRow(deps, input.uuid);
-	const plan = await planSettle(envFor(deps, row), row, {
+	const subject = await settleSubject(deps, input.uuid);
+	const plan = await planSettle(envFor(deps, subject), subject, {
 		lost: input.lost,
 		offline: offlineOf(deps),
+		stuck: deps.stuck?.(input.uuid) ?? false,
 	});
 	return {
 		name: plan.name,
 		facts: plan.facts,
-		will: plan.will,
+		choices: plan.choices,
+		warning: plan.warning,
 		refused: plan.refused,
 		away: plan.away,
+		seen: plan.seen,
 	};
 }
 
 /**
- * Settles a stuck move (see `move-settle.ts`): deletes nothing, acts only when no other party of this process acts on the move, and
- * decides by what the boxes say now.
+ * Settles by the plan the owner read (see `move-settle.ts`): deletes nothing, acts only when no other party of this process acts on the
+ * move or the machine (the claim of the move, the hold of the machine, no job on it), and decides by what the boxes say now.
  */
 export async function settleStuckMove(
 	deps: MoveStartDeps,
-	input: { uuid: string; lost?: BoxId },
-): Promise<{ message: string }> {
-	const first = stuckRow(deps, input.uuid);
-	const release = deps.machines.originals.claim(first.uuid);
-	if (!release)
-		throw new NeoError(
+	input: { uuid: string; lost?: BoxId; choice: SettleChoiceId; seen: string },
+): Promise<{ message: string; name: string }> {
+	const first = await settleSubject(deps, input.uuid);
+	const busy = () =>
+		new NeoError(
 			"CONFLICT",
-			`Something else is working on the move of ${first.name} right now`,
+			`Something else is working on ${first.row ? "the move of " : ""}${first.name} right now`,
 		);
+	if (deps.jobOn(first.name)) throw busy();
+	const release = deps.machines.originals.claim(first.uuid);
+	if (!release) throw busy();
 	try {
-		const row = stuckRow(deps, input.uuid);
-		return await settleMove(envFor(deps, row), row, {
-			lost: input.lost,
-			offline: offlineOf(deps),
+		const held = await deps.machines.hold(first.name, "move").catch(() => {
+			throw busy();
 		});
+		try {
+			// read again under the claim: a job or the recovery may have changed it since
+			const subject = await settleSubject(deps, input.uuid);
+			const done = await settleMove(envFor(deps, subject), subject, {
+				lost: input.lost,
+				offline: offlineOf(deps),
+				stuck: deps.stuck?.(input.uuid) ?? false,
+				choice: input.choice,
+				seen: input.seen,
+			});
+			return { ...done, name: subject.name };
+		} finally {
+			held();
+		}
 	} finally {
 		release();
 	}

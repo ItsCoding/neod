@@ -1,4 +1,10 @@
-import { type BoxId, type MachineDetail, NeoError } from "@neo/shared";
+import { createHash } from "node:crypto";
+import {
+	type BoxId,
+	type MachineDetail,
+	NeoError,
+	type SettleChoiceId,
+} from "@neo/shared";
 import { AWAY_WAIT } from "../jobs/kinds/on-box.js";
 import {
 	defineOriginal,
@@ -6,14 +12,18 @@ import {
 	type MoveEnv,
 	type MoveSide,
 	machineThere,
+	onSide,
+	shutDownClean,
 	volumeExists,
 } from "./move-ops.js";
 import type { OriginalRow } from "./originals.js";
 
-// "Settle this move": the way out of a move that cannot finish by itself (the recovery refuses to guess, a box is gone for good). It
-// deletes nothing. What is on each box is looked at first and told in plain words; the action is one rule over those facts:
+// "Settle": the way out of a move that cannot finish by itself (the recovery refuses to guess, a box is gone for good), and of a machine
+// that is defined on two boxes at once. It deletes nothing. What is on each box is looked at first and told in plain words; what it may
+// do is one rule over those facts:
 //
-//   the machine is defined on both boxes      → nothing is done; the owner deletes the one they do not want
+//   the machine is defined on both boxes      → the owner chooses the one to keep; the other's definition is removed (it is shut down
+//                                               first, the normal way, if it runs); its disks, UEFI and TPM files stay as files
 //   the copy is the machine (only the target) → the move is closed; the original stays as a kept original when it is complete,
 //                                               otherwise the row is forgotten (the disks stay as files)
 //   the original is the machine (only the first box) → the row is forgotten: the name and the disks are free again
@@ -21,17 +31,43 @@ import type { OriginalRow } from "./originals.js";
 //                                               there; otherwise the row is forgotten (the name is free for a restore)
 //
 // A box that does not answer is never guessed about: nothing is done until it answers, unless the owner says it is gone for good (it
-// has to be offline), and then the other box decides alone.
+// has to be offline), and then the other box decides alone. What that box last listed of the machine is forgotten (and put back when the
+// settle fails). If the box comes back with the machine, the machine is defined on two boxes: neither is started (the composite driver
+// refuses) and Home asks which one to keep, which is the first rule again. So "gone for good" needs no record of its own.
+//
+// The owner settles by the plan they read: the choice must be one of the plan's and the plan's digest (`seen`) must be the same when it
+// is looked at again under the claim; otherwise nothing is done and the new plan is shown.
 
-export type SettleAction = "forget" | "define-original" | "keep-copy";
+export interface SettleChoice {
+	id: SettleChoiceId;
+	label: string;
+	will: string;
+}
 
 export interface SettlePlan {
 	name: string;
 	facts: string[];
-	action: SettleAction | null;
-	will: string | null;
+	choices: SettleChoice[];
+	warning: string | null;
 	refused: string | null;
 	away: { box: BoxId; label: string; canBeLost: boolean }[];
+	seen: string;
+}
+
+/** What is settled: a move (its row) or a machine that two boxes define and no move names (`row` null). */
+export interface SettleSubject {
+	uuid: string;
+	name: string;
+	fromBox: BoxId;
+	toBox: BoxId;
+	row: OriginalRow | null;
+}
+
+export interface SettleOptions {
+	lost?: BoxId | null;
+	offline(box: BoxId): boolean;
+	/** The recovery lists the move as stuck (it cannot finish it by itself). A move that is not stuck is only settled when two boxes define it. */
+	stuck: boolean;
 }
 
 interface Seen {
@@ -52,13 +88,13 @@ const quick = (env: MoveEnv): MoveEnv => ({
 async function look(
 	env: MoveEnv,
 	side: MoveSide,
-	row: OriginalRow,
+	who: { name: string; uuid: string },
 	volumes: readonly { pool: string; volume: string }[],
 	skip: boolean,
 ): Promise<Seen> {
 	if (skip) return { known: false, machine: null, disks: [] };
 	try {
-		const machine = await machineThere(env, side, row);
+		const machine = await machineThere(env, side, who);
 		const disks = [];
 		for (const v of volumes)
 			disks.push({
@@ -75,11 +111,17 @@ async function look(
 
 const list = (names: string[]) => names.join(", ");
 
-function sayBox(label: string, seen: Seen, name: string, what: string): string {
+function sayBox(
+	label: string,
+	seen: Seen,
+	name: string,
+	what: string | null,
+): string {
 	if (!seen.known) return `${label} does not answer.`;
 	const machine = seen.machine
-		? `${name} is defined here (${seen.machine.state}).`
+		? `${name} is defined here (${seen.machine.state === "stopped" ? "stopped" : `${seen.machine.state}: it runs here`}).`
 		: `${name} is not defined here.`;
+	if (what === null) return `${label}: ${machine}`;
 	if (seen.disks.length === 0)
 		return `${label}: ${machine} ${what}: none noted.`;
 	const there = seen.disks.filter((d) => d.present).map((d) => d.volume);
@@ -93,37 +135,53 @@ function sayBox(label: string, seen: Seen, name: string, what: string): string {
 	return `${label}: ${machine} ${disks}`;
 }
 
+const digest = (parts: unknown): string =>
+	createHash("sha256").update(JSON.stringify(parts)).digest("hex").slice(0, 16);
+
+/** What the owner risks when a box is called gone for good: shown before the choice, whatever the plan is. */
+export function lostWarning(name: string, lost: string, other: string): string {
+	return `neod cannot look at ${lost}. If ${lost} is only unreachable, ${name} may still be running there, and it may start there by itself when ${lost} starts. If ${lost} comes back, ${name} is defined on both boxes: neod then starts neither and asks you on Home which one to keep. Anything that is only on ${lost} is not on ${other}.`;
+}
+
 /**
- * What neod sees of the move and what settling does about it. Reads only. `offline` says whether a box is offline now (only such a box
- * may be called gone for good).
+ * What neod sees and what settling may do about it. Reads only. `offline` says whether a box is offline now (only such a box may be
+ * called gone for good).
  */
 export async function planSettle(
 	envFull: MoveEnv,
-	row: OriginalRow,
-	opts: { lost?: BoxId | null; offline(box: BoxId): boolean },
+	subject: SettleSubject,
+	opts: SettleOptions,
 ): Promise<SettlePlan> {
 	const env = quick(envFull);
+	const { row, name } = subject;
 	const lost = opts.lost ?? null;
-	if (lost !== null && lost !== row.fromBox && lost !== row.toBox)
+	if (lost !== null && lost !== subject.fromBox && lost !== subject.toBox)
 		throw new NeoError("INVALID", "That box has nothing to do with this move");
 	if (lost !== null && !opts.offline(lost))
 		throw new NeoError(
 			"CONFLICT",
-			`${lost === row.fromBox ? env.from.label : env.to.label} is online, so it is not treated as gone`,
+			`${lost === subject.fromBox ? env.from.label : env.to.label} is online, so it is not treated as gone`,
 		);
+	const lostLabel =
+		lost === null
+			? null
+			: lost === subject.fromBox
+				? env.from.label
+				: env.to.label;
+	const otherLabel = lost === subject.fromBox ? env.to.label : env.from.label;
 	const from = await look(
 		env,
 		env.from,
-		row,
-		row.volumes,
-		lost === row.fromBox,
+		subject,
+		row?.volumes ?? [],
+		lost === subject.fromBox,
 	);
 	const to = await look(
 		env,
 		env.to,
-		row,
-		row.targetCreated.length > 0 ? row.targetCreated : row.volumes,
-		lost === row.toBox,
+		subject,
+		row ? (row.targetCreated.length > 0 ? row.targetCreated : row.volumes) : [],
+		lost === subject.toBox,
 	);
 	const away = (
 		[
@@ -138,28 +196,96 @@ export async function planSettle(
 			canBeLost: opts.offline(side.box),
 		}));
 	const facts = [
-		lost === row.fromBox
+		lost === subject.fromBox
 			? `${env.from.label} is treated as gone for good.`
-			: sayBox(env.from.label, from, row.name, "Disks of the original"),
-		lost === row.toBox
+			: sayBox(
+					env.from.label,
+					from,
+					name,
+					row ? "Disks of the original" : null,
+				),
+		lost === subject.toBox
 			? `${env.to.label} is treated as gone for good.`
-			: sayBox(env.to.label, to, row.name, "Disks of the copy"),
+			: sayBox(env.to.label, to, name, row ? "Disks of the copy" : null),
 	];
-	const base = { name: row.name, facts, away };
-	if (away.length > 0)
-		return {
-			...base,
-			action: null,
-			will: null,
-			refused: `${away.map((a) => a.label).join(" and ")} does not answer. neod cannot tell what is there and does not guess: nothing is done until it answers${away.some((a) => a.canBeLost) ? ". If it is gone for good, say so and neod decides from the other box alone" : ""}`,
-		};
+	const warning =
+		lostLabel !== null ? lostWarning(name, lostLabel, otherLabel) : null;
+	const make = (
+		choices: SettleChoice[],
+		refused: string | null,
+	): SettlePlan => ({
+		name,
+		facts,
+		choices,
+		warning: choices.length > 0 ? warning : null,
+		refused,
+		away,
+		seen: digest([facts, choices.map((c) => [c.id, c.will]), warning, refused]),
+	});
+	const one = (id: SettleChoiceId, will: string) =>
+		make([{ id, label: "Settle this move", will }], null);
+	const no = (refused: string) => make([], refused);
+
+	if (away.length > 0) {
+		const silent = away.filter((a) => !a.canBeLost).map((a) => a.label);
+		return no(
+			`${away.map((a) => a.label).join(" and ")} does not answer. neod cannot tell what is there and does not guess: nothing is done until it answers${away.some((a) => a.canBeLost) ? ". If it is gone for good, say so and neod decides from the other box alone" : ""}${silent.length > 0 ? `. ${list(silent)} is online but does not answer about its machines; a box that is offline can be called gone for good` : ""}`,
+		);
+	}
 	const F = from.known ? from.machine !== null : null;
 	const T = to.known ? to.machine !== null : null;
-	const complete =
-		from.known &&
-		row.volumes.length > 0 &&
-		from.disks.every((d) => d.present) &&
-		row.xml !== "";
+
+	// ---- defined on both boxes: the owner chooses ----
+	if (F && T && from.machine && to.machine) {
+		const keep = (
+			k: MoveSide,
+			d: MoveSide,
+			dropped: MachineDetail,
+			kept: MachineDetail,
+		): SettleChoice => {
+			const runs = dropped.state !== "stopped";
+			const files = d === env.from ? from.disks : to.disks;
+			const disks = files.filter((f) => f.present).map((f) => f.volume);
+			const rowText = !row
+				? ""
+				: d.box === row.fromBox
+					? complete(row, from)
+						? ` The one on ${d.label} becomes the kept original of the move: you can go back to it or delete it later.`
+						: " The move is forgotten."
+					: " The move is forgotten.";
+			return {
+				id: `keep:${k.box}` as SettleChoiceId,
+				label: `Keep the one on ${k.label}`,
+				will: `${name} stays on ${k.label}${kept.state !== "stopped" ? " and goes on running there" : ""}. On ${d.label}, neod ${runs ? `shuts ${name} down the normal way first (it waits up to 3 minutes and never forces it off; if it does not stop, nothing changes) and then ` : ""}removes its definition. Its disks${disks.length > 0 ? ` (${list(disks)})` : ""}, UEFI and TPM files stay on ${d.label} as files; neod deletes nothing. Anything written only on ${d.label} is not in the one on ${k.label}.${rowText}`,
+			};
+		};
+		return make(
+			[
+				keep(env.from, env.to, to.machine, from.machine),
+				keep(env.to, env.from, from.machine, to.machine),
+			],
+			null,
+		);
+	}
+
+	// ---- no move names it: only "defined on two boxes", or a box gone for good whose last list still holds it ----
+	if (!row) {
+		if (lost !== null && (F || T))
+			return one(
+				"forget-known",
+				`neod forgets what ${lostLabel} last listed of ${name}, so the one on ${otherLabel} can be started again. Nothing is asked of ${lostLabel}, and nothing is deleted.`,
+			);
+		return no(
+			`${name} is not defined on two boxes any more; there is nothing to settle`,
+		);
+	}
+
+	if (!opts.stuck)
+		return no(
+			`neod is still taking the move of ${name} further by itself, so there is nothing to settle now. Home says so when it cannot`,
+		);
+
+	const whole = complete(row, from);
 	const copyDisks = to.disks.filter((d) => d.present).map((d) => d.volume);
 	const originalDisks = from.disks
 		.filter((d) => d.present)
@@ -168,88 +294,123 @@ export async function planSettle(
 		files.length > 0
 			? ` Its disks on ${label} (${list(files)}) stay there as files; neod deletes nothing.`
 			: "";
-	const go = (action: SettleAction, will: string): SettlePlan => ({
-		...base,
-		action,
-		will,
-		refused: null,
-	});
-	const no = (refused: string): SettlePlan => ({
-		...base,
-		action: null,
-		will: null,
-		refused,
-	});
 
-	if (F && T)
-		return no(
-			`${row.name} is defined on both ${env.from.label} and ${env.to.label}. neod does not choose between them: delete the one you do not want in Machines (on its box), then settle again`,
-		);
 	if (T) {
-		if (F === false && complete)
-			return go(
+		if (F === false && whole)
+			return one(
 				"keep-copy",
 				`The copy on ${env.to.label} is the machine. Settling closes the move: the original stays on ${env.from.label} as a kept original, and you can still go back to it or delete it. Nothing is deleted.`,
 			);
-		return go(
+		return one(
 			"forget",
-			`The copy on ${env.to.label} is the machine. Settling forgets the move so that ${row.name} is no longer reserved on ${env.from.label}.${stay(env.from.label, originalDisks)}`,
+			`The copy on ${env.to.label} is the machine. Settling forgets the move so that ${name} is no longer reserved on ${env.from.label}.${stay(env.from.label, originalDisks)}`,
 		);
 	}
 	if (F)
-		return go(
+		return one(
 			"forget",
-			`${row.name} is defined on ${env.from.label} and nothing else is. Settling forgets the move: the name and the disks are free again.${stay(env.to.label, copyDisks)}`,
+			`${name} is defined on ${env.from.label}${lostLabel ? `, and neod cannot look at ${lostLabel}` : " and nothing else is"}. Settling forgets the move: the name and the disks are free again.${stay(env.to.label, copyDisks)}`,
 		);
 	if (F === false) {
-		if (complete)
-			return go(
+		if (whole)
+			return one(
 				"define-original",
-				`${row.name} is on no box, and its definition and every disk of the original are on ${env.from.label}. Settling defines it there again from the saved definition, and forgets the move. It is not started. Nothing is deleted.${stay(env.to.label, copyDisks)}${lost === row.toBox ? ` If ${env.to.label} ever comes back, it still holds a copy: delete that copy there before you start ${row.name}.` : ""}`,
+				`${name} is on no box that neod can look at, and its definition and every disk of the original are on ${env.from.label}. Settling defines it there again from the saved definition, and forgets the move. It is not started. Nothing is deleted.${stay(env.to.label, copyDisks)}`,
 			);
-		return go(
+		return one(
 			"forget",
-			`${row.name} is on no box, and neod cannot put the original back from what it kept. Settling forgets the move so that the name is free again, for example for a restore from a backup. Nothing is deleted.${stay(env.from.label, originalDisks)}${stay(env.to.label, copyDisks)}`,
+			`${name} is on no box that neod can look at, and neod cannot put the original back from what it kept. Settling forgets the move so that the name is free again, for example for a restore from a backup. Nothing is deleted.${stay(env.from.label, originalDisks)}${stay(env.to.label, copyDisks)}`,
 		);
 	}
 	return no(
-		`${row.name} is on no box that answers: ${env.from.label} is gone, and ${env.to.label} has no machine of that name. Nothing is done`,
+		`${name} is on no box that answers: ${env.from.label} is gone, and ${env.to.label} has no machine of that name. Nothing is done`,
+	);
+}
+
+/** The original can be put back from the row: its definition is kept and every disk is on its box. */
+function complete(row: OriginalRow, from: Seen): boolean {
+	return (
+		from.known &&
+		row.volumes.length > 0 &&
+		from.disks.every((d) => d.present) &&
+		row.xml !== ""
 	);
 }
 
 /**
- * Settles the move by the plan. The caller holds the claim of the move. Everything is looked at again here, so a change since the owner
- * read the plan is seen. Returns what was done in plain words.
+ * Settles by the plan the owner read. The caller holds the claim of the move (when there is one) and the machine. Everything is looked at
+ * again here; a plan that is not the one read (`seen`), or a choice it does not offer, is refused and nothing is done. Returns what was done.
  */
 export async function settleMove(
 	env: MoveEnv,
-	row: OriginalRow,
-	opts: { lost?: BoxId | null; offline(box: BoxId): boolean },
+	subject: SettleSubject,
+	opts: SettleOptions & { choice: SettleChoiceId; seen: string },
 ): Promise<{ message: string }> {
-	const plan = await planSettle(env, row, opts);
-	if (!plan.action || !plan.will)
+	const plan = await planSettle(env, subject, opts);
+	const choice = plan.choices.find((c) => c.id === opts.choice);
+	if (plan.seen !== opts.seen || !choice)
 		throw new NeoError(
 			"CONFLICT",
-			plan.refused ?? "Nothing can be settled now",
+			plan.choices.length === 0
+				? (plan.refused ?? "Nothing can be settled now")
+				: "What neod sees on the boxes changed since you looked. Look at it again and choose again",
 		);
-	// A box that is gone for good no longer holds the name of the machine in the panel's last list of it (that list would refuse the name
-	// on box 1); nothing is asked of it and nothing is deleted there.
-	if (opts.lost && opts.lost === row.toBox)
-		env.forgetKnown?.(opts.lost, row.name);
-	if (plan.action === "define-original") {
-		await defineOriginal(env, row);
-		env.originals.remove(row.uuid);
-	} else if (plan.action === "keep-copy") {
-		try {
-			await finishMove(env, row);
-		} catch (error) {
-			// the copy is the machine whatever its firmware says; the row is closed
-			env.log(
-				`the state of ${row.name} on ${env.to.label} could not be completed: ${error instanceof Error ? error.message : "?"}`,
-			);
-			env.originals.update(row.uuid, { state: "kept" });
+	const { row } = subject;
+	// A box that is gone for good no longer holds the machine in the panel's last list of it (that list would refuse the name on the
+	// other box, and keep the machine from starting there); nothing is asked of it and nothing is deleted there. Put back on a failure.
+	const lost = opts.lost ?? null;
+	const putBack =
+		lost !== null && opts.offline(lost)
+			? (env.forgetKnown?.(lost, subject) ?? (() => {}))
+			: () => {};
+	try {
+		if (choice.id === "define-original" && row) {
+			await defineOriginal(env, row);
+			env.originals.remove(row.uuid);
+		} else if (choice.id === "keep-copy" && row) {
+			await closeMove(env, row);
+		} else if (choice.id === "forget" && row) {
+			env.originals.remove(row.uuid);
+		} else if (choice.id.startsWith("keep:")) {
+			const keepBox = choice.id.slice("keep:".length);
+			const drop = keepBox === env.from.box ? env.to : env.from;
+			const there = await machineThere(env, drop, subject);
+			if (!there)
+				throw new NeoError(
+					"CONFLICT",
+					`${subject.name} is not on ${drop.label} any more. Look again`,
+				);
+			await shutDownClean(env, drop, there.name);
+			await onSide(env, drop, () => drop.vm.retire(there.name));
+			if (row) {
+				const fresh = env.originals.get(row.uuid) ?? row;
+				if (
+					drop.box === row.fromBox &&
+					complete(
+						fresh,
+						await look(env, env.from, subject, fresh.volumes, false),
+					)
+				)
+					await closeMove(env, fresh);
+				else env.originals.remove(row.uuid);
+			}
 		}
-	} else env.originals.remove(row.uuid);
-	env.originals.dropNote(row.uuid);
-	return { message: plan.will };
+	} catch (error) {
+		putBack();
+		throw error;
+	}
+	if (row) env.originals.dropNote(row.uuid);
+	return { message: choice.will };
+}
+
+/** The copy is the machine: the move is closed and the original stays kept (the copy's firmware is completed when it can be). */
+async function closeMove(env: MoveEnv, row: OriginalRow): Promise<void> {
+	try {
+		await finishMove(env, row);
+	} catch (error) {
+		env.log(
+			`the state of ${row.name} on ${env.to.label} could not be completed: ${error instanceof Error ? error.message : "?"}`,
+		);
+		env.originals.update(row.uuid, { state: "kept" });
+	}
 }

@@ -66,18 +66,49 @@ export const MoveSettleInput = z.strictObject({
 });
 export type MoveSettleInput = z.infer<typeof MoveSettleInput>;
 
-export const MoveSettleRunInput = MoveSettleInput.extend({ opId: OpId });
+/**
+ * What settling may do: `forget` the move, `define-original` again, `keep-copy` (close the move), `forget-known` (what a box that is gone
+ * for good last listed), or `keep:<box>` (a machine defined on two boxes: keep the one on that box, remove the other's definition).
+ */
+export const SettleChoiceId = z
+	.string()
+	.regex(
+		/^(?:forget|define-original|keep-copy|forget-known|keep:(?:local|box-[0-9a-f]{8}))$/,
+	);
+export type SettleChoiceId = z.infer<typeof SettleChoiceId>;
+
+/** The owner settles by the plan they read: `choice` is one of its choices and `seen` its `seen`; a plan that changed is refused. */
+export const MoveSettleRunInput = MoveSettleInput.extend({
+	choice: SettleChoiceId,
+	seen: z.string().regex(/^[0-9a-f]{16}$/),
+	opId: OpId,
+});
 export type MoveSettleRunInput = z.infer<typeof MoveSettleRunInput>;
 
-/** What neod sees of a move that is stuck, and what "Settle this move" would do about it, in plain words. */
+/**
+ * What neod sees of a move that is stuck, or of a machine that is defined on two boxes, and what "Settle" would do about it, in plain
+ * words. The id on Home is `machine-move:<uuid>` for both.
+ */
 export const MoveSettlePlan = z.object({
 	name: DomainName,
 	/** One line per box: is the machine defined there, are its disks there. */
 	facts: z.array(z.string().max(500)).max(8),
-	/** What settling does now; null when it does nothing (see `refused`). */
-	will: z.string().max(1000).nullable(),
+	/** What the owner may do now, each with what it does; empty when nothing can be done (see `refused`). */
+	choices: z
+		.array(
+			z.object({
+				id: SettleChoiceId,
+				label: z.string().max(100),
+				will: z.string().max(1200),
+			}),
+		)
+		.max(2),
+	/** What the owner risks with a box called gone for good; shown before the choice. */
+	warning: z.string().max(800).nullable(),
 	/** Why nothing is done, and what the owner can do instead. */
 	refused: z.string().max(1000).nullable(),
+	/** A short digest of the plan: settling is refused when the plan is not the one the owner read. */
+	seen: z.string().regex(/^[0-9a-f]{16}$/),
 	/** The boxes that do not answer; `canBeLost` when the box is offline, so the owner may say it is gone for good. */
 	away: z
 		.array(

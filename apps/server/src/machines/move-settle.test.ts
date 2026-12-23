@@ -71,16 +71,40 @@ async function parked() {
 	return g;
 }
 
-/** What a restarted panel has: the same boxes, none of the claims of the process that died. */
+/** What a restarted panel has: the same boxes, none of the claims, holds and jobs of the process that died. */
 const restarted = (): typeof m.startDeps => ({
 	...m.startDeps,
+	jobOn: () => null,
 	machines: Object.create(m.startDeps.machines, {
 		originals: { value: new OriginalStore(m.rig.db) },
+		hold: { value: async () => () => {} },
 	}),
 });
 
-const plan = (deps = m.startDeps) => planStuckMove(deps, { uuid: m.uuid });
-const settle = (deps = m.startDeps) => settleStuckMove(deps, { uuid: m.uuid });
+/** The recovery has listed the move as stuck (only such a move is settled, see M-4). */
+const stuckToo = (deps = m.startDeps): typeof m.startDeps => {
+	deps.stuck = () => true;
+	return deps;
+};
+
+const plan = (deps = m.startDeps, lost?: string) =>
+	planStuckMove(deps, { uuid: m.uuid, ...(lost ? { lost } : {}) });
+/** Settles by the plan the owner reads now: its first choice (or `choice`) and its digest. */
+async function settle(
+	deps = m.startDeps,
+	o: { choice?: string; lost?: string } = {},
+) {
+	const seen = await plan(deps, o.lost);
+	const choice = o.choice ?? seen.choices[0]?.id ?? "forget";
+	return settleStuckMove(deps, {
+		uuid: m.uuid,
+		...(o.lost ? { lost: o.lost } : {}),
+		choice,
+		seen: seen.seen,
+	});
+}
+const willOf = (p: { choices: { will: string }[] }) =>
+	p.choices.map((c) => c.will).join(" | ");
 
 /** Nothing was deleted: every disk file is where it was, and the machine of the copy (when there is one) is there. */
 async function filesStay(expected: { src: string[]; dst: string[] }) {
@@ -101,14 +125,15 @@ describe("the three stuck states of the review, and what settling does about the
 			action: "settle-move",
 		});
 		expect(item?.detail).toMatch(/Settle this move/);
+		const deps = { ...restarted(), stuck: (u: string) => recovery.isStuck(u) };
 
-		const seen = await plan(restarted());
+		const seen = await plan(deps);
 		expect(seen.facts.join(" ")).toMatch(/box 1: mv-1 is not defined here/);
 		expect(seen.facts.join(" ")).toMatch(/box 2: mv-1 is not defined here/);
-		expect(seen.will).toMatch(/Settling forgets the move/);
-		expect(seen.will).toMatch(/restore from a backup/);
-		const done = await settle(restarted());
-		expect(done.message).toBe(seen.will);
+		expect(willOf(seen)).toMatch(/Settling forgets the move/);
+		expect(willOf(seen)).toMatch(/restore from a backup/);
+		const done = await settle(deps);
+		expect(done.message).toBe(willOf(seen));
 		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
 		// the name is free and the disks are free (a new machine may use them); nothing was deleted
 		expect(m.rig.machines.isReserved(MV)).toBe(false);
@@ -125,9 +150,12 @@ describe("the three stuck states of the review, and what settling does about the
 		const recovery = restartedRecovery(m);
 		await recovery.sweep();
 		expect(recovery.attention()[0]?.action).toBe("settle-move");
-		const seen = await plan(restarted());
-		expect(seen.will).toMatch(/cannot put the original back from what it kept/);
-		await settle(restarted());
+		const deps = { ...restarted(), stuck: (u: string) => recovery.isStuck(u) };
+		const seen = await plan(deps);
+		expect(willOf(seen)).toMatch(
+			/cannot put the original back from what it kept/,
+		);
+		await settle(deps);
 		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
 		await filesStay({ src: [DISK], dst: [DISK] });
 		g.open();
@@ -141,11 +169,12 @@ describe("the three stuck states of the review, and what settling does about the
 		await recovery.sweep();
 		expect(recovery.attention()[0]?.detail).toMatch(/may be the only one/);
 		expect(recovery.attention()[0]?.action).toBe("settle-move");
+		m.startDeps.stuck = (u) => recovery.isStuck(u);
 		const seen = await plan();
 		expect(seen.facts.join(" ")).toMatch(
 			/Disks of the original: mv-1-disk0.qcow2 \(missing\)/,
 		);
-		expect(seen.will).toMatch(/The copy on box 2 is the machine/);
+		expect(willOf(seen)).toMatch(/The copy on box 2 is the machine/);
 		await settle();
 		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
 		expect(await m.dst.get(MV)).toMatchObject({ id: m.uuid });
@@ -154,46 +183,88 @@ describe("the three stuck states of the review, and what settling does about the
 });
 
 describe("the other states", () => {
-	test("both boxes define the machine: nothing is done, and the text says what to delete", async () => {
+	test("both boxes define the machine: the owner chooses the one to keep, and neither is started meanwhile", async () => {
 		await moved();
 		const row = m.rig.machines.originals.get(m.uuid);
 		await m.src.defineXml(row?.xml ?? "", "create");
 		m.rig.machines.originals.update(m.uuid, { state: "moving" });
 		const seen = await plan();
-		expect(seen.will).toBeNull();
-		expect(seen.refused).toMatch(/defined on both box 1 and box 2/);
-		await expect(settle()).rejects.toMatchObject({ code: "CONFLICT" });
-		expect(m.rig.machines.originals.get(m.uuid)).not.toBeNull();
-		expect(await m.src.get(MV)).not.toBeNull();
-		expect(await m.dst.get(MV)).not.toBeNull();
+		expect(seen.choices.map((c) => c.id)).toEqual([
+			"keep:local",
+			`keep:${m.dstBox}`,
+		]);
+		expect(seen.choices[0]?.will).toMatch(
+			/On box 2, neod removes its definition/,
+		);
+		expect(seen.choices[0]?.will).toMatch(/neod deletes nothing/);
+		// the composite refuses a start of either while both are defined (I-1), by name and on each box
+		await expect(m.composite.power(MV, "start")).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringMatching(/starts neither/),
+		});
+		await expect(
+			m.composite.on("local").power(MV, "start"),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		await expect(
+			m.composite.on(m.dstBox).power(MV, "start"),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		// and a delete by name, which would reach one of them by chance
+		await expect(
+			m.composite.deleteMachine(MV, { deleteDisks: true }),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect((await m.src.get(MV))?.state).toBe("stopped");
+		expect((await m.dst.get(MV))?.state).toBe("stopped");
 	});
 
-	test("the advice for both boxes works: once the copy is deleted, settling forgets the move and the original runs from its box", async () => {
+	test("the advice for both boxes can be followed: keep the one on box 1, the copy's definition goes, every disk stays, box 1's starts", async () => {
 		await moved();
 		const row = m.rig.machines.originals.get(m.uuid);
 		await m.src.defineXml(row?.xml ?? "", "create");
 		m.rig.machines.originals.update(m.uuid, { state: "moving" });
-		// "delete the one you do not want": the copy on box 2, with its disks, through the machine service as the owner would
-		await m.rig.machines.refresh();
-		await m.dst.deleteMachine(MV, { deleteDisks: true });
-		await m.composite.list();
+		await m.dst.power(MV, "start");
 		const seen = await plan();
-		expect(seen.will).toMatch(/is defined on box 1 and nothing else is/);
-		await settle();
-		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
+		// the copy runs: it is said, and it is shut down the normal way first
+		expect(seen.facts[1]).toMatch(/it runs here/);
+		expect(seen.choices[0]?.will).toMatch(/shuts mv-1 down the normal way/);
+		await settle(m.startDeps, { choice: "keep:local" });
+		expect(await m.dst.get(MV)).toBeNull();
 		expect(await m.src.get(MV)).toMatchObject({ id: m.uuid });
-		expect(await names(m.src)).toEqual([DISK]);
+		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
+		await filesStay({ src: [DISK], dst: [DISK] });
+		await m.composite.list();
+		await m.composite.power(MV, "start");
+		expect((await m.src.get(MV))?.state).toBe("running");
+	});
+
+	test("the advice for both boxes can be followed: keep the one on box 2, box 1's definition goes and stays the kept original", async () => {
+		await moved();
+		const row = m.rig.machines.originals.get(m.uuid);
+		await m.src.defineXml(row?.xml ?? "", "create");
+		m.rig.machines.originals.update(m.uuid, { state: "moving" });
+		const seen = await plan();
+		expect(seen.choices[1]?.will).toMatch(/becomes the kept original/);
+		await settle(m.startDeps, { choice: `keep:${m.dstBox}` });
+		expect(await m.src.get(MV)).toBeNull();
+		expect(await m.dst.get(MV)).toMatchObject({ id: m.uuid });
+		expect(m.rig.machines.originals.get(m.uuid)).toMatchObject({
+			state: "kept",
+		});
+		await filesStay({ src: [DISK], dst: [DISK] });
+		await m.composite.list();
+		await m.composite.power(MV, "start");
+		expect((await m.dst.get(MV))?.state).toBe("running");
 	});
 
 	test("the machine is on no box and the original is complete: it is defined again from the row and not started", async () => {
 		await moved();
+		stuckToo();
 		await m.dst.deleteMachine(MV, { deleteDisks: true });
 		await m.composite.list();
 		const seen = await plan();
-		expect(seen.will).toMatch(
+		expect(willOf(seen)).toMatch(
 			/defines it there again from the saved definition/,
 		);
-		expect(seen.will).toMatch(/It is not started/);
+		expect(willOf(seen)).toMatch(/It is not started/);
 		await settle();
 		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
 		expect(await m.src.get(MV)).toMatchObject({
@@ -204,9 +275,10 @@ describe("the other states", () => {
 
 	test("the copy is the machine and the original is complete: the move is closed and the original stays kept", async () => {
 		await moved();
+		stuckToo();
 		m.rig.machines.originals.update(m.uuid, { state: "undoing" });
 		const seen = await plan();
-		expect(seen.will).toMatch(/stays on box 1 as a kept original/);
+		expect(willOf(seen)).toMatch(/stays on box 1 as a kept original/);
 		await settle();
 		expect(m.rig.machines.originals.get(m.uuid)).toMatchObject({
 			state: "kept",
@@ -248,9 +320,10 @@ describe("a box that does not answer", () => {
 
 	test("nothing is done on a guess, and the owner is told that a box that is offline can be called gone", async () => {
 		await moved();
+		stuckToo();
 		offline();
 		const seen = await plan();
-		expect(seen.will).toBeNull();
+		expect(seen.choices).toEqual([]);
 		expect(seen.refused).toMatch(/box 2 does not answer/);
 		expect(seen.away).toEqual([
 			{ box: m.dstBox, label: "box 2", canBeLost: true },
@@ -259,17 +332,15 @@ describe("a box that does not answer", () => {
 		expect(m.rig.machines.originals.get(m.uuid)).not.toBeNull();
 	});
 
-	test("a box that is gone for good: the original is defined again on box 1, with the warning about the copy", async () => {
+	test("a box that is gone for good: the original is defined again on box 1, with what the owner risks said first", async () => {
 		await moved();
+		stuckToo();
 		offline();
-		const seen = await planStuckMove(m.startDeps, {
-			uuid: m.uuid,
-			lost: m.dstBox,
-		});
+		const seen = await plan(m.startDeps, m.dstBox);
 		expect(seen.facts[1]).toMatch(/gone for good/);
-		expect(seen.will).toMatch(/defines it there again/);
-		expect(seen.will).toMatch(/delete that copy there before you start/);
-		await settleStuckMove(m.startDeps, { uuid: m.uuid, lost: m.dstBox });
+		expect(willOf(seen)).toMatch(/defines it there again/);
+		expect(seen.warning).toMatch(/neod cannot look at box 2/);
+		await settle(m.startDeps, { lost: m.dstBox });
 		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
 		expect(await m.src.get(MV)).toMatchObject({ id: m.uuid });
 		expect(await names(m.src)).toEqual([DISK]);
@@ -285,11 +356,12 @@ describe("a box that does not answer", () => {
 		});
 	});
 
-	test("a finished move whose box does not answer is told on Home with the way out (the box can be removed after it is settled)", async () => {
+	test("a finished move whose box has been away for a day is told on Home with the way out (the box can be removed after it is settled)", async () => {
 		await moved();
 		offline();
 		const recovery = liveRecovery(m, () => {}, {
 			offline: (box) => box === m.dstBox,
+			awayMs: () => 25 * 3_600_000,
 		});
 		await recovery.sweep();
 		const item = recovery.attention()[0];
@@ -298,9 +370,315 @@ describe("a box that does not answer", () => {
 			action: "settle-move",
 		});
 		expect(item?.detail).toMatch(/box 2 does not answer/);
+		expect(recovery.isStuck(m.uuid)).toBe(true);
 		// the box is back: the item goes
 		const back = liveRecovery(m);
 		await back.sweep();
 		expect(back.attention()).toEqual([]);
+	});
+
+	test("a box that is off for the night: the item is calm, has no button, and the move is not settled (M-7, M-4)", async () => {
+		await moved();
+		offline();
+		const recovery = liveRecovery(m, () => {}, {
+			offline: (box) => box === m.dstBox,
+			awayMs: () => 8 * 3_600_000,
+		});
+		await recovery.sweep();
+		const item = recovery.attention()[0];
+		expect(item?.id).toBe(`machine-move:${m.uuid}`);
+		expect(item?.action).toBeUndefined();
+		expect(item?.detail).toMatch(/Nothing needs doing/);
+		m.startDeps.stuck = (u) => recovery.isStuck(u);
+		const seen = await plan(m.startDeps, m.dstBox);
+		expect(seen.choices).toEqual([]);
+		expect(seen.refused).toMatch(/nothing to settle now/);
+		expect(m.rig.machines.originals.get(m.uuid)).toMatchObject({
+			state: "kept",
+		});
+	});
+});
+
+// ---- fix round 3 ----
+
+/** Box 2 goes offline (its connection and the panel's word for it), and comes back. */
+function goOffline() {
+	const real = m.startDeps.box;
+	m.startDeps.box = (id) => {
+		const info = real(id);
+		return id === m.box.id && info ? { ...info, online: false } : info;
+	};
+	m.box.setAway(true);
+	return async () => {
+		m.startDeps.box = real;
+		m.box.setAway(false);
+		for (let i = 0; i < 200 && m.box.connection.state.link !== "online"; i++)
+			await new Promise((r) => setTimeout(r, 10));
+		await m.composite.list();
+	};
+}
+
+describe("I-1: a box called gone for good comes back with the copy", () => {
+	test("the copy is noticed by its UUID, neither is started, Home says it runs there first, and settling it works", async () => {
+		await moved();
+		stuckToo();
+		const back = goOffline();
+		await settle(m.startDeps, { lost: m.dstBox });
+		expect(await m.src.get(MV)).toMatchObject({
+			id: m.uuid,
+			state: "stopped",
+		});
+		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
+		// box 2 comes back; its copy was never touched, and it started there by itself meanwhile
+		await back();
+		await m.dst.power(MV, "start");
+		await m.composite.list();
+		// one entry per box in the driver's list, not merged
+		const listed = (await m.composite.list()).filter((x) => x.id === m.uuid);
+		expect(listed.map((x) => x.box).sort()).toEqual(["local", m.dstBox].sort());
+		// no start of either: by name, and on each box
+		await expect(m.composite.power(MV, "start")).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringMatching(/^mv-1 runs on box-2\. .*starts neither/),
+		});
+		await expect(
+			m.composite.on("local").power(MV, "start"),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect((await m.src.get(MV))?.state).toBe("stopped");
+		// Home: the machine on two boxes, that it runs on box 2 said first, with "Settle"
+		const recovery = liveRecovery(m, () => {}, {
+			machinesAll: () => m.composite.list(),
+			label: m.startDeps.boxLabel,
+		});
+		await recovery.sweep();
+		const item = recovery.attention()[0];
+		expect(item).toMatchObject({
+			id: `machine-move:${m.uuid}`,
+			level: "error",
+			action: "settle-move",
+			title: "mv-1 is defined on box 1 and box 2",
+		});
+		expect(item?.detail).toMatch(/^It runs on box 2\. /);
+		// the advice can be followed without a move row: keep the one on box 2 (it runs on), box 1's definition goes
+		const seen = await plan();
+		expect(seen.facts[1]).toMatch(/it runs here/);
+		expect(seen.choices.map((c) => c.id)).toEqual([
+			"keep:local",
+			`keep:${m.dstBox}`,
+		]);
+		await settle(m.startDeps, { choice: `keep:${m.dstBox}` });
+		expect(await m.src.get(MV)).toBeNull();
+		expect((await m.dst.get(MV))?.state).toBe("running");
+		await filesStay({ src: [DISK], dst: [DISK] });
+		await recovery.sweep();
+		expect(recovery.attention()).toEqual([]);
+	});
+
+	test("keep the one on box 1: the running copy on box 2 is shut down the normal way, then undefined; nothing is deleted", async () => {
+		await moved();
+		stuckToo();
+		const back = goOffline();
+		await settle(m.startDeps, { lost: m.dstBox });
+		await back();
+		await m.dst.power(MV, "start");
+		await m.composite.list();
+		await settle(m.startDeps, { choice: "keep:local" });
+		expect(await m.dst.get(MV)).toBeNull();
+		await filesStay({ src: [DISK], dst: [DISK] });
+		await m.composite.list();
+		await m.composite.power(MV, "start");
+		expect((await m.src.get(MV))?.state).toBe("running");
+	});
+
+	test("box 2 is still away with the copy in its last list: box 1's is not started, and calling box 2 gone forgets that list", async () => {
+		await moved();
+		const row = m.rig.machines.originals.get(m.uuid);
+		// box 1 got its definition back by some other way (a restore, by hand) while box 2 is away with the copy
+		await m.composite.list();
+		const back = goOffline();
+		await m.composite.list();
+		m.rig.machines.originals.remove(m.uuid);
+		await m.local.defineXml(row?.xml ?? "", "create");
+		await expect(
+			m.composite.on("local").power(MV, "start"),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		const seen = await plan(m.startDeps, m.dstBox);
+		expect(seen.choices.map((c) => c.id)).toEqual(["forget-known"]);
+		expect(seen.warning).toMatch(/neod cannot look at box 2/);
+		await settle(m.startDeps, { lost: m.dstBox });
+		await m.composite.on("local").power(MV, "start");
+		expect((await m.src.get(MV))?.state).toBe("running");
+		await back();
+	});
+});
+
+describe("I-2: what the owner risks with a box gone for good, for each plan, and nothing claimed that neod did not check", () => {
+	const risk = (p: { warning: string | null }) => {
+		expect(p.warning).toMatch(/neod cannot look at box 2/);
+		expect(p.warning).toMatch(/may still be running there/);
+		expect(p.warning).toMatch(/starts neither and asks you on Home/);
+	};
+	const noClaim = (p: { choices: { will: string }[] }) =>
+		expect(willOf(p)).not.toMatch(/nothing else is/);
+
+	test("define-original (the copy's box is gone, the original complete)", async () => {
+		await moved();
+		stuckToo();
+		goOffline();
+		const p = await plan(m.startDeps, m.dstBox);
+		expect(p.choices[0]?.id).toBe("define-original");
+		risk(p);
+		noClaim(p);
+	});
+
+	test("forget, the original defined on box 1 (the copy's box is gone)", async () => {
+		await moved();
+		stuckToo();
+		const row = m.rig.machines.originals.get(m.uuid);
+		await m.composite.list();
+		goOffline();
+		m.composite.forgetKnown(m.dstBox, { name: MV, uuid: m.uuid });
+		await m.local.defineXml(row?.xml ?? "", "create");
+		const p = await plan(m.startDeps, m.dstBox);
+		expect(p.choices[0]?.id).toBe("forget");
+		expect(willOf(p)).toMatch(/neod cannot look at box 2/);
+		risk(p);
+		noClaim(p);
+	});
+
+	test("forget, the original cannot be put back (the copy's box is gone)", async () => {
+		await moved();
+		stuckToo();
+		m.rig.machines.originals.update(m.uuid, { volumes: [] });
+		goOffline();
+		const p = await plan(m.startDeps, m.dstBox);
+		expect(p.choices[0]?.id).toBe("forget");
+		risk(p);
+		noClaim(p);
+	});
+
+	test("the first box is gone (the machine came from box 2), the copy is on box 1", async () => {
+		m = await moveRig({ onBox2: true });
+		const view = await finished(m.rig.jobs, (await m.move()).jobId);
+		expect(view.state, view.message).toBe("succeeded");
+		stuckToo();
+		goOffline();
+		const p = await plan(m.startDeps, m.srcBox);
+		expect(p.choices[0]?.id).toBe("forget");
+		expect(p.warning).toMatch(/neod cannot look at box 2/);
+		expect(p.warning).toMatch(/Anything that is only on box 2 is not on box 1/);
+		noClaim(p);
+	});
+});
+
+describe("Minors of the review of fix round 2", () => {
+	test("M-1: a plan that changed since the owner read it is refused, nothing is done; a choice it does not offer too", async () => {
+		await moved();
+		stuckToo();
+		await m.dst.deleteMachine(MV, { deleteDisks: false });
+		await m.composite.list();
+		const read = await plan();
+		expect(read.choices[0]?.id).toBe("define-original");
+		// the copy's disk on box 2 is gone now: the same choice, but not the picture that was read
+		await m.dst.deleteVolume("neo-vms", DISK);
+		await expect(
+			settleStuckMove(m.startDeps, {
+				uuid: m.uuid,
+				choice: "define-original",
+				seen: read.seen,
+			}),
+		).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringMatching(/changed since you looked/),
+		});
+		expect(m.rig.machines.originals.get(m.uuid)).not.toBeNull();
+		expect(await m.src.get(MV)).toBeNull();
+		const now = await plan();
+		await expect(
+			settleStuckMove(m.startDeps, {
+				uuid: m.uuid,
+				choice: "keep-copy",
+				seen: now.seen,
+			}),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(m.rig.machines.originals.get(m.uuid)).not.toBeNull();
+	});
+
+	test("M-2: what a lost box last listed is put back when the settle fails", async () => {
+		await moved();
+		stuckToo();
+		await m.composite.list();
+		const back = goOffline();
+		await m.composite.list();
+		expect(m.composite.known(m.dstBox).map((x) => x.name)).toContain(MV);
+		const read = await plan(m.startDeps, m.dstBox);
+		// the define on box 1 fails
+		const real = m.local.defineXml.bind(m.local);
+		m.local.defineXml = async () => {
+			throw new Error("the disk is not there");
+		};
+		await expect(
+			settleStuckMove(m.startDeps, {
+				uuid: m.uuid,
+				lost: m.dstBox,
+				choice: "define-original",
+				seen: read.seen,
+			}),
+		).rejects.toThrow(/the disk is not there/);
+		m.local.defineXml = real;
+		expect(m.composite.known(m.dstBox).map((x) => x.name)).toContain(MV);
+		expect(m.rig.machines.originals.get(m.uuid)).not.toBeNull();
+		await back();
+	});
+
+	test("M-4: a move the recovery does not list as stuck is not settled; a machine that is held is not either", async () => {
+		await moved();
+		m.rig.machines.originals.update(m.uuid, { state: "moving" });
+		const p = await plan();
+		expect(p.choices).toEqual([]);
+		expect(p.refused).toMatch(/still taking the move of mv-1 further/);
+		await expect(
+			settleStuckMove(m.startDeps, {
+				uuid: m.uuid,
+				choice: "keep-copy",
+				seen: p.seen,
+			}),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(m.rig.machines.originals.get(m.uuid)).toMatchObject({
+			state: "moving",
+		});
+		stuckToo();
+		const held = await m.rig.machines.hold(MV, "hardware");
+		await expect(settle()).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringMatching(/Something else is working/),
+		});
+		held();
+		expect(m.rig.machines.originals.get(m.uuid)).toMatchObject({
+			state: "moving",
+		});
+	});
+
+	test("M-8: the off-after-move note survives while its box is offline and the machine is not listed", async () => {
+		await moved();
+		m.rig.machines.originals.addNote({
+			uuid: m.uuid,
+			name: MV,
+			box: m.dstBox,
+			text: "mv-1 ran before the move.",
+		});
+		const away = liveRecovery(m, () => {}, {
+			stateOf: () => null,
+			offline: (box) => box === m.dstBox,
+		});
+		await away.sweep();
+		expect(m.rig.machines.originals.notes()).toHaveLength(1);
+		// the box answers and has no such machine: the note goes
+		const answers = liveRecovery(m, () => {}, {
+			stateOf: () => null,
+			offline: () => false,
+		});
+		await answers.sweep();
+		expect(m.rig.machines.originals.notes()).toHaveLength(0);
 	});
 });

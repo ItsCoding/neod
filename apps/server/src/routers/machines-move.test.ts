@@ -75,6 +75,7 @@ async function setup(opts: Parameters<typeof moveRig>[0] = {}) {
 				.from(audit)
 				.all()
 				.map((r) => r.action),
+		rows: () => db.select().from(audit).all(),
 	};
 }
 const OP = () => crypto.randomUUID();
@@ -219,26 +220,80 @@ describe("settling a move that cannot finish by itself", () => {
 		await m.dst.deleteMachine(MV, { deleteDisks: true });
 		await m.composite.list();
 
+		// the recovery lists it as stuck (only such a move is settled)
+		m.startDeps.stuck = () => true;
+
 		const plan = await t.caller.machines.moveSettlePlan({
 			uuid: m.uuid as never,
 		});
-		expect(plan.will).toMatch(/defines it there again/);
+		const choice = plan.choices[0];
+		expect(choice?.id).toBe("define-original");
+		expect(choice?.will).toMatch(/defines it there again/);
 		expect(plan.facts).toHaveLength(2);
 		expect(m.rig.machines.originals.get(m.uuid)).not.toBeNull();
+		const run = {
+			uuid: m.uuid as never,
+			choice: "define-original",
+			seen: plan.seen,
+		};
 
 		await expect(
-			t.caller.machines.moveSettle({ uuid: m.uuid as never, opId: OP() }),
+			t.caller.machines.moveSettle({ ...run, opId: OP() }),
 		).rejects.toThrow(CONFIRM_MESSAGE);
 		expect(m.rig.machines.originals.get(m.uuid)).not.toBeNull();
 
 		await t.confirm();
-		const done = await t.caller.machines.moveSettle({
-			uuid: m.uuid as never,
-			opId: OP(),
-		});
-		expect(done.message).toBe(plan.will);
+		const done = await t.caller.machines.moveSettle({ ...run, opId: OP() });
+		expect(done.message).toBe(choice?.will);
 		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
 		expect(await m.src.get(MV)).toMatchObject({ id: m.uuid });
-		expect(t.actions()).toContain("machine.move.settle");
+		// M-3: the attempt with the choice, then what was done
+		expect(t.actions()).toEqual(
+			expect.arrayContaining([
+				"machine.move.settle choice=define-original",
+				"machine.move.settle choice=define-original done",
+			]),
+		);
+		const rows = t
+			.rows()
+			.filter((r) => r.action.startsWith("machine.move.settle"));
+		expect(rows.at(-1)?.detail).toMatchObject({
+			uuid: m.uuid,
+			will: choice?.will,
+		});
+	});
+
+	test("a refused settle is audited too, with the reason", async () => {
+		const t = await setup();
+		await t.confirm();
+		const { jobId } = await t.caller.machines.move({
+			name: MV,
+			to: m.dstBox,
+			backup: false,
+			opId: OP(),
+		});
+		await finished(m.rig.jobs, jobId);
+		await expect(
+			t.caller.machines.moveSettle({
+				uuid: m.uuid as never,
+				choice: "forget",
+				seen: "0000000000000000",
+				opId: OP(),
+			}),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(t.actions()).toEqual(
+			expect.arrayContaining([
+				"machine.move.settle choice=forget",
+				"machine.move.settle choice=forget failed",
+			]),
+		);
+		const last = t
+			.rows()
+			.filter((r) => r.action.startsWith("machine.move.settle"))
+			.at(-1);
+		expect(last?.detail).toMatchObject({ uuid: m.uuid, code: "CONFLICT" });
+		expect(m.rig.machines.originals.get(m.uuid)).toMatchObject({
+			state: "kept",
+		});
 	});
 });

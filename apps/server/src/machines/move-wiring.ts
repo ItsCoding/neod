@@ -95,6 +95,14 @@ export function createMoves(o: MovesOptions): Moves {
 		stateOf: (name) =>
 			o.machines.list().find((m) => m.name === name)?.state ?? null,
 		offline: (box) => box !== "local" && !info(box)?.online,
+		awayMs: (box) => {
+			const view = o.boxes?.list().find((b) => b.id === box);
+			return view && view.link !== "online" ? o.clock() - view.since : null;
+		},
+		// the driver's own list: every box apart (the machine service keeps one entry per name)
+		machinesAll: () => o.host.vm.list(),
+		label: boxLabel,
 	});
+	deps.stuck = (uuid) => recovery.isStuck(uuid);
 	return { deps, recovery, attention: () => recovery.attention() };
 }

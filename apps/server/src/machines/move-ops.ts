@@ -35,7 +35,7 @@ export interface MoveEnv {
 	awayWait?: AwayWait;
 	log(line: string): void;
 	/** The owner said a box is gone for good: the last list that box gave no longer holds the name of the machine (see `move-settle.ts`). */
-	forgetKnown?(box: BoxId, name: string): void;
+	forgetKnown?(box: BoxId, machine: { name: string; uuid: string }): () => void;
 	/** Waiting between two looks at a machine that shuts down (a seam for tests). */
 	sleep?: (ms: number) => Promise<void>;
 }
@@ -50,6 +50,59 @@ export function onSide<T>(
 }
 
 export const SHUTDOWN_WAIT_MS = 3 * 60_000;
+
+/** How long a box may take to say that what was written is on its disks: 2 minutes and the bytes at 10 MiB/s (a slow disk too). */
+export const flushWaitMs = (bytes: number): number =>
+	Math.min(
+		6 * 3_600_000,
+		2 * 60_000 + Math.ceil(bytes / (10 * 2 ** 20)) * 1000,
+	);
+
+/**
+ * Before the original is retired, both boxes say that what the move wrote is on their disks (`flushPool`: the copy and the staged
+ * UEFI/TPM files on the target, the original's last writes on the first box). A box that reports an error, or does not confirm in time,
+ * fails the move before the retire: the original stays and starts again. The panel waits one minute longer than the box (a connection
+ * that hangs is not waited for either).
+ */
+export async function flushBoth(
+	env: Pick<MoveEnv, "from" | "to">,
+	bytes: number,
+	/** A shorter wait (tests). */
+	waitOverrideMs?: number,
+): Promise<void> {
+	const waitMs = waitOverrideMs ?? flushWaitMs(bytes);
+	const minutes = Math.max(1, Math.round(waitMs / 60_000));
+	for (const side of [env.to, env.from]) {
+		const late = () =>
+			new NeoError(
+				"UNAVAILABLE",
+				`${side.label} did not confirm within ${minutes} minute${minutes === 1 ? "" : "s"} that the disks are written, so the machine stays where it is`,
+			);
+		let timer: NodeJS.Timeout | undefined;
+		const deadline = new Promise<never>((_, reject) => {
+			timer = setTimeout(
+				() => reject(late()),
+				waitMs + Math.min(60_000, waitMs),
+			);
+			timer.unref?.();
+		});
+		const flush = side.vm.flushPool("neo-vms", { waitMs });
+		flush.catch(() => {});
+		try {
+			await Promise.race([flush, deadline]);
+		} catch (error) {
+			const why = error instanceof Error ? error.message : "?";
+			throw new NeoError(
+				"UNAVAILABLE",
+				/did not confirm/.test(why) && error instanceof NeoError
+					? `${side.label} did not confirm within ${minutes} minute${minutes === 1 ? "" : "s"} that the disks are written, so the machine stays where it is`
+					: `${side.label} could not confirm that the disks are written (${why.slice(0, 200)}), so the machine stays where it is`,
+			);
+		} finally {
+			clearTimeout(timer);
+		}
+	}
+}
 
 const sleepOf = (env: MoveEnv) =>
 	env.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
