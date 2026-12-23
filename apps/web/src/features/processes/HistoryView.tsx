@@ -1,4 +1,8 @@
-import type { HistoryUser, ProcessHistoryTop } from "@neo/shared";
+import {
+	type HistoryUser,
+	PROCESS_HISTORY_KEEP_MS,
+	type ProcessHistoryTop,
+} from "@neo/shared";
 import clsx from "clsx";
 import { Fragment } from "react";
 import { Badge, Chips } from "@/components/ui/badge";
@@ -182,6 +186,7 @@ export function HistoryView({
 					<SpanReport
 						top={top.data.top}
 						span={top.data.span}
+						keptFrom={top.data.askedAt - PROCESS_HISTORY_KEEP_MS}
 						timeZone={timeZone}
 						look={look}
 						onChange={onChange}
@@ -284,18 +289,20 @@ function ReasonLine({ reason }: { reason: Reason }) {
 function SpanReport({
 	top,
 	span,
+	keptFrom,
 	timeZone,
 	look,
 	onChange,
 }: {
 	top: ProcessHistoryTop;
 	span: Span;
+	keptFrom: number;
 	timeZone?: string;
 	look: HistoryLook;
 	onChange: Change;
 }) {
-	const { line, when } = headline(top, span, timeZone);
-	const notes = coverageNotes(top, span);
+	const { line, when } = headline(top, span, timeZone, keptFrom);
+	const notes = coverageNotes(top, span, keptFrom);
 	const why = reasons(top, span);
 	const unseen = noUsers(top);
 	return (

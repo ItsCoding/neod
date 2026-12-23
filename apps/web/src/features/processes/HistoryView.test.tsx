@@ -424,6 +424,28 @@ describe("the History part", () => {
 		expect(screen.queryByRole("table", { name: "Biggest users" })).toBeNull();
 	});
 
+	it("says of a bar that has grown too old that it is no longer kept", async () => {
+		const { user } = await open();
+		await ready();
+		await user.click(range("Last 7 days"));
+		await vi.waitFor(() => expect(mocks.timeline).toHaveBeenCalledTimes(2));
+		await vi.waitFor(() => expect(mocks.top).toHaveBeenCalledTimes(2));
+		// the chart is asked once and kept; an hour on, its first bar is past the 7 days
+		setClock(NOW + 3_600_000);
+		mocks.top.mockResolvedValue(
+			historyTop({
+				recordedMinutes: 0,
+				recordedSeconds: 0,
+				shareSeconds: 0,
+				processSeconds: 0,
+			}),
+		);
+		act(() => chart().focus());
+		await user.keyboard("{Home}{Enter}");
+		await screen.findByText("This time is older than the 7 days neod keeps.");
+		expect(text()).not.toContain("Nothing was recorded");
+	});
+
 	it("says that it could not be read, and reads it again on request", async () => {
 		mocks.timeline.mockRejectedValueOnce(
 			trpcError("Database is busy", "INTERNAL", "INTERNAL_SERVER_ERROR"),

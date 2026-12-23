@@ -94,7 +94,8 @@ over what was seen.
 
 **Choose a time** by dragging across the chart, or by tapping a bar; with the keyboard the arrows move, Shift with an
 arrow widens and Enter chooses. **Show the whole range** undoes it. Choosing a range again makes it end now; the part
-does not renew itself.
+does not renew itself, so after a while the oldest bars of the 7 days can be older than what is still kept, and neod
+says that instead.
 
 **Under the chart** stands one sentence about the chosen time. When neod did not see all of that time (minutes were not
 recorded, or the share counters or the processes could not be read), the sentence starts **In what was recorded from …**

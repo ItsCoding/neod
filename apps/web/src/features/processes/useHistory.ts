@@ -89,6 +89,8 @@ export function useHistory(look: HistoryLook, narrow: boolean) {
 		queryKey: ["processes", "top", from, to],
 		queryFn: async ({ signal }) => ({
 			span: { from, to },
+			// what neod keeps is counted back from the moment of the question
+			askedAt: Date.now(),
 			top: await confirmed(() =>
 				// alone: seven days take a while, and nothing else is to wait for them
 				trpcClient.processes.top.query(

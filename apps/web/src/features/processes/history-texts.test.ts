@@ -170,6 +170,35 @@ const seen = (seconds: number, over: Partial<ProcessHistoryTop> = {}) =>
 		...over,
 	});
 
+describe("a time older than what is kept is not called unrecorded", () => {
+	const nothing = historyTop({
+		recordedMinutes: 0,
+		recordedSeconds: 0,
+		shareSeconds: 0,
+		processSeconds: 0,
+	});
+
+	it("says so where nothing is left of the span", () => {
+		expect(headline(nothing, NIGHT, "UTC", utc(23, 4))).toEqual({
+			line: "This time is older than the 7 days neod keeps.",
+			when: "03:00 to 03:30",
+		});
+		expect(headline(nothing, NIGHT, "UTC", NIGHT.from).line).toBe(
+			"Nothing was recorded in this time.",
+		);
+	});
+
+	it("says so instead of counting the minutes, where part of the span is left", () => {
+		const half = seen(900);
+		expect(headline(half, NIGHT, "UTC", utc(23, 3, 15)).line).toBe(
+			"In what was recorded from 03:00 to 03:30, this server did not use the NAS.",
+		);
+		expect(coverageNotes(half, NIGHT, utc(23, 3, 15))).toEqual([
+			"The start of this time is older than the 7 days neod keeps; what is said here is about the rest.",
+		]);
+	});
+});
+
 describe("a span seen only in part: no sentence sounds as if all of it was seen", () => {
 	const start = "In what was recorded from 03:00 to 03:30,";
 

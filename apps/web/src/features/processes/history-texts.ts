@@ -128,16 +128,23 @@ export const seenWhole = (top: Coverage, span: Span): boolean =>
 	!short(top, top.processSeconds) &&
 	top.partialMinutes === 0;
 
-/** The sentence for the span, the first that fits. `when` stands under it, where the sentence has no times. */
+/**
+ * The sentence for the span, the first that fits. `when` stands under it, where the sentence has no times. `keptFrom`:
+ * the oldest moment neod still kept when it was asked; the chart can be older than that by then.
+ */
 export function headline(
 	top: ProcessHistoryTop,
 	span: Span,
 	timeZone?: string,
+	keptFrom = 0,
 ): { line: string; when: string | null } {
 	const [x, y] = spanText(span, timeZone);
 	if (top.recordedMinutes === 0)
 		return {
-			line: "Nothing was recorded in this time.",
+			line:
+				span.from < keptFrom
+					? "This time is older than the 7 days neod keeps."
+					: "Nothing was recorded in this time.",
 			when: `${x} to ${y}`,
 		};
 	const said = (rest: string, whole = seenWhole(top, span)) => ({
@@ -166,15 +173,22 @@ export function headline(
 	);
 }
 
-/** What was not seen of the span. */
-export function coverageNotes(top: ProcessHistoryTop, span: Span): string[] {
+/** What was not seen of the span; `keptFrom` as for `headline`. */
+export function coverageNotes(
+	top: ProcessHistoryTop,
+	span: Span,
+	keptFrom = 0,
+): string[] {
 	if (top.recordedMinutes === 0) return [];
 	const notes: string[] = [];
 	const minutes = Math.round((span.to - span.from) / MINUTE_MS);
 	const missing = missingMinutes(top, span);
 	if (missing > 0)
 		notes.push(
-			`${count(missing)} of these ${count(minutes)} minutes ${missing === 1 ? "was" : "were"} not recorded; what is said here is about the rest.`,
+			// what neod has removed was recorded once: no count of "not recorded" minutes then
+			span.from < keptFrom
+				? "The start of this time is older than the 7 days neod keeps; what is said here is about the rest."
+				: `${count(missing)} of these ${count(minutes)} minutes ${missing === 1 ? "was" : "were"} not recorded; what is said here is about the rest.`,
 		);
 	if (top.shareSeconds > 0 && short(top, top.shareSeconds))
 		notes.push(
