@@ -1,6 +1,8 @@
 import { execFileSync } from "node:child_process";
 import {
 	chmodSync,
+	existsSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
@@ -309,6 +311,33 @@ describe("enrolVm", () => {
 		expect(failure).toMatchObject({ code: "INTERNAL" });
 		expect(String((failure as Error).message)).not.toContain("s3cret");
 	});
+
+	test("a password that is part of a marker does not make a successful enrolment read as failed", async () => {
+		for (const password of ["neo", "ok", "tmux=yes", "neo-enrol:ok"]) {
+			const r = rig({ chunks: OK, exit: 0, hostKey: true });
+			await expect(
+				enrolVm({ ...r.options, password }),
+			).resolves.toMatchObject({ tmux: true });
+		}
+	});
+
+	test("a linked authorized_keys on the machine is told in a sentence", async () => {
+		// also with a password that is part of the marker
+		for (const password of [PASSWORD, "link"]) {
+			const r = rig({
+				chunks: ["{prompt}", "neo-enrol:link\r\n"],
+				exit: 0,
+				hostKey: true,
+			});
+			await expect(
+				enrolVm({ ...r.options, password }),
+			).rejects.toMatchObject({
+				code: "CONFLICT",
+				message:
+					"authorized_keys of user on dev-box is a link to another file. neod did not change it. Make it a regular file, then set up the terminal access again.",
+			});
+		}
+	});
 });
 
 /** Lines of other people that are not valid text: a Latin-1 byte, a NUL, a carriage return, bytes no encoding has. */
@@ -390,6 +419,26 @@ describe("the script that runs on the machine", () => {
 				.trim()
 				.split("\n"),
 		).toEqual(["authorized_keys"]);
+	});
+
+	test("a linked authorized_keys is neither replaced nor written through", () => {
+		const list = join(home(), "key-list");
+		const file = join(home(), ".ssh", "authorized_keys");
+		mkdirSync(join(home(), ".ssh"), { recursive: true });
+		writeFileSync(list, "ssh-ed25519 AAAAother me@phone\n");
+		symlinkSync(list, file);
+		expect(run(`ssh-ed25519 ${BLOB}`, "x").trim()).toBe("neo-enrol:link");
+		expect(lstatSync(file).isSymbolicLink()).toBe(true);
+		expect(readFileSync(list, "utf8")).toBe("ssh-ed25519 AAAAother me@phone\n");
+		// nothing else was set up, and no work file is left
+		expect(existsSync(join(home(), ".config/neo/tmux.conf"))).toBe(false);
+		expect(
+			execFileSync("ls", ["-A", join(home(), ".ssh")], { encoding: "utf8" }),
+		).toBe("authorized_keys\n");
+		// a link that points nowhere: nothing is created at its end
+		rmSync(list);
+		expect(run(`ssh-ed25519 ${BLOB}`, "x").trim()).toBe("neo-enrol:link");
+		expect(existsSync(list)).toBe(false);
 	});
 
 	test("without SSH_CONNECTION nothing is installed", () => {

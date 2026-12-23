@@ -32,7 +32,9 @@ const DEFAULT_TIMEOUT_MS = 30_000;
  * end in `neo-terminal` are replaced, every other line stays. It only works from the address neo connects from
  * (`from=`), without agent or X11 forwarding, `~/.ssh/rc` or commands of its own (`restrict`), with a terminal (`pty`) and
  * with `port-forwarding`: the forward to the unix socket of the VS Code server (`restrict` alone refuses it, TCP and
- * stream-local alike). A shell as that user can open any socket anyway; the option only lets ssh do it.
+ * stream-local alike). A shell as that user can open any socket anyway; the option only lets ssh do it. A linked
+ * `authorized_keys` is left alone (`neo-enrol:link`): `mv` onto the link would leave a frozen copy in its place, so a
+ * key revoked in the source would stay valid.
  */
 export const ENROL_SCRIPT = [
 	"set -e",
@@ -43,6 +45,7 @@ export const ENROL_SCRIPT = [
 	'[ -n "$client" ] || exit 70',
 	'mkdir -p "$HOME/.ssh" "$HOME/.config/neo"',
 	'file="$HOME/.ssh/authorized_keys"',
+	'if [ -L "$file" ]; then echo neo-enrol:link; exit 0; fi',
 	'touch "$file"',
 	'tmp="$file.neo.$$"; mine="$file.neo-own.$$"; own=" neo-terminal\\$"',
 	'trap \'rm -f "$tmp" "$mine"\' EXIT',
@@ -212,7 +215,7 @@ export async function enrolVm(options: EnrolOptions): Promise<EnrolResult> {
 	const files = await identity.open({ host: alias, port: 22, user });
 	try {
 		// The password goes into ssh's own prompt, once; `text` has no trace of it (see `runWithPassword`).
-		const { code, text, sawPrompt, rejected } = await runWithPassword({
+		const { code, text, sawPrompt, rejected, said } = await runWithPassword({
 			spawnPty,
 			file: "ssh",
 			args: enrolArgs(
@@ -224,21 +227,27 @@ export async function enrolVm(options: EnrolOptions): Promise<EnrolResult> {
 			timeoutMs,
 		});
 
+		// The markers are asked with `said`: a password that is part of one is cut out of `text`.
 		if (isHostKeyChanged(text))
 			throw new NeoError(
 				"CONFLICT",
 				`The host key of ${machine.name} changed; remove it in Settings > Security & keys if this is expected`,
 			);
-		if (code === 0 && text.includes("neo-enrol:ok")) {
+		if (code === 0 && said("neo-enrol:ok")) {
 			const fingerprints = fingerprintsInFile(
 				await readFile(files.knownHostsFile, "utf8").catch(() => ""),
 			);
 			return {
 				hostKeyFingerprint: fingerprints[0] ?? "",
-				tmux: text.includes("neo-enrol:tmux=yes"),
+				tmux: said("neo-enrol:tmux=yes"),
 				hostKeyAlias: alias,
 			};
 		}
+		if (code === 0 && said("neo-enrol:link"))
+			throw new NeoError(
+				"CONFLICT",
+				`authorized_keys of ${user} on ${machine.name} is a link to another file. neod did not change it. Make it a regular file, then set up the terminal access again.`,
+			);
 		if (rejected) throw new NeoError("INVALID", "Wrong user or password");
 		if (code === null)
 			throw new NeoError(
