@@ -10,6 +10,7 @@ import {
 	commitFirmware,
 	defineOriginal,
 	finishMove,
+	firmwareChanged,
 	type MoveEnv,
 	type MoveSide,
 	machineThere,
@@ -407,9 +408,17 @@ export async function settleMove(
 }
 
 /**
- * Forgets the move. When it was still open, the row owned what a stage and a commit left beside the UEFI and TPM files of the target:
- * a copy that is there and stopped gets the original's state in full first (a commit that was cut off), then those files go. As far as
- * the box lets it: the owner's way out does not depend on it, and a box that is gone for good is not asked.
+ * Forgets the move. When it was still open, the row owns what a stage and a commit left beside the UEFI and TPM files of the target, and
+ * the staged files can be the only copy of the machine's TPM keys. So they are deleted only when it is certain that nobody needs them:
+ *
+ *   the copy is there         → after a commit that is done, or that is refused because the guest has written state of its own. A copy that
+ *                               runs is not looked past (the helper refuses while files are staged). When the first box answers, the
+ *                               move's own last steps follow (`finishMove`: they also stage again what a power cut took).
+ *   only the original is there → its own files are the state, the staged ones are copies of them
+ *   no box has the machine     → never: they stay as files
+ *
+ * Any other failure is thrown: the row and the files stay and the owner is told what to do. The ways out are to settle again once the
+ * cause is gone, or to call the box of the copy gone for good: it is not asked for anything then.
  */
 async function letGo(
 	envFull: MoveEnv,
@@ -418,23 +427,32 @@ async function letGo(
 ): Promise<void> {
 	if (row.state !== "kept" && row.toBox !== lost) {
 		const env = quick(envFull);
-		const told = (error: unknown) =>
-			env.log(
-				`the UEFI and TPM state of ${row.name} on ${env.to.label} could not be finished: ${error instanceof Error ? error.message : "?"}`,
-			);
 		try {
-			const copy = await machineThere(env, env.to, row);
-			if (copy?.state === "stopped")
+			if (await machineThere(env, env.to, row)) {
 				await commitFirmware(
 					env,
 					env.to,
 					row.name,
 					row.uuid,
 					row.firmwareBefore,
-				).catch(told);
-			await tidyFirmware(env, row);
+				).catch((error: unknown) => {
+					if (!firmwareChanged(error)) throw error;
+				});
+				if (lost === null) await finishMove(env, row);
+				else await tidyFirmware(env, row);
+			} else if (await machineThere(env, env.from, row))
+				await tidyFirmware(env, row);
 		} catch (error) {
-			told(error);
+			const why = error instanceof Error ? error.message : "?";
+			env.log(
+				`the UEFI and TPM state of ${row.name} on ${env.to.label} could not be finished: ${why}`,
+			);
+			throw new NeoError(
+				error instanceof NeoError && error.code === "UNAVAILABLE"
+					? "UNAVAILABLE"
+					: "CONFLICT",
+				`The UEFI and TPM state of ${row.name} on ${env.to.label} could not be finished (${why.slice(0, 160)}). Nothing that is still needed was deleted and the move stays open${lost === null ? "" : ": what is waiting there may be the only copy of its TPM keys"}. Shut ${row.name} down if it runs, put right what ${env.to.label} says, and settle it again`,
+			);
 		}
 	}
 	envFull.originals.remove(row.uuid);

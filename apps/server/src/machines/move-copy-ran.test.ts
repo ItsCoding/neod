@@ -36,8 +36,11 @@ const sideFiles = () =>
 	m.dstHelper.staged.has(m.uuid) || m.dstHelper.kept.has(m.uuid);
 
 /** The panel dies while the commit is under way: a half commit on the target, the row says `moving`. */
-async function cutInCommit(at: number): Promise<void> {
-	m = await moveRig();
+async function cutInCommit(
+	at: number,
+	opts: Parameters<typeof moveRig>[0] = {},
+): Promise<void> {
+	m = await moveRig(opts);
 	Object.assign(m.dstHelper.cut, { step: "commit", at, ends: "hang" });
 	await m.move();
 	for (let i = 0; i < 600 && m.dstHelper.cut.fired === 0; i++)
@@ -137,17 +140,36 @@ describe("Settle that forgets an open move", () => {
 			hold: { value: async () => () => {} },
 		}),
 	});
-	async function settle(choice: string): Promise<void> {
+	async function trySettle(choice: string, lost?: string): Promise<void> {
 		const deps = restarted();
-		const plan = await planStuckMove(deps, { uuid: m.uuid });
+		const of = { uuid: m.uuid, ...(lost ? { lost } : {}) };
+		const plan = await planStuckMove(deps, of);
 		expect(plan.choices.map((c) => c.id)).toContain(choice);
 		await settleStuckMove(deps, {
-			uuid: m.uuid,
+			...of,
 			choice: choice as never,
 			seen: plan.seen,
 		});
+	}
+	async function settle(choice: string, lost?: string): Promise<void> {
+		await trySettle(choice, lost);
 		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
 	}
+	/** Box 2 is off and does not come back. */
+	const boxTwoGone = () => {
+		const real = m.startDeps.box;
+		m.startDeps.box = (id) => {
+			const info = real(id);
+			return id === m.box.id && info ? { ...info, online: false } : info;
+		};
+		m.box.setAway(true);
+	};
+	const refuseCommit = (message: string) =>
+		m.dstHelper.reject.push({
+			step: "commit",
+			error: new NeoError("INTERNAL", message),
+		});
+	const ORIGINAL = { nvram: NVRAM, tpm: TPM };
 	const DISK = `${MV}-disk0.qcow2`;
 
 	test("the copy is the machine and the original's disk is gone: the half commit is finished before the row goes (m-2)", async () => {
@@ -174,6 +196,102 @@ describe("Settle that forgets an open move", () => {
 		await settle("keep:local");
 		expect(sideFiles()).toBe(false);
 		expect(await m.dst.get(MV)).toBeNull();
+	});
+
+	// F-1 of the second full review: the staged files may be the only copy of the sealed TPM keys, so only a commit that is done, or one
+	// that is refused because the guest has state of its own, lets them go.
+	test("a commit that fails for a passing reason: the row and the staged files stay, the owner is told, and the next try ends it", async () => {
+		await cutInCommit(2);
+		await m.src.deleteVolume("neo-vms", DISK);
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+		const files = m.dstHelper.kept.files(m.uuid);
+		refuseCommit("no space left on the disk");
+		await expect(trySettle("forget")).rejects.toThrow(
+			/UEFI and TPM state of mv-1 on box 2 could not be finished \(no space left on the disk\).*Nothing that is still needed was deleted.*settle it again/,
+		);
+		expect(rowOf().state).toBe("moving");
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+		expect(m.dstHelper.kept.files(m.uuid)).toEqual(files);
+		m.dstHelper.reject.length = 0;
+		await settle("forget");
+		expect(m.dstHelper.state.get(m.uuid)).toEqual(ORIGINAL);
+		expect(sideFiles()).toBe(false);
+	});
+
+	test("the same with the first box gone for good, where the staged files are the only copy", async () => {
+		await cutInCommit(2, { onBox2: true });
+		boxTwoGone();
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+		refuseCommit("no space left on the disk");
+		await expect(trySettle("forget", m.srcBox)).rejects.toThrow(
+			/on box 1 could not be finished.*may be the only copy/,
+		);
+		expect(rowOf().state).toBe("moving");
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+		m.dstHelper.reject.length = 0;
+		await settle("forget", m.srcBox);
+		expect(m.dstHelper.state.get(m.uuid)).toEqual(ORIGINAL);
+		expect(sideFiles()).toBe(false);
+	});
+
+	test("the first box is gone and the copy runs over a half commit: nothing is deleted until it is off and the helper has looked", async () => {
+		await cutInCommit(2, { onBox2: true });
+		boxTwoGone();
+		await copyRuns();
+		await expect(trySettle("forget", m.srcBox)).rejects.toThrow(
+			/is running.*[Ss]hut mv-1 down/,
+		);
+		expect(rowOf().state).toBe("moving");
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+		await copyStops();
+		// the guest has written state of its own: the helper says so, and that ends the move on the copy
+		await settle("forget", m.srcBox);
+		expect(m.dstHelper.state.get(m.uuid)).toEqual(USED);
+		expect(sideFiles()).toBe(false);
+	});
+
+	test("the first box answers but was set up again (no disk, no UEFI or TPM files): a running copy does not cost the staged files", async () => {
+		await cutInCommit(2);
+		await m.src.deleteVolume("neo-vms", DISK);
+		m.srcHelper.state.set(m.uuid, { nvram: null, tpm: null }, MV);
+		await copyRuns();
+		await expect(trySettle("forget")).rejects.toThrow(/is running/);
+		expect(rowOf().state).toBe("moving");
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+	});
+
+	test("a power cut took the staged files and the first box still has the originals: they are staged again before the row goes", async () => {
+		await cutInCommit(2);
+		await m.src.deleteVolume("neo-vms", DISK);
+		await m.dstHelper.helper.call(
+			"vm.firmware.write",
+			{ name: MV, uuid: m.uuid, step: "discard" },
+			{ signal: new AbortController().signal },
+		);
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(false);
+		await settle("forget");
+		expect(m.dstHelper.state.get(m.uuid)).toEqual(ORIGINAL);
+		expect(sideFiles()).toBe(false);
+	});
+
+	test("no box defines the machine and it cannot be put back: the row goes, the files stay as files", async () => {
+		await cutInCommit(2);
+		await m.dst.retire(MV);
+		await m.src.deleteVolume("neo-vms", DISK);
+		await settle("forget");
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+	});
+
+	test("the box of the copy is gone for good after a failed settle: the owner still gets out, nothing is asked of it", async () => {
+		await cutInCommit(2);
+		await m.src.deleteVolume("neo-vms", DISK);
+		refuseCommit("the disk of box 2 is broken");
+		await expect(trySettle("forget")).rejects.toThrow(/could not be finished/);
+		boxTwoGone();
+		const calls = m.dstHelper.steps.length;
+		await settle("forget", m.dstBox);
+		expect(m.dstHelper.steps).toHaveLength(calls);
+		expect(m.rig.machines.isReserved(MV)).toBe(false);
 	});
 });
 

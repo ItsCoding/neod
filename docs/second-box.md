@@ -222,7 +222,10 @@ sends what it expects to find (what the other box held before, the original's st
 copy that has run since keeps what the guest wrote: such a move is not undone, the machine stays on the other box and the original is
 kept. The other box may still hold UEFI or TPM files of the machine from an original that was deleted there: the move writes down
 their checksums, replaces exactly those files, and puts exactly those back when it is undone. A move does not start when such
-files belong to a machine that is defined there. The row of the move owns the files a commit keeps until the helper has settled
+files belong to a machine that is defined there, also one that was renamed (libvirt keeps the UEFI file of the old name) or that
+names them only in a snapshot or a saved state; a restore as a new machine asks the same. "Settle this move" deletes files that are
+still waiting there only when the state is complete or the guest has written its own; otherwise the move stays open and says what to
+put right, and a box that is gone for good is not asked. The row of the move owns the files a commit keeps until the helper has settled
 them, so a move whose last step could not be reached stays open and is finished (or taken back) by the check every five minutes.
 
 **A move and a restore of one machine never run together.** The check of a move and the restore of that machine (and its check of
