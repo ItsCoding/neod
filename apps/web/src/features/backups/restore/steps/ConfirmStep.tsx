@@ -42,12 +42,12 @@ export function ConfirmStep({ item, draft, update, ctx }: StepProps) {
 					The current disks of {item.name} are deleted when the restore starts.
 				</Banner>
 			) : null}
-			{isMachine(item) && draft.vm === "over" && ctx.machine ? (
-				<OnlyCopyNotice
-					uuid={ctx.machine.id}
-					box={ctx.machine.box}
-					what="restore over"
-				/>
+			{/* a restore that leaves the UEFI and TPM state alone loses none of it */}
+			{isMachine(item) &&
+			draft.vm === "over" &&
+			draft.firmware &&
+			ctx.machine ? (
+				<OnlyCopyNotice machine={ctx.machine} what="restore over" />
 			) : null}
 			{replace ? (
 				<Field

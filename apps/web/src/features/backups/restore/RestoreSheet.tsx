@@ -12,6 +12,10 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { mayOpen } from "@/features/access/model";
 import { useAccess } from "@/features/access/useAccess";
+import {
+	STILL_LOOKING,
+	useOnlyCopy,
+} from "@/features/machines/move/OnlyCopyNotice";
 import { addedBoxes, useBoxes } from "@/features/settings/boxes/queries";
 import { errorText } from "@/features/settings/format";
 import { useFeatures } from "@/lib/features";
@@ -72,6 +76,7 @@ function useMachineFacts(item: BackupItemView): MachineFacts | undefined {
 		snapshotCount: detail.data.snapshotCount,
 		tpm: detail.data.tpm,
 		firmware: detail.data.firmware,
+		keptOriginal: detail.data.keptOriginal,
 	};
 }
 
@@ -351,11 +356,17 @@ export function RestoreSheet({
 		RESTORE_STEPS.findIndex((s) => s.id === stepId),
 	);
 	const last = index === RESTORE_STEPS.length - 1;
-	const problem = stepProblem(stepId, item, effective, {
-		blocker,
-		overBlock,
-		inPlaceBlock: inPlaceBlocker(item, config.data, effective.what),
-	});
+	// a restore over the machine that replaces its UEFI and TPM state waits until neod has looked whether it is the only copy
+	const onlyCopy = useOnlyCopy(
+		machine,
+		isMachine(item) && effective.vm === "over" && effective.firmware,
+	);
+	const problem =
+		stepProblem(stepId, item, effective, {
+			blocker,
+			overBlock,
+			inPlaceBlock: inPlaceBlocker(item, config.data, effective.what),
+		}) ?? (last && onlyCopy.waiting ? STILL_LOOKING : null);
 	const replace = replaces(item, effective);
 
 	const chained = chain !== null;

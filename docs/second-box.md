@@ -213,6 +213,10 @@ All of this is there only with a second box.
 - **The kept original** is a locked row on its box in the list and the sidebar (under the status filter All), with **Go back…** and
   **Delete the original…**; the moved machine's page has both too. Both say what is lost and ask for the password. They are off,
   with the reason, while a box is away or on another release.
+- **Before a moved machine is deleted or restored over** the dialog says when the copy holds the only TPM state or UEFI variables
+  left (the original on the first box no longer has what was moved). The button waits while neod looks. When neod cannot look, the
+  dialog says so, and typing the machine's name stands for your own look. A restore that leaves the UEFI and TPM state alone says
+  nothing about it.
 - **A move that neod cannot finish by itself** is shown on Home and in the Machines app with what neod says about it. The panel has
   no button that settles it yet; neod tries again every five minutes and when a box comes back.
 - **A box that is gone for good.** When a box has been away for a day, Home says what works without it. Usually that is restoring the

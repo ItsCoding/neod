@@ -138,6 +138,8 @@ export type MachineFacts = {
 	tpm: boolean;
 	firmware: string;
 	name: string;
+	/** The server's word that a move keeps an original of this machine. */
+	keptOriginal?: boolean;
 };
 
 /** Why a restore over the machine is not offered, or null when it is. */

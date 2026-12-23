@@ -5,7 +5,11 @@ import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Checkbox } from "@/components/ui/fields";
-import { OnlyCopyNotice } from "@/features/machines/move/OnlyCopyNotice";
+import {
+	OnlyCopyNotice,
+	STILL_LOOKING,
+	useOnlyCopy,
+} from "@/features/machines/move/OnlyCopyNotice";
 import { refreshCapacity } from "@/features/machines/queries";
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
@@ -44,6 +48,11 @@ export function DeleteDialog({
 	const stopped = machine.state === "stopped";
 	const busy = phase !== "idle";
 	const matches = typed.trim() === machine.name;
+	const onlyCopy = useOnlyCopy(machine);
+	// the delete waits for the answer: it must not come after the deletion
+	const looking = onlyCopy.waiting ? STILL_LOOKING : undefined;
+	// the page may not know the boxes (a network where Settings is hidden): the original is told all the same
+	const keptOn = originalOn ?? (onlyCopy.kept ? onlyCopy.fromName : undefined);
 
 	const remove = async () => {
 		await trpcClient.machines.delete.mutate({
@@ -119,6 +128,7 @@ export function DeleteDialog({
 							variant="danger"
 							loading={phase === "shutting-down"}
 							disabled={busy || !matches}
+							disabledReason={looking}
 							onClick={() => void shutDownAndDelete()}
 						>
 							Shut down and delete
@@ -131,7 +141,7 @@ export function DeleteDialog({
 						disabled={stopped ? busy || !matches : undefined}
 						disabledReason={
 							stopped
-								? undefined
+								? looking
 								: "The machine is running. Shut it down first, or use Shut down and delete."
 						}
 						onClick={() => void deleteNow()}
@@ -149,14 +159,14 @@ export function DeleteDialog({
 						? ""
 						: " The machine is running: it has to be shut down before it can be deleted."}
 				</p>
-				{originalOn ? (
+				{keptOn ? (
 					<Banner kind="warn">
-						The original of this machine is kept on {originalOn}, and deleting
-						the machine does not delete it. Without this machine it is the only
+						The original of this machine is kept on {keptOn}, and deleting the
+						machine does not delete it. Without this machine it is the only
 						copy.
 					</Banner>
 				) : null}
-				<OnlyCopyNotice uuid={machine.id} box={machine.box} what="delete" />
+				<OnlyCopyNotice machine={machine} what="delete" />
 				<Checkbox
 					name="deleteDisks"
 					label="Also delete its disks"
