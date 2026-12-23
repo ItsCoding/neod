@@ -142,15 +142,17 @@ function shareStats(): MountstatsEntry {
 	return entry;
 }
 
+const controlGroup = (unit: string) =>
+	ok(["systemctl", "show", "-p", "ControlGroup", "--value", unit]).trim();
+
+/** The processes a unit has now. */
+const processesIn = (unit: string) =>
+	ok(["cat", `/sys/fs/cgroup${controlGroup(unit)}/cgroup.procs`])
+		.trim()
+		.split("\n").length;
+
 function helperCpu(): { pid: string; usec: number } {
-	const group = ok([
-		"systemctl",
-		"show",
-		"-p",
-		"ControlGroup",
-		"--value",
-		"neo-helper.service",
-	]).trim();
+	const group = controlGroup("neo-helper.service");
 	const pid = ok([
 		"systemctl",
 		"show",
@@ -266,6 +268,12 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				"-c",
 				"for i in $(seq 300); do sleep 3600 & done; wait",
 			);
+			// the measurement says nothing unless they are there: bash and its 300
+			await expect
+				.poll(() => processesIn("neo-p5-sleepers.service"), {
+					timeout: 30_000,
+				})
+				.toBeGreaterThan(300);
 			const from = await nextMinute();
 			const to = from + 5 * MINUTE;
 			const cpu = helperCpu();
@@ -360,6 +368,13 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			log("shell", { shares, rows });
 			expect(shares.filter((s) => s.read_bytes > 0).length).toBeGreaterThan(0);
 			expect(shares.map((s) => s.named)).not.toContain("likely");
+			// it was seen standing there: without this, "never the likely cause" would also hold for a shell nobody saw
+			expect(
+				rows
+					.filter((r) => r.app === "neo-p5-shell")
+					.flatMap(nasOf)
+					.map((n) => n.share),
+			).toContain("nas");
 			expect(
 				rows.flatMap(nasOf).filter((n) => n.certainty === "likely"),
 			).toEqual([]);
