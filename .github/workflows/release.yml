@@ -67,11 +67,14 @@ jobs:
           SHA: ${{ github.sha }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           git merge-base --is-ancestor "$SHA" origin/main || { echo "The tagged commit is not on main." >&2; exit 1; }
-          passed="$(gh run list --workflow real-host.yml --commit "$SHA" --status success --limit 5 --json databaseId --jq length)"
-          [ "$passed" -ge 1 ] || { echo "The full run (real-host.yml) has not finished with success for the tagged commit." >&2; exit 1; }
+          # The same rule as the skip on main (scripts/ci-full-run-evidence.sh): the NEWEST finished full run of this commit
+          # succeeded and is the push run on main, a run by hand or a label run of this repository, never a fork's.
+          sh scripts/ci-full-run-evidence.sh > "$RUNNER_TEMP/evidence.txt"
+          grep -qx 'run=false' "$RUNNER_TEMP/evidence.txt" || { echo "The newest full run (real-host.yml) of the tagged commit has not finished with success." >&2; exit 1; }
       - name: A release has release notes
         if: github.event_name == 'push' && steps.tag.outputs.channel == 'release'
         env:

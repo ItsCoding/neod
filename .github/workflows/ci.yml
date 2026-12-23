@@ -1,15 +1,13 @@
-# CI for pull requests: the fast checks only, on every push to a pull request (draft or ready): Biome, `tsc -b` and the type-check
-# of the server's tests. Nothing else runs on a push to a pull request.
+# CI: the fast checks only: Biome, `tsc -b` and the type-check of the server's tests. They run on every push to a pull request
+# (draft or ready) and on every push to main. Nothing else runs on a push to a pull request.
 #
-# All the tests (unit and contract, web, state-lock, the release build, real host, e2e) are the FULL RUN of real-host.yml. It is
-# started by hand on a branch (`gh workflow run real-host.yml --ref <branch>`) and runs on every push to main, unless that exact
-# commit already passed it. The required checks of main (`Unit and contract tests (n/4)`, `Web tests (n/3)`) come from that run:
-# they are deliberately NOT jobs of this workflow. GitHub counts a skipped check as passing, so a test job here that a condition
-# skips would show green on a pull request that was never tested; because the test jobs live in a workflow with no
-# pull_request trigger, those names do not exist on a pull request until someone runs the full run.
+# All the tests (unit and contract, web, state-lock, the release build, real host, e2e) are the FULL RUN of real-host.yml. For a
+# pull request it is started by adding the label `real-host`; it runs on every push to main, unless that exact commit already
+# passed it. GitHub counts a skipped check as passing, so no test job lives here behind a condition: it would show green on a
+# pull request that was never tested.
 #
-# There is no push-to-main trigger here: a merge is a fast-forward, so the commit of main already carries the check of its pull
-# request, and the full run of main does not repeat Biome.
+# The push to main is there because a merge that is not a fast-forward of a tested commit (merge button, squash, rebase, a
+# Dependabot pull request) is a new commit that never had these checks; the full run does not contain Biome.
 #
 # Safety: runs on pull_request, never pull_request_target, with read-only repository access and no secrets. The pnpm
 # store is cached (the setup action turns that on); GitHub keeps the caches of a pull request apart from the ones of main, and
@@ -19,13 +17,16 @@ name: CI
 
 on:
   pull_request:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
 
+# A new push to a pull request replaces its older run; a run on main has a group of its own and is never cancelled.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   lint:
