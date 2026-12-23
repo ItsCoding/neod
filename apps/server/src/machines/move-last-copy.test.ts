@@ -196,3 +196,71 @@ describe("taking a move back", () => {
 		expect(rowOf().state).toBe("kept");
 	});
 });
+
+const moved = async (opts: Parameters<typeof moveRig>[0] = {}) => {
+	m = await moveRig(opts);
+	const { jobId } = await m.move();
+	await m.rig.jobs.ended(jobId);
+	const view = m.rig.jobs.get(jobId);
+	expect(view?.state, view?.message).toBe("succeeded");
+};
+async function goBackJob() {
+	const { jobId } = await m.moveBack();
+	await m.rig.jobs.ended(jobId);
+	return m.rig.jobs.get(jobId);
+}
+const dropFacts = () =>
+	m.rig.db.$client
+		.prepare("delete from setting where key = 'box.move.firmware'")
+		.run();
+
+describe("going back", () => {
+	test.each(LOST)(
+		"the first box lost the %s: refused before anything is touched, the copy keeps running",
+		async (what, left) => {
+			await moved({ running: true });
+			m.srcHelper.state.set(m.uuid, left);
+			const view = await goBackJob();
+			expect(view?.state).toBe("failed");
+			expect(view?.message).toMatch(
+				new RegExp(`cannot go back.*no longer has the ${what}`),
+			);
+			expect(view?.message).toMatch(/delete the original and then move/);
+			expect(view?.message).not.toMatch(/never started/);
+			expect(await m.dst.get(MV)).toMatchObject({ state: "running" });
+			expect(await names(m.dst)).toContain(DISK);
+			expect(m.dstHelper.state.get(m.uuid)).toEqual(WHOLE);
+			expect(rowOf().state).toBe("kept");
+		},
+	);
+
+	test("a going-back that is carried on after a restart is refused too and the move is kept again", async () => {
+		await moved();
+		m.srcHelper.state.set(m.uuid, { nvram: NVRAM, tpm: null });
+		m.rig.machines.originals.update(m.uuid, { state: "going-back" });
+		await expect(recover()).rejects.toThrow(/no longer has the TPM state/);
+		expect(await m.dst.get(MV)).not.toBeNull();
+		expect(await names(m.dst)).toContain(DISK);
+		expect(rowOf().state).toBe("kept");
+	});
+
+	test("a machine that never started on its first box can go back after its copy has run", async () => {
+		await moved({ noFirmware: true });
+		m.dstHelper.state.set(m.uuid, FRESH, MV);
+		const view = await goBackJob();
+		expect(view?.state, view?.message).toBe("succeeded");
+		expect(await m.src.get(MV)).not.toBeNull();
+		expect(await m.dst.get(MV)).toBeNull();
+	});
+
+	test("a move from before neod noted the original's files cannot be told apart, and the refusal says so", async () => {
+		await moved({ noFirmware: true });
+		dropFacts();
+		m.dstHelper.state.set(m.uuid, FRESH, MV);
+		const view = await goBackJob();
+		expect(view?.state).toBe("failed");
+		expect(view?.message).toMatch(/never started on/);
+		expect(await m.dst.get(MV)).not.toBeNull();
+		expect(rowOf().state).toBe("kept");
+	});
+});

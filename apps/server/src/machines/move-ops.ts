@@ -982,6 +982,17 @@ export async function goBack(
 	let target = await machineThere(env, env.to, row);
 	let wasRunning = false;
 	try {
+		// Deleting the copy takes its UEFI and TPM files with it (the staged ones too): asked while it still runs.
+		const only = target ? await onlyOnTarget(env, row) : [];
+		if (only.length > 0) {
+			const untold =
+				!row.startAfter && !env.originals.facts(row.uuid)?.original
+					? `. A machine that never started on ${env.from.label} has no such files there; neod cannot tell that for this move`
+					: "";
+			throw new LastCopyError(
+				`${row.name} cannot go back: ${env.from.label} no longer has the ${whatOf(only)} of it, and deleting the copy could delete the only one. Nothing was deleted, it stays on ${env.to.label}. To have it on ${env.from.label} with these files, delete the original and then move it there${untold}`,
+			);
+		}
 		if (target && target.state !== "stopped") {
 			wasRunning = target.state === "running";
 			await shutDownClean(env, env.to, target.name, {
