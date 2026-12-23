@@ -366,7 +366,7 @@ export class ProcessRecorder {
 			seconds,
 			shareSeconds: Math.min(seconds, Math.round(minute.shareMs / 1000)),
 			processSeconds: Math.min(seconds, Math.round(minute.processMs / 1000)),
-			processesPartial: read.window.partial,
+			processesPartial: read.window.partial || read.window.ioHeldUp === true,
 			diskBytes: Math.round(minute.diskBytes),
 			shares,
 			users: this.#users(minute, memberOf, read, judgements),

@@ -180,8 +180,8 @@ describe("a read that does not come back", () => {
 				[11, null],
 				[12, 2],
 			]);
-			// neod could not look at everything: the history says so, and no "nobody"
-			expect(out.truncated).toBe(true);
+			// neod could not look at everything, but the list is whole: a process missing from it has ended
+			expect([out.ioHeldUp, out.truncated]).toEqual([true, false]);
 		}
 		expect(readsOut()).toBe(1);
 	});

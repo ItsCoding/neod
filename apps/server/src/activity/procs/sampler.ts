@@ -356,6 +356,7 @@ export class ProcessSampler {
 				shares,
 				changes,
 				truncated: sample?.truncated ?? false,
+				ioHeldUp: sample?.ioHeldUp ?? false,
 				files,
 				failed: sample === null || tables === null || filesFailed,
 				tcp,

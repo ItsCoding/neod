@@ -62,6 +62,8 @@ export interface SamplerEntry {
 	changes: readonly ProcessChange[] | null;
 	/** Of the process look. */
 	truncated: boolean;
+	/** A process of that look has no disk counters because the read did not come back. */
+	ioHeldUp?: boolean;
 	files: FilesLook | null;
 	/** A call of the helper failed. */
 	failed: boolean;
@@ -226,7 +228,12 @@ export class RollingWindows {
 				0,
 			),
 			sharesMs: recent.reduce((n, e) => n + e.sharesMs, 0),
-			window: { shares, programs, partial },
+			window: {
+				shares,
+				programs,
+				partial,
+				ioHeldUp: span.some((e) => e.ioHeldUp === true),
+			},
 			processes,
 			tcp: tcpOf(recent),
 			files,

@@ -413,6 +413,7 @@ export function createProcModule(
 		const listed = await deps.listPids(deps.procRoot);
 		const pids = listed.slice(0, limits.procMaxExamined);
 		let truncated = listed.length > pids.length;
+		let ioHeldUp = false;
 		const pageSize = await pageSizeOf(deps);
 
 		const read = await mapLimit(
@@ -450,8 +451,8 @@ export function createProcModule(
 					limits.procIoBytes,
 					started + limits.procDeadlineMs,
 				);
-				// held up is not the same as unreadable: neod could not look at this one
-				if (read === null) truncated = true;
+				// held up is not the same as unreadable: neod could not look at this one. Not `truncated`: the list is whole
+				if (read === null) ioHeldUp = true;
 				const io = read?.value ?? null;
 				const name = cleanText(stat.comm, 64);
 				return {
@@ -482,6 +483,7 @@ export function createProcModule(
 			memTotalBytes: await memTotalOf(deps),
 			totalProcesses: processes.length,
 			truncated,
+			...(ioHeldUp ? { ioHeldUp } : {}),
 			processes,
 		};
 	}

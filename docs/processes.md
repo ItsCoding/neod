@@ -12,9 +12,19 @@ number of programs, and some programs whose arguments are hidden as a whole. It 
 neod does not know takes as a plain argument stays readable. Only the first 1,024 characters are looked at.
 
 Reading a command line, or a process's disk counters, can wait while that process is busy with a file of a NAS that does
-not answer. neod then lists the process without them until the NAS is back, with its user and app. While disk counters are
-held up like this, neod says that it could not look at everything: no program is called the likely cause of a share's
-traffic, and the history marks those minutes as incomplete.
+not answer. neod then lists the process without them, with its user and app. The wait ends when the NAS answers; for a
+share that was removed while its NAS was away, it may last until the server restarts. Only a few reads can wait at once,
+2 of command lines and 8 of disk counters: with all of them taken, no further read of that kind is made until one comes
+back.
+
+While disk counters are held up like this:
+
+- what the process reads and writes in that time is not counted for it, and it is never called the likely cause of a
+  share's traffic;
+- programs whose counters were read can still be called likely, but not for traffic that a file the held-up process has
+  open could carry;
+- the history marks those minutes as incomplete, and where nobody can be named for a share, neod says that it could not
+  look at everything, not that nobody did it.
 
 ## Network per program
 

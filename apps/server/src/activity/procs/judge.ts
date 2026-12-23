@@ -81,6 +81,12 @@ export interface JudgeWindow {
 	 * not seen may be the one.
 	 */
 	partial: boolean;
+	/**
+	 * A disk counter read did not come back in some look of the span. Every share is then `partial` (so "nobody" reads
+	 * as "could not look"), but "likely" stays where it can be given: the process without counters has `unknownBytes`,
+	 * which keeps it from being likely, and keeps others from it on the shares it holds files of.
+	 */
+	ioHeldUp?: boolean;
 }
 
 // ---- how far positions moved ----
@@ -380,6 +386,7 @@ function judgeShare(share: JudgeShare, window: JudgeWindow): ShareJudgement {
 	const named = best === "likely" || best === "possible" ? best : "nobody";
 	const partial =
 		window.partial ||
+		window.ioHeldUp === true ||
 		window.programs.some(
 			(p) => p.unknownBytes && p.holds.some((h) => h.share === share.share),
 		);

@@ -129,8 +129,13 @@ export const ProcSampleResult = z.object({
 	cpuCount: z.number().int().positive(),
 	memTotalBytes: Count,
 	totalProcesses: Count,
-	/** Not everything was examined (too many, too little time, disk counters held up): a missing one may not have ended. */
+	/** Not every process was examined (too many, too little time): a missing one may not have ended. */
 	truncated: z.boolean(),
+	/**
+	 * A disk counter read did not come back (or found no place among those out): that process is listed, without its
+	 * counters. The list is whole all the same, so this says nothing about whether a missing process has ended.
+	 */
+	ioHeldUp: z.boolean().optional(),
 	processes: z.array(ProcCounters).max(PROC_SAMPLE_MAX),
 	details: z.array(ProcDetails).max(PROC_DESCRIBE_MAX),
 });
