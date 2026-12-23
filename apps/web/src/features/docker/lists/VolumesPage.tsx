@@ -52,6 +52,8 @@ const keyOf = (v: DockerVolume) => `${boxOf(v)}/${v.name}`;
 /** Whether the volume is on another box: nothing that only this server can do is offered for it. */
 const elsewhere = (v: DockerVolume) => boxOf(v) !== "local";
 
+const plural = (n: number) => `${n} volume${n === 1 ? "" : "s"}`;
+
 /**
  * What "Prune unused" deletes: volumes nothing uses that do not belong to a stack. A stopped stack runs `compose down`, which keeps
  * its volumes but leaves them without a container, so they look unused: they hold the stack's data and are never pruned in bulk.
@@ -126,11 +128,8 @@ export function VolumesPage() {
 	const [creating, setCreating] = useState(false);
 	const [browsing, setBrowsing] = useState<string | null>(null);
 	const [deleting, setDeleting] = useState<DockerVolume | null>(null);
-	/** What the prune dialog was opened with, and whether there was a second box then. */
-	const [pruning, setPruning] = useState<{
-		list: DockerVolume[];
-		multi: boolean;
-	} | null>(null);
+	/** The volumes the prune dialog was opened with: it deletes these or fewer, never another. */
+	const [pruning, setPruning] = useState<DockerVolume[] | null>(null);
 
 	const all = volumes.data ?? [];
 	const q = query.trim().toLowerCase();
@@ -189,7 +188,8 @@ export function VolumesPage() {
 	 * the deletions succeed (not before), so a failure only ever leaves the volumes that were not deleted, and the dialog says how
 	 * many went.
 	 */
-	const prune = async (list: DockerVolume[]) => {
+	const prune = async (list: DockerVolume[], left: string[]) => {
+		const stayed = left.length ? `Not deleted: ${left.join(", ")}.` : "";
 		const results = await Promise.allSettled(
 			list.map((v) =>
 				trpcClient.docker.volumes.remove.mutate({
@@ -213,9 +213,14 @@ export function VolumesPage() {
 		void queryClient.invalidateQueries({ queryKey: volumesKey });
 		if (failed.length) {
 			// the dialog stays for another try, with what is left to delete
-			setPruning((open) => open && { ...open, list: failed.map((f) => f.v) });
+			setPruning(failed.map((f) => f.v));
+			const refused = failed
+				.map(
+					(f) => `${named(f.v)} (${messageOf(f.reason, "The host refused.")})`,
+				)
+				.join(", ");
 			throw new Error(
-				`${gone.length} of ${list.length} deleted. Could not delete ${failed.map((f) => `${named(f.v)} (${messageOf(f.reason, "The host refused.")})`).join(", ")}.`,
+				`${gone.length} of ${list.length} deleted. Could not delete ${refused}.${stayed && ` ${stayed}`}`,
 			);
 		}
 		const [only] = list;
@@ -223,7 +228,7 @@ export function VolumesPage() {
 			list.length === 1 && only
 				? `${named(only)} deleted`
 				: `${list.length} unused volumes deleted`,
-			{ kind: "success" },
+			{ kind: "success", ...(stayed ? { sub: stayed } : {}) },
 		);
 	};
 	const menu = (v: DockerVolume): MenuItem[] => [
@@ -322,13 +327,13 @@ export function VolumesPage() {
 	};
 	const toDelete =
 		deleting && held([deleting], stillListed, boxes, named, changed);
-	// the dialog deletes what it showed; with one box it follows the list, as before
-	const prunableNow = new Map(prunable.map((v) => [keyOf(v), v]));
-	const toPrune = !pruning
-		? null
-		: pruning.multi
-			? held(pruning.list, (v) => prunableNow.get(keyOf(v)), boxes, named)
-			: { list: prunable, why: undefined };
+	const toPrune = pruning && held(pruning, stillListed, boxes, named, changed);
+	const pruneMessage = ({ list, left, label }: NonNullable<typeof toPrune>) => {
+		const stayed = left.length ? `Not deleted: ${left.join(", ")}.` : "";
+		if (list.length === 0) return stayed;
+		const one = list.length === 1;
+		return `${list.map(label).join(", ")} ${one ? "is" : "are"} not used by any container and ${one ? "does" : "do"} not belong to a stack. Volumes of stacks are never deleted here, even when the stack is stopped. ${one ? "This volume and its data" : "These volumes and their data"} (${weightOf(list)}) will be deleted for good.${stayed && ` ${stayed}`}`;
+	};
 	const backedUp = all.filter((v) => v.backup?.enabled);
 	const total = sumOf(all);
 	// with a second box: one that is away, or has not told any of its sizes, is named as left out of the sum
@@ -418,7 +423,7 @@ export function VolumesPage() {
 								? "Nothing to prune: every volume is in use or belongs to a stack."
 								: undefined
 						}
-						onClick={() => setPruning({ list: prunable, multi: boxes.multi })}
+						onClick={() => setPruning(prunable)}
 					>
 						Prune unused
 					</Button>
@@ -592,17 +597,18 @@ export function VolumesPage() {
 					onConfirm={() => removeVolume.mutateAsync(deleting)}
 				/>
 			) : null}
-			{toPrune ? (
+			{toPrune && pruning ? (
 				<BoxConfirmDialog
 					open
 					onOpenChange={(open) => !open && setPruning(null)}
 					why={toPrune.why}
 					title="Delete unused volumes?"
-					confirmLabel={`Delete ${toPrune.list.length} volume${toPrune.list.length === 1 ? "" : "s"}`}
+					// never "0 volumes": when none is left, the dialog keeps its number and is off
+					confirmLabel={`Delete ${plural(toPrune.list.length || pruning.length)}`}
 					confirmText="prune"
 					danger
-					message={`${toPrune.list.map(named).join(", ")} ${toPrune.list.length === 1 ? "is" : "are"} not used by any container and ${toPrune.list.length === 1 ? "does" : "do"} not belong to a stack. Volumes of stacks are never deleted here, even when the stack is stopped. ${toPrune.list.length === 1 ? "This volume and its data" : "These volumes and their data"} (${weightOf(toPrune.list)}) will be deleted for good.`}
-					onConfirm={() => prune(toPrune.list)}
+					message={pruneMessage(toPrune)}
+					onConfirm={() => prune(toPrune.list, toPrune.left)}
 				/>
 			) : null}
 		</>

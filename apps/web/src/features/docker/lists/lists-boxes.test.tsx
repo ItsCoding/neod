@@ -1189,3 +1189,69 @@ describe("with one box, a confirmation whose entries change while it is open", (
 		expect(dialog.textContent).toContain(`${c.why} Nothing is done.`);
 	});
 });
+
+describe("with one box, the volumes a prune dialog showed", () => {
+	const cache = volume({ name: "cache" });
+	const logs = volume({ name: "logs" });
+	const late = volume({ name: "late", inUse: true });
+	beforeEach(() => {
+		mocks.boxesList.mockResolvedValue([LOCAL]);
+		mocks.volumes.mockResolvedValue([cache, logs, late]);
+	});
+	const openPrune = async () => {
+		const queryClient = renderPage(<VolumesPage />);
+		await screen.findByRole("table");
+		await userEvent.click(screen.getByRole("button", { name: "Prune unused" }));
+		const dialog = await screen.findByRole("dialog");
+		await userEvent.type(within(dialog).getByRole("textbox"), "prune");
+		const change = async (list: DockerVolume[]) => {
+			mocks.volumes.mockResolvedValue(list);
+			await act(() => queryClient.refetchQueries());
+		};
+		return { dialog, change };
+	};
+	const removed = () => mocks.volumeRemove.mock.calls.map((c) => c[0]);
+
+	it("are not joined by one that becomes unused", async () => {
+		const { dialog, change } = await openPrune();
+		await change([cache, logs, { ...late, inUse: false }]);
+		expect(dialog.textContent).not.toContain("late");
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Delete 2 volumes" }),
+		);
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(removed()).toEqual([
+			{ name: "cache", confirm: "cache" },
+			{ name: "logs", confirm: "logs" },
+		]);
+	});
+
+	it.each([
+		{ how: "gone", now: [cache] },
+		{ how: "in use", now: [cache, { ...logs, inUse: true }] },
+	])("leave one that is $how, and the result says so", async (c) => {
+		const { dialog, change } = await openPrune();
+		await change(c.now);
+		await waitFor(() =>
+			expect(dialog.textContent).toContain(`Not deleted: logs (${c.how}).`),
+		);
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Delete 1 volume" }),
+		);
+		expect(await screen.findByText("cache deleted")).toBeTruthy();
+		expect(screen.getByText(`Not deleted: logs (${c.how}).`)).toBeTruthy();
+		expect(removed()).toEqual([{ name: "cache", confirm: "cache" }]);
+	});
+
+	it("are all gone: the confirm is off and says why", async () => {
+		const { dialog, change } = await openPrune();
+		await change([]);
+		const confirm = () =>
+			within(dialog).getByRole("button", { name: "Delete 2 volumes" });
+		await waitFor(() => expect(isOff(confirm())).toBe(true));
+		expect(dialog.textContent).toContain(
+			"Not deleted: cache (gone), logs (gone).None of them is there any more. Nothing is done.",
+		);
+		expect(dialog.textContent).not.toContain("0 volumes");
+	});
+});
