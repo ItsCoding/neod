@@ -20,6 +20,8 @@ export interface ChartBar {
 	to: number;
 	/** More than half of it is not recorded: nothing is drawn for the NAS, and it is grey. */
 	gap: boolean;
+	/** A grey bar of time that was recorded: only the share counters are missing. */
+	unread: boolean;
 	/** Drawn, but not all of it was seen: its numbers do not speak for the whole bar. */
 	seenInPart: boolean;
 	/** The server's drives in bytes a second; null when not recorded, and in requests. */
@@ -40,6 +42,7 @@ export function chartBars(bars: readonly HistoryBar[], unit: Unit): ChartBar[] {
 			from: bar.from,
 			to: bar.to,
 			gap,
+			unread: gap && bar.recordedSeconds >= half,
 			seenInPart: !gap && !seenWhole(bar, bar),
 			disk:
 				unit === "data" && bar.recordedSeconds >= half

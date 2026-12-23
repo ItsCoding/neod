@@ -204,7 +204,7 @@ export function HistoryBars({
 			className="chart prc-chart"
 			style={{ height }}
 			{...chartBoxProps(
-				"NAS traffic of this server over time. Arrow keys move, Enter chooses a time.",
+				`NAS ${unit === "data" ? "traffic" : "requests"} of this server over time. Arrow keys move, Enter chooses a time.`,
 			)}
 			{...handlers}
 		>
@@ -384,21 +384,28 @@ function Tip({
 	unit: Unit;
 	when: string;
 }) {
-	const moved = bar.shares.filter((s) => stackOf(s) > 0);
+	// an amount under the smallest number would read "–"
+	const counts = (value: number) =>
+		unit === "data" ? value >= QUIET_BYTES : value > 0;
+	const moved = bar.shares.filter((s) => counts(stackOf(s)));
 	return (
 		<div className="ch-tip prc-tip" role="status" ref={ref}>
 			<span className="t">{when}</span>
-			{bar.gap ? <span className="r">Not recorded</span> : null}
+			{bar.gap ? (
+				<span className="r">
+					{bar.unread ? "Share counters not read" : "Not recorded"}
+				</span>
+			) : null}
 			{bar.seenInPart ? <span className="r">Seen only in part</span> : null}
 			{moved.map((s) => (
 				<span className="r" key={s.share}>
 					<ShareSquare share={s.share} />
 					<span>{s.share}</span>
 					<b>{rate(stackOf(s), unit)}</b>
-					{s.unnamed > 0 ? (
+					{counts(s.unnamed) ? (
 						<span>not named {rate(s.unnamed, unit)}</span>
 					) : null}
-					{s.unknown > 0 ? (
+					{counts(s.unknown) ? (
 						<span>not known {rate(s.unknown, unit)}</span>
 					) : null}
 				</span>
