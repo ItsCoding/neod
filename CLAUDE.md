@@ -34,8 +34,8 @@ GitHub Actions do the rest. Do not run `pnpm check`, `pnpm test`, `pnpm test:rea
 - CI on a pull request (`.github/workflows/ci.yml`): a push runs **only** `Biome and types` (Biome, `tsc -b`, the server test
   types; it also runs on every push to main). Nothing else starts by itself.
 - The **full run** (`.github/workflows/real-host.yml`): unit and contract tests, web tests, the state-lock script tests, the
-  release build, the real-host tests in the dev target (`vitest run --project integration-real`, in shards) and all Playwright
-  specs, then the verdict. For a **pull request** it is started by adding the label `real-host` (draft or ready, branch or fork;
+  release build, the real-host tests in the dev target (`vitest run --project integration-real`, in shards split by measured
+  duration, `docs/contributing.md`) and all Playwright specs, then the verdict. For a **pull request** it is started by adding the label `real-host` (draft or ready, branch or fork;
   once per adding, never by a push; after a push the new commit has no verdict: remove the label and add it again). Its verdict,
   the check main's ruleset requires, is `Full run for a pull request with the label real-host / Real host and e2e: all green`.
   A run started by `gh workflow run real-host.yml --repo ItsCoding/neod --ref <branch>` is for a branch without a pull request:
