@@ -56,10 +56,21 @@ export const hostKeyChangedText = (who: string): string =>
 
 /** The reason in the sentence of a server that was not reached; null for any other sentence. */
 export function unreachableReason(text: string): string | null {
-	const jump = /^The jump host (.+) cannot be reached: (.+)\.$/.exec(text);
-	if (jump) return `the jump host ${jump[1]}: ${jump[2]}`;
-	const direct = / cannot be reached: (.+)\.$/.exec(text);
-	if (direct) return direct[1] ?? null;
+	// plain string work, not a pattern: on a text that repeats these words a pattern takes minutes
+	const mark = " cannot be reached: ";
+	if (text.endsWith(".")) {
+		const body = text.slice(0, -1);
+		const jump = "The jump host ";
+		if (body.startsWith(jump)) {
+			// a name may hold the mark: the last one that still has a reason after it
+			const at = body.lastIndexOf(mark, body.length - mark.length - 1);
+			if (at > jump.length)
+				return `the jump host ${body.slice(jump.length, at)}: ${body.slice(at + mark.length)}`;
+		}
+		const at = body.indexOf(mark);
+		if (at >= 0 && at + mark.length < body.length)
+			return body.slice(at + mark.length);
+	}
 	if (text.includes(" cannot be reached from it: "))
 		return "not reachable from the jump host";
 	return text.endsWith(" did not answer in time")
