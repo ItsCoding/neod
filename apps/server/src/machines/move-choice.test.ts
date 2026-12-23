@@ -483,6 +483,17 @@ describe("together", () => {
 		await m.composite.list();
 	};
 
+	// the copy was started by hand before the moved files were put in place: it runs with files of its own, the moved ones still wait
+	test("keep box 2 while it runs: the moved files that wait there are not discarded", async () => {
+		await bothWhileUndoing(NEW_EMPTY);
+		await m.dst.power(MV, "start");
+		m.dstHelper.running(MV, true);
+		await settle(keep("dst"));
+		await home();
+		await keptOnTwo();
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+	});
+
 	test.each(["settle", "the answer of the retire"])(
 		"keep box 1, %s fails, box 2 away for a pass: its disk and the moved keys stay",
 		async (step) => {

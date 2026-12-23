@@ -1050,7 +1050,11 @@ async function closeOnCopy(
 	env.log(
 		`${row.name} ${what === "other" ? `has other UEFI or TPM files on ${env.to.label} than the original` : `has run on ${env.to.label} or was written to since the move began`}, so its UEFI and TPM state there stays, the move stands and the original is kept`,
 	);
+	// The owner's "Settle this move" deletes nothing. It may also have just taken what the first box holds now for the kept original's,
+	// so nothing there can tell that the staged files are needless.
+	const chosen = env.originals.facts(row.uuid)?.chosen ?? null;
 	if (
+		chosen === null &&
 		(await originalFirmwareThere(env, row, target)) &&
 		!(await onlyOnTarget(env, row, { stagedOnly: true }))
 	)
@@ -1059,7 +1063,9 @@ async function closeOnCopy(
 		await keepStaged(
 			env,
 			row,
-			`${env.from.label} cannot show the original's own files`,
+			chosen === null
+				? `${env.from.label} cannot show the original's own files`
+				: "the owner's choice was to delete nothing",
 		);
 	if (!target.autostart)
 		await restoreAutostart(env, env.to, target.name, row.autostart);
