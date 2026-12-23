@@ -387,7 +387,7 @@ describe("layers a backup left behind", () => {
 			id: `vm-backup-layer-kept:${STRAY}`,
 			level: "warn",
 			title: "A backup layer no machine uses holds data",
-			detail: `${STRAY} in the machine pool holds what a machine wrote while it was being backed up, and no machine uses it now. neod keeps it; remove it yourself once you know you do not need it`,
+			detail: `${STRAY} in the machine pool holds data written while a machine was backed up, and no machine uses it now. It may be a leftover of a merge that did finish, or hold writes that are nowhere else. neod keeps it; check the machine, then remove it yourself`,
 			href: "/backups",
 		});
 		remove.mockResolvedValue("used");

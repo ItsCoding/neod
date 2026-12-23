@@ -21,6 +21,8 @@ function world(
 		fails?: string[];
 		/** What the driver says of a layer nobody uses; default: it is empty, and goes when asked. */
 		says?: () => "data" | "used" | "busy" | "empty";
+		/** What a merge changes in the pool. */
+		onEnd?: () => void;
 	} = {},
 ) {
 	const calls: string[] = [];
@@ -33,6 +35,7 @@ function world(
 			endBackupSnapshot: async (machine, id) => {
 				calls.push(`end ${machine} ${id}`);
 				if (opts.fails?.includes(machine)) throw new Error("block job failed");
+				opts.onEnd?.();
 				return "merged";
 			},
 			removeBackupLayer: async (volume, { remove }) => {
@@ -147,6 +150,21 @@ describe("recoverBackupOverlays", () => {
 		w.clock.now += HOUR;
 		expect((await w.run()).kept).toEqual([stray]);
 		expect(w.calls).toEqual([`look ${stray}`, `look ${stray}`]);
+	});
+
+	// two disks, the first merged before the second failed: its layer is judged before the merge that takes it away
+	test("one that the merge of the same round removes is not named as kept", async () => {
+		const found = [
+			layer(null, "aaaaaaaaaaaa"),
+			layer("web", "aaaaaaaaaaaa", "disk1"),
+		];
+		const w = world(found, {
+			says: () => "data",
+			onEnd: () => found.splice(0),
+		});
+		const out = await w.run();
+		expect(out.merged).toEqual(["web"]);
+		expect(out.kept).toEqual([]);
 	});
 
 	test("a machine a merge of was not finished for is ended, also without a layer", async () => {

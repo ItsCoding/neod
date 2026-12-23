@@ -467,7 +467,7 @@ export class BackupService {
 			level: "warn" as const,
 			title: "A backup layer no machine uses holds data",
 			detail:
-				`${volume} in the machine pool holds what a machine wrote while it was being backed up, and no machine uses it now. neod keeps it; remove it yourself once you know you do not need it`.slice(
+				`${volume} in the machine pool holds data written while a machine was backed up, and no machine uses it now. It may be a leftover of a merge that did finish, or hold writes that are nowhere else. neod keeps it; check the machine, then remove it yourself`.slice(
 					0,
 					500,
 				),

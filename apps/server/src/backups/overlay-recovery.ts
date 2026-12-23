@@ -108,6 +108,13 @@ export async function recoverBackupOverlays(
 			release();
 		}
 	}
+	// a merge takes all the layers of its run, also one that was judged before it
+	if (out.merged.length > 0 && out.kept.length > 0) {
+		const there = new Set(
+			(await deps.driver.backupOverlays()).map((f) => f.volume),
+		);
+		out.kept = out.kept.filter((volume) => there.has(volume));
+	}
 	// used, busy, gone or not looked at this time: the wait starts over
 	for (const volume of [...deps.unused.keys()])
 		if (!waiting.has(volume)) deps.unused.delete(volume);
