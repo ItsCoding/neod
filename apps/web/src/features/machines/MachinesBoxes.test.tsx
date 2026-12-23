@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
 	isoList: vi.fn(),
 	features: vi.fn(),
 	webList: vi.fn(),
+	statsLive: vi.fn(),
 	boxesList: vi.fn(),
 	wake: vi.fn(),
 }));
@@ -39,7 +40,7 @@ vi.mock("@/lib/trpc", () => ({
 			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
 			capacity: { query: mocks.capacity },
 			power: { mutate: vi.fn() },
-			statsLive: { subscribe: () => ({ unsubscribe: () => {} }) },
+			statsLive: { subscribe: mocks.statsLive },
 			webAddress: { list: { query: mocks.webList } },
 		},
 		boxes: {
@@ -96,6 +97,7 @@ beforeEach(() => {
 	mocks.isoList.mockReset().mockResolvedValue([]);
 	mocks.features.mockReset().mockResolvedValue(["machines", "settings"]);
 	mocks.webList.mockReset().mockResolvedValue([]);
+	mocks.statsLive.mockReset().mockReturnValue({ unsubscribe: () => {} });
 	mocks.boxesList.mockReset().mockResolvedValue([LOCAL, SECOND]);
 	mocks.wake.mockReset().mockResolvedValue({ ok: true });
 	mockViewport(true);
@@ -153,6 +155,24 @@ describe("the machines list with two boxes", () => {
 		await waitFor(() =>
 			expect(mocks.wake).toHaveBeenCalledWith({ id: SECOND.id }),
 		);
+	});
+
+	it("leaves this box's capacity out of the subtitle, since the count next to it is of every box", async () => {
+		renderPage();
+		await screen.findByText(WIN11.name);
+		const subtitle = await screen.findByText(/3 machines · \d+ running/);
+		expect(subtitle.textContent).not.toMatch(/threads assigned|RAM assigned/);
+	});
+
+	it("keeps the capacity in the subtitle while there is one box", async () => {
+		mocks.boxesList.mockResolvedValue([LOCAL]);
+		mocks.list.mockResolvedValue([DEBIAN, WIN11]);
+		renderPage();
+		await screen.findByText(WIN11.name);
+		await waitFor(() => expect(mocks.boxesList).toHaveBeenCalled());
+		expect(
+			(await screen.findByText(/2 machines · \d+ running/)).textContent,
+		).toMatch(/12 of 12 threads assigned · .* RAM assigned/);
 	});
 
 	it("shows nothing about boxes while there is only this one", async () => {
@@ -240,6 +260,38 @@ describe("the machine table's columns (fix round 1)", () => {
 		).toBeNull();
 	});
 
+	it("with two boxes the table sheds Memory and the IP address at the narrow widths, to make room for the Box column; with one box it does not", async () => {
+		const scoped = css
+			.split("}")
+			.filter((rule) => rule.includes(".mch-tbl-boxes"))
+			.join("}");
+		const shed = [...scoped.matchAll(/th\[data-col="(\w+)"\]/g)].map(
+			(m) => m[1],
+		);
+		expect(new Set(shed)).toEqual(new Set(["ram", "ip"]));
+		renderPage();
+		await screen.findByText(WIN11.name);
+		expect(
+			screen
+				.getByRole("table")
+				.closest(".mch-tbl")
+				?.classList.contains("mch-tbl-boxes"),
+		).toBe(true);
+	});
+
+	it("without a second box the table is the one it was (no scoped rules apply)", async () => {
+		mocks.boxesList.mockResolvedValue([LOCAL]);
+		renderPage();
+		await screen.findByText(WIN11.name);
+		await waitFor(() => expect(mocks.boxesList).toHaveBeenCalled());
+		expect(
+			screen
+				.getByRole("table")
+				.closest(".mch-tbl")
+				?.classList.contains("mch-tbl-boxes"),
+		).toBe(false);
+	});
+
 	it("the responsive rules of the table never count columns (the Box column moved every number once)", () => {
 		const rules = css
 			.split("}")
@@ -304,6 +356,46 @@ describe("machines of a box that is away (fix round 1)", () => {
 		const row = screen.getByText(WIN11.name).closest("tr") as HTMLElement;
 		expect(within(row).queryByLabelText(/CPU of/)).toBeNull();
 		expect(row.querySelector('td[data-col="cpu"]')?.textContent).toBe("—");
+	});
+
+	it("show no live value in the table: no used memory, no IP, no uptime, no stats stream", async () => {
+		renderPage();
+		await screen.findByText(WIN11.name);
+		const row = screen.getByText(WIN11.name).closest("tr") as HTMLElement;
+		const cell = (key: string) =>
+			row.querySelector(`td[data-col="${key}"]`)?.textContent;
+		expect(cell("ram")).toBe("13 GB");
+		expect(cell("ip")).toBe("—");
+		expect(cell("up")).toBe("—");
+		expect(row.textContent).not.toContain(WIN11.ip ?? "no ip");
+		expect(row.textContent).toMatch(/was running/);
+		// only the machine on this box (dev-debian-01 is stopped here) could open one; none of the away ones does
+		expect(mocks.statsLive).not.toHaveBeenCalled();
+	});
+
+	it("show no live value on the phone card either: no CPU figure, no used memory, no IP, no stats stream", async () => {
+		mockViewport(false);
+		renderPage();
+		await screen.findByText(WIN11.name);
+		const card = screen.getByText(WIN11.name).closest("article") as HTMLElement;
+		await waitFor(() => expect(card.textContent).toMatch(/was running/));
+		expect(card.textContent).not.toMatch(/\d+% CPU/);
+		expect(card.querySelector(".mch-mc-sp")?.textContent).toBe("—");
+		expect(card.textContent).not.toContain(WIN11.ip ?? "no ip");
+		expect(card.textContent).not.toContain("/13 GB");
+		expect(mocks.statsLive).not.toHaveBeenCalled();
+	});
+
+	it("does show them for a machine that is running on a box that is there", async () => {
+		mocks.list.mockResolvedValue([machine({ ...DEBIAN, box: "local" })]);
+		mocks.boxesList.mockResolvedValue([LOCAL, SECOND]);
+		renderPage();
+		await screen.findByText(DEBIAN.name);
+		const row = screen.getByText(DEBIAN.name).closest("tr") as HTMLElement;
+		expect(row.querySelector('td[data-col="ip"]')?.textContent).toContain(
+			DEBIAN.ip ?? "",
+		);
+		await waitFor(() => expect(mocks.statsLive).toHaveBeenCalled());
 	});
 
 	it("are not links, and the row says why its buttons are off", async () => {

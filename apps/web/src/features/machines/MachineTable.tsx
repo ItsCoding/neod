@@ -30,7 +30,7 @@ export function OfflineStatus({ machine }: { machine: Machine }) {
 		<>
 			<Status kind="stopped">Offline</Status>
 			<span className="dim t12 mch-ran">
-				was {isLive(machine) ? "running" : "stopped"}
+				was {wasLive(machine) ? "running" : "stopped"}
 			</span>
 		</>
 	);
@@ -39,8 +39,15 @@ export function OfflineStatus({ machine }: { machine: Machine }) {
 export const detailHref = (name: string) =>
 	`/machines/${encodeURIComponent(name)}`;
 
-export const isLive = (m: Machine) =>
+/** The state the machine had when its box was last seen, which is all that is known of a machine of a box that is away. */
+export const wasLive = (m: Machine) =>
 	m.state === "running" || m.state === "paused";
+
+/**
+ * Whether the machine is up now, so that its live readings (processor, used memory, IP, uptime, a stats stream) may be shown.
+ * A machine of a box that is away is never live: its last numbers are old, whatever state it had.
+ */
+export const isLive = (m: Machine) => !m.offline && wasLive(m);
 
 const SPARK_POINTS = 36;
 
@@ -87,8 +94,8 @@ export function CpuSpark({
 	/** The phone card writes "8% CPU" like the click dummy; the table column is headed CPU already. */
 	withLabel?: boolean;
 }) {
-	// a machine of a box that is away has no live reading: no stream, no old number
-	const live = isLive(machine) && !machine.offline;
+	// a machine of a box that is away has no live reading: no stream, no old number (isLive says so)
+	const live = isLive(machine);
 	const samples = useCpuSamples(machine.name, live);
 	if (!live) return <span className="dim mono">—</span>;
 	return (
@@ -222,7 +229,7 @@ export function MachineTable({ rows, now, request, boxes = SINGLE }: Props) {
 				const web = webAddresses.get(m.name);
 				return (
 					<>
-						{m.ip && m.state !== "stopped" ? (
+						{m.ip && m.state !== "stopped" && !m.offline ? (
 							<span className="mono">{m.ip}</span>
 						) : (
 							<span className="dim">—</span>
@@ -320,7 +327,11 @@ export function MachineTable({ rows, now, request, boxes = SINGLE }: Props) {
 
 	return (
 		// biome-ignore lint/a11y/noStaticElementInteractions: the rows are the focusable elements; this only forwards arrow keys
-		<div ref={wrapRef} className="mch-tbl" onKeyDown={onKeyDown}>
+		<div
+			ref={wrapRef}
+			className={`mch-tbl${boxes.multi ? " mch-tbl-boxes" : ""}`}
+			onKeyDown={onKeyDown}
+		>
 			<Table
 				columns={columns}
 				rows={rows}

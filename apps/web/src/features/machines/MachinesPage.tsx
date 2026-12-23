@@ -1,5 +1,5 @@
 import type { Machine } from "@neo/shared";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import "./machines.css";
 import { NavLink } from "@/components/shell/nav";
 import { Chip } from "@/components/ui/badge";
@@ -70,6 +70,10 @@ export function MachinesPage() {
 		chosenFilter === "offline" && !machines.some(isOffline)
 			? "all"
 			: chosenFilter;
+	// ...and it is dropped for good, so a box that goes away later does not open the list filtered to Offline
+	useEffect(() => {
+		if (chosenFilter === "offline" && filter === "all") setFilter("all");
+	}, [chosenFilter, filter]);
 
 	const visible = useMemo(
 		() =>
@@ -103,7 +107,8 @@ export function MachinesPage() {
 	const subtitle = [
 		`${machines.length} ${machines.length === 1 ? "machine" : "machines"}`,
 		`${counts.running} running`,
-		...(capacity.data
+		// the capacity read is this box's: next to the count of every box it would be untrue, so with two boxes the card says it ("On <box>:")
+		...(capacity.data && !boxes.multi
 			? [
 					`${capacity.data.assignedVcpus} of ${capacity.data.threads} threads assigned`,
 					`${formatMemoryMiB(capacity.data.assignedMemoryMiB)} of ${formatMemoryMiB(capacity.data.memoryMiB)} RAM assigned`,

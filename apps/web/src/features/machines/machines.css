@@ -2685,6 +2685,10 @@
 	.mch-tbl .tbl td[data-col="up"] {
 		display: none;
 	}
+	/* "was running" and "Ran 2 d ago" stay on one line: with the columns folded away there is room, and the Offline status no longer wraps to three lines. */
+	.mch-tbl-boxes .tbl td[data-col="state"] .mch-ran {
+		white-space: nowrap;
+	}
 	.mch-tbl .tbl th,
 	.mch-tbl .tbl td {
 		padding-inline: 8px;
@@ -2696,6 +2700,15 @@
 		width: 150px !important;
 	}
 	.mch-tbl .tbl .mini-bar i {
+		display: none;
+	}
+	/* With a second box the Box column takes room too (a window of 978 px has about 708 px for the table): Memory and the IP address
+	   fold away as well, so that Status, Name, Box, Disk and the actions are all readable without a sideways scroll. The sidebar and
+	   the machine's page have both. The Box column never folds away. */
+	.mch-tbl-boxes .tbl th[data-col="ram"],
+	.mch-tbl-boxes .tbl td[data-col="ram"],
+	.mch-tbl-boxes .tbl th[data-col="ip"],
+	.mch-tbl-boxes .tbl td[data-col="ip"] {
 		display: none;
 	}
 	.mch-tbl .tbl th:last-child,

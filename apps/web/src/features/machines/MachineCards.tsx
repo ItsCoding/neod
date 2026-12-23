@@ -17,6 +17,7 @@ import {
 	detailHref,
 	isLive,
 	useCpuSamples,
+	wasLive,
 } from "@/features/machines/MachineTable";
 import { powerMenuItems, QuickPower } from "@/features/machines/PowerButtons";
 import { PendingOp } from "@/features/machines/ShutdownWait";
@@ -77,7 +78,7 @@ export function MachineCards({ rows, now, request, boxes = SINGLE }: Props) {
 								</b>
 								<span>
 									{m.os.label}
-									{m.ip && m.state !== "stopped" ? (
+									{m.ip && m.state !== "stopped" && !m.offline ? (
 										<>
 											{" · "}
 											<span className="mono">{m.ip}</span>
@@ -88,7 +89,7 @@ export function MachineCards({ rows, now, request, boxes = SINGLE }: Props) {
 									<span className="mch-mc-box">
 										<MachineBoxChip machine={m} boxes={boxes} />
 										{m.offline
-											? ` was ${isLive(m) ? "running" : "stopped"}`
+											? ` was ${wasLive(m) ? "running" : "stopped"}`
 											: null}
 									</span>
 								) : null}
@@ -147,6 +148,9 @@ export function MachineCards({ rows, now, request, boxes = SINGLE }: Props) {
 							<div className="mch-mc-sp">
 								{live ? (
 									<CardCpu machine={m} />
+								) : m.offline ? (
+									// nothing is known of it now: the "was running" under its name is all there is
+									<span className="dim mono">—</span>
 								) : (
 									<span className="dim t12">
 										{(m.state === "stopped" && formatRan(m.stoppedAt, now)) ||
