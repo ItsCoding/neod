@@ -29,6 +29,7 @@ function database(): Db {
 type Answer = { code?: number; stdout?: string; stderr?: string } | Error;
 
 const SOCKET = "/tmp/tmux-1000/neo";
+const SILENT = "terminal target host does not answer (Error)";
 const connectError = (why: string): Answer => ({
 	code: 1,
 	stderr: `error connecting to ${SOCKET} (${why})\n`,
@@ -136,25 +137,38 @@ describe("a listing that misses a session", () => {
 		expect(t.log).toEqual([]);
 	});
 
-	test.each<[string, Answer]>([
-		["success with no output", { stdout: "" }],
+	test.each<[string, Answer, string[]]>([
+		["success with no output", { stdout: "" }, []],
 		[
 			"no memory for the socket",
 			connectError("Cannot allocate memory") as Answer,
+			[SILENT],
 		],
-		["a socket that is busy", connectError("Resource temporarily unavailable")],
-		["no permission for the socket", connectError("Permission denied")],
-		["a line that is cut off", { stdout: "neo-session000:1" }],
-		["a line that is something else", { stdout: "Last login: today\n" }],
-		["ssh cut off", { code: 255, stdout: "neo-", stderr: "Broken pipe\n" }],
-		["the time limit", new Error("Command failed: ssh")],
-	])("%s: the session stays", async (_what, answer) => {
+		[
+			"a socket that is busy",
+			connectError("Resource temporarily unavailable"),
+			[SILENT],
+		],
+		[
+			"no permission for the socket",
+			connectError("Permission denied"),
+			[SILENT],
+		],
+		["a line that is cut off", { stdout: "neo-session000:1" }, []],
+		["a line that is something else", { stdout: "Last login: today\n" }, []],
+		[
+			"ssh cut off",
+			{ code: 255, stdout: "neo-", stderr: "Broken pipe\n" },
+			[SILENT],
+		],
+		["the time limit", new Error("Command failed: ssh"), [SILENT]],
+	])("%s: the session stays", async (_what, answer, logged) => {
 		const t = rig();
 		const { id } = await t.create();
 		t.next.list.push(answer);
 		await t.registry.reconcile().catch(() => {});
 		expect(t.state(id)).toBe("running");
-		expect(t.log).toEqual([]);
+		expect(t.log).toEqual(logged);
 	});
 
 	test.each<[string, Answer]>([
@@ -173,7 +187,7 @@ describe("a listing that misses a session", () => {
 			await t.registry.reconcile();
 			expect(t.state(id)).toBe("running");
 			expect(t.errors).toHaveLength(1);
-			expect(t.log).toEqual([]);
+			expect(t.log).toEqual([SILENT]);
 		},
 	);
 });
@@ -565,5 +579,31 @@ describe("a saved server that exits 127", () => {
 		await t.round();
 		expect(t.state(inTmux)).toBe("running");
 		expect(t.state(plain)).toBe("ended");
+	});
+});
+
+describe("what the log holds", () => {
+	test("one line when a target turns silent and one when it answers again, never what was said", async () => {
+		const t = rig();
+		await t.create();
+		t.next.list.push(
+			{ code: 1, stderr: "said by the other computer\n" },
+			{ code: 1, stderr: "said by the other computer\n" },
+		);
+		for (let i = 0; i < 3; i++) await t.registry.reconcile().catch(() => {});
+		expect(t.log).toEqual([SILENT, "terminal target host answers again"]);
+	});
+
+	test("says why the owner or a change of targets ended a session", async () => {
+		const t = rig();
+		const { id } = await t.create();
+		t.next.list.push({ code: 1, stderr: "x" });
+		await t.registry.remove(id, { forget: true });
+		const other = await t.create();
+		t.registry.endTarget("host");
+		expect(t.log).toEqual([
+			`terminal session ${id} on host ended: forgotten by the owner`,
+			`terminal session ${other.id} on host ended: the target was removed`,
+		]);
 	});
 });

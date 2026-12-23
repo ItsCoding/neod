@@ -47,6 +47,14 @@ export const newSessionId = (): SessionId =>
 		"",
 	);
 
+/** What kind of failure it was, for the log. */
+const kindOf = (error: unknown): string =>
+	error instanceof NeoError
+		? error.code
+		: error instanceof Error
+			? error.name
+			: "unknown";
+
 export type TerminalErrorCode =
 	| "NO_SESSION"
 	| "ENDED"
@@ -382,7 +390,12 @@ export class TerminalRegistry {
 	endKept(target: string): void {
 		this.#changesOf.set(target, (this.#changesOf.get(target) ?? 0) + 1);
 		const ended = this.#driver.endKept?.(target) ?? [];
-		for (const id of ended) this.#end(id, false);
+		for (const id of ended) {
+			this.#end(id, false);
+			this.#log(
+				`terminal session ${id} on ${target} ended: neod closed its shell, the server was changed or removed`,
+			);
+		}
 		if (ended.length > 0) this.#changed();
 	}
 
@@ -426,8 +439,12 @@ export class TerminalRegistry {
 					eq(terminalSession.state, "running"),
 				),
 			)
-			.all())
+			.all()) {
 			this.#end(row.id, false);
+			this.#log(
+				`terminal session ${row.id} on ${target} ended: the target was removed`,
+			);
+		}
 		this.#forgetAnswers(target);
 		this.#serverWait.delete(target);
 		this.#changed();
@@ -488,6 +505,9 @@ export class TerminalRegistry {
 				);
 			}
 			this.#end(id, false);
+			this.#log(
+				`terminal session ${id} on ${session.target} ended: forgotten by the owner`,
+			);
 		}
 		this.#drop([id]);
 	}
@@ -830,14 +850,27 @@ export class TerminalRegistry {
 		const took = this.#timing.get(target)?.took ?? 0;
 		this.#timing.set(target, { since, took });
 		let answered = false;
+		let failure: unknown;
 		try {
 			const round = await this.#reconcileTarget(target, startedAt, known);
 			answered = !round.failure;
+			failure = round.failure?.error;
 			return round;
+		} catch (error) {
+			failure = error;
+			throw error;
 		} finally {
 			this.#timing.set(target, { took: this.#clock() - since });
-			if (answered) this.#unreachable.delete(target);
-			else this.#unreachable.add(target);
+			// one line for the change, not for every round; never the message, which may hold what the computer said
+			if (answered) {
+				if (this.#unreachable.delete(target))
+					this.#log(`terminal target ${target} answers again`);
+			} else if (!this.#unreachable.has(target)) {
+				this.#unreachable.add(target);
+				this.#log(
+					`terminal target ${target} does not answer (${kindOf(failure)})`,
+				);
+			}
 			// when a saved server is asked next is decided after this: it is announced then
 			if (!isServerTarget(target)) this.#announceAnswers();
 		}
