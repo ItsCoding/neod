@@ -134,6 +134,12 @@ export const NetworkSource = z.discriminatedUnion("kind", [
 ]);
 export type NetworkSource = z.infer<typeof NetworkSource>;
 
+/** The network of an interface as a person reads it (the machine page and the Assistant's `machine_get`). */
+export function networkName(source: NetworkSource): string {
+	if (source.kind === "bridge") return `Bridged LAN (${source.bridge})`;
+	return source.kind === "nat" ? "NAT (virbr0)" : source.description;
+}
+
 /** What neo lets a person pick: the LAN bridge `br0` or NAT. */
 export const NetworkChoice = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("bridge"), bridge: z.literal("br0") }),

@@ -28,6 +28,7 @@ import {
 	container,
 	copyDirInto,
 	ok,
+	removeNeo,
 	run,
 	sh,
 	skipRealHost,
@@ -190,12 +191,10 @@ async function dockerHubDigest(repo: string, tag: string): Promise<string> {
 
 describe.skipIf(skipRealHost)("trivy on the dev target", () => {
 	beforeAll(() => {
-		// a host without the scanner and without a neo account: the stage makes both
-		run([
-			"bash",
-			"-c",
-			"rm -rf /usr/local/lib/neo/trivy /var/lib/neo; userdel neo 2>/dev/null; getent group neo >/dev/null && groupdel neo; true",
-		]);
+		// a host without the scanner and without a neo account: the stage makes both. removeNeo() first stops what an earlier file
+		// left running as neo: userdel refuses while it runs, and the account would stay without its home
+		removeNeo();
+		run(["rm", "-rf", "/usr/local/lib/neo/trivy"]);
 		SCRIPTS = stageRelease(remote);
 		execFileSync("docker", [
 			"cp",
