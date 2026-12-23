@@ -1,4 +1,6 @@
 import {
+	hostKeyChangedText,
+	PASSWORD_MESSAGE,
 	PasswordRefusal,
 	passwordRefusalText,
 	type SshServerView,
@@ -12,7 +14,9 @@ import {
 	useRouterState,
 } from "@tanstack/react-router";
 import {
+	act,
 	cleanup,
+	fireEvent,
 	render,
 	screen,
 	waitFor,
@@ -582,6 +586,38 @@ describe("Add a server", () => {
 		).toBeTruthy();
 	});
 
+	// the server's own refusal of the input would come as raw text, after the confirmation was used up
+	it.each([
+		["Test", /A saved password/],
+		["Set it up", /A key neod makes/],
+	])(
+		"keeps a password that is too long at its field and asks nothing: %s",
+		async (button, kind) => {
+			renderPage("/terminal/servers?add=true");
+			await toSignIn();
+			await userEvent.click(screen.getByRole("radio", { name: kind }));
+			fireEvent.change(field("Password of user"), {
+				target: { value: "ü".repeat(512) },
+			});
+			await click(button);
+			expect(screen.getByText(PASSWORD_MESSAGE)).toBeTruthy();
+			expect(mocks.add).not.toHaveBeenCalled();
+			expect(mocks.installKey).not.toHaveBeenCalled();
+		},
+	);
+
+	it("does not let the address be edited while it is checked", async () => {
+		mocks.probe.mockReturnValue(new Promise(() => {}));
+		renderPage("/terminal/servers?add=true");
+		await screen.findByRole("dialog", { name: "Add a server" });
+		await type("Name", "web-02");
+		await type("Address", "192.168.1.50");
+		await type("User", "user");
+		await click("Check");
+		for (const label of ["Name", "Address", "Port", "User", "Jump host"])
+			expect([label, field(label).matches(":disabled")]).toEqual([label, true]);
+	});
+
 	it("shows the line to add by hand once the server is saved", async () => {
 		const saved = server({ signIn: keySignIn({ installedAt: null }) });
 		mocks.add.mockResolvedValue(saved);
@@ -599,6 +635,12 @@ describe("Add a server", () => {
 		expect(mocks.test).toHaveBeenCalledWith({ id: saved.id });
 	});
 });
+
+/** A saved server whose last try met another host key than the trusted one. */
+const changedKey = () =>
+	server({
+		last: { at: NOW - 60_000, ok: false, text: hostKeyChangedText("web-02") },
+	});
 
 describe("a server's details", () => {
 	const open = async (...servers: SshServerView[]) => {
@@ -802,6 +844,54 @@ describe("a server's details", () => {
 			id: view.id,
 			fingerprint: "SHA256:newnewnew",
 		});
+	});
+
+	it("takes the answer of the latest question about the host key, not the last one to arrive", async () => {
+		const answers: ((value: unknown) => void)[] = [];
+		mocks.probe.mockImplementation(
+			() => new Promise((resolve) => answers.push(resolve)),
+		);
+		await open(changedKey());
+		await click("Check again");
+		const said = (fingerprint: string) => ({
+			...PROBE,
+			hostKey: { type: "ED25519", fingerprint },
+		});
+		answers[1]?.(said("SHA256:latest"));
+		expect(await screen.findByText("SHA256:latest")).toBeTruthy();
+		await act(async () => answers[0]?.(said("SHA256:outdated")));
+		expect(screen.queryByText("SHA256:outdated")).toBeNull();
+		expect(screen.getByText("SHA256:latest")).toBeTruthy();
+	});
+
+	it("offers a test when the server answers with the trusted key again", async () => {
+		const view = changedKey();
+		await open(view);
+		expect(
+			await screen.findByText(
+				"The server answers with the trusted key again. A test clears the warning.",
+			),
+		).toBeTruthy();
+		await click("Test web-02");
+		expect(mocks.test).toHaveBeenCalledWith({ id: view.id });
+	});
+
+	// a test of the jump host does not clear what the server behind it saw
+	it("tests the server behind a jump host whose key changed back", async () => {
+		const jump = bastion();
+		const web = server({
+			jumpId: jump.id,
+			last: {
+				at: NOW - 60_000,
+				ok: false,
+				text: hostKeyChangedText("bastion"),
+			},
+		});
+		await open(jump, web);
+		await screen.findByText(/answers with the trusted key again/);
+		await click("Test web-02");
+		expect(mocks.test).toHaveBeenCalledWith({ id: web.id });
+		expect(mocks.test).not.toHaveBeenCalledWith({ id: jump.id });
 	});
 
 	it("says what a new address clears before it is saved", async () => {

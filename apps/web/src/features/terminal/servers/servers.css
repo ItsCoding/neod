@@ -79,6 +79,10 @@
 .srv-leaves code {
 	overflow-wrap: anywhere;
 }
+/* groups the fields to disable them; draws and lays out nothing of its own */
+.srv-fields {
+	display: contents;
+}
 .srv-state {
 	display: flex;
 	align-items: baseline;

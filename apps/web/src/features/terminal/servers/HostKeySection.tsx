@@ -3,7 +3,7 @@ import {
 	type SshServerProbeResult,
 	type SshServerView,
 } from "@neo/shared";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
@@ -20,18 +20,21 @@ import { useRefreshServers } from "./queries";
  */
 export function HostKeySection({
 	server,
-	changed,
+	met,
 }: {
 	server: SshServerView;
-	/** A connection met another key than the trusted one (this server's, seen by itself or by one behind it). */
-	changed: boolean;
+	/** The servers whose last try met another key than the trusted one of this server: itself, or ones behind it. */
+	met: readonly SshServerView[];
 }) {
+	const changed = met.length > 0;
 	const retry = useRetryAfterConfirm();
 	const refresh = useRefreshServers();
 	const toast = useToast();
 	const [offered, setOffered] = useState<SshServerProbeResult>();
 	const [failure, setFailure] = useState<string>();
 	const [busy, setBusy] = useState(false);
+	/** Counts the questions to the server: only the answer to the latest one is taken. */
+	const latest = useRef(0);
 	const trusted = server.hostKey;
 	const ask = changed || trusted === null;
 	const { address, port, user, jumpId } = server;
@@ -39,9 +42,18 @@ export function HostKeySection({
 	const probe = useCallback(() => {
 		setFailure(undefined);
 		setOffered(undefined);
+		latest.current += 1;
+		const mine = latest.current;
 		trpcClient.sshServers.probe
 			.mutate({ address, port, user, ...(jumpId ? { jumpId } : {}) })
-			.then(setOffered, (error: unknown) => setFailure(errorText(error)));
+			.then(
+				(result) => {
+					if (mine === latest.current) setOffered(result);
+				},
+				(error: unknown) => {
+					if (mine === latest.current) setFailure(errorText(error));
+				},
+			);
 	}, [address, port, user, jumpId]);
 	useEffect(() => {
 		if (ask) probe();
@@ -71,6 +83,22 @@ export function HostKeySection({
 			setBusy(false);
 		}
 	};
+
+	// what a connection saw stays until the next one: a test of the server that saw it
+	const test = async (target: SshServerView) => {
+		setBusy(true);
+		setFailure(undefined);
+		try {
+			const result = await trpcClient.sshServers.test.mutate({ id: target.id });
+			if (!result.ok) setFailure(result.error ?? "The test did not pass.");
+			await refresh();
+		} catch (error) {
+			setFailure(errorText(error));
+		} finally {
+			setBusy(false);
+		}
+	};
+	const back = changed && !!key && !another;
 
 	return (
 		<section className="srv-sec" aria-label="Host key">
@@ -104,9 +132,10 @@ export function HostKeySection({
 							</code>
 						</div>
 					</div>
-					{offered && key && !another ? (
+					{back ? (
 						<p className="dim">
-							The server answers with the trusted key again.
+							The server answers with the trusted key again. A test clears the
+							warning.
 						</p>
 					) : null}
 					{server.signIn.kind === "password" ? (
@@ -136,6 +165,17 @@ export function HostKeySection({
 					>
 						{changed ? "Trust the new key" : "Trust this key"}
 					</Button>
+					{back
+						? met.map((target) => (
+								<Button
+									key={target.id}
+									disabled={busy}
+									onClick={() => void test(target)}
+								>
+									Test {target.name}
+								</Button>
+							))
+						: null}
 					<Button disabled={busy} onClick={probe}>
 						Check again
 					</Button>

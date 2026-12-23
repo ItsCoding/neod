@@ -95,7 +95,7 @@ export function ServerDetails({
 	const [removing, setRemoving] = useState(false);
 	const state = serverState(server, servers, now);
 	// This server's key changed, as seen by its own last try or by one of a server behind it.
-	const changed = servers.some((s) => {
+	const met = servers.filter((s) => {
 		const other = serverState(s, servers, now);
 		return (
 			other.condition === "host-key-changed" && other.subject === server.id
@@ -207,7 +207,7 @@ export function ServerDetails({
 				// another server or another trusted key starts the section afresh
 				key={server.hostKey?.fingerprint ?? "none"}
 				server={server}
-				changed={changed}
+				met={met}
 			/>
 			<form id="srv-edit" className="srv-sec" onSubmit={save} noValidate>
 				<h3>Server</h3>

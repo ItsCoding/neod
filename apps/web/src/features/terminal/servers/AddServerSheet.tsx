@@ -1,8 +1,10 @@
 import {
 	type BoxColor,
+	PASSWORD_MESSAGE,
 	type SshServerAddInput,
 	SshServerAddress,
 	SshServerName,
+	SshServerPassword,
 	SshServerPort,
 	type SshServerProbeResult,
 	type SshServerTestResult,
@@ -183,6 +185,10 @@ export function AddServerSheet({
 			setPasswordError("Enter the password.");
 			return null;
 		}
+		if (!SshServerPassword.safeParse(password).success) {
+			setPasswordError(PASSWORD_MESSAGE);
+			return null;
+		}
 		setPassword("");
 		setPasswordError(undefined);
 		return password;
@@ -346,7 +352,8 @@ export function AddServerSheet({
 					</div>
 				) : null}
 				{step === 0 ? (
-					<>
+					// what is being checked cannot be changed under the check
+					<fieldset className="srv-fields" disabled={busy}>
 						<Field label="Name" htmlFor="srv-name" error={problems.name}>
 							<Input
 								id="srv-name"
@@ -449,7 +456,7 @@ export function AddServerSheet({
 								/>
 							</Field>
 						)}
-					</>
+					</fieldset>
 				) : null}
 				{step === 1 ? (
 					probe?.hostKey ? (
