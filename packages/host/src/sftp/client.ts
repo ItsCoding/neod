@@ -2,8 +2,9 @@
  * A small SFTP version 3 client over the stdio of `ssh -s ... sftp` (or any pair of streams). One connection is shared by many
  * calls: requests carry ids and are answered in any order. The server on the other end is not trusted: every answer is decoded
  * strictly (see packets.ts), checked against the request it answers, and anything that cannot be true closes the connection with
- * one sentence. Every request has a time limit, memory is bounded (one packet, at most 16 requests per transfer, at most 256
- * requests at once), and every pending request ends with an error when the connection ends.
+ * one sentence. Time limits measure progress, so that a slow link is not cut and a silent server is; memory is bounded (one
+ * packet, at most 16 requests per transfer, at most 256 requests at once), and every pending request ends with an error when the
+ * connection ends.
  */
 import { EventEmitter } from "node:events";
 import { Readable, Writable } from "node:stream";
@@ -34,9 +35,15 @@ export interface SftpIo {
 export interface SftpOptions {
 	/** Largest packet accepted from the server. Default 256 KiB. The server's `limits` can only lower what is sent, never this. */
 	maxPacket?: number;
-	/** Time limit of one request, in ms. Default 30 000. A request that is not answered in time ends the connection. */
+	/**
+	 * How long the server may send nothing while a request waits, in ms. Default 30 000. Every byte that arrives starts the
+	 * time again, so a slow link that keeps sending is never cut; silence ends the connection.
+	 */
 	timeoutMs?: number;
-	/** A transfer that moves no byte for this long ends the connection, in ms. Default 300 000. */
+	/**
+	 * The long limit, in ms. Default 300 000. It is the silence allowed while the server writes a file to disk (`fsync` and the
+	 * close of a written file), and the longest the oldest request may stay unanswered however much else the server sends.
+	 */
 	transferTimeoutMs?: number;
 	/** The name of the server as the owner knows it, for the messages ("web-02"). Default "The server". */
 	name?: string;
@@ -291,7 +298,8 @@ interface Pending {
 	accept: (r: SftpResponse) => unknown;
 	resolve: (v: unknown) => void;
 	reject: (e: unknown) => void;
-	timer: NodeJS.Timeout;
+	/** How long the server may be silent while this request waits. */
+	quietMs: number;
 }
 
 /** The engine under `SftpClient` and its streams: framing, ids, time limits, the end of the connection. */
@@ -313,6 +321,12 @@ class Link extends EventEmitter {
 	readonly #handles = new Set<string>();
 	#opening = 0;
 	#backpressure = false;
+	/** The silence limit: running while a request waits, started again by every byte from the server. */
+	#quiet: NodeJS.Timeout | undefined;
+	#quietMs = 0;
+	/** The limit of the oldest waiting request (`#oldestId`), which other traffic does not start again. */
+	#oldest: NodeJS.Timeout | undefined;
+	#oldestId: number | undefined;
 	#nextId = 1;
 	#hello:
 		| {
@@ -401,6 +415,40 @@ class Link extends EventEmitter {
 				this.fail(new SftpConnectionError("violation", this.name, err.message));
 			else throw err;
 		}
+		this.#watch(true);
+	}
+
+	/**
+	 * Sets the two time limits after the waiting requests changed or bytes arrived (`heard`). A new request does not start the
+	 * silence limit again (a busy caller would keep a silent server alive), except that one with a longer limit extends it.
+	 */
+	#watch(heard: boolean): void {
+		let quietMs = 0;
+		for (const p of this.#pending.values())
+			quietMs = Math.max(quietMs, p.quietMs);
+		if (heard || quietMs === 0 || quietMs > this.#quietMs) {
+			clearTimeout(this.#quiet);
+			this.#quietMs = quietMs;
+			this.#quiet =
+				quietMs === 0 ? undefined : this.#limit(quietMs, "no answer");
+		}
+		// A Map keeps the order of insertion: the first key is the request that has waited longest.
+		const oldestId = this.#pending.keys().next().value;
+		if (oldestId !== this.#oldestId) {
+			clearTimeout(this.#oldest);
+			this.#oldestId = oldestId;
+			this.#oldest =
+				oldestId === undefined
+					? undefined
+					: this.#limit(this.transferTimeoutMs, "no progress");
+		}
+	}
+
+	#limit(ms: number, detail: string): NodeJS.Timeout {
+		return setTimeout(
+			() => this.fail(new SftpConnectionError("timeout", this.name, detail)),
+			ms,
+		);
 	}
 
 	#dispatch(payload: Buffer): void {
@@ -435,7 +483,6 @@ class Link extends EventEmitter {
 		const p = this.#pending.get(res.id);
 		if (!p) throw new SftpProtocolError("answer to a request nobody made");
 		this.#pending.delete(res.id);
-		clearTimeout(p.timer);
 		let value: unknown;
 		try {
 			value = p.accept(res);
@@ -474,10 +521,8 @@ class Link extends EventEmitter {
 		this.error = err;
 		const pending = [...this.#pending.values()];
 		this.#pending.clear();
-		for (const p of pending) {
-			clearTimeout(p.timer);
-			p.reject(err);
-		}
+		this.#watch(false);
+		for (const p of pending) p.reject(err);
 		const h = this.#hello;
 		this.#hello = undefined;
 		if (h) {
@@ -510,11 +555,12 @@ class Link extends EventEmitter {
 	/**
 	 * Sends one request and resolves with what `accept` makes of the answer. `accept` throws a `SftpStatusError` for an answer
 	 * that is an honest failure (only this request fails), or a `SftpProtocolError` for one that cannot be true (the connection
-	 * ends with the violation sentence).
+	 * ends with the violation sentence). `quietMs` is how long the server may be silent while this request waits.
 	 */
 	request<T>(
 		build: (id: number) => SftpRequest,
 		accept: (r: SftpResponse) => T,
+		quietMs = this.timeoutMs,
 	): Promise<T> {
 		if (this.error) return Promise.reject(this.error);
 		if (this.#pending.size >= MAX_PENDING)
@@ -527,17 +573,13 @@ class Link extends EventEmitter {
 			return Promise.reject(err);
 		}
 		return new Promise<T>((resolve, reject) => {
-			const timer = setTimeout(
-				() =>
-					this.fail(new SftpConnectionError("timeout", this.name, "no answer")),
-				this.timeoutMs,
-			);
 			this.#pending.set(id, {
 				accept,
 				resolve: resolve as (v: unknown) => void,
 				reject,
-				timer,
+				quietMs,
 			});
+			this.#watch(false);
 			this.#write(buf);
 		});
 	}
@@ -585,9 +627,14 @@ class Link extends EventEmitter {
 		}
 	}
 
-	async closeHandle(handle: Buffer): Promise<void> {
+	/** `quietMs`: pass `transferTimeoutMs` for a written file, whose close may flush it to disk. */
+	async closeHandle(handle: Buffer, quietMs?: number): Promise<void> {
 		this.#handles.delete(handle.toString("hex"));
-		await this.request((id) => ({ type: FXP.CLOSE, id, handle }), acceptOk);
+		await this.request(
+			(id) => ({ type: FXP.CLOSE, id, handle }),
+			acceptOk,
+			quietMs,
+		);
 	}
 }
 
@@ -909,25 +956,6 @@ function acceptNames(r: SftpResponse): ListedName[] | null {
 
 // ---- streams ----
 
-/** Fires `onIdle` when `touch` was not called for `ms`; `stop` disarms it. */
-class IdleGuard {
-	#timer: NodeJS.Timeout | undefined;
-	readonly #ms: number;
-	readonly #onIdle: () => void;
-	constructor(ms: number, onIdle: () => void) {
-		this.#ms = ms;
-		this.#onIdle = onIdle;
-	}
-	touch(): void {
-		if (this.#timer) clearTimeout(this.#timer);
-		this.#timer = setTimeout(this.#onIdle, this.#ms);
-	}
-	stop(): void {
-		if (this.#timer) clearTimeout(this.#timer);
-		this.#timer = undefined;
-	}
-}
-
 interface Slot {
 	offset: number;
 	len: number;
@@ -942,13 +970,11 @@ class SftpReadStream extends Readable {
 	readonly #path: string;
 	readonly #endExcl: number;
 	readonly #slots: Slot[] = [];
-	readonly #idle: IdleGuard;
 	#handle: Buffer | undefined;
 	#next: number;
 	#eof = false;
 	#want = false;
 	#finished = false;
-	#inflight = 0;
 
 	constructor(link: Link, path: string, o: { start?: number; end?: number }) {
 		super({ highWaterMark: 64 * 1024 });
@@ -956,9 +982,6 @@ class SftpReadStream extends Readable {
 		this.#path = path;
 		this.#next = o.start ?? 0;
 		this.#endExcl = o.end === undefined ? Number.POSITIVE_INFINITY : o.end + 1;
-		this.#idle = new IdleGuard(link.transferTimeoutMs, () =>
-			link.fail(new SftpConnectionError("timeout", link.name, "no progress")),
-		);
 	}
 
 	override _construct(cb: (err?: Error | null) => void): void {
@@ -987,7 +1010,6 @@ class SftpReadStream extends Readable {
 	}
 
 	override _destroy(err: Error | null, cb: (err?: Error | null) => void): void {
-		this.#idle.stop();
 		const h = this.#handle;
 		this.#handle = undefined;
 		if (h && this.#link.alive)
@@ -1026,20 +1048,14 @@ class SftpReadStream extends Readable {
 	#issue(slot: Slot, handle: Buffer): void {
 		const offset = slot.offset + slot.got;
 		const length = slot.len - slot.got;
-		this.#inflight++;
-		this.#idle.touch();
 		this.#link
 			.request(
 				(id) => ({ type: FXP.READ, id, handle, offset, length }),
 				(r) => acceptData(r, length),
 			)
 			.then(
-				(data) => {
-					this.#inflight--;
-					this.#onData(slot, data, handle);
-				},
+				(data) => this.#onData(slot, data, handle),
 				(err: unknown) => {
-					this.#inflight--;
 					this.destroy(err as Error);
 				},
 			);
@@ -1047,7 +1063,6 @@ class SftpReadStream extends Readable {
 
 	#onData(slot: Slot, data: Buffer | null, handle: Buffer): void {
 		if (this.destroyed || this.#finished) return;
-		this.#idle.touch();
 		if (data === null) {
 			slot.eof = true;
 			slot.done = true;
@@ -1088,12 +1103,10 @@ class SftpReadStream extends Readable {
 			(this.#eof || this.#next >= this.#endExcl)
 		)
 			this.#end();
-		else if (this.#inflight === 0) this.#idle.stop();
 	}
 
 	#end(): void {
 		this.#finished = true;
-		this.#idle.stop();
 		this.#slots.length = 0;
 		this.push(null);
 	}
@@ -1118,7 +1131,6 @@ class SftpWriteStream extends Writable {
 	readonly #path: string;
 	readonly #exclusive: boolean;
 	readonly #mode: number | undefined;
-	readonly #idle: IdleGuard;
 	#handle: Buffer | undefined;
 	#offset = 0;
 	#inflight = 0;
@@ -1135,9 +1147,6 @@ class SftpWriteStream extends Writable {
 		this.#path = path;
 		this.#exclusive = o.exclusive;
 		this.#mode = o.mode;
-		this.#idle = new IdleGuard(link.transferTimeoutMs, () =>
-			link.fail(new SftpConnectionError("timeout", link.name, "no progress")),
-		);
 	}
 
 	override _construct(cb: (err?: Error | null) => void): void {
@@ -1183,7 +1192,6 @@ class SftpWriteStream extends Writable {
 			const offset = this.#offset;
 			this.#offset += data.length;
 			this.#inflight++;
-			this.#idle.touch();
 			this.#link
 				.request(
 					(id) => ({ type: FXP.WRITE, id, handle, offset, data }),
@@ -1192,8 +1200,6 @@ class SftpWriteStream extends Writable {
 				.then(
 					() => {
 						this.#inflight--;
-						if (this.#inflight > 0) this.#idle.touch();
-						else this.#idle.stop();
 						this.#wake();
 					},
 					(err: unknown) => {
@@ -1222,13 +1228,15 @@ class SftpWriteStream extends Writable {
 			if (!handle) throw new SftpConnectionError("closed", this.#link.name);
 			if (this.#link.features.fsync) {
 				const data = new Writer().str(handle).bytes();
+				// The server says nothing while it flushes a large file to a slow disk.
 				await this.#link.request(
 					(id) => ({ type: FXP.EXTENDED, id, name: "fsync@openssh.com", data }),
 					acceptOk,
+					this.#link.transferTimeoutMs,
 				);
 			}
 			this.#handle = undefined;
-			await this.#link.closeHandle(handle);
+			await this.#link.closeHandle(handle, this.#link.transferTimeoutMs);
 		})().then(
 			() => cb(),
 			(err: unknown) => cb(err as Error),
@@ -1236,12 +1244,11 @@ class SftpWriteStream extends Writable {
 	}
 
 	override _destroy(err: Error | null, cb: (err?: Error | null) => void): void {
-		this.#idle.stop();
 		this.#wake();
 		const h = this.#handle;
 		this.#handle = undefined;
 		if (h && this.#link.alive)
-			this.#link.closeHandle(h).then(
+			this.#link.closeHandle(h, this.#link.transferTimeoutMs).then(
 				() => cb(err),
 				() => cb(err),
 			);

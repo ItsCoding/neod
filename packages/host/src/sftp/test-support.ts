@@ -2,13 +2,21 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Readable } from "node:stream";
+import { PassThrough, type Readable } from "node:stream";
 import { SftpClient, type SftpOptions } from "./client.js";
 import {
 	createFakeSftpServer,
 	type FakeSftpOptions,
 	type FakeSftpServer,
 } from "./fake-server.js";
+import {
+	decodeRequest,
+	encodeResponse,
+	FrameParser,
+	FXP,
+	type SftpRequest,
+	type SftpResponse,
+} from "./packets.js";
 
 export interface Served {
 	root: string;
@@ -79,4 +87,49 @@ export function pattern(size: number): Buffer {
 		buf.writeUInt32LE(x >>> 0, i);
 	}
 	return buf.subarray(0, size);
+}
+
+export interface Scripted {
+	client: SftpClient;
+	/** The requests that arrived since the last call. */
+	take(): Array<SftpRequest & { id: number }>;
+	/** Bytes towards the client, as they are. */
+	raw(bytes: Buffer): Promise<void>;
+	send(res: SftpResponse): Promise<void>;
+}
+
+/** Lets the streams and promises of a test run; does not use a timer, so it works with a fake clock. */
+export const settle = async (): Promise<void> => {
+	for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+};
+
+/**
+ * A client on a server that the test plays by hand: nothing is answered until the test sends it, so the test decides when (and
+ * whether) each answer comes. No files and no timers of its own.
+ */
+export async function scripted(
+	o: SftpOptions = {},
+	extensions: string[] = ["fsync@openssh.com"],
+): Promise<Scripted> {
+	const io = { stdin: new PassThrough(), stdout: new PassThrough() };
+	const parser = new FrameParser(1024 * 1024);
+	const inbox: Array<SftpRequest & { id: number }> = [];
+	io.stdin.on("data", (chunk: Buffer) => {
+		for (const payload of parser.push(chunk)) {
+			const req = decodeRequest(payload);
+			if (req.type !== FXP.INIT) inbox.push(req);
+		}
+	});
+	const opening = SftpClient.open(io, { name: "web-02", ...o });
+	const raw = async (bytes: Buffer): Promise<void> => {
+		io.stdout.write(bytes);
+		await settle();
+	};
+	const send = (res: SftpResponse): Promise<void> => raw(encodeResponse(res));
+	await send({
+		type: FXP.VERSION,
+		version: 3,
+		extensions: extensions.map((name) => ({ name, data: "1" })),
+	});
+	return { client: await opening, take: () => inbox.splice(0), raw, send };
 }
