@@ -138,3 +138,10 @@ describe("a stored key", () => {
 		);
 	});
 });
+
+test("the time it takes grows with the text only", () => {
+	const start = performance.now();
+	hideUserinfo(`@${"//a:".repeat(50_000)}`);
+	hideRiskKey(`network_driver|web|logging=x:a=b,${"host".repeat(25_000)}`);
+	expect(performance.now() - start).toBeLessThan(2000);
+});

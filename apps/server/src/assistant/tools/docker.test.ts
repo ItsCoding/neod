@@ -768,7 +768,10 @@ describe("secrets are never read back", () => {
 		const masked = PLANTED_COMPOSE.split(PLANTED).join("[redacted]");
 		await expect(
 			run("stack_update", { name: "vault", compose: masked }),
-		).rejects.toThrow(/\[redacted\].*Not saved|Not saved.*\[redacted\]/);
+		).rejects.toThrow(
+			// its text is only saved whole, so no other tool helps
+			/^(?!.*files_edit).*Not saved.*\[redacted\].*Ask the owner/,
+		);
 		await expect(
 			run("stack_update", {
 				name: "vault",

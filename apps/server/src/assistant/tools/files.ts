@@ -83,6 +83,9 @@ function refuseEnv(paths: string[]): void {
 		);
 	}
 }
+/** What to do instead of writing a file whose text held `[redacted]`. */
+const OTHER_PARTS =
+	"Change the other parts of the file with files_edit, or ask the owner to make this change.";
 const isComposeFile = (path: string) =>
 	/^(?:docker-)?compose(?:\.[\w.-]+)?\.ya?ml$/.test(posix.basename(path));
 
@@ -628,7 +631,7 @@ export const filesTools: ToolModule = (base: ToolRegistry) => {
 				} catch (error) {
 					if (!isNotFound(error)) throw error;
 				}
-				assertNothingMasked(before, input.content);
+				assertNothingMasked(before, input.content, OTHER_PARTS);
 				const size = bytes(Buffer.byteLength(input.content));
 				if (token !== null) {
 					const saved = await ctx.caller.files.save({
@@ -705,7 +708,7 @@ export const filesTools: ToolModule = (base: ToolRegistry) => {
 				const updated = input.replaceAll
 					? parts.join(input.newString)
 					: `${parts[0]}${input.newString}${parts.slice(1).join(input.oldString)}`;
-				assertNothingMasked(content, updated);
+				assertNothingMasked(content, updated, OTHER_PARTS);
 				if (Buffer.byteLength(updated) > FILES.MAX_EDIT_BYTES)
 					throw new ToolFailure(
 						"The edit would make the file larger than 2 MiB",

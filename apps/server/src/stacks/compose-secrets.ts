@@ -15,13 +15,32 @@ import {
 	isSeq,
 	parseAllDocuments,
 } from "yaml";
+import { hideSecretLines } from "./compose-secret-lines.js";
 
 /** Shorter than this, a value is only found by where it stands: replacing it everywhere would shred the text. */
 const MIN_LENGTH = 4;
 
-/** The password of `//user:password@` and of a `password=` mount option. */
-const PASSWORD_IN_STRING =
-	/(?:\/\/[^/\s"',:@]*:(?=[^\s"',]*@)|(?<![\w-])(?:password2?|passwd|pass)=)([^\s"',@]+)/g;
+/** Characters read to replace the values of one text (a fraction of a second). */
+const MAX_WORK = 200_000_000;
+const TOO_MANY = `${SECRET_HIDDEN} (this file holds too many passwords to show the rest)\n`;
+
+/** The password of `//user:password@` in a word that ends with an "@", and of a `password=` mount option. */
+const URL_PASSWORD = /\/\/[^/\s"',:@]*:([^\s"',@]+)@/g;
+const OPTION_PASSWORD = /(?<![\w-])(?:password2?|passwd|pass)=([^\s"',@]+)/g;
+
+/** The passwords that stand in the middle of a string. */
+function passwordsIn(text: string): string[] {
+	const out: string[] = [];
+	const add = (part: string, pattern: RegExp) => {
+		for (const match of part.matchAll(pattern)) out.push(match[1] as string);
+	};
+	add(text, OPTION_PASSWORD);
+	// looked for up to the last "@" of a word only: without one ahead, every "//" would be read to the end of the text
+	for (const word of text.split(/[\s"',]+/))
+		if (word.includes("@"))
+			add(word.slice(0, word.lastIndexOf("@") + 1), URL_PASSWORD);
+	return out;
+}
 
 /** `..._FILE` names a path, not a secret. */
 const secretName = (key: string): boolean =>
@@ -39,56 +58,6 @@ function hideOptions(options: string): string {
 			REFERENCE_OPTION.test(written[i] ?? "") ? (written[i] as string) : shown,
 		)
 		.join(",");
-}
-
-/** A value written after a name: quoted, or a word. */
-const VALUE = `(?:"([^"\\n]*)"|'([^'\\n]*)'|([^\\s"'{}\\[#|>&*][^\\n}]*?)(?=[ \\t]*(?:$|[#}\\n])))`;
-
-/** `name: value` wherever it stands in a line, also in a flow map or in a line cut out of one. */
-const named = (name: string) =>
-	new RegExp(
-		`((?<![\\w.-])["']?(?:${name})["']?[ \\t]*[:=][ \\t]*)${VALUE}`,
-		"gm",
-	);
-
-const OPTIONS_LINE = named("o");
-const DEVICE_LINE = named("device");
-/** A log driver's address option (`loki-url`, `gelf-address`, ...). */
-const ADDRESS_LINE = named(
-	"[a-z][a-z0-9]*(?:-[a-z0-9]+)*-(?:url|address|endpoint)",
-);
-/** `pass=` and its kin: a mount option, wherever the line was cut. */
-const PASSWORD_OPTION =
-	/(?<![\w-])((?:password2?|passwd|pass)=)(?!\$|\[redacted\])([^,"'\n}]*[^,"'\n}\s])/gi;
-
-/** Every value a line pattern finds, changed by `hide`; a reference stays. */
-const inLines = (
-	text: string,
-	pattern: RegExp,
-	hide: (value: string) => string,
-): string =>
-	text.replace(
-		pattern,
-		(found, head: string, double?: string, single?: string, plain?: string) => {
-			const value = double ?? single ?? plain ?? "";
-			if (value === "" || value.startsWith("$")) return found;
-			const quote =
-				double !== undefined ? '"' : single !== undefined ? "'" : "";
-			return `${head}${quote}${hide(value)}${quote}`;
-		},
-	);
-
-/** What is hidden by the text alone, so that it holds for a file, or a line of one, that no parser reads. */
-function hideByLine(text: string): string {
-	let out = inLines(text, OPTIONS_LINE, (value) =>
-		value.includes("=") ? hideOptions(value) : value,
-	);
-	out = inLines(out, DEVICE_LINE, (value) =>
-		value.includes("//") ? hideDevice(value) : value,
-	);
-	out = inLines(out, ADDRESS_LINE, hideAddress);
-	out = out.replace(PASSWORD_OPTION, `$1${SECRET_HIDDEN}`);
-	return hideUserinfo(out);
 }
 
 /** The values of every document the parser makes something of, errors or not, with the keys they stand under. */
@@ -135,9 +104,13 @@ function walkValues(
  * `text` with the passwords of the compose file replaced: values under a name of a secret, the password of a share or a
  * URL, hidden mount options and the token of a log address. Read from what the parser makes of the file, so the way it is
  * written (flow maps, quotes, aliases) does not matter, and then line by line, so that a file with a mistake in it says
- * no more than a good one.
+ * no more than a good one. `keys` are names of secrets besides those that sound like one.
  */
-export function hideComposeSecrets(text: string): string {
+export function hideComposeSecrets(
+	text: string,
+	keys: ReadonlySet<string> = new Set(),
+): string {
+	const secret = (name: string) => keys.has(name) || secretName(name);
 	const found = new Map<string, string>();
 	const hide = (value: string, shown = SECRET_HIDDEN) => {
 		// a reference is not the secret, and `[redacted]` read as YAML is a list that holds the word, not a password
@@ -152,13 +125,13 @@ export function hideComposeSecrets(text: string): string {
 	try {
 		walkValues(text, (string, path) => {
 			const key = path.at(-1) ?? "";
-			if (secretName(key)) {
+			if (secret(key)) {
 				hide(string);
 				return;
 			}
 			// `- NAME=value`
 			const assigned = /^([\w.-]+)=([\s\S]*)$/.exec(string);
-			if (assigned && secretName(assigned[1] as string))
+			if (assigned && secret(assigned[1] as string))
 				hide(assigned[2] as string);
 			if (key === "o") hide(string, hideOptions(string));
 			else if (key === "device") hide(string, hideDevice(string));
@@ -166,16 +139,17 @@ export function hideComposeSecrets(text: string): string {
 				hide(string, hideAddress(string));
 			else hide(string, hideUserinfo(string));
 			// the password by itself too: a folded or escaped string is not found in the text as it was read
-			for (const [, password] of string.matchAll(PASSWORD_IN_STRING))
-				hide(password as string);
+			for (const password of passwordsIn(string)) hide(password);
 		});
 	} catch {
 		// too deep, or nothing the parser can hold: the lines are still read
 	}
+	// every value is looked for in the whole text: no real compose file comes near this
+	if (found.size * text.length > MAX_WORK) return TOO_MANY;
 	let out = text;
 	for (const [value, shown] of [...found].sort(
 		([a], [b]) => b.length - a.length,
 	))
 		out = out.split(value).join(shown);
-	return hideByLine(out);
+	return hideSecretLines(out, hideOptions, secret);
 }

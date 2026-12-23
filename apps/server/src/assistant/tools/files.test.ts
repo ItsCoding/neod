@@ -1195,7 +1195,7 @@ describe("a hidden value and the file tools", () => {
 				path: "a.conf",
 				content: "url=postgres://[redacted]@db/x\nother=2\n",
 			}),
-		).rejects.toThrow("Not saved");
+		).rejects.toThrow(/Not saved.*files_edit/);
 		await expect(
 			run("files_edit", {
 				scope: { stack: "web" },

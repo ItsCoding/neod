@@ -70,14 +70,56 @@ export function hideMountOptions(options: string): string {
  * `scheme://user:password@host` and `//user:password@host`, wherever they stand in a text. The first form is a user part
  * that ends before the path; the second a password that holds a "/", which leaves no host that could be named.
  */
-const USERINFO =
-	/\/\/(?:[^/?#\s"']*@|[^/\s"',:@]*:(?!\d{1,5}(?:[/\s"',]|$))[^\s"',]*@[^\s"',]*)/g;
+const USER_PART = /[^/?#\s"']*/y;
+const USER_NAME = /[^/\s"',:@]*:(?!\d{1,5}(?:[/\s"',]|$))/y;
+const WORD = /[^\s"',]*/y;
 
-/** `text` without the user and password of the URLs and shares in it. */
-export const hideUserinfo = (text: string): string =>
-	text.replace(USERINFO, (found) =>
-		found.endsWith("@") ? `//${SECRET_HIDDEN}@` : `//${SECRET_HIDDEN}`,
-	);
+/** Where the text that `pattern` (a sticky one) finds at `at` ends; -1 when it finds none. */
+const endOf = (pattern: RegExp, text: string, at: number): number => {
+	pattern.lastIndex = at;
+	return pattern.test(text) ? pattern.lastIndex : -1;
+};
+
+/**
+ * `text` without the user and password of the URLs and shares in it. The end of a word is looked for once, however many
+ * "//" it holds: the text may be a file or a log line that someone wrote to keep neod busy.
+ */
+export function hideUserinfo(text: string): string {
+	if (!text.includes("@")) return text;
+	let out = "";
+	let done = 0;
+	let wordEnd = -1;
+	let lastAt = -1;
+	for (let i = text.indexOf("//"); i >= 0; ) {
+		const from = i + 2;
+		let next = i + 1;
+		const user = text
+			.slice(from, endOf(USER_PART, text, from))
+			.lastIndexOf("@");
+		if (user >= 0) {
+			next = from + user + 1;
+			out += `${text.slice(done, from)}${SECRET_HIDDEN}@`;
+			done = next;
+		} else {
+			const password = endOf(USER_NAME, text, from);
+			if (password >= 0) {
+				if (password > wordEnd) {
+					wordEnd = endOf(WORD, text, password);
+					lastAt = text.slice(password, wordEnd).lastIndexOf("@");
+					if (lastAt >= 0) lastAt += password;
+				}
+				if (lastAt >= password) {
+					// (an "@" at the very end stays, as in the form above)
+					next = lastAt === wordEnd - 1 ? lastAt : wordEnd;
+					out += `${text.slice(done, from)}${SECRET_HIDDEN}`;
+					done = next;
+				}
+			}
+		}
+		i = text.indexOf("//", next);
+	}
+	return out + text.slice(done);
+}
 
 /** A host name or `[address]`, with a port or without. */
 const PLAIN_HOST = /^(?:\[[0-9a-fA-F:.]+(?:%[\w.-]+)?\]|[\w.-]*)(?::\d{1,5})?$/;
@@ -178,16 +220,20 @@ function hideLogging(value: string): string {
 	const first = value.indexOf("=", "logging=".length);
 	const cut = first < 0 ? -1 : value.lastIndexOf(":", first);
 	if (cut < 0) return value;
-	const options = value
-		.slice(cut + 1)
-		// a value may hold commas: an option starts where a name of an address follows one
-		.split(/,(?=[\w.-]*(?:address|url|endpoint|host)[\w.-]*=)/i)
-		.map((option) => {
-			const equals = option.indexOf("=");
-			return equals < 0
-				? SECRET_HIDDEN
-				: `${option.slice(0, equals)}=${hideAddress(option.slice(equals + 1))}`;
-		});
+	// a value may hold commas: an option starts where a name of an address follows one
+	const parts: string[] = [];
+	for (const part of value.slice(cut + 1).split(",")) {
+		const name = /^[\w.-]*(?==)/.exec(part)?.[0] ?? "";
+		if (parts.length === 0 || /address|url|endpoint|host/i.test(name))
+			parts.push(part);
+		else parts[parts.length - 1] += `,${part}`;
+	}
+	const options = parts.map((option) => {
+		const equals = option.indexOf("=");
+		return equals < 0
+			? SECRET_HIDDEN
+			: `${option.slice(0, equals)}=${hideAddress(option.slice(equals + 1))}`;
+	});
 	return `${value.slice(0, cut + 1)}${options.join(",")}`;
 }
 

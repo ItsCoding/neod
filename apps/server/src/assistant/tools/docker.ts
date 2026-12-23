@@ -115,11 +115,18 @@ function restoreRefusal(
 
 const marks = (text: string): number => text.split(MASK).length - 1;
 
-/** Refuses a save that would write `[redacted]` where `current` has something else: a value the model was not shown. */
-export function assertNothingMasked(current: string, next: string): void {
+/**
+ * Refuses a save that would write `[redacted]` where `current` has something else: a value the model was not shown.
+ * `instead` is what the model can do; a stack written in the panel is only saved whole, so there it is the owner's.
+ */
+export function assertNothingMasked(
+	current: string,
+	next: string,
+	instead = "Ask the owner to make this change.",
+): void {
 	if (marks(next) > marks(current))
 		throw new ToolFailure(
-			`Not saved: the new text holds ${MASK} where you were not shown a value, and saving it would write that word over the real one. Change other parts only (files_edit), or ask the owner to make this change.`,
+			`Not saved: the new text holds ${MASK} where you were not shown a value, and saving it would write that word over the real one. ${instead}`,
 		);
 }
 
@@ -135,7 +142,7 @@ export function maskAssignments(
 	text: string,
 	keys: ReadonlySet<string> = new Set(),
 ): string {
-	return hideComposeSecrets(text).replace(
+	return hideComposeSecrets(text, keys).replace(
 		ASSIGNMENT,
 		(line, pre: string, key: string, sep: string, value: string) => {
 			const secret =
