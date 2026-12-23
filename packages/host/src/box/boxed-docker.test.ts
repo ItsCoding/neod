@@ -199,6 +199,17 @@ describe("with a second box", () => {
 		}
 	});
 
+	test("a box that is removed while its list is waited for adds nothing to it", async () => {
+		const { boxed } = setup({ timeout: 100 });
+		const b = remote();
+		const leave = boxed.attach(BOX, b.driver, b.link);
+		await boxed.containers({ all: true });
+		b.set("hang");
+		const list = boxed.containers({ all: true });
+		leave();
+		expect((await list).filter((c) => c.box === BOX)).toEqual([]);
+	});
+
 	test("a box that never answered and is away adds nothing and fails nothing", async () => {
 		const { boxed } = setup();
 		const b = remote();

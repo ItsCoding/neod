@@ -728,10 +728,11 @@ export function createAppService(deps: AppDeps): AppService {
 		// a command never goes to another box that the call did not name: the approval shows what was named
 		if (!box) {
 			if (away.length === 0) return null;
-			const here = (await containersOf()).some((c) => isNamed(c, ref));
+			// the names before the next wait: a box may be removed in it, and then it has none
 			const names = [...new Set(away.map((c) => c.box))].map((b) =>
 				dockers.nameOf(b),
 			);
+			const here = (await containersOf()).some((c) => isNamed(c, ref));
 			throw new NeoError(
 				"INVALID",
 				`Say which box: ${ref} is on ${[...(here ? ["this server"] : []), ...names].join(" and ")}.`,

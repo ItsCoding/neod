@@ -272,6 +272,8 @@ export function createBoxedDocker(o: {
 					`no answer within ${Math.round((2 * timeoutMs) / 1000)} seconds`,
 				);
 		}
+		// removed while it was waited for: it has no name any more, and nothing of it is left
+		if (attached.get(box) !== entry) return [];
 		return (state.last as object[]).map((item) => ({
 			...item,
 			box,
