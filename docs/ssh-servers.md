@@ -4,8 +4,20 @@ neod keeps a list of computers you sign in to over SSH, next to this server, its
 name (`web-02`), an address (`192.168.1.50`), a port, a user, at most one jump host, the host key you trusted and one way to sign
 in. A terminal session on it is opened like any other.
 
-The screens for this are not built yet. Until they are, the servers stay out of the list of terminal targets; adding
-`terminal.servers` to `NEO_FEATURES` shows them there.
+The screens are switched on with `terminal.servers` in `NEO_FEATURES`; without it the Terminal offers no saved server.
+
+## In the Terminal
+
+- **Terminal › Servers** lists the saved servers with their state: reached, not reachable, host key changed, not signed in.
+  A row opens a session; its menu tests the server, shows its details (address, sign-in, host key) and removes it.
+- **Add a server** asks for the address, shows the host key to compare, asks how to sign in, and tests the login. A saved
+  password is kept only when that login worked; a server with a key can be saved before the key is on it.
+- A server's sessions are in the sidebar, the sessions list and the tabs, with the server's colour. New session lists the
+  servers last. A server that neod starts nothing for (not signed in, a refused password, a changed host key) is greyed there,
+  and its open tab does not try to connect until you have settled it in the details.
+- A session that neod holds itself (no tmux on the server) has a dashed dot on its tab and a line under the terminal.
+- Adding, trusting a host key and everything about a password ask for your password (and code). Setting up neod's key while
+  adding asks twice: once to save the server, once to put the key on it.
 
 ## Host keys
 
@@ -56,8 +68,8 @@ question, and it sends each server only its own password.
 
 Once the login was taken, nothing that comes later marks it: a command that hangs, a session that drops, or a server behind a
 jump host that is switched off. So a jump host that stands still during its own login is marked, and one that let neod in is not.
-Closing a tab while a slow server is still checking the password marks it: neod cannot know what the server would have said. One
-case is not caught: when neod itself stops while it is checking a login, the mark may not be written down, and the next start
+Closing a tab during the sign-in does not mark it: neod lets that ssh run on until the login is there, for up to 10
+seconds. A server that takes longer is marked, as neod cannot know what it would have said. One case is not caught: when neod itself stops while it is checking a login, the mark may not be written down, and the next start
 sends that password once more.
 
 Five wrong passwords from one address within ten minutes are refused for a while.
