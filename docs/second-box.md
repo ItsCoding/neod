@@ -260,7 +260,7 @@ box.
 **Apps on the second box are not backed up yet.** Their settings are kept on the first box; the data in their volumes is not.
 
 Not yet possible there: pause and resume; apps from git or a folder; building images; files, shares and the home folder; web
-addresses, sleep, hooks, LAN access and automatic updates; backups.
+addresses, sleep, hooks, LAN access and automatic updates; backups; a seccomp profile read from a file.
 
 ## Backing up and restoring machines of the second box
 

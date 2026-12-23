@@ -9,6 +9,13 @@ MCP clients cannot approve anything.
 What you allowed for a stack stays allowed while it is unchanged. When a later change adds something, the dialog asks for a tick
 on the new setting only and lists what is already allowed below it. The deploy then runs with both.
 
+A tick counts for what was shown with it. A setting that turns up between the dialog and the deploy (the file, a variable or a
+file of the stack changed meanwhile) waits for you on the stack's page. An app from the store that changed in the store since you
+looked at it is not installed until you have looked again.
+
+A seccomp profile read from a file is judged by what it holds. A file that cannot be read, or is larger than 1 MB, is refused; for
+a stack on a second server any profile file is refused for now.
+
 An allowance belongs to one stack. It is asked for again when:
 
 - it is another service, folder, device or capability;
@@ -22,8 +29,8 @@ A rollback may also do what the revision it goes back to was allowed.
 ## When neod waits for you
 
 - A deploy from git, from a webhook or from an image update waits on the stack's page.
-- A rollback that needs more than is allowed waits too. For a stack written in the panel on this server, the files in the stack's
-  folder have been restored by then, and they stay so if you do not approve.
+- A rollback that needs more than is allowed waits too. The stack's folder stays as it is while it waits: the files of the old
+  revision are restored for the run that you approve.
 - The first deploy of a new stack from git or from a folder waits.
 - If the files change while an approval is open, approving it shows you the new state first. Nothing is deployed from the old one.
 
