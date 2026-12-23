@@ -3864,38 +3864,6 @@ div > .dkr-diffcap + .dkr-diff {
 }
 
 /* looking into a volume (read only) */
-.dkr-vf-crumbs ol {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 4px;
-	margin: 0;
-	padding: 0;
-	list-style: none;
-}
-.dkr-vf-crumbs li {
-	display: inline-flex;
-	align-items: center;
-	gap: 4px;
-	color: var(--fg-3);
-}
-.dkr-vf-crumbs button {
-	border: 0;
-	background: transparent;
-	color: var(--fg-2);
-	padding: 2px 4px;
-	border-radius: var(--r-sm);
-	cursor: pointer;
-	font: inherit;
-}
-.dkr-vf-crumbs button:hover {
-	background: var(--surface-2);
-}
-.dkr-vf-crumbs button[aria-current="page"] {
-	color: var(--fg);
-	font-weight: 600;
-}
-.dkr-vf-crumbs button:focus-visible,
 .dkr-vf-open:focus-visible {
 	outline: 2px solid var(--accent);
 	outline-offset: 1px;
