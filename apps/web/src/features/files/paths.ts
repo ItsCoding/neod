@@ -104,6 +104,9 @@ export const isFolder = (entry: FileEntry) =>
 	entry.type === "dir" ||
 	(entry.type === "symlink" && entry.link?.kind === "dir");
 
+/** Is this file name a zip archive. */
+export const isZip = (name: string) => /\.zip$/i.test(name);
+
 /** Whether the entry is a file, or a link to one: a click on it opens the editor. */
 export const isRegular = (entry: FileEntry) =>
 	entry.type === "file" ||
