@@ -1244,6 +1244,106 @@ describe("machines of the other box", () => {
 		).toBeTruthy();
 		expect(group.queryByText("Machine off")).toBeNull();
 		expect(group.getByText("Box away")).toBeTruthy();
+		// nothing to try without an address: Forget… is the button, and the sentence says what it does
+		expect(
+			group.getByRole("button", { name: "Forget remote work" }),
+		).toBeTruthy();
+		expect(group.getByText(/Forget removes the sessions/)).toBeTruthy();
+		expect(group.queryByRole("link", { name: "Attach" })).toBeNull();
+	});
+
+	it.each([
+		["does not answer", { state: "silent", retrySeconds: 30 } as const],
+		["answers", undefined],
+	])(
+		"a machine of a box that is away but has an address, and %s, is still tried",
+		async (_how, answering) => {
+			mocks.targets.mockResolvedValue([
+				HOST,
+				{
+					id: "dev-box",
+					label: "dev-box",
+					kind: "vm",
+					state: "available",
+					away: "box-2",
+				},
+			]);
+			mocks.list.mockResolvedValue([
+				session({
+					id: "downsess01",
+					name: "remote work",
+					target: "dev-box",
+					controller: null,
+					...(answering ? { answering } : {}),
+				}),
+			]);
+			renderPage();
+			await screen.findByText("remote work");
+			const group = within(screen.getByRole("region", { name: "dev-box" }));
+			expect(group.getByText("box-2 is away")).toBeTruthy();
+			expect(group.queryByText(/cannot reach|Forget removes/)).toBeNull();
+			expect(group.queryByText("Online")).toBeNull();
+			expect(
+				group.queryByText(
+					"dev-box is not responding right now. Your sessions are kept, and neod tries again every 30 seconds.",
+				) !== null,
+			).toBe(answering !== undefined);
+			expect(group.getByRole("link", { name: "Attach" }).className).toContain(
+				"btn-primary",
+			);
+			expect(
+				group.queryByRole("button", { name: "Forget remote work" }),
+			).toBeNull();
+			await userEvent.click(
+				group.getByRole("button", { name: "More actions for remote work" }),
+			);
+			await screen.findByRole("menuitem", { name: "Try to kill session…" });
+			expect(screen.queryByRole("menuitem", { name: "Forget…" }) !== null).toBe(
+				answering !== undefined,
+			);
+		},
+	);
+
+	// a saved server that lost tmux: the shell neod keeps there answers, the session that was in tmux does not
+	it("tags the rows that do not answer, not the group, while others on it work", async () => {
+		mocks.targets.mockResolvedValue([
+			HOST,
+			{
+				id: "srv-0a1b2c3d",
+				label: "web-02",
+				kind: "server",
+				state: "available",
+			},
+		]);
+		mocks.list.mockResolvedValue([
+			session({
+				id: "oldsess001",
+				name: "old work",
+				target: "srv-0a1b2c3d",
+				controller: null,
+				answering: { state: "silent", retrySeconds: 30 },
+			}),
+			session({
+				id: "plainsess1",
+				name: "plain shell",
+				target: "srv-0a1b2c3d",
+				controller: null,
+			}),
+		]);
+		renderPage();
+		await screen.findByText("plain shell");
+		const group = within(screen.getByRole("region", { name: "web-02" }));
+		expect(group.getByText("Online")).toBeTruthy();
+		expect(group.queryByText(/is not responding right now/)).toBeNull();
+		expect(group.getAllByText("Not responding · retrying")).toHaveLength(1);
+		expect(
+			within(rowOf("old work")).getByText("Not responding · retrying"),
+		).toBeTruthy();
+		await userEvent.click(
+			screen.getByRole("button", { name: "More actions for plain shell" }),
+		);
+		await screen.findByRole("menuitem", { name: "Kill session…" });
+		expect(screen.queryByRole("menuitem", { name: "Forget…" })).toBeNull();
 	});
 
 	it("New session offers to set up terminal access for a machine that has none", async () => {

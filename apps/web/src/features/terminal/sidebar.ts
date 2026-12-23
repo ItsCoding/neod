@@ -5,7 +5,7 @@ import type {
 	SidebarSection,
 } from "@/features/native/sidebar-model";
 import { ANSWER_LABEL } from "./answer-words";
-import { groupSessions, type SessionGroup } from "./groups";
+import { groupAnswer, groupSessions, type SessionGroup } from "./groups";
 import { dotKind } from "./TabStrip";
 
 /** Why a machine's sessions cannot be opened right now (the manager says the same under the group). */
@@ -30,10 +30,15 @@ function dotOf(session: TerminalSession, device: DeviceInfo): StatusKind {
 	}
 }
 
-/** How a target answers, when not as usual, stands in place of the note about a machine that is not reached. */
-function answerFooter(group: SessionGroup): { footer?: string } {
-	const answering = group.sessions.find((s) => s.answering)?.answering;
-	return answering ? { footer: ANSWER_LABEL[answering.state] } : {};
+/**
+ * The line under a machine's sessions: the box that is away, else how the target answers when not as usual, else why the machine
+ * is not reached.
+ */
+function footerOf(group: SessionGroup): { footer?: string } {
+	if (group.away) return { footer: `${group.away} is away` };
+	const answering = groupAnswer(group);
+	if (answering) return { footer: ANSWER_LABEL[answering.state] };
+	return group.state === "online" ? {} : { footer: OFFLINE_NOTE[group.state] };
 }
 
 const attached = (session: TerminalSession): number =>
@@ -105,14 +110,7 @@ export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 					...(window === undefined ? {} : { tag: `Win ${window}` }),
 				};
 			}),
-			...(group.state === "online"
-				? {}
-				: {
-						footer: group.away
-							? `${group.away} is away`
-							: OFFLINE_NOTE[group.state],
-					}),
-			...(group.away ? {} : answerFooter(group)),
+			...footerOf(group),
 		}),
 	);
 	return [{ id: "head", items: head }, ...groups];

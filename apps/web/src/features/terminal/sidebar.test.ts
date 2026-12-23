@@ -144,6 +144,44 @@ describe("terminalSidebar", () => {
 			).toBeUndefined();
 		},
 	);
+
+	it.each(["available", "unreachable", "stopped"] as const)(
+		"names the box that is away under its machine (%s)",
+		(state) => {
+			const sections = terminalSidebar(
+				input({
+					targets: [HOST, { ...VM(state), away: "box-2" }],
+					sessions: [
+						session({
+							id: "aaaaaaaaaa",
+							target: "web01",
+							answering: { state: "silent", retrySeconds: 30 },
+						}),
+					],
+				}),
+			);
+			expect(sections.find((s) => s.title === "web01")?.footer).toBe(
+				"box-2 is away",
+			);
+		},
+	);
+
+	it("puts no tag under a target where only some sessions do not answer", () => {
+		const sections = terminalSidebar(
+			input({
+				targets: [HOST, VM("available")],
+				sessions: [
+					session({
+						id: "aaaaaaaaaa",
+						target: "web01",
+						answering: { state: "silent", retrySeconds: 30 },
+					}),
+					session({ id: "bbbbbbbbbb", target: "web01" }),
+				],
+			}),
+		);
+		expect(sections.find((s) => s.title === "web01")?.footer).toBeUndefined();
+	});
 });
 
 describe("terminalSidebar with several windows", () => {

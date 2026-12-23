@@ -8,7 +8,12 @@ import { Kebab, type MenuItem } from "@/components/ui/menu";
 import { ago } from "@/lib/ago";
 import { AnswerBadge } from "./AnswerTag";
 import { answerText } from "./answer-words";
-import { type GroupState, isOffline, type SessionGroup } from "./groups";
+import {
+	type GroupState,
+	groupAnswer,
+	isOffline,
+	type SessionGroup,
+} from "./groups";
 import { STATUS_LABEL, sessionStatus } from "./status";
 import { dotKind, StateDot } from "./TabStrip";
 import { useTerminalWindow } from "./useTerminalWindow";
@@ -155,11 +160,14 @@ function Row({
 	const win = useTerminalWindow();
 	const ended = session.state === "ended";
 	// Only not answering: the session is kept, so it is opened as usual, and Forget…, which drops its name, waits in the menu.
+	// A machine of a box that is away is online here while neod still has its address: a try is worth it, and it is like any other.
 	const silent =
-		!group.away &&
 		session.answering?.state === "silent" &&
-		(group.state === "online" || group.state === "unreachable");
+		(group.state === "online" ||
+			(group.state === "unreachable" && !group.away));
 	const offline = isOffline(group) && !silent;
+	// the group says it for all its sessions; a row says it when others there answer
+	const ownAnswer = groupAnswer(group) ? undefined : session.answering;
 	const detail = [session.paneCommand, session.cwd].filter(Boolean).join(" · ");
 	const menu: MenuItem[] = [
 		{ label: "Rename…", onSelect: () => handlers.onRename(session) },
@@ -172,7 +180,10 @@ function Row({
 			? [
 					{ divider: true } as const,
 					{
-						label: isOffline(group) ? "Try to kill session…" : "Kill session…",
+						label:
+							isOffline(group) || group.away
+								? "Try to kill session…"
+								: "Kill session…",
 						danger: true,
 						onSelect: () => handlers.onKill(session),
 					},
@@ -258,7 +269,10 @@ function Row({
 						<Badge kind="warn">Machine off</Badge>
 					)
 				) : (
-					<RoleBadges session={session} device={device} />
+					<>
+						{ownAnswer ? <AnswerBadge answer={ownAnswer} /> : null}
+						<RoleBadges session={session} device={device} />
+					</>
 				)}
 			</div>
 			<time className="trm-row-when dim">
@@ -288,11 +302,10 @@ export function SessionGroups({
 		<div className="trm-groups">
 			{groups.map((group) => {
 				const headId = `trm-group-${group.id}`;
-				// a box that is known to be away says more than "not responding"
-				const answering = group.away
-					? undefined
-					: group.sessions.find((s) => s.answering)?.answering;
-				const note = group.away
+				// a box that is away and left no address: that says more than "not responding"
+				const unreached = group.away && group.state !== "online";
+				const answering = unreached ? undefined : groupAnswer(group);
+				const note = unreached
 					? `${group.away} is away, so neod cannot reach this machine. Its sessions and its terminal access are kept; they are there again when the box is back. Forget removes the sessions from this list only.`
 					: answering
 						? answerText(answering, group.label)
