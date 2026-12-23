@@ -114,16 +114,16 @@ export function BoxConfirmDialog({
 			{...props}
 			confirmDisabled={Boolean(reason)}
 			message={
-				reason ? (
-					<>
-						{message}
-						<strong role="alert" style={{ display: "block", marginTop: 8 }}>
+				// a volume with no name is called by 64 characters: they break, or the dialog is wider than a phone
+				<span style={{ overflowWrap: "anywhere" }}>
+					{/* above the message, which may list many names: not where it has to be scrolled to */}
+					{reason ? (
+						<strong role="alert" style={{ display: "block", marginBottom: 8 }}>
 							{reason} Nothing is done.
 						</strong>
-					</>
-				) : (
-					message
-				)
+					) : null}
+					{message}
+				</span>
 			}
 			onConfirm={async () => {
 				setRunning(true);

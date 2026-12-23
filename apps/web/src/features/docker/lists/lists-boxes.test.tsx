@@ -1132,7 +1132,7 @@ describe("with one box, a confirmation whose entries change while it is open", (
 			within(dialog).getByRole("button", { name: "Stop 2 containers" });
 		await waitFor(() => expect(isOff(confirm())).toBe(true));
 		expect(dialog.textContent).toContain(
-			"web-local (gone), db-local (gone)None of them is there any more. Nothing is done.",
+			"None of them is there any more. Nothing is done.web-local (gone), db-local (gone)",
 		);
 		expect(dialog.textContent).not.toContain("0 containers");
 		await userEvent.click(confirm());
@@ -1259,7 +1259,7 @@ describe("with one box, the volumes a prune dialog showed", () => {
 			within(dialog).getByRole("button", { name: "Delete 2 volumes" });
 		await waitFor(() => expect(isOff(confirm())).toBe(true));
 		expect(dialog.textContent).toContain(
-			"Not deleted: cache (gone), logs (gone).None of them is there any more. Nothing is done.",
+			"None of them is there any more. Nothing is done.Not deleted: cache (gone), logs (gone).",
 		);
 		expect(dialog.textContent).not.toContain("0 volumes");
 	});
