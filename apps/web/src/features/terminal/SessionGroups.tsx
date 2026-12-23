@@ -8,8 +8,13 @@ import { Kebab, type MenuItem } from "@/components/ui/menu";
 import { ago } from "@/lib/ago";
 import { AnswerBadge } from "./AnswerTag";
 import { answerText } from "./answer-words";
-import { type GroupState, isOffline, type SessionGroup } from "./groups";
-import { ownState, serverState } from "./servers/server-state";
+import {
+	type GroupState,
+	groupAnswer,
+	isOffline,
+	type SessionGroup,
+} from "./groups";
+import { ownState, type ServerState, serverState } from "./servers/server-state";
 import { STATUS_LABEL, sessionStatus } from "./status";
 import { dotKind, StateDot } from "./TabStrip";
 import { useTerminalWindow } from "./useTerminalWindow";
@@ -156,28 +161,35 @@ function Row({
 	device,
 	now,
 	handlers,
-	blocked,
+	server,
 }: {
 	session: TerminalSession;
 	group: SessionGroup;
 	device: DeviceInfo;
 	now: number;
 	handlers: RowHandlers;
-	/** The group's saved server cannot be signed in to until the owner acts. */
-	blocked?: boolean | undefined;
+	/** What neod knows of the group's saved server. */
+	server?: ServerState | undefined;
 }) {
 	const win = useTerminalWindow();
 	const ended = session.state === "ended";
 	// Only not answering: the session is kept, so it is opened as usual, and Forget…, which drops its name, waits in the menu.
+	// A machine of a box that is away is online here while neod still has its address: a try is worth it, and it is like any other.
 	const silent =
-		!group.away &&
 		session.answering?.state === "silent" &&
-		(group.state === "online" || group.state === "unreachable");
+		(group.state === "online" ||
+			(group.state === "unreachable" && !group.away));
 	const offline = isOffline(group) && !silent;
 	// a server that did not answer keeps every action, and its sessions can also be dropped from the list
 	const unreached = group.kind === "server" && group.state !== "online";
 	// neod signs in there only after the owner acts, and a tab opens no connection until then (`gate.ts`)
-	const noAttach = blocked === true;
+	const noAttach = server?.blocked === true;
+	// the group says it for all its sessions; a row says it when others there answer. What neod knows of a server's sign-in
+	// stands alone.
+	const ownAnswer =
+		(server && ownState(server)) || groupAnswer(group)
+			? undefined
+			: session.answering;
 	const detail = [session.paneCommand, session.cwd].filter(Boolean).join(" · ");
 	const menu: MenuItem[] = [
 		{ label: "Rename…", onSelect: () => handlers.onRename(session) },
@@ -190,7 +202,10 @@ function Row({
 			? [
 					{ divider: true } as const,
 					{
-						label: isOffline(group) ? "Try to kill session…" : "Kill session…",
+						label:
+							isOffline(group) || group.away
+								? "Try to kill session…"
+								: "Kill session…",
 						danger: true,
 						onSelect: () => handlers.onKill(session),
 					},
@@ -277,7 +292,10 @@ function Row({
 						<Badge kind="warn">Machine off</Badge>
 					)
 				) : (
-					<RoleBadges session={session} device={device} />
+					<>
+						{ownAnswer ? <AnswerBadge answer={ownAnswer} /> : null}
+						<RoleBadges session={session} device={device} />
+					</>
 				)}
 			</div>
 			<time className="trm-row-when dim">
@@ -314,12 +332,14 @@ export function SessionGroups({
 				const state = server
 					? serverState(server, servers ?? [], now)
 					: undefined;
-				// a box that is known to be away, and what neod knows of a saved server's sign-in, say more than "not responding"
+				// a box that is away and left no address, and what neod knows of a saved server's sign-in, say more than "not
+				// responding"
+				const unreached = group.away && group.state !== "online";
 				const answering =
-					group.away || (state && ownState(state))
+					unreached || (state && ownState(state))
 						? undefined
-						: group.sessions.find((s) => s.answering)?.answering;
-				const note = group.away
+						: groupAnswer(group);
+				const note = unreached
 					? `${group.away} is away, so neod cannot reach this machine. Its sessions and its terminal access are kept; they are there again when the box is back. Forget removes the sessions from this list only.`
 					: answering
 						? answerText(answering, group.label)
@@ -388,7 +408,7 @@ export function SessionGroups({
 									device={device}
 									now={now}
 									handlers={handlers}
-									blocked={state?.blocked}
+									server={state}
 								/>
 							))}
 						</ul>

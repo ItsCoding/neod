@@ -2010,6 +2010,30 @@ describe("a target that is slow or does not answer", () => {
 			await screen.findByText(/vm-web is not responding right now/),
 		).toBeTruthy();
 	});
+
+	it.each([
+		["the status line", true],
+		["the phone's status line", false],
+	])("names the box that is away instead, in %s", async (_where, desktop) => {
+		mockViewport(desktop);
+		mocks.targets.mockResolvedValue([
+			HOST_TARGET,
+			{ ...vmTarget("available"), away: "box-2" },
+		]);
+		mocks.list.mockResolvedValue([
+			session({
+				id: ID,
+				target: "vm-web",
+				answering: { state: "silent", retrySeconds: 30 },
+			}),
+		]);
+		renderWorkspace();
+		const tag = await screen.findByText("box-2 is away", {
+			selector: "output *",
+		});
+		const status = tag.closest("output");
+		expect(status?.textContent).toBe("box-2 is away. Your sessions are kept.");
+	});
 });
 
 describe("phone layout", () => {

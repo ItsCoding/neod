@@ -11,7 +11,7 @@ import type {
 	SidebarSection,
 } from "@/features/native/sidebar-model";
 import { ANSWER_LABEL } from "./answer-words";
-import { groupSessions, type SessionGroup } from "./groups";
+import { groupAnswer, groupSessions, type SessionGroup } from "./groups";
 import { ownState, serverState } from "./servers/server-state";
 import { dotKind } from "./TabStrip";
 
@@ -37,10 +37,15 @@ function dotOf(session: TerminalSession, device: DeviceInfo): StatusKind {
 	}
 }
 
-/** How a target answers, when not as usual, stands in place of the note about a machine that is not reached. */
-function answerFooter(group: SessionGroup): { footer?: string } {
-	const answering = group.sessions.find((s) => s.answering)?.answering;
-	return answering ? { footer: ANSWER_LABEL[answering.state] } : {};
+/**
+ * The line under a machine's sessions: the box that is away, else how the target answers when not as usual, else why the machine
+ * is not reached.
+ */
+function footerOf(group: SessionGroup): { footer?: string } {
+	if (group.away) return { footer: `${group.away} is away` };
+	const answering = groupAnswer(group);
+	if (answering) return { footer: ANSWER_LABEL[answering.state] };
+	return group.state === "online" ? {} : { footer: OFFLINE_NOTE[group.state] };
 }
 
 const attached = (session: TerminalSession): number =>
@@ -121,14 +126,7 @@ export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 				id: `target:${group.id}`,
 				title: group.label,
 				items: group.sessions.map(item),
-				...(group.state === "online"
-					? {}
-					: {
-							footer: group.away
-								? `${group.away} is away`
-								: OFFLINE_NOTE[group.state],
-						}),
-				...(group.away ? {} : answerFooter(group)),
+				...footerOf(group),
 			}),
 		);
 	if (!servers) return [{ id: "head", items: head }, ...groups];
@@ -143,12 +141,12 @@ export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 		title: "Servers",
 		items: [
 			...servers.map((server): SidebarItem => {
-				const own = grouped.find((g) => g.id === server.id)?.sessions;
+				const group = grouped.find((g) => g.id === server.id);
+				const own = group?.sessions;
 				const state = serverState(server, servers, input.now ?? Date.now());
 				// how it answers is said unless neod knows something of its sign-in
-				const answering = ownState(state)
-					? undefined
-					: own?.find((s) => s.answering)?.answering;
+				const answering =
+					group && !ownState(state) ? groupAnswer(group) : undefined;
 				return {
 					id: `server:${server.id}`,
 					label: server.name,

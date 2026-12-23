@@ -39,6 +39,8 @@ export async function targetsOf(ctx: Context): Promise<TerminalTarget[]> {
 			return target.kind !== "host" &&
 				target.kind !== "container" &&
 				target.state === "available" &&
+				// of a box that is away, `available` says that neod still has an address: the list says "away" whatever a listing did
+				!target.away &&
 				unreachable?.has(target.id)
 				? { ...target, state: "unreachable" as const }
 				: target;
