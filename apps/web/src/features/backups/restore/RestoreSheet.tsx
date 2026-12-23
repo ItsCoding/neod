@@ -10,7 +10,15 @@ import { NavLink } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import { mayOpen } from "@/features/access/model";
+import { useAccess } from "@/features/access/useAccess";
+import {
+	STILL_LOOKING,
+	useOnlyCopy,
+} from "@/features/machines/move/OnlyCopyNotice";
+import { addedBoxes, useBoxes } from "@/features/settings/boxes/queries";
 import { errorText } from "@/features/settings/format";
+import { useFeatures } from "@/lib/features";
 import { trpcClient } from "@/lib/trpc";
 import { useWatchJob } from "@/lib/use-watch-job";
 import {
@@ -33,6 +41,7 @@ import {
 	isMachine,
 	isServer,
 	type MachineFacts,
+	madeOn,
 	NEO_KEPT_ASIDE,
 	NEO_REPLACED,
 	overBlocker,
@@ -40,6 +49,7 @@ import {
 	type RestoreDraft,
 	type RestoreInitial,
 	replaces,
+	shownBox,
 	sortedPoints,
 	stepProblem,
 	stoppedWord,
@@ -61,11 +71,14 @@ function useMachineFacts(item: BackupItemView): MachineFacts | undefined {
 	});
 	if (!detail.data) return undefined;
 	return {
+		id: detail.data.id,
+		box: detail.data.box,
 		name: detail.data.name,
 		state: detail.data.state,
 		snapshotCount: detail.data.snapshotCount,
 		tpm: detail.data.tpm,
 		firmware: detail.data.firmware,
+		keptOriginal: detail.data.keptOriginal,
 	};
 }
 
@@ -88,6 +101,7 @@ function Result({
 	result,
 	config,
 	dumps,
+	on,
 }: {
 	item: BackupItemView;
 	draft: RestoreDraft;
@@ -95,6 +109,8 @@ function Result({
 	config: ItemConfig | undefined;
 	/** The databases that were loaded from their dumps after the files. */
 	dumps: readonly string[];
+	/** " on <box>" of a restored machine, by the box the job made it on; empty with one box only. */
+	on: (box: string) => string;
 }) {
 	// the folder the job made (or kept the old content in), else the restore area
 	const restoredTo = text(result?.restoredTo);
@@ -113,7 +129,8 @@ function Result({
 		return (
 			<>
 				<Banner kind="success" title="The backup is restored">
-					The machine {name} is ready.
+					The machine {name} is ready
+					{on(text(result?.box) ?? draft.box ?? "local")}.
 				</Banner>
 				<div className="bk-links">
 					<NavLink
@@ -310,13 +327,24 @@ export function RestoreSheet({
 	}, [job?.state, queryClient]);
 
 	const sorted = sortedPoints(points.data ?? []);
-	const effective: RestoreDraft = {
-		...draft,
-		pointId: draft.pointId ?? sorted[0]?.pointId ?? null,
-	};
 	const update = (patch: Partial<RestoreDraft>) =>
 		setDraft((d) => ({ ...d, ...patch }));
 	const overBlock = isMachine(item) ? overBlocker(machine) : null;
+	// The boxes are Settings' to show: asked only where this network may open Settings (a hidden app refuses the read, and that is audited).
+	const featureOn = useFeatures()?.includes("settings") === true;
+	const levels = useAccess()?.levels;
+	const boxes = useBoxes({
+		enabled: isMachine(item) && featureOn && mayOpen(levels, "settings"),
+	});
+	const otherBoxes = addedBoxes(boxes.data).map((b) => ({
+		id: b.id,
+		name: b.name,
+	}));
+	const effective: RestoreDraft = {
+		...draft,
+		pointId: draft.pointId ?? sorted[0]?.pointId ?? null,
+		box: shownBox(draft.box, machine, otherBoxes),
+	};
 	const ctx: RestoreContext = {
 		points: points.data ?? [],
 		pointsPending: points.isPending,
@@ -326,6 +354,7 @@ export function RestoreSheet({
 		blocker,
 		overBlock,
 		pools: VM_DISK_POOLS,
+		boxes: otherBoxes,
 		zone,
 		paths: initial.paths ?? [],
 	};
@@ -334,11 +363,17 @@ export function RestoreSheet({
 		RESTORE_STEPS.findIndex((s) => s.id === stepId),
 	);
 	const last = index === RESTORE_STEPS.length - 1;
-	const problem = stepProblem(stepId, item, effective, {
-		blocker,
-		overBlock,
-		inPlaceBlock: inPlaceBlocker(item, config.data, effective.what),
-	});
+	// a restore over the machine that replaces its UEFI and TPM state waits until neod has looked whether it is the only copy
+	const onlyCopy = useOnlyCopy(
+		machine,
+		last && isMachine(item) && effective.vm === "over" && effective.firmware,
+	);
+	const problem =
+		stepProblem(stepId, item, effective, {
+			blocker,
+			overBlock,
+			inPlaceBlock: inPlaceBlocker(item, config.data, effective.what),
+		}) ?? (last && onlyCopy.waiting ? STILL_LOOKING : null);
 	const replace = replaces(item, effective);
 
 	const chained = chain !== null;
@@ -510,6 +545,7 @@ export function RestoreSheet({
 						result={job?.result ?? null}
 						config={config.data}
 						dumps={dumpsAfterFiles(item, effective, point)}
+						on={(box) => madeOn(box, machine, otherBoxes)}
 					/>
 				)}
 			</div>

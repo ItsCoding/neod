@@ -1,4 +1,14 @@
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -7,7 +17,7 @@ import {
 	type JobSnapshot,
 	type JobSpec,
 } from "@neo/host";
-import type { JobView } from "@neo/shared";
+import type { BoxId, JobView } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { z } from "zod";
 import { runMigrations } from "../db/migrate.js";
@@ -109,6 +119,112 @@ function makeService(
 	});
 	return { db, service };
 }
+
+describe("JobService start guards", () => {
+	test("a guard that gives a reason refuses the start with CONFLICT, writes no row, and can be taken away again", async () => {
+		const { service, db } = makeService();
+		service.register(makeImpl(async () => ({})) as JobImpl<unknown>);
+		let reason: string | null = "busy: a hardware check is running";
+		const remove = service.addStartGuard((kind) =>
+			kind === "iso.download" ? reason : null,
+		);
+		await expect(
+			service.start("iso.download", { name: "a.iso" }),
+		).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: "busy: a hardware check is running",
+		});
+		expect(service.list()).toEqual([]);
+		expect(db.$client.prepare("select count(*) as n from job").get()).toEqual({
+			n: 0,
+		});
+		// the guard sees the kind: another kind is not held
+		service.register(
+			makeImpl(async () => ({}), "image.pull") as JobImpl<unknown>,
+		);
+		await service.start("image.pull", { name: "x" });
+		// no reason, no refusal
+		reason = null;
+		await service.start("iso.download", { name: "a.iso" });
+		reason = "busy: again";
+		remove();
+		await service.start("iso.download", { name: "b.iso" });
+	});
+
+	test("a guard sees the other boxes a job works on, and activeOn lists the active jobs of a box", async () => {
+		const { service } = makeService();
+		const release = gate();
+		const OnBox = Params.extend({ box: z.string().optional() });
+		service.register(
+			defineJob<z.infer<typeof OnBox>>({
+				kind: "machine.create",
+				params: OnBox,
+				steps: () => ["Make"],
+				target: (p) => p.name,
+				boxes: (p) => (p.box ? [p.box as BoxId, "local"] : []),
+				run: async () => {
+					await release.promise;
+					return {};
+				},
+			}) as JobImpl<unknown>,
+		);
+		const seen: (readonly BoxId[])[] = [];
+		service.addStartGuard((_kind, boxes) => {
+			seen.push(boxes);
+			return null;
+		});
+		const two = "box-0a1b2c3d" as BoxId;
+		const view = await service.start("machine.create", {
+			name: "vm",
+			box: two,
+		});
+		await service.start("machine.create", { name: "here" });
+		expect(seen).toEqual([[two], []]);
+		expect(service.activeOn(two).map((job) => job.id)).toEqual([view.id]);
+		expect(service.activeOn("box-99999999" as BoxId)).toEqual([]);
+		release.open();
+		await ticks();
+		await ticks();
+		expect(service.activeOn(two)).toEqual([]);
+	});
+});
+
+describe("JobService: a kind whose boxes() fails", () => {
+	test("is counted as on every box by activeOn, and is not started", async () => {
+		const { service } = makeService();
+		const release = gate();
+		let broken = false;
+		service.register(
+			defineJob<{ name: string }>({
+				kind: "machine.create",
+				params: Params,
+				steps: () => ["Make"],
+				target: (p) => p.name,
+				boxes: () => {
+					if (broken) throw new Error("cannot tell");
+					return [];
+				},
+				run: async () => {
+					await release.promise;
+					return {};
+				},
+			}) as JobImpl<unknown>,
+		);
+		const view = await service.start("machine.create", { name: "vm" });
+		broken = true;
+		// the running job cannot say where it works: it counts for any box (a check on box 2 waits for it)
+		expect(service.activeOn("box-0a1b2c3d" as BoxId).map((j) => j.id)).toEqual([
+			view.id,
+		]);
+		// and a new one is refused, with the guards unable to see where it would work
+		await expect(
+			service.start("machine.create", { name: "other" }),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		release.open();
+		await ticks();
+		await ticks();
+	});
+});
 
 describe("JobService in-process", () => {
 	test("progress events arrive in order and end succeeded with the result", async () => {
@@ -1026,5 +1142,98 @@ describe("JobService.onSettled", () => {
 		await service.ended(started.id);
 		expect(states).toEqual(["cancelled"]);
 		expect(errors).toHaveLength(1);
+	});
+});
+
+// I-5: the key of a box (a credentials file nobody read, the folders of an ssh key a killed process could not shred) does not outlive the job.
+describe("the key of a box does not outlive a job", () => {
+	const keyFiles = (id: string) => {
+		const dir = join(root, id);
+		mkdirSync(join(dir, "neo-box-AbC123"), { recursive: true });
+		writeFileSync(join(dir, "neo-box-AbC123", "id"), "PRIVATE KEY");
+		writeFileSync(join(dir, "boxes.json"), "[]");
+		writeFileSync(join(dir, "note.txt"), "stays");
+		return dir;
+	};
+
+	test("a job that ends (the runner reports its status) has them removed, and nothing else", async () => {
+		const runner = new FakeRunner();
+		const { service } = makeService({ mode: "runner", runner });
+		service.register(makeImpl(async () => {}) as JobImpl<unknown>);
+		const started = await service.start("iso.download", { name: "a.iso" });
+		const dir = keyFiles(started.id);
+		writeStatus(root, started.id, {
+			state: "failed",
+			message: "boom",
+			result: null,
+		});
+		await service.poll();
+		expect(service.get(started.id)?.state).toBe("failed");
+		expect(existsSync(join(dir, "neo-box-AbC123"))).toBe(false);
+		expect(existsSync(join(dir, "boxes.json"))).toBe(false);
+		expect(readFileSync(join(dir, "note.txt"), "utf8")).toBe("stays");
+	});
+
+	test("at the start a job that is over (the server died before it ran) is swept, a job that is running is not", async () => {
+		const runner = new FakeRunner();
+		const first = makeService({ mode: "runner", runner });
+		first.service.register(makeImpl(async () => {}) as JobImpl<unknown>);
+		const gone = await first.service.start("iso.download", { name: "a.iso" });
+		const live = await first.service.start("iso.download", { name: "b.iso" });
+		const goneDir = keyFiles(gone.id);
+		const liveDir = keyFiles(live.id);
+		// the unit of `live` is still there; `gone` has no unit and no status
+		runner.attachResult.set(live.id, {
+			id: live.id,
+			state: "running",
+			progress: null,
+			message: "",
+		});
+		const second = makeService({ mode: "runner", runner, db: first.db });
+		await second.service.startup();
+		expect(second.service.get(gone.id)?.state).toBe("interrupted");
+		expect(second.service.get(live.id)?.state).toBe("running");
+		expect(existsSync(join(goneDir, "neo-box-AbC123"))).toBe(false);
+		expect(existsSync(join(goneDir, "boxes.json"))).toBe(false);
+		expect(existsSync(join(liveDir, "neo-box-AbC123"))).toBe(true);
+		expect(existsSync(join(liveDir, "boxes.json"))).toBe(true);
+		await second.service.stop();
+	});
+
+	// Not part of startup(): the server's start-up (startup.ts) calls this once, after the rows are settled.
+	test("the start-up walk sweeps a folder of a job that is over, leaves a running job alone, and leaves a folder with no row that was written to a moment ago", async () => {
+		const runner = new FakeRunner();
+		const { service } = makeService({ mode: "runner", runner });
+		service.register(makeImpl(async () => {}) as JobImpl<unknown>);
+		const over = await service.start("iso.download", { name: "a.iso" });
+		writeStatus(root, over.id, { state: "failed", message: "x", result: null });
+		await service.poll();
+		const live = await service.start("iso.download", { name: "b.iso" });
+		// a process that was killed left its key behind in the folder of the finished job
+		const overDir = keyFiles(over.id);
+		const liveDir = keyFiles(live.id);
+		// a folder the database does not know (it was restored while that job ran): one written a moment ago, one an hour old
+		const busy = "b".repeat(12);
+		const forgotten = "d".repeat(12);
+		const busyDir = keyFiles(busy);
+		const forgottenDir = keyFiles(forgotten);
+		const old = new Date(Date.now() - 3_600_000);
+		for (const name of readdirSync(forgottenDir))
+			utimesSync(join(forgottenDir, name), old, old);
+		utimesSync(forgottenDir, old, old);
+		service.sweepFinishedJobSecrets();
+		expect(existsSync(join(overDir, "neo-box-AbC123"))).toBe(false);
+		expect(existsSync(join(liveDir, "neo-box-AbC123"))).toBe(true);
+		expect(existsSync(join(busyDir, "neo-box-AbC123"))).toBe(true);
+		expect(existsSync(join(forgottenDir, "neo-box-AbC123"))).toBe(false);
+	});
+
+	test("an error of the walk goes to onError and does not throw", () => {
+		const errors: unknown[] = [];
+		const { service } = makeService({ onError: (e) => errors.push(e) });
+		rmSync(root, { recursive: true, force: true });
+		expect(() => service.sweepFinishedJobSecrets()).not.toThrow();
+		expect(errors).toHaveLength(1);
+		mkdirSync(root, { recursive: true });
 	});
 });

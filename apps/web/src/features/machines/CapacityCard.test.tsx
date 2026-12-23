@@ -63,3 +63,45 @@ describe("CapacityCard disk bar", () => {
 		).toBeTruthy();
 	});
 });
+
+describe("CapacityCard threads: says what is true for free, exactly full and oversubscribed", () => {
+	const at = (assigned: number) => ({ ...CAPACITY, assignedVcpus: assigned });
+
+	it("free threads (0 of 12) are not 'fully assigned', in the sentence and under the bar", () => {
+		render(<CapacityCard capacity={at(0)} machinesBytes={0} />);
+		expect(screen.queryByText(/ully assigned/)).toBeNull();
+		expect(screen.queryByText(/ersubscribed/)).toBeNull();
+		expect(screen.getByText("12 threads free")).toBeTruthy();
+		expect(
+			screen.getByText(/12 of 12 CPU threads are not assigned/),
+		).toBeTruthy();
+	});
+
+	it("some free: says how many are free", () => {
+		render(<CapacityCard capacity={at(9)} machinesBytes={0} />);
+		expect(screen.getByText("3 threads free")).toBeTruthy();
+		expect(
+			screen.getByText(/3 of 12 CPU threads are not assigned/),
+		).toBeTruthy();
+	});
+
+	it("one thread free reads 'is', not 'are'", () => {
+		render(<CapacityCard capacity={at(11)} machinesBytes={0} />);
+		expect(screen.getByText("1 thread free")).toBeTruthy();
+		expect(
+			screen.getByText(/1 of 12 CPU threads is not assigned/),
+		).toBeTruthy();
+	});
+
+	it("exactly full is fully assigned", () => {
+		render(<CapacityCard capacity={at(12)} machinesBytes={0} />);
+		expect(screen.getByText("Fully assigned, shared when busy")).toBeTruthy();
+		expect(screen.getByText(/CPU threads are fully assigned/)).toBeTruthy();
+	});
+
+	it("more than there are is oversubscribed", () => {
+		render(<CapacityCard capacity={at(18)} machinesBytes={0} />);
+		expect(screen.getByText("Oversubscribed ×1.5")).toBeTruthy();
+		expect(screen.getByText(/CPU threads are oversubscribed/)).toBeTruthy();
+	});
+});

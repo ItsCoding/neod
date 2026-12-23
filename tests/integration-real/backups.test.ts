@@ -2,7 +2,13 @@ import { spawn } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cleanupInnerDocker, TEST_IMAGES } from "./docker-host.js";
 import { seedImages } from "./docker-install.js";
-import { container, run, sh, skipRealHost } from "./helpers.js";
+import {
+	container,
+	resticContainersLeft,
+	run,
+	sh,
+	skipRealHost,
+} from "./helpers.js";
 import {
 	installNeo,
 	type NeoHost,
@@ -90,6 +96,16 @@ function jobIdOf(answer: TrpcAnswer): string {
 	return data.jobId;
 }
 
+/**
+ * A grep that looked and found nothing: exit status 1 and no output. Status 0 is a match; anything else means grep did not
+ * look (a bad option, a path that is not there, no container) and must not pass as "found nothing". A pattern that is not
+ * a fixed string of this file goes in with -F -e: a generated password may begin with "-".
+ */
+function expectNoMatch(args: string[]): void {
+	const { status, out, err } = run(args);
+	expect({ status, out, err }).toEqual({ status: 1, out: "", err: "" });
+}
+
 /** Runs a busybox container on a volume (no network) and returns its output. */
 const inVolume = (volume: string, script: string): string =>
 	run([
@@ -139,10 +155,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				opId: host.api.opId(),
 				...over,
 			});
-		const resticContainers = () =>
-			run(["docker", "ps", "-aq", "--filter", "label=dev.neo.backup=1"])
-				.out.split("\n")
-				.filter(Boolean);
+		const resticContainers = () => resticContainersLeft();
 		const setStackConfig = (volumes: Record<string, boolean>) => {
 			const config = host.api.query<Config>("backups.docker.stack.get", {
 				name: STACK,
@@ -269,22 +282,20 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			expect(sh(`ls ${REPO}/keys`).trim()).not.toBe("");
 			expect(sh(`stat -c %a ${REPO}`).trim()).toBe("700");
 			// the password is in the vault and nowhere else on the host
-			expect(
-				run([
-					"grep",
-					"-rl",
-					password,
-					"/etc/neo",
-					"/var/lib/neo/jobs",
-				]).out.trim(),
-			).toBe("");
-			expect(
-				run([
-					"bash",
-					"-c",
-					`cat /var/lib/neo/neo.db* | grep -ac '${password}'; true`,
-				]).out.trim(),
-			).toBe("0");
+			expectNoMatch([
+				"grep",
+				"-rlF",
+				"-e",
+				password,
+				"/etc/neo",
+				"/var/lib/neo/jobs",
+			]);
+			// through bash for the glob; base64url has nothing a single-quoted string would not hold
+			expectNoMatch([
+				"bash",
+				"-c",
+				`grep -alF -e '${password}' /var/lib/neo/neo.db*`,
+			]);
 			expect(host.api.do("backups.docker.revealPassword", {})).toEqual({
 				password,
 			});
@@ -329,7 +340,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			expect(lines).toContain("--repo /repo");
 			expect(lines).not.toContain(password);
 			sh(`rm -f ${seen}`);
-			expect(resticContainers()).toEqual([]);
+			expect(await resticContainers()).toEqual([]);
 			const [point] = points();
 			expect(point?.paths.sort()).toEqual(
 				[`/data/${BULK}`, `/data/${VOLUME}`, "/data/_project"].sort(),
@@ -339,9 +350,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			expect(last?.snapshotId).toBe(point?.snapshotId);
 			expect(last?.bytesAdded).toBeGreaterThan(0);
 			// the job's own files hold no password either
-			expect(
-				run(["grep", "-rl", password, "/var/lib/neo/jobs"]).out.trim(),
-			).toBe("");
+			expectNoMatch(["grep", "-rlF", "-e", password, "/var/lib/neo/jobs"]);
 			// neo's own state is not in the repository
 			const listed = run([
 				"docker",
@@ -462,7 +471,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				60_000,
 				1000,
 			);
-			expect(resticContainers()).toEqual([]);
+			expect(await resticContainers()).toEqual([]);
 		});
 
 		it("a backup that is asked for while the share does not answer is refused and starts nothing", async () => {
@@ -482,7 +491,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 					/not answering|not mounted/,
 				);
 				expect(runs()).toHaveLength(before);
-				expect(resticContainers()).toEqual([]);
+				expect(await resticContainers()).toEqual([]);
 			} finally {
 				thawNfsServer();
 			}
@@ -523,7 +532,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			expect(job.state, job.message).toBe("succeeded");
 			const row = runs().find((r) => r.jobId === started.jobId);
 			expect(row).toMatchObject({ result: "succeeded" });
-			expect(resticContainers()).toEqual([]);
+			expect(await resticContainers()).toEqual([]);
 		});
 
 		it("a repository can be made after neo.service started with the share already mounted (its mount namespace holds the share read-only)", async () => {

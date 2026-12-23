@@ -139,7 +139,8 @@ export const BUILTIN_APPS: readonly AppDef[] = [
 		tone: "green",
 		feature: "activity",
 		single: true,
-		defaultSize: { w: 1040, h: 680 },
+		// wide enough for every column of the process list (1240 px of the app, and the window's borders)
+		defaultSize: { w: 1242, h: 680 },
 		minSize: { w: 420, h: 320 },
 		kw: "activity monitor cpu memory load resources usage containers processes disks events",
 		launchHref: "/activity",

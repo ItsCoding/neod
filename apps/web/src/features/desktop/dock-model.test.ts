@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { onBrowserTabRequest } from "./browser-launch";
 import {
 	buildDockModel,
 	dockClickAction,
 	magnifiedSize,
+	newInstance,
 	openApp,
 	refOfWindow,
 } from "./dock-model";
@@ -324,6 +325,23 @@ describe("a page app with several windows (Files)", () => {
 			.apps[0] as ReturnType<typeof buildDockModel>["apps"][number];
 		expect(running.windows).toHaveLength(1);
 		expect(dockClickAction(state, running)).toEqual({ type: "open" });
+	});
+});
+
+// The Terminal numbers its windows by these tokens, so they sort in the order the windows were made.
+describe("newInstance", () => {
+	it("makes a short token that sorts after every earlier one", () => {
+		vi.useFakeTimers();
+		try {
+			const made = [1_000, 5_000_000_000, 1_900_000_000_000].map((at) => {
+				vi.setSystemTime(at);
+				return newInstance();
+			});
+			for (const token of made) expect(token).toMatch(/^w[a-z0-9]{1,15}$/);
+			expect([...made].sort()).toEqual(made);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
 

@@ -690,6 +690,7 @@ export const WalkerInput = z.strictObject({
 	mounts: z
 		.array(
 			z.strictObject({
+				id: z.number().int().nonnegative(),
 				root: z.string().max(4096),
 				mountPoint: z.string().max(4096),
 				fstype: z.string().max(64),

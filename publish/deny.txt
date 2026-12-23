@@ -12,5 +12,6 @@ CLAUDE.local.md
 AGENTS.local.md
 install/dev-target/local.env
 publish/personal-patterns.local.txt
+publish/personal-patterns.allow.local.txt
 publish/scan-exceptions.local.txt
 **/.DS_Store

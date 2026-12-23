@@ -2,7 +2,9 @@ import type { DeviceInfo, TerminalSession } from "@neo/shared";
 import { Icon } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
 import { Dialog } from "@/components/ui/dialog";
+import { useSessionTitles } from "./session-info";
 import { dotKind, StateDot } from "./TabStrip";
+import { useTerminalWindow } from "./useTerminalWindow";
 
 /** The phone's session list as a bottom sheet: pick a session to open it here. */
 export function SessionSwitcher({
@@ -21,6 +23,8 @@ export function SessionSwitcher({
 	device: DeviceInfo;
 	onOpen: (id: string) => void;
 }) {
+	const win = useTerminalWindow();
+	const titleOf = useSessionTitles(sessions);
 	return (
 		<Dialog
 			open={open}
@@ -43,19 +47,23 @@ export function SessionSwitcher({
 						>
 							<StateDot kind={dotKind(session, device)} />
 							<span className="trm-switch-n">
-								<b>{session.name}</b>
-								<small>{session.paneCommand ?? session.cwd}</small>
+								<b>{titleOf(session).name}</b>
+								<small>
+									{titleOf(session).subtitle ??
+										session.paneCommand ??
+										session.cwd}
+								</small>
 							</span>
 						</button>
 					</li>
 				))}
 			</ul>
 			<div className="trm-switch-f">
-				<NavLink href="/terminal/new" className="btn btn-sm">
+				<NavLink href={win.href("/terminal/new")} className="btn btn-sm">
 					<Icon name="plus" size="sm" />
 					<span>New session</span>
 				</NavLink>
-				<NavLink href="/terminal/sessions" className="btn btn-sm">
+				<NavLink href={win.href("/terminal/sessions")} className="btn btn-sm">
 					<Icon name="list" size="sm" />
 					<span>All sessions</span>
 				</NavLink>

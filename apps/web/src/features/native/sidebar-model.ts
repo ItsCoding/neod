@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 import type { IconName } from "@/components/icons";
 import type { StatusKind } from "@/components/ui/status-dot";
 import { COMPACT_BELOW, SIDEBAR_OPEN_ABOVE } from "./layout";
@@ -10,6 +10,8 @@ export type SidebarItem = {
 	href?: string;
 	onSelect?: () => void;
 	count?: number;
+	/** A few words at the end of the row ("Win 2": the session is open in another Terminal window). */
+	tag?: string;
 	/** A small icon at the end of the row: the entry opens another app (Settings > Backups) and not a screen of this one. */
 	trail?: IconName;
 	/** What the trailing icon means in words, for assistive technology ("Opens the Backups app"); the entry's name stays as it is. */
@@ -23,6 +25,8 @@ export type SidebarItem = {
 	lead?: ReactNode;
 	/** Rows indented below this one (one level only: a child has no children of its own). */
 	children?: SidebarItem[];
+	/** Gives the row a menu of its own: gets the row as drawn and returns what stands in its place. */
+	menu?: (row: ReactElement) => ReactNode;
 };
 
 export type SidebarSection = {
@@ -36,6 +40,8 @@ export type SidebarSection = {
 	/** What a loaded, empty list says in a muted line ("No stacks yet"). */
 	empty?: string;
 	footer?: ReactNode;
+	/** The same for the section's heading. */
+	menu?: (heading: ReactElement) => ReactNode;
 };
 
 const pathOf = (href: string) =>

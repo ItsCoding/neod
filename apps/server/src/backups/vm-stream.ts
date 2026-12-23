@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { Transform } from "node:stream";
-import type { VolumeStream } from "@neo/host";
+import { type Readable, Transform } from "node:stream";
+import { finished } from "node:stream/promises";
 import { NeoError } from "@neo/shared";
 import {
 	type ResticStream,
@@ -11,9 +11,9 @@ import { parseSummary, resticFailure } from "./docker/restic.js";
 import { SNAPSHOT_ID } from "./vm-restic.js";
 
 // A disk goes into the restic repository and comes back out without a local copy. `streamDiskToRestic` pipes the bytes of a
-// source (virsh reading a frozen base volume) through a SHA-256 and a byte counter into `restic backup --stdin` in the pinned
-// container. A truncated disk must never become a snapshot: restic ends its snapshot when its input ends, so the input is closed
-// (EOF) only when the source ended cleanly AND exactly the expected number of bytes went through. Anything else kills the
+// source (the driver's `readVolume` of a frozen base volume) through a SHA-256 and a byte counter into `restic backup --stdin`
+// in the pinned container. A truncated disk must never become a snapshot: restic ends its snapshot when its input ends, so the
+// input is closed (EOF) only when the source ended cleanly AND exactly the number of bytes the source said it carries went through. Anything else kills the
 // container (restic then writes no snapshot) and the source. `streamDiskFromRestic` is the other way: `restic dump` through the
 // same counter, with a look at the first bytes before anything is written to the sink.
 
@@ -89,9 +89,8 @@ function progressOf(onBytes: ((bytes: number) => void) | undefined) {
 
 export interface StreamToResticOptions {
 	setup: StreamSetup;
-	source: VolumeStream;
-	/** The length of the file the source must deliver (`volumeLength`). */
-	expectedBytes: number;
+	/** What `readVolume` gives: the bytes, and how many there must be. */
+	source: { bytes: number; stream: Readable };
 	/** `vda.qcow2`: the name of the file inside the snapshot. */
 	filename: string;
 	tags: string[];
@@ -99,22 +98,24 @@ export interface StreamToResticOptions {
 	onBytes?: (bytes: number) => void;
 }
 
-/** One restic snapshot ("part") of the bytes the source delivers. Never a snapshot of fewer or more bytes than `expectedBytes`. */
+/** One restic snapshot ("part") of the bytes the source delivers. Never a snapshot of fewer or more bytes than `source.bytes`. */
 export async function streamDiskToRestic(
 	opts: StreamToResticOptions,
 ): Promise<{ snapshotId: string; sha256: string; bytes: number }> {
-	const { source, signal, expectedBytes } = opts;
+	const { source, signal } = opts;
+	// an error of the source before anything listens is this function's to report, not an unhandled one
+	source.stream.on("error", () => {});
 	try {
 		const filename = filenameOf(opts.filename);
 		for (const tag of opts.tags)
 			if (!TAG.test(tag)) throw new NeoError("INVALID", "That is not a tag");
-		if (!Number.isSafeInteger(expectedBytes) || expectedBytes < 0)
+		if (!Number.isSafeInteger(source.bytes) || source.bytes < 0)
 			throw new NeoError("INVALID", "The expected size is not valid");
 		if (signal.aborted) throw reasonOf(signal);
 		return await run(opts, filename);
 	} catch (error) {
 		// nothing was started that could take the source with it
-		source.kill();
+		source.stream.destroy();
 		throw error;
 	}
 }
@@ -123,7 +124,8 @@ async function run(
 	opts: StreamToResticOptions,
 	filename: string,
 ): Promise<{ snapshotId: string; sha256: string; bytes: number }> {
-	const { source, signal, expectedBytes } = opts;
+	const { source, signal } = opts;
+	const expectedBytes = source.bytes;
 	const secret = opts.setup.password;
 	const restic = await resticStream(
 		opts.setup,
@@ -170,7 +172,7 @@ async function run(
 		if (failure) return;
 		failure = error;
 		rejectFailed(error);
-		source.kill();
+		source.stream.destroy();
 		restic.kill();
 	};
 	const onAbort = () => fail(reasonOf(signal));
@@ -205,17 +207,19 @@ async function run(
 	const through = new Promise<void>((resolve, reject) => {
 		counter.once("end", resolve);
 		counter.once("error", reject);
-		source.stdout?.once("error", reject);
 		stdin.once("error", reject);
 	});
 	through.catch(() => undefined);
-	source.stdout?.pipe(counter);
+	// resolves only for a source that ended by itself: an error or a destroyed stream (virsh failed, a short read) rejects
+	const read = finished(source.stream);
+	read.catch(() => undefined);
+	source.stream.pipe(counter);
 	// the end of the data is NOT the end of restic's input: that is decided below
 	counter.pipe(stdin, { end: false });
 
 	try {
 		try {
-			await Promise.race([Promise.all([through, source.done]), failed]);
+			await Promise.race([Promise.all([through, read]), failed]);
 		} catch (error) {
 			fail(error instanceof Error ? error : new Error(String(error)));
 		}
@@ -229,7 +233,7 @@ async function run(
 				),
 			);
 		if (failure) throw failure;
-		// exactly the file, read to its end by a virsh that exited 0: now (and only now) restic may finish its snapshot
+		// exactly the file, read to its end by a source that ended cleanly: now (and only now) restic may finish its snapshot
 		progress.flush(bytes);
 		inputEnded = true;
 		await new Promise<void>((resolve, reject) => {
@@ -251,7 +255,7 @@ async function run(
 			);
 		return { snapshotId, sha256: hash.digest("hex"), bytes };
 	} catch (error) {
-		// whatever went wrong: no half-fed container and no virsh left behind
+		// whatever went wrong: no half-fed container and no reader of the volume left behind
 		if (!failure)
 			fail(error instanceof Error ? error : new Error(String(error)));
 		await reaped(restic);

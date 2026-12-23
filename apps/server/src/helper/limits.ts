@@ -58,6 +58,23 @@ export const LIMITS = {
 	procSamplePauseMs: 400,
 	/** Files read at the same time. */
 	procConcurrency: 32,
+	/** `proc.sample`: bytes read of one `io` file; calls closer together than this get the last look again. */
+	procIoBytes: 4096,
+	procSampleMinGapMs: 1000,
+	/** `proc.sample` and `proc.files`: after this the answer holds what was read so far and says `truncated`. */
+	procDeadlineMs: 2000,
+	/** `proc.files` and the busy-share holders: bytes of one mountinfo, fds of one process, fd and cwd links of one call. */
+	procMountinfoBytes: 1024 * 1024,
+	shareFilesMaxFds: 4096,
+	shareFilesMaxReadlinks: 100_000,
+	/** `proc.sockets`: fd links of one call. */
+	procSocketsMaxLinks: 100_000,
+	/** Open files and working folders on shares kept in one scan (their names are held in memory). */
+	shareFilesMaxHeld: 10_000,
+	/** `proc.files`: holders and files of one holder, and the bytes of all file entries (the answer limit is 16 MiB). */
+	shareFilesMaxHolders: 200,
+	shareFilesMaxFiles: 64,
+	shareFilesMaxAnswerBytes: 8 * 1024 * 1024,
 	/** `power.read`: calls closer together than this are refused; bytes read of one of its three small files. */
 	powerMinGapMs: 1000,
 	powerFileBytes: 64,
@@ -101,6 +118,8 @@ export const FIXED = {
 	swtpmRunDir: "/run/libvirt/qemu/swtpm",
 	/** Where the five neo-apt-* units write their logs (root-owned, made by install stage 69). */
 	aptDir: "/var/lib/neo-apt",
+	/** The hardware check: the folder of its request, status, report and test files (root 0755, made by install stage 78). */
+	hwcheckDir: "/var/lib/neo-hwcheck",
 	/** Where the host bundles of auto-update are written (root 0700, made by install stage 69). */
 	autoUpdateDir: "/var/lib/neo-apt/auto-update",
 	tar: "/usr/bin/tar",
@@ -114,6 +133,9 @@ export const FIXED = {
 	powercapDir: "/sys/class/powercap",
 	/** Where the links of `powercapDir` lead; an entry that resolves anywhere else is ignored. */
 	powercapDevicesDir: "/sys/devices/virtual/powercap",
+	/** `box.release` reads the role in neo.env and deletes the two key files of box 1 in the ssh folder (a box only). */
+	neoEnv: "/etc/neo/neo.env",
+	boxSshDir: "/etc/neo/ssh",
 	/** The state lock config: while it exists the helper writes the share mount units to the volume, not to the readable root. */
 	stateLockConf: "/etc/neo/state-lock.conf",
 	/** With the state lock: the units go to tmpfs (what systemd loads) and to the volume (what comes back after a reboot). */

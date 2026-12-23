@@ -109,6 +109,16 @@ describe("preflight.sh", () => {
 		const r = run(preflight, [], { FAKE_DOCKER_RUN_EXIT: "1" });
 		expect(r.status).toBe(5);
 	});
+
+	it("waits as long as NEO_PREFLIGHT_WAIT_S says for a slow docker", () => {
+		const slow = { FAKE_DOCKER_RUN_DELAY: "2" };
+		const short = run(preflight, [], { ...slow, NEO_PREFLIGHT_WAIT_S: "1" });
+		expect(short.status).toBe(5);
+		expect(short.err).toContain("did not answer within 1 s");
+		const long = run(preflight, [], { ...slow, NEO_PREFLIGHT_WAIT_S: "10" });
+		expect(long.status).toBe(0);
+		expect(run(preflight, [], { NEO_PREFLIGHT_WAIT_S: "x" }).status).toBe(2);
+	});
 });
 
 describe("prune.sh", () => {

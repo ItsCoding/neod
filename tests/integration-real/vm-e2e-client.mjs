@@ -15,6 +15,8 @@ import { createHash } from "node:crypto";
 import { appendFileSync, createReadStream, statSync } from "node:fs";
 import { open } from "node:fs/promises";
 
+import { openTrpcSocket } from "./trpc-ws.mjs";
+
 const options = JSON.parse(process.argv[2] ?? "{}");
 const BASE = options.base ?? "http://127.0.0.1:8080";
 const fail = (why) => {
@@ -108,9 +110,14 @@ async function upload() {
 
 /** Opens the tRPC WebSocket, subscribes, and hands each event to `onEvent(event, close)`. */
 function subscribe(path, input, onEvent, onTimeout, timeoutMs) {
-	const ws = new WebSocket(`${BASE.replace("http", "ws")}/trpc`, {
-		headers: { origin: options.origin, cookie: options.cookie },
-	});
+	const ws = openTrpcSocket(
+		{ base: BASE, origin: options.origin, cookie: options.cookie },
+		(reply) => {
+			if (reply.error) fail(JSON.stringify(reply.error));
+			const event = reply.result?.data;
+			if (event !== undefined) onEvent(event, close);
+		},
+	);
 	const timer = setTimeout(() => onTimeout(), timeoutMs);
 	const close = (code) => {
 		clearTimeout(timer);
@@ -118,6 +125,8 @@ function subscribe(path, input, onEvent, onTimeout, timeoutMs) {
 		process.exit(code);
 	};
 	ws.addEventListener("error", () => fail("websocket error"));
+	// A server that ends the subscription ends this client too, so a test can see that the watch is gone.
+	ws.addEventListener("close", () => fail("websocket closed by the server"));
 	ws.addEventListener("open", () =>
 		ws.send(
 			JSON.stringify({
@@ -127,12 +136,6 @@ function subscribe(path, input, onEvent, onTimeout, timeoutMs) {
 			}),
 		),
 	);
-	ws.addEventListener("message", (message) => {
-		const reply = JSON.parse(String(message.data));
-		if (reply.error) fail(JSON.stringify(reply.error));
-		const event = reply.result?.data;
-		if (event !== undefined) onEvent(event, close);
-	});
 }
 
 try {

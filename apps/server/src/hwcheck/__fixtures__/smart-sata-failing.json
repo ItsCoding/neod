@@ -1,0 +1,53 @@
+{
+	"json_format_version": [1, 0],
+	"smartctl": { "version": [7, 4], "exit_status": 8 },
+	"device": {
+		"name": "/dev/sdb",
+		"info_name": "/dev/sdb [SAT]",
+		"type": "sat",
+		"protocol": "ATA"
+	},
+	"model_name": "Example HDD 4TB",
+	"user_capacity": { "blocks": 7814037168, "bytes": 4000787030016 },
+	"smart_support": { "available": true, "enabled": true },
+	"smart_status": { "passed": false },
+	"ata_smart_attributes": {
+		"revision": 16,
+		"table": [
+			{
+				"id": 5,
+				"name": "Reallocated_Sector_Ct",
+				"value": 40,
+				"worst": 40,
+				"thresh": 36,
+				"raw": { "value": 1432, "string": "1432" }
+			},
+			{
+				"id": 9,
+				"name": "Power_On_Hours",
+				"value": 60,
+				"worst": 60,
+				"thresh": 0,
+				"raw": { "value": 39000, "string": "39000" }
+			},
+			{
+				"id": 194,
+				"name": "Temperature_Celsius",
+				"value": 40,
+				"worst": 30,
+				"thresh": 0,
+				"raw": { "value": 40, "string": "40" }
+			},
+			{
+				"id": 197,
+				"name": "Current_Pending_Sector",
+				"value": 90,
+				"worst": 90,
+				"thresh": 0,
+				"raw": { "value": 24, "string": "24" }
+			}
+		]
+	},
+	"power_on_time": { "hours": 39000 },
+	"temperature": { "current": 40 }
+}

@@ -8,6 +8,7 @@
 // the name.
 
 import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
 import {
 	constants as C,
 	lstat,
@@ -565,6 +566,17 @@ export class StackFiles {
 			out.push({ ref, commit, label });
 		}
 		return out;
+	}
+
+	/** Whether the copy `commit` of the stack's files is here (a box that was set up anew has none of the old ones). */
+	async has(id: string, commit: string): Promise<boolean> {
+		if (!existsSync(this.#gitDir(id))) return false;
+		try {
+			await this.#repo(id).message(commit);
+			return true;
+		} catch {
+			return false;
+		}
 	}
 
 	/** The paths that were live data when the commit was made. */

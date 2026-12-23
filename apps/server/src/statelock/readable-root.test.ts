@@ -62,6 +62,8 @@ const FIXED_KINDS: Record<keyof typeof FIXED, Kind> = {
 	group: "read-only",
 	powercapDir: "read-only",
 	powercapDevicesDir: "read-only",
+	neoEnv: "read-only", // box.release reads the role of the host
+	boxSshDir: "readable-root", // box.release deletes the two key files of a box; fixed names, no content (under /etc/neo)
 	stateLockConf: "readable-root",
 	runUnitDir: "readable-root", // tmpfs
 	stateUnitDir: "bind", // the volume itself (/srv/neo-state), not a bind target: checked below
@@ -73,6 +75,7 @@ const FIXED_KINDS: Record<keyof typeof FIXED, Kind> = {
 	mountinfo: "read-only", // disk.scan reads the helper's own mount table
 	nice: "tool",
 	ionice: "tool",
+	hwcheckDir: "readable-root", // the request of the hardware check (fixed words, a run id), its status and report: no names
 };
 
 describe("the recovery key folder (review 5, concern 1)", () => {

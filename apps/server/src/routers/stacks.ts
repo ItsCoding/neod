@@ -33,6 +33,7 @@ import {
 	GitAccessResult,
 	GitDeployKeyInput,
 	GitDeployKeyResult,
+	GitDropDraftKeyInput,
 	HostnameAddInput,
 	HostnameRemoveInput,
 	HostnameTestInput,
@@ -71,6 +72,7 @@ import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
 import type { GitStacks } from "../git/service.js";
 import type { Publishing } from "../publishing/service.js";
+import { BOX_TEXT } from "../stacks/boxes.js";
 import type { StackMounts } from "../stacks/mounts.js";
 import type { StackService } from "../stacks/service.js";
 import {
@@ -128,14 +130,20 @@ export const auditStack = (
 	action: string,
 	target: string,
 	detail?: Record<string, unknown>,
-) =>
+) => {
+	// the target of a stack action starts with the stack's name; one on another box is recorded with its box
+	const box = ctx.services.stacks?.store.byName(
+		target.split(" ")[0] ?? "",
+	)?.box;
 	writeAudit(ctx.deps.db, ctx.deps.clock(), {
 		...auditActor(ctx),
 		action,
 		target,
 		ip: ctx.ip,
+		...(box ? { box } : {}),
 		...(detail ? { detail } : {}),
 	});
+};
 
 const MAX_BACKLOG = 200;
 
@@ -252,7 +260,18 @@ export const stacksRouter = router({
 		.output(CreateStackResult)
 		.mutation(async ({ ctx, input }) => {
 			const result = await stacksOf(ctx).create(input);
-			auditStack(ctx, "stack.create", input.name);
+			// the ticks of the wizard's Review step let the first deploy of a pasted file run with root-equivalent power
+			const ticked =
+				input.deploy && input.source.kind === "inline"
+					? (input.review?.acknowledge ?? [])
+					: [];
+			auditStack(
+				ctx,
+				"stack.create",
+				ticked.length > 0
+					? `${input.name} acknowledged ${ticked.join(",")}`
+					: input.name,
+			);
 			return result;
 		}),
 
@@ -523,6 +542,8 @@ export const stacksRouter = router({
 			.output(Ok)
 			.mutation(async ({ ctx, input }) => {
 				// A bind, a NAS folder or an NFS volume reaches outside the stack folder; a plain named volume does not.
+				// folders and shares of a stack on another box come with its files
+				ctx.services.stacks?.refuseElsewhere(input.name, BOX_TEXT.files);
 				await mountsOf(ctx).add(input);
 				auditStack(
 					ctx,
@@ -579,6 +600,13 @@ export const stacksRouter = router({
 				const result = gitOf(ctx).deployKey(input);
 				auditStack(ctx, "stack.git.deploy-key", input.name ?? "draft");
 				return result;
+			}),
+		// The wizard was closed or left: the key it made goes. Takes only a draft's id, never a stack's key.
+		dropDraftKey: authedProcedure
+			.input(GitDropDraftKeyInput)
+			.mutation(({ ctx, input }) => {
+				gitOf(ctx).dropDraftKey(input);
+				auditStack(ctx, "stack.git.deploy-key.drop", "draft");
 			}),
 		regenerateWebhookSecret: authedProcedure
 			.input(StackRefInput)
@@ -701,6 +729,7 @@ export const stacksRouter = router({
 				.input(HostnameAddInput)
 				.output(Exposure)
 				.mutation(async ({ ctx, input }) => {
+					ctx.services.stacks?.assertWeb(input.name);
 					const view = await cloudflareOf(ctx).addHostname(
 						input.name,
 						input.spec,

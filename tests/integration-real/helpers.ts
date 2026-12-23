@@ -1,4 +1,4 @@
-import { execFile, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inject } from "vitest";
@@ -17,6 +17,38 @@ export const container = process.env.NEO_DEV_TARGET_NAME || "neo-dev-target";
 export const sshPort = process.env.NEO_DEV_TARGET_SSH_PORT || "2222";
 /** Every real-host test file skips on this predicate. */
 export const skipRealHost = process.env.NEO_DEV_TARGET !== "1";
+
+/**
+ * The restic containers of neo's backups that are still in the target (label dev.neo.backup=1), after waiting up to `waitMs` for the
+ * list to be empty. A backup job is done when restic has answered; the container is `--rm` and Docker removes it a moment later,
+ * more than a moment on a loaded runner, so a test that looks the instant the job ends sees a container that is on its way out.
+ * What comes back is what was left after the wait: a test asserts that it is empty.
+ */
+export async function resticContainersLeft(waitMs = 60_000): Promise<string[]> {
+	const left = () =>
+		run(["docker", "ps", "-aq", "--filter", "label=dev.neo.backup=1"])
+			.out.split("\n")
+			.filter(Boolean);
+	const deadline = Date.now() + waitMs;
+	let found = left();
+	while (found.length > 0 && Date.now() < deadline) {
+		await new Promise((resolve) => setTimeout(resolve, 500));
+		found = left();
+	}
+	return found;
+}
+
+/**
+ * Copies `trpc-ws.mjs` (the tRPC WebSocket of the test clients, which answers the server's keep-alive PING) into folder `dir` of the
+ * target: every client script that imports it is copied there, so that it finds it next to itself.
+ */
+export function copyTrpcWs(dir: string): void {
+	execFileSync("docker", [
+		"cp",
+		join(root, "tests", "integration-real", "trpc-ws.mjs"),
+		`${container}:${dir}/trpc-ws.mjs`,
+	]);
+}
 
 export interface Result {
 	status: number;
@@ -41,7 +73,7 @@ export function run(
 		encoding: "utf8",
 		timeout: timeoutMs,
 	});
-	if (r.error?.code === "ETIMEDOUT")
+	if ((r.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT")
 		throw new Error(
 			`killed after ${timeoutMs} ms: docker ${dockerArgs.join(" ")}`,
 		);
@@ -78,6 +110,28 @@ export function runAsync(
 	});
 }
 
+/**
+ * Copies the content of a folder of this machine to `remote` inside the target, which must exist. A tar through `docker exec`,
+ * not `docker cp`: cp does not see the target's tmpfs mounts, and /tmp is one. A Linux host's temp folder is /tmp; a Mac's is
+ * under /var/folders, which is not a mount, so a cp of a temp folder to the same path worked there only.
+ */
+export function copyDirInto(local: string, remote: string): void {
+	const archive = spawnSync("tar", ["-C", local, "-cf", "-", "."], {
+		// COPYFILE_DISABLE keeps macOS's tar from adding `._` files
+		env: { ...process.env, COPYFILE_DISABLE: "1" },
+		maxBuffer: 256 * 1024 * 1024,
+	});
+	if (archive.status !== 0)
+		throw new Error(`tar of ${local} failed: ${archive.stderr}`);
+	const unpack = spawnSync(
+		"docker",
+		["exec", "-i", container, "tar", "-xf", "-", "-C", remote],
+		{ input: archive.stdout, encoding: "utf8" },
+	);
+	if (unpack.status !== 0)
+		throw new Error(`unpacking into ${remote} failed: ${unpack.stderr}`);
+}
+
 /** A command that must succeed; returns stdout. */
 export function ok(args: string[], user?: string): string {
 	const r = run(args, user);
@@ -98,8 +152,8 @@ export const sha = (path: string) => sh(`sha256sum ${path}`).split(" ")[0];
 
 /** Runs install.sh of an extracted release (`<dir>/neo/install/install.sh`). */
 // The first install on a host also downloads and installs Docker (stage 72): more than the 240 s of an ordinary call.
-export const install = (dir: string, ...flags: string[]) =>
-	run(
+export const install = (dir: string, ...flags: string[]) => {
+	const r = run(
 		[
 			"bash",
 			`${dir}/neo/install/install.sh`,
@@ -111,6 +165,17 @@ export const install = (dir: string, ...flags: string[]) =>
 		undefined,
 		900_000,
 	);
+	// The tests report r.err, and install.sh says what failed on stdout (the FAIL lines of verify.sh): put them in the log.
+	if (r.status !== 0) {
+		const lines = r.out
+			.split("\n")
+			.filter((l) => /^(FAIL|verify:|error)/.test(l));
+		console.error(
+			`install.sh exited ${r.status}${lines.length > 0 ? `:\n${lines.join("\n")}` : `; stdout ends:\n${r.out.split("\n").slice(-15).join("\n")}`}`,
+		);
+	}
+	return r;
+};
 
 /** Like install(), but `setup` (a shell snippet, e.g. a mount) runs first in a private mount namespace, so the host-wide view is untouched. */
 export const installIn = (dir: string, setup: string) =>

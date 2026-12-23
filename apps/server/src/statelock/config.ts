@@ -161,6 +161,11 @@ export const READABLE_ROOT_WRITES: readonly { path: string; reason: string }[] =
 		{ path: "/opt/neo", reason: "no names: release code, node, caddy binary" },
 		{ path: "/run", reason: "no names: tmpfs, gone at power-off" },
 		{
+			path: "/etc/apparmor.d/local",
+			reason:
+				"no names: the fixed watchdog deny rule of libvirtd's profile (stage 65); AppArmor reads it at boot, before the unlock",
+		},
+		{
 			path: "/etc/systemd/system",
 			reason:
 				"no names: neod's own fixed unit names and drop-ins; share mount units live in the volume",
@@ -216,6 +221,11 @@ export const READABLE_ROOT_WRITES: readonly { path: string; reason: string }[] =
 		{
 			path: "/var/lib/neo-apt",
 			reason: "no names: apt check logs of the host (package names only)",
+		},
+		{
+			path: "/var/lib/neo-hwcheck",
+			reason:
+				"no names: the request (a run id and fixed words), the status and the report of the hardware check (drive models and figures) and its test files (a pattern of bytes, removed at the end)",
 		},
 		{
 			path: "/var/lib/neo-net",

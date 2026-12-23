@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { container, root } from "./helpers.js";
@@ -6,8 +7,12 @@ import { container, root } from "./helpers.js";
 // A second dev-target container next to the main one (the plan allows two at once): a stand-in for "another machine
 // on the LAN" (the URL download) and for "a VM" (the terminal enrolment). Same image, own name, own sshd port.
 
-export const SECOND_NAME = "neo-dev-vm";
-export const SECOND_SSH_PORT = "2247";
+// The names are the defaults of the CI runner; NEO_DEV_TARGET_SECOND_NAME and NEO_DEV_TARGET_SECOND_SSH_PORT move them on a machine
+// where another checkout has its own second container (it must not be taken over).
+export const SECOND_NAME =
+	process.env.NEO_DEV_TARGET_SECOND_NAME || "neo-dev-vm";
+export const SECOND_SSH_PORT =
+	process.env.NEO_DEV_TARGET_SECOND_SSH_PORT || "2247";
 const STATE = join(root, "install", "dev-target", ".state");
 
 const env = () => ({
@@ -16,13 +21,28 @@ const env = () => ({
 	NEO_DEV_TARGET_SSH_PORT: SECOND_SSH_PORT,
 });
 
-/** Starts the second container (idempotent) and waits until its systemd is up. */
+/** Starts the second container (idempotent) and waits until its systemd is up. It gets a machine id of its own (see below). */
 export function startSecond(): void {
 	execFileSync("bash", [join(root, "install/dev-target/up.sh")], {
 		env: env(),
 		stdio: "inherit",
 		timeout: 600_000,
 	});
+	giveSecondOwnMachineId();
+}
+
+/**
+ * Both containers are made from one image and so start with the same /etc/machine-id (and the same D-Bus copy of it). To a box it
+ * is the same computer then: the panel refuses a box with its own machine id. A real second computer has its own id, so the
+ * second container gets a new random one.
+ */
+export function giveSecondOwnMachineId(): void {
+	const id = `${randomBytes(16).toString("hex")}\n`;
+	for (const file of ["/etc/machine-id", "/var/lib/dbus/machine-id"]) {
+		const r = runSecond(["tee", file], { input: id });
+		if (r.status !== 0)
+			throw new Error(`could not write ${file} in ${SECOND_NAME}: ${r.err}`);
+	}
 }
 
 /** Removes the second container. */

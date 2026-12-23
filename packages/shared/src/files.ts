@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { SshServerId } from "./ssh-servers.js";
 import {
 	CONTROL_MESSAGE,
 	DeviceInfo,
@@ -203,11 +204,22 @@ export type FileFsStats = z.infer<typeof FileFsStats>;
  * terminal session runs on (a VM), as that session's login user; the server finds the machine from the session, the
  * client never names one. `device` (the browser's device id) is needed for changes: only the session's controller may
  * change a machine's files, the same rule as pasting a file into the session.
+ *
+ * With `server`, the files of that saved ssh server. Never together with `session`; the schemas that spread this shape do not
+ * carry that rule, so the server's gate has to hold it (and refuses `server` until it can serve it).
  */
-export const FilesWhere = z.object({
-	session: SessionId.optional(),
-	device: DeviceInfo.shape.id.optional(),
-});
+export const FilesWhere = z
+	.object({
+		session: SessionId.optional(),
+		device: DeviceInfo.shape.id.optional(),
+		server: SshServerId.optional(),
+	})
+	.refine(
+		(where) => where.session === undefined || where.server === undefined,
+		{
+			message: "name a session or a server, not both",
+		},
+	);
 export type FilesWhere = z.infer<typeof FilesWhere>;
 
 export const FilePathInput = z.object({ path: FilePath, ...FilesWhere.shape });

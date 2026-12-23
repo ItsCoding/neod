@@ -1,8 +1,11 @@
 import { type ChildProcess, spawn as spawnChild } from "node:child_process";
+import { existsSync } from "node:fs";
 import { chmod, rm } from "node:fs/promises";
 import { connect, createServer, type Socket } from "node:net";
+import { basename, dirname, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { type IPty, spawn } from "@lydell/node-pty";
+import { NeoError } from "@neo/shared/errors";
 import {
 	CLAUDE_READ_SCRIPT,
 	CLAUDE_READ_TIMEOUT_MS,
@@ -19,14 +22,18 @@ import type {
 	RemoteSession,
 	TerminalDriver,
 	TerminalSpec,
+	TerminalTargetResolver,
 } from "../ports.js";
 import { chunkOf, writePty } from "../pty.js";
+import { serverFailureText } from "../remote/server-ssh.js";
+import { RemoteError } from "../remote/types.js";
 import {
 	collectBytes,
 	collectScript,
 	SOCKET_PATH,
 	SOCKET_PATH_MAX,
 } from "../script.js";
+import type { MockSshServers } from "./ssh-servers.js";
 
 /** Output kept per session: replayed to a new attachment (tmux repaints the screen) and returned by `capture`. */
 const RING_BYTES = 256 * 1024;
@@ -58,7 +65,40 @@ interface Entry {
 	/** Attachments that asked to pause: the one shared PTY is read only while nobody has. */
 	paused: number;
 	exits: Set<(code: number | null) => void>;
+	/** The target the session was made for: `host`, a box or a saved server (their shells are local ones here: there is no second machine). */
+	target: string;
+	/** A saved server's session that the real driver would keep in neod, not in tmux. */
+	kept: boolean;
 }
+
+/** What tmux would name as the pane's program: the command's first word, without its path. */
+const programOf = (command: string | null): string =>
+	/^\s*(?:[^\s]*\/)?([A-Za-z0-9._+-]+)/.exec(command ?? "")?.[1] ?? "sh";
+
+/** The folder name of the Git repository at or above `cwd`, like the real driver's look. */
+function repoOf(cwd: string): string | null {
+	for (let dir = cwd; dir !== dirname(dir); dir = dirname(dir))
+		if (existsSync(join(dir, ".git"))) return basename(dir);
+	return null;
+}
+
+/** The id of a saved server (see SshServerId in @neo/shared). */
+const SERVER_TARGET = /^srv-[0-9a-f]{8}$/;
+
+/** The id of a box (see BoxId in @neo/shared). */
+const BOX_TARGET = /^box-[0-9a-f]{8}$/;
+
+/**
+ * Two pretend machines to look at what is said about a target that does not answer as usual (`laggingMachines`): `slow-vm`
+ * takes `SLOW_LIST_MS` to list its sessions, `stuck-vm` lists them once after a session was opened and then no more.
+ */
+const LAGGING = ["slow-vm", "stuck-vm"].map((id) => ({
+	id,
+	label: id,
+	kind: "vm" as const,
+	state: "available" as const,
+}));
+export const SLOW_LIST_MS = 8000;
 
 /**
  * One local PTY per session (`/bin/sh -i`, or `/bin/sh -c <command>`), in memory. Detaching does not kill it,
@@ -75,9 +115,18 @@ export function createMockTerminal(
 		 * tested for it. Defaults to the options neo installs.
 		 */
 		keyOptions?: string | (() => string);
+		/** The pretend saved servers: a connection to one asks them first, like ssh would. */
+		sshServers?: Pick<MockSshServers, "login">;
+		/** Adds the two pretend machines of `LAGGING` (`NEO_MOCK_SLOW_TERMINAL=1`). */
+		laggingMachines?: boolean;
+		/** How long `slow-vm` takes to list; a test makes it short. */
+		slowListMs?: number;
 	} = {},
 ): TerminalDriver {
 	const sessions = new Map<string, Entry>();
+	/** The listings `stuck-vm` still answers. */
+	let stuckAnswers = 1;
+	let resolver: TerminalTargetResolver | undefined;
 
 	const entryFor = (id: string): Entry => {
 		const entry = sessions.get(id);
@@ -85,8 +134,60 @@ export function createMockTerminal(
 		return entry;
 	};
 
+	/**
+	 * A box and a saved server answer like the real driver: one that cannot be reached or refuses is refused before anything
+	 * runs. A server's `opening` connection logs in; listing and attaching do only where its sessions live in tmux there. The
+	 * line a server's session starts with is returned.
+	 */
+	const reach = async (
+		target: string | undefined,
+		opening = false,
+	): Promise<{ line: string; kept: boolean } | undefined> => {
+		if (target === undefined) return;
+		if (BOX_TARGET.test(target)) await resolver?.resolve(target);
+		if (!SERVER_TARGET.test(target)) return;
+		const server = (await resolver?.resolve(target))?.server;
+		if (!server || (!opening && server.keep === "neod")) return;
+		const { endpoint, label = endpoint.address, jumpLabel } = server;
+		try {
+			await options.sshServers?.login(endpoint, server.report);
+		} catch (error) {
+			if (!(error instanceof RemoteError)) throw error;
+			throw serverFailureText(error, {
+				name: label,
+				address: endpoint.address,
+				port: endpoint.port,
+				user: endpoint.user,
+				...(endpoint.jump
+					? { jumpName: jumpLabel, jumpUser: endpoint.jump.user }
+					: {}),
+			});
+		}
+		return {
+			line: `mock server ${label} (${endpoint.address}): a local shell stands in for it`,
+			kept: server.keep === "neod",
+		};
+	};
+
 	return {
+		useResolver(next) {
+			resolver = next;
+		},
+
+		async targets() {
+			const others = ((await resolver?.targets()) ?? []).filter(
+				(target) => target.kind === "box" || target.kind === "server",
+			);
+			return [
+				{ id: "host", label: "This host", kind: "host" },
+				...(options.laggingMachines ? LAGGING : []),
+				...others,
+			];
+		},
+
 		async ensure(spec: TerminalSpec) {
+			const first = await reach(spec.target, true);
+			if (spec.target === "stuck-vm") stuckAnswers = 1;
 			if (sessions.has(spec.id)) return;
 			const cwd = spec.cwd ?? process.env.HOME ?? process.cwd();
 			const pty = spawn(
@@ -111,11 +212,13 @@ export function createMockTerminal(
 				createdAt: now(),
 				cwd,
 				command: spec.command ?? null,
-				ring: Buffer.alloc(0),
+				ring: first ? Buffer.from(`${first.line}\r\n`) : Buffer.alloc(0),
+				kept: first?.kept ?? false,
 				clients: 0,
 				paused: 0,
 				listeners: new Set(),
 				exits: new Set(),
+				target: spec.target,
 			};
 			sessions.set(spec.id, entry);
 			pty.onData((data) => {
@@ -129,22 +232,68 @@ export function createMockTerminal(
 			});
 		},
 
-		async list(): Promise<RemoteSession[]> {
-			return [...sessions].map(([id, entry]) => ({
-				id,
-				name: `neo-${id}`,
-				createdAt: entry.createdAt,
-				attachedClients: entry.clients,
-				paneCommand: entry.command ?? "sh",
-				cwd: entry.cwd,
-			}));
+		async list(target?: string): Promise<RemoteSession[]> {
+			await reach(target);
+			if (options.laggingMachines && target === "slow-vm")
+				await new Promise((resolve) =>
+					setTimeout(resolve, options.slowListMs ?? SLOW_LIST_MS),
+				);
+			if (
+				options.laggingMachines &&
+				target === "stuck-vm" &&
+				stuckAnswers-- <= 0
+			)
+				throw new NeoError(
+					"UNAVAILABLE",
+					"ssh to the machine failed: Connection timed out",
+				);
+			return [...sessions]
+				.filter(([, entry]) => entry.target === (target ?? "host"))
+				.map(([id, entry]) => {
+					const repo = repoOf(entry.cwd);
+					return {
+						id,
+						name: `neo-${id}`,
+						createdAt: entry.createdAt,
+						attachedClients: entry.clients,
+						paneCommand: programOf(entry.command),
+						cwd: entry.cwd,
+						...(repo ? { repo } : {}),
+					};
+				});
+		},
+
+		async has(id, target) {
+			await reach(target);
+			return sessions.get(id)?.target === (target ?? "host")
+				? "running"
+				: "no-session";
 		},
 
 		async adopt() {
 			throw new Error("the mock host has no sessions that neod did not start");
 		},
 
+		kept: (id) => sessions.get(id)?.kept === true,
+
+		endKept(target, only) {
+			const ids = [...sessions]
+				.filter(
+					([id, entry]) =>
+						entry.kept &&
+						entry.target === target &&
+						(only === undefined || id === only),
+				)
+				.map(([id]) => id);
+			for (const id of ids) {
+				sessions.get(id)?.pty.kill();
+				sessions.delete(id);
+			}
+			return ids;
+		},
+
 		async attach(id: string, options: AttachOptions): Promise<PtyAttachment> {
+			await reach(options.target);
 			const entry = entryFor(id);
 			const control = options.mode === "control";
 			if (control) entry.pty.resize(options.cols, options.rows);

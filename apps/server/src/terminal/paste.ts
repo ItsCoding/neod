@@ -1,7 +1,13 @@
 import { randomBytes } from "node:crypto";
 import { pipeline, Readable, Transform } from "node:stream";
 import type { TerminalDriver } from "@neo/host";
-import { NeoError, type NeoErrorCode, PASTE } from "@neo/shared";
+import {
+	isServerTarget,
+	NeoError,
+	type NeoErrorCode,
+	PASTE,
+} from "@neo/shared";
+import { isBoxTarget } from "../access/terminal-target.js";
 import type { TerminalRegistry } from "./registry.js";
 
 /** A refusal with the HTTP status the route answers with. */
@@ -306,7 +312,10 @@ export class PasteService {
 		}
 		const target = session.target;
 		const driver = this.#o.driver();
-		if (target !== "host" && !this.#o.vmsEnabled()) {
+		// a box and a saved server are no machine: terminal.vms does not decide about them
+		const machine =
+			target !== "host" && !isBoxTarget(target) && !isServerTarget(target);
+		if (machine && !this.#o.vmsEnabled()) {
 			throw new PasteFailure(
 				501,
 				"UNAVAILABLE",

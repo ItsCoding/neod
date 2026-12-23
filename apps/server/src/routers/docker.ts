@@ -4,6 +4,8 @@ import {
 	ContainerListInput,
 	DockerInfoView,
 	DockerJobResult,
+	DockerLeftOut,
+	DockerListInput,
 	DockerNetwork,
 	DockerVolume,
 	ImageInfo,
@@ -57,55 +59,74 @@ const audit = (ctx: Context, action: string, target: string) =>
 		ip: ctx.ip,
 	});
 
+/** The target of an audit row: it says the box when the action was on another one. */
+const at = (target: string, box: string | undefined): string =>
+	box && box !== "local" ? `${target} on ${box}` : target;
+
 export const dockerRouter = router({
 	info: authedProcedure
 		.output(DockerInfoView)
 		.query(({ ctx }) => dockerOf(ctx).info()),
 
+	/** Rows of the lists of another box that are not shown: unreadable, or too many for one answer. */
+	leftOut: authedProcedure
+		.output(z.array(DockerLeftOut))
+		.query(({ ctx }) => dockerOf(ctx).leftOut()),
+
 	containers: router({
 		list: authedProcedure
 			.input(ContainerListInput)
 			.output(z.array(Container))
-			.query(({ ctx, input }) => dockerOf(ctx).containers.list(input.all)),
+			.query(({ ctx, input }) =>
+				dockerOf(ctx).containers.list(input.all, { boxes: input.boxes }),
+			),
 		action: authedProcedure
 			.input(ContainerActionInput)
 			.output(Ok)
 			.mutation(async ({ ctx, input }) => {
-				await dockerOf(ctx).containers.action(input.id, input.action);
-				audit(ctx, `container.${input.action}`, input.id);
+				await dockerOf(ctx).containers.action(
+					input.id,
+					input.action,
+					input.box,
+				);
+				audit(ctx, `container.${input.action}`, at(input.id, input.box));
 				return { ok: true as const };
 			}),
 	}),
 
 	images: router({
 		list: authedProcedure
+			.input(DockerListInput)
 			.output(z.array(ImageInfo))
-			.query(({ ctx }) => dockerOf(ctx).images.list()),
+			.query(({ ctx, input }) => dockerOf(ctx).images.list(input)),
 		pull: authedProcedure
 			.input(ImagePullInput)
 			.output(DockerJobResult)
 			.mutation(async ({ ctx, input }) => {
 				const result = await dockerOf(ctx).images.pull(input);
-				audit(ctx, "image.pull", input.ref);
+				audit(ctx, "image.pull", at(input.ref, input.box));
 				return result;
 			}),
 		remove: authedProcedure
 			.input(ImageRemoveInput)
 			.output(Ok)
 			.mutation(async ({ ctx, input }) => {
-				await dockerOf(ctx).images.remove(input.id);
-				audit(ctx, "image.remove", input.id);
+				await dockerOf(ctx).images.remove(input.id, input.box);
+				audit(ctx, "image.remove", at(input.id, input.box));
 				return { ok: true as const };
 			}),
 		prune: authedProcedure
 			.input(ImagePruneInput)
 			.output(ImagePruneResult)
 			.mutation(async ({ ctx, input }) => {
-				const result = await dockerOf(ctx).images.prune(input.all);
+				const result = await dockerOf(ctx).images.prune(input.all, input.box);
 				audit(
 					ctx,
 					input.all ? "image.prune-all" : "image.prune",
-					`${result.removed.length} images, ${result.reclaimedBytes} bytes`,
+					at(
+						`${result.removed.length} images, ${result.reclaimedBytes} bytes`,
+						input.box,
+					),
 				);
 				return result;
 			}),
@@ -128,8 +149,9 @@ export const dockerRouter = router({
 
 	volumes: router({
 		list: authedProcedure
+			.input(DockerListInput)
 			.output(z.array(DockerVolume))
-			.query(({ ctx }) => dockerOf(ctx).volumes.list()),
+			.query(({ ctx, input }) => dockerOf(ctx).volumes.list(input)),
 		create: authedProcedure
 			.input(VolumeCreateInput)
 			.output(Ok)
@@ -143,8 +165,12 @@ export const dockerRouter = router({
 			.input(VolumeRemoveInput)
 			.output(Ok)
 			.mutation(async ({ ctx, input }) => {
-				await dockerOf(ctx).volumes.remove(input.name, input.confirm);
-				audit(ctx, "volume.remove", input.name);
+				await dockerOf(ctx).volumes.remove(
+					input.name,
+					input.confirm,
+					input.box,
+				);
+				audit(ctx, "volume.remove", at(input.name, input.box));
 				return { ok: true as const };
 			}),
 		// Looking into a volume, read only. What is inside a volume can be anything (keys, databases), so these calls obey the
@@ -185,8 +211,9 @@ export const dockerRouter = router({
 
 	networks: router({
 		list: authedProcedure
+			.input(DockerListInput)
 			.output(z.array(DockerNetwork))
-			.query(({ ctx }) => dockerOf(ctx).networks.list()),
+			.query(({ ctx, input }) => dockerOf(ctx).networks.list(input)),
 		create: authedProcedure
 			.input(NetworkCreateInput)
 			.output(Ok)

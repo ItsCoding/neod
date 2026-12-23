@@ -1,0 +1,13 @@
+{
+	"json_format_version": [1, 0],
+	"smartctl": { "version": [7, 4], "exit_status": 4 },
+	"device": {
+		"name": "/dev/sdd",
+		"info_name": "/dev/sdd [SAT]",
+		"type": "sat",
+		"protocol": "ATA"
+	},
+	"model_name": "Example USB Stick",
+	"user_capacity": { "blocks": 31116288, "bytes": 15931539456 },
+	"smart_support": { "available": false, "enabled": false }
+}

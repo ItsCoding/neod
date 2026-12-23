@@ -102,6 +102,8 @@ export function createNeoUpdateService(opts: {
 	onError: (what: string, error: unknown) => void;
 	/** Whether an auto-update run is going (the jobs service); no neod update starts meanwhile. */
 	autoUpdateBusy?: () => boolean;
+	/** A reason no update may start now (a hardware check runs), or null. */
+	startBlocked?: () => string | null;
 }): NeoUpdateService {
 	const o = opts.options ?? {};
 	const enabled = o.enabled ?? false;
@@ -156,6 +158,7 @@ export function createNeoUpdateService(opts: {
 		keyInfo,
 		highest,
 		autoUpdateBusy: opts.autoUpdateBusy,
+		startBlocked: opts.startBlocked,
 		db: opts.db,
 		clock: opts.clock,
 		helper: opts.helper,

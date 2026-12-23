@@ -61,6 +61,7 @@ describe("parseMountinfo", () => {
 		].join("\n");
 		expect(parseMountinfo(text)).toEqual([
 			{
+				id: 36,
 				root: "/",
 				mountPoint: "/",
 				fstype: "ext4",
@@ -68,6 +69,7 @@ describe("parseMountinfo", () => {
 				dev: "8:2",
 			},
 			{
+				id: 37,
 				root: "/",
 				mountPoint: "/my disk",
 				fstype: "xfs",
@@ -75,6 +77,7 @@ describe("parseMountinfo", () => {
 				dev: "0:6",
 			},
 			{
+				id: 38,
 				root: "/",
 				mountPoint: "/proc",
 				fstype: "proc",

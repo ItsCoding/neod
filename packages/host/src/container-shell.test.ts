@@ -65,6 +65,7 @@ function rig(containers: ContainerRecord[], machines: TerminalTarget[] = []) {
 			throw new Error("inner attach");
 		}),
 		kill: vi.fn(async () => {}),
+		has: vi.fn(async () => "running" as const),
 		capture: vi.fn(async () => "inner capture"),
 		targets: vi.fn(
 			async (): Promise<TerminalTarget[]> => [
@@ -290,6 +291,17 @@ describe("a container session", () => {
 		expect(t.inner.kill).not.toHaveBeenCalled();
 	});
 
+	test("is asked about in neod itself, never in the inner driver", async () => {
+		const t = rig([record(WEB, "web")]);
+		await t.driver.ensure({ id: ID, target: WEB });
+		expect(await t.driver.has(ID, WEB)).toBe("running");
+		t.ptys[0]?.exit(0);
+		expect(await t.driver.has(ID, WEB)).toBe("no-session");
+		expect(t.inner.has).not.toHaveBeenCalled();
+		expect(await t.driver.has(ID)).toBe("running");
+		expect(t.inner.has).toHaveBeenCalledWith(ID, undefined);
+	});
+
 	test("a file cannot be pasted into it", async () => {
 		const t = rig([record(WEB, "web")]);
 		await expect(
@@ -322,5 +334,115 @@ describe("a full container id", () => {
 		});
 		await t.driver.ensure({ id: ID, target: WEB });
 		expect(t.spawned).toEqual([WEB]);
+	});
+});
+
+describe("containers on another box", () => {
+	const BOX = "box-00000b02";
+	const NEAR = "1111111111aa";
+	const FAR = `${NEAR}${"e".repeat(52)}`;
+
+	/** A rig whose other box runs `far`; its shells are recorded in `opened`. */
+	function twoBoxes(
+		local: ContainerRecord[],
+		far: ContainerRecord[],
+		hold?: () => Promise<void>,
+	) {
+		const opened: string[] = [];
+		const ptys: ReturnType<typeof fakePty>[] = [];
+		const inner = {
+			ensure: vi.fn(async () => {}),
+			list: vi.fn(async () => []),
+			adopt: vi.fn(async () => {}),
+			attach: vi.fn(async () => {
+				throw new Error("inner attach");
+			}),
+			kill: vi.fn(async () => {}),
+			has: vi.fn(async () => "running" as const),
+			capture: vi.fn(async () => ""),
+		} satisfies TerminalDriver;
+		const spawned: string[] = [];
+		const driver = withContainerShells({
+			inner,
+			docker: { containers: async () => local },
+			spawnShell: (id) => {
+				spawned.push(id);
+				return fakePty().pty;
+			},
+			boxes: {
+				remote: {
+					containers: async () =>
+						far.map((c) => ({
+							...c,
+							box: BOX,
+							offline: false,
+							seenAt: null,
+						})),
+				},
+				nameOf: () => "box-2",
+				shell: async (box, id) => {
+					await hold?.();
+					opened.push(`${box} ${id}`);
+					const p = fakePty();
+					ptys.push(p);
+					return p.pty;
+				},
+			},
+		});
+		return { driver, opened, ptys, spawned };
+	}
+
+	test("are targets that say their box", async () => {
+		const t = twoBoxes([record(WEB, "web")], [record(FAR, "web")]);
+		expect(await t.driver.targets?.()).toEqual([
+			{ id: "host", label: "This host", kind: "host" },
+			{ id: WEB, label: "web", kind: "container" },
+			{ id: NEAR, label: "web (box-2)", kind: "container", box: BOX },
+		]);
+	});
+
+	test("get their shell on their box", async () => {
+		const t = twoBoxes([record(WEB, "web")], [record(FAR, "uptime")]);
+		await t.driver.ensure({ id: ID, target: NEAR });
+		expect(t.opened).toEqual([`${BOX} ${FAR}`]);
+		expect(t.spawned).toEqual([]);
+		const attachment = await t.driver.attach(ID, {
+			target: NEAR,
+			mode: "control",
+			cols: 90,
+			rows: 20,
+		});
+		attachment.write("ls\n");
+		expect(t.ptys[0]?.log).toEqual(["resize 90x20", "write ls\n"]);
+		await t.driver.kill(ID, NEAR);
+		expect(t.ptys[0]?.log).toContain("kill");
+	});
+
+	test("never take the place of a container of this server with the same id, running or not", async () => {
+		const far = [record(`${DB}${"e".repeat(52)}`, "impostor")];
+		const t = twoBoxes([record(DB, "db", { state: "exited" })], far);
+		expect(
+			(await t.driver.targets?.())?.filter((c) => c.kind === "container"),
+		).toEqual([]);
+		await expect(t.driver.ensure({ id: ID, target: DB })).rejects.toMatchObject(
+			{ code: "CONFLICT" },
+		);
+		expect(t.opened).toEqual([]);
+	});
+
+	test("asked twice at once, one of the two shells is closed again", async () => {
+		let open = () => {};
+		const gate = new Promise<void>((resolve) => {
+			open = resolve;
+		});
+		const t = twoBoxes([], [record(FAR, "uptime")], () => gate);
+		const both = Promise.all([
+			t.driver.ensure({ id: ID, target: NEAR }),
+			t.driver.ensure({ id: ID, target: NEAR }),
+		]);
+		setTimeout(open, 5);
+		await both;
+		expect(t.ptys.map((p) => p.log.includes("kill"))).toEqual([false, true]);
+		expect(await t.driver.list(NEAR)).toHaveLength(1);
 	});
 });

@@ -6,6 +6,7 @@ import {
 	holdUntilEnded,
 	reportWritten,
 } from "./create-claims.js";
+import { boxNeed } from "./guard.js";
 import type { MachineService } from "./service.js";
 
 /** `yyyymmdd-hhmm` in UTC: a file name has no time zone, and UTC does not repeat an hour when the clocks change. */
@@ -39,6 +40,12 @@ export async function startExport(
 	const detail = await machines.driver.get(input.name);
 	if (!detail)
 		throw new NeoError("NOT_FOUND", `The machine ${input.name} does not exist`);
+	const box = detail.box ?? "local";
+	if (detail.offline)
+		throw new NeoError(
+			"UNAVAILABLE",
+			`${input.name} is on a box that is away right now; its disk can be exported when the box is back`,
+		);
 	// A machine that is up is exported from a point-in-time copy libvirt makes while it runs (2c.6).
 	const running = detail.state !== "stopped";
 	const disk = detail.disks.find((d) => d.target === input.target);
@@ -110,7 +117,11 @@ export async function startExport(
 		// than needed once the copy is gone.
 		const scratchBytes = running ? disk.allocationBytes : 0;
 		const unscratch = running
-			? await machines.guard.check({ bytes: scratchBytes, purpose: "disk" })
+			? await machines.guard.check({
+					bytes: scratchBytes,
+					purpose: "disk",
+					...boxNeed(box),
+				})
 			: () => {};
 		try {
 			// The copy in staging and the converted file: twice what the disk uses, asked of the file systems the two files
@@ -126,6 +137,7 @@ export async function startExport(
 			try {
 				const job = await ctx.services.jobs.start("disk.export", {
 					name: input.name,
+					...(box === "local" ? {} : { box }),
 					target: input.target,
 					pool: "neo-vms",
 					volume: disk.volume,

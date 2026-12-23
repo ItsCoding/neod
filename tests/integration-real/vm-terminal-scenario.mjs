@@ -74,7 +74,13 @@ const keyRow = real.prepare("select * from ssh_key where is_default = 1").get();
 real.close();
 if (!keyRow) throw new Error("no default ssh key");
 
-const machine = { id: UUID, name: "dev-box", state: "running", ip: VM_IP };
+const machine = {
+	id: UUID,
+	name: "dev-box",
+	box: "local",
+	state: "running",
+	ip: VM_IP,
+};
 const machines = {
 	list: () => [machine],
 	start: async () => {},
@@ -386,6 +392,61 @@ result.restartTyped = Boolean(await a.sees("again-2"));
 result.history = (
 	await call(s, "terminal.history", { id, lines: 200 }, true)
 ).data?.text?.includes(`account-${VM_USER}`);
+// 5b. A file pasted into the session lands in the machine.
+const pasted = Buffer.from("pasted into the machine\n");
+const paste = await s.fastify.inject({
+	method: "POST",
+	url: `/api/terminal/${id}/paste?device=${DESKTOP.id}&name=note.txt`,
+	headers: {
+		origin: ORIGIN,
+		cookie: s.cookie,
+		"x-neo-csrf": s.csrf,
+		"content-type": "application/octet-stream",
+		"content-length": String(pasted.length),
+	},
+	payload: pasted,
+});
+result.paste = { status: paste.statusCode, ...paste.json() };
+await checkpoint("pasted", result.paste.path ?? "");
+a.ws.close();
+await a.closed;
+
+// 5c. The machine is one of the other box, and that box is away: what neod has of it is the last list, and the machine does
+// not answer (an address nobody has). neod restarts meanwhile. The session row and the enrolment stay, and the list says which
+// box is away; when the box is back it is the same tmux session.
+Object.assign(machine, {
+	box: "box-0000b0b2",
+	offline: true,
+	ip: "192.0.2.1",
+});
+await shutdown(s);
+s = await boot();
+const devBox = async () =>
+	(await call(s, "terminal.targets.list", undefined, true)).data?.find(
+		(t) => t.id === "dev-box",
+	);
+result.awayTarget = await until(async () => {
+	const t = await devBox();
+	return t?.state === "unreachable" ? { state: t.state, away: t.away } : false;
+}, 60_000);
+const sessionState = async () =>
+	(await call(s, "terminal.sessions.list", undefined, true)).data?.find(
+		(x) => x.id === id,
+	)?.state;
+result.awaySession = await sessionState();
+result.awayStatus = (
+	await call(s, "machines.terminal.status", { name: "dev-box" }, true)
+).data;
+Object.assign(machine, { offline: false, ip: VM_IP });
+result.backTarget = Boolean(
+	await until(async () => (await devBox())?.state === "available", 60_000),
+);
+a = connect(s, id);
+result.backHello = Boolean(await a.frame("hello"));
+result.backRepaint = Boolean(await a.sees(`host-${VM_HOSTNAME}-42`));
+a.type("echo back-$((2+3))\r");
+result.backTyped = Boolean(await a.sees("back-5"));
+result.backSession = await sessionState();
 a.ws.close();
 await a.closed;
 await checkpoint("restarted", id);

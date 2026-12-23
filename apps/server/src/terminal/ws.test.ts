@@ -703,6 +703,56 @@ describe("terminal websocket: sessions", () => {
 		await phoneSocket.output("after-takeover-4");
 	});
 
+	test("an attach that waits for another sign-in says so before the hello, and when it has stopped", async () => {
+		let release = () => {};
+		const t = await setup({
+			wrap: (inner) => ({
+				...inner,
+				async attach(id, opts) {
+					opts.waiting?.(true);
+					await new Promise<void>((resolve) => {
+						release = resolve;
+					});
+					opts.waiting?.(false);
+					return inner.attach(id, opts);
+				},
+			}),
+		});
+		const socket = await t.connect(await create(t));
+		expect(await socket.frame("waiting")).toEqual({ t: "waiting", on: true });
+		release();
+		await socket.frame("hello");
+		expect(socket.frames.filter((f) => f.t === "waiting")).toEqual([
+			{ t: "waiting", on: true },
+			{ t: "waiting", on: false },
+		]);
+	});
+
+	test("an attach that still waits when its socket closes is told to leave", async () => {
+		let waiting: AbortSignal | undefined;
+		const logs: string[] = [];
+		const t = await setup({
+			logs,
+			wrap: (inner) => ({
+				...inner,
+				attach(_id, opts) {
+					waiting = opts.signal;
+					return new Promise((_, reject) =>
+						opts.signal?.addEventListener("abort", () =>
+							reject(opts.signal?.reason),
+						),
+					);
+				},
+			}),
+		});
+		const socket = await t.connect(await create(t));
+		await vi.waitFor(() => expect(waiting).toBeDefined());
+		expect(waiting?.aborted).toBe(false);
+		socket.ws.close();
+		await vi.waitFor(() => expect(waiting?.aborted).toBe(true));
+		expect(logs.join("")).not.toContain("terminal attach failed");
+	});
+
 	test("a mirror sees the output, and its input and resize never reach a PTY: the server drops them", async () => {
 		const spy = spyDriver();
 		const t = await setup({ wrap: spy.wrap });

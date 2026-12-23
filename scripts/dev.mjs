@@ -16,6 +16,7 @@ if (build.status !== 0) process.exit(build.status ?? 1);
 // All features of the e2e fixtures plus Notes, Activity, the Desktop view, Docker and Machines with their sub-features, and the
 // Settings pages. Left out because they need a real Caddy and Cloudflare account: "gateway", "gateway.lan-dns",
 // "machines.web-address", "desktop.services" and "vscode". Set NEO_FEATURES yourself to change the list.
+// NEO_MOCK_BOX=1 adds a second box (box-2): the real agent runs as a child process of the dev server with the mock helper behind it (no ssh).
 const DEV_FEATURES = [
 	"home",
 	"machines",
@@ -27,6 +28,7 @@ const DEV_FEATURES = [
 	"machines.qemu-log",
 	"terminal",
 	"terminal.vms",
+	"terminal.servers",
 	"docker",
 	"docker.git",
 	"docker.tunnel",
@@ -44,6 +46,24 @@ const DEV_FEATURES = [
 ].join(",");
 
 const dir = mkdtempSync(join(tmpdir(), "neo-dev-"));
+// A second box keeps its ssh key in the secret store, which needs the data key: made here as `neo secrets init` does on a host.
+const secretKey = join(dir, "secret.key");
+if (process.env.NEO_MOCK_BOX === "1") {
+	const init = spawnSync(
+		process.execPath,
+		["apps/server/dist/cli/neo.js", "secrets", "init"],
+		{
+			cwd: root,
+			env: {
+				...process.env,
+				NEO_DB: join(dir, "neo.db"),
+				NEO_SECRET_KEY: secretKey,
+			},
+			stdio: "inherit",
+		},
+	);
+	if (init.status !== 0) process.exit(init.status ?? 1);
+}
 const server = spawn(process.execPath, ["apps/server/dist/main.js"], {
 	cwd: root,
 	env: {
@@ -56,6 +76,7 @@ const server = spawn(process.execPath, ["apps/server/dist/main.js"], {
 		// (install, health, signature) makes one step fail.
 		NEO_MOCK_RELEASE_FEED: process.env.NEO_MOCK_RELEASE_FEED ?? "1",
 		NEO_DB: join(dir, "neo.db"),
+		...(process.env.NEO_MOCK_BOX === "1" ? { NEO_SECRET_KEY: secretKey } : {}),
 		// Jobs write here; the default /var/lib/neo/jobs does not exist on a development machine.
 		NEO_JOBS_DIR: join(dir, "jobs"),
 		NEO_UPLOADS_DIR: join(dir, "uploads"),

@@ -1,0 +1,47 @@
+{
+	"total_count": 2,
+	"workflow_runs": [
+		{
+			"id": 51176423949,
+			"name": "Real host and e2e",
+			"path": ".github/workflows/real-host.yml",
+			"event": "push",
+			"status": "completed",
+			"conclusion": "success",
+			"head_branch": "main",
+			"head_sha": "a717a5d1b61d48261b9f8f7ecc499688d461514b",
+			"run_attempt": 1,
+			"created_at": "2026-12-22T21:37:54Z",
+			"run_started_at": "2026-12-22T21:37:54Z",
+			"updated_at": "2026-12-22T22:24:38Z",
+			"repository": {
+				"full_name": "ItsCoding/neod"
+			},
+			"head_repository": {
+				"full_name": "ItsCoding/neod"
+			},
+			"pull_requests": []
+		},
+		{
+			"id": 51152115297,
+			"name": "Real host and e2e",
+			"path": ".github/workflows/real-host.yml",
+			"event": "pull_request",
+			"status": "completed",
+			"conclusion": "success",
+			"head_branch": "fix/net-inet6-auto",
+			"head_sha": "a717a5d1b61d48261b9f8f7ecc499688d461514b",
+			"run_attempt": 1,
+			"created_at": "2026-12-22T19:42:02Z",
+			"run_started_at": "2026-12-22T19:42:02Z",
+			"updated_at": "2026-12-22T21:26:41Z",
+			"repository": {
+				"full_name": "ItsCoding/neod"
+			},
+			"head_repository": {
+				"full_name": "ItsCoding/neod"
+			},
+			"pull_requests": []
+		}
+	]
+}

@@ -219,7 +219,8 @@ describe("catalog router", () => {
 		);
 		expect(check.issues.filter((i) => i.severity === "error")).toEqual([]);
 		expect(check.issues.filter((i) => i.code === "variable")).toEqual([]);
-		expect(check.services.map((s) => s.name)).toEqual(["gallery", "db"]);
+		// by name, as `docker compose config` prints the services
+		expect(check.services.map((s) => s.name)).toEqual(["db", "gallery"]);
 		expect(check.compose).toContain(join(srv, "data/gallery"));
 		expect(JSON.stringify(check)).not.toContain("owner@example.org");
 		expect(h.service.store.list()).toEqual([]);

@@ -2,7 +2,7 @@ import { mkdtempSync, readdirSync, rmSync, statSync } from "node:fs";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PassThrough, Writable } from "node:stream";
+import { Readable } from "node:stream";
 import {
 	DiskBus,
 	DiskTarget,
@@ -24,21 +24,29 @@ import {
 	type NasPoolName,
 	NeoError,
 	NormalisedAbsolutePath,
-	type PoolName,
+	PoolName,
 	type PowerAction,
 	type Snapshot,
 	SnapshotName,
 	type SnapshotSupport,
 } from "@neo/shared";
+import {
+	firmwareHoldersOf,
+	holdersIn,
+	holdingsOf,
+} from "../libvirt/holdings.js";
 import { type ParsedDomain, parseDomainXml } from "../libvirt/parse.js";
+import { qcow2Header } from "../libvirt/qcow2-fixture.js";
 import { buildDomainXml } from "../libvirt/xml/build.js";
 import type {
 	DomainSpec,
 	DomainStats,
+	HostFacts,
 	PoolInfo,
 	VmCapabilities,
 	VmDriver,
 	VmEvent,
+	VmKeptDefinitions,
 	VolumeInfo,
 } from "../ports.js";
 import { compileInput } from "../real/rfb-input.js";
@@ -51,6 +59,7 @@ import {
 import {
 	SEED_HOST,
 	type SeedVolume,
+	seedBoxTwoMachines,
 	seedIsos,
 	seedMachines,
 } from "./vm-seed.js";
@@ -63,6 +72,12 @@ export interface MockVmOptions {
 	poolBytes?: number;
 	/** Like `NEO_TPM_LIVE_SNAPSHOTS=1`: a running TPM machine may be snapshotted. */
 	tpmLiveSnapshots?: boolean;
+	/** What the box is like for a move (processor, UEFI, TPM, gateway); the default is a box like the owner's, with an AMD processor. */
+	host?: Partial<HostFacts> & { bridges?: string[] };
+	/** `box-2`: the machines of the second box of the dev loop (their own names, UUIDs and MACs) instead of the ones of box 1. */
+	seed?: "box-2";
+	/** Told after every chunk that lands in a volume (what the file holds then): lets a test look at every state a write passes through. */
+	onVolumeWrite?: (pool: string, name: string, data: Buffer) => void;
 }
 
 const POOL_DIRS = {
@@ -143,24 +158,42 @@ interface Vol {
 	allocationBytes: number;
 	format: "qcow2" | "raw";
 	mtime: number;
-	/** The bytes of the volume's file, when a test or a stream gave it some; none means an empty file. */
-	content?: Buffer;
+	/** What `writeVolume` stored; the mock holds no other disk data. */
+	data?: Buffer;
+}
+
+/** What libvirt would take a volume for by looking at it: the magic of what was written into it, else what it was made as. */
+function seenFormat(v: Vol): string {
+	const d = v.data;
+	if (!d || d.length < 4) return v.format;
+	if (d.readUInt32BE(0) === 0x514649fb)
+		return d.length >= 8 && d.readUInt32BE(4) === 1 ? "qcow" : "qcow2";
+	const magic = d.toString("latin1", 0, 4);
+	if (magic === "QED\0") return "qed";
+	if (magic === "KDMV") return "vmdk";
+	if (magic === "OOOM") return "cow";
+	return "raw";
+}
+
+/**
+ * Like the real driver: the declared format counts, not the look of the content. "libvirt" when the volume looks like what it is
+ * said to be, "bytes" for a raw volume that looks like something else, INVALID for a qcow2 one that does not look like qcow2.
+ */
+function routeOf(v: Vol, declared: "qcow2" | "raw"): "libvirt" | "bytes" {
+	if (declared !== "qcow2" && declared !== "raw")
+		throw invalid("Unknown disk format");
+	if (seenFormat(v) === declared) return "libvirt";
+	if (declared === "raw") return "bytes";
+	throw invalid(`The disk ${v.name} is not a qcow2 image`);
+}
+
+function checkPool(pool: string): void {
+	if (!PoolName.safeParse(pool).success)
+		throw invalid(`Unknown storage pool: ${pool.slice(0, 40)}`);
 }
 
 /** What an external snapshot's overlay file takes before the guest writes (a qcow2 header and tables). */
 const OVERLAY_BYTES = 196_608;
-
-/** A promise that nobody has to await: a stream's `done` that nobody reads is not an unhandled rejection. */
-function deferred() {
-	let resolve!: () => void;
-	let reject!: (error: Error) => void;
-	const promise = new Promise<void>((res, rej) => {
-		resolve = res;
-		reject = rej;
-	});
-	promise.catch(() => {});
-	return { promise, resolve, reject };
-}
 
 const conflict = (message: string) => new NeoError("CONFLICT", message);
 const invalid = (message: string) => new NeoError("INVALID", message);
@@ -249,7 +282,7 @@ export type MockExecResult = Partial<GuestExecResult>;
 type MockExecScript = (req: GuestExecRequest) => MockExecResult;
 
 /** The mock driver plus what a test needs to see and script on the guest side (A4). */
-export interface MockVm extends VmDriver {
+export interface MockVm extends VmDriver, VmKeptDefinitions {
 	reset(): void;
 	/** Every input event sent to the machine so far, in order (as given, text events not split). */
 	inputLog(name: string): InputEvent[];
@@ -278,9 +311,26 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 	const transitionMs = options.transitionMs ?? 0;
 	const poolBytes = options.poolBytes ?? SEED_HOST.poolBytes;
 	const tpmLive = options.tpmLiveSnapshots ?? false;
+	const hostFacts: HostFacts = {
+		cpu: options.host?.cpu ?? {
+			vendor: "AMD",
+			model: "EPYC-Milan",
+			features: ["avx2", "aes", "sse4_2", "svm"],
+			models: ["EPYC-Milan", "EPYC", "qemu64"],
+		},
+		uefi: options.host?.uefi ?? true,
+		tpm: options.host?.tpm ?? true,
+		gateway:
+			options.host && "gateway" in options.host
+				? (options.host.gateway ?? null)
+				: { address: "192.168.1.1", mac: "02:00:00:00:00:01" },
+	};
+	const bridges = options.host?.bridges ?? ["br0"];
 
 	const machines = new Map<string, Rec>();
 	const volumes = new Map<string, Vol>();
+	/** What libvirt would keep with each snapshot (`<domainsnapshot>`), by `<machine>/<snapshot>`. */
+	const snapshotXml = new Map<string, string>();
 	const listeners = new Set<(e: VmEvent) => void>();
 	const timers = new Set<ReturnType<typeof setTimeout>>();
 	let baseUsedBytes = 0;
@@ -362,10 +412,13 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		timers.clear();
 		machines.clear();
 		volumes.clear();
+		snapshotXml.clear();
 		nasPools.clear();
 		const now = clock();
 		let seeded = 0;
-		for (const m of seedMachines(now)) {
+		for (const m of options.seed === "box-2"
+			? seedBoxTwoMachines(now)
+			: seedMachines(now)) {
 			machines.set(m.detail.name, {
 				detail: m.detail,
 				snapshots: m.snapshots,
@@ -852,11 +905,12 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				qemuVersion: "10.0.0",
 				hostThreads: SEED_HOST.threads,
 				hostMemoryMiB: SEED_HOST.memoryMiB,
-				bridges: ["br0"],
+				bridges,
 				natAvailable: true,
 				presets: ["linux", "windows11", "other"],
 				secureBoot: true,
 				tpmLiveSnapshots: tpmLive,
+				host: hostFacts,
 			};
 		},
 
@@ -1018,6 +1072,8 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				stoppedAt: null,
 				cpuPercent: null,
 				memoryUsedMiB: null,
+				box: "local",
+				offline: false,
 				arch: spec.arch,
 				machineType: spec.arch === "x86_64" ? "q35" : "virt",
 				cpuModel: spec.accel === "kvm" ? "host-passthrough" : "max",
@@ -1199,8 +1255,19 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			volumes.delete(volKey(v.pool, v.name));
 		},
 
-		async resizeVolume(pool, name, capacityBytes) {
+		async resizeVolume(pool, name, capacityBytes, format) {
 			const v = volumeOf(pool, name);
+			if (routeOf(v, format) === "bytes") {
+				// grown as bytes: the file gets longer, what is in it stays
+				const fileBytes = v.capacityBytes;
+				if (!Number.isInteger(capacityBytes) || capacityBytes <= fileBytes)
+					throw invalid(
+						`the new capacity must be larger than the current ${fileBytes} bytes`,
+					);
+				v.capacityBytes = capacityBytes;
+				v.mtime = clock();
+				return;
+			}
 			if (!Number.isInteger(capacityBytes) || capacityBytes <= v.capacityBytes)
 				throw invalid(
 					`the new capacity must be larger than the current ${v.capacityBytes} bytes`,
@@ -1217,15 +1284,18 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			}
 		},
 
-		async cloneVolume(pool, from, to) {
+		async cloneVolume(pool, from, to, format) {
 			const src = volumeOf(pool, from);
 			volumeName(to);
+			const route = routeOf(src, format);
 			if (volumes.has(volKey(src.pool, to)))
 				throw conflict(`a volume named ${to} already exists in ${pool}`);
 			if (src.allocationBytes > available())
 				throw conflict("There is not enough free space in the pool");
 			volumes.set(volKey(src.pool, to), {
 				...src,
+				// a copy as bytes is a raw volume
+				...(route === "bytes" ? { format: "raw" as const } : {}),
 				name: to,
 				mtime: clock(),
 			});
@@ -1235,6 +1305,10 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			const src = volumeOf(from.pool, from.volume);
 			const pool = realPool(to.pool);
 			volumeName(to.volume);
+			if (routeOf(src, from.format) === "bytes" && to.format !== "raw")
+				throw invalid(
+					`The disk ${from.volume} cannot be converted to qcow2 here: its first bytes look like another image format`,
+				);
 			if (volumes.has(volKey(pool, to.volume)))
 				throw conflict(`a volume named ${to.volume} already exists in ${pool}`);
 			volumes.set(volKey(pool, to.volume), {
@@ -1260,111 +1334,128 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 
 		async downloadVolume(pool, name, file) {
 			hostFile(file);
-			volumeOf(pool, name);
-			// The mock holds data only when a stream wrote some (`writeVolume`): otherwise the file is empty.
-			await writeFile(file, volumeOf(pool, name).content ?? "");
+			// What a qcow2 volume holds: the bytes written to it or a header's worth, as `readVolume` gives it (a disk file is never
+			// empty on a real host). The mock holds no data of a raw volume: its file is empty.
+			const v = volumeOf(pool, name);
+			await writeFile(
+				file,
+				v.data ??
+					(v.format === "qcow2"
+						? qcow2Header({ sizeBytes: v.capacityBytes })
+						: ""),
+			);
 		},
 
-		readVolume(pool, name) {
-			volumeName(name);
-			const out = new PassThrough();
-			let killed = false;
-			const { promise: done, ...settle } = deferred();
-			try {
-				const content = volumeOf(pool, name).content ?? Buffer.alloc(0);
-				// Pushed in pieces and with back-pressure, like a pipe.
-				let offset = 0;
-				const feed = () => {
-					while (offset < content.length) {
-						const piece = content.subarray(offset, offset + 65_536);
-						offset += piece.length;
-						if (!out.write(piece)) {
-							out.once("drain", feed);
-							return;
-						}
-					}
-					out.end();
-				};
-				out.once("end", () => {
-					if (killed) return;
-					settle.resolve();
-				});
-				queueMicrotask(feed);
-			} catch (error) {
-				if (!(error instanceof NeoError) || error.code !== "NOT_FOUND")
-					throw error;
-				out.end();
-				settle.reject(error);
+		async readVolume(pool, name, opts) {
+			checkPool(pool);
+			opts?.signal?.throwIfAborted();
+			const v = volumeOf(pool, name);
+			// What the file holds: a raw volume is its capacity long (what was written first, zeros after it); a qcow2 volume is the
+			// bytes written to it, or a header's worth.
+			const bytes =
+				v.format === "raw"
+					? v.capacityBytes
+					: (v.data?.length ?? Math.min(v.capacityBytes, QCOW2_HEADER_BYTES));
+			// a qcow2 volume that nobody wrote into starts with the header libvirt made for it
+			const data =
+				v.data ??
+				(v.format === "qcow2"
+					? qcow2Header({ sizeBytes: v.capacityBytes })
+					: undefined);
+			const chunk = 1024 * 1024;
+			async function* chunks(): AsyncGenerator<Buffer> {
+				for (let at = 0; at < bytes; at += chunk) {
+					const end = Math.min(bytes, at + chunk);
+					const out = Buffer.alloc(end - at);
+					if (data && at < data.length)
+						data.copy(out, 0, at, Math.min(end, data.length));
+					yield out;
+				}
 			}
-			return {
-				stdout: out,
-				done,
-				kill() {
-					killed = true;
-					out.destroy();
-					settle.reject(
-						new NeoError("UNAVAILABLE", "The disk transfer was stopped"),
-					);
-				},
-			};
+			const stream = Readable.from(chunks(), { objectMode: false });
+			// a signal that fires after the reader has gone is not an error nobody can handle
+			stream.on("error", () => {});
+			const stop = () => stream.destroy(opts?.signal?.reason);
+			opts?.signal?.addEventListener("abort", stop, { once: true });
+			stream.once("close", () =>
+				opts?.signal?.removeEventListener("abort", stop),
+			);
+			return { bytes, stream };
 		},
 
-		writeVolume(pool, name) {
-			volumeName(name);
-			const chunks: Buffer[] = [];
-			let killed = false;
-			const { promise: done, ...settle } = deferred();
-			let missing: NeoError | null = null;
-			let target: Vol | null = null;
+		async writeVolume(pool, name, bytes, source, opts) {
+			checkPool(pool);
+			opts?.signal?.throwIfAborted();
+			const v = volumeOf(pool, name);
+			if (!Number.isSafeInteger(bytes) || bytes < 0)
+				throw invalid("the byte count must be a whole number");
+			const base = opts?.offset ?? 0;
+			if (!Number.isSafeInteger(base) || base < 0)
+				throw invalid("the offset must be a whole number");
+			if (v.format === "raw" && bytes + base > v.capacityBytes)
+				throw invalid("the data is larger than the volume");
+			let got = 0;
+			const stop = () => source.destroy(opts?.signal?.reason);
+			opts?.signal?.addEventListener("abort", stop, { once: true });
 			try {
-				target = volumeOf(pool, name);
-			} catch (error) {
-				if (!(error instanceof NeoError) || error.code !== "NOT_FOUND")
-					throw error;
-				missing = error;
+				for await (const part of source) {
+					const buf = Buffer.isBuffer(part)
+						? part
+						: Buffer.from(part as string);
+					if (got + buf.length > bytes)
+						throw invalid("the source gave more bytes than said");
+					// like a file: every chunk lands where it belongs as it arrives, and every other byte stays as it was (nothing
+					// is cut off at the end)
+					const old = v.data ?? Buffer.alloc(0);
+					const at = base + got;
+					const merged = Buffer.alloc(Math.max(old.length, at + buf.length));
+					old.copy(merged);
+					buf.copy(merged, at);
+					v.data = merged;
+					got += buf.length;
+					if (v.format === "qcow2") v.allocationBytes = merged.length;
+					v.mtime = clock();
+					options.onVolumeWrite?.(pool, name, merged);
+				}
+				opts?.signal?.throwIfAborted();
+			} finally {
+				opts?.signal?.removeEventListener("abort", stop);
 			}
-			const sink = new Writable({
-				write(chunk: Buffer, _encoding, callback) {
-					if (!missing) chunks.push(chunk);
-					callback();
-				},
-				final(callback) {
-					callback();
-					if (killed) return;
-					if (missing || !target) return settle.reject(missing as NeoError);
-					const content = Buffer.concat(chunks);
-					if (content.length > target.capacityBytes)
-						return settle.reject(invalid("the data is larger than the volume"));
-					target.content = content;
-					target.mtime = clock();
-					settle.resolve();
-				},
-			});
-			sink.on("error", () => {});
-			return {
-				stdin: sink,
-				done,
-				kill() {
-					killed = true;
-					sink.destroy();
-					settle.reject(
-						new NeoError("UNAVAILABLE", "The disk transfer was stopped"),
-					);
-				},
-			};
+			if (got !== bytes) throw invalid("the source gave fewer bytes than said");
+			v.mtime = clock();
 		},
 
-		async volumeLength(pool, name) {
-			return volumeOf(pool, name).content?.length ?? 0;
+		async retire(name) {
+			const r = recOf(name);
+			if (r.detail.state !== "stopped")
+				throw conflict(`${name} must be shut down before it is taken over`);
+			if (r.snapshots.length > 0)
+				throw conflict(`${name} has snapshots; delete them first`);
+			const xml = buildDomainXml(specOfDetail(r.detail));
+			// like the real driver: the definition goes, the disks stay (and so would the UEFI variables and the TPM state)
+			machines.delete(name);
+			emit(name, "lifecycle", "Undefined Removed");
+			return { xml };
 		},
 
 		async describeImage(file, format) {
 			hostFile(file);
-			const text = await readFile(file, "utf8");
+			const bytes = await readFile(file);
+			const text = bytes.toString("utf8");
 			// A test image may describe itself (a header with a backing file, say); an empty file is a plain image.
 			if (text.startsWith("{")) return text;
 			if (text === "")
 				return JSON.stringify({ format, "virtual-size": 2 ** 30 });
+			// The copy of a disk that came over a connection (a machine of another box) is the volume's own bytes: a qcow2 header.
+			if (
+				format === "qcow2" &&
+				bytes.length >= 32 &&
+				bytes.readUInt32BE(0) === 0x514649fb
+			)
+				return JSON.stringify({
+					format,
+					"virtual-size": Number(bytes.readBigUInt64BE(24)),
+				});
 			throw invalid(`this is not a ${format} image`);
 		},
 
@@ -1381,7 +1472,16 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			if (!disk.pool || !disk.volume)
 				throw conflict("Only disks in the neod storage can be copied");
 			const src = volumeOf(disk.pool, disk.volume);
+			// a stopped machine's disk is converted to qcow2 from the format of the definition (like the real driver)
+			if (
+				r.detail.state === "stopped" &&
+				routeOf(src, disk.format === "raw" ? "raw" : "qcow2") === "bytes"
+			)
+				throw invalid(
+					`The disk ${disk.volume} cannot be converted to qcow2 here: its first bytes look like another image format`,
+				);
 			const volume = `neo-backup-${opts.id}-${target}.qcow2`;
+			await opts.claim?.([volume]);
 			if (volumes.has(volKey("neo-vms", volume)))
 				throw conflict(`a volume named ${volume} already exists`);
 			if (src.allocationBytes > available())
@@ -1393,7 +1493,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				allocationBytes: src.allocationBytes,
 				format: "qcow2",
 				mtime: clock(),
-				...(src.content ? { content: src.content } : {}),
+				...(src.data ? { data: src.data } : {}),
 			});
 			const running = r.detail.state === "running";
 			if (running) await opts.onBegun?.();
@@ -1484,6 +1584,9 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			if (disk.pool && disk.volume) {
 				const v = volumes.get(volKey(disk.pool, disk.volume));
 				if (v) {
+					// a stopped machine's disk is resized by the volume, with the format of the definition (like the real driver)
+					if (r.detail.state === "stopped")
+						routeOf(v, disk.format === "raw" ? "raw" : "qcow2");
 					if (v.format === "raw" && newBytes - v.capacityBytes > available())
 						throw conflict("There is not enough free space in the pool");
 					v.capacityBytes = newBytes;
@@ -1493,7 +1596,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			disk.capacityBytes = newBytes;
 		},
 
-		async addDisk(name, sizeBytes, bus) {
+		async addDisk(name, sizeBytes, bus, opts) {
 			const r = recOf(name);
 			if (!DiskBus.safeParse(bus).success) throw invalid("unknown disk bus");
 			if (!Number.isInteger(sizeBytes) || sizeBytes <= 0)
@@ -1515,6 +1618,9 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			const allocationBytes = Math.min(sizeBytes, QCOW2_HEADER_BYTES);
 			if (allocationBytes > available())
 				throw conflict("There is not enough free space in the pool");
+			await opts?.claim?.([volume]);
+			if (volumes.has(volKey("neo-vms", volume)))
+				throw conflict(`a volume named ${volume} already exists`);
 			volumes.set(volKey("neo-vms", volume), {
 				pool: "neo-vms",
 				name: volume,
@@ -1570,7 +1676,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			return safetyFacts(recOf(name));
 		},
 
-		async safetySnapshot(name, idIn) {
+		async safetySnapshot(name, idIn, opts) {
 			const id = safetyId(idIn);
 			const r = recOf(name);
 			const facts = safetyFacts(r);
@@ -1578,6 +1684,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			const disk = writableDisk(r) as MachineDetail["disks"][number];
 			const base = disk.volume as string;
 			const overlay = safetyOverlay(base, id);
+			await opts?.claim?.([overlay]);
 			const savedXml = buildDomainXml(specOfDetail(r.detail));
 			volumes.set(volKey("neo-vms", overlay), {
 				pool: "neo-vms",
@@ -1743,7 +1850,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			return structuredClone(recOf(name).snapshots);
 		},
 
-		async createSnapshot(name, input) {
+		async createSnapshot(name, input, opts) {
 			const r = recOf(name);
 			if (!SnapshotName.safeParse(input.snapshot).success)
 				throw invalid("invalid snapshot name");
@@ -1767,6 +1874,37 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				: isActive(d)
 					? "disk-snapshot"
 					: "shutoff";
+			const files = external
+				? externalFiles(r, input.snapshot, withMemory)
+				: [];
+			if (files.length > 0) await opts?.claim?.(files);
+			// as the real driver (and libvirt for an overlay): the files a snapshot makes are new
+			const there = files.find((f) => volumes.has(volKey("neo-vms", f)));
+			if (there)
+				throw conflict(
+					`The file ${there} is already there; remove it before this snapshot is taken`,
+				);
+			// what libvirt keeps with the snapshot: the definition as it is now, and the files the snapshot makes
+			const pathOf = (file: string) => `${POOL_DIRS["neo-vms"]}/${file}`;
+			snapshotXml.set(
+				`${name}/${input.snapshot}`,
+				[
+					`<domainsnapshot><name>${input.snapshot}</name>`,
+					...files
+						.filter((f) => f.endsWith(".mem"))
+						.map((f) => `<memory snapshot='external' file='${pathOf(f)}'/>`),
+					"<disks>",
+					...files
+						.filter((f) => !f.endsWith(".mem"))
+						.map(
+							(f) =>
+								`<disk name='x' snapshot='external' type='file'><driver type='qcow2'/><source file='${pathOf(f)}'/></disk>`,
+						),
+					"</disks>",
+					buildDomainXml(specOfDetail(d)),
+					"</domainsnapshot>",
+				].join("\n"),
+			);
 			const parent = r.snapshots.find((s) => s.current)?.name ?? null;
 			for (const s of r.snapshots) s.current = false;
 			const snapshot: Snapshot = {
@@ -1789,7 +1927,10 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 					volumes.set(volKey("neo-vms", file), {
 						pool: "neo-vms",
 						name: file,
-						capacityBytes: isMemory ? bytes : d.diskCapacityBytes,
+						// an overlay is as large as its disk (and, like a file libvirt made, it holds a qcow2 header)
+						capacityBytes: isMemory
+							? bytes
+							: Math.max(d.diskCapacityBytes, QCOW2_HEADER_BYTES),
 						allocationBytes: bytes,
 						format: isMemory ? "raw" : "qcow2",
 						mtime: clock(),
@@ -1848,6 +1989,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			)
 				throw conflict(NON_LEAF);
 			r.snapshots.splice(index, 1);
+			snapshotXml.delete(`${name}/${gone.name}`);
 			if (gone.kind === "external")
 				for (const file of externalFiles(r, gone.name, gone.includesMemory))
 					volumes.delete(volKey("neo-vms", file));
@@ -1953,6 +2095,29 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		async dumpXml(name) {
 			const r = recOf(name);
 			return buildDomainXml(specOfDetail(r.detail));
+		},
+
+		async definitions(name) {
+			const r = recOf(name);
+			return [
+				{ kind: "persistent" as const, xml: await api.dumpXml(name) },
+				...r.snapshots.flatMap((s) => {
+					const xml = snapshotXml.get(`${name}/${s.name}`);
+					return xml ? [{ kind: "snapshot" as const, xml }] : [];
+				}),
+			];
+		},
+
+		async volumeHolders(pool, volume) {
+			return holdersIn(await holdingsOf(api), pool, volume);
+		},
+
+		firmwareHolders: (who) => firmwareHoldersOf(api, who),
+
+		// the mock keeps its volumes in memory: written is durable
+		async flushPool(pool) {
+			if (pool !== "neo-vms")
+				throw new NeoError("INVALID", "Only the machine storage is flushed");
 		},
 
 		async defineXml(xml, mode) {

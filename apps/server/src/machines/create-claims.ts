@@ -1,10 +1,11 @@
 import { statSync } from "node:fs";
 import { join } from "node:path";
+import type { BoxId } from "@neo/shared";
 import { DiskExportParams } from "../jobs/kinds/disk-export.js";
 import { MachineCreateParams } from "../jobs/kinds/machine-create.js";
 import type { JobService } from "../jobs/service.js";
 import { isFinal } from "../jobs/store.js";
-import type { Release } from "./guard.js";
+import { boxNeed, type Release } from "./guard.js";
 import type { MachineService } from "./service.js";
 
 /**
@@ -79,7 +80,7 @@ async function restoreRoom(
 	machines: MachineService,
 	reserveBytes: number | undefined,
 	where:
-		| { purpose: "create" | "disk" }
+		| { purpose: "create" | "disk"; box?: BoxId }
 		| { purpose: "export"; staging: string; output: string },
 	writtenAt: (percent: number) => number,
 	writtenNow: number,
@@ -112,7 +113,7 @@ export async function restoreCreateClaims(
 	for (const { id, params } of jobs.activeParams("machine.create")) {
 		const parsed = MachineCreateParams.safeParse(params);
 		if (!parsed.success) continue;
-		const { name, source, reserveBytes } = parsed.data;
+		const { name, source, reserveBytes, box } = parsed.data;
 		const unreserve = machines.reserveName(name);
 		let unhold: (() => void) | null = null;
 		if (source.kind === "clone") {
@@ -128,7 +129,7 @@ export async function restoreCreateClaims(
 			id,
 			machines,
 			reserveBytes,
-			{ purpose: "create" },
+			{ purpose: "create", ...boxNeed(box ?? "local") },
 			(percent) => ((reserveBytes ?? 0) * percent) / 100,
 			0,
 		);

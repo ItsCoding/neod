@@ -231,6 +231,40 @@ describe.skipIf(skipRealHost)("neo-helper on the dev target", () => {
 		expect(overlay.backing).toBe(true);
 	}, 60_000);
 
+	// Review m-2: the helper picks `-f` from the first four bytes, which a guest writes into its raw disk. `qemu-img info` opens neither a
+	// backing file nor (QEMU 9.1 and later, CVE-2024-4467) an external data file. Both are FIFOs here, which an open for reading waits on:
+	// an answer that comes back at once shows that nothing they name was opened.
+	it("describes a header that names a backing file or a data file without opening what it names", async () => {
+		const fifo = `/var/tmp/${SCRATCH}fifo`;
+		const data = `/var/tmp/${SCRATCH}data`;
+		sh(
+			`rm -f ${fifo} ${data}; mkfifo ${fifo} && qemu-img create -q -f qcow2 -u -b ${fifo} -F raw ${IMAGES}/${SCRATCH}names-backing.qcow2 16M && qemu-img create -q -f qcow2 -o data_file=${data} ${IMAGES}/${SCRATCH}names-data.qcow2 16M && rm -f ${data} && mkfifo ${data} && chown libvirt-qemu ${IMAGES}/${SCRATCH}names-* && chmod 0600 ${IMAGES}/${SCRATCH}names-*`,
+		);
+		try {
+			const helper = helperAs("neo", 30_000);
+			const started = Date.now();
+			const backing = await helper.call("qemu-img.info", {
+				pool: "neo-vms",
+				volume: `${SCRATCH}names-backing.qcow2`,
+			});
+			expect(backing).toMatchObject({ format: "qcow2", backing: true });
+			// described or refused, but at once: an open of the FIFO would wait until the helper's time limit
+			const answer = await helper
+				.call("qemu-img.info", {
+					pool: "neo-vms",
+					volume: `${SCRATCH}names-data.qcow2`,
+				})
+				.then(
+					() => "described",
+					(error: { code?: string }) => error.code ?? "error",
+				);
+			expect(answer).not.toBe("UNAVAILABLE");
+			expect(Date.now() - started).toBeLessThan(15_000);
+		} finally {
+			sh(`rm -f ${fifo} ${data}`);
+		}
+	}, 60_000);
+
 	it("refuses an image that is a symlink out of the pool", async () => {
 		sh(`ln -sf /etc/hostname ${IMAGES}/${SCRATCH}escape.qcow2`);
 		await expect(
@@ -459,6 +493,10 @@ describe.skipIf(skipRealHost)("neo-helper on the dev target", () => {
 	}, 60_000);
 
 	it("ends after 60 s without a request and the next request starts it again", async () => {
+		// A neo.service that an earlier file of the shard left installed asks the helper (mount.list) every 60 s, as often as the
+		// helper's idle time: the helper would never end. No request but this test's own: the service is stopped for the wait.
+		// (Files that need it install it again.)
+		run(["systemctl", "stop", "neo.service"]);
 		await helperAs("neo").call("helper.ping", {});
 		expect(
 			run(["systemctl", "is-active", "neo-helper.service"]).out.trim(),
@@ -470,7 +508,16 @@ describe.skipIf(skipRealHost)("neo-helper on the dev target", () => {
 			if (state !== "active") break;
 			await new Promise((done) => setTimeout(done, 5000));
 		}
-		expect(state).toBe("inactive");
+		// who kept it busy: the last requests it logged, and the processes that hold its socket
+		const why =
+			state === "inactive"
+				? ""
+				: run([
+						"bash",
+						"-c",
+						"journalctl -u neo-helper.service --no-pager --since '-150 s' | tail -n 40; ss -xp | grep -i helper | head -n 10",
+					]).out;
+		expect(state, why).toBe("inactive");
 		expect(
 			run(["systemctl", "is-active", "neo-helper.socket"]).out.trim(),
 		).toBe("active");

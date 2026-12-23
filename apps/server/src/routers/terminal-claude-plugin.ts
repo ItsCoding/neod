@@ -54,6 +54,11 @@ async function machineOf(ctx: Context, name: string): Promise<Machine> {
 			"The Claude Code plugin is for the host and machines with tmux, not container shells.",
 		);
 	}
+	if (target.kind === "server")
+		throw new NeoError(
+			"FORBIDDEN",
+			"The Claude Code plugin is not for saved servers.",
+		);
 	if (target.kind === "vm" && target.state === "stopped")
 		throw new NeoError("UNAVAILABLE", `${target.label} is not running`);
 	const run = driver.runScript.bind(driver) as RunScript;

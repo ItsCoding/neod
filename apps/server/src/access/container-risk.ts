@@ -1,6 +1,7 @@
 import { posix } from "node:path";
 import type { ContainerRecord, DockerDriver, VolumeRecord } from "@neo/host";
 import type { AppId } from "./policy.js";
+import { terminalAppOfName } from "./terminal-target.js";
 
 // A shell in a container is not always a shell in a box: a container with the Docker socket, `privileged`, the host's namespaces,
 // devices or added capabilities is as good as root on the host. This check is only a LABEL now (owner decision of 2026-12-13):
@@ -134,19 +135,21 @@ export function containerRiskReason(
 }
 
 /**
- * The app a terminal session on `target` is judged as: `hostTerminal` for the host and for every container except an app's own
- * proven dev container (`isDev`, the dev-container proof of the app service), `shells` for a machine and for a dev container.
- * `target` is what a session names (`host`, a machine's name or a container id); a container that cannot be inspected, or
+ * The app a terminal session on `target` is judged as: `hostTerminal` for the host, for a box and for every container except an
+ * app's own proven dev container (`isDev`, the dev-container proof of the app service), `shells` for a machine and for a dev
+ * container. `target` is what a session names (`host`, a box id, a machine's name or a container id); a container that cannot be inspected, or
  * without a proof to ask, is judged as the host. What the container is (privileged, the Docker socket, ...) does not matter.
+ * With other boxes (`otherBoxes`), an id this server's Docker does not know may be a container of one of them: the host's terminal.
  */
 export async function terminalAppOf(
 	docker: Pick<DockerDriver, "container">,
 	target: string | undefined,
 	isDev?: (containerId: string) => Promise<boolean>,
+	otherBoxes?: () => boolean,
 ): Promise<Extract<AppId, "hostTerminal" | "shells">> {
-	if (target === undefined || target === "" || target === "host")
-		return "hostTerminal";
-	if (!/^[a-f0-9]{12,64}$/.test(target)) return "shells";
+	// the host, a box and a machine are judged by their name alone (the rule `map.ts` shares); only a container id needs Docker
+	const byName = terminalAppOfName(target);
+	if (byName !== null || target === undefined) return byName ?? "hostTerminal";
 	let container: ContainerRecord | null;
 	try {
 		container = await docker.container(target);
@@ -155,7 +158,7 @@ export async function terminalAppOf(
 		return "hostTerminal";
 	}
 	// not a container (a machine whose name looks like an id, or one that is gone): the machines' shells
-	if (!container) return "shells";
+	if (!container) return otherBoxes?.() ? "hostTerminal" : "shells";
 	const dev = await isDev?.(container.id).catch(() => false);
 	return dev === true ? "shells" : "hostTerminal";
 }

@@ -99,10 +99,17 @@ export function formatMode(mode: number): string {
 	return out;
 }
 
+/** What says what an entry is; a list without the whole `FileEntry` has this much too. */
+export type EntryKind = Pick<FileEntry, "type"> &
+	Partial<Pick<FileEntry, "link">>;
+
 /** Whether the entry is a folder, or a link to one: a click on it goes in. */
-export const isFolder = (entry: FileEntry) =>
+export const isFolder = (entry: EntryKind) =>
 	entry.type === "dir" ||
 	(entry.type === "symlink" && entry.link?.kind === "dir");
+
+/** Is this file name a zip archive. */
+export const isZip = (name: string) => /\.zip$/i.test(name);
 
 /** Whether the entry is a file, or a link to one: a click on it opens the editor. */
 export const isRegular = (entry: FileEntry) =>

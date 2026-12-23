@@ -3,8 +3,10 @@ import type {
 	CatalogApp,
 	CatalogSource,
 	HeldPart,
+	HistoryNas,
 	LanDeviceKind,
 	Network,
+	PasswordRefusal,
 	RunStep,
 	SafetyRef,
 	SpeedtestPoints,
@@ -122,6 +124,8 @@ export const audit = sqliteTable(
 		target: text("target"),
 		ip: text("ip"),
 		detail: text("detail", { mode: "json" }),
+		/** The box the action was about; null: this server. */
+		box: text("box"),
 	},
 	// The last row of one action (`passkeys.list` reads the last `passkey.code-off`) without scanning the table.
 	(table) => [index("audit_action_ts_idx").on(table.action, table.ts)],
@@ -150,6 +154,10 @@ export const job = sqliteTable("job", {
 	params: text("params", { mode: "json" }).$type<unknown>(),
 	/** "in-process" or "runner": whether a process outside the server could still be alive after a restart. */
 	runner: text("runner"),
+	/** The box the job works on; null: this server. */
+	box: text("box"),
+	/** A unit on that box carries the job out: "pending", or "cancel" once a cancel was asked. Null: this server does. */
+	remote: text("remote").$type<"pending" | "cancel">(),
 });
 
 /** A chunked ISO upload in progress (2a.10); the staging file is `<uploads dir>/<id>.part`. */
@@ -164,6 +172,14 @@ export const isoUpload = sqliteTable("iso_upload", {
 		.$type<"open" | "finishing" | "done" | "aborted">()
 		.notNull()
 		.default("open"),
+});
+
+/** The box whose image library an upload goes into, when it is not this server (no row: this server). */
+export const isoUploadBox = sqliteTable("iso_upload_box", {
+	uploadId: text("upload_id")
+		.primaryKey()
+		.references(() => isoUpload.id, { onDelete: "cascade" }),
+	box: text("box").notNull(),
 });
 
 /** A line of a machine's Logs tab (2a.14). The newest 2000 per machine are kept. */
@@ -281,6 +297,12 @@ export const terminalSession = sqliteTable("terminal_session", {
 	createdAt: integer("created_at").notNull(),
 	lastActivityAt: integer("last_activity_at").notNull(),
 	paneCommand: text("pane_command"),
+	/** The owner named it; NULL: from before, or a name sent without saying so (0093). */
+	named: integer("named", { mode: "boolean" }),
+	/** The repository around `cwd`, as the last listing found it. */
+	repo: text("repo"),
+	/** Which of its target's sessions this is, to tell alike titles apart; NULL: from before, until it is listed (0093). */
+	number: integer("number"),
 	scrollbackLines: integer("scrollback_lines").notNull(),
 	state: text("state", { enum: ["running", "ended"] })
 		.notNull()
@@ -334,6 +356,8 @@ export const stack = sqliteTable(
 		direct: text("direct", { mode: "json" }).$type<unknown>(),
 		createdAt: integer("created_at").notNull(),
 		updatedAt: integer("updated_at").notNull(),
+		/** The box the stack is on ("local": this server). Set when it is made. */
+		box: text("box").notNull().default("local"),
 	},
 	(table) => [uniqueIndex("stack_name_unique").on(table.name)],
 );
@@ -2210,3 +2234,262 @@ export const stackOrigin = sqliteTable("stack_origin", {
 	compose: text("compose").notNull(),
 	installedAt: integer("installed_at").notNull(),
 });
+
+// ---- Boxes (a second server that this panel runs) ----
+
+/** An adopted box. The row is written only after the box said hello; its private keys are in the secret store. */
+export const box = sqliteTable("box", {
+	/** `box-` plus 8 hex digits; the id of the adoption it came from. */
+	id: text("id").primaryKey(),
+	name: text("name").notNull(),
+	color: text("color").notNull(),
+	address: text("address").notNull(),
+	port: integer("port").notNull(),
+	/** The pinned host key, `ssh-ed25519 AAAA...`. */
+	hostKey: text("host_key").notNull(),
+	/** The hash the agent sends as its machine id (never the machine id itself). */
+	machineId: text("machine_id").notNull(),
+	/** For Wake-on-LAN. */
+	mac: text("mac"),
+	release: text("release"),
+	terminalEnabled: integer("terminal_enabled", { mode: "boolean" })
+		.notNull()
+		.default(true),
+	createdAt: integer("created_at").notNull(),
+	lastSeenAt: integer("last_seen_at"),
+});
+
+/** The one-time offer of a command that turns a host into a box. Only the hash of the secret is kept. */
+export const boxAdoption = sqliteTable("box_adoption", {
+	id: text("id").primaryKey(),
+	secretHash: text("secret_hash").notNull(),
+	expiresAt: integer("expires_at").notNull(),
+	usedAt: integer("used_at"),
+	name: text("name").notNull(),
+	color: text("color").notNull(),
+	controlPublic: text("control_public").notNull(),
+	terminalPublic: text("terminal_public").notNull(),
+	/** The packed release of this server that the box downloads (a name in the packages folder), and its SHA-256. */
+	releaseFile: text("release_file").notNull(),
+	releaseSha256: text("release_sha256").notNull(),
+	/** The setup script exactly as its checksum in the command covers it. It holds no secret. */
+	script: text("script").notNull(),
+	/** `waiting`, `installing`, `connecting`, `done` or `failed`; `expired` is read from `expiresAt`. */
+	state: text("state").notNull().default("waiting"),
+	failure: text("failure"),
+	createdAt: integer("created_at").notNull(),
+});
+
+/** The last list of the machines of a box (JSON), kept for the time the box is away. */
+export const boxMachine = sqliteTable("box_machine", {
+	boxId: text("box_id").primaryKey(),
+	machines: text("machines").notNull(),
+	seenAt: integer("seen_at").notNull(),
+});
+
+/** The last Docker lists of a box (each the JSON of one list, null while the box has not given it), kept for the time it is away. */
+export const boxDocker = sqliteTable("box_docker", {
+	boxId: text("box_id").primaryKey(),
+	containers: text("containers"),
+	images: text("images"),
+	volumes: text("volumes"),
+	networks: text("networks"),
+	seenAt: integer("seen_at").notNull(),
+});
+
+/** Things a job left on a box other than this server, to be removed when the box is online (`boxes/leftovers.ts`). */
+export const boxLeftover = sqliteTable(
+	"box_leftover",
+	{
+		id: integer("id").primaryKey({ autoIncrement: true }),
+		boxId: text("box_id").notNull(),
+		/** `volume` or `machine`. */
+		kind: text("kind").notNull(),
+		pool: text("pool").notNull().default(""),
+		name: text("name").notNull(),
+		uuid: text("uuid"),
+		jobId: text("job_id").notNull(),
+		createdAt: integer("created_at").notNull(),
+		attempts: integer("attempts").notNull().default(0),
+		lastError: text("last_error"),
+		/** What the job's machine looked like when it was made (a hash of the definition); null when the job never saw it. */
+		stamp: text("stamp"),
+		/** Why the server keeps this thing instead of removing it (null while it may still remove it). */
+		held: text("held"),
+	},
+	(t) => [
+		uniqueIndex("box_leftover_thing").on(t.boxId, t.kind, t.pool, t.name),
+	],
+);
+
+/** The original of a machine that was moved to another box: kept, and reserving its name and volumes (`machines/originals.ts`). */
+export const machineOriginal = sqliteTable(
+	"machine_original",
+	{
+		uuid: text("uuid").primaryKey(),
+		name: text("name").notNull(),
+		fromBox: text("from_box").notNull(),
+		toBox: text("to_box").notNull(),
+		xml: text("xml").notNull().default(""),
+		/** JSON: `[{pool, volume, bytes}]` of the source (the same names on the target). */
+		volumes: text("volumes").notNull().default("[]"),
+		bytes: integer("bytes").notNull().default(0),
+		movedAt: integer("moved_at").notNull(),
+		/** copying, moving, undoing, kept, going-back, deleting. */
+		state: text("state").notNull().default("copying"),
+		jobId: text("job_id"),
+		startAfter: integer("start_after").notNull().default(0),
+		autostart: integer("autostart").notNull().default(0),
+		/** JSON: `[{pool, volume}]` the move made on the target before the machine was defined there. */
+		targetCreated: text("target_created").notNull().default("[]"),
+		/** JSON: `{file: SHA-256}`, the UEFI and TPM files the target held for the machine before the move staged its own. */
+		firmwareBefore: text("firmware_before").notNull().default("{}"),
+	},
+	(t) => [uniqueIndex("machine_original_name").on(t.name)],
+);
+
+// ---- Hardware check (a check of a box's memory, disk, processor and network) ----
+
+/** One check of one box. `result` is the parsed result as JSON, never the raw report. */
+export const hwCheck = sqliteTable(
+	"hw_check",
+	{
+		id: text("id").primaryKey(),
+		/** `local` or a box id. */
+		box: text("box").notNull(),
+		/** The box's name when the check ran. */
+		boxName: text("box_name").notNull(),
+		/** `running`, `succeeded`, `failed`, `cancelled` or `interrupted`. */
+		state: text("state").notNull(),
+		/** JSON array of the parts asked for. */
+		parts: text("parts").notNull(),
+		disk: text("disk").notNull(),
+		verdict: text("verdict"),
+		result: text("result"),
+		message: text("message"),
+		actor: text("actor"),
+		startedAt: integer("started_at").notNull(),
+		endedAt: integer("ended_at"),
+	},
+	(t) => [index("hw_check_box_started").on(t.box, t.startedAt)],
+);
+
+// ---- History of the process overview (Activity > Processes): the biggest users of each minute, 7 days ----
+
+/** One minute that was recorded. `minute` is its start by the wall clock, in ms. */
+export const processRecorded = sqliteTable("process_recorded", {
+	minute: integer("minute").primaryKey(),
+	/** How much of the minute was measured. */
+	seconds: integer("seconds").notNull(),
+	/** Of it: seconds the share counters cover, and seconds the processes were compared with the look before. */
+	shareSeconds: integer("share_seconds").notNull().default(0),
+	processSeconds: integer("process_seconds").notNull().default(0),
+	/** Not every process or open file could be looked at. */
+	processesPartial: integer("processes_partial", { mode: "boolean" })
+		.notNull()
+		.default(false),
+	/** What the server's own drives read and wrote in it. */
+	diskBytes: integer("disk_bytes").notNull().default(0),
+});
+
+/** One share group that had any request in a minute, with who was judged to cause it. */
+export const shareMinute = sqliteTable(
+	"share_minute",
+	{
+		minute: integer("minute").notNull(),
+		share: text("share").notNull(),
+		readBytes: integer("read_bytes").notNull(),
+		writeBytes: integer("write_bytes").notNull(),
+		dataOps: integer("data_ops").notNull(),
+		listOps: integer("list_ops").notNull(),
+		checkOps: integer("check_ops").notNull(),
+		neodChecks: integer("neod_checks").notNull().default(0),
+		named: text("named", { enum: ["likely", "possible", "nobody"] }).notNull(),
+		/** Holders, or their bytes, may be missing: "nobody" then means "not known". */
+		partial: integer("partial", { mode: "boolean" }).notNull().default(false),
+	},
+	(t) => [primaryKey({ columns: [t.minute, t.share] })],
+);
+
+/** A program in one app, one of the biggest users of a minute. `command` is masked; `nas` holds file names. */
+export const processMinute = sqliteTable(
+	"process_minute",
+	{
+		minute: integer("minute").notNull(),
+		appKind: text("app_kind", {
+			enum: [
+				"stack",
+				"container",
+				"vm",
+				"service",
+				"host",
+				"kernel",
+				"unknown",
+			],
+		}).notNull(),
+		app: text("app").notNull(),
+		service: text("service"),
+		program: text("program").notNull(),
+		processes: integer("processes").notNull().default(1),
+		command: text("command"),
+		readBytes: integer("read_bytes").notNull(),
+		writeBytes: integer("write_bytes").notNull(),
+		netRxBytes: integer("net_rx_bytes").notNull().default(0),
+		netTxBytes: integer("net_tx_bytes").notNull().default(0),
+		cpuMs: integer("cpu_ms").notNull().default(0),
+		nas: text("nas", { mode: "json" }).$type<HistoryNas[]>(),
+	},
+	(t) => [index("process_minute_minute").on(t.minute)],
+);
+
+// ---- Saved ssh servers (Terminal > Servers) ----
+
+/** One saved server. No column holds a password or a private key: both are sealed in the secret store. */
+export const sshServer = sqliteTable(
+	"ssh_server",
+	{
+		/** `srv-` and 8 hex digits: also the terminal target. */
+		id: text("id").primaryKey(),
+		name: text("name").notNull(),
+		address: text("address").notNull(),
+		port: integer("port").notNull().default(22),
+		user: text("user").notNull(),
+		jumpId: text("jump_id"),
+		hostKeyType: text("host_key_type"),
+		hostKeyFingerprint: text("host_key_fingerprint"),
+		/** The pinned host key, `ssh-ed25519 AAAA...`. */
+		hostKey: text("host_key"),
+		hostKeyTrustedAt: integer("host_key_trusted_at"),
+		signIn: text("sign_in", { enum: ["key", "password"] })
+			.notNull()
+			.default("key"),
+		keySource: text("key_source", { enum: ["own", "vault"] })
+			.notNull()
+			.default("own"),
+		/** The row id of the key in Security & keys (not its name: a new key of the same name is another key). */
+		vaultKeyId: text("vault_key_id"),
+		keyInstalledAt: integer("key_installed_at"),
+		passwordSavedAt: integer("password_saved_at"),
+		/** Grows with every save, clearing and "Try again" of the saved password. */
+		passwordEpoch: integer("password_epoch").notNull().default(0),
+		passwordRefusedAt: integer("password_refused_at"),
+		passwordRefusedReason: text(
+			"password_refused_reason",
+		).$type<PasswordRefusal>(),
+		keep: text("keep", { enum: ["auto", "neod"] })
+			.notNull()
+			.default("auto"),
+		tmuxPresent: integer("tmux_present", { mode: "boolean" }),
+		tmuxCheckedAt: integer("tmux_checked_at"),
+		colour: text("colour").notNull().default("blue"),
+		groupName: text("group_name"),
+		lastAt: integer("last_at"),
+		lastOk: integer("last_ok", { mode: "boolean" }),
+		lastText: text("last_text"),
+		createdAt: integer("created_at").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("ssh_server_name_idx").on(sql`${table.name} COLLATE NOCASE`),
+	],
+);

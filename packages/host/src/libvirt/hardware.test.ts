@@ -41,6 +41,7 @@ const READS = new Set([
 	"dominfo",
 	"domblkinfo",
 	"vol-info",
+	"vol-dumpxml",
 	"list",
 	"vol-path",
 ]);
@@ -54,6 +55,8 @@ function rig(
 		bridges?: string[];
 		volumes?: string[];
 		failAttach?: boolean;
+		/** The storage's resize changes nothing. */
+		noGrowth?: boolean;
 	} = {},
 ): Rig {
 	const name = opts.name ?? "fx-linux";
@@ -125,7 +128,15 @@ function rig(
 	};
 	const virsh = createVirsh(exec);
 	const domains = createDomains(virsh);
-	const storage: Pick<VmDriver, "createVolume" | "deleteVolume" | "volumes"> = {
+	const storage: Pick<
+		VmDriver,
+		"createVolume" | "deleteVolume" | "volumes" | "resizeVolume"
+	> = {
+		async resizeVolume(pool, volume, bytes, format) {
+			storageCalls.push(`resize ${pool} ${volume} ${bytes} ${format}`);
+			// what the real one does: libvirt or the bytes grow the file (a test that wants no growth says so)
+			if (!opts.noGrowth) state.capacity = bytes;
+		},
 		async volumes() {
 			return (opts.volumes ?? []).map((v) => ({
 				name: v,
@@ -422,23 +433,37 @@ describe("updateHardware", () => {
 });
 
 describe("expandDisk", () => {
-	test("a stopped disk grows through vol-resize with absolute bytes", async () => {
+	test("a stopped disk grows through the storage's resize, with absolute bytes and the format its definition says", async () => {
 		const r = rig();
-		r.reply["vol-resize"] = () => {
-			r.state.capacity = 128 * MIB;
-		};
 		await r.hw.expandDisk("fx-linux", "vda", 128 * MIB);
-		expect(r.changes()).toEqual([
-			[
-				"vol-resize",
-				"--pool",
-				"neo-vms",
-				"--vol",
-				DISK0,
-				"--capacity",
-				`${128 * MIB}b`,
-			],
+		expect(r.storageCalls).toEqual([
+			`resize neo-vms ${DISK0} ${128 * MIB} qcow2`,
 		]);
+		expect(r.changes()).toEqual([]);
+	});
+
+	// I-1: libvirt's `vol-resize` decides by the file's content; a guest writes the content of a raw disk
+	test("a stopped raw disk is resized as raw, whatever its content looks like, and measured by its file", async () => {
+		const raw = LINUX.replace("type='qcow2'", "type='raw'");
+		expect(raw).not.toBe(LINUX);
+		const r = rig({ saved: raw });
+		// libvirt's capacity of the volume is what a header written by the guest claims; the file is 64 MiB
+		r.reply["vol-dumpxml"] = () => ({
+			stdout: `<volume><name>${DISK0}</name><capacity unit='bytes'>${2 * MIB}</capacity><allocation unit='bytes'>4096</allocation><physical unit='bytes'>${r.state.capacity}</physical><target><format type='qed'/></target></volume>`,
+		});
+		// 32 MiB is more than the claimed 2 MiB and less than the file: still a shrink
+		await expect(
+			r.hw.expandDisk("fx-linux", "vda", 32 * MIB),
+		).rejects.toMatchObject({
+			code: "INVALID",
+			message: "The new size must be larger than 64 MiB",
+		});
+		expect(r.storageCalls).toEqual([]);
+		await r.hw.expandDisk("fx-linux", "vda", 128 * MIB);
+		expect(r.storageCalls).toEqual([
+			`resize neo-vms ${DISK0} ${128 * MIB} raw`,
+		]);
+		expect(r.changes()).toEqual([]);
 	});
 
 	test("a running disk grows through blockresize with absolute bytes", async () => {
@@ -490,7 +515,7 @@ describe("expandDisk", () => {
 	});
 
 	test("a disk that did not grow is an INTERNAL error", async () => {
-		const r = rig();
+		const r = rig({ noGrowth: true });
 		await expect(
 			r.hw.expandDisk("fx-linux", "vda", 128 * MIB),
 		).rejects.toMatchObject({ code: "INTERNAL" });
@@ -647,6 +672,22 @@ describe("addDisk", () => {
 		expect(r.calls.find((c) => c.argv[0] === "attach-device")?.argv).toContain(
 			"--live",
 		);
+	});
+
+	// HOLDINGS rule 3 (I-2): the caller locks the new volume before it exists; the hot-plug opens it right after
+	test("the new volume is claimed before it is made", async () => {
+		const r = rig({ domstate: RUNNING });
+		const claimed: string[][] = [];
+		await r.hw.addDisk("fx-linux", 32 * MIB, "virtio", {
+			claim: async (volumes) => {
+				claimed.push([...volumes]);
+				expect(r.storageCalls).toEqual([]);
+			},
+		});
+		expect(claimed).toEqual([["fx-linux-disk1.qcow2"]]);
+		expect(r.storageCalls).toEqual([
+			`create neo-vms fx-linux-disk1.qcow2 ${32 * MIB} qcow2`,
+		]);
 	});
 
 	test("sata on a running machine is CONFLICT before a volume is made", async () => {

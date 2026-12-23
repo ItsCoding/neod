@@ -3,21 +3,15 @@
  * speeds and the disk sizes the host reports; dates and times follow the browser's locale (no hard-coded "en-GB" or "en-US").
  */
 
+import { formatSize } from "@neo/shared";
+
 const DASH = "—";
-const UNITS = ["B", "kB", "MB", "GB", "TB", "PB"] as const;
 
 /** "0 B", "200 MB", "1.5 GB", "24 GB" (base 1000, one decimal below 10); a dash without a value. */
 export function formatBytes(bytes: number | null | undefined): string {
 	if (bytes === null || bytes === undefined || !Number.isFinite(bytes))
 		return DASH;
-	let value = Math.max(0, bytes);
-	let i = 0;
-	while (value >= 999.5 && i < UNITS.length - 1) {
-		value /= 1000;
-		i += 1;
-	}
-	if (i === 0 || value >= 9.95) return `${Math.round(value)} ${UNITS[i]}`;
-	return `${String(Number(value.toFixed(1)))} ${UNITS[i]}`;
+	return formatSize(bytes);
 }
 
 type Moment = number | Date;
@@ -108,6 +102,48 @@ export function formatShortDateTime(moment: Moment, timeZone?: string): string {
 export function formatWeekdayTime(moment: Moment, timeZone?: string): string {
 	if (invalid(moment)) return DASH;
 	return `${formatter(undefined, { weekday: "short", timeZone }).format(at(moment))} ${formatTime(moment, timeZone)}`;
+}
+
+/** "Sun 25 Oct": a day of the last weeks, with its weekday. */
+export function formatWeekdayDate(moment: Moment, timeZone?: string): string {
+	if (invalid(moment)) return DASH;
+	return `${formatter(undefined, { weekday: "short", timeZone }).format(at(moment))} ${formatShortDate(moment, timeZone)}`;
+}
+
+/**
+ * What an instant is on the clock of a zone, as numbers to reckon with (bar boundaries, axis labels). Without a time zone,
+ * the browser's.
+ */
+export function zoneParts(
+	at: number,
+	timeZone?: string,
+): {
+	/** Day of the month. */
+	day: number;
+	/** Minutes since midnight. */
+	minutes: number;
+	/** How far the zone's clock is ahead of UTC. */
+	offsetMs: number;
+} {
+	const whole = Math.floor(at / 60_000) * 60_000;
+	const part: Record<string, number> = {};
+	// a fixed locale: these are read back as numbers, never shown
+	for (const p of formatter("en-US", {
+		timeZone,
+		hourCycle: "h23",
+		year: "numeric",
+		month: "numeric",
+		day: "numeric",
+		hour: "numeric",
+		minute: "numeric",
+	}).formatToParts(whole))
+		part[p.type] = Number(p.value);
+	const { year = 0, month = 1, day = 1, hour = 0, minute = 0 } = part;
+	return {
+		day,
+		minutes: hour * 60 + minute,
+		offsetMs: Date.UTC(year, month - 1, day, hour, minute) - whole,
+	};
 }
 
 /** "Sun 25 Oct 18:42": the menu bar clock. `locale` is for tests; the app uses the browser's. */

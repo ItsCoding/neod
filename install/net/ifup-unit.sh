@@ -13,8 +13,8 @@
 #
 # The unit stays loaded after a successful ifup until the next reboot, so a manual recovery must stop and reset it first
 # (the runbook says so). RemainAfterExit=yes is what keeps the client alive: without it the unit goes inactive when ifup
-# exits and systemd kills the client. TimeoutStartSec is below the 90 s confirm window (CONFIRM_SECONDS): a hung ifup must
-# end before the rollback timer fires.
+# exits and systemd kills the client. TimeoutStartSec bounds a hung ifup: it must end, and the call fail, instead of holding
+# apply.sh (whose own timer, net_apply_budget in stage 70, then rolls back) or the rollback itself.
 ifup_unit() {
 	systemctl stop neo-net-ifup.service 2>/dev/null || true
 	systemctl reset-failed neo-net-ifup.service 2>/dev/null || true

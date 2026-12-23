@@ -1,0 +1,128 @@
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import {
+	createMockDocker,
+	createMockHelper,
+	createMockVm,
+	createRealDocker,
+	createRealHelper,
+	createRealVm,
+	type DockerDriver,
+	dockerShellSpawner,
+	localShellSpawner,
+} from "@neo/host";
+import type { HelperOp } from "@neo/shared";
+import { SystemdRunner } from "../jobs/systemd-runner.js";
+import { dockerSocket, loginDir, neoEnv, removeLeftLogins } from "./box-env.js";
+import { MOCK_DOCKER, readBoxDocker } from "./docker-info.js";
+import {
+	type AgentHelper,
+	createAgentOps,
+	readBoxInfo,
+	realInfoSources,
+} from "./ops.js";
+import { defaultReleaseOpsDeps } from "./release-ops.js";
+import type { AgentVm } from "./safe-write.js";
+import { defaultStackLocks } from "./stack-locks.js";
+import type { StackOpsDeps } from "./stack-ops.js";
+
+// Every operation of the agent with every driver behind it: what ./main.ts loads for all sessions but a log stream and a shell.
+
+/** The account of box 1's terminal. */
+const loginUser = async (): Promise<string | null> =>
+	process.env.NEO_AGENT_LOGIN_USER || (await neoEnv("NEO_LOGIN_USER"));
+
+/** The helper client is made when a helper operation is asked for (the allow-list is `AGENT_HELPER_OPS`). */
+const helper: AgentHelper = {
+	async call(op, args, opts) {
+		// NEO_AGENT_MOCK is for dev mode (NEO_MOCK_BOX=1), where this agent runs as a child of the mock host: no neo-helper there
+		const client =
+			process.env.NEO_AGENT_MOCK === "1"
+				? createMockHelper()
+				: createRealHelper();
+		return await client.call(op as HelperOp, args as never, {
+			signal: opts.signal,
+			onProgress: opts.onProgress as never,
+		});
+	},
+};
+
+/**
+ * The machines of this box: libvirt's own driver, when libvirt is installed here (its socket is there); a mock only for a dev-mode box that
+ * runs the agent as a child process (NEO_AGENT_MOCK=1; the in-process agent of the dev loop shares one mock host instead).
+ */
+function vmDriver(): AgentVm | undefined {
+	if (process.env.NEO_AGENT_MOCK === "1") return createMockVm();
+	return existsSync("/run/libvirt/libvirt-sock") ? createRealVm({}) : undefined;
+}
+
+/**
+ * Docker of this box: its own CLI, unless the owner left Docker out (NEO_DOCKER=0); a mock for a dev-mode box (NEO_AGENT_MOCK=1).
+ * Whether one runs is asked at every call. A registry login of a pull is written below the session's runtime folder (in memory)
+ * when there is one.
+ */
+async function dockerDriver(): Promise<DockerDriver | undefined> {
+	if (process.env.NEO_AGENT_MOCK === "1")
+		return createMockDocker({ seed: "box-2" });
+	if ((await neoEnv("NEO_DOCKER")) === "0") return undefined;
+	const runtime = process.env.XDG_RUNTIME_DIR;
+	return createRealDocker(runtime ? { tmpDir: runtime } : {});
+}
+
+/**
+ * The stacks of this box: an apply is a unit of the same shape as a job of the panel (stage 66 lets `neo` start it). A dev-mode
+ * box in a child process has none.
+ */
+function stackDeps(docker: DockerDriver | undefined): StackOpsDeps | undefined {
+	if (process.env.NEO_AGENT_MOCK === "1") return undefined;
+	const roots = { projects: "/srv/stacks", state: "/var/lib/neo/stacks" };
+	const jobsRoot = "/var/lib/neo/jobs";
+	return {
+		roots,
+		jobsRoot,
+		locks: defaultStackLocks(),
+		units: new SystemdRunner({ root: jobsRoot }),
+		entry: [
+			process.execPath,
+			fileURLToPath(new URL("../jobs/entry.js", import.meta.url)),
+		],
+		env: {
+			NEO_HOST: "real",
+			NEO_JOBS_DIR: jobsRoot,
+			NEO_STACKS_ROOT: roots.projects,
+			NEO_STACKS_STATE: roots.state,
+		},
+		docker,
+		dockerHere: dockerSocket,
+	};
+}
+
+export async function createFullOps(release: string) {
+	const docker = await dockerDriver();
+	return createAgentOps({
+		info: () =>
+			readBoxInfo({
+				...realInfoSources,
+				docker: async () =>
+					process.env.NEO_AGENT_MOCK === "1"
+						? MOCK_DOCKER
+						: await readBoxDocker(await neoEnv("NEO_DOCKER")),
+			}),
+		now: Date.now,
+		loginUser,
+		vm: vmDriver(),
+		docker,
+		stacks: stackDeps(docker),
+		sweepLogins: async () => {
+			const dir = loginDir();
+			if (dir) await removeLeftLogins(dir);
+		},
+		dockerHere: process.env.NEO_AGENT_MOCK === "1" ? undefined : dockerSocket,
+		containerShell:
+			process.env.NEO_AGENT_MOCK === "1"
+				? localShellSpawner()
+				: dockerShellSpawner(),
+		helper,
+		release: defaultReleaseOpsDeps(() => release, helper),
+	});
+}

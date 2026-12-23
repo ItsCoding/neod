@@ -48,7 +48,8 @@ function toTree(nodes: unknown[]): (El | string)[] {
 	return out;
 }
 
-export function parseXml(xml: string): El {
+/** The `rootName` element of a libvirt document (a definition: `domain`; a snapshot: `domainsnapshot`). */
+export function parseXml(xml: string, rootName = "domain"): El {
 	let tree: (El | string)[];
 	try {
 		tree = toTree(parser.parse(xml) as unknown[]);
@@ -56,10 +57,13 @@ export function parseXml(xml: string): El {
 		throw new NeoError("INTERNAL", "libvirt returned XML that cannot be read");
 	}
 	const root = tree.find(
-		(n): n is El => typeof n !== "string" && n.name === "domain",
+		(n): n is El => typeof n !== "string" && n.name === rootName,
 	);
 	if (!root)
-		throw new NeoError("INTERNAL", "libvirt returned XML without a domain");
+		throw new NeoError(
+			"INTERNAL",
+			`libvirt returned XML without a ${rootName}`,
+		);
 	return root;
 }
 
@@ -137,6 +141,8 @@ export interface EditableDomain {
 	setDiskFile(target: string, file: string, format?: "qcow2" | "raw"): void;
 	/** Restore as a new machine: disks the backup left out are not part of it. */
 	dropDisks(targets: string[]): void;
+	/** Moving a machine to another box: the CD drives stay, with nothing in them (the image library of the other box is not this one's). */
+	ejectCdroms(): void;
 	/** Restore: the NVRAM file of the machine (the template attributes stay). */
 	setNvramPath(path: string): void;
 	/**
@@ -340,6 +346,14 @@ function editable(domain: El): EditableDomain {
 				attrs: {},
 				children: [],
 			});
+		},
+
+		ejectCdroms() {
+			for (const disk of kids(devices(), "disk"))
+				if (disk.attrs.device === "cdrom") {
+					drop(disk, "source");
+					drop(disk, "backingStore");
+				}
 		},
 
 		dropDisks(targets) {

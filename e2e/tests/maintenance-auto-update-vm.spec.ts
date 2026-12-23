@@ -52,10 +52,10 @@ async function enrolAndClearSnapshots(page: Page, dbPath: string) {
 	while ((await deletes.count()) > 0) {
 		const before = await deletes.count();
 		await deletes.first().click();
-		await page
-			.getByRole("dialog", { name: /Delete snapshot/ })
-			.getByRole("button", { name: "Delete snapshot" })
-			.click();
+		const dialog = page.getByRole("dialog", { name: /Delete snapshot/ });
+		await dialog.getByRole("button", { name: "Delete snapshot" }).click();
+		// The dialog closes once the delete is done. While it is open the list behind it has no roles, so it counts as empty.
+		await expect(dialog).toHaveCount(0);
 		await expect(deletes).toHaveCount(before - 1);
 	}
 }

@@ -11,6 +11,7 @@ import {
 	containerRiskReason as riskReason,
 	terminalAppOf,
 } from "./container-risk.js";
+import { appOfProcedure } from "./map.js";
 
 const volume = (
 	name: string,
@@ -362,6 +363,70 @@ describe("terminalAppOf: the app a terminal session is judged as", () => {
 	});
 });
 
+describe("terminalAppOf and appOfProcedure judge every target the same (the websocket and paste routes use the first, tRPC the second)", () => {
+	const WEB = "c".repeat(64);
+	const container = (isDev: boolean) => ({
+		docker: {
+			container: async () =>
+				({ ...record({}), id: WEB }) as unknown as ContainerRecord,
+		},
+		isDev: async () => isDev,
+	});
+	// what tRPC does for a terminal call (`trpc.ts`): the map's answer, and for `shells` the proof-aware `terminalAppOf` again
+	const viaProcedure = async (
+		target: string | undefined,
+		c: ReturnType<typeof container>,
+	) => {
+		const app = appOfProcedure("terminal.sessions.create", { target });
+		if (app !== "shells") return app;
+		return terminalAppOf(c.docker, target, c.isDev);
+	};
+	const rows: Array<[string, string | undefined, "hostTerminal" | "shells"]> = [
+		["no target", undefined, "hostTerminal"],
+		["the host", "host", "hostTerminal"],
+		["a machine", "windows-vm", "shells"],
+		["a box id", "box-0a1b2c3d", "hostTerminal"],
+		["a box id of another box", "box-ffffffff", "hostTerminal"],
+		["too short for a box id", "box-1", "shells"],
+		["too long for a box id", "box-0a1b2c3d0", "shells"],
+		["upper case, so no box id", "box-0A1B2C3D", "shells"],
+		["a box id with a prefix", "xbox-0a1b2c3d", "shells"],
+		["a box id with a suffix", "box-0a1b2c3d-vm", "shells"],
+		["a plain name with box in it", "dev-box", "shells"],
+		["a container id", WEB, "hostTerminal"],
+	];
+	test.each(rows)("%s (%s) is %s on both", async (_name, target, expected) => {
+		const c = container(false);
+		expect(await terminalAppOf(c.docker, target, c.isDev)).toBe(expected);
+		expect(await viaProcedure(target, c)).toBe(expected);
+	});
+
+	test("a proven dev container is the shells app on both", async () => {
+		const c = container(true);
+		expect(await terminalAppOf(c.docker, WEB, c.isDev)).toBe("shells");
+		expect(await viaProcedure(WEB, c)).toBe("shells");
+	});
+
+	test("a box id is the host terminal's without asking Docker or the dev proof", async () => {
+		const asked: string[] = [];
+		const app = await terminalAppOf(
+			{
+				container: async () => {
+					asked.push("docker");
+					return null;
+				},
+			},
+			"box-0a1b2c3d",
+			async () => {
+				asked.push("proof");
+				return true;
+			},
+		);
+		expect(app).toBe("hostTerminal");
+		expect(asked).toEqual([]);
+	});
+});
+
 describe("reachesHostOf: the warning label, information only", () => {
 	const none = { volumes: async () => [] as VolumeRecord[] };
 
@@ -412,5 +477,22 @@ describe("devProofOf", () => {
 		});
 		expect(await proof?.("dev")).toBe(true);
 		expect(await proof?.("other")).toBe(false);
+	});
+});
+
+describe("terminalAppOf with other boxes", () => {
+	const none = { container: async () => null };
+	const id = "c".repeat(64);
+
+	test("a container this server does not have is the host's terminal: it may be on another box", async () => {
+		expect(await terminalAppOf(none, id, undefined, () => true)).toBe(
+			"hostTerminal",
+		);
+		expect(await terminalAppOf(none, id, undefined, () => false)).toBe(
+			"shells",
+		);
+		expect(await terminalAppOf(none, "windows-vm", undefined, () => true)).toBe(
+			"shells",
+		);
 	});
 });

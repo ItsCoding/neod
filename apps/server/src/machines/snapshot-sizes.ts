@@ -1,5 +1,5 @@
-import type { HelperClient, VmDriver } from "@neo/host";
-import { isVmDiskPool, type Snapshot } from "@neo/shared";
+import { type HelperClient, helperOn, type VmDriver, vmOn } from "@neo/host";
+import { type BoxId, isVmDiskPool, type Snapshot } from "@neo/shared";
 
 export interface SnapshotSizesOptions {
 	driver: Pick<VmDriver, "get" | "pools" | "volumes">;
@@ -47,7 +47,11 @@ export class SnapshotSizes {
 		this.ttlMs = opts.ttlMs ?? 30_000;
 	}
 
-	async fill(name: string, snapshots: Snapshot[]): Promise<Snapshot[]> {
+	async fill(
+		name: string,
+		snapshots: Snapshot[],
+		box: BoxId = "local",
+	): Promise<Snapshot[]> {
 		if (snapshots.length === 0) return snapshots;
 		const key = snapshots
 			.map((s) => s.name)
@@ -59,7 +63,7 @@ export class SnapshotSizes {
 			const fresh: Entry = {
 				key,
 				at: now,
-				promise: this.compute(name, snapshots),
+				promise: this.compute(name, snapshots, box),
 			};
 			entry = fresh;
 			this.cache.set(name, fresh);
@@ -84,14 +88,16 @@ export class SnapshotSizes {
 	private async compute(
 		name: string,
 		snapshots: Snapshot[],
+		box: BoxId,
 	): Promise<Computed> {
 		const sizes = new Map<string, Sizes>();
 		let complete = true;
+		const driver = vmOn(this.opts.driver as VmDriver, box);
 		try {
 			const external = snapshots.filter((s) => s.kind === "external");
 			if (external.length > 0) {
-				await this.opts.driver.pools({ refresh: true }).catch(() => []);
-				const volumes = await this.opts.driver.volumes("neo-vms");
+				await driver.pools({ refresh: true }).catch(() => []);
+				const volumes = await driver.volumes("neo-vms");
 				const bytes = new Map(volumes.map((v) => [v.name, v.allocationBytes]));
 				// An overlay is `<disk>.<snapshot>.qcow2`, and after earlier snapshots `<disk>.<earlier>...<snapshot>.qcow2`:
 				// the parts between the disk and the snapshot must be names of this machine's snapshots, longest first.
@@ -126,7 +132,7 @@ export class SnapshotSizes {
 				(s) => s.kind === "internal" && s.includesMemory,
 			);
 			if (internal.length > 0) {
-				const state = await this.vmStateSizes(name);
+				const state = await this.vmStateSizes(name, box);
 				if (state === null) complete = false;
 				else
 					for (const s of internal) {
@@ -146,9 +152,14 @@ export class SnapshotSizes {
 	/** `vm-state-size` by snapshot name, or null when the helper cannot say. */
 	private async vmStateSizes(
 		name: string,
+		box: BoxId,
 	): Promise<Map<string, number> | null> {
-		const helper = this.opts.helper;
-		if (!helper) return null;
+		const local = this.opts.helper;
+		if (!local) return null;
+		const helper =
+			box === "local"
+				? local
+				: helperOn(this.opts.driver as VmDriver, local, box);
 		const detail = await this.opts.driver.get(name);
 		const disk = detail?.disks.find(
 			(d) => isVmDiskPool(d.pool) && d.volume && d.format === "qcow2",

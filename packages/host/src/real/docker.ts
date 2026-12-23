@@ -32,6 +32,7 @@ import {
 } from "../docker/parse.js";
 import { runOnceArgv } from "../docker/run-args.js";
 import { MEDIA_LABEL_FILTER } from "../docker/run-once-options.js";
+import { inspectContainer } from "../docker/streams.js";
 import { VOLUME_BROWSER_LABEL, volumeReadArgs } from "../docker/volume-read.js";
 import { execFileResult, spawnStream } from "../exec.js";
 import type {
@@ -125,15 +126,23 @@ export function createRealDocker(
 		noun: "image" | "volume" | "network",
 		listArgs: string[],
 	): Promise<string> {
-		const ids = [
-			...new Set(
-				lines(
-					await cli.run([noun, "ls", "--quiet", ...listArgs], {
-						timeoutMs: DOCKER_TIMEOUTS.read,
-					}),
-				),
-			),
-		];
+		const listed = lines(
+			await cli.run([noun, "ls", "--quiet", ...listArgs], {
+				timeoutMs: DOCKER_TIMEOUTS.read,
+			}),
+		);
+		// Docker's containerd image store (the default of new installs) leaves the nameless images out of a plain `image ls`, the
+		// classic store lists them: ask for them by name, so that both stores give the same list (and a prune finds them).
+		const dangling =
+			noun === "image" && listArgs.length === 0
+				? lines(
+						await cli.run(
+							["image", "ls", "--quiet", "--filter", "dangling=true"],
+							{ timeoutMs: DOCKER_TIMEOUTS.read },
+						),
+					)
+				: [];
+		const ids = [...new Set([...listed, ...dangling])];
 		if (ids.length === 0) return "[]";
 		const r = await cli.raw([noun, "inspect", "--", ...ids], {
 			timeoutMs: DOCKER_TIMEOUTS.read,
@@ -202,17 +211,7 @@ export function createRealDocker(
 			return inspectContainers(lines(out));
 		},
 
-		async container(id) {
-			assertDockerId(id);
-			const r = await cli.raw(["inspect", "--type", "container", "--", id], {
-				timeoutMs: DOCKER_TIMEOUTS.read,
-			});
-			if (r.code !== 0) {
-				if (/No such/i.test(r.stderr)) return null;
-				throw dockerError(r.stderr);
-			}
-			return parseInspectContainers(r.stdout)[0] ?? null;
-		},
+		container: (id) => inspectContainer(cli, id),
 
 		async containerAction(id, action) {
 			assertDockerId(id);

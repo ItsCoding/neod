@@ -245,7 +245,7 @@ export const terminalRouter = router({
 					registry.events.emit("push", {
 						type: "push",
 						sessionId: input.id,
-						title: session.name,
+						title: registry.title(input.id)?.full ?? session.name,
 						from,
 						toDeviceId: input.toDeviceId,
 					});

@@ -17,13 +17,15 @@ After=media-neo.mount
 #     CAP_DAC_OVERRIDE, CAP_CHOWN and CAP_FOWNER are for vm.firmware.write (4.3c) and nothing else: it writes the NVRAM
 #     file and the regular files of one swtpm directory, gives them the swtpm user as owner, and renames them. It refuses
 #     while the domain runs, takes no path from the caller, and never extracts an archive.
-#   - CAP_SYS_PTRACE is for the refusal of mount.stop on a busy share and nothing else: it names the processes that hold
-#     /mnt/neo/<name> by readlink of /proc/<pid>/cwd, root and fd/* (and reads comm). The kernel allows those links of
-#     another user's process only with this capability. The capability grants more than that scan uses: the sandbox does
-#     not stop open("/proc/<pid>/mem") or /proc/<pid>/environ of any process, and every child the helper runs as root
-#     (systemctl, qemu-img, tar) inherits it. That is accepted because the helper is root-equivalent already (it writes
-#     units into /etc/systemd/system and starts them). The barrier is the code: findHolders opens cwd, root, fd/* and
-#     comm only, and a unit test (mounts-holders.test.ts) pins that. (The ptrace syscall itself stays denied by the
+#   - CAP_SYS_PTRACE is for two things: the refusal of mount.stop on a busy share, which names the processes that hold
+#     /mnt/neo/<name> (readlink of /proc/<pid>/cwd, root and fd/*, a read of comm; for a container that holds the share
+#     through a bind also ns/mnt, mountinfo and fdinfo), and the process overview, which reads /proc/<pid>/io, those links
+#     and those files (proc.sample, proc.files, proc.sockets). The kernel allows these of another user's process only with this
+#     capability. The capability grants more than the two use: the sandbox does not stop
+#     open("/proc/<pid>/mem") or /proc/<pid>/environ of any process, and every child the helper runs as root (systemctl,
+#     qemu-img, tar) inherits it. That is accepted because the helper is root-equivalent already (it writes units into
+#     /etc/systemd/system and starts them). The barrier is the code, pinned by unit tests of the files it opens
+#     (mounts-holders.test.ts, proc-access.test.ts, sockets.test.ts). (The ptrace syscall itself stays denied by the
 #     @system-service filter.)
 #   - the only writable places are /etc/systemd/system (the mnt-neo-<name>.mount and .automount units of the NFS shares,
 #     4.2a; the helper writes nothing else there) and /mnt/neo (the mount points, root-owned folders it makes itself; the
@@ -67,6 +69,20 @@ After=media-neo.mount
 #   - proc.top (the Processes tab of the Activity app) lists the processes of every user and reads /proc/<pid>/stat, cmdline
 #     and cgroup. It needs no capability and no change of ProtectProc=invisible: hidepid exempts the group of the mount
 #     (gid 0 here), and the helper runs as Group=root, so it sees every process. It never opens environ, fd, maps, mem or root.
+#   - proc.sample (the process overview of the Activity app) lists /proc twice and reads of every process stat and io, and of
+#     at most 256 asked ones the owner, cmdline (redacted before it leaves) and cgroup. Read-only, no argument that is a path,
+#     no new capability, write path or program. It never opens environ, fd, maps, mem or root.
+#     Reading cmdline waits for the process's memory map lock, which a process holds while it maps a file of a hung NAS, and
+#     reading io can wait for its exec lock: such a read keeps a thread until the NAS is back. So at most two of cmdline and eight of io are
+#     ever out, none is read twice while out, and the answer goes without them (apps/server/src/helper/held-up.ts). With one
+#     still out the helper ends by signal, as a normal exit would wait for it for ever.
+#   - proc.files (who has what open on a NAS share) reads /proc/1/mountinfo, of every process ns/mnt, one mountinfo per mount
+#     namespace, the fd/* and cwd links where that namespace has a mount of a named share, fdinfo of the links that point
+#     below one, and stat of the processes it looks into. It takes share names only. It never opens, stats, lists or resolves what a link
+#     points to or anything under /mnt/neo, so the NAS is not asked. The answer holds file names; the journal gets none of them.
+#   - proc.sockets (which process holds a TCP socket, for the network column of the process overview) takes socket numbers,
+#     lists /proc, reads the fd/* links as text and stat of a process that holds an asked one. It gets the numbers from neo,
+#     which runs ss itself; no address comes to or leaves the helper. The journal gets how many were asked, not which.
 #   - power.read (the Hardware tab of the Activity app) lists /sys/class/powercap and reads the name, energy_uj and
 #     max_energy_range_uj files of the intel-rapl:<n> and intel-rapl:<n>:<m> entries: the RAPL energy counters, which the
 #     kernel makes readable by root only. It needs no capability beyond the ones above (root reads them) and no new path:
@@ -121,6 +137,21 @@ After=media-neo.mount
 #     new ReadWritePaths entry above; /media/neo is a tmpfs that is root's (media-neo.mount, install stage 63, mode 0755) and the helper checks that, and that the
 #     new folder is root's, before every mount. Only removable drives are mounted, with nosuid,nodev (and neo's uid and gid on FAT
 #     and exFAT). One operation per drive at a time; every call is journaled with its arguments (no quiet success).
+#   - a second box (box.release, system.poweroff; the worker role of the installer, stage 59): on a host whose neo.env says
+#     NEO_ROLE=worker, box.release deletes the two key files /etc/neo/ssh/agent.keys and /etc/neo/ssh/terminal.keys (the only way in
+#     for box 1) and nothing else; the folder is root's and the helper checks that before it deletes. That folder is the one new
+#     ReadWritePaths entry above (the "-" lets the unit start on a panel, which has none, and the operation is refused there).
+#     system.poweroff asks systemd for a switch-off, as system.reboot does for a reboot, and is refused on a panel too. No capability.
+#     box.terminal.set { enabled } is the terminal switch: it moves the one line of terminal.keys (the installer's terminal key of
+#     box 1, checked against its fixed shape) to terminal.keys.off, which sshd does not read, and back. It takes no key and no path,
+#     so it cannot add access that the installer did not give; box.release deletes the kept-aside file too.
+#   - the hardware check (hwcheck.start, hwcheck.status, hwcheck.cancel, smart.read; install stage 78): the helper cannot read a
+#     drive or fill memory, so it starts the ONE fixed unit neo-hwcheck.service (a fixed script as root, outside this sandbox, with
+#     low priority). The only thing that reaches it is the file /var/lib/neo-hwcheck/request that the helper writes (a temporary file
+#     next to it, O_EXCL and O_NOFOLLOW, then a rename): a run id, a mode, up to three part names, quick or full and install 0 or 1,
+#     all made from enums and flags; the script checks every line again and builds no command from them. The folder is root's
+#     (0755) and outside neo's tree and is the one new ReadWritePaths entry above (with the "-", so that the helper starts before
+#     the stage ran). Packages are installed by the unit only when the request says the owner agreed. No capability.
 #   - no network (PrivateNetwork, AF_UNIX only): systemctl talks to systemd over its unix socket.
 #   - the system call filter keeps @system-service and drops @privileged. @resources stays allowed on purpose: the
 #     helper starts qemu-img through /usr/bin/prlimit, and prlimit64 is in @resources (a filter is inherited by children).
@@ -130,6 +161,8 @@ Type=simple
 User=root
 Group=root
 ExecStart=/opt/neo/node/bin/node /opt/neo/current/app/dist/helper/main.js
+# Room beside the reads of /proc that wait for a hung NAS (see proc.sample above): Node's default is 4 threads.
+Environment=UV_THREADPOOL_SIZE=16
 UMask=0077
 Restart=no
 
@@ -137,7 +170,7 @@ CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_DAC_OVERRIDE CAP_CHOWN CAP_FOWNER 
 AmbientCapabilities=
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/etc/systemd/system -/mnt/neo -/media/neo -/var/lib/libvirt/qemu/nvram -/var/lib/libvirt/swtpm -/var/lib/neo-update -/var/lib/neo-apt
+ReadWritePaths=/etc/systemd/system -/mnt/neo -/media/neo -/var/lib/libvirt/qemu/nvram -/var/lib/libvirt/swtpm -/var/lib/neo-update -/var/lib/neo-apt -/var/lib/neo-hwcheck -/etc/neo/ssh
 ProtectHome=read-only
 PrivateTmp=yes
 PrivateDevices=yes

@@ -308,6 +308,60 @@ describe.skipIf(skipRealHost)("libvirt driver on a real host", () => {
 		}
 	}, 180_000);
 
+	test("retire keeps the UEFI variables, the TPM state and the disks on the host, and the definition it gives back finds them again", async () => {
+		const fixture = await realFixture();
+		const n = "ct-retire-1";
+		const nvram = `/var/lib/libvirt/qemu/nvram/${n}_VARS.qcow2`;
+		let tpmDir = "";
+		try {
+			await fixture.scratch(n, { running: true, tpm: true });
+			await fixture.driver.power(n, "forceOff");
+			const stopped = Date.now() + 20_000;
+			while ((await fixture.driver.get(n))?.state !== "stopped") {
+				if (Date.now() > stopped) throw new Error("did not stop");
+				await sleep(200);
+			}
+			const uuid = (await fixture.driver.get(n))?.id ?? "no-id";
+			tpmDir = `/var/lib/libvirt/swtpm/${uuid}`;
+			const disk = `/var/lib/libvirt/images/neo-vms/${n}-disk0.qcow2`;
+			// what libvirt keeps next to the definition: file, size and time of every file of it
+			const state = () =>
+				[
+					run(["stat", "-c", "%n %s %Y", nvram]).out.trim(),
+					run([
+						"sh",
+						"-c",
+						`find ${tpmDir} -type f -exec stat -c '%n %s %Y' {} +`,
+					])
+						.out.trim()
+						.split("\n")
+						.sort()
+						.join("\n"),
+					run(["stat", "-c", "%n %s %Y", disk]).out.trim(),
+				].join("\n");
+			const before = state();
+			// all three exist, or this test would pass for nothing
+			expect(before).toContain(`${n}_VARS.qcow2`);
+			expect(before).toContain(tpmDir);
+			expect(before).toContain(`${n}-disk0.qcow2`);
+
+			const { xml } = await fixture.driver.retire(n);
+			expect(await fixture.driver.get(n)).toBeNull();
+			expect(rootVirsh(["dominfo", n]).status).not.toBe(0);
+			expect(state()).toBe(before);
+
+			await fixture.driver.defineXml(xml, "create");
+			expect(state()).toBe(before);
+			const again = await fixture.driver.get(n);
+			expect(again).toMatchObject({ id: uuid, tpm: true, state: "stopped" });
+		} finally {
+			removeContractLeftovers();
+			// a machine that was left retired has no definition for the cleanup to undefine: its kept files go by name
+			run(["rm", "-f", nvram]);
+			if (tpmDir) run(["rm", "-rf", tpmDir]);
+		}
+	}, 240_000);
+
 	test("a running machine gets a virtio disk and a CD while it runs, and waits for a restart for the rest", async () => {
 		const fixture = await realFixture();
 		const n = "ct-live-1";
@@ -612,30 +666,25 @@ describe.skipIf(skipRealHost)("libvirt driver on a real host", () => {
 		driver: ReturnType<typeof createRealVm>,
 		volume: string,
 	) => {
-		const reader = driver.readVolume("neo-vms", volume);
+		const read = await driver.readVolume("neo-vms", volume);
 		const hash = createHash("sha256");
 		let bytes = 0;
-		await Promise.all([
-			(async () => {
-				for await (const chunk of reader.stdout as NodeJS.ReadableStream) {
-					hash.update(chunk as Buffer);
-					bytes += (chunk as Buffer).length;
-				}
-			})(),
-			reader.done,
-		]);
-		return { sha: hash.digest("hex"), bytes };
+		for await (const chunk of read.stream) {
+			hash.update(chunk as Buffer);
+			bytes += (chunk as Buffer).length;
+		}
+		return { sha: hash.digest("hex"), bytes, said: read.bytes };
 	};
 
-	test("volume streams: readVolume delivers exactly the bytes of the pool file (hash and length)", async () => {
+	test("readVolume delivers exactly the bytes of the pool file (hash and length), which the stream route relies on", async () => {
 		const fixture = await realFixture();
 		const name = "ct-vs-file";
 		try {
 			await fixture.scratch(name);
 			const volume = `${name}-disk0.qcow2`;
-			const { sha, bytes } = await streamSha(fixture.driver, volume);
+			const { sha, bytes, said } = await streamSha(fixture.driver, volume);
 			expect(sha).toBe(rootSha(`${POOL}/${volume}`));
-			expect(bytes).toBe(await fixture.driver.volumeLength("neo-vms", volume));
+			expect(bytes).toBe(said);
 			expect(bytes).toBe(
 				Number(run(["stat", "-c", "%s", `${POOL}/${volume}`]).out.trim()),
 			);

@@ -1,5 +1,6 @@
 import type { ToolRisk } from "@neo/shared";
 import { z } from "zod";
+import { namesOtherBox } from "./machines.js";
 import { isRecord } from "./owner-calls.js";
 
 // `publishing_set` (A3c): one tool, two classes. Private publishing (an internal name, LAN or Tailscale access, a direct LAN
@@ -63,8 +64,9 @@ export const PRIVATE_FIELDS: Record<PrivateAction, ReadonlySet<string>> = {
 		"service",
 		"containerPort",
 		"hostPort",
+		"box",
 	]),
-	stack_lan_access: new Set(["action", "name", "enabled"]),
+	stack_lan_access: new Set(["action", "name", "enabled", "box"]),
 	machine_web_address_set: new Set([
 		"action",
 		"name",
@@ -113,7 +115,8 @@ export function publishingRisk(input: unknown): ToolRisk {
 		// off only closes that, so it is the one safe value; switching it on, or anything else (missing, odd), asks.
 		if (action === "stack_lan_access" && input.enabled !== false)
 			return "always";
-		return "safe";
+		// on another box the owner is asked, as for every change there
+		return namesOtherBox(input.box as string | undefined) ? "control" : "safe";
 	} catch {
 		return "always";
 	}
@@ -154,6 +157,8 @@ export const PublishingInput = z.looseObject({
 	zone: z.string().max(253).optional(),
 	policy: AccessPolicyInput.optional(),
 	target: MachineTargetInput.optional(),
+	// stack_direct and stack_lan_access of an app on another box:
+	box: z.string().min(1).max(64).optional(),
 });
 export type PublishingInput = z.infer<typeof PublishingInput>;
 

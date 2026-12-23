@@ -3,9 +3,15 @@ import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createHost, E2E_FLOWS, type HostSshIdentity } from "@neo/host";
+import {
+	createHost,
+	E2E_FLOWS,
+	type HostSshIdentity,
+	loginGates,
+} from "@neo/host";
 import { FeatureId, FILES } from "@neo/shared";
 import { z } from "zod";
+import { seedMockHistory } from "./activity/procs/mock-seed.js";
 import { createApp } from "./app.js";
 import { mockPasskeyRpId } from "./auth/passkeys.js";
 import { createAuth } from "./auth/sessions.js";
@@ -344,6 +350,8 @@ const mockUpdate =
 const { features, unknown: unknownFeatures } = parseFeatureList(
 	env.NEO_FEATURES,
 );
+// Mock host only (the guard is inside): 7 scripted days for Activity > Processes > History.
+seedMockHistory(db, { host: env.NEO_HOST, features, now: Date.now() });
 // The file browser. On the real host two systemd socket units serve it, each starting a helper per connection: the
 // host one runs as the account the terminal runs as (home, /etc, /var/log ...), the roots one runs as the neo user in
 // a sandbox that sees the live NAS mounts (shares, stacks, VM images). No ssh: file bytes go straight between the
@@ -606,6 +614,18 @@ const app = await createApp({
 			metrics: env.NEO_CLOUDFLARED_METRICS,
 		},
 	},
+	// Boxes: a real host keeps the keys of its ssh transports in neo's own folder (0700); the mock host can add a second box that is
+	// a child process of this dev server (`NEO_MOCK_BOX=1`, never read on a real host).
+	boxes:
+		env.NEO_HOST === "mock"
+			? process.env.NEO_MOCK_BOX === "1"
+				? {
+						mock: {
+							entry: new URL("./agent/main.js", import.meta.url).pathname,
+						},
+					}
+				: undefined
+			: { tmpDir: process.env.NEO_TMP || "/var/lib/neo/tmp" },
 	dns: {
 		dir: env.NEO_DNS_DIR,
 		...(env.NEO_HOST === "mock"
@@ -688,6 +708,8 @@ const stopPasteSweep =
 async function shutdown(code: number): Promise<void> {
 	try {
 		stopPasteSweep?.();
+		// whoever waits for another's sign-in to a saved server goes now: closing waits for what is in flight
+		loginGates.stop();
 		await app.close();
 		await host.terminal.drain?.();
 	} finally {
@@ -709,3 +731,5 @@ if (locked) {
 }
 await app.listen({ port: env.NEO_PORT, host: bind });
 listening = true;
+// the walks over the job folders (what killed jobs left, what failed jobs left on other boxes): once, after the hooks have run
+app.runStartup();

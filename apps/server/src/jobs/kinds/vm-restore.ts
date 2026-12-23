@@ -13,6 +13,7 @@ import {
 	DiskTarget,
 	DomainName,
 	type FirmwareFile,
+	type FirmwareFingerprint,
 	isVmDiskPool,
 	MachineUuid,
 	NeoError,
@@ -33,6 +34,13 @@ import {
 	SNAPSHOT_ID,
 	type VmResticJobDeps,
 } from "../../backups/vm-restic.js";
+import {
+	dropFirmwarePending,
+	fingerprintAfter,
+	fingerprintOf,
+	writeFirmwarePending,
+} from "../firmware-pending.js";
+import { writeOldDisksNote } from "../old-disks.js";
 import { defineJob, type JobContext } from "../service.js";
 import {
 	assertSelfContained,
@@ -43,6 +51,16 @@ import {
 	parseInfo,
 	type RunTool,
 } from "./machine-create.js";
+import {
+	type AwayWait,
+	boxesOf,
+	goneIsDone,
+	helperOfJob,
+	JobBox,
+	leftoverNotes,
+	vmOfJob,
+	whileAway,
+} from "./on-box.js";
 import { poolDir, takeFirmwareKey } from "./vm-backup.js";
 
 export const VmRestoreParams = z.object({
@@ -57,6 +75,11 @@ export const VmRestoreParams = z.object({
 	name: DomainName,
 	/** New: a fresh uuid. Overwrite: the existing machine's uuid. */
 	uuid: MachineUuid,
+	/**
+	 * The box the machine is made on (new) or lives on (overwrite); absent: this server. The disks are uploaded into that box's pools and
+	 * its helper takes the UEFI and TPM state. A machine is only ever replaced on the box it is on.
+	 */
+	box: JobBox,
 	startAfter: z.boolean().default(false),
 	firmware: z.enum(["restore", "fresh"]).default("restore"),
 	/** Overwrite: keep the replaced disks in the pool (the safety copy) instead of deleting them. */
@@ -155,6 +178,17 @@ async function assertRestorable(
 		throw refuse("it claims a size that is larger than allowed");
 }
 
+/** An answer of a box that is away (the connection broke: the call may or may not have been done). */
+const isAway = (error: unknown): boolean =>
+	error instanceof NeoError && error.code === "UNAVAILABLE";
+
+/** The network bridges a definition's adapters name (the definition has been audited and re-written by neod already). */
+function bridgesOf(xml: string): string[] {
+	return [...xml.matchAll(/<source\s+bridge=(['"])([^'"]{1,40})\1/g)].map(
+		(m) => m[2] as string,
+	);
+}
+
 const QCOW2_MAGIC = Buffer.from([0x51, 0x46, 0x49, 0xfb]);
 /** A UEFI variable store is a few hundred KiB; anything claiming more than this is not one. */
 const NVRAM_MAX_BYTES = 64 * 1024 * 1024;
@@ -174,6 +208,8 @@ export function createVmRestoreJob(
 		stagingRoot?: string;
 		/** The restic side (cache folder): only read when a snapshot is restored. The password is a file of the job. */
 		resticDeps?: () => VmResticJobDeps;
+		/** How long an undo or a question to a box that is away waits for it to come back (a seam for tests). */
+		awayWait?: AwayWait;
 	} = {},
 ) {
 	const dirOf = deps.poolDirOf ?? ((p: string) => poolDir(p as never));
@@ -182,10 +218,16 @@ export function createVmRestoreJob(
 	const restoreFrom = async (ctx: JobContext<VmRestoreParams>, dir: string) => {
 		{
 			const p = ctx.params;
-			const vm = ctx.host.vm;
-			const helper = ctx.host.helper;
+			const vm = vmOfJob(ctx.host, p.box);
+			const helper = helperOfJob(ctx.host, p.box);
+			const onBox = boxesOf(p).length > 0;
+			// What this job makes on another box is written down before the call that makes it (see `leftoverNotes`): after a broken
+			// connection the server removes it when the box is back, as long as it is provably this job's.
+			const left = leftoverNotes(ctx, p.box);
 			const overwrite = p.mode === "overwrite";
 			const warnings: string[] = [];
+			/** Old disks that stay, with why: the server remembers them (`BackupService.recordOldDisks`) and says so until they are gone. */
+			const leftDisks: { pool: string; volume: string; why: string }[] = [];
 
 			// ---- 1. verify, open the firmware, check the pools: nothing is changed yet ----
 			ctx.step(0, "running");
@@ -254,6 +296,23 @@ export function createVmRestoreJob(
 					`A machine named ${p.name} already exists`,
 				);
 			}
+			// libvirt's UEFI file goes by the name, and a machine that was renamed keeps the one of its old name: a restore must not take or
+			// write it. It is asked when a file would be written (a backup of a BIOS machine can carry one too, the helper reads by name) and
+			// for a new UEFI machine, whose definition names the file also when nothing is written.
+			const assertUefiFileFree = async () => {
+				const newUefi = !overwrite && manifest.machine.firmware !== "bios";
+				if (!firmware?.nvram && !newUefi) return;
+				// the machine that is restored over is no reason
+				const owners = (
+					await vm.firmwareHolders({ name: p.name, uuid: p.uuid })
+				).filter((owner) => !overwrite || owner !== p.name);
+				if (owners.length > 0)
+					throw new NeoError(
+						"CONFLICT",
+						`The UEFI file for a machine named ${p.name} belongs to a machine that is there (${owners.slice(0, 3).join(", ")}); restore under another name`,
+					);
+			};
+			await assertUefiFileFree();
 			const suffix = overwrite ? `-r${ctx.id.slice(0, 6)}` : "";
 			const volumeOf = (target: string) => `${p.name}-${target}${suffix}.qcow2`;
 			const existing = new Set<string>();
@@ -328,13 +387,52 @@ export function createVmRestoreJob(
 						`The machine definition in this backup is not safe to restore: ${problems.slice(0, 3).join("; ")}`,
 					);
 			}
+			// A backup of one box may be restored on the other: what that box cannot run is said now, not after the disks are copied.
+			if (!overwrite) {
+				const caps = await vm.capabilities();
+				if (
+					manifest.machine.arch !== "other" &&
+					manifest.machine.arch !== caps.arch
+				)
+					throw new NeoError(
+						"INVALID",
+						`This backup is of a ${manifest.machine.arch} machine, which cannot run on a ${caps.arch} box`,
+					);
+				for (const bridge of bridgesOf(newXml))
+					if (caps.bridges.length > 0 && !caps.bridges.includes(bridge))
+						throw new NeoError(
+							"INVALID",
+							`The machine is connected to the network bridge ${bridge}, which this box does not have (${caps.bridges.join(", ")}); restore it on the box it came from`,
+						);
+			}
 			ctx.step(0, "done");
 
 			// ---- 2. what has been done, so a failure can undo exactly that ----
 			const created: { pool: string; volume: string }[] = [];
-			let staged = false;
+			// Every flag is set BEFORE the call it stands for: an answer that never came (the connection broke) leaves the box in a state
+			// the job does not know, so the undo asks the box what is there (see the catch block) instead of trusting a flag.
+			let firmwareTouched = false;
+			let before: FirmwareFingerprint = {};
+			let after: FirmwareFingerprint = {};
+			/** The disks of the machine this restore replaces (none for a new machine). */
+			const replacedDisks = () =>
+				overwrite
+					? (current?.disks ?? [])
+							.filter((d) => manifest.disks.some((m) => m.target === d.target))
+							.flatMap((d) =>
+								d.pool && d.volume
+									? [{ pool: d.pool as string, volume: d.volume }]
+									: [],
+							)
+					: [];
+			let commitTried = false;
+			let committed = false;
+			let defineTried = false;
 			let defined = false;
-			let switched = false;
+			let switchTried = false;
+			// What a call to a box that is away waits for (only on another box: this server's own driver does not go away).
+			const away = <T>(work: () => Promise<T>): Promise<T> =>
+				onBox ? whileAway(work, deps.awayWait) : work();
 			// Each disk is copied once from the share into this job's own folder (read once, never through a symlink,
 			// hashed on the way), compared with the verified manifest, checked as an image, and only that copy is uploaded
 			// (C-2, I-6): nothing is looked up twice by path on the share, and no image reaches a pool unchecked.
@@ -413,6 +511,7 @@ export function createVmRestoreJob(
 						`Copying ${disk.target} into ${pool}`,
 					);
 					// A raw volume of exactly the file's size: the upload lands on zeros (the qcow2 file is the content).
+					left.note({ kind: "volume", pool, name: volume });
 					await vm.createVolume(
 						pool as never,
 						volume,
@@ -421,6 +520,7 @@ export function createVmRestoreJob(
 					);
 					created.push({ pool, volume });
 					await vm.uploadVolume(pool as never, volume, copyPath);
+					await left.mark({ kind: "volume", pool, name: volume }, vm);
 					await rm(copyPath, { force: true });
 					index += 1;
 				}
@@ -429,7 +529,37 @@ export function createVmRestoreJob(
 
 				// ---- 3. firmware, definition, firmware ----
 				ctx.step(2, "running");
+				// again: the copy of the disks took its time
+				await assertUefiFileFree();
 				if (firmware) {
+					// What the live files hold now (a new machine has none yet), and what they hold after the commit: a commit or a revert
+					// replaces live files only while they still hold that, so state the guest wrote meanwhile is never replaced.
+					before = overwrite
+						? fingerprintOf(
+								await away(() =>
+									helper.call("vm.firmware.read", {
+										name: p.name,
+										uuid: p.uuid,
+									}),
+								),
+							)
+						: {};
+					after = fingerprintAfter(before, firmware);
+					// Written where a restart finds it, before the box is touched: whoever ends this job without having settled the state
+					// leaves the note, and the server decides by what the box says (`BackupService.recoverFirmware`).
+					if (ctx.dir)
+						writeFirmwarePending(ctx.dir, {
+							box: p.box ?? "local",
+							machine: p.name,
+							uuid: p.uuid,
+							overwrite,
+							volumes: manifest.disks.map((d) => volumeOf(d.target)),
+							oldVolumes: replacedDisks(),
+							oldDisksKept: p.keepOldDisks,
+							before,
+							after,
+						});
+					firmwareTouched = true;
 					await helper.call("vm.firmware.write", {
 						name: p.name,
 						uuid: p.uuid,
@@ -437,7 +567,6 @@ export function createVmRestoreJob(
 						...(firmware.nvram !== null ? { nvram: firmware.nvram } : {}),
 						...(firmware.tpm.length > 0 ? { tpm: firmware.tpm } : {}),
 					});
-					staged = true;
 				}
 				ctx.step(2, "done");
 
@@ -451,54 +580,159 @@ export function createVmRestoreJob(
 								disk.format,
 							);
 					});
-					await vm.defineXml(next, "replace");
-					switched = true;
+					// The old disks are written down where a restart finds them before the machine leaves them (see `jobs/old-disks.ts`).
+					if (ctx.dir && !p.keepOldDisks)
+						writeOldDisksNote(ctx.dir, {
+							box: p.box ?? "local",
+							machine: p.name,
+							uuid: p.uuid,
+							disks: replacedDisks(),
+						});
+					switchTried = true;
+					try {
+						await vm.defineXml(next, "replace");
+					} catch (error) {
+						// An answer that never came: the box is asked what the machine is defined on now, and the job goes on from there.
+						if (!(onBox && isAway(error))) throw error;
+						const now = await away(() => vm.dumpXml(p.name));
+						if (!created.some((v) => now.includes(v.volume))) throw error;
+					}
 				} else {
-					await vm.defineXml(newXml, "create");
+					left.note({ kind: "machine", name: p.name, uuid: p.uuid });
+					defineTried = true;
+					try {
+						await vm.defineXml(newXml, "create");
+					} catch (error) {
+						// The name was taken: that machine is someone else's.
+						if (error instanceof NeoError && error.code === "CONFLICT") {
+							left.clear({ kind: "machine", name: p.name });
+							throw error;
+						}
+						// An answer that never came: the machine is there when it has the UUID this job gave it.
+						if (!(onBox && isAway(error))) throw error;
+						const found = await away(() => vm.get(p.name));
+						if (found?.id !== p.uuid) throw error;
+					}
 					defined = true;
+					await left.mark({ kind: "machine", name: p.name }, vm);
 				}
-				if (staged) {
-					await helper.call("vm.firmware.write", {
-						name: p.name,
-						uuid: p.uuid,
-						step: "commit",
-					});
-					staged = false;
+				if (firmwareTouched) {
+					// Over a machine the old state is kept beside the new one until the restore is settled (a commit cannot be undone
+					// otherwise). A new machine has no old state: nothing is kept, and nothing after the commit can fail. A commit whose
+					// answer was lost is asked again: "nothing is staged" says it was done.
+					commitTried = true;
+					await away(() =>
+						helper
+							.call("vm.firmware.write", {
+								name: p.name,
+								uuid: p.uuid,
+								step: "commit",
+								// over a machine: only over the state read before the stage (a machine started meanwhile keeps its own)
+								...(overwrite ? { keep: true, expect: before } : {}),
+							})
+							.then(
+								() => undefined,
+								(error: unknown) => {
+									if (
+										error instanceof NeoError &&
+										error.code === "NOT_FOUND" &&
+										/Nothing is staged/.test(error.message)
+									)
+										return undefined;
+									throw error;
+								},
+							),
+					);
+					committed = true;
+					// nothing is kept for a new machine: the state is final
+					if (!overwrite && ctx.dir) dropFirmwarePending(ctx.dir);
 				}
 				ctx.step(3, "done");
 			} catch (error) {
-				// Undo, newest first. The old machine is as it was before: its definition and its disks were never touched.
+				// Undo, newest first, by what the box says is there. The old machine comes back as it was: its definition, its disks and
+				// its firmware state.
 				await rm(stage, { recursive: true, force: true }).catch(() => {});
-				if (staged)
-					await helper
-						.call("vm.firmware.write", {
+				const failed = (what: string) => (e: unknown) =>
+					ctx.log(`${what}: ${e instanceof Error ? e.message : "?"}`);
+				// True while the machine may still stand on the restored disks (the undo could not move it off them).
+				let onRestored = false;
+				if (overwrite && switchTried) {
+					// Is the machine on the restored disks now? The box is asked; it is put back when it is (and when the box cannot say).
+					const now = await away(() => vm.dumpXml(p.name)).catch(() => null);
+					if (now === null || created.some((v) => now.includes(v.volume)))
+						onRestored = await away(() => vm.defineXml(oldXml, "replace")).then(
+							() => false,
+							(e: unknown) => {
+								failed("the old definition could not be put back")(e);
+								return true;
+							},
+						);
+				}
+				// A machine this job defined: its answer may have been lost, so the box is asked whether it is there with this UUID.
+				let machineThere = defined;
+				if (!overwrite && !defined && defineTried)
+					machineThere = await away(() => vm.get(p.name)).then(
+						(found) => found?.id === p.uuid,
+						() => false,
+					);
+				if (machineThere)
+					onRestored = await away(() =>
+						vm.deleteMachine(p.name, { deleteDisks: true }),
+					)
+						.catch(goneIsDone)
+						.then(
+							() => {
+								left.clear({ kind: "machine", name: p.name });
+								return false;
+							},
+							(e: unknown) => {
+								failed("the new machine could not be removed")(e);
+								return true;
+							},
+						);
+				// The firmware state goes back to what it was, but only when the machine is off the restored disks: a machine that is
+				// still on them keeps the state that belongs to them, and the server finishes that by the facts (`recoverFirmware`).
+				// The owner is told when the machine is left with a state that is not the one of the disks it stands on (m-4).
+				let firmwareBehind = false;
+				if (firmwareTouched && onRestored) {
+					ctx.log(
+						"The UEFI and TPM state is left as it is: the machine is still on the restored disks",
+					);
+					firmwareBehind = !committed;
+				} else if (firmwareTouched)
+					// A commit that may have happened is put back (the kept copy replaces the committed state, but only while the live files
+					// are what the commit wrote); before it, only the staged files go: a kept copy of an earlier restore is never this job's.
+					await away(() =>
+						helper.call("vm.firmware.write", {
 							name: p.name,
 							uuid: p.uuid,
-							step: "revert",
-						})
-						.catch((e) =>
-							ctx.log(
-								`firmware revert failed: ${e instanceof Error ? e.message : "?"}`,
-							),
-						);
-				if (switched)
-					await vm
-						.defineXml(oldXml, "replace")
-						.catch((e) =>
-							ctx.log(
-								`the old definition could not be put back: ${e instanceof Error ? e.message : "?"}`,
-							),
-						);
-				if (defined)
-					await vm
-						.deleteMachine(p.name, { deleteDisks: true })
-						.catch((e) =>
-							ctx.log(
-								`the new machine could not be removed: ${e instanceof Error ? e.message : "?"}`,
-							),
-						);
+							...(commitTried
+								? { step: "revert" as const, expect: after, was: before }
+								: { step: "discard" as const }),
+						}),
+					).then(
+						() => {
+							if (ctx.dir) dropFirmwarePending(ctx.dir);
+						},
+						(e: unknown) => {
+							failed("the firmware state could not be put back")(e);
+							if (commitTried) firmwareBehind = true;
+						},
+					);
 				for (const v of created.reverse())
-					await vm.deleteVolume(v.pool as never, v.volume).catch(() => {});
+					await away(() => vm.deleteVolume(v.pool as never, v.volume)).then(
+						() => left.clear({ kind: "volume", pool: v.pool, name: v.volume }),
+						(e: unknown) =>
+							// already gone (the machine took its disks with it): nothing to leave over
+							e instanceof NeoError && e.code === "NOT_FOUND"
+								? left.clear({ kind: "volume", pool: v.pool, name: v.volume })
+								: failed(`the new disk ${v.volume} could not be removed`)(e),
+					);
+				if (firmwareBehind)
+					throw new NeoError(
+						error instanceof NeoError ? error.code : "INTERNAL",
+						`${error instanceof Error ? error.message : "The restore failed"}. Do not start ${p.name} yet: its UEFI and TPM state is not the one of the disks it is on; neo puts it right at its next check, and says on Home when it cannot`,
+					);
 				throw error;
 			}
 
@@ -514,12 +748,39 @@ export function createVmRestoreJob(
 					for (const d of replaced)
 						if (d.pool && d.volume)
 							await vm.deleteVolume(d.pool, d.volume).catch((e) => {
+								// stays in the pool: said in the result, so the server remembers it and the owner can remove it later
+								leftDisks.push({
+									pool: d.pool as string,
+									volume: d.volume as string,
+									why:
+										e instanceof NeoError && e.code === "CONFLICT"
+											? "another machine or a snapshot still uses it"
+											: "it could not be deleted",
+								});
 								warnings.push(
-									`The old disk ${d.volume} could not be deleted: ${e instanceof Error ? e.message : "?"}`,
+									`The old disk ${d.volume} could not be deleted and stays in the pool: ${e instanceof Error ? e.message : "?"}`,
 								);
 							});
 				}
 			}
+			// The restore is final: the kept copy of the old firmware state goes (it cannot be settled once the machine runs).
+			if (committed && overwrite)
+				await away(() =>
+					helper.call("vm.firmware.write", {
+						name: p.name,
+						uuid: p.uuid,
+						step: "settle",
+					}),
+				).then(
+					() => {
+						if (ctx.dir) dropFirmwarePending(ctx.dir);
+					},
+					// the note stays: neo clears it away later, and the next restore of this machine waits for that
+					(e: unknown) =>
+						warnings.push(
+							`The old UEFI and TPM state could not be cleared away yet; neo does it at its next check: ${e instanceof Error ? e.message : "?"}`,
+						),
+				);
 			if (p.startAfter) {
 				try {
 					await vm.power(p.name, "start");
@@ -529,11 +790,17 @@ export function createVmRestoreJob(
 					);
 				}
 			}
+			// All the work is done: nothing of this is left over, whatever happens to the process now.
+			if (!overwrite) left.clear({ kind: "machine", name: p.name });
+			for (const made of created)
+				left.clear({ kind: "volume", pool: made.pool, name: made.volume });
 			return {
 				name: p.name,
 				uuid: p.uuid,
+				box: p.box ?? "local",
 				firmware: firmware ? "restored" : "fresh",
 				...(kept.length > 0 ? { keptDisks: kept } : {}),
+				...(leftDisks.length > 0 ? { leftDisks } : {}),
 				...(warnings.length > 0 ? { warnings } : {}),
 			};
 		}
@@ -550,6 +817,7 @@ export function createVmRestoreJob(
 		target: (p) => p.name,
 		offline: true,
 		stopTimeoutSec: 300,
+		boxes: (p) => boxesOf(p),
 		async run(ctx: JobContext<VmRestoreParams>) {
 			const p = ctx.params;
 			if (!p.restic) {

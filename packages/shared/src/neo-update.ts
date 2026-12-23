@@ -3,6 +3,7 @@ import {
 	channelOf,
 	MAX_VERSION_CHARS,
 	PLAIN_VERSION,
+	RELEASE_VERSION_SHAPE,
 	releaseComment,
 	tarballName,
 } from "./release-version.js";
@@ -36,9 +37,7 @@ export const NEO_UPDATE = {
 } as const;
 
 /** The same shape the installer accepts for `VERSION` (stage 10): `<package version>-<short sha>`, maybe `-dirty`. */
-export const ReleaseVersion = z
-	.string()
-	.regex(/^[0-9A-Za-z][0-9A-Za-z._-]{0,79}$/);
+export const ReleaseVersion = z.string().regex(RELEASE_VERSION_SHAPE);
 export type ReleaseVersion = z.infer<typeof ReleaseVersion>;
 
 export const ReleaseArch = z.enum(["amd64", "arm64"]);

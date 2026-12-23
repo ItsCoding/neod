@@ -200,12 +200,13 @@ export function createSafetySnapshot(virsh: Virsh, domains: Domains): Methods {
 					};
 		},
 
-		async safetySnapshot(name, idIn) {
+		async safetySnapshot(name, idIn, opts) {
 			const id = runId(idIn);
 			assertDomainName(name);
 			const found = await look(name);
 			if (!found.ok) return conflict(found.reason);
 			const overlay = overlayName(found.disk.volume as string, id);
+			await opts?.claim?.([overlay]);
 			const specs = [
 				"--diskspec",
 				`${found.disk.target},snapshot=external,file=${POOL_DIRS["neo-vms"]}/${overlay}`,

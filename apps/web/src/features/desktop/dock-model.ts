@@ -1,4 +1,5 @@
 import type { AppRef } from "@neo/shared";
+import { navOf } from "@/features/native/app-navs";
 import { appKeyOf } from "@/features/native/nav-model";
 import { titleOf } from "@/pages";
 import { requestBrowserTab } from "./browser-launch";
@@ -167,9 +168,15 @@ export function magnifiedSize(
 	return Math.round(base + (max - base) * smooth);
 }
 
-/** A token that tells the windows of one multi-instance page app apart (short, lower case, what `/files` accepts). */
+/**
+ * A token that tells the windows of one multi-instance page app apart (short, lower case, what `/files` accepts). It starts
+ * with a letter: the router reads a search value of digits alone as a number, and the page would drop it. A later token
+ * sorts after an earlier one: the Terminal numbers its windows by that, the same after a reload.
+ */
 export function newInstance(): string {
-	return Math.random().toString(36).slice(2, 8);
+	// The time first (padded, so the tokens sort in the order they were made), then a few random characters.
+	const time = Date.now().toString(36).padStart(9, "0");
+	return `w${time}${Math.random().toString(36).slice(2, 5)}`;
 }
 
 /** Opens a window for an app, or focuses its existing one (single-instance apps). A page app with several windows (Files) always opens a new one. */
@@ -186,6 +193,29 @@ export function openApp(
 	// A page app opens the window of its start page: one window per page-table key (`launchKey`). "Open" from the Dock
 	// menu of a single-instance page app with no window does the same (it used to open an empty window).
 	if (app.launchHref !== undefined && app.single) {
+		// One Dock entry, several windows (Terminal): a launch brings the top window forward, "New window" adds one.
+		if (navOf(app.id)?.severalWindows && extra.href === undefined) {
+			const state = controller.store.getState();
+			const top = state.order.findLast(
+				(id) => state.windows[id]?.app === app.id,
+			);
+			if (top !== undefined && !extra.forceNew) {
+				controller.store.dispatch({ type: "focus", id: top });
+				return top;
+			}
+			if (top !== undefined) {
+				const href = `${app.launchHref}?instance=${newInstance()}`;
+				return controller.open({
+					app: app.id,
+					key: appKeyOf(href, "desktop") ?? app.id,
+					href,
+					title: app.title,
+					single: true,
+					size: app.defaultSize,
+					min: app.minSize,
+				});
+			}
+		}
 		return controller.open({
 			app: app.id,
 			key: app.launchKey ?? app.id,

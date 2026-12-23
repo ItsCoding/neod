@@ -14,39 +14,59 @@ import type { WizardState } from "@/features/docker/wizard/state";
 import { gitUrlError } from "@/features/docker/wizard/validate";
 import { trpcClient } from "@/lib/trpc";
 
-type DeployKey = { publicKey: string; fingerprint: string };
+type DeployKey = { draftId: string; publicKey: string; fingerprint: string };
 
 /** Git source of the wizard: URL, branch, compose path, deploy key, auto-deploy and the access test. */
 export function GitPanel({
 	git,
 	onChange,
+	onKeyAsked,
 }: {
 	git: WizardState["git"];
 	onChange: (patch: Partial<WizardState["git"]>) => void;
+	/** A key for this id was asked from the server: the wizard gives it up when the setup ends without it. */
+	onKeyAsked?: (draftId: string) => void;
 }) {
 	const features = useDockerFeatures();
 	const [key, setKey] = useState<DeployKey | null>(null);
 	const [keyError, setKeyError] = useState<string>();
-	const asked = useRef(false);
+	const asked = useRef<string | null>(null);
 	const urlProblem = gitUrlError(git.url);
+	const shown = key?.draftId === git.draftId ? key : null;
+	// What is true when an answer arrives, which may be after the owner typed on.
+	const latest = useRef({ git, onChange });
+	latest.current = { git, onChange };
 
-	const makeKey = async () => {
+	// The same id gives the same key, so coming back to this step shows the key the owner may already have added.
+	const fetchKey = async (draftId: string) => {
 		setKeyError(undefined);
+		onKeyAsked?.(draftId);
 		try {
-			const result = await trpcClient.stacks.git.deployKey.mutate({});
-			setKey({ publicKey: result.publicKey, fingerprint: result.fingerprint });
-			onChange({ test: { state: "idle" } });
+			const result = await trpcClient.stacks.git.deployKey.mutate({ draftId });
+			setKey({
+				draftId,
+				publicKey: result.publicKey,
+				fingerprint: result.fingerprint,
+			});
+			const now = latest.current;
+			if (now.git.draftId !== draftId || now.git.keyFp === result.fingerprint)
+				return;
+			// Another key than the one shown before (the server no longer had it): what the old one reached says nothing.
+			now.onChange({
+				keyFp: result.fingerprint,
+				...(now.git.keyFp ? { test: { state: "idle" as const } } : {}),
+			});
 		} catch (cause) {
 			setKeyError(messageOf(cause, "Could not create a deploy key."));
 		}
 	};
-	// biome-ignore lint/correctness/useExhaustiveDependencies: ask for the key once when the deploy key option is shown
+	// biome-ignore lint/correctness/useExhaustiveDependencies: ask once per id, when the deploy key option is shown
 	useEffect(() => {
-		if (git.auth === "deployKey" && !asked.current) {
-			asked.current = true;
-			void makeKey();
+		if (git.auth === "deployKey" && asked.current !== git.draftId) {
+			asked.current = git.draftId;
+			void fetchKey(git.draftId);
 		}
-	}, [git.auth]);
+	}, [git.auth, git.draftId]);
 
 	// `trust` (the fingerprints on screen) only ever comes from the click on "Trust this host key and test again"
 	const test = async (trust: string[] | null = null) => {
@@ -59,6 +79,7 @@ export function GitPanel({
 				branch: git.branch,
 				auth: git.auth,
 				allowLan: false,
+				...(git.auth === "deployKey" ? { draftId: git.draftId } : {}),
 				...(trust ? { trustHost: true, trustFingerprints: trust } : {}),
 			});
 			const error = result.error ?? "The repository did not accept the key.";
@@ -158,17 +179,22 @@ export function GitPanel({
 							size="sm"
 							variant="ghost"
 							icon="refresh"
-							onClick={() => void makeKey()}
+							onClick={() =>
+								onChange({
+									draftId: crypto.randomUUID(),
+									test: { state: "idle" },
+								})
+							}
 						>
 							Regenerate
 						</Button>
 					</div>
-					{key ? (
+					{shown ? (
 						<>
-							<CopyField value={key.publicKey} label="Public key" />
+							<CopyField value={shown.publicKey} label="Public key" />
 							<p className="help">
-								Fingerprint <span className="mono">{key.fingerprint}</span>. Add
-								the public key as a <b>read-only deploy key</b> in the
+								Fingerprint <span className="mono">{shown.fingerprint}</span>.
+								Add the public key as a <b>read-only deploy key</b> in the
 								repository (Settings, Deploy keys), then run “Test access”.
 							</p>
 						</>

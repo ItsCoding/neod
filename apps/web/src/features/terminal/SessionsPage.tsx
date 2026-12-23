@@ -1,11 +1,11 @@
-import type { TerminalSession } from "@neo/shared";
+import { isServerTarget, type TerminalSession } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { Icon } from "@/components/icons";
 import { NavLink, useGo } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog, Dialog } from "@/components/ui/dialog";
+import { Dialog } from "@/components/ui/dialog";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { Field, Input } from "@/components/ui/fields";
 import { PageHeader } from "@/components/ui/page-header";
@@ -17,10 +17,17 @@ import { trpcClient } from "@/lib/trpc";
 import { ContinueCard, continueCandidate } from "./ContinueCard";
 import { currentDevice } from "./device";
 import { groupSessions, isOffline, type SessionGroup } from "./groups";
-import { NewSessionDialog, nameError, targetsKey } from "./NewSessionDialog";
+import { NewSessionDialog, targetsKey } from "./NewSessionDialog";
+import { nameError } from "./names";
 import { useSessionList } from "./queries";
-import { attachedTo, attachmentsOf, SessionGroups } from "./SessionGroups";
+import { attachedTo, SessionGroups } from "./SessionGroups";
+import { useServers, useServersFeature } from "./servers/queries";
+import { lostTmux, noConnection, serverState } from "./servers/server-state";
+import { useSessionActions } from "./session-actions";
+import { useSessionTitles } from "./session-info";
 import { useTitleTabs } from "./TitleTabs";
+import { useTabMoves } from "./tab-moves";
+import { useTerminalWindow } from "./useTerminalWindow";
 import { WelcomeTiles } from "./WelcomeTiles";
 import "./sessions.css";
 
@@ -49,6 +56,7 @@ export function SessionsPage({
 	initialCommand?: string;
 }) {
 	const go = useGo();
+	const win = useTerminalWindow();
 	const toast = useToast();
 	const device = useMemo(() => currentDevice(), []);
 	const sessions = useSessionList();
@@ -57,9 +65,17 @@ export function SessionsPage({
 		queryFn: () => trpcClient.terminal.targets.list.query(),
 	});
 	const now = useNow();
+	const serversOn = useServersFeature();
+	const servers = useServers(
+		serversOn || !!sessions.data?.some((s) => isServerTarget(s.target)),
+	).data;
+	const reached = servers?.filter(
+		(s) => serverState(s, servers, now).condition === "reached",
+	).length;
 	const [renaming, setRenaming] = useState<TerminalSession>();
-	const [killing, setKilling] = useState<TerminalSession>();
-	const [forgetting, setForgetting] = useState<TerminalSession>();
+	const actions = useSessionActions(sessions.data);
+	const titleOf = useSessionTitles(sessions.data);
+	const moves = useTabMoves(sessions.data);
 
 	const list = sessions.data ?? [];
 	// A machine that cannot be asked cannot detach anything either.
@@ -68,7 +84,21 @@ export function SessionsPage({
 		isOffline(group) ? [] : group.sessions.filter(attachedTo),
 	);
 	const endedCount = list.filter((s) => s.state === "ended").length;
-	const candidate = continueCandidate(list, device);
+	// not one that a tab could not connect to: its row offers no Attach either
+	const candidate = continueCandidate(
+		list.filter((session) => {
+			const server = servers?.find((s) => s.id === session.target);
+			return (
+				!server ||
+				!noConnection(
+					serverState(server, servers ?? [], now),
+					lostTmux(server),
+					session.kept,
+				)
+			);
+		}),
+		device,
+	);
 	const labelOf = (target: string) =>
 		targets.data?.find((t) => t.id === target)?.label ?? target;
 	const fail = (error: unknown) => toast(reason(error), { kind: "error" });
@@ -83,57 +113,9 @@ export function SessionsPage({
 		device,
 		show: host?.kind === "window",
 	});
-	const subtitle = `${list.length} tmux session${list.length === 1 ? "" : "s"}${groups.length > 1 ? ` on ${groups.length} machines` : ""} · start on the PC, continue on the phone`;
-
-	const detach = (targetSessions: TerminalSession[]) => {
-		const calls = targetSessions.flatMap((s) =>
-			attachmentsOf(s).map((a) =>
-				trpcClient.terminal.sessions.detach.mutate({
-					id: s.id,
-					deviceId: a.device.id,
-				}),
-			),
-		);
-		void Promise.all(calls).then(
-			() =>
-				toast(
-					targetSessions.length === 1
-						? "Detached"
-						: `${targetSessions.length} sessions detached`,
-					{ kind: "success", sub: "They keep running on the host" },
-				),
-			(error: unknown) => toast(reason(error), { kind: "error" }),
-		);
-	};
-
-	// A refusal reaches the confirm dialog, which stays open and shows it.
-	const kill = async () => {
-		const session = killing;
-		if (!session) return;
-		await trpcClient.terminal.sessions.kill.mutate({ id: session.id });
-		toast("Session killed", { kind: "success" });
-	};
-
-	const forget = async () => {
-		const session = forgetting;
-		if (!session) return;
-		await trpcClient.terminal.sessions.remove.mutate({
-			id: session.id,
-			forget: session.state === "running",
-		});
-		toast(`Forgot “${session.name}”`, {
-			kind: "success",
-			sub: `If it still runs when ${labelOf(session.target)} is back, it reappears as “neo-${session.id}”`,
-		});
-	};
-
-	const remove = (session: TerminalSession) =>
-		void trpcClient.terminal.sessions.remove
-			.mutate({ id: session.id })
-			.then(
-				() => toast(`Removed “${session.name}”`, { kind: "success" }),
-				fail,
-			);
+	// a shell that neod keeps is no tmux session
+	const tmux = list.some((s) => s.kept) ? "" : "tmux ";
+	const subtitle = `${list.length} ${tmux}session${list.length === 1 ? "" : "s"}${groups.length > 1 ? ` on ${groups.length} machines` : ""} · start on the PC, continue on the phone`;
 
 	/** Removes the ended sessions of one machine, or of all of them. */
 	const clearEnded = (group?: SessionGroup) =>
@@ -161,7 +143,7 @@ export function SessionsPage({
 		? {
 				label: "Detach all",
 				icon: "log-out" as const,
-				onSelect: () => detach(attached),
+				onSelect: () => actions.detach(attached),
 			}
 		: undefined;
 	useScreen(
@@ -179,7 +161,7 @@ export function SessionsPage({
 										id: "new-session",
 										label: "New session",
 										icon: "plus" as const,
-										href: "/terminal/new",
+										href: win.href("/terminal/new"),
 									},
 								]
 							: []),
@@ -205,12 +187,24 @@ export function SessionsPage({
 						{ label: "Sessions" },
 					]}
 					primary={
-						<NavLink href="/terminal/new" className="btn btn-primary">
+						<NavLink
+							href={win.href("/terminal/new")}
+							className="btn btn-primary"
+						>
 							<Icon name="plus" size="sm" />
 							<span>New session</span>
 						</NavLink>
 					}
 					actions={[
+						...(serversOn
+							? [
+									{
+										label: "Servers",
+										icon: "server" as const,
+										onSelect: () => go(win.href("/terminal/servers")),
+									},
+								]
+							: []),
 						...(clearAll ? [clearAll] : []),
 						...(detachAll ? [detachAll] : []),
 					]}
@@ -218,6 +212,16 @@ export function SessionsPage({
 			)}
 			{hosted ? <WelcomeTiles groups={groups} device={device} /> : null}
 
+			{serversOn && hosted && servers ? (
+				<NavLink href={win.href("/terminal/servers")} className="trm-srv-row">
+					<Icon name="server" size="sm" />
+					<b>Servers</b>
+					<span className="dim">
+						{servers.length} saved · {reached} reached
+					</span>
+					<Icon name="chevron-right" size="sm" />
+				</NavLink>
+			) : null}
 			{sessions.isPending ? <Skeleton lines={4} /> : null}
 			{sessions.isError ? (
 				<Banner kind="error" title="Sessions could not be loaded">
@@ -229,6 +233,7 @@ export function SessionsPage({
 					{candidate ? (
 						<ContinueCard
 							session={candidate}
+							title={titleOf(candidate).full}
 							now={now}
 							targetLabel={labelOf(candidate.target)}
 						/>
@@ -238,12 +243,19 @@ export function SessionsPage({
 							groups={groups}
 							device={device}
 							now={now}
+							servers={servers}
 							handlers={{
 								onRename: setRenaming,
-								onDetach: (s) => detach([s]),
-								onKill: setKilling,
-								onForget: setForgetting,
-								onRemove: remove,
+								onOpen: (s) => go(win.href(`/terminal/${s.id}`)),
+								...(moves
+									? {
+											onOpenWindow: (s: TerminalSession) => moves.openNew(s.id),
+										}
+									: {}),
+								onDetach: (s) => actions.detach([s]),
+								onKill: actions.kill,
+								onForget: actions.forget,
+								onRemove: actions.remove,
 								onClearEnded: clearEnded,
 							}}
 						/>
@@ -253,7 +265,10 @@ export function SessionsPage({
 							title="No sessions yet"
 							text="Start one on the host or on a machine. It keeps running when you close the tab."
 							actions={
-								<NavLink href="/terminal/new" className="btn btn-primary">
+								<NavLink
+									href={win.href("/terminal/new")}
+									className="btn btn-primary"
+								>
 									<Icon name="plus" size="sm" />
 									<span>New session</span>
 								</NavLink>
@@ -304,8 +319,10 @@ export function SessionsPage({
 				initialTarget={initialTarget}
 				initialCwd={initialCwd}
 				initialCommand={initialCommand}
+				sessionHref={(id) => win.href(`/terminal/${id}`)}
+				addServerHref={win.href("/terminal/servers?add=true")}
 				onOpenChange={(open) => {
-					if (!open) go("/terminal/sessions");
+					if (!open) go(win.href("/terminal/sessions"));
 				}}
 			/>
 			{tabs.dialog}
@@ -313,49 +330,38 @@ export function SessionsPage({
 				<RenameDialog
 					key={renaming.id}
 					session={renaming}
+					title={titleOf(renaming).name}
 					onClose={() => setRenaming(undefined)}
 				/>
 			) : null}
-			<ConfirmDialog
-				open={killing !== undefined}
-				onOpenChange={(open) => {
-					if (!open) setKilling(undefined);
-				}}
-				title={`Kill “${killing?.name ?? ""}”?`}
-				message={`This ends tmux session neo-${killing?.id ?? ""} and everything running in it. Detaching keeps it running; killing cannot be undone.`}
-				confirmLabel="Kill session"
-				danger
-				onConfirm={kill}
-			/>
-			<ConfirmDialog
-				open={forgetting !== undefined}
-				onOpenChange={(open) => {
-					if (!open) setForgetting(undefined);
-				}}
-				title={`Forget “${forgetting?.name ?? ""}”?`}
-				message={`neod cannot reach ${labelOf(forgetting?.target ?? "")} now, so the session cannot be ended from here. It may still be running there. Forget only removes it from this list; nothing on the machine is stopped. If the machine comes back and the session still runs, it reappears in this list as “neo-${forgetting?.id ?? ""}”, without the name it has now.`}
-				confirmLabel="Forget session"
-				danger
-				onConfirm={forget}
-			/>
+			{actions.dialog}
 		</section>
 	);
 }
 
 function RenameDialog({
 	session,
+	title,
 	onClose,
 }: {
 	session: TerminalSession;
+	/** What it is called now; only another text is stored as the owner's name. */
+	title: string;
 	onClose: () => void;
 }) {
 	const toast = useToast();
-	const [name, setName] = useState(session.name);
+	// as it was when the dialog opened: what runs there may change the title meanwhile
+	const [before] = useState(title);
+	const [name, setName] = useState(before);
 	const [error, setError] = useState<string>();
 
 	const submit = (event: FormEvent) => {
 		event.preventDefault();
 		const next = name.trim();
+		if (next === before) {
+			onClose();
+			return;
+		}
 		const problem = nameError(next);
 		if (problem) {
 			setError(problem);

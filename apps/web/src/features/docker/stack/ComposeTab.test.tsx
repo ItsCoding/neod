@@ -141,6 +141,31 @@ describe("ComposeTab", () => {
 		expect(mocks.pullNow).toHaveBeenCalledWith({ name: "tracker" });
 	});
 
+	it("a pull that waits for approval does not say the latest was taken", async () => {
+		mocks.composeGet.mockResolvedValue(serverFile({ readOnly: true }));
+		mocks.pullNow.mockResolvedValue({ jobId: "job-pull", head: "abc1234" });
+		mocks.jobWatch.mockImplementation(
+			(_i: unknown, o: { onData: (v: unknown) => void }) => {
+				o.onData({
+					id: "job-pull",
+					state: "succeeded",
+					steps: [],
+					message: "",
+					result: { result: "needs-approval" },
+				});
+				return { unsubscribe: () => {} };
+			},
+		);
+		const user = userEvent.setup();
+		renderTab(TRACKER_DETAIL);
+		await editor();
+		await user.click(screen.getByRole("button", { name: "Pull latest" }));
+		expect(
+			await screen.findByText("tracker waits for your approval"),
+		).toBeTruthy();
+		expect(screen.queryByText("tracker pulled the latest from git")).toBeNull();
+	});
+
 	it("an edit shows up under Changes with the line counts", async () => {
 		const user = userEvent.setup();
 		renderTab();

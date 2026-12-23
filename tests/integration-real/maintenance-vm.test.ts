@@ -90,6 +90,9 @@ describe.skipIf(skipRealHost)("Maintenance against a real Debian VM", () => {
 				"[ -e /etc/apt/sources.list.d/debian.sources ] && mv /etc/apt/sources.list.d/debian.sources /root/neo-t-debian.sources.bak || true",
 				`echo 'deb [trusted=yes] file:${REPO} ./' > /etc/apt/sources.list.d/neo-t.list`,
 				"apt-get update >/dev/null",
+				// a test of the same shard may have installed the release: its own neo-apt-upgrade.service (stage 69) has the
+				// name of the VM's transient unit, and systemd-run refuses a name that has a unit file
+				"[ -e /etc/systemd/system/neo-apt-upgrade.service ] && mv /etc/systemd/system/neo-apt-upgrade.service /root/neo-t-apt-unit.bak && systemctl daemon-reload || true",
 			].join("\n"),
 		);
 		resetPackage();
@@ -181,6 +184,7 @@ describe.skipIf(skipRealHost)("Maintenance against a real Debian VM", () => {
 				`userdel -r ${JOURNAL_USER} >/dev/null 2>&1 || true`,
 				`rm -f /etc/sudoers.d/${PW_USER} /etc/sudoers.d/${JOURNAL_USER}`,
 				"systemctl reset-failed neo-apt-upgrade.service 2>/dev/null || true",
+				"[ -e /root/neo-t-apt-unit.bak ] && mv /root/neo-t-apt-unit.bak /etc/systemd/system/neo-apt-upgrade.service && systemctl daemon-reload || true",
 			].join("\n"),
 		);
 	});

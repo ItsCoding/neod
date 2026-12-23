@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	container,
+	copyTrpcWs,
 	install,
 	ok,
 	releaseTarball,
@@ -21,7 +22,7 @@ import {
 	sh,
 	skipRealHost,
 } from "./helpers.js";
-import { Api, setEnv, sleep, waitFor } from "./vm-api.js";
+import { Api, setEnv, waitFor } from "./vm-api.js";
 import { removeContractLeftovers, rootVirsh } from "./vm-host.js";
 
 // 2a.23: the whole phase 2a on a real host (the dev target: arm64, QEMU under TCG, no KVM, no AppArmor, no LAN bridge),
@@ -216,6 +217,7 @@ describe.skipIf(skipRealHost)("phase 2a end to end on the dev target", () => {
 				join(root, "tests", "integration-real", from),
 				`${container}:${to}`,
 			]);
+		copyTrpcWs(remote);
 		execFileSync("docker", ["cp", CACHED_ISO, `${container}:${ISO_FILE}`]);
 	}, 60 * 60_000);
 
@@ -557,27 +559,50 @@ describe.skipIf(skipRealHost)("phase 2a end to end on the dev target", () => {
 				() => watched(file).length > 0,
 				30_000,
 			);
+			const beforeRestart = watched(file).length;
 			sh("systemctl restart libvirtd");
 			await waitFor(
 				"libvirtd to answer",
 				() => rootVirsh(["list", "--all", "--name"]).status === 0,
 				60_000,
 			);
-			await sleep(5000);
+			// neo reconnects its event stream and then sends the machines again as a fresh snapshot (the resync); that is the
+			// moment from which a change has to reach the watch. (A blind sleep stood here before.)
+			await waitFor(
+				"the watch to resync after libvirtd restarted",
+				() =>
+					watched(file)
+						.slice(beforeRestart)
+						.some((line) => line.event.kind === "snapshot"),
+				90_000,
+			);
 			const before = watched(file).length;
 			power(ALPINE, "pause");
 			await waitState(ALPINE, "paused");
 			power(ALPINE, "resume");
 			await waitState(ALPINE, "running");
-			await waitFor(
-				"watch to report the changes after libvirtd restarted",
-				() => {
-					const after = watched(file).slice(before);
-					const states = statesOf(after, ALPINE);
-					return states.includes("paused") && states.at(-1) === "running";
-				},
-				60_000,
-			);
+			try {
+				await waitFor(
+					"watch to report the changes after libvirtd restarted",
+					() => {
+						const after = watched(file).slice(before);
+						const states = statesOf(after, ALPINE);
+						return states.includes("paused") && states.at(-1) === "running";
+					},
+					60_000,
+				);
+			} catch (error) {
+				// What a failure needs to be read from: did the client outlive the restart, and what did it hear.
+				const alive = run(["pgrep", "-f", "vm-e2e-client.mjs"]).status === 0;
+				const heard = watched(file)
+					.slice(before)
+					.map(
+						(line) => `${line.event.kind}:${statesOf([line], ALPINE).at(0)}`,
+					);
+				throw new Error(
+					`${error instanceof Error ? error.message : String(error)} (watch client ${alive ? "alive" : "gone"}; events after the resync: ${heard.join(" ") || "none"})`,
+				);
+			}
 		},
 		40 * 60_000,
 	);

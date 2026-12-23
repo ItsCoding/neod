@@ -184,6 +184,22 @@ describe("AttentionList", () => {
 		expect(within(row).getByRole("link", { name: /Open/ })).toBeTruthy();
 	});
 
+	it("a move that cannot finish by itself is the server's text and Open, with no button that settles it", () => {
+		const stuck: AttentionItem = {
+			id: "machine-move:11111111-2222-4333-8444-555555555555",
+			level: "warn",
+			title: "The move of mv-1 is not finished",
+			detail: "A box is away.",
+			href: "/machines",
+			action: "settle-move",
+		};
+		render(<AttentionList items={[stuck]} />);
+		expect(screen.getByText("The move of mv-1 is not finished")).toBeTruthy();
+		expect(screen.getByText("A box is away.")).toBeTruthy();
+		expect(screen.getByRole("link", { name: /Open/ })).toBeTruthy();
+		expect(screen.queryByRole("button")).toBeNull();
+	});
+
 	it("an item without a link has no Open button", () => {
 		render(<AttentionList items={[{ ...error, href: null }]} />);
 		expect(screen.queryByRole("link", { name: /Open/ })).toBeNull();

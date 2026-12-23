@@ -149,6 +149,7 @@
 	font-size: 12.5px;
 }
 .nv-i:focus-visible,
+.nv-hm:focus-visible,
 .nv-h .btn-i:focus-visible {
 	outline: 2px solid var(--accent);
 	outline-offset: -2px;
@@ -181,6 +182,11 @@
 	color: var(--fg-3);
 	overflow: hidden;
 	text-overflow: ellipsis;
+}
+.nv-tag {
+	flex: none;
+	font-size: 11px;
+	color: var(--fg-3);
 }
 .nv-trail {
 	flex: none;

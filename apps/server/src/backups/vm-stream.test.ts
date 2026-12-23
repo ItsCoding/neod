@@ -3,7 +3,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
-import type { VolumeStream } from "@neo/host";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { StreamSetup } from "./browse/stream.js";
 import { FakeRestic, IMAGE } from "./docker/mock-restic.js";
@@ -43,62 +42,50 @@ const setup = (): StreamSetup => ({
 	jobId: "abcdefghijkl",
 });
 
-interface FakeSource extends VolumeStream {
-	killed: boolean;
+interface FakeSource {
+	bytes: number;
+	stream: PassThrough;
+	readonly killed: boolean;
 }
 
 /**
- * What virsh does: pieces of `data` on stdout, then an exit. `mode`: `ok` exits 0 after the last byte, `fail` writes `failAt`
- * bytes and exits 1, `hang` writes `failAt` bytes and then neither ends nor fails (until it is killed).
+ * What `readVolume` gives: pieces of `data`, then the end. `mode`: `ok` ends after the last byte, `fail` writes `failAt` bytes and
+ * breaks, `hang` writes `failAt` bytes and then neither ends nor fails (until it is destroyed). `bytes` is what it says it carries.
  */
 function source(
 	data: Buffer,
 	mode: "ok" | "fail" | "hang" = "ok",
 	failAt = 0,
+	bytes = data.length,
 ): FakeSource {
-	const stdout = new PassThrough();
-	let resolve!: () => void;
-	let reject!: (error: Error) => void;
-	const done = new Promise<void>((res, rej) => {
-		resolve = res;
-		reject = rej;
-	});
-	done.catch(() => {});
-	const self: FakeSource = {
-		stdout,
-		done,
-		killed: false,
-		kill() {
-			if (self.killed) return;
-			self.killed = true;
-			stdout.destroy();
-			reject(new Error("stopped"));
-		},
-	};
+	const stream = new PassThrough();
+	stream.on("error", () => {});
 	const limit = mode === "ok" ? data.length : failAt;
 	void (async () => {
-		for (let at = 0; at < limit && !self.killed; at += 65_536) {
+		for (let at = 0; at < limit && !stream.destroyed; at += 65_536) {
 			const piece = data.subarray(at, Math.min(at + 65_536, limit));
-			if (!stdout.write(piece))
-				await new Promise((r) => stdout.once("drain", r));
+			if (!stream.write(piece))
+				await new Promise((r) => {
+					stream.once("drain", r);
+					stream.once("close", r);
+				});
 		}
-		if (self.killed || mode === "hang") return;
-		stdout.end();
-		if (mode === "ok") resolve();
-		else
-			reject(
-				Object.assign(new Error("cannot receive data from volume x"), {
-					code: "INTERNAL",
-				}),
-			);
+		if (stream.destroyed || mode === "hang") return;
+		if (mode === "ok") stream.end();
+		else stream.destroy(new Error("cannot receive data from volume x"));
 	})();
-	return self;
+	return {
+		bytes,
+		stream,
+		get killed() {
+			return stream.destroyed;
+		},
+	};
 }
 
 const base = (over: Partial<Parameters<typeof streamDiskToRestic>[0]> = {}) =>
 	({
 		setup: setup(),
-		expectedBytes: 0,
 		filename: "vda.qcow2",
 		tags: [
 			"vm:6b1f0c2e-3d5a-4f6b-9a0e-1c2d3e4f5a61",
@@ -113,9 +100,7 @@ const base = (over: Partial<Parameters<typeof streamDiskToRestic>[0]> = {}) =>
 describe("streamDiskToRestic", () => {
 	test("3 MiB become one snapshot whose dump gives the same bytes, with the right hash, count, tags and argv", async () => {
 		const data = bytesOf(3 * MIB);
-		const out = await streamDiskToRestic(
-			base({ source: source(data), expectedBytes: data.length }),
-		);
+		const out = await streamDiskToRestic(base({ source: source(data) }));
 		expect(out.bytes).toBe(data.length);
 		expect(out.sha256).toBe(sha(data));
 		expect(out.snapshotId).toMatch(/^[0-9a-f]{64}$/);
@@ -136,7 +121,7 @@ describe("streamDiskToRestic", () => {
 		);
 		expect(call?.args).toContain("--retry-lock");
 		expect(call?.args).not.toContain("--no-lock");
-		expect(call?.spec.stdin).toBe(true);
+		expect(restic.streams[0]?.stdin).toBe(true);
 		// the repository is writable for a backup
 		expect(call?.spec.mounts.find((m) => m.target === "/repo")?.readOnly).toBe(
 			false,
@@ -167,9 +152,9 @@ describe("streamDiskToRestic", () => {
 	test("a source that fails after 1 MiB rejects with its message; restic is killed with no end of input and no snapshot", async () => {
 		const data = bytesOf(3 * MIB);
 		const src = source(data, "fail", MIB);
-		await expect(
-			streamDiskToRestic(base({ source: src, expectedBytes: data.length })),
-		).rejects.toThrow("cannot receive data from volume x");
+		await expect(streamDiskToRestic(base({ source: src }))).rejects.toThrow(
+			"cannot receive data from volume x",
+		);
 		expect(restic.stdinBackups).toHaveLength(1);
 		expect(restic.stdinBackups[0]).toMatchObject({ eof: false, killed: true });
 		expect(restic.repo?.snapshots).toEqual([]);
@@ -178,10 +163,8 @@ describe("streamDiskToRestic", () => {
 
 	test("a source that ends cleanly but short: 'read short', restic killed, no snapshot", async () => {
 		const data = bytesOf(2 * MIB);
-		const src = source(data);
-		await expect(
-			streamDiskToRestic(base({ source: src, expectedBytes: data.length + 1 })),
-		).rejects.toThrow(
+		const src = source(data, "ok", 0, data.length + 1);
+		await expect(streamDiskToRestic(base({ source: src }))).rejects.toThrow(
 			`The disk vda.qcow2 was read short (${data.length} of ${data.length + 1} bytes); nothing was kept`,
 		);
 		expect(restic.stdinBackups[0]).toMatchObject({ eof: false, killed: true });
@@ -193,7 +176,7 @@ describe("streamDiskToRestic", () => {
 		const data = bytesOf(MIB);
 		await expect(
 			streamDiskToRestic(
-				base({ source: source(data), expectedBytes: data.length - 1 }),
+				base({ source: source(data, "ok", 0, data.length - 1) }),
 			),
 		).rejects.toThrow(/delivered .* nothing was kept/);
 		expect(restic.repo?.snapshots).toEqual([]);
@@ -206,7 +189,6 @@ describe("streamDiskToRestic", () => {
 		const result = streamDiskToRestic(
 			base({
 				source: src,
-				expectedBytes: data.length,
 				signal: controller.signal,
 			}),
 		);
@@ -224,9 +206,7 @@ describe("streamDiskToRestic", () => {
 		const controller = new AbortController();
 		controller.abort();
 		await expect(
-			streamDiskToRestic(
-				base({ source: src, expectedBytes: MIB, signal: controller.signal }),
-			),
+			streamDiskToRestic(base({ source: src, signal: controller.signal })),
 		).rejects.toBeInstanceOf(Error);
 		expect(src.killed).toBe(true);
 		expect(restic.calls).toEqual([]);
@@ -237,16 +217,16 @@ describe("streamDiskToRestic", () => {
 			"unable to create lock in backend: repository is already locked exclusively by PID 12";
 		const data = bytesOf(3 * MIB);
 		const src = source(data, "hang", MIB);
-		await expect(
-			streamDiskToRestic(base({ source: src, expectedBytes: data.length })),
-		).rejects.toThrow(/repository is already locked/);
+		await expect(streamDiskToRestic(base({ source: src }))).rejects.toThrow(
+			/repository is already locked/,
+		);
 		expect(src.killed).toBe(true);
 		expect(restic.repo?.snapshots).toEqual([]);
 	});
 
 	test("a wrong password never shows in the error", async () => {
 		const wrong = {
-			...base({ source: source(bytesOf(MIB)), expectedBytes: MIB }),
+			...base({ source: source(bytesOf(MIB)) }),
 		};
 		wrong.setup = { ...wrong.setup, password: "w".repeat(43) };
 		const error = await streamDiskToRestic(wrong).catch((e: Error) => e);
@@ -268,7 +248,7 @@ describe("streamDiskToRestic", () => {
 		async (filename) => {
 			const src = source(bytesOf(MIB));
 			await expect(
-				streamDiskToRestic(base({ source: src, expectedBytes: MIB, filename })),
+				streamDiskToRestic(base({ source: src, filename })),
 			).rejects.toMatchObject({ code: "INVALID" });
 			expect(src.killed).toBe(true);
 			expect(restic.calls).toEqual([]);
@@ -281,7 +261,6 @@ describe("streamDiskToRestic", () => {
 				streamDiskToRestic(
 					base({
 						source: source(bytesOf(MIB)),
-						expectedBytes: MIB,
 						tags: [tag],
 					}),
 				),
@@ -296,7 +275,6 @@ describe("streamDiskToRestic", () => {
 		await streamDiskToRestic(
 			base({
 				source: source(data),
-				expectedBytes: data.length,
 				onBytes: (b) => seen.push(b),
 			}),
 		);
@@ -306,9 +284,7 @@ describe("streamDiskToRestic", () => {
 
 describe("streamDiskFromRestic", () => {
 	async function stored(data: Buffer) {
-		const out = await streamDiskToRestic(
-			base({ source: source(data), expectedBytes: data.length }),
-		);
+		const out = await streamDiskToRestic(base({ source: source(data) }));
 		return out.snapshotId;
 	}
 	const collect = () => {

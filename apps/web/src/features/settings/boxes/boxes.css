@@ -1,0 +1,427 @@
+/* Settings > Boxes: the card of a box, the facts, the add card and the steps of adding one. The colour of a box is in
+   components/box-chip.css. Classes start with bx-. */
+
+.bx-box {
+	overflow: hidden;
+}
+
+.bx-box + .bx-box {
+	margin-top: 16px;
+}
+
+.bx-box-h {
+	display: flex;
+	align-items: center;
+	gap: 14px;
+	padding: 14px 16px;
+	flex-wrap: wrap;
+}
+
+.bx-box-h .name-2 {
+	flex: 1 1 200px;
+}
+
+.bx-box-h .name-2 b {
+	font-size: 16px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+}
+
+.bx-box-h .name-2 span {
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+
+.bx-box-t {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+}
+
+.bx-facts {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	margin: 0;
+	border-top: 1px solid var(--line);
+}
+
+.bx-fact {
+	padding: 12px 16px;
+	min-width: 0;
+	border-right: 1px solid var(--line);
+}
+
+.bx-fact:last-child {
+	border-right: 0;
+}
+
+.bx-fact dt {
+	font-size: 11.5px;
+	color: var(--fg-3);
+	margin-bottom: 3px;
+}
+
+.bx-fact dd {
+	margin: 0;
+	font-size: 13.5px;
+	font-weight: 500;
+	overflow-wrap: anywhere;
+}
+
+.bx-fact dd small {
+	display: block;
+	font-size: 12px;
+	font-weight: 400;
+	color: var(--fg-2);
+	margin-top: 1px;
+}
+
+.bx-fact .progress {
+	margin-top: 7px;
+}
+
+.bx-box.is-off .bx-fact dd {
+	color: var(--fg-2);
+}
+
+/* The terminal switch of a box: a settings row between the facts and the buttons. */
+.bx-term {
+	padding: 4px 16px 12px;
+}
+
+.bx-term .bx-acts-why {
+	display: block;
+	margin-top: 4px;
+}
+
+.bx-acts {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	flex-wrap: wrap;
+	padding: 12px 16px;
+	border-top: 1px solid var(--line);
+	background: var(--surface-2);
+}
+
+.bx-acts .sp {
+	flex: 1;
+}
+
+.bx-acts .t12,
+.bx-acts-why {
+	color: var(--fg-2);
+}
+
+.bx-acts-why {
+	flex-basis: 100%;
+	font-size: 12px;
+	margin-top: -2px;
+}
+
+.bx-box .banner {
+	margin: 0 16px 14px;
+}
+
+.bx-add {
+	display: flex;
+	gap: 16px;
+	align-items: flex-start;
+	flex-wrap: wrap;
+}
+
+.bx-add .t {
+	flex: 1 1 320px;
+	min-width: 0;
+}
+
+.bx-add h3 {
+	font-size: 14.5px;
+	font-weight: 600;
+	letter-spacing: -0.01em;
+}
+
+.bx-add p {
+	color: var(--fg-2);
+	font-size: 13px;
+	margin-top: 4px;
+	line-height: 1.5;
+	max-width: 560px;
+}
+
+.bx-needs {
+	display: grid;
+	gap: 4px;
+	margin: 10px 0 0;
+	padding: 0;
+	list-style: none;
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+
+.bx-needs li {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.bx-needs .i {
+	color: var(--fg-3);
+	width: 14px;
+	height: 14px;
+}
+
+/* Adding a box: the steps, the colour swatches, the command and what happens while the box calls in. */
+.bx-steps3 {
+	margin: 0 -4px;
+}
+
+.bx-steps3 .dlg-steps {
+	padding: 0 0 14px;
+}
+
+.bx-sw {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px;
+}
+
+.bx-sw label {
+	position: relative;
+	display: grid;
+	place-items: center;
+	width: 32px;
+	height: 32px;
+	border-radius: 50%;
+	background: var(--bx);
+	cursor: pointer;
+	box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+}
+
+.bx-sw input {
+	position: absolute;
+	opacity: 0;
+	inset: 0;
+	margin: 0;
+	cursor: pointer;
+}
+
+.bx-sw label:has(input:checked) {
+	box-shadow:
+		inset 0 0 0 1px rgba(0, 0, 0, 0.25),
+		0 0 0 2px var(--bg),
+		0 0 0 4px var(--fg);
+}
+
+.bx-sw label:has(input:focus-visible) {
+	outline: 2px solid var(--accent);
+	outline-offset: 5px;
+}
+
+.bx-sw label .i {
+	width: 16px;
+	height: 16px;
+	color: #000;
+	opacity: 0;
+	stroke-width: 2.4;
+	pointer-events: none;
+}
+
+.bx-sw label:has(input:checked) .i {
+	opacity: 1;
+}
+
+.bx-cmd {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-md);
+	background: var(--code-bg);
+	padding: 6px 6px 6px 0;
+}
+
+.bx-cmd code {
+	flex: 1;
+	min-width: 0;
+	display: block;
+	padding: 6px 4px 6px 14px;
+	font-size: 12.5px;
+	line-height: 1.6;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	color: var(--fg);
+	user-select: all;
+}
+
+.bx-cmd .btn {
+	flex: none;
+}
+
+.bx-wait {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 12px 14px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--surface-2);
+	font-size: 13px;
+	flex-wrap: wrap;
+}
+
+.bx-wait .grow {
+	flex: 1;
+	min-width: 160px;
+}
+
+.bx-wait .i.spin {
+	color: var(--accent);
+}
+
+.bx-wait .dim {
+	color: var(--fg-2);
+}
+
+.bx-todo {
+	display: grid;
+	gap: 10px;
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+
+.bx-todo li {
+	display: flex;
+	gap: 10px;
+	align-items: flex-start;
+	font-size: 13px;
+}
+
+.bx-todo .i {
+	margin-top: 2px;
+	flex: none;
+}
+
+.bx-todo li.is-wait {
+	color: var(--fg-3);
+}
+
+.bx-todo li.is-ok .i {
+	color: var(--ok);
+}
+
+.bx-todo li.is-run .i {
+	color: var(--accent);
+}
+
+.bx-todo li small {
+	display: block;
+	color: var(--fg-3);
+	font-size: 12px;
+}
+
+.bx-ol {
+	display: grid;
+	gap: 8px;
+	margin: 14px 0;
+	padding-left: 20px;
+	list-style: decimal;
+	color: var(--fg-2);
+	font-size: 13px;
+}
+
+.bx-ol li::marker {
+	color: var(--fg-3);
+}
+
+.bx-summary {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 0;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	overflow: hidden;
+	margin: 14px 0;
+}
+
+.bx-summary > div {
+	padding: 10px 14px;
+	border-bottom: 1px solid var(--line);
+	min-width: 0;
+}
+
+.bx-summary > div:nth-child(odd) {
+	border-right: 1px solid var(--line);
+}
+
+.bx-summary > div:nth-last-child(-n + 2) {
+	border-bottom: 0;
+}
+
+.bx-summary dt {
+	font-size: 11.5px;
+	color: var(--fg-3);
+}
+
+.bx-summary dd {
+	margin: 0;
+	font-size: 13px;
+	font-weight: 500;
+}
+
+/* The same rules as the panel's: from the app container (a window) or the viewport (the phone). */
+@container app (max-width: 760px) {
+	.bx-facts {
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+	}
+
+	.bx-fact:nth-child(2) {
+		border-right: 0;
+	}
+
+	.bx-fact:nth-child(n + 3) {
+		border-top: 1px solid var(--line);
+	}
+}
+
+@container app (max-width: 520px) {
+	.bx-summary {
+		grid-template-columns: minmax(0, 1fr);
+	}
+
+	.bx-summary > div:nth-child(odd) {
+		border-right: 0;
+	}
+
+	.bx-summary > div:nth-last-child(2) {
+		border-bottom: 1px solid var(--line);
+	}
+}
+
+@media (max-width: 719.98px) {
+	.bx-fact dd {
+		font-size: 13px;
+	}
+
+	.bx-box-h {
+		padding: 12px 14px;
+	}
+
+	.bx-acts .btn {
+		flex: 1 1 auto;
+	}
+
+	.bx-acts .sp {
+		display: none;
+	}
+
+	.bx-cmd code {
+		font-size: 12px;
+	}
+
+	.set .sh {
+		margin-top: 20px;
+	}
+}

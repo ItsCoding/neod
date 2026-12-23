@@ -2,6 +2,7 @@
 # Installs or upgrades neo on this host. Run as root from the extracted release tarball:
 #   sudo bash install/install.sh [--bind ADDR] [--port N] [--login-user NAME] [--allow-tcg] [--no-virtio-win] [--virtio-win-iso PATH] [--no-tailscale] [--skip-gateway] [--no-nas] [--nic NAME] [--skip-bridge] [--confirm-seconds N]
 #     [--no-docker] [--no-cloudflared] [--no-netflows] [--netflows] [--docker-pool CIDR] [--docker-proxy-subnet CIDR] [--docker-lan-subnet CIDR] [--yes]
+#     [--role panel|worker] [--agent-keys FILE] [--release-archive FILE]
 # Every stage in stages/ runs in file name order and is safe to run again.
 # shellcheck disable=SC2034  # the variables below are read by the sourced stages
 set -euo pipefail
@@ -33,9 +34,14 @@ NETFLOWS_FORCE=0
 DOCKER_POOL_ARG=
 DOCKER_PROXY_ARG=
 DOCKER_LAN_ARG=
+# The worker role (second box): --role worker installs the slim role, --agent-keys names the file with box 1's keys (see
+# neo_agent_keys_read in lib.sh), --release-archive the tarball this tree was unpacked from (stage 40 keeps it as the packed copy).
+ROLE_ARG=
+AGENT_KEYS_FILE=
+RELEASE_ARCHIVE=
 
 usage() {
-	echo "Usage: install.sh [--bind ADDR] [--port N] [--login-user NAME] [--allow-tcg] [--no-virtio-win] [--virtio-win-iso PATH] [--no-tailscale] [--skip-gateway] [--no-nas] [--nic NAME] [--skip-bridge] [--confirm-seconds N] [--no-docker] [--no-cloudflared] [--no-netflows] [--netflows] [--docker-pool CIDR] [--docker-proxy-subnet CIDR] [--docker-lan-subnet CIDR] [--yes]" >&2
+	echo "Usage: install.sh [--bind ADDR] [--port N] [--login-user NAME] [--allow-tcg] [--no-virtio-win] [--virtio-win-iso PATH] [--no-tailscale] [--skip-gateway] [--no-nas] [--nic NAME] [--skip-bridge] [--confirm-seconds N] [--no-docker] [--no-cloudflared] [--no-netflows] [--netflows] [--docker-pool CIDR] [--docker-proxy-subnet CIDR] [--docker-lan-subnet CIDR] [--yes] [--role panel|worker] [--agent-keys FILE] [--release-archive FILE]" >&2
 	exit 2
 }
 
@@ -61,6 +67,9 @@ while [ $# -gt 0 ]; do
 	--docker-proxy-subnet) DOCKER_PROXY_ARG="${2:-}"; shift 2 || usage ;;
 	--docker-lan-subnet) DOCKER_LAN_ARG="${2:-}"; shift 2 || usage ;;
 	--yes) ASSUME_YES=1; shift ;;
+	--role) ROLE_ARG="${2:-}"; shift 2 || usage ;;
+	--agent-keys) AGENT_KEYS_FILE="${2:-}"; shift 2 || usage ;;
+	--release-archive) RELEASE_ARCHIVE="${2:-}"; shift 2 || usage ;;
 	*) usage ;;
 	esac
 done
@@ -78,6 +87,21 @@ is_ip_literal "$BIND" || die "--bind must be an IPv4 or IPv6 address (0.0.0.0 an
 	|| die "--docker-proxy-subnet must be an IPv4 network such as $NEO_DOCKER_PROXY_DEFAULT, got: $DOCKER_PROXY_ARG"
 [ -z "$DOCKER_LAN_ARG" ] || cidr_valid "$DOCKER_LAN_ARG" \
 	|| die "--docker-lan-subnet must be an IPv4 network such as $NEO_DOCKER_LAN_DEFAULT, got: $DOCKER_LAN_ARG"
+
+# The role of this host (neo_role_resolve stops a conflict with the recorded one) and what a worker needs from box 1: before any stage.
+neo_role_resolve "$ROLE_ARG"
+neo_worker_docker_choice "$HERE"
+if neo_is_worker; then
+	if [ -n "$AGENT_KEYS_FILE" ]; then
+		neo_agent_keys_read "$AGENT_KEYS_FILE"
+	else
+		[ -s "$NEO_AGENT_KEYS" ] || die "--role worker needs --agent-keys FILE on the first install (box 1's address and keys)"
+	fi
+else
+	[ -z "$AGENT_KEYS_FILE" ] || die "--agent-keys only goes with --role worker"
+fi
+[ -z "$RELEASE_ARCHIVE" ] || { [[ "$RELEASE_ARCHIVE" == /* ]] && [ -f "$RELEASE_ARCHIVE" ] && [ -r "$RELEASE_ARCHIVE" ]; } \
+	|| die "--release-archive needs the absolute path of a readable file, got: $RELEASE_ARCHIVE"
 
 # A local copy of the virtio-win driver ISO (a copy the owner already checked, see install/tools/virtio-win-crosscheck.sh)
 # must be the pinned file: it is hashed here, before any stage changes anything, and again on the copy the stage installs.
@@ -139,13 +163,21 @@ show_secrets() {
 trap show_secrets EXIT
 
 for stage in "$HERE"/stages/*.sh; do
+	# A worker runs a short list of stages, every other host all but 59 (neo_stage_runs); a panel does not mention the one it leaves out.
+	if ! neo_stage_runs "$stage"; then
+		if neo_is_worker; then log "stage $(basename "$stage" .sh) skipped (worker role)"; fi
+		continue
+	fi
 	log "stage $(basename "$stage" .sh)"
 	# shellcheck source=/dev/null
 	. "$stage"
 done
 
 # ~/.neo/deploy keeps the last three deploys by hand, ~/.neo/logs drops logs older than 30 days (stage 73; as the login user).
-files_home_tidy "$RELEASE_SRC"
+# A worker does not run stage 73, so the function is not defined there: call it only when the stage ran.
+if neo_stage_runs 73; then
+	files_home_tidy "$RELEASE_SRC"
+fi
 
 log "checking the installation"
 bash "$HERE/verify.sh"

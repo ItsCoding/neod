@@ -1,0 +1,34 @@
+# dmidecode 3.6
+Getting SMBIOS data from sysfs.
+SMBIOS 3.3.0 present.
+
+Handle 0x0010, DMI type 17, 40 bytes
+Memory Device
+	Array Handle: 0x000F
+	Total Width: 64 bits
+	Data Width: 64 bits
+	Size: 16 GB
+	Form Factor: SODIMM
+	Locator: Controller0-ChannelA-DIMM0
+	Type: DDR4
+	Speed: 3200 MT/s
+	Configured Memory Speed: 2933 MT/s
+
+Handle 0x0011, DMI type 17, 40 bytes
+Memory Device
+	Array Handle: 0x000F
+	Size: 16 GB
+	Form Factor: SODIMM
+	Locator: Controller1-ChannelA-DIMM0
+	Type: DDR4
+	Speed: 3200 MT/s
+	Configured Memory Speed: 2933 MT/s
+
+Handle 0x0012, DMI type 17, 40 bytes
+Memory Device
+	Array Handle: 0x000F
+	Size: No Module Installed
+	Form Factor: Unknown
+	Locator: Controller1-ChannelB-DIMM0
+	Type: Unknown
+	Speed: Unknown

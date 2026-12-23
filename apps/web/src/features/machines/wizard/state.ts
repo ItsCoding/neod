@@ -1,4 +1,5 @@
 import {
+	type BoxId,
 	type CreateMachineInput,
 	type DiskBus,
 	type IsoImage,
@@ -24,6 +25,8 @@ export type WizardState = {
 	network: "bridge" | "nat";
 	mac: string;
 	startAfter: boolean;
+	/** The box the machine is made on: `local` is this one. The Where step sets it (only with a second box). */
+	box: BoxId;
 };
 
 /** Smart defaults per guest OS, from the click dummy's OS table. */
@@ -147,13 +150,20 @@ export function initialState(input: {
 		network: input.bridged || !input.natAvailable ? "bridge" : "nat",
 		mac: "",
 		startAfter: true,
+		// a clone is made on the box of its source (the server refuses any other)
+		box: from?.box ?? "local",
 	};
 }
 
-/** Steps shown for a source: a clone keeps the guest OS of its machine, so that step is left out. */
-export function stepsFor(source: Source): Step[] {
-	return source === "clone"
-		? ["source", "hardware", "disk", "network", "review"]
+/**
+ * Steps shown for a source: a clone keeps the guest OS of its machine, so that step is left out. With a second box the Where step
+ * comes after Disk; a clone has none, because the copy never leaves the box of its source.
+ */
+export function stepsFor(source: Source, twoBoxes = false): Step[] {
+	if (source === "clone")
+		return ["source", "hardware", "disk", "network", "review"];
+	return twoBoxes
+		? ["source", "os", "hardware", "disk", "where", "network", "review"]
 		: ["source", "os", "hardware", "disk", "network", "review"];
 }
 
@@ -176,6 +186,8 @@ export function toCreateInput(
 				: ({ kind: "nat" } as const),
 		startAfter: state.startAfter,
 		...(state.mac ? { mac: state.mac.toLowerCase() } : {}),
+		// only a machine for another box names it: this box is what the server takes when none is said
+		...(state.box !== "local" ? { box: state.box } : {}),
 	};
 	if (state.source === "clone") {
 		return { ...base, source: { kind: "clone", from: state.cloneOf ?? "" } };

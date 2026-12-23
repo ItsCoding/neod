@@ -12,6 +12,10 @@ export interface RevisionOutcome {
 	riskKeys?: string[];
 	overrideText?: string | null;
 	commit?: string | null;
+	/** The files the deploy saved (an inline stack's snapshot): written with the result, as they were when the snapshot ended. */
+	filesCommit?: string | null;
+	filesChanged?: RevisionRow["filesChanged"];
+	filesNote?: string | null;
 }
 
 /**
@@ -27,7 +31,7 @@ export function finishRevision(
 	now: number,
 ): boolean {
 	const current = store.revision(stack.id, rev);
-	if (!current || current.result !== "running") return false;
+	if (current?.result !== "running") return false;
 	store.updateRevision(stack.id, rev, {
 		result: outcome.result,
 		note: outcome.note ?? null,
@@ -44,6 +48,15 @@ export function finishRevision(
 			? { overrideText: outcome.overrideText }
 			: {}),
 		...(outcome.commit !== undefined ? { commit: outcome.commit } : {}),
+		...(outcome.filesCommit !== undefined
+			? { filesCommit: outcome.filesCommit }
+			: {}),
+		...(outcome.filesChanged !== undefined
+			? { filesChanged: outcome.filesChanged }
+			: {}),
+		...(outcome.filesNote !== undefined
+			? { filesNote: outcome.filesNote }
+			: {}),
 	});
 	if (outcome.result === "succeeded")
 		store.update(stack.id, { deployedRev: rev, approval: null }, now);
@@ -81,6 +94,18 @@ function outcomeOfResult(result: JobView["result"]): RevisionOutcome | null {
 		...(typeof result.durationMs === "number"
 			? { durationMs: result.durationMs }
 			: {}),
+		// what a job that ran apart has to say beyond the digests: the commit a git stack deployed and the saved files
+		...(typeof result.commit === "string" ? { commit: result.commit } : {}),
+		...(typeof result.filesCommit === "string"
+			? {
+					filesCommit: result.filesCommit,
+					filesChanged: (result.filesChanged ??
+						null) as RevisionRow["filesChanged"],
+					filesNote: null,
+				}
+			: typeof result.filesNote === "string"
+				? { filesNote: result.filesNote }
+				: {}),
 	};
 }
 
@@ -139,4 +164,28 @@ export function pinsOf(images: RevisionRow["images"]): Record<string, string> {
 		if (image.digest && /^sha256:[a-f0-9]{64}$/.test(image.digest))
 			out[image.service] = `${imageRepo(image.image)}@${image.digest}`;
 	return out;
+}
+
+/** A Docker Hub repository without the parts Compose leaves out when it prints it. */
+const hubName = (repo: string): string =>
+	repo.replace(/^(?:(?:index\.)?docker\.io\/)?(?:library\/)?/, "");
+
+/**
+ * The pins that name the image the compose file names for that service. What another box said it ran goes back to it as the
+ * image to run, so a name it made up, or one a redaction took a part of, pins nothing.
+ */
+export function pinsNamedBy(
+	pins: Record<string, string>,
+	services: Record<string, unknown>,
+): Record<string, string> {
+	return Object.fromEntries(
+		Object.entries(pins).filter(([service, pin]) => {
+			const image = (services[service] as { image?: unknown } | undefined)
+				?.image;
+			return (
+				typeof image === "string" &&
+				hubName(imageRepo(pin)) === hubName(imageRepo(image))
+			);
+		}),
+	);
 }

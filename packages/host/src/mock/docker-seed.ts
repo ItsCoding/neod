@@ -341,6 +341,51 @@ export const SEED_NETWORKS: [string, string, string | null][] = [
 
 export const PROXY_SUBNET = "172.30.0.0/16";
 
+/**
+ * The dummy of a second box (`seed: "box-2"`): a small set of its own. The names differ from box 1's, so the container ids
+ * (hashes of the names) differ too, as on two real hosts.
+ */
+export const BOX2_SEED: {
+	images: [string, string, number][];
+	networks: [string, string, string | null][];
+	volumes: [string, string | null, number][];
+	containers: SeedContainer[];
+} = {
+	images: [
+		["louislam/uptime-kuma", "2", 430],
+		["traefik/whoami", "latest", 7],
+	],
+	networks: [["uptime_default", "172.24.0.0/16", "uptime"]],
+	volumes: [["uptime_data", "uptime", 0.3]],
+	containers: [
+		{
+			project: "uptime",
+			service: "web",
+			name: "uptime-web-1",
+			image: "louislam/uptime-kuma:2",
+			state: "running",
+			health: "healthy",
+			upMs: 3 * 86_400_000,
+			ports: ["3001->3001/tcp"],
+			cpuPercent: 0.6,
+			memoryBytes: 140 * 1024 ** 2,
+		},
+		{
+			project: "uptime",
+			service: "whoami",
+			name: "uptime-whoami-1",
+			image: "traefik/whoami:latest",
+			state: "exited",
+			health: null,
+			upMs: null,
+			exitCode: 0,
+			ports: [],
+			cpuPercent: null,
+			memoryBytes: null,
+		},
+	],
+};
+
 /** The dummy's TRACKER_LOG, as the container prints it. */
 export const TRACKER_LOG_LINES: string[] = [
 	"INFO tracker 0.8.2 starting",

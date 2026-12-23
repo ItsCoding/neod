@@ -5,14 +5,16 @@ import {
 	linkSync,
 	mkdirSync,
 	openSync,
+	readdirSync,
 	readFileSync,
 	renameSync,
 	rmSync,
+	statSync,
 	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { JobId, JobStep } from "@neo/shared";
+import { BoxCredentials, JobId, JobStep } from "@neo/shared";
 import { z } from "zod";
 import { redact } from "./redact.js";
 
@@ -204,4 +206,99 @@ export function readLogLines(
 			line.length > MAX_LOG_LINE ? `${line.slice(0, MAX_LOG_LINE)}...` : line,
 		);
 	return { lines, next: from + lines.length, total: parts.length };
+}
+
+// ---- The boxes a job works on (phase 2) ----
+//
+// A job process opens its own connections to the boxes its machines live on. The server writes what that takes (address, host key, key)
+// into `boxes.json` of the job's folder, mode 0600, and the job reads and deletes it before it does anything else. Nothing of it is in
+// `params.json`, the log, the progress or the result.
+
+const BOXES_FILE = "boxes.json";
+
+export function writeBoxCredentials(
+	root: string,
+	id: string,
+	credentials: BoxCredentials,
+): void {
+	const dir = ensureDir(root, id);
+	// `wx`: a file that is there is never overwritten, and the mode is 0600 from the first byte
+	writeFileSync(join(dir, BOXES_FILE), JSON.stringify(credentials), {
+		flag: "wx",
+		mode: 0o600,
+	});
+}
+
+/** Reads the credentials and deletes the file at once, whether or not they are valid. Nothing is returned when there is no file. */
+export function takeBoxCredentials(root: string, id: string): BoxCredentials {
+	const path = join(jobDir(root, id), BOXES_FILE);
+	const text = readText(path);
+	if (text === null) return [];
+	rmSync(path, { force: true });
+	try {
+		const parsed = BoxCredentials.safeParse(JSON.parse(text));
+		return parsed.success ? parsed.data : [];
+	} catch {
+		return [];
+	}
+}
+
+/** Removes the file when the job never started to read it. */
+export function dropBoxCredentials(root: string, id: string): void {
+	rmSync(join(jobDir(root, id), BOXES_FILE), { force: true });
+}
+
+/** The folders of the ssh key of a job's connection (`sshTransport`) begin with this. */
+const KEY_FOLDER = "neo-box-";
+
+/**
+ * Removes whatever a job may have left of a box's key in its folder: a credentials file nobody read (the server died before the
+ * runner started) and the key folders of a process that was killed. Only for a job whose process is over.
+ */
+export function sweepJobSecrets(root: string, id: string): void {
+	const dir = jobDir(root, id);
+	dropBoxCredentials(root, id);
+	let names: string[] = [];
+	try {
+		names = readdirSync(dir);
+	} catch {
+		return;
+	}
+	for (const name of names)
+		if (name.startsWith(KEY_FOLDER))
+			rmSync(join(dir, name), { recursive: true, force: true });
+}
+
+/** A job folder that something wrote to within this long may belong to a job that is still working. */
+export const RECENT_JOB_FOLDER_MS = 10 * 60_000;
+
+/**
+ * Whether anything in a job's folder was written within `ms`. A folder whose row is missing (a database restored while the job ran)
+ * and that was written to a moment ago is a job that is still working: its key and its list are not touched.
+ */
+export function touchedRecently(
+	root: string,
+	id: string,
+	now: number,
+	ms: number = RECENT_JOB_FOLDER_MS,
+): boolean {
+	const dir = jobDir(root, id);
+	try {
+		const times = [statSync(dir).mtimeMs];
+		for (const name of readdirSync(dir))
+			times.push(statSync(join(dir, name)).mtimeMs);
+		return times.some((t) => now - t < ms);
+	} catch {
+		return false;
+	}
+}
+
+/** The folder a job's connections keep their key in: the unit's own runtime directory (memory, removed with the unit whatever ends it), else the job's folder. */
+export function jobKeyDir(
+	root: string,
+	id: string,
+	env: Record<string, string | undefined> = process.env,
+): string {
+	const runtime = env.RUNTIME_DIRECTORY?.split(":")[0];
+	return runtime?.startsWith("/") ? runtime : jobDir(root, id);
 }

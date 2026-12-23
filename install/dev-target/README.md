@@ -38,6 +38,10 @@ The image also has libvirt (`libvirtd` under systemd), QEMU, swtpm and UEFI firm
 It is arm64 on Apple silicon, so guests run under TCG: there is no `/dev/kvm` and Docker Desktop's kernel has no AppArmor. On an amd64 Linux host the privileged container sees the host's `/dev/kvm`, so the probes use KVM there (untested); results then differ from the TCG ones in speed, not in libvirt's accept/refuse logic.
 The libvirt layer adds about 700 MB to the image on arm64 (both `qemu-system-x86` and `qemu-system-arm`), about 140 MB of content on amd64.
 The `default` NAT network is defined but not started: `bash install/dev-target/exec.sh virsh net-start default`.
-Anything that needs amd64 + KVM, AppArmor or a real bridge has to be checked on the NUC.
+Anything that needs amd64 + KVM or a real bridge has to be checked on the NUC. AppArmor (libvirtd may not open a host watchdog) is proven on a Debian 13 VM with KVM in CI: `.github/workflows/apparmor-proof.yml`, `tests/apparmor-proof/`.
 The libvirt spike probes run with `bash install/dev-target/spike/run.sh [NN...]`; they need internet access in the container (Alpine ISO checked against its sha256, `expect` from apt) and write transcripts to `.state/spike/`.
 The probes pick the guest architecture from `uname -m` (aarch64: `virt`, AAVMF, `tpm-tis`; x86_64: `q35`, OVMF, `tpm-crb`). `NEO_SPIKE_ARCH=x86_64 NEO_SPIKE_WORK=/var/lib/neo-spike-x86 NEO_SPIKE_OUT=/some/dir bash install/dev-target/spike/run.sh 01 02 04` forces the other architecture on a TCG host: only good for "does the XML define and start".
+
+## In CI
+
+`.github/workflows/real-host.yml` runs the real-host tests on GitHub's arm64 runners (`ubuntu-24.04-arm`; the tests install the arm64 release), shards (the count is set once, in the gate job of the workflow), each on its own runner with its own dev target. A job builds the release once and the shards download it (`NEO_REUSE_RELEASE=1`). After `up.sh`, `ci-prepare.sh` prints what the runner gave the target and removes `/dev/kvm` inside it (the tests are written for TCG) and switches libvirt's AppArmor driver off when the runner kernel has AppArmor; `ci-collect.sh <folder>` gathers container logs, failed units and the journal of every dev-target container for the artifact of a failed shard. To reproduce one shard's files locally, run just those files (see CLAUDE.md, Tests).

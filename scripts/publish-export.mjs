@@ -408,7 +408,7 @@ export function parsePersonalPatterns(text) {
  * know the owner's login name, domain, host names or addresses, so a scan without it would pass for the wrong reason.
  */
 export function loadPatterns(repoRoot = root) {
-	const file = join(repoRoot, PERSONAL_FILE);
+	const file = privatePath(repoRoot, PERSONAL_FILE);
 	const personal = existsSync(file)
 		? parsePersonalPatterns(readFileSync(file, "utf8"))
 		: [];
@@ -535,8 +535,33 @@ function git(repoRoot, args) {
 	});
 }
 
+/**
+ * Where a git-ignored private file (publish/*.local.txt) is: in `repoRoot`, else in the main checkout when `repoRoot` is a
+ * linked worktree (git does not copy ignored files into a worktree). Without a find the path under `repoRoot`.
+ */
+export function privatePath(repoRoot, rel) {
+	const here = join(repoRoot, rel);
+	if (existsSync(here)) return here;
+	try {
+		const common = execFileSync(
+			"git",
+			["rev-parse", "--path-format=absolute", "--git-common-dir"],
+			{ cwd: repoRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
+		).trim();
+		if (basename(common) === ".git") {
+			const main = join(dirname(common), rel);
+			if (existsSync(main)) return main;
+		}
+	} catch {
+		// not a git work tree: nothing to look in
+	}
+	return here;
+}
+
 function readList(repoRoot, rel, required) {
-	const file = join(repoRoot, rel);
+	const file = rel.endsWith(".local.txt")
+		? privatePath(repoRoot, rel)
+		: join(repoRoot, rel);
 	if (!existsSync(file)) {
 		if (required) throw new Error(`${rel} is missing`);
 		return [];

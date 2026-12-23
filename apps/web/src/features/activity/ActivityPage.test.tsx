@@ -1,4 +1,4 @@
-import type { ProcessesEvent } from "@neo/shared";
+import type { ProcessesOverviewEvent } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -11,6 +11,7 @@ import {
 	ScreenChromeProvider,
 	useScreenState,
 } from "@/features/native/ScreenChrome";
+import { proc as processOf, sample } from "@/features/processes/fixtures";
 import { mockViewport } from "@/test/media";
 import { ActivityPage } from "./ActivityPage";
 import { hwFacts, reading } from "./hardware/fixtures";
@@ -24,7 +25,7 @@ const mocks = vi.hoisted(() => ({
 	events: vi.fn(),
 	features: vi.fn(),
 	hostInfo: vi.fn(),
-	procLive: vi.fn(),
+	procOverview: vi.fn(),
 	hwLive: vi.fn(),
 	hwFacts: vi.fn(),
 	hwSeries: vi.fn(),
@@ -41,7 +42,7 @@ vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
 		features: { list: { query: mocks.features } },
 		host: { info: { query: mocks.hostInfo } },
-		processes: { live: { subscribe: mocks.procLive } },
+		processes: { overview: { subscribe: mocks.procOverview } },
 		settings: { activity: { price: { get: { query: mocks.hwPrice } } } },
 		activity: {
 			live: { subscribe: mocks.subscribe },
@@ -80,7 +81,7 @@ type Handlers = {
 	onConnectionStateChange: (state: { state: string }) => void;
 };
 let live: Handlers;
-type ProcHandlers = { onData: (event: ProcessesEvent) => void };
+type ProcHandlers = { onData: (event: ProcessesOverviewEvent) => void };
 let proc: ProcHandlers;
 type HwHandlers = { onData: (live: unknown) => void };
 let hw: HwHandlers;
@@ -150,7 +151,7 @@ beforeEach(() => {
 		live = handlers;
 		return { unsubscribe: () => {} };
 	});
-	mocks.procLive.mockImplementation(
+	mocks.procOverview.mockImplementation(
 		(_input: unknown, handlers: ProcHandlers) => {
 			proc = handlers;
 			return { unsubscribe: () => {} };
@@ -280,36 +281,24 @@ describe("the Processes tab (its own feature folder)", () => {
 	it("the Processes tab opens its live list, and the tab strip names it as the selected one", async () => {
 		mount("processes");
 		const panel = await screen.findByRole("tabpanel", { name: "Processes" });
-		await waitFor(() => expect(mocks.procLive).toHaveBeenCalled());
-		expect(mocks.procLive.mock.calls[0]?.[0]).toEqual({
-			sort: "cpu",
-			limit: 100,
+		await waitFor(() => expect(mocks.procOverview).toHaveBeenCalled());
+		expect(mocks.procOverview.mock.calls[0]?.[0]).toEqual({
+			view: "processes",
 		});
 		act(() =>
-			proc.onData({
-				kind: "top",
-				stale: false,
-				top: {
-					sort: "cpu",
-					sampledAt: 1,
-					windowMs: 400,
-					cpuCount: 8,
-					memTotalBytes: 32 * GIB,
-					totalProcesses: 1,
-					truncated: false,
-					processes: [
-						{
-							pid: 7,
-							user: "neo",
-							name: "node",
-							command: "node main.js",
-							cpuPct: 3,
-							rssBytes: 200 * 1e6,
-							scope: { kind: "unit", name: "neo.service" },
-						},
-					],
-				},
-			}),
+			proc.onData(
+				sample([
+					processOf({
+						pid: 7,
+						user: "neo",
+						name: "node",
+						command: "node main.js",
+						cpuPct: 3,
+						rssBytes: 200 * 1e6,
+						app: { kind: "service", name: "neo", service: null },
+					}),
+				]),
+			),
 		);
 		expect(await within(panel).findByText("node")).toBeTruthy();
 	});
@@ -317,7 +306,7 @@ describe("the Processes tab (its own feature folder)", () => {
 	it("the Processes tab has no accessibility violations at phone width", async () => {
 		mockViewport(true);
 		const { container } = mount("processes");
-		await waitFor(() => expect(mocks.procLive).toHaveBeenCalled());
+		await waitFor(() => expect(mocks.procOverview).toHaveBeenCalled());
 		expect(await axe(container, noRules)).toHaveProperty("violations", []);
 	});
 
@@ -328,7 +317,7 @@ describe("the Processes tab (its own feature folder)", () => {
 		});
 		mount("processes");
 		await screen.findByRole("tabpanel", { name: "Processes" });
-		expect(mocks.procLive).not.toHaveBeenCalled();
+		expect(mocks.procOverview).not.toHaveBeenCalled();
 		Object.defineProperty(document, "visibilityState", {
 			configurable: true,
 			get: () => "visible",

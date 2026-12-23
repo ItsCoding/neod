@@ -7,6 +7,7 @@ import {
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	statSync,
 	writeFileSync,
@@ -724,6 +725,26 @@ describe("scanForLeaks and loadPatterns", () => {
 		expect(ps[GENERIC.length + 1]?.test("BAZZZ")).toBe(true);
 		put(root, "publish/personal-patterns.local.txt", "a*\n");
 		expect(() => loadPatterns(root)).toThrow(/empty string/);
+	});
+
+	test("loadPatterns and loadExceptions: a linked worktree uses the git-ignored files of the main checkout", () => {
+		const main = realpathSync(tmp());
+		expect(run("git", ["init", "-q", "-b", "main"], main).status).toBe(0);
+		put(main, "a.txt", "x\n");
+		run("git", ["add", "-A"], main);
+		expect(run("git", ["commit", "-q", "-m", "c"], main).status).toBe(0);
+		const wt = join(tmp(), "wt");
+		expect(
+			run("git", ["worktree", "add", "-q", "-b", "f", wt], main).status,
+		).toBe(0);
+		expect(() => loadPatterns(wt)).toThrow(/missing or has no patterns/);
+		put(main, "publish/personal-patterns.local.txt", "baz+\n");
+		put(main, "publish/scan-exceptions.local.txt", "a/b.ts\n");
+		expect(loadPatterns(wt)).toHaveLength(GENERIC.length + 1);
+		expect([...loadExceptions(wt).exceptions]).toContain("a/b.ts");
+		// A file of the worktree itself wins.
+		put(wt, "publish/personal-patterns.local.txt", "one\ntwo\n");
+		expect(loadPatterns(wt)).toHaveLength(GENERIC.length + 2);
 	});
 
 	test("globToRegExp: ** crosses directories, * does not, **/ may match nothing", () => {

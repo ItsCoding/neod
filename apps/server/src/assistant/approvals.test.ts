@@ -128,6 +128,14 @@ describe("approvals", () => {
 		const long = summaryOf(request({ input: { text: "x".repeat(500) } }));
 		expect(long.length).toBeLessThan(260);
 		expect(long.endsWith("...")).toBe(true);
+		// the box is on the card even when the input that names it is cut off
+		const boxed = summaryOf(
+			request({
+				machine: undefined,
+				input: { command: "x".repeat(500), box: "box-2" },
+			}),
+		);
+		expect(boxed.startsWith("poke on box-2: ")).toBe(true);
 		const cyclic: Record<string, unknown> = {};
 		cyclic.self = cyclic;
 		expect(summaryOf(request({ input: cyclic }))).toBe("poke on vm1");

@@ -874,30 +874,6 @@
 	gap: 12px;
 	padding: 4px 0;
 }
-.bk-pl {
-	border: 1px solid var(--line);
-	border-radius: var(--r-md);
-	max-height: 260px;
-	overflow: auto;
-}
-.bk-pl-row {
-	display: flex;
-	align-items: center;
-	gap: 10px;
-	width: 100%;
-	min-height: 40px;
-	padding: 6px 12px;
-	background: transparent;
-	color: inherit;
-	text-align: left;
-	font-size: 13px;
-}
-.bk-pl-row + .bk-pl-row {
-	border-top: 1px solid var(--line);
-}
-.bk-pl-row:hover {
-	background: var(--hover);
-}
 .bk-f-empty {
 	padding: 22px;
 	text-align: center;
@@ -1266,26 +1242,6 @@ button.bk-fn:hover span {
 	display: flex;
 	gap: 6px;
 	flex: none;
-}
-.bk-pl .bk-pl-row {
-	cursor: default;
-}
-.bk-pl-open {
-	display: flex;
-	align-items: center;
-	flex: 1;
-	min-width: 0;
-	gap: 10px;
-	min-height: 28px;
-	padding: 0;
-	background: transparent;
-	color: inherit;
-	text-align: left;
-	font-size: 13px;
-	cursor: pointer;
-}
-.bk-pl-open:disabled {
-	cursor: not-allowed;
 }
 
 /* restore sheet */

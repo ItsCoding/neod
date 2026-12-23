@@ -1,6 +1,14 @@
 import { EventEmitter } from "node:events";
-import type { HelperClient, VmDriver, VmEvent } from "@neo/host";
 import {
+	type HelperClient,
+	type VmDriver,
+	type VmEvent,
+	vmOn,
+} from "@neo/host";
+import {
+	type BoxId,
+	type HardwarePatch,
+	type HardwareResult,
 	type HostCapacity,
 	Machine,
 	type MachineDetail,
@@ -15,6 +23,7 @@ import type { Db } from "../db/open.js";
 import { computeCapacity, DEFAULT_RESERVE_PERCENT } from "./capacity.js";
 import type { MachineEventLog } from "./event-log.js";
 import type { DiskGuard } from "./guard.js";
+import { OriginalStore } from "./originals.js";
 import { OpQueue } from "./queue.js";
 import { AddressTracker, type MachineRuntime } from "./runtime.js";
 import { SnapshotSizes } from "./snapshot-sizes.js";
@@ -46,6 +55,8 @@ export interface MachineServiceOptions {
 	vmMetrics?: VmMetricsService;
 	/** Disk > VM reserve in percent, read at every `capacity()` (default 10). */
 	reservePercent?: () => number;
+	/** A reason a machine may not start right now (a hardware check holds most of the memory and disk), or null. */
+	startBlocked?: () => string | null;
 	/** neo-helper, for the RAM size of internal snapshots (2c.2). Without it those sizes are unknown. */
 	helper?: HelperClient;
 	/** How long a snapshot list waits for sizes (default 2 s). */
@@ -71,6 +82,7 @@ const OP_LABEL: Record<MachineOp, string> = {
 	rename: "Machine renamed",
 	backup: "Backup made",
 	restore: "Restored from a backup",
+	move: "Moved to another box",
 };
 
 /** The line (and its level) a lifecycle event adds to the Logs tab; null when it adds none. */
@@ -99,7 +111,10 @@ export function lifecycleLine(
 export class MachineService {
 	readonly driver: VmDriver;
 	readonly guard: DiskGuard;
+	/** The originals of machines that were moved to another box: their volumes and names are kept (see `originals.ts`). */
+	readonly originals: OriginalStore;
 	private readonly reservePercent?: () => number;
+	private readonly startBlocked?: () => string | null;
 	private readonly snapshotSizes: SnapshotSizes;
 	readonly events = new EventEmitter<{ change: [MachinesEvent] }>();
 
@@ -147,7 +162,9 @@ export class MachineService {
 		this.events.setMaxListeners(0);
 		this.driver = opts.driver;
 		this.guard = opts.guard;
+		this.originals = new OriginalStore(opts.db, opts.clock);
 		this.reservePercent = opts.reservePercent;
+		this.startBlocked = opts.startBlocked;
 		this.snapshotSizes = new SnapshotSizes({
 			driver: opts.driver,
 			helper: opts.helper,
@@ -246,7 +263,12 @@ export class MachineService {
 
 	/** The snapshots of a machine with their sizes (null where unknown or not ready within 2 s). */
 	async snapshots(name: string): Promise<Snapshot[]> {
-		return this.snapshotSizes.fill(name, await this.driver.snapshots(name));
+		const box = this.boxOf(name);
+		return this.snapshotSizes.fill(
+			name,
+			await this.driver.snapshots(name),
+			box,
+		);
 	}
 
 	/** Re-reads one machine, or all of them. */
@@ -295,8 +317,7 @@ export class MachineService {
 
 	/** Marks a machine busy for a job (export, clone source) until the returned function is called. */
 	async hold(name: string, op: MachineOp): Promise<() => void> {
-		const busy = this.busyOf(name);
-		if (busy) throw new NeoError("CONFLICT", `${name} is busy: ${busy.op}`);
+		this.assertNotBusy(name);
 		const entry: Busy = { op, since: this.clock() };
 		this.holds.set(name, entry);
 		this.publish(name);
@@ -307,6 +328,12 @@ export class MachineService {
 			if (this.holds.get(name) === entry) this.holds.delete(name);
 			this.publish(name);
 		};
+	}
+
+	/** Refuses while something else works on the machine, without taking it. */
+	assertNotBusy(name: string): void {
+		const busy = this.busyOf(name);
+		if (busy) throw new NeoError("CONFLICT", `${name} is busy: ${busy.op}`);
 	}
 
 	/** Names of machines being created: taken, though no domain exists yet. */
@@ -329,30 +356,79 @@ export class MachineService {
 		};
 	}
 
+	/** A name that is being created, or that a kept original of a moved machine holds (it stays reserved until the original is deleted). */
 	isReserved(name: string): boolean {
-		return this.reserved.has(name);
+		return this.reserved.has(name) || this.originals.nameReserved(name);
 	}
 
 	async power(name: string, action: PowerAction, opId: string): Promise<void> {
+		if (action === "start") {
+			const blocked = this.startBlocked?.();
+			if (blocked) throw new NeoError("CONFLICT", blocked);
+		}
 		await this.run(name, action, opId, async () => {
 			const current = await this.driver.get(name);
 			if (!current)
 				throw new NeoError("NOT_FOUND", `The machine ${name} does not exist`);
 			const refusal = powerRefusal(name, current.state, action);
 			if (refusal) throw new NeoError("CONFLICT", refusal);
+			if (action === "start") await this.assertMoveOver(current, "start");
 			await this.driver.power(name, action);
 			if (action === "shutdown") this.waitForShutdown(name);
 		});
 	}
 
-	async capacity(): Promise<HostCapacity> {
+	/** Changes the hardware of a machine; autostart is not switched on for a copy whose move is not over (libvirt would start it). */
+	async updateHardware(
+		name: string,
+		patch: HardwarePatch,
+		opId: string,
+	): Promise<HardwareResult> {
+		return await this.run(name, "hardware", opId, async () => {
+			if (patch.autostart === true) {
+				const current = await this.driver.get(name);
+				if (current) await this.assertMoveOver(current, "autostart");
+			}
+			return await this.driver.updateHardware(name, patch);
+		});
+	}
+
+	/**
+	 * CONFLICT for the copy of a machine whose move is not over: its UEFI and TPM state may be half written, and a guest that boots on it
+	 * writes state of its own that no step of the move can finish or take back. The machine on the box it comes from is no copy and may
+	 * start; when that box cannot say so, nothing is started on a guess. `deleting` is a move that is over (the copy is the machine, its
+	 * original is being removed). The move's own job and recovery use the driver and do not come through here.
+	 */
+	async assertMoveOver(
+		machine: Pick<MachineDetail, "id" | "name">,
+		what: "start" | "autostart" | "revert",
+	): Promise<void> {
+		const row = this.originals.get(machine.id);
+		if (!row || row.state === "kept" || row.state === "deleting") return;
+		const original = await (async () =>
+			vmOn(this.driver, row.fromBox).get(machine.name))().catch(() => null);
+		if (original?.id === row.uuid) return;
+		throw new NeoError(
+			"CONFLICT",
+			`The move of ${machine.name} to another box is not finished, so neod does not ${what === "start" ? "start it" : what === "revert" ? "roll it back" : "switch its autostart on"} yet. neod finishes the move by itself once both boxes answer; Home says what can be done meanwhile`,
+		);
+	}
+
+	/** The box a machine lives on, as the list has it (box 1 for a name it does not know). */
+	boxOf(name: string): BoxId {
+		return this.cache.get(name)?.box ?? "local";
+	}
+
+	/** What a box has and what its machines are promised (box 1 when none is named). */
+	async capacity(box: BoxId = "local"): Promise<HostCapacity> {
+		const driver = vmOn(this.driver, box);
 		const [caps, pools] = await Promise.all([
-			this.driver.capabilities(),
-			this.driver.pools(),
+			driver.capabilities(),
+			driver.pools(),
 		]);
 		return computeCapacity(
 			caps,
-			this.list(),
+			this.list().filter((m) => m.box === box),
 			pools,
 			this.reservePercent?.() ?? DEFAULT_RESERVE_PERCENT,
 		);
@@ -605,10 +681,20 @@ export class MachineService {
 		if (!before || !same(before, machine)) this.emitUpsert(machine);
 	}
 
+	/**
+	 * Whether the machine is between two boxes (a move is under way, or being taken back): for a moment no box defines it, and that is
+	 * not a deletion. Its history (log, start time) stays with its UUID; a machine that the owner deleted loses it as before (the row of a
+	 * move that is done is `kept`, and then a missing machine is a deleted one).
+	 */
+	private inTransit(id: string): boolean {
+		const row = this.originals.get(id);
+		return row !== null && row.state !== "kept";
+	}
+
 	/** A machine that is gone: its log, start time and address go with it. */
 	private forgetMachine(name: string): void {
 		const machine = this.cache.get(name);
-		if (machine) {
+		if (machine && !this.inTransit(machine.id)) {
 			this.log?.forget(machine.id);
 			this.runtime?.forget(machine.id);
 		}
@@ -617,12 +703,23 @@ export class MachineService {
 		this.lastStopLine.delete(name);
 	}
 
+	/** Reads of the whole list are numbered as they are asked: one that answers after a later one is old news. */
+	private listAsked = 0;
+	private listApplied = 0;
+
 	/** Reloads the whole list: a fresh snapshot (`diff` false) or only the differences (true). */
 	private async reload(diff: boolean): Promise<void> {
 		// A domain made outside neo may have a name or a title the API cannot show: it is left out, not allowed to break the list.
+		const asked = ++this.listAsked;
 		const machines = (await this.driver.list()).filter(
 			(m) => Machine.safeParse(m).success,
 		);
+		if (asked < this.listApplied) {
+			// whoever wanted a fresh snapshot still gets one
+			if (!diff) this.emit({ kind: "snapshot", machines: this.list() });
+			return;
+		}
+		this.listApplied = asked;
 		const next = new Map(machines.map((m) => [m.name, m]));
 		const before = new Map(this.cache);
 		this.cache.clear();
@@ -644,7 +741,7 @@ export class MachineService {
 		for (const name of before.keys())
 			if (!next.has(name)) {
 				const gone = before.get(name);
-				if (gone) {
+				if (gone && !this.inTransit(gone.id)) {
 					this.log?.forget(gone.id);
 					this.runtime?.forget(gone.id);
 				}

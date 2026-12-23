@@ -1,8 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import type { ContainerRecord, DockerDriver, ExecResult } from "@neo/host";
-import { type CreateStackInput, NeoError, type RiskCode } from "@neo/shared";
+import type {
+	BoxedDocker,
+	ContainerRecord,
+	DockerDriver,
+	ExecResult,
+} from "@neo/host";
+import {
+	type BoxId,
+	type CreateStackInput,
+	NeoError,
+	type RiskCode,
+} from "@neo/shared";
 import { reachesHostOf } from "../access/container-risk.js";
 import type { ImageProjectService } from "../docker/image-projects/service.js";
 import type { ProjectRow } from "../docker/image-projects/store.js";
@@ -93,6 +103,8 @@ export interface AppDeps {
 		| "removeNetwork"
 		| "volumes"
 	>;
+	/** The Docker of the other boxes: a command can run in one of their containers. */
+	dockers?: BoxedDocker;
 	/** Gives the dev server its address on the network of its own (it is not on neo-proxy). */
 	ipam: Pick<ProxyIpam, "assignExternal">;
 	clock(): number;
@@ -183,8 +195,15 @@ export interface AppService {
 		 * When the container is not one, by its labels, stack and mounts, nothing runs.
 		 */
 		judgedAsDev: boolean;
+		/** The box the caller named ("local": this server); without one only this server's containers are run in. */
+		box?: BoxId;
 		/** Called once the container is found and proven, before anything starts or runs: the caller's policy and audit. */
-		beforeRun?(found: { container: string; app: string | null }): void;
+		beforeRun?(found: {
+			container: string;
+			app: string | null;
+			/** The name of the box, for a container of another one. */
+			box?: string;
+		}): void;
 	}): Promise<ExecAnswer>;
 }
 
@@ -194,6 +213,8 @@ export interface ExecAnswer {
 	container: string;
 	/** The app, when the container is its dev container. */
 	app: string | null;
+	/** The name of the box, when the command ran on another one. */
+	box?: string;
 	/** "The app was loaded back from <share>." when this call did it. */
 	loadedBack: string | null;
 	/** The dev stack was stopped and this call started it. */
@@ -251,6 +272,9 @@ export function acknowledgementFor(
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 const FINAL_BUILD = new Set(["succeeded", "failed", "cancelled", "removed"]);
+
+const isNamed = (c: ContainerRecord, ref: string): boolean =>
+	c.name === ref || (/^[a-f0-9]{12,64}$/.test(ref) && c.id.startsWith(ref));
 
 export function createAppService(deps: AppDeps): AppService {
 	const { images, files, stacks, jobs, docker } = deps;
@@ -689,6 +713,46 @@ export function createAppService(deps: AppDeps): AppService {
 		return { app };
 	}
 
+	/**
+	 * The container `ref` when it is one of another box, else null (then it is looked for on this server as before). A named box
+	 * is where it is looked for. Without one, a container of that name or id on another box is refused: the caller says which.
+	 */
+	async function onAnotherBox(ref: string, box: BoxId | undefined) {
+		const { dockers } = deps;
+		if (box === "local" || (!box && !dockers?.boxes().length)) return null;
+		if (!dockers) throw new NeoError("NOT_FOUND", "There is no such box");
+		if (box) dockers.on(box);
+		const away = (await dockers.remote.containers({ all: true })).filter(
+			(c) => isNamed(c, ref) && (!box || c.box === box),
+		);
+		// a command never goes to another box that the call did not name: the approval shows what was named
+		if (!box) {
+			if (away.length === 0) return null;
+			// the names before the next wait: a box may be removed in it, and then it has none
+			const names = [...new Set(away.map((c) => c.box))].map((b) =>
+				dockers.nameOf(b),
+			);
+			const here = (await containersOf()).some((c) => isNamed(c, ref));
+			throw new NeoError(
+				"INVALID",
+				`Say which box: ${ref} is on ${[...(here ? ["this server"] : []), ...names].join(" and ")}.`,
+			);
+		}
+		if (away.length > 1)
+			throw new NeoError(
+				"INVALID",
+				`More than one container matches ${ref}; use its full id.`,
+			);
+		const found = away[0];
+		if (!found)
+			throw new NeoError("NOT_FOUND", `There is no container ${ref}.`);
+		return {
+			name: dockers.nameOf(found.box),
+			found,
+			driver: dockers.on(found.box),
+		};
+	}
+
 	const service: AppService = {
 		activity,
 		removePreviewNetwork,
@@ -963,17 +1027,46 @@ export function createAppService(deps: AppDeps): AppService {
 			workdir,
 			timeoutSec,
 			judgedAsDev,
+			box,
 			beforeRun,
 		}) {
+			// an app's dev container is on this server only: a call classed by that name never looks at another box
+			const elsewhere = judgedAsDev ? null : await onAnotherBox(container, box);
+			if (elsewhere) {
+				const away = elsewhere.driver;
+				beforeRun?.({
+					container: elsewhere.found.name,
+					app: null,
+					box: elsewhere.name,
+				});
+				const fresh = await away
+					.container(elsewhere.found.id)
+					.catch(() => null);
+				const warning = fresh
+					? await reachesHostOf(away, fresh).catch(() => null)
+					: null;
+				const result = await away.exec({
+					container: elsewhere.found.id,
+					argv,
+					...(workdir !== undefined ? { workdir } : {}),
+					timeoutMs: timeoutSec * 1000,
+					maxBytes: EXEC_MAX_BYTES,
+				});
+				return {
+					result,
+					container: elsewhere.found.name,
+					app: null,
+					box: elsewhere.name,
+					loadedBack: null,
+					started: false,
+					warning,
+				};
+			}
 			// An offloaded app has no dev container to find: its name says whose it would be, and that app comes back first.
 			const guess = service.appOfDevName(container);
 			const loadedBack = guess ? await service.ensureLocal(guess) : null;
 			const find = async () =>
-				(await containersOf()).find(
-					(c) =>
-						c.name === container ||
-						(/^[a-f0-9]{12,64}$/.test(container) && c.id.startsWith(container)),
-				);
+				(await containersOf()).find((c) => isNamed(c, container));
 			let found = await find();
 			if (!found)
 				throw new NeoError("NOT_FOUND", `There is no container ${container}.`);

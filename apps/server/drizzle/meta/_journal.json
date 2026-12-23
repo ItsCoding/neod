@@ -491,6 +491,76 @@
 			"when": 1793500074000,
 			"tag": "0080_neo_update_signed",
 			"breakpoints": true
+		},
+		{
+			"idx": 70,
+			"version": "6",
+			"when": 1793500075000,
+			"tag": "0081_boxes",
+			"breakpoints": true
+		},
+		{
+			"idx": 71,
+			"version": "6",
+			"when": 1793500076000,
+			"tag": "0082_hw_check",
+			"breakpoints": true
+		},
+		{
+			"idx": 72,
+			"version": "6",
+			"when": 1793500080000,
+			"tag": "0083_box_machines",
+			"breakpoints": true
+		},
+		{
+			"idx": 73,
+			"version": "6",
+			"when": 1793500081000,
+			"tag": "0084_box_leftovers",
+			"breakpoints": true
+		},
+		{
+			"idx": 74,
+			"version": "6",
+			"when": 1793500082000,
+			"tag": "0085_machine_original",
+			"breakpoints": true
+		},
+		{
+			"idx": 75,
+			"version": "6",
+			"when": 1793500086000,
+			"tag": "0086_box_docker",
+			"breakpoints": true
+		},
+		{
+			"idx": 76,
+			"version": "6",
+			"when": 1793500086500,
+			"tag": "0088_ssh_server",
+			"breakpoints": true
+		},
+		{
+			"idx": 77,
+			"version": "6",
+			"when": 1793500091000,
+			"tag": "0091_process_history",
+			"breakpoints": true
+		},
+		{
+			"idx": 78,
+			"version": "6",
+			"when": 1793500092000,
+			"tag": "0092_stack_box",
+			"breakpoints": true
+		},
+		{
+			"idx": 79,
+			"version": "6",
+			"when": 1793500093000,
+			"tag": "0093_terminal_titles",
+			"breakpoints": true
 		}
 	]
 }

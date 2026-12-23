@@ -8,6 +8,7 @@ import { attentionRouter } from "./attention.js";
 import { authRouter } from "./auth.js";
 import { autoUpdateRouter } from "./auto-update.js";
 import { backupsRouter } from "./backups.js";
+import { boxesRouter } from "./boxes.js";
 import { catalogRouter } from "./catalog.js";
 import { claudeBridgeRouter } from "./claude-bridge.js";
 import { cloudflareRouter } from "./cloudflare.js";
@@ -22,6 +23,7 @@ import { filesRouter } from "./files.js";
 import { healthRouter } from "./health.js";
 import { homeRouter } from "./home.js";
 import { hostRouter } from "./host.js";
+import { hwcheckRouter } from "./hwcheck.js";
 import { imageProjectsRouter } from "./image-projects.js";
 import { isoRouter } from "./iso.js";
 import { jobsRouter } from "./jobs.js";
@@ -41,6 +43,7 @@ import { processesRouter } from "./processes.js";
 import { settingsRouter } from "./settings.js";
 import { speedtestRouter } from "./speedtest.js";
 import { sshKeysRouter } from "./sshKeys.js";
+import { sshServersRouter } from "./sshServers.js";
 import { stacksRouter } from "./stacks.js";
 import { statelockRouter } from "./statelock.js";
 import { storageRouter } from "./storage.js";
@@ -60,6 +63,7 @@ export const appRouter = router({
 	autoUpdate: autoUpdateRouter,
 	// `backups.docker` (4.4) is mounted inside the backups router, next to the VM backups of 2c.
 	backups: backupsRouter,
+	boxes: boxesRouter,
 	catalog: catalogRouter,
 	cloudflare: cloudflareRouter,
 	connectivity: connectivityRouter,
@@ -72,6 +76,7 @@ export const appRouter = router({
 	files: filesRouter,
 	health: healthRouter,
 	home: homeRouter,
+	hwcheck: hwcheckRouter,
 	host: hostRouter,
 	imageProjects: imageProjectsRouter,
 	iso: isoRouter,
@@ -93,6 +98,7 @@ export const appRouter = router({
 	settings: settingsRouter,
 	speedtest: speedtestRouter,
 	sshKeys: sshKeysRouter,
+	sshServers: sshServersRouter,
 	stacks: stacksRouter,
 	statelock: statelockRouter,
 	storage: storageRouter,

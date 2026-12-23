@@ -157,16 +157,22 @@ describe.skipIf(skipRealHost)("terminal in a machine on the dev target", () => {
 					runSecond(["apt-get", "install", "-y", "socat"], {
 						timeoutMs: 300_000,
 					});
+					// The reply reads the request head first: an answer sent by a process that is gone before the request arrives
+					// ends in a reset on a slow machine (curl: "Empty reply from server"), as on a runner without KVM.
 					runSecond(["tee", "/tmp/reply.sh"], {
-						input:
-							'#!/bin/sh\nprintf \'HTTP/1.1 200 OK\\r\\nContent-Type: application/json\\r\\nContent-Length: 18\\r\\nConnection: close\\r\\n\\r\\n{"status":"alive"}\'\n',
+						input: [
+							"#!/bin/sh",
+							'while IFS= read -r l; do l=$(printf %s "$l" | tr -d \'\\r\'); [ -z "$l" ] && break; done',
+							'printf \'HTTP/1.1 200 OK\\r\\nContent-Type: application/json\\r\\nContent-Length: 18\\r\\nConnection: close\\r\\n\\r\\n{"status":"alive"}\'',
+							"",
+						].join("\n"),
 					});
 					runSecond(["chmod", "755", "/tmp/reply.sh"]);
 					vmAsAccount(
 						"mkdir -p ~/.local/share/neo/code-server-run && chmod 700 ~/.local/share/neo/code-server-run",
 					);
 					vmAsAccount(
-						"setsid nohup socat UNIX-LISTEN:$HOME/.local/share/neo/code-server-run/s,fork,mode=600 EXEC:/tmp/reply.sh </dev/null >/dev/null 2>&1 &",
+						"setsid nohup socat -d -d UNIX-LISTEN:$HOME/.local/share/neo/code-server-run/s,fork,mode=600 EXEC:'sh /tmp/reply.sh' </dev/null >/dev/null 2>$HOME/socat.log &",
 					);
 					vmAsAccount("sed -i 's/,port-forwarding / /' ~/.ssh/authorized_keys");
 					seen[name] = {
@@ -178,6 +184,10 @@ describe.skipIf(skipRealHost)("terminal in a machine on the dev target", () => {
 						sshMode: vmAsAccount("stat -c %a ~/.ssh ~/.ssh/authorized_keys")
 							.out.trim()
 							.split("\n"),
+						// for the message of a failed forward: is the listener up in the machine, and does it answer there?
+						listener: vmAsAccount(
+							"command -v socat; pgrep -a socat; ls -l ~/.local/share/neo/code-server-run; curl -sS --max-time 5 --unix-socket ~/.local/share/neo/code-server-run/s http://x/healthz; echo curl-rc=$?; ls -l /tmp/reply.sh; printf 'GET / HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n' | sh /tmp/reply.sh; echo reply-rc=$?; tail -n 20 ~/socat.log",
+						),
 					};
 				} else if (name === "session") {
 					seen[name] = {
@@ -190,6 +200,8 @@ describe.skipIf(skipRealHost)("terminal in a machine on the dev target", () => {
 						).out,
 						id: detail,
 					};
+				} else if (name === "pasted") {
+					seen[name] = { content: vmAsAccount(`cat '${detail}'`).out };
 				} else if (name === "restarted") {
 					seen[name] = {
 						inMachine: vmAsAccount(
@@ -320,7 +332,10 @@ describe.skipIf(skipRealHost)("terminal in a machine on the dev target", () => {
 			/^from="[0-9.]+",restrict,pty,port-forwarding ssh-ed25519 \S+ .*neo-terminal$/,
 		);
 		expect(seen["key-line-upgraded"].sshMode).toEqual(["700", "600"]);
-		expect(r.forwardNewLine).toEqual({
+		expect(
+			r.forwardNewLine,
+			JSON.stringify(seen["key-line-upgraded"].listener),
+		).toEqual({
 			status: 200,
 			body: '{"status":"alive"}',
 		});
@@ -351,6 +366,27 @@ describe.skipIf(skipRealHost)("terminal in a machine on the dev target", () => {
 		expect(r.restartTyped).toBe(true);
 		expect(r.history).toBe(true);
 		expect(seen.restarted.inMachine).toContain(`neo-${seen.session.id}`);
+	});
+
+	it("a file pasted into the session lands in the machine", () => {
+		const r = first.result;
+		expect(r.paste).toMatchObject({ status: 200, ok: true });
+		expect(seen.pasted.content).toBe("pasted into the machine\n");
+	});
+
+	it("a machine whose box is away keeps its session and its access across a restart of neo, and the same session is there when the box is back", () => {
+		const r = first.result;
+		expect(r.awayTarget).toEqual({
+			state: "unreachable",
+			away: "The other box",
+		});
+		expect(r.awaySession).toBe("running");
+		expect(r.awayStatus).toMatchObject({ enrolled: true, user: ACCOUNT });
+		expect(r.backTarget).toBe(true);
+		expect(r.backHello).toBe(true);
+		expect(r.backRepaint).toBe(true);
+		expect(r.backTyped).toBe(true);
+		expect(r.backSession).toBe("running");
 	});
 
 	it("a changed host key is refused, not trusted; the machine counts as unreachable and its sessions are kept", () => {
@@ -409,6 +445,7 @@ describe.skipIf(skipRealHost)("terminal in a machine on the dev target", () => {
 			"old-key-line",
 			"key-line-upgraded",
 			"session",
+			"pasted",
 			"restarted",
 			"hostkey-changed",
 		]);

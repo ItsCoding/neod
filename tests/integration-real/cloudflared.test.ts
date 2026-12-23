@@ -21,7 +21,7 @@ import {
 } from "./git-server.js";
 import { container, root, run, sh, skipRealHost } from "./helpers.js";
 import { PASSWORD } from "./neo-host.js";
-import { sleep, waitFor } from "./vm-api.js";
+import { type LoginSend, loginOnTarget, sleep, waitFor } from "./vm-api.js";
 
 // 3.12 on a real host: cloudflared as a systemd unit, Caddy's tunnel server in front of the ingress listener, the
 // signed webhooks on a public name and the Access-gated panel. The Cloudflare API and the Access signing keys are the fake
@@ -54,6 +54,27 @@ const NODE = "/opt/neo/node/bin/node";
 
 const compose = `services:\n  web:\n    image: ${BUSYBOX}\n    command: ["sh", "-c", "mkdir -p /www && echo ${BODY} > /www/index.html && exec httpd -f -p 8080 -h /www"]\n`;
 const gitCompose = `services:\n  web:\n    image: ${BUSYBOX}\n    command: ["httpd", "-f", "-p", "8080"]\n`;
+
+/** The app code (RFC 6238: SHA-1, 6 digits, 30 s) of a base32 secret, as an authenticator app shows it now. */
+function totpCode(secret: string): string {
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+	const bits = [...secret]
+		.map((c) => alphabet.indexOf(c).toString(2).padStart(5, "0"))
+		.join("");
+	const key = Buffer.from(
+		(bits.match(/.{8}/g) ?? []).map((byte) => Number.parseInt(byte, 2)),
+	);
+	const counter = Buffer.alloc(8);
+	counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)));
+	const mac = createHmac("sha1", key).update(counter).digest();
+	const at = (mac[19] ?? 0) & 0x0f;
+	const value =
+		(((mac[at] ?? 0) & 0x7f) << 24) |
+		((mac[at + 1] ?? 0) << 16) |
+		((mac[at + 2] ?? 0) << 8) |
+		(mac[at + 3] ?? 0);
+	return String(value % 1_000_000).padStart(6, "0");
+}
 
 interface Answer {
 	code: number;
@@ -466,6 +487,17 @@ describe.skipIf(skipRealHost)(
 					{ name: GIT_STACK },
 				).deployKey;
 				authorizeKey(key.publicKey);
+				// the owner confirms the fingerprints the first answer showed (trustHost alone trusts nothing, see git.test.ts)
+				const first = host.api.do<{ hostKey?: { fingerprints?: string[] } }>(
+					"stacks.git.testAccess",
+					{
+						url,
+						branch: "main",
+						auth: "deployKey",
+						allowLan: true,
+						name: GIT_STACK,
+					},
+				);
 				const trusted = host.api.do<{ error: string | null }>(
 					"stacks.git.testAccess",
 					{
@@ -475,6 +507,7 @@ describe.skipIf(skipRealHost)(
 						allowLan: true,
 						name: GIT_STACK,
 						trustHost: true,
+						trustFingerprints: first.hostKey?.fingerprints ?? [],
 					},
 				);
 				expect(trusted.error).toBeNull();
@@ -650,88 +683,154 @@ describe.skipIf(skipRealHost)(
 
 		it(
 			"signing in and opening a terminal through the tunnel works with the JWT and fails without it",
-			() => {
+			async () => {
 				const access = { "Cf-Access-Jwt-Assertion": jwt() };
 				const origin = `https://${PANEL_HOST}`;
-				const login = viaTunnel(
-					PANEL_HOST,
-					"/trpc/auth.login",
-					{ ...access, Origin: origin, "content-type": "application/json" },
-					{ method: "POST", body: JSON.stringify({ password: PASSWORD }) },
-				);
-				expect(login.code, login.body).toBe(200);
-				const set = /set-cookie: (__Host-neo_session=[^;]+)/i.exec(
-					login.headers,
-				);
-				expect(set, login.headers).not.toBeNull();
-				const cookie = set?.[1] ?? "";
-				const csrf = /"csrfToken":"([^"]+)"/.exec(login.body)?.[1] ?? "";
-				expect(csrf).not.toBe("");
-				// the same cookie without the Access JWT is useless
-				const noJwt = viaTunnel(PANEL_HOST, "/trpc/auth.me", {
-					Origin: origin,
-					Cookie: cookie,
-				});
-				expect(noJwt.code).toBe(401);
-				const me = viaTunnel(PANEL_HOST, "/trpc/auth.me", {
-					...access,
-					Origin: origin,
-					Cookie: cookie,
-				});
-				expect(me.code, me.body).toBe(200);
 
-				const created = viaTunnel(
-					PANEL_HOST,
-					"/trpc/terminal.sessions.create",
-					{
+				// The tunnel is the Internet to the sign-in rules: signing in there is off by default, and when it is on, a password
+				// alone is not enough (2FA must be set up, and a new device waits for `neo device approve`). So the owner (signed in on
+				// the LAN) allows it and opens every app there, sets up 2FA, and the sign-in below walks the whole way.
+				const { policy } = host.api.query<{
+					policy: {
+						levels: Record<string, Record<string, string>>;
+						signin: { internet: Record<string, unknown> };
+					};
+				}>("access.policy");
+				for (const levels of Object.values(policy.levels))
+					levels.internet = "full";
+				policy.signin.internet = {
+					allowed: true,
+					newDevices: "cli",
+					idleMinutes: 10,
+					maxHours: 12,
+					passkeyOnly: false,
+				};
+				host.api.do("auth.confirm", { password: PASSWORD });
+				host.api.do("access.save", { policy });
+				host.api.do("auth.confirm", { password: PASSWORD });
+				const begun = host.api.do<{ secret: string }>("totp.begin", {});
+				const enrolledStep = Math.floor(Date.now() / 30_000);
+				const enrolled = host.api.do<{ recoveryCodes: string[] }>(
+					"totp.confirm",
+					{ code: totpCode(begun.secret) },
+				);
+				const recoveryCode = enrolled.recoveryCodes[0] ?? "";
+				expect(recoveryCode).not.toBe("");
+				try {
+					// password, then a code (a recovery code: the app code of this step was spent by the setup), then the NUC's approval
+					const tunnelSend: LoginSend = (path, body, sessionCookie) => {
+						const call = (p: string, b: unknown, c?: string) => {
+							const r = viaTunnel(
+								PANEL_HOST,
+								`/trpc/${p}`,
+								{
+									...access,
+									Origin: origin,
+									...(c ? { Cookie: c } : {}),
+									...(b === undefined
+										? {}
+										: { "content-type": "application/json" }),
+								},
+								b === undefined
+									? {}
+									: { method: "POST", body: JSON.stringify(b) },
+							);
+							return { text: r.body, headers: r.headers };
+						};
+						const answer = call(path, body, sessionCookie);
+						const challenge = answer.text.includes('"kind":"code"')
+							? /"challenge":"([^"]+)"/.exec(answer.text)?.[1]
+							: undefined;
+						return path === "auth.login" && challenge
+							? call("auth.loginTotp", { challenge, code: recoveryCode })
+							: answer;
+					};
+					const signedIn = loginOnTarget(PASSWORD, {
+						send: tunnelSend,
+						cookieName: "__Host-neo_session",
+					});
+					const cookie = signedIn.cookie;
+					const csrf = signedIn.csrf;
+					expect(csrf).not.toBe("");
+					// the same cookie without the Access JWT is useless
+					const noJwt = viaTunnel(PANEL_HOST, "/trpc/auth.me", {
+						Origin: origin,
+						Cookie: cookie,
+					});
+					expect(noJwt.code).toBe(401);
+					const me = viaTunnel(PANEL_HOST, "/trpc/auth.me", {
 						...access,
 						Origin: origin,
 						Cookie: cookie,
-						"x-neo-csrf": csrf,
-						"content-type": "application/json",
-					},
-					{
-						method: "POST",
-						body: JSON.stringify({ target: "host", cwd: "/home/user" }),
-					},
-				);
-				expect(created.code, created.body).toBe(200);
-				const id = (
-					JSON.parse(created.body) as { result: { data: { id: string } } }
-				).result.data.id;
+					});
+					expect(me.code, me.body).toBe(200);
 
-				const socket = (jwtHeader: Record<string, string>) => {
-					const r = run([
-						NODE,
-						`${FAKES}/terminal-ws-client.mjs`,
-						JSON.stringify({
-							url: `ws://127.0.0.1:${TUNNEL}/ws/terminal/${id}?${DESKTOP}`,
-							origin,
-							cookie,
-							headers: {
-								host: PANEL_HOST,
-								"cf-connecting-ip": CLIENT_IP,
-								"x-forwarded-proto": "https",
-								...jwtHeader,
-							},
-							steps: [
-								{ send: "echo tunnel-$((3+4))\r" },
-								{ expect: "tunnel-7" },
-							],
-							end: "close",
-						}),
-					]);
-					expect(r.status, r.err).toBe(0);
-					return JSON.parse(r.out.trim().split("\n").at(-1) ?? "{}") as {
-						opened: boolean;
-						expected?: boolean[];
+					const created = viaTunnel(
+						PANEL_HOST,
+						"/trpc/terminal.sessions.create",
+						{
+							...access,
+							Origin: origin,
+							Cookie: cookie,
+							"x-neo-csrf": csrf,
+							"content-type": "application/json",
+						},
+						{
+							method: "POST",
+							body: JSON.stringify({ target: "host", cwd: "/home/user" }),
+						},
+					);
+					expect(created.code, created.body).toBe(200);
+					const id = (
+						JSON.parse(created.body) as { result: { data: { id: string } } }
+					).result.data.id;
+
+					const socket = (jwtHeader: Record<string, string>) => {
+						const r = run([
+							NODE,
+							`${FAKES}/terminal-ws-client.mjs`,
+							JSON.stringify({
+								url: `ws://127.0.0.1:${TUNNEL}/ws/terminal/${id}?${DESKTOP}`,
+								origin,
+								cookie,
+								headers: {
+									host: PANEL_HOST,
+									"cf-connecting-ip": CLIENT_IP,
+									"x-forwarded-proto": "https",
+									...jwtHeader,
+								},
+								steps: [
+									{ send: "echo tunnel-$((3+4))\r" },
+									{ expect: "tunnel-7" },
+								],
+								end: "close",
+							}),
+						]);
+						expect(r.status, r.err).toBe(0);
+						return JSON.parse(r.out.trim().split("\n").at(-1) ?? "{}") as {
+							opened: boolean;
+							expected?: boolean[];
+						};
 					};
-				};
-				const through = socket(access);
-				expect(through.opened).toBe(true);
-				expect(through.expected).toEqual([true]);
-				const without = socket({});
-				expect(without.opened).toBe(false);
+					const through = socket(access);
+					expect(through.opened).toBe(true);
+					expect(through.expected).toEqual([true]);
+					const without = socket({});
+					expect(without.opened).toBe(false);
+				} finally {
+					// 2FA off again, so the next test signs in on the LAN with the password alone: the setup spent this step's code
+					// (the server takes a code one step either side of now, so the step after the next is certainly a new one)
+					await waitFor(
+						"a new 30 s step",
+						() => Math.floor(Date.now() / 30_000) > enrolledStep + 1,
+						90_000,
+						500,
+					);
+					host.api.do("totp.disable", {
+						password: PASSWORD,
+						code: totpCode(begun.secret),
+					});
+				}
 			},
 			5 * MINUTES,
 		);

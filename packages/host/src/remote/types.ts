@@ -16,10 +16,14 @@ export type RemoteErrorKind =
 	/** Any other failure of a command on the server. */
 	| "failed";
 
+/** Saved servers with a jump host: which hop a failure belongs to. `from-jump`: the jump answered, the server behind it did not. */
+export type RemoteHop = "jump" | "from-jump" | "dest";
+
 export class RemoteError extends Error {
 	constructor(
 		readonly kind: RemoteErrorKind,
 		message: string,
+		readonly hop?: RemoteHop,
 	) {
 		super(message);
 		this.name = "RemoteError";

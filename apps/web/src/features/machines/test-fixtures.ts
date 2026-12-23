@@ -133,6 +133,8 @@ export function machine(
 		startedAt: null,
 		cpuPercent: null,
 		memoryUsedMiB: null,
+		box: "local",
+		offline: false,
 		stoppedAt: null,
 		...overrides,
 	};

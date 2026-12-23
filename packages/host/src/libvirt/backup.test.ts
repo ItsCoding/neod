@@ -19,6 +19,17 @@ const fixture = (name: string) =>
 
 type Reply = { code?: number; stdout?: string; stderr?: string };
 
+/** The fixture's definition, its first disk with another `driver type` when one is given. */
+const xmlOf = (diskType?: string): string => {
+	const xml = fixture("dumpxml-linux-uefi.xml");
+	return diskType
+		? xml.replace(
+				"<driver name='qemu' type='qcow2' discard='unmap'/>",
+				`<driver name='qemu' type='${diskType}' discard='unmap'/>`,
+			)
+		: xml;
+};
+
 const ID = "abcdef012345";
 const DIR = "/var/lib/libvirt/images/neo-vms";
 const VOLUME = `neo-backup-${ID}-vda.qcow2`;
@@ -39,8 +50,11 @@ function rig(
 		beginFails?: boolean;
 		/** Volumes the pool shows after the copy was written (the scratch volume). */
 		volumeExists?: boolean;
+		scratchThere?: boolean;
 		abortFails?: boolean;
 		onSleep?: (calls: number) => void;
+		/** The `driver type` of the first disk (qcow2 in the fixture). */
+		diskType?: string;
 	} = {},
 ) {
 	const calls: string[][] = [];
@@ -49,9 +63,9 @@ function rig(
 	let looks = 0;
 	const table: Record<string, Reply> = {
 		"dumpxml --domain fx-linux --inactive": {
-			stdout: fixture("dumpxml-linux-uefi.xml"),
+			stdout: xmlOf(opts.diskType),
 		},
-		"dumpxml --domain fx-linux": { stdout: fixture("dumpxml-linux-uefi.xml") },
+		"dumpxml --domain fx-linux": { stdout: xmlOf(opts.diskType) },
 		"domstate --domain fx-linux --reason": {
 			stdout: `${opts.state ?? "running (booted)"}\n`,
 		},
@@ -85,10 +99,13 @@ function rig(
 				stderr:
 					"error: command 'backup-begin' doesn't support option --quiesce",
 			};
-		if (argv[0] === "backup-begin")
-			return opts.beginFails
-				? { code: 1, stdout: "", stderr: "error: backup refused" }
-				: { code: 0, stdout: "Backup started\n", stderr: "" };
+		if (argv[0] === "backup-begin") {
+			// libvirt has made the scratch file (a failed begin may leave it behind)
+			present = opts.volumeExists ?? true;
+			if (opts.beginFails)
+				return { code: 1, stdout: "", stderr: "error: backup refused" };
+			return { code: 0, stdout: "Backup started\n", stderr: "" };
+		}
 		if (line === "domjobinfo --domain fx-linux --completed")
 			return {
 				code: 0,
@@ -114,7 +131,8 @@ function rig(
 	const domains = createDomains(virsh);
 	const removed: string[] = [];
 	const converted: unknown[] = [];
-	let present = opts.volumeExists ?? true;
+	// the scratch file is there once libvirt has made it (or, for `scratchThere`, before the copy begins)
+	let present = opts.scratchThere ?? false;
 	const volume = (name: string): VolumeInfo => ({
 		name,
 		path: `${DIR}/${name}`,
@@ -344,6 +362,29 @@ describe("backupDisk of a running machine", () => {
 		expect(r.removed).toEqual([VOLUME]);
 	});
 
+	// HOLDINGS rule 3: the copy goes into a file libvirt makes, locked by the caller from before it exists
+	test("the scratch file is claimed first; one that is already there is refused and left alone, nothing begins", async () => {
+		const claimed: string[][] = [];
+		const ok = rig();
+		await ok.backup.backupDisk("fx-linux", "vda", {
+			...OPTS,
+			claim: async (volumes) => {
+				claimed.push([...volumes]);
+				expect(names(ok.calls)).not.toContain("backup-begin");
+			},
+		});
+		expect(claimed).toEqual([[VOLUME]]);
+		for (const state of ["running (booted)", "shut off (unknown)"]) {
+			const there = rig({ state, scratchThere: true });
+			await expect(
+				there.backup.backupDisk("fx-linux", "vda", OPTS),
+			).rejects.toMatchObject({ code: "CONFLICT" });
+			expect(names(there.calls)).not.toContain("backup-begin");
+			expect(there.converted).toEqual([]);
+			expect(there.removed).toEqual([]);
+		}
+	});
+
 	test("nothing to remove when libvirt never saw the scratch file", async () => {
 		const r = rig({ beginFails: true, volumeExists: false });
 		await expect(
@@ -359,12 +400,38 @@ describe("backupDisk of a stopped machine", () => {
 		const result = await r.backup.backupDisk("fx-linux", "vda", OPTS);
 		expect(r.converted).toEqual([
 			[
-				{ pool: "neo-vms", volume: "fx-linux-disk0.qcow2" },
+				{ pool: "neo-vms", volume: "fx-linux-disk0.qcow2", format: "qcow2" },
 				{ pool: "neo-vms", volume: VOLUME, format: "qcow2" },
 			],
 		]);
 		expect(names(r.calls)).not.toContain("backup-begin");
 		expect(result.bytes).toBe(4096);
+	});
+
+	// C-1 on box 1: the conversion goes by the format the definition says (the storage refuses a raw disk whose content looks like
+	// another format), never by what libvirt sees in the file
+	test("the source's format is what the definition says, and a disk that is neither raw nor qcow2 is not converted", async () => {
+		const raw = rig({
+			state: "shut off (unknown)",
+			volumeExists: false,
+			diskType: "raw",
+		});
+		await raw.backup.backupDisk("fx-linux", "vda", OPTS);
+		expect(raw.converted).toEqual([
+			[
+				{ pool: "neo-vms", volume: "fx-linux-disk0.qcow2", format: "raw" },
+				{ pool: "neo-vms", volume: VOLUME, format: "qcow2" },
+			],
+		]);
+		const vmdk = rig({
+			state: "shut off (unknown)",
+			volumeExists: false,
+			diskType: "vmdk",
+		});
+		await expect(
+			vmdk.backup.backupDisk("fx-linux", "vda", OPTS),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		expect(vmdk.converted).toEqual([]);
 	});
 });
 

@@ -253,11 +253,13 @@ export function StepSource({
 	patch,
 	check,
 	checkError,
+	onKeyAsked,
 }: {
 	s: WizardState;
 	patch: (p: Partial<WizardState>) => void;
 	check: ComposeCheck | null;
 	checkError: string | null;
+	onKeyAsked: (draftId: string) => void;
 }) {
 	const features = useDockerFeatures();
 	return (
@@ -284,6 +286,7 @@ export function StepSource({
 					<GitPanel
 						git={s.git}
 						onChange={(g) => patch({ git: { ...s.git, ...g } })}
+						onKeyAsked={onKeyAsked}
 					/>
 				)}
 			</div>

@@ -1,5 +1,33 @@
-import { describe, expect, it } from "vitest";
-import { DEFAULT_STALE_MS, queryClient, STALE } from "./trpc";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_STALE_MS, queryClient, STALE, trpcClient } from "./trpc";
+
+describe("a call that goes alone", () => {
+	afterEach(() => vi.unstubAllGlobals());
+
+	it("is not held up by, and holds up no, other call of the same moment", async () => {
+		const asked: string[] = [];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn((url: string | URL) => {
+				asked.push(String(url));
+				return Promise.reject(new Error("offline"));
+			}),
+		);
+		const range = { from: 0, to: 60_000 };
+		await Promise.allSettled([
+			trpcClient.processes.top.query(range, { context: { skipBatch: true } }),
+			trpcClient.processes.timeline.query({ ...range, step: 1 }),
+			trpcClient.host.info.query(),
+		]);
+		expect(asked.map((url) => url.split("?")[0])).toEqual(
+			expect.arrayContaining([
+				"/trpc/processes.top",
+				"/trpc/processes.timeline,host.info",
+			]),
+		);
+		expect(asked).toHaveLength(2);
+	});
+});
 
 describe("the shared query client", () => {
 	it("has three stale tiers; lists and details (30 s) are the default, so a return from a background tab does not refetch everything at once", () => {

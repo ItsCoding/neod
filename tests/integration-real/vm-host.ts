@@ -67,16 +67,22 @@ export const dockerSpawn: SpawnStream = (file, args, opts) =>
 		"docker",
 		[
 			"exec",
-			// the program reads its standard input: docker keeps it open only with -i
+			// `-i` only when the caller writes to the child: without it docker closes the child's input
 			...(opts?.stdin ? ["-i"] : []),
+			...Object.entries(opts?.env ?? {}).flatMap(([k, v]) => [
+				"-e",
+				`${k}=${v}`,
+			]),
 			"-u",
 			"neo",
 			container,
 			file,
 			...args,
 		],
-		// `env` is the environment of the docker client here, not of the program in the container: it is left out
-		{ stderr: opts?.stderr, stdin: opts?.stdin },
+		{
+			...(opts?.stderr ? { stderr: true } : {}),
+			...(opts?.stdin ? { stdin: true } : {}),
+		},
 	);
 
 /** Root virsh inside the container, for setup and cleanup. */
@@ -119,7 +125,7 @@ export async function realFixture(): Promise<VmContractFixture> {
 		driver,
 		async scratch(name, opts = {}) {
 			const caps = await driver.capabilities();
-			const format = opts.raw ? "raw" : "qcow2";
+			const format: "raw" | "qcow2" = opts.raw ? "raw" : "qcow2";
 			const base = minimalSpec(name, caps, { tpm: opts.tpm });
 			const spec = {
 				...base,

@@ -22,6 +22,16 @@ export function backupVolumeName(id: string, target: string): string {
 }
 
 /**
+ * Whether a volume name is the scratch copy of a backup (`backupVolumeName`: the job id of 12 characters and the guest device). Only a
+ * name of exactly this form counts; nothing a machine's guest or a person typed into a name is taken for one by a looser match.
+ */
+export function isScratchVolume(name: string): boolean {
+	return /^neo-backup-[a-z0-9]{12}-(?:vd|sd|nvme)[a-z0-9]{1,4}\.qcow2$/.test(
+		name,
+	);
+}
+
+/**
  * The `backup-begin` XML (push mode): this disk goes to the scratch file as qcow2, every other disk and CD drive of
  * the machine is left out. `others` are guest device names (checked by the caller).
  */
@@ -148,6 +158,14 @@ export function createBackup(deps: BackupDeps): BackupMethods {
 				invalid("Invalid backup name");
 			const file = `${POOL_DIRS["neo-vms"]}/${volumeName}`;
 			opts.signal?.throwIfAborted();
+			// the copy goes into a file libvirt makes now, never into one that is there already (whoever wrote it); nobody else
+			// writes it until the copy is done
+			await opts.claim?.([volumeName]);
+			if ((await storage.volumes("neo-vms")).some((v) => v.name === volumeName))
+				throw new NeoError(
+					"CONFLICT",
+					"The copy of this disk is already there; remove it before a new one is made",
+				);
 
 			if (data.state === "stopped") {
 				if (!disk.pool || !disk.volume)
@@ -155,9 +173,16 @@ export function createBackup(deps: BackupDeps): BackupMethods {
 						"CONFLICT",
 						"Only disks in the neod storage can be copied",
 					);
+				// the format the definition says, never what the file looks like (a guest writes the content of a raw disk)
+				const format = disk.format;
+				if (format !== "qcow2" && format !== "raw")
+					throw new NeoError(
+						"CONFLICT",
+						"Only raw and qcow2 disks can be copied",
+					);
 				try {
 					await storage.convertVolume(
-						{ pool: disk.pool, volume: disk.volume },
+						{ pool: disk.pool, volume: disk.volume, format },
 						{ pool: "neo-vms", volume: volumeName, format: "qcow2" },
 					);
 					opts.onProgress?.(100);

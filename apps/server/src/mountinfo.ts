@@ -5,6 +5,8 @@ import { NOTES_NAS_FOLDER } from "@neo/shared";
 // same rule.
 
 export interface MountInfoEntry {
+	/** The mount's number: what `fdinfo` of an open file names as `mnt_id`. */
+	id: number;
 	/** The root of the mount inside its file system (NFS always prints `/`, also for a bound folder). */
 	root: string;
 	mountPoint: string;
@@ -28,6 +30,7 @@ export function parseMountinfo(text: string): MountInfoEntry[] {
 		const dash = parts.indexOf("-");
 		if (dash < 6 || parts.length < dash + 3) continue;
 		entries.push({
+			id: Number(parts[0]),
 			root: unescapeMountinfo(parts[3] as string),
 			mountPoint: unescapeMountinfo(parts[4] as string),
 			fstype: parts[dash + 1] as string,

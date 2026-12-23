@@ -34,6 +34,20 @@ check() {
 	if "$@" >/dev/null 2>&1; then pass "$name"; else fail "$name" "$fact"; fi
 }
 
+# libvirtd may not open a host watchdog (libvirtd_watchdog_state in lib.sh). A missing rule is a failure of the installer; a host
+# where AppArmor does not confine libvirtd (not installed, off, a container) still works, so that is a warning that says why. verify.sh
+# calls it without arguments (the host's own folders); a test passes two folders of its own.
+# shellcheck disable=SC2120
+libvirtd_watchdog_verify() {
+	local state
+	state="$(libvirtd_watchdog_state "$@")"
+	case "$state" in
+	enforced) pass "libvirtd may not open a host watchdog (AppArmor, enforce mode)" ;;
+	rule-missing) fail "libvirtd may not open a host watchdog" "$(libvirtd_watchdog_why "$state")" ;;
+	*) warn_check "libvirtd may open a host watchdog that a disk image's header names: $(libvirtd_watchdog_why "$state")" ;;
+	esac
+}
+
 # mode_is <path> <octal mode> <owner:group>
 mode_is() {
 	[ "$(stat -c '%a %U:%G' "$1")" = "$2 $3" ]
@@ -234,10 +248,275 @@ proc_status() {
 	awk -F':[ \t]*' -v key="$2" '$1 == key { print $2 }' "/proc/$1/status"
 }
 
+# ---- Docker (stage 72): the checks of the panel and of a worker ----
+docker_version_ok() {
+	local v
+	v="$(docker version --format '{{.Server.Version}}' 2>/dev/null | head -n 1)"
+	[ -n "$v" ] && version_ge "$v" "$NEO_DOCKER_MIN_VERSION"
+}
+compose_version_ok() {
+	local v
+	v="$(docker compose version --short 2>/dev/null | head -n 1)"
+	v="${v#v}"
+	[ -n "$v" ] && version_ge "$v" "$NEO_COMPOSE_MIN_VERSION"
+}
+neo_in_docker_group() {
+	[[ " $(id -nG "$NEO_USER") " == *" docker "* ]]
+}
+neo_proxy_is_internal() {
+	local want
+	want="$(env_get "$NEO_ENV_FILE" NEO_DOCKER_PROXY_SUBNET)"
+	[ "$(docker network inspect neo-proxy --format '{{.Internal}} {{range .IPAM.Config}}{{.Subnet}}{{end}}')" = "true $want" ]
+}
+docker_user_jump_is_first() {
+	local ipt
+	for ipt in iptables ip6tables; do
+		command -v "$ipt" >/dev/null 2>&1 || continue
+		# ip6tables has the chain only when Docker manages it.
+		"$ipt" -S DOCKER-USER >/dev/null 2>&1 || { [ "$ipt" = ip6tables ] && continue; return 1; }
+		[ "$("$ipt" -S DOCKER-USER | grep -- '^-A DOCKER-USER' | head -n 1)" = "-A DOCKER-USER -j NEO-DOCKER" ] || return 1
+		[ "$("$ipt" -S DOCKER-USER | grep -c -- '-j NEO-DOCKER$')" = 1 ] || return 1
+	done
+}
+neo_docker_chain_has_bridge_rule() {
+	iptables -S NEO-DOCKER | grep -q -- '^-A NEO-DOCKER -i br0 -o br0 -j ACCEPT$'
+}
+neo_docker_chain_fences_bridges() {
+	iptables -S NEO-DOCKER | grep -q -- '^-A NEO-DOCKER .*-i br-+ .*-j DROP$'
+}
+neo_can_run_docker() {
+	setsid --wait runuser -u "$NEO_USER" -- env HOME="$NEO_STATE" DOCKER_CONFIG="$NEO_DOCKER_STATE" timeout 30 docker ps >/dev/null
+}
+# The engine, neo's group and network, the firewall and the stack folder.
+docker_engine_verify() {
+	check "docker is active" "docker.service is not running" systemctl is-active --quiet docker.service
+	check "docker starts at boot" "docker.service is not enabled" unit_enabled docker.service
+	check "docker is $NEO_DOCKER_MIN_VERSION or newer" "docker version --format '{{.Server.Version}}'" docker_version_ok
+	check "docker compose is $NEO_COMPOSE_MIN_VERSION or newer" "docker compose version --short" compose_version_ok
+	check "neo is in the group docker" "id -nG neo: $(id -nG "$NEO_USER")" neo_in_docker_group
+	info "neo is in docker (root-equivalent, see spec 4.1)"
+	check "the Docker network neo-proxy is internal and has the subnet of neo.env" "docker network inspect neo-proxy" neo_proxy_is_internal
+	check "the first rule of DOCKER-USER is the jump to NEO-DOCKER, and only once" "iptables -S DOCKER-USER" docker_user_jump_is_first
+	if [ -d /sys/class/net/br0 ]; then
+		check "NEO-DOCKER accepts bridged VM traffic on br0" "iptables -S NEO-DOCKER has no br0 rule" neo_docker_chain_has_bridge_rule
+	fi
+	check "NEO-DOCKER keeps containers off the LAN by the Docker bridges (br-+), not by address range" "iptables -S NEO-DOCKER has no br-+ drop" neo_docker_chain_fences_bridges
+	check "neo-docker-firewall.service is active" "systemctl status neo-docker-firewall.service" systemctl is-active --quiet neo-docker-firewall.service
+	check "neo-docker-firewall.service starts at boot" "systemctl is-enabled neo-docker-firewall.service" unit_enabled neo-docker-firewall.service
+	check "$NEO_STACKS_DIR is 2775 root:$NEO_STACKS_GROUP" "missing, or wrong mode or owner" mode_is "$NEO_STACKS_DIR" 2775 "root:$NEO_STACKS_GROUP"
+}
+# neo's own folders, the LAN address and whether neo really reaches the daemon.
+docker_state_verify() {
+	check "$NEO_STACKS_STATE is 0700 neo:neo" "missing, or wrong mode or owner" mode_is "$NEO_STACKS_STATE" 700 "$NEO_USER:$NEO_USER"
+	check "$NEO_DOCKER_STATE is 0700 neo:neo" "missing, or wrong mode or owner" mode_is "$NEO_DOCKER_STATE" 700 "$NEO_USER:$NEO_USER"
+	local docker_lan_env docker_lan_now
+	docker_lan_env="$(env_get "$NEO_ENV_FILE" NEO_LAN_IP)"
+	docker_lan_now="$(primary_ip)"
+	if [ -n "$docker_lan_env" ] && [ -n "$docker_lan_now" ] && [ "$docker_lan_env" != "$docker_lan_now" ]; then
+		warn_check "NEO_LAN_IP in neo.env is $docker_lan_env but this host answers on $docker_lan_now now (DHCP?): run install.sh again so direct ports and LAN publishing follow it, and give the NIC a DHCP reservation"
+	fi
+	check "neo can run docker ps" "docker ps as neo failed" neo_can_run_docker
+}
+# The iCloud and Google Photos workers belong to the panel: stage 72 builds neither on a worker.
+worker_images_verify() {
+	if [ -z "$(docker image ls --quiet --filter 'reference=local/neo-*' 2>/dev/null)" ]; then
+		pass "no worker images (iCloud, Google Photos) on this box"
+	else
+		warn_check "this box has a local/neo-* image, which neod does not build on a second box"
+	fi
+}
+
+# ---- a worker (second box, stage 59) ----
+# Everything the worker role has to be, in one function so that the checks of the panel below stay as they are. A worker has no
+# neo.service and no panel, so the panel's checks (service, /healthz, hardening of the unit, Drop, gateway, ...) do not apply; what is
+# checked is what box 1 depends on: the way in (sshd, the two root-owned key files, the forced command), the agent's hello, libvirt, the
+# helper, jobs, the bridge, the update files, and that nothing of the panel is installed.
+
+# True when the file has no key line but the ones matching the pattern: at most $3 lines, at least $4. $1 file, $2 extended regex.
+worker_key_lines_ok() {
+	local lines count
+	lines="$(grep -Ev '^(#|$)' "$1" || true)"
+	count=0
+	if [ -n "$lines" ]; then count="$(printf '%s\n' "$lines" | wc -l)"; fi
+	[ "$count" -le "$3" ] && [ "$count" -ge "$4" ] || return 1
+	[ -z "$lines" ] || ! printf '%s\n' "$lines" | grep -Evq "$2"
+}
+worker_agent_key_re='^restrict,from="[0-9A-Fa-f.:,]+" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43} '"$NEO_AGENT_KEY_COMMENT"'$'
+worker_terminal_key_re='^'"$NEO_BOX_TERMINAL_OPTIONS"',from="[0-9A-Fa-f.:,]+" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43} '"$NEO_BOX_TERMINAL_COMMENT"'$'
+# What sshd applies to neo from box 1's address (the first one of agent.keys), as `sshd -T` prints it.
+worker_sshd_for_neo() {
+	local from
+	from="$(neo_agent_keys_installed_from)"
+	[ -n "$from" ] || return 1
+	"$(command -v sshd || echo /usr/sbin/sshd)" -T -C "user=$NEO_USER,host=localhost,addr=${from%%,*}"
+}
+worker_sshd_applies() {
+	local settings want
+	settings="$(worker_sshd_for_neo)" || return 1
+	for want in "authorizedkeysfile $NEO_AGENT_KEYS" "forcecommand $NEO_AGENT_BIN" 'permittty no' 'passwordauthentication no' 'kbdinteractiveauthentication no' \
+		'allowtcpforwarding no' 'allowagentforwarding no' 'allowstreamlocalforwarding no' 'x11forwarding no' 'permittunnel no' 'pubkeyauthentication yes'; do
+		grep -qxi "$want" <<<"$settings" || {
+			printf 'sshd does not apply "%s" to %s\n' "$want" "$NEO_USER" >&2
+			return 1
+		}
+	done
+}
+# A locked account (neo has no password) only logs in with a key when sshd runs PAM.
+worker_sshd_uses_pam() {
+	local settings
+	# not `sshd -T | grep -q`: grep ends early, sshd gets SIGPIPE and pipefail fails the check
+	settings="$(worker_sshd_for_neo)" || return 1
+	grep -qxi 'usepam yes' <<<"$settings"
+}
+worker_sshd_terminal_key() {
+	local login settings
+	login="$(env_get "$NEO_ENV_FILE" NEO_LOGIN_USER)"
+	[ -n "$login" ] || return 1
+	settings="$("$(command -v sshd || echo /usr/sbin/sshd)" -T -C "user=$login,host=localhost,addr=127.0.0.1")" || return 1
+	grep -i '^authorizedkeysfile ' <<<"$settings" | grep -qF "$NEO_TERMINAL_KEYS"
+}
+# neo cannot write what lets box 1 in: the files, the folder, the drop-in.
+worker_neo_cannot_write() {
+	local path
+	for path in "$NEO_SSH_DIR" "$NEO_AGENT_KEYS" "$NEO_TERMINAL_KEYS" "$NEO_AGENT_SSHD_DROPIN" "$NEO_AGENT_BIN" "$NEO_OPT/bin"; do
+		if setsid --wait runuser -u "$NEO_USER" -- test -w "$path"; then
+			printf '%s is writable by %s\n' "$path" "$NEO_USER" >&2
+			return 1
+		fi
+	done
+}
+neo_password_locked() {
+	[ "$(passwd -S "$NEO_USER" | awk '{ print $2 }')" = L ]
+}
+# The agent's hello, with the command sshd forces for neo (not a guess at the path), started as neo, stdin closed.
+worker_agent_hello() {
+	local settings cmd out version
+	settings="$(worker_sshd_for_neo)" || return 1
+	cmd="$(awk '$1 == "forcecommand" { $1 = ""; sub(/^ /, ""); print }' <<<"$settings")"
+	[ "$cmd" = "$NEO_AGENT_BIN" ] || return 1
+	version="$(tr -d '\n' <"$NEO_OPT/current/VERSION")"
+	out="$(setsid --wait runuser -u "$NEO_USER" -- timeout 20 /bin/sh -c "$cmd" </dev/null 2>/dev/null | head -n 1 || true)"
+	[[ "$out" == '{'*'"v":1'* ]] && [[ "$out" == *'"role":"worker"'* ]] && [[ "$out" == *'"release":"'"$version"'"'* ]]
+}
+worker_libvirt_pool_ok() {
+	local info
+	info="$(setsid --wait runuser -u "$NEO_USER" -- virsh -c qemu:///system pool-info --pool "$1")" || return 1
+	grep -Eq '^State:[[:space:]]+running' <<<"$info" && grep -Eq '^Autostart:[[:space:]]+yes' <<<"$info"
+}
+worker_neo_groups_have_libvirt() {
+	local groups
+	groups=" $(id -nG "$NEO_USER") "
+	[[ "$groups" == *" libvirt "* && "$groups" == *" libvirt-qemu "* ]]
+}
+worker_helper_answers_neo() {
+	local request='{"v":1,"id":"verify","op":"helper.ping","args":{}}' script
+	script='const s=require("node:net").connect(process.argv[1]);let b="";s.on("data",d=>{b+=d;if(b.includes("\n")){console.log(b);process.exit(0)}});s.on("error",()=>process.exit(1));s.write(process.argv[2]+"\n");setTimeout(()=>process.exit(1),15000)'
+	setsid --wait runuser -u "$NEO_USER" -- timeout 20 "$NEO_OPT/node/bin/node" -e "$script" "$NEO_HELPER_RUN/helper.sock" "$request" | grep -q '"ok":true'
+}
+# The units and files of the panel: none of them exists on a worker.
+worker_panel_leftovers() {
+	local pattern found=0 file
+	for pattern in neo.service 'neo-caddy*' 'neo-dns-*' 'neo-drop-*' 'neo-cloudflared*' 'neo-flows-*' neo-power.service 'neo-unlock-*' neo-state-*; do
+		for file in "$NEO_SYSTEMD_DIR"/$pattern; do
+			[ -e "$file" ] || continue
+			printf 'found %s\n' "$file" >&2
+			found=1
+		done
+	done
+	[ "$found" -eq 0 ]
+}
+verify_worker() {
+	local version
+	version="$(tr -d '\n' <"$NEO_OPT/current/VERSION")"
+	info "role: worker (second box); the panel's checks do not apply"
+	check "the role is recorded: NEO_ROLE=worker in neo.env" "$NEO_ENV_FILE has no NEO_ROLE=worker" test "$(env_get "$NEO_ENV_FILE" NEO_ROLE)" = worker
+	check "release link points into /opt/neo/releases" "current is not a link to releases/<version>" test "$(readlink "$NEO_OPT/current")" = "releases/$version"
+	check "node is the one of the current release" "$NEO_OPT/node must be a link to current/node, and current/node a link to a Node folder that runs" node_follows_release
+	check "the release's agent is there" "$NEO_OPT/current/app/dist/agent/main.js is missing" test -f "$NEO_OPT/current/app/dist/agent/main.js"
+	check "the packed copy of this release is in $NEO_PACKAGES_DIR (root's, readable)" "neo-$version-linux-*.tar.gz or its .sha256 is missing" \
+		bash -c "set -e; f=\$(ls $NEO_PACKAGES_DIR/neo-$version-linux-*.tar.gz); [ -f \"\$f.sha256\" ]; [ \"\$(stat -c '%a %U:%G' \"\$f\")\" = '644 root:root' ]; cd $NEO_PACKAGES_DIR; sha256sum -c --status \"\$f.sha256\""
+
+	check "/opt/neo is root-owned 0755" "wrong mode or owner" mode_is "$NEO_OPT" 755 root:root
+	check "/var/lib/neo is 0750 neo:neo" "wrong mode or owner" mode_is "$NEO_STATE" 750 "$NEO_USER:$NEO_USER"
+	check "/etc/neo is 0751 root:neo (the login user's terminal key is read from /etc/neo/ssh)" "wrong mode or owner" mode_is "$NEO_ETC" 751 "root:$NEO_USER"
+	check "neo.env is 0640 root:neo" "wrong mode or owner" mode_is "$NEO_ENV_FILE" 640 "root:$NEO_USER"
+
+	# The neo user: a locked password, /bin/sh only because sshd needs a shell for the forced command, nothing else.
+	check "neo has the shell /bin/sh (a worker only: sshd needs a shell for the forced command)" "the shell of neo is not /bin/sh" test "$(getent passwd "$NEO_USER" | cut -d: -f7)" = /bin/sh
+	check "neo's password is locked" "passwd -S neo does not say L" neo_password_locked
+	check "neo is in no privileged group (sudo, docker, ...)" "neo is in: $(id -nG "$NEO_USER")" no_privileged_groups
+	check "neo has no sudoers entry" "sudoers mentions neo" no_sudoers_entry
+
+	# The way in for box 1.
+	check "$NEO_SSH_DIR is 0755 root:root" "missing, or wrong mode or owner" mode_is "$NEO_SSH_DIR" 755 root:root
+	check "agent.keys is 0644 root:root" "missing, or wrong mode or owner" mode_is "$NEO_AGENT_KEYS" 644 root:root
+	check "agent.keys has exactly one line: restrict, from= box 1, one ed25519 key" "the file has another line, or none" worker_key_lines_ok "$NEO_AGENT_KEYS" "$worker_agent_key_re" 1 1
+	check "terminal.keys is 0644 root:root" "missing, or wrong mode or owner" mode_is "$NEO_TERMINAL_KEYS" 644 root:root
+	check "terminal.keys has no line, or one: restrict,pty,port-forwarding, from= box 1, one ed25519 key" "the file has another line" worker_key_lines_ok "$NEO_TERMINAL_KEYS" "$worker_terminal_key_re" 1 0
+	check "the sshd drop-in is 0644 root:root" "$NEO_AGENT_SSHD_DROPIN is missing, or has the wrong mode or owner" mode_is "$NEO_AGENT_SSHD_DROPIN" 644 root:root
+	check "the forced command $NEO_AGENT_BIN is 0755 root:root in a root folder" "missing, or wrong mode or owner" bash -c "[ \"\$(stat -c '%a %U:%G' $NEO_AGENT_BIN)\" = '755 root:root' ] && [ \"\$(stat -c '%a %U:%G' $NEO_OPT/bin)\" = '755 root:root' ]"
+	check "neo cannot write the key files, the drop-in or the forced command" "see above" worker_neo_cannot_write
+	check "sshd is active" "ssh.service is not running" systemctl is-active --quiet ssh.service
+	check "sshd starts at boot" "ssh.service is not enabled" systemctl is-enabled --quiet ssh.service
+	check "sshd applies the worker rules to neo from box 1's address (agent.keys only, forced command, no tty, no forwarding, no password)" "see above (sshd -T -C user=neo,host=localhost,addr=<box 1>)" worker_sshd_applies
+	check "sshd runs PAM (a locked account logs in with a key only then)" "UsePAM is off" worker_sshd_uses_pam
+	check "sshd reads terminal.keys for the login user" "the login user's AuthorizedKeysFile does not list $NEO_TERMINAL_KEYS" worker_sshd_terminal_key
+	check "the agent answers with its hello (protocol 1, role worker, release $version), started as sshd starts it" "the forced command did not print the hello of release $version as its first line (run it as neo: $NEO_AGENT_BIN)" worker_agent_hello
+	check "tmux is installed" "tmux is not on the PATH" command -v tmux
+	check "tmux.conf is 0644 root:root" "$NEO_TMUX_CONF is missing, or has the wrong mode or owner" mode_is "$NEO_TMUX_CONF" 644 root:root
+
+	# What the agent works with: libvirt, neo-helper, jobs, the bridge, the update files.
+	check "libvirtd is active" "libvirtd.service is not running" systemctl is-active --quiet libvirtd.service
+	check "libvirtd starts at boot" "libvirtd.service is not enabled" unit_enabled libvirtd.service
+	check "neo is in the groups libvirt and libvirt-qemu" "id -nG neo: $(id -nG "$NEO_USER")" worker_neo_groups_have_libvirt
+	check "pool $NEO_POOL_VMS is running with autostart, as neo" "virsh -c qemu:///system pool-info --pool $NEO_POOL_VMS as neo" worker_libvirt_pool_ok "$NEO_POOL_VMS"
+	check "pool $NEO_POOL_ISO is running with autostart, as neo" "virsh -c qemu:///system pool-info --pool $NEO_POOL_ISO as neo" worker_libvirt_pool_ok "$NEO_POOL_ISO"
+	libvirtd_watchdog_verify
+	if [ -c /dev/kvm ]; then
+		pass "KVM available"
+	elif [ "$(env_get "$NEO_ENV_FILE" NEO_VM_ACCEL)" = tcg ]; then
+		warn_check "no KVM: VMs run under TCG (test host only)"
+	else
+		fail "KVM" "/dev/kvm is missing and NEO_VM_ACCEL is not tcg"
+	fi
+	check "neo-helper.socket is active" "neo-helper.socket is not listening" systemctl is-active --quiet neo-helper.socket
+	check "neo-helper.socket starts at boot" "neo-helper.socket is not enabled" unit_enabled neo-helper.socket
+	check "the neo user gets an answer from neo-helper" "a helper.ping from the neo user failed (journalctl -u neo-helper)" worker_helper_answers_neo
+	check "polkit rule is 0644 root:root" "$NEO_POLKIT_RULE is missing, or has the wrong mode or owner" mode_is "$NEO_POLKIT_RULE" 644 root:root
+	check "jobs directory is 0700 neo:neo" "$NEO_JOBS_DIR is missing, or has the wrong mode or owner" mode_is "$NEO_JOBS_DIR" 700 "$NEO_USER:$NEO_USER"
+	if [ "$(env_get "$NEO_ENV_FILE" NEO_BRIDGE)" = br0 ]; then
+		check "br0 exists" "no bridge named br0" test -d /sys/class/net/br0/bridge
+		check "br0 has an IPv4 address" "br0 has no IPv4 address" bash -c "[ -n \"\$(ip -4 -o addr show dev br0)\" ]"
+	else
+		info "no br0: VMs can use NAT only"
+	fi
+	check "/var/lib/neo-update is 0755 root:root" "wrong mode or owner (stage 78 makes it)" mode_is /var/lib/neo-update 755 root:root
+	check "the update scripts in /usr/local/lib/neo/update are 0755 root:root" "a script is missing, or has the wrong mode or owner" \
+		bash -c "for f in run.sh rollback.sh lib.sh; do [ \"\$(stat -c '%a %U:%G' /usr/local/lib/neo/update/\$f)\" = '755 root:root' ] || exit 1; done"
+	# Docker (stage 72). NEO_DOCKER=0 is a box whose owner said --no-docker.
+	if [ "$(env_get "$NEO_ENV_FILE" NEO_DOCKER)" = 1 ]; then
+		docker_engine_verify
+		docker_state_verify
+		worker_images_verify
+	else
+		info "docker: not installed by neod (--no-docker), so no stacks"
+	fi
+	check "neo.service and the units of the panel (gateway, DNS, Drop, cloudflared, flows) do not exist" "see above" worker_panel_leftovers
+}
+
 [ "$(id -u)" -eq 0 ] || {
 	echo "run verify.sh as root" >&2
 	exit 2
 }
+
+# A worker is checked by its own list and ends here.
+if neo_is_worker; then
+	verify_worker
+	echo
+	printf 'verify: %d passed, %d failed\n' "$PASSED" "$FAILED"
+	[ "$FAILED" -eq 0 ]
+	exit $?
+fi
 
 expected_version="$(tr -d '\n' <"$NEO_OPT/current/VERSION")"
 check "service is active" "neo.service is not running" systemctl is-active --quiet neo.service
@@ -404,6 +683,7 @@ pool_ok() {
 }
 check "pool $NEO_POOL_VMS is running with autostart, as neo" "virsh -c qemu:///system pool-info --pool $NEO_POOL_VMS as neo" pool_ok "$NEO_POOL_VMS"
 check "pool $NEO_POOL_ISO is running with autostart, as neo" "virsh -c qemu:///system pool-info --pool $NEO_POOL_ISO as neo" pool_ok "$NEO_POOL_ISO"
+libvirtd_watchdog_verify
 is_qcow2() {
 	grep -Eq '"format": *"qcow2"' <(qemu-img info --output=json "$1")
 }
@@ -538,6 +818,16 @@ check "the apt update units, their config and /var/lib/neo-apt are root-owned" "
 # needrestart is optional, neo's configuration for it is not: stage 69 installs it whether or not the package is there, so a
 # needrestart that is installed later never restarts neo's own units or containers.
 check "needrestart is told not to restart neod's own services" "/etc/needrestart/conf.d/neo.conf is missing or has the wrong mode or owner (stage 69 installs it)" mode_is /etc/needrestart/conf.d/neo.conf 644 root:root
+# The hardware check (stage 78): the fixed unit and script are root's, and neo cannot write the folder of its request and reports.
+hwcheck_is_roots() {
+	[ "$(stat -c '%a %U:%G' "$NEO_SYSTEMD_DIR/neo-hwcheck.service")" = '644 root:root' ] &&
+		[ "$(stat -c '%a %U:%G' "$NEO_SYSTEMD_DIR/neo-hwcheck-boot.service")" = '644 root:root' ] &&
+		systemctl is-enabled --quiet neo-hwcheck-boot.service &&
+		[ "$(stat -c '%a %U:%G' /var/lib/neo-hwcheck)" = '755 root:root' ] &&
+		[ "$(stat -c '%a %U:%G' /usr/share/neo/hwcheck/run.sh)" = '755 root:root' ] &&
+		[ ! -e /etc/neo/hwcheck-test.env ]
+}
+check "the hardware check unit, its script and /var/lib/neo-hwcheck are root-owned, and no test configuration is left" "neo-hwcheck.service, neo-hwcheck-boot.service (enabled), /usr/share/neo/hwcheck/run.sh or /var/lib/neo-hwcheck is missing or has the wrong mode or owner (stage 78), or /etc/neo/hwcheck-test.env exists" hwcheck_is_roots
 # neo's self-update (stage 78): root's folder and the three fixed scripts of the unit the helper starts.
 check "/var/lib/neo-update is 0755 root:root" "wrong mode or owner (stage 78 makes it)" mode_is /var/lib/neo-update 755 root:root
 for update_script in run.sh rollback.sh lib.sh; do
@@ -1058,75 +1348,16 @@ else
 fi
 
 # Docker: only when stage 72 ran (NEO_DOCKER=1 in neo.env; --no-docker leaves it out).
-docker_version_ok() {
-	local v
-	v="$(docker version --format '{{.Server.Version}}' 2>/dev/null | head -n 1)"
-	[ -n "$v" ] && version_ge "$v" "$NEO_DOCKER_MIN_VERSION"
-}
-compose_version_ok() {
-	local v
-	v="$(docker compose version --short 2>/dev/null | head -n 1)"
-	v="${v#v}"
-	[ -n "$v" ] && version_ge "$v" "$NEO_COMPOSE_MIN_VERSION"
-}
-neo_in_docker_group() {
-	[[ " $(id -nG "$NEO_USER") " == *" docker "* ]]
-}
-neo_proxy_is_internal() {
-	local want
-	want="$(env_get "$NEO_ENV_FILE" NEO_DOCKER_PROXY_SUBNET)"
-	[ "$(docker network inspect neo-proxy --format '{{.Internal}} {{range .IPAM.Config}}{{.Subnet}}{{end}}')" = "true $want" ]
-}
-docker_user_jump_is_first() {
-	local ipt
-	for ipt in iptables ip6tables; do
-		command -v "$ipt" >/dev/null 2>&1 || continue
-		# ip6tables has the chain only when Docker manages it.
-		"$ipt" -S DOCKER-USER >/dev/null 2>&1 || { [ "$ipt" = ip6tables ] && continue; return 1; }
-		[ "$("$ipt" -S DOCKER-USER | grep -- '^-A DOCKER-USER' | head -n 1)" = "-A DOCKER-USER -j NEO-DOCKER" ] || return 1
-		[ "$("$ipt" -S DOCKER-USER | grep -c -- '-j NEO-DOCKER$')" = 1 ] || return 1
-	done
-}
-neo_docker_chain_has_bridge_rule() {
-	iptables -S NEO-DOCKER | grep -q -- '^-A NEO-DOCKER -i br0 -o br0 -j ACCEPT$'
-}
-neo_docker_chain_fences_bridges() {
-	iptables -S NEO-DOCKER | grep -q -- '^-A NEO-DOCKER .*-i br-+ .*-j DROP$'
-}
 restic_image_is_pinned() {
 	[[ "$(env_get "$NEO_ENV_FILE" NEO_RESTIC_IMAGE)" =~ ^[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]
 }
-neo_can_run_docker() {
-	setsid --wait runuser -u "$NEO_USER" -- env HOME="$NEO_STATE" DOCKER_CONFIG="$NEO_DOCKER_STATE" timeout 30 docker ps >/dev/null
-}
 if [ "$(env_get "$NEO_ENV_FILE" NEO_DOCKER)" = 1 ]; then
-	check "docker is active" "docker.service is not running" systemctl is-active --quiet docker.service
-	check "docker starts at boot" "docker.service is not enabled" unit_enabled docker.service
-	check "docker is $NEO_DOCKER_MIN_VERSION or newer" "docker version --format '{{.Server.Version}}'" docker_version_ok
-	check "docker compose is $NEO_COMPOSE_MIN_VERSION or newer" "docker compose version --short" compose_version_ok
-	check "neo is in the group docker" "id -nG neo: $(id -nG "$NEO_USER")" neo_in_docker_group
-	info "neo is in docker (root-equivalent, see spec 4.1)"
-	check "the Docker network neo-proxy is internal and has the subnet of neo.env" "docker network inspect neo-proxy" neo_proxy_is_internal
-	check "the first rule of DOCKER-USER is the jump to NEO-DOCKER, and only once" "iptables -S DOCKER-USER" docker_user_jump_is_first
-	if [ -d /sys/class/net/br0 ]; then
-		check "NEO-DOCKER accepts bridged VM traffic on br0" "iptables -S NEO-DOCKER has no br0 rule" neo_docker_chain_has_bridge_rule
-	fi
-	check "NEO-DOCKER keeps containers off the LAN by the Docker bridges (br-+), not by address range" "iptables -S NEO-DOCKER has no br-+ drop" neo_docker_chain_fences_bridges
-	check "neo-docker-firewall.service is active" "systemctl status neo-docker-firewall.service" systemctl is-active --quiet neo-docker-firewall.service
-	check "neo-docker-firewall.service starts at boot" "systemctl is-enabled neo-docker-firewall.service" unit_enabled neo-docker-firewall.service
-	check "$NEO_STACKS_DIR is 2775 root:$NEO_STACKS_GROUP" "missing, or wrong mode or owner" mode_is "$NEO_STACKS_DIR" 2775 "root:$NEO_STACKS_GROUP"
+	docker_engine_verify
 	icloud_dir_verify
 	takeout_dir_verify
 	icloud_image_verify
 	takeout_image_verify
-	check "$NEO_STACKS_STATE is 0700 neo:neo" "missing, or wrong mode or owner" mode_is "$NEO_STACKS_STATE" 700 "$NEO_USER:$NEO_USER"
-	check "$NEO_DOCKER_STATE is 0700 neo:neo" "missing, or wrong mode or owner" mode_is "$NEO_DOCKER_STATE" 700 "$NEO_USER:$NEO_USER"
-	docker_lan_env="$(env_get "$NEO_ENV_FILE" NEO_LAN_IP)"
-	docker_lan_now="$(primary_ip)"
-	if [ -n "$docker_lan_env" ] && [ -n "$docker_lan_now" ] && [ "$docker_lan_env" != "$docker_lan_now" ]; then
-		warn_check "NEO_LAN_IP in neo.env is $docker_lan_env but this host answers on $docker_lan_now now (DHCP?): run install.sh again so direct ports and LAN publishing follow it, and give the NIC a DHCP reservation"
-	fi
-	check "neo can run docker ps" "docker ps as neo failed" neo_can_run_docker
+	docker_state_verify
 	check "neo.env pins the restic image by digest (Docker backups)" "NEO_RESTIC_IMAGE in $NEO_ENV_FILE" restic_image_is_pinned
 	if ! docker image inspect "$(env_get "$NEO_ENV_FILE" NEO_RESTIC_IMAGE)" >/dev/null 2>&1; then
 		info "the restic image is not pulled yet; Docker backups pull it at the first backup"

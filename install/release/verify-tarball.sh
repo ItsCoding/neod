@@ -67,6 +67,7 @@ REQUIRED=(
   app/dist/main.js
   app/dist/jobs/entry.js
   app/dist/helper/main.js
+  app/dist/agent/main.js
   app/icloud/Dockerfile
   app/icloud/IMAGE_TAG
   app/icloud/requirements.txt
@@ -125,6 +126,8 @@ REQUIRED=(
   app/node_modules/@node-rs/argon2/package.json
   app/node_modules/@neo/shared/dist/index.js
   app/node_modules/@neo/host/dist/index.js
+  app/node_modules/@neo/host/dist/remote/askpass.js
+  app/node_modules/@neo/host/bin/neo-ssh-askpass
   web/index.html
   spike/run-local.sh
   install/stages/62-tailscale.sh
@@ -179,6 +182,9 @@ REQUIRED=(
   install/apt/neo-apt-upgrade-list.sh
   install/apt/needrestart-neo.conf
   install/stages/78-update.sh
+  install/hwcheck/run.sh
+  install/units/neo-hwcheck.service
+  install/units/neo-hwcheck-boot.service
   install/update/run.sh
   install/update/rollback.sh
   install/update/lib.sh
@@ -218,6 +224,9 @@ for path in "${REQUIRED[@]}"; do
   [ -f "$NEO/$path" ] || { echo "missing: neo/$path" >&2; exit 1; }
 done
 [ -d "$NEO/install" ] || { echo "missing: neo/install" >&2; exit 1; }
+# ssh starts this program for a saved server's password; one that cannot be executed would read as an empty password.
+[ -x "$NEO/app/node_modules/@neo/host/bin/neo-ssh-askpass" ] \
+  || { echo "neo-ssh-askpass is not executable" >&2; exit 1; }
 # The app templates ship as sources: no installed packages and no build output.
 [ -z "$(find "$NEO/app/templates" \( -name node_modules -o -name dist \) -print -quit)" ] \
   || { echo "app/templates must not contain node_modules or dist" >&2; exit 1; }

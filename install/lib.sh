@@ -107,6 +107,23 @@ NEO_KEY_COMMENT=neo-terminal
 # (packages/host/src/key-options.ts); tests/unit-scripts/neo-key-line.test.ts compares the two.
 NEO_KEY_OPTIONS='from="127.0.0.1,::1",restrict,pty,port-forwarding'
 
+# The worker role (second box, stage 59). Box 1's control key logs in as neo; sshd forces every session of it into neo-agent. Both key
+# files are root's and neo cannot write them, so a process running as neo cannot add a key for itself (design: second-box).
+NEO_SSH_DIR=$NEO_ETC/ssh
+NEO_AGENT_KEYS=$NEO_SSH_DIR/agent.keys
+NEO_TERMINAL_KEYS=$NEO_SSH_DIR/terminal.keys
+NEO_AGENT_SSHD_DROPIN=/etc/ssh/sshd_config.d/40-neo-agent.conf
+NEO_AGENT_BIN=$NEO_OPT/bin/neo-agent
+# The comments that mark the two keys of box 1 in the files above.
+NEO_AGENT_KEY_COMMENT=neo-agent
+NEO_BOX_TERMINAL_COMMENT=neo-box-terminal
+# What the terminal key of box 1 allows: the same as the key neo uses on its own host (NEO_KEY_OPTIONS), for the address of box 1.
+NEO_BOX_TERMINAL_OPTIONS='restrict,pty,port-forwarding'
+# A packed copy of every installed release (stage 40), so box 1 can send it to box 2 at adoption and at every update.
+NEO_PACKAGES_DIR=$NEO_OPT/packages
+# Where the updater runs install.sh from (update/run.sh: the unpacked signed build), and from nowhere else.
+NEO_STAGED_INSTALL=/var/lib/neo-update/staged/neo/install
+
 # libvirt storage pools of the VM feature (directory pools, created by stage 65). Stages call
 # `virsh -c qemu:///system ...` literally, never through a variable.
 NEO_POOL_VMS=neo-vms
@@ -635,16 +652,21 @@ die() {
 # gone (the process that armed it was killed, or the host rebooted before the boot unit ran), the old network
 # configuration is restored first, so the run starts from a known state.
 net_pending_guard() {
-	local pending="$NEO_NET_STATE/pending" deadline left
+	local pending="$NEO_NET_STATE/pending" deadline left backup
 	[ -e "$pending" ] || return 0
-	if systemctl is-active --quiet neo-net-rollback.timer; then
+	# A rollback that began and failed (rollback.sh leaves `rollback-failed`) is not a change that waits for confirmation,
+	# even when a timer is still armed: it is restored again now, and neo-net-confirm would refuse it anyway.
+	backup="$(sed -n 1p "$pending" 2>/dev/null || true)"
+	# neo-net-rollback-budget covers the apply unit, neo-net-rollback the confirm window (apply.sh arms it before the other goes).
+	if { [ -z "$backup" ] || [ ! -e "$backup/rollback-failed" ]; } &&
+		{ systemctl is-active --quiet neo-net-rollback.timer || systemctl is-active --quiet neo-net-rollback-budget.timer; }; then
 		deadline="$(sed -n 2p "$pending")"
 		[[ "$deadline" =~ ^[0-9]+$ ]] || deadline=0
 		left=$((deadline - $(date +%s)))
 		[ "$left" -ge 0 ] || left=0
 		die "a bridge change is waiting for confirmation ($left s left before the old network configuration comes back). Run sudo neo-net-confirm from a new ssh session to keep it, or let it roll back, then run install.sh again."
 	fi
-	warn "an earlier bridge change was never confirmed and its rollback timer is gone: restoring the old network configuration first"
+	warn "an earlier bridge change was never confirmed and its rollback timer is gone, or its rollback did not finish: restoring the old network configuration first"
 	"$NEO_NET_LIB/rollback.sh" --pending || die "could not restore the old network configuration; see $NEO_NET_STATE and journalctl -u neo-net-rollback"
 }
 
@@ -656,16 +678,174 @@ neo_account_guard() {
 	entry="$(getent passwd "$NEO_USER" || true)"
 	[ -n "$entry" ] || return 0
 	shell="${entry##*:}"
-	case "$shell" in
-	/usr/sbin/nologin | /sbin/nologin | /bin/false | /usr/bin/false) return 0 ;;
-	esac
 	home="${entry%:*}"
 	home="${home##*:}"
+	case "$shell" in
+	/usr/sbin/nologin | /sbin/nologin | /bin/false | /usr/bin/false) return 0 ;;
+	# A worker's service user has /bin/sh (sshd needs a shell to run the forced command of box 1, stage 59), and still the state folder as home.
+	/bin/sh) if neo_is_worker && [ "$home" = "$NEO_STATE" ]; then return 0; fi ;;
+	esac
 	die "an account named $NEO_USER already exists and can log in (shell ${shell:-/bin/sh}, home $home), but neod uses that name for its service user, which has no login. Nothing was changed.
 Rename the account, then run the installer again. As root, with the account logged out (replace NEWNAME with the login name you want):
   usermod -l NEWNAME -d /home/NEWNAME -m $NEO_USER
   groupmod -n NEWNAME $NEO_USER
 (-d and -m move the home directory $home to /home/NEWNAME; leave them out to keep it where it is.) When you set up a new host, choose a login name other than $NEO_USER."
+}
+
+# ---- the worker role (second box) ----
+
+# Whether this host is a worker. During an install it is the role the run resolved (NEO_INSTALL_ROLE, set by neo_role_resolve);
+# anywhere else (verify.sh, uninstall.sh, the update scripts) it is the one recorded in neo.env. A panel host has no NEO_ROLE line.
+neo_is_worker() {
+	case "${NEO_INSTALL_ROLE:-}" in
+	worker) return 0 ;;
+	panel) return 1 ;;
+	esac
+	[ -r "$NEO_ENV_FILE" ] && [ "$(env_get "$NEO_ENV_FILE" NEO_ROLE)" = worker ]
+}
+
+# neo_role_resolve <requested role: empty, panel or worker>: sets NEO_INSTALL_ROLE for this run. The role of a host is written once
+# (NEO_ROLE=worker in neo.env; a panel host has no line): another role than the recorded one stops the run, before anything changes.
+# With no role asked for, the host keeps the one it has (a fresh host is a panel). Never changes a file.
+neo_role_resolve() {
+	local want="$1" have=
+	case "$want" in '' | panel | worker) ;; *) die "--role must be panel or worker, got: $want" ;; esac
+	if [ -e "$NEO_ENV_FILE" ] && [ "$(env_get "$NEO_ENV_FILE" NEO_ROLE)" = worker ]; then
+		have=worker
+	elif [ -e "$NEO_ENV_FILE" ] || [ -e "$NEO_UNIT" ]; then
+		have=panel
+	fi
+	if [ -n "$want" ] && [ -n "$have" ] && [ "$want" != "$have" ]; then
+		die "this host is installed with the role $have (the role is written once, see $NEO_ENV_FILE), and --role $want was asked for. Nothing was changed. To change the role, uninstall neod first (uninstall.sh) and install again."
+	fi
+	NEO_INSTALL_ROLE="${want:-${have:-panel}}"
+}
+
+# neo_worker_docker_choice <install dir of this run>: settles NO_DOCKER for a run that the updater started on a worker. The updater
+# that is running is the previous release's: one from before a worker had Docker passes --no-docker because no docker command is
+# there, which is not the owner's choice. The choice of a worker is NEO_DOCKER in neo.env (0: the owner said no; none: it gets
+# Docker now). A run by hand keeps the flags as they are.
+neo_worker_docker_choice() {
+	neo_is_worker || return 0
+	[ "$1" = "$NEO_STAGED_INSTALL" ] || return 0
+	local record=''
+	[ ! -r "$NEO_ENV_FILE" ] || record="$(env_get "$NEO_ENV_FILE" NEO_DOCKER)"
+	case "$record" in
+	'') NO_DOCKER=0 ;;
+	0) NO_DOCKER=1 ;;
+	esac
+}
+
+# neo_stage_runs <stage file or number>: whether this run executes the stage. A worker runs a short list of stages (the panel's
+# stages, the gateway, DNS, Drop, cloudflared, the state lock, the NAS and the terminal key of the panel have no place on it; stage
+# 59 takes over what 60 does for the login user). Every other host runs all stages except 59. A new stage is not run by a worker
+# until it is listed here.
+neo_stage_runs() {
+	local number="${1##*/}"
+	number="${number%%-*}"
+	if neo_is_worker; then
+		case "$number" in 10 | 20 | 30 | 40 | 59 | 62 | 65 | 66 | 67 | 69 | 70 | 72 | 78) return 0 ;; esac
+		return 1
+	fi
+	[ "$number" != 59 ]
+}
+
+# The key types and shape the agent key file accepts: ssh-ed25519 only, no comment, no option.
+NEO_AGENT_ED25519_RE='^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}$'
+
+# neo_agent_keys_read <file>: reads the file of --agent-keys (what box 1 hands the installer) into NEO_AGENT_FROM (the addresses box 1
+# connects from, comma separated), NEO_AGENT_KEY (its control key) and NEO_AGENT_TERMINAL_KEY (its terminal key, may be empty).
+# The file has one entry per line: `from ADDRESS[,ADDRESS...]`, `agent ssh-ed25519 KEY`, `terminal ssh-ed25519 KEY`; blank lines and lines
+# that start with # are ignored. The installer writes the key options itself, so the file cannot carry any: anything else is refused.
+neo_agent_keys_read() {
+	local file="$1" line kw rest address
+	local -a addresses
+	NEO_AGENT_FROM=''
+	NEO_AGENT_KEY=''
+	NEO_AGENT_TERMINAL_KEY=''
+	[ -f "$file" ] && [ -r "$file" ] || die "--agent-keys: no readable file at $file"
+	[ "$(wc -c <"$file")" -le 4096 ] || die "--agent-keys: $file is larger than 4 KiB"
+	while IFS= read -r line || [ -n "$line" ]; do
+		line="${line%$'\r'}"
+		case "$line" in '' | '#'*) continue ;; esac
+		kw="${line%% *}"
+		rest="${line#* }"
+		[ "$rest" != "$line" ] || die "--agent-keys: a line of $file has no value (line starts with: ${line:0:12})"
+		case "$kw" in
+		from)
+			[ -z "$NEO_AGENT_FROM" ] || die "--agent-keys: $file has more than one from line"
+			IFS=, read -ra addresses <<<"$rest"
+			[ "${#addresses[@]}" -ge 1 ] && [ "${#addresses[@]}" -le 8 ] || die "--agent-keys: the from line of $file needs 1 to 8 addresses"
+			for address in "${addresses[@]}"; do
+				is_ip_literal "$address" || die "--agent-keys: the from line of $file lists something that is not an IP address: $address"
+			done
+			NEO_AGENT_FROM="$rest"
+			;;
+		agent)
+			[ -z "$NEO_AGENT_KEY" ] || die "--agent-keys: $file has more than one agent line"
+			[[ "$rest" =~ $NEO_AGENT_ED25519_RE ]] || die "--agent-keys: the agent line of $file is not a plain ssh-ed25519 public key (no options, no comment)"
+			NEO_AGENT_KEY="$rest"
+			;;
+		terminal)
+			[ -z "$NEO_AGENT_TERMINAL_KEY" ] || die "--agent-keys: $file has more than one terminal line"
+			[[ "$rest" =~ $NEO_AGENT_ED25519_RE ]] || die "--agent-keys: the terminal line of $file is not a plain ssh-ed25519 public key (no options, no comment)"
+			NEO_AGENT_TERMINAL_KEY="$rest"
+			;;
+		*) die "--agent-keys: $file has a line that is not from, agent or terminal (line starts with: ${line:0:12})" ;;
+		esac
+	done <"$file"
+	[ -n "$NEO_AGENT_FROM" ] || die "--agent-keys: $file has no from line (the address box 1 connects from)"
+	[ -n "$NEO_AGENT_KEY" ] || die "--agent-keys: $file has no agent line"
+}
+
+# The text of /etc/neo/ssh/agent.keys for NEO_AGENT_FROM and NEO_AGENT_KEY: one line, restricted to the addresses of box 1. (restrict takes
+# away the terminal, every forward, the agent, X11 and ~/.ssh/rc; sshd's ForceCommand holds even if this line were wrong.)
+neo_agent_keys_text() {
+	printf '# Written by the neo installer (stage 59): box 1'"'"'s control key. Root'"'"'s; the agent runs as %s and cannot change this file.\n' "$NEO_USER"
+	printf 'restrict,from="%s" %s %s\n' "$NEO_AGENT_FROM" "$NEO_AGENT_KEY" "$NEO_AGENT_KEY_COMMENT"
+}
+
+# The text of /etc/neo/ssh/terminal.keys: box 1's terminal key (a shell as the login user, from box 1 only), or no key at all.
+neo_terminal_keys_text() {
+	printf '# Written by the neo installer (stage 59): box 1'"'"'s terminal key for the login user. Root'"'"'s; delete the line to switch the terminal off.\n'
+	[ -z "${NEO_AGENT_TERMINAL_KEY:-}" ] || printf '%s,from="%s" %s %s\n' "$NEO_BOX_TERMINAL_OPTIONS" "$NEO_AGENT_FROM" "$NEO_AGENT_TERMINAL_KEY" "$NEO_BOX_TERMINAL_COMMENT"
+}
+
+# The addresses (comma separated) the installed agent.keys lets box 1 connect from, empty when there is no such line.
+neo_agent_keys_installed_from() {
+	[ -f "$NEO_AGENT_KEYS" ] || return 0
+	sed -n 's/^restrict,from="\([^"]*\)" ssh-ed25519 [A-Za-z0-9+\/]* '"$NEO_AGENT_KEY_COMMENT"'$/\1/p' "$NEO_AGENT_KEYS" | head -n 1
+}
+
+# neo_agent_dropin_text <login user>: the sshd drop-in of a worker. For neo only the agent's key file, the forced command, no terminal, no
+# forwarding, no password; for the login user the normal key files plus terminal.keys. `Match all` ends the blocks, so nothing after the
+# include is caught in them.
+neo_agent_dropin_text() {
+	cat <<EOF
+# Written by the neo installer (stage 59, worker role); it is written again at every install. Box 1's control key logs in as $NEO_USER
+# and runs the agent, nothing else; a box 1 that is gone without closing the connection is noticed within a minute.
+Match User $NEO_USER
+	AuthorizedKeysFile $NEO_AGENT_KEYS
+	AuthorizedKeysCommand none
+	AuthenticationMethods publickey
+	PasswordAuthentication no
+	KbdInteractiveAuthentication no
+	ForceCommand $NEO_AGENT_BIN
+	PermitTTY no
+	PermitUserRC no
+	AllowAgentForwarding no
+	AllowTcpForwarding no
+	AllowStreamLocalForwarding no
+	GatewayPorts no
+	X11Forwarding no
+	PermitTunnel no
+	ClientAliveInterval 15
+	ClientAliveCountMax 4
+# Box 1's terminal key opens a shell as the login user, next to the keys of that user.
+Match User $1
+	AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys2 $NEO_TERMINAL_KEYS
+Match all
+EOF
 }
 
 # The value of KEY in an env file, empty when there is none.
@@ -816,4 +996,83 @@ host_networks() {
 # True when $1 is a version >= $2 (dotted numbers; sort -V orders them).
 version_ge() {
 	[ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" = "$2" ]
+}
+
+# libvirtd may not open a hardware watchdog (review m-5). libvirt's own look at a volume (a pool refresh, vol-dumpxml) opens,
+# read-only, the file that a qcow2-looking first block names as its backing file, and refuses a character device only after it has
+# opened it (seen on the dev target: libvirt 11.3 opened a device node named there three times). A guest writes any first block into
+# its raw disk, and box 1 writes the volumes of a second box, so they can name /dev/watchdog: the open arms the watchdog, the close
+# without its magic character leaves it running, and the box resets a little later. libvirtd never needs a host watchdog (QEMU
+# emulates the guest's own), so the local part of its AppArmor profile denies them. Adds the rule to $1 (the local include of the
+# profile) unless it is there; returns 0 when it added it, 1 when nothing changed.
+LIBVIRTD_WATCHDOG_RULE='deny /dev/watchdog* rw,'
+libvirtd_deny_watchdog() {
+	local file="$1"
+	if [ -f "$file" ] && grep -qxF "  $LIBVIRTD_WATCHDOG_RULE" "$file"; then
+		return 1
+	fi
+	# a file whose last line has no newline: the rule starts on a line of its own
+	if [ -s "$file" ] && [ -n "$(tail -c 1 "$file")" ]; then printf '\n' >>"$file"; fi
+	printf '%s\n%s\n' "  # neod: no host watchdog (an image header that libvirt probes could name one)" "  $LIBVIRTD_WATCHDOG_RULE" >>"$file"
+	return 0
+}
+
+# Whether the rule above protects this host, as one word (stage 65 warns and verify.sh reports on anything but "enforced"):
+#   no-profile    Debian's AppArmor profile of libvirtd is not installed ($1/usr.sbin.libvirtd)
+#   rule-missing  the profile is there, its local include lacks the rule
+#   no-include    the profile does not include its local part (edited by hand), so the rule is not in it
+#   disabled     the owner switched the profile off ($1/disable/usr.sbin.libvirtd)
+#   apparmor-off  the kernel runs no AppArmor ($2/profiles is missing: not enabled, or a container on a kernel without it)
+#   not-enforced  AppArmor runs, but no profile of libvirtd is loaded in enforce mode
+#   not-confined  the profile is loaded, but the running libvirtd started before it was (a profile attaches when a program starts)
+#   enforced      the rule is in the profile, the profile is loaded in enforce mode, and a running libvirtd runs under it
+# $1 is /etc/apparmor.d, $2 /sys/kernel/security/apparmor and $3 the AppArmor label file of the running libvirtd ("none": not running)
+# unless given (tests). The loaded policy itself cannot be read back, so "enforced" also needs stage 65's reload after the rule was
+# written (it reloads on every run).
+libvirtd_watchdog_state() {
+	local etc="${1:-/etc/apparmor.d}" sec="${2:-/sys/kernel/security/apparmor}" label="${3:-}" name pid
+	if [ -z "$label" ]; then
+		pid="$(pidof libvirtd 2>/dev/null | cut -d' ' -f1)" || true
+		label=none
+		[ -n "$pid" ] && label="/proc/$pid/attr/current"
+	fi
+	if [ ! -f "$etc/usr.sbin.libvirtd" ]; then
+		echo no-profile
+	elif ! grep -qxF "  $LIBVIRTD_WATCHDOG_RULE" "$etc/local/usr.sbin.libvirtd" 2>/dev/null; then
+		echo rule-missing
+	elif ! grep -Eq '^[[:space:]]*#?include[[:space:]]+(if[[:space:]]+exists[[:space:]]+)?<local/usr\.sbin\.libvirtd>' "$etc/usr.sbin.libvirtd"; then
+		echo no-include
+	elif [ -e "$etc/disable/usr.sbin.libvirtd" ]; then
+		echo disabled
+	elif [ ! -r "$sec/profiles" ]; then
+		echo apparmor-off
+	else
+		name="$(sed -n 's/^[[:space:]]*profile[[:space:]]\{1,\}\([^[:space:]]\{1,\}\).*/\1/p' "$etc/usr.sbin.libvirtd" | head -n1)"
+		name="${name:-libvirtd}"
+		if ! grep -qxF "$name (enforce)" "$sec/profiles"; then
+			echo not-enforced
+		elif [ "$label" != none ] && [ "$(tr -d '\0' <"$label" 2>/dev/null)" != "$name (enforce)" ]; then
+			echo not-confined
+		else
+			echo enforced
+		fi
+	fi
+}
+
+# What a state of libvirtd_watchdog_state means for the owner, in one sentence (the installer's warning and verify.sh's line).
+libvirtd_watchdog_why() {
+	case "$1" in
+	no-profile) echo "libvirtd's AppArmor profile /etc/apparmor.d/usr.sbin.libvirtd is missing (it comes with the package libvirt-daemon; reinstall it and run the installer again)" ;;
+	rule-missing) echo "the deny rule is missing from /etc/apparmor.d/local/usr.sbin.libvirtd (run the installer again)" ;;
+	no-include) echo "/etc/apparmor.d/usr.sbin.libvirtd does not include <local/usr.sbin.libvirtd>, so the deny rule is not part of it (put the include line back)" ;;
+	disabled) echo "libvirtd's AppArmor profile is switched off (/etc/apparmor.d/disable/usr.sbin.libvirtd)" ;;
+	apparmor-off) echo "AppArmor is not running on this kernel (apparmor=1 security=apparmor on the kernel command line)" ;;
+	not-enforced) if command -v apparmor_parser >/dev/null 2>&1; then
+		echo "libvirtd's AppArmor profile is not loaded in enforce mode (aa-status; apparmor_parser -r /etc/apparmor.d/usr.sbin.libvirtd)"
+	else
+		echo "the package apparmor is not installed, so no profile is loaded (install it and run the installer again; it loads the AppArmor profiles of this host at boot, which also changes how the machines run)"
+	fi ;;
+	not-confined) echo "the running libvirtd started before its AppArmor profile was loaded (it applies after systemctl restart libvirtd, or the next boot)" ;;
+	*) echo "$1" ;;
+	esac
 }

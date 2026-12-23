@@ -1,7 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { lstat, readdir, readFile, readlink } from "node:fs/promises";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import {
 	type NeoReleaseInfo,
 	type ReleaseArch,
@@ -9,6 +8,9 @@ import {
 	releaseArchOf,
 } from "@neo/shared";
 import { journalCount } from "./release.js";
+import { readVersionFile } from "./running-version.js";
+
+export { releaseRootOfModule } from "./running-version.js";
 
 /** The release this process was started from: `<release>/VERSION`, and its migrations. */
 export interface RunningRelease {
@@ -17,24 +19,13 @@ export interface RunningRelease {
 	arch: ReleaseArch | null;
 }
 
-/** `<release>/app/dist/updates/releases.js` -> `<release>`; tests pass their own folder. */
-export function releaseRootOfModule(): string {
-	return fileURLToPath(new URL("../../../", import.meta.url));
-}
-
 /** Reads VERSION and the journal of the release in `root`; `fallbackVersion` when the folder is not a release (a source checkout). */
 export function readRunningRelease(
 	root: string,
 	fallbackVersion: string,
 	journalFile: string,
 ): RunningRelease {
-	let version = fallbackVersion;
-	try {
-		const text = readFileSync(join(root, "VERSION"), "utf8").trim();
-		if (ReleaseVersion.safeParse(text).success) version = text;
-	} catch {
-		// a source checkout has no VERSION file
-	}
+	const version = readVersionFile(root, fallbackVersion);
 	let migrations = 0;
 	if (existsSync(journalFile)) {
 		try {

@@ -1,4 +1,4 @@
-import { NeoError } from "@neo/shared";
+import { isServerTarget, NeoError } from "@neo/shared";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { ClaudeViewService } from "../claude-view/service.js";
 import type { Context } from "../context.js";
@@ -67,6 +67,14 @@ export async function checked(
 		);
 	if (session.state === "ended")
 		throw new NeoError("CONFLICT", `session ${id} has ended`);
+	// nothing of the chat view runs on a saved server (no chat view there, like in a container shell)
+	if (isServerTarget(session.target)) {
+		if (quiet) return "container";
+		throw new NeoError(
+			"FORBIDDEN",
+			"The chat view is not available for saved servers.",
+		);
+	}
 	if (session.target !== "host") {
 		const target = (await targetsOf(ctx)).find(
 			(candidate) => candidate.id === session.target,

@@ -36,7 +36,15 @@ import {
 	createRepo,
 	startGitServer,
 } from "./git-server.js";
-import { container, root, run, sh, skipRealHost } from "./helpers.js";
+import {
+	container,
+	copyTrpcWs,
+	resticContainersLeft,
+	root,
+	run,
+	sh,
+	skipRealHost,
+} from "./helpers.js";
 import { PASSWORD } from "./neo-host.js";
 import {
 	freezeNfsServer,
@@ -407,6 +415,7 @@ describe.skipIf(skipRealHost)(
 				`${root}/tests/integration-real/docker-e2e-client.mjs`,
 				CLIENT,
 			);
+			copyTrpcWs(remote);
 			// stage 72 pinned the restic image by digest; the image of this target was loaded by tag
 			const pinned = sh(
 				"grep '^NEO_RESTIC_IMAGE=' /etc/neo/neo.env | cut -d= -f2",
@@ -647,6 +656,17 @@ describe.skipIf(skipRealHost)(
 					{ name: GIT },
 				).deployKey;
 				authorizeKey(key.publicKey);
+				// the owner confirms the fingerprints the first answer showed (trustHost alone trusts nothing, see git.test.ts)
+				const seen = api().do<{ hostKey?: { fingerprints?: string[] } }>(
+					"stacks.git.testAccess",
+					{
+						url: gitUrl,
+						branch: "main",
+						auth: "deployKey",
+						allowLan: true,
+						name: GIT,
+					},
+				);
 				const trusted = api().do<{ error: string | null }>(
 					"stacks.git.testAccess",
 					{
@@ -656,6 +676,7 @@ describe.skipIf(skipRealHost)(
 						allowLan: true,
 						name: GIT,
 						trustHost: true,
+						trustFingerprints: seen.hostKey?.fingerprints ?? [],
 					},
 				);
 				expect(trusted.error).toBeNull();
@@ -1002,15 +1023,18 @@ describe.skipIf(skipRealHost)(
 				expect(sh(`ls ${SHARE}/${target.folder}`)).toContain("config");
 				expect(sh(`stat -c %a ${SHARE}/${target.folder}`).trim()).toBe("700");
 				// the password is in the vault and in no file of neo's, nor in a job
+				// -F -e: a generated password may begin with "-". Status 1 and no message is grep having looked in both folders
+				// (there after the install and this run's jobs) and found nothing.
 				expect(
 					run([
 						"grep",
-						"-rl",
+						"-rlF",
+						"-e",
 						repoPassword,
 						"/etc/neo",
 						"/var/lib/neo/jobs",
-					]).out.trim(),
-				).toBe("");
+					]),
+				).toEqual({ status: 1, out: "", err: "" });
 				expect(api().do("backups.docker.revealPassword", {})).toEqual({
 					password: repoPassword,
 				});
@@ -1299,15 +1323,7 @@ describe.skipIf(skipRealHost)(
 				// (the machines' backups answer on the same page only with machines.backups; this host has no machines, and
 				// the one HistoryTable that merges the two lists is covered by the web tests)
 				// no restic container is left
-				expect(
-					run([
-						"docker",
-						"ps",
-						"-aq",
-						"--filter",
-						"label=dev.neo.backup=1",
-					]).out.trim(),
-				).toBe("");
+				expect(await resticContainersLeft()).toEqual([]);
 			},
 			40 * MINUTES,
 		);

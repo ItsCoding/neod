@@ -937,7 +937,7 @@ describe("pruneImages with images to keep", () => {
 	/** A small Docker: the images it lists change as `image rm` removes names, an image goes with its last name. */
 	function daemon(
 		start: Img[],
-		opts: { usedBy?: string[]; stays?: string[] } = {},
+		opts: { usedBy?: string[]; stays?: string[]; hidesNameless?: boolean } = {},
 	) {
 		const images = start.map((i) => ({ ...i, tags: [...i.tags] }));
 		const answer = (args: string[]) => {
@@ -957,17 +957,27 @@ describe("pruneImages with images to keep", () => {
 						})),
 					),
 				};
-			if (args[0] === "image" && args[1] === "ls")
-				return { stdout: images.map((i) => `${i.id}\n`).join("") };
+			if (args[0] === "image" && args[1] === "ls") {
+				// the containerd image store lists a nameless image only when it is asked for by the dangling filter
+				const asked = args.includes("dangling=true");
+				return {
+					stdout: images
+						.filter((i) => !opts.hidesNameless || i.tags.length > 0 || asked)
+						.map((i) => `${i.id}\n`)
+						.join(""),
+				};
+			}
 			if (args[0] === "image" && args[1] === "inspect")
 				return {
 					stdout: JSON.stringify(
-						images.map((i) => ({
-							Id: i.id,
-							RepoTags: i.tags,
-							Size: i.size,
-							Config: { Labels: i.labels ?? {} },
-						})),
+						images
+							.filter((i) => args.slice(args.indexOf("--") + 1).includes(i.id))
+							.map((i) => ({
+								Id: i.id,
+								RepoTags: i.tags,
+								Size: i.size,
+								Config: { Labels: i.labels ?? {} },
+							})),
 					),
 				};
 			if (args[0] === "image" && args[1] === "rm") {
@@ -1045,6 +1055,20 @@ describe("pruneImages with images to keep", () => {
 			]);
 		},
 	);
+
+	test("finds the nameless images on a Docker whose plain image list leaves them out (containerd image store)", async () => {
+		const { answer } = daemon(
+			[
+				{ id: id("a"), tags: [], size: 10 },
+				{ id: id("d"), tags: ["web:1"], size: 80 },
+			],
+			{ hidesNameless: true },
+		);
+		const { docker, calls } = driver(answer);
+		const out = await docker.pruneImages({ all: false });
+		expect(out).toEqual({ reclaimedBytes: 10, removed: [id("a")] });
+		expect(tagsOf(calls.filter((c) => c.args[1] === "rm"))).toEqual([id("a")]);
+	});
 
 	test("all: true takes the named ones too, by name", async () => {
 		const { answer } = daemon([

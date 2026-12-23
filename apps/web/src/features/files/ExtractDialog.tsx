@@ -15,9 +15,6 @@ type Choice = "replace" | "skip";
 export const folderNameOf = (zipName: string) =>
 	zipName.replace(/\.zip$/i, "") || zipName;
 
-/** Is this file name a zip archive. */
-export const isZip = (name: string) => /\.zip$/i.test(name);
-
 const REASONS: { reason: FileExtractSkipReason; label: string }[] = [
 	{ reason: "link", label: "links" },
 	{ reason: "special", label: "special files" },

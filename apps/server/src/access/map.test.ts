@@ -146,6 +146,15 @@ describe("appOfProcedure", () => {
 			["speedtest.run", "network"],
 			["lan.devices", "network"],
 			["lan.wake", "network"],
+			// Settings > Boxes
+			["boxes.list", "settings"],
+			["boxes.addStart", "settings"],
+			["boxes.remove", "settings"],
+			["boxes.reboot", "settings"],
+			["hwcheck.prepare", "settings"],
+			["hwcheck.start", "settings"],
+			["hwcheck.cancel", "settings"],
+			["hwcheck.smartRead", "settings"],
 			["lan.setPosition", "network"],
 			["attention.list", "activity"],
 			["network.status", "publishing"],
@@ -242,6 +251,49 @@ describe("appOfProcedure", () => {
 		expect(appOfProcedure("terminal.sessions.clearEnded", {})).toBe(
 			"hostTerminal",
 		);
+	});
+
+	test("a shell on a box is the host terminal's: the login user of a box is sudo-capable, like the host's", () => {
+		expect(
+			appOfProcedure("terminal.sessions.create", { target: "box-0a1b2c3d" }),
+		).toBe("hostTerminal");
+		const terminals = {
+			targetOf: (id: string) => (id === "b" ? "box-0a1b2c3d" : undefined),
+		};
+		for (const path of [
+			"terminal.sessions.kill",
+			"terminal.history",
+			"terminal.sessions.rename",
+		])
+			expect(appOfProcedure(path, { id: "b" }, terminals)).toBe("hostTerminal");
+		// a machine whose name only looks a little like a box id stays a machine's
+		expect(
+			appOfProcedure("terminal.sessions.create", { target: "box-1" }),
+		).toBe("shells");
+		expect(
+			appOfProcedure("terminal.sessions.create", { target: "box-0a1b2c3d0" }),
+		).toBe("shells");
+	});
+
+	test("saved ssh servers are the shells app: the lists view, everything else changes; a `srv-*` session too", () => {
+		for (const name of ["list", "get", "publicKey"]) {
+			expect(appOfProcedure(`sshServers.${name}`)).toBe("shells");
+			expect(kindOfProcedure(`sshServers.${name}`, "query")).toBe("view");
+		}
+		for (const name of ["add", "installKey", "setPassword", "test"]) {
+			expect(appOfProcedure(`sshServers.${name}`)).toBe("shells");
+			expect(kindOfProcedure(`sshServers.${name}`, "mutation")).toBe("change");
+		}
+		expect(
+			appOfProcedure("terminal.sessions.create", { target: "srv-0a1b2c3d" }),
+		).toBe("shells");
+		expect(
+			appOfProcedure(
+				"terminal.history",
+				{ id: "s" },
+				{ targetOf: () => "srv-0a1b2c3d" },
+			),
+		).toBe("shells");
 	});
 
 	test("a shell in a container is the shells app, like a machine's", () => {
@@ -521,6 +573,11 @@ describe("appOfRoute", () => {
 			["POST", "/api/drop/inbox", "outside"],
 			["POST", "/api/drop/inbox/x", "outside"],
 			["POST", "/hooks/git/abc", "outside"],
+			// the setup of a new box: the adoption id and a proof are its own credential
+			["GET", "/api/boxes/setup/box-0a1b2c3d/script", "outside"],
+			["GET", "/api/boxes/setup/box-0a1b2c3d/release", "outside"],
+			["POST", "/api/boxes/setup/box-0a1b2c3d/check", "outside"],
+			["POST", "/api/boxes/setup/box-0a1b2c3d/ready", "outside"],
 			// The web app itself.
 			["GET", "/", "open"],
 			["GET", "/assets/index-abc.js", "open"],

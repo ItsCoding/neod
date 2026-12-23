@@ -20,6 +20,9 @@ import {
 } from "@neo/host";
 import {
 	type AttentionItem,
+	type BoxCredentials,
+	type BoxId,
+	type BoxView,
 	FILES,
 	type GatewayNames,
 	internalUrl,
@@ -51,6 +54,10 @@ import { MOCK_NETWORK_HEADER, mockNetworkOf } from "./access/mock-network.js";
 import type { NetworkOfRequest } from "./access/network.js";
 import type { AppId } from "./access/policy.js";
 import { createAccessService } from "./access/service.js";
+import {
+	createHistoryKeeper,
+	createProcessOverview,
+} from "./activity/procs/wiring.js";
 import { createActivity } from "./activity/wiring.js";
 import { tokenAttention } from "./api-tokens/attention.js";
 import { createTokenService } from "./api-tokens/service.js";
@@ -98,6 +105,11 @@ import { registerTakeoutCsvRoute } from "./backups/takeout/csv-route.js";
 import { wireTakeout } from "./backups/takeout/wiring.js";
 import { hostZone } from "./backups/time.js";
 import type { VmResticPort } from "./backups/vm-restic.js";
+import { BoxLeftovers } from "./boxes/leftovers.js";
+import { isBoxSetupPostPath, registerBoxSetupRoutes } from "./boxes/routes.js";
+import { BoxStore } from "./boxes/store.js";
+import { BoxTerminalTargets, TerminalResolvers } from "./boxes/terminal.js";
+import { createBoxes } from "./boxes/wire.js";
 import {
 	activeSources,
 	checkoutIcons,
@@ -153,6 +165,7 @@ import { imageProjectFiles } from "./docker/image-projects/files.js";
 import { ImageProjectService } from "./docker/image-projects/service.js";
 import { registerLogsDownload } from "./docker/logs-route.js";
 import { mockRegistryRemote } from "./docker/mock-registry.js";
+import { Registries, registryLogins } from "./docker/registries.js";
 import { DockerServices } from "./docker/services.js";
 import { registerStackIconRoute } from "./docker/stack-icon-route.js";
 import {
@@ -178,25 +191,37 @@ import { TUNNEL_DEFAULT_PORT } from "./gateway/caddy-config.js";
 import { Gateway } from "./gateway/service.js";
 import { DeployKeys } from "./git/deploy-key.js";
 import { spawnGit } from "./git/git.js";
+import { mockGitCompose, mockGitSource } from "./git/mock.js";
 import { GitPoller } from "./git/poller.js";
 import { GitStacks } from "./git/service.js";
 import { GitSource } from "./git/source.js";
+import type { HwcheckService } from "./hwcheck/service.js";
+import {
+	createHwcheck,
+	HWCHECK_BUSY_TEXT,
+	holdsThisBox,
+	hwcheckJobGuard,
+	scheduleGate,
+} from "./hwcheck/wire.js";
 import { createIngressApp } from "./ingress/app.js";
 import { ingressOf } from "./ingress/mark.js";
 import { NasService } from "./iso/nas.js";
 import { registerIsoUpload } from "./iso/route.js";
 import { UploadStore } from "./iso/upload.js";
 import { enabledJobKinds } from "./jobs/kinds/index.js";
+import { RemoteJobs } from "./jobs/remote-jobs.js";
 import { JobService } from "./jobs/service.js";
 import { createLan } from "./lan/wire.js";
 import { restoreCreateClaims } from "./machines/create-claims.js";
 import { MachineEventLog } from "./machines/event-log.js";
 import { registerExportDownload } from "./machines/exports.js";
 import { createDiskGuard, permissiveGuard } from "./machines/guard.js";
+import { createMoves, type Moves } from "./machines/move-wiring.js";
 import { MachineRuntime } from "./machines/runtime.js";
 import { MachineService } from "./machines/service.js";
 import { readStorageSettings } from "./machines/storage-settings.js";
 import { TerminalAccessService } from "./machines/terminal-access.js";
+import { thisBoxOnly } from "./machines/this-box.js";
 import { VmMetricsService } from "./machines/vm-metrics.js";
 import {
 	machineUpstreamCheck,
@@ -242,6 +267,9 @@ import { SecretStore } from "./secrets/store.js";
 import { readDropSettings } from "./settings/drop.js";
 import { SLEEP_PATHS, StackSleep } from "./sleep/service.js";
 import { createSpeedtest } from "./speedtest/wire.js";
+import type { ServerTerminalTargets } from "./ssh-servers/targets.js";
+import { wireSshServers } from "./ssh-servers/wiring.js";
+import type { StackBoxes } from "./stacks/boxes.js";
 import { HomeBinds } from "./stacks/home-binds.js";
 import {
 	LanSubnets,
@@ -255,6 +283,7 @@ import { policyFrom } from "./stacks/risk.js";
 import { finishedOneShot, StackService } from "./stacks/service.js";
 import { StorageGates } from "./stacks/storage-gate.js";
 import type { StackRow } from "./stacks/store.js";
+import { runStartup } from "./startup.js";
 import { UNLOCK_DNS_DIR } from "./statelock/config.js";
 import {
 	headerPendingPath,
@@ -316,6 +345,8 @@ declare module "fastify" {
 	interface FastifyInstance {
 		/** The server-side editor of open Notes pages; undefined while the Notes feature is off. */
 		notesLive: NotesLive | undefined;
+		/** The walks over the job folders that the server makes once at its start (`startup.ts`); `main.ts` calls it after `listen`. */
+		runStartup: () => void;
 	}
 }
 
@@ -384,15 +415,28 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	const terminalOn = config.features.includes("terminal");
 	// The machines come later; sessions on a machine need to know its account by then.
 	let terminalTargets: TerminalTargets | undefined;
+	// The boxes come later too: a box is a terminal target by its id, with its own account.
+	let boxTerminal: BoxTerminalTargets | undefined;
+	// The saved ssh servers too.
+	let serverTargets: ServerTerminalTargets | undefined;
+	// ... and the boxes themselves: a job in a process of its own is given what it takes to reach the boxes its machines live on.
+	let boxCredentials: ((ids: BoxId[]) => BoxCredentials) | undefined;
 	const terminal =
 		deps.terminal?.registry ??
 		new TerminalRegistry({
 			db: deps.db,
 			driver: deps.host.terminal,
 			user: config.loginUser ?? "neo",
-			userFor: (target) => terminalTargets?.userOf(target),
+			userFor: (target) =>
+				terminalTargets?.userOf(target) ??
+				boxTerminal?.userOf(target) ??
+				serverTargets?.userOf(target),
+			serverBlocked: (target) => serverTargets?.blocked(target) ?? false,
+			noteSession: (target, error) => serverTargets?.noteSession(target, error),
+			noteListed: (target, error) => serverTargets?.noteListed(target, error),
 			clock: deps.clock,
 			scrollbackLines: () => readTerminalSettings(deps.db).scrollbackLines,
+			log: (line) => app.log.info(line),
 			onError: (error) =>
 				app.log.error(
 					{ name: error instanceof Error ? error.name : "unknown" },
@@ -440,6 +484,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			entry: jobsConfig.entry,
 			pollMs: jobsConfig.pollMs,
 			env: jobsConfig.env,
+			boxes: {
+				credentials: (ids) => {
+					if (!boxCredentials)
+						throw new NeoError("UNAVAILABLE", "Other boxes are not available");
+					return boxCredentials(ids);
+				},
+			},
 			onError: (error) =>
 				app.log.error(
 					{ name: error instanceof Error ? error.name : "unknown" },
@@ -449,6 +500,15 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	for (const impl of enabledJobKinds()) jobs.register(impl);
 	app.addHook("onReady", async () => jobs.startup());
 	app.addHook("onClose", async () => jobs.stop());
+	// While a hardware check runs on this box (it leaves a tenth of the disk free and takes most of the free memory), heavy work does
+	// not start next to it: a job is refused with a reason (below, once the check service exists), a machine, an update of neod and
+	// a package upgrade are refused with the same reason, and what runs on a schedule (backups, auto-update, the disk scan) waits
+	// at its gate and starts when the check is over, so nothing is skipped. The service is built later (`hwcheckService` is set
+	// then), so a gate that is asked before that sees no check instead of an uninitialised constant.
+	let hwcheckService: HwcheckService | undefined;
+	const hwcheckHolds = (): boolean => holdsThisBox(hwcheckService);
+	const hwcheckBlocks = (): string | null =>
+		hwcheckHolds() ? HWCHECK_BUSY_TEXT : null;
 	// Machines: the cache and the op queue exist only when the owner switched them on; they talk to libvirt once ready.
 	const machinesOn = config.features.includes("machines");
 	const reservePercent = () => readStorageSettings(deps.db).reservePercent;
@@ -492,6 +552,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					runtime: new MachineRuntime(deps.db),
 					vmMetrics,
 					reservePercent,
+					startBlocked: hwcheckBlocks,
 					helper: deps.host.helper,
 					onError: failed("machine refresh failed"),
 				})
@@ -558,6 +619,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					options: deps.neoUpdate,
 					autoUpdateBusy: () =>
 						jobs.list({ active: true, kind: "autoupdate.run" }).length > 0,
+					startBlocked: hwcheckBlocks,
 					onError: (what, error) => failed(what)(error),
 				})
 			: undefined);
@@ -656,6 +718,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						? { stateLocked: () => true }
 						: {}),
 					...(deps.backupFreeBytes ? { freeBytes: deps.backupFreeBytes } : {}),
+					// the box store is made further down: asked when a backup of a machine on another box has to name its box
+					boxName: (id) => boxStore.get(id)?.name,
+					helper: deps.host.helper,
 					onError: (what, error) => failed(what)(error),
 					onInfo: (message, detail) => app.log.info(detail, message),
 					audit: (entry) =>
@@ -672,9 +737,11 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				config.features.includes("docker.backups"))) &&
 		storage
 			? new BackupScheduler({
-					...(deps.catchUp
-						? { gate: () => deps.catchUp?.ready("backups") ?? true }
-						: {}),
+					// nothing starts while a hardware check runs here; what was due starts when it is over
+					gate: scheduleGate(
+						() => deps.catchUp?.ready("backups") ?? true,
+						hwcheckHolds,
+					),
 					clock: deps.clock,
 					jobs,
 					onError: (what, error) => failed(what)(error),
@@ -695,12 +762,15 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	app.addHook("onClose", async () => backupScheduler?.stop());
 	// Machines as terminal targets: the driver resolves them through this, the registry lists their sessions.
 	let terminalAccess = deps.services?.terminalAccess;
+	let terminalBoxName: (id: string) => string | undefined = () => undefined;
 	// Maintenance (made further down) collects the updates of a machine as soon as it is enrolled.
 	let maintenanceRef: Maintenance | undefined;
 	if (machines && terminalOn && config.features.includes("terminal.vms")) {
 		terminalTargets = new TerminalTargets({
 			db: deps.db,
 			machines: () => machines.list(),
+			// the boxes are made further down; asked only while a list is read
+			boxName: (id) => terminalBoxName(id),
 		});
 		deps.host.terminal.useResolver?.(terminalTargets);
 		const vault = deps.dataKey
@@ -710,6 +780,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			db: deps.db,
 			targets: terminalTargets,
 			machines: () => machines.list(),
+			// the driver's own list: the machine service keeps one entry per name
+			machinesAll: () => deps.host.vm.list(),
+			detail: (name) => machines.get(name),
+			address: async (name) => (await deps.host.vm.addresses(name))?.ip ?? null,
 			vault,
 			identity: vault ? createSshIdentity(vault) : undefined,
 			registry: terminal,
@@ -739,10 +813,31 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	const homeBinds = deps.files
 		? new HomeBinds({ targets: new HomeTargets({ files: deps.files }) })
 		: undefined;
+	// The boxes are made further down; the stack code asks about them when it needs one.
+	let boxViews: (() => BoxView[]) | undefined;
+	const stackBoxes: StackBoxes = {
+		thisName: () => boxViews?.()[0]?.name ?? "this server",
+		find: (id) => {
+			const b = boxViews?.().find((v) => v.id === id && v.id !== "local");
+			return b
+				? {
+						id: b.id,
+						name: b.name,
+						address: b.address,
+						link: b.link,
+						since: b.since,
+					}
+				: null;
+		},
+		// with the boxes feature off nothing is known of them, and no box counts as removed
+		gone: (id) => boxViews?.().every((v) => v.id !== id) ?? false,
+		docker: deps.host.dockers,
+	};
 	const stacks =
 		deps.services?.stacks ??
 		(dockerOn
 			? new StackService({
+					boxes: stackBoxes,
 					...(homeBinds ? { homeBinds } : {}),
 					// only shares Docker may use are listed to the compose analysis
 					storage: {
@@ -866,14 +961,17 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			stacks,
 			secrets,
 			keys,
-			source: new GitSource({
-				db: deps.db,
-				secrets,
-				keys,
-				clock: deps.clock,
-				tmpDir: () => deps.git?.tmpDir ?? tmpdir(),
-				...deps.git?.source,
-			}),
+			// the mock host with a pretend repository (end-to-end specs, development) never starts git
+			source: mockGitCompose(process.env)
+				? mockGitSource()
+				: new GitSource({
+						db: deps.db,
+						secrets,
+						keys,
+						clock: deps.clock,
+						tmpDir: () => deps.git?.tmpDir ?? tmpdir(),
+						...deps.git?.source,
+					}),
 			clock: deps.clock,
 			// the public hostname of /hooks/*: the Cloudflare service's (3.11), once it exists
 			hooksHostname:
@@ -888,6 +986,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			clock: deps.clock,
 			intervalOverrideSeconds: deps.git?.pollSeconds,
 			tickMs: deps.git?.pollSeconds ? 1000 : undefined,
+			sweep: () => keys.sweepDrafts(),
 			onError: failed("git poll failed"),
 		});
 		app.addHook("onReady", async () => poller.start());
@@ -919,6 +1018,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		dockerServices = new DockerServices({
 			db: deps.db,
 			docker: deps.host.docker,
+			boxes: deps.host.dockers,
 			jobs,
 			secrets,
 			clock: deps.clock,
@@ -1105,10 +1205,17 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			zone: hostZone,
 			jobs,
 			storage,
+			// the backups are of this server's volumes and folders: a stack on a box is not one of them (yet)
 			stacks: {
-				list: () => stacks.store.list(),
-				byName: (name) => stacks.store.byName(name),
-				byId: (id) => stacks.store.byId(id),
+				list: () => stacks.store.list().filter((row) => !row.box),
+				byName: (name) => {
+					const row = stacks.store.byName(name);
+					return row?.box ? null : row;
+				},
+				byId: (id) => {
+					const row = stacks.store.byId(id);
+					return row?.box ? null : row;
+				},
 				layoutOf: (row) => stacks.layoutOf(row),
 				services: async (name) =>
 					(await stacks.get(name))?.services.map((s) => ({
@@ -1290,8 +1397,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				: {}),
 		});
 		icloud = wired;
+		// Not waited for: a container stuck on a NAS that is off stops only when the NAS answers, and the start would fail.
 		app.addHook("onReady", async () => {
-			await wired.sweep().catch(failed("icloud container sweep failed"));
+			void wired.sweep().catch(failed("icloud container sweep failed"));
 		});
 	}
 	// The Google Photos import: jobs that run a confined worker over a Takeout folder; no backup item, no secret.
@@ -1341,8 +1449,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		attentionSources.push(() =>
 			takeoutAttention(wired.store, { icloudLastRunAt: wired.icloudLastRunAt }),
 		);
+		// Not waited for, like the iCloud sweep.
 		app.addHook("onReady", async () => {
-			await wired.service
+			void wired.service
 				.sweep()
 				.catch(failed("takeout container sweep failed"));
 		});
@@ -1654,6 +1763,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			publishing,
 			jobs,
 			docker: deps.host.docker,
+			dockers: deps.host.dockers,
 			ipam: new ProxyIpam(deps.db, stackRoots.proxySubnet ?? "172.30.0.0/16"),
 			assertLocalFolder: (dir) => assertLocalFolder(dir, MOUNT_ROOT),
 			clock: deps.clock,
@@ -1854,7 +1964,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					},
 					hookEvents: (target, cb) =>
 						claudeEventsRef?.subscribe(target, cb) ?? (() => {}),
-					sessionName: (id) => terminal.get(id)?.name,
+					sessionName: (id) => terminal.title(id)?.full,
 					terminalEnded: (id) => {
 						const session = terminal.get(id);
 						return !session || session.state === "ended";
@@ -1966,7 +2076,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			}),
 			roster: claudeView.roster,
 			...(claudeEvents ? { events: claudeEvents } : {}),
-			sessions: () => terminal.list(),
+			// the push says the machine itself, so the title without it
+			sessions: () => {
+				const titles = terminal.titles();
+				return terminal
+					.list()
+					.map((s) => ({ ...s, name: titles.get(s.id)?.name ?? s.name }));
+			},
 			// a machine with terminal access set up; container shells and unknown targets have no chat view
 			isMachine: async (target) =>
 				config.features.includes("terminal.vms") &&
@@ -2269,6 +2385,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					machines,
 					docker: dockerServices,
 					onHostUpgraded: () => maintenanceRef?.vulns.hostUpgraded(),
+					startBlocked: hwcheckBlocks,
 					onError: (what, error) => failed(what)(error),
 				})
 			: undefined);
@@ -2413,15 +2530,18 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		deps.services?.autoUpdate ??
 		(updates
 			? createAutoUpdate({
-					...(deps.catchUp
-						? { gate: () => deps.catchUp?.ready("autoupdate") ?? true }
-						: {}),
+					gate: scheduleGate(
+						() => deps.catchUp?.ready("autoupdate") ?? true,
+						hwcheckHolds,
+					),
 					db: deps.db,
 					clock: deps.clock,
 					jobs,
 					updates,
 					maintenance,
-					machines,
+					// the host run of this box shuts down and starts machines of this box only; the safety snapshot reads UEFI and TPM
+					// state through this box's helper
+					machines: machines && thisBoxOnly(machines),
 					...(maintenance?.exec
 						? {
 								vm: {
@@ -2514,6 +2634,32 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	app.addHook("onReady", async () => activityWiring?.start());
 	app.addHook("onClose", async () => activityWiring?.stop());
 	const activityService = deps.services?.activity ?? activityWiring?.service;
+	// The process overview (Activity > Processes): looks at the processes for as long as the app runs.
+	const processOverview =
+		deps.services?.processOverview ??
+		(config.features.includes("activity")
+			? createProcessOverview({
+					host: deps.host,
+					docker: dockerOn,
+					storage,
+					activity: activityService,
+					db: deps.db,
+					clock: deps.clock,
+					onError: failed("the process overview failed"),
+				})
+			: undefined);
+	app.addHook("onReady", async () => processOverview?.start());
+	app.addHook("onClose", async () => processOverview?.stop());
+	// Its recorder keeps the process history at 7 days; without the feature this does, for what was recorded before.
+	if (!config.features.includes("activity")) {
+		const history = createHistoryKeeper({
+			db: deps.db,
+			clock: deps.clock,
+			onError: failed("the process history could not be pruned"),
+		});
+		app.addHook("onReady", async () => history.start());
+		app.addHook("onClose", async () => history.stop());
+	}
 	// The connectivity monitor (activity spec, component 4): probes the owner's targets, records outages, feeds Home's attention list.
 	const connectivity =
 		deps.services?.connectivity ??
@@ -2613,13 +2759,189 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onReady", async () => lan.start());
 		app.addHook("onClose", async () => lan.stop());
 	}
+	// Boxes: the second servers this panel runs (one ssh connection each, kept while the box is stored) and the adding of one.
+	// With none adopted it holds a timer and no connection. Built with the feature `settings`; `deps.services.boxes` replaces it (tests).
+	const boxesParts = deps.services?.boxes
+		? undefined
+		: config.features.includes("settings")
+			? createBoxes(
+					{
+						db: deps.db,
+						secrets,
+						host: deps.host,
+						clock: deps.clock,
+						policy,
+						port: config.port ?? 8080,
+						version: config.version,
+						lan,
+						log: app.log,
+						apps:
+							stacks && !deps.services?.stacks
+								? {
+										on: (id) => stacks.countOn(id),
+										busy: (id, away) => stacks.changingOn(id, away),
+										forget: (id) => stacks.forgetBox(id),
+									}
+								: undefined,
+						movesOn: machines
+							? (id) =>
+									machines.originals
+										.list()
+										.filter((r) => r.fromBox === id || r.toBox === id)
+										.map((r) => ({ name: r.name, kept: r.state === "kept" }))
+							: undefined,
+					},
+					deps.boxes,
+				)
+			: undefined;
+	const boxes = deps.services?.boxes ?? boxesParts?.service;
+	if (boxes) boxCredentials = (ids) => boxes.credentialsFor(ids);
+	if (boxes) attentionSources.push(() => boxes.attention());
+	// Deploys that a unit on another box does are followed here: at the start, and whenever a box comes back.
+	if (boxes && stacks && !deps.services?.stacks) {
+		boxViews = () => boxes.list();
+		const remote = new RemoteJobs({
+			db: deps.db,
+			jobs,
+			boxes: stackBoxes,
+			secretsOf: (row) => {
+				const images = (
+					stacks.store.latestRevision(row.id)?.composeText ?? ""
+				).matchAll(/image:\s*["']?([^\s"']+)/g);
+				const logins = registryLogins(
+					new Registries(deps.db, secrets, deps.clock),
+					[...images].map((m) => m[1] as string),
+				);
+				return [
+					...stacks.env.secretValues(row),
+					...logins.map((l) => l.password),
+				];
+			},
+			clock: deps.clock,
+			onError: failed("following a deploy on a box failed"),
+		});
+		jobs.setFollower(remote);
+		attentionSources.push(() => remote.attention());
+		const offBoxes = boxes.onChange(() => {
+			for (const box of boxes.list())
+				if (box.id !== "local") void remote.boxChanged(box.id);
+		});
+		app.addHook("onReady", async () => remote.startup());
+		app.addHook("onClose", async () => {
+			offBoxes();
+			remote.stop();
+		});
+	}
+	// A box is a terminal target next to this host (and the machines): the driver resolves its id through the boxes. Switching its
+	// terminal off closes the open ones; removing the box ends its sessions.
+	if (boxes && terminalOn) {
+		boxTerminal = new BoxTerminalTargets({ source: boxes, secrets });
+		deps.host.terminal.useResolver?.(
+			new TerminalResolvers(terminalTargets, boxTerminal),
+		);
+		boxes.onTerminalOff((id, why) =>
+			why === "removed" ? terminal.endTarget(id) : terminal.closeTarget(id),
+		);
+	}
+	// Saved ssh servers (Terminal > Servers) are terminal targets as well, next to everything above.
+	const sshServers =
+		terminalOn && deps.host.sshServers
+			? wireSshServers({
+					db: deps.db,
+					secrets,
+					dataKey: deps.dataKey,
+					clock: deps.clock,
+					driver: deps.host.sshServers,
+					sessions: () => terminal,
+				})
+			: undefined;
+	if (sshServers) {
+		serverTargets = sshServers.targets;
+		deps.host.terminal.useResolver?.(
+			new TerminalResolvers(terminalTargets, boxTerminal, serverTargets),
+		);
+	}
+	if (boxesParts) {
+		app.addHook("onReady", async () => boxesParts.start());
+		app.addHook("onClose", async () => boxesParts.stop());
+	}
+	// What a job left on a box after a broken connection (a half-copied volume, a machine whose undo could not run) is removed when the box
+	// answers again. Started after the jobs have settled their rows, so that a job that is still running keeps what it has.
+	const boxStore = new BoxStore(deps.db);
+	terminalBoxName = (id) => boxStore.get(id)?.name;
+	const leftovers = new BoxLeftovers({
+		db: deps.db,
+		clock: deps.clock,
+		vm: deps.host.vm,
+		jobsRoot: jobsConfig.root,
+		jobs,
+		boxExists: (id) => boxStore.get(id) !== undefined,
+		boxName: (id) => boxStore.get(id)?.name,
+		isKept: (box, pool, volume) =>
+			machines?.originals.isKept(box, pool, volume) ?? false,
+		log: (message) => app.log.warn({}, message),
+	});
+	jobs.onSettled((view) => leftovers.collect(view.id));
+	attentionSources.push(() => leftovers.attention());
+	// Moving a machine to the other box: the two job kinds, what the router needs, and the recovery of a move whose job is gone (a
+	// restart of the panel, a box that was away). Looked at after the jobs have settled their rows.
+	const moves: Moves | undefined =
+		machines && (boxes || deps.services?.moves)
+			? (deps.services?.moves ??
+				createMoves({
+					db: deps.db,
+					clock: deps.clock,
+					host: deps.host,
+					machines,
+					jobs,
+					boxes,
+					backups,
+					log: (message) => app.log.warn({}, message),
+				}))
+			: undefined;
+	if (moves) {
+		attentionSources.push(() => moves.attention());
+		app.addHook("onReady", async () => moves.recovery.start());
+		app.addHook("onClose", async () => moves.recovery.stop());
+	}
+	// The folder walks of the start (not a hook: no request can reach them); `main.ts` calls this once the app listens.
+	app.decorate("runStartup", () =>
+		runStartup({
+			jobs,
+			leftovers,
+			onError: failed("a start-up walk over the job folders failed"),
+		}),
+	);
+	app.addHook("onReady", async () => leftovers.start());
+	app.addHook("onClose", async () => leftovers.stop());
+	// The hardware check of a box: one fixed unit per box (through the helper, here or through the agent), the history of its runs.
+	// Built with the feature `settings`; `deps.services.hwcheck` replaces it (tests). A check that was running is looked up again.
+	const hwcheckParts =
+		!deps.services?.hwcheck && config.features.includes("settings")
+			? createHwcheck({
+					db: deps.db,
+					host: deps.host,
+					clock: deps.clock,
+					jobs,
+					boxes,
+					onError: (what, error) => failed(what)(error),
+				})
+			: undefined;
+	const hwcheck = deps.services?.hwcheck ?? hwcheckParts?.service;
+	hwcheckService = hwcheck;
+	// no heavy job starts on this box while a check runs here (whoever starts it: the owner, a schedule, another service)
+	jobs.addStartGuard(hwcheckJobGuard(hwcheck));
+	// a check that hangs in a program that cannot be stopped is on Home's list (it no longer holds anything back)
+	if (hwcheck) attentionSources.push(() => hwcheck.attention());
+	if (hwcheckParts) {
+		app.addHook("onReady", async () => hwcheckParts.start());
+		app.addHook("onClose", async () => hwcheckParts.stop());
+	}
 	// The Disk app: the stored scans, the `disk.scan` job (registered here with its dependencies, replacing the placeholder of
 	// `JOB_KINDS`) and the nightly schedule at 04:00. Always on: it needs only the helper, and a host without one answers
 	// UNAVAILABLE on the first scan.
 	const disk = createDisk({
-		...(deps.catchUp
-			? { gate: () => deps.catchUp?.ready("disk") ?? true }
-			: {}),
+		gate: scheduleGate(() => deps.catchUp?.ready("disk") ?? true, hwcheckHolds),
 		db: deps.db,
 		host: deps.host,
 		jobs,
@@ -2827,12 +3149,16 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						? {
 								list: async () =>
 									Promise.all(
-										machines.list().map(async (m) => ({
-											name: m.name,
-											disks: (await machines.get(m.name)).disks.map(
-												(d) => d.path,
-											),
-										})),
+										machines
+											// the disks of a machine on another box are paths of that box, not of this one
+											.list()
+											.filter((m) => m.box === "local")
+											.map(async (m) => ({
+												name: m.name,
+												disks: (await machines.get(m.name)).disks.map(
+													(d) => d.path,
+												),
+											})),
 									),
 							}
 						: undefined,
@@ -2846,6 +3172,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		maintenance,
 		autoUpdate,
 		activity: activityService,
+		processOverview,
 		disk: disk.parts,
 		drop,
 		media: deps.services?.media ?? mediaWiring?.service,
@@ -2853,6 +3180,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		connectivity,
 		speedtest,
 		lan,
+		boxes,
+		sshServers: sshServers?.service,
+		hwcheck,
 		vscode,
 		claudeView,
 		claudeEvents,
@@ -2884,6 +3214,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		guard,
 		jobs,
 		machines,
+		moves,
 		uploads,
 		nas,
 		exports: exportsDirs,
@@ -3053,6 +3384,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		if (!upgrade && request.url.split("?")[0] === MCP_PATH) return;
 		// The same holds for the inbox of the iPhone Shortcut (an upload-only token): bearer only, and the route refuses a foreign Origin.
 		if (!upgrade && request.url.split("?")[0] === DROP_INBOX_PATH) return;
+		// The ready message of a new box comes from curl on that host, which has no Origin; the route refuses a browser itself.
+		if (!upgrade && isBoxSetupPostPath(request.url)) return;
 		if (!isAllowedOrigin(policy.allowedOrigins(), request.headers.origin)) {
 			// Node does not track the socket of an upgrade request, so close it ourselves once the 403 is out,
 			// or app.close() waits for it forever.
@@ -3134,7 +3467,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					? terminal.get(sessionId)?.target
 					: undefined;
 			// a machine's shell is `shells`; a container's is `hostTerminal`, except an app's proven dev container (`shells`)
-			target = await terminalAppOf(deps.host.docker, of, devProofOf(apps));
+			target = await terminalAppOf(
+				deps.host.docker,
+				of,
+				devProofOf(apps),
+				() => deps.host.dockers.boxes().length > 0,
+			);
 		}
 		const kind = kindOfRoute(request.method, routeUrl);
 		try {
@@ -3268,7 +3606,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	});
 
 	registerLogsDownload(app, {
-		docker: () => (dockerOn ? deps.host.docker : undefined),
+		docker: () =>
+			dockerOn ? (dockerServices?.logDocker ?? deps.host.docker) : undefined,
 		auth: deps.auth,
 		networkOf: networkOfRequest,
 		origins: config.origins,
@@ -3320,6 +3659,15 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		items: drop.items,
 		originAllowed: (origin) => isAllowedOrigin(policy.allowedOrigins(), origin),
 	});
+
+	// The setup script of a new box, its release and its ready message (served only while an adoption is open).
+	if (boxes)
+		registerBoxSetupRoutes(app, {
+			service: boxes,
+			clock: deps.clock,
+			policy,
+			peerAddress: deps.terminal?.peerAddress,
+		});
 
 	registerBackupDownloadRoute(app, {
 		db: deps.db,

@@ -1,0 +1,2 @@
+# Written by the neo installer (stage 59): box 1's terminal key for the login user. Root's; delete the line to switch the terminal off.
+restrict,pty,port-forwarding,from="192.168.1.10" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmn neo-box-terminal

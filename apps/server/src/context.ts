@@ -5,6 +5,8 @@ import type { CreateFastifyContextOptions } from "@trpc/server/adapters/fastify"
 import type { Network } from "./access/network.js";
 import type { AccessService } from "./access/service.js";
 import type { ProcessesService } from "./activity/processes.js";
+import type { LatestOnly } from "./activity/procs/history-query.js";
+import type { ProcessOverview } from "./activity/procs/overview.js";
 import type { ActivityService } from "./activity/service.js";
 import type { TokenService } from "./api-tokens/service.js";
 import type { AppOffload } from "./apps/offload.js";
@@ -19,6 +21,7 @@ import type { BackupService } from "./backups/engine.js";
 import type { ItemsService } from "./backups/items/service.js";
 import type { BackupScheduler } from "./backups/scheduler.js";
 import type { ServersService } from "./backups/servers/service.js";
+import type { BoxService } from "./boxes/service.js";
 import type { CatalogService } from "./catalog/service.js";
 import type { CatchUpGate } from "./catchup.js";
 import type { ApprovalService } from "./claude-view/approval/service.js";
@@ -63,6 +66,7 @@ import type { GatewayDeps, GatewayService } from "./gateway/service.js";
 import type { GitExec } from "./git/git.js";
 import type { GitStacks } from "./git/service.js";
 import type { GitSourceDeps } from "./git/source.js";
+import type { HwcheckService } from "./hwcheck/service.js";
 import { ingressOf, tunnelGateOf } from "./ingress/mark.js";
 import type { NasRules, NasService } from "./iso/nas.js";
 import type { UploadStore } from "./iso/upload.js";
@@ -70,6 +74,7 @@ import type { JobService } from "./jobs/service.js";
 import type { LanOptions, LanParts } from "./lan/wire.js";
 import type { MachineEventLog } from "./machines/event-log.js";
 import type { DiskGuard } from "./machines/guard.js";
+import type { Moves } from "./machines/move-wiring.js";
 import type { MachineService } from "./machines/service.js";
 import type { TerminalAccessService } from "./machines/terminal-access.js";
 import type { VmMetricsService } from "./machines/vm-metrics.js";
@@ -83,6 +88,7 @@ import type { NotifyService } from "./notify/service.js";
 import type { PanelPolicy } from "./panel-policy.js";
 import type { Publishing } from "./publishing/service.js";
 import type { SpeedtestOptions, SpeedtestParts } from "./speedtest/wire.js";
+import type { SshServerService } from "./ssh-servers/service.js";
 import type { StackMounts } from "./stacks/mounts.js";
 import type { NasStorage } from "./stacks/nas.js";
 import type { StackService } from "./stacks/service.js";
@@ -148,6 +154,8 @@ export interface AppServices {
 	statelock?: UnlockLog;
 	/** Present when `machines` is in the features list. */
 	machines?: MachineService;
+	/** Moving a machine to the other box (start deps and the recovery); present with `machines` and the boxes. */
+	moves?: Moves;
 	/** Chunked ISO uploads; present with `machines`. */
 	uploads?: UploadStore;
 	/** Where disk exports are made and kept, and where they are staged; present with `machines`. */
@@ -268,8 +276,18 @@ export interface AppServices {
 	speedtest?: SpeedtestParts;
 	/** The Network app's LAN devices: discovery rounds, presence, names, Wake-on-LAN; present with the feature `activity`. */
 	lan?: LanParts;
+	/** The boxes (second servers) this panel runs and the adding of one; present with the feature `settings`. */
+	boxes?: BoxService;
+	/** The saved ssh servers (Terminal > Servers); present with the feature `terminal`. */
+	sshServers?: SshServerService;
+	/** The hardware check of a box (second box, phase 2); present with the feature `settings`. */
+	hwcheck?: HwcheckService;
 	/** The Processes tab of the Activity app (made on first use); needs the feature `activity` and the helper. */
 	processes?: ProcessesService;
+	/** The process overview: its sampler looks every few seconds for as long as the app runs; present with `activity`. */
+	processOverview?: ProcessOverview;
+	/** The `processes.top` reading of each session: a newer one ends the one that runs. Made on first use. */
+	historyRuns?: LatestOnly;
 	/** The Disk app: file systems, the scan job and its nightly schedule, the stored scans. */
 	disk?: DiskParts;
 	/** neo Drop: the history, the devices, the uploads and the Drop folder. Always present in the app; tests may leave it out. */
@@ -457,6 +475,8 @@ export interface AppDeps {
 	speedtest?: SpeedtestOptions;
 	/** The LAN module: the real host resolves names and pings; tests replace the timers and the lookups. */
 	lan?: LanOptions;
+	/** Boxes: where the packed release is, where the keys of the ssh transports are written, and a stand-in for ssh (tests, the mock box). */
+	boxes?: BoxesOptions;
 	/**
 	 * For the e2e specs on the mock host only (`main` sets it from `NEO_GEOIP_DIR` and `NEO_NETFLOWS_LEARNING_MS` when
 	 * `NEO_HOST=mock`): a folder with test GeoIP databases, and a learning period of seconds. A real host ignores both.
@@ -635,4 +655,24 @@ export function contextFor(
 			setCookie: (value) => void httpReply().header("set-cookie", value),
 		};
 	};
+}
+
+/** What `main` and the tests give the boxes module (see `boxes/wire.ts`). */
+export interface BoxesOptions {
+	/** `NEO_PACKAGES_DIR`; default `/opt/neo/packages`. */
+	packagesDir?: string;
+	/** Where the keys of the ssh transports live while they are in use; default a temporary folder. */
+	tmpDir?: string;
+	/** The release this server runs; default read from `<release>/VERSION`, else `config.version`. */
+	release?: string;
+	/** Another way to reach a box than ssh (the mock box runs the agent as a local child process). */
+	transportFor?: import("./boxes/service.js").BoxServiceDeps["transportFor"];
+	/** Dev mode (`NEO_MOCK_BOX=1`): one mock box whose agent runs as a child process with this entry, no ssh. */
+	mock?: { entry: string };
+	/** Waits and timers (tests). */
+	timing?: import("./boxes/service.js").BoxServiceDeps["timing"];
+	/** The update of a box to this server's release (tests): another source of the signed build, shorter waits. */
+	update?: Partial<
+		NonNullable<import("./boxes/service.js").BoxServiceDeps["update"]>
+	>;
 }

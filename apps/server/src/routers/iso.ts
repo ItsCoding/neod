@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { vmOn } from "@neo/host";
 import {
 	ISO_UPLOAD,
 	IsoDownloadInput,
 	IsoImage,
+	IsoListInput,
 	IsoNameInput,
 	IsoUploadBeginInput,
 	IsoUploadBeginResult,
@@ -44,15 +46,25 @@ function nasOf(ctx: Context) {
 // The 2a.7 contract: the bodies are filled by 2a.10, 2a.22 and 2b.2. The chunks themselves travel on
 // `PUT /upload/iso/<uploadId>` (see ISO_UPLOAD), not through tRPC.
 export const isoRouter = router({
-	list: authedProcedure.output(z.array(IsoImage)).query(async ({ ctx }) => {
-		const machines = machinesOf(ctx);
-		// A share that does not answer marks its images and is not asked; listing never re-reads a share.
-		return listIsos(
-			machines.driver,
-			machines.list(),
-			await ctx.services.nas?.listOptions(),
-		);
-	}),
+	list: authedProcedure
+		.input(IsoListInput)
+		.output(z.array(IsoImage))
+		.query(async ({ ctx, input }) => {
+			const machines = machinesOf(ctx);
+			const box = input?.box ?? "local";
+			// The library of a second box has no NAS images (the NAS stays on box 1 for now).
+			if (box !== "local")
+				return listIsos(
+					vmOn(machines.driver, box),
+					machines.list().filter((m) => m.box === box),
+				);
+			// A share that does not answer marks its images and is not asked; listing never re-reads a share.
+			return listIsos(
+				machines.driver,
+				machines.list().filter((m) => m.box === "local"),
+				await ctx.services.nas?.listOptions(),
+			);
+		}),
 
 	upload: router({
 		begin: authedProcedure
@@ -79,6 +91,7 @@ export const isoRouter = router({
 						name: staged.name,
 						file: staged.file,
 						sha256: input.sha256,
+						...(staged.box ? { box: staged.box } : {}),
 					});
 					// The library copy needs room until the job has ended, less what it has copied by now.
 					const room = uploads.room(input.uploadId);
@@ -120,11 +133,13 @@ export const isoRouter = router({
 					"INVALID",
 					"Images on the NAS are removed on the NAS",
 				);
+			const box = input.box ?? "local";
+			const library = vmOn(machines.driver, box);
 			const image = (
 				await listIsos(
-					machines.driver,
-					machines.list(),
-					await ctx.services.nas?.listOptions(),
+					library,
+					machines.list().filter((m) => m.box === box),
+					box === "local" ? await ctx.services.nas?.listOptions() : undefined,
 				)
 			).find((i) => i.name === input.name && i.pool === input.pool);
 			if (!image)
@@ -148,7 +163,7 @@ export const isoRouter = router({
 							await machines.driver.setCdrom(user.machine, cd.target, null);
 				});
 			}
-			await machines.driver.deleteVolume("neo-iso", input.name);
+			await library.deleteVolume("neo-iso", input.name);
 			auditMachine(ctx, "iso.delete", input.name);
 			return { ok: true as const };
 		}),
@@ -162,8 +177,9 @@ export const isoRouter = router({
 			const uploads = uploadsOf(ctx);
 			// An address the filter would refuse is refused now, with the reason; the job judges it again when it connects.
 			await vetDownloadUrl(input.url, input.allowLan);
+			const box = input.box ?? "local";
 			const taken =
-				(await machines.driver.volumes("neo-iso")).some(
+				(await vmOn(machines.driver, box).volumes("neo-iso")).some(
 					(v) => v.name === input.name,
 				) ||
 				ctx.services.jobs
@@ -175,7 +191,8 @@ export const isoRouter = router({
 					`An image named ${input.name} already exists`,
 				);
 			// The file may not be larger than the library allows or than the disk has room for (staging plus the copy).
-			const room = (await machines.guard.headroom?.()) ?? ISO_UPLOAD.MAX_BYTES;
+			const room =
+				(await machines.guard.headroom?.(box)) ?? ISO_UPLOAD.MAX_BYTES;
 			const maxBytes = Math.min(ISO_UPLOAD.MAX_BYTES, room);
 			if (maxBytes < 1)
 				throw new NeoError(

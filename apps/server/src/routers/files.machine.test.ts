@@ -148,6 +148,26 @@ async function setup(
 	};
 }
 
+describe("files router and a saved server, which cannot be served yet", () => {
+	test("every call that names a server is refused and leaves the host's files alone", async () => {
+		const t = await setup();
+		writeFileSync(join(t.hostRoot, "a.txt"), "of the host");
+		const server = "srv-0a1b2c3d";
+		const refused = "Files on saved servers are not available here yet.";
+		await expect(t.caller.files.home({ server })).rejects.toThrow(refused);
+		await expect(t.caller.files.list({ path: "/", server })).rejects.toThrow(
+			refused,
+		);
+		await expect(
+			t.caller.files.remove({ path: "/a.txt", recursive: false, server }),
+		).rejects.toThrow(refused);
+		await expect(
+			t.caller.files.list({ path: "/", server, session: VM }),
+		).rejects.toThrow(refused);
+		expect(readFileSync(join(t.hostRoot, "a.txt"), "utf8")).toBe("of the host");
+	});
+});
+
 describe("files router with a terminal session on a machine", () => {
 	test("home says which machine, with Home and the machine's root as the only places", async () => {
 		const t = await setup();
