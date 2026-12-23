@@ -312,7 +312,9 @@ export class MoveRecovery {
 		};
 		switch (row.state) {
 			case "going-back":
-				await goBack(env, row);
+				// a copy that was shut down before the restart is not told apart from one that was off: say it, as after a move
+				if (!(await goBack(env, row)).started)
+					this.noteOff(row, row.fromBox, env.from.label);
 				return "carried-on";
 			case "deleting":
 				await deleteOriginal(env, row);
