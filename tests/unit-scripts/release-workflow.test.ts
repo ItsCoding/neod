@@ -85,11 +85,10 @@ describe("triggers and permissions", () => {
 		expect(l.some((x) => /^\s*schedule:/.test(x))).toBe(false);
 	});
 
-	test("nightly.yml: one schedule a day at 03:00 UTC and a manual run", () => {
+	test("nightly.yml: started by hand only, no schedule", () => {
 		const l = code("nightly");
-		expect(l.some((x) => x.includes('cron: "0 3 * * *"'))).toBe(true);
 		expect(l).toContain("  workflow_dispatch:");
-		expect(l.filter((x) => x.includes("cron:")).length).toBe(1);
+		expect(l.some((x) => /^\s*schedule:|cron:/.test(x))).toBe(false);
 	});
 
 	test("build-release.yml is a reusable workflow with read-only contents and no secrets", () => {

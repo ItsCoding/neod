@@ -14,7 +14,7 @@ versions are semver 2.0 without build metadata.
 |---|---|---|---|
 | `release` | `X.Y.Z` | a tag `vX.Y.Z` | a release |
 | `beta` | `X.Y.Z-alpha.N`, `-beta.N`, `-rc.N` | a tag `v<version>` | a pre-release |
-| `nightly` | `X.Y.(Z+1)-nightly.<YYYYMMDDHHMM>.g<short sha>`, `X.Y.Z` = the newest release (the `package.json` version while there is none) | the scheduled build of `main` | a pre-release; the newest 7 are kept |
+| `nightly` | `X.Y.(Z+1)-nightly.<YYYYMMDDHHMM>.g<short sha>`, `X.Y.Z` = the newest release (the `package.json` version while there is none) | a build of `main` started by hand | a pre-release; the newest 7 are kept |
 | `local` | `X.Y.(Z+1)-local.<YYYYMMDDHHMMSS>.g<short sha>`, `X.Y.Z` = the `package.json` version | `pnpm release` on the owner's Mac | never published |
 
 Date and time are one numeric identifier, so a second nightly on one day sorts after the first; the sha has a `g` in front because an
@@ -50,7 +50,7 @@ signs and never publishes, and needs no approval. Run it once after the workflow
 
 ## Nightlies
 
-`nightly.yml` runs at 03:00 UTC (and on demand). It stops quietly when `main` has not changed since the newest nightly or when the full run (`real-host.yml`) has not
+`nightly.yml` is started by hand (Actions, Nightly, Run workflow, on `main`); it has no schedule. It stops quietly when `main` has not changed since the newest nightly or when the full run (`real-host.yml`) has not
 passed for its head. Otherwise it builds `X.Y.(Z+1)-nightly.<time>.g<sha>`, signs it with the **nightly key** in the environment
 `nightly`, and publishes a pre-release with the commit subjects since the previous nightly as plain-text notes. Without the nightly
 secrets the job says so and publishes nothing.
@@ -63,8 +63,8 @@ the release list and the feed small (the feed reads the newest 30 releases).
 ## The two environments, and why
 
 GitHub's required reviewers are a property of the environment and apply to every job that uses it, whatever started the run. A
-scheduled nightly cannot wait for a click (and would expire after 30 days), and an environment cannot require approval for tag runs
-only. So there are two environments and two keys:
+release needs the owner's approval, a nightly does not (it is started by hand and signed with a key that only nightly hosts
+accept), and the two have different deployment rules. So there are two environments and two keys:
 
 | Environment | Key | Secrets | Rules |
 |---|---|---|---|
