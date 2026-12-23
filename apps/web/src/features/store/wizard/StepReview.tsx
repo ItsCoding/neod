@@ -198,7 +198,7 @@ export function StepReview({
 							))}
 						</ul>
 						{check?.riskKeys?.length ? (
-							<ul className="muted mono">
+							<ul className="muted mono" style={{ overflowWrap: "anywhere" }}>
 								{check.riskKeys.map((key) => {
 									const { code, service } = splitRiskKey(key);
 									return needsAcknowledgement(code as RiskCode) ? (

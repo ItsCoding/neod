@@ -119,7 +119,10 @@ function ApprovalDialog({
 							</Banner>
 						) : null}
 						{shown.details.length > 0 ? (
-							<ul className="muted" style={{ fontSize: 12, margin: 0 }}>
+							<ul
+								className="muted"
+								style={{ fontSize: 12, margin: 0, overflowWrap: "anywhere" }}
+							>
 								{shown.details.map((d) => (
 									<li key={d}>{riskLine(d)}</li>
 								))}
