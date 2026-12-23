@@ -531,6 +531,21 @@ describe("in a desktop window", () => {
 		expect(storedMain()).toEqual([OTHER, ID]);
 	});
 
+	it("waits for that answer before a full window takes the open session", async () => {
+		mocks.list.mockResolvedValue([
+			session({ id: ID, name: "build" }),
+			session({ id: OTHER, name: "logs", controller: null }),
+		]);
+		// Sixteen tabs, the open session not among them: taking it first would push out the running one.
+		localStorage.setItem(
+			"neo-terminal-tabs",
+			JSON.stringify([OTHER, ...deadIds.slice(0, 15)]),
+		);
+		renderWorkspace({}, fakeWindow());
+		await live();
+		await waitFor(() => expect(storedMain()).toEqual([OTHER, ID]));
+	});
+
 	it("lets an ended session go before a running one when the window is full", async () => {
 		const ended = deadIds.slice(0, 15);
 		mocks.list.mockResolvedValue([
