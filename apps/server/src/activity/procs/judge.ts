@@ -373,22 +373,29 @@ function judgeShare(share: JudgeShare, window: JudgeWindow): ShareJudgement {
 	const traffic = trafficOf(share);
 	const best = holders[0]?.holder.certainty;
 	const named = best === "likely" || best === "possible" ? best : "nobody";
-	let reason: ShareJudgement["reason"] = null;
-	if (named === "nobody" && (traffic === "data" || traffic === "requests")) {
-		const busy = holders.some(
-			({ program: p }) => p.readBytes > 0 || p.writeBytesSpan > 0,
+	const partial =
+		window.partial ||
+		window.programs.some(
+			(p) => p.unknownBytes && p.holds.some((h) => h.share === share.share),
 		);
-		const unknown = holders.some(({ program: p }) => p.unknownBytes);
-		if (holders.length === 0)
-			reason = window.partial ? "partial-list" : "nobody-open";
-		else if (busy) reason = "no-fit";
-		else if (!unknown) reason = "idle";
-	}
+	// After a partial look nothing is said about "the programs": the one that was not read may be the one.
+	let reason: ShareJudgement["reason"] = null;
+	if (named === "nobody" && (traffic === "data" || traffic === "requests"))
+		reason = partial
+			? "partial-list"
+			: holders.length === 0
+				? "nobody-open"
+				: holders.some(
+							({ program: p }) => p.readBytes > 0 || p.writeBytesSpan > 0,
+						)
+					? "no-fit"
+					: "idle";
 	return {
 		share: share.share,
 		traffic,
 		named,
 		reason,
+		partial,
 		holders: holders.map((h) => h.holder),
 	};
 }

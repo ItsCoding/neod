@@ -107,7 +107,8 @@ export function answerOf(
 		return {
 			...data,
 			why:
-				judgement.reason === "partial-list"
+				// also when somebody is named for the other direction: what was not read may be the one for this
+				judgement.partial
 					? "partial-list"
 					: judgement.holders.length === 0
 						? "nobody-open"

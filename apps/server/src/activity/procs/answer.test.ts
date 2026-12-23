@@ -42,6 +42,7 @@ const judged = (
 			: "nobody",
 	reason,
 	holders,
+	partial: reason === "partial-list",
 });
 
 const ok = { helper: "ok", looked: true } as const;
@@ -152,6 +153,16 @@ describe("answerOf: the states of design 5.2", () => {
 		expect(
 			answer([reads()], [judged("photos", "data", [], "partial-list")]),
 		).toEqual({ ...data, why: "partial-list" });
+	});
+
+	it("data, nobody named for the bigger direction after a partial look", () => {
+		const reader = {
+			...judged("photos", "data", [holder("a", "likely", "read")]),
+			partial: true,
+		};
+		expect(
+			answer([share("photos", { writeBps: 12 * MB })], [reader]),
+		).toMatchObject({ direction: "write", who: null, why: "partial-list" });
 	});
 
 	it("data, holders that did nothing or do not fit", () => {

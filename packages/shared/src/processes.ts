@@ -246,8 +246,13 @@ export const ShareJudgement = z.object({
 	/** `requests`: no bytes, but listings or checks beyond neod's own. */
 	traffic: z.enum(["none", "neod-check", "requests", "data"]),
 	named: z.enum(["likely", "possible", "nobody"]),
-	/** Set only when nobody is named and there was traffic other than neod's own check. */
+	/**
+	 * Set only when nobody is named and there was traffic other than neod's own check. `partial-list`: not everything
+	 * was read, so nothing is said about the programs with a file open, whether there are any or not.
+	 */
 	reason: z.enum(["nobody-open", "idle", "no-fit", "partial-list"]).nullable(),
+	/** Holders of this share, or the bytes of one of them, may be missing from what was read. */
+	partial: z.boolean(),
 	holders: z.array(
 		z.object({
 			/** The program: all processes with one app and one program name. */
