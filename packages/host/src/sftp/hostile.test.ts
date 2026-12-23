@@ -368,6 +368,67 @@ describe("a read that fails beyond the end of the file", () => {
 	test("while the reader is behind: the data is not thrown away", async () => {
 		await run(4);
 	});
+
+	/** Opens a download on a scripted server, sends its 16 first reads and collects what comes out. */
+	const download = async () => {
+		const s = await scripted();
+		const stream = s.client.createReadStream("/f", ANY);
+		const parts: Buffer[] = [];
+		const result = { error: undefined as unknown, ended: false };
+		stream.on("data", (part: Buffer) => parts.push(part));
+		stream.on("end", () => {
+			result.ended = true;
+		});
+		stream.on("error", (err) => {
+			result.error = err;
+		});
+		await settle();
+		const [open] = s.take();
+		await s.send({
+			type: FXP.HANDLE,
+			id: open?.id ?? 0,
+			handle: Buffer.from("h"),
+		});
+		const reads = s.take();
+		const data = (id: number, length: number) =>
+			s.send({ type: FXP.DATA, id, data: Buffer.alloc(length, 1) });
+		const status = (id: number, code: number) =>
+			s.send({ type: FXP.STATUS, id, code, message: "", lang: "" });
+		const size = () => Buffer.concat(parts).length;
+		return { s, reads, data, status, result, size };
+	};
+
+	test("of a file that ends inside the first piece: the failures arrive before the end is known", async () => {
+		const d = await download();
+		const [first, ...beyond] = d.reads;
+		await d.data(first?.id ?? 0, 1000);
+		for (const r of beyond) await d.status(r.id, FX.FAILURE);
+		// The rest of the first piece, asked for after the short answer: the server says where the file ends.
+		const [rest] = d.s.take();
+		expect(rest).toMatchObject({ type: FXP.READ, offset: 1000 });
+		await d.status(rest?.id ?? 0, FX.EOF);
+		expect(d.result.error).toBeUndefined();
+		expect(d.result.ended).toBe(true);
+		expect(d.size()).toBe(1000);
+		d.s.client.close();
+	});
+
+	test("but a failure before the end is an error, once the stream gets there", async () => {
+		const d = await download();
+		const [first, second] = d.reads;
+		await d.status(second?.id ?? 0, FX.FAILURE);
+		// It waits for its turn: the handle stays open.
+		expect(d.s.take()).toEqual([]);
+		await d.data(first?.id ?? 0, chunk);
+		expect(d.size()).toBe(chunk);
+		// No more is asked for after the failure: only the CLOSE follows. The stream reports once that is answered.
+		const after = d.s.take();
+		expect(after.map((r) => r.type)).toEqual([FXP.CLOSE]);
+		await d.status(after[0]?.id ?? 0, FX.OK);
+		expect(d.result.error).toMatchObject({ reason: "failure" });
+		expect(d.result.ended).toBe(false);
+		d.s.client.close();
+	});
 });
 
 describe("names", () => {

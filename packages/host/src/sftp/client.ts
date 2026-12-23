@@ -1160,6 +1160,8 @@ interface Slot {
 	got: number;
 	done: boolean;
 	eof: boolean;
+	/** The server refused this read. It counts only if the stream gets this far: the file may end before. */
+	error?: SftpStatusError;
 }
 
 class SftpReadStream extends Readable {
@@ -1176,6 +1178,8 @@ class SftpReadStream extends Readable {
 	#delivered = 0;
 	#want = false;
 	#finished = false;
+	/** A read was refused: no more is asked for. */
+	#refused = false;
 	#giveUp: () => void = () => undefined;
 	readonly #givenUp = new Promise<void>((resolve) => {
 		this.#giveUp = resolve;
@@ -1242,6 +1246,7 @@ class SftpReadStream extends Readable {
 		if (!handle || this.destroyed || this.#finished) return;
 		const chunk = this.#link.limits.readChunk;
 		while (
+			!this.#refused &&
 			this.#eofAt === Number.POSITIVE_INFINITY &&
 			this.#slots.length < MAX_IN_FLIGHT &&
 			this.#next < this.#endExcl
@@ -1273,9 +1278,17 @@ class SftpReadStream extends Readable {
 			.then(
 				(data) => this.#onData(slot, data, handle),
 				(err: unknown) => {
-					// Past the end of the file nothing is needed: some servers answer such a read with a failure.
-					if (this.#finished || slot.offset > this.#eofAt) return;
-					this.destroy(err as Error);
+					if (this.destroyed || this.#finished) return;
+					if (!(err instanceof SftpStatusError)) {
+						this.destroy(err as Error);
+						return;
+					}
+					// Some servers answer a read past the end of the file with a failure, and with reads in flight that answer can
+					// come before the one that says where the file ends. So it waits for its turn.
+					this.#refused = true;
+					slot.error = err;
+					slot.done = true;
+					this.#flush();
 				},
 			);
 	}
@@ -1303,6 +1316,10 @@ class SftpReadStream extends Readable {
 		while (this.#want && !this.#finished && !this.destroyed) {
 			const slot = this.#slots[0];
 			if (!slot?.done) break;
+			if (slot.error) {
+				this.destroy(slot.error);
+				return;
+			}
 			this.#slots.shift();
 			this.#delivered += slot.got;
 			if (this.#delivered > this.#maxBytes) {
