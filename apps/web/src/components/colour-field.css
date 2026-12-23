@@ -75,31 +75,16 @@
 	width: 100%;
 	margin-top: 10px;
 }
-.cf-mine {
-	position: relative;
-	display: inline-flex;
-	margin-right: 6px;
+/* "Remove colours": each of your colours is one button that takes it off the list, a cross on it instead of a tick */
+.cf-sw.cf-rm {
+	padding: 0;
+	border: 1px dashed var(--fg-3);
 }
-.cf-x {
-	position: absolute;
-	top: -5px;
-	right: -7px;
-	width: 16px;
-	height: 16px;
-	border-radius: 50%;
-	display: grid;
-	place-items: center;
-	background: var(--surface-2);
-	border: 1px solid var(--line-2);
-	color: var(--fg-2);
+.cf-sw.cf-rm > .i {
+	opacity: 1;
 }
-.cf-x .i {
-	width: 9px;
-	height: 9px;
-}
-.cf-x:hover {
-	color: var(--fg);
-	border-color: var(--fg-3);
+.cf-sw.cf-rm:hover {
+	border-color: var(--fg);
 }
 .cf-sel {
 	font-size: 12px;

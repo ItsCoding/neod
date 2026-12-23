@@ -128,11 +128,7 @@ describe("the colour field", () => {
 		expect(onChange).toHaveBeenLastCalledWith("#ffee00");
 		expect(radio("Custom #ffee00").checked).toBe(true);
 		expect(screen.queryByRole("group", { name: "Custom colour" })).toBeNull();
-		expect(
-			within(own()).getByRole("button", {
-				name: "Remove #ffee00 from your colours",
-			}),
-		).toBeTruthy();
+		expect(within(own()).getByRole("radio")).toBe(radio("Custom #ffee00"));
 		expect(screen.getByText(/darker in light mode/)).toBeTruthy();
 		expect(shownColor("#ffee00", "light")).not.toBe("#ffee00");
 	});
@@ -174,23 +170,51 @@ describe("the colour field", () => {
 		api.look.custom.list.query.mockResolvedValue(["#d9774f", "#8fbf9f"]);
 		api.look.custom.remove.mutate.mockResolvedValue(["#8fbf9f"]);
 		renderField("#d9774f");
-		await user.click(
-			await screen.findByRole("button", {
-				name: "Remove #d9774f from your colours",
-			}),
-		);
+		const removal = (color: string) =>
+			screen.queryByRole("button", {
+				name: `Remove ${color} from your colours`,
+			});
+		const start = await screen.findByRole("button", {
+			name: "Remove colours",
+		});
+		// nothing on a swatch takes a colour off the list until the owner asked for that
+		expect(removal("#d9774f")).toBeNull();
+		await user.click(radio("Custom #8fbf9f"));
+		expect(api.look.custom.remove.mutate).not.toHaveBeenCalled();
+		onChange.mockReset();
+		await user.click(radio("Custom #d9774f"));
+		onChange.mockReset();
+
+		await user.click(start);
+		await user.click(removal("#d9774f") as HTMLElement);
 		expect(api.look.custom.remove.mutate).toHaveBeenCalledWith({
 			color: "#d9774f",
 		});
-		await waitFor(() =>
-			expect(
-				screen.queryByRole("button", {
-					name: "Remove #d9774f from your colours",
-				}),
-			).toBeNull(),
-		);
+		await waitFor(() => expect(removal("#d9774f")).toBeNull());
+		// in use still: shown as the selected swatch, with nothing to remove
 		expect(radio("Custom #d9774f").checked).toBe(true);
 		expect(onChange).not.toHaveBeenCalled();
+		expect(document.activeElement?.textContent).toBe("Done");
+
+		await user.click(screen.getByRole("button", { name: "Done" }));
+		expect(removal("#8fbf9f")).toBeNull();
+		expect(radio("Custom #8fbf9f")).toBeTruthy();
+	});
+
+	it("leaves the removing once the last colour is gone", async () => {
+		const user = userEvent.setup();
+		api.look.custom.list.query.mockResolvedValue(["#d9774f"]);
+		renderField("blue");
+		await user.click(
+			await screen.findByRole("button", { name: "Remove colours" }),
+		);
+		await user.click(
+			screen.getByRole("button", { name: "Remove #d9774f from your colours" }),
+		);
+		await waitFor(() =>
+			expect(screen.queryByRole("button", { name: "Done" })).toBeNull(),
+		);
+		expect(screen.queryByRole("button", { name: "Remove colours" })).toBeNull();
 		expect(document.activeElement?.textContent).toBe("Custom…");
 	});
 

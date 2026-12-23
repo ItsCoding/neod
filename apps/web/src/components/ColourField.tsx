@@ -143,12 +143,18 @@ export function ColourField<V extends Color | null>({
 			trpcClient.look.custom.remove.mutate({ color }),
 		onSuccess: (list) => {
 			queryClient.setQueryData(customColoursKey, list);
-			// the button that was pressed is gone with its colour
+			if (list.length === 0) setRemoving(false);
+			// the button that was pressed is gone with its colour: on to "Done", or to "Custom…" once none is left
 			root.current
-				?.querySelector<HTMLElement>("button[aria-expanded]")
+				?.querySelector<HTMLElement>(
+					list.length ? "button.cf-done" : "button[aria-expanded]",
+				)
 				?.focus();
 		},
 	});
+	/** Your colours are being removed: a press takes one off the list. No swatch carries a button of its own. */
+	const [removing, setRemoving] = useState(false);
+	const editing = removing && saved.length > 0;
 
 	const open = () => {
 		const start = isHex(value) ? value : FIRST_PICK;
@@ -254,24 +260,30 @@ export function ColourField<V extends Color | null>({
 				<span className="cf-cap">
 					{custom.isError
 						? "Your colours could not be loaded"
-						: `Your colours${own.length ? "" : ": none yet"}`}
+						: editing
+							? "Press a colour to remove it. What uses it keeps it."
+							: `Your colours${own.length ? "" : ": none yet"}`}
 				</span>
-				{own.map((color) => (
-					<span key={color} className="cf-mine">
-						{swatch(color)}
-						{saved.includes(color) ? (
-							<button
-								type="button"
-								className="cf-x"
-								aria-label={`Remove ${color} from your colours`}
-								title="Remove from your colours"
-								onClick={() => remove.mutate(color)}
-							>
-								<Icon name="x" size="xs" />
-							</button>
-						) : null}
-					</span>
-				))}
+				{own.map((color) =>
+					editing && saved.includes(color) ? (
+						<button
+							key={color}
+							type="button"
+							className="cf-sw cf-rm"
+							aria-label={`Remove ${color} from your colours`}
+							title="Remove from your colours"
+							onClick={() => remove.mutate(color)}
+							{...colourMark(color)}
+						>
+							<i />
+							<Icon name="x" size="xs" />
+						</button>
+					) : (
+						<span key={color} className="cf-cell">
+							{swatch(color)}
+						</span>
+					),
+				)}
 				<Button
 					size="sm"
 					icon="plus"
@@ -280,6 +292,16 @@ export function ColourField<V extends Color | null>({
 				>
 					Custom…
 				</Button>
+				{saved.length > 0 ? (
+					<Button
+						size="sm"
+						variant="ghost"
+						className="cf-done"
+						onClick={() => setRemoving(!editing)}
+					>
+						{editing ? "Done" : "Remove colours"}
+					</Button>
+				) : null}
 			</div>
 			<p className="cf-sel" aria-live="polite">
 				{value === null ? (
