@@ -184,6 +184,23 @@ describe("the window and the span before it", () => {
 		expect(out.ms).toBe(60_000);
 	});
 
+	it("a window given its start holds exactly the looks after it, with the 35 s before for writes", () => {
+		const windows = new RollingWindows(60_000);
+		for (const at of [10, 30, 50, 60.2, 70, 110, 121])
+			windows.add(
+				entry(at, { shares: moved({ readBytes: 1, writeBytes: 1 }) }),
+			);
+		windows.probe(photos, 59_000);
+		const out = windows.read(groups, members(), { since: 60_000 });
+		// 60.2 ends a fraction after the start: with a start that is given it belongs to the window
+		expect(out?.window.shares[0]).toMatchObject({
+			readBytes: 4,
+			writeBytes: 4,
+			writeBytesSpan: 6,
+			neodChecks: 1,
+		});
+	});
+
 	it("after a look with nothing to compare with, no process rate reaches back over it", () => {
 		const looks = [
 			entry(3, { changes: [change(1, { readBytes: 100 })] }),

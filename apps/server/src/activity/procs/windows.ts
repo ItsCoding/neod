@@ -136,19 +136,23 @@ export class RollingWindows {
 	/**
 	 * The window that ends with the newest look; null before there is one. `memberOf` names the program of a process.
 	 * `down`: the processes could not be read just now, so what was held before is not offered as held.
+	 * `since`: the window is the looks after this time, not the last `windowMs`: the history's minute is the looks of that
+	 * minute, however many there were.
 	 */
 	read(
 		groups: readonly ShareGroup[],
 		memberOf: (pid: number, startTime: number) => Member,
-		{ down = false }: { down?: boolean } = {},
+		{ down = false, since }: { down?: boolean; since?: number } = {},
 	): WindowRead | null {
 		const end = this.#entries.at(-1)?.at;
 		if (end === undefined) return null;
-		const start = end - this.windowMs;
+		const start = since ?? end - this.windowMs;
 		const span = this.#entries.filter(
 			(e) => e.at > start - WRITE_BACK_MS + EDGE_MS,
 		);
-		const inWindow = new Set(span.filter((e) => e.at > start + EDGE_MS));
+		const inWindow = new Set(
+			span.filter((e) => e.at > start + (since === undefined ? EDGE_MS : 0)),
+		);
 		const recent = [...inWindow];
 
 		const shares = groups.map((group): JudgeShare => {
