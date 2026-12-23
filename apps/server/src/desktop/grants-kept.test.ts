@@ -270,13 +270,42 @@ describe("what is kept", () => {
 		expect(rows()).toEqual([]);
 	});
 
-	test("a session that is deleted takes its grants along, also in the running neod", () => {
+	test("a session that is deleted takes its grants along", () => {
 		const grants = start();
 		const grant = issued(grants);
 		db.delete(session).where(eq(session.id, "s1")).run();
 		live.delete("s1");
 		expect(rows()).toEqual([]);
-		expect(reason(check(grants, grant))).toBe("session-ended");
+		expect(reason(check(grants, grant))).toBe("unknown-grant");
+	});
+});
+
+describe("what another process writes counts at the next request", () => {
+	test("a grant whose row was removed", () => {
+		const grants = start();
+		const grant = issued(grants);
+		expect(reason(check(grants, grant))).toBe("ok");
+		db.delete(appGrant).run();
+		expect(reason(check(grants, grant))).toBe("unknown-grant");
+	});
+
+	test("a person who is not active", () => {
+		const grants = start();
+		const grant = issued(grants);
+		db.insert(appPerson)
+			.values({
+				id: "0123456789abcdef0123456789abcdef",
+				kind: "guest",
+				shortName: "kim",
+				state: "off",
+				createdAt: now,
+				updatedAt: now,
+			})
+			.run();
+		db.update(appGrant)
+			.set({ personId: "0123456789abcdef0123456789abcdef" })
+			.run();
+		expect(reason(check(grants, grant))).toBe("unknown-grant");
 	});
 });
 

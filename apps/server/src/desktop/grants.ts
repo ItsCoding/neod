@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
 	type GatewayNames,
 	type GatewayRoute,
@@ -6,9 +6,16 @@ import {
 	type Network,
 	type RouteAuth,
 } from "@neo/shared";
-import { eq, lte } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { appGrant, appPerson, session } from "../db/schema.js";
+import { session } from "../db/schema.js";
+import {
+	type GrantEntry,
+	type GrantKind,
+	type GrantStore,
+	MemoryGrants,
+	TableGrants,
+} from "./grant-store.js";
 
 // Grants: the cookie (`__Host-neo_svc`) a browser holds for one protected host. Caddy asks `check` before every request of
 // that host, websocket upgrades included. There are two kinds.
@@ -17,8 +24,8 @@ import { appGrant, appPerson, session } from "../db/schema.js";
 // session) is exchanged at `/.well-known/neo-desktop/enter` on the app's own host for the grant. It also opens a `login`
 // address: the desktop shows those too.
 // `login`: made by signing in to an app (`auth: "login"`). It opens `login` addresses only.
-// Grants are kept in `app_grant`, the SHA-256 of the cookie only, so that open apps survive a restart of neod; a map in
-// front answers the requests. Tickets live in memory alone.
+// Grants are kept in `app_grant`, the SHA-256 of the cookie only, so that open apps survive a restart of neod, and are read
+// from there for every request (`grant-store.ts`). Tickets live in memory alone.
 
 const TICKET_TTL_MS = 30_000;
 const MAX_TICKETS_PER_SESSION = 16;
@@ -31,7 +38,7 @@ const SEEN_EVERY_MS = 5 * 60 * 1000;
 const hashOf = (token: string) =>
 	createHash("sha256").update(token).digest("hex");
 
-export type GrantKind = "desktop" | "login";
+export type { GrantKind } from "./grant-store.js";
 
 interface TicketEntry {
 	sessionId: string;
@@ -40,19 +47,6 @@ interface TicketEntry {
 	/** The session's own expiry when the ticket was issued: a grant never outlives it. */
 	sessionEndsAt: number;
 	expiresAt: number;
-}
-
-interface GrantEntry {
-	kind: GrantKind;
-	/** The owner's sign-in to neod. */
-	sessionId: string;
-	routeId: string;
-	host: string;
-	/** Where it was made; a `login` address answers it from there only. Null: not known. */
-	network: Network | null;
-	expiresAt: number;
-	/** As last written to the table. */
-	lastSeenAt: number;
 }
 
 export interface ServiceGrantsDeps {
@@ -127,7 +121,11 @@ export interface CheckInput {
 }
 
 export type CheckResult =
-	| { ok: true }
+	| {
+			ok: true;
+			/** Set on a `login` address: who passed, for the rules of that address. */
+			grant?: Pick<GrantEntry, "kind" | "sessionId" | "personId" | "clientId">;
+	  }
 	| {
 			ok: false;
 			reason: DenyReason;
@@ -157,35 +155,15 @@ export function grantCookieOf(
 
 export class ServiceGrants {
 	private readonly tickets = new Map<string, TicketEntry>();
-	/** By the SHA-256 of the cookie value. */
-	private readonly grants = new Map<string, GrantEntry>();
+	private readonly grants: GrantStore;
 	private readonly ttl: number;
 	private readonly maxMs: number;
 
 	constructor(private readonly d: ServiceGrantsDeps) {
 		this.ttl = d.ticketTtlMs ?? TICKET_TTL_MS;
 		this.maxMs = d.grantMaxMs ?? GRANT_MAX_MS;
-		this.load();
-	}
-
-	/** The grants of the last run that have not expired. */
-	private load(): void {
-		const { db } = this.d;
-		if (!db) return;
-		db.delete(appGrant).where(lte(appGrant.expiresAt, this.d.clock())).run();
-		for (const row of db.select().from(appGrant).all()) {
-			// a grant without a session would be a guest's: nothing makes one yet, and nothing here could end it
-			if (row.sessionId === null) continue;
-			this.grants.set(row.tokenHash, {
-				kind: row.kind,
-				sessionId: row.sessionId,
-				routeId: row.routeId,
-				host: row.host,
-				network: row.network,
-				expiresAt: row.expiresAt,
-				lastSeenAt: row.lastSeenAt,
-			});
-		}
+		this.grants = d.db ? new TableGrants(d.db) : new MemoryGrants();
+		this.grants.removeExpired(d.clock());
 	}
 
 	/** Whether a grant of this kind opens an address with this sign-in. */
@@ -288,7 +266,7 @@ export class ServiceGrants {
 		return row?.network ?? null;
 	}
 
-	/** Null when it cannot be kept: no owner among the people, or a session without a network. */
+	/** Null when it cannot be kept. */
 	private make(input: {
 		kind: GrantKind;
 		sessionId: string;
@@ -298,61 +276,26 @@ export class ServiceGrants {
 		host: string;
 		network: Network | null;
 	}): { grant: string; maxAgeS: number } | null {
-		const { db } = this.d;
 		const now = this.d.clock();
 		this.sweep(now);
-		const mine = [...this.grants].filter(
-			([, g]) => g.sessionId === input.sessionId,
-		);
+		const mine = this.grants.ofSession(input.sessionId);
 		const excess = Math.max(0, mine.length - MAX_GRANTS_PER_SESSION + 1);
-		for (const [key] of mine.slice(0, excess)) this.drop(key);
-		const expiresAt = Math.min(input.sessionEndsAt, now + this.maxMs);
+		for (const key of mine.slice(0, excess)) this.grants.delete(key);
+		const { sessionEndsAt, ...kept } = input;
+		const expiresAt = Math.min(sessionEndsAt, now + this.maxMs);
 		const grant = randomBytes(32).toString("base64url");
-		const key = hashOf(grant);
-		const entry: GrantEntry = {
-			kind: input.kind,
-			sessionId: input.sessionId,
-			routeId: input.routeId,
-			host: input.host,
-			network: input.network,
+		const stored = this.grants.put(hashOf(grant), {
+			...kept,
+			personId: null,
+			createdAt: now,
 			expiresAt,
 			lastSeenAt: now,
-		};
-		if (db) {
-			const person = db
-				.select({ id: appPerson.id })
-				.from(appPerson)
-				.where(eq(appPerson.kind, "owner"))
-				.get();
-			if (!person || input.network === null) return null;
-			db.insert(appGrant)
-				.values({
-					id: randomUUID(),
-					tokenHash: key,
-					kind: entry.kind,
-					personId: person.id,
-					sessionId: entry.sessionId,
-					routeId: entry.routeId,
-					clientId: input.clientId,
-					host: entry.host,
-					subject: person.id,
-					network: input.network,
-					createdAt: now,
-					expiresAt,
-					lastSeenAt: now,
-				})
-				.run();
-		}
-		this.grants.set(key, entry);
+		});
+		if (!stored) return null;
 		return {
 			grant,
 			maxAgeS: Math.max(1, Math.floor((expiresAt - now) / 1000)),
 		};
-	}
-
-	private drop(key: string): void {
-		this.grants.delete(key);
-		this.d.db?.delete(appGrant).where(eq(appGrant.tokenHash, key)).run();
 	}
 
 	/**
@@ -378,13 +321,13 @@ export class ServiceGrants {
 		if (!grant) return deny("unknown-grant", 401, true);
 		const now = this.d.clock();
 		if (now >= grant.expiresAt) {
-			this.drop(key);
+			this.grants.delete(key);
 			return deny("expired", 401, true);
 		}
 		if (grant.host !== input.host) return deny("wrong-host");
 		const route = this.d.routes().find((r) => r.id === grant.routeId);
 		if (!route) {
-			this.drop(key);
+			this.grants.delete(key);
 			return deny("route-gone", 401, true);
 		}
 		if (
@@ -392,7 +335,7 @@ export class ServiceGrants {
 			this.hostOf(route) !== input.host
 		) {
 			// Switched to `none` (a `login` grant: also to desktop-only), or renamed: the grant is dead for good.
-			this.drop(key);
+			this.grants.delete(key);
 			return deny("route-not-neo", 401, true);
 		}
 		if (!this.d.isLive(grant.sessionId)) {
@@ -418,29 +361,22 @@ export class ServiceGrants {
 			)
 		)
 			return deny("fetch-metadata-unsafe", 403);
-		if (now - grant.lastSeenAt >= SEEN_EVERY_MS) {
-			grant.lastSeenAt = now;
-			this.d.db
-				?.update(appGrant)
-				.set({ lastSeenAt: now })
-				.where(eq(appGrant.tokenHash, key))
-				.run();
-		}
-		return { ok: true };
+		if (now - grant.lastSeenAt >= SEEN_EVERY_MS) this.grants.seen(key, now);
+		if (route.auth !== "login") return { ok: true };
+		const { kind, sessionId, personId, clientId } = grant;
+		return { ok: true, grant: { kind, sessionId, personId, clientId } };
 	}
 
 	/** Logout and `neo sessions revoke` call this; `check` would deny anyway (it asks `isLive` on every request). */
 	revokeSession(sessionId: string): void {
-		for (const [key, g] of this.grants)
-			if (g.sessionId === sessionId) this.drop(key);
+		for (const key of this.grants.ofSession(sessionId)) this.grants.delete(key);
 		for (const [id, t] of this.tickets)
 			if (t.sessionId === sessionId) this.tickets.delete(id);
 	}
 
 	/** Drops the grants and tickets of a route (switched to `none`, deleted). `check` would deny anyway. */
 	revokeRoute(routeId: string): void {
-		for (const [key, g] of this.grants)
-			if (g.routeId === routeId) this.drop(key);
+		for (const key of this.grants.ofRoute(routeId)) this.grants.delete(key);
 		for (const [id, t] of this.tickets)
 			if (t.routeId === routeId) this.tickets.delete(id);
 	}
@@ -451,8 +387,7 @@ export class ServiceGrants {
 			tickets: [...this.tickets.values()].filter(
 				(t) => t.sessionId === sessionId,
 			).length,
-			grants: [...this.grants.values()].filter((g) => g.sessionId === sessionId)
-				.length,
+			grants: this.grants.ofSession(sessionId).length,
 		};
 	}
 
@@ -460,8 +395,6 @@ export class ServiceGrants {
 	sweep(now: number = this.d.clock()): void {
 		for (const [id, t] of this.tickets)
 			if (now > t.expiresAt) this.tickets.delete(id);
-		for (const [key, g] of this.grants)
-			if (now >= g.expiresAt) this.grants.delete(key);
-		this.d.db?.delete(appGrant).where(lte(appGrant.expiresAt, now)).run();
+		this.grants.removeExpired(now);
 	}
 }
