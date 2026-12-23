@@ -175,6 +175,8 @@ export class TerminalRegistry {
 	readonly #lastDetached = new Map<string, number>();
 	#handles: unknown[] = [];
 	#reconciling: Promise<void> | undefined;
+	/** The round of the saved servers, apart from the others: one of them that is slow holds up no other session. */
+	#askingServers: Promise<void> | undefined;
 
 	constructor(options: RegistryOptions) {
 		this.#db = options.db;
@@ -225,6 +227,7 @@ export class TerminalRegistry {
 		for (const handle of this.#handles) this.#timers.clearInterval(handle);
 		this.#handles = [];
 		await this.#reconciling?.catch(() => {});
+		await this.#askingServers?.catch(() => {});
 	}
 
 	// Reads
@@ -622,25 +625,32 @@ export class TerminalRegistry {
 	 * flight; `fresh` is for a caller that knows something changed on the host just now (a PTY exited): the in-flight
 	 * list may predate that, so it waits for it and lists again.
 	 */
-	async reconcile(options?: { fresh?: boolean }): Promise<void> {
-		if (options?.fresh) await this.#reconciling?.catch(() => {});
+	async reconcile(options?: {
+		fresh?: boolean;
+		/** false: the saved servers are neither asked nor waited for. */
+		servers?: boolean;
+	}): Promise<void> {
+		const servers = options?.servers ?? true;
+		if (options?.fresh) {
+			await this.#reconciling?.catch(() => {});
+			if (servers) await this.#askingServers?.catch(() => {});
+		}
 		this.#reconciling ??= this.#reconcile().finally(() => {
 			this.#reconciling = undefined;
 		});
+		if (servers)
+			this.#askingServers ??= this.#reconcileServers().finally(() => {
+				this.#askingServers = undefined;
+			});
 		await this.#reconciling;
+		if (servers) await this.#askingServers;
 	}
 
 	// Internals
 
 	async #reconcile(): Promise<void> {
 		const startedAt = this.#clock();
-		const known = new Map(
-			this.#db
-				.select()
-				.from(terminalSession)
-				.all()
-				.map((row) => [row.id, row]),
-		);
+		const known = this.#known();
 		// A failing host listing is an error for the caller, as before.
 		let changed = await this.#reconcileTarget("host", startedAt, known);
 		// A machine that is stopped or cannot be listed keeps its sessions `running`: they may well be alive in it.
@@ -684,7 +694,6 @@ export class TerminalRegistry {
 				// Listing a container's shells does not fail while Docker is up; keep the sessions until it answers.
 			}
 		}
-		changed = (await this.#reconcileServers(startedAt, known)) || changed;
 		if (changed) this.#changed();
 	}
 
@@ -692,10 +701,9 @@ export class TerminalRegistry {
 	 * Saved servers are asked only while they have running sessions in the list: each question is a login on somebody else's
 	 * computer. One that does not answer keeps its sessions and is asked again later and later.
 	 */
-	async #reconcileServers(
-		startedAt: number,
-		known: Map<string, SessionRow>,
-	): Promise<boolean> {
+	async #reconcileServers(): Promise<void> {
+		const startedAt = this.#clock();
+		const known = this.#known();
 		const servers = new Set(
 			[...known.values()]
 				.filter((row) => row.state === "running" && isServerTarget(row.target))
@@ -707,16 +715,16 @@ export class TerminalRegistry {
 			if (isServerTarget(target) && !servers.has(target))
 				this.#unreachable.delete(target);
 		let changed = false;
-		for (const target of servers) {
+		const ask = async (target: string) => {
 			if (this.#serverBlocked(target)) {
 				this.#unreachable.add(target);
-				continue;
+				return;
 			}
 			const wait = this.#serverWait.get(target);
-			if (wait && startedAt < wait.until) continue;
+			if (wait && startedAt < wait.until) return;
 			try {
-				changed =
-					(await this.#reconcileTarget(target, startedAt, known)) || changed;
+				if (await this.#reconcileTarget(target, startedAt, known))
+					changed = true;
 				this.#serverWait.delete(target);
 				this.#unreachable.delete(target);
 			} catch {
@@ -727,8 +735,20 @@ export class TerminalRegistry {
 				this.#serverWait.set(target, { delay, until: startedAt + delay });
 				this.#unreachable.add(target);
 			}
-		}
-		return changed;
+		};
+		await Promise.all([...servers].map(ask));
+		if (changed) this.#changed();
+	}
+
+	/** The rows as they are now, by id. */
+	#known(): Map<string, SessionRow> {
+		return new Map(
+			this.#db
+				.select()
+				.from(terminalSession)
+				.all()
+				.map((row) => [row.id, row]),
+		);
 	}
 
 	/** Brings the sessions of one target in line with what it lists. Returns whether the list changed. */

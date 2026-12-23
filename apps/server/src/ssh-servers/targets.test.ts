@@ -58,7 +58,10 @@ function rig() {
 	/** Every ssh that got a terminal of its own, with whether it still runs. */
 	const shells: ReturnType<typeof fakePty>[] = [];
 	/** What the next programs end with: a test sets it to fail them. */
-	const ssh = { code: 0, stderr: "" };
+	const ssh: { code: number; stderr: string; held?: Promise<void> } = {
+		code: 0,
+		stderr: "",
+	};
 	const driver = createRealTerminal({
 		loginUser: "user",
 		// for the host's own sessions, which the list asks for first
@@ -78,6 +81,7 @@ function rig() {
 			if (args.some((a) => a.endsWith("localhost")))
 				return { code: 0, stdout: "", stderr: "" };
 			started.push(args);
+			await ssh.held;
 			return {
 				code: ssh.code,
 				stdout: ssh.code === 0 ? "neod-login:ok\n" : "",
@@ -519,6 +523,23 @@ describe("the session list", () => {
 		t.registry.askAgain(web.id);
 		await t.registry.reconcile();
 		expect(t.started.length).toBe(before + 2);
+	});
+
+	test("a server that is slow to answer holds up no round that does not ask for servers", async () => {
+		const t = rig();
+		const web = await t.service.add(t.addInput(), WHO);
+		t.session(web.id);
+		let release = () => {};
+		t.ssh.held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const slow = t.registry.reconcile();
+		await new Promise((r) => setTimeout(r, 10));
+		// what a closed tab of this computer waits for
+		await t.registry.reconcile({ fresh: true, servers: false });
+		release();
+		await slow;
+		expect(t.started.length).toBeGreaterThan(0);
 	});
 
 	test("sessions kept in neod are listed without ssh", async () => {
