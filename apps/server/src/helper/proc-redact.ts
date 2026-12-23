@@ -117,6 +117,7 @@ const SINGLE_DASH_SECRET_FLAGS = new Set([
 	"-passout",
 	"-password",
 	"-passwd",
+	"-psk",
 ]);
 /** A word whose next one is a secret: `nmcli ... password x`, `wifi-sec.psk x`. */
 const SECRET_WORD = /(?:^|\.)(?:password|psk)$/i;

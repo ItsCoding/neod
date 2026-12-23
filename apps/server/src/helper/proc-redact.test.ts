@@ -408,6 +408,7 @@ describe("command lines a home server runs", () => {
 		[["podman", "login", "-p", "S3cretPw"], `podman login -p ${R}`],
 		[["redis-cli", "AUTH", "user", "S3cretPw"], `redis-cli AUTH ${R} ${R}`],
 		[["mc", "config", "host", "add", "S3cretPw"], "mc [arguments hidden]"],
+		[["openssl", "s_client", "-psk", "S3cretPw"], `openssl s_client -psk ${R}`],
 		[
 			["nmcli", "c", "modify", "wifi-sec.psk", "S3cretPw"],
 			`nmcli c modify wifi-sec.psk ${R}`,
