@@ -748,3 +748,23 @@
 	height: 96px;
 	background: var(--code-bg);
 }
+
+/* The sessions a "Close this window?" question is about. */
+.trm-close-list {
+	max-height: 220px;
+	margin: 8px 0 0;
+	padding: 0;
+	overflow-y: auto;
+	list-style: none;
+}
+.trm-close-list li {
+	padding: 4px 0;
+	border-bottom: 1px solid var(--line);
+	overflow-wrap: anywhere;
+}
+.trm-close-list li:last-child {
+	border-bottom: 0;
+}
+.trm-close-list small {
+	color: var(--fg-3);
+}

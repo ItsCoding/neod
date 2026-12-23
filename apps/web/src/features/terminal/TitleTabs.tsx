@@ -7,6 +7,7 @@ import { killFailure, otherController } from "./close-ask";
 import { TabStrip } from "./TabStrip";
 import { useTabMoves } from "./tab-moves";
 import { useOpenTabs, useTerminalWindow } from "./useTerminalWindow";
+import { useWindowClose } from "./window-close";
 
 type Ask = {
 	id: string;
@@ -37,6 +38,8 @@ export function useTitleTabs({
 	const { tabs, close, reorder } = useOpenTabs(undefined, sessions);
 	const moves = useTabMoves(sessions);
 	const [ask, setAsk] = useState<Ask | null>(null);
+	// Closing the window from this screen asks about the same tabs.
+	const windowClose = useWindowClose({ sessions, device, busy: ask !== null });
 
 	/** A running session is asked about; any other tab just goes. */
 	const closeTab = (id: string) => {
@@ -98,14 +101,19 @@ export function useTitleTabs({
 					sessionsHref={win.href("/terminal/sessions")}
 				/>
 			) : undefined,
-		dialog: ask ? (
-			<CloseTerminalDialog
-				name={ask.name}
-				busy={ask.busy}
-				error={ask.error}
-				controlledBy={ask.controlledBy}
-				onChoice={(choice) => void answer(choice)}
-			/>
-		) : null,
+		dialog: (
+			<>
+				{windowClose}
+				{ask ? (
+					<CloseTerminalDialog
+						name={ask.name}
+						busy={ask.busy}
+						error={ask.error}
+						controlledBy={ask.controlledBy}
+						onChoice={(choice) => void answer(choice)}
+					/>
+				) : null}
+			</>
+		),
 	};
 }

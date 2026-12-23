@@ -1,8 +1,4 @@
-import type {
-	ClipboardEntry,
-	TerminalRole,
-	TerminalSession,
-} from "@neo/shared";
+import type { ClipboardEntry, TerminalRole } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import clsx from "clsx";
@@ -62,6 +58,7 @@ import { Toolbar } from "./Toolbar";
 import { useTabMoves } from "./tab-moves";
 import { type TerminalSocket, useTerminalSocket } from "./useTerminalSocket";
 import { useOpenTabs, useTerminalWindow } from "./useTerminalWindow";
+import { useWindowClose } from "./window-close";
 import { ownerOf, readTerminalWindows } from "./windows";
 import { createXterm, resolveScheme, type XtermHandle } from "./xterm";
 import "./terminal.css";
@@ -792,44 +789,18 @@ export function Workspace({
 	const [closeAsk, setCloseAsk] = useState<{
 		id: string;
 		name: string;
-		/** The window's close, waiting for the answer; absent for a tab of the classic view. */
-		resolve?: (close: boolean) => void;
 		/** Another device controls the session: it is not killed from here. */
 		controlledBy?: string;
 		busy?: boolean;
 		error?: string;
 	} | null>(null);
-	const sessionRef = useRef(session);
-	sessionRef.current = session;
-	const otherControllerRef = useRef((s: TerminalSession | null | undefined) =>
-		otherController(s, device),
-	);
-	otherControllerRef.current = (s) => otherController(s, device);
-	const nameRef = useRef(name);
-	nameRef.current = name;
-	const registerCloseGuard = win?.registerCloseGuard;
-	// Registered once the session is live, so it runs after the frame's own question about unsaved work.
-	useEffect(() => {
-		if (!registerCloseGuard || !askable) return;
-		return registerCloseGuard(
-			() =>
-				new Promise<boolean>((resolve) => {
-					setCloseAsk((pending) => {
-						// A second request while the question is open keeps the window.
-						if (pending) {
-							resolve(false);
-							return pending;
-						}
-						return {
-							id: sessionId,
-							name: nameRef.current,
-							resolve,
-							controlledBy: otherControllerRef.current(sessionRef.current),
-						};
-					});
-				}),
-		);
-	}, [registerCloseGuard, askable, sessionId]);
+	// Closing the window asks once, about every running session among its tabs.
+	const windowClose = useWindowClose({
+		sessions: sessions.data,
+		device,
+		busy: closeAsk !== null,
+		current: { id: sessionId, session, askable, detach: socket.detach },
+	});
 
 	// In a window the sessions are tabs of that window: Detach (like Close tab) takes the tab away and does not close the
 	// window, which is named by its app; the session is named by its tab. Without a window (the classic view) Detach leaves
@@ -872,7 +843,6 @@ export function Workspace({
 		if (!ask || ask.busy) return;
 		if (choice === "cancel") {
 			setCloseAsk(null);
-			ask.resolve?.(false);
 			return;
 		}
 		if (choice === "kill") {
@@ -881,7 +851,7 @@ export function Workspace({
 			try {
 				await trpcClient.terminal.sessions.kill.mutate({ id: ask.id });
 			} catch (error) {
-				// Still running: the dialog stays with the reason, and the window or tab with it.
+				// Still running: the dialog stays with the reason, and the tab with it.
 				setCloseAsk({
 					...ask,
 					busy: false,
@@ -893,8 +863,7 @@ export function Workspace({
 			socket.detach();
 		}
 		setCloseAsk(null);
-		if (ask.resolve) ask.resolve(true);
-		else finishTabClose(ask.id);
+		finishTabClose(ask.id);
 	};
 
 	/** "Kill session…" of a tab's menu always asks, whatever state this view of the session is in. */
@@ -1058,6 +1027,7 @@ export function Workspace({
 				onOpenChange={setClipboardOpen}
 				autoCopies={socket.role === "controller"}
 			/>
+			{windowClose}
 			{closeAsk ? (
 				<CloseTerminalDialog
 					name={closeAsk.name}

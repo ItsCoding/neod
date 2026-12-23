@@ -678,6 +678,192 @@ describe("closing a terminal window", () => {
 		return { win, guards, requestClose };
 	}
 
+	/** The window with a tab of a second running session, "logs", behind the open one. */
+	async function twoTabs(tabs = [OTHER]) {
+		localStorage.setItem("neo-terminal-tabs", JSON.stringify(tabs));
+		const w = guardedWindow();
+		renderWorkspace({}, w.win);
+		const socket = await live();
+		await waitFor(() => expect(w.guards).toHaveLength(1));
+		await waitFor(() =>
+			expect(
+				within(screen.getByTestId("title-bar")).getAllByRole("tab"),
+			).toHaveLength(tabs.length + 1),
+		);
+		return { ...w, socket };
+	}
+	const windowDialog = () =>
+		screen.findByRole("dialog", { name: "Close this window?" });
+	const buttonsOf = (dialog: HTMLElement) =>
+		within(dialog)
+			.getAllByRole("button")
+			.map((b) => b.textContent)
+			.filter((t) => t);
+	const storedTabs = (): string[] =>
+		JSON.parse(localStorage.getItem("neo-terminal-windows:v1") ?? "{}").windows
+			?.main?.tabs ?? [];
+
+	it("asks once about all sessions of the window, with Close window as the default", async () => {
+		const user = userEvent.setup();
+		const w = await twoTabs();
+		const closing = w.requestClose();
+		const dialog = await windowDialog();
+		expect(within(dialog).getByText("2 sessions keep running.")).toBeTruthy();
+		expect(
+			within(dialog)
+				.getAllByRole("listitem")
+				.map((row) => row.textContent),
+		).toEqual(["logs", "build"]);
+		expect(buttonsOf(dialog)).toEqual(["Cancel", "Kill all…", "Close window"]);
+		await waitFor(() =>
+			expect(document.activeElement?.textContent).toBe("Close window"),
+		);
+		await user.keyboard("{Escape}");
+		expect(await closing).toBe(false);
+		expect(mocks.kill).not.toHaveBeenCalled();
+		expect(w.socket.frames.map((f) => f.t)).not.toContain("detach");
+		expect(storedTabs()).toEqual([OTHER, ID]);
+	});
+
+	it("Close window leaves every session running and keeps the tabs", async () => {
+		const user = userEvent.setup();
+		const w = await twoTabs();
+		const closing = w.requestClose();
+		await user.click(
+			within(await windowDialog()).getByRole("button", {
+				name: "Close window",
+			}),
+		);
+		expect(await closing).toBe(true);
+		expect(mocks.kill).not.toHaveBeenCalled();
+		expect(w.socket.frames.map((f) => f.t)).toContain("detach");
+		expect(storedTabs()).toEqual([OTHER, ID]);
+	});
+
+	it("Kill all… asks a second time by name, and kills only after that", async () => {
+		const user = userEvent.setup();
+		const w = await twoTabs();
+		const closing = w.requestClose();
+		await user.click(
+			within(await windowDialog()).getByRole("button", { name: "Kill all…" }),
+		);
+		let confirm = await screen.findByRole("dialog", {
+			name: "Kill 2 sessions?",
+		});
+		expect(
+			within(confirm)
+				.getAllByRole("listitem")
+				.map((row) => row.textContent),
+		).toEqual(["logs", "build"]);
+		expect(mocks.kill).not.toHaveBeenCalled();
+		await user.click(within(confirm).getByRole("button", { name: "Back" }));
+		await user.click(
+			within(await windowDialog()).getByRole("button", { name: "Kill all…" }),
+		);
+		confirm = await screen.findByRole("dialog", { name: "Kill 2 sessions?" });
+		await user.click(
+			within(confirm).getByRole("button", { name: "Kill all and close" }),
+		);
+		expect(await closing).toBe(true);
+		expect(mocks.kill.mock.calls).toEqual([[{ id: OTHER }], [{ id: ID }]]);
+		expect(storedTabs()).toEqual([]);
+	});
+
+	it("keeps the window when a kill of Kill all fails, and says which", async () => {
+		const user = userEvent.setup();
+		const w = await twoTabs();
+		mocks.kill.mockImplementation(async ({ id }: { id: string }) => {
+			if (id === ID) throw new Error("tmux did not answer");
+			return { ok: true };
+		});
+		let closed: boolean | undefined;
+		void w.requestClose().then((value) => {
+			closed = value;
+		});
+		await user.click(
+			within(await windowDialog()).getByRole("button", { name: "Kill all…" }),
+		);
+		await user.click(
+			await screen.findByRole("button", { name: "Kill all and close" }),
+		);
+		expect((await screen.findByRole("alert")).textContent).toBe(
+			"build: tmux did not answer",
+		);
+		expect(closed).toBeUndefined();
+		// the killed one is off the window, the other one still in it
+		expect(storedTabs()).toEqual([ID]);
+		await user.click(screen.getByRole("button", { name: "Cancel" }));
+		await waitFor(() => expect(closed).toBe(false));
+	});
+
+	it("never kills what another device controls, and offers no Kill all when that is everything", async () => {
+		const user = userEvent.setup();
+		const elsewhere = { device: PHONE, attachedAt: 1, lastSeenAt: 2 };
+		mocks.list.mockResolvedValue([
+			session({ id: ID, name: "build" }),
+			session({ id: OTHER, name: "logs", controller: elsewhere }),
+		]);
+		const w = await twoTabs();
+		const closing = w.requestClose();
+		await user.click(
+			within(await windowDialog()).getByRole("button", { name: "Kill all…" }),
+		);
+		const confirm = await screen.findByRole("dialog", {
+			name: "Kill 1 session?",
+		});
+		expect(
+			within(confirm).getByText(
+				`“logs” keeps running: ${PHONE.label} controls it.`,
+			),
+		).toBeTruthy();
+		await user.click(
+			within(confirm).getByRole("button", { name: "Kill all and close" }),
+		);
+		expect(await closing).toBe(true);
+		expect(mocks.kill.mock.calls).toEqual([[{ id: ID }]]);
+		cleanup();
+
+		FakeWebSocket.reset();
+		localStorage.removeItem("neo-terminal-windows:v1");
+		mocks.list.mockResolvedValue([
+			session({ id: ID, name: "build", controller: elsewhere }),
+			session({ id: OTHER, name: "logs", controller: elsewhere }),
+		]);
+		const mirrored = await twoTabs();
+		void mirrored.requestClose();
+		expect(buttonsOf(await windowDialog())).toEqual(["Cancel", "Close window"]);
+	});
+
+	it("asks about the other running session when the one in front has ended, and leaves ended ones out", async () => {
+		const user = userEvent.setup();
+		const GONE = "klmno13579";
+		mocks.list.mockResolvedValue([
+			session({ id: ID, name: "build", state: "ended" }),
+			session({ id: OTHER, name: "logs", controller: null }),
+			session({ id: GONE, name: "old", state: "ended" }),
+		]);
+		const w = await twoTabs([OTHER, GONE]);
+		const closing = w.requestClose();
+		const dialog = await screen.findByRole("dialog", {
+			name: "Close terminal",
+		});
+		expect(within(dialog).getByText("“logs”")).toBeTruthy();
+		await user.click(
+			within(dialog).getByRole("button", { name: "Kill session and close" }),
+		);
+		expect(await closing).toBe(true);
+		expect(mocks.kill.mock.calls).toEqual([[{ id: OTHER }]]);
+	});
+
+	it("keeps the window while the question about a tab is open", async () => {
+		const user = userEvent.setup();
+		const w = await twoTabs();
+		await user.click(screen.getByRole("button", { name: "Close logs" }));
+		await screen.findByRole("button", { name: /Leave running/ });
+		expect(await w.requestClose()).toBe(false);
+		expect(screen.getAllByRole("dialog")).toHaveLength(1);
+	});
+
 	it("asks with three choices, and Cancel keeps the window and the session", async () => {
 		const user = userEvent.setup();
 		const w = guardedWindow();

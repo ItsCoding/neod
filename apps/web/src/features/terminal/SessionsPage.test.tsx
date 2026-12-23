@@ -25,6 +25,7 @@ import {
 	ScreenTitleBar,
 } from "@/features/native/ScreenChrome";
 import { OpenServiceProvider } from "@/lib/open-service";
+import { type WindowApi, WindowContext } from "@/lib/window";
 import {
 	confirmRequiredError,
 	transportRefusedError,
@@ -760,10 +761,32 @@ describe("new session dialog", () => {
 function renderHosted({
 	kind = "window",
 	shellOpen = null,
+	guards,
 }: {
 	kind?: "window" | "phone";
 	shellOpen?: ((routeId: string, path?: string) => void) | null;
+	/** Given: the page is in a desktop window that keeps the close guards it registers. */
+	guards?: Array<() => Promise<boolean>>;
 } = {}) {
+	const win: WindowApi | undefined = guards && {
+		id: "w1",
+		key: "terminal",
+		focused: true,
+		close: vi.fn(),
+		setTitle: vi.fn(),
+		setBadge: vi.fn(),
+		setChromeless: vi.fn(),
+		setKeyboardCapture: vi.fn(),
+		setCloseGuard: vi.fn(),
+		registerCloseGuard: (guard) => {
+			guards.push(guard);
+			return () => {
+				guards.splice(guards.indexOf(guard), 1);
+			};
+		},
+		toggleFullscreen: vi.fn(),
+	};
+	const page = <SessionsPage />;
 	const host: AppHost = {
 		kind,
 		app: "terminal",
@@ -782,7 +805,13 @@ function renderHosted({
 							<div data-testid="title-bar">
 								<ScreenTitleBar titleId="win-title" fallback="Terminal" />
 							</div>
-							<SessionsPage />
+							{win ? (
+								<WindowContext.Provider value={{ window: win, visible: true }}>
+									{page}
+								</WindowContext.Provider>
+							) : (
+								page
+							)}
 						</ScreenChromeProvider>
 					</OpenServiceProvider>
 				</AppHostContext.Provider>
@@ -810,6 +839,27 @@ const titleBar = () => within(screen.getByTestId("title-bar"));
 const vsCodeTile = () => screen.getByRole("button", { name: /VS Code/ });
 
 describe("the welcome screen in the native Terminal app", () => {
+	// The start screen holds the window's tabs too: closing the window from there asks about them.
+	it("closing the window from the start screen asks about its running sessions", async () => {
+		localStorage.setItem(
+			"neo-terminal-tabs",
+			JSON.stringify([HERE.id, ELSEWHERE.id]),
+		);
+		const guards: Array<() => Promise<boolean>> = [];
+		renderHosted({ guards });
+		await waitFor(() => expect(guards).toHaveLength(1));
+		const closing = guards[0]?.();
+		const dialog = await screen.findByRole("dialog", {
+			name: "Close this window?",
+		});
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Close window" }),
+		);
+		expect(await closing).toBe(true);
+		expect(mocks.kill).not.toHaveBeenCalled();
+		expect(mocks.detach).not.toHaveBeenCalled();
+	});
+
 	beforeEach(() => {
 		mocks.services.mockResolvedValue([
 			{
