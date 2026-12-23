@@ -89,7 +89,10 @@ function fakePty() {
 	const exitCbs: Array<(e: { exitCode: number; signal?: number }) => void> = [];
 	const log: string[] = [];
 	const pty = {
-		onData: (cb: (d: string | Buffer) => void) => void dataCbs.push(cb),
+		onData: (cb: (d: string | Buffer) => void) => {
+			dataCbs.push(cb);
+			return { dispose: () => void dataCbs.splice(dataCbs.indexOf(cb), 1) };
+		},
 		onExit: (cb: (e: { exitCode: number; signal?: number }) => void) =>
 			void exitCbs.push(cb),
 		write: (d: string | Buffer) => void log.push(`write ${d.toString()}`),
@@ -101,6 +104,7 @@ function fakePty() {
 	return {
 		pty: pty as unknown as IPty,
 		log,
+		listeners: () => dataCbs.length,
 		emit: (text: string) => {
 			for (const cb of dataCbs) cb(Buffer.from(text));
 		},
@@ -244,6 +248,22 @@ describe("a saved server in tmux: ssh", () => {
 		expect(tmuxRemote(writes[0])).toContain(
 			"'neo-conf' '.config/neo/tmux.conf' 'set -g mouse on\n'",
 		);
+	});
+
+	test("tmux settings that could not be written are written at the next create", async () => {
+		const { driver, execs, replies } = fixture();
+		replies.push({ code: 255, stdout: "", stderr: "connection refused\r\n" });
+		await driver.ensure({ id: ID, target: TARGET });
+		await driver.ensure({ id: "bbbbbbbbbb", target: TARGET });
+		await driver.ensure({ id: "cccccccccc", target: TARGET });
+		// the write that failed and the one that worked; none after that
+		expect(
+			execs.filter((e) =>
+				tmuxRemote(e).includes(
+					"'neo-conf' '.config/neo/tmux.conf' 'set -g mouse on",
+				),
+			),
+		).toHaveLength(2);
 	});
 
 	test("the vault's key and trusted hosts are not involved, and no secret is on a command line or in the environment", async () => {
@@ -617,6 +637,13 @@ describe("a saved server without tmux: sessions kept in neod", () => {
 		await expect(driver.capture(ID, 5, TARGET)).rejects.toMatchObject({
 			code: "NOT_FOUND",
 		});
+	});
+
+	test("nothing watches the start any more once the session is up", async () => {
+		const { driver, ptys } = fixture({ keep: "neod" });
+		await create(driver, ptys);
+		// the one listener left is the store's, which keeps the output for replay
+		expect(ptys[0]?.fake.listeners()).toBe(1);
 	});
 
 	test("kill ends the process; a session that is not there is not an error", async () => {

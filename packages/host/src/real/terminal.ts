@@ -818,7 +818,7 @@ export function createRealTerminal(
 			if (conf === null || conf === "") return;
 			const files = await openIdentity(ep);
 			try {
-				await exec(
+				const result = await exec(
 					"ssh",
 					sshArgsFor(
 						ep,
@@ -834,6 +834,8 @@ export function createRealTerminal(
 						),
 					),
 				);
+				// ssh or the script failing is a result, not a throw
+				if (result.code !== 0) confWritten.delete(key);
 			} finally {
 				await files.dispose();
 			}
@@ -889,6 +891,7 @@ export function createRealTerminal(
 		});
 		shellFiles.add(gone);
 		let seen = "";
+		let watch: ReturnType<IPty["onData"]> | undefined;
 		// ssh's own failure is text on the pty followed by exit 255 within moments; a shell that shows its prompt stays. So the create
 		// waits for the first output and a short grace for the exit: no output at all for a while (a slow login) counts as a shell.
 		const outcome = new Promise<number | null>((resolve) => {
@@ -897,7 +900,7 @@ export function createRealTerminal(
 				CONNECT_WAIT_MS,
 			);
 			let graced = false;
-			pty.onData((data) => {
+			watch = pty.onData((data) => {
 				seen = (seen + Buffer.from(chunkOf(data)).toString("utf8")).slice(
 					-4096,
 				);
@@ -912,8 +915,10 @@ export function createRealTerminal(
 			});
 		});
 		shells.start(spec.id, ep.target ?? "", pty, { paneCommand: "ssh" });
-		if ((await outcome) === SSH_FAILED)
-			throw sshFailure(ep, failureLines(seen));
+		const code = await outcome;
+		// only the start is watched: the store reads the session's output from here on
+		watch?.dispose();
+		if (code === SSH_FAILED) throw sshFailure(ep, failureLines(seen));
 	}
 
 	return {
