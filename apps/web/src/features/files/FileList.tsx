@@ -8,23 +8,15 @@ import {
 	useEffect,
 	useRef,
 } from "react";
-import { Icon, type IconName } from "@/components/icons";
+import { Icon } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Kebab, type MenuItem } from "@/components/ui/menu";
 import { formatBytes, formatDateTime } from "@/lib/format";
+import { iconOf } from "./entry-icon";
 import { formatMode, isFolder, type SortKey } from "./paths";
 import type { ClickKeys } from "./selection";
 
 export type EntryAction = "open" | "rename" | "delete";
-
-const iconOf = (entry: FileEntry): IconName =>
-	isFolder(entry)
-		? "folder"
-		: entry.type === "symlink"
-			? "link"
-			: entry.type === "other"
-				? "circle-dot"
-				: "file-text";
 
 const SORTS: { key: SortKey; label: string; className: string }[] = [
 	{ key: "name", label: "Name", className: "c-name" },

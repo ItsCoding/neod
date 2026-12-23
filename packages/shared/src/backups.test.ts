@@ -77,6 +77,29 @@ describe("backup schemas", () => {
 		expect(BackupManifest.safeParse(short).success).toBe(false);
 	});
 
+	test("a disk target of a manifest is a guest device name: the volume names a restore makes never carry anything else (review, could not verify)", () => {
+		for (const target of [
+			"../x",
+			"vda/../../etc",
+			"vd a",
+			"vda.qcow2",
+			"",
+			"VDA",
+			"vda;rm",
+			"a".repeat(40),
+		]) {
+			const bad = manifest();
+			bad.disks[0] = { ...(bad.disks[0] as object), target } as never;
+			expect(BackupManifest.safeParse(bad).success, target).toBe(false);
+			const excluded = manifest();
+			excluded.excluded[0] = {
+				...(excluded.excluded[0] as object),
+				target,
+			} as never;
+			expect(BackupManifest.safeParse(excluded).success, target).toBe(false);
+		}
+	});
+
 	test("a backup folder is never the share itself or a path that leaves it", () => {
 		for (const bad of ["", "..", "a/../b", "/x", "a//b", "a;b"])
 			expect(BackupFolder.safeParse(bad).success, bad).toBe(false);

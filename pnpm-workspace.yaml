@@ -8,3 +8,5 @@ allowBuilds:
 # "useSlateStatic must be used inside <Slate>". The server (@slate-yjs/core peer) follows the editor.
 overrides:
   slate: 0.147.7
+  # drizzle-kit (development only) still depends on @esbuild-kit/core-utils, which pins esbuild 0.18 (GHSA-67mh-4wv8-2f99).
+  "@esbuild-kit/core-utils>esbuild": 0.25.12

@@ -63,6 +63,7 @@ export * from "./snapshot-access.js";
 export * from "./snapshot-paths.js";
 export * from "./speedtest.js";
 export * from "./ssh-servers.js";
+export * from "./stack-apply.js";
 export * from "./stack-env.js";
 export * from "./stack-templates.js";
 export * from "./stacks.js";

@@ -66,8 +66,9 @@ for (const theme of ["dark", "light"] as const) {
 			await shot(page, device, "uploads-sheet", theme);
 			await page.getByRole("button", { name: "Done" }).click();
 			await appFrame(page, "files")
-				.getByRole("button", { name: "Folder tree" })
+				.getByRole("button", { name: "More actions" })
 				.click();
+			await page.getByRole("button", { name: "Folder tree" }).click();
 			await expect(
 				page.getByRole("dialog", { name: "Folder tree" }),
 			).toBeVisible();

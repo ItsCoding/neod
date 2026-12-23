@@ -46,7 +46,7 @@ export async function runSwapRace(root: string): Promise<string[]> {
 	// The swap happens at the nth time the helper reaches `point`.
 	const state: { swap: "off" | "armed" | "done" } = { swap: "off" };
 	const swapped = () => state.swap === "done";
-	let when: { point: "opened" | "rename"; nth: number } = {
+	let when: { point: "opened" | "file"; nth: number } = {
 		point: "opened",
 		nth: 1,
 	};
@@ -89,9 +89,9 @@ export async function runSwapRace(root: string): Promise<string[]> {
 	};
 
 	// 1. the swap happens after the folders are open and before the staged files are written
-	// (stage first reverts leftovers, which opens the folders once: the swap is at the second opening)
+	// (stage first looks for kept copies and discards leftovers, each of which opens the folders once: the swap is at the third opening)
 	state.swap = "armed";
-	when = { point: "opened", nth: 2 };
+	when = { point: "opened", nth: 3 };
 	seen = 0;
 	await write("stage", {
 		tpm: [{ name: "tpm2-00.permall", data: b64("NEW") }],
@@ -109,7 +109,7 @@ export async function runSwapRace(root: string): Promise<string[]> {
 		tpm: [{ name: "tpm2-00.permall", data: b64("NEW") }],
 	});
 	state.swap = "armed";
-	when = { point: "rename", nth: 1 };
+	when = { point: "file", nth: 1 };
 	seen = 0;
 	await write("commit");
 	if (!swapped()) problems.push("the swap did not happen during commit");

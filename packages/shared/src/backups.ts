@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BoxId } from "./ids.js";
 import {
 	DiskTarget,
 	DomainName,
@@ -307,6 +308,11 @@ export const RestoreInput = z.discriminatedUnion("mode", [
 		backupId: BackupId,
 		mode: z.literal("new"),
 		name: MachineName,
+		/**
+		 * The box the machine is made on: `local` (this server) or a box's id. Left out, it is the box the machine of the backup lives
+		 * on now, and this server when that machine is gone.
+		 */
+		box: BoxId.optional(),
 		startAfter: z.boolean(),
 		firmware: z.enum(["restore", "fresh"]).default("restore"),
 		diskPool: DiskPools.optional(),
@@ -317,6 +323,8 @@ export const RestoreInput = z.discriminatedUnion("mode", [
 		mode: z.literal("overwrite"),
 		/** Must equal the machine's name. */
 		confirmName: z.string().max(200),
+		/** A machine is only replaced on the box it is on: when this is given it must be that box. */
+		box: BoxId.optional(),
 		safetySnapshot: z.boolean(),
 		firmware: z.enum(["restore", "fresh"]).default("restore"),
 		diskPool: DiskPools.optional(),

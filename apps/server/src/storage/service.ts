@@ -96,6 +96,7 @@ export class StorageService {
 	private foreign: NfsMountSpec[] = [];
 	private timer: ReturnType<typeof setInterval> | undefined;
 	private busy = false;
+	private queue: Promise<void> = Promise.resolve();
 	/** Names of the temporary test mounts that exist right now (never reconciled, never listed). */
 	private readonly testing = new Set<string>();
 
@@ -115,6 +116,20 @@ export class StorageService {
 
 	private get fileMs() {
 		return this.deps.fileDeadlineMs ?? 8000;
+	}
+
+	/**
+	 * One at a time: reconcile and the operations that change a unit and its row together (add, update, remove) never
+	 * interleave, so a reconcile cannot see a unit without its row (or a row without its unit) and write or list it by mistake.
+	 * A failed run does not block the next one. Nothing inside calls `list` or `reconcile`.
+	 */
+	private exclusive<T>(run: () => Promise<T>): Promise<T> {
+		const result = this.queue.then(run);
+		this.queue = result.then(
+			() => {},
+			() => {},
+		);
+		return result;
 	}
 
 	// ---- the desired shares ----
@@ -243,26 +258,29 @@ export class StorageService {
 	): Promise<NasMount> {
 		const spec = NfsMountSpec.parse(input);
 		const checked = MountPurposes.parse(purposes);
-		if (this.rows().some((r) => r.spec.name === spec.name))
-			throw new NeoError("CONFLICT", `A share named ${spec.name} exists`);
-		if (this.foreign.some((s) => s.name === spec.name))
-			throw new NeoError(
-				"CONFLICT",
-				`A mount unit named ${spec.name} exists that neod did not set up`,
-			);
-		await this.deps.helper.call("mount.write", { spec });
-		const now = this.deps.clock();
-		this.deps.db
-			.insert(nasMount)
-			.values({
-				name: spec.name,
-				spec,
-				purposes: checked,
-				createdAt: now,
-				updatedAt: now,
-			})
-			.run();
-		// Mounted at once; a server that refuses leaves the share failed, with the reason in its status.
+		// The unit and the row appear together, so no reconcile sees one without the other.
+		await this.exclusive(async () => {
+			if (this.rows().some((r) => r.spec.name === spec.name))
+				throw new NeoError("CONFLICT", `A share named ${spec.name} exists`);
+			if (this.foreign.some((s) => s.name === spec.name))
+				throw new NeoError(
+					"CONFLICT",
+					`A mount unit named ${spec.name} exists that neod did not set up`,
+				);
+			await this.deps.helper.call("mount.write", { spec });
+			const now = this.deps.clock();
+			this.deps.db
+				.insert(nasMount)
+				.values({
+					name: spec.name,
+					spec,
+					purposes: checked,
+					createdAt: now,
+					updatedAt: now,
+				})
+				.run();
+		});
+		// Mounted at once (outside the exclusive part: it can take long); a server that refuses leaves the share failed, with the reason in its status.
 		await this.deps.helper
 			.call("mount.start", { name: spec.name })
 			.catch(() => {});
@@ -280,44 +298,63 @@ export class StorageService {
 		},
 		{ force = false }: { force?: boolean } = {},
 	): Promise<NasMount> {
-		const row = this.row(name);
-		const purposes =
-			patch.purposes === undefined
-				? row.purposes
-				: MountPurposes.parse(patch.purposes);
-		const spec = NfsMountSpec.parse({
-			...row.spec,
-			...(patch.server === undefined ? {} : { server: patch.server }),
-			...(patch.export === undefined ? {} : { export: patch.export }),
-			...(patch.version === undefined ? {} : { version: patch.version }),
-			...(patch.readOnly === undefined ? {} : { readOnly: patch.readOnly }),
-		});
-		if (!sameSpec(spec, row.spec)) {
-			// A different server, export or access changes what the mount is: only while nothing uses it.
+		type Patch = Parameters<StorageService["update"]>[1];
+		const plan = (p: Patch) => {
+			const row = this.row(name);
+			const purposes =
+				p.purposes === undefined
+					? row.purposes
+					: MountPurposes.parse(p.purposes);
+			const spec = NfsMountSpec.parse({
+				...row.spec,
+				...(p.server === undefined ? {} : { server: p.server }),
+				...(p.export === undefined ? {} : { export: p.export }),
+				...(p.version === undefined ? {} : { version: p.version }),
+				...(p.readOnly === undefined ? {} : { readOnly: p.readOnly }),
+			});
+			return { row, purposes, spec };
+		};
+		const first = plan(patch);
+		// A different server, export or access changes what the mount is: only while nothing uses it.
+		// (The in-use checks of other features run outside the exclusive part: they may ask the storage service themselves.)
+		if (!sameSpec(first.spec, first.row.spec))
 			await this.requireFree(name, "change");
-			const status = await this.fetchStatus(name);
-			const wasMounted = status.state === "mounted";
-			if (status.state !== "unmounted" && status.state !== "missing")
-				await this.deps.helper.call("mount.stop", { name, force });
-			await this.deps.helper.call("mount.write", { spec });
-			if (wasMounted)
-				await this.deps.helper.call("mount.start", { name }).catch(() => {});
-		}
-		this.deps.db
-			.update(nasMount)
-			.set({ spec, purposes, updatedAt: this.deps.clock() })
-			.where(eq(nasMount.name, name))
-			.run();
+		// The unit and the row change together, so no reconcile sees one without the other.
+		const wasMounted = await this.exclusive(async () => {
+			const { row, purposes, spec } = plan(patch);
+			let remount = false;
+			if (!sameSpec(spec, row.spec)) {
+				const status = await this.fetchStatus(name);
+				remount = status.state === "mounted";
+				if (status.state !== "unmounted" && status.state !== "missing")
+					await this.deps.helper.call("mount.stop", { name, force });
+				await this.deps.helper.call("mount.write", { spec });
+			}
+			this.deps.db
+				.update(nasMount)
+				.set({ spec, purposes, updatedAt: this.deps.clock() })
+				.where(eq(nasMount.name, name))
+				.run();
+			return remount;
+		});
+		// Mounted again outside the exclusive part: it can take long.
+		if (wasMounted)
+			await this.deps.helper.call("mount.start", { name }).catch(() => {});
 		return this.refresh(name, true);
 	}
 
 	async remove(name: MountName): Promise<void> {
-		const row = this.row(name);
+		this.row(name);
 		await this.requireFree(name, "remove");
-		await this.deps.helper.call("mount.remove", { name });
-		this.deps.db.delete(nasMount).where(eq(nasMount.name, name)).run();
-		// a removed share keeps no role ("neod's share", "Home share") and no display name
-		clearShareRoles(this.deps.db, name, this.deps.clock());
+		// The unit and the row go together, so no reconcile writes the unit again in between.
+		const row = await this.exclusive(async () => {
+			const current = this.row(name);
+			await this.deps.helper.call("mount.remove", { name });
+			this.deps.db.delete(nasMount).where(eq(nasMount.name, name)).run();
+			// a removed share keeps no role ("neod's share", "Home share") and no display name
+			clearShareRoles(this.deps.db, name, this.deps.clock());
+			return current;
+		});
 		this.statuses.delete(name);
 		this.emit(
 			this.mountOf(row, absentStatus(name, "The share was removed", "missing")),
@@ -507,7 +544,11 @@ export class StorageService {
 	// ---- reconcile and health ----
 
 	/** Writes again every unit that is missing or changed; units neo does not know are left alone and listed as foreign. */
-	async reconcile(force = false): Promise<void> {
+	reconcile(force = false): Promise<void> {
+		return this.exclusive(() => this.reconcileNow(force));
+	}
+
+	private async reconcileNow(force: boolean): Promise<void> {
 		// With no share there is nothing to keep in step, and every call would keep the socket-activated helper from
 		// ending its idle timer; the units that are not ours are looked up when somebody lists the shares.
 		if (!force && this.rows().length === 0) return;

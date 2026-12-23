@@ -1,0 +1,47 @@
+import type { ReactNode } from "react";
+import "../files.css";
+
+/**
+ * Above the files of a place that is not this server: what it is, its name and address, and the ways on from there. There is
+ * one of these above such files, never two.
+ */
+export function PlaceBanner({
+	label,
+	mark,
+	name,
+	line,
+	note,
+	noteTitle,
+	children,
+}: {
+	/** What a screen reader calls the banner. */
+	label: string;
+	/** What kind of place it is, before the name: an icon or a colour dot. */
+	mark: ReactNode;
+	name: string;
+	/** The address line under the name. */
+	line: string;
+	/** What limits this device here (a third line), and more about it on hover. */
+	note?: string;
+	noteTitle?: string;
+	/** The buttons, at the end. */
+	children?: ReactNode;
+}) {
+	return (
+		<section className="fb-remote" aria-label={label}>
+			{mark}
+			<span className="fb-remote-text">
+				<b className="fb-remote-name">{name}</b>
+				<span className="fb-remote-addr" title={line}>
+					{line}
+				</span>
+				{note ? (
+					<span className="fb-remote-note" role="status" title={noteTitle}>
+						{note}
+					</span>
+				) : null}
+			</span>
+			<span className="fb-remote-acts">{children}</span>
+		</section>
+	);
+}

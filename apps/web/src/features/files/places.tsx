@@ -11,6 +11,7 @@ import {
 import { errorText } from "@/features/settings/format";
 import { useFilesApi } from "./client";
 import { filesAddress } from "./href";
+import { FilesTargetProvider } from "./target";
 
 /**
  * The places of the files (Home, the host, shares, stacks, images) as the app shows them outside the browser's own bar: the
@@ -50,10 +51,13 @@ export function PlacesNav({
 	places,
 	current,
 	onOpen,
+	open,
 }: {
 	places: readonly FilePlace[];
 	current: string | undefined;
 	onOpen: (path: string) => void;
+	/** A machine whose files are shown: a row of its own after the places, marked as the open one. */
+	open?: { label: string; onOpen: () => void };
 }) {
 	const active = placeOf(current, places)?.id;
 	const nav = useRef<HTMLElement>(null);
@@ -83,8 +87,64 @@ export function PlacesNav({
 						<span className="nv-t">{place.label}</span>
 					</button>
 				))}
+				{open ? (
+					<button
+						type="button"
+						className="nv-i on"
+						aria-current="true"
+						data-nx-focus
+						onClick={open.onOpen}
+					>
+						<span className="nv-l">
+							<Icon name="monitor" />
+						</span>
+						<span className="nv-t">{open.label}</span>
+					</button>
+				) : null}
 			</div>
 		</nav>
+	);
+}
+
+/**
+ * The sidebar column beside a machine's files: this server's own places stay there and can be opened, and the machine is the
+ * one marked. It asks for the places outside the machine's target.
+ */
+export function MachinePlacesNav(props: {
+	machine: string;
+	onMachine: () => void;
+	onOpen: (path: string) => void;
+}) {
+	return (
+		<FilesTargetProvider target={null}>
+			<OwnPlacesNav {...props} />
+		</FilesTargetProvider>
+	);
+}
+
+function OwnPlacesNav({
+	machine,
+	onMachine,
+	onOpen,
+}: {
+	machine: string;
+	onMachine: () => void;
+	onOpen: (path: string) => void;
+}) {
+	const api = useFilesApi();
+	const home = useQuery({
+		queryKey: api.homeKey,
+		queryFn: api.home,
+		staleTime: Number.POSITIVE_INFINITY,
+		retry: false,
+	});
+	return (
+		<PlacesNav
+			places={home.data?.places ?? []}
+			current={undefined}
+			onOpen={onOpen}
+			open={{ label: machine, onOpen: onMachine }}
+		/>
 	);
 }
 
