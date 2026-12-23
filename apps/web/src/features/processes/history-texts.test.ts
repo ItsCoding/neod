@@ -258,14 +258,20 @@ describe("a span seen only in part: no sentence sounds as if all of it was seen"
 			`${start} this server did not use the NAS.`,
 		],
 		[
+			"a minute of the share counters missing",
+			historyTop({ shareSeconds: 1740 }),
+			`${start} this server did not use the NAS.`,
+		],
+		// the sentence is made of the share counters: what was not seen of the programs is said in the notes below
+		[
 			"programs seen in part of the time",
 			historyTop({ processSeconds: 600 }),
-			`${start} this server did not use the NAS.`,
+			"From 03:00 to 03:30 this server did not use the NAS.",
 		],
 		[
 			"not every process could be looked at",
 			historyTop({ partialMinutes: 1 }),
-			`${start} this server did not use the NAS.`,
+			"From 03:00 to 03:30 this server did not use the NAS.",
 		],
 		[
 			"under a minute of slack in the looks is not said",
@@ -276,17 +282,35 @@ describe("a span seen only in part: no sentence sounds as if all of it was seen"
 		expect(said(top).line).toBe(line);
 	});
 
-	it("says of a share without data only what was recorded", () => {
-		const scanned = historyShare("media", {
-			requests: 30_430,
-			neodChecks: 30,
-			openPrograms: ["jellyfin"],
-		});
-		expect(
-			reasons(seen(1200, { shares: [scanned] }), NIGHT).map((r) => r.text),
-		).toEqual([
-			"In what was recorded, no data on media, but 30,400 requests for folder lists and file details.",
-		]);
+	const scanned = historyShare("media", {
+		requests: 30_430,
+		neodChecks: 30,
+		openPrograms: ["jellyfin"],
+	});
+	const about = "requests for folder lists and file details.";
+
+	it.each([
+		[
+			"minutes are missing",
+			seen(1200, { shares: [scanned] }),
+			`In what was recorded, no data on media, but 30,400 ${about}`,
+		],
+		[
+			"share counters read in part of the time",
+			historyTop({ shareSeconds: 600, shares: [scanned] }),
+			`In what was recorded, no data on media, but 30,400 ${about}`,
+		],
+		[
+			"programs seen in part of the time",
+			historyTop({
+				processSeconds: 600,
+				partialMinutes: 1,
+				shares: [scanned],
+			}),
+			`No data on media, but 30,400 ${about}`,
+		],
+	])("the line of a share without data: %s", (_name, top, text) => {
+		expect(reasons(top, NIGHT).map((r) => r.text)).toEqual([text]);
 	});
 });
 

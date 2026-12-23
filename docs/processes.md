@@ -98,7 +98,7 @@ does not renew itself, so after a while the oldest bars of the 7 days can be old
 says that instead.
 
 **Under the chart** stands one sentence about the chosen time. When neod did not see all of that time (minutes were not
-recorded, or the share counters or the processes could not be read), the sentence starts **In what was recorded from …**
+recorded, or the share counters could not be read), the sentence starts **In what was recorded from …**
 and says nothing about the rest. Then:
 
 - what was not seen of it (minutes that were not recorded, counters or processes that could not be read);

@@ -109,10 +109,16 @@ const short = (top: Coverage, seconds: number): boolean =>
 const missingMinutes = (top: Coverage, span: Span): number =>
 	Math.round((span.to - span.from) / MINUTE_MS) - top.recordedMinutes;
 
-/** Every minute recorded, and counters and processes read in all of them: only then is a sentence about the whole span. */
+/**
+ * Every minute recorded and the share counters read in them: only then is a sentence about the NAS about the whole span.
+ * Those sentences come from the counters alone, so what was not seen of the programs is left to the notes.
+ */
+const countersWhole = (top: Coverage, span: Span): boolean =>
+	missingMinutes(top, span) <= 0 && !short(top, top.shareSeconds);
+
+/** The counters whole, and the programs seen in all of it too. */
 export const seenWhole = (top: Coverage, span: Span): boolean =>
-	missingMinutes(top, span) <= 0 &&
-	!short(top, top.shareSeconds) &&
+	countersWhole(top, span) &&
 	!short(top, top.processSeconds) &&
 	top.partialMinutes === 0;
 
@@ -135,7 +141,7 @@ export function headline(
 					: "Nothing was recorded in this time.",
 			when: `${x} to ${y}`,
 		};
-	const said = (rest: string, whole = seenWhole(top, span)) => ({
+	const said = (rest: string, whole = countersWhole(top, span)) => ({
 		line: `${whole ? `From ${x} to ${y}` : `In what was recorded from ${x} to ${y},`} ${rest}`,
 		when: null,
 	});
@@ -321,7 +327,7 @@ function scanReasons(s: HistoryShare, whole: boolean): Reason[] {
 
 /** The lines under the sentence, in the server's order of the shares: most data first. */
 export const reasons = (top: ProcessHistoryTop, span: Span): Reason[] => {
-	const whole = seenWhole(top, span);
+	const whole = countersWhole(top, span);
 	return top.shares.flatMap((s) =>
 		movedData(s) ? dataReasons(s) : scanReasons(s, whole),
 	);
