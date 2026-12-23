@@ -381,9 +381,9 @@ export class StackService {
 				trigger: "create",
 				acknowledge: ticks?.acknowledge ?? [],
 				...(ticks ? { reviewed: ticks.riskKeys } : {}),
-				// a git stack's compose file is first seen inside this job: what needs the owner waits for them, as on any
-				// later deploy of it, instead of failing for a tick nobody could have given yet
-				...(row.source.kind === "git" ? { gateDetails: true } : {}),
+				// the compose file of a git or folder stack is not one the owner ticked: what needs them waits for them,
+				// as on any later deploy, instead of failing for a tick nobody could have given yet
+				...(row.source.kind === "inline" ? {} : { gateDetails: true }),
 			});
 			return started.jobId;
 		};

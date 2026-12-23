@@ -184,7 +184,36 @@ describe("create with the ticks of the Review step", () => {
 				riskKeys: ["network_mode_host|recorder|"],
 			},
 		});
-		expect(done.revision?.result).toBe("failed");
+		expect(done.revision?.result).toBe("needs-approval");
+		expect(done.row.approval?.details).toEqual(["network_mode_host|recorder|"]);
 		expect(done.containers).toEqual([]);
+	});
+
+	test("a risky folder stack waits as a git stack does, and runs once it is allowed", async () => {
+		const dir = join(h.dirs.base, "project");
+		mkdirSync(dir);
+		writeFileSync(join(dir, "compose.yaml"), HOSTNET);
+		const done = await created("folder", {
+			source: { kind: "directory", path: dir, composeFile: "compose.yaml" },
+			compose: undefined,
+		});
+		expect(done.revision?.result).toBe("needs-approval");
+		expect(logOf(done.jobId)).toContain("neod did not start this stack.");
+		const approve = async (acknowledge: RiskCode[]) => {
+			const started = await h.service.approve({
+				name: "folder",
+				opId: opId(),
+				acknowledge,
+				token: h.service.store.byName("folder")?.approval?.token ?? "",
+			});
+			await h.jobs.ended(started.jobId);
+			await waitFor(
+				() => !h.service.busyByName().has("folder"),
+				"the stack to be idle",
+			);
+			return h.service.store.revision(done.row.id, started.rev);
+		};
+		expect((await approve([]))?.note).toBe("acknowledge network_mode_host");
+		expect((await approve(["network_mode_host"]))?.result).toBe("succeeded");
 	});
 });
