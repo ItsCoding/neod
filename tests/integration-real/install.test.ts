@@ -836,14 +836,15 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 			expect(sh("cat /etc/neo/neo.env").split("\n")).toContain(
 				"NEO_LOGIN_USER=user",
 			);
-			// The private half is in the database encrypted only.
+			// The private half is in the database encrypted only. The running neod has the database there, so grep must say
+			// "no match" (status 1, no message): a missing file or any other failure (status 2) is not an answer.
 			expect(
 				run([
 					"bash",
 					"-c",
 					"grep -aq 'OPENSSH PRIVATE KEY' /var/lib/neo/neo.db*",
-				]).status,
-			).not.toBe(0);
+				]),
+			).toEqual({ status: 1, out: "", err: "" });
 		});
 
 		it("a re-run keeps other lines, repairs a tampered neo line, and creates no second key", () => {
