@@ -305,6 +305,25 @@ export {
 } from "./real/units.js";
 export { resolveCoolifyFolders } from "./remote/coolify.js";
 export { createRealRemote, type RealRemoteOptions } from "./remote/real.js";
+export {
+	checkServerHop,
+	classifyServerFailure,
+	type HostKeyProbe,
+	isServerAddress,
+	loginMethodsOf,
+	makeServerSshFiles,
+	probeServerHostKey,
+	type ServerEndpoint,
+	type ServerExecResult,
+	type ServerHop,
+	type ServerSshCall,
+	type ServerSshDeps,
+	type ServerSshFiles,
+	type ServerWords,
+	serverFailureText,
+	serverSshArgs,
+	serverSshConfig,
+} from "./remote/server-ssh.js";
 export { describeRsyncFailure, RSYNC_STATS } from "./remote/ssh.js";
 export {
 	type RemoteConn,

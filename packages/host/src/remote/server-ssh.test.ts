@@ -1,0 +1,440 @@
+import {
+	existsSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { NeoError } from "@neo/shared";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import {
+	checkServerHop,
+	classifyServerFailure,
+	makeServerSshFiles,
+	type ServerEndpoint,
+	type ServerHop,
+	serverFailureText,
+	serverSshArgs,
+	serverSshConfig,
+} from "./server-ssh.js";
+
+const ED25519 =
+	"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+/** A well formed ed25519 host key (as `ssh-keyscan` prints it) made of one repeated byte. */
+const ed25519Key = (byte: number): string => {
+	const part = (data: Buffer) => {
+		const head = Buffer.alloc(4);
+		head.writeUInt32BE(data.length);
+		return Buffer.concat([head, data]);
+	};
+	const blob = Buffer.concat([
+		part(Buffer.from("ssh-ed25519")),
+		part(Buffer.alloc(32, byte)),
+	]);
+	return `ssh-ed25519 ${blob.toString("base64")}`;
+};
+const ED25519_OTHER = ed25519Key(9);
+const PRIVATE_KEY =
+	"-----BEGIN OPENSSH PRIVATE KEY-----\nplanted-secret-key-material-1\n-----END OPENSSH PRIVATE KEY-----\n";
+const JUMP_KEY =
+	"-----BEGIN OPENSSH PRIVATE KEY-----\nplanted-secret-key-material-2\n-----END OPENSSH PRIVATE KEY-----\n";
+
+/** A host key of type `ssh-rsa`: a blob that starts with its type, as `parseHostKey` checks. */
+const rsaKey = (): string => {
+	const type = Buffer.from("ssh-rsa");
+	const head = Buffer.alloc(4);
+	head.writeUInt32BE(type.length);
+	const blob = Buffer.concat([head, type, Buffer.alloc(40, 7)]);
+	return `ssh-rsa ${blob.toString("base64")}`;
+};
+
+const hop = (over: Partial<ServerHop> = {}): ServerHop => ({
+	address: "192.168.1.50",
+	port: 22,
+	user: "user",
+	privateKey: PRIVATE_KEY,
+	hostKey: ED25519,
+	...over,
+});
+
+const jumped = (): ServerEndpoint => ({
+	...hop(),
+	jump: hop({
+		address: "bastion.example.com",
+		port: 2222,
+		user: "jumper",
+		privateKey: JUMP_KEY,
+		hostKey: ED25519_OTHER,
+	}),
+});
+
+let base: string;
+beforeEach(() => {
+	base = mkdtempSync(join(tmpdir(), "neo-server-ssh-test-"));
+});
+afterEach(() => rmSync(base, { recursive: true, force: true }));
+
+const DIR = "/run/neo/neo-srv-test";
+
+describe("serverSshConfig", () => {
+	test("a direct server (golden)", async () => {
+		await expect(serverSshConfig(hop(), DIR)).toMatchFileSnapshot(
+			"__golden__/direct.ssh_config",
+		);
+	});
+
+	test("a server behind a jump host (golden): the jump block first, strict like the other", async () => {
+		const config = serverSshConfig(jumped(), DIR);
+		await expect(config).toMatchFileSnapshot("__golden__/jumped.ssh_config");
+		expect(config.indexOf("Host neo-jump")).toBeLessThan(
+			config.indexOf("Host neo-dest"),
+		);
+		expect(config).toContain("  ProxyJump neo-jump\n");
+		// the jump host is not given a jump of its own
+		const jumpBlock = config.slice(0, config.indexOf("Host neo-dest"));
+		expect(jumpBlock).toContain("  ProxyJump none\n");
+		expect(jumpBlock).toContain("  StrictHostKeyChecking yes\n");
+		expect(jumpBlock).toContain("  Port 2222\n");
+		expect(jumpBlock).toContain(`  IdentityFile ${DIR}/jump.key\n`);
+		expect(jumpBlock).toContain(
+			`  UserKnownHostsFile ${DIR}/jump.known_hosts\n`,
+		);
+	});
+
+	test("an rsa host key asks for the sha-2 signatures, never sha-1", () => {
+		const config = serverSshConfig(hop({ hostKey: rsaKey() }), DIR);
+		expect(config).toContain("  HostKeyAlgorithms rsa-sha2-512,rsa-sha2-256\n");
+		expect(config).not.toMatch(/HostKeyAlgorithms ssh-rsa/);
+	});
+
+	test("nothing that opens a way back is on, and no key is in the text", () => {
+		const config = serverSshConfig(jumped(), DIR);
+		for (const line of [
+			"ForwardAgent no",
+			"ForwardX11 no",
+			"ClearAllForwardings yes",
+			"PermitLocalCommand no",
+			"EscapeChar none",
+			"PasswordAuthentication no",
+			"KbdInteractiveAuthentication no",
+			"BatchMode yes",
+			"IdentityAgent none",
+			"ControlPath none",
+			"KnownHostsCommand none",
+		])
+			expect(config).toContain(`  ${line}\n`);
+		expect(config).not.toMatch(
+			/^\s*(ProxyCommand|LocalCommand|RemoteCommand|SendEnv|SetEnv)\b/m,
+		);
+		expect(config).not.toContain("planted-secret");
+		expect(config).not.toContain("PRIVATE KEY");
+	});
+
+	test("a folder with a character ssh would expand is refused", () => {
+		for (const dir of [
+			"/run/neo/a b",
+			"/run/neo/%h",
+			"/run/neo/$HOME",
+			"/run/neo/'x",
+			"relative",
+			"/run/neo/a\nIdentityFile /etc/shadow",
+		])
+			expect(() => serverSshConfig(hop(), dir)).toThrow(NeoError);
+	});
+});
+
+describe("checkServerHop: every field", () => {
+	const bad = (over: Partial<ServerHop>) =>
+		expect(() => checkServerHop(hop(over))).toThrow(
+			"The server has settings ssh cannot use",
+		);
+
+	test("addresses", () => {
+		for (const address of [
+			"",
+			"-oProxyCommand=x",
+			"-host",
+			"host name",
+			"host\nname",
+			"host'name",
+			'host"name',
+			"host%h",
+			"host$x",
+			"host;x",
+			"host\0x",
+			"fe80::1%eth0",
+			"a".repeat(254),
+			".host",
+			"host-",
+			"user@host",
+			"host:22",
+		])
+			bad({ address });
+		for (const address of [
+			"web-02",
+			"web-02.example.com",
+			"192.168.1.50",
+			"2001:db8::1",
+			"::1",
+			"10.0.0.7",
+		])
+			expect(checkServerHop(hop({ address })).address).toBe(address);
+	});
+
+	test("users", () => {
+		for (const user of [
+			"",
+			"-oProxyCommand=x",
+			"us er",
+			"user\n",
+			"user'",
+			"user%h",
+			"user;",
+			"a".repeat(65),
+			"@user",
+		])
+			bad({ user });
+		for (const user of ["user", "deploy-2", "first.last", "_svc", "a@b"])
+			expect(checkServerHop(hop({ user })).user).toBe(user);
+	});
+
+	test("ports", () => {
+		for (const port of [
+			0,
+			-1,
+			65536,
+			22.5,
+			Number.NaN,
+			"22" as unknown as number,
+		])
+			bad({ port });
+		for (const port of [1, 22, 2222, 65535])
+			expect(checkServerHop(hop({ port })).port).toBe(port);
+	});
+
+	test("host keys", () => {
+		for (const hostKey of [
+			"",
+			"ssh-ed25519",
+			"ssh-ed25519 AAAA",
+			"ssh-rsa AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl",
+			`${ED25519}\nssh-ed25519 AAAA`,
+		])
+			bad({ hostKey });
+	});
+
+	test("private keys", () => {
+		for (const privateKey of ["", "   \n", "key\0key", "k".repeat(40_000)])
+			bad({ privateKey });
+	});
+});
+
+describe("serverSshArgs", () => {
+	const files = { configFile: `${DIR}/config` };
+
+	test("the three kinds of call", () => {
+		expect(serverSshArgs(files, { tty: true })).toEqual([
+			"-F",
+			`${DIR}/config`,
+			"-tt",
+			"--",
+			"neo-dest",
+		]);
+		expect(serverSshArgs(files, { tty: true, remote: "'tmux' 'ls'" })).toEqual([
+			"-F",
+			`${DIR}/config`,
+			"-tt",
+			"--",
+			"neo-dest",
+			"'tmux' 'ls'",
+		]);
+		expect(serverSshArgs(files, { tty: false, remote: "'true'" })).toEqual([
+			"-F",
+			`${DIR}/config`,
+			"-T",
+			"--",
+			"neo-dest",
+			"'true'",
+		]);
+		expect(serverSshArgs(files, { subsystem: "sftp" })).toEqual([
+			"-F",
+			`${DIR}/config`,
+			"-s",
+			"--",
+			"neo-dest",
+			"sftp",
+		]);
+	});
+
+	test("no key, no -o and no path but the config's on the command line", async () => {
+		const made = await makeServerSshFiles(jumped(), base);
+		try {
+			for (const call of [
+				{ tty: true as const },
+				{ tty: false as const, remote: "'uname' '-sr'" },
+				{ subsystem: "sftp" as const },
+			]) {
+				const args = serverSshArgs(made, call);
+				const text = args.join("\n");
+				expect(args).not.toContain("-o");
+				expect(args).not.toContain("-i");
+				expect(text).not.toContain("planted-secret");
+				expect(text).not.toContain("PRIVATE KEY");
+				expect(text).not.toContain("192.168.1.50");
+				const paths = args.filter((a) => a.startsWith("/"));
+				expect(paths).toEqual([made.configFile]);
+			}
+		} finally {
+			await made.dispose();
+		}
+	});
+});
+
+describe("makeServerSshFiles", () => {
+	test("a private folder with the key, the pin and the config, all 0600 at creation", async () => {
+		const made = await makeServerSshFiles(
+			{ ...hop({ port: 2200 }), jump: jumped().jump },
+			base,
+		);
+		try {
+			const dir = join(made.configFile, "..");
+			expect(dir.startsWith(join(base, "neo-srv-"))).toBe(true);
+			expect(statSync(dir).mode & 0o777).toBe(0o700);
+			for (const name of [
+				"config",
+				"key",
+				"known_hosts",
+				"jump.key",
+				"jump.known_hosts",
+			])
+				expect(statSync(join(dir, name)).mode & 0o777).toBe(0o600);
+			expect(readFileSync(join(dir, "key"), "utf8")).toBe(PRIVATE_KEY);
+			expect(readFileSync(join(dir, "jump.key"), "utf8")).toBe(JUMP_KEY);
+			// exactly the pin, on the host pattern ssh looks up (`[host]:port` off port 22)
+			expect(readFileSync(join(dir, "known_hosts"), "utf8")).toBe(
+				`[192.168.1.50]:2200 ${ED25519}\n`,
+			);
+			expect(readFileSync(join(dir, "jump.known_hosts"), "utf8")).toBe(
+				`[bastion.example.com]:2222 ${ED25519_OTHER}\n`,
+			);
+			// the config names these files and no others
+			const config = readFileSync(made.configFile, "utf8");
+			expect(config).toContain(`IdentityFile ${dir}/key\n`);
+			expect(config).toContain(`UserKnownHostsFile ${dir}/known_hosts\n`);
+		} finally {
+			await made.dispose();
+		}
+	});
+
+	test("a key without a newline gets one (ssh refuses it otherwise)", async () => {
+		const made = await makeServerSshFiles(
+			hop({ privateKey: PRIVATE_KEY.trimEnd() }),
+			base,
+		);
+		try {
+			expect(
+				readFileSync(join(made.configFile, "..", "key"), "utf8").endsWith("\n"),
+			).toBe(true);
+		} finally {
+			await made.dispose();
+		}
+	});
+
+	test("dispose removes the folder, and twice is safe", async () => {
+		const made = await makeServerSshFiles(hop(), base);
+		const dir = join(made.configFile, "..");
+		expect(existsSync(dir)).toBe(true);
+		await made.dispose();
+		expect(existsSync(dir)).toBe(false);
+		await expect(made.dispose()).resolves.toBeUndefined();
+	});
+
+	test("a refused value makes no folder at all", async () => {
+		await expect(
+			makeServerSshFiles(hop({ address: "-oProxyCommand=x" }), base),
+		).rejects.toThrow(NeoError);
+		await expect(
+			makeServerSshFiles({ ...hop(), jump: hop({ user: "a b" }) }, base),
+		).rejects.toThrow(NeoError);
+		expect(readdirSync(base)).toEqual([]);
+	});
+});
+
+describe("failures", () => {
+	const dest = { address: "192.168.1.50", port: 22, user: "user" };
+	const jump = { address: "bastion.example.com", port: 22, user: "jumper" };
+	const words = {
+		name: "web-02",
+		address: "192.168.1.50",
+		port: 22,
+		user: "user",
+		jumpName: "bastion",
+	};
+
+	test("the texts of design section 6", () => {
+		const text = (stderr: string, withJump = false) =>
+			serverFailureText(
+				classifyServerFailure(stderr, { dest, ...(withJump ? { jump } : {}) }),
+				words,
+			).message;
+		expect(text("Permission denied (publickey).")).toBe(
+			"web-02 refused neod's key for user. Add the key on the server (Servers › web-02 › Key) or set it up with the password.",
+		);
+		expect(text("user@192.168.1.50: Permission denied (password).")).toBe(
+			"web-02 does not accept keys for user, only a password. neod signs in with keys: enable public key login on the server (PubkeyAuthentication yes) and set up neod's key.",
+		);
+		expect(text("Permission denied (keyboard-interactive).")).toBe(
+			"web-02 asks for a one-time code at every login. neod cannot answer that in this version.",
+		);
+		expect(
+			text("ssh: connect to host 192.168.1.50 port 22: Connection timed out"),
+		).toBe(
+			"web-02 (192.168.1.50:22) cannot be reached: connection timed out after 10 s.",
+		);
+		expect(
+			text(
+				"ssh: connect to host bastion.example.com port 22: Connection refused",
+				true,
+			),
+		).toBe("The jump host bastion cannot be reached: connection refused.");
+		expect(
+			text(
+				"channel 0: open failed: connect failed: No route to host\nstdio forwarding failed",
+				true,
+			),
+		).toBe(
+			"bastion was reached, but web-02 cannot be reached from it: no route to host.",
+		);
+		expect(text("REMOTE HOST IDENTIFICATION HAS CHANGED!")).toMatch(
+			/^web-02 answered with a different host key than the one you trusted\. neod did not connect\./,
+		);
+	});
+
+	test("the jump host's key changed names the jump host", () => {
+		const error = classifyServerFailure(
+			"Offending ED25519 key in /run/neo/neo-srv-x/jump.known_hosts:1\nHost key verification failed.",
+			{ dest, jump },
+		);
+		expect(error.kind).toBe("host-key-changed");
+		expect(error.hop).toBe("jump");
+		expect(serverFailureText(error, words).message).toContain(
+			"bastion answered with a different host key",
+		);
+		expect(
+			classifyServerFailure("Host key verification failed.", { dest, jump })
+				.hop,
+		).toBe("dest");
+	});
+
+	test("what the server printed is cut to printable text", () => {
+		const error = classifyServerFailure(
+			`ssh: something \u001b[31mred\u001b[0m ${"x".repeat(500)}`,
+			{ dest },
+		);
+		expect(error.message).not.toContain("\u001b");
+		expect(error.message.length).toBeLessThanOrEqual(200);
+	});
+});
