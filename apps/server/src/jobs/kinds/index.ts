@@ -46,6 +46,7 @@ import { mediaScanJob } from "./media-scan.js";
 import { mediaTidyJob } from "./media-tidy.js";
 import { mediaTvVersionJob } from "./media-tv-version.js";
 import { stackActionJob } from "./stack-action.js";
+import { stackApplyJob } from "./stack-apply.js";
 import { stackDeleteJob } from "./stack-delete.js";
 import { stackDeployJob } from "./stack-deploy.js";
 import { testSleep } from "./test-sleep.js";
@@ -101,6 +102,7 @@ export const JOB_KINDS: JobImpl<unknown>[] = [
 	mediaTidyJob as JobImpl<unknown>,
 	mediaTvVersionJob as JobImpl<unknown>,
 	stackActionJob as JobImpl<unknown>,
+	stackApplyJob as JobImpl<unknown>,
 	stackDeleteJob as JobImpl<unknown>,
 	stackDeployJob as JobImpl<unknown>,
 	vmAptUpgradeJob as JobImpl<unknown>,

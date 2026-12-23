@@ -72,6 +72,13 @@ export type StackApplyInput = {
 	} | null;
 	/** An action on one service (`up`, `restart`, ...). */
 	service: string | null;
+	/** For a stack on another box: the files it writes there, the hash of what it was checked with, and its LAN port. */
+	files?: { path: "compose.yaml"; text: string }[];
+	modelHash?: string;
+	directPort?: number | null;
+	/** For the owner file on that box. */
+	box?: string;
+	createdBy?: string;
 };
 
 export type StackApplyResult = {

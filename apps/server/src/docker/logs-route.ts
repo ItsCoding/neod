@@ -1,5 +1,5 @@
 import type { DockerDriver } from "@neo/host";
-import { StackName } from "@neo/shared";
+import { NeoError, StackName } from "@neo/shared";
 import type { FastifyInstance } from "fastify";
 import type { NetworkOfRequest } from "../access/network.js";
 import type { Auth } from "../auth/sessions.js";
@@ -27,7 +27,7 @@ function refererOrigin(referer: string | string[] | undefined): string | null {
 export function registerLogsDownload(
 	app: FastifyInstance,
 	deps: {
-		docker: () => DockerDriver | undefined;
+		docker: () => Pick<DockerDriver, "containers" | "logs"> | undefined;
 		auth: Auth;
 		networkOf: NetworkOfRequest;
 		origins: readonly string[];
@@ -69,10 +69,18 @@ export function registerLogsDownload(
 					return reply.code(400).send({ error: "since must be a time" });
 				since = asked;
 			}
-			const containers = await docker.containers({
-				project: stack.data,
-				all: true,
-			});
+			let containers: Awaited<ReturnType<DockerDriver["containers"]>>;
+			try {
+				containers = await docker.containers({
+					project: stack.data,
+					all: true,
+				});
+			} catch (error) {
+				// an app of another box is read from there: away, it says so
+				if (error instanceof NeoError && error.code === "UNAVAILABLE")
+					return reply.code(503).send({ error: error.message });
+				throw error;
+			}
 			if (containers.length === 0)
 				return reply.code(404).send({ error: "No such stack" });
 			const names = new Map(

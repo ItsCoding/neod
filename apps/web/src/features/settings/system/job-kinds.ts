@@ -18,6 +18,7 @@ export const JOB_KIND_LABEL: Record<JobKind, string> = {
 	"stack.deploy": "Deploy stack",
 	"stack.action": "Stack action",
 	"stack.delete": "Delete stack",
+	"stack.apply": "Deploy stack",
 	"image.pull": "Pull image",
 	"image.update": "Update image",
 	"image.build": "Build image",

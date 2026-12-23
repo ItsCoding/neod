@@ -42,6 +42,7 @@ describe("job enums", () => {
 			"stack.deploy",
 			"stack.action",
 			"stack.delete",
+			"stack.apply",
 			"image.pull",
 			"image.update",
 			"image.build",

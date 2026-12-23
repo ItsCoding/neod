@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import {
 	createMockDocker,
 	createMockHelper,
@@ -11,7 +12,8 @@ import {
 	localShellSpawner,
 } from "@neo/host";
 import type { HelperOp } from "@neo/shared";
-import { dockerSocket, neoEnv } from "./box-env.js";
+import { SystemdRunner } from "../jobs/systemd-runner.js";
+import { dockerSocket, loginDir, neoEnv, removeLeftLogins } from "./box-env.js";
 import { MOCK_DOCKER, readBoxDocker } from "./docker-info.js";
 import {
 	type AgentHelper,
@@ -21,6 +23,8 @@ import {
 } from "./ops.js";
 import { defaultReleaseOpsDeps } from "./release-ops.js";
 import type { AgentVm } from "./safe-write.js";
+import { defaultStackLocks } from "./stack-locks.js";
+import type { StackOpsDeps } from "./stack-ops.js";
 
 // Every operation of the agent with every driver behind it: what ./main.ts loads for all sessions but a log stream and a shell.
 
@@ -65,7 +69,36 @@ async function dockerDriver(): Promise<DockerDriver | undefined> {
 	return createRealDocker(runtime ? { tmpDir: runtime } : {});
 }
 
+/**
+ * The stacks of this box: an apply is a unit of the same shape as a job of the panel (stage 66 lets `neo` start it). A dev-mode
+ * box in a child process has none.
+ */
+function stackDeps(docker: DockerDriver | undefined): StackOpsDeps | undefined {
+	if (process.env.NEO_AGENT_MOCK === "1") return undefined;
+	const roots = { projects: "/srv/stacks", state: "/var/lib/neo/stacks" };
+	const jobsRoot = "/var/lib/neo/jobs";
+	return {
+		roots,
+		jobsRoot,
+		locks: defaultStackLocks(),
+		units: new SystemdRunner({ root: jobsRoot }),
+		entry: [
+			process.execPath,
+			fileURLToPath(new URL("../jobs/entry.js", import.meta.url)),
+		],
+		env: {
+			NEO_HOST: "real",
+			NEO_JOBS_DIR: jobsRoot,
+			NEO_STACKS_ROOT: roots.projects,
+			NEO_STACKS_STATE: roots.state,
+		},
+		docker,
+		dockerHere: dockerSocket,
+	};
+}
+
 export async function createFullOps(release: string) {
+	const docker = await dockerDriver();
 	return createAgentOps({
 		info: () =>
 			readBoxInfo({
@@ -78,7 +111,12 @@ export async function createFullOps(release: string) {
 		now: Date.now,
 		loginUser,
 		vm: vmDriver(),
-		docker: await dockerDriver(),
+		docker,
+		stacks: stackDeps(docker),
+		sweepLogins: async () => {
+			const dir = loginDir();
+			if (dir) await removeLeftLogins(dir);
+		},
 		dockerHere: process.env.NEO_AGENT_MOCK === "1" ? undefined : dockerSocket,
 		containerShell:
 			process.env.NEO_AGENT_MOCK === "1"

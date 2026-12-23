@@ -22,6 +22,7 @@ import {
 	type AttentionItem,
 	type BoxCredentials,
 	type BoxId,
+	type BoxView,
 	FILES,
 	type GatewayNames,
 	internalUrl,
@@ -164,6 +165,7 @@ import { imageProjectFiles } from "./docker/image-projects/files.js";
 import { ImageProjectService } from "./docker/image-projects/service.js";
 import { registerLogsDownload } from "./docker/logs-route.js";
 import { mockRegistryRemote } from "./docker/mock-registry.js";
+import { Registries, registryLogins } from "./docker/registries.js";
 import { DockerServices } from "./docker/services.js";
 import { registerStackIconRoute } from "./docker/stack-icon-route.js";
 import {
@@ -206,6 +208,7 @@ import { NasService } from "./iso/nas.js";
 import { registerIsoUpload } from "./iso/route.js";
 import { UploadStore } from "./iso/upload.js";
 import { enabledJobKinds } from "./jobs/kinds/index.js";
+import { RemoteJobs } from "./jobs/remote-jobs.js";
 import { JobService } from "./jobs/service.js";
 import { createLan } from "./lan/wire.js";
 import { restoreCreateClaims } from "./machines/create-claims.js";
@@ -265,6 +268,7 @@ import { SLEEP_PATHS, StackSleep } from "./sleep/service.js";
 import { createSpeedtest } from "./speedtest/wire.js";
 import type { ServerTerminalTargets } from "./ssh-servers/targets.js";
 import { wireSshServers } from "./ssh-servers/wiring.js";
+import type { StackBoxes } from "./stacks/boxes.js";
 import { HomeBinds } from "./stacks/home-binds.js";
 import {
 	LanSubnets,
@@ -808,10 +812,31 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	const homeBinds = deps.files
 		? new HomeBinds({ targets: new HomeTargets({ files: deps.files }) })
 		: undefined;
+	// The boxes are made further down; the stack code asks about them when it needs one.
+	let boxViews: (() => BoxView[]) | undefined;
+	const stackBoxes: StackBoxes = {
+		thisName: () => boxViews?.()[0]?.name ?? "this server",
+		find: (id) => {
+			const b = boxViews?.().find((v) => v.id === id && v.id !== "local");
+			return b
+				? {
+						id: b.id,
+						name: b.name,
+						address: b.address,
+						link: b.link,
+						since: b.since,
+					}
+				: null;
+		},
+		// with the boxes feature off nothing is known of them, and no box counts as removed
+		gone: (id) => boxViews?.().every((v) => v.id !== id) ?? false,
+		docker: deps.host.dockers,
+	};
 	const stacks =
 		deps.services?.stacks ??
 		(dockerOn
 			? new StackService({
+					boxes: stackBoxes,
 					...(homeBinds ? { homeBinds } : {}),
 					// only shares Docker may use are listed to the compose analysis
 					storage: {
@@ -1175,10 +1200,17 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			zone: hostZone,
 			jobs,
 			storage,
+			// the backups are of this server's volumes and folders: a stack on a box is not one of them (yet)
 			stacks: {
-				list: () => stacks.store.list(),
-				byName: (name) => stacks.store.byName(name),
-				byId: (id) => stacks.store.byId(id),
+				list: () => stacks.store.list().filter((row) => !row.box),
+				byName: (name) => {
+					const row = stacks.store.byName(name);
+					return row?.box ? null : row;
+				},
+				byId: (id) => {
+					const row = stacks.store.byId(id);
+					return row?.box ? null : row;
+				},
 				layoutOf: (row) => stacks.layoutOf(row),
 				services: async (name) =>
 					(await stacks.get(name))?.services.map((s) => ({
@@ -2732,6 +2764,14 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						version: config.version,
 						lan,
 						log: app.log,
+						apps:
+							stacks && !deps.services?.stacks
+								? {
+										on: (id) => stacks.countOn(id),
+										busy: (id, away) => stacks.changingOn(id, away),
+										forget: (id) => stacks.forgetBox(id),
+									}
+								: undefined,
 						movesOn: machines
 							? (id) =>
 									machines.originals
@@ -2746,6 +2786,41 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	const boxes = deps.services?.boxes ?? boxesParts?.service;
 	if (boxes) boxCredentials = (ids) => boxes.credentialsFor(ids);
 	if (boxes) attentionSources.push(() => boxes.attention());
+	// Deploys that a unit on another box does are followed here: at the start, and whenever a box comes back.
+	if (boxes && stacks && !deps.services?.stacks) {
+		boxViews = () => boxes.list();
+		const remote = new RemoteJobs({
+			db: deps.db,
+			jobs,
+			boxes: stackBoxes,
+			secretsOf: (row) => {
+				const images = (
+					stacks.store.latestRevision(row.id)?.composeText ?? ""
+				).matchAll(/image:\s*["']?([^\s"']+)/g);
+				const logins = registryLogins(
+					new Registries(deps.db, secrets, deps.clock),
+					[...images].map((m) => m[1] as string),
+				);
+				return [
+					...stacks.env.secretValues(row),
+					...logins.map((l) => l.password),
+				];
+			},
+			clock: deps.clock,
+			onError: failed("following a deploy on a box failed"),
+		});
+		jobs.setFollower(remote);
+		attentionSources.push(() => remote.attention());
+		const offBoxes = boxes.onChange(() => {
+			for (const box of boxes.list())
+				if (box.id !== "local") void remote.boxChanged(box.id);
+		});
+		app.addHook("onReady", async () => remote.startup());
+		app.addHook("onClose", async () => {
+			offBoxes();
+			remote.stop();
+		});
+	}
 	// A box is a terminal target next to this host (and the machines): the driver resolves its id through the boxes. Switching its
 	// terminal off closes the open ones; removing the box ends its sessions.
 	if (boxes && terminalOn) {
@@ -3520,7 +3595,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	});
 
 	registerLogsDownload(app, {
-		docker: () => (dockerOn ? deps.host.docker : undefined),
+		docker: () =>
+			dockerOn ? (dockerServices?.logDocker ?? deps.host.docker) : undefined,
 		auth: deps.auth,
 		networkOf: networkOfRequest,
 		origins: config.origins,

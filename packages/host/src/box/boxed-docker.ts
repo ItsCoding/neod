@@ -8,6 +8,7 @@ import type {
 	ShellPty,
 	VolumeRecord,
 } from "../ports.js";
+import type { BoxStacks } from "./remote-stacks.js";
 
 // Box 1's Docker and the Docker of the other boxes as one, for what shows and operates containers, images, volumes and networks:
 // the lists merge every box, each entry with the box it is on (as box 1 attached it, never as the box says), and a call names the
@@ -50,7 +51,19 @@ export interface DockerBoxLink {
 
 export type BoxDockerDriver = DockerDriver & {
 	shell?(id: string, size: { cols: number; rows: number }): Promise<ShellPty>;
+	/** How many rows of each of its lists are not in them (a driver of another box counts them). */
+	leftOut?(): Partial<Record<keyof DockerLists, number>>;
+	/** Stacks on that box (a driver of another box has them). */
+	stacks?: BoxStacks;
 };
+
+/** Rows of one list of one box that are not shown. */
+export interface LeftOut {
+	box: BoxId;
+	name: string;
+	list: keyof DockerLists;
+	count: number;
+}
 
 export interface DockerListsOf {
 	/** With `all`, stopped containers too. An offline box has only those (nothing of it runs as far as anyone knows). */
@@ -69,8 +82,12 @@ export interface FoundContainer {
 export interface BoxedDocker extends DockerListsOf {
 	/** The driver of one box; "local" is box 1's own. A box that is away answers UNAVAILABLE by itself. */
 	on(box: BoxId): DockerDriver;
+	/** The stack operations of another box. */
+	stacksOf(box: BoxId): BoxStacks;
 	/** The lists of the other boxes only. */
 	readonly remote: DockerListsOf;
+	/** What the lists of the other boxes lack, as they were last read (empty with one box). */
+	leftOut(): LeftOut[];
 	/** Events of every box, each with its box; `resync` when a box comes or goes. */
 	watch(listener: (e: DockerEvent & { box: BoxId }) => void): () => void;
 	/** The container of another box with this id (12 to 64 hex digits), or null. */
@@ -81,6 +98,8 @@ export interface BoxedDocker extends DockerListsOf {
 	 */
 	routed(
 		local?: DockerDriver,
+		/** The stack of a project name that is on another box: its containers and their events come from there. */
+		stackOn?: (project: string) => { box: BoxId; stackId: string } | null,
 	): Pick<DockerDriver, "container" | "containers" | "logs" | "watch">;
 	attach(box: BoxId, driver: BoxDockerDriver, link: DockerBoxLink): () => void;
 	/** The box was removed: its entries leave the lists and its stored lists are forgotten. */
@@ -345,7 +364,25 @@ export function createBoxedDocker(o: {
 
 	const self: BoxedDocker = {
 		on: (box) => (box === "local" ? o.local() : entryOf(box).driver),
+		stacksOf: (box) => {
+			const { driver, link } = entryOf(box);
+			if (!driver.stacks)
+				throw new NeoError(
+					"UNAVAILABLE",
+					`Stacks on ${link.name} are not available`,
+				);
+			return driver.stacks;
+		},
 		remote,
+		leftOut: () =>
+			[...attached].flatMap(([box, entry]) =>
+				Object.entries(entry.driver.leftOut?.() ?? {}).map(([list, count]) => ({
+					box,
+					name: entry.link.name,
+					list: list as keyof DockerLists,
+					count,
+				})),
+			),
 		containers: (filter) =>
 			merged(o.local().containers(filter), remote.containers(filter)),
 		images: () => merged(o.local().images(), remote.images()),
@@ -364,7 +401,7 @@ export function createBoxedDocker(o: {
 			};
 		},
 		locate,
-		routed: (local = o.local()) => ({
+		routed: (local = o.local(), stackOn) => ({
 			async container(id) {
 				const mine = await local.container(id);
 				if (mine) return mine;
@@ -373,8 +410,20 @@ export function createBoxedDocker(o: {
 				where.set(found.record.id, found.box);
 				return found.record;
 			},
-			containers: (filter) => local.containers(filter),
-			watch: (listener) => local.watch(listener),
+			async containers(filter) {
+				const on = filter?.project ? stackOn?.(filter.project) : null;
+				if (!on) return await local.containers(filter);
+				const list = (await self.on(on.box).containers(filter)).filter(
+					(c) => c.labels["dev.neo.stack"] === on.stackId,
+				);
+				for (const c of list) where.set(c.id, on.box);
+				return list;
+			},
+			watch(listener) {
+				if (!stackOn) return local.watch(listener);
+				// a container of a stack on another box that starts later is followed too
+				return self.watch(listener);
+			},
 			logs(ids, opts, onLine) {
 				const byBox = new Map<BoxId, string[]>();
 				for (const id of ids) {

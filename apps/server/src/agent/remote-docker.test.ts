@@ -167,6 +167,38 @@ describe("answers of a box", () => {
 		});
 	});
 
+	test("how many rows of a list are missing is told: unreadable here, and cut there", async () => {
+		const b = await liar({
+			"docker.containers": async () => [
+				container(),
+				container({ id: "nonsense" }),
+				{ leftOut: 3 },
+			],
+			"docker.images": async () => [],
+		});
+		expect(await b.remoteDocker.containers({ all: true })).toHaveLength(1);
+		await b.remoteDocker.images();
+		expect(b.remoteDocker.leftOut?.()).toEqual({ containers: 4 });
+	});
+
+	test("a list too long for one answer says how many rows the box left out", async () => {
+		const docker = createMockDocker();
+		const [first] = await docker.containers({ all: true });
+		docker.containers = async () =>
+			Array.from({ length: 2005 }, (_, i) => ({
+				...(first as NonNullable<typeof first>),
+				id: i.toString(16).padStart(64, "0"),
+				name: `c${i}`,
+				labels: {},
+				mounts: [],
+			}));
+		const b = await box({ docker });
+		const list = await b.remoteDocker.containers({ all: true });
+		const told = b.remoteDocker.leftOut?.().containers ?? 0;
+		expect(list.length + told).toBe(2005);
+		expect(told).toBeGreaterThanOrEqual(6);
+	});
+
 	test("an answer about another container than the one asked for is refused", async () => {
 		const b = await liar({
 			"docker.container": async () => container({ id: "b".repeat(64) }),
