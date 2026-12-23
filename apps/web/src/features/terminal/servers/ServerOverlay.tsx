@@ -1,3 +1,4 @@
+import type { TerminalSession } from "@neo/shared";
 import { useState } from "react";
 import { Icon } from "@/components/icons";
 import { NavLink, useGo } from "@/components/shell/nav";
@@ -101,13 +102,16 @@ export function ServerCard({
 export function ServerEnded({
 	server,
 	name,
+	again,
 	restarted,
 	exitCode,
 	actions,
 }: {
 	server: ServerOfSession;
-	/** The session's name, kept for the new one. */
+	/** The session's title, as the screen says it. */
 	name: string;
+	/** The ended session's own name and who gave it, for the new one (`TerminalSession.named`). */
+	again: Pick<TerminalSession, "name" | "named">;
 	/** The connection closed because neod stopped. */
 	restarted: boolean;
 	/** How the shell's ssh ended, when the server said so. */
@@ -121,7 +125,11 @@ export function ServerEnded({
 	const start = () => {
 		setBusy(true);
 		trpcClient.terminal.sessions.create
-			.mutate({ target: server.target, name: name.slice(0, 60) })
+			.mutate({
+				target: server.target,
+				name: again.name.slice(0, 60),
+				...(again.named === undefined ? {} : { named: again.named }),
+			})
 			.then(
 				(session) => go(win.href(`/terminal/${session.id}`)),
 				(error: unknown) => {

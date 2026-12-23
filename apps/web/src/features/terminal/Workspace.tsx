@@ -143,6 +143,7 @@ function Retrying({
 function Overlay({
 	socket,
 	name,
+	session,
 	sessionId,
 	controllerLabel,
 	startHere,
@@ -151,7 +152,9 @@ function Overlay({
 	unlisted,
 }: {
 	socket: TerminalSocket;
+	/** What the session is called on screen. */
 	name: string;
+	session: TerminalSession | undefined;
 	sessionId: string;
 	controllerLabel: string | undefined;
 	/** `/terminal/new` on the machine and in the directory of this session, when they are known. */
@@ -307,6 +310,11 @@ function Overlay({
 						key="ended"
 						server={server}
 						name={name}
+						// what the next one is called: the name itself, not the title with its number or machine
+						again={{
+							name: session?.name ?? server.name,
+							named: session ? session.named : false,
+						}}
 						restarted={socket.restarted}
 						exitCode={socket.exitCode}
 						actions={<AllSessions />}
@@ -1087,6 +1095,7 @@ export function Workspace({
 					<Overlay
 						socket={socket}
 						name={name}
+						session={session ?? undefined}
 						sessionId={sessionId}
 						controllerLabel={session?.controller?.device.label}
 						startHere={session ? tw.href(startHereHref(session)) : undefined}
