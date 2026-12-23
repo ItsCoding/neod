@@ -555,6 +555,10 @@ export interface OnlyThere {
 	says: string;
 	/** A copy of one of them waits beside the live files: a move takes the live ones, and it and a restore remove what waits. */
 	waiting: boolean;
+	/** The first box could be asked for its files. */
+	read: boolean;
+	/** Of these kinds it has only files that are empty or the moved ones: nothing there can be newer than what was moved. */
+	gone: boolean;
 }
 
 /**
@@ -613,6 +617,14 @@ export async function onlyOnTarget(
 			? `no longer has the ${whatOf(only)} of ${row.name}${said.length > 0 ? ` that ${only.includes("nvram") ? "were" : "was"} moved (${clip(said)})` : ""}`
 			: `cannot read the ${whatOf(only)} of ${row.name}`,
 		waiting: there !== null && only.some((kind) => staged[kind]),
+		read: read !== null,
+		gone:
+			read !== null &&
+			only.every((kind) =>
+				keysOf(own, kind).every(
+					(key) => own[key] === EMPTY || own[key] === copied?.[key],
+				),
+			),
 	};
 }
 
@@ -836,14 +848,14 @@ async function restoreAutostart(
 /**
  * Whether the original can be defined on its first box again: it is there already, or its name is free and the row holds its definition.
  * Asked BEFORE anything of a copy is deleted: what the owner wrote on the copy is not thrown away for a go back that ends in a refusal.
- * Returns the name the original has on its box now (by UUID), or null when it has to be defined.
+ * Returns the original as its box has it now (by UUID), or null when it has to be defined.
  */
 async function originalReady(
 	env: MoveEnv,
 	row: OriginalRow,
-): Promise<string | null> {
+): Promise<MachineDetail | null> {
 	const there = await machineThere(env, env.from, row);
-	if (there) return there.name;
+	if (there) return there;
 	const other = await onSide(env, env.from, () => env.from.vm.get(row.name));
 	if (other)
 		throw new NeoError(
@@ -869,7 +881,7 @@ export async function defineOriginal(
 	opts: { autostart?: boolean } = {},
 ): Promise<string> {
 	const ready = await originalReady(env, row);
-	if (ready) return ready;
+	if (ready) return ready.name;
 	try {
 		await onSide(env, env.from, () => env.from.vm.defineXml(row.xml, "create"));
 	} catch (error) {
@@ -980,6 +992,34 @@ async function closeOnCopy(
 	env.originals.update(row.uuid, { state: "kept" });
 }
 
+/**
+ * What is said when only the first box defines the machine and its files are not the moved ones. Putting the old files back is advised
+ * only where nothing newer can be there: neod defines the original in this very pass, or what it lacks is still missing or empty and
+ * it does not run. An original that was defined before may have been started since, and its files are then the newer ones.
+ */
+function originalLeft(
+	env: MoveEnv,
+	row: OriginalRow,
+	only: OnlyThere,
+	/** The original as it was before this pass; null when this pass defined it. */
+	before: MachineDetail | null,
+): string {
+	const from = env.from.label;
+	const stays = `What was copied stays on ${env.to.label}`;
+	const lead = `${row.name}: ${from} ${only.says}`;
+	const running = before !== null && before.state !== "stopped";
+	if (!before || (!running && only.gone))
+		return `${lead}, and what is on ${env.to.label} may be the only copy, so nothing is deleted. It is defined on ${from} and neod does not start it: a start makes new, empty files. ${SETTLE_APPROVED ? '"Settle this move" on Home ends the move and keeps the files' : `Put the files back in /var/lib/libvirt on ${from} and neod tries again`}`;
+	const settle = SETTLE_APPROVED
+		? '. "Settle this move" on Home ends the move and keeps them'
+		: "";
+	if (!only.read)
+		return `${lead}. It is defined there. Do not copy older UEFI or TPM files over its files. ${stays}${settle}`;
+	if (running)
+		return `${row.name} on ${from} is the current machine, and nothing needs to be done. Its files there have changed since the move, as a start changes them: do not copy older UEFI or TPM files over them. ${stays}${settle}`;
+	return `${row.name} is defined on ${from}, and its files there are not the ones that were moved. If it was started there since, that is right: it is the current machine and nothing needs to be done. Do not copy older UEFI or TPM files over its files. ${stays}${settle}`;
+}
+
 export type UndoResult =
 	/** The original is defined on its first box again and the move is gone. */
 	| "restored"
@@ -1039,20 +1079,30 @@ export async function undoMove(
 		target !== null || row.targetCreated.length > 0,
 	);
 	// the original can be defined again: asked before the first deletion
-	await originalReady(env, row);
+	const before = await originalReady(env, row);
+	// Both define it (by hand): neod deletes neither then, and writes nothing down, so that "Settle" can still take over what an
+	// original that ran holds now.
+	const both = target !== null && before !== null;
 	// Exact when a copy is there and the original may have been defined by hand: presence would pass a damaged file for the moved one.
-	const only = await onlyOnTarget(env, row, target ? { exact: true } : {});
+	const only = await onlyOnTarget(
+		env,
+		row,
+		target ? { exact: true, note: !both } : {},
+	);
 	if (only) {
-		const lead = `${row.name}: ${env.from.label} ${only.says}, and what is on ${env.to.label} may be the only copy, so nothing is deleted.`;
-		if (target)
+		if (target) {
+			const way = both
+				? SETTLE_APPROVED
+					? `${row.name} is defined on ${env.from.label} too: "Settle this move" on Home lets you choose the one to keep`
+					: `${row.name} is defined on ${env.from.label} too, and neod deletes neither while the files differ`
+				: `${SETTLE_APPROVED ? `"Settle this move" on Home keeps ${row.name} on ${env.to.label}; or put` : "Put"} the files back in /var/lib/libvirt on ${env.from.label} and neod tries again`;
 			throw new LastCopyError(
-				`${lead} ${SETTLE_APPROVED ? `"Settle this move" on Home keeps ${row.name} on ${env.to.label}; or put` : "Put"} the files back in /var/lib/libvirt on ${env.from.label} and neod tries again`,
+				`${row.name}: ${env.from.label} ${only.says}, and what is on ${env.to.label} may be the only copy, so nothing is deleted. ${way}`,
 			);
+		}
 		// No copy is defined: the machine must not stay on no box. Its definition goes back, switched off and without autostart.
 		await defineOriginal(env, row, { autostart: false });
-		throw new LastCopyError(
-			`${lead} It is defined on ${env.from.label} and neod does not start it: a start makes new, empty files. ${SETTLE_APPROVED ? '"Settle this move" on Home ends the move and keeps the files' : `Put the files back in /var/lib/libvirt on ${env.from.label} and neod tries again`}`,
-		);
+		throw new LastCopyError(originalLeft(env, row, only, before));
 	}
 	// The UEFI and TPM state first, while the copy is still there to be looked at: the helper does not undo a failed or cut-off commit
 	// itself, so this revert is what puts it back (a half commit too). It is checked against what the commit wrote (and `was`, what a
@@ -1070,11 +1120,15 @@ export async function undoMove(
 		// a box that answers while its helper does not is not away: waiting would leave the machine on no box for good
 		if (await noAnswer(env.to, row.name, error)) throw error;
 		const stuck = `${env.to.label} could not clear its own UEFI and TPM files of ${row.name} (${(error instanceof Error ? error.message : "?").slice(0, 120)})`;
-		if (target)
-			throw new NeoError(
-				"CONFLICT",
-				`${stuck}. ${env.from.label} has the files that were moved: delete ${row.name} on ${env.to.label}, and neod puts it back on ${env.from.label}`,
-			);
+		if (target) {
+			// while both boxes define it a deletion by name is refused: it is not advised then
+			const way = both
+				? SETTLE_APPROVED
+					? `${env.from.label} defines ${row.name} too: settle it on Home first`
+					: `${env.from.label} defines ${row.name} too, so neod deletes neither: put the disk of ${env.to.label} right first`
+				: `${env.from.label} has the files that were moved: delete ${row.name} on ${env.to.label}, and neod puts it back on ${env.from.label}`;
+			throw new NeoError("CONFLICT", `${stuck}. ${way}`);
+		}
 		// No machine of this UUID is there and the first box has the files (asked above): it goes back now, the rest is tried again.
 		// From here on only the very files that were moved count, as long as what waits on the target is not cleared.
 		const recorded = env.originals.facts(row.uuid)?.original ?? {};
@@ -1088,7 +1142,7 @@ export async function undoMove(
 		await defineOriginal(env, row, { autostart: false });
 		throw new NeoError(
 			"CONFLICT",
-			`${row.name} is back on ${env.from.label}, switched off. ${stuck}, so neod tries that again`,
+			`${row.name} is ${before && before.state !== "stopped" ? `on ${env.from.label}, running` : `back on ${env.from.label}, switched off`}. ${stuck}, so neod tries that again`,
 		);
 	}
 	if (target) {

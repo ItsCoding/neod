@@ -266,7 +266,10 @@ original that is defined there may have run and changed them, so then it is enou
 gone; going back, and taking back a move whose copy is defined, compare exactly also then. When
 no machine is defined on the other box at that moment, the original is defined on the first box again, switched off and without
 autostart. Put the files back (the UEFI variables are `/var/lib/libvirt/qemu/nvram/<name>_VARS.qcow2`, the TPM state is the folder
-`/var/lib/libvirt/swtpm/<uuid>/tpm2/`) and it is tried again. A machine that was moved before its first boot has
+`/var/lib/libvirt/swtpm/<uuid>/tpm2/`) and it is tried again, but **only when the message says so**. Never copy older UEFI or TPM
+files over newer ones: once the original is defined on the first box and has been started, its files are the newer ones. The message
+then says which machine is the current one and that nothing needs to be done; what was copied stays on the other box. While both
+boxes define the machine, neod deletes neither and advises no copying. A machine that was moved before its first boot has
 no such files and is taken back as usual. For a move made before neod kept that note, a machine that never started on the first box
 cannot be told from one that lost its files, and going back is refused for it once the copy has made some. A move that is taken back
 also keeps the copy when the copy wrote to its disks since they were checked: it was started some other way, and the move stands. A copy that is off then gets what still waits put in place, unless it has written its own state, and Home says
