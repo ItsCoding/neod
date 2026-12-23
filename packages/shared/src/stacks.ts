@@ -590,7 +590,7 @@ export const CreateStackInput = z
 		deploy: z.boolean(),
 		/**
 		 * A git stack with a deploy key: the key the wizard made. Given, exactly that draft is used (gone: create is
-		 * refused). Without it (an older client, the Assistant) the newest draft is taken, or a key is made.
+		 * refused). Without it (an older client, the Assistant) a new key is made for the stack.
 		 */
 		gitDraftId: GitDraftId.optional(),
 		/** The computer the stack runs on (absent: this server). Fixed once the stack is made. */

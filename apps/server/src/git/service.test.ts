@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { stackGit, webhookDelivery } from "../db/schema.js";
 import type { GitPrepare } from "../stacks/job-deps.js";
@@ -154,7 +155,23 @@ describe("creating a git stack", () => {
 		expect(detail?.poll).toEqual({ lastCheck: null, error: null });
 	});
 
-	test("the wizard's draft key becomes the stack's key (the given id, or the newest draft)", async () => {
+	const withDraft = (name: string, gitDraftId: string) =>
+		h.service.create({
+			...inlineInput(name, {
+				source: {
+					kind: "git",
+					url: "ssh://git@git.example.test/me/app.git",
+					branch: "main",
+					composePath: "compose.yaml",
+					auth: "deployKey",
+					allowLan: true,
+				},
+				compose: undefined,
+			}),
+			gitDraftId,
+		});
+
+	test("the wizard's draft key becomes the stack's key", async () => {
 		const keys = new DeployKeys(h.db, h.secrets, () => h.now.value);
 		const mine = git.deployKey({});
 		const other = git.deployKey({});
@@ -180,27 +197,20 @@ describe("creating a git stack", () => {
 		expect(keys.hasPrivate({ kind: "draft", draftId: mine.draftId })).toBe(
 			false,
 		);
-		await makeGitStack("second");
-		expect((await h.service.get("second"))?.deployKey?.fingerprint).toBe(
-			other.fingerprint,
-		);
 	});
 
-	const withDraft = (name: string, gitDraftId: string) =>
-		h.service.create({
-			...inlineInput(name, {
-				source: {
-					kind: "git",
-					url: "ssh://git@git.example.test/me/app.git",
-					branch: "main",
-					composePath: "compose.yaml",
-					auth: "deployKey",
-					allowLan: true,
-				},
-				compose: undefined,
-			}),
-			gitDraftId,
-		});
+	test("a create without a draft id makes a key of its own: the key of an open setup stays with it", async () => {
+		const open = git.deployKey({ draftId: "open-wizard-aaaaaaa" });
+		// the Assistant or an MCP client creates a git stack meanwhile
+		await makeGitStack("assistant");
+		const theirs = (await h.service.get("assistant"))?.deployKey;
+		expect(theirs?.fingerprint).toMatch(/^SHA256:/);
+		expect(theirs?.fingerprint).not.toBe(open.fingerprint);
+		await withDraft("wizard", open.draftId);
+		expect((await h.service.get("wizard"))?.deployKey?.fingerprint).toBe(
+			open.fingerprint,
+		);
+	});
 
 	test("one setup has one key: the id the wizard chose gives the same key every time", () => {
 		const first = git.deployKey({ draftId: "setup-one-aaaaaaaa" });
@@ -226,6 +236,38 @@ describe("creating a git stack", () => {
 		expect(keys.hasPrivate({ kind: "draft", draftId: other.draftId })).toBe(
 			true,
 		);
+	});
+
+	test("after the refusal nothing blocks the name: the key shown again is taken", async () => {
+		const mine = git.deployKey({ draftId: "swept-away-aaaaaaaa" });
+		git.dropDraftKey({ draftId: mine.draftId });
+		await expect(withDraft("rec", mine.draftId)).rejects.toMatchObject({
+			code: "INVALID",
+		});
+		expect(existsSync(join(h.dirs.projects, "rec"))).toBe(false);
+
+		// what the message tells the owner to do: back to Source (the same id), then create again
+		const again = git.deployKey({ draftId: mine.draftId });
+		await withDraft("rec", again.draftId);
+		expect((await h.service.get("rec"))?.deployKey?.fingerprint).toBe(
+			again.fingerprint,
+		);
+	});
+
+	test("a refusal removes no folder that was there before", async () => {
+		await makeGitStack("kept", "none");
+		const row = h.service.store.byName("kept");
+		if (!row) throw new Error("not created");
+		const dir = stackLayout(h.service.roots, row).projectDir;
+		await expect(
+			Promise.resolve(
+				h.service.createSteps?.(
+					{ ...row, source: { ...row.source, auth: "deployKey" } as never },
+					{ ...inlineInput("kept"), gitDraftId: "never-made-aaaaaaaa" },
+				),
+			),
+		).rejects.toMatchObject({ code: "INVALID" });
+		expect(existsSync(dir)).toBe(true);
 	});
 
 	test("testing access uses the key of the given draft, not the newest one", async () => {

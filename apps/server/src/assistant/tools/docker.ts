@@ -1078,7 +1078,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 					.enum(["none", "deployKey"])
 					.default("none")
 					.describe(
-						"deployKey: neod makes the key on create (or adopts the newest wizard key). The owner must add its public part as a read-only deploy key in the repository before the first deploy; stack_create and stack_get show it.",
+						"deployKey: neod makes a new key on create. The owner must add its public part as a read-only deploy key in the repository before the first deploy; stack_create and stack_get show it.",
 					),
 			}),
 		]);

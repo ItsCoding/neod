@@ -113,7 +113,7 @@ export class DeployKeys {
 		};
 	}
 
-	/** The newest draft key that has not been used yet, for a client that sends no id (an older one, the Assistant). */
+	/** The newest draft key that has not been used yet, for an access test that names none. Create never takes it. */
 	newestDraftId(): string | null {
 		const found = this.secrets
 			.list("draft/")
