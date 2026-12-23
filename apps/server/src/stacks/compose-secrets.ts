@@ -27,7 +27,8 @@ const secretName = (key: string): boolean =>
 export function hideComposeSecrets(text: string): string {
 	let file: unknown;
 	try {
-		file = parseYaml(text, { merge: true });
+		// no warnings: the parser would print the line they are about, password and all
+		file = parseYaml(text, { merge: true, logLevel: "error" });
 	} catch {
 		return text;
 	}
