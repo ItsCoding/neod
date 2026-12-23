@@ -326,6 +326,8 @@ describe.skipIf(skipRealHost)(
 				expect(journal).not.toContain(REG_PASSWORD);
 				const units = run(["journalctl", "--no-pager", "-o", "cat"]).out;
 				expect(units).not.toContain(REG_PASSWORD);
+				// Both searches: the folders are there after the install and root reads all in them, so status 1 and no message
+				// is grep having looked and found nothing.
 				expect(
 					run([
 						"grep",
@@ -334,8 +336,8 @@ describe.skipIf(skipRealHost)(
 						REG_PASSWORD,
 						"/var/lib/neo",
 						"/etc/neo",
-					]).out.trim(),
-				).toBe("");
+					]),
+				).toEqual({ status: 1, out: "", err: "" });
 				expect(
 					run([
 						"bash",
@@ -343,13 +345,11 @@ describe.skipIf(skipRealHost)(
 						"find /tmp /var/tmp /var/lib/neo -type d -name 'neo-docker-??????' 2>/dev/null",
 					]).out.trim(),
 				).toBe("");
-				expect(
-					run([
-						"bash",
-						"-c",
-						"grep -rl auths /var/lib/neo/docker 2>/dev/null",
-					]).out.trim(),
-				).toBe("");
+				expect(run(["grep", "-rl", "auths", "/var/lib/neo/docker"])).toEqual({
+					status: 1,
+					out: "",
+					err: "",
+				});
 			},
 			20 * MINUTES,
 		);

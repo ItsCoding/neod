@@ -1,4 +1,5 @@
 import { chmodSync, existsSync, readFileSync, unlinkSync } from "node:fs";
+import { endProcess } from "./held-up.js";
 import { FIXED, LIMITS } from "./limits.js";
 import { createOps, defaultOpsDeps } from "./ops.js";
 import { createHelperServer } from "./protocol.js";
@@ -54,13 +55,13 @@ const idle = setInterval(() => {
 		helper.active() === 0 &&
 		Date.now() - helper.lastActivity() >= LIMITS.idleExitMs
 	) {
-		helper.server.close(() => process.exit(0));
+		helper.server.close(() => endProcess());
 		// A connection that slipped in is not dropped: close() waits for it, and the timer below ends the wait.
-		setTimeout(() => process.exit(0), 5000).unref();
+		setTimeout(() => endProcess(), 5000).unref();
 	}
 }, 5000);
 idle.unref();
 helper.server.on("close", () => clearInterval(idle));
 // listen() keeps the process alive; the idle timer is unref'd so it cannot do so by itself.
 for (const signal of ["SIGTERM", "SIGINT"] as const)
-	process.on(signal, () => helper.server.close(() => process.exit(0)));
+	process.on(signal, () => helper.server.close(() => endProcess()));

@@ -6,6 +6,7 @@ import { describe, expect, test } from "vitest";
 // again on the box with the worker role (update flags: `--role worker --skip-bridge`), so what it may do on such a run is read from the
 // text of the stages a worker runs: none of them may restart, stop or reload libvirt, QEMU or anything that carries the network, or
 // act on a running machine or a network. A change here that adds such a line must come with a reason this test can be told about.
+// Docker is not in the list of units: stage 72 restarts it only when daemon.json changed (tests/unit-scripts/worker-docker-stage.test.ts).
 
 const install = join(import.meta.dirname, "..", "..", "install");
 const read = (path: string): string =>
@@ -33,6 +34,7 @@ function stageFile(number: string): string {
 		"67-helper",
 		"69-apt",
 		"70-network",
+		"72-docker",
 		"78-update",
 	];
 	const name = names.find((n) => n.startsWith(`${number}-`));
@@ -68,6 +70,7 @@ describe("an update of a worker box", () => {
 			"67",
 			"69",
 			"70",
+			"72",
 			"78",
 		]);
 	});

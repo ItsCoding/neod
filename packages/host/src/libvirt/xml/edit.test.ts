@@ -432,3 +432,19 @@ describe("restore editors", () => {
 		).toThrow(/no NVRAM/);
 	});
 });
+
+describe("ejectCdroms (a machine that moves to another box)", () => {
+	const XML = `<domain type='kvm'><name>m</name><uuid>6b1f0c2e-3d5a-4f6b-9a0e-1c2d3e4f5a61</uuid><memory unit='KiB'>1048576</memory><vcpu>1</vcpu><os><type arch='x86_64' machine='q35'>hvm</type></os><devices>
+<disk type='file' device='disk'><driver name='qemu' type='qcow2'/><source file='/pool/m-disk0.qcow2'/><target dev='vda' bus='virtio'/></disk>
+<disk type='file' device='cdrom'><driver name='qemu' type='raw'/><source file='/iso/debian.iso'/><target dev='sda' bus='sata'/><readonly/></disk>
+</devices></domain>`;
+
+	test("the CD drive stays with nothing in it, and the disk is untouched", () => {
+		const out = editDomain(XML, (doc) => doc.ejectCdroms());
+		const parsed = parseDomainXml(out);
+		expect(parsed.cdroms).toHaveLength(1);
+		expect(parsed.cdroms[0]?.path).toBeNull();
+		expect(parsed.disks.map((d) => d.path)).toEqual(["/pool/m-disk0.qcow2"]);
+		expect(out).not.toContain("debian.iso");
+	});
+});

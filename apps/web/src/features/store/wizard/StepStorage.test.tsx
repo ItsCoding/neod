@@ -94,9 +94,8 @@ describe("the install wizard: storage", () => {
 			name: "Folder path",
 		});
 		expect(within(crumbs).getAllByRole("button")).toHaveLength(1);
-		expect(
-			within(sheet).getByRole("button", { name: "readme.txt" }),
-		).toHaveProperty("disabled", true);
+		// a file is a row with nothing to press
+		expect(within(sheet).getByText("readme.txt").closest("button")).toBeNull();
 
 		await userEvent.click(
 			within(sheet).getByRole("button", { name: "photos" }),

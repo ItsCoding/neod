@@ -275,6 +275,27 @@ describe("appOfProcedure", () => {
 		).toBe("shells");
 	});
 
+	test("saved ssh servers are the shells app: the lists view, everything else changes; a `srv-*` session too", () => {
+		for (const name of ["list", "get", "publicKey"]) {
+			expect(appOfProcedure(`sshServers.${name}`)).toBe("shells");
+			expect(kindOfProcedure(`sshServers.${name}`, "query")).toBe("view");
+		}
+		for (const name of ["add", "installKey", "setPassword", "test"]) {
+			expect(appOfProcedure(`sshServers.${name}`)).toBe("shells");
+			expect(kindOfProcedure(`sshServers.${name}`, "mutation")).toBe("change");
+		}
+		expect(
+			appOfProcedure("terminal.sessions.create", { target: "srv-0a1b2c3d" }),
+		).toBe("shells");
+		expect(
+			appOfProcedure(
+				"terminal.history",
+				{ id: "s" },
+				{ targetOf: () => "srv-0a1b2c3d" },
+			),
+		).toBe("shells");
+	});
+
 	test("a shell in a container is the shells app, like a machine's", () => {
 		const WEB = "0123456789ab";
 		expect(appOfProcedure("terminal.sessions.create", { target: WEB })).toBe(

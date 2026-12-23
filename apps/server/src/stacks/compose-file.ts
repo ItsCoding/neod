@@ -1,7 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
 import {
 	chmodSync,
+	closeSync,
+	fsyncSync,
 	mkdirSync,
+	openSync,
 	readFileSync,
 	renameSync,
 	rmSync,
@@ -19,7 +22,8 @@ export const sha256Hex = (text: string): string =>
 export function writeFileAtomic(
 	path: string,
 	text: string,
-	opts: { mode: number; dirMode?: number },
+	/** `durable`: synced before and after the rename, so that a power cut leaves the old file or the whole new one. */
+	opts: { mode: number; dirMode?: number; durable?: boolean },
 ): void {
 	const dir = dirname(path);
 	mkdirSync(dir, { recursive: true, mode: opts.dirMode ?? 0o700 });
@@ -27,10 +31,21 @@ export function writeFileAtomic(
 	try {
 		writeFileSync(tmp, text, { mode: opts.mode });
 		chmodSync(tmp, opts.mode);
+		if (opts.durable) sync(tmp);
 		renameSync(tmp, path);
+		if (opts.durable) sync(dir);
 	} catch (error) {
 		rmSync(tmp, { force: true });
 		throw error;
+	}
+}
+
+function sync(path: string): void {
+	const fd = openSync(path, "r");
+	try {
+		fsyncSync(fd);
+	} finally {
+		closeSync(fd);
 	}
 }
 

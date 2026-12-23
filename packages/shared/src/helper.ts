@@ -40,7 +40,16 @@ import {
 	NeoUpdateStageArgs,
 	NeoUpdateStageResult,
 } from "./neo-update.js";
-import { ProcTopArgs, ProcTopResult } from "./processes.js";
+import {
+	ProcFilesArgs,
+	ProcFilesResult,
+	ProcSampleArgs,
+	ProcSampleResult,
+	ProcSocketsArgs,
+	ProcSocketsResult,
+	ProcTopArgs,
+	ProcTopResult,
+} from "./processes.js";
 import {
 	LockoutCheckArgs,
 	LockoutCheckResult,
@@ -206,14 +215,56 @@ export const FirmwareReadResult = z.object({
 });
 export type FirmwareReadResult = z.infer<typeof FirmwareReadResult>;
 
-export const FirmwareStep = z.enum(["stage", "commit", "revert"]);
+/**
+ * `commit` with `keep` leaves the files it replaces beside the new ones (`.neo-prev`, and an empty `.neo-none` for a file that was
+ * not there) until `settle`; a `revert` after such a commit puts the old state back. `settle` ends it: the kept copies are deleted.
+ * `stage` refuses while such kept copies of an earlier restore are still there (it never replays them). `discard` removes the staged
+ * files (`.neo-new`) and nothing else: the undo of a restore that has not committed. `settle` and `discard` touch nothing a running
+ * machine uses, so they do not wait for it to stop; `stage`, `commit` (once something is staged) and `revert` do. One write step
+ * runs at a time per helper.
+ */
+export const FirmwareStep = z.enum([
+	"stage",
+	"commit",
+	"revert",
+	"settle",
+	"discard",
+]);
 export type FirmwareStep = z.infer<typeof FirmwareStep>;
+/**
+ * What the live UEFI and TPM files of a machine hold, file by file: `nvram` and `tpm/<file name>`, each the SHA-256 of the bytes.
+ * The same files `vm.firmware.read` returns. A hash says nothing about the secret it was taken of, and it is never logged.
+ */
+export const FirmwareFingerprint = z
+	.record(
+		z.string().regex(/^(nvram|tpm\/[A-Za-z0-9][A-Za-z0-9._-]{0,63})$/),
+		z.string().regex(/^[0-9a-f]{64}$/),
+	)
+	.refine((value) => Object.keys(value).length <= 33, {
+		message: "too many files",
+	});
+export type FirmwareFingerprint = z.infer<typeof FirmwareFingerprint>;
+/** Part of the CONFLICT message of a `commit` or `revert` whose `expect` does not hold: the machine's state changed since. */
+export const FIRMWARE_CHANGED = "has changed since neo wrote it down";
 export const FirmwareWriteArgs = z.strictObject({
 	name: DomainName,
 	uuid: MachineUuid,
 	step: FirmwareStep,
 	nvram: FirmwareFile.shape.data.optional(),
 	tpm: z.array(FirmwareFile).max(32).optional(),
+	/** `commit` only: keep the replaced files until `settle` (see `FirmwareStep`). */
+	keep: z.boolean().optional(),
+	/**
+	 * `commit` and `revert` only: the live files must hold exactly this, or the step is refused (CONFLICT, `FIRMWARE_CHANGED`) and
+	 * nothing is changed. A commit that runs again takes the state before it from its kept files. A revert checks it only when it
+	 * has a kept copy to put back (otherwise it only removes staged files); a file it is about to put back may also be gone.
+	 */
+	expect: FirmwareFingerprint.optional(),
+	/**
+	 * `revert` with `expect` only: the state before the commit. A file without a kept copy may hold this too (a revert that was
+	 * cut off had put it back already); any other file, or another content, is state the guest wrote since.
+	 */
+	was: FirmwareFingerprint.optional(),
 });
 
 // ---- apt updates and the reboot (Settings > Updates): the helper only starts five fixed units and reads their state ----
@@ -473,6 +524,25 @@ export const HELPER_OPS = {
 	"proc.top": {
 		args: ProcTopArgs,
 		result: ProcTopResult,
+		timeoutMs: 10_000,
+	},
+	// The process overview: the counters of every process, and the command line and scope of at most 256 of them. Read-only.
+	"proc.sample": {
+		args: ProcSampleArgs,
+		result: ProcSampleResult,
+		timeoutMs: 10_000,
+	},
+	// The process overview: who has which files and folders of the named NAS shares open. Read-only, /proc only: nothing
+	// on a share is looked at. The answer holds file names.
+	"proc.files": {
+		args: ProcFilesArgs,
+		result: ProcFilesResult,
+		timeoutMs: 10_000,
+	},
+	// The process overview: which process holds each of the asked TCP sockets, by their numbers. Read-only, /proc only.
+	"proc.sockets": {
+		args: ProcSocketsArgs,
+		result: ProcSocketsResult,
 		timeoutMs: 10_000,
 	},
 	// The unlock page's certificate: copies the panel name's certificate and key (never the wildcard) from Caddy's storage.

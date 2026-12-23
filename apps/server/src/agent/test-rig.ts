@@ -5,15 +5,24 @@ import {
 	type BoxState,
 	type CompositeVm,
 	connectionLink,
+	createBoxHelper,
 	createCompositeVm,
+	createMockDocker,
 	createMockVm,
+	createRemoteDocker,
 	createRemoteVm,
+	type DockerDriver,
+	type HelperClient,
+	localShellSpawner,
 	type MockVm,
+	type RemoteDockerDriver,
 	type RemoteVmDriver,
 } from "@neo/host";
-import { AgentHello, type BoxId } from "@neo/shared";
+import { type AGENT_OPS, AgentHello, type BoxId } from "@neo/shared";
 import { inProcessTransport } from "./in-process.js";
-import { createAgentOps, hashMachineId } from "./ops.js";
+import { type AgentHelper, createAgentOps, hashMachineId } from "./ops.js";
+import type { AgentOps } from "./session.js";
+import type { StackOpsDeps } from "./stack-ops.js";
 
 // A box for tests: the real agent (session, schemas, `vm.*` operations) in the same process behind a pipe, a mock host's VM driver
 // behind it, and box 1's `BoxConnection` and `RemoteVmDriver` in front. Nothing leaves the process and no ssh is used.
@@ -32,6 +41,11 @@ export interface TestBox {
 	vm: MockVm;
 	connection: BoxConnection;
 	driver: RemoteVmDriver;
+	/** The box's own Docker behind the agent (what a test seeds and reads), and box 1's driver for it. */
+	docker: DockerDriver;
+	remoteDocker: RemoteDockerDriver;
+	/** Box 1's helper for this box (what a job on a machine of the box calls). */
+	helper: HelperClient;
 	/** Makes the transport fail to open sessions (the box is away) or work again. */
 	setAway(away: boolean): void;
 	stop(): Promise<void>;
@@ -42,12 +56,25 @@ export async function startTestBox(
 		id?: BoxId;
 		name?: string;
 		vm?: MockVm;
+		/** The box's neo-helper (what the agent passes `helper.call` and the firmware operations to). */
+		helper?: AgentHelper;
 		/** The driver for work on files of this box (default: a mock of its own). */
 		local?: Pick<MockVm, "convertImage" | "describeImage">;
 		consoleDir?: string;
 		release?: string;
+		/** The box's Docker (default: a second box's mock). */
+		docker?: DockerDriver;
+		stacks?: StackOpsDeps;
+		/** Box 1's redactor of the box's log lines. */
+		redact?: (text: string) => string;
+		/** How long box 1 waits for the box to answer a log stream. */
+		answerMs?: number;
+		/** Changes what the agent answers with (a box that was taken over). */
+		agentOps?: (real: AgentOps<typeof AGENT_OPS>) => AgentOps<typeof AGENT_OPS>;
 	} = {},
 ): Promise<TestBox> {
+	const docker = o.docker ?? createMockDocker({ seed: "box-2" });
+	const changed = o.agentOps ?? ((real: AgentOps<typeof AGENT_OPS>) => real);
 	const vm = o.vm ?? createMockVm();
 	const release = o.release ?? TEST_RELEASE;
 	const id = o.id ?? "box-00000b02";
@@ -55,21 +82,28 @@ export async function startTestBox(
 	const open = new Set<BoxSession>();
 	const inner = inProcessTransport({
 		ops: () =>
-			createAgentOps({
-				info: async () => ({
-					hostName: "box-2",
-					os: "Debian GNU/Linux 13 (trixie)",
-					kernel: "6.12.0",
-					uptimeSeconds: 1,
-					threads: 4,
-					memoryBytes: 1,
-					diskFreeBytes: 1,
-					mac: null,
-					address: null,
+			changed(
+				createAgentOps({
+					info: async () => ({
+						hostName: "box-2",
+						os: "Debian GNU/Linux 13 (trixie)",
+						kernel: "6.12.0",
+						uptimeSeconds: 1,
+						threads: 4,
+						memoryBytes: 1,
+						diskFreeBytes: 1,
+						mac: null,
+						address: null,
+						docker: null,
+					}),
+					now: Date.now,
+					vm,
+					helper: o.helper,
+					docker,
+					stacks: o.stacks,
+					containerShell: localShellSpawner(),
 				}),
-				now: Date.now,
-				vm,
-			}),
+			),
 		hello: () =>
 			AgentHello.parse({
 				v: 1,
@@ -108,11 +142,21 @@ export async function startTestBox(
 		local: o.local ?? createMockVm(),
 		consoleDir: o.consoleDir,
 	});
+	const remoteDocker = createRemoteDocker({
+		connection,
+		box: id,
+		name: o.name ?? "box-2",
+		redact: o.redact,
+		answerMs: o.answerMs,
+	});
 	return {
 		id,
 		vm,
 		connection,
 		driver,
+		docker,
+		remoteDocker,
+		helper: createBoxHelper(connection),
 		setAway(value) {
 			away = value;
 			if (value) for (const session of [...open]) session.kill();
@@ -163,12 +207,18 @@ export interface TestHost {
 export async function startTestHost(
 	names: string[] = [],
 	boxPoolBytes?: number,
+	helper?: AgentHelper,
 ): Promise<TestHost> {
 	const vm = await emptyMockVm(boxPoolBytes);
 	for (const name of names) await addMachine(vm, name);
-	const box = await startTestBox({ vm });
+	const box = await startTestBox({ vm, helper });
 	const local = createMockVm();
 	const composite = createCompositeVm({ local });
-	composite.attach(box.id, box.driver, connectionLink(box.connection, "box-2"));
+	composite.attach(
+		box.id,
+		box.driver,
+		connectionLink(box.connection, "box-2"),
+		box.helper,
+	);
 	return { local, composite, box, stop: () => box.stop() };
 }

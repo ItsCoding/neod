@@ -12,12 +12,14 @@ import {
 	createHost,
 	createMockHelperHandle,
 	createMockVm,
+	type HelperClient,
 	type MockHelper,
 } from "@neo/host";
-import type { JobKind, JobView } from "@neo/shared";
+import type { BoxId, JobKind, JobView } from "@neo/shared";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import type { RunTool } from "../jobs/kinds/machine-create.js";
+import type { AwayWait } from "../jobs/kinds/on-box.js";
 import { createVmBackupJob } from "../jobs/kinds/vm-backup.js";
 import { vmBackupFolderJob } from "../jobs/kinds/vm-backup-folder.js";
 import { vmBackupPruneJob } from "../jobs/kinds/vm-backup-prune.js";
@@ -102,6 +104,12 @@ export async function makeRig(
 		sandbox?: boolean;
 		/** The machines' disk guard (default: one that lets everything through). */
 		guard?: DiskGuard;
+		/** How long a backup job waits for a box that is away when it removes its scratch copy there (default: the real wait). */
+		awayWait?: AwayWait;
+		/** What the engine calls a box (`boxName`). */
+		boxName?: (id: BoxId) => string | undefined;
+		/** The neo-helper the jobs get as `host.helper` (the UEFI and TPM state of box 1); the storage keeps using the mock one. */
+		hostHelper?: HelperClient;
 	} = {},
 ): Promise<Rig> {
 	const base = realpathSync(mkdtempSync(join(tmpdir(), "neo-backups-")));
@@ -117,7 +125,11 @@ export async function makeRig(
 		now: () => now.value,
 		mountRoot: join(base, "mnt"),
 	});
-	const host = { ...createHost({ NEO_HOST: "mock" }), vm, helper };
+	const host = {
+		...createHost({ NEO_HOST: "mock" }),
+		vm,
+		helper: opts.hostHelper ?? helper,
+	};
 	const stagingDir = join(base, "staging");
 	const repoDir = join(base, "mnt", "nas", "neo-backups", "repo");
 	let restic: FakeRestic | undefined;
@@ -220,6 +232,7 @@ export async function makeRig(
 		...(opts.poolDirOf ? { poolDirOf: opts.poolDirOf as never } : {}),
 		...(opts.jobFreeBytes ? { freeBytes: opts.jobFreeBytes } : {}),
 		...(resticDeps ? { resticDeps } : {}),
+		...(opts.awayWait ? { awayWait: opts.awayWait } : {}),
 	});
 	jobs.register({
 		...backup,
@@ -242,6 +255,7 @@ export async function makeRig(
 			...(resticDeps ? { resticDeps } : {}),
 			stagingRoot: stagingDir,
 			...(opts.poolDirOf ? { poolDirOf: opts.poolDirOf } : {}),
+			...(opts.awayWait ? { awayWait: opts.awayWait } : {}),
 		}) as JobImpl<unknown>,
 	);
 	for (const job of opts.extraJobs ?? []) jobs.register(job);
@@ -275,6 +289,8 @@ export async function makeRig(
 		freeBytes: async (path) =>
 			path.startsWith(stagingDir) ? world.stagingFree : 2 ** 50,
 		stateLocked: () => world.locked,
+		...(opts.boxName ? { boxName: opts.boxName } : {}),
+		helper,
 		...(port ? { restic: port, stagingDir } : {}),
 		onInfo: (message, detail) => info.push({ message, detail }),
 		onError: (what, error) => errors.push({ what, error }),
@@ -319,9 +335,17 @@ export async function makeRig(
 	};
 }
 
-/** Waits until a job is final and returns its view. */
-export async function finished(jobs: JobService, id: string): Promise<JobView> {
-	for (let i = 0; i < 400; i++) {
+/**
+ * Waits until a job is final and returns its view. A mock job ends within seconds; the deadline stays below the unit tests'
+ * own 30 s, so that a job that hangs is named. A test on a real host passes more.
+ */
+export async function finished(
+	jobs: JobService,
+	id: string,
+	timeoutMs = 25_000,
+): Promise<JobView> {
+	const end = Date.now() + timeoutMs;
+	while (Date.now() < end) {
 		const view = jobs.get(id);
 		if (
 			view &&
@@ -332,7 +356,15 @@ export async function finished(jobs: JobService, id: string): Promise<JobView> {
 		}
 		await new Promise((r) => setTimeout(r, 10));
 	}
-	throw new Error(`job ${id} did not finish`);
+	const last = jobs.get(id);
+	const step = last?.steps?.find((s) => s.state === "running")?.label;
+	throw new Error(
+		`job ${id} did not finish within ${timeoutMs / 1000} s: ${
+			last
+				? `${last.state}, step ${step ?? "none"}, message ${JSON.stringify(last.message)}`
+				: "there is no such job"
+		}`,
+	);
 }
 
 export type { JobKind };

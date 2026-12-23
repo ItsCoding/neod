@@ -4,16 +4,19 @@ import {
 	type BoxTransport,
 	connectionLink,
 	createBoxHelper,
+	createRemoteDocker,
 	createRemoteVm,
 	type HostDrivers,
 	isCompositeVm,
 	sshTransport,
 } from "@neo/host";
 import { type BoxCredential, type BoxCredentials, NeoError } from "@neo/shared";
+import { redact } from "./redact.js";
 
 // The boxes a job process works on: the process opens its own connections (the server's are not shared with it), with what the server
 // handed it in `boxes.json` (jobs/files.ts) and the key of which it keeps nowhere but in a 0700 folder that goes away with its connection.
-// The machines of those boxes then show up in the host's VM driver (the composite), the box's helper in `helperOn`.
+// The machines of those boxes then show up in the host's VM driver (the composite), the box's helper in `helperOn`, its Docker
+// in `host.dockers`.
 
 export interface JobBoxesOptions {
 	/** The release this process runs (a box on another release answers only core operations). */
@@ -117,6 +120,19 @@ export async function attachJobBoxes(
 				leave();
 				await driver.dispose();
 			});
+			const leaveDocker = host.dockers.attach(
+				credential.id,
+				createRemoteDocker({
+					connection,
+					box: credential.id,
+					name: credential.name,
+					redact,
+					// the job's own log (stderr goes into it, redacted)
+					log: (message) => void process.stderr.write(`${message}\n`),
+				}),
+				connectionLink(connection, credential.name),
+			);
+			undo.push(async () => leaveDocker());
 		}
 	} catch (error) {
 		await stop();

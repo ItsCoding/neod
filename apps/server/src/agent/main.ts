@@ -1,33 +1,31 @@
-import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import {
-	createMockHelper,
-	createMockVm,
-	createRealHelper,
-	createRealVm,
-} from "@neo/host";
-import { AgentHello, type HelperOp } from "@neo/shared";
+	AgentHello,
+	type AgentOpen,
+	type AgentOpTable,
+} from "@neo/shared/agent-wire";
 import {
-	readRunningRelease,
+	readVersionFile,
 	releaseRootOfModule,
-} from "../updates/releases.js";
+} from "../updates/running-version.js";
 import {
-	type AgentHelper,
-	createAgentOps,
+	dockerThere,
 	hashMachineId,
-	readBoxInfo,
-	realInfoSources,
-} from "./ops.js";
-import { defaultReleaseOpsDeps } from "./release-ops.js";
-import type { AgentVm } from "./safe-write.js";
-import { runAgentSession } from "./session.js";
+	keepSweepingLogins,
+	loginDir,
+	removeLeftLogins,
+} from "./box-env.js";
+import { type AgentOps, runAgentSession } from "./session.js";
 
 /**
  * neo-agent: what box 1 runs on a box through ssh. The box's sshd forces this program for box 1's control key, as the user `neo`,
  * one process per session; box 1's protocol lines arrive on stdin and the answers leave on stdout (src/agent/session.ts). Nothing
  * here listens on a port, and nothing but the table of operations in @neo/shared can be asked of it. stderr is for diagnostics:
  * never an argument, a result or the message of an error.
+ *
+ * A process is one session, and a box runs one for every log view and shell that is open: what a session does not need is not
+ * loaded (the drivers come in after the first line of box 1 has said what the session is for), so keep the imports above light.
  *
  * NEO_AGENT_RELEASE, NEO_AGENT_MACHINE_ID and NEO_AGENT_LOGIN_USER exist for tests and dev mode, where the agent runs as a local child process (with
  * NEO_AGENT_MOCK=1 it asks the mock helper instead of neo-helper).
@@ -47,47 +45,49 @@ async function machineId(): Promise<string> {
 	}
 }
 
-/** The account of box 1's terminal: `NEO_LOGIN_USER` in neo.env (root's file, readable by the group of neo; the installer wrote it). */
-async function loginUser(): Promise<string | null> {
-	const fromEnv = process.env.NEO_AGENT_LOGIN_USER;
-	if (fromEnv) return fromEnv;
-	try {
-		const text = (await readFile("/etc/neo/neo.env", "utf8")).slice(0, 65536);
-		const line = text.split("\n").find((l) => l.startsWith("NEO_LOGIN_USER="));
-		return line ? line.slice("NEO_LOGIN_USER=".length).trim() : null;
-	} catch {
-		return null;
-	}
+/** A log stream or a shell: it runs as long as somebody looks, with only what it needs (./stream-ops.ts). */
+async function streamOps(): Promise<AgentOps<AgentOpTable>> {
+	const { createDockerStreams, dockerShellSpawner } = await import(
+		"@neo/host/agent-streams"
+	);
+	const { DOCKER_OPS } = await import("@neo/shared/box-docker");
+	const { createDockerStreamHandlers } = await import("./stream-ops.js");
+	return {
+		defs: {
+			"docker.logs": DOCKER_OPS["docker.logs"],
+			"docker.shell": DOCKER_OPS["docker.shell"],
+		},
+		handlers: createDockerStreamHandlers({
+			...((await dockerThere()) ? { docker: createDockerStreams() } : {}),
+			shell: dockerShellSpawner(),
+		}) as unknown as AgentOps<AgentOpTable>["handlers"],
+	};
 }
 
-/** The helper client is made when a helper operation is asked for (the allow-list is `AGENT_HELPER_OPS`). */
-const helper: AgentHelper = {
-	async call(op, args, opts) {
-		// NEO_AGENT_MOCK is for dev mode (NEO_MOCK_BOX=1), where this agent runs as a child of the mock host: no neo-helper there
-		const client =
-			process.env.NEO_AGENT_MOCK === "1"
-				? createMockHelper()
-				: createRealHelper();
-		return await client.call(op as HelperOp, args as never, {
-			signal: opts.signal,
-			onProgress: opts.onProgress as never,
-		});
-	},
-};
-
-/**
- * The machines of this box: libvirt's own driver, when libvirt is installed here (its socket is there); a mock only for a dev-mode box that
- * runs the agent as a child process (NEO_AGENT_MOCK=1; the in-process agent of the dev loop shares one mock host instead).
- */
-function vmDriver(): AgentVm | undefined {
-	if (process.env.NEO_AGENT_MOCK === "1") return createMockVm();
-	return existsSync("/run/libvirt/libvirt-sock") ? createRealVm({}) : undefined;
+async function opsFor(
+	opened: AgentOpen,
+	release: string,
+): Promise<AgentOps<AgentOpTable>> {
+	const logins = opened.kind === "control" ? loginDir() : null;
+	if (logins) {
+		await removeLeftLogins(logins);
+		keepSweepingLogins(logins);
+	}
+	// a dev-mode box (NEO_AGENT_MOCK=1) has one mock behind all of its operations
+	if (
+		opened.kind === "stream" &&
+		(opened.op === "docker.logs" || opened.op === "docker.shell") &&
+		process.env.NEO_AGENT_MOCK !== "1"
+	)
+		return await streamOps();
+	const { createFullOps } = await import("./full-ops.js");
+	return (await createFullOps(release)) as unknown as AgentOps<AgentOpTable>;
 }
 
 async function main(): Promise<number> {
 	const release =
 		process.env.NEO_AGENT_RELEASE ??
-		readRunningRelease(releaseRootOfModule(), "0.0.0", "/nonexistent").version;
+		readVersionFile(releaseRootOfModule(), "0.0.0");
 	const hello = AgentHello.parse({
 		v: 1,
 		release,
@@ -97,18 +97,11 @@ async function main(): Promise<number> {
 	process.stdout.on("error", () => {
 		// box 1 is gone; the session notices through its own listener
 	});
-	const end = await runAgentSession({
+	const end = await runAgentSession<AgentOpTable>({
 		input: process.stdin,
 		output: process.stdout,
 		hello,
-		ops: createAgentOps({
-			info: () => readBoxInfo(realInfoSources),
-			now: Date.now,
-			loginUser,
-			vm: vmDriver(),
-			helper,
-			release: defaultReleaseOpsDeps(() => release, helper),
-		}),
+		ops: (opened) => opsFor(opened, release),
 		log,
 	});
 	// everything written is out before the process leaves

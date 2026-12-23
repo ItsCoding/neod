@@ -3,6 +3,7 @@ import type { IconName } from "@/components/icons";
 import { activityNav } from "@/features/activity/app-nav";
 import { assistantNav } from "@/features/assistant/app-nav";
 import { backupsNav } from "@/features/backups/app-nav";
+import type { DesktopState } from "@/features/desktop/types";
 import { diskNav } from "@/features/disk/app-nav";
 import { dockerNav } from "@/features/docker/app-nav";
 import { dropNav } from "@/features/drop/app-nav";
@@ -39,6 +40,11 @@ export type AppNav = {
 	 * instead of the one key of the app. The phone has one window of the app all the same.
 	 */
 	severalWindows?: boolean;
+	/**
+	 * Desktop: where a link into the app goes when the app has one Dock entry but several windows (Terminal): the address
+	 * of the window that shall show it. Applied by `openHref` before it picks the window.
+	 */
+	resolveHref?: (href: string, state: DesktopState) => string;
 	/** Root sections in order: phone pill tabs and the first sidebar section. Empty for single-page apps (Overview). */
 	roots: readonly AppRoot[];
 	/** Further sidebar sections (live lists). Called inside the app frame. */

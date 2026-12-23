@@ -1,7 +1,8 @@
 import { Icon } from "@/components/icons";
 import { useGo } from "@/components/shell/nav";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { PlaceBanner } from "./parts/PlaceBanner";
+import { WATCHING_MESSAGE } from "./target";
 import { useTerminalCd } from "./terminal-bridge";
 
 /**
@@ -12,6 +13,8 @@ import { useTerminalCd } from "./terminal-bridge";
 export function RemoteBanner({
 	target,
 	address,
+	user,
+	viewOnly = false,
 	session,
 	path,
 	onBack,
@@ -20,6 +23,10 @@ export function RemoteBanner({
 	target: string;
 	/** Where the machine is on the network, when known. */
 	address?: string;
+	/** Who the files are read and written as, when known. */
+	user?: string;
+	/** This device only watches the session: nothing can be changed. */
+	viewOnly?: boolean;
 	/** The terminal session the view was opened from. */
 	session?: string;
 	/** The folder shown. */
@@ -29,13 +36,20 @@ export function RemoteBanner({
 }) {
 	const go = useGo();
 	const cd = useTerminalCd(session);
+	const who = user && address ? `${user}@${address}` : (user ?? address);
 	return (
-		<section className="fb-remote" aria-label="Remote files">
-			<Icon name="monitor" size="sm" className="fb-remote-ico" />
-			<b className="fb-remote-name">{target}</b>
-			<Badge kind="info">Remote</Badge>
-			{address ? <span className="fb-remote-addr">{address}</span> : null}
-			<span className="grow" />
+		<PlaceBanner
+			label="Remote files"
+			mark={<Icon name="monitor" size="sm" className="fb-remote-ico" />}
+			name={target}
+			line={who ? `${who} · machine` : "machine"}
+			note={
+				viewOnly
+					? "View only: take the session over to change files"
+					: undefined
+			}
+			noteTitle={WATCHING_MESSAGE}
+		>
 			{session && cd ? (
 				<Button
 					size="sm"
@@ -55,6 +69,6 @@ export function RemoteBanner({
 			>
 				Back to your files
 			</Button>
-		</section>
+		</PlaceBanner>
 	);
 }

@@ -20,6 +20,8 @@ function ctx(o: {
 	features: string[];
 	listed: TerminalTarget[];
 	boxes?: boolean;
+	/** A second box was added. */
+	second?: boolean;
 	unreachable?: string[];
 }): Context {
 	return {
@@ -34,12 +36,43 @@ function ctx(o: {
 				},
 			},
 		},
-		services: o.boxes ? { boxes: {} } : {},
+		services: o.boxes
+			? { boxes: { terminalBoxes: () => (o.second ? [{}] : []) } }
+			: {},
 		terminal: { unreachable: () => new Set(o.unreachable ?? []) },
 	} as unknown as Context;
 }
 
+const SERVER: TerminalTarget = {
+	id: "srv-0a1b2c3d",
+	label: "web-02",
+	kind: "server",
+	state: "available",
+};
+
 describe("the terminal targets of this request", () => {
+	test("a saved server is listed only with terminal.servers, and never counts as a container", async () => {
+		for (const features of [["terminal"], ["terminal", "docker"]])
+			expect(
+				(await targetsOf(ctx({ features, listed: [SERVER] }))).map((t) => t.id),
+			).toEqual(["host"]);
+		const on = await targetsOf(
+			ctx({ features: ["terminal", "terminal.servers"], listed: [SERVER] }),
+		);
+		expect(on.map((t) => t.id)).toEqual(["host", SERVER.id]);
+	});
+
+	test("a server whose last listing failed is unreachable", async () => {
+		const [, server] = await targetsOf(
+			ctx({
+				features: ["terminal", "terminal.servers"],
+				listed: [SERVER],
+				unreachable: [SERVER.id],
+			}),
+		);
+		expect(server?.state).toBe("unreachable");
+	});
+
 	test("a box is listed when boxes exist, with or without machines and containers", async () => {
 		const withBoxes = await targetsOf(
 			ctx({ features: ["terminal"], listed: [BOX], boxes: true }),
@@ -68,6 +101,17 @@ describe("the terminal targets of this request", () => {
 				)
 			).map((t) => t.id),
 		).toEqual(["host", "dev"]);
+	});
+
+	test("the host's target says whether a second box was added, also with that box's terminal off", async () => {
+		const of = async (second: boolean) =>
+			(
+				await targetsOf(
+					ctx({ features: ["terminal"], listed: [], boxes: true, second }),
+				)
+			)[0]?.secondBox;
+		expect(await of(true)).toBe(true);
+		expect(await of(false)).toBeUndefined();
 	});
 
 	test("a box the last listing of whose sessions failed is unreachable", async () => {

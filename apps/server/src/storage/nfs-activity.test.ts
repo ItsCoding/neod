@@ -1,5 +1,10 @@
 import { describe, expect, test } from "vitest";
-import { diffStats, NfsActivity, parseMountstats } from "./nfs-activity.js";
+import {
+	diffStats,
+	NfsActivity,
+	parseMountstats,
+	shareDelta,
+} from "./nfs-activity.js";
 
 const ROOT = "/mnt/neo";
 
@@ -167,5 +172,53 @@ describe("NfsActivity", () => {
 		await activity.sample();
 		expect(lines).toHaveLength(1);
 		expect(lines[0]?.level).toBe("debug");
+	});
+});
+
+describe("shareDelta", () => {
+	const stats = (opts: Parameters<typeof share>[0]) => {
+		const found = parseMountstats(share(opts), ROOT).get("/mnt/neo/nas");
+		if (!found) throw new Error("no share");
+		return found;
+	};
+
+	test("splits the requests into data, folder listings and checks", () => {
+		const before = stats({ ops: { READ: 1, READDIRPLUS: 1, ACCESS: 1 } });
+		const now = stats({
+			servRead: 4096,
+			servWrite: 100,
+			ops: {
+				READ: 3,
+				COMMIT: 1,
+				READDIR: 2,
+				READDIRPLUS: 4,
+				ACCESS: 2,
+				GETATTR: 15,
+				FSSTAT: 1,
+			},
+		});
+		expect(shareDelta(before, now)).toEqual({
+			readBytes: 4096,
+			writeBytes: 100,
+			dataOps: 3,
+			listOps: 5,
+			checkOps: 7,
+		});
+	});
+
+	test("is all zero for a first look, an idle share and counters that began again", () => {
+		const nothing = {
+			readBytes: 0,
+			writeBytes: 0,
+			dataOps: 0,
+			listOps: 0,
+			checkOps: 0,
+		};
+		const now = stats({ servRead: 10, ops: { READ: 1 } });
+		expect(shareDelta(undefined, now)).toEqual(nothing);
+		expect(shareDelta(now, now)).toEqual(nothing);
+		expect(shareDelta(stats({ servRead: 500, ops: { READ: 9 } }), now)).toEqual(
+			nothing,
+		);
 	});
 });

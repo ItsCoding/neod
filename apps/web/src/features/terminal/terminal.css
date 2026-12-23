@@ -179,8 +179,9 @@
 }
 .wm-titlebar .trm-tab {
 	height: 26px;
-	width: auto;
-	min-width: 96px;
+	width: 172px;
+	/* About eight characters of the name beside the icon, the dot and the close button: below that the strip scrolls. */
+	min-width: 140px;
 	max-width: 172px;
 	flex: 0 1 172px;
 	padding: 0 4px 0 10px;
@@ -199,6 +200,91 @@
 .wm-titlebar .trm-sess-btn {
 	margin: 0 0 0 auto;
 	flex: none;
+}
+/* As in the mock: a tab that is not in front shows its close button under the pointer or the focus only. */
+@media (hover: hover) {
+	.wm-titlebar
+		.trm-tab:not(.is-active):not(:hover):not(:focus-within)
+		.trm-tab-x {
+		opacity: 0;
+	}
+}
+.trm-winno {
+	flex: none;
+	margin-left: 6px;
+	font-size: 11px;
+	color: var(--fg-3);
+	white-space: nowrap;
+}
+.trm-tabs > .trm-winno {
+	align-self: center;
+}
+
+/* Reordering: the dragged chip follows the pointer, the others slide aside. A touch may still scroll the strip sideways. */
+.trm-tab-b {
+	touch-action: pan-x;
+}
+.trm-tab.is-drag {
+	z-index: 2;
+	cursor: grabbing;
+	background: var(--surface-2);
+	color: var(--fg);
+}
+.wm-titlebar .trm-tab.is-drag {
+	box-shadow:
+		inset 0 0 0 1px var(--line-2),
+		var(--shadow-pop);
+}
+.trm-tabs-s.is-dragging .trm-tab:not(.is-drag) {
+	transition: transform 120ms ease;
+}
+.trm-tabs-arrow {
+	flex: none;
+	align-self: center;
+	display: grid;
+	place-items: center;
+	width: 20px;
+	height: 26px;
+	border-radius: 6px;
+	color: var(--fg-3);
+}
+.trm-tabs-arrow:hover:not(:disabled) {
+	background: var(--hover);
+	color: var(--fg);
+}
+.trm-tabs-arrow:disabled {
+	opacity: 0.35;
+}
+.trm-tab-rename {
+	flex: 1;
+	min-width: 0;
+	width: 100%;
+	height: 20px;
+	padding: 0 4px;
+	border: 1px solid var(--accent);
+	border-radius: 5px;
+	background: var(--surface);
+	color: var(--fg);
+	font: inherit;
+}
+.trm-tab-rename[aria-invalid="true"] {
+	border-color: var(--bad);
+}
+.menu.trm-tab-menu {
+	width: 270px;
+}
+.menu-item.trm-mi {
+	padding-block: 4px;
+}
+.trm-mi-t {
+	flex: 1;
+	min-width: 0;
+	line-height: 1.25;
+}
+.trm-mi-t small {
+	display: block;
+	font-size: 11.5px;
+	color: var(--fg-3);
 }
 
 .trm-tools {
@@ -406,6 +492,8 @@
 }
 .trm-banner {
 	display: flex;
+	/* on a narrow screen the buttons go under the text instead of squeezing it to one word a line */
+	flex-wrap: wrap;
 	align-items: center;
 	gap: 10px;
 	padding: 9px 10px 9px 12px;
@@ -434,7 +522,7 @@
 	border-color: var(--bad-line);
 }
 .trm-banner-t {
-	flex: 1;
+	flex: 1 1 14rem;
 	min-width: 0;
 	display: flex;
 	flex-direction: column;
@@ -451,6 +539,27 @@
 }
 
 /* status bar */
+/* A tab of a saved server: its icon in the server's colour, a dashed dot when neod keeps the shell itself. */
+.trm-tg-i[data-c] > .i {
+	color: var(--bx);
+}
+.trm-kept {
+	display: inline-block;
+	width: 7px;
+	height: 7px;
+	margin-left: 3px;
+	border: 1px dashed var(--fg-2);
+	border-radius: 50%;
+}
+.trm-kept-note {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 12px;
+	border-top: 1px solid var(--line);
+	background: var(--warn-soft);
+	font-size: 12px;
+}
 .trm-status {
 	display: flex;
 	align-items: center;
@@ -556,4 +665,129 @@
 .btn.trm-files-off {
 	opacity: 0.55;
 	cursor: not-allowed;
+}
+
+/* A tab dragged out of its title bar (spec 14, 3.3; the mock's drag layer). Lives in the desktop's window layer. */
+.trm-tabs-s.is-dragging .trm-tab-b {
+	cursor: grabbing;
+}
+.trm-tab.is-drag.is-lifted {
+	opacity: 0.3;
+}
+.wm-win.is-dockhint {
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
+}
+.wm-win.is-dockhint > .wm-bar {
+	background: var(--accent-soft);
+}
+.trm-drag {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	z-index: 8000;
+	overflow: hidden;
+}
+.trm-drag > * {
+	position: absolute;
+}
+.trm-drop-outline {
+	border: 2px dashed var(--accent);
+	border-radius: 12px;
+	background: var(--accent-soft);
+}
+.trm-drop-outline.is-snap {
+	border-style: solid;
+	border-radius: 0;
+}
+.trm-caret {
+	width: 2px;
+	border-radius: 2px;
+	background: var(--accent);
+	box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.trm-drop-hint {
+	transform: translateX(-50%);
+	padding: 4px 11px;
+	border-radius: 999px;
+	background: var(--accent);
+	color: var(--on-accent);
+	font-size: 12px;
+	font-weight: 600;
+	white-space: nowrap;
+	box-shadow: var(--shadow-pop);
+}
+.trm-ghost.is-pill {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	height: 28px;
+	padding: 0 12px;
+	border-radius: 8px;
+	border: 1px solid var(--accent-line);
+	background: var(--surface);
+	box-shadow: var(--shadow-pop);
+	color: var(--fg);
+	font-size: 12.5px;
+	white-space: nowrap;
+	transform: translate(-50%, -50%);
+}
+.trm-ghost.is-mini {
+	width: 190px;
+	height: 118px;
+	border-radius: 9px;
+	border: 1px solid var(--accent-line);
+	background: var(--surface);
+	box-shadow: var(--shadow-dlg);
+	overflow: hidden;
+	opacity: 0.96;
+	transform: translate(-50%, -16px);
+}
+.trm-ghost-bar {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	height: 22px;
+	padding: 0 8px;
+	border-bottom: 1px solid var(--line);
+	background: var(--surface-2);
+	color: var(--fg);
+	font-size: 11px;
+	white-space: nowrap;
+}
+.trm-ghost-bar i {
+	width: 8px;
+	height: 8px;
+	flex: none;
+	border-radius: 50%;
+	background: var(--line-2);
+}
+.trm-ghost-bar span {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.trm-ghost-body {
+	height: 96px;
+	background: var(--code-bg);
+}
+
+/* The sessions a "Close this window?" question is about. */
+.trm-close-list {
+	max-height: 220px;
+	margin: 8px 0 0;
+	padding: 0;
+	overflow-y: auto;
+	list-style: none;
+}
+.trm-close-list li {
+	padding: 4px 0;
+	border-bottom: 1px solid var(--line);
+	overflow-wrap: anywhere;
+}
+.trm-close-list li:last-child {
+	border-bottom: 0;
+}
+.trm-close-list small {
+	color: var(--fg-3);
 }

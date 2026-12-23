@@ -30,13 +30,18 @@ import {
 	SnapshotName,
 	type SnapshotSupport,
 } from "@neo/shared";
-import { holdersIn, holdingsOf } from "../libvirt/holdings.js";
+import {
+	firmwareHoldersOf,
+	holdersIn,
+	holdingsOf,
+} from "../libvirt/holdings.js";
 import { type ParsedDomain, parseDomainXml } from "../libvirt/parse.js";
 import { qcow2Header } from "../libvirt/qcow2-fixture.js";
 import { buildDomainXml } from "../libvirt/xml/build.js";
 import type {
 	DomainSpec,
 	DomainStats,
+	HostFacts,
 	PoolInfo,
 	VmCapabilities,
 	VmDriver,
@@ -54,6 +59,7 @@ import {
 import {
 	SEED_HOST,
 	type SeedVolume,
+	seedBoxTwoMachines,
 	seedIsos,
 	seedMachines,
 } from "./vm-seed.js";
@@ -66,6 +72,10 @@ export interface MockVmOptions {
 	poolBytes?: number;
 	/** Like `NEO_TPM_LIVE_SNAPSHOTS=1`: a running TPM machine may be snapshotted. */
 	tpmLiveSnapshots?: boolean;
+	/** What the box is like for a move (processor, UEFI, TPM, gateway); the default is a box like the owner's, with an AMD processor. */
+	host?: Partial<HostFacts> & { bridges?: string[] };
+	/** `box-2`: the machines of the second box of the dev loop (their own names, UUIDs and MACs) instead of the ones of box 1. */
+	seed?: "box-2";
 	/** Told after every chunk that lands in a volume (what the file holds then): lets a test look at every state a write passes through. */
 	onVolumeWrite?: (pool: string, name: string, data: Buffer) => void;
 }
@@ -291,6 +301,21 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 	const transitionMs = options.transitionMs ?? 0;
 	const poolBytes = options.poolBytes ?? SEED_HOST.poolBytes;
 	const tpmLive = options.tpmLiveSnapshots ?? false;
+	const hostFacts: HostFacts = {
+		cpu: options.host?.cpu ?? {
+			vendor: "AMD",
+			model: "EPYC-Milan",
+			features: ["avx2", "aes", "sse4_2", "svm"],
+			models: ["EPYC-Milan", "EPYC", "qemu64"],
+		},
+		uefi: options.host?.uefi ?? true,
+		tpm: options.host?.tpm ?? true,
+		gateway:
+			options.host && "gateway" in options.host
+				? (options.host.gateway ?? null)
+				: { address: "192.168.1.1", mac: "02:00:00:00:00:01" },
+	};
+	const bridges = options.host?.bridges ?? ["br0"];
 
 	const machines = new Map<string, Rec>();
 	const volumes = new Map<string, Vol>();
@@ -381,7 +406,9 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		nasPools.clear();
 		const now = clock();
 		let seeded = 0;
-		for (const m of seedMachines(now)) {
+		for (const m of options.seed === "box-2"
+			? seedBoxTwoMachines(now)
+			: seedMachines(now)) {
 			machines.set(m.detail.name, {
 				detail: m.detail,
 				snapshots: m.snapshots,
@@ -808,11 +835,12 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				qemuVersion: "10.0.0",
 				hostThreads: SEED_HOST.threads,
 				hostMemoryMiB: SEED_HOST.memoryMiB,
-				bridges: ["br0"],
+				bridges,
 				natAvailable: true,
 				presets: ["linux", "windows11", "other"],
 				secureBoot: true,
 				tpmLiveSnapshots: tpmLive,
+				host: hostFacts,
 			};
 		},
 
@@ -1231,9 +1259,16 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 
 		async downloadVolume(pool, name, file) {
 			hostFile(file);
-			volumeOf(pool, name);
-			// The mock holds no data: the file is empty.
-			await writeFile(file, "");
+			// What a qcow2 volume holds: the bytes written to it or a header's worth, as `readVolume` gives it (a disk file is never
+			// empty on a real host). The mock holds no data of a raw volume: its file is empty.
+			const v = volumeOf(pool, name);
+			await writeFile(
+				file,
+				v.data ??
+					(v.format === "qcow2"
+						? qcow2Header({ sizeBytes: v.capacityBytes })
+						: ""),
+			);
 		},
 
 		async readVolume(pool, name, opts) {
@@ -1263,6 +1298,8 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				}
 			}
 			const stream = Readable.from(chunks(), { objectMode: false });
+			// a signal that fires after the reader has gone is not an error nobody can handle
+			stream.on("error", () => {});
 			const stop = () => stream.destroy(opts?.signal?.reason);
 			opts?.signal?.addEventListener("abort", stop, { once: true });
 			stream.once("close", () =>
@@ -1277,7 +1314,10 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			const v = volumeOf(pool, name);
 			if (!Number.isSafeInteger(bytes) || bytes < 0)
 				throw invalid("the byte count must be a whole number");
-			if (v.format === "raw" && bytes > v.capacityBytes)
+			const base = opts?.offset ?? 0;
+			if (!Number.isSafeInteger(base) || base < 0)
+				throw invalid("the offset must be a whole number");
+			if (v.format === "raw" && bytes + base > v.capacityBytes)
 				throw invalid("the data is larger than the volume");
 			let got = 0;
 			const stop = () => source.destroy(opts?.signal?.reason);
@@ -1292,7 +1332,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 					// like a file: every chunk lands where it belongs as it arrives, and every other byte stays as it was (nothing
 					// is cut off at the end)
 					const old = v.data ?? Buffer.alloc(0);
-					const at = got;
+					const at = base + got;
 					const merged = Buffer.alloc(Math.max(old.length, at + buf.length));
 					old.copy(merged);
 					buf.copy(merged, at);
@@ -1312,7 +1352,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 
 		async retire(name) {
 			const r = recOf(name);
-			if (r.detail.state !== "stopped" && r.detail.state !== "crashed")
+			if (r.detail.state !== "stopped")
 				throw conflict(`${name} must be shut down before it is taken over`);
 			if (r.snapshots.length > 0)
 				throw conflict(`${name} has snapshots; delete them first`);
@@ -1325,11 +1365,22 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 
 		async describeImage(file, format) {
 			hostFile(file);
-			const text = await readFile(file, "utf8");
+			const bytes = await readFile(file);
+			const text = bytes.toString("utf8");
 			// A test image may describe itself (a header with a backing file, say); an empty file is a plain image.
 			if (text.startsWith("{")) return text;
 			if (text === "")
 				return JSON.stringify({ format, "virtual-size": 2 ** 30 });
+			// The copy of a disk that came over a connection (a machine of another box) is the volume's own bytes: a qcow2 header.
+			if (
+				format === "qcow2" &&
+				bytes.length >= 32 &&
+				bytes.readUInt32BE(0) === 0x514649fb
+			)
+				return JSON.stringify({
+					format,
+					"virtual-size": Number(bytes.readBigUInt64BE(24)),
+				});
 			throw invalid(`this is not a ${format} image`);
 		},
 
@@ -1887,6 +1938,14 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 
 		async volumeHolders(pool, volume) {
 			return holdersIn(await holdingsOf(api), pool, volume);
+		},
+
+		firmwareHolders: (who) => firmwareHoldersOf(api, who),
+
+		// the mock keeps its volumes in memory: written is durable
+		async flushPool(pool) {
+			if (pool !== "neo-vms")
+				throw new NeoError("INVALID", "Only the machine storage is flushed");
 		},
 
 		async defineXml(xml, mode) {

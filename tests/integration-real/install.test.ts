@@ -43,8 +43,10 @@ const TWOC_FEATURES =
 // What phase 3 wrote as its default (2c plus Docker); an install that still has exactly this gets the Desktop view too (M7).
 const PHASE3_FEATURES = `${TWOC_FEATURES},${DOCKER_FEATURES.join(",")}`;
 const DESKTOP_FEATURES = ["desktop", "desktop.services"];
-// Phase 3 plus the Desktop view, the Notes app, Settings > Updates, the Activity app and the Assistant (the default of the Desktop view era, without `notes`, of the Notes era, without `updates` and `activity`, and of the Activity era, without `assistant`, are migrated to this too).
-const DEFAULT_FEATURES = `${PHASE3_FEATURES},${DESKTOP_FEATURES.join(",")},notes,updates,activity,assistant`;
+// What the Assistant era wrote as its default (phase 3 plus the Desktop view, Notes, Updates, Activity and the Assistant); an install that still has exactly this gets the saved ssh servers too.
+const ASSISTANT_FEATURES = `${PHASE3_FEATURES},${DESKTOP_FEATURES.join(",")},notes,updates,activity,assistant`;
+// The Assistant era's default plus `terminal.servers` (the default of the Desktop view era, without `notes`, of the Notes era, without `updates` and `activity`, and of the Activity era, without `assistant`, are migrated to this too).
+const DEFAULT_FEATURES = `${ASSISTANT_FEATURES},terminal.servers`;
 // What phase 2 wrote as its default; an install that still has exactly this gets the 2c default.
 const PHASE2_FEATURES =
 	"home,machines,machines.export,machines.iso-url,machines.iso-nas,machines.memory-snapshots,terminal,terminal.vms,settings";
@@ -566,6 +568,39 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 		setFeatures(DEFAULT_FEATURES);
 	}, 900_000);
 
+	it("the Assistant era's default is migrated to the one with the saved ssh servers, a custom value is kept", () => {
+		const features = () => sh("grep '^NEO_FEATURES=' /etc/neo/neo.env").trim();
+		const setFeatures = (value: string) =>
+			sh(
+				`sed -i '/^NEO_FEATURES=/d' /etc/neo/neo.env && echo 'NEO_FEATURES=${value}' >> /etc/neo/neo.env`,
+			);
+		setFeatures(ASSISTANT_FEATURES);
+		let r = install(`${remote}/a`);
+		expect(r.status, r.err).toBe(0);
+		expect(features()).toBe(`NEO_FEATURES=${DEFAULT_FEATURES}`);
+		// The owner's own lists stay as they are: one more, one less, another order.
+		for (const mine of [
+			`${ASSISTANT_FEATURES},vscode`,
+			without(ASSISTANT_FEATURES, ["docker.tunnel"]),
+			ASSISTANT_FEATURES.split(",").reverse().join(","),
+		]) {
+			setFeatures(mine);
+			r = install(`${remote}/a`);
+			expect(r.status, r.err).toBe(0);
+			expect(features()).toBe(`NEO_FEATURES=${withDesktop(mine)}`);
+		}
+		// What that era wrote with --no-nas is migrated by the same flag.
+		setFeatures(without(ASSISTANT_FEATURES, NAS_FEATURES));
+		r = install(`${remote}/a`, "--no-nas");
+		expect(r.status, r.err).toBe(0);
+		expect(features()).toBe(
+			`NEO_FEATURES=${without(DEFAULT_FEATURES, NAS_FEATURES)}`,
+		);
+		setFeatures(DEFAULT_FEATURES);
+		r = install(`${remote}/a`);
+		expect(r.status, r.err).toBe(0);
+	}, 900_000);
+
 	it("the phase 2 default is migrated to the 2c default, a custom value is kept (2c.NUC)", () => {
 		const features = () => sh("grep '^NEO_FEATURES=' /etc/neo/neo.env").trim();
 		const setFeatures = (value: string) =>
@@ -836,14 +871,15 @@ describe.skipIf(skipRealHost)("install.sh core", () => {
 			expect(sh("cat /etc/neo/neo.env").split("\n")).toContain(
 				"NEO_LOGIN_USER=user",
 			);
-			// The private half is in the database encrypted only.
+			// The private half is in the database encrypted only. The running neod has the database there, so grep must say
+			// "no match" (status 1, no message): a missing file or any other failure (status 2) is not an answer.
 			expect(
 				run([
 					"bash",
 					"-c",
 					"grep -aq 'OPENSSH PRIVATE KEY' /var/lib/neo/neo.db*",
-				]).status,
-			).not.toBe(0);
+				]),
+			).toEqual({ status: 1, out: "", err: "" });
 		});
 
 		it("a re-run keeps other lines, repairs a tampered neo line, and creates no second key", () => {

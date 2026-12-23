@@ -676,6 +676,7 @@ export class StackSleep {
 	/** Switches it on or changes it (`settings`), or off (`null`: the stack is woken first). */
 	async save(name: string, settings: SleepSettings | null): Promise<void> {
 		const row = this.require(name);
+		if (settings) this.d.stacks.assertWeb(row.name);
 		const { id } = row;
 		const old = this.sleepers.get(id);
 		if (

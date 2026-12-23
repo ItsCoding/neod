@@ -25,7 +25,11 @@ export const ExistingMachineName = z
 export const MachineName = ExistingMachineName.refine(
 	(value) => !value.startsWith("neo-backup-"),
 	{ message: "'neo-backup-' is reserved for backup scratch volumes" },
-);
+)
+	// The id of a saved server is a terminal target too, and would win over a machine of that name.
+	.refine((value) => !/^srv-[0-9a-f]{8}$/.test(value), {
+		message: "'srv-' with 8 of 0-9 and a-f is reserved for saved servers",
+	});
 export type MachineName = z.infer<typeof MachineName>;
 
 /** Any existing libvirt domain, also ones made with plain virsh. Never starts with `-`. */
@@ -82,6 +86,7 @@ export const MachineOp = z.enum([
 	"rename",
 	"backup",
 	"restore",
+	"move",
 ]);
 export type MachineOp = z.infer<typeof MachineOp>;
 
@@ -281,6 +286,8 @@ export const SnapshotSupport = z.object({
 export type SnapshotSupport = z.infer<typeof SnapshotSupport>;
 
 export const MachineDetail = Machine.extend({
+	/** A move keeps an original of this machine (second box). Left out otherwise, so that nothing more is asked about it. */
+	keptOriginal: z.boolean().optional(),
 	arch: z.enum(["x86_64", "aarch64", "other"]),
 	machineType: z.string(),
 	cpuModel: z.string(),

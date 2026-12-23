@@ -73,7 +73,16 @@ update_flags() {
 	# The role of a host is written once (NEO_ROLE=worker in neo.env; a panel has no line). An update passes it on, so the installer
 	# never puts the panel on a worker. A worker's own keys stay: the installer keeps the files in /etc/neo/ssh when it gets none.
 	if update_is_worker; then printf '%s\n' --role worker; fi
-	update_have_cmd docker || printf '%s\n' --no-docker
+	# A worker says it in neo.env (NEO_DOCKER): 0 is the owner's no, 1 with no docker command is a Docker the owner removed, and no
+	# line is a box from before a worker had Docker, which gets it with this update.
+	if update_is_worker; then
+		if grep -qx 'NEO_DOCKER=0' "$NEO_UPDATE_ENV" 2>/dev/null ||
+			{ grep -qx 'NEO_DOCKER=1' "$NEO_UPDATE_ENV" 2>/dev/null && ! update_have_cmd docker; }; then
+			printf '%s\n' --no-docker
+		fi
+	else
+		update_have_cmd docker || printf '%s\n' --no-docker
+	fi
 	update_have_file "$NEO_UPDATE_SYSTEMD/neo-caddy.service" || printf '%s\n' --skip-gateway
 	update_have_file "$NEO_UPDATE_SYSTEMD/neo-cloudflared.service" || printf '%s\n' --no-cloudflared
 	update_have_cmd mount.nfs || printf '%s\n' --no-nas

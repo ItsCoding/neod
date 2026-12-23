@@ -1,24 +1,21 @@
 import { createReadStream, createWriteStream } from "node:fs";
 import { stat, unlink } from "node:fs/promises";
-import { type Duplex, Readable, Transform } from "node:stream";
+import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
-	AGENT_MAX_LINE_BYTES,
 	type BoxId,
 	IsoName,
 	isNasPool,
 	NeoError,
 	NormalisedAbsolutePath,
 	PoolName,
-	parseWireLine,
 	VM_EVENT_TOPIC,
 	VmEventWire,
-	VmWriteDone,
 } from "@neo/shared";
 import type { VmDriver, VmEvent } from "../ports.js";
 import type { BoxConnection } from "./connection.js";
 import { ConsoleBridge } from "./console-bridge.js";
-import { LineReader } from "./lines.js";
+import { exactly, sendBytes, unavailable, writeSparse } from "./stream-io.js";
 
 // Box 1's VM driver for a machine host on a second box: every method of `VmDriver` asks the agent over the connection of phase 1
 // (`vm.*` in @neo/shared/box-vm) and gives back what a local driver gives, so the callers do not know which box they talk to.
@@ -29,9 +26,6 @@ import { LineReader } from "./lines.js";
 // every call fails at once with UNAVAILABLE (the connection says so).
 
 const NAS_TEXT = "NAS storage pools are not available on a second box yet";
-
-const unavailable = (message: string): NeoError =>
-	new NeoError("UNAVAILABLE", message);
 
 /** The same names the real driver accepts; anything else is INVALID before a byte moves. */
 function checkVolume(pool: string, name: string): void {
@@ -53,35 +47,6 @@ function hostFile(file: string): string {
 			"The file must be an absolute, normalised path",
 		);
 	return file;
-}
-
-/** A readable that carries exactly `bytes` bytes of `source` and fails with UNAVAILABLE when the box stops sooner. */
-function exactly(source: Readable, bytes: number, what: string): Readable {
-	let seen = 0;
-	const out = new Transform({
-		transform(chunk: Buffer, _encoding, done) {
-			seen += chunk.length;
-			if (seen > bytes)
-				done(new NeoError("INTERNAL", `${what} sent more than it said`));
-			else done(null, chunk);
-		},
-		flush(done) {
-			done(
-				seen === bytes
-					? null
-					: unavailable(`The connection broke while ${what} was sent`),
-			);
-		},
-	});
-	source.once("error", (error) => out.destroy(error));
-	// the connection closing without an end (the box went away, or a signal destroyed it) is a broken copy, not a short one
-	source.once("close", () => {
-		if (!out.writableEnded)
-			out.destroy(unavailable(`The connection broke while ${what} was sent`));
-	});
-	source.pipe(out);
-	out.once("close", () => source.destroy());
-	return out;
 }
 
 export interface RemoteVmOptions {
@@ -131,67 +96,6 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 		}
 	};
 
-	/** Sends the bytes and reads the line after them that says whether the box wrote them. */
-	async function sendBytes(
-		duplex: Duplex,
-		source: Readable,
-		bytes: number,
-		signal: AbortSignal | undefined,
-	): Promise<void> {
-		const reader = new LineReader(duplex, AGENT_MAX_LINE_BYTES);
-		// the box may say why it stopped taking bytes before they are all sent
-		const answer = reader.readLine().then(
-			(line) => ({ line }),
-			(error: unknown) => ({ line: null as string | null, error }),
-		);
-		let seen = 0;
-		const counter = new Transform({
-			transform(chunk: Buffer, _encoding, done) {
-				seen += chunk.length;
-				if (seen > bytes)
-					done(new NeoError("INVALID", "The source gave more bytes than said"));
-				else done(null, chunk);
-			},
-		});
-		const sent = pipeline(source, counter, duplex, {
-			end: false,
-			signal,
-		}).then(
-			() => ({ sent: true as const }),
-			(error: unknown) => ({ error }),
-		);
-		const first = await Promise.race([answer, sent]);
-		let line: string | null;
-		if ("line" in first) line = first.line;
-		else if ("sent" in first) {
-			if (seen !== bytes) {
-				duplex.destroy();
-				throw new NeoError("INVALID", "The source gave fewer bytes than said");
-			}
-			line = (await answer).line;
-		} else {
-			line = await Promise.race([
-				answer.then((a) => a.line),
-				new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
-			]);
-			if (signal?.aborted) throw signal.reason ?? new Error("aborted");
-			if (line === null) throw first.error;
-		}
-		if (line === null)
-			throw unavailable("The box went away while data was sent");
-		const parsed = parseWireLine(line, VmWriteDone);
-		if (!parsed.ok)
-			throw new NeoError(
-				"INTERNAL",
-				"The box answered a write in a way neod does not understand",
-			);
-		if ("failed" in parsed.value)
-			throw new NeoError(
-				parsed.value.failed.code,
-				parsed.value.failed.message.replace(/[^\x20-\x7e]/g, "?").slice(0, 200),
-			);
-	}
-
 	async function readStream(
 		op: "vm.volume.read" | "vm.screenshot" | "vm.guest.read",
 		args: never,
@@ -225,13 +129,18 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 		name: string,
 		bytes: number,
 		source: Readable,
-		opts?: { signal?: AbortSignal },
+		opts?: { signal?: AbortSignal; offset?: number },
 	): Promise<void> {
 		refuseNas(pool);
 		opts?.signal?.throwIfAborted();
 		const stream = await conn.stream(
 			"vm.volume.write",
-			{ pool, name, bytes },
+			{
+				pool,
+				name,
+				bytes,
+				...(opts?.offset !== undefined ? { offset: opts.offset } : {}),
+			},
 			{ signal: opts?.signal },
 		);
 		try {
@@ -308,13 +217,14 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 				...(opts?.refresh ? { refresh: true } : {}),
 			});
 		},
-		async createVolume(pool, name, capacityBytes, format) {
+		async createVolume(pool, name, capacityBytes, format, opts) {
 			refuseNas(pool);
 			await conn.request("vm.volume.create", {
 				pool,
 				name,
 				capacityBytes,
 				format,
+				...(opts?.sparse ? { sparse: true } : {}),
 			});
 		},
 		async deleteVolume(pool, name) {
@@ -325,6 +235,13 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 			refuseNas(pool);
 			return (await conn.request("vm.volume.holders", { pool, name: volume }))
 				.machines;
+		},
+		async firmwareHolders({ name, uuid }) {
+			return (await conn.request("vm.firmware.holders", { name, uuid }))
+				.machines;
+		},
+		async flushPool(pool, opts) {
+			await conn.request("vm.pool.flush", { pool, waitMs: opts.waitMs });
 		},
 		async resizeVolume(pool, name, capacityBytes, format) {
 			refuseNas(pool);
@@ -361,7 +278,8 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 			refuseNas(pool);
 			const read = await readVolume(pool, name);
 			try {
-				await pipeline(read.stream, createWriteStream(path));
+				// Sparse like box 1's own `vol-download --sparse`: a raw disk that is mostly empty on the box is not written in full here.
+				await writeSparse(read.stream, path);
 			} catch (error) {
 				await unlink(path).catch(() => undefined);
 				throw error;

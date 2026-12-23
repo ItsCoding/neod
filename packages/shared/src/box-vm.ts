@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { FIRMWARE_MAX_BYTES, FirmwareFileName } from "./backups.js";
 import type { AgentOpTable } from "./boxes.js";
 import { NeoErrorCode } from "./errors.js";
 import { BoxId } from "./ids.js";
@@ -51,6 +52,25 @@ const DiskFormatWire = z.enum(["qcow2", "raw"]);
 const Name = z.strictObject({ name: DomainName });
 const Nothing = z.null();
 
+/**
+ * The UEFI variables and TPM state of a machine as the two firmware operations move them: only the sizes are in the line, the bytes
+ * follow it (nvram first, then each TPM file in the order given). A control line holds 1 MiB at most, and the files of an aarch64
+ * machine are far more than that once they are base64, so they never go through `helper.call`.
+ */
+export const FirmwareShape = z.strictObject({
+	nvram: Bytes.max(FIRMWARE_MAX_BYTES).nullable(),
+	tpm: z
+		.array(
+			z.strictObject({
+				name: FirmwareFileName,
+				bytes: Bytes.max(FIRMWARE_MAX_BYTES),
+			}),
+		)
+		.max(32)
+		.nullable(),
+});
+export type FirmwareShape = z.infer<typeof FirmwareShape>;
+
 export const VmCapabilitiesWire = z.object({
 	arch: z.enum(["x86_64", "aarch64"]),
 	accel: z.enum(["kvm", "tcg"]),
@@ -63,6 +83,24 @@ export const VmCapabilitiesWire = z.object({
 	presets: z.array(Preset).max(8),
 	secureBoot: z.boolean(),
 	tpmLiveSnapshots: z.boolean(),
+	host: z
+		.strictObject({
+			cpu: z.strictObject({
+				vendor: z.string().max(60).nullable(),
+				model: z.string().max(100).nullable(),
+				features: z.array(z.string().max(40)).max(512),
+				models: z.array(z.string().max(60)).max(512),
+			}),
+			uefi: z.boolean(),
+			tpm: z.boolean(),
+			gateway: z
+				.strictObject({
+					address: z.string().max(45),
+					mac: z.string().max(17).nullable(),
+				})
+				.nullable(),
+		})
+		.optional(),
 });
 
 export const PoolInfoWire = z.object({
@@ -282,6 +320,8 @@ export const VM_OPS = {
 			name: Volume,
 			capacityBytes: Bytes,
 			format: z.enum(["qcow2", "raw"]),
+			// a raw volume that takes nothing until it is written
+			sparse: z.boolean().optional(),
 		}),
 		result: Nothing,
 		timeoutMs: SHORT_ACTION_MS,
@@ -296,6 +336,23 @@ export const VM_OPS = {
 		args: VolumeRef,
 		result: z.strictObject({ machines: z.array(DomainName).max(2000) }),
 		timeoutMs: SHORT_ACTION_MS,
+	},
+	// The machines of the box that own the UEFI variables file of a name or the TPM state of a UUID, by every definition the box keeps for
+	// them (a move and a restore ask before they put such files there). Names only; nothing is changed.
+	"vm.firmware.holders": {
+		args: z.strictObject({ name: DomainName, uuid: MachineUuid }),
+		result: z.strictObject({ machines: z.array(DomainName).max(2000) }),
+		timeoutMs: SHORT_ACTION_MS,
+	},
+	// What was written to the machine storage is made durable (`sync -f` on its file system, as the agent's own account, no root). The box
+	// gives up after `waitMs` and says so; the panel waits a little longer than that.
+	"vm.pool.flush": {
+		args: z.strictObject({
+			pool: z.literal("neo-vms"),
+			waitMs: z.number().int().min(1_000).max(LONG_MS),
+		}),
+		result: Nothing,
+		timeoutMs: LONG_MS,
 	},
 	// The format of the volume is the caller's word (what it was made as, or what the disk that uses it says): the box never decides
 	// it by the content.
@@ -347,7 +404,29 @@ export const VM_OPS = {
 	},
 	// `bytes` bytes follow the answer and are written into the volume, which exists and is large enough.
 	"vm.volume.write": {
-		args: z.strictObject({ pool: Pool, name: Volume, bytes: Bytes }),
+		args: z.strictObject({
+			pool: Pool,
+			name: Volume,
+			bytes: Bytes,
+			// where in the file they land (a copy that leaves the empty parts of a disk out); the start of the file when absent
+			offset: Bytes.optional(),
+		}),
+		result: Nothing,
+		mode: "stream",
+	},
+	// The machine's UEFI variables and TPM state (the helper's `vm.firmware.read`): the answer names the files and their sizes, the
+	// bytes follow. `skipped` is what the helper left out of the TPM folder.
+	"vm.firmware.get": {
+		args: z.strictObject({ name: DomainName, uuid: MachineUuid }),
+		result: FirmwareShape.extend({
+			skipped: z.array(z.string().max(120)).max(64),
+		}),
+		mode: "stream",
+	},
+	// The same state to stage on this box (the helper's `vm.firmware.write`, step `stage`): the sizes are in the arguments, the bytes
+	// follow the answer, and the line after them says whether they were staged. `commit` and `revert` carry no bytes (`helper.call`).
+	"vm.firmware.put": {
+		args: FirmwareShape.extend({ name: DomainName, uuid: MachineUuid }),
 		result: Nothing,
 		mode: "stream",
 	},

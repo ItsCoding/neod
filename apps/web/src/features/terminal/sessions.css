@@ -14,6 +14,29 @@
 .trm-tchip .i {
 	color: var(--fg-3);
 }
+/* The way to the saved servers in an app of the native shell, which has no page header actions there. */
+.trm-srv-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 10px 14px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-lg);
+	background: var(--surface);
+	color: var(--fg);
+	text-decoration: none;
+}
+.trm-srv-row > .dim {
+	flex: 1;
+}
+.trm-tg.is-add {
+	border-style: dashed;
+	color: var(--fg);
+	text-decoration: none;
+}
+.trm-tg-t > b > .bx-dot {
+	margin-right: 6px;
+}
 .trm-mgr {
 	display: flex;
 	flex-direction: column;
@@ -112,6 +135,10 @@
 	align-items: center;
 	gap: 8px;
 	white-space: nowrap;
+}
+/* a row's own "not responding" tag stands before its role */
+.trm-row-state > .trm-state:not(:first-child) {
+	margin-inline-start: 8px;
 }
 .trm-sub {
 	font-size: 11.5px;
@@ -212,6 +239,9 @@
 	display: flex;
 	flex-direction: column;
 	min-width: 0;
+}
+.trm-row-main > .badge {
+	align-self: flex-start;
 }
 .trm-row-name {
 	font-weight: 550;
@@ -469,6 +499,19 @@
 	gap: 10px;
 	margin-bottom: 0;
 }
+/* the machines that are no target yet: a name, its box and the way to its page */
+.trm-tg-setup {
+	display: grid;
+	gap: 6px;
+}
+.trm-tg-setup li {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+	font-size: 13px;
+}
+
 .trm-tg-h {
 	font-size: 11px;
 	font-weight: 600;

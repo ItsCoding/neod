@@ -1,4 +1,5 @@
 import type { Duplex, Readable, Writable } from "node:stream";
+import type { IPty } from "@lydell/node-pty";
 import type {
 	BootDevice,
 	BoxId,
@@ -30,11 +31,20 @@ import type {
 	TerminalTarget,
 	VideoModel,
 } from "@neo/shared";
+import type { BoxedDocker } from "./box/boxed-docker.js";
 import type { ClaudeReadOptions, ClaudeReadResult } from "./claude-read.js";
 import type { VolumeReadSpec } from "./docker/volume-read.js";
 import type { LanDriver } from "./lan.js";
 import type { PasteStored, PasteStoreOptions } from "./paste.js";
 import type { NeoUnit } from "./real/units.js";
+import type { ServerFacts } from "./remote/server-key-install.js";
+import type {
+	HostKeyProbe,
+	ServerAuthReport,
+	ServerEndpoint,
+	ServerHop,
+	ServerPlace,
+} from "./remote/server-ssh.js";
 import type { RemoteServerDriver } from "./remote/types.js";
 import type {
 	ReverseTunnelOptions,
@@ -107,9 +117,36 @@ export interface RawSystemFacts {
 }
 
 /** Reads cgroup v2, `/proc` and `/sys` for the Activity app. Read-only; nothing here needs root. */
+/** One TCP socket of the host's network: its counts since it was made. No address: see `real/tcp-sockets.ts`. */
+export interface TcpSocket {
+	inode: number;
+	sent: number;
+	received: number;
+	/** Its peer is the NFS service of the NAS. */
+	nas: boolean;
+}
+export interface TcpSockets {
+	sockets: TcpSocket[];
+	/** There were more sockets than are listed. */
+	truncated: boolean;
+}
+
+/** What the NFS client says about its mounts: kernel tables only, so reading them asks the NAS nothing. */
+export interface NfsTables {
+	/** `/proc/self/mountstats`. */
+	mountstats: string;
+	/** `/proc/self/mountinfo`. */
+	mountinfo: string;
+	/** Shares these tables hold whether neod set them up or not: the scripted ones of the mock host. */
+	shares?: string[];
+}
+
 export interface ActivityDriver {
 	scopes(): Promise<ScopeSnapshot>;
 	facts(): Promise<RawSystemFacts>;
+	nfsTables(): Promise<NfsTables>;
+	/** The TCP sockets of the host's network; `nas`: the addresses whose NFS service counts as the NAS. */
+	tcpSockets(nas: readonly string[]): Promise<TcpSockets>;
 }
 
 // ---- hardware metrics (the Hardware tab of the Activity app) ----
@@ -224,6 +261,9 @@ export interface TerminalSpec {
 	command?: string;
 }
 
+/** What `TerminalDriver.has` answers about one session; "no-server": no tmux server runs, so none of the target's sessions. */
+export type SessionPresence = "running" | "no-session" | "no-server";
+
 /** One tmux session as the driver sees it, from `tmux list-sessions` / `list-panes`. */
 export interface RemoteSession {
 	/** The neo id of a `neo-<id>` session; null for a session that was not started by neo (see `adopt`). */
@@ -259,6 +299,25 @@ export interface ResolvedTerminalTarget {
 	 * the target is a VM, reached with the vault's key.
 	 */
 	pinned?: PinnedSshTarget;
+	/**
+	 * A saved ssh server: reached through the generated ssh config of `remote/server-ssh.ts` (its key and pinned host key, and a jump
+	 * host when it has one). `host`, `port` and `user` repeat the endpoint's. Only sessions, pasted files and the sftp subsystem run over it.
+	 */
+	server?: ResolvedServer;
+}
+
+/** How a saved server is reached, and where its sessions live. */
+export interface ResolvedServer {
+	endpoint: ServerEndpoint;
+	/** `tmux`: in neod's own tmux server on the server (as a machine's). `neod`: an `ssh -tt` login shell kept by this process. */
+	keep: "tmux" | "neod";
+	/** `keep` is `neod` only because tmux was not found there: tmux sessions from before may still run on the server. */
+	noTmux?: boolean;
+	/** The owner's name for the server and for its jump host, for the sentences of a failure (`web-02`); the address when missing. */
+	label?: string;
+	jumpLabel?: string;
+	/** Told what a login with a saved password came to (once per login check), before the calls that wait for it go on. */
+	report?: (r: ServerAuthReport) => void;
 }
 
 /** The terminal key of a box and the host key it is pinned to. The private key is never logged and never put in a message. */
@@ -285,6 +344,10 @@ export interface AttachOptions {
 	mode: "control" | "mirror";
 	cols: number;
 	rows: number;
+	/** Saved servers: fires when whoever attaches went away, so that a sign-in it waits for is not followed by its own. */
+	signal?: AbortSignal;
+	/** Saved servers: told when the attach starts to wait for another sign-in with the same password, and when that is over. */
+	waiting?(on: boolean): void;
 	/**
 	 * Mock only: false skips replaying the kept output to this attachment. The caller sets it when it switches
 	 * between control and mirror and already shows that output; tmux repaints the screen by itself.
@@ -336,6 +399,11 @@ export interface TerminalDriver {
 	ensure(spec: TerminalSpec): Promise<void>;
 	/** The sessions of a target (the host when missing). */
 	list(target?: string): Promise<RemoteSession[]>;
+	/**
+	 * Asks for exactly one session, before it counts as ended because a listing missed it. "no-session" and "no-server" are
+	 * tmux's own answer (for a shell neod keeps itself: neod's); every other answer, a failure and a timeout throw.
+	 */
+	has(id: string, target?: string): Promise<SessionPresence>;
 	/** Renames a session that neo did not start (`RemoteSession.id` null) to `neo-<id>`, so every other call can address it. */
 	adopt(name: string, id: string, target?: string): Promise<void>;
 	attach(id: string, options: AttachOptions): Promise<PtyAttachment>;
@@ -346,6 +414,13 @@ export interface TerminalDriver {
 	targets?(): Promise<TerminalTarget[]>;
 	/** Gives a driver that has none the resolver of VM targets (the app builds it once the machines are known). */
 	useResolver?(resolver: TerminalTargetResolver): void;
+	/**
+	 * Ends the shells neod keeps itself for a target (a saved server without tmux), or only the one named; returns their ids.
+	 * Nothing is asked of the server for it, so it works for one that is gone or refuses.
+	 */
+	endKept?(target: string, id?: string): string[];
+	/** Whether neod keeps the session's shell itself: it is in no tmux, and ends with its ssh or with neod. */
+	kept?(id: string): boolean;
 	/** Shutdown: ends the programs still attached and resolves once their key files are gone. Sessions on the host live on. */
 	drain?(): Promise<void>;
 	/**
@@ -386,6 +461,61 @@ export interface TerminalDriver {
 	 * opens nothing new on the machine: one ssh connection per call, closed when the command ends.
 	 */
 	spawnRemote?(options: SpawnRemoteOptions): Promise<RemoteProcess>;
+	/**
+	 * Opens the sftp subsystem of a saved server (`target` is `srv-...`) over its generated ssh config: binary pipes (the SFTP client of
+	 * `sftp/` speaks over them), `exited` resolving once the process and its key files are gone. Only a saved server has one; anything
+	 * else is refused. ssh itself failing (no route, refused key, a changed host key) shows in `exited.failure`.
+	 */
+	openSftp?(target: string): Promise<RemoteProcess>;
+}
+
+/** What a login with a saved password of one of these calls came to; see `ServerAuthReport`. */
+export type ServerReportHandler = (report: ServerAuthReport) => void;
+
+/** Putting neod's key on a saved server, logging in once with the account's password. */
+export interface SshServerKeyInstall {
+	/** The server (its host key is the pin) and its jump host. */
+	target: ServerPlace & { hostKey: string; jump?: ServerHop };
+	/** What the owner calls the server and its jump host, for the sentences. */
+	name?: string;
+	jumpName?: string;
+	/** Typed now (a string), or a saved one with its login gate. Never kept, never in argv, env, a log or a message. */
+	password: string | { saved: () => string | null; gate: string };
+	/** `<type> <base64>` of the public key. */
+	publicKeyLine: string;
+	/** `neod-<id>`: how neod finds its line again. */
+	comment: string;
+	report?: ServerReportHandler;
+	/** Fires when whoever asked went away: a call that waits for another sign-in leaves. */
+	signal?: AbortSignal;
+}
+
+/**
+ * The saved ssh servers, as far as neod's server side needs them beyond terminal sessions and files. Every call goes through
+ * the login gates of the saved passwords. Failures: `probe` returns them, `installKey` throws a `NeoError` with the sentence,
+ * `test` and `removeKey` throw a `RemoteError` (`serverFailureText` makes its sentence) or a `NeoError`.
+ */
+export interface SshServerDriver {
+	/** First contact: the host key and the offered login methods; sends no secret to the server. */
+	probe(
+		target: ServerPlace & { jump?: ServerHop },
+		report?: ServerReportHandler,
+	): Promise<HostKeyProbe>;
+	installKey(call: SshServerKeyInstall): Promise<void>;
+	test(
+		endpoint: ServerEndpoint,
+		report?: ServerReportHandler,
+		/** Fires when whoever asked went away: a call that waits for another sign-in leaves. */
+		signal?: AbortSignal,
+	): Promise<ServerFacts>;
+	/** The saved password of this server was changed or removed: whoever waits to sign in with it is told so. */
+	signInChanged(server: string): void;
+	/** Takes neod's line (the one that ends in `comment`) out of the account's `authorized_keys`. */
+	removeKey(
+		endpoint: ServerEndpoint,
+		comment: string,
+		report?: ServerReportHandler,
+	): Promise<"removed" | "absent">;
 }
 
 /** One command of the Assistant's host shell (`HostShell.run`). */
@@ -486,6 +616,25 @@ export interface VmCapabilities {
 	presets: Preset[];
 	secureBoot: boolean;
 	tpmLiveSnapshots: boolean;
+	/** What moving a machine to or from this box looks at (absent from a box of an older release). */
+	host?: HostFacts;
+}
+
+/** The facts of a box that decide whether a machine fits it (see `machines/move.ts`). */
+export interface HostFacts {
+	/** The processor as libvirt reports it: vendor (`AMD`, `Intel`), model name and feature names. Null where libvirt says nothing. */
+	cpu: {
+		vendor: string | null;
+		model: string | null;
+		features: string[];
+		/** The named processor models a machine may be given on this box (`usable` in the domain capabilities); empty when unknown. */
+		models: string[];
+	};
+	/** The box can run a UEFI machine (a firmware image is installed) / a machine with a TPM (swtpm is installed). */
+	uefi: boolean;
+	tpm: boolean;
+	/** The default gateway of the box and its hardware address, as the box sees them; null when it has none or cannot tell. */
+	gateway: { address: string; mac: string | null } | null;
 }
 
 export type VmEvent =
@@ -636,11 +785,16 @@ export interface VmDriver {
 	 * the list is what the pool saw when it was started or last refreshed. Other pools are always re-read.
 	 */
 	volumes(pool: PoolName, opts?: { refresh?: boolean }): Promise<VolumeInfo[]>;
+	/**
+	 * A new volume. A raw volume takes its whole capacity at once (libvirt's default), unless `sparse` is set: then it takes nothing
+	 * until something is written, as a file with holes (what a copy that leaves the empty parts of a disk out needs).
+	 */
 	createVolume(
 		pool: PoolName,
 		name: string,
 		capacityBytes: number,
 		format: "qcow2" | "raw",
+		opts?: { sparse?: boolean },
 	): Promise<void>;
 	deleteVolume(pool: PoolName, name: string): Promise<void>;
 	/**
@@ -649,6 +803,19 @@ export interface VmDriver {
 	 * volume nothing holds, or one that is not there.
 	 */
 	volumeHolders(pool: PoolName, volume: string): Promise<string[]>;
+	/**
+	 * The machines of this box that own the UEFI variables file libvirt names after `name`, or the TPM state of `uuid`: a machine of that
+	 * name or UUID, and one that names those files in any definition libvirt keeps for it (a renamed machine keeps the path of its old
+	 * name). Reads only. UNAVAILABLE when no owner is known and a machine cannot be read.
+	 */
+	firmwareHolders(who: { name: string; uuid: string }): Promise<string[]>;
+	/**
+	 * Makes what was written to the machine storage durable: `sync -f` (syncfs, no root) on a path that this account may read on the file
+	 * system of the pool, never a bare `sync` (that would wait for every mount, a stale NAS mount too). Fails (UNAVAILABLE) when the file
+	 * system reports a write error, when no readable path of it is found, or when it has not confirmed within `waitMs`; the `sync` is
+	 * stopped then and not waited for (the kernel goes on writing).
+	 */
+	flushPool(pool: "neo-vms", opts: { waitMs: number }): Promise<void>;
 	/**
 	 * Resize, copy and convert take the volume's format from the caller (`format`: the `driver type` of the disk that uses it, or
 	 * what the volume was made as), never from its content: libvirt keeps no format for a file of a directory pool and decides by
@@ -692,15 +859,16 @@ export interface VmDriver {
 	/**
 	 * Writes `bytes` bytes from `source` into a volume that exists (what `uploadVolume` does with a file). The volume must be at
 	 * least that large (INVALID, nothing written); a source that ends early or runs on fails the write (INVALID) and leaves the
-	 * volume half written: the caller deletes it. `signal` ends the write. The bytes land at the start of the file and nothing after
-	 * them is cut off.
+	 * volume half written: the caller deletes it. `signal` ends the write. The bytes land at the start of the file (at `offset` when
+	 * given: a copy that skips the empty parts of a disk writes the rest piece by piece) and nothing after them is cut off. A raw volume
+	 * must be at least `offset + bytes` long.
 	 */
 	writeVolume(
 		pool: PoolName,
 		name: string,
 		bytes: number,
 		source: Readable,
-		opts?: { signal?: AbortSignal },
+		opts?: { signal?: AbortSignal; offset?: number },
 	): Promise<void>;
 	/**
 	 * Takes a stopped machine out of libvirt without losing anything: the definition is returned (as `dumpXml` writes it), and the
@@ -1210,6 +1378,12 @@ export interface ExecStreamSpec {
 	stderrMaxBytes?: number;
 }
 
+/** A program under a pseudo-terminal, as node-pty gives it: a shell in a container, on this host or on another box. */
+export type ShellPty = Pick<
+	IPty,
+	"onData" | "onExit" | "write" | "resize" | "pause" | "resume" | "kill"
+>;
+
 /** The only way neo talks to Docker (D1):the `docker` and `docker compose` CLIs, never the Engine socket. */
 export interface DockerDriver {
 	info(): Promise<DockerInfo>;
@@ -1271,7 +1445,15 @@ export interface DockerDriver {
 			at: number;
 			text: string;
 		}) => void,
-	): { stop(): void; done: Promise<void> };
+	): {
+		stop(): void;
+		done: Promise<void>;
+		/**
+		 * A driver of another box only: settles when the box has answered that its logs follow, and rejects (as `done` does)
+		 * when it did not. This server's own Docker is just there, so its driver has no such thing.
+		 */
+		started?: Promise<void>;
+	};
 	runOnce(spec: RunOnceSpec): Promise<{ code: number }>;
 	/**
 	 * `runOnce` for a container whose stdout is DATA (the bytes of a file restic dumps): the caller reads `stdout` as a stream, so it
@@ -1494,7 +1676,10 @@ export interface HostDrivers {
 	hardware: HardwareDriver;
 	terminal: TerminalDriver;
 	vm: VmDriver;
+	/** This server's own Docker. */
 	docker: DockerDriver;
+	/** `docker` and the Docker of the other boxes: only what shows or operates containers, images, volumes and networks uses it. */
+	dockers: BoxedDocker;
 	tailscale: TailscaleDriver;
 	helper: HelperClient;
 	caddy: CaddyAdmin;
@@ -1508,4 +1693,6 @@ export interface HostDrivers {
 	shell?: HostShell;
 	/** Other servers over SSH (B6): the host's ssh, ssh-keyscan and rsync, or a fake server in the mock host. */
 	remote?: RemoteServerDriver;
+	/** The saved ssh servers: the host's ssh, or the pretend computers of the mock host. */
+	sshServers?: SshServerDriver;
 }

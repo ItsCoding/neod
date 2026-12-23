@@ -121,6 +121,8 @@ NEO_BOX_TERMINAL_COMMENT=neo-box-terminal
 NEO_BOX_TERMINAL_OPTIONS='restrict,pty,port-forwarding'
 # A packed copy of every installed release (stage 40), so box 1 can send it to box 2 at adoption and at every update.
 NEO_PACKAGES_DIR=$NEO_OPT/packages
+# Where the updater runs install.sh from (update/run.sh: the unpacked signed build), and from nowhere else.
+NEO_STAGED_INSTALL=/var/lib/neo-update/staged/neo/install
 
 # libvirt storage pools of the VM feature (directory pools, created by stage 65). Stages call
 # `virsh -c qemu:///system ...` literally, never through a variable.
@@ -719,6 +721,21 @@ neo_role_resolve() {
 	NEO_INSTALL_ROLE="${want:-${have:-panel}}"
 }
 
+# neo_worker_docker_choice <install dir of this run>: settles NO_DOCKER for a run that the updater started on a worker. The updater
+# that is running is the previous release's: one from before a worker had Docker passes --no-docker because no docker command is
+# there, which is not the owner's choice. The choice of a worker is NEO_DOCKER in neo.env (0: the owner said no; none: it gets
+# Docker now). A run by hand keeps the flags as they are.
+neo_worker_docker_choice() {
+	neo_is_worker || return 0
+	[ "$1" = "$NEO_STAGED_INSTALL" ] || return 0
+	local record=''
+	[ ! -r "$NEO_ENV_FILE" ] || record="$(env_get "$NEO_ENV_FILE" NEO_DOCKER)"
+	case "$record" in
+	'') NO_DOCKER=0 ;;
+	0) NO_DOCKER=1 ;;
+	esac
+}
+
 # neo_stage_runs <stage file or number>: whether this run executes the stage. A worker runs a short list of stages (the panel's
 # stages, the gateway, DNS, Drop, cloudflared, the state lock, the NAS and the terminal key of the panel have no place on it; stage
 # 59 takes over what 60 does for the login user). Every other host runs all stages except 59. A new stage is not run by a worker
@@ -727,7 +744,7 @@ neo_stage_runs() {
 	local number="${1##*/}"
 	number="${number%%-*}"
 	if neo_is_worker; then
-		case "$number" in 10 | 20 | 30 | 40 | 59 | 62 | 65 | 66 | 67 | 69 | 70 | 78) return 0 ;; esac
+		case "$number" in 10 | 20 | 30 | 40 | 59 | 62 | 65 | 66 | 67 | 69 | 70 | 72 | 78) return 0 ;; esac
 		return 1
 	fi
 	[ "$number" != 59 ]

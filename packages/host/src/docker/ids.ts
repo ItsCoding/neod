@@ -1,4 +1,5 @@
-import { ContainerId, ImageId, NeoError } from "@neo/shared";
+import { ContainerId, ImageId } from "@neo/shared/docker";
+import { NeoError } from "@neo/shared/errors";
 import type { ImageBuildSpec } from "../ports.js";
 
 // Validation of every identifier that reaches a `docker` argv (D1). The real adapter checks before exec; the mock

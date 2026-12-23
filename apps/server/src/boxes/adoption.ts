@@ -21,7 +21,12 @@ import {
 	saveBoxKeys,
 } from "./keys.js";
 import type { PackedRelease } from "./release.js";
-import { renderSetupScript, setupCommand, sha256Hex } from "./setup-script.js";
+import {
+	type DockerRanges,
+	renderSetupScript,
+	setupCommand,
+	sha256Hex,
+} from "./setup-script.js";
 import type { BoxStore, StoredAdoption } from "./store.js";
 
 // Adding a box. The owner asks for a command (`start`); the command downloads a script from box 1 and runs it on the new host with
@@ -96,6 +101,8 @@ export interface AdoptionDeps {
 	panelBase(origin: string | undefined): string | null;
 	/** The addresses this panel connects from, as a new box will see them. */
 	panelAddresses(): Promise<string[]>;
+	/** Docker's address ranges on this server, for the new box. */
+	dockerRanges?(): DockerRanges;
 	/** The packed copy of the running release, or null. */
 	release(): Promise<PackedRelease | null>;
 	/** What identifies this host: a new box that is this host is refused. */
@@ -182,6 +189,7 @@ export class AdoptionService {
 			panelAddresses: addresses.slice(0, 8),
 			controlKey: keys.control.publicKey,
 			terminalKey: keys.terminal.publicKey,
+			docker: this.d.dockerRanges?.(),
 		});
 		saveBoxKeys(this.d.secrets, id, keys);
 		const expiresAt = now + ADOPTION_VALID_MS;

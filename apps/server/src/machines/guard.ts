@@ -50,10 +50,10 @@ export interface DiskGuard {
 	 */
 	restore?(need: SpaceNeed & { writtenBytes: number }): Promise<Release>;
 	/**
-	 * The size of the largest file a download or upload may bring right now: its staging copy and its library copy must
+	 * The size of the largest file a download or upload may bring right now (to the pool of `box`, box 1 when absent): its staging copy and its library copy must
 	 * both fit. Nothing is reserved. A guard without it (the permissive one) sets no limit.
 	 */
-	headroom?(): Promise<number>;
+	headroom?(box?: BoxId): Promise<number>;
 	/**
 	 * Whether a directory is on the file system of the VM pool, so that both draw on one pool of free space (a backup of a
 	 * running machine has the pool copy of a disk and the staged copies side by side). A file system that cannot be told
@@ -378,8 +378,8 @@ export function createDiskGuard(opts: DiskGuardOptions): DiskGuard {
 			);
 		},
 
-		async headroom() {
-			const make = await placesFor({ purpose: "upload" });
+		async headroom(box = "local") {
+			const make = await placesFor({ purpose: "upload", ...boxNeed(box) });
 			// The largest file whose staging copy and library copy (twice its size) still pass the check.
 			let low = 0;
 			let high = 2 ** 40;

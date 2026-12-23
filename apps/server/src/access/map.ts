@@ -47,6 +47,8 @@ const PROCEDURES: ReadonlyArray<readonly [string, Mapped]> = [
 	["machines.console", "shells"],
 	["machines.terminal", "shells"],
 	["vscode", "shells"],
+	// Saved ssh servers (Terminal > Servers): a shell on another computer, so the shells' row. The queries view, the rest change.
+	["sshServers", "shells"],
 
 	// Publishing and names.
 	["network", "publishing"],

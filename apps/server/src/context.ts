@@ -5,6 +5,8 @@ import type { CreateFastifyContextOptions } from "@trpc/server/adapters/fastify"
 import type { Network } from "./access/network.js";
 import type { AccessService } from "./access/service.js";
 import type { ProcessesService } from "./activity/processes.js";
+import type { LatestOnly } from "./activity/procs/history-query.js";
+import type { ProcessOverview } from "./activity/procs/overview.js";
 import type { ActivityService } from "./activity/service.js";
 import type { TokenService } from "./api-tokens/service.js";
 import type { AppOffload } from "./apps/offload.js";
@@ -72,6 +74,7 @@ import type { JobService } from "./jobs/service.js";
 import type { LanOptions, LanParts } from "./lan/wire.js";
 import type { MachineEventLog } from "./machines/event-log.js";
 import type { DiskGuard } from "./machines/guard.js";
+import type { Moves } from "./machines/move-wiring.js";
 import type { MachineService } from "./machines/service.js";
 import type { TerminalAccessService } from "./machines/terminal-access.js";
 import type { VmMetricsService } from "./machines/vm-metrics.js";
@@ -85,6 +88,7 @@ import type { NotifyService } from "./notify/service.js";
 import type { PanelPolicy } from "./panel-policy.js";
 import type { Publishing } from "./publishing/service.js";
 import type { SpeedtestOptions, SpeedtestParts } from "./speedtest/wire.js";
+import type { SshServerService } from "./ssh-servers/service.js";
 import type { StackMounts } from "./stacks/mounts.js";
 import type { NasStorage } from "./stacks/nas.js";
 import type { StackService } from "./stacks/service.js";
@@ -150,6 +154,8 @@ export interface AppServices {
 	statelock?: UnlockLog;
 	/** Present when `machines` is in the features list. */
 	machines?: MachineService;
+	/** Moving a machine to the other box (start deps and the recovery); present with `machines` and the boxes. */
+	moves?: Moves;
 	/** Chunked ISO uploads; present with `machines`. */
 	uploads?: UploadStore;
 	/** Where disk exports are made and kept, and where they are staged; present with `machines`. */
@@ -272,10 +278,16 @@ export interface AppServices {
 	lan?: LanParts;
 	/** The boxes (second servers) this panel runs and the adding of one; present with the feature `settings`. */
 	boxes?: BoxService;
+	/** The saved ssh servers (Terminal > Servers); present with the feature `terminal`. */
+	sshServers?: SshServerService;
 	/** The hardware check of a box (second box, phase 2); present with the feature `settings`. */
 	hwcheck?: HwcheckService;
 	/** The Processes tab of the Activity app (made on first use); needs the feature `activity` and the helper. */
 	processes?: ProcessesService;
+	/** The process overview: its sampler looks every few seconds for as long as the app runs; present with `activity`. */
+	processOverview?: ProcessOverview;
+	/** The `processes.top` reading of each session: a newer one ends the one that runs. Made on first use. */
+	historyRuns?: LatestOnly;
 	/** The Disk app: file systems, the scan job and its nightly schedule, the stored scans. */
 	disk?: DiskParts;
 	/** neo Drop: the history, the devices, the uploads and the Drop folder. Always present in the app; tests may leave it out. */

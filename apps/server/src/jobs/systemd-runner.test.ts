@@ -473,3 +473,38 @@ describe("SystemdRunner.cancel", () => {
 		});
 	});
 });
+
+describe("SystemdRunner.active", () => {
+	test.each([
+		["active", true],
+		["activating", true],
+		["deactivating", true],
+		["inactive", false],
+		["failed", false],
+	])("a unit that systemd calls %s: %s", async (state, expected) => {
+		const { exec, calls } = fakeExec(() => ({
+			code: 0,
+			stdout: `ActiveState=${state}\n`,
+			stderr: "",
+		}));
+		await expect(new SystemdRunner({ root, exec }).active(ID)).resolves.toBe(
+			expected,
+		);
+		expect(calls[0]?.args).toEqual([
+			"show",
+			"--property=ActiveState",
+			`neo-job-${ID}.service`,
+		]);
+	});
+
+	test("no answer from systemd is not an ended unit", async () => {
+		const { exec } = fakeExec(() => ({
+			code: 1,
+			stdout: "",
+			stderr: "no bus",
+		}));
+		await expect(
+			new SystemdRunner({ root, exec }).active(ID),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+	});
+});

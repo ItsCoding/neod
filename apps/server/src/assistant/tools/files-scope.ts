@@ -7,6 +7,7 @@ import {
 } from "@neo/shared";
 import { TRPCError } from "@trpc/server";
 import { z } from "zod";
+import { BOX_TEXT } from "../../stacks/boxes.js";
 import { type ToolCtx, ToolFailure } from "../registry.js";
 
 // Where the Assistant's file tools may work, and what they may not touch there (spec 3.8, docs/assistant-runbook.md "Stack and
@@ -167,6 +168,8 @@ export async function resolveScope(
 		if (isNotFound(error)) throw new ToolFailure(`There is no stack ${name}`);
 		throw error;
 	}
+	// its folder is on that box: the one of the same path here is not it
+	if (detail.box) throw new ToolFailure(BOX_TEXT.files("another computer"));
 	// An inline or git stack lives in the Stacks place under its name (the Files app may see the place at another path than
 	// the stack's `projectDir`); a directory stack's folder is wherever its source says, by its real path (final review I-1): a
 	// folder that is a link inside the roots works, the helper refuses a link at any level swapped in after this, and a folder

@@ -66,6 +66,12 @@ export type TerminalSocket = {
 	/** Epoch ms of the next automatic attempt while reconnecting. */
 	retryAt: number | null;
 	attempt: number;
+	/** The server closed this session's socket because it was stopping: what it kept itself is gone. */
+	restarted: boolean;
+	/** `forbidden` only: no socket because neod starts nothing for the session's saved server, not because of a policy. */
+	heldForServer: boolean;
+	/** Connecting only: neod waits for another sign-in to the session's saved server before it signs in for this one. */
+	waiting: boolean;
 	/** Keystrokes and paste. Ignored unless this device controls the session. */
 	send: (data: string | Uint8Array) => void;
 	resize: (cols: number, rows: number) => void;
@@ -93,6 +99,9 @@ const INITIAL: Snapshot = {
 	gapMs: null,
 	retryAt: null,
 	attempt: 0,
+	restarted: false,
+	heldForServer: false,
+	waiting: false,
 };
 
 const BACKOFF_MS = [1000, 2000, 5000, 10_000];
@@ -100,6 +109,10 @@ const BACKOFF_MS = [1000, 2000, 5000, 10_000];
 export const ATTACH_TIMEOUT_MS = 15_000;
 const ATTACH_TIMEOUT_REASON =
 	"The session did not answer within 15 seconds. It may still be running on the host.";
+/** A wait for another's sign-in ends here: a connection that died meanwhile says nothing, as no ping is sent before `hello`. */
+const WAIT_TIMEOUT_MS = 120_000;
+const WAIT_TIMEOUT_REASON =
+	"This tab waited 2 minutes for another sign-in to this server and heard nothing more. The session may still be running.";
 const PING_MS = 20_000;
 /** How long output is held back for the server's `redrawn`; a server that never answers (an older one) must not freeze the screen. */
 const REDRAW_WAIT_MS = 5000;
@@ -267,6 +280,7 @@ export function useTerminalSocket(
 					clearTimeout(attachTimer);
 					live = true;
 					attempt = 0;
+					patch({ waiting: false });
 					role = frame.role;
 					ioRef.current.onReset();
 					patch({
@@ -295,6 +309,15 @@ export function useTerminalSocket(
 					return;
 				case "moved":
 					patch({ moved: frame.to });
+					return;
+				case "waiting":
+					// A wait in the queue of a saved password is not a session that does not answer: it has a longer limit of its own,
+					// and the usual one starts again after it.
+					if (live || !socket) return;
+					if (frame.on)
+						limitAttach(socket, WAIT_TIMEOUT_MS, WAIT_TIMEOUT_REASON);
+					else limitAttach(socket);
+					patch({ waiting: frame.on });
 					return;
 				case "redrawn":
 					// What follows is the repainted screen.
@@ -328,22 +351,27 @@ export function useTerminalSocket(
 			}
 		};
 
-		const open = () => {
-			const ws = new WebSocket(wsUrl(sessionId, role, size));
-			socket = ws;
-			ws.binaryType = "arraybuffer";
-			lastError = null;
+		const limitAttach = (
+			ws: WebSocket,
+			ms = ATTACH_TIMEOUT_MS,
+			reason = ATTACH_TIMEOUT_REASON,
+		) => {
 			clearTimeout(attachTimer);
 			attachTimer = setTimeout(() => {
 				if (socket !== ws || live) return;
 				drop();
 				stopTimers();
-				patch({
-					state: "unreachable",
-					reason: ATTACH_TIMEOUT_REASON,
-					retryAt: null,
-				});
-			}, ATTACH_TIMEOUT_MS);
+				patch({ state: "unreachable", reason, retryAt: null, waiting: false });
+			}, ms);
+		};
+
+		const open = () => {
+			const ws = new WebSocket(wsUrl(sessionId, role, size));
+			socket = ws;
+			ws.binaryType = "arraybuffer";
+			lastError = null;
+			patch({ waiting: false });
+			limitAttach(ws);
 			ws.onmessage = (event: MessageEvent) => {
 				if (socket !== ws) return;
 				if (typeof event.data === "string") onFrame(event.data);
@@ -358,6 +386,9 @@ export function useTerminalSocket(
 				clearTimeout(attachTimer);
 				clearInterval(pingTimer);
 				if (finished) return;
+				patch({ waiting: false });
+				if (event.code === 1001 && event.reason === "server stopping")
+					patch({ restarted: true });
 				const final = FINAL[event.code];
 				if (final) {
 					if (final.state === "expired") {
@@ -366,6 +397,7 @@ export function useTerminalSocket(
 					patch({
 						state: final.state,
 						reason: final.reason ?? lastError,
+						heldForServer: false,
 						retryAt: null,
 					});
 					return;
@@ -427,7 +459,12 @@ export function useTerminalSocket(
 				patch({ state: "connecting", retryAt: null });
 				return;
 			}
-			patch({ state: "forbidden", reason: held.message, retryAt: null });
+			patch({
+				state: "forbidden",
+				reason: held.message,
+				heldForServer: held.state === "server",
+				retryAt: null,
+			});
 		};
 
 		controls.current = {

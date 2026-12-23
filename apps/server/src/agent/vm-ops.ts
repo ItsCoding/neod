@@ -7,10 +7,12 @@ import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
 	assertDefinitionDisksSelfContained,
+	assertReadable,
 	assertVolumeSelfContained,
 	auditAgentDomain,
 	type DiskUse,
 	type DomainSpec,
+	firmwareHoldersOf,
 	hardDiskVolumes,
 	holdersIn,
 	holdingsOf,
@@ -20,7 +22,10 @@ import {
 	type VolumeClaim,
 } from "@neo/host";
 import {
+	AGENT_HELPER_OPS,
 	type AgentError,
+	FIRMWARE_MAX_BYTES,
+	FirmwareReadResult,
 	isNasPool,
 	NeoError,
 	type PoolName,
@@ -28,6 +33,7 @@ import {
 	type VM_OPS,
 	type VmWriteDone,
 } from "@neo/shared";
+import type { AgentHelper } from "./ops.js";
 import {
 	type AgentVm,
 	assertNotHeld,
@@ -123,11 +129,17 @@ async function withDisks<T>(
 	locks: VolumeLocks,
 	disks: readonly DiskUse[],
 	work: (claim: VolumeClaim) => Promise<T>,
+	/**
+	 * The machine the operation is about (it opens that machine's own disks): only a machine that cannot be read refuses it. A define
+	 * names no existing machine and may use a volume that any machine holds, so there any unreadable machine refuses (`assertReadable`).
+	 */
+	scope?: { machine: string },
 ): Promise<T> {
 	return await locks.hold(
 		disks.map((d) => volumeKey("neo-vms", d.volume)),
 		async (more) => {
 			const uses = await holdingsOf(vm);
+			assertReadable(uses, scope);
 			const raw = new Set(uses.raw);
 			for (const d of disks) if (d.format !== "qcow2") raw.add(d.volume);
 			const opened = await assertDefinitionDisksSelfContained(vm, disks, {
@@ -244,11 +256,32 @@ export function vmEvents(vm: VmDriver | undefined): {
 	};
 }
 
+/** The first four bytes of a qcow2 image. */
+const QCOW2_MAGIC = Buffer.from([0x51, 0x46, 0x49, 0xfb]);
+
 export function createVmHandlers(
 	vm: AgentVm | undefined,
 	locks: VolumeLocks = defaultLocks(),
-	{ streamIdleMs = STREAM_IDLE_MS }: { streamIdleMs?: number } = {},
+	{
+		streamIdleMs = STREAM_IDLE_MS,
+		helper,
+		helperAllow = AGENT_HELPER_OPS,
+	}: {
+		streamIdleMs?: number;
+		/** neo-helper of this box, for the UEFI variables and TPM state (only the two firmware operations are asked of it here). */
+		helper?: AgentHelper;
+		helperAllow?: readonly string[];
+	} = {},
 ): AgentHandlers<typeof VM_OPS> {
+	const firmwareHelper = (): AgentHelper => {
+		if (
+			!helper ||
+			!helperAllow.includes("vm.firmware.read") ||
+			!helperAllow.includes("vm.firmware.write")
+		)
+			throw new NeoError("UNAVAILABLE", "neo-helper is not available");
+		return helper;
+	};
 	const driver = (): AgentVm => {
 		if (!vm) throw new NeoError("UNAVAILABLE", NO_VM);
 		return vm;
@@ -270,6 +303,7 @@ export function createVmHandlers(
 			locks,
 			machineFiles(await vm.definitions(name)).disks,
 			work,
+			{ machine: name },
 		);
 	};
 	/**
@@ -298,6 +332,7 @@ export function createVmHandlers(
 					pool === "neo-vms" || into?.pool === "neo-vms"
 						? await holdingsOf(vm)
 						: null;
+				if (uses) assertReadable(uses);
 				if (into?.pool === "neo-vms" && uses?.vms.has(into.name))
 					throw heldError(uses.vms.get(into.name) ?? []);
 				if (pool === "neo-vms" && uses?.live.has(name))
@@ -351,7 +386,10 @@ export function createVmHandlers(
 			await driver().setTitle(name, title);
 			return null;
 		},
-		"vm.retire": async ({ name }) => await driver().retire(name),
+		// Taken out of libvirt under the same claim as a start: nothing starts the machine through this agent between the check that it
+		// is stopped and the undefine (M-4; the driver closes the rest, a start from outside, by looking again after the undefine).
+		"vm.retire": async ({ name }) =>
+			await opening(name, () => driver().retire(name)),
 		"vm.pools": async ({ refresh }) =>
 			(
 				await driver().pools(refresh === undefined ? undefined : { refresh })
@@ -363,13 +401,25 @@ export function createVmHandlers(
 				refresh === undefined ? undefined : { refresh },
 			);
 		},
-		"vm.volume.create": async ({ pool, name, capacityBytes, format }) => {
+		"vm.volume.create": async ({
+			pool,
+			name,
+			capacityBytes,
+			format,
+			sparse,
+		}) => {
 			notNas(pool);
 			qcow2Here(pool, format);
 			await locks.hold([volumeKey(pool, name)], async () => {
 				// a name a definition holds but that is missing (a base, a snapshot's file) is not box 1's to fill
 				await assertNotHeld(driver(), pool, name);
-				await driver().createVolume(pool, name, capacityBytes, format);
+				await driver().createVolume(
+					pool,
+					name,
+					capacityBytes,
+					format,
+					sparse ? { sparse: true } : undefined,
+				);
 			});
 			return null;
 		},
@@ -386,6 +436,13 @@ export function createVmHandlers(
 			return {
 				machines: holdersIn(await holdingsOf(driver()), pool, name),
 			};
+		},
+		"vm.firmware.holders": async (who) => ({
+			machines: await firmwareHoldersOf(driver(), who),
+		}),
+		"vm.pool.flush": async ({ pool, waitMs }) => {
+			await driver().flushPool(pool, { waitMs });
+			return null;
 		},
 		"vm.volume.resize": async ({ pool, name, capacityBytes, format }) => {
 			notNas(pool);
@@ -434,7 +491,7 @@ export function createVmHandlers(
 			};
 			return start;
 		},
-		"vm.volume.write": async ({ pool, name, bytes }) => {
+		"vm.volume.write": async ({ pool, name, bytes, offset }) => {
 			notNas(pool);
 			const vol = driver();
 			const start: StreamStart = {
@@ -448,10 +505,122 @@ export function createVmHandlers(
 							pool,
 							name,
 							bytes,
+							...(offset !== undefined ? { offset } : {}),
 							input: take(io.input, bytes, streamIdleMs),
 							signal: io.signal,
 						}),
 					),
+			};
+			return start;
+		},
+		"vm.firmware.get": async ({ name, uuid }, ctx) => {
+			const got = FirmwareReadResult.parse(
+				await firmwareHelper().call(
+					"vm.firmware.read",
+					{ name, uuid },
+					{ signal: ctx.signal },
+				),
+			);
+			const parts: Buffer[] = [];
+			const nvram =
+				got.nvram === null ? null : Buffer.from(got.nvram, "base64");
+			if (nvram) parts.push(nvram);
+			const tpm = got.tpm?.map((f) => ({
+				name: f.name,
+				data: Buffer.from(f.data, "base64"),
+			}));
+			for (const f of tpm ?? []) parts.push(f.data);
+			if (parts.reduce((sum, p) => sum + p.length, 0) > FIRMWARE_MAX_BYTES)
+				throw new NeoError(
+					"INTERNAL",
+					"The firmware state is larger than allowed",
+				);
+			const start: StreamStart = {
+				result: {
+					nvram: nvram ? nvram.length : null,
+					tpm: tpm
+						? tpm.map((f) => ({ name: f.name, bytes: f.data.length }))
+						: null,
+					skipped: got.skipped,
+				},
+				run: async (io) => {
+					for (const part of parts)
+						await new Promise<void>((resolve, reject) =>
+							io.output.write(part, (error) =>
+								error ? reject(error) : resolve(),
+							),
+						);
+				},
+			};
+			return start;
+		},
+		"vm.firmware.put": async ({ name, uuid, nvram, tpm }, ctx) => {
+			const helper = firmwareHelper();
+			const sizes = [
+				...(nvram === null ? [] : [nvram]),
+				...(tpm ?? []).map((f) => f.bytes),
+			];
+			const total = sizes.reduce((sum, n) => sum + n, 0);
+			if (total > FIRMWARE_MAX_BYTES)
+				throw new NeoError(
+					"INVALID",
+					"The firmware state is larger than allowed",
+				);
+			const start: StreamStart = {
+				result: null,
+				run: async (io) =>
+					await answerWrite(io.output, async () => {
+						// Box 1 chooses the machine, but the state is staged for the machine of that name with that UUID only: a name that a
+						// machine has with another UUID, or a UUID that another machine has, is not this restore's (review m-7).
+						const machines = await driver().list();
+						const named = machines.find((m) => m.name === name);
+						const owner = machines.find((m) => m.id === uuid);
+						if ((named && named.id !== uuid) || (owner && owner.name !== name))
+							throw new NeoError(
+								"CONFLICT",
+								"A machine of that name or with that identity exists, and it is not the same machine",
+							);
+						const parts: Buffer[] = [];
+						for await (const chunk of take(io.input, total, streamIdleMs))
+							parts.push(chunk);
+						const all = Buffer.concat(parts);
+						let at = 0;
+						const next = (n: number): string => {
+							const slice = all.subarray(at, at + n).toString("base64");
+							at += n;
+							return slice;
+						};
+						// The UEFI variable store is a qcow2 image QEMU opens (and writes): one that names a backing file would make QEMU follow
+						// it. Box 1 checks the header before it sends (restore); it is checked here as well, where the file is made (m-H).
+						if (
+							nvram !== null &&
+							nvram >= 20 &&
+							all.subarray(0, 4).equals(QCOW2_MAGIC)
+						) {
+							const backingOffset = all.readBigUInt64BE(8);
+							if (backingOffset !== 0n)
+								throw new NeoError(
+									"INVALID",
+									"The UEFI variable store names a backing file",
+								);
+						}
+						const files = {
+							...(nvram === null ? {} : { nvram: next(nvram) }),
+							...(tpm === null
+								? {}
+								: {
+										tpm: tpm.map((f) => ({
+											name: f.name,
+											data: next(f.bytes),
+										})),
+									}),
+						};
+						await helper.call(
+							"vm.firmware.write",
+							{ name, uuid, step: "stage", ...files },
+							{ signal: ctx.signal },
+						);
+					}),
 			};
 			return start;
 		},

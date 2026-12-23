@@ -32,6 +32,7 @@ import {
 } from "../docker/parse.js";
 import { runOnceArgv } from "../docker/run-args.js";
 import { MEDIA_LABEL_FILTER } from "../docker/run-once-options.js";
+import { inspectContainer } from "../docker/streams.js";
 import { VOLUME_BROWSER_LABEL, volumeReadArgs } from "../docker/volume-read.js";
 import { execFileResult, spawnStream } from "../exec.js";
 import type {
@@ -210,17 +211,7 @@ export function createRealDocker(
 			return inspectContainers(lines(out));
 		},
 
-		async container(id) {
-			assertDockerId(id);
-			const r = await cli.raw(["inspect", "--type", "container", "--", id], {
-				timeoutMs: DOCKER_TIMEOUTS.read,
-			});
-			if (r.code !== 0) {
-				if (/No such/i.test(r.stderr)) return null;
-				throw dockerError(r.stderr);
-			}
-			return parseInspectContainers(r.stdout)[0] ?? null;
-		},
+		container: (id) => inspectContainer(cli, id),
 
 		async containerAction(id, action) {
 			assertDockerId(id);

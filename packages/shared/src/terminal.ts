@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { ResourceName } from "./ids.js";
+import { BoxColor } from "./colors.js";
+import { BoxId, ResourceName } from "./ids.js";
 
 // Times are UTC epoch milliseconds.
 export const EpochMs = z.number().int().nonnegative();
@@ -57,6 +58,10 @@ export type SessionId = z.infer<typeof SessionId>;
 
 export const tmuxName = (id: SessionId): string => `neo-${id}`;
 
+/** The name of a session the owner gave none, and of one whose row was gone when a listing showed it. */
+export const defaultSessionName = (id: string): string =>
+	`Session ${id.slice(0, 4)}`;
+
 export const DeviceKind = z.enum(["desktop", "phone"]);
 export type DeviceKind = z.infer<typeof DeviceKind>;
 
@@ -75,6 +80,26 @@ export const Attachment = z.object({
 });
 export type Attachment = z.infer<typeof Attachment>;
 
+/** A listing that takes longer than this makes its target "slow to respond". */
+export const TARGET_SLOW_MS = 5000;
+
+/**
+ * How the target of a session answers neod when that is not as usual. It is all neod knows: why, it cannot tell.
+ * `slow`: the listing that is out, or the last one, took `seconds`. `silent`: the last listing, or the question about one
+ * session, got no certain answer; neod asks again after `retrySeconds`.
+ */
+export const TargetAnswer = z.discriminatedUnion("state", [
+	z.object({
+		state: z.literal("slow"),
+		seconds: z.number().int().positive(),
+	}),
+	z.object({
+		state: z.literal("silent"),
+		retrySeconds: z.number().int().positive(),
+	}),
+]);
+export type TargetAnswer = z.infer<typeof TargetAnswer>;
+
 export const TerminalSession = z.object({
 	id: SessionId,
 	name: z.string().min(1),
@@ -89,6 +114,10 @@ export const TerminalSession = z.object({
 	state: z.enum(["running", "ended"]),
 	controller: Attachment.nullable(),
 	mirrors: z.array(Attachment),
+	/** neod keeps the shell of this session on a saved server itself (no tmux there): it ends if the connection drops. */
+	kept: z.boolean().optional(),
+	/** Running sessions only, and only while their target is slow or does not answer. */
+	answering: TargetAnswer.optional(),
 });
 export type TerminalSession = z.infer<typeof TerminalSession>;
 
@@ -191,6 +220,8 @@ export const ServerFrame = z.discriminatedUnion("t", [
 	z.object({ t: z.literal("moved"), to: DeviceInfo }),
 	/** The answer to `redraw`: what follows is the repainted screen; clear the old one first. */
 	z.object({ t: z.literal("redrawn") }),
+	/** A saved server: the attach waits for another sign-in with the same password (`on`), or has stopped waiting. */
+	z.object({ t: z.literal("waiting"), on: z.boolean() }),
 	z.object({ t: z.literal("pong") }),
 	/** The history so far, right after `hello` (also on every reconnect). */
 	z.object({ t: z.literal("clipboard-history"), history: ClipboardHistory }),
@@ -231,10 +262,20 @@ export const TerminalTarget = z.object({
 	/**
 	 * `container`: a running container (its `id` is the container id; `label` its name); a shell in it is `docker exec -it`, with no tmux.
 	 * `box`: a second server of this panel (its `id` is the box id, `label` its name); a shell as the box's login user, in tmux, judged as the host's terminal.
+	 * `server`: a saved ssh server (its `id` is `srv-` and 8 hex digits, `label` the owner's name); a shell as the account neod logs in as there, in tmux on the server or, without tmux, kept in neod.
 	 */
-	kind: z.enum(["host", "vm", "container", "box"]),
+	kind: z.enum(["host", "vm", "container", "box", "server"]),
 	/** VM and box targets only: `stopped` when the machine is not running, `unreachable` after a failed listing of its sessions (a box that is offline). */
 	state: z.enum(["available", "stopped", "unreachable"]).optional(),
+	/**
+	 * On the host's target only: a second box was added. Only then does the New session dialog ask for the machines that have no
+	 * terminal access yet; with one box it asks for nothing more than the targets.
+	 */
+	secondBox: z.literal(true).optional(),
+	/** A machine of another box that is away: the box's name. Its sessions and its terminal access are kept meanwhile. */
+	away: z.string().min(1).optional(),
+	/** Container targets on another box only: that box (the label names it). */
+	box: BoxId.optional(),
 	/** Container targets only: the stack the container belongs to, when it does. */
 	stack: z.string().min(1).optional(),
 	/**
@@ -244,6 +285,10 @@ export const TerminalTarget = z.object({
 	app: z.enum(["hostTerminal", "shells"]).optional(),
 	/** Container targets only: "This container can reach the host (why)". Information; it decides nothing. */
 	warning: z.string().min(1).optional(),
+	/** Server targets only: the colour the owner gave it. */
+	colour: BoxColor.optional(),
+	/** Server targets only: the name of the jump host neod goes through. */
+	via: z.string().min(1).optional(),
 });
 export type TerminalTarget = z.infer<typeof TerminalTarget>;
 

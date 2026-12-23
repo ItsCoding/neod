@@ -34,6 +34,8 @@ let logged: string[];
 let leftovers: BoxLeftovers;
 /** Added to the clock of the service (a test that lets two weeks pass). */
 let skew = 0;
+/** The volumes of box 2 that a kept original holds (what `isKept` says). */
+let kept: Set<string>;
 
 const jobs = () => ({
 	activeIds: () => active,
@@ -53,6 +55,7 @@ function make(): BoxLeftovers {
 		jobs: jobs(),
 		boxExists: () => true,
 		boxName: () => "box 2",
+		isKept: (_box, pool, volume) => kept.has(`${pool}/${volume}`),
 		log: (m) => logged.push(m),
 		intervalMs: 3_600_000,
 	});
@@ -66,6 +69,7 @@ beforeEach(async () => {
 	active = [];
 	states = {};
 	ended = {};
+	kept = new Set();
 	skew = 0;
 	logged = [];
 	leftovers = make();
@@ -605,5 +609,35 @@ describe("the walk over the job folders", () => {
 		expect(readLeftovers(join(root, "eeeeeeeeeeee"))).toHaveLength(1);
 		expect(readLeftovers(join(root, "ffffffffffff"))).toEqual([]);
 		expect(await volumeNames()).toContain("busy.qcow2");
+	});
+});
+
+describe("the disks of a kept original (a move's first box) are never removed", () => {
+	test("a volume the job noted that an original keeps is held, not removed, and a machine with such a disk too", async () => {
+		await host.box.vm.createVolume("neo-vms", "orig.qcow2", 8 * MIB, "qcow2");
+		await addMachine(host.box.vm, "orphan2");
+		const orphan = await host.box.vm.get("orphan2");
+		kept.add("neo-vms/orig.qcow2");
+		kept.add("neo-vms/orphan2-disk0.qcow2");
+		await noteVolume(JOB, "neo-vms", "orig.qcow2");
+		note(JOB, {
+			kind: "machine",
+			pool: "",
+			name: "orphan2",
+			uuid: orphan?.id,
+			stamp: await stampOf("orphan2"),
+		});
+		states[JOB] = "failed";
+		leftovers.collect(JOB);
+		await leftovers.sweep();
+		expect(await volumeNames()).toContain("orig.qcow2");
+		expect(await volumeNames()).toContain("orphan2-disk0.qcow2");
+		expect(await host.box.vm.get("orphan2")).not.toBeNull();
+		expect(leftovers.attention()).toHaveLength(2);
+		// the same rows with nothing kept are removed: it was the original that saved them
+		kept.clear();
+		await db.$client.prepare("update box_leftover set held = null").run();
+		await leftovers.sweep();
+		expect(await volumeNames()).not.toContain("orig.qcow2");
 	});
 });

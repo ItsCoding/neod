@@ -13,6 +13,7 @@ import {
 } from "@neo/host";
 import {
 	type ApprovalInput,
+	type BoxId,
 	type ComposeCheck,
 	ComposeFileName,
 	type ComposeGetResult,
@@ -65,6 +66,21 @@ import {
 	externalInventory,
 	variablesOf,
 } from "./analyze.js";
+import { recoverApplyState } from "./apply-journal.js";
+import {
+	type BoxRefusal,
+	boxRefusalText,
+	boxStackRules,
+	boxWrittenRules,
+} from "./box-rules.js";
+import {
+	BOX_TEXT,
+	boxOf,
+	isElsewhere,
+	onlineBox,
+	REMOVED_BOX,
+	type StackBoxes,
+} from "./boxes.js";
 import {
 	readTextOrNull,
 	sha256Hex,
@@ -115,6 +131,8 @@ export interface NasShares {
 }
 
 export interface StackServiceOptions {
+	/** The other boxes. Absent: every stack is on this server. */
+	boxes?: StackBoxes;
 	db: Db;
 	docker: DockerDriver;
 	jobs: JobService;
@@ -160,6 +178,15 @@ export interface BusyOp {
 }
 
 const WINDOW_MS = 10 * 60_000;
+/** A box's numbers are asked for again after this long. */
+const SAMPLE_MS = 5_000;
+
+/** A container of another box: which one, and whether what is known of it is old. */
+type FarContainer = ContainerRecord & {
+	box: BoxId;
+	offline: boolean;
+	seenAt: number | null;
+};
 
 /** Restarts of each container over the last 10 minutes, from the counts Docker reports at each look. */
 class RestartTracker {
@@ -267,6 +294,7 @@ export class StackService {
 		[];
 	private nas: NasHooks | null = null;
 	private unwatch: (() => void) | null = null;
+	private unwatchBoxes: (() => void) | undefined;
 	private timers = new Map<string, ReturnType<typeof setTimeout>>();
 	private stopped = false;
 
@@ -309,9 +337,29 @@ export class StackService {
 				((await opts.storage?.list().catch(() => [])) ?? []).filter(
 					(share) => share.name.length <= 100 && share.path.startsWith("/"),
 				),
-			gate: (row) => this.nasGate(row),
+			// not `async`: a stack of this server takes the very same steps as before there were boxes
+			gate: (row) => {
+				if (!isElsewhere(row)) return this.nasGate(row);
+				this.boxGate(row);
+				return Promise.resolve();
+			},
+			box: (row) => {
+				if (!isElsewhere(row)) return undefined;
+				const box = onlineBox(opts.boxes, boxOf(row));
+				return {
+					id: box.id,
+					name: box.name,
+					address: box.address,
+					thisName: opts.boxes?.thisName() ?? "this server",
+				};
+			},
 			// only with a file helper: a host without one has no home folder, and the deploy then has nothing more to wait for
-			...(opts.homeBinds ? { home: (row: StackRow) => this.homeFor(row) } : {}),
+			...(opts.homeBinds
+				? {
+						home: (row: StackRow) =>
+							isElsewhere(row) ? Promise.resolve(null) : this.homeFor(row),
+					}
+				: {}),
 			stopped: (row) => this.nas?.stopped(row),
 			touch: (name) => this.touch(name),
 			onError: (error) => opts.onError?.(error),
@@ -343,6 +391,86 @@ export class StackService {
 		throw new NeoError("CONFLICT", bad.message);
 	}
 
+	// ---- other boxes ----
+
+	/** Refuses, with the given words, what a stack on another box cannot do yet. */
+	private here(row: StackRow, text: (box: string) => string): void {
+		if (isElsewhere(row))
+			throw new NeoError("CONFLICT", text(this.boxName(row)));
+	}
+
+	/** Refuses, with the given words, when the stack of this name is on another box (nothing happens for one of this server). */
+	refuseElsewhere(name: string, text: (box: string) => string): void {
+		const row = this.store.byName(name);
+		if (row) this.here(row, text);
+	}
+
+	/** A stack on another box has no web address yet. */
+	assertWeb(name: string): void {
+		const row = this.store.byName(name);
+		if (!row || !isElsewhere(row)) return;
+		throw new NeoError(
+			"INVALID",
+			BOX_TEXT.web(
+				this.boxName(row),
+				this.boxAddress(row) ?? "",
+				row.direct?.hostPort ?? null,
+			),
+		);
+	}
+
+	boxName(row: StackRow): string {
+		return this.opts.boxes?.find(boxOf(row))?.name ?? REMOVED_BOX;
+	}
+
+	/** The LAN address of the box of a stack; null for one of this server. */
+	boxAddress(row: StackRow): string | null {
+		if (!isElsewhere(row)) return null;
+		return this.opts.boxes?.find(boxOf(row))?.address ?? "";
+	}
+
+	/** Throws while the stack's box takes no work. */
+	private boxGate(row: StackRow): void {
+		onlineBox(this.opts.boxes, boxOf(row));
+	}
+
+	/**
+	 * The containers of the stacks that are on other boxes, by stack id. A container belongs to a stack only when the box, the
+	 * Compose project and the stack's id label all fit (the box is this server's word, never the other box's). One of a box
+	 * that is away never counts as running.
+	 */
+	private async farContainers(
+		rows: StackRow[],
+	): Promise<Map<string, FarContainer[]>> {
+		const out = new Map<string, FarContainer[]>();
+		const far = rows.filter(isElsewhere);
+		const docker = this.opts.boxes?.docker;
+		if (far.length === 0 || !docker) return out;
+		let all: Awaited<ReturnType<typeof docker.remote.containers>> = [];
+		try {
+			all = await docker.remote.containers({ all: true });
+		} catch (error) {
+			this.opts.onError?.(error);
+		}
+		for (const row of far) {
+			const mine = all.filter(
+				(c) =>
+					c.box === boxOf(row) &&
+					c.project === row.name &&
+					c.labels["dev.neo.stack"] === row.id,
+			);
+			out.set(
+				row.id,
+				mine.map((c) =>
+					c.offline
+						? { ...c, state: "exited" as const, health: null, startedAt: null }
+						: c,
+				),
+			);
+		}
+		return out;
+	}
+
 	private stateOf(
 		row: StackRow,
 		containers: { state: string; restarts10m: number }[],
@@ -357,17 +485,59 @@ export class StackService {
 	// ---- lifecycle ----
 
 	/** Subscribes to Docker's events; every stack is read again when one of its containers changes. */
+	/**
+	 * I4, once for every stack when neod starts and before anything reads the state files: a deploy that was cut off after its
+	 * marker is finished, so no marker outlives a restart and the readers outside the stack jobs (backups, dumps, the server's
+	 * own Compose calls) never see a mix. Files only (a few reads per stack, no Docker), so it does not slow the start; an error
+	 * of one stack (or a marker of a newer neod) is reported and the others go on. A stack with a job running is left alone: the
+	 * job is the one that settles its files.
+	 */
+	recoverStates(): void {
+		let busy: Map<string, BusyOp>;
+		try {
+			busy = this.busyByName();
+		} catch (error) {
+			this.opts.onError?.(error);
+			return;
+		}
+		for (const row of this.store.list()) {
+			if (busy.has(row.name) || isElsewhere(row)) continue;
+			try {
+				recoverApplyState(this.layoutOf(row), { deploy: false });
+			} catch (error) {
+				this.opts.onError?.(
+					new Error(
+						`${row.name}: ${error instanceof Error ? error.message : String(error)}`,
+					),
+				);
+			}
+		}
+	}
+
 	async start(): Promise<void> {
 		this.stopped = false;
+		this.recoverStates();
 		if (this.opts.seedMock && seedMockStacks(this))
 			await stopSeededStoppedStacks(this.opts.docker);
 		this.unwatch = this.opts.docker.watch((event) => this.onDockerEvent(event));
+		// the containers of a stack on another box change there
+		this.unwatchBoxes = this.opts.boxes?.docker.watch((event) => {
+			if (event.box === "local") return;
+			for (const row of this.store.list())
+				if (
+					row.box === event.box &&
+					(event.type === "resync" || event.project === row.name)
+				)
+					this.touch(row.name);
+		});
 	}
 
 	stop(): void {
 		this.stopped = true;
 		this.unwatch?.();
 		this.unwatch = null;
+		this.unwatchBoxes?.();
+		this.unwatchBoxes = undefined;
 		for (const timer of this.timers.values()) clearTimeout(timer);
 		this.timers.clear();
 	}
@@ -440,8 +610,11 @@ export class StackService {
 		return composeProjectOf(row.name, this.layoutOf(row));
 	}
 
+	/** For what runs Compose on this server: a stack on another box has no project here. */
 	async project(name: string): Promise<ComposeProject> {
-		return this.projectOf(this.require(name));
+		const row = this.require(name);
+		this.here(row, (box) => BOX_TEXT.later("Running Compose for", box));
+		return this.projectOf(row);
 	}
 
 	/**
@@ -533,10 +706,15 @@ export class StackService {
 		return out;
 	}
 
-	private async statsById(): Promise<
-		Map<string, { cpu: number; mem: number }>
-	> {
+	private async statsById(
+		rows: StackRow[] = [],
+	): Promise<Map<string, { cpu: number; mem: number }>> {
 		const out = new Map<string, { cpu: number; mem: number }>();
+		const boxes = this.opts.boxes;
+		for (const id of new Set(rows.filter(isElsewhere).map(boxOf)))
+			if (boxes?.find(id)?.link === "online")
+				for (const [container, numbers] of this.farStatsOf(id))
+					out.set(container, numbers);
 		try {
 			for (const s of await this.opts.docker.stats())
 				out.set(s.id, { cpu: s.cpuPercent, mem: s.memoryBytes });
@@ -546,19 +724,59 @@ export class StackService {
 		return out;
 	}
 
+	private readonly farStats = new Map<
+		BoxId,
+		{
+			at: number;
+			asking: boolean;
+			stats: Map<string, { cpu: number; mem: number }>;
+		}
+	>();
+
+	/** The last numbers of a box; asks for new ones in the background, so that no list of this server waits for a box. */
+	private farStatsOf(box: BoxId): Map<string, { cpu: number; mem: number }> {
+		const entry = this.farStats.get(box) ?? {
+			at: Number.NEGATIVE_INFINITY,
+			asking: false,
+			stats: new Map<string, { cpu: number; mem: number }>(),
+		};
+		this.farStats.set(box, entry);
+		const boxes = this.opts.boxes;
+		if (boxes && !entry.asking && this.opts.clock() - entry.at >= SAMPLE_MS) {
+			entry.asking = true;
+			void (async () => await boxes.docker.on(box).stats())()
+				.then((stats) => {
+					entry.stats = new Map(
+						stats.map((s) => [s.id, { cpu: s.cpuPercent, mem: s.memoryBytes }]),
+					);
+				})
+				// a box that does not answer has no numbers; its lists say that it is away
+				.catch(() => entry.stats.clear())
+				.finally(() => {
+					entry.at = this.opts.clock();
+					entry.asking = false;
+				});
+		}
+		return entry.stats;
+	}
+
 	private async views(rows: StackRow[]): Promise<Stack[]> {
-		const [byProject, stats] = await Promise.all([
+		const [byProject, far, stats] = await Promise.all([
 			this.containersByProject(),
-			this.statsById(),
+			this.farContainers(rows),
+			this.statsById(rows),
 		]);
 		const busy = this.busyByName();
 		const now = this.opts.clock();
-		const all = [...byProject.values()].flat();
+		const all = [...byProject.values(), ...far.values()].flat();
 		const restarts = this.restarts.observe(all, now);
 		return rows.map((row) => {
-			const containers = (byProject.get(row.name) ?? []).filter(
-				(c) => !finishedOneShot(c),
-			);
+			const box = isElsewhere(row)
+				? (this.opts.boxes?.find(boxOf(row)) ?? null)
+				: null;
+			const containers = (
+				(isElsewhere(row) ? far.get(row.id) : byProject.get(row.name)) ?? []
+			).filter((c) => !finishedOneShot(c));
 			const withRestarts = containers.map((c) => ({
 				state: c.state,
 				restarts10m: restarts.get(c.id) ?? 0,
@@ -618,6 +836,15 @@ export class StackService {
 				),
 				pendingApproval: row.approval !== null,
 				ownFolder: this.ownsProjectDir(row),
+				...(isElsewhere(row)
+					? {
+							box: boxOf(row),
+							notBackedUp: true,
+							...(box && box.link !== "online"
+								? { offlineSince: box.since }
+								: {}),
+						}
+					: {}),
 				createdAt: row.createdAt,
 			};
 		});
@@ -677,8 +904,11 @@ export class StackService {
 		if (!view) return null;
 		const layout = this.layoutOf(row);
 		const project = this.projectOf(row);
-		const containers = (await this.containersByProject()).get(row.name) ?? [];
-		const stats = await this.statsById();
+		const containers: (ContainerRecord & Partial<FarContainer>)[] =
+			(isElsewhere(row)
+				? (await this.farContainers([row])).get(row.id)
+				: (await this.containersByProject()).get(row.name)) ?? [];
+		const stats = await this.statsById([row]);
 		const services = await this.servicesOf(row);
 		const deployed =
 			row.deployedRev === null
@@ -728,6 +958,14 @@ export class StackService {
 					networks: c.networks,
 					cpuPercent: stats.get(c.id)?.cpu ?? null,
 					memoryBytes: stats.get(c.id)?.mem ?? null,
+					// which computer an action on this row has to go to
+					...(c.box === undefined
+						? {}
+						: {
+								box: c.box,
+								offline: c.offline,
+								...(typeof c.seenAt === "number" ? { seenAt: c.seenAt } : {}),
+							}),
 				}),
 			),
 			webhook: null,
@@ -798,10 +1036,13 @@ export class StackService {
 						"CONFLICT",
 						`A stack named ${input.name} already exists`,
 					);
+				const box = input.box && input.box !== "local" ? input.box : null;
+				if (box) await this.checkBoxCreate(box, input, seeds !== undefined);
+				// a name of this server is taken for an app of a box too: its logs and its disk use are told apart by it
 				if ((await this.containersByProject()).has(input.name))
 					throw new NeoError(
 						"CONFLICT",
-						`a compose project named ${input.name} already runs; pick another name`,
+						`a compose project named ${input.name} already runs${box ? ` on ${this.opts.boxes?.thisName()}` : ""}; pick another name`,
 					);
 				const id = newJobId();
 				const source = await this.checkedSource(input.source, input.name);
@@ -810,6 +1051,7 @@ export class StackService {
 					name: input.name,
 					source,
 				});
+				// (the folder of a stack on another box is made there, by its first apply)
 				if (source.kind !== "directory" && existsSync(layout.projectDir))
 					throw new NeoError(
 						"CONFLICT",
@@ -821,6 +1063,7 @@ export class StackService {
 				const row: StackRow = {
 					id,
 					name: input.name,
+					...(box ? { box } : {}),
 					source,
 					tags: input.tags,
 					description: input.description,
@@ -849,7 +1092,7 @@ export class StackService {
 				this.store.insert(row);
 				try {
 					if (firstName) this.store.insertExposure(id, firstName, now);
-					if (composeText !== null)
+					if (composeText !== null && !box)
 						writeComposeFile(layout.composeFile, composeText);
 					if (seeds?.length) writeSeeds(layout.projectDir, seeds);
 					await this.afterCreate(row, input);
@@ -857,7 +1100,7 @@ export class StackService {
 					this.store.delete(id);
 					if (this.opts.secrets.available)
 						this.opts.secrets.deletePrefix(`stack/${id}/`);
-					if (composeText !== null)
+					if (composeText !== null && !box)
 						rmSync(layout.projectDir, { recursive: true, force: true });
 					throw error;
 				}
@@ -868,6 +1111,35 @@ export class StackService {
 				return { name: input.name, jobId };
 			},
 		);
+	}
+
+	/** A new stack on another box: an inline one without a web address, and nothing of its name there yet. */
+	private async checkBoxCreate(
+		id: BoxId,
+		input: CreateStackInput,
+		seeded: boolean,
+	): Promise<void> {
+		const box = onlineBox(this.opts.boxes, id);
+		const boxes = this.opts.boxes as StackBoxes;
+		const refuse = (text: string) => new NeoError("INVALID", text);
+		if (input.source.kind !== "inline")
+			throw refuse(BOX_TEXT.source(boxes.thisName(), box.name));
+		if (input.internal || input.publicHostname)
+			throw refuse(BOX_TEXT.web(box.name, box.address, null));
+		if (seeded) throw refuse(BOX_TEXT.files(box.name));
+		const found = await boxes.docker.stacksOf(id).check(input.name);
+		if (!found.docker)
+			throw new NeoError("CONFLICT", `Docker does not answer on ${box.name}`);
+		if (found.arch !== process.arch)
+			throw refuse(
+				`${box.name} has another kind of processor; apps cannot run there.`,
+			);
+		const taken = found.project
+			? `A compose project named ${input.name} already runs on ${box.name}`
+			: found.folder || found.owner !== null
+				? `Files of an app named ${input.name} are already on ${box.name}`
+				: null;
+		if (taken) throw new NeoError("CONFLICT", `${taken}; pick another name`);
 	}
 
 	/** What `create` does once the row exists: the variables of the form; later cards add `createSteps`. */
@@ -953,7 +1225,9 @@ export class StackService {
 					);
 				const sha = sha256Hex(input.text);
 				// Saved even when invalid: the editor shows the issues, and deploy refuses an invalid draft.
-				writeComposeFile(this.layoutOf(row).composeFile, input.text);
+				// the file of a stack on another box is written there, by the next deploy
+				if (!isElsewhere(row))
+					writeComposeFile(this.layoutOf(row).composeFile, input.text);
 				this.store.update(
 					row.id,
 					{ composeDraft: input.text, draftSha256: sha },
@@ -1047,6 +1321,9 @@ export class StackService {
 		const row = input.name ? this.store.byName(input.name) : null;
 		const source: StackSource = row?.source ??
 			input.source ?? { kind: "inline" };
+		const boxId = row ? boxOf(row) : (input.box ?? "local");
+		const far = boxId !== "local";
+		const boxLabel = this.opts.boxes?.find(boxId)?.name ?? REMOVED_BOX;
 		const nasMounts = (await this.opts.storage?.list().catch(() => [])) ?? [];
 		const base = this.opts.tmpDir ?? join(tmpdir(), "neo-stacks-validate");
 		mkdirSync(base, { recursive: true, mode: 0o700 });
@@ -1063,7 +1340,8 @@ export class StackService {
 					: input.name
 						? join(this.roots.projects, input.name)
 						: work;
-				directory = existsSync(intended) ? intended : work;
+				// a folder of this server says nothing about a stack on another box
+				directory = !far && existsSync(intended) ? intended : work;
 				file = join(work, "compose.yaml");
 				writeFileAtomic(file, input.text, { mode: 0o600 });
 			} else if (source.kind === "directory") {
@@ -1093,18 +1371,39 @@ export class StackService {
 				files: [file],
 				envFiles: withProjectEnv(directory, envFiles, existsSync),
 			};
+			const asIssues = (refusals: BoxRefusal[]) =>
+				refusals.map(
+					(refusal): ComposeIssue => ({
+						severity: "error",
+						code: refusal.code === "env-file" ? "env-file" : "refused-path",
+						service: refusal.service,
+						message: boxRefusalText(refusal, {
+							box: boxLabel,
+							thisName: this.opts.boxes?.thisName() ?? "this server",
+						}),
+						line: null,
+					}),
+				);
+			// what another box refuses is said in this server's words also when Compose here cannot read the file
+			const written = far
+				? asIssues(boxWrittenRules(directory, input.text))
+				: [];
+			const unreadable = (error: unknown): ComposeCheck => {
+				const check = failedCheck(error);
+				return written.length > 0 ? { ...check, issues: written } : check;
+			};
 			const compose = this.opts.docker.compose;
 			let raw: Awaited<ReturnType<typeof compose.config>>["model"] | undefined;
 			try {
 				raw = (await compose.config(project, { interpolate: false })).model;
 			} catch (error) {
-				return failedCheck(error);
+				return unreadable(error);
 			}
 			let interpolated: Awaited<ReturnType<typeof compose.config>>;
 			try {
 				interpolated = await compose.config(project, { interpolate: true });
 			} catch (error) {
-				const check = failedCheck(error);
+				const check = unreadable(error);
 				const ctx: AnalyzeContext = {
 					projectDir: projectRoot ?? directory,
 					baseDir: directory,
@@ -1116,19 +1415,23 @@ export class StackService {
 			}
 			// The same inputs as the deploy job's gate (other stacks, the panel mounts), so that the dialog asks for what
 			// the job will ask for (G1-5 I-13). A new stack has neither.
-			const panel = row ? panelMountsOf(this.opts.db, row.id) : [];
-			const others = row
-				? await deployedFootprints(this.store, this.roots, row, {
-						panelOf: (id) => panelMountsOf(this.opts.db, id),
-						volumes: () => this.opts.docker.volumes(),
-					}).catch(() => [])
-				: [];
-			const home = await this.homeReport(
-				interpolated.model,
-				{ root: projectRoot ?? directory, base: directory },
-				panel,
-				o.homeFolder,
-			);
+			const panel = row && !far ? panelMountsOf(this.opts.db, row.id) : [];
+			// a stack on another box shares no paths with the stacks here, and has no home folder or NAS share
+			const others =
+				row && !far
+					? await deployedFootprints(this.store, this.roots, row, {
+							panelOf: (id) => panelMountsOf(this.opts.db, id),
+							volumes: () => this.opts.docker.volumes(),
+						}).catch(() => [])
+					: [];
+			const home = far
+				? null
+				: await this.homeReport(
+						interpolated.model,
+						{ root: projectRoot ?? directory, base: directory },
+						panel,
+						o.homeFolder,
+					);
 			if (o.homeOut) o.homeOut.report = home;
 			const result = analyzeCompose(interpolated.model, {
 				projectDir: projectRoot ?? directory,
@@ -1145,12 +1448,26 @@ export class StackService {
 					base: source.kind === "inline" ? directory : dirname(file),
 				},
 				policy: this.opts.policy ?? DEFAULT_POLICY,
-				existing: await externalInventory(
-					interpolated.model,
-					this.opts.docker,
-				).catch(() => undefined),
+				existing: far
+					? undefined
+					: await externalInventory(interpolated.model, this.opts.docker).catch(
+							() => undefined,
+						),
 			});
-			const { flags: _flags, ...check } = result;
+			const { flags: _flags, ...found } = result;
+			const refusals = far
+				? asIssues(
+						boxStackRules(interpolated.model, directory, {
+							composeText: input.text,
+							rawModel: raw,
+						}),
+					)
+				: [];
+			const check = {
+				...found,
+				ok: found.ok && refusals.length === 0,
+				issues: [...refusals, ...found.issues],
+			};
 			if (row)
 				this.analysed.set(row.id, {
 					services: check.services,
@@ -1222,6 +1539,15 @@ export class StackService {
 			row.deployedRev === null
 				? null
 				: this.store.revision(row.id, row.deployedRev);
+		// the folder and the versions of a stack on another box are there, not here
+		if (isElsewhere(row))
+			return {
+				state: "none",
+				deployedRev: row.deployedRev,
+				changed: 0,
+				paths: [],
+				note: BOX_TEXT.files(this.boxName(row)),
+			};
 		if (row.source.kind !== "inline" || !deployed?.filesCommit) {
 			return {
 				state: "none",
@@ -1244,6 +1570,7 @@ export class StackService {
 	/** One file of a revision against the revision before it. NOT_FOUND when it is not in that revision's change list. */
 	async filesDiff(input: FilesDiffInput): Promise<FilesDiff> {
 		const row = this.require(input.name);
+		this.here(row, BOX_TEXT.files);
 		const revision = this.store.revision(row.id, input.rev);
 		const changed = revision?.filesChanged ?? null;
 		if (
@@ -1274,6 +1601,7 @@ export class StackService {
 		input: FilesRestorePlanInput,
 	): Promise<FilesRestorePlan> {
 		const row = this.require(input.name);
+		this.here(row, BOX_TEXT.restorePlan);
 		const target = this.store.revision(row.id, input.rev);
 		if (!target) {
 			throw new NeoError(
@@ -1364,6 +1692,17 @@ export class StackService {
 	 */
 	deployedView(name: string): DeployedView {
 		const row = this.require(name);
+		// this server keeps no state folder for a stack on another box: the revision has the redacted override
+		if (isElsewhere(row))
+			return {
+				override:
+					row.deployedRev === null
+						? null
+						: (this.store.revision(row.id, row.deployedRev)?.overrideText ??
+							null),
+				merged: null,
+				mergeFailed: false,
+			};
 		const layout = this.layoutOf(row);
 		const shown = readTextOrNull(layout.deployedOverride);
 		const merged = readTextOrNull(layout.deployed);
@@ -1404,6 +1743,14 @@ export class StackService {
 			"delete",
 			async () => {
 				const row = this.require(input.name);
+				// an app on another box is removed there: its box has to be at hand
+				// a removed one can be asked nothing: the delete only forgets what is kept here
+				const gone =
+					isElsewhere(row) && this.opts.boxes?.gone(boxOf(row)) === true;
+				const box =
+					isElsewhere(row) && !gone
+						? onlineBox(this.opts.boxes, boxOf(row))
+						: null;
 				if (input.confirm !== row.name)
 					throw new NeoError("INVALID", "Type the stack's name to confirm");
 				const active = this.busyByName().get(row.name);
@@ -1414,6 +1761,8 @@ export class StackService {
 					);
 				const l = this.layoutOf(row);
 				const job = await this.opts.jobs.start("stack.delete", {
+					...(box ? { box: { id: box.id, name: box.name } } : {}),
+					...(gone ? { forgetOnly: true } : {}),
 					stack: row.name,
 					stackId: row.id,
 					sourceKind: row.source.kind,
@@ -1443,6 +1792,31 @@ export class StackService {
 		});
 	}
 
+	/** How many apps neod keeps that run on `box`. */
+	countOn(box: string): number {
+		return this.store.list().filter((row) => boxOf(row) === box).length;
+	}
+
+	/**
+	 * Whether a job of an app works on `box`. With `away` (the box does not answer) a job the owner has cancelled does not
+	 * count: it waits for a computer that may never answer again, and such a box has to be removable.
+	 */
+	changingOn(box: string, away: boolean): boolean {
+		return this.opts.jobs
+			.activeOn(box as BoxId)
+			.some(
+				(job) =>
+					job.kind.startsWith("stack.") &&
+					!(away && this.opts.jobs.row(job.id)?.remote === "cancel"),
+			);
+	}
+
+	/** The box is removed with "forget": what this server keeps of its apps goes. Nothing on the box is touched. */
+	async forgetBox(box: string): Promise<void> {
+		for (const row of this.store.list())
+			if (boxOf(row) === box) await this.finalizeDelete(row.name);
+	}
+
 	/** Removes the rows of a stack whose delete job succeeded; the hooks release what other services hold for it. */
 	async finalizeDelete(name: string): Promise<void> {
 		const row = this.store.byName(name);
@@ -1462,13 +1836,29 @@ export class StackService {
 		this.events.emit("change", { kind: "remove", name: row.name as StackName });
 	}
 
-	/** Startup: a delete job that finished while neo was down still has its rows. */
+	/**
+	 * Startup: a delete job that finished while neo was down still has its rows. One that still runs on another box (its
+	 * unit outlives this server) is watched again: the rows go when the box says it is done.
+	 */
 	async settleDeletes(): Promise<void> {
 		for (const view of this.opts.jobs.list({ kind: "stack.delete" })) {
-			if (view.state !== "succeeded" || !view.target) continue;
+			if (!view.target) continue;
 			const row = this.store.byName(view.target);
-			if (row && row.createdAt <= view.createdAt)
-				await this.finalizeDelete(row.name);
+			if (!row || row.createdAt > view.createdAt) continue;
+			// the job of an app on one computer says nothing about an app of that name on another
+			const job = this.opts.jobs.row(view.id);
+			const params = job?.params as { stackId?: string } | undefined;
+			if (
+				(job?.box ?? "local") !== boxOf(row) ||
+				(job?.box && params?.stackId !== row.id)
+			)
+				continue;
+			if (view.state === "succeeded") await this.finalizeDelete(row.name);
+			else if (
+				job?.box &&
+				(view.state === "running" || view.state === "queued")
+			)
+				this.watchDelete(row, view.id);
 		}
 	}
 
@@ -1575,16 +1965,17 @@ export class StackService {
 					action: input.action,
 					...(input.service ? { service: input.service } : {}),
 				});
-				// one service of the stack is not the stack: sleep sees what the containers do
-				const ended = input.service
-					? undefined
-					: this.onPower?.(
-							row.id,
-							input.action === "stop" || input.action === "down"
-								? "stop"
-								: "start",
-							by,
-						);
+				// one service of the stack is not the stack: sleep sees what the containers do. A stack on another box does not sleep.
+				const ended =
+					input.service || isElsewhere(row)
+						? undefined
+						: this.onPower?.(
+								row.id,
+								input.action === "stop" || input.action === "down"
+									? "stop"
+									: "start",
+								by,
+							);
 				if (ended)
 					void this.opts.jobs
 						.ended(started.jobId)
@@ -1603,9 +1994,11 @@ export class StackService {
 		action: "stop" | "start" | "pause" | "unpause",
 		opId: string,
 	): Promise<{ jobId: string }> {
-		return this.queue.run(`stack:${name}`, opId, action, async () =>
-			this.deployer.action(this.require(name), { action }),
-		);
+		return this.queue.run(`stack:${name}`, opId, action, async () => {
+			const row = this.require(name);
+			this.here(row, (box) => BOX_TEXT.later("Sleeping", box));
+			return this.deployer.action(row, { action });
+		});
 	}
 
 	/** An edit that is not deployed yet, or an automatic deploy that waits for the owner's approval. */
@@ -1627,6 +2020,7 @@ export class StackService {
 		name: string,
 		trigger: AutoTrigger,
 	): Promise<"started" | "queued"> {
+		this.here(this.require(name), BOX_TEXT.auto);
 		return this.deployer.requestAuto(name, trigger);
 	}
 
@@ -1639,6 +2033,7 @@ export class StackService {
 		name: string,
 	): Promise<{ jobId: string; rev: number }> {
 		const row = this.require(name);
+		this.here(row, BOX_TEXT.auto);
 		if (row.source.kind === "git")
 			throw new NeoError(
 				"INVALID",
@@ -1671,6 +2066,13 @@ export class StackService {
 	async updateSettings(input: StackSettingsInput): Promise<StackDetail> {
 		const row = this.require(input.name);
 		const patch = input.patch;
+		if (patch.hooks && (patch.hooks.pre.trim() || patch.hooks.post.trim()))
+			this.here(row, () =>
+				BOX_TEXT.hooks(this.opts.boxes?.thisName() ?? "this server"),
+			);
+		if (patch.autoDeploy && patch.autoDeploy.mode !== "manual")
+			this.here(row, BOX_TEXT.auto);
+		if (patch.lanAccess) this.here(row, BOX_TEXT.lan);
 		const next: StackPatch = {};
 		if (patch.tags !== undefined) next.tags = patch.tags;
 		if (patch.description !== undefined) next.description = patch.description;

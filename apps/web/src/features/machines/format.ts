@@ -89,6 +89,7 @@ const OP_LABEL: Record<MachineOp, string> = {
 	rename: "Renaming",
 	backup: "Backing up",
 	restore: "Restoring",
+	move: "Moving",
 };
 
 /** The label of a running operation, shown instead of the power buttons. */

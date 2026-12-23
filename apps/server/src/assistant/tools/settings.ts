@@ -32,6 +32,7 @@ import {
 	type ToolModule,
 	type ToolResult,
 } from "../registry.js";
+import { assertStackBox } from "./docker.js";
 import { asFailure, asOwner } from "./owner-calls.js";
 import {
 	CLOUDFLARE_ACTIONS,
@@ -510,6 +511,7 @@ async function publish(ctx: ToolCtx, input: Publishing): Promise<string> {
 			return `Removed the internal name ${label ?? body.id} of stack ${body.name}.`;
 		}
 		case "stack_direct": {
+			await assertStackBox(ctx, name(), input.box);
 			const body = parsed(SetDirectInput, {
 				name: name(),
 				enabled: need(input.enabled, "enabled"),
@@ -521,6 +523,7 @@ async function publish(ctx: ToolCtx, input: Publishing): Promise<string> {
 			return `Direct LAN port ${body.hostPort} of stack ${body.name} is ${body.enabled ? "on" : "off"}.`;
 		}
 		case "stack_lan_access": {
+			await assertStackBox(ctx, name(), input.box);
 			const body = parsed(SetLanAccessInput, {
 				name: name(),
 				enabled: need(input.enabled, "enabled"),
@@ -858,7 +861,7 @@ export const settingsTools: ToolModule = (registry) => {
 
 	registry.registerTool({
 		name: "publishing_set",
-		description: `Change how a stack or machine is published. Private actions (${PRIVATE_ACTIONS.join(", ")}) are for the home network only: access is lan (default) or tailnet, and they run like other safe changes (an internal name of a service that is not on neo-proxy yet is served only after stack_deploy; lan matches only clients on the LAN network, a device that reaches neod over Tailscale needs tailnet, and one that does not match gets a 403 page that says who may open the name), except that switching stack_lan_access ON (the stack's containers can then reach the home network, such as the NAS and the router) always asks the owner first; switching it off does not. Public actions (${CLOUDFLARE_ACTIONS.join(", ")}) put a name on the internet through Cloudflare (zone, policy {mode public} or {mode access, emails}); they always ask the owner first. Fields: name (stack or machine), id (internal name or public name id), slot (machine web address), label, service, port, containerPort, hostPort, scheme, tlsInsecure, enabled, auth (neod or none), access, zone, policy, target {port, scheme, tlsInsecure}. Read publishing_get first.`,
+		description: `Change how a stack or machine is published. Private actions (${PRIVATE_ACTIONS.join(", ")}) are for the home network only: access is lan (default) or tailnet, and they run like other safe changes (an internal name of a service that is not on neo-proxy yet is served only after stack_deploy; lan matches only clients on the LAN network, a device that reaches neod over Tailscale needs tailnet, and one that does not match gets a 403 page that says who may open the name), except that switching stack_lan_access ON (the stack's containers can then reach the home network, such as the NAS and the router) always asks the owner first; switching it off does not. Public actions (${CLOUDFLARE_ACTIONS.join(", ")}) put a name on the internet through Cloudflare (zone, policy {mode public} or {mode access, emails}); they always ask the owner first. Fields: name (stack or machine), id (internal name or public name id), slot (machine web address), label, service, port, containerPort, hostPort, scheme, tlsInsecure, enabled, auth (neod or none), access, zone, policy, target {port, scheme, tlsInsecure}, box (stack_direct and stack_lan_access: the box the app is on, needed when it is not this server). Read publishing_get first.`,
 		risk: publishingRisk,
 		input: PublishingInput,
 		async execute(input, ctx): Promise<ToolResult> {

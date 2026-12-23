@@ -5,10 +5,11 @@ import { Icon, type IconName } from "@/components/icons";
 import { Badge, Chip } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
-import { Tile } from "@/components/ui/table";
 import { formatSize } from "@/features/docker/format";
 import { useDockerFeatures } from "@/features/docker/queries";
 import { messageOf } from "@/features/docker/useStacks";
+import { FolderRows } from "@/features/files/parts/FolderRows";
+import { PathCrumbs } from "@/features/files/parts/PathCrumbs";
 import { trpcClient } from "@/lib/trpc";
 
 /** `stacks.paths.browse` for one folder; disabled for text that is not an absolute normalised path. */
@@ -96,83 +97,54 @@ export function DirectoryPicker({
 					</Chip>
 				))}
 			</div>
-			<nav className="dkr-crumbs" aria-label="Path">
-				<button type="button" onClick={() => setCwd("/")}>
-					<Icon name="server" size="sm" />
-					<span className="sr-only">root</span>
-				</button>
-				{segments.map((seg, i) => (
-					<span key={segments.slice(0, i + 1).join("/")} className="row">
-						<span className="sep">/</span>
-						<button
-							type="button"
-							aria-current={i === segments.length - 1 ? "page" : undefined}
-							onClick={() => setCwd(`/${segments.slice(0, i + 1).join("/")}`)}
-						>
-							{seg}
-						</button>
-					</span>
-				))}
-			</nav>
-			<div className="card tbl-card mt12">
-				<div className="list dkr-fslist">
-					{cwd !== "/" ? (
-						<button
-							type="button"
-							className="lrow dkr-fsrow"
-							onClick={() => setCwd(parent)}
-						>
-							<Tile icon="arrow-up" />
-							<div className="name-2">
-								<b className="mono">..</b>
-								<span>Parent folder</span>
-							</div>
-						</button>
-					) : null}
-					{listing.isError ? (
-						<div className="dkr-fsempty">
-							<Icon name="alert-triangle" />
-							<span>{messageOf(listing.error, "Cannot read this folder")}</span>
-						</div>
-					) : entries.length === 0 && !listing.isPending ? (
-						<div className="dkr-fsempty">
-							<Icon name="folder" />
-							<span>This folder is empty</span>
-						</div>
-					) : (
-						entries.map((e) =>
-							e.dir ? (
-								<button
-									type="button"
-									key={e.name}
-									className="lrow dkr-fsrow"
-									onClick={() => setCwd(join(cwd, e.name))}
-								>
-									<Tile icon="folder" />
-									<div className="name-2">
-										<b className="mono">{e.name}/</b>
-									</div>
-									<span className="lrow-chev">
-										<Icon name="chevron-right" />
-									</span>
-								</button>
-							) : (
-								<div key={e.name} className="lrow dkr-fsrow is-file">
-									<Tile icon="file-text" />
-									<div className="name-2">
-										<b className="mono">{e.name}</b>
-										<span>{formatSize(e.sizeBytes)}</span>
-									</div>
-									{e.composeFile ? (
+			<div className="fb-pick mt12">
+				<div className="fb-pick-bar">
+					<Button
+						variant="ghost"
+						size="sm"
+						iconOnly
+						icon="arrow-up"
+						aria-label="Parent folder"
+						disabled={cwd === "/"}
+						onClick={() => setCwd(parent)}
+					/>
+					{/* from the segments: the start may be typed text with a trailing or doubled slash */}
+					<PathCrumbs
+						path={`/${segments.join("/")}`}
+						label="Path"
+						currentPage
+						onOpen={setCwd}
+					/>
+				</div>
+				<FolderRows
+					folders={entries.map((e) =>
+						e.dir
+							? { name: e.name }
+							: {
+									name: e.name,
+									file: true,
+									size: formatSize(e.sizeBytes),
+									badge: e.composeFile ? (
 										<Badge kind="info" sq>
 											compose
 										</Badge>
-									) : null}
-								</div>
-							),
-						)
+									) : undefined,
+								},
 					)}
-				</div>
+					state={
+						listing.isError ? "error" : listing.isLoading ? "loading" : "ready"
+					}
+					error={
+						listing.isError ? (
+							<span role="alert">
+								{messageOf(listing.error, "Cannot read this folder")}
+							</span>
+						) : undefined
+					}
+					// nothing is asked for at "/" (or for text that is no path), so nothing is called empty there
+					emptyText={listing.isPending ? "" : "This folder is empty"}
+					onOpen={(name) => setCwd(join(cwd, name))}
+				/>
 			</div>
 			{compose ? (
 				<div className="dkr-found mt12">

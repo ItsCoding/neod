@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import type { SpawnTextPty } from "@neo/host";
 import {
 	type Machine,
+	type MachineDetail,
 	NeoError,
 	type TerminalAccess,
 	type TerminalEnrollInput,
@@ -28,6 +29,12 @@ export interface TerminalAccessOptions {
 	db: Db;
 	targets: TerminalTargets;
 	machines: () => Machine[];
+	/** Every machine of every box as the driver lists it: two of one name are both there (the list above keeps one). */
+	machinesAll: () => Promise<Machine[]>;
+	/** The machine as its box has it now: which one answers to the name, and its network cards. */
+	detail: (name: string) => Promise<Pick<MachineDetail, "id" | "nics">>;
+	/** Its address as its box answers it now, not as the list remembers it; null where that cannot be read. */
+	address: (name: string) => Promise<string | null>;
 	/** The vault; without a data key (no secret key file) enrolment is UNAVAILABLE. */
 	vault?: VaultEnv;
 	identity?: SshIdentity;
@@ -68,6 +75,18 @@ export class TerminalAccessService {
 		return machine;
 	}
 
+	/** Refuses unless the machine's box answers, right now, the address the login would go to. */
+	async #assertStillAt(name: string, ip: string): Promise<void> {
+		const now = await this.#o.address(name).catch(() => null);
+		if (now === ip) return;
+		throw new NeoError(
+			"CONFLICT",
+			now === null
+				? `neod cannot read the address of ${name} on its box right now, and does not send the password to one it only remembers. Try again in a moment, or install the guest agent in it`
+				: `${name} has the address ${now} now, not ${ip}. Try again in a moment`,
+		);
+	}
+
 	status(name: string): TerminalAccess {
 		return this.#o.targets.status(this.#machine(name));
 	}
@@ -83,6 +102,15 @@ export class TerminalAccessService {
 				'The ssh key vault is off (run "sudo neo secrets init")',
 			);
 		const machine = this.#machine(input.name);
+		// The login goes by the name's address with the password: a name that two machines have (made by hand) says nothing sure.
+		const named = (await this.#o.machinesAll()).filter(
+			(m) => m.name === machine.name,
+		);
+		if (named.length > 1)
+			throw new NeoError(
+				"CONFLICT",
+				`Two machines are named ${machine.name}, one on each box. neod does not send a password by a name that two machines have: rename one of them first`,
+			);
 		if (machine.state !== "running")
 			throw new NeoError("CONFLICT", `Start ${machine.name} first`);
 		if (!machine.ip)
@@ -90,6 +118,21 @@ export class TerminalAccessService {
 				"CONFLICT",
 				`${machine.name} has no address yet; try again in a moment`,
 			);
+		// The login goes from this box straight to the machine's address, with the password. A NAT address of another box is one of
+		// that box's own network: from here it is nothing, or another machine.
+		if (machine.box !== "local") {
+			const { id, nics } = await this.#o.detail(machine.name);
+			if (id !== machine.id)
+				throw new NeoError(
+					"CONFLICT",
+					`Another machine answers to the name ${machine.name} now; try again in a moment`,
+				);
+			if (nics.some((n) => n.source.kind !== "bridge"))
+				throw new NeoError(
+					"CONFLICT",
+					`${machine.name} has a network card that is not on the LAN bridge of its box, so neod may not reach it from here. Connect it to the LAN bridge in its hardware settings, restart it, and try again`,
+				);
+		}
 		const key = listKeys(vault).find((k) => k.isDefault);
 		if (!key)
 			throw new NeoError(
@@ -112,6 +155,9 @@ export class TerminalAccessService {
 			);
 		});
 
+		// Directly before the login: an address the list only remembers may be another machine's by now.
+		if (machine.box !== "local")
+			await this.#assertStillAt(machine.name, machine.ip);
 		let result: Awaited<ReturnType<typeof enrolVm>>;
 		try {
 			result = await enrolVm({

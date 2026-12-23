@@ -2,6 +2,7 @@ import {
 	type HelperClient,
 	type HostDrivers,
 	helperOn,
+	UNREADABLE_TEXT,
 	type VmDriver,
 	vmOn,
 } from "@neo/host";
@@ -77,8 +78,20 @@ export function leftoverNotes(
 	};
 }
 
+/**
+ * A delete that is asked again after its answer was lost finds the machine gone: that is done. Use as the `.catch` of a delete of a
+ * machine that was just seen there.
+ */
+export function goneIsDone(error: unknown): void {
+	if (!(error instanceof NeoError && error.code === "NOT_FOUND")) throw error;
+}
+
 /** How long a job waits for a box that is away to come back before it gives up undoing, and how often it asks. */
 export interface AwayWait {
+	/**
+	 * How long the call is asked again, counted from the first UNAVAILABLE: the whole wait can be one call longer before it and one
+	 * after it (each call has its own limit).
+	 */
 	maxMs: number;
 	pollMs: number;
 	sleep: (ms: number) => Promise<void>;
@@ -94,23 +107,27 @@ export const AWAY_WAIT: AwayWait = {
 
 /**
  * Runs `fn` again while the box answers UNAVAILABLE (the job's connection reconnects by itself), until `wait.maxMs` is over. Any other
- * error is the caller's at once. The last error is thrown when the box did not come back.
+ * error is the caller's at once, and so is the refusal that a machine of the box cannot be read (that is not the connection: waiting
+ * does not mend it, and every retry costs the wait). The last error is thrown when the box did not come back.
  */
 export async function whileAway<T>(
 	fn: () => Promise<T>,
 	wait: AwayWait = AWAY_WAIT,
 ): Promise<T> {
 	const now = wait.now ?? Date.now;
-	const until = now() + wait.maxMs;
+	// The wait starts when the box is first found away: a call that ran for long before it lost the box is asked again too.
+	let until: number | null = null;
 	for (;;) {
 		try {
 			return await fn();
 		} catch (error) {
 			if (
 				!(error instanceof NeoError && error.code === "UNAVAILABLE") ||
-				now() >= until
+				error.message.includes(UNREADABLE_TEXT)
 			)
 				throw error;
+			until ??= now() + wait.maxMs;
+			if (now() >= until) throw error;
 			await wait.sleep(wait.pollMs);
 		}
 	}

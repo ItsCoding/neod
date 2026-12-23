@@ -357,6 +357,22 @@ describe("volume commands", () => {
 		expect(calls).toHaveLength(2);
 	});
 
+	test("createVolume with sparse: a raw volume is made with no allocation, a qcow2 one is not changed", async () => {
+		const { storage, calls } = scripted({
+			"vol-create-as --pool neo-vms --name s.img --capacity 1048576b --format raw --allocation 0b":
+				{},
+			"vol-create-as --pool neo-vms --name s.qcow2 --capacity 1048576b --format qcow2":
+				{},
+		});
+		await storage.createVolume("neo-vms", "s.img", MIB, "raw", {
+			sparse: true,
+		});
+		await storage.createVolume("neo-vms", "s.qcow2", MIB, "qcow2", {
+			sparse: true,
+		});
+		expect(calls).toHaveLength(2);
+	});
+
 	test("createVolume of an existing volume is CONFLICT", async () => {
 		const { storage } = scripted({
 			"vol-create-as --pool neo-vms --name a.qcow2 --capacity 16777216b --format qcow2":

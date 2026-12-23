@@ -41,6 +41,27 @@ const seen = (chunks: Uint8Array[], needle: string) =>
 	});
 
 describe("mock terminal driver", () => {
+	test("has two pretend machines when asked: one lists slowly, one stops answering", async () => {
+		driver = createMockTerminal(Date.now, {
+			laggingMachines: true,
+			slowListMs: 30,
+		});
+		expect((await driver.targets?.())?.map((t) => t.id)).toEqual([
+			"host",
+			"slow-vm",
+			"stuck-vm",
+		]);
+		const started = Date.now();
+		await driver.list("slow-vm");
+		expect(Date.now() - started).toBeGreaterThanOrEqual(25);
+		await driver.ensure({ id: ID, target: "stuck-vm" });
+		expect(await driver.list("stuck-vm")).toHaveLength(1);
+		await expect(driver.list("stuck-vm")).rejects.toThrow(/timed out/);
+		await driver.kill(ID);
+		const without = createMockTerminal();
+		expect((await without.targets?.())?.map((t) => t.id)).toEqual(["host"]);
+	});
+
 	test("a replay leaves out clipboard writes (a copy is an event, not screen content)", async () => {
 		driver = createMockTerminal();
 		await driver.ensure({ id: ID, target: "host" });

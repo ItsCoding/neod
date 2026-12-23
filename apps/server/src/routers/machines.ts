@@ -28,7 +28,17 @@ import {
 	MachineLogsInput,
 	MachineRefInput,
 	type MachinesEvent,
+	MachineUuid,
+	MoveBackInput,
+	MoveCheckInput,
+	MoveCheckResult,
+	MoveInput,
+	MoveSettleInput,
+	MoveSettlePlan,
+	MoveSettleRunInput,
 	NeoError,
+	OriginalDeleteInput,
+	OriginalView,
 	PowerInput,
 	PublicHostname,
 	RenameInput,
@@ -59,6 +69,17 @@ import { guessKind } from "../iso/library.js";
 import { holdUntilEnded, reportWritten } from "../machines/create-claims.js";
 import { deleteExport, listExports } from "../machines/exports.js";
 import { boxNeed } from "../machines/guard.js";
+import { moveChecks } from "../machines/move.js";
+import {
+	onlyOnCopy,
+	planStuckMove,
+	settleStuckMove,
+	startMove,
+	startMoveBack,
+	startOriginalDelete,
+} from "../machines/move-start.js";
+import type { Moves } from "../machines/move-wiring.js";
+import { FirmwareKind } from "../machines/originals.js";
 import type { MachineService } from "../machines/service.js";
 import { startExport } from "../machines/start-export.js";
 import {
@@ -68,6 +89,7 @@ import {
 import {
 	authedProcedure,
 	consoleShellProcedure,
+	criticalProcedure,
 	router,
 	sessionActive,
 } from "../trpc.js";
@@ -78,6 +100,15 @@ export function machinesOf(ctx: Context): MachineService {
 	const machines = ctx.services.machines;
 	if (!machines) throw new NeoError("UNAVAILABLE", "Machines are not enabled");
 	return machines;
+}
+
+/** What moving a machine to the other box needs, or UNAVAILABLE when there is no other box to move to. */
+function movesOf(ctx: Context): Moves {
+	machinesOf(ctx);
+	const moves = ctx.services.moves;
+	if (!moves)
+		throw new NeoError("UNAVAILABLE", "Moving machines is not enabled");
+	return moves;
 }
 
 /** A feature the owner switched on in `NEO_FEATURES`; the UI hides what is off and the server refuses it too. */
@@ -428,7 +459,14 @@ export const machinesRouter = router({
 	get: authedProcedure
 		.input(MachineRefInput)
 		.output(MachineDetail)
-		.query(({ ctx, input }) => machinesOf(ctx).get(input.name)),
+		.query(async ({ ctx, input }) => {
+			const machines = machinesOf(ctx);
+			const detail = await machines.get(input.name);
+			// a page that cannot tell that there is a second box still warns before the only copy is deleted
+			return machines.originals.get(detail.id)
+				? { ...detail, keptOriginal: true }
+				: detail;
+		}),
 
 	capacity: authedProcedure
 		.output(HostCapacity)
@@ -451,6 +489,134 @@ export const machinesRouter = router({
 				return next;
 			}),
 	}),
+
+	/** What is looked at before a machine moves to the other box, and what each check found. Nothing is changed. */
+	moveCheck: authedProcedure
+		.input(MoveCheckInput)
+		.output(MoveCheckResult)
+		.query(({ ctx, input }) =>
+			moveChecks(movesOf(ctx).deps, {
+				name: input.name,
+				to: input.to,
+				backup: input.backup,
+			}),
+		),
+
+	/** Moves a machine to the other box: a job. The same move asked twice (a retry, a double click) answers with the job that runs. */
+	move: authedProcedure
+		.input(MoveInput)
+		.output(z.object({ jobId: JobId }))
+		.mutation(async ({ ctx, input }) => {
+			const moves = movesOf(ctx);
+			const running = ctx.services.jobs
+				.list({ active: true })
+				.find((j) => j.kind === "machine.move" && j.target === input.name);
+			if (running) return { jobId: running.id };
+			const started = await startMove(moves.deps, {
+				name: input.name,
+				to: input.to,
+				backup: input.backup,
+			});
+			auditMachine(
+				ctx,
+				`machine.move to=${input.to} backup=${input.backup}`,
+				input.name,
+			);
+			return { jobId: started.jobId as never };
+		}),
+
+	/** Goes back: the machine on this box is deleted with its disks (what was written since the move is lost) and the kept original runs again. */
+	moveBack: criticalProcedure
+		.input(MoveBackInput)
+		.output(z.object({ jobId: JobId }))
+		.mutation(async ({ ctx, input }) => {
+			const moves = movesOf(ctx);
+			const running = ctx.services.jobs
+				.list({ active: true })
+				.find((j) => j.kind === "machine.moveback" && j.target === input.name);
+			if (running) return { jobId: running.id };
+			const started = await startMoveBack(moves.deps, { name: input.name });
+			auditMachine(ctx, "machine.moveback", input.name);
+			return { jobId: started.jobId as never };
+		}),
+
+	/**
+	 * Deletes the original a move kept: its disks go. It cannot be undone, and it is refused while the copy on the other box is not seen
+	 * to be there (then the original is the last copy). Its UEFI variables and TPM state do NOT go: no operation of the helper removes them
+	 * (that would be a new root path, the owner's decision), so they stay in libvirt's folders on that box, and a new machine of the same
+	 * name there would find the old NVRAM file. The screen must not promise more.
+	 */
+	originalDelete: criticalProcedure
+		.input(OriginalDeleteInput)
+		.output(Ok)
+		.mutation(async ({ ctx, input }) => {
+			const moves = movesOf(ctx);
+			const name =
+				moves.deps.machines.originals.get(input.uuid)?.name ?? input.uuid;
+			await startOriginalDelete(moves.deps, { uuid: input.uuid });
+			auditMachine(ctx, "machine.original.delete", name);
+			return { ok: true as const };
+		}),
+
+	/**
+	 * What neod sees of a move that cannot finish by itself (the item "Settle this move" on Home) and what settling would do about it,
+	 * in plain words. Reads only; `lost` is a box that is offline and gone for good.
+	 */
+	moveSettlePlan: authedProcedure
+		.input(MoveSettleInput)
+		.output(MoveSettlePlan)
+		.query(({ ctx, input }) => planStuckMove(movesOf(ctx).deps, input)),
+
+	/** Settles a stuck move by that plan. It deletes nothing; critical because it ends the reservation of the original's name and disks. */
+	moveSettle: criticalProcedure
+		.input(MoveSettleRunInput)
+		.output(z.object({ message: z.string() }))
+		.mutation(async ({ ctx, input }) => {
+			const moves = movesOf(ctx);
+			const name =
+				moves.deps.machines.originals.get(input.uuid)?.name ?? input.uuid;
+			// The attempt is audited before anything is done, with the choice; the outcome (what was done, or why not) gets its own line.
+			const action = `machine.move.settle choice=${input.choice}${input.lost ? ` lost=${input.lost}` : ""}`;
+			const actor = auditActor(ctx);
+			const line = (suffix: string, extra: Record<string, unknown>) =>
+				writeAudit(ctx.deps.db, ctx.deps.clock(), {
+					...actor,
+					action: `${action}${suffix}`,
+					target: name,
+					ip: ctx.ip,
+					detail: { ...actor.detail, uuid: input.uuid, ...extra },
+				});
+			line("", {});
+			try {
+				const done = await settleStuckMove(moves.deps, {
+					uuid: input.uuid,
+					lost: input.lost,
+					choice: input.choice,
+					seen: input.seen,
+				});
+				line(" done", { will: done.message.slice(0, 600) });
+				return { message: done.message };
+			} catch (error) {
+				line(" failed", {
+					code: error instanceof NeoError ? error.code : "INTERNAL",
+					why: (error instanceof Error ? error.message : "?").slice(0, 300),
+				});
+				throw error;
+			}
+		}),
+
+	/** The originals that moves keep on the box a machine came from, with where each machine lives now. */
+	originals: authedProcedure
+		.output(z.array(OriginalView))
+		.query(({ ctx }) => movesOf(ctx).deps.machines.originals.views()),
+
+	/** Which of the UEFI variables and TPM state only the copy of a moved machine holds: said before the owner deletes the copy. */
+	originalOnlyOnCopy: authedProcedure
+		.input(z.object({ uuid: MachineUuid }))
+		.output(z.object({ kinds: z.array(FirmwareKind) }))
+		.query(async ({ ctx, input }) => ({
+			kinds: await onlyOnCopy(movesOf(ctx).deps, input),
+		})),
 
 	power: authedProcedure
 		.input(PowerInput)
@@ -581,11 +747,10 @@ export const machinesRouter = router({
 			.output(HardwareResult)
 			.mutation(async ({ ctx, input }) => {
 				const machines = machinesOf(ctx);
-				const result = await machines.run(
+				const result = await machines.updateHardware(
 					input.name,
-					"hardware",
+					input.patch,
 					input.opId,
-					() => machines.driver.updateHardware(input.name, input.patch),
 				);
 				const keys = Object.entries(input.patch)
 					.filter(([, value]) => value !== undefined)
@@ -737,6 +902,9 @@ export const machinesRouter = router({
 			.mutation(async ({ ctx, input }) => {
 				const machines = machinesOf(ctx);
 				await machines.run(input.name, "revert", input.opId, async () => {
+					// a snapshot may bring a running machine back: like a start, not for the copy of an open move
+					const current = await machines.driver.get(input.name);
+					if (current) await machines.assertMoveOver(current, "revert");
 					const known = await machines.driver.snapshots(input.name);
 					if (!known.some((s) => s.name === input.snapshot))
 						throw new NeoError(

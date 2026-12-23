@@ -19,6 +19,8 @@ export const FIRMWARE = {
 
 /** Where libvirt keeps the per-VM NVRAM files it creates from the template. */
 export const NVRAM_DIR = "/var/lib/libvirt/qemu/nvram";
+/** Where libvirt keeps the state of the emulated TPMs, one folder per machine UUID. */
+export const SWTPM_DIR = "/var/lib/libvirt/swtpm";
 
 export function firmwarePaths(
 	arch: "x86_64" | "aarch64",

@@ -4,6 +4,7 @@ import type { DiskParts } from "../context.js";
 import type { Db } from "../db/open.js";
 import { createDiskScanJob } from "../jobs/kinds/disk-scan.js";
 import type { JobImpl, JobService } from "../jobs/service.js";
+import { OriginalStore } from "../machines/originals.js";
 import type { StorageService } from "../storage/service.js";
 import { DiskAttention } from "./attention.js";
 import { DiskOwners, type OwnerDeps } from "./owners.js";
@@ -65,6 +66,7 @@ export function createDisk(deps: DiskWiringDeps): DiskWiring {
 		((await deps.storage?.list()) ?? [])
 			.filter((share) => !share.foreign)
 			.map((share) => mountPointOf(share.spec.name));
+	const originals = new OriginalStore(deps.db, deps.clock);
 	const owners =
 		deps.override?.owners ??
 		new DiskOwners(
@@ -74,6 +76,14 @@ export function createDisk(deps: DiskWiringDeps): DiskWiring {
 				stacks: deps.stacks,
 				stacksRoot: deps.roots.stacks,
 				vm: deps.features.machines ? deps.host.vm : undefined,
+				// the disks of the originals of machines that were moved away are held by no definition: their owner is the machine that left
+				originals: () =>
+					deps.features.machines
+						? originals
+								.list()
+								.filter((r) => r.fromBox === "local")
+								.map((r) => ({ name: r.name, volumes: r.volumes }))
+						: [],
 				neo: {
 					dataDir: deps.roots.dataDir,
 					backupCache: deps.roots.backupCache,

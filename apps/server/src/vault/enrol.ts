@@ -2,6 +2,8 @@ import { readFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import {
 	remoteCommand,
+	runWithPassword,
+	SPLIT_AUTHORIZED_KEYS,
 	type SpawnTextPty,
 	spawnTextPty,
 	TERMINAL_KEY_OPTIONS,
@@ -22,10 +24,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** `<type> <base64>`: nothing a shell or an authorized_keys option parser could take for more. */
 const PUBLIC_KEY =
 	/^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) [A-Za-z0-9+/]{16,8192}={0,3}$/;
-const PASSWORD_PROMPT = /[Pp]assword[^\r\n]*:\s*$/;
 const DEFAULT_TIMEOUT_MS = 30_000;
-/** Enough to find the markers and ssh's error texts; a machine cannot make neo keep more. */
-const KEEP_CHARS = 32_768;
 
 /**
  * Runs on the machine as its user, started as `sh -c <script> neo-enrol <public key> <tmux settings>`: the data arrives
@@ -33,7 +32,9 @@ const KEEP_CHARS = 32_768;
  * end in `neo-terminal` are replaced, every other line stays. It only works from the address neo connects from
  * (`from=`), without agent or X11 forwarding, `~/.ssh/rc` or commands of its own (`restrict`), with a terminal (`pty`) and
  * with `port-forwarding`: the forward to the unix socket of the VS Code server (`restrict` alone refuses it, TCP and
- * stream-local alike). A shell as that user can open any socket anyway; the option only lets ssh do it.
+ * stream-local alike). A shell as that user can open any socket anyway; the option only lets ssh do it. A linked
+ * `authorized_keys` is left alone (`neo-enrol:link`): `mv` onto the link would leave a frozen copy in its place, so a
+ * key revoked in the source would stay valid.
  */
 export const ENROL_SCRIPT = [
 	"set -e",
@@ -43,13 +44,15 @@ export const ENROL_SCRIPT = [
 	'client="${SSH_CONNECTION%% *}"',
 	'[ -n "$client" ] || exit 70',
 	'mkdir -p "$HOME/.ssh" "$HOME/.config/neo"',
-	'touch "$HOME/.ssh/authorized_keys"',
-	'tmp="$HOME/.ssh/authorized_keys.neo.$$"',
-	"trap 'rm -f \"$tmp\"' EXIT",
-	'grep -v " neo-terminal$" "$HOME/.ssh/authorized_keys" > "$tmp" || true',
+	'file="$HOME/.ssh/authorized_keys"',
+	'if [ -L "$file" ]; then echo neo-enrol:link; exit 0; fi',
+	'touch "$file"',
+	'tmp="$file.neo.$$"; mine="$file.neo-own.$$"; own=" neo-terminal[[:space:]]*\\$"',
+	'trap \'rm -f "$tmp" "$mine"\' EXIT',
+	...SPLIT_AUTHORIZED_KEYS,
 	`printf '%s\\n' "from=\\"$client\\",${TERMINAL_KEY_OPTIONS} $key neo-terminal" >> "$tmp"`,
 	'chmod 600 "$tmp"',
-	'mv "$tmp" "$HOME/.ssh/authorized_keys"',
+	'mv "$tmp" "$file"',
 	'printf \'%s\' "$conf" > "$HOME/.config/neo/tmux.conf"',
 	"if command -v tmux >/dev/null 2>&1; then echo neo-enrol:tmux=yes; else echo neo-enrol:tmux=no; fi",
 	"echo neo-enrol:ok",
@@ -70,17 +73,18 @@ export const ACCESS_SCRIPT = [
 	'[ -n "$client" ] || exit 70',
 	'dir="$HOME/.ssh"; file="$dir/authorized_keys"',
 	'if [ -L "$dir" ] || [ -L "$file" ] || [ ! -f "$file" ]; then echo neo-access:no-line; exit 0; fi',
-	'tmp="$dir/authorized_keys.neo.$$"',
-	"trap 'rm -f \"$tmp\"' EXIT",
-	`TAIL=" $key neo-terminal" WANT="from=\\"$client\\",${TERMINAL_KEY_OPTIONS} $key neo-terminal" awk '`,
-	'BEGIN { tail = ENVIRON["TAIL"]; want = ENVIRON["WANT"]; t = length(tail) }',
-	"length($0) >= t && substr($0, length($0) - t + 1) == tail { if (!seen) print want; seen = 1; next }",
-	"{ print }",
-	"END { exit seen ? 0 : 3 }",
-	'\' "$file" > "$tmp" || { echo neo-access:no-line; exit 0; }',
-	'if cmp -s "$tmp" "$file"; then echo neo-access:unchanged; exit 0; fi',
-	'chmod 600 "$tmp"',
-	'mv "$tmp" "$file"',
+	'tmp="$file.neo.$$"; mine="$file.neo-own.$$"; out="$file.neo-new.$$"; own=" $key neo-terminal[[:space:]]*\\$"',
+	'trap \'rm -f "$tmp" "$mine" "$out"\' EXIT',
+	...SPLIT_AUTHORIZED_KEYS,
+	'if [ ! -s "$mine" ]; then echo neo-access:no-line; exit 0; fi',
+	// the new line goes where the first old one was; head and tail copy bytes as they are
+	'at=$(LC_ALL=C grep -a -n "$own" "$file" | head -n 1 | LC_ALL=C cut -d: -f1)',
+	'{ if [ "$at" -gt 1 ]; then head -n "$((at - 1))" "$tmp"; fi',
+	`printf '%s\\n' "from=\\"$client\\",${TERMINAL_KEY_OPTIONS} $key neo-terminal"`,
+	'tail -n "+$at" "$tmp"; } > "$out"',
+	'if cmp -s "$out" "$file"; then echo neo-access:unchanged; exit 0; fi',
+	'chmod 600 "$out"',
+	'mv "$out" "$file"',
 	"echo neo-access:updated",
 ].join("\n");
 
@@ -210,61 +214,40 @@ export async function enrolVm(options: EnrolOptions): Promise<EnrolResult> {
 
 	const files = await identity.open({ host: alias, port: 22, user });
 	try {
-		let secret: string | null = options.password;
-		let output = "";
-		let sawPrompt = false;
-		let rejected = false;
-		const pty = spawnPty(
-			"ssh",
-			enrolArgs({ user, ip: machine.ip, alias }, files.knownHostsFile, remote),
-			// No SSH_ASKPASS, no secret: the password goes in through the terminal, once.
-			{ PATH: process.env.PATH ?? "/usr/bin:/bin", TERM: "dumb", LANG: "C" },
-		);
-		const code = await new Promise<number | null>((resolve) => {
-			const timer = setTimeout(() => {
-				pty.kill();
-				resolve(null);
-			}, timeoutMs);
-			pty.onData((chunk) => {
-				output = (output + chunk).slice(-KEEP_CHARS);
-				// Asked again after the one answer (ssh falls back to keyboard-interactive): the password was wrong.
-				// Never answer twice.
-				if (secret === null && sawPrompt && PASSWORD_PROMPT.test(output)) {
-					rejected = true;
-					pty.kill();
-					return;
-				}
-				if (secret !== null && PASSWORD_PROMPT.test(output)) {
-					pty.write(`${secret}\n`);
-					secret = null;
-					sawPrompt = true;
-					output = "";
-				}
-			});
-			pty.onExit((exit) => {
-				clearTimeout(timer);
-				resolve(exit);
-			});
+		// The password goes into ssh's own prompt, once; `text` has no trace of it (see `runWithPassword`).
+		const { code, text, sawPrompt, rejected, said } = await runWithPassword({
+			spawnPty,
+			file: "ssh",
+			args: enrolArgs(
+				{ user, ip: machine.ip, alias },
+				files.knownHostsFile,
+				remote,
+			),
+			password: options.password,
+			timeoutMs,
 		});
-		secret = null;
-		// Should the terminal have echoed the password, nothing below may carry it.
-		const text = output.split(options.password).join("").replaceAll("\r", "");
 
+		// The markers are asked with `said`: a password that is part of one is cut out of `text`.
 		if (isHostKeyChanged(text))
 			throw new NeoError(
 				"CONFLICT",
 				`The host key of ${machine.name} changed; remove it in Settings > Security & keys if this is expected`,
 			);
-		if (code === 0 && text.includes("neo-enrol:ok")) {
+		if (code === 0 && said("neo-enrol:ok")) {
 			const fingerprints = fingerprintsInFile(
 				await readFile(files.knownHostsFile, "utf8").catch(() => ""),
 			);
 			return {
 				hostKeyFingerprint: fingerprints[0] ?? "",
-				tmux: text.includes("neo-enrol:tmux=yes"),
+				tmux: said("neo-enrol:tmux=yes"),
 				hostKeyAlias: alias,
 			};
 		}
+		if (code === 0 && said("neo-enrol:link"))
+			throw new NeoError(
+				"CONFLICT",
+				`authorized_keys of ${user} on ${machine.name} is a link to another file. neod did not change it. Make it a regular file, then set up the terminal access again.`,
+			);
 		if (rejected) throw new NeoError("INVALID", "Wrong user or password");
 		if (code === null)
 			throw new NeoError(

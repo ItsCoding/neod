@@ -16,19 +16,28 @@ function mount(props: Partial<React.ComponentProps<typeof RemoteBanner>> = {}) {
 }
 
 describe("RemoteBanner", () => {
-	it("names the machine with a Remote badge and its address", () => {
-		mount({ address: "192.168.1.21" });
+	it("names the machine, with who reads its files and where it is", () => {
+		mount({ address: "192.168.1.21", user: "dev" });
 		const banner = screen.getByRole("region", { name: "Remote files" });
 		expect(banner.textContent).toContain("vm-web");
-		expect(banner.textContent).toContain("Remote");
-		expect(banner.textContent).toContain("192.168.1.21");
+		expect(banner.textContent).toContain("dev@192.168.1.21 · machine");
+		expect(screen.queryByRole("status")).toBeNull();
 	});
 
-	it("shows no address when none is known", () => {
-		mount();
-		expect(
-			screen.getByRole("region", { name: "Remote files" }).textContent,
-		).not.toContain("undefined");
+	it.each([
+		[{ address: "192.168.1.21" }, "192.168.1.21 · machine"],
+		[{ user: "dev" }, "dev · machine"],
+		[{}, "machine"],
+	])("shows no more of the address line than is known (%o)", (props, line) => {
+		mount(props);
+		expect(document.querySelector(".fb-remote-addr")?.textContent).toBe(line);
+	});
+
+	it("says when this device only watches the session", () => {
+		mount({ viewOnly: true });
+		expect(screen.getByRole("status").textContent).toBe(
+			"View only: take the session over to change files",
+		);
 	});
 
 	it("'Back to your files' leaves the remote view for the host's files", async () => {

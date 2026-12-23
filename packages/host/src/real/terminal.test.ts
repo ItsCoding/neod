@@ -370,6 +370,40 @@ describe("real terminal driver: ssh invocation", () => {
 });
 
 describe("real terminal driver: list, kill, capture", () => {
+	test("a line with a time that is no time or a name that cannot be shown is dropped; texts are cut and cleaned", async () => {
+		const stdout = [
+			"no-time:99999999999999999999:0:bash:/",
+			`${"n".repeat(201)}:1700000000:0:bash:/`,
+			"bell\u0007:1700000000:0:bash:/",
+			"turned\u202eround:1700000000:0:bash:/",
+			"clients:1700000000:99999999999999999999:bash:/",
+			`ok:1700000000:0:${"c".repeat(300)}\u001b[2J:/${"d".repeat(5000)}`,
+		].join("\n");
+		const { driver } = fixture([{ stdout }]);
+		const [only, ...rest] = await driver.list();
+		expect(rest).toEqual([]);
+		expect(only).toMatchObject({ name: "ok" });
+		expect(only?.paneCommand).toBe("c".repeat(128));
+		expect(only?.cwd).toBe(`/${"d".repeat(4095)}`);
+	});
+
+	test("at most 200 sessions of one answer, neod's own before the others", async () => {
+		const stdout = [
+			...Array.from({ length: 500 }, (_, i) => `other-${i}:1700000000:0::`),
+			`neo-${ID}:1700000000:0::`,
+		].join("\n");
+		const { driver } = fixture([{ stdout }]);
+		const sessions = await driver.list();
+		expect(sessions).toHaveLength(200);
+		expect(sessions[0]?.id).toBe(ID);
+	});
+
+	test("an answer of more than a mebibyte is not taken", async () => {
+		const stdout = `neo-${ID}:1700000000:0::\n`.padEnd(1024 * 1024 + 1, "x");
+		const { driver } = fixture([{ stdout }]);
+		await expect(driver.list()).rejects.toThrow("answered too much");
+	});
+
 	test("list parses neod sessions and foreign ones, and skips lines it does not understand", async () => {
 		const stdout = [
 			`neo-${ID}:1700000000:2:vim:/home/user/my:project`,
@@ -418,6 +452,60 @@ describe("real terminal driver: list, kill, capture", () => {
 			{ code: 1, stderr: "no server running on /tmp/tmux-1000/neo\n" },
 		]);
 		expect(await driver.list()).toEqual([]);
+	});
+
+	test("list is empty when the socket of tmux is not there", async () => {
+		const { driver } = fixture([
+			{
+				code: 1,
+				stderr:
+					"error connecting to /tmp/tmux-1000/neo (No such file or directory)\n",
+			},
+		]);
+		expect(await driver.list()).toEqual([]);
+	});
+
+	// tmux prints this for every errno but ECONNREFUSED: none of these says that there are no sessions
+	test.each([
+		"Cannot allocate memory",
+		"Resource temporarily unavailable",
+		"Too many open files",
+		"Permission denied",
+	])(
+		"a connect error (%s) is a failed listing and a failed kill",
+		async (why) => {
+			const failed = {
+				code: 1,
+				stderr: `error connecting to /tmp/tmux-1000/neo (${why})\n`,
+			};
+			const { driver } = fixture([failed, failed, failed]);
+			await expect(driver.list()).rejects.toThrow(why);
+			await expect(driver.has(ID)).rejects.toThrow(why);
+			await expect(driver.kill(ID)).rejects.toThrow(why);
+		},
+	);
+
+	test("has asks for exactly neo-<id> and says what tmux said", async () => {
+		const { driver, calls } = fixture([
+			{},
+			{ code: 1, stderr: "can't find session: neo-x\n" },
+			{ code: 1, stderr: "no current target\n" },
+			{ code: 1, stderr: "no server running on /tmp/tmux-1000/neo\n" },
+			{ code: 1, stderr: "server exited unexpectedly\n" },
+			{ code: 255, stderr: "Connection timed out\n" },
+		]);
+		expect(await driver.has(ID)).toBe("running");
+		expect(remoteArgv(remoteOf(calls[0]))).toEqual([
+			...TMUX_PREFIX,
+			"has-session",
+			"-t",
+			`=neo-${ID}`,
+		]);
+		expect(await driver.has(ID)).toBe("no-session");
+		expect(await driver.has(ID)).toBe("no-session");
+		expect(await driver.has(ID)).toBe("no-server");
+		await expect(driver.has(ID)).rejects.toThrow(/unexpectedly/);
+		await expect(driver.has(ID)).rejects.toThrow(/ssh to localhost failed/);
 	});
 
 	test("kill targets exactly neo-<id> and ignores a session that is already gone", async () => {
@@ -779,9 +867,19 @@ describe("real terminal driver: machine targets (2b.6)", () => {
 		expect(calls).toHaveLength(0);
 	});
 
+	test("a tmux in a machine that cannot be loaded is not reported as missing", async () => {
+		const { driver, missing } = vmFixture([
+			{ code: 127, stderr: "tmux: error while loading shared libraries: x" },
+			{ stdout: "neo-tmux:there\n" },
+		]);
+		await expect(driver.list("dev-box")).rejects.toThrow(/shared libraries/);
+		expect(missing).toEqual([]);
+	});
+
 	test("a machine without tmux is CONFLICT with the install hint and the resolver is told, once per command; other failures are not reported as tmux missing", async () => {
 		const { driver, missing } = vmFixture([
 			{ code: 127, stderr: "sh: 1: tmux: not found" },
+			{ stdout: "neo-tmux:missing\n" },
 			{ code: 255, stderr: "ssh: connect to host: Connection refused" },
 			{ code: 1, stderr: "no server running" },
 		]);
@@ -799,6 +897,7 @@ describe("real terminal driver: machine targets (2b.6)", () => {
 	test("a machine without tmux is CONFLICT with the install hint; a failed ssh says the machine, not localhost", async () => {
 		const { driver } = vmFixture([
 			{ code: 127, stderr: "sh: 1: tmux: not found" },
+			{ stdout: "neo-tmux:missing\n" },
 			{ code: 255, stderr: "ssh: connect to host: Connection refused" },
 			{
 				code: 255,

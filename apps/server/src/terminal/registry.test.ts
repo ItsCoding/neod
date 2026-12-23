@@ -62,6 +62,9 @@ function fakeDriver() {
 		async list() {
 			return remote.map((s) => ({ ...s }));
 		},
+		async has(id: string) {
+			return remote.some((s) => s.id === id) ? "running" : "no-session";
+		},
 		async adopt(name: string, id: string) {
 			calls.push(`adopt ${name} ${id}`);
 			const found = remote.find((s) => s.name === name);
@@ -524,7 +527,7 @@ describe("reconcile and restart", () => {
 		expect(t.changes()).toBe(before + 1);
 	});
 
-	test("a neo-<id> session the registry does not know is adopted under its tmux name", async () => {
+	test("a neo-<id> session the registry does not know is adopted under the name of a new one", async () => {
 		const t = setup();
 		t.remote.push({
 			id: "lostsessio",
@@ -536,7 +539,7 @@ describe("reconcile and restart", () => {
 		});
 		await t.registry.reconcile();
 		expect(t.registry.get("lostsessio")).toMatchObject({
-			name: "neo-lostsessio",
+			name: "Session lost",
 			createdAt: 500,
 			state: "running",
 			user: "user",
@@ -760,6 +763,8 @@ describe("reconcile and restart", () => {
 		const t = setup();
 		const { id } = await t.registry.create({ target: "host" });
 		await t.registry.start();
+		// start does not wait for the whole first round: join it, so that the timer below starts a round of its own
+		await t.registry.reconcile();
 		expect(
 			[...t.manual.intervals.values()].map((i) => i.ms).sort((a, b) => a - b),
 		).toEqual([5000, RECONCILE_MS]);

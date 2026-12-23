@@ -42,6 +42,12 @@ vi.mock("@/lib/trpc", () => ({
 			power: { mutate: vi.fn() },
 			statsLive: { subscribe: mocks.statsLive },
 			webAddress: { list: { query: mocks.webList } },
+			originals: { query: async () => [] },
+		},
+		jobs: { list: { query: async () => [] } },
+		attention: {
+			list: { query: async () => [] },
+			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
 		},
 		boxes: {
 			list: { query: mocks.boxesList },
@@ -237,6 +243,12 @@ describe("the machine table's columns (fix round 1)", () => {
 	it("every column is named in the markup, so the CSS hides columns by name and not by position", async () => {
 		renderPage();
 		await screen.findByText(WIN11.name);
+		// the boxes are read after the machines: the Box column is there when they are
+		await waitFor(() =>
+			expect(
+				screen.getByRole("table").querySelector('th[data-col="box"]'),
+			).toBeTruthy(),
+		);
 		const heads = [
 			...screen.getByRole("table").querySelectorAll("thead th"),
 		].map((th) => th.getAttribute("data-col"));
@@ -297,6 +309,7 @@ describe("the machine table's columns (fix round 1)", () => {
 		);
 		renderPage();
 		await screen.findByText(WIN11.name);
+		await screen.findByRole("group", { name: "Filter by box" });
 		expect(
 			screen
 				.getByRole("table")
@@ -324,10 +337,12 @@ describe("the machine table's columns (fix round 1)", () => {
 			.filter((rule) => rule.includes(".mch-tbl"))
 			.join("}");
 		expect(rules).not.toMatch(/nth-child/);
-		// the Box column is not among the ones that fold away
-		const hidden = [...rules.matchAll(/(?:th|td)\[data-col="(\w+)"\]/g)].map(
-			(m) => m[1],
-		);
+		// the Box column is not among the ones that fold away (a rule may still style it: a long name wraps)
+		const hidden = rules
+			.split("}")
+			.filter((rule) => /display:\s*none/.test(rule))
+			.flatMap((rule) => [...rule.matchAll(/(?:th|td)\[data-col="(\w+)"\]/g)])
+			.map((m) => m[1]);
 		expect(hidden).not.toContain("box");
 		expect(hidden).toContain("cpu");
 	});

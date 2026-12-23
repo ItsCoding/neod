@@ -34,6 +34,7 @@ import {
 import { useRefreshIcon } from "@/features/services/RefreshIcon";
 import { visibleSections } from "@/features/settings/sections";
 import { TakeoverToast } from "@/features/terminal/TakeoverToast";
+import { TerminalWindowsKeeper } from "@/features/terminal/TerminalWindowsKeeper";
 import { TOUCH_QUERY, useMediaQuery, usePhoneDevice } from "@/lib/hooks";
 import { type FeatureId, trpcClient } from "@/lib/trpc";
 import { matchPage } from "@/pages";
@@ -285,7 +286,12 @@ function DesktopEntry({
 
 	const takeover = (
 		<>
-			{features.includes("terminal") ? <TakeoverToast /> : null}
+			{features.includes("terminal") ? (
+				<>
+					<TakeoverToast />
+					<TerminalWindowsKeeper />
+				</>
+			) : null}
 			<DropListener />
 		</>
 	);

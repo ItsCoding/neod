@@ -1,5 +1,7 @@
+import { posix } from "node:path";
 import { type Machine, NeoError } from "@neo/shared";
 import type { KeptDefinition, VmDriver, VmKeptDefinitions } from "../ports.js";
+import { isScratchVolume } from "./backup.js";
 import { domainRef } from "./domains.js";
 import {
 	type ChainLink,
@@ -8,8 +10,10 @@ import {
 	hardDiskVolumes,
 	sourceVolume,
 } from "./image-guard.js";
+import { settledLimited } from "./limit.js";
 import type { Virsh } from "./virsh.js";
 import { type El, parseXml } from "./xml/edit.js";
+import { NVRAM_DIR, SWTPM_DIR } from "./xml/firmware.js";
 
 // HOLDINGS. What a machine "holds" is every volume that libvirt or QEMU may open for it, by any definition libvirt keeps for it, not
 // only by the one `dumpxml --inactive` shows:
@@ -109,14 +113,61 @@ export interface Holdings {
 	qcow2: Set<string>;
 	/** Volumes a machine that is not stopped holds: its guest may be writing them right now. */
 	live: Set<string>;
+	/**
+	 * Machines that could not be read just now (a definition or the head of a chain would not come): what they hold is unknown, so
+	 * nothing above says anything about them. The machine's name and a short reason. `assertReadable` is how a caller decides.
+	 */
+	unreadable: Map<string, string>;
 }
+
+/** How many machines `holdingsOf` reads at once: each is several `virsh` children and the head of every qcow2 disk. */
+export const HOLDINGS_CONCURRENCY = 4;
+
+/**
+ * Refuses (UNAVAILABLE) when what a machine holds is not known and the operation could matter for it. With `machine` only that
+ * machine counts: an operation that names a machine opens that machine's own disks, which are known when it can be read, and a
+ * machine that cannot be read is not in its way. Without `machine` the operation names a volume or defines a machine, and the
+ * unknown machine may hold that very volume (a base below a disk it cannot show), so any unreadable machine refuses it.
+ */
+export function assertReadable(
+	h: Pick<Holdings, "unreadable">,
+	scope?: { machine: string } | { volume: string },
+): void {
+	// The scratch copy of a backup is made by the backup call itself (`backupDisk`), under a name of a fixed form with the job's id: no
+	// machine that could not be read just now can have held it, and the readable ones still answer for it. Removing it must work
+	// whatever else is broken on the box (else a broken machine fills the pool with one copy of a disk per backup).
+	if (scope && "volume" in scope && isScratchVolume(scope.volume)) return;
+	const hit =
+		scope && "machine" in scope
+			? h.unreadable.has(scope.machine)
+				? ([scope.machine, h.unreadable.get(scope.machine)] as const)
+				: undefined
+			: [...h.unreadable.entries()][0];
+	if (!hit) return;
+	throw new NeoError(
+		"UNAVAILABLE",
+		`The machine ${hit[0]} ${UNREADABLE_TEXT} (${hit[1]}), so it is not known what it holds. Try again in a moment; if it stays so, remove that machine`,
+	);
+}
+
+/** What the refusal of `assertReadable` says (a caller that waits for a box to come back must not wait for this: it is not the connection). */
+export const UNREADABLE_TEXT = "cannot be read just now";
 
 const notFound = (error: unknown): boolean =>
 	error instanceof NeoError && error.code === "NOT_FOUND";
 
-/** What every machine of the box holds, from every definition libvirt keeps (stopped machines included). */
+/** A short reason for the owner: the words of a `NeoError`, never the text of a driver. */
+const reasonOf = (error: unknown): string =>
+	error instanceof NeoError ? error.message.slice(0, 120) : "it did not answer";
+
+/**
+ * What every machine of the box holds, from every definition libvirt keeps (stopped machines included). Machines are read a few at a
+ * time (`HOLDINGS_CONCURRENCY`), and one that cannot be read is listed in `unreadable` instead of failing the answer for all: the
+ * callers refuse what it can matter for (`assertReadable`). A half-read machine adds nothing to the maps.
+ */
 export async function holdingsOf(
 	vm: Pick<VmDriver, "list" | "readVolume"> & VmKeptDefinitions,
+	opts: { concurrency?: number } = {},
 ): Promise<Holdings> {
 	const h: Holdings = {
 		vms: new Map(),
@@ -124,6 +175,7 @@ export async function holdingsOf(
 		raw: new Set(),
 		qcow2: new Set(),
 		live: new Set(),
+		unreadable: new Map(),
 	};
 	const add = (map: Map<string, Set<string>>, volume: string, by: string) => {
 		const set = map.get(volume) ?? new Set<string>();
@@ -131,27 +183,54 @@ export async function holdingsOf(
 		map.set(volume, set);
 	};
 	const machines: Machine[] = await vm.list();
-	const defs = await Promise.all(
-		machines.map((m) =>
-			vm.definitions(m.name).catch((error: unknown) => {
-				// gone since the list was made
-				if (notFound(error)) return [] as KeptDefinition[];
-				throw error;
-			}),
-		),
+	// one walk per disk, shared by the machines that name it
+	const chains = new Map<string, Promise<ChainLink[]>>();
+	const chainFor = (volume: string, format: DiskUse["format"]) => {
+		const key = `${volume}/${format}`;
+		let links = chains.get(key);
+		if (!links) {
+			links = chainOf(vm, volume, format);
+			chains.set(key, links);
+		}
+		return links;
+	};
+	const read = async (machine: Machine) => {
+		let defs: KeptDefinition[];
+		try {
+			defs = await vm.definitions(machine.name);
+		} catch (error) {
+			// gone since the list was made
+			if (notFound(error)) return null;
+			throw error;
+		}
+		const files = machineFiles(defs);
+		const disks = await Promise.all(
+			files.disks.map(async ({ volume, format }) => ({
+				volume,
+				format,
+				links: await chainFor(volume, format),
+			})),
+		);
+		return { files, disks };
+	};
+	const answers = await settledLimited(
+		machines,
+		opts.concurrency ?? HOLDINGS_CONCURRENCY,
+		read,
 	);
-	const chains = new Map<string, ChainLink[]>();
 	for (const [i, machine] of machines.entries()) {
+		const answer = answers[i] as PromiseSettledResult<
+			Awaited<ReturnType<typeof read>>
+		>;
+		if (answer.status === "rejected") {
+			h.unreadable.set(machine.name, reasonOf(answer.reason));
+			continue;
+		}
+		if (!answer.value) continue;
 		const live = machine.state !== "stopped";
-		const files = machineFiles(defs[i] ?? []);
-		for (const { volume, format } of files.disks) {
+		const { files, disks } = answer.value;
+		for (const { volume, format, links } of disks) {
 			if (format !== "qcow2") h.raw.add(volume);
-			const key = `${volume}/${format}`;
-			let links = chains.get(key);
-			if (!links) {
-				links = await chainOf(vm, volume, format);
-				chains.set(key, links);
-			}
 			for (const link of links) {
 				add(h.vms, link.name, machine.name);
 				if (link.qcow2) h.qcow2.add(link.name);
@@ -169,6 +248,8 @@ export async function holdingsOf(
 
 /** The machines that hold a volume, by the holdings (`VmDriver.volumeHolders`). */
 export function holdersIn(h: Holdings, pool: string, volume: string): string[] {
+	// who holds a volume is a question about every machine: one that cannot be read may hold it
+	assertReadable(h, { volume });
 	const set =
 		pool === "neo-vms"
 			? h.vms.get(volume)
@@ -176,6 +257,76 @@ export function holdersIn(h: Holdings, pool: string, volume: string): string[] {
 				? h.iso.get(volume)
 				: undefined;
 	return [...(set ?? [])].sort();
+}
+
+/** The files of the UEFI variables and the TPM state that a `<domain>` names. */
+function firmwarePathsIn(domain: El): string[] {
+	const found: string[] = [];
+	for (const os of kids(domain, "os"))
+		for (const nvram of kids(os, "nvram")) {
+			// `<nvram>path</nvram>`, or `<nvram type='file'><source file='path'/></nvram>` when it was defined that way
+			for (const c of nvram.children)
+				if (typeof c === "string") found.push(c.trim());
+			for (const source of kids(nvram, "source"))
+				if (source.attrs.file) found.push(source.attrs.file);
+		}
+	for (const devices of kids(domain, "devices"))
+		for (const tpm of kids(devices, "tpm"))
+			for (const backend of kids(tpm, "backend"))
+				for (const source of kids(backend, "source"))
+					if (source.attrs.path) found.push(source.attrs.path);
+	return found.map((p) => posix.normalize(p));
+}
+
+/**
+ * The machines of the box that own the UEFI variables file of `name` (`<name>_VARS.qcow2`) or the TPM folder of `uuid`
+ * (`VmDriver.firmwareHolders`). libvirt gives a machine its NVRAM path once, from its name at that time, and writes it into the
+ * definition; a rename keeps it. So the file belongs to every machine one of whose kept definitions names it (HOLDINGS), whatever that
+ * machine is called now. The TPM folder goes by the UUID, unless a definition names a folder of its own. A machine that cannot be read
+ * may own them: refused (UNAVAILABLE) unless one with another name is known to (the machine of the name itself is left out by a restore
+ * over it, so it settles nothing).
+ */
+export async function firmwareHoldersOf(
+	vm: Pick<VmDriver, "list"> & VmKeptDefinitions,
+	who: { name: string; uuid: string },
+): Promise<string[]> {
+	const uuid = who.uuid.toLowerCase();
+	const nvram = `${NVRAM_DIR}/${who.name}_VARS.qcow2`;
+	const tpm = `${SWTPM_DIR}/${uuid}`;
+	const machines = await vm.list();
+	const answers = await settledLimited(
+		machines,
+		HOLDINGS_CONCURRENCY,
+		async (m) => {
+			if (m.name === who.name || m.id.toLowerCase() === uuid) return true;
+			let defs: KeptDefinition[];
+			try {
+				defs = await vm.definitions(m.name);
+			} catch (error) {
+				if (notFound(error)) return false;
+				throw error;
+			}
+			return defs
+				.flatMap((def) => {
+					if (def.kind !== "snapshot") return [parseXml(def.xml)];
+					const root = parseXml(def.xml, "domainsnapshot");
+					return [...kids(root, "domain"), ...kids(root, "inactiveDomain")];
+				})
+				.flatMap(firmwarePathsIn)
+				.some((p) => p === nvram || p === tpm || p.startsWith(`${tpm}/`));
+		},
+	);
+	const holders: string[] = [];
+	const unreadable = new Map<string, string>();
+	for (const [i, m] of machines.entries()) {
+		const answer = answers[i] as PromiseSettledResult<boolean>;
+		if (answer.status === "rejected")
+			unreadable.set(m.name, reasonOf(answer.reason));
+		else if (answer.value) holders.push(m.name);
+	}
+	if (holders.every((name) => name === who.name))
+		assertReadable({ unreadable });
+	return holders.sort();
 }
 
 /** Every definition libvirt keeps for a machine (the real driver's `definitions`). */

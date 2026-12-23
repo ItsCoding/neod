@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { JobId } from "./jobs.js";
 
 /** One thing on the Home screen that needs the owner: a pool short of room, a paused or crashed machine. */
 export const AttentionItem = z.object({
@@ -24,9 +25,32 @@ export const AttentionItem = z.object({
 		)
 		.nullable(),
 	/**
-	 * A button the card shows besides "Open": `reboot` opens the host's reboot confirmation (the one of Settings > Updates).
-	 * Absent for every item but the one of an auto-update that waits for a reboot while the state lock is configured.
+	 * Buttons the card shows besides "Open": `reboot` opens the host's reboot confirmation (the one of Settings > Updates), for an
+	 * auto-update that waits for a reboot while the state lock is configured. `settle-move` opens "Settle this move" on the item
+	 * `machine-move:<uuid>` of a move that cannot finish by itself. `restore-firmware` is a restore whose UEFI and TPM
+	 * state neo left for the owner: "Leave it as it is", and "Put the old state back" where `back` says it fits (each confirmed by
+	 * typing the machine's name, see `backups.firmwareChoice`). Absent for every other item.
 	 */
-	action: z.literal("reboot").optional(),
+	action: z
+		.union([
+			z.literal("reboot"),
+			z.literal("settle-move"),
+			z.strictObject({
+				kind: z.literal("restore-firmware"),
+				jobId: JobId,
+				machine: z.string().min(1).max(100),
+				back: z.boolean(),
+			}),
+		])
+		.optional(),
 });
 export type AttentionItem = z.infer<typeof AttentionItem>;
+
+/** What the owner chose for a restore's UEFI and TPM state that neo left as it was (see `AttentionItem.action`). */
+export const FirmwareChoiceInput = z.strictObject({
+	jobId: JobId,
+	choice: z.enum(["leave", "back"]),
+	/** The machine's name, typed. */
+	confirmName: z.string().min(1).max(100),
+});
+export type FirmwareChoiceInput = z.infer<typeof FirmwareChoiceInput>;
