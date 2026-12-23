@@ -890,6 +890,22 @@ describe("a delete or an action on a second box", () => {
 		},
 	);
 
+	test("removes the project's networks also when compose cannot take it down", async () => {
+		await deployed();
+		const networks = async () =>
+			(await stacks.docker.networks()).map((n) => n.name);
+		expect(await networks()).toContain("web_default");
+		const docker = stacks.deps.docker as NonNullable<typeof stacks.deps.docker>;
+		docker.compose.down = async () => {
+			throw new Error("compose is broken");
+		};
+		await expect(unit("job000000009", "remove")).resolves.toMatchObject({
+			state: "succeeded",
+		});
+		expect(await containers()).toEqual([]);
+		expect(await networks()).not.toContain("web_default");
+	});
+
 	test("never goes through a link put in place of the project folder", async () => {
 		await deployed();
 		const outside = join(stacks.base, "precious");

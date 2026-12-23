@@ -36,6 +36,7 @@ export interface BoxRemoveEnv extends StepSink {
 }
 
 const LABEL = "dev.neo.stack";
+const PROJECT = "com.docker.compose.project";
 
 const messageOf = (error: unknown): string =>
 	error instanceof Error ? error.message : String(error);
@@ -91,6 +92,7 @@ export async function removeFromBox(
 
 	// what only the containers tell is written down before they go
 	await noteMounted(docker, layout, { id, name });
+	let down = false;
 	// only the models neod keeps in the state folder: a container may have rewritten the compose file in its own folder
 	const kept: ComposeProject[] = [
 		[layout.frozen, layout.override],
@@ -114,6 +116,7 @@ export async function removeFromBox(
 				onLine: env.log,
 				signal: env.signal,
 			});
+			down = true;
 		} catch (error) {
 			if (env.signal.aborted) throw error;
 			env.log(
@@ -126,6 +129,20 @@ export async function removeFromBox(
 		env.log(`removing ${c.name}`);
 		await docker.containerAction(c.id, "remove");
 	}
+	// without compose's `down` the project's networks are still there; one that nothing uses goes, or is said
+	if (!down)
+		for (const network of await docker.networks()) {
+			if (network.labels[PROJECT] !== name || network.containers.length > 0)
+				continue;
+			env.log(`removing the network ${network.name}`);
+			try {
+				await docker.removeNetwork(network.name);
+			} catch (error) {
+				env.log(
+					`the network ${network.name} stays: it could not be removed (${messageOf(error)})`,
+				);
+			}
+		}
 	await point("remove:volumes");
 	let note: string | null = null;
 	if (input.removeVolumes) {
