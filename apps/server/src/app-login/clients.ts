@@ -1,0 +1,72 @@
+import { randomUUID } from "node:crypto";
+import {
+	LoginPolicy,
+	ownerRefOf,
+	ownerSlotOf,
+	type RouteOwner,
+} from "@neo/shared";
+import { and, eq } from "drizzle-orm";
+import type { Db } from "../db/open.js";
+import { appClient } from "../db/schema.js";
+
+// The addresses that ask for sign-in (`app_client`), by the owner of the route: routes are deleted and made again. Read for
+// every request, never kept in memory.
+
+export interface LoginClient {
+	id: string;
+	name: string;
+	policy: LoginPolicy;
+}
+
+const ofOwner = (owner: RouteOwner) =>
+	and(
+		eq(appClient.ownerKind, owner.kind),
+		eq(appClient.ownerRef, ownerRefOf(owner)),
+		eq(appClient.ownerSlot, ownerSlotOf(owner)),
+	);
+
+/** The sign-in rules of the address this owner has; null: none, switched off or unreadable (the address stays closed). */
+export function clientOf(db: Db, owner: RouteOwner): LoginClient | null {
+	const row = db.select().from(appClient).where(ofOwner(owner)).get();
+	if (!row?.enabled) return null;
+	const policy = LoginPolicy.safeParse(row.policy);
+	return policy.success
+		? { id: row.id, name: row.name, policy: policy.data }
+		: null;
+}
+
+/** Stores the sign-in rules of an address; its id stays the same for as long as the owner of the route does. */
+export function saveClient(
+	db: Db,
+	now: number,
+	owner: RouteOwner,
+	input: { name: string; policy: LoginPolicy; enabled: boolean },
+): string {
+	const values = {
+		name: input.name,
+		policy: LoginPolicy.parse(input.policy),
+		enabled: input.enabled,
+		updatedAt: now,
+	};
+	const found = db
+		.select({ id: appClient.id })
+		.from(appClient)
+		.where(ofOwner(owner))
+		.get();
+	if (found) {
+		db.update(appClient).set(values).where(eq(appClient.id, found.id)).run();
+		return found.id;
+	}
+	const id = randomUUID();
+	db.insert(appClient)
+		.values({
+			id,
+			ownerKind: owner.kind,
+			ownerRef: ownerRefOf(owner),
+			ownerSlot: ownerSlotOf(owner),
+			createdAt: now,
+			...values,
+		})
+		.run();
+	return id;
+}
