@@ -244,10 +244,23 @@ describe("Settle that forgets an open move", () => {
 		expect(rowOf().state).toBe("moving");
 		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
 		await copyStops();
-		// the guest has written state of its own: the helper says so, and that ends the move on the copy
+		// the guest has written state of its own: the helper says so, and that ends the move on the copy. With the original's box
+		// gone, what was staged may be the only copy of the keys from before (it can have been started with an empty TPM), so it stays.
+		const lines: string[] = [];
+		m.startDeps.log = (line) => lines.push(line);
 		await settle("forget", m.srcBox);
 		expect(m.dstHelper.state.get(m.uuid)).toEqual(USED);
-		expect(sideFiles()).toBe(false);
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+		expect(m.dstHelper.kept.has(m.uuid)).toBe(false);
+		expect(lines.join("\n")).toMatch(
+			/staged UEFI and TPM files of mv-1 on box 1 stay/,
+		);
+		// no dead end: a later stage on that box is not refused because of them
+		await m.dstHelper.helper.call(
+			"vm.firmware.write",
+			{ name: MV, uuid: m.uuid, step: "stage", ...ORIGINAL },
+			{ signal: new AbortController().signal },
+		);
 	});
 
 	test("the first box answers but was set up again (no disk, no UEFI or TPM files): a running copy does not cost the staged files", async () => {
@@ -292,6 +305,62 @@ describe("Settle that forgets an open move", () => {
 		await settle("forget", m.dstBox);
 		expect(m.dstHelper.steps).toHaveLength(calls);
 		expect(m.rig.machines.isReserved(MV)).toBe(false);
+	});
+});
+
+// The same rule when the first box answers: what was staged is deleted only while that box can still show the original's own files.
+describe("a copy that ran, and the first box cannot show the original's UEFI and TPM files any more", () => {
+	async function recoverKeepingStaged(): Promise<void> {
+		const lines: string[] = [];
+		m.startDeps.log = (line) => lines.push(line);
+		await restartedRecovery(m).recover(rowOf());
+		expect(rowOf().state).toBe("kept");
+		expect(m.dstHelper.state.get(m.uuid)).toEqual(USED);
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+		expect(m.dstHelper.kept.has(m.uuid)).toBe(false);
+		expect(lines.join("\n")).toMatch(
+			/staged UEFI and TPM files of mv-1 on box 2 stay/,
+		);
+	}
+
+	test.each(["still runs", "ran and is off again"])(
+		"the files are gone and the copy %s: the recovery closes the move and keeps the staged files",
+		async (how) => {
+			await cutInCommit(2);
+			m.srcHelper.state.set(m.uuid, { nvram: null, tpm: null }, MV);
+			await copyRuns();
+			if (how !== "still runs") await copyStops();
+			await recoverKeepingStaged();
+		},
+	);
+
+	test("only the TPM state is gone from the first box: the staged files stay", async () => {
+		await cutInCommit(2, { tpm: true });
+		m.srcHelper.state.set(m.uuid, { nvram: NVRAM, tpm: null }, MV);
+		await copyRuns();
+		await recoverKeepingStaged();
+	});
+
+	test("the first box fails to read them: the move is closed and the staged files stay", async () => {
+		await cutInCommit(2);
+		m.srcHelper.before.read = () => {
+			throw new NeoError("INTERNAL", "the helper could not read");
+		};
+		await copyRuns();
+		await recoverKeepingStaged();
+	});
+
+	test("the first box is away for that question: the row stays open and nothing is deleted", async () => {
+		await cutInCommit(2);
+		m.srcHelper.before.read = () => {
+			throw new NeoError("UNAVAILABLE", "the box is away");
+		};
+		await copyRuns();
+		await expect(restartedRecovery(m).recover(rowOf())).resolves.toBe(
+			"waiting",
+		);
+		expect(rowOf().state).toBe("moving");
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
 	});
 });
 

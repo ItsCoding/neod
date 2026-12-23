@@ -11,6 +11,7 @@ import {
 	defineOriginal,
 	finishMove,
 	firmwareChanged,
+	keepStaged,
 	type MoveEnv,
 	type MoveSide,
 	machineThere,
@@ -414,6 +415,8 @@ export async function settleMove(
  *   the copy is there         → after a commit that is done, or that is refused because the guest has written state of its own. A copy that
  *                               runs is not looked past (the helper refuses while files are staged). When the first box answers, the
  *                               move's own last steps follow (`finishMove`: they also stage again what a power cut took).
+ *                               When the first box is gone for good and the commit is refused, the staged files stay (`keepStaged`):
+ *                               nobody else has the original's state any more.
  *   only the original is there → its own files are the state, the staged ones are copies of them
  *   no box has the machine     → never: they stay as files
  *
@@ -429,16 +432,26 @@ async function letGo(
 		const env = quick(envFull);
 		try {
 			if (await machineThere(env, env.to, row)) {
-				await commitFirmware(
+				const refused = await commitFirmware(
 					env,
 					env.to,
 					row.name,
 					row.uuid,
 					row.firmwareBefore,
-				).catch((error: unknown) => {
-					if (!firmwareChanged(error)) throw error;
-				});
+				).then(
+					() => false,
+					(error: unknown) => {
+						if (!firmwareChanged(error)) throw error;
+						return true;
+					},
+				);
 				if (lost === null) await finishMove(env, row);
+				else if (refused)
+					await keepStaged(
+						env,
+						row,
+						`the machine has written state of its own and ${env.from.label} is gone`,
+					);
 				else await tidyFirmware(env, row);
 			} else if (await machineThere(env, env.from, row))
 				await tidyFirmware(env, row);

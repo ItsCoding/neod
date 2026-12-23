@@ -228,6 +228,13 @@ still waiting there only when the state is complete or the guest has written its
 put right, and a box that is gone for good is not asked. The row of the move owns the files a commit keeps until the helper has settled
 them, so a move whose last step could not be reached stays open and is finished (or taken back) by the check every five minutes.
 
+**Files that stay.** What was copied to the other box and is not in place yet may be the only copy of the machine's TPM keys: a
+copy that was started some other way can have booted with an empty TPM. So when such a copy has written its own state, but the
+first box is gone for good, or cannot show the original's UEFI and TPM files any more, the move is closed and the waiting files
+stay on the other box, beside the live ones, with `.neo-new` in their names (in libvirt's NVRAM folder and in the machine's swtpm
+folder). The panel's log says so. neod does not put them in place, and the next restore or move of that machine to that box
+removes them: copy them away first if you may need them.
+
 **A move and a restore of one machine never run together.** The check of a move and the restore of that machine (and its check of
 the UEFI and TPM state) take the machine's own hold. A restore over a machine whose move is open is refused; a machine whose
 restore still waits for its UEFI and TPM state (Home says what it waits for) is not moved until that is settled.

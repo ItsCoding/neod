@@ -589,9 +589,48 @@ export async function defineOriginal(
 }
 
 /**
+ * Removes what a commit kept on the target and leaves what was staged there: the staged files can be the only copy of the machine's TPM
+ * keys. They do not stand in the way of a later stage (only kept files do), which removes them itself.
+ */
+export async function keepStaged(
+	env: MoveEnv,
+	row: Pick<OriginalRow, "name" | "uuid">,
+	why: string,
+): Promise<void> {
+	await settleFirmware(env, env.to, row.name, row.uuid);
+	env.log(
+		`any staged UEFI and TPM files of ${row.name} on ${env.to.label} stay: ${why}`,
+	);
+}
+
+/**
+ * Whether the first box can still show what was staged from it: the files of the original that a machine of this kind has. A box that
+ * cannot read them counts as not showing them; a box that is away is thrown (it can be asked again).
+ */
+async function originalFirmwareThere(
+	env: MoveEnv,
+	row: OriginalRow,
+	machine: Pick<MachineDetail, "firmware" | "tpm">,
+): Promise<boolean> {
+	try {
+		const own = await onSide(env, env.from, () =>
+			readFirmware(env.from, row.name, row.uuid),
+		);
+		return (
+			(machine.firmware !== "uefi" || own.nvram !== null) &&
+			(!machine.tpm || (own.tpm?.length ?? 0) > 0)
+		);
+	} catch (error) {
+		if (error instanceof NeoError && error.code === "UNAVAILABLE") throw error;
+		return false;
+	}
+}
+
+/**
  * The copy has run on the target since the move began: its UEFI and TPM state is the machine's own now, whatever a cut-off commit had
- * done. The move stands. What the stage and the commit left beside the live files goes first (the original still holds its own state), then
- * the row is closed. A failure is thrown and the row stays as it is, so the next pass runs this again.
+ * done. The move stands. What the stage and the commit left beside the live files goes first, then the row is closed. What was staged
+ * goes only while the first box can still show the original's own files (`originalFirmwareThere`). A failure is thrown and the row stays
+ * as it is, so the next pass runs this again.
  */
 async function closeOnCopy(
 	env: MoveEnv,
@@ -601,7 +640,14 @@ async function closeOnCopy(
 	env.log(
 		`${row.name} has run on ${env.to.label} since the move began, so its own UEFI and TPM state there stays, the move stands and the original is kept`,
 	);
-	await tidyFirmware(env, row);
+	if (await originalFirmwareThere(env, row, target))
+		await tidyFirmware(env, row);
+	else
+		await keepStaged(
+			env,
+			row,
+			`${env.from.label} cannot show the original's own files`,
+		);
 	if (!target.autostart)
 		await restoreAutostart(env, env.to, target.name, row.autostart);
 	env.originals.update(row.uuid, { state: "kept" });

@@ -58,6 +58,8 @@ export interface MoveRigOptions {
 	poolBytesTwo?: number;
 	/** No firmware state for the machine (a BIOS machine). */
 	noFirmware?: boolean;
+	/** The machine has a TPM (default: its definition says none). */
+	tpm?: boolean;
 	/** The machine's firmware state (default: NVRAM and TPM). */
 	firmware?: {
 		nvram: string | null;
@@ -101,10 +103,14 @@ async function empty(
 }
 
 /** A stopped machine with one qcow2 disk in `neo-vms` on the LAN bridge (the machines of `addMachine` are on the NAT network). */
-async function addBridged(vm: MockVm, name: string): Promise<void> {
+async function addBridged(
+	vm: MockVm,
+	name: string,
+	tpm = false,
+): Promise<void> {
 	const caps = await vm.capabilities();
 	await vm.createVolume("neo-vms", `${name}-disk0.qcow2`, 64 * MIB, "qcow2");
-	const spec = minimalSpec(name, caps);
+	const spec = minimalSpec(name, caps, { tpm });
 	await vm.define({
 		...spec,
 		disks: spec.disks.map((d) => ({ ...d, volume: `${name}-disk0.qcow2` })),
@@ -231,7 +237,7 @@ export async function moveRig(o: MoveRigOptions = {}): Promise<MoveRig> {
 	);
 	const src = o.onBox2 ? remote : local;
 	const dst = o.onBox2 ? local : remote;
-	await addBridged(src, MV);
+	await addBridged(src, MV, o.tpm);
 	const uuid = (await src.get(MV))?.id as string;
 	if (!o.noFirmware) {
 		const hs = o.onBox2 ? h2 : h1;
