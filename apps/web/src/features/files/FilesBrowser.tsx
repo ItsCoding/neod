@@ -905,6 +905,11 @@ export function FilesBrowser({
 		}
 	};
 
+	// Names the server holds that cannot be shown: said under a list, and where there is no list.
+	const skipped = listing.data?.skipped
+		? `${listing.data.skipped.toLocaleString()} ${listing.data.skipped === 1 ? "item has a name" : "items have names"} that cannot be shown here.`
+		: undefined;
+
 	const listError =
 		listing.isError &&
 		(root !== undefined ||
@@ -1004,7 +1009,14 @@ export function FilesBrowser({
 								Home
 							</Button>
 						) : null}
-						<Button icon="refresh" onClick={() => void listing.refetch()}>
+						<Button
+							icon="refresh"
+							onClick={() => {
+								// the home folder failed with it: without it there is no Home, no places and no upload limit
+								if (home.isError) void home.refetch();
+								void listing.refetch();
+							}}
+						>
 							Try again
 						</Button>
 					</>
@@ -1015,13 +1027,15 @@ export function FilesBrowser({
 		content = (
 			<FolderState
 				state="empty"
-				title="This folder is empty"
+				title={skipped ? "Nothing to show here" : "This folder is empty"}
 				text={
-					hiddenCount > 0
-						? `${hiddenCount} hidden ${hiddenCount === 1 ? "item is" : "items are"} not shown.`
-						: frozen
-							? "There are no files here."
-							: "Drop files here to upload them, or create a file or folder."
+					skipped
+						? skipped
+						: hiddenCount > 0
+							? `${hiddenCount} hidden ${hiddenCount === 1 ? "item is" : "items are"} not shown.`
+							: frozen
+								? "There are no files here."
+								: "Drop files here to upload them, or create a file or folder."
 				}
 				actions={
 					hiddenCount > 0 ? (
@@ -1063,15 +1077,7 @@ export function FilesBrowser({
 						entries are shown.
 					</p>
 				) : null}
-				{listing.data?.skipped ? (
-					<p className="fb-note">
-						{listing.data.skipped.toLocaleString()}{" "}
-						{listing.data.skipped === 1
-							? "item has a name"
-							: "items have names"}{" "}
-						that cannot be shown here.
-					</p>
-				) : null}
+				{skipped ? <p className="fb-note">{skipped}</p> : null}
 			</div>
 		);
 	}

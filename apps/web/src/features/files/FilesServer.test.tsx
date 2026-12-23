@@ -867,6 +867,28 @@ describe("a server's places", () => {
 });
 
 describe("small truths", () => {
+	it("a folder whose names cannot be shown does not call itself empty", async () => {
+		api.list.mockImplementation(async (input: { path: string } & Where) => ({
+			...(await remote.calls.list(input)),
+			entries: [],
+			skipped: 2,
+		}));
+		const { frame } = await open(serverHref());
+		expect(
+			await within(frame).findByText(
+				"2 items have names that cannot be shown here.",
+			),
+		).toBeTruthy();
+		expect(within(frame).queryByText("This folder is empty")).toBeNull();
+	});
+
+	it("tells a watching device that the files are on the server, not in a machine", async () => {
+		api.sessions.mockResolvedValue([session(false)]);
+		const { frame } = await openServer(serverHref(ROOT, `&session=${SESSION}`));
+		const note = within(await banner(frame)).getByRole("status");
+		expect(note.getAttribute("title")).toContain("on the server");
+	});
+
 	it("goes on by the server itself for what still runs when the session ends", async () => {
 		const user = userEvent.setup();
 		const view = await openServer(serverHref(ROOT, `&session=${SESSION}`));
@@ -909,6 +931,24 @@ describe("small truths", () => {
 			expect(input).toHaveProperty("server", SRV);
 			expect(input).not.toHaveProperty("session");
 		}
+	});
+
+	it("'Try again' also asks for the home folder that failed with the listing", async () => {
+		const gone = () => trpcError("web-02 cannot be reached", "UNAVAILABLE");
+		const answer = api.home.getMockImplementation();
+		api.home.mockRejectedValue(gone());
+		api.list.mockRejectedValue(gone());
+		const user = userEvent.setup();
+		const { frame } = await open(serverHref());
+		await within(frame).findByText("Cannot show this folder");
+		api.home.mockImplementation(answer as NonNullable<typeof answer>);
+		api.list.mockImplementation((input: { path: string } & Where) =>
+			remote.calls.list(input),
+		);
+		const homes = serverCalls(api.home).length;
+		await user.click(within(frame).getByRole("button", { name: "Try again" }));
+		await within(frame).findByRole("row", { name: "deploy.sh" });
+		expect(serverCalls(api.home).length).toBe(homes + 1);
 	});
 
 	const refocus = () =>

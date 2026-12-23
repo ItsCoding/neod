@@ -2,7 +2,7 @@ import { Icon } from "@/components/icons";
 import { useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { PlaceBanner } from "./parts/PlaceBanner";
-import { WATCHING_MESSAGE } from "./target";
+import { useFilesTarget, watchingMessage } from "./target";
 import { useTerminalCd } from "./terminal-bridge";
 import "@/components/box-chip.css";
 
@@ -42,6 +42,7 @@ export function RemoteBanner({
 	/** What stands in the way since the files were opened (a short line, and the whole sentence on hover). */
 	problem?: { line: string; text: string };
 }) {
+	const place = useFilesTarget();
 	const go = useGo();
 	const cd = useTerminalCd(session);
 	// the port is said when it is not the usual one; an IPv6 address then goes in brackets
@@ -69,7 +70,7 @@ export function RemoteBanner({
 					? "View only: take the session over to change files"
 					: undefined)
 			}
-			noteTitle={problem?.text ?? WATCHING_MESSAGE}
+			noteTitle={problem?.text ?? watchingMessage(place)}
 		>
 			{session && cd ? (
 				<Button
