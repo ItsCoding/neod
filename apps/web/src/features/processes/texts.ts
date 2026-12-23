@@ -5,6 +5,7 @@ import {
 	type ShareLive,
 } from "@neo/shared";
 import { formatDate, formatShortDate, formatTime } from "@/lib/format";
+import type { OverviewSample } from "./useOverview";
 
 /** The copy of the Processes part (design 5.1, as the approved mock has it) and the small sentences made from data. */
 
@@ -66,12 +67,15 @@ export const firstLook = (sample: { windowMs: number }): boolean =>
 
 /**
  * A subscription's first event is the server's latest state, and an idle server looks at open files only after a share
- * moved: with no open file in it, nobody may have looked yet.
+ * moved: with no open file in it, nobody may have looked yet. And a server that never read the NFS tables answers "first
+ * look" with no share for as long as that lasts: it has not looked at a file on one either.
  */
 export const filesNotLookedAt = (
 	first: boolean,
-	processes: readonly ProcessUse[],
-): boolean => first && processes.every((p) => p.nas.length === 0);
+	sample: Pick<OverviewSample, "answer" | "shares" | "processes"> | null,
+): boolean =>
+	(sample?.answer.state === "first-look" && sample.shares.length === 0) ||
+	(first && (sample?.processes ?? []).every((p) => p.nas.length === 0));
 
 /* ---- numbers: below 500 B and what is unknown are "–", never zero ------------------------------ */
 

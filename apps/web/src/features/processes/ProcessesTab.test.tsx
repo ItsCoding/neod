@@ -1191,6 +1191,28 @@ describe("the first look on an idle server", () => {
 		expect(screen.getByText(FIRST)).toBeTruthy();
 	});
 
+	// the server never read the NFS tables: it answers "first look" with no share, however long it goes on
+	const unread = { answer: answer({ state: "first-look" }), shares: [] };
+
+	it("goes on while the server has never seen the shares, however many lists came", async () => {
+		renderTab();
+		show([CADDY], unread);
+		show([CADDY], unread);
+		await usingTheNas();
+		expect(screen.getByText(FIRST)).toBeTruthy();
+		expect(screen.queryByText(NOBODY)).toBeNull();
+	});
+
+	it("goes on in the details too", async () => {
+		renderTab();
+		show([CADDY], unread);
+		show([CADDY], unread);
+		await userEvent.click(rowOf("caddy"));
+		const panel = await screen.findByRole("dialog");
+		expect(panel.textContent).toContain(FIRST);
+		expect(panel.textContent).not.toContain(NONE);
+	});
+
 	it("is not the first look again after the lease was renewed", async () => {
 		renderTab();
 		show([CADDY]);

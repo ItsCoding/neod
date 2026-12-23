@@ -101,7 +101,7 @@ export function NasView({
 				processes: live.sample?.processes ?? [],
 				windowMs: live.sample?.windowMs ?? 0,
 				firstLook: answer?.state === "first-look",
-				unlooked: filesNotLookedAt(live.first, live.sample?.processes ?? []),
+				unlooked: filesNotLookedAt(live.first, live.sample),
 				listed: live.sample !== null,
 				stale: live.sample?.stale ?? false,
 			})

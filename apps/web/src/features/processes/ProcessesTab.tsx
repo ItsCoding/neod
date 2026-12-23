@@ -174,7 +174,7 @@ export function ProcessesTab() {
 					missing={missing}
 					old={live.conn !== "live" || sample === null || sample.stale}
 					partial={notAllRead(sample?.shares ?? live.unavailable?.shares ?? [])}
-					unlooked={filesNotLookedAt(live.first, sample?.processes ?? [])}
+					unlooked={filesNotLookedAt(live.first, sample)}
 					startedAt={startedAt}
 					onClose={() => setSelected(null)}
 				/>

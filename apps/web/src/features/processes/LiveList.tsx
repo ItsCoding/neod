@@ -280,7 +280,7 @@ function NothingShown({
 		<Button onClick={onClear}>Clear search</Button>
 	) : undefined;
 	const partial = notAllRead(sample.shares);
-	const unlooked = filesNotLookedAt(first, sample.processes);
+	const unlooked = filesNotLookedAt(first, sample);
 	// with a search, "it matched nothing" is true whatever was looked at
 	if (filter === "nas" && !query)
 		return (
