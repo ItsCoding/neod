@@ -1346,8 +1346,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				: {}),
 		});
 		icloud = wired;
+		// Not waited for: a container stuck on a NAS that is off stops only when the NAS answers, and the start would fail.
 		app.addHook("onReady", async () => {
-			await wired.sweep().catch(failed("icloud container sweep failed"));
+			void wired.sweep().catch(failed("icloud container sweep failed"));
 		});
 	}
 	// The Google Photos import: jobs that run a confined worker over a Takeout folder; no backup item, no secret.
@@ -1397,8 +1398,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		attentionSources.push(() =>
 			takeoutAttention(wired.store, { icloudLastRunAt: wired.icloudLastRunAt }),
 		);
+		// Not waited for, like the iCloud sweep.
 		app.addHook("onReady", async () => {
-			await wired.service
+			void wired.service
 				.sweep()
 				.catch(failed("takeout container sweep failed"));
 		});
