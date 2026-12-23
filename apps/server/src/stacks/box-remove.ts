@@ -3,6 +3,7 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { ComposeProject, DockerDriver } from "@neo/host";
 import type { StepSink } from "./apply.js";
+import { recoverApplyState } from "./apply-journal.js";
 import { assertProjectIsOwn } from "./box-checks.js";
 import { assertOwner, entryAt, OWNER_FILE } from "./box-owner.js";
 import { type StackRoots, stackLayout } from "./layout.js";
@@ -83,6 +84,8 @@ export async function removeFromBox(
 		return;
 	}
 	const folder = entryAt(layout.projectDir);
+	// as every unit of an app: a switch of the state files that was cut is finished (the model below is then whole)
+	recoverApplyState(layout, { deploy: false, log: env.log });
 	// looked at before anything is taken down
 	if (input.removeProjectDir && folder && !folder.isDirectory())
 		throw isLink(layout.projectDir);
