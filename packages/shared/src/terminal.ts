@@ -58,6 +58,10 @@ export type SessionId = z.infer<typeof SessionId>;
 
 export const tmuxName = (id: SessionId): string => `neo-${id}`;
 
+/** The name of a session the owner gave none, and of one whose row was gone when a listing showed it. */
+export const defaultSessionName = (id: string): string =>
+	`Session ${id.slice(0, 4)}`;
+
 export const DeviceKind = z.enum(["desktop", "phone"]);
 export type DeviceKind = z.infer<typeof DeviceKind>;
 

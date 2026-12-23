@@ -6,6 +6,7 @@ import {
 	ContainerId,
 	DEFAULT_TERMINAL_SETTINGS,
 	type DeviceInfo,
+	defaultSessionName,
 	isServerTarget,
 	NeoError,
 	type SessionId,
@@ -33,9 +34,6 @@ const SWEEP_MS = 5_000;
 const START_WAIT_MS = 3_000;
 /** At most this many devices attached to one session. */
 export const MAX_ATTACHMENTS = 8;
-
-/** The name of a session the owner gave none. */
-const defaultName = (id: string): string => `Session ${id.slice(0, 4)}`;
 
 /** The host is the driver's default target: its calls carry none. */
 const forDriver = (target: string): string | undefined =>
@@ -354,7 +352,7 @@ export class TerminalRegistry {
 				.insert(terminalSession)
 				.values({
 					id,
-					name: input.name ?? defaultName(id),
+					name: input.name ?? defaultSessionName(id),
 					target: input.target,
 					user: this.#userFor(input.target) ?? this.#user,
 					cwd: remote?.cwd ?? input.cwd ?? "",
@@ -1009,7 +1007,7 @@ export class TerminalRegistry {
 			.values({
 				id,
 				// `neo-<id>` is no name to show: a session whose row is gone comes back under the name of a new one
-				name: r.id === null ? r.name : defaultName(r.id),
+				name: r.id === null ? r.name : defaultSessionName(r.id),
 				target,
 				user: this.#userFor(target) ?? this.#user,
 				cwd: r.cwd,

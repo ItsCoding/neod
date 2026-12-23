@@ -570,7 +570,7 @@ describe("sessions on a machine that cannot be reached", () => {
 				within(dialog).getByText(/may still be running there/),
 			).toBeTruthy();
 			expect(
-				within(dialog).getByText(/reappears in this list as “neo-downsess01”/),
+				within(dialog).getByText(/reappears in this list as “Session down”/),
 			).toBeTruthy();
 			expect(mocks.remove).not.toHaveBeenCalled();
 			await userEvent.click(
