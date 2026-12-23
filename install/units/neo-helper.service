@@ -72,6 +72,10 @@ After=media-neo.mount
 #   - proc.sample (the process overview of the Activity app) lists /proc twice and reads of every process stat and io, and of
 #     at most 256 asked ones the owner, cmdline (redacted before it leaves) and cgroup. Read-only, no argument that is a path,
 #     no new capability, write path or program. It never opens environ, fd, maps, mem or root.
+#     Reading cmdline waits for the process's memory map lock, which a process holds while it maps a file of a hung NAS, and
+#     reading io can wait for its exec lock: such a read keeps a thread until the NAS is back. So at most two of each are
+#     ever out, none is read twice while out, and the answer goes without them (apps/server/src/helper/held-up.ts). With one
+#     still out the helper ends by signal, as a normal exit would wait for it for ever.
 #   - proc.files (who has what open on a NAS share) reads /proc/1/mountinfo, of every process ns/mnt, one mountinfo per mount
 #     namespace, the fd/* and cwd links where that namespace has a mount of a named share, fdinfo of the links that point
 #     below one, and stat of the processes it looks into. It takes share names only. It never opens, stats, lists or resolves what a link
@@ -157,6 +161,8 @@ Type=simple
 User=root
 Group=root
 ExecStart=/opt/neo/node/bin/node /opt/neo/current/app/dist/helper/main.js
+# Room beside the reads of /proc that wait for a hung NAS (see proc.sample above): Node's default is 4 threads.
+Environment=UV_THREADPOOL_SIZE=16
 UMask=0077
 Restart=no
 

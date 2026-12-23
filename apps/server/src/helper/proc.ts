@@ -14,6 +14,7 @@ import {
 	type ProcTopArgs,
 	type ProcTopResult,
 } from "@neo/shared";
+import { HeldUpReads } from "./held-up.js";
 import { FIXED, LIMITS } from "./limits.js";
 import type { Handlers, OpsModule } from "./ops.js";
 import { cleanText, redactCommandLine } from "./proc-redact.js";
@@ -33,6 +34,10 @@ import { cleanText, redactCommandLine } from "./proc-redact.js";
  * process. `io` of another user's process needs CAP_SYS_PTRACE, which the helper has since the busy-share refusal of
  * mount.stop (see mounts.ts findHolders). With it the helper could read the `environ` and `maps` of any process; this code
  * never asks for them, and the file-name tests in proc.test.ts and proc-access.test.ts are now the only barrier.
+ *
+ * `cmdline` and `io` can wait for as long as a NAS is gone (a process that maps a file of a hung share keeps its memory
+ * map locked), so both are read through `HeldUpReads`: never more than two of a kind out, and an answer goes without what
+ * did not come back.
  *
  * CPU share of `proc.top`: the helper holds no state, so one call reads every `stat` twice, `procSamplePauseMs` apart, and
  * reports the share of one core used in between (100 = one core; several threads can exceed it). A process that began or
@@ -362,6 +367,20 @@ type Look = Omit<ProcSampleResult, "details">;
 export function createProcModule(
 	deps: ProcDeps,
 ): OpsModule & { ops: Pick<Handlers, "proc.top" | "proc.sample"> } {
+	const held = { cmdline: new HeldUpReads(), io: new HeldUpReads() };
+	/** A file of a process that can wait; null when it was not read by `until` or cannot be read. */
+	async function guarded(
+		kind: keyof typeof held,
+		path: string,
+		max: number,
+		until: number,
+	): Promise<{ value: Buffer | null } | null> {
+		return held[kind].run(
+			path,
+			() => readBounded(path, max),
+			() => until - deps.monotonic(),
+		);
+	}
 	// once, when the helper starts: os.cpus() reads the frequency files of every processor under /sys on each call
 	const cpuCount = Math.max(1, deps.cpuCount());
 	const usersByUid = async (): Promise<Map<number, string>> => {
@@ -407,7 +426,13 @@ export function createProcModule(
 					)
 				)
 					return null;
-				const io = await readBounded(join(dir, "io"), limits.procIoBytes);
+				const read = await guarded(
+					"io",
+					join(dir, "io"),
+					limits.procIoBytes,
+					started + limits.procDeadlineMs,
+				);
+				const io = read?.value ?? null;
 				const name = cleanText(stat.comm, 64);
 				return {
 					pid,
@@ -455,13 +480,13 @@ export function createProcModule(
 	}
 
 	/**
-	 * User, command line and scope of the asked processes that are still the ones of the look. Past the call's deadline the
-	 * rest goes without (the server asks again); a read of `cmdline` that is already stuck is not freed by this.
+	 * User, command line and scope of the asked processes that are still the ones of the look. Past the call's deadline,
+	 * and without a command line that did not come back, a process goes without (the server asks again).
 	 */
 	async function detailsOf(
 		pids: number[],
 		processes: ProcCounters[],
-		late: () => boolean,
+		until: number,
 	): Promise<ProcDetails[]> {
 		const { limits } = deps;
 		const byPid = new Map(processes.map((p) => [p.pid, p]));
@@ -472,14 +497,20 @@ export function createProcModule(
 			wanted,
 			limits.procConcurrency,
 			async (p): Promise<ProcDetails | null> => {
-				if (late()) return null;
+				if (deps.monotonic() >= until) return null;
 				const dir = join(deps.procRoot, String(p.pid));
 				const uid = await deps.ownerOf(dir);
 				if (uid === null) return null;
-				const [cmd, cgroup] = await Promise.all([
-					readBounded(join(dir, "cmdline"), limits.procCmdlineBytes),
+				const [line, cgroup] = await Promise.all([
+					guarded(
+						"cmdline",
+						join(dir, "cmdline"),
+						limits.procCmdlineBytes,
+						until,
+					),
 					readBounded(join(dir, "cgroup"), limits.procCgroupBytes),
 				]);
+				if (line === null) return null;
 				// Read again, after the two files: they belong to this process only when the number was not used again.
 				const raw = await readBounded(join(dir, "stat"), limits.procStatBytes);
 				const stat = raw && parseStat(raw.toString("utf8"), p.pid);
@@ -488,7 +519,7 @@ export function createProcModule(
 					pid: p.pid,
 					startTime: p.startTime,
 					user: cleanText(users.get(uid) ?? String(uid), 32),
-					command: commandOf(cmd, stat.comm),
+					command: commandOf(line.value, stat.comm),
 					scope: scopeOf(cgroup?.toString("utf8") ?? null),
 				};
 			},
@@ -502,11 +533,7 @@ export function createProcModule(
 			const taken = await look();
 			return {
 				...taken,
-				details: await detailsOf(
-					args.describe,
-					taken.processes,
-					() => deps.monotonic() >= until,
-				),
+				details: await detailsOf(args.describe, taken.processes, until),
 			};
 		});
 	}
@@ -559,6 +586,7 @@ export function createProcModule(
 
 		// A few more than asked for: a process that ended since the second read is skipped, not an error.
 		const wanted = candidates.slice(0, args.limit + 10);
+		const until = deps.monotonic() + limits.procDeadlineMs;
 		const rows = await mapLimit(
 			wanted,
 			limits.procConcurrency,
@@ -566,8 +594,13 @@ export function createProcModule(
 				const dir = join(deps.procRoot, String(c.pid));
 				const uid = await deps.ownerOf(dir);
 				if (uid === null) return null;
-				const [cmd, cgroup] = await Promise.all([
-					readBounded(join(dir, "cmdline"), limits.procCmdlineBytes),
+				const [line, cgroup] = await Promise.all([
+					guarded(
+						"cmdline",
+						join(dir, "cmdline"),
+						limits.procCmdlineBytes,
+						until,
+					),
 					readBounded(join(dir, "cgroup"), limits.procCgroupBytes),
 				]);
 				const name = cleanText(c.stat.comm, 64);
@@ -575,7 +608,8 @@ export function createProcModule(
 					pid: c.pid,
 					user: cleanText(users.get(uid) ?? String(uid), 32),
 					name: name === "" ? "?" : name,
-					command: commandOf(cmd, c.stat.comm),
+					// a command line that did not come back: the name in brackets, as for one that cannot be read
+					command: commandOf(line?.value ?? null, c.stat.comm),
 					cpuPct: c.cpuPct,
 					rssBytes: c.rssBytes,
 					scope: scopeOf(cgroup?.toString("utf8") ?? null),
