@@ -268,6 +268,32 @@ describe("the other states", () => {
 		expect(m.rig.machines.originals.get(m.uuid)?.state).toBe("kept");
 	});
 
+	/** A move that was over long ago, whose original was being deleted when that failed; the copy's autostart was switched off since. */
+	async function stuckDeletion(): Promise<void> {
+		m = await moveRig();
+		await m.src.updateHardware(MV, { autostart: true });
+		await finished(m.rig.jobs, (await m.move()).jobId);
+		await m.dst.updateHardware(MV, { autostart: false });
+		m.rig.machines.originals.update(m.uuid, { state: "deleting" });
+		stuckToo();
+	}
+
+	test.each([
+		["a disk is gone already", "forget", null],
+		["every disk is still there", "keep-copy", "kept"],
+	])(
+		"a failed deletion of the original, %s: settling takes no firmware step and leaves the copy's autostart off",
+		async (_how, choice, after) => {
+			await stuckDeletion();
+			if (choice === "forget") await m.src.deleteVolume("neo-vms", DISK);
+			const calls = m.dstHelper.steps.length;
+			await settle(m.startDeps, { choice });
+			expect(await m.dst.get(MV)).toMatchObject({ autostart: false });
+			expect(m.dstHelper.steps).toHaveLength(calls);
+			expect(m.rig.machines.originals.get(m.uuid)?.state ?? null).toBe(after);
+		},
+	);
+
 	test("the machine is on no box and the original is complete: it is defined again from the row and not started", async () => {
 		await moved();
 		stuckToo();

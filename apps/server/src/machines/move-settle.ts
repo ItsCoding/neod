@@ -428,7 +428,7 @@ async function letGo(
 	row: OriginalRow,
 	lost: BoxId | null,
 ): Promise<void> {
-	if (row.state !== "kept" && row.toBox !== lost) {
+	if (!moveOver(row) && row.toBox !== lost) {
 		const env = quick(envFull);
 		try {
 			if (await machineThere(env, env.to, row)) {
@@ -472,13 +472,22 @@ async function letGo(
 }
 
 /**
+ * A move that was finished long ago: its original is kept, or is being deleted. Settling it takes no firmware step and leaves the
+ * copy's autostart alone: what the owner changed on the machine since, and what a later restore left there, is not the move's.
+ */
+const moveOver = (row: OriginalRow): boolean =>
+	row.state === "kept" || row.state === "deleting";
+
+/**
  * The copy is the machine: the move is closed and the original stays kept. The copy's UEFI and TPM state is finished first: the row
  * owns the files a commit kept until they are settled, so a move whose state could not be finished is not closed (nothing changes, the
  * owner is told why and tries again).
  */
 async function closeMove(env: MoveEnv, row: OriginalRow): Promise<void> {
-	// finished before: what the owner changed on the machine since (its autostart, say) is not the move's
-	if (row.state === "kept") return;
+	if (moveOver(row)) {
+		if (row.state !== "kept") env.originals.update(row.uuid, { state: "kept" });
+		return;
+	}
 	try {
 		await finishMove(env, row);
 	} catch (error) {
