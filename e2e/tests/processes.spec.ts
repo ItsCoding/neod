@@ -229,9 +229,10 @@ test.describe("the history", () => {
 		await expect(
 			part.getByRole("button", { name: "Last 24 hours" }),
 		).toHaveAttribute("aria-pressed", "true");
+		// the mock history has 40 minutes of this morning missing: the day is not spoken of as a whole
 		await expect(
 			part.getByText(
-				/^From .+ this server read .+ from and wrote .+ to the NAS\./,
+				/^In what was recorded from .+, this server read .+ from and wrote .+ to the NAS\./,
 			),
 		).toBeVisible();
 
