@@ -55,7 +55,7 @@ function remote(name = "box-2") {
 function memoryStore() {
 	const rows = new Map<
 		string,
-		{ lists: Partial<DockerLists>; seenAt: number }
+		NonNullable<ReturnType<OfflineDockerLists["load"]>>
 	>();
 	const store: OfflineDockerLists = {
 		load: (box) => structuredClone(rows.get(box) ?? null),
@@ -169,6 +169,34 @@ describe("with a second box", () => {
 		expect(
 			(await boxed.images()).filter((i) => i.box === BOX && i.offline),
 		).toHaveLength(2);
+	});
+
+	test("every list keeps the time it was last seen itself, also over a restart", async () => {
+		let clock = 1000;
+		const { store } = memoryStore();
+		const start = (b: ReturnType<typeof remote>) => {
+			const boxed = createBoxedDocker({
+				local: () => createMockDocker(),
+				offline: store,
+				now: () => clock,
+			});
+			boxed.attach(BOX, b.driver, b.link);
+			return boxed;
+		};
+		const b = remote();
+		const boxed = start(b);
+		await boxed.images();
+		clock = 500_000;
+		await boxed.containers({ all: true });
+		const away = remote();
+		away.set("offline");
+		b.set("offline");
+		for (const again of [boxed, start(away)]) {
+			const images = await again.images();
+			expect(images.find((i) => i.box === BOX)?.seenAt).toBe(1000);
+			const containers = await again.containers({ all: true });
+			expect(containers.find((c) => c.box === BOX)?.seenAt).toBe(500_000);
+		}
 	});
 
 	test("a box that never answered and is away adds nothing and fails nothing", async () => {

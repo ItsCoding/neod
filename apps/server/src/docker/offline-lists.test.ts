@@ -27,11 +27,16 @@ describe("the stored Docker lists of a box", () => {
 			volumes: await docker.volumes(),
 		};
 		expect(store.load(BOX)).toBeNull();
-		store.save(BOX, lists, 4000);
-		expect(store.load(BOX)).toEqual({ lists, seenAt: 4000 });
-		store.save(BOX, { ...lists, containers: [] }, 5000);
+		const seenAt = { containers: 4000, images: 3000, volumes: 2000 };
+		store.save(BOX, lists, seenAt);
+		expect(store.load(BOX)).toEqual({ lists, seenAt });
+		store.save(
+			BOX,
+			{ ...lists, containers: [] },
+			{ ...seenAt, containers: 5000 },
+		);
 		expect(store.load(BOX)?.lists.containers).toEqual([]);
-		expect(store.load(BOX)?.seenAt).toBe(5000);
+		expect(store.load(BOX)?.seenAt).toEqual({ ...seenAt, containers: 5000 });
 		store.forget(BOX);
 		expect(store.load(BOX)).toBeNull();
 	});
@@ -44,11 +49,14 @@ describe("the stored Docker lists of a box", () => {
 			)
 			.run(
 				BOX,
-				JSON.stringify([{ id: "x" }, "nonsense"]),
+				JSON.stringify({ at: 7, rows: [{ id: "x" }, "nonsense"] }),
 				"{not json",
 				JSON.stringify({ name: "x" }),
 				null,
 			);
-		expect(store.load(BOX)).toEqual({ lists: { containers: [] }, seenAt: 1 });
+		expect(store.load(BOX)).toEqual({
+			lists: { containers: [] },
+			seenAt: { containers: 7 },
+		});
 	});
 });

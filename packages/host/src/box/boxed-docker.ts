@@ -16,7 +16,7 @@ import type {
 // and through `OfflineDockerLists`: a box that is away still shows them, marked offline, and nothing offline counts as running.
 // A box never fails a list of the others, and holds it up at most once for the time limit.
 
-/** An entry of a merged list. `seenAt`: when the box last gave a list (null for box 1, and for a box never heard). */
+/** An entry of a merged list. `seenAt`: when the box last gave this list (null for box 1, and for a list never heard). */
 export type Boxed<T> = T & {
 	box: BoxId;
 	offline: boolean;
@@ -32,9 +32,12 @@ export interface DockerLists {
 type Kind = keyof DockerLists;
 const KINDS: readonly Kind[] = ["containers", "images", "volumes", "networks"];
 
+/** When each of the lists was last given: they are asked at different times. */
+export type SeenAt = Partial<Record<keyof DockerLists, number>>;
+
 export interface OfflineDockerLists {
-	load(box: BoxId): { lists: Partial<DockerLists>; seenAt: number } | null;
-	save(box: BoxId, lists: Partial<DockerLists>, seenAt: number): void;
+	load(box: BoxId): { lists: Partial<DockerLists>; seenAt: SeenAt } | null;
+	save(box: BoxId, lists: Partial<DockerLists>, seenAt: SeenAt): void;
 	forget(box: BoxId): void;
 }
 
@@ -101,6 +104,7 @@ interface State {
 	failing: boolean;
 	listing: Promise<void> | null;
 	askedAt: number;
+	seenAt: number | null;
 }
 
 interface Attached {
@@ -108,7 +112,6 @@ interface Attached {
 	link: DockerBoxLink;
 	offLink: () => void;
 	lists: Record<Kind, State>;
-	seenAt: number | null;
 	storedAt: number;
 }
 
@@ -174,10 +177,14 @@ export function createBoxedDocker(o: {
 
 	function store(box: BoxId, entry: Attached): void {
 		const lists: Record<string, unknown[]> = {};
+		const seenAt: SeenAt = {};
 		for (const kind of KINDS)
-			if (entry.lists[kind].known) lists[kind] = entry.lists[kind].last;
+			if (entry.lists[kind].known) {
+				lists[kind] = entry.lists[kind].last;
+				seenAt[kind] = entry.lists[kind].seenAt ?? now();
+			}
 		try {
-			offline?.save(box, lists as Partial<DockerLists>, entry.seenAt ?? now());
+			offline?.save(box, lists as Partial<DockerLists>, seenAt);
 			entry.storedAt = now();
 		} catch {
 			// the stored copy is a convenience: the list itself does not fail with it
@@ -198,7 +205,7 @@ export function createBoxedDocker(o: {
 		state.last = fresh;
 		state.known = true;
 		state.failing = false;
-		entry.seenAt = now();
+		state.seenAt = now();
 		if (!same || now() - entry.storedAt >= STORE_AGAIN_MS) store(box, entry);
 		// an answer that came after the list had gone on without it: the readers ask again
 		if (wasFailing) emit({ type: "resync", box });
@@ -269,7 +276,7 @@ export function createBoxedDocker(o: {
 			...item,
 			box,
 			offline: state.failing,
-			seenAt: entry.seenAt,
+			seenAt: state.seenAt,
 		})) as Boxed<DockerLists[K][number]>[];
 	}
 
@@ -324,7 +331,7 @@ export function createBoxedDocker(o: {
 				...c,
 				box,
 				offline: entry.lists.containers.failing,
-				seenAt: entry.seenAt,
+				seenAt: entry.lists.containers.seenAt,
 			})),
 		);
 		// a kept entry says which box; a new container is only known once the boxes are asked
@@ -402,6 +409,7 @@ export function createBoxedDocker(o: {
 				failing: false,
 				listing: null,
 				askedAt: 0,
+				seenAt: stored?.seenAt[kind] ?? null,
 			});
 			const entry: Attached = {
 				driver,
@@ -413,7 +421,6 @@ export function createBoxedDocker(o: {
 					volumes: state("volumes"),
 					networks: state("networks"),
 				},
-				seenAt: stored?.seenAt ?? null,
 				storedAt: 0,
 			};
 			attached.set(box, entry);
