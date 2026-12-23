@@ -10,6 +10,10 @@ end_s="$(sfdisk -d "$disk" | awk -F'[=,: ]+' '/^\/dev/ { for (i = 1; i <= NF; i+
 total_s="$(blockdev --getsz "$disk")"
 [ "${total_s:-0}" -gt "${end_s:-0}" ] || { fail reserve "no reserve behind the last partition (disk ${total_s:-?} sectors, last partition ends at ${end_s:-?}): $(sfdisk -d "$disk" 2>&1 | tail -n 6 | tr '\n' '|' | cut -c1-500)"; exit 0; }
 off=$(( (end_s + (total_s - end_s) / 2) * 512 ))
-printf 'x %s-reserve y' "$token" | dd of="$disk" bs=1 seek="$off" conv=notrunc oflag=direct status=none
+# buffered and flushed: with oflag=direct a write of one byte is refused ("Invalid argument"), and nothing was planted. What was written is read back.
+printf 'x %s-reserve y' "$token" | dd of="$disk" bs=1 seek="$off" conv=notrunc,fsync status=none ||
+	{ fail reserve "the token could not be written at byte $off of $disk"; exit 0; }
 sync
+back="$(dd if="$disk" bs=1 skip="$off" count=$((${#token} + 12)) status=none | tr -d '\0')"
+case "$back" in *"$token"*) ;; *) fail reserve "the token is not at byte $off of $disk after the write"; exit 0 ;; esac
 pass reserve "token planted at byte $off of $disk ($(((total_s - end_s) / 2048)) MiB reserve behind the last partition)"

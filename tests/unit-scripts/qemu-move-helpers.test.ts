@@ -121,8 +121,9 @@ esac`,
 	});
 });
 
-describe("plant-reserve.sh plants what the leak check looks for (G5: it planted a token of its own)", () => {
-	test("with a token file it writes the file's token, the move's own canary, and prints it nowhere", () => {
+describe("plant-reserve.sh plants what the leak check looks for (G5: it planted a token of its own, and then nothing at all)", () => {
+	// like GNU dd on a disk: O_DIRECT with a block of one byte is refused; `refuse` makes every write fail
+	function plant(refuse = false) {
 		const dir = folder("reserve");
 		const bin = join(dir, "bin");
 		const canary = join(dir, "canary");
@@ -134,13 +135,33 @@ describe("plant-reserve.sh plants what the leak check looks for (G5: it planted 
 			"echo '/dev/nvme0n1p3 : start= 2048, size= 2048, type=x'",
 		);
 		program(bin, "blockdev", "echo 1000000");
-		program(bin, "dd", `cat >"${written}"`);
+		program(
+			bin,
+			"dd",
+			`case " $* " in
+*" of="*)
+	case " $* " in *direct*) echo "dd: error writing: Invalid argument" >&2; exit 1 ;; esac
+	${refuse ? "exit 1" : `cat >"${written}"`} ;;
+*) cat "${written}" 2>/dev/null ;;
+esac`,
+		);
 		program(bin, "sync", "exit 0");
 		const r = guest(
 			readMove("guest/plant-reserve.sh"),
 			["G5", `@${canary}`],
 			bin,
 		);
+		return { r, written };
+	}
+
+	test("a write that fails is a FAIL, never a planted token", () => {
+		const { r } = plant(true);
+		expect(r.stdout).toContain("CHECK FAIL reserve");
+		expect(r.stdout).not.toContain("CHECK PASS");
+	});
+
+	test("with a token file it writes the file's token, the move's own canary, and prints it nowhere", () => {
+		const { r, written } = plant();
 		expect(r.stdout).toContain("CHECK PASS reserve");
 		expect(readFileSync(written, "utf8")).toContain(
 			"neo-move-canary-0123456789abcdef",
