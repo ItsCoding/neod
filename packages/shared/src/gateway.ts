@@ -135,10 +135,22 @@ export const ownerSlotOf = (owner: RouteOwner): string =>
 
 /**
  * Who may use a route: `none` is anyone who reaches the name (within its `access`), `neo` only a live neo session through
- * the Desktop view (the gateway asks neo to authorise every request, websockets included).
+ * the Desktop view (the gateway asks neo to authorise every request, websockets included), `login` a person who signed in
+ * with neod (`app-login`). Everything that is not `none` is protected.
  */
-export const RouteAuth = z.enum(["none", "neo"]);
+export const RouteAuth = z.enum(["none", "neo", "login"]);
 export type RouteAuth = z.infer<typeof RouteAuth>;
+
+/**
+ * What a caller may choose for an address: every input takes this. `login` is refused until the calls that set it safely
+ * exist, so an address that already holds it keeps it. The type stays `RouteAuth`: code hands stored values back.
+ */
+export const RouteAuthChoice = RouteAuth.refine(
+	(auth): boolean => auth !== "login",
+	{
+		message: "Sign-in with neod cannot be chosen here yet",
+	},
+);
 
 const TcpUpstream = z
 	.strictObject({

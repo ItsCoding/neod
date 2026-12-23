@@ -176,7 +176,10 @@ export function AppDialog({
 	const [routed, setRouted] = useState(app ? app.route !== null : true);
 	const [label, setLabel] = useState(app?.route?.label ?? "");
 	const [labelTouched, setLabelTouched] = useState(app?.route != null);
-	const [auth, setAuth] = useState<"neo" | "none">(app?.route?.auth ?? "neo");
+	// everything that is not `none` is protected: an address with `login` starts as desktop-only here, never as open
+	const [auth, setAuth] = useState<"neo" | "none">(
+		app?.route?.auth === "none" ? "none" : "neo",
+	);
 	const [access, setAccess] = useState<SimpleAccess>(
 		app?.route && app.route.access.kind !== "cidrs"
 			? app.route.access.kind

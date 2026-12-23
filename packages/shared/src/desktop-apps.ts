@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { IconRef, PLAIN_TEXT } from "./desktop-prefs.js";
-import { GatewayLabel, RouteAccess, RouteAuth } from "./gateway.js";
+import {
+	GatewayLabel,
+	RouteAccess,
+	RouteAuth,
+	RouteAuthChoice,
+} from "./gateway.js";
 import { StackName } from "./stack-names.js";
 import { EpochMs } from "./terminal.js";
 
@@ -48,7 +53,7 @@ export const DesktopAppUrl = z
 /** The route a LAN app gets (9.11): its name under the zone, who may open it, and how to talk to the device. */
 export const DesktopAppRouteInput = z.strictObject({
 	label: GatewayLabel,
-	auth: RouteAuth,
+	auth: RouteAuthChoice,
 	access: RouteAccess,
 	/** Accept a self-signed certificate of an https device. */
 	tlsInsecure: z.boolean(),

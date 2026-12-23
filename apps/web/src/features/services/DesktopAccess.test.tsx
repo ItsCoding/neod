@@ -1,6 +1,7 @@
 import type { ServiceApp } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { OpenServiceProvider } from "@/lib/open-service";
@@ -28,7 +29,7 @@ vi.mock("@/lib/trpc", () => ({
 	},
 }));
 
-const route = (auth: "none" | "neo"): ServiceApp => ({
+const route = (auth: ServiceApp["auth"]): ServiceApp => ({
 	routeId: "aaaaaaaaaaaa",
 	label: "wiki",
 	title: "wiki",
@@ -42,7 +43,7 @@ const route = (auth: "none" | "neo"): ServiceApp => ({
 const ROUTE = "aaaaaaaaaaaa";
 
 /** What the server stores, as the list reports it. */
-let stored: "none" | "neo";
+let stored: ServiceApp["auth"];
 
 function renderAccess(
 	ui = <DesktopAccess routeId={ROUTE} scope="internal address" />,
@@ -74,6 +75,18 @@ beforeEach(() => {
 });
 
 describe("DesktopAccess", () => {
+	it("shows an address that asks for sign-in with neod as protected, and changes nothing of it", async () => {
+		stored = "login";
+		renderAccess();
+		const control = (await toggle()) as HTMLInputElement;
+		expect(control.checked).toBe(true);
+		expect(control.disabled).toBe(true);
+		expect(screen.getByText(/asks for sign-in with neod/)).toBeTruthy();
+		// as in a browser: a disabled switch takes no click
+		await userEvent.setup().click(control);
+		expect(mocks.setAuth).not.toHaveBeenCalled();
+	});
+
 	it("is absent where the desktop services are off or the owner has no route", async () => {
 		mocks.features.mockResolvedValue(["docker"]);
 		const { container, unmount } = renderAccess();
