@@ -2,6 +2,7 @@ import type { JobView, Machine, OriginalView } from "@neo/shared";
 import { type ReactNode, useState } from "react";
 import type { MenuItem } from "@/components/ui/menu";
 import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
+import { useMachines } from "@/features/machines/useMachines";
 import { whyNot } from "@/features/settings/boxes/labels";
 import "@/components/box-chip.css";
 import "./move.css";
@@ -21,6 +22,7 @@ type Open =
  */
 export function useMoves() {
 	const boxes = useMachineBoxes();
+	const { machines } = useMachines();
 	const originals = useOriginals(boxes.multi);
 	const [open, setOpen] = useState<Open | null>(null);
 	const close = () => setOpen(null);
@@ -91,6 +93,10 @@ export function useMoves() {
 			const reason = box ? whyNot(box, local) : undefined;
 			if (reason) return { items: [], reason };
 		}
+		// the moved machine was deleted: the original is all there is, and the server keeps it
+		const gone =
+			machines.length > 0 &&
+			!machines.some((m) => m.id === o.uuid && m.box === o.toBox);
 		return {
 			items: [
 				{
@@ -103,8 +109,16 @@ export function useMoves() {
 					label: "Delete the original…",
 					icon: "trash",
 					danger: true,
+					disabled: gone,
 					onSelect: () => remove(o),
 				},
+				...(gone
+					? [
+							{
+								heading: `Not on ${boxName(o.toBox)} any more: this is the only copy`,
+							},
+						]
+					: []),
 			],
 		};
 	}

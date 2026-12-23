@@ -12,7 +12,7 @@ import { useMachines, usePower } from "@/features/machines/useMachines";
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { isJobFinal, useWatchJob } from "@/lib/use-watch-job";
-import { JobSteps } from "./JobSteps";
+import { JobSteps, StepStatus } from "./JobSteps";
 import { blockedReason, canCancel, copyTime, duration } from "./model";
 import { useOriginals } from "./queries";
 
@@ -346,10 +346,26 @@ export function MoveDialog({
 		);
 	} else if (job?.state === "succeeded") {
 		const result = (job.result ?? {}) as Result;
-		const warnings = result.warnings ?? [];
 		const copy = machines.find((m) => m.name === name && m.box === to);
+		const runs = result.started === true || copy?.state === "running";
+		// once it runs after all, that it did not start is not said any more
+		const warnings = (result.warnings ?? []).filter(
+			(w) => !(copy?.state === "running" && w.includes("did not start")),
+		);
 		const didNotStart =
 			warnings.length > 0 && !result.started && copy?.state === "stopped";
+		// the job ticks every step of a move that succeeded, also a start that failed or that nobody asked for
+		const shown =
+			runs || copy?.state !== "stopped"
+				? job
+				: {
+						...job,
+						steps: didNotStart
+							? job.steps.map((s) =>
+									s.label === "Start" ? { ...s, state: "failed" as const } : s,
+								)
+							: job.steps.filter((s) => s.label !== "Start"),
+					};
 		const backedUp = job.steps.some(
 			(s) => s.label === "Back up" && s.state === "done",
 		);
@@ -357,7 +373,7 @@ export function MoveDialog({
 		tone = didNotStart ? "bad" : undefined;
 		title = didNotStart
 			? `${name} did not start on ${toName}`
-			: result.started
+			: runs
 				? `${name} now runs on ${toName}`
 				: `${name} is now on ${toName}`;
 		body = (
@@ -369,7 +385,7 @@ export function MoveDialog({
 				) : warnings.length > 0 ? (
 					<Banner kind="warn">{warnings.join(" ")}</Banner>
 				) : null}
-				<JobSteps job={job} names={names} />
+				<JobSteps job={shown} names={names} />
 				<dl className="mch-mv-sum">
 					<div>
 						<dt>Moved</dt>
@@ -548,6 +564,9 @@ export function MoveDialog({
 			footer={footer}
 		>
 			<div className="mch-mv">
+				{jobId === null ? null : (
+					<StepStatus job={job} ended={isJobFinal(job) ? title : ""} />
+				)}
 				{body}
 				{error ? (
 					<Banner kind="error" title="Not done">

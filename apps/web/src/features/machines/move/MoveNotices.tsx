@@ -58,9 +58,12 @@ export function MoveNotices({
 								: `${job.target} is being moved to ${target}`
 						}
 						action={
-							<Button size="sm" onClick={() => moves.follow(job)}>
-								Show progress
-							</Button>
+							// the row of the original names the two boxes: the dialog waits for it
+							original ? (
+								<Button size="sm" onClick={() => moves.follow(job)}>
+									Show progress
+								</Button>
+							) : undefined
 						}
 					>
 						It cannot be started, changed or deleted until that is done.

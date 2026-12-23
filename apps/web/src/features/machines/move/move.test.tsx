@@ -618,3 +618,147 @@ describe("after neod was restarted in the middle", () => {
 		).toBeTruthy();
 	});
 });
+
+describe("what the dialogs say about the states of a move", () => {
+	const PROGRESS = { name: "Progress" };
+	const offCopy = machine({ ...DEBIAN, box: SECOND.id, state: "stopped" });
+	const notStarted = `${DEBIAN.name} was moved but did not start on box-2: boom. The original is kept: you can go back`;
+
+	async function startedMove() {
+		renderPage();
+		const { u, dialog } = await openMove();
+		await within(dialog).findByRole("list", { name: "Checks" });
+		await u.click(
+			within(dialog).getByRole("button", { name: `Move ${DEBIAN.name}` }),
+		);
+		await waitFor(() => expect(mocks.watchJob).toHaveBeenCalled());
+		return { u, dialog };
+	}
+	const succeeded = (result: Record<string, unknown>) =>
+		push(
+			jobView({
+				state: "succeeded",
+				message: "",
+				steps: jobView().steps.map((s) => ({ ...s, state: "done" as const })),
+				result,
+			}),
+		);
+	const announced = (title: string) =>
+		waitFor(() =>
+			expect(screen.getAllByRole("status").map((s) => s.textContent)).toContain(
+				title,
+			),
+		);
+
+	it("a cancelled move that is not taken back yet says so", async () => {
+		const { dialog } = await startedMove();
+		mocks.originals.mockResolvedValue([original({ state: "undoing" })]);
+		push(jobView({ state: "cancelled", message: "Cancelled" }));
+		expect(
+			await within(dialog).findByText("neod is still taking it back"),
+		).toBeTruthy();
+		expect(dialog.textContent).not.toContain("Nothing changed");
+	});
+
+	it("a machine that did not start is said so, and its last step is not ticked", async () => {
+		const { dialog } = await startedMove();
+		mocks.list.mockResolvedValue([offCopy, haos]);
+		mocks.originals.mockResolvedValue([original()]);
+		succeeded({ started: false, warnings: [notStarted] });
+		const title = `${DEBIAN.name} did not start on box-2`;
+		expect(await screen.findByRole("dialog", { name: title })).toBeTruthy();
+		expect(
+			within(within(dialog).getByRole("list", PROGRESS)).getByText("Failed:"),
+		).toBeTruthy();
+		await announced(title);
+	});
+
+	it("once it runs after all, the warning that it did not start is gone", async () => {
+		await startedMove();
+		mocks.list.mockResolvedValue([moved, haos]);
+		mocks.originals.mockResolvedValue([original()]);
+		succeeded({ started: false, warnings: [notStarted] });
+		const dialog = await screen.findByRole("dialog", {
+			name: `${DEBIAN.name} now runs on box-2`,
+		});
+		expect(dialog.textContent).not.toContain("did not start");
+	});
+
+	it("a machine that was off has no Start step", async () => {
+		mocks.list.mockResolvedValue([
+			machine({ ...debian, state: "stopped" }),
+			haos,
+		]);
+		const { dialog } = await startedMove();
+		mocks.list.mockResolvedValue([offCopy, haos]);
+		mocks.originals.mockResolvedValue([original()]);
+		succeeded({ started: false });
+		expect(
+			await screen.findByRole("dialog", {
+				name: `${DEBIAN.name} is now on box-2`,
+			}),
+		).toBeTruthy();
+		await waitFor(() =>
+			expect(
+				within(dialog).getByRole("list", PROGRESS).textContent,
+			).not.toContain("Start"),
+		);
+	});
+
+	it("an original whose copy is gone cannot be deleted, and going back deletes nothing", async () => {
+		mocks.list.mockResolvedValue([haos]);
+		mocks.originals.mockResolvedValue([original()]);
+		renderPage();
+		const u = user();
+		const actions = await screen.findByRole("button", {
+			name: `Actions for the original of ${DEBIAN.name}`,
+		});
+		await u.click(actions);
+		const remove = await screen.findByRole("menuitem", {
+			name: "Delete the original…",
+		});
+		expect(remove.getAttribute("aria-disabled") ?? remove.outerHTML).toMatch(
+			/true|disabled/,
+		);
+		expect(
+			screen.getByText(`Not on box-2 any more: this is the only copy`),
+		).toBeTruthy();
+		await u.click(
+			screen.getByRole("menuitem", { name: "Go back to neo-host…" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain("is not on box-2 any more");
+		expect(dialog.textContent).not.toContain("deletes the copy");
+		expect(
+			within(dialog).getByRole("button", { name: "Bring the original back" }),
+		).toBeTruthy();
+	});
+
+	it("an original cannot be worked on while a box is away", async () => {
+		mocks.boxes.mockResolvedValue([
+			LOCAL,
+			{ ...SECOND, link: "offline" as const },
+		]);
+		mocks.list.mockResolvedValue([{ ...moved, offline: true }, haos]);
+		mocks.originals.mockResolvedValue([original()]);
+		renderPage();
+		const actions = await screen.findByRole("button", {
+			name: `Actions for the original of ${DEBIAN.name}`,
+		});
+		await waitFor(() =>
+			expect(actions.getAttribute("aria-disabled")).toBe("true"),
+		);
+	});
+
+	it("offers no progress of a way back before it is known where it goes", async () => {
+		mocks.originals.mockReturnValue(new Promise(() => {}));
+		mocks.jobs.mockResolvedValue([
+			jobView({ id: "job-back-1", kind: "machine.moveback" }),
+		]);
+		renderPage();
+		expect(
+			await screen.findByText(`${DEBIAN.name} is going back to the other box`),
+		).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Show progress" })).toBeNull();
+	});
+});

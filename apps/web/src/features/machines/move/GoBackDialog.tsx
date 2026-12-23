@@ -9,7 +9,7 @@ import { useMachines, usePower } from "@/features/machines/useMachines";
 import { errorText, isConfirmCancelled } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { isJobFinal, useWatchJob } from "@/lib/use-watch-job";
-import { JobSteps } from "./JobSteps";
+import { JobSteps, StepStatus } from "./JobSteps";
 import { useOriginals } from "./queries";
 
 /**
@@ -67,6 +67,10 @@ export function GoBackDialog({
 		}
 	}
 
+	// the moved machine was deleted meanwhile: there is no copy to delete or to shut down
+	const copyGone =
+		machines.length > 0 &&
+		!machines.some((m) => m.name === name && m.box === to);
 	const final = isJobFinal(job);
 	const done = job?.state === "succeeded";
 	const restarted = job?.state === "interrupted";
@@ -120,7 +124,9 @@ export function GoBackDialog({
 							loading={busy}
 							onClick={() => void goBack()}
 						>
-							Delete the copy and go back
+							{copyGone
+								? "Bring the original back"
+								: "Delete the copy and go back"}
 						</Button>
 					</>
 				) : (
@@ -140,16 +146,18 @@ export function GoBackDialog({
 			}
 		>
 			<div className="mch-mv">
+				{jobId === null ? null : (
+					<StepStatus job={job} ended={final ? title : ""} />
+				)}
 				{jobId === null ? (
 					<>
 						<Banner
 							kind="warn"
 							title="Everything written since the move is lost"
 						>
-							This deletes the copy of {name} on {toName} and brings the
-							original on {fromName} back, as it was when you moved it. If{" "}
-							{name} runs now, it is shut down first and the original is
-							started.
+							{copyGone
+								? `${name} is not on ${toName} any more. This brings the original on ${fromName} back, as it was when you moved it.`
+								: `This deletes the copy of ${name} on ${toName} and brings the original on ${fromName} back, as it was when you moved it. If ${name} runs now, it is shut down first and the original is started.`}
 						</Banner>
 					</>
 				) : (
