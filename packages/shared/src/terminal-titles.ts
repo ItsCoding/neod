@@ -12,6 +12,7 @@ export type TitledSession = Pick<
 	| "state"
 	| "named"
 	| "repo"
+	| "number"
 >;
 
 export interface SessionTitle {
@@ -60,22 +61,28 @@ function isAutomatic(session: TitledSession, label: string | undefined) {
 	);
 }
 
+/** "base", or "base n" from the second on: the first such name from `from` on that is not in `taken`. */
+function numbered(base: string, from: number, taken: ReadonlySet<string>) {
+	let n = from;
+	let name = n > 1 ? `${base} ${n}` : base;
+	while (taken.has(name)) name = `${base} ${++n}`;
+	return name;
+}
+
 /**
- * The titles of `sessions` (all of them, so a number stays with its session wherever it is shown). A name the owner gave
- * stays; else a running program names the session, else its machine. `ids`: the sessions that stand side by side (the open
- * tabs); only among those is the machine added to a title that is not the only one.
+ * The titles of `sessions` (all of them: whether a program's title needs its number is a question about the others). A name
+ * the owner gave stays; else a running program names the session, else its machine. A number is the session's own
+ * (`TerminalSession.number`), so nothing another session does moves a name. `ids`: the sessions that stand side by side (the
+ * open tabs); only among those is the machine added to a title that is not the only one.
  */
 export function sessionTitles(
 	sessions: readonly TitledSession[],
 	labelOf: (target: string) => string | undefined,
 	ids?: Iterable<string>,
 ): Map<string, SessionTitle> {
-	// running ones take the low numbers, then by age
+	// by age, not by state: of two alike titles the older keeps the plain one, ended or not
 	const ordered = [...sessions].sort(
-		(a, b) =>
-			Number(a.state === "ended") - Number(b.state === "ended") ||
-			a.createdAt - b.createdAt ||
-			a.id.localeCompare(b.id),
+		(a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id),
 	);
 	const entries = ordered.map((session) => {
 		const label = labelOf(session.target);
@@ -83,27 +90,34 @@ export function sessionTitles(
 		const program = owned ? undefined : running(session);
 		return { session, label, owned, program };
 	});
-	const taken = new Set(
+	const owners = new Set(
 		entries.filter((e) => e.owned).map((e) => e.session.name),
 	);
-	const counts = new Map<string, number>();
+	// the same program in the same folder on the same machine
+	const programs = new Map<string, number>();
+	const keyOf = (target: string, program: string) => `${target}\n${program}`;
+	for (const { session, program } of entries)
+		if (program) {
+			const key = keyOf(session.target, program);
+			programs.set(key, (programs.get(key) ?? 0) + 1);
+		}
 	const named = entries.map(({ session, label, owned, program }) => {
 		const base = owned ? undefined : (program ?? label);
-		if (base === undefined) return { session, label, name: session.name };
-		// shells are alike by what they are called; the same program in the same folder only on the same machine
-		const key = program ? `${session.target}\n${base}` : base;
-		let n = counts.get(key) ?? 0;
-		let name: string;
-		do {
-			n += 1;
-			name = n === 1 ? base : `${base} ${n}`;
-		} while (taken.has(name));
-		counts.set(key, n);
+		if (base === undefined)
+			return { session, label, owned, name: session.name };
+		// a waiting shell always says its number, a program only beside another one like it
+		const own =
+			!program || (programs.get(keyOf(session.target, program)) ?? 0) > 1
+				? (session.number ?? 1)
+				: 1;
 		return {
 			session,
 			label,
-			name,
+			owned,
+			// what the owner called a session is not taken by an automatic name
+			name: numbered(base, own, owners),
 			...(program && label ? { subtitle: label } : {}),
+			...(program ? {} : { shell: base }),
 		};
 	});
 
@@ -111,14 +125,22 @@ export function sessionTitles(
 	const beside = named.filter((e) => !side || side.has(e.session.id));
 	const alike = new Map<string, number>();
 	for (const { name } of beside) alike.set(name, (alike.get(name) ?? 0) + 1);
-	const used = new Map<string, number>();
+	const isAlike = (e: { name: string }) => (alike.get(e.name) ?? 0) > 1;
+	const taken = new Set(beside.filter((e) => !isAlike(e)).map((e) => e.name));
 	const full = new Map<string, string>();
-	for (const { session, label, name } of beside) {
-		if ((alike.get(name) ?? 0) < 2 || !label) continue;
-		const long = `${name} · ${label}`;
-		const n = (used.get(long) ?? 0) + 1;
-		used.set(long, n);
-		full.set(session.id, n === 1 ? long : `${long} ${n}`);
+	// the owner's names come first: they keep the plain form
+	for (const e of beside
+		.filter(isAlike)
+		.sort((a, b) => Number(b.owned) - Number(a.owned))) {
+		// a shell's title is the machine already; another number tells it apart
+		const long =
+			e.shell || !e.label || e.name === e.label
+				? (e.shell ?? e.name)
+				: `${e.name} · ${e.label}`;
+		const from = e.shell ? (e.session.number ?? 1) : 1;
+		const title = numbered(long, from, taken);
+		taken.add(title);
+		full.set(e.session.id, title);
 	}
 	return new Map(
 		named.map(({ session, name, subtitle }) => [

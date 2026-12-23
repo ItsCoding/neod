@@ -182,6 +182,7 @@ describe("create, rename, kill", () => {
 			lastActivityAt: 1_000_000,
 			paneCommand: "bash",
 			named: false,
+			number: 1,
 			scrollbackLines: 5000,
 			state: "running",
 			controller: null,
@@ -842,6 +843,70 @@ describe("what a session is titled by", () => {
 		only(t).repo = null;
 		await t.registry.reconcile();
 		expect(repo()).toBeUndefined();
+	});
+
+	test("a session gets the smallest number no live session of its target has, and keeps it", async () => {
+		const t = setup();
+		const a = await t.registry.create({ target: "host" });
+		const b = await t.registry.create({ target: "host" });
+		const elsewhere = await t.registry.create({ target: "0123456789ab" });
+		expect([a.number, b.number, elsewhere.number]).toEqual([1, 2, 1]);
+		await t.registry.kill(a.id);
+		expect(t.registry.title(b.id)?.name).toBe("This host 2");
+		expect((await t.registry.create({ target: "host" })).number).toBe(1);
+		await t.registry.reconcile();
+		expect(t.registry.get(a.id)?.number).toBe(1);
+		expect(t.registry.get(b.id)?.number).toBe(2);
+	});
+
+	test("adopted sessions are numbered oldest first", async () => {
+		const t = setup();
+		for (const [name, createdAt] of [
+			["newer", 900],
+			["older", 700],
+		] as const)
+			t.remote.push({
+				id: null,
+				name,
+				createdAt,
+				attachedClients: 0,
+				paneCommand: "bash",
+				cwd: "/home/user",
+			});
+		await t.registry.reconcile();
+		expect(t.registry.list().map((s) => [s.name, s.number])).toEqual([
+			["older", 1],
+			["newer", 2],
+		]);
+	});
+
+	test("rows from before get their numbers when they are next listed, oldest first", async () => {
+		const t = setup();
+		const insert = t.db.$client.prepare(
+			`insert into terminal_session (id, name, target, user, cwd, created_at, last_activity_at, scrollback_lines, pane_command)
+			 values (?, ?, 'host', 'user', '/home/user', ?, 1, 5000, 'bash')`,
+		);
+		for (const [id, createdAt] of [
+			["newer00000", 200],
+			["older00000", 100],
+			["gone000000", 50],
+		] as const) {
+			insert.run(id, id, createdAt);
+			if (id !== "gone000000")
+				t.remote.push({
+					id,
+					name: `neo-${id}`,
+					createdAt,
+					attachedClients: 0,
+					paneCommand: "bash",
+					cwd: "/home/user",
+				});
+		}
+		expect(t.registry.get("newer00000")).not.toHaveProperty("number");
+		await t.registry.reconcile();
+		expect(t.registry.get("older00000")?.number).toBe(1);
+		expect(t.registry.get("newer00000")?.number).toBe(2);
+		expect(t.registry.get("gone000000")).not.toHaveProperty("number");
 	});
 
 	test("the title for a push says program, repository and, among alike, the machine", async () => {

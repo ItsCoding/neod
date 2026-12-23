@@ -114,6 +114,8 @@ export const TerminalSession = z.object({
 	named: z.boolean().optional(),
 	/** The Git repository around `cwd`, by its folder's name, when the listing found one. */
 	repo: z.string().optional(),
+	/** Which of its target's sessions this is: given once, when neod first has the session, and kept. It tells alike titles apart. */
+	number: z.number().int().positive().optional(),
 	scrollbackLines: z.number().int().positive(),
 	state: z.enum(["running", "ended"]),
 	controller: Attachment.nullable(),

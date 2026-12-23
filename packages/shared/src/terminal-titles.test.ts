@@ -80,14 +80,20 @@ describe("sessionTitles", () => {
 	});
 
 	it("judges a session from before the flag by its name", () => {
-		const old = (id: string, name: string) =>
-			s(id, { name, named: undefined, paneCommand: "vim", repo: "site" });
+		const old = (id: string, name: string, number: number) =>
+			s(id, {
+				name,
+				number,
+				named: undefined,
+				paneCommand: "vim",
+				repo: "site",
+			});
 		const all = titles([
-			old("aaaaaaaaaa", "Session aaaa"),
-			old("bbbbbbbbbb", "claude-code"),
-			old("cccccccccc", "claude-code 2"),
-			old("dddddddddd", "build box"),
-			old("eeeeeeeeee", "claude-code two"),
+			old("aaaaaaaaaa", "Session aaaa", 1),
+			old("bbbbbbbbbb", "claude-code", 2),
+			old("cccccccccc", "claude-code 2", 3),
+			old("dddddddddd", "build box", 4),
+			old("eeeeeeeeee", "claude-code two", 5),
 		]);
 		expect(all.get("aaaaaaaaaa")?.name).toBe("vim · site");
 		expect(all.get("bbbbbbbbbb")?.name).toBe("vim · site 2");
@@ -105,17 +111,75 @@ describe("sessionTitles", () => {
 		).toBe("web-02");
 	});
 
-	it("numbers shells that are alike, the oldest running one first", () => {
+	it("gives a waiting shell its own number, from the second on", () => {
 		const all = titles([
-			s("aaaaaaaaaa", { state: "ended", createdAt: 1 }),
-			s("bbbbbbbbbb", { createdAt: 3 }),
-			s("cccccccccc", { createdAt: 2 }),
-			s("dddddddddd", { name: "claude-code 2", named: true }),
+			s("aaaaaaaaaa", { number: 1 }),
+			s("bbbbbbbbbb", { number: 3 }),
 		]);
-		expect(all.get("cccccccccc")?.name).toBe("claude-code");
-		// "claude-code 2" is the owner's
+		expect(all.get("aaaaaaaaaa")?.name).toBe("claude-code");
 		expect(all.get("bbbbbbbbbb")?.name).toBe("claude-code 3");
-		expect(all.get("aaaaaaaaaa")?.name).toBe("claude-code 4");
+	});
+
+	// the owner tells tabs, questions and pushes apart by these names
+	it("never moves a name to another session", () => {
+		const b = s("bbbbbbbbbb", { number: 2, createdAt: 2 });
+		const a = (over: Partial<TitledSession>) =>
+			s("aaaaaaaaaa", { number: 1, createdAt: 1, ...over });
+		for (const [first, name] of [
+			[a({}), "claude-code"],
+			[a({ state: "ended" }), "claude-code"],
+			[a({ paneCommand: "npm" }), "npm · user"],
+			[a({}), "claude-code"],
+		] as const) {
+			const all = titles([first, b]);
+			expect(all.get("aaaaaaaaaa")?.name).toBe(name);
+			expect(all.get("bbbbbbbbbb")?.name).toBe("claude-code 2");
+		}
+	});
+
+	it("says a program's number only beside the same title on the same machine", () => {
+		const npm = (id: string, number: number, over = {}) =>
+			s(id, { number, paneCommand: "npm", repo: "site", ...over });
+		expect(titles([npm("aaaaaaaaaa", 3)]).get("aaaaaaaaaa")?.name).toBe(
+			"npm · site",
+		);
+		const all = titles([
+			npm("aaaaaaaaaa", 1),
+			npm("bbbbbbbbbb", 3),
+			npm("cccccccccc", 4, { target: "dev-box" }),
+		]);
+		expect([...all.values()].map((t) => t.name)).toEqual([
+			"npm · site",
+			"npm · site 3",
+			"npm · site",
+		]);
+	});
+
+	// a number is free again once its session has ended
+	it("tells a new session from an ended one that had its number, without renaming the older", () => {
+		const all = titles([
+			s("aaaaaaaaaa", { number: 1, state: "ended" }),
+			s("bbbbbbbbbb", { number: 1 }),
+			s("cccccccccc", { number: 2 }),
+		]);
+		expect([...all.values()].map((t) => t.full)).toEqual([
+			"claude-code",
+			"claude-code 3",
+			"claude-code 2",
+		]);
+	});
+
+	it("leaves the plain name to the owner's session", () => {
+		const all = titles([
+			s("aaaaaaaaaa", { number: 1 }),
+			s("bbbbbbbbbb", { number: 2, name: "claude-code", named: true }),
+			s("cccccccccc", { number: 3, name: "claude-code 4", named: true }),
+			s("dddddddddd", { number: 4 }),
+		]);
+		expect(all.get("bbbbbbbbbb")?.full).toBe("claude-code");
+		expect(all.get("aaaaaaaaaa")?.full).toBe("claude-code 2");
+		expect(all.get("cccccccccc")?.name).toBe("claude-code 4");
+		expect(all.get("dddddddddd")?.name).toBe("claude-code 5");
 	});
 
 	it("adds the machine to two titles alike among those shown, and only to those", () => {

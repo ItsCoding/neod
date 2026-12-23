@@ -171,6 +171,7 @@ function toSession(row: SessionRow, rows: AttachmentRow[]): TerminalSession {
 		paneCommand: row.paneCommand?.slice(0, 128) ?? null,
 		...(row.named === null ? {} : { named: row.named }),
 		...(row.repo ? { repo: row.repo.slice(0, 128) } : {}),
+		...(row.number === null ? {} : { number: row.number }),
 		scrollbackLines: row.scrollbackLines,
 		state: row.state,
 		controller: controller ? toAttachment(controller) : null,
@@ -426,6 +427,7 @@ export class TerminalRegistry {
 					// a name sent without saying who chose it is judged by what it says (`sessionTitles`)
 					named: input.named ? true : input.name === undefined ? false : null,
 					repo: remote?.repo ?? null,
+					number: this.#freeNumber(input.target),
 					scrollbackLines: this.#scrollbackLines(),
 				})
 				.run();
@@ -440,6 +442,26 @@ export class TerminalRegistry {
 		}
 		this.#changed();
 		return this.#require(id);
+	}
+
+	/** The smallest number no running session of the target has. */
+	#freeNumber(target: string): number {
+		const taken = new Set(
+			this.#db
+				.select({ number: terminalSession.number })
+				.from(terminalSession)
+				.where(
+					and(
+						eq(terminalSession.target, target),
+						eq(terminalSession.state, "running"),
+					),
+				)
+				.all()
+				.map((row) => row.number),
+		);
+		let number = 1;
+		while (taken.has(number)) number += 1;
+		return number;
 	}
 
 	/**
@@ -1065,7 +1087,10 @@ export class TerminalRegistry {
 		const remote = await this.#driver.list(forDriver(target));
 		let changed = false;
 		const present = new Set<string>();
-		for (const r of remote) {
+		// oldest first: the sessions that get their number now are numbered in the order they were made
+		const age = (r: RemoteSession) =>
+			(r.id === null ? undefined : known.get(r.id)?.createdAt) ?? r.createdAt;
+		for (const r of [...remote].sort((a, b) => age(a) - age(b))) {
 			if (r.id !== null) present.add(r.id);
 			changed = (await this.#reconcileOne(r, known, target, asked)) || changed;
 		}
@@ -1144,8 +1169,11 @@ export class TerminalRegistry {
 			// a listing that could not look at the folder leaves what was seen there
 			const repo =
 				r.repo !== undefined ? r.repo : row.cwd === r.cwd ? row.repo : null;
+			// a session from before the numbers gets one now, and keeps what it has
+			const number = row.number ?? this.#freeNumber(target);
 			if (
 				!back &&
+				row.number !== null &&
 				row.cwd === r.cwd &&
 				row.paneCommand === r.paneCommand &&
 				row.repo === repo
@@ -1157,6 +1185,7 @@ export class TerminalRegistry {
 					cwd: r.cwd,
 					paneCommand: r.paneCommand,
 					repo,
+					number,
 					state: "running",
 				})
 				.where(eq(terminalSession.id, row.id))
@@ -1198,6 +1227,7 @@ export class TerminalRegistry {
 				// a name its owner gave it in tmux
 				named: r.id === null,
 				repo: r.repo ?? null,
+				number: this.#freeNumber(target),
 				target,
 				user: this.#userFor(target) ?? this.#user,
 				cwd: r.cwd,

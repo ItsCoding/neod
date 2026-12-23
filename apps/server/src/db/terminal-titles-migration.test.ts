@@ -14,7 +14,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "./migrate.js";
 import { openDb } from "./open.js";
 
-// Migration 0093: whether the owner named a terminal session, and the Git repository around its folder.
+// Migration 0093: whether the owner named a terminal session, the Git repository around its folder and the session’s number.
 // Found by tag, so a renumber changes the file name and the journal only.
 const drizzleDir = fileURLToPath(new URL("../../drizzle", import.meta.url));
 const journal = JSON.parse(
@@ -66,9 +66,9 @@ describe("migration terminal_titles", () => {
 			.run();
 		runMigrations(db);
 		runMigrations(db);
-		// NULL: a session from before, whose name says whether the owner gave it
+		// NULL: a session from before, its name says who gave it, its number comes with the next listing
 		expect(
-			db.$client.prepare("select name, named, repo from terminal_session").all(),
-		).toEqual([{ name: "build", named: null, repo: null }]);
+			db.$client.prepare("select name, named, repo, number from terminal_session").all(),
+		).toEqual([{ name: "build", named: null, repo: null, number: null }]);
 	});
 });

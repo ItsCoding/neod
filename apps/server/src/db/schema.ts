@@ -301,6 +301,8 @@ export const terminalSession = sqliteTable("terminal_session", {
 	named: integer("named", { mode: "boolean" }),
 	/** The repository around `cwd`, as the last listing found it. */
 	repo: text("repo"),
+	/** Which of its target's sessions this is, to tell alike titles apart; NULL: from before, until it is listed (0093). */
+	number: integer("number"),
 	scrollbackLines: integer("scrollback_lines").notNull(),
 	state: text("state", { enum: ["running", "ended"] })
 		.notNull()
