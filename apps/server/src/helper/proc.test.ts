@@ -469,6 +469,25 @@ describe("what is listed and what is opened", () => {
 	});
 });
 
+describe("the number of processors", () => {
+	// Node's os.cpus() reads the frequency files of every processor under /sys on each call
+	test("is read once when the helper starts, however often a look is taken", async () => {
+		let reads = 0;
+		const { sample, top, tick } = make([{ pid: 1, comm: "systemd" }], {
+			cpuCount: () => {
+				reads += 1;
+				return 4;
+			},
+		});
+		expect((await sample({ describe: [] })).cpuCount).toBe(4);
+		tick(60_000);
+		expect((await sample({ describe: [] })).cpuCount).toBe(4);
+		expect((await top({ sort: "cpu", limit: 5 })).cpuCount).toBe(4);
+		expect((await top({ sort: "cpu", limit: 5 })).cpuCount).toBe(4);
+		expect(reads).toBe(1);
+	});
+});
+
 describe("proc.sample counters", () => {
 	test("every process with its parent, faults, CPU time, memory and the two byte counters", async () => {
 		writeFileSync(join(root, "proc", "meminfo"), "MemTotal: 1000 kB\n");

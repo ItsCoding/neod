@@ -362,6 +362,8 @@ type Look = Omit<ProcSampleResult, "details">;
 export function createProcModule(
 	deps: ProcDeps,
 ): OpsModule & { ops: Pick<Handlers, "proc.top" | "proc.sample"> } {
+	// once, when the helper starts: os.cpus() reads the frequency files of every processor under /sys on each call
+	const cpuCount = Math.max(1, deps.cpuCount());
 	const usersByUid = async (): Promise<Map<number, string>> => {
 		const raw = await readBounded(deps.passwdFile, deps.limits.procPasswdBytes);
 		return parsePasswd(raw?.toString("utf8") ?? "");
@@ -431,7 +433,7 @@ export function createProcModule(
 		return {
 			sampledAt: deps.now(),
 			monotonicMs: Math.round(started),
-			cpuCount: Math.max(1, deps.cpuCount()),
+			cpuCount,
 			memTotalBytes: await memTotalOf(deps),
 			totalProcesses: processes.length,
 			truncated,
@@ -584,7 +586,7 @@ export function createProcModule(
 			sort: args.sort,
 			sampledAt: deps.now(),
 			windowMs: Math.round(windowMs),
-			cpuCount: Math.max(1, deps.cpuCount()),
+			cpuCount,
 			memTotalBytes: await memTotalOf(deps),
 			totalProcesses: second.size,
 			truncated,
