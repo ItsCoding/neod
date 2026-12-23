@@ -515,10 +515,12 @@ export class TerminalRegistry {
 				(await this.#driver.targets?.().catch(() => []))?.find(
 					(t) => t.id === session.target,
 				)?.label ?? session.target;
-			// such a server does answer
+			// such a server does answer; one with a refused password was not asked
 			const why = isTmuxMissing(error)
 				? `tmux was not found on ${machine}`
-				: `${machine} did not answer`;
+				: this.#serverBlocked(session.target)
+					? `neod does not sign in to ${machine} while its saved password is refused`
+					: `${machine} did not answer`;
 			throw new TerminalError(
 				"UNREACHABLE",
 				`${why}, so the session could not be killed; it may still be running there`,

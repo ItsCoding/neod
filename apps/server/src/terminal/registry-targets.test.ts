@@ -90,7 +90,12 @@ function rig() {
 	let n = 0;
 	let now = 1_000_000;
 	const errors: unknown[] = [];
-	const make = (more: { noteListed?: (t: string, e?: unknown) => void } = {}) =>
+	const make = (
+		more: {
+			noteListed?: (t: string, e?: unknown) => void;
+			serverBlocked?: (t: string) => boolean;
+		} = {},
+	) =>
 		new TerminalRegistry({
 			db,
 			driver,
@@ -618,6 +623,18 @@ describe("saved servers, one asked alone and the wait between tries", () => {
 		t.advance(1_000);
 		return { t, onA, onB };
 	};
+
+	// neod did not ask such a server, so it must not say that the server did not answer
+	test("a kill on a server with a refused password says that neod does not sign in there", async () => {
+		const { t, onA } = await two();
+		const registry = t.restart({ serverBlocked: (target) => target === A });
+		t.down.add(A);
+		await expect(registry.kill(onA.id)).rejects.toMatchObject({
+			code: "UNREACHABLE",
+			message: `neod does not sign in to ${A} while its saved password is refused, so the session could not be killed; it may still be running there`,
+		});
+		expect(registry.get(onA.id)?.state).toBe("running");
+	});
 
 	// a tab whose shell ended is told only after its server was asked: the others, dead ones too, must not hold it up
 	test("a fresh look at one server does not wait for the others", async () => {
