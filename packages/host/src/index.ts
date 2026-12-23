@@ -280,6 +280,7 @@ export type {
 	VolumeRecord,
 	VolumeSpec,
 } from "./ports.js";
+export { type PasswordRun, runWithPassword } from "./pty-password.js";
 export {
 	type SpawnTextPty,
 	spawnTextPty,
@@ -305,6 +306,15 @@ export {
 } from "./real/units.js";
 export { resolveCoolifyFolders } from "./remote/coolify.js";
 export { createRealRemote, type RealRemoteOptions } from "./remote/real.js";
+export {
+	type InstallServerKeyOptions,
+	installServerKey,
+	removeServerKey,
+	SERVER_KEY_OPTIONS,
+	type ServerFacts,
+	type ServerTestDeps,
+	testServer,
+} from "./remote/server-key-install.js";
 export {
 	checkServerHop,
 	classifyServerFailure,
