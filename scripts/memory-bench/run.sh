@@ -10,13 +10,13 @@ STAGES="prepare check models speed vectors"
 stage_prepare() { fetching node prepare.mjs; }
 # Every package and program loads under the limits of a measurement.
 stage_check() { measure check node check.mjs; }
-# What the embedding models find, each in its own container; `words` first, the models join with its ranking. These are no
-# speed numbers, so other work may run beside it.
+# What the embedding models find: each model in its own container, then the ways of searching on what they stored. These are
+# no speed numbers, so other work may run beside it.
 stage_models() {
-	measure words node embed-models.mjs words
 	for model in ${MEMORY_BENCH_MODELS:-$MODELS}; do
 		measure "model-$model" node embed-models.mjs "$model"
 	done
+	measure quality node embed-models.mjs score
 }
 # How fast and how big they are: only on a quiet machine, all models directly after each other, three rounds.
 stage_speed() {
@@ -34,7 +34,7 @@ stage_speed() {
 # measurement: it may run beside other work, and stopped half way, it goes on where it was.
 stage_vectors() { measure vectors node vectors.mjs ${MEMORY_BENCH_VECTOR_MODEL:+"$MEMORY_BENCH_VECTOR_MODEL"}; }
 
-MODELS="e5-small granite-107m arctic-m-v2"
+MODELS="e5-small granite-107m arctic-m-v2 bekko-a25m gemma-2"
 
 # The processor ticks of the whole machine so far: busy ones, and all.
 cpu_ticks() { awk '/^cpu /{busy = $2+$3+$4+$7+$8+$9; print busy, busy+$5+$6}' /proc/stat; }

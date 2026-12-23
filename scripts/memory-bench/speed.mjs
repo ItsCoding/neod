@@ -127,7 +127,7 @@ async function measure(data, model, turn, before) {
 		const started = performance.now();
 		const [ticks, own] = [machine(), ownSeconds()];
 
-		for (const name of ["model.onnx", "tokenizer.json"])
+		for (const name of readdirSync(modelDir(data, model)))
 			dropCache(join(modelDir(data, model), name));
 		const cold = probe("start", model);
 		const warm = probe("start", model);

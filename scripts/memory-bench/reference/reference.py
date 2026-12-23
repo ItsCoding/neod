@@ -1,6 +1,8 @@
-# Writes ../reference.json: what each model's reference implementation (sentence-transformers, full precision, as its model card
-# uses it) says for five texts. Run once, in a throwaway Python container; the bench image has no Python. See run-reference.sh.
+# Adds to ../reference.json what a model's reference implementation (sentence-transformers, full precision, as its model card
+# uses it) says for five texts. Run once per model, in a throwaway Python container; the bench image has no Python. See
+# run-reference.sh. Usage: reference.py <reference.json> <model>...
 import json
+import os
 import sys
 
 import sentence_transformers
@@ -12,6 +14,8 @@ MODELS = {
     "e5-small": ("intfloat/multilingual-e5-small", "614241f622f53c4eeff9890bdc4f31cfecc418b3"),
     "granite-107m": ("ibm-granite/granite-embedding-107m-multilingual", "d6cffd338414d6a1c1f5decfad5fec62eebc90d5"),
     "arctic-m-v2": ("Snowflake/snowflake-arctic-embed-m-v2.0", "95c2741480856aa9666782eb4afe11959938017f"),
+    "bekko-a25m": ("hotchpotch/bekko-embedding-v1-a25m", "44f0b8af0f487acd0ccf1a7cb7ae7a29a6dfc09c"),
+    "gemma-2": ("google/embeddinggemma-2", "f9972ac22e696a105c482202646979e33e4b5a1e"),
 }
 CODE = """/** The Wake-on-LAN magic packet: 6 x 0xFF, then the MAC 16 times. */
 export function magicPacket(mac: string): Uint8Array {
@@ -37,21 +41,21 @@ def prompted(name, role, text):
         return f"{role}: {text}"
     if name == "arctic-m-v2" and role == "query":
         return f"query: {text}"
+    if name == "gemma-2":
+        return f"task: search result | query: {text}" if role == "query" else f"title: none | text: {text}"
     return text
 
 
-def main(out):
+def main(out, names):
     torch.set_num_threads(4)
-    result = {
-        "generatedWith": {
-            "torch": torch.__version__,
-            "transformers": transformers.__version__,
-            "sentence-transformers": sentence_transformers.__version__,
-        },
-        "texts": [{"role": role, "text": text} for role, text in TEXTS],
-        "models": {},
-    }
-    for name, (repo, revision) in MODELS.items():
+    result = {"texts": [{"role": role, "text": text} for role, text in TEXTS], "models": {}}
+    if os.path.exists(out):
+        with open(out, encoding="utf-8") as file:
+            result = json.load(file)
+    # The vectors of every model are for the same texts.
+    assert result["texts"] == [{"role": role, "text": text} for role, text in TEXTS]
+    for name in names:
+        repo, revision = MODELS[name]
         options = {"revision": revision, "device": "cpu", "model_kwargs": {"torch_dtype": torch.float32}}
         if name == "arctic-m-v2":
             # The repository brings its own model code; on a CPU the two attention shortcuts have to be off.
@@ -64,19 +68,26 @@ def main(out):
         if name == "arctic-m-v2":
             # The card: cut to 256 numbers (Matryoshka), then normalise again.
             vectors = torch.nn.functional.normalize(vectors[:, :256], p=2, dim=1)
-        ids = [model.tokenizer(s, truncation=True, max_length=model.max_seq_length)["input_ids"] for s in strings]
+        # One tokenizer says it has no maximum at all; no model here takes more than 8192.
+        limit = min(model.max_seq_length or 8192, 8192)
+        ids = [model.tokenizer(s, truncation=True, max_length=limit)["input_ids"] for s in strings]
         result["models"][name] = {
             "repo": repo,
             "revision": revision,
-            "maxTokens": model.max_seq_length,
+            "generatedWith": {
+                "torch": torch.__version__,
+                "transformers": transformers.__version__,
+                "sentence-transformers": sentence_transformers.__version__,
+            },
+            "maxTokens": limit,
             "tokenIds": ids,
             "vectors": [[round(float(x), 6) for x in row] for row in vectors],
         }
-        print(name, model.max_seq_length, [len(i) for i in ids], flush=True)
+        print(name, limit, [len(i) for i in ids], flush=True)
         del model
-    with open(out, "w", encoding="utf-8") as file:
-        json.dump(result, file, ensure_ascii=False, separators=(",", ":"))
-        file.write("\n")
+        with open(out, "w", encoding="utf-8") as file:
+            json.dump(result, file, ensure_ascii=False, separators=(",", ":"))
+            file.write("\n")
 
 
-main(sys.argv[1])
+main(sys.argv[1], sys.argv[2:])

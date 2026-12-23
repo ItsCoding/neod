@@ -34,14 +34,17 @@ import {
 	MODELS,
 } from "../../scripts/memory-bench/lib/embed.mjs";
 import { fetchPinned } from "../../scripts/memory-bench/lib/fetch.mjs";
+import { detectLanguage } from "../../scripts/memory-bench/lib/language.mjs";
 import {
 	ftsQuery,
 	hashOrder,
 	measureGroups,
 	missingPaths,
 	rankedPaths,
+	rareWords,
 	reciprocalRank,
 	selectEval,
+	takeTurns,
 } from "../../scripts/memory-bench/lib/score.mjs";
 import {
 	cpuTicks,
@@ -409,14 +412,16 @@ esac
 	test("stops when a measurement fails otherwise", () => {
 		expect(run("check", { FAKE_EXIT: "1" }).status).toBe(1);
 	});
-	test("measures one model per container, after the words-only run", () => {
+	test("measures one model per container, then the ways of searching", () => {
 		expect(run("models").status).toBe(0);
 		const measured = calls().filter((call) => call.startsWith("run "));
 		expect(measured.map((call) => call.split("embed-models.mjs ")[1])).toEqual([
-			"words",
 			"e5-small",
 			"granite-107m",
 			"arctic-m-v2",
+			"bekko-a25m",
+			"gemma-2",
+			"score",
 		]);
 		for (const call of measured) expect(call).toContain("--network none");
 	});
@@ -426,8 +431,8 @@ esac
 		);
 		const measured = calls().filter((call) => call.startsWith("run "));
 		expect(measured.map((call) => call.split("embed-models.mjs ")[1])).toEqual([
-			"words",
 			"granite-107m",
+			"score",
 		]);
 	});
 	test("makes the vectors under the limits, of the model named", () => {
@@ -444,7 +449,13 @@ esac
 		const measured = calls()
 			.filter((call) => call.startsWith("run "))
 			.map((call) => call.split("speed.mjs ")[1] ?? "");
-		const models = ["e5-small", "granite-107m", "arctic-m-v2"];
+		const models = [
+			"e5-small",
+			"granite-107m",
+			"arctic-m-v2",
+			"bekko-a25m",
+			"gemma-2",
+		];
 		expect(measured.map((args) => args.split(" ").slice(0, 2))).toEqual([
 			...[1, 2, 3].flatMap((turn) => models.map((model) => [model, `${turn}`])),
 			["summary"],
@@ -472,6 +483,7 @@ esac
 
 type Query = {
 	q: string;
+	other: string;
 	lang: "de" | "en";
 	target: "de" | "en" | "code";
 	expect: string[];
@@ -503,6 +515,10 @@ describe("queries.json", () => {
 			"en-code": 5,
 		});
 		expect(new Set(queries.map((query) => query.q)).size).toBe(40);
+		// Each also in the other language, for the search in both.
+		expect(
+			new Set(queries.map((query) => query.other).filter(Boolean)).size,
+		).toBe(40);
 		for (const query of queries) expect(query.expect.length).toBeGreaterThan(0);
 	});
 	test("asks German pages of MDN or Wikipedia, and neod for the rest", () => {
@@ -644,7 +660,28 @@ describe("embed", () => {
 		const [same] = await fake({}).embedder.embed(["abcd"], "passage");
 		close(cut as Float32Array, same as Float32Array);
 	});
-	test("has the three models as their cards describe them", async () => {
+	test("takes the text's vector from the model when it gives one", async () => {
+		const embedder = createEmbedder(
+			{
+				dims: 2,
+				native: 3,
+				maxTokens: 512,
+				pooling: "model",
+				prefix: { query: "", passage: "" },
+			},
+			{
+				padId: 0,
+				tokenize: (text: string) => [text.length],
+				run: async (ids: number[][]) => ({
+					data: new Float32Array(ids.flatMap((row) => [row[0] ?? 0, 4, 9])),
+					hidden: 3,
+				}),
+			},
+		);
+		const [vector] = await embedder.embed(["abc"], "passage");
+		close(vector as Float32Array, [0.6, 0.8]);
+	});
+	test("has the five models as their cards describe them", async () => {
 		expect(
 			Object.fromEntries(
 				Object.entries(MODELS).map(([name, model]) => {
@@ -664,6 +701,14 @@ describe("embed", () => {
 			"e5-small": [384, "mean", 512, "query: ", "passage: "],
 			"granite-107m": [384, "cls", 512, "", ""],
 			"arctic-m-v2": [256, "cls", 8192, "query: ", ""],
+			"bekko-a25m": [384, "mean", 8192, "", ""],
+			"gemma-2": [
+				256,
+				"model",
+				8192,
+				"task: search result | query: ",
+				"title: none | text: ",
+			],
 		});
 		await expect(loadEmbedder("other", dir)).rejects.toThrow(/unknown model/);
 	});
@@ -712,6 +757,53 @@ describe("score", () => {
 		expect(result["de-de"]).toEqual({ queries: 2, found10: 2, mrr10: 0.625 });
 		expect(result["en-de"]).toEqual({ queries: 1, found10: 0, mrr10: 0 });
 		expect(result.all).toEqual({ queries: 3, found10: 2, mrr10: 0.417 });
+	});
+	test("takes the best of each language in turns", () => {
+		const hit = (path: string, score: number, lang: string) => ({
+			path,
+			score,
+			lang,
+		});
+		// German pieces score highest throughout, as a model that prefers the question's language has it.
+		const ranked = [
+			hit("d1", 0.9, "de"),
+			hit("d2", 0.89, "de"),
+			hit("d3", 0.88, "de"),
+			hit("u", 0.6, "unclear"),
+			hit("e1", 0.5, "en"),
+			hit("c1", 0.4, "code"),
+			hit("e1", 0.3, "en"),
+			hit("e2", 0.2, "en"),
+		];
+		expect(takeTurns(ranked)).toEqual([
+			"d1",
+			"u",
+			"d2",
+			"e1",
+			"c1",
+			"d3",
+			"e2",
+		]);
+		expect(takeTurns(ranked, 2)).toEqual(["d1", "u"]);
+	});
+	test("counts a word as rare when at most 0.1 % of the pieces have it", () => {
+		const count: Record<string, number> = {
+			wie: 900,
+			err42: 1,
+			pool: 11,
+			x: 0,
+		};
+		expect(
+			rareWords(
+				["wie", "err42", "pool", "x"],
+				(word) => count[word] ?? 0,
+				10_000,
+			),
+		).toEqual(["err42"]);
+	});
+	test("gives a list of less weight less say", () => {
+		expect(reciprocalRank([[1, 2], [3]], 60, [1, 0.5])).toEqual([1, 2, 3]);
+		expect(reciprocalRank([[1, 2], [2]], 60, [1, 0.5])).toEqual([2, 1]);
 	});
 	test("says which expected paths are not there", () => {
 		expect(
@@ -847,5 +939,30 @@ describe("speed", () => {
 	test("embeds as many as 5 hours at the measured speed allow", () => {
 		expect(realNew(950_000, 10)).toBe(180_000);
 		expect(realNew(950_000, 100)).toBe(950_000);
+	});
+});
+
+describe("language", () => {
+	test("tells German, English and code apart, and says when it cannot", () => {
+		expect(
+			detectLanguage(
+				"Die Fotosynthese ist ein Vorgang, bei dem die Pflanze aus Licht und Wasser Zucker herstellt. Das ist nicht alles.",
+			),
+		).toBe("de");
+		expect(
+			detectLanguage(
+				"The panel keeps a list of the computers you sign in to. A saved server has a name and an address, and you can edit it.",
+			),
+		).toBe("en");
+		expect(
+			detectLanguage(
+				"static int probe(struct device *dev)\n{\n\tstruct foo *f;\n\n\t/* this is the first of the two that are needed */\n\tf = devm_kzalloc(dev, sizeof(*f), GFP_KERNEL);\n\tif (!f)\n\t\treturn -ENOMEM;\n\treturn 0;\n}\n",
+			),
+		).toBe("code");
+		expect(detectLanguage("#define A_REG 0x0010\n#define B_REG 0x0014\n")).toBe(
+			"code",
+		);
+		expect(detectLanguage("Berlin, Hamburg, München, 1999")).toBe("unclear");
+		expect(detectLanguage("")).toBe("unclear");
 	});
 });

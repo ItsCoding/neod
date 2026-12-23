@@ -1,6 +1,7 @@
-// The `models` stage: quality only. `words` measures the words-only baseline, `<model>` one embedding model: whether it says
-// what its reference implementation says, and how well it finds the expected pages of queries.json among 50,000 pieces,
-// alone and joined with the word search. Nothing here is a speed result: that is the `speed` stage, on a quiet machine.
+// The `models` stage: quality only. `embed-models.mjs <model>` checks that a model says what its reference implementation
+// says and leaves its vectors for the eval pieces and the questions; `embed-models.mjs score` then tries the ways of searching
+// on the stored vectors and writes results/quality.json. Nothing here is a speed result: that is the `speed` stage, on a quiet
+// machine.
 import { createHash } from "node:crypto";
 import {
 	createReadStream,
@@ -15,18 +16,27 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { loadEmbedder, MODELS } from "./lib/embed.mjs";
+import { detectLanguage } from "./lib/language.mjs";
 import {
+	anyOf,
 	ftsQuery,
 	measureGroups,
 	missingPaths,
 	rankedPaths,
+	rareWords,
 	reciprocalRank,
 	selectEval,
+	takeTurns,
+	wordsOf,
 } from "./lib/score.mjs";
 import { runStage } from "./lib/stage.mjs";
 import { embedToFile } from "./lib/vector-file.mjs";
 
 const EVAL_PIECES = 50_000;
+/** The smaller pool, for every model whose 50,000 would take more than `MOST_MINUTES`. */
+const SMALL_PIECES = 15_000;
+const MOST_MINUTES = 90;
+const PROBE_PIECES = 500;
 export const THREADS = 4;
 /**
  * One text at a time: the fastest, or as fast as any batch size tried with these models on this processor, the least
@@ -44,6 +54,15 @@ const round = (x, digits = 1) => Math.round(x * 10 ** digits) / 10 ** digits;
 export const queries = () => json(here("queries.json"));
 export const modelDir = (data, model) => join(data, "models", model);
 export const evalDir = (data) => join(data, "eval");
+/** How many numbers of a model's vectors are stored: the longest cut quality is measured at. */
+export const storedDims = (model) =>
+	Math.max(...(MODELS[model].cuts ?? [MODELS[model].dims]));
+/** The stored vectors of a model's eval pieces. */
+export const vectorFile = (data, model, pool) =>
+	join(
+		evalDir(data),
+		pool === EVAL_PIECES ? `${model}.f32` : `${model}.${pool}.f32`,
+	);
 
 /** The 50,000 pieces quality is measured on: `eval.jsonl`, made once from `pieces.jsonl`. */
 export async function evalSet(data) {
@@ -85,6 +104,34 @@ export async function evalSet(data) {
 	return { pieces: load(), fingerprint };
 }
 
+/** The places (in the eval set) of the pieces of a pool: all, or the expected ones and as many others as fit. */
+export const poolOf = (pieces, size) =>
+	size >= pieces.length
+		? pieces.map((_, i) => i)
+		: selectEval(
+				pieces.map((piece) => piece.path),
+				new Set(queries().flatMap((query) => query.expect)),
+				size,
+			);
+
+const modelFiles = (model) =>
+	json(here("sources.json")).files.filter((file) =>
+		file.dest.startsWith(`models/${model}/`),
+	);
+
+/** What the stored vectors of a model's pieces depend on. */
+export const vectorsPrint = (evalPrint, model, pool) => {
+	const { native, maxTokens, pooling, prefix } = MODELS[model];
+	return hashOf(
+		JSON.stringify([
+			evalPrint,
+			pool,
+			modelFiles(model).map((file) => file.sha256),
+			[native, storedDims(model), maxTokens, pooling, prefix.passage],
+		]),
+	);
+};
+
 /** A stored result counts only while what it was measured from is the same. */
 export const measureOnce = async (name, data, fingerprint, fn) => {
 	const path = join(data, "results", `${name}.json`);
@@ -99,70 +146,49 @@ export const measureOnce = async (name, data, fingerprint, fn) => {
 	}));
 };
 
-/** For each question the place of its first expected path (1 is first), or 0 when it is not in the first 100. */
-const ranksOf = (rankings) =>
-	queries().map(
-		(query, i) =>
-			rankings[i]
-				.slice(0, 100)
-				.findIndex((path) => query.expect.includes(path)) + 1,
-	);
-
-/** What the measured numbers depend on, beside the data. */
+/** What the results depend on, beside the data. */
 const code = () =>
-	["embed-models.mjs", "lib/embed.mjs", "lib/score.mjs", "queries.json"]
+	[
+		"embed-models.mjs",
+		"lib/embed.mjs",
+		"lib/language.mjs",
+		"lib/score.mjs",
+		"queries.json",
+		"reference.json",
+	]
 		.map((name) => readFileSync(here(name), "utf8"))
 		.join("");
 
-/** The words-only baseline: the ranked paths for each question, and its best 100 pieces (by place in the eval set). */
-async function words(data) {
-	const { pieces, fingerprint } = await evalSet(data);
-	return measureOnce("words", data, hashOf(fingerprint + code()), async () => {
-		const { default: Database } = await import("better-sqlite3");
-		const db = new Database(":memory:");
-		db.exec("create virtual table words using fts5(text)");
-		const insert = db.prepare("insert into words(rowid, text) values (?, ?)");
-		db.transaction(() => {
-			pieces.forEach((piece, i) => {
-				insert.run(i, piece.text);
-			});
-		})();
-		const search = db
-			.prepare(
-				"select rowid from words where words match ? order by bm25(words) limit 5000",
-			)
-			.pluck();
-		const found = queries().map((query) => {
-			const match = ftsQuery(query.q);
-			return match ? search.all(match) : [];
-		});
-		const rankings = found.map((ids) =>
-			rankedPaths(ids.map((i) => pieces[i].path)),
-		);
-		return {
-			pieces: pieces.length,
-			groups: measureGroups(queries(), rankings),
-			ranks: ranksOf(rankings),
-			top: found.map((ids) => ids.slice(0, 100)),
-		};
-	});
-}
-
 const cosine = (a, b) => a.reduce((sum, x, i) => sum + x * b[i], 0);
+const cut = (vector, dims) => {
+	const part = Array.from(vector.slice(0, dims));
+	const length = Math.hypot(...part);
+	return part.map((x) => x / length);
+};
 
 /** Our vectors against the reference implementation's, on the five texts of reference.json. */
 async function compareReference(data, model) {
 	const reference = json(here("reference.json"));
 	const expected = reference.models[model];
+	const dims = storedDims(model);
+	const cuts = MODELS[model].cuts ?? [dims];
 	const embedder = await loadEmbedder(model, modelDir(data, model), {
 		threads: THREADS,
 		batchSize: 5,
+		dims,
 	});
+	/** The least cosine over the lengths the model is used at. */
+	const likeness = (vector, i) =>
+		Math.min(
+			...cuts.map((size) =>
+				cosine(cut(vector, size), cut(expected.vectors[i], size)),
+			),
+		);
 	const alone = [];
 	let sameTokens = 0;
 	for (const [i, { role, text }] of reference.texts.entries()) {
 		const [vector] = await embedder.embed([text], role);
-		alone.push(round(cosine(vector, expected.vectors[i]), 5));
+		alone.push(round(likeness(vector, i), 5));
 		const ids = embedder.tokenIds(text, role);
 		if (JSON.stringify(ids) === JSON.stringify(expected.tokenIds[i]))
 			sameTokens++;
@@ -179,7 +205,7 @@ async function compareReference(data, model) {
 			role,
 		);
 		for (const [k, i] of indices.entries()) {
-			together[i] = round(cosine(vectors[k], expected.vectors[i]), 5);
+			together[i] = round(likeness(vectors[k], i), 5);
 			const [single] = await embedder.embed([reference.texts[i].text], role);
 			selfLeast = Math.min(selfLeast, cosine(vectors[k], single));
 		}
@@ -196,27 +222,58 @@ async function compareReference(data, model) {
 	};
 }
 
-const rowsOf = (file, dims) => {
-	const bytes = readFileSync(file);
-	const all = new Float32Array(
-		bytes.buffer,
-		bytes.byteOffset,
-		bytes.length / 4,
-	);
-	return (i) => all.subarray(i * dims, (i + 1) * dims);
-};
+/**
+ * Which pool a model is measured on, decided once: the 50,000, unless embedding them would take more than 90 minutes by the
+ * rate of 500 of them. That rate only decides this; it is taken while others may work and is no speed result.
+ */
+async function choosePool(data, model, pieces, evalPrint) {
+	const note = join(evalDir(data), `${model}.pool.json`);
+	const full = vectorsPrint(evalPrint, model, EVAL_PIECES);
+	try {
+		const stored = json(note);
+		if (stored.full === full) return stored;
+	} catch {}
+	const chosen = { full, pool: EVAL_PIECES };
+	const begun = (() => {
+		try {
+			const state = `${vectorFile(data, model, EVAL_PIECES)}.state.json`;
+			return json(state).fingerprint === full;
+		} catch {
+			return false;
+		}
+	})();
+	if (!begun) {
+		const embedder = await loadEmbedder(model, modelDir(data, model), {
+			threads: THREADS,
+			batchSize: BATCH,
+		});
+		const step = Math.floor(pieces.length / PROBE_PIECES);
+		const sample = Array.from(
+			{ length: PROBE_PIECES },
+			(_, i) => pieces[i * step].text,
+		);
+		const started = performance.now();
+		await embedder.embed(sample, "passage");
+		const perSecond = (PROBE_PIECES * 1000) / (performance.now() - started);
+		await embedder.close();
+		chosen.probe = {
+			pieces: PROBE_PIECES,
+			perSecond: round(perSecond),
+			minutesForAll: Math.round(EVAL_PIECES / perSecond / 60),
+		};
+		if (chosen.probe.minutesForAll > MOST_MINUTES) chosen.pool = SMALL_PIECES;
+	}
+	writeFileSync(note, JSON.stringify(chosen));
+	return chosen;
+}
 
 async function measureModel(data, model) {
 	const { pieces, fingerprint: evalPrint } = await evalSet(data);
-	const files = json(here("sources.json")).files.filter((file) =>
-		file.dest.startsWith(`models/${model}/`),
-	);
-	const dir = modelDir(data, model);
-	const vectorsPrint = hashOf(
-		JSON.stringify([evalPrint, files.map((file) => file.sha256)]) +
-			readFileSync(here("lib/embed.mjs"), "utf8"),
-	);
-	const fingerprint = hashOf(vectorsPrint + code());
+	const files = modelFiles(model);
+	const { pool, probe } = await choosePool(data, model, pieces, evalPrint);
+	console.log(model, "pool", pool, probe ?? "");
+	const print = vectorsPrint(evalPrint, model, pool);
+	const fingerprint = hashOf(print + code());
 
 	return measureOnce(`model-${model}`, data, fingerprint, async () => {
 		const file = files.find((one) => one.dest.endsWith("/model.onnx"));
@@ -226,67 +283,279 @@ async function measureModel(data, model) {
 		reference.passed = reference.least >= reference.needed;
 		console.log(model, "reference", reference);
 
+		const dir = modelDir(data, model);
+		const dims = storedDims(model);
 		const embedder = await loadEmbedder(model, dir, {
 			threads: THREADS,
 			batchSize: BATCH,
+			dims,
 		});
-		const vectorFile = join(evalDir(data), `${model}.f32`);
+		const places = poolOf(pieces, pool);
 		let windows = 0;
 		const embedded = await embedToFile({
-			file: vectorFile,
-			fingerprint: vectorsPrint,
-			rows: pieces.length,
-			count: pieces.length,
-			dims: embedder.dims,
-			textOf: (i) => pieces[i].text,
+			file: vectorFile(data, model, pool),
+			fingerprint: print,
+			rows: places.length,
+			count: places.length,
+			dims,
+			textOf: (i) => pieces[places[i]].text,
 			embed: (texts) => embedder.embed(texts, "passage"),
 			onProgress: ({ done }) => {
 				if (++windows % 10 === 0)
-					console.log(model, `${done}/${pieces.length} embedded`);
+					console.log(model, `${done}/${places.length} embedded`);
 			},
 		});
 		embedded.finish();
 
+		// Every question, then every question in the other language.
 		const asked = [];
-		for (const query of queries())
-			asked.push((await embedder.embed([query.q], "query"))[0]);
+		for (const text of [
+			...queries().map((query) => query.q),
+			...queries().map((query) => query.other),
+		])
+			asked.push((await embedder.embed([text], "query"))[0]);
 		writeFileSync(
 			join(evalDir(data), `queries-${model}.f32`),
 			Buffer.concat(asked.map((v) => Buffer.from(v.buffer))),
-		);
-
-		const row = rowsOf(vectorFile, embedder.dims);
-		const scores = new Float32Array(pieces.length);
-		const byMeaning = asked.map((vector) => {
-			for (let i = 0; i < pieces.length; i++) {
-				const other = row(i);
-				let sum = 0;
-				for (let d = 0; d < vector.length; d++) sum += vector[d] * other[d];
-				scores[i] = sum;
-			}
-			return Array.from(pieces.keys()).sort((a, b) => scores[b] - scores[a]);
-		});
-		const pathsOf = (ids) => rankedPaths(ids.map((i) => pieces[i].path));
-		const rankings = byMeaning.map(pathsOf);
-		const { top } = json(join(data, "results", "words.json"));
-		const joined = byMeaning.map((ids, q) =>
-			pathsOf(reciprocalRank([ids.slice(0, 100), top[q]], 60)),
 		);
 		await embedder.close();
 
 		return {
 			model,
 			precision,
-			dims: embedder.dims,
+			dims,
 			source: file.url,
-			fileBytes: statSync(join(dir, "model.onnx")).size,
+			fileBytes: files
+				.filter((one) => /model[^/]*\.onnx/.test(one.dest))
+				.reduce((sum, one) => sum + statSync(join(data, one.dest)).size, 0),
 			reference,
-			pieces: pieces.length,
-			groups: measureGroups(queries(), rankings),
-			groupsWithWords: measureGroups(queries(), joined),
-			ranks: ranksOf(rankings),
-			ranksWithWords: ranksOf(joined),
+			pool,
+			probe,
 		};
+	});
+}
+
+/** For each question the place of its first expected path (1 is first), or 0 when it is not in the first 100. */
+const ranksOf = (rankings) =>
+	queries().map(
+		(query, i) =>
+			rankings[i]
+				.slice(0, 100)
+				.findIndex((path) => query.expect.includes(path)) + 1,
+	);
+const measured = (rankings) => ({
+	groups: measureGroups(queries(), rankings),
+	ranks: ranksOf(rankings),
+});
+
+/** The rows of a file of vectors, each cut to `size` numbers and of length 1 again. */
+const rowsOf = (file, dims, size) => {
+	const bytes = readFileSync(file);
+	const all = new Float32Array(
+		bytes.buffer,
+		bytes.byteOffset,
+		bytes.length / 4,
+	);
+	const rows = all.length / dims;
+	const out = new Float32Array(rows * size);
+	for (let r = 0; r < rows; r++) {
+		let sum = 0;
+		for (let d = 0; d < size; d++) sum += all[r * dims + d] ** 2;
+		const length = Math.sqrt(sum);
+		for (let d = 0; d < size; d++)
+			out[r * size + d] = all[r * dims + d] / length;
+	}
+	return (i) => out.subarray(i * size, (i + 1) * size);
+};
+
+/** How the words of the pool are searched, and how often a word is in it. */
+async function wordSearch(pieces, places) {
+	const { default: Database } = await import("better-sqlite3");
+	const db = new Database(":memory:");
+	db.exec("create virtual table words using fts5(text)");
+	const insert = db.prepare("insert into words(rowid, text) values (?, ?)");
+	db.transaction(() => {
+		for (const i of places) insert.run(i, pieces[i].text);
+	})();
+	const search = db
+		.prepare(
+			"select rowid from words where words match ? order by bm25(words) limit 5000",
+		)
+		.pluck();
+	const count = db
+		.prepare("select count(*) from words where words match ?")
+		.pluck();
+	return {
+		search: (match) => (match ? search.all(match) : []),
+		countOf: (word) => count.get(anyOf([word])),
+	};
+}
+
+/**
+ * The ways of searching on one pool. `words` is the word search over it, `of(i)` the vector of the piece at place `i`,
+ * `asked(q)` and `askedOther(q)` the vectors of question `q` in its two languages.
+ */
+function ways({ pieces, places, languages, words, of, asked, askedOther }) {
+	const pathsOf = (ids) => rankedPaths(ids.map((i) => pieces[i].path));
+	const byScore = (vector) => {
+		const scores = new Float32Array(pieces.length);
+		for (const i of places) {
+			const other = of(i);
+			let sum = 0;
+			for (let d = 0; d < vector.length; d++) sum += vector[d] * other[d];
+			scores[i] = sum;
+		}
+		const ids = [...places].sort((a, b) => scores[b] - scores[a]);
+		return {
+			ids,
+			balanced: takeTurns(
+				ids.map((i) => ({
+					path: pieces[i].path,
+					score: scores[i],
+					lang: languages[i],
+				})),
+			),
+		};
+	};
+	const lists = {
+		plain: [],
+		allWords: [],
+		balanced: [],
+		balancedRare: [],
+		bothLanguages: [],
+		bothBalanced: [],
+	};
+	let withRare = 0;
+	queries().forEach((query, q) => {
+		const own = byScore(asked(q));
+		const other = byScore(askedOther(q));
+		const plain = pathsOf(own.ids);
+		lists.plain.push(plain);
+		lists.balanced.push(own.balanced);
+		// As a first try did it: all words, the two rankings with equal say.
+		lists.allWords.push(
+			pathsOf(
+				reciprocalRank(
+					[
+						own.ids.slice(0, 100),
+						words.search(ftsQuery(query.q)).slice(0, 100),
+					],
+					60,
+				),
+			),
+		);
+		// Only words that can name something, with half the say.
+		const rare = rareWords(wordsOf(query.q), words.countOf, places.length);
+		if (rare.length > 0) withRare++;
+		lists.balancedRare.push(
+			rare.length === 0
+				? own.balanced
+				: reciprocalRank(
+						[own.balanced, pathsOf(words.search(anyOf(rare))).slice(0, 100)],
+						60,
+						[1, 0.5],
+					),
+		);
+		lists.bothLanguages.push(
+			reciprocalRank(
+				[plain.slice(0, 100), pathsOf(other.ids).slice(0, 100)],
+				60,
+			),
+		);
+		lists.bothBalanced.push(reciprocalRank([own.balanced, other.balanced], 60));
+	});
+	return {
+		questionsWithRareWords: withRare,
+		ways: Object.fromEntries(
+			Object.entries(lists).map(([name, list]) => [name, measured(list)]),
+		),
+	};
+}
+
+/** How often the language told from the text differs from the corpus label (which is one per file type). */
+function languageCheck(pieces, languages) {
+	const table = {};
+	let wrong = 0;
+	let unclear = 0;
+	pieces.forEach((piece, i) => {
+		table[piece.kind] ??= { de: 0, en: 0, code: 0, unclear: 0 };
+		table[piece.kind][languages[i]]++;
+		if (languages[i] === "unclear") unclear++;
+		else if (languages[i] !== piece.kind) wrong++;
+	});
+	return {
+		byLabel: table,
+		wrongPercent: round((wrong * 100) / pieces.length),
+		unclearPercent: round((unclear * 100) / pieces.length),
+	};
+}
+
+async function score(data) {
+	const { pieces, fingerprint } = await evalSet(data);
+	const models = Object.keys(MODELS).flatMap((model) => {
+		try {
+			const result = json(join(data, "results", `model-${model}.json`));
+			return result.failed ? [] : [result];
+		} catch {
+			return [];
+		}
+	});
+	const print = hashOf(
+		JSON.stringify([fingerprint, models.map((one) => one.fingerprint)]) +
+			code(),
+	);
+	return measureOnce("quality", data, print, async () => {
+		const languages = pieces.map((piece) => detectLanguage(piece.text));
+		const sizes = [
+			EVAL_PIECES,
+			...(models.some((one) => one.pool < EVAL_PIECES) ? [SMALL_PIECES] : []),
+		];
+		const pools = {};
+		for (const size of sizes) {
+			const places = poolOf(pieces, size);
+			const words = await wordSearch(pieces, places);
+			const found = queries().map((query) => words.search(ftsQuery(query.q)));
+			const pool = {
+				pieces: places.length,
+				words: measured(
+					found.map((ids) => rankedPaths(ids.map((i) => pieces[i].path))),
+				),
+				models: {},
+			};
+			for (const one of models) {
+				// Vectors of all 50,000 hold every smaller pool; those of a smaller one hold only that.
+				if (one.pool < size) continue;
+				const held = poolOf(pieces, one.pool);
+				const rowAt = new Map(held.map((place, row) => [place, row]));
+				for (const length of MODELS[one.model].cuts ?? [one.dims]) {
+					const row = rowsOf(
+						vectorFile(data, one.model, one.pool),
+						one.dims,
+						length,
+					);
+					const question = rowsOf(
+						join(evalDir(data), `queries-${one.model}.f32`),
+						one.dims,
+						length,
+					);
+					const name = MODELS[one.model].cuts
+						? `${one.model}@${length}`
+						: one.model;
+					pool.models[name] = ways({
+						pieces,
+						places,
+						languages,
+						words,
+						of: (i) => row(rowAt.get(i)),
+						asked: (q) => question(q),
+						askedOther: (q) => question(queries().length + q),
+					});
+					console.log(size, name, "scored");
+				}
+			}
+			pools[size] = pool;
+		}
+		return { language: languageCheck(pieces, languages), pools };
 	});
 }
 
@@ -295,13 +564,25 @@ async function main() {
 	if (!data)
 		throw new Error("MEMORY_BENCH_DIR is not set; start this through run.sh");
 	const [what] = process.argv.slice(2);
-	if (what !== "words" && !(what in MODELS))
-		throw new Error("usage: embed-models.mjs words | <model>");
-	const result = await (what === "words"
-		? words(data)
+	if (what !== "score" && !(what in MODELS))
+		throw new Error("usage: embed-models.mjs <model> | score");
+	const result = await (what === "score"
+		? score(data)
 		: measureModel(data, what));
-	const { top, ...shown } = result;
+	const { pools, ...shown } = result;
 	console.log(shown);
+	for (const [size, pool] of Object.entries(pools ?? {}))
+		for (const [name, model] of Object.entries(pool.models))
+			console.log(
+				size,
+				name,
+				Object.fromEntries(
+					Object.entries(model.ways).map(([way, { groups }]) => [
+						way,
+						groups.all.found10,
+					]),
+				),
+			);
 	if (result.failed) process.exit(1);
 }
 

@@ -17,13 +17,14 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import {
 	BATCH,
-	evalDir,
 	evalSet,
 	measureOnce,
 	modelDir,
+	poolOf,
 	THREADS,
+	vectorFile,
 } from "./embed-models.mjs";
-import { loadEmbedder } from "./lib/embed.mjs";
+import { loadEmbedder, MODELS } from "./lib/embed.mjs";
 import { hashOrder } from "./lib/score.mjs";
 import { realNew } from "./lib/speed.mjs";
 import { embedToFile, movedCopy, openPieces } from "./lib/vector-file.mjs";
@@ -58,7 +59,7 @@ const choose = (name) => {
 const prepared = json(join(data, "results", "prepare.json"));
 const { model, perSecond } = choose(process.argv[2]);
 const quality = json(join(data, "results", `model-${model}.json`));
-const { dims } = quality;
+const { dims } = MODELS[model];
 const file = join(data, "vectors.f32");
 const vectorsPrint = hashOf(
 	JSON.stringify([prepared.sha256, quality.fingerprint, model, NOISE]) +
@@ -69,8 +70,9 @@ const vectorsPrint = hashOf(
 
 const result = await measureOnce("vectors", data, vectorsPrint, async () => {
 	const total = prepared.pieces;
-	// Already embedded by the quality measurement: the 50,000 pieces of the eval set.
-	const { pieces: evaluated } = await evalSet(data);
+	// Already embedded by the quality measurement: the pieces of the model's pool.
+	const { pieces: evalPieces } = await evalSet(data);
+	const evaluated = poolOf(evalPieces, quality.pool).map((i) => evalPieces[i]);
 	const inEval = new Set(evaluated.map((piece) => piece.id));
 	const projects = new Array(total);
 	const kinds = new Array(total);
@@ -136,9 +138,20 @@ const result = await measureOnce("vectors", data, vectorsPrint, async () => {
 			rowBytes,
 			row * rowBytes,
 		);
-	const known = readFileSync(join(evalDir(data), `${model}.f32`));
+	// Stored with more numbers than are kept (a longer cut): cut, and of length 1 again.
+	const bytes = readFileSync(vectorFile(data, model, quality.pool));
+	const known = new Float32Array(
+		bytes.buffer,
+		bytes.byteOffset,
+		bytes.length / 4,
+	);
 	evaluated.forEach((piece, i) => {
-		writeSync(out, known, i * rowBytes, rowBytes, piece.id * rowBytes);
+		const row = known.slice(i * quality.dims, i * quality.dims + dims);
+		const length = quality.dims === dims ? 1 : Math.hypot(...row);
+		write(
+			piece.id,
+			row.map((x) => x / length),
+		);
 	});
 
 	const realByProject = new Map();

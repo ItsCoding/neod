@@ -130,6 +130,50 @@
 			"sha256": "6f00514620aff01ba8b7291b2394e98daca5be264cb743805232d9ae27494b2a",
 			"dest": "models/arctic-m-v2/tokenizer_config.json",
 			"license": "Apache-2.0"
+		},
+		{
+			"url": "https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m/resolve/44f0b8af0f487acd0ccf1a7cb7ae7a29a6dfc09c/onnx/model.onnx",
+			"sha256": "d676a3d4f769e63de4bf6778068761eced1721f29b1b6909e94b3f9544e2edd3",
+			"dest": "models/bekko-a25m/model.onnx",
+			"license": "MIT",
+			"precision": "int8"
+		},
+		{
+			"url": "https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m/resolve/44f0b8af0f487acd0ccf1a7cb7ae7a29a6dfc09c/tokenizer.json",
+			"sha256": "8bd47075711f75a143d1b78e01a41cc65c1c591b00d3cfeffc23db07adce1392",
+			"dest": "models/bekko-a25m/tokenizer.json",
+			"license": "MIT"
+		},
+		{
+			"url": "https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m/resolve/44f0b8af0f487acd0ccf1a7cb7ae7a29a6dfc09c/tokenizer_config.json",
+			"sha256": "2ee40d1066ac855e1ea38ac422dbe1f3ddf84c9d415e79272adce569668f3de4",
+			"dest": "models/bekko-a25m/tokenizer_config.json",
+			"license": "MIT"
+		},
+		{
+			"url": "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/onnx/model_quantized.onnx",
+			"sha256": "d06edd601f851c633a2519304cbeb8dc6170d7ceb61b436625c17fb9b6e74953",
+			"dest": "models/gemma-2/model.onnx",
+			"license": "Apache-2.0, and the model card asks for the Gemma Prohibited Use Policy",
+			"precision": "int8"
+		},
+		{
+			"url": "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/onnx/model_quantized.onnx_data",
+			"sha256": "278a7ff1248c3618e4bd11a607fc54f7bdc7778854230f3956d3f86bd9db4f3b",
+			"dest": "models/gemma-2/model_quantized.onnx_data",
+			"license": "Apache-2.0, and the model card asks for the Gemma Prohibited Use Policy"
+		},
+		{
+			"url": "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/tokenizer.json",
+			"sha256": "4d777ef5bdc1aa36227abdfb77c3e49e7b9c892d16e1b6bda41c393504828be4",
+			"dest": "models/gemma-2/tokenizer.json",
+			"license": "Apache-2.0, and the model card asks for the Gemma Prohibited Use Policy"
+		},
+		{
+			"url": "https://huggingface.co/onnx-community/embeddinggemma-2-ONNX/resolve/daa72c51243991dfcaf9f9137d2c573d8f7790c0/tokenizer_config.json",
+			"sha256": "17bd5d6e9364ca49a534e1502076593317c298d4a663623091ed45388f004874",
+			"dest": "models/gemma-2/tokenizer_config.json",
+			"license": "Apache-2.0, and the model card asks for the Gemma Prohibited Use Policy"
 		}
 	],
 	"projects": [

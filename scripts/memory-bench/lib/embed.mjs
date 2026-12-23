@@ -38,6 +38,35 @@ export const MODELS = {
 		pooling: "cls",
 		prefix: { query: "query: ", passage: "" },
 	},
+	// https://huggingface.co/hotchpotch/bekko-embedding-v1-a25m
+	// "Queries and documents go through the same `encode()` call — no prefixes or task instructions needed. Pass
+	// `normalize_embeddings=True`". "Max sequence length | 8192 tokens", "Pooling | Mean pooling". "That filename
+	// [onnx/model.onnx] is the compact default (static embedding table in `int8`), while Transformer computation remains
+	// `fp32`."
+	"bekko-a25m": {
+		dims: 384,
+		native: 384,
+		maxTokens: 8192,
+		pooling: "mean",
+		prefix: { query: "", passage: "" },
+	},
+	// https://huggingface.co/google/embeddinggemma-2, ONNX: https://huggingface.co/onnx-community/embeddinggemma-2-ONNX
+	// "Web / document search | Asymmetric | `task: search result | query: {query}` | `title: {title} | text: {content}`",
+	// "Use `title: none` when no title is available". "Context Window | 8,192 tokens". The pooled vector is the graph's
+	// own output `sentence_embedding`. "The supported dimensions are 768, 512, 256, and 128"; "Re-normalize after
+	// truncating". The card has a code retrieval prompt too; a search does not know that a question is about code, so every
+	// question gets the search prompt. `cuts` are the lengths quality is measured at, `dims` the one kept.
+	"gemma-2": {
+		dims: 256,
+		cuts: [256, 768],
+		native: 768,
+		maxTokens: 8192,
+		pooling: "model",
+		prefix: {
+			query: "task: search result | query: ",
+			passage: "title: none | text: ",
+		},
+	},
 };
 
 const normalise = (vector) => {
@@ -65,6 +94,7 @@ export function createEmbedder(
 			: [...all.slice(0, spec.maxTokens - 1), all.at(-1)];
 	};
 
+	// Cut to `dims` before the length is made 1.
 	const runBatch = async (batch) => {
 		const length = Math.max(...batch.map((row) => row.length));
 		const padded = batch.map((row) => [
@@ -76,9 +106,9 @@ export function createEmbedder(
 		);
 		const { data, hidden } = await run(padded, mask);
 		return batch.map((row, r) => {
-			const first = r * length * hidden;
 			const vector = new Float32Array(spec.dims);
-			// The mean over the text's own tokens, or the first of them. Cut to `dims` before the length is made 1.
+			// The model's own vector for the text, the mean over the text's own tokens, or the first of them.
+			const first = r * (spec.pooling === "model" ? 1 : length) * hidden;
 			const tokens = spec.pooling === "mean" ? row.length : 1;
 			for (let t = 0; t < tokens; t++)
 				for (let h = 0; h < spec.dims; h++)
@@ -122,18 +152,16 @@ export function createEmbedder(
 export async function loadEmbedder(
 	model,
 	dir,
-	{ threads = 4, batchSize = 32 } = {},
+	{ threads = 4, batchSize = 32, dims } = {},
 ) {
-	const spec = MODELS[model];
-	if (!spec) throw new Error(`unknown model: ${model}`);
+	if (!MODELS[model]) throw new Error(`unknown model: ${model}`);
+	const spec = { ...MODELS[model], ...(dims ? { dims } : {}) };
 	// Only needed here; the tests of the rest run without this folder's packages.
 	const { Tokenizer } = await import("@huggingface/tokenizers");
 	const ort = await import("onnxruntime-node");
 	const read = (name) => JSON.parse(readFileSync(join(dir, name), "utf8"));
-	const tokenizer = new Tokenizer(
-		read("tokenizer.json"),
-		read("tokenizer_config.json"),
-	);
+	const config = read("tokenizer_config.json");
+	const tokenizer = new Tokenizer(read("tokenizer.json"), config);
 	// A given number of threads: the runtime then pins none of them to a processor (see the report of task 4).
 	const session = await ort.InferenceSession.create(join(dir, "model.onnx"), {
 		intraOpNumThreads: threads,
@@ -141,17 +169,29 @@ export async function loadEmbedder(
 		executionMode: "sequential",
 		graphOptimizationLevel: "all",
 	});
+	const wanted =
+		spec.pooling === "model"
+			? ["sentence_embedding"]
+			: ["token_embeddings", "last_hidden_state"];
 	const output =
-		["token_embeddings", "last_hidden_state"].find((name) =>
-			session.outputNames.includes(name),
-		) ?? session.outputNames[0];
+		wanted.find((name) => session.outputNames.includes(name)) ??
+		session.outputNames[0];
+	// A model that also takes pictures or sound wants those inputs even for a text: no row of the model's width.
+	const nothing = Object.fromEntries(
+		(session.inputMetadata ?? [])
+			.filter((input) => input.name.endsWith("_features"))
+			.map((input) => [
+				input.name,
+				new ort.Tensor("float32", new Float32Array(0), [0, input.shape[1]]),
+			]),
+	);
 	const tensor = (rows) =>
 		new ort.Tensor("int64", BigInt64Array.from(rows.flat(), BigInt), [
 			rows.length,
 			rows[0].length,
 		]);
 
-	const padId = tokenizer.token_to_id("<pad>");
+	const padId = tokenizer.token_to_id(config.pad_token?.content ?? "<pad>");
 	if (padId === undefined) throw new Error(`${model}: no padding token`);
 
 	return createEmbedder(
@@ -166,12 +206,16 @@ export async function loadEmbedder(
 					token_type_ids: tensor(mask.map((row) => row.map(() => 0))),
 				};
 				const known = Object.fromEntries(
-					session.inputNames.map((name) => [name, feeds[name]]),
+					session.inputNames.map((name) => [
+						name,
+						feeds[name] ?? nothing[name],
+					]),
 				);
 				const result = (await session.run(known, [output]))[output];
-				if (result.dims.length !== 3 || result.dims[2] !== spec.native)
+				const shape = spec.pooling === "model" ? 2 : 3;
+				if (result.dims.length !== shape || result.dims.at(-1) !== spec.native)
 					throw new Error(`${model}: unexpected output ${result.dims}`);
-				return { data: result.data, hidden: result.dims[2] };
+				return { data: result.data, hidden: spec.native };
 			},
 			close: () => session.release(),
 		},

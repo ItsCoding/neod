@@ -2,22 +2,66 @@
 // among the first 10. Also the words-only search of the baseline and the join of two rankings.
 import { createHash } from "node:crypto";
 
-/** A query for the word search (SQLite FTS5): the words of the text, each quoted, any of them. Empty when it has none. */
-export const ftsQuery = (text) =>
-	(text.match(/[\p{L}\p{M}\p{N}_]+/gu) ?? [])
-		.map((word) => `"${word}"`)
-		.join(" OR ");
+export const wordsOf = (text) => text.match(/[\p{L}\p{M}\p{N}_]+/gu) ?? [];
+
+/** A query for the word search (SQLite FTS5) for any of the words, each quoted. Empty without words. */
+export const anyOf = (words) => words.map((word) => `"${word}"`).join(" OR ");
+
+/** A query for any word of the text. */
+export const ftsQuery = (text) => anyOf(wordsOf(text));
+
+/**
+ * The words that can name something: in at least one of the `pieces` pieces and in at most 0.1 % of them. `countOf` says
+ * in how many a word is.
+ */
+export const rareWords = (words, countOf, pieces) => {
+	const most = Math.max(1, Math.floor(pieces / 1000));
+	return words.filter((word) => {
+		const count = countOf(word);
+		return count >= 1 && count <= most;
+	});
+};
+
+/**
+ * The paths of a ranking of pieces (`{ path, score, lang }`, best first) balanced by language: the best of German, of
+ * English and of code are taken in turns, in each turn the better score first. A piece of unclear language competes in all
+ * three.
+ */
+export const takeTurns = (ranked, most = 100) => {
+	const lists = ["de", "en", "code"].map((language) => {
+		const seen = new Set();
+		const list = [];
+		for (const hit of ranked) {
+			if (hit.lang !== language && hit.lang !== "unclear") continue;
+			if (seen.has(hit.path)) continue;
+			seen.add(hit.path);
+			list.push(hit);
+			if (list.length === most) break;
+		}
+		return list;
+	});
+	const paths = new Set();
+	for (let turn = 0; turn < most; turn++) {
+		const round = lists.flatMap((list) => (list[turn] ? [list[turn]] : []));
+		for (const hit of round.sort((a, b) => b.score - a.score))
+			paths.add(hit.path);
+		if (paths.size >= most) break;
+	}
+	return [...paths].slice(0, most);
+};
 
 /** The paths in the order of their first piece. */
 export const rankedPaths = (paths) => [...new Set(paths)];
 
-/** Joins rankings of ids: each place adds 1 / (k + place), the first place being 1. */
-export const reciprocalRank = (rankings, k = 60) => {
+/** Joins rankings of ids: each place adds weight / (k + place), the first place being 1. */
+export const reciprocalRank = (rankings, k = 60, weights = []) => {
 	const scores = new Map();
-	for (const ranking of rankings)
+	rankings.forEach((ranking, list) => {
 		ranking.forEach((id, at) => {
-			scores.set(id, (scores.get(id) ?? 0) + 1 / (k + at + 1));
+			const share = (weights[list] ?? 1) / (k + at + 1);
+			scores.set(id, (scores.get(id) ?? 0) + share);
 		});
+	});
 	return [...scores].sort((a, b) => b[1] - a[1]).map(([id]) => id);
 };
 

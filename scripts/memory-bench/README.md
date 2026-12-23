@@ -14,7 +14,7 @@ sh scripts/memory-bench/run.sh <stage>...   # or: all
 | --------- | ------- | ---------------------------------------------------------------------------------- |
 | `prepare` | yes     | fetches the pinned sources and model files, writes `pieces.jsonl`                  |
 | `check`   | no      | every native package and the Qdrant server start under the limits of a measurement |
-| `models`  | no      | what three local embedding models find                                             |
+| `models`  | no      | what five local embedding models find, searched in several ways                    |
 | `speed`   | no      | how fast and how big they are, on a quiet machine                                  |
 | `vectors` | no      | `vectors.f32`, one million rows for the database measurements                      |
 
@@ -43,25 +43,42 @@ pieces that repeat an earlier one exactly.
 
 ## Embedding models
 
-`models` runs one container per model, plus one for the words-only baseline. Each model is used as its card says
+`models` runs one container per model and one that searches what they stored. Each model is used as its card says
 (`lib/embed.mjs` quotes it), and its vectors for five texts are compared with `reference.json`, which holds what the reference
-implementation (sentence-transformers, full precision) says: cosine at least 0.98 for an int8 file, 0.999 for full precision.
-`sh scripts/memory-bench/reference/run-reference.sh` makes that file again, in a throwaway Python container with network; the
-bench image has no Python.
+implementation (sentence-transformers, full precision) says: cosine at least 0.98 for a quantised file, 0.999 for full
+precision. `sh scripts/memory-bench/reference/run-reference.sh` makes that file again, in throwaway Python containers with
+network; the bench image has no Python.
 
-| model          | numbers | file                                    | licence    |
-| -------------- | ------- | --------------------------------------- | ---------- |
-| `e5-small`     | 384     | int8, 7-bit weights (for AVX2, no VNNI) | MIT        |
-| `granite-107m` | 384     | full precision (there is no other)      | Apache-2.0 |
-| `arctic-m-v2`  | 256     | int8, 7-bit weights                     | Apache-2.0 |
+| model          | numbers     | file                                    | licence                                |
+| -------------- | ----------- | --------------------------------------- | -------------------------------------- |
+| `e5-small`     | 384         | int8, 7-bit weights (for AVX2, no VNNI) | MIT                                    |
+| `granite-107m` | 384         | full precision (there is no other)      | Apache-2.0                             |
+| `arctic-m-v2`  | 256         | int8, 7-bit weights                     | Apache-2.0                             |
+| `bekko-a25m`   | 384         | the default file (int8 token table)     | MIT                                    |
+| `gemma-2`      | 256 and 768 | q8                                      | Apache-2.0, and a use policy (see note) |
 
 The int8 file of e5-small is the conversion in `Xenova/multilingual-e5-small`: the one in the model's own repository uses all
 8 bits of the weights, which is right for AVX-512 VNNI and can overflow on a processor with AVX2 only.
 
-Quality is measured with the 40 questions of `queries.json` (German and English, asking German pages, English docs and code) on
-50,000 pieces that hold every expected one; a question counts when an expected path is among the first 10 paths. `words` is
-SQLite FTS5 with bm25 on the same pieces (words joined by OR), and each model is also measured joined with it (reciprocal rank,
-k = 60, the best 100 pieces of each).
+The card of EmbeddingGemma 2 says "License: Apache 2.0" and also "Deployments must adhere to the [Gemma Prohibited Use
+Policy](https://ai.google.dev/gemma/prohibited_use_policy)." Read both before shipping it.
+
+Quality is measured with the 40 questions of `queries.json` (German and English, asking German pages, English docs and code,
+each also written in the other language) on a pool of pieces that holds every expected one: 50,000, or 15,000 with the same
+shares for a model that would need more than 90 minutes for 50,000. A question counts when an expected path is among the
+first 10 paths. The ways of searching (`results/quality.json`):
+
+| way             | the list                                                                                                 |
+| --------------- | -------------------------------------------------------------------------------------------------------- |
+| `words`         | SQLite FTS5 with bm25, the words joined by OR, no model                                                  |
+| `plain`         | by meaning alone                                                                                         |
+| `allWords`      | `plain` joined with `words` (reciprocal rank, k = 60, the best 100 pieces of each)                       |
+| `balanced`      | the best German, English and code paths in turns; the language is told from the text (`lib/language.mjs`) |
+| `balancedRare`  | `balanced` joined with the words that are in at most 0.1 % of the pieces, at half the weight             |
+| `bothLanguages` | `plain` for the question and for the question in the other language, joined                              |
+| `bothBalanced`  | the same with `balanced`                                                                                 |
+
+One question is 2.5 points of all 40, 10 points of a group of 10 and 20 of a group of 5.
 
 `speed` is the only source of speed numbers, because `models` may run beside other work. It refuses to start while more than
 `MEMORY_BENCH_MAX_BUSY` processors (default 1) are busy or another container of this tool runs, and looks again before each
