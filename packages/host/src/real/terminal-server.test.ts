@@ -44,7 +44,7 @@ const endpoint = (over: Partial<ServerEndpoint> = {}): ServerEndpoint => ({
 	address: "192.168.1.50",
 	port: 22,
 	user: "user",
-	privateKey: PRIVATE_KEY,
+	signIn: { kind: "key", privateKey: PRIVATE_KEY },
 	hostKey: HOST_KEY,
 	...over,
 });
@@ -273,7 +273,7 @@ describe("a saved server in tmux: ssh", () => {
 					address: "bastion.example.com",
 					port: 22,
 					user: "jumper",
-					privateKey: JUMP_KEY,
+					signIn: { kind: "key", privateKey: JUMP_KEY },
 					hostKey: HOST_KEY,
 				},
 			}),
@@ -350,7 +350,7 @@ describe("a saved server in tmux: ssh", () => {
 					address: "bastion.example.com",
 					port: 22,
 					user: "jumper",
-					privateKey: JUMP_KEY,
+					signIn: { kind: "key", privateKey: JUMP_KEY },
 					hostKey: HOST_KEY,
 				},
 			}),
@@ -375,7 +375,7 @@ describe("a saved server in tmux: ssh", () => {
 					address: "bastion.example.com",
 					port: 22,
 					user: "jumper",
-					privateKey: JUMP_KEY,
+					signIn: { kind: "key", privateKey: JUMP_KEY },
 					hostKey: HOST_KEY,
 				},
 			}),
@@ -400,7 +400,7 @@ describe("a saved server in tmux: ssh", () => {
 			endpoint({ user: "a b" }),
 			endpoint({ port: 70000 }),
 			endpoint({ hostKey: "ssh-ed25519 nonsense" }),
-			endpoint({ privateKey: "" }),
+			endpoint({ signIn: { kind: "key", privateKey: "" } }),
 		]) {
 			const { driver, execs } = fixture({ endpoint: bad });
 			await expect(driver.ensure({ id: ID, target: TARGET })).rejects.toThrow(

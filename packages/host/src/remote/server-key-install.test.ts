@@ -226,7 +226,7 @@ describe("installServerKey", () => {
 			address: "bastion.example.com",
 			port: 22,
 			user: "jumper",
-			privateKey: PRIVATE_KEY,
+			signIn: { kind: "key", privateKey: PRIVATE_KEY },
 			hostKey: HOST_KEY,
 		};
 		const { run, spawned } = install(
@@ -368,7 +368,7 @@ describe("installServerKey", () => {
 			address: "bastion.example.com",
 			port: 2222,
 			user: "jumper",
-			privateKey: PRIVATE_KEY,
+			signIn: { kind: "key", privateKey: PRIVATE_KEY },
 			hostKey: HOST_KEY,
 		};
 		const { run, spawned } = install(["password: ", "neod-key:ok\r\n"], {
@@ -520,7 +520,10 @@ describe("the scripts, run for real in a scratch home (no ssh)", () => {
 
 	test("neod's line is removed when the file was saved with CRLF endings, the other lines stay as they are", () => {
 		const other = `${OTHER}\r\n`;
-		const home = homeWith("crlf", Buffer.from(`${other}${OLD}\r\n# a note\r\n`));
+		const home = homeWith(
+			"crlf",
+			Buffer.from(`${other}${OLD}\r\n# a note\r\n`),
+		);
 		expect(run(KEY_REMOVE_SCRIPT, home, COMMENT).trim()).toBe(
 			"neod-key:removed",
 		);
@@ -533,7 +536,10 @@ describe("the scripts, run for real in a scratch home (no ssh)", () => {
 	});
 
 	test("install replaces neod's line with a CRLF ending instead of adding a second one", () => {
-		const home = homeWith("crlf-install", Buffer.from(`${OTHER}\r\n${OLD}\r\n`));
+		const home = homeWith(
+			"crlf-install",
+			Buffer.from(`${OTHER}\r\n${OLD}\r\n`),
+		);
 		run(KEY_INSTALL_SCRIPT, home, PUBLIC_KEY, COMMENT);
 		expect(readFileSync(authorized(home), "utf8")).toBe(
 			`${OTHER}\r\nrestrict,pty ${PUBLIC_KEY} ${COMMENT}\n`,
@@ -627,7 +633,7 @@ const ENDPOINT: ServerEndpoint = {
 	address: "192.168.1.50",
 	port: 22,
 	user: "user",
-	privateKey: PRIVATE_KEY,
+	signIn: { kind: "key", privateKey: PRIVATE_KEY },
 	hostKey: HOST_KEY,
 };
 

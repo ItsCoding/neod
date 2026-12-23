@@ -82,7 +82,7 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 		address: "127.0.0.1",
 		port: Number(SECOND_SSH_PORT),
 		user: LOGIN_USER,
-		privateKey: loginKey(),
+		signIn: { kind: "key", privateKey: loginKey() },
 		hostKey: serverHostKey,
 		...over,
 	});
@@ -97,7 +97,7 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 			address: "127.0.0.1",
 			port: Number(sshPort),
 			user: LOGIN_USER,
-			privateKey: loginKey(),
+			signIn: { kind: "key", privateKey: loginKey() },
 			hostKey: keyOf(run(["cat", "/etc/ssh/ssh_host_ed25519_key.pub"]).out),
 		};
 		// neod's own key for the account that takes a password
@@ -245,7 +245,7 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 		).toBe("1");
 
 		const facts = await testServer(
-			endpoint({ user: ACCOUNT, privateKey: ownKey }),
+			endpoint({ user: ACCOUNT, signIn: { kind: "key", privateKey: ownKey } }),
 			{ exec },
 		);
 		expect(facts.tmux).toBe(true);
@@ -275,7 +275,7 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 					port: 22,
 					user: ACCOUNT,
 					hostKey: serverHostKey,
-					jump: { ...jump, privateKey: ownKey },
+					jump: { ...jump, signIn: { kind: "key", privateKey: ownKey } },
 				},
 				name: "web-02",
 				jumpName: "bastion",
@@ -320,7 +320,10 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 	});
 
 	it("the key is taken off again, and then the server refuses it", async () => {
-		const ep = endpoint({ user: ACCOUNT, privateKey: ownKey });
+		const ep = endpoint({
+			user: ACCOUNT,
+			signIn: { kind: "key", privateKey: ownKey },
+		});
 		await expect(removeServerKey(ep, COMMENT, { exec })).resolves.toBe(
 			"removed",
 		);

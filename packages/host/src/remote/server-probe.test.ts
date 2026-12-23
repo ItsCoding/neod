@@ -38,8 +38,11 @@ const JUMP: ServerHop = {
 	address: "bastion.example.com",
 	port: 22,
 	user: "jumper",
-	privateKey:
-		"-----BEGIN OPENSSH PRIVATE KEY-----\nplanted-jump-secret\n-----END OPENSSH PRIVATE KEY-----\n",
+	signIn: {
+		kind: "key",
+		privateKey:
+			"-----BEGIN OPENSSH PRIVATE KEY-----\nplanted-jump-secret\n-----END OPENSSH PRIVATE KEY-----\n",
+	},
 	hostKey: ED25519,
 };
 const TARGET = { address: "192.168.1.50", port: 22, user: "user" };

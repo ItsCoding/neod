@@ -23,7 +23,7 @@ const hop = (over: Partial<ServerHop> = {}): ServerHop => ({
 	address: "192.168.1.50",
 	port: 2200,
 	user: "user",
-	privateKey: KEY,
+	signIn: { kind: "key", privateKey: KEY },
 	hostKey: HOST_KEY,
 	...over,
 });

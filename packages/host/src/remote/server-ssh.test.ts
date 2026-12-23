@@ -55,7 +55,7 @@ const hop = (over: Partial<ServerHop> = {}): ServerHop => ({
 	address: "192.168.1.50",
 	port: 22,
 	user: "user",
-	privateKey: PRIVATE_KEY,
+	signIn: { kind: "key", privateKey: PRIVATE_KEY },
 	hostKey: ED25519,
 	...over,
 });
@@ -66,7 +66,7 @@ const jumped = (): ServerEndpoint => ({
 		address: "bastion.example.com",
 		port: 2222,
 		user: "jumper",
-		privateKey: JUMP_KEY,
+		signIn: { kind: "key", privateKey: JUMP_KEY },
 		hostKey: ED25519_OTHER,
 	}),
 });
@@ -228,7 +228,7 @@ describe("checkServerHop: every field", () => {
 
 	test("private keys", () => {
 		for (const privateKey of ["", "   \n", "key\0key", "k".repeat(40_000)])
-			bad({ privateKey });
+			bad({ signIn: { kind: "key", privateKey } });
 	});
 });
 
@@ -331,7 +331,7 @@ describe("makeServerSshFiles", () => {
 
 	test("a key without a newline gets one (ssh refuses it otherwise)", async () => {
 		const made = await makeServerSshFiles(
-			hop({ privateKey: PRIVATE_KEY.trimEnd() }),
+			hop({ signIn: { kind: "key", privateKey: PRIVATE_KEY.trimEnd() } }),
 			base,
 		);
 		try {

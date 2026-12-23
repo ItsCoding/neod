@@ -2,7 +2,7 @@ import { chmod, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { isIPv4, isIPv6 } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NeoError } from "@neo/shared";
+import { NeoError, type PasswordRefusal } from "@neo/shared";
 import {
 	classifySshFailure,
 	hostKeyAlgorithmsOf,
@@ -26,21 +26,49 @@ import { RemoteError, type RemoteHostKey } from "./types.js";
 const DEST = "neo-dest";
 const JUMP = "neo-jump";
 
-/** One hop of a connection: where it is, who logs in, with which key, and the one host key it is pinned to. */
+/** How a hop signs in: with a key of its own, or with a saved password that ssh is given only when it asks (D5b). */
+export type ServerSignIn =
+	| {
+			kind: "key";
+			/** The OpenSSH private key. Written to a 0600 file for the life of one ssh process; never in argv, env, a log or a message. */
+			privateKey: string;
+	  }
+	| {
+			kind: "password";
+			/**
+			 * Reads the password, only when a prompt is answered. null: not any more (the sign-in was changed or removed since the
+			 * connection was resolved). Never in argv, env, a file, a log or a message.
+			 */
+			password: () => string | null;
+			/** Names the login gate: `<server id>/<password epoch>`; a password that is only being tried has a name of its own. */
+			gate: string;
+	  };
+
+/** One hop of a connection: where it is, who logs in and how, and the one host key it is pinned to. */
 export interface ServerHop {
 	address: string;
 	port: number;
 	user: string;
-	/** The OpenSSH private key. Written to a 0600 file for the life of one ssh process; never in argv, env, a log or a message. */
-	privateKey: string;
 	/** `ssh-ed25519 AAAA...`: the only host key accepted. */
 	hostKey: string;
+	signIn: ServerSignIn;
 }
 
 export interface ServerEndpoint extends ServerHop {
 	/** One jump host (that server has no jump of its own). */
 	jump?: ServerHop;
 }
+
+/** What a login with a saved password came to, told for the hop whose password it is. */
+export type ServerAuthReport =
+	| { hop: "dest" | "jump"; result: "ok" }
+	| {
+			hop: "dest" | "jump";
+			result: "refused";
+			reason: PasswordRefusal;
+			/** Only for `other`: the server's question, printable, 80 characters at most. */
+			question?: string;
+	  };
 
 /** What a hop is checked for before a line of config is written: the address, the account and the port (no key material). */
 export interface ServerPlace {
@@ -83,14 +111,29 @@ export function checkServerPlace<T extends ServerPlace>(place: T): T {
 export function checkServerHop(hop: ServerHop): ServerHop {
 	checkServerPlace(hop);
 	const hostKey = checkHostKey(hop.hostKey);
-	if (
-		typeof hop.privateKey !== "string" ||
-		hop.privateKey.trim() === "" ||
-		hop.privateKey.length > KEY_MAX_CHARS ||
-		hop.privateKey.includes("\0")
+	const { signIn } = hop;
+	if (signIn?.kind === "key") keyOf(hop);
+	else if (
+		signIn?.kind !== "password" ||
+		typeof signIn.password !== "function" ||
+		typeof signIn.gate !== "string" ||
+		signIn.gate === ""
 	)
 		invalid();
 	return { ...hop, hostKey };
+}
+
+/** The key of a hop that signs in with one; a password hop has no key file. */
+function keyOf(hop: ServerHop): string {
+	const key = hop.signIn?.kind === "key" ? hop.signIn.privateKey : undefined;
+	if (
+		typeof key !== "string" ||
+		key.trim() === "" ||
+		key.length > KEY_MAX_CHARS ||
+		key.includes("\0")
+	)
+		return invalid();
+	return key;
 }
 
 /** A host key as `type base64`, exactly: a second line or a comment would be a second known_hosts entry. Returns its normal form. */
@@ -278,7 +321,7 @@ const withNewline = (key: string): string =>
 
 /** The hop's key and pinned host key as the two files the config of its block names. */
 const hopFiles = (prefix: string, hop: ServerHop) => [
-	{ name: `${prefix}key`, content: withNewline(hop.privateKey) },
+	{ name: `${prefix}key`, content: withNewline(keyOf(hop)) },
 	{
 		name: `${prefix}known_hosts`,
 		content: knownHostsLine(hop, hop.hostKey),
