@@ -46,6 +46,7 @@ import {
 	boxRefusalStatus,
 	boxStackRules,
 } from "../../stacks/box-rules.js";
+import { recordingVolumes } from "../../stacks/box-volumes.js";
 import {
 	readTextOrNull,
 	writeComposeFile,
@@ -339,7 +340,7 @@ async function act(input: StackActionWire, u: Unit) {
 
 async function remove(input: StackRemoveWire, u: Unit) {
 	learnSecrets(u);
-	await removeFromBox(input, {
+	const note = await removeFromBox(input, {
 		...u.sink,
 		roots: u.deps.roots,
 		docker: u.docker,
@@ -352,7 +353,7 @@ async function remove(input: StackRemoveWire, u: Unit) {
 		filesCommit: null,
 		filesChanged: null,
 		filesNote: null,
-		note: null,
+		note,
 		durationMs: u.deps.clock() - u.started,
 		step: REMOVE_STEPS[1] as string,
 	};
@@ -408,22 +409,28 @@ export function createStackApplyJob(getDeps: () => BoxApplyDeps) {
 			}
 			const deps = getDeps();
 			let step = 0;
+			const layout = stackLayout(deps.roots, {
+				id: input.stackId,
+				name: input.name,
+				source: { kind: "inline" },
+			});
+			const log = (line: string) => ctx.log(redactor.apply(line));
 			const unit: Unit = {
 				deps,
-				docker:
+				docker: recordingVolumes(
 					deps.docker ??
-					(process.env.NEO_HOST === "mock"
-						? ctx.host.docker
-						: createRealDocker({
-								tmpDir: jobKeyDir(join(dir, ".."), ctx.id),
-							})),
-				layout: stackLayout(deps.roots, {
-					id: input.stackId,
-					name: input.name,
-					source: { kind: "inline" },
-				}),
+						(process.env.NEO_HOST === "mock"
+							? ctx.host.docker
+							: createRealDocker({
+									tmpDir: jobKeyDir(join(dir, ".."), ctx.id),
+								})),
+					layout,
+					{ id: input.stackId, name: input.name },
+					log,
+				),
+				layout,
 				redactor,
-				log: (line) => ctx.log(redactor.apply(line)),
+				log,
 				signal: ctx.signal,
 				started: deps.clock(),
 				sink: {

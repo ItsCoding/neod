@@ -6,6 +6,7 @@ import type { StepSink } from "./apply.js";
 import { recoverApplyState } from "./apply-journal.js";
 import { assertProjectIsOwn } from "./box-checks.js";
 import { assertOwner, entryAt, OWNER_FILE } from "./box-owner.js";
+import { noteMounted, removeOwnVolumes } from "./box-volumes.js";
 import { type StackRoots, stackLayout } from "./layout.js";
 
 // The delete of an app on another box (second-box phase 3), run by a unit there. It removes only what the app's owner file
@@ -35,17 +36,15 @@ export interface BoxRemoveEnv extends StepSink {
 }
 
 const LABEL = "dev.neo.stack";
-const PROJECT = "com.docker.compose.project";
-/** A volume Compose made without a name, as Docker names it. */
-const UNNAMED = /^[a-f0-9]{64}$/;
 
 const messageOf = (error: unknown): string =>
 	error instanceof Error ? error.message : String(error);
 
+/** Returns what the owner is told about what stayed, or null. */
 export async function removeFromBox(
 	input: BoxRemoval,
 	env: BoxRemoveEnv,
-): Promise<void> {
+): Promise<string | null> {
 	const { docker } = env;
 	const { stackId: id, name } = input;
 	const layout = stackLayout(env.roots, {
@@ -81,7 +80,7 @@ export async function removeFromBox(
 		if (state) rmdirSync(layout.neoDir);
 		env.step(0, "done");
 		env.step(1, "done");
-		return;
+		return null;
 	}
 	const folder = entryAt(layout.projectDir);
 	// as every unit of an app: a switch of the state files that was cut is finished (the model below is then whole)
@@ -90,29 +89,24 @@ export async function removeFromBox(
 	if (input.removeProjectDir && folder && !folder.isDirectory())
 		throw isLink(layout.projectDir);
 
-	// the names of unnamed volumes are known only while the containers are there
-	const unnamed = new Set(
-		mine
-			.flatMap((c) => c.mounts ?? [])
-			.flatMap((m) =>
-				m.type === "volume" && m.volume && UNNAMED.test(m.volume)
-					? [m.volume]
-					: [],
-			),
-	);
-	// only the model neod keeps in the state folder: a container may have rewritten the compose file in its own folder
-	const model = [layout.frozen, layout.frozenNext].find((f) => existsSync(f));
-	if (model) {
-		const override =
-			model === layout.frozen ? layout.override : layout.overrideNext;
-		const project: ComposeProject = {
+	// what only the containers tell is written down before they go
+	await noteMounted(docker, layout, { id, name });
+	// only the models neod keeps in the state folder: a container may have rewritten the compose file in its own folder
+	const kept: ComposeProject[] = [
+		[layout.frozen, layout.override],
+		[layout.frozenNext, layout.overrideNext],
+	]
+		.filter(([model]) => existsSync(model as string))
+		.map((files) => ({
 			name,
 			directory: layout.composeDir,
-			files: [model, override].filter((f) => existsSync(f)),
+			files: files.filter((f) => existsSync(f as string)) as string[],
 			envFiles: [layout.stackEnv, layout.secretsEnv].filter((f) =>
 				existsSync(f),
 			),
-		};
+		}));
+	const [project] = kept;
+	if (project) {
 		try {
 			env.progress(null, "docker compose down");
 			await docker.compose.down(project, {
@@ -133,21 +127,17 @@ export async function removeFromBox(
 		await docker.containerAction(c.id, "remove");
 	}
 	await point("remove:volumes");
+	let note: string | null = null;
 	if (input.removeVolumes) {
 		env.progress(null, "Removing the volumes");
-		// I5: only volumes that carry the project's label (a volume of another app that the file names is left alone)
-		for (const volume of await docker.volumes()) {
-			if (volume.labels[PROJECT] !== name && !unnamed.has(volume.name))
-				continue;
-			env.log(`removing the volume ${volume.name}`);
-			try {
-				await docker.removeVolume(volume.name);
-			} catch (error) {
-				throw new Error(
-					`The volume ${volume.name} could not be removed (${messageOf(error)}). Delete the app without removing its volumes to keep it`,
-				);
-			}
-		}
+		note = await removeOwnVolumes({
+			docker,
+			layout,
+			state: env.roots.state,
+			stack: { id, name },
+			kept,
+			log: env.log,
+		});
 	}
 	env.step(0, "done");
 
@@ -169,4 +159,5 @@ export async function removeFromBox(
 	await point("remove:owner");
 	rmdirSync(layout.neoDir);
 	env.step(1, "done");
+	return note;
 }
