@@ -110,7 +110,11 @@ afterEach(() => {
 	for (const db of open.splice(0)) db.$client.close();
 });
 
-function setup(db?: Db, driver = fakeDriver()) {
+function setup(
+	db?: Db,
+	driver = fakeDriver(),
+	hostName?: () => string | undefined,
+) {
 	const database = db ?? openDb(":memory:");
 	if (!db) {
 		open.push(database);
@@ -134,6 +138,7 @@ function setup(db?: Db, driver = fakeDriver()) {
 		timers: manual.timers,
 		onError: (e) => errors.push(e),
 		newId: () => `session${String(n++).padStart(3, "0")}`,
+		hostName,
 	});
 	const events: Array<[string, unknown]> = [];
 	registry.events.on("moved", (e) => events.push(["moved", e]));
@@ -980,6 +985,19 @@ describe("what a session is titled by", () => {
 			full: "npm · app",
 		});
 		expect(t.registry.title("nosuchsess")).toBeUndefined();
+	});
+
+	test("this server is titled by the name its owner gave it, also one given later", async () => {
+		let name: string | undefined;
+		const t = setup(undefined, fakeDriver(), () => name);
+		const older = await t.registry.create({ target: "host" });
+		expect(t.registry.title(older.id)?.full).toBe("This host");
+		name = "Attic";
+		expect(t.registry.title(older.id)?.full).toBe("Attic");
+		// the web shows that name and may send it back as the session's: neod's own words, not the owner's
+		const sent = await t.registry.create({ target: "host", name: "Attic" });
+		expect(sent.named).toBe(false);
+		expect(t.registry.title(sent.id)?.full).toBe("Attic 2");
 	});
 
 	// an ended session keeps its last title: a push must not count it as one to tell apart

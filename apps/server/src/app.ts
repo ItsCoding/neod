@@ -435,6 +435,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			serverBlocked: (target) => serverTargets?.blocked(target) ?? false,
 			noteSession: (target, error) => serverTargets?.noteSession(target, error),
 			noteListed: (target, error) => serverTargets?.noteListed(target, error),
+			hostName: () => new LookStore(deps.db).local().name,
 			clock: deps.clock,
 			scrollbackLines: () => readTerminalSettings(deps.db).scrollbackLines,
 			log: (line) => app.log.info(line),
@@ -2107,7 +2108,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		const hostMachine: VsCodeMachine = {
 			ownerId: "host",
 			target: "host",
-			label: "This host",
+			// the window's title: what the owner named this server, also after a rename
+			get label() {
+				return new LookStore(deps.db).local().name ?? "This host";
+			},
 			user: loginUser,
 			vm: false,
 			unusable: null,

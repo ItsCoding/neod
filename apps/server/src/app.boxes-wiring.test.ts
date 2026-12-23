@@ -212,6 +212,29 @@ describe("with no box added", () => {
 		});
 	});
 
+	test("this server's name also titles what neod titles itself", async () => {
+		const t = await setup(["settings", "terminal", "vscode"]);
+		await t.mutate("boxes.rename", {
+			id: "local",
+			name: "Attic",
+			color: "teal",
+		});
+		// a session sent as "Attic" is one neod named: stored as such, so it follows the name
+		const session = (
+			await t.mutate("terminal.sessions.create", {
+				target: "host",
+				name: "Attic",
+			})
+		).json().result.data;
+		expect(session.named).toBe(false);
+		// the title of the VS Code window
+		const status = (
+			await t.query("vscode.status", { sessionId: session.id })
+		).json().result.data;
+		expect(status.machineLabel).toBe("Attic");
+		await t.mutate("terminal.sessions.kill", { id: session.id });
+	});
+
 	test("own colours are listed, added and removed", async () => {
 		const t = await setup();
 		const list = async () =>

@@ -110,7 +110,7 @@ function MachineWhere({ item, draft, update, ctx }: StepProps) {
 									value={shownBox(draft.box, ctx.machine, ctx.boxes)}
 									onChange={(event) => update({ box: event.target.value })}
 									options={[
-										{ value: "local", label: "This server" },
+										{ value: "local", label: ctx.serverName ?? "This server" },
 										...ctx.boxes.map((b) => ({ value: b.id, label: b.name })),
 									]}
 								/>

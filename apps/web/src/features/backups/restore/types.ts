@@ -17,6 +17,8 @@ export type RestoreContext = {
 	zone: string | undefined;
 	/** The boxes a new machine can be made on besides this server, when the owner may see them (none: no choice is offered). */
 	boxes: readonly { id: string; name: string }[];
+	/** What the owner named this server; absent while it has no name of its own (then: "This server"). */
+	serverName?: string;
 	/** The files picked in Browse, when the sheet was opened from there. */
 	paths: readonly string[];
 };
