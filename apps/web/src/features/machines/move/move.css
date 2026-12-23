@@ -218,6 +218,7 @@
 .mch-mv-notices {
 	display: grid;
 	gap: 10px;
+	margin-block: 12px;
 }
 
 @media (max-width: 719.98px) {
