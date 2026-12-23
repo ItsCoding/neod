@@ -1416,3 +1416,25 @@ describe("a bulk action that fails in part", () => {
 		);
 	});
 });
+
+describe("the volume prune's sentence about what is unused", () => {
+	it("does not count an entry that is in use by now, and names it after", async () => {
+		const queryClient = renderPage(<VolumesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await userEvent.click(screen.getByRole("button", { name: "Prune unused" }));
+		const dialog = await screen.findByRole("dialog");
+		mocks.volumes.mockResolvedValue(
+			VOLUMES.map((v) => (v.box ? { ...v, inUse: true } : v)),
+		);
+		await act(() => queryClient.refetchQueries());
+		await waitFor(() =>
+			expect(dialog.textContent).toContain("Changed: cache on box-2 (in use)."),
+		);
+		expect(dialog.textContent).toContain(
+			"cache is not used by any container and does not belong to a stack.",
+		);
+		expect(dialog.textContent).toContain(
+			"This volume and its data (200 MB) will be deleted for good.",
+		);
+	});
+});

@@ -329,10 +329,19 @@ export function VolumesPage() {
 		deleting && held([deleting], stillListed, boxes, named, changed);
 	const toPrune = pruning && held(pruning, stillListed, boxes, named, changed);
 	const pruneMessage = ({ list, left, label }: NonNullable<typeof toPrune>) => {
-		const stayed = left.length ? `Not deleted: ${left.join(", ")}.` : "";
-		if (list.length === 0) return stayed;
-		const one = list.length === 1;
-		return `${list.map(label).join(", ")} ${one ? "is" : "are"} not used by any container and ${one ? "does" : "do"} not belong to a stack. Volumes of stacks are never deleted here, even when the stack is stopped. ${one ? "This volume and its data" : "These volumes and their data"} (${weightOf(list)}) will be deleted for good.${stayed && ` ${stayed}`}`;
+		// an entry of another box stays in the list when it changed: it is not among what the sentence calls unused
+		const still = list.filter((v) => !changed(v));
+		const marked = list.filter((v) => changed(v)).map(label);
+		const one = still.length === 1;
+		return [
+			still.length
+				? `${still.map(label).join(", ")} ${one ? "is" : "are"} not used by any container and ${one ? "does" : "do"} not belong to a stack. Volumes of stacks are never deleted here, even when the stack is stopped. ${one ? "This volume and its data" : "These volumes and their data"} (${weightOf(still)}) will be deleted for good.`
+				: "",
+			left.length ? `Not deleted: ${left.join(", ")}.` : "",
+			marked.length ? `Changed: ${marked.join(", ")}.` : "",
+		]
+			.filter(Boolean)
+			.join(" ");
 	};
 	const backedUp = all.filter((v) => v.backup?.enabled);
 	const total = sumOf(all);
