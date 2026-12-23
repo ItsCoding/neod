@@ -1257,6 +1257,114 @@ describe("a step sets aside what it removes or replaces", () => {
 		]);
 	});
 
+	// libvirt removes the whole folder of the machine: what `keep` cannot copy must not be deleted behind it
+	test.each([
+		[
+			"the state of a TPM 1.2 beside it",
+			"tpm1.2",
+			() => {
+				mkdirSync(join(root, "swtpm", UUID, "tpm1.2"));
+				writeFileSync(
+					join(root, "swtpm", UUID, "tpm1.2", "tpm-00.permall"),
+					"OLD-KEYS",
+				);
+			},
+		],
+		[
+			"the state of a TPM 1.2 alone",
+			"tpm1.2",
+			() => {
+				rmSync(tpmDir(), { recursive: true });
+				mkdirSync(join(root, "swtpm", UUID, "tpm1.2"));
+				writeFileSync(
+					join(root, "swtpm", UUID, "tpm1.2", "tpm-00.permall"),
+					"OLD-KEYS",
+				);
+			},
+		],
+		[
+			"a file of a name neod does not take",
+			"my keys (copy)",
+			() => writeFileSync(join(tpmDir(), "my keys (copy)"), "KEYS"),
+		],
+		[
+			"a folder in the folder",
+			"backup",
+			() => {
+				mkdirSync(join(tpmDir(), "backup"));
+				writeFileSync(join(tpmDir(), "backup", "tpm2-00.permall"), "KEYS");
+			},
+		],
+	])(
+		"keep refuses while the TPM folder holds %s, and names it",
+		async (_what, entry, make) => {
+			live();
+			make();
+			await expect(write("keep")).rejects.toThrow(
+				`holds something neod keeps no copy of (${entry}), so nothing was changed`,
+			);
+		},
+	);
+
+	test("keep does not mind swtpm's empty lock file, a link or an empty folder", async () => {
+		live();
+		writeFileSync(join(tpmDir(), ".lock"), "");
+		symlinkSync("/nowhere", join(tpmDir(), ".link"));
+		mkdirSync(join(root, "swtpm", UUID, "tpm1.2"));
+		expect((await write("keep")).kept).toBe(machine());
+		expect(all()).toEqual(both("NV", "TPM"));
+	});
+
+	test("an older kept set that cannot be read stands in nobody's way: the files are kept once more", async () => {
+		live();
+		await write("keep");
+		// a kept file that is now larger than the helper reads (a damaged file system): reading it fails, also for root
+		writeFileSync(
+			join(machine(), "20261223T140000Z-tpm", "tpm2-00.permall"),
+			Buffer.alloc(1024 * 1024 + 1),
+		);
+		clock += day;
+		await write("keep");
+		expect(
+			readFileSync(
+				join(machine(), "20261224T140000Z-tpm", "tpm2-00.permall"),
+				"utf8",
+			),
+		).toBe("TPM");
+	});
+
+	test.each([
+		["ENOSPC", /Free room on the system disk of that box, then try again$/],
+		["EROFS", /can only be read, or neod's helper may not write there/],
+		["EIO", /reports errors: look at its health/],
+		["EPERM", /The journal of neo-helper on that box may say more$/],
+	])(
+		"a copy that fails with %s says what to do about that",
+		async (errno, said) => {
+			live();
+			const failing = handlers(
+				deps({
+					hook: (point) => {
+						if (point === "file")
+							throw Object.assign(new Error("it failed"), { code: errno });
+					},
+				}),
+			);
+			const error = await write("keep", {}, failing).catch((e: Error) => e);
+			expect((error as Error).message).toMatch(said);
+			expect((error as Error).message).toContain(`(${errno})`);
+			if (errno !== "ENOSPC")
+				expect((error as Error).message).not.toContain("Free room");
+		},
+	);
+
+	test("a file that is too large to be kept: the message says what to do", async () => {
+		live("NV", "x".repeat(1024 * 1024 + 1));
+		await expect(write("keep")).rejects.toThrow(
+			/larger than neod keeps aside \(1 MiB\), so nothing was changed\..*move it away by hand/,
+		);
+	});
+
 	test("keep of a machine with no files says nothing and makes no folder", async () => {
 		expect(await write("keep")).toEqual({ ok: true });
 		expect(existsSync(machine())).toBe(false);

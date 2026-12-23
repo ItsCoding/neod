@@ -978,8 +978,37 @@ export function createFirmwareModule(
 	}
 
 	/**
+	 * What is in the machine's folder of the TPM state that `keep` makes no copy of, while libvirt removes the whole folder with the
+	 * machine: the state of a TPM 1.2 (`tpm1.2/`), a file of an unknown name. Empty files (swtpm's lock), links and sockets hold nothing.
+	 */
+	async function unknownTpm(uuid: string, tpm: Dir | null): Promise<string[]> {
+		const out: string[] = [];
+		const look = async (dir: Dir, known: (entry: string) => boolean) => {
+			for (const entry of await readdir(dir.path)) {
+				const info = await lstat(dir.at(entry)).catch(() => null);
+				if (
+					info?.isDirectory()
+						? !(dir !== tpm && entry === "tpm2") &&
+							(await readdir(dir.at(entry))).length > 0
+						: info?.isFile() && info.size > 0 && !known(entry)
+				)
+					out.push(entry);
+			}
+		};
+		const machine = await openDir(join(deps.swtpmDir, plain(uuid)));
+		try {
+			if (machine) await look(machine, () => false);
+			if (tpm)
+				await look(tpm, (entry) => FirmwareFileName.safeParse(entry).success);
+		} finally {
+			await closeDir(machine);
+		}
+		return out;
+	}
+
+	/**
 	 * Keeps a copy of everything of the machine, live, staged and set aside by a commit, and removes nothing: asked before libvirt
-	 * deletes a machine with its files for neod.
+	 * deletes a machine with its files for neod. Refused when the folder holds something there would be no copy of.
 	 */
 	async function keep(args: {
 		name: string;
@@ -990,6 +1019,12 @@ export function createFirmwareModule(
 			{ nvram: false, tpm: false },
 			undefined,
 			async (dirs) => {
+				const unknown = await unknownTpm(args.uuid, dirs.tpm);
+				if (unknown.length > 0)
+					throw new NeoError(
+						"CONFLICT",
+						`The folder of the TPM state of ${args.name} holds something neod keeps no copy of (${unknown.slice(0, 3).join(", ").slice(0, 120)}), so nothing was changed. Move it out of /var/lib/libvirt/swtpm/${args.uuid} on that box by hand, then try again`,
+					);
 				const live = (await slotsOf(args.name, args.uuid, dirs))
 					.filter((s) => s.live)
 					.map((s) => doomedOf(s, s.name));

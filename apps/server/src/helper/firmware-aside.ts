@@ -118,7 +118,7 @@ async function bytesOf(deps: AsideDeps, path: string): Promise<Buffer | null> {
 		if (info.size > deps.maxBytes)
 			throw new NeoError(
 				"CONFLICT",
-				"A UEFI or TPM file is too large to be kept aside, so nothing was changed",
+				`A UEFI or TPM file of the machine is larger than neod keeps aside (${Math.round(deps.maxBytes / 2 ** 20)} MiB), so nothing was changed. Such a file is not one libvirt makes: look at it on that box and move it away by hand, then try again`,
 			);
 		const buffer = Buffer.alloc(info.size);
 		let at = 0;
@@ -202,8 +202,17 @@ async function removeSet(deps: AsideDeps, path: string): Promise<void> {
 	await rmdir(path);
 }
 
-/** Whether a set holds exactly these files. */
-async function holds(
+/**
+ * Whether a set holds exactly these files. One that cannot be read (a damaged file) does not: the files are kept once more, and the
+ * damaged set stands in nobody's way.
+ */
+const holds = (
+	deps: AsideDeps,
+	set: string,
+	files: readonly { name: string; bytes: Buffer }[],
+): Promise<boolean> => sameFiles(deps, set, files).catch(() => false);
+
+async function sameFiles(
 	deps: AsideDeps,
 	set: string,
 	files: readonly { name: string; bytes: Buffer }[],
@@ -246,6 +255,15 @@ async function prune(
 		if (timeOf(set.stamp) < before)
 			await removeSet(deps, join(machine, set.entry));
 }
+
+/** What the owner can do about it, by the system's own word for what went wrong. */
+const WAY_ON: Record<string, string> = {
+	ENOSPC: "Free room on the system disk of that box, then try again",
+	EDQUOT: "Free room on the system disk of that box, then try again",
+	EROFS:
+		"The system disk of that box can only be read, or neod's helper may not write there: run neod's installer on that box again and look at its disk",
+	EIO: "The system disk of that box reports errors: look at its health before you try again",
+};
 
 /**
  * Keeps a copy of these files of one kind of a machine as one set. Returns the machine's folder, or null when there was nothing to
@@ -318,7 +336,7 @@ export async function keepAside(
 		// the code of the system says why (ENOSPC, EIO); no file name of a secret and no content
 		throw new NeoError(
 			"CONFLICT",
-			`neod could not keep the older UEFI and TPM files aside (${code(error) ?? "error"}), so nothing was changed. Free room on the system disk of that box, then try again`,
+			`neod could not keep the older UEFI and TPM files aside (${code(error) ?? "error"}), so nothing was changed. ${WAY_ON[code(error) ?? ""] ?? "The journal of neo-helper on that box may say more"}`,
 		);
 	}
 }
