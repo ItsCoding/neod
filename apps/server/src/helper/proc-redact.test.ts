@@ -698,8 +698,10 @@ describe("briefCommandLine", () => {
 		// what follows an option may be its value: left out
 		[["java", "-Xmx2g", "-jar", "app.jar"], "java"],
 		[["qemu-system-x86_64", "-name", "guest=web-01"], "qemu-system-x86_64"],
-		[["app", "--", "run"], "app run"],
-		[["postgres: immich immich [local] idle"], "postgres: immich"],
+		// `run` is a sub-command only of a program on the list
+		[["app", "--", "run"], "app"],
+		[["docker", "--", "ps"], "docker ps"],
+		[["postgres: immich immich [local] idle"], "postgres:"],
 		[["sh", "-c", "mysqldump -pS3cretPw db"], "sh"],
 		// an argument that is, or may hold, a secret
 		[["curl", "https://example.com/hook/S3cretPw"], "curl"],
@@ -727,8 +729,31 @@ describe("briefCommandLine", () => {
 		[["app --password=correct horse battery"], "app"],
 		// a title followed by more: the program is its first word
 		[["/usr/bin/notify.sh S3cretPw", "x"], "notify.sh"],
-		// a sub-command or a script, by the look of the word
+		// a sub-command, of a program on the list
 		[["docker", "compose", "up"], "docker compose"],
+		[["/usr/bin/git", "push", "origin"], "git push"],
+		[["systemctl", "restart", "neo.service"], "systemctl restart"],
+		[["apt-get", "update"], "apt-get update"],
+		[["apt", "full-upgrade"], "apt full-upgrade"],
+		[["npm", "install"], "npm install"],
+		[["pnpm", "build"], "pnpm build"],
+		[["podman", "ps"], "podman ps"],
+		[["node", "server"], "node server"],
+		[["python3", "manage"], "python3 manage"],
+		[["git commit -m x"], "git commit"],
+		[["git", "Hunter2"], "git"],
+		// a script, of every program
+		[["app", "/opt/bot.py"], "app /opt/bot.py"],
+		// any other word, of any other program, may be a password
+		[["app", "abcdefghijklmnop"], "app"],
+		[["app", "maple-river-stone"], "app"],
+		[["app maple-river-stone"], "app"],
+		[["app", "--config=/etc/app", "maple-river-stone"], "app"],
+		[["mkpasswd", "maplestone"], "mkpasswd"],
+		[["notify", "maple-river-stone"], "notify"],
+		[["firejail", "app"], "firejail"],
+		[["bash", "deploy"], "bash"],
+		[["app", "run"], "app"],
 		[["ngrok", "authtoken", "S3cretPw"], "ngrok authtoken"],
 		[["python3", "/opt/bot.py", "S3cretPw"], "python3 /opt/bot.py"],
 		[["sh", "/entrypoint.sh"], "sh /entrypoint.sh"],

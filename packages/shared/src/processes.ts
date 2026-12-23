@@ -16,6 +16,16 @@ export const PROC_TOP_MAX = 100;
 export const PROC_COMMAND_CHARS = 200;
 /** Characters of what the process history keeps of one: the program, at times with its sub-command or script. */
 export const PROC_BRIEF_CHARS = 80;
+/**
+ * The only programs whose first argument is kept as a sub-command. For any other one a plain word may as well be a
+ * password, so only a script's path is kept of it.
+ */
+export const PROC_SUBCOMMAND_PROGRAMS: ReadonlySet<string> = new Set(
+	(
+		"docker podman nerdctl buildah skopeo helm oras crane git restic borg rclone kopia tailscale cloudflared caddy ngrok " +
+		"apt apt-get dpkg npm pnpm node python python3 systemctl zfs zpool btrfs virsh"
+	).split(" "),
+);
 
 export const ProcTopArgs = z.strictObject({
 	sort: ProcSort,
@@ -112,8 +122,8 @@ export const ProcDetails = z.object({
 	/** Redacted, like the command of `proc.top`. */
 	command: z.string().max(PROC_COMMAND_CHARS),
 	/**
-	 * What the history keeps instead of the command line: the program, and its first argument when that is plainly a
-	 * sub-command or a script, after the same redaction; the program alone in every case of doubt.
+	 * What the history keeps instead of the command line: the program, and its first argument when that is a script, or
+	 * the sub-command of a program of `PROC_SUBCOMMAND_PROGRAMS`, after the same redaction; else the program alone.
 	 */
 	brief: z.string().max(PROC_BRIEF_CHARS),
 	scope: ProcessScope,

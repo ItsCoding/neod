@@ -1,4 +1,8 @@
-import { PROC_BRIEF_CHARS, PROC_COMMAND_CHARS } from "@neo/shared";
+import {
+	PROC_BRIEF_CHARS,
+	PROC_COMMAND_CHARS,
+	PROC_SUBCOMMAND_PROGRAMS,
+} from "@neo/shared";
 import { redact } from "../jobs/redact.js";
 
 /**
@@ -10,7 +14,7 @@ import { redact } from "../jobs/redact.js";
  * recognised; `environ` is never read.
  *
  * The process history keeps less of it (`briefCommandLine`): the program and, where it is plain which word that is, its
- * sub-command or script.
+ * script, or its sub-command when the program is one of `PROC_SUBCOMMAND_PROGRAMS`.
  */
 
 const PLACEHOLDER = "[redacted]";
@@ -391,7 +395,10 @@ const ADDRESS_PROGRAMS = /^(?:curl|wget|http|https|xh)$|freerdp/;
 const WRAPPERS =
 	/^(?:sudo|doas|su|runuser|setpriv|gosu|su-exec|s6-setuidgid|setuidgid|chpst|env|envdir|nice|ionice|chrt|taskset|timeout|time|nohup|setsid|stdbuf|xargs|watch|flock|unshare|nsenter|chroot|strace|ltrace|systemd-run|tini|tini-static|dumb-init|docker-init|catatonit|busybox)$/;
 
-/** A word that reads as a sub-command: `backup`, `add-authtoken`. A password or a token rarely looks like this. */
+/**
+ * A word that reads as a sub-command: `backup`, `add-authtoken`. A password can look the same (`maple-river-stone`), so
+ * it is kept only after a program of `PROC_SUBCOMMAND_PROGRAMS`.
+ */
 const SUBCOMMAND = /^(?=.{1,20}$)[a-z]+(?:-[a-z]+)*$/;
 /** A script, by the ending of its name. */
 const SCRIPT = /^[\w./+-]+\.(?:py|js|mjs|cjs|ts|sh|pl|rb|php|lua|jar)$/;
@@ -416,9 +423,9 @@ function firstArgument(
 
 /**
  * What the process history keeps of a command line, in at most 80 characters: the program, and its first argument when
- * that reads as a sub-command or a script. The program alone in every case of doubt: an option stands before the
- * argument, the program runs another one, the argument looks like anything else (a password, a token, an address, a
- * path without a script's ending), or the masking changes or hides it.
+ * that is a script, or a plain word after a program known to take sub-commands. The program alone in every case of
+ * doubt: an option stands before the argument, the program runs another one, the argument is anything else (a word after
+ * an unknown program, an address, a path without a script's ending), or the masking changes or hides it.
  */
 export function briefCommandLine(
 	args: string[],
@@ -442,7 +449,8 @@ export function briefCommandLine(
 	const kept =
 		at !== null &&
 		arg !== undefined &&
-		(SUBCOMMAND.test(arg) || SCRIPT.test(arg)) &&
+		(SCRIPT.test(arg) ||
+			(PROC_SUBCOMMAND_PROGRAMS.has(program) && SUBCOMMAND.test(arg))) &&
 		!ADDRESS_PROGRAMS.test(program) &&
 		masked[at] === arg &&
 		redactText(arg) === arg;

@@ -1,9 +1,10 @@
-import type {
-	HeldFile,
-	ProcessScope,
-	ProcFilesResult,
-	ProcSampleResult,
-	ProcSocketsResult,
+import {
+	type HeldFile,
+	PROC_SUBCOMMAND_PROGRAMS,
+	type ProcessScope,
+	type ProcFilesResult,
+	type ProcSampleResult,
+	type ProcSocketsResult,
 } from "@neo/shared";
 import type { TcpSockets } from "../ports.js";
 import { fakeId } from "./docker-seed.js";
@@ -48,12 +49,12 @@ interface Person {
 
 /** What the history keeps of a command line: the program, and its first argument when that is a sub-command or script. */
 function briefOf(command: string): string {
-	const [program = "", first] = command.split(" ");
+	const [program = "", first = ""] = command.split(" ");
 	const name = program.slice(program.lastIndexOf("/") + 1);
-	const kept = /^(?:[a-z]+(?:-[a-z]+)*|[\w./+-]+\.(?:py|js|sh))$/.test(
-		first ?? "",
-	);
-	return first && kept ? `${name} ${first}` : name;
+	const kept =
+		/^[\w./+-]+\.(?:py|js|sh)$/.test(first) ||
+		(PROC_SUBCOMMAND_PROGRAMS.has(name) && /^[a-z]+(?:-[a-z]+)*$/.test(first));
+	return kept ? `${name} ${first}` : name;
 }
 
 const container = (name: string): ProcessScope => ({
