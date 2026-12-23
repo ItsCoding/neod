@@ -1,10 +1,21 @@
 import { z } from "zod";
+import { BoxId } from "./ids.js";
 import { JobId } from "./jobs.js";
 import { StackName } from "./stack-names.js";
 import { EpochMs } from "./terminal.js";
 
 const Count = z.number().int().nonnegative();
 const Bytes = z.number().int().nonnegative();
+
+/**
+ * Where an entry of a list is. All three are absent when this server has no other box, or the other boxes were not asked for.
+ */
+const boxFields = {
+	box: BoxId.optional(),
+	/** The box is away: this is what it said last, at `seenAt`. Nothing offline counts as running. */
+	offline: z.boolean().optional(),
+	seenAt: EpochMs.nullable().optional(),
+};
 
 /** A container id as `docker ps` prints it (12 to 64 hex digits). Never a name: names may start with a dash. */
 export const ContainerId = z.string().regex(/^[a-f0-9]{12,64}$/);
@@ -37,6 +48,7 @@ export const Container = z.object({
 	networks: z.array(z.object({ name: z.string(), ip: z.string().nullable() })),
 	cpuPercent: z.number().nullable(),
 	memoryBytes: Bytes.nullable(),
+	...boxFields,
 });
 export type Container = z.infer<typeof Container>;
 
@@ -100,6 +112,7 @@ export const ImageInfo = z.object({
 			error: z.string().nullable(),
 		})
 		.nullable(),
+	...boxFields,
 });
 export type ImageInfo = z.infer<typeof ImageInfo>;
 
@@ -122,6 +135,7 @@ export const DockerVolume = z.object({
 			lastResult: z.enum(["succeeded", "failed"]).nullable(),
 		})
 		.nullable(),
+	...boxFields,
 });
 export type DockerVolume = z.infer<typeof DockerVolume>;
 
@@ -136,6 +150,7 @@ export const DockerNetwork = z.object({
 	containers: Count,
 	system: z.boolean(),
 	neoManaged: z.boolean(),
+	...boxFields,
 });
 export type DockerNetwork = z.infer<typeof DockerNetwork>;
 
@@ -247,24 +262,43 @@ function inside(inner: string, outer: string): boolean {
 export const ContainerActionInput = z.object({
 	id: ContainerId,
 	action: z.enum(["start", "stop", "restart", "kill", "remove"]),
+	/** The box the container is on (absent: this server). */
+	box: BoxId.optional(),
 });
 export type ContainerActionInput = z.infer<typeof ContainerActionInput>;
 
-export const ContainerListInput = z.object({ all: z.boolean() });
+export const ContainerListInput = z.object({
+	all: z.boolean(),
+	/** Also the containers of the other boxes, each with its box. */
+	boxes: z.boolean().optional(),
+});
 export type ContainerListInput = z.infer<typeof ContainerListInput>;
+
+/** The lists of images, volumes and networks: with `boxes`, those of the other boxes too. */
+export const DockerListInput = z
+	.object({ boxes: z.boolean().optional() })
+	.optional();
+export type DockerListInput = z.infer<typeof DockerListInput>;
 
 export const ImagePullInput = z.object({
 	ref: DockerImageRef,
 	opId: z.uuid(),
+	box: BoxId.optional(),
 });
 export type ImagePullInput = z.infer<typeof ImagePullInput>;
 
 /** An image id as `docker images` prints it, with or without the `sha256:` prefix. */
 export const ImageId = z.string().regex(/^(sha256:)?[a-f0-9]{12,64}$/);
-export const ImageRemoveInput = z.object({ id: ImageId });
+export const ImageRemoveInput = z.object({
+	id: ImageId,
+	box: BoxId.optional(),
+});
 export type ImageRemoveInput = z.infer<typeof ImageRemoveInput>;
 
-export const ImagePruneInput = z.object({ all: z.boolean() });
+export const ImagePruneInput = z.object({
+	all: z.boolean(),
+	box: BoxId.optional(),
+});
 export type ImagePruneInput = z.infer<typeof ImagePruneInput>;
 
 export const ImagePruneResult = z.object({
@@ -309,6 +343,7 @@ export type VolumeCreateInput = z.infer<typeof VolumeCreateInput>;
 export const VolumeRemoveInput = z.object({
 	name: VolumeName,
 	confirm: z.string().max(100),
+	box: BoxId.optional(),
 });
 export type VolumeRemoveInput = z.infer<typeof VolumeRemoveInput>;
 

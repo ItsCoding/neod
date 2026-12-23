@@ -2,10 +2,15 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { hostname } from "node:os";
 import {
+	createMockDocker,
 	createMockHelper,
 	createMockVm,
+	createRealDocker,
 	createRealHelper,
 	createRealVm,
+	type DockerDriver,
+	dockerShellSpawner,
+	localShellSpawner,
 } from "@neo/host";
 import { AgentHello, type HelperOp } from "@neo/shared";
 import {
@@ -87,6 +92,20 @@ function vmDriver(): AgentVm | undefined {
 	return existsSync("/run/libvirt/libvirt-sock") ? createRealVm({}) : undefined;
 }
 
+/**
+ * Docker of this box: its own CLI, unless the owner left Docker out of the box (NEO_DOCKER=0) or none runs here; a mock for a
+ * dev-mode box (NEO_AGENT_MOCK=1). A registry login of a pull is written below the session's runtime folder (in memory) when
+ * there is one.
+ */
+async function dockerDriver(): Promise<DockerDriver | undefined> {
+	if (process.env.NEO_AGENT_MOCK === "1")
+		return createMockDocker({ seed: "box-2" });
+	if ((await neoEnv("NEO_DOCKER")) === "0") return undefined;
+	if (!existsSync("/run/docker.sock")) return undefined;
+	const runtime = process.env.XDG_RUNTIME_DIR;
+	return createRealDocker(runtime ? { tmpDir: runtime } : {});
+}
+
 async function main(): Promise<number> {
 	const release =
 		process.env.NEO_AGENT_RELEASE ??
@@ -116,6 +135,11 @@ async function main(): Promise<number> {
 			now: Date.now,
 			loginUser,
 			vm: vmDriver(),
+			docker: await dockerDriver(),
+			containerShell:
+				process.env.NEO_AGENT_MOCK === "1"
+					? localShellSpawner()
+					: dockerShellSpawner(),
 			helper,
 			release: defaultReleaseOpsDeps(() => release, helper),
 		}),

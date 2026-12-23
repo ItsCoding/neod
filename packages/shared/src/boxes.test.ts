@@ -121,10 +121,10 @@ describe("AgentControlOut", () => {
 
 describe("AGENT_OPS", () => {
 	test("lists the operations of this milestone, core ones marked", () => {
-		// the operations of the first phase; the vm.* ones (phase 2) are in box-vm.ts and none of them is core
+		// the operations of the first phase; the vm.* ones (phase 2) are in box-vm.ts, the docker.* ones (phase 3) below
 		expect(
 			Object.keys(AGENT_OPS)
-				.filter((op) => !op.startsWith("vm."))
+				.filter((op) => !op.startsWith("vm.") && !op.startsWith("docker."))
 				.sort(),
 		).toEqual([
 			"box.info",
@@ -139,7 +139,32 @@ describe("AGENT_OPS", () => {
 			"terminal.info",
 		]);
 		for (const op of Object.keys(AGENT_OPS))
-			if (op.startsWith("vm.")) expect(isCoreOp(op)).toBe(false);
+			if (op.startsWith("vm.") || op.startsWith("docker."))
+				expect(isCoreOp(op)).toBe(false);
+		// a fixed list: nothing runs a spec, builds an image, or creates a volume or a network on a box
+		expect(
+			Object.keys(AGENT_OPS)
+				.filter((op) => op.startsWith("docker."))
+				.sort(),
+		).toEqual([
+			"docker.container",
+			"docker.container.action",
+			"docker.containers",
+			"docker.disk",
+			"docker.exec",
+			"docker.image.prune",
+			"docker.image.pull",
+			"docker.image.remove",
+			"docker.images",
+			"docker.info",
+			"docker.logs",
+			"docker.networks",
+			"docker.shell",
+			"docker.stats",
+			"docker.volume.remove",
+			"docker.volume.sizes",
+			"docker.volumes",
+		]);
 		expect(isCoreOp("box.info")).toBe(true);
 		expect(isCoreOp("box.ping")).toBe(true);
 		expect(isCoreOp("helper.call")).toBe(false);

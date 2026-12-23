@@ -93,6 +93,8 @@ export interface AgentSessionEnd {
 }
 
 export const AGENT_IDLE_MS = 120_000;
+/** How long an aborted call that must clean up (`settle`) may take before the session leaves anyway. */
+const SETTLE_MS = 10_000;
 
 const TIMEOUT = Symbol("timeout");
 
@@ -366,6 +368,12 @@ export async function runAgentSession<T extends AgentOpTable>(
 			return { code: 0, reason: "done" };
 		}
 		controller.abort();
+		// the process leaves right after this returns: a handler with something to remove gets the time to remove it
+		if (def.settle && outcome.kind !== "error") {
+			const grace = after(SETTLE_MS);
+			await Promise.race([run, grace.promise]);
+			grace.cancel();
+		}
 		if (outcome.kind === "error") {
 			send({ ok: false, error: failure(op, outcome.error) });
 			return { code: 0, reason: "failed" };

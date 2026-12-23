@@ -9,6 +9,7 @@ import { NeoErrorCode } from "./errors.js";
 // an unknown operation, a malformed line or an oversized one ends the session with a reason. A line never echoes what it refused.
 
 // BoxId lives in ids.ts (machines.ts needs it, and boxes.ts needs machines.ts through box-vm.ts); it is exported here as well.
+import { DOCKER_OPS } from "./box-docker.js";
 import { VM_OPS } from "./box-vm.js";
 import { BoxId } from "./ids.js";
 
@@ -199,6 +200,11 @@ export interface AgentOpDef {
 	mode?: AgentMode;
 	/** Still works when the two boxes run different releases. Their wire format never changes without a new protocol number. */
 	core?: true;
+	/**
+	 * A call whose handler has something to remove when it is cut off: after an abort the agent waits (bounded) for the handler to
+	 * end before the session, and with it the process, leaves.
+	 */
+	settle?: true;
 	/** Default `AGENT_DEFAULT_TIMEOUT_MS`. A stream has none. */
 	timeoutMs?: number;
 }
@@ -394,6 +400,8 @@ export const AGENT_OPS = {
 	},
 	// The virtual machine operations of phase 2 (box-vm.ts); none is core: an older box must not be asked to run machines.
 	...VM_OPS,
+	// Docker of the box (box-docker.ts, phase 3); not core either.
+	...DOCKER_OPS,
 } as const satisfies AgentOpTable;
 
 /** The arguments an operation takes, and the result it gives, as its schemas say. */

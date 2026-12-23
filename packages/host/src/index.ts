@@ -60,9 +60,12 @@ export {
 	type ClaudeReadResult,
 	isClaudeReadPath,
 } from "./claude-read.js";
+export type { ContainerShellOptions } from "./container-shell.js";
 export {
 	CONTAINER_SHELL_SCRIPT,
 	containerShellArgs,
+	dockerShellSpawner,
+	localShellSpawner,
 	targetIdOf,
 	withContainerShells,
 } from "./container-shell.js";
@@ -286,6 +289,7 @@ export type {
 	VolumeRecord,
 	VolumeSpec,
 } from "./ports.js";
+export { chunkOf, writePty } from "./pty.js";
 export {
 	type SpawnTextPty,
 	spawnTextPty,

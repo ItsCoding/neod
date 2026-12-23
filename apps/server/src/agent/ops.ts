@@ -15,10 +15,15 @@ import {
 	BoxLoginUser,
 	NeoError,
 } from "@neo/shared";
+import {
+	createDockerHandlers,
+	type DockerOpsDeps,
+	dockerEvents,
+} from "./docker-ops.js";
 import { createNetOps, type NetOpsDeps } from "./net-ops.js";
 import { createReleaseHandlers, type ReleaseOpsDeps } from "./release-ops.js";
 import type { AgentVm } from "./safe-write.js";
-import type { AgentContext, AgentOps } from "./session.js";
+import type { AgentContext, AgentEvents, AgentOps } from "./session.js";
 import { createVmHandlers, vmEvents } from "./vm-ops.js";
 import type { VolumeLocks } from "./volume-locks.js";
 
@@ -145,6 +150,26 @@ export interface AgentDeps {
 	volumeLocks?: VolumeLocks;
 	/** The clock of the network test streams (tests). */
 	net?: NetOpsDeps;
+	/** The box's own Docker: what the `docker.*` operations ask. Without it they answer UNAVAILABLE. */
+	docker?: DockerOpsDeps["docker"];
+	/** Whether an apply runs for an app (default: none does). */
+	stackLocks?: DockerOpsDeps["stackLocks"];
+	/** `docker exec -it` under a pseudo-terminal, for `docker.shell`. */
+	containerShell?: DockerOpsDeps["shell"];
+}
+
+/** The events of several sources on one control session. */
+function allEvents(...sources: (AgentEvents | null)[]): AgentEvents | null {
+	const active = sources.filter((s): s is AgentEvents => s !== null);
+	if (active.length === 0) return null;
+	return {
+		subscribe(push) {
+			const stops = active.map((source) => source.subscribe(push));
+			return () => {
+				for (const stop of stops) stop();
+			};
+		},
+	};
 }
 
 export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
@@ -161,11 +186,16 @@ export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
 	const net = createNetOps(deps.net);
 	return {
 		defs: AGENT_OPS,
-		events: vmEvents(deps.vm),
+		events: allEvents(vmEvents(deps.vm), dockerEvents(deps.docker)),
 		handlers: {
 			...createVmHandlers(deps.vm, deps.volumeLocks, {
 				helper: deps.helper,
 				helperAllow: allow,
+			}),
+			...createDockerHandlers({
+				docker: deps.docker,
+				stackLocks: deps.stackLocks,
+				shell: deps.containerShell,
 			}),
 			"net.sink": (args, ctx) => net.sink(args, ctx),
 			"net.source": (args, ctx) => net.source(args, ctx),
