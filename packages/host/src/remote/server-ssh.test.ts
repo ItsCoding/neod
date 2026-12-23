@@ -543,9 +543,7 @@ describe("failures", () => {
 		);
 		expect(
 			text("ssh: connect to host 192.168.1.50 port 22: Connection timed out"),
-		).toBe(
-			"web-02 (192.168.1.50:22) cannot be reached: connection timed out after 10 s.",
-		);
+		).toBe("web-02 (192.168.1.50:22) cannot be reached: connection timed out.");
 		// real ssh ends every line it logs with `\r\n` (OpenSSH log.c)
 		expect(
 			text(

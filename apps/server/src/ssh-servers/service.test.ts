@@ -88,7 +88,7 @@ describe("add", () => {
 		const t = setup();
 		t.driver.hosts["192.168.1.50"] = { unreachable: true };
 		await expect(t.service.add(t.addInput(), WHO)).rejects.toThrow(
-			"web-02 (192.168.1.50:22) cannot be reached: connection timed out after 10 s.",
+			"web-02 (192.168.1.50:22) cannot be reached: connection timed out.",
 		);
 		expect(t.store.list()).toEqual([]);
 	});
@@ -322,7 +322,7 @@ describe("probe", () => {
 			hostKey: null,
 			authMethods: [],
 			error:
-				"192.168.1.99 (192.168.1.99:22) cannot be reached: connection timed out after 10 s.",
+				"192.168.1.99 (192.168.1.99:22) cannot be reached: connection timed out.",
 		});
 		expect(t.auditLines()).toEqual([]);
 	});
@@ -932,7 +932,7 @@ describe("test", () => {
 			ok: false,
 			stage: "reach",
 			error:
-				"web-02 (192.168.1.50:22) cannot be reached: connection timed out after 10 s.",
+				"web-02 (192.168.1.50:22) cannot be reached: connection timed out.",
 		});
 		expect(t.service.get(view.id).last).toMatchObject({ ok: false });
 	});
@@ -1025,7 +1025,7 @@ describe("remove", () => {
 		);
 		expect(result.keyRemoved).toBe(false);
 		expect(result.message).toBe(
-			`neod's key was not removed from web-02. web-02 (192.168.1.50:22) cannot be reached: connection timed out after 10 s. Remove the line that ends in neod-${view.id} from authorized_keys there.`,
+			`neod's key was not removed from web-02. web-02 (192.168.1.50:22) cannot be reached: connection timed out. Remove the line that ends in neod-${view.id} from authorized_keys there.`,
 		);
 		expect(t.store.list()).toEqual([]);
 	});

@@ -21,6 +21,7 @@ import {
 	type LoginRefusal,
 	makeConnectionFolder,
 	makeServerSshFiles,
+	NO_ANSWER,
 	noteSshEnded,
 	passServerLogin,
 	renderConfig,
@@ -386,12 +387,7 @@ async function signedInCommand(
 	const failure = noted ?? sshFailureOf(hopsOf(ep), files, result);
 	if (failure) throw failure;
 	// only a call with a saved password comes back when it was ended
-	if (result.code === -1)
-		throw new RemoteError(
-			"failed",
-			"the server did not answer in time",
-			"dest",
-		);
+	if (result.code === -1) throw new RemoteError("failed", NO_ANSWER, "dest");
 	return { ...result, shown: (text) => files.askpass?.scrub(text) ?? text };
 }
 

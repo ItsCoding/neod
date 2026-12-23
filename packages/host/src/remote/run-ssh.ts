@@ -24,6 +24,8 @@ export interface SshRunResult {
 	code: number;
 	stdout: string;
 	stderr: string;
+	/** The time limit ended it, though it exited with a code of its own (an ssh in its session does: 255). */
+	stopped?: true;
 }
 
 export function runSsh(
@@ -44,7 +46,12 @@ export function runSsh(
 			(error, stdout, stderr) => {
 				if (!error) resolve({ code: 0, stdout, stderr });
 				else if (typeof error.code === "number")
-					resolve({ code: error.code, stdout, stderr });
+					resolve({
+						code: error.code,
+						stdout,
+						stderr,
+						...(error.killed ? { stopped: true } : {}),
+					});
 				else if (options.started && error.signal)
 					resolve({ code: -1, stdout, stderr });
 				else reject(error);

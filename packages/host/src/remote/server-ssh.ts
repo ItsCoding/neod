@@ -3,7 +3,12 @@ import { chmod, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { isIPv4, isIPv6 } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { NeoError, type PasswordRefusal } from "@neo/shared";
+import {
+	hostKeyChangedText,
+	NeoError,
+	type PasswordRefusal,
+	passwordRefusalText,
+} from "@neo/shared";
 import { remoteCommand } from "../quote.js";
 import {
 	type Asked,
@@ -756,9 +761,10 @@ export interface ServerWords {
 	jumpUser?: string;
 }
 
+// Without the seconds: behind a jump host ssh's limit is 13 s, not 10.
 const reasonOf = (message: string): string =>
 	/timed out/i.test(message)
-		? "connection timed out after 10 s"
+		? "connection timed out"
 		: message.replace(/^connect to host \S+ port \d+: /i, "").toLowerCase();
 
 /** The sentences of design section 6 for a saved password; `who` and `account` are the hop's. */
@@ -772,17 +778,14 @@ function signInText(
 			"CONFLICT",
 			`The sign-in of ${who} was changed. Try again.`,
 		);
-	const sentence: Record<PasswordRefusal, string> = {
-		password: `${who} refused the saved password for ${account}. neod will not try it again until you enter the password (Servers › ${who} › Sign-in). Your sessions in tmux keep running on the server.`,
-		otp: `${who} asks for a one-time code at every login. neod does not answer such questions and did not send your password to it.`,
-		change: `${who} asks to change the password of ${account}. Change it on the server first (for example from another terminal), then enter the new one here.`,
-		other: `${who} asked a question at login that neod does not answer. neod did not answer it.`,
-		"not-offered": `${who} does not accept passwords for ${account}. Sign in with a key.`,
-		closed: `The connection to ${who} ended after the password for ${account} was sent, and neod saw no sign that the login worked. neod will not try the saved password again until you enter it or choose "Try the saved password again" (Servers › ${who} › Sign-in): the password may be wrong, or the connection broke. Your sessions in tmux keep running on the server.`,
-		silent: `${who} did not answer after the password for ${account}. neod will not try the saved password again until you enter it or choose "Try the saved password again" (Servers › ${who} › Sign-in): neod cannot tell whether it was taken. Your sessions in tmux keep running on the server.`,
-	};
-	return new NeoError("UNAVAILABLE", sentence[refusal.reason]);
+	return new NeoError(
+		"UNAVAILABLE",
+		passwordRefusalText(refusal.reason, who, account),
+	);
 }
+
+/** A `failed` of neod's own: its time limit ended ssh before the server had answered. */
+export const NO_ANSWER = "the server did not answer in time";
 
 /** The sentence for a failure (design section 6). `error` is what `classifyServerFailure` returned. */
 export function serverFailureText(
@@ -798,10 +801,7 @@ export function serverFailureText(
 			error.hop === "jump" ? (words.jumpUser ?? "its account") : user,
 		);
 	if (error.kind === "host-key-changed")
-		return new NeoError(
-			"CONFLICT",
-			`${hopName} answered with a different host key than the one you trusted. neod did not connect. If the server was reinstalled or its keys were changed, compare the new fingerprint and trust it in Servers › ${hopName}. Otherwise someone may be between neod and the server.`,
-		);
+		return new NeoError("CONFLICT", hostKeyChangedText(hopName));
 	if (error.kind === "host-key-unknown")
 		return new NeoError(
 			"CONFLICT",
@@ -846,7 +846,9 @@ export function serverFailureText(
 	}
 	return new NeoError(
 		"UNAVAILABLE",
-		`ssh to ${hopName} failed: ${error.message}`,
+		error.message === NO_ANSWER
+			? `${hopName} did not answer in time`
+			: `ssh to ${hopName} failed: ${error.message}`,
 	);
 }
 
@@ -1067,9 +1069,7 @@ function loginOutcome(
 			failure ??
 			new RemoteError(
 				"failed",
-				ended.code === -1
-					? "no answer in time"
-					: "the login could not be checked",
+				ended.code === -1 ? NO_ANSWER : "the login could not be checked",
 				"dest",
 			),
 	};
@@ -1240,6 +1240,8 @@ export interface ServerExecResult {
 	code: number;
 	stdout: string;
 	stderr: string;
+	/** neod's time limit ended it (`runSsh`). */
+	stopped?: true;
 }
 
 export interface ServerSshDeps extends ServerSshOptions {
@@ -1264,15 +1266,19 @@ export function execServerSsh(
 	options: Pick<SshRunOptions, "timeoutMs" | "maxBytes"> = {},
 ): Promise<ServerExecResult> {
 	const { askpass } = files;
-	if (!askpass)
-		return options.maxBytes === undefined
+	const run = askpass
+		? deps.exec("ssh", args, {
+				...options,
+				env: askpass.env,
+				started: askpass.started,
+			})
+		: options.maxBytes === undefined
 			? deps.exec("ssh", args)
 			: deps.exec("ssh", args, { maxBytes: options.maxBytes });
-	return deps.exec("ssh", args, {
-		...options,
-		env: askpass.env,
-		started: askpass.started,
-	});
+	// An ssh neod stopped tells nothing by its status, also when it exited 255 by itself: that is neod's doing.
+	return run.then((result) =>
+		result.stopped ? { ...result, code: -1 } : result,
+	);
 }
 
 export interface HostKeyProbe {

@@ -52,6 +52,16 @@ describe("runSsh", () => {
 		await expect(runSsh("/bin/sh", more)).resolves.toMatchObject({ code: 0 });
 	});
 
+	// an ssh that is in its session catches the signal of the time limit and exits 255, as for a failure of its own
+	test("a program that ends with a code of its own at the time limit is told as stopped", async () => {
+		const traps = ["-c", "trap 'exit 255' TERM; while :; do sleep 0.02; done"];
+		await expect(
+			runSsh("/bin/sh", traps, { timeoutMs: 500 }),
+		).resolves.toMatchObject({ code: 255, stopped: true });
+		const own = await runSsh("/bin/sh", ["-c", "exit 255"]);
+		expect(own.stopped).toBeUndefined();
+	});
+
 	test("an exit code is a result; a program that is not there, or runs too long, throws for a caller that did not ask", async () => {
 		await expect(runSsh("/bin/sh", ["-c", "exit 255"])).resolves.toMatchObject({
 			code: 255,

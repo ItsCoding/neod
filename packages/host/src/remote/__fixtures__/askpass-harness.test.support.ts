@@ -162,12 +162,18 @@ export function fakeSsh(
 			started?: (pid: number | undefined, kill: () => void) => void;
 			timeoutMs?: number;
 		} = {},
-	): Promise<{ code: number; stdout: string; stderr: string }> =>
+	): Promise<{
+		code: number;
+		stdout: string;
+		stderr: string;
+		stopped?: true;
+	}> =>
 		new Promise((resolve) => {
 			const child = start("exec", file, args, options.env);
 			options.started?.(child.pid, () => child.kill("SIGKILL"));
 			let stdout = "";
 			let stderr = "";
+			let stopped = false;
 			child.stdout?.on("data", (chunk) => {
 				stdout += chunk;
 			});
@@ -177,6 +183,7 @@ export function fakeSsh(
 			// as `execFile` does at its time limit: the pipes go too, which a ssh under it may still hold
 			const timer = setTimeout(
 				() => {
+					stopped = true;
 					child.stdout?.destroy();
 					child.stderr?.destroy();
 					child.kill("SIGTERM");
@@ -187,7 +194,13 @@ export function fakeSsh(
 			child.stdin?.end();
 			child.once("close", (code) => {
 				clearTimeout(timer);
-				resolve({ code: code ?? -1, stdout, stderr });
+				// as `runSsh` tells it: a process that exits by itself at the time limit was stopped all the same
+				resolve({
+					code: code ?? -1,
+					stdout,
+					stderr,
+					...(stopped && code !== null ? { stopped: true } : {}),
+				});
 			});
 		});
 

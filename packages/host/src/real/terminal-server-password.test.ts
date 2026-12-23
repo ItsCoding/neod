@@ -827,8 +827,10 @@ describe("a login that ssh marked as taken", () => {
 		});
 		await driver.list(TARGET);
 		fake.set(AT_DEST, { password: DEST_PASSWORD, busy: true });
-		// neod's limit ends it, and an ssh in its session then exits 255: its words, which are not shown
-		expect(await message(driver.list(TARGET))).toMatch(/^ssh to web-02 failed/);
+		// neod's limit ends it, and an ssh in its session then exits 255: neod's doing, not ssh's failure
+		expect(await message(driver.list(TARGET))).toBe(
+			"web-02 did not answer in time",
+		);
 		expect(refusals(reports)).toEqual([]);
 		fake.set(AT_DEST, { password: DEST_PASSWORD });
 		await driver.list(TARGET);
@@ -840,7 +842,9 @@ describe("a login that ssh marked as taken", () => {
 			dest: { busy: "check" },
 			second: SECOND,
 		});
-		expect(await message(driver.list(TARGET))).toMatch(/^ssh to web-02 failed/);
+		expect(await message(driver.list(TARGET))).toBe(
+			"web-02 did not answer in time",
+		);
 		expect(reports).toEqual([{ hop: "dest", result: "ok" }]);
 	}, 30_000);
 
