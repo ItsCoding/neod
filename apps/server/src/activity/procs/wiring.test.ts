@@ -1,5 +1,6 @@
 import { createHost } from "@neo/host";
 import {
+	type ActivityRow,
 	ProcessesOverviewEvent as Event,
 	type ProcessesOverviewEvent,
 } from "@neo/shared";
@@ -7,6 +8,29 @@ import { expect, test } from "vitest";
 import { createProcessOverview } from "./wiring.js";
 
 type Sample = Extract<ProcessesOverviewEvent, { kind: "sample" }>;
+
+const networkRow = (
+	kind: "container" | "vm",
+	key: string,
+	name: string,
+	netRxBps: number,
+): ActivityRow => ({
+	kind,
+	key,
+	name,
+	stack: null,
+	service: null,
+	cpuPct: 0,
+	memBytes: 0,
+	ioReadBps: 0,
+	ioWriteBps: 0,
+	netRxBps,
+	netTxBps: 1,
+	usedBytes: null,
+	totalBytes: null,
+	pids: null,
+	state: "running",
+});
 
 /** The overview over the mock host, as the app wires it, on a clock the test moves. */
 function mockPanel() {
@@ -18,6 +42,24 @@ function mockPanel() {
 		host,
 		docker: true,
 		clock,
+		// the latest snapshot of the Activity app: containers by their name, machines by the name they show
+		activity: {
+			snapshot: () => ({
+				at: now,
+				hostCpuCount: 8,
+				memTotalBytes: 0,
+				sources: {
+					cgroups: { ok: true, reason: null },
+					docker: { ok: true, reason: null },
+					libvirt: { ok: true, reason: null },
+				},
+				rows: [
+					networkRow("container", "immich_server", "immich_server", 100),
+					networkRow("container", "immich_postgres", "immich_postgres", 200),
+					networkRow("vm", "some-uuid", "web-01", 300),
+				],
+			}),
+		},
 		timers: {
 			setTimeout: (run, ms) => {
 				const timer = { at: now + ms, run };
@@ -92,7 +134,17 @@ test("the mock host answers the scene: immich likely, then nobody, then only req
 		path: "/srv/Home Videos/beach-2019.mov",
 	});
 	expect(row(busy, "Kernel")?.app.kind).toBe("kernel");
-	expect(row(busy, "postgres")?.netSharedWith).toBe(2);
+	expect(
+		["immich-server", "postgres", "qemu-system-x86", "node"].map((name) => {
+			const process = row(busy, name);
+			return [process?.net?.rxBps, process?.net?.basis, process?.netSharedWith];
+		}),
+	).toEqual([
+		[100, "own", 0],
+		[200, "app", 2],
+		[300, "own", 0],
+		[undefined, undefined, 0],
+	]);
 	expect(busy.shares.map((s) => s.share)).toEqual([
 		"backups",
 		"media",
