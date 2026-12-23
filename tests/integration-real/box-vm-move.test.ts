@@ -17,6 +17,7 @@ import {
 	createMachineCreateJob,
 	MachineCreateParams,
 } from "../../apps/server/src/jobs/kinds/machine-create.js";
+import { volumePicture } from "../../apps/server/src/jobs/leftovers.js";
 import { moveChecks } from "../../apps/server/src/machines/move.js";
 import { deleteOriginal } from "../../apps/server/src/machines/move-ops.js";
 import { MoveRecovery } from "../../apps/server/src/machines/move-recovery.js";
@@ -549,6 +550,12 @@ describe.skipIf(skipRealHost)(
 			const info = await driver.get(name);
 			expect(info?.id).toBe(uuid);
 			expect(info?.state).toBe("stopped");
+			// The disk's picture that the move wrote down is still the one the box gives after the define and the commit: the undo of a
+			// move takes another one for a copy that has run or was written to.
+			const noted =
+				rig.machines.originals.facts(uuid)?.disks[`neo-vms/${volume}`];
+			expect(noted).toBeTruthy();
+			expect(await volumePicture(driver, "neo-vms", volume)).toBe(noted);
 			// the file on box 2 is the file of box 1, byte for byte
 			const read = await driver.readVolume("neo-vms", volume);
 			const parts: Buffer[] = [];
