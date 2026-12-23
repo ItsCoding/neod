@@ -74,7 +74,13 @@ const keyRow = real.prepare("select * from ssh_key where is_default = 1").get();
 real.close();
 if (!keyRow) throw new Error("no default ssh key");
 
-const machine = { id: UUID, name: "dev-box", state: "running", ip: VM_IP };
+const machine = {
+	id: UUID,
+	name: "dev-box",
+	box: "local",
+	state: "running",
+	ip: VM_IP,
+};
 const machines = {
 	list: () => [machine],
 	start: async () => {},
