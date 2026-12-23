@@ -202,6 +202,9 @@ describe("a second box's Docker does not leak into this server's facts", () => {
 		});
 		const cookie = sessionCookieOf(login.headers["set-cookie"]) as string;
 		await app.ready();
+		// The terminal's registry lists the containers of the boxes too: once as the panel starts (forgotten here) and then every 30 s
+		// for as long as it runs. A loop below that took that long would name the query it happened to be at.
+		asked.splice(0);
 
 		// every query that takes no input
 		const queries = Object.entries(
@@ -224,8 +227,8 @@ describe("a second box's Docker does not leak into this server's facts", () => {
 			if (asked.splice(0).length > 0) askedBy.push(path);
 		}
 		expect(answered).toBeGreaterThan(40);
-		// a shell can be opened in a container of a box, so the terminal's targets (and the access levels asked for them) do
-		expect(askedBy.sort()).toEqual(["access.mine", "terminal.targets.list"]);
+		// a shell can be opened in a container of a box, so the terminal's targets do
+		expect(askedBy).toEqual(["terminal.targets.list"]);
 
 		// the recorder does record: a list that asks for the other boxes reaches it
 		await app.inject({
