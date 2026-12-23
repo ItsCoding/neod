@@ -851,6 +851,13 @@ describe("what a row may take", () => {
 		expect([...stored(h).command]).toHaveLength(200);
 	});
 
+	it("cuts a command between characters, also where one takes two code units", () => {
+		const h = harness();
+		const start = "a".repeat(199);
+		reading(h, [{ share: "photos", paths: ["/a"] }], `${start}𝄞𝄞`);
+		expect(stored(h).command).toBe(`${start}𝄞`);
+	});
+
 	it("cuts a path longer than 300 characters in the middle", () => {
 		const h = harness();
 		const long = `/start/${"𝄞".repeat(150)}${"x".repeat(300)}/end.mov`;
