@@ -236,6 +236,10 @@ A first box that answers but cannot read those files (a failing disk) counts as 
 are refused, and finishing the move and "Settle this move" carry on and keep what waits on the other box. When a move is finished
 and neod could not compare the two, Home says so until the original is deleted.
 
+When the other box cannot read its own copy of those files, the first box's files decide. A move whose copy is not defined there, or was
+started, is taken back or closed as usual when they are the ones that were moved. "Go back" then deletes nothing and says so: delete the
+machine on the other box in the Machines app (its UEFI and TPM files go with it), then go back.
+
 **The UEFI and TPM state of the copy** goes through the same helper steps as a restore (stage, commit, settle, revert), and each can
 be run again where it was cut off: a commit that was cut off is finished by running it again, or put back by a revert. The move
 sends what it expects to find (what the other box held before, the original's state after) with its commit and its revert, so a

@@ -785,3 +785,111 @@ describe("what the dialog that deletes the copy is told", () => {
 		expect(await onlyOnCopy(m.startDeps, { uuid: "no-original" })).toEqual([]);
 	});
 });
+
+/** Box 2 answers, but reading its own UEFI and TPM files fails. */
+const unreadableTarget = () => {
+	m.dstHelper.before.read = () => {
+		throw new NeoError("INTERNAL", "input/output error");
+	};
+};
+const revertFails = () =>
+	m.dstHelper.reject.push({
+		step: "revert",
+		error: new NeoError("INTERNAL", "input/output error"),
+	});
+const noCopy = async () => {
+	await m.dst.retire(MV);
+	await m.rig.machines.refresh();
+};
+
+describe("box 2 cannot read its own UEFI and TPM files", () => {
+	test("going back says so and how to get there, and works once the copy is deleted", async () => {
+		await moved({ running: true });
+		unreadableTarget();
+		const view = await goBackJob();
+		expect(view?.state).toBe("failed");
+		expect(view?.message).toMatch(
+			/box 2 cannot read its own UEFI and TPM files of mv-1.*[Dd]elete mv-1 on box 2.*then go back/,
+		);
+		expect(await m.dst.get(MV)).toMatchObject({ state: "running" });
+		expect(rowOf().state).toBe("kept");
+		await m.dst.power(MV, "forceOff");
+		await m.dst.deleteMachine(MV, { deleteDisks: true });
+		await m.rig.machines.refresh();
+		const again = await goBackJob();
+		expect(again?.state, again?.message).toBe("succeeded");
+		expect(await m.src.get(MV)).not.toBeNull();
+		expect(m.srcHelper.state.get(m.uuid)).toEqual(WHOLE);
+	});
+
+	test("with a damaged first box going back does not advise deleting the copy", async () => {
+		await moved();
+		unreadableTarget();
+		m.srcHelper.state.set(m.uuid, FRESH);
+		const view = await goBackJob();
+		expect(view?.state).toBe("failed");
+		expect(view?.message).toMatch(/no longer has the TPM state/);
+		expect(view?.message).toMatch(/box 2 cannot read/);
+		expect(view?.message).not.toMatch(/[Dd]elete mv-1 on box 2/);
+		expect(await m.dst.get(MV)).not.toBeNull();
+	});
+
+	test("a move cut before the copy was defined brings the machine back by itself", async () => {
+		await cutBeforeCommit();
+		await noCopy();
+		unreadableTarget();
+		await recover();
+		await undone();
+	});
+
+	test("and also when box 2 cannot clear them: the machine is back, the rest is tried again", async () => {
+		await cutBeforeCommit();
+		await noCopy();
+		unreadableTarget();
+		revertFails();
+		await expect(recover()).rejects.toThrow(
+			/mv-1 is back on box 1.*box 2 could not clear/,
+		);
+		expect(await m.src.get(MV)).toMatchObject({ state: "stopped" });
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+		m.dstHelper.reject.length = 0;
+		m.dstHelper.before.read = undefined;
+		await recover();
+		await undone();
+	});
+
+	test("the machine that was put back early does not lose the waiting files to a later damage", async () => {
+		await cutBeforeCommit();
+		await noCopy();
+		revertFails();
+		await expect(recover()).rejects.toThrow(/is back on box 1/);
+		m.dstHelper.reject.length = 0;
+		m.srcHelper.state.set(m.uuid, FRESH);
+		await expect(recover()).rejects.toThrow(/no longer has the TPM state/);
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+	});
+
+	test("a copy that was started is closed", async () => {
+		await cutBeforeCommit();
+		unreadableTarget();
+		await m.dst.power(MV, "start");
+		m.dstHelper.running(MV, true);
+		await restartedRecovery(m, { stateOf: () => "running" }).recover(rowOf());
+		expect(rowOf().state).toBe("kept");
+	});
+
+	test("a copy that is defined and cannot be taken back names the way out", async () => {
+		await cutBeforeCommit();
+		undoing();
+		revertFails();
+		await expect(recover()).rejects.toThrow(
+			/box 2 could not clear.*[Dd]elete mv-1 on box 2/,
+		);
+		expect(await m.dst.get(MV)).not.toBeNull();
+		await m.dst.deleteMachine(MV, { deleteDisks: true });
+		await m.rig.machines.refresh();
+		m.dstHelper.reject.length = 0;
+		await recover();
+		await undone();
+	});
+});

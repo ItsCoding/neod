@@ -399,6 +399,20 @@ const readTarget = (env: MoveEnv, row: Pick<OriginalRow, "name" | "uuid">) =>
 		}),
 	);
 
+/** A box that does not answer: it can be asked again, nothing is concluded from it. */
+const away = (error: unknown): boolean =>
+	error instanceof NeoError && error.code === "UNAVAILABLE";
+
+/** Whether the target answers but cannot read its own UEFI and TPM files (a failing disk there). A box that is away is thrown. */
+const targetBlind = (env: MoveEnv, row: Pick<OriginalRow, "name" | "uuid">) =>
+	readTarget(env, row).then(
+		() => false,
+		(error: unknown) => {
+			if (away(error)) throw error;
+			return true;
+		},
+	);
+
 const stagedOn = (skipped: string[], uuid: string) => ({
 	tpm: skipped.some((entry) => entry.endsWith(NEW_SUFFIX)),
 	nvram: skipped.some((entry) => isStagedNvram(entry, uuid)),
@@ -501,7 +515,8 @@ export interface OnlyThere {
 
 /**
  * The kinds of state that only the target has (null: none): there (staged, or in place and not what was there before the move) and not
- * on the first box. `stagedOnly` for a step that deletes nothing but staged files. A target that cannot be asked is thrown.
+ * on the first box. `stagedOnly` for a step that deletes nothing but staged files. A target that is away is thrown; one that cannot
+ * read its own files may hold both kinds, and the first box's files decide.
  *
  * Files in place count only once the row holds the definition: before the retire there is no copy and no commit, so what is there is
  * from before the move (and what the target held then is not written down yet).
@@ -512,9 +527,17 @@ export async function onlyOnTarget(
 	/** `note: false` for a look that must write nothing. */
 	opts: { stagedOnly?: boolean; exact?: boolean; note?: boolean } = {},
 ): Promise<OnlyThere | null> {
-	const there = await readTarget(env, row);
-	const live = fingerprintOf(there);
-	const staged = stagedOn(there.skipped, row.uuid);
+	const there = await readTarget(env, row).catch((error: unknown) => {
+		if (away(error)) throw error;
+		env.log(
+			`${env.to.label} cannot read the UEFI and TPM files of ${row.name}: ${error instanceof Error ? error.message : "?"}`,
+		);
+		return null;
+	});
+	const live = there ? fingerprintOf(there) : {};
+	const staged = there
+		? stagedOn(there.skipped, row.uuid)
+		: { tpm: true, nvram: true };
 	const copied = env.originals.facts(row.uuid)?.original;
 	const kinds = (["tpm", "nvram"] as const).filter(
 		(kind) =>
@@ -545,7 +568,7 @@ export async function onlyOnTarget(
 		says: read
 			? `no longer has the ${whatOf(only)} of ${row.name}${said.length > 0 ? ` that ${only.includes("nvram") ? "were" : "was"} moved (${clip(said)})` : ""}`
 			: `cannot read the ${whatOf(only)} of ${row.name}`,
-		waiting: only.some((kind) => staged[kind]),
+		waiting: there !== null && only.some((kind) => staged[kind]),
 	};
 }
 
@@ -995,9 +1018,32 @@ export async function undoMove(
 	try {
 		await revertFirmware(env, env.to, row.name, row.uuid, checks);
 	} catch (error) {
-		if (!target || !firmwareChanged(error)) throw error;
-		await closeOnCopy(env, row, target);
-		return "target-runs";
+		if (target && firmwareChanged(error)) {
+			await closeOnCopy(env, row, target);
+			return "target-runs";
+		}
+		if (away(error)) throw error;
+		const stuck = `${env.to.label} could not clear its own UEFI and TPM files of ${row.name} (${(error instanceof Error ? error.message : "?").slice(0, 120)})`;
+		if (target)
+			throw new NeoError(
+				"CONFLICT",
+				`${stuck}. ${env.from.label} has the files that were moved: delete ${row.name} on ${env.to.label}, and neod puts it back on ${env.from.label}`,
+			);
+		// No machine of this UUID is there and the first box has the files (asked above): it goes back now, the rest is tried again.
+		// From here on only the very files that were moved count, as long as what waits on the target is not cleared.
+		const recorded = env.originals.facts(row.uuid)?.original ?? {};
+		noteLost(
+			env,
+			row.uuid,
+			(["tpm", "nvram"] as const).filter(
+				(kind) => keysOf(recorded, kind).length > 0,
+			),
+		);
+		await defineOriginal(env, row, { autostart: false });
+		throw new NeoError(
+			"CONFLICT",
+			`${row.name} is back on ${env.from.label}, switched off. ${stuck}, so neod tries that again`,
+		);
 	}
 	if (target) {
 		// Deleting a machine takes its UEFI and TPM files with it. Files that were there before the move are not the copy's: then only its
@@ -1173,15 +1219,19 @@ export async function goBack(
 	let wasRunning = false;
 	try {
 		// Deleting the copy takes its UEFI and TPM files with it (the staged ones too): asked while it still runs.
+		const blind = target !== null && (await targetBlind(env, row));
 		const only = target ? await onlyOnTarget(env, row) : null;
+		const cannot = `${env.to.label} cannot read its own UEFI and TPM files of ${row.name}`;
 		if (only) {
 			const untold =
 				!row.startAfter && !env.originals.facts(row.uuid)?.original
 					? `. A machine that never started on ${env.from.label} has no such files there; neod cannot tell that for this move`
 					: "";
-			const way = only.waiting
-				? `What was copied waits on ${env.to.label} as files ending in .neo-new in /var/lib/libvirt: neod does not put them in place, and a move or a restore of ${row.name} to that box removes them`
-				: `To have it on ${env.from.label} with these files, delete the original and then move it there`;
+			const way = blind
+				? `${cannot} either: put its disk right first`
+				: only.waiting
+					? `What was copied waits on ${env.to.label} as files ending in .neo-new in /var/lib/libvirt: neod does not put them in place, and a move or a restore of ${row.name} to that box removes them`
+					: `To have it on ${env.from.label} with these files, delete the original and then move it there`;
 			throw new LastCopyError(
 				`${row.name} cannot go back: ${env.from.label} ${only.says}, and deleting the copy could delete the only one. Nothing was deleted, it stays on ${env.to.label}. ${way}${untold}`.slice(
 					0,
@@ -1189,6 +1239,14 @@ export async function goBack(
 				),
 			);
 		}
+		if (blind)
+			throw new NeoError(
+				"CONFLICT",
+				`${row.name} cannot go back yet: ${cannot}. Nothing was deleted. ${env.from.label} still has the files that were moved: delete ${row.name} on ${env.to.label} (what was written there since the move is lost, as with going back), then go back`.slice(
+					0,
+					500,
+				),
+			);
 		if (target && target.state !== "stopped") {
 			wasRunning = target.state === "running";
 			await shutDownClean(env, env.to, target.name, {
