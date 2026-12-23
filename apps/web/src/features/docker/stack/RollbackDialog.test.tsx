@@ -10,7 +10,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { trpcError } from "@/test/errors";
-import { revision } from "../test-fixtures";
+import { JELLYFIN_DETAIL, revision } from "../test-fixtures";
 import { RollbackDialog } from "./RollbackDialog";
 
 const mocks = vi.hoisted(() => ({
@@ -18,6 +18,8 @@ const mocks = vi.hoisted(() => ({
 	composeGet: vi.fn(),
 	plan: vi.fn(),
 	rollback: vi.fn(),
+	get: vi.fn(),
+	jobWatch: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -27,9 +29,10 @@ vi.mock("@/lib/trpc", () => ({
 			compose: { get: { query: mocks.composeGet } },
 			filesRestorePlan: { query: mocks.plan },
 			rollback: { mutate: mocks.rollback },
+			get: { query: mocks.get },
 		},
 		jobs: {
-			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+			watch: { subscribe: mocks.jobWatch },
 			logTail: { subscribe: () => ({ unsubscribe: () => {} }) },
 		},
 	},
@@ -81,6 +84,46 @@ beforeEach(() => {
 	mocks.revisionCompose.mockResolvedValue({ text: "services: {}\n" });
 	mocks.composeGet.mockResolvedValue({ text: "services: {}\n", sha256: "a" });
 	mocks.plan.mockResolvedValue(PLAN);
+	mocks.jobWatch.mockImplementation(() => ({ unsubscribe: () => {} }));
+});
+
+describe("RollbackDialog approval", () => {
+	it("a rollback that waits for the owner claims no success and offers the review", async () => {
+		mocks.rollback.mockResolvedValue({ jobId: "job-1", rev: 3 });
+		mocks.jobWatch.mockImplementation(
+			(input: { id: string }, o: { onData: (v: unknown) => void }) => {
+				o.onData({
+					id: input.id,
+					state: "succeeded",
+					steps: [],
+					message: "",
+					result: { result: "needs-approval" },
+				});
+				return { unsubscribe: () => {} };
+			},
+		);
+		mocks.get.mockResolvedValue({
+			...JELLYFIN_DETAIL,
+			name: "webapp",
+			approval: {
+				commit: null,
+				risks: ["privileged"],
+				details: ["privileged|web|true"],
+				token: "tok-1",
+				at: 1,
+			},
+		});
+		const user = userEvent.setup();
+		renderDialog();
+		await user.click(
+			await screen.findByRole("button", { name: "Roll back and deploy" }),
+		);
+		expect(
+			await screen.findByRole("button", { name: "Review and deploy" }),
+		).toBeTruthy();
+		expect(screen.queryByText(/is running r1/)).toBeNull();
+		expect(screen.queryByRole("link", { name: "View logs" })).toBeNull();
+	});
 });
 
 describe("RollbackDialog files", () => {

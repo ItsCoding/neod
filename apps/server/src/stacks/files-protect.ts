@@ -7,6 +7,7 @@
 // - the panel mounts of the stack.
 // Over-protecting only leaves files alone; under-protecting deletes live data.
 import { readFileSync } from "node:fs";
+import { readCapped } from "../backups/takeout/result-file.js";
 import type { Db } from "../db/open.js";
 import {
 	bindExclusions,
@@ -94,7 +95,7 @@ export async function protectedOnBox(o: {
 			// a copy that is not there gives no lines; the compose texts still speak
 		}
 	}
-	const current = readText(o.layout.composeFile);
+	const current = await readCapped(o.layout.composeFile);
 	for (const path of bindExclusions(o.layout.projectDir, [
 		...(current === null
 			? []
@@ -125,7 +126,8 @@ export async function protectedPaths(input: ProtectInput): Promise<string[]> {
 			...composeTextBindSources(revision.composeText, layout.composeDir),
 		);
 	}
-	const current = readText(layout.composeFile);
+	// a plain file only: the app may write in its folder
+	const current = await readCapped(layout.composeFile);
 	if (current !== null)
 		sources.push(...composeTextBindSources(current, layout.composeDir));
 	sources.push(...modelBinds(layout.frozen), ...modelBinds(layout.frozenNext));

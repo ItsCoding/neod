@@ -12,6 +12,7 @@ import {
 	type CreateStackInput,
 	NeoError,
 	type RiskCode,
+	splitRiskKey,
 } from "@neo/shared";
 import { reachesHostOf } from "../access/container-risk.js";
 import type { ImageProjectService } from "../docker/image-projects/service.js";
@@ -251,7 +252,8 @@ const labelFlags = (services: string[]): string[] =>
 /**
  * What the app service acknowledges when it deploys one of an app's stacks: the codes of the flags the compose check found, which
  * must all be in `allowed`, spelled out. Any other flag, the same flag for another path or another service, is refused and nothing
- * is acknowledged: the acknowledgement covers exactly the app's folder and neo's own labels.
+ * is acknowledged: the acknowledgement covers exactly the app's folder and neo's own labels. `allowed` names the settings; how
+ * the folder is used and what a label says are the template's.
  */
 export function acknowledgementFor(
 	riskKeys: string[],
@@ -259,15 +261,25 @@ export function acknowledgementFor(
 ): RiskCode[] {
 	const codes = new Set<RiskCode>();
 	for (const key of riskKeys) {
-		if (!allowed.includes(key))
+		const { base, code } = splitRiskKey(key);
+		if (!allowed.includes(base))
 			throw new NeoError(
 				"INVALID",
-				`The compose file of the app asks for more than its folder and neod's labels (${key.slice(0, 200)}); nothing was acknowledged`,
+				`The compose file of the app asks for more than its folder and neod's labels (${base.slice(0, 200)}); nothing was acknowledged`,
 			);
-		codes.add(key.split("|")[0] as RiskCode);
+		codes.add(code as RiskCode);
 	}
 	return [...codes];
 }
+
+/** What a deploy of the app builder ticks: the codes, and the flags of the check they were read from. */
+type Ticks = { acknowledge: RiskCode[]; shown: string[] };
+
+/** The ticks for the flags of a check, which must all be among `allowed`. */
+const ticksFor = (riskKeys: string[], allowed: string[]): Ticks => ({
+	acknowledge: acknowledgementFor(riskKeys, allowed),
+	shown: riskKeys,
+});
 
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
@@ -513,7 +525,7 @@ export function createAppService(deps: AppDeps): AppService {
 		name: string,
 		appFolder: string,
 		made: { dev: boolean },
-	): Promise<RiskCode[]> {
+	): Promise<Ticks> {
 		const devName = devStackName(name);
 		const previewIp = await ensurePreviewNetwork(name);
 		const compose = devCompose(
@@ -550,7 +562,7 @@ export function createAppService(deps: AppDeps): AppService {
 			auth: "neo",
 		});
 		const check = await stacks.validate({ name: devName, text: compose });
-		return acknowledgementFor(
+		return ticksFor(
 			okFlags(devName, check),
 			devStackFlags(await realpath(appFolder)),
 		);
@@ -587,17 +599,23 @@ export function createAppService(deps: AppDeps): AppService {
 	/** Deploys a stack and waits for its job; a failed job is an error with the end of its log. */
 	async function deployAndWait(
 		stack: string,
-		acknowledge: RiskCode[],
+		ticks: Ticks,
 		message: string,
 	): Promise<void> {
 		const started = await stacks.deploy({
 			name: stack,
 			opId: randomUUID(),
-			acknowledge,
+			...ticks,
 			message,
 		});
 		await jobs.ended(started.jobId);
 		const view = jobs.get(started.jobId);
+		// a deploy that waits for the owner ends its job well and starts nothing
+		if (view?.result?.result === "needs-approval")
+			throw new NeoError(
+				"INVALID",
+				`The deploy of ${stack} waits for your approval on the stack's page`,
+			);
 		if (view?.state !== "succeeded")
 			throw new NeoError(
 				"INVALID",
@@ -808,8 +826,8 @@ export function createAppService(deps: AppDeps): AppService {
 			const appFolder = folderOfRow(requireApp(name));
 			const made = { dev: false };
 			try {
-				const acknowledge = await makeDevStack(name, appFolder, made);
-				await deployAndWait(devStackName(name), acknowledge, "loaded back");
+				const ticks = await makeDevStack(name, appFolder, made);
+				await deployAndWait(devStackName(name), ticks, "loaded back");
 			} catch (error) {
 				if (made.dev)
 					await stacks
@@ -869,12 +887,12 @@ export function createAppService(deps: AppDeps): AppService {
 			const project = requireApp(name);
 			const appFolder = folderOfRow(project);
 			const made = { dev: false };
-			let acknowledge: RiskCode[];
+			let ticks: Ticks;
 			try {
 				await copyTemplate(template as TemplateId, appFolder);
 				// a set that cannot be versioned is no reason to refuse the app; `app_undo` then lists nothing
 				await snapshot(name, `created from ${template}`);
-				acknowledge = await makeDevStack(name, appFolder, made);
+				ticks = await makeDevStack(name, appFolder, made);
 			} catch (error) {
 				const left = await rollback(name, made.dev);
 				if (left && error instanceof NeoError)
@@ -884,7 +902,7 @@ export function createAppService(deps: AppDeps): AppService {
 			audit(actor, "app.create", name);
 			// the app exists from here on: a deploy that fails leaves it for the owner (or a retry of stack_deploy)
 			try {
-				await deployAndWait(devName, acknowledge, `created from ${template}`);
+				await deployAndWait(devName, ticks, `created from ${template}`);
 			} catch (error) {
 				throw new NeoError(
 					"INVALID",
@@ -944,11 +962,11 @@ export function createAppService(deps: AppDeps): AppService {
 					`A stack named ${name} exists that is not the prod stack of this app`,
 				);
 			// the owner may have edited it: what it asks for is read again, and only neo's own labels are acknowledged
-			const acknowledge = acknowledgementFor(
+			const ticks = ticksFor(
 				okFlags(name, await stacks.validate({ name, text: prodText })),
 				prodStackFlags(),
 			);
-			await deployAndWait(name, acknowledge, label);
+			await deployAndWait(name, ticks, label);
 			await waitHealthy(name);
 			audit(actor, "app.release", name);
 			service.touch(name);

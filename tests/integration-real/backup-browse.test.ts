@@ -410,10 +410,16 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				publicHostname: null,
 				deploy: false,
 			});
+			// a tick counts for what was shown with it
+			const shown = host.api.do<{ riskKeys: string[] }>(
+				"stacks.compose.validate",
+				{ name: STACK, text: compose },
+			).riskKeys;
 			const deployed = host.api.do<{ jobId: string }>("stacks.deploy", {
 				name: STACK,
 				opId: host.api.opId(),
 				acknowledge: ["bind_outside_roots"],
+				shown,
 			});
 			const built = await host.api.job(deployed.jobId, 10 * MINUTES);
 			expect(built.state, built.message).toBe("succeeded");

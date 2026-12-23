@@ -11,6 +11,7 @@ import {
 	JobErrorText,
 	JobLog,
 	useJob,
+	waitsForApproval,
 } from "@/features/docker/JobLog";
 import {
 	filesStatusKey,
@@ -18,6 +19,7 @@ import {
 	stackDetailKey,
 	stacksKey,
 } from "@/features/docker/queries";
+import { DeployWaiting } from "@/features/docker/stack/Approval";
 import { composeKey } from "@/features/docker/stack/DeployDialog";
 import { DiffView } from "@/features/docker/stack/DiffView";
 import { FilesPlan } from "@/features/docker/stack/FilesPlan";
@@ -43,8 +45,10 @@ export function RollbackDialog({
 	const [error, setError] = useState<string>();
 	const { job } = useJob(jobId);
 	const failed = isJobFailure(job);
-	const done = job?.state === "succeeded";
-	const running = jobId !== null && !done && !failed;
+	// a job that stopped for the owner ends well, and rolled nothing back
+	const waiting = waitsForApproval(job);
+	const done = job?.state === "succeeded" && !waiting;
+	const running = jobId !== null && !done && !failed && !waiting;
 
 	const old = useQuery({
 		queryKey: ["docker", "revision-compose", name, revision.rev],
@@ -102,7 +106,7 @@ export function RollbackDialog({
 			size="lg"
 			persistent={running}
 			footer={
-				done || failed ? (
+				done || failed || waiting ? (
 					<>
 						<Button onClick={onClose}>Close</Button>
 						{done ? (
@@ -132,6 +136,12 @@ export function RollbackDialog({
 			}
 		>
 			<div className="stack-16">
+				{waiting ? (
+					<DeployWaiting
+						name={name}
+						onStarted={(approved) => setJobId(approved.jobId)}
+					/>
+				) : null}
 				{jobId ? (
 					<JobLog
 						jobId={jobId}

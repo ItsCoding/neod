@@ -72,8 +72,9 @@ function numbered(base: string, from: number, taken: ReadonlySet<string>) {
 /**
  * The titles of `sessions` (all of them: whether a program's title needs its number is a question about the others). A name
  * the owner gave stays; else a running program names the session, else its machine. A number is the session's own
- * (`TerminalSession.number`), so nothing another session does moves a name. `ids`: the sessions that stand side by side (the
- * open tabs); only among those is the machine added to a title that is not the only one.
+ * (`TerminalSession.number`) and never changes while it runs; whether a title says it, or has to step over another one,
+ * depends on the other sessions. `ids`: the sessions that stand side by side (the open tabs); only among those is the machine
+ * added to a title that is not the only one.
  */
 export function sessionTitles(
 	sessions: readonly TitledSession[],

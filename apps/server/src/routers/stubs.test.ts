@@ -203,6 +203,7 @@ const CONTRACT: Record<string, unknown> = {
 	},
 	"stacks.git.deployKey": { name: "jellyfin" },
 	"stacks.git.dropDraftKey": { draftId: "setup-one-aaaaaaaa" },
+	"stacks.git.keepDraftKey": { draftId: "setup-one-aaaaaaaa" },
 	"stacks.git.regenerateWebhookSecret": { name: "jellyfin" },
 	"stacks.git.pullNow": { name: "jellyfin" },
 	"stacks.publishing.get": { name: "jellyfin" },
@@ -417,6 +418,7 @@ const REAL = new Set([
 	"stacks.git.testAccess",
 	"stacks.git.deployKey",
 	"stacks.git.dropDraftKey",
+	"stacks.git.keepDraftKey",
 	"stacks.git.regenerateWebhookSecret",
 	"stacks.git.pullNow",
 	// 3.9 (tested in routers/docker.test.ts)

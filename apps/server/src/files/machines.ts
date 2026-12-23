@@ -1,6 +1,7 @@
 import type { TerminalDriver } from "@neo/host";
 import { FILES, type FilesWhere, isServerTarget, NeoError } from "@neo/shared";
 import type { TerminalRegistry } from "../terminal/registry.js";
+import type { AllowServers, ServerFiles } from "./servers.js";
 import { FilesService } from "./service.js";
 import { createSshExecutor } from "./vm-executor.js";
 
@@ -16,6 +17,8 @@ export interface MachineFilesOptions {
 	maxUploadBytes?: number;
 	/** Replaces how a machine's service is built (tests). */
 	build?: (target: string) => FilesService;
+	/** The files of saved ssh servers; absent while `terminal.servers` is off. */
+	servers?: () => ServerFiles | undefined;
 	quickTimeoutMs?: number;
 }
 
@@ -29,19 +32,6 @@ export class MachineFilesRefusal extends NeoError {
 		super(code, message);
 		this.name = "MachineFilesRefusal";
 	}
-}
-
-/**
- * The files of a saved ssh server are not served yet. Every way into the file services asks this first: a call that names a
- * server must never be answered from the host's files or a machine's.
- */
-export function refuseServerFiles(where: FilesWhere): void {
-	if (where.server !== undefined)
-		throw new MachineFilesRefusal(
-			501,
-			"UNAVAILABLE",
-			"Files on saved servers are not available here yet.",
-		);
 }
 
 /**
@@ -60,8 +50,12 @@ export class MachineFiles {
 	}
 
 	/** The service for a call, or a refusal. `mutating` calls (save, create, rename, delete, upload) need the controller. */
-	forCall(where: FilesWhere, options: { mutating: boolean }): FilesService {
-		refuseServerFiles(where);
+	forCall(
+		where: FilesWhere,
+		options: { mutating: boolean; allow?: AllowServers },
+	): FilesService {
+		// a call that names a saved server is never answered from the host's files or a machine's
+		if (where.server !== undefined) return this.#server(where, options);
 		const host = this.#o.host();
 		if (where.session === undefined) {
 			if (!host) throw new NeoError("UNAVAILABLE", "Files are not available");
@@ -82,9 +76,7 @@ export class MachineFiles {
 			if (!host) throw new NeoError("UNAVAILABLE", "Files are not available");
 			return host;
 		}
-		// a session on a saved server names that server: its files are not served yet either
-		if (isServerTarget(session.target))
-			refuseServerFiles({ server: session.target });
+		if (isServerTarget(session.target)) return this.#server(where, options);
 		if (!this.#o.vmsEnabled()) {
 			throw new MachineFilesRefusal(
 				501,
@@ -104,6 +96,29 @@ export class MachineFiles {
 			);
 		}
 		return this.#serviceFor(session.target);
+	}
+
+	#server(
+		where: FilesWhere,
+		{ mutating, allow }: { mutating: boolean; allow?: AllowServers },
+	): FilesService {
+		const servers = this.#o.servers?.();
+		if (!servers) {
+			throw new MachineFilesRefusal(
+				501,
+				"UNAVAILABLE",
+				"Files on saved servers are not available here yet.",
+			);
+		}
+		// a caller that cannot say what this request may do reaches no server
+		if (!allow) {
+			throw new MachineFilesRefusal(
+				403,
+				"FORBIDDEN",
+				"Saved servers are not available here.",
+			);
+		}
+		return servers.forCall(where, { mutating, allow });
 	}
 
 	#serviceFor(target: string): FilesService {

@@ -130,6 +130,8 @@ export function VolumesPage() {
 	const [deleting, setDeleting] = useState<DockerVolume | null>(null);
 	/** The volumes the prune dialog was opened with: it deletes these or fewer, never another. */
 	const [pruning, setPruning] = useState<DockerVolume[] | null>(null);
+	/** What an earlier try of that dialog left out: a second try no longer looks at it. */
+	const [leftBefore, setLeftBefore] = useState<string[]>([]);
 
 	const all = volumes.data ?? [];
 	const q = query.trim().toLowerCase();
@@ -214,6 +216,7 @@ export function VolumesPage() {
 		if (failed.length) {
 			// the dialog stays for another try, with what is left to delete
 			setPruning(failed.map((f) => f.v));
+			setLeftBefore(left);
 			const refused = failed
 				.map(
 					(f) => `${named(f.v)} (${messageOf(f.reason, "The host refused.")})`,
@@ -327,7 +330,11 @@ export function VolumesPage() {
 	};
 	const toDelete =
 		deleting && held([deleting], stillListed, boxes, named, changed);
-	const toPrune = pruning && held(pruning, stillListed, boxes, named, changed);
+	const lookedAt = pruning && held(pruning, stillListed, boxes, named, changed);
+	const toPrune = lookedAt && {
+		...lookedAt,
+		left: [...new Set([...leftBefore, ...lookedAt.left])],
+	};
 	const pruneMessage = ({ list, left, label }: NonNullable<typeof toPrune>) => {
 		// an entry of another box stays in the list when it changed: it is not among what the sentence calls unused
 		const still = list.filter((v) => !changed(v));
@@ -432,7 +439,10 @@ export function VolumesPage() {
 								? "Nothing to prune: every volume is in use or belongs to a stack."
 								: undefined
 						}
-						onClick={() => setPruning(prunable)}
+						onClick={() => {
+							setLeftBefore([]);
+							setPruning(prunable);
+						}}
 					>
 						Prune unused
 					</Button>

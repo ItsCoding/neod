@@ -207,18 +207,27 @@ describe("saved servers in the app on the mock host", () => {
 		expect((await t.targets()).map((s) => s.id)).toEqual([id]);
 	});
 
-	test("files, VS Code and the Claude view and plugin are refused for a session on a server", async () => {
+	test("files are the server's; VS Code and the Claude view and plugin are refused for a session on one", async () => {
 		const t = await setup();
 		const id = await t.added("192.168.1.50", "web-02");
 		const created = await t.open(id);
 		const session = created.json().result.data.id as string;
 		const device = "3f2c1b7e-8a4d-4c0e-9b1a-0d5e6f7a8b9c";
 
-		const files = await t.query("files.list", { path: "/", session });
-		expect(files.statusCode).not.toBe(200);
-		expect(messageOf(files)).toBe(
-			"Files on saved servers are not available here yet.",
-		);
+		// the whole way: the app, the server's own files over SFTP on the mock host, by session and by name
+		const at = { path: "/home/user" };
+		for (const where of [{ session }, { server: id }]) {
+			const files = await t.query("files.list", { ...at, ...where });
+			expect(files.statusCode, files.body).toBe(200);
+			expect(
+				files.json().result.data.entries.map((e: { name: string }) => e.name),
+			).toContain("README.txt");
+		}
+		const home = await t.query("files.home", { server: id });
+		expect(home.json().result.data).toMatchObject({
+			machine: "web-02",
+			capabilities: { zip: false, copy: false },
+		});
 		const vscode = await t.mutate("vscode.open", {
 			sessionId: session,
 			device,

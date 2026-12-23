@@ -10,15 +10,13 @@ import {
 	fileExtension,
 	NeoError,
 } from "@neo/shared";
-import type { FastifyInstance, FastifyReply } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { checkAccess } from "../access/enforce.js";
 import { writeAudit } from "../auth/audit.js";
+import type { Session } from "../auth/sessions.js";
 import type { Db } from "../db/open.js";
 import { type FilesGateDeps, type Gate, gate } from "./gate.js";
-import {
-	type MachineFiles,
-	MachineFilesRefusal,
-	refuseServerFiles,
-} from "./machines.js";
+import { type MachineFiles, MachineFilesRefusal } from "./machines.js";
 import {
 	countsAsOpening,
 	cutWhenIdle,
@@ -27,6 +25,7 @@ import {
 	parseRange,
 	previewPolicy,
 } from "./preview.js";
+import type { AllowServers } from "./servers.js";
 import {
 	FilesFailure,
 	type FilesService,
@@ -49,6 +48,7 @@ const STATUS: Record<FilesErrorCode, number> = {
 	LOOP: 400,
 	INCOMPLETE: 400,
 	IO: 500,
+	UNSUPPORTED: 501,
 };
 
 /**
@@ -95,7 +95,7 @@ function sendFailure(reply: FastifyReply, error: unknown) {
 
 /** A path as the audit log shows it: on a machine, with the machine's name in front. */
 export const auditPath = (service: FilesService, path: string) =>
-	service.machine === undefined ? path : `${service.machine}:${path}`;
+	service.auditAs === undefined ? path : `${service.auditAs}:${path}`;
 
 /** What a ticket of a zip download stands for: the files it is about (host or a machine), the folder and the names chosen in it. */
 export interface ArchiveTicketValue {
@@ -112,6 +112,8 @@ export interface FilesRoutesDeps extends FilesGateDeps {
 	service: () => FilesService | undefined;
 	/** Finds the service of a machine from a terminal session (see machines.ts); without it only the host is served. */
 	machines?: MachineFiles;
+	/** Audits a call that the access policy refused (a saved server's files need `shells`). */
+	refusedAccess?: (reason: string, ip: string, actor: string) => void;
 	/** The `terminal` feature is on. */
 	enabled: () => boolean;
 	/** How long a preview stream may send nothing (60 s; tests shorten it). */
@@ -136,15 +138,57 @@ export function registerFilesRoutes(
 	): void => {
 		writeAudit(deps.db, deps.clock(), { actor, action, target, ip });
 	};
-	/** The service a call is for: the host's, or the machine's of the terminal session it names. */
+	/**
+	 * Saved servers are shells on other computers: their files need `shells` on this network as well, and only the panel's own
+	 * session reaches them.
+	 */
+	const allowServers =
+		(request: FastifyRequest, session: Session, ip: string): AllowServers =>
+		(kind) => {
+			const refused = (message: string) => {
+				deps.refusedAccess?.(`shells ${kind}`, ip, session.ownerId);
+				return new MachineFilesRefusal(403, "FORBIDDEN", message);
+			};
+			if (session.tokenId !== undefined)
+				throw refused("Saved servers are not available to API tokens.");
+			try {
+				checkAccess(
+					{
+						network: deps.networkOf(request.raw),
+						session,
+						deps: { db: deps.db },
+					},
+					"shells",
+					kind,
+				);
+			} catch (error) {
+				if (error instanceof NeoError) throw refused(error.message);
+				throw error;
+			}
+		};
+	/**
+	 * The service a call is for: the host's, or the one of the machine or saved server that the call names (or that its
+	 * terminal session runs on).
+	 */
 	const serviceFor = (
+		request: FastifyRequest,
+		{ session, ip }: { session: Session; ip: string },
 		where: FilesWhere,
 		mutating: boolean,
 	): FilesService | undefined => {
-		refuseServerFiles(where);
-		return where.session === undefined
-			? deps.service()
-			: deps.machines?.forCall(where, { mutating });
+		if (where.session === undefined && where.server === undefined)
+			return deps.service();
+		// never the host's files for a call that names a server, also where nothing can serve one
+		if (!deps.machines && where.server !== undefined)
+			throw new MachineFilesRefusal(
+				501,
+				"UNAVAILABLE",
+				"Files on saved servers are not available here yet.",
+			);
+		return deps.machines?.forCall(where, {
+			mutating,
+			allow: allowServers(request, session, ip),
+		});
 	};
 	/** Whether any service could answer (the routes answer 404 "not enabled" when none could). */
 	const anyService = () =>
@@ -221,7 +265,7 @@ export function registerFilesRoutes(
 				let service: FilesService | undefined;
 				try {
 					// A change in a machine's files needs the session's controller.
-					service = serviceFor(query.data, true);
+					service = serviceFor(request, decision, query.data, true);
 				} catch (error) {
 					request.raw.resume();
 					reply.header("connection", "close");
@@ -294,7 +338,7 @@ export function registerFilesRoutes(
 		let service: FilesService | undefined;
 		try {
 			// Reading a machine's files does not need the controller: a watching device sees the terminal anyway.
-			service = serviceFor(query.data, false);
+			service = serviceFor(request, decision, query.data, false);
 		} catch (error) {
 			return sendFailure(reply, error);
 		}
@@ -373,7 +417,7 @@ export function registerFilesRoutes(
 			let service: FilesService | undefined;
 			try {
 				// Like a download: a device that only watches may look at a machine's files.
-				service = serviceFor(query.data, false);
+				service = serviceFor(request, decision, query.data, false);
 			} catch (error) {
 				return sendFailure(reply, error);
 			}
@@ -484,7 +528,7 @@ export function registerFilesRoutes(
 		let service: FilesService | undefined;
 		try {
 			// Reading needs no controller, like a download.
-			service = serviceFor(held.where, false);
+			service = serviceFor(request, decision, held.where, false);
 		} catch (error) {
 			return sendFailure(reply, error);
 		}

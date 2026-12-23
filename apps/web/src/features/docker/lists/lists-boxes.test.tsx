@@ -957,6 +957,36 @@ describe("a prune that fails on the second box", () => {
 	});
 });
 
+describe("a second try of a prune that failed on the second box", () => {
+	it("still names what the first try left out", async () => {
+		let offline = true;
+		mocks.imagePrune.mockImplementation(async ({ box }: { box?: string }) => {
+			if (box && offline) throw new Error("box-2 is offline.");
+			// this server's image stays
+			return { removed: box ? [BOTH] : [], reclaimedBytes: 0 };
+		});
+		renderPage(<ImagesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await userEvent.click(screen.getByRole("button", { name: "Prune unused" }));
+		const dialog = await screen.findByRole("dialog");
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Prune 2 images" }),
+		);
+		await within(dialog).findByText("Could not prune");
+		expect(dialog.textContent).toContain(
+			"Not removed: busybox:1.36 (still there).",
+		);
+		offline = false;
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Prune 1 image" }),
+		);
+		await within(dialog).findByText(/freed/);
+		expect(dialog.textContent).toContain(
+			"Not removed: busybox:1.36 (still there).",
+		);
+	});
+});
+
 describe("building an image with the filter on another box", () => {
 	it("is off, with the reason", async () => {
 		renderPage(<ImagesPage />);
@@ -1250,6 +1280,25 @@ describe("with one box, the volumes a prune dialog showed", () => {
 		expect(await screen.findByText("cache deleted")).toBeTruthy();
 		expect(screen.getByText(`Not deleted: logs (${c.how}).`)).toBeTruthy();
 		expect(removed()).toEqual([{ name: "cache", confirm: "cache" }]);
+	});
+
+	it("leave one out, and a second try still says so", async () => {
+		mocks.volumeRemove.mockImplementationOnce(async () => {
+			throw new Error("busy");
+		});
+		const { dialog, change } = await openPrune();
+		await change([cache, { ...logs, inUse: true }]);
+		await within(dialog).findByRole("button", { name: "Delete 1 volume" });
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Delete 1 volume" }),
+		);
+		await within(dialog).findByText(/0 of 1 deleted/);
+		expect(dialog.textContent).toContain("Not deleted: logs (in use).");
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Delete 1 volume" }),
+		);
+		expect(await screen.findByText("cache deleted")).toBeTruthy();
+		expect(screen.getByText("Not deleted: logs (in use).")).toBeTruthy();
 	});
 
 	it("are all gone: the confirm is off and says why", async () => {

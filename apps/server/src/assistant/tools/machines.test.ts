@@ -394,6 +394,10 @@ describe("machine tools: reads", () => {
 		const result = await run("machine_get", { name: DEV });
 		expect(result.text).toMatch(new RegExp(`^${DEV}`));
 		expect(result.text).toContain("disk");
+		// the network is an object: named as the machine page names it
+		expect(result.text).toContain(
+			"network: Bridged LAN (br0) 52:54:00:4a:1c:07",
+		);
 		const failure = await failureOf(run("machine_get", { name: "nope-box" }));
 		expect(failure).toBeInstanceOf(ToolFailure);
 		expect((failure as ToolFailure).message).toMatch(/does not exist/);
