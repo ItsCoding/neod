@@ -475,9 +475,19 @@ image_ms() { # image
 	echo "$(($(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1") * 1000))"
 }
 
+# which file an image is: a build writes a new one beside it and moves it over (another inode)
+image_id() { stat -c '%i %Y' "$1" 2>/dev/null || stat -f '%i %m' "$1"; }
+
+# An image that a refresh could not replace after its inputs changed still holds what they were before (a removed ssh key). It is no checked image, whatever
+# its file list says, until a build writes a new one: without this the pin would take it again as the newest, and GRUB would boot it after a power cut.
+stale_problem() { # version image
+	[ "$(cat "$(p "$PB_STATE/stale/$1")" 2>/dev/null || true)" = "$(image_id "$2" 2>/dev/null)" ] || return 0
+	printf 'not rebuilt since its inputs changed: it may still hold what was taken away (a removed ssh key)\n'
+}
+
 check_one() { # version image ts dns -> prints problems; returns 0 when none
 	local image="$2" ts="$3" dns="$4" out
-	out="$( { lsinitramfs "$image" | list_problems "$ts" "$dns"; grub_cfg_problem; } 2>&1 )" || true
+	out="$( { stale_problem "$1" "$image"; lsinitramfs "$image" | list_problems "$ts" "$dns"; grub_cfg_problem; } 2>&1 )" || true
 	if [ -n "$out" ]; then
 		printf '%s\n' "$out"
 		return 1
@@ -523,8 +533,9 @@ cmd_check() {
 	for v in $versions; do
 		img="${image:-$(p "/boot/initrd.img-$v")}"
 		[ -f "$img" ] || conv_die "$img does not exist"
-		problems="$(check_one "$v" "$img" "$ts" "$dns" || true)"
+		# the time is read before the image is listed: apt can put a new one in place meanwhile, and the verdict of the old one must not carry its time
 		builtat="$(image_ms "$img")"
+		problems="$(check_one "$v" "$img" "$ts" "$dns" || true)"
 		miss=""
 		if [ -n "$problems" ]; then
 			printf 'problem %s:\n%s\n' "$v" "$(printf '%s\n' "$problems" | sed 's/^/    /')"
@@ -600,8 +611,14 @@ write_check_json() { # text
 	local f
 	f="$(p "$PB_STATE/check.json")"
 	if ! { printf '%s\n' "$1" >"$f.new.$$" && chmod 0644 "$f.new.$$" && mv -f "$f.new.$$" "$f"; }; then
+		rm -f -- "$f.new.$$"
+		# a file that holds a reboot back already (a failed build, an unfinished boot split) stays: removing it would take the reason away
+		if grep -Eq "\"kernel\":\"($BUILD_ENTRY|boot-split)\"" "$f" 2>/dev/null; then
+			conv_warn "$f could not be written; it holds a reboot back already and stays as it was"
+			return 1
+		fi
 		# no verdict is safer than an old one, which would still allow a reboot: without the file the guard blocks
-		rm -f -- "$f.new.$$" "$f"
+		rm -f -- "$f"
 		conv_warn "$f could not be written and was removed: a reboot is held back until a check is recorded"
 		return 1
 	fi
@@ -745,7 +762,7 @@ cmd_refresh() {
 	# zzz-neo-preboot-pin covers that, this is the safety net). pin only moves the default to an image that passed its check.
 	# A build that failed is tried again whatever the hash says: an input that was removed and put back gives the old hash.
 	# An image that does not pass (apt wrote it) is built again too, whatever the hash says.
-	local failed bad started v how broken=""
+	local failed bad started v how broken="" img before unbuilt="" why next
 	failed="$(build_entry)"
 	bad="$(first_bad_image)"
 	if [ -z "$failed$bad" ] && [ "$hash" = "$old" ]; then
@@ -772,26 +789,47 @@ cmd_refresh() {
 	# away (a removed ssh key) because another kernel cannot be built. `-u` is for an image that is there; after a failed build, or when asked to, a
 	# kernel without one gets it made.
 	for v in $(installed_kernels | sort -rV); do
-		if [ -f "$(p "/boot/initrd.img-$v")" ]; then
+		img="$(p "/boot/initrd.img-$v")"
+		before=""
+		if [ -f "$img" ]; then
 			how=-u
+			before="$(image_id "$img")"
 		elif [ -n "$failed" ] || [ "$now" = 1 ]; then
 			how=-c
 		else
 			continue
 		fi
-		update-initramfs "$how" -k "$v" || {
+		if ! update-initramfs "$how" -k "$v"; then
 			conv_warn "update-initramfs failed for $v (above)"
 			broken="$broken${broken:+, }sudo update-initramfs $how -k $v"
-		}
+		elif [ ! -f "$img" ] || [ "$(image_id "$img")" = "$before" ]; then
+			# exit 0 and no new image: update_initramfs=no, or a /boot mounted read-only
+			conv_warn "update-initramfs built nothing for $v"
+			broken="$broken${broken:+, }sudo update-initramfs $how -k $v"
+			unbuilt=1
+		fi
+		if [ -n "$before" ] && [ "$(image_id "$img" 2>/dev/null)" = "$before" ] && [ "$hash" != "$old" ]; then
+			mkdir -p "$(p "$PB_STATE/stale")" && printf '%s\n' "$before" >"$(p "$PB_STATE/stale/$v")" ||
+				conv_warn "the image of $v could not be marked as outdated"
+		else
+			rm -f -- "$(p "$PB_STATE/stale/$v")"
+		fi
 	done
 	if [ -n "$broken" ]; then
+		why="update-initramfs failed: $broken shows why"
+		[ -z "$unbuilt" ] ||
+			why="update-initramfs built nothing ($broken): /etc/initramfs-tools/update-initramfs.conf must say update_initramfs=yes and /boot must be writable"
 		# the hook has said what is missing when it was the one that failed; anything else gets a reason of its own
 		at="$(build_entry | sed -n 's/.*"builtAt":\([0-9]*\).*/\1/p')"
-		[ "${at:-0}" -ge "$((started * 1000))" ] || cmd_build_failed "update-initramfs failed: $broken shows why" || true
+		[ "${at:-0}" -ge "$((started * 1000))" ] || cmd_build_failed "$why" || true
 		# the images that were built are judged and pinned whatever became of the others
 		[ -z "$(kernel_versions)" ] || cmd_check || true
-		cmd_pin || true
-		conv_warn "update-initramfs failed ($broken shows why): those kernels keep the image they had, a reboot is held back and the rebuild is tried again at the next run"
+		if cmd_pin; then
+			next="The next boot takes $(cat "$(p "$PB_STATE/pinned")" 2>/dev/null || true)"
+		else
+			next="No image passes the check: the next boot takes the one GRUB had, which may still hold what was taken away"
+		fi
+		conv_warn "$why: those kernels keep the image they had, a reboot is held back and the rebuild is tried again at the next run. $next"
 		return 1
 	fi
 	mkdir -p "$(p "$PB_STATE")"
@@ -811,6 +849,9 @@ cmd_refresh() {
 	fi
 	# only now, after the check: the hold is never cleared before it
 	cmd_build_ok
+	# a hold dated after now was recorded before the clock was set back: every kernel has just been built and has passed, so it is over
+	at="$(build_entry | sed -n 's/.*"builtAt":\([0-9]*\).*/\1/p')"
+	[ -z "$at" ] || [ "$at" -le "$(($(conv_now) * 1000))" ] || check_locked merge_check_json "" "$BUILD_ENTRY"
 	cmd_pin || true
 	printf '%s\n' "$hash" >"$(p "$PB_STATE/inputs.sha256")"
 	printf '%s\n' "$(conv_now)" >"$(p "$PB_STATE/refresh.at")"

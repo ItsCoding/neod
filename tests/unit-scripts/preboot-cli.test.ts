@@ -1656,9 +1656,62 @@ describe("one kernel that cannot be built does not stop the others (N1)", () => 
 		expect(r.status).toBe(1);
 		expect(h.read("boot/initrd.img-6.12.1")).not.toContain("laptop");
 		expect(r.stderr.trim().split("\n").at(-1)).toMatch(
-			/-u -k 6\.12\.2.*held back/,
+			/-u -k 6\.12\.2.*held back.*The next boot takes 6\.12\.1$/,
 		);
 		expect(hold()?.ok).toBe(false);
+	});
+
+	// review M5 fix 2, n1: the newer image still passes by its file list and still holds the removed key; after a power cut GRUB boots what is pinned
+	test("the outdated image of the newer kernel is not pinned, not by this run and not by a later check and pin", () => {
+		lostLaptop(["6.12.1", "6.12.2"], ["6.12.2"]);
+		expect(h.run(["refresh", "--now"], LATER).status).toBe(1);
+		const newer = () => verdicts().find((c) => c.kernel === "6.12.2");
+		expect(h.read("boot/initrd.img-6.12.2")).toContain("laptop");
+		expect(newer()?.ok).toBe(false);
+		expect(newer()?.missing.join()).toContain("not rebuilt since its inputs");
+		expect(h.read("var/lib/neo-preboot/pinned").trim()).toBe("6.12.1");
+		// the kernel hooks of apt check and pin again
+		h.run(["check"]);
+		expect(h.run(["pin"]).status).toBe(0);
+		expect(newer()?.ok).toBe(false);
+		expect(h.read("var/lib/neo-preboot/pinned").trim()).toBe("6.12.1");
+		// once it can be built again it is a checked image like any other
+		h.fx("update-initramfs-fails", "");
+		expect(h.run(["refresh", "--now"], LATER).status).toBe(0);
+		expect(newer()?.ok).toBe(true);
+		expect(h.read("var/lib/neo-preboot/pinned").trim()).toBe("6.12.2");
+		expect(hold()).toBeUndefined();
+	});
+
+	// review M5 fix 2, n3
+	test.each([
+		["after a failed build", true],
+		["after an input changed", false],
+	])(
+		"update-initramfs that exits 0 and builds nothing is a failed refresh (%s)",
+		(_name, held) => {
+			lostLaptop(["6.12.1"], []);
+			h.fx("update-initramfs-noop", "");
+			if (held) h.run(["build-failed", "the network driver"]);
+			const hash = h.read("var/lib/neo-preboot/inputs.sha256");
+			const r = h.run(["refresh", "--now"], LATER);
+			expect(r.status, r.stdout + r.stderr).toBe(1);
+			expect(r.stderr).toContain("update-initramfs built nothing");
+			expect(r.stderr).toContain("update-initramfs.conf");
+			expect(r.stderr).toContain("No image passes the check");
+			expect(hold()?.ok).toBe(false);
+			expect(h.read("var/lib/neo-preboot/inputs.sha256")).toBe(hash);
+		},
+	);
+
+	test("a hold dated after now (the clock was set back) ends when every kernel was built and passed", () => {
+		lostLaptop(["6.12.1"], []);
+		h.run(["build-failed", "the network driver"], {
+			NEO_CONV_NOW: "1900000000",
+		});
+		const r = h.run(["refresh", "--now"], LATER);
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(hold()).toBeUndefined();
 	});
 
 	test("every installed kernel is tried and every failure is named", () => {
@@ -1743,6 +1796,38 @@ describe("a hold and a verdict count only for the images they are about (m1 to m
 		const refresh = h.run(["refresh", "--now"]);
 		expect(refresh.status).toBe(1);
 		expect(refresh.stderr).toContain("A reboot is held back");
+	});
+
+	// review M5 fix 2, n4: removing the file would take the reason of the refused reboot away
+	test.each(["unlock-build", "boot-split"])(
+		"a verdict that cannot be written leaves a check.json that holds a reboot back (%s)",
+		(entry) => {
+			bootHost({ "6.12.1": listing() });
+			h.run(["check"]);
+			const held = `[{"kernel":"${entry}","ok":false,"missing":["x"],"builtAt":1}]\n`;
+			h.put("var/lib/neo-preboot/check.json", held);
+			writeFileSync(join(h.bin, "mv"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+			const r = h.run(["check"]);
+			expect(r.status).not.toBe(0);
+			expect(r.stderr).toContain("stays as it was");
+			expect(h.read("var/lib/neo-preboot/check.json")).toBe(held);
+			expect(readdirSync(h.path("var/lib/neo-preboot"))).not.toContainEqual(
+				expect.stringContaining(".new."),
+			);
+		},
+	);
+
+	// review M5 fix 2, n2
+	test("an image that was replaced while it was listed does not get the old listing's verdict", () => {
+		bootHost({ "6.12.1": listing() });
+		h.put("boot/grub/grub.cfg", GRUB_WITH("6.12.1"));
+		mtime("6.12.1", HELD_AT - 100);
+		h.fx("lsinitramfs-swaps", "");
+		h.run(["check"]);
+		expect(
+			(verdicts()[0] as Verdict & { builtAt: number }).builtAt,
+		).toBe((HELD_AT - 100) * 1000);
+		expect(h.run(["pin"]).status).not.toBe(0);
 	});
 
 	test("a verdict older than its image is none: refresh builds again although no input changed", () => {
