@@ -148,6 +148,19 @@ describe("images", () => {
 		for (const id of inUse) expect(after.has(id)).toBe(true);
 	});
 
+	test("a prune with a list removes what is in it and nothing else", async () => {
+		const used = new Set(
+			(await host.docker.containers({ all: true })).map((c) => c.imageId),
+		);
+		const unused = (await host.docker.images()).filter((i) => !used.has(i.id));
+		expect(unused.length).toBeGreaterThan(1);
+		const one = unused[0]?.id as string;
+		const result = await services.images.prune(true, undefined, [one]);
+		expect(result.removed).toEqual([one]);
+		const left = (await host.docker.images()).map((i) => i.id);
+		for (const image of unused.slice(1)) expect(left).toContain(image.id);
+	});
+
 	test("update available when the registry's digest differs from every local digest; not when it matches", async () => {
 		const ref = "jellyfin/jellyfin:10.10.3";
 		const local = (await host.docker.images())
@@ -807,6 +820,10 @@ describe("with a second box", () => {
 		await services.images.prune(true, BOX);
 		expect(pruned).toHaveBeenCalledWith({ all: true });
 		expect(here).not.toHaveBeenCalled();
+		// the list reaches the box as it was given
+		const only = [`sha256:${"a".repeat(64)}`];
+		await services.images.prune(true, BOX, only);
+		expect(pruned).toHaveBeenLastCalledWith({ all: true, only });
 		await expect(
 			services.images.prune(true, "box-0a0a0a0a"),
 		).rejects.toMatchObject({ code: "NOT_FOUND" });

@@ -1,6 +1,8 @@
 import type { BoxView, Machine } from "@neo/shared";
 import { useMutation } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import { BoxChip } from "@/components/BoxChip";
+import { Chip } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
@@ -41,15 +43,58 @@ export function offlineReason(
 		: "The box is away.";
 }
 
-/**
- * The note above the list while a box is away: since when, that its machines are shown the way they were, and a way to wake it.
- */
-export function OfflineBoxesBanner({
-	machines,
+/** The filter by box above a list: "All boxes" and one chip per box, each with its count. For a list with a second box. */
+export function BoxFilter({
 	boxes,
+	value,
+	total,
+	count,
+	onChange,
 }: {
-	machines: readonly Machine[];
 	boxes: MachineBoxes;
+	/** A box id, or "all". */
+	value: string;
+	total: number;
+	count: (box: string) => number;
+	onChange: (value: string) => void;
+}) {
+	return (
+		<fieldset className="chips mch-boxes">
+			<legend className="sr-only">Filter by box</legend>
+			<Chip
+				pressed={value === "all"}
+				count={total}
+				onClick={() => onChange("all")}
+			>
+				All boxes
+			</Chip>
+			{boxes.boxes.map((box) => (
+				<Chip
+					key={box.id}
+					color={box.color}
+					pressed={value === box.id}
+					count={count(box.id)}
+					onClick={() => onChange(box.id)}
+				>
+					{box.name}
+				</Chip>
+			))}
+		</fieldset>
+	);
+}
+
+/**
+ * The note above a list while a box is away that has entries in it: since when, what `children` says of its entries, and a
+ * way to wake it.
+ */
+export function AwayBoxes({
+	entries,
+	boxes,
+	children,
+}: {
+	entries: readonly { box?: string }[];
+	boxes: MachineBoxes;
+	children: (box: BoxView, count: number) => ReactNode;
 }) {
 	const toast = useToast();
 	const wake = useMutation({
@@ -64,48 +109,64 @@ export function OfflineBoxesBanner({
 				sub: errorText(error),
 			}),
 	});
-	// every box that is not online and holds machines, not only the one that is offline: its machines are greyed too
+	// every box that is not online and holds entries, not only the one that is offline: its entries are greyed too
 	const away = boxes.boxes.filter(
 		(box) =>
 			box.id !== "local" &&
 			box.link !== "online" &&
-			machines.some((m) => m.box === box.id),
+			entries.some((e) => e.box === box.id),
 	);
 	if (away.length === 0) return null;
 	const localName = boxes.byId.get("local")?.name ?? "this box";
 	return (
-		<div className="mch-offline">
-			{away.map((box) => {
-				const count = machines.filter((m) => m.box === box.id).length;
-				return (
-					<Banner
-						key={box.id}
-						kind="warn"
-						title={
-							box.link === "offline"
-								? `${box.name} has been offline since ${formatTime(box.since)}`
-								: (whyNot(box, localName) ?? `${box.name} is away.`)
-						}
-						action={
-							box.link === "offline" && box.canWake ? (
-								<Button
-									variant="primary"
-									size="sm"
-									icon="zap"
-									loading={wake.isPending && wake.variables?.id === box.id}
-									onClick={() => wake.mutate(box)}
-								>
-									Wake {box.name}
-								</Button>
-							) : undefined
-						}
-					>
-						Its {count === 1 ? "machine is" : `${count} machines are`} shown the
-						way {count === 1 ? "it was" : "they were"}. You cannot start, stop
-						or open {count === 1 ? "it" : "them"} until the box is back.
-					</Banner>
-				);
-			})}
+		<div className="bx-away">
+			{away.map((box) => (
+				<Banner
+					key={box.id}
+					kind="warn"
+					title={
+						box.link === "offline"
+							? `${box.name} has been offline since ${formatTime(box.since)}`
+							: (whyNot(box, localName) ?? `${box.name} is away.`)
+					}
+					action={
+						box.link === "offline" && box.canWake ? (
+							<Button
+								variant="primary"
+								size="sm"
+								icon="zap"
+								loading={wake.isPending && wake.variables?.id === box.id}
+								onClick={() => wake.mutate(box)}
+							>
+								Wake {box.name}
+							</Button>
+						) : undefined
+					}
+				>
+					{children(box, entries.filter((e) => e.box === box.id).length)}
+				</Banner>
+			))}
 		</div>
+	);
+}
+
+/** `AwayBoxes` over the machines list: its machines are shown the way they were. */
+export function OfflineBoxesBanner({
+	machines,
+	boxes,
+}: {
+	machines: readonly Machine[];
+	boxes: MachineBoxes;
+}) {
+	return (
+		<AwayBoxes entries={machines} boxes={boxes}>
+			{(_box, count) => (
+				<>
+					Its {count === 1 ? "machine is" : `${count} machines are`} shown the
+					way {count === 1 ? "it was" : "they were"}. You cannot start, stop or
+					open {count === 1 ? "it" : "them"} until the box is back.
+				</>
+			)}
+		</AwayBoxes>
 	);
 }

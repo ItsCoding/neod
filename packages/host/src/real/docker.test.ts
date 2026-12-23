@@ -901,80 +901,80 @@ describe("runOnce", () => {
 	});
 });
 
+interface Img {
+	id: string;
+	tags: string[];
+	size: number;
+	labels?: Record<string, string>;
+}
+/** A small Docker: the images it lists change as `image rm` removes names, an image goes with its last name. */
+function daemonOf(
+	start: Img[],
+	opts: { usedBy?: string[]; stays?: string[]; hidesNameless?: boolean } = {},
+) {
+	const images = start.map((i) => ({ ...i, tags: [...i.tags] }));
+	const answer = (args: string[]) => {
+		if (args[0] === "ps")
+			return {
+				stdout: (opts.usedBy ?? []).map((_, n) => `ctr${n}\n`).join(""),
+			};
+		if (args[0] === "inspect")
+			return {
+				stdout: JSON.stringify(
+					(opts.usedBy ?? []).map((image, n) => ({
+						Id: `ctr${n}`,
+						Name: `/ctr${n}`,
+						Image: image,
+						Config: { Image: "x", Labels: {} },
+						State: { Status: "exited" },
+					})),
+				),
+			};
+		if (args[0] === "image" && args[1] === "ls") {
+			// the containerd image store lists a nameless image only when it is asked for by the dangling filter
+			const asked = args.includes("dangling=true");
+			return {
+				stdout: images
+					.filter((i) => !opts.hidesNameless || i.tags.length > 0 || asked)
+					.map((i) => `${i.id}\n`)
+					.join(""),
+			};
+		}
+		if (args[0] === "image" && args[1] === "inspect")
+			return {
+				stdout: JSON.stringify(
+					images
+						.filter((i) => args.slice(args.indexOf("--") + 1).includes(i.id))
+						.map((i) => ({
+							Id: i.id,
+							RepoTags: i.tags,
+							Size: i.size,
+							Config: { Labels: i.labels ?? {} },
+						})),
+				),
+			};
+		if (args[0] === "image" && args[1] === "rm") {
+			const ref = args[3];
+			const image = images.find(
+				(i) => i.id === ref || i.tags.includes(ref ?? ""),
+			);
+			if (!image) return { code: 1, stderr: "No such image" };
+			if (image.tags.includes(ref ?? ""))
+				image.tags = image.tags.filter((t) => t !== ref);
+			// the last name takes the image, unless another image builds on it
+			if (image.tags.length === 0 && !opts.stays?.includes(image.id))
+				images.splice(images.indexOf(image), 1);
+		}
+		return { stdout: "" };
+	};
+	return { images, answer };
+}
+const tagsOf = (rm: Call[]) => rm.map((c) => c.args[3]);
+
 describe("pruneImages with images to keep", () => {
 	const id = (c: string) => `sha256:${c.repeat(64)}`;
-	interface Img {
-		id: string;
-		tags: string[];
-		size: number;
-		labels?: Record<string, string>;
-	}
-	/** A small Docker: the images it lists change as `image rm` removes names, an image goes with its last name. */
-	function daemon(
-		start: Img[],
-		opts: { usedBy?: string[]; stays?: string[]; hidesNameless?: boolean } = {},
-	) {
-		const images = start.map((i) => ({ ...i, tags: [...i.tags] }));
-		const answer = (args: string[]) => {
-			if (args[0] === "ps")
-				return {
-					stdout: (opts.usedBy ?? []).map((_, n) => `ctr${n}\n`).join(""),
-				};
-			if (args[0] === "inspect")
-				return {
-					stdout: JSON.stringify(
-						(opts.usedBy ?? []).map((image, n) => ({
-							Id: `ctr${n}`,
-							Name: `/ctr${n}`,
-							Image: image,
-							Config: { Image: "x", Labels: {} },
-							State: { Status: "exited" },
-						})),
-					),
-				};
-			if (args[0] === "image" && args[1] === "ls") {
-				// the containerd image store lists a nameless image only when it is asked for by the dangling filter
-				const asked = args.includes("dangling=true");
-				return {
-					stdout: images
-						.filter((i) => !opts.hidesNameless || i.tags.length > 0 || asked)
-						.map((i) => `${i.id}\n`)
-						.join(""),
-				};
-			}
-			if (args[0] === "image" && args[1] === "inspect")
-				return {
-					stdout: JSON.stringify(
-						images
-							.filter((i) => args.slice(args.indexOf("--") + 1).includes(i.id))
-							.map((i) => ({
-								Id: i.id,
-								RepoTags: i.tags,
-								Size: i.size,
-								Config: { Labels: i.labels ?? {} },
-							})),
-					),
-				};
-			if (args[0] === "image" && args[1] === "rm") {
-				const ref = args[3];
-				const image = images.find(
-					(i) => i.id === ref || i.tags.includes(ref ?? ""),
-				);
-				if (!image) return { code: 1, stderr: "No such image" };
-				if (image.tags.includes(ref ?? ""))
-					image.tags = image.tags.filter((t) => t !== ref);
-				// the last name takes the image, unless another image builds on it
-				if (image.tags.length === 0 && !opts.stays?.includes(image.id))
-					images.splice(images.indexOf(image), 1);
-			}
-			return { stdout: "" };
-		};
-		return { images, answer };
-	}
-	const tagsOf = (rm: Call[]) => rm.map((c) => c.args[3]);
-
 	test("removes the nameless images one by one, except the kept and the labelled ones", async () => {
-		const { answer } = daemon([
+		const { answer } = daemonOf([
 			{ id: id("a"), tags: [], size: 10 },
 			{ id: id("b"), tags: [], size: 20 },
 			{
@@ -997,7 +997,7 @@ describe("pruneImages with images to keep", () => {
 	test.each([false, true])(
 		"with nothing to keep (all: %s), an image that has only one worker label, or both, is never removed, and `docker image prune` is not used",
 		async (all) => {
-			const { answer } = daemon([
+			const { answer } = daemonOf([
 				{ id: id("a"), tags: [], size: 10 },
 				{
 					id: id("b"),
@@ -1032,7 +1032,7 @@ describe("pruneImages with images to keep", () => {
 	);
 
 	test("finds the nameless images on a Docker whose plain image list leaves them out (containerd image store)", async () => {
-		const { answer } = daemon(
+		const { answer } = daemonOf(
 			[
 				{ id: id("a"), tags: [], size: 10 },
 				{ id: id("d"), tags: ["web:1"], size: 80 },
@@ -1046,7 +1046,7 @@ describe("pruneImages with images to keep", () => {
 	});
 
 	test("all: true takes the named ones too, by name", async () => {
-		const { answer } = daemon([
+		const { answer } = daemonOf([
 			{ id: id("a"), tags: [], size: 10 },
 			{ id: id("b"), tags: [], size: 20 },
 			{ id: id("d"), tags: ["web:1"], size: 80 },
@@ -1062,7 +1062,7 @@ describe("pruneImages with images to keep", () => {
 
 	// Docker refuses only the last name of an image in use; its own prune skips such an image altogether, and so does this
 	test("an image that a container uses keeps every name, also with all: true; an unused one with two names goes", async () => {
-		const { images, answer } = daemon(
+		const { images, answer } = daemonOf(
 			[
 				{ id: id("a"), tags: ["keep:1"], size: 10 },
 				{ id: id("b"), tags: ["web:1", "web:latest"], size: 20 },
@@ -1084,7 +1084,7 @@ describe("pruneImages with images to keep", () => {
 	});
 
 	test("an image that is still there after its names went (a parent of another image) is not counted", async () => {
-		const { answer } = daemon(
+		const { answer } = daemonOf(
 			[
 				{ id: id("b"), tags: ["base:1"], size: 20 },
 				{ id: id("d"), tags: ["old:1"], size: 80 },
@@ -1094,6 +1094,38 @@ describe("pruneImages with images to keep", () => {
 		const { docker } = driver(answer);
 		const out = await docker.pruneImages({ all: true, keep: [id("a")] });
 		expect(out).toEqual({ reclaimedBytes: 80, removed: [id("d")] });
+	});
+});
+
+describe("pruneImages with a list of what to remove", () => {
+	const id = (c: string) => `sha256:${c.repeat(64)}`;
+	const images = () => [
+		{ id: id("a"), tags: [], size: 10 },
+		{ id: id("b"), tags: ["web:1"], size: 20 },
+		{
+			id: id("c"),
+			tags: [],
+			size: 40,
+			labels: { "neo.icloud.tag": "0123456789ab" },
+		},
+	];
+
+	test("removes the listed ones only, and never a labelled one", async () => {
+		const { answer } = daemonOf(images());
+		const { docker } = driver(answer);
+		const out = await docker.pruneImages({
+			all: true,
+			only: [id("b"), id("c")],
+		});
+		expect(out).toEqual({ reclaimedBytes: 20, removed: [id("b")] });
+	});
+
+	test("an empty list removes nothing", async () => {
+		const { answer } = daemonOf(images());
+		const { docker, calls } = driver(answer);
+		const out = await docker.pruneImages({ all: true, only: [] });
+		expect(out).toEqual({ reclaimedBytes: 0, removed: [] });
+		expect(calls.some((c) => c.args[1] === "rm")).toBe(false);
 	});
 });
 

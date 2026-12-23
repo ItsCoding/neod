@@ -7,6 +7,7 @@ import { NavLink } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import { StatusDot } from "@/components/ui/status-dot";
+import { NoBuildContext } from "@/features/docker/boxes";
 import { PublicUrlsDialog } from "@/features/docker/PublicUrlsDialog";
 import {
 	useContainers,
@@ -22,6 +23,7 @@ import {
 	useTunnelStatus,
 } from "@/features/docker/tunnel";
 import { type StacksStatus, useStacks } from "@/features/docker/useStacks";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { useAppHost, useWideLayout } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
 
@@ -62,8 +64,15 @@ function TunnelChip({ count, onOpen }: { count: number; onOpen: () => void }) {
 	);
 }
 
-/** "5 stacks · 12 containers · 1 restarting" (or "· 2 stopped", "· all running"): the line under the title. */
-function subtitleOf(stacks: Stack[], containerCount: number | undefined) {
+/**
+ * "5 stacks · 12 containers · 1 restarting" (or "· 2 stopped", "· all running"): the line under the title. A box that is
+ * offline is said instead: nothing is known of what it runs.
+ */
+function subtitleOf(
+	stacks: Stack[],
+	containerCount: number | undefined,
+	offline: string[],
+) {
 	const restarting = stacks.filter((s) => s.state === "crashloop").length;
 	const stopped = stacks.filter((s) => s.state === "stopped").length;
 	const lead = `${stacks.length} stack${stacks.length === 1 ? "" : "s"}${
@@ -71,11 +80,13 @@ function subtitleOf(stacks: Stack[], containerCount: number | undefined) {
 	}`;
 	const tail = restarting
 		? `${restarting} restarting`
-		: stopped
-			? `${stopped} stopped`
-			: stacks.length
-				? "all running"
-				: "";
+		: offline.length
+			? `${offline.join(", ")} offline`
+			: stopped
+				? `${stopped} stopped`
+				: stacks.length
+					? "all running"
+					: "";
 	return {
 		lead,
 		tail,
@@ -93,13 +104,15 @@ export function DockerLayout({ children }: { children: ReactNode }) {
 	const data = useStacks();
 	const features = useDockerFeatures();
 	const containers = useContainers();
-	const images = useImages();
+	const images = useImages({ everywhere: true });
 	const volumes = useVolumes();
 	const networks = useNetworks();
 	const pathname = useRouterState({ select: (s) => s.location.pathname });
 	const host = useAppHost();
 	const wide = useWideLayout();
 	const [urls, setUrls] = useState(false);
+	/** The other box the page shows, on which nothing can be built yet. */
+	const [noBuildOn, setNoBuildOn] = useState<string>();
 	const section = sectionOf(pathname);
 	const native = host !== null;
 	// The pills are the sidebar's on a wide window and the phone shell's on the phone; the classic layout and a window under
@@ -111,7 +124,10 @@ export function DockerLayout({ children }: { children: ReactNode }) {
 		0,
 	);
 	const containerCount = containers.data?.length;
-	const subtitle = subtitleOf(data.stacks, containerCount);
+	const offline = useMachineBoxes()
+		.boxes.filter((box) => box.link === "offline")
+		.map((box) => box.name);
+	const subtitle = subtitleOf(data.stacks, containerCount, offline);
 
 	useScreen(
 		native
@@ -146,9 +162,12 @@ export function DockerLayout({ children }: { children: ReactNode }) {
 							? [
 									{
 										id: "dockerfile",
-										label: "From Dockerfile",
+										label: noBuildOn
+											? `From Dockerfile (not on ${noBuildOn} yet)`
+											: "From Dockerfile",
 										icon: "package" as const,
 										href: "/docker/images?dockerfile=1",
+										disabled: noBuildOn !== undefined,
 									},
 								]
 							: []),
@@ -224,7 +243,9 @@ export function DockerLayout({ children }: { children: ReactNode }) {
 					<TunnelChip count={publicCount} onOpen={() => setUrls(true)} />
 				</div>
 			) : null}
-			{children}
+			<NoBuildContext.Provider value={setNoBuildOn}>
+				{children}
+			</NoBuildContext.Provider>
 			{features.tunnel && urls ? (
 				<PublicUrlsDialog open onOpenChange={setUrls} stacks={data.stacks} />
 			) : null}
