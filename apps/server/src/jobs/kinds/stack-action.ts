@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { ServiceName, StackId, StackName } from "@neo/shared";
 import { z } from "zod";
+import { recoverApplyState } from "../../stacks/apply-journal.js";
 import { StackEnv } from "../../stacks/env.js";
 import { envJobDeps, type StackJobDeps } from "../../stacks/job-deps.js";
 import { composeProjectOf, stackLayout } from "../../stacks/layout.js";
@@ -72,6 +73,8 @@ export function createStackActionJob(getDeps: () => StackJobDeps) {
 			);
 			const log = (line: string) => ctx.log(redactor.apply(line));
 			const layout = stackLayout(deps.roots, row);
+			// I4: a deploy that was cut off after its marker is finished before this action reads the set.
+			recoverApplyState(layout, { deploy: false });
 			if (!existsSync(layout.override))
 				throw new Error("the stack has not been deployed yet");
 			const project = composeProjectOf(row.name, layout);

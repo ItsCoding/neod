@@ -1,10 +1,4 @@
-import {
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	renameSync,
-	rmSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ComposeModel, DockerDriver } from "@neo/host";
@@ -24,6 +18,7 @@ import { publicHostname } from "../../db/schema.js";
 import { Registries, registryLogins } from "../../docker/registries.js";
 import { publishedServices } from "../../publishing/routes.js";
 import { analyzeCompose, externalInventory } from "../../stacks/analyze.js";
+import { commitSet, recoverApplyState } from "../../stacks/apply-journal.js";
 import {
 	readTextOrNull,
 	sha256Hex,
@@ -279,18 +274,10 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 			// G1-8 m-28: a `running.next.commit` left by a crash at the renames counts once the new model was renamed in.
 			// Final review m-32: only a full commit id is promoted; an empty or torn file (a crash while it was written) is dropped and
 			// the commit on record stays.
-			if (existsSync(layout.runningCommitNext)) {
-				if (existsSync(layout.frozenNext))
-					rmSync(layout.runningCommitNext, { force: true });
-				else if (
-					COMMIT_ID.test(readTextOrNull(layout.runningCommitNext)?.trim() ?? "")
-				)
-					renameSync(layout.runningCommitNext, layout.runningCommit);
-				else rmSync(layout.runningCommitNext, { force: true });
-			}
-			// the views of an earlier deploy that never became the deployed one
-			rmSync(layout.deployedNext, { force: true });
-			rmSync(layout.deployedOverrideNext, { force: true });
+			// I4: a deploy that was cut off after its marker is finished first (the new set as a whole); one that was cut off before
+			// it left the old set. This also settles the files of a version of neod from before the marker, and drops the views of an
+			// earlier deploy that never became the deployed one.
+			recoverApplyState(layout, { deploy: true });
 			const recorded = readTextOrNull(layout.runningCommit)?.trim() ?? "";
 			let putBackTo: string | null =
 				row.source.kind !== "git"
@@ -888,18 +875,10 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 					writeFileAtomic(layout.runningCommitNext, `${commit}\n`, {
 						mode: 0o600,
 					});
-				// The views go first, the old merged text before anything else: a crash between these renames leaves it
-				// absent, never beside the override of another deploy.
-				rmSync(layout.deployed, { force: true });
-				renameSync(layout.deployedOverrideNext, layout.deployedOverride);
-				if (existsSync(layout.deployedNext))
-					renameSync(layout.deployedNext, layout.deployed);
-				renameSync(layout.frozenEnvNext, layout.frozenEnv);
-				renameSync(layout.frozenNext, layout.frozen);
-				renameSync(layout.overrideNext, layout.override);
+				// I4: the new files become the set as a whole (marker, then the renames; the old merged text goes first).
+				commitSet(layout, ctx.id);
 				swapped = true;
 				recordRunning(commit ?? null);
-				rmSync(layout.runningCommitNext, { force: true });
 				project = composeProjectOf(row.name, layout);
 				end(START);
 
