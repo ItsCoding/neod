@@ -217,8 +217,10 @@ function DetailView({
 					machine={m}
 					originalOn={
 						moves.boxes.byId.get(
-							moves.originals?.find((o) => o.uuid === m.id && o.toBox === m.box)
-								?.fromBox ?? "",
+							moves.originals?.find(
+								(o) =>
+									o.uuid === m.id && o.toBox === m.box && o.state === "kept",
+							)?.fromBox ?? "",
 						)?.name
 					}
 					onClose={() => setDialog(null)}
