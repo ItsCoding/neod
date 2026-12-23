@@ -283,6 +283,7 @@ export type {
 	ScopeCounters,
 	ScopeSnapshot,
 	ServerReportHandler,
+	SessionPresence,
 	ShellPty,
 	SpawnRemoteOptions,
 	SpawnStream,
@@ -436,6 +437,7 @@ const unconfigured = () =>
 const unconfiguredTerminal: TerminalDriver = {
 	ensure: unconfigured,
 	list: unconfigured,
+	has: unconfigured,
 	adopt: unconfigured,
 	attach: unconfigured,
 	kill: unconfigured,

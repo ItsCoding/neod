@@ -53,6 +53,12 @@ function rig() {
 			if (down.has(target)) throw new Error("ssh down");
 			return (sessions.get(target) ?? []).map((s) => ({ ...s }));
 		},
+		async has(id: string, target = "host") {
+			if (down.has(target)) throw new Error("ssh down");
+			return sessions.get(target)?.some((s) => s.id === id)
+				? "running"
+				: "no-session";
+		},
 		async adopt(name: string, id: string, target = "host") {
 			calls.push(`adopt ${target} ${name} ${id}`);
 			const found = sessions.get(target)?.find((s) => s.name === name);

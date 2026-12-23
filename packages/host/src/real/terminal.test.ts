@@ -454,6 +454,60 @@ describe("real terminal driver: list, kill, capture", () => {
 		expect(await driver.list()).toEqual([]);
 	});
 
+	test("list is empty when the socket of tmux is not there", async () => {
+		const { driver } = fixture([
+			{
+				code: 1,
+				stderr:
+					"error connecting to /tmp/tmux-1000/neo (No such file or directory)\n",
+			},
+		]);
+		expect(await driver.list()).toEqual([]);
+	});
+
+	// tmux prints this for every errno but ECONNREFUSED: none of these says that there are no sessions
+	test.each([
+		"Cannot allocate memory",
+		"Resource temporarily unavailable",
+		"Too many open files",
+		"Permission denied",
+	])(
+		"a connect error (%s) is a failed listing and a failed kill",
+		async (why) => {
+			const failed = {
+				code: 1,
+				stderr: `error connecting to /tmp/tmux-1000/neo (${why})\n`,
+			};
+			const { driver } = fixture([failed, failed, failed]);
+			await expect(driver.list()).rejects.toThrow(why);
+			await expect(driver.has(ID)).rejects.toThrow(why);
+			await expect(driver.kill(ID)).rejects.toThrow(why);
+		},
+	);
+
+	test("has asks for exactly neo-<id> and says what tmux said", async () => {
+		const { driver, calls } = fixture([
+			{},
+			{ code: 1, stderr: "can't find session: neo-x\n" },
+			{ code: 1, stderr: "no current target\n" },
+			{ code: 1, stderr: "no server running on /tmp/tmux-1000/neo\n" },
+			{ code: 1, stderr: "server exited unexpectedly\n" },
+			{ code: 255, stderr: "Connection timed out\n" },
+		]);
+		expect(await driver.has(ID)).toBe("running");
+		expect(remoteArgv(remoteOf(calls[0]))).toEqual([
+			...TMUX_PREFIX,
+			"has-session",
+			"-t",
+			`=neo-${ID}`,
+		]);
+		expect(await driver.has(ID)).toBe("no-session");
+		expect(await driver.has(ID)).toBe("no-session");
+		expect(await driver.has(ID)).toBe("no-server");
+		await expect(driver.has(ID)).rejects.toThrow(/unexpectedly/);
+		await expect(driver.has(ID)).rejects.toThrow(/ssh to localhost failed/);
+	});
+
 	test("kill targets exactly neo-<id> and ignores a session that is already gone", async () => {
 		const { driver, calls } = fixture([
 			{ code: 1, stderr: "can't find session: neo-x\n" },

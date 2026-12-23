@@ -234,6 +234,9 @@ export interface TerminalSpec {
 	command?: string;
 }
 
+/** What `TerminalDriver.has` answers about one session; "no-server": no tmux server runs, so none of the target's sessions. */
+export type SessionPresence = "running" | "no-session" | "no-server";
+
 /** One tmux session as the driver sees it, from `tmux list-sessions` / `list-panes`. */
 export interface RemoteSession {
 	/** The neo id of a `neo-<id>` session; null for a session that was not started by neo (see `adopt`). */
@@ -363,6 +366,11 @@ export interface TerminalDriver {
 	ensure(spec: TerminalSpec): Promise<void>;
 	/** The sessions of a target (the host when missing). */
 	list(target?: string): Promise<RemoteSession[]>;
+	/**
+	 * Asks for exactly one session, before it counts as ended because a listing missed it. "no-session" and "no-server" are
+	 * tmux's own answer (for a shell neod keeps itself: neod's); every other answer, a failure and a timeout throw.
+	 */
+	has(id: string, target?: string): Promise<SessionPresence>;
 	/** Renames a session that neo did not start (`RemoteSession.id` null) to `neo-<id>`, so every other call can address it. */
 	adopt(name: string, id: string, target?: string): Promise<void>;
 	attach(id: string, options: AttachOptions): Promise<PtyAttachment>;

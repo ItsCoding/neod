@@ -181,7 +181,12 @@ const LIST_FORMAT =
 	"#{session_name}:#{session_created}:#{session_attached}:#{pane_current_command}:#{pane_current_path}";
 const LIST_LINE = /^([^:]+):(\d+):(\d+):(.*?):((?:\/.*)?)$/;
 
-const NO_SERVER = /no server running|error connecting to/;
+// tmux's two ways of saying that no server runs (`client.c`): the socket refuses, or it is not there. It prints "error connecting to"
+// for every other error too (no memory, busy, no permission), and none of those says anything about the sessions.
+const NO_SERVER =
+	/no server running|error connecting to .* \(No such file or directory\)/;
+// What tmux answers about one session that is not there; "no current target": the server has no session at all.
+const NO_SESSION = /can't find session|no current target/;
 
 // What one answer of `list-sessions` may hold.
 const LIST_MAX_BYTES = 1024 * 1024;
@@ -1221,6 +1226,16 @@ export function createRealTerminal(
 			);
 		},
 
+		async has(id, targetId) {
+			if (shells.has(id)) return "running";
+			if (await keptInNeod(targetId)) return "no-session";
+			const result = await tmux(targetId, "has-session", "-t", exact(id));
+			if (result.code === 0) return "running";
+			if (NO_SESSION.test(result.stderr)) return "no-session";
+			if (NO_SERVER.test(result.stderr)) return "no-server";
+			throw new Error(`tmux has-session failed: ${result.said.trim()}`);
+		},
+
 		async adopt(name, id, targetId) {
 			await tmuxOk(
 				targetId,
@@ -1513,7 +1528,7 @@ export function createRealTerminal(
 			const result = await tmux(targetId, "kill-session", "-t", exact(id));
 			if (
 				result.code !== 0 &&
-				!/can't find session/.test(result.stderr) &&
+				!NO_SESSION.test(result.stderr) &&
 				!NO_SERVER.test(result.stderr)
 			) {
 				throw new Error(`tmux kill-session failed: ${result.said.trim()}`);

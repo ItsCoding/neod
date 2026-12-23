@@ -209,6 +209,13 @@ export function createMockTerminal(
 				}));
 		},
 
+		async has(id, target) {
+			await reach(target);
+			return sessions.get(id)?.target === (target ?? "host")
+				? "running"
+				: "no-session";
+		},
+
 		async adopt() {
 			throw new Error("the mock host has no sessions that neod did not start");
 		},
