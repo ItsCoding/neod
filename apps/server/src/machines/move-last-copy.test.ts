@@ -969,17 +969,30 @@ describe("a definition of the original by hand beside the copy", () => {
 		},
 	);
 
-	test("going back while both boxes define the machine is refused: settle it first", async () => {
+	test("going back while both boxes define the machine is refused when the files differ", async () => {
 		await moved();
 		m.srcHelper.state.set(m.uuid, EMPTIED);
 		await defineByHand();
 		const view = await goBackJob();
 		expect(view?.state).toBe("failed");
 		expect(view?.message).toMatch(
-			/defined on both box 1 and box 2: settle it on Home first, then go back/,
+			/defined on box 1 too.*settle it on Home first, then go back/,
 		);
 		expect(await m.dst.get(MV)).not.toBeNull();
 		expect(rowOf().state).toBe("kept");
+	});
+
+	test("an original that ran beside the copy: settle it, then going back works", async () => {
+		await moved();
+		await defineByHand();
+		m.srcHelper.state.set(m.uuid, FRESH);
+		expect((await goBackJob())?.state).toBe("failed");
+		await m.src.retire(MV);
+		await m.rig.machines.refresh();
+		await keepBox2();
+		const view = await goBackJob();
+		expect(view?.state, view?.message).toBe("succeeded");
+		expect(m.srcHelper.state.get(m.uuid)).toEqual(FRESH);
 	});
 
 	test("the dialog that deletes the copy is told when the files differ, also then", async () => {

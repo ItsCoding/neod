@@ -1261,15 +1261,14 @@ export async function goBack(
 	let target = await machineThere(env, env.to, row);
 	let wasRunning = false;
 	try {
-		// with the original defined too, its files count by presence alone: the owner says first which one is the machine
-		if (target && !(await notDefined(env, row)))
-			throw new NeoError(
-				"CONFLICT",
-				`${row.name} is defined on both ${env.from.label} and ${env.to.label}: settle it on Home first, then go back. Nothing was deleted`,
-			);
 		// Deleting the copy takes its UEFI and TPM files with it (the staged ones too): asked while it still runs.
 		const blind = target !== null && (await targetBlind(env, row));
-		const only = target ? await onlyOnTarget(env, row) : null;
+		// Exact also when the original was defined again by hand: presence alone would let a damaged file pass for the moved one. Nothing
+		// is written down then, so that "Settle" can still take over what an original that ran holds now.
+		const both = target !== null && !(await notDefined(env, row));
+		const only = target
+			? await onlyOnTarget(env, row, { exact: true, note: !both })
+			: null;
 		const cannot = `${env.to.label} cannot read its own UEFI and TPM files of ${row.name}`;
 		if (only) {
 			const untold =
@@ -1278,9 +1277,11 @@ export async function goBack(
 					: "";
 			const way = blind
 				? `${cannot} either: put its disk right first`
-				: only.waiting
-					? `What was copied waits on ${env.to.label} as files ending in .neo-new in /var/lib/libvirt: neod does not put them in place, and a move or a restore of ${row.name} to that box removes them`
-					: `To have it on ${env.from.label} with these files, delete the original and then move it there`;
+				: both
+					? `${row.name} is defined on ${env.from.label} too: if it ran there since the move, settle it on Home first, then go back`
+					: only.waiting
+						? `What was copied waits on ${env.to.label} as files ending in .neo-new in /var/lib/libvirt: neod does not put them in place, and a move or a restore of ${row.name} to that box removes them`
+						: `To have it on ${env.from.label} with these files, delete the original and then move it there`;
 			throw new LastCopyError(
 				`${row.name} cannot go back: ${env.from.label} ${only.says}, and deleting the copy could delete the only one. Nothing was deleted, it stays on ${env.to.label}. ${way}${untold}`.slice(
 					0,
