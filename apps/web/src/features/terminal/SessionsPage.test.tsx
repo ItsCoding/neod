@@ -1128,6 +1128,37 @@ describe("sessions on saved servers", () => {
 		expect(screen.getByRole("dialog")).toBeTruthy();
 	});
 
+	// the calls behind them are refused from this network: a way there would end at a refusal
+	it.each([
+		["full", true],
+		["hidden", false],
+	])(
+		"while shells are %s, the Servers page and adding a server are offered: %s",
+		async (shells, offered) => {
+			mocks.accessMine.mockResolvedValue({
+				network: "tailscale",
+				ip: "100.101.102.103",
+				levels: Object.fromEntries(
+					APP_IDS.map((app) => [app, app === "shells" ? shells : "full"]),
+				),
+				totpEnrolled: true,
+			});
+			renderPage({ access: true });
+			await screen.findByRole("region", { name: "web-02" });
+			await waitFor(() =>
+				expect(
+					screen.queryAllByRole("button", { name: "Servers" }).length > 0,
+				).toBe(offered),
+			);
+			cleanup();
+			renderPage({ access: true, newSession: true });
+			await screen.findByRole("radio", { name: /neo-host/ });
+			await waitFor(() =>
+				expect(screen.queryByText("Add a server…") !== null).toBe(offered),
+			);
+		},
+	);
+
 	it("has a way to the Servers page", async () => {
 		const router = renderPage();
 		await userEvent.click(

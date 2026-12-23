@@ -1,15 +1,21 @@
 import { isServerTarget, type TerminalSession } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
+import { useAccess } from "@/features/access/useAccess";
 import { useFeatures } from "@/lib/features";
 import { trpcClient } from "@/lib/trpc";
 import { targetsKey } from "../NewSessionDialog";
 
 export const serversKey = ["terminal", "servers"] as const;
 
-/** Whether the screens for saved servers are switched on (`terminal.servers`). */
-export const useServersFeature = (): boolean =>
-	useFeatures()?.includes("terminal.servers") ?? false;
+/**
+ * Whether the screens for saved servers are offered: switched on (`terminal.servers`), and shells are not hidden from this
+ * network, where every call behind them is refused.
+ */
+export const useServersFeature = (): boolean => {
+	const on = useFeatures()?.includes("terminal.servers") ?? false;
+	return useAccess()?.levels?.shells !== "hidden" && on;
+};
 
 /**
  * The saved servers. Whether one is reached, refused or blocked changes without the browser doing anything, so the list is
