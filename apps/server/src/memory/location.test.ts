@@ -2,7 +2,7 @@ import { mkdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { MemoryLater } from "./errors.js";
-import { memoryDirs } from "./location.js";
+import { createLocations, memoryDirs } from "./location.js";
 import { makeStorage, type StorageHarness } from "./test-support.js";
 
 let h: StorageHarness;
@@ -69,5 +69,42 @@ describe("where the conversations are", () => {
 			expect(h.places.usersOf("nas1")).toHaveLength(1);
 			expect(h.places.usersOf("other")).toEqual([]);
 		}
+	});
+});
+
+describe("room on the target", () => {
+	const GB = 1024 ** 3;
+	const disk = (total: number, free: number) =>
+		createLocations({
+			db: h.db,
+			clock: h.clock,
+			dir: h.disk,
+			hostname: () => "neo-host",
+			statfs: async () => ({
+				bsize: 4096,
+				blocks: total / 4096,
+				bavail: free / 4096,
+			}),
+		});
+
+	test("2 GB or 5 %, the smaller of the two, must stay free", async () => {
+		const at = { location: "disk" as const };
+		for (const [total, free, low] of [
+			[1000 * GB, 3 * GB, false],
+			[1000 * GB, 1 * GB, true],
+			[10 * GB, 0.6 * GB, false],
+			[10 * GB, 0.4 * GB, true],
+		] as const)
+			expect(
+				await disk(total, free).low(at, h.disk),
+				`${free} of ${total}`,
+			).toBe(low);
+	});
+
+	test("a folder not made yet is measured where it will be", async () => {
+		// the real call, on a path whose parents only exist
+		await expect(
+			h.places.low({ location: "disk" }, join(h.dir, "not/yet/there")),
+		).resolves.toBeTypeOf("boolean");
 	});
 });

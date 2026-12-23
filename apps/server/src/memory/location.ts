@@ -1,5 +1,5 @@
-import { mkdir, stat, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, stat, statfs, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import {
 	type MemoryLocation,
 	MountName,
@@ -13,6 +13,7 @@ import { setting } from "../db/schema.js";
 import { readLayout } from "../storage/layout.js";
 import type { StorageService } from "../storage/service.js";
 import { MemoryLater } from "./errors.js";
+import { createNasGuard } from "./nas-guard.js";
 
 // Where the conversations are: neod's own disk, or `<box>/memory` on the neo share. All of it is storage kind "neod".
 
@@ -54,6 +55,10 @@ export type PlaceState = z.infer<typeof PlaceState>;
 
 export type MemoryNas = Pick<StorageService, "ensureMounted" | "pathOf">;
 
+/** What is left free on the target: 2 GB or 5 %, whichever is less. */
+const KEEP_FREE_BYTES = 2 * 1024 ** 3;
+const KEEP_FREE_SHARE = 0.05;
+
 export interface LocationDeps {
 	db: Db;
 	clock: () => number;
@@ -62,6 +67,13 @@ export interface LocationDeps {
 	/** The NAS shares; absent when this server has none. */
 	nas?: MemoryNas;
 	hostname: () => string;
+	/** How long one operation on the NAS may take (10 s; tests shorten it). */
+	nasLimitMs?: number;
+	/** Replaces `statfs`, for tests. */
+	statfs?: (
+		path: string,
+	) => Promise<{ bsize: number; blocks: number; bavail: number }>;
+	log?: (message: string, detail?: Record<string, unknown>) => void;
 }
 
 export interface MemoryLocations {
@@ -74,6 +86,10 @@ export interface MemoryLocations {
 	 * a move). Disk folders are made by whoever writes. Throws `MemoryLater`.
 	 */
 	root(place: RawPlace, options?: { create?: boolean }): Promise<string>;
+	/** Runs one file operation on a place; on the NAS one at a time and with a time limit. */
+	io<T>(place: RawPlace, task: () => Promise<T>): Promise<T>;
+	/** Whether the disk or share of `root` is too full to take more. */
+	low(place: RawPlace, root: string): Promise<boolean>;
 	/** `share <name>, folder <path>` when a neo share is set up; null otherwise. */
 	nasFolder(): string | null;
 	/** For `StorageService.registerUser`: why a share cannot be removed. */
@@ -81,6 +97,20 @@ export interface MemoryLocations {
 }
 
 export function createLocations(deps: LocationDeps): MemoryLocations {
+	const guard = createNasGuard(deps.nasLimitMs, deps.log);
+	const io = <T>(place: RawPlace, task: () => Promise<T>) =>
+		place.location === "nas" ? guard.run(task) : task();
+	/** The file system of a path, or of the nearest folder above one that is not made yet. */
+	const spaceAt = async (path: string) => {
+		const measure = deps.statfs ?? statfs;
+		for (let at = path; ; at = dirname(at))
+			try {
+				return await measure(at);
+			} catch (error) {
+				const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
+				if (!missing || dirname(at) === at) throw error;
+			}
+	};
 	const state = (): PlaceState => {
 		const row = deps.db
 			.select()
@@ -125,17 +155,25 @@ export function createLocations(deps: LocationDeps): MemoryLocations {
 			const nas = deps.nas;
 			if (!nas) throw new MemoryLater();
 			try {
-				await nas.ensureMounted(place.share);
+				await io(place, () => nas.ensureMounted(place.share));
 				const root = nas.pathOf(place.share, place.folder);
 				const marker = join(root, RAW_MARKER);
 				if (options?.create) {
-					await mkdir(root, { recursive: true, mode: 0o700 });
-					await writeFile(marker, "", { mode: 0o600 });
-				} else await stat(marker);
+					await io(place, () => mkdir(root, { recursive: true, mode: 0o700 }));
+					await io(place, () => writeFile(marker, "", { mode: 0o600 }));
+				} else await io(place, () => stat(marker));
 				return root;
-			} catch {
-				throw new MemoryLater(300);
+			} catch (error) {
+				throw error instanceof MemoryLater ? error : new MemoryLater(300);
 			}
+		},
+		io,
+		async low(place, root) {
+			const { bsize, blocks, bavail } = await io(place, () => spaceAt(root));
+			return (
+				bavail * bsize <
+				Math.min(KEEP_FREE_BYTES, blocks * bsize * KEEP_FREE_SHARE)
+			);
 		},
 		nasFolder() {
 			const place = nasPlace();
