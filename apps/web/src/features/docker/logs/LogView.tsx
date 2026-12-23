@@ -113,7 +113,7 @@ export function LogView({
 	const body = useRef<HTMLDivElement>(null);
 
 	const streamed: LogSource = narrow ? { containers: narrow } : source;
-	const { lines, skipped, link } = useLogStream({
+	const { lines, skipped, link, problems } = useLogStream({
 		...("stack" in streamed
 			? { stack: streamed.stack }
 			: { containers: streamed.containers }),
@@ -201,6 +201,11 @@ export function LogView({
 					</button>
 				))}
 			</fieldset>
+			{problems.length > 0 ? (
+				<Banner kind="warn" title="Some logs are missing">
+					{problems.join(" · ")}
+				</Banner>
+			) : null}
 			{narrow ? (
 				<Banner
 					kind="info"
@@ -339,8 +344,17 @@ export function LogView({
 					) : shown.length === 0 ? (
 						<div className="dkr-logempty">
 							<Icon name="search" size="lg" />
-							<b>No lines match</b>
-							<span>Adjust the container, level or search filter.</span>
+							{lines.length === 0 && problems.length > 0 ? (
+								<>
+									<b>The log was not read</b>
+									<span>That does not mean that it is empty.</span>
+								</>
+							) : (
+								<>
+									<b>No lines match</b>
+									<span>Adjust the container, level or search filter.</span>
+								</>
+							)}
 						</div>
 					) : (
 						<>

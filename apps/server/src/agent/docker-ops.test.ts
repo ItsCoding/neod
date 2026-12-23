@@ -198,6 +198,17 @@ describe("what the agent refuses", () => {
 		expect(errorOf(reply).code).toBe("INVALID");
 	});
 
+	test("a prune with a list removes what is in it and nothing else", async () => {
+		const docker = createMockDocker();
+		const before = (await docker.images()).map((i) => i.id);
+		const reply = await ask({ docker }, "docker.image.prune", {
+			all: true,
+			only: [],
+		});
+		expect(reply).toMatchObject({ ok: true, result: { removed: [] } });
+		expect((await docker.images()).map((i) => i.id)).toEqual(before);
+	});
+
 	test.each([
 		["docker.container.action", { id: UNKNOWN, action: "stop" }],
 		[

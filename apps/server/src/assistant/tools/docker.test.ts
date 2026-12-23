@@ -1725,7 +1725,10 @@ describe("the Docker tools with a second box", () => {
 	});
 
 	/** A caller whose one app, web1, runs on box-2; `calls` are what reached the router. */
-	function farStack(over: Record<string, unknown> = {}) {
+	function farStack(
+		over: Record<string, unknown> = {},
+		boxList: () => Promise<unknown> = async () => [{ id: BOX, name: "box-2" }],
+	) {
 		const calls: [string, Record<string, unknown>][] = [];
 		const detail = {
 			name: "web1",
@@ -1777,7 +1780,7 @@ describe("the Docker tools with a second box", () => {
 			caller: new Proxy(real, {
 				get: (target, key) =>
 					key === "boxes"
-						? { list: async () => [{ id: BOX, name: "box-2" }] }
+						? { list: boxList }
 						: key === "stacks"
 							? stacks
 							: key === "jobs"
@@ -1821,6 +1824,24 @@ describe("the Docker tools with a second box", () => {
 		expect(said).toContain("Runs on a computer that was removed.");
 		expect(said).toContain("it is on a computer that was removed.");
 		expect(said).not.toContain("box-00000c03");
+	});
+
+	test("a box list that cannot be read is not a removed computer", async () => {
+		const s = farStack({}, async () => {
+			throw new Error("Boxes are not available on this host");
+		});
+		const said = [
+			await s.run("stacks_list", {}),
+			await s.run("stack_get", { name: "web1", include: [] }),
+			await s
+				.run("stack_power", { name: "web1", action: "stop" })
+				.catch((error: Error) => error.message),
+		].join("\n");
+		expect(said).toContain("on another computer (not backed up)");
+		expect(said).toContain("Runs on another computer.");
+		expect(said).toContain("web1 is on another computer.");
+		expect(said).not.toContain("removed");
+		expect(said).not.toContain(BOX);
 	});
 
 	test("with the box named, the call runs and the owner is asked", async () => {

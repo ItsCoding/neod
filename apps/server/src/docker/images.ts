@@ -223,16 +223,28 @@ export class ImageService {
 		await docker.removeImage(image.id);
 	}
 
-	/** Dangling images only, or (`all`) every image no container uses. Docker itself never removes an image in use. */
-	async prune(all: boolean, box?: BoxId): Promise<ImagePruneResult> {
+	/**
+	 * Dangling images only, or (`all`) every image no container uses. Docker itself never removes an image in use. With
+	 * `only`, none that is not in it: what a dialog showed, not what turned up since.
+	 */
+	async prune(
+		all: boolean,
+		box?: BoxId,
+		only?: readonly string[],
+	): Promise<ImagePruneResult> {
+		const listed = only ? { only } : {};
 		// what a prune of this server leaves alone says nothing about another box, which keeps its labelled images by itself
 		if (otherBox(box))
-			return driverOf(this.h.docker, this.h.boxes, box).pruneImages({ all });
+			return driverOf(this.h.docker, this.h.boxes, box).pruneImages({
+				all,
+				...listed,
+			});
 		const keep = this.h.keepImages
 			? await this.h.keepImages(await this.h.docker.images())
 			: [];
 		return this.h.docker.pruneImages({
 			all,
+			...listed,
 			...(keep.length > 0 ? { keep } : {}),
 		});
 	}

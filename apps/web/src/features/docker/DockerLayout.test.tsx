@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-router";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { type ReactNode, useContext, useEffect } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { type AppHost, AppHostContext } from "@/features/native/app-host";
@@ -16,6 +17,7 @@ import {
 	useScreenState,
 } from "@/features/native/ScreenChrome";
 import { mockViewport } from "@/test/media";
+import { NoBuildContext } from "./boxes";
 import { DockerLayout } from "./DockerLayout";
 import { SEED_STACKS } from "./test-fixtures";
 
@@ -68,7 +70,18 @@ const host = (over: Partial<AppHost> = {}): AppHost => ({
 	...over,
 });
 
-function renderLayout(path: string, appHost: AppHost | null) {
+/** A page that says it shows a box on which nothing can be built. */
+function ShowsBox2() {
+	const say = useContext(NoBuildContext);
+	useEffect(() => say("box-2"), [say]);
+	return null;
+}
+
+function renderLayout(
+	path: string,
+	appHost: AppHost | null,
+	page: ReactNode = <p>the page</p>,
+) {
 	const queryClient = new QueryClient({
 		defaultOptions: { queries: { retry: false } },
 	});
@@ -79,9 +92,7 @@ function renderLayout(path: string, appHost: AppHost | null) {
 					<ScreenChromeProvider>
 						<Probe />
 						<main>
-							<DockerLayout>
-								<p>the page</p>
-							</DockerLayout>
+							<DockerLayout>{page}</DockerLayout>
 						</main>
 					</ScreenChromeProvider>
 				</AppHostContext.Provider>
@@ -181,6 +192,18 @@ describe("DockerLayout in a wide window", () => {
 		expect(
 			screenState?.options.actions?.find((a) => a.id === "dockerfile")?.href,
 		).toBe("/docker/images?dockerfile=1");
+	});
+
+	it("turns From Dockerfile off, with the box, while the page shows another box", async () => {
+		renderLayout("/docker/images", host(), <ShowsBox2 />);
+		await waitFor(() =>
+			expect(
+				screenState?.options.actions?.find((a) => a.id === "dockerfile"),
+			).toMatchObject({
+				label: "From Dockerfile (not on box-2 yet)",
+				disabled: true,
+			}),
+		);
 	});
 
 	it("opens Public addresses from its title-bar action", async () => {

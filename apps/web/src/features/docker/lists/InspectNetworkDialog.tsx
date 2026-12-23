@@ -5,9 +5,12 @@ import { Kv } from "@/components/ui/kv";
 
 export function InspectNetworkDialog({
 	network,
+	on,
 	onClose,
 }: {
 	network: DockerNetwork;
+	/** The other box the network is on. */
+	on?: string | undefined;
 	onClose: () => void;
 }) {
 	return (
@@ -15,7 +18,7 @@ export function InspectNetworkDialog({
 			open
 			onOpenChange={(open) => !open && onClose()}
 			title={network.name}
-			subtitle="Network details"
+			subtitle={on ? `Network details · on ${on}` : "Network details"}
 			icon="network"
 			size="sm"
 			footer={

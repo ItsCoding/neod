@@ -263,11 +263,13 @@ async function missingRows(
 }
 
 async function boxLabels(ctx: ToolCtx): Promise<BoxLabel> {
-	const names = await boxNames(ctx);
-	return (box) =>
-		box === undefined || box === "local"
-			? "this server"
-			: (names.get(box) ?? REMOVED_BOX);
+	// null: the list could not be read, which says nothing about whether a box was removed
+	const boxes = await ctx.caller.boxes.list().catch(() => null);
+	return (box) => {
+		if (box === undefined || box === "local") return "this server";
+		if (boxes === null) return "another computer";
+		return boxes.find((b) => b.id === box)?.name ?? REMOVED_BOX;
+	};
 }
 
 /** The id of the box a call names ("local" for this server); undefined when it names none. */

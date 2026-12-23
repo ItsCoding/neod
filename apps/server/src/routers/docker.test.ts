@@ -215,6 +215,18 @@ describe("docker router (3.9)", () => {
 		]);
 	});
 
+	test("a prune with a list removes what is in it and nothing else", async () => {
+		const c = caller();
+		const before = await c.docker.images.list();
+		const unused = before.filter((i) => i.containers === 0);
+		const one = unused[0]?.id as string;
+		const result = await c.docker.images.prune({ all: true, only: [one] });
+		expect(result.removed).toEqual([one]);
+		expect((await c.docker.images.list()).map((i) => i.id)).toContain(
+			unused.find((i) => i.id !== one)?.id,
+		);
+	});
+
 	test("logs.stream needs a session and the services, starts with a snapshot, and ends for a revoked session", async () => {
 		await expect(
 			caller(signedOut).docker.logs.stream({ tail: 10 }),

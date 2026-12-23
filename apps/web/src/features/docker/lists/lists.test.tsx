@@ -514,7 +514,11 @@ describe("ImagesPage", () => {
 			within(dialog).getByRole("button", { name: /Prune 2 images/ }),
 		);
 		expect(await within(dialog).findByText("350 MB freed")).toBeTruthy();
-		expect(mocks.imagePrune).toHaveBeenCalledWith({ all: true });
+		// the call names the images the dialog showed
+		expect(mocks.imagePrune).toHaveBeenCalledWith({
+			all: true,
+			only: ["sha256:cccccccccccc3", "sha256:dddddddddddd4"],
+		});
 	});
 
 	it("the registry password is a secret field and is never rendered back", async () => {

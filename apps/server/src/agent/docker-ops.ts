@@ -275,10 +275,13 @@ export function createDockerHandlers(
 			await locks.images("exclusive", () => driver().removeImage(id));
 			return null;
 		},
-		"docker.image.prune": async ({ all }) => {
+		"docker.image.prune": async ({ all, only }) => {
 			// no `keep`: the ids box 1 keeps are its own workers'; the labelled ones of this box stay by the driver's own rule
 			const result = await locks.images("exclusive", () =>
-				driver().pruneImages({ all: all === true }),
+				driver().pruneImages({
+					all: all === true,
+					...(only ? { only } : {}),
+				}),
 			);
 			return {
 				reclaimedBytes: result.reclaimedBytes,
