@@ -191,7 +191,9 @@ describe("ci-run.sh applies the list after each scenario", () => {
 	test("a scenario that ends well and says nothing fails the job", () => {
 		const r = run("exit 0");
 		expect(r.status).toBe(1);
-		expect(r.out).toContain("CHECK FAIL x1 a check that has to pass is missing");
+		expect(r.out).toContain(
+			"CHECK FAIL x1 a check that has to pass is missing",
+		);
 	});
 
 	test("with every listed check the job passes", () => {
@@ -381,7 +383,9 @@ describe("refused_only_for: a refusal for another reason as well is no proof (G6
 	});
 	test("another problem beside it, or none of it", () => {
 		expect(
-			refused("problem: the old root is full: x\\nproblem: / is on /dev/sdb2\\n"),
+			refused(
+				"problem: the old root is full: x\\nproblem: / is on /dev/sdb2\\n",
+			),
 		).toContain("BAD");
 		expect(refused("problem: not enough free space\\n")).toContain("BAD");
 	});
@@ -446,7 +450,9 @@ describe("build-base.sh caches no base from a step with a failed check", () => {
 		["CHECK FAIL prep the VM secretvm does not run", 1],
 	])("%s", (line, status) => {
 		const dir = folder("base");
-		const step = /^step\(\) \{[\s\S]*?^\}$/m.exec(read("ci/build-base.sh"))?.[0];
+		const step = /^step\(\) \{[\s\S]*?^\}$/m.exec(
+			read("ci/build-base.sh"),
+		)?.[0];
 		const r = bash(
 			`set -euo pipefail\nNEO_M5_RESULTS="${dir}"; mkdir -p "$NEO_M5_RESULTS/logs"; SQ=/x\ntimeout() { shift 2; "$@"; }\nqc_accel_name() { echo none; }\n${step}\nstep prep echo '${line}'\necho went-on`,
 		);

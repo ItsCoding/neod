@@ -378,7 +378,8 @@ run_cut() {
 		c_fail CUT "'$re' (+$delay s): the command had ended by itself before the power went, so nothing was cut"
 		return 1
 	fi
-	later="$(tail -n +"$((mark + 1))" "$LOG" | awk -v re="$re" '$0 ~ re { seen = 1; next } seen && /^==> step [0-9]+:/')"
+	# anywhere in a line: a step line can come behind a prompt that waits without a newline
+	later="$(tail -n +"$((mark + 1))" "$LOG" | awk -v re="$re" '$0 ~ re { seen = 1; next } seen && /==> step [0-9]+:/')"
 	if [ -n "$later" ]; then
 		c_fail CUT "'$re' (+$delay s): the power went after that step, a later one had begun: ${later%%$'\n'*}"
 		return 1

@@ -315,7 +315,9 @@ describe("prep-runbook.sh ends the base build when the VM gets no system (the do
 		expect(r.stdout).toContain(
 			"CHECK INFO prep CirrOS came from https://download.cirros-cloud.net/",
 		);
-		expect(r.stdout).toContain("CHECK PASS prep the disk of secretvm is CirrOS");
+		expect(r.stdout).toContain(
+			"CHECK PASS prep the disk of secretvm is CirrOS",
+		);
 		expect(readFileSync(calls, "utf8")).toContain(
 			"07e44a73e54c94d988028515403c1ed762055e01b83a767edf3c2b387f78ce00",
 		);
