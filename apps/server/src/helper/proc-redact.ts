@@ -42,28 +42,30 @@ const SENSITIVE_NAME =
 
 const FLAG = /^-{1,2}[A-Za-z0-9_.-]+$/;
 /** Flags of one program whose next word is a secret (`redis-cli -a pw`, `openssl enc -k pw`, `ldapsearch -w pw`). */
-const PROGRAM_SECRET_FLAGS: Record<string, Set<string>> = {
-	"redis-cli": new Set(["-a"]),
-	curl: new Set(["-b"]),
-	openssl: new Set(["-k"]),
-	ldapsearch: new Set(["-w"]),
-	ldapadd: new Set(["-w"]),
-	ldapmodify: new Set(["-w"]),
-	ldapdelete: new Set(["-w"]),
-	ldapwhoami: new Set(["-w"]),
-	ldapcompare: new Set(["-w"]),
-	mongo: new Set(["-p"]),
-	mongosh: new Set(["-p"]),
-	mongodump: new Set(["-p"]),
-	mongorestore: new Set(["-p"]),
-	sqlcmd: new Set(["-P"]),
-	zip: new Set(["-P"]),
-	unzip: new Set(["-P"]),
-	ipmitool: new Set(["-P"]),
-	mosquitto_pub: new Set(["-P"]),
-	mosquitto_sub: new Set(["-P"]),
-	mosquitto_rr: new Set(["-P"]),
-};
+const PROGRAM_SECRET_FLAGS = new Map<string, ReadonlySet<string>>(
+	Object.entries({
+		"redis-cli": new Set(["-a"]),
+		curl: new Set(["-b"]),
+		openssl: new Set(["-k"]),
+		ldapsearch: new Set(["-w"]),
+		ldapadd: new Set(["-w"]),
+		ldapmodify: new Set(["-w"]),
+		ldapdelete: new Set(["-w"]),
+		ldapwhoami: new Set(["-w"]),
+		ldapcompare: new Set(["-w"]),
+		mongo: new Set(["-p"]),
+		mongosh: new Set(["-p"]),
+		mongodump: new Set(["-p"]),
+		mongorestore: new Set(["-p"]),
+		sqlcmd: new Set(["-P"]),
+		zip: new Set(["-P"]),
+		unzip: new Set(["-P"]),
+		ipmitool: new Set(["-P"]),
+		mosquitto_pub: new Set(["-P"]),
+		mosquitto_sub: new Set(["-P"]),
+		mosquitto_rr: new Set(["-P"]),
+	}),
+);
 const SNMP_FLAGS = new Set(["-c", "-A", "-X"]);
 /** Programs with a `login` that takes `-p <password>`; elsewhere their `-p` is a port. */
 const LOGIN_PROGRAMS = new Set([
@@ -83,7 +85,7 @@ const STUCK_PROGRAMS =
 	/^(?:snmp|mosquitto_|ldap|ipmitool$|zip$|unzip$|sqlcmd$)/;
 
 const isKnown = (name: string): boolean =>
-	name in PROGRAM_SECRET_FLAGS ||
+	PROGRAM_SECRET_FLAGS.has(name) ||
 	LOGIN_PROGRAMS.has(name) ||
 	REDIS.has(name) ||
 	STUCK_PROGRAMS.test(name) ||
@@ -99,7 +101,7 @@ function secretFlags(
 	if (program.startsWith("snmp")) return SNMP_FLAGS;
 	if (LOGIN_PROGRAMS.has(program))
 		return before.includes("login") ? LOGIN_FLAGS : undefined;
-	return PROGRAM_SECRET_FLAGS[program];
+	return PROGRAM_SECRET_FLAGS.get(program);
 }
 
 /** A JSON member whose name hints at a secret: `"pass": "x"`. */

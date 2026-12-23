@@ -447,6 +447,17 @@ describe("command lines a home server runs", () => {
 	});
 });
 
+// a lookup by name must not find what every object has
+test.each([
+	["grep -rn constructor src"],
+	["app toString -a valueOf"],
+	["constructor -P x"],
+	["__proto__ hasOwnProperty -c y"],
+])("a word that names a member of every object breaks nothing: %s", (line) => {
+	expect(redactCommandLine(line.split(" "))).toBe(line);
+	expect(() => briefCommandLine(line.split(" "))).not.toThrow();
+});
+
 // What the history keeps of a command line: the program and its first argument.
 describe("briefCommandLine", () => {
 	test.each([
