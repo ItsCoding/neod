@@ -119,6 +119,7 @@ export async function serveBox(o: LinkOptions): Promise<TwoServers> {
 			// the order of app.ts: jobs, deploys, then the follower
 			await next.h.jobs.startup();
 			await next.h.service.settleDeploys();
+			await next.h.service.settleDeletes();
 			next.remote.startup();
 		},
 		async stopServer() {
