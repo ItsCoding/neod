@@ -99,7 +99,11 @@ test.describe("an app from a Git repository", () => {
 		await testAccess();
 		await page.getByRole("button", { name: /Continue/ }).click();
 		await expect(page.getByLabel("Stack name")).toBeVisible();
-		await page.getByRole("button", { name: "Back" }).click();
+		// the phone's navigation bar has a "Back" of its own: the wizard's is in its action bar
+		await page
+			.locator(".actionbar")
+			.getByRole("button", { name: "Back" })
+			.click();
 		await expect(key).toHaveValue(first);
 		await url.fill("git@example.com:user/other.git");
 		await url.fill("git@example.com:user/app.git");
