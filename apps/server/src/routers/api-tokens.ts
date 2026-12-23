@@ -70,6 +70,9 @@ export const apiTokensRouter = router({
 			const row = tokens.get(input.id);
 			if (!row || !tokens.revoke(input.id))
 				throw new NeoError("NOT_FOUND", "No such token");
+			// ending a computer's token removes the computer, and that is written down for a restore
+			if (row.kind === "memory-device")
+				ctx.services.memory?.devices.removeByToken(row.id);
 			writeAudit(ctx.deps.db, ctx.deps.clock(), {
 				...auditActor(ctx),
 				action: "api-token.revoke",

@@ -1,16 +1,22 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { FeatureId } from "@neo/shared";
+import { DEFAULT_GATEWAY_SETTINGS, type FeatureId } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	type AppHarness,
 	createAppHarness,
-	ORIGIN,
+	PASSWORD,
 } from "../test/assistant-app.js";
-import { apiToken, sealedSecret } from "./db/schema.js";
+import {
+	apiToken,
+	audit,
+	memoryDevice,
+	sealedSecret,
+	setting,
+} from "./db/schema.js";
 
 let dir: string;
 let h: AppHarness | undefined;
@@ -23,9 +29,24 @@ afterEach(async () => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-const start = async (features: FeatureId[]) => {
+/** The gateway's private names, as the owner sets them up. */
+const names = (db: AppHarness["db"]) =>
+	db
+		.insert(setting)
+		.values({
+			key: "gateway",
+			value: {
+				...DEFAULT_GATEWAY_SETTINGS,
+				names: { base: "example.com", sub: "lab" },
+			},
+			updatedAt: 1,
+		})
+		.run();
+
+const start = async (features: FeatureId[], named = true) => {
 	h = await createAppHarness({
 		features,
+		...(named && { seed: names }),
 		appDeps: {
 			dataKey: randomBytes(32),
 			memory: { dir: join(dir, "memory") },
@@ -69,16 +90,88 @@ describe("Memory in the app", () => {
 		await expect(stat(join(dir, "memory-deletions"))).rejects.toThrow();
 	});
 
+	test("without private names there is no command: computers could not reach it", async () => {
+		for (const [features, named] of [
+			[["home", "memory"], true],
+			[["home", "memory", "gateway"], false],
+		] as const) {
+			const { login, db } = await start([...features], named);
+			const invite = await (await login()).mutate("memory.invite", undefined);
+			expect(invite.status).not.toBe(200);
+			expect(JSON.stringify(invite.body)).toContain("private names");
+			expect(db.select().from(apiToken).all()).toEqual([]);
+			await h?.close();
+			h = undefined;
+		}
+	});
+
+	test("receiving: its state for the overview, and a confirmation only after the password", async () => {
+		const { login, db } = await start(["home", "memory"]);
+		const session = await login();
+		const state = async () =>
+			(await session.query("memory.receiving.state")).body.result.data;
+		expect(await state()).toEqual({ open: true, reason: null });
+		// a computer in the database and no list: a restore on a new machine
+		db.insert(memoryDevice)
+			.values({
+				id: "d1",
+				name: "laptop",
+				platform: "linux",
+				tokenId: "t1",
+				createdAt: 1,
+			})
+			.run();
+		expect(await state()).toEqual({ open: false, reason: "list-missing" });
+		const refused = await session.mutate("memory.receiving.confirm", undefined);
+		expect(refused.status).toBe(403);
+		expect(await state()).toMatchObject({ open: false });
+		await session.mutate("auth.confirm", { password: PASSWORD });
+		const done = await session.mutate("memory.receiving.confirm", undefined);
+		expect(done.status).toBe(200);
+		expect(await state()).toEqual({ open: true, reason: null });
+		expect(
+			db
+				.select()
+				.from(audit)
+				.all()
+				.map((a) => a.action),
+		).toContain("memory.receiving.confirm");
+	});
+
+	test("a computer's token ended in Settings removes the computer", async () => {
+		const { login, db } = await start(["home", "memory", "gateway"]);
+		const session = await login();
+		const invite = await session.mutate("memory.invite", undefined);
+		const code = /connect\/([0-9A-Z-]+) /.exec(invite.body.result.data.command);
+		const connected = await post("connect", {
+			v: 1,
+			code: code?.[1],
+			name: "laptop",
+			platform: "linux",
+		});
+		const tokenId = db.select().from(apiToken).all()[0]?.id;
+		await session.mutate("apiTokens.revoke", { id: tokenId });
+		expect(db.select().from(memoryDevice).all()[0]?.revokedAt).not.toBeNull();
+		const list = await readFile(
+			join(dir, "memory-deletions", "decisions.jsonl"),
+			"utf8",
+		);
+		expect(list).toContain(
+			`{"kind":"removed","device":"${connected.json().device}"`,
+		);
+	});
+
 	test("on: the app's code connects a computer, which then sends without a cookie or an Origin", async () => {
-		const { login } = await start(["home", "memory"]);
+		const { login } = await start(["home", "memory", "gateway"]);
 		const session = await login();
 		const invite = await session.mutate("memory.invite", undefined);
 		expect(invite.status).toBe(200);
 		const { command, expiresAt } = invite.body.result.data;
 		expect(expiresAt).toBeGreaterThan(0);
-		const code = new RegExp(
-			`^curl -fsSL ${ORIGIN}/memory/connect/([0-9A-Z]{4}-[0-9A-Z]{4}) \\| sh$`,
-		).exec(command)?.[1];
+		const code =
+			/^curl -fsSL https:\/\/neo\.lab\.example\.com\/memory\/connect\/([0-9A-Z]{4}-[0-9A-Z]{4}) \| sh$/.exec(
+				command,
+			)?.[1];
 		expect(code).toBeDefined();
 		const connected = await post("connect", {
 			v: 1,
