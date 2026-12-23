@@ -743,12 +743,15 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	app.addHook("onClose", async () => backupScheduler?.stop());
 	// Machines as terminal targets: the driver resolves them through this, the registry lists their sessions.
 	let terminalAccess = deps.services?.terminalAccess;
+	let terminalBoxName: (id: string) => string | undefined = () => undefined;
 	// Maintenance (made further down) collects the updates of a machine as soon as it is enrolled.
 	let maintenanceRef: Maintenance | undefined;
 	if (machines && terminalOn && config.features.includes("terminal.vms")) {
 		terminalTargets = new TerminalTargets({
 			db: deps.db,
 			machines: () => machines.list(),
+			// the boxes are made further down; asked only while a list is read
+			boxName: (id) => terminalBoxName(id),
 		});
 		deps.host.terminal.useResolver?.(terminalTargets);
 		const vault = deps.dataKey
@@ -2713,6 +2716,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	// What a job left on a box after a broken connection (a half-copied volume, a machine whose undo could not run) is removed when the box
 	// answers again. Started after the jobs have settled their rows, so that a job that is still running keeps what it has.
 	const boxStore = new BoxStore(deps.db);
+	terminalBoxName = (id) => boxStore.get(id)?.name;
 	const leftovers = new BoxLeftovers({
 		db: deps.db,
 		clock: deps.clock,

@@ -235,6 +235,8 @@ export const TerminalTarget = z.object({
 	kind: z.enum(["host", "vm", "container", "box"]),
 	/** VM and box targets only: `stopped` when the machine is not running, `unreachable` after a failed listing of its sessions (a box that is offline). */
 	state: z.enum(["available", "stopped", "unreachable"]).optional(),
+	/** A machine of another box that is away: the box's name. Its sessions and its terminal access are kept meanwhile. */
+	away: z.string().min(1).optional(),
 	/** Container targets only: the stack the container belongs to, when it does. */
 	stack: z.string().min(1).optional(),
 	/**
