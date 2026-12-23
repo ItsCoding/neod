@@ -9,11 +9,12 @@ import {
 // with a scripted run, so the panel and its screens can be built and tested without a drive to write to or memory to fill. The
 // run takes `durationMs` (default 12 s, `NEO_MOCK_HWCHECK_MS`) and ends with a report in exactly the format of install/hwcheck/run.sh.
 // `NEO_MOCK_HWCHECK=bad-disk` makes the disk read back wrong ("holds less than it claims"), `throttle` makes the processor slow
-// down, `fault` puts a memory fault in. The four tools are "missing" until a start with the owner's agreement installs them.
+// down, `fault` puts a memory fault in, `no-start` takes the order and never runs the check (a unit that does not come up: the box goes
+// on saying `idle`). The four tools are "missing" until a start with the owner's agreement installs them.
 
 export interface MockHwcheckOptions {
 	durationMs?: number;
-	/** `ok`, `bad-disk`, `throttle` or `fault`. Default: the `NEO_MOCK_HWCHECK` of the environment, else `ok`. */
+	/** `ok`, `bad-disk`, `throttle`, `fault` or `no-start`. Default: the `NEO_MOCK_HWCHECK` of the environment, else `ok`. */
 	scenario?: string;
 	/** `false`: the tools are installed from the start. Default: they are missing. */
 	toolsMissing?: boolean;
@@ -246,6 +247,7 @@ export function createMockHwcheck(
 					`These packages are needed and not installed: ${missing.join(", ")}. Ask the owner first.`,
 				);
 			if (start.install) missing = [];
+			if (scenario === "no-start") return { ok: true };
 			current = { args: start, startedAt: now(), cancelledAt: null };
 			return { ok: true };
 		},

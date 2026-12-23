@@ -58,6 +58,8 @@ export interface BoxLeftoversDeps {
 	boxExists(id: BoxId): boolean;
 	/** The name the owner knows the box by (for the attention list). */
 	boxName?(id: BoxId): string | undefined;
+	/** Whether a volume of a box is a disk of a kept original of a moved machine: held by no definition, and never removed here. */
+	isKept?(box: BoxId, pool: string, volume: string): boolean;
 	log(message: string): void;
 	intervalMs?: number;
 }
@@ -371,6 +373,17 @@ export class BoxLeftovers {
 		const picture = await machinePicture(driver, row.name);
 		if (picture === null || picture !== row.stamp)
 			return this.hold(row, "was changed after the job made it");
+		// a disk of an original that was kept after a move is held by no definition: it is never the job's to remove
+		for (const disk of found.disks)
+			if (
+				disk.pool &&
+				disk.volume &&
+				this.d.isKept?.(row.boxId as BoxId, disk.pool, disk.volume)
+			)
+				return this.hold(
+					row,
+					"has a disk that is the kept original of a moved machine",
+				);
 		// a disk that another machine holds as well (the base of its overlay, a disk of one of its snapshots) goes with no machine
 		for (const disk of found.disks) {
 			if (!disk.pool || !disk.volume) continue;
@@ -398,6 +411,11 @@ export class BoxLeftovers {
 			});
 		const volume = volumes?.find((v) => v.name === row.name);
 		if (!volume) return this.remove(row.id);
+		if (this.d.isKept?.(row.boxId as BoxId, pool, row.name))
+			return this.hold(
+				row,
+				"is the disk of the kept original of a moved machine",
+			);
 		// The machines that hold it, as the box sees them: a disk of any definition it keeps for them (snapshots and a managed save
 		// included), a base below one of their qcow2 disks, a snapshot's memory file, an image in a drive. When each of them is a machine
 		// the job left too, the volume waits for their rows; when one is not, the volume is not the job's.

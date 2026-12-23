@@ -84,6 +84,8 @@ export function createBoxes(
 		port: number;
 		version: string;
 		lan?: Pick<LanParts, "service">;
+		/** The machines whose move names a box: such a box is not removed (see `BoxServiceDeps.movesOn`). */
+		movesOn?: (id: string) => string[];
 		log: { warn(o: object, msg: string): void };
 	},
 	o: BoxesOptions = {},
@@ -111,7 +113,7 @@ export function createBoxes(
 	vm?.setOfflineStore(new BoxMachineStore(d.db, d.clock));
 	vm?.setLog((message) => d.log.warn({}, message));
 	// the machines of the mock box (dev mode) are a mock host of their own, shared by all sessions of its in-process agent
-	const mockBoxVm = o.mock ? createMockVm() : undefined;
+	const mockBoxVm = o.mock ? createMockVm({ seed: "box-2" }) : undefined;
 	const service = new BoxService({
 		store,
 		secrets: d.secrets,
@@ -125,6 +127,7 @@ export function createBoxes(
 				? mockTransportFor({ entry: o.mock.entry, release, vm: mockBoxVm })
 				: undefined),
 		machinesOn: vm ? (id) => vm.known(id as BoxId).length : undefined,
+		movesOn: d.movesOn,
 		onRemoved: vm ? (id) => vm.detach(id as BoxId) : undefined,
 		onConnection: vm
 			? (box, connection) => {

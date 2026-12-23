@@ -324,10 +324,12 @@ describe("the machine table's columns (fix round 1)", () => {
 			.filter((rule) => rule.includes(".mch-tbl"))
 			.join("}");
 		expect(rules).not.toMatch(/nth-child/);
-		// the Box column is not among the ones that fold away
-		const hidden = [...rules.matchAll(/(?:th|td)\[data-col="(\w+)"\]/g)].map(
-			(m) => m[1],
-		);
+		// the Box column is not among the ones that fold away (a rule may still style it: a long name wraps)
+		const hidden = rules
+			.split("}")
+			.filter((rule) => /display:\s*none/.test(rule))
+			.flatMap((rule) => [...rule.matchAll(/(?:th|td)\[data-col="(\w+)"\]/g)])
+			.map((m) => m[1]);
 		expect(hidden).not.toContain("box");
 		expect(hidden).toContain("cpu");
 	});

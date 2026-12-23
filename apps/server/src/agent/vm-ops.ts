@@ -12,6 +12,7 @@ import {
 	auditAgentDomain,
 	type DiskUse,
 	type DomainSpec,
+	firmwareHoldersOf,
 	hardDiskVolumes,
 	holdersIn,
 	holdingsOf,
@@ -385,7 +386,10 @@ export function createVmHandlers(
 			await driver().setTitle(name, title);
 			return null;
 		},
-		"vm.retire": async ({ name }) => await driver().retire(name),
+		// Taken out of libvirt under the same claim as a start: nothing starts the machine through this agent between the check that it
+		// is stopped and the undefine (M-4; the driver closes the rest, a start from outside, by looking again after the undefine).
+		"vm.retire": async ({ name }) =>
+			await opening(name, () => driver().retire(name)),
 		"vm.pools": async ({ refresh }) =>
 			(
 				await driver().pools(refresh === undefined ? undefined : { refresh })
@@ -397,13 +401,25 @@ export function createVmHandlers(
 				refresh === undefined ? undefined : { refresh },
 			);
 		},
-		"vm.volume.create": async ({ pool, name, capacityBytes, format }) => {
+		"vm.volume.create": async ({
+			pool,
+			name,
+			capacityBytes,
+			format,
+			sparse,
+		}) => {
 			notNas(pool);
 			qcow2Here(pool, format);
 			await locks.hold([volumeKey(pool, name)], async () => {
 				// a name a definition holds but that is missing (a base, a snapshot's file) is not box 1's to fill
 				await assertNotHeld(driver(), pool, name);
-				await driver().createVolume(pool, name, capacityBytes, format);
+				await driver().createVolume(
+					pool,
+					name,
+					capacityBytes,
+					format,
+					sparse ? { sparse: true } : undefined,
+				);
 			});
 			return null;
 		},
@@ -420,6 +436,13 @@ export function createVmHandlers(
 			return {
 				machines: holdersIn(await holdingsOf(driver()), pool, name),
 			};
+		},
+		"vm.firmware.holders": async (who) => ({
+			machines: await firmwareHoldersOf(driver(), who),
+		}),
+		"vm.pool.flush": async ({ pool, waitMs }) => {
+			await driver().flushPool(pool, { waitMs });
+			return null;
 		},
 		"vm.volume.resize": async ({ pool, name, capacityBytes, format }) => {
 			notNas(pool);
@@ -468,7 +491,7 @@ export function createVmHandlers(
 			};
 			return start;
 		},
-		"vm.volume.write": async ({ pool, name, bytes }) => {
+		"vm.volume.write": async ({ pool, name, bytes, offset }) => {
 			notNas(pool);
 			const vol = driver();
 			const start: StreamStart = {
@@ -482,6 +505,7 @@ export function createVmHandlers(
 							pool,
 							name,
 							bytes,
+							...(offset !== undefined ? { offset } : {}),
 							input: take(io.input, bytes, streamIdleMs),
 							signal: io.signal,
 						}),

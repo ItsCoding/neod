@@ -459,6 +459,9 @@ export class BackupService {
 			for (const volume of volumes) {
 				const id = SCRATCH.exec(volume.name)?.[1];
 				if (!id || owners.has(id) || used.has(volume.name)) continue;
+				// the disk of an original that was kept after a move is held by no definition and may be named like a scratch copy
+				if (this.deps.machines.originals?.isKept(box, pool, volume.name))
+					continue;
 				const job = this.deps.jobs.get(id);
 				// Asked right before the delete: a job that started after the active list was taken is not final yet.
 				if (
@@ -558,10 +561,14 @@ export class BackupService {
 		return this.store.running().map((row) => `.partial-${row.jobId}`);
 	}
 
-	/** Starts a backup of a machine now. The row exists as soon as this returns; the job fills in the rest. */
+	/**
+	 * Starts a backup of a machine now. `held`: the caller holds the machine already (a move that backs it up before it copies it), so this
+	 * run does not take the hold of its own.
+	 */
 	async run(
 		input: BackupRunInput,
 		kind: "manual" | "scheduled" = "manual",
+		opts: { held?: boolean } = {},
 	): Promise<{ backupId: string; jobId: string }> {
 		const { machines, storage, jobs } = this.deps;
 		const detail = await machines.driver.get(input.name);
@@ -705,7 +712,9 @@ export class BackupService {
 				);
 		}
 
-		const release = await machines.hold(input.name, "backup");
+		const release = opts.held
+			? () => {}
+			: await machines.hold(input.name, "backup");
 		let unscratch: () => void = () => {};
 		try {
 			if (detail.state !== "stopped") {
@@ -1142,6 +1151,25 @@ export class BackupService {
 
 	schedule(uuid: string): BackupSchedule | null {
 		return this.store.settings(uuid).schedule;
+	}
+
+	/** Why a backup of this machine cannot be made now (before a move asks for one); null when it can. */
+	async whyNotBackedUp(uuid: string): Promise<string | null> {
+		const dest = await this.refreshDestination();
+		if (dest.kind === "refused") return dest.reason;
+		if (dest.kind === "folder" && !this.store.settings(uuid).schedule)
+			return "No place for the backups of this machine is chosen yet (the Backups tab of the machine)";
+		return null;
+	}
+
+	/** The backup a move makes of the stopped machine, to the place of the machine's schedule; the caller holds the machine. */
+	async runForMove(name: string): Promise<{ jobId: string }> {
+		const started = await this.run(
+			{ name, target: this.settingsOf(name).schedule.target },
+			"manual",
+			{ held: true },
+		);
+		return { jobId: started.jobId };
 	}
 
 	/** The settings of one machine as the UI shows them, with the next planned time and the last success. */
@@ -1629,6 +1657,11 @@ export class BackupService {
 				"INVALID",
 				"Only a disk of the machine pool can be removed here",
 			);
+		if (this.deps.machines.originals?.isKept(box, pool, volume))
+			throw new NeoError(
+				"CONFLICT",
+				"This disk belongs to the original of a machine that was moved to another box; delete the original from the machine list",
+			);
 		const vm = vmOn(this.deps.machines.driver, box);
 		const exists = (await vm.volumes(pool as never)).some(
 			(v) => v.name === volume,
@@ -1665,6 +1698,17 @@ export class BackupService {
 					(v) => v.name === disk.volume,
 				);
 				if (!found) continue;
+				// the original of a moved machine is held by no definition: it is not an old disk to be cleaned up
+				if (
+					this.deps.machines.originals?.isKept(
+						disk.box as BoxId,
+						disk.pool,
+						disk.volume,
+					)
+				) {
+					keep.push(disk);
+					continue;
+				}
 				const holders = await vm.volumeHolders(disk.pool as never, disk.volume);
 				const same =
 					disk.capacityBytes === null ||
@@ -1845,6 +1889,14 @@ export class BackupService {
 			out.push({ jobId: view.id, note });
 		}
 		return out;
+	}
+
+	/**
+	 * Whether a restore of the machine (by UUID, on any box) still has a note: kept UEFI and TPM files it owns, or a choice that waits for
+	 * the owner. A move of such a machine is refused until the note is gone (a move acts on the same files).
+	 */
+	hasOpenFirmware(uuid: string): boolean {
+		return this.firmwareNotes().some((n) => n.note.uuid === uuid);
 	}
 
 	/** The note is done with: it goes, and its Home item with it. */

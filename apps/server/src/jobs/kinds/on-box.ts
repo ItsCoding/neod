@@ -103,17 +103,19 @@ export async function whileAway<T>(
 	wait: AwayWait = AWAY_WAIT,
 ): Promise<T> {
 	const now = wait.now ?? Date.now;
-	const until = now() + wait.maxMs;
+	// The wait starts when the box is first found away: a call that ran for long before it lost the box is asked again too.
+	let until: number | null = null;
 	for (;;) {
 		try {
 			return await fn();
 		} catch (error) {
 			if (
 				!(error instanceof NeoError && error.code === "UNAVAILABLE") ||
-				error.message.includes(UNREADABLE_TEXT) ||
-				now() >= until
+				error.message.includes(UNREADABLE_TEXT)
 			)
 				throw error;
+			until ??= now() + wait.maxMs;
+			if (now() >= until) throw error;
 			await wait.sleep(wait.pollMs);
 		}
 	}

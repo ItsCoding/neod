@@ -170,6 +170,83 @@ the connection, so nothing is written to the second box's own disks except a tem
   are found again and listed the same way; those of an interrupted restore are never removed by themselves, you decide.
 - **Export.** Exporting a disk of a machine on the second box works the same way: the disk is copied there and sent to the first box.
 
+## Moving a machine to the other box
+
+A machine moves with its disks, its UEFI variables and TPM state, its UUID and its MAC addresses, so the guest sees the same computer
+and keeps its address from the router. Its schedules, backup history, notes and terminal access stay with it: they follow the
+machine's UUID and name, not the box. The screens come in a later milestone; the calls are `machines.moveCheck`, `machines.move`,
+`machines.moveBack` and `machines.originalDelete` (the last two ask for the password), and `machines.originals` lists what is kept.
+
+**Before anything stops** the panel checks, and refuses with what to change: both boxes online and on one release; the machine
+running or stopped (not paused, no saved state, no snapshots); every disk in the machine storage and none on a base image, no
+device passed through (PCI, USB, shared folder, raw disk); the processor (a machine that uses the processor of its box as it is
+needs the same maker on the other box, a missing feature is told as a warning with its name, a fixed model that the other box
+cannot give is refused); the same LAN bridge and the same default gateway on both boxes (a machine on the NAT network is
+refused); UEFI and TPM available on the other box; room for the disks and 10 GB more in the other box's storage; memory for the
+machine's maximum and 2 GB more; the name, the UUID and the disk names free there; and, when you ask for a backup first, that
+the backup can be made. The estimate uses the speed measured at the last move between the two boxes; before the first move it
+says that it does not know.
+
+**The move** shuts a running machine down the normal way (3 minutes; it is never forced off, and when it does not shut down it keeps
+running and the move ends), makes the backup when you asked for one (it must be of this shutdown state: a machine started during the
+backup ends the move; a failed backup ends the move and starts the machine again), copies every disk and reads it back on the other
+box to compare it byte for byte with what was sent, copies the UEFI and TPM state, then takes the machine out of libvirt on the first
+box, defines it on the other with the same UUID and MAC, and starts it when it ran before. A missing address after two minutes is a
+note, not a failure.
+
+**The original is kept.** Its disks stay where they were, and so do its UEFI variables and TPM state: they cannot be taken back
+once the other box has used them, so the first box keeps them until you delete the original. The kept original holds the name and the
+UUID on the first box: nothing there can be created under them, nothing sweeps its disks, a backup or a restore never removes them,
+and the Disk app lists them as owned by the original. It takes room: delete it when you are sure.
+
+- **Go back** shuts the machine down on the other box, deletes it there with its disks (what was written since the move is lost) and
+  defines the original again; it runs again if it ran when you went back. It refuses, and deletes nothing, when a disk of the
+  original is gone.
+- **Delete the original** removes its disks. It never removes a disk that a machine uses. The machine can move back to that box later.
+
+**Until the move is over** (or taken back) the machine on the other box does not start from neod and gets no autostart, from the
+Machines app, the assistant or an API token: its UEFI and TPM state may be half written. If it was started some other way, its own state
+counts from then on: neod closes the move, the machine stays there and the original is kept.
+
+**When something goes wrong** the machine is defined on exactly one box, always. A failure before the original is taken out of
+libvirt removes the partial copy and starts the machine again. A failure after it undoes the move in reverse: the copy is deleted
+and the original is defined again. A failure when the machine is already on the other box leaves both copies and says so (the move
+is done, the original is kept). When a box is away, nothing is started on either box until both answer. The panel decides by what
+the two boxes say (which machine is defined, which disk is stored), never by what it was told last, and after a restart or a power
+cut it carries every unfinished move to its end, or takes it back, by the same facts. Home lists a move that cannot be settled
+(a machine defined on both boxes, which neod leaves alone).
+
+**The UEFI and TPM state of the copy** goes through the same helper steps as a restore (stage, commit, settle, revert), and each can
+be run again where it was cut off: a commit that was cut off is finished by running it again, or put back by a revert. The move
+sends what it expects to find (what the other box held before, the original's state after) with its commit and its revert, so a
+copy that has run since keeps what the guest wrote: such a move is not undone, the machine stays on the other box and the original is
+kept. The other box may still hold UEFI or TPM files of the machine from an original that was deleted there: the move writes down
+their checksums, replaces exactly those files, and puts exactly those back when it is undone. A move does not start when such
+files belong to a machine that is defined there, also one that was renamed (libvirt keeps the UEFI file of the old name) or that
+names them only in a snapshot or a saved state; a restore as a new machine asks the same. "Settle this move" deletes files that are
+still waiting there only when the state is complete or the guest has written its own; otherwise the move stays open and says what to
+put right, and a box that is gone for good is not asked. The row of the move owns the files a commit keeps until the helper has settled
+them, so a move whose last step could not be reached stays open and is finished (or taken back) by the check every five minutes.
+
+**Files that stay.** What was copied to the other box and is not in place yet may be the only copy of the machine's TPM keys: a
+copy that was started some other way can have booted with an empty TPM. So when such a copy has written its own state, but the
+first box is gone for good, or cannot show the original's UEFI and TPM files any more, the move is closed and the waiting files
+stay on the other box, beside the live ones, with `.neo-new` in their names (in libvirt's NVRAM folder and in the machine's swtpm
+folder). The panel's log says so. neod does not put them in place, and the next restore or move of that machine to that box
+removes them: copy them away first if you may need them.
+
+**A move and a restore of one machine never run together.** The check of a move and the restore of that machine (and its check of
+the UEFI and TPM state) take the machine's own hold. A restore over a machine whose move is open is refused; a machine whose
+restore still waits for its UEFI and TPM state (Home says what it waits for) is not moved until that is settled.
+
+**Empty parts and speed.** A disk that is mostly empty is not sent in full: runs of zeros of 8 MiB or more are left out, the new volume
+takes only what the disk holds, and the check afterwards still compares the whole file. The job says how far it is, and at what
+speed; the speed is remembered for the estimate of the next move between the two boxes. The room check counts the whole disk, so
+it is on the safe side.
+
+**Not covered:** the UEFI and TPM files of an original that is deleted stay in libvirt's own folders of the first box (no helper
+operation removes them); a later move of the machine to that box replaces them. The terminal of a moved machine opens from the first box at the machine's address on the LAN, as before.
+
 ## Checking the hardware
 
 The hardware check looks at the memory, the disk, the processor and, between two boxes, the network of either box. It is the

@@ -12,6 +12,7 @@ import {
 	createHost,
 	createMockHelperHandle,
 	createMockVm,
+	type HelperClient,
 	type MockHelper,
 } from "@neo/host";
 import type { BoxId, JobKind, JobView } from "@neo/shared";
@@ -107,6 +108,8 @@ export async function makeRig(
 		awayWait?: AwayWait;
 		/** What the engine calls a box (`boxName`). */
 		boxName?: (id: BoxId) => string | undefined;
+		/** The neo-helper the jobs get as `host.helper` (the UEFI and TPM state of box 1); the storage keeps using the mock one. */
+		hostHelper?: HelperClient;
 	} = {},
 ): Promise<Rig> {
 	const base = realpathSync(mkdtempSync(join(tmpdir(), "neo-backups-")));
@@ -122,7 +125,11 @@ export async function makeRig(
 		now: () => now.value,
 		mountRoot: join(base, "mnt"),
 	});
-	const host = { ...createHost({ NEO_HOST: "mock" }), vm, helper };
+	const host = {
+		...createHost({ NEO_HOST: "mock" }),
+		vm,
+		helper: opts.hostHelper ?? helper,
+	};
 	const stagingDir = join(base, "staging");
 	const repoDir = join(base, "mnt", "nas", "neo-backups", "repo");
 	let restic: FakeRestic | undefined;
