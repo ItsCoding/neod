@@ -99,6 +99,7 @@ const PROCEDURES: ReadonlyArray<readonly [string, Mapped]> = [
 	// Settings and system.
 	["settings", "settings"],
 	["apiTokens", "settings"],
+	["memory", "memory"],
 	["devices", "settings"],
 	["sshKeys", "settings"],
 	["knownHosts", "settings"],
@@ -295,6 +296,8 @@ const ROUTES: ReadonlyArray<readonly [RegExp, AppId | "open" | "outside"]> = [
 	[/^\/mcp(\/|$)/, "open"],
 	[/^\/hooks(\/|$)/, "outside"],
 	[/^\/api\/drop\/inbox(\/|$)/, "outside"],
+	// Memory's computers: each has its own token
+	[/^\/api\/memory\/device(\/|$)/, "outside"],
 	// the setup script of a new box, its release and its ready message: the adoption id and a proof are their own credential
 	[/^\/api\/boxes\/setup(\/|$)/, "outside"],
 	[/^\/api\/drop(\/|$)/, "drop"],

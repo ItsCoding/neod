@@ -32,6 +32,7 @@ import { lanRouter } from "./lan.js";
 import { machinesRouter } from "./machines.js";
 import { maintenanceRouter } from "./maintenance.js";
 import { mediaRouter } from "./media.js";
+import { memoryRouter } from "./memory.js";
 import { metricsRouter } from "./metrics.js";
 import { neoUpdateRouter } from "./neo-update.js";
 import { netflowsRouter } from "./netflows.js";
@@ -86,6 +87,7 @@ export const appRouter = router({
 	machines: machinesRouter,
 	maintenance: maintenanceRouter,
 	media: mediaRouter,
+	memory: memoryRouter,
 	metrics: metricsRouter,
 	neoUpdate: neoUpdateRouter,
 	netflows: netflowsRouter,

@@ -150,6 +150,8 @@ export interface AppServices {
 	access?: AccessService;
 	/** API tokens (MCP access): the table, the call log and the check of a token session. Always present in the app; tests may leave it out. */
 	apiTokens?: TokenService;
+	/** Memory (the stored sessions of the owner's computers). Present when `memory` is in the features list. */
+	memory?: import("./memory/wiring.js").Memory;
 	/** The unlock log of the encrypted state volume (migration 0054). Present when the host is built with the state lock configured; main.ts makes it. */
 	statelock?: UnlockLog;
 	/** Present when `machines` is in the features list. */
@@ -344,6 +346,8 @@ export interface AppDeps {
 	powerButton?: () => boolean;
 	/** Replaces parts of the VM services, for tests. */
 	services?: Partial<AppServices>;
+	/** Memory's folder (`NEO_MEMORY_DIR`). Absent: no Memory, whatever the features say. */
+	memory?: { dir: string };
 	/** Defaults to in-process jobs in a temporary directory. */
 	jobs?: JobsConfig;
 	/** Where exports are kept and staged (`NEO_EXPORTS_DIR`, `NEO_STAGING_DIR`); default to temporary directories. */

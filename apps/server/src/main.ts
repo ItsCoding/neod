@@ -129,6 +129,8 @@ const Env = z.object({
 	NEO_NOTES_DIR: z.string().default("/var/lib/neo/notes"),
 	// The Assistant's screenshots (shots/) and attached files (attachments/). Created 0700 on first use.
 	NEO_ASSISTANT_DIR: z.string().default("/var/lib/neo/assistant"),
+	// Memory's stored sessions (feature `memory`); its other folders are beside it (`memoryDirs`). Made on first use.
+	NEO_MEMORY_DIR: z.string().default("/var/lib/neo/memory"),
 	// Tests only: every git poll interval is this many seconds.
 	NEO_GIT_POLL_SECONDS: z.coerce.number().int().min(1).max(3600).optional(),
 	// The address plan of stage 72 (D6) and the host's LAN address, written to neo.env by the installer.
@@ -534,6 +536,7 @@ const app = await createApp({
 	catalog: { dir: env.NEO_CATALOG_DIR, mock: env.NEO_HOST !== "real" },
 	notes: { dir: env.NEO_NOTES_DIR },
 	assistant: { dir: env.NEO_ASSISTANT_DIR },
+	memory: { dir: env.NEO_MEMORY_DIR },
 	// Updating neo itself needs the root helper and the installer's folders: real host only.
 	neoUpdate: mockUpdate
 		? {

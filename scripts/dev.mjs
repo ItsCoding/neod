@@ -46,9 +46,13 @@ const DEV_FEATURES = [
 ].join(",");
 
 const dir = mkdtempSync(join(tmpdir(), "neo-dev-"));
-// A second box keeps its ssh key in the secret store, which needs the data key: made here as `neo secrets init` does on a host.
+// A second box keeps its ssh key in the secret store, and Memory its project keys: both need the data key, made here as
+// `neo secrets init` does on a host.
 const secretKey = join(dir, "secret.key");
-if (process.env.NEO_MOCK_BOX === "1") {
+const needsKey =
+	process.env.NEO_MOCK_BOX === "1" ||
+	(process.env.NEO_FEATURES ?? DEV_FEATURES).split(",").includes("memory");
+if (needsKey) {
 	const init = spawnSync(
 		process.execPath,
 		["apps/server/dist/cli/neo.js", "secrets", "init"],
@@ -76,13 +80,14 @@ const server = spawn(process.execPath, ["apps/server/dist/main.js"], {
 		// (install, health, signature) makes one step fail.
 		NEO_MOCK_RELEASE_FEED: process.env.NEO_MOCK_RELEASE_FEED ?? "1",
 		NEO_DB: join(dir, "neo.db"),
-		...(process.env.NEO_MOCK_BOX === "1" ? { NEO_SECRET_KEY: secretKey } : {}),
+		...(needsKey ? { NEO_SECRET_KEY: secretKey } : {}),
 		// Jobs write here; the default /var/lib/neo/jobs does not exist on a development machine.
 		NEO_JOBS_DIR: join(dir, "jobs"),
 		NEO_UPLOADS_DIR: join(dir, "uploads"),
 		NEO_EXPORTS_DIR: join(dir, "exports"),
 		NEO_STAGING_DIR: join(dir, "staging"),
 		NEO_DROP_DIR: join(dir, "drop"),
+		NEO_MEMORY_DIR: join(dir, "memory"),
 		NEO_DROP_RUN_DIR: join(dir, "drop-run"),
 		NEO_WALLPAPER_DIR: join(dir, "wallpaper"),
 		NEO_ICONS_DIR: join(dir, "icons"),

@@ -230,6 +230,8 @@ import {
 import { createMaintenance, type Maintenance } from "./maintenance/wiring.js";
 import { MCP_PATH, registerMcpRoute } from "./mcp/route.js";
 import { createMedia } from "./media/wiring.js";
+import { isMemoryDevicePath } from "./memory/route.js";
+import { registerMemory, wireMemory } from "./memory/wiring.js";
 import { MetricsService } from "./metrics/service.js";
 import { createNetflows } from "./netflows/wiring.js";
 import { registerNotesFiles } from "./notes/attachments-route.js";
@@ -3058,6 +3060,19 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	const apiTokens =
 		deps.services?.apiTokens ?? createTokenService(deps.db, deps.clock);
 	attentionSources.push(() => tokenAttention(apiTokens, deps.clock()));
+	// Memory: nothing of it exists while the feature is off.
+	const memory = wireMemory(
+		config.features.includes("memory"),
+		deps.memory?.dir,
+		{
+			db: deps.db,
+			secrets,
+			tokens: apiTokens,
+			clock: deps.clock,
+			nas: nasStorage,
+			log: (message, detail) => app.log.warn(detail ?? {}, message),
+		},
+	);
 	// The unlock log of the encrypted state (main.ts makes the service when the state lock is configured): Home hears of failed tries.
 	const unlockLog = deps.services?.statelock;
 	if (unlockLog?.configured) {
@@ -3168,6 +3183,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		...deps.services,
 		access: accessService,
 		apiTokens,
+		memory,
 		updates,
 		maintenance,
 		autoUpdate,
@@ -3384,6 +3400,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		if (!upgrade && request.url.split("?")[0] === MCP_PATH) return;
 		// The same holds for the inbox of the iPhone Shortcut (an upload-only token): bearer only, and the route refuses a foreign Origin.
 		if (!upgrade && request.url.split("?")[0] === DROP_INBOX_PATH) return;
+		// And for Memory's computers: a token each, no cookie.
+		if (!upgrade && isMemoryDevicePath(request.url)) return;
 		// The ready message of a new box comes from curl on that host, which has no Origin; the route refuses a browser itself.
 		if (!upgrade && isBoxSetupPostPath(request.url)) return;
 		if (!isAllowedOrigin(policy.allowedOrigins(), request.headers.origin)) {
@@ -3659,6 +3677,15 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		items: drop.items,
 		originAllowed: (origin) => isAllowedOrigin(policy.allowedOrigins(), origin),
 	});
+
+	// Memory's computers send here (`/api/memory/device/*`), on this app only, never on the tunnel ingress app.
+	if (memory)
+		registerMemory(app, memory, {
+			originAllowed: (origin) =>
+				isAllowedOrigin(policy.allowedOrigins(), origin),
+			peerAddress: deps.terminal?.peerAddress,
+			clientIp: (request, peer) => policy.clientIp(request, peer),
+		});
 
 	// The setup script of a new box, its release and its ready message (served only while an adoption is open).
 	if (boxes)

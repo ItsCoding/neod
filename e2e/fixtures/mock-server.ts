@@ -205,6 +205,8 @@ export async function startMockServer(
 			NEO_NOTES_DIR: join(dir, "notes"),
 			// The Assistant's screenshots and attached files (default /var/lib/neo/assistant).
 			NEO_ASSISTANT_DIR: join(dir, "assistant"),
+			// Memory's stored sessions, should a spec switch the feature on (default /var/lib/neo/memory).
+			NEO_MEMORY_DIR: join(dir, "memory"),
 			NEO_FEATURES:
 				process.env.NEO_FEATURES ?? "home,machines,terminal,settings",
 			NEO_SECRET_KEY: secretKey,
