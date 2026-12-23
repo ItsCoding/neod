@@ -1,7 +1,7 @@
 # The scenario jobs of the workflow: "group: scenarios". Every scenario starts from the checkpoint base; scenarios of one group run one after the other in one job.
 # A scenario that needs a finished move (enc-finished, plain-cut, ...) makes it itself when its job has no checkpoint (need_enc, stage_if_missing), so groups are independent:
-# a lone scenario costs one move (about 35 minutes on KVM) but runs beside the others and is quick to repeat. The workflow runs at most twelve jobs at a time.
-# Keep a group below about two hours on KVM (the job limit is 150 minutes).
+# a lone scenario costs one move (about 35 minutes on KVM) but runs beside the others and is quick to repeat. The workflow runs at most two jobs at a time.
+# Keep a group below about ninety minutes on a good runner: a slow one takes a third longer, a scenario is stopped after 6600 s and the job after 150 minutes.
 plain-happy: p1
 enc-happy: e1 e2 e3
 enc-e5: e5
@@ -12,10 +12,12 @@ enc-kernel-e9: e9
 enc-header-e12: e12
 enc-header-g8: g8
 enc-power-e10: e10
-enc-power-e11: e11
+enc-power-e11a: e11a
+enc-power-e11b: e11b
 enc-power-e13: e13
 plain-power-p2: p2 p3
-plain-power-p4: p4
+plain-power-p4a: p4a
+plain-power-p4b: p4b
 plain-power-p5: p5
 plain-power-p6: p6 p7
 doubts-d9: d9

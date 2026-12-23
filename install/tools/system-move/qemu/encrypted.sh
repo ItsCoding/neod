@@ -193,12 +193,15 @@ cmd_e10() {
 }
 
 # ---- E11: a power cut during the encrypted cut-over, before the records ----
-cmd_e11() {
-	start_log e11 >/dev/null
+# In two halves, one job each, like P4: the four cuts took 6571 of 6600 s in run 51350824313.
+cmd_e11a() { e11_cuts e11a "step 2: stopping|3" "step 3: the final copy|20"; }
+cmd_e11b() { e11_cuts e11b "step 4: verifying|20" "step 5: the boot chain|60"; }
+e11_cuts() { # scenario "step|seconds after it shows"...
+	start_log "$1" >/dev/null
+	shift
 	need_enc enc-copied || cmd_stage enc-copied
 	local spec re delay mark rc
-	local specs=("step 2: stopping|3" "step 3: the final copy|20" "step 4: verifying|20" "step 5: the boot chain|60")
-	for spec in "${specs[@]}"; do
+	for spec in "$@"; do
 		re="${spec%|*}"
 		delay="${spec#*|}"
 		m5_say "E11: cut at '$re' (+$delay s)" | out

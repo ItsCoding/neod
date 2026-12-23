@@ -87,22 +87,22 @@ p3 CUT the power went while 'step 4: pass 1b' ran
 p3 use old-normal P3
 p3 P3 copy again works after the cut at 'step 4: pass 1b'
 p3 P3 status says cutover is next
-p4 CUT the power went while 'step 2: stopping' ran
-p4 use old-normal P4
-p4 P4 cutover again works after the cut at 'step 2: stopping'
-p4 P4 status after the second cut-over names the reboot
-p4 CUT the power went while 'step 3: the final copy' ran
-p4 use old-normal P4
-p4 P4 cutover again works after the cut at 'step 3: the final copy'
-p4 P4 status after the second cut-over names the reboot
-p4 CUT the power went while 'step 4: verifying' ran
-p4 use old-normal P4
-p4 P4 cutover again works after the cut at 'step 4: verifying'
-p4 P4 status after the second cut-over names the reboot
-p4 CUT the power went while 'step 5: the boot chain' ran
-p4 use old-normal P4
-p4 P4 cutover again works after the cut at 'step 5: the boot chain'
-p4 P4 status after the second cut-over names the reboot
+p4a CUT the power went while 'step 2: stopping' ran
+p4a use old-normal P4
+p4a P4 cutover again works after the cut at 'step 2: stopping'
+p4a P4 status after the second cut-over names the reboot
+p4a CUT the power went while 'step 3: the final copy' ran
+p4a use old-normal P4
+p4a P4 cutover again works after the cut at 'step 3: the final copy'
+p4a P4 status after the second cut-over names the reboot
+p4b CUT the power went while 'step 4: verifying' ran
+p4b use old-normal P4
+p4b P4 cutover again works after the cut at 'step 4: verifying'
+p4b P4 status after the second cut-over names the reboot
+p4b CUT the power went while 'step 5: the boot chain' ran
+p4b use old-normal P4
+p4b P4 cutover again works after the cut at 'step 5: the boot chain'
+p4b P4 status after the second cut-over names the reboot
 p5 CUT the power went while 'step 7: the firmware boot entries' ran
 p5 use old-held P5
 p5 P5 status names move.sh boot-new
@@ -204,18 +204,18 @@ e10 E10 locked again: the lock page answers
 e10 use new E10
 e10 use encrypted E10
 e10 use trial E10
-e11 CUT the power went while 'step 2: stopping' ran
-e11 use old-normal E11
-e11 E11 the encrypted cutover again works after the cut at 'step 2: stopping'
-e11 CUT the power went while 'step 3: the final copy' ran
-e11 use old-normal E11
-e11 E11 the encrypted cutover again works after the cut at 'step 3: the final copy'
-e11 CUT the power went while 'step 4: verifying' ran
-e11 use old-normal E11
-e11 E11 the encrypted cutover again works after the cut at 'step 4: verifying'
-e11 CUT the power went while 'step 5: the boot chain' ran
-e11 use old-normal E11
-e11 E11 the encrypted cutover again works after the cut at 'step 5: the boot chain'
+e11a CUT the power went while 'step 2: stopping' ran
+e11a use old-normal E11
+e11a E11 the encrypted cutover again works after the cut at 'step 2: stopping'
+e11a CUT the power went while 'step 3: the final copy' ran
+e11a use old-normal E11
+e11a E11 the encrypted cutover again works after the cut at 'step 3: the final copy'
+e11b CUT the power went while 'step 4: verifying' ran
+e11b use old-normal E11
+e11b E11 the encrypted cutover again works after the cut at 'step 4: verifying'
+e11b CUT the power went while 'step 5: the boot chain' ran
+e11b use old-normal E11
+e11b E11 the encrypted cutover again works after the cut at 'step 5: the boot chain'
 e12 E12 the backup has the size of a LUKS2 header
 e12 E12 the backup does not start with the LUKS magic
 e12 E12 before: .* is a LUKS volume

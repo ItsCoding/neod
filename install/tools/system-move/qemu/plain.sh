@@ -93,12 +93,16 @@ cmd_p3() {
 }
 
 # ---- P4: a power cut during cutover, at each step ----
-cmd_p4() {
-	start_log p4 >/dev/null
+# In two halves, one job each: after every cut a whole cut-over runs (a quarter of an hour and more on a slow runner), and four of them with the setup did not
+# fit the time limit of one scenario (run 51350824313: stopped at 6600 s in the second cut-over after the last cut, every phase before it had ended).
+cmd_p4a() { p4_cuts p4a "step 2: stopping|3" "step 3: the final copy|20"; }
+cmd_p4b() { p4_cuts p4b "step 4: verifying|20" "step 5: the boot chain|6"; }
+p4_cuts() { # scenario "step|seconds after it shows"...
+	start_log "$1" >/dev/null
+	shift
 	stage_if_missing plain-copied
 	local spec re delay mark rc
-	local specs=("step 2: stopping|3" "step 3: the final copy|20" "step 4: verifying|20" "step 5: the boot chain|6")
-	for spec in "${specs[@]}"; do
+	for spec in "$@"; do
 		re="${spec%|*}"
 		delay="${spec#*|}"
 		m5_say "P4: cut at '$re' (+$delay s)" | out
