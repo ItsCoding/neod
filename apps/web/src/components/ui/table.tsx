@@ -102,14 +102,17 @@ export function NameCell({
 	icon,
 	title,
 	sub,
+	tile,
 }: {
 	icon: IconName;
 	title: string;
 	sub?: string;
+	/** Another tile than the plain one with `icon`. */
+	tile?: ReactNode;
 }) {
 	return (
 		<div className="cell-name">
-			<Tile icon={icon} />
+			{tile ?? <Tile icon={icon} />}
 			<div className="name-2">
 				<b>{title}</b>
 				{sub ? <span>{sub}</span> : null}

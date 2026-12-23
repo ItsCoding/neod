@@ -1,4 +1,5 @@
 import type {
+	Color,
 	Machine,
 	OriginalView,
 	PowerAction,
@@ -27,7 +28,7 @@ import { useWebAddresses } from "@/features/machines/queries";
 import { PendingOp } from "@/features/machines/ShutdownWait";
 import { trpcClient } from "@/lib/trpc";
 import { useWindowVisible } from "@/lib/window";
-import { MachineBoxChip, offlineReason } from "./MachineBox";
+import { MachineBoxChip, MachineTile, offlineReason } from "./MachineBox";
 import { originalState } from "./move/model";
 import type { MachineBoxes } from "./useMachineBoxes";
 
@@ -143,11 +144,16 @@ type Props = {
 	/** More entries of a machine's menu (moving it). */
 	extra?: (machine: Machine) => MenuItem[];
 	originals?: OriginalRowData[];
+	/** The colour a machine's tile has (`machineColours`); without it, only a machine's own. */
+	colourOf?: (machine: Machine) => Color | undefined;
 };
 
 type Row = { machine: Machine } | { kept: OriginalRowData };
 
 const NO_ORIGINALS: OriginalRowData[] = [];
+
+export const ownColour = (machine: Machine): Color | undefined =>
+	machine.color ?? undefined;
 
 /** One cell of a kept original: it has a name, a box and disks, and nothing else. */
 function originalCell(
@@ -208,6 +214,7 @@ export function MachineTable({
 	boxes = SINGLE,
 	extra,
 	originals = NO_ORIGINALS,
+	colourOf = ownColour,
 }: Props) {
 	const go = useGo();
 	const webAddresses = useWebAddresses();
@@ -252,7 +259,12 @@ export function MachineTable({
 			label: "Name",
 			link: true,
 			render: (m) => (
-				<NameCell icon={osIcon(m)} title={m.name} sub={m.os.label} />
+				<NameCell
+					icon={osIcon(m)}
+					title={m.name}
+					sub={m.os.label}
+					tile={<MachineTile icon={osIcon(m)} colour={colourOf(m)} />}
+				/>
 			),
 		},
 		...(boxes.multi

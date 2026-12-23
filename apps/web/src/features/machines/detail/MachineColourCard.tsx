@@ -1,0 +1,127 @@
+import type { Color, Machine, MachineDetail } from "@neo/shared";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useId, useState } from "react";
+import { ColourField, colourName } from "@/components/ColourField";
+import { colourMark } from "@/components/colour";
+import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
+import { useToast } from "@/components/ui/toast";
+import { mergeIntoDetails } from "@/features/machines/detail/queries";
+import { applyMachinesEvent, machinesKey } from "@/features/machines/queries";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
+import { targetsKey } from "@/features/terminal/queries";
+import { usePhoneDevice } from "@/lib/hooks";
+import { trpcClient } from "@/lib/trpc";
+
+/** `machines.colour.set`: the caches take the answer at once, and the terminal's targets are read again. */
+function useSetColour(m: MachineDetail) {
+	const queryClient = useQueryClient();
+	const toast = useToast();
+	return useMutation({
+		// one after the other, so that the last pick is the one that stays (the arrow keys walk through the swatches)
+		scope: { id: `machine-colour-${m.id}` },
+		mutationFn: (color: Color | null) =>
+			trpcClient.machines.colour.set.mutate({ id: m.id, color }),
+		onSuccess: (machine) => {
+			const event = { kind: "upsert" as const, machine };
+			queryClient.setQueryData<Machine[]>(
+				machinesKey,
+				(list) => list && applyMachinesEvent(list, event),
+			);
+			mergeIntoDetails(queryClient, event);
+			void queryClient.invalidateQueries({ queryKey: targetsKey });
+		},
+		onError: (error) =>
+			toast.error(`Could not change the colour of ${m.name}`, error),
+	});
+}
+
+/** Phone: the colour in a word, and the sheet that changes it (Save or Cancel). */
+function ColourSheet({
+	m,
+	like,
+}: {
+	m: MachineDetail;
+	like: { color?: Color };
+}) {
+	const set = useSetColour(m);
+	const form = useId();
+	const [open, setOpen] = useState(false);
+	const [picked, setPicked] = useState<Color | null>();
+	const own = m.color ?? null;
+	const value = picked === undefined ? own : picked;
+	const shown = own ?? like.color;
+	return (
+		<div className="mch-colour-row">
+			{shown ? <span className="bx-dot" {...colourMark(shown)} /> : null}
+			<span className="grow">
+				Colour: {own ? colourName(own) : "like its box"}
+			</span>
+			<Dialog
+				open={open}
+				onOpenChange={(next) => {
+					if (next) setPicked(undefined);
+					setOpen(next);
+				}}
+				trigger={
+					<Button size="sm" aria-label={`Change the colour of ${m.name}`}>
+						Change…
+					</Button>
+				}
+				title={`Colour of ${m.name}`}
+				size="sm"
+				footer={
+					<>
+						<Button onClick={() => setOpen(false)}>Cancel</Button>
+						<Button variant="primary" type="submit" form={form}>
+							Save
+						</Button>
+					</>
+				}
+			>
+				<form
+					id={form}
+					onSubmit={(event) => {
+						event.preventDefault();
+						if (value !== own) set.mutate(value);
+						setOpen(false);
+					}}
+				>
+					<ColourField
+						value={value}
+						onChange={setPicked}
+						sample={m.name}
+						like={like}
+					/>
+				</form>
+			</Dialog>
+		</div>
+	);
+}
+
+/**
+ * A machine's colour on its Overview: "Like its box", or an own one. With room it is picked right here and applies at once; on a
+ * phone it is changed in a sheet.
+ */
+export function MachineColourCard({ m }: { m: MachineDetail }) {
+	const boxes = useMachineBoxes();
+	const phone = usePhoneDevice();
+	const set = useSetColour(m);
+	const box = m.box === "local" ? boxes.local : boxes.byId.get(m.box);
+	const like = { color: box?.color };
+	return (
+		<div className="card card-b">
+			{phone ? (
+				<ColourSheet m={m} like={like} />
+			) : (
+				<ColourField
+					// what was just picked shows as picked while it is on its way
+					value={set.isPending ? (set.variables ?? null) : (m.color ?? null)}
+					onChange={(color) => set.mutate(color)}
+					sample={m.name}
+					like={like}
+				/>
+			)}
+		</div>
+	);
+}

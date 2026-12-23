@@ -20,7 +20,11 @@ import {
 	isOffline,
 	isRunningLike,
 } from "@/features/machines/list-model";
-import { BoxFilter, OfflineBoxesBanner } from "@/features/machines/MachineBox";
+import {
+	BoxFilter,
+	machineColours,
+	OfflineBoxesBanner,
+} from "@/features/machines/MachineBox";
 import { MachineCards } from "@/features/machines/MachineCards";
 import "@/components/box-chip.css";
 import { MachineTable } from "@/features/machines/MachineTable";
@@ -62,6 +66,7 @@ export function MachinesPage() {
 	const { request, dialog } = usePowerControl();
 	const moves = useMoves();
 	const { boxes } = moves;
+	const colourOf = machineColours(boxes, machines);
 	// the originals that moves keep are listed too, on the box they are on
 	const originals = boxes.multi ? originalRows(moves.originals, machines) : [];
 	const [chosenFilter, setFilter] = useState<Filter>("all");
@@ -315,6 +320,7 @@ export function MachinesPage() {
 							boxes={boxes}
 							extra={moves.menuFor}
 							originals={keptRows}
+							colourOf={colourOf}
 						/>
 					) : (
 						<MachineCards
@@ -324,6 +330,7 @@ export function MachinesPage() {
 							boxes={boxes}
 							extra={moves.menuFor}
 							originals={keptRows}
+							colourOf={colourOf}
 						/>
 					)}
 

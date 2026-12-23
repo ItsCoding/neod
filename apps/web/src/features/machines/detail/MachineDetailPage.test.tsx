@@ -7,7 +7,14 @@ import {
 	Outlet,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+	act,
+	cleanup,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
@@ -36,11 +43,16 @@ const mocks = vi.hoisted(() => ({
 	terminalStatus: vi.fn(),
 	originals: vi.fn(),
 	boxes: vi.fn(),
+	list: vi.fn(),
+	setColour: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
+		look: { custom: { list: { query: async () => [] } } },
 		machines: {
+			list: { query: mocks.list },
+			colour: { set: { mutate: mocks.setColour } },
 			get: { query: mocks.get },
 			watch: { subscribe: mocks.watch },
 			capacity: { query: mocks.capacity },
@@ -168,6 +180,10 @@ beforeEach(() => {
 	mocks.isoList.mockReset().mockResolvedValue([]);
 	mocks.originals.mockReset().mockResolvedValue([]);
 	mocks.boxes.mockReset().mockResolvedValue([LOCAL]);
+	mocks.list.mockReset().mockResolvedValue([DEBIAN]);
+	mocks.setColour
+		.mockReset()
+		.mockImplementation(async ({ color }) => ({ ...DEBIAN, color }));
 	mockViewport(true);
 });
 
@@ -415,5 +431,97 @@ describe("the delete dialog of a machine that was moved", () => {
 			"The original of this machine is being deleted",
 		);
 		expect(dialog.textContent).not.toContain("is kept on");
+	});
+});
+
+describe("a machine's own colour", () => {
+	const headerTile = () =>
+		headerOf().querySelector<HTMLElement>(".bx-tile[data-colour]");
+	const shown = () => headerTile()?.style.getPropertyValue("--c-dark");
+	const radio = (name: string) =>
+		screen.getByRole("radio", { name }) as HTMLInputElement;
+
+	beforeEach(() => {
+		mocks.features.mockResolvedValue(["machines", "settings"]);
+	});
+
+	it("with one box and nothing picked the header is as before: a plain tile", async () => {
+		renderDetail(DEBIAN.name);
+		expect(
+			await screen.findByRole("radio", { name: "Like its box (blue)" }),
+		).toBeTruthy();
+		expect(headerOf().querySelector("[data-colour]")).toBeNull();
+		expect(headerOf().querySelector(".tile-lg")).not.toBeNull();
+	});
+
+	it("is picked on the Overview, applies at once and shows in the header", async () => {
+		const user = userEvent.setup();
+		renderDetail(DEBIAN.name);
+		await screen.findByRole("radio", { name: "Like its box (blue)" });
+		await user.click(radio("Violet"));
+		expect(mocks.setColour).toHaveBeenCalledWith({
+			id: DEBIAN.id,
+			color: "violet",
+		});
+		await waitFor(() => expect(shown()).toBe("#a78bfa"));
+		expect(radio("Violet").checked).toBe(true);
+		await user.click(radio("Like its box (blue)"));
+		expect(mocks.setColour).toHaveBeenLastCalledWith({
+			id: DEBIAN.id,
+			color: null,
+		});
+		await waitFor(() => expect(headerTile()).toBeNull());
+	});
+
+	it("takes the box's colour once another machine has one of its own", async () => {
+		mocks.list.mockResolvedValue([
+			DEBIAN,
+			machine({ name: "web-01", color: "pink" }),
+		]);
+		renderDetail(DEBIAN.name);
+		await waitFor(() => expect(shown()).toBe("#5aa0ff"));
+	});
+
+	it("says when it could not be changed", async () => {
+		const user = userEvent.setup();
+		mocks.setColour.mockRejectedValue(
+			trpcError("There is no such machine", "NOT_FOUND"),
+		);
+		renderDetail(DEBIAN.name);
+		await screen.findByRole("radio", { name: "Like its box (blue)" });
+		await user.click(radio("Violet"));
+		expect(
+			await screen.findByText(`Could not change the colour of ${DEBIAN.name}`),
+		).toBeTruthy();
+		expect(radio("Like its box (blue)").checked).toBe(true);
+	});
+
+	it("is changed in a sheet on a phone, and only Save changes it", async () => {
+		const user = userEvent.setup();
+		mockViewport(false);
+		renderDetail(DEBIAN.name);
+		const open = () =>
+			screen.getByRole("button", {
+				name: `Change the colour of ${DEBIAN.name}`,
+			});
+		await screen.findByText("Colour: like its box");
+		expect(screen.queryByRole("radio")).toBeNull();
+		await user.click(open());
+		expect(
+			screen.getByRole("dialog", { name: `Colour of ${DEBIAN.name}` }),
+		).toBeTruthy();
+		await user.click(radio("Orange"));
+		await user.click(screen.getByRole("button", { name: "Cancel" }));
+		expect(mocks.setColour).not.toHaveBeenCalled();
+		await user.click(open());
+		expect(radio("Like its box (blue)").checked).toBe(true);
+		await user.click(radio("Orange"));
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		expect(mocks.setColour).toHaveBeenCalledWith({
+			id: DEBIAN.id,
+			color: "orange",
+		});
+		await screen.findByText("Colour: Orange");
+		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 });

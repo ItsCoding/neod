@@ -1,10 +1,9 @@
-import type { MachineDetail, PowerAction } from "@neo/shared";
+import type { Color, MachineDetail, PowerAction } from "@neo/shared";
 import { Icon } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { type MenuItem, SplitButton } from "@/components/ui/menu";
-import { Tile } from "@/components/ui/table";
 import type { DetailTab } from "@/features/machines/detail/MachineDetailPage";
 import { useDetailActions } from "@/features/machines/detail/MachineDetailPage";
 import {
@@ -15,6 +14,7 @@ import {
 	stateKind,
 	stateLabel,
 } from "@/features/machines/format";
+import { MachineTile } from "@/features/machines/MachineBox";
 import { usePowerControl } from "@/features/machines/PowerButtons";
 import { PendingOp } from "@/features/machines/ShutdownWait";
 import { useNow } from "@/features/machines/useMachines";
@@ -122,6 +122,7 @@ export function DetailHeader({
 	activeTab,
 	features,
 	moreActions = [],
+	colour,
 }: {
 	m: MachineDetail;
 	tabs: DetailTab[];
@@ -129,6 +130,8 @@ export function DetailHeader({
 	features: readonly string[];
 	/** What else the page offers in the menu (moving the machine to the other box). */
 	moreActions?: MenuItem[];
+	/** The colour of the header's tile (`machineColours`). */
+	colour?: Color;
 }) {
 	const wide = useWideLayout();
 	const now = useNow();
@@ -239,7 +242,7 @@ export function DetailHeader({
 	return (
 		<HeroCard
 			back={{ label: "Machines", href: "/machines" }}
-			tile={<Tile icon={osIcon(m)} lg />}
+			tile={<MachineTile icon={osIcon(m)} colour={colour} lg />}
 			title={m.title ?? m.name}
 			badges={
 				<Badge kind={stateKind(m.state)} dot>

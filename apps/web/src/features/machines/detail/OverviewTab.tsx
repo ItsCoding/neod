@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Kv, type KvItem } from "@/components/ui/kv";
 import { ActivityBreakdown } from "@/features/activity/ActivityBreakdown";
+import { MachineColourCard } from "@/features/machines/detail/MachineColourCard";
 import { TerminalAccessCard } from "@/features/machines/detail/TerminalAccessCard";
 import { VitalsCharts } from "@/features/machines/detail/VitalsCharts";
 import {
@@ -162,6 +163,7 @@ export function OverviewTab({ m }: { m: MachineDetail }) {
 				<Card title="Console" className="mch-prevcard">
 					<ScreenThumb m={m} />
 				</Card>
+				<MachineColourCard m={m} />
 				<TerminalAccessCard m={m} />
 				<Card title="Details" className="mch-facts">
 					<Kv items={items} />

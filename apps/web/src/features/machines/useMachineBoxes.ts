@@ -13,6 +13,8 @@ export type MachineBoxes = {
 	byId: ReadonlyMap<string, BoxView>;
 	/** The boxes are being read for the first time (where they may be read at all): what depends on them waits. */
 	pending?: boolean;
+	/** This server, wherever the boxes could be read, also while it is the only one: its colour is its machines' colour. */
+	local?: BoxView;
 };
 
 const NONE: MachineBoxes = { multi: false, boxes: [], byId: new Map() };
@@ -32,11 +34,14 @@ export function useMachineBoxes(wanted = true): MachineBoxes {
 	const pending = on && query.isPending;
 	return useMemo(() => {
 		if (pending) return READING;
-		if (!on || !data || addedBoxes(data).length === 0) return NONE;
+		if (!on || !data) return NONE;
+		const local = data.find((box) => box.id === "local");
+		if (addedBoxes(data).length === 0) return { ...NONE, local };
 		return {
 			multi: true,
 			boxes: data,
 			byId: new Map(data.map((box) => [box.id, box])),
+			local,
 		};
 	}, [on, data, pending]);
 }
