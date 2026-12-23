@@ -1357,3 +1357,32 @@ describe("passwd --recovery-key on a host encrypted in place that has no recover
 		expect(fresh.prompts[0]).toBe("Recovery key: ");
 	});
 });
+
+describe("typed secrets: the echo stays off until the last prompt of a command (secretPrompts in cli.ts)", () => {
+	test.each([
+		[["passwd"], [OLD, NEW, NEW]],
+		[
+			["passwd", "--recovery-key"],
+			[RECOVERY_TEXT, NEW, NEW],
+		],
+		[["header-backup"], [OLD]],
+		[["recovery-kit"], [OLD]],
+	])(
+		"%j gives it back after the last one, not before",
+		async (argv, secrets) => {
+			const h = harness({
+				secrets: [...secrets],
+				store: shareStore(join(base, "share")),
+			});
+			const events: string[] = [];
+			const read = h.deps.readSecretTty;
+			h.deps.readSecretTty = (p) => {
+				events.push(p);
+				return read(p);
+			};
+			h.deps.echoOn = () => events.push("echo on");
+			expect(await runCli(argv, h.deps), h.err.join("\n")).toBe(EXIT_OK);
+			expect(events.indexOf("echo on")).toBe(secrets.length);
+		},
+	);
+});

@@ -34,6 +34,8 @@ export interface CliDeps {
 	stdinIsTty: boolean;
 	/** The password from the terminal, typed without echo (the prompt is written by this function). */
 	readSecretTty: (prompt: string) => Promise<string>;
+	/** Called after the last password prompt of a command (until then the echo stays off, see secretPrompts). */
+	echoOn?: () => void;
 	/** All of stdin (the QEMU harness: `--stdin`). */
 	readStdin: () => Promise<string>;
 	send: (req: OpenRequest) => Promise<OpenResponse>;
@@ -204,6 +206,8 @@ async function unlock(args: string[], deps: CliDeps): Promise<number> {
 		);
 		return EXIT_USAGE;
 	}
+	// not after the wait for the start: Ctrl-C has to work there
+	deps.echoOn?.();
 	if (secret === "") {
 		deps.err("no password given");
 		return EXIT_USAGE;
@@ -264,6 +268,15 @@ async function status(deps: CliDeps): Promise<number> {
 
 /** The whole command. Returns the exit code. */
 export async function runCli(argv: string[], deps: CliDeps): Promise<number> {
+	try {
+		return await dispatch(argv, deps);
+	} finally {
+		// a command that ended between two prompts
+		deps.echoOn?.();
+	}
+}
+
+async function dispatch(argv: string[], deps: CliDeps): Promise<number> {
 	if (!deps.isRoot()) {
 		deps.err("neo-unlock must run as root: run with sudo (sudo neo-unlock)");
 		return EXIT_USAGE;
@@ -348,6 +361,7 @@ async function runConversionExempt(deps: CliDeps): Promise<number> {
 /** The part of a terminal's stdin that reading a password needs (process.stdin on a TTY has all of it). */
 export interface TtyInput {
 	isTTY?: boolean;
+	isRaw?: boolean;
 	setRawMode?: (mode: boolean) => unknown;
 	resume: () => unknown;
 	pause: () => unknown;
@@ -476,9 +490,34 @@ export class UnsupportedKeyError extends Error {
 }
 
 /**
+ * The password prompts of one command: the terminal's echo is off from before the first until `done()`, which is called after the last.
+ * In between, what is typed while a password is still checked, or while the next prompt is on its way out, would else be shown.
+ */
+export function secretPrompts(
+	stdin: TtyInput,
+	write: (text: string) => void,
+): { read: (prompt: string) => Promise<string>; done: () => void } {
+	let held = false;
+	return {
+		read: (prompt) => {
+			if (stdin.isTTY) {
+				held = true;
+				stdin.setRawMode?.(true);
+			}
+			return readSecretFromTty(stdin, prompt, write);
+		},
+		done: () => {
+			if (held) stdin.setRawMode?.(false);
+			held = false;
+		},
+	};
+}
+
+/**
  * Reads one line from a terminal without echo: raw mode, so the terminal does not print what is typed, and nothing is written
  * back either (not even stars). `write` only ever gets the prompt and a final newline. Ctrl-C and Ctrl-D (on an empty line)
- * end the read with an error. The keys are interpreted by SecretLineEditor.
+ * end the read with an error. The keys are interpreted by SecretLineEditor. The mode is set before the prompt goes out, and
+ * afterwards is what it was before (see secretPrompts).
  */
 export function readSecretFromTty(
 	stdin: TtyInput,
@@ -490,12 +529,13 @@ export function readSecretFromTty(
 			reject(new Error("not a terminal"));
 			return;
 		}
-		write(prompt);
+		const wasRaw = stdin.isRaw === true;
 		stdin.setRawMode(true);
+		write(prompt);
 		stdin.resume();
 		const editor = new SecretLineEditor();
 		const finish = (fn: () => void) => {
-			stdin.setRawMode?.(false);
+			stdin.setRawMode?.(wasRaw);
 			stdin.pause();
 			stdin.removeListener("data", onData);
 			write("\n");

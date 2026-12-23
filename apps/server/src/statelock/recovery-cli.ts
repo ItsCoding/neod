@@ -253,6 +253,7 @@ export async function runRecoveryKit(
 		secret = useStdin
 			? ((await stdinLines(deps))[0] ?? "")
 			: await deps.readSecretTty("Password: ");
+		deps.echoOn?.();
 	} catch (e) {
 		deps.err(
 			e instanceof UnsupportedKeyError
@@ -399,6 +400,7 @@ export async function runPasswd(
 				(t) => deps.err(t.replace(/\n$/, "")),
 			);
 		}
+		deps.echoOn?.();
 		if (newSecret === oldSecret) {
 			deps.err("The new password is the same as the current one.");
 			return EXIT_USAGE;
@@ -530,6 +532,7 @@ async function runPasswdByKey(args: string[], deps: CliDeps): Promise<number> {
 				(t) => deps.err(t.replace(/\n$/, "")),
 			);
 		}
+		deps.echoOn?.();
 		const device = deviceOf(c.config);
 		const step = (verb: string, ...rest: string[]) =>
 			c.r.cryptsetup(
@@ -636,6 +639,7 @@ async function runMakeRecoveryKey(
 		secret = useStdin
 			? ((await stdinLines(deps))[0] ?? "")
 			: await deps.readSecretTty("Password: ");
+		deps.echoOn?.();
 		if (secret === "") {
 			deps.err("no password given");
 			return EXIT_USAGE;
@@ -854,6 +858,7 @@ export async function runHeaderBackup(
 		secret = useStdin
 			? ((await stdinLines(deps))[0] ?? "")
 			: await deps.readSecretTty("Password: ");
+		deps.echoOn?.();
 		if (secret === "") {
 			deps.err("no password given");
 			return EXIT_USAGE;
@@ -938,6 +943,7 @@ export async function runRestoreHeader(
 		);
 		return EXIT_USAGE;
 	}
+	deps.echoOn?.();
 	const key = parseRecoveryKey(keyText);
 	keyText = "";
 	if (!key) {

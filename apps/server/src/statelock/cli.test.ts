@@ -13,6 +13,7 @@ import {
 	readNewSecret,
 	readSecretFromTty,
 	runCli,
+	secretPrompts,
 	sourceOf,
 	stateOf,
 	type TtyInput,
@@ -292,6 +293,27 @@ describe("readSecretFromTty", () => {
 		expect(tty.rawCalls).toEqual([true, false]);
 		expect(written).toEqual(["Password: ", "\n"]);
 		expect(written.join("")).not.toContain("tr0");
+	});
+
+	test("the prompts of one command: echo off before the first prompt is written, and on again only when the command says so", async () => {
+		const tty = new FakeTty();
+		// process.stdin says which mode it is in
+		Object.defineProperty(tty, "isRaw", { get: () => tty.raw });
+		const atWrite: boolean[] = [];
+		const prompts = secretPrompts(tty, () => atWrite.push(tty.raw));
+		const first = prompts.read("Current password: ");
+		tty.type("one\r");
+		await first;
+		// the current password is being checked: what is typed now must not be shown
+		expect(tty.raw).toBe(true);
+		const second = prompts.read("New password: ");
+		tty.type("two\r");
+		await second;
+		expect(tty.raw).toBe(true);
+		expect(atWrite).toEqual([true, true, true, true]);
+		expect(tty.rawCalls).not.toContain(false);
+		prompts.done();
+		expect(tty.raw).toBe(false);
 	});
 
 	test("backspace removes a character and a paste arrives in one chunk; a stray ESC refuses the entry (review N5)", async () => {

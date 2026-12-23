@@ -3,7 +3,7 @@ import { existsSync, readlinkSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createInterface } from "node:readline/promises";
 import { PB_CONF, PB_MAPPER_DEVICE } from "../preboot/paths.js";
-import { type CliDeps, readSecretFromTty, runCli } from "./cli.js";
+import { type CliDeps, runCli, secretPrompts } from "./cli.js";
 import {
 	bindsAreUp,
 	STATE_MAPPER_DEVICE,
@@ -56,11 +56,13 @@ const readLine = async (prompt: string): Promise<string> => {
 const preboot = existsSync(PB_CONF);
 const NEO_PREBOOT = "/usr/local/sbin/neo-preboot";
 
+const prompts = secretPrompts(process.stdin, (t) => process.stderr.write(t));
+
 const deps: CliDeps = {
 	isRoot: () => process.getuid?.() === 0,
 	stdinIsTty: process.stdin.isTTY === true,
-	readSecretTty: (prompt) =>
-		readSecretFromTty(process.stdin, prompt, (t) => process.stderr.write(t)),
+	readSecretTty: prompts.read,
+	echoOn: prompts.done,
 	readStdin,
 	send: (req) => sendOpenRequest(req),
 	env: process.env,
