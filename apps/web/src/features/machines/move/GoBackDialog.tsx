@@ -243,7 +243,7 @@ export function GoBackDialog({
 						) : restarted ? (
 							<Banner kind="warn" title="neod was restarted while it went back">
 								{stayed
-									? `${name} is still on ${toName}, and the original on ${fromName} is kept.`
+									? `${name} did not go back, and the original on ${fromName} is kept. Home says what neod sees now and what you can do.`
 									: "neod is finishing this or taking it back. Home says so if neod cannot."}
 							</Banner>
 						) : final && job?.message ? (
