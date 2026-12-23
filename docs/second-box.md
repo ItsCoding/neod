@@ -212,6 +212,18 @@ the two boxes say (which machine is defined, which disk is stored), never by wha
 cut it carries every unfinished move to its end, or takes it back, by the same facts. Home lists a move that cannot be settled
 (a machine defined on both boxes, which neod leaves alone).
 
+**The UEFI and TPM state of the copy** goes through the same helper steps as a restore (stage, commit, settle, revert), and each can
+be run again where it was cut off: a commit that was cut off is finished by running it again, or put back by a revert. The move
+sends what it expects to find (nothing on the other box before, the original's state after) with its commit and its revert, so a
+copy that has run since keeps what the guest wrote: such a move is not undone, the machine stays on the other box and the original is
+kept. A move does not start when the other box already holds UEFI or TPM files under the machine's name. The row of the move owns
+the files a commit keeps until the helper has settled them, so a move whose last step could not be reached stays open and is
+finished (or taken back) by the check every five minutes.
+
+**A move and a restore of one machine never run together.** The check of a move and the restore of that machine (and its check of
+the UEFI and TPM state) take the machine's own hold. A restore over a machine whose move is open is refused; a machine whose
+restore still waits for its UEFI and TPM state (Home says what it waits for) is not moved until that is settled.
+
 **Empty parts and speed.** A disk that is mostly empty is not sent in full: runs of zeros of 8 MiB or more are left out, the new volume
 takes only what the disk holds, and the check afterwards still compares the whole file. The job says how far it is, and at what
 speed; the speed is remembered for the estimate of the next move between the two boxes. The room check counts the whole disk, so
