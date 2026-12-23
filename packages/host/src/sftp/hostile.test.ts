@@ -4,10 +4,10 @@
  */
 import { once } from "node:events";
 import { PassThrough } from "node:stream";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { SftpClient, SftpConnectionError, SftpStatusError } from "./client.js";
 import { createFakeSftpServer, type HostileMode } from "./fake-server.js";
-import { encodeResponse, FX, FXP } from "./packets.js";
+import { encodeResponse, FrameParser, FX, FXP } from "./packets.js";
 import {
 	ANY,
 	collect,
@@ -16,6 +16,7 @@ import {
 	type Served,
 	scripted,
 	serve,
+	settle,
 } from "./test-support.js";
 
 const VIOLATION = "web-02 sent an answer neod does not accept";
@@ -593,5 +594,134 @@ describe("memory", () => {
 		});
 		for (const b of answer) io.stdout.write(Buffer.from([b]));
 		expect(await call).toBe("/x");
+	});
+});
+
+/** The id of the one request a scripted server has just received. */
+const nextId = async (
+	server: Awaited<ReturnType<typeof scripted>>,
+): Promise<number> => {
+	await settle();
+	const [req] = server.take();
+	if (!req) throw new Error("no request");
+	return req.id;
+};
+
+/** A listing of a folder that holds one entry with this name. */
+const listingOf = async (filename: Buffer) => {
+	const server = await scripted();
+	const listing = server.client.readdir("/d", { maxEntries: 10 });
+	listing.catch(() => undefined);
+	const status = async (code: number) =>
+		server.send({
+			type: FXP.STATUS,
+			id: await nextId(server),
+			code,
+			message: "",
+			lang: "",
+		});
+	await server.send({
+		type: FXP.HANDLE,
+		id: await nextId(server),
+		handle: Buffer.from("d"),
+	});
+	await server.send({
+		type: FXP.NAME,
+		id: await nextId(server),
+		entries: [{ filename, longname: Buffer.alloc(0), attrs: {} }],
+	});
+	// A name that ends the connection leaves nothing to answer.
+	if (server.client.alive) {
+		await status(FX.EOF);
+		await status(FX.OK);
+	}
+	return { listing, client: server.client };
+};
+
+const namesOf = async (filename: Buffer): Promise<string[]> => {
+	const res = await (await listingOf(filename)).listing;
+	if (!res.complete) throw new Error("a partial listing");
+	return res.entries.map((e) => e.name);
+};
+
+describe("names at the edges", () => {
+	test("255 bytes is a name, 256 is not", async () => {
+		expect(await namesOf(Buffer.alloc(255, 0x61))).toEqual(["a".repeat(255)]);
+		const { listing, client } = await listingOf(Buffer.alloc(256, 0x61));
+		violation(await failure(listing));
+		expect(client.alive).toBe(false);
+	});
+
+	test("a byte order mark at the start stays part of the name (without it the name is another file)", async () => {
+		const names = await namesOf(Buffer.from([0xef, 0xbb, 0xbf, 0x66]));
+		expect(names).toHaveLength(1);
+		expect(Buffer.from(names[0] ?? "")).toEqual(
+			Buffer.from([0xef, 0xbb, 0xbf, 0x66]),
+		);
+	});
+
+	test("characters that change the direction of text are kept: they are legal names, showing them safely is the screen's job", async () => {
+		const bytes = Buffer.from([0x61, 0xe2, 0x80, 0xae, 0x62]); // "a", U+202E, "b"
+		const names = await namesOf(bytes);
+		expect(Buffer.from(names[0] ?? "")).toEqual(bytes);
+	});
+});
+
+describe("paths the server answers with", () => {
+	const answerWith = async (
+		call: "realpath" | "readlink",
+		filename: Buffer,
+	) => {
+		const server = await scripted();
+		const result = server.client[call]("/x");
+		result.catch(() => undefined);
+		await server.send({
+			type: FXP.NAME,
+			id: await nextId(server),
+			entries: [{ filename, longname: Buffer.alloc(0), attrs: {} }],
+		});
+		return { result, client: server.client };
+	};
+
+	// 0x0a is a newline, 0x1b starts an escape sequence, 0xff is in no UTF-8 text.
+	test.each([
+		["realpath", "a newline", [0x2f, 0x61, 0x0a]],
+		["realpath", "an escape character", [0x2f, 0x1b, 0x61]],
+		["realpath", "bytes that are not UTF-8", [0x2f, 0xff]],
+		["readlink", "a newline", [0x61, 0x0a]],
+		["readlink", "an escape character", [0x1b, 0x61]],
+		["readlink", "bytes that are not UTF-8", [0x66, 0xff]],
+	] as const)(
+		"%s with %s fails that call and is never returned",
+		async (call, _what, bytes) => {
+			const { result, client } = await answerWith(call, Buffer.from(bytes));
+			const err = await failure(result);
+			expect(err).toBeInstanceOf(SftpStatusError);
+			expect(err).toMatchObject({
+				reason: "other",
+				message: "The path on the server has characters neod cannot show",
+			});
+			expect(client.alive).toBe(true);
+		},
+	);
+});
+
+describe("an error nobody expected while an answer is read", () => {
+	test("ends the connection with the one sentence, not the process", async () => {
+		const server = await scripted();
+		const failed = failure(server.client.stat("/f"));
+		await settle();
+		const push = vi
+			.spyOn(FrameParser.prototype, "push")
+			.mockImplementationOnce(() => {
+				throw new TypeError("a bug in a decoder");
+			});
+		try {
+			await server.raw(Buffer.from([0]));
+		} finally {
+			push.mockRestore();
+		}
+		violation(await failed);
+		expect(server.client.alive).toBe(false);
 	});
 });

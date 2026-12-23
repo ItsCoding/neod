@@ -194,10 +194,15 @@ export class Writer {
 	}
 }
 
-/** A path sent to a server: no NUL (it would end the name early on the server). */
-const pathOut = (path: string): string => {
+/**
+ * A path sent to a server: no NUL (it would end the name early on the server) and not so long that the server drops the
+ * connection over it.
+ */
+export const pathOut = (path: string): string => {
 	if (path.includes("\0"))
 		throw new RangeError("a path with a NUL character cannot be sent");
+	if (Buffer.byteLength(path) > MAX_PATH_BYTES)
+		throw new RangeError("a path that is too long cannot be sent");
 	return path;
 };
 

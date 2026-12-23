@@ -16,6 +16,7 @@ import {
 	FXF,
 	FXP,
 	MAX_PATH_BYTES,
+	pathOut,
 	Reader,
 	type SftpAttrs,
 	type SftpNameEntry,
@@ -282,18 +283,36 @@ function acceptOneName(r: SftpResponse): Buffer {
 	if (r.type === FXP.STATUS && r.code !== FX.OK) throw statusError(r);
 	return protocol("answer of the wrong kind");
 }
-const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
+// `ignoreBOM`: a byte order mark is part of a name. Left out, the name would be that of another file.
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+/** A name or path as text, or undefined when it cannot be shown safely: not UTF-8, control characters, line separators. */
+function shownText(raw: Buffer): string | undefined {
+	let text: string;
+	try {
+		text = strictUtf8.decode(raw);
+	} catch {
+		return undefined;
+	}
+	return /[\p{Cc}\p{Zl}\p{Zp}]/u.test(text) ? undefined : text;
+}
+/** A path from the server. One that cannot be shown fails its call only: Linux allows such names. */
+function shownPath(raw: Buffer): string {
+	const path = shownText(raw);
+	if (path === undefined)
+		throw new SftpStatusError(
+			FX.FAILURE,
+			"",
+			"other",
+			"The path on the server has characters neod cannot show",
+		);
+	return path;
+}
 function acceptRealpath(r: SftpResponse): string {
 	const name = acceptOneName(r);
 	if (name[0] !== 0x2f) return protocol("path is not absolute");
-	try {
-		return strictUtf8.decode(name);
-	} catch {
-		return protocol("path is not UTF-8");
-	}
+	return shownPath(name);
 }
-const acceptReadlink = (r: SftpResponse): string =>
-	acceptOneName(r).toString("utf8");
+const acceptReadlink = (r: SftpResponse): string => shownPath(acceptOneName(r));
 
 type NameClass =
 	{ kind: "ok"; name: string } | { kind: "dots" } | { kind: "skip" };
@@ -309,14 +328,8 @@ function classifyName(raw: Buffer): NameClass {
 		return protocol("name with a slash or NUL");
 	const s = raw.toString("latin1");
 	if (s === "." || s === "..") return { kind: "dots" };
-	let name: string;
-	try {
-		name = strictUtf8.decode(raw);
-	} catch {
-		return { kind: "skip" };
-	}
-	if (/[\p{Cc}\p{Zl}\p{Zp}]/u.test(name)) return { kind: "skip" };
-	return { kind: "ok", name };
+	const name = shownText(raw);
+	return name === undefined ? { kind: "skip" } : { kind: "ok", name };
 }
 
 // ---- the connection ----
@@ -438,9 +451,14 @@ class Link extends EventEmitter {
 				this.#dispatch(payload);
 			}
 		} catch (err) {
-			if (err instanceof SftpProtocolError)
-				this.fail(new SftpConnectionError("violation", this.name, err.message));
-			else throw err;
+			// Whatever goes wrong while a stranger's bytes are read ends this connection: thrown from here it would end neod.
+			this.fail(
+				new SftpConnectionError(
+					"violation",
+					this.name,
+					err instanceof SftpProtocolError ? err.message : "internal",
+				),
+			);
 		}
 		this.#watch(true);
 	}
@@ -783,13 +801,12 @@ export class SftpClient extends EventEmitter {
 					"unsupported",
 					"The server cannot replace a file when renaming",
 				);
-			const data = new Writer().str(from).str(to).bytes();
 			return this.#link.request(
 				(id) => ({
 					type: FXP.EXTENDED,
 					id,
 					name: "posix-rename@openssh.com",
-					data,
+					data: new Writer().str(pathOut(from)).str(pathOut(to)).bytes(),
 				}),
 				acceptOk,
 			);
@@ -822,9 +839,13 @@ export class SftpClient extends EventEmitter {
 					"The server cannot tell its free space",
 				),
 			);
-		const data = new Writer().str(path).bytes();
 		return this.#link.request(
-			(id) => ({ type: FXP.EXTENDED, id, name: "statvfs@openssh.com", data }),
+			(id) => ({
+				type: FXP.EXTENDED,
+				id,
+				name: "statvfs@openssh.com",
+				data: new Writer().str(pathOut(path)).bytes(),
+			}),
 			acceptStatvfs,
 		);
 	}

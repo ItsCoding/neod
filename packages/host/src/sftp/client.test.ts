@@ -6,7 +6,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import {
 	type SftpClient,
 	SftpConnectionError,
@@ -641,5 +641,47 @@ describe("a listing that is not the whole folder", () => {
 		await failed;
 		expect(server.client.alive).toBe(true);
 		server.client.close();
+	});
+});
+
+describe("limits on what is asked for", () => {
+	test("at most 16 files are open on the server at once", async () => {
+		const { client, server } = await up({ f: "x" });
+		const open = Array.from({ length: 16 }, () =>
+			client.createReadStream("/f", ANY),
+		);
+		await expect(collect(client.createReadStream("/f", ANY))).rejects.toThrow(
+			"Too many files open on the server",
+		);
+		await vi.waitFor(() => expect(server.stats.openHandles).toBe(16));
+		for (const stream of open) stream.destroy();
+		await vi.waitFor(() => expect(server.stats.openHandles).toBe(0));
+		expect((await collect(client.createReadStream("/f", ANY))).length).toBe(1);
+	});
+
+	test("a path that cannot be sent is refused here and nothing reaches the server", async () => {
+		const { client, server } = await up();
+		const sent = server.requests.length;
+		const long = `/${"a".repeat(4096)}`;
+		// 2048 characters of two bytes each, with the slash 4097 bytes.
+		const wide = `/${String.fromCharCode(0xe9).repeat(2048)}`;
+		const withNul = `/a${String.fromCharCode(0)}b`;
+		for (const call of [
+			() => client.stat(long),
+			() => client.stat(wide),
+			() => client.rename("/a", long, { replace: false }),
+			() => client.rename("/a", long, { replace: true }),
+			() => client.rename(withNul, "/c", { replace: true }),
+			() => client.statvfs(long),
+			() => client.statvfs(withNul),
+		])
+			await expect(call()).rejects.toThrow(RangeError);
+		expect(server.requests.length).toBe(sent);
+		expect(client.alive).toBe(true);
+		// 4096 bytes are sent; it is the server that says no.
+		await expect(client.stat(long.slice(0, 4096))).rejects.toBeInstanceOf(
+			SftpStatusError,
+		);
+		expect(server.requests.length).toBe(sent + 1);
 	});
 });
