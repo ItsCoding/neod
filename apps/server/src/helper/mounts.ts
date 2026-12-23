@@ -19,6 +19,7 @@ import {
 	type NfsMountStatus,
 } from "@neo/shared";
 import type { z } from "zod";
+import { parseMountinfo, trimSlash } from "../mountinfo.js";
 import {
 	FIXED,
 	LIMITS,
@@ -28,7 +29,9 @@ import {
 	unitDirs,
 } from "./limits.js";
 import type { Handlers, OpsModule } from "./ops.js";
+import { mapLimit, readBounded, scopeOf } from "./proc.js";
 import { cleanText } from "./proc-redact.js";
+import { nfsMountAt, readMountinfo, walkShareFiles } from "./share-files.js";
 import { createUnitStore, UNIT_MARKER, type UnitStore } from "./units.js";
 
 // NFS mounts as systemd units (4.2a). The helper writes `mnt-neo-<name>.mount` and `.automount` from `renderMountUnit`
@@ -162,27 +165,42 @@ const MAX_HOLDERS = 5;
 export interface MountHolder {
 	pid: number;
 	comm: string;
+	/**
+	 * Set when what it holds does not keep the share's mount busy, being on another mount: a container's, or a bind of the
+	 * host's own.
+	 */
+	through?: "container" | "bind";
 }
 
-/** The bounds of the holder scan: fds read per process, and the time for the whole scan. */
+/** The bounds of the holder scan: fds read per process, entries the walk keeps, and the time for the whole scan. */
 export interface HolderLimits {
 	maxFds?: number;
+	maxHeld?: number;
 	deadlineMs?: number;
 }
 
 /**
- * The processes with their cwd, root or an open file at the mount point or below it. Only `readlink` is used on
- * `cwd`, `root` and `fd/*`, plus a read of `comm`: it reads the kernel's own record and never touches the NFS server,
- * and nothing else of a process is opened (never `mem`, `environ`, `maps`). Never throws: a pid that vanished or cannot
- * be read (EACCES) is skipped. Bounded: at most `maxFds` fds per process (4096) and `deadlineMs` for all (5 s), after
- * which what was found so far is returned.
+ * The processes that hold a share. First those with their cwd, root or an open file at the mount point or below it: one of
+ * them is what keeps it from being unmounted, so they must not fall off the end of a refusal that names five. Then those
+ * with a file or cwd on another mount of the share (a container has it at a path of its own; see share-files.ts). Such a
+ * mount is told by the share's device AND by its source being the share's or a folder below it: the shares of one file
+ * system on the NAS have one device. Of the first group a container comes last: it can have the share at the same path,
+ * privately bound, which blocks nothing. A container is a process whose control group names one and that has a mount
+ * namespace of its own. The namespace alone says nothing: services and machines have one too, and their copy of the
+ * share's mount follows the host's and does keep it busy. Each group is in the order of the process numbers.
+ *
+ * Only `readlink` is used on `cwd`, `root`, `fd/*` and `ns/mnt`, plus reads of `comm`, of `cgroup` and, for the other
+ * mounts, of `mountinfo` and `fdinfo`: the kernel's own records, which never touch the NFS server, and nothing else of a process is
+ * opened (never `mem`, `environ`, `maps`). Never throws: a pid that vanished or cannot be read (EACCES) is skipped.
+ * Bounded: at most `maxFds` fds per process (4096) and `deadlineMs` for all (5 s), after which what was found so far is
+ * returned.
  */
 export async function findHolders(
 	procRoot: string,
 	point: string,
 	limits: HolderLimits = {},
 ): Promise<MountHolder[]> {
-	const maxFds = limits.maxFds ?? 4096;
+	const maxFds = limits.maxFds ?? LIMITS.shareFilesMaxFds;
 	const until = Date.now() + (limits.deadlineMs ?? 5000);
 	const late = (): boolean => Date.now() >= until;
 	const inside = (target: string): boolean =>
@@ -206,18 +224,87 @@ export async function findHolders(
 	};
 	const pids = (await readdir(procRoot).catch(() => [] as string[]))
 		.filter((entry) => /^\d{1,10}$/.test(entry))
-		.map(Number)
-		.sort((a, b) => a - b);
-	const found = await Promise.all(
-		pids.map(async (pid): Promise<MountHolder | null> => {
-			const dir = join(procRoot, String(pid));
-			if (!(await holds(dir))) return null;
-			const comm = await readFile(join(dir, "comm"), "utf8").catch(() => "");
-			// A process names itself (prctl PR_SET_NAME): the text is cleaned before it can reach a message or a log.
-			return { pid, comm: cleanText(comm, 40) || "unknown" };
-		}),
+		.map(Number);
+	const holding = new Set<number>();
+	await mapLimit(pids, LIMITS.procConcurrency, async (pid) => {
+		if (await holds(join(procRoot, String(pid)))) holding.add(pid);
+	});
+	// A link through another mount of the share does not name the mount point: find those by the share's device.
+	const host = await readMountinfo(
+		join(procRoot, "1", "mountinfo"),
+		LIMITS.procMountinfoBytes,
 	);
-	return found.filter((h): h is MountHolder => h !== null);
+	const share = nfsMountAt(parseMountinfo(host.text), point);
+	const elsewhere = new Set<number>();
+	if (share !== null && !late()) {
+		const source = trimSlash(share.source);
+		await walkShareFiles({
+			procRoot,
+			devices: new Set([share.dev]),
+			hostMountinfo: host.text,
+			late,
+			// Only the process numbers are wanted here, so nothing is kept and the cap on entries never cuts a holder off.
+			wanted: (found) => {
+				const from = trimSlash(found.mount.source);
+				if (
+					!holding.has(found.pid) &&
+					source !== "" &&
+					(from === source || from.startsWith(`${source}/`))
+				)
+					elsewhere.add(found.pid);
+				return false;
+			},
+			limits: {
+				...LIMITS,
+				shareFilesMaxFds: maxFds,
+				shareFilesMaxHeld: limits.maxHeld ?? LIMITS.shareFilesMaxHeld,
+			},
+		});
+	}
+	// A container that has the share at the host's own path has links like the host's, but its bind is private and does not
+	// block the unmount: it comes after the others.
+	const hostNs = await link(join(procRoot, "1", "ns", "mnt"));
+	const away = new Set<number>();
+	/** Those of a container: only when the host's namespace could be read is anybody called one. */
+	const contained = new Set<number>();
+	await mapLimit(
+		[...holding, ...elsewhere],
+		LIMITS.procConcurrency,
+		async (pid) => {
+			const ns = await link(join(procRoot, String(pid), "ns", "mnt"));
+			if (hostNs === null || ns === hostNs) return;
+			const cgroup = await readBounded(
+				join(procRoot, String(pid), "cgroup"),
+				LIMITS.procCgroupBytes,
+			);
+			if (scopeOf(cgroup?.toString("utf8") ?? null).kind !== "container")
+				return;
+			if (holding.has(pid)) away.add(pid);
+			contained.add(pid);
+		},
+	);
+	for (const pid of away) holding.delete(pid);
+	const through = (pid: number): MountHolder["through"] => {
+		if (contained.has(pid)) return "container";
+		return elsewhere.has(pid) ? "bind" : undefined;
+	};
+	const inOrder = (pids: Set<number>) => [...pids].sort((a, b) => a - b);
+	return Promise.all(
+		[...inOrder(holding), ...inOrder(away), ...inOrder(elsewhere)].map(
+			async (pid): Promise<MountHolder> => {
+				const comm = await readFile(
+					join(procRoot, String(pid), "comm"),
+					"utf8",
+				).catch(() => "");
+				// A process names itself (prctl PR_SET_NAME): the text is cleaned before it can reach a message or a log.
+				return {
+					pid,
+					comm: cleanText(comm, 40) || "unknown",
+					through: through(pid),
+				};
+			},
+		),
+	);
 }
 
 class Deadline extends Error {}
@@ -341,7 +428,14 @@ export function createMountModule(
 			holders.length > MAX_HOLDERS
 				? ` and ${holders.length - MAX_HOLDERS} more`
 				: "";
-		return `The share is busy: ${shown}${more}`;
+		const list = `${shown}${more}`;
+		// Somebody on the share's own mount keeps it busy. Without one, the cause is something no scan of holders sees (a
+		// hung server, a mount inside the share), and the ones found must not be given as it.
+		if (holders.some((h) => h.through === undefined))
+			return `The share is busy: ${list}`;
+		return holders.every((h) => h.through === "container")
+			? `The share could not be unmounted. Programs in containers also use it: ${list}`
+			: `The share could not be unmounted. Programs also use it through another folder: ${list}`;
 	}
 
 	async function ensureMountPoint(name: MountName): Promise<void> {

@@ -3,6 +3,7 @@ import type {
 	CatalogApp,
 	CatalogSource,
 	HeldPart,
+	HistoryNas,
 	LanDeviceKind,
 	Network,
 	PasswordRefusal,
@@ -2357,6 +2358,74 @@ export const hwCheck = sqliteTable(
 		endedAt: integer("ended_at"),
 	},
 	(t) => [index("hw_check_box_started").on(t.box, t.startedAt)],
+);
+
+// ---- History of the process overview (Activity > Processes): the biggest users of each minute, 7 days ----
+
+/** One minute that was recorded. `minute` is its start by the wall clock, in ms. */
+export const processRecorded = sqliteTable("process_recorded", {
+	minute: integer("minute").primaryKey(),
+	/** How much of the minute was measured. */
+	seconds: integer("seconds").notNull(),
+	/** Of it: seconds the share counters cover, and seconds the processes were compared with the look before. */
+	shareSeconds: integer("share_seconds").notNull().default(0),
+	processSeconds: integer("process_seconds").notNull().default(0),
+	/** Not every process or open file could be looked at. */
+	processesPartial: integer("processes_partial", { mode: "boolean" })
+		.notNull()
+		.default(false),
+	/** What the server's own drives read and wrote in it. */
+	diskBytes: integer("disk_bytes").notNull().default(0),
+});
+
+/** One share group that had any request in a minute, with who was judged to cause it. */
+export const shareMinute = sqliteTable(
+	"share_minute",
+	{
+		minute: integer("minute").notNull(),
+		share: text("share").notNull(),
+		readBytes: integer("read_bytes").notNull(),
+		writeBytes: integer("write_bytes").notNull(),
+		dataOps: integer("data_ops").notNull(),
+		listOps: integer("list_ops").notNull(),
+		checkOps: integer("check_ops").notNull(),
+		neodChecks: integer("neod_checks").notNull().default(0),
+		named: text("named", { enum: ["likely", "possible", "nobody"] }).notNull(),
+		/** Holders, or their bytes, may be missing: "nobody" then means "not known". */
+		partial: integer("partial", { mode: "boolean" }).notNull().default(false),
+	},
+	(t) => [primaryKey({ columns: [t.minute, t.share] })],
+);
+
+/** A program in one app, one of the biggest users of a minute. `command` is masked; `nas` holds file names. */
+export const processMinute = sqliteTable(
+	"process_minute",
+	{
+		minute: integer("minute").notNull(),
+		appKind: text("app_kind", {
+			enum: [
+				"stack",
+				"container",
+				"vm",
+				"service",
+				"host",
+				"kernel",
+				"unknown",
+			],
+		}).notNull(),
+		app: text("app").notNull(),
+		service: text("service"),
+		program: text("program").notNull(),
+		processes: integer("processes").notNull().default(1),
+		command: text("command"),
+		readBytes: integer("read_bytes").notNull(),
+		writeBytes: integer("write_bytes").notNull(),
+		netRxBytes: integer("net_rx_bytes").notNull().default(0),
+		netTxBytes: integer("net_tx_bytes").notNull().default(0),
+		cpuMs: integer("cpu_ms").notNull().default(0),
+		nas: text("nas", { mode: "json" }).$type<HistoryNas[]>(),
+	},
+	(t) => [index("process_minute_minute").on(t.minute)],
 );
 
 // ---- Saved ssh servers (Terminal > Servers) ----

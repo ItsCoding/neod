@@ -53,6 +53,10 @@ import { MOCK_NETWORK_HEADER, mockNetworkOf } from "./access/mock-network.js";
 import type { NetworkOfRequest } from "./access/network.js";
 import type { AppId } from "./access/policy.js";
 import { createAccessService } from "./access/service.js";
+import {
+	createHistoryKeeper,
+	createProcessOverview,
+} from "./activity/procs/wiring.js";
 import { createActivity } from "./activity/wiring.js";
 import { tokenAttention } from "./api-tokens/attention.js";
 import { createTokenService } from "./api-tokens/service.js";
@@ -2585,6 +2589,32 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	app.addHook("onReady", async () => activityWiring?.start());
 	app.addHook("onClose", async () => activityWiring?.stop());
 	const activityService = deps.services?.activity ?? activityWiring?.service;
+	// The process overview (Activity > Processes): looks at the processes for as long as the app runs.
+	const processOverview =
+		deps.services?.processOverview ??
+		(config.features.includes("activity")
+			? createProcessOverview({
+					host: deps.host,
+					docker: dockerOn,
+					storage,
+					activity: activityService,
+					db: deps.db,
+					clock: deps.clock,
+					onError: failed("the process overview failed"),
+				})
+			: undefined);
+	app.addHook("onReady", async () => processOverview?.start());
+	app.addHook("onClose", async () => processOverview?.stop());
+	// Its recorder keeps the process history at 7 days; without the feature this does, for what was recorded before.
+	if (!config.features.includes("activity")) {
+		const history = createHistoryKeeper({
+			db: deps.db,
+			clock: deps.clock,
+			onError: failed("the process history could not be pruned"),
+		});
+		app.addHook("onReady", async () => history.start());
+		app.addHook("onClose", async () => history.stop());
+	}
 	// The connectivity monitor (activity spec, component 4): probes the owner's targets, records outages, feeds Home's attention list.
 	const connectivity =
 		deps.services?.connectivity ??
@@ -3054,6 +3084,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		maintenance,
 		autoUpdate,
 		activity: activityService,
+		processOverview,
 		disk: disk.parts,
 		drop,
 		media: deps.services?.media ?? mediaWiring?.service,

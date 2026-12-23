@@ -5,6 +5,8 @@ import type { CreateFastifyContextOptions } from "@trpc/server/adapters/fastify"
 import type { Network } from "./access/network.js";
 import type { AccessService } from "./access/service.js";
 import type { ProcessesService } from "./activity/processes.js";
+import type { LatestOnly } from "./activity/procs/history-query.js";
+import type { ProcessOverview } from "./activity/procs/overview.js";
 import type { ActivityService } from "./activity/service.js";
 import type { TokenService } from "./api-tokens/service.js";
 import type { AppOffload } from "./apps/offload.js";
@@ -282,6 +284,10 @@ export interface AppServices {
 	hwcheck?: HwcheckService;
 	/** The Processes tab of the Activity app (made on first use); needs the feature `activity` and the helper. */
 	processes?: ProcessesService;
+	/** The process overview: its sampler looks every few seconds for as long as the app runs; present with `activity`. */
+	processOverview?: ProcessOverview;
+	/** The `processes.top` reading of each session: a newer one ends the one that runs. Made on first use. */
+	historyRuns?: LatestOnly;
 	/** The Disk app: file systems, the scan job and its nightly schedule, the stored scans. */
 	disk?: DiskParts;
 	/** neo Drop: the history, the devices, the uploads and the Drop folder. Always present in the app; tests may leave it out. */
