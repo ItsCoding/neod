@@ -54,6 +54,31 @@ export const HOST_KEY_CHANGED_WORDS =
 export const hostKeyChangedText = (who: string): string =>
 	`${who} ${HOST_KEY_CHANGED_WORDS}. neod did not connect. If the server was reinstalled or its keys were changed, compare the new fingerprint and trust it in Servers › ${who}. Otherwise someone may be between neod and the server.`;
 
+/** The reason in the sentence of a server that was not reached; null for any other sentence. */
+export function unreachableReason(text: string): string | null {
+	const jump = /^The jump host (.+) cannot be reached: (.+)\.$/.exec(text);
+	if (jump) return `the jump host ${jump[1]}: ${jump[2]}`;
+	const direct = / cannot be reached: (.+)\.$/.exec(text);
+	if (direct) return direct[1] ?? null;
+	if (text.includes(" cannot be reached from it: "))
+		return "not reachable from the jump host";
+	return text.endsWith(" did not answer in time")
+		? "did not answer in time"
+		: null;
+}
+
+/** What kind of failure a server's sentence tells of. */
+export function serverFailureKind(
+	text: string,
+): "host-key-changed" | "unreachable" | "key-refused" | "other" {
+	if (text.includes(HOST_KEY_CHANGED_WORDS)) return "host-key-changed";
+	if (unreachableReason(text) !== null) return "unreachable";
+	return text.includes(" refused neod's key for ") ||
+		text.includes(" does not accept keys for ")
+		? "key-refused"
+		: "other";
+}
+
 /** `srv-` and 8 hex digits: the id of a saved server, and its terminal target (a server of Backups has 12). */
 export const SshServerId = z.string().regex(/^srv-[0-9a-f]{8}$/);
 export type SshServerId = z.infer<typeof SshServerId>;

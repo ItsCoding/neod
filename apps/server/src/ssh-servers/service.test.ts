@@ -479,14 +479,20 @@ describe("the refused mark", () => {
 	test("a server that keeps failing is dated by the first failure", async () => {
 		const t = setup();
 		const view = await t.service.add(t.addInput(), WHO);
-		t.connections.noteLast(view.id, false, "connection timed out");
-		const since = t.clock.now;
+		const refusedKey = "web-02 refused neod's key for user.";
+		t.connections.noteLast(view.id, false, refusedKey);
 		t.clock.now += 30_000;
-		t.connections.noteLast(view.id, false, "connection refused");
+		// another kind of failure has its own beginning: "not reachable since" is not the key's date
+		const since = t.clock.now;
+		t.connections.noteLast(view.id, false, "web-02 did not answer in time");
+		t.clock.now += 30_000;
+		const refused =
+			"web-02 (192.168.1.50:22) cannot be reached: connection refused.";
+		t.connections.noteLast(view.id, false, refused);
 		expect(t.service.get(view.id).last).toEqual({
 			at: since,
 			ok: false,
-			text: "connection refused",
+			text: refused,
 		});
 		t.clock.now += 1_000;
 		t.connections.noteLast(view.id, true, null);

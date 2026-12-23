@@ -3,6 +3,8 @@ import {
 	type PasswordRefusal,
 	passwordRefusalText,
 	type SshServerView,
+	serverFailureKind,
+	unreachableReason,
 } from "@neo/shared";
 import type { StatusKind } from "@/components/ui/status-dot";
 import { ago } from "@/lib/ago";
@@ -57,19 +59,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const since = (at: number, now: number) =>
 	now - at < DAY_MS ? formatTime(at) : formatShortDateTime(at);
-
-/** The reason in the sentence of a server that was not reached; null for any other sentence. */
-function unreachableReason(text: string): string | null {
-	const jump = /^The jump host (.+) cannot be reached: (.+)\.$/.exec(text);
-	if (jump) return `the jump host ${jump[1]}: ${jump[2]}`;
-	const direct = / cannot be reached: (.+)\.$/.exec(text);
-	if (direct) return direct[1] ?? null;
-	if (text.includes(" cannot be reached from it: "))
-		return "not reachable from the jump host";
-	return text.endsWith(" did not answer in time")
-		? "did not answer in time"
-		: null;
-}
 
 /**
  * What the screens say about a saved server, from its view alone. `servers` is the whole list: the jump host's host key and
@@ -149,7 +138,8 @@ export function serverState(
 
 	const { last } = server;
 	const text = last && !last.ok ? (last.text ?? "") : "";
-	if (text.includes(HOST_KEY_CHANGED_WORDS)) {
+	const kind = serverFailureKind(text);
+	if (kind === "host-key-changed") {
 		const changed =
 			jump && text.startsWith(`${jump.name} ${HOST_KEY_CHANGED_WORDS}`)
 				? jump
@@ -165,9 +155,7 @@ export function serverState(
 			row: ["review-host-key"],
 		};
 	}
-	const keyRefused =
-		text.includes(" refused neod's key for ") ||
-		text.includes(" does not accept keys for ");
+	const keyRefused = kind === "key-refused";
 	const reason = unreachableReason(text);
 	if (
 		signIn.kind === "key" &&

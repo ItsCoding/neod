@@ -6,7 +6,7 @@ import {
 	type ServerWords,
 	serverFailureText,
 } from "@neo/host";
-import { NeoError } from "@neo/shared";
+import { NeoError, serverFailureKind } from "@neo/shared";
 import { writeAudit } from "../auth/audit.js";
 import type { Db } from "../db/open.js";
 import {
@@ -161,13 +161,17 @@ export class ServerConnections {
 	}
 
 	/**
-	 * Remembers how the last use of a server went. A server that is gone is left alone. While it keeps failing, the time stays
-	 * the first failure's: what is shown is since when it has not worked.
+	 * Remembers how the last use of a server went. A server that is gone is left alone. While it keeps failing in the same way,
+	 * the time stays the first failure's: what is shown is since when it has not worked.
 	 */
 	noteLast(id: string, ok: boolean, text: string | null): void {
 		const row = this.#o.store.get(id);
 		if (!row) return;
-		const since = !ok && row.lastOk === false ? row.lastAt : null;
+		const same =
+			!ok &&
+			row.lastOk === false &&
+			serverFailureKind(row.lastText ?? "") === serverFailureKind(text ?? "");
+		const since = same ? row.lastAt : null;
 		this.#o.store.update(id, {
 			lastAt: since ?? this.#o.clock(),
 			lastOk: ok,
