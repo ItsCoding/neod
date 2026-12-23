@@ -3,12 +3,14 @@ import { EventEmitter } from "node:events";
 import {
 	chmodSync,
 	existsSync,
+	lstatSync,
 	mkdirSync,
 	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
+	symlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -207,6 +209,15 @@ describe("installServerKey", () => {
 			message: "web-02 does not accept password logins",
 		});
 		expect(spawned[0]?.typed).toEqual([]);
+	});
+
+	test("a linked authorized_keys is said in a sentence", async () => {
+		const { run } = install(["password: ", "neod-key:link\r\n"]);
+		await expect(run).rejects.toMatchObject({
+			code: "CONFLICT",
+			message:
+				"authorized_keys of user on web-02 is a link to another file. neod did not change it. Add neod's key to that file yourself (Servers › web-02 › Sign-in).",
+		});
 	});
 
 	test("a wrong user or password after the prompt", async () => {
@@ -487,6 +498,45 @@ describe("the scripts, run for real in a scratch home (no ssh)", () => {
 		expect(readdirSync(join(home, ".ssh"))).toEqual(["authorized_keys"]);
 	});
 
+	/** `authorized_keys` as a link to a key list kept somewhere else (a dotfiles folder, a managed list). */
+	const linkedHome = (name: string, content: string | null) => {
+		const home = join(base, name);
+		mkdirSync(join(home, ".ssh"), { recursive: true });
+		const list = join(home, "key-list");
+		if (content !== null) writeFileSync(list, content);
+		symlinkSync(list, authorized(home));
+		return { home, list };
+	};
+
+	test("a linked authorized_keys is neither replaced nor written through on install", () => {
+		const { home, list } = linkedHome("linked", `${OTHER}\n`);
+		expect(run(KEY_INSTALL_SCRIPT, home, PUBLIC_KEY, COMMENT).trim()).toBe(
+			"neod-key:link",
+		);
+		expect(lstatSync(authorized(home)).isSymbolicLink()).toBe(true);
+		expect(readFileSync(list, "utf8")).toBe(`${OTHER}\n`);
+		expect(readdirSync(join(home, ".ssh"))).toEqual(["authorized_keys"]);
+		// a link that points nowhere: nothing is created at its end
+		const dangling = linkedHome("dangling", null);
+		expect(
+			run(KEY_INSTALL_SCRIPT, dangling.home, PUBLIC_KEY, COMMENT).trim(),
+		).toBe("neod-key:link");
+		expect(existsSync(dangling.list)).toBe(false);
+		expect(lstatSync(authorized(dangling.home)).isSymbolicLink()).toBe(true);
+	});
+
+	test("removal from a linked authorized_keys: said when neod's line is there, absent when not", () => {
+		const { home, list } = linkedHome("linked-remove", `${OTHER}\n${OLD}\n`);
+		expect(run(KEY_REMOVE_SCRIPT, home, COMMENT).trim()).toBe("neod-key:link");
+		expect(lstatSync(authorized(home)).isSymbolicLink()).toBe(true);
+		expect(readFileSync(list, "utf8")).toBe(`${OTHER}\n${OLD}\n`);
+		writeFileSync(list, `${OTHER}\n`);
+		expect(run(KEY_REMOVE_SCRIPT, home, COMMENT).trim()).toBe(
+			"neod-key:absent",
+		);
+		expect(lstatSync(authorized(home)).isSymbolicLink()).toBe(true);
+	});
+
 	test("the test script prints its markers", () => {
 		const out = execFileSync("sh", ["-c", SERVER_TEST_SCRIPT], {
 			encoding: "utf8",
@@ -622,6 +672,12 @@ describe("removeServerKey", () => {
 		await expect(
 			removeServerKey(ENDPOINT, COMMENT, run("neod-key:absent\n")),
 		).resolves.toBe("absent");
+		await expect(
+			removeServerKey(ENDPOINT, COMMENT, run("neod-key:link\n")),
+		).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: `authorized_keys of user on 192.168.1.50 is a link to another file. neod did not change it. Remove the line that ends in ${COMMENT} from that file yourself.`,
+		});
 		await expect(
 			removeServerKey(ENDPOINT, COMMENT, run("", 1)),
 		).rejects.toBeInstanceOf(RemoteError);

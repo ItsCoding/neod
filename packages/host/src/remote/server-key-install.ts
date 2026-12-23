@@ -52,6 +52,8 @@ export const KEY_INSTALL_SCRIPT = [
 	"umask 077",
 	'key="$1"; comment="$2"; file="$HOME/.ssh/authorized_keys"',
 	'mkdir -p "$HOME/.ssh"',
+	// `mv` onto a link would leave a frozen copy where the link was, and writing through it may change a list others use
+	'if [ -L "$file" ]; then echo neod-key:link; exit 0; fi',
 	'touch "$file"',
 	'tmp="$file.neod.$$"; mine="$file.neod-own.$$"; own=" $comment\\$"',
 	'trap \'rm -f "$tmp" "$mine"\' EXIT',
@@ -62,13 +64,23 @@ export const KEY_INSTALL_SCRIPT = [
 	"echo neod-key:ok",
 ].join("\n");
 
-/** Takes neod's line (the one that ends in the comment) out; `neod-key:removed` or `neod-key:absent`. Every other line stays. */
+/**
+ * Takes neod's line (the one that ends in the comment) out; `neod-key:removed` or `neod-key:absent`. Every other line stays.
+ * A linked file is not changed: `neod-key:link` when neod's line is in it.
+ */
 export const KEY_REMOVE_SCRIPT = [
 	"set -e",
 	"umask 077",
 	'comment="$1"; file="$HOME/.ssh/authorized_keys"',
 	'if [ ! -f "$file" ]; then echo neod-key:absent; exit 0; fi',
-	'tmp="$file.neod.$$"; mine="$file.neod-own.$$"; own=" $comment\\$"',
+	'own=" $comment\\$"',
+	'if [ -L "$file" ]; then',
+	'found=0; LC_ALL=C grep -a -q "$own" "$file" || found=$?',
+	'if [ "$found" -eq 0 ]; then echo neod-key:link; exit 0; fi',
+	'[ "$found" -eq 1 ] || exit 1',
+	"echo neod-key:absent; exit 0",
+	"fi",
+	'tmp="$file.neod.$$"; mine="$file.neod-own.$$"',
 	'trap \'rm -f "$tmp" "$mine"\' EXIT',
 	...SPLIT_AUTHORIZED_KEYS,
 	'if [ ! -s "$mine" ]; then echo neod-key:absent; exit 0; fi',
@@ -112,6 +124,9 @@ function checkedKey(line: string, comment: string): string {
 		throw new NeoError("INVALID", "The key cannot be used");
 	return `${type} ${blob}`;
 }
+
+const linkedFile = (user: string, name: string): string =>
+	`authorized_keys of ${user} on ${name} is a link to another file. neod did not change it.`;
 
 /**
  * Logs in once with the password and puts neod's key into the account's `authorized_keys`. A second password prompt means the
@@ -166,6 +181,11 @@ export async function installServerKey(
 		});
 		const { code, text, sawPrompt, rejected } = run;
 		if (code === 0 && text.includes("neod-key:ok")) return;
+		if (code === 0 && text.includes("neod-key:link"))
+			throw new NeoError(
+				"CONFLICT",
+				`${linkedFile(place.user, name)} Add neod's key to that file yourself (Servers › ${name} › Sign-in).`,
+			);
 		if (rejected) throw new NeoError("INVALID", "Wrong user or password");
 		const failure = classifyServerFailure(text, {
 			dest: place,
@@ -325,7 +345,12 @@ export async function removeServerKey(
 	if (!KEY_COMMENT.test(comment))
 		throw new NeoError("INVALID", "The key cannot be used");
 	const result = await keyedCommand(ep, KEY_REMOVE_SCRIPT, [comment], deps);
-	const answer = /^neod-key:(removed|absent)$/m.exec(result.stdout)?.[1];
+	const answer = /^neod-key:(removed|absent|link)$/m.exec(result.stdout)?.[1];
+	if (result.code === 0 && answer === "link")
+		throw new NeoError(
+			"CONFLICT",
+			`${linkedFile(ep.user, ep.address)} Remove the line that ends in ${comment} from that file yourself.`,
+		);
 	if (result.code !== 0 || !answer)
 		throw new RemoteError("failed", "the key could not be removed", "dest");
 	return answer as "removed" | "absent";
