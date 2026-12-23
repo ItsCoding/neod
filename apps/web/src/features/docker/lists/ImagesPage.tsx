@@ -86,7 +86,8 @@ export function ImagesPage() {
 		search.pull ? { ref: "", box: "local" } : null,
 	);
 	const filterBox = boxFilter === "all" ? "local" : boxFilter;
-	const [pruning, setPruning] = useState(false);
+	/** What could be pruned when the prune dialog was opened. */
+	const [pruning, setPruning] = useState<ImageInfo[] | null>(null);
 	const [creating, setCreating] = useState(Boolean(search.dockerfile));
 	const go = useGo();
 	const projects = useImageProjects().data ?? [];
@@ -374,7 +375,7 @@ export function ImagesPage() {
 							size="sm"
 							icon="trash"
 							disabled={!prunable.some(unusedOf)}
-							onClick={() => setPruning(true)}
+							onClick={() => setPruning(prunable)}
 						>
 							Prune unused
 						</Button>
@@ -589,9 +590,10 @@ export function ImagesPage() {
 			) : null}
 			{pruning ? (
 				<PruneDialog
-					images={prunable}
+					opened={pruning}
+					images={all.filter(inFilter)}
 					boxes={boxes}
-					onClose={() => setPruning(false)}
+					onClose={() => setPruning(null)}
 				/>
 			) : null}
 			{updating ? (

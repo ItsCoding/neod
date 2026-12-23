@@ -16,10 +16,12 @@ import { useToast } from "@/components/ui/toast";
 import { useBackUpNow } from "@/features/docker/back-up-now";
 import {
 	awayReason,
+	BoxConfirmDialog,
 	boxName,
 	boxOf,
 	DockerBoxFilter,
 	DockerBoxNotes,
+	held,
 	isApp,
 	onItsBox,
 	useBoxFilter,
@@ -124,7 +126,11 @@ export function VolumesPage() {
 	const [creating, setCreating] = useState(false);
 	const [browsing, setBrowsing] = useState<string | null>(null);
 	const [deleting, setDeleting] = useState<DockerVolume | null>(null);
-	const [pruning, setPruning] = useState(false);
+	/** What the prune dialog was opened with, and whether there was a second box then. */
+	const [pruning, setPruning] = useState<{
+		list: DockerVolume[];
+		multi: boolean;
+	} | null>(null);
 
 	const all = volumes.data ?? [];
 	const q = query.trim().toLowerCase();
@@ -200,10 +206,13 @@ export function VolumesPage() {
 					cached?.filter((v) => !gone.some((g) => keyOf(g) === keyOf(v))),
 			);
 		void queryClient.invalidateQueries({ queryKey: volumesKey });
-		if (failed.length)
+		if (failed.length) {
+			// the dialog stays for another try, with what is left to delete
+			setPruning((open) => open && { ...open, list: failed.map((f) => f.v) });
 			throw new Error(
 				`${gone.length} of ${list.length} deleted. Could not delete ${failed.map((f) => `${named(f.v)} (${messageOf(f.reason, "The host refused.")})`).join(", ")}.`,
 			);
+		}
 		const [only] = list;
 		toast(
 			list.length === 1 && only
@@ -297,6 +306,13 @@ export function VolumesPage() {
 
 	const unused = all.filter((v) => !v.inUse);
 	const prunable = prunableVolumes(all).filter((v) => inFilter(v) && !away(v));
+	// the dialog deletes what it showed; with one box it follows the list, as before
+	const prunableNow = new Map(prunable.map((v) => [keyOf(v), v]));
+	const toPrune = !pruning
+		? null
+		: pruning.multi
+			? held(pruning.list, (v) => prunableNow.get(keyOf(v)), boxes, named)
+			: { list: prunable, why: undefined };
 	const backedUp = all.filter((v) => v.backup?.enabled);
 	const total = all.reduce((n, v) => n + (v.sizeBytes ?? 0), 0);
 	// the sizes of a box that is away, or that has not answered for them, are not known
@@ -314,7 +330,6 @@ export function VolumesPage() {
 			: boxes.boxes.length === 2
 				? "on both boxes"
 				: "on all boxes";
-	const prunableSize = prunable.reduce((n, v) => n + (v.sizeBytes ?? 0), 0);
 	// volumes are made on this server; with the filter on another box the new one would not show
 	const noCreate =
 		boxFilter === "all" || boxFilter === "local"
@@ -382,7 +397,7 @@ export function VolumesPage() {
 								? "Nothing to prune: every volume is in use or belongs to a stack."
 								: undefined
 						}
-						onClick={() => setPruning(true)}
+						onClick={() => setPruning({ list: prunable, multi: boxes.multi })}
 					>
 						Prune unused
 					</Button>
@@ -555,16 +570,17 @@ export function VolumesPage() {
 					onConfirm={() => removeVolume.mutateAsync(deleting)}
 				/>
 			) : null}
-			{pruning ? (
-				<ConfirmDialog
+			{toPrune ? (
+				<BoxConfirmDialog
 					open
-					onOpenChange={(open) => !open && setPruning(false)}
+					onOpenChange={(open) => !open && setPruning(null)}
+					why={toPrune.why}
 					title="Delete unused volumes?"
-					confirmLabel={`Delete ${prunable.length} volume${prunable.length === 1 ? "" : "s"}`}
+					confirmLabel={`Delete ${toPrune.list.length} volume${toPrune.list.length === 1 ? "" : "s"}`}
 					confirmText="prune"
 					danger
-					message={`${prunable.map(named).join(", ")} ${prunable.length === 1 ? "is" : "are"} not used by any container and ${prunable.length === 1 ? "does" : "do"} not belong to a stack. Volumes of stacks are never deleted here, even when the stack is stopped. ${prunable.length === 1 ? "This volume and its data" : "These volumes and their data"} (${prunable.some(sizeUnknown) ? "size not known" : formatVolumeSize(prunableSize)}) will be deleted for good.`}
-					onConfirm={() => prune(prunable)}
+					message={`${toPrune.list.map(named).join(", ")} ${toPrune.list.length === 1 ? "is" : "are"} not used by any container and ${toPrune.list.length === 1 ? "does" : "do"} not belong to a stack. Volumes of stacks are never deleted here, even when the stack is stopped. ${toPrune.list.length === 1 ? "This volume and its data" : "These volumes and their data"} (${toPrune.list.some(sizeUnknown) ? "size not known" : formatVolumeSize(toPrune.list.reduce((n, v) => n + (v.sizeBytes ?? 0), 0))}) will be deleted for good.`}
+					onConfirm={() => prune(toPrune.list)}
 				/>
 			) : null}
 		</>

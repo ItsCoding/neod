@@ -627,3 +627,112 @@ describe("a volume of another box whose size is not known", () => {
 		);
 	});
 });
+
+/** The page opened while box-2 is away. */
+function awayAtFirst() {
+	mocks.boxesList.mockResolvedValue([LOCAL, OFFLINE_SECOND]);
+	mocks.containers.mockResolvedValue(away(CONTAINERS));
+	mocks.images.mockResolvedValue(away(IMAGES));
+	mocks.volumes.mockResolvedValue(away(VOLUMES));
+}
+const isOff = (el: HTMLElement) => el.hasAttribute("disabled");
+
+describe("a prune dialog and a box that comes or goes", () => {
+	it("does not take in a box that comes back: volumes", async () => {
+		awayAtFirst();
+		const queryClient = renderPage(<VolumesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await userEvent.click(screen.getByRole("button", { name: "Prune unused" }));
+		const dialog = await screen.findByRole("dialog");
+		await userEvent.type(within(dialog).getByRole("textbox"), "prune");
+		await secondBox(queryClient, "online");
+		expect(dialog.textContent).not.toContain("box-2");
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Delete 1 volume" }),
+		);
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(mocks.volumeRemove.mock.calls.map((c) => c[0])).toEqual([
+			{ name: "cache", confirm: "cache" },
+		]);
+	});
+
+	it("deletes nothing while a box it showed is away: volumes", async () => {
+		const queryClient = renderPage(<VolumesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await userEvent.click(screen.getByRole("button", { name: "Prune unused" }));
+		const dialog = await screen.findByRole("dialog");
+		await userEvent.type(within(dialog).getByRole("textbox"), "prune");
+		await secondBox(queryClient, "offline");
+		const confirm = () =>
+			within(dialog).getByRole("button", { name: "Delete 2 volumes" });
+		await waitFor(() => expect(isOff(confirm())).toBe(true));
+		expect(dialog.textContent).toContain("cache on box-2");
+		expect(dialog.textContent).toContain("box-2 is offline. Nothing is done.");
+		await userEvent.click(confirm());
+		expect(mocks.volumeRemove).not.toHaveBeenCalled();
+		await secondBox(queryClient, "online");
+		await waitFor(() => expect(isOff(confirm())).toBe(false));
+		await userEvent.click(confirm());
+		await waitFor(() => expect(mocks.volumeRemove).toHaveBeenCalledTimes(2));
+	});
+
+	it("tries again with what could not be deleted only", async () => {
+		mocks.volumeRemove.mockImplementation(async ({ box }: { box?: string }) => {
+			if (box) throw new Error("volume is in use");
+			return { ok: true };
+		});
+		renderPage(<VolumesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await userEvent.click(screen.getByRole("button", { name: "Prune unused" }));
+		const dialog = await screen.findByRole("dialog");
+		await userEvent.type(within(dialog).getByRole("textbox"), "prune");
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Delete 2 volumes" }),
+		);
+		await within(dialog).findByText(/1 of 2 deleted/);
+		mocks.volumeRemove.mockClear();
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Delete 1 volume" }),
+		);
+		await waitFor(() =>
+			expect(mocks.volumeRemove.mock.calls.map((c) => c[0])).toEqual([
+				{ name: "cache", confirm: "cache", box: SECOND.id },
+			]),
+		);
+	});
+
+	it("does not take in a box that comes back: images", async () => {
+		awayAtFirst();
+		const queryClient = renderPage(<ImagesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await userEvent.click(screen.getByRole("button", { name: "Prune unused" }));
+		const dialog = await screen.findByRole("dialog");
+		await secondBox(queryClient, "online");
+		expect(within(dialog).queryByText("box-2")).toBeNull();
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Prune 1 image" }),
+		);
+		await within(dialog).findByText(/freed/);
+		expect(mocks.imagePrune.mock.calls.map((c) => c[0])).toEqual([
+			{ all: true },
+		]);
+	});
+
+	it("prunes nothing while a box it showed is away: images", async () => {
+		const queryClient = renderPage(<ImagesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await userEvent.click(screen.getByRole("button", { name: "Prune unused" }));
+		const dialog = await screen.findByRole("dialog");
+		await secondBox(queryClient, "offline");
+		const confirm = () =>
+			within(dialog).getByRole("button", { name: "Prune 2 images" });
+		await waitFor(() => expect(isOff(confirm())).toBe(true));
+		expect(dialog.textContent).toContain(
+			"box-2 is offline. Nothing is pruned.",
+		);
+		await userEvent.click(confirm());
+		expect(mocks.imagePrune).not.toHaveBeenCalled();
+		await secondBox(queryClient, "online");
+		await waitFor(() => expect(isOff(confirm())).toBe(false));
+	});
+});

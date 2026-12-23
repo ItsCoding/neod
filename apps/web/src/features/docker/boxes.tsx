@@ -1,9 +1,10 @@
 import type { BoxView, DockerLeftOut } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { type ComponentProps, useState } from "react";
 import "@/components/box-chip.css";
 import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
+import { ConfirmDialog } from "@/components/ui/dialog";
 import { AwayBoxes, BoxFilter } from "@/features/machines/MachineBox";
 import type { MachineBoxes } from "@/features/machines/useMachineBoxes";
 import { whyNot } from "@/features/settings/boxes/labels";
@@ -49,6 +50,68 @@ export function awayReason(
 	return entry.offline
 		? `${boxName(entry, boxes)} did not answer. This is what it said last.`
 		: undefined;
+}
+
+/**
+ * What a confirmation is about: what it showed when it was opened. An entry of another box stays in it whatever becomes of
+ * it; one of this server that is gone drops out, and the server refuses what it will not do. `why` says that nothing can
+ * be done now: the box of one of them is away, or an entry of another box is not there as it was.
+ */
+export function held<T extends OnBox>(
+	opened: readonly T[],
+	now: (entry: T) => T | undefined,
+	boxes: MachineBoxes,
+	name: (entry: T) => string,
+): { list: T[]; why?: string } {
+	const list = opened.filter((entry) => elsewhere(entry) || now(entry));
+	for (const entry of list) {
+		if (!elsewhere(entry)) continue;
+		const current = now(entry);
+		const why =
+			awayReason(current ?? entry, boxes) ??
+			(current ? undefined : `${name(entry)} changed since this was opened.`);
+		if (why) return { list, why };
+	}
+	return { list };
+}
+
+/** A confirmation about entries a box may take away: with `why` it says so and does nothing. */
+export function BoxConfirmDialog({
+	why,
+	message,
+	onConfirm,
+	...props
+}: ComponentProps<typeof ConfirmDialog> & { why?: string | undefined }) {
+	// the call itself changes the lists under the dialog: that is no reason to show
+	const [running, setRunning] = useState(false);
+	const reason = running ? undefined : why;
+	return (
+		<ConfirmDialog
+			{...props}
+			confirmDisabled={Boolean(reason)}
+			message={
+				reason ? (
+					<>
+						{message}
+						<strong role="alert" style={{ display: "block", marginTop: 8 }}>
+							{reason} Nothing is done.
+						</strong>
+					</>
+				) : (
+					message
+				)
+			}
+			onConfirm={async () => {
+				setRunning(true);
+				try {
+					await onConfirm();
+				} catch (error) {
+					setRunning(false);
+					throw error;
+				}
+			}}
+		/>
+	);
 }
 
 /** The filter by box of a list page: the chosen box while it exists, else "all". */

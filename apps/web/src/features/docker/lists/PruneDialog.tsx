@@ -6,7 +6,13 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Radio } from "@/components/ui/fields";
 import { Tile } from "@/components/ui/table";
-import { boxName, boxOf, keyOf, onItsBox } from "@/features/docker/boxes";
+import {
+	awayReason,
+	boxName,
+	boxOf,
+	keyOf,
+	onItsBox,
+} from "@/features/docker/boxes";
 import { formatSize } from "@/features/docker/format";
 import { imagesKey } from "@/features/docker/queries";
 import { messageOf } from "@/features/docker/useStacks";
@@ -19,19 +25,40 @@ const nameOf = (i: ImageInfo) =>
 
 /** Prune: images nobody references (`dangling`: no name at all) or every image no container uses. */
 export function PruneDialog({
+	opened,
 	images,
 	boxes,
 	onClose,
 }: {
-	/** What the list shows and can be pruned now: each box of them is pruned by its own call. */
+	/** What could be pruned when the dialog was opened: it says which boxes the prune is about. */
+	opened: ImageInfo[];
+	/** What the list shows now, of a box that is away too: each box is pruned by its own call. */
 	images: ImageInfo[];
 	boxes?: MachineBoxes;
 	onClose: () => void;
 }) {
 	const queryClient = useQueryClient();
-	const unused = images.filter(
-		(i) => i.usedBy.length === 0 && i.containers === 0,
-	);
+	const isUnused = (i: ImageInfo) =>
+		i.usedBy.length === 0 && i.containers === 0;
+	// the boxes the dialog showed something of: no other one joins, and none of these drops out
+	const showed = [...new Set(opened.filter(isUnused).map(boxOf))];
+	/** Why one of them cannot be pruned now. */
+	const lost = new Map<string, string>();
+	for (const box of showed) {
+		if (box === "local" || !boxes) continue;
+		const current = images.find((i) => boxOf(i) === box);
+		const reason =
+			awayReason(current ?? { box }, boxes) ??
+			(current
+				? undefined
+				: `The images of ${boxName({ box }, boxes)} changed since this was opened.`);
+		if (reason) lost.set(box, reason);
+	}
+	const unused = showed
+		.flatMap((box) =>
+			(lost.has(box) ? opened : images).filter((i) => boxOf(i) === box),
+		)
+		.filter(isUnused);
 	const dangling = unused.filter((i) => !i.repo);
 	const [all, setAll] = useState(true);
 	const [busy, setBusy] = useState(false);
@@ -42,8 +69,10 @@ export function PruneDialog({
 	} | null>(null);
 	const list = all ? unused : dangling;
 	const size = list.reduce((n, i) => n + i.sizeBytes, 0);
+	const why = list.map((i) => lost.get(boxOf(i))).find(Boolean);
 
 	const run = async () => {
+		if (why) return;
 		setBusy(true);
 		setError(undefined);
 		const total = { reclaimedBytes: 0, removed: [] as string[] };
@@ -90,7 +119,7 @@ export function PruneDialog({
 							variant="danger"
 							icon="trash"
 							loading={busy}
-							disabled={busy || list.length === 0}
+							disabled={busy || list.length === 0 || Boolean(why)}
 							onClick={() => void run()}
 						>
 							Prune {list.length} image{list.length === 1 ? "" : "s"}
@@ -156,6 +185,9 @@ export function PruneDialog({
 						</div>
 					</>
 				)}
+				{why && !busy && !result ? (
+					<Banner kind="warn">{why} Nothing is pruned.</Banner>
+				) : null}
 				{error ? (
 					<Banner kind="error" title="Could not prune">
 						{error}
