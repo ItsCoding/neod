@@ -2,6 +2,7 @@ import {
 	type HelperClient,
 	type HostDrivers,
 	helperOn,
+	UNREADABLE_TEXT,
 	type VmDriver,
 	vmOn,
 } from "@neo/host";
@@ -94,7 +95,8 @@ export const AWAY_WAIT: AwayWait = {
 
 /**
  * Runs `fn` again while the box answers UNAVAILABLE (the job's connection reconnects by itself), until `wait.maxMs` is over. Any other
- * error is the caller's at once. The last error is thrown when the box did not come back.
+ * error is the caller's at once, and so is the refusal that a machine of the box cannot be read (that is not the connection: waiting
+ * does not mend it, and every retry costs the wait). The last error is thrown when the box did not come back.
  */
 export async function whileAway<T>(
 	fn: () => Promise<T>,
@@ -108,6 +110,7 @@ export async function whileAway<T>(
 		} catch (error) {
 			if (
 				!(error instanceof NeoError && error.code === "UNAVAILABLE") ||
+				error.message.includes(UNREADABLE_TEXT) ||
 				now() >= until
 			)
 				throw error;

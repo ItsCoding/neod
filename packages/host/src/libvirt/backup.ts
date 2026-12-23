@@ -22,6 +22,16 @@ export function backupVolumeName(id: string, target: string): string {
 }
 
 /**
+ * Whether a volume name is the scratch copy of a backup (`backupVolumeName`: the job id of 12 characters and the guest device). Only a
+ * name of exactly this form counts; nothing a machine's guest or a person typed into a name is taken for one by a looser match.
+ */
+export function isScratchVolume(name: string): boolean {
+	return /^neo-backup-[a-z0-9]{12}-(?:vd|sd|nvme)[a-z0-9]{1,4}\.qcow2$/.test(
+		name,
+	);
+}
+
+/**
  * The `backup-begin` XML (push mode): this disk goes to the scratch file as qcow2, every other disk and CD drive of
  * the machine is left out. `others` are guest device names (checked by the caller).
  */

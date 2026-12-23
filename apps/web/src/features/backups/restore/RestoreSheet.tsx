@@ -10,7 +10,11 @@ import { NavLink } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
+import { mayOpen } from "@/features/access/model";
+import { useAccess } from "@/features/access/useAccess";
+import { addedBoxes, useBoxes } from "@/features/settings/boxes/queries";
 import { errorText } from "@/features/settings/format";
+import { useFeatures } from "@/lib/features";
 import { trpcClient } from "@/lib/trpc";
 import { useWatchJob } from "@/lib/use-watch-job";
 import {
@@ -61,6 +65,7 @@ function useMachineFacts(item: BackupItemView): MachineFacts | undefined {
 	});
 	if (!detail.data) return undefined;
 	return {
+		box: detail.data.box,
 		name: detail.data.name,
 		state: detail.data.state,
 		snapshotCount: detail.data.snapshotCount,
@@ -317,6 +322,16 @@ export function RestoreSheet({
 	const update = (patch: Partial<RestoreDraft>) =>
 		setDraft((d) => ({ ...d, ...patch }));
 	const overBlock = isMachine(item) ? overBlocker(machine) : null;
+	// The boxes are Settings' to show: asked only where this network may open Settings (a hidden app refuses the read, and that is audited).
+	const featureOn = useFeatures()?.includes("settings") === true;
+	const levels = useAccess()?.levels;
+	const boxes = useBoxes({
+		enabled: isMachine(item) && featureOn && mayOpen(levels, "settings"),
+	});
+	const otherBoxes = addedBoxes(boxes.data).map((b) => ({
+		id: b.id,
+		name: b.name,
+	}));
 	const ctx: RestoreContext = {
 		points: points.data ?? [],
 		pointsPending: points.isPending,
@@ -326,6 +341,7 @@ export function RestoreSheet({
 		blocker,
 		overBlock,
 		pools: VM_DISK_POOLS,
+		boxes: otherBoxes,
 		zone,
 		paths: initial.paths ?? [],
 	};
