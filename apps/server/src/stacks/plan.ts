@@ -53,7 +53,7 @@ import {
 	readNeoMounts,
 } from "./mounts.js";
 import { buildOverride } from "./override.js";
-import { pinsOf } from "./revisions.js";
+import { pinsNamedBy, pinsOf } from "./revisions.js";
 import {
 	acknowledgeable,
 	approvalToken,
@@ -482,6 +482,15 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		})),
 	);
 	if (nasDown) throw new NeoError("CONFLICT", nasDown);
+	let pins = p.trigger === "rollback" ? pinsOf(revision.images) : {};
+	if (box) {
+		// the image names of that revision are what the box said it ran
+		const named = pinsNamedBy(pins, model.services);
+		for (const service of Object.keys(pins))
+			if (!(service in named))
+				log(`The image of ${service} is not held at the version it had then`);
+		pins = named;
+	}
 	const built = buildOverride({
 		model,
 		stackId: row.id,
@@ -500,7 +509,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		limits: row.limits,
 		mounts: neoMounts,
 		home: p.home?.folder ?? null,
-		pins: p.trigger === "rollback" ? pinsOf(revision.images) : {},
+		pins,
 	});
 	const bad = built.issues.find((i) => i.severity === "error");
 	if (bad) throw new NeoError("INVALID", bad.message);
