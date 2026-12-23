@@ -12,6 +12,7 @@ import {
 	FIRMWARE_CHANGED,
 	type FirmwareFile,
 	type FirmwareFingerprint,
+	type HelperArgs,
 	type MachineDetail,
 	NeoError,
 } from "@neo/shared";
@@ -19,6 +20,7 @@ import { isStagedNvram, NEW_SUFFIX } from "../helper/firmware.js";
 import { fingerprintAfter, fingerprintOf } from "../jobs/firmware-pending.js";
 import { type AwayWait, goneIsDone, whileAway } from "../jobs/kinds/on-box.js";
 import { volumePicture, volumeSeen } from "../jobs/leftovers.js";
+import { keepFirmware, keptText } from "./firmware-kept.js";
 import { type FirstBox, sayCopy, sayOriginal, whatOf } from "./move-says.js";
 import type { FirmwareKind, OriginalRow, OriginalStore } from "./originals.js";
 
@@ -179,6 +181,8 @@ export const hasFirmware = (f: FirmwareState): boolean =>
 //   revert         cut off: run `revert` again (a file it put back holds the state from before, `was`).
 //
 // The row of the original owns what a commit keeps: it is closed (`kept`) only after `settle`, and removed only after `revert`.
+// No step destroys a file: what it removes or replaces the helper copies aside first (`helper/firmware-aside.ts`), and a deletion of
+// the copy by libvirt asks for that copy before it (`keepBeforeDelete`).
 //
 // The target may hold files of the machine before the move: a deleted original leaves its own in libvirt's folders, and no operation of
 // the helper removes them. The job writes down what they hold (`firmwareBefore` of the row) before it stages: the commit replaces exactly
@@ -265,6 +269,33 @@ const nothingStaged = (error: unknown): boolean =>
 	error.code === "NOT_FOUND" &&
 	/Nothing is staged/.test(error.message);
 
+/** One write step on a side's firmware files, said in the log when the helper set older files aside. */
+async function writeFirmware(
+	env: MoveEnv,
+	side: MoveSide,
+	args: HelperArgs<"vm.firmware.write">,
+): Promise<void> {
+	const done = await onSide(env, side, () =>
+		side.helper.call("vm.firmware.write", args),
+	);
+	if (done.kept) env.log(keptText(args.name, side.label, done.kept));
+}
+
+/**
+ * Before the copy on the target is deleted with its files: the helper copies them aside. Throws when it cannot, and then nothing is
+ * deleted. `names`: the move's name and the one the box knows the machine by now.
+ */
+async function keepBeforeDelete(
+	env: MoveEnv,
+	row: Pick<OriginalRow, "name" | "uuid">,
+	now: string,
+): Promise<void> {
+	const kept = await onSide(env, env.to, () =>
+		keepFirmware(env.to.helper, row.uuid, [row.name, now]),
+	);
+	if (kept) env.log(keptText(row.name, env.to.label, kept));
+}
+
 export async function stageFirmware(
 	env: MoveEnv,
 	side: MoveSide,
@@ -273,15 +304,13 @@ export async function stageFirmware(
 	state: FirmwareState,
 ): Promise<void> {
 	if (!hasFirmware(state)) return;
-	await onSide(env, side, () =>
-		side.helper.call("vm.firmware.write", {
-			name,
-			uuid,
-			step: "stage",
-			...(state.nvram !== null ? { nvram: state.nvram } : {}),
-			...(state.tpm && state.tpm.length > 0 ? { tpm: state.tpm } : {}),
-		}),
-	);
+	await writeFirmware(env, side, {
+		name,
+		uuid,
+		step: "stage",
+		...(state.nvram !== null ? { nvram: state.nvram } : {}),
+		...(state.tpm && state.tpm.length > 0 ? { tpm: state.tpm } : {}),
+	});
 }
 
 /**
@@ -320,9 +349,7 @@ export async function settleFirmware(
 	name: string,
 	uuid: string,
 ): Promise<void> {
-	await onSide(env, side, () =>
-		side.helper.call("vm.firmware.write", { name, uuid, step: "settle" }),
-	);
+	await writeFirmware(env, side, { name, uuid, step: "settle" });
 }
 
 /**
@@ -334,13 +361,11 @@ export async function tidyFirmware(
 	env: MoveEnv,
 	row: Pick<OriginalRow, "name" | "uuid">,
 ): Promise<void> {
-	await onSide(env, env.to, () =>
-		env.to.helper.call("vm.firmware.write", {
-			name: row.name,
-			uuid: row.uuid,
-			step: "discard",
-		}),
-	);
+	await writeFirmware(env, env.to, {
+		name: row.name,
+		uuid: row.uuid,
+		step: "discard",
+	});
 	await settleFirmware(env, env.to, row.name, row.uuid);
 }
 
@@ -352,14 +377,12 @@ export async function revertFirmware(
 	uuid: string,
 	check?: { expect: FirmwareFingerprint; was: FirmwareFingerprint },
 ): Promise<void> {
-	await onSide(env, side, () =>
-		side.helper.call("vm.firmware.write", {
-			name,
-			uuid,
-			step: "revert",
-			...(check ? { expect: check.expect, was: check.was } : {}),
-		}),
-	);
+	await writeFirmware(env, side, {
+		name,
+		uuid,
+		step: "revert",
+		...(check ? { expect: check.expect, was: check.was } : {}),
+	});
 }
 
 // ---- the last copy ----
@@ -569,22 +592,34 @@ export async function noteKeptOriginal(
 	const replaced = !sameFingerprint(original, facts.original);
 	env.originals.setFacts(row.uuid, {
 		original,
-		...(replaced && (await stagedMayWait(env, row)) ? { waiting: true } : {}),
+		...(replaced ? { waiting: true } : {}),
 	});
 }
 
-/** Whether staged files of the move wait on the target; a box that cannot say counts as having them. */
-async function stagedMayWait(
+/**
+ * The kinds "Go back" would be refused for later (`onlyOnTarget`), for the choices of "Settle this move" to say whether going back is
+ * possible. `takesOver`: the choice takes what the first box holds now for the original's (`noteKeptOriginal`), so only a file that
+ * is missing, empty or was found lost stands against it.
+ */
+export async function goBackRefused(
 	env: MoveEnv,
 	row: Pick<OriginalRow, "name" | "uuid">,
-): Promise<boolean> {
-	try {
-		const staged = stagedOn((await readTarget(env, row)).skipped, row.uuid);
-		return staged.tpm || staged.nvram;
-	} catch (error) {
-		if (await noAnswer(env.to, row.name, error)) throw error;
-		return true;
-	}
+	takesOver: boolean,
+): Promise<FirmwareKind[]> {
+	const facts = env.originals.facts(row.uuid);
+	const copied = facts?.original;
+	if (!copied) return [];
+	const read = await readOriginal(env, row);
+	const own = read ? fingerprintOf(read) : {};
+	return (["tpm", "nvram"] as const).filter((kind) => {
+		if (keysOf(copied, kind).length === 0) return false;
+		if (!takesOver)
+			return differences(env, row.uuid, own, kind, false) !== null;
+		const changed =
+			keysOf(copied, kind).some((key) => own[key] !== copied[key]) ||
+			keysOf(own, kind).some((key) => copied[key] === undefined);
+		return missing(copied, own, kind) || (facts.lost.includes(kind) && changed);
+	});
 }
 
 /**
@@ -632,8 +667,11 @@ export interface OnlyThere extends FirstBox {
 export async function onlyOnTarget(
 	env: MoveEnv,
 	row: OriginalRow,
-	/** `note: false` for a look that must write nothing. */
-	opts: { stagedOnly?: boolean; note?: boolean } = {},
+	/**
+	 * `note: false` for a look that must write nothing. `takenOver`: for going back, where what the owner took for the original's with
+	 * "keep the one on box 2" counts as the original's; nothing is destroyed by it, the copy's files are kept aside.
+	 */
+	opts: { stagedOnly?: boolean; note?: boolean; takenOver?: boolean } = {},
 ): Promise<OnlyThere | null> {
 	const there = await readTarget(env, row).catch(async (error: unknown) => {
 		if (await noAnswer(env.to, row.name, error)) throw error;
@@ -663,27 +701,38 @@ export async function onlyOnTarget(
 	const read = await readOriginal(env, row);
 	const own = read ? fingerprintOf(read) : {};
 	const defined = (await machineThere(env, env.from, row)) !== null;
-	// Staged files that wait since before the note of the original was replaced are not what it says now (`noteKeptOriginal`): the
-	// first box's files matching the note says nothing about them.
-	const waiting = env.originals.facts(row.uuid)?.waiting === true;
+	// What waits or is in place on the target since before the note of the original was replaced is not what it says now
+	// (`noteKeptOriginal`): the first box's files matching the note says nothing about it.
+	const waiting =
+		!opts.takenOver && env.originals.facts(row.uuid)?.waiting === true;
+	const apart = (kind: FirmwareKind) =>
+		staged[kind] ||
+		keysOf(live, kind).some(
+			(key) => live[key] !== own[key] && live[key] !== row.firmwareBefore[key],
+		);
 	const found = kinds.flatMap((kind) => {
-		const said =
-			differences(env, row.uuid, own, kind, defined) ??
-			(waiting && staged[kind]
-				? [`what was moved still waits on ${env.to.label}`]
-				: null);
-		return said ? [{ kind, said }] : [];
+		const said = differences(env, row.uuid, own, kind, defined);
+		if (said) return [{ kind, said, compared: true }];
+		return waiting && apart(kind)
+			? [{ kind, said: [] as string[], compared: false }]
+			: [];
 	});
 	if (found.length === 0) return null;
 	const only = found.map((f) => f.kind);
-	if (opts.note !== false) noteFirst(env, row.uuid, read && own, only, defined);
+	// only what was compared with the note says anything about the first box's files
+	const lacked = found.filter((f) => f.compared).map((f) => f.kind);
+	if (opts.note !== false)
+		noteFirst(env, row.uuid, read && own, lacked, defined);
 	const facts = env.originals.facts(row.uuid);
-	const said = found.flatMap((f) => f.said);
+	const said = [...new Set(found.flatMap((f) => f.said))];
+	const verb = only.includes("nvram") ? "were" : "was";
 	return {
 		kinds: only,
-		says: read
-			? `no longer has the ${whatOf(only)} of ${row.name}${said.length > 0 ? ` that ${only.includes("nvram") ? "were" : "was"} moved (${clip(said)})` : ""}`
-			: `cannot read the ${whatOf(only)} of ${row.name}`,
+		says: !read
+			? `cannot read the ${whatOf(only)} of ${row.name}`
+			: lacked.length === 0
+				? `may not have the ${whatOf(only)} of ${row.name} that ${verb} moved (neod cannot tell whether what is on ${env.to.label} is what was moved)`
+				: `no longer has the ${whatOf(only)} of ${row.name}${said.length > 0 ? ` that ${verb} moved (${clip(said)})` : ""}`,
 		waiting: there !== null && only.some((kind) => staged[kind]),
 		read: read !== null,
 		gone: only.filter((kind) => facts?.gone.includes(kind)),
@@ -1264,7 +1313,7 @@ export async function undoMove(
 		if (over) {
 			await settleFirmware(env, env.to, row.name, row.uuid);
 			env.log(
-				`${row.name} runs on ${env.from.label} again with other files than were moved, so neod ends the move. What was copied of the UEFI and TPM files of ${row.name} stays on ${env.to.label} (in /var/lib/libvirt): the next move or restore of ${row.name} to that box removes it, and so does deleting it there`,
+				`${row.name} runs on ${env.from.label} again with other files than were moved, so neod ends the move. What was copied of the UEFI and TPM files of ${row.name} stays on ${env.to.label} (in /var/lib/libvirt): a move or restore of ${row.name} to that box keeps it aside there instead of deleting it`,
 			);
 		} else await revertFirmware(env, env.to, row.name, row.uuid, checks);
 	} catch (error) {
@@ -1295,6 +1344,7 @@ export async function undoMove(
 		// Deleting a machine takes its UEFI and TPM files with it. Files that were there before the move are not the copy's: then only its
 		// definition goes, and the disks the move made follow below.
 		const heldFiles = Object.keys(row.firmwareBefore).length > 0;
+		if (!heldFiles) await keepBeforeDelete(env, row, target.name);
 		await onSide(env, env.to, async () => {
 			if (heldFiles) await env.to.vm.retire(target.name);
 			else await env.to.vm.deleteMachine(target.name, { deleteDisks: true });
@@ -1472,7 +1522,10 @@ export async function goBack(
 		const blind = target !== null && (await targetBlind(env, row));
 		const both =
 			target !== null && (await machineThere(env, env.from, row)) !== null;
-		const only = target ? await onlyOnTarget(env, row) : null;
+		// (what the owner took over with "keep the one on box 2" is the original's: going back to it is what that choice said)
+		const only = target
+			? await onlyOnTarget(env, row, { takenOver: true })
+			: null;
 		const cannot = `${env.to.label} cannot read its own UEFI and TPM files of ${row.name}`;
 		if (only) {
 			const untold =
@@ -1484,7 +1537,7 @@ export async function goBack(
 				: both
 					? `${row.name} is defined on ${env.from.label} too: if it ran there since the move, settle it on Home first, then go back`
 					: only.waiting
-						? `What was copied waits on ${env.to.label} as files ending in .neo-new in /var/lib/libvirt: neod does not put them in place, and a move or a restore of ${row.name} to that box removes them`
+						? `What was copied waits on ${env.to.label} as files ending in .neo-new in /var/lib/libvirt: neod does not put them in place, and a move or a restore of ${row.name} to that box keeps them aside there`
 						: `To have it on ${env.from.label} with these files, delete the original and then move it there`;
 			throw new LastCopyError(
 				`${row.name} cannot go back: ${env.from.label} ${only.says}, and deleting the copy could delete the only one. Nothing was deleted, it stays on ${env.to.label}. ${way}${untold}`.slice(
@@ -1518,6 +1571,19 @@ export async function goBack(
 			target = await machineThere(env, env.to, row);
 		}
 		opts.signal?.throwIfAborted();
+		// Deleting the copy takes its UEFI and TPM files with it: they are kept aside first, and nothing is deleted when that fails
+		if (target)
+			await keepBeforeDelete(env, row, target.name).catch((error: unknown) => {
+				if (!(error instanceof NeoError) || error.code === "UNAVAILABLE")
+					throw error;
+				throw new NeoError(
+					error.code,
+					`${row.name} cannot go back: ${error.message}. Nothing was deleted, it stays on ${env.to.label}${wasRunning ? ", switched off" : ""}`.slice(
+						0,
+						500,
+					),
+				);
+			});
 		opts.beforeDelete?.();
 	} catch (error) {
 		// it keeps running where it is, and the move stays as it was

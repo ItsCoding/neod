@@ -764,7 +764,9 @@ describe("what the refusals say", () => {
 		m.dstHelper.state.set(m.uuid, TWO, MV);
 		const view = await goBackJob();
 		expect(view?.state).toBe("failed");
-		expect(view?.message).toMatch(/\.neo-new.*a move or a restore.*removes/);
+		expect(view?.message).toMatch(
+			/\.neo-new.*a move or a restore.*keeps them aside/,
+		);
 		expect(view?.message).not.toMatch(/then move it there/);
 	});
 

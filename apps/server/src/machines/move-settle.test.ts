@@ -137,7 +137,7 @@ describe("the three stuck states of the review, and what settling does about the
 		const done = await settle(deps);
 		// what was staged stays on box 2, and the answer says so
 		expect(done.message).toBe(
-			`${willOf(seen)} Copies of the UEFI or TPM files of mv-1 stay on box 2 and may be the only ones: the next restore or move of mv-1 to that box removes them, and so does deleting it there.`,
+			`${willOf(seen)} Copies of the UEFI or TPM files of mv-1 stay on box 2 and may be the only ones. neod does not delete them: a later move or restore of mv-1 to that box keeps them aside there (docs/second-box.md says how to put them back).`,
 		);
 		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
 		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();

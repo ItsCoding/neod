@@ -85,8 +85,11 @@ export class MoveRecovery {
 	private off: (() => void) | null = null;
 	private sweeping: Promise<void> | null = null;
 	private again = false;
-	/** Moves told on Home; `calm` ones get no button (a box that has not been away long). */
-	private readonly stuck = new Map<string, { why: string; calm?: boolean }>();
+	/** Moves told on Home; `calm` ones get no button (a box that has not been away long). `away`: a finished move whose box is offline. */
+	private readonly stuck = new Map<
+		string,
+		{ why: string; calm?: boolean; away?: boolean }
+	>();
 	/** Machines that two boxes define (by UUID), as the last pass saw them. */
 	private twins = new Map<string, Machine[]>();
 
@@ -166,9 +169,11 @@ export class MoveRecovery {
 					id: `machine-move:${uuid}`,
 					level: "warn" as const,
 					title:
-						row.state === "kept"
-							? `${row.name} was moved, and a box does not answer`
-							: `The move of ${row.name} is not finished`,
+						row.state !== "kept"
+							? `The move of ${row.name} is not finished`
+							: item.away
+								? `${row.name} was moved, and a box does not answer`
+								: `The choice for ${row.name} is not carried out`,
 					detail: item.why.slice(0, 500),
 					href: "/machines",
 					...(item.calm ? {} : { action: "settle-move" as const }),
@@ -246,8 +251,12 @@ export class MoveRecovery {
 							? `${names} does not answer. ${moved}; going back or deleting it needs both boxes. If a box is gone for good, settle the move`
 							: `${names} is offline. ${moved}; going back or deleting it waits until both boxes answer. Nothing needs doing; if the box stays away for a day, Home offers to settle the move`,
 						calm: !gone,
+						away: true,
 					});
-				} else this.stuck.delete(row.uuid);
+				}
+				// a choice that could not be carried out stays told, also while both boxes answer
+				else if (!this.d.originals.facts(row.uuid)?.chosen)
+					this.stuck.delete(row.uuid);
 				continue;
 			}
 			if (row.jobId && active.has(row.jobId)) continue;
@@ -381,11 +390,11 @@ export class MoveRecovery {
 					: [there.to, there.from];
 			if (kept && other) return this.onBoth(env, row);
 			if (kept) {
-				// The first box was chosen, but it lacks what waits on the other box. "Settle this move" says that in its answer, which
+				// The first box was chosen, but it lacks what is on the other box. "Settle this move" says that in its answer, which
 				// the owner never got: asked again, not ended here without a word.
 				const only =
 					chosen === row.fromBox && row.state !== "kept"
-						? await onlyOnTarget(env, row, { stagedOnly: true })
+						? await onlyOnTarget(env, row)
 						: null;
 				if (only)
 					throw new LastCopyError(

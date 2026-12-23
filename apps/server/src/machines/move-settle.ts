@@ -11,6 +11,7 @@ import {
 	defineOriginal,
 	finishMove,
 	firmwareChanged,
+	goBackRefused,
 	keepStaged,
 	type MoveEnv,
 	type MoveSide,
@@ -24,7 +25,8 @@ import {
 	tidyFirmware,
 	volumeExists,
 } from "./move-ops.js";
-import type { OriginalRow } from "./originals.js";
+import { whatOf } from "./move-says.js";
+import type { FirmwareKind, OriginalRow } from "./originals.js";
 
 // "Settle": the way out of a move that cannot finish by itself (the recovery refuses to guess, a box is gone for good), and of a machine
 // that is defined on two boxes at once. It deletes nothing. What is on each box is looked at first and told in plain words; what it may
@@ -120,6 +122,10 @@ async function look(
 }
 
 const list = (names: string[]) => names.join(", ");
+
+/** Why "Go back" is not offered later for a kept original that lacks what was moved (said where going back would be promised). */
+const noWayBack = (label: string, kinds: readonly FirmwareKind[]) =>
+	`you can delete it later, but not go back to it: ${label} no longer has the ${whatOf(kinds)} that ${kinds.includes("nvram") ? "were" : "was"} moved`;
 
 function sayBox(
 	label: string,
@@ -247,6 +253,9 @@ export async function planSettle(
 
 	// ---- defined on both boxes: the owner chooses ----
 	if (F && T && from.machine && to.machine) {
+		// dropping the first box's takes what it has for the original's: whether going back to it works is looked at, not promised
+		const refused =
+			row && complete(row, from) ? await goBackRefused(env, row, true) : [];
 		const keep = (
 			k: MoveSide,
 			d: MoveSide,
@@ -260,7 +269,7 @@ export async function planSettle(
 				? ""
 				: d.box === row.fromBox
 					? complete(row, from)
-						? ` The one on ${d.label} becomes the kept original of the move: you can go back to it or delete it later.`
+						? ` The one on ${d.label} becomes the kept original of the move: ${refused.length > 0 ? noWayBack(d.label, refused) : "you can go back to it or delete it later"}.`
 						: " The move is forgotten."
 					: " The move is forgotten.";
 			return {
@@ -307,12 +316,14 @@ export async function planSettle(
 			: "";
 
 	if (T) {
-		if (F === false && whole)
+		if (F === false && whole) {
+			const refused = await goBackRefused(env, row, false);
 			return one(
 				"keep-copy",
-				`The copy on ${env.to.label} is the machine. Settling closes the move: the original stays on ${env.from.label} as a kept original, and you can still go back to it or delete it. Nothing is deleted.`,
+				`The copy on ${env.to.label} is the machine. Settling closes the move: the original stays on ${env.from.label} as a kept original${refused.length > 0 ? `: ${noWayBack(env.from.label, refused)}` : ", and you can still go back to it or delete it"}. Nothing is deleted.`,
 				row.toBox,
 			);
+		}
 		return one(
 			"forget",
 			`The copy on ${env.to.label} is the machine. Settling forgets the move so that ${name} is no longer reserved on ${env.from.label}.${stay(env.from.label, originalDisks)}`,
@@ -383,15 +394,27 @@ export async function settleMove(
 		if (row && choice.keeps)
 			env.originals.setFacts(row.uuid, { chosen: choice.keeps });
 	};
+	// UEFI and TPM files in place on the box of the copy that the first box does not have are told too, not only staged ones. Looked at
+	// while the row is there, which knows what was moved.
+	let apart = false;
+	const lookApart = async () => {
+		if (row && choice.keeps !== row.toBox && row.toBox !== lost)
+			apart = await onlyOnTarget(quick(env), row, { note: false }).then(
+				(only) => only !== null,
+				() => false,
+			);
+	};
 	try {
 		if (choice.id === "define-original" && row) {
 			choose();
 			await noteBeforeDefine(env, row);
 			// A box that is only cut off may still run the copy: the next start of this box must not start the original beside it.
 			await defineOriginal(env, row, { autostart: lost === null });
+			await lookApart();
 			await carryOut(env, row, row.fromBox, lost);
 		} else if ((choice.id === "keep-copy" || choice.id === "forget") && row) {
 			choose();
+			await lookApart();
 			if (choice.keeps) await carryOut(env, row, choice.keeps, lost);
 			// (on neither box: there is no step that could be cut)
 			else await letGo(env, row, lost);
@@ -408,6 +431,7 @@ export async function settleMove(
 			if (row && drop.box === row.fromBox) await noteKeptOriginal(env, row);
 			choose();
 			await onSide(env, drop, () => drop.vm.retire(there.name));
+			await lookApart();
 			if (row) await carryOut(env, row, keepBox, lost);
 		}
 	} catch (error) {
@@ -416,9 +440,13 @@ export async function settleMove(
 	}
 	if (row) env.originals.dropNote(row.uuid);
 	// Files that were kept on purpose are told where the owner is looking.
-	if (row && row.toBox !== lost && (await stagedFilesStay(quick(env), row)))
+	if (
+		row &&
+		row.toBox !== lost &&
+		(apart || (await stagedFilesStay(quick(env), row)))
+	)
 		return {
-			message: `${choice.will} Copies of the UEFI or TPM files of ${row.name} stay on ${env.to.label} and may be the only ones: the next restore or move of ${row.name} to that box removes them, and so does deleting it there.`,
+			message: `${choice.will} Copies of the UEFI or TPM files of ${row.name} stay on ${env.to.label} and may be the only ones. neod does not delete them: a later move or restore of ${row.name} to that box keeps them aside there (docs/second-box.md says how to put them back).`,
 		};
 	return { message: choice.will };
 }
