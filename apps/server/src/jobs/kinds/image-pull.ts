@@ -1,10 +1,17 @@
-import { DockerImageRef, isLocalImageRef, NeoError } from "@neo/shared";
+import {
+	type BoxId,
+	DockerImageRef,
+	isLocalImageRef,
+	NeoError,
+} from "@neo/shared";
 import { z } from "zod";
 import { Registries } from "../../docker/registries.js";
 import { envJobDeps, type StackJobDeps } from "../../stacks/job-deps.js";
+import { ValueRedactor } from "../redact.js";
 import { defineJob, type JobContext } from "../service.js";
+import { boxesOf, JobBox } from "./on-box.js";
 
-export const ImagePullParams = z.object({ ref: DockerImageRef });
+export const ImagePullParams = z.object({ ref: DockerImageRef, box: JobBox });
 export type ImagePullParams = z.infer<typeof ImagePullParams>;
 
 export const ImageUpdateParams = z.object({
@@ -19,7 +26,7 @@ export type ImageUpdateParams = z.infer<typeof ImageUpdateParams>;
  * parameters, log and result never carry it.
  */
 async function pull(
-	ctx: JobContext<{ ref: string }>,
+	ctx: JobContext<{ ref: string; box?: BoxId | undefined }>,
 	deps: StackJobDeps,
 	opts: { localIsFine: boolean },
 ): Promise<{ ref: string; digest: string | null }> {
@@ -39,19 +46,38 @@ async function pull(
 	).credentialFor(ctx.params.ref);
 	ctx.step(0, "running");
 	ctx.progress(null, `Pulling ${ctx.params.ref}`);
-	const result = await ctx.host.docker.pullImage(ctx.params.ref, {
-		...(credential
-			? {
-					auth: {
-						host: credential.host,
-						username: credential.username,
-						password: credential.password,
-					},
-				}
-			: {}),
-		onLine: (line) => ctx.log(line),
-		signal: ctx.signal,
-	});
+	// another box is not trusted with what it says back: the login sent to it never comes back into the job's log
+	const secrets = new ValueRedactor();
+	if (credential)
+		secrets.learn([
+			credential.password,
+			Buffer.from(`${credential.username}:${credential.password}`).toString(
+				"base64",
+			),
+		]);
+	const box = ctx.params.box;
+	const docker =
+		box && box !== "local" ? ctx.host.dockers.on(box) : ctx.host.docker;
+	let result: { digest: string | null };
+	try {
+		result = await docker.pullImage(ctx.params.ref, {
+			...(credential
+				? {
+						auth: {
+							host: credential.host,
+							username: credential.username,
+							password: credential.password,
+						},
+					}
+				: {}),
+			onLine: (line) => ctx.log(secrets.apply(line)),
+			signal: ctx.signal,
+		});
+	} catch (error) {
+		if (error instanceof NeoError)
+			throw new NeoError(error.code, secrets.apply(error.message));
+		throw error;
+	}
 	ctx.step(0, "done");
 	return { ref: ctx.params.ref, digest: result.digest };
 }
@@ -62,6 +88,7 @@ export function createImagePullJob(getDeps: () => StackJobDeps) {
 		params: ImagePullParams,
 		steps: () => ["Pull"],
 		target: (p) => p.ref,
+		boxes: (p) => boxesOf(p),
 		run: (ctx) => pull(ctx, getDeps(), { localIsFine: false }),
 	});
 }

@@ -1,5 +1,5 @@
 import { StringDecoder } from "node:string_decoder";
-import { NeoError } from "@neo/shared";
+import { NeoError } from "@neo/shared/errors";
 import type { HostExec, SpawnStream } from "../ports.js";
 import { dockerEnv } from "./env.js";
 import { dockerError } from "./errors.js";

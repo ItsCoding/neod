@@ -1,10 +1,15 @@
-import type { IPty } from "@lydell/node-pty";
-import type { AttachOptions, PtyAttachment, RemoteSession } from "./ports.js";
+import type {
+	AttachOptions,
+	PtyAttachment,
+	RemoteSession,
+	ShellPty,
+} from "./ports.js";
 import { chunkOf, writePty } from "./pty.js";
 
-// Shells that live in this process, not in tmux (a shell in a container, a session on a saved server that has no tmux): one pty each,
-// its output kept for a tab that comes back, any number of attachments (one controls, the others watch). Detaching does not end a
-// shell; it ends when its program exits, when it is killed, or when this process stops.
+// Shells that live in this process, not in tmux (a shell in a container, here or on another box; a session on a saved server that
+// has no tmux): one pty each, its output kept for a tab that comes back, any number of attachments (one controls, the others watch).
+// Detaching does not end a shell; it ends when its program exits, when it is killed, or when this process stops.
+// A box's agent process loads this file (through `container-shell.ts`): keep its imports light.
 
 /** Output kept per shell: replayed to a new attachment and returned by `capture`. */
 const RING_BYTES = 256 * 1024;
@@ -21,7 +26,7 @@ const withoutClipboardWrites = (ring: Buffer): Buffer =>
 		: ring;
 
 interface Entry {
-	pty: IPty;
+	pty: ShellPty;
 	target: string;
 	paneCommand: string;
 	createdAt: number;
@@ -39,7 +44,7 @@ export interface InProcessShells {
 	start(
 		id: string,
 		target: string,
-		pty: IPty,
+		pty: ShellPty,
 		options?: { paneCommand?: string },
 	): void;
 	list(target: string): RemoteSession[];

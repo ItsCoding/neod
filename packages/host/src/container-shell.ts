@@ -1,5 +1,8 @@
 import { type IPty, spawn } from "@lydell/node-pty";
-import { ContainerId, NeoError, type TerminalTarget } from "@neo/shared";
+import type { TerminalTarget } from "@neo/shared";
+import { ContainerId } from "@neo/shared/docker";
+import { NeoError } from "@neo/shared/errors";
+import type { BoxedDocker } from "./box/boxed-docker.js";
 import { dockerEnv } from "./docker/env.js";
 import { createInProcessShells } from "./in-process-shells.js";
 import type { DockerDriver, TerminalDriver, TerminalSpec } from "./ports.js";
@@ -29,6 +32,10 @@ export interface ContainerShellOptions {
 	docker: Pick<DockerDriver, "containers">;
 	/** Starts the shell of the container `id` under a pseudo-terminal (the real host: `docker exec -it`; a test or the mock: any program). */
 	spawnShell(id: string, size: { cols: number; rows: number }): IPty;
+	/** The containers of the other boxes: targets too, with their shell opened on their box. */
+	boxes?: Pick<BoxedDocker, "nameOf" | "shell"> & {
+		remote: Pick<BoxedDocker["remote"], "containers">;
+	};
 	now?: () => number;
 }
 
@@ -40,12 +47,12 @@ const HOST: TerminalTarget = { id: "host", label: "This host", kind: "host" };
  * shell, a mirror cannot write or resize, and the session is over when the process exits (or the container stops, which ends it).
  * A neo restart ends them: nothing outlives the process, and the registry marks the sessions ended at its next listing.
  * A target is a container id (12 to 64 hex digits, so it is never a machine's name unless a machine is named like one: the
- * machines win).
+ * machines win). A container of this server comes before one of another box that claims the same id.
  */
 export function withContainerShells(
 	options: ContainerShellOptions,
 ): TerminalDriver {
-	const { inner, docker, spawnShell } = options;
+	const { inner, docker, spawnShell, boxes } = options;
 	const shells = createInProcessShells({ now: options.now });
 
 	async function isContainerTarget(target: string | undefined) {
@@ -61,17 +68,35 @@ export function withContainerShells(
 		async targets() {
 			const base = (await inner.targets?.()) ?? [HOST];
 			// A Docker that does not answer takes the containers out of the list, never the host and the machines with them.
-			const containers = (await docker.containers().catch(() => []))
-				.filter((c) => c.state === "running")
-				.map(
-					(c): TerminalTarget => ({
-						id: targetIdOf(c.id),
-						label: c.name,
-						kind: "container",
-						...(c.stack ? { stack: c.stack } : {}),
-					}),
-				)
-				.sort((a, b) => a.label.localeCompare(b.label));
+			const local = await docker.containers({ all: true }).catch(() => []);
+			const here = new Set(local.map((c) => targetIdOf(c.id)));
+			const away = boxes
+				? (await boxes.remote.containers()).filter(
+						(c) => !here.has(targetIdOf(c.id)),
+					)
+				: [];
+			const containers = [
+				...local
+					.filter((c) => c.state === "running")
+					.map(
+						(c): TerminalTarget => ({
+							id: targetIdOf(c.id),
+							label: c.name,
+							kind: "container",
+							...(c.stack ? { stack: c.stack } : {}),
+						}),
+					),
+				...away
+					.filter((c) => c.state === "running")
+					.map(
+						(c): TerminalTarget => ({
+							id: targetIdOf(c.id),
+							label: `${c.name} (${boxes?.nameOf(c.box)})`,
+							kind: "container",
+							box: c.box,
+						}),
+					),
+			].sort((a, b) => a.label.localeCompare(b.label));
 			return [...base, ...containers];
 		},
 
@@ -82,19 +107,28 @@ export function withContainerShells(
 					"INVALID",
 					"A shell in a container takes no command and no folder",
 				);
-			const container = (await docker.containers()).find(
-				(c) => targetIdOf(c.id) === spec.target,
-			);
+			const named = (c: { id: string }) => targetIdOf(c.id) === spec.target;
+			const here = (await docker.containers({ all: true })).find(named);
+			const away = here
+				? undefined
+				: (await boxes?.remote.containers())?.find(named);
+			const container = here ?? away;
 			if (!container)
 				throw new NeoError("NOT_FOUND", "The container does not exist");
 			if (container.state !== "running")
 				throw new NeoError("CONFLICT", `${container.name} is not running`);
 			if (shells.has(spec.id)) return;
-			shells.start(
-				spec.id,
-				spec.target,
-				spawnShell(spec.target, { cols: 80, rows: 24 }),
-			);
+			const size = { cols: 80, rows: 24 };
+			const pty =
+				away && boxes
+					? await boxes.shell(away.box, away.id, size)
+					: spawnShell(spec.target, size);
+			// opening a shell on another box takes a moment: the same session may have been asked twice
+			if (shells.has(spec.id)) {
+				pty.kill();
+				return;
+			}
+			shells.start(spec.id, spec.target, pty);
 		},
 
 		async list(target) {

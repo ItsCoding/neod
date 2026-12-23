@@ -45,6 +45,8 @@ export const PLANNED_OFFLINE_MS = 10 * 60_000;
 /** Adding waits this long for the first hello. */
 const ADMIT_TIMEOUT_MS = 60_000;
 const SWEEP_EVERY_MS = 5 * 60_000;
+/** How often a box that says it has no Docker is asked again. */
+const DOCKER_POLL_MS = 30_000;
 const HELPER_CALL_MS = 20_000;
 
 export interface BoxServiceDeps {
@@ -64,6 +66,8 @@ export interface BoxServiceDeps {
 	): BoxTransport & { dispose?(): Promise<void> };
 	timing?: Partial<BoxConnectionTiming>;
 	admitTimeoutMs?: number;
+	/** Default `DOCKER_POLL_MS` (tests). */
+	dockerPollMs?: number;
 	/** How many machines (and, later, stacks) neo lists on a box; remove refuses while it is more than none. */
 	machinesOn?(id: string): number;
 	/**
@@ -83,7 +87,7 @@ export interface BoxServiceDeps {
 	/** What the adoption needs of its surroundings (the rest it gets from here). */
 	adoption: Pick<
 		AdoptionDeps,
-		"panelBase" | "panelAddresses" | "release" | "self"
+		"panelBase" | "panelAddresses" | "release" | "self" | "dockerRanges"
 	>;
 	/**
 	 * Keeps the boxes on this server's release (see updater.ts). Without it a box that runs another release stays in `mismatch`
@@ -103,6 +107,8 @@ interface Live {
 	conn: BoxConnection;
 	transport: BoxTransport & { dispose?(): Promise<void> };
 	info: BoxInfo | null;
+	/** The next question after Docker, while the box has none. */
+	dockerRetry?: ReturnType<typeof setTimeout>;
 	off: Array<() => void>;
 }
 
@@ -229,6 +235,9 @@ export class BoxService {
 			diskBytes: null,
 			diskFreeBytes: bytes(info?.diskFreeBytes),
 			threads: bytes(info?.threads),
+			...(info && info.docker !== "off" && state.link === "online"
+				? { docker: info.docker }
+				: {}),
 			terminalEnabled: box.terminalEnabled,
 			canWake: box.mac !== null,
 			...this.updateView(box.id),
@@ -502,12 +511,26 @@ export class BoxService {
 		} catch {
 			// offline again or an answer neod does not understand: the lists keep what they had
 		}
+		// A box gets Docker minutes after it answers with a new release (the installer is still running): asked again until it is there.
+		if (
+			this.live.get(id) !== live ||
+			live.info?.docker !== null ||
+			live.conn.state.link !== "online"
+		)
+			return;
+		clearTimeout(live.dockerRetry);
+		live.dockerRetry = setTimeout(
+			() => void this.refreshInfo(id),
+			this.d.dockerPollMs ?? DOCKER_POLL_MS,
+		);
+		live.dockerRetry.unref();
 	}
 
 	private async detach(id: string): Promise<void> {
 		const live = this.live.get(id);
 		if (!live) return;
 		this.live.delete(id);
+		clearTimeout(live.dockerRetry);
 		for (const off of live.off) off();
 		await live.conn.stop().catch(() => {});
 		await live.transport.dispose?.().catch(() => {});

@@ -248,6 +248,84 @@ proc_status() {
 	awk -F':[ \t]*' -v key="$2" '$1 == key { print $2 }' "/proc/$1/status"
 }
 
+# ---- Docker (stage 72): the checks of the panel and of a worker ----
+docker_version_ok() {
+	local v
+	v="$(docker version --format '{{.Server.Version}}' 2>/dev/null | head -n 1)"
+	[ -n "$v" ] && version_ge "$v" "$NEO_DOCKER_MIN_VERSION"
+}
+compose_version_ok() {
+	local v
+	v="$(docker compose version --short 2>/dev/null | head -n 1)"
+	v="${v#v}"
+	[ -n "$v" ] && version_ge "$v" "$NEO_COMPOSE_MIN_VERSION"
+}
+neo_in_docker_group() {
+	[[ " $(id -nG "$NEO_USER") " == *" docker "* ]]
+}
+neo_proxy_is_internal() {
+	local want
+	want="$(env_get "$NEO_ENV_FILE" NEO_DOCKER_PROXY_SUBNET)"
+	[ "$(docker network inspect neo-proxy --format '{{.Internal}} {{range .IPAM.Config}}{{.Subnet}}{{end}}')" = "true $want" ]
+}
+docker_user_jump_is_first() {
+	local ipt
+	for ipt in iptables ip6tables; do
+		command -v "$ipt" >/dev/null 2>&1 || continue
+		# ip6tables has the chain only when Docker manages it.
+		"$ipt" -S DOCKER-USER >/dev/null 2>&1 || { [ "$ipt" = ip6tables ] && continue; return 1; }
+		[ "$("$ipt" -S DOCKER-USER | grep -- '^-A DOCKER-USER' | head -n 1)" = "-A DOCKER-USER -j NEO-DOCKER" ] || return 1
+		[ "$("$ipt" -S DOCKER-USER | grep -c -- '-j NEO-DOCKER$')" = 1 ] || return 1
+	done
+}
+neo_docker_chain_has_bridge_rule() {
+	iptables -S NEO-DOCKER | grep -q -- '^-A NEO-DOCKER -i br0 -o br0 -j ACCEPT$'
+}
+neo_docker_chain_fences_bridges() {
+	iptables -S NEO-DOCKER | grep -q -- '^-A NEO-DOCKER .*-i br-+ .*-j DROP$'
+}
+neo_can_run_docker() {
+	setsid --wait runuser -u "$NEO_USER" -- env HOME="$NEO_STATE" DOCKER_CONFIG="$NEO_DOCKER_STATE" timeout 30 docker ps >/dev/null
+}
+# The engine, neo's group and network, the firewall and the stack folder.
+docker_engine_verify() {
+	check "docker is active" "docker.service is not running" systemctl is-active --quiet docker.service
+	check "docker starts at boot" "docker.service is not enabled" unit_enabled docker.service
+	check "docker is $NEO_DOCKER_MIN_VERSION or newer" "docker version --format '{{.Server.Version}}'" docker_version_ok
+	check "docker compose is $NEO_COMPOSE_MIN_VERSION or newer" "docker compose version --short" compose_version_ok
+	check "neo is in the group docker" "id -nG neo: $(id -nG "$NEO_USER")" neo_in_docker_group
+	info "neo is in docker (root-equivalent, see spec 4.1)"
+	check "the Docker network neo-proxy is internal and has the subnet of neo.env" "docker network inspect neo-proxy" neo_proxy_is_internal
+	check "the first rule of DOCKER-USER is the jump to NEO-DOCKER, and only once" "iptables -S DOCKER-USER" docker_user_jump_is_first
+	if [ -d /sys/class/net/br0 ]; then
+		check "NEO-DOCKER accepts bridged VM traffic on br0" "iptables -S NEO-DOCKER has no br0 rule" neo_docker_chain_has_bridge_rule
+	fi
+	check "NEO-DOCKER keeps containers off the LAN by the Docker bridges (br-+), not by address range" "iptables -S NEO-DOCKER has no br-+ drop" neo_docker_chain_fences_bridges
+	check "neo-docker-firewall.service is active" "systemctl status neo-docker-firewall.service" systemctl is-active --quiet neo-docker-firewall.service
+	check "neo-docker-firewall.service starts at boot" "systemctl is-enabled neo-docker-firewall.service" unit_enabled neo-docker-firewall.service
+	check "$NEO_STACKS_DIR is 2775 root:$NEO_STACKS_GROUP" "missing, or wrong mode or owner" mode_is "$NEO_STACKS_DIR" 2775 "root:$NEO_STACKS_GROUP"
+}
+# neo's own folders, the LAN address and whether neo really reaches the daemon.
+docker_state_verify() {
+	check "$NEO_STACKS_STATE is 0700 neo:neo" "missing, or wrong mode or owner" mode_is "$NEO_STACKS_STATE" 700 "$NEO_USER:$NEO_USER"
+	check "$NEO_DOCKER_STATE is 0700 neo:neo" "missing, or wrong mode or owner" mode_is "$NEO_DOCKER_STATE" 700 "$NEO_USER:$NEO_USER"
+	local docker_lan_env docker_lan_now
+	docker_lan_env="$(env_get "$NEO_ENV_FILE" NEO_LAN_IP)"
+	docker_lan_now="$(primary_ip)"
+	if [ -n "$docker_lan_env" ] && [ -n "$docker_lan_now" ] && [ "$docker_lan_env" != "$docker_lan_now" ]; then
+		warn_check "NEO_LAN_IP in neo.env is $docker_lan_env but this host answers on $docker_lan_now now (DHCP?): run install.sh again so direct ports and LAN publishing follow it, and give the NIC a DHCP reservation"
+	fi
+	check "neo can run docker ps" "docker ps as neo failed" neo_can_run_docker
+}
+# The iCloud and Google Photos workers belong to the panel: stage 72 builds neither on a worker.
+worker_images_verify() {
+	if [ -z "$(docker image ls --quiet --filter 'reference=local/neo-*' 2>/dev/null)" ]; then
+		pass "no worker images (iCloud, Google Photos) on this box"
+	else
+		warn_check "this box has a local/neo-* image, which neod does not build on a second box"
+	fi
+}
+
 # ---- a worker (second box, stage 59) ----
 # Everything the worker role has to be, in one function so that the checks of the panel below stay as they are. A worker has no
 # neo.service and no panel, so the panel's checks (service, /healthz, hardening of the unit, Drop, gateway, ...) do not apply; what is
@@ -415,6 +493,14 @@ verify_worker() {
 	check "/var/lib/neo-update is 0755 root:root" "wrong mode or owner (stage 78 makes it)" mode_is /var/lib/neo-update 755 root:root
 	check "the update scripts in /usr/local/lib/neo/update are 0755 root:root" "a script is missing, or has the wrong mode or owner" \
 		bash -c "for f in run.sh rollback.sh lib.sh; do [ \"\$(stat -c '%a %U:%G' /usr/local/lib/neo/update/\$f)\" = '755 root:root' ] || exit 1; done"
+	# Docker (stage 72). NEO_DOCKER=0 is a box whose owner said --no-docker.
+	if [ "$(env_get "$NEO_ENV_FILE" NEO_DOCKER)" = 1 ]; then
+		docker_engine_verify
+		docker_state_verify
+		worker_images_verify
+	else
+		info "docker: not installed by neod (--no-docker), so no stacks"
+	fi
 	check "neo.service and the units of the panel (gateway, DNS, Drop, cloudflared, flows) do not exist" "see above" worker_panel_leftovers
 }
 
@@ -1262,75 +1348,16 @@ else
 fi
 
 # Docker: only when stage 72 ran (NEO_DOCKER=1 in neo.env; --no-docker leaves it out).
-docker_version_ok() {
-	local v
-	v="$(docker version --format '{{.Server.Version}}' 2>/dev/null | head -n 1)"
-	[ -n "$v" ] && version_ge "$v" "$NEO_DOCKER_MIN_VERSION"
-}
-compose_version_ok() {
-	local v
-	v="$(docker compose version --short 2>/dev/null | head -n 1)"
-	v="${v#v}"
-	[ -n "$v" ] && version_ge "$v" "$NEO_COMPOSE_MIN_VERSION"
-}
-neo_in_docker_group() {
-	[[ " $(id -nG "$NEO_USER") " == *" docker "* ]]
-}
-neo_proxy_is_internal() {
-	local want
-	want="$(env_get "$NEO_ENV_FILE" NEO_DOCKER_PROXY_SUBNET)"
-	[ "$(docker network inspect neo-proxy --format '{{.Internal}} {{range .IPAM.Config}}{{.Subnet}}{{end}}')" = "true $want" ]
-}
-docker_user_jump_is_first() {
-	local ipt
-	for ipt in iptables ip6tables; do
-		command -v "$ipt" >/dev/null 2>&1 || continue
-		# ip6tables has the chain only when Docker manages it.
-		"$ipt" -S DOCKER-USER >/dev/null 2>&1 || { [ "$ipt" = ip6tables ] && continue; return 1; }
-		[ "$("$ipt" -S DOCKER-USER | grep -- '^-A DOCKER-USER' | head -n 1)" = "-A DOCKER-USER -j NEO-DOCKER" ] || return 1
-		[ "$("$ipt" -S DOCKER-USER | grep -c -- '-j NEO-DOCKER$')" = 1 ] || return 1
-	done
-}
-neo_docker_chain_has_bridge_rule() {
-	iptables -S NEO-DOCKER | grep -q -- '^-A NEO-DOCKER -i br0 -o br0 -j ACCEPT$'
-}
-neo_docker_chain_fences_bridges() {
-	iptables -S NEO-DOCKER | grep -q -- '^-A NEO-DOCKER .*-i br-+ .*-j DROP$'
-}
 restic_image_is_pinned() {
 	[[ "$(env_get "$NEO_ENV_FILE" NEO_RESTIC_IMAGE)" =~ ^[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]
 }
-neo_can_run_docker() {
-	setsid --wait runuser -u "$NEO_USER" -- env HOME="$NEO_STATE" DOCKER_CONFIG="$NEO_DOCKER_STATE" timeout 30 docker ps >/dev/null
-}
 if [ "$(env_get "$NEO_ENV_FILE" NEO_DOCKER)" = 1 ]; then
-	check "docker is active" "docker.service is not running" systemctl is-active --quiet docker.service
-	check "docker starts at boot" "docker.service is not enabled" unit_enabled docker.service
-	check "docker is $NEO_DOCKER_MIN_VERSION or newer" "docker version --format '{{.Server.Version}}'" docker_version_ok
-	check "docker compose is $NEO_COMPOSE_MIN_VERSION or newer" "docker compose version --short" compose_version_ok
-	check "neo is in the group docker" "id -nG neo: $(id -nG "$NEO_USER")" neo_in_docker_group
-	info "neo is in docker (root-equivalent, see spec 4.1)"
-	check "the Docker network neo-proxy is internal and has the subnet of neo.env" "docker network inspect neo-proxy" neo_proxy_is_internal
-	check "the first rule of DOCKER-USER is the jump to NEO-DOCKER, and only once" "iptables -S DOCKER-USER" docker_user_jump_is_first
-	if [ -d /sys/class/net/br0 ]; then
-		check "NEO-DOCKER accepts bridged VM traffic on br0" "iptables -S NEO-DOCKER has no br0 rule" neo_docker_chain_has_bridge_rule
-	fi
-	check "NEO-DOCKER keeps containers off the LAN by the Docker bridges (br-+), not by address range" "iptables -S NEO-DOCKER has no br-+ drop" neo_docker_chain_fences_bridges
-	check "neo-docker-firewall.service is active" "systemctl status neo-docker-firewall.service" systemctl is-active --quiet neo-docker-firewall.service
-	check "neo-docker-firewall.service starts at boot" "systemctl is-enabled neo-docker-firewall.service" unit_enabled neo-docker-firewall.service
-	check "$NEO_STACKS_DIR is 2775 root:$NEO_STACKS_GROUP" "missing, or wrong mode or owner" mode_is "$NEO_STACKS_DIR" 2775 "root:$NEO_STACKS_GROUP"
+	docker_engine_verify
 	icloud_dir_verify
 	takeout_dir_verify
 	icloud_image_verify
 	takeout_image_verify
-	check "$NEO_STACKS_STATE is 0700 neo:neo" "missing, or wrong mode or owner" mode_is "$NEO_STACKS_STATE" 700 "$NEO_USER:$NEO_USER"
-	check "$NEO_DOCKER_STATE is 0700 neo:neo" "missing, or wrong mode or owner" mode_is "$NEO_DOCKER_STATE" 700 "$NEO_USER:$NEO_USER"
-	docker_lan_env="$(env_get "$NEO_ENV_FILE" NEO_LAN_IP)"
-	docker_lan_now="$(primary_ip)"
-	if [ -n "$docker_lan_env" ] && [ -n "$docker_lan_now" ] && [ "$docker_lan_env" != "$docker_lan_now" ]; then
-		warn_check "NEO_LAN_IP in neo.env is $docker_lan_env but this host answers on $docker_lan_now now (DHCP?): run install.sh again so direct ports and LAN publishing follow it, and give the NIC a DHCP reservation"
-	fi
-	check "neo can run docker ps" "docker ps as neo failed" neo_can_run_docker
+	docker_state_verify
 	check "neo.env pins the restic image by digest (Docker backups)" "NEO_RESTIC_IMAGE in $NEO_ENV_FILE" restic_image_is_pinned
 	if ! docker image inspect "$(env_get "$NEO_ENV_FILE" NEO_RESTIC_IMAGE)" >/dev/null 2>&1; then
 		info "the restic image is not pulled yet; Docker backups pull it at the first backup"

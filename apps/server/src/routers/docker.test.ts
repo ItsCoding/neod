@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { createHost, type HostDrivers } from "@neo/host";
+import { createHost, createMockDocker, type HostDrivers } from "@neo/host";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
@@ -252,5 +252,58 @@ describe("docker router (3.9)", () => {
 			opId: "00000000-0000-4000-8000-000000000009",
 		});
 		expect(update.jobId).not.toBe(pull.jobId);
+	});
+});
+
+describe("docker router with a second box", () => {
+	const BOX = "box-00000b02";
+
+	test("the lists carry the other box only when asked, and an action that names it is audited with it", async () => {
+		const far = createMockDocker({ seed: "box-2" });
+		host.dockers.attach(BOX, far, {
+			name: "box-2",
+			onChange: () => () => {},
+		});
+		services = new DockerServices({
+			db,
+			docker: host.docker,
+			boxes: host.dockers,
+			jobs,
+			secrets: new SecretStore(db, randomBytes(32)),
+			clock: () => 1_800_000_000_000,
+			proxySubnet: "172.30.0.0/16",
+			redeploy: async () => {},
+		});
+		const c = caller();
+		for (const list of [
+			await c.docker.containers.list({ all: true }),
+			await c.docker.images.list(),
+			await c.docker.volumes.list(),
+			await c.docker.networks.list(),
+		])
+			expect(list.filter((entry) => entry.box !== undefined)).toEqual([]);
+		const containers = await c.docker.containers.list({
+			all: true,
+			boxes: true,
+		});
+		const web = containers.find((x) => x.name === "uptime-web-1");
+		expect(web?.box).toBe(BOX);
+		for (const list of [
+			await c.docker.images.list({ boxes: true }),
+			await c.docker.volumes.list({ boxes: true }),
+			await c.docker.networks.list({ boxes: true }),
+		])
+			expect(list.some((entry) => entry.box === BOX)).toBe(true);
+		await c.docker.containers.action({
+			id: web?.id as string,
+			action: "stop",
+			box: BOX,
+		});
+		expect((await far.container(web?.id as string))?.state).not.toBe("running");
+		expect(audits()).toContainEqual({
+			action: "container.stop",
+			target: `${web?.id} on ${BOX}`,
+		});
+		host.dockers.detach(BOX);
 	});
 });

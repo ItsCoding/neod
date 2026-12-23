@@ -90,6 +90,7 @@ is_ip_literal "$BIND" || die "--bind must be an IPv4 or IPv6 address (0.0.0.0 an
 
 # The role of this host (neo_role_resolve stops a conflict with the recorded one) and what a worker needs from box 1: before any stage.
 neo_role_resolve "$ROLE_ARG"
+neo_worker_docker_choice "$HERE"
 if neo_is_worker; then
 	if [ -n "$AGENT_KEYS_FILE" ]; then
 		neo_agent_keys_read "$AGENT_KEYS_FILE"

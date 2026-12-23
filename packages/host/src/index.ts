@@ -1,3 +1,4 @@
+import { createBoxedDocker } from "./box/boxed-docker.js";
 import { createCompositeVm } from "./box/composite-vm.js";
 import {
 	dockerShellSpawner,
@@ -63,9 +64,12 @@ export {
 	type ClaudeReadResult,
 	isClaudeReadPath,
 } from "./claude-read.js";
+export type { ContainerShellOptions } from "./container-shell.js";
 export {
 	CONTAINER_SHELL_SCRIPT,
 	containerShellArgs,
+	dockerShellSpawner,
+	localShellSpawner,
 	targetIdOf,
 	withContainerShells,
 } from "./container-shell.js";
@@ -279,6 +283,7 @@ export type {
 	ScopeCounters,
 	ScopeSnapshot,
 	ServerReportHandler,
+	ShellPty,
 	SpawnRemoteOptions,
 	SpawnStream,
 	SshServerDriver,
@@ -299,6 +304,7 @@ export type {
 	VolumeRecord,
 	VolumeSpec,
 } from "./ports.js";
+export { chunkOf, writePty } from "./pty.js";
 export { type PasswordRun, runWithPassword } from "./pty-password.js";
 export {
 	type SpawnTextPty,
@@ -443,6 +449,8 @@ export function createHost(
 	if (env.NEO_HOST === "real") {
 		const tailscale = createRealTailscale(options.tailscale ?? {});
 		const docker = createRealDocker(options.docker ?? {});
+		// no other box until one is adopted and attached
+		const dockers = createBoxedDocker({ local: () => docker });
 		return {
 			metrics: createRealMetrics({ root: options.root }),
 			activity: createRealActivity({ root: options.root }),
@@ -454,10 +462,12 @@ export function createHost(
 					: unconfiguredTerminal,
 				docker,
 				spawnShell: dockerShellSpawner(options.docker ?? {}),
+				boxes: dockers,
 			}),
 			// box 1 only until a box is adopted: with no other box every call is the local driver's
 			vm: createCompositeVm({ local: createRealVm(options.vm ?? {}) }),
 			docker,
+			dockers,
 			tailscale,
 			helper: createRealHelper(options.helper ?? {}),
 			caddy: createRealCaddy(options.caddy ?? {}),
@@ -478,6 +488,7 @@ export function createHost(
 	const tailscale = createMockTailscale({ routes: advertisedRoutes });
 	const vm = createMockVm(options.mockVm);
 	const docker = createMockDocker(options.mockDocker);
+	const dockers = createBoxedDocker({ local: () => docker });
 	// one set of pretend servers: what a session and what a test sees of them is the same
 	const sshServers = createMockSshServers();
 	return {
@@ -488,9 +499,11 @@ export function createHost(
 			inner: createMockTerminal(Date.now, { sshServers }),
 			docker,
 			spawnShell: localShellSpawner(),
+			boxes: dockers,
 		}),
 		vm: createCompositeVm({ local: vm }),
 		docker,
+		dockers,
 		tailscale,
 		helper: createMockHelper({
 			...options.mockHelper,

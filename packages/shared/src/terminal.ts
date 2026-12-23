@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { BoxColor } from "./colors.js";
-import { ResourceName } from "./ids.js";
+import { BoxId, ResourceName } from "./ids.js";
 
 // Times are UTC epoch milliseconds.
 export const EpochMs = z.number().int().nonnegative();
@@ -239,6 +239,8 @@ export const TerminalTarget = z.object({
 	kind: z.enum(["host", "vm", "container", "box", "server"]),
 	/** VM and box targets only: `stopped` when the machine is not running, `unreachable` after a failed listing of its sessions (a box that is offline). */
 	state: z.enum(["available", "stopped", "unreachable"]).optional(),
+	/** Container targets on another box only: that box (the label names it). */
+	box: BoxId.optional(),
 	/** Container targets only: the stack the container belongs to, when it does. */
 	stack: z.string().min(1).optional(),
 	/**

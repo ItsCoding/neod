@@ -1,10 +1,13 @@
 import {
 	createMockHelper,
+	type DockerDriver,
+	localShellSpawner,
 	localTransport,
 	type VmDriver,
 	type VmKeptDefinitions,
 } from "@neo/host";
 import { AgentHello, type HelperOp } from "@neo/shared";
+import { MOCK_DOCKER } from "../agent/docker-info.js";
 import { inProcessTransport } from "../agent/in-process.js";
 import {
 	type AgentHelper,
@@ -21,7 +24,7 @@ import type { BoxStore } from "./store.js";
 // A second box for the dev loop (`NEO_MOCK_BOX=1` on the mock host): the real agent with the mock helper behind it, and one box row for
 // it is stored when there is none. Nothing leaves the machine and no ssh is used. It is the only box of a dev server: removing it brings
 // it back at the next start. With a `vm` (the mock host's VM driver of the box) the agent runs inside this process, so the machines of the
-// box keep their state from one session to the next; without one it is a child process, as in phase 1.
+// box keep their state from one session to the next (its `docker` too); without one it is a child process, as in phase 1.
 
 export const MOCK_BOX_ID = "box-00000b02";
 const MOCK_MACHINE = "mock-box-2";
@@ -59,6 +62,7 @@ export function mockTransportFor(o: {
 	entry: string;
 	release: string;
 	vm?: VmDriver & VmKeptDefinitions;
+	docker?: DockerDriver;
 }): NonNullable<BoxServiceDeps["transportFor"]> {
 	if (o.vm) {
 		const vm = o.vm;
@@ -66,12 +70,18 @@ export function mockTransportFor(o: {
 		const transport = inProcessTransport({
 			ops: () =>
 				createAgentOps({
-					info: () => readBoxInfo(realInfoSources),
+					info: () =>
+						readBoxInfo({
+							...realInfoSources,
+							docker: async () => MOCK_DOCKER,
+						}),
 					now: Date.now,
 					// the account the terminal of the mock box opens as (the mock terminal runs a local shell)
 					loginUser: async () => "user",
 					helper,
 					vm,
+					docker: o.docker,
+					containerShell: localShellSpawner(),
 				}),
 			hello: () =>
 				AgentHello.parse({

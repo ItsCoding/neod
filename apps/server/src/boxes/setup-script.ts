@@ -21,6 +21,43 @@ export interface SetupScriptParams {
 	panelAddresses: string[];
 	controlKey: string;
 	terminalKey: string;
+	/** Docker's address ranges on this panel's server, so the new box gets the same ones. */
+	docker?: DockerRanges;
+}
+
+export interface DockerRanges {
+	pool?: string;
+	proxy?: string;
+	lan?: string;
+}
+
+/** Each range's installer flag and its setting in neo.env (install stage 72). */
+const DOCKER_RANGES = [
+	["pool", "--docker-pool", "NEO_DOCKER_POOL"],
+	["proxy", "--docker-proxy-subnet", "NEO_DOCKER_PROXY_SUBNET"],
+	["lan", "--docker-lan-subnet", "NEO_DOCKER_LAN_SUBNET"],
+] as const;
+
+/** The ranges this server runs Docker with; none on a server without Docker. */
+export function dockerRangesFromEnv(
+	env: Readonly<Record<string, string | undefined>>,
+): DockerRanges {
+	const ranges: DockerRanges = {};
+	for (const [key, , setting] of DOCKER_RANGES) {
+		const value = env[setting];
+		if (value) ranges[key] = value;
+	}
+	return ranges;
+}
+
+function isIpv4Network(value: string): boolean {
+	const [address = "", bits = "", ...rest] = value.split("/");
+	return (
+		rest.length === 0 &&
+		isIP(address) === 4 &&
+		/^\d{1,2}$/.test(bits) &&
+		Number(bits) <= 32
+	);
 }
 
 const PANEL = /^https?:\/\/[A-Za-z0-9][A-Za-z0-9.:[\]-]{0,253}$/;
@@ -47,6 +84,8 @@ function checked(p: SetupScriptParams): void {
 	)
 		bad("list of addresses");
 	if (!KEY.test(p.controlKey) || !KEY.test(p.terminalKey)) bad("key");
+	if (!Object.values(p.docker ?? {}).every(isIpv4Network))
+		bad("Docker address range");
 }
 
 const TEMPLATE = String.raw`#!/bin/bash
@@ -62,6 +101,7 @@ RELEASE_ARCH='@ARCH@'
 PANEL_ADDRESSES='@ADDRESSES@'
 AGENT_KEY='@AGENT_KEY@'
 TERMINAL_KEY='@TERMINAL_KEY@'
+DOCKER_FLAGS='@DOCKER_FLAGS@'
 OS_RELEASE=/etc/os-release
 NEO_ENV=/etc/neo/neo.env
 MACHINE_ID_FILE=/etc/machine-id
@@ -135,7 +175,9 @@ write_keys() {
 run_installer() {
 	say "Installing neo on this computer. This takes a few minutes."
 	say "If the installer moves the network card into a bridge, it asks you to confirm from a second ssh session: sudo neo-net-confirm"
-	bash "$WORK/neo/install/install.sh" --role worker --agent-keys "$WORK/keys" --release-archive "$WORK/$RELEASE_FILE" --yes "$@" ||
+	# the panel's Docker ranges, split into words on purpose; flags you pass yourself come after them and win
+	# shellcheck disable=SC2086
+	bash "$WORK/neo/install/install.sh" --role worker --agent-keys "$WORK/keys" --release-archive "$WORK/$RELEASE_FILE" --yes $DOCKER_FLAGS "$@" ||
 		die "the installer failed; the panel was not told"
 }
 
@@ -219,6 +261,10 @@ export function renderSetupScript(p: SetupScriptParams): string {
 		ADDRESSES: p.panelAddresses.join(" "),
 		AGENT_KEY: p.controlKey,
 		TERMINAL_KEY: p.terminalKey,
+		DOCKER_FLAGS: DOCKER_RANGES.map(([key, flag]) => {
+			const value = p.docker?.[key];
+			return value ? ` ${flag} ${value}` : "";
+		}).join(""),
 	};
 	return TEMPLATE.replace(/@([A-Z0-9_]+)@/g, (_, name: string) => {
 		const value = values[name];
