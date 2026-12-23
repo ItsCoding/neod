@@ -778,8 +778,7 @@ export class JobService {
 			written?.state === "failed" && written.message === CANCELLED;
 		const snapshot =
 			(!written || cancelling) && runner ? await runner.attach(id) : null;
-		const status =
-			cancelling && snapshot?.state === "running" ? null : written;
+		const status = cancelling && snapshot?.state === "running" ? null : written;
 		// Read after the unit was looked at: a job writes that it handed over before it can end.
 		const handedOver = this.store.row(id)?.remote;
 		if (handedOver && (status || snapshot?.state !== "running")) {

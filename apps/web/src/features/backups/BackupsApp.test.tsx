@@ -670,9 +670,9 @@ describe("what a machine's backup does with its disks", () => {
 			);
 			// a running machine on a base image is copied first, which the detail cannot tell: the words leave room for it. A
 			// stopped one is not backed up at all, so nothing is said of it
-			expect(screen.queryByText(/on a base image is copied first/) !== null).toBe(
-				inPlace && state === "running",
-			);
+			expect(
+				screen.queryByText(/on a base image is copied first/) !== null,
+			).toBe(inPlace && state === "running");
 		},
 	);
 });
