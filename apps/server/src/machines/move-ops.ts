@@ -17,9 +17,13 @@ import {
 	SETTLE_APPROVED,
 } from "@neo/shared";
 import { isStagedNvram, NEW_SUFFIX } from "../helper/firmware.js";
-import { fingerprintAfter, fingerprintOf } from "../jobs/firmware-pending.js";
+import {
+	fingerprintAfter,
+	fingerprintOf,
+	fingerprintOver,
+} from "../jobs/firmware-pending.js";
 import { type AwayWait, goneIsDone, whileAway } from "../jobs/kinds/on-box.js";
-import { volumePicture } from "../jobs/leftovers.js";
+import { volumePicture, volumeSeen } from "../jobs/leftovers.js";
 import { type FirstBox, sayCopy, sayOriginal, whatOf } from "./move-says.js";
 import type { FirmwareKind, OriginalRow, OriginalStore } from "./originals.js";
 
@@ -1036,6 +1040,54 @@ async function closeOnCopy(
 	env.originals.update(row.uuid, { state: "kept" });
 }
 
+/**
+ * Whether neod is certain that the move it takes back is over for the machine, although the first box's files are not the ones that were
+ * moved any more while the other box still has those: they were whole when neod put the original back (`whole`), the machine runs on
+ * the first box now, so what differs is what it wrote, and the other box holds nothing but copies (no machine of it, which the caller
+ * has asked; no UEFI or TPM file that is neither what was there before the move nor what was copied; no disk written since it was
+ * checked). Whatever cannot be told is a no, and the move stays a question for the owner.
+ */
+async function ranSinceItCameBack(
+	env: MoveEnv,
+	row: OriginalRow,
+	original: MachineDetail | null,
+): Promise<boolean> {
+	if (!original || original.state === "stopped") return false;
+	const facts = env.originals.facts(row.uuid);
+	const copied = facts?.original;
+	if (!copied || facts.lost.length > 0 || facts.gone.length > 0) return false;
+	const kinds = (["tpm", "nvram"] as const).filter(
+		(kind) => keysOf(copied, kind).length > 0,
+	);
+	if (!kinds.every((kind) => facts.whole.includes(kind))) return false;
+	const own = await readOriginal(env, row);
+	if (!own) return false;
+	const now = fingerprintOf(own);
+	if (kinds.some((kind) => missing(copied, now, kind))) return false;
+	const there = await readTarget(env, row).catch(async (error: unknown) => {
+		if (await noAnswer(env.to, row.name, error)) throw error;
+		return null;
+	});
+	if (!there) return false;
+	const foreign = Object.entries(fingerprintOf(there)).some(
+		([key, value]) =>
+			value !== row.firmwareBefore[key] && value !== copied[key],
+	);
+	if (foreign) return false;
+	for (const v of row.targetCreated) {
+		const held = (
+			await onSide(env, env.to, () =>
+				env.to.vm.volumes(v.pool as never, { refresh: true }),
+			)
+		).find((volume) => volume.name === v.volume);
+		if (!held) continue;
+		const seen = volumeSeen(held);
+		if (seen === null || seen !== facts.disks[`${v.pool}/${v.volume}`])
+			return false;
+	}
+	return true;
+}
+
 export type UndoResult =
 	/** The original is defined on its first box again and the move is gone. */
 	| "restored"
@@ -1101,7 +1153,12 @@ export async function undoMove(
 	const before = await originalReady(env, row);
 	const both = target !== null && before !== null; // by hand: neod deletes neither then
 	const only = await onlyOnTarget(env, row);
-	if (only) {
+	// The machine is back, runs with what it wrote since, and the other box holds nothing but copies: finished like any undo.
+	const over =
+		only !== null &&
+		target === null &&
+		(await ranSinceItCameBack(env, row, before));
+	if (only && !over) {
 		const who = { name: row.name, from: env.from.label, to: env.to.label };
 		if (target) throw new LastCopyError(sayCopy({ ...who, both }, only));
 		// No copy is defined: the machine must not stay on no box. Its definition goes back, switched off and without autostart.
@@ -1115,7 +1172,19 @@ export async function undoMove(
 	// revert that was cut off had put back): a copy that has run since has written its own state, which is the machine's now. A failure
 	// of the revert itself is not swallowed: the row stays, and the recovery runs it again, so kept files never lose their owner.
 	// Without a definition in the row no commit can have happened (it follows the retire, which follows the row's definition).
-	const checks = row.xml !== "" ? await firmwareChecks(env, row) : undefined;
+	let checks =
+		row.xml !== "" && !over ? await firmwareChecks(env, row) : undefined;
+	if (over) {
+		env.log(
+			`${row.name} runs on ${env.from.label} again with what it wrote since it was put back, so the move is taken back now`,
+		);
+		// (not from the first box's files as they are now: the copy of a commit holds what was copied)
+		const copied = env.originals.facts(row.uuid)?.original ?? {};
+		checks = {
+			was: row.firmwareBefore,
+			expect: fingerprintOver(row.firmwareBefore, copied),
+		};
+	}
 	try {
 		await revertFirmware(env, env.to, row.name, row.uuid, checks);
 	} catch (error) {

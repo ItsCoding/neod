@@ -31,6 +31,9 @@ import type { OriginalRow, OriginalStore } from "./originals.js";
 //   copying/moving, the target has no machine                              → the move is undone (the original is defined again)
 //   both boxes define the machine                                          → left alone and told (somebody defined it by hand)
 //   undoing, going-back, deleting                                          → carried on from where it stood (each step is idempotent)
+//
+// An undo that box 2 held up is finished also when the machine has run on box 1 meanwhile and neod is certain that nothing is only on
+// box 2 (`ranSinceItCameBack` in move-ops); in every other case such a move stays a question for the owner.
 
 /**
  * The notice of a move that cannot finish by itself: what is so, then what to do about it, which is nothing while the dialog that

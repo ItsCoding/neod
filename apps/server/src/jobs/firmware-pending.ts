@@ -99,11 +99,17 @@ export function fingerprintAfter(
 	before: FirmwareFingerprint,
 	staged: { nvram: string | null; tpm: { name: string; data: string }[] },
 ): FirmwareFingerprint {
+	return fingerprintOver(before, fingerprintOf(staged));
+}
+
+/** `fingerprintAfter` where only the fingerprint of what was staged is known. */
+export function fingerprintOver(
+	before: FirmwareFingerprint,
+	staged: FirmwareFingerprint,
+): FirmwareFingerprint {
+	const tpm = Object.keys(staged).some((key) => key.startsWith("tpm/"));
 	const out: FirmwareFingerprint = {};
-	for (const [key, value] of Object.entries(before)) {
-		if (key === "nvram" && staged.nvram !== null) continue;
-		if (key.startsWith("tpm/") && staged.tpm.length > 0) continue;
-		out[key] = value;
-	}
-	return { ...out, ...fingerprintOf(staged) };
+	for (const [key, value] of Object.entries(before))
+		if (!(tpm && key.startsWith("tpm/"))) out[key] = value;
+	return { ...out, ...staged };
 }

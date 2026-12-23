@@ -1120,24 +1120,25 @@ describe("the original was put back and has been started since", () => {
 		await expect(recover()).rejects.toThrow(/is back on box 1/);
 	}
 
-	test("it runs: nothing needs to be done, it is the current machine, and nothing is to be copied over its files", async () => {
+	test("it runs: the move is ended when box 2 can be cleared, and nothing is ever to be copied over its files", async () => {
 		await putBack();
 		await m.src.power(MV, "start");
 		m.srcHelper.state.set(m.uuid, FRESH);
 		const recovery = restartedRecovery(m, { stateOf: () => "running" });
 		await expect(recovery.recover(rowOf())).rejects.toThrow(
-			/mv-1 on box 1 is the current machine, and nothing needs to be done\..*do not copy older UEFI or TPM files over them.*What was copied stays on box 2/,
+			/mv-1 is on box 1, running\. box 2 could not clear its own UEFI and TPM files.*neod tries that again/,
 		);
 		const detail = recovery.attention()[0]?.detail ?? "";
-		expect(detail).not.toMatch(/Put the files back|Do not start|settle/i);
-		expect(detail).toMatch(
-			/mv-1 is running\. This notice stays until the step that ends the move is in the panel$/,
-		);
-		// box 2 is well again: the same, and what waits there stays
-		m.dstHelper.reject.length = 0;
-		expect(await said()).not.toMatch(/Put the files back/);
+		expect(detail).not.toMatch(/Put the files back|Do not start/i);
 		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
-		expect(rowOf().state).toBe("undoing");
+		// box 2 is well again: the machine is whole and runs, so there is nothing left to ask
+		m.dstHelper.reject.length = 0;
+		await recovery.recover(rowOf());
+		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(false);
+		expect(m.srcHelper.state.get(m.uuid)).toEqual(FRESH);
+		expect(await m.src.get(MV)).toMatchObject({ state: "running" });
+		expect(recovery.attention()).toEqual([]);
 	});
 
 	test("it is off again: the same, said as far as neod knows it", async () => {

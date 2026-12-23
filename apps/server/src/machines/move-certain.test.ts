@@ -1,0 +1,297 @@
+import { Readable } from "node:stream";
+import { NeoError } from "@neo/shared";
+import { afterEach, describe, expect, test } from "vitest";
+import { b64 } from "../backups/box-test-helper.js";
+import {
+	type MoveRig,
+	type MoveRigOptions,
+	MV,
+	moveRig,
+	NVRAM,
+	restartedRecovery,
+	TPM,
+} from "./move-rig.js";
+import { OriginalStore } from "./originals.js";
+
+// The one move neod ends by itself although the machine's files differ from the ones that were moved (owner, 2026-12-23): box 2 could
+// not be cleared for a moment, the original was put back with whole files, and the owner started it before box 2 was well again. neod
+// finishes the undo when it is certain: the files were whole when it put the original back, the machine runs there, both boxes answer,
+// and box 2 has nothing that is not a copy. Every other case stays a question.
+
+let m: MoveRig;
+afterEach(async () => {
+	await m?.dispose();
+});
+
+const DISK = `${MV}-disk0.qcow2`;
+const WHOLE = { nvram: NVRAM, tpm: TPM };
+const tpm = (data: string) => ({
+	nvram: NVRAM,
+	tpm: [{ name: "tpm2-00.permall", data }],
+});
+/** What a start leaves: newer files than the ones that were moved. */
+const STARTED = tpm(b64("TPM-WRITTEN-BY-THE-START"));
+/** What a deleted original had left on box 2 before the move. */
+const LEFT_BEHIND = {
+	nvram: b64("NVRAM-LEFT-BY-A-DELETED-ORIGINAL"),
+	tpm: [{ name: "tpm2-00.permall", data: b64("TPM-LEFT-THERE") }],
+};
+const failed = () => new NeoError("INTERNAL", "input/output error");
+
+const rowOf = () => m.rig.machines.originals.get(m.uuid);
+const names = async (vm: MoveRig["src"]) =>
+	(await vm.volumes("neo-vms")).map((v) => v.name);
+
+/** One pass of the recovery; what Home says after it. */
+async function home(): Promise<string[]> {
+	await m.rig.machines.refresh();
+	const recovery = restartedRecovery(m, {
+		relist: () => m.rig.machines.refresh(),
+		stateOf: (name) =>
+			m.rig.machines.list().find((x) => x.name === name)?.state ?? null,
+		machinesAll: async () => [
+			...(await m.src.list()).map((x) => ({ ...x, box: m.srcBox })),
+			...(await m.dst.list()).map((x) => ({ ...x, box: m.dstBox })),
+		],
+		label: (box) => m.startDeps.boxLabel(box),
+	});
+	await recovery.sweep();
+	return recovery.attention().map((item) => item.detail);
+}
+
+async function start(files = STARTED): Promise<void> {
+	await m.src.power(MV, "start");
+	m.srcHelper.state.set(m.uuid, files);
+	await m.rig.machines.refresh();
+}
+
+/**
+ * Box 2 cannot define the copy, and cannot clear its own UEFI and TPM files for a moment: the job puts the original back, switched off,
+ * and keeps the move open. Box 2 is well again afterwards.
+ */
+async function shortFailure(opts: MoveRigOptions = {}): Promise<void> {
+	m = await moveRig({ running: true, ...opts });
+	await m.src.updateHardware(MV, { autostart: true });
+	await m.rig.machines.refresh();
+	const define = m.dst.defineXml.bind(m.dst);
+	m.dst.defineXml = () => Promise.reject(failed());
+	m.dstHelper.reject.push({ step: "revert", error: failed() });
+	const { jobId } = await m.move();
+	await m.rig.jobs.ended(jobId);
+	m.dst.defineXml = define;
+	m.dstHelper.reject.length = 0;
+	expect(await m.src.get(MV)).toMatchObject({ state: "stopped" });
+	expect(await m.dst.get(MV)).toBeNull();
+	expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+	expect(rowOf()?.state).toBe("undoing");
+}
+
+/** The move is over, as after any move that was taken back. */
+async function takenBack(
+	onBox2: typeof LEFT_BEHIND | undefined = undefined,
+): Promise<void> {
+	expect(rowOf()).toBeNull();
+	expect(m.dstHelper.staged.has(m.uuid)).toBe(false);
+	expect(m.dstHelper.state.get(m.uuid)).toEqual(onBox2);
+	expect(await names(m.dst)).toEqual([]);
+	expect(await names(m.src)).toContain(DISK);
+	expect(await m.src.get(MV)).toMatchObject({
+		state: "running",
+		autostart: true,
+	});
+	expect(m.srcHelper.state.get(m.uuid)).toEqual(STARTED);
+	expect(new OriginalStore(m.rig.db).notes()).toEqual([]);
+}
+
+/** Nothing on box 2 was deleted, the move is still open and Home still says something about it. */
+async function stillAsks(said: string[]): Promise<void> {
+	expect(said).not.toEqual([]);
+	expect(rowOf()).not.toBeNull();
+	expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+	expect(m.dstHelper.holds(TPM[0]?.data as string)).toBe(true);
+	expect(await names(m.dst)).toContain(DISK);
+}
+
+describe("neod ends the move by itself when it is certain", () => {
+	test("box 2 failed for a moment, the owner started the machine: the undo is finished and the notice goes", async () => {
+		await shortFailure();
+		await start();
+		expect(await home()).toEqual([]);
+		await takenBack();
+		expect(await home()).toEqual([]);
+	});
+
+	test("box 2 still cannot be cleared at that moment: said, tried again, and ended when it can", async () => {
+		await shortFailure();
+		await start();
+		m.dstHelper.reject.push({ step: "revert", error: failed() });
+		const said = await home();
+		expect(said[0]).toMatch(/mv-1 is on box 1, running.*neod tries that again/);
+		await stillAsks(said);
+		m.dstHelper.reject.length = 0;
+		expect(await home()).toEqual([]);
+		await takenBack();
+	});
+
+	test.each([
+		["nothing", undefined],
+		["files of a deleted original", LEFT_BEHIND],
+	] as const)(
+		"the commit on box 2 was done, and box 2 had %s before: what was there is put back",
+		async (_what, before) => {
+			m = await moveRig({ running: true });
+			if (before) m.dstHelper.state.set(m.uuid, before, MV);
+			await m.src.updateHardware(MV, { autostart: true });
+			await m.rig.machines.refresh();
+			// the last step on box 2 fails, and so does clearing it
+			m.dstHelper.reject.push(
+				{ step: "settle", error: failed() },
+				{ step: "revert", error: failed() },
+			);
+			const { jobId } = await m.move();
+			await m.rig.jobs.ended(jobId);
+			expect(m.dstHelper.state.get(m.uuid)).toEqual(WHOLE);
+			// the owner removes the definition on box 2; neod puts the original back while box 2 still fails
+			await m.dst.retire(MV);
+			await home();
+			expect(await m.src.get(MV)).toMatchObject({ state: "stopped" });
+			m.dstHelper.reject.length = 0;
+			await start();
+			expect(await home()).toEqual([]);
+			await takenBack(before);
+		},
+	);
+});
+
+describe("in every other case it stays a question", () => {
+	test("the machine does not run: started and shut down again", async () => {
+		await shortFailure();
+		await start();
+		await m.src.power(MV, "forceOff");
+		await stillAsks(await home());
+		// the next pass while it runs ends it
+		await m.src.power(MV, "start");
+		expect(await home()).toEqual([]);
+		await takenBack();
+	});
+
+	test("box 2 does not answer", async () => {
+		await shortFailure();
+		await start();
+		m.dstHelper.down.value = true;
+		const said = await home();
+		m.dstHelper.down.value = false;
+		await stillAsks(said);
+	});
+
+	test("box 2 cannot read its own files: what is there cannot be told", async () => {
+		await shortFailure();
+		await start();
+		m.dstHelper.before.read = () => {
+			throw failed();
+		};
+		const said = await home();
+		m.dstHelper.before.read = undefined;
+		await stillAsks(said);
+	});
+
+	test("box 2 defines the machine as well", async () => {
+		await shortFailure();
+		await start();
+		await m.dst.defineXml(rowOf()?.xml ?? "", "create");
+		await stillAsks(await home());
+		expect(await m.dst.get(MV)).not.toBeNull();
+	});
+
+	test("box 2 holds UEFI or TPM files that are not the copies: the copy has run there", async () => {
+		await shortFailure();
+		await start();
+		m.dstHelper.state.set(m.uuid, tpm(b64("WRITTEN-ON-BOX-2")));
+		expect(await home()).not.toEqual([]);
+		expect(rowOf()).not.toBeNull();
+		expect(m.dstHelper.holds(b64("WRITTEN-ON-BOX-2"))).toBe(true);
+		expect(await names(m.dst)).toContain(DISK);
+	});
+
+	test("a disk of the copy was written since it was checked", async () => {
+		await shortFailure();
+		await start();
+		await new Promise((r) => setTimeout(r, 5));
+		const bytes = Buffer.alloc(1024, 9);
+		await m.dst.writeVolume(
+			"neo-vms",
+			DISK,
+			bytes.length,
+			Readable.from(bytes),
+		);
+		await stillAsks(await home());
+	});
+
+	test.each([
+		["missing", { nvram: NVRAM, tpm: null }],
+		["empty", tpm("")],
+	] as const)(
+		"a file of the machine that runs is %s now",
+		async (_what, files) => {
+			await shortFailure();
+			await start(files);
+			await stillAsks(await home());
+		},
+	);
+
+	// the look at what box 2 has asks only about those kinds, so this one is not written down as lost by it
+	test("a file is missing now of which box 2 has no copy any more", async () => {
+		await shortFailure();
+		const who = { name: MV, uuid: m.uuid };
+		await m.dstHelper.helper.call(
+			"vm.firmware.write",
+			{ ...who, step: "discard" },
+			{ signal: new AbortController().signal },
+		);
+		await m.dstHelper.helper.call(
+			"vm.firmware.write",
+			{ ...who, step: "stage", nvram: NVRAM },
+			{ signal: new AbortController().signal },
+		);
+		await start({ nvram: b64("NVRAM-WRITTEN-BY-THE-START"), tpm: null });
+		expect(await home()).not.toEqual([]);
+		expect(rowOf()).not.toBeNull();
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+		expect(await names(m.dst)).toContain(DISK);
+	});
+
+	test("a file was found missing before the start: what the start made is new, not newer", async () => {
+		await shortFailure();
+		m.srcHelper.state.set(m.uuid, { nvram: NVRAM, tpm: null });
+		await home();
+		await start();
+		await stillAsks(await home());
+	});
+
+	test("the first box cannot read its files", async () => {
+		await shortFailure();
+		await start();
+		m.srcHelper.before.read = () => {
+			throw failed();
+		};
+		const said = await home();
+		m.srcHelper.before.read = undefined;
+		await stillAsks(said);
+	});
+
+	test("neod never saw the files whole: the owner defined the original by hand", async () => {
+		m = await moveRig();
+		m.dstHelper.hang.push({ step: "commit" });
+		await m.move();
+		for (let i = 0; i < 600; i++) {
+			if (m.dstHelper.steps.includes(`commit:${m.uuid}`)) break;
+			await new Promise((r) => setTimeout(r, 10));
+		}
+		m.rig.machines.originals.update(m.uuid, { state: "undoing" });
+		await m.dst.retire(MV);
+		m.srcHelper.state.set(m.uuid, STARTED);
+		await m.src.defineXml(rowOf()?.xml ?? "", "create");
+		await m.src.power(MV, "start");
+		await stillAsks(await home());
+	});
+});

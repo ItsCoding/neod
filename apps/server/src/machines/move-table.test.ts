@@ -109,8 +109,6 @@ const UNSURE =
 	/neod cannot tell whether a start changed them or whether they were lost\. Do not copy older .* do not delete it there/;
 const GONE =
 	/The TPM state was found missing or empty on box 1, and a start makes new, empty files\. What was moved is on box 2 and may be the only copy: do not delete it there\. Keep the recovery key/;
-const CURRENT =
-	/mv-1 on box 1 is the current machine, and nothing needs to be done/;
 const FINE = /nothing needs to be done|is not affected/;
 
 const OPEN = ["moving", "undoing"] as const;
@@ -178,7 +176,7 @@ describe("defined on box 1, started after neod put it back", () => {
 		},
 	);
 
-	test("its files were whole when neod defined it: it is the current machine", async () => {
+	test("its files were whole when neod defined it: off, it is told as the current machine; running, the move is ended", async () => {
 		await cut("moving");
 		await removeCopy();
 		m.dstHelper.reject.push({
@@ -188,12 +186,23 @@ describe("defined on box 1, started after neod put it back", () => {
 		expect(await home()).toMatch(/is back on box 1/);
 		expect(facts()).toMatchObject({ lost: [], whole: ["tpm", "nvram"] });
 		await startOnBox1();
+		await m.src.power(MV, "forceOff");
 		const detail = await home();
-		expect(detail).toMatch(CURRENT);
+		expect(detail).toMatch(
+			/If it was started there since, that is right: it is the current machine and nothing needs to be done/,
+		);
 		expect(detail).toMatch(
 			/This notice stays until the step that ends the move is in the panel$/,
 		);
 		kept();
+		// it runs: box 2 is still failing, so the move is tried again; then it is over
+		await m.src.power(MV, "start");
+		expect(await home()).toMatch(/neod tries that again/);
+		kept();
+		m.dstHelper.reject.length = 0;
+		expect(await home()).toBe("");
+		expect(rowOf()).toBeNull();
+		expect(m.srcHelper.state.get(m.uuid)).toEqual(STARTED);
 	});
 
 	test("its files were changed when a Settle that was cut defined it: never called the current machine", async () => {
