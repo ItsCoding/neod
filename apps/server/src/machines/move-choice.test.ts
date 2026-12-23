@@ -396,6 +396,29 @@ describe("what Home says when a move cannot be taken further", () => {
 	});
 });
 
+// m-2: "it ran" is said only of a copy that ran.
+describe("a move that is closed over other files on box 2", () => {
+	const check = () =>
+		m.rig.machines.originals.notes().find((n) => n.kind === "ran")?.text;
+
+	test("the copy never ran: said as other files, not as a run", async () => {
+		await bothWhileUndoing();
+		await settle(keep("dst"));
+		expect(check()).toBe(
+			`${MV} has other UEFI or TPM files on box 2 than the original, so neod leaves them as they are and the move stands. Check that it starts and unlocks its disks as before, and only then delete the original on box 1`,
+		);
+	});
+
+	test("the copy's disk was written: said as started or written to", async () => {
+		await bothWhileUndoing();
+		await copyRan();
+		await settle(keep("dst"));
+		expect(check()).toMatch(
+			/^mv-1 was started or written to on box 2 before its move was finished/,
+		);
+	});
+});
+
 // I-3: a disk written since it was checked holds what is nowhere else, also when nothing defines the copy any more.
 describe("the copy wrote its disk and its definition was removed by hand", () => {
 	/** The panel dies at the commit on box 2; the copy is started some other way, writes, and its definition is removed. */

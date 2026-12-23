@@ -1040,8 +1040,15 @@ async function closeOnCopy(
 	row: OriginalRow,
 	target: MachineDetail,
 ): Promise<void> {
+	// Also reached for a copy that never ran: the files on the other box are not the ones the original has (now).
+	const what =
+		target.state !== "stopped"
+			? "ran"
+			: (await copyWrote(env, row))
+				? "written"
+				: "other";
 	env.log(
-		`${row.name} has run on ${env.to.label} since the move began, so its own UEFI and TPM state there stays, the move stands and the original is kept`,
+		`${row.name} ${what === "other" ? `has other UEFI or TPM files on ${env.to.label} than the original` : `has run on ${env.to.label} or was written to since the move began`}, so its UEFI and TPM state there stays, the move stands and the original is kept`,
 	);
 	if (
 		(await originalFirmwareThere(env, row, target)) &&
@@ -1057,10 +1064,15 @@ async function closeOnCopy(
 	if (!target.autostart)
 		await restoreAutostart(env, env.to, target.name, row.autostart);
 	// the owner did not see this happen: said before they delete the original
+	const said = {
+		ran: `ran on ${env.to.label} before its move was finished, so the move stands with what it wrote there`,
+		written: `was started or written to on ${env.to.label} before its move was finished, so the move stands`,
+		other: `has other UEFI or TPM files on ${env.to.label} than the original, so neod leaves them as they are and the move stands`,
+	}[what];
 	noteCheck(
 		env,
 		row,
-		`${row.name} ran on ${env.to.label} before its move was finished, so the move stands with what it wrote there. Check that it starts and unlocks its disks as before, and only then delete the original on ${env.from.label}`,
+		`${row.name} ${said}. Check that it starts and unlocks its disks as before, and only then delete the original on ${env.from.label}`,
 	);
 	env.originals.update(row.uuid, { state: "kept" });
 }
