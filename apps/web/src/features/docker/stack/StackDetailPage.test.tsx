@@ -290,6 +290,62 @@ describe("StackDetailPage", () => {
 		);
 	});
 
+	it("speaks to the owner of a first deploy: what is asked for, in words, without codes", async () => {
+		mocks.get.mockResolvedValue({
+			...JELLYFIN_DETAIL,
+			approval: {
+				commit: null,
+				risks: ["network_mode_host", "privileged"],
+				details: ["network_mode_host|recorder|", "privileged|app|true"],
+				token: "tok-1",
+				at: Date.now(),
+			},
+		});
+		const user = userEvent.setup();
+		renderPage("jellyfin");
+		const banner = await screen.findByText(/neod did not deploy it\./);
+		expect(banner.textContent).toBe(
+			"This stack asks for: Uses the host network, Runs privileged. neod did not deploy it.",
+		);
+		await user.click(screen.getByRole("button", { name: "Review and deploy" }));
+		const dialog = await screen.findByRole("dialog");
+		expect(
+			within(dialog).getByText(
+				"This stack asks for the following. Tick each one to allow it.",
+			),
+		).toBeTruthy();
+		expect(
+			within(dialog)
+				.getAllByRole("listitem")
+				.map((li) => li.textContent),
+		).toEqual([
+			"recorder: Uses the host network",
+			"app: Runs privileged",
+		]);
+		expect(dialog.textContent).not.toMatch(
+			/since the last approved|in this change|network_mode_host/,
+		);
+	});
+
+	it("names the commit that asks", async () => {
+		mocks.get.mockResolvedValue({
+			...JELLYFIN_DETAIL,
+			approval: {
+				commit: "e81b7c4",
+				risks: ["network_mode_host"],
+				details: ["network_mode_host|recorder|"],
+				token: "tok-1",
+				at: Date.now(),
+			},
+		});
+		renderPage("jellyfin");
+		expect(
+			(await screen.findByText(/neod did not deploy it\./)).textContent,
+		).toBe(
+			"Commit e81b7c4 asks for: Uses the host network. neod did not deploy it.",
+		);
+	});
+
 	it("a flag of the whole compose file is not listed as a service called (project)", async () => {
 		mocks.get.mockResolvedValue({
 			...JELLYFIN_DETAIL,

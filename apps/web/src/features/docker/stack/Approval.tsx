@@ -17,12 +17,16 @@ import { trpcClient } from "@/lib/trpc";
 /** The deploy an approval started: what the place that showed the banner follows next. */
 export type Approved = { jobId: string; rev: number };
 
-/** `code|service|detail` as a line: the service and the concrete value. */
+/** Details that only mark where a setting sits: nothing the owner could look for in the file. */
+const MARKERS = new Set(["", "true", "build", "hook", "use_api_socket"]);
+
+/** `code|service|detail` as a line: the service and the concrete value, or what it means when there is none. */
 const detailText = (key: string): string => {
 	const [code = "", service = "", ...rest] = key.split("|");
 	// `(project)` is the server's word for a setting of the whole file, not the name of a service
 	const where = service && service !== "(project)" ? service : "stack";
-	return `${where}: ${rest.join("|") || code}`;
+	const value = rest.join("|");
+	return `${where}: ${MARKERS.has(value) ? RISK_TEXT[code as RiskCode].title : value}`;
 };
 
 /**
@@ -113,8 +117,7 @@ function ApprovalDialog({
 				) : (
 					<>
 						<p className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
-							These powers are new since the last approved deploy. Tick each one
-							to allow it.
+							This stack asks for the following. Tick each one to allow it.
 						</p>
 						{replaced ? (
 							<Banner kind="warn" title="A newer revision is waiting">
@@ -133,7 +136,6 @@ function ApprovalDialog({
 							risks={shown.risks}
 							acknowledged={acknowledged}
 							onChange={setAcknowledged}
-							title="New powers in this change"
 						/>
 					</>
 				)}
@@ -179,10 +181,11 @@ export function ApprovalBanner({
 						}
 					>
 						{approval.commit
-							? `Commit ${approval.commit.slice(0, 12)} `
-							: "A change "}
-						adds {approval.risks.map((r) => RISK_TEXT[r].title).join(", ")}.
-						neod did not deploy it.
+							? `Commit ${approval.commit.slice(0, 12)}`
+							: "This stack"}{" "}
+						asks for:{" "}
+						{approval.risks.map((r) => RISK_TEXT[r].title).join(", ")}. neod did
+						not deploy it.
 					</Banner>
 				</div>
 			) : null}
