@@ -1,26 +1,33 @@
-import type { DeviceInfo, SshServerView, TerminalSession } from "@neo/shared";
+import type {
+	DeviceInfo,
+	SessionTitle,
+	SshServerView,
+	TerminalSession,
+} from "@neo/shared";
 import type { ReactNode } from "react";
 import { Icon } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Kebab, type MenuItem } from "@/components/ui/menu";
+import { RightClickMenu } from "@/components/ui/context-menu";
+import { Kebab } from "@/components/ui/menu";
 import { ago } from "@/lib/ago";
 import { AnswerBadge } from "./AnswerTag";
 import { answerText } from "./answer-words";
-import {
-	type GroupState,
-	groupAnswer,
-	isOffline,
-	type SessionGroup,
-} from "./groups";
+import { type GroupState, groupAnswer, type SessionGroup } from "./groups";
 import {
 	lostTmux,
-	noConnection,
 	ownState,
 	type ServerState,
 	serverState,
 } from "./servers/server-state";
+import { useSessionTitles } from "./session-info";
+import {
+	reachOf,
+	type SessionEntryId,
+	sessionEntries,
+	toMenuItems,
+} from "./session-menu";
 import { STATUS_LABEL, sessionStatus } from "./status";
 import { dotKind, StateDot } from "./TabStrip";
 import { useTerminalWindow } from "./useTerminalWindow";
@@ -153,6 +160,9 @@ const OFFLINE_NOTE: Record<Exclude<GroupState, "online">, string> = {
 };
 
 export type RowHandlers = {
+	onOpen: (session: TerminalSession) => void;
+	/** Absent where there are no windows. */
+	onOpenWindow?: (session: TerminalSession) => void;
 	onRename: (session: TerminalSession) => void;
 	onDetach: (session: TerminalSession) => void;
 	onKill: (session: TerminalSession) => void;
@@ -163,6 +173,7 @@ export type RowHandlers = {
 
 function Row({
 	session,
+	title,
 	group,
 	device,
 	now,
@@ -171,6 +182,7 @@ function Row({
 	lost,
 }: {
 	session: TerminalSession;
+	title: SessionTitle;
 	group: SessionGroup;
 	device: DeviceInfo;
 	now: number;
@@ -182,59 +194,38 @@ function Row({
 }) {
 	const win = useTerminalWindow();
 	const ended = session.state === "ended";
-	// Only not answering: the session is kept, so it is opened as usual, and Forget…, which drops its name, waits in the menu.
-	// A machine of a box that is away is online here while neod still has its address: a try is worth it, and it is like any other.
-	const silent =
-		session.answering?.state === "silent" &&
-		(group.state === "online" ||
-			(group.state === "unreachable" && !group.away));
-	const offline = isOffline(group) && !silent;
-	// a server that did not answer keeps every action, and its sessions can also be dropped from the list
-	const unreached = group.kind === "server" && group.state !== "online";
-	// neod signs in there only after the owner acts, and a tab opens no connection until then (`gate.ts`). A shell that neod
-	// holds is still killed: that takes no connection.
-	const noSignIn = server?.blocked === true && !session.kept;
-	// no tab gets a connection there, or the session was in a tmux that is gone
-	const noAttach =
-		server !== undefined && noConnection(server, lost === true, session.kept);
+	const { offline, noAttach } = reachOf(session, group, server, lost);
 	// the group says it for all its sessions; a row says it when others there answer. What neod knows of a server's sign-in
 	// stands alone.
 	const ownAnswer =
 		(server && ownState(server)) || groupAnswer(group)
 			? undefined
 			: session.answering;
-	const detail = [session.paneCommand, session.cwd].filter(Boolean).join(" · ");
-	const menu: MenuItem[] = [
-		{ label: "Rename…", onSelect: () => handlers.onRename(session) },
-		...(!ended && !offline && attachedTo(session)
-			? [{ label: "Detach", onSelect: () => handlers.onDetach(session) }]
-			: []),
-		// A machine that is only stopped is not asked; one that does not answer or is not listed may still take a kill
-		// (the server says if it cannot), so a session there is never stuck without a way out.
-		...(!ended && !noSignIn && (!offline || group.state !== "stopped")
-			? [
-					{ divider: true } as const,
-					{
-						label:
-							isOffline(group) || group.away
-								? "Try to kill session…"
-								: "Kill session…",
-						danger: true,
-						onSelect: () => handlers.onKill(session),
-					},
-				]
-			: []),
-		// never for a shell that neod holds: the server refuses it (the shell runs), and Kill always ends such a shell
-		...(!session.kept && (silent || (!ended && (unreached || noAttach)))
-			? [
-					{
-						label: "Forget…",
-						danger: true,
-						onSelect: () => handlers.onForget(session),
-					},
-				]
-			: []),
-	];
+	// a title that is the program says it already; the machine stands where it was
+	const detail = [title.subtitle ?? session.paneCommand, session.cwd]
+		.filter(Boolean)
+		.join(" · ");
+	const run: Record<SessionEntryId, () => void> = {
+		open: () => handlers.onOpen(session),
+		"open-window": () => handlers.onOpenWindow?.(session),
+		rename: () => handlers.onRename(session),
+		detach: () => handlers.onDetach(session),
+		kill: () => handlers.onKill(session),
+		forget: () => handlers.onForget(session),
+		remove: () => handlers.onRemove(session),
+	};
+	const menu = toMenuItems(
+		sessionEntries({
+			session,
+			group,
+			server,
+			lost,
+			device,
+			place: "row",
+			newWindow: handlers.onOpenWindow !== undefined,
+		}),
+		(id) => run[id](),
+	);
 	let actions: ReactNode;
 	if (ended) {
 		actions = (
@@ -243,7 +234,7 @@ function Row({
 					<NavLink
 						href={win.href(startHereHref(session))}
 						className="btn btn-sm"
-						aria-label={`Start a new session here (${session.name})`}
+						aria-label={`Start a new session here (${title.name})`}
 					>
 						Start a new session here
 					</NavLink>
@@ -251,7 +242,7 @@ function Row({
 				<Button
 					size="sm"
 					icon="trash"
-					aria-label={`Remove ${session.name}`}
+					aria-label={`Remove ${title.name}`}
 					onClick={() => handlers.onRemove(session)}
 				>
 					Remove
@@ -264,7 +255,7 @@ function Row({
 				size="sm"
 				variant="danger"
 				icon="trash"
-				aria-label={`Forget ${session.name}`}
+				aria-label={`Forget ${title.name}`}
 				onClick={() => handlers.onForget(session)}
 			>
 				Forget…
@@ -281,14 +272,14 @@ function Row({
 			</NavLink>
 		));
 	}
-	return (
+	const row = (
 		<li className={ended ? "trm-row is-ended" : "trm-row"}>
 			<div className="trm-row-main">
 				<NavLink
 					href={win.href(`/terminal/${session.id}`)}
 					className="trm-row-name"
 				>
-					{session.name}
+					{title.name}
 				</NavLink>
 				{session.kept ? <Badge kind="outline">in neod</Badge> : null}
 				<span className="trm-row-detail mono" title={detail}>
@@ -317,10 +308,11 @@ function Row({
 			</time>
 			<div className="trm-row-actions">
 				{actions}
-				<Kebab items={menu} label={`More actions for ${session.name}`} />
+				<Kebab items={menu} label={`More actions for ${title.name}`} />
 			</div>
 		</li>
 	);
+	return <RightClickMenu items={menu}>{row}</RightClickMenu>;
 }
 
 /** The sessions of every machine, a group each: this host first, rows indented below the machine's header. */
@@ -338,6 +330,7 @@ export function SessionGroups({
 	/** The saved servers, for the state and colour of their groups. */
 	servers?: readonly SshServerView[] | undefined;
 }) {
+	const titleOf = useSessionTitles(groups.flatMap((group) => group.sessions));
 	return (
 		<div className="trm-groups">
 			{groups.map((group) => {
@@ -426,6 +419,7 @@ export function SessionGroups({
 								<Row
 									key={session.id}
 									session={session}
+									title={titleOf(session)}
 									group={group}
 									device={device}
 									now={now}

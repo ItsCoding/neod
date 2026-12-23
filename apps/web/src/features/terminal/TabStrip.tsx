@@ -24,8 +24,9 @@ import { useToast } from "@/components/ui/toast";
 import { Tip } from "@/components/ui/tooltip";
 import { DRAG_THRESHOLD } from "@/features/desktop/limits";
 import { trpcClient } from "@/lib/trpc";
-import { otherController } from "./close-ask";
 import { nameError } from "./names";
+import { useSessionContext, useSessionTitles } from "./session-info";
+import { type SessionEntry, sessionEntries } from "./session-menu";
 import { STATUS_LABEL } from "./status";
 import { TabGhost } from "./TabGhost";
 import {
@@ -416,8 +417,8 @@ function useOverflow(currentId: string, count: number) {
 	return { ref, ...state, measure, scroll };
 }
 
-/** The name of a tab as a text field: Enter saves, Escape or leaving it does not. */
-function RenameField({
+/** A session's name as a text field: Enter saves, Escape or leaving it does not. */
+export function RenameField({
 	name,
 	onDone,
 }: {
@@ -426,7 +427,9 @@ function RenameField({
 	onDone: (next: string | undefined, keyboard: boolean) => void;
 }) {
 	const toast = useToast();
-	const [value, setValue] = useState(name);
+	// as it was when the field opened: what runs there may change the title while it is typed in
+	const [before] = useState(name);
+	const [value, setValue] = useState(before);
 	const [refused, setRefused] = useState(false);
 	const ref = useRef<HTMLInputElement>(null);
 	const done = useRef(false);
@@ -463,13 +466,13 @@ function RenameField({
 				if (event.key !== "Enter") return;
 				event.preventDefault();
 				const next = value.trim();
-				const problem = next === name ? undefined : nameError(next);
+				const problem = next === before ? undefined : nameError(next);
 				if (problem) {
 					setRefused(true);
 					toast(problem, { kind: "error" });
 					return;
 				}
-				finish(next === name ? undefined : next, true);
+				finish(next === before ? undefined : next, true);
 			}}
 		/>
 	);
@@ -517,6 +520,7 @@ export function TabStrip({
 	onOpen,
 	onClose,
 	onKill,
+	onAction,
 	onReorder,
 	moves,
 	windowNumber,
@@ -534,6 +538,11 @@ export function TabStrip({
 	onClose: (id: string) => void;
 	/** "Kill session…" of the context menu: the page asks first. */
 	onKill: (id: string) => void;
+	/** The other things the context menu does with a session (`useSessionActions`); without it they are not offered. */
+	onAction?: (
+		action: "detach" | "forget" | "remove",
+		session: TerminalSession,
+	) => void;
 	onReorder: (id: string, beforeId: string | null) => void;
 	/** Absent in the classic view, which has no windows. */
 	moves?: TabMoves | undefined;
@@ -556,6 +565,21 @@ export function TabStrip({
 	const shown = tabs.filter(
 		(id) => id === currentId || !sessions || byId.has(id),
 	);
+	const titleOf = useSessionTitles(sessions, shown);
+	const contextOf = useSessionContext(sessions);
+	/** The menu's entries of a tab: the sidebar's and the list's, without what a tab has its own rows for. */
+	const entriesOf = (session: TerminalSession | undefined): SessionEntry[] => {
+		const context = session && contextOf(session);
+		return session && context
+			? sessionEntries({
+					...context,
+					session,
+					device,
+					place: "tab",
+					newWindow: false,
+				})
+			: [];
+	};
 	const drag = useTabDrag(shown, onReorder, moves);
 	const dragged = drag.draggedId ? byId.get(drag.draggedId) : undefined;
 	const release = drag.release;
@@ -662,8 +686,9 @@ export function TabStrip({
 				{shown.map((id) => {
 					const session = byId.get(id);
 					const active = id === currentId;
-					const name = session?.name ?? id;
-					const controlledBy = otherController(session, device);
+					const title = session ? titleOf(session) : undefined;
+					const name = title?.full ?? id;
+					const entries = entriesOf(session);
 					const colour = session ? colourOf?.(session.target) : undefined;
 					const icon = (
 						<span className="trm-tg-i" data-c={colour}>
@@ -696,7 +721,7 @@ export function TabStrip({
 										<div className="trm-tab-b">
 											{icon}
 											<RenameField
-												name={name}
+												name={title?.name ?? id}
 												onDone={(next, keyboard) => {
 													if (keyboard) refocus.current = id;
 													setRenaming(undefined);
@@ -779,7 +804,7 @@ export function TabStrip({
 									}}
 								>
 									<MenuRow
-										label="Rename"
+										label="Rename…"
 										sub="or double-click the tab"
 										kbd="F2"
 										disabled={!session}
@@ -820,19 +845,32 @@ export function TabStrip({
 										sub="The session keeps running"
 										onSelect={() => onClose(id)}
 									/>
-									{session?.state === "running" ? (
-										<MenuRow
-											label="Kill session…"
-											sub={
-												controlledBy === undefined
-													? "Asks first"
-													: `Controlled by ${controlledBy}`
-											}
-											danger
-											disabled={controlledBy !== undefined}
-											onSelect={() => onKill(id)}
-										/>
-									) : null}
+									{entries.map((entry) => {
+										const { id: action } = entry;
+										if (action === "kill")
+											return (
+												<MenuRow
+													key={action}
+													label={entry.label}
+													sub={entry.sub}
+													danger
+													disabled={entry.disabled}
+													onSelect={() => onKill(id)}
+												/>
+											);
+										return session &&
+											onAction &&
+											(action === "detach" ||
+												action === "forget" ||
+												action === "remove") ? (
+											<MenuRow
+												key={action}
+												label={entry.label}
+												danger={entry.danger}
+												onSelect={() => onAction(action, session)}
+											/>
+										) : null;
+									})}
 								</ContextMenu.Content>
 							</ContextMenu.Portal>
 						</ContextMenu.Root>
@@ -875,7 +913,7 @@ export function TabStrip({
 			{release && drag.draggedId ? (
 				<TabGhost
 					release={release}
-					name={dragged?.name ?? drag.draggedId}
+					name={dragged ? titleOf(dragged).full : drag.draggedId}
 					icon={tabIcon(dragged)}
 					dockNumber={dockNumber}
 				/>

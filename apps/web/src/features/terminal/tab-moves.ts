@@ -5,6 +5,7 @@ import { newInstance } from "@/features/desktop/dock-model";
 import { pickUpRect } from "@/features/desktop/geometry";
 import type { Rect, TileZone, WinId } from "@/features/desktop/types";
 import { terminalHref } from "./href";
+import { useSessionTitles } from "./session-info";
 import type { TabMoves } from "./TabStrip";
 import { NEW_WINDOW, newWindowAt, readDragScene } from "./tab-drag";
 import { type OtherWindow, useTerminalWindow } from "./useTerminalWindow";
@@ -25,13 +26,17 @@ import {
  */
 export function useTabMoves(
 	sessions: readonly TerminalSession[] | undefined,
-): TabMoves | undefined {
+): (TabMoves & { openNew(id: string): void }) | undefined {
 	const controller = useOptionalController();
 	const me = useTerminalWindow();
 	const toast = useToast();
+	const titleOf = useSessionTitles(sessions);
 	if (!controller || !me.desktop) return undefined;
 
-	const nameOf = (id: string) => sessions?.find((s) => s.id === id)?.name ?? id;
+	const nameOf = (id: string) => {
+		const session = sessions?.find((s) => s.id === id);
+		return session ? titleOf(session).full : id;
+	};
 	/** This window's tabs of sessions that still exist. */
 	const myTabs = () =>
 		(readTerminalWindows()[me.name] ?? []).filter(
@@ -105,6 +110,8 @@ export function useTabMoves(
 	return {
 		targets: me.others,
 		toWindow: (id, target) => dock(id, target, null),
+		// "Open in a new window" of a menu: whether or not this window keeps a tab
+		openNew: (id) => void newWindow(id),
 		toNewWindow(id, tiled) {
 			if (myTabs().length < 2) {
 				toast("Nothing to undock", {

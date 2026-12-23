@@ -282,6 +282,30 @@ describe("a session on a saved server", () => {
 		);
 	});
 
+	// the title shown may carry a number or the machine; the new session is named like the old one, not like that
+	it.each([
+		["neod", "web-02", false],
+		["the owner", "build", true],
+	])(
+		"starts a session named by %s again under its name, and says who named it",
+		async (_, name, named) => {
+			mocks.list.mockResolvedValue([
+				onServer({ kept: true, name, named, number: 2 }),
+				onServer({ id: "other00000", name, named, number: 1, createdAt: 1 }),
+			]);
+			mocks.servers.mockResolvedValue([server({ tmux: false })]);
+			mocks.create.mockResolvedValue({ id: "newsess123" });
+			renderWorkspace();
+			const socket = await live({ kept: true });
+			await screen.findByRole("note");
+			close(socket, TERMINAL_CLOSE.ENDED);
+			await userEvent.click(
+				await screen.findByRole("button", { name: "Start again" }),
+			);
+			expect(mocks.create).toHaveBeenCalledWith({ target: SRV, name, named });
+		},
+	);
+
 	it.each([
 		[0, "Process exited (code 0)", "“web-02” on web-02 has ended."],
 		[130, "Process exited (code 130)", "“web-02” on web-02 has ended."],

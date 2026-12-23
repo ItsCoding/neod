@@ -36,9 +36,15 @@ const NOTHING: Omit<NasAnswer, "state"> = {
 export function answerOf(
 	shares: readonly AnswerShare[],
 	judgements: readonly ShareJudgement[],
-	{ helper, looked }: { helper: "ok" | "down"; looked: boolean },
+	{
+		helper,
+		looked,
+		tablesRead,
+	}: { helper: "ok" | "down"; looked: boolean; tablesRead: boolean },
 ): NasAnswer {
-	if (shares.length === 0) return { ...NOTHING, state: "no-shares" };
+	// shares are known from the NFS tables: an empty list before they were ever read is not "none set up"
+	if (shares.length === 0 && tablesRead)
+		return { ...NOTHING, state: "no-shares" };
 	if (!looked) return { ...NOTHING, state: "first-look" };
 
 	const busy = shares

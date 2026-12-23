@@ -45,7 +45,7 @@ const judged = (
 	partial: reason === "partial-list",
 });
 
-const ok = { helper: "ok", looked: true } as const;
+const ok = { helper: "ok", looked: true, tablesRead: true } as const;
 const empty = {
 	share: null,
 	direction: null,
@@ -180,6 +180,7 @@ describe("answerOf: the states of design 5.2", () => {
 			answer([reads()], [judged("photos", "data", [holder("a")])], {
 				helper: "down",
 				looked: true,
+				tablesRead: true,
 			}),
 		).toEqual({ ...data, why: "no-list" });
 	});
@@ -205,7 +206,7 @@ describe("answerOf: the states of design 5.2", () => {
 			answer(
 				[share("photos", { requestsPerSec: 40 })],
 				[judged("photos", "requests", [holder("a", "open")], "idle")],
-				{ helper: "down", looked: true },
+				{ helper: "down", looked: true, tablesRead: true },
 			),
 		).toMatchObject({ state: "requests", openNames: [], why: "no-list" });
 	});
@@ -222,7 +223,9 @@ describe("answerOf: the states of design 5.2", () => {
 	});
 
 	it("before the second sample", () => {
-		expect(answer([reads()], [], { helper: "ok", looked: false })).toEqual({
+		expect(
+			answer([reads()], [], { helper: "ok", looked: false, tablesRead: true }),
+		).toEqual({
 			...empty,
 			state: "first-look",
 		});
@@ -230,10 +233,18 @@ describe("answerOf: the states of design 5.2", () => {
 
 	it("no share set up, also before the first look", () => {
 		for (const looked of [true, false])
-			expect(answer([], [], { helper: "ok", looked })).toEqual({
+			expect(
+				answer([], [], { helper: "ok", looked, tablesRead: true }),
+			).toEqual({
 				...empty,
 				state: "no-shares",
 			});
+	});
+
+	it("the NFS tables were never read: not known, not no share", () => {
+		expect(
+			answer([], [], { helper: "ok", looked: false, tablesRead: false }),
+		).toEqual({ ...empty, state: "first-look" });
 	});
 
 	it("of several busy shares: the one with the most bytes, then the others", () => {

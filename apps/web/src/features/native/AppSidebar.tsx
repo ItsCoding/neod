@@ -159,6 +159,38 @@ export function AppSidebar({
 	const onKeyDown = (event: KeyboardEvent<HTMLElement>) =>
 		moveFocusOnArrows(nav.current, event);
 
+	const heading = (section: SidebarSection, title: string) => {
+		const drawn = (
+			<SidebarHeading
+				title={title}
+				id={`${uid}-${section.id}`}
+				action={
+					section.action ? (
+						<a
+							className="btn-i"
+							href={section.action.href}
+							aria-label={section.action.label}
+							title={section.action.label}
+							data-nx-focus
+							onClick={follow(section.action.href)}
+						>
+							<Icon name={section.action.icon} />
+						</a>
+					) : null
+				}
+			/>
+		);
+		// a menu needs an element of its own around the heading; the arrows reach it, and Shift+F10 or the menu key opens
+		return section.menu
+			? section.menu(
+					// biome-ignore lint/a11y/noNoninteractiveTabindex: the keyboard way to the heading's menu
+					<div className="nv-hm" tabIndex={0} data-nx-focus>
+						{drawn}
+					</div>,
+				)
+			: drawn;
+	};
+
 	return (
 		// biome-ignore lint/a11y/noNoninteractiveElementInteractions: arrow keys move between the links inside this landmark
 		<nav
@@ -175,26 +207,7 @@ export function AppSidebar({
 						? { role: "group", "aria-labelledby": `${uid}-${section.id}` }
 						: {})}
 				>
-					{section.title ? (
-						<SidebarHeading
-							title={section.title}
-							id={`${uid}-${section.id}`}
-							action={
-								section.action ? (
-									<a
-										className="btn-i"
-										href={section.action.href}
-										aria-label={section.action.label}
-										title={section.action.label}
-										data-nx-focus
-										onClick={follow(section.action.href)}
-									>
-										<Icon name={section.action.icon} />
-									</a>
-								) : null
-							}
-						/>
-					) : null}
+					{section.title ? heading(section, section.title) : null}
 					{section.loading ? <SidebarSkeleton /> : null}
 					{!section.loading && section.items.length === 0 && section.empty ? (
 						<SidebarEmpty text={section.empty} />
@@ -206,31 +219,33 @@ export function AppSidebar({
 							// What the trailing icon means, as the entry's description (its name stays the label).
 							const trailId = `${uid}-${section.id}-${it.id}-trail`;
 							const describedBy = it.trailLabel ? trailId : undefined;
+							const drawn =
+								it.href !== undefined ? (
+									<a
+										className={className}
+										href={it.href}
+										aria-current={on ? "page" : undefined}
+										aria-describedby={describedBy}
+										data-nx-focus
+										onClick={follow(it.href)}
+									>
+										<ItemBody item={it} />
+									</a>
+								) : (
+									<button
+										type="button"
+										className={className}
+										aria-current={on ? "page" : undefined}
+										aria-describedby={describedBy}
+										data-nx-focus
+										onClick={() => it.onSelect?.()}
+									>
+										<ItemBody item={it} />
+									</button>
+								);
 							return (
 								<Fragment key={it.id}>
-									{it.href !== undefined ? (
-										<a
-											className={className}
-											href={it.href}
-											aria-current={on ? "page" : undefined}
-											aria-describedby={describedBy}
-											data-nx-focus
-											onClick={follow(it.href)}
-										>
-											<ItemBody item={it} />
-										</a>
-									) : (
-										<button
-											type="button"
-											className={className}
-											aria-current={on ? "page" : undefined}
-											aria-describedby={describedBy}
-											data-nx-focus
-											onClick={() => it.onSelect?.()}
-										>
-											<ItemBody item={it} />
-										</button>
-									)}
+									{it.menu ? it.menu(drawn) : drawn}
 									{it.trailLabel ? (
 										<span hidden id={trailId}>
 											{it.trailLabel}

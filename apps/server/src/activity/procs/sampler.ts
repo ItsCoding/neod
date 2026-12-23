@@ -387,6 +387,7 @@ export class ProcessSampler {
 		this.#latest = assemble({
 			at: wall,
 			groups: this.#groups,
+			tablesRead: this.#statsAt !== null,
 			windows: this.#windows,
 			identify: (pid, startTime) => this.#identify(pid, startTime),
 			sample,

@@ -9,6 +9,7 @@ import {
 import {
 	act,
 	cleanup,
+	fireEvent,
 	render,
 	screen,
 	waitFor,
@@ -333,6 +334,68 @@ describe("kill", () => {
 			within(dialog).getByRole("button", { name: "Cancel" }),
 		);
 		expect(mocks.kill).not.toHaveBeenCalled();
+	});
+});
+
+describe("the menu of a row", () => {
+	const items = () =>
+		screen.getAllByRole("menuitem").map((item) => item.textContent);
+
+	it("has on right click and Shift+F10 what its ⋮ has, and the browser keeps its own menu elsewhere", async () => {
+		renderPage();
+		await screen.findByText("build");
+		await userEvent.click(
+			screen.getByRole("button", { name: "More actions for build" }),
+		);
+		await screen.findByRole("menu");
+		const kebab = items();
+		await userEvent.keyboard("{Escape}");
+		expect(fireEvent.contextMenu(rowOf("build"))).toBe(false);
+		expect(items()).toEqual(kebab);
+		expect(kebab).toEqual(["Open", "Rename…", "Detach", "Kill session…"]);
+		await userEvent.keyboard("{Escape}");
+		await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+		within(rowOf("build")).getByRole("link", { name: "build" }).focus();
+		await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+		await userEvent.click(screen.getByRole("menuitem", { name: "Rename…" }));
+		expect(
+			await screen.findByRole("dialog", { name: "Rename session" }),
+		).toBeTruthy();
+		expect(fireEvent.contextMenu(screen.getByText("How sessions work"))).toBe(
+			true,
+		);
+	});
+
+	it("titles a session nobody named by what runs there, and renames nothing left unchanged", async () => {
+		mocks.list.mockResolvedValue([
+			session({
+				id: "abcde12345",
+				name: "Session abcd",
+				named: false,
+				paneCommand: "npm",
+				cwd: "/home/user/site/web",
+				repo: "site",
+			}),
+		]);
+		renderPage();
+		await screen.findByRole("link", { name: "npm · site" });
+		expect(
+			within(rowOf("npm · site")).getByText(
+				"neo-host (host) · /home/user/site/web",
+			),
+		).toBeTruthy();
+	});
+
+	it("leaves the stored name alone when the rename dialog is closed unchanged", async () => {
+		renderPage();
+		await screen.findByText("build");
+		await pickFromRow("build", "Rename…");
+		await userEvent.click(
+			within(await screen.findByRole("dialog")).getByRole("button", {
+				name: "Rename",
+			}),
+		);
+		expect(mocks.rename).not.toHaveBeenCalled();
 	});
 });
 

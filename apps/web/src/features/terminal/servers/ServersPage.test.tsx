@@ -290,6 +290,7 @@ describe("the list", () => {
 		expect(mocks.create).toHaveBeenCalledWith({
 			target: "srv-00000001",
 			name: "web-02",
+			named: false,
 		});
 		await waitFor(() =>
 			expect(router.state.location.pathname).toBe("/terminal/abcde12345"),
@@ -393,6 +394,7 @@ describe("Add a server", () => {
 		expect(mocks.create).toHaveBeenCalledWith({
 			target: saved.id,
 			name: "web-02",
+			named: false,
 		});
 	});
 

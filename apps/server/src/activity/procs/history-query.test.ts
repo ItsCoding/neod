@@ -428,6 +428,7 @@ describe("the biggest users of a span", () => {
 			{
 				share: "photos",
 				certainty: "likely",
+				minutes: 1,
 				files: ["/a", "/c", "/e", "/b", "/f"].map((path) => ({
 					path,
 					place: "share",
@@ -438,9 +439,39 @@ describe("the biggest users of a span", () => {
 			{
 				share: "media",
 				certainty: "possible",
+				minutes: 1,
 				files: [{ path: "/film", place: "share" }],
 				more: 0,
 			},
+		]);
+	});
+
+	it("counts the minutes in which it had the strongest certainty, not those it only had files open", async () => {
+		const h = history();
+		const minute = (at: number, photos: HistoryNas["certainty"]) =>
+			h.add(
+				at,
+				[],
+				[
+					user("rsync", {
+						nas: [
+							...holding("photos", photos),
+							...holding("media", at === 1 ? "open" : "possible"),
+						],
+					}),
+				],
+			);
+		minute(0, "possible");
+		minute(1, "likely");
+		minute(2, "open");
+		minute(3, "likely");
+		// past the first slice of the span, so that the count is carried over
+		minute(45, "likely");
+		expect(
+			(await h.top()).users[0]?.nas.map((n) => [n.certainty, n.minutes]),
+		).toEqual([
+			["likely", 3],
+			["possible", 4],
 		]);
 	});
 
@@ -633,6 +664,7 @@ describe("a span of days, read a day at a time", () => {
 					{
 						share: "photos",
 						certainty: "likely",
+						minutes: 1,
 						files: ["/a", "/c", "/b"].map((path) => ({
 							path,
 							place: "share",

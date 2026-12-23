@@ -1964,7 +1964,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					},
 					hookEvents: (target, cb) =>
 						claudeEventsRef?.subscribe(target, cb) ?? (() => {}),
-					sessionName: (id) => terminal.get(id)?.name,
+					sessionName: (id) => terminal.title(id)?.full,
 					terminalEnded: (id) => {
 						const session = terminal.get(id);
 						return !session || session.state === "ended";
@@ -2076,7 +2076,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			}),
 			roster: claudeView.roster,
 			...(claudeEvents ? { events: claudeEvents } : {}),
-			sessions: () => terminal.list(),
+			// the push says the machine itself, so the title without it
+			sessions: () => {
+				const titles = terminal.titles();
+				return terminal
+					.list()
+					.map((s) => ({ ...s, name: titles.get(s.id)?.name ?? s.name }));
+			},
 			// a machine with terminal access set up; container shells and unknown targets have no chat view
 			isMachine: async (target) =>
 				config.features.includes("terminal.vms") &&
