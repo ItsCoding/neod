@@ -808,6 +808,8 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 						"--property=ProtectSystem=strict",
 						"--property=TemporaryFileSystem=/run/neo-s1c:noexec,mode=1777",
 						"--setenv=RUNTIME_DIRECTORY=/run/neo-s1c",
+						// systemd on Debian 13 sets none for an account with this shell, so the test names it
+						"--setenv=SHELL=/usr/sbin/nologin",
 						`${remote}/node/bin/node`,
 						`${remote}/unit-scenario.mjs`,
 					],
@@ -829,7 +831,7 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 				);
 				expect(unit.status, unit.stderr + unit.stdout).toBe(0);
 				expect(JSON.parse(unit.stdout)).toMatchObject({
-					// what systemd sets for such an account: ssh would run the jump through it
+					// the hard case: with this in the environment ssh would run the jump through a shell that runs nothing
 					shell: "/usr/sbin/nologin",
 					facts: { tmux: true, sftp: true },
 					keyFacts: { tmux: true, sftp: true },

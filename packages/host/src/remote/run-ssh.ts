@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
 
-// How neod runs an `ssh` that ends by itself. One thing of the service's own environment must not reach it: `SHELL`. systemd sets
-// it to the account's login shell (`/usr/sbin/nologin` for `neo`), and ssh runs a jump host as `$SHELL -c 'exec ssh ...'`.
+// How neod runs an `ssh` that ends by itself. One thing of the service's own environment must not reach it: `SHELL`. ssh runs a
+// jump host as `$SHELL -c 'exec ssh ...'`, and the shell of the account `neo` is `/usr/sbin/nologin`, which runs nothing. systemd
+// on Debian 13 sets no SHELL for such an account; neod does not rely on that.
 
 const TIMEOUT_MS = 15_000;
 const MAX_BUFFER = 64 * 1024 * 1024;

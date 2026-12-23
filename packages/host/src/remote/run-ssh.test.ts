@@ -13,7 +13,7 @@ const print = ["-c", 'printf "%s|%s" "${SHELL-unset}" "${HOME-unset}"'];
 
 describe("runSsh", () => {
 	test("the service account's shell is not handed on: ssh would run a jump host through it", async () => {
-		// what systemd sets for `User=neo`
+		// the login shell of `User=neo`, should the environment of the service name it
 		process.env.SHELL = "/usr/sbin/nologin";
 		const result = await runSsh("/bin/sh", print);
 		// the shell itself may set SHELL again, to a shell that runs commands
