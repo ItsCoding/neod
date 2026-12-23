@@ -1710,8 +1710,20 @@ describe("the order on the NAS cards holds while somebody works with them", () =
 		const left = person("jellyfin").closest("li") as HTMLElement;
 		expect(person("jellyfin").dataset.ended).toBe("true");
 		expect(left.textContent).toContain("Read – · Write –");
-		expect(left.textContent).not.toContain("Has files open");
-		expect(left.textContent).not.toContain("/Movies");
+		// what was there keeps its room, so that no row below moves under the pointer, but is neither seen nor read out
+		const hidden = [...left.querySelectorAll<HTMLElement>("*")]
+			.filter((e) => e.style.visibility === "hidden")
+			.map((e) => e.textContent)
+			.join(" ");
+		expect(hidden).toContain("Has files open");
+		expect(hidden).toContain("/Movies");
+		expect(within(left).queryByRole("list")).toBeNull();
+		// and nothing in it takes the keyboard
+		expect(
+			[...left.querySelectorAll<HTMLElement>("*")].filter(
+				(e) => e.tabIndex >= 0 && e.closest('[style*="hidden"]'),
+			),
+		).toEqual([]);
 		// it opens nothing any more
 		fireEvent.click(person("jellyfin"));
 		expect(screen.queryByRole("dialog")).toBeNull();

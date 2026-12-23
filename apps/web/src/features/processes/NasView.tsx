@@ -251,6 +251,9 @@ function Share({
 	);
 }
 
+/** Keeps its room, but is neither seen nor read out: nothing below it moves. */
+const UNSEEN = { visibility: "hidden" } as const;
+
 function Person({
 	person,
 	ended,
@@ -261,10 +264,11 @@ function Person({
 	ended: boolean;
 	onSelect: Open;
 }) {
+	const unseen = ended ? UNSEEN : undefined;
 	return (
 		<li className="prc-person" data-ended={ended || undefined}>
-			<div>
-				{ended ? null : <CertaintyBadge certainty={person.certainty} />}
+			<div style={unseen}>
+				<CertaintyBadge certainty={person.certainty} />
 			</div>
 			<div className="prc-person-name">
 				<button
@@ -287,24 +291,22 @@ function Person({
 				{ended ? "–" : rateText(person.writeBps)}
 				<em>all disks and shares</em>
 			</div>
-			{ended ? null : (
-				<ul className="prc-held">
-					{person.files.map((file) => (
-						<li className="prc-hfile" key={file.key}>
-							<span title={file.title}>
-								{file.text}
-								{file.title ? (
-									<span className="sr-only">: {file.title}</span>
-								) : null}
-							</span>
-							<InUse title={file.inUse} />
-						</li>
-					))}
-					{person.more ? (
-						<li className="prc-hfile prc-more">{person.more}</li>
-					) : null}
-				</ul>
-			)}
+			<ul className="prc-held" style={unseen}>
+				{person.files.map((file) => (
+					<li className="prc-hfile" key={file.key}>
+						<span title={file.title}>
+							{file.text}
+							{file.title ? (
+								<span className="sr-only">: {file.title}</span>
+							) : null}
+						</span>
+						<InUse title={file.inUse} />
+					</li>
+				))}
+				{person.more ? (
+					<li className="prc-hfile prc-more">{person.more}</li>
+				) : null}
+			</ul>
 		</li>
 	);
 }
