@@ -12,6 +12,7 @@ import { RetryButton } from "@/components/ui/retry-button";
 import { Tabs } from "@/components/ui/tabs";
 import { stackHref, stateBadge } from "@/features/docker/format";
 import { useStackEnv } from "@/features/docker/queries";
+import { ApprovalBanner } from "@/features/docker/stack/Approval";
 import { StackHeader } from "@/features/docker/stack/StackHeader";
 import {
 	isJellyfinStack,
@@ -139,6 +140,8 @@ export function StackDetailPage({
 	return (
 		<>
 			<StackHeader stack={stack} />
+			{/* on every tab: a deploy can be started, and followed, from most of them */}
+			<ApprovalBanner key={stack.id} stack={stack} />
 			{(DOCKER_ROUTE_NAMES as readonly string[]).includes(stack.name) ? (
 				<Banner kind="warn" title="This name is also a Docker page">
 					{`/docker/${stack.name} opens the ${stack.name} list of the Docker section, not this stack. Use the tabs to reach it, or duplicate the stack under another name. It keeps working as it is.`}

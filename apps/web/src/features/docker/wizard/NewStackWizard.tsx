@@ -249,6 +249,7 @@ export function NewStackWizard() {
 					jobId={job.jobId}
 					name={job.name}
 					onSucceeded={() => replace(stackHref(job.name))}
+					onApproved={(jobId) => setJob({ jobId, name: job.name })}
 					onOpenStack={() => replace(stackHref(job.name))}
 					onOpenDeployment={() => replace(deploymentsHref(job.name, job.jobId))}
 				/>

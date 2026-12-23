@@ -22,10 +22,7 @@ import { type AppHost, AppHostContext } from "@/features/native/app-host";
 import { type WindowApi, WindowContext } from "@/lib/window";
 import { trpcError } from "@/test/errors";
 import { mockViewport } from "@/test/media";
-import {
-	composeCheck,
-	SEED_STACKS,
-} from "../test-fixtures";
+import { composeCheck, JELLYFIN_DETAIL, SEED_STACKS } from "../test-fixtures";
 import { NewStackWizard } from "./NewStackWizard";
 import { offerPrefill, takePrefill } from "./prefill";
 
@@ -145,13 +142,15 @@ beforeEach(() => {
 	mocks.jobWatch.mockReset().mockReturnValue({ unsubscribe: () => {} });
 	mocks.logTail.mockReset().mockReturnValue({ unsubscribe: () => {} });
 	// one key per draft id, as the server does it
-	mocks.deployKey.mockReset().mockImplementation(({ draftId = "server-made" }) =>
-		Promise.resolve({
-			publicKey: `ssh-ed25519 key-of-${draftId}`,
-			fingerprint: `SHA256:${draftId}`,
-			draftId,
-		}),
-	);
+	mocks.deployKey
+		.mockReset()
+		.mockImplementation(({ draftId = "server-made" }) =>
+			Promise.resolve({
+				publicKey: `ssh-ed25519 key-of-${draftId}`,
+				fingerprint: `SHA256:${draftId}`,
+				draftId,
+			}),
+		);
 	mocks.dropDraftKey.mockReset().mockResolvedValue(undefined);
 	mocks.get.mockReset();
 	mocks.approve.mockReset();
@@ -696,4 +695,78 @@ describe("NewStackWizard with a Git source", { timeout: 20_000 }, () => {
 		expect(mocks.dropDraftKey).toHaveBeenCalledWith({ draftId: old });
 	});
 
+	it("a deploy that waits for approval is not opened as deployed; it is reviewed and approved right there", async () => {
+		const steps = (done: number) =>
+			["Validate", "Write files", "Start"].map((label, i) => ({
+				label,
+				state: i < done ? "done" : "pending",
+			}));
+		mocks.create.mockResolvedValue({ name: "app-one", jobId: "job-1" });
+		mocks.jobWatch.mockImplementation(
+			(input: { id: string }, o: { onData: (v: unknown) => void }) => {
+				o.onData({
+					id: input.id,
+					state: "succeeded",
+					steps: steps(input.id === "job-1" ? 1 : 3),
+					message: "",
+					result: {
+						result: input.id === "job-1" ? "needs-approval" : "succeeded",
+					},
+				});
+				return { unsubscribe: () => {} };
+			},
+		);
+		mocks.get.mockResolvedValue({
+			...JELLYFIN_DETAIL,
+			name: "app-one",
+			approval: {
+				commit: "e81b7c4",
+				risks: ["network_mode_host"],
+				details: ["network_mode_host|recorder|"],
+				token: "tok-1",
+				at: 1,
+			},
+		});
+		mocks.approve.mockResolvedValue({ jobId: "job-2", rev: 2 });
+		const user = userEvent.setup();
+		const router = renderWizard();
+		await chooseGit(user);
+		await shownKey();
+		await testAccess(user);
+		await onToReview(user);
+		await user.click(screen.getByRole("button", { name: "Deploy stack" }));
+
+		expect(await screen.findByText("Needs your approval")).toBeTruthy();
+		expect(
+			screen.getByRole("heading", { name: "app-one waits for your approval" }),
+		).toBeTruthy();
+		expect(screen.getByText("Waiting for approval")).toBeTruthy();
+		expect(screen.queryByText("Succeeded")).toBeNull();
+		expect(
+			screen.getByRole("list", { name: "Steps" }).querySelectorAll("li.is-ok"),
+		).toHaveLength(1);
+		expect(router.state.location.pathname).toBe("/");
+
+		await user.click(screen.getByRole("button", { name: "Review and deploy" }));
+		const dialog = await screen.findByRole("dialog");
+		const approve = within(dialog).getByRole("button", {
+			name: "Approve and deploy",
+		});
+		expect((approve as HTMLButtonElement).disabled).toBe(true);
+		expect(mocks.approve).not.toHaveBeenCalled();
+		await user.click(within(dialog).getByRole("checkbox"));
+		await user.click(approve);
+		await waitFor(() =>
+			expect(mocks.approve).toHaveBeenCalledWith(
+				expect.objectContaining({
+					name: "app-one",
+					acknowledge: ["network_mode_host"],
+					token: "tok-1",
+				}),
+			),
+		);
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe("/docker/app-one"),
+		);
+	});
 });

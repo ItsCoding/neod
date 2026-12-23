@@ -6,32 +6,39 @@ import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { stackHref } from "@/features/docker/format";
-import { JOB_FAILURES } from "@/features/docker/JobLog";
+import { JOB_FAILURES, waitsForApproval } from "@/features/docker/JobLog";
 import {
 	imageProjectsKey,
 	imagesKey,
 	stacksKey,
 } from "@/features/docker/queries";
+import { type Approved, DeployWaiting } from "@/features/docker/stack/Approval";
 import { messageOf } from "@/features/docker/useStacks";
 import { trpcClient } from "@/lib/trpc";
 
-type Status = "waiting" | "running" | "done" | "failed" | "not-started";
+type Status =
+	"waiting" | "running" | "done" | "approval" | "failed" | "not-started";
 
 const LABEL: Record<Status, string> = {
 	waiting: "Waiting",
 	running: "Redeploying…",
 	done: "Redeployed",
+	approval: "Waiting for approval",
 	failed: "Failed",
 	"not-started": "Not started",
 };
 
 const POLL_MS = 1000;
 
-/** Waits for the deploy job; null when it succeeded, else the reason it did not. */
+/** What `settled` answers for a deploy that stopped for the owner: not a failure, and not redeployed either. */
+const APPROVAL = Symbol("approval");
+
+/** Waits for the deploy job; null when it deployed, else why it did not. */
 async function settled(jobId: string, alive: () => boolean) {
 	while (alive()) {
 		const job = await trpcClient.jobs.get.query({ id: jobId });
-		if (job.state === "succeeded") return null;
+		if (job.state === "succeeded")
+			return waitsForApproval(job) ? APPROVAL : null;
 		if ((JOB_FAILURES as readonly string[]).includes(job.state))
 			return job.message || "The deploy stopped early.";
 		await new Promise((resolve) => setTimeout(resolve, POLL_MS));
@@ -58,6 +65,8 @@ export function RedeployStacksDialog({
 	const [started, setStarted] = useState(false);
 	const [finished, setFinished] = useState(false);
 	const [stopped, setStopped] = useState<{ stack: string; reason: string }>();
+	/** The stack whose deploy stopped for the owner. */
+	const [waits, setWaits] = useState<string>();
 	const mounted = useRef(true);
 	useEffect(() => {
 		mounted.current = true;
@@ -66,38 +75,63 @@ export function RedeployStacksDialog({
 		};
 	}, []);
 
+	const alive = () => mounted.current;
+	const set = (stack: string, next: Status) =>
+		setStatus((prev) => ({ ...prev, [stack]: next }));
+
+	/** How one stack's deploy ended, on its row; false when the run stops here. */
+	const end = (stack: string, outcome: Awaited<ReturnType<typeof settled>>) => {
+		if (outcome === null) set(stack, "done");
+		else if (outcome === APPROVAL) {
+			set(stack, "approval");
+			setWaits(stack);
+		} else {
+			set(stack, "failed");
+			setStopped({ stack, reason: outcome });
+		}
+		return outcome === null;
+	};
+
+	const refresh = () => {
+		void queryClient.invalidateQueries({ queryKey: stacksKey });
+		void queryClient.invalidateQueries({ queryKey: imagesKey });
+		void queryClient.invalidateQueries({ queryKey: imageProjectsKey });
+	};
+
+	/** The owner approved the stack the run stopped at: its deploy is followed to the end like the others. */
+	const follow = async (stack: string, approved: Approved) => {
+		setWaits(undefined);
+		setFinished(false);
+		set(stack, "running");
+		end(stack, await settled(approved.jobId, alive));
+		setFinished(true);
+		refresh();
+	};
+
 	const run = async () => {
 		setStarted(true);
-		const alive = () => mounted.current;
-		const set = (stack: string, next: Status) =>
-			setStatus((prev) => ({ ...prev, [stack]: next }));
 		let at = 0;
 		for (const stack of stacks) {
 			at += 1;
 			set(stack, "running");
-			let reason: string | null;
+			let outcome: Awaited<ReturnType<typeof settled>>;
 			try {
 				const result = await trpcClient.stacks.deploy.mutate({
 					name: stack,
 					opId: crypto.randomUUID(),
 					acknowledge: [],
 				});
-				reason = await settled(result.jobId, alive);
+				outcome = await settled(result.jobId, alive);
 			} catch (cause) {
-				reason = messageOf(cause, "The deploy could not be started.");
+				outcome = messageOf(cause, "The deploy could not be started.");
 			}
-			if (reason !== null) {
-				set(stack, "failed");
+			if (!end(stack, outcome)) {
 				for (const rest of stacks.slice(at)) set(rest, "not-started");
-				setStopped({ stack, reason });
 				break;
 			}
-			set(stack, "done");
 		}
 		setFinished(true);
-		void queryClient.invalidateQueries({ queryKey: stacksKey });
-		void queryClient.invalidateQueries({ queryKey: imagesKey });
-		void queryClient.invalidateQueries({ queryKey: imageProjectsKey });
+		refresh();
 	};
 
 	const running = started && !finished;
@@ -149,6 +183,12 @@ export function RedeployStacksDialog({
 						);
 					})}
 				</ul>
+				{waits ? (
+					<DeployWaiting
+						name={waits}
+						onStarted={(approved) => void follow(waits, approved)}
+					/>
+				) : null}
 				{stopped ? (
 					<Banner
 						kind="error"
@@ -162,7 +202,7 @@ export function RedeployStacksDialog({
 						{stopped.reason}
 					</Banner>
 				) : null}
-				{finished && !stopped ? (
+				{finished && stacks.every((s) => status[s] === "done") ? (
 					<Banner kind="success" title="All stacks run the latest build" />
 				) : null}
 			</div>

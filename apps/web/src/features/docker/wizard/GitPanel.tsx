@@ -182,8 +182,8 @@ export function GitPanel({
 						<>
 							<CopyField value={shown.publicKey} label="Public key" />
 							<p className="help">
-								Fingerprint <span className="mono">{shown.fingerprint}</span>. Add
-								the public key as a <b>read-only deploy key</b> in the
+								Fingerprint <span className="mono">{shown.fingerprint}</span>.
+								Add the public key as a <b>read-only deploy key</b> in the
 								repository (Settings, Deploy keys), then run “Test access”.
 							</p>
 						</>

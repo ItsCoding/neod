@@ -290,6 +290,24 @@ describe("StackDetailPage", () => {
 		);
 	});
 
+	it("the way to approve is there on every tab, not on Overview alone", async () => {
+		mocks.get.mockResolvedValue({
+			...JELLYFIN_DETAIL,
+			approval: {
+				commit: null,
+				risks: ["privileged"],
+				details: ["privileged|app|true"],
+				token: "tok-1",
+				at: Date.now(),
+			},
+		});
+		renderPage("jellyfin", "deployments");
+		expect(await screen.findByText("Needs your approval")).toBeTruthy();
+		expect(
+			screen.getByRole("button", { name: "Review and deploy" }),
+		).toBeTruthy();
+	});
+
 	it("delete keeps volumes unless ticked and needs the typed name", async () => {
 		mocks.get.mockResolvedValue(JELLYFIN_DETAIL);
 		const user = userEvent.setup();

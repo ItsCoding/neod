@@ -13,6 +13,7 @@ import {
 	JobErrorText,
 	JobLog,
 	useJob,
+	waitsForApproval,
 } from "@/features/docker/JobLog";
 import {
 	deploymentsKey,
@@ -22,8 +23,10 @@ import {
 } from "@/features/docker/queries";
 import { allAcknowledged, RiskAck } from "@/features/docker/RiskAck";
 import { errorsOf } from "@/features/docker/risk";
+import { DeployWaiting } from "@/features/docker/stack/Approval";
 import { messageOf } from "@/features/docker/useStacks";
 import { trpcClient } from "@/lib/trpc";
+import { isJobFinal } from "@/lib/use-watch-job";
 
 export const composeKey = (name: string) =>
 	["docker", "compose", name] as const;
@@ -78,9 +81,9 @@ export function DeployDialog({
 		enabled: open && text !== undefined,
 	});
 	const { job, linkError } = useJob(started?.jobId ?? null);
-	const running =
-		started !== null && job?.state !== "succeeded" && !isJobFailure(job);
-	const succeeded = job?.state === "succeeded";
+	const running = started !== null && !isJobFinal(job);
+	const waiting = waitsForApproval(job);
+	const succeeded = job?.state === "succeeded" && !waiting;
 	const failed = isJobFailure(job);
 	const errors = errorsOf(check.data?.issues ?? []);
 	const risks = check.data?.risks ?? [];
@@ -119,12 +122,12 @@ export function DeployDialog({
 		}
 	};
 
-	// The deploy finished: refresh once and tell the caller.
-	const [announced, setAnnounced] = useState(false);
-	if (succeeded && started && !announced) {
-		setAnnounced(true);
+	// The job ended: refresh once per job, and tell the caller only when something was deployed.
+	const [announced, setAnnounced] = useState<string>();
+	if ((succeeded || waiting) && started && announced !== started.jobId) {
+		setAnnounced(started.jobId);
 		refresh();
-		onDeployed?.(started.rev);
+		if (succeeded) onDeployed?.(started.rev);
 	}
 
 	const services = check.data?.services ?? [];
@@ -146,7 +149,7 @@ export function DeployDialog({
 			persistent={running}
 			footer={
 				started ? (
-					succeeded || failed ? (
+					succeeded || failed || waiting ? (
 						<>
 							<Button onClick={() => onOpenChange(false)}>Close</Button>
 							<Button icon="rocket" asChild>
@@ -191,6 +194,15 @@ export function DeployDialog({
 		>
 			{started ? (
 				<div className="stack-12">
+					{waiting ? (
+						<DeployWaiting
+							name={name}
+							onStarted={(approved) => {
+								setStarted(approved);
+								refresh();
+							}}
+						/>
+					) : null}
 					<JobLog
 						jobId={started.jobId}
 						title={`Deploy log · ${name}`}
