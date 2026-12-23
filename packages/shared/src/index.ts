@@ -48,6 +48,7 @@ export * from "./lan.js";
 export * from "./machine-move.js";
 export * from "./machines.js";
 export * from "./maintenance.js";
+export * from "./memory.js";
 export {
 	isSecretFile,
 	namesSecretFile,

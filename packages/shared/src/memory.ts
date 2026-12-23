@@ -1,0 +1,526 @@
+import { z } from "zod";
+
+// Memory: sessions of Claude Code kept on neod. What the computers, the server and the web app agree on: the answers, the rows,
+// the device protocol (v1) and the views of the Memory app. Every object is strict (an unknown field is refused) and every text
+// and list has a maximum. All times are ms since the epoch, all sizes bytes. Text from conversations is plain data, never HTML.
+
+/** The most rows of one delivery. */
+export const MEMORY_ROWS_MAX = 500;
+/** The most characters of a row's `text`, and of its `output`. A longer one is cut on the computer (`cut`). */
+export const MEMORY_TEXT_MAX = 64_000;
+/** The most characters of a folder's, repository's or computer's name. */
+export const MEMORY_NAME_MAX = 120;
+/** The most characters of a session's title. */
+export const MEMORY_TITLE_MAX = 200;
+/** The most characters of a row's `file`. */
+export const MEMORY_FILE_MAX = 4096;
+/** The most folders of one hello. */
+export const MEMORY_FOLDERS_MAX = 500;
+/** The most characters of a repository's remote. */
+export const MEMORY_REMOTE_MAX = 2048;
+/** The largest request body of a device route. A computer closes a delivery before it (500 rows may not all fit). */
+export const MEMORY_BODY_MAX = 2 * 1024 * 1024;
+/** The most entries of a list in the app (projects, computers). */
+export const MEMORY_LIST_MAX = 1000;
+/** The most sessions a project's page lists (the newest). */
+export const MEMORY_LATEST_MAX = 50;
+/** The most conversations of one page of search results, and the most further passages of one. */
+export const MEMORY_RESULTS_MAX = 50;
+
+/** An id of a project, computer or session: nothing that could be a path. */
+export const MemoryId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
+/** The random id a computer made for one of its folders. */
+export const MemoryLocalId = z.uuid();
+const At = z.number().int().nonnegative();
+const Count = z.number().int().nonnegative();
+
+/** What the owner said for a project on a computer. `facts` stores the answer and, in this milestone, sends nothing. */
+export const MemoryAnswer = z.enum(["yes", "facts", "no", "later"]);
+export type MemoryAnswer = z.infer<typeof MemoryAnswer>;
+
+// Controls, format and other unprintable characters, line separators, every space but the plain one, and the characters that
+// draw nothing.
+const UNSEEN =
+	/[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|(?! )\p{Zs}/u;
+
+/**
+ * The name of a folder or repository (or of a computer). Before a Yes it is all a computer sends besides the random id, so it
+ * can never be a path: no `/` or `\`, not `.`, `..` or `~`, no control or invisible character.
+ */
+export const MemoryName = z
+	.string()
+	.max(MEMORY_NAME_MAX)
+	.refine(
+		(name) =>
+			name.trim() !== "" &&
+			!["..", ".", "~"].includes(name) &&
+			!/[/\\]/.test(name) &&
+			!UNSEEN.test(name),
+		"Not a plain name",
+	);
+
+/** A session's title: one line. */
+export const MemoryTitle = z
+	.string()
+	.max(MEMORY_TITLE_MAX)
+	.regex(/^[^\p{Cc}\p{Zl}\p{Zp}]*$/u);
+
+// ---------------------------------------------------------------------------------------------------------------- repositories
+
+const SCHEMES = new Set(["https", "http", "ssh", "git", "git+ssh", "ssh+git"]);
+const HOST = /^(?:[a-z0-9_-]+(?:\.[a-z0-9_-]+)*\.?|\[[0-9a-f:.]+\])$/;
+
+/**
+ * One key for one repository, whatever form its remote has (https, ssh, `user@host:path`): `host[:port]/path`, without user,
+ * password, port 22 or 443, `.git`, query, fragment or trailing slash. The host is lower case, the path as written. A local
+ * path, `file:` and anything else gives null. `https://<key>` gives the same key again.
+ */
+export function repositoryKey(remote: string): string | null {
+	const text = remote.trim();
+	if (text === "" || text.length > MEMORY_REMOTE_MAX) return null;
+	if (/[\s\p{C}\\]/u.test(text) || /^file:/i.test(text)) return null;
+	let authority: string;
+	let path: string;
+	const url = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/?#]*)([^?#]*)/.exec(text);
+	if (url) {
+		if (!SCHEMES.has((url[1] as string).toLowerCase())) return null;
+		authority = (url[2] as string).replace(/^.*@/, "");
+		path = url[3] as string;
+	} else {
+		if (text.includes("://")) return null;
+		// The scp form: the colon comes before any slash. A single letter before it is a Windows drive.
+		const scp = /^(?:[^@/:]+@)?(\[[^\]/]*\]|[^/:@[\]]{2,}):([^?#]*)/.exec(text);
+		if (!scp) return null;
+		authority = scp[1] as string;
+		path = scp[2] as string;
+		// `user:password@host:path`, which git does not know: the password must not end up in the key.
+		if (/^[^/]*@/.test(path)) return null;
+	}
+	const parts = /^(\[[^\]]*\]|[^:[\]]*)(?::(\d{1,5}))?$/.exec(authority);
+	if (!parts) return null;
+	const host = (parts[1] as string).toLowerCase().replace(/\.$/, "");
+	if (!HOST.test(host)) return null;
+	const port =
+		parts[2] === undefined || parts[2] === "22" || parts[2] === "443"
+			? ""
+			: `:${parts[2]}`;
+	const segments = path.split("/").filter((segment) => segment !== "");
+	const last = segments.pop();
+	if (last === undefined) return null;
+	const name = last.replace(/\.git$/i, "");
+	if (name !== "") segments.push(name);
+	if (segments.length === 0) return null;
+	if (segments.some((segment) => segment === "." || segment === ".."))
+		return null;
+	return `${host}${port}/${segments.join("/")}`;
+}
+
+/** Whether a remote names a user or password before its host. */
+const hasSignIn = (remote: string) =>
+	remote.includes("://")
+		? /:\/\/[^/?#]*@/.test(remote)
+		: /^[^/:]*@/.test(remote);
+
+/** A remote as a computer may send it: a repository on a server, without user, password, query or fragment. */
+export const MemoryRepository = z
+	.string()
+	.max(MEMORY_REMOTE_MAX)
+	.refine(
+		(remote) =>
+			!hasSignIn(remote) &&
+			!/[?#]/.test(remote) &&
+			repositoryKey(remote) !== null,
+		"Not a repository address without a sign-in",
+	);
+
+// ------------------------------------------------------------------------------------------------------------------------ rows
+
+/** What a row is. Files only read give `read`: the name, never the content. */
+export const MemoryKind = z.enum([
+	"message",
+	"answer",
+	"command",
+	"change",
+	"read",
+]);
+export type MemoryKind = z.infer<typeof MemoryKind>;
+
+const rowShape = {
+	/** The row's id in the transcript: a delivery sent twice is found by it. */
+	uuid: z.string().regex(/^[A-Za-z0-9_.:-]{1,100}$/),
+	at: At,
+	kind: MemoryKind,
+	/** The message or answer, the command, the change; empty only for a `read`. */
+	text: z.string().max(MEMORY_TEXT_MAX),
+	/** What a command printed. */
+	output: z.string().max(MEMORY_TEXT_MAX).optional(),
+	/** The file changed or read. */
+	file: z.string().min(1).max(MEMORY_FILE_MAX).optional(),
+	/** The computer left out part of a too long text. */
+	cut: z.literal(true).optional(),
+	/** Which of several agents of the session wrote it; absent for the main one. */
+	lane: z.string().min(1).max(100).optional(),
+};
+
+const checkRow = (
+	row: { kind: MemoryKind; text: string; output?: string },
+	ctx: z.RefinementCtx,
+) => {
+	if (row.kind !== "read" && row.text === "")
+		ctx.addIssue({
+			code: "custom",
+			path: ["text"],
+			message: "Empty text",
+		});
+	if (row.kind === "read" && row.output !== undefined)
+		ctx.addIssue({
+			code: "custom",
+			path: ["output"],
+			message: "A read has no output",
+		});
+};
+
+/** One thing that happened in a session, as a computer sends it. */
+export const MemoryRow = z.strictObject(rowShape).superRefine(checkRow);
+export type MemoryRow = z.infer<typeof MemoryRow>;
+
+// ------------------------------------------------------------------------------------------------------------------- addresses
+
+// No leading zero, so one row has one address.
+const ADDRESS = /^([A-Za-z0-9_-]{1,100})\/([1-9][0-9]{0,8})$/;
+
+/**
+ * The session and number of `<session id>/<number>`, or null. The session id is neod's (not Claude Code's). Numbers start at 1,
+ * are given when a row arrives and are never used again.
+ */
+export function parseAddress(
+	address: string,
+): { session: string; number: number } | null {
+	const match = ADDRESS.exec(address);
+	if (!match) return null;
+	return { session: match[1] as string, number: Number(match[2]) };
+}
+
+/** `<session id>/<number>`; throws for a session id or number `parseAddress` would not give back. */
+export function formatAddress(session: string, number: number): string {
+	const address = `${session}/${number}`;
+	const parsed = parseAddress(address);
+	if (parsed?.session !== session || parsed.number !== number)
+		throw new Error("Not a memory address");
+	return address;
+}
+
+export const MemoryAddress = z
+	.string()
+	.refine((address) => parseAddress(address) !== null, "Not a memory address");
+export type MemoryAddress = z.infer<typeof MemoryAddress>;
+
+// ------------------------------------------------------------------------------------------------------ device protocol, v1
+
+/** A computer's system, as `process.platform` names it. */
+export const MemoryPlatform = z.enum(["linux", "darwin", "win32"]);
+export type MemoryPlatform = z.infer<typeof MemoryPlatform>;
+
+/** A computer trades the one-time code of the app's command for its own token. */
+export const ConnectRequest = z.strictObject({
+	v: z.literal(1),
+	code: z.string().min(1).max(100),
+	name: MemoryName,
+	platform: MemoryPlatform,
+});
+export type ConnectRequest = z.infer<typeof ConnectRequest>;
+
+export const ConnectReply = z.strictObject({
+	device: MemoryId,
+	/** The `memory-device` token, shown to this computer once. */
+	token: z.string().min(1).max(200),
+});
+export type ConnectReply = z.infer<typeof ConnectReply>;
+
+/** The folders a computer asks about: a random id and a name each, nothing else. */
+export const HelloRequest = z.strictObject({
+	v: z.literal(1),
+	folders: z
+		.array(z.strictObject({ localId: MemoryLocalId, name: MemoryName }))
+		.max(MEMORY_FOLDERS_MAX),
+});
+export type HelloRequest = z.infer<typeof HelloRequest>;
+
+const HelloProject = z.strictObject({
+	localId: MemoryLocalId,
+	/** Null: not answered yet. */
+	answer: MemoryAnswer.nullable(),
+	/** Whether older sessions of the folder are wanted; null: not answered yet. */
+	older: z.boolean().nullable(),
+	/** Rises with every change of the answer, so the computer notices one made in the app. */
+	revision: Count,
+});
+
+export const HelloReply = z.strictObject({
+	projects: z.array(HelloProject).max(MEMORY_FOLDERS_MAX),
+});
+export type HelloReply = z.infer<typeof HelloReply>;
+
+/** The owner's answer for one folder. A repository may come only with `yes` or `facts`. */
+export const AnswerRequest = z
+	.strictObject({
+		v: z.literal(1),
+		localId: MemoryLocalId,
+		name: MemoryName,
+		answer: MemoryAnswer,
+		older: z.boolean().optional(),
+		repository: MemoryRepository.optional(),
+	})
+	.superRefine((request, ctx) => {
+		if (
+			request.repository !== undefined &&
+			request.answer !== "yes" &&
+			request.answer !== "facts"
+		)
+			ctx.addIssue({
+				code: "custom",
+				path: ["repository"],
+				message: "No repository without a Yes",
+			});
+	});
+export type AnswerRequest = z.infer<typeof AnswerRequest>;
+
+/** The stored answer of the folder, as a hello would give it. */
+export const AnswerReply = HelloProject;
+export type AnswerReply = z.infer<typeof AnswerReply>;
+
+/** Rows of one session of one folder. `session` is Claude Code's session id. */
+export const RowsRequest = z.strictObject({
+	v: z.literal(1),
+	localId: MemoryLocalId,
+	session: MemoryId,
+	title: MemoryTitle.optional(),
+	rows: z.array(MemoryRow).max(MEMORY_ROWS_MAX),
+});
+export type RowsRequest = z.infer<typeof RowsRequest>;
+
+/** How many rows were stored and how many neod had already; or stop, with the answer that forbids sending. */
+export const RowsReply = z.union([
+	z.strictObject({ stored: Count, known: Count }),
+	z.strictObject({ stop: z.literal(true), answer: MemoryAnswer.nullable() }),
+]);
+export type RowsReply = z.infer<typeof RowsReply>;
+
+/** The name in the secret store of the key a project's sessions are sealed with. */
+export const memoryKeyName = (projectId: string) =>
+	`memory/project/${projectId}`;
+
+// ---------------------------------------------------------------------------------------------------------------------- search
+
+/** A search of the app. Sent by POST: the text never stands in an address. */
+export const MemorySearchRequest = z.strictObject({
+	q: z.string().min(1).max(500),
+	project: MemoryId.optional(),
+	device: MemoryId.optional(),
+	since: At.optional(),
+	until: At.optional(),
+	kind: MemoryKind.optional(),
+	/** The `cursor` of the answer before, for the next page. */
+	cursor: z.string().min(1).max(200).optional(),
+});
+export type MemorySearchRequest = z.infer<typeof MemorySearchRequest>;
+
+/** A found piece of a row: plain text, and the ranges of it to mark, as string indexes (end excluded). */
+export const Passage = z
+	.strictObject({
+		address: MemoryAddress,
+		kind: MemoryKind,
+		text: z.string().max(MEMORY_TEXT_MAX),
+		marks: z.array(z.tuple([Count, Count])).max(200),
+	})
+	.refine(
+		({ text, marks }) =>
+			marks.every(([start, end]) => start < end && end <= text.length),
+		{ path: ["marks"], message: "A mark outside the text" },
+	);
+export type Passage = z.infer<typeof Passage>;
+
+/** The matches of one conversation: the best one and the others. */
+export const MemorySearchConversation = z.strictObject({
+	session: MemoryId,
+	title: MemoryTitle,
+	project: MemoryId,
+	device: MemoryId,
+	/** When the session was last active. */
+	at: At,
+	best: Passage,
+	more: z.array(Passage).max(MEMORY_RESULTS_MAX),
+});
+export type MemorySearchConversation = z.infer<typeof MemorySearchConversation>;
+
+export const MemorySearchReply = z.strictObject({
+	conversations: z.array(MemorySearchConversation).max(MEMORY_RESULTS_MAX),
+	/** The index is being rebuilt: older passages may be missing. */
+	rebuilding: z.boolean(),
+	/** Present when there is a next page. */
+	cursor: z.string().min(1).max(200).optional(),
+});
+export type MemorySearchReply = z.infer<typeof MemorySearchReply>;
+
+// ------------------------------------------------------------------------------------------------------------------- the app
+
+/** A stored row with its number (the second half of its address). */
+export const MemoryViewRow = z
+	.strictObject({ ...rowShape, number: z.number().int().positive() })
+	.superRefine(checkRow);
+export type MemoryViewRow = z.infer<typeof MemoryViewRow>;
+
+/** A part of one conversation. */
+export const MemoryConversation = z.strictObject({
+	session: MemoryId,
+	title: MemoryTitle,
+	project: MemoryId,
+	device: MemoryId,
+	startedAt: At,
+	lastAt: At,
+	rows: z.array(MemoryViewRow).max(MEMORY_ROWS_MAX),
+	/** The number to read on from; null at the end. */
+	next: z.number().int().positive().nullable(),
+});
+export type MemoryConversation = z.infer<typeof MemoryConversation>;
+
+/** One computer's part of a project. */
+export const MemoryProjectComputer = z.strictObject({
+	device: MemoryId,
+	/** Null: asked, not answered. */
+	answer: MemoryAnswer.nullable(),
+	older: z.boolean().nullable(),
+	sessions: Count,
+	bytes: Count,
+	/** It stopped sending, and the owner has not yet said whether to keep or delete what is stored. */
+	keepPending: z.boolean(),
+});
+export type MemoryProjectComputer = z.infer<typeof MemoryProjectComputer>;
+
+const projectShape = {
+	id: MemoryId,
+	name: MemoryName,
+	/** `repositoryKey` of the remote; null: not a repository, or not known. A computer never sends a path. */
+	repository: z.string().max(MEMORY_REMOTE_MAX).nullable(),
+	/** No on all computers. */
+	blocked: z.boolean(),
+	computers: z.array(MemoryProjectComputer).max(MEMORY_LIST_MAX),
+	sessions: Count,
+	bytes: Count,
+	/** The last delivery; null: nothing stored. */
+	lastAt: At.nullable(),
+};
+
+/** A project in the list. */
+export const MemoryProjectSummary = z.strictObject(projectShape);
+export type MemoryProjectSummary = z.infer<typeof MemoryProjectSummary>;
+
+export const MemorySessionSummary = z.strictObject({
+	id: MemoryId,
+	title: MemoryTitle,
+	device: MemoryId,
+	startedAt: At,
+	lastAt: At,
+	rows: Count,
+	bytes: Count,
+});
+export type MemorySessionSummary = z.infer<typeof MemorySessionSummary>;
+
+/** A project's page: the summary and its newest sessions. */
+export const MemoryProjectDetail = z.strictObject({
+	...projectShape,
+	latest: z.array(MemorySessionSummary).max(MEMORY_LATEST_MAX),
+});
+export type MemoryProjectDetail = z.infer<typeof MemoryProjectDetail>;
+
+/** A computer with access. */
+export const MemoryComputer = z.strictObject({
+	id: MemoryId,
+	name: MemoryName,
+	platform: MemoryPlatform,
+	createdAt: At,
+	lastSeenAt: At.nullable(),
+	/** The projects it has a Yes for. */
+	sends: z.array(MemoryId).max(MEMORY_LIST_MAX),
+	/** Further projects the owner let it search and read. */
+	granted: z.array(MemoryId).max(MEMORY_LIST_MAX),
+});
+export type MemoryComputer = z.infer<typeof MemoryComputer>;
+
+/** "Add a computer": the one command to run there, good once until `expiresAt`. */
+export const MemoryInvite = z.strictObject({
+	command: z.string().min(1).max(2000),
+	expiresAt: At,
+});
+export type MemoryInvite = z.infer<typeof MemoryInvite>;
+
+/** How many months conversations are kept; null: no limit. */
+export const MemoryKeepMonths = z
+	.union([z.literal(3), z.literal(6), z.literal(12), z.literal(24)])
+	.nullable();
+export type MemoryKeepMonths = z.infer<typeof MemoryKeepMonths>;
+
+/** Where the stored conversations are. */
+export const MemoryLocation = z.enum(["disk", "nas"]);
+export type MemoryLocation = z.infer<typeof MemoryLocation>;
+
+export const MemorySettings = z.strictObject({
+	keepMonths: MemoryKeepMonths.default(12),
+	location: MemoryLocation.default("disk"),
+});
+export type MemorySettings = z.infer<typeof MemorySettings>;
+
+const Percent = z.number().min(0).max(100);
+
+/** "Storage and settings". */
+export const MemoryStorage = z.strictObject({
+	sessions: Count,
+	/** Projects with something stored. */
+	projects: Count,
+	/** The stored conversations, compressed. */
+	bytes: Count,
+	/** The search index. */
+	indexBytes: Count,
+	/** Free on neod's own disk; null: unknown. */
+	freeBytes: Count.nullable(),
+	/** `share <name>, folder <path>` in words when a NAS is set up; null: there is none. */
+	nasFolder: z.string().max(500).nullable(),
+	settings: MemorySettings,
+	/** A move in progress. */
+	move: z
+		.strictObject({
+			to: MemoryLocation,
+			doneBytes: Count,
+			totalBytes: Count,
+		})
+		.nullable(),
+	rebuildPercent: Percent.nullable(),
+	exportPercent: Percent.nullable(),
+	/** The size of a finished export; null: none to download. */
+	exportBytes: Count.nullable(),
+});
+export type MemoryStorage = z.infer<typeof MemoryStorage>;
+
+/** What "Delete conversations" (or a project's page) deletes. */
+export const MemoryDelete = z.discriminatedUnion("by", [
+	z.strictObject({
+		by: z.literal("project"),
+		project: MemoryId,
+		/** Only what these computers sent; absent: all of the project. */
+		devices: z.array(MemoryId).min(1).max(MEMORY_LIST_MAX).optional(),
+	}),
+	z.strictObject({ by: z.literal("device"), device: MemoryId }),
+	z.strictObject({
+		by: z.literal("age"),
+		months: z.union([z.literal(1), z.literal(3), z.literal(6)]),
+	}),
+	z.strictObject({ by: z.literal("everything") }),
+]);
+export type MemoryDelete = z.infer<typeof MemoryDelete>;
+
+/** How much a `MemoryDelete` would delete, for the question before it. */
+export const MemoryDeleteSize = z.strictObject({
+	sessions: Count,
+	bytes: Count,
+});
+export type MemoryDeleteSize = z.infer<typeof MemoryDeleteSize>;
