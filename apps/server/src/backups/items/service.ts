@@ -321,12 +321,13 @@ export class ItemsService {
 			return rule;
 		};
 		return runs.map((run) => {
-			// the iCloud archive has no single backups; a restore is not a backup
-			if (run.kind !== "backup" || run.itemId === ICLOUD_ITEM_ID) return run;
+			// the iCloud archive has no single backups; a restore is not a backup; one that is gone has no note
+			if (run.kind !== "backup" || run.itemId === ICLOUD_ITEM_ID || run.pruned)
+				return run;
 			const value = values.get(run.id);
 			const noted = value?.note ? { ...run, note: value.note } : run;
 			// a backup that failed, is still running or is gone cannot be kept
-			if (run.result !== "succeeded" || run.pruned) return noted;
+			if (run.result !== "succeeded") return noted;
 			const keep = value?.keep ?? "auto";
 			const chosen = keep === "auto" ? noted : { ...noted, keep };
 			// only a few rows have a time of their own: the rule is looked up for those
@@ -362,7 +363,8 @@ export class ItemsService {
 		const space = spaces.get(item.id);
 		const zone = this.deps.zone();
 		const { own, base, savedAt } = this.plan(driver, item);
-		const recent = this.marked(
+		// state, strip and newest need no notes: `list` stays cheap
+		const recent = this.decorate(
 			driver.runs({
 				itemId: item.id,
 				kinds: ["backup"],
@@ -370,7 +372,7 @@ export class ItemsService {
 				limit: 500,
 			}),
 		);
-		const successes = this.marked(
+		const successes = this.decorate(
 			driver.runs({
 				itemId: item.id,
 				kinds: ["backup"],
@@ -534,7 +536,16 @@ export class ItemsService {
 		};
 		if (input.itemId) {
 			const { driver } = this.driverOfItem(input.itemId);
-			return this.marked(driver.runs({ ...query, itemId: input.itemId }));
+			const page = { ...query, itemId: input.itemId };
+			const runs = this.marked(driver.runs(page));
+			const last = runs.at(-1);
+			if (input.before !== undefined || !last || runs.length < query.limit)
+				return runs;
+			// a backup the owner noted or keeps stays listed when it is older than the newest page
+			const older = this.marked(
+				driver.runs({ ...page, before: last.startedAt, limit: NOTE_RUNS }),
+			).filter((r) => r.note !== undefined || r.keep !== undefined);
+			return [...runs, ...older];
 		}
 		const all = this.drivers().flatMap((driver) => driver.runs(query));
 		return this.marked(

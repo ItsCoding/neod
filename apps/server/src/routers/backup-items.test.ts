@@ -561,6 +561,27 @@ describe("notes of single backups", () => {
 		expect(await caller().points({ id })).toMatchObject([{ note: "v4" }]);
 	});
 
+	test("a noted backup stays in the item's list when it is older than the newest page", async () => {
+		const dir = t.folder("docs", { "a.txt": "x" });
+		const view = await caller().folders.create({
+			name: "Documents",
+			config: { kind: "host-folders", paths: [dir], excludes: [] },
+		});
+		const ids: string[] = [];
+		for (let i = 0; i < 4; i++) {
+			const { jobId } = await caller().runNow({
+				id: view.id,
+				...(i === 0 ? { note: "before v5", keep: "forever" } : {}),
+			});
+			await t.rig.done(jobId);
+			t.rig.h.now.value += 60_000;
+			t.items.ledger.settle();
+			ids.push(t.items.ledger.list({ itemId: view.id, limit: 1 })[0]?.id ?? "");
+		}
+		const listed = await caller().runs({ itemId: view.id, limit: 2 });
+		expect(listed.map((run) => run.id)).toEqual([ids[3], ids[2], ids[0]]);
+	});
+
 	test("an iCloud archive takes no note", async () => {
 		await expect(
 			caller().setNote({ id: "icloud", runId: "r", note: "x", keep: "auto" }),
