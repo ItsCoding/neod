@@ -59,7 +59,12 @@ async function home(): Promise<string[]> {
 	return recovery.attention().map((item) => item.detail);
 }
 
-async function start(files = STARTED): Promise<void> {
+async function start(
+	files: {
+		nvram: string;
+		tpm: { name: string; data: string }[] | null;
+	} = STARTED,
+): Promise<void> {
 	await m.src.power(MV, "start");
 	m.srcHelper.state.set(m.uuid, files);
 	await m.rig.machines.refresh();
