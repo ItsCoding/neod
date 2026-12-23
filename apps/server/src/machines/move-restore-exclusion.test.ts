@@ -88,7 +88,7 @@ describe("a restore of a machine whose move is open", () => {
 // "It no longer exists, restore it as a new machine" would be wrong advice then: the busy machine and the open move are asked first.
 describe("a restore of a machine that a move has on neither box for the moment", () => {
 	async function moveKilledBeforeDefine(): Promise<void> {
-		m.box.driver.defineXml = never;
+		m.box.driver.defineXml = () => new Promise<never>(() => {});
 		await m.move();
 		await vi.waitFor(async () => expect(await m.src.get(MV)).toBeNull());
 		await m.rig.machines.refresh();
