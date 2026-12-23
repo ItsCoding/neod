@@ -24,13 +24,28 @@ It has its own time to stay. You choose it in **Back up now** ("Keep this backup
 A scheduled backup follows the schedule's rule unless you give it one of the same choices. A backup with a time of its own takes
 no place in the rule. The row of a backup says how long it stays when the rule does not decide it.
 
+Because the default follows the rule, lowering its numbers can remove older backups you started yourself. The span is the
+longest number read as a time: with a weekly schedule and only "7 daily", the scheduled backups reach back 7 weeks, but one you
+started goes after 7 days.
+
 Backups are removed by the clean-up that follows a backup of the same item, so one whose time is over goes with the next backup.
-Changing a choice removes nothing at that moment. **Delete** removes any backup, a kept one too.
+Changing a choice removes nothing at that moment; the dialog says when a choice lets a backup go soon. **Delete** removes any
+backup, a kept one too. A backup that failed cannot be kept: what it left in the repository goes like any other after its time,
+and you can delete it from its row. Plain-folder machine backups on a share the machine no longer backs up to are not cleaned
+up, and their rows name no date.
+
+## Backups before an automatic update
+
+A machine that cannot have a snapshot gets a full backup before an automatic update, and a stack gets a copy of what you chose.
+These stay **30 days**, outside the schedule's rule, also when a later update makes a newer one, and then go with the next
+backup of the item; you can change that on the row (for example to "Until I delete it" before you rely on one longer).
+Copies made by an older version of neod are handled as before: a stack's is replaced by the next one, a machine's is thinned by
+the schedule's rule.
 
 ## What a clean-up never removes
 
 - the newest backup of an item, the newest good one and the newest good scheduled one;
-- the copy made before an update (a later update's copy replaces it, unless you asked to keep it);
+- a copy made before an update, until its time is over (30 days);
 - a snapshot in the repository that neod has no record of (for example one made after the database that was restored);
 - anything, while the list of backups cannot be read from the repository or the notes cannot be read from neod's database.
 
@@ -39,10 +54,17 @@ Backups made before this version of neod are never removed earlier than the old 
 ## Notes
 
 Every single backup of a machine, a stack, a folder, another server or neod can carry one note: one line of at most 120
-characters, for example "before v5 upgrade". Write it in **Back up now** or later from the backup's row (**Add note…**). Adding
+characters, for example "before v5 upgrade". Write it in **Back up now** or later from the backup's row (**Add note…**); if it
+could not be saved, **Back up now** says so. Adding
 a note selects "Until I delete it"; choose otherwise if you like. The note shows wherever the backup is listed or picked, and
 goes when the backup goes. A failed or removed backup cannot be kept. The iCloud archive has no single backups, so it has no
 notes.
 
-Notes and choices live in neod's database, not in the repository. They come back with neod's own backup: after a restore of
-neod, those made since that backup are gone, and the backups they belonged to follow the normal rule again.
+Notes and choices live in neod's database, not in the repository:
+
+- After a **restore of neod in place**, and after a **rollback with the database copy**, neod takes the notes and choices that
+  are missing over from the database it replaced.
+- After a restore of neod on a **new server** there is nothing to take them from: those made since that backup are gone, and the
+  backups they belonged to follow the normal rule again.
+- A release of neod **older than this feature ignores notes and choices**. While you run one, its own rule can remove a backup
+  you asked to keep.
