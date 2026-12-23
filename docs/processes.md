@@ -72,6 +72,66 @@ without data (folder listings, file checks) are never blamed on a program: who h
 A share that is **not mounted** says so: nothing reaches the NAS through it. neod's own share check, once a minute, is not
 counted as use.
 
+## The History: what happened last night
+
+**Activity › Processes › History** shows the last hour, the last 24 hours (the default) or the last 7 days, in the
+server's time zone.
+
+**The chart** has one bar per 1, 5 or 20 minutes (on a phone 2, 30 or 180, so that a bar can be tapped; a bar is an
+average, so peaks look lower there). It shows what this server moved on the NAS, in MB/s, stacked by share, with what
+its own drives did as a line; or, with **Requests**, how many requests it sent per minute, which also shows work that
+moves no data.
+
+| In the chart | What it means |
+|---|---|
+| solid | neod has a likely or possible program for those minutes, or the requests were its own share check |
+| **Not named** (hatched) | neod looked at everything and no program with a file open on the share fits |
+| **Not known** (dotted) | nobody is named, and neod could not look at every process or open file then |
+| **Not recorded** (grey) | more than half of the bar was not recorded, or the share counters could not be read. It is not quiet: nothing is known |
+
+**Choose a time** by dragging across the chart, or by tapping a bar; with the keyboard the arrows move, Shift with an
+arrow widens and Enter chooses. **Show the whole range** undoes it. Choosing a range again makes it end now; the part
+does not renew itself.
+
+**Under the chart** stands one sentence about the chosen time, then:
+
+- what was not seen of it (minutes that were not recorded, counters or processes that could not be read);
+- **Likely cause**: the program that was likely in the minutes with the most bytes of a share. It is named only when
+  those minutes hold at least a quarter of the share's bytes in the chosen time, so one minute does not explain a week;
+- **Not named** and **Not known**: the bytes of a share in the minutes for which nobody is named, as in the chart;
+- a share without data but with at least 1,000 requests beyond neod's own: a program went through folders (a library
+  scan, an index, a backup looking for changes). The programs that had files open there are listed; requests alone do
+  not show which of them sent them;
+- each share's bytes and requests, neod's own checks among them;
+- **Biggest users**: programs with files open on a share first, then by disk and network. Open a row for the number of
+  minutes it was among the biggest and the files seen. neod keeps the 10 biggest users of each minute, and up to 5 more
+  with files on a moving share, so a small program can be missing from a busy minute.
+
+## How to find what keeps the NAS busy
+
+1. **Is it this server at all?** Open **NAS**, or for an earlier time **History**, and choose the minutes in which the
+   NAS was heard. "This server did not use the NAS" or "only neod's own share check" means the work came from the NAS
+   itself (indexing, scrubbing, its own apps) or from another device. neod cannot see either.
+2. **Data or only requests?** Switch the chart to **Requests**. Many requests without data are a program going through
+   folders.
+3. **Which share?** The colours and the lines under the sentence say it.
+4. **Which program?** A **likely** name is the best lead. With **Possible cause**, **Not named** or **Not known**, look
+   at **Biggest users** and the files seen, and watch the **NAS** part when it happens again: live, neod looks every few
+   seconds.
+5. **Stop or move it** where it is managed (Docker, Machines, Backups). This screen changes nothing.
+
+## What neod cannot see
+
+- **Which program caused a share's traffic** is never measured. The kernel counts a process's bytes over all drives and
+  shares together, and a share's bytes over all programs; neod joins the two through the files held open.
+- A file opened and closed between two looks, a file only mapped into memory, and which of several open files the bytes
+  belong to.
+- What a program that ran for less than a look did on its own: it shows on the program that started it.
+- Listing folders and checking files is not counted for any process.
+- What a program writes reaches the NAS up to about half a minute later.
+- NFS or SMB shares that neod did not mount, and what other devices send to the NAS.
+- UDP, and connections that opened and closed between two looks (see "Network per program").
+
 ## Command lines
 
 The live list shows a process's command line, at most 200 characters. **Secrets that neod recognises are masked**: the
