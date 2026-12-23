@@ -42,6 +42,27 @@ describe("watchOverlay", () => {
 		expect(vi.getTimerCount()).toBe(0);
 	});
 
+	// at 15 s a guest that writes 70 MB/s passes the floor between two looks
+	test("looks every 3 s once the free room is below four times what stops it", async () => {
+		const state = { free: 12 * GIB, overlay: 2 * GIB };
+		const w = watch(state);
+		await vi.advanceTimersByTimeAsync(15_000);
+		// 12 GiB is four times floor + layers: not below, so the next look is 15 s away
+		state.free = 2 * GIB;
+		await vi.advanceTimersByTimeAsync(14_000);
+		expect(w.low).toEqual([]);
+		await vi.advanceTimersByTimeAsync(1_000);
+		expect(w.low).toHaveLength(1);
+
+		const near = { free: 12 * GIB - 1, overlay: 2 * GIB };
+		const close = watch(near);
+		await vi.advanceTimersByTimeAsync(15_000);
+		near.free = 2 * GIB;
+		await vi.advanceTimersByTimeAsync(3_000);
+		expect(close.low).toHaveLength(1);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
 	test("a probe that fails stops nothing and is logged once", async () => {
 		const w = watch({ free: new Error("no such folder"), overlay: 0 });
 		await vi.advanceTimersByTimeAsync(60_000);
