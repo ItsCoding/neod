@@ -205,9 +205,10 @@ const gb = (bytes: number): string => (bytes / GB).toFixed(1);
 const HEAD_ROOM = GB / 4;
 /** What a running machine may write while its disks are read: 5 % of their size, at least this. */
 const MIN_BUDGET = 2 * GB;
-/** The row's words for a backup that did not read the disks in place, and why. */
+/** How the row's words for a backup that did not read the disks in place begin; the history shows such a row. */
+export const COPIED_OLD_WAY = "Copied the old way";
 const copiedBecause = (why: string): string =>
-	`Copied the old way (needs a full copy on this host): ${why}`;
+	`${COPIED_OLD_WAY} (needs a full copy on this host): ${why}`;
 /** The name of a disk that is on the working layer of a backup (`overlayName` of the host package). */
 const BACKUP_LAYER = ".neo-bk-";
 

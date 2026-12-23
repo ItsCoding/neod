@@ -97,6 +97,8 @@ The restore brings neod back, not your machines and stack volumes. Open **Backup
 the repository lists them. For a stack, **Restore** a volume or the project folder; for a machine, **Restore** as a new machine
 or over the old one. Machines whose definitions are gone are restored as new machines from their backup.
 
+How machine backups work, and how to get a machine's disks out of the repository without neod: [vm-backups.md](vm-backups.md).
+
 ## Restoring neod from the Backups app (neod is running)
 
 Backups › neod › Restore:

@@ -3,6 +3,7 @@ import { NeoError } from "@neo/shared";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { startTestHost, type TestHost } from "../agent/test-rig.js";
 import { permissiveGuard } from "../machines/guard.js";
+import { createMachineDriver } from "./items/drivers/machine.js";
 import { finished, makeRig, type Rig } from "./test-rig.js";
 
 // Which route a VM backup into the repository takes, the room it asks for, and what happens to the layers a backup left behind.
@@ -164,6 +165,15 @@ describe("the route", () => {
 		expect(made.row()?.message).toMatch(
 			/^Copied the old way \(needs a full copy on this host\): win11-desktop has snapshots of its own/,
 		);
+		// and the history shows it under the run
+		const driver = createMachineDriver({
+			backups: rig.backups,
+			clock: () => 0,
+		});
+		expect(driver.runs({ limit: 5 })[0]).toMatchObject({
+			result: "succeeded",
+			error: made.row()?.message,
+		});
 		// short of room: the old refusal, and never a plain folder
 		rig.world.stagingFree = GIB;
 		await expect(

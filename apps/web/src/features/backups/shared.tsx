@@ -14,6 +14,7 @@ import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Checkbox, Field, Input, Select } from "@/components/ui/fields";
+import { useMachineDetail } from "@/features/machines/detail/queries";
 import { trpcClient } from "@/lib/trpc";
 import { useRefetchOnFront } from "@/lib/visible-interval";
 
@@ -34,6 +35,35 @@ export function useVmDestination() {
 /** True when the machine's own share and folder are what a backup uses (the plain folder route). While the answer is unknown, false. */
 export const usesFolder = (destination: VmDestinationView | undefined) =>
 	destination?.kind === "folder";
+
+/**
+ * How a machine's disks are backed up, in the words of the route it takes: read where they lie into the repository, or
+ * copied first (another box, a plain folder, a running machine with snapshots of its own, or when that cannot be told).
+ */
+export function MachineCopyNote({
+	name,
+	title,
+}: {
+	name: string;
+	title: string;
+}) {
+	const destination = useVmDestination();
+	const detail = useMachineDetail(name);
+	// no words before the route is known: one sentence would be replaced by the other under the reader's eyes
+	if (destination.isPending || detail.isPending) return null;
+	const machine = detail.data;
+	const inPlace =
+		destination.data?.kind === "repository" &&
+		machine?.box === "local" &&
+		(machine.state === "stopped" || machine.snapshotCount === 0);
+	return (
+		<Banner kind="info" title={title}>
+			{inPlace
+				? "neod reads its disks in place and sends them to the encrypted repository. This host needs room only for what the machine writes during the backup. The copy is crash-consistent, like pulling the plug: unsaved data in the guest's memory is not in it, and the file system may be checked at the next boot."
+				: "While it runs, the guest is not frozen: the backup is crash-consistent, like pulling the plug. Unsaved data in the guest's memory is missing from it, and the filesystem may need a check when a restored copy boots. Disks are copied one after the other: with more than one disk each is as of its own moment. Shut the machine down, or leave the other disks out, for one point in time."}
+		</Banner>
+	);
+}
 
 /** The reason of a save button that has to wait for a share. */
 export const NO_SHARE_REASON = "Add a NAS share for backups first.";

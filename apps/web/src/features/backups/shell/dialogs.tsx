@@ -12,6 +12,7 @@ import { useICloud } from "../icloud/queries";
 import { ICloudRunPanel } from "../icloud/RunPanel";
 import { BACKUPS_KEY, useItemActions, useItemConfig } from "../queries";
 import { RestoreSheet } from "../restore/RestoreSheet";
+import { MachineCopyNote } from "../shared";
 import { blockerFor, useBackupBlocker } from "./BackupsFrame";
 import { JobSteps } from "./job-progress";
 import { keepWords, runAllText, scheduleLine } from "./model";
@@ -97,14 +98,10 @@ export function BackUpNowDialog({
 					</Banner>
 				) : null}
 				{item.kind === "machine" ? (
-					<Banner kind="info" title={`${item.name} keeps running`}>
-						While it runs, the guest is not frozen: the backup is
-						crash-consistent, like pulling the plug. Unsaved data in the guest's
-						memory is missing from it, and the filesystem may need a check when
-						a restored copy boots. Disks are copied one after the other: with
-						more than one disk each is as of its own moment. Shut the machine
-						down, or leave the other disks out, for one point in time.
-					</Banner>
+					<MachineCopyNote
+						name={item.name}
+						title={`${item.name} keeps running`}
+					/>
 				) : null}
 				{item.kind === "neo" ? (
 					<p className="bk-help">

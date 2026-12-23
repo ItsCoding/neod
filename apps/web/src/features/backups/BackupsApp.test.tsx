@@ -10,6 +10,7 @@ const api = vi.hoisted(() => ({
 	totp: { status: { query: vi.fn() } },
 	host: { info: { query: vi.fn() } },
 	storage: { mounts: { list: { query: vi.fn() } } },
+	machines: { get: { query: vi.fn() } },
 	jobs: { watch: { subscribe: vi.fn() }, logTail: { subscribe: vi.fn() } },
 	backups: {
 		icloud: { view: { query: vi.fn() } },
@@ -607,6 +608,43 @@ describe("machine backups on a plain folder (no repository was ever set up)", ()
 		).toBeTruthy();
 		expect(within(fields).getByLabelText("Share")).toBeTruthy();
 		expect(within(fields).getByLabelText("Folder")).toBeTruthy();
+	});
+});
+
+describe("what a machine's backup does with its disks", () => {
+	const readInPlace = /neod reads its disks in place/;
+	it.each([
+		["on this server, into the repository", "local", "repository", 0, true],
+		["on a second box", "box-2", "repository", 0, false],
+		["into a plain folder", "local", "folder", 0, false],
+		["running with snapshots of its own", "local", "repository", 1, false],
+	] as const)("%s", async (_what, box, kind, snapshotCount, inPlace) => {
+		api.machines.get.query.mockResolvedValue({
+			box,
+			state: "running",
+			snapshotCount,
+			disks: [],
+			tpm: false,
+			firmware: "bios",
+		});
+		api.backups.destination.query.mockResolvedValue({ kind, mount: "nas" });
+		api.backups.items.config.query.mockResolvedValue({
+			kind: "machine",
+			encryptFirmware: false,
+			excludeDisks: [],
+			target: null,
+		});
+		renderNative("/backups/item/vm-1/included", {
+			device: "desktop",
+			features: FEATURES,
+		});
+		await screen.findByText("The machine keeps running");
+		await waitFor(() =>
+			expect(screen.queryByText(readInPlace) !== null).toBe(inPlace),
+		);
+		expect(screen.queryByText(/the guest is not frozen/) === null).toBe(
+			inPlace,
+		);
 	});
 });
 
