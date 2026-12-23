@@ -618,12 +618,26 @@ describe("what a machine's backup does with its disks", () => {
 		["on a second box", "box-2", "repository", 0, false],
 		["into a plain folder", "local", "folder", 0, false],
 		["running with snapshots of its own", "local", "repository", 1, false],
-	] as const)("%s", async (_what, box, kind, snapshotCount, inPlace) => {
+		// what is copied needs the room: the words must not promise otherwise
+		["paused", "local", "repository", 0, false, "paused"],
+		["off, with a raw disk", "local", "repository", 0, false, "stopped", "raw"],
+		[
+			"with a disk on a NAS share",
+			"local",
+			"repository",
+			0,
+			false,
+			"running",
+			"qcow2",
+			"neo-nas",
+		],
+		["off, with snapshots of its own", "local", "repository", 1, true, "stopped"],
+	] as const)("%s", async (_what, box, kind, snapshotCount, inPlace, state = "running", format = "qcow2", pool = "neo-vms") => {
 		api.machines.get.query.mockResolvedValue({
 			box,
-			state: "running",
+			state,
 			snapshotCount,
-			disks: [],
+			disks: [{ target: "vda", readonly: false, format, pool }],
 			tpm: false,
 			firmware: "bios",
 		});

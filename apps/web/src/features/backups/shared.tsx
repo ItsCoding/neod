@@ -38,7 +38,8 @@ export const usesFolder = (destination: VmDestinationView | undefined) =>
 
 /**
  * How a machine's disks are backed up, in the words of the route it takes: read where they lie into the repository, or
- * copied first (another box, a plain folder, a running machine with snapshots of its own, or when that cannot be told).
+ * copied first (another box, a plain folder, a paused machine or one with snapshots of its own, a disk that is not a qcow2
+ * image in neod's machine storage, or when that cannot be told).
  */
 export function MachineCopyNote({
 	name,
@@ -52,10 +53,15 @@ export function MachineCopyNote({
 	// no words before the route is known: one sentence would be replaced by the other under the reader's eyes
 	if (destination.isPending || detail.isPending) return null;
 	const machine = detail.data;
+	// the same rules as the server's route, as far as the machine's detail tells them
 	const inPlace =
 		destination.data?.kind === "repository" &&
 		machine?.box === "local" &&
-		(machine.state === "stopped" || machine.snapshotCount === 0);
+		(machine.state === "stopped" ||
+			(machine.state === "running" && machine.snapshotCount === 0)) &&
+		machine.disks.every(
+			(d) => d.readonly || (d.format === "qcow2" && d.pool === "neo-vms"),
+		);
 	return (
 		<Banner kind="info" title={title}>
 			{inPlace
