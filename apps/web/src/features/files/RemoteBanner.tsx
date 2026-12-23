@@ -1,7 +1,6 @@
-import { Icon } from "@/components/icons";
 import { useGo } from "@/components/shell/nav";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { PlaceBanner } from "./parts/PlaceBanner";
 import { useTerminalCd } from "./terminal-bridge";
 
 /**
@@ -30,12 +29,12 @@ export function RemoteBanner({
 	const go = useGo();
 	const cd = useTerminalCd(session);
 	return (
-		<section className="fb-remote" aria-label="Remote files">
-			<Icon name="monitor" size="sm" className="fb-remote-ico" />
-			<b className="fb-remote-name">{target}</b>
-			<Badge kind="info">Remote</Badge>
-			{address ? <span className="fb-remote-addr">{address}</span> : null}
-			<span className="grow" />
+		<PlaceBanner
+			label="Remote files"
+			name={target}
+			badge="Remote"
+			address={address}
+		>
 			{session && cd ? (
 				<Button
 					size="sm"
@@ -55,6 +54,6 @@ export function RemoteBanner({
 			>
 				Back to your files
 			</Button>
-		</section>
+		</PlaceBanner>
 	);
 }

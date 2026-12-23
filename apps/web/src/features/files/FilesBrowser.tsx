@@ -17,11 +17,8 @@ import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Sheet } from "@/components/ui/dialog";
-import { Empty, Skeleton } from "@/components/ui/empty";
-import { Input, Select } from "@/components/ui/fields";
-import { Menu, type MenuItem } from "@/components/ui/menu";
+import type { MenuItem } from "@/components/ui/menu";
 import { useToast } from "@/components/ui/toast";
-import { Tip } from "@/components/ui/tooltip";
 import { SidebarHeading } from "@/features/native/AppSidebar";
 import { useAppHost, useWideLayout } from "@/features/native/app-host";
 import { errorText } from "@/features/settings/format";
@@ -58,7 +55,9 @@ import { FileTree } from "./FileTree";
 import { planFromEntry, planFromPicked, planLimits } from "./folder-plan";
 import { InfoDialog } from "./InfoDialog";
 import { filesLayout } from "./layout";
-import { type CrumbDrag, PathCrumbs } from "./parts/PathCrumbs";
+import { FilesToolbar } from "./parts/FilesToolbar";
+import { FolderState } from "./parts/FolderState";
+import type { CrumbDrag } from "./parts/PathCrumbs";
 import {
 	ancestorsOf,
 	baseName,
@@ -72,7 +71,7 @@ import {
 	type SortKey,
 	sortEntries,
 } from "./paths";
-import { PlacesNav, placeOf } from "./places";
+import { PlacesNav } from "./places";
 import { isIOS, openInTab, previewSiblings } from "./preview";
 import {
 	type Checked,
@@ -280,8 +279,6 @@ export function FilesBrowser({
 	const [typing, setTyping] = useState<string | null>(null);
 	const [dragging, setDragging] = useState(false);
 	const dirty = useRef(false);
-	const picker = useRef<HTMLInputElement>(null);
-	const folderPicker = useRef<HTMLInputElement>(null);
 	const [expanded, setExpanded] = useState<ReadonlySet<string>>(
 		() => new Set(ancestorsOf(start ?? "/")),
 	);
@@ -891,9 +888,6 @@ export function FilesBrowser({
 
 	// The folder's actions are not offered while a file is open in the editor (P-72): they would act on the folder behind it.
 	const folderActions = editing === null;
-	// A pane of a split window is narrow: its rare actions are one menu.
-	const inSplit = layout.toolbar === "split";
-	const uploadBlocked = !current || listing.isError || readOnly;
 	const toggleSelect = () => {
 		if (selectMode) setChecked(NOTHING);
 		setSelectMode(!selectMode);
@@ -918,88 +912,78 @@ export function FilesBrowser({
 	} else if (current === undefined && home.isError) {
 		// The machine cannot be reached or cannot run the helper (no Node.js there, a stopped machine): the server says what to do.
 		content = (
-			<div className="fb-state">
-				<Empty
-					icon="alert-circle"
-					title={
-						machine
-							? `Cannot open the files of ${machine.machine}`
-							: "Cannot open the files"
-					}
-					text={errorText(home.error)}
-					actions={
-						<Button icon="refresh" onClick={() => void home.refetch()}>
-							Try again
-						</Button>
-					}
-				/>
-			</div>
+			<FolderState
+				state="error"
+				title={
+					machine
+						? `Cannot open the files of ${machine.machine}`
+						: "Cannot open the files"
+				}
+				text={errorText(home.error)}
+				actions={
+					<Button icon="refresh" onClick={() => void home.refetch()}>
+						Try again
+					</Button>
+				}
+			/>
 		);
 	} else if (current === undefined || listing.isPending) {
-		content = (
-			<div className="fb-state" aria-busy="true">
-				<Skeleton lines={7} />
-			</div>
-		);
+		content = <FolderState state="loading" />;
 	} else if (listError) {
 		const code = neoCode(listError);
 		content = (
-			<div className="fb-state">
-				<Empty
-					icon="alert-circle"
-					title={
-						code === "NOT_FOUND"
-							? "This folder is not there"
-							: code === "FORBIDDEN"
-								? "No access"
-								: "Cannot show this folder"
-					}
-					text={errorText(listError)}
-					actions={
-						<>
-							{current !== "/" && current !== root ? (
-								<Button icon="arrow-up" onClick={() => go(parentOf(current))}>
-									Parent folder
-								</Button>
-							) : null}
-							{root === undefined && home.data && current !== home.data.home ? (
-								<Button
-									icon="folder"
-									onClick={() => go((home.data as { home: string }).home)}
-								>
-									Home
-								</Button>
-							) : null}
-							<Button icon="refresh" onClick={() => void listing.refetch()}>
-								Try again
+			<FolderState
+				state="error"
+				title={
+					code === "NOT_FOUND"
+						? "This folder is not there"
+						: code === "FORBIDDEN"
+							? "No access"
+							: "Cannot show this folder"
+				}
+				text={errorText(listError)}
+				actions={
+					<>
+						{current !== "/" && current !== root ? (
+							<Button icon="arrow-up" onClick={() => go(parentOf(current))}>
+								Parent folder
 							</Button>
-						</>
-					}
-				/>
-			</div>
+						) : null}
+						{root === undefined && home.data && current !== home.data.home ? (
+							<Button
+								icon="folder"
+								onClick={() => go((home.data as { home: string }).home)}
+							>
+								Home
+							</Button>
+						) : null}
+						<Button icon="refresh" onClick={() => void listing.refetch()}>
+							Try again
+						</Button>
+					</>
+				}
+			/>
 		);
 	} else if (visible.length === 0) {
 		content = (
-			<div className="fb-state">
-				<Empty
-					icon="folder"
-					title="This folder is empty"
-					text={
-						hiddenCount > 0
-							? `${hiddenCount} hidden ${hiddenCount === 1 ? "item is" : "items are"} not shown.`
-							: frozen
-								? "There are no files here."
-								: "Drop files here to upload them, or create a file or folder."
-					}
-					actions={
-						hiddenCount > 0 ? (
-							<Button icon="eye" onClick={() => setShowHidden(true)}>
-								Show hidden files
-							</Button>
-						) : undefined
-					}
-				/>
-			</div>
+			<FolderState
+				state="empty"
+				title="This folder is empty"
+				text={
+					hiddenCount > 0
+						? `${hiddenCount} hidden ${hiddenCount === 1 ? "item is" : "items are"} not shown.`
+						: frozen
+							? "There are no files here."
+							: "Drop files here to upload them, or create a file or folder."
+				}
+				actions={
+					hiddenCount > 0 ? (
+						<Button icon="eye" onClick={() => setShowHidden(true)}>
+							Show hidden files
+						</Button>
+					) : undefined
+				}
+			/>
 		);
 	} else {
 		content = (
@@ -1052,284 +1036,40 @@ export function FilesBrowser({
 					) : null}
 				</div>
 			) : null}
-			<div className="fb-bar" hidden={editorScreen}>
-				{paneLabel ? <span className="fb-pane-tag">{paneLabel}</span> : null}
-				{places.length > 1 && root === undefined && layout.tree === "side" ? (
-					<Select
-						aria-label="Place"
-						value={placeOf(current, places)?.id ?? ""}
-						options={places.map((p) => ({
-							value: p.id,
-							label: p.label,
-							disabled: !p.available,
-						}))}
-						onChange={(event) => {
-							const place = places.find((p) => p.id === event.target.value);
-							if (place) go(place.path);
-						}}
-					/>
-				) : null}
-				<Tip text="Parent folder">
-					<Button
-						variant="ghost"
-						size="sm"
-						iconOnly
-						icon="arrow-up"
-						aria-label="Parent folder"
-						disabled={!current || current === "/" || current === root}
-						onClick={() => current && go(parentOf(current))}
-					/>
-				</Tip>
-				<Tip text="Refresh">
-					<Button
-						variant="ghost"
-						size="sm"
-						iconOnly
-						icon="refresh"
-						aria-label="Refresh"
-						disabled={!current}
-						onClick={() => current && void refreshDir(current)}
-					/>
-				</Tip>
-				{typing !== null ? (
-					<form className="fb-addr" onSubmit={goTyped}>
-						<Input
-							aria-label="Go to path"
-							mono
-							autoFocus
-							value={typing}
-							onChange={(e) => setTyping(e.target.value)}
-							onKeyDown={(e) => e.key === "Escape" && setTyping(null)}
-							onBlur={() => setTyping(null)}
-							placeholder="/path/to/folder or ~"
-						/>
-					</form>
-				) : (
-					<>
-						{current ? (
-							<PathCrumbs
-								path={current}
-								root={root}
-								rootLabel={rootLabel}
-								label="Path"
-								currentPage
-								onOpen={go}
-								drag={crumbDrag}
-							/>
-						) : (
-							<span className="grow" />
-						)}
-						<Tip text="Type a path">
-							<Button
-								variant="ghost"
-								size="sm"
-								iconOnly
-								icon="edit"
-								aria-label="Type a path"
-								disabled={!current}
-								onClick={() => setTyping(current ?? "")}
-							/>
-						</Tip>
-					</>
-				)}
-				{layout.tree === "sheet" ? (
-					<Tip text="Folder tree">
-						<Button
-							variant="ghost"
-							size="sm"
-							iconOnly
-							icon="layers"
-							aria-label="Folder tree"
-							aria-haspopup="dialog"
-							onClick={() => setTreeOpen(true)}
-						/>
-					</Tip>
-				) : null}
-				{folderActions ? (
-					<Tip text={showHidden ? "Hide hidden files" : "Show hidden files"}>
-						<Button
-							variant="ghost"
-							size="sm"
-							iconOnly
-							icon={showHidden ? "eye" : "eye-off"}
-							aria-label="Show hidden files"
-							aria-pressed={showHidden}
-							title={compact ? "Show hidden files" : undefined}
-							onClick={() => setShowHidden(!showHidden)}
-						/>
-					</Tip>
-				) : null}
-				{onOpenInTerminal && current ? (
-					<Tip text="Open this folder in the terminal">
-						<Button
-							variant="ghost"
-							size="sm"
-							iconOnly
-							icon="terminal"
-							aria-label="Open this folder in the terminal"
-							title={compact ? "Open this folder in the terminal" : undefined}
-							onClick={() => onOpenInTerminal(current)}
-						/>
-					</Tip>
-				) : null}
-				{barExtra}
-				{frozen || !folderActions ? null : (
-					<Menu
-						align="end"
-						label="New"
-						items={[
-							{
-								label: "New file",
-								icon: "file-text",
-								onSelect: () => setDialog({ kind: "new", type: "file" }),
-							},
-							{
-								label: "New folder",
-								icon: "folder",
-								onSelect: () => setDialog({ kind: "new", type: "dir" }),
-							},
-							// The rare one of the upload buttons lives here where the bar is narrow.
-							...(compact && !inSplit
-								? [
-										{
-											label: "Upload folder",
-											icon: "folder" as const,
-											disabled: uploadBlocked,
-											onSelect: () => folderPicker.current?.click(),
-										},
-									]
-								: []),
-						]}
-						trigger={
-							<Button
-								size="sm"
-								icon="plus"
-								disabled={!current || listing.isError || readOnly}
-								aria-label="New"
-							>
-								New
-							</Button>
-						}
-					/>
-				)}
-				{folderActions && !inSplit ? (
-					<Tip text="Tick items to download, move, copy or delete several at once">
-						<Button
-							size="sm"
-							variant={selectMode ? "primary" : undefined}
-							icon="check-circle"
-							aria-pressed={selectMode}
-							disabled={!current || listing.isError}
-							onClick={toggleSelect}
-						>
-							Select
-						</Button>
-					</Tip>
-				) : null}
-				{frozen || !folderActions || inSplit ? null : (
-					<>
-						<Button
-							size="sm"
-							icon="upload"
-							disabled={uploadBlocked}
-							disabledReason={
-								readOnly ? "Take the session over to upload" : undefined
-							}
-							onClick={() => picker.current?.click()}
-						>
-							Upload
-						</Button>
-						{compact ? null : (
-							<Button
-								size="sm"
-								icon="folder"
-								disabled={uploadBlocked}
-								disabledReason={
-									readOnly ? "Take the session over to upload" : undefined
-								}
-								onClick={() => folderPicker.current?.click()}
-							>
-								Upload folder
-							</Button>
-						)}
-					</>
-				)}
-				{inSplit && folderActions ? (
-					// A split pane is narrow: what is not "New" is one row of one menu (the labels say what each does).
-					<Menu
-						align="end"
-						label="More"
-						items={[
-							{
-								label: selectMode ? "Stop selecting" : "Select items",
-								icon: "check-circle",
-								disabled: !current || listing.isError,
-								onSelect: toggleSelect,
-							},
-							...(frozen
-								? []
-								: [
-										{
-											label: "Upload files",
-											icon: "upload" as const,
-											disabled: uploadBlocked,
-											onSelect: () => picker.current?.click(),
-										},
-										{
-											label: "Upload folder",
-											icon: "folder" as const,
-											disabled: uploadBlocked,
-											onSelect: () => folderPicker.current?.click(),
-										},
-									]),
-						]}
-						trigger={
-							<Button
-								size="sm"
-								variant="ghost"
-								iconOnly
-								icon="more-horizontal"
-								aria-label="More actions"
-							/>
-						}
-					/>
-				) : null}
-				<input
-					ref={folderPicker}
-					type="file"
-					multiple
-					hidden
-					// biome-ignore lint/suspicious/noExplicitAny: webkitdirectory is not among React's input attributes
-					{...({ webkitdirectory: "" } as any)}
-					aria-label="Choose a folder to upload"
-					data-testid="fb-folder-picker"
-					onChange={(event) => {
-						if (current && event.target.files) {
-							const limits = planLimits(
-								home.data?.maxUploadBytes ?? FILES.DEFAULT_MAX_UPLOAD_BYTES,
-							);
-							folders.add(
-								planFromPicked([...event.target.files], limits),
-								current,
-							);
-						}
-						event.target.value = "";
-					}}
-				/>
-				<input
-					ref={picker}
-					type="file"
-					multiple
-					hidden
-					aria-label="Choose files to upload"
-					data-testid="fb-picker"
-					onChange={(event) => {
-						if (current && event.target.files)
-							uploads.add([...event.target.files], current);
-						event.target.value = "";
-					}}
-				/>
-			</div>
+			<FilesToolbar
+				layout={layout}
+				hidden={editorScreen}
+				paneLabel={paneLabel}
+				places={places}
+				current={current}
+				root={root}
+				rootLabel={rootLabel}
+				onOpen={go}
+				onRefresh={(dir) => void refreshDir(dir)}
+				crumbDrag={crumbDrag}
+				typing={typing}
+				onType={setTyping}
+				onSubmitTyped={goTyped}
+				onShowTree={() => setTreeOpen(true)}
+				folderActions={folderActions}
+				showHidden={showHidden}
+				onShowHidden={setShowHidden}
+				onOpenInTerminal={onOpenInTerminal}
+				barExtra={barExtra}
+				frozen={frozen}
+				readOnly={readOnly}
+				failed={listing.isError}
+				selectMode={selectMode}
+				onToggleSelect={toggleSelect}
+				onNew={(type) => setDialog({ kind: "new", type })}
+				onUploadFiles={(files, dir) => uploads.add(files, dir)}
+				onUploadFolder={(files, dir) => {
+					const limits = planLimits(
+						home.data?.maxUploadBytes ?? FILES.DEFAULT_MAX_UPLOAD_BYTES,
+					);
+					folders.add(planFromPicked(files, limits), dir);
+				}}
+			/>
 			{editorScreen ? null : notice ? (
 				<Banner kind="info">{notice}</Banner>
 			) : null}
