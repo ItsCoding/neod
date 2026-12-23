@@ -547,6 +547,9 @@ describe("processes.timeline and processes.top", () => {
 		new HistoryStore({ db }).write({
 			minute: NOW - 1_220_000,
 			seconds: 60,
+			shareSeconds: 60,
+			processSeconds: 60,
+			processesPartial: false,
 			diskBytes: 5,
 			shares: [],
 			users: [

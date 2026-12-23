@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import {
 	HELPER_MAX_RESPONSE_BYTES,
 	HELPER_OPS,
+	PROC_BRIEF_CHARS,
 	PROC_DESCRIBE_MAX,
 	PROC_SAMPLE_MAX,
 	ProcSampleResult,
@@ -813,6 +814,7 @@ describe("proc.sample details", () => {
 				startTime: big,
 				user: wide(32),
 				command: wide(200),
+				brief: wide(PROC_BRIEF_CHARS),
 				scope: { kind: "container", name: wide(100) },
 			})),
 		};
