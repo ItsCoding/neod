@@ -395,6 +395,19 @@ describe("state changes and attention", () => {
 		expect(service.attention()).toEqual([]);
 	});
 
+	test("the last known states are read without asking the helper", async () => {
+		const s = spy(helper);
+		const { service } = make({ helper: s.helper });
+		await service.add(spec("nas"));
+		helper.setMountState("nas", "stalled");
+		await service.checkHealth();
+		s.calls.length = 0;
+		expect(service.known().map((m) => [m.spec.name, m.status.state])).toEqual([
+			["nas", "stalled"],
+		]);
+		expect(s.calls).toEqual([]);
+	});
+
 	test("a helper that is down makes every share failed, not an exception", async () => {
 		const { service, db } = make();
 		await service.add(spec("nas"));

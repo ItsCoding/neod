@@ -644,6 +644,51 @@ async function collect(deps: WhereDeps): Promise<Found[]> {
 	return found;
 }
 
+/** One use of a folder, with where it is written (`field` of a stack's own project folder: `project`). */
+export interface FolderUseRef {
+	path: string;
+	type: UserType;
+	name: string;
+	field: string;
+}
+
+/**
+ * The folders neod fills or an app uses, one entry per use: what the Files sidebar marks and asks about. Unlike
+ * `usedFolders` nothing is grouped or measured, a stack on this server also uses its own project folder, and a folder that
+ * a backup only reads is not listed (the backup does not manage it).
+ */
+export async function folderUses(deps: WhereDeps): Promise<FolderUseRef[]> {
+	const uses: FolderUseRef[] = [];
+	for (const { ref, user } of await collect(deps)) {
+		if (ref.unreadable || ref.key.startsWith("nas_mount:")) continue;
+		if (/^config\.(paths|bindMounts)\./.test(ref.field)) continue;
+		uses.push({
+			path: ref.where === "libvirt" ? dirname(ref.value) : ref.value,
+			type: user.type,
+			name: user.name,
+			field: ref.field,
+		});
+	}
+	for (const s of deps.db.select().from(stack).all()) {
+		if (s.box !== "local") continue;
+		try {
+			const { projectDir } = stackLayout(
+				{ projects: deps.env.stacksRoot, state: deps.env.stacksState },
+				{ id: s.id, name: s.name, source: StackSource.parse(s.source) },
+			);
+			uses.push({
+				path: normal(projectDir),
+				type: "stack",
+				name: s.name,
+				field: "project",
+			});
+		} catch {
+			// a row that names no folder: `pathRefs` reports it
+		}
+	}
+	return uses;
+}
+
 /** Every place a share path, a `/srv` path or a home path is written. A place that cannot be read is there with `unreadable: true`. */
 export async function pathRefs(deps: WhereDeps): Promise<PathRef[]> {
 	return (await collect(deps)).map((f) => f.ref);
