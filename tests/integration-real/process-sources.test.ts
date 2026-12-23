@@ -810,7 +810,7 @@ describe.skipIf(skipNfs !== null)(
 				shellIo: counters.raw,
 				containerPids: pids,
 				hostHolderPid: holder.pid,
-				oldFindHolders: holders,
+				findHolders: holders,
 			};
 			log("case4-container", numbers);
 			expect(
@@ -867,16 +867,17 @@ describe.skipIf(skipNfs !== null)(
 			).toEqual([]);
 			expect(
 				holders.map((h) => h.pid),
-				`control: today's findHolders sees a host process with a file on the share: ${JSON.stringify(numbers)}`,
+				`control: findHolders sees a host process with a file on the share: ${JSON.stringify(numbers)}`,
 			).toContain(holder.pid);
+			// Its link reads /data/f, no path of the share: it is found by the device of its mount.
 			expect(
-				holders.filter((h) => pids.includes(h.pid)),
+				holders.map((h) => h.pid),
 				claim(
-					"3.3 (finding)",
-					"today's findHolders misses a container that holds the share through a bind mount; the fix of P3 turns this around",
+					"3.3",
+					"findHolders names a container that holds the share through a bind mount",
 					numbers,
 				),
-			).toEqual([]);
+			).toContain(pid);
 		}, 600_000);
 
 		it("3.3: what the links say for a folder, a working folder, a pread() user and a file deleted on NFS", async () => {

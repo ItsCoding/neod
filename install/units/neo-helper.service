@@ -18,9 +18,10 @@ After=media-neo.mount
 #     file and the regular files of one swtpm directory, gives them the swtpm user as owner, and renames them. It refuses
 #     while the domain runs, takes no path from the caller, and never extracts an archive.
 #   - CAP_SYS_PTRACE is for two things: the refusal of mount.stop on a busy share, which names the processes that hold
-#     /mnt/neo/<name> (readlink of /proc/<pid>/cwd, root and fd/*, a read of comm), and the process overview, which reads
-#     /proc/<pid>/io of every process (proc.sample). The kernel allows those links and that file of another user's process
-#     only with this capability. The capability grants more than the two use: the sandbox does not stop
+#     /mnt/neo/<name> (readlink of /proc/<pid>/cwd, root and fd/*, a read of comm; for a container that holds the share
+#     through a bind also ns/mnt, mountinfo and fdinfo), and the process overview, which reads /proc/<pid>/io, those links
+#     and those files (proc.sample, proc.files). The kernel allows these of another user's process only with this
+#     capability. The capability grants more than the two use: the sandbox does not stop
 #     open("/proc/<pid>/mem") or /proc/<pid>/environ of any process, and every child the helper runs as root (systemctl,
 #     qemu-img, tar) inherits it. That is accepted because the helper is root-equivalent already (it writes units into
 #     /etc/systemd/system and starts them). The barrier is the code, pinned by unit tests of the files it opens
