@@ -83,7 +83,23 @@ lsinitramfs)
 	;;
 update-initramfs)
 	echo "update-initramfs $*" >>"$S/calls"
+	# fx/update-initramfs-slow: two builds at the same time would write the same image
+	if [ -f "$S/fx/update-initramfs-slow" ]; then
+		mkdir "$S/building" 2>/dev/null || echo "update-initramfs OVERLAP" >>"$S/calls"
+		/bin/sleep 1
+		rmdir "$S/building" 2>/dev/null
+	fi
 	exit "$(cat "$S/fx/update-initramfs-rc" 2>/dev/null || echo 0)"
+	;;
+flock)
+	# a real lock between the stand-ins: held until the script that asked for it has ended
+	echo "flock $*" >>"$S/calls"
+	until mkdir "$S/flock.held" 2>/dev/null; do /bin/sleep 0.1; done
+	(
+		while kill -0 "$PPID" 2>/dev/null; do /bin/sleep 0.1; done
+		rmdir "$S/flock.held"
+	) </dev/null >/dev/null 2>&1 9>&- &
+	exit 0
 	;;
 cryptsetup)
 	echo "cryptsetup $*" >>"$S/calls"

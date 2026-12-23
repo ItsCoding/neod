@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
 	chmodSync,
 	existsSync,
@@ -54,6 +54,7 @@ const COMMANDS = [
 	"install",
 	"dpkg-query",
 	"apt-get",
+	"flock",
 ];
 
 class Host {
@@ -102,20 +103,32 @@ class Host {
 			.map((l) => l.trimEnd())
 			.filter(Boolean);
 	}
+	env(extra: Record<string, string> = {}): Record<string, string> {
+		return {
+			PATH: `${this.bin}:/usr/bin:/bin`,
+			NEO_CONV_TESTING: "1",
+			NEO_CONV_ROOT: this.root,
+			NEO_CONV_NOW: "1766300000",
+			NEO_CONV_POLL_SECONDS: "1",
+			STUB_STATE: this.state,
+			...extra,
+		};
+	}
 	run(args: string[], extra: Record<string, string> = {}, script = CLI) {
 		const r = spawnSync(TEST_BASH, [script, ...args], {
-			env: {
-				PATH: `${this.bin}:/usr/bin:/bin`,
-				NEO_CONV_TESTING: "1",
-				NEO_CONV_ROOT: this.root,
-				NEO_CONV_NOW: "1766300000",
-				NEO_CONV_POLL_SECONDS: "1",
-				STUB_STATE: this.state,
-				...extra,
-			},
+			env: this.env(extra),
 			encoding: "utf8",
 		});
 		return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+	}
+	/** Beside another one: the exit status. */
+	start(args: string[]): Promise<number | null> {
+		return new Promise((resolve) => {
+			spawn(TEST_BASH, [CLI, ...args], {
+				env: this.env(),
+				stdio: "ignore",
+			}).on("close", resolve);
+		});
 	}
 	cleanup(): void {
 		rmSync(this.dir, { recursive: true, force: true });
@@ -936,6 +949,21 @@ describe("refresh", () => {
 	};
 	const rebuilds = () =>
 		h.calls().filter((c) => c.startsWith("update-initramfs"));
+
+	// QEMU proof E9: the keys came back, the path unit ran refresh beside "Rebuild now", and both builds wrote one image, which ended up broken
+	test("two refreshes at the same time build one after the other", async () => {
+		bootHost({ "6.12.1": listing() });
+		inputs(h);
+		h.fx("update-initramfs-slow", "");
+		const both = await Promise.all([
+			h.start(["refresh", "--now"]),
+			h.start(["refresh"]),
+		]);
+		expect(both).toEqual([0, 0]);
+		expect(rebuilds()).not.toContain("update-initramfs OVERLAP");
+		// the second one waited and found nothing left to do
+		expect(rebuilds()).toEqual(["update-initramfs -u -k all"]);
+	});
 
 	test("rebuilds on the first run, then only when an input changed", () => {
 		bootHost({ "6.12.1": listing() });
