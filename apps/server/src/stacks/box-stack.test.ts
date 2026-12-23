@@ -154,6 +154,30 @@ describe("a stack on another box", () => {
 		}, "the numbers");
 	});
 
+	test("a box that gives no numbers is not asked again by every list", async () => {
+		let asked = 0;
+		t.stacks.docker.stats = async () => {
+			asked++;
+			throw new Error("no numbers");
+		};
+		await service().create(boxInput("web"));
+		await deploy();
+		await service().list();
+		await waitFor(() => asked > 0, "the first question");
+		// the answer is on its way back
+		await new Promise((done) => setTimeout(done, 100));
+		const before = asked;
+		await new Promise((done) => setTimeout(done, 100));
+		await service().list();
+		await service().get("web");
+		await new Promise((done) => setTimeout(done, 100));
+		expect(asked).toBe(before);
+		// later it is asked once more
+		t.h.now.value += 10_000;
+		await service().list();
+		await waitFor(() => asked > before, "the next question");
+	});
+
 	test("its direct port is compared with the same computer's only, and its address is the box's", async () => {
 		await service().create(boxInput("web"));
 		service().store.update(

@@ -748,11 +748,11 @@ export class StackService {
 					entry.stats = new Map(
 						stats.map((s) => [s.id, { cpu: s.cpuPercent, mem: s.memoryBytes }]),
 					);
-					entry.at = this.opts.clock();
 				})
 				// a box that does not answer has no numbers; its lists say that it is away
 				.catch(() => entry.stats.clear())
 				.finally(() => {
+					entry.at = this.opts.clock();
 					entry.asking = false;
 				});
 		}
