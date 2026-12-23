@@ -1,5 +1,7 @@
 import type { RiskCode } from "@neo/shared";
 import { splitRiskKey } from "@neo/shared";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	inlineInput,
@@ -209,6 +211,10 @@ describe("rollback", () => {
 		h.service.env.setMany("app", DATA("one"));
 		await deploy("app", "bind_outside_roots");
 		await save("app", file(web()));
+		writeFileSync(
+			join(h.service.layoutOf(rowOf("app")).projectDir, "added.txt"),
+			"after r1",
+		);
 		await deploy("app");
 		h.service.env.setMany("app", DATA("two"));
 
@@ -218,6 +224,14 @@ describe("rollback", () => {
 		);
 		expect(back.revision?.result).toBe("needs-approval");
 		expect(rowOf("app").deployedRev).toBe(2);
+		// the restore ran before the gate: the owner who rejects must know that the folder is not r2's any more
+		expect(
+			h.jobs.logLines(back.revision?.jobId ?? "", 0, 500, true).lines,
+		).toContainEqual(
+			expect.stringContaining(
+				"the files in the stack's folder are already those of r1",
+			),
+		);
 		expect(settings(waiting("app")?.details)).toEqual([
 			"bind_outside_roots|web|/opt/two",
 		]);

@@ -182,6 +182,8 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 	let commit = revision.commit;
 	// a rollback of a stack on another box: what its unit restores from the copies it has
 	let restore: StackApplyWire["restore"] = null;
+	/** A rollback changed files in the stack's folder before the gate below is asked. */
+	let filesBack = false;
 	if (row.source.kind === "inline") {
 		// A rollback puts the files back first: a restore that fails fails the deploy before compose or env are touched.
 		if (p.trigger === "rollback" && p.fromRev !== undefined) {
@@ -213,6 +215,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 						targetCommit: target,
 						currentExclude: live,
 					});
+					filesBack = done.restored + done.deleted > 0;
 					log(`Restored ${done.restored} files, deleted ${done.deleted}`);
 					// the router wrote the row with the owner; this one has the numbers (paths are not in it)
 					writeAudit(deps.db, deps.clock(), {
@@ -470,6 +473,10 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 			// the log says what the ticks did not cover; the approval below asks for all of it, nothing being allowed yet
 			const asked = beyondReview.length > 0 ? beyondReview : added;
 			for (const line of approvalLines(asked)) log(line);
+			if (filesBack)
+				log(
+					`The rollback waits for your approval, but the files in the stack's folder are already those of r${p.fromRev}`,
+				);
 			const notBack = await e.guard.putBack();
 			if (notBack) note = `${note}; ${notBack}`.slice(0, MAX_NOTE);
 			store.update(row.id, { approval: waiting() }, deps.clock());
