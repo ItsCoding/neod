@@ -35,6 +35,8 @@ import {
 // (a fake helper holds them: the machine has no TPM state to read), KVM speed.
 
 const TARGET = { mount: "nas", folder: "neo-backups/vms" } as const;
+/** How long a job of this real host may take. */
+const REAL_MS = 60_000;
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 async function waitState(
@@ -89,7 +91,7 @@ describe.skipIf(skipRealHost)(
 			try {
 				await rig.machines.refresh();
 				const started = await rig.backups.run({ name, target: TARGET });
-				const view = await finished(rig.jobs, started.jobId);
+				const view = await finished(rig.jobs, started.jobId, REAL_MS);
 				expect(view.state, view.message).toBe("succeeded");
 				const row = rig.backups.get(started.backupId);
 				const dir = join(rig.base, "mnt", "nas", row.path);
@@ -119,7 +121,7 @@ describe.skipIf(skipRealHost)(
 					startAfter: false,
 					opId: crypto.randomUUID(),
 				} as RestoreInput);
-				const restoreView = await finished(rig.jobs, restore.jobId);
+				const restoreView = await finished(rig.jobs, restore.jobId, REAL_MS);
 				expect(restoreView.state, restoreView.message).toBe("succeeded");
 				const made = await real.get(restored);
 				expect(made?.disks.map((d) => d.volume)).toEqual([

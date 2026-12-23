@@ -16,9 +16,12 @@ export function CloseTerminalDialog({
 	busy = false,
 	error,
 	controlledBy,
+	kept = false,
 	onChoice,
 }: {
 	name: string;
+	/** neod keeps the shell itself: there is no tmux session to speak of. */
+	kept?: boolean | undefined;
 	busy?: boolean;
 	error?: string;
 	controlledBy?: string;
@@ -66,8 +69,8 @@ export function CloseTerminalDialog({
 		>
 			{controlledBy === undefined ? (
 				<p>
-					Killing ends the tmux session and everything running in it; it cannot
-					be undone.
+					Killing ends the {kept ? "shell neod keeps" : "tmux session"} and
+					everything running in it; it cannot be undone.
 				</p>
 			) : (
 				<p>
@@ -93,6 +96,8 @@ export type WindowSession = {
 	name: string;
 	/** Another device controls it: it is not killed from here. */
 	controlledBy?: string;
+	/** neod keeps its shell itself. */
+	kept?: boolean | undefined;
 };
 
 export type WindowCloseChoice =

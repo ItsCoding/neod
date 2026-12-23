@@ -221,6 +221,31 @@ if (mode === "one") {
 	again.close();
 	mirror.close();
 	await until(async () => (await clients(id)) === 0);
+
+	// A listing that is held up: tmux stands still, as on a stalled computer. Neither the listing nor the question about the
+	// one session gets an answer, and the session is there afterwards.
+	const word = (promise) =>
+		promise.then(
+			(value) => value,
+			() => "failed",
+		);
+	await checkpoint("stall");
+	[result.stalledList, result.stalledHas] = await Promise.all([
+		word(terminal.list().then(() => "answered")),
+		word(terminal.has(id)),
+	]);
+	await checkpoint("resume");
+	result.afterStall = {
+		listed: (await terminal.list()).some((s) => s.id === id),
+		has: await terminal.has(id),
+		never: await terminal.has(newId()),
+	};
+	// A socket that may not be opened is a connect error too, and says nothing about the sessions.
+	await checkpoint("deny");
+	result.deniedList = await word(terminal.list().then(() => "answered"));
+	result.deniedHas = await word(terminal.has(id));
+	await checkpoint("allow");
+
 	// The session stays for phase two.
 } else if (mode === "two") {
 	const id = process.argv[3];
@@ -237,6 +262,8 @@ if (mode === "one") {
 	attachment.close();
 	await terminal.kill(id);
 	result.killed = !(await terminal.list()).some((s) => s.id === id);
+	// tmux's own word about it: the server may have left with its last session
+	result.hasAfterKill = await terminal.has(id);
 	result.listAfterKill = (await terminal.list()).filter(
 		(s) => s.id !== null,
 	).length;

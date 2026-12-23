@@ -24,6 +24,72 @@ export const PasswordRefusal = z.enum([
 ]);
 export type PasswordRefusal = z.infer<typeof PasswordRefusal>;
 
+// The sentences both sides say (design section 6): neod when a connection fails, the screens for a server's state.
+
+/**
+ * The sentence of a saved password that neod does not try any more. `who` is the server whose password it was (a jump host
+ * for its own), `account` the user on it.
+ */
+export function passwordRefusalText(
+	reason: PasswordRefusal,
+	who: string,
+	account: string,
+): string {
+	const sentence: Record<PasswordRefusal, string> = {
+		password: `${who} refused the saved password for ${account}. neod will not try it again until you enter the password (Servers › ${who} › Sign-in). Your sessions in tmux keep running on the server.`,
+		otp: `${who} asks for a one-time code at every login. neod does not answer such questions and did not send your password to it.`,
+		change: `${who} asks to change the password of ${account}. Change it on the server first (for example from another terminal), then enter the new one here.`,
+		other: `${who} asked a question at login that neod does not answer. neod did not answer it.`,
+		"not-offered": `${who} does not accept passwords for ${account}. Sign in with a key.`,
+		closed: `The connection to ${who} ended after the password for ${account} was sent, and neod saw no sign that the login worked. neod will not try the saved password again until you enter it or choose "Try the saved password again" (Servers › ${who} › Sign-in): the password may be wrong, or the connection broke. Your sessions in tmux keep running on the server.`,
+		silent: `${who} did not answer after the password for ${account}. neod will not try the saved password again until you enter it or choose "Try the saved password again" (Servers › ${who} › Sign-in): neod cannot tell whether it was taken. Your sessions in tmux keep running on the server.`,
+	};
+	return sentence[reason];
+}
+
+/** The words that say a server's host key is not the trusted one; a stored failure is recognised by them. */
+export const HOST_KEY_CHANGED_WORDS =
+	"answered with a different host key than the one you trusted";
+
+export const hostKeyChangedText = (who: string): string =>
+	`${who} ${HOST_KEY_CHANGED_WORDS}. neod did not connect. If the server was reinstalled or its keys were changed, compare the new fingerprint and trust it in Servers › ${who}. Otherwise someone may be between neod and the server.`;
+
+/** The reason in the sentence of a server that was not reached; null for any other sentence. */
+export function unreachableReason(text: string): string | null {
+	// plain string work, not a pattern: on a text that repeats these words a pattern takes minutes
+	const mark = " cannot be reached: ";
+	if (text.endsWith(".")) {
+		const body = text.slice(0, -1);
+		const jump = "The jump host ";
+		if (body.startsWith(jump)) {
+			// a name may hold the mark: the last one that still has a reason after it
+			const at = body.lastIndexOf(mark, body.length - mark.length - 1);
+			if (at > jump.length)
+				return `the jump host ${body.slice(jump.length, at)}: ${body.slice(at + mark.length)}`;
+		}
+		const at = body.indexOf(mark);
+		if (at >= 0 && at + mark.length < body.length)
+			return body.slice(at + mark.length);
+	}
+	if (text.includes(" cannot be reached from it: "))
+		return "not reachable from the jump host";
+	return text.endsWith(" did not answer in time")
+		? "did not answer in time"
+		: null;
+}
+
+/** What kind of failure a server's sentence tells of. */
+export function serverFailureKind(
+	text: string,
+): "host-key-changed" | "unreachable" | "key-refused" | "other" {
+	if (text.includes(HOST_KEY_CHANGED_WORDS)) return "host-key-changed";
+	if (unreachableReason(text) !== null) return "unreachable";
+	return text.includes(" refused neod's key for ") ||
+		text.includes(" does not accept keys for ")
+		? "key-refused"
+		: "other";
+}
+
 /** `srv-` and 8 hex digits: the id of a saved server, and its terminal target (a server of Backups has 12). */
 export const SshServerId = z.string().regex(/^srv-[0-9a-f]{8}$/);
 export type SshServerId = z.infer<typeof SshServerId>;

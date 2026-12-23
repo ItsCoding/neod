@@ -18,7 +18,7 @@ import {
 	leaks,
 	OTHER_HOST_KEY,
 } from "../remote/__fixtures__/askpass-harness.test.support.js";
-import { createLoginGates } from "../remote/login-gate.js";
+import { createLoginGates, type LoginGates } from "../remote/login-gate.js";
 import type {
 	ServerAuthReport,
 	ServerEndpoint,
@@ -96,6 +96,8 @@ interface Setup {
 	second?: number;
 	/** More saved servers, by target id. */
 	others?: Record<string, ServerEndpoint>;
+	/** How long each hop of a sign-in may take once it was given its password. */
+	loginLimitMs?: number;
 }
 
 function fixture(setup: Setup = {}) {
@@ -139,6 +141,10 @@ function fixture(setup: Setup = {}) {
 		spawnPty: fake.spawnPty as unknown as typeof spawn,
 		parentOf: fake.parentOf,
 		gates,
+		// neod's sign-in limit is one of the time limits `second` scales
+		loginLimitMs:
+			setup.loginLimitMs ??
+			(setup.second === undefined ? undefined : 30 * setup.second),
 	});
 	drivers.push(driver);
 	return { driver, fake, gates, reports };
@@ -659,8 +665,33 @@ describe("an ssh that is stopped after the password, with nothing heard from the
 		await nothingMore(driver, fake);
 	}, 30_000);
 
-	test("a tab closed before the server answered marks it", async () => {
+	test("a tab closed while the server checks the password lets its ssh run on until the login", async () => {
 		const { driver, fake, reports } = fixture({ endpoint: direct() });
+		const first = await attach(driver);
+		await shown(first, "shell$ ");
+		first.close();
+		fake.set(AT_DEST, { password: DEST_PASSWORD, slow: 1_000 });
+		const before = fake.sends().length;
+		const attached = await attach(driver);
+		await asked(fake, before);
+		const tab = fake.calls.findLast((call) => call.kind === "pty");
+		attached.close();
+		expect(tab?.child.exitCode ?? tab?.child.signalCode).toBeNull();
+		// ended once the login is there
+		await vi.waitFor(
+			() => expect(tab?.child.exitCode ?? tab?.child.signalCode).not.toBeNull(),
+			{ timeout: 10_000 },
+		);
+		fake.set(AT_DEST, { password: DEST_PASSWORD });
+		await driver.list(TARGET);
+		expect(reports.filter((report) => report.result === "refused")).toEqual([]);
+	}, 30_000);
+
+	test("a tab closed before the server answered marks it", async () => {
+		const { driver, fake, reports } = fixture({
+			endpoint: direct(),
+			loginLimitMs: 1_500,
+		});
 		// one attach to the end first: it also does what neod does once for a server
 		const first = await attach(driver);
 		await shown(first, "shell$ ");
@@ -674,6 +705,79 @@ describe("an ssh that is stopped after the password, with nothing heard from the
 		await vi.waitFor(() => expect(reports).toContainEqual(silent), {
 			timeout: 10_000,
 		});
+		await nothingMore(driver, fake);
+	}, 30_000);
+
+	/** The wrong passwords the server was sent. */
+	const wrong = (fake: FakeSsh, before: number) => fake.sends().slice(before);
+
+	// proven, nothing waits: what is under way when the server says no has sent it, and nothing after that does
+	test("a password changed on the server while proven: each call under way sends it once, then nothing more", async () => {
+		const { driver, fake, reports } = fixture({ endpoint: direct() });
+		await driver.list(TARGET);
+		fake.set(AT_DEST, { password: "changed-on-the-server", slow: 500 });
+		const before = fake.sends().length;
+		const results = await Promise.allSettled([
+			driver.list(TARGET),
+			driver.list(TARGET),
+			driver.capture?.(ID, 5, TARGET),
+			driver.paneCwd?.(ID, TARGET),
+		]);
+		expect(results.filter((r) => r.status === "rejected")).toHaveLength(4);
+		expect(wrong(fake, before).length).toBeLessThanOrEqual(4);
+		const sent = fake.sends().length;
+		expect(await message(driver.list(TARGET))).toContain(
+			"refused the saved password",
+		);
+		expect(fake.sends()).toHaveLength(sent);
+		expect(
+			reports.filter((report) => report.result === "refused"),
+		).toHaveLength(1);
+	}, 30_000);
+
+	test("calls side by side with a proven password do not wait for each other", async () => {
+		const { driver, fake } = fixture({ endpoint: direct() });
+		await driver.list(TARGET);
+		fake.set(AT_DEST, { password: DEST_PASSWORD, slow: 1_500 });
+		const before = fake.sends().length;
+		const all = Promise.all([driver.list(TARGET), driver.list(TARGET)]);
+		// both have the password while the server still checks the first
+		await vi.waitFor(() => expect(fake.sends()).toHaveLength(before + 2), {
+			timeout: 1_200,
+			interval: 50,
+		});
+		await all;
+	}, 30_000);
+
+	test("a session that is signed in holds no other call back", async () => {
+		const { driver } = fixture({ endpoint: direct() });
+		const tab = await attach(driver);
+		await shown(tab, "shell$ ");
+		// the tab's ssh runs on; the next ones start all the same
+		await driver.list(TARGET);
+		const second = await attach(driver);
+		await shown(second, "shell$ ");
+		tab.close();
+		second.close();
+	}, 30_000);
+
+	test("a terminal whose sign-in hangs after the password is ended and marked; nothing waited for it", async () => {
+		const { driver, fake, reports } = fixture({
+			endpoint: direct(),
+			loginLimitMs: 1_500,
+		});
+		const first = await attach(driver);
+		await shown(first, "shell$ ");
+		first.close();
+		fake.set(AT_DEST, { password: DEST_PASSWORD, stall: true });
+		const before = fake.sends().length;
+		const hung = await attach(driver);
+		await asked(fake, before);
+		const ended = new Promise((resolve) => hung.onExit(resolve));
+		fake.set(AT_DEST, { password: DEST_PASSWORD });
+		await driver.list(TARGET);
+		await ended;
+		expect(reports).toContainEqual(silent);
 		await nothingMore(driver, fake);
 	}, 30_000);
 
@@ -827,8 +931,10 @@ describe("a login that ssh marked as taken", () => {
 		});
 		await driver.list(TARGET);
 		fake.set(AT_DEST, { password: DEST_PASSWORD, busy: true });
-		// neod's limit ends it, and an ssh in its session then exits 255: its words, which are not shown
-		expect(await message(driver.list(TARGET))).toMatch(/^ssh to web-02 failed/);
+		// neod's limit ends it, and an ssh in its session then exits 255: neod's doing, not ssh's failure
+		expect(await message(driver.list(TARGET))).toBe(
+			"web-02 did not answer in time",
+		);
 		expect(refusals(reports)).toEqual([]);
 		fake.set(AT_DEST, { password: DEST_PASSWORD });
 		await driver.list(TARGET);
@@ -840,7 +946,9 @@ describe("a login that ssh marked as taken", () => {
 			dest: { busy: "check" },
 			second: SECOND,
 		});
-		expect(await message(driver.list(TARGET))).toMatch(/^ssh to web-02 failed/);
+		expect(await message(driver.list(TARGET))).toBe(
+			"web-02 did not answer in time",
+		);
 		expect(reports).toEqual([{ hop: "dest", result: "ok" }]);
 	}, 30_000);
 
@@ -1257,4 +1365,258 @@ describe("the jump host's own words", () => {
 		).rejects.toBeInstanceOf(Error);
 		expect(fake.sends().filter((e) => e.server === TO_JUMP)).toEqual([]);
 	});
+});
+
+// The one queue of a saved password: only the first sign-in with a password that is not proven goes alone.
+describe("waiting for another sign-in", () => {
+	const AT_OTHER = "192.168.1.51:22";
+	const refusals = (reports: ServerAuthReport[]) =>
+		reports.filter((report) => report.result === "refused");
+	const sleep = (ms: number) =>
+		new Promise((resolve) => setTimeout(resolve, ms));
+	/** Whether `run` has ended, either way, within `ms`. */
+	const endsWithin = (run: Promise<unknown>, ms: number) =>
+		Promise.race([
+			run.then(
+				() => true,
+				() => true,
+			),
+			sleep(ms).then(() => false),
+		]);
+
+	test("a good password with slow logins at the jump host and the server is not marked", async () => {
+		// 20 "seconds" of password check at each hop, of 30 that each may take
+		const { driver, reports } = fixture({
+			jump: { slow: 4_000 },
+			dest: { slow: 4_000 },
+			second: 200,
+			loginLimitMs: 6_000,
+		});
+		await driver.list(TARGET);
+		await driver.list(TARGET);
+		expect(refusals(reports)).toEqual([]);
+	}, 60_000);
+
+	test("four tabs on a slow login all attach, the last three together", async () => {
+		const { driver, fake } = fixture({
+			endpoint: direct(),
+			dest: { slow: 3_500 },
+		});
+		const started = Date.now();
+		const at = await Promise.all(
+			Array.from({ length: 4 }, async () => {
+				const tab = await attach(driver);
+				await shown(tab, "shell$ ");
+				return Date.now() - started;
+			}),
+		);
+		// one login for the check, one more for all of them side by side
+		expect(Math.max(...at)).toBeLessThan(10_000);
+		expect(Math.max(...at) - Math.min(...at)).toBeLessThan(2_000);
+		expect(checks(fake)).toHaveLength(1);
+	}, 60_000);
+
+	test("four tabs with a wrong new password send it once", async () => {
+		const { driver, fake } = fixture({
+			endpoint: direct(),
+			dest: { password: "not the saved one", slow: 500 },
+		});
+		const said = await Promise.all(
+			Array.from({ length: 4 }, () => message(attach(driver))),
+		);
+		for (const text of said)
+			expect(text).toContain("web-02 refused the saved password for user.");
+		expect(fake.sends()).toHaveLength(1);
+	}, 30_000);
+
+	test("a sign-in that hangs before the password question is ended without a mark, and the next one starts", async () => {
+		const { driver, fake, reports } = fixture({
+			endpoint: direct(),
+			dest: { hang: true },
+			loginLimitMs: 1_500,
+		});
+		const first = message(driver.list(TARGET));
+		await vi.waitFor(() => expect(fake.calls).toHaveLength(1));
+		const next = driver.list(TARGET);
+		await sleep(200);
+		expect(fake.calls).toHaveLength(1);
+		fake.set(AT_DEST, { password: DEST_PASSWORD });
+		expect(await first).toBe("web-02 did not answer in time");
+		await next;
+		expect(refusals(reports)).toEqual([]);
+	}, 30_000);
+
+	test("a terminal that hangs before the password question is ended too", async () => {
+		const { driver, fake, reports } = fixture({
+			endpoint: direct(),
+			loginLimitMs: 1_500,
+		});
+		await driver.list(TARGET);
+		fake.set(AT_DEST, { hang: true });
+		const tab = await attach(driver);
+		const ended = new Promise((resolve) => tab.onExit(resolve));
+		expect(await endsWithin(ended, 5_000)).toBe(true);
+		expect(refusals(reports)).toEqual([]);
+	}, 30_000);
+
+	test("a hung paste upload blocks nothing, and is ended at the limit", async () => {
+		const { driver, fake, reports } = fixture({
+			endpoint: direct(),
+			loginLimitMs: 2_500,
+		});
+		await driver.list(TARGET);
+		fake.set(AT_DEST, { password: DEST_PASSWORD, stall: true });
+		const before = fake.sends().length;
+		const upload = message(
+			driver.storePaste?.({
+				target: TARGET,
+				name: "paste-1-a.png",
+				size: 3,
+				stream: new Readable({ read() {} }),
+				signal: new AbortController().signal,
+			}),
+		);
+		await vi.waitFor(() => expect(fake.sends().length).toBeGreaterThan(before));
+		fake.set(AT_DEST, { password: DEST_PASSWORD });
+		const list = driver.list(TARGET);
+		expect(await endsWithin(list, 1_500)).toBe(true);
+		await list;
+		expect(await upload).toMatch(
+			/^web-02 did not answer after the password for user\./,
+		);
+		expect(refusals(reports)).toEqual([
+			{ hop: "dest", result: "refused", reason: "silent" },
+		]);
+	}, 30_000);
+
+	test("a tab closed while it waits leaves the queue before its ssh starts", async () => {
+		const { driver, fake } = fixture({
+			endpoint: direct(),
+			dest: { slow: 5_000 },
+		});
+		const prover = driver.list(TARGET);
+		await vi.waitFor(() => expect(fake.calls).toHaveLength(1));
+		const gone = new AbortController();
+		const waiting: boolean[] = [];
+		const tab = driver.attach(ID, {
+			mode: "control",
+			cols: 80,
+			rows: 24,
+			target: TARGET,
+			signal: gone.signal,
+			waiting: (on) => waiting.push(on),
+		});
+		const settled = tab.then(
+			() => "attached",
+			() => "left",
+		);
+		await vi.waitFor(() => expect(waiting).toEqual([true]), {
+			timeout: 4_500,
+		});
+		gone.abort();
+		expect(await endsWithin(settled, 500)).toBe(true);
+		expect(await settled).toBe("left");
+		expect(waiting).toEqual([true, false]);
+		await prover;
+		expect(fake.calls.filter((call) => call.kind === "pty")).toEqual([]);
+	}, 30_000);
+
+	test("a paste whose upload is stopped while it waits starts no ssh", async () => {
+		const { driver, fake } = fixture({
+			endpoint: direct(),
+			dest: { slow: 3_000 },
+		});
+		const prover = driver.list(TARGET);
+		await vi.waitFor(() => expect(fake.calls).toHaveLength(1));
+		const gone = new AbortController();
+		const upload = message(
+			driver.storePaste?.({
+				target: TARGET,
+				name: "paste-1-a.png",
+				size: 3,
+				stream: new Readable({ read() {} }),
+				signal: gone.signal,
+			}),
+		);
+		await sleep(200);
+		gone.abort();
+		expect(await endsWithin(upload, 500)).toBe(true);
+		expect(await upload).toBe("The upload was stopped");
+		await prover;
+		expect(fake.calls.filter((call) => call.kind === "pipe")).toEqual([]);
+	}, 30_000);
+
+	test.each([
+		[
+			"neod stopping",
+			(driver: TerminalDriver) => void driver.drain?.(),
+			"neod is stopping",
+		],
+		[
+			"the password changed or the server removed",
+			(_driver: TerminalDriver, gates: LoginGates) => gates.drop(TARGET),
+			"The sign-in of web-02 was changed. Try again.",
+		],
+	])(
+		"%s empties the queue",
+		async (_what, happen, told) => {
+			const { driver, fake, gates, reports } = fixture({
+				endpoint: direct(),
+				dest: { slow: 3_000 },
+			});
+			const prover = driver.list(TARGET).catch(() => {});
+			await vi.waitFor(() => expect(fake.calls).toHaveLength(1));
+			const waiting = message(driver.list(TARGET));
+			await sleep(200);
+			happen(driver, gates);
+			expect(await endsWithin(waiting, 500)).toBe(true);
+			expect(await waiting).toBe(told);
+			await prover;
+			expect(refusals(reports)).toEqual([]);
+		},
+		30_000,
+	);
+
+	test("an expired password on a slow line is sent once: who waited hears of it and does not start", async () => {
+		const { driver, fake, reports } = fixture({
+			endpoint: direct(),
+			// slower than any pause neod could guess at: only the end of the login check says it
+			dest: { expired: "no-shell", lag: 1_500 },
+		});
+		const said = await Promise.all(
+			Array.from({ length: 4 }, () => message(driver.list(TARGET))),
+		);
+		expect(fake.sends()).toHaveLength(1);
+		expect(refusals(reports)).toHaveLength(1);
+		expect(new Set(said).size).toBe(1);
+		expect(said[0]).toContain("asks to change the password");
+	}, 30_000);
+
+	test("behind a jump host with a password, the jump's login has its whole 30 seconds", async () => {
+		// a second of 200 ms: 7 of them to connect, then 28 of the 30 its login may take
+		const { driver, reports } = fixture({
+			jump: { handshake: 1_400, slow: 5_600 },
+			second: 200,
+			loginLimitMs: 6_000,
+		});
+		await driver.list(TARGET);
+		expect(refusals(reports)).toEqual([]);
+	}, 60_000);
+
+	test("a jump host and the server behind it each have their own: the jump's login lets the others go on", async () => {
+		const other: ServerEndpoint = jumped({
+			address: "192.168.1.51",
+			signIn: password(DEST_PASSWORD, "srv-0c0c0c0c/1"),
+		});
+		const { driver, fake } = fixture({
+			dest: { slow: 6_000 },
+			others: { "srv-0c0c0c0c": other },
+		});
+		fake.set(AT_OTHER, { password: DEST_PASSWORD });
+		const first = driver.list(TARGET);
+		await vi.waitFor(() => expect(fake.calls).toHaveLength(1));
+		// the other one is done while the first server still checks its own password, at the login check
+		expect(await endsWithin(driver.list("srv-0c0c0c0c"), 4_500)).toBe(true);
+		await first;
+	}, 30_000);
 });

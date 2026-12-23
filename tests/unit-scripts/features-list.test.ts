@@ -34,10 +34,10 @@ const NOTES = ["notes"];
 const UPDATES = ["updates"];
 const ACTIVITY = ["activity"];
 const ASSISTANT = ["assistant"];
+const SERVERS = ["terminal.servers"];
 
 // Features the owner switches on by hand (NEO_FEATURES in /etc/neo/neo.env): in no default list of the installer, new or old.
-// `terminal.servers` stays off until there are screens for the saved servers (slice S2).
-const OPT_IN = ["vscode", "terminal.servers"];
+const OPT_IN = ["vscode"];
 
 describe("the default feature list of the installer", () => {
 	const all = listOf("NEO_ALL_FEATURES");
@@ -71,7 +71,8 @@ describe("the default feature list of the installer", () => {
 					!NOTES.includes(id) &&
 					!UPDATES.includes(id) &&
 					!ACTIVITY.includes(id) &&
-					!ASSISTANT.includes(id),
+					!ASSISTANT.includes(id) &&
+					!SERVERS.includes(id),
 			),
 		);
 		const line = stage
@@ -87,7 +88,8 @@ describe("the default feature list of the installer", () => {
 					!NOTES.includes(id) &&
 					!UPDATES.includes(id) &&
 					!ACTIVITY.includes(id) &&
-					!ASSISTANT.includes(id),
+					!ASSISTANT.includes(id) &&
+					!SERVERS.includes(id),
 			),
 		);
 		const line = stage
@@ -102,7 +104,8 @@ describe("the default feature list of the installer", () => {
 				(id) =>
 					!UPDATES.includes(id) &&
 					!ACTIVITY.includes(id) &&
-					!ASSISTANT.includes(id),
+					!ASSISTANT.includes(id) &&
+					!SERVERS.includes(id),
 			),
 		);
 		const line = stage
@@ -113,13 +116,23 @@ describe("the default feature list of the installer", () => {
 	});
 	test("the default of the Activity era is the current one without the Assistant app, and the case that migrates it is in the stage", () => {
 		expect(listOf("NEO_ACTIVITY_FEATURES")).toEqual(
-			all.filter((id) => !ASSISTANT.includes(id)),
+			all.filter((id) => !ASSISTANT.includes(id) && !SERVERS.includes(id)),
 		);
 		const line = stage
 			.split("\n")
 			.find((l) => l.startsWith("home | home,terminal,settings"));
 		expect(line).toContain('"$NEO_ACTIVITY_FEATURES"');
 		expect(line).toContain('"$NEO_ACTIVITY_DEFAULT_FEATURES"');
+	});
+	test("the default of the Assistant era is the current one without saved servers, and the case that migrates it is in the stage", () => {
+		expect(listOf("NEO_ASSISTANT_FEATURES")).toEqual(
+			all.filter((id) => !SERVERS.includes(id)),
+		);
+		const line = stage
+			.split("\n")
+			.find((l) => l.startsWith("home | home,terminal,settings"));
+		expect(line).toContain('"$NEO_ASSISTANT_FEATURES"');
+		expect(line).toContain('"$NEO_ASSISTANT_DEFAULT_FEATURES"');
 	});
 	test("has no name twice", () => {
 		expect(new Set(all).size).toBe(all.length);
@@ -139,7 +152,8 @@ describe("the default feature list of the installer", () => {
 					!NOTES.includes(id) &&
 					!UPDATES.includes(id) &&
 					!ACTIVITY.includes(id) &&
-					!ASSISTANT.includes(id),
+					!ASSISTANT.includes(id) &&
+					!SERVERS.includes(id),
 			),
 		);
 	});
@@ -286,6 +300,25 @@ describe("the stage's feature migration, executed", () => {
 			`${activityEra},docker.extra`,
 			`${activityEra},vscode`,
 			without(activityEra, ["docker.tunnel"]),
+		])
+			expect(featuresAfter(mine), mine).toBe(mine);
+	});
+	test("an upgrade from the Assistant era's exact default gets saved servers, also as a flag run left it; an edited list stays", () => {
+		const assistantEra = listOf("NEO_ASSISTANT_FEATURES").join(",");
+		expect(featuresAfter(assistantEra)).toBe(all);
+		const noDocker = [
+			"docker",
+			"docker.git",
+			"docker.tunnel",
+			"docker.nas",
+			"docker.backups",
+		];
+		expect(
+			featuresAfter(without(assistantEra, noDocker), { NO_DOCKER: "1" }),
+		).toBe(without(all, noDocker));
+		for (const mine of [
+			`${assistantEra},vscode`,
+			without(assistantEra, ["docker.tunnel"]),
 		])
 			expect(featuresAfter(mine), mine).toBe(mine);
 	});

@@ -19,10 +19,10 @@ import {
 	type RemoteVmDriver,
 } from "@neo/host";
 import { type AGENT_OPS, AgentHello, type BoxId } from "@neo/shared";
-import type { StackLocks } from "./docker-ops.js";
 import { inProcessTransport } from "./in-process.js";
 import { type AgentHelper, createAgentOps, hashMachineId } from "./ops.js";
 import type { AgentOps } from "./session.js";
+import type { StackOpsDeps } from "./stack-ops.js";
 
 // A box for tests: the real agent (session, schemas, `vm.*` operations) in the same process behind a pipe, a mock host's VM driver
 // behind it, and box 1's `BoxConnection` and `RemoteVmDriver` in front. Nothing leaves the process and no ssh is used.
@@ -64,7 +64,7 @@ export async function startTestBox(
 		release?: string;
 		/** The box's Docker (default: a second box's mock). */
 		docker?: DockerDriver;
-		stackLocks?: StackLocks;
+		stacks?: StackOpsDeps;
 		/** Box 1's redactor of the box's log lines. */
 		redact?: (text: string) => string;
 		/** How long box 1 waits for the box to answer a log stream. */
@@ -100,7 +100,7 @@ export async function startTestBox(
 					vm,
 					helper: o.helper,
 					docker,
-					stackLocks: o.stackLocks,
+					stacks: o.stacks,
 					containerShell: localShellSpawner(),
 				}),
 			),

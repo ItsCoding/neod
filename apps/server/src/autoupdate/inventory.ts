@@ -56,7 +56,9 @@ export async function buildInventory(
 	s: InventorySources,
 ): Promise<InventoryEntry[]> {
 	const out: InventoryEntry[] = [];
-	for (const stack of await s.stacks())
+	for (const stack of await s.stacks()) {
+		// a stack on another box has no backup, so it is not one that may update by itself
+		if (stack.box) continue;
 		out.push({
 			kind: "stack",
 			ref: stack.id,
@@ -65,6 +67,7 @@ export async function buildInventory(
 			waiting: stack.images.filter((ref) => s.imageStatus(ref)?.available)
 				.length,
 		});
+	}
 	for (const m of s.machines())
 		if (s.isDebianEnrolled(m))
 			out.push({

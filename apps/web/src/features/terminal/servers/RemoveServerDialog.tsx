@@ -1,0 +1,119 @@
+import type { SshServerView } from "@neo/shared";
+import { useState } from "react";
+import { Banner } from "@/components/ui/banner";
+import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
+import { Checkbox } from "@/components/ui/fields";
+import { useToast } from "@/components/ui/toast";
+import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
+import { errorText, isConfirmCancelled } from "@/lib/errors";
+import { trpcClient } from "@/lib/trpc";
+import { useRefreshServers } from "./queries";
+import { namesList } from "./words";
+
+/** Removes a saved server; a jump host that others go through is not removed. */
+export function RemoveServerDialog({
+	server,
+	servers,
+	onClose,
+	onRemoved,
+}: {
+	server: SshServerView;
+	servers: readonly SshServerView[];
+	onClose: () => void;
+	onRemoved: () => void;
+}) {
+	const retry = useRetryAfterConfirm();
+	const refresh = useRefreshServers();
+	const toast = useToast();
+	const [takeKey, setTakeKey] = useState(false);
+	const [busy, setBusy] = useState(false);
+	const [failure, setFailure] = useState<string>();
+	const behind = servers
+		.filter((s) => server.usedAsJumpBy.includes(s.id))
+		.map((s) => s.name);
+
+	const remove = async () => {
+		setBusy(true);
+		setFailure(undefined);
+		try {
+			const result = await retry(
+				() =>
+					trpcClient.sshServers.remove.mutate({
+						id: server.id,
+						removeKeyFromServer: takeKey,
+					}),
+				{ summary: [`Remove the server ${server.name}`] },
+			);
+			toast(`Removed “${server.name}”`, {
+				kind: result.message ? "warn" : "success",
+				...(result.message ? { sub: result.message } : {}),
+			});
+			onRemoved();
+			void refresh();
+		} catch (error) {
+			if (!isConfirmCancelled(error)) setFailure(errorText(error));
+			setBusy(false);
+		}
+	};
+
+	return (
+		<Dialog
+			open
+			onOpenChange={(open) => {
+				if (!open && !busy) onClose();
+			}}
+			title={`Remove “${server.name}”?`}
+			icon="alert-triangle"
+			tone="bad"
+			size="sm"
+			footer={
+				behind.length > 0 ? (
+					<Button onClick={onClose}>OK</Button>
+				) : (
+					<>
+						<Button disabled={busy} onClick={onClose}>
+							Cancel
+						</Button>
+						<Button
+							variant="danger"
+							solid
+							loading={busy}
+							disabled={busy}
+							onClick={() => void remove()}
+						>
+							Remove server
+						</Button>
+					</>
+				)
+			}
+		>
+			{behind.length > 0 ? (
+				<p>
+					{server.name} is the jump host of {namesList(behind)}. Change those
+					first.
+				</p>
+			) : (
+				<div className="srv-remove">
+					<p>
+						neod forgets the server, its key or saved password and its host key.
+						Sessions neod keeps itself end. Sessions kept in tmux on{" "}
+						{server.name} keep running there; neod no longer lists them.
+					</p>
+					{server.signIn.kind === "key" ? (
+						<Checkbox
+							label={`Also remove neod's key from ${server.name}`}
+							checked={takeKey}
+							onChange={(event) => setTakeKey(event.target.checked)}
+						/>
+					) : null}
+					{failure ? (
+						<Banner kind="error" title="Not done">
+							{failure}
+						</Banner>
+					) : null}
+				</div>
+			)}
+		</Dialog>
+	);
+}

@@ -11,7 +11,7 @@ import {
 // watches and are never written to neo's own logs, the journal or the database.
 //
 // One `docker logs --follow` per container is shared by every subscriber (reference counted, stopped `graceMs` after the
-// last one leaves). The process keeps the last `RING_LINES` lines of the container, so a subscriber's snapshot
+// last one leaves; at once for a container of another box, whose stream is one of the few that box takes). The process keeps the last `RING_LINES` lines of the container, so a subscriber's snapshot
 // (`tail` lines, merged by time across its containers) comes from memory and later lines arrive live.
 
 /** The most lines kept for one container; `LogStreamInput.tail` is capped at the same number. */
@@ -25,6 +25,8 @@ const MAX_TARGETS = 100;
 const MAX_PENDING = LOG_LIMITS.MAX_LINES_PER_SEC;
 /** The longest the history of a container of another box is waited for once the box has answered, when lines keep coming. */
 const BOX_HISTORY_MS = 5000;
+/** A box under load takes longer for the first line than between two: this many times the silence that ends the history. */
+const BOX_FIRST_LINE_FACTOR = 3;
 
 interface Entry {
 	at: number;
@@ -87,6 +89,8 @@ export class Feed {
 	primed = false;
 	/** Why there is no log of this container (a box that did not answer). */
 	problem: string | undefined;
+	/** A container of another box. */
+	remote = false;
 	stopTimer: NodeJS.Timeout | undefined;
 	stop: () => void = () => {};
 	private readonly primeWaiters: (() => void)[] = [];
@@ -212,16 +216,22 @@ export class LogHub {
 				// Another box: it first has to answer, and the wait for its history starts then. Its clock is not this one's,
 				// so the history is over when the lines stop coming for a while.
 				waitsForBox = true;
+				started.remote = true;
 				onArrival = () => {};
 				handle.started.then(
 					() => {
 						let quiet: NodeJS.Timeout | undefined;
-						onArrival = () => {
+						const wait = (ms: number): void => {
 							clearTimeout(quiet);
-							quiet = setTimeout(() => started.prime(), this.primeMs);
+							quiet = setTimeout(() => started.prime(), ms);
 							quiet.unref?.();
 						};
-						onArrival(0);
+						onArrival = () => wait(this.primeMs);
+						wait(
+							started.ring.length > 0
+								? this.primeMs
+								: BOX_FIRST_LINE_FACTOR * this.primeMs,
+						);
 						setTimeout(() => started.prime(), BOX_HISTORY_MS).unref?.();
 					},
 					() => {},
@@ -261,12 +271,17 @@ export class LogHub {
 			if (this.feeds.get(feed.id) === feed) this.feeds.delete(feed.id);
 			return;
 		}
-		feed.stopTimer = setTimeout(() => {
+		const drop = (): void => {
 			if (feed.refs > 0) return;
 			feed.stop();
 			feed.end();
 			if (this.feeds.get(feed.id) === feed) this.feeds.delete(feed.id);
-		}, this.graceMs);
+		};
+		if (feed.remote) {
+			drop();
+			return;
+		}
+		feed.stopTimer = setTimeout(drop, this.graceMs);
 		feed.stopTimer.unref?.();
 	}
 

@@ -165,3 +165,27 @@ export function pinsOf(images: RevisionRow["images"]): Record<string, string> {
 			out[image.service] = `${imageRepo(image.image)}@${image.digest}`;
 	return out;
 }
+
+/** A Docker Hub repository without the parts Compose leaves out when it prints it. */
+const hubName = (repo: string): string =>
+	repo.replace(/^(?:(?:index\.)?docker\.io\/)?(?:library\/)?/, "");
+
+/**
+ * The pins that name the image the compose file names for that service. What another box said it ran goes back to it as the
+ * image to run, so a name it made up, or one a redaction took a part of, pins nothing.
+ */
+export function pinsNamedBy(
+	pins: Record<string, string>,
+	services: Record<string, unknown>,
+): Record<string, string> {
+	return Object.fromEntries(
+		Object.entries(pins).filter(([service, pin]) => {
+			const image = (services[service] as { image?: unknown } | undefined)
+				?.image;
+			return (
+				typeof image === "string" &&
+				hubName(imageRepo(pin)) === hubName(imageRepo(image))
+			);
+		}),
+	);
+}

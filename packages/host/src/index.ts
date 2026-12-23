@@ -285,6 +285,7 @@ export type {
 	ScopeCounters,
 	ScopeSnapshot,
 	ServerReportHandler,
+	SessionPresence,
 	ShellPty,
 	SpawnRemoteOptions,
 	SpawnStream,
@@ -326,6 +327,7 @@ export { createRealTailscale } from "./real/tailscale.js";
 export {
 	createRealTerminal,
 	HOST_TMUX_CONF,
+	isTmuxMissing,
 	VM_TMUX_CONF,
 } from "./real/terminal.js";
 export {
@@ -334,7 +336,11 @@ export {
 	type NeoUnit,
 } from "./real/units.js";
 export { resolveCoolifyFolders } from "./remote/coolify.js";
-export { createLoginGates, type LoginGates } from "./remote/login-gate.js";
+export {
+	createLoginGates,
+	type LoginGates,
+	loginGates,
+} from "./remote/login-gate.js";
 export { createRealRemote, type RealRemoteOptions } from "./remote/real.js";
 export { runSsh, type SshRunOptions } from "./remote/run-ssh.js";
 export {
@@ -440,6 +446,7 @@ const unconfigured = () =>
 const unconfiguredTerminal: TerminalDriver = {
 	ensure: unconfigured,
 	list: unconfigured,
+	has: unconfigured,
 	adopt: unconfigured,
 	attach: unconfigured,
 	kill: unconfigured,
@@ -502,7 +509,11 @@ export function createHost(
 		activity: createMockActivity({ docker, vm, processes }),
 		hardware: createMockHardware(),
 		terminal: withContainerShells({
-			inner: createMockTerminal(Date.now, { sshServers }),
+			inner: createMockTerminal(Date.now, {
+				sshServers,
+				// dev only: two pretend machines that answer slowly or stop answering
+				laggingMachines: process.env.NEO_MOCK_SLOW_TERMINAL === "1",
+			}),
 			docker,
 			spawnShell: localShellSpawner(),
 			boxes: dockers,

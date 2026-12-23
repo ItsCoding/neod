@@ -1,5 +1,10 @@
-import type { ContainerRecord, DockerDriver, ImageRecord } from "@neo/host";
-import { type ImageInfo, isLocalImageRef } from "@neo/shared";
+import type {
+	BoxedDocker,
+	ContainerRecord,
+	DockerDriver,
+	ImageRecord,
+} from "@neo/host";
+import { type BoxId, type ImageInfo, isLocalImageRef } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { imageUpdate } from "../db/schema.js";
@@ -16,6 +21,27 @@ const MANUAL_MIN_MS = 60_000;
 const FIRST_DELAY_MS = 60_000;
 
 type Update = NonNullable<ImageInfo["update"]>;
+
+/** Where an image is used: this server, or another computer. Each has its own stored check: what one holds says nothing
+ * about the other's apps. */
+type Place = BoxId | null;
+
+interface Found {
+	local: string | null;
+	available: boolean;
+	error: string | null;
+}
+
+/** An app of neod on another computer: its containers carry its id and run under its name there. */
+export interface BoxApp {
+	id: string;
+	name: string;
+	box: BoxId;
+}
+
+/** The key of a stored check. An image reference has no space, so another computer's cannot be taken for one of here. */
+const keyOf = (ref: string, box: Place): string =>
+	box === null ? ref : `${box} ${ref}`;
 
 /** Jobs whose end can change what the host has of an image: a pull, a stack deploy (compose pulls), an auto-update run. */
 const REFRESH_KINDS: ReadonlySet<string> = new Set([
@@ -108,6 +134,10 @@ export class ImageUpdates {
 		private readonly o: {
 			db: Db;
 			docker: DockerDriver;
+			/** The Docker of the other computers, asked only for the apps of `boxApps`: those are checked too. */
+			boxes?: Pick<BoxedDocker, "on">;
+			/** The apps neod has on other computers. Without one, no other computer is asked anything. */
+			boxApps?: () => BoxApp[];
 			registries: Registries;
 			clock: () => number;
 			net?: Pick<RegistryOptions, "testRegistry" | "isSafe">;
@@ -164,30 +194,47 @@ export class ImageUpdates {
 	 * (an update, or a failed check). A reference that was never checked has nothing stale.
 	 */
 	private async refreshAfter(ref: string | null): Promise<void> {
-		const refs =
-			ref !== null
-				? // a pull of `jellyfin/jellyfin` is the stored `jellyfin/jellyfin:latest`
-					[this.status(ref) === null ? withTag(ref) : ref]
-				: (await this.usedRefs()).filter((r) => {
-						const known = this.status(r);
-						return known !== null && (known.available || known.error !== null);
-					});
-		for (const r of refs) {
-			if (this.status(r) === null) continue;
+		const targets = await this.targets();
+		// a pull of `jellyfin/jellyfin` is the stored `jellyfin/jellyfin:latest`
+		const named =
+			ref === null ? null : this.status(ref) === null ? withTag(ref) : ref;
+		const wanted: [string, Place[]][] =
+			named === null
+				? [...targets].map(([r, places]) => [
+						r,
+						places.filter((box) => {
+							const known = this.status(r, box);
+							return (
+								known !== null && (known.available || known.error !== null)
+							);
+						}),
+					])
+				: [
+						[
+							named,
+							[null, ...(targets.get(named) ?? []).filter((b) => b !== null)],
+						],
+					];
+		for (const [r, places] of wanted) {
+			const known = places.filter((box) => this.status(r, box) !== null);
+			if (known.length === 0) continue;
 			try {
-				await this.check(r);
+				await this.checkIn(r, known);
 			} catch (error) {
 				this.o.onError?.(error);
 			}
 		}
 	}
 
-	/** What the last check found for `ref` (null: never checked). */
-	status(ref: string): Update | null {
+	/**
+	 * What the last check found for `ref` as it is used on this server, or on `box` (null: never checked). Each computer is
+	 * judged by its own images alone.
+	 */
+	status(ref: string, box: Place = null): Update | null {
 		const row = this.o.db
 			.select()
 			.from(imageUpdate)
-			.where(eq(imageUpdate.ref, ref))
+			.where(eq(imageUpdate.ref, keyOf(ref, box)))
 			.get();
 		return row
 			? {
@@ -215,6 +262,105 @@ export class ImageUpdates {
 		].sort();
 	}
 
+	/** What the check asks about, and for whom: `usedRefs` here, and the images of the apps on other computers. */
+	private async targets(): Promise<Map<string, Place[]>> {
+		const out = new Map<string, Place[]>(
+			(await this.usedRefs()).map((ref) => [ref, [null]]),
+		);
+		for (const box of new Set((this.o.boxApps?.() ?? []).map((a) => a.box))) {
+			let containers: ContainerRecord[];
+			try {
+				containers = await this.appContainers(box);
+			} catch {
+				// a computer that does not answer keeps what was last found about its apps
+				continue;
+			}
+			for (const { image } of containers) {
+				// a local image is built here; the other computer has no newer one to offer
+				if (image.includes("@") || isLocalImageRef(image)) continue;
+				const places = out.get(image) ?? [];
+				if (!places.includes(box)) places.push(box);
+				out.set(image, places);
+			}
+		}
+		return new Map([...out].sort(([a], [b]) => (a < b ? -1 : 1)));
+	}
+
+	/** The containers of neod's apps on `box`: nothing else that runs there is this check's business. */
+	private async appContainers(box: BoxId): Promise<ContainerRecord[]> {
+		const apps = (this.o.boxApps?.() ?? []).filter((a) => a.box === box);
+		const docker = this.o.boxes?.on(box);
+		if (!docker || apps.length === 0) return [];
+		return (await docker.containers({ all: true })).filter((c) =>
+			apps.some(
+				(a) => a.id === c.labels["dev.neo.stack"] && a.name === c.project,
+			),
+		);
+	}
+
+	/** This server: an update is there when it has the repository and none of its images of it has the registry's digest. */
+	private async foundHere(ref: string, remote: string): Promise<Found> {
+		const key = repoKey(ref);
+		const digests = (await this.o.docker.images())
+			.flatMap((i) => i.repoDigests)
+			.filter((d) => repoKey(d) === key)
+			.map((d) => d.split("@")[1] ?? "");
+		if (digests.length === 0)
+			return {
+				local: null,
+				available: false,
+				error: "this host has no digest of the image",
+			};
+		return {
+			local: digests[0] ?? null,
+			available: !digests.includes(remote),
+			error: null,
+		};
+	}
+
+	/**
+	 * Another computer: what counts is the image its app runs (without one, the image that has the tag). Another tag of the
+	 * repository or an older copy says nothing.
+	 */
+	private async foundOn(
+		box: BoxId,
+		ref: string,
+		remote: string,
+	): Promise<Found> {
+		const [containers, images] = await Promise.all([
+			this.appContainers(box),
+			this.o.boxes?.on(box).images() ?? [],
+		]);
+		const running = new Set(
+			containers.filter((c) => c.image === ref).map((c) => c.imageId),
+		);
+		const run = images.filter((i) => running.has(i.id));
+		const judged =
+			run.length > 0
+				? run
+				: images.filter((i) => i.repoTags.includes(withTag(ref)));
+		const key = repoKey(ref);
+		const held = judged
+			.map((i) =>
+				i.repoDigests
+					.filter((d) => repoKey(d) === key)
+					.map((d) => d.split("@")[1] ?? ""),
+			)
+			.filter((digests) => digests.length > 0);
+		if (held.length === 0)
+			return {
+				local: null,
+				available: false,
+				error: "that computer has no digest of the image",
+			};
+		const behind = held.find((digests) => !digests.includes(remote));
+		return {
+			local: (behind ?? held[0])?.[0] ?? null,
+			available: behind !== undefined,
+			error: null,
+		};
+	}
+
 	/** One check at a time; a call while one runs waits for it. */
 	checkAll(opts: { manual?: boolean } = {}): Promise<void> {
 		if (this.running) return this.running;
@@ -226,11 +372,14 @@ export class ImageUpdates {
 
 	private async run(opts: { manual?: boolean }): Promise<void> {
 		const minAge = opts.manual ? MANUAL_MIN_MS : HOUR;
-		for (const ref of await this.usedRefs()) {
-			const known = this.status(ref);
-			if (known && this.o.clock() - known.checkedAt < minAge) continue;
+		for (const [ref, places] of await this.targets()) {
+			const fresh = places.every((box) => {
+				const known = this.status(ref, box);
+				return known !== null && this.o.clock() - known.checkedAt < minAge;
+			});
+			if (fresh) continue;
 			try {
-				await this.check(ref);
+				await this.checkIn(ref, places);
 			} catch (error) {
 				this.o.onError?.(error);
 			}
@@ -263,7 +412,7 @@ export class ImageUpdates {
 	}
 
 	private store(
-		ref: string,
+		key: string,
 		found: {
 			remote: string | null;
 			local: string | null;
@@ -276,7 +425,7 @@ export class ImageUpdates {
 		this.o.db
 			.insert(imageUpdate)
 			.values({
-				ref,
+				ref: key,
 				checkedAt: now,
 				localDigest: local,
 				remoteDigest: remote,
@@ -299,15 +448,21 @@ export class ImageUpdates {
 
 	/**
 	 * Asks the registry about one reference and stores the outcome (also a failure, so the page can say why). A `local/`
-	 * reference never leaves the host (see `checkLocal`).
+	 * reference never leaves the host (see `checkLocal`). The answer is about this server.
 	 */
 	async check(ref: string): Promise<Update> {
 		if (isLocalImageRef(ref)) return this.checkLocal(ref);
+		return (await this.checkIn(ref, [null]))[0] as Update;
+	}
+
+	/** One question to the registry, and the outcome stored for each computer in `places`, by its own images. */
+	private async checkIn(ref: string, places: Place[]): Promise<Update[]> {
+		if (isLocalImageRef(ref)) return [await this.checkLocal(ref)];
 		const credential = this.o.registries.credentialFor(ref);
 		let remote: string | null = null;
-		let error: string | null = null;
-		let local: string | null = null;
-		let available = false;
+		let failed: string | null = null;
+		const why = (cause: unknown) =>
+			cause instanceof Error ? cause.message.slice(0, 200) : "the check failed";
 		try {
 			remote = await (this.o.remote ?? remoteDigest)(
 				ref,
@@ -316,20 +471,23 @@ export class ImageUpdates {
 					: undefined,
 				{ allowLan: credential?.allowLan ?? false, ...this.o.net },
 			);
-			const key = repoKey(ref);
-			const digests = (await this.o.docker.images())
-				.flatMap((i) => i.repoDigests)
-				.filter((d) => repoKey(d) === key)
-				.map((d) => d.split("@")[1] ?? "");
-			local = digests[0] ?? null;
-			if (digests.length === 0) error = "this host has no digest of the image";
-			else available = !digests.includes(remote);
 		} catch (cause) {
-			error =
-				cause instanceof Error
-					? cause.message.slice(0, 200)
-					: "the check failed";
+			failed = why(cause);
 		}
-		return this.store(ref, { remote, local, available, error });
+		const out: Update[] = [];
+		for (const box of places) {
+			let found: Found = { local: null, available: false, error: failed };
+			if (remote !== null)
+				try {
+					found =
+						box === null
+							? await this.foundHere(ref, remote)
+							: await this.foundOn(box, ref, remote);
+				} catch (cause) {
+					found = { local: null, available: false, error: why(cause) };
+				}
+			out.push(this.store(keyOf(ref, box), { remote, ...found }));
+		}
+		return out;
 	}
 }

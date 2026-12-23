@@ -304,6 +304,19 @@ test.describe("the Terminal in the native shell", () => {
 		await connected(page);
 	}
 
+	// the strip and the rows' state dot are on this page, and their styles came with the session page only
+	test("Sessions loaded on its own shows the title bar's tabs styled", async ({
+		page,
+		server,
+	}) => {
+		await firstRunSetup(page, server);
+		await gotoApp(page, "/terminal/sessions");
+		await newSession(page, "alpha");
+		// a full load: only what this page itself asks for is there
+		await page.goto("/terminal/sessions");
+		await expect(barTabs(page).first()).toHaveCSS("display", "flex");
+	});
+
 	test("tabs are reordered and renamed, move to another window and back, and both windows come back after a reload", async ({
 		page,
 		server,

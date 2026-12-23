@@ -22,6 +22,8 @@ export const JobKind = z.enum([
 	"stack.deploy",
 	"stack.action",
 	"stack.delete",
+	// what a second box runs for a deploy of its stacks (no job of this server)
+	"stack.apply",
 	"image.pull",
 	"image.update",
 	"image.build",

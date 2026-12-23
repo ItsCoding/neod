@@ -33,6 +33,7 @@ export async function runningStacks(
 ): Promise<StoppedStack[]> {
 	const out: StoppedStack[] = [];
 	for (const row of new StackStore(deps.db).list()) {
+		if (row.box) continue;
 		const services = [
 			...new Set(
 				(await docker.containers({ project: row.name }))

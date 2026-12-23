@@ -3,6 +3,7 @@ import { DESKTOP_ICON } from "./desktop.js";
 import { Container, DockerVolume } from "./docker.js";
 import { NeoError } from "./errors.js";
 import { FILES } from "./files.js";
+import { BoxId } from "./ids.js";
 import { JobId } from "./jobs.js";
 import { HostnameSpec, Port } from "./publishing.js";
 import { StackSleepBadge } from "./sleep.js";
@@ -420,6 +421,12 @@ export const Stack = z.object({
 	 * deleting the stack may remove it on request. A directory stack over the owner's own folder is false. Absent in older answers.
 	 */
 	ownFolder: z.boolean().optional(),
+	/** The box the stack is on. Absent: this server. */
+	box: BoxId.optional(),
+	/** A stack on another box: no backup holds the data in its volumes. */
+	notBackedUp: z.boolean().optional(),
+	/** A stack on a box that is away: since when. Nothing of it counts as running. */
+	offlineSince: EpochMs.optional(),
 	/** The picture the server picked; the browser loads no other. Absent in older answers. */
 	icon: StackIconRef.nullable().optional(),
 	createdAt: EpochMs,
@@ -583,6 +590,8 @@ export const CreateStackInput = z
 		deploy: z.boolean(),
 		/** A git stack with a deploy key: the key the wizard made (default: the newest draft key). */
 		gitDraftId: GitDraftId.optional(),
+		/** The computer the stack runs on (absent: this server). Fixed once the stack is made. */
+		box: BoxId.optional(),
 	})
 	.refine(
 		(value) =>
@@ -633,6 +642,8 @@ export const ComposeValidateInput = z.object({
 	name: StackName.optional(),
 	text: ComposeText,
 	source: StackSource.optional(),
+	/** For a new stack: the box it is meant for (absent: this server). A stack that exists is checked for its own box. */
+	box: BoxId.optional(),
 });
 export type ComposeValidateInput = z.infer<typeof ComposeValidateInput>;
 

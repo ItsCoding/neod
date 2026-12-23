@@ -101,6 +101,14 @@ export type StartGuard = (
 	boxes: readonly BoxId[],
 ) => string | null;
 
+/**
+ * Follows the jobs whose work a unit on another box does (`job.remote` is set: see `jobs/remote-jobs.ts`). Such a row is
+ * ended only by it, from the box's word, never by what this server's own unit or process did.
+ */
+export interface JobFollower {
+	follow(jobId: string): void;
+}
+
 export interface JobServiceOptions {
 	db: Db;
 	/** The jobs directory: `<root>/<id>/{params.json,progress,status,log}`. */
@@ -168,11 +176,40 @@ export class JobService {
 	/** Jobs whose unit is being started: until `systemd-run` is through there is no unit, which is not "interrupted". */
 	private readonly starting = new Set<string>();
 	private readonly startGuards = new Set<StartGuard>();
+	private follower: JobFollower | null = null;
 
 	constructor(private readonly opts: JobServiceOptions) {
 		if (opts.mode === "runner" && !opts.runner)
 			throw new Error("the runner mode needs a JobRunner");
 		this.store = new JobStore(opts.db);
+	}
+
+	setFollower(follower: JobFollower): void {
+		this.follower = follower;
+	}
+
+	/** The row of a job as it is stored (the follower reads its box and what was asked of it there). */
+	row(id: string) {
+		return this.store.row(id);
+	}
+
+	/** The jobs that are not over and have their work on another box. */
+	remoteRows() {
+		return this.store.activeRows().filter((row) => row.remote !== null);
+	}
+
+	/** Brings the row of a followed job up to date, or ends it. */
+	followed(id: string, patch: Parameters<JobStore["update"]>[1]): void {
+		this.apply(id, patch);
+	}
+
+	/** Whether this server's own unit or process of the job is still at work (it may still be sending). */
+	async working(id: string): Promise<boolean> {
+		if (this.running.has(id) || this.starting.has(id)) return true;
+		const row = this.store.row(id);
+		if (row?.runner !== "runner" || !this.opts.runner) return false;
+		if (readStatus(this.opts.root, id)) return false;
+		return (await this.opts.runner.attach(id))?.state === "running";
 	}
 
 	register(impl: JobImpl<unknown>): void {
@@ -253,6 +290,7 @@ export class JobService {
 			credentials = this.opts.boxes.credentials(boxIds);
 		}
 		const id = newJobId();
+		const box = this.otherBoxes(kind, parsed.data)[0];
 		const steps: JobStep[] = impl
 			.steps(parsed.data)
 			.map((label) => ({ label, state: "pending" }));
@@ -265,6 +303,7 @@ export class JobService {
 			params: parsed.data,
 			runner: inProcess ? "in-process" : "runner",
 			now,
+			...(box ? { box } : {}),
 		});
 		writeParams(this.opts.root, id, parsed.data);
 		if (inProcess) {
@@ -409,6 +448,7 @@ export class JobService {
 		if (!row) throw new NeoError("NOT_FOUND", "No such job");
 		if (isFinal(row.state as JobView["state"]))
 			throw new NeoError("CONFLICT", "The job has already finished");
+		if (row.remote) return await this.cancelRemote(id, row.runner);
 		const inProcess = this.running.get(id);
 		if (inProcess?.locked) throw new NeoError("CONFLICT", inProcess.locked);
 		if (inProcess) {
@@ -421,6 +461,9 @@ export class JobService {
 			} finally {
 				this.cancelling.delete(id);
 			}
+			// it may have handed over to another box before it stopped: then only that box says how it ends
+			if (this.store.row(id)?.remote)
+				return await this.cancelRemote(id, "in-process");
 		}
 		writeStatus(this.opts.root, id, {
 			state: "failed",
@@ -440,9 +483,28 @@ export class JobService {
 		this.apply(id, { state: "cancelled", message: "Cancelled", steps });
 	}
 
+	/**
+	 * A cancel of a job whose work is on another box is kept in the row and sent there when the box is reachable (I9); the
+	 * job stays as it is until the box says that its unit stopped.
+	 */
+	private async cancelRemote(id: string, runner: string | null): Promise<void> {
+		this.apply(id, { remote: "cancel", message: "Cancelling" });
+		this.running.get(id)?.controller.abort();
+		if (runner === "runner" && this.opts.runner) {
+			try {
+				await this.opts.runner.cancel(id);
+			} catch (error) {
+				this.opts.onError?.(error);
+			}
+		}
+		this.follower?.follow(id);
+	}
+
 	/** On app ready: settles the jobs that were active when the last process ended, then starts polling. */
 	async startup(): Promise<void> {
 		for (const row of this.store.activeRows()) {
+			// handed over to another box: the follower asks that box, whatever happened to this server meanwhile (I3, I6)
+			if (row.remote) continue;
 			if (row.runner !== "runner" || !this.opts.runner) {
 				// An in-process job cannot outlive its process.
 				this.apply(row.id, { state: "interrupted", message: RESTART_MESSAGE });
@@ -491,7 +553,8 @@ export class JobService {
 		this.pollTimer = null;
 		const pending = [...this.running.entries()];
 		for (const [id, entry] of pending) {
-			this.apply(id, { state: "interrupted", message: RESTART_MESSAGE });
+			if (!this.store.row(id)?.remote)
+				this.apply(id, { state: "interrupted", message: RESTART_MESSAGE });
 			entry.controller.abort();
 		}
 		// A job that ignores its signal must not hold the shutdown.
@@ -683,6 +746,7 @@ export class JobService {
 					message: lastMessage,
 					result,
 				});
+				if (this.store.row(id)?.remote) return this.follower?.follow(id);
 				this.apply(id, {
 					state: "succeeded",
 					progress: 100,
@@ -692,6 +756,7 @@ export class JobService {
 			} catch (error) {
 				const message = failureMessage(error);
 				writeStatus(root, id, { state: "failed", message, result: null });
+				if (this.store.row(id)?.remote) return this.follower?.follow(id);
 				// A final state is never overwritten: a cancel or a stop got there first.
 				this.apply(id, { state: "failed", message });
 			} finally {
@@ -704,8 +769,14 @@ export class JobService {
 	private async reconcile(id: string, atStartup = false): Promise<void> {
 		const { root, runner } = this.opts;
 		const status = readStatus(root, id);
+		const snapshot = !status && runner ? await runner.attach(id) : null;
+		// Read after the unit was looked at: a job writes that it handed over before it can end.
+		const handedOver = this.store.row(id)?.remote;
+		if (handedOver && (status || snapshot?.state !== "running")) {
+			this.follower?.follow(id);
+			return;
+		}
 		if (status) return this.settle(id, status);
-		const snapshot = runner ? await runner.attach(id) : null;
 		if (!snapshot || snapshot.state === "interrupted") {
 			// The process may have written its status between the two reads.
 			const late = readStatus(root, id);

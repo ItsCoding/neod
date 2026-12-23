@@ -2,7 +2,7 @@ import { CreateSessionInput } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { Icon } from "@/components/icons";
-import { useGo } from "@/components/shell/nav";
+import { NavLink, useGo } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -12,26 +12,16 @@ import { useAppHost } from "@/features/native/app-host";
 import { isTransportRefused } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { nameError } from "./names";
+import { PLACES } from "./places";
 import { SetUpAccessList } from "./SetUpAccessList";
+import { useServers, useServersFeature } from "./servers/queries";
+import { serverState } from "./servers/server-state";
+import { addressOf } from "./servers/words";
+import "@/components/box-chip.css";
 
 export const targetsKey = ["terminal", "targets"] as const;
 
-/** The tile of a target in the list. */
-const TARGET_ICON = {
-	host: "hard-drive",
-	vm: "monitor",
-	container: "container",
-	box: "box",
-	server: "server",
-} as const;
-
-/** The target list is grouped by what it is; a search field shows from this many targets on. */
-const GROUPS = [
-	{ kind: "host", title: "This host" },
-	{ kind: "box", title: "Other computers" },
-	{ kind: "vm", title: "Machines" },
-	{ kind: "container", title: "Containers" },
-] as const;
+/** The target list is grouped by the kind of place; a search field shows from this many targets on. */
 const SEARCH_FROM = 6;
 
 type FieldName = "target" | "name" | "cwd" | "command";
@@ -55,7 +45,10 @@ export function NewSessionDialog({
 	initialCwd,
 	initialCommand,
 	sessionHref = (id) => `/terminal/${id}`,
+	addServerHref = "/terminal/servers?add=true",
 }: {
+	/** Where "Add a server…" leads. */
+	addServerHref?: string;
 	/** Where a new session opens: the address as the page's Terminal window writes it. */
 	sessionHref?: (id: string) => string;
 	open: boolean;
@@ -81,8 +74,18 @@ export function NewSessionDialog({
 	const [errors, setErrors] = useState<Partial<Record<FieldName, string>>>({});
 	const [failure, setFailure] = useState<string>();
 	const [pending, setPending] = useState(false);
+	const serversOn = useServersFeature();
+	const servers = useServers(open && serversOn).data ?? [];
+	const serverOf = (id: string) => servers.find((s) => s.id === id);
+	/** A server that neod starts nothing for is greyed like a stopped machine; the reason is under its name. */
+	const stateOf = (id: string) => {
+		const server = serverOf(id);
+		return server ? serverState(server, servers, Date.now()) : undefined;
+	};
+	const unusable = (option: { id: string; state?: string }) =>
+		option.state === "stopped" || !!stateOf(option.id)?.blocked;
 	const usable = targets.data?.find(
-		(option) => option.id === initialTarget && option.state !== "stopped",
+		(option) => option.id === initialTarget && !unusable(option),
 	);
 	const target = picked ?? usable?.id ?? targets.data?.[0]?.id;
 	const all = targets.data ?? [];
@@ -97,8 +100,10 @@ export function NewSessionDialog({
 				.includes(query),
 	);
 	// A shell in a container is `docker exec -it`: no tmux, so no start directory and no start command.
-	const inContainer =
-		targets.data?.find((option) => option.id === target)?.kind === "container";
+	const picking = targets.data?.find((option) => option.id === target);
+	const inContainer = picking?.kind === "container";
+	const onServer = target ? serverOf(target) : undefined;
+	const kept = onServer?.keep === "neod" || onServer?.tmux === false;
 
 	const submit = (event: FormEvent) => {
 		event.preventDefault();
@@ -106,12 +111,11 @@ export function NewSessionDialog({
 		const nameProblem = trimmedName === "" ? undefined : nameError(trimmedName);
 		const parsed = CreateSessionInput.safeParse({
 			target,
+			// a shell in a container and a session on a saved server are named after where they run
 			name:
 				blankToUndefined(name) ??
-				(inContainer
-					? targets.data
-							?.find((option) => option.id === target)
-							?.label.slice(0, 60)
+				(inContainer || picking?.kind === "server"
+					? picking?.label.slice(0, 60)
 					: undefined),
 			cwd: inContainer ? undefined : blankToUndefined(cwd),
 			command: inContainer ? undefined : blankToUndefined(command),
@@ -151,7 +155,9 @@ export function NewSessionDialog({
 			subtitle={
 				inContainer
 					? "A shell inside the container. It ends when you leave the shell."
-					: "Runs in tmux on the target. Close the tab any time, it keeps going."
+					: kept
+						? "Kept in neod for this server: it ends if the connection drops or neod restarts."
+						: "Runs in tmux on the target. Close the tab any time, it keeps going."
 			}
 			icon="terminal"
 			size="md"
@@ -167,7 +173,7 @@ export function NewSessionDialog({
 						form="new-session-form"
 						icon={pending ? undefined : "terminal"}
 						loading={pending}
-						disabled={pending}
+						disabled={pending || (!!picking && unusable(picking))}
 					>
 						{pending ? "Connecting…" : "Create session"}
 					</Button>
@@ -194,7 +200,9 @@ export function NewSessionDialog({
 						help={
 							inContainer
 								? "Becomes the tab name. Default: the container's name."
-								: "Becomes the tmux session label and the tab name."
+								: kept
+									? "Becomes the tab name."
+									: "Becomes the tmux session label and the tab name."
 						}
 					>
 						<Input
@@ -253,15 +261,17 @@ export function NewSessionDialog({
 							onChange={(event) => setFilter(event.target.value)}
 						/>
 					) : null}
-					{GROUPS.map((group) => {
+					{PLACES.map((group) => {
 						const options = shown.filter((o) => o.kind === group.kind);
-						if (options.length === 0) return null;
+						const addHere = group.kind === "server" && serversOn && !filter;
+						if (options.length === 0 && !addHere) return null;
 						return (
 							<fieldset key={group.kind} className="trm-tg-grp">
 								<legend className="trm-tg-h">{group.title}</legend>
 								<div className="trm-tgs">
 									{options.map((option) => (
 										<label
+											data-c={option.colour}
 											key={option.id}
 											className={`trm-tg${option.id === target ? " is-on" : ""}`}
 										>
@@ -270,12 +280,25 @@ export function NewSessionDialog({
 												name="target"
 												value={option.id}
 												checked={option.id === target}
-												disabled={option.state === "stopped"}
+												disabled={unusable(option)}
 												onChange={() => setPicked(option.id)}
 											/>
-											<Tile icon={TARGET_ICON[option.kind]} />
+											<Tile icon={group.icon} />
 											<span className="trm-tg-t">
-												<b>{option.label}</b>
+												<b>
+													{option.colour ? <i className="bx-dot" /> : null}
+													{option.label}
+												</b>
+												{option.kind === "server" ? (
+													<small>
+														{stateOf(option.id)?.blocked
+															? stateOf(option.id)?.line
+															: (() => {
+																	const server = serverOf(option.id);
+																	return server ? addressOf(server) : null;
+																})()}
+													</small>
+												) : null}
 												{option.kind === "container" && option.stack ? (
 													<small>Stack {option.stack}</small>
 												) : null}
@@ -288,7 +311,8 @@ export function NewSessionDialog({
 													<small>
 														{option.away} is away. Sessions in it are kept.
 													</small>
-												) : option.state === "unreachable" ? (
+												) : option.kind !== "server" &&
+													option.state === "unreachable" ? (
 													<small>
 														Not reachable over ssh right now. Sessions in it are
 														kept.
@@ -300,6 +324,15 @@ export function NewSessionDialog({
 											</span>
 										</label>
 									))}
+									{addHere ? (
+										<NavLink href={addServerHref} className="trm-tg is-add">
+											<Tile icon="plus" />
+											<span className="trm-tg-t">
+												<b>Add a server…</b>
+												<small>Save another computer you reach over ssh</small>
+											</span>
+										</NavLink>
+									) : null}
 								</div>
 							</fieldset>
 						);

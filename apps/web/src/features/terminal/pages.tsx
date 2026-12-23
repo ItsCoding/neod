@@ -2,6 +2,7 @@ import { lazyRouteComponent } from "@tanstack/react-router";
 import { type AnyPageDef, definePage } from "@/page-def";
 import { instanceOf, terminalHref } from "./href";
 import { SessionsPage } from "./SessionsPage";
+import { ServersPage } from "./servers/ServersPage";
 
 /** xterm.js is big: the terminal loads only when opened, so it stays out of the main chunk. */
 const TerminalPage = lazyRouteComponent(
@@ -29,6 +30,13 @@ const validateTerminalNew = (search: Record<string, unknown>) => ({
 	target: typeof search.target === "string" ? search.target : undefined,
 	cwd: typeof search.cwd === "string" ? search.cwd : undefined,
 	command: typeof search.command === "string" ? search.command : undefined,
+});
+
+/** `?server=<id>` shows that saved server's details; `?add=true` opens Add a server. */
+const validateServers = (search: Record<string, unknown>) => ({
+	...validateInstance(search),
+	server: typeof search.server === "string" ? search.server : undefined,
+	add: search.add === true ? (true as const) : undefined,
 });
 
 /** One key per Terminal window, whatever it shows: the main window's address has no instance. */
@@ -73,6 +81,17 @@ export const terminalPages: AnyPageDef[] = [
 		windowKey,
 		title: () => "Terminal",
 		render: () => <SessionsPage />,
+	}),
+	definePage({
+		path: "/terminal/servers",
+		app: "terminal",
+		validateSearch: validateServers,
+		windowKey,
+		title: () => "Terminal",
+		parent: toSessions,
+		render: ({ search }) => (
+			<ServersPage selected={search.server} add={search.add} />
+		),
 	}),
 	definePage({
 		path: "/terminal/new",

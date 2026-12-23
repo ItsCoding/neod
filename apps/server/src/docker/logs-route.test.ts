@@ -1,4 +1,5 @@
 import { createHost, type DockerDriver } from "@neo/host";
+import { NeoError } from "@neo/shared";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, describe, expect, test } from "vitest";
 import { lanOf } from "../../test/signin.js";
@@ -69,6 +70,19 @@ describe("GET /api/docker/logs/<stack>.txt", () => {
 		expect(res?.headers["cache-control"]).toBe("no-store");
 		expect(res?.body.length).toBeGreaterThan(0);
 		expect(res?.body).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]+Z \S+ (stdout|stderr) /);
+	});
+
+	test("says so when the computer of the stack is away", async () => {
+		const driver = createHost({ NEO_HOST: "mock" }).docker;
+		await boot({
+			...driver,
+			containers: async () => {
+				throw new NeoError("UNAVAILABLE", "box-2 is offline.");
+			},
+		});
+		const res = await get("web.txt");
+		expect(res?.statusCode).toBe(503);
+		expect(res?.json()).toEqual({ error: "box-2 is offline." });
 	});
 
 	test("needs the session cookie", async () => {

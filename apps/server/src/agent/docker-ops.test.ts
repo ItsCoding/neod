@@ -9,11 +9,16 @@ import {
 	AGENT_MAX_LINE_BYTES,
 	type AgentHello,
 	DOCKER_EVENT_TOPIC,
+	NeoError,
 } from "@neo/shared";
 import { describe, expect, test } from "vitest";
-import type { StackLocks } from "./docker-ops.js";
 import { createAgentOps } from "./ops.js";
 import { runAgentSession } from "./session.js";
+import {
+	APP_BUSY_TEXT,
+	IMAGES_BUSY_TEXT,
+	type StackLocks,
+} from "./stack-locks.js";
 
 // The `docker.*` operations as box 1 could send them if it did not check its own arguments: every refusal is the agent's own.
 // Box 2 does not take box 1's word for anything it is asked.
@@ -41,6 +46,7 @@ const info = async () => ({
 interface Options {
 	docker?: DockerDriver;
 	stackLocks?: StackLocks;
+	sweepLogins?: () => Promise<void>;
 }
 
 function start(o: Options) {
@@ -57,6 +63,7 @@ function start(o: Options) {
 			now: () => 1,
 			docker: o.docker,
 			stackLocks: o.stackLocks,
+			sweepLogins: o.sweepLogins,
 		}),
 		openTimeoutMs: 2000,
 		log: (line) => logged.push(line),
@@ -281,8 +288,14 @@ describe("Docker that comes while a session is open", () => {
 });
 
 describe("while an app deploy runs on this box", () => {
+	/** An apply of jellyfin holds its lock and, as every apply, shares the image lock. */
 	const busy: StackLocks = {
-		busy: async ({ project }) => project === "jellyfin",
+		app: (name, work) => {
+			if (name !== "jellyfin") return work();
+			return Promise.reject(new NeoError("CONFLICT", APP_BUSY_TEXT));
+		},
+		start: (_name, work) => work(),
+		images: () => Promise.reject(new NeoError("CONFLICT", IMAGES_BUSY_TEXT)),
 	};
 	const ofJellyfin = async (docker: MockDocker) => {
 		const found = (await docker.containers({ project: "jellyfin" }))[0];
@@ -290,7 +303,7 @@ describe("while an app deploy runs on this box", () => {
 		return found;
 	};
 
-	test.each(["kill", "remove"])(
+	test.each(["kill", "remove", "stop", "restart", "start"])(
 		"%s of a container of that app is refused",
 		async (action) => {
 			const docker = createMockDocker();
@@ -300,20 +313,16 @@ describe("while an app deploy runs on this box", () => {
 				"docker.container.action",
 				{ id: c.id, action },
 			);
-			expect(errorOf(reply).code).toBe("CONFLICT");
+			expect(errorOf(reply)).toMatchObject({
+				code: "CONFLICT",
+				message: APP_BUSY_TEXT,
+			});
 			expect(await docker.container(c.id)).toMatchObject({ state: "running" });
 		},
 	);
 
-	test("stop of it goes through, and remove of another app's container", async () => {
+	test("another app's container can be removed", async () => {
 		const docker = createMockDocker();
-		const c = await ofJellyfin(docker);
-		const stop = await ask(
-			{ docker, stackLocks: busy },
-			"docker.container.action",
-			{ id: c.id, action: "stop" },
-		);
-		expect(stop.ok).toBe(true);
 		const other = (await docker.containers({ project: "nextcloud" }))[0];
 		const removed = await ask(
 			{ docker, stackLocks: busy },
@@ -321,6 +330,20 @@ describe("while an app deploy runs on this box", () => {
 			{ id: other?.id, action: "remove" },
 		);
 		expect(removed.ok).toBe(true);
+	});
+
+	test.each([
+		["docker.image.prune", { all: true }],
+		["docker.image.remove", { id: `sha256:${"a".repeat(64)}` }],
+	])("%s is refused: it could take what the apply pulled", async (op, args) => {
+		const docker = createMockDocker();
+		const before = (await docker.images()).length;
+		const reply = await ask({ docker, stackLocks: busy }, op, args);
+		expect(errorOf(reply)).toMatchObject({
+			code: "CONFLICT",
+			message: IMAGES_BUSY_TEXT,
+		});
+		expect(await docker.images()).toHaveLength(before);
 	});
 
 	test("the volume of that app stays", async () => {
@@ -483,6 +506,31 @@ describe("pulling an image with a login", () => {
 		expect(text).not.toContain(
 			Buffer.from(`user:${PASSWORD}`).toString("base64"),
 		);
+	});
+
+	test("logins an earlier pull left behind are removed before this one", async () => {
+		const docker = createMockDocker();
+		const order: string[] = [];
+		const s = await open(
+			{
+				docker: {
+					...docker,
+					pullImage: async () => {
+						order.push("pull");
+						return { digest: null };
+					},
+				},
+				sweepLogins: async () => {
+					order.push("sweep");
+				},
+			},
+			"call",
+			"docker.image.pull",
+			{ ref: "registry.example.com/app:1", auth },
+		);
+		const lines = [s.first];
+		while (!("ok" in (lines.at(-1) as object))) lines.push(await s.next());
+		expect(order).toEqual(["sweep", "pull"]);
 	});
 
 	test("an error of the pull does not say it either", async () => {
