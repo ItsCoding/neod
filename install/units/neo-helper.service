@@ -20,12 +20,13 @@ After=media-neo.mount
 #   - CAP_SYS_PTRACE is for two things: the refusal of mount.stop on a busy share, which names the processes that hold
 #     /mnt/neo/<name> (readlink of /proc/<pid>/cwd, root and fd/*, a read of comm; for a container that holds the share
 #     through a bind also ns/mnt, mountinfo and fdinfo), and the process overview, which reads /proc/<pid>/io, those links
-#     and those files (proc.sample, proc.files). The kernel allows these of another user's process only with this
+#     and those files (proc.sample, proc.files, proc.sockets). The kernel allows these of another user's process only with this
 #     capability. The capability grants more than the two use: the sandbox does not stop
 #     open("/proc/<pid>/mem") or /proc/<pid>/environ of any process, and every child the helper runs as root (systemctl,
 #     qemu-img, tar) inherits it. That is accepted because the helper is root-equivalent already (it writes units into
 #     /etc/systemd/system and starts them). The barrier is the code, pinned by unit tests of the files it opens
-#     (mounts-holders.test.ts, proc-access.test.ts). (The ptrace syscall itself stays denied by the @system-service filter.)
+#     (mounts-holders.test.ts, proc-access.test.ts, sockets.test.ts). (The ptrace syscall itself stays denied by the
+#     @system-service filter.)
 #   - the only writable places are /etc/systemd/system (the mnt-neo-<name>.mount and .automount units of the NFS shares,
 #     4.2a; the helper writes nothing else there) and /mnt/neo (the mount points, root-owned folders it makes itself; the
 #     leading "-" lets the unit start on a host without NAS support). The helper is root, so it needs no capability to
@@ -75,6 +76,9 @@ After=media-neo.mount
 #     namespace, the fd/* and cwd links where that namespace has a mount of a named share, fdinfo of the links that point
 #     below one, and stat of the processes it looks into. It takes share names only. It never opens, stats, lists or resolves what a link
 #     points to or anything under /mnt/neo, so the NAS is not asked. The answer holds file names; the journal gets none of them.
+#   - proc.sockets (which process holds a TCP socket, for the network column of the process overview) takes socket numbers,
+#     lists /proc, reads the fd/* links as text and stat of a process that holds an asked one. It gets the numbers from neo,
+#     which runs ss itself; no address comes to or leaves the helper. The journal gets how many were asked, not which.
 #   - power.read (the Hardware tab of the Activity app) lists /sys/class/powercap and reads the name, energy_uj and
 #     max_energy_range_uj files of the intel-rapl:<n> and intel-rapl:<n>:<m> entries: the RAPL energy counters, which the
 #     kernel makes readable by root only. It needs no capability beyond the ones above (root reads them) and no new path:

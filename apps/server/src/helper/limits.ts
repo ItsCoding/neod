@@ -67,6 +67,8 @@ export const LIMITS = {
 	procMountinfoBytes: 1024 * 1024,
 	shareFilesMaxFds: 4096,
 	shareFilesMaxReadlinks: 100_000,
+	/** `proc.sockets`: fd links of one call. */
+	procSocketsMaxLinks: 100_000,
 	/** Open files and working folders on shares kept in one scan (their names are held in memory). */
 	shareFilesMaxHeld: 10_000,
 	/** `proc.files`: holders and files of one holder, and the bytes of all file entries (the answer limit is 16 MiB). */

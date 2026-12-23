@@ -75,6 +75,11 @@ import {
 	type ShareFilesDeps,
 } from "./share-files.js";
 import {
+	createSocketsModule,
+	defaultSocketsDeps,
+	type SocketsDeps,
+} from "./sockets.js";
+import {
 	createLockoutModule,
 	defaultLockoutDeps,
 	type LockoutDeps,
@@ -141,6 +146,8 @@ export interface OpsDeps {
 	proc?: ProcDeps;
 	/** `proc.files` (who has files of a NAS share open); tests use a folder of fixtures for /proc. */
 	shareFiles?: ShareFilesDeps;
+	/** `proc.sockets` (which process holds a socket); tests use a folder of fixtures for /proc. */
+	sockets?: SocketsDeps;
 	/** `power.read` (the RAPL energy counters); tests use a temporary folder for /sys/class/powercap. */
 	power?: PowerDeps;
 	/** `system.poweroff` and `box.release` (a box only); tests use temporary files and a stand-in for systemd. */
@@ -412,6 +419,10 @@ export function createOps(deps: OpsDeps): Handlers {
 	registerOps(
 		handlers,
 		createShareFilesModule(deps.shareFiles ?? defaultShareFilesDeps()),
+	);
+	registerOps(
+		handlers,
+		createSocketsModule(deps.sockets ?? defaultSocketsDeps()),
 	);
 	registerOps(handlers, createPowerModule(deps.power ?? defaultPowerDeps()));
 	registerOps(handlers, createBoxModule(deps.box ?? {}));

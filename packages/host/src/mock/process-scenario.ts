@@ -3,6 +3,7 @@ import type {
 	ProcessScope,
 	ProcFilesResult,
 	ProcSampleResult,
+	ProcSocketsResult,
 } from "@neo/shared";
 import { fakeId } from "./docker-seed.js";
 
@@ -227,7 +228,21 @@ const PEOPLE: Person[] = [
 	},
 ];
 
-const NAS = "192.168.1.10:/volume1";
+const NAS_ADDRESS = "192.168.1.10";
+const NAS = `${NAS_ADDRESS}:/volume1`;
+
+/** The TCP sockets the programs of the scene have in the host's network, with the bytes a second they move. */
+const SOCKETS: { inode: number; pid: number; rx: Rate; tx: Rate }[] = [
+	{ inode: 51_201, pid: 812, rx: 6 * KIB, tx: 48 * KIB },
+	{
+		inode: 51_202,
+		pid: 4101,
+		rx: [1200 * KIB, 2 * KIB, 2 * KIB, 2 * KIB],
+		tx: [1200 * KIB, 3 * KIB, 3 * KIB, 3 * KIB],
+	},
+	{ inode: 51_203, pid: 905, rx: KIB, tx: 4 * KIB },
+	{ inode: 51_204, pid: 6002, rx: 2 * KIB, tx: KIB },
+];
 /** The scene's NAS shares: the device number of each and, as its source, the folder of the NAS. */
 export const SCENARIO_SHARES: ReadonlyMap<
 	string,
@@ -358,6 +373,8 @@ export interface ProcessScenario {
 	phase(): ScenarioPhase;
 	/** `proc.sample`. */
 	sample(describe: number[]): ProcSampleResult;
+	/** `proc.sockets`: the kernel's NFS connection is nobody's. */
+	sockets(inodes: number[]): ProcSocketsResult;
 	/** `proc.files`. */
 	files(shares: string[]): ProcFilesResult;
 	/** The NFS tables neod reads itself; `shares` are the ones the scene has, whether neod set them up or not. */
@@ -381,6 +398,14 @@ export function createProcessScenario(now: () => number): ProcessScenario {
 	return {
 		phase: phaseNow,
 		tables: () => nfsTables(seconds()),
+		sockets: (inodes) => ({
+			found: SOCKETS.filter((s) => inodes.includes(s.inode)).map((s) => ({
+				inode: s.inode,
+				pid: s.pid,
+				startTime: startTimeOf(s.pid),
+			})),
+			truncated: false,
+		}),
 		files(names) {
 			const phase = phaseNow();
 			const at = seconds();

@@ -200,6 +200,7 @@ describe("helper protocol", () => {
 			"power.read",
 			"proc.files",
 			"proc.sample",
+			"proc.sockets",
 			"proc.top",
 			"qemu-img.info",
 			"qemu.log.tail",
@@ -613,6 +614,21 @@ describe("the journal of a periodic read", () => {
 		await ask(r.socket, req("proc.sample", { describe: [-1] }));
 		expect(r.audit).toHaveLength(1);
 		expect(r.audit[0]).toMatch(/op=proc\.sample .*ok=false code=INVALID/);
+	});
+
+	test("the look at the sockets writes no journal line when it works, and no socket number when it is refused", async () => {
+		const r = await rig({
+			handler: async () => ({ found: [], truncated: false }),
+		});
+		expect(
+			answer(await ask(r.socket, req("proc.sockets", { inodes: [81234] }))),
+		).toMatchObject({ ok: true });
+		expect(r.audit).toEqual([]);
+		await ask(r.socket, req("proc.sockets", { inodes: [81234, -1] }));
+		expect(r.audit).toHaveLength(1);
+		expect(r.audit[0]).toMatch(/op=proc\.sockets .*ok=false code=INVALID/);
+		expect(r.audit[0]).toContain('args={"inodes":2}');
+		expect(r.audit[0]).not.toContain("81234");
 	});
 
 	test("a successful power.read writes no journal line (it runs every round), a failing one and a refused one do", async () => {

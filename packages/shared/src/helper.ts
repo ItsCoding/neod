@@ -45,6 +45,8 @@ import {
 	ProcFilesResult,
 	ProcSampleArgs,
 	ProcSampleResult,
+	ProcSocketsArgs,
+	ProcSocketsResult,
 	ProcTopArgs,
 	ProcTopResult,
 } from "./processes.js";
@@ -535,6 +537,12 @@ export const HELPER_OPS = {
 	"proc.files": {
 		args: ProcFilesArgs,
 		result: ProcFilesResult,
+		timeoutMs: 10_000,
+	},
+	// The process overview: which process holds each of the asked TCP sockets, by their numbers. Read-only, /proc only.
+	"proc.sockets": {
+		args: ProcSocketsArgs,
+		result: ProcSocketsResult,
 		timeoutMs: 10_000,
 	},
 	// The unlock page's certificate: copies the panel name's certificate and key (never the wildcard) from Caddy's storage.

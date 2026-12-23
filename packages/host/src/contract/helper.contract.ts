@@ -2,6 +2,7 @@ import {
 	PowerReadResult,
 	ProcFilesResult,
 	ProcSampleResult,
+	ProcSocketsResult,
 	ProcTopResult,
 	QemuImgInfo,
 } from "@neo/shared";
@@ -308,6 +309,31 @@ export function runHelperProcContract(
 			const { helper } = await fixture();
 			await expect(
 				helper.call("proc.files", args as never),
+			).rejects.toMatchObject({ code: "INVALID" });
+		});
+
+		test("proc.sockets: nothing for a number no process holds", async () => {
+			const { helper } = await fixture();
+			const out = await helper.call("proc.sockets", {
+				inodes: [4_294_967_295],
+			});
+			expect(ProcSocketsResult.safeParse(out).success).toBe(true);
+			expect(out.found).toEqual([]);
+		});
+
+		test.each([
+			["no list", {}],
+			["no number", { inodes: [] }],
+			[
+				"2,049 numbers",
+				{ inodes: Array.from({ length: 2049 }, (_, i) => i + 1) },
+			],
+			["a path as a number", { inodes: ["/proc/1/fd/3"] }],
+			["an extra key", { inodes: [1], pid: 1 }],
+		])("proc.sockets with %s is INVALID", async (_label, args) => {
+			const { helper } = await fixture();
+			await expect(
+				helper.call("proc.sockets", args as never),
 			).rejects.toMatchObject({ code: "INVALID" });
 		});
 	});

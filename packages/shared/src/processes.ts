@@ -196,6 +196,29 @@ export const ProcFilesResult = z.object({
 });
 export type ProcFilesResult = z.infer<typeof ProcFilesResult>;
 
+// ---- `proc.sockets`: which process holds a socket ----
+
+/** Most socket numbers one call may ask about. */
+export const PROC_SOCKETS_MAX = 2048;
+
+/** A socket's inode number, as `ss` prints it and as `/proc/<pid>/fd/<n>` names it (`socket:[n]`). */
+const SocketInode = z.number().int().positive().max(0xffff_ffff);
+
+export const ProcSocketsArgs = z.strictObject({
+	inodes: z.array(SocketInode).min(1).max(PROC_SOCKETS_MAX),
+});
+export type ProcSocketsArgs = z.infer<typeof ProcSocketsArgs>;
+
+export const ProcSocketsResult = z.object({
+	/** One per asked socket that a process holds; of several holders the one that started last. */
+	found: z
+		.array(z.object({ inode: SocketInode, pid: Pid, startTime: Count }))
+		.max(PROC_SOCKETS_MAX),
+	/** Not every process was looked at: a socket that is not in `found` may still have one. */
+	truncated: z.boolean(),
+});
+export type ProcSocketsResult = z.infer<typeof ProcSocketsResult>;
+
 // ---- what the server sends to the Processes tab ----
 
 export const ProcessesInput = z.strictObject({
