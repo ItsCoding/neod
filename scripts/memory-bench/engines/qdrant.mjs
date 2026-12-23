@@ -73,13 +73,16 @@ export const open = async (dir, dims) => {
 
 	const url = `http://127.0.0.1:${QDRANT.port}`;
 	const request = async (method, path, body) => {
-		let response;
-		try {
-			response = await fetch(url + path, {
+		const send = () =>
+			fetch(url + path, {
 				method,
 				headers: { "content-type": "application/json" },
 				body: body && JSON.stringify(body),
 			});
+		let response;
+		try {
+			// The server may close a connection that was kept for the next request just as it is used: a read is sent again.
+			response = await (method === "GET" ? send().catch(send) : send());
 		} catch (error) {
 			throw new Error(gone ?? `${method} ${path}: ${error.cause ?? error}`);
 		}

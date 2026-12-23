@@ -129,14 +129,33 @@ other stages have no network.
 
 ## The databases
 
-`test-engines`, `lancedb`, `qdrant` and `sqlite-vec` (both forms) follow the stage that makes the vectors. `test-engines`
-tries every engine with 500 made-up pieces; the three others each measure one engine with all pieces. Run them one at a time
-on a machine that does nothing else:
+`test-engines`, then one stage per engine, follow the stage that makes the vectors. `test-engines` tries every engine with
+made-up pieces; each other one measures one engine with all pieces. Run them one at a time on a machine that does nothing
+else:
 
 ```sh
 sh scripts/memory-bench/run.sh test-engines
-sh scripts/memory-bench/run.sh qdrant      # results/engine-qdrant.json
+sh scripts/memory-bench/run.sh sqlite-per-project   # results/engine-sqlite-per-project.json
+sh scripts/memory-bench/run.sh compare-words        # after sqlite-vec and any others
 ```
+
+| stage | engine | index |
+| --- | --- | --- |
+| `lancedb` | LanceDB | one table |
+| `qdrant` | Qdrant | one collection, its own server |
+| `sqlite-vec` | SQLite, FTS5, sqlite-vec, exact and 1 bit | one file |
+| `sqlite-per-project` | SQLite, FTS5, sqlite-vec 1 bit | one file per project |
+| `vec1-per-project` | SQLite, FTS5, SQLite's `vec1` (built in the Dockerfile) | one file per project |
+| `zvec-per-project` | Zvec | one collection per project |
+
+With one file per project, deleting a project is removing its files. A search of all projects asks each file and joins the
+answers: by distance for meaning, and for words by BM25 computed again with the counts of all files (SQLite), or by the
+scores as they are (Zvec, which tells no counts). `byRank` joins by places instead, to compare. Only some files are open at
+once (`PER_PROJECT.maxOpen`, `ZVEC.maxOpen`).
+
+The three SQLite engines with FTS5 leave very common words out of a word search (`WORDS` in `engines/settings.mjs`, the
+rule in `lib/words.mjs`). The way `plain` searches every word; it is measured beside the default, and `compare-words` says
+how much of what one common index finds with `plain` each engine and way finds (`results/words-agreement.json`).
 
 The index is built anew in `engines/<name>/` of the data folder. `results/exact.json` holds the exact neighbours all engines
 are compared with, `results/engine-<name>.partial.json` what was measured before a run died. A stored result is only used again
@@ -148,7 +167,12 @@ To run beside another measurement, give the run its own names and the processors
 
 In the results, `search.<words|meaning|both>.<filter>` has the times in milliseconds (`cold`: the first search after a restart
 with the files dropped from the page cache), `found10` the share of the exact 10 that a meaning search returned, `answered`
-how many of the asked questions have an expected document among the first 10. Memory is the PSS of the engine's processes;
+how many of the asked questions have an expected document among the first 10. `wordWays.<way>` has the times of another way
+to search words, and `sameAsDefault`, the share of its 10 that the default returns too. `firstSearch` is the time to open
+after a restart and of the first search without a filter; `memory.allProjects` is the memory of a process that only searched
+all projects. `manyProjects` indexes the first 30,000 pieces again as 300 projects of 100: files, size, first search, times
+and memory (`MEMORY_BENCH_MANY`, `MEMORY_BENCH_MANY_PIECES`; a row of searches ends after `MEMORY_BENCH_MANY_SECONDS`, 30,
+and says how many it did). Memory is the PSS of the engine's processes;
 `anon` of it cannot be dropped, `file` is mapped files. `delete` searches every file for the bytes of a marker (`markerGone`),
 of texts only the deleted project holds (`textsLeft`) and of the marker's vector (`vectorGone`). Such a search proves nothing
 where `delete.seenBefore` shows it saw nothing before either: LanceDB and Qdrant store text compressed. For those,

@@ -93,7 +93,7 @@ measure() {
 
 # The databases, after the stage that makes the vectors. `test-engines` tries each with 500 made-up pieces; each other stage
 # measures one, with the million pieces, in its own container: run one at a time, on a machine that does nothing else.
-STAGES="$STAGES test-engines lancedb qdrant sqlite-vec"
+STAGES="$STAGES test-engines lancedb qdrant sqlite-vec sqlite-per-project vec1-per-project zvec-per-project compare-words"
 # Under the limits and without network, but it stores nothing: a failing test stops the run.
 stage_test_engines() {
 	# $LIMITS is a list of words.
@@ -106,6 +106,17 @@ stage_qdrant() { measure engine-qdrant node bench-engine.mjs qdrant; }
 stage_sqlite_vec() {
 	measure engine-sqlite-vec node bench-engine.mjs sqlite-vec
 	measure engine-sqlite-vec-bit node bench-engine.mjs sqlite-vec-bit
+}
+# One database (collection) for each project.
+stage_sqlite_per_project() { measure engine-sqlite-per-project node bench-engine.mjs sqlite-per-project; }
+stage_vec1_per_project() { measure engine-vec1-per-project node bench-engine.mjs vec1-per-project; }
+stage_zvec_per_project() { measure engine-zvec-per-project node bench-engine.mjs zvec-per-project; }
+# How much of what one common index finds by words each stored result finds; run after the databases.
+stage_compare_words() {
+	# $LIMITS is a list of words.
+	# shellcheck disable=SC2086
+	docker run --rm --init $LIMITS --user "$(id -u):$(id -g)" -e HOME=/tmp -e MEMORY_BENCH_DIR=/data -v "$data:/data" \
+		"$IMAGE" node compare-words.mjs
 }
 
 usage() {

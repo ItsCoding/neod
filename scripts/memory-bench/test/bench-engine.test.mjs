@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { DIMS, pieces, vectorOf } from "./made-up.mjs";
 
 const BENCH = fileURLToPath(new URL("../bench-engine.mjs", import.meta.url));
+const COMPARE = fileURLToPath(new URL("../compare-words.mjs", import.meta.url));
 const PROJECTS = {
 	main: "kernel-drivers",
 	gone: "kernel-core",
@@ -92,6 +93,8 @@ describe("bench-engine.mjs", () => {
 				MEMORY_BENCH_WARMUP: "2",
 				MEMORY_BENCH_IDLE_SECONDS: "1",
 				MEMORY_BENCH_ADDED: "200",
+				MEMORY_BENCH_MANY: "20",
+				MEMORY_BENCH_MANY_PIECES: "10",
 			},
 		});
 		assert.equal(ran.status, 0, `${ran.stdout}\n${ran.stderr}`);
@@ -100,7 +103,17 @@ describe("bench-engine.mjs", () => {
 		);
 	};
 
-	for (const engine of ["lancedb", "qdrant", "sqlite-vec", "sqlite-vec-bit"])
+	// The ways to search words that an engine has beside its default.
+	const WAYS = {
+		lancedb: [],
+		qdrant: [],
+		"sqlite-vec": ["plain"],
+		"sqlite-vec-bit": ["plain"],
+		"sqlite-per-project": ["plain", "byRank"],
+		"vec1-per-project": ["plain", "byRank"],
+		"zvec-per-project": ["byRank"],
+	};
+	for (const [engine, ways] of Object.entries(WAYS))
 		test(`measures ${engine}`, () => {
 			const result = run(engine);
 			assert.equal(result.failed, undefined);
@@ -132,9 +145,53 @@ describe("bench-engine.mjs", () => {
 			assert.equal(result.delete.textsLeft, 0);
 			assert.ok(result.delete.textsChecked > 0);
 			assert.equal(result.delete.proof.deletedRowsLeft, 0);
+			assert.ok(result.disk.files > 0);
+			for (const kind of ["words", "meaning", "both"]) {
+				assert.ok(result.firstSearch[kind].openMs > 0, kind);
+				assert.ok(result.firstSearch[kind].searchMs > 0, kind);
+			}
+			assert.ok(result.memory.allProjects.pss > 1 << 20);
+			assert.deepEqual(Object.keys(result.wordWays ?? {}), ways);
+			for (const way of ways) {
+				assert.ok(result.wordWays[way].all.p50 > 0, way);
+				assert.ok(result.wordWays[way].p01.p50 > 0, way);
+				assert.ok(result.wordWays[way].sameAsDefault > 0.3, way);
+				assert.equal(result.wordWays[way].answered.of, 2);
+				assert.equal(result.wordWays[way].top.length, 12);
+			}
+			assert.equal(result.top.words.length, 12);
+			const many = result.manyProjects;
+			assert.equal(many.failed, undefined);
+			assert.equal(many.projects, 20);
+			assert.equal(many.pieces, 200);
+			assert.ok(many.disk.files > 0 && many.disk.allocated > 0);
+			assert.ok(many.firstSearch.openMs > 0 && many.firstSearch.searchMs > 0);
+			for (const kind of ["words", "meaning", "both"])
+				assert.ok(many.search[kind].p50 > 0, kind);
+			assert.ok(many.memory.search.pss > 1 << 20);
+			assert.ok(many.memory.idle.pss > 1 << 20);
+			assert.ok(many.deleteMs > 0);
 			// LanceDB stores text compressed, so its proof is that no file from before is left.
 			if (engine === "lancedb") assert.equal(result.delete.filesKept, 0);
 		});
+
+	test("says how much of the common index's words each engine finds", () => {
+		const ran = spawnSync(process.execPath, [COMPARE], {
+			encoding: "utf8",
+			env: { ...process.env, MEMORY_BENCH_DIR: data },
+		});
+		assert.equal(ran.status, 0, `${ran.stdout}\n${ran.stderr}`);
+		const table = JSON.parse(
+			readFileSync(join(data, "results/words-agreement.json"), "utf8"),
+		);
+		const row = (engine, way) =>
+			table.rows.find((one) => one.engine === engine && one.way === way);
+		assert.equal(table.reference, "sqlite-vec plain");
+		assert.equal(row("sqlite-vec", "plain").shared, 1);
+		assert.ok(row("sqlite-per-project", "default").shared > 0);
+		assert.ok(row("sqlite-per-project", "byRank").shared > 0);
+		assert.equal(row("sqlite-vec", "plain").answered.of, 2);
+	});
 
 	test("does not measure again what is stored for the same input", () => {
 		const first = run("sqlite-vec");

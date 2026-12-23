@@ -1,6 +1,7 @@
-// Measures one search database over all pieces: node bench-engine.mjs lancedb|qdrant|sqlite-vec|sqlite-vec-bit
+// Measures one search database over all pieces: node bench-engine.mjs <name>, a name of ENGINES below.
 // Reads pieces.jsonl, vectors.f32 and the query vectors; keeps its index in engines/<name>/ of the data folder and stores
 // results/engine-<name>.json. The exact neighbours all engines are compared with are computed once (results/exact.json).
+// At the end it indexes the first pieces once more as many small projects, in a folder it removes again.
 import { createHash } from "node:crypto";
 import {
 	existsSync,
@@ -15,8 +16,21 @@ import { join } from "node:path";
 import { setImmediate, setTimeout as sleep } from "node:timers/promises";
 import { open as openLancedb } from "./engines/lancedb.mjs";
 import { open as openQdrant } from "./engines/qdrant.mjs";
-import { HYBRID, LANCEDB, QDRANT, SQLITE_VEC } from "./engines/settings.mjs";
+import {
+	HYBRID,
+	LANCEDB,
+	PER_PROJECT,
+	QDRANT,
+	SQLITE_PER_PROJECT,
+	SQLITE_VEC,
+	VEC1,
+	WORDS,
+	ZVEC,
+} from "./engines/settings.mjs";
+import { open as openSqlitePerProject } from "./engines/sqlite-per-project.mjs";
 import { open as openSqliteVec } from "./engines/sqlite-vec.mjs";
+import { open as openVec1PerProject } from "./engines/vec1-per-project.mjs";
+import { open as openZvecPerProject } from "./engines/zvec-per-project.mjs";
 import {
 	DELETED,
 	exactPass,
@@ -42,10 +56,25 @@ import { runStage } from "./lib/stage.mjs";
 const ENGINES = {
 	lancedb: { settings: LANCEDB, open: openLancedb },
 	qdrant: { settings: QDRANT, open: openQdrant },
-	"sqlite-vec": { settings: SQLITE_VEC, open: openSqliteVec },
+	"sqlite-vec": {
+		settings: { ...SQLITE_VEC, words: WORDS },
+		open: openSqliteVec,
+	},
 	"sqlite-vec-bit": {
-		settings: SQLITE_VEC,
+		settings: { ...SQLITE_VEC, words: WORDS },
 		open: (dir, dims) => openSqliteVec(dir, dims, { form: "bit" }),
+	},
+	"sqlite-per-project": {
+		settings: { ...PER_PROJECT, ...SQLITE_PER_PROJECT, words: WORDS },
+		open: openSqlitePerProject,
+	},
+	"vec1-per-project": {
+		settings: { ...PER_PROJECT, ...VEC1, words: WORDS },
+		open: openVec1PerProject,
+	},
+	"zvec-per-project": {
+		settings: ZVEC,
+		open: openZvecPerProject,
 	},
 };
 const KINDS = ["words", "meaning", "both"];
@@ -76,6 +105,15 @@ const SEARCHES = setting("SEARCHES", 200);
 const WARMUP = setting("WARMUP", 20);
 const IDLE_SECONDS = setting("IDLE_SECONDS", 60);
 const ADDED = setting("ADDED", 10_000);
+// The many small projects of one more run: how many, and how many pieces each.
+const MANY = setting("MANY", 300);
+const MANY_PIECES = setting("MANY_PIECES", 100);
+// Restarts, for the first search after each; searches without a filter, for their memory and for the many projects.
+const RESTARTS = 5;
+const SOME_SEARCHES = 50;
+// An engine that takes a second to open every closed project would search for hours: a row of searches among the many
+// projects ends after this long, but not before the third.
+const MANY_SECONDS = setting("MANY_SECONDS", 30);
 const queriesFile =
 	process.env.MEMORY_BENCH_QUERIES ??
 	new URL("./queries.json", import.meta.url);
@@ -120,13 +158,18 @@ const inputFiles = () => {
 const fingerprintOf = (input) =>
 	hashOf([
 		input,
-		[WARMUP, IDLE_SECONDS, ADDED],
+		[WARMUP, IDLE_SECONDS, ADDED, MANY, MANY_PIECES, MANY_SECONDS],
 		[
 			"bench-engine.mjs",
 			"engines/settings.mjs",
 			`engines/${name.replace(/-bit$/, "")}.mjs`,
+			"lib/filter.mjs",
+			"lib/fts.mjs",
+			"lib/lru.mjs",
 			"lib/measure.mjs",
+			"lib/per-project.mjs",
 			"lib/rank.mjs",
+			"lib/words.mjs",
 		].map((file) => readFileSync(new URL(file, import.meta.url), "utf8")),
 	]);
 
@@ -182,6 +225,109 @@ const average = (numbers) =>
 	numbers.length
 		? round(numbers.reduce((a, b) => a + b, 0) / numbers.length, 4)
 		: null;
+
+/** The share of each list of `wanted` that the list of `found` at the same place has, on average. */
+const sharedWith = (found, wanted) =>
+	average(
+		wanted.flatMap((ids, i) =>
+			ids.length
+				? [ids.filter((id) => found[i].includes(id)).length / ids.length]
+				: [],
+		),
+	);
+
+const sized = (paths) => ({ ...sizeOf(paths), files: listFiles(paths).length });
+
+/** Loads the first pieces as many small projects, and measures what their number costs. */
+async function manyProjects({ state, files, vectors, searches, dims }) {
+	const count = Math.min(MANY * MANY_PIECES, files.prepared.pieces);
+	const dir = join(data, "engines", `${name}-many`);
+	rmSync(dir, { recursive: true, force: true });
+	mkdirSync(dir, { recursive: true });
+	const openEngine = async () => {
+		state.engine = await chosen.open(dir, dims);
+		return state.engine;
+	};
+	let engine = await openEngine();
+	const many = {
+		projects: Math.ceil(count / MANY_PIECES),
+		pieces: count,
+	};
+
+	const chunk = vectors.read(0, count);
+	let started = performance.now();
+	let batch = [];
+	for await (const piece of readPieces(files.piecesFile)) {
+		if (piece.id >= count) break;
+		const { id, kind, time, text } = piece;
+		batch.push({
+			id,
+			project: `many-${Math.floor(id / MANY_PIECES)}`,
+			kind,
+			time,
+			text,
+			vector: chunk.subarray(id * dims, (id + 1) * dims),
+		});
+		if (batch.length === LOAD_BATCH) {
+			await engine.insert(batch);
+			batch = [];
+		}
+	}
+	if (batch.length) await engine.insert(batch);
+	many.loadSeconds = round(secondsSince(started), 2);
+	started = performance.now();
+	await engine.buildIndex();
+	await engine.settle?.();
+	many.indexSeconds = round(secondsSince(started), 2);
+	many.disk = sized(engine.diskPaths());
+
+	await engine.close();
+	dropCache(engine.diskPaths());
+	started = performance.now();
+	engine = await openEngine();
+	const openMs = performance.now() - started;
+	const some = searches.slice(0, SOME_SEARCHES);
+	const both = (search, filter) =>
+		engine.searchHybrid(search.text, search.vector, 10, filter);
+	const [searchMs] = await timed(() => both(some[0]));
+	many.firstSearch = {
+		openMs: round(openMs, 2),
+		searchMs: round(searchMs, 2),
+	};
+
+	const run = {
+		words: (search, filter) => engine.searchText(search.text, 10, filter),
+		meaning: (search, filter) => engine.searchVector(search.vector, 10, filter),
+		both,
+	};
+	const watch = watchMemory(() => engine.pids());
+	many.search = {};
+	many.oneProject = {};
+	for (const kind of KINDS)
+		for (const [key, filter] of [
+			["search", undefined],
+			["oneProject", { project: "many-1" }],
+		]) {
+			const times = [];
+			const until = performance.now() + MANY_SECONDS * 1000;
+			for (const search of some) {
+				if (times.length >= 3 && performance.now() > until) break;
+				times.push((await timed(() => run[kind](search, filter)))[0]);
+			}
+			many[key][kind] = { searches: times.length, ...timesOf(times) };
+		}
+	many.memory = { search: watch.stop() };
+	await sleep(IDLE_SECONDS * 1000);
+	many.memory.idle = memoryOf(engine.pids());
+
+	started = performance.now();
+	await engine.deleteProject("many-1");
+	await engine.compact();
+	many.deleteMs = round(performance.now() - started, 2);
+	await engine.close();
+	rmSync(dir, { recursive: true, force: true });
+	return many;
+}
 
 async function measure(result, state) {
 	const phase = (next) => {
@@ -292,7 +438,7 @@ async function measure(result, state) {
 	await engine.buildIndex();
 	result.index = { seconds: round(secondsSince(started), 2) };
 	result.memory.index = watch.stop();
-	result.disk = sizeOf(engine.diskPaths());
+	result.disk = sized(engine.diskPaths());
 	result.info = await engine.info();
 
 	const run = {
@@ -340,6 +486,39 @@ async function measure(result, state) {
 			);
 		}
 	result.memory.search = watch.stop();
+	result.top = { words: hits.words.all };
+
+	// The other ways to search words that the engine has, each against its default.
+	if (result.info.wordWays?.length) {
+		phase("other ways to search words");
+		result.wordWays = {};
+		for (const way of result.info.wordWays) {
+			const measured = {};
+			const found = [];
+			for (const [filterName, filter] of Object.entries(FILTERS)) {
+				const ask = (search) =>
+					engine.searchText(search.text, 10, filter, { way });
+				for (let i = 0; i < WARMUP; i++)
+					await ask(inputs.searches[i % inputs.searches.length]);
+				const times = [];
+				const ids = [];
+				for (const search of inputs.searches) {
+					const [ms, list] = await timed(() => ask(search));
+					times.push(ms);
+					ids.push(list.map((hit) => hit.id));
+				}
+				measured[filterName] = timesOf(times);
+				found.push(...ids.map((list, i) => [list, hits.words[filterName][i]]));
+				if (filterName === "all") measured.top = ids;
+			}
+			// How much of what this way finds the default finds too, over every filter.
+			measured.sameAsDefault = sharedWith(
+				found.map(([, standard]) => standard),
+				found.map(([list]) => list),
+			);
+			result.wordWays[way] = measured;
+		}
+	}
 
 	phase("idle");
 	await sleep(IDLE_SECONDS * 1000);
@@ -366,6 +545,12 @@ async function measure(result, state) {
 		meaning: hits.meaning.all,
 		both: hits.both.all,
 		exact: exact.all,
+		...Object.fromEntries(
+			Object.entries(result.wordWays ?? {}).map(([way, { top }]) => [
+				`way ${way}`,
+				top,
+			]),
+		),
 	};
 	const wanted = new Set(
 		Object.values(lists).flatMap((list) => list.slice(0, inputs.asked).flat()),
@@ -373,19 +558,52 @@ async function measure(result, state) {
 	const paths = new Map();
 	for await (const piece of readPieces(files.piecesFile))
 		if (wanted.has(piece.id)) paths.set(piece.id, piece.path);
+	const answeredBy = (list) => ({
+		found: inputs.searches
+			.slice(0, inputs.asked)
+			.filter((search, i) =>
+				list[i].some((id) => search.expect.includes(paths.get(id))),
+			).length,
+		of: inputs.asked,
+	});
 	result.answered = Object.fromEntries(
-		Object.entries(lists).map(([kind, list]) => [
+		["words", "meaning", "both", "exact"].map((kind) => [
 			kind,
-			{
-				found: inputs.searches
-					.slice(0, inputs.asked)
-					.filter((search, i) =>
-						list[i].some((id) => search.expect.includes(paths.get(id))),
-					).length,
-				of: inputs.asked,
-			},
+			answeredBy(lists[kind]),
 		]),
 	);
+	for (const [way, measured] of Object.entries(result.wordWays ?? {}))
+		measured.answered = answeredBy(lists[`way ${way}`]);
+
+	phase("first search after start");
+	result.firstSearch = {};
+	for (const kind of KINDS) {
+		const opens = [];
+		const firsts = [];
+		for (let i = 0; i < RESTARTS; i++) {
+			await engine.close();
+			dropCache(engine.diskPaths());
+			started = performance.now();
+			engine = await openEngine();
+			opens.push(performance.now() - started);
+			const search = inputs.searches[i % inputs.searches.length];
+			firsts.push((await timed(() => run[kind](search)))[0]);
+		}
+		result.firstSearch[kind] = {
+			openMs: round(percentiles(opens).p50, 2),
+			searchMs: round(percentiles(firsts).p50, 2),
+		};
+	}
+
+	// A process that only ever searched all projects: what that alone takes.
+	phase("searches over all projects");
+	await engine.close();
+	engine = await openEngine();
+	watch = watchMemory(pids);
+	for (const kind of KINDS)
+		for (const search of inputs.searches.slice(0, SOME_SEARCHES))
+			await run[kind](search);
+	result.memory.allProjects = watch.stop();
 
 	phase("searches while adding");
 	const times = { words: [], meaning: [], both: [] };
@@ -467,7 +685,8 @@ async function measure(result, state) {
 	result.delete = {
 		project: DELETED,
 		pieces: inputs.deleted,
-		seconds: round(deleteSeconds, 2),
+		// Removing files takes less than a hundredth.
+		seconds: round(deleteSeconds, 4),
 		memory: memoryPeak,
 		markerGone: !left.marker,
 		textsChecked: slices.length,
@@ -482,6 +701,25 @@ async function measure(result, state) {
 		proof: await engine.proof(),
 		markerFound: (await engine.searchText(MARKER, 10)).length,
 	};
+
+	phase("many projects");
+	// Its memory and, for a server, its port are free for the next.
+	await engine.close();
+	try {
+		result.manyProjects = await manyProjects({
+			state,
+			files,
+			vectors,
+			searches: inputs.searches,
+			dims,
+		});
+	} catch (error) {
+		result.manyProjects = {
+			failed: ranOutOfMemory()
+				? "ran out of memory"
+				: String(error?.message ?? error),
+		};
+	}
 	phase("done");
 	vectors.close();
 	return result;

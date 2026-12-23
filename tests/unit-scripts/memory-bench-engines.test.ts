@@ -147,6 +147,25 @@ describe("run.sh for the databases", () => {
 			"sqlite-vec-bit",
 		]);
 	});
+	test("measures each database with one file per project on its own", () => {
+		for (const name of [
+			"sqlite-per-project",
+			"vec1-per-project",
+			"zvec-per-project",
+		])
+			expect(run(name).status).toBe(0);
+		expect(runs().map((line) => line.split("bench-engine.mjs ")[1])).toEqual([
+			"sqlite-per-project",
+			"vec1-per-project",
+			"zvec-per-project",
+		]);
+		expect(runs()[0]).toContain("--network none");
+	});
+	test("compares the word searches of the stored results", () => {
+		expect(run("compare-words").status).toBe(0);
+		expect(runs()[0]).toContain("node compare-words.mjs");
+		expect(runs()[0]).toContain("--network none");
+	});
 	test("tests the databases under the limits and without network", () => {
 		expect(run("test-engines").status).toBe(0);
 		expect(runs()[0]).toContain("--network none");
