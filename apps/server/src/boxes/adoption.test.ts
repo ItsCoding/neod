@@ -123,6 +123,16 @@ describe("start", () => {
 		expect(service.state(r.id)).toBe("waiting");
 	});
 
+	test("the script passes the Docker ranges of this server to the new box", async () => {
+		const { service, store } = rig({
+			dockerRanges: () => ({ proxy: "10.211.0.0/16" }),
+		});
+		const r = await service.start({ name: "box-2", color: "teal" }, ORIGIN);
+		expect(store.adoption(r.id)?.script).toContain(
+			"DOCKER_FLAGS=' --docker-proxy-subnet 10.211.0.0/16'",
+		);
+	});
+
 	test("a changed script no longer matches the checksum in the command", async () => {
 		const { service, store } = rig();
 		const r = await service.start({ name: "box-2", color: "teal" }, ORIGIN);

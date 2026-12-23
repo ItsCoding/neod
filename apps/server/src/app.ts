@@ -975,6 +975,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		dockerServices = new DockerServices({
 			db: deps.db,
 			docker: deps.host.docker,
+			boxes: deps.host.dockers,
 			jobs,
 			secrets,
 			clock: deps.clock,
@@ -1712,6 +1713,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			publishing,
 			jobs,
 			docker: deps.host.docker,
+			dockers: deps.host.dockers,
 			ipam: new ProxyIpam(deps.db, stackRoots.proxySubnet ?? "172.30.0.0/16"),
 			assertLocalFolder: (dir) => assertLocalFolder(dir, MOUNT_ROOT),
 			clock: deps.clock,
@@ -3338,7 +3340,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					? terminal.get(sessionId)?.target
 					: undefined;
 			// a machine's shell is `shells`; a container's is `hostTerminal`, except an app's proven dev container (`shells`)
-			target = await terminalAppOf(deps.host.docker, of, devProofOf(apps));
+			target = await terminalAppOf(
+				deps.host.docker,
+				of,
+				devProofOf(apps),
+				() => deps.host.dockers.boxes().length > 0,
+			);
 		}
 		const kind = kindOfRoute(request.method, routeUrl);
 		try {

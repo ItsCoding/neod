@@ -1,4 +1,4 @@
-import { NeoError } from "@neo/shared";
+import { NeoError } from "@neo/shared/errors";
 
 // Docker's and Compose's error text to a NeoError. The text is the CLI's: it carries no secrets neo handed over (those
 // never go on argv), and only one line of it is shown.

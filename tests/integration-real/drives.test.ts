@@ -188,13 +188,16 @@ describe.skipIf(skipRealHost)("disk.drives on the dev target", () => {
 		let loopName = "";
 		let pump: ReturnType<typeof setInterval> | undefined;
 
-		/** Makes the /dev node of every partition of the loop device that the kernel has and /dev has not (no udev here). */
+		/**
+		 * Keeps the /dev node of every partition of the loop device as the kernel has it (no udev here): makes a missing one, and
+		 * replaces one with old numbers (a second read of the table gives the partitions new minor numbers; the node stays).
+		 */
 		const makeNodes = () => {
 			if (loopName === "") return;
 			run([
 				"bash",
 				"-c",
-				`for d in /sys/block/${loopName}/${loopName}p*; do [ -e "$d/dev" ] || continue; n=$(basename "$d"); [ -e "/dev/$n" ] || mknod "/dev/$n" b $(cut -d: -f1 "$d/dev") $(cut -d: -f2 "$d/dev"); done`,
+				`for d in /sys/block/${loopName}/${loopName}p*; do [ -e "$d/dev" ] || continue; n=$(basename "$d"); want=$(cat "$d/dev"); if [ -e "/dev/$n" ] && [ "$(stat -c %Hr:%Lr "/dev/$n")" != "$want" ]; then rm -f "/dev/$n"; fi; [ -e "/dev/$n" ] || mknod "/dev/$n" b "$(cut -d: -f1 <<<"$want")" "$(cut -d: -f2 <<<"$want")"; done`,
 			]);
 		};
 		const keepNodes = () => {

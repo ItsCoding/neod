@@ -36,7 +36,8 @@ const CLIENT = `${remote}/client.mjs`;
 const KEY_SCRIPT = `${remote}/box-terminal-key.mjs`;
 const NODE = "/opt/neo/node/bin/node";
 const PASSWORD = "an owner password for the test";
-const FLAGS = "--allow-tcg --skip-bridge --no-tailscale";
+// --no-docker: Docker on a box is worker-docker.test.ts; here it would only add its download to the run.
+const FLAGS = "--allow-tcg --skip-bridge --no-tailscale --no-docker";
 const PANEL_FLAGS = [
 	"--no-docker",
 	"--no-tailscale",

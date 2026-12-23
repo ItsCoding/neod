@@ -1,4 +1,5 @@
 import type { Duplex, Readable, Writable } from "node:stream";
+import type { IPty } from "@lydell/node-pty";
 import type {
 	BootDevice,
 	BoxId,
@@ -30,6 +31,7 @@ import type {
 	TerminalTarget,
 	VideoModel,
 } from "@neo/shared";
+import type { BoxedDocker } from "./box/boxed-docker.js";
 import type { ClaudeReadOptions, ClaudeReadResult } from "./claude-read.js";
 import type { VolumeReadSpec } from "./docker/volume-read.js";
 import type { LanDriver } from "./lan.js";
@@ -1327,6 +1329,12 @@ export interface ExecStreamSpec {
 	stderrMaxBytes?: number;
 }
 
+/** A program under a pseudo-terminal, as node-pty gives it: a shell in a container, on this host or on another box. */
+export type ShellPty = Pick<
+	IPty,
+	"onData" | "onExit" | "write" | "resize" | "pause" | "resume" | "kill"
+>;
+
 /** The only way neo talks to Docker (D1):the `docker` and `docker compose` CLIs, never the Engine socket. */
 export interface DockerDriver {
 	info(): Promise<DockerInfo>;
@@ -1388,7 +1396,15 @@ export interface DockerDriver {
 			at: number;
 			text: string;
 		}) => void,
-	): { stop(): void; done: Promise<void> };
+	): {
+		stop(): void;
+		done: Promise<void>;
+		/**
+		 * A driver of another box only: settles when the box has answered that its logs follow, and rejects (as `done` does)
+		 * when it did not. This server's own Docker is just there, so its driver has no such thing.
+		 */
+		started?: Promise<void>;
+	};
 	runOnce(spec: RunOnceSpec): Promise<{ code: number }>;
 	/**
 	 * `runOnce` for a container whose stdout is DATA (the bytes of a file restic dumps): the caller reads `stdout` as a stream, so it
@@ -1611,7 +1627,10 @@ export interface HostDrivers {
 	hardware: HardwareDriver;
 	terminal: TerminalDriver;
 	vm: VmDriver;
+	/** This server's own Docker. */
 	docker: DockerDriver;
+	/** `docker` and the Docker of the other boxes: only what shows or operates containers, images, volumes and networks uses it. */
+	dockers: BoxedDocker;
 	tailscale: TailscaleDriver;
 	helper: HelperClient;
 	caddy: CaddyAdmin;
