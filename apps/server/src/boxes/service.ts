@@ -64,7 +64,7 @@ export interface BoxServiceDeps {
 	 */
 	local: () => { name: string; address: string; color?: Color };
 	/** Stores what the owner calls this server and its colour. Without it this server cannot be renamed. */
-	renameLocal?(input: { name: string; color: Color }): void;
+	renameLocal?(input: { name?: string; color: Color }): void;
 	/** Replaces the ssh transport (tests and the mock box run the agent as a child process). */
 	transportFor?(
 		box: Pick<StoredBox, "id" | "address" | "port" | "hostKey">,
@@ -566,15 +566,16 @@ export class BoxService {
 
 	/**
 	 * Name and colour of a box, or of this server (`local`). A name is used once across this server and the boxes; a new colour
-	 * with the name as it was is never refused for the name.
+	 * with the name as it was (sent back, or left out) is never refused for the name.
 	 */
 	rename(id: string, input: Pick<BoxRenameInput, "name" | "color">): void {
-		const wanted = input.name.toLowerCase();
+		const wanted = input.name?.toLowerCase();
 		const taken = () => new NeoError("CONFLICT", "That name is already in use");
 		if (id === "local") {
 			if (!this.d.renameLocal)
 				throw new NeoError("UNAVAILABLE", "This server cannot be renamed");
 			if (
+				input.name !== undefined &&
 				wanted !== this.d.local().name.toLowerCase() &&
 				this.d.store.nameTaken(input.name)
 			)
@@ -583,9 +584,10 @@ export class BoxService {
 		} else {
 			const box = this.box(id);
 			if (
-				(wanted !== box.name.toLowerCase() &&
+				input.name !== undefined &&
+				((wanted !== box.name.toLowerCase() &&
 					wanted === this.d.local().name.toLowerCase()) ||
-				this.d.store.nameTaken(input.name, id)
+					this.d.store.nameTaken(input.name, id))
 			)
 				throw taken();
 			this.d.store.update(box.id, { name: input.name, color: input.color });

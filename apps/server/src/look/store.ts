@@ -75,13 +75,14 @@ export class LookStore {
 	/**
 	 * Stores what was changed, so that what the owner never touched stays unpicked: the name that is shown already is left as it
 	 * is (and follows the host name while none was picked), the host name itself means "none picked", and the same goes for the
-	 * colour that is shown already.
+	 * colour that is shown already. No name: the name stays.
 	 */
-	renameLocal(input: { name: string; color: Color }, hostName: string): void {
+	renameLocal(input: { name?: string; color: Color }, hostName: string): void {
 		const next = this.local();
-		const name = BoxName.parse(input.name);
+		const name =
+			input.name === undefined ? undefined : BoxName.parse(input.name);
 		const color = Color.parse(input.color);
-		if (name !== (next.name ?? hostName)) {
+		if (name !== undefined && name !== (next.name ?? hostName)) {
 			if (name === hostName) delete next.name;
 			else next.name = name;
 		}

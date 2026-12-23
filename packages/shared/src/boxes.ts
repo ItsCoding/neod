@@ -351,9 +351,13 @@ export const BoxAdoptionState = z.union([
 export type BoxAdoptionState = z.infer<typeof BoxAdoptionState>;
 
 export const BoxIdInput = z.strictObject({ id: BoxId });
+/**
+ * A new name and/or colour. `name` is left out when it stays: a colour alone can then be changed for a computer whose name is not
+ * one `BoxName` takes (this server is called by its host name, which may be longer).
+ */
 export const BoxRenameInput = z.strictObject({
 	id: BoxId,
-	name: BoxName,
+	name: BoxName.optional(),
 	color: BoxColor,
 });
 export type BoxRenameInput = z.infer<typeof BoxRenameInput>;

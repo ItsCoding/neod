@@ -173,8 +173,15 @@ describe("with no box added", () => {
 			{ id: "local", name: "", color: "blue" },
 			{ id: "local", name: "Attic", color: "red;" },
 			{ id: "local", name: "Attic", color: "#FFF" },
+			{ id: "local", name: "x".repeat(41), color: "blue" },
 		])
 			expect((await t.mutate("boxes.rename", bad)).statusCode).toBe(400);
+		// a colour alone needs no name
+		expect(
+			(await t.mutate("boxes.rename", { id: "local", color: "teal" }))
+				.statusCode,
+		).toBe(200);
+		expect(await own()).toMatchObject({ name: hostname(), color: "teal" });
 		const res = await t.mutate("boxes.rename", {
 			id: "local",
 			name: "Attic",
@@ -191,7 +198,8 @@ describe("with no box added", () => {
 			.select()
 			.from(audit)
 			.all()
-			.find((r) => r.action === "box.rename");
+			.filter((r) => r.action === "box.rename")
+			.at(-1);
 		expect(row).toMatchObject({
 			target: "Attic",
 			detail: { id: "local", was: hostname() },

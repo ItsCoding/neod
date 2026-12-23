@@ -651,6 +651,24 @@ describe("this server's name and colour", () => {
 		).toThrowError(conflict);
 	});
 
+	test("the colour alone changes, also while the host name is longer than a name may be", () => {
+		const long = `neo-host-${"x".repeat(45)}`;
+		const r = named(long);
+		seed(r, "box-0000000a", { name: "box-2" });
+		r.service.rename("local", { color: "teal" });
+		expect(r.own()).toMatchObject({ name: long, color: "teal" });
+		// the name was not sent, so none is stored: it still follows the host name
+		expect(r.look.local()).toEqual({ color: "teal" });
+		r.service.rename("box-0000000a", { color: "sand" });
+		expect(r.store.get("box-0000000a")).toMatchObject({
+			name: "box-2",
+			color: "sand",
+		});
+		expect(() =>
+			r.service.rename("local", { name: `${long}y`, color: "teal" }),
+		).toThrow();
+	});
+
 	test("a new colour is not refused for a name both had before", () => {
 		const r = named();
 		seed(r, "box-0000000a", { name: "neo-host" });
