@@ -9,6 +9,7 @@ import {
 	dumpsAfterFiles,
 	isMachine,
 	replaces,
+	shownBox,
 } from "../model";
 import type { StepProps } from "../types";
 
@@ -27,7 +28,7 @@ export function ConfirmStep({ item, draft, update, ctx }: StepProps) {
 	);
 	// where a new machine is made, when there is a choice (the owner sees it before anything is copied)
 	if (isMachine(item) && draft.vm === "new" && ctx.boxes.length > 0) {
-		const id = draft.box ?? ctx.machine?.box ?? "local";
+		const id = shownBox(draft.box, ctx.machine, ctx.boxes);
 		const name = ctx.boxes.find((b) => b.id === id)?.name ?? "This server";
 		rows.splice(3, 0, ["Box", name]);
 	}

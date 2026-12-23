@@ -24,6 +24,8 @@ export interface RestoreStarted {
 	jobId: string;
 	/** The machine that is made, or the one that is replaced. */
 	name: string;
+	/** The box it is made or replaced on. */
+	box: BoxId;
 	firmware: "restore" | "fresh";
 }
 
@@ -283,6 +285,8 @@ export async function startRestore(
 		return {
 			jobId: job.id,
 			name,
+			// a caller that named no box is told where the machine goes
+			box,
 			firmware: wantsFirmware ? "restore" : "fresh",
 		};
 	} catch (error) {

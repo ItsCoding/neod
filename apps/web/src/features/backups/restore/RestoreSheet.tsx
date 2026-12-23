@@ -41,6 +41,7 @@ import {
 	isMachine,
 	isServer,
 	type MachineFacts,
+	madeOn,
 	NEO_KEPT_ASIDE,
 	NEO_REPLACED,
 	overBlocker,
@@ -48,6 +49,7 @@ import {
 	type RestoreDraft,
 	type RestoreInitial,
 	replaces,
+	shownBox,
 	sortedPoints,
 	stepProblem,
 	stoppedWord,
@@ -99,6 +101,7 @@ function Result({
 	result,
 	config,
 	dumps,
+	on,
 }: {
 	item: BackupItemView;
 	draft: RestoreDraft;
@@ -106,6 +109,8 @@ function Result({
 	config: ItemConfig | undefined;
 	/** The databases that were loaded from their dumps after the files. */
 	dumps: readonly string[];
+	/** " on <box>" of a restored machine, by the box the job made it on; empty with one box only. */
+	on: (box: string) => string;
 }) {
 	// the folder the job made (or kept the old content in), else the restore area
 	const restoredTo = text(result?.restoredTo);
@@ -124,7 +129,8 @@ function Result({
 		return (
 			<>
 				<Banner kind="success" title="The backup is restored">
-					The machine {name} is ready.
+					The machine {name} is ready
+					{on(text(result?.box) ?? draft.box ?? "local")}.
 				</Banner>
 				<div className="bk-links">
 					<NavLink
@@ -321,10 +327,6 @@ export function RestoreSheet({
 	}, [job?.state, queryClient]);
 
 	const sorted = sortedPoints(points.data ?? []);
-	const effective: RestoreDraft = {
-		...draft,
-		pointId: draft.pointId ?? sorted[0]?.pointId ?? null,
-	};
 	const update = (patch: Partial<RestoreDraft>) =>
 		setDraft((d) => ({ ...d, ...patch }));
 	const overBlock = isMachine(item) ? overBlocker(machine) : null;
@@ -338,6 +340,11 @@ export function RestoreSheet({
 		id: b.id,
 		name: b.name,
 	}));
+	const effective: RestoreDraft = {
+		...draft,
+		pointId: draft.pointId ?? sorted[0]?.pointId ?? null,
+		box: shownBox(draft.box, machine, otherBoxes),
+	};
 	const ctx: RestoreContext = {
 		points: points.data ?? [],
 		pointsPending: points.isPending,
@@ -538,6 +545,7 @@ export function RestoreSheet({
 						result={job?.result ?? null}
 						config={config.data}
 						dumps={dumpsAfterFiles(item, effective, point)}
+						on={(box) => madeOn(box, machine, otherBoxes)}
 					/>
 				)}
 			</div>

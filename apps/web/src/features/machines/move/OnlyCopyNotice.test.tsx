@@ -21,6 +21,9 @@ const mocks = vi.hoisted(() => ({
 	remove: vi.fn(),
 	power: vi.fn(),
 	get: vi.fn(),
+	restore: vi.fn(),
+	job: null as unknown,
+	added: [] as { id: string; name: string }[],
 	multi: true,
 }));
 
@@ -49,7 +52,7 @@ vi.mock("@/features/backups/queries", () => ({
 	usePoints: () => ({ data: [point()], isPending: false, isError: false }),
 	useItemConfig: () => ({ data: undefined }),
 	useItemActions: () => ({
-		restore: { mutateAsync: vi.fn(), isPending: false },
+		restore: { mutateAsync: mocks.restore, isPending: false },
 	}),
 	useRestoreChain: () => ({ data: undefined, isError: false }),
 	useChanges: () => ({ data: undefined, isPending: true, isError: false }),
@@ -58,12 +61,19 @@ vi.mock("@/features/backups/shell/BackupsFrame", () => ({
 	useBackupBlocker: () => null,
 }));
 vi.mock("@/lib/use-watch-job", () => ({
-	useWatchJob: () => ({ job: null }),
+	useWatchJob: () => ({ job: mocks.job }),
 	isJobFinal: () => false,
 }));
 vi.mock("@/features/settings/boxes/queries", () => ({
 	useBoxes: () => ({ data: undefined }),
-	addedBoxes: () => [],
+	addedBoxes: () => mocks.added,
+}));
+// the result of a restore links to the machine; there is no router here
+vi.mock("@/components/shell/nav", async (original) => ({
+	...(await original<typeof import("@/components/shell/nav")>()),
+	NavLink: (props: { href: string; children?: ReactNode }) => (
+		<a href={props.href}>{props.children}</a>
+	),
 }));
 vi.mock("@/features/access/useAccess", () => ({ useAccess: () => null }));
 vi.mock("@/lib/features", () => ({ useFeatures: () => [] }));
@@ -361,5 +371,73 @@ describe("the restore's confirm step", () => {
 		await sheet();
 		await screen.findByText(/neod could not look/);
 		expect(blocked(RESTORE)).toBe(false);
+	});
+});
+
+describe("a restore as a new machine", () => {
+	const VM = item({ kind: "machine", name: DEBIAN.name, group: "machines" });
+	const NEW = `${DEBIAN.name}-restored`;
+	const SECOND = { id: BOX, name: "neo-host-2" };
+	const open = () => show(<RestoreSheet item={VM} onClose={() => {}} />);
+	/** Clicks through to the last step. */
+	const toConfirm = async () => {
+		const user = userEvent.setup();
+		for (let i = 0; i < 4; i++) await user.click(button("Next"));
+		return user;
+	};
+	const sent = () => mocks.restore.mock.calls[0]?.[0]?.where;
+
+	beforeEach(() => {
+		mocks.restore.mockReset().mockResolvedValue({ jobId: "job-1" });
+		mocks.job = null;
+		mocks.added = [SECOND];
+		return () => {
+			mocks.job = null;
+			mocks.added = [];
+		};
+	});
+
+	it("sends the box it shows, also when the owner did not touch the field", async () => {
+		open();
+		await screen.findAllByRole("button", { name: "Next" });
+		await vi.waitFor(() => expect(mocks.get).toHaveBeenCalled());
+		const user = await toConfirm();
+		await screen.findByText("neo-host-2");
+		await user.click(button("Restore as new machine"));
+		expect(sent()).toMatchObject({ vm: "new", box: BOX });
+	});
+
+	it("shows and sends this server when the machine cannot be read", async () => {
+		mocks.get.mockRejectedValue(new Error("box away"));
+		open();
+		const user = await toConfirm();
+		await screen.findByText("This server");
+		await user.click(button("Restore as new machine"));
+		expect(sent()).toMatchObject({ vm: "new", box: "local" });
+	});
+
+	it.each([
+		["the other box", BOX, `The machine ${NEW} is ready on neo-host-2.`],
+		["this server", "local", `The machine ${NEW} is ready on this server.`],
+	])("says that it was made on %s", async (_what, box, said) => {
+		open();
+		const user = await toConfirm();
+		mocks.job = { state: "succeeded", steps: [], result: { box } };
+		await user.click(button("Restore as new machine"));
+		await vi.waitFor(() => expect(document.body.textContent).toContain(said));
+	});
+
+	it("names no box with one server only", async () => {
+		mocks.added = [];
+		mocks.get.mockResolvedValue(detailOf({ ...copy, box: "local" }));
+		open();
+		const user = await toConfirm();
+		mocks.job = { state: "succeeded", steps: [], result: { box: "local" } };
+		await user.click(button("Restore as new machine"));
+		await vi.waitFor(() =>
+			expect(document.body.textContent).toContain(
+				`The machine ${NEW} is ready.`,
+			),
+		);
 	});
 });
