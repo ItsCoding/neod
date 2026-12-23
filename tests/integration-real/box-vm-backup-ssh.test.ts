@@ -216,6 +216,7 @@ describe.skipIf(skipRealHost)(
 					"--allow-tcg",
 					"--skip-bridge",
 					"--no-tailscale",
+					"--no-docker",
 					"--role",
 					"worker",
 					"--agent-keys",
