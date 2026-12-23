@@ -668,6 +668,11 @@ describe("what a machine's backup does with its disks", () => {
 			expect(screen.queryByText(/the guest is not frozen/) === null).toBe(
 				inPlace,
 			);
+			// a running machine on a base image is copied first, which the detail cannot tell: the words leave room for it. A
+			// stopped one is not backed up at all, so nothing is said of it
+			expect(screen.queryByText(/on a base image is copied first/) !== null).toBe(
+				inPlace && state === "running",
+			);
 		},
 	);
 });
