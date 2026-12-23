@@ -190,6 +190,15 @@ describe("a time older than what is kept is not called unrecorded", () => {
 		);
 	});
 
+	it("says that of the whole span only when its end is older too", () => {
+		expect(headline(nothing, NIGHT, "UTC", NIGHT.to).line).toBe(
+			"This time is older than the 7 days neod keeps.",
+		);
+		expect(headline(nothing, NIGHT, "UTC", utc(23, 3, 15)).line).toBe(
+			"Nothing was recorded in this time.",
+		);
+	});
+
 	it("says so instead of counting the minutes, where part of the span is left", () => {
 		const half = seen(900);
 		expect(headline(half, NIGHT, "UTC", utc(23, 3, 15)).line).toBe(

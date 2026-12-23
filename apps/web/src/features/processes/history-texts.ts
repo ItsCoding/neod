@@ -130,7 +130,7 @@ export function headline(
 	if (top.recordedMinutes === 0)
 		return {
 			line:
-				span.from < keptFrom
+				span.to <= keptFrom
 					? "This time is older than the 7 days neod keeps."
 					: "Nothing was recorded in this time.",
 			when: `${x} to ${y}`,
