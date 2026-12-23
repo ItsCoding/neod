@@ -1,6 +1,11 @@
 import { randomInt } from "node:crypto";
 import { EventEmitter } from "node:events";
-import type { RemoteSession, SessionPresence, TerminalDriver } from "@neo/host";
+import {
+	isTmuxMissing,
+	type RemoteSession,
+	type SessionPresence,
+	type TerminalDriver,
+} from "@neo/host";
 import {
 	type Attachment,
 	ContainerId,
@@ -183,6 +188,11 @@ export class TerminalRegistry {
 	readonly #userFor: (target: string) => string | undefined;
 	/** Machine targets whose last listing failed: their sessions stay `running` until a listing says otherwise. */
 	readonly #unreachable = new Set<string>();
+	/**
+	 * Saved servers that answer but have lost tmux: the rows that were in it cannot be asked about. The shells neod keeps there
+	 * work, so this is said of those rows only.
+	 */
+	readonly #unanswered = new Map<string, Set<string>>();
 	/** How long the listings of a target take: the one that is still out (`since`) and the last one that is over (`took`). */
 	readonly #timing = new Map<string, { since?: number; took: number }>();
 	/** What the list last said about how the targets answer: a change of that is a change of the list. */
@@ -286,18 +296,26 @@ export class TerminalRegistry {
 	answering(target: string): TargetAnswer | undefined {
 		// a refused saved server is not asked: what is said about its sign-in stands alone
 		if (this.#serverBlocked(target)) return;
-		if (this.#unreachable.has(target))
-			return {
-				state: "silent",
-				retrySeconds:
-					(this.#serverWait.get(target)?.delay ?? RECONCILE_MS) / 1000,
-			};
+		if (this.#unreachable.has(target)) return this.#silent(target);
 		const timing = this.#timing.get(target);
 		if (!timing) return;
 		const out = timing.since === undefined ? 0 : this.#clock() - timing.since;
 		const slowest = Math.max(out, timing.took);
 		if (slowest > TARGET_SLOW_MS)
 			return { state: "slow", seconds: Math.round(slowest / 1000) };
+	}
+
+	#silent(target: string): TargetAnswer {
+		const delay = this.#serverWait.get(target)?.delay ?? RECONCILE_MS;
+		return { state: "silent", retrySeconds: delay / 1000 };
+	}
+
+	/** `answering` for one running session. */
+	#answerOf(row: SessionRow): TargetAnswer | undefined {
+		return this.#unanswered.get(row.target)?.has(row.id) &&
+			!this.#serverBlocked(row.target)
+			? this.#silent(row.target)
+			: this.answering(row.target);
 	}
 
 	list(): TerminalSession[] {
@@ -310,7 +328,7 @@ export class TerminalRegistry {
 			.map((row) => {
 				const session = toSession(row, attachments);
 				const answering =
-					row.state === "running" ? this.answering(row.target) : undefined;
+					row.state === "running" ? this.#answerOf(row) : undefined;
 				return answering ? { ...session, answering } : session;
 			});
 	}
@@ -480,9 +498,13 @@ export class TerminalRegistry {
 				(await this.#driver.targets?.().catch(() => []))?.find(
 					(t) => t.id === session.target,
 				)?.label ?? session.target;
+			// such a server does answer
+			const why = isTmuxMissing(error)
+				? `tmux was not found on ${machine}`
+				: `${machine} did not answer`;
 			throw new TerminalError(
 				"UNREACHABLE",
-				`${machine} did not answer, so the session could not be killed; it may still be running there`,
+				`${why}, so the session could not be killed; it may still be running there`,
 			);
 		}
 		this.#end(id);
@@ -851,10 +873,12 @@ export class TerminalRegistry {
 		this.#timing.set(target, { since, took });
 		let answered = false;
 		let failure: unknown;
+		let unanswered: Set<string> | undefined;
 		try {
 			const round = await this.#reconcileTarget(target, startedAt, known);
 			answered = !round.failure;
 			failure = round.failure?.error;
+			unanswered = round.unanswered;
 			return round;
 		} catch (error) {
 			failure = error;
@@ -862,14 +886,25 @@ export class TerminalRegistry {
 		} finally {
 			this.#timing.set(target, { took: this.#clock() - since });
 			// one line for the change, not for every round; never the message, which may hold what the computer said
-			if (answered) {
-				if (this.#unreachable.delete(target))
+			if (unanswered) {
+				if (!this.#unanswered.has(target))
+					this.#log(
+						`terminal target ${target} has no tmux: the sessions that were in it cannot be asked about`,
+					);
+				this.#unanswered.set(target, unanswered);
+				this.#unreachable.delete(target);
+			} else if (answered) {
+				const all = this.#unreachable.delete(target);
+				if (this.#unanswered.delete(target) || all)
 					this.#log(`terminal target ${target} answers again`);
-			} else if (!this.#unreachable.has(target)) {
-				this.#unreachable.add(target);
-				this.#log(
-					`terminal target ${target} does not answer (${kindOf(failure)})`,
-				);
+			} else {
+				this.#unanswered.delete(target);
+				if (!this.#unreachable.has(target)) {
+					this.#unreachable.add(target);
+					this.#log(
+						`terminal target ${target} does not answer (${kindOf(failure)})`,
+					);
+				}
 			}
 			// when a saved server is asked next is decided after this: it is announced then
 			if (!isServerTarget(target)) this.#announceAnswers();
@@ -879,6 +914,7 @@ export class TerminalRegistry {
 	#forgetAnswers(target: string): void {
 		this.#timing.delete(target);
 		this.#unreachable.delete(target);
+		this.#unanswered.delete(target);
 	}
 
 	/** Tells the watchers when what is said about a target changed. */
@@ -888,6 +924,8 @@ export class TerminalRegistry {
 				.sort()
 				.flatMap((target) => {
 					const answer = this.answering(target);
+					const rows = this.#unanswered.get(target);
+					if (rows) return [[target, answer, [...rows], this.#silent(target)]];
 					return answer ? [[target, answer]] : [];
 				}),
 		);
@@ -918,13 +956,18 @@ export class TerminalRegistry {
 	/**
 	 * Brings the sessions of one target in line with what it lists. A session the listing misses is asked for by name before it
 	 * ends: a listing from a stalled computer can come back short. `failure`: that question got no certain answer; the session
-	 * stays, and the target counts as not reached.
+	 * stays, and the target counts as not reached. `unanswered`: the target answers but has no tmux (a saved server); these are
+	 * the sessions that cannot be asked about.
 	 */
 	async #reconcileTarget(
 		target: string,
 		startedAt: number,
 		known: Map<string, SessionRow>,
-	): Promise<{ changed: boolean; failure?: { error: unknown } }> {
+	): Promise<{
+		changed: boolean;
+		failure?: { error: unknown };
+		unanswered?: Set<string>;
+	}> {
 		const asked = this.#ends;
 		const remote = await this.#driver.list(forDriver(target));
 		let changed = false;
@@ -936,6 +979,7 @@ export class TerminalRegistry {
 		const stillRunning = (id: string) => this.#row(id)?.state === "running";
 		let noServer = false;
 		let failure: { error: unknown } | undefined;
+		let unanswered: Set<string> | undefined;
 		for (const row of known.values()) {
 			// A session created after the target was asked is not missing.
 			if (
@@ -956,7 +1000,10 @@ export class TerminalRegistry {
 				continue;
 			}
 			// after a question without an answer nothing more is asked
-			if (failure) continue;
+			if (failure) {
+				unanswered?.add(row.id);
+				continue;
+			}
 			let answer: SessionPresence = "no-server";
 			// "no server" is the answer for every session of the target: it is not asked again
 			if (!noServer) {
@@ -964,6 +1011,7 @@ export class TerminalRegistry {
 					answer = await this.#driver.has(row.id, forDriver(target));
 				} catch (error) {
 					failure = { error };
+					if (isTmuxMissing(error)) unanswered = new Set([row.id]);
 					continue;
 				}
 			}
@@ -977,7 +1025,7 @@ export class TerminalRegistry {
 			);
 			changed = true;
 		}
-		return { changed, failure };
+		return { changed, failure, unanswered };
 	}
 
 	/** Returns whether the list changed. `asked`: how many ends there were when the target was asked. */

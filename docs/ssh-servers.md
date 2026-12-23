@@ -84,7 +84,8 @@ retrying". The same holds for this host, machines and a second box.
 neod takes tmux for missing only when the server's shell looks for the program and does not find it; a tmux that is there but
 cannot be started (a computer short of memory) counts as no answer. A server without tmux gets sessions held by neod. Sessions
 that were in tmux there before are not shown as ended for that: they stay "Not responding · retrying" and cannot be opened until
-tmux is back and the server has been tested again; "Forget…" in the row's menu takes one off the list.
+tmux is back and the server has been tested again; "Forget…" in the row's menu takes one off the list. The tag is on those
+sessions only: the shells neod holds on the same server work and do not carry it.
 
 ## What neod leaves on a server
 

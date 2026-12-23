@@ -327,6 +327,7 @@ export { createRealTailscale } from "./real/tailscale.js";
 export {
 	createRealTerminal,
 	HOST_TMUX_CONF,
+	isTmuxMissing,
 	VM_TMUX_CONF,
 } from "./real/terminal.js";
 export {

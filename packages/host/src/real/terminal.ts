@@ -153,6 +153,13 @@ class TmuxMissingError extends NeoError {
 	}
 }
 
+/**
+ * Whether a call failed because a saved server has no tmux: the server itself answers, only what was in tmux there cannot be
+ * asked about.
+ */
+export const isTmuxMissing = (error: unknown): boolean =>
+	error instanceof TmuxMissingError;
+
 /** What is left of ssh's own output when it fails before the shell starts (a server's text is data: printable, cut). */
 const failureLines = (text: string): string =>
 	text

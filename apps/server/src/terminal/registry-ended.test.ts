@@ -559,6 +559,38 @@ describe("a saved server that exits 127", () => {
 		expect(t.state(id)).toBe("ended");
 	});
 
+	test("a server that lost tmux: only the sessions that were in it count as not answering", async () => {
+		const t = serverRig();
+		const inTmux = await t.create();
+		t.server.tmux = "gone";
+		const plain = await t.create();
+		let told: (string | undefined)[] = [];
+		t.registry.events.on("change", (list) => {
+			told = list.map((session) => session.answering?.state);
+		});
+		await t.round();
+		expect(told).toEqual(["silent", undefined]);
+		expect(t.registry.get(plain)).toMatchObject({ state: "running" });
+		expect(t.registry.get(plain)?.answering).toBeUndefined();
+		// the server does answer: new sessions start there, and it is not shown as unreachable
+		expect(t.registry.unreachable().has(SERVER)).toBe(false);
+		// still asked later and later: every question is a sign-in
+		await t.round();
+		expect(t.registry.get(inTmux)?.answering).toEqual({
+			state: "silent",
+			retrySeconds: 60,
+		});
+		await expect(t.registry.kill(inTmux)).rejects.toThrow(
+			`tmux was not found on ${SERVER}, so the session could not be killed; it may still be running there`,
+		);
+		expect(t.state(inTmux)).toBe("running");
+		// tmux is back and the server was tested again
+		t.server.tmux = "there";
+		t.server.present = true;
+		await t.round();
+		expect(told).toEqual([undefined, undefined]);
+	});
+
 	test("a server without tmux keeps plain shells: they end with their shell, without a question", async () => {
 		const t = serverRig();
 		t.server.tmux = "gone";
