@@ -57,4 +57,15 @@ test("snapshot take, roll back with safety, delete", async ({
 			name: /^Delete snapshot before-rollback-\d{4}$/,
 		}),
 	).toBeVisible();
+
+	// The toast of that delete is still up: the next dialog's button is free all the same (a phone has both at the bottom).
+	// The click's short limit is the check: it ends before the toast would have gone.
+	await expect(page.getByText("Snapshot e2e-first deleted")).toBeVisible();
+	await frame
+		.getByRole("button", { name: /^Delete snapshot before-rollback-\d{4}$/ })
+		.click();
+	await dialog
+		.getByRole("button", { name: "Delete snapshot" })
+		.click({ timeout: 2_000 });
+	await expect(dialog).toHaveCount(0);
 });

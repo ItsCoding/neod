@@ -51,7 +51,10 @@ let machine: { state: string; ip: string | null } | undefined;
 beforeEach(async () => {
 	machine = { state: "running", ip: "192.168.122.41" };
 	h = stackHarness();
-	errors = [];
+	// This test's own list: a deploy's hook (the route check, the tunnel) can still run after its test has closed the
+	// database, and what it reports then must not land in the list of the test that runs by that time.
+	const own: unknown[] = [];
+	errors = own;
 	fake = await startFakeCloudflare({
 		zones: ["example.test"],
 		tokens: { [TOKEN]: {} },
@@ -89,7 +92,7 @@ beforeEach(async () => {
 		lanIp: () => "192.168.1.50",
 		tunnel: { port: 8444, ingressPort: 8091 },
 		machines: { byId: (id) => (id === MACHINE ? machine : undefined) },
-		onError: (e) => errors.push(e),
+		onError: (e) => own.push(e),
 	});
 	publishing.start();
 });

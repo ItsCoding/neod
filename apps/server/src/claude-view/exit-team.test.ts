@@ -39,18 +39,24 @@ const subagent = (id: string, ext = "jsonl") =>
 	`${OTHER_PROJECT}/${TEAM_SESSION}/subagents/agent-${id}.${ext}`;
 
 /**
- * Manual timers. The reader and the crew script are real child processes, so "settled" means: nothing in flight (`busy()` is 0) for
- * a few turns of the event loop in a row.
+ * Manual timers. The reader and the crew script are real child processes, so "settled" means: every call in flight has ended and
+ * none started for a few turns of the event loop in a row. A call is waited for itself, however long it takes: a count of turns
+ * passes while a slow machine is still running the script.
  */
-function fakeTimers(busy: () => number) {
+function fakeTimers(inflight: ReadonlySet<Promise<unknown>>) {
 	let now = 0;
 	let nextId = 1;
 	const pending = new Map<number, { at: number; fn: () => void }>();
 	const settle = async () => {
 		let quiet = 0;
-		for (let i = 0; i < 20_000 && quiet < 25; i++) {
-			await new Promise((r) => setImmediate(r));
-			quiet = busy() === 0 ? quiet + 1 : 0;
+		while (quiet < 25) {
+			if (inflight.size > 0) {
+				await Promise.allSettled(inflight);
+				quiet = 0;
+			} else {
+				await new Promise((r) => setImmediate(r));
+				quiet += 1;
+			}
 		}
 	};
 	const timers: Timers = {
@@ -147,15 +153,14 @@ async function setup(prepare?: (home: string) => void): Promise<Setup> {
 	});
 	let session = TEAM_SESSION;
 	let crewCalls = 0;
-	let inflight = 0;
-	const clock = fakeTimers(() => inflight);
-	const tracked = async <T>(work: () => Promise<T>): Promise<T> => {
-		inflight += 1;
-		try {
-			return await work();
-		} finally {
-			inflight -= 1;
-		}
+	const inflight = new Set<Promise<unknown>>();
+	const clock = fakeTimers(inflight);
+	const tracked = <T>(work: () => Promise<T>): Promise<T> => {
+		const running = work();
+		inflight.add(running);
+		const done = () => inflight.delete(running);
+		running.then(done, done);
+		return running;
 	};
 	const svc = new ClaudeViewService({
 		driver: () => ({
