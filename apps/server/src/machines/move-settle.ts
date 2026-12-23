@@ -462,7 +462,7 @@ async function letGo(
 					);
 				else await tidyFirmware(env, row);
 			} else if (await machineThere(env, env.from, row)) {
-				if ((await onlyOnTarget(env, row, { stagedOnly: true })).length > 0)
+				if (await onlyOnTarget(env, row, { stagedOnly: true }))
 					await keepStaged(
 						env,
 						row,

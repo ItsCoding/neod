@@ -662,7 +662,8 @@ async function moveMachine(
 		// without waiting for that box, and what the move made there is cleaned up when it answers. After the retire it is not certain
 		// (the machine may be defined over there): the undo asks first, and a machine that cannot be told about stays off, and says so.
 		const early = !retireStarted;
-		if (early && row.startAfter) await startOriginalNow(env, row);
+		const off =
+			early && row.startAfter ? await startOriginalNow(env, row) : null;
 		let undoFailed: string | null = null;
 		let refused = false;
 		await undoMove(env, row, { start: !early }).catch((undoError) => {
@@ -672,16 +673,18 @@ async function moveMachine(
 				`The move could not be taken back yet: ${undoFailed}. It is finished when the boxes are back (the original is kept)`,
 			);
 		});
-		if (undoFailed !== null && error instanceof NeoError) {
-			const note = refused
-				? undoFailed
-				: early
-					? `${p.name} was never taken out of ${from.label}; what the move made on ${to.label} is cleaned up when it answers`
-					: row.startAfter
-						? `${p.name} stays off: neod could not tell whether it can run on ${from.label} (${undoFailed}), and does not start it on a guess. The original is kept`
-						: `The move is not taken back yet (${undoFailed}); the original is kept`;
-			throw new NeoError(error.code, `${error.message}. ${note}`.slice(0, 500));
-		}
+		const left =
+			undoFailed === null
+				? off
+				: refused
+					? undoFailed
+					: early
+						? `${p.name} was never taken out of ${from.label}; what the move made on ${to.label} is cleaned up when it answers`
+						: row.startAfter
+							? `${p.name} stays off: neod could not tell whether it can run on ${from.label} (${undoFailed}), and does not start it on a guess. The original is kept`
+							: `The move is not taken back yet (${undoFailed}); the original is kept`;
+		if (left !== null && error instanceof NeoError)
+			throw new NeoError(error.code, `${error.message}. ${left}`.slice(0, 500));
 		throw error;
 	}
 

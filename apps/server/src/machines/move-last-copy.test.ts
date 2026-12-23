@@ -409,3 +409,128 @@ describe("going back", () => {
 		expect(rowOf().state).toBe("kept");
 	});
 });
+
+/** The first box answers, but reading its UEFI and TPM files fails (a failing disk). */
+const unreadable = () => {
+	m.srcHelper.before.read = () => {
+		throw new NeoError("INTERNAL", "input/output error");
+	};
+};
+const notes = () => m.rig.machines.originals.notes().map((n) => n.text);
+const discardStaged = () =>
+	m.dstHelper.helper.call(
+		"vm.firmware.write",
+		{ name: MV, uuid: m.uuid, step: "discard" },
+		{ signal: new AbortController().signal },
+	);
+async function settleWith(choice: "forget" | "keep-copy" | "define-original") {
+	const deps = restarted();
+	const plan = await planStuckMove(deps, { uuid: m.uuid });
+	expect(plan.choices.map((c) => c.id)).toEqual([choice]);
+	await settleStuckMove(deps, { uuid: m.uuid, choice, seen: plan.seen });
+}
+
+describe("a first box that cannot read its UEFI and TPM files", () => {
+	test("the recovery finishes a move whose copy is defined", async () => {
+		await cutBeforeCommit();
+		unreadable();
+		await recover();
+		expect(rowOf().state).toBe("kept");
+		expect(m.dstHelper.state.get(m.uuid)).toEqual(WHOLE);
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(false);
+		// what arrived is what was copied: nothing to warn about
+		expect(notes()).toEqual([]);
+	});
+
+	test("the move job itself ends well when the reading fails after the copy was staged", async () => {
+		m = await moveRig();
+		m.dstHelper.before.commit = unreadable;
+		const { jobId } = await m.move();
+		await m.rig.jobs.ended(jobId);
+		const view = m.rig.jobs.get(jobId);
+		expect(view?.state, view?.message).toBe("succeeded");
+		expect(rowOf().state).toBe("kept");
+	});
+
+	test("finishing where the target lost what was staged leaves a note that the files could not be compared", async () => {
+		await cutBeforeCommit();
+		await discardStaged();
+		unreadable();
+		await recover();
+		expect(rowOf().state).toBe("kept");
+		expect(notes()).toEqual([
+			expect.stringMatching(
+				/could not compare.*before you delete the original/,
+			),
+		]);
+	});
+
+	test("taking a move back with the copy defined is refused, and Settle keeps the copy", async () => {
+		await cutBeforeCommit();
+		undoing();
+		unreadable();
+		await expect(recover()).rejects.toThrow(/cannot read the .*TPM state/);
+		await nothingDeleted();
+		await settleWith("keep-copy");
+		expect(m.rig.machines.originals.get(m.uuid)?.state).toBe("kept");
+		expect(m.dstHelper.state.get(m.uuid)).toEqual(WHOLE);
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(false);
+	});
+
+	test("with no copy defined the original is put back switched off, and Settle ends the move and keeps the staged files", async () => {
+		await cutBeforeCommit();
+		await m.dst.retire(MV);
+		await m.rig.machines.refresh();
+		unreadable();
+		await expect(recover()).rejects.toThrow(/cannot read the .*TPM state/);
+		expect(await m.src.get(MV)).toMatchObject({ state: "stopped" });
+		await settleWith("forget");
+		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+	});
+
+	test("with no copy and nothing staged the move is taken back", async () => {
+		await cutBeforeCommit({ noFirmware: true });
+		await m.dst.retire(MV);
+		await m.rig.machines.refresh();
+		unreadable();
+		await recover();
+		await undone();
+	});
+
+	test("Settle that defines the original again keeps the staged files", async () => {
+		await cutBeforeCommit();
+		await m.dst.retire(MV);
+		await m.rig.machines.refresh();
+		unreadable();
+		await settleWith("define-original");
+		expect(await m.src.get(MV)).not.toBeNull();
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+	});
+
+	test("going back is refused and the copy keeps running", async () => {
+		await moved({ running: true });
+		unreadable();
+		const view = await goBackJob();
+		expect(view?.state).toBe("failed");
+		expect(view?.message).toMatch(/cannot go back.*cannot read/);
+		expect(await m.dst.get(MV)).toMatchObject({ state: "running" });
+		expect(rowOf().state).toBe("kept");
+	});
+
+	test("a job that cannot start the original again says that it is off", async () => {
+		m = await moveRig({ running: true });
+		m.dstHelper.before.stage = unreadable;
+		m.dstHelper.reject.push({
+			step: "stage",
+			error: new NeoError("INTERNAL", "box 2 cannot write"),
+		});
+		const { jobId } = await m.move();
+		await m.rig.jobs.ended(jobId);
+		const view = m.rig.jobs.get(jobId);
+		expect(view?.state).toBe("failed");
+		expect(view?.message).toMatch(/mv-1 is off/);
+		expect(await m.src.get(MV)).toMatchObject({ state: "stopped" });
+		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
+	});
+});

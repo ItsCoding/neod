@@ -157,7 +157,7 @@ export class MoveRecovery {
 			.map((n) => ({
 				id: `machine-move-ran:${n.uuid}`,
 				level: "warn" as const,
-				title: `${n.name} ran before its move was finished`,
+				title: `Check ${n.name} before you delete its original`,
 				detail: n.text.slice(0, 500),
 				href: "/machines",
 			}));

@@ -226,6 +226,10 @@ no such files and is taken back as usual. For a move made before neod kept that 
 cannot be told from one that lost its files, and going back is refused for it once the copy has made some. A move that is taken back
 also keeps the copy when the copy wrote to its disks since they were checked: it was started some other way, and the move stands.
 
+A first box that answers but cannot read those files (a failing disk) counts as not having them: taking the move back and going back
+are refused, and finishing the move and "Settle this move" carry on and keep what waits on the other box. When a move is finished
+and neod could not compare the two, Home says so until the original is deleted.
+
 **The UEFI and TPM state of the copy** goes through the same helper steps as a restore (stage, commit, settle, revert), and each can
 be run again where it was cut off: a commit that was cut off is finished by running it again, or put back by a revert. The move
 sends what it expects to find (what the other box held before, the original's state after) with its commit and its revert, so a
