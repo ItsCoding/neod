@@ -2,6 +2,8 @@
 // everything else in its own. Two forms: "exact" compares a search with every vector; "bit" (the small form) picks by one bit
 // per number and ranks those again with the full vectors. Settings and their reasons are in settings.mjs.
 //
+// Words: very common ones are left out of a search (`way: "plain"` keeps them), see lib/words.mjs.
+//
 // Deleting: `secure_delete` overwrites what is deleted with zeros, the FTS5 option `secure-delete` takes the words out of the
 // word index instead of only noting that they are gone, and `compact` empties the write-ahead log.
 import { mkdirSync } from "node:fs";
@@ -9,8 +11,10 @@ import { join } from "node:path";
 import Database from "better-sqlite3";
 import * as sqliteVec from "sqlite-vec";
 import { inChild } from "../lib/engine-process.mjs";
-import { ftsQuery, reciprocalRank } from "../lib/rank.mjs";
-import { HYBRID, SQLITE_VEC } from "./settings.mjs";
+import { wordCounts } from "../lib/fts.mjs";
+import { anyOf, reciprocalRank } from "../lib/rank.mjs";
+import { withoutCommon, wordsOf } from "../lib/words.mjs";
+import { HYBRID, SQLITE_VEC, WORDS } from "./settings.mjs";
 
 export const open = (dir, dims, options) =>
 	inChild(import.meta.url, dir, dims, options);
@@ -37,7 +41,7 @@ const filterOf = (filter = {}, table = "") => {
 	};
 };
 
-export const openHere = (dir, dims, { form = "exact" } = {}) => {
+export const openHere = (dir, dims, { form = "exact", prune = WORDS } = {}) => {
 	const bit = form === "bit";
 	mkdirSync(dir, { recursive: true });
 	const db = new Database(join(dir, "index.db"));
@@ -84,6 +88,9 @@ export const openHere = (dir, dims, { form = "exact" } = {}) => {
 		}
 	});
 
+	const counts = wordCounts(db);
+	let total = db.prepare("select count(*) from pieces").pluck().get();
+
 	// One prepared statement per shape of filter.
 	const statements = new Map();
 	const statement = (sql) => {
@@ -116,8 +123,10 @@ export const openHere = (dir, dims, { form = "exact" } = {}) => {
 		}));
 	};
 
-	const searchText = (text, k, filter) => {
-		const query = ftsQuery(text);
+	const searchText = (text, k, filter, { way = "pruned" } = {}) => {
+		let words = wordsOf(text);
+		if (way !== "plain") words = withoutCommon(words, counts.df, total, prune);
+		const query = anyOf(words);
 		if (!query) return [];
 		const { sql, values } = filterOf(filter, "p.");
 		const joined = sql ? " join pieces p on p.id = words.rowid" : "";
@@ -127,11 +136,30 @@ export const openHere = (dir, dims, { form = "exact" } = {}) => {
 		).all(query, ...values, k);
 	};
 
+	const remove = db.transaction((project) => {
+		const unword = db.prepare(
+			"insert into words(words, rowid, text) values ('delete', ?, ?)",
+		);
+		const unvector = db.prepare("delete from vectors where id = ?");
+		const rows = db
+			.prepare("select id, text from pieces where project = ?")
+			.all(project);
+		for (const { id, text } of rows) {
+			unword.run(id, text);
+			unvector.run(BigInt(id));
+		}
+		db.prepare("delete from pieces where project = ?").run(project);
+	});
+
 	const count = (table) =>
 		db.prepare(`select count(*) from ${table}`).pluck().get();
 
 	return {
-		insert,
+		insert(rows) {
+			insert(rows);
+			total += rows.length;
+			counts.changed(rows.length, total);
+		},
 		buildIndex() {
 			db.exec("insert into words(words) values('optimize')");
 			db.pragma("wal_checkpoint(TRUNCATE)");
@@ -143,28 +171,19 @@ export const openHere = (dir, dims, { form = "exact" } = {}) => {
 		},
 		searchVector,
 		searchText,
-		searchHybrid(text, vector, k, filter) {
+		searchHybrid(text, vector, k, filter, options) {
 			const depth = Math.max(k, HYBRID.candidates);
 			const rankings = [
 				searchVector(vector, depth, filter),
-				searchText(text, depth, filter),
+				searchText(text, depth, filter, options),
 			].map((hits) => hits.map((hit) => hit.id));
 			return reciprocalRank(rankings, HYBRID.rrfK).slice(0, k);
 		},
-		deleteProject: db.transaction((project) => {
-			const unword = db.prepare(
-				"insert into words(words, rowid, text) values ('delete', ?, ?)",
-			);
-			const unvector = db.prepare("delete from vectors where id = ?");
-			const rows = db
-				.prepare("select id, text from pieces where project = ?")
-				.all(project);
-			for (const { id, text } of rows) {
-				unword.run(id, text);
-				unvector.run(BigInt(id));
-			}
-			db.prepare("delete from pieces where project = ?").run(project);
-		}),
+		deleteProject(project) {
+			remove(project);
+			total = count("pieces");
+			counts.clear();
+		},
 		compact() {
 			db.pragma("wal_checkpoint(TRUNCATE)");
 		},
@@ -180,6 +199,7 @@ export const openHere = (dir, dims, { form = "exact" } = {}) => {
 			return {
 				rows: count("pieces"),
 				form,
+				wordWays: ["plain"],
 				...db
 					.prepare(
 						"select sqlite_version() as sqlite, vec_version() as sqliteVec",

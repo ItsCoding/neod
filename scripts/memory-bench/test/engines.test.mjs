@@ -251,3 +251,47 @@ for (const [name, openIn] of Object.entries(ENGINES)) {
 		});
 	});
 }
+
+// The engines whose words are FTS5's: very common words are left out, and the untouched way stays.
+const FTS5 = {
+	"sqlite-vec": (dir, options) => openSqliteVec(dir, DIMS, options),
+};
+
+describe("leaving out very common words", () => {
+	// "common" is in every one of the 500 pieces.
+	const prune = { share: 0.5, minDocs: 0 };
+	for (const [name, openIn] of Object.entries(FTS5))
+		test(name, async () => {
+			const dir = mkdtempSync(join(tmpdir(), "engine-words-"));
+			const engine = await openIn(dir, { prune });
+			try {
+				await engine.insert(pieces());
+				await engine.buildIndex();
+				const text = "common unique123word";
+				assert.deepEqual(ids(await engine.searchText(text, 10)), [123]);
+				const plain = await engine.searchText(text, 10, undefined, {
+					way: "plain",
+				});
+				assert.equal(plain.length, 10);
+				assert.equal(plain[0].id, 123);
+				// Alone, it is searched: something is better than nothing.
+				assert.equal((await engine.searchText("common", 10)).length, 10);
+				assert.deepEqual(await engine.searchText("nowhereword", 10), []);
+				assert.equal(
+					(await engine.searchHybrid(text, vectorOf(40), 10)).length,
+					10,
+				);
+				assert.ok((await engine.info()).wordWays.includes("plain"));
+				// Counts follow the pieces: without its project, a word is found nowhere.
+				assert.equal(
+					(await engine.searchText("harbours57 common", 10))[0].id,
+					57,
+				);
+				await engine.deleteProject("gone");
+				assert.deepEqual(await engine.searchText("harbours57", 10), []);
+			} finally {
+				await engine.close();
+				rmSync(dir, { recursive: true, force: true });
+			}
+		});
+});

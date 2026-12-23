@@ -75,3 +75,9 @@ export const SQLITE_VEC = {
 	maxK: 4096,
 	tokenize: "unicode61 remove_diacritics 2",
 };
+
+/**
+ * The word search of the three SQLite engines: a word of more than `share` of the pieces (and of more than `minDocs`) is
+ * left out of the OR query, see `withoutCommon` in lib/words.mjs. `way: "plain"` searches all words, to compare.
+ */
+export const WORDS = { share: 0.1, minDocs: 1000 };
