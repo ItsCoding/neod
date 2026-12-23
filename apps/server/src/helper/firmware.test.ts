@@ -696,6 +696,289 @@ describe("state a guest wrote is never replaced, and two steps never interleave 
 	});
 });
 
+describe("a step cut off between any two file operations is finished by running it again (fix round 4, N-1)", () => {
+	const DIED = new Error("the helper process died");
+	const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+	const NV = `${NAME}_VARS.qcow2`;
+	const TAG = `-${UUID}`;
+	/** The machine as it is: NVRAM, a TPM state and a volatile state the backup does not have. */
+	const OLD: Record<string, string> = {
+		nvram: "NVRAM-OLD",
+		"tpm2-00.permall": "TPM-OLD",
+		"tpm2-00.volatilestate": "STALE",
+	};
+	/** The backup: NVRAM, the TPM state, and a TPM file the machine does not have. */
+	const NEW: Record<string, string> = {
+		nvram: "NVRAM-NEW",
+		"tpm2-00.permall": "TPM-NEW",
+		"tpm2-01.brandnew": "ONLY-IN-THE-BACKUP",
+	};
+	const fingerprint = (state: Record<string, string>) =>
+		Object.fromEntries(
+			Object.entries(state).map(([k, v]) => [
+				k === "nvram" ? "nvram" : `tpm/${k}`,
+				sha(v),
+			]),
+		);
+	const before = fingerprint(OLD);
+	const after = fingerprint(NEW);
+	/** Where a file of the machine is: `nvram/<file>` or `tpm/<file>`, with a helper suffix. */
+	const at = (key: string, suffix = "") =>
+		key === "nvram"
+			? `nvram/${NV}${suffix}${suffix ? TAG : ""}`
+			: `tpm/${key}${suffix}`;
+	/** Every file of the machine and every helper file beside it, by content. */
+	const files = (): Record<string, string> => {
+		const out: Record<string, string> = {};
+		for (const e of readdirSync(join(root, "nvram")))
+			out[`nvram/${e}`] = readFileSync(join(root, "nvram", e), "utf8");
+		if (existsSync(tpmDir()))
+			for (const e of readdirSync(tpmDir()))
+				out[`tpm/${e}`] = readFileSync(join(tpmDir(), e), "utf8");
+		return out;
+	};
+	/** Exactly this state live, and no helper file left. */
+	const only = (state: Record<string, string>) =>
+		Object.fromEntries(Object.entries(state).map(([k, v]) => [at(k), v]));
+	/** The backup's state live, and the old one kept beside it. */
+	const KEPT = {
+		...only(NEW),
+		[at("nvram", ".neo-prev")]: OLD.nvram,
+		[at("tpm2-00.permall", ".neo-prev")]: OLD["tpm2-00.permall"],
+		[at("tpm2-00.volatilestate", ".neo-prev")]: OLD["tpm2-00.volatilestate"],
+		[at("tpm2-01.brandnew", ".neo-none")]: "",
+	};
+	const seed = () => {
+		rmSync(join(root, "nvram"), { recursive: true, force: true });
+		rmSync(join(root, "swtpm", UUID), { recursive: true, force: true });
+		mkdirSync(join(root, "nvram"));
+		mkdirSync(tpmDir(), { recursive: true });
+		for (const [k, v] of Object.entries(OLD))
+			writeFileSync(join(root, at(k).replace(/^tpm/, `swtpm/${UUID}/tpm2`)), v);
+	};
+	const write = (step: string, extra: object = {}) =>
+		call("vm.firmware.write", { name: NAME, uuid: UUID, step, ...extra });
+	const stage = () =>
+		write("stage", {
+			nvram: b64(NEW.nvram as string),
+			tpm: ["tpm2-00.permall", "tpm2-01.brandnew"].map((name) => ({
+				name,
+				data: b64(NEW[name] as string),
+			})),
+		});
+
+	/**
+	 * A helper process that dies at its `nth` file operation: that one and every later one never happen, and nothing of its own
+	 * clean-up runs (as when the box loses power). Every point but the opening of the folders counts.
+	 */
+	const dying = (nth: number) => {
+		let seen = 0;
+		let dead = false;
+		const ops = handlers(
+			deps({
+				hook: (point) => {
+					if (point === "opened") return;
+					if (dead) throw DIED;
+					seen += 1;
+					if (seen === nth) {
+						dead = true;
+						throw DIED;
+					}
+				},
+			}),
+		);
+		return {
+			run: (step: string, extra: object = {}) =>
+				runOp(ops as never, "vm.firmware.write", {
+					name: NAME,
+					uuid: UUID,
+					step,
+					...extra,
+				}),
+			died: () => dead,
+		};
+	};
+
+	/**
+	 * Runs `step` on a helper that dies at its 1st, 2nd, ... file operation until one run gets through; after each cut, `then` (a fresh
+	 * helper, as after the restart) must end in the right state. Returns how many cut points there were.
+	 */
+	async function everyCut(
+		prepare: () => Promise<void>,
+		step: string,
+		extra: object,
+		then: (nth: number) => Promise<void>,
+	): Promise<number> {
+		for (let nth = 1; nth < 50; nth++) {
+			seed();
+			await prepare();
+			const helper = dying(nth);
+			const ran = await helper.run(step, extra).then(
+				() => true,
+				() => false,
+			);
+			if (!helper.died()) {
+				expect(ran).toBe(true);
+				return nth - 1;
+			}
+			await then(nth);
+		}
+		throw new Error("no end");
+	}
+
+	/** At every cut: each file's old content is live or kept, its new content live or staged. A live file is never just gone. */
+	const nothingLost = (nth: number, staged: boolean) => {
+		const f = files();
+		for (const [k, v] of Object.entries(OLD))
+			expect(
+				f[at(k)] === v || f[at(k, ".neo-prev")] === v,
+				`cut ${nth}: the old ${k}`,
+			).toBe(true);
+		if (staged)
+			for (const [k, v] of Object.entries(NEW))
+				expect(
+					f[at(k)] === v || f[at(k, ".neo-new")] === v,
+					`cut ${nth}: the new ${k}`,
+				).toBe(true);
+	};
+
+	test("a kept commit cut off anywhere: run again it ends kept, and the revert after it gives back the old state exactly", async () => {
+		const cuts = await everyCut(
+			stage,
+			"commit",
+			{ keep: true, expect: before },
+			async (nth) => {
+				nothingLost(nth, true);
+				await write("commit", { keep: true, expect: before });
+				expect(files(), `cut ${nth}`).toEqual(KEPT);
+				await write("revert", { expect: after });
+				expect(files(), `cut ${nth}`).toEqual(only(OLD));
+			},
+		);
+		// 1 TPM file set aside, 2 swaps, a marker (unlink + create) and its swap
+		expect(cuts).toBe(8);
+	});
+
+	test("a kept commit cut off anywhere: the undo's revert (expect: after) gives back the old state, never 'has changed since'", async () => {
+		const cuts = await everyCut(
+			stage,
+			"commit",
+			{ keep: true, expect: before },
+			async (nth) => {
+				await write("revert", { expect: after });
+				expect(files(), `cut ${nth}`).toEqual(only(OLD));
+			},
+		);
+		expect(cuts).toBe(8);
+	});
+
+	test("a revert cut off anywhere: run again it gives back the old state exactly", async () => {
+		const cuts = await everyCut(
+			async () => {
+				await stage();
+				await write("commit", { keep: true, expect: before });
+			},
+			"revert",
+			{ expect: after },
+			async (nth) => {
+				nothingLost(nth, false);
+				await write("revert", { expect: after });
+				expect(files(), `cut ${nth}`).toEqual(only(OLD));
+				// a commit never takes a cut revert for its own: nothing is staged any more
+				await expect(write("commit", { keep: true })).rejects.toThrow(
+					/Nothing is staged/,
+				);
+			},
+		);
+		// 3 files put back, the file the commit made removed with its marker
+		expect(cuts).toBe(5);
+	});
+
+	test("a commit without keep (a new machine) cut off anywhere: run again, and settled, the backup's state is live and nothing is left", async () => {
+		const cuts = await everyCut(stage, "commit", {}, async (nth) => {
+			await write("commit").catch((error: Error) => {
+				expect(error.message, `cut ${nth}`).toMatch(/Nothing is staged/);
+			});
+			await write("settle");
+			expect(files(), `cut ${nth}`).toEqual(only(NEW));
+		});
+		// the 8 of a kept commit, then the 4 kept files deleted
+		expect(cuts).toBe(12);
+	});
+
+	test("settle, discard and stage cut off anywhere: run again they end where they would have", async () => {
+		const settled = await everyCut(
+			async () => {
+				await stage();
+				await write("commit", { keep: true, expect: before });
+			},
+			"settle",
+			{},
+			async (nth) => {
+				await write("settle");
+				expect(files(), `cut ${nth}`).toEqual(only(NEW));
+			},
+		);
+		expect(settled).toBe(4);
+		const discarded = await everyCut(stage, "discard", {}, async (nth) => {
+			await write("discard");
+			expect(files(), `cut ${nth}`).toEqual(only(OLD));
+		});
+		expect(discarded).toBe(3);
+		const staged = await everyCut(
+			async () => {},
+			"stage",
+			{
+				nvram: b64(NEW.nvram as string),
+				tpm: ["tpm2-00.permall", "tpm2-01.brandnew"].map((name) => ({
+					name,
+					data: b64(NEW[name] as string),
+				})),
+			},
+			async (nth) => {
+				expect(files(), `cut ${nth}: live files untouched`).toMatchObject(
+					only(OLD),
+				);
+				await stage();
+				await write("commit", { keep: true, expect: before });
+				expect(files(), `cut ${nth}`).toEqual(KEPT);
+			},
+		);
+		// each of the 3 files: the leftover removed, then made
+		expect(staged).toBe(6);
+	});
+
+	test("a file set aside by a cut commit that has a live file again (a machine started in between) is not replaced", async () => {
+		seed();
+		await stage();
+		// the commit was cut right after the NVRAM was set aside; libvirt then made a fresh NVRAM for a start
+		const helper = dying(3);
+		await helper.run("commit", { keep: true, expect: before }).catch(() => {});
+		expect(files()[at("nvram")]).toBeUndefined();
+		writeFileSync(join(root, "nvram", NV), "FRESH-NVRAM-OF-A-START");
+		await expect(
+			write("commit", { keep: true, expect: before }),
+		).rejects.toThrow(/has changed since/);
+		expect(files()[at("nvram")]).toBe("FRESH-NVRAM-OF-A-START");
+		// the undo also leaves what the guest wrote: the revert refuses on it
+		await expect(write("revert", { expect: after })).rejects.toThrow(
+			/has changed since/,
+		);
+		expect(files()[at("nvram")]).toBe("FRESH-NVRAM-OF-A-START");
+	});
+
+	test("the TPM of a machine whose name ends like another's does not count as running (m-E)", async () => {
+		seed();
+		await stage();
+		writeFileSync(join(root, "run", "swtpm", `7-x-${NAME}-swtpm.pid`), "1");
+		writeFileSync(join(root, "run", "swtpm", `8-${NAME}-x-swtpm.sock`), "");
+		await write("commit", { keep: true, expect: before });
+		expect(files()).toEqual(KEPT);
+		writeFileSync(join(root, "run", "swtpm", `9-${NAME}-swtpm.sock`), "");
+		await expect(write("revert")).rejects.toThrow(/TPM is running/);
+	});
+});
+
 describe("confinement of the folders (I-1)", () => {
 	const write = (step: string, extra: object = {}) =>
 		call("vm.firmware.write", { name: NAME, uuid: UUID, step, ...extra });
