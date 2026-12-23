@@ -164,6 +164,20 @@ describe("the offer of the other windows", () => {
 		expect(offer()).toBeNull();
 	});
 
+	it("lets the desktop keys through after a window was placed by keys", () => {
+		const { key } = setup();
+		key("ArrowLeft", { altKey: true, shiftKey: true });
+		const focused = document.activeElement as Element;
+		expect(focused.closest(".wm-assist")).not.toBeNull();
+		fireEvent.keyDown(focused, {
+			code: "ArrowUp",
+			key: "ArrowUp",
+			altKey: true,
+		});
+		expect(screen.getByRole("dialog", { name: "All desktops" })).toBeTruthy();
+		expect(offer()).toBeNull();
+	});
+
 	it("is not made when its switch or snapping is off", () => {
 		const { controller, key, win } = setup();
 		act(() => controller.options.set({ bar: true, offer: false }));
@@ -229,6 +243,31 @@ describe("dragging", () => {
 });
 
 describe("the shared border", () => {
+	it("ends its drag when the line leaves the screen under the pointer", () => {
+		const { controller, key, win } = setup();
+		key("ArrowLeft", { altKey: true, shiftKey: true });
+		fireEvent.click(
+			within(offer() as HTMLElement).getByRole("button", { name: /Counter/ }),
+		);
+		const line = screen.getByRole("separator", { name: /^Border between/ });
+		fireEvent.pointerDown(line, { button: 0, pointerId: 1, clientX: 600 });
+		expect(controller.drag.get().dragging).toBe(true);
+		act(() => controller.forceClose(win("counter").id));
+		expect(controller.drag.get().dragging).toBe(false);
+		// No listener left that would swallow the next Escape.
+		expect(fireEvent.keyDown(document.body, { key: "Escape" })).toBe(true);
+	});
+
+	it("ends a window's drag when that window closes under the pointer", () => {
+		const { controller, win, drag } = setup();
+		drag("Long list", 400, 340);
+		act(() => controller.forceClose(win("list").id));
+		act(() => {
+			fireEvent.pointerUp(document.body, { pointerId: 1 });
+		});
+		expect(controller.drag.get().dragging).toBe(false);
+	});
+
 	it("moves both neighbours with the arrow keys", () => {
 		const { key, win } = setup();
 		const chord = { altKey: true, shiftKey: true };

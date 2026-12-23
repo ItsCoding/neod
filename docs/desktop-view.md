@@ -26,6 +26,8 @@ arranging windows (snapping and several desktops) and the parts that need the ga
 
 Up to eight desktops, switched at the end of the Dock. With one desktop only the grid button (*All desktops*) shows there;
 add a second one in that overview.
+When the Dock runs out of room (many desktops or minimised windows, a small screen) its icons get smaller; the desktop
+numbers stay on screen.
 
 - **Switch:** click a desktop's number, or use Option/Alt with the left and right arrows. A click on a Dock icon whose
   windows are all elsewhere goes to them.
@@ -42,6 +44,7 @@ add a second one in that overview.
 
 - Option/Alt with the arrows does what it did before in a text field, a terminal, a menu, a dialog and the notes tree
   (word jump, reordering).
+- While something is being dragged, or a window fills the screen, the keys that change the desktop do nothing.
 - Keys typed into an embedded web app never reach neod. Click the menu bar or the Dock first.
 - On Windows and Linux, Alt+Left and Alt+Right are the browser's Back and Forward. With two or more desktops neod takes
   them (also at the first and last desktop); with one desktop they stay the browser's.

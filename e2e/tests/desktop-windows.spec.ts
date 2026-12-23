@@ -213,3 +213,165 @@ test("a message over the Dock does not stop a drop on a desktop's number", async
 	await dragTo(page, settings.getByRole("toolbar").first(), desk(page, 8));
 	await expect(desk(page, 8)).toHaveAccessibleName(/Settings/);
 });
+
+/** Eight desktops through the overview. */
+async function eightDesktops(page: Page) {
+	await dock(page).getByRole("button", { name: "All desktops" }).click();
+	const overview = page.getByRole("dialog", { name: "All desktops" });
+	for (let i = 0; i < 7; i++)
+		await overview.getByRole("button", { name: "New desktop" }).click();
+	await overview.getByRole("button", { name: "Done" }).click();
+	await expect(overview).toHaveCount(0);
+}
+
+/** Every desktop number and "All desktops" lies inside the screen. */
+async function switcherOnScreen(page: Page) {
+	const viewport = page.viewportSize() as { width: number; height: number };
+	const buttons = [
+		...(await dock(page).locator("[data-desk-drop]").all()),
+		dock(page).getByRole("button", { name: "All desktops" }),
+	];
+	expect(buttons).toHaveLength(9);
+	for (const button of buttons) {
+		const b = await box(button);
+		expect(b.x).toBeGreaterThanOrEqual(0);
+		expect(b.y).toBeGreaterThanOrEqual(0);
+		expect(b.x + b.width).toBeLessThanOrEqual(viewport.width);
+		expect(b.y + b.height).toBeLessThanOrEqual(viewport.height);
+		expect(Math.min(b.width, b.height)).toBeGreaterThanOrEqual(16);
+	}
+}
+
+test("with eight desktops the whole switcher is on screen in a side Dock, and takes a drop", async ({
+	page,
+	server,
+}) => {
+	const { settings } = await openTwo(page, server);
+	await page.goto("/settings/appearance");
+	await appWin(page, "settings")
+		.getByRole("group", { name: "Dock position" })
+		.getByRole("button", { name: "Left" })
+		.click();
+	await expect(page.locator(".wm-dock-left")).toBeVisible();
+	await page.setViewportSize({ width: 1280, height: 720 });
+	await eightDesktops(page);
+	await switcherOnScreen(page);
+	await dragTo(page, settings.getByRole("toolbar").first(), desk(page, 8));
+	await expect(desk(page, 8)).toHaveAccessibleName(/Settings/);
+});
+
+test("with many minimised windows the whole switcher stays on screen in a bottom Dock", async ({
+	page,
+	server,
+}) => {
+	await page.setViewportSize({ width: 1280, height: 720 });
+	await firstRunSetup(page, server);
+	await page.goto("/desktop");
+	await expect(dock(page)).toBeVisible();
+	await page.evaluate(() => {
+		const windows = Array.from({ length: 24 }, (_, i) => ({
+			app: "terminal",
+			key: `terminal:w${i}`,
+			href: `/terminal?instance=w${i}`,
+			svc: null,
+			title: `Terminal ${i}`,
+			bounds: { x: 40, y: 40, w: 600, h: 400 },
+			state: "minimized",
+			desk: 0,
+		}));
+		// The page writes its own layout on the way out: put ours in place after that.
+		window.addEventListener("pagehide", () =>
+			localStorage.setItem(
+				"neo-desktop:v2",
+				JSON.stringify({ v: 2, windows, desks: 8, desk: 0 }),
+			),
+		);
+	});
+	await page.reload();
+	await expect(dock(page).locator(".dk.min")).toHaveCount(24);
+	await switcherOnScreen(page);
+});
+
+test("after a click on a desktop's number the keyboard is in the window that looks focused", async ({
+	page,
+	server,
+}) => {
+	await openTwo(page, server);
+	await dock(page).getByRole("button", { name: "All desktops" }).click();
+	const overview = page.getByRole("dialog", { name: "All desktops" });
+	await overview.getByRole("button", { name: "New desktop" }).click();
+	// A click on empty space leaves Escape working.
+	await overview.getByRole("heading", { name: "All desktops" }).click();
+	await page.keyboard.press("Escape");
+	await expect(overview).toHaveCount(0);
+	await dockIcon(page, "Settings").click({ button: "right" });
+	await page.getByRole("menuitem", { name: "Move to Desktop 2" }).click();
+	await desk(page, 2).click();
+	const settings = appWin(page, "settings");
+	await expect
+		.poll(() => settings.evaluate((el) => el.contains(document.activeElement)))
+		.toBe(true);
+});
+
+test("a terminal on another desktop can be typed into as soon as its number is clicked", async ({
+	page,
+	server,
+}) => {
+	await openTwo(page, server);
+	await dockIcon(page, "Terminal").click();
+	const terminal = appWin(page, "terminal");
+	await terminal
+		.getByRole("link", { name: /New session/ })
+		.first()
+		.click();
+	await page.getByLabel("Session name").fill("work");
+	await page.getByRole("button", { name: "Create session" }).click();
+	await expect(terminal.locator(".trm-status")).toContainText("Controller");
+	await dock(page).getByRole("button", { name: "All desktops" }).click();
+	const overview = page.getByRole("dialog", { name: "All desktops" });
+	await overview.getByRole("button", { name: "New desktop" }).click();
+	await overview.getByRole("button", { name: "Done" }).click();
+	await terminal.getByRole("button", { name: "Window menu" }).click();
+	await page.getByRole("menuitem", { name: "Move to Desktop 2" }).click();
+	// After a reload the terminal has never had the keyboard: it is out of sight from the start.
+	await expect
+		.poll(() =>
+			page.evaluate(() => localStorage.getItem("neo-desktop:v2") ?? ""),
+		)
+		.toMatch(/"desks":2/);
+	await page.reload();
+	await expect(terminal.locator(".trm-status")).toContainText("Controller");
+	await desk(page, 2).click();
+	await page.keyboard.type("echo there");
+	await page.keyboard.press("Enter");
+	await expect(
+		terminal.locator(".xterm-rows > div").filter({ hasText: /^there\s*$/ }),
+	).toHaveCount(1);
+	// Not one letter acted as a desktop shortcut.
+	await expect(page.locator("section.wm-win")).toHaveCount(3);
+});
+
+// The Dock shows itself while a window is carried; it stands 10 px off the edge, so the 8 px snap strip stays free.
+test("a hiding Dock that shows itself during a drag leaves the bottom edge to snapping", async ({
+	page,
+	server,
+}) => {
+	await page.setViewportSize({ width: 1720, height: 1000 });
+	const { settings } = await openTwo(page, server);
+	await page.goto("/settings/appearance");
+	await settings
+		.getByRole("switch", { name: "Hide the Dock automatically" })
+		.press("Space");
+	await expect(dock(page)).toHaveAttribute("data-autohide", "true");
+	const bar = await box(settings.getByRole("toolbar").first());
+	await page.mouse.move(bar.x + bar.width * 0.62, bar.y + 10);
+	await page.mouse.down();
+	await page.mouse.move(860, 994, { steps: 8 });
+	await expect(dock(page)).toHaveAttribute("data-drag", "true");
+	await expect(page.getByTestId("snap-preview")).toBeVisible();
+	await page.mouse.up();
+	// The middle third.
+	await expect
+		.poll(async () => (await box(settings)).x)
+		.toBeCloseTo(1720 / 3, -1);
+});

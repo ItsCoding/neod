@@ -395,6 +395,10 @@ describe("all desktops", () => {
 		};
 		drag(open.getByRole("button", { name: "Desktop 2" }));
 		expect(win("list").desk).toBe(2);
+		// The miniature was made anew; it has the focus, so the keys go on working.
+		expect(document.activeElement?.getAttribute("data-win")).toBe(
+			win("list").id,
+		);
 		expect(overview()).not.toBeNull();
 		drag(open.getByRole("button", { name: "New desktop" }));
 		expect([state().desks.length, win("list").desk]).toEqual([3, 3]);
@@ -411,5 +415,91 @@ describe("all desktops", () => {
 		);
 		expect(overview()).toBeNull();
 		expect(state().desk).toBe(2);
+	});
+});
+
+describe("the keyboard after a switch", () => {
+	/** A click as the browsers make it: the button has the focus; `detail` 0 is Enter or Space. */
+	const click = (button: HTMLElement, detail: number) => {
+		act(() => button.focus());
+		fireEvent.click(button, { detail });
+	};
+
+	it("goes with a mouse click to the window that looks focused, to its terminal if it has one", async () => {
+		const { desk, dock, move, frame } = setup();
+		move("counter", 2);
+		const terminal = document.createElement("textarea");
+		terminal.className = "xterm-helper-textarea";
+		frame("counter").querySelector(".wm-body")?.append(terminal);
+		click(desk(2), 1);
+		expect(document.activeElement).toBe(terminal);
+		click(desk(1), 1);
+		expect(frame("list").contains(document.activeElement)).toBe(true);
+		// The overview opened and left with the mouse gives it back to the window too.
+		click(dock().getByRole("button", { name: "All desktops" }), 1);
+		fireEvent.click(screen.getByRole("button", { name: "Done" }));
+		await act(async () => {});
+		expect(frame("list").contains(document.activeElement)).toBe(true);
+	});
+
+	it("stays on the switcher for someone who uses the keys, and no letter acts from there", () => {
+		const { desk, move } = setup();
+		move("counter", 2);
+		click(desk(2), 0);
+		expect(document.activeElement).toBe(desk(2));
+		expect(fireEvent.keyDown(desk(2), { key: "/", code: "Slash" })).toBe(true);
+		fireEvent.keyDown(desk(2), { key: "g", code: "KeyG" });
+		expect(fireEvent.keyDown(desk(2), { key: "n", code: "KeyN" })).toBe(true);
+	});
+});
+
+describe("desktop keys while the desktop must not change", () => {
+	afterEach(() => Reflect.deleteProperty(document, "fullscreenElement"));
+
+	it("are taken and do nothing while something is carried, and in full screen", () => {
+		const { key, state, controller } = setup();
+		const held = () => {
+			expect(key("ArrowRight").defaultPrevented).toBe(true);
+			key("ArrowUp");
+			expect(screen.queryByRole("dialog", { name: "All desktops" })).toBeNull();
+			expect(state().desk).toBe(1);
+		};
+		act(() => controller.drag.set({ dragging: true, snap: null }));
+		held();
+		act(() => controller.drag.set({ dragging: false, snap: null }));
+		Object.defineProperty(document, "fullscreenElement", {
+			configurable: true,
+			value: document.body,
+		});
+		held();
+		Reflect.deleteProperty(document, "fullscreenElement");
+		key("ArrowRight");
+		expect(state().desk).toBe(2);
+	});
+
+	it("do not send the browser Back during a drag with one desktop either", () => {
+		const { key, controller } = setup({ desks: 1 });
+		act(() => controller.drag.set({ dragging: true, snap: null }));
+		expect(key("ArrowLeft").defaultPrevented).toBe(true);
+	});
+});
+
+describe("Escape in all desktops", () => {
+	it("goes back after a click beside the buttons, and the windows behind do not hear it", () => {
+		const { key } = setup();
+		key("ArrowUp");
+		// The focus does not leave on a press beside the buttons.
+		expect(
+			fireEvent.mouseDown(
+				screen.getByRole("heading", { name: "All desktops" }),
+			),
+		).toBe(false);
+		const behind = vi.fn();
+		document.addEventListener("keydown", behind, true);
+		act(() => (document.activeElement as HTMLElement).blur());
+		fireEvent.keyDown(document.body, { key: "Escape" });
+		document.removeEventListener("keydown", behind, true);
+		expect(screen.queryByRole("dialog", { name: "All desktops" })).toBeNull();
+		expect(behind).not.toHaveBeenCalled();
 	});
 });

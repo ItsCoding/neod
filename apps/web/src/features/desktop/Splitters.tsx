@@ -1,4 +1,10 @@
-import { type KeyboardEvent, type PointerEvent, useRef, useState } from "react";
+import {
+	type KeyboardEvent,
+	type PointerEvent,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import { type Border, bordersOf, moveBorder, type Snapped } from "./borders";
 import { useController, useWindowTitles } from "./context";
 import { placeRect } from "./layouts";
@@ -35,11 +41,22 @@ export function Splitters() {
 	const borders = bordersOf(windows);
 	const [active, setActive] = useState<string | null>(null);
 	const pending = useRef<Record<WinId, Place> | null>(null);
+	/** Ends the drag that is on, from outside its own events. */
+	const abort = useRef<(() => void) | null>(null);
 	const { area } = state;
 	const total = (border: Border) => (border.axis === "v" ? area.w : area.h);
 	const start = (border: Border) => (border.axis === "v" ? area.x : area.y);
 	const keyOf = (border: Border) =>
 		`${border.axis}:${border.before.join()}|${border.after.join()}`;
+
+	// The line can leave the screen mid-drag (a neighbour closed itself, another desktop is shown): its own events never
+	// come then.
+	const gone =
+		active !== null && !borders.some((border) => keyOf(border) === active);
+	useEffect(() => {
+		if (gone) abort.current?.();
+	}, [gone]);
+	useEffect(() => () => abort.current?.(), []);
 
 	function drag(event: PointerEvent<HTMLDivElement>, border: Border) {
 		if (event.button !== 0) return;
@@ -80,6 +97,7 @@ export function Splitters() {
 				`${start(border) + Math.floor(next.at * total(border))}px`;
 		};
 		const end = (cancel: boolean) => {
+			abort.current = null;
 			line.removeEventListener("pointermove", move);
 			line.removeEventListener("pointerup", up);
 			line.removeEventListener("pointercancel", cancelled);
@@ -109,6 +127,7 @@ export function Splitters() {
 			key.stopPropagation();
 			end(true);
 		};
+		abort.current = () => end(true);
 		line.addEventListener("pointermove", move);
 		line.addEventListener("pointerup", up);
 		line.addEventListener("pointercancel", cancelled);

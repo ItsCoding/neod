@@ -52,3 +52,12 @@ export function arrowFocus(
 	best?.focus();
 	return true;
 }
+
+/** A window frame hears this and takes the keyboard, as it does when it becomes the focused one. */
+export const FOCUS_EVENT = "wm:focus";
+
+export function focusWindow(id: string) {
+	document
+		.querySelector(`[data-wm-id="${id}"]`)
+		?.dispatchEvent(new Event(FOCUS_EVENT));
+}

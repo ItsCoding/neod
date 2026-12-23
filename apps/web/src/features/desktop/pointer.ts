@@ -83,8 +83,8 @@ function drive(
 			if (next) rect = next;
 		}
 		target.removeEventListener("pointermove", move);
-		target.removeEventListener("pointerup", up);
-		target.removeEventListener("pointercancel", cancelled);
+		window.removeEventListener("pointerup", up, true);
+		window.removeEventListener("pointercancel", gone, true);
 		target.removeEventListener("lostpointercapture", cancelled);
 		document.removeEventListener("keydown", onKey, true);
 		if (target.hasPointerCapture?.(pointerId)) {
@@ -103,6 +103,9 @@ function drive(
 		if (event.pointerId === pointerId) finish(event, false);
 	};
 	const cancelled = () => finish(null, true);
+	const gone = (event: PointerEvent) => {
+		if (event.pointerId === pointerId) finish(null, true);
+	};
 	const onKey = (event: KeyboardEvent) => {
 		if (event.key === "Escape") {
 			event.preventDefault();
@@ -110,8 +113,9 @@ function drive(
 		}
 	};
 	target.addEventListener("pointermove", move);
-	target.addEventListener("pointerup", up);
-	target.addEventListener("pointercancel", cancelled);
+	// On the window: the drag still ends when what holds the pointer is taken off the screen (its window closed).
+	window.addEventListener("pointerup", up, true);
+	window.addEventListener("pointercancel", gone, true);
 	target.addEventListener("lostpointercapture", cancelled);
 	document.addEventListener("keydown", onKey, true);
 }

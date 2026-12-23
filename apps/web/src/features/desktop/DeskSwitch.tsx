@@ -1,4 +1,5 @@
 import clsx from "clsx";
+import type { MouseEvent } from "react";
 import { Icon } from "@/components/icons";
 import { useController, useWindowTitles } from "./context";
 import { goToDesk } from "./desk-actions";
@@ -6,6 +7,14 @@ import { deskNumber, windowsOn } from "./desk-model";
 import { modifiers } from "./shortcut-labels";
 import { useSignal, useStoreSelector } from "./store";
 import type { DesktopState } from "./types";
+
+/**
+ * A mouse click (Enter and Space have no click count) does not keep the keyboard on the button: the window that looks
+ * focused gets it. Someone who uses the keys stays on the switcher.
+ */
+const leave = (event: MouseEvent<HTMLButtonElement>) => {
+	if (event.detail > 0) event.currentTarget.blur();
+};
 
 const signature = (state: DesktopState) =>
 	JSON.stringify([
@@ -62,7 +71,10 @@ export function DeskSwitch({
 								title={label}
 								aria-current={desk === state.desk}
 								{...roving(i)}
-								onClick={() => goToDesk(controller, desk)}
+								onClick={(event) => {
+									leave(event);
+									goToDesk(controller, desk);
+								}}
 							>
 								{windows
 									.filter((win) => win.state !== "minimized")
@@ -90,7 +102,10 @@ export function DeskSwitch({
 				aria-label="All desktops"
 				title={shortcut}
 				{...roving(several ? state.desks.length : 0)}
-				onClick={() => controller.overview.set(!controller.overview.get())}
+				onClick={(event) => {
+					leave(event);
+					controller.overview.set(!controller.overview.get());
+				}}
 			>
 				<Icon name="grid" />
 			</button>

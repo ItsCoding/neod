@@ -198,7 +198,8 @@ export function keepsArrows(target: EventTarget | null): boolean {
 	if (isTyping(el)) return true;
 	if (
 		el?.closest?.(
-			"[data-wm-alt-keys], [role='dialog']:not(.wm-ov), [role='menu']",
+			// The offer of the other windows lets them through: it has the focus right after a window was placed by keys.
+			"[data-wm-alt-keys], [role='dialog']:not(.wm-ov, .wm-assist), [role='menu']",
 		)
 	)
 		return true;
@@ -256,7 +257,11 @@ export function useDesktopKeyboard(options: {
 				return;
 			}
 			const target = targetOf(event);
-			const typing = isTyping(target) || (o.overlayOpen?.() ?? false);
+			// On a desktop's number the window behind looks focused: no letter acts from there.
+			const typing =
+				isTyping(target) ||
+				(target as Element | null)?.closest?.("[data-desk-switch]") != null ||
+				(o.overlayOpen?.() ?? false);
 			const like: KeyLike = {
 				key: event.key,
 				code: event.code,

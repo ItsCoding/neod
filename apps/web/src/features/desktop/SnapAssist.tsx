@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { AppIcon } from "./AppIcon";
+import { focusWindow } from "./arrow-focus";
 import { useController, useWindowTitles } from "./context";
 import { windowsOn } from "./desk-model";
 import { coverage, layoutOf, placeOf, placeRect } from "./layouts";
@@ -75,10 +76,7 @@ export function SnapAssist({ apps }: { apps: readonly AppDef[] }) {
 			const inside = document.activeElement?.closest(".wm-assist");
 			controller.assist.set(null);
 			const focused = store.getState().focused;
-			if (inside && focused)
-				document
-					.querySelector<HTMLElement>(`[data-wm-id="${focused}"] .wm-body`)
-					?.focus({ preventScroll: true });
+			if (inside && focused) focusWindow(focused);
 		};
 		document.addEventListener("pointerdown", outside, true);
 		document.addEventListener("keydown", onEscape, true);

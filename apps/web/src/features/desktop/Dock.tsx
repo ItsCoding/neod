@@ -241,8 +241,8 @@ export function Dock({
 		};
 		const end = (drop: globalThis.PointerEvent | null) => {
 			button.removeEventListener("pointermove", move);
-			button.removeEventListener("pointerup", up);
-			button.removeEventListener("pointercancel", cancel);
+			window.removeEventListener("pointerup", up, true);
+			window.removeEventListener("pointercancel", cancel, true);
 			document.removeEventListener("keydown", onEscape, true);
 			hold.stop();
 			if (!started) return;
@@ -257,8 +257,12 @@ export function Dock({
 				moveWindows(controller, ids, shown, { name, tell: false });
 			}
 		};
-		const up = (e: globalThis.PointerEvent) => end(e);
-		const cancel = () => end(null);
+		const up = (e: globalThis.PointerEvent) => {
+			if (e.pointerId === pointerId) end(e);
+		};
+		const cancel = (e: globalThis.PointerEvent) => {
+			if (e.pointerId === pointerId) end(null);
+		};
 		const onEscape = (e: globalThis.KeyboardEvent) => {
 			if (e.key !== "Escape" || !started) return;
 			e.preventDefault();
@@ -266,8 +270,9 @@ export function Dock({
 			end(null);
 		};
 		button.addEventListener("pointermove", move);
-		button.addEventListener("pointerup", up);
-		button.addEventListener("pointercancel", cancel);
+		// On the window: the drag still ends when the icon goes away (its last window closed).
+		window.addEventListener("pointerup", up, true);
+		window.addEventListener("pointercancel", cancel, true);
 		document.addEventListener("keydown", onEscape, true);
 	}
 

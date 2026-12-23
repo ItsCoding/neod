@@ -25,6 +25,7 @@ import { sidebarShown } from "@/features/native/sidebar-model";
 import { coverUp } from "@/lib/signed-out";
 import { type WindowApi, WindowContext } from "@/lib/window";
 import { AppIcon } from "./AppIcon";
+import { FOCUS_EVENT } from "./arrow-focus";
 import { useController, useServiceIcon, useWindowTitles } from "./context";
 import { DesktopMenu } from "./DesktopMenu";
 import { moveItems } from "./desk-actions";
@@ -205,14 +206,11 @@ export function WindowFrame({
 		});
 	};
 
-	// Focusing a window restores the element that had focus in it last. With a dialog open that is inside the
-	// dialog (the body is inert); otherwise a fresh window gets its body.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: runs on focus changes only; a dialog that opens in the focused window takes focus itself
-	useEffect(() => {
+	// Puts the keyboard into the window: the element that had it last. With a dialog open that is inside the dialog (the
+	// body is inert); a window that never had it gets its terminal, so it can be typed into at once, else its body.
+	const restoreFocus = () => {
 		const frame = frameRef.current;
-		if (!focused || !frame || frame.contains(document.activeElement)) return;
-		// Switched by the desktop numbers in the Dock: the keyboard stays there.
-		if (document.activeElement?.closest("[data-desk-switch]")) return;
+		if (!frame) return;
 		const last = lastFocus.current;
 		let target: HTMLElement | null | undefined =
 			last?.isConnected && frame.contains(last) ? last : null;
@@ -224,9 +222,29 @@ export function WindowFrame({
 					"input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [href], [tabindex]:not([tabindex='-1'])",
 				) ?? dialog;
 		}
-		(target ?? bodyRef.current)?.focus({ preventScroll: true });
-		// Re-run on focus changes only: a dialog opening in the focused window is focused by the dialog itself.
+		target ??= frame.querySelector<HTMLElement>(".xterm-helper-textarea");
+		target?.focus({ preventScroll: true });
+		// A terminal behind its chat view takes no focus.
+		if (!frame.contains(document.activeElement))
+			bodyRef.current?.focus({ preventScroll: true });
+	};
+	const restoreFocusRef = useRef(restoreFocus);
+	restoreFocusRef.current = restoreFocus;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs on focus changes only; a dialog that opens in the focused window takes focus itself
+	useEffect(() => {
+		const frame = frameRef.current;
+		if (!focused || !frame || frame.contains(document.activeElement)) return;
+		// Switched by keyboard with the desktop numbers in the Dock: the keyboard stays there.
+		if (document.activeElement?.closest("[data-desk-switch]")) return;
+		restoreFocus();
 	}, [focused]);
+	// Whatever closes on top of the desktop (the overview, the offer) hands the keyboard back with this event.
+	useEffect(() => {
+		const frame = frameRef.current;
+		const restore = () => restoreFocusRef.current();
+		frame?.addEventListener(FOCUS_EVENT, restore);
+		return () => frame?.removeEventListener(FOCUS_EVENT, restore);
+	}, []);
 
 	const raise = () => {
 		const state = store.getState();

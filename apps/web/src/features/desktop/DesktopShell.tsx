@@ -64,7 +64,7 @@ import { DesktopsOverview } from "./DesktopsOverview";
 import { Dock } from "./Dock";
 import { deskNumber } from "./desk-model";
 import { refOfWindow } from "./dock-model";
-import { useDesktopKeyboard } from "./keyboard";
+import { type ShortcutAction, useDesktopKeyboard } from "./keyboard";
 import { Launcher, type LauncherItem } from "./Launcher";
 import { launchEntry, openEntryInTab, tabProblem } from "./launch-entry";
 import { lazyApp } from "./lazy";
@@ -110,6 +110,13 @@ export type SettingsPageRef = {
 export const MENU_BAR_HEIGHT = 28;
 /** Where "Desktop settings" leads: Appearance & Dock, the Settings page that holds the Dock, wallpaper, windows and theme. */
 export const DESKTOP_SETTINGS_HREF = "/settings/appearance";
+/** The keys that can bring another desktop into view. */
+const SWITCHES_DESK = new Set<ShortcutAction["type"]>([
+	"desk",
+	"overview",
+	"dock",
+	"go",
+]);
 /** Space the Dock takes at its edge: icon size plus its padding and margin; an auto-hidden Dock takes none. */
 const dockThickness = (prefs: DesktopPrefs) =>
 	prefs.dock.autoHide ? 0 : prefs.dock.size + 36;
@@ -694,6 +701,12 @@ function Desktop({
 	// A screen (a settings row) may ask for the list without having the dialog itself.
 	useShellEvent("shortcuts", openShortcuts);
 
+	// While something is carried, or a window fills the screen, the desktop under it must not change: the window would be
+	// left behind, or the screen would turn black.
+	const heldBack = (action: ShortcutAction) =>
+		SWITCHES_DESK.has(action.type) &&
+		(controller.drag.get().dragging || Boolean(document.fullscreenElement));
+
 	useDesktopKeyboard({
 		capture: () => controller.capture.get() !== null,
 		onRelease: () => {
@@ -707,12 +720,22 @@ function Desktop({
 			),
 		// With one desktop Alt and Left or Right stay the browser's Back and Forward.
 		accepts: (action) => {
+			// Taken, so that the browser does not act on it either.
+			if (heldBack(action)) return true;
 			if (action.type === "desk") return store.getState().desks.length > 1;
 			if (action.type === "overview")
 				return action.open || controller.overview.get();
 			return true;
 		},
 		onAction: (action) => {
+			if (heldBack(action)) return;
+			// A window brought forward by a key gets the keyboard, also from a desktop's number in the Dock.
+			const active = document.activeElement as HTMLElement | null;
+			if (
+				(action.type === "cycle" || action.type === "dock") &&
+				active?.matches("[data-desk-switch]")
+			)
+				active.blur();
 			// Any other key acts on the desktop behind the overview: it closes first.
 			if (action.type !== "overview") controller.overview.set(false);
 			runShortcut(controller, action, {

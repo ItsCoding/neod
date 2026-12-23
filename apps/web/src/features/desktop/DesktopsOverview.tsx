@@ -9,8 +9,9 @@ import {
 import { createPortal } from "react-dom";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { coverUp } from "@/lib/signed-out";
 import { AppIcon } from "./AppIcon";
-import { arrowFocus } from "./arrow-focus";
+import { arrowFocus, focusWindow } from "./arrow-focus";
 import { useController, useWindowTitles } from "./context";
 import { addDesk, moveWindows, removeDesk } from "./desk-actions";
 import { deskNumber, windowsOn } from "./desk-model";
@@ -94,6 +95,8 @@ function Overview({ apps }: { apps: readonly AppDef[] }) {
 		document.activeElement as HTMLElement | null,
 	);
 	const leaveTo = useRef<WinId | "desk" | null>(null);
+	/** A miniature is in the air: Escape is the drag's, not the overview's. */
+	const carrying = useRef(false);
 
 	const find = (key: string) =>
 		root.current?.querySelector<HTMLElement>(`[data-k="${key}"]`);
@@ -102,6 +105,9 @@ function Overview({ apps }: { apps: readonly AppDef[] }) {
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: once, when the overview opens; on closing it reads the fresh state
 	useEffect(() => {
+		// Nothing of the desktop below stays open above it.
+		controller.picker.set(null);
+		controller.assist.set(null);
 		const minis = root.current?.querySelectorAll<HTMLElement>(
 			".wm-ov-card.is-cur .wm-ov-mini",
 		);
@@ -111,11 +117,9 @@ function Overview({ apps }: { apps: readonly AppDef[] }) {
 		return () => {
 			const to = leaveTo.current;
 			const focused = store.getState().focused;
-			const body = (id: WinId) =>
-				document.querySelector<HTMLElement>(`[data-wm-id="${id}"] .wm-body`);
 			// After the desktop behind is reachable again.
 			queueMicrotask(() => {
-				if (to && to !== "desk") body(to)?.focus({ preventScroll: true });
+				if (to && to !== "desk") focusWindow(to);
 				else if (
 					!to &&
 					back.current?.isConnected &&
@@ -123,7 +127,7 @@ function Overview({ apps }: { apps: readonly AppDef[] }) {
 					!back.current.closest("[inert]")
 				)
 					back.current.focus({ preventScroll: true });
-				else if (focused) body(focused)?.focus({ preventScroll: true });
+				else if (focused) focusWindow(focused);
 			});
 		};
 	}, []);
@@ -138,6 +142,21 @@ function Overview({ apps }: { apps: readonly AppDef[] }) {
 	});
 
 	const close = () => controller.overview.set(false);
+	// Escape goes back wherever the focus is. Heard before the windows behind, which must not act on it.
+	useEffect(() => {
+		const onEscape = (event: globalThis.KeyboardEvent) => {
+			if (event.key !== "Escape" || carrying.current || coverUp()) return;
+			// A menu of the menu bar, or a dialog over the overview, closes first.
+			const target = event.target as Element | null;
+			if (target?.closest?.("[role='menu'], [role='dialog']:not(.wm-ov)"))
+				return;
+			event.preventDefault();
+			event.stopPropagation();
+			controller.overview.set(false);
+		};
+		window.addEventListener("keydown", onEscape, true);
+		return () => window.removeEventListener("keydown", onEscape, true);
+	}, [controller]);
 	const openDesk = (desk: DeskId) => {
 		leaveTo.current = "desk";
 		store.dispatch({ type: "gotoDesk", desk });
@@ -176,6 +195,7 @@ function Overview({ apps }: { apps: readonly AppDef[] }) {
 			)
 				return;
 			started = true;
+			carrying.current = true;
 			setCarried({
 				id,
 				x: e.clientX,
@@ -188,11 +208,13 @@ function Overview({ apps }: { apps: readonly AppDef[] }) {
 			mini.removeEventListener("pointerup", up);
 			mini.removeEventListener("pointercancel", cancel);
 			document.removeEventListener("keydown", onKey, true);
+			carrying.current = false;
 			setCarried(null);
 			if (!started) return;
 			dragged.current = true;
 			const target = drop ? cardAt(drop.clientX, drop.clientY) : null;
-			if (target !== null) move(id, target);
+			// The miniature is made anew in its card: it keeps the keyboard.
+			if (target !== null) move(id, target, id);
 		};
 		const up = (e: PointerEvent) => end(e);
 		const cancel = () => end(null);
@@ -214,9 +236,7 @@ function Overview({ apps }: { apps: readonly AppDef[] }) {
 		const digit = /^[1-8]$/.test(event.key) ? Number(event.key) : 0;
 		const win = at.dataset.win;
 		const card = at.closest<HTMLElement>(".wm-ov-card");
-		if (event.key === "Escape") {
-			close();
-		} else if (
+		if (
 			arrowFocus(
 				event,
 				event.currentTarget,
@@ -262,6 +282,11 @@ function Overview({ apps }: { apps: readonly AppDef[] }) {
 			aria-modal="true"
 			aria-label="All desktops"
 			onKeyDown={onKeyDown}
+			// A click beside the buttons leaves the focus where it is, inside.
+			onMouseDown={(event) => {
+				if (!(event.target as Element).closest("button"))
+					event.preventDefault();
+			}}
 		>
 			<div className="wm-ov-head">
 				<h2>All desktops</h2>
