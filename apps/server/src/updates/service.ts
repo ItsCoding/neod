@@ -208,11 +208,8 @@ export class NeoUpdateService {
 
 	/** Starts following a run that is still going after a restart, and sweeps the upload slot every hour. */
 	start(): void {
-		mergeRollbackNotes(
-			this.d.db,
-			this.d.backupsDir,
-			this.d.clock(),
-			(what, error) => this.d.onError?.(what, error),
+		mergeRollbackNotes(this.d.db, this.d.backupsDir, (what, error) =>
+			this.d.onError?.(what, error),
 		);
 		void this.reconcile().catch((e) =>
 			this.d.onError?.("update reconcile failed", e),
