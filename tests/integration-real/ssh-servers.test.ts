@@ -819,7 +819,8 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 							keyed: endpoint({
 								address: addressOf(SECOND_NAME),
 								port: 22,
-								jump,
+								// the scenario runs inside the target: the jump host is itself, not the mapped port
+								jump: { ...jump, address: "127.0.0.1", port: 22 },
 							}),
 							passwords: { dest: SAVED, jump: JUMP_SAVED },
 						}),
