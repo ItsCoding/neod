@@ -70,6 +70,15 @@ const BY_ANSWER: ReadonlySet<ServerState["condition"]> = new Set([
 export const ownState = ({ condition }: Pick<ServerState, "condition">) =>
 	!BY_ANSWER.has(condition);
 
+/**
+ * neod looked for tmux on the server and did not find it: a session that was in it is opened by nothing until a test of the
+ * server finds tmux again.
+ */
+export const lostTmux = ({
+	tmux,
+	keep,
+}: Pick<SshServerView, "tmux" | "keep">) => tmux === false && keep !== "neod";
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const since = (at: number, now: number) =>

@@ -207,6 +207,34 @@ describe("a session on a saved server", () => {
 		).toBeTruthy();
 	});
 
+	it("says why a session that was in a tmux that is gone cannot be opened", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		mocks.servers.mockResolvedValue([
+			server({
+				tmux: false,
+				last: {
+					at: Date.now(),
+					ok: false,
+					text: "tmux is not installed on the server; its sessions are kept in neod instead",
+				},
+			}),
+		]);
+		renderWorkspace();
+		const socket = await live();
+		close(socket, 1011);
+		expect(
+			await screen.findByText("tmux was not found on web-02"),
+		).toBeTruthy();
+		expect(
+			screen.getByText(
+				"This session was in tmux there. It is kept, but cannot be opened until tmux is there again and the server has been tested.",
+			),
+		).toBeTruthy();
+		expect(
+			screen.getByRole("link", { name: "Open server settings" }),
+		).toBeTruthy();
+	});
+
 	it("shows why the server is not reached, with a way to try again", async () => {
 		const text =
 			"web-02 (192.168.1.50:22) cannot be reached: connection refused.";

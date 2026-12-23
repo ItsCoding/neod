@@ -1275,8 +1275,42 @@ describe("sessions on saved servers", () => {
 		expect(screen.getByRole("dialog")).toBeTruthy();
 	});
 
+	const NO_TMUX =
+		"tmux was not found on web-02. The sessions that were in it are kept, but cannot be opened until tmux is there again and the server has been tested.";
+	const withoutTmux = () =>
+		server({
+			tmux: false,
+			last: {
+				at: Date.now(),
+				ok: false,
+				text: "tmux is not installed on the server; its sessions are kept in neod instead",
+			},
+		});
+
+	// the driver opens no such session until the server has been tested again; a kill is tried, tmux may be back
+	it.each([
+		["asked about, without an answer", silent],
+		["not asked about yet", undefined],
+	])(
+		"offers no Attach to a session that was in a tmux that is gone, %s",
+		async (_how, answering) => {
+			mocks.servers.mockResolvedValue([withoutTmux()]);
+			mocks.list.mockResolvedValue([remote({ answering })]);
+			renderPage();
+			const group = await screen.findByRole("region", { name: "web-02" });
+			expect(await within(group).findByText(NO_TMUX)).toBeTruthy();
+			expect(within(group).queryByRole("link", { name: "Attach" })).toBeNull();
+			await userEvent.click(
+				within(group).getByRole("button", { name: "More actions for remote" }),
+			);
+			await screen.findByRole("menuitem", { name: "Kill session…" });
+			expect(screen.getByRole("menuitem", { name: "Forget…" })).toBeTruthy();
+		},
+	);
+
 	// the server lost tmux, and one failed start made it "unreachable": the shell neod keeps there works all the same
 	it("keeps the usual actions of a kept shell beside a tmux session that cannot be asked about", async () => {
+		mocks.servers.mockResolvedValue([withoutTmux()]);
 		mocks.list.mockResolvedValue([
 			remote({ id: "oldsess001", name: "old work" }),
 			remote({
@@ -1417,8 +1451,11 @@ describe("sessions on saved servers", () => {
 			await userEvent.click(
 				row.getByRole("button", { name: "More actions for remote" }),
 			);
-			await screen.findByRole("menuitem", { name: "Kill session…" });
-			// a shell that neod holds is killed, never forgotten
+			await screen.findByRole("menuitem", { name: "Rename…" });
+			// a shell that neod holds is killed, never forgotten; one in tmux cannot be reached without a sign-in
+			expect(
+				screen.queryByRole("menuitem", { name: "Kill session…" }) !== null,
+			).toBe("kept" in over);
 			expect(screen.queryByRole("menuitem", { name: "Forget…" }) !== null).toBe(
 				!("kept" in over),
 			);

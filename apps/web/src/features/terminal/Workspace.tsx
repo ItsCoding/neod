@@ -67,7 +67,7 @@ import {
 	type ServerOfSession,
 	serverCardFor,
 } from "./servers/ServerOverlay";
-import { ownState, serverState } from "./servers/server-state";
+import { lostTmux, ownState, serverState } from "./servers/server-state";
 import { TabStrip } from "./TabStrip";
 import { Toolbar } from "./Toolbar";
 import { useTabMoves } from "./tab-moves";
@@ -164,7 +164,7 @@ function Overlay({
 	let content: ReactNode = null;
 	let card = true;
 	// a server that cannot be used says why itself, in place of the connection's own words
-	if (server && serverCardFor(server.state, socket.state))
+	if (server && serverCardFor(server, socket.state))
 		return (
 			<div className="trm-ov has-card">
 				<ServerCard server={server} onRetry={socket.retry} />
@@ -640,6 +640,7 @@ export function Workspace({
 					(!tmuxSeen.current &&
 						(serverView.keep === "neod" || serverView.tmux === false)),
 				noTmux: serverView.tmux === false,
+				lost: lostTmux(serverView),
 				state: serverState(serverView, servers.data ?? [], Date.now()),
 			}
 		: undefined;

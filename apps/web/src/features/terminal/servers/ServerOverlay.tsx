@@ -17,8 +17,17 @@ export interface ServerOfSession {
 	/** neod keeps the shell itself: it ends when the connection drops. */
 	kept: boolean;
 	noTmux: boolean;
+	/** The server lost tmux (`lostTmux`): with `kept` false, this session cannot be opened. */
+	lost: boolean;
 	state: ServerState;
 }
+
+/**
+ * The session on screen was in a tmux that is gone: that says more than how the last try went. What neod knows of the
+ * sign-in, and a server that is not reached, come first.
+ */
+const inLostTmux = ({ lost, kept, state }: ServerOfSession) =>
+	lost && !kept && !state.blocked && state.condition !== "unreachable";
 
 /** A terminal that works, ended or was left on purpose says its own words. */
 const OWN_WORDS: readonly SocketState[] = [
@@ -38,12 +47,12 @@ const BROKEN: readonly ServerState["condition"][] = [
 
 /** Whether the server's card stands over the terminal. */
 export const serverCardFor = (
-	state: ServerState,
+	server: ServerOfSession,
 	socket: SocketState,
 ): boolean =>
 	!OWN_WORDS.includes(socket) &&
-	(state.blocked ||
-		(BROKEN.includes(state.condition) &&
+	(server.state.blocked ||
+		((inLostTmux(server) || BROKEN.includes(server.state.condition)) &&
 			(socket === "reconnecting" || socket === "unreachable")));
 
 /**
@@ -59,11 +68,12 @@ export function ServerCard({
 }) {
 	const win = useTerminalWindow();
 	const { state } = server;
+	const lost = inLostTmux(server);
 	return (
 		<Card
 			icon="alert-circle"
-			tone={state.dot === "warn" ? "warn" : "bad"}
-			title={state.line}
+			tone={lost || state.dot === "warn" ? "warn" : "bad"}
+			title={lost ? `tmux was not found on ${server.name}` : state.line}
 			actions={
 				<>
 					<NavLink
@@ -80,7 +90,9 @@ export function ServerCard({
 				</>
 			}
 		>
-			{state.text ?? `${server.name} cannot be used right now.`}
+			{lost
+				? "This session was in tmux there. It is kept, but cannot be opened until tmux is there again and the server has been tested."
+				: (state.text ?? `${server.name} cannot be used right now.`)}
 		</Card>
 	);
 }

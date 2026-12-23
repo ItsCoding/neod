@@ -15,6 +15,7 @@ import {
 	type SessionGroup,
 } from "./groups";
 import {
+	lostTmux,
 	ownState,
 	type ServerState,
 	serverState,
@@ -166,6 +167,7 @@ function Row({
 	now,
 	handlers,
 	server,
+	lost,
 }: {
 	session: TerminalSession;
 	group: SessionGroup;
@@ -174,6 +176,8 @@ function Row({
 	handlers: RowHandlers;
 	/** What neod knows of the group's saved server. */
 	server?: ServerState | undefined;
+	/** The server lost tmux (`lostTmux`). */
+	lost?: boolean | undefined;
 }) {
 	const win = useTerminalWindow();
 	const ended = session.state === "ended";
@@ -186,8 +190,11 @@ function Row({
 	const offline = isOffline(group) && !silent;
 	// a server that did not answer keeps every action, and its sessions can also be dropped from the list
 	const unreached = group.kind === "server" && group.state !== "online";
-	// neod signs in there only after the owner acts, and a tab opens no connection until then (`gate.ts`)
-	const noAttach = server?.blocked === true;
+	// neod signs in there only after the owner acts, and a tab opens no connection until then (`gate.ts`). A shell that neod
+	// holds is still killed: that takes no connection.
+	const noSignIn = server?.blocked === true && !session.kept;
+	// no tab gets a connection there, or the session was in a tmux that is gone
+	const noAttach = server?.blocked === true || (lost === true && !session.kept);
 	// the group says it for all its sessions; a row says it when others there answer. What neod knows of a server's sign-in
 	// stands alone.
 	const ownAnswer =
@@ -202,7 +209,7 @@ function Row({
 			: []),
 		// A machine that is only stopped is not asked; one that does not answer or is not listed may still take a kill
 		// (the server says if it cannot), so a session there is never stuck without a way out.
-		...(!ended && (!offline || group.state !== "stopped")
+		...(!ended && !noSignIn && (!offline || group.state !== "stopped")
 			? [
 					{ divider: true } as const,
 					{
@@ -344,15 +351,23 @@ export function SessionGroups({
 					unreached || (state && ownState(state))
 						? undefined
 						: groupAnswer(group);
+				const lost = server !== undefined && lostTmux(server);
+				// why the sessions that were in that tmux have no Attach, unless the sign-in already says it
+				const lostNote =
+					lost &&
+					!(state && ownState(state)) &&
+					group.sessions.some((s) => s.state === "running" && !s.kept);
 				const note = unreached
 					? `${group.away} is away, so neod cannot reach this machine. Its sessions and its terminal access are kept; they are there again when the box is back. Forget removes the sessions from this list only.`
-					: answering
-						? answerText(answering, group.label)
-						: state
-							? state.text
-							: group.state === "online"
-								? null
-								: OFFLINE_NOTE[group.state];
+					: lostNote
+						? `tmux was not found on ${group.label}. The sessions that were in it are kept, but cannot be opened until tmux is there again and the server has been tested.`
+						: answering
+							? answerText(answering, group.label)
+							: state
+								? state.text
+								: group.state === "online"
+									? null
+									: OFFLINE_NOTE[group.state];
 				return (
 					<section
 						key={group.id}
@@ -414,6 +429,7 @@ export function SessionGroups({
 									now={now}
 									handlers={handlers}
 									server={state}
+									lost={lost}
 								/>
 							))}
 						</ul>
