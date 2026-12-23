@@ -15,7 +15,7 @@ import {
 	jobSetup,
 	vmTag,
 } from "../../backups/vm-restic.js";
-import { streamDiskToRestic } from "../../backups/vm-stream.js";
+import { STALL_MS, streamDiskToRestic } from "../../backups/vm-stream.js";
 import type { JobContext } from "../service.js";
 import { GIB } from "./machine-create.js";
 import type { VmBackupJobDeps, VmBackupParams } from "./vm-backup.js";
@@ -205,7 +205,9 @@ export async function runStreamBackup(
 					return base;
 				});
 			} catch (error) {
-				failure = error;
+				// what the watchdog stopped fails with words of its own (a read that was cut, restic's start): its reason is the one
+				failure =
+					abort.signal.reason instanceof PoolFull ? abort.signal.reason : error;
 			}
 			watch?.stop();
 			// Whatever happened, also a snapshot whose answer never came: the machine goes back onto its disks. Not stopped by
@@ -258,8 +260,16 @@ export async function runStreamBackup(
 		ctx.step(3, "running");
 		ctx.signal.throwIfAborted();
 		ctx.progress(0, "Sending the backup to the repository");
+		// a few MiB: one that takes this long is a NAS that went away, and the job would hold the machine for ever
+		const late = AbortSignal.timeout(STALL_MS);
 		const head = await backupFolder(setup, staging, [...tags, "part:head"], {
-			signal: ctx.signal,
+			signal: AbortSignal.any([ctx.signal, late]),
+		}).catch((error: unknown) => {
+			if (!late.aborted) throw error;
+			throw new NeoError(
+				"UNAVAILABLE",
+				"The repository did not take the backup's last snapshot within 15 minutes (is the NAS still there?)",
+			);
 		});
 		ctx.step(3, "done");
 		return {

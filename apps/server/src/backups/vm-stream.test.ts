@@ -502,3 +502,77 @@ describe("streamDiskFromRestic", () => {
 		await expect(result).rejects.toThrow("cancelled by the owner");
 	});
 });
+
+// A NAS that goes away fails nothing by itself (neod mounts it `hard`): restic waits for ever, with the machine on its layer.
+describe("a repository that stands still", () => {
+	/** A container that stops taking input ("input"), never ends after its input did ("end"), or says nothing ("output"). */
+	function stuck(mode: "input" | "end" | "output") {
+		const state = { killed: false };
+		const runOnceStream = () => {
+			const out = new PassThrough();
+			const err = new PassThrough();
+			let exit: (code: number | null) => void = () => {};
+			const stdin = new Writable({
+				highWaterMark: 1024,
+				write(_chunk, _encoding, callback) {
+					if (mode !== "input") callback();
+				},
+			});
+			return {
+				stdout: out,
+				stderr: err,
+				stdin,
+				kill() {
+					state.killed = true;
+					out.end();
+					err.end();
+					exit(null);
+				},
+				onExit(cb: (code: number | null) => void) {
+					exit = cb;
+				},
+			};
+		};
+		return {
+			state,
+			setup: { ...setup(), docker: { runOnceStream } } as StreamSetup,
+		};
+	}
+
+	test.each(["input", "end"] as const)(
+		"a backup whose container takes no more %s fails and is killed",
+		async (mode) => {
+			const s = stuck(mode);
+			const data = bytesOf(3 * MIB);
+			const src = source(data);
+			await expect(
+				streamDiskToRestic(
+					base({ source: src, setup: s.setup, stallMs: 100 }),
+				),
+			).rejects.toMatchObject({
+				code: "UNAVAILABLE",
+				message:
+					"The repository did not take any data for 15 minutes (is the NAS still there?); nothing was kept",
+			});
+			expect(s.state.killed).toBe(true);
+		},
+	);
+
+	test("a disk that is read back and gets nothing fails too", async () => {
+		const s = stuck("output");
+		await expect(
+			streamDiskFromRestic({
+				setup: s.setup,
+				snapshotId: "a".repeat(64),
+				filename: "vda.qcow2",
+				signal: new AbortController().signal,
+				stallMs: 100,
+			}),
+		).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+			message:
+				"The repository did not deliver any data for 15 minutes (is the NAS still there?)",
+		});
+		expect(s.state.killed).toBe(true);
+	});
+});

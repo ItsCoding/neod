@@ -342,6 +342,26 @@ describe("the watchdog", () => {
 	});
 });
 
+test("the watchdog's reason is kept when what it stopped fails with words of its own", async () => {
+	let free = 100 * GIB;
+	await setup({ watch: { everyMs: 10, freeBytes: async () => free } });
+	await twoDisks();
+	const real = rig.vm.readVolume.bind(rig.vm);
+	let calls = 0;
+	vi.spyOn(rig.vm, "readVolume").mockImplementation(async (...a) => {
+		// the header of the second disk: the pool fills meanwhile, and the read then fails by itself
+		if (++calls === 3) {
+			free = 0;
+			await new Promise((r) => setTimeout(r, 80));
+			throw new Error("cannot receive data from volume x");
+		}
+		return real(...a);
+	});
+	const { view } = await run(WIN);
+	expect(calls).toBe(3);
+	expect(view.message).toMatch(/^The machine wrote .* got too full/);
+});
+
 describe("a stopped machine", () => {
 	beforeEach(() => setup());
 

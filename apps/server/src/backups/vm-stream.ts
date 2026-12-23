@@ -18,6 +18,9 @@ import { SNAPSHOT_ID } from "./vm-restic.js";
 // source); and restic reads through `--stdin-from-command`, a command in the container that exits non-zero unless it saw exactly
 // that number of bytes, in which case restic writes no snapshot, whatever happened to neod. `streamDiskFromRestic` is the other
 // way: `restic dump` through the same counter, with a look at the first bytes before anything is written to the sink.
+//
+// neod mounts shares `hard`, so a NAS that goes away fails nothing by itself: restic waits for ever, and a running machine
+// would stay on its layer for as long. Both ways therefore fail when no byte moved for `STALL_MS`.
 
 /** The files of a streamed backup are named after the disk's target: `vda.qcow2`. Nothing else reaches restic's argv. */
 const FILENAME = /^(?:vd|sd|nvme|hd)[a-z0-9]{1,4}\.qcow2$/;
@@ -26,8 +29,13 @@ const TAG = /^[A-Za-z0-9][A-Za-z0-9:._@+=-]{0,199}$/;
 /** What `inspect` is given of a restored disk: enough for a qcow2 header with its extensions. */
 export const INSPECT_BYTES = 2 * 1024 * 1024;
 const PROGRESS_MS = 1000;
-/** How long a failed run waits for the container to be gone, so that its env file is removed. */
-const REAP_MS = 15_000;
+/**
+ * How long a failed run waits for the container to be gone, so that its env file is removed. Longer than the time a writer
+ * gets after SIGTERM to drop restic's lock (15 s, `runOnceStream`).
+ */
+const REAP_MS = 30_000;
+/** Longer than restic's wait for the repository's lock (`RETRY_LOCK.backup`, 5 minutes). */
+export const STALL_MS = 15 * 60_000;
 const STDERR_LINES = 20;
 
 function filenameOf(filename: string): string {
@@ -105,6 +113,18 @@ async function reaped(restic: ResticStream): Promise<void> {
 	]);
 }
 
+/** Calls `stalled` when `moved` was not called for `ms`. */
+function standstill(ms: number, stalled: () => void) {
+	let timer = setTimeout(stalled, ms);
+	return {
+		moved() {
+			clearTimeout(timer);
+			timer = setTimeout(stalled, ms);
+		},
+		stop: () => clearTimeout(timer),
+	};
+}
+
 /** Calls `onBytes` at most once a second, and `flush` at the end. */
 function progressOf(onBytes: ((bytes: number) => void) | undefined) {
 	let last = 0;
@@ -131,6 +151,8 @@ export interface StreamToResticOptions {
 	tags: string[];
 	signal: AbortSignal;
 	onBytes?: (bytes: number) => void;
+	/** No byte taken, or no end after the last one, for this long fails the run (a seam: tests make it short). */
+	stallMs?: number;
 }
 
 /** One restic snapshot ("part") of the bytes the source delivers. Never a snapshot of fewer or more bytes than `source.bytes`. */
@@ -201,6 +223,14 @@ async function run(
 	};
 	const onAbort = () => fail(reasonOf(signal));
 	signal.addEventListener("abort", onAbort, { once: true });
+	const watch = standstill(opts.stallMs ?? STALL_MS, () =>
+		fail(
+			new NeoError(
+				"UNAVAILABLE",
+				"The repository did not take any data for 15 minutes (is the NAS still there?); nothing was kept",
+			),
+		),
+	);
 
 	let inputEnded = false;
 	// restic ending before its input did is a failure of the whole run, whatever the source is doing
@@ -222,6 +252,8 @@ async function run(
 	const progress = progressOf(opts.onBytes);
 	const counter = new Transform({
 		transform(chunk: Buffer, _encoding, callback) {
+			// called only while restic takes what came before: a full pipe stops it
+			watch.moved();
 			hash.update(chunk);
 			bytes += chunk.length;
 			progress.tick(bytes);
@@ -260,11 +292,15 @@ async function run(
 		// exactly the file, read to its end by a source that ended cleanly: now (and only now) restic may finish its snapshot
 		progress.flush(bytes);
 		inputEnded = true;
-		await new Promise<void>((resolve, reject) => {
-			stdin.once("error", reject);
-			stdin.end(() => resolve());
-		});
-		const end = await resticEnded;
+		watch.moved();
+		await Promise.race([
+			new Promise<void>((resolve, reject) => {
+				stdin.once("error", reject);
+				stdin.end(() => resolve());
+			}),
+			failed,
+		]);
+		const end = await Promise.race([resticEnded, failed]);
 		if (failure) throw failure;
 		if (end.code !== 0)
 			throw new NeoError(
@@ -285,6 +321,7 @@ async function run(
 		await reaped(restic);
 		throw failure ?? error;
 	} finally {
+		watch.stop();
 		signal.removeEventListener("abort", onAbort);
 	}
 }
@@ -299,6 +336,8 @@ export interface StreamFromResticOptions {
 	onBytes?: (bytes: number) => void;
 	/** Gets the first 2 MiB (or all, when shorter) before the first byte reaches the sink. Throws to refuse the disk. */
 	inspect?: (head: Buffer) => void;
+	/** No byte delivered and taken for this long fails the call (a seam: tests make it short). */
+	stallMs?: number;
 }
 
 const stopped = () =>
@@ -357,6 +396,15 @@ export async function streamDiskFromRestic(
 	};
 	signal.addEventListener("abort", onAbort, { once: true });
 	if (signal.aborted) onAbort();
+	const watch = standstill(opts.stallMs ?? STALL_MS, () => {
+		abortError = new NeoError(
+			"UNAVAILABLE",
+			"The repository did not deliver any data for 15 minutes (is the NAS still there?)",
+		);
+		restic.kill();
+		// a write that waits for the sink is waited for no longer
+		(sink as { destroy?: () => void } | undefined)?.destroy?.();
+	});
 	const hash = createHash("sha256");
 	let bytes = 0;
 	const progress = progressOf(opts.onBytes);
@@ -368,6 +416,7 @@ export async function streamDiskFromRestic(
 	};
 	try {
 		for await (const chunk of restic.stdout) {
+			watch.moved();
 			hash.update(chunk);
 			bytes += chunk.length;
 			progress.tick(bytes);
@@ -420,6 +469,7 @@ export async function streamDiskFromRestic(
 		await reaped(restic);
 		throw abortError ?? error;
 	} finally {
+		watch.stop();
 		signal.removeEventListener("abort", onAbort);
 	}
 }
