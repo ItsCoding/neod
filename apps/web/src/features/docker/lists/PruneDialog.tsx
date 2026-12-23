@@ -163,6 +163,10 @@ export function PruneDialog({
 			}
 		>
 			<div className="stack-16">
+				{/* above the list, which may be long: why the button is off is not to be scrolled to */}
+				{why && !busy && !result ? (
+					<Banner kind="warn">{why} Nothing is pruned.</Banner>
+				) : null}
 				{result ? (
 					<Banner
 						kind="success"
@@ -225,9 +229,6 @@ export function PruneDialog({
 						</div>
 					</>
 				)}
-				{why && !busy && !result ? (
-					<Banner kind="warn">{why} Nothing is pruned.</Banner>
-				) : null}
 				{error ? (
 					<Banner kind="error" title="Could not prune">
 						{error}

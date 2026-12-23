@@ -736,6 +736,10 @@ describe("a prune dialog and a box that comes or goes", () => {
 		expect(dialog.textContent).toContain(
 			"box-2 is offline. Nothing is pruned.",
 		);
+		// above the list, which may be long: not where it has to be scrolled to
+		expect(dialog.textContent?.indexOf("box-2 is offline.")).toBeLessThan(
+			dialog.textContent?.indexOf("All unused images") ?? -1,
+		);
 		await userEvent.click(confirm());
 		expect(mocks.imagePrune).not.toHaveBeenCalled();
 		await secondBox(queryClient, "online");
