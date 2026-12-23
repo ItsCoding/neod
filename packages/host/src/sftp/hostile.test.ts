@@ -389,8 +389,14 @@ describe("names", () => {
 		async (mode) => {
 			const served = await hostile(mode, { files: { "d/a": "" } });
 			const res = await served.client.readdir("/d", { maxEntries: 10 });
-			expect(res.entries.map((e) => e.name)).toEqual(["good", "also-good"]);
-			expect(res.skipped).toBe(mode === "names-dotdot" ? 0 : 1);
+			// `.` and `..` belong to every listing; any other name that is left out makes it partial.
+			expect(res).toMatchObject(
+				mode === "names-dotdot"
+					? { complete: true }
+					: { complete: false, skipped: 1, cut: false },
+			);
+			const shown = res.complete ? res.entries : res.partialEntries;
+			expect(shown.map((e) => e.name)).toEqual(["good", "also-good"]);
 			expect(served.client.alive).toBe(true);
 			expect(served.server.stats.openHandles).toBe(0);
 		},
@@ -401,7 +407,8 @@ describe("endless listings", () => {
 	test("fresh names forever stop at the cap with cut set, after a few requests", async () => {
 		const served = await hostile("endless-readdir", { files: { "d/a": "" } });
 		const res = await served.client.readdir("/d", { maxEntries: 120 });
-		expect(res.entries).toHaveLength(120);
+		if (res.complete) throw new Error("not marked as partial");
+		expect(res.partialEntries).toHaveLength(120);
 		expect(res.cut).toBe(true);
 		expect(
 			served.server.requests.filter((r) => r.type === FXP.READDIR).length,
@@ -415,8 +422,9 @@ describe("endless listings", () => {
 		async (mode) => {
 			const served = await hostile(mode, { files: { "d/a": "" } });
 			const res = await served.client.readdir("/d", { maxEntries: 100 });
+			if (res.complete) throw new Error("not marked as partial");
 			expect(res.cut).toBe(true);
-			expect(res.entries.length).toBeLessThanOrEqual(1);
+			expect(res.partialEntries.length).toBeLessThanOrEqual(1);
 			const requests = served.server.requests.filter(
 				(r) => r.type === FXP.READDIR,
 			).length;

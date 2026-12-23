@@ -10,10 +10,19 @@ import { afterEach, describe, expect, test } from "vitest";
 import {
 	type SftpClient,
 	SftpConnectionError,
+	type SftpListing,
 	SftpStatusError,
 } from "./client.js";
 import { FXP } from "./packets.js";
-import { ANY, collect, pattern, type Served, serve } from "./test-support.js";
+import {
+	ANY,
+	collect,
+	pattern,
+	type Served,
+	scripted,
+	serve,
+	settle,
+} from "./test-support.js";
 
 let s: Served | undefined;
 afterEach(() => {
@@ -150,8 +159,7 @@ describe("calls", () => {
 		const { client, root } = await up(files, { dirBatch: 3 });
 		symlinkSync("f1.txt", join(root, "d", "link"));
 		const res = await client.readdir("/d", { maxEntries: 100 });
-		expect(res.cut).toBe(false);
-		expect(res.skipped).toBe(0);
+		if (!res.complete) throw new Error("a partial listing");
 		expect(res.entries.map((e) => e.name).sort()).toEqual(
 			[...Object.keys(files).map((n) => n.slice(2)), "link"].sort(),
 		);
@@ -167,12 +175,13 @@ describe("calls", () => {
 		for (let i = 0; i < 25; i++) files[`d/f${i}`] = "";
 		const { client, server } = await up(files, { dirBatch: 4 });
 		const cut = await client.readdir("/d", { maxEntries: 10 });
-		expect(cut.entries).toHaveLength(10);
-		expect(cut.cut).toBe(true);
+		if (cut.complete) throw new Error("not marked as partial");
+		expect(cut.partialEntries).toHaveLength(10);
+		expect(cut).toMatchObject({ cut: true, skipped: 0 });
 		expect(server.stats.openHandles).toBe(0);
 		const exact = await client.readdir("/d", { maxEntries: 25 });
+		if (!exact.complete) throw new Error("a partial listing");
 		expect(exact.entries).toHaveLength(25);
-		expect(exact.cut).toBe(false);
 	});
 
 	test("readdir of a file or a missing folder fails with a status", async () => {
@@ -573,5 +582,64 @@ describe("the byte cap of a download", () => {
 			client.createReadStream("/f", { start: 1 }),
 		];
 		expect(typeof without).toBe("function");
+	});
+});
+
+describe("a listing that is not the whole folder", () => {
+	test("its names cannot be reached without looking at `complete` (checked by tsc)", () => {
+		const unchecked = (listing: SftpListing) =>
+			// @ts-expect-error `entries` is only there once `complete` was checked
+			listing.entries;
+		const checked = (listing: SftpListing) =>
+			listing.complete ? listing.entries : listing.partialEntries;
+		expect([typeof unchecked, typeof checked]).toEqual([
+			"function",
+			"function",
+		]);
+	});
+
+	test("a listing that was asked to stop ends after the answer on its way and closes the folder", async () => {
+		const server = await scripted();
+		const stop = new AbortController();
+		const listing = server.client.readdir("/d", {
+			maxEntries: 100,
+			signal: stop.signal,
+		});
+		const failed = expect(listing).rejects.toMatchObject({
+			name: "AbortError",
+		});
+		const next = async () => {
+			await settle();
+			const [req] = server.take();
+			if (!req) throw new Error("no request");
+			return req;
+		};
+		const open = await next();
+		await server.send({
+			type: FXP.HANDLE,
+			id: open.id,
+			handle: Buffer.from("d"),
+		});
+		const first = await next();
+		stop.abort();
+		await server.send({
+			type: FXP.NAME,
+			id: first.id,
+			entries: [
+				{ filename: Buffer.from("a"), longname: Buffer.alloc(0), attrs: {} },
+			],
+		});
+		const close = await next();
+		expect(close.type).toBe(FXP.CLOSE);
+		await server.send({
+			type: FXP.STATUS,
+			id: close.id,
+			code: 0,
+			message: "",
+			lang: "",
+		});
+		await failed;
+		expect(server.client.alive).toBe(true);
+		server.client.close();
 	});
 });

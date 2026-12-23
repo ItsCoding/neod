@@ -175,13 +175,26 @@ export interface SftpReadOptions {
 	 */
 	maxBytes: number;
 }
-export interface SftpListing {
-	entries: SftpEntry[];
-	/** True when the folder has more entries than `maxEntries` (or the server kept sending names that were not usable). */
-	cut: boolean;
-	/** Names left out because they cannot be shown safely (control characters, not UTF-8, repeated). `.` and `..` are not counted. */
-	skipped: number;
-}
+/**
+ * What `readdir` found. The names are behind `complete` on purpose: a partial listing is not the folder, and whoever copies,
+ * deletes or shows it has to decide what to say about what is left out (a copy that "succeeds" without some files, or a
+ * delete that ends in "the folder is not empty").
+ */
+export type SftpListing =
+	| {
+			/** Every name of the folder is in `entries` (`.` and `..` apart). */
+			complete: true;
+			entries: SftpEntry[];
+	  }
+	| {
+			complete: false;
+			/** The names that can be used. NOT the whole folder. */
+			partialEntries: SftpEntry[];
+			/** Names left out because they cannot be shown safely (control characters, not UTF-8) or came twice. */
+			skipped: number;
+			/** True when there are more than `maxEntries` (or the server kept sending names that were not usable). */
+			cut: boolean;
+	  };
 export interface SftpFsStat {
 	totalBytes: number;
 	freeBytes: number;
@@ -817,10 +830,14 @@ export class SftpClient extends EventEmitter {
 	}
 
 	/**
-	 * Lists a folder. At most `maxEntries` entries are returned; `cut` says there were more. `.` and `..` are left out, names that
-	 * cannot be shown safely are skipped (`skipped`), a name that cannot exist ends the connection.
+	 * Lists a folder. At most `maxEntries` entries are returned. `.` and `..` are left out, names that cannot be shown safely
+	 * are skipped, a name that cannot exist ends the connection. The listing is `complete` only when nothing was left out.
+	 * `signal` stops a long listing between two answers.
 	 */
-	async readdir(path: string, o: { maxEntries: number }): Promise<SftpListing> {
+	async readdir(
+		path: string,
+		o: { maxEntries: number; signal?: AbortSignal },
+	): Promise<SftpListing> {
 		const link = this.#link;
 		const handle = await link.openHandle((id) => ({
 			type: FXP.OPENDIR,
@@ -834,6 +851,7 @@ export class SftpClient extends EventEmitter {
 			let seen = 0;
 			let cut = false;
 			while (!cut) {
+				o.signal?.throwIfAborted();
 				const batch = await link.request(
 					(id) => ({ type: FXP.READDIR, id, handle }),
 					(r) => acceptNames(r),
@@ -856,7 +874,9 @@ export class SftpClient extends EventEmitter {
 				// A server that keeps sending names we drop would keep us here for ever.
 				if (seen >= o.maxEntries + LISTING_SKIP_BUDGET) cut = true;
 			}
-			return { entries, cut, skipped };
+			return cut || skipped > 0
+				? { complete: false, partialEntries: entries, skipped, cut }
+				: { complete: true, entries };
 		} finally {
 			await link.closeHandle(handle).catch(() => undefined);
 		}
