@@ -266,6 +266,16 @@ test("the mock host's minutes are recorded in the database", async () => {
 	expect(JSON.parse(immich[0]?.nas as string)).toMatchObject([
 		{ share: "photos", files: [{ path: "/2024/IMG_0412.HEIC" }] },
 	]);
+	// the traffic of the host's programs, and of the kernel's connection, is in the minute
+	const network = all(
+		`select program, app_kind, net_rx_bytes, net_tx_bytes from process_minute where minute = ${first + 60_000} and net_rx_bytes + net_tx_bytes > 0`,
+	);
+	for (const program of ["caddy", "node", "NFS client (kernel)"])
+		expect(network.map((r) => r.program)).toContain(program);
+	// 60 s of 6 KiB
+	expect(network.find((r) => r.program === "node")?.net_rx_bytes).toBe(
+		60 * 6 * 1024,
+	);
 	// no mount source gets into the tables
 	expect(JSON.stringify(all("select * from process_minute"))).not.toMatch(
 		/192\.168\.|\/mnt\/neo/,

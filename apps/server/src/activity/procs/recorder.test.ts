@@ -47,6 +47,12 @@ interface Look {
 	probes?: string[];
 	failed?: boolean;
 	gap?: boolean;
+	/** What the TCP sockets moved, by pid. */
+	tcp?: {
+		by?: Record<number, { rx?: number; tx?: number }>;
+		nfs?: { rx: number; tx: number };
+		partial?: boolean;
+	};
 }
 
 const cleanup: Array<() => void> = [];
@@ -175,6 +181,19 @@ function harness(
 					}
 				: null,
 			failed: l.failed ?? false,
+			tcp: l.tcp
+				? {
+						ms,
+						processes: new Map(
+							Object.entries(l.tcp.by ?? {}).map(([pid, use]) => [
+								`${pid}:1`,
+								{ rx: use.rx ?? 0, tx: use.tx ?? 0 },
+							]),
+						),
+						nfs: l.tcp.nfs ?? null,
+						partial: l.tcp.partial ?? false,
+					}
+				: null,
 		};
 		const tick: SamplerTick = {
 			at: wall,
@@ -1018,5 +1037,86 @@ describe("pruning", () => {
 		expect(h.recorded().map((r) => r.minute)).toContain(old);
 		for (let i = 0; i < 360; i += 1) h.look();
 		expect(h.recorded().map((r) => r.minute)).not.toContain(old);
+	});
+});
+
+describe("the TCP traffic of the programs of the host", () => {
+	const net = (h: ReturnType<typeof harness>) =>
+		h
+			.users()
+			.map((u) => [u.program, u.net_rx_bytes, u.net_tx_bytes])
+			.sort();
+
+	it("is added up over the minute, for a program of the host and of a container on the host's network", () => {
+		const h = harness();
+		h.containers.set("cccccccccccc", {
+			name: "on_host",
+			stack: null,
+			service: null,
+			ownNetwork: false,
+			hostNetwork: true,
+		});
+		h.add({ pid: 1, name: "caddy", scope: unit("neo-caddy.service") });
+		h.add({ pid: 2, name: "nginx", scope: container("cccccccccccc") });
+		h.minute({
+			tcp: { by: { 1: { rx: 1000, tx: 2000 }, 2: { rx: 5, tx: 6 } } },
+		});
+		expect(net(h)).toEqual([
+			["caddy", 6000, 12_000],
+			["nginx", 30, 36],
+		]);
+	});
+
+	it("is not added to what a container's and a machine's totals already hold", () => {
+		const h = harness();
+		postgres(h, 1);
+		h.add({
+			pid: 3,
+			name: "qemu-system-x86",
+			scope: { kind: "vm", name: "web-01" },
+		});
+		h.network.set("container:immich_postgres", { rxBps: 100, txBps: 0 });
+		h.network.set("vm:web-01", { rxBps: 200, txBps: 0 });
+		h.minute({
+			tcp: { by: { 200: { rx: 1_000_000 }, 3: { rx: 1_000_000 } } },
+		});
+		expect(net(h)).toEqual([
+			["postgres", 6000, 0],
+			["qemu-system-x86", 12_000, 0],
+		]);
+	});
+
+	it("leaves out a look in which some moved bytes could be anybody's", () => {
+		const h = harness();
+		h.add({ pid: 1, name: "caddy" });
+		h.look();
+		h.look({ tcp: { by: { 1: { rx: 700 } } } });
+		h.look({ tcp: { by: { 1: { rx: 900 } }, partial: true } });
+		for (let i = 0; i < 4; i += 1) h.look();
+		expect(net(h)).toEqual([["caddy", 700, 0]]);
+	});
+
+	it("has a row for the kernel's connection to the NAS in a minute in which it moved more than neod's check does", () => {
+		const h = harness();
+		h.minute({ tcp: { nfs: { rx: 2 * MIB, tx: 1000 } } });
+		expect(h.users()).toEqual([
+			expect.objectContaining({
+				app_kind: "kernel",
+				app: "Kernel",
+				service: null,
+				program: "NFS client (kernel)",
+				processes: 1,
+				command: null,
+				read_bytes: 0,
+				write_bytes: 0,
+				net_rx_bytes: 12 * MIB,
+				net_tx_bytes: 6000,
+				cpu_ms: 0,
+				nas: null,
+			}),
+		]);
+		const quiet = harness();
+		quiet.minute({ tcp: { nfs: { rx: 300, tx: 300 } } });
+		expect(quiet.users()).toEqual([]);
 	});
 });

@@ -11,7 +11,7 @@ import {
 } from "@neo/shared";
 import type { HistoryStore, ShareRow, UserRow } from "./history-store.js";
 import { judge } from "./judge.js";
-import type { Identity } from "./overview.js";
+import { countsTcp, type Identity, NFS_CLIENT } from "./overview.js";
 import type { SamplerTick } from "./sampler.js";
 import type { ShareGroup } from "./share-groups.js";
 import { sharePathOf } from "./share-path.js";
@@ -30,7 +30,8 @@ import {
  *
  * Kept per minute: the shares that had any request, and the biggest programs (`PROCESS_HISTORY_BIGGEST` by disk and
  * network bytes, `PROCESS_HISTORY_HOLDERS` more that only had files open on a share that moved). File names are those on
- * shares; no mount source and no name of a deleted file.
+ * shares; no mount source, no name of a deleted file and no address of a connection. The kernel's own connection to the
+ * NAS is one of the programs, without a process.
  */
 
 const MINUTE_MS = 60_000;
@@ -45,6 +46,8 @@ const MIN_SECONDS = 10;
 const COMMAND_MAX = 200;
 const PATH_MAX = 300;
 const NAS_JSON_MAX = 1024;
+/** The kernel's connection to the NAS gets a row from this many bytes in a minute: less is neod's check and the like. */
+const NFS_ROW_MIN = 64 * 1024;
 /** The kernel counts CPU time in hundredths of a second. */
 const TICK_MS = 10;
 
@@ -83,6 +86,8 @@ interface Minute {
 	processes: Map<string, Used>;
 	/** The processes of each look, to say how many of a program ran at once. */
 	looks: string[][];
+	/** What the kernel's connection to the NAS moved. */
+	nfs: { rx: number; tx: number };
 }
 
 interface NasSum {
@@ -158,6 +163,7 @@ export class ProcessRecorder {
 			groups: tick.groups,
 			processes: new Map(),
 			looks: [],
+			nfs: { rx: 0, tx: 0 },
 		};
 		this.#add(this.#minute, tick);
 
@@ -205,6 +211,7 @@ export class ProcessRecorder {
 		}
 		if (!entry.gap && ms <= MAX_LOOK_MS)
 			this.#addNetwork(minute, tick, ms / 1000);
+		this.#addSockets(minute, tick);
 
 		for (const [id, seen] of this.#seen)
 			if (entry.at - seen.at > REMEMBER_MS) this.#seen.delete(id);
@@ -273,6 +280,29 @@ export class ProcessRecorder {
 			const net = tick.network.get(`container:${found.name}`);
 			const [id] = programs.values();
 			if (net && id !== undefined) add(id, net);
+		}
+	}
+
+	/**
+	 * TCP of the host's programs, and of the kernel's connection to the NAS. Already bytes, with their own time: a look
+	 * that could not tell whose some of them are adds nothing to any program (`TcpEntry.partial`).
+	 */
+	#addSockets(minute: Minute, tick: SamplerTick): void {
+		const { tcp } = tick.entry;
+		if (!tcp) return;
+		minute.nfs.rx += tcp.nfs?.rx ?? 0;
+		minute.nfs.tx += tcp.nfs?.tx ?? 0;
+		if (tcp.partial) return;
+		for (const [id, use] of tcp.processes) {
+			if (use.rx + use.tx === 0) continue;
+			const [pid, startTime] = id.split(":").map(Number) as [number, number];
+			const { comm } = tick.identify(pid, startTime);
+			const scope = tick.details(pid, startTime)?.scope;
+			if (!countsTcp(scope, comm, tick.container)) continue;
+			this.#see(id, pid, startTime, tick);
+			const used = this.#used(minute, id);
+			used.rxBytes += use.rx;
+			used.txBytes += use.tx;
 		}
 	}
 
@@ -413,6 +443,22 @@ export class ProcessRecorder {
 				);
 			}
 		}
+		const { rx, tx } = minute.nfs;
+		if (rx + tx >= NFS_ROW_MIN)
+			rows.set(NFS_CLIENT.program, {
+				who: NFS_CLIENT,
+				used: {
+					readBytes: 0,
+					writeBytes: 0,
+					rxBytes: rx,
+					txBytes: tx,
+					ticks: 0,
+				},
+				processes: 1,
+				command: null,
+				commandBytes: -1,
+				nas: new Map(),
+			});
 		return pick([...rows.values()]);
 	}
 
