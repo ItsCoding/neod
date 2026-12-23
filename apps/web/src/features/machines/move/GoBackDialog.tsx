@@ -78,12 +78,14 @@ export function GoBackDialog({
 		original !== undefined &&
 		machines.length > 0 &&
 		!machines.some((m) => m.id === original.uuid && m.box === to);
-	// After "keep the one on the other box" the copy can hold state the first box lost: going back keeps it aside, and says so.
+	// Looked at before the button works: whether going back would be refused (in the server's words), and whether the copy holds state
+	// the first box may have lost (after "keep the one on the other box"): neod keeps that, and says so.
 	const only = useQuery({
-		queryKey: ["machines", "onlyOnCopy", original?.uuid],
+		queryKey: ["machines", "onlyOnCopy", original?.uuid, "back"],
 		queryFn: () =>
 			trpcClient.machines.originalOnlyOnCopy.query({
 				uuid: original?.uuid as string,
+				back: true,
 			}),
 		enabled: jobId === null && original?.state === "kept" && !copyGone,
 		retry: false,
@@ -92,6 +94,13 @@ export function GoBackDialog({
 	const onlyThere = (only.data?.kinds ?? [])
 		.map((kind) => (kind === "tpm" ? "TPM state" : "UEFI variables"))
 		.join(" and ");
+	const refused = only.data?.noWayBack ?? null;
+	const looking = originals.isPending || only.isLoading;
+	const result = job?.result as {
+		started?: boolean;
+		kept?: string;
+		stay?: boolean;
+	} | null;
 	const here = machines.find(
 		(m) => m.name === name && m.box === from && !m.offline,
 	);
@@ -138,6 +147,13 @@ export function GoBackDialog({
 							variant="danger"
 							solid
 							loading={busy}
+							disabledReason={
+								looking
+									? `neod is still looking at ${name} on both boxes`
+									: refused
+										? "It cannot go back now; the reason is above"
+										: undefined
+							}
 							onClick={() => void goBack()}
 						>
 							{copyGone
@@ -175,24 +191,47 @@ export function GoBackDialog({
 								? `${name} is not on ${toName} any more. This brings the original on ${fromName} back, as it was when you moved it.`
 								: `This deletes the copy of ${name} on ${toName} and brings the original on ${fromName} back, as it was when you moved it. If ${name} runs now, it is shut down first and the original is started.`}
 						</Banner>
-						{onlyThere ? (
+						{refused ? (
+							<Banner kind="error" title={`${name} cannot go back now`}>
+								{refused}
+							</Banner>
+						) : onlyThere ? (
 							<Banner kind="warn">
 								{toName} has {onlyThere} of {name} that {fromName} may not have.
-								neod does not delete it: a copy stays on {toName}, in
-								/var/lib/libvirt/neo-firmware. Without it, {name} on {fromName}{" "}
-								may not start as before, or may ask for a disk recovery key.
+								neod does not delete it: it stays on {toName}, and neod says
+								where when {name} is back. Without it, {name} on {fromName} may
+								not start as before, or may ask for a disk recovery key.
+							</Banner>
+						) : only.isError ? (
+							<Banner kind="warn">
+								neod could not look whether {fromName} still has the UEFI and
+								TPM files of {name}. It looks again before it deletes anything,
+								and stops when they are missing there.
 							</Banner>
 						) : null}
 					</>
 				) : (
 					<>
 						{done ? (
-							<p>
-								{(job?.result as { started?: boolean } | null)?.started
-									? `${name} is starting on ${fromName}.`
-									: `${name} is switched off on ${fromName}.`}{" "}
-								The copy on {toName} is gone.
-							</p>
+							<>
+								<p>
+									{result?.started
+										? `${name} is starting on ${fromName}.`
+										: `${name} is switched off on ${fromName}.`}{" "}
+									The copy on {toName} is gone.
+								</p>
+								{result?.stay ? (
+									<p className="dim t12">
+										Its UEFI and TPM files were not deleted: they stay on{" "}
+										{toName} where they were. The job's log names the place.
+									</p>
+								) : result?.kept ? (
+									<p className="dim t12">
+										neod keeps its UEFI and TPM files on {toName}, in{" "}
+										<code className="m">{result.kept}</code>.
+									</p>
+								) : null}
+							</>
 						) : back ? (
 							<p>
 								{restarted ? "neod was restarted while it went back. " : ""}

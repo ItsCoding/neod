@@ -241,6 +241,15 @@ describe.each([
 		);
 	});
 
+	it("does not say that the original lacks it where neod cannot tell", async () => {
+		mocks.onlyOnCopy.mockResolvedValue({ kinds: ["tpm"], compared: false });
+		open();
+		await screen.findByText(
+			/neod cannot tell whether the original on neo-host still has this machine's TPM state\./,
+		);
+		expect(document.body.textContent).not.toContain("no longer has");
+	});
+
 	it("names the UEFI variables when only those are on the copy", async () => {
 		mocks.onlyOnCopy.mockResolvedValue({ kinds: ["nvram"] });
 		open();

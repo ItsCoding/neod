@@ -139,7 +139,9 @@ export function OnlyCopyNotice({
 				: "UEFI variables";
 	return (
 		<Banner kind={tpm ? "error" : "warn"}>
-			The original on {fromName} no longer has this machine's {both}.{" "}
+			{only.data.compared === false
+				? `neod cannot tell whether the original on ${fromName} still has this machine's ${both}.`
+				: `The original on ${fromName} no longer has this machine's ${both}.`}{" "}
 			{what === "restore over"
 				? // a restore keeps what it replaces; only a delete (the owner's order) takes it
 					`If you restore over this copy, its ${both} ${tpm && !nvram ? "is" : "are"} replaced by the backup's. neod keeps ${tpm && !nvram ? "the one" : "the ones"} it has now on ${toName}, in /var/lib/libvirt/neo-firmware.`
