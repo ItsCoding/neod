@@ -28,6 +28,13 @@ never navigate the desktop) and the real address in a strip above it.
   that opened the app from the signed-in desktop. Anyone else gets "Open this app from the neod desktop". This covers the
   internal name only: a Cloudflare public hostname of the same stack is a different door.
 - Every app behind an internal name opens in a window. neod replaces the app's own anti-framing headers (`X-Frame-Options`, `frame-ancestors`) on those names with its own rule, so only the neod panel can frame the app. An app that breaks out of frames with a script, or that signs in at another site, can still fail inside a window; "Open in new tab" is always there. See `superpowers/specs/frame-all-as-built.md`.
+- **Headers that say who signed in.** The gateway removes them from every request before an app sees it, on internal names and
+  through the tunnel: `Remote-User`, `Remote-Email`, `Remote-Name`, `Remote-Groups`, `X-Forwarded-User`, `X-Forwarded-Email`,
+  `X-Forwarded-Preferred-Username`, `X-Forwarded-Groups`, `X-Webauth-User` and `X-Neo-Jwt-Assertion`, in any case and also
+  written with `_`. So a visitor cannot pretend to be somebody by sending one. `X-Neo-*` headers are removed for apps too.
+  `Cf-Access-*` headers are removed on internal names; through the tunnel they are passed on, because Cloudflare Access sets
+  them there. A public name without an Access policy has nothing that sets them, so an app behind such a name must check
+  Cloudflare's signed token (`Cf-Access-Jwt-Assertion`) and not trust the e-mail header alone.
 - **Remote use.** Over the Cloudflare-published panel the desktop itself works, but the app windows load only where
   `*.lab.<base>` resolves and routes: at home (LAN mode) or on the tailnet. Elsewhere a window shows "This app did not answer
   from this network" after 15 seconds, with "Open in new tab" and "Try again". Desktop-only apps are never published through

@@ -18,6 +18,7 @@ import {
 	sleepLogging,
 	sleepServerLogs,
 } from "./caddy-sleep.js";
+import { stripIdentity } from "./identity-headers.js";
 import {
 	AUTH_DOWN,
 	authDownExpression,
@@ -324,7 +325,7 @@ function route(
 				...(ranges ? { remote_ip: { ranges } } : {}),
 			},
 		],
-		handle: [reverseProxy(upstream)],
+		handle: [stripIdentity({ toNeod: true }), reverseProxy(upstream)],
 		terminal: true,
 	};
 }
@@ -345,6 +346,7 @@ function appRoute(
 			},
 		],
 		handle: [
+			stripIdentity(),
 			frameAncestorsHeader(frameAncestors),
 			...sleep,
 			reverseProxy(upstream, { desktopOnly: false }),
@@ -426,6 +428,7 @@ function desktopOnlyRoute(
 			},
 		],
 		handle: [
+			stripIdentity(),
 			{
 				handler: "subroute",
 				routes: [
@@ -613,6 +616,11 @@ function tunnelServer(
 				},
 			],
 			handle: [
+				// the panel's public name is the only one that leads to neod with neod's own page behind it
+				stripIdentity({
+					tunnel: true,
+					toNeod: r.to.kind === "ingress" && r.pathPrefix === null,
+				}),
 				...(r.to.kind === "upstream"
 					? sleepHandlers(sleep, `public:${r.host}`)
 					: []),

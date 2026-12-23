@@ -96,13 +96,14 @@ describe("the tunnel server", () => {
 		const routes = (serversOf(buildCaddyConfig(base)).tunnel?.routes ?? []) as {
 			handle: { handler: string; headers?: { request: { set: unknown } } }[];
 		}[];
+		// handle[0] removes the visitor's identity headers, handle[1] is the proxy
 		const proxied = routes.filter(
-			(r) => r.handle[0]?.handler === "reverse_proxy",
+			(r) => r.handle[1]?.handler === "reverse_proxy",
 		);
 		expect(proxied).toHaveLength(3);
 		// a client-sent X-Forwarded-Host or -Proto is never passed on to the app (cloudflared is a trusted proxy for Caddy)
 		for (const r of proxied)
-			expect(r.handle[0]?.headers?.request.set).toEqual({
+			expect(r.handle[1]?.headers?.request.set).toEqual({
 				"X-Neo-Listener": ["tunnel"],
 				"X-Forwarded-For": ["{http.vars.client_ip}"],
 				"X-Forwarded-Proto": ["https"],
@@ -279,7 +280,7 @@ describe("the tunnel server", () => {
 			const inner = routesOf<Route>(servers, "internal")
 				.find((r) => JSON.stringify(r).includes("pve.lab.example.net"))
 				?.handle.find((h) => h.transport !== undefined)?.transport;
-			const outer = routesOf<Route>(servers, "tunnel")[0]?.handle[0]?.transport;
+			const outer = routesOf<Route>(servers, "tunnel")[0]?.handle[1]?.transport;
 			expect(outer).toBeDefined();
 			expect(outer).toEqual(inner);
 			expect(outer).toEqual({
@@ -314,7 +315,7 @@ describe("the tunnel server", () => {
 			},
 		});
 		expect(
-			routesOf<{ handle: object[] }>(serversOf(http), "tunnel")[0]?.handle[0],
+			routesOf<{ handle: object[] }>(serversOf(http), "tunnel")[0]?.handle[1],
 		).not.toHaveProperty("transport");
 		expect(() =>
 			buildCaddyConfig({
@@ -341,14 +342,14 @@ describe("the tunnel server", () => {
 			assertNoPlaceholders(config, CADDY_PLACEHOLDERS),
 		).not.toThrow();
 		const other = JSON.parse(JSON.stringify(config));
-		other.apps.http.servers.tunnel.routes[0].handle[0].headers.request.set[
+		other.apps.http.servers.tunnel.routes[0].handle[1].headers.request.set[
 			"X-Forwarded-Server"
 		] = ["{http.request.host}"];
 		expect(() => assertNoPlaceholders(other, CADDY_PLACEHOLDERS)).toThrow();
 		const moved = JSON.parse(JSON.stringify(config));
 		moved.apps.http.servers.internal = {
 			routes: [
-				{ handle: [moved.apps.http.servers.tunnel.routes[0].handle[0]] },
+				{ handle: [moved.apps.http.servers.tunnel.routes[0].handle[1]] },
 			],
 		};
 		expect(() => assertNoPlaceholders(moved, CADDY_PLACEHOLDERS)).toThrow();
@@ -360,7 +361,7 @@ describe("the tunnel server", () => {
 			assertNoPlaceholders(config, CADDY_PLACEHOLDERS),
 		).not.toThrow();
 		const tampered = JSON.parse(JSON.stringify(config));
-		tampered.apps.http.servers.tunnel.routes[0].handle[0].headers.request.set[
+		tampered.apps.http.servers.tunnel.routes[0].handle[1].headers.request.set[
 			"X-Evil"
 		] = ["{env.NEO_SECRET}"];
 		expect(() => assertNoPlaceholders(tampered, CADDY_PLACEHOLDERS)).toThrow();
@@ -398,7 +399,7 @@ describe("neod Drop's public name", () => {
 		const dials = (host: string) =>
 			routes(buildCaddyConfig(input))
 				.filter((r) => r.match?.[0]?.host?.[0] === host)
-				.flatMap((r) => r.handle.map((h) => h.upstreams?.[0]?.dial));
+				.flatMap((r) => r.handle.flatMap((h) => h.upstreams?.[0]?.dial ?? []));
 		expect(dials("drop.example.net")).toEqual([
 			"unix//run/neo-drop-public.sock",
 		]);
@@ -421,7 +422,7 @@ describe("neod Drop's public name", () => {
 			(r) => r.match?.[0]?.host?.[0] === "drop.example.net",
 		);
 		expect(route?.match?.[0]?.path).toBeUndefined();
-		expect(route?.handle[0]?.headers?.request.set).toEqual({
+		expect(route?.handle[1]?.headers?.request.set).toEqual({
 			"X-Neo-Listener": ["tunnel"],
 			"X-Forwarded-For": ["{http.vars.client_ip}"],
 			"X-Forwarded-Proto": ["https"],
