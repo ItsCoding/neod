@@ -50,6 +50,12 @@ function nextDrive(prefix: "vd" | "sd", used: Set<string>): string {
 	return invalid("This machine has no free drive slot left");
 }
 
+/** Whether a machine made with this preset (not a clone) boots with BIOS: then it has no UEFI variables file. */
+export const presetIsBios = (
+	preset: CreateMachineInput["preset"],
+	caps: Pick<VmCapabilities, "arch">,
+): boolean => preset === "other" && caps.arch === "x86_64";
+
 /**
  * The machine a create request describes. Pure: the host's abilities (`caps`), the clock and the new uuid come in as
  * arguments. The presets are the product's choices: Linux (UEFI, virtio, clipboard), Windows 11 (secure UEFI, TPM,
@@ -78,8 +84,6 @@ export function specFor(
 		invalid("A clone needs to know its source machine");
 
 	const windows = input.preset === "windows11";
-	const x86 = caps.arch === "x86_64";
-
 	let firmware: DomainSpec["firmware"];
 	let tpm: boolean;
 	if (clone) {
@@ -99,10 +103,9 @@ export function specFor(
 		firmware = { kind: "uefi", secureBoot: true };
 	} else {
 		tpm = false;
-		firmware =
-			input.preset === "other" && x86
-				? { kind: "bios" }
-				: { kind: "uefi", secureBoot: false };
+		firmware = presetIsBios(input.preset, caps)
+			? { kind: "bios" }
+			: { kind: "uefi", secureBoot: false };
 	}
 
 	// Drives: the disk(s) first, then CD drives after them (`sda` for a virtio disk, `sdb` after a SATA one).

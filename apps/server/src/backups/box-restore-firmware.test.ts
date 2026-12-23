@@ -46,12 +46,17 @@ async function overwrite(backupId: string) {
 	const started = await startRestore(b.rig.backups, overwriteInput(backupId));
 	return { started, view: await finished(b.rig.jobs, started.jobId) };
 }
-async function asNew(backupId: string, name: string) {
+async function asNew(
+	backupId: string,
+	name: string,
+	firmware: "restore" | "fresh" = "restore",
+) {
 	const started = await startRestore(b.rig.backups, {
 		backupId,
 		mode: "new",
 		name,
 		startAfter: false,
+		firmware,
 		opId: op(),
 	} as RestoreInput);
 	return { started, view: await finished(b.rig.jobs, started.jobId) };
@@ -170,14 +175,77 @@ describe("a restore whose settle did not happen (review I-A a, b)", () => {
 		expect(again.view.state, again.view.message).toBe("succeeded");
 	});
 
+	test("a UEFI machine restored with a fresh TPM is asked too: its definition names the file", async () => {
+		const { id } = await b.backup();
+		const real = b.th.box.vm.definitions.bind(b.th.box.vm);
+		b.th.box.vm.definitions = async (name) =>
+			(await real(name)).map((d) => ({
+				...d,
+				xml: d.xml.replace(`nvram/${NAME}_VARS`, "nvram/again_VARS"),
+			}));
+		const { view } = await asNew(id, "again", "fresh");
+		expect(view.state).toBe("failed");
+		expect(view.message).toMatch(/belongs to a machine that is there/);
+	});
+
+	test("a restore over a machine does not write the UEFI file that a renamed machine still uses", async () => {
+		const { id } = await b.backup();
+		const vm = b.th.box.vm;
+		await addMachine(vm, "renamed");
+		await b.rig.machines.refresh();
+		// the machine `renamed` was once called as this one is now: its definition names that file
+		const real = vm.definitions.bind(vm);
+		vm.definitions = async (name) =>
+			(await real(name)).map((d) => ({
+				...d,
+				xml: d.xml.replace("nvram/renamed_VARS", `nvram/${NAME}_VARS`),
+			}));
+		b.bh.state.set(b.uuid, USED);
+		const before = await volumes();
+		b.bh.steps.length = 0;
+		const { view } = await overwrite(id);
+		expect(view.state).toBe("failed");
+		expect(view.message).toMatch(
+			/belongs to a machine that is there \(renamed\)/,
+		);
+		expect(b.bh.steps).toEqual([]);
+		expect(await volumes()).toEqual(before);
+		expect(b.bh.state.get(b.uuid)).toEqual(USED);
+	});
+
+	test("the undo of a new machine reads a delete that lost its answer as done", async () => {
+		const { id } = await b.backup();
+		const vm = b.th.box.vm;
+		const real = vm.deleteMachine.bind(vm);
+		vm.deleteMachine = async (name, opts) => {
+			vm.deleteMachine = real;
+			await real(name, opts);
+			throw new NeoError("UNAVAILABLE", "the box went away");
+		};
+		b.bh.reject.push({
+			step: "commit",
+			error: new NeoError("INTERNAL", "the helper refused"),
+		});
+		const { view } = await asNew(id, "again");
+		expect(view.state).toBe("failed");
+		expect(view.message).not.toMatch(/Do not start/);
+		expect(await vm.get("again")).toBeNull();
+	});
+
 	// A BIOS machine with a TPM is read by the helper too, and the helper takes the UEFI file by name: when a renamed machine still
 	// owns the file of that name, its variables are in the BIOS machine's backup, and a restore would write them over the file.
 	test.each([
-		["carries a UEFI file: refused", NVRAM, "failed"],
-		["carries no UEFI file: not asked", null, "succeeded"],
+		["carries a UEFI file: refused", NVRAM, "failed", "restore"],
+		["carries no UEFI file: not asked", null, "succeeded", "restore"],
+		[
+			"carries a UEFI file, with a fresh TPM: not asked, nothing is written",
+			NVRAM,
+			"succeeded",
+			"fresh",
+		],
 	] as const)(
 		"a restore as a new machine of a BIOS machine whose backup %s",
-		async (_what, nvram, outcome) => {
+		async (_what, nvram, outcome, firmware) => {
 			const vm = b.th.box.vm;
 			const spec = minimalSpec(NAME, await vm.capabilities(), {
 				tpm: true,
@@ -201,8 +269,9 @@ describe("a restore whose settle did not happen (review I-A a, b)", () => {
 					xml: d.xml.replace("nvram/renamed_VARS", "nvram/again_VARS"),
 				}));
 			b.bh.steps.length = 0;
-			const { view } = await asNew(id, "again");
+			const { view } = await asNew(id, "again", firmware);
 			expect(view.state, view.message).toBe(outcome);
+			if (firmware === "fresh") expect(b.bh.steps).toEqual([]);
 			if (outcome === "failed") {
 				expect(view.message).toMatch(
 					/belongs to a machine that is there \(renamed\)/,

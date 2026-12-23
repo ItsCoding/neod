@@ -324,3 +324,45 @@ describe("secrets stay out of the folders of the job", () => {
 		m = await moveRig();
 	});
 });
+
+/** The box does the deletion and its answer is lost: the call is made again and finds the machine gone. */
+function answerLost(vm: MoveRig["dst"], method: "deleteMachine" | "retire") {
+	const target = vm as unknown as Record<
+		string,
+		(...a: unknown[]) => Promise<unknown>
+	>;
+	const real = target[method]?.bind(vm) as (
+		...a: unknown[]
+	) => Promise<unknown>;
+	target[method] = async (...args: unknown[]) => {
+		target[method] = real;
+		await real(...args);
+		throw new NeoError("UNAVAILABLE", "the box went away");
+	};
+}
+
+describe("a delete that is asked again after its answer was lost", () => {
+	test("going back reads the machine that is gone as deleted", async () => {
+		await moved();
+		answerLost(m.dst, "deleteMachine");
+		const view = await finished(m.rig.jobs, (await m.moveBack()).jobId);
+		expect(view.state, view.message).toBe("succeeded");
+		expect(await m.src.get(MV)).not.toBeNull();
+		expect(await names(m.dst)).toEqual([]);
+	});
+
+	test("so does taking a move back", async () => {
+		m = await moveRig({});
+		m.dstHelper.reject.push({
+			step: "commit",
+			error: new NeoError("INTERNAL", "the helper refused"),
+		});
+		answerLost(m.dst, "deleteMachine");
+		const view = await finished(m.rig.jobs, (await m.move()).jobId);
+		expect(view.state).toBe("failed");
+		expect(view.message).not.toMatch(/not taken back|does not exist|stays off/);
+		expect(await m.src.get(MV)).not.toBeNull();
+		expect(await m.dst.get(MV)).toBeNull();
+		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
+	});
+});

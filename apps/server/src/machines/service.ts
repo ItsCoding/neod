@@ -703,12 +703,23 @@ export class MachineService {
 		this.lastStopLine.delete(name);
 	}
 
+	/** Reads of the whole list are numbered as they are asked: one that answers after a later one is old news. */
+	private listAsked = 0;
+	private listApplied = 0;
+
 	/** Reloads the whole list: a fresh snapshot (`diff` false) or only the differences (true). */
 	private async reload(diff: boolean): Promise<void> {
 		// A domain made outside neo may have a name or a title the API cannot show: it is left out, not allowed to break the list.
+		const asked = ++this.listAsked;
 		const machines = (await this.driver.list()).filter(
 			(m) => Machine.safeParse(m).success,
 		);
+		if (asked < this.listApplied) {
+			// whoever wanted a fresh snapshot still gets one
+			if (!diff) this.emit({ kind: "snapshot", machines: this.list() });
+			return;
+		}
+		this.listApplied = asked;
 		const next = new Map(machines.map((m) => [m.name, m]));
 		const before = new Map(this.cache);
 		this.cache.clear();

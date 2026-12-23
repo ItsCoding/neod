@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
 	closeSync,
 	existsSync,
@@ -18,10 +19,15 @@ import {
 	NeoError,
 } from "@neo/shared";
 import { z } from "zod";
-import { specFor, VIRTIO_WIN_ISO } from "../../machines/presets.js";
+import {
+	presetIsBios,
+	specFor,
+	VIRTIO_WIN_ISO,
+} from "../../machines/presets.js";
 import { defineJob } from "../service.js";
 import {
 	boxesOf,
+	goneIsDone,
 	type LeftoverNotes,
 	leftoverNotes,
 	vmOfJob,
@@ -270,6 +276,21 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 					throw error;
 				}
 			};
+			// libvirt names a machine's UEFI file after the name it is made with and keeps it when the machine is renamed, and it uses a file
+			// that is there as it is: a new machine of the old name would share it, write into it and delete it with itself.
+			const assertUefiFileFree = async () => {
+				// Only the file of the name is asked about, hence a UUID nobody has: the TPM folder of a new machine is nobody's, and a
+				// machine that has this name or UUID already is the define's to refuse.
+				const owners = (
+					await vm.firmwareHolders({ name: p.name, uuid: randomUUID() })
+				).filter((owner) => owner !== p.name);
+				if (owners.length > 0)
+					throw new NeoError(
+						"CONFLICT",
+						`The UEFI file for a machine named ${p.name} belongs to a machine that is there (${owners.slice(0, 3).join(", ")}); choose another name`,
+					);
+			};
+			let uefi = false;
 			let defined = false;
 			let defineTried = false;
 			let step = 0;
@@ -295,6 +316,8 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 						);
 					if (source.state !== "stopped")
 						throw new NeoError("CONFLICT", `Shut down ${src} before cloning`);
+					uefi = source.firmware !== "bios";
+					if (uefi) await assertUefiFileFree();
 					const writable = source.disks.filter((d) => !d.readonly);
 					if (writable.length === 0)
 						throw new NeoError("INVALID", `${src} has no disk to copy`);
@@ -362,7 +385,12 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 							volumes,
 						},
 					};
-				} else if (p.source.kind === "import") {
+				}
+				if (p.source.kind !== "clone") {
+					uefi = !presetIsBios(p.preset, caps);
+					if (uefi) await assertUefiFileFree();
+				}
+				if (p.source.kind === "import") {
 					ctx.progress(null, "Converting the disk image");
 					staging = await importImage(
 						vm,
@@ -376,7 +404,7 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 							left.mark({ kind: "volume", pool: "neo-vms", name: made }, vm),
 						deps.stagingDir,
 					);
-				} else {
+				} else if (p.source.kind !== "clone") {
 					ctx.progress(null, "Creating the disk");
 					await make(volume, () =>
 						vm.createVolume("neo-vms", volume, diskBytes, "qcow2"),
@@ -393,6 +421,8 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 				const virtioWin =
 					p.preset === "windows11" &&
 					(await vm.volumes("neo-iso")).some((v) => v.name === VIRTIO_WIN_ISO);
+				// asked again right before the define: making the disks takes a while
+				if (uefi) await assertUefiFileFree();
 				left.note({ kind: "machine", name: p.name, uuid: p.uuid });
 				defineTried = true;
 				try {
@@ -492,11 +522,20 @@ async function undo(
 ): Promise<void> {
 	if (defined) {
 		const remove = () => vm.deleteMachine(name, { deleteDisks: true });
-		await (onBox ? whileAway(remove, wait) : remove());
+		let gone = false;
+		await (onBox ? whileAway(remove, wait) : remove()).catch(
+			(error: unknown) => {
+				goneIsDone(error);
+				gone = true;
+			},
+		);
 		left.clear({ kind: "machine", name });
-		for (const volume of created)
-			left.clear({ kind: "volume", pool: "neo-vms", name: volume });
-		return;
+		// (a delete that was found done may have left a disk behind: each one is tried below)
+		if (!gone) {
+			for (const volume of created)
+				left.clear({ kind: "volume", pool: "neo-vms", name: volume });
+			return;
+		}
 	}
 	let failure: unknown = null;
 	for (const volume of [...created].reverse()) {

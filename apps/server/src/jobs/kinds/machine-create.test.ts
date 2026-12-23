@@ -1130,3 +1130,45 @@ describe("limits on a program that reads an untrusted image", () => {
 		).resolves.toBe("ok\n");
 	});
 });
+
+// A machine that was renamed outside neod keeps the UEFI file of its old name. A new machine of that name would start with it, write
+// into it, and take it along when it is deleted.
+describe("the UEFI file of a renamed machine", () => {
+	/** A box on which haos was once called new-box: its definition still names that file. */
+	const renamed = () => {
+		const mock = createMockVm();
+		const real = mock.definitions.bind(mock);
+		mock.definitions = async (name) =>
+			(await real(name)).map((d) => ({
+				...d,
+				xml: d.xml.replace("nvram/haos_VARS", "nvram/new-box_VARS"),
+			}));
+		return mock;
+	};
+
+	test.each([
+		["a new machine", {}],
+		["a clone", { source: { kind: "clone", from: "haos" } }],
+	])(
+		"%s under the old name is refused before anything is made",
+		async (_what, over) => {
+			const vm = renamed();
+			await vm.power("haos", "forceOff").catch(() => {});
+			expect((await vm.definitions("haos"))[0]?.xml).toContain(
+				"nvram/new-box_VARS",
+			);
+			const before = await volumeNames(vm);
+			await expect(
+				harness(vm).run(params({ startAfter: false, ...over })),
+			).rejects.toThrow(/belongs to a machine that is there \(haos\)/);
+			expect(await vm.get("new-box")).toBeNull();
+			expect(await volumeNames(vm)).toEqual(before);
+		},
+	);
+
+	test("a BIOS machine uses no UEFI file and is made", async () => {
+		const vm = renamed();
+		await harness(vm).run(params({ preset: "other", startAfter: false }));
+		expect((await vm.get("new-box"))?.firmware).toBe("bios");
+	});
+});

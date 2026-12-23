@@ -11,14 +11,19 @@ import {
 	NeoError,
 	type SettleChoiceId,
 } from "@neo/shared";
-import type { AwayWait } from "../jobs/kinds/on-box.js";
+import { AWAY_WAIT, type AwayWait } from "../jobs/kinds/on-box.js";
 import type { JobService } from "../jobs/service.js";
 import { holdUntilEnded } from "./create-claims.js";
 import { boxNeed } from "./guard.js";
 import { type MoveDeps, moveChecks } from "./move.js";
-import { deleteOriginal, type MoveEnv, type MoveSide } from "./move-ops.js";
+import {
+	deleteOriginal,
+	type MoveEnv,
+	type MoveSide,
+	onlyOnTarget,
+} from "./move-ops.js";
 import { planSettle, type SettleSubject, settleMove } from "./move-settle.js";
-import type { OriginalRow } from "./originals.js";
+import type { FirmwareKind, OriginalRow } from "./originals.js";
 import type { MachineService } from "./service.js";
 
 // Starting a move, going back and deleting an original: what is refused before anything is touched, and the hold that keeps every other
@@ -263,6 +268,27 @@ export async function settleSubject(
 		listed[0]?.name ??
 		uuid;
 	return { uuid, name, fromBox, toBox, row: null };
+}
+
+/**
+ * What only the copy of a moved machine holds, because the first box no longer has what was moved from it: said in the dialog that
+ * deletes the copy (the owner may). Nothing for a machine without a kept original. A box that does not answer is an error, not
+ * "nothing". Reads only.
+ */
+export async function onlyOnCopy(
+	deps: MoveStartDeps,
+	input: { uuid: string },
+): Promise<FirmwareKind[]> {
+	const row = deps.machines.originals.get(input.uuid);
+	if (row?.state !== "kept") return [];
+	const env = envFor(deps, row);
+	const awayWait = { ...(env.awayWait ?? AWAY_WAIT), maxMs: 3_000 };
+	// exact also when the original was defined again by hand: a warning too many costs nothing, one too few the keys
+	const only = await onlyOnTarget({ ...env, awayWait }, row, {
+		note: false,
+		exact: true,
+	});
+	return only?.kinds ?? [];
 }
 
 /** What neod sees of a stuck move (or a machine on two boxes) and what settling it would do (reads only). */
