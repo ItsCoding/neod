@@ -394,6 +394,10 @@ describe("machine tools: reads", () => {
 		const result = await run("machine_get", { name: DEV });
 		expect(result.text).toMatch(new RegExp(`^${DEV}`));
 		expect(result.text).toContain("disk");
+		// the network is an object: named as the machine page names it
+		expect(result.text).toContain(
+			"network: Bridged LAN (br0) 52:54:00:4a:1c:07",
+		);
 		const failure = await failureOf(run("machine_get", { name: "nope-box" }));
 		expect(failure).toBeInstanceOf(ToolFailure);
 		expect((failure as ToolFailure).message).toMatch(/does not exist/);
@@ -1230,6 +1234,33 @@ describe("machine tools through a turn (the fake model)", () => {
 });
 
 describe("machine tools: job_get of a finished job", () => {
+	test("a deploy that stopped for the owner reads as waiting, not as succeeded at 100%", async () => {
+		jobs.register(
+			defineJob({
+				kind: "stack.deploy",
+				params: z.object({}),
+				steps: () => ["Validate", "Start"],
+				target: () => "recorder",
+				run: async (ctx) => {
+					ctx.step(0, "done");
+					ctx.progress(100, "Waiting for your approval");
+					return { result: "needs-approval", stoppedEarly: true };
+				},
+			}) as JobImpl<unknown>,
+		);
+		const started = await jobs.start("stack.deploy", {});
+		await until(() => jobs.get(started.id)?.state === "succeeded");
+		for (const text of [
+			(await run("jobs_list", {})).text,
+			(await run("job_get", { id: started.id })).text,
+		]) {
+			expect(text).toContain("waiting for approval");
+			expect(text).toContain("Waiting for your approval");
+			expect(text).not.toContain("succeeded");
+			expect(text).not.toContain("100%");
+		}
+	});
+
 	test("a finished job reads as its state and steps", async () => {
 		const started = await jobs.start("iso.download", { name: "done.iso" });
 		await until(() => jobs.get(started.id)?.state === "succeeded");

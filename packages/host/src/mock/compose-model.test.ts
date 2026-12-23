@@ -131,4 +131,12 @@ describe("buildModel", () => {
 		]);
 		expect((m.services.web as Record<string, unknown>).restart).toBe("always");
 	});
+	test("keys come sorted, as `docker compose config` prints the project and its maps", () => {
+		const { model: m } = model([
+			"volumes:\n  v: {}\nservices:\n  web:\n    ports: ['80']\n    image: i\n  db:\n    image: d\nnetworks:\n  n: {}\n",
+		]);
+		expect(Object.keys(m)).toEqual(["name", "networks", "services", "volumes"]);
+		expect(Object.keys(m.services)).toEqual(["db", "web"]);
+		expect(Object.keys(m.services.web ?? {})).toEqual(["image", "ports"]);
+	});
 });

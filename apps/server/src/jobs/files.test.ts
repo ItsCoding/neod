@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	appendLog,
 	jobDir,
+	jobKeyDir,
 	readLog,
 	readParams,
 	readPid,
@@ -127,5 +128,21 @@ describe("job files", () => {
 		expect(() => writeParams(root, id, {})).toThrow();
 		expect(() => appendLog(root, id, "x")).toThrow();
 		expect(() => readStatus(root, id)).toThrow();
+	});
+});
+
+describe("where a job keeps the key of its boxes", () => {
+	test("in the unit's runtime directory (memory, gone with the unit) when systemd made one", () => {
+		expect(
+			jobKeyDir(root, ID, { RUNTIME_DIRECTORY: "/run/neo-job-abcdef012345" }),
+		).toBe("/run/neo-job-abcdef012345");
+	});
+
+	test("else in the job's own folder, never in a shared one", () => {
+		expect(jobKeyDir(root, ID, {})).toBe(jobDir(root, ID));
+		// a value that is not an absolute path is not trusted
+		expect(jobKeyDir(root, ID, { RUNTIME_DIRECTORY: "relative" })).toBe(
+			jobDir(root, ID),
+		);
 	});
 });

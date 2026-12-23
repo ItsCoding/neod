@@ -1,12 +1,15 @@
 import type { BoxView } from "@neo/shared";
 import type { ReactNode } from "react";
 import { BoxTile } from "@/components/BoxChip";
+import { NavLink } from "@/components/shell/nav";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/fields";
 import { Progress } from "@/components/ui/progress";
 import { formatBytes } from "@/lib/format";
+import { HwLastLine } from "./hardware/HwLastLine";
+import { checkHref } from "./hardware/hrefs";
 import { awayText, boxSub, sinceClock, whyNot } from "./labels";
 
 /** The state of a box in a word: online, connecting, offline since a time, a version that does not match, or refused. */
@@ -137,6 +140,26 @@ function Banners({
 	return null;
 }
 
+/** "Check hardware": opens the page of the check for this box; off, with the reason, while the box cannot be checked. */
+function CheckButton({ box, why }: { box: BoxView; why?: string }) {
+	if (why)
+		return (
+			<Button icon="cpu" disabledReason={why}>
+				Check hardware
+			</Button>
+		);
+	return (
+		<Button icon="cpu" asChild>
+			<NavLink
+				href={checkHref(box.id)}
+				aria-label={`Check hardware of ${box.name}`}
+			>
+				Check hardware
+			</NavLink>
+		</Button>
+	);
+}
+
 /**
  * One box on Settings > Boxes: its name, colour and state, what it has, and what the owner can do to it. This box (`local`) has no
  * actions: it is rebooted from Updates. A button that cannot be used says why.
@@ -152,8 +175,11 @@ export function BoxCard({
 	onTerminal,
 	waking,
 	retrying,
+	lastCheck,
 }: {
 	box: BoxView;
+	/** The line with the last hardware check (shown while this is the only box, as in the approved mock). */
+	lastCheck?: boolean;
 	local: BoxView;
 	onWake: (box: BoxView) => void;
 	onReboot: (box: BoxView) => void;
@@ -199,6 +225,12 @@ export function BoxCard({
 				onRetryUpdate={onRetryUpdate}
 				retrying={retrying}
 			/>
+			{box.link === "online" && box.docker === null ? (
+				<Banner
+					kind="info"
+					title={`Docker on ${box.name} is not answering yet.`}
+				/>
+			) : null}
 			<dl className="bx-facts">
 				<Fact
 					label="Address"
@@ -270,8 +302,11 @@ export function BoxCard({
 					) : null}
 				</div>
 			)}
+			{lastCheck ? <HwLastLine box={box} /> : null}
 			{self ? (
 				<div className="bx-acts">
+					<CheckButton box={box} />
+					<span className="sp" />
 					<span className="t12 dim">To reboot {box.name}, use Updates.</span>
 				</div>
 			) : (
@@ -286,6 +321,7 @@ export function BoxCard({
 							Wake {box.name}
 						</Button>
 					) : null}
+					<CheckButton box={box} why={why} />
 					<Button
 						icon="restart"
 						disabledReason={why}

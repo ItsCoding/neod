@@ -28,6 +28,11 @@ export type RenderNativeOptions = {
 	device: "desktop" | "phone";
 	/** The shell's width in px (default 1440 on a desktop, 390 on a phone): the phone dock's slot count and every app frame follow it. */
 	width?: number;
+	/**
+	 * What an element measures where it is not the shell's width (a pane of a split window, which the file browser asks for
+	 * itself). Left out, or undefined for an element, it is the shell's.
+	 */
+	widthOf?: (target: Element) => number | undefined;
 	features?: readonly FeatureId[];
 };
 
@@ -55,7 +60,10 @@ export function renderNative(
 					[
 						{
 							target,
-							contentRect: { width, height: 0 },
+							contentRect: {
+								width: options.widthOf?.(target) ?? width,
+								height: 0,
+							},
 						} as ResizeObserverEntry,
 					],
 					this as unknown as ResizeObserver,

@@ -23,12 +23,17 @@ import {
 	mockDrivesFlag,
 	mockSystemMoveMode,
 } from "./drives.js";
+import { createMockHwcheck, type MockHwcheckOptions } from "./hwcheck.js";
 import {
 	createMockPreboot,
 	type MockEncryptionMode,
 	type MockPreboot,
 	mockEncryptionMode,
 } from "./preboot.js";
+import {
+	createProcessScenario,
+	type ProcessScenario,
+} from "./process-scenario.js";
 import {
 	createMockAdvertisedRoutes,
 	type MockAdvertisedRoutes,
@@ -43,6 +48,8 @@ export interface MockHelperOptions {
 	running?: boolean;
 	/** The clock of `since` in mount status (tests). */
 	now?: () => number;
+	/** The script of the process overview; the mock host gives the one its NFS tables come from. */
+	processes?: ProcessScenario;
 	/**
 	 * Where the mock makes a share's folder (`mount.write` creates `<mountRoot>/<name>`, `mount.remove` deletes it), so
 	 * the storage service can browse and write there like on a real mount. Default: no folders are made.
@@ -52,6 +59,8 @@ export interface MockHelperOptions {
 	seed?: boolean;
 	/** The scripted apt units (Settings > Updates). */
 	apt?: MockAptOptions;
+	/** The scripted hardware check (`hwcheck.*`, `smart.read`). */
+	hwcheck?: MockHwcheckOptions;
 	/**
 	 * How long a `disk.scan` takes, in ms, with progress reports on the way (a few steps) and a `stop` ending it early. Default: the
 	 * `NEO_MOCK_DISK_SCAN_MS` of the environment, else 0 (answers at once, reports nothing). The e2e specs of the Disk app set it.
@@ -382,6 +391,7 @@ export function createMockHelperHandle(
 			: {}),
 	});
 	const now = opts.now ?? Date.now;
+	const processes = opts.processes ?? createProcessScenario(now);
 	const mountCall = (op: string, data: unknown): unknown => {
 		const share = (name: string) => {
 			const found = shares.get(name);
@@ -438,6 +448,7 @@ export function createMockHelperHandle(
 		opts.encryption ?? mockEncryptionMode(process.env.NEO_MOCK_ENCRYPTION),
 		now,
 	);
+	const hwcheck = createMockHwcheck(opts.hwcheck ?? {}, now);
 	const firmware = new Map<string, MockFirmware>();
 	const staged = new Map<string, MockFirmware>();
 	const firmwareLog: {
@@ -527,7 +538,28 @@ export function createMockHelperHandle(
 					checked.data as { sort: "cpu" | "mem"; limit: number },
 					now(),
 				) as never;
+			if (op === "proc.sample")
+				return HELPER_OPS[op].result.parse(
+					processes.sample((checked.data as { describe: number[] }).describe),
+				) as never;
+			if (op === "proc.files")
+				return HELPER_OPS[op].result.parse(
+					processes.files((checked.data as { shares: string[] }).shares),
+				) as never;
+			if (op === "proc.sockets")
+				return HELPER_OPS[op].result.parse(
+					processes.sockets((checked.data as { inodes: number[] }).inodes),
+				) as never;
 			if (op === "power.read") return mockPowerRead(now()) as never;
+			if (
+				op === "hwcheck.start" ||
+				op === "hwcheck.status" ||
+				op === "hwcheck.cancel" ||
+				op === "smart.read"
+			)
+				return HELPER_OPS[op].result.parse(
+					hwcheck.call(op, checked.data),
+				) as never;
 			// A mock host stands in for a box in dev mode: it is switched off and let go of in words only.
 			if (
 				op === "system.poweroff" ||

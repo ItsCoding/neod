@@ -221,6 +221,38 @@ describe("disk guard", () => {
 		expect(await permissiveGuard.headroom?.()).toBeUndefined();
 	});
 
+	test("headroom of a box is asked of the pool of that box, not of this server's (review M-8)", async () => {
+		const pool = (name: string, availableBytes: number): PoolInfo => ({
+			name,
+			path: `/var/lib/libvirt/images/${name}`,
+			active: true,
+			capacityBytes: 1000 * GIB,
+			allocationBytes: 0,
+			availableBytes,
+		});
+		const here = async () => [
+			pool("neo-vms", 500 * GIB),
+			pool("neo-iso", 500 * GIB),
+		];
+		const there = async () => [
+			pool("neo-vms", 30 * GIB),
+			pool("neo-iso", 30 * GIB),
+		];
+		const guard = createDiskGuard({
+			driver: {
+				pools: here,
+				on: () => ({ pools: there }),
+			} as never,
+			reservePercent: () => 0,
+			stagingDir: "/var/lib/neo/uploads",
+			deviceOf: (path) => path,
+			statfs: () => ({ capacityBytes: 1000 * GIB, availableBytes: 500 * GIB }),
+		});
+		expect(await guard.headroom?.()).toBe(500 * GIB);
+		// box 2's library has 30 GiB and holds one copy (the staging copy is on this server): that is the limit
+		expect(await guard.headroom?.("box-0a1b2c3d" as never)).toBe(30 * GIB);
+	});
+
 	test("the permissive guard hands back a release that can be called", async () => {
 		const release = await permissiveGuard.check({
 			bytes: 1,

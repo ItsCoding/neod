@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ResourceName } from "./ids.js";
+import { BoxId, ResourceName } from "./ids.js";
 import {
 	CONTROL_MESSAGE,
 	DisplayName,
@@ -25,7 +25,11 @@ export const ExistingMachineName = z
 export const MachineName = ExistingMachineName.refine(
 	(value) => !value.startsWith("neo-backup-"),
 	{ message: "'neo-backup-' is reserved for backup scratch volumes" },
-);
+)
+	// The id of a saved server is a terminal target too, and would win over a machine of that name.
+	.refine((value) => !/^srv-[0-9a-f]{8}$/.test(value), {
+		message: "'srv-' with 8 of 0-9 and a-f is reserved for saved servers",
+	});
 export type MachineName = z.infer<typeof MachineName>;
 
 /** Any existing libvirt domain, also ones made with plain virsh. Never starts with `-`. */
@@ -82,6 +86,7 @@ export const MachineOp = z.enum([
 	"rename",
 	"backup",
 	"restore",
+	"move",
 ]);
 export type MachineOp = z.infer<typeof MachineOp>;
 
@@ -128,6 +133,12 @@ export const NetworkSource = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("other"), description: z.string() }),
 ]);
 export type NetworkSource = z.infer<typeof NetworkSource>;
+
+/** The network of an interface as a person reads it (the machine page and the Assistant's `machine_get`). */
+export function networkName(source: NetworkSource): string {
+	if (source.kind === "bridge") return `Bridged LAN (${source.bridge})`;
+	return source.kind === "nat" ? "NAT (virbr0)" : source.description;
+}
 
 /** What neo lets a person pick: the LAN bridge `br0` or NAT. */
 export const NetworkChoice = z.discriminatedUnion("kind", [
@@ -214,6 +225,10 @@ export const Machine = z.object({
 	stoppedAt: EpochMs.nullable(),
 	cpuPercent: z.number().nullable(),
 	memoryUsedMiB: z.number().nullable(),
+	/** The box the machine lives on ("local" is this server). */
+	box: BoxId.default("local"),
+	/** The box it lives on is away: every field is what was known last, and every action is refused. */
+	offline: z.boolean().default(false),
 });
 export type Machine = z.infer<typeof Machine>;
 
@@ -277,6 +292,8 @@ export const SnapshotSupport = z.object({
 export type SnapshotSupport = z.infer<typeof SnapshotSupport>;
 
 export const MachineDetail = Machine.extend({
+	/** A move keeps an original of this machine (second box). Left out otherwise, so that nothing more is asked about it. */
+	keptOriginal: z.boolean().optional(),
 	arch: z.enum(["x86_64", "aarch64", "other"]),
 	machineType: z.string(),
 	cpuModel: z.string(),
@@ -370,6 +387,8 @@ export const CreateMachineInput = z.object({
 	network: NetworkChoice,
 	mac: MacAddress.optional(),
 	startAfter: z.boolean(),
+	/** The box the machine is made on; absent means this server. */
+	box: BoxId.optional(),
 });
 export type CreateMachineInput = z.infer<typeof CreateMachineInput>;
 

@@ -4,6 +4,7 @@ import { Icon } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
 import { isOffline, type SessionGroup } from "./groups";
 import { dotKind } from "./TabStrip";
+import { useTerminalWindow } from "./useTerminalWindow";
 import { useVsCodeActions, useVsCodeFeature, useVsCodeStatus } from "./vscode";
 import {
 	FEATURE_OFF_REASON,
@@ -19,10 +20,15 @@ export function vsCodeSession(
 	groups: readonly SessionGroup[],
 	device: DeviceInfo,
 ): TerminalSession | undefined {
-	return groups
-		.flatMap((group) => (isOffline(group) ? [] : group.sessions))
-		.filter((s) => s.state === "running" && dotKind(s, device) === "here")
-		.sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0];
+	return (
+		groups
+			// VS Code is opened on machines of this box, not on somebody else's
+			.flatMap((group) =>
+				isOffline(group) || group.kind === "server" ? [] : group.sessions,
+			)
+			.filter((s) => s.state === "running" && dotKind(s, device) === "here")
+			.sort((a, b) => b.lastActivityAt - a.lastActivityAt)[0]
+	);
 }
 
 function Tile({
@@ -104,9 +110,10 @@ export function WelcomeTiles({
 	groups: readonly SessionGroup[];
 	device: DeviceInfo;
 }) {
+	const win = useTerminalWindow();
 	return (
 		<section className="trm-tiles" aria-label="Start">
-			<NavLink href="/terminal/new" className="trm-tile">
+			<NavLink href={win.href("/terminal/new")} className="trm-tile">
 				<span className="trm-tile-i">
 					<Icon name="plus" />
 				</span>

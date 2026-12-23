@@ -4,9 +4,21 @@
 import { realpathSync } from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { pathToFileURL } from "node:url";
-import { createHost, type HostDrivers } from "@neo/host";
-import { JobId, type JobStep } from "@neo/shared";
-import { jobDir, readParams, writeProgress, writeStatus } from "./files.js";
+import { cleanBoxKeyLeftovers, createHost, type HostDrivers } from "@neo/host";
+import { JobId, type JobStep, NeoError } from "@neo/shared";
+import {
+	readRunningRelease,
+	releaseRootOfModule,
+} from "../updates/releases.js";
+import { attachJobBoxes, type JobBoxes } from "./boxes.js";
+import {
+	jobDir,
+	jobKeyDir,
+	readParams,
+	takeBoxCredentials,
+	writeProgress,
+	writeStatus,
+} from "./files.js";
 import { enabledJobKinds } from "./kinds/index.js";
 import { LineRedactor, redact } from "./redact.js";
 import type { JobContext, JobImpl } from "./service.js";
@@ -123,9 +135,11 @@ async function main(): Promise<void> {
 		process.stderr.write("usage: entry.js <kind> <id>\n");
 		process.exit(2);
 	}
+	const root = process.env.NEO_JOBS_DIR ?? DEFAULT_ROOT;
+	// the keys for the boxes this job works on are read, and their file deleted, before anything else happens
+	const credentials = takeBoxCredentials(root, id);
 	const flushOut = installRedaction(process.stdout);
 	const flushErr = installRedaction(process.stderr);
-	const root = process.env.NEO_JOBS_DIR ?? DEFAULT_ROOT;
 	const controller = new AbortController();
 	for (const signal of ["SIGTERM", "SIGINT"] as const)
 		process.once(signal, () => controller.abort());
@@ -133,15 +147,43 @@ async function main(): Promise<void> {
 		{ NEO_HOST: process.env.NEO_HOST === "mock" ? "mock" : "real" },
 		{ vm: { tpmLiveSnapshots: process.env.NEO_TPM_LIVE_SNAPSHOTS === "1" } },
 	);
-	const code = await execute({
-		kind,
-		id,
-		root,
-		host,
-		impls: enabledJobKinds(),
-		signal: controller.signal,
-		log: (line) => void process.stdout.write(`${line}\n`),
-	});
+	let boxes: JobBoxes | null = null;
+	let code: number;
+	try {
+		// A key of an earlier process of this job is not left lying around (this folder is the job's own).
+		await cleanBoxKeyLeftovers(jobDir(root, id));
+		boxes = await attachJobBoxes(host, credentials, {
+			release: readRunningRelease(
+				releaseRootOfModule(),
+				"0.0.0",
+				"/nonexistent",
+			).version,
+			// the unit's runtime directory (memory) when systemd made one: it is removed with the unit, whatever ends it
+			tmpDir: jobKeyDir(root, id),
+		});
+		code = await execute({
+			kind,
+			id,
+			root,
+			host,
+			impls: enabledJobKinds(),
+			signal: controller.signal,
+			log: (line) => void process.stdout.write(`${line}\n`),
+		});
+	} catch (error) {
+		// a box that could not be reached: the job fails before it starts, with the words of the error only
+		writeStatus(root, id, {
+			state: "failed",
+			message:
+				error instanceof NeoError
+					? redact(error.message).slice(0, 500)
+					: "The boxes of the job could not be reached",
+			result: null,
+		});
+		code = 1;
+	} finally {
+		await boxes?.stop();
+	}
 	flushOut();
 	flushErr();
 	process.stdout.write("", () => process.exit(code));

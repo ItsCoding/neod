@@ -81,6 +81,8 @@ const machine = (over: Partial<Machine> = {}): Machine => ({
 	stoppedAt: null,
 	cpuPercent: null,
 	memoryUsedMiB: null,
+	box: "local",
+	offline: false,
 	...over,
 });
 

@@ -231,6 +231,7 @@ export function Table<R>({
 									<th
 										key={c.key}
 										className={c.align}
+										data-col={c.key}
 										style={c.width ? { width: c.width } : undefined}
 										aria-sort={
 											on
@@ -283,7 +284,7 @@ export function Table<R>({
 										{...rowAttrs?.(row)}
 									>
 										{columns.map((c, ci) => (
-											<td key={c.key} className={c.align}>
+											<td key={c.key} className={c.align} data-col={c.key}>
 												{ci === linkAt && href ? (
 													<RowLink href={href} navigate={onNavigate ?? go}>
 														{cell(c, row, i)}

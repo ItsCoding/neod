@@ -16,6 +16,7 @@ import {
 	type FileReadResult,
 	type FileSaveInput,
 	type FileSaveResult,
+	type FilesCapabilities,
 	type FilesErrorCode,
 	type FilesHome,
 	type FileTreeResult,
@@ -27,7 +28,9 @@ import {
 	type FilesExecutor,
 	type HelperCall,
 	HelperUnavailable,
+	HelperUnsettled,
 } from "./executor.js";
+import { PathLocks } from "./locks.js";
 import type { ByteRange, HelperHeader, HelperRequest } from "./protocol.js";
 
 /** A failure of the file helper: a `NeoError` that also says which kind of file system problem it was. */
@@ -56,9 +59,17 @@ const NEO_CODE: Record<FilesErrorCode, NeoErrorCode> = {
 	LOOP: "INVALID",
 	INCOMPLETE: "INVALID",
 	IO: "INVALID",
+	UNSUPPORTED: "INVALID",
 };
 
 export const QUICK_TIMEOUT_MS = 30_000;
+const EVERYTHING: FilesCapabilities = {
+	zip: true,
+	extract: true,
+	copy: true,
+	search: true,
+	folderSize: true,
+};
 /** Only a file read has a body worth more than this in a small call (its limit is the editor's, 2 MiB). */
 const QUICK_BODY_BYTES = 64 * 1024;
 /** After an upload's answer the helper has this long to be gone; it sends nothing more. */
@@ -88,6 +99,14 @@ export interface FilesServiceOptions {
 	 * parallel calls (each one is an ssh connection).
 	 */
 	machine?: string;
+	/** What the audit log puts in front of a path; `machine` when left out. */
+	auditAs?: string;
+	/** What the place can do; everything when left out. */
+	capabilities?: FilesCapabilities;
+	/** How long a delete may take (the quick-call limit; a saved server's walk needs longer). */
+	removeTimeoutMs?: number;
+	/** How long a save may take (the quick-call limit; a saved server's file goes over its uplink twice). */
+	writeTimeoutMs?: number;
 	/** Calls with a small answer at the same time (8; a machine's default is 4). */
 	maxQuick?: number;
 	/** Uploads and downloads at the same time (4; a machine's default is 2). */
@@ -157,22 +176,6 @@ function wellFormedEntry(value: unknown): boolean {
 	);
 }
 
-/** Calls waiting for the previous call on the same path. */
-class PathLocks {
-	readonly #tails = new Map<string, Promise<unknown>>();
-	async run<T>(key: string, task: () => Promise<T>): Promise<T> {
-		const previous = this.#tails.get(key) ?? Promise.resolve();
-		const next = previous.then(task, task);
-		const tail = next.catch(() => {});
-		this.#tails.set(key, tail);
-		try {
-			return await next;
-		} finally {
-			if (this.#tails.get(key) === tail) this.#tails.delete(key);
-		}
-	}
-}
-
 /** The entries of one folder that go into a zip. */
 export interface ArchiveInput {
 	dir: string;
@@ -221,8 +224,11 @@ export interface Download {
  */
 export class FilesService {
 	readonly user: string;
-	/** The machine these files are on; undefined for the host. */
-	readonly machine: string | undefined;
+	#machine: string | undefined;
+	#auditAs: string | undefined;
+	readonly #capabilities: FilesCapabilities;
+	readonly #removeTimeoutMs: number;
+	readonly #writeTimeoutMs: number;
 	readonly maxUploadBytes: number;
 	readonly #executor: FilesExecutor;
 	readonly #places: ReadonlyArray<Pick<FilePlace, "id" | "label" | "path">>;
@@ -243,8 +249,12 @@ export class FilesService {
 		this.#places = options.places ?? [];
 		this.maxUploadBytes = options.maxUploadBytes;
 		this.user = options.user;
-		this.machine = options.machine;
+		this.#machine = options.machine;
 		this.#timeoutMs = options.quickTimeoutMs ?? QUICK_TIMEOUT_MS;
+		this.#auditAs = options.auditAs ?? options.machine;
+		this.#capabilities = options.capabilities ?? EVERYTHING;
+		this.#removeTimeoutMs = options.removeTimeoutMs ?? this.#timeoutMs;
+		this.#writeTimeoutMs = options.writeTimeoutMs ?? this.#timeoutMs;
 		this.#maxQuick = options.maxQuick ?? MAX_QUICK;
 		this.#maxTransfers = options.maxTransfers ?? MAX_TRANSFERS;
 		this.#afterAnswerMs = options.afterAnswerMs ?? AFTER_ANSWER_MS;
@@ -255,6 +265,24 @@ export class FilesService {
 	}
 
 	// Reads
+
+	/** The machine these files are on; undefined for the host. */
+	get machine(): string | undefined {
+		return this.#machine;
+	}
+
+	get auditAs(): string | undefined {
+		return this.#auditAs;
+	}
+
+	/**
+	 * The machine or server has another name. The service stays: what runs, the limits and the order of saves go on as they
+	 * were.
+	 */
+	renameMachine(machine: string, auditAs: string): void {
+		this.#machine = machine;
+		this.#auditAs = auditAs;
+	}
 
 	async home(): Promise<FilesHome> {
 		const { result } = await this.#quickCall({ op: "home" });
@@ -302,6 +330,7 @@ export class FilesService {
 			maxUploadBytes: this.maxUploadBytes,
 			places,
 			...(this.machine === undefined ? {} : { machine: this.machine }),
+			capabilities: this.#capabilities,
 		};
 	}
 
@@ -426,6 +455,7 @@ export class FilesService {
 					size: data.length,
 				},
 				data,
+				this.#writeTimeoutMs,
 			);
 			return result as unknown as FileSaveResult;
 		});
@@ -519,7 +549,11 @@ export class FilesService {
 
 	remove(path: string, recursive: boolean): Promise<void> {
 		return this.#locks.run(path, async () => {
-			await this.#quickCall({ op: "remove", path, recursive });
+			await this.#quickCall(
+				{ op: "remove", path, recursive },
+				undefined,
+				this.#removeTimeoutMs,
+			);
 		});
 	}
 
@@ -744,12 +778,7 @@ export class FilesService {
 			try {
 				header = await started.header;
 			} catch (error) {
-				throw unanswered
-					? new NeoError(
-							"UNAVAILABLE",
-							`${this.machine ?? "The host"} did not answer in time`,
-						)
-					: this.#unavailable(error);
+				throw this.#noAnswer(error, unanswered);
 			} finally {
 				answered = true;
 				clearTimeout(answerTimer);
@@ -1042,6 +1071,20 @@ export class FilesService {
 		};
 	}
 
+	/** A call that ended without an answer: too late, or gone; with what it says about a change that may still happen. */
+	#noAnswer(error: unknown, late: boolean): NeoError {
+		if (!late && !(error instanceof HelperUnsettled))
+			return this.#unavailable(error);
+		const who = this.machine ?? "The host";
+		const said = late
+			? `${who} did not answer in time`
+			: `The call to ${who} was stopped`;
+		return new NeoError(
+			"UNAVAILABLE",
+			error instanceof HelperUnsettled ? `${said}. ${error.message}` : said,
+		);
+	}
+
 	#unavailable(error: unknown): NeoError {
 		return new NeoError(
 			"UNAVAILABLE",
@@ -1123,6 +1166,7 @@ export class FilesService {
 			if (
 				!boundedString(result.path, MAX_PATH) ||
 				typeof result.truncated !== "boolean" ||
+				(result.skipped !== undefined && !nonNegativeInt(result.skipped)) ||
 				!entries.every(wellFormedEntry)
 			) {
 				throw nonsense();
@@ -1291,12 +1335,7 @@ export class FilesService {
 				try {
 					header = await call.header;
 				} catch (error) {
-					throw timedOut
-						? new NeoError(
-								"UNAVAILABLE",
-								`${this.machine ?? "The host"} did not answer in time`,
-							)
-						: this.#unavailable(error);
+					throw this.#noAnswer(error, timedOut);
 				}
 				header = this.#accept(header);
 				if (!header.ok) throw new FilesFailure(header.code, header.message);

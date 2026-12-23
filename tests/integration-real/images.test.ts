@@ -326,6 +326,8 @@ describe.skipIf(skipRealHost)(
 				expect(journal).not.toContain(REG_PASSWORD);
 				const units = run(["journalctl", "--no-pager", "-o", "cat"]).out;
 				expect(units).not.toContain(REG_PASSWORD);
+				// Both searches: the folders are there after the install and root reads all in them, so status 1 and no message
+				// is grep having looked and found nothing.
 				expect(
 					run([
 						"grep",
@@ -334,8 +336,8 @@ describe.skipIf(skipRealHost)(
 						REG_PASSWORD,
 						"/var/lib/neo",
 						"/etc/neo",
-					]).out.trim(),
-				).toBe("");
+					]),
+				).toEqual({ status: 1, out: "", err: "" });
 				expect(
 					run([
 						"bash",
@@ -343,13 +345,11 @@ describe.skipIf(skipRealHost)(
 						"find /tmp /var/tmp /var/lib/neo -type d -name 'neo-docker-??????' 2>/dev/null",
 					]).out.trim(),
 				).toBe("");
-				expect(
-					run([
-						"bash",
-						"-c",
-						"grep -rl auths /var/lib/neo/docker 2>/dev/null",
-					]).out.trim(),
-				).toBe("");
+				expect(run(["grep", "-rl", "auths", "/var/lib/neo/docker"])).toEqual({
+					status: 1,
+					out: "",
+					err: "",
+				});
 			},
 			20 * MINUTES,
 		);
@@ -417,13 +417,101 @@ describe.skipIf(skipRealHost)(
 				innerDocker(["run", "--name", "neo-t-img-dangle", BUSYBOX, "true"]);
 				innerDocker(["commit", "neo-t-img-dangle"]);
 				innerDocker(["rm", "-f", "neo-t-img-dangle"]);
+				// The iCloud and Takeout worker images that the installs of earlier files of the shard built lose their tag to the next
+				// build and are dangling then, but a prune keeps them on purpose: they carry the worker label (neo.icloud.tag,
+				// neo.takeout.tag) or are named by IMAGE_ID of an installed release. Only the others are the test's business.
+				const pinned = run([
+					"bash",
+					"-c",
+					"cat /opt/neo/releases/*/app/*/IMAGE_ID 2>/dev/null; true",
+				])
+					.out.split("\n")
+					.map((id) => id.trim())
+					.filter(Boolean);
+				const isWorker = (id: string) =>
+					pinned.includes(id) ||
+					/"neo\.(icloud|takeout)\.tag"/.test(
+						run([
+							"docker",
+							"image",
+							"inspect",
+							"--format",
+							"{{json .Config.Labels}}",
+							id,
+						]).out,
+					);
 				const dangling = () =>
-					run(["docker", "images", "-q", "--filter", "dangling=true"])
+					run([
+						"docker",
+						"images",
+						"-q",
+						"--no-trunc",
+						"--filter",
+						"dangling=true",
+					])
 						.out.split("\n")
-						.filter(Boolean);
+						.filter(Boolean)
+						.filter((id) => !isWorker(id));
 				expect(dangling().length).toBeGreaterThan(0);
 				api.do("docker.images.prune", { all: false });
-				expect(dangling()).toEqual([]);
+				// what is left, with its labels and the containers that exist, for the message of a failure
+				const left = dangling();
+				const why =
+					left.length === 0
+						? ""
+						: [
+								run([
+									"docker",
+									"image",
+									"inspect",
+									"--format",
+									"{{.Id}} created={{.Created}} tags={{.RepoTags}} labels={{json .Config.Labels}}",
+									...left,
+								]).out,
+								run([
+									"docker",
+									"ps",
+									"-a",
+									"--no-trunc",
+									"--format",
+									"{{.ID}} image={{.Image}} {{.Names}} {{.Status}}",
+								]).out,
+							].join("\n");
+				// why the prune left them: what Docker itself says to removing each one, and the engine's image store
+				const attempts =
+					left.length === 0
+						? ""
+						: [
+								...left.map((id) => {
+									const r = run([
+										"docker",
+										"image",
+										"inspect",
+										"--format",
+										"{{.Id}} labels={{json .Config.Labels}}",
+										id,
+									]);
+									return `labels ${id}: exit ${r.status} ${r.out}${r.err}`.trim();
+								}),
+								...left.map((id) => {
+									const r = run([
+										"docker",
+										"image",
+										"inspect",
+										"--format",
+										"{{.Id}} parent={{.Parent}} digests={{.RepoDigests}} created={{.Created}}",
+										id,
+									]);
+									return `inspect ${id}: exit ${r.status} ${r.out}${r.err}`.trim();
+								}),
+								// last, because it removes the image
+								...left.map((id) => {
+									const r = run(["docker", "image", "rm", id]);
+									return `rm ${id}: exit ${r.status} ${r.out}${r.err}`.trim();
+								}),
+								run(["docker", "info", "--format", "{{.DriverStatus}}"]).out,
+							].join("\n");
+				expect(left, `${why}\n${attempts}`).toEqual([]);
 				expect(run(["docker", "image", "inspect", BUSYBOX]).status).toBe(0);
 				expect(stackContainer()).not.toBe("");
 			},

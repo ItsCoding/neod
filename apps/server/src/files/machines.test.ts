@@ -148,6 +148,20 @@ describe("which service answers", () => {
 		expect(new Set(vm.calls.map((c) => c[0]))).toEqual(new Set(["vm1"]));
 	});
 
+	test("the host and a machine say they can do everything", async () => {
+		const everything = {
+			zip: true,
+			extract: true,
+			copy: true,
+			search: true,
+			folderSize: true,
+		};
+		for (const where of [{}, { session: VM_SESSION }]) {
+			const service = machines.forCall(where, { mutating: false });
+			expect((await service.home()).capabilities).toEqual(everything);
+		}
+	});
+
 	test("an unknown session is not found, an ended one is a conflict", () => {
 		const unknown = () =>
 			machines.forCall({ session: "nosuchsess" }, { mutating: false });
@@ -176,6 +190,16 @@ describe("which service answers", () => {
 		expect(
 			machines.forCall({ session: HOST_SESSION }, { mutating: true }),
 		).toBe(hostService);
+		expect(vm.started).toBe(0);
+	});
+
+	test("where no saved servers are served, a session on one opens nothing and is not answered from elsewhere", () => {
+		const id = "srvsession";
+		sessions.set(id, session(id, "srv-0a1b2c3d"));
+		for (const mutating of [false, true])
+			expect(() =>
+				machines.forCall({ session: id, device: CONTROLLER }, { mutating }),
+			).toThrow("Files on saved servers are not available here yet.");
 		expect(vm.started).toBe(0);
 	});
 

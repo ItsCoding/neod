@@ -1,4 +1,4 @@
-import { readdir, stat } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { DisplayName, NeoError, type Preset } from "@neo/shared";
 import { XMLParser } from "fast-xml-parser";
@@ -7,9 +7,22 @@ import { createBackup } from "../libvirt/backup.js";
 import { createConsole } from "../libvirt/console.js";
 import { createDomains, domainRef, toDetail } from "../libvirt/domains.js";
 import { createEventStream, type EventStream } from "../libvirt/events.js";
+import { flushFileSystem } from "../libvirt/flush.js";
 import { createGuest } from "../libvirt/guest.js";
 import { createHardware } from "../libvirt/hardware.js";
-import { parseDomainXml } from "../libvirt/parse.js";
+import {
+	firmwareHoldersOf,
+	holdersIn,
+	holdingsOf,
+	readKeptDefinitions,
+} from "../libvirt/holdings.js";
+import {
+	parseDomCapabilities,
+	parseHostCpu,
+	parseProcArp,
+	parseProcRoute,
+} from "../libvirt/host-facts.js";
+import { POOL_DIRS, parseDomainXml } from "../libvirt/parse.js";
 import { createSafetySnapshot } from "../libvirt/safety-snapshot.js";
 import { snapshotSupport } from "../libvirt/snapshot-support.js";
 import { createSnapshots } from "../libvirt/snapshots.js";
@@ -22,6 +35,7 @@ import type {
 	VmCapabilities,
 	VmDriver,
 	VmEvent,
+	VmKeptDefinitions,
 } from "../ports.js";
 import { createConvertImage } from "./qemu-img.js";
 
@@ -39,6 +53,28 @@ export function guestHasKvm(capabilitiesXml: string, arch: string): boolean {
 
 const parseOne = (output: string, pattern: RegExp): string | undefined =>
 	pattern.exec(output)?.[1]?.trim();
+
+/**
+ * The default gateway and its hardware address, read from /proc (nothing is spawned: neo's sandbox blocks `ip`). The hardware address is
+ * known only while the gateway is in the neighbour table. Whatever cannot be read gives null; this never throws.
+ */
+async function defaultGateway(
+	sysRoot: string,
+): Promise<{ address: string; mac: string | null } | null> {
+	try {
+		const address = parseProcRoute(
+			await readFile(join(sysRoot, "proc/net/route"), "utf8"),
+		);
+		if (!address) return null;
+		const mac = await readFile(join(sysRoot, "proc/net/arp"), "utf8").then(
+			(text) => parseProcArp(text, address),
+			() => null,
+		);
+		return { address, mac };
+	} catch {
+		return null;
+	}
+}
 
 /**
  * The LAN bridges, read from sysfs: a network device with a `bridge` directory is a bridge. Nothing is spawned,
@@ -68,7 +104,9 @@ async function lanBridges(sysRoot: string): Promise<string[]> {
  * The libvirt adapter (`virsh -c qemu:///system`, rules L1 to L15). The groups after the core fill in with the
  * tasks that own them; until then those methods check the machine name and answer UNAVAILABLE.
  */
-export function createRealVm(options: RealVmOptions): VmDriver {
+export function createRealVm(
+	options: RealVmOptions,
+): VmDriver & VmKeptDefinitions {
 	const exec = options.exec ?? execFileResult;
 	const spawn = options.spawn ?? spawnStream;
 	const sysRoot = options.sysRoot ?? "/";
@@ -93,14 +131,27 @@ export function createRealVm(options: RealVmOptions): VmDriver {
 	// ---- capabilities ----
 	let cached: { at: number; caps: VmCapabilities } | null = null;
 	async function probeCapabilities(): Promise<VmCapabilities> {
-		const [version, nodeinfo, capabilitiesXml, network, bridges] =
-			await Promise.all([
-				virsh.run(["version"]),
-				virsh.run(["nodeinfo"]),
-				virsh.run(["capabilities"]),
-				virsh.raw(["net-info", "--network", "default"]),
-				lanBridges(sysRoot),
-			]);
+		const [
+			version,
+			nodeinfo,
+			capabilitiesXml,
+			network,
+			bridges,
+			domcaps,
+			gateway,
+		] = await Promise.all([
+			virsh.run(["version"]),
+			virsh.run(["nodeinfo"]),
+			virsh.run(["capabilities"]),
+			virsh.raw(["net-info", "--network", "default"]),
+			lanBridges(sysRoot),
+			virsh.raw(["domcapabilities"]),
+			defaultGateway(sysRoot),
+		]);
+		const domCaps =
+			domcaps.code === 0
+				? parseDomCapabilities(domcaps.stdout)
+				: { uefi: false, tpm: false, models: [] as string[] };
 		const xml = new XMLParser({ ignoreAttributes: false }).parse(
 			capabilitiesXml,
 		) as {
@@ -133,6 +184,15 @@ export function createRealVm(options: RealVmOptions): VmDriver {
 			presets,
 			secureBoot: arch === "x86_64",
 			tpmLiveSnapshots: options.tpmLiveSnapshots ?? false,
+			host: {
+				cpu: {
+					...parseHostCpu(capabilitiesXml),
+					models: domCaps.models,
+				},
+				uefi: domCaps.uefi,
+				tpm: domCaps.tpm,
+				gateway,
+			},
 		};
 	}
 
@@ -153,7 +213,7 @@ export function createRealVm(options: RealVmOptions): VmDriver {
 			inputDelayMs: options.inputDelayMs,
 		},
 	);
-	const storage = createStorage(virsh, domains);
+	const storage = createStorage(virsh, domains, spawn);
 	const hardware = createHardware({ virsh, domains, storage, capabilities });
 	const statsMethods = createStats(virsh, domains);
 	const tpmLiveSnapshots = options.tpmLiveSnapshots ?? false;
@@ -166,7 +226,7 @@ export function createRealVm(options: RealVmOptions): VmDriver {
 		domains,
 		{ tpmLiveSnapshots },
 		undefined,
-		{ setCdrom: hardware.setCdrom },
+		{ setCdrom: hardware.setCdrom, volumes: storage.volumes },
 		// A notice is not a change of any machine: it reaches the listeners without dropping the cached domains.
 		(notice) => {
 			for (const listener of [...listeners]) {
@@ -179,7 +239,25 @@ export function createRealVm(options: RealVmOptions): VmDriver {
 		},
 	);
 
-	return {
+	// One call at a time for a machine's power and its retirement: a start must not land between the check that a machine is
+	// stopped and the undefine that takes it out of libvirt.
+	const busy = new Map<string, Promise<unknown>>();
+	async function exclusive<T>(
+		name: string,
+		work: () => Promise<T>,
+	): Promise<T> {
+		const run = (busy.get(name) ?? Promise.resolve())
+			.catch(() => undefined)
+			.then(work);
+		busy.set(name, run);
+		try {
+			return await run;
+		} finally {
+			if (busy.get(name) === run) busy.delete(name);
+		}
+	}
+
+	const api: VmDriver & VmKeptDefinitions = {
 		capabilities,
 
 		list: () => domains.listDomains(),
@@ -218,7 +296,7 @@ export function createRealVm(options: RealVmOptions): VmDriver {
 			}
 		},
 
-		power: (name, action) => domains.power(name, action),
+		power: (name, action) => exclusive(name, () => domains.power(name, action)),
 
 		watch(listener) {
 			listeners.add(listener);
@@ -273,6 +351,49 @@ export function createRealVm(options: RealVmOptions): VmDriver {
 		...storage,
 		...createBackup({ virsh, domains, storage }),
 
+		retire: (name) =>
+			exclusive(name, async () => {
+				assertDomainName(name);
+				const ref = await domainRef(virsh, name);
+				const data = await domains.getDomain(name);
+				if (!data) throw new NeoError("NOT_FOUND", `No machine named ${name}`);
+				if (data.state !== "stopped")
+					throw new NeoError(
+						"CONFLICT",
+						`${name} must be shut down before it is taken over`,
+					);
+				if ((await snapshotCount(data.parsed.uuid)) > 0)
+					throw new NeoError(
+						"CONFLICT",
+						`${name} has snapshots; delete them first`,
+					);
+				const xml = await virsh.run(["dumpxml", "--domain", ref, "--inactive"]);
+				// What libvirt keeps with the definition stays: the UEFI variables and the TPM state (and the disks, which undefine never
+				// touches). Defining the XML again finds them where the definition says.
+				await virsh.run([
+					"undefine",
+					"--domain",
+					ref,
+					"--keep-nvram",
+					"--keep-tpm",
+				]);
+				domains.invalidate(name);
+				// The check above and the undefine are two calls, and libvirt has no lock against a start by someone else (virsh, autostart
+				// after a restart of libvirtd). A machine that was started in between is now transient: it runs with no definition, and
+				// the caller would believe it is stopped. Ask libvirt again; one that is still there is defined again as it was, and the
+				// caller is told it was not taken over. (Starts through this driver wait: `power` and `retire` share one lock per name.)
+				const left = await virsh.raw(["domstate", "--domain", ref]);
+				if (left.code === 0 && !/^shut off/m.test(left.stdout)) {
+					await virsh.run(["define", "--file", "/dev/stdin"], { input: xml });
+					domains.invalidate(name);
+					throw new NeoError(
+						"CONFLICT",
+						`${name} was started while it was being taken over; it was defined again and runs as before`,
+					);
+				}
+				return { xml };
+			}),
+
 		async setTitle(name, title) {
 			assertDomainName(name);
 			const value = title ?? "";
@@ -308,5 +429,20 @@ export function createRealVm(options: RealVmOptions): VmDriver {
 		...consoleMethods,
 		...guestMethods,
 		convertImage: createConvertImage(),
+
+		definitions: (name) => readKeptDefinitions(virsh, name),
+
+		async volumeHolders(pool, volume) {
+			return holdersIn(await holdingsOf(api), pool, volume);
+		},
+
+		firmwareHolders: (who) => firmwareHoldersOf(api, who),
+
+		async flushPool(pool, opts) {
+			if (pool !== "neo-vms")
+				throw new NeoError("INVALID", "Only the machine storage is flushed");
+			await flushFileSystem(POOL_DIRS[pool], opts.waitMs, { exec });
+		},
 	};
+	return api;
 }

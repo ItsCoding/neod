@@ -1,9 +1,15 @@
-import type { DockerDriver, VolumeSpec } from "@neo/host";
-import type { DockerInfoView } from "@neo/shared";
+import type { BoxedDocker, DockerDriver, VolumeSpec } from "@neo/host";
+import {
+	type BoxId,
+	type DockerInfoView,
+	type StackName,
+	shownRows,
+} from "@neo/shared";
 import type { Db } from "../db/open.js";
 import { Tickets } from "../files/tickets.js";
 import type { JobService } from "../jobs/service.js";
 import type { SecretStore } from "../secrets/store.js";
+import { StackStore } from "../stacks/store.js";
 import { ContainerService } from "./containers.js";
 import { type ImageHost, ImageService } from "./images.js";
 import { LogHub, type LogHubOptions } from "./logs-stream.js";
@@ -25,6 +31,8 @@ export interface VolumeTicketValue {
 export interface DockerServicesOptions {
 	db: Db;
 	docker: DockerDriver;
+	/** The Docker of the other boxes: their things are listed and operated when a call names a box. */
+	boxes?: BoxedDocker;
 	jobs: JobService;
 	secrets: SecretStore;
 	clock: () => number;
@@ -55,6 +63,11 @@ export interface DockerServicesOptions {
 
 /** The Docker lists of the panel (images, volumes, networks, containers, registries), built once per app. */
 export class DockerServices {
+	private readonly boxes: BoxedDocker | undefined;
+	/** What the lists of the other boxes lack (nothing with one box). */
+	leftOut() {
+		return this.boxes?.leftOut() ?? [];
+	}
 	readonly registries: Registries;
 	readonly updates: ImageUpdates;
 	readonly images: ImageService;
@@ -69,18 +82,43 @@ export class DockerServices {
 	readonly networks: NetworkService;
 	readonly containers: ContainerService;
 	readonly logs: LogHub;
+	/** What the logs of this server and of the boxes are read through (the log view and the download). */
+	readonly logDocker: ReturnType<BoxedDocker["routed"]>;
 
 	constructor(private readonly o: DockerServicesOptions) {
+		const rows = new StackStore(o.db);
+		// a container of another box is read from that box, and a stack on a box has its containers there
+		this.logDocker =
+			o.boxes?.routed(o.docker, (project) => {
+				const row = rows.byName(project);
+				return row?.box ? { box: row.box as BoxId, stackId: row.id } : null;
+			}) ?? o.docker;
 		this.logs = new LogHub({
-			docker: o.docker,
+			docker: this.logDocker,
 			clock: o.clock,
 			...(o.logs ?? {}),
 			...(o.onError ? { onError: o.onError } : {}),
 		});
+		// one odd row of a Docker list is left out of it, not the list: said in neod's log
+		this.boxes = o.boxes;
+		const shown = shownRows((what, leftOut) =>
+			o.onError?.(
+				new Error(
+					`${what}: ${leftOut} ${leftOut === 1 ? "entry could not be read and is" : "entries could not be read and are"} left out`,
+				),
+			),
+		);
 		this.registries = new Registries(o.db, o.secrets, o.clock, o.net);
 		this.updates = new ImageUpdates({
 			db: o.db,
 			docker: o.docker,
+			boxes: o.boxes,
+			boxApps: () =>
+				rows
+					.list()
+					.flatMap((r) =>
+						r.box ? [{ id: r.id, name: r.name, box: r.box as BoxId }] : [],
+					),
 			registries: this.registries,
 			clock: o.clock,
 			net: o.net,
@@ -89,7 +127,9 @@ export class DockerServices {
 			onError: o.onError,
 		});
 		this.images = new ImageService({
+			shown,
 			docker: o.docker,
+			boxes: o.boxes,
 			jobs: o.jobs,
 			updates: this.updates,
 			clock: o.clock,
@@ -98,7 +138,9 @@ export class DockerServices {
 			...(o.keepImages ? { keepImages: o.keepImages } : {}),
 		});
 		this.volumes = new VolumeService({
+			shown,
 			docker: o.docker,
+			boxes: o.boxes,
 			clock: o.clock,
 			nfsVolume: o.nfsVolume,
 			backupOf: o.backupOf,
@@ -107,9 +149,18 @@ export class DockerServices {
 			docker: o.docker,
 			image: o.volumeImage ?? (() => undefined),
 		});
-		this.networks = new NetworkService(o.docker);
+		this.networks = new NetworkService(o.docker, o.boxes, shown);
 		this.containers = new ContainerService({
+			// D3: a container of a box is a stack's only when the box, the project and the stack's id all fit
+			stackOfFar: (c) => {
+				const row = rows.byId(c.labels["dev.neo.stack"] ?? "");
+				return row && row.box === c.box && row.name === c.project
+					? (row.name as StackName)
+					: null;
+			},
+			shown,
 			docker: o.docker,
+			boxes: o.boxes,
 			clock: o.clock,
 			onError: o.onError,
 		});

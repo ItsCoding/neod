@@ -25,30 +25,57 @@ import {
 	FileTreeResult,
 	NeoError,
 } from "@neo/shared";
+import { checkAccess } from "../access/enforce.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
 import { auditPath } from "../files/routes.js";
+import type { AllowServers } from "../files/servers.js";
 import type { FilesService } from "../files/service.js";
-import { router, terminalShellProcedure } from "../trpc.js";
+import { isPanelSession, router, terminalShellProcedure } from "../trpc.js";
 import { Ok } from "./stub.js";
 
 /**
+ * Saved servers are shells on other computers: their files need `shells` on this network as well as the files, and only the
+ * panel reaches them (no API token, no Assistant run).
+ */
+const allowServers =
+	(ctx: Context): AllowServers =>
+	(kind) => {
+		if (!isPanelSession(ctx))
+			throw new NeoError(
+				"FORBIDDEN",
+				"Saved servers are not available to the Assistant.",
+			);
+		try {
+			checkAccess(ctx, "shells", kind);
+		} catch (error) {
+			ctx.services.access?.refused(
+				`shells ${kind}`,
+				ctx.ip,
+				auditActor(ctx).actor,
+			);
+			throw error;
+		}
+	};
+
+/**
  * The file service of this request, unless the terminal is switched off or the host has no files helper. A call with a
- * terminal session (`where.session`) is about the machine that session runs on; the server finds the machine from the
- * session, and a change needs the session's controller (`mutating`).
+ * terminal session (`where.session`) is about the machine or saved server that session runs on, which the server finds from
+ * the session, and a change needs the session's controller (`mutating`). With `where.server` it is about that saved server.
  */
 export function filesOf(
 	ctx: Context,
-	where: { session?: string; device?: string } = {},
+	where: FilesWhere = {},
 	mutating = false,
 ): FilesService {
 	if (!ctx.deps.config.features.includes("terminal")) {
 		throw new NeoError("UNAVAILABLE", "The terminal is not enabled");
 	}
-	if (where.session !== undefined) {
+	// never the host's files for a call that names a session or a server
+	if (where.session !== undefined || where.server !== undefined) {
 		const machines = ctx.services.machineFiles;
 		if (!machines) throw new NeoError("UNAVAILABLE", "Files are not available");
-		return machines.forCall(where, { mutating });
+		return machines.forCall(where, { mutating, allow: allowServers(ctx) });
 	}
 	const service = ctx.services.files;
 	if (!service) throw new NeoError("UNAVAILABLE", "Files are not available");
@@ -196,6 +223,7 @@ export const filesRouter = router({
 					where: {
 						...(input.session === undefined ? {} : { session: input.session }),
 						...(input.device === undefined ? {} : { device: input.device }),
+						...(input.server === undefined ? {} : { server: input.server }),
 					},
 					dir: input.dir,
 					names: input.names,

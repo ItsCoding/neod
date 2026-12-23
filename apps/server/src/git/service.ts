@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { chmodSync, mkdirSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, rmdirSync, rmSync } from "node:fs";
 import {
 	type AttentionItem,
 	type CreateStackInput,
@@ -7,6 +7,7 @@ import {
 	type GitAccessResult,
 	type GitDeployKeyInput,
 	type GitDeployKeyResult,
+	type GitDropDraftKeyInput,
 	NeoError,
 	type PullNowResult,
 	type StackDetail,
@@ -171,10 +172,12 @@ export class GitStacks {
 		input: CreateStackInput,
 	): Promise<void> {
 		if (!isGit(row)) return;
+		const layout = this.o.stacks.layoutOf(row);
+		/** Set when this call made the project folder: a refusal takes only that one away again. */
+		let made: string | undefined;
 		try {
-			const layout = this.o.stacks.layoutOf(row);
 			// 2775 like an inline project: group neo writes, the setgid bit is set apart (some hosts refuse it in mkdir).
-			mkdirSync(layout.projectDir, { recursive: true, mode: 0o775 });
+			made = mkdirSync(layout.projectDir, { recursive: true, mode: 0o775 });
 			try {
 				chmodSync(layout.projectDir, 0o2775);
 			} catch {
@@ -184,12 +187,25 @@ export class GitStacks {
 			if (row.source.auth === "deployKey") {
 				if (!this.o.secrets.available)
 					throw new NeoError("UNAVAILABLE", "the secret key is not loaded");
-				const draft = input.gitDraftId ?? this.o.keys.newestDraftId();
-				if (!draft || !this.o.keys.adoptDraft(draft, row.id))
+				// Without an id the stack gets a key of its own: a draft belongs to the setup that is showing it.
+				if (!input.gitDraftId)
 					this.o.keys.forStack(row.id, `neo-${row.name}@neo`);
+				else if (!this.o.keys.adoptDraft(input.gitDraftId, row.id))
+					// The owner was shown this key and may have added it to the repository: no other one stands in for it.
+					throw new NeoError(
+						"INVALID",
+						"The deploy key of this setup does not exist any more. Go back to Source, add the key shown there to the repository, then create the stack again.",
+					);
 			}
 		} catch (error) {
 			this.onDeleted(row);
+			// left behind, the folder would refuse the next create of this name; rmdir removes an empty folder only
+			if (made !== undefined)
+				try {
+					rmdirSync(layout.projectDir);
+				} catch (cause) {
+					this.o.onError?.(cause);
+				}
 			this.o.keys.sweepDrafts();
 			throw error;
 		}
@@ -252,6 +268,11 @@ export class GitStacks {
 			}
 		}
 		return this.o.keys.draft(input.draftId);
+	}
+
+	/** The wizard was closed or left: its draft key is not wanted any more (the sweep of old drafts is the net). */
+	dropDraftKey(input: GitDropDraftKeyInput): void {
+		this.o.keys.dropDraft(input.draftId);
 	}
 
 	async testAccess(input: GitAccessInput): Promise<GitAccessResult> {

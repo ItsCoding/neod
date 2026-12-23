@@ -9,6 +9,7 @@ import {
 	ok,
 	releaseTarball,
 	releaseVersion,
+	removeGateway,
 	removeNeo,
 	run,
 	sh,
@@ -53,7 +54,8 @@ const FLAGS_PANEL = [
 	"--no-cloudflared",
 	"--no-netflows",
 ];
-const FLAGS_BOX = "--allow-tcg --skip-bridge --no-tailscale";
+// --no-docker: Docker on a box is worker-docker.test.ts; here it would only add its download to the run.
+const FLAGS_BOX = "--allow-tcg --skip-bridge --no-tailscale --no-docker";
 const MIB = 1024 * 1024;
 const ARCH = "arm64";
 const ROOT = "/var/lib/neo-update";
@@ -291,6 +293,9 @@ describe.skipIf(skipRealHost)("both boxes on one release", () => {
 		startSecond();
 		ok(["mkdir", "-p", `${remote}/a`]);
 		execFileSync("docker", ["cp", `${work}/.`, `${container}:${remote}/a/`]);
+		// a gateway or cloudflared that an earlier file of the shard left installed (the uninstaller keeps them by design) fails the
+		// verify.sh of a panel installed without them
+		removeGateway();
 		box2Address = addressOf(SECOND_NAME);
 	}, 60 * 60_000);
 

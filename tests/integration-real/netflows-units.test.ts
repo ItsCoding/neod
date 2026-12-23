@@ -11,7 +11,16 @@ import {
 	FLOW_SOCKETS,
 	FLOW_UNIT_COMMANDS,
 } from "../../packages/shared/src/netflows.js";
-import { container, ok, root, run, sh, skipRealHost } from "./helpers.js";
+import {
+	container,
+	ok,
+	removeGateway,
+	removeNeo,
+	root,
+	run,
+	sh,
+	skipRealHost,
+} from "./helpers.js";
 
 // Network flows on a real kernel (docs/superpowers/specs/2026-11-23-network-flows-design.md, 6): stage 79, the three capture
 // units through their sockets, the owner marks, and what the units are not allowed to do. Traffic is made inside the target
@@ -80,6 +89,10 @@ const capture = (kind: "ct" | "ctdump" | "pcap", seconds: number) =>
 
 describe.skipIf(skipRealHost)("network flows: stage 79, units, marks", () => {
 	beforeAll(() => {
+		// an earlier file of the shard may have left an install: the first case here (--no-netflows) would write the opt-out into
+		// its neo.env, and no later run of the stage would install anything
+		removeNeo();
+		removeGateway();
 		cleanHost();
 		for (const name of ACCOUNTS)
 			sh(

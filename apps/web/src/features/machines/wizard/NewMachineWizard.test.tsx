@@ -24,6 +24,7 @@ import {
 	CAPACITY,
 	DEBIAN,
 	ISO_IMAGES,
+	machine,
 	SEED_MACHINES,
 } from "@/features/machines/test-fixtures";
 import {
@@ -31,6 +32,10 @@ import {
 	validateNewMachineSearch,
 } from "@/features/machines/wizard/NewMachineWizard";
 import { type AppHost, AppHostContext } from "@/features/native/app-host";
+import {
+	LOCAL,
+	SECOND,
+} from "@/features/settings/boxes/hardware/test-fixtures";
 import { trpcError } from "@/test/errors";
 import { mockViewport } from "@/test/media";
 
@@ -42,6 +47,9 @@ const mocks = vi.hoisted(() => ({
 	create: vi.fn(),
 	jobWatch: vi.fn(),
 	statsLive: vi.fn(),
+	features: vi.fn(),
+	boxesList: vi.fn(),
+	boxesWatch: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -54,6 +62,11 @@ vi.mock("@/lib/trpc", () => ({
 			statsLive: { subscribe: mocks.statsLive },
 		},
 		iso: { list: { query: mocks.isoList } },
+		features: { list: { query: mocks.features } },
+		boxes: {
+			list: { query: mocks.boxesList },
+			watch: { subscribe: mocks.boxesWatch },
+		},
 		jobs: { watch: { subscribe: mocks.jobWatch } },
 	},
 }));
@@ -156,6 +169,11 @@ beforeEach(() => {
 	mocks.watch.mockReset().mockImplementation(() => ({ unsubscribe: () => {} }));
 	mocks.capacity.mockReset().mockResolvedValue(CAPACITY);
 	mocks.isoList.mockReset().mockResolvedValue(ISO_IMAGES);
+	mocks.features.mockReset().mockResolvedValue(["machines"]);
+	mocks.boxesList.mockReset().mockResolvedValue([]);
+	mocks.boxesWatch
+		.mockReset()
+		.mockImplementation(() => ({ unsubscribe: () => {} }));
 	mocks.create.mockReset().mockResolvedValue({ jobId: JOB_ID });
 	mocks.statsLive
 		.mockReset()
@@ -405,3 +423,414 @@ describe("NewMachineWizard in the native shell", () => {
 		expect(push).not.toHaveBeenCalled();
 	});
 });
+
+describe("NewMachineWizard with a second box", () => {
+	const SMALL = { ...CAPACITY, memoryMiB: 32768, assignedMemoryMiB: 31000 };
+
+	beforeEach(() => {
+		mocks.features.mockResolvedValue(["machines", "settings"]);
+		mocks.boxesList.mockResolvedValue([LOCAL, SECOND]);
+		mocks.capacity.mockImplementation(async (input?: { box?: string }) =>
+			input?.box === SECOND.id ? SMALL : CAPACITY,
+		);
+	});
+
+	it("asks where, after the disk, and shows what each box has free", async () => {
+		renderWizard("/machines/new");
+		await screen.findByText("Where");
+		await next(4);
+		const group = await screen.findByRole("radiogroup", { name: "Box" });
+		const here = within(group).getByRole("radio", { name: /neo-host/ });
+		expect((here as HTMLInputElement).checked).toBe(true);
+		expect(within(group).getAllByText("Free memory")).toHaveLength(2);
+		await waitFor(() =>
+			expect(within(group).getAllByText(/Fits\./)).toHaveLength(1),
+		);
+	});
+
+	it("says too small with the reason, and holds Next back until a box that fits is picked", async () => {
+		renderWizard("/machines/new");
+		const user = await next(4);
+		const group = await screen.findByRole("radiogroup", { name: "Box" });
+		await waitFor(() =>
+			expect(within(group).getByText(/Too small\./)).toBeTruthy(),
+		);
+		await user.click(within(group).getByRole("radio", { name: /box-2/ }));
+		const nextButton = screen.getByRole("button", { name: "Next" });
+		expect(nextButton.getAttribute("aria-disabled")).toBe("true");
+		const reasonId = nextButton.getAttribute("aria-describedby") ?? "";
+		expect(document.getElementById(reasonId)?.textContent).toMatch(/box-2/);
+		await user.click(within(group).getByRole("radio", { name: /neo-host/ }));
+		expect(
+			screen
+				.getByRole("button", { name: "Next" })
+				.getAttribute("aria-disabled"),
+		).not.toBe("true");
+	});
+
+	it("sends the box when it is not this one, and nothing when it is", async () => {
+		mocks.capacity.mockResolvedValue(CAPACITY);
+		renderWizard("/machines/new");
+		const user = await next(4);
+		const group = await screen.findByRole("radiogroup", { name: "Box" });
+		await waitFor(() =>
+			expect(within(group).getAllByText(/Fits\./)).toHaveLength(2),
+		);
+		await user.click(within(group).getByRole("radio", { name: /box-2/ }));
+		await user.click(screen.getByRole("button", { name: "Next" }));
+		await next(1);
+		await user.click(
+			await screen.findByRole("button", { name: "Create machine" }),
+		);
+		await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+		expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({ box: SECOND.id });
+	});
+
+	it("does not send a box for this box", async () => {
+		renderWizard("/machines/new");
+		await next(4);
+		const user = await next(2);
+		await user.click(
+			await screen.findByRole("button", { name: "Create machine" }),
+		);
+		await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+		expect(mocks.create.mock.calls[0]?.[0]).not.toHaveProperty("box");
+	});
+
+	it("has no Where step for a clone (it is made on the box of its source)", async () => {
+		renderWizard(`/machines/new?source=clone&clone=${DEBIAN.name}`);
+		await screen.findByRole("button", { name: "Next" });
+		expect(screen.queryByText("Where")).toBeNull();
+	});
+
+	it("has no Where step while there is one box", async () => {
+		mocks.boxesList.mockResolvedValue([LOCAL]);
+		renderWizard("/machines/new");
+		await screen.findByRole("button", { name: "Next" });
+		await waitFor(() => expect(mocks.boxesList).toHaveBeenCalled());
+		expect(screen.queryByText("Where")).toBeNull();
+	});
+
+	it("has no accessibility violations on the Where step", async () => {
+		renderWizard("/machines/new");
+		await next(4);
+		await screen.findByRole("radiogroup", { name: "Box" });
+		await waitFor(() =>
+			expect(screen.getAllByText(/Fits\.|Too small\./).length).toBe(2),
+		);
+		const results = await axe(document.body);
+		expect(results.violations.map((v) => v.id)).toEqual([]);
+	});
+});
+
+describe("NewMachineWizard with a second box: what it cannot know (fix round 1)", () => {
+	const ROOMY = { ...CAPACITY, memoryMiB: 65536, assignedMemoryMiB: 1024 };
+	const THIRD = { ...SECOND, id: "box-00000b03", name: "box-3" };
+
+	function pushBoxes(list: unknown[]) {
+		const [, handlers] = mocks.boxesWatch.mock.calls[0] as [
+			unknown,
+			{ onData: (list: unknown[]) => void },
+		];
+		act(() => handlers.onData(list));
+	}
+
+	beforeEach(() => {
+		mocks.features.mockResolvedValue(["machines", "settings"]);
+		mocks.boxesList.mockResolvedValue([LOCAL, SECOND]);
+		mocks.capacity.mockImplementation(async (input?: { box?: string }) =>
+			input?.box === SECOND.id ? ROOMY : CAPACITY,
+		);
+	});
+
+	const where = async () => {
+		const user = await next(4);
+		const group = await screen.findByRole("radiogroup", { name: "Box" });
+		return { user, group };
+	};
+
+	it("while box 2's library is being read it does not say 'Fits.', and cannot be picked", async () => {
+		mocks.isoList.mockImplementation(async (input?: { box?: string }) =>
+			input?.box === SECOND.id ? new Promise(() => {}) : ISO_IMAGES,
+		);
+		renderWizard("/machines/new");
+		const { group } = await where();
+		await waitFor(() =>
+			expect(within(group).getAllByText(/Fits\./)).toHaveLength(1),
+		);
+		expect(within(group).getByText("Reading.")).toBeTruthy();
+		expect(
+			(within(group).getByRole("radio", { name: /box-2/ }) as HTMLInputElement)
+				.disabled,
+		).toBe(true);
+	});
+
+	it("when box 2's library cannot be read it says so, and does not fit", async () => {
+		mocks.isoList.mockImplementation(async (input?: { box?: string }) => {
+			if (input?.box === SECOND.id) throw new Error("library unreadable");
+			return ISO_IMAGES;
+		});
+		renderWizard("/machines/new");
+		const { group } = await where();
+		expect(await within(group).findByText("Not read.")).toBeTruthy();
+		expect(within(group).getAllByText(/Fits\./)).toHaveLength(1);
+	});
+
+	it("says 'No image.' when box 2's library lacks the image, and Next waits for another box", async () => {
+		mocks.isoList.mockImplementation(async (input?: { box?: string }) =>
+			input?.box === SECOND.id ? [] : ISO_IMAGES,
+		);
+		renderWizard("/machines/new");
+		const { user, group } = await where();
+		expect(await within(group).findByText("No image.")).toBeTruthy();
+		await user.click(within(group).getByRole("radio", { name: /box-2/ }));
+		expect(
+			screen
+				.getByRole("button", { name: "Next" })
+				.getAttribute("aria-disabled"),
+		).toBe("true");
+	});
+
+	it("holds Next when the picked box is removed while the wizard is open", async () => {
+		renderWizard("/machines/new");
+		const { user, group } = await where();
+		await waitFor(() =>
+			expect(within(group).getAllByText(/Fits\./)).toHaveLength(2),
+		);
+		await user.click(within(group).getByRole("radio", { name: /box-2/ }));
+		pushBoxes([LOCAL, THIRD]);
+		await waitFor(() => {
+			const button = screen.getByRole("button", { name: "Next" });
+			expect(button.getAttribute("aria-disabled")).toBe("true");
+			expect(
+				document.getElementById(button.getAttribute("aria-describedby") ?? "")
+					?.textContent,
+			).toMatch(/not there any more/);
+		});
+	});
+
+	it("when the only other box is removed after it was picked, the wizard keeps its steps, never falls back to this box on its own, and says why Next waits", async () => {
+		renderWizard("/machines/new");
+		const { user, group } = await where();
+		await waitFor(() =>
+			expect(within(group).getAllByText(/Fits\./)).toHaveLength(2),
+		);
+		await user.click(within(group).getByRole("radio", { name: /box-2/ }));
+		pushBoxes([LOCAL]);
+		await waitFor(() => {
+			const button = screen.getByRole("button", { name: "Next" });
+			expect(button.getAttribute("aria-disabled")).toBe("true");
+			expect(
+				document.getElementById(button.getAttribute("aria-describedby") ?? "")
+					?.textContent,
+			).toMatch(/not there any more\. Pick another box first/);
+		});
+		// still on Where, with this box to pick; nothing was made
+		const left = screen.getByRole("radiogroup", { name: "Box" });
+		expect(within(left).getAllByRole("radio")).toHaveLength(1);
+		expect(mocks.create).not.toHaveBeenCalled();
+		await user.click(within(left).getByRole("radio", { name: /neo-host/ }));
+		expect(
+			screen
+				.getByRole("button", { name: "Next" })
+				.getAttribute("aria-disabled"),
+		).not.toBe("true");
+	});
+
+	it("holds Create on Review when the picked box is removed, and says so", async () => {
+		renderWizard("/machines/new");
+		const { user, group } = await where();
+		await waitFor(() =>
+			expect(within(group).getAllByText(/Fits\./)).toHaveLength(2),
+		);
+		await user.click(within(group).getByRole("radio", { name: /box-2/ }));
+		await user.click(screen.getByRole("button", { name: "Next" }));
+		await next(1);
+		await screen.findByRole("button", { name: "Create machine" });
+		pushBoxes([LOCAL]);
+		await waitFor(() => {
+			const held = screen.getByRole("button", { name: "Create machine" });
+			expect(held.getAttribute("aria-disabled")).toBe("true");
+			expect(
+				document.getElementById(held.getAttribute("aria-describedby") ?? "")
+					?.textContent,
+			).toMatch(/not there any more\. Go back to Where/);
+		});
+		expect(screen.getByText("Create machine")).toBeTruthy();
+		expect(mocks.create).not.toHaveBeenCalled();
+	});
+
+	it("Try again after a failed Create says why it waits when the box went away meanwhile, instead of doing nothing", async () => {
+		mocks.create.mockRejectedValue(new Error("The box did not answer."));
+		renderWizard("/machines/new");
+		const { user, group } = await where();
+		await waitFor(() =>
+			expect(within(group).getAllByText(/Fits\./)).toHaveLength(2),
+		);
+		await user.click(within(group).getByRole("radio", { name: /box-2/ }));
+		await user.click(screen.getByRole("button", { name: "Next" }));
+		await next(1);
+		await user.click(
+			await screen.findByRole("button", { name: "Create machine" }),
+		);
+		const retry = await screen.findByRole("button", { name: "Try again" });
+		expect(retry.getAttribute("aria-disabled")).not.toBe("true");
+		pushBoxes([LOCAL, { ...SECOND, link: "offline" }]);
+		await waitFor(() =>
+			expect(
+				screen
+					.getByRole("button", { name: "Try again" })
+					.getAttribute("aria-disabled"),
+			).toBe("true"),
+		);
+		const held = screen.getByRole("button", { name: "Try again" });
+		expect(
+			document.getElementById(held.getAttribute("aria-describedby") ?? "")
+				?.textContent,
+		).toMatch(/box-2 is offline\./);
+		// the banner itself says it, not only the tooltip
+		expect(
+			screen.getByText(/The box did not answer\. .*box-2 is offline\./),
+		).toBeTruthy();
+		await user.click(held);
+		expect(mocks.create).toHaveBeenCalledTimes(1);
+	});
+
+	it("shows the verdict of the pick on Review, and holds Create when the box goes offline after Where", async () => {
+		renderWizard("/machines/new");
+		const { user, group } = await where();
+		await waitFor(() =>
+			expect(within(group).getAllByText(/Fits\./)).toHaveLength(2),
+		);
+		await user.click(within(group).getByRole("radio", { name: /box-2/ }));
+		await user.click(screen.getByRole("button", { name: "Next" }));
+		await next(1);
+		const create = await screen.findByRole("button", {
+			name: "Create machine",
+		});
+		expect(screen.getByText("Room on the box")).toBeTruthy();
+		expect(
+			screen.getByText(/Fits\. .*of memory and .*of disk stay free/),
+		).toBeTruthy();
+		expect(create.getAttribute("aria-disabled")).not.toBe("true");
+		pushBoxes([LOCAL, { ...SECOND, link: "offline" }]);
+		await waitFor(() =>
+			expect(
+				screen
+					.getByRole("button", { name: "Create machine" })
+					.getAttribute("aria-disabled"),
+			).toBe("true"),
+		);
+		const held = screen.getByRole("button", { name: "Create machine" });
+		expect(
+			document.getElementById(held.getAttribute("aria-describedby") ?? "")
+				?.textContent,
+		).toMatch(/box-2 is offline\./);
+		await user.click(held);
+		expect(mocks.create).not.toHaveBeenCalled();
+	});
+
+	it("a clone of a machine on an offline box 2 waits and says so, instead of judging by this box's room", async () => {
+		mocks.boxesList.mockResolvedValue([
+			LOCAL,
+			{ ...SECOND, link: "offline", since: Date.now() - 36e5 },
+		]);
+		mocks.list.mockResolvedValue([
+			machine({ ...DEBIAN, box: "local" }),
+			machine({
+				...WIN11_ON_TWO,
+				box: SECOND.id,
+				offline: true,
+				state: "stopped",
+			}),
+		]);
+		renderWizard(`/machines/new?source=clone&clone=${WIN11_ON_TWO.name}`);
+		await screen.findByRole("button", { name: "Next" });
+		await screen.findByRole("button", { name: "Next" });
+		await next(1);
+		await waitFor(() => {
+			const button = screen.getByRole("button", { name: "Next" });
+			expect(button.getAttribute("aria-disabled")).toBe("true");
+			expect(
+				document.getElementById(button.getAttribute("aria-describedby") ?? "")
+					?.textContent,
+			).toBe("box-2 is offline.");
+		});
+	});
+
+	it("a clone whose source went away with its removed box is held with the reason, not made on this box", async () => {
+		mocks.list.mockResolvedValue([
+			machine({ ...DEBIAN, box: "local" }),
+			machine({ ...WIN11_ON_TWO, box: SECOND.id, state: "stopped" }),
+		]);
+		renderWizard(`/machines/new?source=clone&clone=${WIN11_ON_TWO.name}`);
+		await screen.findByRole("button", { name: "Next" });
+		await next(1);
+		const [, machinesWatch] = mocks.watch.mock.calls[0] as [
+			unknown,
+			{ onData: (event: unknown) => void },
+		];
+		pushBoxes([LOCAL]);
+		act(() =>
+			machinesWatch.onData({
+				kind: "snapshot",
+				machines: [machine({ ...DEBIAN, box: "local" })],
+			}),
+		);
+		await waitFor(() => {
+			const button = screen.getByRole("button", { name: "Next" });
+			expect(button.getAttribute("aria-disabled")).toBe("true");
+			expect(
+				document.getElementById(button.getAttribute("aria-describedby") ?? "")
+					?.textContent,
+			).toMatch(/machine to clone is not there any more/);
+		});
+		await userEvent.setup().click(screen.getByRole("button", { name: "Next" }));
+		expect(mocks.create).not.toHaveBeenCalled();
+	});
+
+	it("waits for the boxes before it shows a step, so the steps do not change under the owner's feet", async () => {
+		mocks.boxesList.mockImplementation(() => new Promise(() => {}));
+		renderWizard("/machines/new");
+		await waitFor(() => expect(mocks.boxesList).toHaveBeenCalled());
+		expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
+	});
+
+	it("has no Where step for a clone, now that the boxes are known first", async () => {
+		renderWizard(`/machines/new?source=clone&clone=${DEBIAN.name}`);
+		await screen.findByRole("button", { name: "Next" });
+		await waitFor(() => expect(mocks.boxesList).toHaveBeenCalled());
+		expect(screen.queryByText("Where")).toBeNull();
+	});
+
+	it("a wizard that was a clone of a machine on box 2 does not carry box 2 to the Where step of an ISO", async () => {
+		const user = userEvent.setup();
+		mocks.list.mockResolvedValue([
+			machine({ ...DEBIAN, box: "local" }),
+			machine({ ...WIN11_ON_TWO, box: SECOND.id, state: "stopped" }),
+		]);
+		renderWizard(`/machines/new?source=clone&clone=${WIN11_ON_TWO.name}`);
+		await screen.findByRole("button", { name: "Next" });
+		await user.click(
+			screen.getByRole("radio", { name: /Install from an ISO/ }),
+		);
+		await next(4);
+		const group = await screen.findByRole("radiogroup", { name: "Box" });
+		await waitFor(() =>
+			expect(within(group).getAllByText(/Fits/)).toHaveLength(2),
+		);
+		expect(
+			(
+				within(group).getByRole("radio", {
+					name: /neo-host/,
+				}) as HTMLInputElement
+			).checked,
+		).toBe(true);
+		expect(
+			(within(group).getByRole("radio", { name: /box-2/ }) as HTMLInputElement)
+				.checked,
+		).toBe(false);
+	});
+});
+
+const WIN11_ON_TWO = { ...DEBIAN, name: "win11-on-two", title: null };

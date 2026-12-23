@@ -218,7 +218,9 @@ describe.skipIf(skipRealHost || skipUpgrade !== null)(
 				);
 
 				// the features: the Notes-era list is replaced, and the names of the waves are the last ones
-				expect(envFeatures()).toMatch(/,notes,updates,activity,assistant$/);
+				expect(envFeatures()).toMatch(
+					/,notes,updates,activity,assistant,terminal\.servers$/,
+				);
 
 				// the database: every migration of this build, the new tables, every old table kept with at least its rows, a sound file
 				expect(
@@ -271,7 +273,7 @@ describe.skipIf(skipRealHost || skipUpgrade !== null)(
 				// the four steps of the checklist (step 8) and of install/README.md "Rollback", as written there
 				sh("systemctl stop neo.service neo-helper.service");
 				sh(
-					"sed -i '/^NEO_FEATURES=/ s/,updates,activity,assistant$//' /etc/neo/neo.env",
+					"sed -i '/^NEO_FEATURES=/ s/,updates,activity,assistant,terminal\\.servers$//' /etc/neo/neo.env",
 				);
 				sh(
 					`cd /opt/neo && ln -sfn releases/${oldVersion} current.new && mv -T current.new current`,

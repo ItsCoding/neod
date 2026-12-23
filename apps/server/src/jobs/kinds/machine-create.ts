@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
 	closeSync,
 	existsSync,
@@ -18,8 +19,20 @@ import {
 	NeoError,
 } from "@neo/shared";
 import { z } from "zod";
-import { specFor, VIRTIO_WIN_ISO } from "../../machines/presets.js";
+import {
+	presetIsBios,
+	specFor,
+	VIRTIO_WIN_ISO,
+} from "../../machines/presets.js";
 import { defineJob } from "../service.js";
+import {
+	boxesOf,
+	goneIsDone,
+	type LeftoverNotes,
+	leftoverNotes,
+	vmOfJob,
+	whileAway,
+} from "./on-box.js";
 
 export const GIB = 2 ** 30;
 /** The largest disk a machine may have (`CreateMachineInput.diskGiB`); an imported image is held to it too. */
@@ -219,13 +232,14 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 			...(p.startAfter ? ["Start the machine"] : []),
 		],
 		target: (p) => p.name,
+		boxes: (p) => boxesOf(p),
 		// It converts and decompresses images from the library: no network.
 		offline: true,
 		// A cancel waits for the undo; a volume that libvirt is still building is waited for (see `deleteVolumeWhenFree`).
 		stopTimeoutSec: 600,
 		async run(ctx) {
 			const p = ctx.params;
-			const vm = ctx.host.vm;
+			const vm = vmOfJob(ctx.host, p.box);
 			const stepDelay =
 				deps.stepDelayMs ??
 				(() => Number(process.env.NEO_JOB_STEP_DELAY_MS ?? 0) || 0);
@@ -239,19 +253,46 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 			};
 			// Every volume is written down BEFORE the call that makes it: a call that dies with the job (a cancel, the
 			// 6 h limit) may still leave the volume behind, because libvirtd finishes what it began.
+			// On another box the same list is kept in the job's folder too (`leftovers.json`): what the undo cannot remove because the box
+			// is away, or because this process was killed, is removed by the server when the box is back.
+			const left = leftoverNotes(ctx, p.box);
 			const created: string[] = [];
 			const make = async (volume: string, create: () => Promise<void>) => {
 				created.push(volume);
+				left.note({ kind: "volume", pool: "neo-vms", name: volume });
 				try {
 					await create();
+					// As it is now (a copy is whole, a new disk is empty); a job that writes it more marks it again when it has.
+					await left.mark(
+						{ kind: "volume", pool: "neo-vms", name: volume },
+						vm,
+					);
 				} catch (error) {
 					// The name was taken: that volume is someone else's, and the undo must never delete it.
-					if (error instanceof NeoError && error.code === "CONFLICT")
+					if (error instanceof NeoError && error.code === "CONFLICT") {
 						created.splice(created.lastIndexOf(volume), 1);
+						left.clear({ kind: "volume", pool: "neo-vms", name: volume });
+					}
 					throw error;
 				}
 			};
+			// libvirt names a machine's UEFI file after the name it is made with and keeps it when the machine is renamed, and it uses a file
+			// that is there as it is: a new machine of the old name would share it, write into it and delete it with itself.
+			const assertUefiFileFree = async () => {
+				// Only the file of the name is asked about, hence a UUID nobody has: the TPM folder of a new machine is nobody's, and a
+				// machine that has this name or UUID already is the define's to refuse.
+				const owners = (
+					await vm.firmwareHolders({ name: p.name, uuid: randomUUID() })
+				).filter((owner) => owner !== p.name);
+				if (owners.length > 0)
+					throw new NeoError(
+						"CONFLICT",
+						`The UEFI file for a machine named ${p.name} belongs to a machine that is there (${owners.slice(0, 3).join(", ")}); choose another name`,
+					);
+			};
+			let uefi = false;
 			let defined = false;
+			let defineTried = false;
 			let step = 0;
 			let staging: string | null = null;
 
@@ -275,6 +316,8 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 						);
 					if (source.state !== "stopped")
 						throw new NeoError("CONFLICT", `Shut down ${src} before cloning`);
+					uefi = source.firmware !== "bios";
+					if (uefi) await assertUefiFileFree();
 					const writable = source.disks.filter((d) => !d.readonly);
 					if (writable.length === 0)
 						throw new NeoError("INVALID", `${src} has no disk to copy`);
@@ -285,9 +328,19 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 								"INVALID",
 								`The disk ${disk.target} of ${src} is not in the neod storage and cannot be copied`,
 							);
-						const target = `${p.name}-disk${i}.qcow2`;
+						// The copy keeps the format the source's definition says (never what the file looks like: a guest writes the
+						// content of a raw disk), and so does the clone's definition.
+						const format = disk.format;
+						if (format !== "qcow2" && format !== "raw")
+							throw new NeoError(
+								"INVALID",
+								`The disk ${disk.target} of ${src} is neither raw nor qcow2 and cannot be copied`,
+							);
+						const target = `${p.name}-disk${i}.${format}`;
 						const from = disk.volume;
-						await make(target, () => vm.cloneVolume("neo-vms", from, target));
+						await make(target, () =>
+							vm.cloneVolume("neo-vms", from, target, format),
+						);
 						volumes.push(target);
 						check();
 					}
@@ -301,7 +354,16 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 						);
 					// The source's NVRAM carries its boot entries over, as long as there is one to start from.
 					let nvramTemplate: string | undefined;
-					if (source.firmware !== "bios" && source.managed) {
+					if (
+						source.firmware !== "bios" &&
+						source.managed &&
+						boxesOf(p).length > 0
+					)
+						// the variables are a file of the other box, which this process cannot look at
+						ctx.log(
+							"boot entries were not copied (the source is on another box)",
+						);
+					else if (source.firmware !== "bios" && source.managed) {
 						const path = `${NVRAM_DIR}/${src}_VARS.qcow2`;
 						if (fileExists(path)) nvramTemplate = path;
 						else
@@ -317,11 +379,18 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 							disks: writable.map((d) => ({
 								target: d.target,
 								bus: d.bus as "virtio" | "sata" | "nvme",
+								format:
+									d.format === "raw" ? ("raw" as const) : ("qcow2" as const),
 							})),
 							volumes,
 						},
 					};
-				} else if (p.source.kind === "import") {
+				}
+				if (p.source.kind !== "clone") {
+					uefi = !presetIsBios(p.preset, caps);
+					if (uefi) await assertUefiFileFree();
+				}
+				if (p.source.kind === "import") {
 					ctx.progress(null, "Converting the disk image");
 					staging = await importImage(
 						vm,
@@ -331,9 +400,11 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 						volume,
 						diskBytes,
 						make,
+						(made) =>
+							left.mark({ kind: "volume", pool: "neo-vms", name: made }, vm),
 						deps.stagingDir,
 					);
-				} else {
+				} else if (p.source.kind !== "clone") {
 					ctx.progress(null, "Creating the disk");
 					await make(volume, () =>
 						vm.createVolume("neo-vms", volume, diskBytes, "qcow2"),
@@ -350,18 +421,29 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 				const virtioWin =
 					p.preset === "windows11" &&
 					(await vm.volumes("neo-iso")).some((v) => v.name === VIRTIO_WIN_ISO);
-				await vm.define(
-					specFor(
-						p as unknown as CreateMachineInput,
-						caps,
-						Date.now(),
-						p.uuid,
-						{
-							...extras,
-							virtioWin,
-						},
-					),
-				);
+				// asked again right before the define: making the disks takes a while
+				if (uefi) await assertUefiFileFree();
+				left.note({ kind: "machine", name: p.name, uuid: p.uuid });
+				defineTried = true;
+				try {
+					await vm.define(
+						specFor(
+							p as unknown as CreateMachineInput,
+							caps,
+							Date.now(),
+							p.uuid,
+							{
+								...extras,
+								virtioWin,
+							},
+						),
+					);
+				} catch (error) {
+					// The name was taken: that machine is someone else's.
+					if (error instanceof NeoError && error.code === "CONFLICT")
+						left.clear({ kind: "machine", name: p.name });
+					throw error;
+				}
 				defined = true;
 				// A clone starts from the source's variables, and from now on owns a copy: libvirt makes the NVRAM file at the
 				// first start, and by then the source may be running (or gone). Done here, while the source is still held.
@@ -369,6 +451,9 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 					ctx.progress(null, "Copying the boot entries");
 					await vm.materializeNvram(p.name);
 				}
+				// What the machine looks like as the job leaves it. The server removes it later (if the job breaks and nothing else does) only
+				// while it still looks like this; one that was changed is somebody's.
+				await left.mark({ kind: "machine", name: p.name }, vm);
 				ctx.step(1, "done");
 				check();
 				await pause();
@@ -383,15 +468,36 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 					check();
 					await pause();
 				}
+				// All the work is done: nothing of this is left over, whatever happens to the process now (a kill before the status is written
+				// must not make the finished machine look like a failed create).
+				left.clear({ kind: "machine", name: p.name });
+				for (const made of created)
+					left.clear({ kind: "volume", pool: "neo-vms", name: made });
 				return { name: p.name, uuid: p.uuid };
 			} catch (error) {
 				if (!(error instanceof Cancelled)) ctx.step(step, "failed");
 				ctx.progress(null, "Undoing what was done");
-				await undo(vm, p.name, created, defined, undoWait).catch(
-					(undoError: unknown) =>
-						ctx.log(
-							`could not undo everything: ${undoError instanceof Error ? undoError.message : "unknown error"}`,
-						),
+				const onBox = boxesOf(p).length > 0;
+				// A define whose answer never came (the connection broke) may have made the machine: on another box it is looked for, and
+				// it is only the job's when it has the UUID the job gave it.
+				let machineThere = defined;
+				if (!defined && defineTried && onBox)
+					machineThere = await whileAway(() => vm.get(p.name), undoWait).then(
+						(found) => found?.id === p.uuid,
+						() => false,
+					);
+				await undo(
+					vm,
+					p.name,
+					created,
+					machineThere,
+					undoWait,
+					left,
+					onBox,
+				).catch((undoError: unknown) =>
+					ctx.log(
+						`could not undo everything: ${undoError instanceof Error ? undoError.message : "unknown error"}`,
+					),
 				);
 				throw error;
 			} finally {
@@ -401,22 +507,41 @@ export function createMachineCreateJob(deps: MachineCreateDeps = {}) {
 	});
 }
 
-/** Deletes in reverse what the job made: the whole machine when it is defined, else the volumes. */
+/**
+ * Deletes in reverse what the job made: the whole machine when it is defined, else the volumes. On another box a box that is away is
+ * waited for (its connection comes back by itself); what is still there when the wait is over stays in the job's list of leftovers.
+ */
 async function undo(
 	vm: VmDriver,
 	name: string,
 	created: string[],
 	defined: boolean,
 	wait: NonNullable<MachineCreateDeps["undoWait"]>,
+	left: LeftoverNotes,
+	onBox: boolean,
 ): Promise<void> {
 	if (defined) {
-		await vm.deleteMachine(name, { deleteDisks: true });
-		return;
+		const remove = () => vm.deleteMachine(name, { deleteDisks: true });
+		let gone = false;
+		await (onBox ? whileAway(remove, wait) : remove()).catch(
+			(error: unknown) => {
+				goneIsDone(error);
+				gone = true;
+			},
+		);
+		left.clear({ kind: "machine", name });
+		// (a delete that was found done may have left a disk behind: each one is tried below)
+		if (!gone) {
+			for (const volume of created)
+				left.clear({ kind: "volume", pool: "neo-vms", name: volume });
+			return;
+		}
 	}
 	let failure: unknown = null;
 	for (const volume of [...created].reverse()) {
 		try {
-			await deleteVolumeWhenFree(vm, volume, wait);
+			await deleteVolumeWhenFree(vm, volume, wait, onBox);
+			left.clear({ kind: "volume", pool: "neo-vms", name: volume });
 		} catch (error) {
 			failure ??= error;
 		}
@@ -427,12 +552,13 @@ async function undo(
 /**
  * Deletes a volume of the job. libvirt refuses to delete one it is still building (`still being allocated`): a clone
  * whose `virsh` was killed with the job goes on in libvirtd, and the volume is there once it is done. So the delete is
- * tried again until libvirt lets go; a volume that is not there is done.
+ * tried again until libvirt lets go; a volume that is not there is done. On another box a box that is away is waited for too.
  */
 async function deleteVolumeWhenFree(
 	vm: VmDriver,
 	volume: string,
 	wait: NonNullable<MachineCreateDeps["undoWait"]>,
+	onBox = false,
 ): Promise<void> {
 	// Elapsed time, not a count of rounds: with libvirtd hung every delete runs into its own time limit.
 	const now = wait.now ?? Date.now;
@@ -446,7 +572,9 @@ async function deleteVolumeWhenFree(
 			const building =
 				error instanceof Error &&
 				/still being|in use|busy/i.test(error.message);
-			if (!building || now() >= until) throw error;
+			const away =
+				onBox && error instanceof NeoError && error.code === "UNAVAILABLE";
+			if (!(building || away) || now() >= until) throw error;
 			await wait.sleep(wait.pollMs);
 		}
 	}
@@ -540,6 +668,8 @@ async function importImage(
 	volume: string,
 	diskBytes: number,
 	make: (volume: string, create: () => Promise<void>) => Promise<void>,
+	/** Called when the volume holds the whole disk. */
+	written: (volume: string) => Promise<void>,
 	stagingRoot = process.env.NEO_STAGING_DIR ?? "/var/lib/neo/staging",
 ): Promise<string | null> {
 	const info = (await vm.volumes(image.pool)).find(
@@ -618,6 +748,7 @@ async function importImage(
 		const size = statSync(out).size;
 		await make(volume, () => vm.createVolume("neo-vms", volume, size, "raw"));
 		await vm.uploadVolume("neo-vms", volume, out);
+		await written(volume);
 		return dir;
 	} catch (error) {
 		rmSync(dir, { recursive: true, force: true });

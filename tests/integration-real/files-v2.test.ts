@@ -13,6 +13,7 @@ import {
 	install,
 	ok,
 	releaseTarball,
+	removeGateway,
 	removeNeo,
 	root,
 	run,
@@ -123,6 +124,8 @@ describe.skipIf(skipRealHost)(
 			work = mkdtempSync(join(tmpdir(), "neo-files-v2-test-"));
 			execFileSync("tar", ["-xzf", releaseTarball(), "-C", work]);
 			removeNeo();
+			// a gateway that an earlier file installed (the uninstaller leaves Caddy) would be verified by this run, which skips it
+			removeGateway();
 			ok(["mkdir", "-p", `${remote}/a`]);
 			execFileSync("docker", ["cp", `${work}/.`, `${container}:${remote}/a/`]);
 			execFileSync("docker", [

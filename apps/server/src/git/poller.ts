@@ -1,5 +1,7 @@
 import { GitStacks } from "./service.js";
 
+const SWEEP_MS = 3_600_000;
+
 export interface PollerOptions {
 	service: Pick<GitStacks, "pollTargets" | "check">;
 	clock: () => number;
@@ -9,6 +11,8 @@ export interface PollerOptions {
 	tickMs?: number;
 	/** `NEO_GIT_POLL_SECONDS`: every poll interval is this many seconds (tests only). */
 	intervalOverrideSeconds?: number;
+	/** Deletes the draft keys of setups that were never finished; run at the start and then every hour. */
+	sweep?: () => void;
 	onError?: (error: unknown) => void;
 }
 
@@ -19,6 +23,7 @@ export interface PollerOptions {
 export class GitPoller {
 	private readonly next = new Map<string, number>();
 	private timer: ReturnType<typeof setInterval> | null = null;
+	private sweeper: ReturnType<typeof setInterval> | null = null;
 	private running = false;
 
 	constructor(private readonly o: PollerOptions) {}
@@ -27,12 +32,25 @@ export class GitPoller {
 		if (this.timer) return;
 		this.timer = setInterval(() => void this.tick(), this.o.tickMs ?? 5_000);
 		this.timer.unref?.();
+		this.sweep();
+		this.sweeper = setInterval(() => this.sweep(), SWEEP_MS);
+		this.sweeper.unref?.();
 	}
 
 	stop(): void {
 		if (this.timer) clearInterval(this.timer);
 		this.timer = null;
+		if (this.sweeper) clearInterval(this.sweeper);
+		this.sweeper = null;
 		this.next.clear();
+	}
+
+	private sweep(): void {
+		try {
+			this.o.sweep?.();
+		} catch (error) {
+			this.o.onError?.(error);
+		}
 	}
 
 	private delayMs(pollMinutes: number, failCount: number): number {

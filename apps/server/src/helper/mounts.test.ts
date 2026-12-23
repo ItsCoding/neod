@@ -16,6 +16,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type MountName, NeoError, type NfsMountSpec } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import {
+	CONTAINER_CGROUP,
+	mountLine,
+	plantProcess,
+} from "../../../../tests/support/share-files-proc.js";
 import type { MountProbe, RunChild } from "./limits.js";
 import {
 	createMountModule,
@@ -397,6 +402,142 @@ describe("mount.start, stop, remove", () => {
 			expect(await findHolders(proc, point, { maxFds: 2 })).toHaveLength(0);
 		});
 
+		test("the refusal of a busy share names a container that holds it through a bind", async () => {
+			const proc = join(root, "proc");
+			const ops = make({ procRoot: proc });
+			await ops["mount.write"]({ spec: V3 });
+			const share = `${V3.server}:${V3.export}`;
+			plantProcess(proc, {
+				pid: 1,
+				comm: "systemd",
+				mounts: [mountLine(31, "0:41", join(mountRoot, "nas"), "nfs", share)],
+			});
+			plantProcess(proc, {
+				pid: 30,
+				comm: "jellyfin",
+				ns: "mnt:[4026532001]",
+				cgroup: CONTAINER_CGROUP,
+				mounts: [mountLine(863, "0:41", "/media", "nfs", share)],
+				fds: { 3: { link: "/media/film.mkv", mnt: 863 } },
+			});
+			failing = (a) => a[0] === "stop";
+			await expect(ops["mount.stop"]({ name: "nas" })).rejects.toMatchObject({
+				code: "CONFLICT",
+				message:
+					"The share could not be unmounted. Programs in containers also use it: jellyfin (pid 30)",
+			});
+		});
+
+		test("a container that has the share at the host's own path is not said to block it", async () => {
+			const proc = join(root, "proc");
+			const ops = make({ procRoot: proc });
+			await ops["mount.write"]({ spec: V3 });
+			const share = `${V3.server}:${V3.export}`;
+			const point = join(mountRoot, "nas");
+			plantProcess(proc, {
+				pid: 1,
+				comm: "systemd",
+				mounts: [mountLine(31, "0:41", point, "nfs", share)],
+			});
+			plantProcess(proc, {
+				pid: 30,
+				comm: "node",
+				ns: "mnt:[4026532001]",
+				cgroup: CONTAINER_CGROUP,
+				mounts: [mountLine(863, "0:41", point, "nfs", share)],
+				fds: { 3: { link: join(point, "a"), mnt: 863 } },
+			});
+			failing = (a) => a[0] === "stop";
+			await expect(ops["mount.stop"]({ name: "nas" })).rejects.toMatchObject({
+				code: "CONFLICT",
+				message:
+					"The share could not be unmounted. Programs in containers also use it: node (pid 30)",
+			});
+		});
+
+		test("a service with a mount namespace of its own keeps the share busy, and is named as the cause", async () => {
+			const proc = join(root, "proc");
+			const ops = make({ procRoot: proc });
+			await ops["mount.write"]({ spec: V3 });
+			const share = `${V3.server}:${V3.export}`;
+			const point = join(mountRoot, "nas");
+			plantProcess(proc, {
+				pid: 1,
+				comm: "systemd",
+				mounts: [mountLine(31, "0:41", point, "nfs", share)],
+			});
+			plantProcess(proc, {
+				pid: 30,
+				comm: "node",
+				cgroup:
+					"0::/system.slice/system-neo\\x2dfiles.slice/neo-files-roots@1.service\n",
+				ns: "mnt:[4026532001]",
+				mounts: [mountLine(863, "0:41", point, "nfs", share)],
+				fds: { 3: { link: join(point, "a"), mnt: 863 } },
+			});
+			failing = (a) => a[0] === "stop";
+			await expect(ops["mount.stop"]({ name: "nas" })).rejects.toMatchObject({
+				code: "CONFLICT",
+				message: "The share is busy: node (pid 30)",
+			});
+		});
+
+		test("a program of the host that has it through another folder is not called a container", async () => {
+			const proc = join(root, "proc");
+			const ops = make({ procRoot: proc });
+			await ops["mount.write"]({ spec: V3 });
+			const share = `${V3.server}:${V3.export}`;
+			const host = [
+				mountLine(31, "0:41", join(mountRoot, "nas"), "nfs", share),
+				mountLine(32, "0:41", "/var/lib/notes", "nfs", `${share}/neo-notes`),
+			];
+			plantProcess(proc, { pid: 1, comm: "systemd", mounts: host });
+			plantProcess(proc, {
+				pid: 30,
+				comm: "neod",
+				mounts: host,
+				fds: { 3: { link: "/var/lib/notes/a.md", mnt: 32 } },
+			});
+			failing = (a) => a[0] === "stop";
+			await expect(ops["mount.stop"]({ name: "nas" })).rejects.toMatchObject({
+				code: "CONFLICT",
+				message:
+					"The share could not be unmounted. Programs also use it through another folder: neod (pid 30)",
+			});
+		});
+
+		test("the program that blocks the unmount is named, however many containers hold the share too", async () => {
+			const proc = join(root, "proc");
+			const ops = make({ procRoot: proc });
+			await ops["mount.write"]({ spec: V3 });
+			const share = `${V3.server}:${V3.export}`;
+			const host = [
+				mountLine(31, "0:41", join(mountRoot, "nas"), "nfs", share),
+			];
+			plantProcess(proc, { pid: 1, comm: "systemd", mounts: host });
+			for (const pid of [30, 31, 32, 33, 34, 35])
+				plantProcess(proc, {
+					pid,
+					comm: "db",
+					ns: "mnt:[4026532001]",
+					cgroup: CONTAINER_CGROUP,
+					mounts: [mountLine(863, "0:41", "/data", "nfs", share)],
+					fds: { 3: { link: "/data/f", mnt: 863 } },
+				});
+			plantProcess(proc, {
+				pid: 90000,
+				comm: "rsync",
+				mounts: host,
+				fds: { 3: join(mountRoot, "nas", "a") },
+			});
+			failing = (a) => a[0] === "stop";
+			await expect(ops["mount.stop"]({ name: "nas" })).rejects.toMatchObject({
+				code: "CONFLICT",
+				message:
+					"The share is busy: rsync (pid 90000), db (pid 30), db (pid 31), db (pid 32), db (pid 33) and 2 more",
+			});
+		});
+
 		test("a scan past its deadline reports what it has instead of running on", async () => {
 			const proc = join(root, "proc");
 			fake(proc, 1, "bash", { cwd: point });
@@ -585,6 +726,43 @@ describe("mount.status", () => {
 		await ops["mount.status"]({ name: "nas" });
 		const second = await ops["mount.status"]({ name: "nas" });
 		expect(second.state).toBe("stalled");
+		expect(probeCalls).toHaveLength(1);
+	});
+
+	test("calls that overlap on a healthy share share one probe and all see it mounted", async () => {
+		const ops = await written();
+		show = { LoadState: "loaded", ActiveState: "active" };
+		probeImpl = async () => {
+			await new Promise((r) => setTimeout(r, 40));
+			return { type: "nfs4", sizeBytes: 100, freeBytes: 50 };
+		};
+		const answers = await Promise.all([
+			ops["mount.status"]({ name: "nas" }),
+			ops["mount.status"]({ name: "nas" }),
+			ops["mount.status"]({ name: "nas" }),
+		]);
+		expect(answers.map((a) => a.state)).toEqual([
+			"mounted",
+			"mounted",
+			"mounted",
+		]);
+		expect(probeCalls).toHaveLength(1);
+		// the probe is done: the next call asks again, not the old answer
+		await ops["mount.status"]({ name: "nas" });
+		expect(probeCalls).toHaveLength(2);
+	});
+
+	test("a call that overlaps a probe that never returns is stalled when the probe's deadline passes, no later", async () => {
+		const ops = await written();
+		show = { LoadState: "loaded", ActiveState: "active" };
+		probeImpl = () => new Promise(() => {});
+		const started = Date.now();
+		const answers = await Promise.all([
+			ops["mount.status"]({ name: "nas" }),
+			ops["mount.status"]({ name: "nas" }),
+		]);
+		expect(answers.map((a) => a.state)).toEqual(["stalled", "stalled"]);
+		expect(Date.now() - started).toBeLessThan(1000);
 		expect(probeCalls).toHaveLength(1);
 	});
 

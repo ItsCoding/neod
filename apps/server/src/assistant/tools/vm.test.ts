@@ -1175,6 +1175,17 @@ describe("rails of the acting calls", () => {
 });
 
 describe("machine_exec", () => {
+	test("a saved server (srv-…) is no machine: nothing is run for it", async () => {
+		await expect(
+			rig.call(
+				"machine_exec",
+				{ machine: "srv-0a1b2c3d", command: "id" },
+				rig.ctx(),
+			),
+		).rejects.toThrow("srv-0a1b2c3d");
+		expect(rig.vm.execLog("srv-0a1b2c3d")).toEqual([]);
+	});
+
 	test("a command line runs through /bin/sh -c; the result gives the exit code and both streams", async () => {
 		rig.vm.onExec("/bin/sh -c uname -a", {
 			stdout: "Linux dev 6.12\n",

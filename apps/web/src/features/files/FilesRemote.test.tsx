@@ -21,6 +21,12 @@ const api = vi.hoisted(() => ({
 	sessions: vi.fn(),
 	machines: vi.fn(),
 	read: vi.fn(),
+	send: vi.fn(),
+}));
+
+vi.mock("./upload", async (importOriginal) => ({
+	...(await importOriginal<typeof import("./upload")>()),
+	sendUpload: api.send,
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -84,15 +90,17 @@ beforeEach(() => {
 		home: where?.session ? DEV : HOME,
 		machine: where?.session ? "vm-web" : undefined,
 		user: where?.session ? "dev" : "user",
-		places: [
-			{
-				id: "home",
-				label: "Home",
-				path: where?.session ? DEV : HOME,
-				available: true,
-				as: "login",
-			},
-		],
+		places: where?.session
+			? [
+					{
+						id: "home",
+						label: "Home",
+						path: DEV,
+						available: true,
+						as: "login",
+					},
+				]
+			: fake.home().places,
 	}));
 	api.list.mockImplementation(
 		async (input: { path: string; session?: string }) => {
@@ -125,15 +133,16 @@ const remoteHref = (extra = "") =>
 	`/files?target=vm-web&path=${encodeURIComponent(DEV)}&session=${SESSION}${extra}`;
 
 describe("the remote view", () => {
-	it("shows the machine's files under a banner that names the machine, the badge and the address", async () => {
+	it("shows the machine's files under one banner that names the machine, the user and the address", async () => {
 		renderNative(remoteHref(), { device: "desktop", features: FEATURES });
 		const frame = await frameOf();
 		const banner = await within(frame).findByRole("region", {
 			name: "Remote files",
 		});
 		expect(banner.textContent).toContain("vm-web");
-		expect(banner.textContent).toContain("Remote");
-		await waitFor(() => expect(banner.textContent).toContain("192.168.1.21"));
+		await waitFor(() =>
+			expect(banner.textContent).toContain("dev@192.168.1.21 · machine"),
+		);
 		expect(
 			await within(frame).findByRole("row", { name: "deploy.sh" }),
 		).toBeTruthy();
@@ -141,7 +150,187 @@ describe("the remote view", () => {
 		expect(api.list).toHaveBeenCalledWith(
 			expect.objectContaining({ path: DEV, session: SESSION }),
 		);
-		expect(await within(frame).findByText(/Files in the machine/)).toBeTruthy();
+		// one strip, not two
+		expect(within(frame).queryByText(/Files in the machine/)).toBeNull();
+		expect(within(frame).queryByText(/View only/)).toBeNull();
+	});
+
+	describe("the sidebar beside a machine's files", () => {
+		const places = async () => {
+			const frame = await frameOf();
+			await within(frame).findByRole("row", { name: "deploy.sh" });
+			const nav = await within(frame).findByRole("navigation", {
+				name: "Places",
+			});
+			return { frame, nav };
+		};
+
+		it("keeps this server's own places, with the machine marked as the open one", async () => {
+			renderNative(remoteHref(), { device: "desktop", features: FEATURES });
+			const { nav } = await places();
+			// the host's places, asked for without the session
+			await within(nav).findByRole("button", { name: "Shares" });
+			expect(api.home).toHaveBeenCalledWith();
+			const machine = within(nav).getByRole("button", { name: "vm-web" });
+			expect(machine.getAttribute("aria-current")).toBe("true");
+			for (const name of ["Home", "Host (/)", "Shares"])
+				expect(
+					within(nav)
+						.getByRole("button", { name })
+						.getAttribute("aria-current"),
+				).toBeNull();
+		});
+
+		it("an own place leaves for that folder of this server's files", async () => {
+			const user = userEvent.setup();
+			renderNative(remoteHref(), { device: "desktop", features: FEATURES });
+			const { frame, nav } = await places();
+			await user.click(
+				await within(nav).findByRole("button", { name: "Shares" }),
+			);
+			expect(
+				await within(frame).findByRole("row", { name: "nas" }),
+			).toBeTruthy();
+			expect(
+				within(frame).queryByRole("region", { name: "Remote files" }),
+			).toBeNull();
+		});
+
+		it("asks first over unsaved text, and then goes to the place that was chosen", async () => {
+			const user = userEvent.setup();
+			renderNative(remoteHref(), { device: "desktop", features: FEATURES });
+			const { frame, nav } = await places();
+			await user.dblClick(
+				within(frame).getByRole("row", { name: "deploy.sh" }),
+			);
+			await user.type(
+				await within(frame).findByLabelText("Contents of deploy.sh"),
+				"x",
+			);
+			await user.click(
+				await within(nav).findByRole("button", { name: "Shares" }),
+			);
+			await user.click(
+				await screen.findByRole("button", { name: "Discard changes" }),
+			);
+			expect(
+				await within(frame).findByRole("row", { name: "nas" }),
+			).toBeTruthy();
+		});
+
+		it("does not leave while an upload is running: it would end it", async () => {
+			api.send.mockReturnValue(new Promise(() => {}));
+			const user = userEvent.setup();
+			renderNative(remoteHref(), { device: "desktop", features: FEATURES });
+			const { frame, nav } = await places();
+			await user.upload(
+				within(frame).getByTestId("fb-picker"),
+				new File(["x"], "big.iso"),
+			);
+			await within(frame).findByRole("region", { name: "Uploads" });
+			await user.click(
+				await within(nav).findByRole("button", { name: "Shares" }),
+			);
+			expect(
+				await screen.findByText(
+					"An upload is still running. Wait until it is done.",
+				),
+			).toBeTruthy();
+			expect(
+				within(frame).getByRole("region", { name: "Remote files" }),
+			).toBeTruthy();
+		});
+
+		it("'Back to your files' waits for a running upload too, without asking about text first", async () => {
+			api.send.mockReturnValue(new Promise(() => {}));
+			const user = userEvent.setup();
+			renderNative(remoteHref(), { device: "desktop", features: FEATURES });
+			const { frame } = await places();
+			await user.upload(
+				within(frame).getByTestId("fb-picker"),
+				new File(["x"], "big.iso"),
+			);
+			await within(frame).findByRole("region", { name: "Uploads" });
+			await user.dblClick(
+				within(frame).getByRole("row", { name: "deploy.sh" }),
+			);
+			await user.type(
+				await within(frame).findByLabelText("Contents of deploy.sh"),
+				"x",
+			);
+			await user.click(
+				within(frame).getByRole("button", { name: "Back to your files" }),
+			);
+			expect(
+				await screen.findByText(
+					"An upload is still running. Wait until it is done.",
+				),
+			).toBeTruthy();
+			// "Discard changes" would have ended the upload as well
+			expect(
+				screen.queryByRole("dialog", { name: "Discard unsaved changes?" }),
+			).toBeNull();
+			expect(
+				within(frame).getByRole("region", { name: "Remote files" }),
+			).toBeTruthy();
+			expect(within(frame).getByText("big.iso")).toBeTruthy();
+		});
+	});
+
+	describe("the discard question names the files with unsaved text", () => {
+		const inSplit = async () => {
+			fake.nodes.set(`${DEV}/other.sh`, { type: "file", content: "y" });
+			renderNative(remoteHref(`&split=${encodeURIComponent(DEV)}`), {
+				device: "desktop",
+				features: FEATURES,
+			});
+			const frame = await frameOf();
+			const panes = await waitFor(() => {
+				const found = within(frame).getAllByRole("region", {
+					name: /^Files, (left|right) pane$/,
+				});
+				expect(found).toHaveLength(2);
+				return found as [HTMLElement, HTMLElement];
+			});
+			return { frame, panes };
+		};
+		const edit = async (
+			user: ReturnType<typeof userEvent.setup>,
+			pane: HTMLElement,
+			name: string,
+		) => {
+			await user.dblClick(await within(pane).findByRole("row", { name }));
+			await user.type(
+				await within(pane).findByLabelText(`Contents of ${name}`),
+				"x",
+			);
+		};
+		const asked = async (
+			user: ReturnType<typeof userEvent.setup>,
+			frame: HTMLElement,
+		) => {
+			await user.click(
+				within(frame).getByRole("button", { name: "Back to your files" }),
+			);
+			return screen.findByRole("dialog", { name: "Discard unsaved changes?" });
+		};
+
+		it("the right pane's, when only that one has any", async () => {
+			const user = userEvent.setup();
+			const { frame, panes } = await inSplit();
+			await edit(user, panes[1], "other.sh");
+			const dialog = await asked(user, frame);
+			expect(within(dialog).getByText("other.sh")).toBeTruthy();
+		});
+
+		it("both panes', when both have", async () => {
+			const user = userEvent.setup();
+			const { frame, panes } = await inSplit();
+			await edit(user, panes[0], "deploy.sh");
+			await edit(user, panes[1], "other.sh");
+			const dialog = await asked(user, frame);
+			expect(within(dialog).getByText("deploy.sh and other.sh")).toBeTruthy();
+		});
 	});
 
 	it("this device controls the session: files can be changed", async () => {

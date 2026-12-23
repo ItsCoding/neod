@@ -702,35 +702,6 @@ a.dkr-sc:hover {
 	font-weight: 600;
 	margin: 16px 0 8px;
 }
-.dkr-crumbs {
-	display: flex;
-	align-items: center;
-	gap: 4px;
-	flex-wrap: wrap;
-	font-family: var(--font-mono);
-	font-size: 12.5px;
-	margin-top: 12px;
-	padding: 7px 10px;
-	border: 1px solid var(--line);
-	border-radius: var(--r);
-	background: var(--surface-2);
-}
-.dkr-crumbs button {
-	padding: 2px 5px;
-	border-radius: 4px;
-	color: var(--fg-2);
-}
-.dkr-crumbs button:hover {
-	background: var(--hover);
-	color: var(--fg);
-}
-.dkr-crumbs button[aria-current] {
-	color: var(--fg);
-	font-weight: 600;
-}
-.dkr-crumbs .sep {
-	color: var(--fg-3);
-}
 .dkr-roots {
 	display: flex;
 	gap: 8px;
@@ -739,26 +710,6 @@ a.dkr-sc:hover {
 .dkr-roots .chip {
 	font-family: var(--font-mono);
 	font-size: 12px;
-}
-.dkr-fslist {
-	max-height: 340px;
-	overflow-y: auto;
-}
-.dkr-fsrow {
-	width: 100%;
-	text-align: left;
-	min-height: 48px;
-}
-.dkr-fsrow.is-file {
-	opacity: 0.55;
-	cursor: default;
-}
-.dkr-fsrow .tile {
-	width: 28px;
-	height: 28px;
-}
-.dkr-fsrow b {
-	font-size: 13px;
 }
 .dkr-fsempty {
 	display: flex;
@@ -3913,38 +3864,6 @@ div > .dkr-diffcap + .dkr-diff {
 }
 
 /* looking into a volume (read only) */
-.dkr-vf-crumbs ol {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 4px;
-	margin: 0;
-	padding: 0;
-	list-style: none;
-}
-.dkr-vf-crumbs li {
-	display: inline-flex;
-	align-items: center;
-	gap: 4px;
-	color: var(--fg-3);
-}
-.dkr-vf-crumbs button {
-	border: 0;
-	background: transparent;
-	color: var(--fg-2);
-	padding: 2px 4px;
-	border-radius: var(--r-sm);
-	cursor: pointer;
-	font: inherit;
-}
-.dkr-vf-crumbs button:hover {
-	background: var(--surface-2);
-}
-.dkr-vf-crumbs button[aria-current="page"] {
-	color: var(--fg);
-	font-weight: 600;
-}
-.dkr-vf-crumbs button:focus-visible,
 .dkr-vf-open:focus-visible {
 	outline: 2px solid var(--accent);
 	outline-offset: 1px;

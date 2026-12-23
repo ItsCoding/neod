@@ -1,8 +1,5 @@
-import {
-	type ChildProcess,
-	execFile,
-	spawn as spawnChild,
-} from "node:child_process";
+import { type ChildProcess, spawn as spawnChild } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import type { Readable, Writable } from "node:stream";
 import { type IPty, spawn } from "@lydell/node-pty";
 import { NeoError, SessionId, tmuxName, VSCODE } from "@neo/shared";
@@ -13,6 +10,8 @@ import {
 	claudeReadArgs,
 	parseClaudeRead,
 } from "../claude-read.js";
+import { createInProcessShells } from "../in-process-shells.js";
+import { LIST_REPO_SCRIPT, splitRepoLines } from "../list-repo.js";
 import {
 	driveScript,
 	PASTE_SCRIPT,
@@ -25,15 +24,36 @@ import type {
 	PinnedSshTarget,
 	PtyAttachment,
 	RemoteExit,
+	RemoteProcess,
 	RemoteSession,
+	ResolvedServer,
 	ResolvedTerminalTarget,
 	TerminalDriver,
 	TerminalSpec,
 	TerminalTargetResolver,
 } from "../ports.js";
 import { chunkOf, writePty } from "../pty.js";
-import { remoteCommand } from "../quote.js";
+import { remoteCommand, shellQuote } from "../quote.js";
+import { type LoginWaiter, loginGates } from "../remote/login-gate.js";
+import { endSsh, runSsh } from "../remote/run-ssh.js";
+import {
+	awaitsLogin,
+	checkServerHop,
+	execServerSsh,
+	guardedEndpoint,
+	makeServerSshFiles,
+	NOT_SHOWN,
+	noteSshEnded,
+	passServerLogin,
+	type ServerSshDeps,
+	type ServerSshFiles,
+	type ServerSshOptions,
+	serverFailureText,
+	serverSshArgs,
+	sshFailureOf,
+} from "../remote/server-ssh.js";
 import { makeSshFiles, parseHostKey, sshOptions } from "../remote/ssh.js";
+import { RemoteError } from "../remote/types.js";
 import {
 	collectBytes,
 	collectScript,
@@ -73,14 +93,20 @@ const LOGIN_USER = /^[a-z_][a-z0-9_.-]*$/;
 const SSH_PORT = 22;
 /** How much of a remote command's standard error is kept (for a message about why it failed). */
 const REMOTE_STDERR_BYTES = 64 * 1024;
-const ONE_SHOT_TIMEOUT_MS = 15_000;
 const DRAIN_TIMEOUT_MS = 3000;
 /** `ssh` itself failed (connection or authentication), as opposed to the remote command. */
 const SSH_FAILED = 255;
+/** What `ssh` itself prints when the server has no such subsystem. */
+const NO_SUBSYSTEM = /^subsystem request failed on channel \d+/m;
 const HOST_KEY_CHANGED =
 	/REMOTE HOST IDENTIFICATION HAS CHANGED|Host key for .+ has changed|Host key verification failed/;
-/** What a shell says when a command does not exist. */
+/**
+ * What a shell says when a command does not exist, and also when one is there but cannot be loaded (a swapping computer). So tmux
+ * counts as missing only when the shell there then looks for it (`LOOK_FOR_TMUX`) and answers with neod's own word.
+ */
 const COMMAND_NOT_FOUND = 127;
+const LOOK_FOR_TMUX =
+	"command -v tmux >/dev/null 2>&1 && echo neo-tmux:there || echo neo-tmux:missing";
 
 export interface ExecResult {
 	code: number;
@@ -88,34 +114,88 @@ export interface ExecResult {
 	stderr: string;
 }
 
+/** What a look for repositories brought with a listing (`list-repo.ts`). */
+type RepoListing = Pick<ReturnType<typeof splitRepoLines>, "repos" | "done">;
+
 export interface RealTerminalOptions {
 	/** `NEO_LOGIN_USER`: the account neo logs in as over ssh to localhost. */
 	loginUser: string;
 	identity: HostSshIdentity;
 	/** Turns a machine name into an address (2b.6). The app can also hand it over later with `useResolver`. */
 	resolver?: TerminalTargetResolver;
-	/** Runs a command without a terminal. Defaults to `execFile`; a seam for tests. */
-	exec?: (file: string, args: string[]) => Promise<ExecResult>;
+	/** How long each hop of a sign-in with a saved password may take (default 30 s); a seam for tests. */
+	loginLimitMs?: number;
+	/** Runs a command without a terminal. Defaults to `runSsh`; a seam for tests. */
+	exec?: ServerSshDeps["exec"];
 	/** Starts a command under a pseudo-terminal. Defaults to node-pty; a seam for tests. */
 	spawnPty?: typeof spawn;
 	/** Starts a command with pipes (the paste upload feeds its standard input). Defaults to `child_process.spawn`; a seam for tests. */
-	spawnProcess?: (file: string, args: string[]) => ChildProcess;
+	spawnProcess?: (
+		file: string,
+		args: string[],
+		/** ssh's whole environment, given with a saved password only. */
+		env?: Record<string, string>,
+	) => ChildProcess;
+	/** The parent of a process, for the askpass of a saved password (default: `/proc/<pid>/stat`); a seam for tests. */
+	parentOf?: ServerSshOptions["parentOf"];
+	/** The login gates of the saved passwords (default: those of this process); a seam for tests. */
+	gates?: ServerSshOptions["gates"];
 	/** Where the key files of a box's terminal are made (a private folder inside); `RUNTIME_DIRECTORY`, else the temp folder. */
 	pinnedKeyDir?: string;
+	/**
+	 * The tmux settings a saved server gets once, in `~/.config/neo/tmux.conf` there (a machine gets them when it is enrolled). Defaults
+	 * to the host's own file (`HOST_TMUX_CONF`); null: none is written and tmux starts with its defaults.
+	 */
+	tmuxConf?: () => Promise<string | null>;
 }
 
-const execFileResult = (file: string, args: string[]): Promise<ExecResult> =>
-	new Promise((resolve, reject) => {
-		execFile(
-			file,
-			args,
-			{ timeout: ONE_SHOT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024 },
-			(error, stdout, stderr) => {
-				if (error && typeof error.code !== "number") reject(error);
-				else resolve({ code: Number(error?.code ?? 0), stdout, stderr });
-			},
-		);
-	});
+/** A saved server's target id (`srv-` and 8 hex digits). Its sessions may live in this process, which a machine's cannot. */
+const SERVER_TARGET = /^srv-[0-9a-f]{8}$/;
+const NOT_ON_SERVERS = "Not available on saved servers";
+/** A session kept in neod waits this long for its first output (a slow login), then this long for ssh's own failure to show. */
+const CONNECT_WAIT_MS = 15_000;
+const EXIT_GRACE_MS = 300;
+
+/** tmux is not on the server: a create falls back to a session kept in neod. */
+class TmuxMissingError extends NeoError {
+	constructor(message: string) {
+		super("CONFLICT", message);
+	}
+}
+
+/**
+ * Whether a call failed because a saved server has no tmux: the server itself answers, only what was in tmux there cannot be
+ * asked about.
+ */
+export const isTmuxMissing = (error: unknown): boolean =>
+	error instanceof TmuxMissingError;
+
+/** What is left of ssh's own output when it fails before the shell starts (a server's text is data: printable, cut). */
+const failureLines = (text: string): string =>
+	text
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: ESC starts the sequence
+		.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+		.replaceAll("\r", "")
+		.slice(-4096);
+
+/** Writes the tmux settings of a saved server unless they are there (once per server and run of neod). */
+const WRITE_CONF_SCRIPT =
+	'mkdir -p "$HOME/.config/neo" && { [ -f "$HOME/$1" ] || printf \'%s\' "$2" > "$HOME/$1"; }';
+
+/**
+ * The call that may start tmux's server on a saved server: `sh -c <script> neo-tmux <settings file> <tmux arguments>`. The file is
+ * named only when it is there (neod's write of it is best effort, and the owner may delete it): tmux takes a `-f` file that is
+ * missing for an error and shows it on the first attach, in a view that takes what the owner types instead of the shell.
+ */
+const SERVER_TMUX_START =
+	'f="$1"; shift; [ -r "$f" ] || f=/dev/null; exec tmux -u -L neo -f "$f" "$@"';
+
+/** A saved server's connection: its generated config, or the vault's/box's three files. */
+type SshFiles =
+	| { keyFile: string; knownHostsFile: string; dispose(): Promise<void> }
+	| ServerSshFiles;
+const isServerFiles = (files: SshFiles): files is ServerSshFiles =>
+	"configFile" in files;
 
 // name:created:attached:command:path. tmux has already replaced ':' and '.' in the name, and a name never has
 // control characters; the path is last and absolute.
@@ -123,7 +203,32 @@ const LIST_FORMAT =
 	"#{session_name}:#{session_created}:#{session_attached}:#{pane_current_command}:#{pane_current_path}";
 const LIST_LINE = /^([^:]+):(\d+):(\d+):(.*?):((?:\/.*)?)$/;
 
-const NO_SERVER = /no server running|error connecting to/;
+// tmux's two ways of saying that no server runs (`client.c`): the socket refuses, or it is not there. It prints "error connecting to"
+// for every other error too (no memory, busy, no permission), and none of those says anything about the sessions.
+const NO_SERVER =
+	/no server running|error connecting to .* \(No such file or directory\)/;
+// What tmux answers about one session that is not there; "no current target": the server has no session at all; "session not
+// found": tmux before 2.x.
+const NO_SESSION = /can't find session|session not found|no current target/;
+
+// What one answer of `list-sessions` may hold.
+const LIST_MAX_BYTES = 1024 * 1024;
+/** The repository lines that come with it (200 of them, a folder name each). */
+const LIST_REPO_BYTES = 64 * 1024;
+/**
+ * A target whose look for repositories did not finish is listed without one for this long, and twice as long after each
+ * further one that does not, up to the longest: a look at a dead mount stays on the target until the mount returns.
+ */
+const REPO_RETRY_MS = 10 * 60_000;
+const REPO_RETRY_MAX_MS = 24 * 60 * 60_000;
+const LIST_MAX_SESSIONS = 200;
+const LIST_NAME_MAX = 200;
+const LIST_COMMAND_MAX = 128;
+const LIST_CWD_MAX = 4096;
+// control characters, line separators and the ones that turn the direction of text
+const UNSHOWN = /[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/gu;
+const shownText = (text: string, max: number): string =>
+	text.replace(UNSHOWN, "").slice(0, max);
 
 /** Where a target is reached: this host over ssh to localhost, or a machine the resolver knows. */
 interface Endpoint {
@@ -136,8 +241,10 @@ interface Endpoint {
 	vm: boolean;
 	/** A box: reached with its own key and its pinned host key (see `ResolvedTerminalTarget.pinned`). */
 	pinned?: PinnedSshTarget;
-	/** The terminal target id of a machine (what the resolver knows it by). */
+	/** The terminal target id of a machine, box or saved server (what the resolver knows it by). */
 	target?: string;
+	/** A saved server: its own generated ssh config (`remote/server-ssh.ts`); nothing of `pinned` or the vault is involved. */
+	server?: ResolvedServer;
 }
 
 /** Where `sshArgs` connects: the address, the account and the name the host key is trusted under. */
@@ -222,18 +329,25 @@ export function createRealTerminal(
 	if (!LOGIN_USER.test(loginUser)) {
 		throw new Error(`not a valid login user name: ${loginUser}`);
 	}
-	const exec = options.exec ?? execFileResult;
+	const exec = options.exec ?? runSsh;
 	const spawnPty = options.spawnPty ?? spawn;
 	const spawnProcess =
 		options.spawnProcess ??
-		((file: string, args: string[]) =>
+		((file: string, args: string[], env?: Record<string, string>) =>
 			spawnChild(file, args, {
 				stdio: ["pipe", "pipe", "pipe"],
-				env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+				env: env ?? { PATH: process.env.PATH ?? "/usr/bin:/bin" },
 			}));
 	let resolver = options.resolver;
 	/** Attached ssh programs, each with the promise of its key files being gone. `drain` waits for these. */
 	const attached = new Map<IPty, Promise<void>>();
+	/** `drain` ran: nothing new is started on a saved server. */
+	let stopping = false;
+	/** Sessions of saved servers that are kept in this process (no tmux there), and the key files they hold until they end. */
+	const shells = createInProcessShells();
+	const shellFiles = new Set<Promise<void>>();
+	/** Servers whose tmux settings file was looked after since neod started. */
+	const confWritten = new Set<string>();
 
 	async function endpointOf(targetId: string | undefined): Promise<Endpoint> {
 		if (targetId === undefined || targetId === "host")
@@ -247,6 +361,7 @@ export function createRealTerminal(
 			};
 		if (!resolver) throw new Error(`unknown terminal target: ${targetId}`);
 		const at = await resolver.resolve(targetId);
+		if (at.server) return serverEndpoint(at.server, targetId);
 		if (at.pinned) return boxEndpoint(at, at.pinned, targetId);
 		return {
 			host: at.host,
@@ -292,11 +407,36 @@ export function createRealTerminal(
 		};
 	}
 
-	/** Boxes take terminal sessions and pasted files only: no script, no transcript, no forward and no command of the file browser. */
+	/**
+	 * A saved server: the whole endpoint is checked again before a key file is written or ssh runs (`checkServerHop`: the address and
+	 * the account go into the generated config, the host key into known_hosts). It has the tmux settings file of a machine.
+	 */
+	function serverEndpoint(server: ResolvedServer, targetId: string): Endpoint {
+		const checked = checkServerHop(server.endpoint);
+		const jump = server.endpoint.jump
+			? checkServerHop(server.endpoint.jump)
+			: undefined;
+		return {
+			host: checked.address,
+			port: checked.port,
+			user: checked.user,
+			alias: null,
+			tmux: tmuxWords(VM_TMUX_CONF),
+			vm: false,
+			target: targetId,
+			server: {
+				...server,
+				endpoint: { ...checked, ...(jump ? { jump } : {}) },
+			},
+		};
+	}
+
+	/** Boxes take terminal sessions and pasted files only: no script, no transcript, no forward and no command of the file browser. Saved servers take sessions, pasted files and sftp. */
 	async function machineEndpointOf(
 		targetId: string | undefined,
 	): Promise<Endpoint> {
 		const ep = await endpointOf(targetId);
+		if (ep.server) throw new NeoError("UNAVAILABLE", NOT_ON_SERVERS);
 		if (ep.pinned)
 			throw new NeoError(
 				"INVALID",
@@ -307,27 +447,51 @@ export function createRealTerminal(
 
 	/** The name known_hosts entries use: the alias when there is one. */
 	const trustName = (ep: Endpoint) => ep.alias ?? ep.host;
+	/** `waiter`: whoever a saved server's sign-in is for, when it can go away or wants to know that it waits. */
 	const openIdentity = (
 		ep: Endpoint,
-	): Promise<{
-		keyFile: string;
-		knownHostsFile: string;
-		dispose(): Promise<void>;
-	}> =>
-		ep.pinned
-			? // a box has its own key and its own pin: the vault's key and trusted hosts are not involved
-				makeSshFiles(
-					{
-						address: ep.host,
-						port: ep.port,
-						hostKey: ep.pinned.hostKey,
-						privateKey: ep.pinned.privateKey,
-					},
-					options.pinnedKeyDir,
-				)
-			: identity.open({ host: trustName(ep), port: ep.port, user: ep.user });
+		waiter?: LoginWaiter,
+	): Promise<SshFiles> =>
+		ep.server
+			? // a saved server has its own key, pin and (maybe) jump host in one generated config
+				openServer(ep.server, waiter)
+			: ep.pinned
+				? // a box has its own key and its own pin: the vault's key and trusted hosts are not involved
+					makeSshFiles(
+						{
+							address: ep.host,
+							port: ep.port,
+							hostKey: ep.pinned.hostKey,
+							privateKey: ep.pinned.privateKey,
+						},
+						options.pinnedKeyDir,
+					)
+				: identity.open({ host: trustName(ep), port: ep.port, user: ep.user });
 
-	/** What `ssh` itself failing (exit 255: connection, authentication or the pinned host key) is told as. */
+	/** `sshArgs` for the files `openIdentity` made: a saved server's call is its generated config and nothing else on the command line. */
+	function sshArgsFor(
+		ep: Endpoint,
+		files: SshFiles,
+		tty: boolean,
+		remote: string | undefined,
+		extra: string[] = [],
+		keepAlive = false,
+	): string[] {
+		if (ep.server) {
+			// no forward, no `-N`: a saved server's connection carries a shell, the paste script and the sftp subsystem only
+			if (!isServerFiles(files) || extra.length > 0)
+				throw new NeoError("UNAVAILABLE", NOT_ON_SERVERS);
+			if (tty) return serverSshArgs(files, { tty: true, remote });
+			if (remote === undefined)
+				throw new NeoError("UNAVAILABLE", NOT_ON_SERVERS);
+			return serverSshArgs(files, { tty: false, remote });
+		}
+		if (isServerFiles(files))
+			throw new Error("the files of a saved server are for a saved server");
+		return sshArgs(ep, files, tty, remote, extra, keepAlive);
+	}
+
+	/** What `ssh` itself failing (exit 255: connection, authentication or the pinned host key) is told as; not for saved servers. */
 	function sshFailure(ep: Endpoint, stderr: string): Error {
 		// A box's key is pinned too, and nothing is ever trusted for the first time here: ssh refuses another key, and it is said so.
 		if (ep.pinned && HOST_KEY_CHANGED.test(stderr))
@@ -358,17 +522,331 @@ export function createRealTerminal(
 		throw sshFailure(ep, stderr);
 	}
 
+	const hopsOf = ({ endpoint }: ResolvedServer) => ({
+		dest: endpoint,
+		...(endpoint.jump ? { jump: endpoint.jump } : {}),
+	});
+
+	/** What the owner calls a saved server. */
+	const nameOf = (server: ResolvedServer) =>
+		server.label ?? server.endpoint.address;
+
+	/** A failure of a saved server in the owner's words; anything else as it is. */
+	function inWords(server: ResolvedServer, error: unknown): unknown {
+		if (!(error instanceof RemoteError)) return error;
+		const { endpoint, jumpLabel } = server;
+		return serverFailureText(error, {
+			name: nameOf(server),
+			address: endpoint.address,
+			port: endpoint.port,
+			user: endpoint.user,
+			jumpName: jumpLabel ?? endpoint.jump?.address,
+			jumpUser: endpoint.jump?.user,
+		});
+	}
+
+	/** What a call to a saved server needs of the driver for its saved passwords. */
+	const signInOf = (server: ResolvedServer) => ({
+		exec,
+		baseDir: options.pinnedKeyDir,
+		parentOf: options.parentOf,
+		gates: options.gates,
+		loginLimitMs: options.loginLimitMs,
+		report: server.report,
+	});
+
+	/** The files of one ssh to a saved server. With a saved password, only after a login with it has worked (D5b). */
+	const loggedIn = (
+		server: ResolvedServer,
+		waiter?: LoginWaiter,
+	): Promise<void> =>
+		passServerLogin(server.endpoint, {
+			...signInOf(server),
+			...waiter,
+		}).catch((error) => {
+			throw inWords(server, error);
+		});
+
+	async function openServer(
+		server: ResolvedServer,
+		waiter?: LoginWaiter,
+	): Promise<ServerSshFiles> {
+		// waits while another sign-in proves the same saved password, and is not made when that one was refused
+		await loggedIn(server, waiter);
+		const files = await makeServerSshFiles(
+			guardedEndpoint(server.endpoint, options.gates),
+			options.pinnedKeyDir,
+			{
+				parentOf: options.parentOf,
+				gates: options.gates,
+				loginLimitMs: options.loginLimitMs,
+			},
+		).catch((error) => {
+			throw inWords(server, error);
+		});
+		// nothing is started while neod is stopping, or for whoever went away meanwhile
+		if (stopping || waiter?.signal?.aborted) {
+			await files.dispose();
+			waiter?.signal?.throwIfAborted();
+			throw new NeoError("UNAVAILABLE", "neod is stopping");
+		}
+		return files;
+	}
+
+	/**
+	 * What an ssh of these files that has ended (`code` null: it was ended) is told as; undefined when ssh itself got through. With
+	 * a saved password, what its askpass channel refused counts whatever the status says.
+	 */
+	function failureOf(
+		ep: Endpoint,
+		files: SshFiles,
+		code: number | null,
+		stderr: string,
+		/** ssh was stopped before anything came back from the far side. */
+		stopped: boolean,
+	): Error | undefined {
+		if (!ep.server || !isServerFiles(files))
+			return code === SSH_FAILED ? sshFailure(ep, stderr) : undefined;
+		const hops = hopsOf(ep.server);
+		const noted = noteSshEnded(hops, signInOf(ep.server), files, {
+			code,
+			stderr,
+			stopped,
+		});
+		const failure = noted ?? sshFailureOf(hops, files, { code, stderr });
+		return failure && (inWords(ep.server, failure) as Error);
+	}
+
+	/** An ssh that neod's time limit stopped before the far side had said anything. */
+	const silent = (result: ExecResult): boolean =>
+		result.code === -1 && result.stdout === "";
+
+	/** `text` as neod may show or keep it: without a saved password that a server sent back. */
+	const scrubbed = (files: SshFiles, text: string): string =>
+		(isServerFiles(files) ? files.askpass?.scrub(text) : undefined) ?? text;
+
+	/** A server that may have a password of this connection can send it back in any shape: no message takes its words. */
+	const hidden = (files: SshFiles): boolean =>
+		isServerFiles(files) && files.askpass !== undefined;
+	const told = (files: SshFiles) => (words: string) =>
+		hidden(files) ? NOT_SHOWN : words;
+
+	/** One ssh that runs to its end: with a saved password, in its environment and known to its channel. */
+	const execOn = (
+		files: SshFiles,
+		args: string[],
+		maxBytes?: number,
+	): Promise<ExecResult> => {
+		const limit = maxBytes === undefined ? {} : { maxBytes };
+		if (isServerFiles(files))
+			return execServerSsh(files, args, { exec }, limit);
+		return maxBytes === undefined
+			? exec("ssh", args)
+			: exec("ssh", args, limit);
+	};
+
+	/** Throws when ssh itself did not get through. `stdout` and `said` (what a message may tell of a failed command) are safe to use. */
+	function ended(
+		ep: Endpoint,
+		files: SshFiles,
+		result: ExecResult,
+	): ExecResult & { said: string } {
+		const failure = failureOf(
+			ep,
+			files,
+			result.code,
+			result.stderr,
+			silent(result),
+		);
+		if (failure) throw failure;
+		// only a call with a saved password comes back when it was ended
+		if (ep.server && result.code === -1)
+			throw new NeoError(
+				"UNAVAILABLE",
+				`${nameOf(ep.server)} did not answer in time`,
+			);
+		return {
+			...result,
+			stdout: scrubbed(files, result.stdout),
+			said: hidden(files) ? `exit code ${result.code}` : result.stderr,
+		};
+	}
+
+	/** An ssh with pipes: with a saved password, in its environment, known to its channel and ended by it. */
+	function startProcess(files: SshFiles, args: string[]): ChildProcess {
+		const askpass = isServerFiles(files) ? files.askpass : undefined;
+		if (!askpass) return spawnProcess("ssh", args);
+		const child = spawnProcess("ssh", args, { ...askpass.env });
+		askpass.started(child.pid, () => endSsh(child));
+		return child;
+	}
+
+	/** The same under a pseudo-terminal. */
+	function startPty(
+		ep: Endpoint,
+		files: SshFiles,
+		args: string[],
+		size: { cols: number; rows: number },
+	): IPty {
+		const askpass = isServerFiles(files) ? files.askpass : undefined;
+		const pty = spawnPty("ssh", args, {
+			name: "xterm-256color",
+			...size,
+			env: askpass
+				? { ...askpass.env }
+				: { PATH: process.env.PATH ?? "/usr/bin:/bin", TERM: "xterm-256color" },
+			encoding: null,
+		});
+		if (askpass) {
+			let over = false;
+			// what ssh itself says comes first; what follows is the session's own output
+			let head = "";
+			pty.onData((data) => {
+				if (head.length < 2048)
+					head += Buffer.from(chunkOf(data)).toString("utf8");
+			});
+			pty.onExit(({ exitCode, signal }) => {
+				over = true;
+				// a refusal or a dropped connection counts for the gates, whenever the session ends
+				if (ep.server && isServerFiles(files))
+					noteSshEnded(hopsOf(ep.server), signInOf(ep.server), files, {
+						code: signal ? null : exitCode,
+						stderr: failureLines(head),
+						stopped: Boolean(signal) && head === "",
+					});
+			});
+			// after the exit the process id may be another's
+			askpass.started(pty.pid, () => {
+				if (!over) pty.kill("SIGKILL");
+			});
+		}
+		return pty;
+	}
+
+	/**
+	 * Ends the ssh of a terminal nobody looks at any more. One that was given a saved password and has not logged in yet runs on
+	 * until its mark is there, or to the sign-in limit: ended now, a good password would count as refused (D5b).
+	 */
+	function release(ep: Endpoint, files: SshFiles, pty: IPty): void {
+		const signedIn =
+			ep.server && isServerFiles(files) && awaitsLogin(hopsOf(ep.server), files)
+				? files.askpass?.signedIn
+				: undefined;
+		if (!signedIn) {
+			pty.kill();
+			return;
+		}
+		// a paused terminal would hold its ssh back
+		pty.resume();
+		void signedIn.then(() => pty.kill());
+	}
+
 	/** One tmux command over ssh without a terminal. Only ssh's own failure throws. */
 	const tmux = async (targetId: string | undefined, ...args: string[]) =>
 		tmuxAt(await endpointOf(targetId), ...args);
 
-	async function tmuxAt(ep: Endpoint, ...args: string[]): Promise<ExecResult> {
-		const remote = remoteCommand(...ep.tmux, ...args);
+	/** Targets that are listed without the repositories until then; `wait`: the last one a look that did not finish led to. */
+	const noRepo = new Map<string, { until: number; wait: number }>();
+
+	/**
+	 * A listing with the look for repositories. The look is decoration: whatever happens to it, what tmux said stands, and the
+	 * next listing goes without. So a wait is set before the call and only a call that reports back takes it away; this also
+	 * keeps a second look from running beside one that is out. The wait grows only when the listing was out and the look did
+	 * not finish: a call that fails before says nothing about the look. A look that never began counts for nothing.
+	 */
+	async function looked(
+		ep: Endpoint,
+		files: SshFiles,
+		args: string[],
+	): Promise<ExecResult & { said: string } & RepoListing> {
+		const key = ep.target ?? "host";
+		const before = noRepo.get(key);
+		const asked = Date.now();
+		// 0: no look has failed to finish yet
+		const last = before?.wait ?? 0;
+		noRepo.set(key, { wait: last, until: asked + (last || REPO_RETRY_MS) });
+		const notCounted = () => {
+			if (before) noRepo.set(key, before);
+			else noRepo.delete(key);
+		};
+		const remote = remoteCommand(
+			"sh",
+			"-c",
+			LIST_REPO_SCRIPT,
+			"neo-list",
+			...ep.tmux,
+			...args,
+		);
+		const raw: ExecResult & { stopped?: true } = await execOn(
+			files,
+			sshArgsFor(ep, files, false, remote),
+			LIST_MAX_BYTES + LIST_REPO_BYTES,
+		);
+		const { whole, done } = splitRepoLines(raw.stdout);
+		// ssh's own failure, before anything of the script ran (not the time limit: the script may be why)
+		if (!whole && !raw.stopped && raw.code === SSH_FAILED) notCounted();
+		// Behind the end of the listing all of it is here and tmux succeeded, however the call ended then.
+		const result = ended(ep, files, whole ? { ...raw, code: 0 } : raw);
+		if (raw.code === 0 && done) noRepo.delete(key);
+		else if (whole && !done) {
+			const wait = last ? Math.min(last * 2, REPO_RETRY_MAX_MS) : REPO_RETRY_MS;
+			noRepo.set(key, { wait, until: asked + wait });
+		} else if (result.code === COMMAND_NOT_FOUND || NO_SERVER.test(raw.stderr))
+			notCounted();
+		const split = splitRepoLines(result.stdout);
+		return {
+			...result,
+			stdout: split.listing,
+			repos: split.repos,
+			done: split.done,
+		};
+	}
+
+	async function tmuxAt(
+		ep: Endpoint,
+		...args: string[]
+	): Promise<ExecResult & { said: string } & Partial<RepoListing>> {
+		const key = ep.target ?? "host";
+		const listing = args[0] === "list-sessions";
 		const files = await openIdentity(ep);
 		try {
-			const result = await exec("ssh", sshArgs(ep, files, false, remote));
-			if (result.code === SSH_FAILED) sshFailed(ep, result.stderr);
-			if (ep.vm && result.code === COMMAND_NOT_FOUND) {
+			const run = async () => {
+				const remote =
+					ep.server && args[0] === "new-session"
+						? remoteCommand(
+								"sh",
+								"-c",
+								SERVER_TMUX_START,
+								"neo-tmux",
+								VM_TMUX_CONF,
+								...args,
+							)
+						: remoteCommand(...ep.tmux, ...args);
+				return ended(
+					ep,
+					files,
+					await execOn(
+						files,
+						sshArgsFor(ep, files, false, remote),
+						listing ? LIST_MAX_BYTES + LIST_REPO_BYTES : undefined,
+					),
+				);
+			};
+			// asked here, with nothing to wait for before the wait is set
+			const look = listing && (noRepo.get(key)?.until ?? 0) <= Date.now();
+			const result = look ? await looked(ep, files, args) : await run();
+			const missing =
+				result.code === COMMAND_NOT_FOUND &&
+				Boolean(ep.server || ep.vm) &&
+				(await lookedForTmux(ep, files));
+			if (ep.server && missing) {
+				// Told to the resolver (the server's sessions are kept in neod from now on); a create falls back to that at once.
+				if (ep.target !== undefined) resolver?.tmuxMissing?.(ep.target);
+				throw new TmuxMissingError(
+					"tmux is not installed on the server; its sessions are kept in neod instead",
+				);
+			}
+			if (ep.vm && missing) {
 				// Told to the resolver, so the machine's page knows after a restart of neo too.
 				if (ep.target !== undefined) resolver?.tmuxMissing?.(ep.target);
 				throw new NeoError(
@@ -382,10 +860,21 @@ export function createRealTerminal(
 		}
 	}
 
+	/** Whether the computer says for certain that tmux is not on it; a question that fails says nothing. */
+	async function lookedForTmux(ep: Endpoint, files: SshFiles) {
+		const remote = remoteCommand("sh", "-c", LOOK_FOR_TMUX);
+		const result = ended(
+			ep,
+			files,
+			await execOn(files, sshArgsFor(ep, files, false, remote)),
+		);
+		return /^neo-tmux:missing$/m.test(result.stdout);
+	}
+
 	const tmuxOk = async (targetId: string | undefined, ...args: string[]) => {
 		const result = await tmux(targetId, ...args);
 		if (result.code !== 0) {
-			throw new Error(`tmux ${args[0]} failed: ${result.stderr.trim()}`);
+			throw new Error(`tmux ${args[0]} failed: ${result.said.trim()}`);
 		}
 		return result;
 	};
@@ -458,13 +947,14 @@ export function createRealTerminal(
 			]);
 			const applied = await tmuxAt(ep, ...args);
 			if (applied.code !== 0) return false;
-			if (ep.vm) {
-				const files = await openIdentity(ep);
-				try {
-					for (const [name, value] of TMUX_LIVE_SETTINGS) {
-						await exec(
-							"ssh",
-							sshArgs(
+			if (ep.vm || ep.server) {
+				for (const [name, value] of TMUX_LIVE_SETTINGS) {
+					// files of their own for each call: a folder with a saved password is for one ssh
+					const files = await openIdentity(ep);
+					try {
+						const result = await execOn(
+							files,
+							sshArgsFor(
 								ep,
 								files,
 								false,
@@ -478,9 +968,12 @@ export function createRealTerminal(
 								),
 							),
 						);
+						// a refused password is marked wherever it shows up
+						if (ep.server)
+							failureOf(ep, files, result.code, result.stderr, silent(result));
+					} finally {
+						await files.dispose();
 					}
-				} finally {
-					await files.dispose();
 				}
 			}
 			return true;
@@ -505,9 +998,12 @@ export function createRealTerminal(
 				PASTE_SCRIPT,
 				...pasteArgs(mode, name),
 			);
-			const result = await exec("ssh", sshArgs(ep, files, false, remote));
-			if (result.code === SSH_FAILED) sshFailed(ep, result.stderr);
-			parsePasteAnswer(result.stdout, result.stderr);
+			const result = ended(
+				ep,
+				files,
+				await execOn(files, sshArgsFor(ep, files, false, remote)),
+			);
+			parsePasteAnswer(result.stdout, result.said, told(files));
 		} finally {
 			await files.dispose();
 		}
@@ -544,7 +1040,7 @@ export function createRealTerminal(
 		try {
 			child = spawnProcess(
 				"ssh",
-				sshArgs(ep, files, false, undefined, [
+				sshArgsFor(ep, files, false, undefined, [
 					"-N",
 					"-o",
 					"ExitOnForwardFailure=yes",
@@ -590,6 +1086,270 @@ export function createRealTerminal(
 		};
 	}
 
+	/** Whether the target is a saved server whose sessions are kept in neod (and so are not in tmux). */
+	async function keptInNeod(targetId: string | undefined): Promise<boolean> {
+		if (targetId === undefined || !SERVER_TARGET.test(targetId)) return false;
+		return (await endpointOf(targetId)).server?.keep === "neod";
+	}
+
+	/**
+	 * Whether only neod can hold a session of the target: the owner keeps the server's sessions in neod. A server kept there because
+	 * tmux was not found may still run a tmux server with sessions from before, so only the server can say that one is gone.
+	 */
+	async function onlyInNeod(targetId: string | undefined): Promise<boolean> {
+		if (targetId === undefined || !SERVER_TARGET.test(targetId)) return false;
+		const { server } = await endpointOf(targetId);
+		return server?.keep === "neod" && !server.noTmux;
+	}
+
+	/** One ssh command with pipes, as the caller's `RemoteProcess`: the key files go with the process, ssh failing is `exited.failure`. */
+	async function pipedProcess(
+		ep: Endpoint,
+		argv: (files: SshFiles) => string[],
+		/** A failure of this kind of call that says more than ssh's own; `silent`: nothing came from the far side. */
+		failureSaid?: (
+			code: number | null,
+			stderr: string,
+			silent: boolean,
+		) => Error | undefined,
+	): Promise<RemoteProcess> {
+		const files = await openIdentity(ep);
+		let child: ChildProcess;
+		try {
+			child = startProcess(files, argv(files));
+		} catch (error) {
+			await files.dispose();
+			throw error;
+		}
+		let stderr = "";
+		child.stderr?.on("data", (chunk: Buffer) => {
+			if (stderr.length < REMOTE_STDERR_BYTES) {
+				stderr += chunk.toString("utf8", 0, REMOTE_STDERR_BYTES);
+			}
+		});
+		// Nobody reads the pipes after an early failure; their errors (EPIPE) are not the caller's.
+		child.stdin?.on("error", () => {});
+		child.stdout?.on("error", () => {});
+		const exited = new Promise<RemoteExit>((resolve) => {
+			child.once("error", (error) =>
+				resolve({
+					code: null,
+					stderr,
+					failure: new NeoError(
+						"UNAVAILABLE",
+						`Could not start ssh: ${error.message}`,
+					),
+				}),
+			);
+			child.once("close", (code) => {
+				// a socket counts what it has read, whoever takes it
+				const silent = !(child.stdout as { bytesRead?: number }).bytesRead;
+				// what ssh ended on counts for the sign-in first, whatever is told afterwards
+				const failure = failureOf(
+					ep,
+					files,
+					code,
+					stderr,
+					code === null && silent,
+				);
+				resolve({
+					code,
+					stderr: hidden(files) ? "" : stderr,
+					failure: failureSaid?.(code, stderr, silent) ?? failure,
+				});
+			});
+		}).then(async (result) => {
+			// A key file that cannot be removed is not the caller's problem here: `exited` never rejects.
+			await files.dispose().catch(() => {});
+			return result;
+		});
+		return {
+			stdin: child.stdin as Writable,
+			stdout: child.stdout as Readable,
+			exited,
+			kill: () => {
+				child.stdin?.destroy();
+				child.kill();
+			},
+		};
+	}
+
+	/**
+	 * The sessions in the answer of `tmux list-sessions`; a tmux server that is not running has none. The answer is another
+	 * computer's words: its size, its rows and every field are limited, and a line that cannot be shown is left out. `ownOnly`:
+	 * only the sessions neod named (a saved server is somebody else's computer).
+	 */
+	function sessionsOf(
+		result: ExecResult & { said: string } & Partial<RepoListing>,
+		ownOnly = false,
+	): RemoteSession[] {
+		if (result.code !== 0) {
+			if (NO_SERVER.test(result.stderr)) return [];
+			throw new Error(`tmux list-sessions failed: ${result.said.trim()}`);
+		}
+		const { stdout: listing, repos, done } = result;
+		if (Buffer.byteLength(listing) > LIST_MAX_BYTES)
+			throw new Error("tmux list-sessions answered too much");
+		const own: RemoteSession[] = [];
+		const others: RemoteSession[] = [];
+		for (const [at, line] of listing.split("\n").entries()) {
+			const match = LIST_LINE.exec(line);
+			if (!match) continue;
+			// The VS Code server's own tmux session is not a shell of the owner's.
+			if (match[1] === VSCODE.TMUX_SESSION) continue;
+			const [, name = "", created = "", attached = "", command = "", cwd = ""] =
+				match;
+			const createdAt = Number(created) * 1000;
+			const attachedClients = Number(attached);
+			if (
+				!Number.isSafeInteger(createdAt) ||
+				!Number.isSafeInteger(attachedClients) ||
+				name.length > LIST_NAME_MAX ||
+				shownText(name, LIST_NAME_MAX) !== name
+			)
+				continue;
+			const bare = name.startsWith("neo-") ? name.slice(4) : "";
+			const id = SessionId.safeParse(bare).success ? bare : null;
+			if (id === null && ownOnly) continue;
+			const found = repos?.get(at);
+			// the first 200 lines are looked at; "none" is said only of a line that was, by a look that finished
+			const repo =
+				found !== undefined
+					? shownText(found, LIST_COMMAND_MAX) || null
+					: done && at < 200
+						? null
+						: undefined;
+			(id === null ? others : own).push({
+				id,
+				name,
+				createdAt,
+				attachedClients,
+				paneCommand: shownText(command, LIST_COMMAND_MAX) || null,
+				cwd: shownText(cwd, LIST_CWD_MAX),
+				...(repo === undefined ? {} : { repo }),
+			});
+		}
+		return [...own, ...others].slice(0, LIST_MAX_SESSIONS);
+	}
+
+	/** Puts neod's tmux settings on a saved server the first time (unless the file is there); best effort, tmux has its defaults without. */
+	async function writeServerConf(ep: Endpoint): Promise<void> {
+		const key = ep.target ?? "";
+		if (confWritten.has(key)) return;
+		// a saved password that cannot log in fails the create here, not after a second try
+		if (ep.server) await loggedIn(ep.server);
+		confWritten.add(key);
+		try {
+			const conf = await (options.tmuxConf
+				? options.tmuxConf()
+				: readFile(HOST_TMUX_CONF, "utf8").catch(() => null));
+			if (conf === null || conf === "") return;
+			const files = await openIdentity(ep);
+			try {
+				const result = await execOn(
+					files,
+					sshArgsFor(
+						ep,
+						files,
+						false,
+						remoteCommand(
+							"sh",
+							"-c",
+							WRITE_CONF_SCRIPT,
+							"neo-conf",
+							VM_TMUX_CONF,
+							conf,
+						),
+					),
+				);
+				// a refused password is marked here too, so that the create that follows does not send it again
+				if (ep.server)
+					failureOf(ep, files, result.code, result.stderr, silent(result));
+				// ssh or the script failing is a result, not a throw
+				if (result.code !== 0) confWritten.delete(key);
+			} finally {
+				await files.dispose();
+			}
+		} catch {
+			// the session itself works without it; the next create tries again
+			confWritten.delete(key);
+		}
+	}
+
+	/** The command of an in-neod session: the login shell, or `cd <cwd> && exec sh -c <command>`; every word quoted. */
+	function loginCommand(spec: TerminalSpec): string | undefined {
+		if (spec.cwd === undefined && spec.command === undefined) return undefined;
+		const run = spec.command
+			? `exec sh -c ${shellQuote(spec.command)}`
+			: 'exec "$SHELL" -l';
+		return spec.cwd ? `cd ${shellQuote(spec.cwd)} && ${run}` : run;
+	}
+
+	/**
+	 * A session kept in neod on a saved server (no tmux there, or the owner chose it): `ssh -tt` under a pty of this process, held by
+	 * the store that keeps container shells. It ends when ssh does. A connection that fails before the shell shows anything is the
+	 * create's own failure and told as ssh's, not left as a tab that ended.
+	 */
+	async function startInNeod(ep: Endpoint, spec: TerminalSpec): Promise<void> {
+		const files = await openIdentity(ep);
+		let pty: IPty;
+		try {
+			const args = sshArgsFor(ep, files, true, loginCommand(spec));
+			pty = startPty(ep, files, args, { cols: 80, rows: 24 });
+		} catch (error) {
+			await files.dispose();
+			throw error;
+		}
+		const gone = new Promise<void>((resolve) => {
+			pty.onExit(() => {
+				// A key file that cannot be removed has nowhere to go: the shell is over either way.
+				void files
+					.dispose()
+					.catch(() => {})
+					.finally(() => {
+						shellFiles.delete(gone);
+						resolve();
+					});
+			});
+		});
+		shellFiles.add(gone);
+		let seen = "";
+		let watch: ReturnType<IPty["onData"]> | undefined;
+		let exited = false;
+		// ssh's own failure is text on the pty followed by exit 255 within moments; a shell that shows its prompt stays. So the create
+		// waits for the first output and a short grace for the exit: no output at all for a while (a slow login) counts as a shell.
+		const outcome = new Promise<number | null>((resolve) => {
+			let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(
+				() => resolve(null),
+				CONNECT_WAIT_MS,
+			);
+			let graced = false;
+			watch = pty.onData((data) => {
+				seen = (seen + Buffer.from(chunkOf(data)).toString("utf8")).slice(
+					-4096,
+				);
+				if (graced || seen.trim() === "") return;
+				graced = true;
+				clearTimeout(timer);
+				timer = setTimeout(() => resolve(null), EXIT_GRACE_MS);
+			});
+			pty.onExit(({ exitCode, signal }) => {
+				exited = true;
+				clearTimeout(timer);
+				resolve(signal ? null : exitCode);
+			});
+		});
+		shells.start(spec.id, ep.target ?? "", pty, { paneCommand: "ssh" });
+		const code = await outcome;
+		// only the start is watched: the store reads the session's output from here on
+		watch?.dispose();
+		// an ssh that runs may still be logging in: its end is judged where it ends (`startPty`)
+		const failure = exited
+			? failureOf(ep, files, code, failureLines(seen), false)
+			: undefined;
+		if (failure) throw failure;
+	}
+
 	return {
 		useResolver(next) {
 			resolver = next;
@@ -602,53 +1362,67 @@ export function createRealTerminal(
 
 		async ensure(spec) {
 			const ep = await endpointFor(spec);
+			if (ep.server) {
+				if (shells.has(spec.id)) return;
+				if (ep.server.keep === "neod") return startInNeod(ep, spec);
+				await writeServerConf(ep);
+			}
 			const name = tmuxName(SessionId.parse(spec.id));
-			const result = await tmuxAt(
-				ep,
-				"new-session",
-				"-d",
-				"-s",
-				name,
-				...(spec.cwd ? ["-c", spec.cwd] : []),
-				...(spec.command ? ["--", spec.command] : []),
-			);
+			let result: Awaited<ReturnType<typeof tmuxAt>>;
+			try {
+				result = await tmuxAt(
+					ep,
+					"new-session",
+					"-d",
+					"-s",
+					name,
+					...(spec.cwd ? ["-c", spec.cwd] : []),
+					...(spec.command ? ["--", spec.command] : []),
+				);
+			} catch (error) {
+				// No tmux on the server: the session is kept in neod instead (the resolver was told, so the next ones start there at once).
+				if (ep.server && error instanceof TmuxMissingError)
+					return startInNeod(ep, spec);
+				throw error;
+			}
 			if (result.code !== 0 && !result.stderr.startsWith("duplicate session")) {
-				throw new Error(`tmux new-session failed: ${result.stderr.trim()}`);
+				throw new Error(`tmux new-session failed: ${result.said.trim()}`);
 			}
 			await settleBounded(ep, true);
 		},
 
 		async list(targetId) {
-			const result = await tmux(targetId, "list-sessions", "-F", LIST_FORMAT);
-			if (result.code !== 0) {
-				if (NO_SERVER.test(result.stderr)) return [];
-				throw new Error(`tmux list-sessions failed: ${result.stderr.trim()}`);
+			if (targetId !== undefined && SERVER_TARGET.test(targetId)) {
+				// The sessions kept in neod are listed without ssh; a server that keeps its sessions in tmux is asked for those too.
+				const ep = await endpointOf(targetId);
+				const kept = shells.list(targetId);
+				if (ep.server?.keep === "neod") return kept;
+				try {
+					return [
+						...sessionsOf(
+							await tmuxAt(ep, "list-sessions", "-F", LIST_FORMAT),
+							true,
+						),
+						...kept,
+					];
+				} catch (error) {
+					if (error instanceof TmuxMissingError) return kept;
+					throw error;
+				}
 			}
-			const sessions: RemoteSession[] = [];
-			for (const line of result.stdout.split("\n")) {
-				const match = LIST_LINE.exec(line);
-				if (!match) continue;
-				// The VS Code server's own tmux session is not a shell of the owner's.
-				if (match[1] === VSCODE.TMUX_SESSION) continue;
-				const [
-					,
-					name = "",
-					created = "",
-					attached = "",
-					command = "",
-					cwd = "",
-				] = match;
-				const bare = name.startsWith("neo-") ? name.slice(4) : "";
-				sessions.push({
-					id: SessionId.safeParse(bare).success ? bare : null,
-					name,
-					createdAt: Number(created) * 1000,
-					attachedClients: Number(attached),
-					paneCommand: command === "" ? null : command,
-					cwd,
-				});
-			}
-			return sessions;
+			return sessionsOf(
+				await tmux(targetId, "list-sessions", "-F", LIST_FORMAT),
+			);
+		},
+
+		async has(id, targetId) {
+			if (shells.has(id)) return "running";
+			if (await onlyInNeod(targetId)) return "no-session";
+			const result = await tmux(targetId, "has-session", "-t", exact(id));
+			if (result.code === 0) return "running";
+			if (NO_SESSION.test(result.stderr)) return "no-session";
+			if (NO_SERVER.test(result.stderr)) return "no-server";
+			throw new Error(`tmux has-session failed: ${result.said.trim()}`);
 		},
 
 		async adopt(name, id, targetId) {
@@ -664,9 +1438,20 @@ export function createRealTerminal(
 		async attach(id, attachOptions: AttachOptions): Promise<PtyAttachment> {
 			const name = tmuxName(SessionId.parse(id));
 			const control = attachOptions.mode === "control";
+			// A session kept in neod is attached in this process, whatever its target
+			const kept = shells.attach(id, attachOptions);
+			if (kept) return kept;
 			const ep = await endpointOf(attachOptions.target);
+			if (ep.server?.keep === "neod")
+				throw new NeoError(
+					"NOT_FOUND",
+					ep.server.noTmux
+						? "tmux was not found on the server, so this session cannot be opened now. It is kept; test the server again once tmux is there."
+						: "The shell on the server has ended",
+				);
 			// A session that was there before neo was upgraded runs in a server with the old settings.
 			await settleBounded(ep);
+			let closed = false;
 			const remote = remoteCommand(
 				...ep.tmux,
 				// Never `new-session -A`: a session that vanished must not come back as a new, empty shell under the old id.
@@ -675,18 +1460,15 @@ export function createRealTerminal(
 				"-t",
 				`=${name}`,
 			);
-			const files = await openIdentity(ep);
+			const files = await openIdentity(ep, {
+				signal: attachOptions.signal,
+				waiting: attachOptions.waiting,
+			});
 			let pty: IPty;
 			try {
-				pty = spawnPty("ssh", sshArgs(ep, files, true, remote), {
-					name: "xterm-256color",
+				pty = startPty(ep, files, sshArgsFor(ep, files, true, remote), {
 					cols: attachOptions.cols,
 					rows: attachOptions.rows,
-					env: {
-						PATH: process.env.PATH ?? "/usr/bin:/bin",
-						TERM: "xterm-256color",
-					},
-					encoding: null,
 				});
 			} catch (error) {
 				await files.dispose();
@@ -708,7 +1490,8 @@ export function createRealTerminal(
 			pty.onData((data) => {
 				const chunk = chunkOf(data);
 				if (onData) onData(chunk);
-				else early.push(chunk);
+				// what a closed terminal's ssh still prints while it runs out is nobody's
+				else if (!closed) early.push(chunk);
 			});
 			pty.onExit(({ exitCode, signal }) => {
 				exited = { code: signal ? null : exitCode };
@@ -741,7 +1524,10 @@ export function createRealTerminal(
 					if (control) pty.resize(cols, rows);
 				},
 				close() {
-					pty.kill();
+					closed = true;
+					onData = undefined;
+					if (exited) return pty.kill();
+					release(ep, files, pty);
 				},
 			};
 		},
@@ -749,7 +1535,12 @@ export function createRealTerminal(
 		async storePaste({ target, name, size, stream, signal }) {
 			// The same ssh account and key as the session itself: the file lands on the machine the session runs on, as its user.
 			const ep = await endpointOf(target);
-			const files = await openIdentity(ep);
+			const files = await openIdentity(ep, { signal }).catch((error) => {
+				// the upload was stopped while it waited for another sign-in
+				if (signal?.aborted)
+					throw new NeoError("UNAVAILABLE", "The upload was stopped");
+				throw error;
+			});
 			try {
 				const remote = remoteCommand(
 					"sh",
@@ -757,13 +1548,22 @@ export function createRealTerminal(
 					PASTE_SCRIPT,
 					...pasteArgs("store", name, size),
 				);
-				const child = spawnProcess("ssh", sshArgs(ep, files, false, remote));
+				const child = startProcess(files, sshArgsFor(ep, files, false, remote));
 				return await driveScript(child, {
 					stream,
 					signal,
-					onExit: (code, stderr) => {
-						if (code === SSH_FAILED) sshFailed(ep, stderr);
+					onExit: (code, stderr, stdout) => {
+						const failure = failureOf(
+							ep,
+							files,
+							code,
+							stderr,
+							code === null && stdout === "",
+						);
+						if (failure) throw failure;
 					},
+					shown: (text) => scrubbed(files, text),
+					told: told(files),
 				});
 			} finally {
 				await files.dispose();
@@ -781,7 +1581,7 @@ export function createRealTerminal(
 					"neo-script",
 					...(run.args ?? []),
 				);
-				const child = spawnProcess("ssh", sshArgs(ep, files, false, remote));
+				const child = spawnProcess("ssh", sshArgsFor(ep, files, false, remote));
 				return await collectScript(child, {
 					stdin: run.stdin,
 					timeoutMs: run.timeoutMs,
@@ -808,7 +1608,7 @@ export function createRealTerminal(
 					"neo-script",
 					...claudeReadArgs(read),
 				);
-				const child = spawnProcess("ssh", sshArgs(ep, files, false, remote));
+				const child = spawnProcess("ssh", sshArgsFor(ep, files, false, remote));
 				const result = await collectBytes(child, {
 					maxBytes: read.maxBytes,
 					timeoutMs: read.timeoutMs ?? CLAUDE_READ_TIMEOUT_MS,
@@ -847,6 +1647,8 @@ export function createRealTerminal(
 		},
 
 		async paneCwd(id, target) {
+			// a session kept in neod has no pane to ask
+			if (shells.has(id) || (await keptInNeod(target))) return null;
 			const result = await tmux(
 				target,
 				"display-message",
@@ -867,58 +1669,40 @@ export function createRealTerminal(
 				);
 			}
 			const ep = await machineEndpointOf(target);
-			const files = await openIdentity(ep);
-			let child: ChildProcess;
-			try {
-				child = spawnProcess(
-					"ssh",
-					sshArgs(ep, files, false, remoteCommand(...command), [], true),
+			return pipedProcess(ep, (files) =>
+				sshArgsFor(ep, files, false, remoteCommand(...command), [], true),
+			);
+		},
+
+		async openSftp(target) {
+			if (!SERVER_TARGET.test(target))
+				throw new NeoError(
+					"INVALID",
+					"Only a saved server has files over SFTP",
 				);
-			} catch (error) {
-				await files.dispose();
-				throw error;
-			}
-			let stderr = "";
-			child.stderr?.on("data", (chunk: Buffer) => {
-				if (stderr.length < REMOTE_STDERR_BYTES) {
-					stderr += chunk.toString("utf8", 0, REMOTE_STDERR_BYTES);
-				}
-			});
-			// Nobody reads the pipes after an early failure; their errors (EPIPE) are not the caller's.
-			child.stdin?.on("error", () => {});
-			child.stdout?.on("error", () => {});
-			const exited = new Promise<RemoteExit>((resolve) => {
-				child.once("error", (error) =>
-					resolve({
-						code: null,
-						stderr,
-						failure: new NeoError(
-							"UNAVAILABLE",
-							`Could not start ssh: ${error.message}`,
-						),
-					}),
+			const ep = await endpointOf(target);
+			if (!ep.server)
+				throw new NeoError(
+					"INVALID",
+					"Only a saved server has files over SFTP",
 				);
-				child.once("close", (code) =>
-					resolve({
-						code,
-						stderr,
-						failure: code === SSH_FAILED ? sshFailure(ep, stderr) : undefined,
-					}),
-				);
-			}).then(async (result) => {
-				// A key file that cannot be removed is not the caller's problem here: `exited` never rejects.
-				await files.dispose().catch(() => {});
-				return result;
-			});
-			return {
-				stdin: child.stdin as Writable,
-				stdout: child.stdout as Readable,
-				exited,
-				kill: () => {
-					child.stdin?.destroy();
-					child.kill();
+			const server = ep.server;
+			return pipedProcess(
+				ep,
+				(files) => {
+					if (!isServerFiles(files))
+						throw new Error("the files of a saved server were expected");
+					return serverSshArgs(files, { subsystem: "sftp" });
 				},
-			};
+				(code, stderr, silent) =>
+					// ssh's own words for a server without the subsystem, or a subsystem whose program is not there
+					silent && (code === 127 || NO_SUBSYSTEM.test(stderr))
+						? new NeoError(
+								"UNAVAILABLE",
+								`${nameOf(server)} has no SFTP service, so its files cannot be browsed. The terminal works.`,
+							)
+						: undefined,
+			);
 		},
 
 		async removePaste(target, name) {
@@ -929,12 +1713,30 @@ export function createRealTerminal(
 			await pasteOneShot(target, "sweep");
 		},
 
+		kept: (id) => shells.has(id),
+
+		endKept(target, id) {
+			return shells
+				.list(target)
+				.flatMap((session) =>
+					session.id !== null &&
+					(id === undefined || session.id === id) &&
+					shells.kill(session.id)
+						? [session.id]
+						: [],
+				);
+		},
+
 		async drain() {
+			stopping = true;
+			(options.gates ?? loginGates).stop();
 			for (const pty of attached.keys()) pty.kill();
+			// the sessions kept in neod end with it (a tmux session on a server lives on)
+			shells.drain();
 			// A program that does not die must not hold the shutdown.
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			await Promise.race([
-				Promise.all(attached.values()),
+				Promise.all([...attached.values(), ...shellFiles]),
 				new Promise<void>((resolve) => {
 					timer = setTimeout(resolve, DRAIN_TIMEOUT_MS);
 				}),
@@ -943,13 +1745,16 @@ export function createRealTerminal(
 		},
 
 		async kill(id, targetId) {
+			if (shells.kill(id)) return;
+			// a server that keeps its sessions in neod has nothing else: the session is already gone
+			if (await onlyInNeod(targetId)) return;
 			const result = await tmux(targetId, "kill-session", "-t", exact(id));
 			if (
 				result.code !== 0 &&
-				!/can't find session/.test(result.stderr) &&
+				!NO_SESSION.test(result.stderr) &&
 				!NO_SERVER.test(result.stderr)
 			) {
-				throw new Error(`tmux kill-session failed: ${result.stderr.trim()}`);
+				throw new Error(`tmux kill-session failed: ${result.said.trim()}`);
 			}
 		},
 
@@ -957,6 +1762,10 @@ export function createRealTerminal(
 			if (!Number.isInteger(lines) || lines < 1) {
 				throw new Error("lines must be a positive integer");
 			}
+			const kept = shells.capture(id, lines);
+			if (kept !== undefined) return kept;
+			if (await keptInNeod(targetId))
+				throw new NeoError("NOT_FOUND", "The shell on the server has ended");
 			const result = await tmuxOk(
 				targetId,
 				"capture-pane",

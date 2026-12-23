@@ -145,6 +145,17 @@ describe("Jobs", () => {
 		expect(screen.getByText("vm1")).toBeTruthy();
 	});
 
+	it("a deploy that stopped for the owner is not listed as succeeded", async () => {
+		mocks.jobsList.mockResolvedValue([
+			job("aaaaaaaaaaaa", "stack.deploy", "succeeded", {
+				result: { result: "needs-approval" },
+			}),
+		]);
+		renderWith(<JobsHistory />);
+		expect(await screen.findByText("Waiting for approval")).toBeTruthy();
+		expect(screen.queryByText("Succeeded")).toBeNull();
+	});
+
 	it("says so when there are no jobs yet", async () => {
 		renderWith(<JobsHistory />);
 		expect(await screen.findByText("No jobs yet")).toBeTruthy();

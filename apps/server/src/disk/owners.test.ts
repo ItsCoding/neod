@@ -553,6 +553,28 @@ describe("machines (libvirt)", () => {
 		]);
 	});
 
+	test("the disk of the original of a moved machine is owned by that machine, marked as kept", async () => {
+		const owners = ownersFor(
+			["/var/lib/libvirt/images/neo-vms/moved-vm-disk0.qcow2"],
+			await sources({
+				originals: () => [
+					{
+						name: "moved-vm",
+						volumes: [{ pool: "neo-vms", volume: "moved-vm-disk0.qcow2" }],
+					},
+				],
+			}),
+		);
+		expect(
+			owners["/var/lib/libvirt/images/neo-vms/moved-vm-disk0.qcow2"]?.[0],
+		).toEqual({
+			kind: "machine",
+			machine: "moved-vm",
+			keptOriginal: true,
+			link: "/machines/moved-vm",
+		});
+	});
+
 	test("the real dumpxml fixtures parse (a UEFI machine with a TPM)", async () => {
 		const s = await sources({
 			vm: {
@@ -755,5 +777,32 @@ describe("ownersFor", () => {
 		const list = Object.values(owners)[0] ?? [];
 		expect(list).toHaveLength(8);
 		expect(list[0]?.area).toBe("n11");
+	});
+});
+
+describe("machines on another box", () => {
+	test("their disks are on that box: they own nothing on this server's file systems", async () => {
+		const asked: string[] = [];
+		const s = await sources({
+			vm: {
+				list: async () =>
+					[
+						{ name: "haos", box: "local" },
+						{ name: "on-box-two", box: "box-00000b02" },
+					] as never,
+				dumpXml: async (name: string) => {
+					asked.push(name);
+					return XML_HAOS.replace(
+						"neo-vms/haos-disk0",
+						`neo-vms/${name}-disk0`,
+					);
+				},
+				pools: async () => POOLS,
+			},
+		});
+		expect(asked).toEqual(["haos"]);
+		expect(s.entries.some((e) => e.path.includes("on-box-two-disk0"))).toBe(
+			false,
+		);
 	});
 });

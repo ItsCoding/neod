@@ -7,7 +7,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { compareDebianVersions } from "../../apps/server/src/vulns/debver.js";
@@ -24,7 +24,15 @@ import {
 	type HostExec,
 } from "../../packages/host/src/index.js";
 import { stageRelease } from "./docker-install.js";
-import { container, ok, run, sh, skipRealHost } from "./helpers.js";
+import {
+	container,
+	copyDirInto,
+	ok,
+	removeNeo,
+	run,
+	sh,
+	skipRealHost,
+} from "./helpers.js";
 
 // Trivy (Maintenance M2) against the real binary on the dev target, run the way neo runs it: as the `neo` account, offline,
 // with the folder of rootfs.ts. The stage installs the pinned release (and checks its digest), the database is the real one.
@@ -87,7 +95,7 @@ const inTarget: HostExec = async (file, args, opts) => {
 
 function mirrorIn(dir: string) {
 	ok(["mkdir", "-p", dir]);
-	execFileSync("docker", ["cp", `${dir}/.`, `${container}:${dir}`]);
+	copyDirInto(dir, dir);
 	ok(["chown", "-R", "neo:neo", dir]);
 }
 
@@ -183,12 +191,10 @@ async function dockerHubDigest(repo: string, tag: string): Promise<string> {
 
 describe.skipIf(skipRealHost)("trivy on the dev target", () => {
 	beforeAll(() => {
-		// a host without the scanner and without a neo account: the stage makes both
-		run([
-			"bash",
-			"-c",
-			"rm -rf /usr/local/lib/neo/trivy /var/lib/neo; userdel neo 2>/dev/null; getent group neo >/dev/null && groupdel neo; true",
-		]);
+		// a host without the scanner and without a neo account: the stage makes both. removeNeo() first stops what an earlier file
+		// left running as neo: userdel refuses while it runs, and the account would stay without its home
+		removeNeo();
+		run(["rm", "-rf", "/usr/local/lib/neo/trivy"]);
 		SCRIPTS = stageRelease(remote);
 		execFileSync("docker", [
 			"cp",
@@ -340,6 +346,12 @@ describe.skipIf(skipRealHost)("trivy on the dev target", () => {
 				localBase,
 				async ({ dir }) => {
 					mirrorIn(dir);
+					// The sandbox has PrivateTmp, which hides /tmp (where a Linux host's temp folder is): the folder the scan reads is
+					// copied to neo's scratch folder, which the sandbox can see.
+					const inside = `${SCRATCH}/sandboxed-${basename(dir)}`;
+					ok(["mkdir", "-p", SCRATCH]);
+					ok(["cp", "-a", dir, inside]);
+					ok(["chown", "-R", "neo:neo", inside]);
 					try {
 						const out = execFileSync(
 							"docker",
@@ -410,13 +422,13 @@ describe.skipIf(skipRealHost)("trivy on the dev target", () => {
 								"os",
 								"--list-all-pkgs",
 								"--",
-								dir,
+								inside,
 							],
 							{ encoding: "utf8", maxBuffer: 256 * 1024 * 1024 },
 						);
 						return readTrivyReport(out);
 					} finally {
-						run(["rm", "-rf", dir]);
+						run(["rm", "-rf", dir, inside]);
 					}
 				},
 			);
@@ -544,8 +556,10 @@ describe.skipIf(skipRealHost)("trivy on the dev target", () => {
 	it(
 		"scans an image straight from its registry at a digest",
 		async () => {
-			const digest = await dockerHubDigest("registry", "3");
-			const report = await trivy.scanRemote("registry:3", digest);
+			// A tag that stays on one Alpine release: a moving tag such as registry:3 follows the newest Alpine (3.25 in December
+			// 2026), which no released Trivy has on its EOL list yet (0.77.0 ends at 3.24), so it warns "not on the EOL list".
+			const digest = await dockerHubDigest("alpine", "3.24");
+			const report = await trivy.scanRemote("alpine:3.24", digest);
 			expect(report.os?.family).toBe("alpine");
 			expect(report.packages).toBeNull();
 			// a current release: nothing the scanner could not judge

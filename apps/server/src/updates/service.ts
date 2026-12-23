@@ -72,6 +72,8 @@ export interface NeoUpdateServiceDeps {
 	highest?: () => Promise<string | null>;
 	/** Whether an auto-update run of a stack or an app is going: no update starts meanwhile. */
 	autoUpdateBusy?: () => Promise<boolean> | boolean;
+	/** A reason no update of neod may start now (a hardware check runs on this box), or null. Rolling back is always allowed. */
+	startBlocked?: () => string | null;
 	onError?: (what: string, error: unknown) => void;
 }
 
@@ -543,11 +545,18 @@ export class NeoUpdateService {
 
 	// ---- apply ----
 
+	/** neod does not update itself while something else holds the box (a hardware check): it would restart the check's server and stop its follower. */
+	private refuseWhileBlocked(): void {
+		const blocked = this.d.startBlocked?.();
+		if (blocked) throw new NeoError("CONFLICT", blocked);
+	}
+
 	/** The owner's go for the pending release. Returns at once; the work goes on in the background. */
 	async apply(confirm: string, who: Who): Promise<NeoUpdateRun> {
 		this.requireEnabled();
 		if (this.activeRow())
 			throw new NeoError("CONFLICT", "An update is already running");
+		this.refuseWhileBlocked();
 		const pending = this.d.uploads.pending();
 		if (!pending)
 			throw new NeoError("CONFLICT", "There is no uploaded release to apply");
@@ -601,6 +610,7 @@ export class NeoUpdateService {
 				"CONFLICT",
 				"An automatic update of a stack or an app is running: try again when it is done",
 			);
+		this.refuseWhileBlocked();
 		const feed = this.d.feed;
 		if (!feed) throw new NeoError("UNAVAILABLE", "There is no update feed");
 		// Only a check that worked counts: a failed one still carries the last good candidate (and the panel hides it).

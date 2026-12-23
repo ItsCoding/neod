@@ -56,6 +56,12 @@ function harness() {
 	const { timers, pending } = manualTimers();
 	const errors: unknown[] = [];
 	const activity: ActivityDriver = {
+		async tcpSockets() {
+			throw new Error("not used");
+		},
+		async nfsTables() {
+			throw new Error("not used");
+		},
 		async scopes() {
 			if (state.scopesFail) throw new Error("scopes");
 			const scope: ScopeCounters = {

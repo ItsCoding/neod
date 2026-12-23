@@ -14,12 +14,14 @@ import {
 	type BoxAddStartResult,
 	type BoxAdoptionState,
 	type BoxColor,
+	type BoxCredentials,
 	type BoxId,
 	type BoxInfo,
 	type BoxRenameInput,
 	type BoxUpdateView,
 	type BoxView,
 	NeoError,
+	SETTLE_APPROVED,
 } from "@neo/shared";
 import type { SecretStore } from "../secrets/store.js";
 import {
@@ -44,6 +46,8 @@ export const PLANNED_OFFLINE_MS = 10 * 60_000;
 /** Adding waits this long for the first hello. */
 const ADMIT_TIMEOUT_MS = 60_000;
 const SWEEP_EVERY_MS = 5 * 60_000;
+/** How often a box that says it has no Docker is asked again. */
+const DOCKER_POLL_MS = 30_000;
 const HELPER_CALL_MS = 20_000;
 
 export interface BoxServiceDeps {
@@ -63,14 +67,37 @@ export interface BoxServiceDeps {
 	): BoxTransport & { dispose?(): Promise<void> };
 	timing?: Partial<BoxConnectionTiming>;
 	admitTimeoutMs?: number;
-	/** How many machines (and, later, stacks) neo lists on a box; remove refuses while it is more than none. */
+	/** Default `DOCKER_POLL_MS` (tests). */
+	dockerPollMs?: number;
+	/** How many machines neo lists on a box; remove refuses while it is more than none. */
 	machinesOn?(id: string): number;
+	/** The apps neod keeps on a box. */
+	apps?: {
+		/** How many run there; remove refuses while it is more than none. */
+		on(id: string): number;
+		/** A job of one of them works there now: its release is not switched, and the box is not removed. */
+		busy(id: string, away: boolean): boolean;
+		/** The box is removed with "forget": their rows, revisions and secrets on this server go. */
+		forget(id: string): Promise<void>;
+	};
+	/**
+	 * The machines whose move names this box: an original that a move kept, or a move that is not finished. A box that is named by one
+	 * is not removed (its disks and its name are still held for the machine); `forget` does not change that.
+	 */
+	movesOn?(id: string): { name: string; kept: boolean }[];
+	/** Called when a box is connected (at start or when it was added); the function it returns is called when the connection ends. */
+	/** Called when a box is removed (its connection is gone already): what neo kept about it goes. */
+	onRemoved?(id: string): void;
+	onConnection?(
+		box: { id: string; name: string },
+		connection: BoxConnection,
+	): () => void;
 	/** Wake-on-LAN for a MAC address (the LAN service: it adds the device when it is not listed). */
 	wake?(mac: string, name: string): Promise<unknown>;
 	/** What the adoption needs of its surroundings (the rest it gets from here). */
 	adoption: Pick<
 		AdoptionDeps,
-		"panelBase" | "panelAddresses" | "release" | "self"
+		"panelBase" | "panelAddresses" | "release" | "self" | "dockerRanges"
 	>;
 	/**
 	 * Keeps the boxes on this server's release (see updater.ts). Without it a box that runs another release stays in `mismatch`
@@ -90,6 +117,8 @@ interface Live {
 	conn: BoxConnection;
 	transport: BoxTransport & { dispose?(): Promise<void> };
 	info: BoxInfo | null;
+	/** The next question after Docker, while the box has none. */
+	dockerRetry?: ReturnType<typeof setTimeout>;
 	off: Array<() => void>;
 }
 
@@ -128,6 +157,7 @@ export class BoxService {
 					name: (id) => this.d.store.get(id)?.name ?? "The box",
 					source: update.source,
 					ownUpdateRunning: update.ownUpdateRunning,
+					appsBusy: (id) => this.d.apps?.busy(id, false) ?? false,
 					sourceWaitMs: update.sourceWaitMs,
 					onChange: () => this.emit(),
 					expectOffline: (id, ms) => this.expectOffline(id, ms),
@@ -216,6 +246,9 @@ export class BoxService {
 			diskBytes: null,
 			diskFreeBytes: bytes(info?.diskFreeBytes),
 			threads: bytes(info?.threads),
+			...(info && info.docker !== "off" && state.link === "online"
+				? { docker: info.docker }
+				: {}),
 			terminalEnabled: box.terminalEnabled,
 			canWake: box.mac !== null,
 			...this.updateView(box.id),
@@ -252,6 +285,27 @@ export class BoxService {
 		if (!live || !this.d.store.get(id))
 			throw new NeoError("NOT_FOUND", "There is no such box");
 		return live.conn;
+	}
+
+	/**
+	 * What a job process needs to reach these boxes (address, pinned host key, the control key). Handed to the job through a 0600 file
+	 * (jobs/files.ts) and nowhere else; never logged, never part of an error.
+	 */
+	credentialsFor(ids: string[]): BoxCredentials {
+		return ids.map((id) => {
+			const box = this.box(id);
+			const key = loadControlKey(this.d.secrets, box.id);
+			if (!key)
+				throw new NeoError("UNAVAILABLE", `The key for ${box.name} is missing`);
+			return {
+				id: box.id as BoxId,
+				name: box.name,
+				address: box.address,
+				port: box.port,
+				hostKey: box.hostKey,
+				privateKey: key,
+			};
+		});
 	}
 
 	onChange(callback: () => void): () => void {
@@ -416,6 +470,12 @@ export class BoxService {
 		transport: BoxTransport & { dispose?(): Promise<void> },
 	): void {
 		const live: Live = { conn, transport, info: null, off: [] };
+		// the machines of this box join the lists of the VM driver for as long as the connection is kept
+		const leaveVm = this.d.onConnection?.(
+			{ id, name: this.d.store.get(id)?.name ?? "The box" },
+			conn,
+		);
+		if (leaveVm) live.off.push(leaveVm);
 		const there =
 			conn.state.link === "online" || conn.state.link === "mismatch";
 		// when the box was last known to be there: attention counts from here, not from the last retry
@@ -462,12 +522,26 @@ export class BoxService {
 		} catch {
 			// offline again or an answer neod does not understand: the lists keep what they had
 		}
+		// A box gets Docker minutes after it answers with a new release (the installer is still running): asked again until it is there.
+		if (
+			this.live.get(id) !== live ||
+			live.info?.docker !== null ||
+			live.conn.state.link !== "online"
+		)
+			return;
+		clearTimeout(live.dockerRetry);
+		live.dockerRetry = setTimeout(
+			() => void this.refreshInfo(id),
+			this.d.dockerPollMs ?? DOCKER_POLL_MS,
+		);
+		live.dockerRetry.unref();
 	}
 
 	private async detach(id: string): Promise<void> {
 		const live = this.live.get(id);
 		if (!live) return;
 		this.live.delete(id);
+		clearTimeout(live.dockerRetry);
 		for (const off of live.off) off();
 		await live.conn.stop().catch(() => {});
 		await live.transport.dispose?.().catch(() => {});
@@ -501,11 +575,49 @@ export class BoxService {
 		o: { forget: boolean },
 	): Promise<{ released: boolean }> {
 		const box = this.box(id);
-		const machines = this.d.machinesOn?.(id) ?? 0;
-		if (machines > 0 && !o.forget)
+		const moves = this.d.movesOn?.(id) ?? [];
+		if (moves.length > 0) {
+			const named = (kept: boolean) =>
+				moves.filter((m) => m.kept === kept).map((m) => m.name);
+			const [kept, open] = [named(true), named(false)].map((n) => n.join(", "));
+			// Going back, deleting and finishing all need the box: while it is away none of them is offered as if it worked now. A move
+			// that is not finished can neither go back nor lose its original.
+			const connected = this.live.get(id)?.conn.state.link === "online";
+			const ways = [
+				...(kept ? [`go back or delete the original of ${kept}`] : []),
+				...(open
+					? [
+							`let the move of ${open} finish (Home says what it waits for${SETTLE_APPROVED ? ', and "Settle this move" there ends it when neod cannot' : ""})`,
+						]
+					: []),
+			].join(", and ");
+			const way = connected
+				? `First ${ways}`
+				: `${box.name} cannot be removed while this is open. It is not connected${SETTLE_APPROVED ? `. If ${box.name} is gone for good, use "Settle this move" on Home; for a finished move it is offered once the box has been away for a day` : `: once it is, ${ways}. The step that ends this for a box that is gone for good is not in the panel yet`}`;
 			throw new NeoError(
 				"CONFLICT",
-				`neod still lists ${machines} ${machines === 1 ? "machine" : "machines"} on ${box.name}. Remove them first, or choose to forget them`,
+				`The move of ${moves.map((m) => m.name).join(", ")} names ${box.name}: an original is kept there or a move is not finished. ${way}`,
+			);
+		}
+		// with "forget" too: a job that works there would lose the rows it settles into
+		const link = this.live.get(id)?.conn.state.link;
+		if (this.d.apps?.busy(id, link !== "online" && link !== "mismatch"))
+			throw new NeoError(
+				"CONFLICT",
+				`An app on ${box.name} is being deployed or changed. Wait for it to finish, or cancel it, then remove ${box.name}`,
+			);
+		const listed = [
+			["machine", this.d.machinesOn?.(id) ?? 0],
+			["app", this.d.apps?.on(id) ?? 0],
+		] as const;
+		const there = listed
+			.filter(([, n]) => n > 0)
+			.map(([what, n]) => `${n} ${what}${n === 1 ? "" : "s"}`)
+			.join(" and ");
+		if (there && !o.forget)
+			throw new NeoError(
+				"CONFLICT",
+				`neod still lists ${there} on ${box.name}. Remove them first, or choose to forget them`,
 			);
 		const live = this.live.get(id);
 		let released = false;
@@ -522,12 +634,15 @@ export class BoxService {
 		}
 		this.updater?.forget(id);
 		await this.detach(id);
+		// before the box's row goes: cut off here, the box is still listed and can be removed again
+		await this.d.apps?.forget(id);
 		this.d.store.delete(id);
 		deleteBoxKeys(this.d.secrets, id);
 		this.planned.delete(id);
 		this.away.delete(id);
 		this.loginUsers.delete(id);
 		this.emitTerminalOff(id, "removed");
+		this.d.onRemoved?.(id);
 		this.emit();
 		return { released };
 	}

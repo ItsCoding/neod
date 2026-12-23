@@ -58,11 +58,25 @@ export function nfsAvailable(): NfsAvailability {
 	return cached;
 }
 
-/** Why the NFS cases are skipped, or null when they run. */
-export const nfsSkipReason = (): string | null => {
-	const a = nfsAvailable();
-	return a.client && a.server ? null : a.reason;
-};
+/**
+ * Why the NFS cases are skipped, or null when they run. With `required` (CI sets `NEO_REQUIRE_NFS=1`) a missing NFS server or
+ * client is an error instead: about a dozen suites depend on it, and a runner kernel that lost nfsd must turn the job red, not
+ * turn every one of them into a silent skip.
+ */
+export function nfsSkipReasonFor(
+	a: NfsAvailability,
+	required: boolean,
+): string | null {
+	if (a.client && a.server) return null;
+	if (required)
+		throw new Error(
+			`NEO_REQUIRE_NFS is set but this run cannot do NFS: ${a.reason ?? "no NFS"}. The NFS tests must not skip here.`,
+		);
+	return a.reason;
+}
+
+export const nfsSkipReason = (): string | null =>
+	nfsSkipReasonFor(nfsAvailable(), process.env.NEO_REQUIRE_NFS === "1");
 
 /** Runs a command inside the server container. */
 export function onServer(args: string[], timeoutMs = 120_000) {

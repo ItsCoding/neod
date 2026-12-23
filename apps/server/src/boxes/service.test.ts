@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { Duplex, PassThrough } from "node:stream";
 import type { BoxSession, BoxTransport } from "@neo/host";
 import type { AgentHello } from "@neo/shared";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createAgentOps, hashMachineId, readBoxInfo } from "../agent/ops.js";
 import { runAgentSession } from "../agent/session.js";
 import { runMigrations } from "../db/migrate.js";
@@ -26,6 +26,17 @@ import {
 	PLANNED_OFFLINE_MS,
 } from "./service.js";
 import { BoxStore, type StoredBox } from "./store.js";
+
+const approved = vi.hoisted(() => ({ value: false }));
+vi.mock("@neo/shared", async (original) => ({
+	...(await original<typeof import("@neo/shared")>()),
+	get SETTLE_APPROVED() {
+		return approved.value;
+	},
+}));
+afterEach(() => {
+	approved.value = false;
+});
 
 // The box service over `BoxConnection`s that talk to a real agent session (the agent's own code) through in-memory streams, so a
 // box can be switched off and on, refuse, or answer another release, with no process and no ssh.
@@ -52,6 +63,10 @@ class FakeBox {
 	failure = "";
 	helperCalls: string[] = [];
 	helperArgs: unknown[] = [];
+	/** Docker as the box reports it; null while it is not there. */
+	docker: { version: string; compose: string } | "off" | null = null;
+	/** How often box.info was asked. */
+	infoAsked = 0;
 	/** The account the box says its terminal opens (`null`: it does not know). */
 	loginUser: string | null = "user";
 	helperFails = false;
@@ -125,8 +140,9 @@ class FakeBox {
 			output: fromAgent,
 			hello,
 			ops: createAgentOps({
-				info: () =>
-					readBoxInfo({
+				info: () => {
+					this.infoAsked += 1;
+					return readBoxInfo({
 						readFile: async (path) => {
 							if (path === "/proc/net/route") return ROUTES;
 							throw new Error("none");
@@ -137,6 +153,7 @@ class FakeBox {
 						threads: () => 8,
 						totalMemory: () => 32_000_000_000,
 						diskFree: async () => 900_000_000_000,
+						docker: async () => this.docker,
 						interfaces: () => ({
 							eth0: [
 								{
@@ -149,7 +166,8 @@ class FakeBox {
 								},
 							],
 						}),
-					}),
+					});
+				},
 				now: Date.now,
 				loginUser: async () => this.loginUser,
 				helper: {
@@ -385,6 +403,45 @@ describe("adding a box", () => {
 	});
 });
 
+describe("Docker on a box", () => {
+	test("is null while the box has none, is asked again, and shows the versions once it is there", async () => {
+		const r = rig({ dockerPollMs: 10 });
+		const { id } = seed(r);
+		await r.service.start();
+		const view = () => r.service.list().find((b) => b.id === id);
+		await until(() => view()?.docker === null, "the first answer");
+		expect(r.service.list()[0]).not.toHaveProperty("docker");
+		r.box.docker = { version: "28.5.1", compose: "2.40.0" };
+		await until(() => view()?.docker?.version === "28.5.1", "Docker");
+		expect(view()?.docker).toEqual({ version: "28.5.1", compose: "2.40.0" });
+	});
+
+	test("is not told for a box that left Docker out, and that box is not asked again", async () => {
+		const r = rig({ dockerPollMs: 10 });
+		r.box.docker = "off";
+		const { id } = seed(r);
+		await r.service.start();
+		const view = () => r.service.list().find((b) => b.id === id);
+		await until(() => (view()?.threads ?? 0) === 8, "the first answer");
+		expect(view()).not.toHaveProperty("docker");
+		const asked = r.box.infoAsked;
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(r.box.infoAsked).toBe(asked);
+	});
+
+	test("is not told for a box that is away", async () => {
+		const r = rig({ dockerPollMs: 10 });
+		const { id } = seed(r);
+		await r.service.start();
+		const view = () => r.service.list().find((b) => b.id === id);
+		await until(() => view()?.docker === null, "the first answer");
+		r.box.up = false;
+		r.box.dropAll();
+		await until(() => view()?.link === "offline", "offline");
+		expect(view()).not.toHaveProperty("docker");
+	});
+});
+
 describe("connection", () => {
 	test("a box that is not there is NOT_FOUND, this server is UNAVAILABLE", () => {
 		const r = rig();
@@ -592,6 +649,67 @@ describe("remove", () => {
 		"remove is refused in the app while the box has machines, through the wiring",
 	);
 
+	/** The refusal of a removal for a box that is online or away, with either value of the settle switch. */
+	async function refusal(
+		online: boolean,
+		settle: boolean,
+		kept = true,
+	): Promise<string> {
+		approved.value = settle;
+		const r = rig({ movesOn: () => [{ name: "mv-1", kept }] });
+		const row = seed(r);
+		r.box.up = online;
+		await r.service.start();
+		if (online) await until(() => linkOf(r, row.id) === "online", "online");
+		let said = "";
+		for (const forget of [false, true])
+			await r.service.remove(row.id, { forget }).catch((error: unknown) => {
+				expect(error).toMatchObject({ code: "CONFLICT" });
+				said = (error as Error).message.replaceAll(row.name, "box 2");
+			});
+		expect(r.store.get(row.id)).toBeDefined();
+		return said;
+	}
+	const NAMES =
+		"The move of mv-1 names box 2: an original is kept there or a move is not finished.";
+
+	test.each([false, true])(
+		"is refused while a kept original names a box that is online, and says where the way out is (approved: %s)",
+		async (settle) => {
+			expect(await refusal(true, settle)).toBe(
+				`${NAMES} First go back or delete the original of mv-1`,
+			);
+		},
+	);
+
+	test.each([
+		[false, ""],
+		[true, ', and "Settle this move" there ends it when neod cannot'],
+	])(
+		"a move that is not finished can neither go back nor lose its original: only Home is named (approved: %s)",
+		async (settle, button) => {
+			expect(await refusal(true, settle, false)).toBe(
+				`${NAMES} First let the move of mv-1 finish (Home says what it waits for${button})`,
+			);
+		},
+	);
+
+	test.each([
+		[
+			false,
+			"box 2 cannot be removed while this is open. It is not connected: once it is, go back or delete the original of mv-1. The step that ends this for a box that is gone for good is not in the panel yet",
+		],
+		[
+			true,
+			'box 2 cannot be removed while this is open. It is not connected. If box 2 is gone for good, use "Settle this move" on Home; for a finished move it is offered once the box has been away for a day',
+		],
+	])(
+		"a box that is away: no way that needs it is offered as if it worked now (approved: %s)",
+		async (settle, rest) => {
+			expect(await refusal(false, settle)).toBe(`${NAMES} ${rest}`);
+		},
+	);
+
 	test("is refused while machines are listed on the box, unless they are forgotten", async () => {
 		const r = rig({ machinesOn: () => 2 });
 		const row = seed(r);
@@ -606,6 +724,81 @@ describe("remove", () => {
 		expect(r.store.get(row.id)).toBeDefined();
 		await r.service.remove(row.id, { forget: true });
 		expect(r.store.get(row.id)).toBeUndefined();
+	});
+
+	/** The apps neod keeps on the box, and whether a job of one of them works there. */
+	function appsOn(on: number) {
+		const state = {
+			busy: false,
+			forgotten: [] as string[],
+			away: [] as boolean[],
+		};
+		return {
+			state,
+			apps: {
+				on: () => on,
+				busy: (_id: string, away: boolean) => {
+					state.away.push(away);
+					return state.busy;
+				},
+				forget: async (id: string) => {
+					state.forgotten.push(id);
+				},
+			},
+		};
+	}
+
+	test("is refused while apps run on the box, unless they are forgotten", async () => {
+		const { apps, state } = appsOn(2);
+		const r = rig({ apps, machinesOn: () => 1 });
+		const row = seed(r);
+		r.box.up = false;
+		await r.service.start();
+		await expect(
+			r.service.remove(row.id, { forget: false }),
+		).rejects.toMatchObject({
+			code: "CONFLICT",
+			message:
+				"neod still lists 1 machine and 2 apps on box-2. Remove them first, or choose to forget them",
+		});
+		expect(r.store.get(row.id)).toBeDefined();
+		expect(state.forgotten).toEqual([]);
+		await r.service.remove(row.id, { forget: true });
+		expect(state.forgotten).toEqual([row.id]);
+		expect(r.store.get(row.id)).toBeUndefined();
+	});
+
+	test("is refused while a job of an app works there, whatever else is chosen", async () => {
+		const { apps, state } = appsOn(1);
+		state.busy = true;
+		const r = rig({ apps });
+		const row = seed(r);
+		await r.service.start();
+		await until(() => linkOf(r, row.id) === "online", "online");
+		for (const forget of [false, true])
+			await expect(r.service.remove(row.id, { forget })).rejects.toMatchObject({
+				code: "CONFLICT",
+				message:
+					"An app on box-2 is being deployed or changed. Wait for it to finish, or cancel it, then remove box-2",
+			});
+		// the box answers: a cancelled job still counts, it settles from the box's word
+		expect(state.away).toEqual([false, false]);
+		expect(r.box.helperCalls).toEqual([]);
+		expect(state.forgotten).toEqual([]);
+		expect(r.store.get(row.id)).toBeDefined();
+	});
+
+	test("a box that does not let go keeps the apps too", async () => {
+		const { apps, state } = appsOn(1);
+		const r = rig({ apps });
+		const row = seed(r);
+		await r.service.start();
+		await until(() => linkOf(r, row.id) === "online", "online");
+		r.box.helperFails = true;
+		await expect(
+			r.service.remove(row.id, { forget: true }),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		expect(state.forgotten).toEqual([]);
 	});
 
 	test("this server and an unknown box cannot be removed", async () => {

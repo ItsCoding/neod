@@ -321,7 +321,15 @@ describe("safetySupport", () => {
 describe("safetySnapshot", () => {
 	test("runs the AU0 sequence: save the definition, then the disk-only external snapshot with no metadata, each other drive snapshot=no", async () => {
 		const r = rig();
-		const made = await r.safety.safetySnapshot("fx-linux", ID);
+		const claimed: string[][] = [];
+		const made = await r.safety.safetySnapshot("fx-linux", ID, {
+			// HOLDINGS rule 3: the overlay is claimed before libvirt makes it
+			claim: async (volumes) => {
+				claimed.push([...volumes]);
+				expect(commandNames(r.calls)).not.toContain("snapshot-create-as");
+			},
+		});
+		expect(claimed).toEqual([[OVERLAY]]);
 		expect(made).toEqual({
 			id: ID,
 			overlays: [OVERLAY],

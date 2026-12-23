@@ -28,6 +28,7 @@ const DEV_FEATURES = [
 	"machines.qemu-log",
 	"terminal",
 	"terminal.vms",
+	"terminal.servers",
 	"docker",
 	"docker.git",
 	"docker.tunnel",
@@ -45,6 +46,24 @@ const DEV_FEATURES = [
 ].join(",");
 
 const dir = mkdtempSync(join(tmpdir(), "neo-dev-"));
+// A second box keeps its ssh key in the secret store, which needs the data key: made here as `neo secrets init` does on a host.
+const secretKey = join(dir, "secret.key");
+if (process.env.NEO_MOCK_BOX === "1") {
+	const init = spawnSync(
+		process.execPath,
+		["apps/server/dist/cli/neo.js", "secrets", "init"],
+		{
+			cwd: root,
+			env: {
+				...process.env,
+				NEO_DB: join(dir, "neo.db"),
+				NEO_SECRET_KEY: secretKey,
+			},
+			stdio: "inherit",
+		},
+	);
+	if (init.status !== 0) process.exit(init.status ?? 1);
+}
 const server = spawn(process.execPath, ["apps/server/dist/main.js"], {
 	cwd: root,
 	env: {
@@ -57,6 +76,7 @@ const server = spawn(process.execPath, ["apps/server/dist/main.js"], {
 		// (install, health, signature) makes one step fail.
 		NEO_MOCK_RELEASE_FEED: process.env.NEO_MOCK_RELEASE_FEED ?? "1",
 		NEO_DB: join(dir, "neo.db"),
+		...(process.env.NEO_MOCK_BOX === "1" ? { NEO_SECRET_KEY: secretKey } : {}),
 		// Jobs write here; the default /var/lib/neo/jobs does not exist on a development machine.
 		NEO_JOBS_DIR: join(dir, "jobs"),
 		NEO_UPLOADS_DIR: join(dir, "uploads"),

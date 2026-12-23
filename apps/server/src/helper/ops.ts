@@ -36,6 +36,11 @@ import {
 	defaultFirmwareDeps,
 	type FirmwareDeps,
 } from "./firmware.js";
+import {
+	createHwcheckModule,
+	defaultHwcheckDeps,
+	type HwcheckDeps,
+} from "./hwcheck.js";
 import { FIXED, LIMITS, runChild } from "./limits.js";
 import {
 	createMountModule,
@@ -69,6 +74,16 @@ import {
 	type PrebootDeps,
 } from "./preboot.js";
 import { createProcModule, defaultProcDeps, type ProcDeps } from "./proc.js";
+import {
+	createShareFilesModule,
+	defaultShareFilesDeps,
+	type ShareFilesDeps,
+} from "./share-files.js";
+import {
+	createSocketsModule,
+	defaultSocketsDeps,
+	type SocketsDeps,
+} from "./sockets.js";
 import {
 	createLockoutModule,
 	defaultLockoutDeps,
@@ -137,8 +152,12 @@ export interface OpsDeps {
 	neoUpdate?: NeoUpdateDeps;
 	/** `neo.self.restore` (restore of neo in place); tests use a temporary staging folder and stand-ins for systemd. */
 	neoSelfRestore?: NeoSelfRestoreDeps;
-	/** `proc.top` (the Processes tab); tests use a folder of fixtures for /proc. */
+	/** `proc.top` and `proc.sample` (the Processes tab); tests use a folder of fixtures for /proc. */
 	proc?: ProcDeps;
+	/** `proc.files` (who has files of a NAS share open); tests use a folder of fixtures for /proc. */
+	shareFiles?: ShareFilesDeps;
+	/** `proc.sockets` (which process holds a socket); tests use a folder of fixtures for /proc. */
+	sockets?: SocketsDeps;
 	/** `power.read` (the RAPL energy counters); tests use a temporary folder for /sys/class/powercap. */
 	power?: PowerDeps;
 	/** `system.poweroff` and `box.release` (a box only); tests use temporary files and a stand-in for systemd. */
@@ -159,6 +178,8 @@ export interface OpsDeps {
 	driveOps?: DriveOpsDeps;
 	/** `system-move.erase-plan`, `system-move.erase-old` (the old system disk after a move); tests replace the programs, the record and the drives. */
 	systemMoveErase?: EraseDeps;
+	/** `hwcheck.*` and `smart.read` (the hardware check); tests replace systemd, the folder and the tools. */
+	hwcheck?: HwcheckDeps;
 }
 
 export const defaultOpsDeps = (version: () => string): OpsDeps => ({
@@ -323,7 +344,10 @@ export function createOps(deps: OpsDeps): Handlers {
 				deps.resolveFd,
 			);
 			try {
-				// The format comes from the first four bytes read here, never from qemu-img probing a file the guest wrote.
+				// qemu-img is told the format (-f), picked here from the first four bytes, so it probes nothing itself. Those bytes are
+				// the guest's on a raw disk: a raw disk that holds a qcow2 header is described as qcow2. That is safe because
+				// `qemu-img info` opens no backing file and, since QEMU 9.1 (the fix of CVE-2024-4467), no external data file either
+				// (it opens the image without I/O); Debian 13 has QEMU 10.0. The answer describes that header and reads nothing it names.
 				const magic = Buffer.alloc(4);
 				await handle.read(magic, 0, 4, 0);
 				const format = magic.equals(QCOW2_MAGIC) ? "qcow2" : "raw";
@@ -406,6 +430,14 @@ export function createOps(deps: OpsDeps): Handlers {
 		),
 	);
 	registerOps(handlers, createProcModule(deps.proc ?? defaultProcDeps()));
+	registerOps(
+		handlers,
+		createShareFilesModule(deps.shareFiles ?? defaultShareFilesDeps()),
+	);
+	registerOps(
+		handlers,
+		createSocketsModule(deps.sockets ?? defaultSocketsDeps()),
+	);
 	registerOps(handlers, createPowerModule(deps.power ?? defaultPowerDeps()));
 	registerOps(handlers, createBoxModule(deps.box ?? {}));
 	registerOps(
@@ -433,6 +465,10 @@ export function createOps(deps: OpsDeps): Handlers {
 	registerOps(
 		handlers,
 		createSystemMoveEraseModule(deps.systemMoveErase ?? defaultEraseDeps()),
+	);
+	registerOps(
+		handlers,
+		createHwcheckModule(deps.hwcheck ?? defaultHwcheckDeps()),
 	);
 	return complete(handlers);
 }

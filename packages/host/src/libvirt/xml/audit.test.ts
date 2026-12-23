@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { POOL_DIRS } from "../parse.js";
 import {
+	auditAgentDomain,
 	auditRestoredDomain,
 	type RestoreExpectation,
 	rawXmlProblem,
@@ -43,6 +44,66 @@ describe("a definition made of neod's own parts", () => {
 		};
 		expect(
 			auditRestoredDomain(standard(buildDomainXml(spec)), expectationOf(spec)),
+		).toEqual([]);
+	});
+});
+
+describe("the audit of a definition sent to the agent of a box", () => {
+	for (const [file, spec] of Object.entries(GOLDEN_SPECS))
+		test(`${file} passes`, () => {
+			expect(auditAgentDomain(standard(buildDomainXml(spec)))).toEqual([]);
+		});
+
+	test("a disk that is not a volume of the neo-vms pool is reported by its drive", () => {
+		const xml = buildDomainXml(BASE_SPEC).replace(
+			"/var/lib/libvirt/images/neo-vms/dev-box-disk0.qcow2",
+			"/srv/elsewhere/dev-box-disk0.qcow2",
+		);
+		expect(auditAgentDomain(xml).join(" ")).toContain("vda");
+	});
+
+	test("the bridge is one the box really has, not br0 by name and not any name", () => {
+		const onBridge = (name: string) =>
+			buildDomainXml({
+				...BASE_SPEC,
+				nics: [
+					{
+						mac: "52:54:00:12:34:56",
+						model: "virtio",
+						source: { kind: "bridge", bridge: name },
+					},
+				],
+			});
+		// default: br0 only (what a restore expects)
+		expect(auditAgentDomain(onBridge("br0"))).toEqual([]);
+		expect(auditAgentDomain(onBridge("lan1")).join(" ")).toContain("bridge");
+		// the box has lan1 and br0
+		expect(auditAgentDomain(onBridge("lan1"), ["lan1", "br0"])).toEqual([]);
+		// the box does not have virbr9, whatever it is called; a name with a quote or a space is not a bridge name at all
+		expect(auditAgentDomain(onBridge("virbr9"), ["lan1"]).join(" ")).toContain(
+			"bridge",
+		);
+		expect(auditAgentDomain(onBridge("lan1"), ["br0"]).join(" ")).toContain(
+			"bridge",
+		);
+		expect(
+			auditAgentDomain(onBridge("lan1").replace("'lan1'", "'lan1 x'"), [
+				"lan1 x",
+			]).length,
+		).toBeGreaterThan(0);
+	});
+
+	test("a hard disk read as vmdk (its descriptor names the extents) or with no format is refused; qcow2 and raw pass", () => {
+		const base = buildDomainXml(BASE_SPEC);
+		expect(base).toContain("type='qcow2'");
+		for (const bad of ["vmdk", "vhdx", "qed"])
+			expect(
+				auditAgentDomain(base.replace("type='qcow2'", `type='${bad}'`)).join(
+					" ",
+				),
+			).toContain("not a qcow2 or raw image");
+		expect(
+			auditAgentDomain(base.replace("type='qcow2'", "type='raw'")),
 		).toEqual([]);
 	});
 });
@@ -231,6 +292,19 @@ describe("hostile definitions are refused", () => {
 		test(what, () => {
 			expect(problemsOf(xml).length, what).toBeGreaterThan(0);
 		});
+
+	// The agent of a second box audits a definition it is sent with an expectation made of its own places; only the checks of
+	// name, UUID and "the backup's disks are all there" have nothing to compare with.
+	const needsExpectation = new Set([
+		"another name",
+		"another uuid",
+		"a missing disk",
+	]);
+	for (const [what, xml] of Object.entries(hostile))
+		if (!needsExpectation.has(what))
+			test(`the agent's audit: ${what}`, () => {
+				expect(auditAgentDomain(xml).length, what).toBeGreaterThan(0);
+			});
 
 	test("one empty backing store per disk is fine (what a restore writes)", () => {
 		expect(

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { GitPoller } from "./poller.js";
 
 function rig(over: { interval?: number } = {}) {
@@ -124,5 +124,51 @@ describe("GitPoller", () => {
 		await poller.tick();
 		expect(calls).toBe(2);
 		expect(errors).toHaveLength(2);
+	});
+});
+
+describe("GitPoller and the sweep of day-old draft keys", () => {
+	test("sweeps when it starts and then every hour, until it stops", () => {
+		vi.useFakeTimers();
+		try {
+			let sweeps = 0;
+			const poller = new GitPoller({
+				service: {
+					pollTargets: () => [],
+					check: async () => ({ head: null, deployed: false }),
+				},
+				clock: () => Date.now(),
+				sweep: () => {
+					sweeps += 1;
+				},
+			});
+			poller.start();
+			expect(sweeps).toBe(1);
+			vi.advanceTimersByTime(3_600_000);
+			expect(sweeps).toBe(2);
+			poller.stop();
+			vi.advanceTimersByTime(3 * 3_600_000);
+			expect(sweeps).toBe(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	test("a sweep that fails is reported and does not stop the server from starting", () => {
+		const errors: unknown[] = [];
+		const poller = new GitPoller({
+			service: {
+				pollTargets: () => [],
+				check: async () => ({ head: null, deployed: false }),
+			},
+			clock: () => 0,
+			sweep: () => {
+				throw new Error("the database is busy");
+			},
+			onError: (error) => errors.push(error),
+		});
+		expect(() => poller.start()).not.toThrow();
+		poller.stop();
+		expect(errors).toHaveLength(1);
 	});
 });

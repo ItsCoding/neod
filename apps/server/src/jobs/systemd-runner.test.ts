@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { HostExec } from "@neo/host";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { readStatus, writeProgress, writeStatus } from "./files.js";
-import { SystemdRunner } from "./systemd-runner.js";
+import { jobUnitProperties, SystemdRunner } from "./systemd-runner.js";
 
 let root: string;
 beforeEach(() => {
@@ -35,6 +35,28 @@ function fakeExec(
 }
 
 describe("SystemdRunner.start", () => {
+	// m-e: the real-host test that starts a unit on the dev target takes the sandbox from the same function
+	test("the sandbox of the unit is what jobUnitProperties gives, in one piece", async () => {
+		const { exec, calls } = fakeExec();
+		await new SystemdRunner({ root, exec }).start({
+			id: ID,
+			argv: ["true"],
+			readWritePaths: ["/srv/exports"],
+			stopTimeoutSec: 600,
+		});
+		const args = calls[0]?.args ?? [];
+		const wanted = jobUnitProperties(
+			ID,
+			["/var/lib/neo", root, "/srv/exports"],
+			600,
+		);
+		const at = args.indexOf(wanted[0] as string);
+		expect(at).toBeGreaterThan(0);
+		expect(args.slice(at, at + wanted.length)).toEqual(wanted);
+		expect(wanted).toContain(`--property=RuntimeDirectory=neo-job-${ID}`);
+		expect(wanted).toContain("--property=ProtectSystem=strict");
+	});
+
 	test("start passes the exact argv", async () => {
 		const { exec, calls } = fakeExec();
 		const runner = new SystemdRunner({ root, exec });
@@ -65,6 +87,9 @@ describe("SystemdRunner.start", () => {
 			"--property=ProtectSystem=strict",
 			"--property=ProtectHome=yes",
 			"--property=PrivateTmp=yes",
+			// the key of the job's boxes is kept in memory and goes with the unit, SIGKILL included
+			`--property=RuntimeDirectory=neo-job-${ID}`,
+			"--property=RuntimeDirectoryMode=0700",
 			// The test root is outside /var/lib/neo, so it is writable too (M-12); under /var/lib/neo it is not repeated.
 			`--property=ReadWritePaths=/var/lib/neo ${root} /var/lib/libvirt/images/neo-iso /srv/exports`,
 			"--property=ProtectKernelTunables=yes",
@@ -446,5 +471,40 @@ describe("SystemdRunner.cancel", () => {
 		).rejects.toMatchObject({
 			code: "UNAVAILABLE",
 		});
+	});
+});
+
+describe("SystemdRunner.active", () => {
+	test.each([
+		["active", true],
+		["activating", true],
+		["deactivating", true],
+		["inactive", false],
+		["failed", false],
+	])("a unit that systemd calls %s: %s", async (state, expected) => {
+		const { exec, calls } = fakeExec(() => ({
+			code: 0,
+			stdout: `ActiveState=${state}\n`,
+			stderr: "",
+		}));
+		await expect(new SystemdRunner({ root, exec }).active(ID)).resolves.toBe(
+			expected,
+		);
+		expect(calls[0]?.args).toEqual([
+			"show",
+			"--property=ActiveState",
+			`neo-job-${ID}.service`,
+		]);
+	});
+
+	test("no answer from systemd is not an ended unit", async () => {
+		const { exec } = fakeExec(() => ({
+			code: 1,
+			stdout: "",
+			stderr: "no bus",
+		}));
+		await expect(
+			new SystemdRunner({ root, exec }).active(ID),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
 	});
 });

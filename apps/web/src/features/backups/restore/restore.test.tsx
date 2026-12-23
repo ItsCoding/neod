@@ -12,11 +12,13 @@ import {
 	inPlaceBlocker,
 	inPlaceText,
 	inPlaceWarning,
+	madeOn,
 	NEO_KEPT_ASIDE,
 	overBlocker,
 	RESTORED_DIR,
 	type RestoreDraft,
 	replaces,
+	shownBox,
 	stepProblem,
 	whatOptions,
 	whereWords,
@@ -63,6 +65,7 @@ const ctxOf = (over: Partial<RestoreContext> = {}): RestoreContext => ({
 	blocker: null,
 	overBlock: null,
 	pools: ["tank"],
+	boxes: [],
 	zone: "Europe/Berlin",
 	paths: [],
 	...over,
@@ -307,6 +310,91 @@ describe("restoring a machine", () => {
 		expect(box.checked).toBe(true);
 	});
 
+	it("asks which box only when there is another one, preselects the box of the machine, and sends the choice", async () => {
+		const draft = initialDraft(machine, { pointId: "p" });
+		const patches: unknown[] = [];
+		const update = (patch: unknown) => patches.push(patch);
+		const facts = {
+			id: "m-1",
+			box: "box-00000b02",
+			state: "stopped",
+			snapshotCount: 0,
+			tpm: false,
+			firmware: "bios",
+			name: "win11-desktop",
+		};
+		const { rerender } = render(
+			<WhereStep item={machine} draft={draft} update={update} ctx={ctxOf()} />,
+		);
+		expect(screen.queryByLabelText("Which box")).toBeNull();
+		rerender(
+			<WhereStep
+				item={machine}
+				draft={draft}
+				update={update}
+				ctx={ctxOf({
+					machine: facts,
+					boxes: [{ id: "box-00000b02", name: "Box 2" }],
+				})}
+			/>,
+		);
+		const select = screen.getByLabelText("Which box") as HTMLSelectElement;
+		expect(select.value).toBe("box-00000b02");
+		expect([...select.options].map((o) => o.text)).toEqual([
+			"This server",
+			"Box 2",
+		]);
+		await userEvent.selectOptions(select, "local");
+		expect(patches).toContainEqual({ box: "local" });
+		// (the sheet puts the box it shows into the draft before it sends it: `shownBox`)
+		expect(
+			buildRequest(machine, draft, { poolChoice: false })?.where,
+		).not.toHaveProperty("box");
+		expect(
+			buildRequest(machine, { ...draft, box: "local" }, { poolChoice: false })
+				?.where,
+		).toMatchObject({ vm: "new", box: "local" });
+		// a restore over the machine has no choice: it is replaced where it is
+		rerender(
+			<WhereStep
+				item={machine}
+				draft={{ ...draft, vm: "over" }}
+				update={update}
+				ctx={ctxOf({
+					machine: facts,
+					boxes: [{ id: "box-00000b02", name: "Box 2" }],
+				})}
+			/>,
+		);
+		expect(screen.queryByLabelText("Which box")).toBeNull();
+	});
+
+	it("names the box in the summary of a new machine when there is a choice", () => {
+		const draft = initialDraft(machine, { pointId: "p" });
+		const ctx = ctxOf({
+			boxes: [{ id: "box-00000b02", name: "Box 2" }],
+		});
+		const { rerender } = render(
+			<ConfirmStep
+				item={machine}
+				draft={{ ...draft, box: "box-00000b02" }}
+				update={() => {}}
+				ctx={ctx}
+			/>,
+		);
+		expect(screen.getByText("Box")).toBeTruthy();
+		expect(screen.getByText("Box 2")).toBeTruthy();
+		rerender(
+			<ConfirmStep
+				item={machine}
+				draft={{ ...draft, box: "box-00000b02" }}
+				update={() => {}}
+				ctx={ctxOf()}
+			/>,
+		);
+		expect(screen.queryByText("Box")).toBeNull();
+	});
+
 	it("hides the pool choice with one pool and shows it with more", () => {
 		const draft = initialDraft(machine, { pointId: "p" });
 		const { rerender } = render(
@@ -331,6 +419,8 @@ describe("restoring a machine", () => {
 
 	it("refuses over the machine while it runs or has snapshots", () => {
 		const facts = {
+			id: "m-1",
+			box: "local",
 			state: "running",
 			snapshotCount: 0,
 			tpm: false,
@@ -353,6 +443,41 @@ describe("restoring a machine", () => {
 		expect(
 			stepProblem("where", machine, draft, { blocker: null, overBlock: null }),
 		).toMatch(/lower-case/);
+	});
+});
+
+describe("the box a new machine is shown and sent with", () => {
+	const boxes = [{ id: "box-00000b02", name: "Box 2" }];
+	const on = (box: string) => ({ box });
+
+	it.each([
+		["the chosen one", "local", on("box-00000b02"), boxes, "local"],
+		["the box of the machine", null, on("box-00000b02"), boxes, "box-00000b02"],
+		["this server without a machine", null, undefined, boxes, "local"],
+		[
+			"the machine's box where no choice is shown",
+			null,
+			on("box-00000b02"),
+			[],
+			"box-00000b02",
+		],
+		[
+			"this server for a box that was removed",
+			null,
+			on("box-00000b03"),
+			boxes,
+			"local",
+		],
+	])("%s", (_what, chosen, vm, list, box) => {
+		expect(shownBox(chosen, vm, list)).toBe(box);
+	});
+
+	it("is named in the result only when there is more than one", () => {
+		expect(madeOn("local", on("local"), [])).toBe("");
+		expect(madeOn("local", undefined, boxes)).toBe(" on this server");
+		expect(madeOn("box-00000b02", undefined, boxes)).toBe(" on Box 2");
+		// Settings is hidden here: no name is known
+		expect(madeOn("box-00000b02", undefined, [])).toBe(" on the other box");
 	});
 });
 

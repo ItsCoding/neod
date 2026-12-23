@@ -15,6 +15,10 @@ import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { DEBIAN, detailOf, machine } from "@/features/machines/test-fixtures";
 import { type AppHost, AppHostContext } from "@/features/native/app-host";
+import {
+	LOCAL,
+	SECOND,
+} from "@/features/settings/boxes/hardware/test-fixtures";
 import { trpcError } from "@/test/errors";
 import { mockViewport } from "@/test/media";
 import { MachineDetailPage, resolveTab } from "./MachineDetailPage";
@@ -30,6 +34,8 @@ const mocks = vi.hoisted(() => ({
 	hostInfo: vi.fn(),
 	isoList: vi.fn(),
 	terminalStatus: vi.fn(),
+	originals: vi.fn(),
+	boxes: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -42,6 +48,17 @@ vi.mock("@/lib/trpc", () => ({
 			statsLive: { subscribe: () => ({ unsubscribe: () => {} }) },
 			logs: { query: mocks.logs },
 			terminal: { status: { query: mocks.terminalStatus } },
+			originals: { query: mocks.originals },
+			originalOnlyOnCopy: { query: async () => ({ kinds: [] }) },
+		},
+		boxes: {
+			list: { query: mocks.boxes },
+			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+		},
+		jobs: { list: { query: async () => [] } },
+		attention: {
+			list: { query: async () => [] },
+			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
 		},
 		features: { list: { query: mocks.features } },
 		host: { info: { query: mocks.hostInfo } },
@@ -149,6 +166,8 @@ beforeEach(() => {
 		timeZone: "Europe/Berlin",
 	});
 	mocks.isoList.mockReset().mockResolvedValue([]);
+	mocks.originals.mockReset().mockResolvedValue([]);
+	mocks.boxes.mockReset().mockResolvedValue([LOCAL]);
 	mockViewport(true);
 });
 
@@ -350,5 +369,51 @@ describe("MachineDetailPage tab strip", () => {
 		});
 		expect(strip.classList.contains("tabs-flush")).toBe(true);
 		expect(strip.classList.contains("mch-tabs")).toBe(true);
+	});
+});
+
+describe("the delete dialog of a machine that was moved", () => {
+	const open = async (state: "kept" | "deleting") => {
+		mocks.features.mockResolvedValue(["home", "machines", "settings"]);
+		mocks.boxes.mockResolvedValue([LOCAL, SECOND]);
+		mocks.get.mockResolvedValue({
+			...detailOf({ ...DEBIAN, state: "stopped" }),
+			box: SECOND.id,
+			tpm: true,
+		});
+		mocks.originals.mockResolvedValue([
+			{
+				uuid: DEBIAN.id,
+				name: DEBIAN.name,
+				fromBox: "local",
+				toBox: SECOND.id,
+				state,
+				movedAt: 0,
+				bytes: 1,
+				volumes: [],
+				canGoBack: state === "kept",
+				canDelete: state === "kept",
+			},
+		]);
+		renderDetail(DEBIAN.name);
+		const user = userEvent.setup();
+		// the menu gets its entries of the move once the originals are read
+		if (state === "kept") await screen.findByText(/Moved here from/);
+		await user.click(await screen.findByRole("button", { name: /^More/ }));
+		await user.click(await screen.findByRole("menuitem", { name: "Delete…" }));
+		return await screen.findByRole("dialog");
+	};
+
+	it("says that the original is kept", async () => {
+		const dialog = await open("kept");
+		await within(dialog).findByText(/is kept on/);
+	});
+
+	it("says only that it is being deleted while it is", async () => {
+		const dialog = await open("deleting");
+		await within(dialog).findByText(
+			"The original of this machine is being deleted",
+		);
+		expect(dialog.textContent).not.toContain("is kept on");
 	});
 });

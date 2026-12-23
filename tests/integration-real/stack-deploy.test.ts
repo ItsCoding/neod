@@ -8,6 +8,7 @@ import { cleanupInnerDocker, innerDocker, TEST_IMAGES } from "./docker-host.js";
 import { seedImages } from "./docker-install.js";
 import {
 	container,
+	copyTrpcWs,
 	install,
 	ok,
 	releaseTarball,
@@ -191,6 +192,7 @@ describe.skipIf(skipRealHost)("stack deploy through neo.service", () => {
 			join(root, "tests", "integration-real", "stack-deploy-client.mjs"),
 			`${container}:${CLIENT}`,
 		]);
+		copyTrpcWs(remote);
 		const r = install(`${remote}/a`, "--no-virtio-win");
 		if (r.status !== 0)
 			throw new Error(`install.sh failed (${r.status}): ${r.err}\n${r.out}`);
@@ -231,7 +233,7 @@ describe.skipIf(skipRealHost)("stack deploy through neo.service", () => {
 			const { rev, job } = await deploy("inline");
 			expect(job.state, job.message).toBe("succeeded");
 			expect(rev).toBe(1);
-			expect(job.steps.map((s) => s.state)).toEqual(Array(7).fill("done"));
+			expect(job.steps.map((s) => s.state)).toEqual(Array(8).fill("done"));
 			const detail = stackDetail("inline");
 			expect(detail.state).toBe("running");
 			expect(detail.deployedRev).toBe(1);

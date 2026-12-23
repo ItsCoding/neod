@@ -121,6 +121,8 @@ NEO_BOX_TERMINAL_COMMENT=neo-box-terminal
 NEO_BOX_TERMINAL_OPTIONS='restrict,pty,port-forwarding'
 # A packed copy of every installed release (stage 40), so box 1 can send it to box 2 at adoption and at every update.
 NEO_PACKAGES_DIR=$NEO_OPT/packages
+# Where the updater runs install.sh from (update/run.sh: the unpacked signed build), and from nowhere else.
+NEO_STAGED_INSTALL=/var/lib/neo-update/staged/neo/install
 
 # libvirt storage pools of the VM feature (directory pools, created by stage 65). Stages call
 # `virsh -c qemu:///system ...` literally, never through a variable.
@@ -650,16 +652,21 @@ die() {
 # gone (the process that armed it was killed, or the host rebooted before the boot unit ran), the old network
 # configuration is restored first, so the run starts from a known state.
 net_pending_guard() {
-	local pending="$NEO_NET_STATE/pending" deadline left
+	local pending="$NEO_NET_STATE/pending" deadline left backup
 	[ -e "$pending" ] || return 0
-	if systemctl is-active --quiet neo-net-rollback.timer; then
+	# A rollback that began and failed (rollback.sh leaves `rollback-failed`) is not a change that waits for confirmation,
+	# even when a timer is still armed: it is restored again now, and neo-net-confirm would refuse it anyway.
+	backup="$(sed -n 1p "$pending" 2>/dev/null || true)"
+	# neo-net-rollback-budget covers the apply unit, neo-net-rollback the confirm window (apply.sh arms it before the other goes).
+	if { [ -z "$backup" ] || [ ! -e "$backup/rollback-failed" ]; } &&
+		{ systemctl is-active --quiet neo-net-rollback.timer || systemctl is-active --quiet neo-net-rollback-budget.timer; }; then
 		deadline="$(sed -n 2p "$pending")"
 		[[ "$deadline" =~ ^[0-9]+$ ]] || deadline=0
 		left=$((deadline - $(date +%s)))
 		[ "$left" -ge 0 ] || left=0
 		die "a bridge change is waiting for confirmation ($left s left before the old network configuration comes back). Run sudo neo-net-confirm from a new ssh session to keep it, or let it roll back, then run install.sh again."
 	fi
-	warn "an earlier bridge change was never confirmed and its rollback timer is gone: restoring the old network configuration first"
+	warn "an earlier bridge change was never confirmed and its rollback timer is gone, or its rollback did not finish: restoring the old network configuration first"
 	"$NEO_NET_LIB/rollback.sh" --pending || die "could not restore the old network configuration; see $NEO_NET_STATE and journalctl -u neo-net-rollback"
 }
 
@@ -714,6 +721,21 @@ neo_role_resolve() {
 	NEO_INSTALL_ROLE="${want:-${have:-panel}}"
 }
 
+# neo_worker_docker_choice <install dir of this run>: settles NO_DOCKER for a run that the updater started on a worker. The updater
+# that is running is the previous release's: one from before a worker had Docker passes --no-docker because no docker command is
+# there, which is not the owner's choice. The choice of a worker is NEO_DOCKER in neo.env (0: the owner said no; none: it gets
+# Docker now). A run by hand keeps the flags as they are.
+neo_worker_docker_choice() {
+	neo_is_worker || return 0
+	[ "$1" = "$NEO_STAGED_INSTALL" ] || return 0
+	local record=''
+	[ ! -r "$NEO_ENV_FILE" ] || record="$(env_get "$NEO_ENV_FILE" NEO_DOCKER)"
+	case "$record" in
+	'') NO_DOCKER=0 ;;
+	0) NO_DOCKER=1 ;;
+	esac
+}
+
 # neo_stage_runs <stage file or number>: whether this run executes the stage. A worker runs a short list of stages (the panel's
 # stages, the gateway, DNS, Drop, cloudflared, the state lock, the NAS and the terminal key of the panel have no place on it; stage
 # 59 takes over what 60 does for the login user). Every other host runs all stages except 59. A new stage is not run by a worker
@@ -722,7 +744,7 @@ neo_stage_runs() {
 	local number="${1##*/}"
 	number="${number%%-*}"
 	if neo_is_worker; then
-		case "$number" in 10 | 20 | 30 | 40 | 59 | 62 | 65 | 66 | 67 | 69 | 70 | 78) return 0 ;; esac
+		case "$number" in 10 | 20 | 30 | 40 | 59 | 62 | 65 | 66 | 67 | 69 | 70 | 72 | 78) return 0 ;; esac
 		return 1
 	fi
 	[ "$number" != 59 ]
@@ -801,7 +823,7 @@ neo_agent_keys_installed_from() {
 neo_agent_dropin_text() {
 	cat <<EOF
 # Written by the neo installer (stage 59, worker role); it is written again at every install. Box 1's control key logs in as $NEO_USER
-# and runs the agent, nothing else.
+# and runs the agent, nothing else; a box 1 that is gone without closing the connection is noticed within a minute.
 Match User $NEO_USER
 	AuthorizedKeysFile $NEO_AGENT_KEYS
 	AuthorizedKeysCommand none
@@ -817,6 +839,8 @@ Match User $NEO_USER
 	GatewayPorts no
 	X11Forwarding no
 	PermitTunnel no
+	ClientAliveInterval 15
+	ClientAliveCountMax 4
 # Box 1's terminal key opens a shell as the login user, next to the keys of that user.
 Match User $1
 	AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys2 $NEO_TERMINAL_KEYS
@@ -972,4 +996,83 @@ host_networks() {
 # True when $1 is a version >= $2 (dotted numbers; sort -V orders them).
 version_ge() {
 	[ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" = "$2" ]
+}
+
+# libvirtd may not open a hardware watchdog (review m-5). libvirt's own look at a volume (a pool refresh, vol-dumpxml) opens,
+# read-only, the file that a qcow2-looking first block names as its backing file, and refuses a character device only after it has
+# opened it (seen on the dev target: libvirt 11.3 opened a device node named there three times). A guest writes any first block into
+# its raw disk, and box 1 writes the volumes of a second box, so they can name /dev/watchdog: the open arms the watchdog, the close
+# without its magic character leaves it running, and the box resets a little later. libvirtd never needs a host watchdog (QEMU
+# emulates the guest's own), so the local part of its AppArmor profile denies them. Adds the rule to $1 (the local include of the
+# profile) unless it is there; returns 0 when it added it, 1 when nothing changed.
+LIBVIRTD_WATCHDOG_RULE='deny /dev/watchdog* rw,'
+libvirtd_deny_watchdog() {
+	local file="$1"
+	if [ -f "$file" ] && grep -qxF "  $LIBVIRTD_WATCHDOG_RULE" "$file"; then
+		return 1
+	fi
+	# a file whose last line has no newline: the rule starts on a line of its own
+	if [ -s "$file" ] && [ -n "$(tail -c 1 "$file")" ]; then printf '\n' >>"$file"; fi
+	printf '%s\n%s\n' "  # neod: no host watchdog (an image header that libvirt probes could name one)" "  $LIBVIRTD_WATCHDOG_RULE" >>"$file"
+	return 0
+}
+
+# Whether the rule above protects this host, as one word (stage 65 warns and verify.sh reports on anything but "enforced"):
+#   no-profile    Debian's AppArmor profile of libvirtd is not installed ($1/usr.sbin.libvirtd)
+#   rule-missing  the profile is there, its local include lacks the rule
+#   no-include    the profile does not include its local part (edited by hand), so the rule is not in it
+#   disabled     the owner switched the profile off ($1/disable/usr.sbin.libvirtd)
+#   apparmor-off  the kernel runs no AppArmor ($2/profiles is missing: not enabled, or a container on a kernel without it)
+#   not-enforced  AppArmor runs, but no profile of libvirtd is loaded in enforce mode
+#   not-confined  the profile is loaded, but the running libvirtd started before it was (a profile attaches when a program starts)
+#   enforced      the rule is in the profile, the profile is loaded in enforce mode, and a running libvirtd runs under it
+# $1 is /etc/apparmor.d, $2 /sys/kernel/security/apparmor and $3 the AppArmor label file of the running libvirtd ("none": not running)
+# unless given (tests). The loaded policy itself cannot be read back, so "enforced" also needs stage 65's reload after the rule was
+# written (it reloads on every run).
+libvirtd_watchdog_state() {
+	local etc="${1:-/etc/apparmor.d}" sec="${2:-/sys/kernel/security/apparmor}" label="${3:-}" name pid
+	if [ -z "$label" ]; then
+		pid="$(pidof libvirtd 2>/dev/null | cut -d' ' -f1)" || true
+		label=none
+		[ -n "$pid" ] && label="/proc/$pid/attr/current"
+	fi
+	if [ ! -f "$etc/usr.sbin.libvirtd" ]; then
+		echo no-profile
+	elif ! grep -qxF "  $LIBVIRTD_WATCHDOG_RULE" "$etc/local/usr.sbin.libvirtd" 2>/dev/null; then
+		echo rule-missing
+	elif ! grep -Eq '^[[:space:]]*#?include[[:space:]]+(if[[:space:]]+exists[[:space:]]+)?<local/usr\.sbin\.libvirtd>' "$etc/usr.sbin.libvirtd"; then
+		echo no-include
+	elif [ -e "$etc/disable/usr.sbin.libvirtd" ]; then
+		echo disabled
+	elif [ ! -r "$sec/profiles" ]; then
+		echo apparmor-off
+	else
+		name="$(sed -n 's/^[[:space:]]*profile[[:space:]]\{1,\}\([^[:space:]]\{1,\}\).*/\1/p' "$etc/usr.sbin.libvirtd" | head -n1)"
+		name="${name:-libvirtd}"
+		if ! grep -qxF "$name (enforce)" "$sec/profiles"; then
+			echo not-enforced
+		elif [ "$label" != none ] && [ "$(tr -d '\0' <"$label" 2>/dev/null)" != "$name (enforce)" ]; then
+			echo not-confined
+		else
+			echo enforced
+		fi
+	fi
+}
+
+# What a state of libvirtd_watchdog_state means for the owner, in one sentence (the installer's warning and verify.sh's line).
+libvirtd_watchdog_why() {
+	case "$1" in
+	no-profile) echo "libvirtd's AppArmor profile /etc/apparmor.d/usr.sbin.libvirtd is missing (it comes with the package libvirt-daemon; reinstall it and run the installer again)" ;;
+	rule-missing) echo "the deny rule is missing from /etc/apparmor.d/local/usr.sbin.libvirtd (run the installer again)" ;;
+	no-include) echo "/etc/apparmor.d/usr.sbin.libvirtd does not include <local/usr.sbin.libvirtd>, so the deny rule is not part of it (put the include line back)" ;;
+	disabled) echo "libvirtd's AppArmor profile is switched off (/etc/apparmor.d/disable/usr.sbin.libvirtd)" ;;
+	apparmor-off) echo "AppArmor is not running on this kernel (apparmor=1 security=apparmor on the kernel command line)" ;;
+	not-enforced) if command -v apparmor_parser >/dev/null 2>&1; then
+		echo "libvirtd's AppArmor profile is not loaded in enforce mode (aa-status; apparmor_parser -r /etc/apparmor.d/usr.sbin.libvirtd)"
+	else
+		echo "the package apparmor is not installed, so no profile is loaded (install it and run the installer again; it loads the AppArmor profiles of this host at boot, which also changes how the machines run)"
+	fi ;;
+	not-confined) echo "the running libvirtd started before its AppArmor profile was loaded (it applies after systemctl restart libvirtd, or the next boot)" ;;
+	*) echo "$1" ;;
+	esac
 }

@@ -1,3 +1,4 @@
+import { createMockDocker, type MockDocker } from "@neo/host";
 import {
 	AutonomyLevel,
 	decideApproval,
@@ -5,7 +6,8 @@ import {
 	type ToolRisk,
 } from "@neo/shared";
 import { TRPCError } from "@trpc/server";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { startTestBox } from "../../agent/test-rig.js";
 import type { Context } from "../../context.js";
 import { DockerServices } from "../../docker/services.js";
 import { createImagePullJob } from "../../jobs/kinds/image-pull.js";
@@ -818,6 +820,21 @@ describe("stack_create and stack_update", () => {
 		).toEqual([]);
 	});
 
+	test("stack_create takes no ticks: what the model adds to its input is dropped", () => {
+		const parsed = defOf("stack_create").input.parse({
+			name: "risky2",
+			source: inline(`${SIMPLE_COMPOSE}    privileged: true\n`),
+			deploy: true,
+			acknowledge: ["privileged"],
+			review: {
+				acknowledge: ["privileged"],
+				riskKeys: ["privileged|web|true"],
+			},
+		});
+		expect(parsed).not.toHaveProperty("acknowledge");
+		expect(parsed).not.toHaveProperty("review");
+	});
+
 	test("a name that already exists and a bad source are refused with a sentence", async () => {
 		await run("stack_create", { name: "web1", source: inline() });
 		await expect(
@@ -1037,7 +1054,8 @@ describe("stack_deploy and the approval gates", () => {
 			{ name: "web1" },
 			toolCtx({ caller }),
 		);
-		expect(text).toContain("succeeded");
+		// the job ended well, but nothing was deployed: the answer must not say it succeeded
+		expect(text).not.toContain("succeeded");
 		expect(text).toContain("waiting for your approval in the panel");
 		expect(text).toContain("docker_socket");
 	});
@@ -1602,5 +1620,414 @@ describe("errors", () => {
 		await expect(run("images_list", {}, toolCtx({ caller }))).rejects.toThrow(
 			"Docker is not enabled",
 		);
+	});
+});
+
+describe("the Docker tools with one box", () => {
+	test("volume_delete does not read the list first", async () => {
+		await h.host.docker.createVolume({
+			name: "home_assistant_config",
+			driver: "local",
+			options: {},
+			labels: { "com.docker.compose.project": "home_assistant" },
+		});
+		const list = vi.spyOn(docker.volumes, "list");
+		expect(await run("volume_delete", { name: "home_assistant_config" })).toBe(
+			"Deleted the volume home_assistant_config.",
+		);
+		expect(list).not.toHaveBeenCalled();
+	});
+});
+
+describe("the Docker tools with a second box", () => {
+	const BOX = "box-00000b02";
+	let far: MockDocker;
+
+	beforeEach(() => {
+		far = createMockDocker({ seed: "box-2" });
+		h.host.dockers.attach(BOX, far, {
+			name: "box-2",
+			onChange: () => () => {},
+		});
+		docker.stop();
+		docker = new DockerServices({
+			db: h.db,
+			docker: h.host.docker,
+			boxes: h.host.dockers,
+			jobs: h.jobs,
+			secrets: h.secrets,
+			clock: () => h.now.value,
+			proxySubnet: "172.30.0.0/16",
+			redeploy: async () => {},
+		});
+	});
+
+	/** The owner's caller, with the box list of a panel that has the second box. */
+	const boxed = () => {
+		const real = realCaller();
+		return toolCtx({
+			caller: new Proxy(real, {
+				get: (target, key) =>
+					key === "boxes"
+						? { list: async () => [{ id: BOX, name: "box-2" }] }
+						: Reflect.get(target, key),
+			}),
+		});
+	};
+	const call = (name: string, raw: unknown) => run(name, raw, boxed());
+	const farContainer = async (name: string) =>
+		(await far.containers({ all: true })).find((c) => c.name === name)
+			?.id as string;
+
+	test("the lists name the box of what is not on this server", async () => {
+		for (const [tool, thing] of [
+			["containers_list", "uptime-web-1"],
+			["images_list", "louislam/uptime-kuma"],
+			["volumes_list", "uptime_data"],
+			["networks_list", "uptime_default"],
+		] as const) {
+			const out = await call(tool, {});
+			const rows = out.split("\n");
+			expect(rows.find((r) => r.includes(thing))).toContain("on box-2");
+			expect(
+				rows.filter((r) => !r.includes("on box-2")).length,
+			).toBeGreaterThan(1);
+		}
+	});
+
+	/** A caller whose one app, web1, runs on box-2; `calls` are what reached the router. */
+	function farStack(over: Record<string, unknown> = {}) {
+		const calls: [string, Record<string, unknown>][] = [];
+		const detail = {
+			name: "web1",
+			box: BOX,
+			notBackedUp: true,
+			source: "inline",
+			state: "running",
+			containers: { up: 1, total: 1 },
+			busy: null,
+			approval: null,
+			deployedRev: 1,
+			composeDirty: false,
+			envDirty: false,
+			autoDeploy: { mode: "off" },
+			restartPolicy: "unless-stopped",
+			hooks: { pre: "", post: "" },
+			lanAccess: false,
+			deployKey: null,
+			description: "",
+			tags: [],
+			services: [],
+			containerList: [],
+			pendingApproval: false,
+			publicHostnames: [],
+			internalUrl: null,
+			lastDeploy: null,
+			...over,
+		};
+		const record = (name: string, answer: unknown) => async (input: object) => {
+			calls.push([name, input as Record<string, unknown>]);
+			return answer;
+		};
+		const real = realCaller();
+		const stacks = {
+			list: async () => [detail],
+			get: async () => detail,
+			env: { list: async () => ({ vars: [], missing: [], dirty: false }) },
+			create: record("create", { name: "web1" }),
+			action: record("action", { jobId: "j1" }),
+			deploy: record("deploy", { jobId: "j1", rev: 2 }),
+			delete: record("delete", { jobId: "j1" }),
+			rollback: record("rollback", { jobId: "j1", rev: 2 }),
+			filesRestorePlan: record("plan", { versioned: false, total: 0 }),
+		};
+		const jobs = {
+			get: async () => ({ state: "succeeded", message: "" }),
+		};
+		const ctx = toolCtx({
+			caller: new Proxy(real, {
+				get: (target, key) =>
+					key === "boxes"
+						? { list: async () => [{ id: BOX, name: "box-2" }] }
+						: key === "stacks"
+							? stacks
+							: key === "jobs"
+								? jobs
+								: Reflect.get(target, key),
+			}),
+		});
+		return { calls, run: (name: string, raw: unknown) => run(name, raw, ctx) };
+	}
+
+	test.each([
+		["stack_power", { name: "web1", action: "stop" }],
+		["stack_deploy", { name: "web1" }],
+		["stack_delete", { name: "web1" }],
+		["stack_update", { name: "web1", compose: SIMPLE_COMPOSE }],
+		["stack_rollback", { name: "web1", rev: 1, restoreFiles: true }],
+	])(
+		"%s of an app on another box names that box, or does nothing",
+		async (tool, input) => {
+			const s = farStack();
+			await expect(s.run(tool, input)).rejects.toThrow(
+				/^Say which box: web1 is on box-2\.$/,
+			);
+			await expect(
+				s.run(tool, { ...input, box: "this server" }),
+			).rejects.toThrow(/web1 is not on this server: it is on box-2/);
+			expect(s.calls).toEqual([]);
+		},
+	);
+
+	test("an app of a box that was removed is named without the box's id", async () => {
+		const s = farStack({ box: "box-00000c03" });
+		const said = [
+			await s.run("stacks_list", {}),
+			await s.run("stack_get", { name: "web1", include: [] }),
+			await s
+				.run("stack_power", { name: "web1", action: "stop", box: "box-2" })
+				.catch((error: Error) => error.message),
+		].join("\n");
+		expect(said).toContain("on a computer that was removed (not backed up)");
+		expect(said).toContain("Runs on a computer that was removed.");
+		expect(said).toContain("it is on a computer that was removed.");
+		expect(said).not.toContain("box-00000c03");
+	});
+
+	test("with the box named, the call runs and the owner is asked", async () => {
+		const s = farStack();
+		const stop = { name: "web1", action: "stop", box: "box-2" };
+		expect(riskOf("stack_power", stop)).toBe("control");
+		expect(riskOf("stack_deploy", { name: "web1", box: "box-2" })).toBe(
+			"control",
+		);
+		expect(await s.run("stack_power", stop)).toBe("stop of web1 succeeded.");
+		expect(s.calls.map((c) => c[0])).toEqual(["action"]);
+	});
+
+	test("stack_create takes a box by name", async () => {
+		const s = farStack();
+		const create = { name: "web1", source: inline(), box: "box-2" };
+		expect(riskOf("stack_create", create)).toBe("control");
+		expect(await s.run("stack_create", create)).toContain(
+			"Created the stack web1 (inline) on box-2.",
+		);
+		expect(s.calls[0]?.[1]).toMatchObject({ box: BOX });
+	});
+
+	test("the list and the detail say the box and that nothing there is backed up", async () => {
+		const s = farStack();
+		expect(await s.run("stacks_list", {})).toContain(
+			"never, on box-2 (not backed up)",
+		);
+		expect(await s.run("stack_get", { name: "web1", include: [] })).toContain(
+			"Runs on box-2. Not backed up: no backup holds the data in its volumes.",
+		);
+	});
+
+	test("a rollback there is asked for with its files, since which ones change is not shown", async () => {
+		const s = farStack();
+		const rollback = { name: "web1", rev: 1, box: "box-2" };
+		expect(await s.run("stack_rollback", rollback)).toMatch(
+			/Not rolled back.*restoreFiles: true/s,
+		);
+		expect(s.calls).toEqual([]);
+		const asked = { ...rollback, restoreFiles: true };
+		expect(riskOf("stack_rollback", asked)).toBe("always");
+		expect(await s.run("stack_rollback", asked)).toContain("succeeded");
+		expect(s.calls.map((c) => c[0])).toEqual(["rollback"]);
+	});
+
+	test("container_logs reads where the container is and names the box", async () => {
+		const out = await call("container_logs", { container: "uptime-web-1" });
+		expect(out).toMatch(/^Container on box-2\.\n/);
+		expect(out).toMatch(/lines:\n/);
+	});
+
+	test("container_power on the box needs the box named, and is asked like a control call", async () => {
+		const id = await farContainer("uptime-web-1");
+		const stop = { container: "uptime-web-1", action: "stop" };
+		await expect(call("container_power", stop)).rejects.toThrow(
+			/Say which box: uptime-web-1 is on box-2/,
+		);
+		expect((await far.container(id))?.state).toBe("running");
+		expect(riskOf("container_power", { ...stop, box: "box-2" })).toBe(
+			"control",
+		);
+		expect(riskOf("container_power", { ...stop, box: "this server" })).toBe(
+			"safe",
+		);
+		expect(riskOf("container_power", stop)).toBe("safe");
+		expect(await call("container_power", { ...stop, box: "box-2" })).toContain(
+			"on box-2",
+		);
+		expect((await far.container(id))?.state).not.toBe("running");
+	});
+
+	test("volume_prune does not take a name of the other box for one of this server", async () => {
+		await far.createVolume({
+			name: "spare",
+			driver: "local",
+			options: {},
+			labels: {},
+		});
+		await expect(call("volume_prune", { names: ["spare"] })).rejects.toThrow(
+			/Say which box: spare is on box-2/,
+		);
+		expect((await far.volumes()).map((v) => v.name)).toContain("spare");
+	});
+
+	test("a pull for the box is asked, and it and a prune say the box", async () => {
+		const pull = { ref: "nginx:1.27" };
+		expect(riskOf("image_pull", pull)).toBe("safe");
+		expect(riskOf("image_pull", { ...pull, box: "box-2" })).toBe("control");
+		expect(await call("image_pull", { ...pull, box: "box-2" })).toContain(
+			"Pull of nginx:1.27 on box-2",
+		);
+		expect(await call("image_prune", { box: "box-2" })).toContain("on box-2");
+	});
+
+	test("container_logs waits for a box that answers after more than a second", async () => {
+		const slow = createMockDocker({ seed: "box-2" });
+		const real = slow.container.bind(slow);
+		slow.container = async (id) => {
+			await new Promise((resolve) => setTimeout(resolve, 1_500));
+			return real(id);
+		};
+		const b = await startTestBox({ docker: slow });
+		h.host.dockers.attach(BOX, b.remoteDocker, {
+			name: "box-2",
+			onChange: () => () => {},
+		});
+		try {
+			expect(
+				await call("container_logs", { container: "uptime-web-1" }),
+			).toMatch(/lines:\n/);
+		} finally {
+			await b.stop();
+		}
+	}, 20_000);
+
+	test("container_logs says that the box did not answer, not that there are no lines", async () => {
+		far.logs = () => {
+			const done = Promise.reject(
+				new NeoError("UNAVAILABLE", "box-2 did not answer in time"),
+			);
+			done.catch(() => {});
+			return { stop() {}, done, started: done };
+		};
+		await expect(
+			call("container_logs", { container: "uptime-web-1" }),
+		).rejects.toThrow(
+			/box-2 did not answer in time.*does not mean that it is empty/,
+		);
+	});
+
+	test("a list says how many rows of the box it cannot show", async () => {
+		const list = await far.containers({ all: true });
+		const odd = (id: string) => ({
+			...(list[0] as (typeof list)[number]),
+			id: id.repeat(64),
+			restartCount: 1.5,
+		});
+		far.containers = async () => [...list, odd("e"), odd("f")];
+		const b = await startTestBox({ docker: far });
+		h.host.dockers.attach(BOX, b.remoteDocker, {
+			name: "box-2",
+			onChange: () => () => {},
+		});
+		try {
+			expect(await call("containers_list", {})).toContain(
+				"2 containers of box-2 could not be read and are not shown.",
+			);
+			expect(await call("images_list", {})).not.toContain("could not be read");
+		} finally {
+			await b.stop();
+		}
+	}, 20_000);
+
+	test("container_logs says above the lines that a log broke off", async () => {
+		far.logs = (ids, _opts, onLine) => {
+			const done = (async () => {
+				for (const at of [1, 2, 3])
+					onLine({
+						container: ids[0] as string,
+						stream: "stdout",
+						at,
+						text: `line ${at}`,
+					});
+				throw new NeoError("UNAVAILABLE", "The connection to box-2 was lost.");
+			})();
+			done.catch(() => {});
+			return { stop() {}, done, started: Promise.resolve() };
+		};
+		const text = await call("container_logs", { container: "uptime-web-1" });
+		expect(text).toMatch(
+			/The connection to box-2 was lost\. The log may not be complete\.[\s\S]*line 1[\s\S]*line 3/,
+		);
+	});
+
+	test("a name on this server and on the box asks which box; naming one settles it", async () => {
+		const near = (await h.host.docker.containers({ all: true }))[0];
+		const list = await far.containers({ all: true });
+		far.containers = async () =>
+			list.map((c, i) => (i === 0 ? { ...c, name: near?.name as string } : c));
+		await expect(
+			call("container_power", { container: near?.name, action: "restart" }),
+		).rejects.toThrow(/Say which box: .*this server.*box-2/);
+		expect(
+			await call("container_power", {
+				container: near?.name,
+				action: "restart",
+				box: "this server",
+			}),
+		).not.toContain("on box-2");
+		await expect(
+			call("container_power", {
+				container: near?.name,
+				action: "restart",
+				box: "box-9",
+			}),
+		).rejects.toThrow(/no box named box-9/);
+	});
+
+	test("a project name no stack can have on either box breaks no list", async () => {
+		for (const d of [h.host.docker, far])
+			await d.createVolume({
+				name: `ha_${d === far ? "far" : "near"}`,
+				driver: "local",
+				options: {},
+				labels: { "com.docker.compose.project": "home_assistant" },
+			});
+		expect(await call("volumes_list", {})).toContain("home_assistant");
+		await call("networks_list", {});
+		await call("volume_delete", { name: "ha_near", box: "this server" });
+		await call("volume_delete", { name: "ha_far", box: "box-2" });
+	});
+
+	test("pull, prune and delete take the box; without one a thing only the box has is not touched", async () => {
+		const pulled = vi.spyOn(far, "pullImage");
+		await call("image_pull", { ref: "nginx:1.27", box: "box-2" });
+		expect(pulled).toHaveBeenCalledOnce();
+
+		await expect(
+			call("volume_delete", { name: "uptime_data" }),
+		).rejects.toThrow(/Say which box/);
+		await far.createVolume({
+			name: "spare",
+			driver: "local",
+			options: {},
+			labels: {},
+		});
+		await call("volume_prune", {});
+		expect((await far.volumes()).map((v) => v.name)).toContain("spare");
+		expect(await call("volume_prune", { box: "box-2" })).toContain("spare");
+		expect((await far.volumes()).map((v) => v.name)).toEqual(["uptime_data"]);
+
+		const here = vi.spyOn(h.host.docker, "pruneImages");
+		const there = vi.spyOn(far, "pruneImages");
+		await call("image_prune", { all: true, box: "box-2" });
+		expect(there).toHaveBeenCalledOnce();
+		expect(here).not.toHaveBeenCalled();
 	});
 });

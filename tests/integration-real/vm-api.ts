@@ -30,6 +30,14 @@ export async function waitFor<T>(
 
 /** `neo device approve` exits with this when no sign-in waits for an approval (apps/server/src/cli/exit.ts, EXIT.nothing). */
 const NOTHING_WAITING = 3;
+/**
+ * The CLI is tried again while nothing waits yet, and while the running service holds the database for longer than the CLI's own
+ * 5 s busy timeout ("database is locked"): the first sign-in on a service that has just started shares the disk with the installer
+ * and the first scans, and on a runner that took more than 5 s once.
+ */
+const approveIsTransient = (r: Result) =>
+	r.status === NOTHING_WAITING ||
+	/database is locked/i.test(`${r.out}${r.err}`);
 const approveError = (r: Result) =>
 	new Error(
 		`neo device approve ${r.status === NOTHING_WAITING ? "found nothing waiting" : `failed (exit ${r.status})`}: ${r.out}${r.err}`.trim(),
@@ -40,7 +48,7 @@ const approveError = (r: Result) =>
  * by the release) inside the dev target. A device the server does not know yet waits for it after the password (docs/superpowers/specs/
  * sign-in-per-network-as-built.md), and every curl login of these tests is such a device. The approval row exists as soon as
  * `auth.login` answered, but the CLI is asked for up to `timeoutSeconds` anyway: it is tried again only while it says that nothing waits
- * (exit 3), any other failure throws at once. Synchronous: it freezes the event loop of the test process, so it is not for a test that
+ * (exit 3) or that the database is locked, any other failure throws at once. Synchronous: it freezes the event loop of the test process, so it is not for a test that
  * hosts a proxy for a browser (use `approveWaitingDeviceAsync`).
  */
 export function approveWaitingDevice(timeoutSeconds = 20): string {
@@ -48,8 +56,7 @@ export function approveWaitingDevice(timeoutSeconds = 20): string {
 	for (;;) {
 		const r = run(["neo", "device", "approve"], undefined, 60_000);
 		if (r.status === 0) return r.out.trim();
-		if (r.status !== NOTHING_WAITING || Date.now() > deadline)
-			throw approveError(r);
+		if (!approveIsTransient(r) || Date.now() > deadline) throw approveError(r);
 		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250);
 	}
 }
@@ -62,8 +69,7 @@ export async function approveWaitingDeviceAsync(
 	for (;;) {
 		const r = await runAsync(["neo", "device", "approve"], undefined, 60_000);
 		if (r.status === 0) return r.out.trim();
-		if (r.status !== NOTHING_WAITING || Date.now() > deadline)
-			throw approveError(r);
+		if (!approveIsTransient(r) || Date.now() > deadline) throw approveError(r);
 		await sleep(250);
 	}
 }

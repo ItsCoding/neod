@@ -17,6 +17,7 @@
 			"!packages/catalog/test-fixtures/dokploy",
 			"!packages/catalog/test-fixtures/caprover",
 			"!apps/server/src/stacks/__golden__",
+			"!tests/unit-scripts/__golden__/worker-daemon.json",
 			"!apps/server/templates",
 			"!apps/server/src/lan/oui-data.ts",
 			"!apps/server/src/claude-view/plugin/bundle.gen.ts",

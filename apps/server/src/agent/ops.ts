@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { readFile, statfs } from "node:fs/promises";
 import {
 	availableParallelism,
@@ -15,8 +14,20 @@ import {
 	BoxLoginUser,
 	NeoError,
 } from "@neo/shared";
+import {
+	createDockerHandlers,
+	type DockerOpsDeps,
+	dockerEvents,
+} from "./docker-ops.js";
+import { createNetOps, type NetOpsDeps } from "./net-ops.js";
 import { createReleaseHandlers, type ReleaseOpsDeps } from "./release-ops.js";
-import type { AgentContext, AgentOps } from "./session.js";
+import type { AgentVm } from "./safe-write.js";
+import type { AgentContext, AgentEvents, AgentOps } from "./session.js";
+import { createStackHandlers, type StackOpsDeps } from "./stack-ops.js";
+import { createVmHandlers, vmEvents } from "./vm-ops.js";
+import type { VolumeLocks } from "./volume-locks.js";
+
+export { hashMachineId } from "./box-env.js";
 
 // The operations the agent answers (the table is `AGENT_OPS` in @neo/shared). In this milestone: who the box is, a ping, and a
 // gate to neo-helper with an allow-list that is empty until an operation needs it.
@@ -31,6 +42,8 @@ export interface BoxInfoSources {
 	/** Bytes free to the agent's user on the file system of `/`. */
 	diskFree(): Promise<number>;
 	interfaces(): ReturnType<typeof networkInterfaces>;
+	/** Docker here; a box without this source says it has none (the real agent gives `readBoxDocker`). */
+	docker?(): Promise<BoxInfo["docker"]>;
 }
 
 export const realInfoSources: BoxInfoSources = {
@@ -72,14 +85,6 @@ export function defaultInterface(routes: string): string | null {
 	return best?.name ?? null;
 }
 
-/** What box 1 may see of a machine id: a hash that is the same for the same machine, never the id itself. */
-export function hashMachineId(machineId: string): string {
-	return createHash("sha256")
-		.update(`neo-box-agent:${machineId.trim()}`)
-		.digest("hex")
-		.slice(0, 32);
-}
-
 const orNull = async <T>(read: () => Promise<T>): Promise<T | null> => {
 	try {
 		return await read();
@@ -89,10 +94,11 @@ const orNull = async <T>(read: () => Promise<T>): Promise<T | null> => {
 };
 
 export async function readBoxInfo(src: BoxInfoSources): Promise<BoxInfo> {
-	const [routes, osRelease, diskFree] = await Promise.all([
+	const [routes, osRelease, diskFree, docker] = await Promise.all([
 		orNull(() => src.readFile("/proc/net/route")),
 		orNull(() => src.readFile("/etc/os-release")),
 		orNull(() => src.diskFree()),
+		orNull(async () => (await src.docker?.()) ?? null),
 	]);
 	const name = routes === null ? null : defaultInterface(routes);
 	const entries = (name ? src.interfaces()[name] : undefined) ?? [];
@@ -109,6 +115,7 @@ export async function readBoxInfo(src: BoxInfoSources): Promise<BoxInfo> {
 		diskFreeBytes: Math.max(0, Math.floor(diskFree ?? 0)),
 		mac: mac?.toLowerCase() ?? null,
 		address: v4?.address ?? null,
+		docker,
 	};
 }
 
@@ -131,6 +138,36 @@ export interface AgentDeps {
 	release?: ReleaseOpsDeps;
 	/** `NEO_LOGIN_USER` of this box (the account box 1's terminal key opens); null when it is not known. */
 	loginUser?: () => Promise<string | null>;
+	/** The box's own VM driver: what the `vm.*` operations ask. Without it they answer UNAVAILABLE. */
+	vm?: AgentVm;
+	/** Who holds a volume of this box right now (default: `flock` files; tests bring their own). */
+	volumeLocks?: VolumeLocks;
+	/** The clock of the network test streams (tests). */
+	net?: NetOpsDeps;
+	/** The box's own Docker: what the `docker.*` operations ask. Without it they answer UNAVAILABLE. */
+	docker?: DockerOpsDeps["docker"];
+	dockerHere?: DockerOpsDeps["dockerHere"];
+	/** Whether an apply runs for an app (default: the locks of `stacks`, else none does). */
+	stackLocks?: DockerOpsDeps["stackLocks"];
+	/** Stacks on this box: their applies run as units here. Without it the `stack.*` and `job.*` operations answer UNAVAILABLE. */
+	stacks?: StackOpsDeps;
+	/** `docker exec -it` under a pseudo-terminal, for `docker.shell`. */
+	containerShell?: DockerOpsDeps["shell"];
+	sweepLogins?: DockerOpsDeps["sweepLogins"];
+}
+
+/** The events of several sources on one control session. */
+function allEvents(...sources: (AgentEvents | null)[]): AgentEvents | null {
+	const active = sources.filter((s): s is AgentEvents => s !== null);
+	if (active.length === 0) return null;
+	return {
+		subscribe(push) {
+			const stops = active.map((source) => source.subscribe(push));
+			return () => {
+				for (const stop of stops) stop();
+			};
+		},
+	};
 }
 
 export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
@@ -144,9 +181,25 @@ export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
 	const noReleases = (): never => {
 		throw new NeoError("UNAVAILABLE", "Releases are not available here");
 	};
+	const net = createNetOps(deps.net);
 	return {
 		defs: AGENT_OPS,
+		events: allEvents(vmEvents(deps.vm), dockerEvents(deps.docker)),
 		handlers: {
+			...createVmHandlers(deps.vm, deps.volumeLocks, {
+				helper: deps.helper,
+				helperAllow: allow,
+			}),
+			...createDockerHandlers({
+				docker: deps.docker,
+				dockerHere: deps.dockerHere,
+				stackLocks: deps.stacks?.locks ?? deps.stackLocks,
+				sweepLogins: deps.sweepLogins,
+				shell: deps.containerShell,
+			}),
+			...createStackHandlers(deps.stacks),
+			"net.sink": (args, ctx) => net.sink(args, ctx),
+			"net.source": (args, ctx) => net.source(args, ctx),
 			"release.put": async (args, ctx) =>
 				releases ? await releases.put(args, ctx) : noReleases(),
 			"release.apply": async (args, ctx) =>

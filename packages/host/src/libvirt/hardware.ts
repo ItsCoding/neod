@@ -9,6 +9,7 @@ import {
 	isNasPool,
 	NeoError,
 	type NetworkChoice,
+	type PoolName,
 } from "@neo/shared";
 import type { VmCapabilities, VmDriver } from "../ports.js";
 import { type Domains, domainRef } from "./domains.js";
@@ -42,7 +43,10 @@ export interface Hardware extends HardwareMethods {
 export interface HardwareDeps {
 	virsh: Virsh;
 	domains: Domains;
-	storage: Pick<VmDriver, "createVolume" | "deleteVolume" | "volumes">;
+	storage: Pick<
+		VmDriver,
+		"createVolume" | "deleteVolume" | "volumes" | "resizeVolume"
+	>;
 	capabilities: () => Promise<VmCapabilities>;
 }
 
@@ -333,15 +337,15 @@ export function createHardware(deps: HardwareDeps): Hardware {
 			} else {
 				if (!disk.pool || !disk.volume)
 					conflict("Only disks in the neod storage can be expanded");
-				await virsh.run([
-					"vol-resize",
-					"--pool",
-					disk.pool,
-					"--vol",
+				// the format the definition says, never what the file looks like (a guest writes the content of a raw disk)
+				if (disk.format !== "qcow2" && disk.format !== "raw")
+					conflict("Only raw and qcow2 disks can be expanded");
+				await storage.resizeVolume(
+					disk.pool as PoolName,
 					disk.volume,
-					"--capacity",
-					sizeArg,
-				]);
+					newBytes,
+					disk.format,
+				);
 			}
 			domains.invalidate(name);
 			const after = (await domains.getDomain(name))?.disks.find(
@@ -354,7 +358,7 @@ export function createHardware(deps: HardwareDeps): Hardware {
 				);
 		},
 
-		async addDisk(name, sizeBytes, bus) {
+		async addDisk(name, sizeBytes, bus, opts) {
 			if (!DiskBus.safeParse(bus).success) invalid("Unknown disk bus");
 			if (bus === "nvme")
 				invalid(
@@ -386,6 +390,8 @@ export function createHardware(deps: HardwareDeps): Hardware {
 			const volume = `${name}-disk${index}.qcow2`;
 			if (volume.length > 200) invalid("The machine name is too long");
 
+			// from before it exists until the machine has it, nobody else writes it (a hot-plug opens it as qcow2 right away)
+			await opts?.claim?.([volume]);
 			await storage.createVolume("neo-vms", volume, sizeBytes, "qcow2");
 			try {
 				await virsh.run(

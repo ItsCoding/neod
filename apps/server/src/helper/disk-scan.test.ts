@@ -127,6 +127,7 @@ function fakeFs(root: string, tree: Fake) {
 }
 
 const rootEntry = (mountPoint: string, fstype = "ext4"): MountInfoEntry => ({
+	id: 1,
 	root: "/",
 	mountPoint,
 	fstype,

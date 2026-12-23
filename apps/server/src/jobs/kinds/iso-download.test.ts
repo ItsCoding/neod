@@ -153,15 +153,17 @@ describe("iso.download job", () => {
 	test("a cancelled job stops the download and leaves nothing", async () => {
 		const slow: Fetch = async (_u, file, opts) => {
 			writeFileSync(file, "partial");
-			await new Promise((_, reject) =>
+			const stopped = new Promise((_, reject) =>
 				opts.signal.addEventListener("abort", () =>
 					reject(new DownloadError("The download was cancelled")),
 				),
 			);
+			// only now: the job is cancelled while the download runs, however slow the machine is
+			controller.abort();
+			await stopped;
 			return { bytes: 0, sha256: "" };
 		};
 		const { result, controller } = run(slow);
-		setTimeout(() => controller.abort(), 10);
 		await expect(result).rejects.toThrow("cancelled");
 		expect(existsSync(staged())).toBe(false);
 		expect(

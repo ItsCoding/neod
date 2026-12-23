@@ -182,6 +182,7 @@ async function enforceProcedureAccess(
 			ctx.deps.host.docker,
 			target,
 			devProofOf(ctx.services?.apps),
+			() => ctx.deps.host.dockers.boxes().length > 0,
 		);
 	}
 	const kind = kindOfProcedure(path, type);

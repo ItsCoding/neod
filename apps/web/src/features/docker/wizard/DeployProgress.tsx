@@ -8,22 +8,27 @@ import {
 	JobErrorText,
 	JobLog,
 	useJob,
+	waitsForApproval,
 } from "@/features/docker/JobLog";
+import { DeployWaiting } from "@/features/docker/stack/Approval";
 
 /**
  * Follows the create job: its steps as they run, the streamed log, and a way back to Review when it fails.
- * Success is reported once through `onSucceeded` (the wizard then opens the stack).
+ * Success is reported once through `onSucceeded` (the wizard then opens the stack). A deploy that waits for approval is
+ * no success: it is reviewed right here, and `onApproved` hands the wizard the job to follow next.
  */
 export function DeployProgress({
 	jobId,
 	name,
 	onSucceeded,
+	onApproved,
 	onOpenStack,
 	onOpenDeployment,
 }: {
 	jobId: string;
 	name: string;
 	onSucceeded: (job: JobView) => void;
+	onApproved: (jobId: string) => void;
 	/** The stack exists even when the deploy failed: open it to read the logs and deploy again. */
 	onOpenStack: () => void;
 	/** The same job in the stack's Deployments tab: its log stays there after this page is left. */
@@ -31,7 +36,8 @@ export function DeployProgress({
 }) {
 	const { job, linkError } = useJob(jobId);
 	const announced = useRef(false);
-	if (job?.state === "succeeded" && !announced.current) {
+	const waiting = waitsForApproval(job);
+	if (job?.state === "succeeded" && !waiting && !announced.current) {
 		announced.current = true;
 		queueMicrotask(() => onSucceeded(job));
 	}
@@ -39,12 +45,15 @@ export function DeployProgress({
 	return (
 		<div className="stack-16" data-testid="deploy-progress">
 			<div className="dkr-sec">
-				<h2>Deploying {name}</h2>
+				<h2>
+					{waiting ? `${name} waits for your approval` : `Deploying ${name}`}
+				</h2>
 				<p className="dkr-sec-d">
-					Streaming from the host. You can leave this page open; it takes a few
-					seconds to a few minutes, depending on the images.
+					{waiting
+						? "The stack exists, but neod did not start it. Review what it asks for here, or later on the stack's page."
+						: "Streaming from the host. You can leave this page open; it takes a few seconds to a few minutes, depending on the images."}
 				</p>
-				<div>
+				<div className="row g8 wrap-f">
 					<Button
 						size="sm"
 						variant="ghost"
@@ -53,8 +62,19 @@ export function DeployProgress({
 					>
 						Open in Deployments
 					</Button>
+					{waiting ? (
+						<Button size="sm" variant="ghost" onClick={onOpenStack}>
+							Open stack
+						</Button>
+					) : null}
 				</div>
 			</div>
+			{waiting ? (
+				<DeployWaiting
+					name={name}
+					onStarted={(approved) => onApproved(approved.jobId)}
+				/>
+			) : null}
 			{job?.steps.length ? (
 				<ul className="dkr-checks card" aria-label="Steps">
 					{job.steps.map((step) => (

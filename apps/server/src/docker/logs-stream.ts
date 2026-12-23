@@ -11,7 +11,7 @@ import {
 // watches and are never written to neo's own logs, the journal or the database.
 //
 // One `docker logs --follow` per container is shared by every subscriber (reference counted, stopped `graceMs` after the
-// last one leaves). The process keeps the last `RING_LINES` lines of the container, so a subscriber's snapshot
+// last one leaves; at once for a container of another box, whose stream is one of the few that box takes). The process keeps the last `RING_LINES` lines of the container, so a subscriber's snapshot
 // (`tail` lines, merged by time across its containers) comes from memory and later lines arrive live.
 
 /** The most lines kept for one container; `LogStreamInput.tail` is capped at the same number. */
@@ -23,6 +23,10 @@ const MAX_FEEDS = 200;
 const MAX_TARGETS = 100;
 /** Lines waiting for the next batch of one subscriber; more than this is counted as skipped. */
 const MAX_PENDING = LOG_LIMITS.MAX_LINES_PER_SEC;
+/** The longest the history of a container of another box is waited for once the box has answered, when lines keep coming. */
+const BOX_HISTORY_MS = 5000;
+/** A box under load takes longer for the first line than between two: this many times the silence that ends the history. */
+const BOX_FIRST_LINE_FACTOR = 3;
 
 interface Entry {
 	at: number;
@@ -83,6 +87,10 @@ export class Feed {
 	refs = 0;
 	ended = false;
 	primed = false;
+	/** Why there is no log of this container (a box that did not answer). */
+	problem: string | undefined;
+	/** A container of another box. */
+	remote = false;
 	stopTimer: NodeJS.Timeout | undefined;
 	stop: () => void = () => {};
 	private readonly primeWaiters: (() => void)[] = [];
@@ -128,7 +136,7 @@ export class Feed {
 }
 
 export interface LogHubOptions {
-	docker: DockerDriver;
+	docker: Pick<DockerDriver, "container" | "containers" | "logs" | "watch">;
 	/** How long a feed with no subscriber is kept (default 10 s). */
 	graceMs?: number;
 	/**
@@ -162,14 +170,10 @@ export class LogHub {
 		return this.feeds.size;
 	}
 
-	private key(id: string): string {
-		return id.slice(0, 12);
-	}
-
 	/** Takes a reference on the feed of a container, starting `docker logs --follow` when there is none. */
 	private acquire(id: string, name: string, service: string | null): Feed {
-		const key = this.key(id);
-		let feed = this.feeds.get(key);
+		// by the whole id: a second box knows the start of the ids here (the host names) and can list one that begins alike
+		let feed = this.feeds.get(id);
 		if (feed && !feed.ended) {
 			feed.refs += 1;
 			clearTimeout(feed.stopTimer);
@@ -180,9 +184,19 @@ export class LogHub {
 			throw new NeoError("CONFLICT", "There are too many log streams open");
 		feed = new Feed(id, name, service);
 		feed.refs = 1;
-		this.feeds.set(key, feed);
+		this.feeds.set(id, feed);
 		const started = feed;
 		const spawnedAt = this.clock();
+		// what a line does to the wait for the history
+		let onArrival = (at: number): void => {
+			// `docker logs --tail N --follow` prints the history first and in order. A line stamped after the
+			// process was started is live, so the history has been read: cut the snapshot here and not on the
+			// timer, which a loaded host overtakes (the history then reached the browser as live lines).
+			// (A line with no parsable timestamp is stamped with the current time by the driver, and a Docker host whose
+			// clock runs ahead of neo's cuts at its first history line: both only cut early, nothing is lost or doubled.)
+			if (at > spawnedAt) started.prime();
+		};
+		let waitsForBox = false;
 		try {
 			const handle = this.o.docker.logs(
 				[id],
@@ -194,51 +208,80 @@ export class LogHub {
 						stream: line.stream,
 						text: line.text,
 					});
-					// `docker logs --tail N --follow` prints the history first and in order. A line stamped after the
-					// process was started is live, so the history has been read: cut the snapshot here and not on the
-					// timer, which a loaded host overtakes (the history then reached the browser as live lines).
-					// (A line with no parsable timestamp is stamped with the current time by the driver, and a Docker host whose
-					// clock runs ahead of neo's cuts at its first history line: both only cut early, nothing is lost or doubled.)
-					if (line.at > spawnedAt) started.prime();
+					onArrival(line.at);
 				},
 			);
 			started.stop = handle.stop;
+			if (handle.started) {
+				// Another box: it first has to answer, and the wait for its history starts then. Its clock is not this one's,
+				// so the history is over when the lines stop coming for a while.
+				waitsForBox = true;
+				started.remote = true;
+				onArrival = () => {};
+				handle.started.then(
+					() => {
+						let quiet: NodeJS.Timeout | undefined;
+						const wait = (ms: number): void => {
+							clearTimeout(quiet);
+							quiet = setTimeout(() => started.prime(), ms);
+							quiet.unref?.();
+						};
+						onArrival = () => wait(this.primeMs);
+						wait(
+							started.ring.length > 0
+								? this.primeMs
+								: BOX_FIRST_LINE_FACTOR * this.primeMs,
+						);
+						setTimeout(() => started.prime(), BOX_HISTORY_MS).unref?.();
+					},
+					() => {},
+				);
+			}
 			handle.done.then(
 				() => this.finish(started),
-				() => this.finish(started),
+				(error: unknown) => {
+					if (handle.started && !started.primed && error instanceof NeoError)
+						started.problem = error.message;
+					this.finish(started);
+				},
 			);
 		} catch (error) {
 			this.finish(started);
 			this.o.onError?.(error);
 			return started;
 		}
-		const timer = setTimeout(() => started.prime(), this.primeMs);
-		timer.unref?.();
+		if (!waitsForBox) {
+			const timer = setTimeout(() => started.prime(), this.primeMs);
+			timer.unref?.();
+		}
 		return started;
 	}
 
 	private finish(feed: Feed): void {
 		feed.end();
 		clearTimeout(feed.stopTimer);
-		if (feed.refs === 0 && this.feeds.get(this.key(feed.id)) === feed)
-			this.feeds.delete(this.key(feed.id));
+		if (feed.refs === 0 && this.feeds.get(feed.id) === feed)
+			this.feeds.delete(feed.id);
 	}
 
 	private release(feed: Feed): void {
 		feed.refs -= 1;
 		if (feed.refs > 0) return;
 		if (feed.ended) {
-			if (this.feeds.get(this.key(feed.id)) === feed)
-				this.feeds.delete(this.key(feed.id));
+			if (this.feeds.get(feed.id) === feed) this.feeds.delete(feed.id);
 			return;
 		}
-		feed.stopTimer = setTimeout(() => {
+		const drop = (): void => {
 			if (feed.refs > 0) return;
 			feed.stop();
 			feed.end();
-			if (this.feeds.get(this.key(feed.id)) === feed)
-				this.feeds.delete(this.key(feed.id));
-		}, this.graceMs);
+			if (this.feeds.get(feed.id) === feed) this.feeds.delete(feed.id);
+		};
+		if (feed.remote) {
+			drop();
+			return;
+		}
+		feed.stopTimer = setTimeout(drop, this.graceMs);
 		feed.stopTimer.unref?.();
 	}
 
@@ -315,7 +358,7 @@ class Subscription {
 			for (const t of targets) {
 				if (this.closed) break;
 				const feed = this.h.acquire(t.id, t.name, t.service);
-				this.held.set(t.id.slice(0, 12), { feed, detach: () => {} });
+				this.held.set(t.id, { feed, detach: () => {} });
 				feeds.push({ feed, service: t.service });
 			}
 			if (this.input.stack) this.watchStack(this.input.stack);
@@ -329,7 +372,12 @@ class Subscription {
 						all.push(this.line(feed, service, e));
 			all.sort((a, b) => a.at - b.at || a.seq - b.seq);
 			this.snapshotSent = true;
-			this.emit({ kind: "snapshot", lines: all.slice(-this.input.tail) });
+			const problems = [...new Set(feeds.flatMap((f) => f.feed.problem ?? []))];
+			this.emit({
+				kind: "snapshot",
+				lines: all.slice(-this.input.tail),
+				...(problems.length > 0 ? { problems } : {}),
+			});
 			for (const { feed, service } of feeds) this.attach(feed, service);
 			// lines of a container that started while the snapshot was cut wait for their batch
 			if (this.pending.length > 0 || this.skipped > 0) this.schedule();
@@ -353,7 +401,7 @@ class Subscription {
 	}
 
 	private attach(feed: Feed, service: string | null): void {
-		const key = feed.id.slice(0, 12);
+		const key = feed.id;
 		const onLine = (e: Entry) => this.live(this.line(feed, service, e));
 		const onEnd = () => this.containerEnded(feed);
 		feed.listeners.add(onLine);
@@ -371,7 +419,7 @@ class Subscription {
 		if (this.closed) return;
 		this.flush();
 		this.emit({ kind: "ended", container: feed.id });
-		const key = feed.id.slice(0, 12);
+		const key = feed.id;
 		const held = this.held.get(key);
 		if (held?.feed === feed) {
 			held.detach();
@@ -457,7 +505,7 @@ class Subscription {
 				const list = await docker.containers({ project: stack, all: false });
 				for (const c of list) {
 					if (this.closed) return;
-					const key = c.id.slice(0, 12);
+					const key = c.id;
 					if (this.held.has(key)) continue;
 					if (this.held.size >= MAX_TARGETS) return;
 					const feed = this.h.acquire(c.id, c.name, c.service);

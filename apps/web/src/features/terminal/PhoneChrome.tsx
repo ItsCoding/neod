@@ -5,9 +5,10 @@ import { Button } from "@/components/ui/button";
 import { ViewToggle } from "@/features/claude-view/ViewToggle";
 import type { ViewChoice } from "@/features/claude-view/view-choice";
 import { onResume } from "@/features/native/resume";
+import { SessionAnswerTag } from "./AnswerTag";
 import { AttachButton } from "./AttachButton";
 import { SessionSwitcher } from "./SessionSwitcher";
-import { connection } from "./StatusBar";
+import { connection, tagTakesPlace } from "./StatusBar";
 import { dotKind, StateDot } from "./TabStrip";
 import type { TerminalSocket } from "./useTerminalSocket";
 import { VsCodeMenu } from "./VsCodeMenu";
@@ -39,7 +40,11 @@ export function PhoneHeader({
 	onAttach,
 	view,
 	onView,
+	unlisted,
+	session,
 }: {
+	/** The session on screen as its tag is to be read, as for `PhoneStatus`. */
+	session?: TerminalSession | null | undefined;
 	socket: TerminalSocket;
 	name: string;
 	sessionId: string;
@@ -62,10 +67,12 @@ export function PhoneHeader({
 	/** Chat or Terminal, for a session that runs Claude Code: the toggle shows only when both are given. */
 	view?: ViewChoice;
 	onView?: (view: ViewChoice) => void;
+	/** A tmux session neod stopped listing (`connection`). */
+	unlisted?: boolean;
 }) {
 	const [switching, setSwitching] = useState(false);
 	const current = sessions?.find((s) => s.id === sessionId);
-	const { text } = connection(socket);
+	const { tone, text } = connection(socket, unlisted);
 	return (
 		<div className="trm-ph">
 			{onBack ? (
@@ -88,7 +95,7 @@ export function PhoneHeader({
 				<StateDot kind={current ? dotKind(current, device) : "det"} />
 				<span className="trm-ph-n">
 					<b>{name}</b>
-					<small>{text}</small>
+					{tagTakesPlace(tone, session) ? null : <small>{text}</small>}
 				</span>
 				<Icon name="chevrons-up-down" size="sm" />
 			</button>
@@ -151,20 +158,28 @@ export function PhoneHeader({
 
 /** Connection, terminal size and text size, under the terminal on the phone. */
 export function PhoneStatus({
+	session,
 	socket,
 	size,
 	fontSize,
 	onFontSize,
+	unlisted,
 }: {
+	unlisted?: boolean;
+	/** For the tag of a target that is slow or does not answer. */
+	session?: TerminalSession | null | undefined;
 	socket: TerminalSocket;
 	size: { cols: number; rows: number };
 	fontSize: number;
 	onFontSize: (px: number) => void;
 }) {
-	const { tone, text } = connection(socket);
+	const { tone, text } = connection(socket, unlisted);
 	return (
 		<div className="trm-pstat">
-			<span className={`trm-conn is-${tone}`}>{text}</span>
+			{tagTakesPlace(tone, session) ? null : (
+				<span className={`trm-conn is-${tone}`}>{text}</span>
+			)}
+			<SessionAnswerTag session={session} />
 			<span className="trm-st-i mono">
 				{size.cols}×{size.rows}
 			</span>

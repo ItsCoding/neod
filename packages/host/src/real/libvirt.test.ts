@@ -62,14 +62,31 @@ function hostTable(arch: string, kvm: boolean): Record<string, Reply> {
 
 describe("capabilities", () => {
 	test("an amd64 host with KVM offers Windows 11 and secure boot", async () => {
-		const { exec } = scripted(hostTable("x86_64", true));
+		const { exec } = scripted({
+			...hostTable("x86_64", true),
+			domcapabilities: {
+				stdout:
+					"<domainCapabilities><os supported='yes'><loader supported='yes'/></os><devices><tpm supported='yes'/></devices></domainCapabilities>",
+			},
+		});
+		const sysRoot = await sysfs(
+			["br0", "virbr0", "docker0", "eth0"],
+			["br0", "virbr0", "docker0"],
+		);
+		await mkdir(join(sysRoot, "proc/net"), { recursive: true });
+		await writeFile(
+			join(sysRoot, "proc/net/route"),
+			"Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n" +
+				"br0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\n",
+		);
+		await writeFile(
+			join(sysRoot, "proc/net/arp"),
+			"IP address HW type Flags HW address Mask Device\n192.168.1.1 0x1 0x2 02:00:00:00:00:01 * br0\n",
+		);
 		const caps = await createRealVm({
 			exec,
 			tpmLiveSnapshots: true,
-			sysRoot: await sysfs(
-				["br0", "virbr0", "docker0", "eth0"],
-				["br0", "virbr0", "docker0"],
-			),
+			sysRoot,
 		}).capabilities();
 		expect(caps).toEqual({
 			arch: "x86_64",
@@ -83,6 +100,13 @@ describe("capabilities", () => {
 			presets: ["linux", "windows11", "other"],
 			secureBoot: true,
 			tpmLiveSnapshots: true,
+			host: {
+				// hostTable's capabilities XML names no processor
+				cpu: { vendor: null, model: null, features: [], models: [] },
+				uefi: true,
+				tpm: true,
+				gateway: { address: "192.168.1.1", mac: "02:00:00:00:00:01" },
+			},
 		});
 	});
 
@@ -349,5 +373,62 @@ describe("dumpXml and defineXml (4.3)", () => {
 		const made = DOMAIN.replace("<name>m</name>", "<name>fresh</name>");
 		expect(await vm.defineXml(made, "create")).toMatchObject({ name: "fresh" });
 		expect(defines).toHaveLength(2);
+	});
+});
+
+describe("retire (M-4: a start between the check and the undefine)", () => {
+	const UUID = "6b1f0c2e-3d5a-4f6b-9a0e-1c2d3e4f5a61";
+	const DOMAIN = `<domain type='kvm'><name>m</name><uuid>${UUID}</uuid><memory unit='KiB'>1048576</memory><vcpu>1</vcpu><os><type arch='x86_64' machine='q35'>hvm</type></os><devices/></domain>`;
+
+	/** A libvirt that knows machine `m`: stopped while defined; `startedAfterUndefine` makes it a running transient machine once undefined. */
+	function host(startedAfterUndefine: boolean) {
+		const log: string[] = [];
+		const defines: string[] = [];
+		let defined = true;
+		const exec: HostExec = async (_file, args, opts) => {
+			const key = args.slice(2).join(" ");
+			log.push(key);
+			const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
+			if (key === "domuuid --domain m" && defined) return ok(`${UUID}\n`);
+			if (key.startsWith("domstate --domain m --reason") && defined)
+				return ok("shut off (shutdown)\n");
+			if (key === "domstate --domain m")
+				return defined
+					? ok("shut off\n")
+					: startedAfterUndefine
+						? ok("running\n")
+						: { code: 1, stdout: "", stderr: "error: failed to get domain" };
+			if (key.startsWith("dumpxml --domain m")) return ok(DOMAIN);
+			if (key === "dominfo --domain m") return ok("Autostart:      disable\n");
+			if (key.startsWith("snapshot-list")) return ok("");
+			if (key === "undefine --domain m --keep-nvram --keep-tpm") {
+				defined = false;
+				return ok("Domain undefined\n");
+			}
+			if (key === "define --file /dev/stdin") {
+				defines.push(String(opts?.input));
+				defined = true;
+				return ok("Domain defined\n");
+			}
+			return { code: 1, stdout: "", stderr: `unscripted ${key}` };
+		};
+		return { exec, log, defines, isDefined: () => defined };
+	}
+
+	test("a machine that stays stopped is undefined and gives its definition back", async () => {
+		const h = host(false);
+		const vm = createRealVm({ exec: h.exec });
+		expect(await vm.retire("m")).toEqual({ xml: DOMAIN });
+		expect(h.isDefined()).toBe(false);
+		expect(h.defines).toEqual([]);
+	});
+
+	test("a machine that was started in between is defined again as it was, and the caller is told it was not taken over", async () => {
+		const h = host(true);
+		const vm = createRealVm({ exec: h.exec });
+		await expect(vm.retire("m")).rejects.toMatchObject({ code: "CONFLICT" });
+		// the machine that runs has its definition again: it is not left with none
+		expect(h.isDefined()).toBe(true);
+		expect(h.defines).toEqual([DOMAIN]);
 	});
 });

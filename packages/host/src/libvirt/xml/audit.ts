@@ -1,5 +1,6 @@
 import {
 	DiskTarget,
+	DomainName,
 	IsoName,
 	isNasPool,
 	MacAddress,
@@ -7,7 +8,7 @@ import {
 } from "@neo/shared";
 import { NEO_XMLNS, POOL_DIRS } from "../parse.js";
 import { type El, parseXml } from "./edit.js";
-import { FIRMWARE } from "./firmware.js";
+import { FIRMWARE, NVRAM_DIR } from "./firmware.js";
 
 // The domain XML of a backup comes from a share that other machines and accounts may be able to write, and libvirt
 // defines whatever it is given with neo's (root) connection. A restore as a new machine therefore accepts only a
@@ -38,6 +39,8 @@ export interface RestoreExpectation {
 	disks: Record<string, string>;
 	/** The NVRAM file of the machine, or null for a BIOS machine (which has no loader and no NVRAM). */
 	nvram: string | null;
+	/** The bridges a network adapter may be on; `br0` when left out (restores). The agent passes the bridges its own box has. */
+	bridges?: readonly string[];
 }
 
 const PLAIN: Rule = { plain: true };
@@ -83,6 +86,8 @@ const LOADERS: string[] = [
 const EMULATOR = /^\/usr\/(?:bin|libexec)\/qemu(?:-system-[a-z0-9_]+|-kvm)?$/;
 const DRIVE = /^(?:vd|sd|hd|nvme)[a-z0-9]{1,4}$/;
 const OWN_BRIDGE = "br0";
+/** What a bridge may be called (the pattern of the hardware spec); which ones are allowed is the expectation's list. */
+const BRIDGE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,14}$/;
 
 const mib: Record<string, number> = {
 	b: 1 / 1048576,
@@ -159,6 +164,14 @@ function diskRule(expect: RestoreExpectation, seen: Set<string>): Rule {
 					report(`the disk ${target} is not one of the backup's disks`);
 					return;
 				}
+				// Only the two formats whose files name no other file by themselves (a qcow2 header is looked at by the agent): a
+				// declared `vmdk` makes libvirt and QEMU open the extents the descriptor file names.
+				const drivers = kidsOf(disk, "driver");
+				if (
+					drivers.length !== 1 ||
+					!/^(?:qcow2|raw)$/.test(drivers[0]?.attrs.type ?? "")
+				)
+					report(`the disk ${target} is not a qcow2 or raw image`);
 				if (
 					disk.attrs.type !== "file" ||
 					!source ||
@@ -199,29 +212,35 @@ function diskRule(expect: RestoreExpectation, seen: Set<string>): Rule {
 	};
 }
 
-const interfaceRule: Rule = {
-	attrs: { type: /^(?:bridge|network)$/ },
-	kids: {
-		mac: { attrs: { address: /^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$/i } },
-		source: { attrs: { bridge: /^br0$/, network: /^default$/ } },
-		model: { attrs: { type: /^[a-z0-9]+$/ } },
-		boot: { attrs: { order: NUMBER } },
-		address: ADDRESS,
-		alias: ALIAS,
-		driver: LEAF,
-		link: LEAF,
-	},
-	extra(nic, report) {
-		const source = kidsOf(nic, "source")[0];
-		if (nic.attrs.type === "bridge" && source?.attrs.bridge !== OWN_BRIDGE)
-			report(`a network adapter is not on the ${OWN_BRIDGE} bridge`);
-		if (nic.attrs.type === "network" && source?.attrs.network !== "default")
-			report("a network adapter is not on the default network");
-		const mac = kidsOf(nic, "mac")[0]?.attrs.address ?? "";
-		if (!MacAddress.safeParse(mac).success)
-			report("a network adapter has no valid MAC address");
-	},
-};
+function interfaceRule(expect: RestoreExpectation): Rule {
+	return {
+		attrs: { type: /^(?:bridge|network)$/ },
+		kids: {
+			mac: { attrs: { address: /^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$/i } },
+			source: { attrs: { bridge: BRIDGE_NAME, network: /^default$/ } },
+			model: { attrs: { type: /^[a-z0-9]+$/ } },
+			boot: { attrs: { order: NUMBER } },
+			address: ADDRESS,
+			alias: ALIAS,
+			driver: LEAF,
+			link: LEAF,
+		},
+		extra(nic, report) {
+			const source = kidsOf(nic, "source")[0];
+			const bridges = expect.bridges ?? [OWN_BRIDGE];
+			if (
+				nic.attrs.type === "bridge" &&
+				!bridges.includes(source?.attrs.bridge ?? "")
+			)
+				report("a network adapter is not on a bridge of this box");
+			if (nic.attrs.type === "network" && source?.attrs.network !== "default")
+				report("a network adapter is not on the default network");
+			const mac = kidsOf(nic, "mac")[0]?.attrs.address ?? "";
+			if (!MacAddress.safeParse(mac).success)
+				report("a network adapter has no valid MAC address");
+		},
+	};
+}
 
 const channelRule: Rule = {
 	attrs: { type: /^(?:unix|qemu-vdagent)$/ },
@@ -273,7 +292,7 @@ function devicesRule(expect: RestoreExpectation, seen: Set<string>): Rule {
 					master: LEAF,
 				},
 			},
-			interface: interfaceRule,
+			interface: interfaceRule(expect),
 			channel: channelRule,
 			graphics: {
 				attrs: {
@@ -596,6 +615,65 @@ export function rawXmlProblem(xml: string): string | null {
 	return /<!(?:DOCTYPE|ENTITY)/i.test(xml) || /<\?(?!xml[\s?])/i.test(xml)
 		? "the definition has a DOCTYPE or a processing instruction"
 		: null;
+}
+
+/**
+ * The reasons a definition that arrives on a box's agent (`vm.definexml`, `vm.safety.revert`) may not be defined: the same
+ * allow-list as a restore (`auditRestoredDomain`), with an expectation built from the definition itself where it can only
+ * hold neo's own places: each hard disk is a volume of the `neo-vms` pool, the NVRAM file (UEFI) is the one under libvirt's
+ * NVRAM folder that carries the machine's name. Anything else (a disk path outside the pool, a `hostdev`, a `filesystem`,
+ * `qemu:commandline`, another loader) is not on the list and is reported. Empty when the definition is made of allowed parts.
+ */
+export function auditAgentDomain(
+	xml: string,
+	/** The LAN bridges of this box (its capabilities): an adapter may be on one of these and on no other. */
+	bridges: readonly string[] = [OWN_BRIDGE],
+): string[] {
+	const raw = rawXmlProblem(xml);
+	if (raw) return [raw];
+	let root: El;
+	try {
+		root = parseXml(xml);
+	} catch (error) {
+		if (error instanceof NeoError) return [error.message];
+		throw error;
+	}
+	const name = kidsOf(root, "name").map(textOf)[0] ?? "";
+	const uuid = kidsOf(root, "uuid").map(textOf)[0] ?? "";
+	const dir = `${POOL_DIRS["neo-vms"]}/`;
+	const disks: Record<string, string> = {};
+	for (const devices of kidsOf(root, "devices"))
+		for (const disk of kidsOf(devices, "disk")) {
+			if ((disk.attrs.device ?? "disk") !== "disk") continue;
+			const target = kidsOf(disk, "target")[0]?.attrs.dev ?? "";
+			const file = kidsOf(disk, "source")[0]?.attrs.file ?? "";
+			// What is not a volume of the pool is left out of the expectation, so the audit reports the disk.
+			if (
+				file.startsWith(dir) &&
+				IsoName.safeParse(file.slice(dir.length)).success
+			)
+				disks[target] = file;
+		}
+	let nvram: string | null = null;
+	for (const el of kidsOf(root, "os"))
+		for (const n of kidsOf(el, "nvram")) {
+			const text = textOf(n).trim();
+			if (
+				text === `${NVRAM_DIR}/${name}_VARS.qcow2` ||
+				text === `${NVRAM_DIR}/${name}_VARS.fd`
+			)
+				nvram = text;
+		}
+	const problems = auditRestoredDomain(xml, {
+		name,
+		uuid,
+		disks,
+		nvram,
+		bridges,
+	});
+	if (!DomainName.safeParse(name).success)
+		problems.push("the machine name is not allowed");
+	return problems;
 }
 
 /**

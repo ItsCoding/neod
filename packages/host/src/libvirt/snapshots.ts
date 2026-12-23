@@ -160,7 +160,11 @@ export function createSnapshots(
 	domains: Domains,
 	caps: { tpmLiveSnapshots: boolean },
 	timing: SnapshotTiming = DEFAULT_TIMING,
-	media?: { setCdrom: VmDriver["setCdrom"] },
+	/** `setCdrom` puts a library CD back after a revert; `volumes` tells whether a snapshot's memory file is there already. */
+	media?: {
+		setCdrom: VmDriver["setCdrom"];
+		volumes?: VmDriver["volumes"];
+	},
 	/** Where a notice for the machine's Logs tab goes (a CD that could not be put back). */
 	notify?: (event: Extract<VmEvent, { type: "notice" }>) => void,
 ): SnapshotMethods {
@@ -462,7 +466,7 @@ export function createSnapshots(
 			return out.filter((s): s is Snapshot => s !== null);
 		},
 
-		async createSnapshot(name, input) {
+		async createSnapshot(name, input, opts) {
 			const snapshot = snapshotName(input.snapshot);
 			const text = description(input.description);
 			const ref = await domainRef(virsh, name);
@@ -489,6 +493,8 @@ export function createSnapshots(
 				);
 			const running = data.state !== "stopped";
 			let how: string[] = [];
+			/** The files of the pool the snapshot makes (claimed before libvirt makes them). */
+			const made: string[] = [];
 			if (support.strategy === "external") {
 				await useFileDisks(name, ref, running);
 				// L9: every writable disk gets an overlay next to it, CDs and read-only disks none.
@@ -503,14 +509,18 @@ export function createSnapshots(
 				for (const disk of data.parsed.disks) {
 					if (disk.readonly)
 						specs.push("--diskspec", `${disk.target},snapshot=no`);
-					else
+					else {
+						const overlay = `${(disk.volume ?? "").replace(/\.[^.]*$/, "")}.${snapshot}.qcow2`;
+						made.push(overlay);
 						specs.push(
 							"--diskspec",
-							`${disk.target},snapshot=external,file=${dir}/${(disk.volume ?? "").replace(/\.[^.]*$/, "")}.${snapshot}.qcow2`,
+							`${disk.target},snapshot=external,file=${dir}/${overlay}`,
 						);
+					}
 				}
 				for (const cd of data.parsed.cdroms)
 					specs.push("--diskspec", `${cd.target},snapshot=no`);
+				if (withMemory) made.push(`${name}.${snapshot}.mem`);
 				how = withMemory
 					? [
 							"--memspec",
@@ -522,6 +532,16 @@ export function createSnapshots(
 							...(running && (await agentAnswers(ref)) ? ["--quiesce"] : []),
 							...specs,
 						];
+			}
+			if (made.length > 0) await opts?.claim?.(made);
+			// libvirt refuses an overlay file that is there already, but not a memory file: that one has to be new too (whoever wrote it)
+			const memory = made.find((file) => file.endsWith(".mem"));
+			if (memory && media?.volumes) {
+				if ((await media.volumes("neo-vms")).some((v) => v.name === memory))
+					throw new NeoError(
+						"CONFLICT",
+						`The file ${memory} is already there; remove it before this snapshot is taken`,
+					);
 			}
 			const ejected =
 				support.strategy === "external"

@@ -22,7 +22,8 @@ export interface SpecExtras {
 		tpm: boolean;
 		/** The source's NVRAM file, used as the template of the new one so boot entries carry over. */
 		nvramTemplate?: string;
-		disks: { target: string; bus: DiskBus }[];
+		/** `format` is what the source's definition says (the copy keeps it); qcow2 when not given. */
+		disks: { target: string; bus: DiskBus; format?: "qcow2" | "raw" }[];
 		volumes: string[];
 	};
 }
@@ -48,6 +49,12 @@ function nextDrive(prefix: "vd" | "sd", used: Set<string>): string {
 	}
 	return invalid("This machine has no free drive slot left");
 }
+
+/** Whether a machine made with this preset (not a clone) boots with BIOS: then it has no UEFI variables file. */
+export const presetIsBios = (
+	preset: CreateMachineInput["preset"],
+	caps: Pick<VmCapabilities, "arch">,
+): boolean => preset === "other" && caps.arch === "x86_64";
 
 /**
  * The machine a create request describes. Pure: the host's abilities (`caps`), the clock and the new uuid come in as
@@ -77,8 +84,6 @@ export function specFor(
 		invalid("A clone needs to know its source machine");
 
 	const windows = input.preset === "windows11";
-	const x86 = caps.arch === "x86_64";
-
 	let firmware: DomainSpec["firmware"];
 	let tpm: boolean;
 	if (clone) {
@@ -98,10 +103,9 @@ export function specFor(
 		firmware = { kind: "uefi", secureBoot: true };
 	} else {
 		tpm = false;
-		firmware =
-			input.preset === "other" && x86
-				? { kind: "bios" }
-				: { kind: "uefi", secureBoot: false };
+		firmware = presetIsBios(input.preset, caps)
+			? { kind: "bios" }
+			: { kind: "uefi", secureBoot: false };
 	}
 
 	// Drives: the disk(s) first, then CD drives after them (`sda` for a virtio disk, `sdb` after a SATA one).
@@ -114,7 +118,7 @@ export function specFor(
 					bus: d.bus,
 					pool: "neo-vms" as const,
 					volume: clone.volumes[i] as string,
-					format: "qcow2" as const,
+					format: d.format ?? "qcow2",
 				};
 			})
 		: [

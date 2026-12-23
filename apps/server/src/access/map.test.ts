@@ -151,6 +151,10 @@ describe("appOfProcedure", () => {
 			["boxes.addStart", "settings"],
 			["boxes.remove", "settings"],
 			["boxes.reboot", "settings"],
+			["hwcheck.prepare", "settings"],
+			["hwcheck.start", "settings"],
+			["hwcheck.cancel", "settings"],
+			["hwcheck.smartRead", "settings"],
 			["lan.setPosition", "network"],
 			["attention.list", "activity"],
 			["network.status", "publishing"],
@@ -274,6 +278,27 @@ describe("appOfProcedure", () => {
 		).toBe("shells");
 		expect(
 			appOfProcedure("terminal.sessions.create", { target: "box-0a1b2c3d0" }),
+		).toBe("shells");
+	});
+
+	test("saved ssh servers are the shells app: the lists view, everything else changes; a `srv-*` session too", () => {
+		for (const name of ["list", "get", "publicKey"]) {
+			expect(appOfProcedure(`sshServers.${name}`)).toBe("shells");
+			expect(kindOfProcedure(`sshServers.${name}`, "query")).toBe("view");
+		}
+		for (const name of ["add", "installKey", "setPassword", "test"]) {
+			expect(appOfProcedure(`sshServers.${name}`)).toBe("shells");
+			expect(kindOfProcedure(`sshServers.${name}`, "mutation")).toBe("change");
+		}
+		expect(
+			appOfProcedure("terminal.sessions.create", { target: "srv-0a1b2c3d" }),
+		).toBe("shells");
+		expect(
+			appOfProcedure(
+				"terminal.history",
+				{ id: "s" },
+				{ targetOf: () => "srv-0a1b2c3d" },
+			),
 		).toBe("shells");
 	});
 

@@ -39,11 +39,15 @@ export interface UpdatesOptions {
 	/** Preboot encryption: the reboot guard and the note of the reboot dialog (preboot-host/guard.ts). */
 	rebootGuard?: () => Promise<string | null>;
 	rebootNotes?: () => Promise<string[]>;
+	/** A reason no package may be upgraded now (a hardware check runs on this box), or null. */
+	startBlocked?: () => string | null;
 }
 
 export function createUpdates(o: UpdatesOptions): UpdatesServices {
 	const impact = async (): Promise<RebootImpact> => ({
 		machines: (o.machines?.list() ?? [])
+			// a reboot of this server does not touch the machines of another box
+			.filter((m) => (m.box ?? "local") === "local")
 			.filter((m) => m.state === "running" || m.state === "paused")
 			.map((m) => m.name)
 			.sort(),
@@ -60,6 +64,7 @@ export function createUpdates(o: UpdatesOptions): UpdatesServices {
 		...(o.rebootGuard ? { rebootGuard: o.rebootGuard } : {}),
 		...(o.rebootNotes ? { rebootNotes: o.rebootNotes } : {}),
 		...(o.onHostUpgraded ? { onUpgraded: o.onHostUpgraded } : {}),
+		...(o.startBlocked ? { startBlocked: o.startBlocked } : {}),
 		...(hasMockApt(o.helper) ? { files: mockFiles(o.helper.apt) } : {}),
 	});
 	return { apt };

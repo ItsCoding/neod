@@ -80,6 +80,8 @@ describe.skipIf(skipRealHost)("worker install", () => {
 				"--allow-tcg",
 				"--skip-bridge",
 				"--no-tailscale",
+				// Docker on a box is worker-docker.test.ts
+				"--no-docker",
 				...flags,
 			],
 			{ timeoutMs: 1_800_000 },

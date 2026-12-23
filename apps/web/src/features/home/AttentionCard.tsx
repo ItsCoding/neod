@@ -13,15 +13,18 @@ export const attentionKey = ["attention", "list"] as const;
  * What needs the owner (`attention.list`, kept current by `attention.watch`). Only asked when a feature that produces
  * items is on: machines, or the Assistant (a run that waits, failed or finished unseen).
  */
-export function useAttention(): AttentionItem[] {
-	return useAttentionState().items;
+export function useAttention(options?: {
+	/** Off where the page has nothing to show of it (the Machines app without a second box). */
+	enabled?: boolean;
+}): AttentionItem[] {
+	return useAttentionState(options).items;
 }
 
 /**
  * Same as `useAttention`, and says whether the list has not been read yet (`pending`), so a page does not call the host healthy
  * before it knows. Nothing is pending when no feature produces items.
  */
-export function useAttentionState(): {
+export function useAttentionState(options?: { enabled?: boolean }): {
 	items: AttentionItem[];
 	pending: boolean;
 	/** The list could not be read and none is known: the page must not call the host healthy. */
@@ -30,8 +33,9 @@ export function useAttentionState(): {
 	const queryClient = useQueryClient();
 	const features = useFeatureIds().data;
 	const enabled =
-		features?.includes("machines") === true ||
-		features?.includes("assistant") === true;
+		options?.enabled !== false &&
+		(features?.includes("machines") === true ||
+			features?.includes("assistant") === true);
 	const query = useQuery({
 		queryKey: attentionKey,
 		queryFn: () => trpcClient.attention.list.query(),

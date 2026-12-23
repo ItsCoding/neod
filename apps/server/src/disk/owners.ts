@@ -29,6 +29,8 @@ export interface Owner {
 	rw?: boolean;
 	/** A stack that was never deployed: the folder is in its compose file, nothing uses it yet. */
 	planned?: boolean;
+	/** The disk of the original of a machine that was moved to another box: kept, held by no definition, deleted only by the owner. */
+	keptOriginal?: boolean;
 	/** The page of the app that owns it. */
 	link: string;
 }
@@ -233,6 +235,11 @@ export interface OwnerDeps {
 	/** `/srv/stacks`: where neo keeps the folders of its own stacks. */
 	stacksRoot: string;
 	vm?: Pick<VmDriver, "list" | "dumpXml" | "pools">;
+	/** The kept originals of moved machines on this server: the disk files they hold (pool, volume), by machine name. */
+	originals?: () => {
+		name: string;
+		volumes: { pool: string; volume: string }[];
+	}[];
 	neo: {
 		/** `/var/lib/neo`. */
 		dataDir: string;
@@ -373,7 +380,10 @@ export async function collectOwnerSources(
 	if (deps.vm) {
 		let names: string[] = [];
 		try {
-			names = (await deps.vm.list()).map((m) => m.name);
+			// The disks of this server: a machine on another box has its files there.
+			names = (await deps.vm.list())
+				.filter((m) => (m.box ?? "local") === "local")
+				.map((m) => m.name);
 		} catch {
 			deps.onError("the machines");
 		}
@@ -387,7 +397,8 @@ export async function collectOwnerSources(
 			}
 		}
 		try {
-			for (const pool of await deps.vm.pools())
+			const pools = await deps.vm.pools();
+			for (const pool of pools)
 				entries.push({
 					path: pool.path,
 					owner: owner({
@@ -396,6 +407,20 @@ export async function collectOwnerSources(
 						link: OWNER_LINKS.machines,
 					}),
 				});
+			for (const original of deps.originals?.() ?? [])
+				for (const v of original.volumes) {
+					const dir = pools.find((p) => p.name === v.pool)?.path;
+					if (dir)
+						entries.push({
+							path: posix.join(dir, v.volume),
+							owner: owner({
+								kind: "machine",
+								machine: original.name,
+								keptOriginal: true,
+								link: OWNER_LINKS.machine(original.name),
+							}),
+						});
+				}
 		} catch {
 			deps.onError("the machine pools");
 		}

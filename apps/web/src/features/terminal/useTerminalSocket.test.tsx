@@ -107,6 +107,77 @@ describe("connecting", () => {
 	});
 });
 
+describe("waiting for another sign-in", () => {
+	it("does not count the wait as a session that does not answer", () => {
+		const { socket, result } = setup();
+		act(() => {
+			socket().open();
+			socket().serverSend({ t: "waiting", on: true });
+		});
+		act(() => vi.advanceTimersByTime(60_000));
+		expect(result.current.state).toBe("connecting");
+		expect(result.current.waiting).toBe(true);
+		expect(FakeWebSocket.instances).toHaveLength(1);
+		// after the wait the sign-in has the usual 15 seconds
+		act(() => socket().serverSend({ t: "waiting", on: false }));
+		expect(result.current.waiting).toBe(false);
+		act(() => vi.advanceTimersByTime(14_000));
+		expect(result.current.state).toBe("connecting");
+		act(() => vi.advanceTimersByTime(1_500));
+		expect(result.current.state).toBe("unreachable");
+	});
+
+	it("has a limit of its own, says what it knows and offers another try", () => {
+		const { socket, result } = setup();
+		act(() => {
+			socket().open();
+			socket().serverSend({ t: "waiting", on: true });
+		});
+		// a connection that died meanwhile says nothing: no pings are sent before the hello
+		act(() => vi.advanceTimersByTime(119_000));
+		expect(result.current.state).toBe("connecting");
+		act(() => vi.advanceTimersByTime(1_500));
+		expect(result.current.state).toBe("unreachable");
+		expect(result.current.reason).toBe(
+			"This tab waited 2 minutes for another sign-in to this server and heard nothing more. The session may still be running.",
+		);
+		expect(socket().closedWith).toBe(1000);
+		act(() => result.current.retry());
+		expect(result.current.state).toBe("connecting");
+		expect(result.current.waiting).toBe(false);
+		expect(FakeWebSocket.instances).toHaveLength(2);
+	});
+
+	it("is over with the hello", () => {
+		const { socket, result } = setup();
+		act(() => {
+			socket().open();
+			socket().serverSend({ t: "waiting", on: true });
+		});
+		act(() => socket().serverSend(hello("controller")));
+		expect(result.current.state).toBe("live");
+		expect(result.current.waiting).toBe(false);
+	});
+
+	it("is over when the tab gives up, and when the socket closes", () => {
+		const { socket, result } = setup();
+		const waitOnce = () =>
+			act(() => {
+				socket().open();
+				socket().serverSend({ t: "waiting", on: true });
+			});
+		waitOnce();
+		act(() => vi.advanceTimersByTime(121_000));
+		expect(result.current.state).toBe("unreachable");
+		expect(result.current.waiting).toBe(false);
+		act(() => result.current.retry());
+		waitOnce();
+		act(() => socket().serverClose(1006));
+		expect(result.current.state).toBe("reconnecting");
+		expect(result.current.waiting).toBe(false);
+	});
+});
+
 describe("input and output", () => {
 	it("sends keystrokes as binary frames", () => {
 		const { socket, result } = setup();

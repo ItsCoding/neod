@@ -121,15 +121,61 @@ describe("AgentControlOut", () => {
 
 describe("AGENT_OPS", () => {
 	test("lists the operations of this milestone, core ones marked", () => {
-		expect(Object.keys(AGENT_OPS).sort()).toEqual([
+		// the operations of the first phase; the vm.* ones (phase 2) are in box-vm.ts, the docker.*, stack.* and job.* ones
+		// (phase 3) below
+		expect(
+			Object.keys(AGENT_OPS)
+				.filter((op) => !op.startsWith("vm.") && !op.startsWith("docker."))
+				.sort(),
+		).toEqual([
 			"box.info",
 			"box.ping",
 			"helper.call",
+			"job.cancel",
+			"job.forget",
+			"job.list",
+			"job.log",
+			"job.status",
+			"net.sink",
+			"net.source",
 			"release.apply",
 			"release.put",
 			"release.rollback",
 			"release.status",
+			"stack.apply.start",
+			"stack.check",
 			"terminal.info",
+		]);
+		// a unit that runs while this server is updated is still followed and cancelled; an older box takes no new stack
+		for (const op of Object.keys(AGENT_OPS))
+			if (op.startsWith("job.")) expect(isCoreOp(op), op).toBe(true);
+			else if (op.startsWith("stack.")) expect(isCoreOp(op), op).toBe(false);
+		for (const op of Object.keys(AGENT_OPS))
+			if (op.startsWith("vm.") || op.startsWith("docker."))
+				expect(isCoreOp(op)).toBe(false);
+		// a fixed list: nothing runs a spec, builds an image, or creates a volume or a network on a box
+		expect(
+			Object.keys(AGENT_OPS)
+				.filter((op) => op.startsWith("docker."))
+				.sort(),
+		).toEqual([
+			"docker.container",
+			"docker.container.action",
+			"docker.containers",
+			"docker.disk",
+			"docker.exec",
+			"docker.image.prune",
+			"docker.image.pull",
+			"docker.image.remove",
+			"docker.images",
+			"docker.info",
+			"docker.logs",
+			"docker.networks",
+			"docker.shell",
+			"docker.stats",
+			"docker.volume.remove",
+			"docker.volume.sizes",
+			"docker.volumes",
 		]);
 		expect(isCoreOp("box.info")).toBe(true);
 		expect(isCoreOp("box.ping")).toBe(true);
@@ -137,12 +183,20 @@ describe("AGENT_OPS", () => {
 		expect(isCoreOp("no.such")).toBe(false);
 	});
 
-	test("the helper allow-list names reboot, switch off and release", () => {
+	test("the helper allow-list names reboot, switch off, release, the terminal switch and the hardware check", () => {
 		expect(AGENT_HELPER_OPS).toEqual([
 			"system.reboot",
 			"system.poweroff",
 			"box.release",
 			"box.terminal.set",
+			"vm.firmware.read",
+			"vm.firmware.write",
+			"qemu.log.tail",
+			"qemu-img.info",
+			"hwcheck.start",
+			"hwcheck.status",
+			"hwcheck.cancel",
+			"smart.read",
 		]);
 	});
 
@@ -165,6 +219,27 @@ describe("AGENT_OPS", () => {
 		expect(BoxInfo.safeParse({ ...info, mac: "nope" }).success).toBe(false);
 		expect(BoxInfo.safeParse({ ...info, threads: 0 }).success).toBe(false);
 		expect(BoxInfo.safeParse({ ...info, secret: "x" }).success).toBe(false);
+		// a box of an older release does not send the field
+		expect(BoxInfo.parse(info).docker).toBeNull();
+		const docker = { version: "28.5.1", compose: "2.40.3-desktop.1" };
+		expect(BoxInfo.parse({ ...info, docker }).docker).toEqual(docker);
+		expect(BoxInfo.parse({ ...info, docker: null }).docker).toBeNull();
+		// a box whose owner left Docker out says so
+		expect(BoxInfo.parse({ ...info, docker: "off" }).docker).toBe("off");
+		expect(BoxInfo.safeParse({ ...info, docker: "on" }).success).toBe(false);
+		for (const bad of [
+			{ version: "28.5.1" },
+			{ ...docker, extra: "x" },
+			{ ...docker, version: "" },
+			{ ...docker, version: `1${"0".repeat(64)}` },
+			{ ...docker, compose: "2.40<script>" },
+			{ ...docker, compose: "2.40\nmore" },
+			"28.5.1",
+		])
+			expect(
+				BoxInfo.safeParse({ ...info, docker: bad }).success,
+				JSON.stringify(bad),
+			).toBe(false);
 	});
 });
 

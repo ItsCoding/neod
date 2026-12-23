@@ -15,6 +15,7 @@ import { Segmented } from "@/components/ui/segmented";
 import { useToast } from "@/components/ui/toast";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { formatWhen, terminalHref } from "@/features/docker/format";
+import { waitsForApproval } from "@/features/docker/JobLog";
 import {
 	revisionsKey,
 	stackDetailKey,
@@ -80,7 +81,12 @@ function SourceBar({ stack }: { stack: StackDetail }) {
 		],
 		onDone: (job) => {
 			setPullJob(null);
-			if (job.state === "succeeded")
+			if (waitsForApproval(job))
+				toast(`${stack.name} waits for your approval`, {
+					kind: "info",
+					sub: "neod did not start the new commit. Review and deploy it on this page.",
+				});
+			else if (job.state === "succeeded")
 				toast(`${stack.name} pulled the latest from git`, { kind: "success" });
 			else
 				toast.error(

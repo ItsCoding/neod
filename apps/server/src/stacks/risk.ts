@@ -1186,6 +1186,46 @@ export const riskKey = (f: {
 	detail: string;
 }): string => `${f.code}|${f.service}|${f.detail}`;
 
+/** Stands in a key for the stack's own folder: a new file is checked in a private one, and the two must compare. */
+const STACK_FOLDER = "(stack folder)";
+
+/** The keys with the stack's own folder `dir` written as that word, wherever a path in them is or lies below it. */
+export function inStackFolder(keys: string[], dir: string): string[] {
+	// as Docker resolves it, and as it is written
+	const spellings = [realPath(dir), dir];
+	return keys.map((key) =>
+		spellings.reduce(
+			(out, folder) =>
+				out
+					.split(folder)
+					.reduce(
+						(head, tail) =>
+							head + (/^($|[/>:,"])/.test(tail) ? STACK_FOLDER : folder) + tail,
+					),
+			key,
+		),
+	);
+}
+
+/**
+ * The flags that the ticks of the wizard's Review step do not cover. A tick is for a code, and counts only on a flag
+ * that was shown with it (`shown`: the keys of the new file's compose check).
+ */
+export function unreviewed(
+	keys: string[],
+	shown: string[],
+	ticked: RiskCode[],
+	dir: string,
+): string[] {
+	const seen = new Set(shown);
+	const own = inStackFolder(keys, dir);
+	return keys.filter(
+		(key, i) =>
+			!ticked.includes(key.split("|")[0] as RiskCode) ||
+			!seen.has(own[i] as string),
+	);
+}
+
 const truthy = (v: unknown): boolean =>
 	v !== undefined &&
 	v !== null &&

@@ -69,6 +69,8 @@ export type RestoreDraft = {
 	/** Over the machine: keep the old disks as a safety copy. On by default. */
 	keepOld: boolean;
 	pool: string | null;
+	/** A new machine: the box it is made on; null until the owner chose one (then `shownBox` says which, and that one is sent). */
+	box: string | null;
 	confirm: string;
 	/** A stack restored in place from a backup taken while it ran: load its database dumps after the files (B5). */
 	loadDumps: boolean;
@@ -93,6 +95,7 @@ export function initialDraft(
 		firmware: true,
 		keepOld: true,
 		pool: null,
+		box: null,
 		confirm: "",
 		loadDumps: true,
 	};
@@ -127,12 +130,47 @@ export const dumpsAfterFiles = (
 ): string[] => (draft.loadDumps ? dumpsOffered(item, draft, point) : []);
 
 export type MachineFacts = {
+	id: string;
+	/** The box the machine is on now ("local" is this server). */
+	box: string;
 	state: string;
 	snapshotCount: number;
 	tpm: boolean;
 	firmware: string;
 	name: string;
+	/** The server's word that a move keeps an original of this machine. */
+	keptOriginal?: boolean;
 };
+
+/**
+ * The box a new machine is made on: the one the owner chose, else the box the machine of the backup is on, else this server. It is what
+ * the sheet shows and what it sends, so that a box that goes away meanwhile is refused and never swapped for another one.
+ */
+export function shownBox(
+	chosen: string | null,
+	machine: Pick<MachineFacts, "box"> | undefined,
+	boxes: readonly { id: string }[],
+): string {
+	const id = chosen ?? machine?.box ?? "local";
+	// a box that is not in the list (removed meanwhile) cannot be shown; with no list there is nothing to choose from
+	return boxes.length === 0 || boxes.some((b) => b.id === id) ? id : "local";
+}
+
+/** " on <box>" for the result of a restored machine, or nothing with one box only. */
+export function madeOn(
+	id: string,
+	machine: Pick<MachineFacts, "box"> | undefined,
+	boxes: readonly { id: string; name: string }[],
+): string {
+	if (
+		id === "local" &&
+		boxes.length === 0 &&
+		(machine?.box ?? "local") === "local"
+	)
+		return "";
+	if (id === "local") return " on this server";
+	return ` on ${boxes.find((b) => b.id === id)?.name ?? "the other box"}`;
+}
 
 /** Why a restore over the machine is not offered, or null when it is. */
 export function overBlocker(machine: MachineFacts | undefined): string | null {
@@ -783,6 +821,7 @@ export function buildRequest(
 					? {
 							vm: "new",
 							name: draft.name,
+							...(draft.box ? { box: draft.box as never } : {}),
 							start: draft.start,
 							firmware,
 							...pool,

@@ -1,5 +1,10 @@
 import type { ResolvedTerminalTarget, TerminalTargetResolver } from "@neo/host";
-import { BoxId, NeoError, type TerminalTarget } from "@neo/shared";
+import {
+	BoxId,
+	isServerTarget,
+	NeoError,
+	type TerminalTarget,
+} from "@neo/shared";
 import type { SecretStore } from "../secrets/store.js";
 import { terminalKeyName } from "./keys.js";
 import type { BoxService } from "./service.js";
@@ -82,19 +87,34 @@ export class BoxTerminalTargets implements TerminalTargetResolver {
 	}
 }
 
+/** What the resolver needs of the saved ssh servers (`ssh-servers/targets.ts`). */
+export type ServerPartOfResolvers = TerminalTargetResolver & {
+	has(target: string): boolean;
+};
+
 /**
- * The boxes and the machines (VMs) behind one resolver. A target that is a box id goes to the boxes; every other name is a machine.
- * Either part may be missing (no machines with the feature off, no boxes with the settings off).
+ * The boxes, the saved ssh servers and the machines (VMs) behind one resolver. A target that is a box id goes to the boxes, a
+ * server id to the servers; every other name is a machine, and so is an id that no box or server has. Each part may be missing
+ * (no machines with the feature off, no boxes with the settings off).
  */
 export class TerminalResolvers implements TerminalTargetResolver {
 	constructor(
 		private readonly machines: TerminalTargetResolver | undefined,
 		private readonly boxes: BoxTerminalTargets | undefined,
+		private readonly servers?: ServerPartOfResolvers,
 	) {}
+
+	#serverOf(target: string): ServerPartOfResolvers | undefined {
+		return isServerTarget(target) && this.servers?.has(target)
+			? this.servers
+			: undefined;
+	}
 
 	resolve(target: string): Promise<ResolvedTerminalTarget> {
 		if (this.boxes && BoxId.safeParse(target).success && this.boxes.has(target))
 			return this.boxes.resolve(target);
+		const server = this.#serverOf(target);
+		if (server) return server.resolve(target);
 		if (this.machines) return this.machines.resolve(target);
 		return Promise.reject(
 			new NeoError("NOT_FOUND", `No terminal for ${target}`),
@@ -105,10 +125,13 @@ export class TerminalResolvers implements TerminalTargetResolver {
 		return [
 			...((await this.machines?.targets()) ?? []),
 			...((await this.boxes?.targets()) ?? []),
+			...((await this.servers?.targets()) ?? []),
 		];
 	}
 
 	tmuxMissing(target: string): void {
-		this.machines?.tmuxMissing?.(target);
+		const server = this.#serverOf(target);
+		if (server) server.tmuxMissing?.(target);
+		else this.machines?.tmuxMissing?.(target);
 	}
 }

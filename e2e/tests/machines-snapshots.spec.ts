@@ -47,14 +47,25 @@ test("snapshot take, roll back with safety, delete", async ({
 
 	// Delete
 	await deleteFirst.click();
-	await page
-		.getByRole("dialog", { name: /Delete snapshot/ })
-		.getByRole("button", { name: "Delete snapshot" })
-		.click();
+	dialog = page.getByRole("dialog", { name: /Delete snapshot/ });
+	await dialog.getByRole("button", { name: "Delete snapshot" }).click();
+	// The dialog closes once the delete is done. While it is open the list behind it has no roles, so it counts as empty.
+	await expect(dialog).toHaveCount(0);
 	await expect(deleteFirst).toHaveCount(0);
 	await expect(
 		frame.getByRole("button", {
 			name: /^Delete snapshot before-rollback-\d{4}$/,
 		}),
 	).toBeVisible();
+
+	// The toast of that delete is still up: the next dialog's button is free all the same (a phone has both at the bottom).
+	// The click's short limit is the check: it ends before the toast would have gone.
+	await expect(page.getByText("Snapshot e2e-first deleted")).toBeVisible();
+	await frame
+		.getByRole("button", { name: /^Delete snapshot before-rollback-\d{4}$/ })
+		.click();
+	await dialog
+		.getByRole("button", { name: "Delete snapshot" })
+		.click({ timeout: 2_000 });
+	await expect(dialog).toHaveCount(0);
 });

@@ -18,6 +18,8 @@ const VERSION_FORMS: readonly [ReleaseChannelName, RegExp][] = [
 	["local", new RegExp(`^${CORE}-local\\.[1-9][0-9]{13}\\.${SHORT_SHA}$`)],
 ];
 export const MAX_VERSION_CHARS = 80;
+/** What the installer accepts for `VERSION` (stage 10): `<package version>-<short sha>`, maybe `-dirty`. */
+export const RELEASE_VERSION_SHAPE = /^[0-9A-Za-z][0-9A-Za-z._-]{0,79}$/;
 export const PLAIN_VERSION = new RegExp(`^${CORE}$`);
 
 /** The channel a version belongs to by its form, or null when it has none of the four forms. */

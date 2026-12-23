@@ -159,7 +159,7 @@ describe("helper protocol", () => {
 		expect(r.calls).toEqual([]);
 	});
 
-	test("the allow-list is exactly these operations (reads, the mount units of 4.2a, the Notes bind, the firmware state of 4.3 and neod's self-update)", () => {
+	test("the allow-list is exactly these operations (reads, the mount units of 4.2a, the Notes bind, the firmware state of 4.3, neod's self-update and the hardware check)", () => {
 		expect(Object.keys(HELPER_OPS).sort()).toEqual([
 			"apt.check",
 			"apt.log",
@@ -181,6 +181,9 @@ describe("helper protocol", () => {
 			"drive.partition",
 			"drive.unmount",
 			"helper.ping",
+			"hwcheck.cancel",
+			"hwcheck.start",
+			"hwcheck.status",
 			"mount.list",
 			"mount.remove",
 			"mount.start",
@@ -198,9 +201,13 @@ describe("helper protocol", () => {
 			"preboot.attempts",
 			"preboot.refresh",
 			"preboot.status",
+			"proc.files",
+			"proc.sample",
+			"proc.sockets",
 			"proc.top",
 			"qemu-img.info",
 			"qemu.log.tail",
+			"smart.read",
 			"statelock.lockout.check",
 			"statelock.tls.sync",
 			"system-move.erase-old",
@@ -494,6 +501,26 @@ describe("redaction of arguments in the journal", () => {
 		expect(r.audit[0]).not.toContain("vm-secret");
 	});
 
+	test("the UEFI and TPM state a stage carries never reaches the journal, not even its first bytes (fix round 3)", async () => {
+		const r = await rig({ handler: async () => ({ ok: true }) });
+		const nvram = Buffer.from("NVRAMSECRETNVRAMSECRET").toString("base64");
+		const tpm = Buffer.from("TPMSECRETTPMSECRET").toString("base64");
+		await ask(
+			r.socket,
+			req("vm.firmware.write", {
+				name: "w",
+				uuid: "0c6f3a52-9d41-4a4e-8d57-3f6e7b1c2a10",
+				step: "stage",
+				nvram,
+				tpm: [{ name: "tpm2-00.permall", data: tpm }],
+			}),
+		);
+		expect(r.audit).toHaveLength(1);
+		expect(r.audit[0]).toContain("vm.firmware.write");
+		for (const secret of [nvram, tpm])
+			expect(r.audit[0]).not.toContain(secret.slice(0, 8));
+	});
+
 	test("also when the operation fails and when the arguments are refused", async () => {
 		const r = await rig({
 			policy: { redactArgs: hide },
@@ -572,6 +599,43 @@ describe("sanitise", () => {
 });
 
 describe("the journal of a periodic read", () => {
+	test("the process overview's look writes no journal line when it works (it runs every 10 s), a refused one does", async () => {
+		const r = await rig({
+			handler: async () => ({
+				sampledAt: 1,
+				monotonicMs: 1,
+				cpuCount: 1,
+				memTotalBytes: 1,
+				totalProcesses: 0,
+				truncated: false,
+				processes: [],
+				details: [],
+			}),
+		});
+		expect(
+			answer(await ask(r.socket, req("proc.sample", { describe: [] }))),
+		).toMatchObject({ ok: true });
+		expect(r.audit).toEqual([]);
+		await ask(r.socket, req("proc.sample", { describe: [-1] }));
+		expect(r.audit).toHaveLength(1);
+		expect(r.audit[0]).toMatch(/op=proc\.sample .*ok=false code=INVALID/);
+	});
+
+	test("the look at the sockets writes no journal line when it works, and no socket number when it is refused", async () => {
+		const r = await rig({
+			handler: async () => ({ found: [], truncated: false }),
+		});
+		expect(
+			answer(await ask(r.socket, req("proc.sockets", { inodes: [81234] }))),
+		).toMatchObject({ ok: true });
+		expect(r.audit).toEqual([]);
+		await ask(r.socket, req("proc.sockets", { inodes: [81234, -1] }));
+		expect(r.audit).toHaveLength(1);
+		expect(r.audit[0]).toMatch(/op=proc\.sockets .*ok=false code=INVALID/);
+		expect(r.audit[0]).toContain('args={"inodes":2}');
+		expect(r.audit[0]).not.toContain("81234");
+	});
+
 	test("a successful power.read writes no journal line (it runs every round), a failing one and a refused one do", async () => {
 		const state = { fail: false };
 		const r = await rig({

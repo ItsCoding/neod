@@ -88,8 +88,32 @@ export function NewStackWizard() {
 			: null,
 	);
 	const patch = useCallback(
-		(p: Partial<WizardState>) => setS((prev) => ({ ...prev, ...p })),
+		(p: Partial<WizardState>) =>
+			setS((prev) => {
+				// a tick is for the file that was on screen: another file starts without any
+				const other =
+					(p.text !== undefined && p.text !== prev.text) ||
+					(p.src !== undefined && p.src !== prev.src);
+				return { ...prev, ...p, ...(other ? { acknowledged: [] } : {}) };
+			}),
 		[],
+	);
+	// The deploy key of this setup lives as long as the setup: given up when the wizard is closed or left (every way out
+	// unmounts it), or when a new key replaces it. A reload leaves it to the server, which deletes drafts older than a day
+	// (looked at every hour). After a create that used the key there is nothing left to drop.
+	const keyedDrafts = useRef(new Set<string>());
+	const onKeyAsked = useCallback((id: string) => {
+		keyedDrafts.current.add(id);
+	}, []);
+	const draftId = s.git.draftId;
+	useEffect(
+		() => () => {
+			if (!keyedDrafts.current.delete(draftId)) return;
+			void trpcClient.stacks.git.dropDraftKey
+				.mutate({ draftId })
+				.catch(() => undefined);
+		},
+		[draftId],
 	);
 	// A compose file handed over by the App Store goes into the editor; nothing is created until the last step.
 	useEffect(() => {
@@ -171,6 +195,7 @@ export function NewStackWizard() {
 				pub: { ...s.pub, target: s.pub.target || firstTarget },
 			},
 			crypto.randomUUID(),
+			check,
 		);
 		if (!input) {
 			setMessage("The source is not complete.");
@@ -232,6 +257,7 @@ export function NewStackWizard() {
 					jobId={job.jobId}
 					name={job.name}
 					onSucceeded={() => replace(stackHref(job.name))}
+					onApproved={(jobId) => setJob({ jobId, name: job.name })}
 					onOpenStack={() => replace(stackHref(job.name))}
 					onOpenDeployment={() => replace(deploymentsHref(job.name, job.jobId))}
 				/>
@@ -279,6 +305,7 @@ export function NewStackWizard() {
 								patch={patch}
 								check={check}
 								checkError={checkError}
+								onKeyAsked={onKeyAsked}
 							/>
 						) : s.step === 1 ? (
 							<StepDetails

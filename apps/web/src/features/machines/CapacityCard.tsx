@@ -34,21 +34,47 @@ const ICON: Record<Room, IconName> = {
 	none: "x-circle",
 };
 
+/** What the vCPU threads are, in words: free (some or all), exactly all assigned, or more assigned than there are. */
+function threadsState(c: HostCapacity) {
+	const free = c.threads - c.assignedVcpus;
+	if (free > 0)
+		return {
+			free,
+			// the sentence in the headline and the line under the bar
+			sentence: `${free} of ${c.threads} CPU ${c.threads === 1 ? "thread" : "threads"} ${free === 1 ? "is" : "are"} not assigned yet.`,
+			note: `${free} ${free === 1 ? "thread" : "threads"} free`,
+		};
+	if (free === 0)
+		return {
+			free,
+			sentence: "CPU threads are fully assigned, so new machines share them.",
+			note: "Fully assigned, shared when busy",
+		};
+	return {
+		free,
+		sentence: "CPU threads are oversubscribed, so new machines share them.",
+		note: `Oversubscribed ×${(c.assignedVcpus / c.threads).toFixed(1)}`,
+	};
+}
+
 /** Host capacity: the numbers come from `machines.capacity` (HostCapacity), the words follow from them. */
 export function CapacityCard({
 	capacity,
 	machinesBytes,
+	boxName,
 }: {
 	capacity: HostCapacity;
 	/** What the machines' disks have written on the host (the sum of their allocations). */
 	machinesBytes: number;
+	/** With a second box: the card is about this box only, and says so. */
+	boxName?: string;
 }) {
 	const room = roomOf(capacity);
 	const freeMiB = capacity.memoryMiB - capacity.assignedMemoryMiB;
-	const threadsOver = capacity.assignedVcpus > capacity.threads;
+	const threads = threadsState(capacity);
 	const sub =
 		room === "medium"
-			? `Up to ${formatMemoryMiB(MEDIUM_VM_MIB)} RAM fits comfortably (${formatMemoryMiB(freeMiB)} unassigned) and ${formatBytes(capacity.pool.availableBytes)} of disk is free. CPU threads are ${threadsOver ? "oversubscribed" : "fully assigned"}, so new machines share them. Fine for light workloads.`
+			? `Up to ${formatMemoryMiB(MEDIUM_VM_MIB)} RAM fits comfortably (${formatMemoryMiB(freeMiB)} unassigned) and ${formatBytes(capacity.pool.availableBytes)} of disk is free. ${threads.sentence}${threads.free > 0 ? "" : " Fine for light workloads."}`
 			: room === "small"
 				? `Only ${formatMemoryMiB(freeMiB)} of RAM is unassigned. Enough for a small appliance. Shut down or shrink a machine for more.`
 				: `All ${formatMemoryMiB(capacity.memoryMiB)} of RAM is assigned. Shut down a machine and lower its memory in Hardware before creating another.`;
@@ -72,7 +98,10 @@ export function CapacityCard({
 				</span>
 				<div className="grow min0">
 					<h2>{HEAD[room]}</h2>
-					<p>{sub}</p>
+					<p>
+						{boxName ? `On ${boxName}: ` : ""}
+						{sub}
+					</p>
 				</div>
 				<Button variant="primary" icon="plus" className="only-desktop" asChild>
 					<NavLink href="/machines/new">New machine</NavLink>
@@ -97,11 +126,7 @@ export function CapacityCard({
 							capacity.assignedVcpus >= capacity.threads ? "warn" : undefined
 						}
 					/>
-					<small>
-						{threadsOver
-							? `Oversubscribed ×${(capacity.assignedVcpus / capacity.threads).toFixed(1)}`
-							: "Fully assigned, shared when busy"}
-					</small>
+					<small>{threads.note}</small>
 				</div>
 				<div className="mch-cap">
 					<div className="row between">

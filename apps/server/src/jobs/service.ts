@@ -1,7 +1,11 @@
 import { randomBytes } from "node:crypto";
+import { readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import type { HostDrivers, JobRunner } from "@neo/host";
 import {
+	type BoxCredentials,
+	type BoxId,
+	JobId,
 	type JobKind,
 	type JobStep,
 	type JobView,
@@ -11,18 +15,22 @@ import type { z } from "zod";
 import type { Db } from "../db/open.js";
 import {
 	appendLog,
+	dropBoxCredentials,
 	type JobStatus,
 	jobDir,
 	readLogLines,
 	readProgress,
 	readStatus,
 	removeJobDir,
+	sweepJobSecrets,
+	touchedRecently,
+	writeBoxCredentials,
 	writeParams,
 	writeProgress,
 	writeStatus,
 } from "./files.js";
 import { redact } from "./redact.js";
-import { isFinal, JobStore } from "./store.js";
+import { isFinal, JobStore, toView } from "./store.js";
 
 export type JobContext<P> = {
 	id: string;
@@ -33,6 +41,11 @@ export type JobContext<P> = {
 	progress(percent: number | null, message: string): void;
 	step(index: number, state: JobStep["state"]): void;
 	log(line: string): void;
+	/**
+	 * From now on the job cannot be cancelled: a cancel is refused with `reason` and the job goes on (it is past a point of no return, and a
+	 * state "cancelled" would say something untrue about what it does). A stop of the whole server still aborts it. In-process jobs only.
+	 */
+	uncancellable?(reason: string): void;
 	/**
 	 * The job's own directory (`<jobs root>/<id>`). A secret for the job (a key derived for one backup) is handed over as a
 	 * file in it, never in the parameters, which are kept in the database.
@@ -62,6 +75,11 @@ export interface JobImpl<P> {
 	 * state directory, so a runner makes exactly these writable.
 	 */
 	readWritePaths?(params: P): string[];
+	/**
+	 * The boxes the job works on (not "local"): the runner process gets what it takes to reach them, in a 0600 file it reads and deletes
+	 * before it does anything else, and opens its own connections. A job that has some is not started without a network.
+	 */
+	boxes?(params: P): BoxId[];
 	/** How long a cancel lets the job undo what it did before the runner kills it (seconds). */
 	stopTimeoutSec?: number;
 	// biome-ignore lint/suspicious/noConfusingVoidType: a job that has no result simply returns nothing
@@ -77,6 +95,20 @@ export const RESTART_MESSAGE =
 const CANCELLED = "cancelled";
 const MAX_MESSAGE = 500;
 
+/** A reason not to start a job of `kind` that works on this server and on `boxes` (the other boxes, often none), or null. */
+export type StartGuard = (
+	kind: JobKind,
+	boxes: readonly BoxId[],
+) => string | null;
+
+/**
+ * Follows the jobs whose work a unit on another box does (`job.remote` is set: see `jobs/remote-jobs.ts`). Such a row is
+ * ended only by it, from the box's word, never by what this server's own unit or process did.
+ */
+export interface JobFollower {
+	follow(jobId: string): void;
+}
+
 export interface JobServiceOptions {
 	db: Db;
 	/** The jobs directory: `<root>/<id>/{params.json,progress,status,log}`. */
@@ -86,6 +118,8 @@ export interface JobServiceOptions {
 	mode: "in-process" | "runner";
 	runner?: JobRunner;
 	host: HostDrivers;
+	/** What a job process needs to reach the boxes it works on (see `JobImpl.boxes`); without it such a job is refused. */
+	boxes?: { credentials(ids: BoxId[]): BoxCredentials };
 	/** argv prefix of the process a runner starts; `<kind> <id>` follows. Default: this build's `entry.js`. */
 	entry?: string[];
 	/** How often the progress and status files of running jobs are read. Default 1000. */
@@ -99,6 +133,8 @@ interface InProcess {
 	controller: AbortController;
 	steps: JobStep[];
 	done: Promise<void>;
+	/** Why a cancel is refused now (see `JobContext.uncancellable`). */
+	locked?: string;
 }
 
 /** 12 characters of `[a-z0-9]`, uniformly (bytes above the largest multiple of 36 are dropped). */
@@ -139,6 +175,8 @@ export class JobService {
 	private readonly cancelling = new Set<string>();
 	/** Jobs whose unit is being started: until `systemd-run` is through there is no unit, which is not "interrupted". */
 	private readonly starting = new Set<string>();
+	private readonly startGuards = new Set<StartGuard>();
+	private follower: JobFollower | null = null;
 
 	constructor(private readonly opts: JobServiceOptions) {
 		if (opts.mode === "runner" && !opts.runner)
@@ -146,14 +184,90 @@ export class JobService {
 		this.store = new JobStore(opts.db);
 	}
 
+	setFollower(follower: JobFollower): void {
+		this.follower = follower;
+	}
+
+	/** The row of a job as it is stored (the follower reads its box and what was asked of it there). */
+	row(id: string) {
+		return this.store.row(id);
+	}
+
+	/** The jobs that are not over and have their work on another box. */
+	remoteRows() {
+		return this.store.activeRows().filter((row) => row.remote !== null);
+	}
+
+	/** Brings the row of a followed job up to date, or ends it. */
+	followed(id: string, patch: Parameters<JobStore["update"]>[1]): void {
+		this.apply(id, patch);
+	}
+
+	/** Whether this server's own unit or process of the job is still at work (it may still be sending). */
+	async working(id: string): Promise<boolean> {
+		if (this.running.has(id) || this.starting.has(id)) return true;
+		const row = this.store.row(id);
+		if (row?.runner !== "runner" || !this.opts.runner) return false;
+		if (readStatus(this.opts.root, id)) return false;
+		return (await this.opts.runner.attach(id))?.state === "running";
+	}
+
 	register(impl: JobImpl<unknown>): void {
 		this.impls.set(impl.kind, impl);
+	}
+
+	/**
+	 * A reason not to start a job of a kind right now, or null. Asked at every start, whoever starts the job (the owner, a schedule,
+	 * another service): the job is refused with CONFLICT and the reason, whose "busy:" start is what the backup scheduler takes for
+	 * "try again later" (a scheduled job is postponed, not lost). The hardware check uses it to keep heavy work off a box while it
+	 * measures the box. Returns the function that takes the guard away again.
+	 */
+	addStartGuard(guard: StartGuard): () => void {
+		this.startGuards.add(guard);
+		return () => void this.startGuards.delete(guard);
+	}
+
+	/** The boxes other than this server a job works on (`JobImpl.boxes`); none for a job of this box only. */
+	private otherBoxes(kind: JobKind, params: unknown): BoxId[] {
+		const boxes = this.impls.get(kind)?.boxes?.(params) ?? [];
+		return [...new Set(boxes)].filter((box) => box !== "local");
+	}
+
+	/** The queued or running jobs that work on `box` (another box than this server). */
+	activeOn(box: BoxId): JobView[] {
+		return this.store
+			.activeRows()
+			.filter((row) => {
+				try {
+					return this.otherBoxes(row.kind as JobKind, row.params).includes(box);
+				} catch {
+					// a kind that cannot say which boxes it works on may be on this one: fail closed, so a check or heavy work waits
+					return true;
+				}
+			})
+			.map(toView);
 	}
 
 	async start<P>(kind: JobKind, params: P): Promise<JobView> {
 		const impl = this.impls.get(kind);
 		if (!impl) throw new NeoError("INVALID", `unknown job kind: ${kind}`);
 		const parsed = impl.params.safeParse(params);
+		// the guards see the boxes the job works on, so a check on box 2 keeps heavy work for box 2 back as well
+		if (parsed.success) {
+			let boxes: BoxId[];
+			try {
+				boxes = this.otherBoxes(kind, parsed.data);
+			} catch {
+				throw new NeoError(
+					"UNAVAILABLE",
+					"Cannot tell which computers this job works on, so it is not started",
+				);
+			}
+			for (const guard of this.startGuards) {
+				const reason = guard(kind, boxes);
+				if (reason) throw new NeoError("CONFLICT", reason);
+			}
+		}
 		if (!parsed.success) {
 			const detail = parsed.error.issues
 				.map((issue) => `${issue.path.join(".") || "params"}: ${issue.message}`)
@@ -163,7 +277,20 @@ export class JobService {
 		}
 		const inProcess =
 			this.opts.mode === "in-process" || impl.inProcess === true;
+		// a job in a process of its own opens its own connections to the boxes its machines live on (a job in this process uses ours)
+		const boxIds = inProcess
+			? []
+			: [...new Set(impl.boxes?.(parsed.data) ?? [])].filter(
+					(box) => box !== "local",
+				);
+		let credentials: BoxCredentials = [];
+		if (boxIds.length > 0) {
+			if (!this.opts.boxes)
+				throw new NeoError("UNAVAILABLE", "Other boxes are not available");
+			credentials = this.opts.boxes.credentials(boxIds);
+		}
 		const id = newJobId();
+		const box = this.otherBoxes(kind, parsed.data)[0];
 		const steps: JobStep[] = impl
 			.steps(parsed.data)
 			.map((label) => ({ label, state: "pending" }));
@@ -176,6 +303,7 @@ export class JobService {
 			params: parsed.data,
 			runner: inProcess ? "in-process" : "runner",
 			now,
+			...(box ? { box } : {}),
 		});
 		writeParams(this.opts.root, id, parsed.data);
 		if (inProcess) {
@@ -184,12 +312,23 @@ export class JobService {
 		} else {
 			this.starting.add(id);
 			try {
-				await this.startRunner(id, kind, parsed.data);
+				// the job reads and deletes this file before it does anything else; when it never starts, it goes here
+				if (credentials.length > 0)
+					writeBoxCredentials(this.opts.root, id, credentials);
+				await this.startRunner(id, kind, parsed.data, boxIds.length > 0);
+			} catch (error) {
+				dropBoxCredentials(this.opts.root, id);
+				throw error;
 			} finally {
 				this.starting.delete(id);
 			}
 		}
 		return this.requireView(id);
+	}
+
+	/** The jobs that are queued or running (their process may be working on a box now). */
+	activeIds(): string[] {
+		return this.store.activeRows().map((row) => row.id);
 	}
 
 	/** The directory of a job (`<root>/<id>`): where the server hands a job a secret as a file. */
@@ -309,7 +448,9 @@ export class JobService {
 		if (!row) throw new NeoError("NOT_FOUND", "No such job");
 		if (isFinal(row.state as JobView["state"]))
 			throw new NeoError("CONFLICT", "The job has already finished");
+		if (row.remote) return await this.cancelRemote(id, row.runner);
 		const inProcess = this.running.get(id);
+		if (inProcess?.locked) throw new NeoError("CONFLICT", inProcess.locked);
 		if (inProcess) {
 			inProcess.controller.abort();
 		} else if (this.opts.runner && row.runner === "runner") {
@@ -320,6 +461,9 @@ export class JobService {
 			} finally {
 				this.cancelling.delete(id);
 			}
+			// it may have handed over to another box before it stopped: then only that box says how it ends
+			if (this.store.row(id)?.remote)
+				return await this.cancelRemote(id, "in-process");
 		}
 		writeStatus(this.opts.root, id, {
 			state: "failed",
@@ -339,9 +483,28 @@ export class JobService {
 		this.apply(id, { state: "cancelled", message: "Cancelled", steps });
 	}
 
+	/**
+	 * A cancel of a job whose work is on another box is kept in the row and sent there when the box is reachable (I9); the
+	 * job stays as it is until the box says that its unit stopped.
+	 */
+	private async cancelRemote(id: string, runner: string | null): Promise<void> {
+		this.apply(id, { remote: "cancel", message: "Cancelling" });
+		this.running.get(id)?.controller.abort();
+		if (runner === "runner" && this.opts.runner) {
+			try {
+				await this.opts.runner.cancel(id);
+			} catch (error) {
+				this.opts.onError?.(error);
+			}
+		}
+		this.follower?.follow(id);
+	}
+
 	/** On app ready: settles the jobs that were active when the last process ended, then starts polling. */
 	async startup(): Promise<void> {
 		for (const row of this.store.activeRows()) {
+			// handed over to another box: the follower asks that box, whatever happened to this server meanwhile (I3, I6)
+			if (row.remote) continue;
 			if (row.runner !== "runner" || !this.opts.runner) {
 				// An in-process job cannot outlive its process.
 				this.apply(row.id, { state: "interrupted", message: RESTART_MESSAGE });
@@ -364,12 +527,34 @@ export class JobService {
 		}
 	}
 
+	/**
+	 * Removes what a process that was killed left of a box's key, in the folder of every job that is over. Not part of `startup()`:
+	 * `startup()` is the rows and the runner; the server's start-up (`startup.ts`) calls this once the rows are settled. A folder whose
+	 * row is missing (a restored database) and that was written to a moment ago is a job that may still be working: it is left alone.
+	 */
+	sweepFinishedJobSecrets(): void {
+		try {
+			const active = new Set(this.store.activeRows().map((r) => r.id));
+			// file times are the host's wall clock, whatever the clock of the service says
+			const now = Date.now();
+			for (const name of readdirSync(this.opts.root)) {
+				if (!JobId.safeParse(name).success || active.has(name)) continue;
+				if (!this.store.get(name) && touchedRecently(this.opts.root, name, now))
+					continue;
+				sweepJobSecrets(this.opts.root, name);
+			}
+		} catch (error) {
+			this.opts.onError?.(error);
+		}
+	}
+
 	async stop(): Promise<void> {
 		if (this.pollTimer) clearInterval(this.pollTimer);
 		this.pollTimer = null;
 		const pending = [...this.running.entries()];
 		for (const [id, entry] of pending) {
-			this.apply(id, { state: "interrupted", message: RESTART_MESSAGE });
+			if (!this.store.row(id)?.remote)
+				this.apply(id, { state: "interrupted", message: RESTART_MESSAGE });
 			entry.controller.abort();
 		}
 		// A job that ignores its signal must not hold the shutdown.
@@ -418,6 +603,15 @@ export class JobService {
 	private apply(id: string, patch: Parameters<JobStore["update"]>[1]): void {
 		if (!this.store.update(id, patch, this.opts.clock())) return;
 		this.notify(id);
+		// a job that is over leaves no key of a box behind (a killed process cannot remove it itself)
+		const now = this.store.get(id);
+		if (now && isFinal(now.state)) {
+			try {
+				sweepJobSecrets(this.opts.root, id);
+			} catch (error) {
+				this.opts.onError?.(error);
+			}
+		}
 		if (this.settledListeners.size === 0) return;
 		const view = this.store.get(id);
 		if (!view || !isFinal(view.state)) return;
@@ -449,6 +643,8 @@ export class JobService {
 		id: string,
 		kind: string,
 		params: unknown,
+		/** The job reaches other boxes: it needs the network even when its kind works offline. */
+		needsBoxes = false,
 	): Promise<void> {
 		const runner = this.opts.runner;
 		if (!runner) throw new Error("the runner mode needs a JobRunner");
@@ -461,7 +657,7 @@ export class JobService {
 			await runner.start({
 				id,
 				argv: [...entry, kind, id],
-				...(impl?.offline ? { offline: true } : {}),
+				...(impl?.offline && !needsBoxes ? { offline: true } : {}),
 				...(impl?.readWritePaths
 					? { readWritePaths: impl.readWritePaths(params) }
 					: {}),
@@ -537,6 +733,9 @@ export class JobService {
 				this.apply(id, { steps: entry.steps });
 			},
 			log: (line) => appendLog(root, id, line),
+			uncancellable: (reason) => {
+				entry.locked = reason;
+			},
 		};
 		this.running.set(id, entry);
 		entry.done = (async () => {
@@ -547,6 +746,7 @@ export class JobService {
 					message: lastMessage,
 					result,
 				});
+				if (this.store.row(id)?.remote) return this.follower?.follow(id);
 				this.apply(id, {
 					state: "succeeded",
 					progress: 100,
@@ -556,6 +756,7 @@ export class JobService {
 			} catch (error) {
 				const message = failureMessage(error);
 				writeStatus(root, id, { state: "failed", message, result: null });
+				if (this.store.row(id)?.remote) return this.follower?.follow(id);
 				// A final state is never overwritten: a cancel or a stop got there first.
 				this.apply(id, { state: "failed", message });
 			} finally {
@@ -568,8 +769,14 @@ export class JobService {
 	private async reconcile(id: string, atStartup = false): Promise<void> {
 		const { root, runner } = this.opts;
 		const status = readStatus(root, id);
+		const snapshot = !status && runner ? await runner.attach(id) : null;
+		// Read after the unit was looked at: a job writes that it handed over before it can end.
+		const handedOver = this.store.row(id)?.remote;
+		if (handedOver && (status || snapshot?.state !== "running")) {
+			this.follower?.follow(id);
+			return;
+		}
 		if (status) return this.settle(id, status);
-		const snapshot = runner ? await runner.attach(id) : null;
 		if (!snapshot || snapshot.state === "interrupted") {
 			// The process may have written its status between the two reads.
 			const late = readStatus(root, id);
@@ -617,13 +824,20 @@ export class JobService {
 		const cancelled = status.state === "failed" && status.message === CANCELLED;
 		const succeeded = status.state === "succeeded";
 		const steps = readProgress(this.opts.root, id)?.steps;
+		// A job that says it stopped on purpose before its last step (a deploy that waits for the owner) has its steps as
+		// it left them; any other job that succeeded has done them all.
+		const early = status.result?.stoppedEarly === true;
 		this.apply(id, {
 			state: cancelled ? "cancelled" : status.state,
 			message: cancelled ? "Cancelled" : status.message,
 			...(succeeded ? { progress: 100 } : {}),
 			result: status.result,
 			...(steps && succeeded
-				? { steps: steps.map((s) => ({ ...s, state: "done" as const })) }
+				? {
+						steps: early
+							? steps
+							: steps.map((s) => ({ ...s, state: "done" as const })),
+					}
 				: {}),
 		});
 	}

@@ -17,6 +17,7 @@ import {
 	isMachine,
 	NAME_HINT,
 	nameProblem,
+	shownBox,
 } from "../model";
 import type { StepProps } from "../types";
 
@@ -98,6 +99,23 @@ function MachineWhere({ item, draft, update, ctx }: StepProps) {
 								onChange={(event) => update({ name: event.target.value })}
 							/>
 						</Field>
+						{ctx.boxes.length > 0 ? (
+							<Field
+								label="Which box"
+								htmlFor="bk-restore-box"
+								help="The machine is made on this box, with its disks in that box's storage. The backup is copied over the connection."
+							>
+								<Select
+									id="bk-restore-box"
+									value={shownBox(draft.box, ctx.machine, ctx.boxes)}
+									onChange={(event) => update({ box: event.target.value })}
+									options={[
+										{ value: "local", label: "This server" },
+										...ctx.boxes.map((b) => ({ value: b.id, label: b.name })),
+									]}
+								/>
+							</Field>
+						) : null}
 						<Checkbox
 							label="Start it when the restore is done"
 							checked={draft.start}

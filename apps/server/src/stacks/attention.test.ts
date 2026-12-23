@@ -93,6 +93,10 @@ describe("computeStackAttention", () => {
 			"warn",
 		]);
 		expect(items[1]?.title).toBe("loop is crash looping");
+		// true for a deploy the owner started as much as for one that ran by itself
+		expect(items[3]?.detail).toBe(
+			"A deploy found a risk in the compose file that you have not approved yet, so neod did not start it. Review it, then approve or leave it.",
+		);
 		for (const item of items) {
 			expect(AttentionItem.safeParse(item).success).toBe(true);
 		}

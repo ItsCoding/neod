@@ -5,6 +5,7 @@
 #   FAKE_DOCKER_DANGLING     lines printed for `docker image ls` (image ids)
 #   FAKE_DOCKER_DF_AVAIL_KB  free kilobytes printed for `docker run ... df`
 #   FAKE_DOCKER_RUN_EXIT     exit status of `docker run` [0]
+#   FAKE_DOCKER_RUN_DELAY    seconds `docker run` takes before it answers [0]
 set -euo pipefail
 printf '%s\n' "$*" >>"${FAKE_DOCKER_LOG:?}"
 case "${1:-}" in
@@ -16,6 +17,7 @@ case "${1:-}" in
 		esac
 		;;
 	run)
+		if [ "${FAKE_DOCKER_RUN_DELAY:-0}" != "0" ]; then sleep "$FAKE_DOCKER_RUN_DELAY"; fi
 		if [ "${FAKE_DOCKER_RUN_EXIT:-0}" != "0" ]; then exit "$FAKE_DOCKER_RUN_EXIT"; fi
 		echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
 		echo "overlay 100000000 1000 ${FAKE_DOCKER_DF_AVAIL_KB:-100000000} 1% /"

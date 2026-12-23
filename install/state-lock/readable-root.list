@@ -2,6 +2,8 @@
 # One unit per line. A unit that needs the state volume belongs in units.list instead (a test checks both files).
 # Tailscale and sshd are Debian's own and not in install/units/.
 neo-net-boot-rollback.service
+# The hardware check cleans its test files at boot after a power cut (second box phase 2, M4): it touches only /var/lib/neo-hwcheck on the readable root.
+neo-hwcheck-boot.service
 neo-unlock-open.socket
 neo-unlock-open.service
 neo-unlock-web.service

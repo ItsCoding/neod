@@ -10,7 +10,7 @@ import {
 	writeFile,
 } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { POOL_DIRS } from "@neo/host";
+import { backupVolumeName, POOL_DIRS } from "@neo/host";
 import {
 	type BackupConsistency,
 	BackupId,
@@ -45,7 +45,16 @@ import {
 	type VmResticJobDeps,
 	vmTag,
 } from "../../backups/vm-restic.js";
+import { isStagedNvram } from "../../helper/firmware.js";
 import { defineJob, type JobContext } from "../service.js";
+import {
+	type AwayWait,
+	boxesOf,
+	helperOfJob,
+	JobBox,
+	vmOfJob,
+	whileAway,
+} from "./on-box.js";
 
 /** The file a backup's firmware key is handed over in: written by the server into the job's directory, read once, deleted. */
 export const FIRMWARE_KEY_FILE = "firmware.key";
@@ -53,6 +62,11 @@ export const FIRMWARE_KEY_FILE = "firmware.key";
 export const VmBackupParams = z.object({
 	machine: DomainName,
 	uuid: MachineUuid,
+	/**
+	 * The box the machine is on (absent: this server). Its disks are copied there (a running machine through a scratch volume of that
+	 * box, named by this job's id) and streamed here; the firmware state is read from that box's helper.
+	 */
+	box: JobBox,
 	backupId: BackupId,
 	kind: z.enum(["manual", "scheduled"]),
 	/** The machine's folder on the share, made and confined by the server: `/mnt/neo/<mount>/<folder>/<machine dir>`. Absent for a backup into the restic repository. */
@@ -187,6 +201,8 @@ export function createVmBackupJob(
 		freeBytes?: (dir: string) => Promise<number>;
 		/** The restic side (cache folder): only read when a backup goes into the repository. The password is a file of the job. */
 		resticDeps?: () => VmResticJobDeps;
+		/** How long the removal of a scratch copy on another box waits for the box to come back (a seam: tests make it short). */
+		awayWait?: AwayWait;
 	} = {},
 ) {
 	const dirOf = deps.poolDirOf ?? poolDir;
@@ -198,9 +214,11 @@ export function createVmBackupJob(
 		offline: true,
 		stopTimeoutSec: 180,
 		readWritePaths: (p) => (p.machineDir ? [p.machineDir] : []),
+		boxes: (p) => boxesOf(p),
 		async run(ctx: JobContext<VmBackupParams>) {
 			const p = ctx.params;
-			const vm = ctx.host.vm;
+			const vm = vmOfJob(ctx.host, p.box);
+			const helper = helperOfJob(ctx.host, p.box);
 			if (!p.restic && !p.machineDir)
 				throw new NeoError("INVALID", "The backup has no folder to go to");
 			// A folder backup is written next to its final name on the share; a restic backup into a staging folder of this job.
@@ -217,8 +235,17 @@ export function createVmBackupJob(
 				backupDirName(p.createdAt),
 			);
 			let scratch: { pool: PoolName; volume: string } | null = null;
+			/** Scratch copies of finished disks that could not be removed yet (tried again at the end). */
+			const stuck: { pool: PoolName; volume: string }[] = [];
 			// The repository password (a file the server left in the job's folder, read now: a missing one fails before the copy).
 			let sender: ResticSetup | null = null;
+			// The scratch copy of a machine on another box is removed there, also after a connection that broke: the job's connection
+			// reconnects by itself, so the removal waits for the box for a while. What it cannot remove then is found by the job's id
+			// in its name when the box is next there (`BackupService.sweepScratch`).
+			const dropScratch = (pool: PoolName, volume: string): Promise<void> =>
+				p.box
+					? whileAway(() => vm.deleteVolume(pool, volume), deps.awayWait)
+					: vm.deleteVolume(pool, volume);
 			const stopped = async (): Promise<boolean> =>
 				(await vm.get(p.machine))?.state === "stopped";
 			const move = (pool: PoolName, volume: string, file: string) =>
@@ -286,7 +313,7 @@ export function createVmBackupJob(
 				ctx.step(1, "running");
 				let firmware: FirmwareReadResult | null = null;
 				const readFirmware = async () =>
-					ctx.host.helper.call("vm.firmware.read", {
+					helper.call("vm.firmware.read", {
 						name: p.machine,
 						uuid: p.uuid,
 					});
@@ -308,6 +335,9 @@ export function createVmBackupJob(
 					const share = 100 / included.length;
 					ctx.progress(from, label);
 					if (running) {
+						// The scratch copy is known by its name before the call that makes it (the job's id and the disk): an answer that is
+						// lost after the box made it still ends with the copy removed, as far as the box can be reached.
+						scratch = { pool, volume: backupVolumeName(ctx.id, disk.target) };
 						const made = await vm.backupDisk(p.machine, disk.target, {
 							id: ctx.id,
 							quiesce: true,
@@ -333,7 +363,14 @@ export function createVmBackupJob(
 						await move(pool, scratch.volume, file);
 						const gone = scratch;
 						scratch = null;
-						await vm.deleteVolume(gone.pool, gone.volume);
+						// The copy is complete and checked: a scratch copy that cannot be removed now does not fail the backup. It is tried
+						// again at the end, and what stays is found by the job's id in its name (`BackupService.sweepScratch`).
+						await dropScratch(gone.pool, gone.volume).catch((error) => {
+							stuck.push(gone);
+							ctx.log(
+								`the scratch copy ${gone.volume} could not be removed yet: ${error instanceof Error ? error.message : "?"}`,
+							);
+						});
 					} else {
 						if (index === 0 && needFirmware) firmware = await readFirmware();
 						await move(pool, volume, file);
@@ -346,6 +383,13 @@ export function createVmBackupJob(
 					}
 					await chmod(join(partial, file), 0o600);
 					const bytes = (await stat(join(partial, file))).size;
+					// A qcow2 disk file of no bytes is a disk a crash truncated (a qcow2 file always has a header): saving it as an
+					// empty disk would hide the damage, and a restore would make a machine that cannot start.
+					if (bytes === 0 && format === "qcow2")
+						throw new NeoError(
+							"CONFLICT",
+							`The disk file of ${disk.target} of ${p.machine} is empty (0 bytes). It looks damaged, so it is not backed up as an empty disk`,
+						);
 					ctx.progress(from + share * 0.9, `${label}: checking the copy`);
 					const sha256 = await sha256File(join(partial, file), ctx.signal);
 					disks.push({
@@ -410,9 +454,13 @@ export function createVmBackupJob(
 					}
 					tpm = { files };
 				}
-				if (firmware && firmware.skipped.length > 0)
+				// (staged UEFI variables of a move are named there too; they are not of the TPM folder)
+				const tpmSkipped = (firmware?.skipped ?? []).filter(
+					(entry) => !isStagedNvram(entry, p.uuid),
+				);
+				if (tpmSkipped.length > 0)
 					ctx.log(
-						`not copied from the TPM directory: ${firmware.skipped.join(", ")}`,
+						`not copied from the TPM directory: ${tpmSkipped.join(", ")}`,
 					);
 				ctx.step(2, "done");
 
@@ -512,7 +560,9 @@ export function createVmBackupJob(
 			} finally {
 				// Whatever happened: the pool copy goes, and a partial folder does not stay on the share.
 				if (scratch)
-					await vm.deleteVolume(scratch.pool, scratch.volume).catch(() => {});
+					await dropScratch(scratch.pool, scratch.volume).catch(() => {});
+				for (const left of stuck)
+					await dropScratch(left.pool, left.volume).catch(() => {});
 				await rm(partial, { recursive: true, force: true }).catch(() => {});
 				await unlink(join(ctx.dir ?? "", FIRMWARE_KEY_FILE)).catch(() => {});
 			}

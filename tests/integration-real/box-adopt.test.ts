@@ -7,6 +7,7 @@ import {
 	container,
 	ok,
 	releaseTarball,
+	removeGateway,
 	removeNeo,
 	run,
 	skipRealHost,
@@ -33,7 +34,8 @@ const NODE = "/opt/neo/node/bin/node";
 
 const remote = "/var/tmp/neo-adopt-test";
 const PASSWORD = "an owner password for the test";
-const FLAGS = "--allow-tcg --skip-bridge --no-tailscale";
+// --no-docker: Docker on a box is worker-docker.test.ts; here it would only add its download to the run.
+const FLAGS = "--allow-tcg --skip-bridge --no-tailscale --no-docker";
 const PANEL_FLAGS = [
 	"--no-docker",
 	"--no-tailscale",
@@ -91,6 +93,9 @@ describe.skipIf(skipRealHost)("adding a box", () => {
 		startSecond();
 		ok(["mkdir", "-p", `${remote}/a`]);
 		execFileSync("docker", ["cp", `${work}/.`, `${container}:${remote}/a/`]);
+		// a gateway or cloudflared that an earlier file of the shard left installed (the uninstaller keeps them by design) fails the
+		// verify.sh of a panel installed without them
+		removeGateway();
 		box1Address = addressOf(container);
 		box2Address = addressOf(SECOND_NAME);
 	}, 60 * 60_000);
@@ -288,13 +293,19 @@ describe.skipIf(skipRealHost)("adding a box", () => {
 		expect(
 			runSecond(["systemctl", "is-active", "neo.service"]).out.trim(),
 		).not.toBe("active");
-		// the private keys never reached it
+		// the private keys never reached it. A worker has all four folders (stage 20 makes /var/lib/neo too) and root reads all
+		// in them, so status 1 and no message is grep having looked everywhere and found nothing.
 		const found = runSecond([
-			"bash",
-			"-c",
-			"grep -rlx -e '-----BEGIN OPENSSH PRIVATE KEY-----' /etc/neo /opt/neo /var/lib/neo /var/tmp 2>/dev/null; true",
-		]).out.trim();
-		expect(found).toBe("");
+			"grep",
+			"-rlx",
+			"-e",
+			"-----BEGIN OPENSSH PRIVATE KEY-----",
+			"/etc/neo",
+			"/opt/neo",
+			"/var/lib/neo",
+			"/var/tmp",
+		]);
+		expect(found).toEqual({ status: 1, out: "", err: "" });
 	});
 
 	it("the same command cannot be used again", () => {

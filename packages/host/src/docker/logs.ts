@@ -1,4 +1,5 @@
-import { LOG_LIMITS, NeoError } from "@neo/shared";
+import { LOG_LIMITS } from "@neo/shared/docker";
+import { NeoError } from "@neo/shared/errors";
 import { type DockerCli, lineSplitter } from "./cli.js";
 import { assertDockerId } from "./ids.js";
 import { parseLogLine } from "./parse.js";

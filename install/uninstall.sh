@@ -246,6 +246,17 @@ if [ -e "$NEO_SYSTEMD_DIR/neo-apt-check.service" ]; then
 	rm -rf /usr/share/neo/apt /var/lib/neo-apt
 fi
 
+# The hardware check (stage 78): stop a check that is still running (its script removes the test files), take the unit, the script
+# and the folder of its reports away. The Debian packages it installed (smartmontools, memtester, fio, sysbench) are the owner's.
+if [ -e "$NEO_SYSTEMD_DIR/neo-hwcheck.service" ] || [ -e "$NEO_SYSTEMD_DIR/neo-hwcheck-boot.service" ]; then
+	log "removing the hardware check"
+	systemctl stop neo-hwcheck.service 2>/dev/null || true
+	systemctl disable neo-hwcheck-boot.service 2>/dev/null || true
+	rm -f "$NEO_SYSTEMD_DIR/neo-hwcheck.service" "$NEO_SYSTEMD_DIR/neo-hwcheck-boot.service"
+	systemctl daemon-reload
+	rm -rf /usr/share/neo/hwcheck /var/lib/neo-hwcheck
+fi
+
 # The file browser's two services hold no state either (stage 73): stop the sockets and the connections that are open.
 if [ -e "$NEO_SYSTEMD_DIR/neo-files-host.socket" ] || [ -e "$NEO_SYSTEMD_DIR/neo-files-roots.socket" ]; then
 	log "stopping and removing the file services"
@@ -497,6 +508,7 @@ echo "    virsh -c qemu:///system pool-destroy $NEO_POOL_VMS; virsh -c qemu:///s
 if [ -d /sys/class/net/br0/bridge ]; then
 	echo "  the bridge br0 (it carries this host's network): it stays. To go back to the plain NIC, restore the saved configuration"
 	echo "    (ifupdown: ifdown br0, copy the interfaces file from the newest /var/lib/neo-net/backup-*/ back to /etc/network/interfaces, then bring the NIC up in its own unit (stop and reset-failed neo-net-ifup.service first, it stays loaded after a bridge change): systemd-run --unit=neo-net-ifup --property=Type=oneshot --property=RemainAfterExit=yes --property=TimeoutStartSec=60 /usr/sbin/ifup <nic>;"
+	echo "    A bridge port gets no link-local IPv6 address (bridge-utils sets addrgenmode none on it) and keeps that mode afterwards: a card that had an inet6 stanza needs ip link set <nic> down, ip link set <nic> addrgenmode eui64 (or the mode in NIC_ADDRGENMODE of the backup's meta file) before the ifup below;"
 	echo "    NetworkManager: nmcli connection delete br0-port br0, then nmcli connection up the old profile)"
 fi
 if command -v docker >/dev/null 2>&1 || [ -e "$NEO_DOCKER_FW_UNIT" ]; then

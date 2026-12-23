@@ -46,7 +46,8 @@ function createFakeShell() {
 export function decorateHost(host) {
 	if (process.env.NEO_E2E_ASSISTANT !== "1") return host;
 	host.shell = createFakeShell();
-	const vm = host.vm;
+	// the host's driver is the composite one; the scripted answers belong to box 1's mock driver inside it
+	const vm = typeof host.vm.on === "function" ? host.vm.on("local") : host.vm;
 	if (typeof vm.onExec === "function") {
 		vm.onExec(/^\/bin\/sh -c cat \/etc\/os-release/, {
 			stdout:

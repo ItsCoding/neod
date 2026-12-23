@@ -7,8 +7,12 @@ import { container, root } from "./helpers.js";
 // A second dev-target container next to the main one (the plan allows two at once): a stand-in for "another machine
 // on the LAN" (the URL download) and for "a VM" (the terminal enrolment). Same image, own name, own sshd port.
 
-export const SECOND_NAME = "neo-dev-vm";
-export const SECOND_SSH_PORT = "2247";
+// The names are the defaults of the CI runner; NEO_DEV_TARGET_SECOND_NAME and NEO_DEV_TARGET_SECOND_SSH_PORT move them on a machine
+// where another checkout has its own second container (it must not be taken over).
+export const SECOND_NAME =
+	process.env.NEO_DEV_TARGET_SECOND_NAME || "neo-dev-vm";
+export const SECOND_SSH_PORT =
+	process.env.NEO_DEV_TARGET_SECOND_SSH_PORT || "2247";
 const STATE = join(root, "install", "dev-target", ".state");
 
 const env = () => ({

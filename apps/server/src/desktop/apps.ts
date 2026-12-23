@@ -643,7 +643,8 @@ export class DesktopApps {
 	async sources(opts: { candidates?: boolean } = {}): Promise<DesktopSources> {
 		const stacks = this.d.stacks;
 		if (!stacks) return { publicNames: [], direct: [], candidates: [] };
-		const rows = stacks.list();
+		// (a stack on another box is not offered yet: its address is that box's)
+		const rows = stacks.list().filter((row) => !row.box);
 		const byId = new Map(rows.map((row) => [row.id, row]));
 		const publicNames = this.d.db
 			.select()

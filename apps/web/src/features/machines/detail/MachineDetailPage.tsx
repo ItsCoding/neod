@@ -22,6 +22,8 @@ import {
 } from "@/features/machines/detail/queries";
 import { RenameDialog } from "@/features/machines/detail/RenameDialog";
 import { stateKind, stateLabel } from "@/features/machines/format";
+import { MoveNotices } from "@/features/machines/move/MoveNotices";
+import { type Moves, useMoves } from "@/features/machines/move/useMoves";
 import { machinesKey } from "@/features/machines/queries";
 import { useWatchMachines } from "@/features/machines/useMachines";
 import { useWideLayout } from "@/features/native/app-host";
@@ -80,15 +82,29 @@ export function resolveTab(
 	return tabs.some((t) => t.id === id) ? (id as DetailTabId) : "overview";
 }
 
-export function MachineDetailPage({
-	name,
-	tab,
-	tabs: allTabs,
-}: {
+type PageProps = {
 	name: string;
 	tab: DetailTabId;
 	tabs: DetailTab[];
-}) {
+};
+
+export function MachineDetailPage(props: PageProps) {
+	// the dialogs of a move are kept here: the machine is missing for a moment while it switches boxes
+	const moves = useMoves();
+	return (
+		<>
+			<DetailView {...props} moves={moves} />
+			{moves.dialog}
+		</>
+	);
+}
+
+function DetailView({
+	name,
+	tab,
+	tabs: allTabs,
+	moves,
+}: PageProps & { moves: Moves }) {
 	const queryClient = useQueryClient();
 	const detail = useMachineDetail(name);
 	const features = useFeatureIds();
@@ -100,18 +116,21 @@ export function MachineDetailPage({
 	if (detail.isError) {
 		if (neoCode(detail.error) === "NOT_FOUND") {
 			return (
-				<Card>
-					<Empty
-						icon="monitor"
-						title={`No machine called “${name}”`}
-						text="It may have been deleted, or the link is old."
-						actions={
-							<Button variant="primary" icon="arrow-left" asChild>
-								<NavLink href="/machines">All machines</NavLink>
-							</Button>
-						}
-					/>
-				</Card>
+				<>
+					<MoveNotices moves={moves} machine={{ name }} />
+					<Card>
+						<Empty
+							icon="monitor"
+							title={`No machine called “${name}”`}
+							text="It may have been deleted, or the link is old."
+							actions={
+								<Button variant="primary" icon="arrow-left" asChild>
+									<NavLink href="/machines">All machines</NavLink>
+								</Button>
+							}
+						/>
+					</Card>
+				</>
 			);
 		}
 		return (
@@ -166,7 +185,9 @@ export function MachineDetailPage({
 				tabs={tabs}
 				activeTab={current.id}
 				features={features.data ?? []}
+				moreActions={moves.menuFor(m)}
 			/>
+			<MoveNotices moves={moves} machine={m} />
 			<Tabs
 				label="Machine sections"
 				className={clsx("mch-tabs tabs-flush", !wide && "is-pills")}
@@ -194,6 +215,14 @@ export function MachineDetailPage({
 			{dialog === "delete" ? (
 				<DeleteDialog
 					machine={m}
+					originalOn={
+						moves.boxes.byId.get(
+							moves.originals?.find(
+								(o) =>
+									o.uuid === m.id && o.toBox === m.box && o.state === "kept",
+							)?.fromBox ?? "",
+						)?.name
+					}
 					onClose={() => setDialog(null)}
 					onDeleted={() => replace("/machines")}
 				/>

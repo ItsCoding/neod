@@ -75,6 +75,7 @@ const FIXED_KINDS: Record<keyof typeof FIXED, Kind> = {
 	mountinfo: "read-only", // disk.scan reads the helper's own mount table
 	nice: "tool",
 	ionice: "tool",
+	hwcheckDir: "readable-root", // the request of the hardware check (fixed words, a run id), its status and report: no names
 };
 
 describe("the recovery key folder (review 5, concern 1)", () => {

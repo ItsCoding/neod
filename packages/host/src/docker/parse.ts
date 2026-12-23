@@ -1,4 +1,4 @@
-import { ContainerState } from "@neo/shared";
+import { ContainerState } from "@neo/shared/docker";
 import type {
 	ContainerMount,
 	ContainerRecord,

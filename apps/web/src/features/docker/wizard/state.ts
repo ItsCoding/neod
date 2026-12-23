@@ -1,4 +1,5 @@
 import {
+	type ComposeCheck,
 	type ComposeFileName,
 	type CreateStackInput,
 	EnvKey,
@@ -46,6 +47,10 @@ export type WizardState = {
 		auto: "poll" | "webhook" | "manual";
 		pollMinutes: 1 | 5 | 15 | 60;
 		test: GitTest;
+		/** The id of this setup's deploy key: one setup, one key, until it is given up or a new one is asked for. */
+		draftId: string;
+		/** The fingerprint of the key shown last: the test of the access counts for that key only. */
+		keyFp?: string;
 	};
 	name: string;
 	touchedName: boolean;
@@ -92,6 +97,7 @@ export const initialState = (): WizardState => ({
 		auto: "poll",
 		pollMinutes: 5,
 		test: { state: "idle" },
+		draftId: crypto.randomUUID(),
 	},
 	name: "",
 	touchedName: false,
@@ -196,6 +202,8 @@ export function sourceOf(s: WizardState): StackSource | null {
 export function buildCreateInput(
 	s: WizardState,
 	opId: string,
+	/** The compose check the Review step showed. */
+	check: ComposeCheck | null = null,
 ): CreateStackInput | null {
 	const source = sourceOf(s);
 	if (!source) return null;
@@ -205,7 +213,20 @@ export function buildCreateInput(
 		opId,
 		name: s.name,
 		source,
-		...(s.src === "inline" ? { compose: s.text } : {}),
+		// with a pasted file go the ticks of Review, for what was shown there and nothing else
+		...(s.src === "inline"
+			? {
+					compose: s.text,
+					review: {
+						acknowledge: s.acknowledged.filter((r) => check?.risks.includes(r)),
+						riskKeys: check?.riskKeys ?? [],
+					},
+				}
+			: {}),
+		// the key the owner was shown, and no other one
+		...(source.kind === "git" && source.auth === "deployKey"
+			? { gitDraftId: s.git.draftId }
+			: {}),
 		tags: s.tags,
 		description: s.description,
 		env: s.env

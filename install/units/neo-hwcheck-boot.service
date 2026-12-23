@@ -1,0 +1,25 @@
+[Unit]
+Description=neod: remove the test files a hardware check left behind (power cut, panic, reboot)
+After=local-fs.target
+Before=neo-hwcheck.service
+
+# A full disk test fills the disk down to about a tenth free. When the box loses power or panics in the middle of it, the unit's own
+# ExecStopPost (which removes the test files) never runs, and the box would stay nearly full until somebody starts the next check.
+# This runs at every boot, before a check can be started, and does the same cleanup (it also marks a check that was running as
+# "stopped unexpectedly"). It reads and removes only /var/lib/neo-hwcheck/files and the temporary files next to it, runs on the
+# readable root (state-lock/readable-root.list) and does nothing while neo-hwcheck.service itself is up.
+
+[Service]
+Type=oneshot
+Environment=LC_ALL=C LANG=C
+ExecStart=/usr/share/neo/hwcheck/run.sh boot-cleanup
+TimeoutStartSec=600
+Nice=19
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+UMask=0077
+PrivateTmp=yes
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target
