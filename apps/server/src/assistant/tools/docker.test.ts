@@ -1060,6 +1060,35 @@ describe("stack_deploy and the approval gates", () => {
 		expect(text).toContain("docker_socket");
 	});
 
+	test("a rollback that parks for the owner is reported as waiting, not as done", async () => {
+		let reads = 0;
+		const approval = {
+			risks: ["bind_outside_roots"],
+			details: [],
+			token: "t",
+			at: 1,
+			commit: null,
+		};
+		const caller = fake({
+			stacks: {
+				get: async () => {
+					reads += 1;
+					return reads === 1 ? idleDetail : { ...idleDetail, approval };
+				},
+				filesRestorePlan: async () => ({ versioned: false, total: 0 }),
+				rollback: async () => ({ jobId: JOB, rev: 4 }),
+			},
+			jobs: { get: async () => ({ ...runningJob, state: "succeeded" }) },
+		});
+		const text = await run(
+			"stack_rollback",
+			{ name: "web1", rev: 1 },
+			toolCtx({ caller }),
+		);
+		expect(text).not.toContain("succeeded");
+		expect(text).toContain("waiting for your approval in the panel");
+	});
+
 	test("compose errors are returned as the reason, nothing is deployed", async () => {
 		await run("stack_create", { name: "bad1", source: inline("services: [") });
 		const text = await run("stack_deploy", { name: "bad1" });

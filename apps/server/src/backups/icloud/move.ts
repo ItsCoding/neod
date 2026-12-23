@@ -1323,10 +1323,12 @@ export class ICloudMover {
 				resolve(v);
 			});
 		});
-		if (view.state !== "succeeded")
+		// a job that stopped for the owner ends well, and started nothing
+		const parked = view.result?.result === "needs-approval";
+		if (view.state !== "succeeded" || parked)
 			throw new NeoError(
 				"INVALID",
-				`Immich's stack was not deployed: ${view.message || "the job failed"}.${then}`,
+				`Immich's stack was not deployed: ${parked ? "it waits for your approval on its page" : view.message || "the job failed"}.${then}`,
 			);
 	}
 

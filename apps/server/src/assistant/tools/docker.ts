@@ -1431,7 +1431,13 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 						opId: randomUUID(),
 					});
 					const end = await waitForJob(ctx, started.jobId, deployWaitMs);
-					if (end.state !== "stopped") await untilIdle(ctx, input.name);
+					const after =
+						end.state === "stopped"
+							? undefined
+							: await untilIdle(ctx, input.name);
+					if (after?.approval)
+						// a rollback that parked for the owner ends its job well, but nothing was deployed
+						return `Job ${started.jobId} (revision ${started.rev}) did not roll ${input.name} back.\n${waitingForOwner(input.name, after.approval.risks)}`;
 					return jobSentence(
 						`Rollback of ${input.name} to revision ${input.rev} (new revision ${started.rev})`,
 						started.jobId,

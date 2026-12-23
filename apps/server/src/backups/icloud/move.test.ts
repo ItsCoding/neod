@@ -127,6 +127,8 @@ class FakeStack implements StackOps {
 	acks: string[][] = [];
 	failDeploy = false;
 	failRollback = false;
+	/** The rollback stops for the owner's approval: its job ends well and nothing is deployed. */
+	parkRollback = false;
 	/** The deploy works but Immich's container does not get the new bind (a stack that does not apply the line). */
 	ignoreDeploy = false;
 	private revisions = new Map<number, string>();
@@ -162,6 +164,12 @@ class FakeStack implements StackOps {
 		this.calls.push(`rollback ${rev}`);
 		events.push("stack rollback");
 		if (this.failRollback) return { jobId: await failedJob() };
+		if (this.parkRollback) {
+			const jobId = fakeJob("succeeded");
+			const view = doneJobs.get(jobId) as JobView;
+			doneJobs.set(jobId, { ...view, result: { result: "needs-approval" } });
+			return { jobId };
+		}
 		this.text = this.revisions.get(rev) ?? this.text;
 		this.onDeployed(this.text);
 		return { jobId: await succeededJob() };
@@ -1388,6 +1396,19 @@ describe("a move that fails after Immich's stack was changed", () => {
 		expect(stack.calls).toEqual(["save", "deploy", "rollback 3"]);
 		expect(stack.text).toBe(composeWith(nas("Pictures", "iCloud")));
 		expect(stored().photos).toMatchObject({ share: "nas" });
+	});
+
+	it("does not claim the stack is as it was when the rollback waits for the owner", async () => {
+		stack.failDeploy = true;
+		stack.parkRollback = true;
+		const view = await start({
+			part: "photos",
+			photos: to,
+			confirmStack: true,
+		});
+		expect(view.state).toBe("failed");
+		expect(view.message).not.toMatch(/put back as it was/);
+		expect(view.message).toMatch(/waits for your approval/);
 	});
 
 	it("does not claim the stack is as it was when it could not be rolled back", async () => {
