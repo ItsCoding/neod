@@ -1,0 +1,482 @@
+import {
+	existsSync,
+	readFileSync,
+	statSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, test } from "vitest";
+import { SftpConnectionError, SftpStatusError } from "./client.js";
+import { FXP } from "./packets.js";
+import { collect, pattern, type Served, serve } from "./test-support.js";
+
+let s: Served | undefined;
+afterEach(() => {
+	s?.dispose();
+	s = undefined;
+});
+const up = async (...args: Parameters<typeof serve>): Promise<Served> => {
+	s = await serve(...args);
+	return s;
+};
+const reasonOf = async (p: Promise<unknown>): Promise<string> => {
+	try {
+		await p;
+	} catch (err) {
+		if (err instanceof SftpStatusError || err instanceof SftpConnectionError)
+			return err.reason;
+		throw err;
+	}
+	throw new Error("did not fail");
+};
+
+describe("hello", () => {
+	test("reads the extensions of the server", async () => {
+		const { client } = await up();
+		expect(client.features).toEqual({
+			posixRename: true,
+			statvfs: true,
+			fsync: true,
+			limits: true,
+		});
+		expect(client.alive).toBe(true);
+	});
+
+	test("a server that offers none works with the baseline", async () => {
+		const { client } = await up(
+			{},
+			{
+				extensions: {
+					posixRename: false,
+					statvfs: false,
+					fsync: false,
+					limits: false,
+				},
+			},
+		);
+		expect(client.features).toEqual({
+			posixRename: false,
+			statvfs: false,
+			fsync: false,
+			limits: false,
+		});
+		expect(await client.realpath("/")).toBe("/");
+	});
+
+	test("the limits of the server narrow the sizes of reads and writes", async () => {
+		const { client, server } = await up(
+			{ "f.bin": pattern(100_000) },
+			{
+				limits: {
+					maxPacket: 8192,
+					maxRead: 4096,
+					maxWrite: 2048,
+					maxHandles: 3,
+				},
+			},
+		);
+		expect(client.limits).toMatchObject({
+			readChunk: 4096,
+			writeChunk: 2048,
+			maxHandles: 3,
+		});
+		expect((await collect(client.createReadStream("/f.bin"))).length).toBe(
+			100_000,
+		);
+		const reads = server.requests.filter((r) => r.type === FXP.READ);
+		expect(reads.length).toBeGreaterThan(20);
+		for (const r of reads)
+			if (r.type === FXP.READ) expect(r.length).toBeLessThanOrEqual(4096);
+	});
+
+	test("a limit of 0 means the server states none: the defaults stay", async () => {
+		const { client } = await up(
+			{},
+			{ limits: { maxPacket: 0, maxRead: 0, maxWrite: 0, maxHandles: 0 } },
+		);
+		expect(client.limits).toMatchObject({
+			readChunk: 32768,
+			writeChunk: 32768,
+			maxHandles: 16,
+		});
+	});
+});
+
+describe("calls", () => {
+	test("realpath", async () => {
+		const { client } = await up();
+		expect(await client.realpath(".")).toBe("/");
+		expect(await client.realpath("/a/../b")).toBe("/b");
+	});
+
+	test("stat and lstat tell files, folders and links apart; readlink gives the target", async () => {
+		const { client, root } = await up({ "dir/a.txt": "hello" });
+		symlinkSync("dir", join(root, "to-dir"));
+		symlinkSync("/etc", join(root, "to-etc"));
+		const file = await client.stat("/dir/a.txt");
+		expect(file).toMatchObject({ kind: "file", size: 5 });
+		expect(file.mtime).toBeGreaterThan(1_600_000_000);
+		expect((await client.stat("/dir")).kind).toBe("dir");
+		expect((await client.lstat("/to-dir")).kind).toBe("link");
+		expect((await client.stat("/to-dir")).kind).toBe("dir");
+		expect(await client.readlink("/to-etc")).toBe("/etc");
+	});
+
+	test("a missing file is a status error with a reason, and the connection stays", async () => {
+		const { client } = await up();
+		const err = await client.stat("/nope").catch((e: unknown) => e);
+		expect(err).toBeInstanceOf(SftpStatusError);
+		expect(err).toMatchObject({ reason: "no-such-file", code: 2 });
+		expect(client.alive).toBe(true);
+		expect(await client.realpath("/")).toBe("/");
+	});
+
+	test("a path with NUL is refused before it is sent", async () => {
+		const { client, server } = await up();
+		const before = server.requests.length;
+		await expect(client.stat("/a\0b")).rejects.toThrow(/NUL/);
+		expect(server.requests.length).toBe(before);
+		expect(client.alive).toBe(true);
+	});
+
+	test("readdir lists names without . and .., across several answers", async () => {
+		const files: Record<string, string> = {};
+		for (let i = 0; i < 10; i++) files[`d/f${i}.txt`] = "x".repeat(i);
+		const { client, root } = await up(files, { dirBatch: 3 });
+		symlinkSync("f1.txt", join(root, "d", "link"));
+		const res = await client.readdir("/d", { maxEntries: 100 });
+		expect(res.cut).toBe(false);
+		expect(res.skipped).toBe(0);
+		expect(res.entries.map((e) => e.name).sort()).toEqual(
+			[...Object.keys(files).map((n) => n.slice(2)), "link"].sort(),
+		);
+		expect(res.entries.find((e) => e.name === "f4.txt")?.attrs).toMatchObject({
+			kind: "file",
+			size: 4,
+		});
+		expect(res.entries.find((e) => e.name === "link")?.attrs.kind).toBe("link");
+	});
+
+	test("readdir stops at the cap and says so; exactly the cap is not cut", async () => {
+		const files: Record<string, string> = {};
+		for (let i = 0; i < 25; i++) files[`d/f${i}`] = "";
+		const { client, server } = await up(files, { dirBatch: 4 });
+		const cut = await client.readdir("/d", { maxEntries: 10 });
+		expect(cut.entries).toHaveLength(10);
+		expect(cut.cut).toBe(true);
+		expect(server.stats.openHandles).toBe(0);
+		const exact = await client.readdir("/d", { maxEntries: 25 });
+		expect(exact.entries).toHaveLength(25);
+		expect(exact.cut).toBe(false);
+	});
+
+	test("readdir of a file or a missing folder fails with a status", async () => {
+		const { client, server } = await up({ f: "x" });
+		expect(
+			await reasonOf(client.readdir("/f", { maxEntries: 5 })),
+		).toBeTruthy();
+		expect(await reasonOf(client.readdir("/nope", { maxEntries: 5 }))).toBe(
+			"no-such-file",
+		);
+		expect(server.stats.openHandles).toBe(0);
+	});
+
+	test("mkdir, rmdir and remove", async () => {
+		const { client, root } = await up({ f: "x", "full/inner": "y" });
+		await client.mkdir("/new");
+		expect(statSync(join(root, "new")).isDirectory()).toBe(true);
+		expect(await reasonOf(client.mkdir("/new"))).toBe("failure");
+		await client.rmdir("/new");
+		expect(existsSync(join(root, "new"))).toBe(false);
+		expect(await reasonOf(client.rmdir("/full"))).toBe("failure");
+		await client.remove("/f");
+		expect(existsSync(join(root, "f"))).toBe(false);
+		expect(await reasonOf(client.remove("/f"))).toBe("no-such-file");
+	});
+
+	test("rename without replace refuses an existing target; with replace it uses posix-rename", async () => {
+		const { client, root, server } = await up({ a: "A", b: "B", c: "C" });
+		expect(await reasonOf(client.rename("/a", "/b", { replace: false }))).toBe(
+			"exists",
+		);
+		expect(readFileSync(join(root, "b"), "utf8")).toBe("B");
+		await client.rename("/a", "/b", { replace: true });
+		expect(readFileSync(join(root, "b"), "utf8")).toBe("A");
+		expect(
+			server.requests.some(
+				(r) => r.type === FXP.EXTENDED && r.name === "posix-rename@openssh.com",
+			),
+		).toBe(true);
+		await client.rename("/c", "/d", { replace: false });
+		expect(readFileSync(join(root, "d"), "utf8")).toBe("C");
+	});
+
+	test("rename with replace is refused when the server has no posix-rename, and sends nothing", async () => {
+		const { client, root, server } = await up(
+			{ a: "A", b: "B" },
+			{ extensions: { posixRename: false } },
+		);
+		const before = server.requests.length;
+		expect(await reasonOf(client.rename("/a", "/b", { replace: true }))).toBe(
+			"unsupported",
+		);
+		expect(server.requests.length).toBe(before);
+		expect(readFileSync(join(root, "b"), "utf8")).toBe("B");
+	});
+
+	test("statvfs gives sizes when offered and is unsupported when not", async () => {
+		const { client } = await up();
+		const v = await client.statvfs("/");
+		expect(v.totalBytes).toBeGreaterThan(0);
+		expect(v.freeBytes).toBeLessThanOrEqual(v.totalBytes);
+		s?.dispose();
+		const none = await up({}, { extensions: { statvfs: false } });
+		expect(await reasonOf(none.client.statvfs("/"))).toBe("unsupported");
+	});
+});
+
+describe("download", () => {
+	test("a 10 MiB file arrives in order", async () => {
+		const data = pattern(10 * 1024 * 1024 + 123);
+		const { client } = await up({ "big.bin": data });
+		const got = await collect(client.createReadStream("/big.bin"));
+		expect(got.length).toBe(data.length);
+		expect(got.equals(data)).toBe(true);
+	});
+
+	test("it is pipelined, at most 16 requests in flight", async () => {
+		const { client, server } = await up(
+			{ "big.bin": pattern(4 * 1024 * 1024) },
+			{ latencyMs: 1 },
+		);
+		await collect(client.createReadStream("/big.bin"));
+		expect(server.stats.maxUnanswered).toBeGreaterThan(4);
+		expect(server.stats.maxUnanswered).toBeLessThanOrEqual(16);
+	});
+
+	test("answers in any order and short answers still give the right bytes", async () => {
+		const data = pattern(300_000);
+		const { client } = await up(
+			{ "f.bin": data },
+			{ shuffle: true, latencyMs: 4, readCap: 1000 },
+		);
+		expect(
+			(await collect(client.createReadStream("/f.bin"))).equals(data),
+		).toBe(true);
+	});
+
+	test("a byte range, inclusive at both ends, and a range past the end", async () => {
+		const data = pattern(200_000);
+		const { client } = await up({ "f.bin": data });
+		const mid = await collect(
+			client.createReadStream("/f.bin", { start: 70_000, end: 130_000 }),
+		);
+		expect(mid.equals(data.subarray(70_000, 130_001))).toBe(true);
+		const tail = await collect(
+			client.createReadStream("/f.bin", { start: 199_000, end: 900_000 }),
+		);
+		expect(tail.equals(data.subarray(199_000))).toBe(true);
+		expect(
+			(await collect(client.createReadStream("/f.bin", { start: 500_000 })))
+				.length,
+		).toBe(0);
+		expect(
+			(
+				await collect(client.createReadStream("/f.bin", { start: 5, end: 5 }))
+			).equals(data.subarray(5, 6)),
+		).toBe(true);
+	});
+
+	test("an empty file ends at once; a missing file fails with its status", async () => {
+		const { client } = await up({ empty: "" });
+		expect((await collect(client.createReadStream("/empty"))).length).toBe(0);
+		await expect(
+			collect(client.createReadStream("/nope")),
+		).rejects.toMatchObject({ reason: "no-such-file" });
+	});
+
+	test("a reader that does not read holds the server back, and the handle is closed when it stops", async () => {
+		const { client, server } = await up({
+			"big.bin": pattern(10 * 1024 * 1024),
+		});
+		const stream = client.createReadStream("/big.bin");
+		stream.once("readable", () => undefined);
+		await new Promise((r) => setTimeout(r, 300));
+		expect(
+			server.requests.filter((r) => r.type === FXP.READ).length,
+		).toBeLessThan(60);
+		stream.destroy();
+		await new Promise((r) => setTimeout(r, 100));
+		expect(server.stats.openHandles).toBe(0);
+		expect(client.alive).toBe(true);
+	});
+
+	test("the handles are closed after a download", async () => {
+		const { client, server } = await up({ f: "abc" });
+		await collect(client.createReadStream("/f"));
+		expect(server.stats.openHandles).toBe(0);
+	});
+
+	test("more files open than the server allows fails the extra one, not the connection", async () => {
+		const { client } = await up(
+			{ f: pattern(1_000_000) },
+			{
+				limits: {
+					maxPacket: 262_144,
+					maxRead: 65_536,
+					maxWrite: 65_536,
+					maxHandles: 2,
+				},
+			},
+		);
+		const streams = [1, 2, 3].map(() => client.createReadStream("/f"));
+		const results = await Promise.allSettled(streams.map((st) => collect(st)));
+		expect(results.filter((r) => r.status === "rejected")).toHaveLength(1);
+		expect(
+			(results.find((r) => r.status === "rejected") as PromiseRejectedResult)
+				.reason,
+		).toMatchObject({ reason: "busy" });
+		expect(client.alive).toBe(true);
+	});
+});
+
+describe("upload", () => {
+	const write = async (
+		stream: NodeJS.WritableStream,
+		data: Buffer,
+		piece = 70_000,
+	): Promise<void> => {
+		for (let i = 0; i < data.length; i += piece) {
+			if (!stream.write(data.subarray(i, i + piece)))
+				await new Promise((r) => stream.once("drain", r));
+		}
+		await new Promise<void>((resolve, reject) => {
+			stream.once("finish", resolve);
+			stream.once("error", reject);
+			stream.end();
+		});
+	};
+
+	test("5 MiB land intact, are synced, and the handle is closed", async () => {
+		const data = pattern(5 * 1024 * 1024 + 7);
+		const { client, root, server } = await up();
+		await write(client.createWriteStream("/up.bin", { exclusive: true }), data);
+		expect(readFileSync(join(root, "up.bin")).equals(data)).toBe(true);
+		expect(server.stats.fsyncs).toBe(1);
+		expect(server.stats.openHandles).toBe(0);
+	});
+
+	test("it is pipelined, at most 16 writes in flight", async () => {
+		const { client, server } = await up({}, { latencyMs: 1 });
+		await write(
+			client.createWriteStream("/up.bin", { exclusive: true }),
+			pattern(3 * 1024 * 1024),
+		);
+		expect(server.stats.maxUnanswered).toBeGreaterThan(4);
+		expect(server.stats.maxUnanswered).toBeLessThanOrEqual(16);
+	});
+
+	test("answers in any order do not matter", async () => {
+		const data = pattern(600_000);
+		const { client, root } = await up({}, { shuffle: true, latencyMs: 4 });
+		await write(client.createWriteStream("/up.bin", { exclusive: true }), data);
+		expect(readFileSync(join(root, "up.bin")).equals(data)).toBe(true);
+	});
+
+	test("no fsync when the server does not offer it", async () => {
+		const { client, server } = await up({}, { extensions: { fsync: false } });
+		await write(
+			client.createWriteStream("/up.bin", { exclusive: true }),
+			Buffer.from("abc"),
+		);
+		expect(server.stats.fsyncs).toBe(0);
+	});
+
+	test("exclusive create refuses an existing file and leaves it alone", async () => {
+		const { client, root } = await up({ "have.txt": "old" });
+		const stream = client.createWriteStream("/have.txt", { exclusive: true });
+		const err = await new Promise<unknown>((resolve) => {
+			stream.once("error", resolve);
+			stream.write("new");
+		});
+		expect(err).toMatchObject({ reason: "exists" });
+		expect(readFileSync(join(root, "have.txt"), "utf8")).toBe("old");
+	});
+
+	test("without exclusive, an existing file is replaced", async () => {
+		const { client, root } = await up({
+			"have.txt": "old content that is long",
+		});
+		await write(
+			client.createWriteStream("/have.txt", { exclusive: false }),
+			Buffer.from("new"),
+		);
+		expect(readFileSync(join(root, "have.txt"), "utf8")).toBe("new");
+	});
+
+	test("an empty upload creates an empty file", async () => {
+		const { client, root } = await up();
+		await write(
+			client.createWriteStream("/empty", { exclusive: true }),
+			Buffer.alloc(0),
+		);
+		expect(statSync(join(root, "empty")).size).toBe(0);
+	});
+
+	test("a write into a folder that is not there fails with its status", async () => {
+		const { client } = await up();
+		const stream = client.createWriteStream("/nope/f", { exclusive: true });
+		const err = await new Promise<unknown>((resolve) => {
+			stream.once("error", resolve);
+			stream.write("x");
+		});
+		expect(err).toMatchObject({ reason: "no-such-file" });
+	});
+});
+
+describe("closing", () => {
+	test("close() ends the connection; later calls fail with the closed text; the close event fires once", async () => {
+		const { client } = await up();
+		let closes = 0;
+		client.on("close", () => closes++);
+		client.close();
+		await expect(client.stat("/")).rejects.toMatchObject({
+			reason: "closed",
+			message: "The connection to web-02 is closed",
+		});
+		client.close();
+		expect(client.alive).toBe(false);
+		expect(closes).toBe(1);
+	});
+
+	test("the server ending the stream ends every pending call and fires close", async () => {
+		const { client, server } = await up({}, { latencyMs: 200 });
+		let closed = false;
+		client.on("close", () => {
+			closed = true;
+		});
+		const calls = [
+			client.stat("/"),
+			client.realpath("/"),
+			client.readdir("/", { maxEntries: 3 }),
+		];
+		await new Promise((r) => setTimeout(r, 20));
+		server.close();
+		const results = await Promise.allSettled(calls);
+		for (const r of results)
+			expect(r).toMatchObject({
+				status: "rejected",
+				reason: { reason: "lost", message: "The connection to web-02 dropped" },
+			});
+		expect(closed).toBe(true);
+		expect(client.alive).toBe(false);
+	});
+});
+
+// A file written by the test itself, so that `writeFileSync` stays an import that is used.
+test("the helpers write into the served folder", async () => {
+	const { client, root } = await up();
+	writeFileSync(join(root, "late.txt"), "late");
+	expect((await client.stat("/late.txt")).size).toBe(4);
+});

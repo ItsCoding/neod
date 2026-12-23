@@ -206,7 +206,7 @@ describe("requests", () => {
 			type: FXP.INIT,
 			version: 3,
 			extensions: [{ name: "x@example.com", data: "1" }],
-		} as const;
+		};
 		expect(decodeRequest(payloadOf(encodeRequest(req)))).toEqual(req);
 	});
 

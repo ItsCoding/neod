@@ -1,0 +1,1250 @@
+/**
+ * A small SFTP version 3 client over the stdio of `ssh -s ... sftp` (or any pair of streams). One connection is shared by many
+ * calls: requests carry ids and are answered in any order. The server on the other end is not trusted: every answer is decoded
+ * strictly (see packets.ts), checked against the request it answers, and anything that cannot be true closes the connection with
+ * one sentence. Every request has a time limit, memory is bounded (one packet, at most 16 requests per transfer, at most 256
+ * requests at once), and every pending request ends with an error when the connection ends.
+ */
+import { EventEmitter } from "node:events";
+import { Readable, Writable } from "node:stream";
+import {
+	decodeResponse,
+	encodeRequest,
+	FrameParser,
+	FX,
+	FXF,
+	FXP,
+	MAX_PATH_BYTES,
+	Reader,
+	type SftpAttrs,
+	type SftpNameEntry,
+	SftpProtocolError,
+	type SftpRequest,
+	type SftpResponse,
+	Writer,
+} from "./packets.js";
+
+export interface SftpIo {
+	/** Where requests go (the stdin of the ssh process). */
+	stdin: Writable;
+	/** Where answers come from (its stdout). */
+	stdout: Readable;
+}
+
+export interface SftpOptions {
+	/** Largest packet accepted from the server. Default 256 KiB. The server's `limits` can only lower what is sent, never this. */
+	maxPacket?: number;
+	/** Time limit of one request, in ms. Default 30 000. A request that is not answered in time ends the connection. */
+	timeoutMs?: number;
+	/** A transfer that moves no byte for this long ends the connection, in ms. Default 300 000. */
+	transferTimeoutMs?: number;
+	/** The name of the server as the owner knows it, for the messages ("web-02"). Default "The server". */
+	name?: string;
+}
+
+const DEFAULT_MAX_PACKET = 256 * 1024;
+const DEFAULT_TIMEOUT_MS = 30_000;
+const DEFAULT_TRANSFER_TIMEOUT_MS = 5 * 60_000;
+/** Reads or writes of one transfer that are on their way at the same time. */
+const MAX_IN_FLIGHT = 16;
+const DEFAULT_CHUNK = 32 * 1024;
+const DEFAULT_MAX_HANDLES = 16;
+/** Requests on their way at the same time, over all calls. */
+const MAX_PENDING = 256;
+/** Names of one listing that may be dropped (dots, odd names, repeats) beyond the cap before the listing is cut. */
+const LISTING_SKIP_BUDGET = 1000;
+const MAX_NAME_BYTES = 255;
+const MIN_LIMIT = 256;
+
+// ---- errors ----
+
+export type SftpStatusReason =
+	| "no-such-file"
+	| "permission-denied"
+	| "exists"
+	| "failure"
+	| "bad-message"
+	| "unsupported"
+	| "busy"
+	| "eof"
+	| "other";
+
+/** The server (or the client, before sending) says a request cannot be done. The connection stays up. */
+export class SftpStatusError extends Error {
+	readonly code: number;
+	readonly reason: SftpStatusReason;
+	/** The text the server sent, reduced to printable characters and 200 of them. */
+	readonly text: string;
+	constructor(
+		code: number,
+		text: string,
+		reason?: SftpStatusReason,
+		message?: string,
+	) {
+		const r = reason ?? reasonOf(code);
+		super(message ?? (text || DEFAULT_TEXT[r]));
+		this.name = "SftpStatusError";
+		this.code = code;
+		this.reason = r;
+		this.text = text;
+	}
+}
+
+const DEFAULT_TEXT: Record<SftpStatusReason, string> = {
+	"no-such-file": "No such file",
+	"permission-denied": "Permission denied",
+	exists: "The file exists already",
+	failure: "The server could not do that",
+	"bad-message": "The server did not understand the request",
+	unsupported: "The server does not support that",
+	busy: "Too many requests at once",
+	eof: "End of file",
+	other: "The server could not do that",
+};
+
+function reasonOf(code: number): SftpStatusReason {
+	switch (code) {
+		case FX.EOF:
+			return "eof";
+		case FX.NO_SUCH_FILE:
+			return "no-such-file";
+		case FX.PERMISSION_DENIED:
+			return "permission-denied";
+		case FX.FAILURE:
+			return "failure";
+		case FX.BAD_MESSAGE:
+			return "bad-message";
+		case FX.OP_UNSUPPORTED:
+			return "unsupported";
+		default:
+			return "other";
+	}
+}
+
+export type SftpConnectionReason = "lost" | "timeout" | "violation" | "closed";
+
+/** The connection ended: the server dropped it, stopped answering, sent something that cannot be true, or it was closed. */
+export class SftpConnectionError extends Error {
+	readonly reason: SftpConnectionReason;
+	/** What exactly was wrong, for logs. Not for the owner and never a path or content from the server. */
+	readonly detail?: string;
+	constructor(reason: SftpConnectionReason, name: string, detail?: string) {
+		super(
+			reason === "violation"
+				? `${name} sent an answer neod does not accept`
+				: reason === "timeout"
+					? `${name} did not answer in time`
+					: reason === "closed"
+						? `The connection to ${name} is closed`
+						: `The connection to ${name} dropped`,
+		);
+		this.name = "SftpConnectionError";
+		this.reason = reason;
+		this.detail = detail;
+	}
+}
+
+// ---- results ----
+
+export type SftpKind = "file" | "dir" | "link" | "other" | "unknown";
+export interface SftpStat extends SftpAttrs {
+	kind: SftpKind;
+}
+export interface SftpEntry {
+	name: string;
+	attrs: SftpStat;
+}
+export interface SftpListing {
+	entries: SftpEntry[];
+	/** True when the folder has more entries than `maxEntries` (or the server kept sending names that were not usable). */
+	cut: boolean;
+	/** Names left out because they cannot be shown safely (control characters, not UTF-8, repeated). `.` and `..` are not counted. */
+	skipped: number;
+}
+export interface SftpFsStat {
+	totalBytes: number;
+	freeBytes: number;
+	/** Free for a user who is not root. */
+	availableBytes: number;
+	files: number;
+	filesFree: number;
+	nameMax: number;
+	readOnly: boolean;
+}
+export interface SftpFeatures {
+	posixRename: boolean;
+	statvfs: boolean;
+	fsync: boolean;
+	limits: boolean;
+}
+export interface SftpLimits {
+	maxPacket: number;
+	readChunk: number;
+	writeChunk: number;
+	maxHandles: number;
+}
+
+const S_IFMT = 0o170000;
+function kindOf(permissions: number | undefined): SftpKind {
+	if (permissions === undefined) return "unknown";
+	switch (permissions & S_IFMT) {
+		case 0o100000:
+			return "file";
+		case 0o040000:
+			return "dir";
+		case 0o120000:
+			return "link";
+		default:
+			return "other";
+	}
+}
+const toStat = (a: SftpAttrs): SftpStat => ({
+	...a,
+	kind: kindOf(a.permissions),
+});
+
+// ---- helpers for answers ----
+
+const protocol = (detail: string): never => {
+	throw new SftpProtocolError(detail);
+};
+
+const statusError = (
+	r: Extract<SftpResponse, { type: typeof FXP.STATUS }>,
+): SftpStatusError => new SftpStatusError(r.code, r.message);
+
+/** Accepts a STATUS with code OK and nothing else. */
+function acceptOk(r: SftpResponse): void {
+	if (r.type !== FXP.STATUS)
+		throw new SftpProtocolError("answer of the wrong kind");
+	if (r.code !== FX.OK) throw statusError(r);
+}
+function acceptHandle(r: SftpResponse): Buffer {
+	if (r.type === FXP.HANDLE) {
+		if (r.handle.length === 0) return protocol("empty handle");
+		return r.handle;
+	}
+	if (r.type === FXP.STATUS && r.code !== FX.OK) throw statusError(r);
+	return protocol("answer of the wrong kind");
+}
+function acceptAttrs(r: SftpResponse): SftpStat {
+	if (r.type === FXP.ATTRS) return toStat(r.attrs);
+	if (r.type === FXP.STATUS && r.code !== FX.OK) throw statusError(r);
+	return protocol("answer of the wrong kind");
+}
+/** A NAME with exactly one entry (REALPATH, READLINK). */
+function acceptOneName(r: SftpResponse): Buffer {
+	if (r.type === FXP.NAME) {
+		const only = r.entries[0];
+		if (r.entries.length !== 1 || !only) return protocol("expected one name");
+		if (
+			only.filename.length === 0 ||
+			only.filename.length > MAX_PATH_BYTES ||
+			only.filename.includes(0)
+		)
+			return protocol("bad path");
+		return only.filename;
+	}
+	if (r.type === FXP.STATUS && r.code !== FX.OK) throw statusError(r);
+	return protocol("answer of the wrong kind");
+}
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true });
+function acceptRealpath(r: SftpResponse): string {
+	const name = acceptOneName(r);
+	if (name[0] !== 0x2f) return protocol("path is not absolute");
+	try {
+		return strictUtf8.decode(name);
+	} catch {
+		return protocol("path is not UTF-8");
+	}
+}
+const acceptReadlink = (r: SftpResponse): string =>
+	acceptOneName(r).toString("utf8");
+
+type NameClass =
+	{ kind: "ok"; name: string } | { kind: "dots" } | { kind: "skip" };
+/**
+ * One name of a listing. A name that no file system can have (empty, a slash, NUL, over 255 bytes) is a lie of the server: it
+ * throws. `.` and `..` are normal in a listing and are dropped. A name that exists but cannot be shown safely (not UTF-8, or with
+ * control characters) is skipped and counted.
+ */
+function classifyName(raw: Buffer): NameClass {
+	if (raw.length === 0 || raw.length > MAX_NAME_BYTES)
+		return protocol("name of impossible length");
+	if (raw.includes(0x2f) || raw.includes(0x00))
+		return protocol("name with a slash or NUL");
+	const s = raw.toString("latin1");
+	if (s === "." || s === "..") return { kind: "dots" };
+	let name: string;
+	try {
+		name = strictUtf8.decode(raw);
+	} catch {
+		return { kind: "skip" };
+	}
+	if (/[\p{Cc}\p{Zl}\p{Zp}]/u.test(name)) return { kind: "skip" };
+	return { kind: "ok", name };
+}
+
+// ---- the connection ----
+
+interface Pending {
+	accept: (r: SftpResponse) => unknown;
+	resolve: (v: unknown) => void;
+	reject: (e: unknown) => void;
+	timer: NodeJS.Timeout;
+}
+
+/** The engine under `SftpClient` and its streams: framing, ids, time limits, the end of the connection. */
+class Link extends EventEmitter {
+	readonly name: string;
+	readonly timeoutMs: number;
+	readonly transferTimeoutMs: number;
+	readonly features: SftpFeatures = {
+		posixRename: false,
+		statvfs: false,
+		fsync: false,
+		limits: false,
+	};
+	limits: SftpLimits;
+	error: SftpConnectionError | undefined;
+	readonly #io: SftpIo;
+	readonly #parser: FrameParser;
+	readonly #pending = new Map<number, Pending>();
+	readonly #handles = new Set<string>();
+	#opening = 0;
+	#backpressure = false;
+	#nextId = 1;
+	#hello:
+		| {
+				resolve: () => void;
+				reject: (e: unknown) => void;
+				timer: NodeJS.Timeout;
+		  }
+		| undefined;
+	#helloDone = false;
+	readonly #onData = (chunk: Buffer): void => this.#data(chunk);
+	readonly #onEnd = (): void => this.#ended();
+	readonly #onStdinError = (): void =>
+		this.fail(new SftpConnectionError("lost", this.name, "write failed"));
+
+	constructor(io: SftpIo, o: SftpOptions) {
+		super();
+		this.#io = io;
+		this.name = o.name ?? "The server";
+		this.timeoutMs = o.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+		this.transferTimeoutMs = o.transferTimeoutMs ?? DEFAULT_TRANSFER_TIMEOUT_MS;
+		const maxPacket = Math.max(4096, o.maxPacket ?? DEFAULT_MAX_PACKET);
+		this.#parser = new FrameParser(maxPacket);
+		this.limits = {
+			maxPacket,
+			readChunk: DEFAULT_CHUNK,
+			writeChunk: DEFAULT_CHUNK,
+			maxHandles: DEFAULT_MAX_HANDLES,
+		};
+		io.stdout.on("data", this.#onData);
+		io.stdout.on("end", this.#onEnd);
+		io.stdout.on("close", this.#onEnd);
+		io.stdout.on("error", this.#onEnd);
+		io.stdin.on("error", this.#onStdinError);
+		io.stdin.on("drain", () => {
+			this.#backpressure = false;
+			this.emit("drain");
+		});
+	}
+
+	get alive(): boolean {
+		return this.error === undefined;
+	}
+
+	/** Sends INIT and waits for the hello. */
+	async start(): Promise<void> {
+		const done = new Promise<void>((resolve, reject) => {
+			const timer = setTimeout(
+				() =>
+					this.fail(new SftpConnectionError("timeout", this.name, "no hello")),
+				this.timeoutMs,
+			);
+			this.#hello = { resolve, reject, timer };
+		});
+		done.catch(() => undefined);
+		this.#write(encodeRequest({ type: FXP.INIT, version: 3, extensions: [] }));
+		await done;
+	}
+
+	#write(buf: Buffer): void {
+		if (!this.#io.stdin.write(buf)) this.#backpressure = true;
+	}
+
+	/** Resolves when the stream towards the server can take more, or when the connection has ended. */
+	drained(): Promise<void> {
+		if (this.error || !this.#backpressure) return Promise.resolve();
+		return new Promise<void>((resolve) => {
+			const done = (): void => {
+				this.off("drain", done);
+				this.off("close", done);
+				resolve();
+			};
+			this.once("drain", done);
+			this.once("close", done);
+		});
+	}
+
+	#data(chunk: Buffer): void {
+		if (this.error) return;
+		try {
+			for (const payload of this.#parser.push(chunk)) {
+				if (this.error) return;
+				this.#dispatch(payload);
+			}
+		} catch (err) {
+			if (err instanceof SftpProtocolError)
+				this.fail(new SftpConnectionError("violation", this.name, err.message));
+			else throw err;
+		}
+	}
+
+	#dispatch(payload: Buffer): void {
+		const res = decodeResponse(payload);
+		if (!this.#helloDone) {
+			if (res.type !== FXP.VERSION) throw new SftpProtocolError("no hello");
+			if (res.version !== 3)
+				throw new SftpProtocolError(`version ${res.version}`);
+			const seen = new Set<string>();
+			for (const e of res.extensions) {
+				if (seen.has(e.name)) continue;
+				seen.add(e.name);
+				if (e.name === "posix-rename@openssh.com" && e.data === "1")
+					this.features.posixRename = true;
+				if (e.name === "statvfs@openssh.com" && e.data === "2")
+					this.features.statvfs = true;
+				if (e.name === "fsync@openssh.com" && e.data === "1")
+					this.features.fsync = true;
+				if (e.name === "limits@openssh.com" && e.data === "1")
+					this.features.limits = true;
+			}
+			this.#helloDone = true;
+			const h = this.#hello;
+			this.#hello = undefined;
+			if (h) {
+				clearTimeout(h.timer);
+				h.resolve();
+			}
+			return;
+		}
+		if (res.type === FXP.VERSION) throw new SftpProtocolError("second hello");
+		const p = this.#pending.get(res.id);
+		if (!p) throw new SftpProtocolError("answer to a request nobody made");
+		this.#pending.delete(res.id);
+		clearTimeout(p.timer);
+		let value: unknown;
+		try {
+			value = p.accept(res);
+		} catch (err) {
+			if (err instanceof SftpStatusError) {
+				p.reject(err);
+				return;
+			}
+			// An answer that cannot be true ends the connection; the request is rejected with it.
+			this.#pending.set(res.id, p);
+			throw err;
+		}
+		p.resolve(value);
+	}
+
+	#ended(): void {
+		if (this.error) return;
+		try {
+			this.#parser.finish();
+		} catch (err) {
+			this.fail(
+				new SftpConnectionError(
+					"violation",
+					this.name,
+					err instanceof Error ? err.message : "truncated",
+				),
+			);
+			return;
+		}
+		this.fail(new SftpConnectionError("lost", this.name));
+	}
+
+	/** Ends the connection: every pending request and the hello end with `err`, both streams are let go of. */
+	fail(err: SftpConnectionError): void {
+		if (this.error) return;
+		this.error = err;
+		const pending = [...this.#pending.values()];
+		this.#pending.clear();
+		for (const p of pending) {
+			clearTimeout(p.timer);
+			p.reject(err);
+		}
+		const h = this.#hello;
+		this.#hello = undefined;
+		if (h) {
+			clearTimeout(h.timer);
+			h.reject(err);
+		}
+		this.#io.stdout.off("data", this.#onData);
+		this.#io.stdout.off("end", this.#onEnd);
+		this.#io.stdout.off("close", this.#onEnd);
+		// A late error of a stream that is being destroyed must not be thrown at nobody.
+		this.#io.stdout.on("error", () => undefined);
+		this.#io.stdin.on("error", () => undefined);
+		this.#io.stdout.destroy();
+		this.#io.stdin.destroy();
+		this.emit("close", err);
+	}
+
+	close(): void {
+		this.fail(new SftpConnectionError("closed", this.name));
+	}
+
+	#allocId(): number {
+		for (;;) {
+			const id = this.#nextId;
+			this.#nextId = (this.#nextId + 1) >>> 0;
+			if (!this.#pending.has(id)) return id;
+		}
+	}
+
+	/**
+	 * Sends one request and resolves with what `accept` makes of the answer. `accept` throws a `SftpStatusError` for an answer
+	 * that is an honest failure (only this request fails), or a `SftpProtocolError` for one that cannot be true (the connection
+	 * ends with the violation sentence).
+	 */
+	request<T>(
+		build: (id: number) => SftpRequest,
+		accept: (r: SftpResponse) => T,
+	): Promise<T> {
+		if (this.error) return Promise.reject(this.error);
+		if (this.#pending.size >= MAX_PENDING)
+			return Promise.reject(new SftpStatusError(FX.FAILURE, "", "busy"));
+		const id = this.#allocId();
+		let buf: Buffer;
+		try {
+			buf = encodeRequest(build(id));
+		} catch (err) {
+			return Promise.reject(err);
+		}
+		return new Promise<T>((resolve, reject) => {
+			const timer = setTimeout(
+				() =>
+					this.fail(new SftpConnectionError("timeout", this.name, "no answer")),
+				this.timeoutMs,
+			);
+			this.#pending.set(id, {
+				accept,
+				resolve: resolve as (v: unknown) => void,
+				reject,
+				timer,
+			});
+			this.#write(buf);
+		});
+	}
+
+	// -- handles --
+
+	/** Opens a file or a folder. At most `limits.maxHandles` are open (or being opened) at a time. */
+	async openHandle(
+		build: (id: number) => SftpRequest,
+		exclusive = false,
+		path = "",
+	): Promise<Buffer> {
+		if (this.#handles.size + this.#opening >= this.limits.maxHandles)
+			throw new SftpStatusError(
+				FX.FAILURE,
+				"",
+				"busy",
+				"Too many files open on the server",
+			);
+		this.#opening++;
+		try {
+			return await this.request(build, (r) => {
+				const handle = acceptHandle(r);
+				const key = handle.toString("hex");
+				if (this.#handles.has(key)) return protocol("the same handle twice");
+				this.#handles.add(key);
+				return handle;
+			});
+		} catch (err) {
+			if (
+				exclusive &&
+				err instanceof SftpStatusError &&
+				err.code === FX.FAILURE
+			) {
+				// The server says only "failure" when the file exists; ask, so that the caller can tell a conflict.
+				const exists = await this.request(
+					(id) => ({ type: FXP.LSTAT, id, path }),
+					(r) => r.type === FXP.ATTRS,
+				).catch(() => false);
+				if (exists) throw new SftpStatusError(err.code, err.text, "exists");
+			}
+			throw err;
+		} finally {
+			this.#opening--;
+		}
+	}
+
+	async closeHandle(handle: Buffer): Promise<void> {
+		this.#handles.delete(handle.toString("hex"));
+		await this.request((id) => ({ type: FXP.CLOSE, id, handle }), acceptOk);
+	}
+}
+
+// ---- the client ----
+
+export class SftpClient extends EventEmitter {
+	readonly #link: Link;
+
+	private constructor(link: Link) {
+		super();
+		this.#link = link;
+		link.on("close", (err: SftpConnectionError) => this.emit("close", err));
+	}
+
+	/** Says hello to the server on `io` and reads its limits. Rejects with a `SftpConnectionError` when that fails. */
+	static async open(io: SftpIo, o: SftpOptions = {}): Promise<SftpClient> {
+		const link = new Link(io, o);
+		try {
+			await link.start();
+			if (link.features.limits) {
+				try {
+					await link.request(
+						(id) => ({
+							type: FXP.EXTENDED,
+							id,
+							name: "limits@openssh.com",
+							data: Buffer.alloc(0),
+						}),
+						(r) => applyLimits(link, r),
+					);
+				} catch (err) {
+					if (!(err instanceof SftpStatusError)) throw err;
+				}
+			}
+		} catch (err) {
+			link.close();
+			throw err;
+		}
+		return new SftpClient(link);
+	}
+
+	get alive(): boolean {
+		return this.#link.alive;
+	}
+	get features(): SftpFeatures {
+		return { ...this.#link.features };
+	}
+	get limits(): SftpLimits {
+		return { ...this.#link.limits };
+	}
+
+	/** Ends the connection now. Pending calls end with the "closed" error; `close` is emitted. */
+	close(): void {
+		this.#link.close();
+	}
+
+	realpath(path: string): Promise<string> {
+		return this.#link.request(
+			(id) => ({ type: FXP.REALPATH, id, path }),
+			acceptRealpath,
+		);
+	}
+	stat(path: string): Promise<SftpStat> {
+		return this.#link.request(
+			(id) => ({ type: FXP.STAT, id, path }),
+			acceptAttrs,
+		);
+	}
+	lstat(path: string): Promise<SftpStat> {
+		return this.#link.request(
+			(id) => ({ type: FXP.LSTAT, id, path }),
+			acceptAttrs,
+		);
+	}
+	readlink(path: string): Promise<string> {
+		return this.#link.request(
+			(id) => ({ type: FXP.READLINK, id, path }),
+			acceptReadlink,
+		);
+	}
+	mkdir(path: string, o: { mode?: number } = {}): Promise<void> {
+		return this.#link.request(
+			(id) => ({
+				type: FXP.MKDIR,
+				id,
+				path,
+				attrs: o.mode === undefined ? {} : { permissions: o.mode },
+			}),
+			acceptOk,
+		);
+	}
+	rmdir(path: string): Promise<void> {
+		return this.#link.request(
+			(id) => ({ type: FXP.RMDIR, id, path }),
+			acceptOk,
+		);
+	}
+	remove(path: string): Promise<void> {
+		return this.#link.request(
+			(id) => ({ type: FXP.REMOVE, id, path }),
+			acceptOk,
+		);
+	}
+
+	/**
+	 * Renames. With `replace` the target is overwritten (`posix-rename@openssh.com`; refused when the server does not offer it:
+	 * the standard rename would fail or leave a gap). Without it an existing target is a "exists" error.
+	 */
+	async rename(
+		from: string,
+		to: string,
+		o: { replace: boolean },
+	): Promise<void> {
+		if (o.replace) {
+			if (!this.#link.features.posixRename)
+				throw new SftpStatusError(
+					FX.OP_UNSUPPORTED,
+					"",
+					"unsupported",
+					"The server cannot replace a file when renaming",
+				);
+			const data = new Writer().str(from).str(to).bytes();
+			return this.#link.request(
+				(id) => ({
+					type: FXP.EXTENDED,
+					id,
+					name: "posix-rename@openssh.com",
+					data,
+				}),
+				acceptOk,
+			);
+		}
+		try {
+			await this.#link.request(
+				(id) => ({ type: FXP.RENAME, id, from, to }),
+				acceptOk,
+			);
+		} catch (err) {
+			if (err instanceof SftpStatusError && err.code === FX.FAILURE) {
+				const exists = await this.lstat(to).then(
+					() => true,
+					() => false,
+				);
+				if (exists) throw new SftpStatusError(err.code, err.text, "exists");
+			}
+			throw err;
+		}
+	}
+
+	/** Free and total space of the file system of `path` (`statvfs@openssh.com`). */
+	statvfs(path: string): Promise<SftpFsStat> {
+		if (!this.#link.features.statvfs)
+			return Promise.reject(
+				new SftpStatusError(
+					FX.OP_UNSUPPORTED,
+					"",
+					"unsupported",
+					"The server cannot tell its free space",
+				),
+			);
+		const data = new Writer().str(path).bytes();
+		return this.#link.request(
+			(id) => ({ type: FXP.EXTENDED, id, name: "statvfs@openssh.com", data }),
+			acceptStatvfs,
+		);
+	}
+
+	/**
+	 * Lists a folder. At most `maxEntries` entries are returned; `cut` says there were more. `.` and `..` are left out, names that
+	 * cannot be shown safely are skipped (`skipped`), a name that cannot exist ends the connection.
+	 */
+	async readdir(path: string, o: { maxEntries: number }): Promise<SftpListing> {
+		const link = this.#link;
+		const handle = await link.openHandle((id) => ({
+			type: FXP.OPENDIR,
+			id,
+			path,
+		}));
+		try {
+			const entries: SftpEntry[] = [];
+			const names = new Set<string>();
+			let skipped = 0;
+			let seen = 0;
+			let cut = false;
+			while (!cut) {
+				const batch = await link.request(
+					(id) => ({ type: FXP.READDIR, id, handle }),
+					(r) => acceptNames(r),
+				);
+				if (!batch) break;
+				for (const e of batch) {
+					seen++;
+					if (e.kind === "skip") skipped++;
+					else if (e.kind === "ok") {
+						if (names.has(e.name)) skipped++;
+						else if (entries.length >= o.maxEntries) {
+							cut = true;
+							break;
+						} else {
+							names.add(e.name);
+							entries.push({ name: e.name, attrs: e.attrs });
+						}
+					}
+				}
+				// A server that keeps sending names we drop would keep us here for ever.
+				if (seen >= o.maxEntries + LISTING_SKIP_BUDGET) cut = true;
+			}
+			return { entries, cut, skipped };
+		} finally {
+			await link.closeHandle(handle).catch(() => undefined);
+		}
+	}
+
+	/** A file's bytes, `start` to `end` inclusive (default: all), with up to 16 reads on their way. */
+	createReadStream(
+		path: string,
+		o: { start?: number; end?: number } = {},
+	): Readable {
+		return new SftpReadStream(this.#link, path, o);
+	}
+
+	/**
+	 * A file to write. `exclusive` fails when the file exists ("exists" error); otherwise an existing file is truncated. Writes
+	 * are pipelined (up to 16); `fsync@openssh.com` is sent at the end when offered; the stream finishes when all is on disk.
+	 */
+	createWriteStream(
+		path: string,
+		o: { exclusive: boolean; mode?: number },
+	): Writable {
+		return new SftpWriteStream(this.#link, path, o);
+	}
+}
+
+function applyLimits(link: Link, r: SftpResponse): void {
+	if (r.type === FXP.STATUS) {
+		if (r.code !== FX.OK) throw statusError(r);
+		throw new SftpProtocolError("answer of the wrong kind");
+	}
+	if (r.type !== FXP.EXTENDED_REPLY)
+		throw new SftpProtocolError("answer of the wrong kind");
+	const body = new Reader(r.body);
+	const clamp = (v: bigint): number =>
+		v > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(v);
+	const maxPacket = clamp(body.u64Big());
+	const maxRead = clamp(body.u64Big());
+	const maxWrite = clamp(body.u64Big());
+	const maxHandles = clamp(body.u64Big());
+	body.end();
+	// 0 means "no limit stated". A stated limit too small to carry a request is not something an honest server says.
+	for (const v of [maxPacket, maxRead, maxWrite])
+		if (v !== 0 && v < MIN_LIMIT)
+			throw new SftpProtocolError("limits too small to use");
+	const room =
+		maxPacket === 0
+			? Number.MAX_SAFE_INTEGER
+			: Math.max(MIN_LIMIT, maxPacket - 1024);
+	link.limits = {
+		...link.limits,
+		readChunk: Math.min(
+			DEFAULT_CHUNK,
+			maxRead === 0 ? DEFAULT_CHUNK : maxRead,
+			room,
+		),
+		writeChunk: Math.min(
+			DEFAULT_CHUNK,
+			maxWrite === 0 ? DEFAULT_CHUNK : maxWrite,
+			room,
+		),
+		maxHandles:
+			maxHandles === 0
+				? DEFAULT_MAX_HANDLES
+				: Math.min(DEFAULT_MAX_HANDLES, maxHandles),
+	};
+}
+
+function acceptStatvfs(r: SftpResponse): SftpFsStat {
+	if (r.type === FXP.STATUS && r.code !== FX.OK) throw statusError(r);
+	if (r.type !== FXP.EXTENDED_REPLY)
+		return protocol("answer of the wrong kind");
+	const b = new Reader(r.body);
+	const v = Array.from({ length: 11 }, () => b.u64Big());
+	b.end();
+	const get = (i: number): bigint => v[i] ?? 0n;
+	const num = (x: bigint): number =>
+		x > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(x);
+	const frsize = get(1) || get(0);
+	return {
+		totalBytes: num(get(2) * frsize),
+		freeBytes: num(get(3) * frsize),
+		availableBytes: num(get(4) * frsize),
+		files: num(get(5)),
+		filesFree: num(get(6)),
+		nameMax: num(get(10)),
+		readOnly: (get(9) & 1n) === 1n,
+	};
+}
+
+type ListedName =
+	| { kind: "ok"; name: string; attrs: SftpStat }
+	| { kind: "dots" }
+	| { kind: "skip" };
+/** The answer to READDIR: the names, checked; null at the end of the folder. */
+function acceptNames(r: SftpResponse): ListedName[] | null {
+	if (r.type === FXP.STATUS) {
+		if (r.code === FX.EOF) return null;
+		if (r.code !== FX.OK) throw statusError(r);
+		return protocol("answer of the wrong kind");
+	}
+	if (r.type !== FXP.NAME) return protocol("answer of the wrong kind");
+	// "One or more names" (section 6.7): an empty answer would let a server keep us asking for ever.
+	if (r.entries.length === 0) return protocol("no names");
+	return r.entries.map((e: SftpNameEntry): ListedName => {
+		const c = classifyName(e.filename);
+		return c.kind === "ok"
+			? { kind: "ok", name: c.name, attrs: toStat(e.attrs) }
+			: c;
+	});
+}
+
+// ---- streams ----
+
+/** Fires `onIdle` when `touch` was not called for `ms`; `stop` disarms it. */
+class IdleGuard {
+	#timer: NodeJS.Timeout | undefined;
+	readonly #ms: number;
+	readonly #onIdle: () => void;
+	constructor(ms: number, onIdle: () => void) {
+		this.#ms = ms;
+		this.#onIdle = onIdle;
+	}
+	touch(): void {
+		if (this.#timer) clearTimeout(this.#timer);
+		this.#timer = setTimeout(this.#onIdle, this.#ms);
+	}
+	stop(): void {
+		if (this.#timer) clearTimeout(this.#timer);
+		this.#timer = undefined;
+	}
+}
+
+interface Slot {
+	offset: number;
+	len: number;
+	parts: Buffer[];
+	got: number;
+	done: boolean;
+	eof: boolean;
+}
+
+class SftpReadStream extends Readable {
+	readonly #link: Link;
+	readonly #path: string;
+	readonly #endExcl: number;
+	readonly #slots: Slot[] = [];
+	readonly #idle: IdleGuard;
+	#handle: Buffer | undefined;
+	#next: number;
+	#eof = false;
+	#want = false;
+	#finished = false;
+	#inflight = 0;
+
+	constructor(link: Link, path: string, o: { start?: number; end?: number }) {
+		super({ highWaterMark: 64 * 1024 });
+		this.#link = link;
+		this.#path = path;
+		this.#next = o.start ?? 0;
+		this.#endExcl = o.end === undefined ? Number.POSITIVE_INFINITY : o.end + 1;
+		this.#idle = new IdleGuard(link.transferTimeoutMs, () =>
+			link.fail(new SftpConnectionError("timeout", link.name, "no progress")),
+		);
+	}
+
+	override _construct(cb: (err?: Error | null) => void): void {
+		this.#link
+			.openHandle((id) => ({
+				type: FXP.OPEN,
+				id,
+				path: this.#path,
+				pflags: FXF.READ,
+				attrs: {},
+			}))
+			.then(
+				(h) => {
+					this.#handle = h;
+					cb();
+					this.#pump();
+				},
+				(err: unknown) => cb(err as Error),
+			);
+	}
+
+	override _read(): void {
+		this.#want = true;
+		this.#flush();
+		this.#pump();
+	}
+
+	override _destroy(err: Error | null, cb: (err?: Error | null) => void): void {
+		this.#idle.stop();
+		const h = this.#handle;
+		this.#handle = undefined;
+		if (h && this.#link.alive)
+			this.#link.closeHandle(h).then(
+				() => cb(err),
+				() => cb(err),
+			);
+		else cb(err);
+	}
+
+	#pump(): void {
+		const handle = this.#handle;
+		if (!handle || this.destroyed || this.#finished) return;
+		const chunk = this.#link.limits.readChunk;
+		while (
+			!this.#eof &&
+			this.#slots.length < MAX_IN_FLIGHT &&
+			this.#next < this.#endExcl
+		) {
+			const len = Math.min(chunk, this.#endExcl - this.#next);
+			const slot: Slot = {
+				offset: this.#next,
+				len,
+				parts: [],
+				got: 0,
+				done: false,
+				eof: false,
+			};
+			this.#next += len;
+			this.#slots.push(slot);
+			this.#issue(slot, handle);
+		}
+		this.#flush();
+	}
+
+	#issue(slot: Slot, handle: Buffer): void {
+		const offset = slot.offset + slot.got;
+		const length = slot.len - slot.got;
+		this.#inflight++;
+		this.#idle.touch();
+		this.#link
+			.request(
+				(id) => ({ type: FXP.READ, id, handle, offset, length }),
+				(r) => acceptData(r, length),
+			)
+			.then(
+				(data) => {
+					this.#inflight--;
+					this.#onData(slot, data, handle);
+				},
+				(err: unknown) => {
+					this.#inflight--;
+					this.destroy(err as Error);
+				},
+			);
+	}
+
+	#onData(slot: Slot, data: Buffer | null, handle: Buffer): void {
+		if (this.destroyed || this.#finished) return;
+		this.#idle.touch();
+		if (data === null) {
+			slot.eof = true;
+			slot.done = true;
+			this.#eof = true;
+		} else {
+			slot.parts.push(data);
+			slot.got += data.length;
+			if (slot.got < slot.len) {
+				// A short answer: ask for the rest of this slot.
+				this.#issue(slot, handle);
+				return;
+			}
+			slot.done = true;
+		}
+		this.#pump();
+	}
+
+	#flush(): void {
+		while (this.#want && !this.#finished) {
+			const slot = this.#slots[0];
+			if (!slot?.done) break;
+			this.#slots.shift();
+			if (slot.got > 0)
+				this.#want = this.push(
+					slot.parts.length === 1
+						? (slot.parts[0] as Buffer)
+						: Buffer.concat(slot.parts),
+				);
+			if (slot.eof) {
+				this.#end();
+				return;
+			}
+		}
+		if (
+			!this.#finished &&
+			this.#slots.length === 0 &&
+			this.#handle &&
+			(this.#eof || this.#next >= this.#endExcl)
+		)
+			this.#end();
+		else if (this.#inflight === 0) this.#idle.stop();
+	}
+
+	#end(): void {
+		this.#finished = true;
+		this.#idle.stop();
+		this.#slots.length = 0;
+		this.push(null);
+	}
+}
+
+/** The answer to READ: the bytes (never more than asked, never none), or null at the end of the file. */
+function acceptData(r: SftpResponse, asked: number): Buffer | null {
+	if (r.type === FXP.DATA) {
+		if (r.data.length === 0 || r.data.length > asked)
+			return protocol("data of the wrong size");
+		return r.data;
+	}
+	if (r.type === FXP.STATUS) {
+		if (r.code === FX.EOF) return null;
+		if (r.code !== FX.OK) throw statusError(r);
+	}
+	return protocol("answer of the wrong kind");
+}
+
+class SftpWriteStream extends Writable {
+	readonly #link: Link;
+	readonly #path: string;
+	readonly #exclusive: boolean;
+	readonly #mode: number | undefined;
+	readonly #idle: IdleGuard;
+	#handle: Buffer | undefined;
+	#offset = 0;
+	#inflight = 0;
+	#failure: Error | undefined;
+	#waiters: Array<() => void> = [];
+
+	constructor(
+		link: Link,
+		path: string,
+		o: { exclusive: boolean; mode?: number },
+	) {
+		super({ highWaterMark: 256 * 1024 });
+		this.#link = link;
+		this.#path = path;
+		this.#exclusive = o.exclusive;
+		this.#mode = o.mode;
+		this.#idle = new IdleGuard(link.transferTimeoutMs, () =>
+			link.fail(new SftpConnectionError("timeout", link.name, "no progress")),
+		);
+	}
+
+	override _construct(cb: (err?: Error | null) => void): void {
+		const pflags =
+			FXF.WRITE | FXF.CREAT | (this.#exclusive ? FXF.EXCL : FXF.TRUNC);
+		const attrs = this.#mode === undefined ? {} : { permissions: this.#mode };
+		this.#link
+			.openHandle(
+				(id) => ({ type: FXP.OPEN, id, path: this.#path, pflags, attrs }),
+				this.#exclusive,
+				this.#path,
+			)
+			.then(
+				(h) => {
+					this.#handle = h;
+					cb();
+				},
+				(err: unknown) => cb(err as Error),
+			);
+	}
+
+	override _write(
+		chunk: Buffer,
+		_enc: BufferEncoding,
+		cb: (err?: Error | null) => void,
+	): void {
+		this.#send(chunk).then(
+			() => cb(),
+			(err: unknown) => cb(err as Error),
+		);
+	}
+
+	async #send(chunk: Buffer): Promise<void> {
+		const handle = this.#handle;
+		if (!handle)
+			throw this.#failure ?? new SftpConnectionError("closed", this.#link.name);
+		const piece = this.#link.limits.writeChunk;
+		for (let pos = 0; pos < chunk.length; pos += piece) {
+			while (this.#inflight >= MAX_IN_FLIGHT && !this.#failure)
+				await new Promise<void>((r) => this.#waiters.push(r));
+			if (this.#failure) throw this.#failure;
+			const data = chunk.subarray(pos, pos + piece);
+			const offset = this.#offset;
+			this.#offset += data.length;
+			this.#inflight++;
+			this.#idle.touch();
+			this.#link
+				.request(
+					(id) => ({ type: FXP.WRITE, id, handle, offset, data }),
+					acceptOk,
+				)
+				.then(
+					() => {
+						this.#inflight--;
+						if (this.#inflight > 0) this.#idle.touch();
+						else this.#idle.stop();
+						this.#wake();
+					},
+					(err: unknown) => {
+						this.#inflight--;
+						this.#failure ??= err as Error;
+						this.#wake();
+						this.destroy(this.#failure);
+					},
+				);
+			await this.#link.drained();
+		}
+	}
+
+	#wake(): void {
+		const waiters = this.#waiters;
+		this.#waiters = [];
+		for (const w of waiters) w();
+	}
+
+	override _final(cb: (err?: Error | null) => void): void {
+		void (async () => {
+			while (this.#inflight > 0 && !this.#failure)
+				await new Promise<void>((r) => this.#waiters.push(r));
+			if (this.#failure) throw this.#failure;
+			const handle = this.#handle;
+			if (!handle) throw new SftpConnectionError("closed", this.#link.name);
+			if (this.#link.features.fsync) {
+				const data = new Writer().str(handle).bytes();
+				await this.#link.request(
+					(id) => ({ type: FXP.EXTENDED, id, name: "fsync@openssh.com", data }),
+					acceptOk,
+				);
+			}
+			this.#handle = undefined;
+			await this.#link.closeHandle(handle);
+		})().then(
+			() => cb(),
+			(err: unknown) => cb(err as Error),
+		);
+	}
+
+	override _destroy(err: Error | null, cb: (err?: Error | null) => void): void {
+		this.#idle.stop();
+		this.#wake();
+		const h = this.#handle;
+		this.#handle = undefined;
+		if (h && this.#link.alive)
+			this.#link.closeHandle(h).then(
+				() => cb(err),
+				() => cb(err),
+			);
+		else cb(err);
+	}
+}
