@@ -58,15 +58,21 @@ export function historyTimeline(
 			from,
 			to: Math.min(end, from + stepMs),
 			recordedMinutes: 0,
+			recordedSeconds: 0,
 			diskBytes: 0,
 			shares: [],
 		});
 
 	const inBar = "cast((minute - ?) / ? as integer) as bar";
 	const inRange = "where minute >= ? and minute < ?";
-	for (const row of all<{ bar: number; minutes: number; disk: number }>(
+	for (const row of all<{
+		bar: number;
+		minutes: number;
+		seconds: number;
+		disk: number;
+	}>(
 		db,
-		`select ${inBar}, count(*) as minutes, sum(disk_bytes) as disk from process_recorded ${inRange} group by bar`,
+		`select ${inBar}, count(*) as minutes, sum(seconds) as seconds, sum(disk_bytes) as disk from process_recorded ${inRange} group by bar`,
 		start,
 		stepMs,
 		since,
@@ -75,6 +81,7 @@ export function historyTimeline(
 		const bar = bars[row.bar];
 		if (!bar) continue;
 		bar.recordedMinutes = row.minutes;
+		bar.recordedSeconds = row.seconds;
 		bar.diskBytes = row.disk;
 	}
 
@@ -350,16 +357,16 @@ export function historyTop(
 	now: number,
 ): ProcessHistoryTop {
 	const { end, since } = minutesOf(range, now);
-	const recordedMinutes =
-		all<{ n: number }>(
-			db,
-			"select count(*) as n from process_recorded where minute >= ? and minute < ?",
-			since,
-			end,
-		)[0]?.n ?? 0;
+	const [recorded] = all<{ minutes: number; seconds: number }>(
+		db,
+		"select count(*) as minutes, total(seconds) as seconds from process_recorded where minute >= ? and minute < ?",
+		since,
+		end,
+	);
 	const holders = holdersOf(db, since, end);
 	return {
-		recordedMinutes,
+		recordedMinutes: recorded?.minutes ?? 0,
+		recordedSeconds: recorded?.seconds ?? 0,
 		shares: sharesOf(db, since, end, holders),
 		users: usersOf(db, since, end, holders),
 	};

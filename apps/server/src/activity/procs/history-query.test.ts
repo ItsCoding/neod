@@ -76,10 +76,15 @@ function history() {
 	return {
 		db,
 		/** `at`: minutes after `T`. */
-		add(at: number, shares: ShareRow[] = [], users: UserRow[] = []) {
+		add(
+			at: number,
+			shares: ShareRow[] = [],
+			users: UserRow[] = [],
+			seconds = 60,
+		) {
 			store.write({
 				minute: T + at * MINUTE,
-				seconds: 60,
+				seconds,
 				diskBytes: 1000,
 				shares,
 				users,
@@ -165,6 +170,7 @@ describe("the timeline", () => {
 		expect(bars[0]).toMatchObject({ recordedMinutes: 0, shares: [] });
 		expect(bars.find((b) => b.from === T + 60 * MINUTE)).toMatchObject({
 			recordedMinutes: 0,
+			recordedSeconds: 0,
 			diskBytes: 0,
 			shares: [],
 		});
@@ -179,6 +185,22 @@ describe("the timeline", () => {
 		expect(history().timeline(T, NOW, 20).start).toBeNull();
 	});
 
+	it("says how many seconds were really seen, for rates that are not over whole minutes", () => {
+		const h = history();
+		h.add(0, [], [], 10);
+		h.add(1, [], [], 45);
+		h.add(6);
+		const { bars } = h.timeline(T, T + 10 * MINUTE, 5);
+		expect(bars.map((b) => [b.recordedMinutes, b.recordedSeconds])).toEqual([
+			[2, 55],
+			[1, 60],
+		]);
+		expect(h.top()).toMatchObject({
+			recordedMinutes: 3,
+			recordedSeconds: 115,
+		});
+	});
+
 	it("shows nothing older than 7 days, pruned or not", () => {
 		const h = history();
 		const old = -(PROCESS_HISTORY_KEEP_MS / MINUTE);
@@ -189,6 +211,7 @@ describe("the timeline", () => {
 		expect(bars.every((b) => b.recordedMinutes === 0)).toBe(true);
 		expect(h.top(from, from + 60 * MINUTE)).toEqual({
 			recordedMinutes: 0,
+			recordedSeconds: 0,
 			shares: [],
 			users: [],
 		});

@@ -483,6 +483,8 @@ export const HistoryBar = z.object({
 	from: Time,
 	to: Time,
 	recordedMinutes: Count,
+	/** How much of those minutes was really seen: rates are over these, never over whole minutes. */
+	recordedSeconds: Count,
 	diskBytes: Count,
 	shares: z.array(HistoryBarShare).max(HISTORY_SHARES_MAX),
 });
@@ -549,6 +551,8 @@ export type HistoryUser = z.infer<typeof HistoryUser>;
 
 export const ProcessHistoryTop = z.object({
 	recordedMinutes: Count,
+	/** How much of those minutes was really seen: rates are over these, never over whole minutes. */
+	recordedSeconds: Count,
 	shares: z.array(HistoryShare).max(HISTORY_SHARES_MAX),
 	users: z.array(HistoryUser).max(HISTORY_USERS_MAX),
 });

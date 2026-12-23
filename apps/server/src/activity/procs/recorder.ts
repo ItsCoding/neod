@@ -39,6 +39,8 @@ const PRUNE_MS = 60 * MINUTE_MS;
 const MAX_LOOK_MS = 25_000;
 /** A process is remembered this long after its last look: the minute and the 35 s before it. */
 const REMEMBER_MS = 120_000;
+/** A minute of which less was seen says too little: it is not written. */
+const MIN_SECONDS = 10;
 /** The kernel counts CPU time in hundredths of a second. */
 const TICK_MS = 10;
 
@@ -272,7 +274,7 @@ export class ProcessRecorder {
 	/** Judges the minute as a whole and writes it. `next` is the look that ended it. */
 	#close(minute: Minute, next: SamplerTick): void {
 		const seconds = Math.min(60, Math.round(minute.measuredMs / 1000));
-		if (seconds === 0) return;
+		if (seconds < MIN_SECONDS) return;
 		const known = new Map<string, Identity>();
 		const memberOf = (pid: number, startTime: number): Identity => {
 			const id = processId(pid, startTime);

@@ -367,6 +367,18 @@ describe("a minute", () => {
 		expect(h.recorded()).toEqual([{ minute: T, seconds: 40, disk_bytes: 0 }]);
 	});
 
+	it("of which less than 10 s were seen is not written; with 10 s it is, and says so", () => {
+		const h = harness();
+		h.look({ ms: 9000 });
+		h.step(MINUTE);
+		h.look();
+		h.step(MINUTE);
+		h.look();
+		expect(h.recorded()).toEqual([
+			{ minute: T + MINUTE, seconds: 10, disk_bytes: 0 },
+		]);
+	});
+
 	it("that was not measured at all is not written", () => {
 		const h = harness();
 		for (let i = 0; i < 6; i += 1) h.look({ failed: true, gap: true });
