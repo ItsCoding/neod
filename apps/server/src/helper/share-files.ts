@@ -28,10 +28,14 @@ import { cleanText } from "./proc-redact.js";
  * is what the kernel keeps about the open file (`d_path`): nothing on the share is opened, listed, looked at or resolved, so
  * the NAS is not asked and a hung one cannot stop the scan.
  *
- * A link names the path as the holding process sees it, so a share is found by the device of its mount, not by its path: a
- * container that has `/mnt/neo/media` at `/media` is a holder like any program of the host. The mount of an open file is the
- * one its `fdinfo` names (`mnt_id`), so a file on another mount inside the share is not on the share. A process whose links
- * do not match the mount points of its namespace (it changed its root) is skipped, never guessed.
+ * A link names the path inside the holding process's mount namespace, so a share is found by the device of its mount, not by
+ * its path: a container that has `/mnt/neo/media` at `/media` is a holder like any program of the host. The mount of an open
+ * file is the one its `fdinfo` names (`mnt_id`), so a file on another mount inside the share is not on the share.
+ *
+ * The mount points are read from the lowest process of a namespace. A process that changed its root is found like any other
+ * (the kernel writes a link against the reader's root, so it is the whole path inside the namespace). Only when that lowest
+ * process changed its root is the view narrow: then no link matches it, and nothing is guessed (the host's namespace is read
+ * through PID 1).
  */
 
 export interface ShareFilesDeps {
@@ -49,6 +53,7 @@ export interface ShareFilesDeps {
 		procMountinfoBytes: number;
 		shareFilesMaxFds: number;
 		shareFilesMaxReadlinks: number;
+		shareFilesMaxHeld: number;
 		shareFilesMaxHolders: number;
 		shareFilesMaxFiles: number;
 		shareFilesMaxAnswerBytes: number;
@@ -179,6 +184,8 @@ export interface Held {
 	mount: MountInfoEntry;
 	/** Null for the working folder. */
 	info: FdInfo | null;
+	/** Of the process, read before anything of it was looked at; null when the caller did not ask (`readStart`). */
+	startTime: number | null;
 }
 
 export interface Walk {
@@ -189,12 +196,15 @@ export interface Walk {
 	hostMountinfo: string;
 	/** True once the caller's time is up. */
 	late: () => boolean;
+	/** The start time of a process, for a caller that must tell it from a later one with the same number. */
+	readStart?: (pid: number) => Promise<number | null>;
 	limits: {
 		procMaxExamined: number;
 		procConcurrency: number;
 		procMountinfoBytes: number;
 		shareFilesMaxFds: number;
 		shareFilesMaxReadlinks: number;
+		shareFilesMaxHeld: number;
 	};
 }
 
@@ -216,6 +226,10 @@ export async function walkShareFiles(
 		return true;
 	};
 	const link = (path: string) => readlink(path).catch(() => null);
+	const keep = (found: Held): void => {
+		if (held.length < limits.shareFilesMaxHeld) held.push(found);
+		else truncated = true;
+	};
 
 	const listed = await listPids(procRoot).catch(() => [] as number[]);
 	const pids = listed.slice(0, limits.procMaxExamined);
@@ -236,14 +250,20 @@ export async function walkShareFiles(
 		else members.set(ns, [pids[i] as number]);
 	}
 
-	const mountsOf = async (list: number[]): Promise<MountInfoEntry[]> => {
+	const mountsOf = async (
+		ns: string,
+		list: number[],
+	): Promise<MountInfoEntry[]> => {
 		for (const pid of list) {
 			if (pid === 1) return parseMountinfo(walk.hostMountinfo);
+			const dir = join(procRoot, String(pid));
 			const read = await readMountinfo(
-				join(procRoot, String(pid), "mountinfo"),
+				join(dir, "mountinfo"),
 				limits.procMountinfoBytes,
 			);
-			if (read.text === "") continue;
+			// The number may have been used again since its namespace was read: then this is another namespace's table.
+			if (read.text === "" || (await link(join(dir, "ns", "mnt"))) !== ns)
+				continue;
 			if (read.cut) truncated = true;
 			return parseMountinfo(read.text);
 		}
@@ -257,12 +277,24 @@ export async function walkShareFiles(
 	): Promise<void> => {
 		const dir = join(procRoot, String(pid));
 		if (stop()) return;
+		let startTime: number | null = null;
+		if (walk.readStart) {
+			startTime = await walk.readStart(pid);
+			if (startTime === null) return;
+		}
 		// The working folder has no fdinfo: the longest mount point it lies below decides, of every mount.
 		links += 1;
 		const cwd = await link(join(dir, "cwd"));
 		const at = cwd === null ? null : splitAtMount(cwd, mounts);
 		if (cwd !== null && at && devices.has(at.mount.dev))
-			held.push({ pid, fd: null, link: cwd, mount: at.mount, info: null });
+			keep({
+				pid,
+				startTime,
+				fd: null,
+				link: cwd,
+				mount: at.mount,
+				info: null,
+			});
 		const all = (await readdir(join(dir, "fd")).catch(() => [] as string[]))
 			.filter((name) => /^\d{1,10}$/.test(name))
 			.map(Number)
@@ -281,13 +313,13 @@ export async function walkShareFiles(
 			// The file's own mount decides, not the text: a mount inside the share is not the share.
 			const mount = shared.find((m) => m.id === info.mntId);
 			if (mount && under(target, mount.mountPoint))
-				held.push({ pid, fd, link: target, mount, info });
+				keep({ pid, startTime, fd, link: target, mount, info });
 		}
 	};
 
-	for (const list of members.values()) {
+	for (const [ns, list] of members) {
 		if (stop()) break;
-		const mounts = await mountsOf(list);
+		const mounts = await mountsOf(ns, list);
 		const shared = mounts.filter((m) => devices.has(m.dev));
 		// Without a mount of a share nothing of these processes is looked at.
 		if (shared.length === 0) continue;
@@ -338,6 +370,13 @@ export function createShareFilesModule(
 		);
 		const shares = shareDevices(host.text, args.shares);
 		const devices = new Set(shares.flatMap((s) => s.device ?? []));
+		const startOf = async (pid: number): Promise<number | null> => {
+			const stat = await readBounded(
+				join(deps.procRoot, String(pid), "stat"),
+				limits.procStatBytes,
+			);
+			return (stat && parseStat(stat.toString("utf8"), pid)?.startTime) ?? null;
+		};
 		// No share is mounted: nothing to look for, and no process is looked at.
 		const walked =
 			devices.size === 0
@@ -347,6 +386,7 @@ export function createShareFilesModule(
 						devices,
 						hostMountinfo: host.text,
 						late,
+						readStart: startOf,
 						limits,
 					});
 		let truncated = host.cut || walked.truncated;
@@ -374,14 +414,10 @@ export function createShareFilesModule(
 		let bytes = 0;
 		const holders: ShareHolder[] = [];
 		for (const group of sorted.slice(0, limits.shareFilesMaxHolders)) {
-			const stat = await readBounded(
-				join(deps.procRoot, String(group.pid), "stat"),
-				limits.procStatBytes,
-			);
-			const startTime =
-				stat && parseStat(stat.toString("utf8"), group.pid)?.startTime;
-			// The process ended during the look.
-			if (startTime === null || startTime === undefined) continue;
+			// Read again: a process that ended during the look, or whose number another one has now, is left out.
+			const startTime = await startOf(group.pid);
+			if (startTime === null || startTime !== group.held[0]?.startTime)
+				continue;
 			const all = group.held
 				.map((h) => heldFile(h, deps.openFlags))
 				.sort(

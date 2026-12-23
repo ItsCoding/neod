@@ -309,18 +309,52 @@ describe("proc.files", () => {
 		expect(out.fdsRead).toBe(0);
 	});
 
-	test("a chrooted process: its links do not match its mount points, so it is skipped, never guessed", async () => {
+	// The kernel writes a link against the reader's root, so it is the full path inside the namespace, also for a process
+	// that changed its root; its own mountinfo shows the mount points below that root only.
+	const narrow = [mountLine(31, "0:41", "/data", "nfs", `${NAS}/photos`)];
+	const jailed = { fds: { 3: "/srv/jail/data/f" }, cwd: "/srv/jail/data" };
+
+	test("a chrooted process is found through the view of its namespace's first process", async () => {
 		const { files } = make([
 			{
 				pid: 9,
 				ns: "mnt:[4026532005]",
-				// what a chroot shows: the mount points below its own root
-				mounts: [mountLine(31, "0:41", "/data", "nfs", `${NAS}/photos`)],
-				fds: { 3: "/srv/jail/data/f" },
-				cwd: "/srv/jail/data",
+				mounts: [
+					mountLine(31, "0:41", "/srv/jail/data", "nfs", `${NAS}/photos`),
+				],
 			},
+			{ pid: 10, ns: "mnt:[4026532005]", mounts: narrow, ...jailed },
+		]);
+		expect(filesOf(await files(), 10)).toMatchObject([
+			{ mountPoint: "/srv/jail/data", below: "/f", kind: "file" },
+			{ mountPoint: "/srv/jail/data", below: "/", kind: "cwd" },
+		]);
+	});
+
+	test("a namespace whose first process changed its root shows a narrow view: nothing matches, nothing is guessed", async () => {
+		const { files } = make([
+			{ pid: 9, ns: "mnt:[4026532005]", mounts: narrow, ...jailed },
 		]);
 		expect((await files()).holders).toEqual([]);
+	});
+
+	test("the open files kept in one call are bounded", async () => {
+		const { files } = make(
+			[
+				{
+					pid: 7,
+					fds: Object.fromEntries(
+						[3, 4, 5, 6, 7].map((fd) => [fd, `${onShare}/f${fd}`]),
+					),
+				},
+			],
+			{},
+			{ shareFilesMaxHeld: 3 },
+		);
+		const out = await files();
+		expect(out.truncated).toBe(true);
+		expect(filesOf(out, 7)).toHaveLength(3);
+		expect(holderOf(out, 7)?.more).toBe(0);
 	});
 
 	test("a deleted file is flagged and no path of it leaves: NFS renames it to .nfsXXXX, a folder gets (deleted)", async () => {
