@@ -678,6 +678,12 @@ function noteStayed(env: MoveEnv, uuid: string): void {
 	if (env.originals.facts(uuid)) env.originals.setFacts(uuid, { stayed: true });
 }
 
+/** The owner asks for something else now: it counts instead of an earlier choice in "Settle this move" (`MoveFacts.chosen`). */
+function forgetChoice(env: MoveEnv, uuid: string): void {
+	if (env.originals.facts(uuid)?.chosen)
+		env.originals.setFacts(uuid, { chosen: null });
+}
+
 /** Whether staged files of the move wait on the target (false when the box cannot say). */
 export async function stagedFilesStay(
 	env: MoveEnv,
@@ -1381,6 +1387,7 @@ export async function goBack(
 			);
 	// the name of the original must be free before the copy is touched
 	await originalReady(env, row);
+	forgetChoice(env, row.uuid);
 	env.originals.update(row.uuid, { state: "going-back" });
 	let target = await machineThere(env, env.to, row);
 	const copy = target !== null;
@@ -1503,6 +1510,7 @@ export async function deleteOriginal(
 				`${holders.join(", ")} uses the disk ${v.volume}, so the original cannot be deleted`,
 			);
 	}
+	forgetChoice(env, row.uuid);
 	env.originals.update(row.uuid, { state: "deleting" });
 	for (const v of row.volumes)
 		await onSide(env, env.from, () =>

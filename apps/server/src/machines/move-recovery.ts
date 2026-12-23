@@ -16,6 +16,7 @@ import {
 	undoMove,
 } from "./move-ops.js";
 import { goneText } from "./move-says.js";
+import { carryOut } from "./move-settle.js";
 import type { OriginalRow, OriginalStore } from "./originals.js";
 
 // What happens to a move whose job is not there any more: the panel was killed, the box was away for longer than the job waited, the power
@@ -27,6 +28,9 @@ import type { OriginalRow, OriginalStore } from "./originals.js";
 //   copying/moving, the target has no machine                              → the move is undone (the original is defined again)
 //   both boxes define the machine                                          → left alone and told (somebody defined it by hand)
 //   undoing, going-back, deleting                                          → carried on from where it stood (each step is idempotent)
+//
+// Before all of these: a choice the owner made in "Settle this move" that was not carried out to its end (`MoveFacts.chosen`). It is
+// carried out when the chosen box alone defines the machine; otherwise nothing is done and the owner is asked again.
 //
 // An undo that box 2 held up is finished also when the machine has run on box 1 meanwhile and neod is certain that nothing is only on
 // box 2 (`ranSinceItCameBack` in move-ops); in every other case such a move stays a question for the owner.
@@ -217,6 +221,11 @@ export class MoveRecovery {
 		const active = new Set(this.d.activeJobs());
 		for (const row of this.d.originals.list()) {
 			if (row.state === "kept") {
+				// a choice of the owner on a finished move that was cut off
+				if (this.d.originals.facts(row.uuid)?.chosen) {
+					await this.tryToRecover(row);
+					if (!this.d.originals.get(row.uuid)) continue;
+				}
 				// A finished move whose box does not answer: going back and deleting the original need both boxes, and a box that is
 				// gone for good would hold the original and the name for ever. Told on Home, with the way out.
 				const away = [row.fromBox, row.toBox].filter((b) =>
@@ -240,13 +249,7 @@ export class MoveRecovery {
 				continue;
 			}
 			if (row.jobId && active.has(row.jobId)) continue;
-			try {
-				await this.recover(row);
-			} catch (error) {
-				this.d.log(
-					`the move of ${row.name} could not be taken further: ${error instanceof Error ? error.message : "?"}`,
-				);
-			}
+			await this.tryToRecover(row);
 		}
 		for (const uuid of [...this.stuck.keys()])
 			if (!this.d.originals.get(uuid)) this.stuck.delete(uuid);
@@ -275,6 +278,16 @@ export class MoveRecovery {
 			}
 	}
 
+	private async tryToRecover(row: OriginalRow): Promise<void> {
+		try {
+			await this.recover(row);
+		} catch (error) {
+			this.d.log(
+				`the move of ${row.name} could not be taken further: ${error instanceof Error ? error.message : "?"}`,
+			);
+		}
+	}
+
 	/** Whether a box has been away so long that it may be gone for good. */
 	private awayLong(box: BoxId): boolean {
 		return (
@@ -293,7 +306,11 @@ export class MoveRecovery {
 		if (!release) return "busy";
 		try {
 			const row = this.d.originals.get(first.uuid);
-			if (!row || row.state === "kept") return "carried-on";
+			if (
+				!row ||
+				(row.state === "kept" && !this.d.originals.facts(row.uuid)?.chosen)
+			)
+				return "carried-on";
 			// The machine's own hold, the one a restore and its sweep take too: the recovery and a restore of the machine never work on it
 			// at the same time (both act on its disks, definition and UEFI and TPM files). A busy machine is looked at again next time.
 			let held: (() => void) | null = null;
@@ -353,6 +370,23 @@ export class MoveRecovery {
 			from: await machineThere(env, env.from, row),
 			to: await machineThere(env, env.to, row),
 		};
+		const chosen = this.d.originals.facts(row.uuid)?.chosen;
+		if (chosen) {
+			const [kept, other] =
+				chosen === row.fromBox
+					? [there.from, there.to]
+					: [there.to, there.from];
+			if (kept && other) return this.onBoth(env, row);
+			if (kept) {
+				await carryOut(env, row, chosen, null);
+				return "finished";
+			}
+			const label = chosen === row.fromBox ? env.from.label : env.to.label;
+			this.stuck.set(row.uuid, {
+				why: `You chose to have ${row.name} on ${label}, and it is not defined there, so neod does nothing by itself. "Settle this move" shows what is where and deletes nothing`,
+			});
+			return "left";
+		}
 		switch (row.state) {
 			case "going-back": {
 				// a copy that was shut down before the restart is not told apart from one that was off: say it, as after a move
@@ -373,14 +407,7 @@ export class MoveRecovery {
 			default:
 				break;
 		}
-		if (there.to && there.from) {
-			// What the first box lacks is written down while both define it: a start there hides it, and the owner may then remove the copy.
-			await onlyOnTarget(env, row);
-			this.stuck.set(row.uuid, {
-				why: `${row.name} is defined on both ${env.from.label} and ${env.to.label}. neod starts neither. Settle it and choose the one to keep`,
-			});
-			return "left";
-		}
+		if (there.to && there.from) return this.onBoth(env, row);
 		if (there.to) {
 			await finishMove(env, row);
 			// the job that was killed after the target started is not seen through: the machine is not started here either
@@ -401,6 +428,16 @@ export class MoveRecovery {
 		if ((await undoMove(env, row)) === "restored")
 			noteOff(this.d.originals, row, row.fromBox, env.from.label);
 		return "undone";
+	}
+
+	/** Both boxes define the machine: left alone and told. */
+	private async onBoth(env: MoveEnv, row: OriginalRow): Promise<Recovered> {
+		// What the first box lacks is written down while both define it: a start there hides it, and the owner may then remove the copy.
+		await onlyOnTarget(env, row);
+		this.stuck.set(row.uuid, {
+			why: `${row.name} is defined on both ${env.from.label} and ${env.to.label}. neod starts neither. Settle it and choose the one to keep`,
+		});
+		return "left";
 	}
 }
 

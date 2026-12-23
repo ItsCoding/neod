@@ -50,6 +50,8 @@ export interface SettleChoice {
 	id: SettleChoiceId;
 	label: string;
 	will: string;
+	/** The box the machine is on once this is done (not said to the owner; none for a machine that is on neither box). */
+	keeps?: BoxId;
 }
 
 export interface SettlePlan {
@@ -230,8 +232,8 @@ export async function planSettle(
 		away,
 		seen: digest([facts, choices.map((c) => [c.id, c.will]), warning, refused]),
 	});
-	const one = (id: SettleChoiceId, will: string) =>
-		make([{ id, label: "Settle this move", will }], null);
+	const one = (id: SettleChoiceId, will: string, keeps?: BoxId) =>
+		make([{ id, label: "Settle this move", will, keeps }], null);
 	const no = (refused: string) => make([], refused);
 
 	if (away.length > 0) {
@@ -263,6 +265,7 @@ export async function planSettle(
 					: " The move is forgotten.";
 			return {
 				id: `keep:${k.box}` as SettleChoiceId,
+				keeps: k.box,
 				label: `Keep the one on ${k.label}`,
 				will: `${name} stays on ${k.label}${kept.state !== "stopped" ? " and goes on running there" : ""}. On ${d.label}, neod ${runs ? `shuts ${name} down the normal way first (it waits up to 3 minutes and never forces it off; if it does not stop, nothing changes) and then ` : ""}removes its definition. Its disks${disks.length > 0 ? ` (${list(disks)})` : ""}, UEFI and TPM files stay on ${d.label} as files; neod deletes nothing. Anything written only on ${d.label} is not in the one on ${k.label}.${rowText}`,
 			};
@@ -308,22 +311,26 @@ export async function planSettle(
 			return one(
 				"keep-copy",
 				`The copy on ${env.to.label} is the machine. Settling closes the move: the original stays on ${env.from.label} as a kept original, and you can still go back to it or delete it. Nothing is deleted.`,
+				row.toBox,
 			);
 		return one(
 			"forget",
 			`The copy on ${env.to.label} is the machine. Settling forgets the move so that ${name} is no longer reserved on ${env.from.label}.${stay(env.from.label, originalDisks)}`,
+			row.toBox,
 		);
 	}
 	if (F)
 		return one(
 			"forget",
 			`${name} is defined on ${env.from.label}${lostLabel ? `, and neod cannot look at ${lostLabel}` : " and nothing else is"}. Settling forgets the move: the name and the disks are free again.${stay(env.to.label, copyDisks)}`,
+			row.fromBox,
 		);
 	if (F === false) {
 		if (whole)
 			return one(
 				"define-original",
 				`${name} is on no box that neod can look at, and its definition and every disk of the original are on ${env.from.label}. Settling defines it there again from the saved definition, and forgets the move. It is not started${lostLabel === null ? "" : ` and does not start by itself, because it may still run on ${lostLabel}${row.autostart ? `; switch autostart on again once you know that ${lostLabel} is gone` : ""}`}. Nothing is deleted.${stay(env.to.label, copyDisks)}`,
+				row.fromBox,
 			);
 		return one(
 			"forget",
@@ -371,18 +378,25 @@ export async function settleMove(
 		lost !== null && opts.offline(lost)
 			? (env.forgetKnown?.(lost, subject) ?? (() => {}))
 			: () => {};
+	// Written down before the first step that cannot be taken back: a pass of the recovery keeps to the choice (`MoveFacts.chosen`).
+	const choose = () => {
+		if (row && choice.keeps)
+			env.originals.setFacts(row.uuid, { chosen: choice.keeps });
+	};
 	try {
 		if (choice.id === "define-original" && row) {
+			choose();
 			await noteBeforeDefine(env, row);
 			// A box that is only cut off may still run the copy: the next start of this box must not start the original beside it.
 			await defineOriginal(env, row, { autostart: lost === null });
-			await letGo(env, row, lost);
-		} else if (choice.id === "keep-copy" && row) {
-			await closeMove(env, row);
-		} else if (choice.id === "forget" && row) {
-			await letGo(env, row, lost);
+			await carryOut(env, row, row.fromBox, lost);
+		} else if ((choice.id === "keep-copy" || choice.id === "forget") && row) {
+			choose();
+			if (choice.keeps) await carryOut(env, row, choice.keeps, lost);
+			// (on neither box: there is no step that could be cut)
+			else await letGo(env, row, lost);
 		} else if (choice.id.startsWith("keep:")) {
-			const keepBox = choice.id.slice("keep:".length);
+			const keepBox = choice.id.slice("keep:".length) as BoxId;
 			const drop = keepBox === env.from.box ? env.to : env.from;
 			const there = await machineThere(env, drop, subject);
 			if (!there)
@@ -392,19 +406,9 @@ export async function settleMove(
 				);
 			await shutDownClean(env, drop, there.name);
 			if (row && drop.box === row.fromBox) await noteKeptOriginal(env, row);
+			choose();
 			await onSide(env, drop, () => drop.vm.retire(there.name));
-			if (row) {
-				const fresh = env.originals.get(row.uuid) ?? row;
-				if (
-					drop.box === row.fromBox &&
-					complete(
-						fresh,
-						await look(env, env.from, subject, fresh.volumes, false),
-					)
-				)
-					await closeMove(env, fresh);
-				else await letGo(env, fresh, lost);
-			}
+			if (row) await carryOut(env, row, keepBox, lost);
 		}
 	} catch (error) {
 		putBack();
@@ -417,6 +421,33 @@ export async function settleMove(
 			message: `${choice.will} Copies of the UEFI or TPM files of ${row.name} stay on ${env.to.label} and may be the only ones: the next restore or move of ${row.name} to that box removes them, and so does deleting it there.`,
 		};
 	return { message: choice.will };
+}
+
+/**
+ * What is left of a settle once no box but the chosen one defines the machine: the move is closed (the copy's box was chosen and the
+ * original is complete) or forgotten. The recovery runs it again when a step of it failed or was cut off.
+ */
+export async function carryOut(
+	env: MoveEnv,
+	row: OriginalRow,
+	chosen: BoxId,
+	lost: BoxId | null,
+): Promise<void> {
+	const fresh = env.originals.get(row.uuid);
+	if (!fresh) return;
+	let original = false;
+	if (chosen === fresh.toBox && lost !== fresh.fromBox) {
+		const seen = await look(env, env.from, fresh, fresh.volumes, false);
+		// a box that does not answer says nothing about whether the original is complete: the row is not forgotten on that
+		if (!seen.known)
+			throw new NeoError("UNAVAILABLE", `${env.from.label} does not answer`);
+		original = complete(fresh, seen);
+	}
+	if (original) await closeMove(env, fresh);
+	else await letGo(env, fresh, lost);
+	// (gone with the row when the move was forgotten)
+	if (env.originals.get(row.uuid))
+		env.originals.setFacts(row.uuid, { chosen: null });
 }
 
 /**

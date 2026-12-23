@@ -346,6 +346,9 @@ All of this is there only with a second box.
   again from what was kept. A machine that both boxes define gets one button per box: the other one is shut down the normal way
   first if it runs, and only its definition is removed. It asks for the password, and it refuses when what neod sees is no longer
   what you read.
+- **A settle that is cut off** (a step fails, a box drops out, neod restarts) keeps to what you chose. neod writes the choice
+  down before the first step it cannot take back. At its next look it finishes exactly that once the box you chose is the only
+  one that has the machine; in any other state it does nothing by itself, and Home asks again.
 - **A box that does not answer** is not guessed about. When it is offline you can say it is gone for good: neod then decides from
   the other box alone, after telling what you risk if the box was only cut off (the machine may still run there; if it comes back,
   the machine is on both boxes, neod starts neither, and Home asks which one to keep). For a move that was finished, Home offers

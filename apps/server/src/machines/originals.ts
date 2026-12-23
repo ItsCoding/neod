@@ -1,5 +1,5 @@
 import {
-	type BoxId,
+	BoxId,
 	FirmwareFingerprint,
 	NeoError,
 	type OriginalState,
@@ -69,6 +69,11 @@ const Facts = z.object({
 	stayed: z.boolean().default(false),
 	/** Each disk of the copy (`pool/volume`) as it looked after it was read back (`volumeSeen`). */
 	disks: z.record(z.string(), z.string()).default({}),
+	/**
+	 * The box the owner chose in "Settle this move" for the machine to be on, written down before the first step that cannot be taken
+	 * back. While it is there, the recovery only carries out that choice or asks again; it takes the move no other way.
+	 */
+	chosen: BoxId.nullable().default(null),
 });
 export type MoveFacts = z.infer<typeof Facts>;
 
