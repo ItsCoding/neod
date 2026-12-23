@@ -1,4 +1,4 @@
-import { BoxColor } from "@neo/shared";
+import { BOX_COLORS, type BoxColor } from "@neo/shared";
 import "@/components/box-chip.css";
 
 /** The colour a server's dot has in lists and tabs. */
@@ -12,7 +12,7 @@ export function ColourPicker({
 	return (
 		<fieldset className="srv-colours">
 			<legend>Colour</legend>
-			{BoxColor.options.map((colour) => (
+			{BOX_COLORS.map((colour) => (
 				<label key={colour} data-c={colour} title={colour}>
 					<input
 						type="radio"

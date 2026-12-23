@@ -18,7 +18,7 @@ import {
 import { DOCKER_OPS } from "./box-docker.js";
 import { STACK_OPS } from "./box-stacks.js";
 import { VM_OPS } from "./box-vm.js";
-import { BOX_COLORS, BoxColor } from "./colors.js";
+import { BoxColor } from "./colors.js";
 import { BoxId } from "./ids.js";
 
 export * from "./agent-wire.js";
@@ -274,8 +274,6 @@ export function isCoreOp(op: string, table: AgentOpTable = AGENT_OPS): boolean {
 
 // ---- Adding, showing and removing a box (box 1's own side) ----
 
-export { BOX_COLORS, BoxColor };
-
 /** What the owner calls a box: letters, digits, spaces, dots, dashes and underscores. `local` is box 1's own id, never a name. */
 export const BoxName = z
 	.string()
@@ -327,6 +325,8 @@ export const BoxView = z.strictObject({
 	docker: BoxDocker.nullable().optional(),
 	/** The update to box 1's release; absent for a box that is up to date and for box 1 itself. */
 	update: BoxUpdateView.optional(),
+	/** On `local` only, and only once the owner picked a colour for this server (without one it is blue). */
+	colorPicked: z.literal(true).optional(),
 });
 export type BoxView = z.infer<typeof BoxView>;
 
