@@ -432,8 +432,8 @@ export class FakeRestic {
 	/** How many streams were killed before they ended. */
 	streamKills = 0;
 	/**
-	 * The `backup --stdin` runs so far: what came in on the container's standard input. A run that was killed before the end of its
-	 * input (`eof` false) made no snapshot, as restic makes none.
+	 * The `backup --stdin-from-command` runs so far: what came in on the container's standard input. A run that was killed before
+	 * the end of its input (`eof` false) made no snapshot, and neither did one whose input ended with another number of bytes.
 	 */
 	stdinBackups: {
 		filename: string;
@@ -487,7 +487,8 @@ export class FakeRestic {
 			for (const cb of exit) cb(code);
 			exit = [];
 		};
-		const args = [...spec.args];
+		// restic started through `sh` (which keeps the input open for `--stdin-from-command`): the arguments behind it are restic's
+		const args = spec.entrypoint === "sh" ? spec.args.slice(3) : [...spec.args];
 		let i = 0;
 		while (i < args.length && args[i]?.startsWith("--")) {
 			i += args[i] === "--no-lock" || args[i] === "--json" ? 1 : 2;
@@ -510,12 +511,14 @@ export class FakeRestic {
 			if (!this.repo) return fail("unable to open config file");
 			if (password !== this.repo.password)
 				return fail("wrong password or no key found");
-			if (command === "backup" && rest.includes("--stdin")) {
-				// `backup --stdin`: one file made of what arrives on the standard input, saved when the input ends
+			if (command === "backup" && rest.includes("--stdin-from-command")) {
+				// `backup --stdin-from-command`: one file made of what the command reads from the container's input. neod's command
+				// exits non-zero unless that was exactly its last argument's bytes, and restic then saves nothing.
 				if (this.fail.backup) return fail(this.fail.backup);
 				const tags: string[] = [];
 				let filename = "stdin";
-				for (let k = 0; k < rest.length; k++) {
+				const expected = Number(rest.at(-1));
+				for (let k = 0; k < rest.indexOf("--"); k++) {
 					if (rest[k] === "--tag") tags.push(rest[++k] as string);
 					else if (rest[k] === "--stdin-filename")
 						filename = rest[++k] as string;
@@ -538,6 +541,8 @@ export class FakeRestic {
 				}
 				record.eof = true;
 				const data = Buffer.concat(received);
+				if (data.length !== expected)
+					return fail("unable to save snapshot: command failed: exit status 1");
 				const snapshot: FakeSnapshot = {
 					id: this.snapshotId(),
 					time: this.now(),

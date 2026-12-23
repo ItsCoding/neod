@@ -125,6 +125,7 @@ export {
 	type DiskUse,
 	type GuardOptions,
 	hardDiskVolumes,
+	headOf,
 	readQcow2Head,
 } from "./libvirt/image-guard.js";
 export {

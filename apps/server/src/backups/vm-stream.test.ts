@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,7 +8,9 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { StreamSetup } from "./browse/stream.js";
 import { FakeRestic, IMAGE } from "./docker/mock-restic.js";
 import {
+	COUNTED_INPUT,
 	INSPECT_BYTES,
+	stdinBackupArgs,
 	streamDiskFromRestic,
 	streamDiskToRestic,
 } from "./vm-stream.js";
@@ -117,8 +120,27 @@ describe("streamDiskToRestic", () => {
 		expect(snapshot?.files?.get("/vda.qcow2")?.equals(data)).toBe(true);
 		const call = restic.calledWith("backup")[0];
 		expect(call?.args).toEqual(
-			expect.arrayContaining(["--stdin", "--stdin-filename", "vda.qcow2"]),
+			expect.arrayContaining(["--stdin-filename", "vda.qcow2"]),
 		);
+		// restic reads through a command that counts: it saves nothing of an input of another length, whatever becomes of neod
+		expect(call?.args).not.toContain("--stdin");
+		expect(call?.args.slice(call.args.indexOf("--stdin-from-command"))).toEqual(
+			[
+				"--stdin-from-command",
+				"--",
+				"sh",
+				"-c",
+				COUNTED_INPUT,
+				"sh",
+				String(data.length),
+			],
+		);
+		expect(restic.streams[0]?.entrypoint).toBe("sh");
+		expect(restic.streams[0]?.args.slice(0, 3)).toEqual([
+			"-c",
+			'exec 3<&0; exec restic "$@"',
+			"restic",
+		]);
 		expect(call?.args).toContain("--retry-lock");
 		expect(call?.args).not.toContain("--no-lock");
 		expect(restic.streams[0]?.stdin).toBe(true);
@@ -147,6 +169,30 @@ describe("streamDiskToRestic", () => {
 		});
 		expect(Buffer.concat(back).equals(data)).toBe(true);
 		expect(dumped).toEqual({ sha256: sha(data), bytes: data.length });
+	});
+
+	// what stands between a neod that dies mid-run and a truncated part: the command in the container. Run here by a real shell.
+	test("the counting command exits 0 only when its input is exactly the size, and passes the bytes on", () => {
+		const data = bytesOf(MIB);
+		const run = (input: Buffer, size: number) =>
+			spawnSync(
+				"bash",
+				[
+					"-c",
+					'exec 3<&0; exec sh -c "$1" sh "$2"',
+					"bash",
+					COUNTED_INPUT,
+					String(size),
+				],
+				{ input, maxBuffer: 8 * MIB },
+			);
+		const whole = run(data, data.length);
+		expect(whole.status).toBe(0);
+		expect(whole.stdout.equals(data)).toBe(true);
+		expect(run(data.subarray(0, MIB - 1), data.length).status).not.toBe(0);
+		expect(run(Buffer.alloc(0), data.length).status).not.toBe(0);
+		expect(run(data, data.length - 1).status).not.toBe(0);
+		expect(stdinBackupArgs(5, "vda.qcow2", []).at(-1)).toBe("5");
 	});
 
 	test("a source that fails after 1 MiB rejects with its message; restic is killed with no end of input and no snapshot", async () => {

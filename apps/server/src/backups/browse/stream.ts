@@ -27,7 +27,15 @@ export interface ResticStreamOptions {
 	write?: boolean;
 	/** The container's standard input is a pipe: `ResticStream.stdin`. */
 	stdin?: boolean;
+	/**
+	 * restic is started through `sh`, which keeps the container's standard input open as file descriptor 3 for the command that
+	 * `--stdin-from-command` runs (that command gets no standard input of its own).
+	 */
+	stdinOnFd3?: boolean;
 }
+
+/** `exec 3<&0` first: the descriptor is inherited by restic and by what restic starts. */
+export const STDIN_ON_FD3 = 'exec 3<&0; exec restic "$@"';
 
 export interface ResticStream {
 	/** The container's stdout. Reading it to the end (or `kill()`) lets the container go. */
@@ -87,7 +95,9 @@ export async function resticStream(
 			labels: resticLabels(setup.jobId),
 			name: `neo-restic-${randomBytes(6).toString("hex")}`,
 			...(opts.stdin ? { stdin: true } : {}),
+			...(opts.stdinOnFd3 ? { entrypoint: "sh" } : {}),
 			args: [
+				...(opts.stdinOnFd3 ? ["-c", STDIN_ON_FD3, "restic"] : []),
 				"--repo",
 				"/repo",
 				"--cache-dir",

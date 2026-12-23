@@ -11,11 +11,13 @@ import { parseSummary, resticFailure } from "./docker/restic.js";
 import { SNAPSHOT_ID } from "./vm-restic.js";
 
 // A disk goes into the restic repository and comes back out without a local copy. `streamDiskToRestic` pipes the bytes of a
-// source (the driver's `readVolume` of a frozen base volume) through a SHA-256 and a byte counter into `restic backup --stdin`
-// in the pinned container. A truncated disk must never become a snapshot: restic ends its snapshot when its input ends, so the
-// input is closed (EOF) only when the source ended cleanly AND exactly the number of bytes the source said it carries went through. Anything else kills the
-// container (restic then writes no snapshot) and the source. `streamDiskFromRestic` is the other way: `restic dump` through the
-// same counter, with a look at the first bytes before anything is written to the sink.
+// source (the driver's `readVolume` of a frozen base volume) through a SHA-256 and a byte counter into `restic backup` in the
+// pinned container. A truncated disk must never become a snapshot. restic cannot tell whether its input is complete, and a killed
+// neod job would close the pipe like a finished one, so two things hold it: the input is closed (EOF) only when the source ended
+// cleanly AND exactly the number of bytes the source said it carries went through (anything else kills the container and the
+// source); and restic reads through `--stdin-from-command`, a command in the container that exits non-zero unless it saw exactly
+// that number of bytes, in which case restic writes no snapshot, whatever happened to neod. `streamDiskFromRestic` is the other
+// way: `restic dump` through the same counter, with a look at the first bytes before anything is written to the sink.
 
 /** The files of a streamed backup are named after the disk's target: `vda.qcow2`. Nothing else reaches restic's argv. */
 const FILENAME = /^(?:vd|sd|nvme|hd)[a-z0-9]{1,4}\.qcow2$/;
@@ -32,6 +34,39 @@ function filenameOf(filename: string): string {
 	if (!FILENAME.test(filename))
 		throw new NeoError("INVALID", "That is not a disk file name");
 	return filename;
+}
+
+/**
+ * Passes the container's input (file descriptor 3, see `STDIN_ON_FD3`) on to restic and counts it: exit 0 only when it was
+ * exactly `$1` bytes. `$n` is unquoted on purpose (`wc` may pad it).
+ */
+export const COUNTED_INPUT =
+	'set -o pipefail; exec 4>&1; n=$(tee /dev/fd/4 <&3 | wc -c) && [ $n -eq "$1" ]';
+
+/** `restic backup` of exactly `bytes` bytes of the container's input, as the file `filename`. */
+export function stdinBackupArgs(
+	bytes: number,
+	filename: string,
+	tags: string[],
+): string[] {
+	return [
+		"--json",
+		"backup",
+		"--host",
+		"neo",
+		"--tag",
+		"neo",
+		...tags.flatMap((t) => ["--tag", t]),
+		"--stdin-filename",
+		filenameOf(filename),
+		"--stdin-from-command",
+		"--",
+		"sh",
+		"-c",
+		COUNTED_INPUT,
+		"sh",
+		String(bytes),
+	];
 }
 
 /** The text of a restic failure, without the password and without the path of the env file. */
@@ -129,20 +164,9 @@ async function run(
 	const secret = opts.setup.password;
 	const restic = await resticStream(
 		opts.setup,
-		[
-			"--json",
-			"backup",
-			"--host",
-			"neo",
-			"--tag",
-			"neo",
-			...opts.tags.flatMap((t) => ["--tag", t]),
-			"--stdin",
-			"--stdin-filename",
-			filename,
-		],
+		stdinBackupArgs(expectedBytes, filename, opts.tags),
 		undefined,
-		{ write: true, stdin: true },
+		{ write: true, stdin: true, stdinOnFd3: true },
 	);
 	const stdin = restic.stdin;
 	if (!stdin) {
