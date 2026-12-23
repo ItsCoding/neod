@@ -4,7 +4,7 @@ import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Field, Input, Select } from "@/components/ui/fields";
-import { onItsBox } from "@/features/docker/boxes";
+import { awayReason, onItsBox } from "@/features/docker/boxes";
 import {
 	isJobFailure,
 	JobErrorText,
@@ -38,6 +38,7 @@ export function PullDialog({
 	prefill = "",
 	box = "local",
 	boxes,
+	onBoxChange,
 	onClose,
 }: {
 	prefill?: string;
@@ -45,16 +46,25 @@ export function PullDialog({
 	box?: string;
 	/** With a second box the dialog says, and lets choose, where the image goes. */
 	boxes?: MachineBoxes;
+	/** The owner chose another box: the page keeps it, so that the dialog is still about it when it comes up again. */
+	onBoxChange?: (box: string) => void;
 	onClose: () => void;
 }) {
 	const registries = useRegistries();
 	const [value, setValue] = useState(prefill);
 	const online = (id: string) =>
 		id === "local" || boxes?.byId.get(id)?.link === "online";
-	const [chosen, setChosen] = useState(box);
-	// a box that is away cannot pull
-	const target = online(chosen) ? chosen : "local";
-	const targetName = boxes?.byId.get(target)?.name;
+	const [target, setTarget] = useState(box);
+	const [openedOn] = useState(() => boxes?.byId.get(box)?.name);
+	const targetName =
+		boxes?.byId.get(target)?.name ?? openedOn ?? "another computer";
+	// a box that is away cannot pull; the choice stays, nothing moves to another box by itself
+	const away = online(target)
+		? undefined
+		: ((boxes && awayReason({ box: target }, boxes)) ??
+			`${targetName} is not connected any more.`);
+	// a box that was removed while the dialog was open is still the one it names
+	const removed = target !== "local" && !boxes?.byId.has(target);
 	const [registry, setRegistry] = useState("auto");
 	const [jobId, setJobId] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -80,6 +90,7 @@ export function PullDialog({
 	const hasLogin = (registries.data ?? []).some((r) => r.host === host);
 
 	const start = async () => {
+		if (away) return;
 		setBusy(true);
 		setError(undefined);
 		try {
@@ -117,6 +128,7 @@ export function PullDialog({
 							variant="primary"
 							icon="download"
 							disabled={!valid || busy}
+							disabledReason={away}
 							loading={busy}
 							onClick={() => void start()}
 						>
@@ -184,17 +196,31 @@ export function PullDialog({
 								</button>
 							))}
 						</div>
-						{boxes?.multi ? (
-							<Field label="Pull on" htmlFor="pull-box">
+						{boxes?.multi || away ? (
+							<Field label="Pull on" htmlFor="pull-box" error={away}>
 								<Select
 									id="pull-box"
 									value={target}
-									options={boxes.boxes.map((b) => ({
-										value: b.id,
-										label: online(b.id) ? b.name : `${b.name} (offline)`,
-										disabled: !online(b.id),
-									}))}
-									onChange={(e) => setChosen(e.target.value)}
+									options={[
+										...(boxes?.boxes ?? []).map((b) => ({
+											value: b.id,
+											label: online(b.id) ? b.name : `${b.name} (offline)`,
+											disabled: !online(b.id),
+										})),
+										...(removed
+											? [
+													{
+														value: target,
+														label: `${targetName} (removed)`,
+														disabled: true,
+													},
+												]
+											: []),
+									]}
+									onChange={(e) => {
+										setTarget(e.target.value);
+										onBoxChange?.(e.target.value);
+									}}
 								/>
 							</Field>
 						) : null}

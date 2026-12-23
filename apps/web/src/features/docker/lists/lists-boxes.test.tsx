@@ -13,7 +13,7 @@ import {
 	createRouter,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -179,6 +179,19 @@ function renderPage(page: ReactNode) {
 			</ConfirmProvider>
 		</QueryClientProvider>,
 	);
+	return queryClient;
+}
+
+/** box-2 goes away (or comes back) while the page is open: every list is read again. */
+async function secondBox(queryClient: QueryClient, link: "online" | "offline") {
+	const on = link === "online";
+	const lists = <T extends { box?: string; offline?: boolean }>(list: T[]) =>
+		on ? list : away(list);
+	mocks.boxesList.mockResolvedValue([LOCAL, on ? SECOND : OFFLINE_SECOND]);
+	mocks.containers.mockResolvedValue(lists(CONTAINERS));
+	mocks.images.mockResolvedValue(lists(IMAGES));
+	mocks.volumes.mockResolvedValue(lists(VOLUMES));
+	await act(() => queryClient.refetchQueries());
 }
 
 /** The table row that names `name` on the box `boxName`. */
@@ -525,5 +538,58 @@ describe("the logs of a container on another box", () => {
 		).toBeTruthy();
 		expect(screen.queryByText("No lines match")).toBeNull();
 		expect(await screen.findByText("box-2")).toBeTruthy();
+	});
+});
+
+describe("the pull dialog and a box that goes away", () => {
+	it("stays on the box it shows and pulls nothing until that box is back", async () => {
+		const queryClient = renderPage(<ImagesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await openMenu(rowOf("busybox", "box-2"));
+		await userEvent.click(screen.getByRole("menuitem", { name: "Pull again" }));
+		const dialog = await screen.findByRole("dialog");
+		await secondBox(queryClient, "offline");
+		const where = within(dialog).getByRole("combobox", { name: "Pull on" });
+		expect((where as HTMLSelectElement).value).toBe(SECOND.id);
+		// a button with a reason is another element: ask again each time
+		const pull = () => within(dialog).getByRole("button", { name: "Pull" });
+		await waitFor(() => expect(reasonOf(pull())).toBe("box-2 is offline."));
+		await userEvent.click(pull());
+		await userEvent.type(
+			within(dialog).getByRole("textbox", { name: "Image" }),
+			"{Enter}",
+		);
+		expect(mocks.imagePull).not.toHaveBeenCalled();
+		await secondBox(queryClient, "online");
+		await waitFor(() => expect(reasonOf(pull())).toBeUndefined());
+		await userEvent.click(pull());
+		await waitFor(() =>
+			expect(mocks.imagePull).toHaveBeenCalledWith(
+				expect.objectContaining({ box: SECOND.id }),
+			),
+		);
+	});
+
+	it("does not move to this server when the box is removed", async () => {
+		const queryClient = renderPage(<ImagesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await filterTo(/^box-2/);
+		await userEvent.click(screen.getByRole("button", { name: "Pull image" }));
+		await screen.findByRole("dialog");
+		// a panel that read its features before the page has no list of this server alone: the page reads it anew
+		queryClient.removeQueries({ queryKey: ["docker", "images"], exact: true });
+		mocks.boxesList.mockResolvedValue([LOCAL]);
+		mocks.images.mockResolvedValue([IMAGES[0]]);
+		await act(() => queryClient.refetchQueries());
+		await waitFor(() =>
+			expect(
+				reasonOf(
+					within(screen.getByRole("dialog")).getByRole("button", {
+						name: "Pull",
+					}),
+				),
+			).toBe("another computer is not connected any more."),
+		);
+		expect(mocks.imagePull).not.toHaveBeenCalled();
 	});
 });

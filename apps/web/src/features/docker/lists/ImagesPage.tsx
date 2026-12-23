@@ -78,11 +78,14 @@ export function ImagesPage() {
 	});
 	const [filter, setFilter] = useState<Filter>("all");
 	const [query, setQuery] = useState("");
-	/** What the pull dialog opens with: the name, and the box of the row it was opened from. */
-	const [pulling, setPulling] = useState<{
-		ref: string;
-		box?: string | undefined;
-	} | null>(search.pull ? { ref: "" } : null);
+	/**
+	 * What the pull dialog opens with: the name, and the box of the row or of the filter. The box is kept here: a dialog that
+	 * comes up again (the list is read anew when a box is removed) is still about the box it showed.
+	 */
+	const [pulling, setPulling] = useState<{ ref: string; box: string } | null>(
+		search.pull ? { ref: "", box: "local" } : null,
+	);
+	const filterBox = boxFilter === "all" ? "local" : boxFilter;
 	const [pruning, setPruning] = useState(false);
 	const [creating, setCreating] = useState(Boolean(search.dockerfile));
 	const go = useGo();
@@ -93,10 +96,10 @@ export function ImagesPage() {
 	// `?pull=1` (the header's "Pull image") opens the dialog once and leaves the URL clean.
 	useEffect(() => {
 		if (search.pull) {
-			setPulling({ ref: "" });
+			setPulling((open) => open ?? { ref: "", box: filterBox });
 			router.history.replace("/docker/images");
 		}
-	}, [search.pull, router]);
+	}, [search.pull, router, filterBox]);
 
 	// `?dockerfile=1` (the title bar's "From Dockerfile") does the same for that dialog.
 	useEffect(() => {
@@ -382,7 +385,7 @@ export function ImagesPage() {
 							size="sm"
 							variant="primary"
 							icon="download"
-							onClick={() => setPulling({ ref: "" })}
+							onClick={() => setPulling({ ref: "", box: filterBox })}
 						>
 							Pull image
 						</Button>
@@ -569,8 +572,9 @@ export function ImagesPage() {
 			{pulling !== null ? (
 				<PullDialog
 					prefill={pulling.ref}
-					box={pulling.box ?? (boxFilter === "all" ? "local" : boxFilter)}
+					box={pulling.box}
 					boxes={boxes}
+					onBoxChange={(box) => setPulling((open) => open && { ...open, box })}
 					onClose={() => setPulling(null)}
 				/>
 			) : null}
