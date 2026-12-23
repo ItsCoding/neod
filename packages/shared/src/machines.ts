@@ -282,6 +282,8 @@ export const SnapshotSupport = z.object({
 export type SnapshotSupport = z.infer<typeof SnapshotSupport>;
 
 export const MachineDetail = Machine.extend({
+	/** A move keeps an original of this machine (second box). Left out otherwise, so that nothing more is asked about it. */
+	keptOriginal: z.boolean().optional(),
 	arch: z.enum(["x86_64", "aarch64", "other"]),
 	machineType: z.string(),
 	cpuModel: z.string(),

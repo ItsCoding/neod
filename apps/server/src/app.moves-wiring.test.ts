@@ -182,6 +182,14 @@ describe("moving a machine in the app", () => {
 			state: "kept",
 		});
 		expect(await boxOf(t, name, MOCK_BOX_ID)).toBe(MOCK_BOX_ID);
+		// the machine's own page says that there is an original, also where the boxes may not be read
+		expect((await t.query("machines.get", { name })).data.keptOriginal).toBe(
+			true,
+		);
+		expect(
+			(await t.query("machines.get", { name: "win11-desktop" })).data
+				.keptOriginal,
+		).toBeUndefined();
 
 		const back = await t.mutate(
 			"machines.moveBack",
