@@ -405,3 +405,95 @@ describe("FrameParser", () => {
 		expect(p.buffered).toBeLessThanOrEqual(4 + 1024);
 	});
 });
+
+/**
+ * Written out by hand from draft-ietf-secsh-filexfer-02 (and OpenSSH's PROTOCOL 4.1 for SYMLINK), not with this codec: the round
+ * trips above and the fake server share it, so a wrong field order or flag value would pass them.
+ */
+describe("bytes as the protocol writes them", () => {
+	const hex = (...parts: string[]) =>
+		Buffer.from(parts.join("").replaceAll(" ", ""), "hex");
+
+	test("OPEN with flags and permissions", () => {
+		const wire = hex(
+			"00000017 03 00000007",
+			"00000002 2f61", // "/a"
+			"0000002a", // WRITE | CREAT | EXCL
+			"00000004 00000180", // permissions 0600
+		);
+		expect(
+			encodeRequest({
+				type: FXP.OPEN,
+				id: 7,
+				path: "/a",
+				pflags: FXF.WRITE | FXF.CREAT | FXF.EXCL,
+				attrs: { permissions: 0o600 },
+			}),
+		).toEqual(wire);
+	});
+
+	test("READ at an offset of 4 GiB", () => {
+		const wire = hex(
+			"00000016 05 00000008",
+			"00000001 68",
+			"0000000100000000",
+			"00008000",
+		);
+		expect(
+			encodeRequest({
+				type: FXP.READ,
+				id: 8,
+				handle: Buffer.from("h"),
+				offset: 2 ** 32,
+				length: 32768,
+			}),
+		).toEqual(wire);
+	});
+
+	test("SYMLINK in OpenSSH's order: the target first", () => {
+		const wire = hex("00000011 14 0000000b", "00000002 2f74", "00000002 2f6c");
+		expect(
+			encodeRequest({
+				type: FXP.SYMLINK,
+				id: 11,
+				linkPath: "/l",
+				targetPath: "/t",
+			}),
+		).toEqual(wire);
+	});
+
+	test("STATUS with a message", () => {
+		const wire = hex(
+			"00000015 65 00000009 00000002",
+			"00000002 6e6f", // "no"
+			"00000002 656e", // "en"
+		);
+		expect(decodeResponse(payloadOf(wire))).toEqual({
+			type: FXP.STATUS,
+			id: 9,
+			code: FX.NO_SUCH_FILE,
+			message: "no",
+			lang: "en",
+		});
+	});
+
+	test("NAME with one entry", () => {
+		const wire = hex(
+			"00000025 68 0000000a 00000001",
+			"00000001 66", // filename "f"
+			"00000003 6c2066", // longname "l f"
+			"00000005 0000000000000400 000081a4", // size 1024, mode 0100644
+		);
+		expect(decodeResponse(payloadOf(wire))).toEqual({
+			type: FXP.NAME,
+			id: 10,
+			entries: [
+				{
+					filename: Buffer.from("f"),
+					longname: Buffer.from("l f"),
+					attrs: { size: 1024, permissions: 0o100644 },
+				},
+			],
+		});
+	});
+});
