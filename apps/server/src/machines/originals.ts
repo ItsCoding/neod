@@ -181,6 +181,8 @@ export class OriginalStore {
 				"CONFLICT",
 				`${row.name} has an original that was kept from an earlier move`,
 			);
+		// a panel that died between the two writes of `remove` may have left the notes of an earlier move
+		this.dropFacts(row.uuid);
 		const full: OriginalRow = {
 			xml: "",
 			state: "copying",
@@ -282,6 +284,11 @@ export class OriginalStore {
 				.where(eq(machineOriginal.uuid, uuid))
 				.run(),
 		);
+		this.dropFacts(uuid);
+	}
+
+	/** What a move noted beside its row. */
+	private dropFacts(uuid: string): void {
 		const all = this.allFacts();
 		if (all[uuid]) {
 			delete all[uuid];
