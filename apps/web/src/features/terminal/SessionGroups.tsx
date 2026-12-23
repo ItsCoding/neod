@@ -233,7 +233,7 @@ function Row({
 				{ended ? (
 					<Badge kind="stopped">{STATUS_LABEL.ended}</Badge>
 				) : offline ? (
-					<Badge kind="warn">Machine off</Badge>
+					<Badge kind="warn">{group.away ? "Box away" : "Machine off"}</Badge>
 				) : (
 					<RoleBadges session={session} device={device} />
 				)}
@@ -266,14 +266,21 @@ export function SessionGroups({
 			{groups.map((group) => {
 				const headId = `trm-group-${group.id}`;
 				const note =
-					group.state === "online" ? null : OFFLINE_NOTE[group.state];
+					group.state === "online"
+						? null
+						: group.away
+							? `${group.away} is away, so neod cannot reach this machine. Its sessions and its terminal access are kept; they are there again when the box is back. Forget removes the sessions from this list only.`
+							: OFFLINE_NOTE[group.state];
 				return (
 					<section key={group.id} className="trm-grp" aria-labelledby={headId}>
 						<header className="trm-grp-h">
 							<Icon name={GROUP_ICON[group.kind]} />
 							<h2 id={headId}>{group.label}</h2>
 							<Badge kind="outline">{GROUP_KIND[group.kind]}</Badge>
-							{group.state === "online" ? (
+							{group.away ? (
+								<Badge kind="warn">{`${group.away} is away`}</Badge>
+							) : null}
+							{group.away ? null : group.state === "online" ? (
 								<Badge kind="success">Online</Badge>
 							) : (
 								<Badge kind={STATE_BADGE[group.state].kind}>

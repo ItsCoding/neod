@@ -57,11 +57,18 @@ const mocks = vi.hoisted(() => ({
 	vsOpen: vi.fn(),
 	accessMine: vi.fn(),
 	services: vi.fn(),
+	machines: vi.fn(),
+	boxes: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
 		features: { list: { query: mocks.features } },
+		machines: { list: { query: mocks.machines } },
+		boxes: {
+			list: { query: mocks.boxes },
+			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+		},
 		vscode: {
 			status: { query: mocks.vsStatus },
 			start: { mutate: mocks.vsStart },
@@ -1077,5 +1084,79 @@ describe("the welcome screen in the native Terminal app", () => {
 				.getByRole("link", { name: "New session" })
 				.getAttribute("href"),
 		).toBe("/terminal/new");
+	});
+});
+
+describe("machines of the other box", () => {
+	const UUID = "11111111-2222-4333-8444-555555555555";
+	const machine = (name: string, over: Record<string, unknown> = {}) => ({
+		id: UUID,
+		name,
+		state: "running",
+		box: "local",
+		offline: false,
+		...over,
+	});
+
+	it("a box that is away is named, and its sessions stay", async () => {
+		mocks.targets.mockResolvedValue([
+			HOST,
+			{
+				id: "dev-box",
+				label: "dev-box",
+				kind: "vm",
+				state: "unreachable",
+				away: "box-2",
+			},
+		]);
+		mocks.list.mockResolvedValue([
+			HERE,
+			session({ id: "downsess01", name: "remote work", target: "dev-box" }),
+		]);
+		renderPage();
+		await screen.findByText("remote work");
+		const group = within(screen.getByRole("region", { name: "dev-box" }));
+		expect(group.getByText("box-2 is away")).toBeTruthy();
+		expect(
+			group.getByText(/sessions and its terminal access are kept/),
+		).toBeTruthy();
+		expect(group.queryByText("Machine off")).toBeNull();
+		expect(group.getByText("Box away")).toBeTruthy();
+	});
+
+	it("New session offers to set up terminal access for a machine that has none", async () => {
+		mocks.features.mockResolvedValue(["terminal", "terminal.vms", "machines"]);
+		mocks.targets.mockResolvedValue([
+			HOST,
+			{ id: "dev-box", label: "dev-box", kind: "vm", state: "available" },
+		]);
+		mocks.machines.mockResolvedValue([
+			machine("dev-box"),
+			machine("media-server", { box: "box-00000b02" }),
+		]);
+		renderPage({ newSession: true });
+		const dialog = await screen.findByRole("dialog", {
+			name: "New terminal session",
+		});
+		const link = await within(dialog).findByRole("link", {
+			name: "Set up terminal access for media-server",
+		});
+		expect(link.getAttribute("href")).toBe("/machines/media-server");
+		expect(
+			within(dialog).queryByRole("link", {
+				name: "Set up terminal access for dev-box",
+			}),
+		).toBeNull();
+	});
+
+	it("offers no setup where terminals on machines are off", async () => {
+		mocks.machines.mockResolvedValue([machine("media-server")]);
+		renderPage({ newSession: true });
+		const dialog = await screen.findByRole("dialog", {
+			name: "New terminal session",
+		});
+		await within(dialog).findByText("neo-host (host)");
+		expect(mocks.machines).not.toHaveBeenCalled();
+		expect(within(dialog).queryByText("No terminal access yet")).toBeNull();
 	});
 });
