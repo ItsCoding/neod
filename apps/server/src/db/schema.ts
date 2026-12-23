@@ -5,6 +5,7 @@ import type {
 	HeldPart,
 	HistoryNas,
 	LanDeviceKind,
+	MemoryAnswer,
 	Network,
 	PasswordRefusal,
 	RunStep,
@@ -1806,7 +1807,7 @@ export const apiToken = sqliteTable(
 		lastUsedAt: integer("last_used_at"),
 		lastSource: text("last_source"),
 		revokedAt: integer("revoked_at"),
-		/** `mcp` (Claude Code) or `drop-upload` (the iPhone Shortcut of neo Drop). */
+		/** `ApiTokenKind`: `mcp` (Claude Code), `drop-upload` (the iPhone Shortcut of neo Drop) or `memory-device` (a computer). */
 		kind: text("kind").notNull().default("mcp"),
 	},
 	(table) => [
@@ -2491,5 +2492,118 @@ export const sshServer = sqliteTable(
 	},
 	(table) => [
 		uniqueIndex("ssh_server_name_idx").on(sql`${table.name} COLLATE NOCASE`),
+	],
+);
+
+/**
+ * Memory (0100): sessions of Claude Code stored on neod. A project is what the owner answers for; `repositoryKey` makes the
+ * clones of several computers one. `blocked`: No on all computers. Its key is in the secret store (`memoryKeyName`), its
+ * sessions are sealed files; deleting the row takes answers, grants and session rows with it.
+ */
+export const memoryProject = sqliteTable(
+	"memory_project",
+	{
+		id: text("id").primaryKey(),
+		name: text("name").notNull(),
+		repositoryKey: text("repository_key"),
+		blocked: integer("blocked", { mode: "boolean" }).notNull().default(false),
+		createdAt: integer("created_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("memory_project_repository_key_unique").on(table.repositoryKey),
+	],
+);
+
+/** A computer with access; `tokenId` is its `api_token` of kind `memory-device`. */
+export const memoryDevice = sqliteTable(
+	"memory_device",
+	{
+		id: text("id").primaryKey(),
+		name: text("name").notNull(),
+		/** `MemoryPlatform`. */
+		platform: text("platform").notNull(),
+		tokenId: text("token_id").notNull(),
+		createdAt: integer("created_at").notNull(),
+		lastSeenAt: integer("last_seen_at"),
+		revokedAt: integer("revoked_at"),
+	},
+	(table) => [uniqueIndex("memory_device_token_unique").on(table.tokenId)],
+);
+
+/** What the owner said for one folder (`localId`) of one computer. */
+export const memoryAnswer = sqliteTable(
+	"memory_answer",
+	{
+		projectId: text("project_id")
+			.notNull()
+			.references(() => memoryProject.id, { onDelete: "cascade" }),
+		deviceId: text("device_id")
+			.notNull()
+			.references(() => memoryDevice.id, { onDelete: "cascade" }),
+		localId: text("local_id").notNull(),
+		/** Null: asked, not answered. */
+		answer: text("answer").$type<MemoryAnswer>(),
+		older: integer("older", { mode: "boolean" }),
+		/** Rises with every change of the answer. */
+		revision: integer("revision").notNull().default(0),
+		decidedAt: integer("decided_at"),
+		/** Where the answer was given. */
+		decidedIn: text("decided_in", { enum: ["device", "app"] }),
+		/** A Yes was taken back and the owner has not said whether to keep or delete what is stored. */
+		keepPending: integer("keep_pending", { mode: "boolean" })
+			.notNull()
+			.default(false),
+	},
+	(table) => [
+		uniqueIndex("memory_answer_device_local_unique").on(
+			table.deviceId,
+			table.localId,
+		),
+		index("memory_answer_project_idx").on(table.projectId),
+	],
+);
+
+/** A further project a computer may search and read, besides those it sends. */
+export const memoryGrant = sqliteTable(
+	"memory_grant",
+	{
+		deviceId: text("device_id")
+			.notNull()
+			.references(() => memoryDevice.id, { onDelete: "cascade" }),
+		projectId: text("project_id")
+			.notNull()
+			.references(() => memoryProject.id, { onDelete: "cascade" }),
+	},
+	(table) => [primaryKey({ columns: [table.deviceId, table.projectId] })],
+);
+
+/** One session of Claude Code; `externalId` is Claude Code's own id. */
+export const memorySession = sqliteTable(
+	"memory_session",
+	{
+		id: text("id").primaryKey(),
+		projectId: text("project_id")
+			.notNull()
+			.references(() => memoryProject.id, { onDelete: "cascade" }),
+		deviceId: text("device_id")
+			.notNull()
+			.references(() => memoryDevice.id),
+		externalId: text("external_id").notNull(),
+		title: text("title").notNull().default(""),
+		startedAt: integer("started_at").notNull(),
+		lastAt: integer("last_at").notNull(),
+		/** Rows stored; also the highest number given. */
+		rows: integer("rows").notNull().default(0),
+		/** The length of the session's file that counts. */
+		bytes: integer("bytes").notNull().default(0),
+		/** How far the search index has read. */
+		indexedRows: integer("indexed_rows").notNull().default(0),
+	},
+	(table) => [
+		uniqueIndex("memory_session_project_external_unique").on(
+			table.projectId,
+			table.externalId,
+		),
+		index("memory_session_device_idx").on(table.deviceId),
 	],
 );

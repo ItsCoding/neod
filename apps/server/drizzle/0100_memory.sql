@@ -1,0 +1,70 @@
+-- Memory: sessions of Claude Code stored on neod. These tables hold who sent what and what the owner said; the conversations
+-- themselves are sealed files under /var/lib/neo/memory/, and the key of a project is in the secret store as
+-- `memory/project/<id>`. Deleting a project row takes its answers, grants and sessions with it.
+-- `memory_project.repository_key`: `repositoryKey` of the remote (@neo/shared), so two computers' clones become one project.
+CREATE TABLE IF NOT EXISTS `memory_project` (
+	`id` text PRIMARY KEY NOT NULL,
+	`name` text NOT NULL,
+	`repository_key` text,
+	`blocked` integer DEFAULT false NOT NULL,
+	`created_at` integer NOT NULL
+);
+--> statement-breakpoint
+CREATE UNIQUE INDEX IF NOT EXISTS `memory_project_repository_key_unique` ON `memory_project` (`repository_key`);
+--> statement-breakpoint
+-- A computer with access; `token_id` is its `api_token` of kind `memory-device`. Removing access sets `revoked_at`.
+CREATE TABLE IF NOT EXISTS `memory_device` (
+	`id` text PRIMARY KEY NOT NULL,
+	`name` text NOT NULL,
+	`platform` text NOT NULL,
+	`token_id` text NOT NULL,
+	`created_at` integer NOT NULL,
+	`last_seen_at` integer,
+	`revoked_at` integer
+);
+--> statement-breakpoint
+CREATE UNIQUE INDEX IF NOT EXISTS `memory_device_token_unique` ON `memory_device` (`token_id`);
+--> statement-breakpoint
+-- One folder of one computer: `local_id` is the random id that computer made. `answer` NULL: asked, not answered.
+-- `decided_in`: `device` or `app`. `keep_pending`: a Yes was taken back and the owner has not said keep or delete.
+CREATE TABLE IF NOT EXISTS `memory_answer` (
+	`project_id` text NOT NULL REFERENCES `memory_project`(`id`) ON DELETE cascade,
+	`device_id` text NOT NULL REFERENCES `memory_device`(`id`) ON DELETE cascade,
+	`local_id` text NOT NULL,
+	`answer` text,
+	`older` integer,
+	`revision` integer DEFAULT 0 NOT NULL,
+	`decided_at` integer,
+	`decided_in` text,
+	`keep_pending` integer DEFAULT false NOT NULL
+);
+--> statement-breakpoint
+CREATE UNIQUE INDEX IF NOT EXISTS `memory_answer_device_local_unique` ON `memory_answer` (`device_id`, `local_id`);
+--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS `memory_answer_project_idx` ON `memory_answer` (`project_id`);
+--> statement-breakpoint
+-- Further projects a computer may search and read, besides those it sends.
+CREATE TABLE IF NOT EXISTS `memory_grant` (
+	`device_id` text NOT NULL REFERENCES `memory_device`(`id`) ON DELETE cascade,
+	`project_id` text NOT NULL REFERENCES `memory_project`(`id`) ON DELETE cascade,
+	PRIMARY KEY(`device_id`, `project_id`)
+);
+--> statement-breakpoint
+-- One session of Claude Code (`external_id` is its own id). `rows`: rows stored, which is also the highest number given.
+-- `bytes`: the length of the session's file that counts. `indexed_rows`: how far the search index has read.
+CREATE TABLE IF NOT EXISTS `memory_session` (
+	`id` text PRIMARY KEY NOT NULL,
+	`project_id` text NOT NULL REFERENCES `memory_project`(`id`) ON DELETE cascade,
+	`device_id` text NOT NULL REFERENCES `memory_device`(`id`),
+	`external_id` text NOT NULL,
+	`title` text DEFAULT '' NOT NULL,
+	`started_at` integer NOT NULL,
+	`last_at` integer NOT NULL,
+	`rows` integer DEFAULT 0 NOT NULL,
+	`bytes` integer DEFAULT 0 NOT NULL,
+	`indexed_rows` integer DEFAULT 0 NOT NULL
+);
+--> statement-breakpoint
+CREATE UNIQUE INDEX IF NOT EXISTS `memory_session_project_external_unique` ON `memory_session` (`project_id`, `external_id`);
+--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS `memory_session_device_idx` ON `memory_session` (`device_id`);
