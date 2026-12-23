@@ -1705,8 +1705,28 @@ describe("what is remembered for later is neod's own", () => {
 
 	test("a new file that failed is taken away while the call still runs", async () => {
 		const t = setup({ fake: { hostile: { mode: "fail-flush" } } });
-		await errorOf(t.service.create("/notes.txt", "file"));
+		const error = await errorOf(t.service.create("/notes.txt", "file"));
 		expect(t.all()).toEqual([]);
+	});
+
+	test("a new file that failed does not take away what was put at its name", async () => {
+		const held = gate();
+		const t = setup({
+			fake: {
+				intercept: (req) =>
+					isExtended(req, "fsync")
+						? held.shut.then(() => ({ code: 4 }))
+						: undefined,
+			},
+		});
+		const failed = errorOf(t.service.create("/notes.txt", "file"));
+		await vi.waitFor(() =>
+			expect(t.requests().some((r) => isExtended(r, "fsync"))).toBe(true),
+		);
+		writeFileSync(t.at("notes.txt"), "the owner's");
+		held.open();
+		const error = await failed;
+		expect(readFileSync(t.at("notes.txt"), "utf8")).toBe("the owner's");
 	});
 });
 
