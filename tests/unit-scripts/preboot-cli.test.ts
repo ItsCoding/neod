@@ -1824,9 +1824,9 @@ describe("a hold and a verdict count only for the images they are about (m1 to m
 		mtime("6.12.1", HELD_AT - 100);
 		h.fx("lsinitramfs-swaps", "");
 		h.run(["check"]);
-		expect(
-			(verdicts()[0] as Verdict & { builtAt: number }).builtAt,
-		).toBe((HELD_AT - 100) * 1000);
+		expect((verdicts()[0] as Verdict & { builtAt: number }).builtAt).toBe(
+			(HELD_AT - 100) * 1000,
+		);
 		expect(h.run(["pin"]).status).not.toBe(0);
 	});
 

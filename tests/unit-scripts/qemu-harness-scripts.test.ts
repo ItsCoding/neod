@@ -831,7 +831,9 @@ describe("the CI driver of the proof (workflow preboot-proof.yml)", () => {
 			"utf8",
 		);
 		expect(wf).toContain("max-parallel: 2\n");
-		expect(wf).toContain("contains(github.event.head_commit.message, '[proof]')");
+		expect(wf).toContain(
+			"contains(github.event.head_commit.message, '[proof]')",
+		);
 		const all = readFileSync(join(CI, "groups.txt"), "utf8")
 			.split("\n")
 			.filter((l) => l && !l.startsWith("#"))

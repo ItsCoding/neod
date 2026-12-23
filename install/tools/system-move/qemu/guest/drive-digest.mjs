@@ -23,13 +23,26 @@ function hash128(t) {
 	h2 ^= h1;
 	h3 ^= h1;
 	h4 ^= h1;
-	return [h1, h2, h3, h4].map((n) => (n >>> 0).toString(16).padStart(8, "0")).join("");
+	return [h1, h2, h3, h4]
+		.map((n) => (n >>> 0).toString(16).padStart(8, "0"))
+		.join("");
 }
 const parts = [...drive.partitions]
 	.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
 	.map((p) => [p.path, p.start, p.sizeBytes, p.uuid]);
 console.log(
 	hash128(
-		JSON.stringify([1, drive.id, drive.path, drive.sizeBytes, drive.model, drive.vendor, drive.serial, drive.table, drive.tableId ?? null, parts]),
+		JSON.stringify([
+			1,
+			drive.id,
+			drive.path,
+			drive.sizeBytes,
+			drive.model,
+			drive.vendor,
+			drive.serial,
+			drive.table,
+			drive.tableId ?? null,
+			parts,
+		]),
 	),
 );
