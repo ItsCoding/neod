@@ -173,6 +173,8 @@ export class TerminalRegistry {
 	readonly #noteListed: (target: string, error?: unknown) => void;
 	/** The saved servers being asked now: none of them is asked twice at once. */
 	readonly #asking = new Map<string, Promise<void>>();
+	/** The listing of a server that has not started yet: it answers every call that comes before it does. */
+	readonly #queued = new Map<string, Promise<void>>();
 	/** Saved servers whose last listing failed: when to ask again, and how long was waited. */
 	readonly #serverWait = new Map<string, { until: number; delay: number }>();
 	/** Ids being created: the host has (or will have) the session before the row exists. */
@@ -747,15 +749,24 @@ export class TerminalRegistry {
 		await Promise.all(Array.from({ length: SERVERS_AT_ONCE }, askNext));
 	}
 
-	/** Asks one saved server, after whoever is asking it now: the answer is from after this call. */
+	/**
+	 * Asks one saved server, after whoever is asking it now: the answer is from after this call. Calls that come while the
+	 * next listing still waits for its turn share it.
+	 */
 	#askServer(target: string): Promise<void> {
+		const waiting = this.#queued.get(target);
+		if (waiting) return waiting;
 		const next: Promise<void> = (this.#asking.get(target) ?? Promise.resolve())
 			.catch(() => {})
-			.then(() => this.#listServer(target))
+			.then(() => {
+				this.#queued.delete(target);
+				return this.#listServer(target);
+			})
 			.finally(() => {
 				if (this.#asking.get(target) === next) this.#asking.delete(target);
 			});
 		this.#asking.set(target, next);
+		this.#queued.set(target, next);
 		return next;
 	}
 

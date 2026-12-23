@@ -631,6 +631,30 @@ describe("saved servers, one asked alone and the wait between tries", () => {
 		expect(t.registry.get(onB.id)?.state).toBe("running");
 	});
 
+	// ten tabs on one server end together: not ten listings one after the other
+	test("one waiting listing answers every look that was asked for before it started", async () => {
+		const { t, onA } = await two();
+		const list = t.driver.list.bind(t.driver);
+		const answers: (() => void)[] = [];
+		t.driver.list = async (id) => {
+			if (id === A) await new Promise<void>((resolve) => answers.push(resolve));
+			return list(id);
+		};
+		const look = () => t.registry.reconcile({ fresh: true, servers: A });
+		const first = look();
+		await vi.waitFor(() => expect(answers).toHaveLength(1));
+		// the first listing is out: it cannot answer what ends from now on
+		t.sessions.set(A, []);
+		const later = Array.from({ length: 10 }, look);
+		answers[0]?.();
+		await first;
+		await vi.waitFor(() => expect(answers).toHaveLength(2));
+		answers[1]?.();
+		await Promise.all(later);
+		expect(answers).toHaveLength(2);
+		expect(t.registry.get(onA.id)?.state).toBe("ended");
+	});
+
 	test("a server that did not answer waits from the end of the try, not from the start of the round", async () => {
 		const { t } = await two();
 		const list = t.driver.list.bind(t.driver);
