@@ -32,6 +32,19 @@ export class MachineFilesRefusal extends NeoError {
 }
 
 /**
+ * The files of a saved ssh server are not served yet. Every way into the file services asks this first: a call that names a
+ * server must never be answered from the host's files or a machine's.
+ */
+export function refuseServerFiles(where: FilesWhere): void {
+	if (where.server !== undefined)
+		throw new MachineFilesRefusal(
+			501,
+			"UNAVAILABLE",
+			"Files on saved servers are not available here yet.",
+		);
+}
+
+/**
  * Which file service answers a call. A call without a session is about the host and gets the host's service, as it
  * always did. A call with a session is about the machine that session runs on: the machine is found from the session
  * here, on the server (the client names no machine, address or account), and only through the machine's terminal
@@ -48,6 +61,7 @@ export class MachineFiles {
 
 	/** The service for a call, or a refusal. `mutating` calls (save, create, rename, delete, upload) need the controller. */
 	forCall(where: FilesWhere, options: { mutating: boolean }): FilesService {
+		refuseServerFiles(where);
 		const host = this.#o.host();
 		if (where.session === undefined) {
 			if (!host) throw new NeoError("UNAVAILABLE", "Files are not available");

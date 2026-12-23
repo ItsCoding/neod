@@ -1,6 +1,10 @@
 import { z } from "zod";
+import { HostKeyFingerprint } from "./backup-servers.js";
+import { BoxColor } from "./colors.js";
+import { ResourceName } from "./ids.js";
+import { EpochMs, noControl } from "./terminal.js";
 
-// Saved ssh servers (design 2026-12-23).
+// Saved ssh servers (design 2026-12-23). `SshServer...`, not `Server...`: the latter are the servers of Backups.
 
 /**
  * Why a saved password did not sign in (D5b): `password` wrong, `otp` the server asked for a one-time code, `change` it asked
@@ -15,3 +19,256 @@ export const PasswordRefusal = z.enum([
 	"not-offered",
 ]);
 export type PasswordRefusal = z.infer<typeof PasswordRefusal>;
+
+/** `srv-` and 8 hex digits: the id of a saved server, and its terminal target (a server of Backups has 12). */
+export const SshServerId = z.string().regex(/^srv-[0-9a-f]{8}$/);
+export type SshServerId = z.infer<typeof SshServerId>;
+
+/** Whether a terminal target names a saved server. */
+export const isServerTarget = (target: string): boolean =>
+	SshServerId.safeParse(target).success;
+
+export const SshServerName = z
+	.string()
+	.trim()
+	.min(1, "Enter a name of 1 to 40 characters.")
+	.max(40, "Enter a name of 1 to 40 characters.")
+	.refine(noControl, "Enter a name of 1 to 40 characters.");
+
+const ADDRESS_MESSAGE =
+	"Enter a host name or an IP address (no spaces, no % and not starting with -).";
+/** The rule the driver checks again (`isServerAddress` of the host package): a host name, IPv4, or IPv6 without a zone. */
+const HOST_NAME = /^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/;
+export const SshServerAddress = z
+	.string()
+	.refine(
+		(value) =>
+			HOST_NAME.test(value) ||
+			(!value.includes("%") && z.ipv6().safeParse(value).success),
+		ADDRESS_MESSAGE,
+	);
+
+const PORT_MESSAGE = "Enter a port from 1 to 65535.";
+export const SshServerPort = z
+	.number(PORT_MESSAGE)
+	.int(PORT_MESSAGE)
+	.min(1, PORT_MESSAGE)
+	.max(65_535, PORT_MESSAGE);
+
+export const SshServerUser = z
+	.string()
+	.regex(
+		/^[A-Za-z0-9._][A-Za-z0-9._@-]{0,63}$/,
+		"Enter the user name on the server: letters, digits, . _ - and @, not starting with -.",
+	);
+
+export const SshServerColour = BoxColor;
+
+const SshServerGroup = z
+	.string()
+	.trim()
+	.min(1)
+	.max(40)
+	.refine(noControl, "must not contain control characters");
+
+/** ssh reads 1024 bytes of an answer and cuts at the first line break: a longer password would read as a wrong one. */
+export const PASSWORD_MAX_BYTES = 1023;
+export const PASSWORD_MESSAGE =
+	"A password can have up to 1023 bytes and no line break.";
+export const SshServerPassword = z
+	.string()
+	.refine(
+		(value) =>
+			value !== "" &&
+			!/[\0\r\n]/.test(value) &&
+			new TextEncoder().encode(value).length <= PASSWORD_MAX_BYTES,
+		PASSWORD_MESSAGE,
+	);
+
+export const SshServerKeep = z.enum(["auto", "neod"]);
+export type SshServerKeep = z.infer<typeof SshServerKeep>;
+
+/** A key of its own (made by neod), or one of Security & keys, named as it is there. */
+export const SshServerKeyChoice = z.discriminatedUnion("source", [
+	z.strictObject({ source: z.literal("own") }),
+	z.strictObject({ source: z.literal("vault"), id: ResourceName }),
+]);
+export type SshServerKeyChoice = z.infer<typeof SshServerKeyChoice>;
+
+export const SshServerSignInInput = z.discriminatedUnion("kind", [
+	z.strictObject({ kind: z.literal("key"), key: SshServerKeyChoice }),
+	z.strictObject({
+		kind: z.literal("password"),
+		password: SshServerPassword,
+	}),
+]);
+export type SshServerSignInInput = z.infer<typeof SshServerSignInInput>;
+
+export const SshServerProbeInput = z.strictObject({
+	address: SshServerAddress,
+	port: SshServerPort,
+	user: SshServerUser,
+	jumpId: SshServerId.optional(),
+});
+export type SshServerProbeInput = z.infer<typeof SshServerProbeInput>;
+
+export const SshServerAddInput = z.strictObject({
+	name: SshServerName,
+	address: SshServerAddress,
+	port: SshServerPort,
+	user: SshServerUser,
+	jumpId: SshServerId.optional(),
+	/** The fingerprint the owner compared and accepted; `add` asks the server again and stores the key only when it matches. */
+	trustedFingerprint: HostKeyFingerprint,
+	signIn: SshServerSignInInput,
+	colour: SshServerColour.optional(),
+	group: SshServerGroup.optional(),
+	keep: SshServerKeep.optional(),
+});
+export type SshServerAddInput = z.infer<typeof SshServerAddInput>;
+
+/** Everything but the sign-in. A new address or port clears the host key and the saved password, a new user the password. */
+export const SshServerUpdateInput = z.strictObject({
+	id: SshServerId,
+	name: SshServerName.optional(),
+	address: SshServerAddress.optional(),
+	port: SshServerPort.optional(),
+	user: SshServerUser.optional(),
+	jumpId: SshServerId.nullable().optional(),
+	colour: SshServerColour.optional(),
+	group: SshServerGroup.nullable().optional(),
+	keep: SshServerKeep.optional(),
+});
+export type SshServerUpdateInput = z.infer<typeof SshServerUpdateInput>;
+
+export const SshServerTrustInput = z.strictObject({
+	id: SshServerId,
+	fingerprint: HostKeyFingerprint,
+});
+export type SshServerTrustInput = z.infer<typeof SshServerTrustInput>;
+
+/** The account's password, used once to put neod's key on the server; it is not kept. */
+export const SshServerInstallKeyInput = z.strictObject({
+	id: SshServerId,
+	password: SshServerPassword,
+});
+export type SshServerInstallKeyInput = z.infer<typeof SshServerInstallKeyInput>;
+
+/** Set or change the saved password. */
+export const SshServerPasswordInput = z.strictObject({
+	id: SshServerId,
+	password: SshServerPassword,
+});
+export type SshServerPasswordInput = z.infer<typeof SshServerPasswordInput>;
+
+export const SshServerIdInput = z.strictObject({ id: SshServerId });
+export type SshServerIdInput = z.infer<typeof SshServerIdInput>;
+
+export const SshServerRemoveInput = z.strictObject({
+	id: SshServerId,
+	removeKeyFromServer: z.boolean(),
+});
+export type SshServerRemoveInput = z.infer<typeof SshServerRemoveInput>;
+
+// ---- What the server answers. No field of any of these can hold a password or a private key. ----
+
+export const SshServerHostKeyView = z.strictObject({
+	type: z.string(),
+	fingerprint: z.string(),
+	trustedAt: EpochMs,
+});
+
+export const SshServerSignInView = z.discriminatedUnion("kind", [
+	z.strictObject({
+		kind: z.literal("key"),
+		source: z.enum(["own", "vault"]),
+		vaultKeyName: z.string().optional(),
+		/** Null when the chosen key of Security & keys is gone. */
+		fingerprint: z.string().nullable(),
+		/** The line for `authorized_keys`, with its options and `neod-<id>`. */
+		publicLine: z.string().nullable(),
+		installedAt: EpochMs.nullable(),
+	}),
+	z.strictObject({
+		kind: z.literal("password"),
+		/** When the saved password was saved; null: none is saved. */
+		savedAt: EpochMs.nullable(),
+	}),
+]);
+export type SshServerSignInView = z.infer<typeof SshServerSignInView>;
+
+export const SshServerView = z.strictObject({
+	id: SshServerId,
+	name: z.string(),
+	address: z.string(),
+	port: z.number().int(),
+	user: z.string(),
+	jumpId: SshServerId.nullable(),
+	colour: SshServerColour,
+	group: z.string().nullable(),
+	hostKey: SshServerHostKeyView.nullable(),
+	signIn: SshServerSignInView,
+	/** Set while neod does not try a saved password: the server's own, or its jump host's. */
+	refused: z
+		.strictObject({
+			at: EpochMs,
+			reason: PasswordRefusal,
+			by: z.enum(["dest", "jump"]),
+			question: z.string().optional(),
+		})
+		.nullable(),
+	keep: SshServerKeep,
+	tmux: z.boolean().nullable(),
+	last: z
+		.strictObject({ at: EpochMs, ok: z.boolean(), text: z.string().optional() })
+		.nullable(),
+	/** The servers that name this one as their jump host. */
+	usedAsJumpBy: z.array(SshServerId),
+	/** Running sessions in neod's list. */
+	sessions: z.number().int().nonnegative(),
+});
+export type SshServerView = z.infer<typeof SshServerView>;
+
+export const SshServerProbeResult = z.strictObject({
+	reachable: z.boolean(),
+	hostKey: z
+		.strictObject({ type: z.string(), fingerprint: z.string() })
+		.nullable(),
+	/** What the server offers, from its refusal (`publickey`, `password`, ...). */
+	authMethods: z.array(z.string()),
+	error: z.string().nullable(),
+});
+export type SshServerProbeResult = z.infer<typeof SshServerProbeResult>;
+
+export const SshServerTestResult = z.strictObject({
+	ok: z.boolean(),
+	/** Where it stopped. */
+	stage: z.enum(["reach", "host-key", "auth", "shell", "done"]),
+	tmux: z.boolean().nullable(),
+	sftp: z.boolean().nullable(),
+	system: z.string().nullable(),
+	error: z.string().nullable(),
+});
+export type SshServerTestResult = z.infer<typeof SshServerTestResult>;
+
+export const SshServerPublicKey = z.strictObject({
+	publicLine: z.string(),
+	fingerprint: z.string(),
+});
+export type SshServerPublicKey = z.infer<typeof SshServerPublicKey>;
+
+export const SshServerUpdateResult = z.strictObject({
+	server: SshServerView,
+	cleared: z.strictObject({ hostKey: z.boolean(), password: z.boolean() }),
+	/** The sentence about what was cleared; null when nothing was. */
+	message: z.string().nullable(),
+});
+export type SshServerUpdateResult = z.infer<typeof SshServerUpdateResult>;
+
+export const SshServerRemoveResult = z.strictObject({
+	/** neod's line was taken out of `authorized_keys` on the server. */
+	keyRemoved: z.boolean(),
+	/** What is known when it was asked for and not done; null otherwise. */
+	message: z.string().nullable(),
+});
+export type SshServerRemoveResult = z.infer<typeof SshServerRemoveResult>;

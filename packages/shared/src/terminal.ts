@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BoxColor } from "./colors.js";
 import { ResourceName } from "./ids.js";
 
 // Times are UTC epoch milliseconds.
@@ -245,6 +246,10 @@ export const TerminalTarget = z.object({
 	app: z.enum(["hostTerminal", "shells"]).optional(),
 	/** Container targets only: "This container can reach the host (why)". Information; it decides nothing. */
 	warning: z.string().min(1).optional(),
+	/** Server targets only: the colour the owner gave it. */
+	colour: BoxColor.optional(),
+	/** Server targets only: the name of the jump host neod goes through. */
+	via: z.string().min(1).optional(),
 });
 export type TerminalTarget = z.infer<typeof TerminalTarget>;
 
