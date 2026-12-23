@@ -609,6 +609,93 @@ describe("NewMachineWizard with a second box: what it cannot know (fix round 1)"
 		});
 	});
 
+	it("when the only other box is removed after it was picked, the wizard keeps its steps, never falls back to this box on its own, and says why Next waits", async () => {
+		renderWizard("/machines/new");
+		const { user, group } = await where();
+		await waitFor(() =>
+			expect(within(group).getAllByText(/Fits\./)).toHaveLength(2),
+		);
+		await user.click(within(group).getByRole("radio", { name: /box-2/ }));
+		pushBoxes([LOCAL]);
+		await waitFor(() => {
+			const button = screen.getByRole("button", { name: "Next" });
+			expect(button.getAttribute("aria-disabled")).toBe("true");
+			expect(
+				document.getElementById(button.getAttribute("aria-describedby") ?? "")
+					?.textContent,
+			).toMatch(/not there any more\. Pick another box first/);
+		});
+		// still on Where, with this box to pick; nothing was made
+		const left = screen.getByRole("radiogroup", { name: "Box" });
+		expect(within(left).getAllByRole("radio")).toHaveLength(1);
+		expect(mocks.create).not.toHaveBeenCalled();
+		await user.click(within(left).getByRole("radio", { name: /neo-host/ }));
+		expect(
+			screen
+				.getByRole("button", { name: "Next" })
+				.getAttribute("aria-disabled"),
+		).not.toBe("true");
+	});
+
+	it("holds Create on Review when the picked box is removed, and says so", async () => {
+		renderWizard("/machines/new");
+		const { user, group } = await where();
+		await waitFor(() =>
+			expect(within(group).getAllByText(/Fits\./)).toHaveLength(2),
+		);
+		await user.click(within(group).getByRole("radio", { name: /box-2/ }));
+		await user.click(screen.getByRole("button", { name: "Next" }));
+		await next(1);
+		await screen.findByRole("button", { name: "Create machine" });
+		pushBoxes([LOCAL]);
+		await waitFor(() => {
+			const held = screen.getByRole("button", { name: "Create machine" });
+			expect(held.getAttribute("aria-disabled")).toBe("true");
+			expect(
+				document.getElementById(held.getAttribute("aria-describedby") ?? "")
+					?.textContent,
+			).toMatch(/not there any more\. Go back to Where/);
+		});
+		expect(screen.getByText("Create machine")).toBeTruthy();
+		expect(mocks.create).not.toHaveBeenCalled();
+	});
+
+	it("Try again after a failed Create says why it waits when the box went away meanwhile, instead of doing nothing", async () => {
+		mocks.create.mockRejectedValue(new Error("The box did not answer."));
+		renderWizard("/machines/new");
+		const { user, group } = await where();
+		await waitFor(() =>
+			expect(within(group).getAllByText(/Fits\./)).toHaveLength(2),
+		);
+		await user.click(within(group).getByRole("radio", { name: /box-2/ }));
+		await user.click(screen.getByRole("button", { name: "Next" }));
+		await next(1);
+		await user.click(
+			await screen.findByRole("button", { name: "Create machine" }),
+		);
+		const retry = await screen.findByRole("button", { name: "Try again" });
+		expect(retry.getAttribute("aria-disabled")).not.toBe("true");
+		pushBoxes([LOCAL, { ...SECOND, link: "offline" }]);
+		await waitFor(() =>
+			expect(
+				screen
+					.getByRole("button", { name: "Try again" })
+					.getAttribute("aria-disabled"),
+			).toBe("true"),
+		);
+		const held = screen.getByRole("button", { name: "Try again" });
+		expect(
+			document.getElementById(held.getAttribute("aria-describedby") ?? "")
+				?.textContent,
+		).toMatch(/box-2 is offline\./);
+		// the banner itself says it, not only the tooltip
+		expect(
+			screen.getByText(/The box did not answer\. .*box-2 is offline\./),
+		).toBeTruthy();
+		await user.click(held);
+		expect(mocks.create).toHaveBeenCalledTimes(1);
+	});
+
 	it("shows the verdict of the pick on Review, and holds Create when the box goes offline after Where", async () => {
 		renderWizard("/machines/new");
 		const { user, group } = await where();

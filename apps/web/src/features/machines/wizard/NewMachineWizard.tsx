@@ -1,4 +1,10 @@
-import type { HostCapacity, IsoImage, Machine, Preset } from "@neo/shared";
+import type {
+	BoxView,
+	HostCapacity,
+	IsoImage,
+	Machine,
+	Preset,
+} from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import {
 	type ComponentProps,
@@ -239,16 +245,26 @@ function WizardForm({
 	);
 	// With a second box: the box the machine will run on (a clone stays on the box of its source), what each box has free, and
 	// the Where step. The steps after Disk and the machine itself use the room and the networks of that box.
-	const twoBoxes = boxes.multi;
+	// If the other boxes are removed while the wizard is open, it stays a two-box wizard (the Where step stays, so the steps do not
+	// shift under the owner) with this box alone to pick, and a machine that was meant for a removed box is held back, never made
+	// here without saying so.
+	const lastBoxes = useRef<BoxView[] | null>(null);
+	if (boxes.multi) lastBoxes.current = boxes.boxes;
+	const keptBoxes = lastBoxes.current;
+	const removedBoxes = !boxes.multi && keptBoxes !== null;
+	const twoBoxes = boxes.multi || removedBoxes;
+	const boxList: BoxView[] = boxes.multi
+		? boxes.boxes
+		: (keptBoxes?.filter((b) => b.id === "local") ?? []);
 	const boxId =
 		state.source === "clone"
 			? (machines.find((m) => m.name === state.cloneOf)?.box ?? "local")
-			: // with one box (or after the second was removed while the wizard was open) there is no other place to make it
+			: // with one box there is no other place to make it
 				twoBoxes
 				? state.box
 				: "local";
 	const rooms = useRooms({
-		boxes: boxes.boxes,
+		boxes: boxList,
 		capacity: localCapacity,
 		image:
 			state.source === "iso" || state.source === "import" ? state.image : null,
@@ -257,9 +273,9 @@ function WizardForm({
 	const capacity = rooms.get(boxId)?.capacity ?? localCapacity;
 	const steps = stepsFor(state.source, twoBoxes);
 	const checkFit = !(twoBoxes && state.source !== "clone");
-	const chosenBox = boxes.byId.get(boxId);
+	const chosenBox = boxList.find((b) => b.id === boxId);
 	const whereVerdictOfPick = twoBoxes
-		? verdictsFor(boxes.boxes, rooms, {
+		? verdictsFor(boxList, rooms, {
 				memoryMiB: state.memoryMiB,
 				diskGiB: state.diskGiB,
 				vcpus: state.vcpus,
@@ -533,7 +549,7 @@ function WizardForm({
 					) : null}
 					{current === "where" ? (
 						<StepWhere
-							boxes={boxes.boxes}
+							boxes={boxList}
 							rooms={rooms}
 							need={{
 								memoryMiB: state.memoryMiB,
@@ -575,11 +591,14 @@ function WizardForm({
 								action={
 									<RetryButton
 										loading={creating}
+										// create() refuses while the box holds it back (it went away meanwhile): say why instead of doing nothing
+										disabledReason={nextWhy}
 										onClick={() => void create()}
 									/>
 								}
 							>
 								{createError}
+								{nextWhy ? ` ${nextWhy}` : null}
 							</Banner>
 						</div>
 					) : null}
