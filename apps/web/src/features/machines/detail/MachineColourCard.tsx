@@ -107,6 +107,8 @@ export function MachineColourCard({ m }: { m: MachineDetail }) {
 	const boxes = useMachineBoxes();
 	const phone = usePhoneDevice();
 	const set = useSetColour(m);
+	/** What was just picked, until the answer is there. State of its own: a radio that waits for the request flicks back first. */
+	const [picked, setPicked] = useState<Color | null>();
 	const box = m.box === "local" ? boxes.local : boxes.byId.get(m.box);
 	const like = { color: box?.color };
 	return (
@@ -115,9 +117,12 @@ export function MachineColourCard({ m }: { m: MachineDetail }) {
 				<ColourSheet m={m} like={like} />
 			) : (
 				<ColourField
-					// what was just picked shows as picked while it is on its way
-					value={set.isPending ? (set.variables ?? null) : (m.color ?? null)}
-					onChange={(color) => set.mutate(color)}
+					value={picked === undefined ? (m.color ?? null) : picked}
+					onChange={(color) => {
+						setPicked(color);
+						// called for the last pick only, so an earlier answer does not take a later pick back
+						set.mutate(color, { onSettled: () => setPicked(undefined) });
+					}}
 					sample={m.name}
 					like={like}
 				/>

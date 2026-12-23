@@ -10,6 +10,7 @@ import {
 import {
 	act,
 	cleanup,
+	fireEvent,
 	render,
 	screen,
 	waitFor,
@@ -471,6 +472,14 @@ describe("a machine's own colour", () => {
 			color: null,
 		});
 		await waitFor(() => expect(headerTile()).toBeNull());
+	});
+
+	it("shows a pick as picked at once, before the answer is there", async () => {
+		mocks.setColour.mockReturnValue(new Promise(() => {}));
+		renderDetail(DEBIAN.name);
+		await screen.findByRole("radio", { name: "Like its box (blue)" });
+		fireEvent.click(radio("Violet"));
+		expect(radio("Violet").checked).toBe(true);
 	});
 
 	it("takes the box's colour once another machine has one of its own", async () => {
