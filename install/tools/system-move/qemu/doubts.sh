@@ -15,11 +15,19 @@ cmd_d9() {
 	mark="$(log_mark)"
 	rc=0
 	mvq way-back --confirm || rc=$?
-	c_info D9 "move.sh way-back --confirm on a copied (not cut over) host: exit $rc: $(log_since "$mark" | tr '\n' '|' | head -c 300)"
+	if [ "$rc" -ne 0 ] && log_since "$mark" | grep 'there is nothing to go back from' >/dev/null; then
+		c_pass D9 "way-back --confirm on a copied (not cut over) host refuses: there is nothing to go back from"
+	else
+		c_fail D9 "way-back --confirm on a copied host: exit $rc: $(log_since "$mark" | tr '\n' '|' | head -c 300)"
+	fi
 	mark="$(log_mark)"
 	rc=0
 	mvq abort || rc=$?
-	c_info D9 "move.sh abort: exit $rc: $(log_since "$mark" | tr '\n' '|' | head -c 300)"
+	if [ "$rc" = 2 ] && log_since "$mark" | grep '^usage: move.sh' >/dev/null; then
+		c_pass D9 "there is no abort command: move.sh abort prints the usage and exits 2"
+	else
+		c_fail D9 "move.sh abort: exit $rc: $(log_since "$mark" | tr '\n' '|' | head -c 300)"
+	fi
 	c_info D9 "the old disk after the copy holds: $(g 'ls /var/lib/neo-move /etc/neo/system-move.json 2>&1 | tr "\n" " "')"
 	# the way the runbook offers: prepare --redo erases the copy and starts again; nothing else is needed to give up (the record and the run folder stay on the old disk)
 	mark="$(log_mark)"
@@ -45,7 +53,7 @@ cmd_d11() {
 	local mark rc=0
 	mark="$(log_mark)"
 	flow_finish || rc=$?
-	if [ "$rc" -ne 0 ] && log_since "$mark" | grep -q 'secretvm'; then
+	if [ "$rc" -ne 0 ] && log_since "$mark" | grep '^refusing: these ran before the move and do not run now: vm:secretvm\. ' >/dev/null; then
 		c_pass D11 "finish refuses and names the VM that does not run: $(log_since "$mark" | grep 'secretvm' | head -n 1 | cut -c1-200)"
 	else
 		c_fail D11 "finish did not refuse a VM that ran before and does not run now (exit $rc)"

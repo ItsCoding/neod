@@ -1,0 +1,296 @@
+# The checks every scenario HAS to print as PASS (ci/expect.sh, run by ci/ci-run.sh after each scenario and by ci/build-base.sh after the base).
+# A scenario that dies, skips a step, or whose ssh drops prints fewer lines and no FAIL: without this list that reads as a pass.
+#
+#   SCENARIO ITEM REGEX      one `CHECK PASS ITEM <text>` whose text starts with REGEX (an extended regular expression; [(] is a literal bracket)
+#   SCENARIO use SET ITEM    every line of SET, for ITEM
+#   set SET REGEX            one line of SET (defined before it is used)
+# Every entry needs a PASS line of its own: an entry written twice needs the line twice, and a line that is printed again never stands in for another.
+
+# ---- what guest/checks-after.sh looks at ----
+set new the root file system sits on the new disk [(]serial[)]
+set new every local mount .* is on the new disk
+set new every UUID= of /etc/fstab exists and none is on the old disk
+set new the VMs [(].*secretvm.*[)] and stacks [(].*secretstack.*[)] that ran before run now
+set new verify.sh exits 0 with no FAIL
+set new /boot is the second partition of the new disk
+set new the ESP stub searches the file system of /boot by UUID
+set new grub.cfg paths are relative to the /boot partition
+set plain root is the plain root partition of the new disk
+set plain the kernel command line names the root by UUID
+set encrypted root is the opened volume
+set encrypted /run/neo-preboot/opened exists
+set encrypted /etc/kernel/postinst.d/zzz-neo-preboot-pin exists and is executable
+set encrypted /etc/kernel/postrm.d/zzz-neo-preboot-pin exists and is executable
+set encrypted the post-update check hook exists
+set encrypted check.json says the pinned kernel's image is ok
+set trial an entry 'neod old disk' exists
+set finished the first boot entry is debian on the NEW ESP
+set finished no boot entry 'neod new disk' is left
+set finished exactly one 'debian' boot entry
+set finished the removable fallback is on the new ESP
+
+# ---- what guest/checks-old.sh looks at ----
+set old-normal the root of this boot is the OLD disk
+set old-normal no hold-back marker
+set old-normal neo.service is active
+set old-normal docker.service is active
+set old-normal the stack secretstack runs
+set old-normal the stack secretstack2 runs
+set old-normal the VM secretvm runs
+set old-normal neod answers on :8080
+set old-held the root of this boot is the OLD disk
+set old-held the hold-back marker is there
+set old-held neo.service does not run
+set old-held docker.service does not run
+set old-held ssh.service runs
+
+# ---- the base image (ci/build-base.sh) and the job's own step ----
+base prep the runbook's package gives getfattr
+base prep the runbook's package gives mkfs.vfat
+base prep the runbook's package gives smartctl
+base prep the runbook's package gives efibootmgr
+base prep the runbook's package gives rsync
+base prep the runbook's package gives partprobe
+base prep the runbook's package gives sqlite3
+base prep the runbook's package gives openssl
+base prep the runbook's package gives cryptsetup
+base prep the move tool is in
+base prep the disk of secretvm is CirrOS
+base prep the VM secretvm runs
+base prep the VM secretvm starts with the host
+sync-tool TOOL the guest has the move tool of this commit
+
+# ---- plain move ----
+p1 use new P1
+p1 use plain P1
+p1 use trial P1
+p1 use new P1
+p1 use plain P1
+p1 use finished P1
+p1 P1 the old disk [(]sda[)] is bit-for-bit
+p1 P14 the cut-over took
+p2 CUT the power went while 'step 2: the new disk' ran
+p2 use old-normal P2
+p2 P2 after a cut at 'step 2: the new disk' prepare refuses and names --redo
+p2 P2 prepare --redo works after the cut at 'step 2: the new disk'
+p2 P2 status says move.sh copy is next
+p2 CUT the power went while 'step 3: the file systems' ran
+p2 use old-normal P2
+p2 P2 after a cut at 'step 3: the file systems' prepare refuses and names --redo
+p2 P2 prepare --redo works after the cut at 'step 3: the file systems'
+p2 P2 status says move.sh copy is next
+p3 CUT the power went while 'step 3: pass 1, while' ran
+p3 use old-normal P3
+p3 P3 copy again works after the cut at 'step 3: pass 1, while'
+p3 P3 status says cutover is next
+p3 CUT the power went while 'step 4: pass 1b' ran
+p3 use old-normal P3
+p3 P3 copy again works after the cut at 'step 4: pass 1b'
+p3 P3 status says cutover is next
+p4 CUT the power went while 'step 2: stopping' ran
+p4 use old-normal P4
+p4 P4 cutover again works after the cut at 'step 2: stopping'
+p4 P4 status after the second cut-over names the reboot
+p4 CUT the power went while 'step 3: the final copy' ran
+p4 use old-normal P4
+p4 P4 cutover again works after the cut at 'step 3: the final copy'
+p4 P4 status after the second cut-over names the reboot
+p4 CUT the power went while 'step 4: verifying' ran
+p4 use old-normal P4
+p4 P4 cutover again works after the cut at 'step 4: verifying'
+p4 P4 status after the second cut-over names the reboot
+p4 CUT the power went while 'step 5: the boot chain' ran
+p4 use old-normal P4
+p4 P4 cutover again works after the cut at 'step 5: the boot chain'
+p4 P4 status after the second cut-over names the reboot
+p5 CUT the power went while 'step 7: the firmware boot entries' ran
+p5 use old-held P5
+p5 P5 status names move.sh boot-new
+p5 P5 boot-new sets the next boot to the new disk
+p5 use new P5
+p5 use plain P5
+p5 use trial P5
+p6 P6 the trial boot is up
+p6 use old-held P6
+p6 P6 after the cut the next boot was the old disk and status says boot-new
+p6 P6 boot-new works again
+p6 use new P6
+p6 use plain P6
+p6 use trial P6
+p7 P7 the trial boot is up
+p7 CUT the power went while 'step 4: the boot entries' ran
+p7 P7 finish again completes
+p7 use new P7
+p7 use plain P7
+p7 use finished P7
+p8 use new P8
+p8 use plain P8
+p8 use finished P8
+p8 P8 nothing of the old disk [(]sda[)] is mounted
+p9 P9 the new disk boots alone
+p10 use old-held P10
+p11 use old-held P11
+p11 use old-normal P11
+p11 P11 the old disk has the state of the cut-over
+p12 fill root filled
+p12 P12 check refuses on a full old root, and for nothing else
+p12 fill ballast removed
+p12 P12 nothing was written to the new disk
+p13 P13 with fresh NVRAM and only the new disk
+
+# ---- encrypted move ----
+e1 G7 curl sees the answer
+e1 use new E1
+e1 use encrypted E1
+e1 use trial E1
+e1 use new E1
+e1 use encrypted E1
+e1 use finished E1
+e1 E1 the old disk [(]sda[)] is bit-for-bit
+e1 E15 measured: from the unlock call
+e2 D3 ssh -p 2222 user@HOST is refused: permission denied
+e2 D3 ssh -p 2222 neo@HOST is refused: permission denied
+e2 D3 ssh -p 2222 root@HOST status is accepted
+e2 E2 opened by ssh, source ssh:
+e2 use new E2
+e2 use encrypted E2
+e2 use trial E2
+e3 E3 opened at the serial console, source console
+e3 E3 the console log holds the unlock prompt and not the password
+e4 E4 the host joined the test tailnet
+e4 E4 the locked host is a node of the tailnet with the tag
+e4 E4 the lock page answers over the tailnet
+e4 E4 dropbear answers over the tailnet on 2222
+e4 E4 the host's tailscaled came back with the same tailnet IP
+e5 E5 the recovery key with dashes opened the disk
+e6 E6 the first five wrong tries from one address are answered wrong
+e6 E6 the 6th wrong try from one address is answered 429
+e6 E6 the 429 carries retryAfterS
+e6 E6 the unlock environment refused the network at the ssh menu after 16 tries
+e6 E6 the right password over ssh is refused too
+e6 E6 after 21 wrong tries across page and ssh the network is refused even with the right password
+e6 E6 the console still works after the network was refused
+e6 E6 the console log holds the unlock prompt and not the password
+e6 E6 neod's unlock log has the wrong tries made over ssh
+e6 E6 neod's unlock log has the wrong tries made at the page
+e6 E6 Home shows the failed unlock tries
+e8 E8 the image was rebuilt
+e8 E8 check.json says the kernel's image is ok
+e8 E8 pinned:
+e8 E8 the new image holds the unlock program
+e8 E8 a refresh ran beside apt's build and one of the two waited
+e8 E8 both ended well
+e8 E8 after both, check.json is ok
+e8 E8 after the kernel install the next boot reaches the unlock environment
+e8 E8 and the unlock works
+e9 E9 the install reported the failed hook
+e9 E9 the old image was kept
+e9 E9 the GRUB saved entry stays
+e9 E9 the pin stays on the old kernel
+e9 E9 check.json shows the failed build
+e9 E9 Home shows that building the unlock environment failed
+e9 E9 the reboot button refuses and says why
+e9 E9 after the kernel install the next boot reaches the unlock environment
+e9 E9 and the unlock works
+e9 E9 the keys are back
+e9 E9 the repair [(]refresh --now[)] works
+e9 E9 after the repair check.json is ok again
+e9 E9 the failed build is gone from check.json
+e10 E10 the new disk is locked and waits at the lock page
+e10 use old-held E10
+e10 E10 after the cut the next boot was the old disk and status says boot-new
+e10 E10 boot-new sets the next boot to the new disk again
+e10 E10 locked again: the lock page answers
+e10 use new E10
+e10 use encrypted E10
+e10 use trial E10
+e11 CUT the power went while 'step 2: stopping' ran
+e11 use old-normal E11
+e11 E11 the encrypted cutover again works after the cut at 'step 2: stopping'
+e11 CUT the power went while 'step 3: the final copy' ran
+e11 use old-normal E11
+e11 E11 the encrypted cutover again works after the cut at 'step 3: the final copy'
+e11 CUT the power went while 'step 4: verifying' ran
+e11 use old-normal E11
+e11 E11 the encrypted cutover again works after the cut at 'step 4: verifying'
+e11 CUT the power went while 'step 5: the boot chain' ran
+e11 use old-normal E11
+e11 E11 the encrypted cutover again works after the cut at 'step 5: the boot chain'
+e12 E12 the backup has the size of a LUKS2 header
+e12 E12 the backup does not start with the LUKS magic
+e12 E12 before: .* is a LUKS volume
+e12 E12 after the zeros .* has no LUKS header
+e12 E12 with the header gone the unlock fails
+e12 E12 after the restore the unlock works again
+e12 use new E12
+e12 use encrypted E12
+e12 use trial E12
+e13 use old-held E13
+e13 use old-normal E13
+e13 E13 the old disk has the state of the cut-over
+e13 E13 the encrypted volume of the new disk is closed
+
+# ---- gates and doubts ----
+e7 canary plant-canary:
+e7 reserve token planted at byte
+e7 G5 the leak check found the token in the reserve and the cut-over stopped: refusing: LEAK: the canary is in the reserve
+e7 use old-normal G5
+e7 G5 after the refusal the record says copied
+e7 G5 after the refusal no mount of the move is left
+e7 reserve the reserve of .* is discarded again
+e7 G5 after the discard the leak check passed and the cut-over completed
+e7 E7 finish completed
+e7 E7 raw scan of the ESP
+e7 E7 raw scan of /boot
+e7 E7 raw scan of the reserve
+e7 E7 raw scan of the ciphertext
+e7 E7 unpacked initrd.img-
+e7 E7 control: both scan pipelines find a token
+e7 E7 through the opened mapping the canary is present
+e7 E7 the canary of the stack volume is in the new system
+g3 G3 the host's resolv.conf is a link into /run
+g3 G3 the way out was cut while the cut-over ran
+g3 G3 the encrypted cut-over completed with the way out cut after the fetch
+g6 g6 /var/lib/docker is its own partition
+g6 G6 check refuses a separate /var/lib/docker partition, names it, and names nothing else
+g6 G6 prepare refuses for the same reason
+g6 G6 nothing was written to the new disk
+g8 G8 both unlocks opened the disk
+g8 G8 a held ssh session did not delay the boot
+g9 kill the move was killed with SIGKILL
+g9 G9 the run was killed in step 5 of the cut-over
+g9 G9 cutover again works after a SIGKILL
+g10 G10 the key that prepare made is not in /run any more
+g10 G10 the recovery key file holds 56 characters
+g10 G10 the recovery key [(]dashes removed, upper case[)] opens the disk
+g13 G11 cipher
+g13 G11 key size in bits
+g13 G11 KDF
+g13 G11 sector size
+g13 G11 key slots
+g13 G13 the exit code of the failing program comes back
+g13 G13 its standard output comes back
+g13 G13 its error text comes back
+g13 G13 the refresh job failed
+g13 G13 the job carries the program's error text
+g13 G13 neo-preboot is back in place and answers
+g14 G14 inside the keep period the erase is refused
+g14 G14 the firmware entry of the old disk is there before the erase
+g14 G14 after the keep period the plan lists methods
+g14 G14 a wrong typed name is refused
+g14 G14 the erase job succeeded
+g14 G14 the old disk has no partitions left
+g14 G14 no file system or table signature is left on the old disk
+g14 G14 the first 4 MiB of the old disk read back as zeros
+g14 G14 the firmware entry of the old disk is gone
+g14 G14 the record says erased
+d9 D9 way-back --confirm on a copied .* refuses
+d9 D9 there is no abort command
+d9 D9 prepare --redo erases the copy of an earlier run
+d10 D10 neo-unlock recovery-kit prints the recovery key
+d10 D10 before: the old password opens the volume
+d10 D10 before: the new password does not open it yet
+d10 D10 after neo-unlock passwd: the new password opens the volume
+d10 D10 after neo-unlock passwd: the old password no longer opens it
+d11 D11 finish refuses and names the VM that does not run
+d11 D11 finish --accept-missing secretvm completes

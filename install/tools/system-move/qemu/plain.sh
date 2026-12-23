@@ -8,6 +8,15 @@ redo_plain() { mvx "$serial_new" "erase the earlier move copy" -- prepare --from
 
 log_mark() { wc -l <"$LOG" | tr -d ' '; }
 log_since() { tail -n +"$(($1 + 1))" "$LOG"; }
+# refused_only_for WANTED ALLOWED MARK: since MARK a "problem:" line matches WANTED and every "problem:" line matches ALLOWED. A refusal for another reason
+# proves nothing about the one that was meant.
+refused_only_for() {
+	local problems others
+	problems="$(log_since "$3" | grep '^problem:' || true)"
+	grep -e "$1" <<<"$problems" >/dev/null || return 1
+	others="$(grep -v -e "$2" <<<"$problems" || true)"
+	[ -z "$others" ]
+}
 c_pass() { printf 'CHECK PASS %s %s\n' "$1" "$2" | out; }
 c_fail() { printf 'CHECK FAIL %s %s\n' "$1" "$2" | out; }
 c_info() { printf 'CHECK INFO %s %s\n' "$1" "$2" | out; }
@@ -21,16 +30,27 @@ stage_if_missing() { # tag
 	[ -f "$DISKS/$1-nuc.qcow2" ] || cmd_stage "$1"
 }
 
+# trial_is_up ITEM: what is cut or finished next is the trial boot of the new disk, not the old system
+trial_is_up() {
+	local src
+	src="$(g 'findmnt -no SOURCE /' || true)"
+	case "$src" in
+	/dev/nvme0n1*) c_pass "$1" "the trial boot is up: the root is $src on the new disk" ;;
+	*) c_fail "$1" "this is not the trial boot: the root is '$src'" ;;
+	esac
+}
+
 # ---- P2: a power cut during prepare ----
 cmd_p2() {
 	start_log p2 >/dev/null
-	local spec re delay mark rc
-	for spec in "step 2: the new disk|1" "step 3: the file systems|4"; do
-		re="${spec%|*}"
-		delay="${spec#*|}"
+	local spec re delay mark rc program when word
+	# a plain prepare runs all its steps in about a second: a call of the step waits (guest/hold.sh), so that the cut lands inside it
+	for spec in "step 2: the new disk|8|sfdisk|after|--quiet" "step 3: the file systems|8|mkfs.ext4|before|-"; do
+		IFS='|' read -r re delay program when word <<<"$spec"
 		m5_say "P2: cut at '$re' (+$delay s)" | out
 		cmd_restore base
-		run_cut "$re" "$delay" prepare_plain || c_fail P2 "prepare ended before '$re' showed"
+		gcheck "$GUEST/hold.sh" P2 "$program" "$when" "$word" || true
+		run_cut "$re" "$delay" prepare_plain || c_fail P2 "no cut inside '$re'"
 		boot_after_cut normal P2
 		mark="$(log_mark)"
 		rc=0
@@ -53,13 +73,14 @@ cmd_p2() {
 cmd_p3() {
 	start_log p3 >/dev/null
 	stage_if_missing plain-prepared
-	local spec re delay mark rc
-	for spec in "step 3: pass 1, while|25" "step 4: pass 1b|10"; do
-		re="${spec%|*}"
-		delay="${spec#*|}"
+	local spec re delay mark rc nth
+	for spec in "step 3: pass 1, while|25|" "step 4: pass 1b|8|3"; do
+		IFS='|' read -r re delay nth <<<"$spec"
 		m5_say "P3: cut at '$re' (+$delay s)" | out
 		cmd_restore plain-prepared
-		run_cut "$re" "$delay" mvq copy || c_fail P3 "copy ended before '$re' showed"
+		# pass 1b takes a few seconds: its first rsync (the third of the copy) waits, so that the cut lands inside the pass
+		[ -z "$nth" ] || gcheck "$GUEST/hold.sh" P3 rsync before - "$nth" || true
+		run_cut "$re" "$delay" mvq copy || c_fail P3 "no cut inside '$re'"
 		boot_after_cut normal P3
 		mark="$(log_mark)"
 		rc=0
@@ -115,7 +136,8 @@ cmd_p6() {
 	stage_if_missing plain-cut
 	local mark
 	cmd_restore plain-cut
-	m5_say "P6: the trial boot is up ($(g 'findmnt -no SOURCE /')): power cut now" | out
+	trial_is_up P6
+	m5_say "P6: power cut now" | out
 	power_cut
 	boot_after_cut held P6
 	mark="$(log_mark)"
@@ -132,7 +154,7 @@ cmd_p7() {
 	stage_if_missing plain-cut
 	local mark rc
 	cmd_restore plain-cut
-	c_info P7 "the trial boot root: $(g 'findmnt -no SOURCE /')"
+	trial_is_up P7
 	# a call of efibootmgr waits (guest/efi-hold.sh): the cut lands between two writes of the firmware entries
 	gcheck "$GUEST/efi-hold.sh" P7 B || true
 	run_cut "step 4: the boot entries" 6 flow_finish || c_fail P7 "finish ended before step 4 showed"
@@ -231,10 +253,10 @@ cmd_p12() {
 	local mark rc=0
 	mark="$(log_mark)"
 	mvq check --from /dev/sda --to /dev/nvme0n1 --plain || rc=$?
-	if [ "$rc" -ne 0 ] && log_since "$mark" | grep -qi 'full\|no space\|does not fit\|free'; then
-		c_pass P12 "check refuses on a full old root: $(log_since "$mark" | grep -i 'problem' | head -n 2 | tr '\n' '|')"
+	if [ "$rc" -ne 0 ] && refused_only_for '^problem: the old root is full: ' '^problem: the old root is full: ' "$mark"; then
+		c_pass P12 "check refuses on a full old root, and for nothing else"
 	else
-		c_fail P12 "check did not refuse a full old root (exit $rc)"
+		c_fail P12 "check did not refuse for the full old root alone (exit $rc): $(log_since "$mark" | grep '^problem' | head -n 3 | tr '\n' '|')"
 	fi
 	gs "$GUEST/fill-root.sh" undo | out
 	stop_vms

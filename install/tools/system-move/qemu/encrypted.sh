@@ -29,12 +29,17 @@ secret_file() { # name -> path under $QC/ssh
 cmd_e2() {
 	start_log e2 >/dev/null
 	locked_from enc-cut || return 1
-	local login out_
+	local login out_ rc said
 	for login in user neo root; do
-		if M5_TIMEOUT=60 bash "$GUEST/unlock-ssh.sh" "$login" status - >"$QC/run/m5-ssh-$login.txt" 2>&1; then
-			c_info D3 "ssh -p 2222 $login@HOST status: accepted ($(head -c 120 "$QC/run/m5-ssh-$login.txt" | tr '\r\n' '  '))"
+		rc=0
+		M5_TIMEOUT=60 bash "$GUEST/unlock-ssh.sh" "$login" status - >"$QC/run/m5-ssh-$login.txt" 2>&1 || rc=$?
+		said="exit $rc: $(tail -n 3 "$QC/run/m5-ssh-$login.txt" | tr '\r\n' '  ' | tail -c 160)"
+		if [ "$login" = root ]; then
+			if [ "$rc" = 0 ]; then c_pass D3 "ssh -p 2222 root@HOST status is accepted"; else c_fail D3 "ssh -p 2222 root@HOST status was not accepted ($said)"; fi
+		elif [ "$rc" != 0 ] && grep 'Permission denied\|permission denied' "$QC/run/m5-ssh-$login.txt" >/dev/null; then
+			c_pass D3 "ssh -p 2222 $login@HOST is refused: permission denied"
 		else
-			c_info D3 "ssh -p 2222 $login@HOST: refused ($(head -c 120 "$QC/run/m5-ssh-$login.txt" | tr '\r\n' '  '))"
+			c_fail D3 "ssh -p 2222 $login@HOST was not refused with permission denied ($said)"
 		fi
 	done
 	out_="$(bash "$GUEST/unlock-ssh.sh" root unlock 2>&1 | redact)" || true
@@ -57,6 +62,7 @@ cmd_e3() {
 	rec="$(opened_record)"
 	printf 'opened: %s\n' "$rec" | out
 	printf '%s' "$rec" | grep -q '"source":"console"' && c_pass E3 "opened at the serial console, source console" || c_fail E3 "the opened record does not say console: $rec"
+	console_check E3
 }
 
 # ---- E5: the recovery key, with its dashes, at the page ----
@@ -84,11 +90,13 @@ cmd_e5() {
 cmd_e6() {
 	start_log e6 >/dev/null
 	locked_from enc-cut || return 1
-	local i code
+	local i code wrongs=0
 	for i in 1 2 3 4 5 6; do
 		code="$(bash "$GUEST/unlock-page.sh" wrong 2>&1 | tail -n 3 | tr '\n' ' ')"
 		printf 'wrong %s at the page: %s\n' "$i" "$code" | out
+		if [ "$i" -le 5 ] && grep '"result":"wrong"' <<<"$code" >/dev/null; then wrongs=$((wrongs + 1)); fi
 	done
+	[ "$wrongs" = 5 ] && c_pass E6 "the first five wrong tries from one address are answered wrong" || c_fail E6 "only $wrongs of the first five tries were answered wrong"
 	printf '%s' "$code" | grep -q 'HTTP 429' && c_pass E6 "the 6th wrong try from one address is answered 429 ($code)" || c_fail E6 "the 6th wrong try was not 429: $code"
 	printf '%s' "$code" | grep -q 'retryAfterS' && c_pass E6 "the 429 carries retryAfterS" || c_fail E6 "the 429 has no retryAfterS"
 	# 15 more wrong tries through ssh bring the total to 21: the opener refuses the network. Each answer goes to the log as it comes, so a run that hits the
@@ -97,7 +105,12 @@ cmd_e6() {
 	mark="$(log_mark)"
 	expect -f "$GUEST/ssh-tries.exp" 2224 root 40 "$QC/ssh/m5-wrong-password" "$SSH_KEY" 2>&1 | out || true
 	sshout="$(log_since "$mark" | grep '^SSH: ' || true)"
-	printf '%s' "$sshout" | grep -q 'SSH: network refused after' && c_pass E6 "the unlock environment refused the network at the ssh menu: $(printf '%s' "$sshout" | grep -o 'SSH: network refused after [0-9]* tries')" || c_fail E6 "the ssh menu did not refuse the network: $(printf '%s' "$sshout" | tail -n 2 | tr '\n' '|')"
+	# 5 wrong tries of the page reached the opener (the sixth did not), its limit is 20: 15 more over ssh, and the 16th is refused. Page and ssh count together.
+	grep '^SSH: network refused after 16 tries' <<<"$sshout" >/dev/null && c_pass E6 "the unlock environment refused the network at the ssh menu after 16 tries: the 5 of the page count too" || c_fail E6 "the ssh menu did not refuse the network after 16 tries: $(printf '%s' "$sshout" | tail -n 2 | tr '\n' '|')"
+	# the page refuses this address by its own limit anyway, so the network's refusal of the right password is shown over ssh, which has none
+	mark="$(log_mark)"
+	expect -f "$GUEST/ssh-tries.exp" 2224 root 1 "$M5_PW_FILE" "$SSH_KEY" 2>&1 | out || true
+	log_since "$mark" | grep '^SSH: network refused after 1 tries' >/dev/null && c_pass E6 "the right password over ssh is refused too: the network is refused as a whole" || c_fail E6 "the right password over ssh was not refused: $(log_since "$mark" | grep '^SSH: ' | tail -n 2 | tr '\n' '|')"
 	code="$(bash "$GUEST/unlock-page.sh" unlock 2>&1 | tail -n 3 | tr '\n' ' ')"
 	printf 'the right password at the page after 21 wrong tries: %s\n' "$code" | out
 	printf '%s' "$code" | grep -q 'HTTP 429' && c_pass E6 "after 21 wrong tries across page and ssh the network is refused even with the right password" || c_fail E6 "the network was not refused after 21 wrong tries: $code"
@@ -106,6 +119,7 @@ cmd_e6() {
 	local rec
 	rec="$(opened_record)"
 	printf '%s' "$rec" | grep -q '"source":"console"' && c_pass E6 "the console still works after the network was refused" || c_fail E6 "the console did not open the disk: $rec"
+	console_check E6
 	# the tries in neod's unlock log, and Home
 	sleep 30
 	local tries home
@@ -158,7 +172,7 @@ cmd_e10() {
 	boot_nas
 	boot_both
 	wait_page 1800 || { c_fail E10 "the trial boot never showed the lock page"; return 1; }
-	m5_say "E10: the new disk is locked and waits; power cut now" | out
+	c_pass E10 "the new disk is locked and waits at the lock page: the power is cut now"
 	power_cut
 	boot_after_cut held E10
 	mark="$(log_mark)"
@@ -237,7 +251,12 @@ cmd_e12() {
 	if ! wait_page 1800; then c_fail E12 "after the damage the unlock environment did not come up (it needs only the file systems of the ESP and /boot)"; return 1; fi
 	ans="$(bash "$GUEST/unlock-page.sh" unlock 2>&1 | redact)"
 	printf '%s\n' "$ans" | out
-	if printf '%s' "$ans" | grep -q '"result":"opened"'; then c_fail E12 "the page opened a disk whose header is zeroed"; else c_pass E12 "with the header gone the unlock fails: $(printf '%s' "$ans" | tr '\n' ' ' | head -c 200)"; fi
+	# the opener's own answer for a volume that cryptsetup cannot open: an empty answer or a curl that timed out says nothing about the header
+	if grep '"result":"error"' <<<"$ans" >/dev/null && grep '^HTTP 503' <<<"$ans" >/dev/null; then
+		c_pass E12 "with the header gone the unlock fails: $(printf '%s' "$ans" | tr '\n' ' ' | head -c 200)"
+	else
+		c_fail E12 "with the header gone the unlock did not answer error: $(printf '%s' "$ans" | tr '\n' ' ' | head -c 200)"
+	fi
 	echo "--- ssh -p 2222 root@HOST restore-header < copy (first call: the copy waits in the stash)" | out
 	ssh -T -p 2224 -i "$SSH_KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o BatchMode=yes root@127.0.0.1 restore-header <"$copy" 2>&1 | redact | out
 	echo "--- ssh -t -p 2222 root@HOST restore-header (second call: recovery key, phrase)" | out

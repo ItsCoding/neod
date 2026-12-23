@@ -12,4 +12,5 @@ sleep 2
 info kill "after the kill, mounts of the move: $(findmnt -rn -o TARGET | grep -E 'neo-move' | tr '\n' ' ')"
 info kill "after the kill, mapper: $(ls /dev/mapper 2>/dev/null | grep -v control | tr '\n' ' ')"
 info kill "services now: neo=$(systemctl is-active neo.service) docker=$(systemctl is-active docker.service)"
-pass kill "the move was killed with SIGKILL (no trap)"
+left="$(pgrep -g "$pgid" | tr '\n' ' ')"
+[ -z "$left" ] && pass kill "the move was killed with SIGKILL (no trap)" || fail kill "processes of the group $pgid still run after the kill: $left"

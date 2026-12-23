@@ -33,7 +33,12 @@ redact() { # line-buffered sed: -u is GNU's, -l is BSD's
 stamp() { date +%Y%m%d-%H%M%S; }
 LOG=""
 start_log() { LOG="$LOGS/$1-$(stamp).log"; : >"$LOG"; printf '%s\n' "$LOG"; }
-out() { redact | tee -a "$LOG"; }
+# A program that ends without a newline (head -c, a curl body) is ended with one: the next CHECK line would be glued behind it, and a line that does not start
+# with CHECK is no check.
+out() {
+	redact | tee -a "$LOG"
+	[ -z "$(tail -c 1 "$LOG")" ] || echo | tee -a "$LOG"
+}
 
 # ---- secrets: test values only ----
 cmd_secrets() {
@@ -167,16 +172,36 @@ locked_probe() {
 	ssh -T -p 2224 -i "$SSH_KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o BatchMode=yes -o ConnectTimeout=30 \
 		"${M5_UNLOCK_LOGIN:-root}@127.0.0.1" shell <"$GUEST/locked-probe.sh" 2>&1
 }
-# the checks of the guest (CHECK lines) into the log; returns 1 when any line says FAIL
+# the checks of the guest (CHECK lines) into the log; returns 1 when any line says FAIL, and when there is no verdict to read
 gcheck() { # script args...
-	local rc=0 tmp
+	local rc=0 st=0 tmp
 	tmp="$(mktemp)"
-	gs "$@" >"$tmp" 2>&1 || true
+	gs "$@" >"$tmp" 2>&1 || st=$?
 	out <"$tmp" >/dev/null
-	grep -E '^CHECK ' "$tmp" | redact
-	grep -q '^CHECK FAIL' "$tmp" && rc=1
+	grep -E '^CHECK ' "$tmp" | redact || true
+	if grep -q '^CHECK FAIL' "$tmp"; then rc=1; fi
+	# a script that died or an ssh that dropped: what it did not say is not a pass
+	if [ "$st" != 0 ]; then
+		c_fail harness "$(basename "$1") ${2:-} ended with status $st: its checks are not complete"
+		rc=1
+	elif ! grep -q '^CHECK ' "$tmp"; then
+		c_fail harness "$(basename "$1") ${2:-} printed no CHECK line"
+		rc=1
+	fi
 	rm -f "$tmp"
 	return "$rc"
+}
+# console_check ITEM: the unlock at the serial console left no password on it. The log of this boot holds the prompt (it is the right log) and not the password.
+console_check() {
+	local f
+	f="$(serial_log)"
+	if [ ! -s "$f" ] || ! grep -a -F 'Password or recovery key: ' "$f" >/dev/null; then
+		c_fail "$1" "the console log of this boot does not hold the unlock prompt: nothing is proven about the password on the console"
+	elif grep -a -F -f "$M5_PW_FILE" "$f" >/dev/null; then
+		c_fail "$1" "the console showed the disk password"
+	else
+		c_pass "$1" "the console log holds the unlock prompt and not the password"
+	fi
 }
 # a typed word that names a disk of the harness
 serial_new=NEOMOVE000002
@@ -255,7 +280,13 @@ cmd_p1() {
 	cut_t0="$(date +%s)"
 	flow_cutover plain || { echo "CHECK FAIL P1 cutover did not complete" | out; return 1; }
 	cut_t1="$(date +%s)"
-	echo "CHECK INFO P14 the cut-over took $((cut_t1 - cut_t0)) s of wall time ($(qc_accel_name)); the estimate printed by copy: $(grep -h 'estimated downtime' "$LOG" | tail -n 1 | sed 's/^ *//')" | out
+	local estimate
+	estimate="$(grep -h 'estimated downtime' "$LOG" | tail -n 1 | sed 's/^ *//' || true)"
+	if [ -n "$estimate" ]; then
+		c_pass P14 "the cut-over took $((cut_t1 - cut_t0)) s of wall time ($(qc_accel_name)); the estimate printed by copy: $estimate"
+	else
+		c_fail P14 "copy printed no downtime estimate to compare the $((cut_t1 - cut_t0)) s of the cut-over with"
+	fi
 	old_baseline p1
 	cmd_checkpoint plain-cut >/dev/null
 	boot_nas
@@ -281,7 +312,7 @@ cmd_e1() {
 	flow_cutover encrypted || { echo "CHECK FAIL E1 cutover did not complete" | out; return 1; }
 	old_baseline e1
 	cmd_checkpoint enc-cut >/dev/null
-	local t0
+	local t0 page
 	boot_nas
 	boot_both
 	t0="$(date +%s)"
@@ -301,7 +332,12 @@ cmd_e1() {
 	printf '%s\n' "$ans" | out
 	printf '%s' "$ans" | grep -q '"result":"opened"' && printf '%s' "$ans" | grep -q 'HTTP 200' && c_pass G7 "curl sees the answer {\"result\":\"opened\"} with HTTP 200 after the unlock (the page child lives until the answer is written)" || c_fail G7 "the unlock answer was not opened/200: $ans"
 	wait_ssh 1800
-	c_info E15 "from the unlock call to ssh of the real system: $(($(date +%s) - u0)) s ($(qc_accel_name)); from the first boot of the new disk to the lock page: $(cat "$QC/run/m5-page-seconds") s"
+	page="$(cat "$QC/run/m5-page-seconds" 2>/dev/null || true)"
+	if [ -n "$page" ]; then
+		c_pass E15 "measured: from the unlock call to ssh of the real system $(($(date +%s) - u0)) s ($(qc_accel_name)); from the first boot of the new disk to the lock page $page s"
+	else
+		c_fail E15 "the time to the lock page was not measured"
+	fi
 	gcheck "$GUEST/checks-after.sh" E1 encrypted trial "$(rel_dir)/install" || true
 	mvq status || true
 	flow_finish || { echo "CHECK FAIL E1 finish did not complete" | out; return 1; }
@@ -315,10 +351,11 @@ cmd_e1() {
 
 # ---- power cuts: SIGKILL of the QEMU process while the move tool runs ----
 # run_cut REGEX DELAY CMD...: starts CMD (a function of this file, its output goes to $LOG) in the background, waits until REGEX shows in the log
-# after its start, waits DELAY more seconds, cuts the power (SIGKILL of QEMU) and waits for CMD to end. Returns 1 when CMD ended before REGEX showed.
+# after its start, waits DELAY more seconds, cuts the power (SIGKILL of QEMU) and waits for CMD to end. Prints CHECK PASS CUT only when the cut hit what
+# REGEX names: CMD did not end well by itself and no later "step" line showed. Else returns 1.
 # A SIGKILL of the QEMU process loses nothing that the guest already handed to the host: it is not a cache-dropping power loss (MUST-PROVE says so).
 run_cut() {
-	local re="$1" delay="$2" mark pid t=0 seen=0
+	local re="$1" delay="$2" mark pid t=0 seen=0 rc=0 later
 	shift 2
 	mark="$(wc -l <"$LOG")"
 	"$@" &
@@ -335,8 +372,18 @@ run_cut() {
 		power_cut
 		m5_say "POWER CUT $delay s after '$re' showed" | out
 	fi
-	wait "$pid" 2>/dev/null || true
-	[ "$seen" = 1 ]
+	wait "$pid" 2>/dev/null || rc=$?
+	[ "$seen" = 1 ] || return 1
+	if [ "$rc" = 0 ]; then
+		c_fail CUT "'$re' (+$delay s): the command had ended by itself before the power went, so nothing was cut"
+		return 1
+	fi
+	later="$(tail -n +"$((mark + 1))" "$LOG" | awk -v re="$re" '$0 ~ re { seen = 1; next } seen && /^==> step [0-9]+:/')"
+	if [ -n "$later" ]; then
+		c_fail CUT "'$re' (+$delay s): the power went after that step, a later one had begun: ${later%%$'\n'*}"
+		return 1
+	fi
+	c_pass CUT "the power went while '$re' ran (+$delay s)"
 }
 # after a cut: the old host boots again, and what it should look like (checks-old.sh: normal or held)
 boot_after_cut() { # normal|held ITEM
@@ -372,7 +419,7 @@ cmd_stage() {
 		;;
 	plain-copied)
 		cmd_restore base
-		flow_prepare_copy plain
+		flow_prepare_copy plain || return 1
 		cmd_checkpoint plain-copied
 		;;
 	plain-cut)
@@ -383,7 +430,7 @@ cmd_stage() {
 		;;
 	enc-copied)
 		cmd_restore base
-		flow_prepare_copy encrypted
+		flow_prepare_copy encrypted || return 1
 		cmd_checkpoint enc-copied
 		;;
 	enc-cut)

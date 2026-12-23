@@ -32,15 +32,20 @@ expect_eq "$item" "the root file system sits on the new disk (serial)" "$NEW_SER
 
 # every mount that is backed by a block device is on the new disk; no UUID of the old disk is mounted
 bad=""
+mounts=0
 while read -r src tgt; do
 	case "$src" in /dev/*) ;; *) continue ;; esac
+	mounts=$((mounts + 1))
 	s="$(disk_serial_of "$src")"
 	[ "$s" = "$NEW_SERIAL" ] || bad="$bad $tgt($src,${s:-none})"
 done < <(findmnt -rno SOURCE,TARGET | grep -E '^/dev/' | grep -v '^/dev/loop')
+# an empty list of mounts has no wrong one in it: /, /boot and /boot/efi must have been looked at
+[ "$mounts" -ge 3 ] || bad="$bad only-$mounts-mounts-listed"
 expect_empty "$item" "every local mount (/, /boot, /boot/efi) is on the new disk" "$bad"
 
 # fstab: each UUID= names a file system that exists, and none of them is on the old disk
 fbad=""
+grep -q '^UUID=' /etc/fstab || fbad=" no-UUID-line-in-fstab"
 while read -r spec; do
 	uuid="${spec#UUID=}"
 	dev="$(blkid -U "$uuid" 2>/dev/null || true)"
@@ -81,6 +86,7 @@ if [ -f "$run_env" ]; then
 	for p in $(printf '%s' "$projects" | tr ',' ' '); do
 		[ -n "$(docker ps -q --filter "label=com.docker.compose.project=$p" 2>/dev/null)" ] || miss="$miss stack:$p"
 	done
+	{ [ -n "$vms" ] && [ -n "$projects" ]; } || miss="$miss running.env-names-no-VM-or-no-stack"
 	expect_empty "$item" "the VMs ($vms) and stacks ($projects) that ran before run now" "$miss"
 else
 	info "$item" "no running.env (nothing to compare)"
@@ -133,7 +139,12 @@ if [ "$mode" = encrypted ]; then
 	info "$item" "initramfs MODULES setting: $(grep -rh '^MODULES=' /etc/initramfs-tools/initramfs.conf /etc/initramfs-tools/conf.d 2>/dev/null | tr '\n' ' ')"
 	info "$item" "images: $(ls -l /boot/initrd.img-* 2>/dev/null | awk '{ printf "%s %.1f MiB; ", $9, $5 / 1048576 }')"
 	if [ -r /var/lib/neo-preboot/check.json ]; then
-		expect_match "$item" "check.json says the pinned kernel's image is ok" '"ok": *true' "$(cat /var/lib/neo-preboot/check.json)"
+		pinned="$(cat /var/lib/neo-preboot/pinned 2>/dev/null)"
+		if [ -n "$pinned" ] && grep -F "\"kernel\":\"$pinned\",\"ok\":true" /var/lib/neo-preboot/check.json >/dev/null; then
+			pass "$item" "check.json says the pinned kernel's image is ok"
+		else
+			fail "$item" "check.json does not say that the image of the pinned kernel '$pinned' is ok: $(head -c 300 /var/lib/neo-preboot/check.json)"
+		fi
 	else
 		info "$item" "no /var/lib/neo-preboot/check.json yet"
 	fi

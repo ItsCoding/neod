@@ -5,7 +5,8 @@
 #   ci-run.sh SCENARIO...        e.g. ci-run.sh p1   or   ci-run.sh e1 e2 e3
 #
 # Environment: NEO_QEMU_CACHE (the harness cache with the restored base), NEO_M5_RESULTS (logs go to $NEO_M5_RESULTS/logs), GITHUB_STEP_SUMMARY (optional).
-# Exit code: 0 when every scenario ended and none printed "CHECK FAIL"; 1 otherwise. A FAIL is a finding, not a defect of the runner.
+# Exit code: 0 when every scenario ended, none printed "CHECK FAIL" and each printed every check that ci/expected.txt lists for it; 1 otherwise. A FAIL is a
+# finding, not a defect of the runner.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 M5="$(cd "$HERE/.." && pwd)"
@@ -33,6 +34,10 @@ if ! bash "$M5/scenarios.sh" sync-tool >"$NEO_M5_RESULTS/logs/sync-tool.out" 2>&
 fi
 tail -n 5 "$NEO_M5_RESULTS/logs/sync-tool.out"
 echo "::endgroup::"
+if ! bash "$HERE/expect.sh" sync-tool "$NEO_M5_RESULTS/logs/sync-tool.out"; then
+	echo "the step that puts the move tool into the guest did not show that it did" >>"$SUM"
+	rc=1
+fi
 for s in "$@"; do
 	echo "::group::scenario $s"
 	t0="$(date +%s)"
@@ -41,6 +46,10 @@ for s in "$@"; do
 	code=$?
 	[ "$code" != 124 ] || echo "CHECK FAIL $s did not end in ${M5_SCENARIO_TIMEOUT:-6600} s: stopped (the guests are killed below)" >>"$NEO_M5_RESULTS/logs/$s.out"
 	t1="$(date +%s)"
+	# a scenario that printed less than it has to is a failed one, whatever its exit code says
+	if ! missing="$(bash "$HERE/expect.sh" "$s" "$NEO_M5_RESULTS/logs/$s.out")"; then
+		printf '%s\n' "${missing:-CHECK FAIL $s the list of expected checks could not be applied}" >>"$NEO_M5_RESULTS/logs/$s.out"
+	fi
 	tail -n 40 "$NEO_M5_RESULTS/logs/$s.out"
 	echo "::endgroup::"
 	fails="$(grep -c '^CHECK FAIL' "$NEO_M5_RESULTS/logs/$s.out" || true)"

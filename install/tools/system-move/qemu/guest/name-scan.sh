@@ -10,10 +10,18 @@ item="${1:?item}"
 token="${2:?token}"
 disk="${3:-/dev/nvme0n1}"
 scan() { # label device-or-file [skip_bytes count_bytes]
-	local label="$1" src="$2" skip="${3:-}" cnt="${4:-}" n rc
+	local label="$1" src="$2" skip="${3:-}" cnt="${4:-}" n rc broke
 	if [ -n "$skip" ]; then
-		n="$(dd if="$src" bs=1M iflag=skip_bytes,count_bytes skip="$skip" count="$cnt" status=none 2>/dev/null | LC_ALL=C grep -a -z -c -F -- "$token")"
+		# a dd that fails feeds grep nothing, which reads as "no hit"
+		broke="$(mktemp)"
+		rm -f "$broke"
+		n="$({ dd if="$src" bs=1M iflag=skip_bytes,count_bytes skip="$skip" count="$cnt" status=none 2>/dev/null || : >"$broke"; } | LC_ALL=C grep -a -z -c -F -- "$token")"
 		rc=$?
+		if [ -e "$broke" ]; then
+			rm -f "$broke"
+			fail "$item" "scan of $label failed (dd): the scan proves nothing"
+			return
+		fi
 	else
 		n="$(LC_ALL=C grep -a -z -c -F -- "$token" "$src")"
 		rc=$?
@@ -50,7 +58,7 @@ for img in "$bootdir"/initrd.img-*; do
 	[ -f "$img" ] || continue
 	imgs=$((imgs + 1))
 	d="$(mktemp -d /var/tmp/m5-unpack.XXXXXX)"
-	if unmkinitramfs "$img" "$d" >/dev/null 2>&1; then
+	if unmkinitramfs "$img" "$d" >/dev/null 2>&1 && [ -n "$(find "$d" -type f | head -n 1)" ]; then
 		n="$(LC_ALL=C grep -r -a -z -c -F -- "$token" "$d" 2>/dev/null | awk -F: '{ s += $NF } END { print s + 0 }')"
 		if [ "$n" = 0 ]; then pass "$item" "unpacked $(basename "$img"): 0 hits of the canary"; else fail "$item" "unpacked $(basename "$img"): $n hits of the canary"; fi
 	else

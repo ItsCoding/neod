@@ -29,7 +29,7 @@ if {$word ne "-"} { lappend cmd $word }
 spawn {*}$cmd
 expect {
 	-re {Password or recovery key: $} {
-		if {[info exists env(M5_HOLD)]} { sleep $env(M5_HOLD); exit 0 }
+		if {[info exists env(M5_HOLD)]} { puts "\nSSH: holding at the prompt"; flush stdout; sleep $env(M5_HOLD); exit 0 }
 		send -- "$pw\r"
 		exp_continue
 	}

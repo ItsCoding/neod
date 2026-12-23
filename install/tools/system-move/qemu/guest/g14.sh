@@ -22,10 +22,13 @@ serial="$(printf '%s' "$drive" | jq -r .serial)"
 tableId="$(printf '%s' "$drive" | jq -r '.tableId // ""')"
 path="$(printf '%s' "$drive" | jq -r .path)"
 name="${path#/dev/}"
+# with no device every later count of what is left would read 0
+[ -b "$path" ] || { fail G14 "the old drive has no block device: '$path'"; exit 0; }
+efibootmgr 2>/dev/null | grep 'neod old disk' >/dev/null && pass G14 "the firmware entry of the old disk is there before the erase" || fail G14 "no firmware entry 'neod old disk' before the erase"
 args="$(jq -nc --arg id "$old" --arg s "$serial" --arg t "$tableId" '{driveId:$id,serial:$s,tableId:$t}')"
 r="$("${API[@]}" query disk.systemMove.plan "$args" 2>&1 | head -c 600)"
 info G14 "the plan inside the keep period: $r"
-expect_match G14 "inside the keep period the erase is refused" 'keep|days|until|too early|not yet|7' "$r"
+expect_match G14 "inside the keep period the erase is refused" 'The old system disk is the way back until [0-9]{4}-' "$r"
 # the clock: 8 days on (neod and the helper read the same clock; sessions are made again)
 timedatectl set-ntp false 2>/dev/null || true
 date -s "+8 days" >/dev/null
@@ -42,7 +45,7 @@ expect="$(printf '%s' "$drive" | /opt/neo/node/bin/node "$digest")"
 # a wrong typed name is refused first
 "${API[@]}" mutate auth.confirm "$(jq -nc --arg p "$PW" '{password:$p}')" >/dev/null 2>&1 || fail G14 "auth.confirm failed"
 bad="$("${API[@]}" mutate disk.systemMove.erase "$(jq -nc --arg id "$old" --arg s "$serial" --arg t "$tableId" --arg e "$expect" '{driveId:$id,serial:$s,tableId:$t,expect:$e,confirm:"sdz"}')" 2>&1 | head -c 400)"
-expect_match G14 "a wrong typed name is refused" 'Type ' "$bad"
+expect_match G14 "a wrong typed name is refused" "Type $name to confirm" "$bad"
 "${API[@]}" mutate auth.confirm "$(jq -nc --arg p "$PW" '{password:$p}')" >/dev/null 2>&1 || fail G14 "auth.confirm failed"
 res="$("${API[@]}" mutate disk.systemMove.erase "$(jq -nc --arg id "$old" --arg s "$serial" --arg t "$tableId" --arg e "$expect" --arg n "$name" '{driveId:$id,serial:$s,tableId:$t,expect:$e,confirm:$n}')" 2>&1)"
 id="$(printf '%s' "$res" | grep -Eo '"jobId":"[^"]+"' | head -n 1 | cut -d'"' -f4)"
@@ -57,7 +60,8 @@ sig="$(wipefs "$path" 2>/dev/null | wc -l)"
 expect_eq G14 "no file system or table signature is left on the old disk" 0 "$sig"
 nonzero="$(head -c 4194304 "$path" | tr -d '\000' | wc -c | tr -d ' ')"
 expect_eq G14 "the first 4 MiB of the old disk read back as zeros" 0 "$nonzero"
-efibootmgr | grep -q 'neod old disk' && fail G14 "the firmware entry 'neod old disk' is still there" || pass G14 "the firmware entry of the old disk is gone"
+entries="$(efibootmgr 2>/dev/null)"
+[ -n "$entries" ] && ! grep 'neod old disk' <<<"$entries" >/dev/null && pass G14 "the firmware entry of the old disk is gone" || fail G14 "the firmware entry 'neod old disk' is still there, or efibootmgr did not answer"
 rec="$(jq -c '{role,state,erase}' /etc/neo/system-move.json 2>/dev/null)"
 info G14 "the record: $rec"
 expect_match G14 "the record says erased" '"state":"erased"' "$rec"

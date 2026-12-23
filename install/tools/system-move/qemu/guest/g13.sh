@@ -24,9 +24,12 @@ expect_match G13 "its error text comes back (StandardError=inherit)" 'g13 error 
 "${API[@]}" login "an owner password for the dry runs" >/dev/null 2>&1 || fail G13 "neoapi login failed"
 # "Rebuild now" is a critical step: it wants the sign-in confirmed
 "${API[@]}" mutate auth.confirm "$(jq -nc --arg p "an owner password for the dry runs" '{password:$p}')" >/dev/null 2>&1 || fail G13 "auth.confirm failed"
-cp -p "$PB" "$PB.g13-real"
-cp "$FAIL" "$PB"
-chmod 0755 "$PB"
+# $PB is a link to the installed copy (stage 80): the file behind it is swapped. Writing to the link and moving a copy over it left a tool that could not
+# find its library.
+real="$(readlink -f "$PB")"
+cp -p "$real" "$real.g13-real"
+cp "$FAIL" "$real"
+chmod 0755 "$real"
 res="$("${API[@]}" mutate encryption.refresh '{}' 2>&1)"
 id="$(printf '%s' "$res" | grep -Eo '"jobId":"[^"]+"' | head -n 1 | cut -d'"' -f4)"
 if [ -n "$id" ]; then
@@ -37,6 +40,6 @@ if [ -n "$id" ]; then
 else
 	fail G13 "the refresh did not start: $res"
 fi
-mv -f "$PB.g13-real" "$PB"
+mv -f "$real.g13-real" "$real"
 rm -f "$FAIL"
-if "$PB" status >/dev/null 2>&1; then pass G13 "neo-preboot is back in place and answers"; else info G13 "neo-preboot status after the restore: exit $?"; fi
+if said="$("$PB" status 2>&1)"; then pass G13 "neo-preboot is back in place and answers"; else fail G13 "neo-preboot status after the restore: exit $?: $(printf '%s' "$said" | tail -n 3 | tr '\n' '|' | head -c 300)"; fi

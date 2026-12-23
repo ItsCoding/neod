@@ -22,6 +22,12 @@ step() { # name command...
 		return 1
 	fi
 	tail -n 8 "$NEO_M5_RESULTS/logs/base-$name.log"
+	# a step that ended well but printed a failed check leaves a host that proves nothing (no VM, no autostart): no base is cached from it
+	if grep '^CHECK FAIL' "$NEO_M5_RESULTS/logs/base-$name.log"; then
+		echo "::endgroup::"
+		echo "::error::the base step $name has a failed check"
+		return 1
+	fi
 	echo "::endgroup::"
 	echo "base step $name: $(($(date +%s) - t0)) s ($(bash -c '. "$0"; qc_accel_name' "$SQ/lib.sh"))" | tee -a "$NEO_M5_RESULTS/base-timings.txt"
 }
@@ -35,5 +41,7 @@ step prep bash "$M5/provision.sh" prep
 step flatten bash "$M5/provision.sh" flatten
 step layout bash "$M5/provision.sh" layout
 step stage-base bash "$M5/scenarios.sh" stage base
+# the preparation printed every check it has to
+bash "$HERE/expect.sh" base "$NEO_M5_RESULTS/logs/base-prep.log"
 bash "$M5/scenarios.sh" status || true
 du -sh "$NEO_QEMU_CACHE"/disks/* | sort -h | tail -n 12
