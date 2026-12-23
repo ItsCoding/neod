@@ -24,4 +24,5 @@ tokens or the Assistant), are written to no log, and names of deleted files and 
   the backup itself is removed by its retention.
 - **Removal:** rows older than 7 days are removed at the start and every hour, also when the feature `activity` has
   been switched off since they were recorded. Removed rows are overwritten in the database file.
-- **Size:** about 40 MB in an ordinary week with 40 containers.
+- **Size:** about 40 MB in an ordinary week with 40 containers; about 250 MB if every row of a week were as full as it
+  can be.
