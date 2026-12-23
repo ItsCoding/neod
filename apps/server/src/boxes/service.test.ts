@@ -601,7 +601,7 @@ describe("remove", () => {
 			await expect(r.service.remove(row.id, { forget })).rejects.toMatchObject({
 				code: "CONFLICT",
 				message: expect.stringMatching(
-					/move of mv-1 names .*Settle this move.* on Home/,
+					/move of mv-1 names .*let the move finish first$/,
 				),
 			});
 		expect(r.store.get(row.id)).toBeDefined();

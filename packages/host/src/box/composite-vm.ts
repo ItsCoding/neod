@@ -1,4 +1,9 @@
-import { type BoxId, type Machine, NeoError } from "@neo/shared";
+import {
+	type BoxId,
+	type Machine,
+	NeoError,
+	SETTLE_APPROVED,
+} from "@neo/shared";
 import { parseDomainXml } from "../libvirt/parse.js";
 import type { DomainStats, HelperClient, VmDriver, VmEvent } from "../ports.js";
 import type { BoxConnection } from "./connection.js";
@@ -441,7 +446,7 @@ export function createCompositeVm(o: {
 		if (same.length > 0)
 			throw new NeoError(
 				"CONFLICT",
-				`${runs}${name} is defined on ${where}: the same machine (UUID ${own?.id}). neod ${what === "start" ? "starts neither" : "deletes neither by its name"} while both are defined. On Home, settle it and choose the one to keep`,
+				`${runs}${name} is defined on ${where}: the same machine (UUID ${own?.id}). neod ${what === "start" ? "starts neither" : "deletes neither by its name"} while both are defined. ${SETTLE_APPROVED ? "On Home, settle it and choose the one to keep" : "Home says more about it"}`,
 			);
 		throw new NeoError(
 			"CONFLICT",

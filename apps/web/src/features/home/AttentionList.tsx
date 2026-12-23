@@ -1,4 +1,4 @@
-import type { AttentionItem } from "@neo/shared";
+import { type AttentionItem, SETTLE_APPROVED } from "@neo/shared";
 import { useId, useState } from "react";
 import { Icon } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
@@ -28,9 +28,6 @@ function RebootAction() {
 		</>
 	);
 }
-
-// The owner has not seen the settle dialog yet (mocks/b/move-settle): until then a stuck move is only the server's text.
-const SETTLE_APPROVED: boolean = false;
 
 /** The "Settle this move" button of a move that cannot finish by itself: it opens what neod sees and what settling does (nothing is deleted). */
 function SettleMoveAction({ itemId }: { itemId: string }) {

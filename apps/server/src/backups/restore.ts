@@ -2,7 +2,13 @@ import { randomUUID } from "node:crypto";
 import { unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { assertNameFreeOn, vmOn } from "@neo/host";
-import { type BoxId, isVmDiskPool, NeoError, RestoreInput } from "@neo/shared";
+import {
+	type BoxId,
+	isVmDiskPool,
+	NeoError,
+	RestoreInput,
+	SETTLE_APPROVED,
+} from "@neo/shared";
 import { FIRMWARE_KEY_FILE } from "../jobs/kinds/vm-backup.js";
 import { isFinal } from "../jobs/store.js";
 import { holdUntilEnded } from "../machines/create-claims.js";
@@ -78,7 +84,7 @@ export async function startRestore(
 		if (open && open.state !== "kept")
 			throw new NeoError(
 				"CONFLICT",
-				`The move of ${name} to another box is not finished yet. Wait until it is, or settle it on Home, and restore after that`,
+				`The move of ${name} to another box is not finished yet. Wait until it is${SETTLE_APPROVED ? ", or settle it on Home," : ","} and restore after that`,
 			);
 	};
 	// Both are asked before the list is believed: while a move is under way the machine can be on neither box for a moment, or not be

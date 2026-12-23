@@ -21,6 +21,7 @@ import {
 	type BoxUpdateView,
 	type BoxView,
 	NeoError,
+	SETTLE_APPROVED,
 } from "@neo/shared";
 import type { SecretStore } from "../secrets/store.js";
 import {
@@ -545,7 +546,7 @@ export class BoxService {
 		if (moves.length > 0)
 			throw new NeoError(
 				"CONFLICT",
-				`The move of ${moves.join(", ")} names ${box.name}: an original is kept there or a move is not finished. Go back, delete the original or let the move finish first. If ${box.name} is gone for good, use "Settle this move" on Home`,
+				`The move of ${moves.join(", ")} names ${box.name}: an original is kept there or a move is not finished. Go back, delete the original or let the move finish first${SETTLE_APPROVED ? `. If ${box.name} is gone for good, use "Settle this move" on Home` : ""}`,
 			);
 		const machines = this.d.machinesOn?.(id) ?? 0;
 		if (machines > 0 && !o.forget)
