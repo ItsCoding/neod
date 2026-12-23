@@ -20,7 +20,8 @@ server.
 - Adding, trusting a host key and everything about a password ask for your password (and code). Setting up neod's key while
   adding asks twice: once to save the server, once to put the key on it.
 
-What a session is called, and the menus on tabs, sidebar and lists, are in `terminal.md`.
+What a session is called, and the menus on tabs, sidebar and lists, are in `terminal.md`. A server's colour can be any of
+twenty or one of your own; before you go back to an earlier release, read "Names and colours" in `second-box.md`.
 
 ## Host keys
 
