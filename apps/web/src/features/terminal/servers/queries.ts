@@ -65,7 +65,9 @@ export function useServerColours(
 		staleTime: 15_000,
 	}).data;
 	return useCallback(
-		(target: string) => targets?.find((t) => t.id === target)?.colour,
+		// the server sends a colour for other targets too; their tabs do not show one yet
+		(target: string) =>
+			targets?.find((t) => t.id === target && t.kind === "server")?.colour,
 		[targets],
 	);
 }

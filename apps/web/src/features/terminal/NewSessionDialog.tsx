@@ -33,6 +33,10 @@ const MESSAGES: Record<string, string> = {
 	command: "Use at most 500 characters, without NUL.",
 };
 
+/** The colour a target is shown with here: a saved server's. The other kinds carry one too, which this list does not show yet. */
+const colourOf = (option: { kind: string; colour?: string }) =>
+	option.kind === "server" ? option.colour : undefined;
+
 const blankToUndefined = (value: string) => {
 	const trimmed = value.trim();
 	return trimmed === "" ? undefined : trimmed;
@@ -275,7 +279,7 @@ export function NewSessionDialog({
 								<div className="trm-tgs">
 									{options.map((option) => (
 										<label
-											data-c={option.colour}
+											data-c={colourOf(option)}
 											key={option.id}
 											className={`trm-tg${option.id === target ? " is-on" : ""}`}
 										>
@@ -290,7 +294,7 @@ export function NewSessionDialog({
 											<Tile icon={group.icon} />
 											<span className="trm-tg-t">
 												<b>
-													{option.colour ? <i className="bx-dot" /> : null}
+													{colourOf(option) ? <i className="bx-dot" /> : null}
 													{option.label}
 												</b>
 												{option.kind === "server" ? (

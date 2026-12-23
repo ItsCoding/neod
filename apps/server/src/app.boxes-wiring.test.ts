@@ -6,7 +6,7 @@ import {
 	rmSync,
 	writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHost, localTransport } from "@neo/host";
@@ -159,6 +159,63 @@ describe("with no box added", () => {
 			});
 			expect(res.statusCode).toBe(404);
 		}
+	});
+
+	test("this server is renamed and coloured in the panel, and the lists use that", async () => {
+		const t = await setup(["settings", "terminal"]);
+		const own = async () => (await t.query("boxes.list")).json().result.data[0];
+		expect(await own()).toMatchObject({
+			id: "local",
+			name: hostname(),
+			color: "blue",
+		});
+		for (const bad of [
+			{ id: "local", name: "", color: "blue" },
+			{ id: "local", name: "Attic", color: "red;" },
+			{ id: "local", name: "Attic", color: "#FFF" },
+		])
+			expect((await t.mutate("boxes.rename", bad)).statusCode).toBe(400);
+		const res = await t.mutate("boxes.rename", {
+			id: "local",
+			name: "Attic",
+			color: "#a1b2c3",
+		});
+		expect(res.statusCode).toBe(200);
+		expect(await own()).toMatchObject({
+			id: "local",
+			name: "Attic",
+			color: "#a1b2c3",
+			colorPicked: true,
+		});
+		const row = t.db
+			.select()
+			.from(audit)
+			.all()
+			.find((r) => r.action === "box.rename");
+		expect(row).toMatchObject({
+			target: "Attic",
+			detail: { id: "local", was: hostname() },
+		});
+		const targets = (await t.query("terminal.targets.list")).json().result.data;
+		expect(targets[0]).toMatchObject({
+			id: "host",
+			label: "Attic",
+			colour: "#a1b2c3",
+		});
+	});
+
+	test("own colours are listed, added and removed", async () => {
+		const t = await setup();
+		const list = async () =>
+			(await t.query("look.custom.list")).json().result.data;
+		expect(await list()).toEqual([]);
+		await t.mutate("look.custom.add", { color: "#a1b2c3" });
+		await t.mutate("look.custom.add", { color: "#a1b2c3" });
+		expect(await list()).toEqual(["#a1b2c3"]);
+		const bad = await t.mutate("look.custom.add", { color: "url(x)" });
+		expect(bad.statusCode).toBe(400);
+		await t.mutate("look.custom.remove", { color: "#a1b2c3" });
+		expect(await list()).toEqual([]);
 	});
 
 	test("without a session the procedures refuse, and the routes need none", async () => {

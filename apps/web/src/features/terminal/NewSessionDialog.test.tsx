@@ -273,6 +273,27 @@ describe("New terminal session: saved servers", () => {
 		).toBe("/terminal/servers?add=true");
 	});
 
+	it("shows a colour on a saved server only, whatever else the targets carry", async () => {
+		mocks.targets.mockResolvedValue([
+			{ id: "host", label: "This host", kind: "host", colour: "#a1b2c3" },
+			{
+				id: "srv-00000001",
+				label: "web-02",
+				kind: "server",
+				state: "available",
+				colour: "blue",
+			},
+		]);
+		renderDialog();
+		const server = await screen.findByRole("radio", { name: /web-02/ });
+		expect(server.closest("label")?.getAttribute("data-c")).toBe("blue");
+		const host = screen
+			.getByRole("radio", { name: /This host/ })
+			.closest("label");
+		expect(host?.hasAttribute("data-c")).toBe(false);
+		expect(host?.querySelector(".bx-dot")).toBeNull();
+	});
+
 	it("greys a server neod is not signed in to, with the reason", async () => {
 		renderDialog();
 		await screen.findByText("Not signed in");
