@@ -18,6 +18,7 @@ import {
 	createMachineMoveJob,
 	type MoveJobDeps,
 } from "../jobs/kinds/machine-move.js";
+import { volumeSeen } from "../jobs/leftovers.js";
 import type { JobImpl } from "../jobs/service.js";
 import { MoveRecovery, type MoveRecoveryDeps } from "./move-recovery.js";
 import { readMoveSpeed, writeMoveSpeed } from "./move-speed.js";
@@ -347,4 +348,19 @@ export function liveRecovery(
 		log,
 		...extra,
 	});
+}
+
+/** Neod dies while the machine goes back: the copy is off, its disks are noted, and nothing of it is deleted yet. */
+export async function cutGoingBack(m: MoveRig): Promise<void> {
+	const { originals } = m.rig.machines;
+	const seen = await m.dst.volumes("neo-vms", { refresh: true });
+	const mine = originals.get(m.uuid)?.targetCreated ?? [];
+	originals.setFacts(m.uuid, {
+		copyOff: Object.fromEntries(
+			seen
+				.filter((v) => mine.some((t) => t.volume === v.name))
+				.map((v) => [`neo-vms/${v.name}`, volumeSeen(v) ?? "?"]),
+		),
+	});
+	originals.update(m.uuid, { state: "going-back" });
 }

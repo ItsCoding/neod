@@ -37,6 +37,8 @@ import type { FirmwareKind, OriginalRow } from "./originals.js";
 //   the copy is the machine (only the target) → the move is closed; the original stays as a kept original when it is complete,
 //                                               otherwise the row is forgotten (the disks stay as files)
 //   the original is the machine (only the first box) → the row is forgotten: the name and the disks are free again
+//   the owner asked to go back (or to delete the original) and it was not done → that is called off; nothing else changes, and no box has
+//                                               to answer for it
 //   neither box defines it                    → the original is defined again from the row when its definition and every disk are
 //                                               there; otherwise the row is forgotten (the name is free for a restore)
 //
@@ -242,6 +244,31 @@ export async function planSettle(
 		make([{ id, label: "Settle this move", will, keeps }], null);
 	const no = (refused: string) => make([], refused);
 
+	// Nothing is under way for such a request, so calling it off asks nothing of a box.
+	const facts0 = row?.state === "kept" ? env.originals.facts(row.uuid) : null;
+	const refusedBack =
+		row?.state === "kept" &&
+		env.originals.notes().some((n) => n.kind === "back" && n.uuid === row.uuid);
+	const request = refusedBack ? "back" : facts0?.asked?.what;
+	const callOff = (more: string): SettlePlan =>
+		make(
+			[
+				{
+					id: "call-off",
+					label:
+						request === "delete"
+							? "Keep the original"
+							: `Keep it on ${env.to.label}`,
+					will: `${request === "delete" ? `The original on ${env.from.label} is not deleted: what is there of it stays` : `${name} does not go back: the one on ${env.to.label} stays as it is, and so does its original on ${env.from.label}`}. Nothing is started, stopped or deleted, now or later. ${more}`,
+				},
+			],
+			null,
+		);
+	if (request && lost === null && away.length > 0)
+		return callOff(
+			`Nothing is asked of ${away.map((a) => a.label).join(" and ")} for that. You can ask again when both boxes answer.`,
+		);
+
 	if (away.length > 0) {
 		const silent = away.filter((a) => !a.canBeLost).map((a) => a.label);
 		return no(
@@ -316,6 +343,16 @@ export async function planSettle(
 			: "";
 
 	if (T) {
+		if (request && lost === null && F === false) {
+			const refused = whole ? await goBackRefused(env, row, false) : [];
+			return callOff(
+				!whole
+					? `The original on ${env.from.label} is not complete, so neod cannot go back to it.`
+					: refused.length > 0
+						? `The original stays kept: ${noWayBack(env.from.label, refused)}.`
+						: "You can still go back to the original or delete it.",
+			);
+		}
 		if (F === false && whole) {
 			const refused = await goBackRefused(env, row, false);
 			return one(
@@ -382,6 +419,11 @@ export async function settleMove(
 				: "What neod sees on the boxes changed since you looked. Look at it again and choose again",
 		);
 	const { row } = subject;
+	if (choice.id === "call-off" && row) {
+		env.originals.setFacts(row.uuid, { asked: null });
+		env.originals.dropNote(row.uuid, "back");
+		return { message: choice.will };
+	}
 	// A box that is gone for good no longer holds the machine in the panel's last list of it (that list would refuse the name on the
 	// other box, and keep the machine from starting there); nothing is asked of it and nothing is deleted there. Put back on a failure.
 	const lost = opts.lost ?? null;
@@ -441,6 +483,9 @@ export async function settleMove(
 	if (row) {
 		env.originals.dropNote(row.uuid);
 		env.originals.dropNote(row.uuid, "back");
+		// (settled another way: what was asked before is over; a row that is gone has no facts)
+		if (env.originals.get(row.uuid) && env.originals.facts(row.uuid)?.asked)
+			env.originals.setFacts(row.uuid, { asked: null });
 	}
 	// Files that were kept on purpose are told where the owner is looking.
 	if (

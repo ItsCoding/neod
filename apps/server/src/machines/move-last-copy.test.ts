@@ -2,6 +2,7 @@ import { NeoError } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
 import { b64 } from "../backups/box-test-helper.js";
 import {
+	cutGoingBack,
 	type MoveRig,
 	MV,
 	moveRig,
@@ -393,7 +394,7 @@ describe("going back", () => {
 	test("a going-back that is carried on after a restart is refused too and the move is kept again", async () => {
 		await moved();
 		m.srcHelper.state.set(m.uuid, { nvram: NVRAM, tpm: null });
-		m.rig.machines.originals.update(m.uuid, { state: "going-back" });
+		await cutGoingBack(m);
 		expect(await recover()).toBe("left");
 		// Home says why, as no job does
 		expect(notes()).toEqual([

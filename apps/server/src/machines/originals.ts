@@ -83,6 +83,24 @@ const Facts = z.object({
 	 * or in place, is not what `original` says any more, so nothing tells that it is needless (`onlyOnTarget`).
 	 */
 	waiting: z.boolean().default(false),
+	/**
+	 * Something the owner asked for could not go on (a box did not answer, or neod cannot tell what happened since): neod does not do it
+	 * later by itself. Home asks again until the owner asks for it anew or calls it off. `why` is a part of a sentence.
+	 */
+	asked: z
+		.object({ what: z.enum(["back", "delete"]), why: z.string().max(200) })
+		.nullable()
+		.default(null),
+	/**
+	 * Going back: the disks of the copy (`pool/volume`) as they looked once it was off (null: it was not seen off). A panel that was
+	 * restarted deletes only a copy whose disks still look like that.
+	 */
+	copyOff: z.record(z.string(), z.string()).nullable().default(null),
+	/**
+	 * The state in which neod saw the original neither running nor off while its move was open (paused, crashed ...). Its disks may be
+	 * in trouble, so only an original that runs ends the move from then on.
+	 */
+	troubled: z.string().max(40).nullable().default(null),
 });
 export type MoveFacts = z.infer<typeof Facts>;
 

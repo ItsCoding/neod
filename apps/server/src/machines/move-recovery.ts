@@ -6,6 +6,8 @@ import {
 	NeoError,
 } from "@neo/shared";
 import {
+	AskAgainError,
+	askAgain,
 	deleteOriginal,
 	finishMove,
 	goBack,
@@ -14,7 +16,10 @@ import {
 	machineThere,
 	noteOff,
 	onlyOnTarget,
+	originalNow,
+	sayAsked,
 	undoMove,
+	whyStopped,
 } from "./move-ops.js";
 import { goneText, sayOriginal } from "./move-says.js";
 import { carryOut } from "./move-settle.js";
@@ -28,7 +33,12 @@ import type { OriginalRow, OriginalStore } from "./originals.js";
 //   copying/moving, the target has the machine and the first box does not  → the move is finished (firmware, autostart, row `kept`)
 //   copying/moving, the target has no machine                              → the move is undone (the original is defined again)
 //   both boxes define the machine                                          → left alone and told (somebody defined it by hand)
-//   undoing, going-back, deleting                                          → carried on from where it stood (each step is idempotent)
+//   undoing                                                                → carried on from where it stood (each step is idempotent)
+//   going-back, deleting (the panel died in the middle)                    → carried on when both boxes answer and the copy is off and
+//                                                                            as it was (going back), or there (deleting the original)
+//
+// What the owner asked for is never done later by itself: when a box does not answer, or neod cannot tell what happened to the copy since,
+// the request is over, nothing more is deleted, and Home asks again by what neod sees now (`MoveFacts.asked`).
 //
 // Before all of these: a choice the owner made in "Settle this move" that was not carried out to its end (`MoveFacts.chosen`). It is
 // carried out when the chosen box alone defines the machine; otherwise, and when files would be left on box 2 that the owner has to
@@ -88,7 +98,7 @@ export class MoveRecovery {
 	/** Moves told on Home; `calm` ones get no button (a box that has not been away long). `away`: a finished move whose box is offline. */
 	private readonly stuck = new Map<
 		string,
-		{ why: string; calm?: boolean; away?: boolean }
+		{ why: string; calm?: boolean; away?: boolean; asked?: "back" | "delete" }
 	>();
 	/** Machines that two boxes define (by UUID), as the last pass saw them. */
 	private twins = new Map<string, Machine[]>();
@@ -109,8 +119,24 @@ export class MoveRecovery {
 
 	/** Whether the move is told on Home as one that cannot finish by itself (what "Settle" acts on). */
 	isStuck(uuid: string): boolean {
-		const item = this.stuck.get(uuid);
+		if (this.back(uuid)) return true;
+		const item = this.told(uuid);
 		return item !== undefined && !item.calm;
+	}
+
+	/** What Home says of a move; nothing for a request that the owner took up again or called off since the last pass. */
+	private told(uuid: string) {
+		const item = this.stuck.get(uuid);
+		return item?.asked && !this.d.originals.facts(uuid)?.asked
+			? undefined
+			: item;
+	}
+
+	/** The note of a going back that was refused after a restart, while its move is there. */
+	private back(uuid: string) {
+		return this.d.originals
+			.notes()
+			.find((n) => n.kind === "back" && n.uuid === uuid);
 	}
 
 	start(): void {
@@ -161,9 +187,10 @@ export class MoveRecovery {
 				};
 			},
 		);
-		const moves = [...this.stuck.entries()].flatMap(([uuid, item]) => {
+		const moves = [...this.stuck.keys()].flatMap((uuid) => {
 			const row = this.d.originals.get(uuid);
-			if (!row || this.twins.has(uuid)) return [];
+			const item = this.told(uuid);
+			if (!row || !item || this.twins.has(uuid) || this.back(uuid)) return [];
 			return [
 				{
 					id: `machine-move:${uuid}`,
@@ -171,9 +198,13 @@ export class MoveRecovery {
 					title:
 						row.state !== "kept"
 							? `The move of ${row.name} is not finished`
-							: item.away
-								? `${row.name} was moved, and a box does not answer`
-								: `The choice for ${row.name} is not carried out`,
+							: item.asked === "back"
+								? `${row.name} did not go back to ${label(row.fromBox)}`
+								: item.asked === "delete"
+									? `The original of ${row.name} is not deleted`
+									: item.away
+										? `${row.name} was moved, and a box does not answer`
+										: `The choice for ${row.name} is not carried out`,
 					detail: item.why.slice(0, 500),
 					href: "/machines",
 					...(item.calm ? {} : { action: "settle-move" as const }),
@@ -203,9 +234,15 @@ export class MoveRecovery {
 			}));
 		const back = this.d.originals
 			.notes()
-			.filter((n) => n.kind === "back" && this.d.originals.get(n.uuid))
+			.filter(
+				(n) =>
+					n.kind === "back" &&
+					this.d.originals.get(n.uuid) &&
+					!this.twins.has(n.uuid),
+			)
 			.map((n) => ({
-				id: `machine-move-back:${n.uuid}`,
+				id: `machine-move:${n.uuid}`,
+				action: "settle-move" as const,
 				level: "warn" as const,
 				title: `${n.name} did not go back to ${label(this.d.originals.get(n.uuid)?.fromBox ?? "local")}`,
 				detail: n.text.slice(0, 500),
@@ -242,6 +279,11 @@ export class MoveRecovery {
 				if (this.d.originals.facts(row.uuid)?.chosen) {
 					await this.tryToRecover(row);
 					if (!this.d.originals.get(row.uuid)) continue;
+				}
+				const asked = this.d.originals.facts(row.uuid)?.asked;
+				if (asked) {
+					await this.ask(row, asked);
+					continue;
 				}
 				// A finished move whose box does not answer: going back and deleting the original need both boxes, and a box that is
 				// gone for good would hold the original and the name for ever. Told on Home, with the way out.
@@ -297,6 +339,18 @@ export class MoveRecovery {
 				if (state === null && this.d.offline?.(n.box)) continue;
 				this.d.originals.dropNote(n.uuid);
 			}
+	}
+
+	/** Something the owner asked for that is not done: Home asks again, by what the boxes show now. */
+	private async ask(
+		row: OriginalRow,
+		asked: { what: "back" | "delete"; why: string },
+	): Promise<void> {
+		const why = await sayAsked(this.d.env(row), row, asked).catch(
+			(error: unknown) =>
+				`You asked to ${asked.what === "back" ? "go back" : "delete the original"}, and ${asked.why}. neod does not do it later by itself, and cannot look now: ${error instanceof Error ? error.message : "?"}`,
+		);
+		this.stuck.set(row.uuid, { why, asked: asked.what });
 	}
 
 	private async tryToRecover(row: OriginalRow): Promise<void> {
@@ -364,16 +418,38 @@ export class MoveRecovery {
 			this.stuck.delete(row.uuid);
 			return result;
 		} catch (error) {
-			if (error instanceof NeoError && error.code === "UNAVAILABLE") {
+			const now = this.d.originals.get(row.uuid);
+			// What the owner asked for is over when a box does not answer, or when neod cannot tell what happened since.
+			const asks = now?.state === "going-back" || now?.state === "deleting";
+			const silent = error instanceof NeoError && error.code === "UNAVAILABLE";
+			if (asks && silent && !this.d.originals.facts(row.uuid)?.chosen)
+				askAgain(
+					env,
+					row,
+					now.state === "deleting" ? "delete" : "back",
+					await whyStopped(env, row, error),
+				);
+			const asked = this.d.originals.facts(row.uuid)?.asked;
+			if (asked && (silent || error instanceof AskAgainError)) {
+				this.d.log(`what was asked for ${row.name} is not done: ${asked.why}`);
+				await this.ask(row, asked);
+				return "left";
+			}
+			if (silent && /did not answer in time/.test(error.message)) {
+				const why = await whyStopped(env, row, error);
+				if (!/ did not answer$/.test(why)) {
+					this.stuck.set(row.uuid, {
+						why: `${row.name}: ${why}. neod tries that again. "Settle this move" shows what is where and deletes nothing`,
+					});
+					return "waiting";
+				}
+			}
+			if (silent) {
 				const off =
 					row.startAfter &&
 					(this.d.stateOf?.(row.name) ?? "stopped") === "stopped";
-				// (read again: the row was handed in before the choice of what to do changed it)
-				const back = this.d.originals.get(row.uuid)?.state === "going-back";
 				this.stuck.set(row.uuid, {
-					why: back
-						? `A box is away. ${row.name} goes back to ${env.from.label} when both boxes answer: the copy on ${env.to.label} is deleted then, and what was written there since the move is lost. If it should stay on ${env.to.label}, or the box is gone for good, settle the move`
-						: `A box is away. neod finishes the move when both boxes answer and decides nothing on a guess. ${row.name} is defined on at most one of them meanwhile${off ? ", and it is off because neod cannot tell where it may run" : ""}. If the box is gone for good, settle the move`,
+					why: `A box is away. neod finishes the move when both boxes answer and decides nothing on a guess. ${row.name} is defined on at most one of them meanwhile${off ? ", and it is off because neod cannot tell where it may run" : ""}. If the box is gone for good, settle the move`,
 				});
 				return "waiting";
 			}
@@ -393,7 +469,10 @@ export class MoveRecovery {
 	private async decide(env: MoveEnv, row: OriginalRow): Promise<Recovered> {
 		// Both boxes are asked first: with one of them away nothing is decided, nothing is started.
 		const there = {
-			from: await machineThere(env, env.from, row),
+			// (while the move is open, a state that says trouble is written down, also when the other box does not answer)
+			from: await (["kept", "going-back", "deleting"].includes(row.state)
+				? machineThere(env, env.from, row)
+				: originalNow(env, row)),
 			to: await machineThere(env, env.to, row),
 		};
 		const chosen = this.d.originals.facts(row.uuid)?.chosen;
@@ -451,8 +530,12 @@ export class MoveRecovery {
 					return "carried-on";
 				} catch (error) {
 					// Refused before anything was deleted: the move is as it was, and no pass takes this up again. No job says why.
-					// (A box that is away is no refusal: the move stays `going-back` and the next pass tries again.)
-					if (this.d.originals.get(row.uuid)?.state !== "kept") throw error;
+					// (Asking the owner again is no refusal, see `recoverClaimed`.)
+					if (
+						this.d.originals.get(row.uuid)?.state !== "kept" ||
+						this.d.originals.facts(row.uuid)?.asked
+					)
+						throw error;
 					const why = error instanceof Error ? error.message : "it failed";
 					// it may have been shut down for going back, before the restart or now
 					const copy = await machineThere(env, env.to, row).catch(() => null);

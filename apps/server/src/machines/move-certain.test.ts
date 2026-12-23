@@ -449,7 +449,7 @@ describe("in every other case it stays a question", () => {
 			await stillAsks(said);
 			expect(said).toEqual([
 				expect.stringMatching(
-					/does not run there now \((paused|crashed)\), so neod keeps the copy of its disks on box 2 for now\. When it runs again or is switched off, neod ends the move/,
+					/does not run there now \((paused|crashed)\)\. So neod keeps the copy of its disks on box 2\. When mv-1 runs on box 1 again, neod ends the move and removes that copy\./,
 				),
 			]);
 			really();

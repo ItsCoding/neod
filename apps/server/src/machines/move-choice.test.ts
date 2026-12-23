@@ -5,6 +5,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { b64 } from "../backups/box-test-helper.js";
 import { finished } from "../backups/test-rig.js";
 import {
+	cutGoingBack,
 	type MoveRig,
 	MV,
 	moveRig,
@@ -377,7 +378,7 @@ describe("what the owner does later is newer than the choice", () => {
 describe("what Home says when a move cannot be taken further", () => {
 	test("the copy is deleted and the original cannot be defined: no copy is spoken of", async () => {
 		await moved();
-		m.rig.machines.originals.update(m.uuid, { state: "going-back" });
+		await cutGoingBack(m);
 		m.src.defineXml = () => Promise.reject(new Error("no bridge br0"));
 		const said = await home();
 		expect(await names(m.dst)).toEqual([]);

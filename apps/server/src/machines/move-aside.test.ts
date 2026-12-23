@@ -3,6 +3,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { b64 } from "../backups/box-test-helper.js";
 import { finished } from "../backups/test-rig.js";
 import {
+	cutGoingBack,
 	type MoveRig,
 	MV,
 	moveRig,
@@ -346,12 +347,9 @@ describe("a deletion that neod orders sets the files aside first", () => {
 	});
 
 	describe("a go back that was cut off by a restart of neod", () => {
-		const cutOff = () =>
-			m.rig.machines.originals.update(m.uuid, { state: "going-back" });
-
 		test("refused: Home says that it did not go back, and why, until it is asked for again", async () => {
 			await moved();
-			cutOff();
+			await cutGoingBack(m);
 			m.dstHelper.asideBroken(true);
 			for (const _pass of [1, 2, 3])
 				expect(await home()).toEqual([
@@ -369,41 +367,37 @@ describe("a deletion that neod orders sets the files aside first", () => {
 			expect(await home()).toEqual([]);
 		});
 
-		test("a box goes away in the middle: it waits, Home says so on every pass, and it goes back when the box answers", async () => {
+		test("a box goes away in the middle: it is not done later, and Home asks on every pass", async () => {
 			await moved({ running: true });
 			// box 2 answers the first looks, and is away when its files are to be kept
 			await m.dst.power(MV, "forceOff");
-			cutOff();
+			await cutGoingBack(m);
 			m.dstHelper.reject.push({
 				step: "keep",
 				error: new NeoError("UNAVAILABLE", "box 2 is offline"),
 			});
-			for (const _pass of [1, 2]) {
+			for (const pass of [1, 2, 3]) {
 				expect(await home()).toEqual([
 					expect.objectContaining({
-						title: `The move of ${MV} is not finished`,
+						title: `${MV} did not go back to box 1`,
 						action: "settle-move",
 						detail: expect.stringMatching(
-							/^A box is away\. mv-1 goes back to box 1 when both boxes answer: the copy on box 2 is deleted then/,
+							/^You asked to go back to box 1, and the connection to a box was lost in between\. neod does not do it later by itself\. Now mv-1 is on box 2, switched off\./,
 						),
 					}),
 				]);
-				expect(rowOf()?.state).toBe("going-back");
+				expect(rowOf()?.state).toBe("kept");
 				expect(await names(m.dst)).toContain(DISK);
+				expect(await m.src.get(MV)).toBeNull();
+				// the box is well again
+				if (pass === 1) m.dstHelper.reject.length = 0;
 			}
-			m.dstHelper.reject.length = 0;
-			expect(await home()).toEqual([
-				expect.objectContaining({ title: `${MV} is off after a move` }),
-			]);
-			expect(rowOf()).toBeNull();
-			expect(await m.dst.get(MV)).toBeNull();
-			expect(await m.src.get(MV)).toMatchObject({ id: m.uuid });
 		});
 
 		test("carried on: Home says where the older files are, with the machine that stays off", async () => {
 			await moved({ running: true });
 			await m.dst.power(MV, "forceOff");
-			cutOff();
+			await cutGoingBack(m);
 			expect(await home()).toEqual([
 				expect.objectContaining({
 					title: `${MV} is off after a move`,

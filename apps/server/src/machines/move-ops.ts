@@ -20,7 +20,12 @@ import {
 } from "@neo/shared";
 import { isStagedNvram, NEW_SUFFIX } from "../helper/firmware.js";
 import { fingerprintAfter, fingerprintOf } from "../jobs/firmware-pending.js";
-import { type AwayWait, goneIsDone, whileAway } from "../jobs/kinds/on-box.js";
+import {
+	AWAY_WAIT,
+	type AwayWait,
+	goneIsDone,
+	whileAway,
+} from "../jobs/kinds/on-box.js";
 import { volumePicture, volumeSeen } from "../jobs/leftovers.js";
 import { keepFirmware, keptText } from "./firmware-kept.js";
 import { saidElsewhere } from "./move-firmware.js";
@@ -785,10 +790,14 @@ function noteStayed(env: MoveEnv, uuid: string): void {
 	if (env.originals.facts(uuid)) env.originals.setFacts(uuid, { stayed: true });
 }
 
-/** The owner asks for something else now: it counts instead of an earlier choice in "Settle this move" (`MoveFacts.chosen`). */
+/**
+ * The owner asks for something now: it counts instead of an earlier choice in "Settle this move" (`MoveFacts.chosen`) and of an earlier
+ * request that could not go on (`MoveFacts.asked`).
+ */
 function forgetChoice(env: MoveEnv, uuid: string): void {
-	if (env.originals.facts(uuid)?.chosen)
-		env.originals.setFacts(uuid, { chosen: null });
+	const facts = env.originals.facts(uuid);
+	if (facts?.chosen || facts?.asked)
+		env.originals.setFacts(uuid, { chosen: null, asked: null });
 }
 
 /** Whether staged files of the move wait on the target (false when the box cannot say). */
@@ -843,6 +852,61 @@ async function writtenSinceCopied(
 	}
 	return written;
 }
+
+/** The disks of the copy as they look now, by `pool/volume`; one that is not there is left out, one that cannot be told is "?". */
+async function copyDisks(
+	env: MoveEnv,
+	row: OriginalRow,
+	target: MachineDetail | null,
+): Promise<Record<string, string>> {
+	const keys = new Set([
+		...row.targetCreated.map((v) => `${v.pool}/${v.volume}`),
+		...(target?.disks ?? []).flatMap((d) =>
+			d.pool === "neo-vms" && d.volume ? [`${d.pool}/${d.volume}`] : [],
+		),
+	]);
+	const seen: Record<string, string> = {};
+	for (const pool of new Set([...keys].map((key) => key.split("/")[0])))
+		for (const v of await onSide(env, env.to, () =>
+			env.to.vm.volumes(pool as never, { refresh: true }),
+		))
+			if (keys.has(`${pool}/${v.name}`))
+				seen[`${pool}/${v.name}`] = volumeSeen(v) ?? "?";
+	return seen;
+}
+
+/** Every disk that is there looks as it was noted. One that cannot be told is no "yes". */
+const sameDisks = (
+	now: Record<string, string>,
+	noted: Record<string, string>,
+): boolean =>
+	Object.entries(now).every(
+		([key, seen]) => seen !== "?" && noted[key] === seen,
+	);
+
+/**
+ * Runs `remove` for the copy on the target only while it is off and `same` says that nobody used it since neod decided. All of it is one
+ * call to the box: when the box goes away in between, the wait may take a minute, and after it the look is taken again before anything is
+ * deleted. A copy that is gone is done.
+ */
+const removeCopy = (
+	env: MoveEnv,
+	row: Pick<OriginalRow, "name" | "uuid">,
+	name: string,
+	same: () => Promise<boolean>,
+	remove: () => Promise<unknown>,
+): Promise<void> =>
+	onSide(env, env.to, async () => {
+		const now = await env.to.vm.get(name);
+		if (now && now.id !== row.uuid) return;
+		// (one that is gone is asked to go all the same: the answer tells the panel's own list of that box)
+		if (now && (now.state !== "stopped" || !(await same())))
+			throw new NeoError(
+				"CONFLICT",
+				`${row.name} was started or written to on ${env.to.label} in the meantime, so neod does not delete it`,
+			);
+		await remove();
+	}).catch(goneIsDone);
 
 // ---- facts ----
 
@@ -988,24 +1052,36 @@ async function assertOriginalIntact(
 export async function removeTargetVolumes(
 	env: MoveEnv,
 	row: OriginalRow,
+	/** How the disks looked when neod decided (`pool/volume`); one that looks different now is not deleted. */
+	noted: Record<string, string> = {},
 ): Promise<void> {
 	for (const v of [...row.targetCreated].reverse()) {
 		if (!(await volumeExists(env, env.to, v.pool, v.volume))) continue;
-		const holders = await onSide(env, env.to, () =>
-			env.to.vm.volumeHolders(v.pool as never, v.volume),
-		);
-		if (holders.length > 0) {
+		// one call: after a wait for the box all of it is looked at again
+		const holders = await onSide(env, env.to, async () => {
+			const held = await env.to.vm.volumeHolders(v.pool as never, v.volume);
+			if (held.length > 0) return held;
+			const was = noted[`${v.pool}/${v.volume}`];
+			const now =
+				was === undefined
+					? null
+					: await volumePicture(env.to.vm, v.pool, v.volume);
+			if (now !== null && now !== was)
+				throw new NeoError(
+					"CONFLICT",
+					`The disk ${v.volume} of ${row.name} was written to on ${env.to.label} in the meantime, so neod does not delete it`,
+				);
+			await env.to.vm.deleteVolume(v.pool as never, v.volume);
+			return [];
+		}).catch((error: unknown) => {
+			if (!(error instanceof NeoError && error.code === "NOT_FOUND"))
+				throw error;
+			return [];
+		});
+		if (holders.length > 0)
 			env.log(
 				`the disk ${v.volume} of the move is held by ${holders.join(", ")} on ${env.to.label} and stays`,
 			);
-			continue;
-		}
-		await onSide(env, env.to, () =>
-			env.to.vm.deleteVolume(v.pool as never, v.volume),
-		).catch((error: unknown) => {
-			if (!(error instanceof NeoError && error.code === "NOT_FOUND"))
-				throw error;
-		});
 	}
 }
 
@@ -1203,6 +1279,25 @@ export const NEOD_ENDS_SUCH_A_MOVE: boolean = true;
 type OwnEnd = "now" | "once-it-runs" | "no";
 
 /**
+ * The original on its first box as it is now. A state that is neither running nor off is written down (`MoveFacts.troubled`): switching
+ * such a machine off is the natural thing to do, and does not make its disks good.
+ */
+export async function originalNow(
+	env: MoveEnv,
+	row: OriginalRow,
+): Promise<MachineDetail | null> {
+	const now = await machineThere(env, env.from, row);
+	if (
+		now &&
+		now.state !== "running" &&
+		now.state !== "stopped" &&
+		env.originals.facts(row.uuid)?.troubled !== now.state
+	)
+		env.originals.setFacts(row.uuid, { troubled: now.state });
+	return now;
+}
+
+/**
  * Whether neod is certain that the move it takes back is over for the machine, although the first box's files are not the ones that were
  * moved any more while the other box still has those: they were whole when neod put the original back (`whole`), the machine runs on
  * the first box now, so what differs is what it wrote, and the other box holds nothing but copies (no machine of it, which the caller
@@ -1250,7 +1345,7 @@ async function ownEnd(
 	}
 	// Only `running` counts: a machine that is paused (an error of its disk does that), crashed, suspended or on its way off may need the
 	// copy. Asked again here, because the looks above may have waited minutes for a box.
-	return (await machineThere(env, env.from, row))?.state === "running"
+	return (await originalNow(env, row))?.state === "running"
 		? "now"
 		: "once-it-runs";
 }
@@ -1329,7 +1424,7 @@ export async function undoMove(
 		if (target) throw new LastCopyError(sayCopy({ ...who, both }, only));
 		// No copy is defined: the machine must not stay on no box. Its definition goes back, switched off and without autostart.
 		await defineOriginal(env, row, { autostart: false });
-		const state = (await machineThere(env, env.from, row))?.state ?? "stopped";
+		const state = (await originalNow(env, row))?.state ?? "stopped";
 		const ends = end === "once-it-runs";
 		throw new LastCopyError(sayOriginal({ ...who, state, ends }, only));
 	}
@@ -1345,19 +1440,25 @@ export async function undoMove(
 		);
 	}
 	// The original is there and is neither running nor off: paused (an error of its disk does that), crashed, suspended, on its way off.
-	// Its disks may be in trouble, and the copy is the only other one: nothing is deleted until that is over.
-	// (Asked again: the looks above may have waited minutes for a box.)
-	const now = before && (await machineThere(env, env.from, row));
+	// Its disks may be in trouble, and the copy is the only other one: once neod has seen that, only an original that runs ends the move.
+	// Switched off is not enough then. (Asked again: the looks above may have waited minutes for a box.)
+	const now = await originalNow(env, row);
+	const troubled = env.originals.facts(row.uuid)?.troubled;
 	if (
-		now &&
-		now.state !== "running" &&
-		now.state !== "stopped" &&
+		troubled &&
+		now?.state !== "running" &&
 		(target !== null || row.targetCreated.length > 0)
-	)
+	) {
+		if (!now && !target) await defineOriginal(env, row, { autostart: false });
+		const is =
+			now && now.state !== "stopped"
+				? `is on ${env.from.label}, but it does not run there now (${now.state})`
+				: `is switched off on ${env.from.label}, and neod saw it there ${troubled} before: its disk may be failing`;
 		throw new NeoError(
 			"CONFLICT",
-			`${row.name} is on ${env.from.label}, but it does not run there now (${now.state}), so neod keeps the copy of its disks on ${env.to.label} for now. When it runs again or is switched off, neod ends the move and removes that copy. "Settle this move" on Home shows what is where and deletes nothing`,
+			`${row.name} ${is}. So neod keeps the copy of its disks on ${env.to.label}. When ${row.name} runs on ${env.from.label} again, neod ends the move and removes that copy. "Settle this move" on Home shows what is where and deletes nothing`,
 		);
+	}
 	// The UEFI and TPM state first, while the copy is still there to be looked at: the helper does not undo a failed or cut-off commit
 	// itself, so this revert is what puts it back (a half commit too). It is checked against what the commit wrote (and `was`, what a
 	// revert that was cut off had put back): a copy that has run since has written its own state, which is the machine's now. A failure
@@ -1406,13 +1507,19 @@ export async function undoMove(
 		const apart = await notKept(env, row, target.name);
 		const stay = heldFiles || apart.length > 0;
 		if (!stay) await keepBeforeDelete(env, row, target.name);
-		await onSide(env, env.to, async () => {
-			if (stay) await env.to.vm.retire(target.name);
-			else await env.to.vm.deleteMachine(target.name, { deleteDisks: true });
-		}).catch(goneIsDone);
+		await removeCopy(
+			env,
+			row,
+			target.name,
+			async () => !(await copyWrote(env, row)),
+			async () => {
+				if (stay) await env.to.vm.retire(target.name);
+				else await env.to.vm.deleteMachine(target.name, { deleteDisks: true });
+			},
+		);
 		if (apart.length > 0) env.log(stayText(env, row.name, apart));
 	}
-	await removeTargetVolumes(env, row);
+	await removeTargetVolumes(env, row, env.originals.facts(row.uuid)?.disks);
 	// the target is proven to have no machine of this UUID: only now is the original defined (and started) again
 	const name = await defineOriginal(env, row);
 	// (a refusal before this had put the original back without autostart)
@@ -1648,27 +1755,164 @@ export interface WentBack {
 	stay: boolean;
 }
 
+/** Why something the owner asked for could not go on, as a part of a sentence: a box that is silent, or only its helper. */
+export async function whyStopped(
+	env: MoveEnv,
+	row: Pick<OriginalRow, "name">,
+	error: unknown,
+): Promise<string> {
+	const silent: string[] = [];
+	for (const side of [env.from, env.to])
+		await side.vm.get(row.name).catch((e: unknown) => {
+			if (away(e)) silent.push(side.label);
+		});
+	if (silent.length > 0) return `${silent.join(" and ")} did not answer`;
+	const said = error instanceof Error ? error.message : "?";
+	return /did not answer in time/.test(said)
+		? `a step took too long although both boxes answer (${said.slice(0, 100)})`
+		: "the connection to a box was lost in between";
+}
+
+/**
+ * Something the owner asked for (going back, deleting the original) is not done now and not later by itself: the move is a finished one
+ * again, and Home asks (`sayAsked`) until the owner asks anew or calls it off.
+ */
+export function askAgain(
+	env: MoveEnv,
+	row: Pick<OriginalRow, "uuid">,
+	what: "back" | "delete",
+	why: string,
+): void {
+	env.originals.setFacts(row.uuid, {
+		asked: { what, why: why.slice(0, 200) },
+	});
+	env.originals.update(row.uuid, { state: "kept" });
+}
+
+/** What Home says of a request that is not done (`MoveFacts.asked`), by what the boxes show now. Asks each box once and writes nothing. */
+export async function sayAsked(
+	full: MoveEnv,
+	row: OriginalRow,
+	asked: { what: "back" | "delete"; why: string },
+): Promise<string> {
+	const env: MoveEnv = {
+		...full,
+		awayWait: { ...(full.awayWait ?? AWAY_WAIT), maxMs: 0 },
+	};
+	const { name } = row;
+	const [from, to] = [env.from.label, env.to.label];
+	const lead =
+		asked.what === "back"
+			? `You asked to go back to ${from}, and ${asked.why}. neod does not do it later by itself`
+			: `You asked to delete the original on ${from}, and ${asked.why}. neod does not do it later by itself`;
+	try {
+		const target = await machineThere(env, env.to, row);
+		const original = await machineThere(env, env.from, row);
+		if (asked.what === "delete")
+			return target
+				? `${lead}. ${name} is on ${to}. To delete the original, choose that again in Machines; "Settle this move" keeps it`
+				: `${lead}. ${name} is not on ${to} any more, so what is left on ${from} may be the only copy. "Go back" in Machines brings it back`;
+		if (!target)
+			return `${lead}. ${name} is not on ${to} any more. ${original ? `It is on ${from}. "Settle this move" ends the move and keeps what is left on ${to}` : `"Go back" in Machines brings the original back`}`;
+		const facts = env.originals.facts(row.uuid);
+		const now = await copyDisks(env, row, target);
+		const checked = Object.entries(facts?.disks ?? {});
+		const newer = checked.some(
+			([key, was]) => now[key] && now[key] !== "?" && now[key] !== was,
+		);
+		const same =
+			checked.length > 0 && checked.every(([key, was]) => now[key] === was);
+		const used =
+			facts?.copyOff && !sameDisks(now, facts.copyOff)
+				? " and was used since you asked"
+				: "";
+		const where =
+			target.state === "running"
+				? `runs on ${to}`
+				: target.state === "stopped"
+					? `is on ${to}, switched off`
+					: `is on ${to} (${target.state})`;
+		const age = newer
+			? `The one on ${to} is newer than the original`
+			: same
+				? `Its disks on ${to} were not written since the move`
+				: `neod cannot tell which one is newer`;
+		return `${lead}. Now ${name} ${where}${used}. ${age}. "Go back" in Machines deletes the one on ${to}; "Settle this move" keeps it there`;
+	} catch (error) {
+		if (!away(error)) throw error;
+		return `${lead}. A box does not answer now, so neod cannot tell what is there: it looks again when the box answers, and deletes nothing. "Settle this move" calls it off`;
+	}
+}
+
 /**
  * Goes back: the machine on the target is shut down if it runs, deleted with its disks, and the original is defined again. What was
  * written on the target since the move is lost; the caller has asked for that. The original's disks must be there, or nothing is deleted.
+ *
+ * It is done now or not at all: when a box does not answer, the request is over and Home asks again (`askAgain`). Nobody can tell what
+ * the owner does with the copy until the box is back.
  */
 export async function goBack(
 	env: MoveEnv,
 	row: OriginalRow,
-	opts: {
-		signal?: AbortSignal;
-		waitMs?: number;
-		/** Called once the copy is shut down and before anything of it is deleted: the job cannot be cancelled from here on. */
-		beforeDelete?: () => void;
-		/** Carried on after a restart: a box that is away is waited for (the move stays `going-back`), nobody is there to ask again. */
-		resumed?: boolean;
-	} = {},
+	opts: GoBackOptions = {},
+): Promise<WentBack> {
+	try {
+		return await goBackNow(env, row, opts);
+	} catch (error) {
+		if (!away(error)) throw error;
+		const why = await whyStopped(env, row, error);
+		askAgain(env, row, "back", why);
+		throw new NeoError(
+			"UNAVAILABLE",
+			`${row.name} did not go back: ${why}. neod does not do it later by itself: look at Home, and ask again when both boxes answer`,
+		);
+	}
+}
+
+export interface GoBackOptions {
+	signal?: AbortSignal;
+	waitMs?: number;
+	/** Called once the copy is shut down and before anything of it is deleted: the job cannot be cancelled from here on. */
+	beforeDelete?: () => void;
+	/**
+	 * Carried on after a restart of neod. Nobody is there to look, so it goes on only when the copy is off and its disks are as they were
+	 * when neod had shut it down (`MoveFacts.copyOff`); otherwise the owner is asked.
+	 */
+	resumed?: boolean;
+}
+
+/** A going back that is carried on after a restart is not certain any more: the owner is asked, nothing was done. */
+export class AskAgainError extends NeoError {}
+
+async function goBackNow(
+	env: MoveEnv,
+	row: OriginalRow,
+	opts: GoBackOptions,
 ): Promise<WentBack> {
 	await assertOriginalCanReturn(env, row);
+	let target = await machineThere(env, env.to, row);
+	let off = env.originals.facts(row.uuid)?.copyOff ?? null;
+	if (opts.resumed) {
+		const now = await copyDisks(env, row, target);
+		const why =
+			target && target.state !== "stopped"
+				? `${row.name} ran on ${env.to.label} when neod was started again`
+				: (target || Object.keys(now).length > 0) &&
+						(!off || !sameDisks(now, off))
+					? "neod was restarted and cannot rule out that the copy was used since"
+					: null;
+		if (why) {
+			askAgain(env, row, "back", why);
+			throw new AskAgainError(
+				"CONFLICT",
+				`${row.name} did not go back: ${why}`,
+			);
+		}
+	}
 	forgetChoice(env, row.uuid);
 	env.originals.dropNote(row.uuid, "back");
+	if (!opts.resumed) env.originals.setFacts(row.uuid, { copyOff: null });
 	env.originals.update(row.uuid, { state: "going-back" });
-	let target = await machineThere(env, env.to, row);
 	const copy = target !== null;
 	let wasRunning = false;
 	let kept: string | null = null;
@@ -1710,34 +1954,47 @@ export async function goBack(
 			target = await machineThere(env, env.to, row);
 		}
 		opts.signal?.throwIfAborted();
+		// Written down before the first deletion: what is deleted from here on, also after a restart, is the copy as it is now.
+		if (!opts.resumed) {
+			off = await copyDisks(env, row, target);
+			env.originals.setFacts(row.uuid, { copyOff: off });
+		}
 		if (target) await secure(target).catch(refused);
 		opts.beforeDelete?.();
 	} catch (error) {
 		// nothing was deleted, and the move stays as it was
-		if (!(opts.resumed && away(error)))
-			env.originals.update(row.uuid, { state: "kept" });
+		env.originals.update(row.uuid, { state: "kept" });
 		throw error;
 	}
-	if (target && apart.length > 0) {
+	const noted = off ?? {};
+	if (target) {
 		const { name } = target;
-		await onSide(env, env.to, () => env.to.vm.retire(name))
-			.catch(goneIsDone)
-			.catch((error: unknown) => {
-				// refused as a whole: the copy is as it was
-				if (!away(error)) env.originals.update(row.uuid, { state: "kept" });
+		await removeCopy(
+			env,
+			row,
+			name,
+			async () =>
+				Object.entries(await copyDisks(env, row, target)).every(
+					([key, seen]) => noted[key] === seen,
+				),
+			() =>
+				apart.length > 0
+					? env.to.vm.retire(name)
+					: env.to.vm.deleteMachine(name, { deleteDisks: true }),
+		).catch(async (error: unknown) => {
+			// refused as a whole: the copy is as it was
+			if (!away(error) && (await machineThere(env, env.to, row))) {
+				env.originals.update(row.uuid, { state: "kept" });
 				return refused(error);
-			});
-		env.log(stayText(env, row.name, apart));
-	} else if (target) {
-		const { name } = target;
-		await onSide(env, env.to, () =>
-			env.to.vm.deleteMachine(name, { deleteDisks: true }),
-		).catch(goneIsDone);
+			}
+			throw error;
+		});
+		if (apart.length > 0) env.log(stayText(env, row.name, apart));
 	}
 	// Somebody removed the definition of the copy and left its files, and the first box lacks what was moved: the original comes back all
 	// the same (nothing of these files is deleted), but it is told on Home, because nothing looks at this move any more.
 	const lacks = copy ? null : await onlyOnTarget(env, row);
-	await removeTargetVolumes(env, row);
+	await removeTargetVolumes(env, row, noted);
 	const name = await defineOriginal(env, row, { autostart: lacks === null });
 	env.originals.remove(row.uuid);
 	if (lacks)
@@ -1763,8 +2020,30 @@ export async function goBack(
  * Deletes the original: its disks, once nothing holds them. Never while the machine is defined on its first box again (then it is no
  * original), never a disk a machine holds. The UEFI variables and the TPM state beside the retired definition stay in libvirt's folders
  * (see the report: no operation of the helper removes them).
+ *
+ * Like going back it is done now or not at all: when a box does not answer, or a restarted panel finds no copy on the other box any more,
+ * the rest of the original stays and Home asks.
  */
 export async function deleteOriginal(
+	env: MoveEnv,
+	row: OriginalRow,
+): Promise<void> {
+	try {
+		await deleteOriginalNow(env, row);
+	} catch (error) {
+		if (!away(error)) throw error;
+		// before the first disk nothing is open: the error is the whole answer
+		if (env.originals.get(row.uuid)?.state !== "deleting") throw error;
+		const why = await whyStopped(env, row, error);
+		askAgain(env, row, "delete", why);
+		throw new NeoError(
+			"UNAVAILABLE",
+			`The original of ${row.name} is not deleted, or not all of it: ${why}. neod does not do it later by itself; ask again when both boxes answer`,
+		);
+	}
+}
+
+async function deleteOriginalNow(
 	env: MoveEnv,
 	row: OriginalRow,
 ): Promise<void> {
@@ -1777,13 +2056,22 @@ export async function deleteOriginal(
 			`${row.name} is defined on ${env.from.label} again: it is not an original`,
 		);
 	// The original is the last copy when the machine on the other box is gone (the owner deleted it first): then it is not deleted. This
-	// is asked of the box itself and by UUID (the copy may have been renamed). A deletion that is already under way (`deleting`) is carried
-	// on: part of the disks are gone and only the owner can say what is right then.
-	if (row.state !== "deleting" && !(await machineThere(env, env.to, row)))
+	// is asked of the box itself and by UUID (the copy may have been renamed). For a deletion that is carried on after a restart it is asked
+	// again: the copy may have been deleted or lost since, and not every disk of the original need be gone.
+	if (!(await machineThere(env, env.to, row))) {
+		if (row.state === "deleting") {
+			const why = `the copy on ${env.to.label} was gone when neod went on with it`;
+			askAgain(env, row, "delete", why);
+			throw new AskAgainError(
+				"CONFLICT",
+				`The original of ${row.name} is not deleted: ${why}`,
+			);
+		}
 		throw new NeoError(
 			"CONFLICT",
 			`${row.name} is not on ${env.to.label} any more, so its original on ${env.from.label} is the only copy and is kept. Go back to it, or keep it`,
 		);
+	}
 	for (const v of row.volumes) {
 		if (!(await volumeExists(env, env.from, v.pool, v.volume))) continue;
 		const holders = await onSide(env, env.from, () =>

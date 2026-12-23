@@ -68,12 +68,13 @@ export type MoveSettleInput = z.infer<typeof MoveSettleInput>;
 
 /**
  * What settling may do: `forget` the move, `define-original` again, `keep-copy` (close the move), `forget-known` (what a box that is gone
- * for good last listed), or `keep:<box>` (a machine defined on two boxes: keep the one on that box, remove the other's definition).
+ * for good last listed), `call-off` (a going back or a deletion of the original that was not done: it is not asked for any more), or
+ * `keep:<box>` (a machine defined on two boxes: keep the one on that box, remove the other's definition).
  */
 export const SettleChoiceId = z
 	.string()
 	.regex(
-		/^(?:forget|define-original|keep-copy|forget-known|keep:(?:local|box-[0-9a-f]{8}))$/,
+		/^(?:forget|define-original|keep-copy|forget-known|call-off|keep:(?:local|box-[0-9a-f]{8}))$/,
 	);
 export type SettleChoiceId = z.infer<typeof SettleChoiceId>;
 

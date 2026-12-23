@@ -100,9 +100,13 @@ describe("going back", () => {
 
 	test("a panel that dies after the copy was deleted: the recovery defines the original again", async () => {
 		await moved();
-		at(m.src, "defineXml", never);
+		let reached = false;
+		at(m.src, "defineXml", () => {
+			reached = true;
+			return never();
+		});
 		await m.moveBack();
-		await new Promise((r) => setTimeout(r, 150));
+		await vi.waitFor(() => expect(reached).toBe(true), { timeout: 5_000 });
 		// the copy is gone and the original is not defined yet: the row says where it stood
 		expect(await m.dst.get(MV)).toBeNull();
 		expect(await m.src.get(MV)).toBeNull();
@@ -116,9 +120,13 @@ describe("going back", () => {
 
 	test("a panel that dies while a running machine goes back: it is left off, and Home says so", async () => {
 		await moved(true);
-		at(m.src, "defineXml", never);
+		let reached = false;
+		at(m.src, "defineXml", () => {
+			reached = true;
+			return never();
+		});
 		await m.moveBack();
-		await new Promise((r) => setTimeout(r, 150));
+		await vi.waitFor(() => expect(reached).toBe(true), { timeout: 5_000 });
 		const restarted = recovery();
 		await restarted.sweep();
 		expect((await m.src.get(MV))?.state).toBe("stopped");

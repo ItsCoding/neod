@@ -369,7 +369,9 @@ All of this is there only with a second box.
   move" leaves the copied disks there as files: remove them before you move the machine to that box again (the check names
   them). A machine that is paused, crashed, suspended or on its way off does not count as running (an error of its disk pauses
   it, and the other box may then have the only good copy): neod deletes nothing, and Home says that it waits until the machine
-  runs again. When its UEFI and TPM files never changed, switching it off is enough too, as for every move that is taken back.
+  runs again. Once neod has seen it in such a state, switching it off is not enough: only a machine that runs ends the move.
+  (neod looks every five minutes. A machine that was paused and switched off between two looks was not seen, and when its UEFI
+  and TPM files never changed, neod ends its move as every move that is taken back, and removes the copy.)
 
 **Before anything stops** the panel checks, and refuses with what to change: both boxes online and on one release; the machine
 running or stopped (not paused, no saved state, no snapshots); every disk in the machine storage and none on a base image, no
@@ -406,11 +408,19 @@ and the Disk app lists them as owned by the original. It takes room: delete it w
   button works, and says at once when going back would be refused. The copy's UEFI and TPM files are kept aside before the
   machine is shut down, and once more when it is off. When that is not possible, nothing is deleted: at the first copy the
   machine keeps running, at the second one it stays on the other box, switched off, and the message says so. The end of the
-  dialog says where the files are. When neod was restarted in the middle, it carries on by itself, and starts the original
-  only if the copy still ran then. Home then says where the files are only when the original ran before the move and stays off
-  now; otherwise the panel's log says it (`journalctl -u neo` on the first box). When a box is away then,
-  neod waits for it, and Home says so with "Settle this move". When going back is refused then, Home says why.
+  dialog says where the files are.
+- **Going back is done at once or not at all.** When a box does not answer in the middle (neod waits up to a minute), neod does not
+  do the rest later by itself: it shuts nothing down, starts nothing and deletes nothing when the box is back. Home says "X did not
+  go back" and what neod sees now: where the machine is, whether it runs, whether it was used since you asked and whether it is
+  newer than the original. Choose **Go back** again in Machines, or keep the machine where it is with **Settle this move**, "Keep it
+  on (box)". That also works while the box is away, and does not call it gone for good. After a restart of neod in the middle, neod
+  goes on only when both boxes answer, the copy is off, and its disks are as they were when neod had shut it down; otherwise it
+  asks in the same way. When it goes on, the original stays switched off: Home says so when it ran before the move, and where the UEFI and
+  TPM files of the copy are; otherwise the panel's log says it (`journalctl -u neo` on the first box). When going back is refused
+  after a restart, Home says why.
 - **Delete the original** removes its disks. It never removes a disk that a machine uses. The machine can move back to that box later.
+  It is done at once or not at all too: when the box does not answer in the middle, or neod was restarted and finds no copy on the
+  other box any more, neod deletes nothing more and Home asks.
 
 **Until the move is over** (or taken back) the machine on the other box does not start from neod and gets no autostart, from the
 Machines app, the assistant or an API token: its UEFI and TPM state may be half written. If it was started some other way, its own state
@@ -421,7 +431,9 @@ libvirt removes the partial copy and starts the machine again. A failure after i
 and the original is defined again. A failure when the machine is already on the other box leaves both copies and says so (the move
 is done, the original is kept). When a box is away, nothing is started on either box until both answer. The panel decides by what
 the two boxes say (which machine is defined, which disk is stored), never by what it was told last, and after a restart or a power
-cut it carries every unfinished move to its end, or takes it back, by the same facts. Home lists a move it cannot end by itself,
+cut it carries every unfinished move to its end, or takes it back, by the same facts. (Going back and deleting the original are your
+orders, and are not done later: see above.) A copy is deleted only while it is off and not used since neod looked, also when the box
+was away for a moment in between. Home lists a move it cannot end by itself,
 such as a machine defined on both boxes, which neod leaves alone until you settle it.
 
 **The last copy of the UEFI and TPM files is never deleted.** A move only copies them, so the first box normally still has them.
