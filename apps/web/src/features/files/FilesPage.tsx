@@ -5,12 +5,14 @@ import clsx from "clsx";
 import {
 	type ComponentProps,
 	type KeyboardEvent,
+	type ReactNode,
 	type SyntheticEvent,
 	useCallback,
 	useEffect,
 	useRef,
 	useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
@@ -24,13 +26,18 @@ import { useWindow, useWindowCloseGuard } from "@/lib/window";
 import { useFilesApi } from "./client";
 import { DiscardDialog } from "./dialogs";
 import { FilesBrowser } from "./FilesBrowser";
-import { type FilesView, filesAddress } from "./href";
+import { type FilesView, filesAddress, filesTitle } from "./href";
 import { baseName, parentOf } from "./paths";
-import { PlacesScreen } from "./places";
+import { OwnPlacesNav, PlacesScreen, ServersNav } from "./places";
 import { RemoteBanner } from "./RemoteBanner";
-import { WithRemote } from "./remote";
+import {
+	type ServerPlace,
+	useServerChanged,
+	useServerPlace,
+	WithRemote,
+} from "./remote";
 import { useFilesSidebarSlot } from "./sidebar-slot";
-import { useFilesTarget } from "./target";
+import { FilesTargetProvider, useFilesTarget } from "./target";
 import { useTerminalCd } from "./terminal-bridge";
 
 export { filesHref } from "./href";
@@ -39,6 +46,18 @@ const DIRTY_MESSAGE =
 	"The file you are editing has unsaved changes. Closing the window drops them.";
 const UPLOAD_MESSAGE =
 	"An upload is still running. Closing the window cancels it.";
+
+/** Tells the page the name of the server it shows, for the window's title. */
+function ServerTitle({
+	name,
+	onName,
+}: {
+	name: string;
+	onName: (name: string) => void;
+}) {
+	useEffect(() => onName(name), [name, onName]);
+	return null;
+}
 
 /** The banner of a machine's files, with what the files calls know: who reads them, and whether this device only watches. */
 function MachineBanner(
@@ -67,11 +86,113 @@ function MachineBanner(
  * (a narrow window, the phone) with nothing in the address, the places list that is the app's root. Changing the folder or
  * opening a file replaces the address (the window keeps its key), and closing asks first while the editor holds unsaved
  * text or an upload is running. With `target` and `session` it is the remote view: the files of a machine, reached through the
- * terminal session the Terminal's Files button came from, under a banner that says which machine this is.
+ * terminal session the Terminal's Files button came from, under a banner that says which machine this is. With `server` it is
+ * the files of a saved ssh server, under the same banner.
  */
 export function FilesPage(view: FilesView) {
-	// The host's files and a machine's are different browsers: switching between them starts a fresh one.
-	return <FilesScreens key={`${view.target}|${view.session}`} {...view} />;
+	// The host's, a machine's and a server's files are different browsers: switching between them starts a fresh one.
+	return (
+		<FilesScreens
+			key={`${view.target}|${view.server}|${view.session}`}
+			{...view}
+		/>
+	);
+}
+
+/**
+ * The files of a saved server: `children` with the browser's calls pointed at it and its banner's facts, or, where neod does
+ * not open them, why. The sidebar stays beside a refusal, so the own places and the other servers are one click away.
+ */
+function ServerFilesView({
+	id,
+	session,
+	sidebarSlot,
+	onOwnPlace,
+	onServer,
+	children,
+}: {
+	id: string;
+	session: string | undefined;
+	sidebarSlot: HTMLElement | null | undefined;
+	onOwnPlace: (path?: string) => void;
+	onServer: (id: string) => void;
+	children: (place: Extract<ServerPlace, { status: "ready" }>) => ReactNode;
+}) {
+	const place = useServerPlace(id, session);
+	const go = useGo();
+	const host = useAppHost();
+	const name =
+		place.status === "ready"
+			? place.server.name
+			: place.status === "refused"
+				? place.name
+				: undefined;
+	// Until the list says which server this is, the window does not carry a title that reads as the host's.
+	useScreen(
+		place.status === "ready"
+			? null
+			: { title: name ? filesTitle({ target: name }) : "Files" },
+	);
+	if (place.status === "loading") return null;
+	if (place.status === "refused")
+		return (
+			<>
+				<div className="fb-state">
+					<Empty
+						icon="alert-circle"
+						title={`Cannot open the files of ${name ?? "this server"}`}
+						text={place.reason}
+						actions={
+							<>
+								{place.subject ? (
+									<Button
+										size="sm"
+										variant="primary"
+										icon="server"
+										onClick={() =>
+											go(`/terminal/servers?server=${place.subject}`)
+										}
+									>
+										Server settings
+									</Button>
+								) : null}
+								<Button
+									size="sm"
+									icon="arrow-left"
+									onClick={() => onOwnPlace()}
+								>
+									Back to your files
+								</Button>
+							</>
+						}
+					/>
+				</div>
+				{host?.kind === "window" && sidebarSlot
+					? createPortal(
+							<>
+								<OwnPlacesNav onOpen={onOwnPlace} />
+								<ServersNav current={id} onOpen={onServer} />
+							</>,
+							sidebarSlot,
+						)
+					: null}
+			</>
+		);
+	return (
+		<FilesTargetProvider target={place.files}>
+			<ServerChanged place={place} />
+			{children(place)}
+		</FilesTargetProvider>
+	);
+}
+
+function ServerChanged({
+	place,
+}: {
+	place: Extract<ServerPlace, { status: "ready" }>;
+}) {
+	useServerChanged(place.server);
+	return null;
 }
 
 function FilesScreens({
@@ -81,6 +202,7 @@ function FilesScreens({
 	split,
 	target,
 	session,
+	server,
 }: FilesView) {
 	const router = useRouter();
 	const host = useAppHost();
@@ -128,8 +250,12 @@ function FilesScreens({
 	const [firstKey, setFirstKey] = useState(0);
 	// The foot of the window where the upload trays of a split's panes meet (null until it is on screen).
 	const [traySlot, setTraySlot] = useState<HTMLDivElement | null>(null);
-	// Leaving a machine's files for this server's (at `path`, or where its Files start) would drop unsaved text.
-	const [leaving, setLeaving] = useState<{ path?: string } | null>(null);
+	// Switching to another place (this server's files at `path`, or a saved server's) starts a fresh browser, which would drop
+	// unsaved text: where to, while the question is open.
+	const [leaving, setLeaving] = useState<Pick<
+		FilesView,
+		"path" | "server"
+	> | null>(null);
 	// "Share link": the file or folder a link is being made for.
 	const [sharing, setSharing] = useState<{
 		path: string;
@@ -149,6 +275,7 @@ function FilesScreens({
 		split,
 		target,
 		session,
+		server,
 	});
 	const [folder, setFolder] = useState(path);
 	const replace = useCallback(() => {
@@ -284,12 +411,19 @@ function FilesScreens({
 	if (!places && !started) setStarted(true);
 	// On the phone the title of the screen is where the person is: the folder or the file, not "Files" over and over (P-100).
 	const here = shown.current.file ?? folder ?? path;
+	// The address of a server's files holds its id, not its name: the server view names the window once the list is there.
+	const [serverName, setServerName] = useState<string>();
 	useScreen(
 		host?.kind === "phone"
 			? {
-					title: places || here === undefined ? "Files" : baseName(here) || "/",
+					title:
+						places || here === undefined
+							? (serverName ?? "Files")
+							: baseName(here) || "/",
 				}
-			: null,
+			: serverName
+				? { title: filesTitle({ path: here, target: serverName }) }
+				: null,
 	);
 	if (!settled) return null;
 
@@ -342,44 +476,70 @@ function FilesScreens({
 				</Button>
 			</Tip>
 		) : null;
-	// The host's files, opened from a terminal session this device controls: the toolbar offers the cd (a machine's files have it in the banner).
+	// The host's files, opened from a terminal session this device controls: the toolbar offers the cd (a machine's or a server's
+	// files have it in the banner).
 	const onOpenInTerminal =
-		target === undefined && session !== undefined && terminalCd
+		target === undefined &&
+		server === undefined &&
+		session !== undefined &&
+		terminalCd
 			? (folder: string) => {
 					terminalCd(folder);
 					go(`/terminal/${session}`);
 				}
 			: undefined;
-	const leave = (to?: string) =>
-		router.history.replace(filesAddress({ instance, path: to }));
-	// The ways out of a machine's files (the banner's button, one of this server's places in the sidebar) start the browser
-	// afresh, which would end an upload, so they wait for it; then they ask about unsaved text.
-	const back = (to?: string) => {
+	const leave = (to: Pick<FilesView, "path" | "server">) =>
+		router.history.replace(filesAddress({ instance, ...to }));
+	// The ways from one place to another (the banner's button, a place or a server in the sidebar) start the browser afresh,
+	// which would end an upload, so they wait for it; then they ask about unsaved text.
+	const switchTo = (to: Pick<FilesView, "path" | "server">) => {
 		if (uploading)
 			toast("An upload is still running. Wait until it is done.", {
 				kind: "info",
 			});
-		else if (dirty) setLeaving({ path: to });
+		else if (dirty) setLeaving(to);
 		else leave(to);
 	};
-	const openOwnPlace = target === undefined ? undefined : back;
+	const back = (to?: string) => switchTo({ path: to });
+	const openServer = (id: string) => switchTo({ server: id });
+	const openOwnPlace =
+		target === undefined && server === undefined ? undefined : back;
 	// The files with unsaved text, the first pane's first.
 	const unsaved = () =>
 		[dirtyIn.a ? shown.current.file : undefined, dirtyIn.b ? fileB : undefined]
 			.filter((name): name is string => name != null)
 			.map(baseName)
 			.join(" and ");
-	const screens = (address?: string) => {
-		const banner =
-			target !== undefined ? (
-				<MachineBanner
-					target={target}
-					address={address}
-					session={session}
-					path={folder ?? path ?? "/"}
-					onBack={() => back()}
-				/>
-			) : null;
+	const screens = (
+		address?: string,
+		saved?: Extract<ServerPlace, { status: "ready" }>,
+	) => {
+		const banner = saved ? (
+			<RemoteBanner
+				target={saved.server.name}
+				address={saved.server.address}
+				user={saved.server.user}
+				server={saved.server}
+				viewOnly={saved.files.readOnly === true}
+				problem={
+					saved.problem ??
+					(saved.viewOnly
+						? { line: saved.viewOnly, text: saved.viewOnly }
+						: undefined)
+				}
+				session={saved.files.sessionId}
+				path={folder ?? path ?? "/"}
+				onBack={() => back()}
+			/>
+		) : target !== undefined ? (
+			<MachineBanner
+				target={target}
+				address={address}
+				session={session}
+				path={folder ?? path ?? "/"}
+				onBack={() => back()}
+			/>
+		) : null;
 		return (
 			<>
 				{places ? (
@@ -391,12 +551,14 @@ function FilesScreens({
 									filesAddress({
 										instance,
 										target,
+										server,
 										session,
 										path: to,
 										split: shown.current.split,
 									}),
 								)
 							}
+							onServer={openServer}
 						/>
 					</>
 				) : null}
@@ -436,6 +598,8 @@ function FilesScreens({
 									onUploadingChange={setUploadingA}
 									sidebarSlot={sidebarFor("a")}
 									onOwnPlace={openOwnPlace}
+									onServer={openServer}
+									readOnly={saved?.viewOnly !== undefined}
 									onOpenInTerminal={onOpenInTerminal}
 									onShareLink={onShareLink}
 									barExtra={splitButton}
@@ -462,6 +626,8 @@ function FilesScreens({
 										onUploadingChange={setUploadingB}
 										sidebarSlot={sidebarFor("b")}
 										onOwnPlace={openOwnPlace}
+										onServer={openServer}
+										readOnly={saved?.viewOnly !== undefined}
 										onOpenInTerminal={onOpenInTerminal}
 										onShareLink={onShareLink}
 									/>
@@ -479,6 +645,7 @@ function FilesScreens({
 						name={sharing.name}
 						isFolder={sharing.isFolder}
 						session={target !== undefined ? session : undefined}
+						server={server}
 						onClose={() => setSharing(undefined)}
 					/>
 				) : null}
@@ -495,13 +662,30 @@ function FilesScreens({
 						onKeep={() => setLeaving(null)}
 						onDiscard={() => {
 							setLeaving(null);
-							leave(leaving.path);
+							leave(leaving);
 						}}
 					/>
 				) : null}
 			</>
 		);
 	};
+	if (server !== undefined)
+		return (
+			<ServerFilesView
+				id={server}
+				session={session}
+				sidebarSlot={sidebarSlot}
+				onOwnPlace={back}
+				onServer={openServer}
+			>
+				{(saved) => (
+					<>
+						<ServerTitle name={saved.server.name} onName={setServerName} />
+						{screens(undefined, saved)}
+					</>
+				)}
+			</ServerFilesView>
+		);
 	return target === undefined || session === undefined ? (
 		screens()
 	) : (

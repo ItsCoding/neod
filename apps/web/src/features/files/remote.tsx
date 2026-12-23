@@ -1,12 +1,21 @@
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useMemo } from "react";
+import { refusalMessage, type SshServerView } from "@neo/shared";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
+import { useAccess } from "@/features/access/useAccess";
 import { fetchMachines, machinesKey } from "@/features/machines/queries";
 import { useScreen } from "@/features/native/ScreenChrome";
+import { errorText } from "@/features/settings/format";
 import { deviceId } from "@/features/terminal/device";
 import { useSessionList } from "@/features/terminal/queries";
+import {
+	useNow,
+	useServers,
+	useServersFeature,
+} from "@/features/terminal/servers/queries";
+import { serverState } from "@/features/terminal/servers/server-state";
 import { useFeatures } from "@/lib/features";
 import { type FilesTarget, FilesTargetProvider } from "./target";
 
@@ -55,6 +64,7 @@ export function useRemoteTarget(
 		() =>
 			verified && session !== undefined
 				? {
+						kind: "machine",
 						sessionId: session,
 						device: deviceId(),
 						machine: target,
@@ -135,4 +145,123 @@ export function WithRemote({
 			{children(remote.address)}
 		</FilesTargetProvider>
 	);
+}
+
+/** What the view of a saved server's files knows about it. */
+export type ServerPlace =
+	/** The list of servers (or the sessions) is not there yet: nothing is asked of any server. */
+	| { status: "loading" }
+	/** Its files are not opened: `reason` says why, and `subject` is the server whose details settle it. */
+	| { status: "refused"; reason: string; name?: string; subject?: string }
+	| {
+			status: "ready";
+			/** The target that goes to the files calls. */
+			files: FilesTarget & { kind: "server" };
+			server: SshServerView;
+			/** Why nothing can be changed here from this network. */
+			viewOnly?: string;
+			/** What stands in the way since the files were opened. */
+			problem?: { line: string; text: string };
+	  };
+
+/**
+ * The saved server whose files are shown. It is named by its id and needs no terminal session; files opened from one of its
+ * terminals go through that session while it runs, so a device that only watches it cannot change them. A server neod does not
+ * sign in to (a refused password, a host key that is not the trusted one) is not opened, and nothing is asked of it.
+ *
+ * Once the files are open they stay open whatever the list or the sessions say next: the browser holds unsaved text and
+ * running uploads, which taking it away would drop. The server decides about every call anyway.
+ */
+export function useServerPlace(
+	id: string,
+	session: string | undefined,
+): ServerPlace {
+	const features = useFeatures();
+	const on = useServersFeature();
+	const list = useServers(on);
+	const sessions = useSessionList();
+	const access = useAccess();
+	const now = useNow();
+	const opened = useRef<SshServerView>(undefined);
+	const found = list.data?.find((s) => s.id === id);
+	const state = found && serverState(found, list.data ?? [], now);
+	// a session that has ended, or is another place's, is not gone through: the server is then named itself
+	const live = sessions.data?.find(
+		(s) => s.id === session && s.target === id && s.state !== "ended",
+	);
+	const controls = live?.controller?.device.id === deviceId();
+	const name = found?.name ?? opened.current?.name;
+	const files = useMemo<FilesTarget & { kind: "server" }>(
+		() => ({
+			kind: "server",
+			serverId: id,
+			name: name ?? "",
+			...(live?.id === undefined
+				? {}
+				: { sessionId: live.id, device: deviceId(), readOnly: !controls }),
+		}),
+		[id, name, live?.id, controls],
+	);
+	const asked =
+		session === undefined || sessions.data !== undefined || sessions.isError;
+	if (opened.current === undefined) {
+		if (features === undefined) return { status: "loading" };
+		if (!on)
+			return {
+				status: "refused",
+				reason: "Saved servers are not available here.",
+			};
+		if (list.data === undefined)
+			return list.isError
+				? { status: "refused", reason: errorText(list.error) }
+				: { status: "loading" };
+		if (!found || !state)
+			return { status: "refused", reason: "There is no such server" };
+		if (state.blocked)
+			return {
+				status: "refused",
+				name: found.name,
+				reason: state.text ?? state.line,
+				subject: state.subject,
+			};
+		if (!asked) return { status: "loading" };
+	}
+	const server = (found ?? opened.current) as SshServerView;
+	opened.current = server;
+	const problem = !found
+		? {
+				line: "This server was removed",
+				text: "This server is not saved any more.",
+			}
+		: state?.blocked
+			? { line: state.line, text: state.text ?? state.line }
+			: undefined;
+	return {
+		status: "ready",
+		files,
+		server,
+		problem,
+		viewOnly:
+			access?.levels?.shells === "view" && access.network
+				? refusalMessage("shells", access.network, "view")
+				: undefined,
+	};
+}
+
+/**
+ * The address or the account of a server was changed while its files are open: the home folder and the listings are asked
+ * again. The text open in the editor is left alone (its save compares the file before it writes).
+ */
+export function useServerChanged(server: SshServerView) {
+	const queryClient = useQueryClient();
+	const at = `${server.user}@${server.address}:${server.port}`;
+	const was = useRef(at);
+	useEffect(() => {
+		if (was.current === at) return;
+		was.current = at;
+		for (const what of ["home", "list"])
+			void queryClient.invalidateQueries({
+				queryKey: ["files", "server", server.id, what],
+			});
+	}, [at, server.id, queryClient]);
 }

@@ -47,7 +47,12 @@ import {
 	startDrag,
 } from "./drag";
 import { ExtractDialog } from "./ExtractDialog";
-import { type EntryCommand, entryActions } from "./entry-actions";
+import {
+	BASICS_ONLY,
+	type EntryCommand,
+	EVERYTHING,
+	entryActions,
+} from "./entry-actions";
 import { FileEditor } from "./FileEditor";
 import { type EntryAction, FileList, type RowDrag } from "./FileList";
 import { FilePreview } from "./FilePreview";
@@ -72,7 +77,7 @@ import {
 	type SortKey,
 	sortEntries,
 } from "./paths";
-import { MachinePlacesNav, PlacesNav } from "./places";
+import { OwnPlacesNav, PlacesNav, ServersNav } from "./places";
 import { isIOS, openInTab, previewSiblings } from "./preview";
 import {
 	type Checked,
@@ -83,7 +88,12 @@ import {
 	selectAll,
 	toggle,
 } from "./selection";
-import { useFilesTarget, WATCHING_MESSAGE } from "./target";
+import {
+	dragTargetOf,
+	nameOf,
+	useFilesTarget,
+	watchingMessage,
+} from "./target";
 import { UploadTray } from "./UploadTray";
 import { useOwnWidth } from "./use-own-width";
 import { useArchiveDownload, useDownload } from "./useDownload";
@@ -135,10 +145,13 @@ export interface FilesBrowserProps {
 	 */
 	placeSwitch?: boolean;
 	/**
-	 * For a machine's files in a window with a sidebar column: the column then lists this server's own places, with the
-	 * machine marked as the open one, and calls this when one of them is opened. Without it the column lists the machine's.
+	 * For a machine's or a saved server's files in a window with a sidebar column: the column then lists this server's own
+	 * places (with a machine marked as the open one), and calls this when one of them is opened. Without it the column lists
+	 * the target's.
 	 */
 	onOwnPlace?: (path: string) => void;
+	/** Adds the saved servers to the sidebar column, and calls this when another one is opened. */
+	onServer?: (id: string) => void;
 	/** Where the upload tray is drawn instead of the foot of the pane: the foot of the window, shared by the panes of a split. */
 	traySlot?: HTMLElement | null;
 	/**
@@ -223,6 +236,7 @@ export function FilesBrowser({
 	paneLabel,
 	placeSwitch = true,
 	onOwnPlace,
+	onServer,
 	traySlot,
 	root,
 	rootLabel,
@@ -235,7 +249,7 @@ export function FilesBrowser({
 	className,
 }: FilesBrowserProps) {
 	const api = useFilesApi();
-	const machine = useFilesTarget();
+	const target = useFilesTarget();
 	const host = useAppHost();
 	const wideFrame = useWideLayout();
 	const box = useRef<HTMLDivElement>(null);
@@ -253,8 +267,9 @@ export function FilesBrowser({
 	useEffect(() => {
 		if (layout.tree !== "sheet") setTreeOpen(false);
 	}, [layout.tree]);
-	// A session that only watches (a machine's terminal): changes are offered but refused. `frozen` hides them instead.
-	const readOnly = machine?.readOnly === true || frozen;
+	// A session that only watches (a machine's or a server's terminal): changes are offered but refused. `frozen` hides them
+	// instead.
+	const readOnly = target?.readOnly === true || frozen;
 	/** A path inside the root stays; any other goes to the root. */
 	const confine = useCallback(
 		(path: string) =>
@@ -264,7 +279,7 @@ export function FilesBrowser({
 	const toast = useToast();
 	const readOnlyText = frozen
 		? (readOnlyNote ?? FROZEN_MESSAGE)
-		: WATCHING_MESSAGE;
+		: watchingMessage(target);
 	const refuse = (what?: string) =>
 		toast(what ?? readOnlyText, { kind: "info" });
 	const queryClient = useQueryClient();
@@ -276,6 +291,10 @@ export function FilesBrowser({
 		staleTime: Number.POSITIVE_INFINITY,
 		retry: false,
 	});
+	// What cannot be done on this place is not offered. A saved server can do none of it, also before it has said so.
+	const capabilities =
+		home.data?.capabilities ??
+		(target?.kind === "server" ? BASICS_ONLY : EVERYTHING);
 	const start = root === undefined ? initialPath : confine(initialPath ?? root);
 	const [cwd, setCwd] = useState<string | undefined>(start);
 	const [navigated, setNavigated] = useState(false);
@@ -325,7 +344,8 @@ export function FilesBrowser({
 		maxBytes: home.data?.maxUploadBytes,
 		onSettled: (dir) => void refreshDir(dir),
 		onDone: (upload) => {
-			if (isZip(upload.name) && !readOnly) setZips((all) => [...all, upload]);
+			if (isZip(upload.name) && !readOnly && capabilities.extract)
+				setZips((all) => [...all, upload]);
 		},
 	});
 	const folders = useFolderUploads({
@@ -355,6 +375,8 @@ export function FilesBrowser({
 		if (
 			root !== undefined ||
 			!listing.isError ||
+			// no connection (a saved server, a machine): the folder is not gone, and the person stays where they are
+			neoCode(listing.error) === "UNAVAILABLE" ||
 			navigated ||
 			!home.data ||
 			current === home.data.home
@@ -558,6 +580,7 @@ export function FilesBrowser({
 			delete: () => act("delete", entry),
 		};
 		return entryActions(entry, {
+			capabilities,
 			frozen,
 			readOnly,
 			pinned: pinned(entry.name),
@@ -737,7 +760,8 @@ export function FilesBrowser({
 		const decision = decideDrop({
 			payload,
 			to,
-			toTarget: machine?.machine ?? "host",
+			toTarget: dragTargetOf(target),
+			canCopy: capabilities.copy,
 			altKey: event.altKey,
 			readOnly,
 			readOnlyMessage: readOnlyText,
@@ -796,8 +820,8 @@ export function FilesBrowser({
 			event.dataTransfer.setData(
 				MOVE_TYPE,
 				encodeMove({
-					target: machine?.machine ?? "host",
-					session: machine?.sessionId,
+					target: dragTargetOf(target),
+					session: target?.sessionId,
 					dir: current,
 					names,
 				}),
@@ -883,6 +907,7 @@ export function FilesBrowser({
 	const listError =
 		listing.isError &&
 		(root !== undefined ||
+			neoCode(listing.error) === "UNAVAILABLE" ||
 			navigated ||
 			!home.data ||
 			current === home.data.home)
@@ -930,13 +955,14 @@ export function FilesBrowser({
 			/>
 		);
 	} else if (current === undefined && home.isError) {
-		// The machine cannot be reached or cannot run the helper (no Node.js there, a stopped machine): the server says what to do.
+		// The machine or server cannot be reached, or the machine cannot run the helper (no Node.js there): the server says what
+		// to do.
 		content = (
 			<FolderState
 				state="error"
 				title={
-					machine
-						? `Cannot open the files of ${machine.machine}`
+					target
+						? `Cannot open the files of ${nameOf(target)}`
 						: "Cannot open the files"
 				}
 				text={errorText(home.error)}
@@ -1036,6 +1062,15 @@ export function FilesBrowser({
 						entries are shown.
 					</p>
 				) : null}
+				{listing.data?.skipped ? (
+					<p className="fb-note">
+						{listing.data.skipped.toLocaleString()}{" "}
+						{listing.data.skipped === 1
+							? "item has a name"
+							: "items have names"}{" "}
+						that cannot be shown here.
+					</p>
+				) : null}
 			</div>
 		);
 	}
@@ -1089,6 +1124,8 @@ export function FilesBrowser({
 					folders={tickedFolders}
 					readOnly={readOnly}
 					changes={!frozen}
+					zip={capabilities.zip}
+					copy={capabilities.copy}
 					onDownload={downloadTicked}
 					onMove={() => askBulk("Move")}
 					onCopy={() => askBulk("Copy")}
@@ -1168,14 +1205,32 @@ export function FilesBrowser({
 			{sidebarSlot
 				? createPortal(
 						<>
-							{machine && onOwnPlace ? (
-								<MachinePlacesNav
-									machine={machine.machine}
-									onMachine={() => home.data && go(home.data.home)}
+							{target && onOwnPlace ? (
+								<OwnPlacesNav
+									open={
+										target.kind === "machine"
+											? {
+													label: target.machine,
+													onOpen: () => home.data && go(home.data.home),
+												}
+											: undefined
+									}
 									onOpen={onOwnPlace}
 								/>
 							) : places.length > 1 && root === undefined ? (
 								<PlacesNav places={places} current={current} onOpen={go} />
+							) : null}
+							{onServer && root === undefined ? (
+								<ServersNav
+									current={
+										target?.kind === "server" ? target.serverId : undefined
+									}
+									onOpen={(id) => {
+										if (target?.kind === "server" && target.serverId === id) {
+											if (home.data) go(home.data.home);
+										} else onServer(id);
+									}}
+								/>
 							) : null}
 							<div className="nx-nav fb-folders">
 								<div className="nv-sec">
@@ -1282,6 +1337,7 @@ export function FilesBrowser({
 					path={joinPath(current, dialog.entry.name)}
 					entry={dialog.entry}
 					api={api}
+					folderSize={capabilities.folderSize}
 					onClose={() => setDialog(null)}
 				/>
 			) : null}

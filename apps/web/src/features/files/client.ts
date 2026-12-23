@@ -2,27 +2,23 @@ import type { FileExtractInput, FileSaveInput } from "@neo/shared";
 import { useMemo } from "react";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { trpcClient } from "@/lib/trpc";
-import { useFilesTarget, whereOf } from "./target";
+import { scopeOf, useFilesTarget, whereOf } from "./target";
 
 export const homeKey = ["files", "home"] as const;
 export const listKey = (path: string) => ["files", "list", path] as const;
 
-/** Cache keys of one machine's files: apart from the host's and from every other machine's. */
-const scopedHomeKey = (machine: string) =>
-	["files", "machine", machine, "home"] as const;
-const scopedListKey = (machine: string, path: string) =>
-	["files", "machine", machine, "list", path] as const;
-
 /**
  * The calls of the file browser. Each one runs again after a sign-in when the server asks for one
- * (the confirm dialog opens), like creating a terminal session does. Beside a terminal session on a machine they carry
- * the session id (and this device's id), which is how the server knows to go to that machine.
+ * (the confirm dialog opens), like creating a terminal session does. For a machine or a saved server they carry what names
+ * it (`whereOf`), and their cache keys are its own (`scopeOf`).
  */
 export function useFilesApi() {
 	const retry = useRetryAfterConfirm();
 	const target = useFilesTarget();
 	return useMemo(() => {
 		const where = whereOf(target);
+		/** A cache key of this place: `["files", "list", path]` for the host, its scope in between for any other. */
+		const key = (...parts: string[]) => ["files", ...scopeOf(target), ...parts];
 		return {
 			home: () =>
 				retry(() =>
@@ -63,11 +59,13 @@ export function useFilesApi() {
 			/** Unpacks a `.zip` of the host (`onConflict: "ask"` writes nothing and lists the names that already exist). */
 			extract: (input: Omit<FileExtractInput, "session" | "device">) =>
 				retry(() => trpcClient.files.extract.mutate({ ...input, ...where })),
-			/** The query key of the home answer / of a folder's listing: scoped to the machine, if any. */
-			homeKey: target ? scopedHomeKey(target.machine) : homeKey,
-			listKey: (path: string) =>
-				target ? scopedListKey(target.machine, path) : listKey(path),
-			/** The fields a download or upload request adds for a machine's session. */
+			key,
+			/** The query key of the home answer / of a folder's listing. */
+			homeKey: key("home"),
+			listKey: (path: string) => key("list", path),
+			/** What the owner calls the saved server these are on; undefined elsewhere. */
+			serverName: target?.kind === "server" ? target.name : undefined,
+			/** The fields a download or upload request adds for a machine or a server. */
 			where,
 			retry,
 		};

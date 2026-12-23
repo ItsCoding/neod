@@ -1,21 +1,29 @@
-import { type FileEntry, previewKindOf } from "@neo/shared";
+import {
+	type FileEntry,
+	type FilesCapabilities,
+	previewKindOf,
+} from "@neo/shared";
 import type { IconName } from "@/components/icons";
 import { isFolder, isRegular, isZip } from "./paths";
 
-/** What the place the files are on can do beyond the basics. */
-export interface Capabilities {
-	/** A folder can be downloaded as a zip. */
-	zip: boolean;
-	/** A zip can be extracted there. */
-	extract: boolean;
-	/** Items can be copied there. */
-	copy: boolean;
-}
+/** What the place the files are on can do beyond the basics (`files.home` says it). */
+export type Capabilities = FilesCapabilities;
 
 export const EVERYTHING: Capabilities = {
 	zip: true,
 	extract: true,
 	copy: true,
+	search: true,
+	folderSize: true,
+};
+
+/** A saved server's, until it has said: what is not known to work there is not offered. */
+export const BASICS_ONLY: Capabilities = {
+	zip: false,
+	extract: false,
+	copy: false,
+	search: false,
+	folderSize: false,
 };
 
 export interface EntryContext {
@@ -123,7 +131,8 @@ export function entryActions(
 	});
 	rows.push({ command: "copyPath", label: "Copy path", icon: "copy" });
 	// A copy is read, not changed, so it is offered whenever the browser is not frozen (`frozen` returned above).
-	if (shareLink && plain)
+	// A folder is shared as its zip, so only where one can be made.
+	if (shareLink && plain && (entry.type === "file" || capabilities.zip))
 		rows.push({ command: "shareLink", label: "Share link", icon: "link" });
 	if (openInTerminal && isFolder(entry))
 		rows.push({

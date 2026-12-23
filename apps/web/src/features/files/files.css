@@ -803,6 +803,18 @@
 .fb-tree-side {
 	min-width: 0;
 }
+/* the heading of the saved servers under the places of the app's root screen */
+.fb-places-head {
+	margin: 18px 0 8px;
+	color: var(--fg-3);
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+}
+.fb-place-row > .fb-place-text {
+	flex: 1;
+}
 
 /* the phone's (and a narrow window's) root: the places as a list, the path of each under its name */
 .fb-places-list {

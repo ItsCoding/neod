@@ -52,6 +52,7 @@ vi.mock("./upload", async (importOriginal) => ({
 const SESSION = "abcde12345";
 const DEVICE = "3f2c1b7e-8a4d-4c0e-9b1a-0d5e6f7a8b9c";
 const VM: FilesTarget = {
+	kind: "machine",
 	sessionId: SESSION,
 	device: DEVICE,
 	machine: "vm-web",

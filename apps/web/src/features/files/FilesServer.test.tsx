@@ -1,0 +1,659 @@
+import {
+	passwordRefusalText,
+	type SshServerView,
+	type TerminalSession,
+} from "@neo/shared";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { deviceId } from "@/features/terminal/device";
+import { sessionsKey } from "@/features/terminal/queries";
+import { server } from "@/features/terminal/servers/fixtures.test.support";
+import { serversKey } from "@/features/terminal/servers/queries";
+import { trpcError } from "@/test/errors";
+import { renderNative } from "@/test/render-native";
+import { createFakeFs, HOME } from "./test-fixtures";
+
+/**
+ * The files of a saved ssh server: the same browser as for the host and a machine, with the server as its target. What this
+ * covers is the app around it: how a server is listed and opened, what it cannot do, and that nothing of it is ever mixed
+ * with the host's or a machine's.
+ */
+
+const SESSION = "k3j2h1a9b0";
+const SRV = "srv-00000001";
+const ROOT = "/home/user";
+const host = createFakeFs();
+const remote = createFakeFs();
+
+const api = vi.hoisted(() => ({
+	home: vi.fn(),
+	list: vi.fn(),
+	stat: vi.fn(),
+	info: vi.fn(),
+	count: vi.fn(),
+	read: vi.fn(),
+	save: vi.fn(),
+	rename: vi.fn(),
+	copy: vi.fn(),
+	servers: vi.fn(),
+	sessions: vi.fn(),
+	share: vi.fn(),
+	dropSettings: vi.fn(),
+	send: vi.fn(),
+}));
+
+vi.mock("./upload", async (importOriginal) => ({
+	...(await importOriginal<typeof import("./upload")>()),
+	sendUpload: api.send,
+}));
+
+vi.mock("@/lib/trpc", () => ({
+	trpcClient: {
+		auth: { confirm: { mutate: vi.fn() } },
+		totp: { status: { query: vi.fn() } },
+		terminal: {
+			sessions: {
+				list: { query: api.sessions },
+				watch: { subscribe: () => ({ unsubscribe: vi.fn() }) },
+			},
+		},
+		sshServers: { list: { query: api.servers } },
+		drop: {
+			settings: { get: { query: api.dropSettings } },
+			links: { shareFromFiles: { mutate: api.share } },
+		},
+		files: {
+			home: { query: api.home },
+			list: { query: api.list },
+			stat: { query: api.stat },
+			info: { query: api.info },
+			count: { query: api.count },
+			read: { query: api.read },
+			save: { mutate: api.save },
+			rename: { mutate: api.rename },
+			copy: { mutate: api.copy },
+		},
+	},
+}));
+
+const FEATURES = ["home", "terminal", "terminal.servers", "settings"] as const;
+
+const WEB = server();
+const NAS = server({
+	id: "srv-00000002",
+	name: "nas-01",
+	address: "192.168.1.53",
+	colour: "amber",
+	signIn: { kind: "password", savedAt: 1 },
+	refused: { at: 1, reason: "password", by: "dest" },
+});
+const DB = server({
+	id: "srv-00000003",
+	name: "db-01",
+	address: "192.168.1.99",
+	colour: "red",
+	last: {
+		at: Date.now() - 60_000,
+		ok: false,
+		text: "db-01 cannot be reached: connection refused.",
+	},
+});
+
+const NOTHING = {
+	zip: false,
+	extract: false,
+	copy: false,
+	search: false,
+	folderSize: false,
+};
+const ALL = {
+	zip: true,
+	extract: true,
+	copy: true,
+	search: true,
+	folderSize: true,
+};
+
+type Where = { server?: string; session?: string };
+const onServer = (where?: Where) => !!(where?.server || where?.session);
+
+const session = (controller: boolean): TerminalSession => ({
+	id: SESSION,
+	name: "web-02",
+	target: SRV,
+	user: "user",
+	cwd: ROOT,
+	createdAt: 1,
+	lastActivityAt: 1,
+	paneCommand: null,
+	scrollbackLines: 5000,
+	state: "running",
+	controller: {
+		device: {
+			id: controller ? deviceId() : "3f2c1b7e-8a4d-4c0e-9b1a-0d5e6f7a8b9c",
+			label: "Desktop",
+			kind: "desktop",
+		},
+		attachedAt: 1,
+		lastSeenAt: 1,
+	},
+	mirrors: [],
+});
+
+beforeEach(() => {
+	vi.clearAllMocks();
+	localStorage.clear();
+	host.seed();
+	remote.seed();
+	remote.nodes.set(`${ROOT}/deploy.sh`, {
+		type: "file",
+		content: "echo server\n",
+	});
+	remote.nodes.set(`${ROOT}/app`, { type: "dir" });
+	remote.nodes.set(`${ROOT}/release.zip`, { type: "file", content: "PK" });
+	api.home.mockImplementation(async (where?: Where) =>
+		onServer(where)
+			? {
+					home: ROOT,
+					user: "user",
+					maxUploadBytes: 1_000_000,
+					machine: "web-02",
+					capabilities: NOTHING,
+					places: [
+						{
+							id: "home",
+							label: "Home",
+							path: ROOT,
+							available: true,
+							as: "login",
+						},
+						{
+							id: "host",
+							label: "web-02 (/)",
+							path: "/",
+							available: true,
+							as: "login",
+						},
+					],
+				}
+			: { ...host.home(), capabilities: ALL },
+	);
+	const fsOf = (where: Where) => (onServer(where) ? remote : host);
+	api.list.mockImplementation((input: { path: string } & Where) =>
+		fsOf(input).calls.list(input),
+	);
+	api.stat.mockImplementation((input: { path: string } & Where) =>
+		fsOf(input).calls.stat(input),
+	);
+	api.info.mockImplementation(async (input: { path: string } & Where) => ({
+		...(await fsOf(input).calls.stat(input)),
+		uid: 1000,
+		gid: 1000,
+		owner: null,
+		group: null,
+	}));
+	api.read.mockImplementation(async (input: { path: string } & Where) => {
+		const node = fsOf(input).nodes.get(input.path);
+		const content = node?.type === "file" ? node.content : "";
+		return {
+			kind: "text",
+			content,
+			token: "1:8",
+			size: content.length,
+			mtime: 1,
+			mode: 0o644,
+		};
+	});
+	api.servers.mockResolvedValue([WEB, NAS, DB] satisfies SshServerView[]);
+	api.sessions.mockResolvedValue([session(true)]);
+	api.dropSettings.mockResolvedValue({
+		publicHostname: "drop.example.com",
+		defaultExpiryDays: 7,
+	});
+});
+
+const frameOf = () =>
+	waitFor(() => {
+		const frame = document.querySelector<HTMLElement>(
+			'[data-app-frame="files"]',
+		);
+		if (!frame) throw new Error("no Files frame yet");
+		return frame;
+	});
+
+const serverHref = (path = ROOT, extra = "") =>
+	`/files?server=${SRV}&path=${encodeURIComponent(path)}${extra}`;
+
+const open = async (href: string, device: "desktop" | "phone" = "desktop") => {
+	const view = renderNative(href, { device, features: FEATURES });
+	return { ...view, frame: await frameOf() };
+};
+
+const openServer = async (href = serverHref()) => {
+	const view = await open(href);
+	await within(view.frame).findByRole("row", { name: "deploy.sh" });
+	return view;
+};
+
+const nav = (frame: HTMLElement, name: string) =>
+	within(frame).findByRole("navigation", { name });
+
+const banner = (frame: HTMLElement) =>
+	within(frame).findByRole("region", { name: "Remote files" });
+
+/** The calls a mock got that are about a saved server. */
+const serverCalls = (mock: typeof api.list) =>
+	mock.mock.calls.filter(([input]) => onServer(input as Where));
+
+const type = async (
+	frame: HTMLElement,
+	user: ReturnType<typeof userEvent.setup>,
+	file: string,
+	text: string,
+) => {
+	await user.dblClick(within(frame).getByRole("row", { name: file }));
+	const box = await within(frame).findByLabelText(`Contents of ${file}`);
+	await user.type(box, text);
+	return box;
+};
+
+describe("the Servers group", () => {
+	it("is a group of its own between the places and the folders, each server with its colour", async () => {
+		const { frame } = await open("/files");
+		const servers = await nav(frame, "Servers");
+		const buttons = within(servers).getAllByRole("button");
+		expect(buttons.map((b) => b.textContent?.split(" ")[0])).toEqual([
+			"web-02",
+			"nas-01",
+			"db-01",
+		]);
+		expect(buttons[0]?.querySelector('.bx-dot[data-c="blue"]')).toBeTruthy();
+		// a server that cannot be used says so; one that answers says nothing
+		expect(buttons[0]?.textContent).toBe("web-02");
+		expect(buttons[2]?.textContent).toContain("Not reachable");
+		expect(buttons[1]?.textContent).toContain("Saved password refused");
+		const places = await nav(frame, "Places");
+		const folders = within(frame).getByRole("navigation", {
+			name: "Folder tree",
+		});
+		expect(places.compareDocumentPosition(servers)).toBe(
+			Node.DOCUMENT_POSITION_FOLLOWING,
+		);
+		expect(servers.compareDocumentPosition(folders)).toBe(
+			Node.DOCUMENT_POSITION_FOLLOWING,
+		);
+		expect(
+			within(places)
+				.getByRole("button", { name: "Home" })
+				.getAttribute("aria-current"),
+		).toBe("true");
+	});
+
+	it("is not there when no server is saved, and nothing asks when the feature is off", async () => {
+		api.servers.mockResolvedValue([]);
+		const { frame } = await open("/files");
+		await within(frame).findByRole("row", { name: "docs" });
+		await waitFor(() => expect(api.servers).toHaveBeenCalled());
+		expect(
+			within(frame).queryByRole("navigation", { name: "Servers" }),
+		).toBeNull();
+	});
+
+	it("is on the phone's list of places too", async () => {
+		const user = userEvent.setup();
+		const { frame } = await open("/files", "phone");
+		const list = await within(frame).findByRole("list", { name: "Servers" });
+		await user.click(within(list).getByRole("link", { name: /web-02/ }));
+		const places = await within(frame).findByRole("list", { name: "Places" });
+		expect(
+			await within(places).findByRole("link", { name: /web-02 \(\/\)/ }),
+		).toBeTruthy();
+		expect((await banner(frame)).textContent).toContain(
+			"user@192.168.1.50 · over SFTP",
+		);
+	});
+});
+
+describe("a server's files", () => {
+	it("opens from the sidebar in the same browser: the calls name the server, the banner says which", async () => {
+		const user = userEvent.setup();
+		const { frame } = await open("/files");
+		await user.click(
+			within(await nav(frame, "Servers")).getByRole("button", {
+				name: "web-02",
+			}),
+		);
+		expect(
+			await within(frame).findByRole("row", { name: "deploy.sh" }),
+		).toBeTruthy();
+		expect(api.list).toHaveBeenCalledWith({ path: ROOT, server: SRV });
+		const strip = await banner(frame);
+		expect(strip.textContent).toContain("web-02");
+		expect(strip.textContent).toContain("user@192.168.1.50 · over SFTP");
+		expect(strip.querySelector('.bx-dot[data-c="blue"]')).toBeTruthy();
+		// opened from the sidebar: there is no terminal to go to
+		expect(
+			within(strip)
+				.getAllByRole("button")
+				.map((b) => b.textContent),
+		).toEqual(["Back to your files"]);
+		// the own places stay, only the server's row is marked
+		const places = await nav(frame, "Places");
+		await within(places).findByRole("button", { name: "Shares" });
+		expect(within(places).queryByRole("button", { current: true })).toBeNull();
+		expect(
+			within(await nav(frame, "Servers"))
+				.getByRole("button", { name: "web-02" })
+				.getAttribute("aria-current"),
+		).toBe("true");
+	});
+
+	it("opens from a terminal session through that session, and offers to change its folder", async () => {
+		const { frame } = await openServer(serverHref(ROOT, `&session=${SESSION}`));
+		expect(api.list).toHaveBeenCalledWith({
+			path: ROOT,
+			session: SESSION,
+			device: deviceId(),
+		});
+		expect(serverCalls(api.list).every(([i]) => !("server" in i))).toBe(true);
+		expect(within(frame).queryByText(/View only/)).toBeNull();
+	});
+
+	it("only looks while another device controls the session", async () => {
+		api.sessions.mockResolvedValue([session(false)]);
+		const { frame } = await openServer(serverHref(ROOT, `&session=${SESSION}`));
+		expect((await banner(frame)).textContent).toContain(
+			"View only: take the session over to change files",
+		);
+		expect(
+			within(frame)
+				.getByRole("button", { name: "Upload" })
+				.getAttribute("aria-disabled"),
+		).toBe("true");
+	});
+
+	it("keeps the folder and the unsaved text when the session it came from ends", async () => {
+		const user = userEvent.setup();
+		const view = await openServer(serverHref(ROOT, `&session=${SESSION}`));
+		const box = await type(view.frame, user, "deploy.sh", "x");
+		act(() => view.queryClient.setQueryData(sessionsKey, []));
+		expect(box.isConnected).toBe(true);
+		expect((box as HTMLTextAreaElement).value).toContain("x");
+		api.save.mockResolvedValue({
+			status: "saved",
+			token: "2:9",
+			size: 13,
+			atomic: true,
+		});
+		await user.click(within(view.frame).getByRole("button", { name: "Save" }));
+		await waitFor(() =>
+			expect(api.save).toHaveBeenCalledWith(
+				expect.objectContaining({ server: SRV }),
+			),
+		);
+		expect(api.save.mock.calls[0]?.[0]).not.toHaveProperty("session");
+	});
+
+	it("shows why a server that neod does not sign in to cannot be opened, and asks it for nothing", async () => {
+		const { frame } = await open(`/files?server=${NAS.id}`);
+		expect(
+			await within(frame).findByText(
+				passwordRefusalText("password", "nas-01", "user"),
+			),
+		).toBeTruthy();
+		expect(
+			within(frame).getByText("Cannot open the files of nas-01"),
+		).toBeTruthy();
+		expect(serverCalls(api.home)).toEqual([]);
+		expect(serverCalls(api.list)).toEqual([]);
+		// the sidebar stays: the own places and the other servers are one click away
+		await within(await nav(frame, "Places")).findByRole("button", {
+			name: "Shares",
+		});
+		await nav(frame, "Servers");
+	});
+
+	it("keeps the unsaved text when the server stops signing in while the files are open", async () => {
+		const user = userEvent.setup();
+		const view = await openServer();
+		const box = await type(view.frame, user, "deploy.sh", "x");
+		act(() =>
+			view.queryClient.setQueryData(serversKey, [
+				{ ...WEB, refused: { at: 2, reason: "password", by: "dest" } },
+			]),
+		);
+		expect(box.isConnected).toBe(true);
+		expect(
+			await within(view.frame).findByText(/Saved password refused/),
+		).toBeTruthy();
+		act(() => view.queryClient.setQueryData(serversKey, []));
+		expect(box.isConnected).toBe(true);
+		expect((box as HTMLTextAreaElement).value).toContain("x");
+	});
+
+	it("says that there is no such server for an id that is not saved", async () => {
+		const { frame } = await open("/files?server=srv-0000ffff");
+		expect(
+			await within(frame).findByText("There is no such server"),
+		).toBeTruthy();
+		expect(serverCalls(api.home)).toEqual([]);
+	});
+
+	it("names the server where the editor says where the file is, and keeps the text of a reload that fails", async () => {
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		const box = await type(frame, user, "deploy.sh", "x");
+		api.save.mockResolvedValue({
+			status: "conflict",
+			reason: "modified",
+			token: "3:1",
+		});
+		await user.click(within(frame).getByRole("button", { name: "Save" }));
+		expect(
+			await within(frame).findByText("This file changed on web-02"),
+		).toBeTruthy();
+		api.read.mockRejectedValue(
+			trpcError("The connection to web-02 is closed", "UNAVAILABLE"),
+		);
+		await user.click(within(frame).getByRole("button", { name: "Reload" }));
+		expect(
+			await within(frame).findByText("The connection to web-02 is closed"),
+		).toBeTruthy();
+		expect(box.isConnected).toBe(true);
+		expect((box as HTMLTextAreaElement).value).toContain("x");
+	});
+
+	it("does not jump to Home when a folder cannot be read because the connection dropped", async () => {
+		const { frame, queryClient } = await open(serverHref(`${ROOT}/docs`));
+		await within(frame).findByRole("row", { name: "a.txt" });
+		api.list.mockRejectedValue(
+			trpcError("The connection to web-02 is closed", "UNAVAILABLE"),
+		);
+		await act(() => queryClient.refetchQueries({ queryKey: ["files"] }));
+		expect(
+			await within(frame).findByText("Cannot show this folder"),
+		).toBeTruthy();
+		expect(within(frame).queryByText(/Showing your home folder/)).toBeNull();
+	});
+});
+
+describe("what a server cannot do is not offered", () => {
+	const items = () =>
+		screen.getAllByRole("menuitem").map((i) => i.textContent?.trim());
+
+	it("in the menu of a row: no zip, no copy, no extract, no link for a folder", async () => {
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		await user.click(
+			within(frame).getByRole("button", { name: "Actions for app" }),
+		);
+		expect(items()).toEqual([
+			"Open",
+			"Info",
+			"Move to…",
+			"RenameF2",
+			"Copy path",
+			"DeleteDel",
+		]);
+		await user.keyboard("{Escape}");
+		await user.click(
+			within(frame).getByRole("button", { name: "Actions for release.zip" }),
+		);
+		expect(items()).not.toContain("Extract…");
+		expect(items()).toContain("Share link");
+	});
+
+	it("in the bar of ticked items: no copy and no zip", async () => {
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		await user.click(
+			within(frame).getByRole("checkbox", { name: "Select app" }),
+		);
+		await user.click(
+			within(frame).getByRole("checkbox", { name: "Select deploy.sh" }),
+		);
+		const bar = within(frame).getByRole("toolbar", { name: "Selected items" });
+		expect(within(bar).queryByRole("button", { name: /Download/ })).toBeNull();
+		expect(within(bar).queryByRole("button", { name: /Copy/ })).toBeNull();
+		expect(within(bar).getByRole("button", { name: /Move/ })).toBeTruthy();
+		await user.click(
+			within(frame).getByRole("checkbox", { name: "Select app" }),
+		);
+		expect(within(bar).getByRole("button", { name: "Download" })).toBeTruthy();
+	});
+
+	it("in Info: a folder has no size, and none is counted", async () => {
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		await user.click(
+			within(frame).getByRole("button", { name: "Actions for app" }),
+		);
+		await user.click(screen.getByRole("menuitem", { name: "Info" }));
+		const dialog = await screen.findByRole("dialog", { name: "Info" });
+		await within(dialog).findByText("Permissions");
+		expect(within(dialog).queryByText("Size")).toBeNull();
+		expect(api.count).not.toHaveBeenCalled();
+	});
+
+	it("after an upload: a zip is not asked to be extracted", async () => {
+		api.send.mockResolvedValue(undefined);
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		await user.upload(
+			within(frame).getByTestId("fb-picker"),
+			new File(["PK"], "new.zip"),
+		);
+		await waitFor(() => expect(api.send).toHaveBeenCalled());
+		expect(api.send.mock.calls[0]?.[0].where).toEqual({ server: SRV });
+		await within(frame).findByRole("region", { name: "Uploads" });
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("a download and a share link name the server", async () => {
+		const hrefs: string[] = [];
+		const click = vi
+			.spyOn(HTMLAnchorElement.prototype, "click")
+			.mockImplementation(function (this: HTMLAnchorElement) {
+				hrefs.push(this.getAttribute("href") ?? "");
+			});
+		api.share.mockReturnValue(new Promise(() => {}));
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		await user.click(
+			within(frame).getByRole("button", { name: "Actions for deploy.sh" }),
+		);
+		await user.click(screen.getByRole("menuitem", { name: "Download" }));
+		await waitFor(() =>
+			expect(hrefs).toContain(
+				`/api/files/download?path=%2Fhome%2Fuser%2Fdeploy.sh&server=${SRV}`,
+			),
+		);
+		click.mockRestore();
+		await user.click(
+			within(frame).getByRole("button", { name: "Actions for deploy.sh" }),
+		);
+		await user.click(screen.getByRole("menuitem", { name: "Share link" }));
+		const dialog = await screen.findByRole("dialog", { name: "Share link" });
+		await user.click(within(dialog).getByRole("button", { name: "Make link" }));
+		await waitFor(() =>
+			expect(api.share).toHaveBeenCalledWith(
+				expect.objectContaining({
+					path: `${ROOT}/deploy.sh`,
+					server: SRV,
+				}),
+			),
+		);
+	});
+});
+
+describe("switching to another place", () => {
+	it("asks first over unsaved text on the host, and only then opens the server", async () => {
+		const user = userEvent.setup();
+		const { frame } = await open("/files");
+		await within(frame).findByRole("row", { name: "notes.txt" });
+		const box = await type(frame, user, "notes.txt", "x");
+		const row = () =>
+			within(
+				within(frame).getByRole("navigation", { name: "Servers" }),
+			).getByRole("button", { name: "web-02" });
+		await nav(frame, "Servers");
+		await user.click(row());
+		await user.click(await screen.findByRole("button", { name: /Keep/ }));
+		expect(box.isConnected).toBe(true);
+		await user.click(row());
+		await user.click(
+			await screen.findByRole("button", { name: "Discard changes" }),
+		);
+		expect(
+			await within(frame).findByRole("row", { name: "deploy.sh" }),
+		).toBeTruthy();
+	});
+
+	it("does not leave a server while an upload runs", async () => {
+		api.send.mockReturnValue(new Promise(() => {}));
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		await user.upload(
+			within(frame).getByTestId("fb-picker"),
+			new File(["x"], "big.iso"),
+		);
+		await within(frame).findByRole("region", { name: "Uploads" });
+		await user.click(
+			within(await nav(frame, "Servers")).getByRole("button", {
+				name: /db-01/,
+			}),
+		);
+		expect(
+			await screen.findByText(
+				"An upload is still running. Wait until it is done.",
+			),
+		).toBeTruthy();
+		expect((await banner(frame)).textContent).toContain("web-02");
+	});
+});
+
+describe("a machine and a server of the same name", () => {
+	it("do not share a listing, a file's text or a cache entry with the host", async () => {
+		const { queryClient, frame } = await openServer();
+		const user = userEvent.setup();
+		await type(frame, user, "deploy.sh", "x");
+		const keys = queryClient
+			.getQueryCache()
+			.findAll({ queryKey: ["files"] })
+			.map((q) => JSON.stringify(q.queryKey));
+		expect(keys).toContain(
+			JSON.stringify(["files", "server", SRV, "list", ROOT]),
+		);
+		expect(keys).toContain(
+			JSON.stringify(["files", "server", SRV, "read", `${ROOT}/deploy.sh`]),
+		);
+		// nothing of the server sits where the host's or a machine's answers are kept
+		expect(keys).not.toContain(JSON.stringify(["files", "list", ROOT]));
+		expect(keys).not.toContain(
+			JSON.stringify(["files", "read", `${ROOT}/deploy.sh`]),
+		);
+		expect(keys.some((k) => k.startsWith('["files","machine"'))).toBe(false);
+		expect(HOME).toBe(ROOT);
+	});
+});

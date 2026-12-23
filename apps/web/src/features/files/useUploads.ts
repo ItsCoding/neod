@@ -153,7 +153,7 @@ export function useUploads(options: {
 					return {
 						...item,
 						state: "error",
-						error: "That name cannot be used on the host",
+						error: `That name cannot be used on ${api.serverName ?? "the host"}`,
 					};
 				}
 				if (options.maxBytes !== undefined && file.size > options.maxBytes) {
@@ -167,7 +167,7 @@ export function useUploads(options: {
 			});
 			setItems((all) => [...all, ...fresh]);
 		},
-		[options.maxBytes],
+		[options.maxBytes, api.serverName],
 	);
 
 	const restart = useCallback(

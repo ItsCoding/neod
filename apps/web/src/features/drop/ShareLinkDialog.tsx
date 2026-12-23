@@ -32,6 +32,8 @@ export interface ShareLinkDialogProps {
 	isFolder: boolean;
 	/** The terminal session whose machine the files are on; without it the host's. */
 	session?: string;
+	/** The saved server the files are on. */
+	server?: string;
 	onClose: () => void;
 }
 
@@ -44,6 +46,7 @@ export function ShareLinkDialog({
 	name,
 	isFolder,
 	session,
+	server,
 	onClose,
 }: ShareLinkDialogProps) {
 	const settings = useDropSettings();
@@ -110,6 +113,7 @@ export function ShareLinkDialog({
 				trpcClient.drop.links.shareFromFiles.mutate({
 					path,
 					...(session ? { session } : {}),
+					...(server ? { server } : {}),
 					...checked.options,
 				}),
 			);
