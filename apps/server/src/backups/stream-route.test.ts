@@ -1,0 +1,339 @@
+import type { BoxId } from "@neo/shared";
+import { NeoError } from "@neo/shared";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { startTestHost, type TestHost } from "../agent/test-rig.js";
+import { permissiveGuard } from "../machines/guard.js";
+import { finished, makeRig, type Rig } from "./test-rig.js";
+
+// Which route a VM backup into the repository takes, the room it asks for, and what happens to the layers a backup left behind.
+
+const WIN = "win11-desktop";
+const HAOS = "haos";
+const GIB = 2 ** 30;
+const nvramState = Buffer.from("NVRAM-VARS").toString("base64");
+
+let rig: Rig;
+afterEach(() => {
+	vi.restoreAllMocks();
+	vi.useRealTimers();
+	rig.dispose();
+});
+
+async function setup(opts: Parameters<typeof makeRig>[0] = {}) {
+	rig = await makeRig({ restic: true, ...opts });
+	for (const name of [WIN, HAOS]) {
+		const detail = await rig.vm.get(name);
+		rig.helper.setFirmware(detail?.id ?? "", { nvram: nvramState, tpm: [] });
+	}
+	// the seeded win11 has a snapshot of its own, which keeps a machine on the copy route
+	for (const s of await rig.vm.snapshots(WIN))
+		await rig.vm.deleteSnapshot(WIN, s.name);
+	await rig.machines.refresh();
+}
+
+/** The params of the backup jobs started from here on. */
+function jobParams() {
+	const seen: Record<string, unknown>[] = [];
+	const start = rig.jobs.start.bind(rig.jobs);
+	vi.spyOn(rig.jobs, "start").mockImplementation(
+		async (kind, params, ...rest) => {
+			if (kind === "vm.backup") seen.push(params as Record<string, unknown>);
+			return start(kind, params as never, ...(rest as []));
+		},
+	);
+	return seen;
+}
+
+async function backup(name: string) {
+	const started = await rig.backups.run({ name });
+	const view = await finished(rig.jobs, started.jobId);
+	return {
+		...started,
+		view,
+		row: () => rig.backups.store.get(started.backupId),
+	};
+}
+
+/** A guard that lets everything through and notes what it was asked for. */
+function notingGuard() {
+	const asked: number[] = [];
+	return {
+		asked,
+		guard: {
+			...permissiveGuard,
+			check: async (input: Parameters<typeof permissiveGuard.check>[0]) => {
+				asked.push(input.bytes);
+				return permissiveGuard.check(input);
+			},
+		},
+	};
+}
+
+/** A layer as a killed job leaves it, on the machine's disks. */
+async function leaveLayer(name: string, id = "deadbeef0000") {
+	const detail = await rig.vm.get(name);
+	await rig.vm.beginBackupSnapshot(
+		name,
+		id,
+		(detail?.disks ?? []).map((d) => d.target),
+	);
+}
+const layers = () => rig.vm.backupOverlays();
+const items = () => rig.backups.attention().map((i) => i.id);
+
+describe("the route", () => {
+	test("a running qcow2 machine is read in place: the pool is asked for twice the budget, and the row keeps the parts", async () => {
+		const g = notingGuard();
+		await setup({ guard: g.guard });
+		const params = jobParams();
+		const made = await backup(WIN);
+		expect(made.view.state).toBe("succeeded");
+		// 5 % of 160 GiB
+		expect(params[0]).toMatchObject({ route: "stream", budgetBytes: 8 * GIB });
+		expect(g.asked).toEqual([16 * GIB]);
+		expect(made.row()).toMatchObject({
+			state: "succeeded",
+			message: null,
+			consistent: "crash-consistent",
+		});
+		expect(made.row()?.diskSnapshots).toHaveLength(1);
+	});
+
+	test("a small machine asks for at least 2 GiB of budget", async () => {
+		const g = notingGuard();
+		await setup({ guard: g.guard });
+		await rig.vm.power(HAOS, "start");
+		await rig.machines.refresh();
+		const params = jobParams();
+		await backup(HAOS);
+		expect(params[0]).toMatchObject({ route: "stream", budgetBytes: 2 * GIB });
+		expect(g.asked).toEqual([4 * GIB]);
+	});
+
+	test("staging needs room for the head only, not for the disks", async () => {
+		await setup();
+		rig.world.stagingFree = GIB;
+		expect((await backup(WIN)).view.state).toBe("succeeded");
+		rig.world.stagingFree = GIB / 8;
+		await expect(rig.backups.run({ name: WIN })).rejects.toThrow(
+			"This backup needs about 0.3 GiB free in neod's staging folder; 0.1 GiB are free. Free up space and try again: it is not saved unencrypted instead.",
+		);
+	});
+
+	test("a pool without room refuses with what the machine writes meanwhile, and nothing is started", async () => {
+		await setup({
+			guard: {
+				...permissiveGuard,
+				check: async () => {
+					throw new NeoError("CONFLICT", "Only 3 GiB are free in neo-vms.");
+				},
+			},
+		});
+		await expect(rig.backups.run({ name: WIN })).rejects.toThrow(
+			"This backup needs about 16.0 GiB free on the disk that holds the VM pool, for what win11-desktop writes while its disks are read (the copy itself needs no room on this host). Only 3 GiB are free in neo-vms.",
+		);
+		expect(rig.backups.list()).toEqual([]);
+	});
+
+	test("a stopped machine is read in place without asking the pool for anything", async () => {
+		const g = notingGuard();
+		await setup({ guard: g.guard });
+		const params = jobParams();
+		const made = await backup(HAOS);
+		expect(made.view.state).toBe("succeeded");
+		expect(params[0]).toMatchObject({ route: "stream" });
+		expect(params[0]).not.toHaveProperty("budgetBytes");
+		expect(g.asked).toEqual([]);
+		expect(made.row()?.consistent).toBe("stopped");
+	});
+
+	test("a machine with a snapshot of its own is copied the old way, with the reason on its row and the old preflight", async () => {
+		await setup();
+		await rig.vm.power(WIN, "forceOff");
+		await rig.vm.createSnapshot(WIN, {
+			snapshot: "mine",
+			description: "",
+			memory: false,
+		});
+		await rig.vm.power(WIN, "start");
+		await rig.machines.refresh();
+		const params = jobParams();
+		const made = await backup(WIN);
+		expect(made.view.state).toBe("succeeded");
+		expect(params[0]).not.toHaveProperty("route");
+		expect(made.row()?.message).toMatch(
+			/^Copied the old way \(needs a full copy on this host\): win11-desktop has snapshots of its own/,
+		);
+		// short of room: the old refusal, and never a plain folder
+		rig.world.stagingFree = GIB;
+		await expect(
+			rig.backups.run({
+				name: WIN,
+				target: { mount: "nas", folder: "neo-backups/vms" },
+			}),
+		).rejects.toThrow(
+			/This backup needs about .* it is not saved unencrypted instead/,
+		);
+		expect(rig.backups.list().map((b) => b.format)).toEqual(["restic"]);
+	});
+
+	test("a stopped machine with a raw disk is copied the old way", async () => {
+		await setup();
+		const real = rig.vm.get.bind(rig.vm);
+		vi.spyOn(rig.vm, "get").mockImplementation(async (name) => {
+			const detail = await real(name);
+			return detail && name === HAOS
+				? {
+						...detail,
+						disks: detail.disks.map((d) => ({ ...d, format: "raw" as const })),
+					}
+				: detail;
+		});
+		const params = jobParams();
+		const made = await backup(HAOS);
+		expect(params[0]).not.toHaveProperty("route");
+		expect(made.row()?.message).toBe(
+			"Copied the old way (needs a full copy on this host): the disk vda of haos is not a qcow2 image in neod's machine storage",
+		);
+	});
+
+	test("the folder route is as before", async () => {
+		await setup();
+		rig.world.repo = "unset";
+		const params = jobParams();
+		const started = await rig.backups.run({
+			name: WIN,
+			target: { mount: "nas", folder: "neo-backups/vms" },
+		});
+		await finished(rig.jobs, started.jobId);
+		expect(params[0]).not.toHaveProperty("route");
+		expect(rig.backups.get(started.backupId).message).toBeNull();
+	});
+});
+
+describe("layers a backup left behind", () => {
+	test("a machine still on one is refused, and the merge starts at once", async () => {
+		await setup();
+		await leaveLayer(WIN);
+		await rig.machines.refresh();
+		await expect(rig.backups.run({ name: WIN })).rejects.toThrow(
+			"The last backup of win11-desktop left its working layer in place; neod merges it first. Try again in a few minutes",
+		);
+		await vi.waitFor(async () => expect(await layers()).toEqual([]));
+		expect((await backup(WIN)).view.state).toBe("succeeded");
+	});
+
+	test("the machine is not exported, moved or restored over meanwhile", async () => {
+		await setup();
+		await leaveLayer(WIN);
+		for (const op of ["export", "move", "restore"] as const)
+			await expect(rig.machines.hold(WIN, op)).rejects.toThrow(
+				"still runs on the working layer of a backup",
+			);
+		// and a refused hold holds nothing
+		(await rig.machines.hold(WIN, "backup"))();
+	});
+
+	test("the start merges them, without the server waiting for it", async () => {
+		await setup();
+		await leaveLayer(WIN);
+		await rig.backups.start();
+		await vi.waitFor(async () => expect(await layers()).toEqual([]));
+		expect(rig.info.map((i) => i.message)).toContain(
+			"a backup layer that was left behind was merged",
+		);
+	});
+
+	test("a merge that fails is on Home until a later one succeeds, and backups of the machine wait", async () => {
+		await setup();
+		await leaveLayer(WIN);
+		const end = vi
+			.spyOn(rig.vm, "endBackupSnapshot")
+			.mockRejectedValue(new Error("block job failed."));
+		await rig.backups.recoverOverlays();
+		expect(rig.backups.attention()).toContainEqual({
+			id: "vm-backup-merge-pending:win11-desktop",
+			level: "warn",
+			title: "neod could not merge the backup layer of win11-desktop",
+			detail:
+				"block job failed. neod tries again every hour; until then backups of this machine wait",
+			href: "/backups",
+		});
+		await expect(rig.backups.run({ name: WIN })).rejects.toThrow(
+			"left its working layer in place",
+		);
+		end.mockRestore();
+		await rig.backups.recoverOverlays();
+		expect(items()).not.toContain("vm-backup-merge-pending:win11-desktop");
+		expect(await layers()).toEqual([]);
+	});
+
+	test("the hourly round looks again", async () => {
+		await setup();
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		await rig.backups.start();
+		await leaveLayer(WIN);
+		await vi.advanceTimersByTimeAsync(3_600_000);
+		vi.useRealTimers();
+		await vi.waitFor(async () => expect(await layers()).toEqual([]));
+	});
+
+	test("a backup that fails and leaves its layer is merged right away", async () => {
+		await setup();
+		// the job's own merge fails once: the recovery that follows the failed row mends it
+		const end = vi
+			.spyOn(rig.vm, "endBackupSnapshot")
+			.mockRejectedValueOnce(new Error("busy"));
+		const made = await backup(WIN);
+		expect(made.view.state).toBe("failed");
+		await vi.waitFor(async () => expect(await layers()).toEqual([]));
+		expect(end).toHaveBeenCalledTimes(2);
+	});
+
+	test("a backup that still runs after a restart of neod keeps its machine", async () => {
+		await setup();
+		let go!: () => void;
+		rig.gate.wait = new Promise<void>((resolve) => {
+			go = resolve;
+		});
+		const started = await rig.backups.run({ name: WIN });
+		const hold = vi.spyOn(rig.machines, "hold");
+		// what the start of a new neod does with a row that is still running: the machine is busy for this server already, so
+		// the hold is looked at through the call
+		await rig.backups.reconcile();
+		expect(hold).toHaveBeenCalledWith(WIN, "backup");
+		go();
+		await finished(rig.jobs, started.jobId);
+		rig.gate.wait = null;
+	});
+});
+
+describe("a machine of another box", () => {
+	let th: TestHost;
+	afterEach(async () => {
+		await th?.stop();
+	});
+
+	test("is copied as before, and its row says why", async () => {
+		th = await startTestHost(["box-vm-1"], undefined, {
+			async call(op) {
+				return op === "vm.firmware.read"
+					? { nvram: null, tpm: null, skipped: [] }
+					: { ok: true };
+			},
+		});
+		rig = await makeRig({
+			restic: true,
+			vm: th.composite as never,
+			boxName: (_: BoxId) => "box 2",
+		});
+		await rig.machines.refresh();
+		const params = jobParams();
+		const made = await backup("box-vm-1");
+		expect(made.view.state).toBe("succeeded");
+		expect(params[0]).not.toHaveProperty("route");
+		expect(made.row()?.message).toBe(
+			"Copied the old way (needs a full copy on this host): box-vm-1 runs on box 2, where neod copies its disks",
+		);
+	});
+});

@@ -103,6 +103,13 @@ export function lifecycleLine(
 	return null;
 }
 
+/** What reads or replaces a machine's disk files as a whole. */
+const COPIES_DISKS: ReadonlySet<MachineOp> = new Set([
+	"export",
+	"move",
+	"restore",
+]);
+
 /**
  * The server's view of the machines: a cache kept in step with the driver (events, resync, poll), the per-machine
  * operation queue, and the change feed behind `machines.watch`. A mutation of a machine goes through `run`, which
@@ -322,12 +329,25 @@ export class MachineService {
 		this.holds.set(name, entry);
 		this.publish(name);
 		let released = false;
-		return () => {
+		const release = () => {
 			if (released) return;
 			released = true;
 			if (this.holds.get(name) === entry) this.holds.delete(name);
 			this.publish(name);
 		};
+		if (COPIES_DISKS.has(op)) {
+			// A disk on the working layer of a backup holds only what was written since: a copy of that one file, or new disks in
+			// its place, would lose the rest. Taken first and looked at second, so that nothing slips in between.
+			const detail = await this.driver.get(name).catch(() => null);
+			if (detail?.disks.some((d) => d.volume?.includes(".neo-bk-"))) {
+				release();
+				throw new NeoError(
+					"CONFLICT",
+					`${name} still runs on the working layer of a backup; neod merges it first. Try again in a few minutes`,
+				);
+			}
+		}
+		return release;
 	}
 
 	/** Refuses while something else works on the machine, without taking it. */
