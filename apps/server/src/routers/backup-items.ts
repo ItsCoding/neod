@@ -17,9 +17,11 @@ import {
 	ItemDeletePointInput,
 	ItemIdInput,
 	ItemJob,
+	ItemRunNowInput,
 	ItemRunsInput,
 	ItemSetConfigInput,
 	ItemSetEnabledInput,
+	ItemSetNoteInput,
 	ItemSetScheduleInput,
 	ItemVerifyInput,
 	NeoError,
@@ -122,7 +124,7 @@ export const backupItemsRouter = router({
 		.query(({ ctx, input }) => itemsOf(ctx).getConfig(input.id)),
 
 	runNow: authedProcedure
-		.input(ItemIdInput)
+		.input(ItemRunNowInput)
 		.output(ItemJob)
 		.mutation(async ({ ctx, input }) => {
 			// a run signs in to Apple, which may send a code to the owner's devices: only the panel starts one
@@ -133,7 +135,8 @@ export const backupItemsRouter = router({
 				const config = await itemsOf(ctx).getConfig(input.id);
 				if (hasServerCommands(config)) panelOnlyForServers(ctx);
 			}
-			const started = await itemsOf(ctx).runNow(input.id);
+			const { id, ...opts } = input;
+			const started = await itemsOf(ctx).runNow(id, opts);
 			audit(ctx, "backup.item.run", input.id);
 			return started;
 		}),
@@ -270,6 +273,16 @@ export const backupItemsRouter = router({
 		.input(ChangesInput)
 		.output(ChangesView)
 		.query(({ ctx, input }) => browseOf(ctx).changes(input)),
+
+	/** The note of one backup and how long it stays. The note's text is not audited. */
+	setNote: authedProcedure
+		.input(ItemSetNoteInput)
+		.output(Ok)
+		.mutation(({ ctx, input }) => {
+			itemsOf(ctx).setNote(input);
+			audit(ctx, "backup.item.note", input.id);
+			return { ok: true as const };
+		}),
 
 	deletePoint: authedProcedure
 		.input(ItemDeletePointInput)

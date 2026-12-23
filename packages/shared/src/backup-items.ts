@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BackupKeep, BackupNoteText } from "./backup-keep.js";
 import { BindKey, HostFolderExclude, HostFolderPath } from "./backup-paths.js";
 import {
 	ServerContainerConfig,
@@ -201,6 +202,12 @@ export const BackupRunView = z.strictObject({
 	jobId: z.string().max(100).nullable(),
 	/** A succeeded run: how many files it left out because they could not be read (its note says which); absent or 0: none. */
 	warnings: Count.optional(),
+	/** The owner's note on this backup. */
+	note: BackupNoteText.optional(),
+	/** The owner's choice how long it stays; absent: the default of its trigger (`auto`). */
+	keep: BackupKeep.optional(),
+	/** When it goes, when that is not the schedule's rule: a time, or `forever` (until the owner deletes it). */
+	keptUntil: z.union([EpochMs, z.literal("forever")]).optional(),
 });
 export type BackupRunView = z.infer<typeof BackupRunView>;
 
@@ -222,6 +229,8 @@ export const RestorePointView = z.strictObject({
 	binds: z.array(BindKey).max(50).optional(),
 	/** A server project's backup: false when the backup holds no project folder (set by the backup, absent in older ones). */
 	projectDir: z.boolean().optional(),
+	/** The owner's note on this backup. */
+	note: BackupNoteText.optional(),
 });
 export type RestorePointView = z.infer<typeof RestorePointView>;
 
@@ -467,6 +476,23 @@ export type RestoreRequest = z.infer<typeof RestoreRequest>;
 // ---- procedure inputs ----
 
 export const ItemIdInput = z.strictObject({ id: BackupItemId });
+
+/** "Back up now", with a note and how long this one stays. */
+export const ItemRunNowInput = z.strictObject({
+	id: BackupItemId,
+	note: BackupNoteText.optional(),
+	keep: BackupKeep.optional(),
+});
+export type ItemRunNowInput = z.infer<typeof ItemRunNowInput>;
+
+/** The note and the time to stay of one backup (a run of the item). An empty note removes it. */
+export const ItemSetNoteInput = z.strictObject({
+	id: BackupItemId,
+	runId: z.string().min(1).max(100),
+	note: BackupNoteText,
+	keep: BackupKeep,
+});
+export type ItemSetNoteInput = z.infer<typeof ItemSetNoteInput>;
 
 /**
  * Restores one database dump of a stack (B5). `file`: the dump is copied as a file into the restore area. `load`: it is piped into

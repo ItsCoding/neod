@@ -5,6 +5,7 @@ import {
 	type BackupItemKind,
 	type BackupItemState,
 	type BackupItemView,
+	type BackupKeep,
 	type BackupRunView,
 	type BackupsSummary,
 	type BrowseInput,
@@ -16,10 +17,12 @@ import {
 	type FolderCreateInput,
 	type GroupSchedule,
 	GroupSchedule as GroupScheduleSchema,
+	ICLOUD_ITEM_ID,
 	type ItemConfig,
 	type ItemDefaults,
 	type ItemRunsInput,
 	type ItemSchedule,
+	type ItemSetNoteInput,
 	itemTag,
 	NeoError,
 	type RestoreChainView,
@@ -32,6 +35,8 @@ import type { Db } from "../../db/open.js";
 import type { JobService } from "../../jobs/service.js";
 import { isFinal } from "../../jobs/store.js";
 import type { OpenedDownload } from "../browse/service.js";
+import { BackupNotes, type BackupNoteValue } from "../notes.js";
+import { keptUntil } from "../retention.js";
 import type { BackupScheduler, SubjectKind } from "../scheduler.js";
 import { lastPlanned } from "../time.js";
 import { itemsAttention } from "./attention.js";
@@ -88,6 +93,9 @@ export interface ItemsDeps {
 	jobLog?: (jobId: string, line: string) => void;
 }
 
+/** How far back the runs of one item are read to find a backup by its note. */
+const NOTE_RUNS = 5000;
+
 /** How long the start-up fill waits before it asks again when the repository was not there yet. */
 const FILL_RETRY_MS = 5 * 60 * 1000;
 
@@ -116,6 +124,8 @@ export class ItemsService {
 	readonly store: ItemStore;
 	readonly ledger: RunLedger;
 	readonly defaults: GroupDefaults;
+	/** The notes of single backups and how long each stays. */
+	readonly notes: BackupNotes;
 	/** The space each item's kept backups use in the repository (measured after runs and deletes, and once at start). */
 	readonly space: ItemSpace;
 	private fillDue = false;
@@ -153,6 +163,7 @@ export class ItemsService {
 		this.store = new ItemStore(deps.db);
 		this.ledger = new RunLedger(deps.db, deps.clock, deps.jobs);
 		this.defaults = new GroupDefaults(deps.db, deps.clock);
+		this.notes = new BackupNotes(deps.db);
 		this.space = new ItemSpace({
 			db: deps.db,
 			clock: deps.clock,
@@ -279,6 +290,69 @@ export class ItemsService {
 		});
 	}
 
+	/**
+	 * The runs with the owner's note, the choice how long each stays and, where the schedule's rule does not decide it, until
+	 * when. Notes that cannot be read are left out here; the clean-up then removes nothing.
+	 */
+	private annotate(runs: BackupRunView[]): BackupRunView[] {
+		let values: Map<string, BackupNoteValue>;
+		let since: number;
+		try {
+			values = this.notes.all();
+			since = this.notes.since();
+		} catch (error) {
+			this.deps.onError?.("the notes of backups could not be read", error);
+			return runs;
+		}
+		const zone = this.deps.zone();
+		const now = this.deps.clock();
+		const rules = new Map<string, ItemSchedule["retention"] | null>();
+		const retentionOf = (itemId: string) => {
+			let rule = rules.get(itemId);
+			if (rule === undefined) {
+				try {
+					const { driver, item } = this.driverOfItem(itemId);
+					rule = this.plan(driver, item).base.retention;
+				} catch {
+					rule = null;
+				}
+				rules.set(itemId, rule);
+			}
+			return rule;
+		};
+		return runs.map((run) => {
+			// the iCloud archive has no single backups; a restore is not a backup
+			if (run.kind !== "backup" || run.itemId === ICLOUD_ITEM_ID) return run;
+			const value = values.get(run.id);
+			const noted = value?.note ? { ...run, note: value.note } : run;
+			// a backup that failed, is still running or is gone cannot be kept
+			if (run.result !== "succeeded" || run.pruned) return noted;
+			const keep = value?.keep ?? "auto";
+			const chosen = keep === "auto" ? noted : { ...noted, keep };
+			// only a few rows have a time of their own: the rule is looked up for those
+			if (keep === "auto" && run.trigger !== "manual") return chosen;
+			const retention = retentionOf(run.itemId);
+			if (!retention) return chosen;
+			const until = keptUntil(
+				{ at: run.startedAt, trigger: run.trigger, keep },
+				retention,
+				zone,
+			);
+			// one from before this rule may stay longer than its time: no promise of a day is made for it
+			if (
+				until === null ||
+				(keep === "auto" && run.startedAt < since && until !== "forever")
+			)
+				return chosen;
+			return { ...chosen, keptUntil: until };
+		});
+	}
+
+	/** `decorate` (pruned) and `annotate` (note and time to stay): what every list of runs says. */
+	private marked(runs: BackupRunView[]): BackupRunView[] {
+		return this.annotate(this.decorate(runs));
+	}
+
 	private viewOf(
 		driver: ItemKindDriver,
 		item: DriverItem,
@@ -288,7 +362,7 @@ export class ItemsService {
 		const space = spaces.get(item.id);
 		const zone = this.deps.zone();
 		const { own, base, savedAt } = this.plan(driver, item);
-		const recent = this.decorate(
+		const recent = this.marked(
 			driver.runs({
 				itemId: item.id,
 				kinds: ["backup"],
@@ -296,7 +370,7 @@ export class ItemsService {
 				limit: 500,
 			}),
 		);
-		const successes = this.decorate(
+		const successes = this.marked(
 			driver.runs({
 				itemId: item.id,
 				kinds: ["backup"],
@@ -460,10 +534,10 @@ export class ItemsService {
 		};
 		if (input.itemId) {
 			const { driver } = this.driverOfItem(input.itemId);
-			return this.decorate(driver.runs({ ...query, itemId: input.itemId }));
+			return this.marked(driver.runs({ ...query, itemId: input.itemId }));
 		}
 		const all = this.drivers().flatMap((driver) => driver.runs(query));
-		return this.decorate(
+		return this.marked(
 			all
 				.sort((a, b) => b.startedAt - a.startedAt || b.id.localeCompare(a.id))
 				.slice(0, query.limit),
@@ -483,7 +557,30 @@ export class ItemsService {
 		// the rows of the kinds that keep their own runs remember a pruned snapshot (and forget a mark a good list contradicts)
 		if (driver.kind === "host-folders" || driver.kind === "neo")
 			this.ledger.markPruned(id, ids, readAt);
-		return points;
+		return this.pointsWithNotes(driver, id, points);
+	}
+
+	/** The restore points with the note of the run that made each. */
+	private pointsWithNotes(
+		driver: ItemKindDriver,
+		itemId: string,
+		points: RestorePointView[],
+	): RestorePointView[] {
+		// every run, not only the newest: a kept backup can be old
+		const noted = this.annotate(
+			driver.runs({ itemId, kinds: ["backup"], limit: NOTE_RUNS }),
+		).filter((run) => run.note !== undefined);
+		if (noted.length === 0) return points;
+		return points.map((point) => {
+			const run = noted.find(
+				(r) =>
+					r.id === point.pointId ||
+					(r.snapshotId !== null &&
+						(r.snapshotId === point.pointId ||
+							r.snapshotId === point.snapshotId)),
+			);
+			return run?.note ? { ...point, note: run.note } : point;
+		});
 	}
 
 	async getConfig(id: string): Promise<ItemConfig> {
@@ -493,9 +590,29 @@ export class ItemsService {
 
 	// ---- doing ----
 
-	async runNow(id: string): Promise<{ jobId: string }> {
+	/** "Back up now": `note` and `keep` belong to the backup this starts. */
+	async runNow(
+		id: string,
+		opts: { note?: string | undefined; keep?: BackupKeep | undefined } = {},
+	): Promise<{ jobId: string }> {
 		const { driver } = this.driverOfItem(id);
 		const started = await driver.start(id, "manual");
+		if (opts.note?.trim() || (opts.keep && opts.keep !== "auto"))
+			try {
+				const run = driver
+					.runs({ itemId: id, kinds: ["backup"], limit: 10 })
+					.find((r) => r.jobId === started.jobId);
+				if (run && driver.kind !== "icloud")
+					this.notes.set(
+						run.id,
+						id,
+						{ note: opts.note ?? null, keep: opts.keep ?? "auto" },
+						this.deps.clock(),
+					);
+			} catch (error) {
+				// the backup runs: it must not be reported as not started
+				this.deps.onError?.("the note of a new backup was not saved", error);
+			}
 		this.poll();
 		return started;
 	}
@@ -686,6 +803,29 @@ export class ItemsService {
 			if (view) return view;
 		}
 		throw new NeoError("NOT_FOUND", "No such restore");
+	}
+
+	/** Adds, changes or removes the note of one backup and how long it stays. Nothing is removed at this moment. */
+	setNote(input: ItemSetNoteInput): void {
+		const { driver } = this.driverOfItem(input.id);
+		if (driver.kind === "icloud")
+			throw new NeoError("INVALID", "The iCloud archive has no single backups");
+		const run = this.marked(
+			driver.runs({ itemId: input.id, kinds: ["backup"], limit: NOTE_RUNS }),
+		).find((r) => r.id === input.runId);
+		if (!run)
+			throw new NeoError("NOT_FOUND", "That backup is not part of this item");
+		if (run.result !== "succeeded" || run.pruned)
+			throw new NeoError(
+				"INVALID",
+				"A backup that failed or is gone cannot be kept",
+			);
+		this.notes.set(
+			run.id,
+			input.id,
+			{ note: input.note, keep: input.keep },
+			this.deps.clock(),
+		);
 	}
 
 	async deletePoint(id: string, pointId: string): Promise<void> {

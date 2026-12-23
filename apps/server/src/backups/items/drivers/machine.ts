@@ -126,7 +126,7 @@ export function createMachineDriver(d: MachineDriverDeps): ItemKindDriver {
 
 		runs(q) {
 			const rows = q.itemId
-				? backups.store.byMachine(uuidOf(q.itemId), 500)
+				? backups.store.byMachine(uuidOf(q.itemId), Math.max(500, q.limit))
 				: backups.store.all(500);
 			return filter(rows.map(runOf), q);
 		},
