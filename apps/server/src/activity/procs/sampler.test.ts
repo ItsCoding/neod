@@ -1026,3 +1026,29 @@ describe("how long a name is kept", () => {
 		expect(tick?.identify(3, 1).name).toBe("p3");
 	});
 });
+
+describe("stopping", () => {
+	it("a look that is still out when the sampler stops reaches nobody and asks for nothing more", async () => {
+		const w = world();
+		reading(w);
+		let heard = 0;
+		w.sampler.onTick(() => {
+			heard += 1;
+		});
+		w.sampler.start();
+		w.sampler.watch(() => {
+			heard += 1;
+		});
+		await w.advance(6000);
+		w.state.held = true;
+		await w.advance(3000);
+		const before = heard;
+		w.calls.length = 0;
+		w.sampler.stop();
+		w.state.held = false;
+		w.state.answer();
+		await w.advance(60_000);
+		expect(heard).toBe(before);
+		expect(w.calls).toEqual([]);
+	});
+});

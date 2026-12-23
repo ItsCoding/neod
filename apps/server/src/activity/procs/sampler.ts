@@ -241,6 +241,8 @@ export class ProcessSampler {
 		} catch (error) {
 			message = messageOf(error);
 		}
+		// stopped while the helper was out: what a listener would write to may be closing
+		if (this.#stopped) return;
 		const last = this.#good;
 		// The helper gave the look it gave before: nothing happened that could be counted.
 		if (sample && last && sample.monotonicMs === last.sample.monotonicMs) {
@@ -299,6 +301,7 @@ export class ProcessSampler {
 			} catch {
 				filesFailed = true;
 			}
+			if (this.#stopped) return;
 		}
 
 		const network = this.#deps.appNetwork?.() ?? new Map();
@@ -353,8 +356,9 @@ export class ProcessSampler {
 		for (const listener of this.#watchers) this.#tell(listener, this.#latest);
 	}
 
-	/** A listener that throws does not stop the loop or the others. */
+	/** A listener that throws does not stop the loop or the others; after `stop` nobody is told. */
 	#tell<T>(listener: (value: T) => void, value: T): void {
+		if (this.#stopped) return;
 		try {
 			listener(value);
 		} catch (error) {
