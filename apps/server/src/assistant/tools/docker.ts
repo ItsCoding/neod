@@ -30,6 +30,7 @@ import { TRPCError } from "@trpc/server";
 import { z } from "zod";
 import { redact } from "../../jobs/redact.js";
 import { REMOVED_BOX } from "../../stacks/boxes.js";
+import { hideComposeSecrets } from "../../stacks/compose-secrets.js";
 import {
 	type ToolCtx,
 	ToolFailure,
@@ -117,13 +118,14 @@ const ASSIGNMENT =
 
 /**
  * Hides the value of every `KEY: value` and `KEY=value` line whose key names a secret (or is one of `keys`). A value that is a
- * reference (`${VAR}`) or a comment stays. A `..._FILE` key holds a path, not a secret.
+ * reference (`${VAR}`) or a comment stays. A `..._FILE` key holds a path, not a secret. The passwords a compose file holds
+ * elsewhere (mount options, shares, URLs, log addresses) go too.
  */
 export function maskAssignments(
 	text: string,
 	keys: ReadonlySet<string> = new Set(),
 ): string {
-	return text.replace(
+	return hideComposeSecrets(text).replace(
 		ASSIGNMENT,
 		(line, pre: string, key: string, sep: string, value: string) => {
 			const secret =

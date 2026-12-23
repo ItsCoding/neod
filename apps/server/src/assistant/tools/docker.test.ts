@@ -15,6 +15,11 @@ import type { JobImpl } from "../../jobs/service.js";
 import { appRouter } from "../../routers/index.js";
 import type { StackJobDeps } from "../../stacks/job-deps.js";
 import {
+	leaks,
+	PLANTED_COMPOSE,
+	VARIABLE,
+} from "../../stacks/secrets-test-support.js";
+import {
 	SIMPLE_COMPOSE,
 	type StackHarness,
 	stackHarness,
@@ -698,6 +703,31 @@ describe("secrets are never read back", () => {
 		);
 		expect(out).toContain("hello");
 		expect(listed).toEqual([]);
+	});
+
+	test("no tool says a password of the file, wherever the file holds it", async () => {
+		await h.jobs.startup();
+		const env = [{ key: "DB", value: VARIABLE, secret: true }];
+		const seen = [
+			await run("stack_create", {
+				name: "vault",
+				source: inline(PLANTED_COMPOSE),
+				env,
+			}),
+			await run("stack_update", { name: "vault", compose: PLANTED_COMPOSE }),
+			await run("stack_get", { name: "vault" }),
+		];
+		await h.service.requestAutoDeploy("vault", "webhook");
+		await settled("vault");
+		// it waits for the owner now
+		seen.push(
+			await run("stack_get", { name: "vault" }),
+			await run("stacks_list", {}),
+		);
+		for (const text of seen) expect(leaks(text)).toEqual([]);
+		expect(seen[2]).toContain("o: addr=192.168.1.9,username=user,password=");
+		expect(seen[2]).toContain("loki-url: http://");
+		expect(seen[3]).toContain("WAITING FOR THE OWNER'S APPROVAL");
 	});
 
 	test("maskAssignments hides secret-looking keys and keeps references and file paths", () => {
