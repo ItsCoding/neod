@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { type MountName, NeoError, type NfsMountSpec } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
+	CONTAINER_CGROUP,
 	mountLine,
 	plantProcess,
 } from "../../../../tests/support/share-files-proc.js";
@@ -415,6 +416,7 @@ describe("mount.start, stop, remove", () => {
 				pid: 30,
 				comm: "jellyfin",
 				ns: "mnt:[4026532001]",
+				cgroup: CONTAINER_CGROUP,
 				mounts: [mountLine(863, "0:41", "/media", "nfs", share)],
 				fds: { 3: { link: "/media/film.mkv", mnt: 863 } },
 			});
@@ -441,6 +443,7 @@ describe("mount.start, stop, remove", () => {
 				pid: 30,
 				comm: "node",
 				ns: "mnt:[4026532001]",
+				cgroup: CONTAINER_CGROUP,
 				mounts: [mountLine(863, "0:41", point, "nfs", share)],
 				fds: { 3: { link: join(point, "a"), mnt: 863 } },
 			});
@@ -449,6 +452,33 @@ describe("mount.start, stop, remove", () => {
 				code: "CONFLICT",
 				message:
 					"The share could not be unmounted. Programs in containers also use it: node (pid 30)",
+			});
+		});
+
+		test("a service with a mount namespace of its own keeps the share busy, and is named as the cause", async () => {
+			const proc = join(root, "proc");
+			const ops = make({ procRoot: proc });
+			await ops["mount.write"]({ spec: V3 });
+			const share = `${V3.server}:${V3.export}`;
+			const point = join(mountRoot, "nas");
+			plantProcess(proc, {
+				pid: 1,
+				comm: "systemd",
+				mounts: [mountLine(31, "0:41", point, "nfs", share)],
+			});
+			plantProcess(proc, {
+				pid: 30,
+				comm: "node",
+				cgroup:
+					"0::/system.slice/system-neo\\x2dfiles.slice/neo-files-roots@1.service\n",
+				ns: "mnt:[4026532001]",
+				mounts: [mountLine(863, "0:41", point, "nfs", share)],
+				fds: { 3: { link: join(point, "a"), mnt: 863 } },
+			});
+			failing = (a) => a[0] === "stop";
+			await expect(ops["mount.stop"]({ name: "nas" })).rejects.toMatchObject({
+				code: "CONFLICT",
+				message: "The share is busy: node (pid 30)",
 			});
 		});
 
@@ -490,6 +520,7 @@ describe("mount.start, stop, remove", () => {
 					pid,
 					comm: "db",
 					ns: "mnt:[4026532001]",
+					cgroup: CONTAINER_CGROUP,
 					mounts: [mountLine(863, "0:41", "/data", "nfs", share)],
 					fds: { 3: { link: "/data/f", mnt: 863 } },
 				});

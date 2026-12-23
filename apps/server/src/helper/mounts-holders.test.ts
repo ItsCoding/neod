@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import {
+	CONTAINER_CGROUP,
 	mountLine,
 	NAS,
 	plantProcess,
@@ -99,6 +100,7 @@ test("a holder through the share's own mount comes before those through another,
 			pid,
 			comm: "db",
 			ns: "mnt:[4026532001]",
+			cgroup: CONTAINER_CGROUP,
 			mounts: containerMounts(863, "/data", `${NAS}/nas`),
 			fds: { 3: { link: "/data/f", mnt: 863 } },
 		});
@@ -132,6 +134,7 @@ test("another share of the same file system on the NAS has the same device: its 
 			pid,
 			comm: `c${pid}`,
 			ns: `mnt:[402653${pid}]`,
+			cgroup: CONTAINER_CGROUP,
 			mounts: containerMounts(800 + pid, "/data", source),
 			fds: { 3: { link: "/data/f", mnt: 800 + pid } },
 		});
@@ -153,6 +156,7 @@ test("containers that use the share at its own path do not push the host's holde
 		plantProcess(proc, {
 			pid,
 			ns: "mnt:[4026532001]",
+			cgroup: CONTAINER_CGROUP,
 			mounts: containerMounts(863, POINT, `${NAS}/nas`),
 			fds: { 3: { link: `${POINT}/f`, mnt: 863 } },
 		});
@@ -184,6 +188,7 @@ test("another share's open files do not use up the cap before a holder of this o
 	plantProcess(proc, {
 		pid: 30,
 		ns: "mnt:[4026532001]",
+		cgroup: CONTAINER_CGROUP,
 		mounts: containerMounts(863, "/data", `${NAS}/nas`),
 		fds: { 3: { link: "/data/f", mnt: 863 } },
 	});
@@ -209,6 +214,7 @@ test("a container that holds the share through a bind is a holder, and nothing o
 		pid: 30,
 		comm: "jellyfin",
 		ns: "mnt:[4026532001]",
+		cgroup: CONTAINER_CGROUP,
 		mounts: inside(863, "/media"),
 		fds: { 3: { link: "/media/film.mkv", mnt: 863 } },
 	});
@@ -216,6 +222,7 @@ test("a container that holds the share through a bind is a holder, and nothing o
 		pid: 40,
 		comm: "sh",
 		ns: "mnt:[4026532002]",
+		cgroup: CONTAINER_CGROUP,
 		mounts: inside(901, "/data"),
 		cwd: "/data/sub",
 	});
@@ -224,6 +231,7 @@ test("a container that holds the share through a bind is a holder, and nothing o
 		pid: 50,
 		comm: "other",
 		ns: "mnt:[4026532003]",
+		cgroup: CONTAINER_CGROUP,
 		mounts: [mountLine(950, "0:91", "/", "overlay", "overlay")],
 		fds: { 3: { link: "/media/film.mkv", mnt: 950 } },
 	});
@@ -235,6 +243,55 @@ test("a container that holds the share through a bind is a holder, and nothing o
 	expect(touched.filter((path) => !path.startsWith(proc))).toEqual([]);
 	for (const name of names())
 		expect(name).toMatch(
-			/^$|^\d+\/(cwd|root|comm|mountinfo|ns\/mnt|fd|fd\/\d+|fdinfo\/\d+)$/,
+			/^$|^\d+\/(cwd|root|comm|cgroup|mountinfo|ns\/mnt|fd|fd\/\d+|fdinfo\/\d+)$/,
 		);
+});
+
+// systemd gives a service with `PrivateTmp` or `ProtectSystem` a mount namespace of its own, and libvirt a machine: their
+// copy of the share's mount follows the host's and does keep it from being unmounted
+test("a mount namespace of its own makes no container: the control group says which is one", async () => {
+	const host = [rootMount(), mountLine(31, "0:41", POINT, "nfs", `${NAS}/nas`)];
+	plantProcess(proc, { pid: 1, comm: "systemd", mounts: host });
+	const own = (pid: number, comm: string, cgroup: string) =>
+		plantProcess(proc, {
+			pid,
+			comm,
+			cgroup,
+			ns: `mnt:[402653${pid}]`,
+			mounts: [mountLine(700 + pid, "0:41", POINT, "nfs", `${NAS}/nas`)],
+			fds: { 3: { link: `${POINT}/film.mkv`, mnt: 700 + pid } },
+		});
+	own(30, "jellyfin", CONTAINER_CGROUP);
+	own(40, "smbd", "0::/system.slice/smbd.service\n");
+	own(
+		50,
+		"qemu",
+		"0::/machine.slice/machine-qemu\\x2d1\\x2dweb.scope/libvirt/emulator\n",
+	);
+	// a host that is itself in a container (the dev target) has the outer one's name in front of its units
+	own(60, "node", `0::/docker/${"a".repeat(64)}/system.slice/neo.service\n`);
+	expect(await findHolders(proc, POINT)).toEqual([
+		{ pid: 40, comm: "smbd" },
+		{ pid: 50, comm: "qemu" },
+		{ pid: 60, comm: "node" },
+		{ pid: 30, comm: "jellyfin", through: "container" },
+	]);
+});
+
+test("a service that has the share through another folder is not called a container", async () => {
+	plantProcess(proc, {
+		pid: 1,
+		mounts: [rootMount(), mountLine(31, "0:41", POINT, "nfs", `${NAS}/nas`)],
+	});
+	plantProcess(proc, {
+		pid: 40,
+		comm: "syncd",
+		cgroup: "0::/system.slice/syncd.service\n",
+		ns: "mnt:[4026532040]",
+		mounts: [mountLine(901, "0:41", "/data", "nfs", `${NAS}/nas`)],
+		fds: { 3: { link: "/data/f", mnt: 901 } },
+	});
+	expect(await findHolders(proc, POINT)).toEqual([
+		{ pid: 40, comm: "syncd", through: "bind" },
+	]);
 });

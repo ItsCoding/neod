@@ -29,7 +29,7 @@ import {
 	unitDirs,
 } from "./limits.js";
 import type { Handlers, OpsModule } from "./ops.js";
-import { mapLimit } from "./proc.js";
+import { mapLimit, readBounded, scopeOf } from "./proc.js";
 import { cleanText } from "./proc-redact.js";
 import { nfsMountAt, readMountinfo, walkShareFiles } from "./share-files.js";
 import { createUnitStore, UNIT_MARKER, type UnitStore } from "./units.js";
@@ -184,11 +184,13 @@ export interface HolderLimits {
  * them is what keeps it from being unmounted, so they must not fall off the end of a refusal that names five. Then those
  * with a file or cwd on another mount of the share (a container has it at a path of its own; see share-files.ts). Such a
  * mount is told by the share's device AND by its source being the share's or a folder below it: the shares of one file
- * system on the NAS have one device. Of the first group those in the host's mount namespace lead (a container can have
- * the share at the same path, privately bound, which blocks nothing). Each group is in the order of the process numbers.
+ * system on the NAS have one device. Of the first group a container comes last: it can have the share at the same path,
+ * privately bound, which blocks nothing. A container is a process whose control group names one and that has a mount
+ * namespace of its own. The namespace alone says nothing: services and machines have one too, and their copy of the
+ * share's mount follows the host's and does keep it busy. Each group is in the order of the process numbers.
  *
- * Only `readlink` is used on `cwd`, `root`, `fd/*` and `ns/mnt`, plus reads of `comm` and, for the other mounts, of
- * `mountinfo` and `fdinfo`: the kernel's own records, which never touch the NFS server, and nothing else of a process is
+ * Only `readlink` is used on `cwd`, `root`, `fd/*` and `ns/mnt`, plus reads of `comm`, of `cgroup` and, for the other
+ * mounts, of `mountinfo` and `fdinfo`: the kernel's own records, which never touch the NFS server, and nothing else of a process is
  * opened (never `mem`, `environ`, `maps`). Never throws: a pid that vanished or cannot be read (EACCES) is skipped.
  * Bounded: at most `maxFds` fds per process (4096) and `deadlineMs` for all (5 s), after which what was found so far is
  * returned.
@@ -260,19 +262,25 @@ export async function findHolders(
 		});
 	}
 	// A container that has the share at the host's own path has links like the host's, but its bind is private and does not
-	// block the unmount: the holders in the host's mount namespace come first.
+	// block the unmount: it comes after the others.
 	const hostNs = await link(join(procRoot, "1", "ns", "mnt"));
 	const away = new Set<number>();
-	/** Those of another mount namespace: only when the host's could be read is anybody called a container. */
+	/** Those of a container: only when the host's namespace could be read is anybody called one. */
 	const contained = new Set<number>();
 	await mapLimit(
 		[...holding, ...elsewhere],
 		LIMITS.procConcurrency,
 		async (pid) => {
 			const ns = await link(join(procRoot, String(pid), "ns", "mnt"));
-			if (hostNs !== null && ns === hostNs) return;
+			if (hostNs === null || ns === hostNs) return;
+			const cgroup = await readBounded(
+				join(procRoot, String(pid), "cgroup"),
+				LIMITS.procCgroupBytes,
+			);
+			if (scopeOf(cgroup?.toString("utf8") ?? null).kind !== "container")
+				return;
 			if (holding.has(pid)) away.add(pid);
-			if (hostNs !== null) contained.add(pid);
+			contained.add(pid);
 		},
 	);
 	for (const pid of away) holding.delete(pid);

@@ -24,6 +24,9 @@ export const HOST_MOUNTS = [
 	mountLine(31, "0:41", "/mnt/neo/photos", "nfs", `${NAS}/photos`),
 ];
 
+/** The `cgroup` of a process in a Docker container. */
+export const CONTAINER_CGROUP = `0::/system.slice/docker-${"c".repeat(64)}.scope\n`;
+
 export interface FakeFd {
 	link: string;
 	/** As `fdinfo` prints it: a number, shown in octal. */
@@ -41,6 +44,8 @@ export interface FakeProcess {
 	/** The mount namespace; processes with the same one share a mountinfo. Default: the host's. */
 	ns?: string;
 	mounts?: string[];
+	/** The text of `cgroup`; left out when not given. */
+	cgroup?: string;
 	cwd?: string;
 	root?: string;
 	fds?: Record<number, FakeFd | string>;
@@ -63,6 +68,7 @@ export function plantProcess(procRoot: string, p: FakeProcess): void {
 		`${p.pid} (${p.comm ?? "prog"}) ${fields.join(" ")}\n`,
 	);
 	writeFileSync(join(dir, "comm"), `${p.comm ?? "prog"}\n`);
+	if (p.cgroup !== undefined) writeFileSync(join(dir, "cgroup"), p.cgroup);
 	symlinkSync(p.cwd ?? "/", join(dir, "cwd"));
 	symlinkSync(p.root ?? "/", join(dir, "root"));
 	for (const [fd, given] of Object.entries(p.fds ?? {})) {
