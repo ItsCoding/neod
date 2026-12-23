@@ -20,6 +20,8 @@ function ctx(o: {
 	features: string[];
 	listed: TerminalTarget[];
 	boxes?: boolean;
+	/** A second box was added. */
+	second?: boolean;
 	unreachable?: string[];
 }): Context {
 	return {
@@ -34,7 +36,9 @@ function ctx(o: {
 				},
 			},
 		},
-		services: o.boxes ? { boxes: {} } : {},
+		services: o.boxes
+			? { boxes: { terminalBoxes: () => (o.second ? [{}] : []) } }
+			: {},
 		terminal: { unreachable: () => new Set(o.unreachable ?? []) },
 	} as unknown as Context;
 }
@@ -68,6 +72,17 @@ describe("the terminal targets of this request", () => {
 				)
 			).map((t) => t.id),
 		).toEqual(["host", "dev"]);
+	});
+
+	test("the host's target says whether a second box was added, also with that box's terminal off", async () => {
+		const of = async (second: boolean) =>
+			(
+				await targetsOf(
+					ctx({ features: ["terminal"], listed: [], boxes: true, second }),
+				)
+			)[0]?.secondBox;
+		expect(await of(true)).toBe(true);
+		expect(await of(false)).toBeUndefined();
 	});
 
 	test("a box the last listing of whose sessions failed is unreachable", async () => {

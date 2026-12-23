@@ -12,6 +12,7 @@ import { useFeatures } from "@/lib/features";
 /**
  * The machines that are no terminal target yet, under the targets of a new session: each with the way to its page, where the access
  * is set up with the account's password. A machine of the other box is set up the same way; one whose box is away waits for it.
+ * Only with a second box (the host's target says so): with one, nothing is shown and nothing is asked.
  */
 export function SetUpAccessList({
 	targets,
@@ -28,6 +29,7 @@ export function SetUpAccessList({
 	const features = useFeatures();
 	const levels = useAccess()?.levels;
 	const on =
+		targets?.some((t) => t.secondBox) === true &&
 		features?.includes("terminal.vms") === true &&
 		features.includes("machines") &&
 		mayOpen(levels, "machines");

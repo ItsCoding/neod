@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
 	go: vi.fn(),
 	features: vi.fn(),
 	machines: vi.fn(),
+	boxes: vi.fn(),
 }));
 
 // what the list of machines without terminal access reads
@@ -20,7 +21,7 @@ vi.mock("@/features/machines/queries", () => ({
 	fetchMachines: mocks.machines,
 }));
 vi.mock("@/features/machines/useMachineBoxes", () => ({
-	useMachineBoxes: () => ({ multi: false, boxes: [], byId: new Map() }),
+	useMachineBoxes: () => mocks.boxes(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -75,6 +76,9 @@ beforeEach(() => {
 	mocks.go.mockReset();
 	mocks.features.mockReset();
 	mocks.machines.mockReset().mockResolvedValue([]);
+	mocks.boxes
+		.mockReset()
+		.mockReturnValue({ multi: false, boxes: [], byId: new Map() });
 });
 
 describe("New terminal session: a machine without terminal access", () => {
@@ -83,6 +87,8 @@ describe("New terminal session: a machine without terminal access", () => {
 		mocks.machines.mockResolvedValue([
 			{ name: "media-server", box: "local", offline: false },
 		]);
+		const [host, ...rest] = TARGETS;
+		mocks.targets.mockResolvedValue([{ ...host, secondBox: true }, ...rest]);
 		const onOpenChange = vi.fn();
 		const user = userEvent.setup();
 		renderDialog({ onOpenChange });
@@ -92,6 +98,19 @@ describe("New terminal session: a machine without terminal access", () => {
 			}),
 		);
 		expect(onOpenChange).toHaveBeenCalledWith(false);
+	});
+
+	it("with one box the dialog is as it was: no set-up list, and nothing more is asked", async () => {
+		mocks.features.mockReturnValue(["terminal", "terminal.vms", "machines"]);
+		mocks.machines.mockResolvedValue([
+			{ name: "media-server", box: "local", offline: false },
+		]);
+		renderDialog();
+		await screen.findByText("This host", { selector: "b" });
+		expect(mocks.targets).toHaveBeenCalledTimes(1);
+		expect(mocks.machines).not.toHaveBeenCalled();
+		expect(mocks.boxes).not.toHaveBeenCalled();
+		expect(screen.queryByText("No terminal access yet")).toBeNull();
 	});
 });
 

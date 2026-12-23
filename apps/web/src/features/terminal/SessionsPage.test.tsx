@@ -1127,7 +1127,7 @@ describe("machines of the other box", () => {
 	it("New session offers to set up terminal access for a machine that has none", async () => {
 		mocks.features.mockResolvedValue(["terminal", "terminal.vms", "machines"]);
 		mocks.targets.mockResolvedValue([
-			HOST,
+			{ ...HOST, secondBox: true },
 			{ id: "dev-box", label: "dev-box", kind: "vm", state: "available" },
 		]);
 		mocks.machines.mockResolvedValue([
