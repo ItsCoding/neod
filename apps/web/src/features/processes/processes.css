@@ -523,6 +523,19 @@ html[data-theme="light"] .prc-sq[data-s="4"] {
 .prc-person-name button:hover {
 	text-decoration: underline;
 }
+.prc-person-name button[aria-disabled="true"] {
+	cursor: default;
+	text-decoration: none;
+}
+.prc-person[data-ended] {
+	opacity: 0.45;
+}
+/* the cards, one element so that the order can hold over them */
+.prc-shares {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
 .prc-person-name span {
 	display: block;
 	font-size: 11.5px;

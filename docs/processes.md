@@ -55,7 +55,8 @@ part. It looks at the last 6 s and is not there without a share.
 
 **Activity › Processes › NAS** gives that answer as a sentence, then one card per share: bytes and requests per second,
 the kinds of requests, and who has files or folders open there, with what each read and wrote **on all disks and shares
-together** (the kernel does not count that per share).
+together** (the kernel does not count that per share). The programs on a card keep their places while you work with the
+cards, as the list does; one that has left in that time stays, dimmed, with "–".
 
 | Badge | When it is given |
 |---|---|

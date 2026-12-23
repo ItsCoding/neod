@@ -20,6 +20,7 @@ import {
 	answer,
 	BUSY,
 	CADDY,
+	FILEBROWSER,
 	holder,
 	IMMICH,
 	JELLYFIN,
@@ -1650,6 +1651,75 @@ describe("the NAS part", () => {
 		expect(
 			found.violations.map((v) => v.id).filter((id) => id !== "region"),
 		).toEqual([]);
+	});
+});
+
+describe("the order on the NAS cards holds while somebody works with them", () => {
+	const jellyfin = { ...JELLYFIN, readBps: MB };
+	const browser = (readBps: number) => ({ ...FILEBROWSER, readBps });
+	const rsync = proc({
+		pid: 7000,
+		name: "rsync",
+		readBps: 9 * MB,
+		nas: FILEBROWSER.nas,
+	});
+	const media = () => card("media");
+	const names = () =>
+		[...media().querySelectorAll(".prc-person button")].map(
+			(b) => b.textContent,
+		);
+	const person = (name: string) =>
+		within(media()).getByRole("button", { name, hidden: true });
+	const cardsList = () => document.querySelector(".prc-shares") as HTMLElement;
+
+	it("under the pointer: values go on, a new one comes at the bottom, one that left stays", async () => {
+		await openNas([jellyfin, browser(0)]);
+		fireEvent.pointerEnter(cardsList(), { pointerType: "mouse" });
+		show([jellyfin, browser(5 * MB)], busy());
+		expect(names()).toEqual(["jellyfin", "filebrowser"]);
+		expect(media().textContent).toContain("Read 5.0 MB/s");
+
+		show([browser(5 * MB), rsync], busy());
+		expect(names()).toEqual(["jellyfin", "filebrowser", "rsync"]);
+		const left = person("jellyfin").closest("li") as HTMLElement;
+		expect(person("jellyfin").dataset.ended).toBe("true");
+		expect(left.textContent).toContain("Read – · Write –");
+		expect(left.textContent).not.toContain("Has files open");
+		expect(left.textContent).not.toContain("/Movies");
+		// it opens nothing any more
+		fireEvent.click(person("jellyfin"));
+		expect(screen.queryByRole("dialog")).toBeNull();
+
+		fireEvent.pointerLeave(cardsList(), { pointerType: "mouse" });
+		expect(names()).toEqual(["rsync", "filebrowser"]);
+	});
+
+	it("keeps the keyboard focus on a name, also when its program leaves the card", async () => {
+		await openNas([jellyfin, browser(0)]);
+		act(() => {
+			// jsdom: what the keyboard focuses matches :focus-visible
+			fireEvent.keyDown(document.body, { key: "Tab" });
+			person("jellyfin").focus();
+		});
+		show([jellyfin, browser(5 * MB)], busy());
+		expect(names()).toEqual(["jellyfin", "filebrowser"]);
+		show([browser(5 * MB)], busy());
+		expect(names()).toEqual(["jellyfin", "filebrowser"]);
+		expect(document.activeElement).toBe(person("jellyfin"));
+	});
+
+	it("holds while the details are open, and until the focus is back", async () => {
+		const user = await openNas([jellyfin, browser(0)]);
+		act(() => person("jellyfin").focus());
+		await user.keyboard("{Enter}");
+		await screen.findByRole("dialog");
+		show([jellyfin, browser(5 * MB)], busy());
+		expect(names()).toEqual(["jellyfin", "filebrowser"]);
+		await user.keyboard("{Escape}");
+		await vi.waitFor(() =>
+			expect(document.activeElement).toBe(person("jellyfin")),
+		);
+		expect(names()).toEqual(["jellyfin", "filebrowser"]);
 	});
 });
 

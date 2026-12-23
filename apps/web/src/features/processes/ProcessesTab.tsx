@@ -129,7 +129,7 @@ export function ProcessesTab() {
 				/>
 			</div>
 			{part === "nas" ? (
-				<NasView live={live} onSelect={open} />
+				<NasView live={live} holding={returnTo?.id ?? null} onSelect={open} />
 			) : (
 				<>
 					{live.refused ? null : (

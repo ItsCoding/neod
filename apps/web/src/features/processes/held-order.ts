@@ -2,18 +2,28 @@ import type { ListRow } from "./order";
 
 /**
  * The order holds while somebody works with the list (design 5.1): the rows stay where they are, their values go on,
- * new processes come in at the bottom and an ended one stays, marked. Let go, the list is ordered again.
+ * new processes come in at the bottom and an ended one stays, marked. Let go, the list is ordered again. The people on a
+ * NAS card hold their places in the same way.
  */
 
-export interface Shown {
-	row: ListRow;
+/** What can hold its place: a row of the list, or a program on a card. */
+export interface HeldRow<R> {
+	/** The same over the events. */
+	id: string;
+	/** The id of the app it is folded into; none at the top. */
+	parent?: string;
+	children: R[];
+}
+
+export interface Shown<R extends HeldRow<R> = ListRow> {
+	row: R;
 	/** It is gone; `row` is what it was last. */
 	ended: boolean;
 	/** Not in a list that does not have every process: ended or not, nobody knows. `row` is what it was last. */
 	unlisted?: boolean;
 	/** It came while the order held. */
 	came: boolean;
-	children: Shown[];
+	children: Shown<R>[];
 }
 
 export interface HoldOptions {
@@ -23,7 +33,7 @@ export interface HoldOptions {
 	keep?: ReadonlySet<string>;
 }
 
-const fresh = (row: ListRow, came: boolean): Shown => ({
+const fresh = <R extends HeldRow<R>>(row: R, came: boolean): Shown<R> => ({
 	row,
 	ended: false,
 	came,
@@ -34,11 +44,11 @@ const fresh = (row: ListRow, came: boolean): Shown => ({
  * What stays of a row that is not in the list any more; null takes it away at once: a row that came and went while the
  * order held was never one to keep a place for, and an app whose processes are all under another name now has moved.
  */
-function missing(
-	shown: Shown,
-	all: ReadonlyMap<string, ListRow>,
+function missing<R extends HeldRow<R>>(
+	shown: Shown<R>,
+	all: ReadonlyMap<string, R>,
 	options: HoldOptions,
-): Shown | null {
+): Shown<R> | null {
 	const children = shown.children
 		.filter((child) => !all.has(child.row.id))
 		.flatMap((child) => missing(child, all, options) ?? []);
@@ -54,12 +64,12 @@ function missing(
  * `previous` is what was on the screen, or null when nothing holds the order. `sorted` is the list as it would be now,
  * `all` every row there is by its id (see `buildRows`).
  */
-export function holdOrder(
-	previous: readonly Shown[] | null,
-	sorted: readonly ListRow[],
-	all: ReadonlyMap<string, ListRow>,
+export function holdOrder<R extends HeldRow<R>>(
+	previous: readonly Shown<R>[] | null,
+	sorted: readonly R[],
+	all: ReadonlyMap<string, R>,
 	options: HoldOptions = {},
-): Shown[] {
+): Shown<R>[] {
 	if (!previous) return sorted.map((row) => fresh(row, false));
 	// the rows on the top of the list: those that were there, and those that come
 	const top = new Set([
@@ -67,11 +77,11 @@ export function holdOrder(
 		...sorted.map((r) => r.id),
 	]);
 	const level = (
-		previous: readonly Shown[],
-		sorted: readonly ListRow[],
-	): Shown[] => {
+		previous: readonly Shown<R>[],
+		sorted: readonly R[],
+	): Shown<R>[] => {
 		const had = new Set(previous.map((s) => s.row.id));
-		const kept = previous.flatMap((s) => {
+		const kept = previous.flatMap((s): Shown<R> | Shown<R>[] => {
 			const now = all.get(s.row.id);
 			if (!now) return missing(s, all, options) ?? [];
 			// folded into an app now, or into another one: it is shown there, and only there. Into one that the list does
