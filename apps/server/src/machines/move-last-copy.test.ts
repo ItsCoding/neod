@@ -141,10 +141,11 @@ describe("taking a move back", () => {
 		await expect(recover()).rejects.toThrow(/no longer has the TPM state/);
 		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
 		expect(await names(m.dst)).toContain(DISK);
-		// the very files are back: the move is taken back
+		// the very files are back: the move is taken back, and autostart is as it was
 		m.srcHelper.state.set(m.uuid, WHOLE);
 		await recover();
 		await undone();
+		expect(await m.src.get(MV)).toMatchObject({ autostart: true });
 	});
 
 	test("a machine moved before its first boot has no files anywhere and is taken back", async () => {
@@ -273,6 +274,8 @@ describe("Settle after such a refusal", () => {
 		expect(m.dstHelper.state.get(m.uuid)).toEqual(WHOLE);
 		expect(m.dstHelper.staged.has(m.uuid)).toBe(false);
 		expect(rowOf().state).toBe("kept");
+		// the copy never ran, so Home does not say it did
+		expect(m.rig.machines.originals.notes()).toEqual([]);
 	});
 });
 

@@ -846,7 +846,7 @@ export async function undoMove(
 		// No copy is defined: the machine must not stay on no box. Its definition goes back, switched off and without autostart.
 		await defineOriginal(env, row, { autostart: false });
 		throw new LastCopyError(
-			`${lead} It is defined on ${env.from.label} again and off; a start makes new, empty files. "Settle this move" on Home ends the move and keeps the files`,
+			`${lead} It is defined on ${env.from.label} and neod does not start it: a start makes new, empty files. "Settle this move" on Home ends the move and keeps the files`,
 		);
 	}
 	// The UEFI and TPM state first, while the copy is still there to be looked at: the helper does not undo a failed or cut-off commit
@@ -874,6 +874,9 @@ export async function undoMove(
 	await removeTargetVolumes(env, row);
 	// the target is proven to have no machine of this UUID: only now is the original defined (and started) again
 	const name = await defineOriginal(env, row);
+	// (a refusal before this had put the original back without autostart)
+	if (env.originals.facts(row.uuid)?.lost.length)
+		await restoreAutostart(env, env.from, name, row.autostart);
 	env.originals.remove(row.uuid);
 	if (row.startAfter && opts.start === true) await startAgain(env, name);
 	return "restored";
@@ -962,7 +965,14 @@ export async function finishMove(
 		nvram: want.nvram,
 		tpm: want.tpm ?? [],
 	});
-	if (hasFirmware(want) && !sameFingerprint(await holds(), after)) {
+	// (not when the first box no longer holds what was copied: there is nothing to stage again from, and what the commit put on the
+	// target is the only copy)
+	const lacking =
+		env.originals.facts(row.uuid)?.original &&
+		(["tpm", "nvram"] as const).some(
+			(kind) => !firstBoxHas(env, row.uuid, fingerprintOf(want), kind),
+		);
+	if (!lacking && hasFirmware(want) && !sameFingerprint(await holds(), after)) {
 		try {
 			await revertFirmware(env, env.to, row.name, row.uuid, {
 				expect: after,
