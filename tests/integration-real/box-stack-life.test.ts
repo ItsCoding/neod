@@ -17,6 +17,9 @@ import { runSecond } from "./second-target.js";
 // The rest of a stack's life on a second box, on real hosts (see box-stack.test.ts for the deploy): stop, start, an
 // update, a rollback that puts files back, an update of the box while the app runs, and the delete. The ssh connection is
 // killed while the box's unit works; every action starts one unit, once, and settles from the box's word.
+//
+// The delete meets the two things a real host does its own way: a volume that was there before the app (kept from an
+// earlier app of this name) stays while the ones the app made go, and a folder the container wrote as root is not removed.
 
 const SECRET = "neo-real-box-secret-2";
 const NAME = "neo-life";
@@ -27,15 +30,19 @@ const COMPOSE = `services:
   web:
     image: busybox:1.37
     stop_grace_period: 20s
-    command: sh -c "trap '' TERM; sleep 15; touch /tmp/ready; while true; do sleep 1; done"
+    command: sh -c "trap '' TERM; mkdir -p /files/sub; touch /files/sub/by-root /data/written; sleep 15; touch /tmp/ready; while true; do sleep 1; done"
     healthcheck:
       test: ["CMD", "test", "-f", "/tmp/ready"]
       interval: 1s
       retries: 60
     volumes:
       - data:/data
+      - kept:/kept
+      - /cache
+      - ./data:/files
 volumes:
   data:
+  kept:
 `;
 
 describe.skipIf(skipRealHost)("the life of a stack on a second box", () => {
@@ -120,7 +127,15 @@ describe.skipIf(skipRealHost)("the life of a stack on a second box", () => {
 					`echo ${text} >${DIR}/note.txt && chown --reference=${DIR} ${DIR}/note.txt`,
 				);
 
+			// left by an earlier app of this name, with Compose's own labels: the app reuses it and has not made it
+			onBox(
+				`docker volume create --label com.docker.compose.project=${NAME} --label com.docker.compose.volume=kept ${NAME}_kept >/dev/null`,
+			);
+			const unnamed = () =>
+				onBox("docker volume ls -q | grep -cE '^[a-f0-9]{64}$' || true");
+
 			await deploy(false);
+			expect(unnamed()).toBe("1");
 			await act("stop", true);
 			expect(states()).toBe("exited");
 			await act("start", false);
@@ -172,25 +187,60 @@ describe.skipIf(skipRealHost)("the life of a stack on a second box", () => {
 			onBox(
 				"mkdir -p /srv/stacks/neo-keep && docker volume create neo-keep_data >/dev/null",
 			);
-			const removed = await t.h.service.delete({
-				name: NAME as never,
-				confirm: NAME,
-				opId: opId(),
-				removeVolumes: true,
-				removeProjectDir: true,
-			});
-			await cutWhileRunning(removed.jobId);
+			const remove = () =>
+				t.h.service.delete({
+					name: NAME as never,
+					confirm: NAME,
+					opId: opId(),
+					removeVolumes: true,
+					removeProjectDir: true,
+				});
+			const settled = (jobId: string) =>
+				until(
+					() =>
+						!["queued", "running"].includes(
+							t.h.jobs.get(jobId)?.state ?? "queued",
+						),
+					seen(jobId),
+					6 * MINUTES,
+				);
+			const left = () => onBox("docker volume ls -q --filter name=neo-");
+			const stayed = `${NAME}_kept (neod has no record that this app made it)`;
+
+			// the folder holds what the container wrote as root: said, and the app is not forgotten
+			const refused = await remove();
+			await cutWhileRunning(refused.jobId);
 			await t.restart();
+			await settled(refused.jobId);
+			expect(
+				t.h.jobs.get(refused.jobId)?.message,
+				seen(refused.jobId)(),
+			).toContain("holds files that neod may not remove");
+			expect(
+				unitStarts(unitOf(refused.jobId)),
+				unitEvidence(unitOf(refused.jobId)),
+			).toBe("1");
+			expect(t.h.service.store.byName(NAME)).not.toBeNull();
+			// the containers and the volumes the app made are gone already, the one it did not make is not
+			expect(states()).toBe("");
+			expect(unnamed()).toBe("0");
+			expect(left()).toBe(`neo-keep_data\n${NAME}_kept`);
+
+			// what the text says: the folder is removed by hand, and the delete is asked for again
+			onBox(`rm -rf ${DIR}/data`);
+			await until(
+				() => !t.h.service.busyByName().has(NAME),
+				seen(refused.jobId),
+			);
+			const removed = await remove();
 			await until(
 				() => t.h.service.store.byName(NAME) === null,
 				seen(removed.jobId),
 				6 * MINUTES,
 			);
 			await succeeded(removed.jobId);
-			expect(states()).toBe("");
-			expect(onBox("docker volume ls -q --filter name=neo-")).toBe(
-				"neo-keep_data",
-			);
+			expect(t.h.jobs.get(removed.jobId)?.message).toContain(stayed);
+			expect(left()).toBe(`neo-keep_data\n${NAME}_kept`);
 			expect(
 				onBox(
 					`ls -d ${DIR} /var/lib/neo/stacks/${stack.id} 2>/dev/null || true`,
