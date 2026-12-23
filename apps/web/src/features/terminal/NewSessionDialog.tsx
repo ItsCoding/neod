@@ -199,7 +199,9 @@ export function NewSessionDialog({
 						help={
 							inContainer
 								? "Becomes the tab name. Default: the container's name."
-								: "Becomes the tmux session label and the tab name."
+								: kept
+									? "Becomes the tab name."
+									: "Becomes the tmux session label and the tab name."
 						}
 					>
 						<Input

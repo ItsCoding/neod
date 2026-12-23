@@ -123,6 +123,7 @@ export function useTitleTabs({
 				{ask ? (
 					<CloseTerminalDialog
 						name={ask.name}
+						kept={sessions?.find((s) => s.id === ask.id)?.kept}
 						busy={ask.busy}
 						error={ask.error}
 						controlledBy={askedBy}

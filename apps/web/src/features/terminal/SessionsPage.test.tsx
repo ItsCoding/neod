@@ -1159,6 +1159,23 @@ describe("sessions on saved servers", () => {
 		},
 	);
 
+	// a shell that neod keeps is not in tmux, and is not called that
+	it("does not call a shell that neod keeps a tmux session", async () => {
+		renderPage();
+		await screen.findByRole("region", { name: "web-02" });
+		expect(
+			screen.getByText(
+				"2 sessions on 2 machines · start on the PC, continue on the phone",
+			),
+		).toBeTruthy();
+		await pickFromRow("remote", /^Kill/);
+		expect(
+			screen.getByText(
+				"This ends the shell neod keeps for this session and everything running in it. Detaching keeps it running; killing cannot be undone.",
+			),
+		).toBeTruthy();
+	});
+
 	it("has a way to the Servers page", async () => {
 		const router = renderPage();
 		await userEvent.click(

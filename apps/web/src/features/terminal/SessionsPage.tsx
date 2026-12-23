@@ -95,7 +95,9 @@ export function SessionsPage({
 		device,
 		show: host?.kind === "window",
 	});
-	const subtitle = `${list.length} tmux session${list.length === 1 ? "" : "s"}${groups.length > 1 ? ` on ${groups.length} machines` : ""} · start on the PC, continue on the phone`;
+	// a shell that neod keeps is no tmux session
+	const tmux = list.some((s) => s.kept) ? "" : "tmux ";
+	const subtitle = `${list.length} ${tmux}session${list.length === 1 ? "" : "s"}${groups.length > 1 ? ` on ${groups.length} machines` : ""} · start on the PC, continue on the phone`;
 
 	const detach = (targetSessions: TerminalSession[]) => {
 		const calls = targetSessions.flatMap((s) =>
@@ -362,7 +364,7 @@ export function SessionsPage({
 					if (!open) setKilling(undefined);
 				}}
 				title={`Kill “${killing?.name ?? ""}”?`}
-				message={`This ends tmux session neo-${killing?.id ?? ""} and everything running in it. Detaching keeps it running; killing cannot be undone.`}
+				message={`This ends ${killing?.kept ? "the shell neod keeps for this session" : `tmux session neo-${killing?.id ?? ""}`} and everything running in it. Detaching keeps it running; killing cannot be undone.`}
 				confirmLabel="Kill session"
 				danger
 				onConfirm={kill}

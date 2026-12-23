@@ -202,6 +202,8 @@ describe("New terminal session: saved servers", () => {
 				"Kept in neod for this server: it ends if the connection drops or neod restarts.",
 			),
 		).toBeTruthy();
+		expect(screen.getByText("Becomes the tab name.")).toBeTruthy();
+		expect(screen.queryByText(/tmux/)).toBeNull();
 		await user.click(screen.getByRole("button", { name: "Create session" }));
 		await waitFor(() =>
 			expect(mocks.create).toHaveBeenCalledWith({

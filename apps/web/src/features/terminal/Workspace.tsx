@@ -1084,6 +1084,7 @@ export function Workspace({
 			{closeAsk ? (
 				<CloseTerminalDialog
 					name={closeAsk.name}
+					kept={sessions.data?.find((s) => s.id === closeAsk.id)?.kept}
 					busy={closeAsk.busy}
 					error={closeAsk.error}
 					controlledBy={askedBy}
