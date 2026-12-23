@@ -7,7 +7,8 @@ const GIB = 1024 ** 3;
 /** Free RAM left after a machine is placed, below which the fit is "tight" (the host and Docker need room too). */
 export const HEADROOM_MIB = 2048;
 
-export type Step = "source" | "os" | "hardware" | "disk" | "network" | "review";
+export type Step =
+	"source" | "os" | "hardware" | "disk" | "where" | "network" | "review";
 
 /** The name rules are `MachineName` (what neo creates), plus "not taken yet". */
 export function nameError(
@@ -52,8 +53,17 @@ export const diskFits = (diskGiB: number, capacity: HostCapacity) =>
 export function stepError(
 	step: Step,
 	state: WizardState,
-	ctx: { capacity: HostCapacity; taken: readonly string[] },
+	ctx: {
+		capacity: HostCapacity;
+		taken: readonly string[];
+		/**
+		 * Whether Hardware and Disk are held to the room of the box. With a second box they are not: the box is chosen after them,
+		 * and the Where step decides whether the machine fits the box that was chosen.
+		 */
+		checkFit?: boolean;
+	},
 ): string | null {
+	const checkFit = ctx.checkFit ?? true;
 	switch (step) {
 		case "source":
 			if (state.source === "iso" && !state.image) {
@@ -72,15 +82,18 @@ export function stepError(
 			const name = nameError(state.name, ctx.taken);
 			if (name) return name;
 			const fit = ramFit(state.memoryMiB, ctx.capacity);
-			if (fit.state === "no") {
+			if (checkFit && fit.state === "no") {
 				return `Not enough unassigned memory for ${formatMemorySlider(state.memoryMiB / 1024)}. Lower the memory or free some from another machine.`;
 			}
 			return null;
 		}
 		case "disk":
-			return diskFits(state.diskGiB, ctx.capacity)
+			return !checkFit || diskFits(state.diskGiB, ctx.capacity)
 				? null
 				: "The disk is larger than the free space on the pool.";
+		case "where":
+			// the verdict of the chosen box is the Where step's own (`whereVerdict`); the wizard holds Next back with its reason
+			return null;
 		case "network":
 			return macError(state.mac);
 		case "review":

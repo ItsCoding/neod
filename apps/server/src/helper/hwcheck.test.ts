@@ -58,6 +58,7 @@ function fakeSystemd() {
 	let failRestart = false;
 	let failShow = false;
 	let failKill = false;
+	let rejectKill = false;
 	let onStart: (() => void) | undefined;
 	const run: RunChild = async (call: ChildCall) => {
 		expect(call.file).toBe("/usr/bin/systemctl");
@@ -92,7 +93,10 @@ function fakeSystemd() {
 			active.delete(args[args.length - 1] as string);
 			return { code: 0, stdout: "" };
 		}
-		if (args[0] === "kill") return { code: failKill ? 5 : 0, stdout: "" };
+		if (args[0] === "kill") {
+			if (rejectKill) throw new Error("systemctl did not finish in time");
+			return { code: failKill ? 5 : 0, stdout: "" };
+		}
 		return { code: 1, stdout: "" };
 	};
 	return {
@@ -104,6 +108,9 @@ function fakeSystemd() {
 		},
 		set failKill(v: boolean) {
 			failKill = v;
+		},
+		set rejectKill(v: boolean) {
+			rejectKill = v;
 		},
 		set failShow(v: boolean) {
 			failShow = v;
@@ -474,6 +481,15 @@ describe("hwcheck.cancel", () => {
 		sd.active.add(HWCHECK_UNIT);
 		sd.failKill = true;
 		expect(await ops["hwcheck.cancel"]({})).toEqual({ ok: true });
+	});
+
+	test("a TERM whose systemctl does not answer (the call rejects) is not a failed cancel either", async () => {
+		installAll();
+		const { sd, ops } = make();
+		sd.active.add(HWCHECK_UNIT);
+		sd.rejectKill = true;
+		expect(await ops["hwcheck.cancel"]({})).toEqual({ ok: true });
+		expect(sd.stops().length).toBe(1);
 	});
 });
 

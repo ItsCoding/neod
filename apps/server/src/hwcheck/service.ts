@@ -882,6 +882,7 @@ export class HwcheckService {
 			percent: Math.min(99, Math.max(0, a.percent)),
 			message: a.message.slice(0, 200),
 			installing: a.installing,
+			cancelling: a.abort.signal.aborted,
 			startedAt: a.startedAt,
 		};
 	}
@@ -897,6 +898,7 @@ export class HwcheckService {
 	 * script lets apt and dpkg finish first (a cancel in the middle would break the package system), then stops.
 	 */
 	async cancel(box: BoxId): Promise<void> {
+		this.boxOf(box); // a box that is not there (any more) is NOT_FOUND, and nothing is asked of a connection that is not its own
 		let a: Active | "unknown" | null | undefined = this.active.get(box);
 		if (!a) a = await this.adopt(box);
 		if (a === "unknown") {

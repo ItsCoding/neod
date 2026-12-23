@@ -2666,33 +2666,33 @@
 	white-space: nowrap;
 }
 /* The IP address never wraps or is cut: the column keeps room for 255.255.255.255 and the web address link (P-94). */
-.mch-tbl .tbl th:nth-child(6),
-.mch-tbl .tbl td:nth-child(6) {
+.mch-tbl .tbl th[data-col="ip"],
+.mch-tbl .tbl td[data-col="ip"] {
 	min-width: 132px;
 	white-space: nowrap;
 }
 /* The machine table sheds columns as the window narrows: the CPU sparkline first, then the vCPU count (the detail has both); the row actions stay in view while the rest scrolls. */
 @container app (min-width: 640px) and (max-width: 1331.98px) {
-	.mch-tbl .tbl th:nth-child(7),
-	.mch-tbl .tbl td:nth-child(7) {
+	.mch-tbl .tbl th[data-col="cpu"],
+	.mch-tbl .tbl td[data-col="cpu"] {
 		display: none;
 	}
 }
 @container app (min-width: 640px) and (max-width: 1171.98px) {
-	.mch-tbl .tbl th:nth-child(3),
-	.mch-tbl .tbl td:nth-child(3),
-	.mch-tbl .tbl th:nth-child(8),
-	.mch-tbl .tbl td:nth-child(8) {
+	.mch-tbl .tbl th[data-col="vcpu"],
+	.mch-tbl .tbl td[data-col="vcpu"],
+	.mch-tbl .tbl th[data-col="up"],
+	.mch-tbl .tbl td[data-col="up"] {
 		display: none;
 	}
 	.mch-tbl .tbl th,
 	.mch-tbl .tbl td {
 		padding-inline: 8px;
 	}
-	.mch-tbl .tbl th:nth-child(1) {
+	.mch-tbl .tbl th[data-col="state"] {
 		width: 104px !important;
 	}
-	.mch-tbl .tbl th:nth-child(5) {
+	.mch-tbl .tbl th[data-col="disk"] {
 		width: 150px !important;
 	}
 	.mch-tbl .tbl .mini-bar i {
@@ -2706,8 +2706,75 @@
 		background: var(--surface);
 		box-shadow: -8px 0 8px -8px var(--line-2);
 	}
+	/* the sticky cell has the colour of its row: the header's band and the tint of an offline row run through it */
+	.mch-tbl .tbl th:last-child {
+		background: var(--surface-2);
+	}
 	.mch-tbl .tbl tbody tr:hover td:last-child {
 		background-image: linear-gradient(var(--hover), var(--hover));
+	}
+}
+/* With a second box the table folds by its own width, not the window's (the sidebar open or closed does not matter), so it never
+   needs a sideways scroll: the CPU sparkline goes first, then vCPU and Uptime, then Memory, the IP address and the disk bar. The
+   machine's page has all of them. Status, Name, Box, Disk and the actions always stay. The window rules above may fold a column
+   earlier, never later. Measured widths: see the M5a report, fix round 3. */
+.mch-tbl-boxes {
+	container: mch-tbl / inline-size;
+}
+/* "was running" and "Ran 2 d ago" stay on one line, so a status is two lines at most */
+.mch-tbl-boxes .tbl td[data-col="state"] .mch-ran {
+	white-space: nowrap;
+}
+/* The actions stay in view even if a long name ever makes the table wider than its room. The cell is opaque, so it is painted in
+   its row's colours: the header band, the hover, the tint of an offline row. Without a scroll there is nothing to shade. */
+.mch-tbl-boxes .tbl th:last-child,
+.mch-tbl.mch-tbl-boxes .tbl tbody tr td:last-child {
+	position: sticky;
+	right: 0;
+	z-index: 1;
+	box-shadow: none;
+}
+.mch-tbl-boxes .tbl th:last-child {
+	background: var(--surface-2);
+}
+.mch-tbl.mch-tbl-boxes .tbl tbody tr td:last-child {
+	background:
+		linear-gradient(var(--mch-off, transparent), var(--mch-off, transparent)),
+		linear-gradient(
+			var(--mch-hover, transparent),
+			var(--mch-hover, transparent)
+		)
+		var(--surface);
+}
+.mch-tbl-boxes .tbl tbody tr:hover {
+	--mch-hover: var(--hover);
+}
+.mch-tbl-boxes .tbl tbody tr[data-off] {
+	--mch-off: color-mix(in srgb, var(--surface-2) 55%, transparent);
+}
+@container mch-tbl (max-width: 1219.98px) {
+	.mch-tbl-boxes .tbl th[data-col="cpu"],
+	.mch-tbl-boxes .tbl td[data-col="cpu"] {
+		display: none;
+	}
+}
+@container mch-tbl (max-width: 1099.98px) {
+	.mch-tbl-boxes .tbl th[data-col="vcpu"],
+	.mch-tbl-boxes .tbl td[data-col="vcpu"],
+	.mch-tbl-boxes .tbl th[data-col="up"],
+	.mch-tbl-boxes .tbl td[data-col="up"] {
+		display: none;
+	}
+}
+@container mch-tbl (max-width: 979.98px) {
+	.mch-tbl-boxes .tbl th[data-col="ram"],
+	.mch-tbl-boxes .tbl td[data-col="ram"],
+	.mch-tbl-boxes .tbl th[data-col="ip"],
+	.mch-tbl-boxes .tbl td[data-col="ip"] {
+		display: none;
+	}
+	.mch-tbl-boxes .tbl .mini-bar i {
+		display: none;
 	}
 }
 /* The library table: the date folds away, the used-by column narrows, before the table needs a scroll bar. */
@@ -3010,6 +3077,22 @@
 	margin: 4px 0 0;
 	font-size: 12px;
 }
+/* "Free on each box" (two boxes): a box's chip, then what it has free. */
+.mch-navfree {
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	color: var(--fg-2);
+}
+.mch-navfree-row {
+	display: grid;
+	gap: 2px;
+	font-size: 11.5px;
+}
+.mch-navfree-row .row {
+	gap: 6px;
+	align-items: center;
+}
 .mch-room.is-medium {
 	color: var(--ok);
 }
@@ -3052,4 +3135,181 @@
 .mch-tbl .mch-ran {
 	display: block;
 	margin-left: 14px;
+}
+
+/* ---- two boxes: the filter by box, the rows of a box that is away, the note above the list ---------------------------- */
+.mch-toolbar .mch-boxes {
+	border: 0;
+	padding: 0;
+	margin: 0;
+	min-width: 0;
+}
+.mch-offline {
+	display: grid;
+	gap: 10px;
+	margin-bottom: 14px;
+}
+.mch-tbl tr[data-off] td {
+	background: color-mix(in srgb, var(--surface-2) 55%, transparent);
+}
+.mch-tbl tr[data-off] .name-2,
+.mch-tbl tr[data-off] .tile,
+.mch-tbl tr[data-off] .bx-chip,
+.mch-tbl tr[data-off] .mono {
+	opacity: 0.55;
+}
+.mch-mcard.is-off .tile,
+.mch-mcard.is-off .name-2,
+.mch-mcard.is-off .mch-mc-stats {
+	opacity: 0.55;
+}
+.mch-mcard .bx-chip {
+	flex: none;
+}
+
+/* ---- new machine: Where (second box). From the approved mock. ---------------------------------------------------------------- */
+.bx-plan {
+	display: flex;
+	gap: 10px 18px;
+	flex-wrap: wrap;
+	padding: 10px 14px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--surface-2);
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+.bx-plan b {
+	color: var(--fg);
+	font-weight: 600;
+}
+.bx-where {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 12px;
+}
+.bx-wcard {
+	position: relative;
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+	padding: 14px;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-md);
+	background: var(--surface);
+	cursor: pointer;
+}
+.bx-wcard:hover {
+	border-color: var(--fg-3);
+}
+.bx-wcard input {
+	position: absolute;
+	opacity: 0;
+	inset: 0;
+	margin: 0;
+	cursor: pointer;
+}
+.bx-wcard:has(input:checked) {
+	border-color: var(--accent);
+	background: var(--accent-soft);
+	box-shadow: 0 0 0 1px var(--accent) inset;
+}
+.bx-wcard:has(input:focus-visible) {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+.bx-wcard:has(input:disabled) {
+	cursor: not-allowed;
+	background: var(--surface-2);
+}
+.bx-wcard:has(input:disabled) .bx-wh,
+.bx-wcard:has(input:disabled) .bx-wm {
+	opacity: 0.6;
+}
+.bx-wh {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+.bx-wh .name-2 {
+	flex: 1;
+}
+.bx-wh .name-2 b {
+	font-size: 14.5px;
+}
+.bx-wh .name-2 span {
+	color: var(--fg-2);
+}
+.bx-wh .rc-r {
+	width: 16px;
+	height: 16px;
+	border-radius: 50%;
+	border: 1px solid var(--line-2);
+	display: grid;
+	place-items: center;
+	color: transparent;
+	flex: none;
+}
+.bx-wcard:has(input:checked) .rc-r {
+	background: var(--accent);
+	border-color: var(--accent);
+	color: var(--on-accent);
+}
+.bx-wcard .rc-r .i {
+	width: 11px;
+	height: 11px;
+	stroke-width: 2.4;
+}
+.bx-wm {
+	display: grid;
+	gap: 10px;
+}
+.bx-wm .progress-l {
+	margin-bottom: 4px;
+}
+.bx-wm .progress-l span {
+	color: var(--fg-2);
+}
+.bx-verdict {
+	display: flex;
+	gap: 8px;
+	align-items: flex-start;
+	font-size: 12.5px;
+	line-height: 1.4;
+	color: var(--fg-2);
+}
+.bx-verdict .i {
+	margin-top: 1px;
+	width: 15px;
+	height: 15px;
+	flex: none;
+}
+.bx-verdict.is-ok .i {
+	color: var(--ok);
+}
+.bx-verdict.is-no {
+	color: var(--fg);
+}
+.bx-verdict.is-no .i {
+	color: var(--bad);
+}
+.bx-verdict b {
+	font-weight: 600;
+	color: var(--fg);
+}
+@container app (max-width: 760px) {
+	.bx-where {
+		grid-template-columns: minmax(0, 1fr);
+	}
+}
+
+/* the box of a machine on a phone card: under the name, so the name keeps its room */
+.mch-mc-box {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 6px;
+	margin-top: 4px;
+	font-size: 12px;
+	color: var(--fg-3);
 }

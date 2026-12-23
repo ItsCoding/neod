@@ -595,7 +595,13 @@ export function diskResult(p: ParsedReport): HwDiskResult | undefined {
 	} else if (problem?.kind === "write_error") {
 		summary = `The write test stopped with an error that is not the disk filling up${problem.text ? ` (${problem.text})` : ""}, so it is not complete and nothing is known about whether the disk holds what it claims.${verifiedBytes > 0 ? ` What was written before it (${gib(verifiedBytes)}) read back right.` : ""}`;
 	} else if (readBack === "unstable") {
-		summary = `Not proven bad, but worth watching: ${rereadOk === 1 ? "1 test file" : `${rereadOk} test files`} came back wrong at first and right when read again. The others read back right. Run the check again, and look at the cable and the SMART values of the drive.`;
+		summary = `Not proven bad, but worth watching: ${rereadOk === 1 ? "1 test file" : `${rereadOk} test files`} came back wrong at first and right when read again.${
+			!cacheVerified
+				? " The others may have been read from the cache, not from the disk."
+				: incomplete
+					? " The test was not complete."
+					: " The others read back right."
+		} Run the check again, and look at the cable and the SMART values of the drive.`;
 	} else if (readBack === "skipped") {
 		const why =
 			skipReason === "no_openssl"

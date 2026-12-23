@@ -383,6 +383,8 @@ export const HwProgress = z.strictObject({
 	percent: z.number().min(0).max(100),
 	message: z.string().max(200),
 	installing: z.boolean(),
+	/** A cancel was asked for and has not taken effect yet (it waits for apt while packages are installed). */
+	cancelling: z.boolean(),
 	startedAt: z.number().int(),
 });
 export type HwProgress = z.infer<typeof HwProgress>;

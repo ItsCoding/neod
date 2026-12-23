@@ -1,5 +1,5 @@
 import type { Machine } from "@neo/shared";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import "./machines.css";
 import { NavLink } from "@/components/shell/nav";
 import { Chip } from "@/components/ui/badge";
@@ -17,9 +17,13 @@ import { useMachinesChrome } from "@/features/machines/chrome";
 import { formatMemoryMiB } from "@/features/machines/format";
 import {
 	byRunningThenName,
+	isOffline,
 	isRunningLike,
 } from "@/features/machines/list-model";
+import { OfflineBoxesBanner } from "@/features/machines/MachineBox";
 import { MachineCards } from "@/features/machines/MachineCards";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
+import "@/components/box-chip.css";
 import { MachineTable } from "@/features/machines/MachineTable";
 import { usePowerControl } from "@/features/machines/PowerButtons";
 import { useCapacity, useIsoList } from "@/features/machines/queries";
@@ -27,11 +31,16 @@ import { useMachines, useNow } from "@/features/machines/useMachines";
 import { useWideLayout } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
 
-type Filter = "all" | "running" | "stopped";
+type Filter = "all" | "running" | "stopped" | "offline";
 
+// a machine of a box that is away is neither running nor stopped: nothing is known of it now, so it has its own filter
 const matchesFilter = (m: Machine, filter: Filter) =>
 	filter === "all" ||
-	(filter === "running" ? isRunningLike(m) : !isRunningLike(m));
+	(filter === "running"
+		? isRunningLike(m)
+		: filter === "offline"
+			? isOffline(m)
+			: !isRunningLike(m) && !isOffline(m));
 
 const matchesQuery = (m: Machine, query: string) => {
 	const needle = query.trim().toLowerCase();
@@ -49,32 +58,59 @@ export function MachinesPage() {
 	const isoList = useIsoList();
 	const now = useNow();
 	const { request, dialog } = usePowerControl();
-	const [filter, setFilter] = useState<Filter>("all");
+	const boxes = useMachineBoxes();
+	const [chosenFilter, setFilter] = useState<Filter>("all");
+	const [boxFilter, setBoxFilter] = useState<string>("all");
 	const [query, setQuery] = useState("");
+	// a box that is gone (removed while it was the filter) is the same as no filter
+	const activeBox =
+		boxes.multi && boxes.byId.has(boxFilter) ? boxFilter : "all";
+	// the same for "Offline" once the box is back: the chip is gone, so the filter is too
+	const filter: Filter =
+		chosenFilter === "offline" && !machines.some(isOffline)
+			? "all"
+			: chosenFilter;
+	// ...and it is dropped for good, so a box that goes away later does not open the list filtered to Offline
+	useEffect(() => {
+		if (chosenFilter === "offline" && filter === "all") setFilter("all");
+	}, [chosenFilter, filter]);
 
 	const visible = useMemo(
 		() =>
 			// Running machines first, each group by name (the click dummy's order).
 			machines
-				.filter((m) => matchesFilter(m, filter) && matchesQuery(m, query))
+				.filter(
+					(m) =>
+						matchesFilter(m, filter) &&
+						matchesQuery(m, query) &&
+						(activeBox === "all" || m.box === activeBox),
+				)
 				.sort(byRunningThenName),
-		[machines, filter, query],
+		[machines, filter, query, activeBox],
 	);
 	const counts: Record<Filter, number> = {
 		all: machines.length,
 		running: machines.filter(isRunningLike).length,
-		stopped: machines.length - machines.filter(isRunningLike).length,
+		stopped: machines.filter((m) => matchesFilter(m, "stopped")).length,
+		offline: machines.filter(isOffline).length,
 	};
 	const filterOptions: { value: Filter; label: string }[] = [
 		{ value: "all", label: "All" },
 		{ value: "running", label: "Running" },
 		{ value: "stopped", label: "Stopped" },
+		// only while a box is away
+		...(counts.offline > 0
+			? [{ value: "offline" as const, label: "Offline" }]
+			: []),
 	];
 
 	const subtitle = [
 		`${machines.length} ${machines.length === 1 ? "machine" : "machines"}`,
 		`${counts.running} running`,
-		...(capacity.data
+		// the capacity read is this box's: next to the count of every box it would be untrue, so with two boxes the card says it ("On <box>:")
+		...(capacity.data &&
+		!boxes.multi &&
+		machines.every((m) => m.box === "local")
 			? [
 					`${capacity.data.assignedVcpus} of ${capacity.data.threads} threads assigned`,
 					`${formatMemoryMiB(capacity.data.assignedMemoryMiB)} of ${formatMemoryMiB(capacity.data.memoryMiB)} RAM assigned`,
@@ -199,6 +235,29 @@ export function MachinesPage() {
 								))}
 							</fieldset>
 						)}
+						{boxes.multi ? (
+							<fieldset className="chips mch-boxes">
+								<legend className="sr-only">Filter by box</legend>
+								<Chip
+									pressed={activeBox === "all"}
+									count={machines.length}
+									onClick={() => setBoxFilter("all")}
+								>
+									All boxes
+								</Chip>
+								{boxes.boxes.map((box) => (
+									<Chip
+										key={box.id}
+										color={box.color}
+										pressed={activeBox === box.id}
+										count={machines.filter((m) => m.box === box.id).length}
+										onClick={() => setBoxFilter(box.id)}
+									>
+										{box.name}
+									</Chip>
+								))}
+							</fieldset>
+						) : null}
 						<div className="mch-search">
 							<Input
 								type="search"
@@ -212,6 +271,7 @@ export function MachinesPage() {
 						</div>
 					</div>
 
+					<OfflineBoxesBanner machines={machines} boxes={boxes} />
 					{visible.length === 0 ? (
 						<Card>
 							<Empty
@@ -226,6 +286,7 @@ export function MachinesPage() {
 									<Button
 										onClick={() => {
 											setFilter("all");
+											setBoxFilter("all");
 											setQuery("");
 										}}
 									>
@@ -235,18 +296,29 @@ export function MachinesPage() {
 							/>
 						</Card>
 					) : desktop ? (
-						<MachineTable rows={visible} now={now} request={request} />
+						<MachineTable
+							rows={visible}
+							now={now}
+							request={request}
+							boxes={boxes}
+						/>
 					) : (
-						<MachineCards rows={visible} now={now} request={request} />
+						<MachineCards
+							rows={visible}
+							now={now}
+							request={request}
+							boxes={boxes}
+						/>
 					)}
 
 					{capacity.data ? (
 						<CapacityCard
 							capacity={capacity.data}
-							machinesBytes={machines.reduce(
-								(sum, m) => sum + m.diskAllocationBytes,
-								0,
-							)}
+							boxName={boxes.multi ? boxes.byId.get("local")?.name : undefined}
+							machinesBytes={machines
+								// the card is about this box: with a second box its machines do not count here
+								.filter((m) => m.box === "local")
+								.reduce((sum, m) => sum + m.diskAllocationBytes, 0)}
 						/>
 					) : null}
 				</>

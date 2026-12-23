@@ -837,6 +837,16 @@ describe("cancel, crash and the next start", () => {
 		expect(existsSync(join(state, "files"))).toBe(false);
 	});
 
+	test("a status file half written when the check was cancelled is removed by the cleanup and by the next start", () => {
+		writeFileSync(join(state, "status.tmp.4242"), "state=running\n");
+		run("cleanup");
+		expect(existsSync(join(state, "status.tmp.4242"))).toBe(false);
+		writeFileSync(join(state, "status.tmp.4243"), "state=running\n");
+		request({ parts: "cpu" });
+		run();
+		expect(existsSync(join(state, "status.tmp.4243"))).toBe(false);
+	});
+
 	test("the cleanup removes only its own folder, even when the state folder holds other things", () => {
 		mkdirSync(join(state, "files"));
 		writeFileSync(join(state, "files", "f0"), "x");
