@@ -35,6 +35,7 @@ const api = vi.hoisted(() => ({
 		wake: { mutate: vi.fn() },
 		updateRetry: { mutate: vi.fn() },
 		setTerminal: { mutate: vi.fn() },
+		rename: { mutate: vi.fn() },
 	},
 	look: {
 		custom: {
@@ -106,6 +107,7 @@ function renderPage() {
 	const client = new QueryClient({
 		defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
 	});
+	lastClient = client;
 	return render(
 		<QueryClientProvider client={client}>
 			<ToastProvider>
@@ -118,6 +120,8 @@ function renderPage() {
 }
 
 const dialog = () => within(screen.getByRole("dialog"));
+/** The cache of the page rendered last. */
+let lastClient: QueryClient;
 const card = (name: string) => within(screen.getByRole("article", { name }));
 /** What the watch subscription was given, so a test can push a new list as the server does. */
 let push: (items: BoxView[]) => void = () => {};
@@ -152,6 +156,7 @@ beforeEach(() => {
 	api.boxes.setTerminal.mutate.mockReset().mockResolvedValue({ applied: true });
 	api.boxes.wake.mutate.mockReset().mockResolvedValue(undefined);
 	api.boxes.updateRetry.mutate.mockReset().mockResolvedValue(undefined);
+	api.boxes.rename.mutate.mockReset().mockResolvedValue(undefined);
 	api.look.custom.list.query.mockReset().mockResolvedValue([]);
 });
 
@@ -981,5 +986,128 @@ describe("Settings > Boxes: Check hardware", () => {
 			name: "Check hardware",
 		});
 		expect(button.getAttribute("aria-disabled")).toBe("true");
+	});
+});
+
+describe("editing the name and colour of a box", () => {
+	const nameField = () => dialog().getByLabelText("Name") as HTMLInputElement;
+	const saveButton = () =>
+		dialog().getByRole("button", { name: "Save" }) as HTMLButtonElement;
+	async function openEdit(name = "neo-host") {
+		const user = userEvent.setup();
+		renderPage();
+		await user.click(
+			await screen.findByRole("button", { name: `Edit ${name}` }),
+		);
+		return user;
+	}
+
+	it("opens on every card, this server's too, with its name and colour", async () => {
+		api.boxes.list.query.mockResolvedValue([local, second]);
+		const user = await openEdit("box-2");
+		expect(dialog().getByRole("heading", { name: "Edit box-2" })).toBeTruthy();
+		expect(nameField().value).toBe("box-2");
+		expect(document.activeElement).toBe(nameField());
+		expect(
+			(dialog().getByRole("radio", { name: "Green" }) as HTMLInputElement)
+				.checked,
+		).toBe(true);
+		expect(
+			dialog().getByText(/The computer’s network name and its backup folders/),
+		).toBeTruthy();
+		await user.keyboard("{Escape}");
+		expect(screen.queryByRole("dialog")).toBeNull();
+		await waitFor(() =>
+			expect(document.activeElement).toBe(
+				screen.getByRole("button", { name: "Edit box-2" }),
+			),
+		);
+		await user.click(screen.getByRole("button", { name: "Edit neo-host" }));
+		expect(nameField().value).toBe("neo-host");
+	});
+
+	it.each([
+		["", "Give it a name."],
+		[
+			"the-second-computer-in-the-cupboard-under-the-stairs",
+			"At most 40 characters. This has 52.",
+		],
+		["at/tic", "Use letters, digits, spaces, dots and dashes."],
+		["BOX-2", "That name is already in use."],
+		["local", "That name is already in use."],
+	])("says why %j cannot be used and keeps Save off", async (typed, why) => {
+		api.boxes.list.query.mockResolvedValue([local, second]);
+		const user = await openEdit();
+		await user.clear(nameField());
+		if (typed) await user.type(nameField(), typed);
+		expect(dialog().getByRole("alert").textContent).toBe(why);
+		expect(nameField().getAttribute("aria-invalid")).toBe("true");
+		expect(saveButton().disabled).toBe(true);
+		await user.type(nameField(), "{Enter}");
+		expect(api.boxes.rename.mutate).not.toHaveBeenCalled();
+	});
+
+	it("changes a colour alone without sending the name, also a name longer than a new one may be", async () => {
+		const long = `neo-host-${"x".repeat(45)}`;
+		api.boxes.list.query.mockResolvedValue([{ ...local, name: long }]);
+		const user = await openEdit(long);
+		await user.click(dialog().getByRole("radio", { name: "Teal" }));
+		expect(dialog().queryByRole("alert")).toBeNull();
+		expect(saveButton().disabled).toBe(false);
+		await user.click(saveButton());
+		expect(api.boxes.rename.mutate).toHaveBeenCalledWith({
+			id: "local",
+			color: "teal",
+		});
+	});
+
+	it("shows the new name everywhere at once, and has the terminal's targets read again", async () => {
+		api.boxes.list.query.mockResolvedValue([local, second]);
+		const user = await openEdit();
+		lastClient.setQueryData(["terminal", "targets"], []);
+		api.boxes.list.query.mockResolvedValue([
+			{ ...local, name: "Attic" },
+			second,
+		]);
+		await user.clear(nameField());
+		await user.type(nameField(), " Attic {Enter}");
+		expect(api.boxes.rename.mutate).toHaveBeenCalledWith({
+			id: "local",
+			name: "Attic",
+			color: "blue",
+		});
+		// no watch push here: the save reads the list again itself
+		await screen.findByRole("article", { name: "Attic" });
+		expect(screen.queryByRole("dialog")).toBeNull();
+		expect(
+			screen.getByText("Attic runs the panel. box-2 works for it."),
+		).toBeTruthy();
+		expect(
+			lastClient.getQueryState(["terminal", "targets"])?.isInvalidated,
+		).toBe(true);
+	});
+
+	it("keeps the dialog and says why when the server refuses", async () => {
+		api.boxes.rename.mutate.mockRejectedValue(
+			trpcError("That name is already in use", "CONFLICT"),
+		);
+		const user = await openEdit();
+		await user.clear(nameField());
+		await user.type(nameField(), "Attic");
+		await user.click(saveButton());
+		expect(await dialog().findByText("Not saved")).toBeTruthy();
+		expect(dialog().getByText("That name is already in use")).toBeTruthy();
+		expect(nameField().value).toBe("Attic");
+	});
+
+	it("previews the chip with what is typed and picked, and is axe clean", async () => {
+		const user = await openEdit();
+		await user.clear(nameField());
+		await user.type(nameField(), "Attic");
+		await user.click(dialog().getByRole("radio", { name: "Orange" }));
+		const chip = document.querySelector<HTMLElement>(".dlg .bx-chip");
+		expect(chip?.textContent).toBe("Attic");
+		expect(chip?.style.getPropertyValue("--c-dark")).toBe("#fb8c3c");
+		expect((await axe(document.body)).violations).toEqual([]);
 	});
 });
