@@ -14,7 +14,7 @@ file of the stack changed meanwhile) waits for you on the stack's page. An app f
 looked at it is not installed until you have looked again.
 
 A seccomp profile read from a file is judged by what it holds. A file that cannot be read, or is larger than 1 MB, is refused; for
-a stack on a second server any profile file is refused for now.
+a stack on a second server any profile file is refused for now. It is judged at each deploy, not at a later start.
 
 An allowance belongs to one stack. It is asked for again when:
 
