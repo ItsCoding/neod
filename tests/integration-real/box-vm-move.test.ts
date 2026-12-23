@@ -674,7 +674,7 @@ describe.skipIf(skipRealHost)(
 
 		test("the connection is cut while the disk is copied: the job fails, nothing of the move is left on box 2, the machine is defined on box 1 only", async () => {
 			const name = "mv-cut";
-			const volume = `$name-disk0.qcow2`;
+			const volume = `${name}-disk0.qcow2`;
 			const data = Buffer.concat([
 				qcow2Header({ sizeBytes: 64 * MIB }),
 				randomBytes(48 * MIB),
