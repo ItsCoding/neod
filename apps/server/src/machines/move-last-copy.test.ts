@@ -1042,3 +1042,42 @@ describe("a helper that never answers on a box that otherwise does", () => {
 		expect(rowOf().state).toBe("moving");
 	});
 });
+
+describe("taking a move back where the files cannot be trusted or the helper is silent", () => {
+	test("the original was defined by hand with a damaged TPM file: the copy and the staged files are not deleted", async () => {
+		await cutBeforeCommit();
+		undoing();
+		m.srcHelper.state.set(m.uuid, EMPTIED);
+		await defineByHand();
+		const recovery = restartedRecovery(m);
+		await expect(recovery.recover(rowOf())).rejects.toThrow(
+			/may be the only copy/,
+		);
+		// Home says all of it, and nothing about a button that is not there
+		const detail = recovery.attention()[0]?.detail;
+		expect(detail).toMatch(/Put the files back .* and neod tries again/);
+		expect(detail).not.toMatch(/settle/i);
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+		expect(await m.dst.get(MV)).toMatchObject({ id: m.uuid });
+		expect(await names(m.dst)).toContain(DISK);
+		expect(rowOf().state).toBe("undoing");
+	});
+
+	test("box 2 answers but its helper times out on every call: the original is put back, the move stays open", async () => {
+		await cutBeforeCommit();
+		await m.dst.retire(MV);
+		await m.rig.machines.refresh();
+		undoing();
+		const late = () => {
+			throw new NeoError("UNAVAILABLE", "neo-helper did not answer in time");
+		};
+		m.dstHelper.before.read = late;
+		m.dstHelper.before.revert = late;
+		await expect(recover()).rejects.toThrow(/is back on box 1, switched off/);
+		expect(await m.src.get(MV)).toMatchObject({
+			id: m.uuid,
+			state: "stopped",
+		});
+		expect(rowOf().state).toBe("undoing");
+	});
+});

@@ -1040,7 +1040,8 @@ export async function undoMove(
 	);
 	// the original can be defined again: asked before the first deletion
 	await originalReady(env, row);
-	const only = await onlyOnTarget(env, row);
+	// Exact when a copy is there and the original may have been defined by hand: presence would pass a damaged file for the moved one.
+	const only = await onlyOnTarget(env, row, target ? { exact: true } : {});
 	if (only) {
 		const lead = `${row.name}: ${env.from.label} ${only.says}, and what is on ${env.to.label} may be the only copy, so nothing is deleted.`;
 		if (target)
@@ -1066,7 +1067,8 @@ export async function undoMove(
 			await closeOnCopy(env, row, target);
 			return "target-runs";
 		}
-		if (away(error)) throw error;
+		// a box that answers while its helper does not is not away: waiting would leave the machine on no box for good
+		if (await noAnswer(env.to, row.name, error)) throw error;
 		const stuck = `${env.to.label} could not clear its own UEFI and TPM files of ${row.name} (${(error instanceof Error ? error.message : "?").slice(0, 120)})`;
 		if (target)
 			throw new NeoError(
@@ -1309,9 +1311,9 @@ export async function goBack(
 					500,
 				),
 			);
+		}
 		if (target && target.state !== "stopped") {
 			wasRunning = target.state === "running";
-		}
 			await shutDownClean(env, env.to, target.name, {
 				signal: opts.signal,
 				waitMs: opts.waitMs,
