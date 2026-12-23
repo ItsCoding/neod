@@ -23,11 +23,17 @@ function Named({
 		enabled: session.target !== "host",
 		staleTime: 15_000,
 	});
+	const target = targets.data?.find((t) => t.id === session.target);
+	// what is known comes first: its box is away
+	if (target?.away)
+		return (
+			<span title={`${target.away} is away. Your sessions are kept.`}>
+				<Badge kind="warn">{`${target.away} is away`}</Badge>
+				<span className="sr-only">. Your sessions are kept.</span>
+			</span>
+		);
 	const name =
-		session.target === "host"
-			? "This host"
-			: (targets.data?.find((t) => t.id === session.target)?.label ??
-				session.target);
+		session.target === "host" ? "This host" : (target?.label ?? session.target);
 	const text = answerText(answer, name);
 	return (
 		<span title={text}>
