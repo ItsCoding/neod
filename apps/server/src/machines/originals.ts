@@ -76,7 +76,7 @@ const Facts = z.object({
 	chosen: BoxId.nullable().default(null),
 	/**
 	 * Files staged by the move still waited on the target when `original` was replaced by what the first box holds now (see
-	 * `noteKeptOriginal`): they are not what `original` says any more, so nothing tells that they are needless.
+	 * `noteKeptOriginal`): they are not what `original` says any more, so nothing tells that they are needless (`onlyOnTarget`).
 	 */
 	waiting: z.boolean().default(false),
 });

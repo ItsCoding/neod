@@ -495,6 +495,17 @@ describe("together", () => {
 		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
 	});
 
+	// "keep box 2" noted box 1's new files for the original's and then did not go through: what waits on box 2 is still what was moved
+	test("keep box 2 does not retire, then keep box 1: the moved files that wait on box 2 stay, and it is said", async () => {
+		await bothWhileUndoing(NEW_EMPTY);
+		failOnce(m.src, "retire", false);
+		await expect(settle(keep("dst"))).rejects.toThrow(/input\/output/);
+		const done = await settle(keep("src"));
+		expect(done.message).toMatch(/stay on box 2 and may be the only ones/);
+		await keptOnOne();
+		expect(movedKeys()).toBe(true);
+	});
+
 	test.each(["settle", "the answer of the retire"])(
 		"keep box 1, %s fails, box 2 away for a pass: its disk and the moved keys stay",
 		async (step) => {

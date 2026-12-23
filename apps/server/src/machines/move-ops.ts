@@ -663,8 +663,15 @@ export async function onlyOnTarget(
 	const read = await readOriginal(env, row);
 	const own = read ? fingerprintOf(read) : {};
 	const defined = (await machineThere(env, env.from, row)) !== null;
+	// Staged files that wait since before the note of the original was replaced are not what it says now (`noteKeptOriginal`): the
+	// first box's files matching the note says nothing about them.
+	const waiting = env.originals.facts(row.uuid)?.waiting === true;
 	const found = kinds.flatMap((kind) => {
-		const said = differences(env, row.uuid, own, kind, defined);
+		const said =
+			differences(env, row.uuid, own, kind, defined) ??
+			(waiting && staged[kind]
+				? [`what was moved still waits on ${env.to.label}`]
+				: null);
 		return said ? [{ kind, said }] : [];
 	});
 	if (found.length === 0) return null;
@@ -1068,9 +1075,7 @@ async function closeOnCopy(
 	env.log(
 		`${row.name} ${what === "other" ? `has other UEFI or TPM files on ${env.to.label} than the original` : `has run on ${env.to.label} or was written to since the move began`}, so its UEFI and TPM state there stays, the move stands and the original is kept`,
 	);
-	// Staged files that are older than what is now noted for the original may be the only copy of the moved ones (`noteKeptOriginal`).
 	if (
-		!env.originals.facts(row.uuid)?.waiting &&
 		(await originalFirmwareThere(env, row, target)) &&
 		!(await onlyOnTarget(env, row, { stagedOnly: true }))
 	)
