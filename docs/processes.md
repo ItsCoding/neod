@@ -4,6 +4,16 @@ The process overview (Activity) looks at the processes of this server: what they
 have open on the NAS shares. It reads kernel tables only; nothing on a share is opened or listed, so the NAS is not
 asked.
 
+## Command lines
+
+The live list shows a process's command line, at most 200 characters. **Secrets that neod recognises are masked**: the
+usual option names and `NAME=value` words, addresses with a password, well-known token formats, the secret options of a
+number of programs, and some programs whose arguments are hidden as a whole. It is not a promise: a secret that a program
+neod does not know takes as a plain argument stays readable. Only the first 1,024 characters are looked at.
+
+Reading a command line waits while its process maps a file of a NAS that does not answer. neod then lists the process
+without its command line, user and app until the NAS is back.
+
 ## Network per program
 
 A container with its own network and a virtual machine have exact totals. A program in the host's network (also a
@@ -31,20 +41,31 @@ neod records without a switch for as long as the feature `activity` is on. Every
 
 For each minute:
 
-- that the minute was recorded, how many seconds of it were measured, and what the server's drives read and wrote;
-- for each share that had any request: bytes, requests, neod's own checks and whether somebody could be named;
+- that the minute was recorded, how many seconds of it were measured, for how many of them the share counters and the
+  processes could be read, whether everything could be looked at, and what the server's drives read and wrote;
+- for each share that had any request: bytes, requests, neod's own checks, whether somebody could be named, and whether
+  neod could look at every process and open file then. "Nobody" and "could not look" are kept apart;
 - at most 15 programs: the 10 that used the most disk and network, and up to 5 more that had files open on a share
-  that moved. For each: app, program name, number of processes, bytes, CPU time, the **command line** (masked as the
-  live list shows it, at most 200 characters) and the **names of up to 5 files** it had open on each share. The
-  kernel's connection to the NAS is one of these programs in a minute in which it moved 64 KiB or more.
+  that moved. For each: app, program name, number of processes, bytes, CPU time, **the program and its first
+  argument** of the command line (not an option or an option's value, masked, at most 80 characters; the program alone
+  where that argument could be a secret) and the **names of up to 5 files** it had open on each share. The kernel's
+  connection to the NAS is one of these programs in a minute in which it moved 64 KiB or more. The full command line is
+  never stored.
 
-Command lines and file names are personal data. They are shown only to the owner signed in to the panel (not to API
+The minute that is being recorded is lost when neod stops.
+
+The stored arguments and file names are personal data. They are shown only to the owner signed in to the panel (not to API
 tokens or the Assistant), are written to no log, and names of deleted files and the NAS address are not stored.
 
 - **Where:** neod's database, `/var/lib/neo/neo.db`.
 - **neod's own backup** contains that database. A backup holds the history as it was when the backup was made, until
   the backup itself is removed by its retention.
 - **Removal:** rows older than 7 days are removed at the start and every hour, also when the feature `activity` has
-  been switched off since they were recorded. Removed rows are overwritten in the database file.
+  been switched off since they were recorded. Removed rows are overwritten in the database file. Rows more than a day
+  in the future, left by a clock that was ahead, go too. After the clock was set by more than an hour, one removal is
+  left out.
+- **After going back to an older neod** that has no process history, nothing removes these rows: they stay in the
+  database and in new backups until the next upgrade. To remove them yourself, stop neod and run on its database:
+  `DELETE FROM process_recorded; DELETE FROM share_minute; DELETE FROM process_minute;`
 - **Size:** about 40 MB in an ordinary week with 40 containers; about 250 MB if every row of a week were as full as it
   can be.
