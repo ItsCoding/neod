@@ -270,7 +270,7 @@ export class GitStacks {
 		return this.o.keys.draft(input.draftId);
 	}
 
-	/** The wizard was closed or left: its draft key is not wanted any more (the daily sweep stays as the net). */
+	/** The wizard was closed or left: its draft key is not wanted any more (the sweep of old drafts is the net). */
 	dropDraftKey(input: GitDropDraftKeyInput): void {
 		this.o.keys.dropDraft(input.draftId);
 	}

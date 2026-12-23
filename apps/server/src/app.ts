@@ -986,6 +986,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			clock: deps.clock,
 			intervalOverrideSeconds: deps.git?.pollSeconds,
 			tickMs: deps.git?.pollSeconds ? 1000 : undefined,
+			sweep: () => keys.sweepDrafts(),
 			onError: failed("git poll failed"),
 		});
 		app.addHook("onReady", async () => poller.start());

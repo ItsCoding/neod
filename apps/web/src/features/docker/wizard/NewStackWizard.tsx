@@ -92,8 +92,8 @@ export function NewStackWizard() {
 		[],
 	);
 	// The deploy key of this setup lives as long as the setup: given up when the wizard is closed or left (every way out
-	// unmounts it), or when a new key replaces it. A reload leaves it to the server's daily sweep. After a create that used
-	// the key there is nothing left to drop.
+	// unmounts it), or when a new key replaces it. A reload leaves it to the server, which deletes drafts older than a day
+	// (looked at every hour). After a create that used the key there is nothing left to drop.
 	const keyedDrafts = useRef(new Set<string>());
 	const onKeyAsked = useCallback((id: string) => {
 		keyedDrafts.current.add(id);
