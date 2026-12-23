@@ -1,6 +1,7 @@
-import type { JobView } from "@neo/shared";
+import type { Color, JobView } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { ColourDot } from "@/components/ColourDot";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -10,6 +11,7 @@ import { SectionHead } from "@/components/ui/page-header";
 import { RetryButton } from "@/components/ui/retry-button";
 import { type Column, ResponsiveTable, Tile } from "@/components/ui/table";
 import { JobLog, waitsForApproval } from "@/features/docker/JobLog";
+import { useMachineColourByName } from "@/features/machines/useMachineColours";
 import { trpcClient } from "@/lib/trpc";
 import { errorText, timeAgo } from "../format";
 import { jobKindLabel } from "./job-kinds";
@@ -36,6 +38,34 @@ const STATE_TONE: Record<JobView["state"], BadgeTone> = {
 	cancelled: "neutral",
 };
 
+/** The jobs whose target is a machine's name. */
+const MACHINE_JOBS: ReadonlySet<JobView["kind"]> = new Set([
+	"machine.create",
+	"machine.move",
+	"machine.moveback",
+	"vm.backup",
+	"vm.restore",
+	"maintenance.vm.upgrade",
+]);
+
+/** A job's target, with the machine's colour in front when the job is about one. */
+function Target({
+	job,
+	colourOf,
+}: {
+	job: JobView;
+	colourOf: (name: string) => Color | undefined;
+}) {
+	return (
+		<>
+			{MACHINE_JOBS.has(job.kind) && job.target ? (
+				<ColourDot color={colourOf(job.target)} />
+			) : null}
+			{job.target}
+		</>
+	);
+}
+
 /** Settings > System > Jobs: the recent jobs, newest first, each with its log. */
 export function JobsHistory() {
 	const jobs = useQuery({
@@ -43,6 +73,9 @@ export function JobsHistory() {
 		queryFn: () => trpcClient.jobs.list.query({}),
 	});
 	const [viewing, setViewing] = useState<JobView>();
+	const colourOf = useMachineColourByName(
+		jobs.data?.some((job) => MACHINE_JOBS.has(job.kind)) === true,
+	);
 
 	if (jobs.isPending) return <Skeleton kind="rows" lines={3} />;
 	if (jobs.isError)
@@ -82,7 +115,11 @@ export function JobsHistory() {
 		{
 			key: "target",
 			label: "Target",
-			render: (job) => <span className="t12">{job.target ?? "—"}</span>,
+			render: (job) => (
+				<span className="t12">
+					{job.target ? <Target job={job} colourOf={colourOf} /> : "—"}
+				</span>
+			),
 		},
 		{ key: "state", label: "State", width: "130px", render: badge },
 		{
@@ -114,7 +151,7 @@ export function JobsHistory() {
 				]}
 				lead={() => <Tile icon="list" />}
 				title={(job) => jobKindLabel(job.kind)}
-				sub={(job) => job.target ?? ""}
+				sub={(job) => <Target job={job} colourOf={colourOf} />}
 				trail={badge}
 				empty={
 					<Empty

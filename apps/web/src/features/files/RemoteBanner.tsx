@@ -1,3 +1,5 @@
+import type { Color } from "@neo/shared";
+import { ColourDot } from "@/components/ColourDot";
 import { Icon } from "@/components/icons";
 import { useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
@@ -18,7 +20,10 @@ export function RemoteBanner({
 	session,
 	path,
 	onBack,
+	colour,
 }: {
+	/** The machine's colour, when it has one. */
+	colour?: Color | undefined;
 	/** The machine's name. */
 	target: string;
 	/** Where the machine is on the network, when known. */
@@ -40,7 +45,12 @@ export function RemoteBanner({
 	return (
 		<PlaceBanner
 			label="Remote files"
-			mark={<Icon name="monitor" size="sm" className="fb-remote-ico" />}
+			mark={
+				<>
+					<ColourDot color={colour} />
+					<Icon name="monitor" size="sm" className="fb-remote-ico" />
+				</>
+			}
 			name={target}
 			line={who ? `${who} · machine` : "machine"}
 			note={

@@ -426,6 +426,20 @@
 .hm-row:hover {
 	background: var(--surface-2);
 }
+/* a machine the owner can tell by its colour: a line beside its row */
+.hm-list li[data-colour] {
+	position: relative;
+}
+.hm-list li[data-colour]::before {
+	content: "";
+	position: absolute;
+	left: -9px;
+	top: 3px;
+	bottom: 3px;
+	width: 3px;
+	border-radius: 2px;
+	background: var(--bx);
+}
 .hm-rn {
 	flex: 1;
 	min-width: 0;

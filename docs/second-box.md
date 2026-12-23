@@ -77,6 +77,10 @@ A virtual machine shows the colour of its box, or one of its own: pick it under 
 with **Change…**). It colours the machine's tile in the Machines list and on its page. With one box and no colour picked
 anywhere, machines are not marked at all.
 
+The colour shows wherever these are named: Terminal (see `terminal.md`), the machine lists, Home's Machines tile, Activity,
+Backups, the job list, the machine's files. A new name for this server also shows in the menu bar and on Home; the network
+keeps the computer's own name.
+
 ## A terminal on the second box
 
 The Terminal app lists the second box under "Other computers", next to this host. A session there is a shell, in its own tmux,

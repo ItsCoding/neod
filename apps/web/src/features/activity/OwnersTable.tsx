@@ -1,5 +1,6 @@
 import type { ActivityRow, ActivitySeries } from "@neo/shared";
 import { type ReactNode, useMemo, useState } from "react";
+import { ColourDot } from "@/components/ColourDot";
 import { Spark } from "@/components/charts/Spark";
 import { NavLink } from "@/components/shell/nav";
 import { Input } from "@/components/ui/fields";
@@ -10,6 +11,7 @@ import {
 	type SortState,
 	Tile,
 } from "@/components/ui/table";
+import { useMachineColourByName } from "@/features/machines/useMachineColours";
 import { bytes, CONTAINER_IO_NOTE, hrefOf, percent, rate } from "./format";
 
 type SortKey = "name" | "cpu" | "memory" | "disk" | "network";
@@ -88,9 +90,19 @@ export function OwnersTable({
 		return sortRows(filtered, sort);
 	}, [rows, query, sort]);
 
+	const colourOf = useMachineColourByName(
+		noun === "machine" && rows.length > 0,
+	);
 	const nameOf = (r: ActivityRow) => {
 		const href = hrefOf(r);
-		return href ? <NavLink href={href}>{r.name}</NavLink> : r.name;
+		const name = href ? <NavLink href={href}>{r.name}</NavLink> : r.name;
+		if (r.kind !== "vm") return name;
+		return (
+			<>
+				<ColourDot color={colourOf(r.name)} />
+				{name}
+			</>
+		);
 	};
 	const sparkOf = (r: ActivityRow) => {
 		const data = trend.get(r.key);

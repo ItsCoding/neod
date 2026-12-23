@@ -1,11 +1,13 @@
 import type { ActivityRow } from "@neo/shared";
 import { useState } from "react";
+import { ColourDot } from "@/components/ColourDot";
 import { NavLink } from "@/components/shell/nav";
 import { Badge } from "@/components/ui/badge";
 import { Empty } from "@/components/ui/empty";
 import { Segmented } from "@/components/ui/segmented";
 import { MiniBar } from "@/components/ui/table";
 import { UsageBar } from "@/components/ui/usage-bar";
+import { useMachineColourByName } from "@/features/machines/useMachineColours";
 import {
 	CONTAINER_IO_NOTE,
 	hrefOf,
@@ -48,6 +50,7 @@ export function unattributed(
  */
 export function WhoUsesWhat({ rows }: { rows: readonly ActivityRow[] }) {
 	const [metric, setMetric] = useState<Metric>("cpu");
+	const colourOf = useMachineColourByName(rows.some((r) => r.kind === "vm"));
 	const ranked = owners(rows)
 		.map((row) => ({ row, value: metricValue(row, metric) }))
 		.sort((a, b) => b.value - a.value);
@@ -99,6 +102,9 @@ export function WhoUsesWhat({ rows }: { rows: readonly ActivityRow[] }) {
 							return (
 								<li key={`${row.kind}:${row.key}`}>
 									<span className="act-rank-name">
+										{row.kind === "vm" ? (
+											<ColourDot color={colourOf(row.name)} />
+										) : null}
 										{href ? (
 											<NavLink href={href}>{row.name}</NavLink>
 										) : (

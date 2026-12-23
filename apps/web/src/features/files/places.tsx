@@ -1,9 +1,11 @@
-import type { FilePlace } from "@neo/shared";
+import type { Color, FilePlace } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import clsx from "clsx";
 import { useRef } from "react";
+import { colourMark } from "@/components/colour";
 import { Icon, type IconName } from "@/components/icons";
 import { Empty, Skeleton } from "@/components/ui/empty";
+import { useMachineColourByName } from "@/features/machines/useMachineColours";
 import {
 	moveFocusOnArrows,
 	SidebarHeading,
@@ -57,7 +59,7 @@ export function PlacesNav({
 	current: string | undefined;
 	onOpen: (path: string) => void;
 	/** A machine whose files are shown: a row of its own after the places, marked as the open one. */
-	open?: { label: string; onOpen: () => void };
+	open?: { label: string; colour?: Color | undefined; onOpen: () => void };
 }) {
 	const active = placeOf(current, places)?.id;
 	const nav = useRef<HTMLElement>(null);
@@ -89,6 +91,7 @@ export function PlacesNav({
 				))}
 				{open ? (
 					<button
+						{...colourMark(open.colour)}
 						type="button"
 						className="nv-i on"
 						aria-current="true"
@@ -132,6 +135,7 @@ function OwnPlacesNav({
 	onOpen: (path: string) => void;
 }) {
 	const api = useFilesApi();
+	const colourOf = useMachineColourByName();
 	const home = useQuery({
 		queryKey: api.homeKey,
 		queryFn: api.home,
@@ -143,7 +147,7 @@ function OwnPlacesNav({
 			places={home.data?.places ?? []}
 			current={undefined}
 			onOpen={onOpen}
-			open={{ label: machine, onOpen: onMachine }}
+			open={{ label: machine, colour: colourOf(machine), onOpen: onMachine }}
 		/>
 	);
 }

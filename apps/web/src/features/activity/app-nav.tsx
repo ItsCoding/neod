@@ -1,4 +1,5 @@
 import type { ActivityRow } from "@neo/shared";
+import { useMachineColourByName } from "@/features/machines/useMachineColours";
 import type { AppNav } from "@/features/native/app-navs";
 import type { SidebarSection } from "@/features/native/sidebar-model";
 import { useFeatures } from "@/lib/features";
@@ -23,6 +24,9 @@ function useActivitySidebar(): SidebarSection[] {
 	const features = useFeatures();
 	const live = features?.includes("activity") === true;
 	const { latest } = useActivityLive(live);
+	const colourOf = useMachineColourByName(
+		latest?.rows.some((r) => r.kind === "vm") === true,
+	);
 	// Before the first round of numbers the headers stay with skeleton rows (rule 7); with Activity off there are none.
 	if (!live) return [];
 	const loading = !latest;
@@ -53,6 +57,7 @@ function useActivitySidebar(): SidebarSection[] {
 				label: r.name,
 				href: `/activity/vms/${encodeURIComponent(r.name)}`,
 				icon: "monitor",
+				colour: colourOf(r.name),
 			})),
 		});
 	}

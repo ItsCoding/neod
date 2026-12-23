@@ -18,6 +18,7 @@ import { useToast } from "@/components/ui/toast";
 import { Tip } from "@/components/ui/tooltip";
 import { detectPlatform } from "@/features/desktop/keyboard";
 import { ShareLinkDialog } from "@/features/drop/ShareLinkDialog";
+import { useMachineColourByName } from "@/features/machines/useMachineColours";
 import { useAppHost, useWideLayout } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
 import { useWindow, useWindowCloseGuard } from "@/lib/window";
@@ -46,6 +47,7 @@ function MachineBanner(
 ) {
 	const api = useFilesApi();
 	const machine = useFilesTarget();
+	const colour = useMachineColourByName()(props.target);
 	// the browser below asks the same question: one answer serves both
 	const home = useQuery({
 		queryKey: api.homeKey,
@@ -56,6 +58,7 @@ function MachineBanner(
 	return (
 		<RemoteBanner
 			{...props}
+			colour={colour}
 			user={home.data?.user}
 			viewOnly={machine?.readOnly === true}
 		/>
