@@ -1022,6 +1022,10 @@ describe("the welcome screen in the native Terminal app", () => {
 		expect(kill()).toBeTruthy();
 		pushSessions([{ ...HERE, controller: ELSEWHERE.controller }]);
 		await waitFor(() => expect(kill()).toBeNull());
+		// Let go again: no kill button appears under the open question.
+		pushSessions([{ ...HERE, controller: null }]);
+		await act(() => new Promise((done) => setTimeout(done, 20)));
+		expect(kill()).toBeNull();
 		act(() => {
 			updateTerminalWindows((lists) => moveTab(lists, HERE.id, "w9"));
 		});

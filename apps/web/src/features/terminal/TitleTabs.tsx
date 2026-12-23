@@ -7,7 +7,11 @@ import { killFailure } from "./close-ask";
 import { TabStrip } from "./TabStrip";
 import { useTabMoves } from "./tab-moves";
 import { useOpenTabs, useTerminalWindow } from "./useTerminalWindow";
-import { useSessionNow, useWindowClose } from "./window-close";
+import {
+	useSeenController,
+	useSessionNow,
+	useWindowClose,
+} from "./window-close";
 
 type Ask = {
 	id: string;
@@ -55,6 +59,7 @@ export function useTitleTabs({
 	useEffect(() => {
 		if (askedMoved) setAsk(null);
 	}, [askedMoved]);
+	const askedBy = useSeenController(ask?.id, askedNow?.controlledBy);
 
 	const answer = async (choice: CloseChoice) => {
 		// While the kill runs nothing else can be chosen.
@@ -115,7 +120,7 @@ export function useTitleTabs({
 						name={ask.name}
 						busy={ask.busy}
 						error={ask.error}
-						controlledBy={askedNow?.controlledBy}
+						controlledBy={askedBy}
 						onChoice={(choice) => void answer(choice)}
 					/>
 				) : null}

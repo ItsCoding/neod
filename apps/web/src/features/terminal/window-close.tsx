@@ -65,6 +65,13 @@ export function useSessionNow(
 type Ask = {
 	/** The sessions the question was opened about; which of them it is still about is worked out on every render. */
 	ids: string[];
+	/**
+	 * The shape, decided when the question opens: one session's dialog, or the window's list. A change from outside never
+	 * turns one into the other, so no button changes under a click that is on its way.
+	 */
+	single: boolean;
+	/** Who was seen to control a session while the question was open: that one stays without a kill. */
+	taken: Readonly<Record<string, string>>;
 	step: "close" | "kill";
 	/** Set while the kills run: the rows as they were at the click. */
 	busy?: WindowSession[];
@@ -72,6 +79,22 @@ type Ask = {
 };
 
 const NO_TABS: readonly string[] = [];
+
+/**
+ * Who controls the session of the open question about one tab, kept once seen: another device letting go never puts a
+ * kill button under a click that is on its way.
+ */
+export function useSeenController(
+	id: string | undefined,
+	now: string | undefined,
+) {
+	const [seen, setSeen] = useState<{ id: string; by: string }>();
+	useEffect(() => {
+		if (id === undefined) setSeen(undefined);
+		else if (now !== undefined) setSeen({ id, by: now });
+	}, [id, now]);
+	return now ?? (seen && seen.id === id ? seen.by : undefined);
+}
 
 /**
  * The one question of a Terminal window that is closed (spec 14, 3.4), about every running session among its tabs. Each
@@ -143,7 +166,8 @@ export function useWindowClose({
 			if (pending.current || latest.current.busy) return Promise.resolve(false);
 			return new Promise<boolean>((resolve) => {
 				pending.current = resolve;
-				setAsk({ step: "close", ids: latest.current.asked.map((s) => s.id) });
+				const ids = latest.current.asked.map((s) => s.id);
+				setAsk({ step: "close", ids, single: ids.length === 1, taken: {} });
 			});
 		});
 	}, [register, any]);
@@ -152,7 +176,7 @@ export function useWindowClose({
 	const row = (id: string): WindowSession | undefined => {
 		const { here, session, controlledBy } = now(id);
 		return here && session?.state === "running"
-			? { id, name: session.name, controlledBy }
+			? { id, name: session.name, controlledBy: controlledBy ?? ask?.taken[id] }
 			: undefined;
 	};
 	const rows = ask?.busy ?? ask?.ids.flatMap((id) => row(id) ?? []) ?? [];
@@ -160,6 +184,25 @@ export function useWindowClose({
 	useEffect(() => {
 		if (nothingLeft) answer(false);
 	}, [nothingLeft, answer]);
+
+	// What the outside changed for good: who was seen to control a session, and "Kill all" with nothing left to kill.
+	useEffect(() => {
+		if (!ask || ask.busy || nothingLeft) return;
+		const seen = rows.filter(
+			(s) => s.controlledBy !== undefined && !(s.id in ask.taken),
+		);
+		const back =
+			ask.step === "kill" && rows.every((s) => s.controlledBy !== undefined);
+		if (seen.length === 0 && !back) return;
+		setAsk({
+			...ask,
+			step: back ? "close" : ask.step,
+			taken: {
+				...ask.taken,
+				...Object.fromEntries(seen.map((s) => [s.id, s.controlledBy ?? ""])),
+			},
+		});
+	});
 
 	if (!ask || nothingLeft) return null;
 	const leave = () => {
@@ -205,9 +248,11 @@ export function useWindowClose({
 			return;
 		}
 		// Still running: the dialog stays with the reason, and the window with it.
+		const left = ask.ids.filter((id) => !killed.includes(id) && row(id));
 		setAsk({
 			...ask,
-			ids: ask.ids.filter((id) => !killed.includes(id)),
+			ids: left,
+			single: left.length === 1,
 			busy: undefined,
 			error: failed.join("; "),
 		});
@@ -217,8 +262,8 @@ export function useWindowClose({
 	const step = rows.some((s) => s.controlledBy === undefined)
 		? ask.step
 		: "close";
-	const [only, ...more] = rows;
-	if (only && more.length === 0 && step === "close")
+	const [only] = rows;
+	if (only && ask.single && step === "close")
 		return (
 			<CloseTerminalDialog
 				name={only.name}

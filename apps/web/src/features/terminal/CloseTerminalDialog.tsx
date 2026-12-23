@@ -132,7 +132,11 @@ export function CloseWindowDialog({
 				if (!open && !busy) onChoice("cancel");
 			}}
 			title={asking ? "Close this window?" : `Kill ${count(killable.length)}?`}
-			subtitle={asking ? `${count(sessions.length)} keep running.` : undefined}
+			subtitle={
+				asking
+					? `${count(sessions.length)} keep${sessions.length === 1 ? "s" : ""} running.`
+					: undefined
+			}
 			icon="terminal"
 			size="md"
 			footer={

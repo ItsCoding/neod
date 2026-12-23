@@ -58,7 +58,11 @@ import { Toolbar } from "./Toolbar";
 import { useTabMoves } from "./tab-moves";
 import { type TerminalSocket, useTerminalSocket } from "./useTerminalSocket";
 import { useOpenTabs, useTerminalWindow } from "./useTerminalWindow";
-import { useSessionNow, useWindowClose } from "./window-close";
+import {
+	useSeenController,
+	useSessionNow,
+	useWindowClose,
+} from "./window-close";
 import { ownerOf, readTerminalWindows } from "./windows";
 import { createXterm, resolveScheme, type XtermHandle } from "./xterm";
 import "./terminal.css";
@@ -842,6 +846,7 @@ export function Workspace({
 	useEffect(() => {
 		if (askedMoved) setCloseAsk(null);
 	}, [askedMoved]);
+	const askedBy = useSeenController(closeAsk?.id, askedNow?.controlledBy);
 	const answerClose = async (choice: CloseChoice) => {
 		const ask = closeAsk;
 		// While the kill runs nothing else can be chosen.
@@ -1039,7 +1044,7 @@ export function Workspace({
 					name={closeAsk.name}
 					busy={closeAsk.busy}
 					error={closeAsk.error}
-					controlledBy={askedNow?.controlledBy}
+					controlledBy={askedBy}
 					onChoice={(choice) => void answerClose(choice)}
 				/>
 			) : null}

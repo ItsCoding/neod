@@ -1108,6 +1108,95 @@ describe("closing a terminal window", () => {
 		);
 	});
 
+	/** The query cache tells its watchers on a timer: waits until the page has drawn what was set. */
+	const drawn = () => act(() => new Promise((done) => setTimeout(done, 20)));
+	/** The other device lets go of `id` again. */
+	const letGo = (id: string) =>
+		act(() => {
+			lastQueryClient?.setQueryData(sessionsKey, (list: TerminalSession[]) =>
+				list.map((s) => (s.id === id ? { ...s, controller: null } : s)),
+			);
+		});
+	const ended = (id: string) =>
+		act(() => {
+			lastQueryClient?.setQueryData(sessionsKey, (list: TerminalSession[]) =>
+				list.map((s) => (s.id === id ? { ...s, state: "ended" } : s)),
+			);
+		});
+
+	// A click may be on its way: no live change may put "Kill session and close" where "Close window" was.
+	it("stays the window question when only one session is left to ask about", async () => {
+		const w = await twoTabs();
+		void w.requestClose();
+		const dialog = await windowDialog();
+		ended(OTHER);
+		await waitFor(() =>
+			expect(within(dialog).getByText("1 session keeps running.")).toBeTruthy(),
+		);
+		expect(screen.getByRole("dialog", { name: "Close this window?" })).toBe(
+			dialog,
+		);
+		expect(buttonsOf(dialog)).toEqual(["Cancel", "Kill all…", "Close window"]);
+	});
+
+	it("goes back from Kill all when nothing can be killed any more, and does not return by itself", async () => {
+		const user = userEvent.setup();
+		const w = await twoTabs();
+		void w.requestClose();
+		await toKillStep(user);
+		await screen.findByRole("dialog", { name: "Kill 2 sessions?" });
+		takenOver(OTHER);
+		takenOver(ID);
+		await windowDialog();
+		letGo(OTHER);
+		letGo(ID);
+		await drawn();
+		expect(buttonsOf(await windowDialog())).toEqual(["Cancel", "Close window"]);
+	});
+
+	it("gains no kill button when the other device lets go of the only session", async () => {
+		mocks.list.mockResolvedValue([
+			session({ id: ID, name: "build", state: "ended" }),
+			session({ id: OTHER, name: "logs", controller: null }),
+		]);
+		const w = await twoTabs();
+		void w.requestClose();
+		const dialog = await screen.findByRole("dialog", {
+			name: "Close terminal",
+		});
+		takenOver(OTHER);
+		const gone = () =>
+			expect(
+				within(dialog).queryByRole("button", {
+					name: "Kill session and close",
+				}),
+			).toBeNull();
+		await waitFor(gone);
+		letGo(OTHER);
+		await drawn();
+		gone();
+	});
+
+	it("gains no kill button in the question about one tab when the other device lets go", async () => {
+		const user = userEvent.setup();
+		await twoTabs();
+		await user.click(screen.getByRole("button", { name: "Close logs" }));
+		const dialog = await screen.findByRole("dialog", {
+			name: "Close terminal",
+		});
+		takenOver(OTHER);
+		const gone = () =>
+			expect(
+				within(dialog).queryByRole("button", {
+					name: "Kill session and close",
+				}),
+			).toBeNull();
+		await waitFor(gone);
+		letGo(OTHER);
+		await drawn();
+		gone();
+	});
+
 	it("asks with three choices, and Cancel keeps the window and the session", async () => {
 		const user = userEvent.setup();
 		const w = guardedWindow();
