@@ -404,3 +404,30 @@ export const ProcessesOverviewEvent = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("lease-ended") }),
 ]);
 export type ProcessesOverviewEvent = z.infer<typeof ProcessesOverviewEvent>;
+
+// ---- the history: the biggest users of each minute ----
+
+export const PROCESS_HISTORY_KEEP_MS = 7 * 24 * 3_600_000;
+/** Rows of users kept in all; over it the oldest go first. */
+export const PROCESS_HISTORY_ROWS_MAX = 200_000;
+/** Per minute: the biggest programs by disk and network bytes, and more that only had files open on a moved share. */
+export const PROCESS_HISTORY_BIGGEST = 10;
+export const PROCESS_HISTORY_HOLDERS = 5;
+/** Shares one row carries. */
+export const PROCESS_HISTORY_SHARES_MAX = 5;
+
+export const HistoryFile = z.object({
+	/** The path in the share, or as the app sees it (`place: "app"`). */
+	path: z.string(),
+	place: z.enum(["share", "app"]),
+});
+export type HistoryFile = z.infer<typeof HistoryFile>;
+
+export const HistoryNas = z.object({
+	share: z.string(),
+	certainty: HolderCertainty,
+	files: z.array(HistoryFile).max(PROC_USE_FILES_MAX),
+	/** Files that are not in `files`. */
+	more: Count,
+});
+export type HistoryNas = z.infer<typeof HistoryNas>;
