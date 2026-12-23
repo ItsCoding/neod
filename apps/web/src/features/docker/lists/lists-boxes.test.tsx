@@ -232,7 +232,10 @@ beforeEach(() => {
 	mocks.imageRemove.mockReset().mockResolvedValue({ ok: true });
 	mocks.imagePrune
 		.mockReset()
-		.mockResolvedValue({ removed: ["x"], reclaimedBytes: 1 });
+		.mockImplementation(async ({ only }: { only: string[] }) => ({
+			removed: only,
+			reclaimedBytes: 1,
+		}));
 	mocks.imagePull.mockReset().mockResolvedValue({ jobId: "j1" });
 	mocks.volumeRemove.mockReset().mockResolvedValue({ ok: true });
 	mocks.stream.mockReset().mockReturnValue({ unsubscribe: () => {} });
@@ -410,6 +413,7 @@ describe("images", () => {
 		await waitFor(() =>
 			expect(mocks.imagePrune).toHaveBeenCalledWith({
 				all: true,
+				only: [BOTH],
 				box: SECOND.id,
 			}),
 		);
@@ -715,7 +719,7 @@ describe("a prune dialog and a box that comes or goes", () => {
 		);
 		await within(dialog).findByText(/freed/);
 		expect(mocks.imagePrune.mock.calls.map((c) => c[0])).toEqual([
-			{ all: true },
+			{ all: true, only: [BOTH] },
 		]);
 	});
 
@@ -1028,7 +1032,7 @@ describe("an entry of another box that is no longer what the dialog showed", () 
 			});
 		await waitFor(() => expect(isOff(confirm())).toBe(true));
 		expect(screen.getByRole("dialog").textContent).toContain(
-			"The images of another computer changed since this was opened. Nothing is pruned.",
+			"busybox:1.36 on another computer changed since this was opened. Nothing is pruned.",
 		);
 		expect(mocks.imagePrune).not.toHaveBeenCalled();
 	});
@@ -1253,5 +1257,82 @@ describe("with one box, the volumes a prune dialog showed", () => {
 			"Not deleted: cache (gone), logs (gone).None of them is there any more. Nothing is done.",
 		);
 		expect(dialog.textContent).not.toContain("0 volumes");
+	});
+});
+
+describe("with one box, the images a prune dialog showed", () => {
+	const [A, B, C] = ["a", "b", "c"].map((x) => `sha256:${hex(x)}`) as [
+		string,
+		string,
+		string,
+	];
+	const first = image({ id: A, repo: "first", tag: "1" });
+	const second = image({ id: B, repo: "second", tag: "1" });
+	const late = image({ id: C, repo: "late", tag: "1", containers: 1 });
+	beforeEach(() => {
+		mocks.boxesList.mockResolvedValue([LOCAL]);
+		mocks.images.mockResolvedValue([first, second, late]);
+	});
+	const openPrune = async () => {
+		const queryClient = renderPage(<ImagesPage />);
+		await screen.findByRole("table");
+		await userEvent.click(screen.getByRole("button", { name: "Prune unused" }));
+		const dialog = await screen.findByRole("dialog");
+		const change = async (list: ImageInfo[]) => {
+			mocks.images.mockResolvedValue(list);
+			await act(() => queryClient.refetchQueries());
+		};
+		return { dialog, change };
+	};
+	const sent = () => mocks.imagePrune.mock.calls.map((c) => c[0]);
+
+	it("are not joined by one that becomes unused", async () => {
+		const { dialog, change } = await openPrune();
+		await change([first, second, { ...late, containers: 0 }]);
+		expect(dialog.textContent).not.toContain("late");
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Prune 2 images" }),
+		);
+		await within(dialog).findByText("1 B freed");
+		expect(sent()).toEqual([{ all: true, only: [A, B] }]);
+	});
+
+	it.each([
+		{ how: "gone", now: [first] },
+		{ how: "in use", now: [first, { ...second, containers: 1 }] },
+	])("leave one that is $how, and the result says so", async (c) => {
+		const { dialog, change } = await openPrune();
+		await change(c.now);
+		await within(dialog).findByText(`second:1 (${c.how})`);
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Prune 1 image" }),
+		);
+		await within(dialog).findByText("1 B freed");
+		expect(dialog.textContent).toContain(`Not removed: second:1 (${c.how}).`);
+		expect(sent()).toEqual([{ all: true, only: [A] }]);
+	});
+
+	it("says which one the server left", async () => {
+		mocks.imagePrune.mockResolvedValue({ removed: [A], reclaimedBytes: 1 });
+		const { dialog } = await openPrune();
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Prune 2 images" }),
+		);
+		await within(dialog).findByText("1 B freed");
+		expect(dialog.textContent).toContain(
+			"Not removed: second:1 (still there).",
+		);
+	});
+
+	it("are all gone: the prune is off and says why", async () => {
+		const { dialog, change } = await openPrune();
+		await change([]);
+		const confirm = () =>
+			within(dialog).getByRole("button", { name: "Prune 2 images" });
+		await waitFor(() => expect(isOff(confirm())).toBe(true));
+		expect(dialog.textContent).toContain(
+			"None of them is there any more. Nothing is pruned.",
+		);
+		expect(sent()).toEqual([]);
 	});
 });

@@ -623,7 +623,7 @@ export function ImagesPage() {
 			{pruning ? (
 				<PruneDialog
 					opened={pruning}
-					images={all.filter(inFilter)}
+					images={all}
 					boxes={boxes}
 					onClose={() => setPruning(null)}
 				/>

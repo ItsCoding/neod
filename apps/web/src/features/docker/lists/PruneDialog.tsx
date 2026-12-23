@@ -7,10 +7,11 @@ import { Dialog } from "@/components/ui/dialog";
 import { Radio } from "@/components/ui/fields";
 import { Tile } from "@/components/ui/table";
 import {
-	awayReason,
 	boxName,
 	boxOf,
+	held,
 	keyOf,
+	onBox,
 	onItsBox,
 } from "@/features/docker/boxes";
 import { formatSize } from "@/features/docker/format";
@@ -23,82 +24,109 @@ import { trpcClient } from "@/lib/trpc";
 const nameOf = (i: ImageInfo) =>
 	i.repo ? `${i.repo}:${i.tag ?? "latest"}` : `<none> ${i.id.slice(0, 12)}`;
 
-/** Prune: images nobody references (`dangling`: no name at all) or every image no container uses. */
+/** One row of the image list: an image has one for each of its tags. */
+const rowKey = (i: ImageInfo) => `${keyOf(i)} ${i.repo}:${i.tag}`;
+
+const isUnused = (i: ImageInfo) => i.usedBy.length === 0 && i.containers === 0;
+
+/**
+ * Prune: images nobody references (`dangling`: no name at all) or every image no container uses. It removes of those the
+ * dialog was opened with, or fewer, never another one.
+ */
 export function PruneDialog({
 	opened,
 	images,
 	boxes,
 	onClose,
 }: {
-	/** What could be pruned when the dialog was opened: it says which boxes the prune is about. */
+	/** What could be pruned when the dialog was opened. */
 	opened: ImageInfo[];
-	/** What the list shows now, of a box that is away too: each box is pruned by its own call. */
+	/** Every image of the list now: each box is pruned by its own call. */
 	images: ImageInfo[];
-	boxes?: MachineBoxes;
+	boxes: MachineBoxes;
 	onClose: () => void;
 }) {
 	const queryClient = useQueryClient();
-	const isUnused = (i: ImageInfo) =>
-		i.usedBy.length === 0 && i.containers === 0;
-	// the boxes the dialog showed something of: no other one joins, and none of these drops out
-	const showed = [...new Set(opened.filter(isUnused).map(boxOf))];
-	/** Why one of them cannot be pruned now. */
-	const lost = new Map<string, string>();
-	for (const box of showed) {
-		if (box === "local" || !boxes) continue;
-		const current = images.find((i) => boxOf(i) === box);
-		const reason =
-			awayReason(current ?? { box }, boxes) ??
-			(current
-				? undefined
-				: `The images of ${boxName({ box }, boxes)} changed since this was opened.`);
-		if (reason) lost.set(box, reason);
-	}
-	const unused = showed
-		.flatMap((box) =>
-			(lost.has(box) ? opened : images).filter((i) => boxOf(i) === box),
-		)
-		.filter(isUnused);
-	const dangling = unused.filter((i) => !i.repo);
 	const [all, setAll] = useState(true);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 	const [result, setResult] = useState<{
 		reclaimedBytes: number;
 		removed: string[];
+		left: string[];
 	} | null>(null);
-	const list = all ? unused : dangling;
+	/** Boxes a run has pruned before it failed on a later one: the dialog is done with them. */
+	const [done, setDone] = useState<string[]>([]);
+	const unused = opened.filter((i) => isUnused(i) && !done.includes(boxOf(i)));
+	const scoped = all ? unused : unused.filter((i) => !i.repo);
+
+	const listed = new Map(images.map((i) => [rowKey(i), i]));
+	const showed = new Set(opened.map(rowKey));
+	/** How an image is no longer what the dialog showed. */
+	const changed = (i: ImageInfo) => {
+		if (!listed.has(rowKey(i))) return "gone";
+		const tags = images.filter((other) => keyOf(other) === keyOf(i));
+		if (!tags.every(isUnused)) return "in use";
+		return tags.every((other) => showed.has(rowKey(other)))
+			? undefined
+			: "tagged again";
+	};
+	const named = (i: ImageInfo) => onBox(nameOf(i), i, boxes);
+	const { list, left, why } = held(
+		scoped,
+		(i) => listed.get(rowKey(i)),
+		boxes,
+		named,
+		changed,
+	);
+	// never "0 images" while the dialog shows some: then it keeps its number and is off
+	const count = list.length || scoped.length;
 	const size = list.reduce((n, i) => n + i.sizeBytes, 0);
-	const why = list.map((i) => lost.get(boxOf(i))).find(Boolean);
 
 	const run = async () => {
 		if (why) return;
 		setBusy(true);
 		setError(undefined);
-		const total = { reclaimedBytes: 0, removed: [] as string[] };
+		const total = {
+			reclaimedBytes: 0,
+			removed: [] as string[],
+			left: [...left],
+		};
 		/** The other box the call in flight is about. */
 		let at = "";
 		/** What the boxes before it have removed: a failure does not undo it. */
-		const done: string[] = [];
+		const before: string[] = [];
 		try {
-			// a prune is an act of one Docker: one call for each box the list has images of
-			const onePerBox = new Map(list.map((i) => [boxOf(i), i]));
-			for (const [box, image] of onePerBox) {
-				at = boxes && box !== "local" ? `${boxName(image, boxes)}: ` : "";
+			// a prune is an act of one Docker: one call for each box, with the images it may remove
+			for (const box of new Set(list.map(boxOf))) {
+				const rows = list.filter((i) => boxOf(i) === box);
+				const [first] = rows;
+				if (!first) continue;
+				at = box === "local" ? "" : `${boxName(first, boxes)}: `;
 				const pruned = await trpcClient.docker.images.prune.mutate({
 					all,
-					...onItsBox(image),
+					only: [...new Set(rows.map((i) => i.id))],
+					...onItsBox(first),
 				});
 				total.reclaimedBytes += pruned.reclaimedBytes;
 				total.removed.push(...pruned.removed);
-				const count = pruned.removed.length;
-				done.push(
-					` Before that, ${count} image${count === 1 ? " was" : "s were"} removed from ${boxes?.byId.get(box)?.name ?? "this server"} (${formatSize(pruned.reclaimedBytes)} freed).`,
+				const gone = new Set(pruned.removed);
+				total.left.push(
+					...rows
+						.filter((i) => !gone.has(i.id))
+						.map((i) => `${named(i)} (still there)`),
 				);
+				const n = pruned.removed.length;
+				before.push(
+					` Before that, ${n} image${n === 1 ? " was" : "s were"} removed from ${boxes.byId.get(box)?.name ?? "this server"} (${formatSize(pruned.reclaimedBytes)} freed).`,
+				);
+				setDone((boxesDone) => [...boxesDone, box]);
 			}
 			setResult(total);
 		} catch (cause) {
-			setError(`${at}${messageOf(cause, "The prune failed.")}${done.join("")}`);
+			setError(
+				`${at}${messageOf(cause, "The prune failed.")}${before.join("")}`,
+			);
 		} finally {
 			void queryClient.invalidateQueries({ queryKey: imagesKey });
 			setBusy(false);
@@ -128,7 +156,7 @@ export function PruneDialog({
 							disabled={busy || list.length === 0 || Boolean(why)}
 							onClick={() => void run()}
 						>
-							Prune {list.length} image{list.length === 1 ? "" : "s"}
+							Prune {count} image{count === 1 ? "" : "s"}
 						</Button>
 					</>
 				)
@@ -142,6 +170,9 @@ export function PruneDialog({
 					>
 						{result.removed.length} image
 						{result.removed.length === 1 ? "" : "s"} removed.
+						{result.left.length
+							? ` Not removed: ${result.left.join(", ")}.`
+							: ""}
 					</Banner>
 				) : (
 					<>
@@ -163,24 +194,27 @@ export function PruneDialog({
 						</div>
 						<div className="card tbl-card">
 							<div className="list dkr-prunelist">
-								{list.map((i) => (
-									<div className="lrow" key={`${keyOf(i)} ${nameOf(i)}`}>
-										<Tile icon="package" />
-										<div className="name-2">
-											<b className="mono" style={{ fontSize: 12.5 }}>
-												{nameOf(i)}
-											</b>
-										</div>
-										{boxes ? (
+								{scoped.map((i) => {
+									const how = changed(i);
+									return (
+										<div className="lrow" key={rowKey(i)}>
+											<Tile icon="package" />
+											<div className="name-2">
+												<b className="mono" style={{ fontSize: 12.5 }}>
+													{how ? `${nameOf(i)} (${how})` : nameOf(i)}
+												</b>
+											</div>
 											<MachineBoxChip
 												machine={{ box: boxOf(i) }}
 												boxes={boxes}
 											/>
-										) : null}
-										<span className="mono dim">{formatSize(i.sizeBytes)}</span>
-									</div>
-								))}
-								{list.length === 0 ? (
+											<span className="mono dim">
+												{formatSize(i.sizeBytes)}
+											</span>
+										</div>
+									);
+								})}
+								{scoped.length === 0 ? (
 									<div className="dkr-fsempty">Nothing to prune.</div>
 								) : null}
 							</div>
