@@ -41,6 +41,21 @@ export function boxHelper(
 	const runDir = join(root, "run");
 	for (const dir of [nvramDir, swtpmDir, join(runDir, "swtpm")])
 		mkdirSync(dir, { recursive: true });
+	// neod's own folder for the older files the helper sets aside (install stage 65 makes it, root only)
+	const keptDir = join(root, "kept");
+	mkdirSync(keptDir, { mode: 0o700 });
+	/** The bytes of every file the helper set aside, of one machine or of all. */
+	const asideFiles = (uuid?: string): Buffer[] => {
+		const walk = (dir: string): Buffer[] =>
+			existsSync(dir)
+				? readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+						e.isDirectory()
+							? walk(join(dir, e.name))
+							: [readFileSync(join(dir, e.name))],
+					)
+				: [];
+		return walk(uuid ? join(keptDir, uuid) : keptDir);
+	};
 	writeFileSync(join(root, "qemu.conf"), 'swtpm_user = "tss"\n');
 	writeFileSync(join(root, "passwd"), "tss:x:106:107::/:/bin/false\n");
 	writeFileSync(join(root, "group"), "tss:x:107:\n");
@@ -73,6 +88,8 @@ export function boxHelper(
 		},
 		nvramDir,
 		swtpmDir,
+		keptDir,
+		now: () => Date.now(),
 		qemuRunDir: runDir,
 		swtpmRunDir: join(runDir, "swtpm"),
 		qemuConf: join(root, "qemu.conf"),
@@ -291,6 +308,11 @@ export function boxHelper(
 				.some((dir) =>
 					readdirSync(dir).some((e) => readFileSync(join(dir, e)).equals(want)),
 				);
+		},
+		/** Whether a file the helper set aside (of this machine, or of any) holds these bytes. */
+		asideHolds(data: string, uuid?: string): boolean {
+			const want = Buffer.from(data, "base64");
+			return asideFiles(uuid).some((f) => f.equals(want));
 		},
 		/**
 		 * What `virsh undefine --nvram --tpm` takes with a machine: its NVRAM file and its whole TPM folder (with what is beside the

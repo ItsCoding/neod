@@ -33,8 +33,10 @@ export async function runSwapRace(root: string): Promise<string[]> {
 	const run = join(root, "run");
 	const decoy = join(root, "decoy");
 	const tpm = join(swtpm, UUID, "tpm2");
+	const kept = join(root, "kept");
 	for (const dir of [nvram, swtpm, run, join(run, "swtpm"), decoy, tpm])
 		mkdirSync(dir, { recursive: true });
+	mkdirSync(kept, { mode: 0o700 });
 	writeFileSync(join(root, "qemu.conf"), 'swtpm_user = "tss"\n');
 	const uid = process.getuid?.() ?? 0;
 	writeFileSync(join(root, "passwd"), `tss:x:${uid}:${uid}::/:/bin/false\n`);
@@ -55,6 +57,7 @@ export async function runSwapRace(root: string): Promise<string[]> {
 		...defaultFirmwareDeps(),
 		nvramDir: nvram,
 		swtpmDir: swtpm,
+		keptDir: kept,
 		qemuRunDir: run,
 		swtpmRunDir: join(run, "swtpm"),
 		qemuConf: join(root, "qemu.conf"),

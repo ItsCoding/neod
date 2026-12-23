@@ -27,11 +27,15 @@ const UUID = "0c6f3a52-9d41-4a4e-8d57-3f6e7b1c2a10";
 const NAME = "win11";
 
 let root: string;
+/** The helper's clock: the sets of older files are named by it. */
+let clock: number;
 let chowns: { path: string; uid: number; gid: number }[];
 
 const deps = (over: Partial<FirmwareDeps> = {}): FirmwareDeps => ({
 	nvramDir: join(root, "nvram"),
 	swtpmDir: join(root, "swtpm"),
+	keptDir: join(root, "kept"),
+	now: () => clock,
 	qemuRunDir: join(root, "run"),
 	swtpmRunDir: join(root, "run", "swtpm"),
 	qemuConf: join(root, "qemu.conf"),
@@ -72,12 +76,23 @@ const call = async (
 
 const b64 = (text: string) => Buffer.from(text).toString("base64");
 const tpmDir = () => join(root, "swtpm", UUID, "tpm2");
+/** The text of every file in neod's folder for older files. */
+const asideContents = (dir = join(root, "kept")): string[] =>
+	existsSync(dir)
+		? readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+				e.isDirectory()
+					? asideContents(join(dir, e.name))
+					: [readFileSync(join(dir, e.name), "utf8")],
+			)
+		: [];
 
 beforeEach(() => {
 	root = realpathSync(mkdtempSync(join(tmpdir(), "neo-fw-")));
 	chowns = [];
+	clock = Date.UTC(2026, 11, 23, 14, 0, 0);
 	for (const dir of ["nvram", "swtpm", "run/swtpm"])
 		mkdirSync(join(root, dir), { recursive: true });
+	mkdirSync(join(root, "kept"), { mode: 0o700 });
 	writeFileSync(join(root, "qemu.conf"), '# libvirt\nswtpm_user = "tss"\n');
 	writeFileSync(
 		join(root, "passwd"),
@@ -755,11 +770,19 @@ describe("a step cut off between any two file operations is finished by running 
 		rmSync(join(root, "swtpm", UUID), { recursive: true, force: true });
 		mkdirSync(join(root, "nvram"));
 		mkdirSync(tpmDir(), { recursive: true });
+		// (each cut point starts with nothing kept: what is found there afterwards is that run's)
+		rmSync(join(root, "kept"), { recursive: true, force: true });
+		mkdirSync(join(root, "kept"), { mode: 0o700 });
 		for (const [k, v] of Object.entries(OLD))
 			writeFileSync(join(root, at(k).replace(/^tpm/, `swtpm/${UUID}/tpm2`)), v);
 	};
 	const write = (step: string, extra: object = {}) =>
 		call("vm.firmware.write", { name: NAME, uuid: UUID, step, ...extra });
+	/** What a step removed or replaced is in neod's folder, whatever cut it on the way. */
+	const keptAside = (state: Record<string, string>, label: string) => {
+		for (const [k, v] of Object.entries(state))
+			expect(asideContents(), `${label}: ${k} is kept aside`).toContain(v);
+	};
 	const stage = () =>
 		write("stage", {
 			nvram: b64(NEW.nvram as string),
@@ -886,14 +909,16 @@ describe("a step cut off between any two file operations is finished by running 
 				nothingLost(nth, false);
 				await write("revert", BACK);
 				expect(files(), `cut ${nth}`).toEqual(only(OLD));
+				keptAside(NEW, `cut ${nth}`);
 				// a commit never takes a cut revert for its own: nothing is staged any more
 				await expect(write("commit", { keep: true })).rejects.toThrow(
 					/Nothing is staged/,
 				);
 			},
 		);
-		// 3 files put back, the file the commit made removed with its marker
-		expect(cuts).toBe(5);
+		// first what the revert replaces or removes is kept aside (the 2 TPM files: machine folder, set, 2 files, its name = 5; the
+		// NVRAM: 4), then 3 files are put back and the file the commit made goes with its marker (5)
+		expect(cuts).toBe(14);
 	});
 
 	test("a commit without keep (a new machine) cut off anywhere: run again, and settled, the backup's state is live and nothing is left", async () => {
@@ -903,9 +928,11 @@ describe("a step cut off between any two file operations is finished by running 
 			});
 			await write("settle");
 			expect(files(), `cut ${nth}`).toEqual(only(NEW));
+			keptAside(OLD, `cut ${nth}`);
 		});
-		// the 8 of a kept commit, then the 4 kept files deleted
-		expect(cuts).toBe(12);
+		// the old files are kept aside before anything moves (9), then the 8 of a kept commit, their sets take the new time (4) and
+		// the 4 kept files are removed
+		expect(cuts).toBe(25);
 	});
 
 	test("settle, discard and stage cut off anywhere: run again they end where they would have", async () => {
@@ -919,14 +946,17 @@ describe("a step cut off between any two file operations is finished by running 
 			async (nth) => {
 				await write("settle");
 				expect(files(), `cut ${nth}`).toEqual(only(NEW));
+				keptAside(OLD, `cut ${nth}`);
 			},
 		);
-		expect(settled).toBe(4);
+		// (the old files are kept aside first: 9, then the 4 are removed)
+		expect(settled).toBe(13);
 		const discarded = await everyCut(stage, "discard", {}, async (nth) => {
 			await write("discard");
 			expect(files(), `cut ${nth}`).toEqual(only(OLD));
+			keptAside(NEW, `cut ${nth}`);
 		});
-		expect(discarded).toBe(3);
+		expect(discarded).toBe(12);
 		const staged = await everyCut(
 			async () => {},
 			"stage",
@@ -1072,4 +1102,389 @@ describe("confinement of the folders (I-1)", () => {
 			expect(await runSwapRace(scratch)).toEqual([]);
 		},
 	);
+});
+
+// Second box, settle fix round 2: what a step removes or replaces is set aside in neod's folder, one test per row of the table of
+// places, and the folder itself: a link in the way, a full disk, the same second twice, a wrong owner, what is kept and how long.
+describe("a step sets aside what it removes or replaces", () => {
+	// for the callers that have no job log (an update put back, a restore neod settles later): the helper's journal says it
+	test("the helper's log says where, by machine and folder only", async () => {
+		const lines: string[] = [];
+		const module = handlers(deps({ log: (l) => lines.push(l) }));
+		const write = (step: "stage" | "discard") =>
+			runOp(module as never, "vm.firmware.write", {
+				name: NAME,
+				uuid: UUID,
+				step,
+				...(step === "stage" ? { nvram: b64("staged-secret") } : {}),
+			});
+		await write("stage");
+		await write("discard");
+		expect(lines).toEqual([
+			`neo-helper: older UEFI or TPM files of machine ${UUID} were not deleted, they are kept in ${join(root, "kept", UUID)}`,
+		]);
+	});
+
+	const NV = `${NAME}_VARS.qcow2`;
+	const write = (step: string, extra: object = {}, ops = handlers()) =>
+		runOp(ops as never, "vm.firmware.write", {
+			name: NAME,
+			uuid: UUID,
+			step,
+			...extra,
+		}).then((r) => r.result as { ok: true; kept?: string });
+	const machine = () => join(root, "kept", UUID);
+	const day = 24 * 3_600_000;
+	/** `<kind>`, newest first, each with its files and their content. */
+	const sets = (kind: "tpm" | "nvram") =>
+		(existsSync(machine()) ? readdirSync(machine()) : [])
+			.filter((e) => e.includes(`-${kind}`))
+			.sort()
+			.reverse()
+			.map((set) =>
+				Object.fromEntries(
+					readdirSync(join(machine(), set)).map((f) => [
+						f,
+						readFileSync(join(machine(), set, f), "utf8"),
+					]),
+				),
+			);
+	const live = (nvram = "NV", tpm = "TPM") => {
+		writeFileSync(join(root, "nvram", NV), nvram);
+		mkdirSync(tpmDir(), { recursive: true });
+		writeFileSync(join(tpmDir(), "tpm2-00.permall"), tpm);
+	};
+	const staged = (nvram: string, tpm: string, ops = handlers()) =>
+		write(
+			"stage",
+			{
+				nvram: b64(nvram),
+				tpm: [{ name: "tpm2-00.permall", data: b64(tpm) }],
+			},
+			ops,
+		);
+	const liveNow = () => [
+		readFileSync(join(root, "nvram", NV), "utf8"),
+		readFileSync(join(tpmDir(), "tpm2-00.permall"), "utf8"),
+	];
+	const both = (nvram: string, tpm: string) => [
+		[{ [NV]: nvram }],
+		[{ "tpm2-00.permall": tpm }],
+	];
+	const all = () => [sets("nvram"), sets("tpm")];
+
+	test("stage keeps what an earlier stage left, and answers where", async () => {
+		live();
+		await staged("NV-1", "TPM-1");
+		expect(existsSync(machine())).toBe(false);
+		const answer = await staged("NV-2", "TPM-2");
+		expect(answer.kept).toBe(machine());
+		expect(all()).toEqual(both("NV-1", "TPM-1"));
+	});
+
+	test("discard keeps the staged files", async () => {
+		live();
+		await staged("NV-1", "TPM-1");
+		expect((await write("discard")).kept).toBe(machine());
+		expect(all()).toEqual(both("NV-1", "TPM-1"));
+		expect(liveNow()).toEqual(["NV", "TPM"]);
+	});
+
+	test("settle keeps the files a commit had set beside", async () => {
+		live();
+		await staged("NV-1", "TPM-1");
+		await write("commit", { keep: true });
+		expect(existsSync(machine())).toBe(false);
+		expect((await write("settle")).kept).toBe(machine());
+		expect(all()).toEqual(both("NV", "TPM"));
+	});
+
+	test("a commit without keep keeps what it replaces", async () => {
+		live();
+		await staged("NV-1", "TPM-1");
+		expect((await write("commit")).kept).toBe(machine());
+		expect(all()).toEqual(both("NV", "TPM"));
+		expect(liveNow()).toEqual(["NV-1", "TPM-1"]);
+	});
+
+	test("revert keeps what it replaces", async () => {
+		live();
+		await staged("NV-1", "TPM-1");
+		await write("commit", { keep: true });
+		expect((await write("revert")).kept).toBe(machine());
+		expect(all()).toEqual(both("NV-1", "TPM-1"));
+		expect(liveNow()).toEqual(["NV", "TPM"]);
+	});
+
+	test("revert keeps a file the commit had made new, and the staged files it removes", async () => {
+		await staged("NV-1", "TPM-1");
+		await write("commit", { keep: true });
+		await write("revert");
+		expect(existsSync(join(root, "nvram", NV))).toBe(false);
+		expect(all()).toEqual(both("NV-1", "TPM-1"));
+		// and of a stage that was never committed
+		await staged("NV-2", "TPM-2");
+		await write("revert");
+		expect(sets("tpm")).toContainEqual({ "tpm2-00.permall": "TPM-2" });
+		expect(sets("nvram")).toContainEqual({ [NV]: "NV-2" });
+	});
+
+	test("keep copies the live, the staged and the set-beside files and removes nothing", async () => {
+		live();
+		await staged("NV-1", "TPM-1");
+		await write("commit", { keep: true });
+		await write("settle");
+		rmSync(join(root, "kept", UUID), { recursive: true });
+		live("NV-LIVE", "TPM-LIVE");
+		await staged("NV-STAGED", "TPM-STAGED");
+		writeFileSync(join(tpmDir(), "tpm2-00.permall.neo-prev"), "TPM-BEFORE");
+		writeFileSync(join(root, "nvram", `${NV}.neo-prev-${UUID}`), "NV-BEFORE");
+		expect((await write("keep")).kept).toBe(machine());
+		for (const [kind, want] of [
+			["tpm", ["TPM-LIVE", "TPM-STAGED", "TPM-BEFORE"]],
+			["nvram", ["NV-LIVE", "NV-STAGED", "NV-BEFORE"]],
+		] as const)
+			expect(
+				sets(kind)
+					.flatMap((s) => Object.values(s))
+					.sort(),
+			).toEqual([...want].sort());
+		expect(liveNow()).toEqual(["NV-LIVE", "TPM-LIVE"]);
+		expect(readdirSync(tpmDir()).sort()).toEqual([
+			"tpm2-00.permall",
+			"tpm2-00.permall.neo-new",
+			"tpm2-00.permall.neo-prev",
+		]);
+	});
+
+	test("keep of a machine with no files says nothing and makes no folder", async () => {
+		expect(await write("keep")).toEqual({ ok: true });
+		expect(existsSync(machine())).toBe(false);
+	});
+
+	test("the folders and the files are for root alone", async () => {
+		live();
+		await write("keep");
+		expect(statSync(machine()).mode & 0o777).toBe(0o700);
+		for (const set of readdirSync(machine())) {
+			expect(statSync(join(machine(), set)).mode & 0o777).toBe(0o700);
+			for (const f of readdirSync(join(machine(), set)))
+				expect(statSync(join(machine(), set, f)).mode & 0o777).toBe(0o600);
+		}
+		expect(readdirSync(machine()).sort()).toEqual([
+			"20261223T140000Z-nvram",
+			"20261223T140000Z-tpm",
+		]);
+	});
+
+	test("the same second twice: the second set gets its own name, the first stays", async () => {
+		live("NV", "ONE");
+		await write("keep");
+		live("NV", "TWO");
+		await write("keep");
+		live("NV", "THREE");
+		await write("keep");
+		expect(
+			readdirSync(machine())
+				.filter((e) => e.includes("tpm"))
+				.sort(),
+		).toEqual([
+			"20261223T140000Z-tpm",
+			"20261223T140000Z-tpm-2",
+			"20261223T140000Z-tpm-3",
+		]);
+		expect(
+			["", "-2", "-3"].map((n) =>
+				readFileSync(
+					join(machine(), `20261223T140000Z-tpm${n}`, "tpm2-00.permall"),
+					"utf8",
+				),
+			),
+		).toEqual(["ONE", "TWO", "THREE"]);
+	});
+
+	test("the same bytes again are one set, with the new time", async () => {
+		live();
+		await write("keep");
+		clock += day;
+		await write("keep");
+		expect(readdirSync(machine()).sort()).toEqual([
+			"20261224T140000Z-nvram",
+			"20261224T140000Z-tpm",
+		]);
+	});
+
+	test("the newest five of a kind stay; an older one goes only once it is 90 days old", async () => {
+		for (let i = 1; i <= 8; i++) {
+			live("NV", `T${i}`);
+			await write("keep");
+			clock += day;
+		}
+		// nothing is 90 days old yet
+		expect(sets("tpm")).toHaveLength(8);
+		// T1 to T3 are beyond the newest five once the ninth is there; T1 and T2 are more than 90 days old then
+		clock = Date.UTC(2026, 11, 23, 14) + 92 * day;
+		live("NV", "T9");
+		await write("keep");
+		expect(sets("tpm").map((s) => s["tpm2-00.permall"])).toEqual([
+			"T9",
+			"T8",
+			"T7",
+			"T6",
+			"T5",
+			"T4",
+			"T3",
+		]);
+		// five however old they are
+		clock += 1000 * day;
+		live("NV", "T10");
+		await write("keep");
+		expect(sets("tpm").map((s) => s["tpm2-00.permall"])).toEqual([
+			"T10",
+			"T9",
+			"T8",
+			"T7",
+			"T6",
+		]);
+		expect(sets("nvram")).toEqual([{ [NV]: "NV" }]);
+	});
+
+	/** A helper whose disk is full from its nth change on. */
+	const fullAt = (nth: number) => {
+		let seen = 0;
+		return handlers(
+			deps({
+				hook: (point) => {
+					if (point !== "file") return;
+					seen += 1;
+					if (seen === nth)
+						throw Object.assign(new Error("no space left"), {
+							code: "ENOSPC",
+						});
+				},
+			}),
+		);
+	};
+
+	test.each(["discard", "settle", "revert", "commit"])(
+		"a full disk: %s stops before anything is removed or replaced",
+		async (step) => {
+			// every change up to the last one of the keeping: the set folder, each file, its name
+			for (let nth = 1; nth <= 4; nth++) {
+				rmSync(tpmDir(), { recursive: true, force: true });
+				rmSync(machine(), { recursive: true, force: true });
+				live();
+				await staged("NV-1", "TPM-1");
+				if (step === "settle" || step === "revert")
+					await write("commit", { keep: true });
+				const before = readdirSync(tpmDir()).sort();
+				const was = liveNow();
+				await expect(write(step, {}, fullAt(nth))).rejects.toThrow(
+					/could not keep the older UEFI and TPM files aside \(ENOSPC\), so nothing was changed/,
+				);
+				expect(readdirSync(tpmDir()).sort(), `${step} ${nth}`).toEqual(before);
+				expect(liveNow()).toEqual(was);
+				// nothing half written is left behind
+				expect(
+					existsSync(machine())
+						? readdirSync(machine()).filter((e) => e.startsWith("."))
+						: [],
+				).toEqual([]);
+				await write("settle").catch(() => {});
+				await write("discard");
+			}
+		},
+	);
+
+	test("neod's folder is not there: refused, nothing removed", async () => {
+		live();
+		await staged("NV-1", "TPM-1");
+		rmSync(join(root, "kept"), { recursive: true });
+		await expect(write("discard")).rejects.toThrow(/is not there/);
+		expect(readdirSync(tpmDir())).toContain("tpm2-00.permall.neo-new");
+	});
+
+	test.each([
+		[
+			"neod's folder is a link",
+			() => {
+				rmSync(join(root, "kept"), { recursive: true });
+				mkdirSync(join(root, "decoy"), { mode: 0o700 });
+				symlinkSync(join(root, "decoy"), join(root, "kept"));
+			},
+		],
+		[
+			"the machine's folder is a link",
+			() => {
+				mkdirSync(join(root, "decoy"), { mode: 0o700 });
+				symlinkSync(join(root, "decoy"), machine());
+			},
+		],
+		[
+			"neod's folder is open to others",
+			() => chmodSync(join(root, "kept"), 0o755),
+		],
+		[
+			"the machine's folder is open to others",
+			() => {
+				mkdirSync(machine());
+				chmodSync(machine(), 0o750);
+			},
+		],
+	])(
+		"%s: refused, nothing written through it and nothing removed",
+		async (_what, make) => {
+			live();
+			await staged("NV-1", "TPM-1");
+			make();
+			await expect(write("discard")).rejects.toThrow(/not as it should be/);
+			expect(readdirSync(tpmDir())).toContain("tpm2-00.permall.neo-new");
+			if (existsSync(join(root, "decoy")))
+				expect(readdirSync(join(root, "decoy"))).toEqual([]);
+		},
+	);
+
+	test("a folder of another owner is refused", async () => {
+		live();
+		await staged("NV-1", "TPM-1");
+		// the swtpm root passes its own check, so only neod's folder is judged by another owner here
+		const real = process.getuid?.() ?? 0;
+		let asked = 0;
+		const judged = deps();
+		Object.defineProperty(judged, "rootUid", {
+			get: () => {
+				asked += 1;
+				return asked === 1 ? real : real + 1;
+			},
+		});
+		const other = handlers(judged);
+		await expect(write("discard", {}, other)).rejects.toThrow(
+			/not as it should be/,
+		);
+		expect(readdirSync(tpmDir())).toContain("tpm2-00.permall.neo-new");
+	});
+
+	test("a link where a set goes is not written over or through: the set gets the next name", async () => {
+		live();
+		mkdirSync(machine(), { mode: 0o700 });
+		writeFileSync(join(root, "victim"), "secret");
+		symlinkSync(join(root, "victim"), join(machine(), "20261223T140000Z-tpm"));
+		symlinkSync(join(root, "victim"), join(machine(), ".partial-nvram"));
+		await write("keep");
+		expect(readFileSync(join(root, "victim"), "utf8")).toBe("secret");
+		expect(
+			readFileSync(
+				join(machine(), "20261223T140000Z-tpm-2", "tpm2-00.permall"),
+				"utf8",
+			),
+		).toBe("TPM");
+		expect(sets("nvram")).toEqual([{ [NV]: "NV" }]);
+	});
+
+	test("a live file that is a link is not followed into neod's folder", async () => {
+		writeFileSync(join(root, "victim"), "secret");
+		symlinkSync(join(root, "victim"), join(root, "nvram", NV));
+		await write("keep");
+		expect(asideContents()).toEqual([]);
+	});
 });

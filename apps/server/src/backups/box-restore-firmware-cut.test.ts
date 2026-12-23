@@ -269,7 +269,8 @@ describe.each(SIDES)(
 				expect(notices(side)).toEqual([]);
 				return true;
 			});
-			expect(cuts).toBe(2);
+			// the copies that are kept aside first (per kind: a folder, the file, a rename, ...), then the two files removed
+			expect(cuts).toBe(10);
 		});
 
 		test("of the commit of a restore as a new machine: the check finishes it and nothing is kept", async () => {
@@ -361,7 +362,8 @@ describe.each(SIDES)(
 				expect(notices(side)).toEqual([]);
 				return fired;
 			});
-			expect(cuts).toBe(2);
+			// the copies that are kept aside first (per kind: a folder, the file, a rename, ...), then the two files removed
+			expect(cuts).toBe(10);
 		});
 	},
 );
