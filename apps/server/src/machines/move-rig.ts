@@ -19,7 +19,7 @@ import {
 	type MoveJobDeps,
 } from "../jobs/kinds/machine-move.js";
 import type { JobImpl } from "../jobs/service.js";
-import { MoveRecovery } from "./move-recovery.js";
+import { MoveRecovery, type MoveRecoveryDeps } from "./move-recovery.js";
 import { readMoveSpeed, writeMoveSpeed } from "./move-speed.js";
 import {
 	envFor,
@@ -154,6 +154,7 @@ export function moveDeps(o: {
 			return { state: view?.state ?? "unknown", message: view?.message ?? "" };
 		},
 		cancelJob: (id) => rig.jobs.cancel(id),
+		roomOn: async (id) => (await rig.machines.capacity(id)).pool.availableBytes,
 		boxLabel: (id) => (id === "local" ? "box 1" : "box 2"),
 		rememberSpeed: (from, to, bps) =>
 			writeMoveSpeed(rig.db, from, to, bps, rig.now.value),
@@ -284,13 +285,17 @@ export async function moveRig(o: MoveRigOptions = {}): Promise<MoveRig> {
  * memory), and none of its jobs. The tests of a panel that "dies" use this one; the tests of a recovery that runs next to a live job use
  * `liveRecovery`.
  */
-export function restartedRecovery(m: MoveRig): MoveRecovery {
+export function restartedRecovery(
+	m: MoveRig,
+	extra: Partial<MoveRecoveryDeps> = {},
+): MoveRecovery {
 	return new MoveRecovery({
 		originals: new OriginalStore(m.rig.db),
 		activeJobs: () => [],
 		env: (row) => envFor(m.startDeps, row),
 		watch: () => () => {},
 		log: () => {},
+		...extra,
 	});
 }
 
@@ -298,6 +303,7 @@ export function restartedRecovery(m: MoveRig): MoveRecovery {
 export function liveRecovery(
 	m: MoveRig,
 	log: (line: string) => void = () => {},
+	extra: Partial<MoveRecoveryDeps> = {},
 ): MoveRecovery {
 	return new MoveRecovery({
 		originals: m.rig.machines.originals,
@@ -306,5 +312,6 @@ export function liveRecovery(
 		env: (row) => envFor(m.startDeps, row),
 		watch: () => () => {},
 		log,
+		...extra,
 	});
 }

@@ -1,12 +1,11 @@
 import type { VmDriver } from "@neo/host";
-import { type AttentionItem, NeoError } from "@neo/shared";
+import { type AttentionItem, type BoxId, NeoError } from "@neo/shared";
 import {
 	deleteOriginal,
 	finishMove,
 	goBack,
 	type MoveEnv,
 	machineThere,
-	onSide,
 	undoMove,
 } from "./move-ops.js";
 import type { OriginalRow, OriginalStore } from "./originals.js";
@@ -33,6 +32,10 @@ export interface MoveRecoveryDeps {
 	watch(listener: (event: { type: string }) => void): () => void;
 	log(line: string): void;
 	intervalMs?: number;
+	/** The state of a machine by name as the panel knows it (null: not known any more). A note about a machine that runs is dropped. */
+	stateOf?(name: string): string | null;
+	/** Whether a box is offline now: a kept original whose box is away is told on Home, with the way out. */
+	offline?(box: BoxId): boolean;
 }
 
 export type Recovered =
@@ -72,18 +75,39 @@ export class MoveRecovery {
 		this.timer = null;
 	}
 
-	/** Moves that are not finished and have no job: told on Home until they are. */
+	/**
+	 * Moves that are not finished and have no job: told on Home until they are, each with "Settle this move" (it shows what is on which
+	 * box and deletes nothing). A machine the recovery did not start is told too, until it runs or is gone.
+	 */
 	attention(): AttentionItem[] {
-		return [...this.stuck.entries()].map(([uuid, why]) => {
+		const moves = [...this.stuck.entries()].flatMap(([uuid, why]) => {
 			const row = this.d.originals.get(uuid);
-			return {
-				id: `machine-move:${uuid}`,
-				level: "warn" as const,
-				title: `The move of ${row?.name ?? "a machine"} is not finished`,
-				detail: why.slice(0, 500),
-				href: "/machines",
-			};
+			if (!row) return [];
+			return [
+				{
+					id: `machine-move:${uuid}`,
+					level: "warn" as const,
+					title:
+						row.state === "kept"
+							? `${row.name} was moved, and a box does not answer`
+							: `The move of ${row.name} is not finished`,
+					detail: why.slice(0, 500),
+					href: "/machines",
+					action: "settle-move" as const,
+				},
+			];
 		});
+		const off = this.d.originals
+			.notes()
+			.filter((n) => this.d.stateOf?.(n.name) === "stopped" || !this.d.stateOf)
+			.map((n) => ({
+				id: `machine-move-off:${n.uuid}`,
+				level: "warn" as const,
+				title: `${n.name} is off after a move`,
+				detail: n.text.slice(0, 500),
+				href: "/machines",
+			}));
+		return [...moves, ...off];
 	}
 
 	/** One pass over every move that is not finished; a pass asked for while one runs makes it go round again. */
@@ -110,7 +134,18 @@ export class MoveRecovery {
 		const active = new Set(this.d.activeJobs());
 		for (const row of this.d.originals.list()) {
 			if (row.state === "kept") {
-				this.stuck.delete(row.uuid);
+				// A finished move whose box does not answer: going back and deleting the original need both boxes, and a box that is
+				// gone for good would hold the original and the name for ever. Told on Home, with the way out.
+				const away = [row.fromBox, row.toBox].filter((b) =>
+					this.d.offline?.(b),
+				);
+				const env = away.length > 0 ? this.d.env(row) : null;
+				if (env)
+					this.stuck.set(
+						row.uuid,
+						`${away.map((b) => (b === row.fromBox ? env.from.label : env.to.label)).join(" and ")} does not answer. ${row.name} was moved from ${env.from.label} to ${env.to.label} and its original is kept; going back or deleting it needs both boxes. If a box is gone for good, settle the move`,
+					);
+				else this.stuck.delete(row.uuid);
 				continue;
 			}
 			if (row.jobId && active.has(row.jobId)) continue;
@@ -124,6 +159,22 @@ export class MoveRecovery {
 		}
 		for (const uuid of [...this.stuck.keys()])
 			if (!this.d.originals.get(uuid)) this.stuck.delete(uuid);
+		// A machine that runs again (or is gone) needs no note
+		if (this.d.stateOf)
+			for (const n of this.d.originals.notes())
+				if (this.d.stateOf(n.name) !== "stopped")
+					this.d.originals.dropNote(n.uuid);
+	}
+
+	/** The machine ran before the move; the recovery does not start it (it cannot know what the owner did meanwhile), and says so. */
+	private noteOff(row: OriginalRow, label: string): void {
+		if (!row.startAfter) return;
+		this.d.originals.addNote({
+			uuid: row.uuid,
+			name: row.name,
+			box: row.fromBox,
+			text: `${row.name} ran before the move. It is defined and stopped on ${label}, and neod does not start it after a move it could not see through: start it when you want it`,
+		});
 	}
 
 	/**
@@ -154,13 +205,13 @@ export class MoveRecovery {
 			if (error instanceof NeoError && error.code === "UNAVAILABLE") {
 				this.stuck.set(
 					row.uuid,
-					`A box is away. neod finishes it when both boxes answer. ${row.name} is defined on at most one of them meanwhile`,
+					`A box is away. neod finishes the move when both boxes answer and decides nothing on a guess. ${row.name} is defined on at most one of them meanwhile${row.startAfter ? ", and it is off because neod cannot tell where it may run" : ""}. If the box is gone for good, settle the move`,
 				);
 				return "waiting";
 			}
 			this.stuck.set(
 				row.uuid,
-				`${error instanceof Error ? error.message : "It failed"}. The original of ${row.name} and its copy are kept`,
+				`${error instanceof Error ? error.message : "It failed"}. The original of ${row.name} and its copy are kept. "Settle this move" shows what is where and deletes nothing`,
 			);
 			throw error;
 		}
@@ -180,7 +231,8 @@ export class MoveRecovery {
 				await deleteOriginal(env, row);
 				return "carried-on";
 			case "undoing":
-				await undoMove(env, row);
+				if ((await undoMove(env, row)) === "restored")
+					this.noteOff(row, env.from.label);
 				return "undone";
 			case "kept":
 				return "carried-on";
@@ -196,15 +248,9 @@ export class MoveRecovery {
 		}
 		if (there.to) {
 			await finishMove(env, row);
+			// the job that was killed after the target started is not seen through: the machine is not started here either
 			const target = await machineThere(env, env.to, row);
-			if (row.startAfter && target?.state === "stopped")
-				await onSide(env, env.to, () =>
-					env.to.vm.power(target.name, "start"),
-				).catch((error: unknown) =>
-					this.d.log(
-						`${row.name} could not be started on ${env.to.label}: ${error instanceof Error ? error.message : "?"}`,
-					),
-				);
+			if (target?.state === "stopped") this.noteOff(row, env.to.label);
 			return "finished";
 		}
 		if (!there.from && !row.xml) {
@@ -213,11 +259,12 @@ export class MoveRecovery {
 			const disks = row.volumes.map((v) => v.volume).join(", ");
 			this.stuck.set(
 				row.uuid,
-				`The definition of ${row.name} was not kept. neod deleted nothing: its disks${disks ? ` (${disks})` : ""} are on ${env.from.label}${row.targetCreated.length > 0 ? `, and a copy of them is on ${env.to.label}` : ""}. Create the machine again from these disks, or restore it from a backup`,
+				`The definition of ${row.name} was not kept. neod deleted nothing: its disks${disks ? ` (${disks})` : ""} are on ${env.from.label}${row.targetCreated.length > 0 ? `, and a copy of them is on ${env.to.label}` : ""}. "Settle this move" shows what is on each box and what can be done, and deletes nothing`,
 			);
 			return "left";
 		}
-		await undoMove(env, row);
+		if ((await undoMove(env, row)) === "restored")
+			this.noteOff(row, env.from.label);
 		return "undone";
 	}
 }

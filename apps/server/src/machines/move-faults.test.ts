@@ -470,21 +470,24 @@ describe("a box that goes away at every step", () => {
 		},
 	);
 
-	test("the box stays away long: the row of the original stays, and the machine is not started on box 1", async () => {
+	test("the box stays away long during the copy: the machine runs on box 1 at once (the original was never retired), the row stays for the clean-up", async () => {
 		m = await moveRig({ running: true });
 		at(m.dst, "writeVolume", away);
 		const job = await start();
 		const view = await finished(m.rig.jobs, job.jobId);
 		expect(view.state).toBe("failed");
+		expect(view.message).toMatch(/never taken out of box 1/);
 		expect(m.rig.machines.originals.get(m.uuid)).toMatchObject({
 			state: "undoing",
 		});
-		// the machine ran before, but box 2 cannot say whether it has a copy: not started
-		expect(await m.src.get(MV)).toMatchObject({ state: "stopped" });
+		// Until the retire no definition can exist on box 2: the owner's machine does not wait for it
+		expect(await m.src.get(MV)).toMatchObject({ state: "running" });
 		await back();
 		await recovery().sweep();
+		// the clean-up on box 2 is done by the recovery, which starts nothing: the machine runs as it did
 		expect(await m.src.get(MV)).toMatchObject({ state: "running" });
 		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
+		expect(await names(m.dst)).not.toContain(DISK);
 	});
 });
 

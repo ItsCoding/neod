@@ -61,6 +61,7 @@ export function createMoves(o: MovesOptions): Moves {
 			return { state: view?.state ?? "unknown", message: view?.message ?? "" };
 		},
 		cancelJob: (id) => o.jobs.cancel(id),
+		roomOn: async (box) => (await o.machines.capacity(box)).pool.availableBytes,
 		boxLabel,
 		rememberSpeed: (from, to, bytesPerSecond) =>
 			writeMoveSpeed(o.db, from, to, bytesPerSecond, o.clock()),
@@ -91,6 +92,9 @@ export function createMoves(o: MovesOptions): Moves {
 		env: (row) => envFor(deps, row),
 		watch: watchOf(o.host.vm),
 		log: o.log,
+		stateOf: (name) =>
+			o.machines.list().find((m) => m.name === name)?.state ?? null,
+		offline: (box) => box !== "local" && !info(box)?.online,
 	});
 	return { deps, recovery, attention: () => recovery.attention() };
 }

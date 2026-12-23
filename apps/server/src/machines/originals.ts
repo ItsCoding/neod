@@ -8,7 +8,7 @@ import {
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/open.js";
-import { machineOriginal } from "../db/schema.js";
+import { machineOriginal, setting } from "../db/schema.js";
 
 // The originals of the machines that were moved to another box (second box, phase 2, milestone 3).
 //
@@ -27,6 +27,19 @@ const Volumes = z.array(
 	}),
 );
 const Created = z.array(z.object({ pool: z.string(), volume: z.string() }));
+
+const NOTES_KEY = "box.move.notes";
+const Notes = z.array(
+	z.object({
+		uuid: z.string(),
+		name: z.string(),
+		/** The box the machine is defined on and stopped. */
+		box: z.string(),
+		text: z.string().max(400),
+	}),
+);
+/** "The machine is off after a move, and why": shown on Home until it runs again or is gone. */
+export type MoveNote = z.infer<typeof Notes>[number];
 
 export interface OriginalRow {
 	uuid: string;
@@ -251,6 +264,44 @@ export class OriginalStore {
 
 	uuidReserved(uuid: string): boolean {
 		return this.get(uuid) !== null;
+	}
+
+	/**
+	 * The notes the recovery leaves on Home for a machine it did not start (it ran before the move, and nobody can tell what the owner
+	 * did meanwhile). They are kept in the settings table, because the row of the move is gone when the note is needed.
+	 */
+	notes(): MoveNote[] {
+		const row = this.db
+			.select()
+			.from(setting)
+			.where(eq(setting.key, NOTES_KEY))
+			.get();
+		const parsed = Notes.safeParse(row?.value);
+		return parsed.success ? parsed.data : [];
+	}
+
+	private writeNotes(notes: MoveNote[]): void {
+		const at = this.clock();
+		this.db
+			.insert(setting)
+			.values({ key: NOTES_KEY, value: notes, updatedAt: at })
+			.onConflictDoUpdate({
+				target: setting.key,
+				set: { value: notes, updatedAt: at },
+			})
+			.run();
+	}
+
+	addNote(note: MoveNote): void {
+		this.writeNotes([
+			...this.notes().filter((n) => n.uuid !== note.uuid),
+			note,
+		]);
+	}
+
+	dropNote(uuid: string): void {
+		const rest = this.notes().filter((n) => n.uuid !== uuid);
+		if (rest.length !== this.notes().length) this.writeNotes(rest);
 	}
 
 	/** What the machines list and the Disk app show: the originals, with what can be done to each. */

@@ -34,6 +34,8 @@ export interface MoveEnv {
 	/** How long a call to a box that is away waits for it to come back (box 1 never goes away). */
 	awayWait?: AwayWait;
 	log(line: string): void;
+	/** The owner said a box is gone for good: the last list that box gave no longer holds the name of the machine (see `move-settle.ts`). */
+	forgetKnown?(box: BoxId, name: string): void;
 	/** Waiting between two looks at a machine that shuts down (a seam for tests). */
 	sleep?: (ms: number) => Promise<void>;
 }
@@ -365,23 +367,41 @@ async function restoreAutostart(
 	);
 }
 
-/** Defines the original on its first box again from the definition the row holds (the disks, UEFI variables and TPM state never left). */
-export async function defineOriginal(
+/**
+ * Whether the original can be defined on its first box again: it is there already, or its name is free and the row holds its definition.
+ * Asked BEFORE anything of a copy is deleted: what the owner wrote on the copy is not thrown away for a go back that ends in a refusal.
+ * Returns the name the original has on its box now (by UUID), or null when it has to be defined.
+ */
+async function originalReady(
 	env: MoveEnv,
 	row: OriginalRow,
-): Promise<void> {
-	if (await machineThere(env, env.from, row)) return;
+): Promise<string | null> {
+	const there = await machineThere(env, env.from, row);
+	if (there) return there.name;
 	const other = await onSide(env, env.from, () => env.from.vm.get(row.name));
 	if (other)
 		throw new NeoError(
 			"CONFLICT",
-			`${env.from.label} has another machine named ${row.name}`,
+			`${env.from.label} has another machine named ${row.name}, so the original cannot be put back. Nothing of the copy was deleted; rename or remove that machine first`,
 		);
 	if (!row.xml)
 		throw new NeoError(
 			"INTERNAL",
 			`The definition of ${row.name} was not kept, so it cannot be put back`,
 		);
+	return null;
+}
+
+/**
+ * Defines the original on its first box again from the definition the row holds (the disks, UEFI variables and TPM state never left).
+ * Returns the name the original has on its box.
+ */
+export async function defineOriginal(
+	env: MoveEnv,
+	row: OriginalRow,
+): Promise<string> {
+	const ready = await originalReady(env, row);
+	if (ready) return ready;
 	try {
 		await onSide(env, env.from, () => env.from.vm.defineXml(row.xml, "create"));
 	} catch (error) {
@@ -389,6 +409,7 @@ export async function defineOriginal(
 		if (!(await machineThere(env, env.from, row))) throw error;
 	}
 	await restoreAutostart(env, env.from, row.name, row.autostart);
+	return row.name;
 }
 
 export type UndoResult =
@@ -400,15 +421,25 @@ export type UndoResult =
 /**
  * Takes a move back by what the boxes say: the machine on the target goes (with the disks the move made), the firmware state that was
  * staged or committed there is put back, and the original is defined on its first box again. Used when the job fails and after a panel
- * that was killed. It never starts the machine while the target cannot be asked (a call that finds the box away waits, then fails, and the
- * row stays for the recovery).
+ * that was killed. It never decides on a box it could not ask (a call that finds the box away waits, then fails, and the row stays for
+ * the recovery).
+ *
+ * The machine is started again only when `start` is set, and only the job's own undo sets it (seconds after it shut the machine down,
+ * with the owner watching). A recovery runs later and cannot know what the owner did meanwhile: it leaves the machine stopped.
  */
 export async function undoMove(
 	env: MoveEnv,
 	row: OriginalRow,
 	opts: { start?: boolean } = {},
 ): Promise<UndoResult> {
-	env.originals.update(row.uuid, { state: "undoing" });
+	try {
+		env.originals.update(row.uuid, { state: "undoing" });
+	} catch (error) {
+		// A full disk of the database must not keep the owner's machine down: the facts of the boxes decide, not this mark.
+		env.log(
+			`the move could not be marked as being taken back: ${error instanceof Error ? error.message : "?"}`,
+		);
+	}
 	const target = await machineThere(env, env.to, row);
 	if (target && target.state !== "stopped") {
 		// someone started it: it is the machine that runs now, and the original must not be defined next to it
@@ -420,6 +451,8 @@ export async function undoMove(
 		row,
 		target !== null || row.targetCreated.length > 0,
 	);
+	// the original can be defined again: asked before the first deletion
+	await originalReady(env, row);
 	if (target)
 		await onSide(env, env.to, () =>
 			env.to.vm.deleteMachine(target.name, { deleteDisks: true }),
@@ -432,18 +465,38 @@ export async function undoMove(
 	);
 	await removeTargetVolumes(env, row);
 	// the target is proven to have no machine of this UUID: only now is the original defined (and started) again
-	await defineOriginal(env, row);
+	const name = await defineOriginal(env, row);
 	env.originals.remove(row.uuid);
-	if (row.startAfter && opts.start !== false) {
-		await onSide(env, env.from, () =>
-			env.from.vm.power(row.name, "start"),
-		).catch((error: unknown) =>
-			env.log(
-				`${row.name} could not be started again: ${error instanceof Error ? error.message : "?"}`,
-			),
+	if (row.startAfter && opts.start === true) await startAgain(env, name);
+	return "restored";
+}
+
+/**
+ * The job's own start of the original when it is CERTAIN that the other box cannot have the machine (the retire never happened): it
+ * asks the first box only, never waits for the other one, and starts the machine when it is defined there and stopped.
+ */
+export async function startOriginalNow(
+	env: MoveEnv,
+	row: OriginalRow,
+): Promise<void> {
+	try {
+		const there = await machineThere(env, env.from, row);
+		if (there?.state === "stopped") await startAgain(env, there.name);
+	} catch (error) {
+		env.log(
+			`${row.name} could not be started right away: ${error instanceof Error ? error.message : "?"}`,
 		);
 	}
-	return "restored";
+}
+
+/** Starts the original on its first box (the job's own undo, or a go back); a failure is told, nothing else depends on it. */
+export async function startAgain(env: MoveEnv, name: string): Promise<void> {
+	await onSide(env, env.from, () => env.from.vm.power(name, "start")).catch(
+		(error: unknown) =>
+			env.log(
+				`${name} could not be started again: ${error instanceof Error ? error.message : "?"}`,
+			),
+	);
 }
 
 /**
@@ -483,7 +536,12 @@ export async function finishMove(
 export async function goBack(
 	env: MoveEnv,
 	row: OriginalRow,
-	opts: { signal?: AbortSignal; waitMs?: number } = {},
+	opts: {
+		signal?: AbortSignal;
+		waitMs?: number;
+		/** Called once the copy is shut down and before anything of it is deleted: the job cannot be cancelled from here on. */
+		beforeDelete?: () => void;
+	} = {},
 ): Promise<{ started: boolean }> {
 	for (const v of row.volumes)
 		if (!(await volumeExists(env, env.from, v.pool, v.volume)))
@@ -491,6 +549,8 @@ export async function goBack(
 				"CONFLICT",
 				`The disk ${v.volume} of the original is not on ${env.from.label} any more, so the machine cannot go back and the copy on ${env.to.label} is left alone`,
 			);
+	// the name of the original must be free before the copy is touched
+	await originalReady(env, row);
 	env.originals.update(row.uuid, { state: "going-back" });
 	let target = await machineThere(env, env.to, row);
 	let wasRunning = false;
@@ -498,10 +558,13 @@ export async function goBack(
 		if (target && target.state !== "stopped") {
 			wasRunning = target.state === "running";
 			await shutDownClean(env, env.to, target.name, {
-				...opts,
+				signal: opts.signal,
+				waitMs: opts.waitMs,
 			});
 			target = await machineThere(env, env.to, row);
 		}
+		opts.signal?.throwIfAborted();
+		opts.beforeDelete?.();
 	} catch (error) {
 		// it keeps running where it is, and the move stays as it was
 		env.originals.update(row.uuid, { state: "kept" });
@@ -512,15 +575,10 @@ export async function goBack(
 			env.to.vm.deleteMachine(target.name, { deleteDisks: true }),
 		);
 	await removeTargetVolumes(env, row);
-	await defineOriginal(env, row);
+	const name = await defineOriginal(env, row);
 	env.originals.remove(row.uuid);
 	if (!wasRunning) return { started: false };
-	await onSide(env, env.from, () => env.from.vm.power(row.name, "start")).catch(
-		(error: unknown) =>
-			env.log(
-				`${row.name} could not be started: ${error instanceof Error ? error.message : "?"}`,
-			),
-	);
+	await startAgain(env, name);
 	return { started: true };
 }
 

@@ -24,6 +24,7 @@ import {
 	settleFirmware,
 	shutDownClean,
 	stageFirmware,
+	startOriginalNow,
 	undoMove,
 	volumeExists,
 } from "../../machines/move-ops.js";
@@ -72,11 +73,74 @@ export interface MoveJobDeps {
 	addressWaitMs?: number;
 	sleep?: (ms: number) => Promise<void>;
 	now?: () => number;
+	/** The free room of the machine storage of a box, right before a disk is created there (the check of the move may be old). */
+	roomOn?(box: BoxId): Promise<number>;
+	/** What a stream of a disk may take (see `StreamLimits`); the defaults are for real disks, tests make them small. */
+	limits?: Partial<StreamLimits>;
 }
+
+/**
+ * A disk travels as a stream, and the box that sends it may be taken over or broken: the size is capped by the disk's known size, a
+ * stream that does not send for `stallMs` is stopped, and the whole copy of a disk may not take longer than `graceMs` plus the time at
+ * the slowest speed that is still a copy (`floorBytesPerSecond`).
+ */
+export interface StreamLimits {
+	stallMs: number;
+	graceMs: number;
+	floorBytesPerSecond: number;
+}
+
+const DEFAULT_LIMITS: StreamLimits = {
+	stallMs: 3 * 60_000,
+	graceMs: 10 * 60_000,
+	floorBytesPerSecond: 2 ** 20,
+};
 
 /** How often the copy tells how far it is. */
 const PROGRESS_MS = 500;
 const ADDRESS_WAIT_MS = 2 * 60_000;
+const MIB = 2 ** 20;
+
+/** The largest file a disk of this capacity may be: the capacity and the tables of a qcow2 file (about 2 %) with some room to spare. */
+const largestFile = (capacityBytes: number): number =>
+	capacityBytes + Math.ceil(capacityBytes / 16) + 64 * MIB;
+
+/**
+ * Stops a stream that stalls or takes too long (the stream is destroyed with the reason, which ends the copy). Returns how to stop
+ * watching. `lastAt` is when the last bytes came.
+ */
+function watched(
+	stream: { destroy(error?: Error): unknown },
+	limits: StreamLimits,
+	bytes: number,
+	lastAt: () => number,
+	what: string,
+): () => void {
+	const started = Date.now();
+	const deadline = limits.graceMs + (bytes / limits.floorBytesPerSecond) * 1000;
+	const timer = setInterval(
+		() => {
+			const t = Date.now();
+			if (t - lastAt() > limits.stallMs)
+				stream.destroy(
+					new NeoError(
+						"UNAVAILABLE",
+						`${what} stopped sending for ${Math.round(limits.stallMs / 1000)} seconds, so the move was stopped`,
+					),
+				);
+			else if (t - started > deadline)
+				stream.destroy(
+					new NeoError(
+						"UNAVAILABLE",
+						`${what} takes longer than a disk of that size may, so the move was stopped`,
+					),
+				);
+		},
+		Math.max(5, Math.min(1000, limits.stallMs / 4)),
+	);
+	timer.unref();
+	return () => clearInterval(timer);
+}
 
 const gb = (bytes: number) => `${(bytes / 2 ** 30).toFixed(1)} GB`;
 const mbs = (bytesPerSecond: number) =>
@@ -97,19 +161,38 @@ function sidesOf(
 	return { from: side(from), to: side(to) };
 }
 
-/** A stream that passes its bytes on, hashes them and counts them. */
-function hashing(onBytes: (n: number) => void) {
+/**
+ * A stream that passes its bytes on, hashes them and counts them. More than `limit` bytes end it: a box that said a disk is that long
+ * does not get to send more (an endless stream would otherwise be stopped by nothing but a cancel).
+ */
+function hashing(onBytes: (n: number) => void, limit: number) {
 	const hash = createHash("sha256");
 	let bytes = 0;
+	let lastAt = Date.now();
 	const stream = new Transform({
 		transform(chunk: Buffer, _enc, done) {
-			hash.update(chunk);
 			bytes += chunk.length;
+			lastAt = Date.now();
+			if (bytes > limit) {
+				done(
+					new NeoError(
+						"INVALID",
+						"The box sent more bytes of a disk than it said the disk has, so the move was stopped",
+					),
+				);
+				return;
+			}
+			hash.update(chunk);
 			onBytes(chunk.length);
 			done(null, chunk);
 		},
 	});
-	return { stream, digest: () => hash.digest("hex"), count: () => bytes };
+	return {
+		stream,
+		digest: () => hash.digest("hex"),
+		count: () => bytes,
+		lastAt: () => lastAt,
+	};
 }
 
 const stepLabels = (p: { backup: boolean }) => [
@@ -182,6 +265,7 @@ async function moveMachine(
 		ctx.step(labels.indexOf(label), state);
 	};
 	const now = deps.now ?? Date.now;
+	const limits: StreamLimits = { ...DEFAULT_LIMITS, ...deps.limits };
 	/** What a box sends is not trusted when it is not this server: its definition and its disks are looked at before box 1 defines them. */
 	const untrusted = p.from !== "local" && p.to === "local";
 
@@ -195,7 +279,7 @@ async function moveMachine(
 	if (detail.state !== "running" && detail.state !== "stopped")
 		throw new NeoError(
 			"CONFLICT",
-			`${p.name} is ${detail.state}: stop it or let it run, and try again`,
+			`${p.name} is ${detail.state}. Resume it or shut it down yourself, and try again`,
 		);
 	const wasRunning = detail.state === "running";
 	const volumes: OriginalVolume[] = detail.disks.map((d) => {
@@ -206,6 +290,17 @@ async function moveMachine(
 			);
 		return { pool: d.pool, volume: d.volume, bytes: diskCopyBytes(d) };
 	});
+	/** What each disk may be at most, from what its machine says it is. */
+	const largest = new Map(
+		detail.disks.map((d) => [d.volume, largestFile(d.capacityBytes)]),
+	);
+	// A disk file of that name on the target is found before the machine is shut down, not after (the check of the move may be old).
+	for (const v of volumes)
+		if (await volumeExists(env, to, v.pool, v.volume))
+			throw new NeoError(
+				"CONFLICT",
+				`${to.label} has a disk file named ${v.volume} already, so the move does not write over it. Remove or rename that on ${to.label}, and try again`,
+			);
 	// The definition of a machine that comes from another box is looked at before the machine is touched in any way.
 	if (untrusted)
 		await assertDefinitionAllowed(
@@ -230,6 +325,8 @@ async function moveMachine(
 	const left = leftoverNotes(ctx, p.to);
 	/** What a definition from another box has to be: this machine and the disks that are copied, nothing else. */
 	const identity = { name: p.name, uuid: p.uuid, volumes };
+	/** Set right before the original is retired: until then it is certain that the other box has no machine of this UUID. */
+	let retireStarted = false;
 	try {
 		// ---- 0. shut down ----
 		step("Shut down", "running");
@@ -316,7 +413,21 @@ async function moveMachine(
 			read.stream.on("error", () => {});
 			let sending: ReturnType<typeof hashing> | null = null;
 			let backStream: { destroy(): unknown } | null = null;
+			let unwatch: () => void = () => {};
 			try {
+				// What the other box says about this disk now is compared with what its machine said (the sizes the checks were made on)
+				// and with the room of the target right before the volume is made.
+				if (read.bytes > (largest.get(v.volume) ?? 0))
+					throw new NeoError(
+						"INVALID",
+						`${from.label} says the disk ${v.volume} is ${gb(read.bytes)} while its machine says ${gb(largest.get(v.volume) ?? 0)} at most, so the move was stopped`,
+					);
+				const room = await deps.roomOn?.(p.to);
+				if (room !== undefined && read.bytes > room)
+					throw new NeoError(
+						"CONFLICT",
+						`${to.label} has ${gb(room)} free in the machine storage and the disk ${v.volume} needs ${gb(read.bytes)}. Free some room there, and try again`,
+					);
 				left.note({ kind: "volume", pool: v.pool, name: v.volume });
 				row = {
 					...row,
@@ -339,8 +450,15 @@ async function moveMachine(
 					done += n;
 					sentBytes += n;
 					told(`Copying ${v.volume}`);
-				});
+				}, read.bytes);
 				sending = hasher;
+				unwatch = watched(
+					read.stream,
+					limits,
+					read.bytes,
+					hasher.lastAt,
+					`${from.label} (the disk ${v.volume})`,
+				);
 				pipeline(read.stream, hasher.stream, () => {});
 				const started = now();
 				// the empty parts of the disk are left out: the new volume is empty and takes no room for them (and the wire carries none)
@@ -355,6 +473,7 @@ async function moveMachine(
 					`${v.volume}: ${gb(sparse.written)} of ${gb(sparse.bytes)} written, the empty parts left out`,
 				);
 				sentMs += Math.max(1, now() - started);
+				unwatch();
 				if (hasher.count() !== read.bytes)
 					throw new NeoError(
 						"INTERNAL",
@@ -374,12 +493,20 @@ async function moveMachine(
 				const checking = hashing((n) => {
 					if (remote) done += n;
 					told(`Checking ${v.volume}`);
-				});
+				}, read.bytes);
+				unwatch = watched(
+					back.stream,
+					limits,
+					read.bytes,
+					checking.lastAt,
+					`${to.label} (reading ${v.volume} back)`,
+				);
 				await pipelineDone(
 					back.stream,
 					checking.stream,
 					new Writable({ write: (_chunk, _enc, done) => done() }),
 				);
+				unwatch();
 				if (
 					back.bytes !== read.bytes ||
 					checking.count() !== read.bytes ||
@@ -394,6 +521,7 @@ async function moveMachine(
 			} finally {
 				// Every stream ends on every path: a source that nobody reads any more would hold its child process (box 1) or a
 				// connection slot of the agent (box 2) for ever.
+				unwatch();
 				read.stream.destroy();
 				sending?.stream.destroy();
 				backStream?.destroy();
@@ -444,6 +572,7 @@ async function moveMachine(
 		);
 		ctx.log("From here on the move is finished; a cancel is refused");
 		let retiredXml: string | null = null;
+		retireStarted = true;
 		try {
 			retiredXml = (await from.vm.retire(p.name)).xml;
 		} catch (error) {
@@ -480,11 +609,26 @@ async function moveMachine(
 			deps.originals.remove(p.uuid);
 			throw error;
 		}
-		await undoMove(env, row, { start: true }).catch((undoError) => {
+		// Until the original is retired no definition of this machine can exist on the other box: the owner's machine is started at once,
+		// without waiting for that box, and what the move made there is cleaned up when it answers. After the retire it is not certain
+		// (the machine may be defined over there): the undo asks first, and a machine that cannot be told about stays off, and says so.
+		const early = !retireStarted;
+		if (early && row.startAfter) await startOriginalNow(env, row);
+		let undoFailed: string | null = null;
+		await undoMove(env, row, { start: !early }).catch((undoError) => {
+			undoFailed = undoError instanceof Error ? undoError.message : "?";
 			ctx.log(
-				`The move could not be taken back yet: ${undoError instanceof Error ? undoError.message : "?"}. It is finished when the boxes are back (the original is kept)`,
+				`The move could not be taken back yet: ${undoFailed}. It is finished when the boxes are back (the original is kept)`,
 			);
 		});
+		if (undoFailed !== null && error instanceof NeoError) {
+			const note = early
+				? `${p.name} was never taken out of ${from.label}; what the move made on ${to.label} is cleaned up when it answers`
+				: row.startAfter
+					? `${p.name} stays off: neod could not tell whether it can run on ${from.label} (${undoFailed}), and does not start it on a guess. The original is kept`
+					: `The move is not taken back yet (${undoFailed}); the original is kept`;
+			throw new NeoError(error.code, `${error.message}. ${note}`.slice(0, 500));
+		}
 		throw error;
 	}
 
@@ -565,6 +709,11 @@ async function moveBack(
 	const result = await goBack(env, row, {
 		signal: ctx.signal,
 		waitMs: deps.shutdownWaitMs,
+		// From the deletion of the copy on, a cancel would only be shown as "Cancelled" while the original comes back
+		beforeDelete: () =>
+			ctx.uncancellable?.(
+				"The copy is being deleted and the original brought back; it is being finished now",
+			),
 	});
 	for (const i of [0, 1, 2]) ctx.step(i, "done");
 	ctx.progress(100, `${row.name} is on ${from.label} again`);
