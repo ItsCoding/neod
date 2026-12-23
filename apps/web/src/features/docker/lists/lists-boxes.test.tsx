@@ -25,6 +25,7 @@ import {
 	SECOND,
 } from "@/features/settings/boxes/hardware/test-fixtures";
 import { mockViewport } from "@/test/media";
+import { NoBuildContext } from "../boxes";
 import { formatSize } from "../format";
 import { ContainerLogsPage } from "../logs/ContainerLogsPage";
 import { container } from "../test-fixtures";
@@ -1334,5 +1335,21 @@ describe("with one box, the images a prune dialog showed", () => {
 			"None of them is there any more. Nothing is pruned.",
 		);
 		expect(sent()).toEqual([]);
+	});
+});
+
+describe("the window's From Dockerfile and the filter by box", () => {
+	it("is told which box the page shows, and told again when that ends", async () => {
+		const say = vi.fn();
+		renderPage(
+			<NoBuildContext.Provider value={say}>
+				<ImagesPage />
+			</NoBuildContext.Provider>,
+		);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await filterTo(/^box-2/);
+		await waitFor(() => expect(say).toHaveBeenLastCalledWith("box-2"));
+		await filterTo(/^All boxes/);
+		await waitFor(() => expect(say).toHaveBeenLastCalledWith(undefined));
 	});
 });

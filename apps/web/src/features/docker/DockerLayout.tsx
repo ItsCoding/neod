@@ -7,6 +7,7 @@ import { NavLink } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import { StatusDot } from "@/components/ui/status-dot";
+import { NoBuildContext } from "@/features/docker/boxes";
 import { PublicUrlsDialog } from "@/features/docker/PublicUrlsDialog";
 import {
 	useContainers,
@@ -110,6 +111,8 @@ export function DockerLayout({ children }: { children: ReactNode }) {
 	const host = useAppHost();
 	const wide = useWideLayout();
 	const [urls, setUrls] = useState(false);
+	/** The other box the page shows, on which nothing can be built yet. */
+	const [noBuildOn, setNoBuildOn] = useState<string>();
 	const section = sectionOf(pathname);
 	const native = host !== null;
 	// The pills are the sidebar's on a wide window and the phone shell's on the phone; the classic layout and a window under
@@ -159,9 +162,12 @@ export function DockerLayout({ children }: { children: ReactNode }) {
 							? [
 									{
 										id: "dockerfile",
-										label: "From Dockerfile",
+										label: noBuildOn
+											? `From Dockerfile (not on ${noBuildOn} yet)`
+											: "From Dockerfile",
 										icon: "package" as const,
 										href: "/docker/images?dockerfile=1",
+										disabled: noBuildOn !== undefined,
 									},
 								]
 							: []),
@@ -237,7 +243,9 @@ export function DockerLayout({ children }: { children: ReactNode }) {
 					<TunnelChip count={publicCount} onOpen={() => setUrls(true)} />
 				</div>
 			) : null}
-			{children}
+			<NoBuildContext.Provider value={setNoBuildOn}>
+				{children}
+			</NoBuildContext.Provider>
 			{features.tunnel && urls ? (
 				<PublicUrlsDialog open onOpenChange={setUrls} stacks={data.stacks} />
 			) : null}

@@ -1,7 +1,7 @@
 import { type ImageInfo, isLocalImageRef } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter, useRouterState } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState } from "react";
 import { Icon } from "@/components/icons";
 import { NavLink, useGo } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
@@ -23,6 +23,7 @@ import {
 	DockerBoxNotes,
 	held,
 	keyOf,
+	NoBuildContext,
 	onBox,
 	onItsBox,
 	useBoxFilter,
@@ -103,6 +104,15 @@ export function ImagesPage() {
 			router.history.replace("/docker/images");
 		}
 	}, [search.pull, router, filterBox]);
+
+	// images are built on this server; with the filter on another box the new one would not show
+	const noBuildOn =
+		filterBox === "local" ? undefined : boxName({ box: filterBox }, boxes);
+	const sayNoBuild = useContext(NoBuildContext);
+	useEffect(() => {
+		sayNoBuild(noBuildOn);
+		return () => sayNoBuild(undefined);
+	}, [sayNoBuild, noBuildOn]);
 
 	// `?dockerfile=1` (the title bar's "From Dockerfile") does the same for that dialog.
 	useEffect(() => {
@@ -270,11 +280,9 @@ export function ImagesPage() {
 			return usedBy(now).length || now.containers > 0 ? "in use" : undefined;
 		});
 
-	// images are built on this server; with the filter on another box the new one would not show
-	const noBuild =
-		filterBox === "local"
-			? undefined
-			: `Building images on ${boxName({ box: filterBox }, boxes)} comes in a later version.`;
+	const noBuild = noBuildOn
+		? `Building images on ${noBuildOn} comes in a later version.`
+		: undefined;
 
 	const firstUpdate = updates[0];
 	if (images.isError && all.length === 0) {

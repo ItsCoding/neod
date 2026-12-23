@@ -1,6 +1,6 @@
 import type { BoxView, DockerLeftOut } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
-import { type ComponentProps, useState } from "react";
+import { type ComponentProps, createContext, useState } from "react";
 import "@/components/box-chip.css";
 import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
@@ -137,6 +137,14 @@ export function BoxConfirmDialog({
 		/>
 	);
 }
+
+/**
+ * The Images page says here which box it shows while nothing can be built there, so that the window's title action is off
+ * as the page's own button is.
+ */
+export const NoBuildContext = createContext<(box: string | undefined) => void>(
+	() => {},
+);
 
 /** The filter by box of a list page: the chosen box while it exists, else "all". */
 export function useBoxFilter(boxes: MachineBoxes) {
