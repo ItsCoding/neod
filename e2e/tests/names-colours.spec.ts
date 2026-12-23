@@ -92,6 +92,15 @@ test("renames and colours this server and a box, colours a machine, and draws th
 	);
 	await expect(machines.locator(".mch-on")).toContainText("Attic");
 
+	// a pressed filter chip is inverted: the dot keeps a ring of the page round it, so its colour is still seen
+	await gotoApp(page, "/machines");
+	const chip = machines.getByRole("button", { name: /^Shed/ });
+	await chip.click();
+	await expect(chip.locator(".bx-dot")).toHaveCSS(
+		"box-shadow",
+		"rgb(0, 0, 0) 0px 0px 0px 2px",
+	);
+
 	// desktop: the open tab, 2 px all round; phone: round the session's name at the top
 	const marked = phone
 		? page.getByRole("button", { name: "Switch session" })

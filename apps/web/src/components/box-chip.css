@@ -40,6 +40,15 @@ html[data-theme="light"] [data-colour] {
 	display: inline-block;
 }
 
+/*
+ * A pressed filter chip is inverted, and a colour is tuned to be seen on the page (3:1): a ring of the page's background round
+ * the dot keeps it that visible, whatever the colour.
+ */
+.chip[aria-pressed="true"] > .bx-dot,
+.chip.is-active > .bx-dot {
+	box-shadow: 0 0 0 2px var(--bg);
+}
+
 /* a dot in front of a name (`ColourDot`) */
 .bx-lead {
 	margin-right: 6px;
