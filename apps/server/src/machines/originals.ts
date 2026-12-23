@@ -62,7 +62,6 @@ const Facts = z.object({
 	disks: z.record(z.string(), z.string()).default({}),
 });
 export type MoveFacts = z.infer<typeof Facts>;
-const AllFacts = z.record(z.string(), Facts);
 
 export interface OriginalRow {
 	uuid: string;
@@ -303,8 +302,16 @@ export class OriginalStore {
 			.from(setting)
 			.where(eq(setting.key, FACTS_KEY))
 			.get();
-		const parsed = AllFacts.safeParse(row?.value);
-		return parsed.success ? parsed.data : {};
+		// entry by entry: one that cannot be read must not take the notes of every other machine with it
+		const entries = z.record(z.string(), z.unknown()).safeParse(row?.value);
+		return Object.fromEntries(
+			Object.entries(entries.success ? entries.data : {}).flatMap(
+				([uuid, value]) => {
+					const parsed = Facts.safeParse(value);
+					return parsed.success ? [[uuid, parsed.data]] : [];
+				},
+			),
+		);
 	}
 
 	/** What the move noted (see `Facts`); null for a move that noted nothing. */

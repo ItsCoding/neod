@@ -45,6 +45,18 @@ describe("the originals of moved machines", () => {
 		expect(store.facts(UUID)).toBeNull();
 	});
 
+	test("one damaged note hides only itself", () => {
+		store.begin(row);
+		store.setFacts(UUID, { lost: ["tpm"] });
+		db.$client
+			.prepare(
+				"update setting set value = json_set(value, '$.other', 'broken') where key = 'box.move.firmware'",
+			)
+			.run();
+		expect(store.facts(UUID)?.lost).toEqual(["tpm"]);
+		expect(store.facts("other")).toBeNull();
+	});
+
 	test("a row holds the volumes of its first box and the name, and a second row for the same name or UUID is refused", () => {
 		store.begin(row);
 		expect(store.isKept("local", "neo-vms", "dev-disk0.qcow2")).toBe(true);
