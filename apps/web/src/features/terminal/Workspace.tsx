@@ -143,6 +143,7 @@ function Overlay({
 	startHere,
 	server,
 	serverRemoved,
+	unlisted,
 }: {
 	socket: TerminalSocket;
 	name: string;
@@ -154,6 +155,8 @@ function Overlay({
 	server: ServerOfSession | undefined;
 	/** The session was on a saved server that neod does not have any more. */
 	serverRemoved: boolean;
+	/** The name of the server whose tmux session neod stopped listing; the session may run on there. */
+	unlisted: string | undefined;
 }) {
 	const win = useTerminalWindow();
 	let content: ReactNode = null;
@@ -327,11 +330,13 @@ function Overlay({
 							</>
 						}
 					>
-						{serverRemoved
-							? `“${name}” ended: its server is no longer saved in neod.`
-							: server
-								? `“${name}” ended: neod no longer finds its tmux session on ${server.name}.`
-								: `“${name}” ended: its tmux session is gone (it was killed, or the machine or tmux restarted). Nothing runs here any more.`}
+						{unlisted !== undefined
+							? `neod no longer lists “${name}”. It may still run in tmux on ${unlisted}.`
+							: serverRemoved
+								? `“${name}” ended: its server is no longer saved in neod.`
+								: server
+									? `“${name}” ended: neod no longer finds its tmux session on ${server.name}.`
+									: `“${name}” ended: its tmux session is gone (it was killed, or the machine or tmux restarted). Nothing runs here any more.`}
 					</Banner>,
 				);
 			}
@@ -613,22 +618,41 @@ export function Workspace({
 	const session = listed ?? socket.session;
 	const name = session?.name ?? sessionId;
 
-	// The list says `kept` only while the session runs; what was seen then still holds once it has ended.
+	// The list says `kept` only while the session runs; what was seen then still holds once it has ended. A running one that
+	// is not kept is a tmux session, whatever the server's setting says by now.
 	const keptSeen = useRef(false);
-	if (session?.kept) keptSeen.current = true;
+	const tmuxSeen = useRef(false);
+	if (session?.kept || socket.session?.kept) keptSeen.current = true;
+	else if (session?.state === "running" && isServerTarget(session.target))
+		tmuxSeen.current = true;
 	const serverView = servers.data?.find((s) => s.id === target);
+	const serverName = useRef<string>(undefined);
+	if (serverView) serverName.current = serverView.name;
 	const server: ServerOfSession | undefined = serverView
 		? {
 				name: serverView.name,
 				target: serverView.id,
 				kept:
 					keptSeen.current ||
-					serverView.keep === "neod" ||
-					serverView.tmux === false,
+					(!tmuxSeen.current &&
+						(serverView.keep === "neod" || serverView.tmux === false)),
 				noTmux: serverView.tmux === false,
 				state: serverState(serverView, servers.data ?? [], Date.now()),
 			}
 		: undefined;
+	const serverRemoved =
+		!server &&
+		servers.data !== undefined &&
+		!!session &&
+		isServerTarget(session.target);
+	// The server's tmux session that neod does not look for any more: it may well run on there.
+	const unlisted =
+		socket.state === "ended" &&
+		tmuxSeen.current &&
+		!keptSeen.current &&
+		(serverRemoved || serverView?.keep === "neod")
+			? (serverName.current ?? "the server")
+			: undefined;
 	const colourOf = useServerColours(sessions.data);
 
 	// The window is named by the session in front ("Terminal — build"), so several windows can be told apart.
@@ -993,6 +1017,7 @@ export function Workspace({
 				</div>
 			) : (
 				<PhoneHeader
+					unlisted={unlisted !== undefined}
 					socket={socket}
 					name={name}
 					sessionId={sessionId}
@@ -1036,12 +1061,8 @@ export function Workspace({
 						controllerLabel={session?.controller?.device.label}
 						startHere={session ? tw.href(startHereHref(session)) : undefined}
 						server={server}
-						serverRemoved={
-							!server &&
-							servers.data !== undefined &&
-							!!session &&
-							isServerTarget(session.target)
-						}
+						serverRemoved={serverRemoved}
+						unlisted={unlisted}
 					/>
 					{history ? (
 						<HistoryViewer
@@ -1057,6 +1078,7 @@ export function Workspace({
 			{server?.kept && !chat ? <KeptNote server={server} /> : null}
 			{isDesktop ? (
 				<StatusBar
+					unlisted={unlisted !== undefined}
 					server={server}
 					socket={socket}
 					name={name}
@@ -1068,6 +1090,7 @@ export function Workspace({
 			chat ? null : (
 				<>
 					<PhoneStatus
+						unlisted={unlisted !== undefined}
 						socket={socket}
 						size={size}
 						fontSize={settings.fontSize}

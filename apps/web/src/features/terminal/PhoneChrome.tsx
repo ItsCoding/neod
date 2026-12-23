@@ -39,6 +39,7 @@ export function PhoneHeader({
 	onAttach,
 	view,
 	onView,
+	unlisted,
 }: {
 	socket: TerminalSocket;
 	name: string;
@@ -62,10 +63,12 @@ export function PhoneHeader({
 	/** Chat or Terminal, for a session that runs Claude Code: the toggle shows only when both are given. */
 	view?: ViewChoice;
 	onView?: (view: ViewChoice) => void;
+	/** A tmux session neod stopped listing (`connection`). */
+	unlisted?: boolean;
 }) {
 	const [switching, setSwitching] = useState(false);
 	const current = sessions?.find((s) => s.id === sessionId);
-	const { text } = connection(socket);
+	const { text } = connection(socket, unlisted);
 	return (
 		<div className="trm-ph">
 			{onBack ? (
@@ -155,13 +158,15 @@ export function PhoneStatus({
 	size,
 	fontSize,
 	onFontSize,
+	unlisted,
 }: {
+	unlisted?: boolean;
 	socket: TerminalSocket;
 	size: { cols: number; rows: number };
 	fontSize: number;
 	onFontSize: (px: number) => void;
 }) {
-	const { tone, text } = connection(socket);
+	const { tone, text } = connection(socket, unlisted);
 	return (
 		<div className="trm-pstat">
 			<span className={`trm-conn is-${tone}`}>{text}</span>

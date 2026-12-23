@@ -153,6 +153,13 @@ export function ServerEnded({
 			}
 		>
 			{why()}
+			{/* neod starts nothing there any more: that is likely why the shell is gone, and what has to change */}
+			{exited === null &&
+			!restarted &&
+			server.state.blocked &&
+			server.state.text
+				? ` ${server.state.text}`
+				: ""}
 		</Banner>
 	);
 }

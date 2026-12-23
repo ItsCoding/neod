@@ -7,7 +7,11 @@ import type { TerminalSocket } from "./useTerminalSocket";
 
 type Tone = "ok" | "warn" | "bad" | "info" | "wait";
 
-export function connection(socket: TerminalSocket): {
+export function connection(
+	socket: TerminalSocket,
+	/** A tmux session neod stopped listing: it has not ended as far as anybody knows. */
+	unlisted = false,
+): {
 	tone: Tone;
 	text: string;
 } {
@@ -25,7 +29,10 @@ export function connection(socket: TerminalSocket): {
 				text: socket.heldForServer ? "Not connected" : "Not allowed",
 			};
 		case "ended":
-			return { tone: "bad", text: "Process exited" };
+			return {
+				tone: "bad",
+				text: unlisted ? "Not connected" : "Process exited",
+			};
 		case "missing":
 			return { tone: "bad", text: "No such session" };
 		case "detached":
@@ -49,7 +56,9 @@ export function StatusBar({
 	device,
 	size,
 	server,
+	unlisted,
 }: {
+	unlisted?: boolean;
 	/** The saved server the session is on: its name is shown, not its id. */
 	server?: { name: string; kept: boolean } | undefined;
 	socket: TerminalSocket;
@@ -59,7 +68,7 @@ export function StatusBar({
 	device: DeviceInfo;
 	size: { cols: number; rows: number };
 }) {
-	const { tone, text } = connection(socket);
+	const { tone, text } = connection(socket, unlisted);
 	const controller = session?.controller?.device;
 	return (
 		<div className="trm-status">

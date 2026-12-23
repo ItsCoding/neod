@@ -276,6 +276,7 @@ describe("a session on a saved server", () => {
 		},
 	);
 
+	// a tmux session on a server that neod stops finding may well run on: neod says only what it knows
 	it("says that neod waits for another sign-in to the server", async () => {
 		renderWorkspace();
 		await waitFor(() =>
@@ -291,7 +292,70 @@ describe("a session on a saved server", () => {
 		).toBeTruthy();
 	});
 
-	// a tmux session on a server that neod stops finding may well run on: neod says only what it knows
+	// the server's setting says how new sessions are kept, not how this one is
+	it.each([
+		["sessions are kept in neod from now on", [server({ keep: "neod" })]],
+		["the server is removed", []],
+	])(
+		"says of a tmux session that it may run on when %s",
+		async (_what, after) => {
+			renderWorkspace();
+			const socket = await live();
+			await screen.findByText("user@web-02");
+			mocks.servers.mockResolvedValue(after);
+			mocks.list.mockResolvedValue([]);
+			close(socket, TERMINAL_CLOSE.ENDED);
+			expect(
+				await screen.findByText(
+					"neod no longer lists “web-02”. It may still run in tmux on web-02.",
+				),
+			).toBeTruthy();
+			expect(screen.getByText("Session ended")).toBeTruthy();
+			expect(screen.getByText("Not connected")).toBeTruthy();
+			expect(screen.queryByText("Process exited")).toBeNull();
+			expect(screen.queryByRole("button", { name: "Start again" })).toBeNull();
+			expect(screen.queryByText(/neod no longer has/)).toBeNull();
+		},
+	);
+
+	it("says on a phone too that such a session has not exited", async () => {
+		mockViewport(false);
+		renderWorkspace();
+		const socket = await live();
+		await screen.findByRole("button", { name: "Switch session" });
+		mocks.servers.mockResolvedValue([]);
+		close(socket, TERMINAL_CLOSE.ENDED);
+		await screen.findByText(
+			"neod no longer lists “web-02”. It may still run in tmux on web-02.",
+		);
+		expect(screen.queryByText("Process exited")).toBeNull();
+		expect(screen.getAllByText("Not connected").length).toBeGreaterThan(0);
+	});
+
+	// neod's own limit ends the shell's ssh: the reason is the server's, and it is said
+	it("says why a kept shell ended when neod starts nothing on the server any more", async () => {
+		mocks.list.mockResolvedValue([onServer({ kept: true })]);
+		mocks.servers.mockResolvedValue([
+			server({ tmux: false, signIn: passwordSignIn() }),
+		]);
+		renderWorkspace();
+		const socket = await live({ kept: true });
+		await screen.findByRole("note");
+		mocks.servers.mockResolvedValue([
+			server({
+				tmux: false,
+				signIn: passwordSignIn(),
+				refused: { at: 1, reason: "silent", by: "dest" },
+			}),
+		]);
+		close(socket, TERMINAL_CLOSE.ENDED);
+		expect(
+			await screen.findByText(
+				/^neod no longer has “web-02”\. .*did not answer after the password/,
+			),
+		).toBeTruthy();
+	});
+
 	it("does not say that the server's tmux session is gone for good", async () => {
 		renderWorkspace();
 		const socket = await live();
@@ -314,15 +378,16 @@ describe("a session on a saved server", () => {
 		close(socket, TERMINAL_CLOSE.ENDED);
 		expect(
 			await screen.findByText(
-				"“web-02” ended: its server is no longer saved in neod.",
+				"neod no longer lists “web-02”. It may still run in tmux on web-02.",
 			),
 		).toBeTruthy();
 	});
 
 	it("says that a removed server's session is no longer in neod", async () => {
 		mocks.servers.mockResolvedValue([]);
+		mocks.list.mockResolvedValue([onServer({ kept: true })]);
 		renderWorkspace();
-		const socket = await live();
+		const socket = await live({ kept: true });
 		close(socket, TERMINAL_CLOSE.ENDED);
 		expect(
 			await screen.findByText(
