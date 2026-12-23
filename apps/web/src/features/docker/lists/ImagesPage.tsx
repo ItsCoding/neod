@@ -7,7 +7,6 @@ import { NavLink, useGo } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { ConfirmDialog } from "@/components/ui/dialog";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { Input } from "@/components/ui/fields";
 import { Kebab, type MenuItem } from "@/components/ui/menu";
@@ -17,10 +16,12 @@ import { Table, Tile } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
 import {
 	awayReason,
+	BoxConfirmDialog,
 	boxName,
 	boxOf,
 	DockerBoxFilter,
 	DockerBoxNotes,
+	held,
 	keyOf,
 	onItsBox,
 	useBoxFilter,
@@ -248,6 +249,16 @@ export function ImagesPage() {
 			<Kebab items={menu(i)} label={label} />
 		);
 	};
+
+	const listed = new Map(all.map((i) => [rowKey(i), i]));
+	const toRemove =
+		removing &&
+		held(
+			[removing],
+			(i) => listed.get(rowKey(i)),
+			boxes,
+			(i) => `${nameOf(i)} on ${boxName(i, boxes)}`,
+		);
 
 	const firstUpdate = updates[0];
 	if (images.isError && all.length === 0) {
@@ -600,9 +611,10 @@ export function ImagesPage() {
 				<UpdateDialog image={updating} onClose={() => setUpdating(null)} />
 			) : null}
 			{removing ? (
-				<ConfirmDialog
+				<BoxConfirmDialog
 					open
 					onOpenChange={(open) => !open && setRemoving(null)}
+					why={toRemove?.why}
 					title={`Remove ${nameOf(removing)}:${removing.tag ?? "latest"}${boxOf(removing) === "local" ? "" : ` on ${boxName(removing, boxes)}`}?`}
 					confirmLabel="Remove image"
 					danger

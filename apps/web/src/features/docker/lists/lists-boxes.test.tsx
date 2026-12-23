@@ -736,3 +736,105 @@ describe("a prune dialog and a box that comes or goes", () => {
 		await waitFor(() => expect(isOff(confirm())).toBe(false));
 	});
 });
+
+const select = async (name: string) =>
+	userEvent.click(
+		screen.getByRole("checkbox", { name: new RegExp(`^Select ${name}`) }),
+	);
+const bulkStop = async () => {
+	await userEvent.click(
+		within(screen.getByRole("toolbar")).getByRole("button", { name: "Stop" }),
+	);
+	return screen.findByRole("dialog");
+};
+
+describe("a confirmation and a box that comes or goes", () => {
+	it("stops nothing while one of the containers it showed is on a box that is away", async () => {
+		const queryClient = renderPage(<ContainersPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await screen.findByText("web-far");
+		await select("web-far");
+		const dialog = await bulkStop();
+		await secondBox(queryClient, "offline");
+		const confirm = () =>
+			within(dialog).getByRole("button", { name: "Stop 1 container" });
+		await waitFor(() => expect(isOff(confirm())).toBe(true));
+		expect(dialog.textContent).toContain("web-far (box-2)");
+		expect(dialog.textContent).toContain("box-2 is offline. Nothing is done.");
+		await userEvent.click(confirm());
+		expect(mocks.action).not.toHaveBeenCalled();
+		expect(screen.queryByText("0 containers stopped")).toBeNull();
+		await secondBox(queryClient, "online");
+		await waitFor(() => expect(isOff(confirm())).toBe(false));
+		await userEvent.click(confirm());
+		await waitFor(() =>
+			expect(mocks.action.mock.calls.map((c) => c[0])).toEqual([
+				{ id: hex("b"), action: "stop", box: SECOND.id },
+			]),
+		);
+	});
+
+	it("does not take in a container of a box that comes back", async () => {
+		const queryClient = renderPage(<ContainersPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await screen.findByText("web-far");
+		await select("web-local");
+		await select("web-far");
+		await secondBox(queryClient, "offline");
+		const dialog = await bulkStop();
+		await secondBox(queryClient, "online");
+		expect(dialog.textContent).not.toContain("web-far");
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Stop 1 container" }),
+		);
+		await waitFor(() =>
+			expect(mocks.action.mock.calls.map((c) => c[0])).toEqual([
+				{ id: hex("a"), action: "stop" },
+			]),
+		);
+	});
+
+	it.each([
+		{
+			what: "a container",
+			page: <ContainersPage />,
+			row: "old-far",
+			entry: "Remove container…",
+			confirm: "Remove container",
+			call: mocks.action,
+		},
+		{
+			what: "an image",
+			page: <ImagesPage />,
+			row: "busybox",
+			entry: "Remove image",
+			confirm: "Remove image",
+			call: mocks.imageRemove,
+		},
+		{
+			what: "a volume",
+			page: <VolumesPage />,
+			row: "cache",
+			entry: "Delete volume…",
+			confirm: "Delete volume",
+			call: mocks.volumeRemove,
+		},
+	])("does not remove $what of a box that went away", async (c) => {
+		const queryClient = renderPage(c.page);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await screen.findByRole("table");
+		await waitFor(() => expect(rowOf(c.row, "box-2")).toBeTruthy());
+		await openMenu(rowOf(c.row, "box-2"));
+		await userEvent.click(screen.getByRole("menuitem", { name: c.entry }));
+		const dialog = await screen.findByRole("dialog");
+		const typed = within(dialog).queryByRole("textbox");
+		if (typed) await userEvent.type(typed, c.row);
+		await secondBox(queryClient, "offline");
+		const confirm = () =>
+			within(dialog).getByRole("button", { name: c.confirm });
+		await waitFor(() => expect(isOff(confirm())).toBe(true));
+		expect(dialog.textContent).toContain("box-2 is offline. Nothing is done.");
+		await userEvent.click(confirm());
+		expect(c.call).not.toHaveBeenCalled();
+	});
+});

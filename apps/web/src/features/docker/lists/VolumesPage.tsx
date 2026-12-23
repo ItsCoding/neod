@@ -5,7 +5,6 @@ import { Icon } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "@/components/ui/dialog";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { Input } from "@/components/ui/fields";
 import { Kebab, type MenuItem } from "@/components/ui/menu";
@@ -306,6 +305,9 @@ export function VolumesPage() {
 
 	const unused = all.filter((v) => !v.inUse);
 	const prunable = prunableVolumes(all).filter((v) => inFilter(v) && !away(v));
+	const listed = new Map(all.map((v) => [keyOf(v), v]));
+	const toDelete =
+		deleting && held([deleting], (v) => listed.get(keyOf(v)), boxes, named);
 	// the dialog deletes what it showed; with one box it follows the list, as before
 	const prunableNow = new Map(prunable.map((v) => [keyOf(v), v]));
 	const toPrune = !pruning
@@ -555,9 +557,10 @@ export function VolumesPage() {
 				/>
 			) : null}
 			{deleting ? (
-				<ConfirmDialog
+				<BoxConfirmDialog
 					open
 					onOpenChange={(open) => !open && setDeleting(null)}
+					why={toDelete?.why}
 					title={`Delete ${named(deleting)}?`}
 					confirmLabel="Delete volume"
 					confirmText={deleting.name}

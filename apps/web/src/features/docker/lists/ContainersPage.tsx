@@ -3,7 +3,6 @@ import { useState } from "react";
 import { useGo } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
-import { ConfirmDialog } from "@/components/ui/dialog";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { Input } from "@/components/ui/fields";
 import { Kebab, type MenuItem } from "@/components/ui/menu";
@@ -14,10 +13,12 @@ import { MiniBar, Table } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
 import {
 	awayReason,
+	BoxConfirmDialog,
 	boxName,
 	boxOf,
 	DockerBoxFilter,
 	DockerBoxNotes,
+	held,
 	keyOf,
 	useBoxFilter,
 } from "@/features/docker/boxes";
@@ -90,7 +91,11 @@ export function ContainersPage() {
 	const [filter, setFilter] = useState<Filter>("all");
 	const [query, setQuery] = useState("");
 	const [selected, setSelected] = useState<string[]>([]);
-	const [confirm, setConfirm] = useState<Op | null>(null);
+	/** A bulk action that is being asked about, with the containers its dialog was opened with. */
+	const [confirm, setConfirm] = useState<{
+		op: Op;
+		list: Container[];
+	} | null>(null);
 	const [removing, setRemoving] = useState<Container | null>(null);
 	/** "Restarting 3 of 8": how far a bulk run is, shown in its dialog while it runs. */
 	const [progress, setProgress] = useState<{
@@ -132,8 +137,7 @@ export function ContainersPage() {
 	 * The bulk run (design rules 2 and 6): the dialog stays open while it runs, says how far it is, and keeps the containers that
 	 * failed selected. A failure ends in the dialog's inline error; the dialog closes only when every container was done.
 	 */
-	const bulk = async (op: Op) => {
-		const list = picked;
+	const bulk = async (op: Op, list: Container[]) => {
 		setProgress({ finished: 0, total: list.length });
 		try {
 			const result = await run(list, op, {
@@ -143,6 +147,7 @@ export function ContainersPage() {
 			setSelected(result.failed.map((f) => keyOf(f.container)));
 			const first = result.failed[0];
 			if (first) {
+				setConfirm({ op, list: result.failed.map((f) => f.container) });
 				throw new Error(
 					`${result.failed.length} of ${list.length} could not be ${OP_WORDS[op].done}. ${named(first.container)}: ${messageOf(first.error)}`,
 				);
@@ -268,6 +273,15 @@ export function ContainersPage() {
 		/>
 	);
 
+	// a dialog is about what it was opened with (`held`)
+	const listed = new Map(all.map((c) => [keyOf(c), c]));
+	const stillListed = (c: Container) => listed.get(keyOf(c));
+	const asked = confirm && {
+		op: confirm.op,
+		...held(confirm.list, stillListed, boxes, named),
+	};
+	const toRemove = removing && held([removing], stillListed, boxes, named);
+
 	// nothing of a box that is away counts as running, stopped or in trouble
 	const known = all.filter((c) => !away(c));
 	const unknown = all.filter((c) => away(c));
@@ -347,14 +361,22 @@ export function ContainersPage() {
 						<Button
 							size="sm"
 							icon="restart"
-							onClick={() => setConfirm("restart")}
+							onClick={() => setConfirm({ op: "restart", list: picked })}
 						>
 							Restart
 						</Button>
-						<Button size="sm" icon="stop" onClick={() => setConfirm("stop")}>
+						<Button
+							size="sm"
+							icon="stop"
+							onClick={() => setConfirm({ op: "stop", list: picked })}
+						>
 							Stop
 						</Button>
-						<Button size="sm" icon="play" onClick={() => setConfirm("start")}>
+						<Button
+							size="sm"
+							icon="play"
+							onClick={() => setConfirm({ op: "start", list: picked })}
+						>
 							Start
 						</Button>
 						<Button size="sm" variant="ghost" onClick={() => setSelected([])}>
@@ -528,30 +550,32 @@ export function ContainersPage() {
 					</div>
 				)}
 			</div>
-			{confirm ? (
-				<ConfirmDialog
+			{asked ? (
+				<BoxConfirmDialog
 					open
 					onOpenChange={(open) => !open && setConfirm(null)}
-					title={`${OP_WORDS[confirm].verb} ${plural(chosen.length)}?`}
-					confirmLabel={`${OP_WORDS[confirm].verb} ${plural(chosen.length)}`}
-					danger={confirm === "stop"}
+					why={asked.why}
+					title={`${OP_WORDS[asked.op].verb} ${plural(asked.list.length)}?`}
+					confirmLabel={`${OP_WORDS[asked.op].verb} ${plural(asked.list.length)}`}
+					danger={asked.op === "stop"}
 					message={
 						progress ? (
 							<span role="status">
-								{OP_WORDS[confirm].doing} {progress.finished} of{" "}
+								{OP_WORDS[asked.op].doing} {progress.finished} of{" "}
 								{progress.total}…
 							</span>
 						) : (
-							picked.map(named).join(", ")
+							asked.list.map(named).join(", ")
 						)
 					}
-					onConfirm={() => bulk(confirm)}
+					onConfirm={() => bulk(asked.op, asked.list)}
 				/>
 			) : null}
 			{removing ? (
-				<ConfirmDialog
+				<BoxConfirmDialog
 					open
 					onOpenChange={(open) => !open && setRemoving(null)}
+					why={toRemove?.why}
 					title={`Remove ${removing.name}?`}
 					confirmLabel="Remove container"
 					danger
