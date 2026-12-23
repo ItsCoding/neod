@@ -315,6 +315,10 @@ describe("a session on a saved server", () => {
 			),
 		).toBeTruthy();
 		expect(screen.queryByText(/tmux session is gone/)).toBeNull();
+		// there is no "here" any more
+		expect(
+			screen.queryByRole("link", { name: "Start a new session here" }),
+		).toBeNull();
 	});
 
 	it("says that neod restarted when the socket was closed for it", async () => {

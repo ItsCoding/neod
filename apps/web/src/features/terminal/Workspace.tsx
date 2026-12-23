@@ -316,7 +316,7 @@ function Overlay({
 						actions={
 							<>
 								<AllSessions />
-								{startHere ? (
+								{startHere && !serverRemoved ? (
 									<NavLink href={startHere} className="btn btn-sm btn-primary">
 										<Icon name="plus" size="sm" />
 										<span>Start a new session here</span>
