@@ -35,7 +35,7 @@ import type { VolumeReadSpec } from "./docker/volume-read.js";
 import type { LanDriver } from "./lan.js";
 import type { PasteStored, PasteStoreOptions } from "./paste.js";
 import type { NeoUnit } from "./real/units.js";
-import type { ServerEndpoint } from "./remote/server-ssh.js";
+import type { ServerAuthReport, ServerEndpoint } from "./remote/server-ssh.js";
 import type { RemoteServerDriver } from "./remote/types.js";
 import type {
 	ReverseTunnelOptions,
@@ -275,6 +275,8 @@ export interface ResolvedServer {
 	/** The owner's name for the server and for its jump host, for the sentences of a failure (`web-02`); the address when missing. */
 	label?: string;
 	jumpLabel?: string;
+	/** Told what a login with a saved password came to (once per login check), before the calls that wait for it go on. */
+	report?: (r: ServerAuthReport) => void;
 }
 
 /** The terminal key of a box and the host key it is pinned to. The private key is never logged and never put in a message. */

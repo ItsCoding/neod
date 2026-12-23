@@ -55,7 +55,7 @@ const hop = (over: Partial<ServerHop> = {}): ServerHop => ({
 	address: "192.168.1.50",
 	port: 22,
 	user: "user",
-	privateKey: PRIVATE_KEY,
+	signIn: { kind: "key", privateKey: PRIVATE_KEY },
 	hostKey: ED25519,
 	...over,
 });
@@ -66,7 +66,7 @@ const jumped = (): ServerEndpoint => ({
 		address: "bastion.example.com",
 		port: 2222,
 		user: "jumper",
-		privateKey: JUMP_KEY,
+		signIn: { kind: "key", privateKey: JUMP_KEY },
 		hostKey: ED25519_OTHER,
 	}),
 });
@@ -102,6 +102,84 @@ describe("serverSshConfig", () => {
 		expect(jumpBlock).toContain(
 			`  UserKnownHostsFile ${DIR}/jump.known_hosts\n`,
 		);
+	});
+
+	const withPassword = {
+		signIn: {
+			kind: "password" as const,
+			password: () => "pw-PLANTED-7f3a9c",
+			gate: "srv-1/1",
+		},
+	};
+	/** The blocks of a config by alias. */
+	const blocksOf = (config: string) =>
+		Object.fromEntries(
+			config
+				.split(/^(?=Host )/m)
+				.map((block) => [block.split("\n")[0]?.slice(5), block]),
+		);
+	const PASSWORD_LINES = [
+		"BatchMode no",
+		"PubkeyAuthentication no",
+		"IdentityFile none",
+		"PasswordAuthentication yes",
+		"KbdInteractiveAuthentication yes",
+		"PreferredAuthentications password,keyboard-interactive",
+		"NumberOfPasswordPrompts 1",
+	];
+
+	test.each([
+		["password-direct", false, false],
+		["password-jump-key-dest", true, false],
+		["key-jump-password-dest", false, true],
+		["password-both", true, true],
+	] as const)("%s (golden)", async (name, jumpPassword, destPassword) => {
+		const both = name !== "password-direct";
+		const ep: ServerEndpoint = both ? jumped() : hop();
+		if (destPassword || name === "password-direct")
+			Object.assign(ep, withPassword);
+		if (jumpPassword && ep.jump) Object.assign(ep.jump, withPassword);
+		const config = serverSshConfig(ep, DIR);
+		await expect(config).toMatchFileSnapshot(`__golden__/${name}.ssh_config`);
+		const blocks = blocksOf(config);
+		for (const [alias, hopOf] of [
+			["neo-dest", ep],
+			["neo-jump", ep.jump],
+		] as const) {
+			if (!hopOf) continue;
+			const block = blocks[alias] ?? "";
+			const password = hopOf.signIn.kind === "password";
+			for (const line of PASSWORD_LINES)
+				expect([alias, line, block.includes(`  ${line}\n`)]).toEqual([
+					alias,
+					line,
+					password,
+				]);
+			// the strict host key options are in every block
+			for (const line of [
+				"StrictHostKeyChecking yes",
+				"GlobalKnownHostsFile /dev/null",
+				"UpdateHostKeys no",
+				"VerifyHostKeyDNS no",
+				"HostKeyAlgorithms ssh-ed25519",
+				"ClearAllForwardings yes",
+			])
+				expect(block).toContain(`  ${line}\n`);
+		}
+		expect(config).not.toContain("PLANTED");
+	});
+
+	test("a password hop with no getter or no gate is refused", () => {
+		for (const signIn of [
+			{ kind: "password", gate: "srv-1/1" },
+			{ kind: "password", password: "pw-PLANTED-7f3a9c", gate: "srv-1/1" },
+			{ kind: "password", password: () => "x", gate: "" },
+			{ kind: "other" },
+			undefined,
+		])
+			expect(() =>
+				checkServerHop(hop({ signIn: signIn as ServerHop["signIn"] })),
+			).toThrow(NeoError);
 	});
 
 	test("an rsa host key asks for the sha-2 signatures, never sha-1", () => {
@@ -228,7 +306,7 @@ describe("checkServerHop: every field", () => {
 
 	test("private keys", () => {
 		for (const privateKey of ["", "   \n", "key\0key", "k".repeat(40_000)])
-			bad({ privateKey });
+			bad({ signIn: { kind: "key", privateKey } });
 	});
 });
 
@@ -331,7 +409,7 @@ describe("makeServerSshFiles", () => {
 
 	test("a key without a newline gets one (ssh refuses it otherwise)", async () => {
 		const made = await makeServerSshFiles(
-			hop({ privateKey: PRIVATE_KEY.trimEnd() }),
+			hop({ signIn: { kind: "key", privateKey: PRIVATE_KEY.trimEnd() } }),
 			base,
 		);
 		try {

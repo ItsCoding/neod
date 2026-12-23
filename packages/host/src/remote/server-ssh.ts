@@ -1,8 +1,23 @@
 import { chmod, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { isIPv4, isIPv6 } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { NeoError } from "@neo/shared";
+import { dirname, join } from "node:path";
+import { NeoError, type PasswordRefusal } from "@neo/shared";
+import { remoteCommand } from "../quote.js";
+import {
+	type Asked,
+	askpassEnv,
+	type ChannelOutcome,
+	openAskpassChannel,
+	procParentOf,
+} from "./askpass-channel.js";
+import {
+	type LoginGates,
+	type LoginOutcome,
+	LoginRefused,
+	loginGates,
+} from "./login-gate.js";
+import type { SshRunOptions } from "./run-ssh.js";
 import {
 	classifySshFailure,
 	hostKeyAlgorithmsOf,
@@ -26,21 +41,49 @@ import { RemoteError, type RemoteHostKey } from "./types.js";
 const DEST = "neo-dest";
 const JUMP = "neo-jump";
 
-/** One hop of a connection: where it is, who logs in, with which key, and the one host key it is pinned to. */
+/** How a hop signs in: with a key of its own, or with a saved password that ssh is given only when it asks (D5b). */
+export type ServerSignIn =
+	| {
+			kind: "key";
+			/** The OpenSSH private key. Written to a 0600 file for the life of one ssh process; never in argv, env, a log or a message. */
+			privateKey: string;
+	  }
+	| {
+			kind: "password";
+			/**
+			 * Reads the password, only when a prompt is answered. null: not any more (the sign-in was changed or removed since the
+			 * connection was resolved). Never in argv, env, a file, a log or a message.
+			 */
+			password: () => string | null;
+			/** Names the login gate: `<server id>/<password epoch>`; a password that is only being tried has a name of its own. */
+			gate: string;
+	  };
+
+/** One hop of a connection: where it is, who logs in and how, and the one host key it is pinned to. */
 export interface ServerHop {
 	address: string;
 	port: number;
 	user: string;
-	/** The OpenSSH private key. Written to a 0600 file for the life of one ssh process; never in argv, env, a log or a message. */
-	privateKey: string;
 	/** `ssh-ed25519 AAAA...`: the only host key accepted. */
 	hostKey: string;
+	signIn: ServerSignIn;
 }
 
 export interface ServerEndpoint extends ServerHop {
 	/** One jump host (that server has no jump of its own). */
 	jump?: ServerHop;
 }
+
+/** What a login with a saved password came to, told for the hop whose password it is. */
+export type ServerAuthReport =
+	| { hop: "dest" | "jump"; result: "ok" }
+	| {
+			hop: "dest" | "jump";
+			result: "refused";
+			reason: PasswordRefusal;
+			/** Only for `other`: the server's question, printable, 80 characters at most. */
+			question?: string;
+	  };
 
 /** What a hop is checked for before a line of config is written: the address, the account and the port (no key material). */
 export interface ServerPlace {
@@ -83,14 +126,29 @@ export function checkServerPlace<T extends ServerPlace>(place: T): T {
 export function checkServerHop(hop: ServerHop): ServerHop {
 	checkServerPlace(hop);
 	const hostKey = checkHostKey(hop.hostKey);
-	if (
-		typeof hop.privateKey !== "string" ||
-		hop.privateKey.trim() === "" ||
-		hop.privateKey.length > KEY_MAX_CHARS ||
-		hop.privateKey.includes("\0")
+	const { signIn } = hop;
+	if (signIn?.kind === "key") keyOf(hop);
+	else if (
+		signIn?.kind !== "password" ||
+		typeof signIn.password !== "function" ||
+		typeof signIn.gate !== "string" ||
+		signIn.gate === ""
 	)
 		invalid();
 	return { ...hop, hostKey };
+}
+
+/** The key of a hop that signs in with one; a password hop has no key file. */
+function keyOf(hop: ServerHop): string {
+	const key = hop.signIn?.kind === "key" ? hop.signIn.privateKey : undefined;
+	if (
+		typeof key !== "string" ||
+		key.trim() === "" ||
+		key.length > KEY_MAX_CHARS ||
+		key.includes("\0")
+	)
+		return invalid();
+	return key;
 }
 
 /** A host key as `type base64`, exactly: a second line or a comment would be a second known_hosts entry. Returns its normal form. */
@@ -112,7 +170,7 @@ type Mode =
 	| "key"
 	/** First contact: records the host key and fails the login without sending any secret. */
 	| "probe"
-	/** Setting the key up: the pinned host key, the password typed into ssh's own prompt. */
+	/** A saved password (D5b): the pinned host key, one try, and the answer over the askpass channel. */
 	| "password";
 
 interface HostBlock {
@@ -124,6 +182,8 @@ interface HostBlock {
 	knownHostsFile: string;
 	proxyJump: string;
 }
+
+const modeOf = (hop: ServerHop): Mode => hop.signIn.kind;
 
 /** What a browser terminal does not need, and each is a way back (design D4). */
 const CONFIG_ONLY_OPTIONS: readonly SshOption[] = [
@@ -156,13 +216,15 @@ function optionsOf(block: HostBlock): SshOption[] {
 		options.delete("IdentitiesOnly");
 	}
 	if (block.mode === "password") {
+		// batch mode switches both password methods off (`sshconnect2.c`)
 		options.set("BatchMode", "no");
 		options.set("PreferredAuthentications", "password,keyboard-interactive");
 		options.set("PubkeyAuthentication", "no");
+		options.set("IdentityFile", "none");
 		options.set("PasswordAuthentication", "yes");
 		options.set("KbdInteractiveAuthentication", "yes");
+		// one counter for each of the two methods: no password is asked for a second time by the same one
 		options.set("NumberOfPasswordPrompts", "1");
-		options.delete("IdentitiesOnly");
 	}
 	return [...options];
 }
@@ -187,7 +249,6 @@ interface Plan {
 		place: ServerPlace;
 		hostKey: string | null;
 		mode: Mode;
-		key: boolean;
 	};
 	jump?: ServerHop;
 }
@@ -201,8 +262,8 @@ function renderConfig(plan: Plan): string {
 			alias: JUMP,
 			place: jump,
 			hostKey: jump.hostKey,
-			mode: "key",
-			keyFile: join(plan.dir, "jump.key"),
+			mode: modeOf(jump),
+			keyFile: modeOf(jump) === "key" ? join(plan.dir, "jump.key") : null,
 			knownHostsFile: join(plan.dir, "jump.known_hosts"),
 			proxyJump: "none",
 		});
@@ -211,7 +272,7 @@ function renderConfig(plan: Plan): string {
 		place: checkServerPlace(plan.dest.place),
 		hostKey: plan.dest.hostKey,
 		mode: plan.dest.mode,
-		keyFile: plan.dest.key ? join(plan.dir, "key") : null,
+		keyFile: plan.dest.mode === "key" ? join(plan.dir, "key") : null,
 		knownHostsFile: join(plan.dir, "known_hosts"),
 		proxyJump: jump ? JUMP : "none",
 	});
@@ -226,17 +287,106 @@ export function serverSshConfig(ep: ServerEndpoint, dir: string): string {
 	const dest = checkServerHop(ep);
 	return renderConfig({
 		dir,
-		dest: { place: dest, hostKey: dest.hostKey, mode: "key", key: true },
+		dest: { place: dest, hostKey: dest.hostKey, mode: modeOf(dest) },
 		jump: ep.jump,
 	});
+}
+
+/** The askpass of the one ssh process a folder with a saved password is for. */
+export interface ServerAskpass {
+	/** The whole environment that ssh gets (paths only, no secret, and no `SHELL`). */
+	env: Record<string, string>;
+	/** Told the ssh that was started: its askpass and its jump's are answered, and `kill` ends it after a refusal. */
+	started(pid: number | undefined, kill: () => void): void;
+	outcome(): ChannelOutcome;
+	/** `text` without the passwords that were handed out. */
+	scrub(text: string): string;
 }
 
 export interface ServerSshFiles {
 	/** The generated `ssh_config`: pass it as `-F`. */
 	configFile: string;
-	/** Overwrites the files with zeros and removes the private folder. Safe to call twice. */
+	/** Set when a hop signs in with a saved password. Such a folder is for one ssh process only. */
+	askpass?: ServerAskpass;
+	/** Ends the channel, overwrites the files with zeros and removes the private folder. Safe to call twice. */
 	dispose(): Promise<void>;
 }
+
+export interface ServerSshOptions {
+	/** The parent of a process, for the askpass channel; default: `/proc/<pid>/stat`. */
+	parentOf?: (pid: number) => number | null;
+	/** The gates of the saved passwords; default: those of this process. */
+	gates?: LoginGates;
+	/** Told what a login with a saved password came to. */
+	report?: (report: ServerAuthReport) => void;
+}
+
+/** The whole environment of an ssh with a password hop; undefined: the usual one, for a connection with keys only. */
+export function serverSshEnv(
+	files: ServerSshFiles,
+): Record<string, string> | undefined {
+	return files.askpass ? { ...files.askpass.env } : undefined;
+}
+
+/** The private folder of one connection, with the askpass channel when a hop has a password. */
+async function makeConnectionFolder(
+	baseDir: string | undefined,
+	build: (dir: string) => { name: string; content: string }[],
+	hops: { dest?: Asked; jump?: Asked },
+	options: ServerSshOptions,
+): Promise<ServerSshFiles> {
+	const folder = await makePrivateFolder(baseDir, build);
+	const configFile = join(folder.dir, "config");
+	if (!hops.dest && !hops.jump) return { configFile, dispose: folder.dispose };
+	let pid: number | undefined;
+	let taken = false;
+	let end = () => {};
+	let channel: Awaited<ReturnType<typeof openAskpassChannel>>;
+	try {
+		channel = await openAskpassChannel({
+			dir: folder.dir,
+			hops,
+			sshPid: () => pid,
+			parentOf: options.parentOf ?? procParentOf,
+			kill: () => end(),
+		});
+	} catch (error) {
+		await folder.dispose();
+		throw error;
+	}
+	return {
+		configFile,
+		askpass: {
+			env: {
+				PATH: process.env.PATH ?? "/usr/bin:/bin",
+				TERM: "xterm-256color",
+				...askpassEnv(channel.socketPath),
+			},
+			started(started, kill) {
+				// each hop is answered once: a second ssh would be told its password was refused
+				if (taken) throw new Error("one ssh for each connection folder");
+				taken = true;
+				pid = started;
+				end = kill;
+			},
+			outcome: channel.outcome,
+			scrub: channel.scrub,
+		},
+		dispose() {
+			channel.close();
+			return folder.dispose();
+		},
+	};
+}
+
+/** What the channel needs of a hop that signs in with a password. */
+const askedOf = (hop: ServerHop): Asked | undefined =>
+	hop.signIn.kind === "password"
+		? {
+				place: { user: hop.user, address: hop.address },
+				password: hop.signIn.password,
+			}
+		: undefined;
 
 export const knownHostsLine = (place: ServerPlace, hostKey: string): string =>
 	`${hostPattern(place.address, place.port)} ${hostKey}\n`;
@@ -276,9 +426,11 @@ async function makePrivateFolder(
 const withNewline = (key: string): string =>
 	key.endsWith("\n") ? key : `${key}\n`;
 
-/** The hop's key and pinned host key as the two files the config of its block names. */
+/** The files the config of a hop's block names: the pinned host key, and the key when the hop signs in with one. */
 const hopFiles = (prefix: string, hop: ServerHop) => [
-	{ name: `${prefix}key`, content: withNewline(hop.privateKey) },
+	...(hop.signIn.kind === "key"
+		? [{ name: `${prefix}key`, content: withNewline(keyOf(hop)) }]
+		: []),
 	{
 		name: `${prefix}known_hosts`,
 		content: knownHostsLine(hop, hop.hostKey),
@@ -287,24 +439,29 @@ const hopFiles = (prefix: string, hop: ServerHop) => [
 
 /**
  * The files of one connection: the config, the key, the known_hosts file with the one pinned host key, and the same two for the
- * jump host. All refused values are refused here, before a folder exists.
+ * jump host. A hop with a saved password has no key file, and the folder then holds the askpass channel: it is for one ssh
+ * process. All refused values are refused here, before a folder exists.
  */
 export async function makeServerSshFiles(
 	ep: ServerEndpoint,
 	baseDir?: string,
+	options: ServerSshOptions = {},
 ): Promise<ServerSshFiles> {
 	const dest = checkServerHop(ep);
 	const jump = ep.jump ? checkServerHop(ep.jump) : undefined;
-	let config = "";
-	const folder = await makePrivateFolder(baseDir, (dir) => {
-		config = serverSshConfig({ ...dest, ...(jump ? { jump } : {}) }, dir);
-		return [
+	return makeConnectionFolder(
+		baseDir,
+		(dir) => [
 			...hopFiles("", dest),
 			...(jump ? hopFiles("jump.", jump) : []),
-			{ name: "config", content: config },
-		];
-	});
-	return { configFile: join(folder.dir, "config"), dispose: folder.dispose };
+			{
+				name: "config",
+				content: serverSshConfig({ ...dest, ...(jump ? { jump } : {}) }, dir),
+			},
+		],
+		{ dest: askedOf(dest), jump: jump ? askedOf(jump) : undefined },
+		options,
+	);
 }
 
 /** What one ssh call does: a shell (login or one command, with a terminal), one command without, or the sftp subsystem. */
@@ -344,6 +501,51 @@ export function loginMethodsOf(stderr: string): string[] {
 const printable = (text: string): string =>
 	text.replace(/[^\x20-\x7e\n]/g, "?");
 
+/** Why the saved password of a hop did not sign in. */
+export interface LoginRefusal {
+	reason: PasswordRefusal;
+	/** Only for `other`: the server's question, printable, 80 characters at most. */
+	question?: string;
+}
+
+/**
+ * A saved password that did not sign in (`refusal`), or was not there any more when ssh asked for it (`"changed"`). The message
+ * holds neither the password nor anything ssh printed.
+ */
+export class ServerSignInError extends RemoteError {
+	constructor(
+		hop: "dest" | "jump",
+		readonly refusal: LoginRefusal | "changed",
+	) {
+		super(
+			"auth",
+			refusal === "changed"
+				? "the sign-in was changed"
+				: `the saved password was refused (${refusal.reason})`,
+			hop,
+		);
+		this.name = "ServerSignInError";
+	}
+}
+
+/** A hop as far as a failure needs it: `signIn` says whether it has a saved password. */
+type FailedHop = ServerPlace & { signIn?: ServerSignIn };
+
+/**
+ * Whether the first thing that was printed is ssh's own refusal of this hop's login. The same words further down are a session's
+ * or a command's output, and must not mark a saved password as refused.
+ */
+function refusedFirst(stderr: string, hop: ServerPlace): boolean {
+	const first = stderr
+		.split("\n")
+		.map((line) => line.trim())
+		.find(
+			(line) => line !== "" && line !== "Permission denied, please try again.",
+		);
+	const own = `${hop.user}@${hop.address}: Permission denied (`;
+	return first?.toLowerCase().startsWith(own.toLowerCase()) ?? false;
+}
+
 /**
  * What ssh printed when it could not run a call to a saved server, as one failure with the hop it belongs to (`classifySshFailure`
  * plus the jump host: its host key file is named in the text, its address in the connect line, and a server behind it that cannot
@@ -351,8 +553,52 @@ const printable = (text: string): string =>
  *
  * Both hops run at `LogLevel ERROR`, so through a jump ssh says no more than that: why the channel failed (`open failed`) and that
  * the outer connection closed are logged below that level.
+ *
+ * `outcome` is what the askpass channel saw, and it wins over what ssh printed (a jump host that was ended looks like a server
+ * that cannot be reached from it). `Permission denied` on a hop with a password is that password's refusal.
  */
 export function classifyServerFailure(
+	stderr: string,
+	hops: { dest: FailedHop; jump?: FailedHop },
+	outcome?: ChannelOutcome,
+): RemoteError {
+	const hasPassword = (hop: "dest" | "jump") =>
+		hops[hop]?.signIn?.kind === "password";
+	if (outcome) {
+		for (const hop of ["jump", "dest"] as const) {
+			const seen = outcome[hop];
+			if (typeof seen === "object" && hasPassword(hop))
+				return new ServerSignInError(hop, {
+					reason: seen.refused,
+					...(seen.question ? { question: seen.question } : {}),
+				});
+		}
+		for (const hop of ["jump", "dest"] as const)
+			if (outcome[hop] === "sign-in-changed")
+				return new ServerSignInError(hop, "changed");
+	}
+	const failure = classifyPlain(stderr, hops);
+	if (failure.kind !== "auth") return failure;
+	let hop: "dest" | "jump" = failure.hop === "jump" ? "jump" : "dest";
+	// jump and server with the same account and address: only the jump was asked, so it is the jump that refused
+	const { dest, jump } = hops;
+	if (
+		jump &&
+		dest.user === jump.user &&
+		dest.address.toLowerCase() === jump.address.toLowerCase() &&
+		outcome?.jump === "answered" &&
+		outcome.dest === "not-asked"
+	)
+		hop = "jump";
+	if (!hasPassword(hop)) return failure;
+	if (!refusedFirst(stderr, hops[hop] ?? dest))
+		return new RemoteError("failed", failure.message, hop);
+	return new ServerSignInError(hop, {
+		reason: outcome?.[hop] === "answered" ? "password" : "not-offered",
+	});
+}
+
+function classifyPlain(
 	stderr: string,
 	hops: { dest: ServerPlace; jump?: ServerPlace },
 ): RemoteError {
@@ -402,6 +648,27 @@ const reasonOf = (message: string): string =>
 		? "connection timed out after 10 s"
 		: message.replace(/^connect to host \S+ port \d+: /i, "").toLowerCase();
 
+/** The sentences of design section 6 for a saved password; `who` and `account` are the hop's. */
+function signInText(
+	refusal: LoginRefusal | "changed",
+	who: string,
+	account: string,
+): NeoError {
+	if (refusal === "changed")
+		return new NeoError(
+			"CONFLICT",
+			`The sign-in of ${who} was changed. Try again.`,
+		);
+	const sentence: Record<PasswordRefusal, string> = {
+		password: `${who} refused the saved password for ${account}. neod will not try it again until you enter the password (Servers › ${who} › Sign-in). Your sessions in tmux keep running on the server.`,
+		otp: `${who} asks for a one-time code at every login. neod does not answer such questions and did not send your password to it.`,
+		change: `${who} asks to change the password of ${account}. Change it on the server first (for example from another terminal), then enter the new one here.`,
+		other: `${who} asked a question at login that neod does not answer${refusal.question ? `: "${refusal.question}"` : ""}. neod did not answer it.`,
+		"not-offered": `${who} does not accept passwords for ${account}. Sign in with a key.`,
+	};
+	return new NeoError("UNAVAILABLE", sentence[refusal.reason]);
+}
+
 /** The sentence for a failure (design section 6). `error` is what `classifyServerFailure` returned. */
 export function serverFailureText(
 	error: RemoteError,
@@ -409,6 +676,12 @@ export function serverFailureText(
 ): NeoError {
 	const { name, address, port, user, jumpName } = words;
 	const hopName = error.hop === "jump" ? (jumpName ?? "the jump host") : name;
+	if (error instanceof ServerSignInError)
+		return signInText(
+			error.refusal,
+			hopName,
+			error.hop === "jump" ? (words.jumpUser ?? "its account") : user,
+		);
 	if (error.kind === "host-key-changed")
 		return new NeoError(
 			"CONFLICT",
@@ -459,6 +732,302 @@ export function serverFailureText(
 	return new NeoError("UNAVAILABLE", `ssh to ${name} failed: ${error.message}`);
 }
 
+/**
+ * The failure of one ssh of a folder that has ended (`code` null: it was ended), with nothing secret in it; undefined when ssh
+ * itself got through. What the askpass channel refused counts whatever the status says: the ssh that asked was ended.
+ */
+export function sshFailureOf(
+	hops: { dest: FailedHop; jump?: FailedHop },
+	files: ServerSshFiles,
+	ended: { code: number | null; stderr: string },
+): RemoteError | undefined {
+	const outcome = files.askpass?.outcome();
+	const refused =
+		outcome &&
+		[outcome.dest, outcome.jump].some(
+			(seen) => typeof seen === "object" || seen === "sign-in-changed",
+		);
+	if (!refused && ended.code !== 255) return undefined;
+	return failureIn(ended.stderr, hops, files);
+}
+
+/**
+ * The failure in what ssh of this folder printed (what its askpass channel saw wins). Its message holds no saved password: a
+ * server can send one back, so the message is made from the text without them (the cases and cuts below would hide one from a
+ * later search).
+ */
+export function failureIn(
+	stderr: string,
+	hops: { dest: FailedHop; jump?: FailedHop },
+	files: ServerSshFiles,
+): RemoteError {
+	const { askpass } = files;
+	const outcome = askpass?.outcome();
+	const failure = classifyServerFailure(stderr, hops, outcome);
+	if (!askpass || failure instanceof ServerSignInError) return failure;
+	const { message } = classifyServerFailure(
+		askpass.scrub(stderr),
+		hops,
+		outcome,
+	);
+	return new RemoteError(failure.kind, message, failure.hop);
+}
+
+// ---- One try, and the login gate (design D5b) --------------------------------------------------------------------------------
+
+/** The hops that sign in with a saved password, the jump first. */
+function passwordHops(hops: { dest: FailedHop; jump?: FailedHop }) {
+	return (["jump", "dest"] as const).flatMap((hop) => {
+		const signIn = hops[hop]?.signIn;
+		return signIn?.kind === "password" ? [{ hop, gate: signIn.gate }] : [];
+	});
+}
+
+const gateNames = (hops: { dest: FailedHop; jump?: FailedHop }): string[] =>
+	passwordHops(hops).map(({ gate }) => gate);
+
+const hopOfGate = (
+	hops: { dest: FailedHop; jump?: FailedHop },
+	gate: string,
+): "dest" | "jump" =>
+	passwordHops(hops).find((hop) => hop.gate === gate)?.hop ?? "dest";
+
+/** The hop with a password getter that gives nothing once the password was refused, also to an ssh that is already running. */
+export function guardedHop<T extends ServerHop>(
+	hop: T,
+	gates: LoginGates = loginGates,
+): T {
+	const { signIn } = hop;
+	if (signIn.kind !== "password") return hop;
+	const { password, gate } = signIn;
+	return {
+		...hop,
+		signIn: {
+			kind: "password",
+			password: () => (gates.refused(gate) ? null : password()),
+			gate,
+		},
+	};
+}
+
+const EXPIRED = /password change required|password has expired/i;
+const DENIED = /^\S+@\S+: Permission denied \(/;
+
+/**
+ * What an ssh that was run as the login check says about the gates, read in this order: a refused password; neod's own command
+ * ran; the password has expired; the login worked though no command did (a server without a shell for commands); anything else
+ * (no login, so the gates stay closed). `ran`: neod's command said it ran.
+ */
+function loginOutcome(
+	hops: { dest: FailedHop; jump?: FailedHop },
+	files: ServerSshFiles,
+	ended: { code: number; stderr: string; ran: boolean },
+): LoginOutcome {
+	const asked = passwordHops(hops);
+	const seen = files.askpass?.outcome();
+	// neod's own command says nothing that looks like this: ssh's denial counts wherever it stands
+	const denial =
+		ended.code === 255
+			? ended.stderr
+					.split("\n")
+					.map((line) => line.trim())
+					.find((line) => DENIED.test(line))
+			: undefined;
+	let failure = sshFailureOf(hops, files, {
+		code: ended.code,
+		stderr: denial ?? ended.stderr,
+	});
+	// a server that allows very few tries ends the connection without saying `Permission denied`
+	const last = asked.findLast(({ hop }) => seen?.[hop] === "answered");
+	if (
+		!(failure instanceof ServerSignInError) &&
+		last &&
+		ended.code === 255 &&
+		/Too many authentication failures/i.test(ended.stderr)
+	)
+		failure = new ServerSignInError(last.hop, { reason: "password" });
+
+	/** The jump's gate, when its password got it through and what failed is further on. */
+	const through = (failed: RemoteError["hop"]) =>
+		asked
+			.filter(
+				({ hop }) =>
+					hop === "jump" && failed !== "jump" && seen?.jump === "answered",
+			)
+			.map(({ gate }) => gate);
+	const refused = (hop: "dest" | "jump", refusal: LoginRefusal) => ({
+		open: through(hop),
+		refused: {
+			gate: asked.find((a) => a.hop === hop)?.gate ?? "",
+			refusal,
+		},
+	});
+	const opened = { open: asked.map(({ gate }) => gate) };
+
+	if (failure instanceof ServerSignInError) {
+		if (failure.refusal !== "changed")
+			return refused(failure.hop === "jump" ? "jump" : "dest", failure.refusal);
+	} else {
+		if (ended.ran) return opened;
+		if (EXPIRED.test(ended.stderr) && asked.some((a) => a.hop === "dest"))
+			return refused("dest", { reason: "change" });
+		if (
+			(ended.code !== 255 && ended.code !== -1) ||
+			/request failed on channel/i.test(ended.stderr)
+		)
+			return opened;
+	}
+	const why = failure ?? new RemoteError("failed", "no answer in time", "dest");
+	return { open: through(why.hop), failed: why };
+}
+
+/** Hands a report to the resolver; its own trouble is not the connection's. */
+function tell(
+	report: ServerSshOptions["report"],
+	what: ServerAuthReport | undefined,
+): void {
+	if (!what) return;
+	try {
+		report?.(what);
+	} catch {
+		// the gate holds either way
+	}
+}
+
+const refusalReport = (
+	hop: "dest" | "jump",
+	{ reason, question }: LoginRefusal,
+): ServerAuthReport => ({
+	hop,
+	result: "refused",
+	reason,
+	...(question === undefined ? {} : { question }),
+});
+
+/** `gates.pass` with the report (made before anyone who waits goes on), and a refusal as the sign-in failure of its hop. */
+async function passGates(
+	hops: { dest: FailedHop; jump?: FailedHop },
+	options: ServerSshOptions,
+	check: () => Promise<LoginOutcome>,
+): Promise<void> {
+	const gates = options.gates ?? loginGates;
+	try {
+		await gates.pass(gateNames(hops), async () => {
+			const outcome = await check();
+			const { refused, open } = outcome;
+			const all = passwordHops(hops);
+			if (refused)
+				tell(
+					options.report,
+					refusalReport(hopOfGate(hops, refused.gate), refused.refusal),
+				);
+			else if (all.every(({ gate }) => open.includes(gate)))
+				tell(options.report, {
+					hop: all.at(-1)?.hop ?? "dest",
+					result: "ok",
+				});
+			return outcome;
+		});
+	} catch (error) {
+		if (error instanceof LoginRefused)
+			throw new ServerSignInError(hopOfGate(hops, error.gate), error.refusal);
+		throw error;
+	}
+}
+
+/**
+ * What an ssh that was not the login check says when it has ended (`code` null: it was ended): a refused password is marked and
+ * reported; any other failure of ssh closes the gates again, so that the next call checks the login first.
+ */
+export function noteSshEnded(
+	hops: { dest: FailedHop; jump?: FailedHop },
+	options: ServerSshOptions,
+	files: ServerSshFiles,
+	ended: { code: number | null; stderr: string },
+): void {
+	const names = gateNames(hops);
+	if (names.length === 0) return;
+	const gates = options.gates ?? loginGates;
+	const failure = sshFailureOf(hops, files, ended);
+	if (failure instanceof ServerSignInError && failure.refusal !== "changed") {
+		const hop = failure.hop === "jump" ? "jump" : "dest";
+		const gate = passwordHops(hops).find((a) => a.hop === hop)?.gate;
+		if (gate && gates.refuse(gate, failure.refusal))
+			tell(options.report, refusalReport(hop, failure.refusal));
+	} else if (ended.code === 255 || EXPIRED.test(ended.stderr))
+		gates.close(names);
+}
+
+/** neod's command of the login check, and what it prints. */
+const LOGIN_MARKER = "neod-login:ok";
+const LOGIN_TIMEOUT_MS = 30_000;
+
+/**
+ * Returns when a call to this endpoint may start. A connection with a saved password whose gate is closed logs in once first,
+ * with an ssh of its own that runs a `printf`; calls that come meanwhile wait for it. Throws the sign-in failure of a refused
+ * password, or why the login could not be checked.
+ */
+export async function passServerLogin(
+	ep: ServerEndpoint,
+	deps: ServerSshDeps,
+): Promise<void> {
+	const hops = { dest: ep, ...(ep.jump ? { jump: ep.jump } : {}) };
+	await passGates(hops, deps, async () => {
+		const files = await makeServerSshFiles(ep, deps.baseDir, deps);
+		try {
+			const remote = remoteCommand("printf", "%s\\n", LOGIN_MARKER);
+			const result = await execServerSsh(
+				files,
+				serverSshArgs(files, { tty: false, remote }),
+				deps,
+				{ timeoutMs: LOGIN_TIMEOUT_MS },
+			);
+			return loginOutcome(hops, files, {
+				...result,
+				ran: result.stdout.includes(LOGIN_MARKER),
+			});
+		} finally {
+			await files.dispose().catch(() => undefined);
+		}
+	});
+}
+
+/** One ssh that has run to its end, with the files (now gone) it ran with. */
+interface SshRun {
+	files: ServerSshFiles;
+	result: ServerExecResult;
+}
+
+/**
+ * For a call that is its own login check (first contact, key setup, the first call of a test): with a closed gate it runs alone
+ * and tells what the gate needs; otherwise it runs like any other call. Throws only when another call's check keeps it from
+ * starting.
+ */
+export async function callAsLoginCheck<T extends SshRun>(
+	hops: { dest: FailedHop; jump?: FailedHop },
+	options: ServerSshOptions,
+	call: () => Promise<T>,
+	ran: (stdout: string) => boolean,
+): Promise<T> {
+	let made: { run: T } | undefined;
+	try {
+		await passGates(hops, options, async () => {
+			const run = await call();
+			made = { run };
+			return loginOutcome(hops, run.files, {
+				...run.result,
+				ran: ran(run.result.stdout),
+			});
+		});
+	} catch (error) {
+		if (!made) throw error;
+	}
+	if (made) return made.run;
+	const run = await call();
+	noteSshEnded(hops, options, run.files, run.result);
+	return run;
+}
+
 // ---- First contact -----------------------------------------------------------------------------------------------------------
 
 /** What `exec` of a seam returns: a program that ran to its end. */
@@ -468,11 +1037,34 @@ export interface ServerExecResult {
 	stderr: string;
 }
 
-export interface ServerSshDeps {
-	/** Runs a program to the end without a terminal. `ssh` is the program; the arguments are the whole call. */
-	exec(file: string, args: string[]): Promise<ServerExecResult>;
+export interface ServerSshDeps extends ServerSshOptions {
+	/**
+	 * Runs a program to the end without a terminal (`runSsh`). `ssh` is the program; the arguments are the whole call. With a
+	 * saved password it is given ssh's environment and told to say which process it started.
+	 */
+	exec(
+		file: string,
+		args: string[],
+		options?: SshRunOptions,
+	): Promise<ServerExecResult>;
 	/** Where the private folder is made (default: `RUNTIME_DIRECTORY`, else the temp folder). */
 	baseDir?: string;
+}
+
+/** One ssh of a folder that runs to its end: with a saved password, in its environment and known to its channel. */
+export function execServerSsh(
+	files: ServerSshFiles,
+	args: string[],
+	deps: ServerSshDeps,
+	options: Pick<SshRunOptions, "timeoutMs"> = {},
+): Promise<ServerExecResult> {
+	const { askpass } = files;
+	if (!askpass) return deps.exec("ssh", args);
+	return deps.exec("ssh", args, {
+		...options,
+		env: askpass.env,
+		started: askpass.started,
+	});
 }
 
 export interface HostKeyProbe {
@@ -490,7 +1082,8 @@ const NOT_ACCEPTED = "an answer neod does not accept";
  * First contact with a server (D6): ssh connects with its own empty known_hosts file, `StrictHostKeyChecking accept-new` and every
  * login method off, so it records the host key after the key exchange and then fails the login without sending any secret. The
  * one recorded key and the methods of the refusal are what comes back. This works through a jump host (its pinned key is checked
- * strictly), where `ssh-keyscan` from here could not reach the server.
+ * strictly), where `ssh-keyscan` from here could not reach the server. A jump host with a saved password signs in with it over
+ * the askpass channel; the server itself is asked with nothing.
  */
 export async function probeServerHostKey(
 	target: ServerPlace & { jump?: ServerHop },
@@ -502,70 +1095,86 @@ export async function probeServerHostKey(
 		user: target.user,
 	});
 	const jump = target.jump ? checkServerHop(target.jump) : undefined;
-	const folder = await makePrivateFolder(deps.baseDir, (dir) => [
-		{ name: "known_hosts", content: "" },
-		...(jump ? hopFiles("jump.", jump) : []),
-		{
-			name: "config",
-			content: renderConfig({
-				dir,
-				dest: { place, hostKey: null, mode: "probe", key: false },
-				jump,
-			}),
-		},
-	]);
+	const hops = { dest: place, ...(jump ? { jump } : {}) };
+	const call = async () => {
+		const guarded = jump ? guardedHop(jump, deps.gates) : undefined;
+		const files = await makeConnectionFolder(
+			deps.baseDir,
+			(dir) => [
+				{ name: "known_hosts", content: "" },
+				...(guarded ? hopFiles("jump.", guarded) : []),
+				{
+					name: "config",
+					content: renderConfig({
+						dir,
+						dest: { place, hostKey: null, mode: "probe" },
+						jump: guarded,
+					}),
+				},
+			],
+			{ jump: guarded ? askedOf(guarded) : undefined },
+			deps,
+		);
+		try {
+			const result = await execServerSsh(
+				files,
+				["-F", files.configFile, "-T", "--", DEST, "true"],
+				deps,
+			);
+			const recorded = (
+				await readFile(
+					join(dirname(files.configFile), "known_hosts"),
+					"utf8",
+				).catch(() => "")
+			)
+				.split("\n")
+				.filter((line) => line.trim() !== "");
+			return { files, result, recorded };
+		} finally {
+			await files.dispose().catch(() => undefined);
+		}
+	};
+	let run: Awaited<ReturnType<typeof call>>;
 	try {
-		const result = await deps.exec("ssh", [
-			"-F",
-			join(folder.dir, "config"),
-			"-T",
-			"--",
-			DEST,
-			"true",
-		]);
-		const recorded = (
-			await readFile(join(folder.dir, "known_hosts"), "utf8").catch(() => "")
-		)
-			.split("\n")
-			.filter((line) => line.trim() !== "");
-		const failure = classifyServerFailure(result.stderr, {
-			dest: place,
-			jump,
-		});
-		const methods = loginMethodsOf(result.stderr);
-		// with no host key there was no login at the server: a refusal then is the jump host's, and so are its methods
-		if (recorded.length === 0)
-			return {
-				hostKey: null,
-				authMethods: [],
-				error:
-					result.code === 0
-						? new RemoteError("failed", NOT_ACCEPTED, "dest")
-						: failure,
-			};
-		const keys = recorded.map((line) => {
-			const [, type, blob] = line.trim().split(/\s+/);
-			return type && blob ? parseHostKey(`${type} ${blob}`) : undefined;
-		});
-		const first = keys[0];
-		if (recorded.length !== 1 || !first)
-			return {
-				hostKey: null,
-				authMethods: [],
-				error: new RemoteError("failed", NOT_ACCEPTED, "dest"),
-			};
-		// The refusal of the login is what this call is made to get; anything else after the key exchange is told with the key
+		run = await callAsLoginCheck(hops, deps, call, () => false);
+	} catch (error) {
+		// the jump host's password was refused, or its login could not be checked, in another call
+		if (!(error instanceof RemoteError)) throw error;
+		return { hostKey: null, authMethods: [], error };
+	}
+	const { files, result, recorded } = run;
+	const failure = failureIn(result.stderr, hops, files);
+	const methods = loginMethodsOf(result.stderr);
+	// with no host key there was no login at the server: a refusal then is the jump host's, and so are its methods
+	if (recorded.length === 0)
 		return {
-			hostKey: first,
-			authMethods: methods,
+			hostKey: null,
+			authMethods: [],
 			error:
-				result.code === 0 || (failure.kind === "auth" && methods.length > 0)
-					? null
+				result.code === 0
+					? new RemoteError("failed", NOT_ACCEPTED, "dest")
 					: failure,
 		};
-	} finally {
-		await folder.dispose().catch(() => undefined);
-	}
+	const keys = recorded.map((line) => {
+		const [, type, blob] = line.trim().split(/\s+/);
+		return type && blob ? parseHostKey(`${type} ${blob}`) : undefined;
+	});
+	const first = keys[0];
+	if (recorded.length !== 1 || !first)
+		return {
+			hostKey: null,
+			authMethods: [],
+			error: new RemoteError("failed", NOT_ACCEPTED, "dest"),
+		};
+	// The refusal of the login is what this call is made to get; anything else after the key exchange is told with the key
+	return {
+		hostKey: first,
+		authMethods: methods,
+		error:
+			result.code === 0 || (failure.kind === "auth" && methods.length > 0)
+				? null
+				: failure,
+	};
 }
 
-export { hopFiles, makePrivateFolder as makeServerFolder, renderConfig };
+export { askedOf, hopFiles, makeConnectionFolder, renderConfig };

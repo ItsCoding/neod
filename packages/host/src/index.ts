@@ -310,7 +310,9 @@ export {
 	type NeoUnit,
 } from "./real/units.js";
 export { resolveCoolifyFolders } from "./remote/coolify.js";
+export { createLoginGates, type LoginGates } from "./remote/login-gate.js";
 export { createRealRemote, type RealRemoteOptions } from "./remote/real.js";
+export { runSsh, type SshRunOptions } from "./remote/run-ssh.js";
 export {
 	type InstallServerKeyOptions,
 	installServerKey,
@@ -325,19 +327,25 @@ export {
 	classifyServerFailure,
 	type HostKeyProbe,
 	isServerAddress,
+	type LoginRefusal,
 	loginMethodsOf,
 	makeServerSshFiles,
 	probeServerHostKey,
+	type ServerAuthReport,
 	type ServerEndpoint,
 	type ServerExecResult,
 	type ServerHop,
+	type ServerSignIn,
+	ServerSignInError,
 	type ServerSshCall,
 	type ServerSshDeps,
 	type ServerSshFiles,
+	type ServerSshOptions,
 	type ServerWords,
 	serverFailureText,
 	serverSshArgs,
 	serverSshConfig,
+	serverSshEnv,
 } from "./remote/server-ssh.js";
 export { describeRsyncFailure, RSYNC_STATS } from "./remote/ssh.js";
 export {
