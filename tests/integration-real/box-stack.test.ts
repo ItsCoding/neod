@@ -52,6 +52,27 @@ function onBox(script: string, timeoutMs = 120_000): string {
 	return r.out.trim();
 }
 
+// The second container gets a machine id of its own after its systemd has started (`giveSecondOwnMachineId`), and journald
+// goes on writing under the old one. Without `--merge`, `journalctl` reads only what is under the current id (and /run), so
+// it shows nothing there.
+const JOURNAL = "journalctl --merge --no-pager -q";
+
+/** How often the box's systemd says it started `unit`. */
+const unitStarts = (unit: string): string =>
+	onBox(
+		`${JOURNAL} -o cat UNIT=${unit} JOB_TYPE=start JOB_RESULT=done | wc -l`,
+	);
+
+/** What the box's journal holds about the unit, for the message of a failed count. */
+function unitEvidence(unit: string): string {
+	const r = runSecond([
+		"bash",
+		"-c",
+		`echo "machine-id $(cat /etc/machine-id)"; ls /var/log/journal /run/log/journal 2>&1; ${JOURNAL} -o verbose UNIT=${unit} | head -120; ${JOURNAL} -o short | grep -F '${unit.replace(/\.service$/, "")}' | tail -40`,
+	]);
+	return `${unit}:\n${r.out}${r.err}`;
+}
+
 const until = async (
 	condition: () => boolean,
 	seen: () => string,
@@ -189,8 +210,22 @@ describe.skipIf(skipRealHost)("a stack on a second box", () => {
 				job()?.steps.find((s) => s.state === "running")?.label ?? "";
 			const seen = () =>
 				`${revision()?.result} ${revision()?.note ?? ""} ${job()?.message ?? ""} ${at()}\n${t.h.jobs.logLines(started.jobId, 0, 200, true).lines.join("\n")}`;
-			// every session of the agent (the unit of the apply is not one of them); no shell, whose line `pkill -f` would match
-			const cut = () => void runSecond(["pkill", "-f", "dist/agent/main.js"]);
+			// every session of the agent (the unit of the apply is not one of them); no shell, whose line `pkill -f` would match.
+			// The link has to be seen to leave "online": the state before the cut would pass for the state after it.
+			const cut = async () => {
+				let left = false;
+				const off = t.connection.onState((state) => {
+					if (state.link !== "online") left = true;
+				});
+				const killed = runSecond(["pkill", "-f", "dist/agent/main.js"]);
+				expect(killed.status, `no session to cut: ${killed.err}`).toBe(0);
+				await until(
+					() => left,
+					() => `the link stayed ${t.connection.state.link}\n${seen()}`,
+				);
+				off();
+				await until(() => t.connection.state.link === "online", seen);
+			};
 
 			await until(
 				() => t.h.jobs.row(started.jobId)?.remote === "pending",
@@ -214,21 +249,17 @@ describe.skipIf(skipRealHost)("a stack on a second box", () => {
 				code: "CONFLICT",
 				message: IMAGES_BUSY_TEXT,
 			});
-			cut();
-			await until(() => t.connection.state.link === "online", seen);
-			await until(() => at() === "Start", seen);
-			cut();
+			await cut();
+			await until(() => ["Start", "Verify"].includes(at()), seen);
+			await cut();
 			await t.restart();
 			await until(() => revision()?.result !== "running", seen, 5 * MINUTES);
 
 			expect(revision()?.result, seen()).toBe("succeeded");
 			await until(() => job()?.state === "succeeded", seen);
 			// the unit of the deploy was started once (a second `up` would leave one container just the same)
-			expect(
-				onBox(
-					`journalctl --no-pager -q -b -o cat UNIT=neo-job-${started.jobId}.service JOB_TYPE=start JOB_RESULT=done | wc -l`,
-				),
-			).toBe("1");
+			const unit = `neo-job-${started.jobId}.service`;
+			expect(unitStarts(unit), unitEvidence(unit)).toBe("1");
 			// one container, made once
 			expect(
 				onBox(
@@ -257,9 +288,8 @@ describe.skipIf(skipRealHost)("a stack on a second box", () => {
 				onBox("find /var/lib/neo/jobs -name input.json | wc -l").trim(),
 			).toBe("0");
 			expect(seen()).not.toContain(SECRET);
-			expect(
-				onBox(`journalctl --no-pager -b | grep -c '${SECRET}' || true`),
-			).toBe("0");
+			// the same read found the unit's start above, so a "0" here is not a journal that shows nothing
+			expect(onBox(`${JOURNAL} | grep -c '${SECRET}' || true`)).toBe("0");
 		},
 		15 * MINUTES,
 	);
