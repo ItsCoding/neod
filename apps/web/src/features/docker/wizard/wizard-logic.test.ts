@@ -255,6 +255,46 @@ describe("state helpers", () => {
 		expect(buildCreateInput(state({ src: "git" }), "op")).toBeNull();
 	});
 
+	it("sends the ticks of Review for a pasted file, with what was shown, and for no other source", () => {
+		const shown = check({
+			risks: ["privileged", "published_ports"],
+			riskKeys: ["privileged|web|true"],
+		});
+		const ticked: WizardState["acknowledged"] = [
+			"privileged",
+			// a tick left from a file that was shown before: this one does not ask for it
+			"network_mode_host",
+		];
+		expect(
+			buildCreateInput(
+				state({ name: "a1", acknowledged: ticked }),
+				"op",
+				shown,
+			)?.review,
+		).toEqual({
+			acknowledge: ["privileged"],
+			riskKeys: ["privileged|web|true"],
+		});
+		// no check, nothing was shown: nothing is ticked
+		expect(
+			buildCreateInput(state({ name: "a1", acknowledged: ticked }), "op")
+				?.review,
+		).toEqual({ acknowledge: [], riskKeys: [] });
+		const dir = state({
+			src: "dir",
+			dir: "/srv/a",
+			composeFile: "compose.yaml",
+			acknowledged: ticked,
+		});
+		expect(buildCreateInput(dir, "op", shown)).not.toHaveProperty("review");
+		const git = state({
+			src: "git",
+			git: { ...initialState().git, url: "git@example.com:user/app.git" },
+			acknowledged: ticked,
+		});
+		expect(buildCreateInput(git, "op", shown)).not.toHaveProperty("review");
+	});
+
 	it("names the setup's deploy key for a git stack with one, and no key otherwise", () => {
 		const git = {
 			...initialState().git,

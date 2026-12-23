@@ -820,6 +820,21 @@ describe("stack_create and stack_update", () => {
 		).toEqual([]);
 	});
 
+	test("stack_create takes no ticks: what the model adds to its input is dropped", () => {
+		const parsed = defOf("stack_create").input.parse({
+			name: "risky2",
+			source: inline(`${SIMPLE_COMPOSE}    privileged: true\n`),
+			deploy: true,
+			acknowledge: ["privileged"],
+			review: {
+				acknowledge: ["privileged"],
+				riskKeys: ["privileged|web|true"],
+			},
+		});
+		expect(parsed).not.toHaveProperty("acknowledge");
+		expect(parsed).not.toHaveProperty("review");
+	});
+
 	test("a name that already exists and a bad source are refused with a sentence", async () => {
 		await run("stack_create", { name: "web1", source: inline() });
 		await expect(

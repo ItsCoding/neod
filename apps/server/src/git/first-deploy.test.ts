@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { CreateStackInput } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	inlineInput,
@@ -74,9 +75,10 @@ const logOf = (jobId: string): string[] =>
 		.split("\n")
 		.filter((line) => line !== "");
 
-async function created(name: string) {
+async function created(name: string, over: Partial<CreateStackInput> = {}) {
 	const { jobId } = await h.service.create(
 		inlineInput(name, {
+			...over,
 			source: {
 				kind: "git",
 				url: "https://git.example.test/user/app",
@@ -98,6 +100,20 @@ async function created(name: string) {
 	);
 	return { row, jobId };
 }
+
+describe("ticks sent with the create of a git stack", () => {
+	test("allow nothing: its file was not shown to anybody", async () => {
+		repo.commit({ "compose.yaml": HOSTNET });
+		const { row } = await created("recorder", {
+			review: {
+				acknowledge: ["network_mode_host"],
+				riskKeys: ["network_mode_host|recorder|"],
+			},
+		});
+		expect(h.service.store.revision(row.id, 1)?.result).toBe("needs-approval");
+		expect(await h.host.docker.containers({ project: "recorder" })).toEqual([]);
+	});
+});
 
 const DRIVER_VOLUME =
 	"services:\n  web:\n    image: busybox:1.36\n    command: sleep 3600\n    volumes:\n      - data:/data\nvolumes:\n  data:\n    driver: rclone\n";

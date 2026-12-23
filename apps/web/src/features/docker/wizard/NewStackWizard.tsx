@@ -88,7 +88,14 @@ export function NewStackWizard() {
 			: null,
 	);
 	const patch = useCallback(
-		(p: Partial<WizardState>) => setS((prev) => ({ ...prev, ...p })),
+		(p: Partial<WizardState>) =>
+			setS((prev) => {
+				// a tick is for the file that was on screen: another file starts without any
+				const other =
+					(p.text !== undefined && p.text !== prev.text) ||
+					(p.src !== undefined && p.src !== prev.src);
+				return { ...prev, ...p, ...(other ? { acknowledged: [] } : {}) };
+			}),
 		[],
 	);
 	// The deploy key of this setup lives as long as the setup: given up when the wizard is closed or left (every way out
@@ -188,6 +195,7 @@ export function NewStackWizard() {
 				pub: { ...s.pub, target: s.pub.target || firstTarget },
 			},
 			crypto.randomUUID(),
+			check,
 		);
 		if (!input) {
 			setMessage("The source is not complete.");

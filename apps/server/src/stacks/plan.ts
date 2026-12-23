@@ -65,6 +65,7 @@ import {
 	policyFrom,
 	riskKey,
 	TOP_LEVEL,
+	unreviewed,
 } from "./risk.js";
 import type { RevisionRow, StackRow, StackStore } from "./store.js";
 
@@ -385,7 +386,16 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		store.revision(row.id, p.rev)?.composeSha256 ?? revision.composeSha256,
 		riskKeys,
 	);
-	if (AUTO_TRIGGERS.includes(p.trigger) || p.gateDetails) {
+	// A create from the wizard's Review step: the variables are filled in here for the first time (and this server's other
+	// stacks looked at), so the file can ask for more than was shown and ticked there. Then it waits like any other.
+	const beyondReview = p.reviewed
+		? unreviewed(riskKeys, p.reviewed, p.acknowledge, at.projectDir)
+		: [];
+	if (
+		AUTO_TRIGGERS.includes(p.trigger) ||
+		p.gateDetails ||
+		beyondReview.length > 0
+	) {
 		const deployed =
 			row.deployedRev === null
 				? []
@@ -393,7 +403,9 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		const added = newRisks(riskKeys, deployed);
 		if (added.length > 0) {
 			let note = `needs approval: ${codesOf(added).join(", ")}`;
-			for (const line of approvalLines(added)) log(line);
+			// the log says what the ticks did not cover; the approval below asks for all of it, nothing being allowed yet
+			const asked = beyondReview.length > 0 ? beyondReview : added;
+			for (const line of approvalLines(asked)) log(line);
 			const notBack = await e.guard.putBack();
 			if (notBack) note = `${note}; ${notBack}`.slice(0, MAX_NOTE);
 			store.update(

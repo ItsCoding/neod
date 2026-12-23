@@ -117,6 +117,27 @@ describe("stacks router (3.3)", () => {
 		});
 	});
 
+	test("the audit of a create names the risks the owner ticked for its deploy", async () => {
+		const compose =
+			"services:\n  web:\n    image: busybox:1.36\n    network_mode: host\n";
+		const { jobId } = await caller().stacks.create(
+			inlineInput("ticked", {
+				compose,
+				deploy: true,
+				review: {
+					acknowledge: ["network_mode_host"],
+					riskKeys: ["network_mode_host|web|"],
+				},
+			}),
+		);
+		await h.jobs.ended(jobId ?? "");
+		expect(
+			h.db.$client
+				.prepare("select target from audit where action = 'stack.create'")
+				.all(),
+		).toEqual([{ target: "ticked acknowledged network_mode_host" }]);
+	});
+
 	test("create, list, get, compose and revisions round trip, and create is audited", async () => {
 		const c = caller();
 		const made = await c.stacks.create(inlineInput("web-app"));

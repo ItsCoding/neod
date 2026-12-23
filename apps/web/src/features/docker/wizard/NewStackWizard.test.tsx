@@ -326,6 +326,59 @@ describe("NewStackWizard", () => {
 		expect(typeof mocks.create.mock.calls[0]?.[0].opId).toBe("string");
 	});
 
+	describe("the ticks of Review", () => {
+		type User = ReturnType<typeof userEvent.setup>;
+		const tick = () => screen.findByRole("checkbox", { name: /host network/ });
+		const toReview = async (user: User) => {
+			await next(user);
+			const name = await screen.findByLabelText("Stack name");
+			await user.clear(name);
+			await user.type(name, "paperless");
+			await next(user);
+			await next(user);
+			await next(user, /Skip/);
+		};
+
+		beforeEach(() => {
+			mocks.validate.mockResolvedValue(
+				composeCheck({
+					risks: ["network_mode_host"],
+					riskKeys: ["network_mode_host|web|"],
+				}),
+			);
+		});
+
+		it("go with create, with what was shown when they were given", async () => {
+			const user = userEvent.setup();
+			renderWizard();
+			await screen.findByRole("heading", { name: "New stack" });
+			await waitFor(() => expect(mocks.validate).toHaveBeenCalled());
+			await toReview(user);
+			await user.click(await tick());
+			await user.click(screen.getByRole("button", { name: "Deploy stack" }));
+			await waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+			expect(mocks.create.mock.calls[0]?.[0].review).toEqual({
+				acknowledge: ["network_mode_host"],
+				riskKeys: ["network_mode_host|web|"],
+			});
+		});
+
+		it("are gone when the compose text changed after they were given", async () => {
+			const user = userEvent.setup();
+			renderWizard();
+			await screen.findByRole("heading", { name: "New stack" });
+			await waitFor(() => expect(mocks.validate).toHaveBeenCalled());
+			await toReview(user);
+			await user.click(await tick());
+			expect(((await tick()) as HTMLInputElement).checked).toBe(true);
+			// back to the file, change it, and forward again
+			await user.click(screen.getByRole("button", { name: "Edit" }));
+			await user.type(await screen.findByRole("textbox"), "# more\n");
+			await toReview(user);
+			expect(((await tick()) as HTMLInputElement).checked).toBe(false);
+		});
+	});
+
 	it("follows the deploy job after create and opens the stack when it succeeds", async () => {
 		mocks.create.mockResolvedValue({ name: "paperless", jobId: "job-1" });
 		mocks.jobWatch.mockImplementation(
