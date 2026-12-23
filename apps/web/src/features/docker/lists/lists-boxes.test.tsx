@@ -1391,3 +1391,28 @@ describe("the pull dialog's name for a box that is removed", () => {
 		).toBeTruthy();
 	});
 });
+
+describe("a bulk action that fails in part", () => {
+	it("still says what it left out", async () => {
+		const locals = [
+			container({ id: hex("a"), name: "web-local" }),
+			container({ id: hex("e"), name: "db-local" }),
+		];
+		mocks.boxesList.mockResolvedValue([LOCAL]);
+		mocks.containers.mockResolvedValue(locals);
+		mocks.action.mockRejectedValue(new Error("the host refused"));
+		const queryClient = renderPage(<ContainersPage />);
+		await screen.findByRole("table");
+		await select("web-local");
+		await select("db-local");
+		const dialog = await bulkStop();
+		mocks.containers.mockResolvedValue([locals[1]]);
+		await act(() => queryClient.refetchQueries());
+		await userEvent.click(
+			await within(dialog).findByRole("button", { name: "Stop 1 container" }),
+		);
+		await within(dialog).findByText(
+			"1 of 1 could not be stopped. db-local: the host refused. Not stopped: web-local (gone).",
+		);
+	});
+});

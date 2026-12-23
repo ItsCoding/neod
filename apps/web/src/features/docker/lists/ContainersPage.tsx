@@ -140,6 +140,9 @@ export function ContainersPage() {
 	 */
 	const bulk = async (op: Op, list: Container[], left: string[]) => {
 		setProgress({ finished: 0, total: list.length });
+		const stayed = left.length
+			? `Not ${OP_WORDS[op].done}: ${left.join(", ")}.`
+			: "";
 		try {
 			const result = await run(list, op, {
 				silent: true,
@@ -149,15 +152,14 @@ export function ContainersPage() {
 			const first = result.failed[0];
 			if (first) {
 				setConfirm({ op, list: result.failed.map((f) => f.container) });
+				const reason = `${named(first.container)}: ${messageOf(first.error)}`;
 				throw new Error(
-					`${result.failed.length} of ${list.length} could not be ${OP_WORDS[op].done}. ${named(first.container)}: ${messageOf(first.error)}`,
+					`${result.failed.length} of ${list.length} could not be ${OP_WORDS[op].done}. ${stayed ? `${reason.replace(/\.?$/, ".")} ${stayed}` : reason}`,
 				);
 			}
 			toast(`${plural(list.length)} ${OP_WORDS[op].done}`, {
 				kind: "success",
-				...(left.length
-					? { sub: `Not ${OP_WORDS[op].done}: ${left.join(", ")}.` }
-					: {}),
+				...(stayed ? { sub: stayed } : {}),
 			});
 		} finally {
 			setProgress(null);
