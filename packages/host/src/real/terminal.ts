@@ -96,6 +96,8 @@ const REMOTE_STDERR_BYTES = 64 * 1024;
 const DRAIN_TIMEOUT_MS = 3000;
 /** `ssh` itself failed (connection or authentication), as opposed to the remote command. */
 const SSH_FAILED = 255;
+/** What `ssh` itself prints when the server has no such subsystem. */
+const NO_SUBSYSTEM = /^subsystem request failed on channel \d+/m;
 const HOST_KEY_CHANGED =
 	/REMOTE HOST IDENTIFICATION HAS CHANGED|Host key for .+ has changed|Host key verification failed/;
 /**
@@ -1104,6 +1106,12 @@ export function createRealTerminal(
 	async function pipedProcess(
 		ep: Endpoint,
 		argv: (files: SshFiles) => string[],
+		/** A failure of this kind of call that says more than ssh's own; `silent`: nothing came from the far side. */
+		failureSaid?: (
+			code: number | null,
+			stderr: string,
+			silent: boolean,
+		) => Error | undefined,
 	): Promise<RemoteProcess> {
 		const files = await openIdentity(ep);
 		let child: ChildProcess;
@@ -1133,21 +1141,23 @@ export function createRealTerminal(
 					),
 				}),
 			);
-			child.once("close", (code) =>
+			child.once("close", (code) => {
+				// a socket counts what it has read, whoever takes it
+				const silent = !(child.stdout as { bytesRead?: number }).bytesRead;
+				// what ssh ended on counts for the sign-in first, whatever is told afterwards
+				const failure = failureOf(
+					ep,
+					files,
+					code,
+					stderr,
+					code === null && silent,
+				);
 				resolve({
 					code,
 					stderr: hidden(files) ? "" : stderr,
-					failure: failureOf(
-						ep,
-						files,
-						code,
-						stderr,
-						// a socket counts what it has read, whoever takes it
-						code === null &&
-							!(child.stdout as { bytesRead?: number }).bytesRead,
-					),
-				}),
-			);
+					failure: failureSaid?.(code, stderr, silent) ?? failure,
+				});
+			});
 		}).then(async (result) => {
 			// A key file that cannot be removed is not the caller's problem here: `exited` never rejects.
 			await files.dispose().catch(() => {});
@@ -1676,11 +1686,23 @@ export function createRealTerminal(
 					"INVALID",
 					"Only a saved server has files over SFTP",
 				);
-			return pipedProcess(ep, (files) => {
-				if (!isServerFiles(files))
-					throw new Error("the files of a saved server were expected");
-				return serverSshArgs(files, { subsystem: "sftp" });
-			});
+			const server = ep.server;
+			return pipedProcess(
+				ep,
+				(files) => {
+					if (!isServerFiles(files))
+						throw new Error("the files of a saved server were expected");
+					return serverSshArgs(files, { subsystem: "sftp" });
+				},
+				(code, stderr, silent) =>
+					// ssh's own words for a server without the subsystem, or a subsystem whose program is not there
+					silent && (code === 127 || NO_SUBSYSTEM.test(stderr))
+						? new NeoError(
+								"UNAVAILABLE",
+								`${nameOf(server)} has no SFTP service, so its files cannot be browsed. The terminal works.`,
+							)
+						: undefined,
+			);
 		},
 
 		async removePaste(target, name) {

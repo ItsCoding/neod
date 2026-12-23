@@ -20,6 +20,7 @@ import {
 	writeFileSync,
 	writeSync,
 } from "node:fs";
+import { connect } from "node:net";
 import { dirname, join } from "node:path";
 
 const [scenarioFile, ...argv] = process.argv.slice(2);
@@ -342,6 +343,16 @@ if (server.after && (!isCheck || server.after.check)) {
 }
 
 if (argv.includes("-s")) {
+	if (server.sftp) {
+		// the test serves SFTP itself, on this socket
+		const socket = connect(server.sftp);
+		socket.on("error", () => {});
+		process.stdin.pipe(socket);
+		socket.pipe(process.stdout);
+		await new Promise((resolve) => socket.once("close", resolve));
+		process.stdout.write("", () => process.exit(0));
+		await new Promise(forever);
+	}
 	process.stdin.once("data", () => {
 		out(Buffer.from([0, 0, 0, 5, 2, 0, 0, 0, 3]));
 	});

@@ -152,7 +152,7 @@ const preview = (
 		),
 	});
 
-describe("a call about a saved server, which cannot be served yet", () => {
+describe("a call about a saved server where none are served", () => {
 	// an answer from the host's own files would be a change or a read on the wrong computer
 	test("is refused by every route, and the host's files are not touched", async () => {
 		writeFileSync(join(root, "a.txt"), "of the host");
