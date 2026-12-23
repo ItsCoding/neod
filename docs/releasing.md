@@ -40,7 +40,7 @@ migrations only go forward.
    `SHA256SUMS`.
 
 The `check` job refuses the tag unless: it is exactly `v<release or beta version>` and agrees with `package.json`; its commit is on
-`main` and its full run (`real-host.yml`) passed; the version is **greater than every published release and beta**; a release has `docs/releases/X.Y.Z.md`.
+`main` and the newest full run (`real-host.yml`, a push run, a label run or a run by hand of this repository) of that commit succeeded; the version is **greater than every published release and beta**; a release has `docs/releases/X.Y.Z.md`.
 The first tag is `v0.1.0-beta.1`.
 
 ## The dry run

@@ -7,42 +7,61 @@ Full and larger runs happen in CI (GitHub Actions), not on your machine. Locally
 
 | Workflow | When | What |
 | --- | --- | --- |
-| `ci.yml` (CI) | every push to a pull request, draft or ready | **only** `Biome and types`: Biome, `tsc -b`, the server test types |
-| `real-host.yml` (Real host and e2e) | **by hand** on a branch; push to `main` | the **full run**: unit and contract tests (4 shards), web tests (3), the state-lock script tests under bash 5, the release build, the real-host tests in the dev target (`integration-real`, 12 shards), the Playwright specs (desktop and phone, 6 jobs) and the verdict `Real host and e2e: all green` |
+| `ci.yml` (CI) | every push to a pull request (draft or ready) and to `main` | **only** `Biome and types`: Biome, `tsc -b`, the server test types |
+| `real-host.yml` (Real host and e2e) | **the label `real-host`** on a pull request (via `real-host-label.yml`); by hand on a branch without a pull request; push to `main` | the **full run**: unit and contract tests (4 shards), web tests (3), the state-lock script tests under bash 5, the release build, the real-host tests in the dev target (`integration-real`, 12 shards), the Playwright specs (desktop and phone, 6 jobs) and the verdict `Real host and e2e: all green` |
 
-A push to a pull request therefore starts nothing but `Biome and types` (and GitHub's own CodeQL). Start the full run when the
-change is ready to be tested, on the pull request's branch:
+A push to a pull request therefore starts nothing but `Biome and types` (and GitHub's own CodeQL). The tests run once, when the
+change is ready, as the **full run**.
+
+**Starting the full run for a pull request: the label.** Add the label `real-host` to the pull request. That is the one way to
+start it, for a draft or a ready pull request, from a branch of this repository or from a fork. It starts **once, when the label
+is added**: a push to the pull request starts nothing, and another label starts nothing. The run tests the **head commit** of
+the pull request as it is at that moment.
+
+- After a push the new commit has **no verdict** (the check is missing, so main's ruleset cannot be satisfied) until the label
+  is added again. **Remove the label and add it again**; adding it again always starts a new run, and a run that is still going
+  for the older commit is replaced.
+- The check to look at, and the one the ruleset of `main` requires (together with `Biome and types`), is exactly
+  `Full run for a pull request with the label real-host / Real host and e2e: all green`. It is green only when the unit, web,
+  state-lock, release, real-host and e2e jobs all succeeded (skipped and cancelled do not count). The other checks of the run
+  (`... / Real host (n/12)` and so on) are for the details.
+- A label with another name leaves one skipped check named `Full run for a pull request with the label real-host`. It is not the
+  verdict and satisfies nothing.
+
+**A branch without a pull request** (a long-running branch, a quick look before the pull request exists) is run by dispatch:
 
 ```sh
 gh workflow run real-host.yml --repo ItsCoding/neod --ref <branch>
 ```
 
-(or Actions > Real host and e2e > Run workflow). A new run on the same branch replaces its older one; push first, then start the
-run, because a push does not start it and the run tests the commit the branch has when it starts.
+(or Actions > Real host and e2e > Run workflow). This is honest about what it is: GitHub does **not** count the checks of a
+dispatched run when it judges a pull request, so a dispatched run never satisfies a required check, and a pull request needs the
+label run in any case. A dispatch is still real evidence for `main` (below).
 
-**Required checks of `main`.** The ruleset needs `Biome and types`, `Unit and contract tests (1/4)` to `(4/4)` and `Web tests
-(1/3)` to `(3/3)` on the merged commit. The unit and web jobs live in `real-host.yml`, which has no `pull_request` trigger, so
-on a pull request these names **do not exist** until a full run was started (GitHub counts a skipped check as passing, so a
-skipped job would have been a false green). A pull request that was never run cannot be merged because the checks are missing.
-Merges are fast-forwards, so the checks of the pull request's head commit are the checks of `main`.
+**What `main` enforces, and what it does not.** The ruleset of `main` requires the two checks above on a pull request, and
+requires the branch to be up to date with `main` (so after every merge to `main` another pull request must be updated, which gives
+a new commit and needs the label again). The owner is a bypass actor and pushes fast-forwards directly, which no required check
+stops. "Merges are fast-forwards" is a working rule, not something GitHub can enforce (the ruleset allows merge, squash and
+rebase). The guard that holds in every case is the full run on `main` itself (below) and the check before a release.
 
-**Push to `main`.** The full run starts, unless this exact commit already has a successful full run that was started by hand: the
-first job (`Full run wanted`) asks GitHub for the runs of `real-host.yml` for the commit (read-only token) and, when it finds one
-from this repository, skips every test job. Then `Real host and e2e: all green` is green, says in its summary that **the tests
-were not repeated** and links the earlier run. On any doubt or API error the tests run. `release.yml` and `nightly.yml` accept a
-commit of `main` when `real-host.yml` has a successful run for it, which is true in both cases.
+**Push to `main`.** The full run starts, unless this exact commit already has a full run that succeeded: the first job (`Full run
+wanted`) asks GitHub for the runs for the commit (read-only token). The **newest finished** run decides (cancelled and skipped
+runs are ignored): when it is a successful label run, a successful run by dispatch or a successful push run, all of this
+repository's own and never a fork's, the test jobs are skipped. Then `Real host and e2e: all green` is green, says in its
+summary that **the tests were not repeated** and links the earlier run. If a newer run of the same commit failed, or on any doubt
+or API error, the tests run. A label run tests the head commit itself (not GitHub's test merge), which is the tree a fast-forward
+puts on `main`. A commit that is *not* a fast-forward of a tested commit (merge button, squash, rebase, Dependabot) is a new
+commit with no earlier run, so the full run happens on `main`, and `Biome and types` runs on every push to `main` as well, because
+that new commit never had it. `release.yml` and `nightly.yml` use the same script (`scripts/ci-full-run-evidence.sh`) and accept a
+commit of `main` only under the same rule.
 
-**Pull request from a fork.** A run by hand cannot use the branch of a fork. A maintainer adds the label `real-host` to the pull
-request (`real-host-label.yml`): that starts the full run once, on the merge of the pull request, and later pushes start nothing
-(remove and add the label to run it again). The checks of such a run are named `Full run for a pull request with the label
-real-host / Unit and contract tests (1/4)` and so on, so they do **not** satisfy the required checks of `main`. To merge a fork's
-change the owner takes it into a branch of this repository, runs the full run on that branch by hand and merges that pull
-request.
-
-The check **`Real host and e2e: all green`** is the one that says whether the full run is green: it succeeds only when the unit,
-web, state-lock, release, real-host and e2e jobs all succeeded (skipped and cancelled do not count), or when the run on `main`
-found the earlier run described above. The matrix checks are still there for the details; do not rely on them alone.
-
+**Pull request from a fork.** The label route is the normal way, and the only one that is safe: the run is a `pull_request` run
+in the restricted fork context (read-only token, no secrets), the head commit of the fork is tested, and the result is the merge
+evidence. A maintainer reads the diff first anyway (any workflow of a fork can name a job like a required check; the protection is
+reading `.github/` changes). Do **not** dispatch a fork's change by pushing it to a branch here without reading the whole diff
+first, above all everything under `.github/` (workflows and actions), `scripts/ci-*.sh` and the scripts in `package.json`: a
+dispatched run uses the workflow files of that branch with this repository's rights, and a workflow may ask for write permissions.
+A new contributor's first pull request may also wait for approval before any workflow starts.
 
 Failed real-host and e2e runs upload their logs as artifacts (`real-host-logs-*`, `e2e-results-*`); they are kept for 7 days.
 

@@ -32,14 +32,17 @@ GitHub Actions do the rest. Do not run `pnpm check`, `pnpm test`, `pnpm test:rea
   `pnpm e2e '<spec>\.spec' --project=desktop` (and `--project=phone`; never `pnpm e2e -- ...`).
   Web tests read the built project references: run `pnpm exec tsc -b` before `pnpm --filter @neo/web test <path>`.
 - CI on a pull request (`.github/workflows/ci.yml`): a push runs **only** `Biome and types` (Biome, `tsc -b`, the server test
-  types). Nothing else starts by itself.
+  types; it also runs on every push to main). Nothing else starts by itself.
 - The **full run** (`.github/workflows/real-host.yml`): unit and contract tests, web tests, the state-lock script tests, the
   release build, the real-host tests in the dev target (`vitest run --project integration-real`, in shards) and all Playwright
-  specs, then the verdict `Real host and e2e: all green`. It is started **by hand** on the branch when the change is ready:
-  `gh workflow run real-host.yml --repo ItsCoding/neod --ref <branch>` (push first; a new run on the branch replaces the old
-  one). It also runs on every push to main, unless that exact commit already passed it (then the summary says the tests were not
-  repeated and links the earlier run). A fork's pull request gets it once from the label `real-host`; those check names are
-  prefixed and do not satisfy main's required checks (see `docs/contributing.md`). Failed shards upload their logs as artifacts
+  specs, then the verdict. For a **pull request** it is started by adding the label `real-host` (draft or ready, branch or fork;
+  once per adding, never by a push; after a push the new commit has no verdict: remove the label and add it again). Its verdict,
+  the check main's ruleset requires, is `Full run for a pull request with the label real-host / Real host and e2e: all green`.
+  A run started by `gh workflow run real-host.yml --repo ItsCoding/neod --ref <branch>` is for a branch without a pull request:
+  GitHub ignores its checks when it judges a pull request.
+  The full run also runs on every push to main, unless that exact commit already has a successful one (then the summary says the
+  tests were not repeated and links the earlier run). See `docs/contributing.md`, including why a fork's change is never
+  dispatched from a branch here without reading its whole diff. Failed shards upload their logs as artifacts
   (`real-host-logs-N`, `e2e-results-*`). `pnpm check` is the older all-in-one script; use it only on a machine that has to run it
   all (when CI is down, say).
 - `pnpm test:real` (local, to reproduce one real-host file): starts the **dev target** (a privileged Debian 13 + systemd container,
