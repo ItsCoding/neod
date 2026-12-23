@@ -147,6 +147,19 @@ describe("neod ends the move by itself when it is certain", () => {
 		await takenBack();
 	});
 
+	test("removing the disk copy fails once: the next pass ends the move all the same", async () => {
+		await shortFailure();
+		await start();
+		const remove = m.dst.deleteVolume.bind(m.dst);
+		m.dst.deleteVolume = () => Promise.reject(failed());
+		await home();
+		expect(rowOf()).not.toBeNull();
+		expect(await names(m.dst)).toContain(DISK);
+		m.dst.deleteVolume = remove;
+		expect(await home()).toEqual([]);
+		await takenBack();
+	});
+
 	test.each([
 		["nothing", undefined],
 		["files of a deleted original", LEFT_BEHIND],
