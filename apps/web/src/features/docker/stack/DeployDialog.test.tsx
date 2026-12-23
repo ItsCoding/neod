@@ -149,4 +149,37 @@ describe("DeployDialog", () => {
 		expect(onDeployed).toHaveBeenCalledTimes(1);
 		expect(onDeployed).toHaveBeenCalledWith(3);
 	});
+
+	// A git stack that never ran has an empty checkout (the deploy that stopped put it back): there is no file to check
+	// here, and deploying again must still lead to the approval.
+	it("can deploy a git stack again while nothing of it is checked out", async () => {
+		mocks.compose.mockResolvedValue({
+			text: "",
+			sha256: "a".repeat(64),
+			readOnly: true,
+		});
+		mocks.validate.mockRejectedValue(new Error("no such file"));
+		mocks.get.mockResolvedValue({
+			...JELLYFIN_DETAIL,
+			name: "recorder",
+			source: "git",
+			approval: {
+				commit: "e81b7c4",
+				risks: ["network_mode_host"],
+				details: ["network_mode_host|recorder|"],
+				token: "tok-1",
+				at: 1,
+			},
+		});
+		const user = userEvent.setup();
+		renderDialog();
+		expect(
+			await screen.findByText(/neod fetches it and checks the compose file/),
+		).toBeTruthy();
+		const cta = screen.getByRole("button", { name: "Redeploy" });
+		expect((cta as HTMLButtonElement).disabled).toBe(false);
+		await user.click(cta);
+		expect(await screen.findByText("Needs your approval")).toBeTruthy();
+		expect(mocks.validate).not.toHaveBeenCalled();
+	});
 });

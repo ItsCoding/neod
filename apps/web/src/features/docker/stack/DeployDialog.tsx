@@ -24,7 +24,7 @@ import {
 import { allAcknowledged, RiskAck } from "@/features/docker/RiskAck";
 import { errorsOf } from "@/features/docker/risk";
 import { DeployWaiting } from "@/features/docker/stack/Approval";
-import { messageOf } from "@/features/docker/useStacks";
+import { messageOf, useStackDetail } from "@/features/docker/useStacks";
 import { trpcClient } from "@/lib/trpc";
 import { isJobFinal } from "@/lib/use-watch-job";
 
@@ -73,12 +73,18 @@ export function DeployDialog({
 		enabled: open,
 	});
 	const text = compose.data?.text;
+	// A git stack that never ran has an empty checkout: its compose file is first read inside the deploy job, which also
+	// asks the owner for what needs approval. Nothing to check here, and nothing that could hold the deploy back.
+	const empty = text === "";
+	const detail = useStackDetail(empty ? name : "");
+	const unfetched = empty && detail.data?.source === "git";
 	const check = useQuery({
 		queryKey: ["docker", "check", name, compose.data?.sha256],
 		queryFn: () =>
 			// `compose.validate` is a mutation on the wire (it runs `compose config`), used here as a read.
 			trpcClient.stacks.compose.validate.mutate({ name, text: text ?? "" }),
-		enabled: open && text !== undefined,
+		enabled:
+			open && text !== undefined && !(empty && (detail.isLoading || unfetched)),
 	});
 	const { job, linkError } = useJob(started?.jobId ?? null);
 	const running = started !== null && !isJobFinal(job);
@@ -88,9 +94,10 @@ export function DeployDialog({
 	const errors = errorsOf(check.data?.issues ?? []);
 	const risks = check.data?.risks ?? [];
 	const ready =
-		check.data !== undefined &&
-		errors.length === 0 &&
-		allAcknowledged(risks, acknowledged);
+		unfetched ||
+		(check.data !== undefined &&
+			errors.length === 0 &&
+			allAcknowledged(risks, acknowledged));
 
 	const refresh = () => {
 		void queryClient.invalidateQueries({ queryKey: stacksKey });
@@ -230,7 +237,13 @@ export function DeployDialog({
 					<p className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
 						{intro}
 					</p>
-					{compose.isError || check.isError ? (
+					{unfetched ? (
+						<Banner kind="info" title="Not fetched yet">
+							Nothing of the repository is on this server yet: neod fetches it
+							and checks the compose file when the deploy runs. What needs your
+							approval waits for you.
+						</Banner>
+					) : compose.isError || check.isError ? (
 						<Banner kind="error" title="Could not read the compose file">
 							{messageOf(compose.error ?? check.error)}
 						</Banner>
