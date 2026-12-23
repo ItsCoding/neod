@@ -79,6 +79,7 @@ export * from "./storage-move.js";
 export * from "./takeout.js";
 export * from "./terminal.js";
 export * from "./terminal-paste.js";
+export * from "./terminal-titles.js";
 export * from "./totp.js";
 export * from "./updates.js";
 export * from "./vault.js";
