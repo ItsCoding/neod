@@ -1,4 +1,4 @@
-import type { RestoreInput } from "@neo/shared";
+import { NeoError, type RestoreInput } from "@neo/shared";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { startRestore } from "../backups/restore.js";
 import { finished } from "../backups/test-rig.js";
@@ -78,7 +78,7 @@ async function home(awayMs: number): Promise<string> {
 	return recovery.attention()[0]?.detail ?? "";
 }
 const restoreNew = async (backupId: string) => {
-	// no box is named: the dialog of the panel sends none while it shows "this server"
+	// no box is named: a caller that names none is told where the machine goes
 	const started = await startRestore(m.rig.backups, {
 		backupId,
 		mode: "new",
@@ -86,6 +86,7 @@ const restoreNew = async (backupId: string) => {
 		startAfter: false,
 		opId: op(),
 	} as RestoreInput);
+	expect(started.box).toBe("local");
 	const view = await finished(m.rig.jobs, started.jobId);
 	expect(view.state, view.message).toBe("succeeded");
 };
@@ -119,6 +120,24 @@ describe("a finished move whose box has been away for a day", () => {
 			DISK,
 		);
 		expect(m.rig.machines.originals.get(m.uuid)?.state).toBe("kept");
+	});
+
+	test("a restore that names the box that is away is refused, not made on this server", async () => {
+		m = await moveRig();
+		const backupId = await backedUp();
+		await finishMoveJob();
+		await lose();
+		await expect(
+			startRestore(m.rig.backups, {
+				backupId,
+				mode: "new",
+				name: "mv-1-again",
+				box: m.box.id,
+				startAfter: false,
+				opId: op(),
+			} as RestoreInput),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		expect(await m.local.get("mv-1-again")).toBeNull();
 	});
 
 	test("the machine came from box 2: what runs on box 1 is not affected, and no backup is to be restored", async () => {
@@ -181,15 +200,15 @@ describe("a move that is cut when box 2 goes for good", () => {
 		await cutAt("stage");
 		await lose();
 		expect(await home(DAY)).toBe(
-			`${lead}mv-1 is still defined on box 1, and the step that ends this move is not in the panel yet`,
+			`${lead}mv-1 is still defined on box 1 and can be started there, and the step that ends this move is not in the panel yet`,
 		);
 	});
 
-	test("the machine came from box 2: the last backup under another name on box 1", async () => {
+	test("the machine came from box 2 and is defined on box 1: that is said first, a backup only after it", async () => {
 		await cutAt("commit", { onBox2: true });
 		await lose();
 		expect(await home(DAY)).toBe(
-			`${lead}restore the last backup of mv-1, if there is one, as a new machine on box 1 under another name. The step that ends this move is not in the panel yet`,
+			`${lead}mv-1 is defined on box 1, but neod does not start it while the move is open, and the step that ends this move is not in the panel yet. If you cannot wait for it: restore the last backup of mv-1, if there is one, as a new machine on box 1 under another name`,
 		);
 		// and the copy on box 1 is not started: the refusal points to Home, which says what can be done
 		await expect(
@@ -199,6 +218,51 @@ describe("a move that is cut when box 2 goes for good", () => {
 			message: expect.stringMatching(
 				/neod finishes the move by itself once both boxes answer; Home says what can be done meanwhile$/,
 			),
+		});
+	});
+
+	test("the machine came from box 2 and runs on box 1 already: no backup is advised", async () => {
+		await cutAt("commit", { onBox2: true });
+		await m.local.power(MV, "start");
+		await lose();
+		expect(await home(DAY)).toBe(
+			`${lead}mv-1 is defined on box 1 and runs there, and the step that ends this move is not in the panel yet`,
+		);
+	});
+
+	test("the box that is left does not answer either: nothing is said about where the machine is", async () => {
+		await cutAt("commit");
+		await lose();
+		m.src.get = async () => {
+			throw new NeoError("UNAVAILABLE", "libvirt does not answer");
+		};
+		const detail = await home(DAY);
+		expect(detail).toBe(
+			`${lead}box 1 does not say now what it has, so neod names no way on. It looks again every 5 minutes`,
+		);
+	});
+
+	describe("while the original is being deleted", () => {
+		const deleting = () =>
+			m.rig.machines.originals.update(m.uuid, { state: "deleting" });
+
+		test("the machine moved from box 2 to box 1 and runs there: it is not affected, no backup is advised", async () => {
+			await moved({ onBox2: true });
+			await m.local.power(MV, "start");
+			deleting();
+			await lose();
+			expect(await home(DAY)).toBe(
+				"box 2 has not answered for a day, so deleting the original of mv-1 is not finished. If box 2 is gone for good: mv-1 on box 1 is not affected, and the step that clears its kept original is not in the panel yet",
+			);
+		});
+
+		test("the machine moved to box 2: the last backup, and nothing is said about the original's disks", async () => {
+			await moved();
+			deleting();
+			await lose();
+			expect(await home(DAY)).toBe(
+				"box 2 has not answered for a day, so deleting the original of mv-1 is not finished. If box 2 is gone for good: restore the last backup of mv-1, if there is one, as a new machine on box 1 under another name. The step that ends this move is not in the panel yet",
+			);
 		});
 	});
 

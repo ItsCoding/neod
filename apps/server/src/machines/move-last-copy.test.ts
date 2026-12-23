@@ -144,10 +144,10 @@ describe("taking a move back", () => {
 		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
 		expect(await names(m.dst)).toContain(DISK);
 		expect(m.rig.machines.originals.get(m.uuid)).not.toBeNull();
-		// somebody starts it: it gets new, empty TPM files, which do not replace the ones that were copied
+		// somebody starts it: it gets new, empty TPM files, which do not replace the ones that were copied, and that is said
 		m.srcHelper.state.set(m.uuid, FRESH);
 		await expect(recover()).rejects.toThrow(
-			/its files there are not the ones that were moved.*Do not copy older/,
+			"mv-1: box 1 no longer has the TPM state of mv-1 that was moved (tpm2-00.permall is not the one that was moved). The TPM state was found missing or empty on box 1, and a start makes new, empty files. What was moved is on box 2 and may be the only copy: do not delete it there. Keep the recovery key of encrypted disks ready",
 		);
 		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
 		expect(await names(m.dst)).toContain(DISK);
@@ -1069,8 +1069,11 @@ describe("taking a move back where the files cannot be trusted or the helper is 
 			/mv-1 is defined on box 1 too, and neod deletes neither while the files differ/,
 		);
 		expect(detail).not.toMatch(/settle|Put the files back/i);
-		// and a look at an original that somebody defined writes nothing down
-		expect(m.rig.machines.originals.facts(m.uuid)?.lost).toEqual([]);
+		// an empty file is written down whoever defined the original: a start there would hide it
+		expect(m.rig.machines.originals.facts(m.uuid)).toMatchObject({
+			lost: ["tpm"],
+			gone: ["tpm"],
+		});
 		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
 		expect(await m.dst.get(MV)).toMatchObject({ id: m.uuid });
 		expect(await names(m.dst)).toContain(DISK);
@@ -1121,7 +1124,9 @@ describe("the original was put back and has been started since", () => {
 		);
 		const detail = recovery.attention()[0]?.detail ?? "";
 		expect(detail).not.toMatch(/Put the files back|Do not start|settle/i);
-		expect(detail).toMatch(/mv-1 is running.*Nothing is deleted\.$/);
+		expect(detail).toMatch(
+			/mv-1 is running\. This notice stays until the step that ends the move is in the panel$/,
+		);
 		// box 2 is well again: the same, and what waits there stays
 		m.dstHelper.reject.length = 0;
 		expect(await said()).not.toMatch(/Put the files back/);

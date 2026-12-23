@@ -56,8 +56,17 @@ export type FirmwareKind = z.infer<typeof FirmwareKind>;
 const Facts = z.object({
 	/** SHA-256 by file of what was read on the first box for the stage (`{}`: it had none; null: not noted). */
 	original: FirmwareFingerprint.nullable().default(null),
-	/** The kinds the first box was found without: from then on only the very files that were copied count. */
+	/**
+	 * The kinds the first box was found without, or with other files while nothing defined the original there: only the very files that
+	 * were copied stand for them again.
+	 */
 	lost: z.array(FirmwareKind).default([]),
+	/** Those of `lost` of which a copied file was missing or empty: what is there after a start is new and empty, never the newer state. */
+	gone: z.array(FirmwareKind).default([]),
+	/** The kinds that were as they were copied when neod defined the original again: what differs later is what a start wrote. */
+	whole: z.array(FirmwareKind).default([]),
+	/** The original never left the first box (the move ended before the retire), so its files there are its own whatever they hold. */
+	stayed: z.boolean().default(false),
 	/** Each disk of the copy (`pool/volume`) as it looked after it was read back (`volumeSeen`). */
 	disks: z.record(z.string(), z.string()).default({}),
 });

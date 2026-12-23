@@ -278,11 +278,14 @@ All of this is there only with a second box.
   nothing about it.
 - **A move that neod cannot finish by itself** is shown on Home and in the Machines app with what neod says about it. The panel has
   no button that settles it yet; neod tries again every five minutes and when a box comes back.
-- **A box that is gone for good.** When a box has been away for a day, Home says what works without it. Usually that is restoring the
-  last backup of the machine as a new machine **under another name** on the box that is left (a restore with no box named goes to
-  this server when the machine's box is away). The original's disks stay where they are, and the panel cannot bring the original
-  back yet. Removing the box is refused while a move or a kept original names it; the step that ends that for a box that is gone is
-  not in the panel yet. A move that is not finished refuses a restore over the machine, never a restore under another name.
+- **A box that is gone for good.** When a box has been away for a day, Home says what works without it. neod asks the box that is left
+  first. When the machine is defined there, Home says so, and whether it can be started; a machine whose move was over is not
+  affected at all, also while its original was being deleted. Only when it is not defined there the advice is to restore the last
+  backup of the machine as a new machine **under another name** on the box that is left. The original's disks stay where they are,
+  and the panel cannot bring the original back yet. The restore goes to the box the dialog shows, and the result names it; a box
+  that is away is refused (a request to the API that names no box goes to this server then, and the answer says so). Removing
+  the box is refused while a move or a kept original names it; the step that ends that for a box that is gone is not in the panel
+  yet. A move that is not finished refuses a restore over the machine, never a restore under another name.
 
 **Before anything stops** the panel checks, and refuses with what to change: both boxes online and on one release; the machine
 running or stopped (not paused, no saved state, no snapshots); every disk in the machine storage and none on a base image, no
@@ -327,17 +330,25 @@ cut it carries every unfinished move to its end, or takes it back, by the same f
 (a machine defined on both boxes, which neod leaves alone).
 
 **The last copy of the UEFI and TPM files is never deleted.** A move only copies them, so the first box normally still has them.
-The move notes the checksum of each file it copied. While the original is not defined on the first box, nothing can have written those
-files, so they must be exactly the ones that were copied: none missing, empty, different or added. When they are not, and the other box
-has UEFI or TPM state, neither taking the move back nor going back deletes anything there: the move says what differs and stays. An
-original that is defined there may have run and changed them, so then it is enough that the files are there, until they were once found
-gone; going back, and taking back a move whose copy is defined, compare exactly also then. When
-no machine is defined on the other box at that moment, the original is defined on the first box again, switched off and without
+The move notes the checksum of each file it copied. Once the original has left the first box, its files there must be exactly the ones
+that were copied: none missing, empty, different or added. When they are not, and the other box has UEFI or TPM state, neither taking
+the move back nor going back deletes anything there: the move says what differs and stays. That holds also when somebody defined the
+original on the first box again by hand: a start that changed the files and a start that made new, empty ones look the same afterwards.
+Only an original that never left its box (the move ended before that) may have changed them itself, so there it is enough that the
+files are there.
+
+When no machine is defined on the other box at that moment, the original is defined on the first box again, switched off and without
 autostart. Put the files back (the UEFI variables are `/var/lib/libvirt/qemu/nvram/<name>_VARS.qcow2`, the TPM state is the folder
 `/var/lib/libvirt/swtpm/<uuid>/tpm2/`) and it is tried again, but **only when the message says so**. Never copy older UEFI or TPM
-files over newer ones: once the original is defined on the first box and has been started, its files are the newer ones. The message
-then says which machine is the current one and that nothing needs to be done; what was copied stays on the other box. While both
-boxes define the machine, neod deletes neither and advises no copying. A machine that was moved before its first boot has
+files over newer ones. neod writes down what it finds on the first box before a start can hide it, and the message follows that:
+
+- the files were the ones that were moved when neod put the original back, and differ now: a start changed them. The original is the
+  current machine and nothing needs to be done; what was copied stays on the other box.
+- a file was missing or empty there at any look: what a start made there is new and empty. The state that was moved is on the other box
+  and may be the only copy. Do not delete it there, and keep the recovery key of encrypted disks ready.
+- neod cannot tell which of the two it was: the message says that, copy nothing over the files and delete nothing on the other box.
+
+While both boxes define the machine, neod deletes neither and advises no copying. A machine that was moved before its first boot has
 no such files and is taken back as usual. For a move made before neod kept that note, a machine that never started on the first box
 cannot be told from one that lost its files, and going back is refused for it once the copy has made some. A move that is taken back
 also keeps the copy when the copy wrote to its disks since they were checked: it was started some other way, and the move stands. A copy that is off then gets what still waits put in place, unless it has written its own state, and Home says
