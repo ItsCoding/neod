@@ -209,12 +209,18 @@ export class TerminalRegistry {
 	}
 
 	/**
-	 * Drops attachments left by the previous process (their sockets are gone), reconciles once, then keeps
-	 * reconciling and freeing silent controllers. A failing first reconcile is reported, not fatal.
+	 * Drops attachments left by the previous process (their sockets are gone), starts a first reconcile, then keeps
+	 * reconciling and freeing silent controllers. It waits for this host's own sessions only: neod's start fails when
+	 * this takes 10 s, so a machine, a box or a saved server that does not answer must not be waited for. A failing
+	 * first reconcile is reported, not fatal.
 	 */
 	async start(): Promise<void> {
 		this.#db.delete(terminalAttachment).run();
-		await this.reconcile().catch(this.#onError);
+		await new Promise<void>((hostListed) => {
+			void this.reconcile({ hostListed })
+				.catch(this.#onError)
+				.finally(hostListed);
+		});
 		this.#handles = [
 			this.#timers.setInterval(
 				() => void this.reconcile().catch(this.#onError),
@@ -631,13 +637,15 @@ export class TerminalRegistry {
 		fresh?: boolean;
 		/** false: the saved servers are neither asked nor waited for. */
 		servers?: boolean;
+		/** Called once this host's own sessions are in line; the other targets may still be asked then. */
+		hostListed?: () => void;
 	}): Promise<void> {
 		const servers = options?.servers ?? true;
 		if (options?.fresh) {
 			await this.#reconciling?.catch(() => {});
 			if (servers) await this.#askingServers?.catch(() => {});
 		}
-		this.#reconciling ??= this.#reconcile().finally(() => {
+		this.#reconciling ??= this.#reconcile(options?.hostListed).finally(() => {
 			this.#reconciling = undefined;
 		});
 		if (servers)
@@ -650,11 +658,12 @@ export class TerminalRegistry {
 
 	// Internals
 
-	async #reconcile(): Promise<void> {
+	async #reconcile(hostListed?: () => void): Promise<void> {
 		const startedAt = this.#clock();
 		const known = this.#known();
 		// A failing host listing is an error for the caller, as before.
 		let changed = await this.#reconcileTarget("host", startedAt, known);
+		hostListed?.();
 		// A machine that is stopped or cannot be listed keeps its sessions `running`: they may well be alive in it.
 		const targets = (await this.#driver.targets?.().catch(() => [])) ?? [];
 		for (const target of targets) {
