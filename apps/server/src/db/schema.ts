@@ -122,6 +122,8 @@ export const audit = sqliteTable(
 		target: text("target"),
 		ip: text("ip"),
 		detail: text("detail", { mode: "json" }),
+		/** The box the action was about; null: this server. */
+		box: text("box"),
 	},
 	// The last row of one action (`passkeys.list` reads the last `passkey.code-off`) without scanning the table.
 	(table) => [index("audit_action_ts_idx").on(table.action, table.ts)],
@@ -150,6 +152,10 @@ export const job = sqliteTable("job", {
 	params: text("params", { mode: "json" }).$type<unknown>(),
 	/** "in-process" or "runner": whether a process outside the server could still be alive after a restart. */
 	runner: text("runner"),
+	/** The box the job works on; null: this server. */
+	box: text("box"),
+	/** A unit on that box carries the job out: "pending", or "cancel" once a cancel was asked. Null: this server does. */
+	remote: text("remote").$type<"pending" | "cancel">(),
 });
 
 /** A chunked ISO upload in progress (2a.10); the staging file is `<uploads dir>/<id>.part`. */
@@ -342,6 +348,8 @@ export const stack = sqliteTable(
 		direct: text("direct", { mode: "json" }).$type<unknown>(),
 		createdAt: integer("created_at").notNull(),
 		updatedAt: integer("updated_at").notNull(),
+		/** The box the stack is on ("local": this server). Set when it is made. */
+		box: text("box").notNull().default("local"),
 	},
 	(table) => [uniqueIndex("stack_name_unique").on(table.name)],
 );

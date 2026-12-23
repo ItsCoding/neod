@@ -533,6 +533,13 @@
 			"when": 1793500086000,
 			"tag": "0086_box_docker",
 			"breakpoints": true
+		},
+		{
+			"idx": 76,
+			"version": "6",
+			"when": 1793500087000,
+			"tag": "0087_stack_box",
+			"breakpoints": true
 		}
 	]
 }

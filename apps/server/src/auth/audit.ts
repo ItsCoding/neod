@@ -12,6 +12,8 @@ export interface AuditEntry {
 	ip?: string;
 	/** Machine-readable extras (the `detail` column). Names and ids only, like every other field. */
 	detail?: Record<string, unknown>;
+	/** The other box the action was about (the `box` column; absent or "local": this server). */
+	box?: string;
 }
 
 /**
@@ -33,6 +35,7 @@ export function writeAudit(db: Db, now: number, entry: AuditEntry): void {
 			target: entry.target ?? null,
 			ip: entry.ip ?? null,
 			detail: entry.detail ?? null,
+			...(entry.box && entry.box !== "local" ? { box: entry.box } : {}),
 		})
 		.run();
 }
