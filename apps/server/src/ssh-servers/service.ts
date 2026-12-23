@@ -879,11 +879,16 @@ export class SshServerService {
 		return this.get(id);
 	}
 
-	/** "Try the saved password again": the mark goes, and the next login asks for it once. */
+	/**
+	 * "Try the saved password again": the mark goes, and the next login asks for it once. Behind a jump host with a marked
+	 * password it is that one, as it is what the server's view shows.
+	 */
 	retryPassword(id: string, who: ServerActor): SshServerView {
-		const row = this.#passwordServer(id);
-		this.#o.passwords.retry(id);
-		this.#o.sessions()?.askAgain(id);
+		const own = this.#o.store.require(id);
+		const jump = own.jumpId ? this.#o.store.get(own.jumpId) : undefined;
+		const row = jump && isMarked(jump) ? jump : this.#passwordServer(id);
+		this.#o.passwords.retry(row.id);
+		this.#o.sessions()?.askAgain(row.id);
 		this.#audit(who, "ssh-server.password-retry", row.name, row);
 		return this.get(id);
 	}

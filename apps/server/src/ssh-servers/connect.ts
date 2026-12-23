@@ -160,11 +160,16 @@ export class ServerConnections {
 		};
 	}
 
-	/** Remembers how the last use of a server went. A server that is gone is left alone. */
+	/**
+	 * Remembers how the last use of a server went. A server that is gone is left alone. While it keeps failing, the time stays
+	 * the first failure's: what is shown is since when it has not worked.
+	 */
 	noteLast(id: string, ok: boolean, text: string | null): void {
-		if (!this.#o.store.get(id)) return;
+		const row = this.#o.store.get(id);
+		if (!row) return;
+		const since = !ok && row.lastOk === false ? row.lastAt : null;
 		this.#o.store.update(id, {
-			lastAt: this.#o.clock(),
+			lastAt: since ?? this.#o.clock(),
 			lastOk: ok,
 			lastText: text,
 		});

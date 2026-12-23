@@ -456,6 +456,38 @@ describe("the refused mark", () => {
 		await expect(t.service.test(view.id)).resolves.toMatchObject({ ok: true });
 		expect(t.auditLines()).toContain("ssh-server.password-retry web-02");
 	});
+
+	// the mark shows on every server behind the jump host: "try again" there is about the jump's password
+	test("retry on a server behind a marked jump host clears the jump's mark", async () => {
+		const t = setup();
+		const jump = await t.bastion();
+		const web = await t.service.add(t.addInput({ jumpId: jump.id }), WHO);
+		t.store.update(jump.id, {
+			passwordRefusedAt: 1,
+			passwordRefusedReason: "otp",
+		});
+		expect(t.service.retryPassword(web.id, WHO).refused).toBeNull();
+		expect(t.service.get(jump.id).refused).toBeNull();
+		expect(t.auditLines()).toContain("ssh-server.password-retry bastion");
+	});
+
+	// the page says since when a server has not been reached, not when it was last tried
+	test("a server that keeps failing is dated by the first failure", async () => {
+		const t = setup();
+		const view = await t.service.add(t.addInput(), WHO);
+		t.connections.noteLast(view.id, false, "connection timed out");
+		const since = t.clock.now;
+		t.clock.now += 30_000;
+		t.connections.noteLast(view.id, false, "connection refused");
+		expect(t.service.get(view.id).last).toEqual({
+			at: since,
+			ok: false,
+			text: "connection refused",
+		});
+		t.clock.now += 1_000;
+		t.connections.noteLast(view.id, true, null);
+		expect(t.service.get(view.id).last).toEqual({ at: t.clock.now, ok: true });
+	});
 });
 
 describe("setPassword and removePassword", () => {
