@@ -188,6 +188,11 @@ describe("storing rows", () => {
 		full = false;
 		expect(await s.append(a, [row("u2")])).toEqual({ stored: 1, known: 0 });
 		expect(await uuids(s, a)).toEqual(["u1", "u2"]);
+		// a first write that fails leaves no file behind
+		full = true;
+		const b = h.session("p2");
+		await expect(s.append(b, [row("u1")])).rejects.toBeInstanceOf(MemoryLater);
+		expect(await filesBelow(h.disk)).toEqual([`${a.projectId}/${a.id}.mem`]);
 	});
 
 	test("nothing is stored when it stops being allowed, before or while writing", async () => {
@@ -294,6 +299,42 @@ describe("removing", () => {
 		await s.removeSession(a);
 		expect(await filesBelow(h.disk)).toEqual([`p1/${b.id}.mem`]);
 		expect(h.keys.get("p1")).not.toBeNull();
+	});
+
+	test("a half written copy of a cut-off move goes with its session", async () => {
+		const s = store();
+		const a = h.session("p1");
+		await s.append(a, [row("u1")]);
+		await writeFile(`${fileOf(a)}.part`, "sealed bytes of the session");
+		await s.removeSession(a);
+		expect(await filesBelow(h.disk)).toEqual([]);
+	});
+
+	test("a move that overtakes a removal does not keep what is being removed", async () => {
+		h.neoShare();
+		const s = store();
+		const a = h.session("p1");
+		await s.append(a, [row("u1")]);
+		await s.moveTo("nas");
+		// the removal's look at the share is slow; the move back to the disk is not
+		const mounted = h.nas.ensureMounted;
+		let release = () => {};
+		const slow = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let first = true;
+		h.nas.ensureMounted = async (name: string) => {
+			if (first) {
+				first = false;
+				await slow;
+			}
+			return mounted(name);
+		};
+		const removed = s.removeSession(a);
+		const moved = s.moveTo("disk");
+		setTimeout(release, 200);
+		await Promise.all([removed, moved]);
+		expect(await filesBelow(h.disk)).toEqual([]);
 	});
 
 	test("a project's files and key go", async () => {

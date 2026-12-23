@@ -9,6 +9,7 @@ import {
 	rm,
 	rmdir,
 	stat,
+	truncate,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setImmediate as breathe } from "node:timers/promises";
@@ -313,7 +314,10 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 			await write(handle, data, position);
 			await handle.sync();
 		} catch (error) {
-			await handle.truncate(position).catch(() => {});
+			// a first write that failed leaves no file
+			await (position === 0 ? rm(path) : handle.truncate(position)).catch(
+				() => {},
+			);
 			throw error;
 		} finally {
 			await handle.close();
@@ -450,9 +454,7 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 		const first = Math.min(...times);
 		const last = Math.max(...times);
 		const cut = () =>
-			open(file, "r+").then(async (handle) => {
-				await handle.truncate(position).finally(() => handle.close());
-			});
+			(position === 0 ? rm(file) : truncate(file, position)).catch(() => {});
 		// One step: nothing runs between the question whether it is still allowed and the count that makes the rows count.
 		let outcome: "stored" | "stopped" | "gone";
 		try {
@@ -479,11 +481,11 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 				return "stored";
 			});
 		} catch (error) {
-			await cut().catch(() => {});
+			await cut();
 			throw error;
 		}
 		if (outcome !== "stored") {
-			await cut().catch(() => {});
+			await cut();
 			throw outcome === "stopped" ? new MemoryStopped() : new MemoryLater(5);
 		}
 		for (const row of writing) known.add(row.uuid);
@@ -628,16 +630,34 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 		const miss = () => {
 			missed = true;
 		};
-		const roots = new Set<string>();
-		const { at, moving: next, leftover } = places.state();
-		for (const place of [at, next, leftover])
-			if (place) await places.root(place).then((r) => roots.add(r), miss);
+		/** Each place's folder, once; null: it could not be reached. */
+		const found = new Map<string, string | null>();
+		/**
+		 * The folders that may hold files now. Asked for while the project is held: a move that began meanwhile has either
+		 * copied already (and its target is among them) or finds the files gone.
+		 */
+		const roots = async () => {
+			const { at, moving: next, leftover } = places.state();
+			const list: string[] = [];
+			for (const place of [at, next, leftover]) {
+				if (!place) continue;
+				const id = JSON.stringify(place);
+				if (!found.has(id))
+					found.set(id, await places.root(place).catch(() => null));
+				const root = found.get(id);
+				if (root) list.push(root);
+				else miss();
+			}
+			return list;
+		};
 		for (const session of sessions)
 			await locked(session.projectId, () =>
 				gate.shared(async () => {
 					cache.delete(session.id);
-					for (const root of roots) {
-						await rm(fileOf(root, session), { force: true }).catch(miss);
+					for (const root of await roots()) {
+						const file = fileOf(root, session);
+						await rm(file, { force: true }).catch(miss);
+						await rm(`${file}.part`, { force: true }).catch(miss);
 						await rmdir(join(root, session.projectId)).catch(() => {});
 					}
 				}),
@@ -647,7 +667,7 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 				gate.shared(async () => {
 					for (const [id, entry] of cache)
 						if (entry.projectId === projectId) cache.delete(id);
-					for (const root of roots)
+					for (const root of await roots())
 						await rm(join(root, projectId), {
 							recursive: true,
 							force: true,
