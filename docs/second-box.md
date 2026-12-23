@@ -214,7 +214,9 @@ first box; the second box holds the compose file, the variables as files that on
 You can do with it what you do with an app of the first box:
 
 - **Start, stop, restart, down and up.** Each runs on the second box like a deploy does.
-- **Update.** A deploy pulls the newest images first. The check for newer images looks at the images of both boxes.
+- **Update.** A deploy pulls the newest images first. The check for newer images also asks about the apps of the second box.
+  Each box is judged by its own images alone, so an app of one never shows an update because of what the other holds. The
+  panel does not show the result for apps of the second box yet.
 - **Roll back** to an earlier revision. For an inline app the files in its folder go back too, when the second box still has its
   copy of them; when it does not, only the compose file and the settings go back, and the result says so. Which files would
   change cannot be listed for an app on the second box. The Assistant therefore restores files only after asking you.

@@ -10,6 +10,18 @@ import { SecretStore } from "../secrets/store.js";
 import { mockRegistryRemote } from "./mock-registry.js";
 import { Registries } from "./registries.js";
 import { ImageUpdates } from "./update-check.js";
+import {
+	BOX,
+	computers,
+	type Has,
+	NEW,
+	NOW,
+	OLD,
+	OTHER,
+	olderCopy,
+	REF,
+	runs,
+} from "./update-check-test-support.js";
 
 let db: Db;
 let host: HostDrivers;
@@ -260,46 +272,104 @@ describe("the stored check after a job", () => {
 });
 
 describe("the images of another computer", () => {
-	const NEW = `sha256:${"f".repeat(64)}`;
-	const OLD = `sha256:${"a".repeat(64)}`;
-	const REF = "example/far:1";
-
-	// an app on box-2 runs REF, which box-2 has at `there`; `here` is what this server has of it
-	function withBox(there: string, here?: string): ImageUpdates {
-		const images = (digest: string | undefined, box: string) =>
-			(digest
-				? [{ box, repoDigests: [`example/far@${digest}`] }]
-				: []) as never;
-		return new ImageUpdates({
-			db,
-			docker: { ...host.docker, images: async () => images(here, "local") },
-			boxes: {
-				remote: {
-					containers: async () =>
-						[{ box: "box-2", project: "far", image: REF }] as never,
-					images: async () => images(there, "box-2"),
-				},
-			} as never,
-			registries: new Registries(
-				db,
-				new SecretStore(db, randomBytes(32), () => now),
-				() => now,
-			),
-			clock: () => now,
-			remote: async () => NEW,
-		});
-	}
+	let made: ReturnType<typeof computers>[] = [];
+	const two = (here: Has[], there: Has[]) => {
+		const c = computers(here, there);
+		made.push(c);
+		return c;
+	};
+	afterEach(() => {
+		for (const c of made) c.close();
+		made = [];
+	});
 
 	test.each([
-		["behind there, not here at all", OLD, undefined, true],
-		["behind there, current here", OLD, NEW, true],
-		["current there, behind here", NEW, OLD, true],
-		["current on both", NEW, NEW, false],
-	])("%s", async (_name, there, here, available) => {
-		const checker = withBox(there, here);
+		[
+			"only the other computer is behind",
+			[runs(NEW)],
+			[runs(OLD)],
+			false,
+			true,
+		],
+		["only this server is behind", [runs(OLD)], [runs(NEW)], true, false],
+		["both are current", [runs(NEW)], [runs(NEW)], false, false],
+		[
+			"the other computer keeps an older copy next to what its app runs",
+			[runs(NEW)],
+			[runs(NEW), olderCopy(OLD)],
+			false,
+			false,
+		],
+		[
+			"this server keeps the current image, the other computer's app runs an older one",
+			[runs(NEW)],
+			[runs(OLD), olderCopy(NEW)],
+			false,
+			true,
+		],
+	])("%s", async (_name, here, there, local, far) => {
+		const { updates: checker, asked } = two(here, there);
 		await checker.checkAll();
-		expect(checker.status(REF)).toMatchObject({ available, error: null });
+		expect(checker.status(REF)).toMatchObject({
+			available: local,
+			error: null,
+		});
+		expect(checker.status(REF, BOX)).toMatchObject({
+			available: far,
+			error: null,
+		});
+		// one question to the registry, whoever has the image
+		expect(asked).toEqual([REF]);
+	});
+
+	test("another tag of the same repository says nothing about either computer", async () => {
+		const { updates: checker } = two(
+			[runs(NEW)],
+			[runs(NOW[OTHER] as string, OTHER)],
+		);
+		await checker.checkAll();
+		expect(checker.status(REF)?.available).toBe(false);
+		expect(checker.status(OTHER, BOX)?.available).toBe(false);
+		// each is known only where it is used
+		expect(checker.status(REF, BOX)).toBeNull();
+		expect(checker.status(OTHER)).toBeNull();
+		// asked for on this server all the same (a pull, an auto-update run): only what is here counts
+		expect((await checker.check(REF)).available).toBe(false);
+	});
+
+	test("an app only there: nothing is stored for this server, and its images are not this server's", async () => {
+		const { updates: checker } = two([], [runs(OLD)]);
+		await checker.checkAll();
+		expect(checker.status(REF)).toBeNull();
+		expect(checker.status(REF, BOX)?.available).toBe(true);
 		// what is scanned for vulnerabilities and offered in Maintenance stays this server's own
 		expect(await checker.usedRefs()).not.toContain(REF);
+	});
+
+	test("an image without a digest there is said, not taken for current", async () => {
+		const { updates: checker } = two([], [runs(null)]);
+		await checker.checkAll();
+		expect(checker.status(REF, BOX)).toMatchObject({
+			available: false,
+			error: "that computer has no digest of the image",
+		});
+	});
+
+	test("after a job the stored check of the other computer is looked at again", async () => {
+		const there = [runs(OLD)];
+		const { updates: checker } = two([], there);
+		let settle = (_kind: string, _params: unknown) => {};
+		checker.watchJobs({
+			onSettled(listener) {
+				settle = (kind, params) =>
+					listener({ kind, state: "succeeded" }, params);
+				return () => {};
+			},
+		});
+		await checker.checkAll();
+		there[0] = runs(NEW);
+		settle("stack.deploy", {});
+		await checker.idle();
+		expect(checker.status(REF, BOX)?.available).toBe(false);
 	});
 });
