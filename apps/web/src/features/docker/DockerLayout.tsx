@@ -22,6 +22,7 @@ import {
 	useTunnelStatus,
 } from "@/features/docker/tunnel";
 import { type StacksStatus, useStacks } from "@/features/docker/useStacks";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { useAppHost, useWideLayout } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
 
@@ -62,8 +63,15 @@ function TunnelChip({ count, onOpen }: { count: number; onOpen: () => void }) {
 	);
 }
 
-/** "5 stacks · 12 containers · 1 restarting" (or "· 2 stopped", "· all running"): the line under the title. */
-function subtitleOf(stacks: Stack[], containerCount: number | undefined) {
+/**
+ * "5 stacks · 12 containers · 1 restarting" (or "· 2 stopped", "· all running"): the line under the title. A box that is
+ * offline is said instead: nothing is known of what it runs.
+ */
+function subtitleOf(
+	stacks: Stack[],
+	containerCount: number | undefined,
+	offline: string[],
+) {
 	const restarting = stacks.filter((s) => s.state === "crashloop").length;
 	const stopped = stacks.filter((s) => s.state === "stopped").length;
 	const lead = `${stacks.length} stack${stacks.length === 1 ? "" : "s"}${
@@ -71,11 +79,13 @@ function subtitleOf(stacks: Stack[], containerCount: number | undefined) {
 	}`;
 	const tail = restarting
 		? `${restarting} restarting`
-		: stopped
-			? `${stopped} stopped`
-			: stacks.length
-				? "all running"
-				: "";
+		: offline.length
+			? `${offline.join(", ")} offline`
+			: stopped
+				? `${stopped} stopped`
+				: stacks.length
+					? "all running"
+					: "";
 	return {
 		lead,
 		tail,
@@ -93,7 +103,7 @@ export function DockerLayout({ children }: { children: ReactNode }) {
 	const data = useStacks();
 	const features = useDockerFeatures();
 	const containers = useContainers();
-	const images = useImages();
+	const images = useImages({ everywhere: true });
 	const volumes = useVolumes();
 	const networks = useNetworks();
 	const pathname = useRouterState({ select: (s) => s.location.pathname });
@@ -111,7 +121,10 @@ export function DockerLayout({ children }: { children: ReactNode }) {
 		0,
 	);
 	const containerCount = containers.data?.length;
-	const subtitle = subtitleOf(data.stacks, containerCount);
+	const offline = useMachineBoxes()
+		.boxes.filter((box) => box.link === "offline")
+		.map((box) => box.name);
+	const subtitle = subtitleOf(data.stacks, containerCount, offline);
 
 	useScreen(
 		native

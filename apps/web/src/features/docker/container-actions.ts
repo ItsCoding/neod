@@ -2,6 +2,7 @@ import type { Container } from "@neo/shared";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 import { type ToastFn, useToast } from "@/components/ui/toast";
+import { keyOf, onItsBox } from "@/features/docker/boxes";
 import { containersKey, stackDetailKey } from "@/features/docker/queries";
 import { trpcClient } from "@/lib/trpc";
 
@@ -43,7 +44,7 @@ const subscribe = (listener: () => void) => {
 	return () => listeners.delete(listener);
 };
 
-/** The containers (by id) that have a call in flight, with the operation. */
+/** The containers (by `keyOf`: the id, and the box of one elsewhere) that have a call in flight, with the operation. */
 export function usePendingContainers(): ReadonlyMap<string, ContainerOp> {
 	return useSyncExternalStore(
 		subscribe,
@@ -60,30 +61,39 @@ const OPTIMISTIC_STATE: Partial<Record<ContainerOp, Container["state"]>> = {
 
 async function patchContainer(
 	queryClient: QueryClient,
-	id: string,
+	key: string,
 	op: ContainerOp,
 ): Promise<() => void> {
 	// A read that is already on its way would paint the old state over the patch when it lands.
 	await queryClient.cancelQueries({ queryKey: containersKey });
-	const list = queryClient.getQueryData<Container[]>(containersKey);
-	const before = list?.find((c) => c.id === id);
-	if (!list || !before) return () => {};
 	const state = OPTIMISTIC_STATE[op];
-	queryClient.setQueryData<Container[]>(
-		containersKey,
-		op === "remove"
-			? list.filter((c) => c.id !== id)
-			: state
-				? list.map((c) => (c.id === id ? { ...c, state } : c))
-				: list,
-	);
-	return () =>
-		queryClient.setQueryData<Container[]>(containersKey, (current) => {
-			if (!current) return current;
-			return current.some((c) => c.id === id)
-				? current.map((c) => (c.id === id ? before : c))
-				: [...current, before];
-		});
+	const undo: (() => void)[] = [];
+	// every cached list: this server's, and the one of every box
+	for (const [queryKey, list] of queryClient.getQueriesData<Container[]>({
+		queryKey: containersKey,
+	})) {
+		const before = list?.find((c) => keyOf(c) === key);
+		if (!list || !before) continue;
+		queryClient.setQueryData<Container[]>(
+			queryKey,
+			op === "remove"
+				? list.filter((c) => keyOf(c) !== key)
+				: state
+					? list.map((c) => (keyOf(c) === key ? { ...c, state } : c))
+					: list,
+		);
+		undo.push(() =>
+			queryClient.setQueryData<Container[]>(queryKey, (current) => {
+				if (!current) return current;
+				return current.some((c) => keyOf(c) === key)
+					? current.map((c) => (keyOf(c) === key ? before : c))
+					: [...current, before];
+			}),
+		);
+	}
+	return () => {
+		for (const back of undo) back();
+	};
 }
 
 export type ContainerRunResult = {
@@ -168,22 +178,23 @@ export function useContainerActions() {
 				silent?: boolean;
 			} = {},
 		): Promise<ContainerRunResult> => {
-			const todo = list.filter((c) => !pending.has(c.id));
-			for (const c of todo) setPending(c.id, op);
+			const todo = list.filter((c) => !pending.has(keyOf(c)));
+			for (const c of todo) setPending(keyOf(c), op);
 			const result = await runAll(
 				todo,
 				async (c) => {
-					const undo = await patchContainer(queryClient, c.id, op);
+					const undo = await patchContainer(queryClient, keyOf(c), op);
 					try {
 						await trpcClient.docker.containers.action.mutate({
 							id: c.id,
 							action: op,
+							...onItsBox(c),
 						});
 					} catch (error) {
 						undo();
 						throw error;
 					} finally {
-						setPending(c.id, null);
+						setPending(keyOf(c), null);
 					}
 				},
 				options.onProgress,

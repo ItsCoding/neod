@@ -5,10 +5,12 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { RetryButton } from "@/components/ui/retry-button";
+import { awayReason, boxName } from "@/features/docker/boxes";
 import { ContainerHero } from "@/features/docker/logs/ContainerHero";
 import { LogView } from "@/features/docker/logs/LogView";
 import { useContainers } from "@/features/docker/queries";
 import { messageOf } from "@/features/docker/useStacks";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 
 /**
  * The logs of one container, stack or not (`/docker/containers/<id>/logs`). The container comes from the list the
@@ -16,6 +18,7 @@ import { messageOf } from "@/features/docker/useStacks";
  */
 export function ContainerLogsPage({ id }: { id: string }) {
 	const containers = useContainers();
+	const boxes = useMachineBoxes();
 
 	if (containers.isError) {
 		return (
@@ -51,14 +54,21 @@ export function ContainerLogsPage({ id }: { id: string }) {
 			</Card>
 		);
 	}
+	const away = awayReason(container, boxes);
 	return (
 		<>
-			<ContainerHero container={container} />
-			<LogView
-				source={{ containers: [container.id] }}
-				containers={[container]}
-				title={container.name}
-			/>
+			<ContainerHero container={container} boxes={boxes} away={away} />
+			{away ? (
+				<Banner kind="warn">
+					Logs come back when {boxName(container, boxes)} is online.
+				</Banner>
+			) : (
+				<LogView
+					source={{ containers: [container.id] }}
+					containers={[container]}
+					title={container.name}
+				/>
+			)}
 		</>
 	);
 }

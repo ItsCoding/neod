@@ -123,6 +123,22 @@ html[data-theme="light"] {
 	gap: 10px;
 	margin-bottom: 14px;
 }
+/* on a phone the Wake button goes under the text, or the text is left with half the width */
+@media (max-width: 719.98px) {
+	.bx-away .banner {
+		flex-wrap: wrap;
+	}
+	.bx-away .banner .bt {
+		flex-basis: calc(100% - 36px);
+	}
+	.bx-away .banner > .btn {
+		margin-left: 36px;
+	}
+}
+/* room for the third line when the chip wraps under the name */
+.bx-tbl td .name-2 {
+	padding-block: 4px;
+}
 .mch-tbl tr[data-off] td,
 .bx-tbl tr[data-off] td,
 .bx-tbl .lrow.is-off {

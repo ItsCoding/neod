@@ -1,6 +1,7 @@
 import type { DockerVolume } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useState } from "react";
+import { Icon } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -13,17 +14,30 @@ import { Segmented } from "@/components/ui/segmented";
 import { Table, Tile } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
 import { useBackUpNow } from "@/features/docker/back-up-now";
+import {
+	awayReason,
+	boxName,
+	boxOf,
+	DockerBoxFilter,
+	DockerBoxNotes,
+	isApp,
+	onItsBox,
+	useBoxFilter,
+} from "@/features/docker/boxes";
 import { formatVolumeSize, formatWhen } from "@/features/docker/format";
 import { CreateVolumeDialog } from "@/features/docker/lists/CreateVolumeDialog";
 import { UsedBy } from "@/features/docker/lists/StackChip";
 import { Stat } from "@/features/docker/lists/Stat";
 import { VolumeBrowserDialog } from "@/features/docker/lists/VolumeBrowserDialog";
 import {
+	useContainers,
 	useDockerFeatures,
 	useVolumes,
 	volumesKey,
 } from "@/features/docker/queries";
 import { messageOf } from "@/features/docker/useStacks";
+import { MachineBoxChip } from "@/features/machines/MachineBox";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { useWideLayout } from "@/features/native/app-host";
 import { useHostInfo } from "@/lib/host";
 import { useOptimisticMutation } from "@/lib/mutations";
@@ -31,7 +45,10 @@ import { trpcClient } from "@/lib/trpc";
 
 type Filter = "all" | "unused" | "nobackup";
 
-const stacksOf = (v: DockerVolume) => (v.stack ? [v.stack] : []);
+/** Two boxes may each have a volume of one name. */
+const keyOf = (v: DockerVolume) => `${boxOf(v)}/${v.name}`;
+/** Whether the volume is on another box: nothing that only this server can do is offered for it. */
+const elsewhere = (v: DockerVolume) => boxOf(v) !== "local";
 
 /**
  * What "Prune unused" deletes: volumes nothing uses that do not belong to a stack. A stopped stack runs `compose down`, which keeps
@@ -49,6 +66,14 @@ function BackupCell({
 	timeZone?: string;
 	running?: boolean;
 }) {
+	// nothing on another box is backed up
+	if (elsewhere(v))
+		return (
+			<Badge sq>
+				<Icon name="archive" size="xs" />
+				Not backed up
+			</Badge>
+		);
 	if (running)
 		return (
 			<Badge kind="info" dot>
@@ -80,6 +105,14 @@ function BackupCell({
 
 export function VolumesPage() {
 	const volumes = useVolumes();
+	const boxes = useMachineBoxes();
+	const {
+		filter: boxFilter,
+		setFilter: setBoxFilter,
+		inFilter,
+	} = useBoxFilter(boxes);
+	// which compose projects of another box are apps, which only its containers tell
+	const containers = useContainers({ wanted: boxes.multi }).data ?? [];
 	const features = useDockerFeatures();
 	const wide = useWideLayout();
 	const toast = useToast();
@@ -94,71 +127,96 @@ export function VolumesPage() {
 	const [pruning, setPruning] = useState(false);
 
 	const all = volumes.data ?? [];
-	const rows = useMemo(() => {
-		const q = query.trim().toLowerCase();
-		return all.filter(
-			(v) =>
-				(!q || `${v.name} ${v.stack ?? ""}`.toLowerCase().includes(q)) &&
-				(filter === "all" ||
-					(filter === "unused" && !v.inUse) ||
-					(filter === "nobackup" && v.stack !== null && !v.backup?.enabled)),
-		);
-	}, [all, query, filter]);
+	const q = query.trim().toLowerCase();
+	const rows = all.filter(
+		(v) =>
+			inFilter(v) &&
+			(!q || `${v.name} ${v.stack ?? ""}`.toLowerCase().includes(q)) &&
+			(filter === "all" ||
+				(filter === "unused" && !v.inUse) ||
+				(filter === "nobackup" && v.stack !== null && !v.backup?.enabled)),
+	);
+	const away = (v: DockerVolume) => awayReason(v, boxes);
+	/** A volume's name, with its box when it is not on this server. */
+	const named = (v: DockerVolume) =>
+		elsewhere(v) ? `${v.name} on ${boxName(v, boxes)}` : v.name;
+	const boxChip = (v: DockerVolume) => (
+		<MachineBoxChip machine={{ box: boxOf(v) }} boxes={boxes} />
+	);
 
 	/** Deleting leaves the list at once (design rule 5); a refusal puts the row back with the server's reason. */
-	const removeVolume = useOptimisticMutation<unknown, string>({
-		mutationFn: (name) =>
-			trpcClient.docker.volumes.remove.mutate({ name, confirm: name }),
+	const removeVolume = useOptimisticMutation<unknown, DockerVolume>({
+		mutationFn: (v) =>
+			trpcClient.docker.volumes.remove.mutate({
+				name: v.name,
+				confirm: v.name,
+				...onItsBox(v),
+			}),
 		updates: [
 			{
 				queryKey: volumesKey,
-				updater: (list: DockerVolume[], name) =>
-					list.filter((v) => v.name !== name),
+				updater: (list: DockerVolume[], v) =>
+					list.filter((x) => keyOf(x) !== keyOf(v)),
 			},
 		],
-		errorTitle: (name) => `Could not delete ${name}`,
+		errorTitle: (v) => `Could not delete ${named(v)}`,
 		// The confirm dialog waits for the answer and shows a refusal inline.
 		toastOnError: false,
-		onSuccess: (_data, name) => toast(`${name} deleted`, { kind: "success" }),
+		onSuccess: (_data, v) => toast(`${named(v)} deleted`, { kind: "success" }),
 	});
 	/**
 	 * Deletes the volumes together and waits for every answer, so the dialog stays open with its progress. The rows leave the list as
 	 * the deletions succeed (not before), so a failure only ever leaves the volumes that were not deleted, and the dialog says how
 	 * many went.
 	 */
-	const prune = async (names: string[]) => {
+	const prune = async (list: DockerVolume[]) => {
 		const results = await Promise.allSettled(
-			names.map((name) =>
-				trpcClient.docker.volumes.remove.mutate({ name, confirm: name }),
+			list.map((v) =>
+				trpcClient.docker.volumes.remove.mutate({
+					name: v.name,
+					confirm: v.name,
+					...onItsBox(v),
+				}),
 			),
 		);
-		const gone = names.filter((_, i) => results[i]?.status === "fulfilled");
-		const failed = results.flatMap((r, i) =>
-			r.status === "rejected" ? [{ name: names[i], reason: r.reason }] : [],
-		);
+		const gone = list.filter((_, i) => results[i]?.status === "fulfilled");
+		const failed = results.flatMap((r, i) => {
+			const v = list[i];
+			return r.status === "rejected" && v ? [{ v, reason: r.reason }] : [];
+		});
 		if (gone.length)
-			queryClient.setQueryData<DockerVolume[]>(volumesKey, (list) =>
-				list?.filter((v) => !gone.includes(v.name)),
+			queryClient.setQueriesData<DockerVolume[]>(
+				{ queryKey: volumesKey },
+				(cached) =>
+					cached?.filter((v) => !gone.some((g) => keyOf(g) === keyOf(v))),
 			);
 		void queryClient.invalidateQueries({ queryKey: volumesKey });
 		if (failed.length)
 			throw new Error(
-				`${gone.length} of ${names.length} deleted. Could not delete ${failed.map((f) => `${f.name} (${messageOf(f.reason, "The host refused.")})`).join(", ")}.`,
+				`${gone.length} of ${list.length} deleted. Could not delete ${failed.map((f) => `${named(f.v)} (${messageOf(f.reason, "The host refused.")})`).join(", ")}.`,
 			);
+		const [only] = list;
 		toast(
-			names.length === 1
-				? `${names[0]} deleted`
-				: `${names.length} unused volumes deleted`,
+			list.length === 1 && only
+				? `${named(only)} deleted`
+				: `${list.length} unused volumes deleted`,
 			{ kind: "success" },
 		);
 	};
 	const menu = (v: DockerVolume): MenuItem[] => [
-		{
-			label: "Browse files…",
-			icon: "folder",
-			onSelect: () => setBrowsing(v.name),
-		},
-		...(features.backups && v.stack
+		elsewhere(v)
+			? {
+					label: `Browse files (not on ${boxName(v, boxes)} yet)`,
+					icon: "folder",
+					disabled: true,
+				}
+			: {
+					label: "Browse files…",
+					icon: "folder",
+					onSelect: () => setBrowsing(v.name),
+				},
+		// a backup is of this server's app of that name, never of another box's
+		...(features.backups && v.stack && !elsewhere(v)
 			? [
 					{
 						label: backup.isRunning(v.stack) ? "Backing up…" : "Back up now",
@@ -179,6 +237,32 @@ export function VolumesPage() {
 			onSelect: () => setDeleting(v),
 		},
 	];
+
+	/** The row's menu; for a box that is away a button that says why there is none. */
+	const actions = (v: DockerVolume) => {
+		const reason = away(v);
+		const label = `Actions for ${v.name}`;
+		return reason ? (
+			<Button
+				variant="ghost"
+				size="sm"
+				iconOnly
+				className="kebab"
+				icon="more-vertical"
+				aria-label={label}
+				disabledReason={reason}
+			/>
+		) : (
+			<Kebab items={menu(v)} label={label} />
+		);
+	};
+
+	const usedBy = (v: DockerVolume) =>
+		v.stack && !isApp(v, containers) ? (
+			<span className="dim">{v.stack}</span>
+		) : (
+			<UsedBy stacks={v.stack ? [v.stack] : []} />
+		);
 
 	if (volumes.isError && all.length === 0) {
 		return (
@@ -203,9 +287,26 @@ export function VolumesPage() {
 	);
 
 	const unused = all.filter((v) => !v.inUse);
-	const prunable = prunableVolumes(all);
+	const prunable = prunableVolumes(all).filter((v) => inFilter(v) && !away(v));
 	const backedUp = all.filter((v) => v.backup?.enabled);
 	const total = all.reduce((n, v) => n + (v.sizeBytes ?? 0), 0);
+	// the sizes of a box that is away are not known
+	const uncounted = [
+		...new Set(all.filter(away).map((v) => boxName(v, boxes))),
+	].join(", ");
+	const where = !boxes.multi
+		? "on this host"
+		: uncounted
+			? `, ${uncounted} not counted`
+			: boxes.boxes.length === 2
+				? "on both boxes"
+				: "on all boxes";
+	const prunableSize = prunable.reduce((n, v) => n + (v.sizeBytes ?? 0), 0);
+	// volumes are made on this server; with the filter on another box the new one would not show
+	const noCreate =
+		boxFilter === "all" || boxFilter === "local"
+			? undefined
+			: `Creating volumes on ${boxName({ box: boxFilter }, boxes)} comes in a later version.`;
 
 	return (
 		<>
@@ -213,7 +314,7 @@ export function VolumesPage() {
 				<Stat
 					k="Volumes"
 					v={all.length}
-					sub={`${formatVolumeSize(total)} on this host`}
+					sub={`${formatVolumeSize(total)}${where.startsWith(",") ? "" : " "}${where}`}
 				/>
 				{features.backups ? (
 					<Stat
@@ -226,12 +327,7 @@ export function VolumesPage() {
 					k="Unused"
 					v={unused.length}
 					sub={
-						unused.length
-							? unused
-									.slice(0, 2)
-									.map((v) => v.name)
-									.join(", ")
-							: "none"
+						unused.length ? unused.slice(0, 2).map(named).join(", ") : "none"
 					}
 					tone={unused.length ? "warn" : undefined}
 				/>
@@ -281,17 +377,31 @@ export function VolumesPage() {
 						size="sm"
 						variant="primary"
 						icon="plus"
+						disabledReason={noCreate}
 						onClick={() => setCreating(true)}
 					>
 						New volume
 					</Button>
 				</span>
 			</div>
-			<div className="mt12">
+			<DockerBoxFilter
+				boxes={boxes}
+				entries={all}
+				value={boxFilter}
+				onChange={setBoxFilter}
+			/>
+			<DockerBoxNotes
+				boxes={boxes}
+				entries={all}
+				list="volumes"
+				filter={boxFilter}
+			/>
+			<div className={boxes.multi ? "mt12 bx-tbl" : "mt12"}>
 				{wide ? (
 					<Table
 						rows={rows}
-						rowKey={(v) => v.name}
+						rowKey={keyOf}
+						rowAttrs={(v) => ({ "data-off": away(v) ? "" : undefined })}
 						empty={empty}
 						columns={[
 							{
@@ -301,7 +411,14 @@ export function VolumesPage() {
 									<div className="cell-name">
 										<Tile icon="database" />
 										<div className="name-2">
-											<b className="mono">{v.name}</b>
+											{boxes.multi ? (
+												<div className="bx-nl">
+													<b className="mono">{v.name}</b>
+													{boxChip(v)}
+												</div>
+											) : (
+												<b className="mono">{v.name}</b>
+											)}
 											<span className="mono">
 												{v.nfs
 													? `nfs · ${v.nfs.mount}/${v.nfs.subdir}`
@@ -332,7 +449,7 @@ export function VolumesPage() {
 							{
 								key: "used",
 								label: "Used by",
-								render: (v) => <UsedBy stacks={stacksOf(v)} />,
+								render: usedBy,
 							},
 							...(features.backups
 								? [
@@ -357,9 +474,7 @@ export function VolumesPage() {
 								srLabel: "Actions",
 								width: "60px",
 								align: "r" as const,
-								render: (v) => (
-									<Kebab items={menu(v)} label={`Actions for ${v.name}`} />
-								),
+								render: actions,
 							},
 						]}
 					/>
@@ -369,7 +484,10 @@ export function VolumesPage() {
 							{rows.length === 0
 								? empty
 								: rows.map((v) => (
-										<div className="lrow" key={v.name}>
+										<div
+											className={`lrow${away(v) ? " is-off" : ""}`}
+											key={keyOf(v)}
+										>
 											<Tile icon="database" />
 											<div className="name-2">
 												<b className="mono" style={{ fontSize: 13 }}>
@@ -386,8 +504,9 @@ export function VolumesPage() {
 																: " · no backup"
 														: ""}
 												</span>
+												{boxChip(v)}
 											</div>
-											<Kebab items={menu(v)} label={`Actions for ${v.name}`} />
+											{actions(v)}
 										</div>
 									))}
 						</div>
@@ -402,7 +521,8 @@ export function VolumesPage() {
 			) : null}
 			{creating ? (
 				<CreateVolumeDialog
-					existing={all.map((v) => v.name)}
+					// a name taken on another box is free here
+					existing={all.filter((v) => !elsewhere(v)).map((v) => v.name)}
 					onClose={() => setCreating(false)}
 				/>
 			) : null}
@@ -410,7 +530,7 @@ export function VolumesPage() {
 				<ConfirmDialog
 					open
 					onOpenChange={(open) => !open && setDeleting(null)}
-					title={`Delete ${deleting.name}?`}
+					title={`Delete ${named(deleting)}?`}
 					confirmLabel="Delete volume"
 					confirmText={deleting.name}
 					danger
@@ -419,7 +539,7 @@ export function VolumesPage() {
 							? `This volume belongs to the stack ${deleting.stack}, which has no running containers. Its ${formatVolumeSize(deleting.sizeBytes)} of data will be deleted for good, and the stack will start with an empty volume.`
 							: `Nothing uses this volume. Its ${formatVolumeSize(deleting.sizeBytes)} of data will be deleted for good.`
 					}
-					onConfirm={() => removeVolume.mutateAsync(deleting.name)}
+					onConfirm={() => removeVolume.mutateAsync(deleting)}
 				/>
 			) : null}
 			{pruning ? (
@@ -430,8 +550,8 @@ export function VolumesPage() {
 					confirmLabel={`Delete ${prunable.length} volume${prunable.length === 1 ? "" : "s"}`}
 					confirmText="prune"
 					danger
-					message={`${prunable.map((v) => v.name).join(", ")} ${prunable.length === 1 ? "is" : "are"} not used by any container and ${prunable.length === 1 ? "does" : "do"} not belong to a stack. Volumes of stacks are never deleted here, even when the stack is stopped. ${prunable.length === 1 ? "This volume and its data" : "These volumes and their data"} (${formatVolumeSize(prunable.reduce((n, v) => n + (v.sizeBytes ?? 0), 0))}) will be deleted for good.`}
-					onConfirm={() => prune(prunable.map((v) => v.name))}
+					message={`${prunable.map(named).join(", ")} ${prunable.length === 1 ? "is" : "are"} not used by any container and ${prunable.length === 1 ? "does" : "do"} not belong to a stack. Volumes of stacks are never deleted here, even when the stack is stopped. ${prunable.length === 1 ? "This volume and its data" : "These volumes and their data"} (${formatVolumeSize(prunableSize)}) will be deleted for good.`}
+					onConfirm={() => prune(prunable)}
 				/>
 			) : null}
 		</>

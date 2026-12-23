@@ -1,0 +1,529 @@
+import type {
+	Container,
+	DockerLeftOut,
+	DockerNetwork,
+	DockerVolume,
+	ImageInfo,
+	LogEvent,
+} from "@neo/shared";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRouter,
+	RouterProvider,
+} from "@tanstack/react-router";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { axe } from "vitest-axe";
+import { ToastProvider } from "@/components/ui/toast";
+import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
+import {
+	LOCAL,
+	SECOND,
+} from "@/features/settings/boxes/hardware/test-fixtures";
+import { mockViewport } from "@/test/media";
+import { ContainerLogsPage } from "../logs/ContainerLogsPage";
+import { container } from "../test-fixtures";
+import { ContainersPage } from "./ContainersPage";
+import { ImagesPage } from "./ImagesPage";
+import { NetworksPage } from "./NetworksPage";
+import { VolumesPage } from "./VolumesPage";
+
+/** The Docker lists while a second box exists: chip, filter, the box in every action, and the rows of a box that is away. */
+
+const mocks = vi.hoisted(() => ({
+	features: vi.fn(),
+	boxesList: vi.fn(),
+	wake: vi.fn(),
+	containers: vi.fn(),
+	action: vi.fn(),
+	images: vi.fn(),
+	imageRemove: vi.fn(),
+	imagePrune: vi.fn(),
+	imagePull: vi.fn(),
+	volumes: vi.fn(),
+	volumeRemove: vi.fn(),
+	networks: vi.fn(),
+	leftOut: vi.fn(),
+	stream: vi.fn(),
+}));
+
+vi.mock("@/lib/trpc", () => ({
+	trpcClient: {
+		features: { list: { query: mocks.features } },
+		host: { info: { query: async () => ({ timeZone: "UTC" }) } },
+		boxes: {
+			list: { query: mocks.boxesList },
+			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+			wake: { mutate: mocks.wake },
+		},
+		jobs: {
+			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+			logTail: { subscribe: () => ({ unsubscribe: () => {} }) },
+		},
+		imageProjects: { list: { query: async () => [] } },
+		docker: {
+			leftOut: { query: mocks.leftOut },
+			containers: {
+				list: { query: mocks.containers },
+				action: { mutate: mocks.action },
+			},
+			images: {
+				list: { query: mocks.images },
+				remove: { mutate: mocks.imageRemove },
+				prune: { mutate: mocks.imagePrune },
+				pull: { mutate: mocks.imagePull },
+			},
+			volumes: {
+				list: { query: mocks.volumes },
+				remove: { mutate: mocks.volumeRemove },
+			},
+			networks: { list: { query: mocks.networks } },
+			registries: { list: { query: async () => [] } },
+			logs: { stream: { subscribe: mocks.stream } },
+		},
+	},
+}));
+
+const FAR = { box: SECOND.id, offline: false, seenAt: Date.now() - 60_000 };
+
+const hex = (c: string) => c.repeat(64);
+
+const CONTAINERS: Container[] = [
+	container({ id: hex("a"), name: "web-local", project: "web" }),
+	container({ id: hex("b"), name: "web-far", ...FAR }),
+	container({ id: hex("c"), name: "old-far", state: "exited", ...FAR }),
+];
+
+function image(o: Partial<ImageInfo> & { id: string }): ImageInfo {
+	return {
+		repo: "busybox",
+		tag: "1.36",
+		digest: null,
+		sizeBytes: 4_000_000,
+		createdAt: Date.now() - 86_400_000,
+		usedBy: [],
+		containers: 0,
+		update: null,
+		...o,
+	};
+}
+// both boxes hold this very image
+const BOTH = `sha256:${hex("d")}`;
+const IMAGES: ImageInfo[] = [image({ id: BOTH }), image({ id: BOTH, ...FAR })];
+
+function volume(o: Partial<DockerVolume> & { name: string }): DockerVolume {
+	return {
+		driver: "local",
+		nfs: null,
+		stack: null,
+		mountpoint: `/var/lib/docker/volumes/${o.name}/_data`,
+		sizeBytes: 200_000_000,
+		createdAt: Date.now(),
+		inUse: false,
+		backup: null,
+		...o,
+	};
+}
+const VOLUMES: DockerVolume[] = [
+	volume({ name: "cache" }),
+	volume({ name: "cache", ...FAR }),
+	volume({ name: "web_data", stack: "web", inUse: true, ...FAR }),
+];
+
+function network(o: Partial<DockerNetwork> & { name: string }): DockerNetwork {
+	return {
+		id: o.name,
+		driver: "bridge",
+		subnet: null,
+		gateway: null,
+		internal: false,
+		stack: null,
+		containers: 0,
+		system: false,
+		neoManaged: false,
+		...o,
+	};
+}
+const NETWORKS: DockerNetwork[] = [
+	network({ name: "scratch" }),
+	network({ name: "scratch", id: "far-scratch", ...FAR }),
+];
+
+const away = <T extends { box?: string; offline?: boolean }>(list: T[]): T[] =>
+	list.map((x) => (x.box ? { ...x, offline: true } : x));
+const OFFLINE_SECOND = { ...SECOND, link: "offline" as const };
+
+function renderPage(page: ReactNode) {
+	const queryClient = new QueryClient({
+		defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+	});
+	const root = createRootRoute({
+		component: () => (
+			<ToastProvider>
+				<main>{page}</main>
+			</ToastProvider>
+		),
+	});
+	const router = createRouter({
+		routeTree: root,
+		history: createMemoryHistory({ initialEntries: ["/"] }),
+	});
+	render(
+		<QueryClientProvider client={queryClient}>
+			<ConfirmProvider>
+				<RouterProvider router={router} />
+			</ConfirmProvider>
+		</QueryClientProvider>,
+	);
+}
+
+/** The table row that names `name` on the box `boxName`. */
+const rowOf = (name: string, boxName: string) => {
+	const rows = within(screen.getByRole("table")).getAllByRole("row");
+	const found = rows.find(
+		(row) => within(row).queryByText(name) && within(row).queryByText(boxName),
+	);
+	if (!found) throw new Error(`no row of ${name} on ${boxName}`);
+	return found;
+};
+const filterTo = async (name: RegExp) =>
+	userEvent.click(
+		within(screen.getByRole("group", { name: "Filter by box" })).getByRole(
+			"button",
+			{ name },
+		),
+	);
+/** The reason a button that cannot be used carries. */
+const reasonOf = (el: HTMLElement) =>
+	document.getElementById(el.getAttribute("aria-describedby") ?? "")
+		?.textContent;
+const openMenu = async (row: HTMLElement) =>
+	userEvent.click(within(row).getByRole("button", { name: /^Actions for/ }));
+
+beforeEach(() => {
+	mockViewport(true);
+	mocks.features.mockReset().mockResolvedValue(["docker.backups", "settings"]);
+	mocks.boxesList.mockReset().mockResolvedValue([LOCAL, SECOND]);
+	mocks.wake.mockReset().mockResolvedValue({ ok: true });
+	mocks.containers.mockReset().mockResolvedValue(CONTAINERS);
+	mocks.images.mockReset().mockResolvedValue(IMAGES);
+	mocks.volumes.mockReset().mockResolvedValue(VOLUMES);
+	mocks.networks.mockReset().mockResolvedValue(NETWORKS);
+	mocks.leftOut.mockReset().mockResolvedValue([]);
+	mocks.action.mockReset().mockResolvedValue({ ok: true });
+	mocks.imageRemove.mockReset().mockResolvedValue({ ok: true });
+	mocks.imagePrune
+		.mockReset()
+		.mockResolvedValue({ removed: ["x"], reclaimedBytes: 1 });
+	mocks.imagePull.mockReset().mockResolvedValue({ jobId: "j1" });
+	mocks.volumeRemove.mockReset().mockResolvedValue({ ok: true });
+	mocks.stream.mockReset().mockReturnValue({ unsubscribe: () => {} });
+});
+
+describe("with one box", () => {
+	it("shows no chip and no filter, and asks as before", async () => {
+		mocks.boxesList.mockResolvedValue([LOCAL]);
+		mocks.containers.mockResolvedValue([CONTAINERS[0]]);
+		renderPage(<ContainersPage />);
+		expect(await screen.findByText("web-local")).toBeTruthy();
+		expect(screen.queryByRole("group", { name: "Filter by box" })).toBeNull();
+		expect(screen.queryByText("neo-host")).toBeNull();
+		expect(mocks.containers).toHaveBeenLastCalledWith({ all: true });
+		expect(mocks.leftOut).not.toHaveBeenCalled();
+		await openMenu(screen.getAllByRole("row")[1] as HTMLElement);
+		await userEvent.click(screen.getByRole("menuitem", { name: "Stop" }));
+		await waitFor(() =>
+			expect(mocks.action).toHaveBeenCalledWith({
+				id: hex("a"),
+				action: "stop",
+			}),
+		);
+	});
+});
+
+describe("containers", () => {
+	it("names the box of every row and filters by it", async () => {
+		renderPage(<ContainersPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		expect(await screen.findByText("web-far")).toBeTruthy();
+		await waitFor(() =>
+			expect(mocks.containers).toHaveBeenLastCalledWith({
+				all: true,
+				boxes: true,
+			}),
+		);
+		expect(rowOf("web-local", "neo-host")).toBeTruthy();
+		await filterTo(/^box-2/);
+		expect(screen.queryByText("web-local")).toBeNull();
+		expect(screen.getByText("web-far")).toBeTruthy();
+		await filterTo(/^neo-host/);
+		expect(screen.queryByText("web-far")).toBeNull();
+		await filterTo(/^All boxes/);
+		expect(screen.getByText("web-far")).toBeTruthy();
+		expect((await axe(document.body)).violations).toEqual([]);
+	});
+
+	it("sends the box with an action on a container of another box, alone and in bulk", async () => {
+		renderPage(<ContainersPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await screen.findByText("web-far");
+		await openMenu(rowOf("web-far", "box-2"));
+		await userEvent.click(screen.getByRole("menuitem", { name: "Stop" }));
+		await waitFor(() =>
+			expect(mocks.action).toHaveBeenCalledWith({
+				id: hex("b"),
+				action: "stop",
+				box: SECOND.id,
+			}),
+		);
+		mocks.action.mockClear();
+		await userEvent.click(
+			screen.getByRole("checkbox", { name: "Select all containers" }),
+		);
+		await userEvent.click(
+			within(screen.getByRole("toolbar")).getByRole("button", {
+				name: "Restart",
+			}),
+		);
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain("web-far (box-2)");
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Restart 3 containers" }),
+		);
+		await waitFor(() => expect(mocks.action).toHaveBeenCalledTimes(3));
+		expect(mocks.action.mock.calls.map((c) => c[0])).toEqual([
+			{ id: hex("a"), action: "restart" },
+			{ id: hex("b"), action: "restart", box: SECOND.id },
+			{ id: hex("c"), action: "restart", box: SECOND.id },
+		]);
+	});
+
+	it("shows the rows of a box that is away as offline, with no action and the age of the list", async () => {
+		mocks.boxesList.mockResolvedValue([LOCAL, OFFLINE_SECOND]);
+		mocks.containers.mockResolvedValue(away(CONTAINERS));
+		renderPage(<ContainersPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await screen.findByText("web-far");
+		const row = rowOf("web-far", "box-2");
+		expect(row.hasAttribute("data-off")).toBe(true);
+		expect(row.textContent).toContain("Offline");
+		expect(row.textContent).not.toContain("Running");
+		expect(within(row).getByRole("checkbox").hasAttribute("disabled")).toBe(
+			true,
+		);
+		const actions = within(row).getByRole("button", { name: /^Actions for/ });
+		expect(actions.getAttribute("aria-disabled")).toBe("true");
+		expect(reasonOf(actions)).toBe("box-2 is offline.");
+		expect(screen.getByText(/box-2 has been offline since/)).toBeTruthy();
+		expect(
+			screen.getByText(/Its 2 containers are shown the way they were at/),
+		).toBeTruthy();
+		expect(screen.getByText("1 running · 2 not known")).toBeTruthy();
+		await userEvent.click(screen.getByRole("button", { name: "Wake box-2" }));
+		expect(mocks.wake).toHaveBeenCalledWith({ id: SECOND.id });
+		await userEvent.click(screen.getByRole("button", { name: "Running" }));
+		expect(screen.queryByText("web-far")).toBeNull();
+	});
+
+	it("says how many rows of a box are not shown", async () => {
+		const left: DockerLeftOut[] = [
+			{ box: SECOND.id, name: "box-2", list: "containers", count: 2 },
+			{ box: SECOND.id, name: "box-2", list: "images", count: 1 },
+		];
+		mocks.leftOut.mockResolvedValue(left);
+		renderPage(<ContainersPage />);
+		expect(
+			await screen.findByText(
+				"2 containers of box-2 could not be read and are not shown.",
+			),
+		).toBeTruthy();
+		expect(screen.queryByText(/1 image of box-2/)).toBeNull();
+	});
+});
+
+describe("images", () => {
+	it("removes the image of the box whose row it was, not the same one here", async () => {
+		renderPage(<ImagesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await openMenu(rowOf("busybox", "box-2"));
+		await userEvent.click(
+			screen.getByRole("menuitem", { name: "Remove image" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain("box-2");
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Remove image" }),
+		);
+		await waitFor(() =>
+			expect(mocks.imageRemove).toHaveBeenCalledWith({
+				id: BOTH,
+				box: SECOND.id,
+			}),
+		);
+	});
+
+	it("pulls again on the box of the row, and prunes only the box the filter shows", async () => {
+		renderPage(<ImagesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await openMenu(rowOf("busybox", "box-2"));
+		await userEvent.click(screen.getByRole("menuitem", { name: "Pull again" }));
+		await userEvent.click(
+			within(await screen.findByRole("dialog")).getByRole("button", {
+				name: "Pull",
+			}),
+		);
+		await waitFor(() =>
+			expect(mocks.imagePull).toHaveBeenCalledWith(
+				expect.objectContaining({ ref: "busybox:1.36", box: SECOND.id }),
+			),
+		);
+	});
+
+	it("prunes box by box what the list shows", async () => {
+		renderPage(<ImagesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await filterTo(/^box-2/);
+		await userEvent.click(screen.getByRole("button", { name: "Prune unused" }));
+		await userEvent.click(
+			within(await screen.findByRole("dialog")).getByRole("button", {
+				name: "Prune 1 image",
+			}),
+		);
+		await waitFor(() =>
+			expect(mocks.imagePrune).toHaveBeenCalledWith({
+				all: true,
+				box: SECOND.id,
+			}),
+		);
+		expect(mocks.imagePrune).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("volumes", () => {
+	it("deletes the volume on its box, and offers nothing that only this server can do", async () => {
+		renderPage(<VolumesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await openMenu(rowOf("web_data", "box-2"));
+		expect(
+			screen
+				.getByRole("menuitem", { name: "Browse files (not on box-2 yet)" })
+				.getAttribute("aria-disabled"),
+		).toBe("true");
+		// the app of that name here must not be backed up from a row of box-2
+		expect(screen.queryByRole("menuitem", { name: "Back up now" })).toBeNull();
+		await userEvent.keyboard("{Escape}");
+		const row = rowOf("cache", "box-2");
+		expect(row.textContent).toContain("Not backed up");
+		await openMenu(row);
+		await userEvent.click(
+			screen.getByRole("menuitem", { name: "Delete volume…" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain("Delete cache on box-2?");
+		await userEvent.type(within(dialog).getByRole("textbox"), "cache");
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Delete volume" }),
+		);
+		await waitFor(() =>
+			expect(mocks.volumeRemove).toHaveBeenCalledWith({
+				name: "cache",
+				confirm: "cache",
+				box: SECOND.id,
+			}),
+		);
+		// the volume of the same name here stays in the list
+		await waitFor(() => expect(rowOf("cache", "neo-host")).toBeTruthy());
+	});
+
+	it("prunes each unused volume on its own box", async () => {
+		renderPage(<VolumesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await userEvent.click(screen.getByRole("button", { name: "Prune unused" }));
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog.textContent).toContain("cache on box-2");
+		await userEvent.type(within(dialog).getByRole("textbox"), "prune");
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Delete 2 volumes" }),
+		);
+		await waitFor(() => expect(mocks.volumeRemove).toHaveBeenCalledTimes(2));
+		expect(mocks.volumeRemove.mock.calls.map((c) => c[0])).toEqual([
+			{ name: "cache", confirm: "cache" },
+			{ name: "cache", confirm: "cache", box: SECOND.id },
+		]);
+	});
+
+	it("creates volumes here only", async () => {
+		renderPage(<VolumesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await filterTo(/^box-2/);
+		expect(reasonOf(screen.getByRole("button", { name: "New volume" }))).toBe(
+			"Creating volumes on box-2 comes in a later version.",
+		);
+	});
+});
+
+describe("networks", () => {
+	it("cannot delete a network of another box", async () => {
+		renderPage(<NetworksPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await openMenu(rowOf("scratch", "box-2"));
+		expect(
+			screen
+				.getByRole("menuitem", { name: "Delete network (not on box-2 yet)" })
+				.getAttribute("aria-disabled"),
+		).toBe("true");
+		await userEvent.keyboard("{Escape}");
+		await openMenu(rowOf("scratch", "neo-host"));
+		expect(
+			screen
+				.getByRole("menuitem", { name: "Delete network…" })
+				.getAttribute("aria-disabled"),
+		).toBeNull();
+	});
+});
+
+describe("the logs of a container on another box", () => {
+	it("waits for the box while it is away, without asking for the log", async () => {
+		mocks.boxesList.mockResolvedValue([LOCAL, OFFLINE_SECOND]);
+		mocks.containers.mockResolvedValue(away(CONTAINERS));
+		renderPage(<ContainerLogsPage id={hex("b")} />);
+		expect(
+			await screen.findByText("Logs come back when box-2 is online."),
+		).toBeTruthy();
+		expect(mocks.stream).not.toHaveBeenCalled();
+		// the last seen load and uptime are not the ones of now
+		for (const label of ["CPU · Memory", "Uptime · Restarts"])
+			expect(screen.getByText(label).parentElement?.textContent).toMatch(
+				new RegExp(`^${label}-( · 0)?$`),
+			);
+		for (const name of ["Open shell", "Restart", "Stop"])
+			expect(reasonOf(screen.getByRole("button", { name }))).toBe(
+				"box-2 is offline.",
+			);
+	});
+
+	it("says why a log is missing instead of showing an empty one", async () => {
+		mocks.stream.mockImplementation(
+			(_input: unknown, o: { onData: (event: LogEvent) => void }) => {
+				queueMicrotask(() =>
+					o.onData({
+						kind: "snapshot",
+						lines: [],
+						problems: ["box-2 did not answer in time"],
+					}),
+				);
+				return { unsubscribe: () => {} };
+			},
+		);
+		renderPage(<ContainerLogsPage id={hex("b")} />);
+		expect(
+			await screen.findByText("box-2 did not answer in time"),
+		).toBeTruthy();
+		expect(screen.queryByText("No lines match")).toBeNull();
+		expect(await screen.findByText("box-2")).toBeTruthy();
+	});
+});

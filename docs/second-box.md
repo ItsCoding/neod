@@ -183,8 +183,13 @@ The Assistant (and Claude Code over MCP) lists the containers, images, volumes a
 one is on. It can read a container's log, start, stop and restart a container, run a command in one, pull and prune images and
 delete volumes on the second box. To change something or run something there, it has to name the box, also when only that box has
 the name, and the approval you are asked for shows the box. A shell in a container of the second box opens from the Terminal
-app, also while the box's own terminal is switched off. It needs the access level of the host's terminal. The Docker pages of
-the panel still show the first box only.
+app, also while the box's own terminal is switched off. It needs the access level of the host's terminal.
+
+In the Docker app the **Containers**, **Images**, **Volumes** and **Networks** pages show both boxes: each row says which box
+it is on, and a filter above the list shows one box alone. Logs, shells, start, stop and removing work from there as on the
+first box. These stay with the first box: looking into a volume, creating volumes and networks, removing a network and the
+check for newer images on the Images page. The pages show the second box only where the network you are on may open
+Settings.
 
 Logs and shells that are open on the second box take memory there for as long as they are open, so at most 8 of them can be open
 at once, logs and shells together. The next one is refused: close a log view or a terminal shell and try again. A log stays open

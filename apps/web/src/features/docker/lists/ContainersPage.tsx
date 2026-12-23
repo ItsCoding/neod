@@ -1,5 +1,5 @@
 import type { Container } from "@neo/shared";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { useGo } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -12,6 +12,15 @@ import { Segmented } from "@/components/ui/segmented";
 import { Status } from "@/components/ui/status-dot";
 import { MiniBar, Table } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
+import {
+	awayReason,
+	boxName,
+	boxOf,
+	DockerBoxFilter,
+	DockerBoxNotes,
+	keyOf,
+	useBoxFilter,
+} from "@/features/docker/boxes";
 import {
 	CONTAINER_PENDING_TEXT,
 	type ContainerOp,
@@ -29,6 +38,8 @@ import { Stat } from "@/features/docker/lists/Stat";
 import { canOpenShell, useOpenShell } from "@/features/docker/open-shell";
 import { useContainers } from "@/features/docker/queries";
 import { messageOf } from "@/features/docker/useStacks";
+import { MachineBoxChip } from "@/features/machines/MachineBox";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { useWideLayout } from "@/features/native/app-host";
 
 type Filter = "all" | "running" | "stopped" | "problem";
@@ -48,10 +59,17 @@ const OP_WORDS: Record<Op, { verb: string; doing: string; done: string }> = {
 
 const plural = (n: number) => `${n} container${n === 1 ? "" : "s"}`;
 
-const matches = (c: Container, filter: Filter, query: string) => {
+/** `away`: nothing is known of the container now, so it is only under "All". */
+const matches = (
+	c: Container,
+	filter: Filter,
+	query: string,
+	away: boolean,
+) => {
 	const q = query.trim().toLowerCase();
 	if (q && !`${c.name} ${c.image} ${c.stack ?? ""}`.toLowerCase().includes(q))
 		return false;
+	if (away && filter !== "all") return false;
 	if (filter === "running") return c.state === "running";
 	if (filter === "stopped")
 		return c.state === "exited" || c.state === "created";
@@ -80,33 +98,53 @@ export function ContainersPage() {
 		total: number;
 	} | null>(null);
 
+	const boxes = useMachineBoxes();
+	const {
+		filter: boxFilter,
+		setFilter: setBoxFilter,
+		inFilter,
+	} = useBoxFilter(boxes);
+
 	const all = containers.data ?? [];
-	const rows = useMemo(
-		() => all.filter((c) => matches(c, filter, query)),
-		[all, filter, query],
+	/** Why a container cannot be used now (its box is away). */
+	const away = (c: Container) => awayReason(c, boxes);
+	const rows = all.filter(
+		(c) => inFilter(c) && matches(c, filter, query, Boolean(away(c))),
 	);
-	const chosen = selected.filter((id) => all.some((c) => c.id === id));
-	const toggle = (id: string, on: boolean) =>
-		setSelected(on ? [...chosen, id] : chosen.filter((x) => x !== id));
-	const allOn = rows.length > 0 && rows.every((c) => chosen.includes(c.id));
+	// a selection is by box and id, and only of what can be used in the box that is shown
+	const picked = all.filter(
+		(c) => selected.includes(keyOf(c)) && inFilter(c) && !away(c),
+	);
+	const chosen = picked.map(keyOf);
+	const toggle = (key: string, on: boolean) =>
+		setSelected(on ? [...chosen, key] : chosen.filter((x) => x !== key));
+	const usable = rows.filter((c) => !away(c));
+	const allOn =
+		usable.length > 0 && usable.every((c) => chosen.includes(keyOf(c)));
+	/** A container's name, with its box when it is not on this server. */
+	const named = (c: Container) =>
+		boxOf(c) === "local" ? c.name : `${c.name} (${boxName(c, boxes)})`;
+	const boxChip = (c: Container) => (
+		<MachineBoxChip machine={{ box: boxOf(c) }} boxes={boxes} />
+	);
 
 	/**
 	 * The bulk run (design rules 2 and 6): the dialog stays open while it runs, says how far it is, and keeps the containers that
 	 * failed selected. A failure ends in the dialog's inline error; the dialog closes only when every container was done.
 	 */
 	const bulk = async (op: Op) => {
-		const list = all.filter((c) => chosen.includes(c.id));
+		const list = picked;
 		setProgress({ finished: 0, total: list.length });
 		try {
 			const result = await run(list, op, {
 				silent: true,
 				onProgress: (finished, total) => setProgress({ finished, total }),
 			});
-			setSelected(result.failed.map((f) => f.container.id));
-			if (result.failed.length > 0) {
-				const first = result.failed[0];
+			setSelected(result.failed.map((f) => keyOf(f.container)));
+			const first = result.failed[0];
+			if (first) {
 				throw new Error(
-					`${result.failed.length} of ${list.length} could not be ${OP_WORDS[op].done}. ${first?.container.name}: ${messageOf(first?.error)}`,
+					`${result.failed.length} of ${list.length} could not be ${OP_WORDS[op].done}. ${named(first.container)}: ${messageOf(first.error)}`,
 				);
 			}
 			toast(`${plural(list.length)} ${OP_WORDS[op].done}`, {
@@ -142,20 +180,20 @@ export function ContainersPage() {
 		{
 			label: "Restart",
 			icon: "restart",
-			disabled: pending.has(c.id),
+			disabled: pending.has(keyOf(c)),
 			onSelect: () => void run([c], "restart"),
 		},
 		isUp(c)
 			? {
 					label: "Stop",
 					icon: "stop",
-					disabled: pending.has(c.id),
+					disabled: pending.has(keyOf(c)),
 					onSelect: () => void run([c], "stop"),
 				}
 			: {
 					label: "Start",
 					icon: "play",
-					disabled: pending.has(c.id),
+					disabled: pending.has(keyOf(c)),
 					onSelect: () => void run([c], "start"),
 				},
 		{ divider: true },
@@ -163,14 +201,34 @@ export function ContainersPage() {
 			label: isRemovable(c) ? "Remove container…" : "Stop it to remove it",
 			icon: "trash",
 			danger: isRemovable(c),
-			disabled: !isRemovable(c) || pending.has(c.id),
+			disabled: !isRemovable(c) || pending.has(keyOf(c)),
 			onSelect: () => setRemoving(c),
 		},
 	];
 
+	/** The row's menu; for a box that is away a button that says why there is none. */
+	const actions = (c: Container) => {
+		const reason = away(c);
+		const label = `Actions for ${c.name}`;
+		return reason ? (
+			<Button
+				variant="ghost"
+				size="sm"
+				iconOnly
+				className="kebab"
+				icon="more-vertical"
+				aria-label={label}
+				disabledReason={reason}
+			/>
+		) : (
+			<Kebab items={menu(c)} label={label} />
+		);
+	};
+
 	/** The state cell: the pending word ("Restarting…") while a call runs for the row, else the container's state. */
 	const stateOf = (c: Container) => {
-		const op = pending.get(c.id);
+		if (away(c)) return <Status kind="neutral">Offline</Status>;
+		const op = pending.get(keyOf(c));
 		if (op) return <Status kind="info">{CONTAINER_PENDING_TEXT[op]}</Status>;
 		const b = containerBadge(c);
 		return <Status kind={b.kind}>{b.label}</Status>;
@@ -200,6 +258,7 @@ export function ContainersPage() {
 				<Button
 					onClick={() => {
 						setFilter("all");
+						setBoxFilter("all");
 						setQuery("");
 					}}
 				>
@@ -209,17 +268,35 @@ export function ContainersPage() {
 		/>
 	);
 
-	const running = all.filter((c) => c.state === "running").length;
-	const problems = all.filter(isProblem).length;
-	const stopped = all.filter(
+	// nothing of a box that is away counts as running, stopped or in trouble
+	const known = all.filter((c) => !away(c));
+	const unknown = all.filter((c) => away(c));
+	const running = known.filter((c) => c.state === "running").length;
+	const problems = known.filter(isProblem).length;
+	const stopped = known.filter(
 		(c) => c.state === "exited" || c.state === "created",
 	).length;
+	const awayNames = [...new Set(unknown.map((c) => boxName(c, boxes)))].join(
+		", ",
+	);
 
 	return (
 		<>
 			<div className="dkr-stats">
-				<Stat k="Containers" v={all.length} sub={`${running} running`} />
-				<Stat k="Stopped" v={stopped} sub="not running now" />
+				<Stat
+					k="Containers"
+					v={all.length}
+					sub={
+						unknown.length
+							? `${running} running · ${unknown.length} not known`
+							: `${running} running`
+					}
+				/>
+				<Stat
+					k="Stopped"
+					v={stopped}
+					sub={unknown.length ? `${awayNames} not counted` : "not running now"}
+				/>
 				<Stat
 					k="Problems"
 					v={problems}
@@ -250,6 +327,18 @@ export function ContainersPage() {
 					]}
 				/>
 			</div>
+			<DockerBoxFilter
+				boxes={boxes}
+				entries={all}
+				value={boxFilter}
+				onChange={setBoxFilter}
+			/>
+			<DockerBoxNotes
+				boxes={boxes}
+				entries={all}
+				list="containers"
+				filter={boxFilter}
+			/>
 			{chosen.length ? (
 				<div className="dkr-bulkwrap">
 					<div className="dkr-bulk" role="toolbar" aria-label="Bulk actions">
@@ -274,14 +363,17 @@ export function ContainersPage() {
 					</div>
 				</div>
 			) : null}
-			<div className="mt12">
+			<div className={boxes.multi ? "mt12 bx-tbl" : "mt12"}>
 				{wide ? (
 					<Table
 						rows={rows}
-						rowKey={(c) => c.id}
+						rowKey={keyOf}
 						rowHref={(c) => (c.stack ? stackHref(c.stack) : undefined)}
 						onNavigate={go}
-						rowAttrs={(c) => ({ "data-bad": c.state === "restarting" })}
+						rowAttrs={(c) => ({
+							"data-bad": c.state === "restarting" && !away(c),
+							"data-off": away(c) ? "" : undefined,
+						})}
 						empty={empty}
 						columns={[
 							{
@@ -295,9 +387,7 @@ export function ContainersPage() {
 											aria-label="Select all containers"
 											checked={allOn}
 											onChange={(e) =>
-												setSelected(
-													e.target.checked ? rows.map((c) => c.id) : [],
-												)
+												setSelected(e.target.checked ? usable.map(keyOf) : [])
 											}
 										/>
 										<span />
@@ -308,8 +398,9 @@ export function ContainersPage() {
 										<input
 											type="checkbox"
 											aria-label={`Select ${c.name}`}
-											checked={chosen.includes(c.id)}
-											onChange={(e) => toggle(c.id, e.target.checked)}
+											checked={chosen.includes(keyOf(c))}
+											disabled={Boolean(away(c))}
+											onChange={(e) => toggle(keyOf(c), e.target.checked)}
 										/>
 										<span />
 									</label>
@@ -320,7 +411,14 @@ export function ContainersPage() {
 								label: "Container",
 								render: (c) => (
 									<div className="name-2">
-										<b className="mono">{c.name}</b>
+										{boxes.multi ? (
+											<div className="bx-nl">
+												<b className="mono">{c.name}</b>
+												{boxChip(c)}
+											</div>
+										) : (
+											<b className="mono">{c.name}</b>
+										)}
 										<span className="mono">{c.image}</span>
 									</div>
 								),
@@ -364,7 +462,7 @@ export function ContainersPage() {
 								label: "CPU",
 								width: "92px",
 								render: (c) =>
-									c.cpuPercent === null ? (
+									c.cpuPercent === null || away(c) ? (
 										<span className="dim mono">—</span>
 									) : (
 										<MiniBar
@@ -378,7 +476,7 @@ export function ContainersPage() {
 								label: "Memory",
 								width: "92px",
 								render: (c) =>
-									c.memoryBytes === null ? (
+									c.memoryBytes === null || away(c) ? (
 										<span className="dim mono">—</span>
 									) : (
 										<span className="mono">{formatSize(c.memoryBytes)}</span>
@@ -389,9 +487,7 @@ export function ContainersPage() {
 								srLabel: "Actions",
 								width: "60px",
 								align: "r",
-								render: (c) => (
-									<Kebab items={menu(c)} label={`Actions for ${c.name}`} />
-								),
+								render: actions,
 							},
 						]}
 					/>
@@ -402,13 +498,17 @@ export function ContainersPage() {
 								? empty
 								: rows.map((c) => {
 										return (
-											<div key={c.id} className="lrow dkr-crow">
+											<div
+												key={keyOf(c)}
+												className={`lrow dkr-crow${away(c) ? " is-off" : ""}`}
+											>
 												<label className="cb dkr-cb">
 													<input
 														type="checkbox"
 														aria-label={`Select ${c.name}`}
-														checked={chosen.includes(c.id)}
-														onChange={(e) => toggle(c.id, e.target.checked)}
+														checked={chosen.includes(keyOf(c))}
+														disabled={Boolean(away(c))}
+														onChange={(e) => toggle(keyOf(c), e.target.checked)}
 													/>
 													<span />
 												</label>
@@ -417,12 +517,10 @@ export function ContainersPage() {
 													<span>
 														{c.stack ?? c.project ?? "no stack"} · {c.image}
 													</span>
+													{boxChip(c)}
 												</div>
 												<div className="lrow-trail">{stateOf(c)}</div>
-												<Kebab
-													items={menu(c)}
-													label={`Actions for ${c.name}`}
-												/>
+												{actions(c)}
 											</div>
 										);
 									})}
@@ -444,10 +542,7 @@ export function ContainersPage() {
 								{progress.total}…
 							</span>
 						) : (
-							all
-								.filter((c) => chosen.includes(c.id))
-								.map((c) => c.name)
-								.join(", ")
+							picked.map(named).join(", ")
 						)
 					}
 					onConfirm={() => bulk(confirm)}
@@ -462,8 +557,8 @@ export function ContainersPage() {
 					danger
 					message={
 						removing.stack
-							? `${removing.name} will be removed. It belongs to the ${removing.stack} stack, so the next deploy of that stack creates it again.`
-							: `${removing.name} will be removed from the host. Its volumes stay.`
+							? `${named(removing)} will be removed. It belongs to the ${removing.stack} stack, so the next deploy of that stack creates it again.`
+							: `${removing.name} will be removed from ${boxOf(removing) === "local" ? "the host" : boxName(removing, boxes)}. Its volumes stay.`
 					}
 					onConfirm={async () => {
 						const target = removing;

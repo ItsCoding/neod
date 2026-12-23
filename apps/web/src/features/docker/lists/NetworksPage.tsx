@@ -1,5 +1,5 @@
 import type { DockerNetwork } from "@neo/shared";
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -11,12 +11,28 @@ import { RetryButton } from "@/components/ui/retry-button";
 import { Segmented } from "@/components/ui/segmented";
 import { Table, Tile } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
+import {
+	awayReason,
+	boxName,
+	boxOf,
+	DockerBoxFilter,
+	DockerBoxNotes,
+	isApp,
+	keyOf,
+	useBoxFilter,
+} from "@/features/docker/boxes";
 import { CreateNetworkDialog } from "@/features/docker/lists/CreateNetworkDialog";
 import { InspectNetworkDialog } from "@/features/docker/lists/InspectNetworkDialog";
 import { StackChip } from "@/features/docker/lists/StackChip";
 import { Stat } from "@/features/docker/lists/Stat";
-import { networksKey, useNetworks } from "@/features/docker/queries";
+import {
+	networksKey,
+	useContainers,
+	useNetworks,
+} from "@/features/docker/queries";
 import { messageOf } from "@/features/docker/useStacks";
+import { MachineBoxChip } from "@/features/machines/MachineBox";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { useWideLayout } from "@/features/native/app-host";
 import { useOptimisticMutation } from "@/lib/mutations";
 import { trpcClient } from "@/lib/trpc";
@@ -68,21 +84,48 @@ export function NetworksPage() {
 	const [creating, setCreating] = useState(false);
 	const [inspecting, setInspecting] = useState<DockerNetwork | null>(null);
 	const [deleting, setDeleting] = useState<DockerNetwork | null>(null);
+	const boxes = useMachineBoxes();
+	const {
+		filter: boxFilter,
+		setFilter: setBoxFilter,
+		inFilter,
+	} = useBoxFilter(boxes);
+	// which compose projects of another box are apps, which only its containers tell
+	const containers = useContainers({ wanted: boxes.multi }).data ?? [];
 
 	const all = networks.data ?? [];
-	const rows = useMemo(() => {
-		const q = query.trim().toLowerCase();
-		return all.filter(
-			(n) =>
-				(!q ||
-					`${n.name} ${n.stack ?? ""} ${n.subnet ?? ""}`
-						.toLowerCase()
-						.includes(q)) &&
-				(filter === "all" ||
-					(filter === "unused" && n.containers === 0) ||
-					(filter === "yours" && !n.system)),
+	const q = query.trim().toLowerCase();
+	const rows = all.filter(
+		(n) =>
+			inFilter(n) &&
+			(!q ||
+				`${n.name} ${n.stack ?? ""} ${n.subnet ?? ""}`
+					.toLowerCase()
+					.includes(q)) &&
+			(filter === "all" ||
+				(filter === "unused" && n.containers === 0) ||
+				(filter === "yours" && !n.system)),
+	);
+	const away = (n: DockerNetwork) => awayReason(n, boxes);
+	/** A network's name, with its box when it is not on this server. */
+	const named = (n: DockerNetwork) =>
+		boxOf(n) === "local" ? n.name : `${n.name} on ${boxName(n, boxes)}`;
+	const boxChip = (n: DockerNetwork) => (
+		<MachineBoxChip machine={{ box: boxOf(n) }} boxes={boxes} />
+	);
+	const stackCell = (n: DockerNetwork) =>
+		!n.stack ? (
+			<span className="dim">—</span>
+		) : isApp(n, containers) ? (
+			<StackChip name={n.stack} />
+		) : (
+			<span className="dim">{n.stack}</span>
 		);
-	}, [all, query, filter]);
+	// networks are made on this server; with the filter on another box the new one would not show
+	const noCreate =
+		boxFilter === "all" || boxFilter === "local"
+			? undefined
+			: `Creating networks on ${boxName({ box: boxFilter }, boxes)} comes in a later version.`;
 
 	/** The row leaves the list at once (design rule 5); a refusal puts it back with the server's reason. */
 	const removeNetwork = useOptimisticMutation<unknown, DockerNetwork>({
@@ -92,7 +135,7 @@ export function NetworksPage() {
 			{
 				queryKey: networksKey,
 				updater: (list: DockerNetwork[], n) =>
-					list.filter((x) => x.id !== n.id),
+					list.filter((x) => keyOf(x) !== keyOf(n)),
 			},
 		],
 		errorTitle: (n) => `Could not delete ${n.name}`,
@@ -107,17 +150,42 @@ export function NetworksPage() {
 			? []
 			: [
 					{ divider: true as const },
-					{
-						label: n.containers
-							? `In use by ${n.containers} container${n.containers === 1 ? "" : "s"}`
-							: "Delete network…",
-						icon: "trash" as const,
-						danger: n.containers === 0,
-						disabled: n.containers > 0,
-						onSelect: () => setDeleting(n),
-					},
+					// a network of another box cannot be removed from here yet
+					boxOf(n) !== "local"
+						? {
+								label: `Delete network (not on ${boxName(n, boxes)} yet)`,
+								icon: "trash" as const,
+								disabled: true,
+							}
+						: {
+								label: n.containers
+									? `In use by ${n.containers} container${n.containers === 1 ? "" : "s"}`
+									: "Delete network…",
+								icon: "trash" as const,
+								danger: n.containers === 0,
+								disabled: n.containers > 0,
+								onSelect: () => setDeleting(n),
+							},
 				]),
 	];
+	/** The row's menu; for a box that is away a button that says why there is none. */
+	const actions = (n: DockerNetwork) => {
+		const reason = away(n);
+		const label = `Actions for ${n.name}`;
+		return reason ? (
+			<Button
+				variant="ghost"
+				size="sm"
+				iconOnly
+				className="kebab"
+				icon="more-vertical"
+				aria-label={label}
+				disabledReason={reason}
+			/>
+		) : (
+			<Kebab items={menu(n)} label={label} />
+		);
+	};
 
 	if (networks.isError && all.length === 0) {
 		return (
@@ -155,12 +223,7 @@ export function NetworksPage() {
 					k="Unused"
 					v={unused.length}
 					sub={
-						unused.length
-							? unused
-									.slice(0, 2)
-									.map((n) => n.name)
-									.join(", ")
-							: "none"
+						unused.length ? unused.slice(0, 2).map(named).join(", ") : "none"
 					}
 					tone={unused.length ? "warn" : undefined}
 				/>
@@ -191,17 +254,31 @@ export function NetworksPage() {
 						size="sm"
 						variant="primary"
 						icon="plus"
+						disabledReason={noCreate}
 						onClick={() => setCreating(true)}
 					>
 						New network
 					</Button>
 				</span>
 			</div>
-			<div className="mt12">
+			<DockerBoxFilter
+				boxes={boxes}
+				entries={all}
+				value={boxFilter}
+				onChange={setBoxFilter}
+			/>
+			<DockerBoxNotes
+				boxes={boxes}
+				entries={all}
+				list="networks"
+				filter={boxFilter}
+			/>
+			<div className={boxes.multi ? "mt12 bx-tbl" : "mt12"}>
 				{wide ? (
 					<Table
 						rows={rows}
-						rowKey={(n) => n.id}
+						rowKey={keyOf}
+						rowAttrs={(n) => ({ "data-off": away(n) ? "" : undefined })}
 						empty={empty}
 						columns={[
 							{
@@ -211,7 +288,14 @@ export function NetworksPage() {
 									<div className="cell-name">
 										<Tile icon="network" />
 										<div className="name-2">
-											<b className="mono">{n.name}</b>
+											{boxes.multi ? (
+												<div className="bx-nl">
+													<b className="mono">{n.name}</b>
+													{boxChip(n)}
+												</div>
+											) : (
+												<b className="mono">{n.name}</b>
+											)}
 											<span>{originOf(n)}</span>
 										</div>
 										<Tags n={n} />
@@ -232,12 +316,7 @@ export function NetworksPage() {
 							{
 								key: "stack",
 								label: "Stack",
-								render: (n) =>
-									n.stack ? (
-										<StackChip name={n.stack} />
-									) : (
-										<span className="dim">—</span>
-									),
+								render: stackCell,
 							},
 							{
 								key: "containers",
@@ -250,9 +329,7 @@ export function NetworksPage() {
 								srLabel: "Actions",
 								width: "60px",
 								align: "r",
-								render: (n) => (
-									<Kebab items={menu(n)} label={`Actions for ${n.name}`} />
-								),
+								render: actions,
 							},
 						]}
 					/>
@@ -262,7 +339,10 @@ export function NetworksPage() {
 							{rows.length === 0
 								? empty
 								: rows.map((n) => (
-										<div className="lrow" key={n.id}>
+										<div
+											className={`lrow${away(n) ? " is-off" : ""}`}
+											key={keyOf(n)}
+										>
 											<Tile icon="network" />
 											<div className="name-2">
 												<b className="mono" style={{ fontSize: 13 }}>
@@ -272,9 +352,10 @@ export function NetworksPage() {
 													{n.subnet ?? n.driver} · {n.containers} container
 													{n.containers === 1 ? "" : "s"}
 												</span>
+												{boxChip(n)}
 											</div>
 											<Tags n={n} />
-											<Kebab items={menu(n)} label={`Actions for ${n.name}`} />
+											{actions(n)}
 										</div>
 									))}
 						</div>
@@ -283,13 +364,19 @@ export function NetworksPage() {
 			</div>
 			{creating ? (
 				<CreateNetworkDialog
-					existing={all.map((n) => n.name)}
+					// a name taken on another box is free here
+					existing={all.filter((n) => boxOf(n) === "local").map((n) => n.name)}
 					onClose={() => setCreating(false)}
 				/>
 			) : null}
 			{inspecting ? (
 				<InspectNetworkDialog
 					network={inspecting}
+					on={
+						boxOf(inspecting) === "local"
+							? undefined
+							: boxName(inspecting, boxes)
+					}
 					onClose={() => setInspecting(null)}
 				/>
 			) : null}

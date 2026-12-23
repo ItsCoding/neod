@@ -6,9 +6,12 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Radio } from "@/components/ui/fields";
 import { Tile } from "@/components/ui/table";
+import { boxName, boxOf, keyOf, onItsBox } from "@/features/docker/boxes";
 import { formatSize } from "@/features/docker/format";
 import { imagesKey } from "@/features/docker/queries";
 import { messageOf } from "@/features/docker/useStacks";
+import { MachineBoxChip } from "@/features/machines/MachineBox";
+import type { MachineBoxes } from "@/features/machines/useMachineBoxes";
 import { trpcClient } from "@/lib/trpc";
 
 const nameOf = (i: ImageInfo) =>
@@ -17,9 +20,12 @@ const nameOf = (i: ImageInfo) =>
 /** Prune: images nobody references (`dangling`: no name at all) or every image no container uses. */
 export function PruneDialog({
 	images,
+	boxes,
 	onClose,
 }: {
+	/** What the list shows and can be pruned now: each box of them is pruned by its own call. */
 	images: ImageInfo[];
+	boxes?: MachineBoxes;
 	onClose: () => void;
 }) {
 	const queryClient = useQueryClient();
@@ -40,12 +46,26 @@ export function PruneDialog({
 	const run = async () => {
 		setBusy(true);
 		setError(undefined);
+		const total = { reclaimedBytes: 0, removed: [] as string[] };
+		/** The other box the call in flight is about. */
+		let at = "";
 		try {
-			setResult(await trpcClient.docker.images.prune.mutate({ all }));
-			void queryClient.invalidateQueries({ queryKey: imagesKey });
+			// a prune is an act of one Docker: one call for each box the list has images of
+			const onePerBox = new Map(list.map((i) => [boxOf(i), i]));
+			for (const [box, image] of onePerBox) {
+				at = boxes && box !== "local" ? `${boxName(image, boxes)}: ` : "";
+				const pruned = await trpcClient.docker.images.prune.mutate({
+					all,
+					...onItsBox(image),
+				});
+				total.reclaimedBytes += pruned.reclaimedBytes;
+				total.removed.push(...pruned.removed);
+			}
+			setResult(total);
 		} catch (cause) {
-			setError(messageOf(cause, "The prune failed."));
+			setError(`${at}${messageOf(cause, "The prune failed.")}`);
 		} finally {
+			void queryClient.invalidateQueries({ queryKey: imagesKey });
 			setBusy(false);
 		}
 	};
@@ -109,13 +129,19 @@ export function PruneDialog({
 						<div className="card tbl-card">
 							<div className="list dkr-prunelist">
 								{list.map((i) => (
-									<div className="lrow" key={i.id}>
+									<div className="lrow" key={`${keyOf(i)} ${nameOf(i)}`}>
 										<Tile icon="package" />
 										<div className="name-2">
 											<b className="mono" style={{ fontSize: 12.5 }}>
 												{nameOf(i)}
 											</b>
 										</div>
+										{boxes ? (
+											<MachineBoxChip
+												machine={{ box: boxOf(i) }}
+												boxes={boxes}
+											/>
+										) : null}
 										<span className="mono dim">{formatSize(i.sizeBytes)}</span>
 									</div>
 								))}
