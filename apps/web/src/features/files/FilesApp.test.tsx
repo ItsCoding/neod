@@ -432,7 +432,9 @@ describe("Files in a desktop window, split in two panes", () => {
 		expect(screen.getByRole("menuitem", { name: "Select items" })).toBeTruthy();
 		// the tree and the places are in the window's sidebar
 		expect(screen.queryByRole("menuitem", { name: "Folder tree" })).toBeNull();
-		expect(screen.queryByRole("menuitem", { name: "Shares" })).toBeNull();
+		expect(
+			screen.queryByRole("menuitemcheckbox", { name: "Shares" }),
+		).toBeNull();
 	});
 
 	it("panes of 560 px and more have the whole bar", async () => {

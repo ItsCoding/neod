@@ -94,6 +94,9 @@ export function FilesToolbar({
 	const folderPicker = useRef<HTMLInputElement>(null);
 	const narrow = layout.toolbar === "narrow";
 	const uploadBlocked = !current || failed || readOnly;
+	// Select mode has no button of its own in the narrow bar: More wears its pressed look, so a tap on a folder that ticks it
+	// is not a surprise.
+	const selecting = selectMode && folderActions;
 	const switchable = root === undefined && places.length > 1;
 
 	// What an item of More does once the menu is gone: the menu gives the focus back to its button, which would take it out
@@ -112,8 +115,10 @@ export function FilesToolbar({
 		focused.current = event.target;
 	};
 	const onBlur = (event: FocusEvent) => {
-		// without a `relatedTarget` the element may just be going away
-		if (event.relatedTarget) focused.current = null;
+		// Without a `relatedTarget` the element may just be going away: only one that is gone keeps its place here. (React
+		// sends no events for what it removes itself, and a click on empty space leaves the element where it is.)
+		if (event.relatedTarget || (event.target as Element).isConnected)
+			focused.current = null;
 	};
 	useEffect(() => {
 		afterMenu.current = null;
@@ -133,6 +138,8 @@ export function FilesToolbar({
 					{ heading: "Places" },
 					...places.map((place) => ({
 						label: place.label,
+						// which one is open is said, as the Place select of the wide bar says it
+						toggle: true,
 						checked: place.id === placeOf(current, places)?.id,
 						disabled: !place.available,
 						onSelect: () => onOpen(place.path),
@@ -406,8 +413,11 @@ export function FilesToolbar({
 					trigger={
 						<Button
 							size="sm"
+							variant={selecting ? "primary" : undefined}
 							icon="more-horizontal"
-							aria-label="More actions"
+							aria-label={
+								selecting ? "More actions, selecting items" : "More actions"
+							}
 							ref={moreButton}
 						>
 							More

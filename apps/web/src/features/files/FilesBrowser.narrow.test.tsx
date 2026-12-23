@@ -192,8 +192,47 @@ describe("the narrow toolbar", () => {
 			"Shares",
 			"Stacks",
 		]);
-		await user.click(screen.getByRole("menuitem", { name: "Shares" }));
+		await user.click(screen.getByRole("menuitemcheckbox", { name: "Shares" }));
 		expect(await row("nas")).toBeTruthy();
+	});
+
+	it("says which place is the open one", async () => {
+		const user = mount();
+		await row("notes.txt");
+		const menu = await openMore(user);
+		const checked = (name: string) =>
+			within(menu)
+				.getByRole("menuitemcheckbox", { name })
+				.getAttribute("aria-checked");
+		expect(checked("Home")).toBe("true");
+		expect(checked("Host (/)")).toBe("false");
+		expect(checked("Shares")).toBe("false");
+	});
+
+	it("shows select mode on the More button, which the Select button showed", async () => {
+		const user = mount();
+		await row("notes.txt");
+		const more = button("More actions");
+		expect(more.classList.contains("btn-primary")).toBe(false);
+		await openMore(user);
+		await user.click(screen.getByRole("menuitem", { name: "Select items" }));
+		expect(button("More actions, selecting items")).toBe(more);
+		expect(more.classList.contains("btn-primary")).toBe(true);
+		expect(more.textContent).toBe("More");
+		// not while a file is open: nothing is selected there
+		await user.dblClick(await row("notes.txt"));
+		await screen.findByLabelText("Contents of notes.txt");
+		expect(button("More actions")).toBe(more);
+		expect(more.classList.contains("btn-primary")).toBe(false);
+		await user.click(screen.getByRole("button", { name: "Close the editor" }));
+		await row("notes.txt");
+		expect(button("More actions, selecting items")).toBe(more);
+		await user.click(more);
+		await user.click(
+			await screen.findByRole("menuitem", { name: "Stop selecting" }),
+		);
+		expect(button("More actions")).toBe(more);
+		expect(more.classList.contains("btn-primary")).toBe(false);
 	});
 
 	it("offers no places where the host offers no switch between them", async () => {
@@ -362,6 +401,20 @@ describe("the width crossing 560 px", () => {
 		act(() => target.focus());
 		await resize(400);
 		expect(document.activeElement).toBe(target);
+	});
+
+	it("does not take the focus later, after a click on empty space removed the control", async () => {
+		width = 900;
+		const user = mount();
+		await row("notes.txt");
+		await user.click(button("Type a path"));
+		const field = inBar().getByRole("textbox", { name: "Go to path" });
+		expect(document.activeElement).toBe(field);
+		// a click on empty space: the field loses the focus to nothing, and goes
+		act(() => field.blur());
+		expect(inBar().queryByRole("textbox", { name: "Go to path" })).toBeNull();
+		await resize(400);
+		expect(document.activeElement).toBe(document.body);
 	});
 
 	it("closes an open More menu when the bar widens", async () => {
