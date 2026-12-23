@@ -14,7 +14,7 @@ import type { Devices } from "./devices.js";
 const SETTING_KEY = "memory.machines";
 
 /** The address and the token arrive on standard input and go nowhere but into Claude Code. */
-export const MEMORY_SETTINGS_SCRIPT = String.raw`export DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+export const MEMORY_SETTINGS_SCRIPT = `export DISABLE_AUTOUPDATER=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
 ${FIND_CLAUDE}
 [ -n "$c" ] || { echo neo-cv:fail=memory; exit 0; }
 if "$c" plugin configure neo@neo-os --values-stdin >/dev/null 2>&1; then echo neo-cv:ok; else echo neo-cv:fail=memory; fi
