@@ -65,6 +65,9 @@ function suggest(s: WizardState): string {
 const SUBTITLE =
 	"Deploy a compose project. neod handles secrets, internal names and tags around it.";
 
+/** How often an open setup says that it still wants its draft key; the server sweeps a draft after a day without it. */
+const KEEP_DRAFT_KEY_MS = 3_600_000;
+
 /** The five-step "New stack" page: Source, Details, Environment, Publishing, Review; then the deploy log. */
 export function NewStackWizard() {
 	const replace = useReplace();
@@ -98,7 +101,7 @@ export function NewStackWizard() {
 			}),
 		[],
 	);
-	// The deploy key of this setup lives as long as the setup: given up when the wizard is closed or left (every way out
+	// The deploy key of this setup lives as long as the setup (kept below, past the day the server gives a draft): given up when the wizard is closed or left (every way out
 	// unmounts it), or when a new key replaces it. A reload leaves it to the server, which deletes drafts older than a day
 	// (looked at every hour). After a create that used the key there is nothing left to drop.
 	const keyedDrafts = useRef(new Set<string>());
@@ -115,6 +118,16 @@ export function NewStackWizard() {
 		},
 		[draftId],
 	);
+	useEffect(() => {
+		const keep = setInterval(() => {
+			if (!keyedDrafts.current.has(draftId)) return;
+			// Server down or signed out for a moment: the next hour tries again.
+			void trpcClient.stacks.git.keepDraftKey
+				.mutate({ draftId })
+				.catch(() => undefined);
+		}, KEEP_DRAFT_KEY_MS);
+		return () => clearInterval(keep);
+	}, [draftId]);
 	// A compose file handed over by the App Store goes into the editor; nothing is created until the last step.
 	useEffect(() => {
 		const apply = () => {
