@@ -1413,13 +1413,6 @@ export class DockerBackupService {
 		};
 		const job = await this.d.jobs.start("volume.backup", params);
 		this.insertRun("backup", row.id, job.id, runId, "pre-update");
-		// it stays 30 days, also when a later update makes a newer copy
-		new BackupNotes(this.d.db).set(
-			runId,
-			stackItemId(row.id),
-			{ note: null, keep: "30d" },
-			this.d.clock(),
-		);
 		return { jobId: job.id };
 	}
 

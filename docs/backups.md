@@ -36,16 +36,20 @@ up, and their rows name no date.
 
 ## Backups before an automatic update
 
-A machine that cannot have a snapshot gets a full backup before an automatic update, and a stack gets a copy of what you chose.
-These stay **30 days**, outside the schedule's rule, also when a later update makes a newer one, and then go with the next
-backup of the item; you can change that on the row (for example to "Until I delete it" before you rely on one longer).
-Copies made by an older version of neod are handled as before: a stack's is replaced by the next one, a machine's is thinned by
-the schedule's rule.
+A stack gets a copy of what you chose before an automatic update. The newest one stays until a later update replaces it; the
+schedule's rule does not touch it.
+
+A machine that cannot have a snapshot gets a full backup before an automatic update. It stays **30 days**, outside the
+schedule's rule, also when a later update makes a newer one, and then goes with the next backup of the machine. Copies an older
+version of neod made are thinned by the schedule's rule, as before.
+
+On the row you can give either of them a note and its own time, for example "Until I delete it" before you rely on one.
 
 ## What a clean-up never removes
 
 - the newest backup of an item, the newest good one and the newest good scheduled one;
-- a copy made before an update, until its time is over (30 days);
+- a stack's copy made before an update (a later update replaces it, unless you asked to keep it), and a machine's for 30
+  days;
 - a snapshot in the repository that neod has no record of (for example one made after the database that was restored);
 - anything, while the list of backups cannot be read from the repository or the notes cannot be read from neod's database.
 

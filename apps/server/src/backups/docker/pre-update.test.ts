@@ -210,20 +210,38 @@ describe("normal retention and pre-update snapshots", () => {
 	});
 });
 
-describe("the copy before an update stays 30 days", () => {
-	test("a later update does not drop it earlier, and drops it then", async () => {
-		await rig.setUp();
-		await rig.deploy("app", APP_COMPOSE);
+describe("how long a stack's copy before an update stays", () => {
+	const copy = async (digit: string) => {
 		const { jobId } = await rig.service.backupBeforeUpdate("app", {
 			mounts: ["volume:app_data"],
-			runId: "33333333-3333-4333-8333-333333333333",
+			runId: `${digit.repeat(8)}-3333-4333-8333-333333333333`,
 		});
 		await rig.done(jobId);
-		rig.h.now.value += 29 * DAY;
-		expect(await rig.service.forgetPreUpdate("app", [])).toBe(0);
-		rig.h.now.value += 2 * DAY;
-		expect(await rig.service.forgetPreUpdate("app", [])).toBe(1);
-		expect(rig.restic.repo?.snapshots).toEqual([]);
+		return rig.restic.repo?.snapshots.at(-1)?.id as string;
+	};
+	const ids = () => (rig.restic.repo?.snapshots ?? []).map((s) => s.id);
+
+	beforeEach(async () => {
+		await rig.setUp();
+		await rig.deploy("app", APP_COMPOSE);
+	});
+
+	test("the newest one is still there after more than 30 days and a backup's clean-up", async () => {
+		const first = await copy("1");
+		rig.h.now.value += 45 * DAY;
+		const { jobId } = await rig.service.runNow("app");
+		await rig.done(jobId);
+		expect(rig.h.jobs.get(jobId)?.state).toBe("succeeded");
+		expect(ids()).toContain(first);
+	});
+
+	test("a later update replaces it, however young it is", async () => {
+		const first = await copy("1");
+		rig.h.now.value += DAY;
+		const second = await copy("2");
+		expect(await rig.service.forgetPreUpdate("app", [second])).toBe(1);
+		expect(ids()).not.toContain(first);
+		expect(ids()).toContain(second);
 	});
 });
 
