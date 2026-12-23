@@ -637,10 +637,20 @@ export class MachineService {
 		if (!before || !same(before, machine)) this.emitUpsert(machine);
 	}
 
+	/**
+	 * Whether the machine is between two boxes (a move is under way, or being taken back): for a moment no box defines it, and that is
+	 * not a deletion. Its history (log, start time) stays with its UUID; a machine that the owner deleted loses it as before (the row of a
+	 * move that is done is `kept`, and then a missing machine is a deleted one).
+	 */
+	private inTransit(id: string): boolean {
+		const row = this.originals.get(id);
+		return row !== null && row.state !== "kept";
+	}
+
 	/** A machine that is gone: its log, start time and address go with it. */
 	private forgetMachine(name: string): void {
 		const machine = this.cache.get(name);
-		if (machine) {
+		if (machine && !this.inTransit(machine.id)) {
 			this.log?.forget(machine.id);
 			this.runtime?.forget(machine.id);
 		}
@@ -676,7 +686,7 @@ export class MachineService {
 		for (const name of before.keys())
 			if (!next.has(name)) {
 				const gone = before.get(name);
-				if (gone) {
+				if (gone && !this.inTransit(gone.id)) {
 					this.log?.forget(gone.id);
 					this.runtime?.forget(gone.id);
 				}
