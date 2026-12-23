@@ -671,12 +671,19 @@ describe("remove", () => {
 
 	/** The apps neod keeps on the box, and whether a job of one of them works there. */
 	function appsOn(on: number) {
-		const state = { busy: false, forgotten: [] as string[] };
+		const state = {
+			busy: false,
+			forgotten: [] as string[],
+			away: [] as boolean[],
+		};
 		return {
 			state,
 			apps: {
 				on: () => on,
-				busy: () => state.busy,
+				busy: (_id: string, away: boolean) => {
+					state.away.push(away);
+					return state.busy;
+				},
 				forget: async (id: string) => {
 					state.forgotten.push(id);
 				},
@@ -715,8 +722,10 @@ describe("remove", () => {
 			await expect(r.service.remove(row.id, { forget })).rejects.toMatchObject({
 				code: "CONFLICT",
 				message:
-					"An app on box-2 is being deployed or changed. Wait for it to finish, then remove box-2",
+					"An app on box-2 is being deployed or changed. Wait for it to finish, or cancel it, then remove box-2",
 			});
+		// the box answers: a cancelled job still counts, it settles from the box's word
+		expect(state.away).toEqual([false, false]);
 		expect(r.box.helperCalls).toEqual([]);
 		expect(state.forgotten).toEqual([]);
 		expect(r.store.get(row.id)).toBeDefined();

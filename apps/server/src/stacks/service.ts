@@ -1794,6 +1794,20 @@ export class StackService {
 		return this.store.list().filter((row) => boxOf(row) === box).length;
 	}
 
+	/**
+	 * Whether a job of an app works on `box`. With `away` (the box does not answer) a job the owner has cancelled does not
+	 * count: it waits for a computer that may never answer again, and such a box has to be removable.
+	 */
+	changingOn(box: string, away: boolean): boolean {
+		return this.opts.jobs
+			.activeOn(box as BoxId)
+			.some(
+				(job) =>
+					job.kind.startsWith("stack.") &&
+					!(away && this.opts.jobs.row(job.id)?.remote === "cancel"),
+			);
+	}
+
 	/** The box is removed with "forget": what this server keeps of its apps goes. Nothing on the box is touched. */
 	async forgetBox(box: string): Promise<void> {
 		for (const row of this.store.list())

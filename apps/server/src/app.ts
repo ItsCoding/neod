@@ -2717,10 +2717,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 							stacks && !deps.services?.stacks
 								? {
 										on: (id) => stacks.countOn(id),
-										busy: (id) =>
-											jobs
-												.activeOn(id as BoxId)
-												.some((job) => job.kind.startsWith("stack.")),
+										busy: (id, away) => stacks.changingOn(id, away),
 										forget: (id) => stacks.forgetBox(id),
 									}
 								: undefined,

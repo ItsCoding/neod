@@ -475,6 +475,26 @@ describe("the delete of a stack of a box", () => {
 		expect(existsSync(projectDir())).toBe(true);
 	});
 
+	test("a job there counts for Remove box, until it is cancelled and the box may never answer", async () => {
+		await start();
+		const box = row().box as string;
+		expect(t.h.service.changingOn(box, false)).toBe(false);
+		const hold = t.stacks.holdAt("action");
+		const started = await act("stop");
+		await hold.reached;
+		t.box.setAway(true);
+		expect(t.h.service.changingOn(box, false)).toBe(true);
+		// still wanted: the box may come back and end it
+		expect(t.h.service.changingOn(box, true)).toBe(true);
+		expect(t.h.service.changingOn("local", true)).toBe(false);
+		await t.h.jobs.cancel(started.jobId);
+		expect(t.h.service.changingOn(box, false)).toBe(true);
+		expect(t.h.service.changingOn(box, true)).toBe(false);
+		t.box.setAway(false);
+		await ended(started.jobId);
+		expect(t.h.service.changingOn(box, false)).toBe(false);
+	});
+
 	test("of a stack that was never deployed forgets it here and touches nothing there", async () => {
 		t = await boxHarness();
 		await t.h.service.create(boxInput("web"));

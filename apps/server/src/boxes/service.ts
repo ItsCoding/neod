@@ -75,7 +75,7 @@ export interface BoxServiceDeps {
 		/** How many run there; remove refuses while it is more than none. */
 		on(id: string): number;
 		/** A job of one of them works there now: its release is not switched, and the box is not removed. */
-		busy(id: string): boolean;
+		busy(id: string, away: boolean): boolean;
 		/** The box is removed with "forget": their rows, revisions and secrets on this server go. */
 		forget(id: string): Promise<void>;
 	};
@@ -156,7 +156,7 @@ export class BoxService {
 					name: (id) => this.d.store.get(id)?.name ?? "The box",
 					source: update.source,
 					ownUpdateRunning: update.ownUpdateRunning,
-					appsBusy: (id) => this.d.apps?.busy(id) ?? false,
+					appsBusy: (id) => this.d.apps?.busy(id, false) ?? false,
 					sourceWaitMs: update.sourceWaitMs,
 					onChange: () => this.emit(),
 					expectOffline: (id, ms) => this.expectOffline(id, ms),
@@ -581,10 +581,11 @@ export class BoxService {
 				`The move of ${moves.join(", ")} names ${box.name}: an original is kept there or a move is not finished. Go back, delete the original or let the move finish first. If ${box.name} is gone for good, use "Settle this move" on Home`,
 			);
 		// with "forget" too: a job that works there would lose the rows it settles into
-		if (this.d.apps?.busy(id))
+		const link = this.live.get(id)?.conn.state.link;
+		if (this.d.apps?.busy(id, link !== "online" && link !== "mismatch"))
 			throw new NeoError(
 				"CONFLICT",
-				`An app on ${box.name} is being deployed or changed. Wait for it to finish, then remove ${box.name}`,
+				`An app on ${box.name} is being deployed or changed. Wait for it to finish, or cancel it, then remove ${box.name}`,
 			);
 		const listed = [
 			["machine", this.d.machinesOn?.(id) ?? 0],
