@@ -5,7 +5,12 @@ import type {
 	TerminalDriver,
 	TerminalSpec,
 } from "@neo/host";
-import type { DeviceInfo, TerminalTarget } from "@neo/shared";
+import {
+	type DeviceInfo,
+	hostKeyChangedText,
+	NeoError,
+	type TerminalTarget,
+} from "@neo/shared";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
@@ -634,6 +639,36 @@ describe("saved servers, one asked alone and the wait between tries", () => {
 			message: `neod does not sign in to ${A} while its saved password is refused, so the session could not be killed; it may still be running there`,
 		});
 		expect(registry.get(onA.id)?.state).toBe("running");
+	});
+
+	// a changed host key, no sign-in, a key that is gone: neod's sentence says what happened, "did not answer" would not
+	test("a kill that fails with neod's own sentence says that one, and nothing else the failure holds", async () => {
+		const { t, onA } = await two();
+		const kept =
+			"The session could not be killed; it may still be running there";
+		const failWith = async (error: Error) => {
+			t.driver.kill = async () => {
+				throw error;
+			};
+			return t.registry.kill(onA.id).then(
+				() => "killed",
+				(thrown: Error) => thrown.message,
+			);
+		};
+		const changed = hostKeyChangedText("web-02");
+		expect(await failWith(new NeoError("CONFLICT", changed))).toBe(
+			`${changed} ${kept}`,
+		);
+		expect(
+			await failWith(
+				new NeoError("UNAVAILABLE", "web-02 did not answer in time"),
+			),
+		).toBe(`web-02 did not answer in time. ${kept}`);
+		// any other failure may repeat what the server wrote
+		expect(await failWith(new Error("tmux kill-session failed: PLANTED"))).toBe(
+			`${A} did not answer, so the session could not be killed; it may still be running there`,
+		);
+		expect(t.registry.get(onA.id)?.state).toBe("running");
 	});
 
 	// a tab whose shell ended is told only after its server was asked: the others, dead ones too, must not hold it up

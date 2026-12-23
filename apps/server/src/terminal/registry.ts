@@ -520,10 +520,17 @@ export class TerminalRegistry {
 				? `tmux was not found on ${machine}`
 				: this.#serverBlocked(session.target)
 					? `neod does not sign in to ${machine} while its saved password is refused`
-					: `${machine} did not answer`;
+					: undefined;
+			// What neod says of a saved server it could not sign in to is a sentence of its own, and on a password sign-in it
+			// holds no word of the server's. "did not answer" would be false for a changed host key or a key that is gone.
+			if (!why && isServerTarget(session.target) && error instanceof NeoError)
+				throw new TerminalError(
+					"UNREACHABLE",
+					`${error.message}${error.message.endsWith(".") ? "" : "."} The session could not be killed; it may still be running there`,
+				);
 			throw new TerminalError(
 				"UNREACHABLE",
-				`${why}, so the session could not be killed; it may still be running there`,
+				`${why ?? `${machine} did not answer`}, so the session could not be killed; it may still be running there`,
 			);
 		}
 		this.#end(id);
