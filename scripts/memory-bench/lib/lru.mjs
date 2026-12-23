@@ -1,3 +1,10 @@
+// What the engines with one database per project share: the name of a project's database, and how many are open at once.
+import { createHash } from "node:crypto";
+
+/** A name that says nothing of the project and can hold any name. */
+export const keyOf = (project) =>
+	`p-${createHash("sha256").update(project).digest("hex").slice(0, 32)}`;
+
 // At most `max` things open at once; for the next one, the longest unused is closed.
 
 export const keepOpen = (max, open, close) => {
@@ -20,6 +27,10 @@ export const keepOpen = (max, open, close) => {
 			return value;
 		},
 		drop,
+		/** Takes it out without closing it. */
+		forget(key) {
+			held.delete(key);
+		},
 		/** `keys` with the open ones first: going through them in a fixed order would close each just before its turn. */
 		openFirst: (keys) => [
 			...keys.filter((key) => held.has(key)),

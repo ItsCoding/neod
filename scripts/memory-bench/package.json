@@ -6,6 +6,7 @@
 	"dependencies": {
 		"@huggingface/tokenizers": "0.3.0",
 		"@lancedb/lancedb": "0.42.1",
+		"@zvec/zvec": "0.9.0",
 		"apache-arrow": "21.2.0",
 		"better-sqlite3": "13.2.0",
 		"hyparquet": "1.35.3",

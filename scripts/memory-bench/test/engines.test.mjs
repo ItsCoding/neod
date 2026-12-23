@@ -9,6 +9,7 @@ import { open as openQdrant } from "../engines/qdrant.mjs";
 import { open as openSqlitePerProject } from "../engines/sqlite-per-project.mjs";
 import { open as openSqliteVec } from "../engines/sqlite-vec.mjs";
 import { open as openVec1PerProject } from "../engines/vec1-per-project.mjs";
+import { open as openZvecPerProject } from "../engines/zvec-per-project.mjs";
 import { findInFiles, memoryOf } from "../lib/measure.mjs";
 import {
 	DIMS,
@@ -26,6 +27,7 @@ const ENGINES = {
 	"sqlite-vec 1 bit": (dir) => openSqliteVec(dir, DIMS, { form: "bit" }),
 	"sqlite-per-project": (dir) => openSqlitePerProject(dir, DIMS),
 	"vec1-per-project": (dir) => openVec1PerProject(dir, DIMS),
+	"zvec-per-project": (dir) => openZvecPerProject(dir, DIMS),
 };
 
 const AWKWARD = [

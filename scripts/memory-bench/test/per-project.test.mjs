@@ -7,12 +7,32 @@ import { describe, test } from "node:test";
 import { open as openSqlitePerProject } from "../engines/sqlite-per-project.mjs";
 import { open as openSqliteVec } from "../engines/sqlite-vec.mjs";
 import { open as openVec1PerProject } from "../engines/vec1-per-project.mjs";
+import { open as openZvecPerProject } from "../engines/zvec-per-project.mjs";
 import { DIMS, vectorOf } from "./made-up.mjs";
 
+// `file` names what an engine makes for a project, of which `files` are one project's while it is open.
+const SQLITE_FILE = /^p-[0-9a-f]{32}\.db(-wal|-shm)?$/;
 const ENGINES = {
-	"sqlite-per-project": (dir, options) =>
-		openSqlitePerProject(dir, DIMS, options),
-	"vec1-per-project": (dir, options) => openVec1PerProject(dir, DIMS, options),
+	"sqlite-per-project": {
+		open: (dir, options) => openSqlitePerProject(dir, DIMS, options),
+		file: SQLITE_FILE,
+		files: 3,
+		// The words are FTS5's: they can be ranked with the counts of all files.
+		fts5: true,
+	},
+	"vec1-per-project": {
+		open: (dir, options) => openVec1PerProject(dir, DIMS, options),
+		file: SQLITE_FILE,
+		files: 3,
+		fts5: true,
+	},
+	// A collection is a folder.
+	"zvec-per-project": {
+		open: (dir, options) => openZvecPerProject(dir, DIMS, options),
+		file: /^p-[0-9a-f]{32}$/,
+		files: 1,
+		fts5: false,
+	},
 };
 
 const piece = (id, project, text, more = {}) => ({
@@ -43,13 +63,21 @@ const within = async (openers, work) => {
 	}
 };
 
-/** 20 projects of 10 pieces, each piece with a word of its own and one of its project. */
+/** 8 projects of 25 pieces, each piece with a word of its own and one of its project. */
+const PROJECTS = 8;
 const many = () =>
 	Array.from({ length: 200 }, (_, id) =>
-		piece(id, `project-${id % 20}`, `unique${id}word only${id % 20}here text`),
+		piece(
+			id,
+			`project-${id % PROJECTS}`,
+			`unique${id}word only${id % PROJECTS}here text`,
+		),
 	);
 
-for (const [name, openIn] of Object.entries(ENGINES)) {
+for (const [
+	name,
+	{ open: openIn, file: named, files: each, fts5 },
+] of Object.entries(ENGINES)) {
 	describe(name, () => {
 		test("has one database per project, whatever the project is called", () =>
 			within([openIn], async ({ dir, engine }) => {
@@ -59,10 +87,10 @@ for (const [name, openIn] of Object.entries(ENGINES)) {
 				);
 				await engine.buildIndex();
 				const all = readdirSync(dir);
-				for (const file of all)
-					assert.match(file, /^p-[0-9a-f]{32}\.db(-wal|-shm)?$/);
+				for (const file of all) assert.match(file, named);
 				assert.equal(
-					all.filter((file) => file.endsWith(".db")).length,
+					all.filter((file) => !file.endsWith("-wal") && !file.endsWith("-shm"))
+						.length,
 					names.length,
 				);
 				for (const [id, project] of names.entries())
@@ -103,10 +131,10 @@ for (const [name, openIn] of Object.entries(ENGINES)) {
 					);
 					const info = await engine.info();
 					assert.equal(info.rows, 200);
-					assert.equal(info.projects, 20);
+					assert.equal(info.projects, PROJECTS);
 					assert.ok(info.open <= 3, `${info.open} open`);
-					// Three files open, with their logs: nothing of the other seventeen.
-					assert.ok(readdirSync(dir).length <= 20 + 2 * 3);
+					// Three open, with their logs: nothing of the other five.
+					assert.ok(readdirSync(dir).length <= PROJECTS + (each - 1) * 3);
 				},
 			));
 
@@ -115,16 +143,16 @@ for (const [name, openIn] of Object.entries(ENGINES)) {
 				await engine.insert(many());
 				const files = () => readdirSync(dir).sort();
 				const before = files();
-				// Written and still open: the database, its log and the log's index.
-				assert.equal(before.length, 60);
+				// Written and still open: with SQLite the database, its log and the log's index.
+				assert.equal(before.length, PROJECTS * each);
 				await engine.deleteProject("project-3");
 				await engine.compact();
 				const left = files();
-				assert.equal(left.length, 57);
+				assert.equal(left.length, (PROJECTS - 1) * each);
 				assert.ok(left.every((file) => before.includes(file)));
 				assert.equal((await engine.proof()).deletedRowsLeft, 0);
 				assert.equal((await engine.proof()).projectFilesLeft, 0);
-				assert.equal((await engine.info()).rows, 190);
+				assert.equal((await engine.info()).rows, 175);
 				assert.deepEqual(await engine.searchText("only3here", 10), []);
 				assert.deepEqual(
 					await engine.searchVector(vectorOf(3), 10, { project: "project-3" }),
@@ -168,33 +196,72 @@ for (const [name, openIn] of Object.entries(ENGINES)) {
 			),
 		];
 
-		test("words across projects are ranked with the counts of all pieces", () =>
-			within(
-				[openIn, (dir) => openSqliteVec(dir, DIMS)],
-				async ({ engine }, { engine: common }) => {
-					for (const one of [engine, common]) {
-						await one.insert(skewed());
-						await one.buildIndex();
+		test(
+			"words across projects are ranked with the counts of all pieces",
+			{
+				skip: !fts5,
+			},
+			() =>
+				within(
+					[openIn, (dir) => openSqliteVec(dir, DIMS)],
+					async ({ engine }, { engine: common }) => {
+						for (const one of [engine, common]) {
+							await one.insert(skewed());
+							await one.buildIndex();
+						}
+						const plain = { way: "plain" };
+						for (const text of ["socket", "socket copper", "copper window"]) {
+							const wanted = await common.searchText(text, 8, undefined, plain);
+							const got = await engine.searchText(text, 8, undefined, plain);
+							assert.deepEqual(ids(got), ids(wanted), text);
+							for (const [i, hit] of got.entries())
+								assert.ok(Math.abs(hit.score - wanted[i].score) < 1e-6, text);
+						}
+						// Joined by rank, each project's best comes first, whatever it is worth.
+						const byRank = await engine.searchText("socket", 3, undefined, {
+							way: "byRank",
+						});
+						assert.deepEqual(
+							new Set(
+								byRank.map((hit) => (hit.id < 100 ? "sockets" : "other")),
+							),
+							new Set(["sockets", "other"]),
+						);
+						assert.deepEqual((await engine.info()).wordWays, [
+							"plain",
+							"byRank",
+						]);
+					},
+				),
+		);
+
+		test(
+			"words across projects joined by score or by rank",
+			{
+				skip: fts5,
+			},
+			() =>
+				within([openIn], async ({ engine }) => {
+					await engine.insert(skewed());
+					await engine.buildIndex();
+					for (const way of ["pruned", "byRank"]) {
+						const hits = await engine.searchText(
+							"socket copper",
+							3,
+							undefined,
+							{
+								way,
+							},
+						);
+						assert.equal(hits.length, 3, way);
 					}
-					const plain = { way: "plain" };
-					for (const text of ["socket", "socket copper", "copper window"]) {
-						const wanted = await common.searchText(text, 8, undefined, plain);
-						const got = await engine.searchText(text, 8, undefined, plain);
-						assert.deepEqual(ids(got), ids(wanted), text);
-						for (const [i, hit] of got.entries())
-							assert.ok(Math.abs(hit.score - wanted[i].score) < 1e-6, text);
-					}
-					// Joined by rank, each project's best comes first, whatever it is worth.
-					const byRank = await engine.searchText("socket", 3, undefined, {
-						way: "byRank",
-					});
-					assert.deepEqual(
-						new Set(byRank.map((hit) => (hit.id < 100 ? "sockets" : "other"))),
-						new Set(["sockets", "other"]),
+					// Only the piece that has both words is in all three lists' reach.
+					assert.ok(
+						ids(await engine.searchText("copper socket", 10)).includes(200),
 					);
-					assert.deepEqual((await engine.info()).wordWays, ["plain", "byRank"]);
-				},
-			));
+					assert.deepEqual((await engine.info()).wordWays, ["byRank"]);
+				}),
+		);
 	});
 }
 

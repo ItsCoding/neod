@@ -9,7 +9,6 @@
 // `vectors` is what differs between the engines:
 // `{ load(db), create(db, dims), connect(db) => { add(id, kind, time, vector), search(vector, k, filter) }, buildIndex(db,
 // rows, dims), rebuild(db, rows, dims), info(db) }`. Numbers that `info` gives are added up over the files.
-import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import Database from "better-sqlite3";
@@ -21,16 +20,14 @@ import {
 } from "../engines/settings.mjs";
 import { filterOf } from "./filter.mjs";
 import { vocabularyOf, wordCounts } from "./fts.mjs";
-import { keepOpen } from "./lru.mjs";
+import { keepOpen, keyOf } from "./lru.mjs";
 import { anyOf, reciprocalRank } from "./rank.mjs";
 import { bm25, tokensOf, withoutCommon, wordsOf } from "./words.mjs";
 
 const DATABASE = /^p-[0-9a-f]{32}\.db$/;
 const SUFFIXES = ["", "-wal", "-shm"];
 
-/** A file name that says nothing of the project and can hold any name. */
-const fileOf = (project) =>
-	`p-${createHash("sha256").update(project).digest("hex").slice(0, 32)}.db`;
+const fileOf = (project) => `${keyOf(project)}.db`;
 
 const byScore = (a, b) => b.score - a.score || a.id - b.id;
 

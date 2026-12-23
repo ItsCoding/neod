@@ -121,3 +121,21 @@ export const VEC1 = {
 	nprobe: 0.05,
 	trainThreads: 4,
 };
+
+/**
+ * Zvec 0.9.0 with one collection per project. A small collection is searched exactly ("flat", its default); from
+ * `trainRows` on, an IVF index with 8-bit numbers is made (the typings' `ZVecIVFIndexParams`; HNSW, its other main index,
+ * is all in memory), with about the square root of the pieces as lists, and the candidates are ranked again with the full
+ * vectors (`isUsingRefiner`, `scaleFactor × k`, the same 8 as for sqlite-vec). `nprobe` is left at its default. The words
+ * are tokenized like the other engines' (no stemming; lower case, accents folded). Memory-mapped files (its default).
+ */
+export const ZVEC = {
+	// Each open collection holds about 90 MB of its own memory (measured, also read-only), so fewer are held open than of
+	// the SQLite files: 8 stay under the 1 GB a search may take.
+	maxOpen: 8,
+	trainRows: 20_000,
+	search: { isUsingRefiner: true, scaleFactor: 8 },
+	text: { tokenizerName: "standard", filters: ["lowercase", "ascii_folding"] },
+	// Documents in one call.
+	batch: 1000,
+};
