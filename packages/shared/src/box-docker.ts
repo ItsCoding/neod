@@ -61,6 +61,8 @@ const Shown = (max: number) =>
 	Text(max).transform((value) =>
 		value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "\uFFFD"),
 	);
+/** An id as Docker writes one (`sha256:...`, hex): printable, without spaces, so it cannot fake a row either. */
+const PlainId = Text(80).regex(/^[\x21-\x7e]*$/);
 /** Milliseconds a `Date` can hold. */
 export const BOX_MAX_TIME = 8.64e15;
 const Time = z.number().int().min(0).max(BOX_MAX_TIME);
@@ -88,7 +90,7 @@ export const ContainerWire = z.strictObject({
 	project: Shown(128).nullable(),
 	service: Shown(255).nullable(),
 	image: Shown(512),
-	imageId: Text(80),
+	imageId: PlainId,
 	state: ContainerState,
 	health: z.enum(["healthy", "unhealthy", "starting"]).nullable(),
 	exitCode: z.number().int().nullable(),
@@ -119,7 +121,7 @@ export const ContainerWire = z.strictObject({
 export type ContainerWire = z.infer<typeof ContainerWire>;
 
 export const ImageWire = z.strictObject({
-	id: Text(80),
+	id: PlainId,
 	repoTags: z.array(Shown(512)).max(50),
 	repoDigests: z.array(Shown(600)).max(50),
 	sizeBytes: count,
@@ -132,7 +134,7 @@ export const VolumeWire = z.strictObject({
 	name: Shown(255),
 	driver: Shown(64),
 	labels: Labels,
-	mountpoint: Text(1024),
+	mountpoint: Shown(1024),
 	options: z
 		.record(Text(256), Text(1024))
 		.refine((options) => Object.keys(options).length <= 50),
@@ -141,16 +143,18 @@ export const VolumeWire = z.strictObject({
 export type VolumeWire = z.infer<typeof VolumeWire>;
 
 export const NetworkWire = z.strictObject({
-	id: Text(80),
+	id: PlainId,
 	name: Shown(255),
 	driver: Shown(64),
 	internal: z.boolean(),
 	subnets: z
-		.array(z.strictObject({ subnet: Text(64), gateway: Text(64).nullable() }))
+		.array(
+			z.strictObject({ subnet: Shown(64), gateway: Shown(64).nullable() }),
+		)
 		.max(10),
 	labels: Labels,
 	containers: z
-		.array(z.strictObject({ id: Text(80), ipv4: Text(64).nullable() }))
+		.array(z.strictObject({ id: PlainId, ipv4: Shown(64).nullable() }))
 		.max(L.LIST),
 });
 export type NetworkWire = z.infer<typeof NetworkWire>;
