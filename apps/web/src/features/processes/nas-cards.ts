@@ -70,6 +70,8 @@ export interface CardsGiven {
 	unlooked: boolean;
 	/** There is a process list. */
 	listed: boolean;
+	/** The list is the last good one: the helper did not answer, and the answer names no program. */
+	stale: boolean;
 }
 
 const FILES_MAX = 5;
@@ -131,19 +133,24 @@ function peopleOf(
 	share: ShareLive,
 	programs: ReadonlyMap<string, ProcessUse[]>,
 	processes: readonly ProcessUse[],
+	stale: boolean,
 ): { people: CardPerson[]; gone: boolean } {
-	const sure = new Map(
-		share.judgement.holders.map((h) => [h.key, h.certainty]),
+	const judged = new Map(
+		share.judgement.holders.map((h) => [
+			h.key,
+			// over an old list the answer names no program, and no badge does
+			stale ? ("open" as const) : h.certainty,
+		]),
 	);
 	const keys = new Set([
-		...sure.keys(),
+		...judged.keys(),
 		...processes
 			.filter((p) => p.nas.some((use) => use.share === share.share))
 			.map((p) => p.program),
 	]);
 	let gone = false;
 	const people = [...keys].flatMap((key): CardPerson[] => {
-		const certainty = sure.get(key) ?? "open";
+		const certainty = judged.get(key) ?? "open";
 		const members = programs.get(key);
 		const holds = (p: ProcessUse) =>
 			p.nas.some((use) => use.share === share.share);
@@ -222,7 +229,7 @@ function afterOf(
 			"A program named for this traffic is not in the process list any more.",
 		);
 	if (people.length > 0 || after.length > 0) return after;
-	if (partial) return [NOT_ALL_READ_FILES];
+	if (partial || given.stale) return [NOT_ALL_READ_FILES];
 	if (given.unlooked) return [FIRST_LOOK];
 	return quiet ? ["No process on this server has a file open here."] : [];
 }
@@ -249,14 +256,20 @@ export function shareCards(given: CardsGiven): ShareCard[] {
 			);
 			return card;
 		}
-		const { people, gone } = peopleOf(share, programs, given.processes);
+		const { people, gone } = peopleOf(
+			share,
+			programs,
+			given.processes,
+			given.stale,
+		);
 		card.people = people;
 		if (given.firstLook) return card;
 		const neodOnly = share.judgement.traffic === "neod-check";
 		card.rates = `Reads ${sizeText(share.readBps)}/s · Writes ${sizeText(share.writeBps)}/s · ${requestsText(share.requestsPerSec)}`;
 		if (neodOnly)
 			card.before.push("Only neod's own share check (once a minute).");
-		else {
+		// the event of a server without a process list carries no window: then there is no "last {s} s" to say
+		else if (given.windowMs > 0) {
 			const { data, list, check } = share.ops;
 			card.ops = `In the last ${Math.round(given.windowMs / 1000)} s: ${count(data)} data, ${plural(list, "folder listing")}, ${plural(check, "check")}`;
 		}

@@ -86,6 +86,7 @@ export function NasView({
 				firstLook: answer?.state === "first-look",
 				unlooked: filesNotLookedAt(live.first, live.sample?.processes ?? []),
 				listed: live.sample !== null,
+				stale: live.sample?.stale ?? false,
 			})
 		: [];
 	const headline: NasHeadline = answer
@@ -212,7 +213,7 @@ function Person({ person, onSelect }: { person: CardPerson; onSelect: Open }) {
 				</button>
 				<span>{person.app}</span>
 			</div>
-			<div className="prc-rw">
+			<div className="prc-io">
 				Read {rateText(person.readBps)} · Write {rateText(person.writeBps)}
 				<em>all disks and shares</em>
 			</div>

@@ -59,6 +59,7 @@ const given = (
 	firstLook: false,
 	unlooked: false,
 	listed: true,
+	stale: false,
 	...over,
 });
 const card = (
@@ -87,6 +88,13 @@ describe("the numbers of a card", () => {
 		expect(card(one, [], { windowMs: 3_400 }).ops).toBe(
 			"In the last 3 s: 0 data, 1 folder listing, 1 check",
 		);
+	});
+
+	it("names no kinds of requests when it does not know over what time", () => {
+		// the event of a server without a process list carries no window
+		const made = card(PHOTOS, [], { windowMs: 0, listed: false });
+		expect(made.rates).toBe("Reads 12 MB/s · Writes 0 B/s · 140 requests/s");
+		expect(made.ops).toBeNull();
 	});
 
 	it("leaves the kinds out when neod's check was all", () => {
@@ -159,6 +167,16 @@ describe("who works on a share", () => {
 		const quiet = judged("photos", { holders: [] });
 		// the row still says "likely" from an older look
 		expect(names(quiet, [IMMICH])).toEqual(["open immich-server"]);
+	});
+
+	it("names nobody as a cause while the process list is old", () => {
+		// the server's answer then says that no program can be named
+		const [first, second] = card(PHOTOS, [IMMICH, ML], { stale: true }).people;
+		expect([first?.certainty, second?.certainty]).toEqual(["open", "open"]);
+		expect(first?.files.every((f) => f.inUse === null)).toBe(true);
+		expect(card(PHOTOS, [], { stale: true }).after).toEqual([
+			"neod could not see everything just now, so it cannot say that no files are open.",
+		]);
 	});
 
 	it("makes one entry of a program with several processes, and opens the busiest", () => {
