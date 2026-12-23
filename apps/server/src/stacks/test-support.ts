@@ -1,5 +1,11 @@
 import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import {
+	appendFileSync,
+	mkdirSync,
+	mkdtempSync,
+	realpathSync,
+	rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -72,7 +78,9 @@ class ExecutingRunner implements JobRunner {
 					host: this.o.host,
 					impls: this.o.impls,
 					signal: run.controller.signal,
-					log: () => {},
+					// the real runner sends what the job prints to the job's log file
+					log: (line) =>
+						appendFileSync(join(this.o.root, spec.id, "log"), `${line}\n`),
 				}),
 			)
 			.finally(() => {

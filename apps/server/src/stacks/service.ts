@@ -318,8 +318,15 @@ export class StackService {
 			onError: (error) => opts.onError?.(error),
 		});
 		this.startCreateDeploy = async (row) =>
-			(await this.deployer.start(row, { trigger: "create", acknowledge: [] }))
-				.jobId;
+			(
+				await this.deployer.start(row, {
+					trigger: "create",
+					acknowledge: [],
+					// a git stack's compose file is first seen inside this job: what needs the owner waits for them, as on any
+					// later deploy of it, instead of failing for a tick nobody could have given yet
+					...(row.source.kind === "git" ? { gateDetails: true } : {}),
+				})
+			).jobId;
 	}
 
 	// ---- NAS storage (3.18) ----
@@ -915,7 +922,10 @@ export class StackService {
 		row: StackRow,
 		input: CreateStackInput,
 	) => Promise<void> | void;
-	/** The first deploy of a new stack (a job; the risks it finds are not acknowledged yet, so a risky stack fails there). */
+	/**
+	 * The first deploy of a new stack (a job; the risks it finds are not acknowledged yet, so a risky stack fails there, and
+	 * a git stack waits for the owner instead).
+	 */
 	startCreateDeploy?: (row: StackRow) => Promise<string | null>;
 
 	private async checkedSource(

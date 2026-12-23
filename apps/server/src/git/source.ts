@@ -722,7 +722,9 @@ export async function restoreCheckout(
 			`git uses an object format neod does not know (${format.slice(0, 20)})`,
 		);
 	await run(["read-tree", "--reset", "-u", empty]);
-	log("git: no deployed commit to go back to; the checkout holds no files");
+	log(
+		"git: nothing was deployed yet; the project folder is filled by the first deploy that runs",
+	);
 }
 
 const MODE_LOG_MAX = 10;

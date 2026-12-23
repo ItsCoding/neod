@@ -753,13 +753,20 @@ export class JobService {
 		const cancelled = status.state === "failed" && status.message === CANCELLED;
 		const succeeded = status.state === "succeeded";
 		const steps = readProgress(this.opts.root, id)?.steps;
+		// A job that says it stopped on purpose before its last step (a deploy that waits for the owner) has its steps as
+		// it left them; any other job that succeeded has done them all.
+		const early = status.result?.stoppedEarly === true;
 		this.apply(id, {
 			state: cancelled ? "cancelled" : status.state,
 			message: cancelled ? "Cancelled" : status.message,
 			...(succeeded ? { progress: 100 } : {}),
 			result: status.result,
 			...(steps && succeeded
-				? { steps: steps.map((s) => ({ ...s, state: "done" as const })) }
+				? {
+						steps: early
+							? steps
+							: steps.map((s) => ({ ...s, state: "done" as const })),
+					}
 				: {}),
 		});
 	}

@@ -222,6 +222,8 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 					return {
 						rev: p.rev,
 						result: "needs-approval",
+						// the steps after Validate never ran: the job service must not mark them done
+						stoppedEarly: true,
 						risks: planned.risks,
 						riskKeys: planned.riskKeys,
 						note: planned.note,

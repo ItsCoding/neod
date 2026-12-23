@@ -2,6 +2,7 @@ import { dirname } from "node:path";
 import type { ComposeModel, DockerDriver } from "@neo/host";
 import {
 	NeoError,
+	RISK_TEXT,
 	type RiskCode,
 	type StackApplyInput,
 	type StackPlanSummary,
@@ -54,6 +55,23 @@ const MAX_NOTE = 500;
 
 const messageOf = (error: unknown): string =>
 	error instanceof Error ? error.message : String(error);
+
+/**
+ * What the log says when a deploy stops for the owner: that nothing was started, what the stack asks for (the title of
+ * each flag and its service; the codes stay out of the log) and where to allow it.
+ */
+function approvalLines(added: string[]): string[] {
+	const wanted = added.map((key) => {
+		const [code, service] = key.split("|");
+		return `  ${service || "the compose file"}: ${RISK_TEXT[code as RiskCode].title}`;
+	});
+	return [
+		"neod did not start this stack: it needs your approval first.",
+		"What it asks for that you have not allowed yet:",
+		...new Set(wanted),
+		"To allow it, choose “Review and deploy” on the stack's page.",
+	];
+}
 
 /** What plan asks of the git source's guard (the project folder is put back when a deploy stops before its model runs). */
 export interface PlanGuard {
@@ -284,8 +302,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		const added = newRisks(riskKeys, deployed);
 		if (added.length > 0) {
 			let note = `needs approval: ${codesOf(added).join(", ")}`;
-			log(`not deployed: ${note}`);
-			for (const key of added) log(`  new: ${key}`);
+			for (const line of approvalLines(added)) log(line);
 			const notBack = await e.guard.putBack();
 			if (notBack) note = `${note}; ${notBack}`.slice(0, MAX_NOTE);
 			store.update(
