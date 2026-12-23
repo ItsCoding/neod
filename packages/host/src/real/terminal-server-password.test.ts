@@ -96,6 +96,8 @@ interface Setup {
 	second?: number;
 	/** More saved servers, by target id. */
 	others?: Record<string, ServerEndpoint>;
+	/** How long a closed terminal waits for the login it gave a password to. */
+	closeGraceMs?: number;
 }
 
 function fixture(setup: Setup = {}) {
@@ -139,6 +141,7 @@ function fixture(setup: Setup = {}) {
 		spawnPty: fake.spawnPty as unknown as typeof spawn,
 		parentOf: fake.parentOf,
 		gates,
+		closeGraceMs: setup.closeGraceMs,
 	});
 	drivers.push(driver);
 	return { driver, fake, gates, reports };
@@ -659,8 +662,33 @@ describe("an ssh that is stopped after the password, with nothing heard from the
 		await nothingMore(driver, fake);
 	}, 30_000);
 
-	test("a tab closed before the server answered marks it", async () => {
+	test("a tab closed while the server checks the password lets its ssh run on until the login", async () => {
 		const { driver, fake, reports } = fixture({ endpoint: direct() });
+		const first = await attach(driver);
+		await shown(first, "shell$ ");
+		first.close();
+		fake.set(AT_DEST, { password: DEST_PASSWORD, slow: 1_000 });
+		const before = fake.sends().length;
+		const attached = await attach(driver);
+		await asked(fake, before);
+		const tab = fake.calls.findLast((call) => call.kind === "pty");
+		attached.close();
+		expect(tab?.child.exitCode ?? tab?.child.signalCode).toBeNull();
+		// ended once the login is there
+		await vi.waitFor(
+			() => expect(tab?.child.exitCode ?? tab?.child.signalCode).not.toBeNull(),
+			{ timeout: 10_000 },
+		);
+		fake.set(AT_DEST, { password: DEST_PASSWORD });
+		await driver.list(TARGET);
+		expect(reports.filter((report) => report.result === "refused")).toEqual([]);
+	}, 30_000);
+
+	test("a tab closed before the server answered marks it", async () => {
+		const { driver, fake, reports } = fixture({
+			endpoint: direct(),
+			closeGraceMs: 1_500,
+		});
 		// one attach to the end first: it also does what neod does once for a server
 		const first = await attach(driver);
 		await shown(first, "shell$ ");

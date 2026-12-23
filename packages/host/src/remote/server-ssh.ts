@@ -868,6 +868,12 @@ function unmarked(
 	);
 }
 
+/** Whether ssh has a saved password and no mark that the login was taken: ending it now counts the password as refused. */
+export const awaitsLogin = (
+	hops: { dest: FailedHop; jump?: FailedHop },
+	files: ServerSshFiles,
+): boolean => unmarked(hops, files) !== undefined;
+
 /**
  * The one rule of a password hop (design D5b), for an ssh that has ended: with its mark the password was accepted, and nothing
  * that came later is about it; without the mark a password that was handed over counts as refused, however and by whom the

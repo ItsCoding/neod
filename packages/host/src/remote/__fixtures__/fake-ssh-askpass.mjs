@@ -218,6 +218,8 @@ async function passwordMethod() {
 		const answer = await ask(`${user}@${hostLower}'s password: `);
 		send("password", [answer]);
 		if (stalls) await new Promise(silent);
+		if (server.slow)
+			await new Promise((resolve) => setTimeout(resolve, server.slow));
 		if (answer !== server.password) {
 			// a server that ends the connection instead of asking again
 			if (server.hangup) die(255, server.hangup);

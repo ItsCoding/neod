@@ -35,6 +35,7 @@ import { chunkOf, writePty } from "../pty.js";
 import { remoteCommand, shellQuote } from "../quote.js";
 import { runSsh } from "../remote/run-ssh.js";
 import {
+	awaitsLogin,
 	checkServerHop,
 	execServerSsh,
 	guardedEndpoint,
@@ -104,12 +105,18 @@ export interface ExecResult {
 	stderr: string;
 }
 
+/** How long the ssh of a closed terminal may still take to log in with a saved password. */
+const CLOSE_GRACE_MS = 10_000;
+const LOGIN_POLL_MS = 100;
+
 export interface RealTerminalOptions {
 	/** `NEO_LOGIN_USER`: the account neo logs in as over ssh to localhost. */
 	loginUser: string;
 	identity: HostSshIdentity;
 	/** Turns a machine name into an address (2b.6). The app can also hand it over later with `useResolver`. */
 	resolver?: TerminalTargetResolver;
+	/** How long a closed terminal's ssh may still log in (`CLOSE_GRACE_MS`); a seam for tests. */
+	closeGraceMs?: number;
 	/** Runs a command without a terminal. Defaults to `runSsh`; a seam for tests. */
 	exec?: ServerSshDeps["exec"];
 	/** Starts a command under a pseudo-terminal. Defaults to node-pty; a seam for tests. */
@@ -655,6 +662,30 @@ export function createRealTerminal(
 			});
 		}
 		return pty;
+	}
+
+	/**
+	 * Ends the ssh of a terminal nobody looks at any more. One that was given a saved password and has not logged in yet runs on
+	 * until its mark is there, or for `closeGraceMs`: ended now, a good password would count as refused (D5b).
+	 */
+	function release(ep: Endpoint, files: SshFiles, pty: IPty): void {
+		const waiting = () =>
+			ep.server !== undefined &&
+			isServerFiles(files) &&
+			awaitsLogin(hopsOf(ep.server), files);
+		if (!waiting()) {
+			pty.kill();
+			return;
+		}
+		// a paused terminal would hold its ssh back
+		pty.resume();
+		const until = Date.now() + (options.closeGraceMs ?? CLOSE_GRACE_MS);
+		const timer = setInterval(() => {
+			if (Date.now() < until && waiting()) return;
+			clearInterval(timer);
+			pty.kill();
+		}, LOGIN_POLL_MS);
+		pty.onExit(() => clearInterval(timer));
 	}
 
 	/** One tmux command over ssh without a terminal. Only ssh's own failure throws. */
@@ -1242,6 +1273,7 @@ export function createRealTerminal(
 				throw new NeoError("NOT_FOUND", "The shell on the server has ended");
 			// A session that was there before neo was upgraded runs in a server with the old settings.
 			await settleBounded(ep);
+			let closed = false;
 			const remote = remoteCommand(
 				...ep.tmux,
 				// Never `new-session -A`: a session that vanished must not come back as a new, empty shell under the old id.
@@ -1277,7 +1309,8 @@ export function createRealTerminal(
 			pty.onData((data) => {
 				const chunk = chunkOf(data);
 				if (onData) onData(chunk);
-				else early.push(chunk);
+				// what a closed terminal's ssh still prints while it runs out is nobody's
+				else if (!closed) early.push(chunk);
 			});
 			pty.onExit(({ exitCode, signal }) => {
 				exited = { code: signal ? null : exitCode };
@@ -1310,7 +1343,10 @@ export function createRealTerminal(
 					if (control) pty.resize(cols, rows);
 				},
 				close() {
-					pty.kill();
+					closed = true;
+					onData = undefined;
+					if (exited) return pty.kill();
+					release(ep, files, pty);
 				},
 			};
 		},

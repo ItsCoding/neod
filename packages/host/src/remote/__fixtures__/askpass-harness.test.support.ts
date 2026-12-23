@@ -44,6 +44,8 @@ export interface FakeServer {
 	drop?: string;
 	/** Says nothing more once it has the password ("sftp": only to the SFTP subsystem). */
 	stall?: boolean | "sftp";
+	/** How long it checks the password before it says yes or no, in ms. */
+	slow?: number;
 	/** After the login the call is at work and never ends ("check": the login check too). */
 	busy?: boolean | "check";
 	/** The login is taken and ssh's `LocalCommand` leaves nothing. */
