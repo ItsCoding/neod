@@ -35,7 +35,7 @@ import type { OriginalRow, OriginalStore } from "./originals.js";
 // know about, nothing is done and the owner is asked again.
 //
 // An undo that box 2 held up is finished also when the machine has run on box 1 meanwhile and neod is certain that nothing is only on
-// box 2 (`ownEnd` in move-ops); in every other case such a move stays a question for the owner.
+// box 2 (`ownEnd` and `NEOD_ENDS_SUCH_A_MOVE` in move-ops, the owner's decision); otherwise such a move stays a question for the owner.
 
 const EVERY_MS = 5 * 60_000;
 
@@ -201,7 +201,17 @@ export class MoveRecovery {
 				detail: n.text.slice(0, 500),
 				href: "/machines",
 			}));
-		return [...twins, ...moves, ...ran, ...off];
+		const back = this.d.originals
+			.notes()
+			.filter((n) => n.kind === "back" && this.d.originals.get(n.uuid))
+			.map((n) => ({
+				id: `machine-move-back:${n.uuid}`,
+				level: "warn" as const,
+				title: `${n.name} did not go back to ${label(this.d.originals.get(n.uuid)?.fromBox ?? "local")}`,
+				detail: n.text.slice(0, 500),
+				href: "/machines",
+			}));
+		return [...twins, ...moves, ...ran, ...back, ...off];
 	}
 
 	/** One pass over every move that is not finished; a pass asked for while one runs makes it go round again. */
@@ -420,10 +430,39 @@ export class MoveRecovery {
 		switch (row.state) {
 			case "going-back": {
 				// a copy that was shut down before the restart is not told apart from one that was off: say it, as after a move
-				const back = await goBack(env, row);
-				if (!back.started && !back.told)
-					noteOff(this.d.originals, row, row.fromBox, env.from.label);
-				return "carried-on";
+				try {
+					const back = await goBack(env, row);
+					if (!back.started && !back.told)
+						noteOff(
+							this.d.originals,
+							row,
+							row.fromBox,
+							env.from.label,
+							back.stay
+								? `Its UEFI and TPM files stay on ${env.to.label} where they were`
+								: back.kept
+									? `Older UEFI and TPM files are kept on ${env.to.label} in ${back.kept}`
+									: "",
+						);
+					return "carried-on";
+				} catch (error) {
+					// Refused before anything was deleted: the move is as it was, and no pass takes this up again. No job says why.
+					if (this.d.originals.get(row.uuid)?.state !== "kept") throw error;
+					const why = error instanceof Error ? error.message : "it failed";
+					this.d.originals.addNote({
+						kind: "back",
+						uuid: row.uuid,
+						name: row.name,
+						box: row.toBox,
+						text: `${why}${/Nothing was deleted/.test(why) ? "" : `. Nothing was deleted, ${row.name} stays on ${env.to.label}`}`.slice(
+							0,
+							400,
+						),
+					});
+					this.stuck.delete(row.uuid);
+					this.d.log(`${row.name} did not go back: ${why}`);
+					return "left";
+				}
 			}
 			case "deleting":
 				await deleteOriginal(env, row);

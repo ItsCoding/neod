@@ -21,6 +21,7 @@ import {
 	type MoveEnv,
 	type MoveSide,
 	onlyOnTarget,
+	whyNotBack,
 } from "./move-ops.js";
 import { planSettle, type SettleSubject, settleMove } from "./move-settle.js";
 import type { FirmwareKind, OriginalRow } from "./originals.js";
@@ -42,6 +43,8 @@ export interface MoveStartDeps extends MoveDeps {
 	stuck?(uuid: string): boolean;
 	/** Whether a restore of this machine has left its UEFI and TPM state unsettled (its Home item still waits): such a machine is not moved. */
 	restoreOpen?(uuid: string): boolean;
+	/** See `MoveEnv.endsSuchAMove` (tests). */
+	endsSuchAMove?: boolean;
 }
 
 /** The two sides of a move for the facts: the driver and the helper of each box. */
@@ -68,6 +71,9 @@ export function envFor(
 		...sidesFor(deps, row),
 		awayWait: deps.awayWait,
 		log: deps.log,
+		...(deps.endsSuchAMove === undefined
+			? {}
+			: { endsSuchAMove: deps.endsSuchAMove }),
 		...(isCompositeVm(vm)
 			? {
 					forgetKnown: (box: BoxId, machine: { name: string; uuid: string }) =>
@@ -272,19 +278,33 @@ export async function settleSubject(
 
 /**
  * What only the copy of a moved machine holds, because the first box no longer has what was moved from it: said in the dialog that
- * deletes the copy (the owner may). Nothing for a machine without a kept original. A box that does not answer is an error, not
- * "nothing". Reads only.
+ * deletes the copy (the owner may) and in the one that goes back. Nothing for a machine without a kept original. A box that does not
+ * answer is an error, not "nothing". Reads only.
  */
 export async function onlyOnCopy(
 	deps: MoveStartDeps,
-	input: { uuid: string },
-): Promise<FirmwareKind[]> {
+	input: { uuid: string; back?: boolean },
+): Promise<OnlyOnCopy> {
 	const row = deps.machines.originals.get(input.uuid);
-	if (row?.state !== "kept") return [];
-	const env = envFor(deps, row);
-	const awayWait = { ...(env.awayWait ?? AWAY_WAIT), maxMs: 3_000 };
-	const only = await onlyOnTarget({ ...env, awayWait }, row, { note: false });
-	return only?.kinds ?? [];
+	if (row?.state !== "kept")
+		return { kinds: [], compared: true, noWayBack: null };
+	const full = envFor(deps, row);
+	const awayWait = { ...(full.awayWait ?? AWAY_WAIT), maxMs: 3_000 };
+	const env = { ...full, awayWait };
+	const only = await onlyOnTarget(env, row, { note: false });
+	return {
+		kinds: only?.kinds ?? [],
+		compared: only?.compared ?? true,
+		noWayBack: input.back ? await whyNotBack(env, row) : null,
+	};
+}
+
+export interface OnlyOnCopy {
+	kinds: FirmwareKind[];
+	/** The first box was seen to lack them; false: neod cannot tell whether it has them. */
+	compared: boolean;
+	/** With `back`: why going back would be refused now. */
+	noWayBack: string | null;
 }
 
 /** What neod sees of a stuck move (or a machine on two boxes) and what settling it would do (reads only). */

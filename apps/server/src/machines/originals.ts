@@ -32,8 +32,11 @@ const Created = z.array(z.object({ pool: z.string(), volume: z.string() }));
 const NOTES_KEY = "box.move.notes";
 const Notes = z.array(
 	z.object({
-		/** `off`: the recovery did not start a machine that ran. `ran`: a move was closed because the copy had run. */
-		kind: z.enum(["off", "ran"]).default("off"),
+		/**
+		 * `off`: the recovery did not start a machine that ran. `ran`: a move was closed because the copy had run. `back`: going back
+		 * was carried on after a restart of the panel and refused, so no job says why.
+		 */
+		kind: z.enum(["off", "ran", "back"]).default("off"),
 		uuid: z.string(),
 		name: z.string(),
 		/** The box the machine is defined on and stopped. */
@@ -43,7 +46,8 @@ const Notes = z.array(
 );
 /**
  * What Home says about a machine after a move. "Off, and why" is shown until it runs again or is gone; "it ran before the move was
- * finished" as long as the original of that move is there.
+ * finished" and "it did not go back" as long as the original of that move is there (the latter also goes when going back is asked for
+ * again, or the move is settled).
  */
 export type MoveNote = z.infer<typeof Notes>[number];
 
@@ -313,6 +317,7 @@ export class OriginalStore {
 			this.writeSetting(FACTS_KEY, all);
 		}
 		this.dropNote(uuid, "ran");
+		this.dropNote(uuid, "back");
 	}
 
 	private allFacts(): Record<string, MoveFacts> {

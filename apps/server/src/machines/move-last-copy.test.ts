@@ -394,7 +394,13 @@ describe("going back", () => {
 		await moved();
 		m.srcHelper.state.set(m.uuid, { nvram: NVRAM, tpm: null });
 		m.rig.machines.originals.update(m.uuid, { state: "going-back" });
-		await expect(recover()).rejects.toThrow(/no longer has the TPM state/);
+		expect(await recover()).toBe("left");
+		// Home says why, as no job does
+		expect(notes()).toEqual([
+			expect.stringMatching(
+				/^mv-1 cannot go back: box 1 no longer has the TPM state/,
+			),
+		]);
 		expect(await m.dst.get(MV)).not.toBeNull();
 		expect(await names(m.dst)).toContain(DISK);
 		expect(rowOf().state).toBe("kept");
@@ -791,11 +797,13 @@ describe("what the dialog that deletes the copy is told", () => {
 	test("which state only the copy holds, without writing anything down", async () => {
 		await moved();
 		const ask = () => onlyOnCopy(m.startDeps, { uuid: m.uuid });
-		expect(await ask()).toEqual([]);
+		expect((await ask()).kinds).toEqual([]);
 		m.srcHelper.state.set(m.uuid, { nvram: NVRAM, tpm: null });
-		expect(await ask()).toEqual(["tpm"]);
+		expect(await ask()).toMatchObject({ kinds: ["tpm"], compared: true });
 		expect(m.rig.machines.originals.facts(m.uuid)?.lost).toEqual([]);
-		expect(await onlyOnCopy(m.startDeps, { uuid: "no-original" })).toEqual([]);
+		expect(
+			(await onlyOnCopy(m.startDeps, { uuid: "no-original" })).kinds,
+		).toEqual([]);
 	});
 });
 
@@ -1020,7 +1028,9 @@ describe("a definition of the original by hand beside the copy", () => {
 		await moved();
 		m.srcHelper.state.set(m.uuid, FRESH);
 		await defineByHand();
-		expect(await onlyOnCopy(m.startDeps, { uuid: m.uuid })).toEqual(["tpm"]);
+		expect((await onlyOnCopy(m.startDeps, { uuid: m.uuid })).kinds).toEqual([
+			"tpm",
+		]);
 	});
 });
 
@@ -1136,8 +1146,24 @@ describe("the original was put back and has been started since", () => {
 		await expect(recover()).rejects.toThrow(/is back on box 1/);
 	}
 
-	test("it runs: the move is ended when box 2 can be cleared, and nothing is ever to be copied over its files", async () => {
+	test("it runs, neod asks: told as the current machine on every pass, nothing is deleted and nothing is to be copied over its files", async () => {
 		await putBack();
+		m.startDeps.endsSuchAMove = false;
+		await m.src.power(MV, "start");
+		m.srcHelper.state.set(m.uuid, FRESH);
+		for (const _pass of [1, 2]) {
+			const message = await said();
+			expect(message).toMatch(
+				/^mv-1 on box 1 is the current machine, and nothing needs to be done\..*do not copy older UEFI or TPM files over them\. What was copied stays on box 2\. "Settle this move" on Home ends the move and keeps them$/,
+			);
+			expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+			expect(await names(m.dst)).toContain(DISK);
+		}
+	});
+
+	test("it runs, neod ends it: the move is ended when box 2 can be cleared, and nothing is ever to be copied over its files", async () => {
+		await putBack();
+		m.startDeps.endsSuchAMove = true;
 		await m.src.power(MV, "start");
 		m.srcHelper.state.set(m.uuid, FRESH);
 		// (a move that neod ends by itself only clears what a commit set aside: that is the step box 2 still fails)
@@ -1163,15 +1189,25 @@ describe("the original was put back and has been started since", () => {
 		expect(recovery.attention()).toEqual([]);
 	});
 
-	test("it is off again: the same, said as far as neod knows it", async () => {
-		await putBack();
-		m.srcHelper.state.set(m.uuid, FRESH);
-		const message = await said();
-		expect(message).toMatch(
-			/mv-1 is defined on box 1, and its files there are not the ones that were moved\. If it was started there since, that is right: it is the current machine and nothing needs to be done\. Do not copy older UEFI or TPM files over its files\. What was copied stays on box 2\. When it runs again, neod ends the move and removes the copy of its disks\. "Settle this move" on Home ends the move and keeps them$/,
-		);
-		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
-	});
+	test.each([
+		[
+			true,
+			" When it runs again, neod ends the move and removes the copy of its disks.",
+		],
+		[false, ""],
+	])(
+		"it is off again (neod ends such a move: %s): the same, said as far as neod knows it",
+		async (ends, announced) => {
+			await putBack();
+			m.startDeps.endsSuchAMove = ends;
+			m.srcHelper.state.set(m.uuid, FRESH);
+			const message = await said();
+			expect(message).toBe(
+				`mv-1 is defined on box 1, and its files there are not the ones that were moved. If it was started there since, that is right: it is the current machine and nothing needs to be done. Do not copy older UEFI or TPM files over its files. What was copied stays on box 2.${announced} "Settle this move" on Home ends the move and keeps them`,
+			);
+			expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+		},
+	);
 
 	test.each([
 		["missing", { nvram: NVRAM, tpm: null }],

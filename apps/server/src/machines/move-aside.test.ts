@@ -109,10 +109,10 @@ async function bothWhileUndoing(files = NEW_EMPTY): Promise<void> {
 }
 
 /**
- * I-A: a move is held up, neod puts the original back, box 1 then loses its TPM file and a start makes a new one, and neod ends the
- * move by itself. The good file waits on box 2.
+ * I-A: a move is held up, neod puts the original back, box 1 then loses its TPM file and a start makes a new one, and the
+ * move is ended, by neod itself or with "Settle this move" (`NEOD_ENDS_SUCH_A_MOVE`). The good file waits on box 2.
  */
-async function endedByItself(): Promise<void> {
+async function ended(by: "neod" | "owner"): Promise<void> {
 	m = await moveRig({ running: true });
 	const define = m.dst.defineXml.bind(m.dst);
 	m.dst.defineXml = () => Promise.reject(failed());
@@ -123,51 +123,72 @@ async function endedByItself(): Promise<void> {
 	m.dstHelper.reject.length = 0;
 	await m.src.power(MV, "start");
 	m.srcHelper.state.set(m.uuid, NEW_EMPTY);
-	expect(await home()).toEqual([]);
+	m.startDeps.endsSuchAMove = by === "neod";
+	if (by === "neod") expect(await home()).toEqual([]);
+	else {
+		expect(await home()).toHaveLength(1);
+		await settle("forget");
+		// the copy of the disk stays as a file, and the owner removes it before the next move
+		expect(await names(m.dst)).toContain(DISK);
+		await m.dst.deleteVolume("neo-vms", DISK);
+	}
 	expect(rowOf()).toBeNull();
 	expect(m.dstHelper.holds(GOOD)).toBe(true);
 	await m.src.power(MV, "forceOff");
 	await m.rig.machines.refresh();
 }
 
-describe("after neod ended a move by itself, the next move to box 2 loses no file (I-A)", () => {
-	test("the next move succeeds: the good TPM file is set aside on box 2", async () => {
-		await endedByItself();
-		const { jobId } = await m.move();
-		const view = await finished(m.rig.jobs, jobId);
-		expect(view.state, view.message).toBe("succeeded");
-		expect(m.dstHelper.state.get(m.uuid)).toEqual(NEW_EMPTY);
-		expect(m.dstHelper.asideHolds(GOOD, m.uuid)).toBe(true);
-		expect(logOf(jobId)).toContain(
-			`Older UEFI or TPM files of ${MV} were not deleted: they are kept on box 2 in `,
-		);
-	});
+describe.each(["neod", "owner"] as const)(
+	"after such a move was ended by the %s, the next move to box 2 loses no file (I-A)",
+	(by) => {
+		test("the next move succeeds: the good TPM file is set aside on box 2", async () => {
+			await ended(by);
+			const { jobId } = await m.move();
+			const view = await finished(m.rig.jobs, jobId);
+			expect(view.state, view.message).toBe("succeeded");
+			expect(m.dstHelper.state.get(m.uuid)).toEqual(NEW_EMPTY);
+			expect(m.dstHelper.asideHolds(GOOD, m.uuid)).toBe(true);
+			expect(logOf(jobId)).toContain(
+				`Older UEFI or TPM files of ${MV} were not deleted: they are kept on box 2 in `,
+			);
+		});
 
-	test("the next move fails and is undone: the good TPM file is set aside on box 2", async () => {
-		await endedByItself();
-		m.dst.defineXml = () => Promise.reject(failed());
-		const { jobId } = await m.move();
-		await m.rig.jobs.ended(jobId);
-		expect(m.rig.jobs.get(jobId)?.state).toBe("failed");
-		expect(rowOf()).toBeNull();
-		expect(m.dstHelper.holds(GOOD) || m.dstHelper.asideHolds(GOOD)).toBe(true);
-		expect(m.dstHelper.asideHolds(GOOD, m.uuid)).toBe(true);
-	});
+		test("the next move fails and is undone: the good TPM file is set aside on box 2", async () => {
+			await ended(by);
+			m.dst.defineXml = () => Promise.reject(failed());
+			const { jobId } = await m.move();
+			await m.rig.jobs.ended(jobId);
+			expect(m.rig.jobs.get(jobId)?.state).toBe("failed");
+			expect(rowOf()).toBeNull();
+			expect(m.dstHelper.holds(GOOD) || m.dstHelper.asideHolds(GOOD)).toBe(
+				true,
+			);
+			expect(m.dstHelper.asideHolds(GOOD, m.uuid)).toBe(true);
+		});
 
-	test("the move after it cannot set the file aside: nothing is replaced, the good file stays where it is", async () => {
-		await endedByItself();
-		// a full disk on box 2: nothing that would have to keep a file aside works
-		m.dstHelper.reject.push(
-			{ step: "stage", error: full() },
-			{ step: "discard", error: full() },
-			{ step: "revert", error: full() },
-		);
-		const { jobId } = await m.move();
-		await m.rig.jobs.ended(jobId);
-		expect(m.rig.jobs.get(jobId)?.state).toBe("failed");
-		expect(m.dstHelper.holds(GOOD)).toBe(true);
-	});
-});
+		test("the move after it cannot set the file aside: nothing is replaced, the good file stays where it is", async () => {
+			await ended(by);
+			// Only the copy fails, inside the real helper: a helper that made none would remove the file here.
+			m.dstHelper.asideBroken(true);
+			const { jobId } = await m.move();
+			await m.rig.jobs.ended(jobId);
+			const view = m.rig.jobs.get(jobId);
+			expect(view?.state).toBe("failed");
+			expect(view?.message).toMatch(
+				/folder for older UEFI and TPM files is not as it should be/,
+			);
+			expect(m.dstHelper.holds(GOOD)).toBe(true);
+			expect(await m.src.get(MV)).toMatchObject({ id: m.uuid });
+			// with the folder right again the move goes through, and the file is kept
+			m.dstHelper.asideBroken(false);
+			await home();
+			await m.rig.machines.refresh();
+			const again = await finished(m.rig.jobs, (await m.move()).jobId);
+			expect(again.state, again.message).toBe("succeeded");
+			expect(m.dstHelper.asideHolds(GOOD, m.uuid)).toBe(true);
+		});
+	},
+);
 
 describe("keep the one on box 2, then go back (I-B)", () => {
 	async function keptBox2(): Promise<void> {
@@ -179,7 +200,21 @@ describe("keep the one on box 2, then go back (I-B)", () => {
 
 	test("the dialog that deletes the copy names what box 1 does not have", async () => {
 		await keptBox2();
-		expect(await onlyOnCopy(restarted(), { uuid: m.uuid })).toEqual(["tpm"]);
+		expect(await onlyOnCopy(restarted(), { uuid: m.uuid })).toMatchObject({
+			kinds: ["tpm"],
+			compared: false,
+		});
+	});
+
+	test("the dialog that goes back is told whether it would be refused, in the words of the refusal, and nothing is written down", async () => {
+		await keptBox2();
+		const ask = () => onlyOnCopy(restarted(), { uuid: m.uuid, back: true });
+		expect(await ask()).toMatchObject({ kinds: ["tpm"], noWayBack: null });
+		m.srcHelper.state.set(m.uuid, { nvram: NVRAM, tpm: null });
+		const { noWayBack } = await ask();
+		expect(noWayBack).toMatch(/^mv-1 cannot go back: box 1 no longer has/);
+		expect(m.rig.machines.originals.facts(m.uuid)?.lost).toEqual([]);
+		expect((await goBack()).view?.message).toBe(noWayBack);
 	});
 
 	test("go back deletes the copy, and the good TPM file is set aside on box 2", async () => {
@@ -254,6 +289,89 @@ describe("a deletion that neod orders sets the files aside first", () => {
 			m.dstHelper.asideHolds(ON_BOX_2.tpm[0]?.data as string, m.uuid),
 		).toBe(true);
 		expect(m.dstHelper.asideHolds(NVRAM, m.uuid)).toBe(true);
+	});
+
+	test("go back says where the files are kept", async () => {
+		await moved();
+		const { view } = await goBack();
+		expect(view?.result).toMatchObject({
+			kept: expect.stringContaining(m.uuid),
+		});
+	});
+
+	test("go back of a machine that runs, and the files cannot be set aside: it is not shut down for nothing", async () => {
+		await moved({ running: true });
+		m.dstHelper.asideBroken(true);
+		const powers: string[] = [];
+		const power = m.dst.power.bind(m.dst);
+		m.dst.power = async (name, action) => {
+			powers.push(action);
+			return power(name, action);
+		};
+		const { view } = await goBack();
+		expect(view?.state).toBe("failed");
+		expect(view?.message).toMatch(
+			/^mv-1 cannot go back: .*not as it should be.*Nothing was deleted, it stays on box 2$/,
+		);
+		expect(powers).toEqual([]);
+		expect(await m.dst.get(MV)).toMatchObject({ state: "running" });
+		expect(rowOf()?.state).toBe("kept");
+		m.dstHelper.asideBroken(false);
+		expect((await goBack()).view?.state).toBe("succeeded");
+		expect(await m.src.get(MV)).toMatchObject({ state: "running" });
+	});
+
+	test("what the machine writes until it is off is kept too", async () => {
+		await moved({ running: true });
+		const last = ON_BOX_2.tpm[0]?.data as string;
+		const power = m.dst.power.bind(m.dst);
+		m.dst.power = async (name, action) => {
+			if (action === "shutdown") m.dstHelper.state.set(m.uuid, ON_BOX_2);
+			return power(name, action);
+		};
+		const { view } = await goBack();
+		expect(view?.state, view?.message).toBe("succeeded");
+		expect(m.dstHelper.asideHolds(last, m.uuid)).toBe(true);
+		expect(m.dstHelper.asideHolds(GOOD, m.uuid)).toBe(true);
+	});
+
+	describe("a go back that was cut off by a restart of neod", () => {
+		const cutOff = () =>
+			m.rig.machines.originals.update(m.uuid, { state: "going-back" });
+
+		test("refused: Home says that it did not go back, and why, until it is asked for again", async () => {
+			await moved();
+			cutOff();
+			m.dstHelper.asideBroken(true);
+			for (const _pass of [1, 2, 3])
+				expect(await home()).toEqual([
+					expect.objectContaining({
+						title: `${MV} did not go back to box 1`,
+						detail: expect.stringMatching(
+							/^mv-1 cannot go back: .*Nothing was deleted, it stays on box 2$/,
+						),
+					}),
+				]);
+			expect(rowOf()?.state).toBe("kept");
+			expect(await m.dst.get(MV)).toMatchObject({ id: m.uuid });
+			m.dstHelper.asideBroken(false);
+			expect((await goBack()).view?.state).toBe("succeeded");
+			expect(await home()).toEqual([]);
+		});
+
+		test("carried on: Home says where the older files are, with the machine that stays off", async () => {
+			await moved({ running: true });
+			await m.dst.power(MV, "forceOff");
+			cutOff();
+			expect(await home()).toEqual([
+				expect.objectContaining({
+					title: `${MV} is off after a move`,
+					detail: expect.stringMatching(
+						/Older UEFI and TPM files are kept on box 2 in .*kept/,
+					),
+				}),
+			]);
+		});
 	});
 
 	// defined on box 2 and then the commit fails: the job takes the move back, and that deletes the copy with its files

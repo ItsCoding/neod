@@ -1,4 +1,5 @@
 import {
+	chmodSync,
 	existsSync,
 	fstatSync,
 	lstatSync,
@@ -11,7 +12,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { NeoError } from "@neo/shared";
 import type { AgentHelper } from "../agent/ops.js";
 import { startTestHost, type TestHost } from "../agent/test-rig.js";
@@ -60,6 +61,15 @@ export function boxHelper(
 	writeFileSync(join(root, "passwd"), "tss:x:106:107::/:/bin/false\n");
 	writeFileSync(join(root, "group"), "tss:x:107:\n");
 	const tpmDir = (uuid: string) => join(swtpmDir, uuid, "tpm2");
+	/** Where a path of libvirt's folders on the box is in this test. */
+	const here = (path: string): string => {
+		for (const [real, dir] of [
+			["/var/lib/libvirt/qemu/nvram/", nvramDir],
+			["/var/lib/libvirt/swtpm/", swtpmDir],
+		] as const)
+			if (path.startsWith(real)) return join(dir, path.slice(real.length));
+		throw new Error(`${path} is not in a folder of libvirt`);
+	};
 	/**
 	 * The helper process dies at the `at`th file operation of the next call of `step` (fix round 4): that one and every later one of
 	 * the call never happen, nothing of its clean-up runs. The caller then sees what `ends` says: `hang` (the panel died with it, no
@@ -315,12 +325,33 @@ export function boxHelper(
 			return asideFiles(uuid).some((f) => f.equals(want));
 		},
 		/**
-		 * What `virsh undefine --nvram --tpm` takes with a machine: its NVRAM file and its whole TPM folder (with what is beside the
-		 * files there). The files the helper tags with the UUID in the NVRAM folder stay, as on a real box.
+		 * What `virsh undefine --nvram --tpm` takes with a machine: the NVRAM file its definition names, whatever that is called, and
+		 * its whole TPM folder (with what is beside the files there), or the one the definition names. The files the helper tags with
+		 * the UUID in the NVRAM folder stay, as on a real box.
 		 */
-		undefine(name: string, uuid: string) {
-			rmSync(join(nvramDir, `${name}${NVRAM_SUFFIX}`), { force: true });
-			rmSync(join(swtpmDir, uuid), { recursive: true, force: true });
+		undefine(uuid: string, xml: string) {
+			const nvram = /<nvram\b[^>]*>([^<]+)</.exec(xml)?.[1];
+			if (nvram) rmSync(here(nvram), { force: true });
+			const tpm = /<backend\b[^>]*>\s*<source\b[^>]*path='([^']+)'/.exec(xml);
+			rmSync(tpm?.[1] ? here(tpm[1]) : join(swtpmDir, uuid), {
+				recursive: true,
+				force: true,
+			});
+		},
+		/** A file of libvirt's NVRAM or TPM folder by its path on the box, under any name (neod's helper may not know it). */
+		file: {
+			put(path: string, data: string) {
+				mkdirSync(dirname(here(path)), { recursive: true });
+				writeFileSync(here(path), Buffer.from(data, "base64"));
+			},
+			get: (path: string): string | null =>
+				existsSync(here(path))
+					? readFileSync(here(path)).toString("base64")
+					: null,
+		},
+		/** neod's folder for the older files cannot be used (the real helper refuses it: others may enter), or can again. */
+		asideBroken(on: boolean) {
+			chmodSync(keptDir, on ? 0o755 : 0o700);
 		},
 		/** The machine runs (libvirt's status file is there) or has stopped again. */
 		running(name: string, on: boolean) {

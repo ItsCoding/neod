@@ -438,7 +438,10 @@ export async function settleMove(
 		putBack();
 		throw error;
 	}
-	if (row) env.originals.dropNote(row.uuid);
+	if (row) {
+		env.originals.dropNote(row.uuid);
+		env.originals.dropNote(row.uuid, "back");
+	}
 	// Files that were kept on purpose are told where the owner is looking.
 	if (
 		row &&

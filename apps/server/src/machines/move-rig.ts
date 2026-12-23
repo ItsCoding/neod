@@ -220,7 +220,8 @@ export async function moveRig(o: MoveRigOptions = {}): Promise<MoveRig> {
 	const h2 = boxHelper();
 	const local = await empty({ host: o.hostOne });
 	const remote = await empty({ host: o.hostTwo, poolBytes: o.poolBytesTwo });
-	// A real box takes the UEFI and TPM files with a machine it deletes (`undefine --nvram --tpm`); a retire keeps them.
+	// A real box takes the UEFI and TPM files with a machine it deletes (`undefine --nvram --tpm`), the ones its definition names;
+	// a retire keeps them.
 	for (const [vm, h] of [
 		[local, h1],
 		[remote, h2],
@@ -228,8 +229,9 @@ export async function moveRig(o: MoveRigOptions = {}): Promise<MoveRig> {
 		const real = vm.deleteMachine.bind(vm);
 		vm.deleteMachine = async (name, opts) => {
 			const id = (await vm.get(name))?.id;
+			const xml = id ? await vm.dumpXml(name) : "";
 			await real(name, opts);
-			if (id) h.undefine(name, id);
+			if (id) h.undefine(id, xml);
 		};
 	}
 	const box = await startTestBox({ vm: remote, helper: h2.helper });

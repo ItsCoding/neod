@@ -357,21 +357,25 @@ All of this is there only with a second box.
   the machine is on both boxes, neod starts neither, and Home asks which one to keep). For a move that was finished, Home offers
   this once the box has been away for a day. Removing the box is refused while a move or a kept original names it, so settle
   first. A move that is not finished refuses a restore over the machine, never a restore under another name.
-- **A move neod ends by itself after all.** When clearing the other box failed for a moment, neod puts the original back
-  and keeps the move open. When you start the machine before that box is well again, its UEFI and TPM files differ from the
-  ones that were moved. neod still ends the move when it is certain: the files were the moved ones when neod put the original
+- **A move neod ends by itself.** When clearing the other box failed for a moment, neod puts the original back and keeps the
+  move open. When you start the machine before that box is well again, its UEFI and TPM files differ from the ones that were
+  moved. The owner of neod decided (23 December 2026) that neod then ends the move without asking and deletes the leftover
+  copy of the disks on the other box, but only when it is certain: the files were the moved ones when neod put the original
   back, the machine runs there now, both boxes answer, and the other box has nothing but copies (no definition of it, no UEFI
-  or TPM file written there, no disk written since it was checked). neod then removes the copy of the disks there. It keeps
-  the copied UEFI and TPM files: the ones on the first box differ, and a start that wrote them and a start that made new,
-  empty ones look the same. The next move or restore of the machine to that box keeps a copy of them aside before it replaces
-  them; deleting the machine there removes them. In every other case the move stays a question for you.
+  or TPM file written there, no disk written since it was checked). The original is never touched. neod keeps the copied UEFI
+  and TPM files: the ones on the first box differ, and a start that wrote them and a start that made new, empty ones look the
+  same. The next move or restore of the machine to that box keeps a copy of them aside before it replaces them; deleting the
+  machine there removes them. In every other case the move stays a question for you, and nothing is deleted. "Settle this
+  move" leaves the copied disks there as files: remove them before you move the machine to that box again (the check names
+  them).
 
 **Before anything stops** the panel checks, and refuses with what to change: both boxes online and on one release; the machine
 running or stopped (not paused, no saved state, no snapshots); every disk in the machine storage and none on a base image, no
 device passed through (PCI, USB, shared folder, raw disk); the processor (a machine that uses the processor of its box as it is
 needs the same maker on the other box, a missing feature is told as a warning with its name, a fixed model that the other box
 cannot give is refused); the same LAN bridge and the same default gateway on both boxes (a machine on the NAT network is
-refused); UEFI and TPM available on the other box; room for the disks and 10 GB more in the other box's storage; memory for the
+refused); UEFI and TPM available on the other box, and the machine's own UEFI variables and TPM state where neod reaches them (see
+*A machine whose UEFI file has another name*); room for the disks and 10 GB more in the other box's storage; memory for the
 machine's maximum and 2 GB more; the name, the UUID and the disk names free there; and, when you ask for a backup first, that
 the backup can be made. The estimate uses the speed measured at the last move between the two boxes; before the first move it
 says that it does not know.
@@ -394,9 +398,13 @@ and the Disk app lists them as owned by the original. It takes room: delete it w
   exactly the ones that were moved (the copy keeps running, and the message says which file is missing, empty or different).
   To have the machine back there with the copy's files, delete the original and then move the machine. After a choice in
   "Settle this move" that keeps the machine on the other box, what the first box holds then counts as the original's: going
-  back works, the copy's UEFI and TPM files are kept aside, and the dialog says when the first box may not have them. The
-  files are compared exactly also when somebody defined the original again by hand beside the copy; when it ran there, going
-  back is refused.
+  back works also where those files differ, and the dialog says when the first box may not have the copy's. It is still
+  refused when a file that was moved is missing or empty on the first box. The files are compared exactly also when somebody
+  defined the original again by hand beside the copy; when it ran there, going back is refused. The dialog looks before its
+  button works, and says at once when going back would be refused. The copy's UEFI and TPM files are kept aside before the
+  machine is shut down, and once more when it is off; when that is not possible, the machine keeps running and nothing is
+  deleted. The end of the dialog says where they are. After a restart of neod in the middle, Home says it, or why the machine
+  did not go back.
 - **Delete the original** removes its disks. It never removes a disk that a machine uses. The machine can move back to that box later.
 
 **Until the move is over** (or taken back) the machine on the other box does not start from neod and gets no autostart, from the
@@ -425,8 +433,8 @@ autostart. Put the files back (the UEFI variables are `/var/lib/libvirt/qemu/nvr
 files over newer ones. neod writes down what it finds on the first box before a start can hide it, and the message follows that:
 
 - the files were the ones that were moved when neod put the original back, and differ now: a start changed them. The original is the
-  current machine and nothing needs to be done. Once it runs, neod ends the move itself (see above); until then what was copied
-  stays on the other box.
+  current machine and nothing needs to be done. Once it runs and neod is certain, neod ends the move itself (see above); until then
+  what was copied stays on the other box.
 - a file was missing or empty there at any look: what a start made there is new and empty. The state that was moved is on the other box
   and may be the only copy. Do not delete it there, and keep the recovery key of encrypted disks ready.
 - neod cannot tell which of the two it was: the message says that, copy nothing over the files and delete nothing on the other box.
@@ -483,9 +491,11 @@ is not covered either.
 The copies are in `/var/lib/libvirt/neo-firmware/<uuid of the machine>/`, one folder per step, named by its time (UTC) and
 kind: `20261223T140000Z-tpm/`, `20261223T140000Z-nvram/`. The files in it have the names they had. Only root can read them: a
 TPM state holds keys. The newest 5 folders of each kind of a machine are always kept; an older one is removed only once it is
-90 days old, and only when a newer one is added. The same files kept twice are stored once. The job or the panel's log says
-when something was kept and where, and so does neod-helper's journal (`journalctl -u neo-helper`). Removing neod leaves the
-folder.
+90 days old, and only when a newer one is added. The same files kept twice are stored once. The journal of neod's helper on that
+box says every time when something was kept and where (`journalctl -u neo-helper`). A move, going back, a restore and a failed
+"create" say it in their job's log too. "Settle this move", a move that neod carries on after a restart, and clearing away what
+a failed job left say it in the panel's log (`journalctl -u neo` on the first box). For the choice on Home after a restore, and
+for an update that is put back, there is only the helper's journal. Removing neod leaves the folder.
 
 **Putting one back by hand**, as root on that box, with the machine shut down. First copy what is there now to a folder of
 your own, so that nothing is lost whichever way it goes. Then copy the kept file over the one in libvirt's folder with plain
@@ -495,13 +505,58 @@ your own, so that nothing is lost whichever way it goes. Then copy the kept file
 ls /var/lib/libvirt/neo-firmware/<uuid>/
 # UEFI variables
 cp /var/lib/libvirt/neo-firmware/<uuid>/<time>-nvram/<name>_VARS.qcow2 /var/lib/libvirt/qemu/nvram/<name>_VARS.qcow2
-# TPM state, each file of the folder
+# TPM state: first move away every file that is in the folder now (you copied them before). One that the kept folder does not
+# have, such as tpm2-00.volatilestate, belongs to the newer state and does not fit the kept files.
+mv /var/lib/libvirt/swtpm/<uuid>/tpm2/tpm2-00.volatilestate <your own folder>/
+# then each file of the kept folder
 cp /var/lib/libvirt/neo-firmware/<uuid>/<time>-tpm/tpm2-00.permall /var/lib/libvirt/swtpm/<uuid>/tpm2/tpm2-00.permall
 ```
 
 A TPM file that was not there gets the owner of the others (`chown --reference=<a file beside it> <file>`), and when the
 whole folder is missing, start the machine once and shut it down so that libvirt makes it. A disk encrypted with the TPM
 needs the TPM state of the same time, or its recovery key.
+
+When the folder of the TPM state holds something neod keeps no copy of (the state of a TPM 1.2, a file with an unusual name),
+going back and taking a move back stop with its name, and nothing is deleted: move it away by hand, then try again.
+
+### A machine whose UEFI file has another name
+
+neod reads, moves and keeps the UEFI variables of a machine in one place, `/var/lib/libvirt/qemu/nvram/<name>_VARS.qcow2`, and the
+TPM state in `/var/lib/libvirt/swtpm/<uuid>/tpm2/`. Every machine made by neod has them there. A machine made with `virt-install` or
+virt-manager often has raw variables (`<name>_VARS.fd`), and one renamed with `virsh domrename` keeps the file of its old name. **Such
+a machine is not moved:** the check says where its variables are. (Without them it would start on the other box with new, empty
+ones.) The same goes for a TPM that is not an emulated TPM 2.0 in libvirt's own folder.
+
+To make it one that moves, as root on its box, with the machine shut down and without snapshots:
+
+```sh
+cd /var/lib/libvirt/qemu/nvram
+virsh dumpxml --inactive <name> > /root/<name>.xml   # to go back to, if it does not start
+ls -l <name>_VARS.qcow2                              # must not be there yet; if it is, move it away first
+# raw variables
+qemu-img convert -f raw -O qcow2 <old file> <name>_VARS.qcow2
+# or, for a machine that was renamed: the old file is qcow2 already
+cp <old file> <name>_VARS.qcow2
+chown --reference=<old file> <name>_VARS.qcow2
+chmod --reference=<old file> <name>_VARS.qcow2
+virsh edit <name>
+```
+
+For a renamed machine only the path in `<nvram …>` changes. For one with raw variables, `<os>` gets the lines neod uses, and
+`firmware='efi'` and a `<firmware>` block go, if they are there:
+
+```xml
+<loader readonly='yes' type='pflash' format='raw'>/usr/share/OVMF/OVMF_CODE_4M.fd</loader>
+<nvram template='/usr/share/OVMF/OVMF_VARS_4M.qcow2' templateFormat='qcow2' format='qcow2'>/var/lib/libvirt/qemu/nvram/<name>_VARS.qcow2</nvram>
+```
+
+With Secure Boot the files are `OVMF_CODE_4M.ms.fd` (with `secure='yes'` in `<loader>`) and `OVMF_VARS_4M.ms.qcow2`. Start the machine
+and look that it boots as before **before** you move it. The old file stays where it is. These steps were not tried on every kind of
+machine: keep a backup.
+
+**A machine that was moved before neod checked this** started on the other box with new variables; its own are still on the first
+box. When neod goes back or takes such a move back, it takes the copy out of libvirt without deleting any UEFI or TPM file, and the
+job's log says where they are. Delete the copy's snapshots first, if it has any.
 
 **A move and a restore of one machine never run together.** The check of a move and the restore of that machine (and its check of
 the UEFI and TPM state) take the machine's own hold. A restore over a machine whose move is open is refused; a machine whose

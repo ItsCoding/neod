@@ -610,13 +610,20 @@ export const machinesRouter = router({
 		.output(z.array(OriginalView))
 		.query(({ ctx }) => movesOf(ctx).deps.machines.originals.views()),
 
-	/** Which of the UEFI variables and TPM state only the copy of a moved machine holds: said before the owner deletes the copy. */
+	/**
+	 * Which of the UEFI variables and TPM state only the copy of a moved machine holds: said before the owner deletes the copy, or goes
+	 * back (`back`: also why going back would be refused now).
+	 */
 	originalOnlyOnCopy: authedProcedure
-		.input(z.object({ uuid: MachineUuid }))
-		.output(z.object({ kinds: z.array(FirmwareKind) }))
-		.query(async ({ ctx, input }) => ({
-			kinds: await onlyOnCopy(movesOf(ctx).deps, input),
-		})),
+		.input(z.object({ uuid: MachineUuid, back: z.boolean().optional() }))
+		.output(
+			z.object({
+				kinds: z.array(FirmwareKind),
+				compared: z.boolean(),
+				noWayBack: z.string().nullable(),
+			}),
+		)
+		.query(({ ctx, input }) => onlyOnCopy(movesOf(ctx).deps, input)),
 
 	power: authedProcedure
 		.input(PowerInput)
