@@ -116,24 +116,31 @@ export const originalRows = (
 export function originalState(
 	original: Pick<OriginalView, "state">,
 	toName: string,
-): { badge: string; sub: string } {
+): { badge: string; sub: string; text: string } {
 	switch (original.state) {
 		case "kept":
 			return {
 				badge: `Moved to ${toName}`,
-				sub: "Original, kept switched off. It cannot be started.",
+				sub: "Original, kept off",
+				text: "Original, kept switched off. It cannot be started.",
 			};
 		case "going-back":
 			return {
 				badge: "Going back",
-				sub: "The original is being brought back.",
+				sub: "Original, coming back",
+				text: "The original is being brought back.",
 			};
 		case "deleting":
-			return { badge: "Being deleted", sub: "The original's disks go." };
+			return {
+				badge: "Being deleted",
+				sub: "Original, being deleted",
+				text: "The original's disks go.",
+			};
 		default:
 			return {
 				badge: "Being settled",
-				sub: "The original of a move that is not finished.",
+				sub: "Original, move unfinished",
+				text: "The original of a move that is not finished.",
 			};
 	}
 }

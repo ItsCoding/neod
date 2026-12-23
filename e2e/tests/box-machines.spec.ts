@@ -37,6 +37,14 @@ test("moves a machine to the other box, keeps the original, and goes back", asyn
 		dialog.getByRole("button", { name: "Move haos" }),
 	).toHaveAttribute("aria-disabled", "true");
 	await dialog.getByRole("checkbox", { name: /Back up haos first/ }).uncheck();
+	// what the owner decides on, the backup and how long it takes, is on the screen without scrolling
+	const time = dialog.locator(".mch-mv-est");
+	await expect(time).toBeAttached();
+	await dialog.locator(".dlg-b").evaluate((el) => {
+		el.scrollTop = 0;
+	});
+	await expect(dialog.locator(".mch-mv-opt")).toBeInViewport({ ratio: 1 });
+	await expect(time).toBeInViewport({ ratio: 1 });
 	await dialog.getByRole("button", { name: "Move haos" }).click();
 	await expect(
 		dialog.getByRole("heading", { name: "haos is now on box-2" }),

@@ -1,6 +1,6 @@
 import type { BoxView, MoveCheck } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useId, useState } from "react";
 import { BoxChip } from "@/components/BoxChip";
 import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
@@ -48,6 +48,47 @@ function CheckRow({ check }: { check: MoveCheck }) {
 				{check.fix ? <small>{check.fix}</small> : null}
 			</span>
 		</li>
+	);
+}
+
+/**
+ * What was checked. What needs reading comes first and stays open (refusals with their way out, then notes); what passed is one line
+ * that opens, so that the backup and the time off, which the owner decides on, are on the screen.
+ */
+function Checks({ checks }: { checks: readonly MoveCheck[] }) {
+	const [open, setOpen] = useState(false);
+	const id = useId();
+	const told = [
+		...checks.filter((c) => !c.ok),
+		...checks.filter((c) => c.ok && c.warning),
+	];
+	const passed = checks.filter((c) => c.ok && !c.warning);
+	const ok = checks.filter((c) => c.ok).length;
+	return (
+		<ul className="mch-mv-checks" aria-label="Checks">
+			{told.map((c) => (
+				<CheckRow key={c.id} check={c} />
+			))}
+			{passed.length > 0 ? (
+				<li className="mch-mv-passed">
+					<button
+						type="button"
+						aria-expanded={open}
+						aria-controls={id}
+						onClick={() => setOpen(!open)}
+					>
+						<Icon name={open ? "chevron-down" : "chevron-right"} size="sm" />
+						{ok === checks.length ? `All ${ok}` : `${ok} of ${checks.length}`}{" "}
+						checks passed
+					</button>
+					<ul id={id} aria-label="Passed checks" hidden={!open}>
+						{passed.map((c) => (
+							<CheckRow key={c.id} check={c} />
+						))}
+					</ul>
+				</li>
+			) : null}
+		</ul>
 	);
 }
 
@@ -100,6 +141,8 @@ export function MoveDialog({
 		retry: false,
 		// what was true when the dialog was open last says nothing now
 		gcTime: 0,
+		// the checks on the screen stay until the new ones are there: nothing under the keyboard is taken away
+		placeholderData: (previous) => previous,
 	});
 
 	// A cancelled move is taken back after its job has said "cancelled": the row of the original goes when that is done.
@@ -206,11 +249,7 @@ export function MoveDialog({
 						{errorText(check.error)}
 					</Banner>
 				) : (
-					<ul className="mch-mv-checks" aria-label="Checks">
-						{checks.map((c) => (
-							<CheckRow key={c.id} check={c} />
-						))}
-					</ul>
+					<Checks checks={checks} />
 				)}
 				{refused ? (
 					<p className="mch-mv-note">
@@ -259,7 +298,10 @@ export function MoveDialog({
 					icon="arrow-right"
 					loading={busy}
 					disabledReason={
-						blocked ?? (check.data ? undefined : "The checks are not done yet")
+						blocked ??
+						(check.data && !check.isPlaceholderData
+							? undefined
+							: "The checks are not done yet")
 					}
 					onClick={() => void start()}
 				>

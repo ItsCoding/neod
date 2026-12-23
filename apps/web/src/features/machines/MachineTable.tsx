@@ -166,8 +166,9 @@ function originalCell(
 		);
 	if (key === "name")
 		return (
-			<div className="mch-mv-orig">
+			<div title={state.text}>
 				<NameCell icon="lock" title={original.name} sub={state.sub} />
+				<span className="sr-only">{state.text}</span>
 			</div>
 		);
 	if (key === "box")

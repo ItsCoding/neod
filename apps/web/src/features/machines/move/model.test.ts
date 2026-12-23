@@ -142,7 +142,8 @@ describe("kept originals", () => {
 	it("says what the row is", () => {
 		expect(originalState(original(), "nuc-2")).toEqual({
 			badge: "Moved to nuc-2",
-			sub: "Original, kept switched off. It cannot be started.",
+			sub: "Original, kept off",
+			text: "Original, kept switched off. It cannot be started.",
 		});
 		expect(
 			originalState(original({ state: "going-back" }), "nuc-2").badge,
@@ -152,7 +153,8 @@ describe("kept originals", () => {
 		);
 		expect(originalState(original({ state: "moving" }), "nuc-2")).toEqual({
 			badge: "Being settled",
-			sub: "The original of a move that is not finished.",
+			sub: "Original, move unfinished",
+			text: "The original of a move that is not finished.",
 		});
 	});
 });

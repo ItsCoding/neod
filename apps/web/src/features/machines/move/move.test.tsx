@@ -244,11 +244,21 @@ describe("Move to another box", () => {
 
 	it("shows what was checked, in the server's words, and how long it takes", async () => {
 		renderPage();
-		const { dialog } = await openMove();
+		const { u, dialog } = await openMove();
 		const checks = await within(dialog).findByRole("list", { name: "Checks" });
-		expect(checks.textContent).toContain("are online and run the same release");
-		expect(within(checks).getByText("Passed:")).toBeTruthy();
 		expect(within(checks).getByText("Note:")).toBeTruthy();
+		// what passed is one line that opens: the backup and the time off are not pushed out of the dialog
+		const passed = within(checks).getByRole("button", {
+			name: "All 2 checks passed",
+		});
+		expect(passed.getAttribute("aria-expanded")).toBe("false");
+		const list = { name: "Passed checks" };
+		expect(within(checks).queryByRole("list", list)).toBeNull();
+		await u.click(passed);
+		expect(passed.getAttribute("aria-expanded")).toBe("true");
+		const opened = within(checks).getByRole("list", list);
+		expect(opened.textContent).toContain("are online and run the same release");
+		expect(within(opened).getByText("Passed:")).toBeTruthy();
 		expect(
 			within(dialog).getByText(
 				`${DEBIAN.name} will be off for about 30 minutes`,
@@ -278,6 +288,13 @@ describe("Move to another box", () => {
 		expect(within(dialog).getByText("Refused:")).toBeTruthy();
 		expect(within(dialog).getByText("It cannot move yet.")).toBeTruthy();
 		expect(within(dialog).getByText(/Nothing was stopped/)).toBeTruthy();
+		// the refusal comes first, then the note; what passed is folded
+		const rows = checks.querySelectorAll(":scope > li");
+		expect(rows[0]?.textContent).toContain("The machine has 2 snapshots");
+		expect(rows[1]?.textContent).toContain("processor lacks 2 features");
+		expect(
+			within(checks).getByRole("button", { name: "2 of 3 checks passed" }),
+		).toBeTruthy();
 		const go = within(dialog).getByRole("button", {
 			name: `Move ${DEBIAN.name}`,
 		});
@@ -290,11 +307,10 @@ describe("Move to another box", () => {
 		renderPage();
 		const { u, dialog } = await openMove();
 		await within(dialog).findByRole("list", { name: "Checks" });
-		await u.click(
-			within(dialog).getByRole("checkbox", {
-				name: new RegExp(`Back up ${DEBIAN.name} first`),
-			}),
-		);
+		const backup = within(dialog).getByRole("checkbox", {
+			name: new RegExp(`Back up ${DEBIAN.name} first`),
+		});
+		await u.click(backup);
 		await waitFor(() =>
 			expect(mocks.moveCheck).toHaveBeenLastCalledWith({
 				name: DEBIAN.name,
@@ -302,10 +318,14 @@ describe("Move to another box", () => {
 				backup: false,
 			}),
 		);
-		await within(dialog).findByRole("list", { name: "Checks" });
-		await u.click(
-			within(dialog).getByRole("button", { name: `Move ${DEBIAN.name}` }),
-		);
+		const go = within(dialog).getByRole("button", {
+			name: `Move ${DEBIAN.name}`,
+		});
+		await waitFor(() => expect(go.getAttribute("aria-disabled")).toBeNull());
+		// the box stays where the keyboard is: it is not taken away while the checks are read again
+		expect(backup.isConnected).toBe(true);
+		expect(document.activeElement).toBe(backup);
+		await u.click(go);
 		expect(mocks.move).toHaveBeenCalledWith(
 			expect.objectContaining({ to: SECOND.id, backup: false }),
 		);
@@ -420,7 +440,15 @@ describe("a kept original", () => {
 	it("is a row of its own that says where the machine went", async () => {
 		renderPage();
 		expect(await screen.findByText("Moved to box-2")).toBeTruthy();
-		expect(screen.getByText(/It cannot be started/)).toBeTruthy();
+		// a short line in the cell; the whole sentence as its tooltip and for a screen reader
+		expect(screen.getByText("Original, kept off")).toBeTruthy();
+		const full = screen.getByText(
+			"Original, kept switched off. It cannot be started.",
+		);
+		expect(full.classList.contains("sr-only")).toBe(true);
+		expect(full.closest("[title]")?.getAttribute("title")).toBe(
+			full.textContent,
+		);
 		expect(screen.getByText(/1 original kept/)).toBeTruthy();
 	});
 

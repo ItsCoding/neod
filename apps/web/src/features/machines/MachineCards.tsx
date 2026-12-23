@@ -55,7 +55,7 @@ function OriginalCard({
 				<Tile icon="lock" lg />
 				<div className="name-2 grow">
 					<b>{original.name}</b>
-					<span>{state.sub}</span>
+					<span>{state.text}</span>
 					<span className="mch-mc-box">
 						<MachineBoxChip machine={{ box: original.fromBox }} boxes={boxes} />
 						<Badge kind="warn">
