@@ -232,6 +232,36 @@ describe("a restore whose settle did not happen (review I-A a, b)", () => {
 		expect(await vm.get("again")).toBeNull();
 	});
 
+	// Deleting the new machine takes its UEFI and TPM files with it, and some of them may be older ones of the box: copied aside first.
+	test.each([
+		["keeps the files aside before it deletes it", false],
+		["leaves it when the files cannot be kept aside", true],
+	])("the undo of a new machine %s", async (_what, full) => {
+		const { id } = await b.backup();
+		b.bh.reject.push({
+			step: "commit",
+			error: new NeoError("INTERNAL", "the helper refused"),
+		});
+		if (full)
+			b.bh.reject.push({
+				step: "keep",
+				error: new NeoError("CONFLICT", "no room to keep the files aside"),
+			});
+		b.bh.steps.length = 0;
+		const { view } = await asNew(id, "again");
+		expect(view.state).toBe("failed");
+		const uuid = b.bh.steps
+			.find((s) => s.startsWith("keep:"))
+			?.slice("keep:".length);
+		expect(uuid).toBeDefined();
+		if (full)
+			expect(await b.th.box.vm.get("again")).toMatchObject({ id: uuid });
+		else {
+			expect(await b.th.box.vm.get("again")).toBeNull();
+			expect(b.bh.asideHolds(TPM[0]?.data as string, uuid)).toBe(true);
+		}
+	});
+
 	// A BIOS machine with a TPM is read by the helper too, and the helper takes the UEFI file by name: when a renamed machine still
 	// owns the file of that name, its variables are in the BIOS machine's backup, and a restore would write them over the file.
 	test.each([

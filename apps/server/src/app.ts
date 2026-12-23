@@ -15,6 +15,7 @@ import fastifyWebsocket from "@fastify/websocket";
 import {
 	type ContainerRecord,
 	createMockVmApt,
+	helperOn,
 	linkGuest,
 	type MockRemote,
 } from "@neo/host";
@@ -214,6 +215,7 @@ import { createLan } from "./lan/wire.js";
 import { restoreCreateClaims } from "./machines/create-claims.js";
 import { MachineEventLog } from "./machines/event-log.js";
 import { registerExportDownload } from "./machines/exports.js";
+import { keepFirmware } from "./machines/firmware-kept.js";
 import { createDiskGuard, permissiveGuard } from "./machines/guard.js";
 import { createMoves, type Moves } from "./machines/move-wiring.js";
 import { MachineRuntime } from "./machines/runtime.js";
@@ -2868,6 +2870,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		boxName: (id) => boxStore.get(id)?.name,
 		isKept: (box, pool, volume) =>
 			machines?.originals.isKept(box, pool, volume) ?? false,
+		keepFirmware: (box, name, uuid) =>
+			keepFirmware(helperOn(deps.host.vm, deps.host.helper, box), uuid, [name]),
 		log: (message) => app.log.warn({}, message),
 	});
 	jobs.onSettled((view) => leftovers.collect(view.id));
