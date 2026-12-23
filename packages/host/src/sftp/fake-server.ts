@@ -133,13 +133,18 @@ export interface FakeSftpOptions {
 	/**
 	 * Asked for each request after the hello (not for `limits`): what the server does with it. `"drop"` ends the connection, a
 	 * status refuses it in the server's own words, a promise holds this request back (later ones are answered meanwhile) until
-	 * it resolves. Undefined: answered as usual.
+	 * it resolves (and refuses it then, when it resolves with a status). Undefined: answered as usual.
 	 */
-	intercept?: (
-		req: SftpRequest & { id: number },
-	) => "drop" | { code: number; message?: string } | Promise<void> | undefined;
-	/** What STAT and LSTAT say about who owns a path, where that is not who really does. */
-	ownerOf?: (path: string) => { uid?: number; gid?: number } | undefined;
+	intercept?: (req: SftpRequest & { id: number }) =>
+		| "drop"
+		| { code: number; message?: string }
+		// biome-ignore lint/suspicious/noConfusingVoidType: a plain delay resolves with nothing
+		| Promise<{ code: number; message?: string } | void>
+		| undefined;
+	/** What STAT and LSTAT say about a path where that is not the truth: who owns it, or how large it is. */
+	statAs?: (
+		path: string,
+	) => { uid?: number; gid?: number; size?: number } | undefined;
 	hostile?: {
 		mode: HostileMode /** Requests (of the kind the mode targets) to answer normally first. Default 0. */;
 		after?: number;
@@ -274,7 +279,7 @@ export function createFakeSftpServer(o: FakeSftpOptions): FakeSftpServer {
 	});
 	const attrsAt = (path: string, s: Stats): SftpAttrs => ({
 		...attrsOf(s),
-		...o.ownerOf?.(clientPath(path)),
+		...o.statAs?.(clientPath(path)),
 	});
 	const entry = (
 		name: string | Buffer,
@@ -527,7 +532,11 @@ export function createFakeSftpServer(o: FakeSftpOptions): FakeSftpServer {
 		const does = isLimits ? undefined : o.intercept?.(req);
 		if (does === "drop") return end();
 		if (does instanceof Promise) {
-			void does.then(() => (closed ? undefined : answer(req)));
+			void does.then((late) => {
+				if (closed) return;
+				if (late) return status(req.id, late.code, late.message ?? "");
+				return answer(req);
+			});
 			return;
 		}
 		if (does) return status(req.id, does.code, does.message ?? "");
