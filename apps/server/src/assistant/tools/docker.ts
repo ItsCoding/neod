@@ -34,6 +34,7 @@ import {
 	type ToolModule,
 	type ToolRegistry,
 	type ToolResult,
+	type ToolRisk,
 } from "../registry.js";
 import { boxIdOf, boxNames, namesOtherBox } from "./machines.js";
 
@@ -238,6 +239,10 @@ const askedElsewhere = (input: { box?: string | undefined }) => {
 	}
 };
 
+// `risk`, and on another box never less than asked
+const orElsewhere = (risk: ToolRisk, input: { box?: string | undefined }) =>
+	risk === "safe" ? askedElsewhere(input) : risk;
+
 /** What a box is called in an answer. */
 type BoxLabel = (box: string | undefined) => string;
 /** The line under a list of another box that lacks rows; nothing with one box. */
@@ -286,6 +291,31 @@ function onBox(
 ): string {
 	if (entry.box === undefined || entry.box === "local") return "";
 	return `, on ${label(entry.box)}${entry.offline ? ` (the box is away; last seen ${when(entry.seenAt)})` : ""}`;
+}
+
+/**
+ * A call that changes or runs an app of another box names that box, so that its approval shows where it happens. Without one,
+ * or with the wrong one, it is answered with the box the app is on.
+ */
+async function assertStackBox(
+	ctx: ToolCtx,
+	name: string,
+	named: string | undefined,
+): Promise<void> {
+	const box = await namedBox(ctx, named);
+	// with one box nothing is asked; a box list that cannot be read is not taken for that, so that nothing runs unnamed
+	const known = ctx.caller.boxes
+		? await ctx.caller.boxes.list().catch(() => null)
+		: [];
+	if (box === undefined && known?.every((b) => b.id === "local")) return;
+	const on = (await ctx.caller.stacks.get({ name })).box ?? "local";
+	if (on === (box ?? "local")) return;
+	const label = await boxLabels(ctx);
+	throw new ToolFailure(
+		box === undefined
+			? `Say which box: ${name} is on ${label(on)}.`
+			: `${name} is not on ${label(box)}: it is on ${label(on)}.`,
+	);
 }
 
 // ---- errors ----
@@ -678,6 +708,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 			execute: (_input, ctx) =>
 				respond(undefined, async () => {
 					const stacks = await ctx.caller.stacks.list();
+					const label = await boxLabels(ctx);
 					return rows(
 						stacks.map(
 							(s) =>
@@ -685,7 +716,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 									s.lastDeploy
 										? `r${s.lastDeploy.rev} ${s.lastDeploy.result} ${when(s.lastDeploy.at)}`
 										: "never"
-								}${s.pendingApproval ? ", WAITING FOR THE OWNER'S APPROVAL" : ""}${
+								}${s.box ? `, on ${label(s.box)} (not backed up)` : ""}${s.offlineSince ? ` (the box is away since ${when(s.offlineSince)})` : ""}${s.pendingApproval ? ", WAITING FOR THE OWNER'S APPROVAL" : ""}${
 									s.publicHostnames.length > 0
 										? `, public ${s.publicHostnames.join(" ")}`
 										: ""
@@ -717,6 +748,10 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 					const want = new Set(input.include ?? Section.options);
 					const detail = await ctx.caller.stacks.get({ name: input.name });
 					const out: string[] = [describeStack(detail)];
+					if (detail.box)
+						out.push(
+							`Runs on ${(await boxLabels(ctx))(detail.box)}. Not backed up: no backup holds the data in its volumes.`,
+						);
 					// The names of the stack's secrets: a literal value under one of them in the compose text is hidden too.
 					const env = await ctx.caller.stacks.env.list({ name: input.name });
 					const secretKeys = new Set(
@@ -1058,9 +1093,16 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 			name: "stack_create",
 			description:
 				"Create a Docker stack from an inline compose file, a host directory or a git repository. It is only created, and deployed when `deploy` is true and the revision needs no approval. An `internal` name publishes it on the private network; a `publicHostname` publishes it over Cloudflare and always needs the owner's approval. Mark passwords and tokens `secret: true`.",
-			risk: (input) => publicRisk(() => input?.publicHostname),
+			risk: (input) =>
+				orElsewhere(
+					publicRisk(() => input?.publicHostname),
+					input,
+				),
 			input: z.object({
 				name: StackName,
+				box: BoxByName.describe(
+					"The box the stack is to run on, by name; leave it out for this server. A stack stays on its box.",
+				),
 				source: Source,
 				description: z.string().max(500).default(""),
 				tags: z.array(Tag).max(8).default([]),
@@ -1073,6 +1115,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 				remember(secretValuesOf(input.env));
 				return respond(input.name, async () => {
 					const source = input.source;
+					const box = await boxIdOf(ctx, input.box);
 					const created = await ctx.caller.stacks.create({
 						opId: randomUUID(),
 						name: input.name,
@@ -1104,9 +1147,10 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 						internal: input.internal ?? null,
 						publicHostname: input.publicHostname ?? null,
 						deploy: false,
+						...(box ? { box } : {}),
 					});
 					const lines = [
-						`Created the stack ${created.name} (${source.kind}). Link: ${stackLink(created.name)}`,
+						`Created the stack ${created.name} (${source.kind})${box ? ` on ${(await boxLabels(ctx))(box)}` : ""}. Link: ${stackLink(created.name)}`,
 					];
 					if (input.env.length > 0)
 						lines.push(
@@ -1158,10 +1202,15 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 			name: "stack_update",
 			description:
 				"Change a stack's draft: replace its compose file (inline stacks), set environment variables, change settings (tags, description, auto deploy, restart policy, limits, git branch and compose path) or add a private internal name or a public hostname. Nothing runs until stack_deploy. Hooks and LAN access are not changed here. A public hostname always needs the owner's approval.",
-			risk: (input) => publicRisk(() => input?.publishing?.publicHostname),
+			risk: (input) =>
+				orElsewhere(
+					publicRisk(() => input?.publishing?.publicHostname),
+					input,
+				),
 			input: z
 				.object({
 					name: StackName,
+					box: BoxByName,
 					compose: ComposeText.min(1).optional(),
 					baseSha256: z
 						.string()
@@ -1195,6 +1244,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 				remember(secretValuesOf(input.env));
 				return respond(input.name, async () => {
 					const name = input.name;
+					await assertStackBox(ctx, name, input.box);
 					const done: string[] = [];
 					const notes: string[] = [];
 					if (input.compose !== undefined) {
@@ -1302,9 +1352,10 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 			name: "stack_deploy",
 			description:
 				"Deploy a stack's current draft (compose file and variables) and wait for the result. If the revision carries risk flags or waits for approval, it is NOT deployed: the owner approves it in the panel. This tool cannot acknowledge risks.",
-			risk: "safe",
+			risk: askedElsewhere,
 			input: z.object({
 				name: StackName,
+				box: BoxByName,
 				message: z.string().max(200).optional(),
 				acknowledge: z
 					.array(z.string())
@@ -1318,6 +1369,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 						throw new ToolFailure(
 							`I cannot acknowledge risks. The owner approves the revision in the panel (${stackLink(input.name)}).`,
 						);
+					await assertStackBox(ctx, input.name, input.box);
 					return deployStack(ctx, input.name, input.message);
 				}),
 		});
@@ -1327,9 +1379,11 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 			description:
 				"Deploy an earlier revision that was deployed successfully (see stack_get, Revisions) and wait for the result. For an inline stack it also puts the stack's files back as they were in that revision: files made since are deleted, changed ones replaced. Such a rollback is refused with the list of files unless the call sets `restoreFiles: true`, which always asks the owner.",
 			// final review I-2: restoring the files deletes and replaces them, which the file tools never do without asking
-			risk: (input) => (input?.restoreFiles === true ? "always" : "safe"),
+			risk: (input) =>
+				input?.restoreFiles === true ? "always" : askedElsewhere(input),
 			input: z.object({
 				name: StackName,
+				box: BoxByName,
 				rev: z.number().int().min(0),
 				restoreFiles: z
 					.boolean()
@@ -1340,18 +1394,27 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 			}),
 			execute: (input, ctx) =>
 				respond(input.name, async () => {
+					await assertStackBox(ctx, input.name, input.box);
 					const detail = await ctx.caller.stacks.get({ name: input.name });
 					if (detail.busy)
 						throw new ToolFailure(
 							`The stack ${input.name} is busy (${detail.busy.op}); try again when it is done.`,
 						);
-					const plan = await ctx.caller.stacks.filesRestorePlan({
-						name: input.name,
-						rev: input.rev,
-					});
-					// a result, not a ToolFailure: the file names come from the stack folder (see the rules above)
-					if (plan.versioned && plan.total > 0 && !input.restoreFiles) {
-						return restoreRefusal(input.name, input.rev, plan);
+					if (detail.box) {
+						// which files of another box's app would change cannot be listed: its files are restored only on the owner's word
+						if (detail.source === "inline" && !input.restoreFiles) {
+							const label = (await boxLabels(ctx))(detail.box);
+							return `Not rolled back: which files of ${input.name} change is not shown for apps on ${label} yet. A rollback there puts back the files of revision ${input.rev} if ${label} still has its copy: files made since are deleted, changed ones replaced. Call again with restoreFiles: true; that asks the owner.`;
+						}
+					} else {
+						const plan = await ctx.caller.stacks.filesRestorePlan({
+							name: input.name,
+							rev: input.rev,
+						});
+						// a result, not a ToolFailure: the file names come from the stack folder (see the rules above)
+						if (plan.versioned && plan.total > 0 && !input.restoreFiles) {
+							return restoreRefusal(input.name, input.rev, plan);
+						}
 					}
 					const started = await ctx.caller.stacks.rollback({
 						name: input.name,
@@ -1372,14 +1435,16 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 			name: "stack_power",
 			description:
 				"Start, stop or restart a stack (or one of its services) and wait for the result.",
-			risk: "safe",
+			risk: askedElsewhere,
 			input: z.object({
 				name: StackName,
+				box: BoxByName,
 				action: z.enum(["start", "stop", "restart"]),
 				service: ServiceName.optional(),
 			}),
 			execute: (input, ctx) =>
 				respond(input.name, async () => {
+					await assertStackBox(ctx, input.name, input.box);
 					const started = await ctx.caller.stacks.action({
 						name: input.name,
 						action: input.action,
@@ -1488,11 +1553,13 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 			risk: "always",
 			input: z.object({
 				name: StackName,
+				box: BoxByName,
 				removeVolumes: z.boolean().default(false),
 				removeProjectDir: z.boolean().default(false),
 			}),
 			execute: (input, ctx) =>
 				respond(input.name, async () => {
+					await assertStackBox(ctx, input.name, input.box);
 					const started = await ctx.caller.stacks.delete({
 						name: input.name,
 						confirm: input.name,
