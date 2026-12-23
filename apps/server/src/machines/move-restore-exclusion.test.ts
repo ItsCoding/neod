@@ -84,6 +84,40 @@ describe("a restore of a machine whose move is open", () => {
 	});
 });
 
+// Between the retire and the define the machine is on neither box, and the panel's list (which follows the boxes with a delay) says so.
+// "It no longer exists, restore it as a new machine" would be wrong advice then: the busy machine and the open move are asked first.
+describe("a restore of a machine that a move has on neither box for the moment", () => {
+	async function moveKilledBeforeDefine(): Promise<void> {
+		m.box.driver.defineXml = never;
+		await m.move();
+		await vi.waitFor(async () => expect(await m.src.get(MV)).toBeNull());
+		await m.rig.machines.refresh();
+		expect(m.rig.machines.list().map((x) => x.name)).not.toContain(MV);
+		restarted();
+	}
+
+	test("says that the move is not finished, not that the machine is gone", async () => {
+		m = await moveRig();
+		const id = await backup();
+		await moveKilledBeforeDefine();
+		await expect(
+			startRestore(m.rig.backups, overwriteInput(id)),
+		).rejects.toThrow(/move of mv-1 to another box is not finished/);
+		(await m.rig.machines.hold(MV, "move"))();
+	});
+
+	test("is refused as busy while the recovery holds the machine", async () => {
+		m = await moveRig();
+		const id = await backup();
+		await moveKilledBeforeDefine();
+		const release = await m.rig.machines.hold(MV, "move");
+		await expect(
+			startRestore(m.rig.backups, overwriteInput(id)),
+		).rejects.toThrow(/mv-1 is busy: move/);
+		release();
+	});
+});
+
 describe("the recovery of a move and a restore never work on one machine at the same time", () => {
 	test("the recovery leaves a machine that a restore (or its sweep) holds, and takes it when it is free", async () => {
 		m = await moveRig();

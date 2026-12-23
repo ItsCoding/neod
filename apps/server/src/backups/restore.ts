@@ -71,6 +71,26 @@ export async function startRestore(
 	// Where the machine goes: a new one on the box the owner chose (the box of the machine of the backup when the machine is still
 	// there, else this server); an existing one is only replaced on the box it is on, so the box of a replace is that machine's.
 	const original = machines.list().find((m) => m.id === manifest.machine.uuid);
+	// A move of this machine that is not over (the job or the recovery is at it, or its job is gone) acts on the same disks, definition
+	// and UEFI and TPM files: nothing is restored over it until the move is finished, undone or settled.
+	const assertMoveClosed = (name: string) => {
+		const open = machines.originals.get(manifest.machine.uuid);
+		if (open && open.state !== "kept")
+			throw new NeoError(
+				"CONFLICT",
+				`The move of ${name} to another box is not finished yet. Wait until it is, or settle it on Home, and restore after that`,
+			);
+	};
+	// Both are asked before the list is believed: while a move is under way the machine can be on neither box for a moment, or not be
+	// in the list again yet, and "it no longer exists, restore it as a new machine" would be wrong advice then.
+	if (input.mode === "overwrite") {
+		const name =
+			original?.name ??
+			machines.originals.get(manifest.machine.uuid)?.name ??
+			manifest.machine.name;
+		machines.assertNotBusy(name);
+		assertMoveClosed(name);
+	}
 	const box: BoxId =
 		input.mode === "overwrite"
 			? (original?.box ?? "local")
@@ -151,15 +171,12 @@ export async function startRestore(
 		// The safety copy: the replaced disks stay in the pool until the owner deletes them.
 		keepOldDisks = input.safetySnapshot;
 		release = await machines.hold(name, "restore");
-		// A move of this machine that is not over (its job is gone, the recovery has not finished it) acts on the same disks, definition
-		// and UEFI and TPM files: nothing is restored over it until the move is finished, undone or settled.
-		const open = machines.originals.get(uuid);
-		if (open && open.state !== "kept") {
+		// asked again under the hold: a move may have started since the check above
+		try {
+			assertMoveClosed(name);
+		} catch (error) {
 			release();
-			throw new NeoError(
-				"CONFLICT",
-				`The move of ${name} to another box is not finished yet. Wait until it is, or settle it on Home, and restore after that`,
-			);
+			throw error;
 		}
 		// An earlier restore of this machine that did not finish its UEFI and TPM state is worked off now, under this hold and before a
 		// disk is copied: finished by the facts, let go when its Home item waits for the owner (restoring again is that answer), or

@@ -317,8 +317,7 @@ export class MachineService {
 
 	/** Marks a machine busy for a job (export, clone source) until the returned function is called. */
 	async hold(name: string, op: MachineOp): Promise<() => void> {
-		const busy = this.busyOf(name);
-		if (busy) throw new NeoError("CONFLICT", `${name} is busy: ${busy.op}`);
+		this.assertNotBusy(name);
 		const entry: Busy = { op, since: this.clock() };
 		this.holds.set(name, entry);
 		this.publish(name);
@@ -329,6 +328,12 @@ export class MachineService {
 			if (this.holds.get(name) === entry) this.holds.delete(name);
 			this.publish(name);
 		};
+	}
+
+	/** Refuses while something else works on the machine, without taking it. */
+	assertNotBusy(name: string): void {
+		const busy = this.busyOf(name);
+		if (busy) throw new NeoError("CONFLICT", `${name} is busy: ${busy.op}`);
 	}
 
 	/** Names of machines being created: taken, though no domain exists yet. */
