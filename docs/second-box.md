@@ -89,12 +89,14 @@ session survives a closed window or a dropped connection.
 ### Terminals of machines on the second box
 
 A machine on the second box gets terminal access like one on the first: on its page (Machines > the machine > Terminal access) with
-an account's password, once. **New session** in the Terminal lists the machines that have no access yet, with the way to that page.
+an account's password, once. With a second box, **New session** in the Terminal lists the machines that have no access yet, with the way to that page.
 Its sessions run in tmux in the machine, and the pasted files go the same way.
 
 - **The way there.** The first box logs in to the machine's own address on your LAN; the connection does not pass through the second
   box's key or agent. So a machine of the second box must be on the LAN bridge: a machine on that box's NAT network has an address
-  that exists only there, and setting up access for it is refused before the password is sent.
+  that exists only there, and setting up access for it is refused before the password is sent. So is it for a machine with any card
+  that is not on the LAN bridge. Directly before the login the second box is asked for the machine's address again: when it
+  cannot say it, or says another one, nothing is sent. A name that machines on both boxes have is refused too.
 - **When something is cut.** A session stays in the machine's tmux through a lost connection, a restart of neod and a second box
   that was away, and is opened again as the same session.
 - **A box that is away.** The machine's group in the Terminal stays, says which box is away and keeps its sessions and its access.
@@ -202,7 +204,10 @@ All of this is there only with a second box.
   choice to back the machine up first. **Move** is off while a check is refused. How long the copy takes is only said once neod has
   measured the speed between the two boxes, and it is the copy alone: shutting down, the backup and the start come on top.
 - **While it runs** the dialog shows the job's steps and its progress, with **Cancel move** until the switch over. Closing the
-  dialog changes nothing; the list and the machine's page say that the move runs and have **Show progress**.
+  dialog changes nothing; the list and the machine's page say that the move runs and have **Show progress**. Cancelled while the
+  machine is still shutting down, neod waits until it is off and starts it again; a machine that does not shut down keeps running.
+- **When neod restarts in the middle**, the dialog says where the machine is. neod does not start it by itself after that: a
+  machine that ran and is off is said so, with **Start**.
 - **The result** says where the machine is, its address and whether a backup was taken. When it did not start on the other box it
   says so and offers **Try starting again** and **Go back**.
 - **The kept original** is a locked row on its box in the list and the sidebar (under the status filter All), with **Go back…** and
