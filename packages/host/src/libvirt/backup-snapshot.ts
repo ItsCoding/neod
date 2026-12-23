@@ -424,6 +424,11 @@ export function createBackupSnapshot(
 					"The disk is not exactly this backup's layer; nothing was merged",
 				);
 			if (!mine) continue;
+			// ours is behind the active file: a snapshot made by hand (`--disk-only`) sits on top of it
+			if (!disk.volume?.endsWith(suffix))
+				return conflict(
+					`A file of your own, a snapshot made by hand perhaps, sits on the backup layer of ${parsed.name}. Merge it first, while the machine runs (virsh blockcommit ${parsed.name} ${disk.target} --shallow --active --pivot --wait), then take the snapshot off the list (virsh snapshot-delete ${parsed.name} <name> --metadata). neod then merges its layer`,
+				);
 			// the active file must be exactly the layer neod made of the file behind it, and nothing sits on top
 			let base = disk.backing[0];
 			if (!base && state === "stopped" && disk.volume) {

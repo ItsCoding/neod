@@ -596,9 +596,17 @@ describe("endBackupSnapshot", () => {
 			},
 		]);
 		const r = rig({ xml });
-		await expect(
-			r.backup.endBackupSnapshot("fx-linux", ID),
-		).rejects.toMatchObject({ code: "CONFLICT" });
+		const refused = await r.backup
+			.endBackupSnapshot("fx-linux", ID)
+			.catch((error: Error & { code?: string }) => error);
+		expect(refused).toMatchObject({ code: "CONFLICT" });
+		// the way out, whole: Home shows the first 380 characters
+		const said = (refused as Error).message;
+		expect(said).toContain(
+			"virsh blockcommit fx-linux vda --shallow --active --pivot --wait",
+		);
+		expect(said).toContain("virsh snapshot-delete fx-linux <name> --metadata");
+		expect(said.length).toBeLessThanOrEqual(380);
 		expect(names(r.calls)).not.toContain("blockcommit");
 	});
 
