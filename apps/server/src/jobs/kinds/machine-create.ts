@@ -27,6 +27,7 @@ import {
 import { defineJob } from "../service.js";
 import {
 	boxesOf,
+	goneIsDone,
 	type LeftoverNotes,
 	leftoverNotes,
 	vmOfJob,
@@ -521,11 +522,20 @@ async function undo(
 ): Promise<void> {
 	if (defined) {
 		const remove = () => vm.deleteMachine(name, { deleteDisks: true });
-		await (onBox ? whileAway(remove, wait) : remove());
+		let gone = false;
+		await (onBox ? whileAway(remove, wait) : remove()).catch(
+			(error: unknown) => {
+				goneIsDone(error);
+				gone = true;
+			},
+		);
 		left.clear({ kind: "machine", name });
-		for (const volume of created)
-			left.clear({ kind: "volume", pool: "neo-vms", name: volume });
-		return;
+		// (a delete that was found done may have left a disk behind: each one is tried below)
+		if (!gone) {
+			for (const volume of created)
+				left.clear({ kind: "volume", pool: "neo-vms", name: volume });
+			return;
+		}
 	}
 	let failure: unknown = null;
 	for (const volume of [...created].reverse()) {

@@ -42,6 +42,8 @@ export interface MoveRecoveryDeps {
 	watch(listener: (event: { type: string }) => void): () => void;
 	log(line: string): void;
 	intervalMs?: number;
+	/** Reads the list of machines again, so that whoever looks after a pass sees where they are (the events may be late). */
+	relist?(): Promise<void>;
 	/** The state of a machine by name as the panel knows it (null: not known any more). A note about a machine that runs is dropped. */
 	stateOf?(name: string): string | null;
 	/** Whether a box is offline now: a kept original whose box is away is told on Home, with the way out. */
@@ -276,6 +278,13 @@ export class MoveRecovery {
 			try {
 				return await this.recoverClaimed(row);
 			} finally {
+				await this.d
+					.relist?.()
+					.catch((error: unknown) =>
+						this.d.log(
+							`the list of machines could not be read: ${error instanceof Error ? error.message : "?"}`,
+						),
+					);
 				held?.();
 			}
 		} finally {

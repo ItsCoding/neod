@@ -54,6 +54,7 @@ import {
 import {
 	type AwayWait,
 	boxesOf,
+	goneIsDone,
 	helperOfJob,
 	JobBox,
 	leftoverNotes,
@@ -670,16 +671,18 @@ export function createVmRestoreJob(
 				if (machineThere)
 					onRestored = await away(() =>
 						vm.deleteMachine(p.name, { deleteDisks: true }),
-					).then(
-						() => {
-							left.clear({ kind: "machine", name: p.name });
-							return false;
-						},
-						(e: unknown) => {
-							failed("the new machine could not be removed")(e);
-							return true;
-						},
-					);
+					)
+						.catch(goneIsDone)
+						.then(
+							() => {
+								left.clear({ kind: "machine", name: p.name });
+								return false;
+							},
+							(e: unknown) => {
+								failed("the new machine could not be removed")(e);
+								return true;
+							},
+						);
 				// The firmware state goes back to what it was, but only when the machine is off the restored disks: a machine that is
 				// still on them keeps the state that belongs to them, and the server finishes that by the facts (`recoverFirmware`).
 				// The owner is told when the machine is left with a state that is not the one of the disks it stands on (m-4).

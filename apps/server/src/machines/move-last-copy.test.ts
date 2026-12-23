@@ -259,6 +259,22 @@ describe("Settle after such a refusal", () => {
 	});
 });
 
+describe("a move the recovery takes further", () => {
+	test("the list is read again before the recovery lets the machine go", async () => {
+		await cutBeforeCommit();
+		const seen: string[] = [];
+		await restartedRecovery(m, {
+			hold: async () => () => {
+				seen.push("let go");
+			},
+			relist: async () => {
+				seen.push("list read");
+			},
+		}).recover(rowOf());
+		expect(seen).toEqual(["list read", "let go"]);
+	});
+});
+
 const moved = async (opts: Parameters<typeof moveRig>[0] = {}) => {
 	m = await moveRig(opts);
 	const { jobId } = await m.move();

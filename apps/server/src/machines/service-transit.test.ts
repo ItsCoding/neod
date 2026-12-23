@@ -82,3 +82,26 @@ describe("a machine that is on no box for a moment", () => {
 		expect(log.list(m.id, 10).map((l) => l.message)).not.toContain("a line");
 	});
 });
+
+describe("two reads of the whole list at once", () => {
+	test("the one that was asked first and answers last does not replace the newer one", async () => {
+		const m = await oneMachine();
+		const all = await mock.list();
+		const real = mock.list.bind(mock);
+		let release: () => void = () => {};
+		mock.list = async () => {
+			mock.list = real;
+			await new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			return all;
+		};
+		const older = machines.refresh();
+		await mock.power(m.name, "forceOff").catch(() => undefined);
+		await mock.deleteMachine(m.name, { deleteDisks: false });
+		await machines.refresh();
+		release();
+		await older;
+		expect(machines.list().map((x) => x.name)).not.toContain(m.name);
+	});
+});

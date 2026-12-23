@@ -16,7 +16,7 @@ import {
 } from "@neo/shared";
 import { isStagedNvram, NEW_SUFFIX } from "../helper/firmware.js";
 import { fingerprintAfter, fingerprintOf } from "../jobs/firmware-pending.js";
-import { type AwayWait, whileAway } from "../jobs/kinds/on-box.js";
+import { type AwayWait, goneIsDone, whileAway } from "../jobs/kinds/on-box.js";
 import { volumePicture } from "../jobs/leftovers.js";
 import type { FirmwareKind, OriginalRow, OriginalStore } from "./originals.js";
 
@@ -854,7 +854,7 @@ export async function undoMove(
 		await onSide(env, env.to, async () => {
 			if (heldFiles) await env.to.vm.retire(target.name);
 			else await env.to.vm.deleteMachine(target.name, { deleteDisks: true });
-		});
+		}).catch(goneIsDone);
 	}
 	await removeTargetVolumes(env, row);
 	// the target is proven to have no machine of this UUID: only now is the original defined (and started) again
@@ -1024,7 +1024,7 @@ export async function goBack(
 	if (target)
 		await onSide(env, env.to, () =>
 			env.to.vm.deleteMachine(target.name, { deleteDisks: true }),
-		);
+		).catch(goneIsDone);
 	await removeTargetVolumes(env, row);
 	const name = await defineOriginal(env, row);
 	env.originals.remove(row.uuid);

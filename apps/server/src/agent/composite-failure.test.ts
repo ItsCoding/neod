@@ -358,3 +358,31 @@ describe("a list that was asked before a machine was made does not forget the ma
 		).rejects.toMatchObject({ code: "CONFLICT" });
 	});
 });
+
+describe("a list that was asked before the driver changed the box", () => {
+	test("is not taken as news of a machine that was deleted through the driver since", async () => {
+		const { composite, box } = await setup(["web"]);
+		await composite.list();
+		const real = box.driver.list;
+		let release: () => void = () => {};
+		box.driver.list = async () => {
+			const then = [...box.machines];
+			await new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			return then;
+		};
+		const poll = composite.list();
+		await sleep(5);
+		box.driver.list = real;
+		box.driver.deleteMachine = async () => {};
+		box.machines.splice(0, 1);
+		await composite.on(BOX).deleteMachine("web", { deleteDisks: false });
+		const after = composite.list();
+		await sleep(5);
+		release();
+		expect(named(await after, "web")).toBeUndefined();
+		await poll;
+		expect(named(await composite.list(), "web")).toBeUndefined();
+	});
+});

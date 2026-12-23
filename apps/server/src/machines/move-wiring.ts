@@ -95,6 +95,7 @@ export function createMoves(o: MovesOptions): Moves {
 		originals: o.machines.originals,
 		activeJobs: () => o.jobs.list({ active: true }).map((j) => j.id),
 		hold: (name) => o.machines.hold(name, "move"),
+		relist: () => o.machines.refresh(),
 		env: (row) => envFor(deps, row),
 		watch: watchOf(o.host.vm),
 		log: o.log,

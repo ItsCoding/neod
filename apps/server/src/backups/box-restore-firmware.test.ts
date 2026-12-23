@@ -213,6 +213,25 @@ describe("a restore whose settle did not happen (review I-A a, b)", () => {
 		expect(b.bh.state.get(b.uuid)).toEqual(USED);
 	});
 
+	test("the undo of a new machine reads a delete that lost its answer as done", async () => {
+		const { id } = await b.backup();
+		const vm = b.th.box.vm;
+		const real = vm.deleteMachine.bind(vm);
+		vm.deleteMachine = async (name, opts) => {
+			vm.deleteMachine = real;
+			await real(name, opts);
+			throw new NeoError("UNAVAILABLE", "the box went away");
+		};
+		b.bh.reject.push({
+			step: "commit",
+			error: new NeoError("INTERNAL", "the helper refused"),
+		});
+		const { view } = await asNew(id, "again");
+		expect(view.state).toBe("failed");
+		expect(view.message).not.toMatch(/Do not start/);
+		expect(await vm.get("again")).toBeNull();
+	});
+
 	// A BIOS machine with a TPM is read by the helper too, and the helper takes the UEFI file by name: when a renamed machine still
 	// owns the file of that name, its variables are in the BIOS machine's backup, and a restore would write them over the file.
 	test.each([
