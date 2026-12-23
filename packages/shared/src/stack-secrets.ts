@@ -70,15 +70,18 @@ export function hideMountOptions(options: string): string {
  * `scheme://user:password@host` and `//user:password@host`, wherever they stand in a text. The first form is a user part
  * that ends before the path; the second a password that holds a "/", which leaves no host that could be named.
  */
-const USER_PART = /[^/?#\s"']*/y;
-const USER_NAME = /[^/\s"',:@]*:(?!\d{1,5}(?:[/\s"',]|$))/y;
-const WORD = /[^\s"',]*/y;
+const PATH_START = /[/?#\s"']/;
+const NAME_END = /[/\s"',:@]/;
+const WORD_END = /[\s"',]/;
+/** What follows the ":" of a host is a port, not a password. */
+const PORT = /^\d{1,5}(?:[/\s"',]|$)/;
 
-/** Where the text that `pattern` (a sticky one) finds at `at` ends; -1 when it finds none. */
-const endOf = (pattern: RegExp, text: string, at: number): number => {
-	pattern.lastIndex = at;
-	return pattern.test(text) ? pattern.lastIndex : -1;
-};
+/** The first place from `at` on whose character is one of `stop`, or the end. */
+function endOf(text: string, at: number, stop: RegExp): number {
+	let end = at;
+	while (end < text.length && !stop.test(text[end] as string)) end++;
+	return end;
+}
 
 /**
  * `text` without the user and password of the URLs and shares in it. The end of a word is looked for once, however many
@@ -94,17 +97,21 @@ export function hideUserinfo(text: string): string {
 		const from = i + 2;
 		let next = i + 1;
 		const user = text
-			.slice(from, endOf(USER_PART, text, from))
+			.slice(from, endOf(text, from, PATH_START))
 			.lastIndexOf("@");
 		if (user >= 0) {
 			next = from + user + 1;
 			out += `${text.slice(done, from)}${SECRET_HIDDEN}@`;
 			done = next;
 		} else {
-			const password = endOf(USER_NAME, text, from);
-			if (password >= 0) {
+			const colon = endOf(text, from, NAME_END);
+			const password = colon + 1;
+			if (
+				text[colon] === ":" &&
+				!PORT.test(text.slice(password, password + 6))
+			) {
 				if (password > wordEnd) {
-					wordEnd = endOf(WORD, text, password);
+					wordEnd = endOf(text, password, WORD_END);
 					lastAt = text.slice(password, wordEnd).lastIndexOf("@");
 					if (lastAt >= 0) lastAt += password;
 				}
