@@ -514,6 +514,10 @@ export function createMockHelperHandle(
 				return HELPER_OPS[op].result.parse(
 					processes.sample((checked.data as { describe: number[] }).describe),
 				) as never;
+			if (op === "proc.files")
+				return HELPER_OPS[op].result.parse(
+					processes.files((checked.data as { shares: string[] }).shares),
+				) as never;
 			if (op === "power.read") return mockPowerRead(now()) as never;
 			if (
 				op === "hwcheck.start" ||

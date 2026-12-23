@@ -1,16 +1,23 @@
-import type { ProcessScope, ProcSampleResult } from "@neo/shared";
+import type {
+	HeldFile,
+	ProcessScope,
+	ProcFilesResult,
+	ProcSampleResult,
+} from "@neo/shared";
 import { fakeId } from "./docker-seed.js";
 
 // The one scripted scene of the process overview on the mock host, with the people of its approved mock: the same processes
 // behind every helper operation that reads them. It runs on the mock's clock and repeats every 90 s:
-//   busy (45 s)    immich reads photos; its machine learning reads a little too
-//   unnamed (20 s) a share moves and no process on this server did it
-//   idle (25 s)    nothing happens
+//   busy (30 s)     immich reads photos; its machine learning reads a little too
+//   unnamed (20 s)  media moves and no process on this server has a file open there
+//   requests (20 s) jellyfin has a folder of media open while media is only listed and checked
+//   idle (20 s)     nothing moves
 
 export const SCENARIO_PHASES = [
-	{ name: "busy", seconds: 45 },
+	{ name: "busy", seconds: 30 },
 	{ name: "unnamed", seconds: 20 },
-	{ name: "idle", seconds: 25 },
+	{ name: "requests", seconds: 20 },
+	{ name: "idle", seconds: 20 },
 ] as const;
 export type ScenarioPhase = (typeof SCENARIO_PHASES)[number]["name"];
 
@@ -19,8 +26,8 @@ const KIB = 1024;
 const MIB = 1024 * KIB;
 const GIB = 1024 * MIB;
 
-/** A rate per phase (busy, unnamed, idle), or one rate for all three. */
-type Rate = number | readonly [number, number, number];
+/** A rate per phase (busy, unnamed, requests, idle), or one rate for all of them. */
+type Rate = number | readonly [number, number, number, number];
 
 interface Person {
 	pid: number;
@@ -155,9 +162,9 @@ const PEOPLE: Person[] = [
 		command: "node /usr/src/app/server/dist/main.js",
 		scope: container("immich_server"),
 		rss: 640 * MIB,
-		cpu: [38.2, 3, 0.4],
-		read: [12 * MIB, 0, 0],
-		write: [310 * KIB, 0, 0],
+		cpu: [38.2, 3, 0.4, 0.4],
+		read: [12 * MIB, 0, 0, 0],
+		write: [310 * KIB, 0, 0, 0],
 	},
 	{
 		pid: 4302,
@@ -165,8 +172,8 @@ const PEOPLE: Person[] = [
 		command: "python3 -m immich_ml",
 		scope: container("immich_machine_learning"),
 		rss: Math.round(1.2 * GIB),
-		cpu: [71.5, 0.5, 0.2],
-		read: [900 * KIB, 0, 0],
+		cpu: [71.5, 0.5, 0.2, 0.2],
+		read: [900 * KIB, 0, 0, 0],
 	},
 	{
 		pid: 4410,
@@ -177,7 +184,7 @@ const PEOPLE: Person[] = [
 		rss: 190 * MIB,
 		cpu: 4.1,
 		read: 80 * KIB,
-		write: [1100 * KIB, 200 * KIB, 40 * KIB],
+		write: [1100 * KIB, 200 * KIB, 40 * KIB, 40 * KIB],
 	},
 	{
 		pid: 4411,
@@ -188,7 +195,7 @@ const PEOPLE: Person[] = [
 		scope: container("immich_postgres"),
 		rss: 41 * MIB,
 		cpu: 0.8,
-		write: [420 * KIB, 90 * KIB, 10 * KIB],
+		write: [420 * KIB, 90 * KIB, 10 * KIB, 10 * KIB],
 	},
 	{
 		pid: 4412,
@@ -219,6 +226,65 @@ const PEOPLE: Person[] = [
 	},
 ];
 
+const NAS = "192.168.1.10:/volume1";
+/** The scene's NAS shares: the device number of each and, as its source, the folder of the NAS. */
+export const SCENARIO_SHARES: ReadonlyMap<
+	string,
+	{ device: string; source: string }
+> = new Map(
+	["photos", "media", "backups"].map((name, i) => [
+		name,
+		{ device: `0:${41 + i}`, source: `${NAS}/${name}` },
+	]),
+);
+
+interface Open {
+	pid: number;
+	share: string;
+	during: readonly ScenarioPhase[];
+	mountPoint: string;
+	below: string;
+	kind: HeldFile["kind"];
+	/** Another folder of the NAS than the share's own: the server cannot tell where in the share the file is. */
+	source?: string;
+}
+
+const OPEN: Open[] = [
+	{
+		pid: 2650,
+		share: "media",
+		during: ["busy", "requests", "idle"],
+		mountPoint: "/media",
+		below: "/Movies",
+		kind: "folder",
+	},
+	{
+		pid: 4181,
+		share: "photos",
+		during: ["busy"],
+		mountPoint: "/photos",
+		below: "/2024/IMG_0412.HEIC",
+		kind: "file",
+	},
+	{
+		pid: 4302,
+		share: "photos",
+		during: ["busy"],
+		mountPoint: "/photos",
+		below: "/2024/IMG_0399.HEIC",
+		kind: "file",
+	},
+	{
+		pid: 5120,
+		share: "media",
+		during: ["busy", "requests", "idle"],
+		mountPoint: "/srv",
+		below: "/Home Videos/beach-2019.mov",
+		kind: "file",
+		source: NAS,
+	},
+];
+
 const rateOf = (rate: Rate, phase: number): number =>
 	typeof rate === "number" ? rate : (rate[phase] as number);
 
@@ -239,6 +305,8 @@ export interface ProcessScenario {
 	phase(): ScenarioPhase;
 	/** `proc.sample`. */
 	sample(describe: number[]): ProcSampleResult;
+	/** `proc.files`. */
+	files(shares: string[]): ProcFilesResult;
 }
 
 export function createProcessScenario(now: () => number): ProcessScenario {
@@ -247,14 +315,56 @@ export function createProcessScenario(now: () => number): ProcessScenario {
 	/** Seconds of the script, ten rounds in already: counters are not zero when the mock starts. */
 	const seconds = () => 10 * CYCLE_S + elapsedMs() / 1000;
 	const startTimeOf = (pid: number) => 100 + pid;
+	const phaseNow = (): ScenarioPhase => {
+		let rest = seconds() % CYCLE_S;
+		for (const phase of SCENARIO_PHASES) {
+			if (rest < phase.seconds) return phase.name;
+			rest -= phase.seconds;
+		}
+		return "idle";
+	};
 	return {
-		phase() {
-			let rest = seconds() % CYCLE_S;
-			for (const phase of SCENARIO_PHASES) {
-				if (rest < phase.seconds) return phase.name;
-				rest -= phase.seconds;
-			}
-			return "idle";
+		phase: phaseNow,
+		files(names) {
+			const phase = phaseNow();
+			const at = seconds();
+			return {
+				sampledAt: now(),
+				shares: names.map((name) => ({
+					name,
+					device: SCENARIO_SHARES.get(name)?.device ?? null,
+					source: SCENARIO_SHARES.get(name)?.source ?? null,
+				})),
+				holders: OPEN.filter(
+					(o) => o.during.includes(phase) && names.includes(o.share),
+				).map((o) => {
+					const share = SCENARIO_SHARES.get(o.share);
+					const read = PEOPLE.find((p) => p.pid === o.pid)?.read ?? 0;
+					const folder = o.kind === "folder";
+					return {
+						pid: o.pid,
+						startTime: startTimeOf(o.pid),
+						device: share?.device ?? "",
+						files: [
+							{
+								fd: 12,
+								mountPoint: o.mountPoint,
+								below: o.below,
+								kind: o.kind,
+								access: "read" as const,
+								append: false,
+								// the position moves with what the program reads
+								pos: folder ? 0 : total(read, at),
+								deleted: false,
+								source: o.source ?? share?.source ?? null,
+							},
+						],
+						more: 0,
+					};
+				}),
+				fdsRead: 640,
+				truncated: false,
+			};
 		},
 		sample(describe) {
 			const at = seconds();

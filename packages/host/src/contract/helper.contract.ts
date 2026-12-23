@@ -1,5 +1,6 @@
 import {
 	PowerReadResult,
+	ProcFilesResult,
 	ProcSampleResult,
 	ProcTopResult,
 	QemuImgInfo,
@@ -281,6 +282,32 @@ export function runHelperProcContract(
 			const { helper } = await fixture();
 			await expect(
 				helper.call("proc.sample", args as never),
+			).rejects.toMatchObject({ code: "INVALID" });
+		});
+
+		test("proc.files: one entry per asked share in order, no device for one that is not there", async () => {
+			const { helper } = await fixture();
+			const out = await helper.call("proc.files", {
+				shares: ["nothing", "none"],
+			});
+			expect(ProcFilesResult.safeParse(out).success).toBe(true);
+			expect(out.shares).toEqual([
+				{ name: "nothing", device: null, source: null },
+				{ name: "none", device: null, source: null },
+			]);
+			expect(out.holders).toEqual([]);
+		});
+
+		test.each([
+			["no list", {}],
+			["no share", { shares: [] }],
+			["21 shares", { shares: Array.from({ length: 21 }, (_, i) => `s${i}`) }],
+			["a path as a name", { shares: ["../etc"] }],
+			["an extra key", { shares: ["nas"], pid: 1 }],
+		])("proc.files with %s is INVALID", async (_label, args) => {
+			const { helper } = await fixture();
+			await expect(
+				helper.call("proc.files", args as never),
 			).rejects.toMatchObject({ code: "INVALID" });
 		});
 	});
