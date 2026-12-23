@@ -69,7 +69,7 @@ export function createStackActionJob(getDeps: () => StackJobDeps) {
 				deps.clock,
 			).secretMap(row);
 			// I4: a deploy that was cut off after its marker is finished before this action reads the set.
-			recoverApplyState(layout, { deploy: false });
+			recoverApplyState(layout, { deploy: false, log: ctx.log });
 			if (!existsSync(layout.override))
 				throw new Error("the stack has not been deployed yet");
 			ctx.step(0, "running");

@@ -167,7 +167,11 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 			// I4: a deploy that was cut off after its marker is finished first (the new set as a whole); one that was cut off before
 			// it left the old set. This also settles the files of a version of neod from before the marker, and drops the views of an
 			// earlier deploy that never became the deployed one.
-			recoverApplyState(layout, { deploy: true });
+			// This must stay before `planDeploy`: plan writes `frozen.next.json` and `frozen.next.env` at once, and a deploy that
+			// then fails (Validate, CONFLICT, Pull) would leave them beside the `override.next.yaml` of the cut-off job and its
+			// marker, and the next start would promote that mix. A marker from a newer neod fails the job here, before any file
+			// is touched (the server settles the revision as failed).
+			recoverApplyState(layout, { deploy: true, log });
 			const recorded = readTextOrNull(layout.runningCommit)?.trim() ?? "";
 			let putBackTo: string | null =
 				row.source.kind !== "git"

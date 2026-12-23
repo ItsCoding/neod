@@ -14,6 +14,7 @@ import {
 	commitSet,
 	type KillPoint,
 	markerPath,
+	NewerMarkerError,
 	recoverApplyState,
 } from "./apply-journal.js";
 import { type StackLayout, stackLayout } from "./layout.js";
@@ -275,5 +276,121 @@ describe("commitSet and recoverApplyState: a kill at every point leaves the old 
 			expect(readFileSync(layout.stackEnv, "utf8")).toBe("A=1\n");
 			expect(readFileSync(layout.secretsEnv, "utf8")).toBe("S=2\n");
 		}
+	});
+});
+
+describe("the marker is tied to the files it promotes", () => {
+	const cut = (at: string): void => {
+		writeOld();
+		writeNext({ merged: true, git: true });
+		try {
+			commitSet(layout, "job1", killAt(at));
+		} catch {
+			// the kill
+		}
+	};
+
+	test("neod rolled back to the version before the marker, a deploy there failed, then neod is updated again: nothing is promoted and nothing deleted", () => {
+		cut("marker");
+		const before = setOf();
+		// the old neod: its deploy start drops the views, ignores the marker and writes its own *.next files; the deploy fails
+		rmSync(layout.deployedNext);
+		rmSync(layout.deployedOverrideNext);
+		writeFileSync(layout.frozenNext, "failed-attempt-frozen");
+		writeFileSync(layout.overrideNext, "failed-attempt-override");
+		const logged: string[] = [];
+		expect(
+			recoverApplyState(layout, { deploy: false, log: (l) => logged.push(l) }),
+		).toEqual({ rolledForward: false });
+		expect(setOf()).toEqual(before);
+		expect(setOf().deployed).toBe("old-deployed");
+		expect(readFileSync(layout.frozenNext, "utf8")).toBe(
+			"failed-attempt-frozen",
+		);
+		expect(existsSync(markerPath(layout))).toBe(false);
+		expect(logged).toHaveLength(1);
+	});
+
+	test("the same when the old neod's deploy succeeded: its good files stay, the stale marker deletes nothing", () => {
+		cut("marker");
+		// a deploy of the old neod: its renames, no marker involved
+		for (const [next, to, text] of [
+			[layout.frozenNext, layout.frozen, "other-frozen"],
+			[layout.overrideNext, layout.override, "other-override"],
+		] as const) {
+			writeFileSync(next, text);
+			writeFileSync(to, text);
+			rmSync(next);
+		}
+		rmSync(layout.deployedNext);
+		rmSync(layout.deployedOverrideNext);
+		rmSync(layout.runningCommitNext);
+		writeFileSync(layout.deployed, "other-deployed");
+		recoverApplyState(layout, { deploy: true });
+		expect(readFileSync(layout.deployed, "utf8")).toBe("other-deployed");
+		expect(readFileSync(layout.frozen, "utf8")).toBe("other-frozen");
+		expect(existsSync(markerPath(layout))).toBe(false);
+	});
+
+	test("a marker is tied to the set by hash: one changed file stops the whole promotion", () => {
+		cut("marker");
+		writeFileSync(layout.overrideNext, "somebody else's override");
+		recoverApplyState(layout, { deploy: false });
+		expect(setOf().frozen).toBe("old-frozen");
+		expect(setOf().override).toBe("old-override");
+		expect(existsSync(layout.frozenNext)).toBe(true);
+		expect(existsSync(markerPath(layout))).toBe(false);
+	});
+
+	test("a marker from a newer neod is left alone, logged, and refuses the start", () => {
+		writeOld();
+		writeNext({ merged: true, git: false });
+		const text = JSON.stringify({ v: 2, job: "later", files: {}, more: 1 });
+		writeFileSync(markerPath(layout), text);
+		const old = setOf();
+		const logged: string[] = [];
+		for (const deploy of [true, false]) {
+			expect(() =>
+				recoverApplyState(layout, { deploy, log: (l) => logged.push(l) }),
+			).toThrowError(NewerMarkerError);
+		}
+		expect(logged).toHaveLength(2);
+		expect(readFileSync(markerPath(layout), "utf8")).toBe(text);
+		expect(setOf()).toEqual(old);
+		expect(existsSync(layout.frozenNext)).toBe(true);
+	});
+
+	test("a marker that parses as v 1 but is not a marker is torn and cleaned", () => {
+		writeOld();
+		writeNext({ merged: true, git: false });
+		writeFileSync(markerPath(layout), '{"v":1,"job":"x"}');
+		const old = setOf();
+		recoverApplyState(layout, { deploy: false });
+		expect(setOf()).toEqual(old);
+		expect(existsSync(markerPath(layout))).toBe(false);
+	});
+
+	test("a marker that a kill left under its temporary name is removed", () => {
+		writeOld();
+		writeFileSync(`${markerPath(layout)}.tmp`, '{"v":1');
+		recoverApplyState(layout, { deploy: false });
+		expect(existsSync(`${markerPath(layout)}.tmp`)).toBe(false);
+	});
+});
+
+describe("a marker that cannot be written", () => {
+	test("falls back to the plain renames and says so", () => {
+		writeOld();
+		writeNext({ merged: true, git: true });
+		// the temporary marker name is taken by a folder: opening it fails like a full disk would
+		mkdirSync(`${markerPath(layout)}.tmp`);
+		const done = commitSet(layout, "job1");
+		expect(done.journaled).toBe(false);
+		expect(done.reason).toBeTruthy();
+		expect(setOf().frozen).toBe("new-frozen");
+		expect(setOf().override).toBe("new-override");
+		expect(setOf().deployed).toBe("new-deployed");
+		expect(setOf().runningCommit).toBe(`${C2}\n`);
+		expect(existsSync(markerPath(layout))).toBe(false);
 	});
 });
