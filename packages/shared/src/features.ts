@@ -41,6 +41,8 @@ export const FeatureId = z.enum([
 	"activity",
 	// The Assistant: a chat that runs the host, VMs, Docker, notes and settings for the owner (spec 2); on by default once built.
 	"assistant",
+	// Memory: sessions of Claude Code from the owner's computers, stored and searched on neod. Off by default.
+	"memory",
 ]);
 
 export type FeatureId = z.infer<typeof FeatureId>;

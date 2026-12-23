@@ -22,6 +22,7 @@ export const APP_IDS = [
 	"media",
 	"assistant",
 	"serviceApps",
+	"memory",
 ] as const;
 export type AppId = (typeof APP_IDS)[number];
 
@@ -101,6 +102,7 @@ export const APP_LABELS: Record<AppId, string> = {
 	media: "Media",
 	assistant: "Assistant",
 	serviceApps: "Desktop-only apps",
+	memory: "Memory",
 };
 
 /** The network in a sentence ("… from Tailscale"). */
@@ -140,6 +142,7 @@ export const PRESET: Policy = {
 		media: row("full", "full", "hidden"),
 		assistant: row("full", "full", "hidden"),
 		serviceApps: row("full", "full", "hidden"),
+		memory: row("full", "full", "hidden"),
 	},
 	extraLan: [],
 	signin: structuredClone(SIGNIN_DEFAULTS),

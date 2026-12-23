@@ -70,6 +70,7 @@ const COVERS: Record<AppId, string> = {
 	media: "Media server tools, such as the TV versions of Jellyfin",
 	assistant: "Assistant chats and runs",
 	serviceApps: "The apps that only the desktop opens",
+	memory: "Conversations from your computers, stored and searched",
 };
 
 const LEVEL_ORDER: readonly Level[] = ["hidden", "view", "full"];
