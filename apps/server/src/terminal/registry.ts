@@ -125,6 +125,13 @@ export interface AttachResult {
 type SessionRow = typeof terminalSession.$inferSelect;
 type AttachmentRow = typeof terminalAttachment.$inferSelect;
 
+/**
+ * A shell of a saved server that neod keeps in its own process: no pane to ask, so no directory, and its program is ssh. Every
+ * listing of the server names those that live, so one that is missing has ended.
+ */
+const isKeptShell = (row: SessionRow): boolean =>
+	isServerTarget(row.target) && row.cwd === "" && row.paneCommand === "ssh";
+
 const toAttachment = (row: AttachmentRow): Attachment => ({
 	device: { id: row.deviceId, label: row.deviceLabel, kind: row.deviceKind },
 	attachedAt: row.attachedAt,
@@ -897,6 +904,7 @@ export class TerminalRegistry {
 		}
 		const stillRunning = (id: string) => this.#row(id)?.state === "running";
 		let noServer = false;
+		let failure: { error: unknown } | undefined;
 		for (const row of known.values()) {
 			// A session created after the target was asked is not missing.
 			if (
@@ -908,13 +916,24 @@ export class TerminalRegistry {
 				!stillRunning(row.id)
 			)
 				continue;
+			if (isKeptShell(row)) {
+				this.#end(row.id, false);
+				this.#log(
+					`terminal session ${row.id} on ${target} ended: the shell neod kept for it is gone`,
+				);
+				changed = true;
+				continue;
+			}
+			// after a question without an answer nothing more is asked
+			if (failure) continue;
 			let answer: SessionPresence = "no-server";
 			// "no server" is the answer for every session of the target: it is not asked again
 			if (!noServer) {
 				try {
 					answer = await this.#driver.has(row.id, forDriver(target));
 				} catch (error) {
-					return { changed, failure: { error } };
+					failure = { error };
+					continue;
 				}
 			}
 			if (answer === "running") continue;
@@ -927,7 +946,7 @@ export class TerminalRegistry {
 			);
 			changed = true;
 		}
-		return { changed };
+		return { changed, failure };
 	}
 
 	/** Returns whether the list changed. `asked`: how many ends there were when the target was asked. */

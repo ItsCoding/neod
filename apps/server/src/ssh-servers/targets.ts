@@ -69,6 +69,9 @@ export class ServerTerminalTargets implements TerminalTargetResolver {
 				// without tmux on the server, or when the owner says so, the shell is kept by neod
 				keep:
 					row.keep === "neod" || row.tmuxPresent === false ? "neod" : "tmux",
+				...(row.keep !== "neod" && row.tmuxPresent === false
+					? { noTmux: true }
+					: {}),
 				label: row.name,
 				...(words.jumpName ? { jumpLabel: words.jumpName } : {}),
 				report,

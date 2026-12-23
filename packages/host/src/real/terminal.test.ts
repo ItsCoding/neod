@@ -867,9 +867,19 @@ describe("real terminal driver: machine targets (2b.6)", () => {
 		expect(calls).toHaveLength(0);
 	});
 
+	test("a tmux in a machine that cannot be loaded is not reported as missing", async () => {
+		const { driver, missing } = vmFixture([
+			{ code: 127, stderr: "tmux: error while loading shared libraries: x" },
+			{ stdout: "neo-tmux:there\n" },
+		]);
+		await expect(driver.list("dev-box")).rejects.toThrow(/shared libraries/);
+		expect(missing).toEqual([]);
+	});
+
 	test("a machine without tmux is CONFLICT with the install hint and the resolver is told, once per command; other failures are not reported as tmux missing", async () => {
 		const { driver, missing } = vmFixture([
 			{ code: 127, stderr: "sh: 1: tmux: not found" },
+			{ stdout: "neo-tmux:missing\n" },
 			{ code: 255, stderr: "ssh: connect to host: Connection refused" },
 			{ code: 1, stderr: "no server running" },
 		]);
@@ -887,6 +897,7 @@ describe("real terminal driver: machine targets (2b.6)", () => {
 	test("a machine without tmux is CONFLICT with the install hint; a failed ssh says the machine, not localhost", async () => {
 		const { driver } = vmFixture([
 			{ code: 127, stderr: "sh: 1: tmux: not found" },
+			{ stdout: "neo-tmux:missing\n" },
 			{ code: 255, stderr: "ssh: connect to host: Connection refused" },
 			{
 				code: 255,

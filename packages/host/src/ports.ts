@@ -284,6 +284,8 @@ export interface ResolvedServer {
 	endpoint: ServerEndpoint;
 	/** `tmux`: in neod's own tmux server on the server (as a machine's). `neod`: an `ssh -tt` login shell kept by this process. */
 	keep: "tmux" | "neod";
+	/** `keep` is `neod` only because tmux was not found there: tmux sessions from before may still run on the server. */
+	noTmux?: boolean;
 	/** The owner's name for the server and for its jump host, for the sentences of a failure (`web-02`); the address when missing. */
 	label?: string;
 	jumpLabel?: string;

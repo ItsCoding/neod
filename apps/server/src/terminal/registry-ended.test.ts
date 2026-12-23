@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createRealTerminal, type TerminalDriver } from "@neo/host";
 import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
@@ -8,8 +11,11 @@ import { TerminalRegistry } from "./registry.js";
 // When a session counts as ended: only on tmux's certain word. The registry runs over the real driver; only ssh is faked.
 
 const open: Db[] = [];
+const dirs: string[] = [];
 afterEach(() => {
 	for (const db of open.splice(0)) db.$client.close();
+	for (const dir of dirs.splice(0))
+		rmSync(dir, { recursive: true, force: true });
 });
 
 function database(): Db {
@@ -362,5 +368,202 @@ describe("a saved server", () => {
 		// and it waits like after a listing that failed
 		await registry.reconcile();
 		expect(asked).toEqual(["aaaaaaaaaa"]);
+	});
+});
+
+// Exit 127 is what a shell says when a program is not there, and also when one cannot be loaded for a moment.
+describe("a saved server that exits 127", () => {
+	const SERVER = "srv-0a1b2c3d";
+	const LOADER =
+		"tmux: error while loading shared libraries: libevent_core-2.1.so.7: cannot open shared object file: Cannot allocate memory\n";
+
+	/** The server over the real driver, resolved as `ssh-servers/targets.ts` does; `server.tmux` is how its tmux answers. */
+	function serverRig() {
+		const server = {
+			tmux: "there" as "there" | "unloadable" | "gone",
+			present: true,
+		};
+		const alive = new Set<string>();
+		const missing: string[] = [];
+		const log: string[] = [];
+		const shells: Array<() => void> = [];
+		const dir = mkdtempSync(join(tmpdir(), "neo-ended-test-"));
+		dirs.push(dir);
+		const db = database();
+		let now = 1_000_000;
+		let n = 0;
+		const start = () => {
+			const driver = createRealTerminal({
+				loginUser: "user",
+				identity: {
+					async open() {
+						// this host's, which every round lists too
+						return {
+							keyFile: "/run/neo/key",
+							knownHostsFile: "/run/neo/known_hosts",
+							async dispose() {},
+						};
+					},
+				},
+				pinnedKeyDir: dir,
+				tmuxConf: async () => null,
+				resolver: {
+					resolve: async () => ({
+						host: "192.168.1.50",
+						port: 22,
+						user: "user",
+						hostKeyAlias: null,
+						server: {
+							endpoint: {
+								address: "192.168.1.50",
+								port: 22,
+								user: "user",
+								signIn: { kind: "key", privateKey: "planted\n" },
+								hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA",
+							},
+							...(server.present
+								? { keep: "tmux" as const }
+								: { keep: "neod" as const, noTmux: true }),
+						},
+					}),
+					targets: async () => [],
+					tmuxMissing(target) {
+						missing.push(target);
+						server.present = false;
+					},
+				},
+				async exec(_file, args) {
+					const remote = args.at(-1) ?? "";
+					const said = (code: number, stdout = "", stderr = "") => ({
+						code,
+						stdout,
+						stderr,
+					});
+					if (args.includes("user@localhost"))
+						return said(1, "", "no server running on /tmp/tmux-1000/neo\n");
+					if (remote.includes("command -v tmux"))
+						return said(
+							0,
+							`neo-tmux:${server.tmux === "gone" ? "missing" : "there"}\n`,
+						);
+					if (server.tmux === "gone")
+						return said(127, "", "sh: 1: tmux: not found\n");
+					if (server.tmux === "unloadable") return said(127, "", LOADER);
+					const id = /neo-([a-z0-9]{10})/.exec(remote)?.[1] ?? "";
+					if (remote.includes("'list-sessions'"))
+						return said(
+							0,
+							[...alive].map((s) => `neo-${s}:1:0:bash:/home/user\n`).join(""),
+						);
+					if (remote.includes("'has-session'"))
+						return alive.has(id)
+							? said(0)
+							: said(1, "", `can't find session: neo-${id}\n`);
+					if (remote.includes("'new-session'")) alive.add(id);
+					return said(0);
+				},
+				// a login shell that shows its prompt and stays until the test ends it
+				spawnPty: (() => {
+					const exits: Array<(e: { exitCode: number }) => void> = [];
+					shells.push(() => {
+						for (const cb of exits) cb({ exitCode: 0 });
+					});
+					return {
+						onData(cb: (data: string) => void) {
+							setImmediate(() => cb("$ "));
+							return { dispose() {} };
+						},
+						onExit: (cb: (e: { exitCode: number }) => void) =>
+							void exits.push(cb),
+						kill() {},
+					};
+				}) as never,
+			});
+			return new TerminalRegistry({
+				db,
+				driver,
+				user: "user",
+				clock: () => now,
+				newId: () => `session${String(n++).padStart(3, "0")}`,
+				log: (line) => log.push(line),
+			});
+		};
+		let registry = start();
+		return {
+			server,
+			alive,
+			missing,
+			log,
+			shells,
+			get registry() {
+				return registry;
+			},
+			restart() {
+				registry = start();
+			},
+			create: async () => {
+				const made = await registry.create({ target: SERVER });
+				now += 1000;
+				return made.id;
+			},
+			/** A round after the wait of a server that did not answer. */
+			async round() {
+				now += 3_600_000;
+				await registry.reconcile();
+			},
+			state: (id: string) => registry.get(id)?.state,
+		};
+	}
+
+	test("a tmux that cannot be loaded for a moment ends nothing and leaves the server in tmux", async () => {
+		const t = serverRig();
+		const id = await t.create();
+		t.server.tmux = "unloadable";
+		await t.round();
+		expect(t.state(id)).toBe("running");
+		expect(t.missing).toEqual([]);
+		expect(t.registry.get(id)?.answering?.state).toBe("silent");
+		t.server.tmux = "there";
+		await t.round();
+		expect(t.registry.get(id)).toMatchObject({ state: "running" });
+		expect(t.registry.get(id)?.answering).toBeUndefined();
+	});
+
+	test("tmux that is really not found ends no session neod knew in it, until the server says it is gone", async () => {
+		const t = serverRig();
+		const id = await t.create();
+		t.server.tmux = "gone";
+		await t.round();
+		await t.round();
+		expect(t.missing).toContain(SERVER);
+		expect(t.state(id)).toBe("running");
+		expect(t.registry.get(id)?.answering?.state).toBe("silent");
+		// the program is back, the session is not
+		t.server.tmux = "there";
+		t.alive.clear();
+		await t.round();
+		expect(t.state(id)).toBe("ended");
+	});
+
+	test("a server without tmux keeps plain shells: they end with their shell, without a question", async () => {
+		const t = serverRig();
+		t.server.tmux = "gone";
+		const id = await t.create();
+		await t.round();
+		expect(t.state(id)).toBe("running");
+		t.shells[0]?.();
+		await t.round();
+		expect(t.state(id)).toBe("ended");
+	});
+
+	test("after a restart of neod its own shells have ended, also behind a session that cannot be asked about", async () => {
+		const t = serverRig();
+		const inTmux = await t.create();
+		t.server.tmux = "gone";
+		const plain = await t.create();
+		t.restart();
+		await t.round();
+		expect(t.state(inTmux)).toBe("running");
+		expect(t.state(plain)).toBe("ended");
 	});
 });

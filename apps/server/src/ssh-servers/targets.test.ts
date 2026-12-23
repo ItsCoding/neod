@@ -196,8 +196,12 @@ describe("resolve", () => {
 		t.targets.tmuxMissing(web.id);
 		expect(await keep()).toBe("neod");
 		expect(t.service.get(web.id).tmux).toBe(false);
+		// for want of tmux: sessions from before may still run there
+		const noTmux = async () => (await t.targets.resolve(web.id)).server?.noTmux;
+		expect(await noTmux()).toBe(true);
 		t.store.update(web.id, { tmuxPresent: true, keep: "neod" });
 		expect(await keep()).toBe("neod");
+		expect(await noTmux()).toBeUndefined();
 	});
 
 	test("refuses, and says why on the server's row: no trusted key, no jump host, nothing saved", async () => {

@@ -120,6 +120,7 @@ function fixture(
 	server: Partial<{
 		endpoint: ServerEndpoint;
 		keep: "tmux" | "neod";
+		noTmux: boolean;
 		label: string;
 		jumpLabel: string;
 	}> = {},
@@ -139,6 +140,7 @@ function fixture(
 		server: {
 			endpoint: server.endpoint ?? endpoint(),
 			keep: state.keep,
+			...(server.noTmux ? { noTmux: true } : {}),
 			label: server.label ?? "web-02",
 			jumpLabel: server.jumpLabel,
 		},
@@ -734,26 +736,111 @@ describe("a saved server whose tmux is missing", () => {
 	test("a create that finds no tmux (127) tells the resolver and starts the session in neod instead", async () => {
 		const { driver, replies, missing, ptys, execs } = fixture();
 		// the settings file, then `tmux new-session`: command not found
-		replies.push({}, { code: 127, stderr: "sh: 1: tmux: not found" });
+		replies.push(
+			{},
+			{ code: 127, stderr: "sh: 1: tmux: not found" },
+			{ stdout: "neo-tmux:missing\n" },
+		);
 		const started = driver.ensure({ id: ID, target: TARGET });
 		await vi.waitFor(() => expect(ptys).toHaveLength(1));
 		ptys[0]?.fake.emit("user@web-02:~$ ");
 		await started;
 		expect(missing).toEqual([TARGET]);
-		expect(execs).toHaveLength(2);
+		expect(execs).toHaveLength(3);
 		expect(ptys[0]?.args.slice(2, 5)).toEqual(["-tt", "--", "neo-dest"]);
 		// listing is the in-neod session; the server's tmux is not asked again
 		const sessions = await driver.list(TARGET);
 		expect(sessions.map((s) => s.id)).toEqual([ID]);
-		expect(execs).toHaveLength(2);
+		expect(execs).toHaveLength(3);
 	});
 
 	test("other calls to such a server say what is missing", async () => {
 		const { driver, replies, missing } = fixture();
-		replies.push({ code: 127, stderr: "sh: tmux: not found" });
+		replies.push(
+			{ code: 127, stderr: "sh: tmux: not found" },
+			{ stdout: "neo-tmux:missing\n" },
+		);
 		await expect(driver.capture(ID, 5, TARGET)).rejects.toThrow(
 			/tmux is not installed on the server/,
 		);
 		expect(missing).toEqual([TARGET]);
+	});
+});
+
+describe("when a saved server counts as without tmux", () => {
+	const LOADER =
+		"tmux: error while loading shared libraries: libevent_core-2.1.so.7: cannot open shared object file: Cannot allocate memory\n";
+
+	test("a tmux that is there but cannot be loaded is a failure like any other", async () => {
+		const { driver, replies, missing } = fixture();
+		const failed = { code: 127, stderr: LOADER };
+		const there = { stdout: "neo-tmux:there\n" };
+		replies.push(failed, there, failed, there);
+		await expect(driver.list(TARGET)).rejects.toThrow(/shared libraries/);
+		await expect(driver.has(ID, TARGET)).rejects.toThrow(/shared libraries/);
+		expect(missing).toEqual([]);
+	});
+
+	test("a look for tmux that fails itself says nothing", async () => {
+		const { driver, replies, missing } = fixture();
+		const failed = { code: 127, stderr: LOADER };
+		replies.push(failed, failed);
+		await expect(driver.list(TARGET)).rejects.toThrow(/list-sessions failed/);
+		expect(missing).toEqual([]);
+	});
+
+	test("the look is the shell's own, and answers with neod's word", async () => {
+		const { driver, replies, execs } = fixture();
+		replies.push({ code: 127 }, { stdout: "neo-tmux:there\n" });
+		await expect(driver.list(TARGET)).rejects.toThrow();
+		const remote = execs[1]?.args.at(-1) ?? "";
+		const path = (name: string) => {
+			const bin = join(dir, name);
+			mkdirSync(bin, { recursive: true });
+			return bin;
+		};
+		const without = path("without");
+		const withIt = path("with");
+		writeFileSync(join(withIt, "tmux"), "", { mode: 0o755 });
+		const quoted = /'(command -v tmux[^']*)'/.exec(remote)?.[1] ?? "";
+		const look = (bin: string) =>
+			spawnSync("/bin/sh", ["-c", quoted], {
+				env: { PATH: bin },
+				encoding: "utf8",
+			}).stdout;
+		expect(look(without)).toBe("neo-tmux:missing\n");
+		expect(look(withIt)).toBe("neo-tmux:there\n");
+	});
+
+	test("kept in neod for want of tmux, the server is still asked about a session neod does not keep", async () => {
+		const t = fixture({ keep: "neod", noTmux: true });
+		t.replies.push(
+			{ code: 127, stderr: "sh: 1: tmux: not found" },
+			{ stdout: "neo-tmux:missing\n" },
+			{ code: 1, stderr: `can't find session: neo-${ID}\n` },
+		);
+		await expect(t.driver.has(ID, TARGET)).rejects.toThrow(/not installed/);
+		expect(await t.driver.has(ID, TARGET)).toBe("no-session");
+		await expect(
+			t.driver.attach(ID, {
+				target: TARGET,
+				mode: "control",
+				cols: 80,
+				rows: 24,
+			}),
+		).rejects.toThrow(/tmux was not found on the server/);
+	});
+
+	test("kept in neod by the owner, nothing is asked", async () => {
+		const { driver, execs } = fixture({ keep: "neod" });
+		expect(await driver.has(ID, TARGET)).toBe("no-session");
+		await driver.kill(ID, TARGET);
+		expect(execs).toEqual([]);
+	});
+
+	test("the words of tmux before 2.x for a session that is gone are a certain answer", async () => {
+		const { driver, replies } = fixture();
+		replies.push({ code: 1, stderr: `session not found: neo-${ID}\n` });
+		expect(await driver.has(ID, TARGET)).toBe("no-session");
 	});
 });
