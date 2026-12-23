@@ -25,6 +25,18 @@ export const BUNDLE_SOURCES = [
 export const MOD_SOURCE = ["..", "mod", "hooks", "register.ts"] as const;
 export const MOD_BUNDLE_PATH = "neo/hooks/register.ts";
 
+/** Modules of packages/shared the mod needs, kept as copies in `mod/hooks/memory/` (bundle.test.ts holds them equal). */
+export const SHARED_COPIES = ["memory-rows.ts", "memory-secrets.ts"] as const;
+/** The memory part of the mod, beside `register.ts` as in the source. */
+const MEMORY_FILES = [
+	"ask.ts",
+	"memory.ts",
+	...SHARED_COPIES,
+	"rows.ts",
+	"send.ts",
+	"state.ts",
+];
+
 export interface BundleFile {
 	/** Relative to the marketplace root. */
 	path: string;
@@ -47,7 +59,7 @@ export function marketplaceJson(version: string): string {
 				name: PLUGIN_NAME,
 				source: "./neo",
 				description:
-					"Tells neod when this session waits for you, works or ends, lets neod send the prompts and allowed commands you type in neod's chat view, and lets you answer its permission dialogs, questions and plans from neod after you switch that on for a session.",
+					"Tells neod when this session waits for you, works or ends, lets neod send the prompts and allowed commands you type in neod's chat view, and lets you answer its permission dialogs, questions and plans from neod after you switch that on for a session. With neod's memory set up, it sends a project's conversations to your neod only for a project you answered Yes. Before an answer only the folder's name and a random id go there.",
 				version,
 			},
 		],
@@ -90,6 +102,13 @@ export function readBundle(pluginDir: string): Bundle {
 			mode: 0o644,
 			content: read(join(...MOD_SOURCE)),
 		},
+		...MEMORY_FILES.map(
+			(name): BundleFile => ({
+				path: `neo/hooks/memory/${name}`,
+				mode: 0o644,
+				content: read(join(...MOD_SOURCE.slice(0, -1), "memory", name)),
+			}),
+		),
 	];
 	return { version, files, sha256: bundleSha(files) };
 }

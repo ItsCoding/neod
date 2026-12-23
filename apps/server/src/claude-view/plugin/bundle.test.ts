@@ -3,12 +3,30 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { BUNDLE } from "./bundle.gen.js";
-import { encodeBundle, readBundle, renderBundleModule } from "./bundle.js";
+import {
+	encodeBundle,
+	readBundle,
+	renderBundleModule,
+	SHARED_COPIES,
+} from "./bundle.js";
 
 const pluginDir = dirname(fileURLToPath(import.meta.url));
 const genPath = join(pluginDir, "bundle.gen.ts");
 
 describe("the embedded bundle", () => {
+	// The mod cannot import a package: the two shared modules it needs are copied beside it, byte for byte.
+	it("the mod's copies of the shared modules are the modules", () => {
+		for (const name of SHARED_COPIES) {
+			const source = readFileSync(
+				join(pluginDir, "../../../../../packages/shared/src", name),
+				"utf8",
+			);
+			const copy = join(pluginDir, "../mod/hooks/memory", name);
+			if (process.env.NEO_UPDATE_BUNDLE === "1") writeFileSync(copy, source);
+			expect(readFileSync(copy, "utf8"), name).toBe(source);
+		}
+	});
+
 	it("the generated module is the plugin directory as it is", () => {
 		const text = renderBundleModule(readBundle(pluginDir));
 		if (process.env.NEO_UPDATE_BUNDLE === "1") writeFileSync(genPath, text);
@@ -42,6 +60,8 @@ describe("the embedded bundle", () => {
 				"5e2039b1573ae570d40ca40a2c76cfa2b5f24ad320ed28c37ea78a4f764291c2",
 			"1.3.5":
 				"8685988f691f65e3006186062a458a6f180f6ea00e7693f064f8c63eaa9173cf",
+			"1.4.0":
+				"04ef946e04eb70b1c76a7f89af522f28e54c7e2cbc9d13fd9ecfe2716dfc9d1f",
 		};
 		expect(BUNDLE.sha256).toBe(KNOWN[BUNDLE.version]);
 		const manifest = BUNDLE.files.find(
@@ -58,6 +78,13 @@ describe("the embedded bundle", () => {
 			["neo/hooks/neo-event.sh", 0o755],
 			["neo/hooks/neo-approve.sh", 0o755],
 			["neo/hooks/register.ts", 0o644],
+			["neo/hooks/memory/ask.ts", 0o644],
+			["neo/hooks/memory/memory.ts", 0o644],
+			["neo/hooks/memory/memory-rows.ts", 0o644],
+			["neo/hooks/memory/memory-secrets.ts", 0o644],
+			["neo/hooks/memory/rows.ts", 0o644],
+			["neo/hooks/memory/send.ts", 0o644],
+			["neo/hooks/memory/state.ts", 0o644],
 		]);
 		const market = JSON.parse(
 			BUNDLE.files.find((f) => f.path === ".claude-plugin/marketplace.json")
@@ -71,8 +98,44 @@ describe("the embedded bundle", () => {
 		});
 	});
 
-	it("is version 1.3.5 and carries the mod from its one source, the hooks beside the module", () => {
-		expect(BUNDLE.version).toBe("1.3.5");
+	it("says when a conversation is sent, and asks for the address and the token of memory", () => {
+		const read = (path: string) =>
+			JSON.parse(BUNDLE.files.find((f) => f.path === path)?.content ?? "{}");
+		const manifest = read("neo/.claude-plugin/plugin.json");
+		for (const text of [
+			manifest.description,
+			read(".claude-plugin/marketplace.json").plugins[0].description,
+		]) {
+			expect(text).toContain("only for a project you answered Yes");
+			expect(text).toContain("Before an answer only the folder's name");
+			expect(text).not.toContain("metadata only");
+		}
+		expect(manifest.userConfig.memory_token.sensitive).toBe(true);
+		for (const field of Object.values<{ required?: boolean }>(
+			manifest.userConfig,
+		))
+			expect(field.required).not.toBe(true);
+		const script = BUNDLE.files.find(
+			(f) => f.path === "neo/hooks/neo-event.sh",
+		)?.content;
+		expect(script).toContain("only for a project the owner answered Yes to");
+	});
+
+	it("carries every file the mod imports", () => {
+		const paths = new Set(BUNDLE.files.map((f) => f.path));
+		for (const file of BUNDLE.files.filter((f) => f.path.endsWith(".ts"))) {
+			const folder = file.path.slice(0, file.path.lastIndexOf("/"));
+			for (const [, target] of file.content.matchAll(
+				/^(?:import|export)[^;]*? from "(\.[^"]+)\.js";/gm,
+			))
+				expect(paths, `${file.path} imports ${target}`).toContain(
+					join(folder, `${target}.ts`),
+				);
+		}
+	});
+
+	it("is version 1.4.0 and carries the mod from its one source, the hooks beside the module", () => {
+		expect(BUNDLE.version).toBe("1.4.0");
 		const mod = BUNDLE.files.find((f) => f.path === "neo/hooks/register.ts");
 		expect(mod?.content).toBe(
 			readFileSync(

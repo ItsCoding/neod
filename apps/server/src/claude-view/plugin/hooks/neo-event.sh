@@ -14,6 +14,11 @@
 #     and output, Claude's text, error messages and the sentences some events carry as a reason are NOT copied: a value that
 #     does not have its shape is dropped. neo reads content from the transcript, which is already on disk under the same user;
 #   - bounded: stops writing the spool at 1 MiB (neo down) instead of filling the disk.
+# This script sends no conversation. The plugin's mod does (hooks/memory/), and
+# only for a project the owner answered Yes to on this computer, with neod's address and a token set in the plugin's settings:
+# the folder and repository address, what was typed and answered, commands with their output and file changes, after the
+# secrets it recognises are removed. Before an answer it tells neod only the folder's name and a random id. Without the two
+# settings, or with another answer, no conversation leaves this computer through it.
 # The state folder is fixed: no environment variable (a project's settings can set one, `HOME` included) moves it. It is the
 # one under the home folder of the passwd entry of this user; `$HOME` is used only where the passwd lookup gives nothing. The
 # perl uses only modules of Debian's `perl-base` (IO::Socket::UNIX and the builtin 4-argument select for the sub-second wait).
