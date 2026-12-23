@@ -587,7 +587,7 @@ export function createBackupSnapshot(
 			return { id, disks };
 		},
 
-		async endBackupSnapshot(name, idIn) {
+		async endBackupSnapshot(name, idIn, targets) {
 			const id = runId(idIn);
 			assertDomainName(name);
 			const ref = await domainRef(virsh, name);
@@ -620,6 +620,20 @@ export function createBackupSnapshot(
 				return conflict(
 					`${name} has a snapshot that was made while it was on a backup layer, and merging would throw it away. Delete it (virsh snapshot-delete ${name} <snapshot>) and neod merges the layer`,
 				);
+			// asked before the merge: the caller's disks are all there, and nobody else commits one of them into its base
+			let whole =
+				targets?.every((t) => layers.some((l) => l.disk.target === t)) ?? true;
+			if (targets && !stopped)
+				for (const { disk } of layers) {
+					const job = await virsh.run([
+						"blockjob",
+						"--domain",
+						ref,
+						disk.target,
+						"--raw",
+					]);
+					if (job.includes("type=")) whole = false;
+				}
 			let failure: unknown;
 			if (stopped) {
 				const info = await virsh.run(["dominfo", "--domain", ref]);
@@ -671,7 +685,7 @@ export function createBackupSnapshot(
 				.then(dropUnused)
 				.catch(() => undefined);
 			domains.invalidate(name);
-			return "merged";
+			return whole ? "merged" : "part";
 		},
 
 		async backupOverlayBytes(name, idIn) {

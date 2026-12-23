@@ -33,6 +33,8 @@ interface Domain {
 	managedSave: boolean;
 	/** What `snapshot-list --name` answers. */
 	snapshots: string;
+	/** What `blockjob --raw` answers: empty when no block job runs. */
+	job: string;
 }
 
 type Outcome = "ok" | "killed" | "lost" | "refused";
@@ -77,6 +79,7 @@ function libvirtd() {
 			control: "ok",
 			managedSave: false,
 			snapshots: "",
+			job: "",
 			...over,
 		};
 		domains.push(domain);
@@ -205,7 +208,11 @@ function libvirtd() {
 			d.state = "shut off";
 			return reply();
 		}
-		if (command === "blockjob") return reply();
+		if (command === "blockjob") {
+			if (!argv.includes("--abort")) return reply(d.job);
+			d.job = "";
+			return reply();
+		}
 		if (command === "blockcommit") {
 			d.live = { active: BASE, chain: [] };
 			d.next = { active: BASE, chain: [] };
@@ -522,6 +529,41 @@ test.each(["running", "shut off"] as const)(
 		expect(l.volumes.has(LAYER)).toBe(true);
 	},
 );
+
+// the job names the disks it put on layers: a file that was written into while it was read must not become a backup
+describe("an end that is told which disks were switched", () => {
+	test("all of them on their layers: merged", async () => {
+		const l = libvirtd();
+		l.onLayer();
+		expect(await l.backup.endBackupSnapshot("web", ID, ["vda"])).toBe("merged");
+	});
+
+	// `blockcommit` works on one disk at a time: vdb went back to its base by hand
+	test("one of them no longer on its layer: the rest is merged, and the answer says so", async () => {
+		const l = libvirtd();
+		const web = l.onLayer();
+		expect(await l.backup.endBackupSnapshot("web", ID, ["vda", "vdb"])).toBe(
+			"part",
+		);
+		expect(web.live.active).toBe(BASE);
+		expect(l.volumes.has(LAYER)).toBe(false);
+	});
+
+	// somebody else commits into the base: without --pivot the disk still sits on its layer
+	test("a block job that is not this run's: merged, and the answer says so", async () => {
+		const l = libvirtd();
+		const web = l.onLayer("web", { job: "type=Active Block Commit\n" });
+		expect(await l.backup.endBackupSnapshot("web", ID, ["vda"])).toBe("part");
+		expect(web.live.active).toBe(BASE);
+	});
+
+	// the recovery names no disks: a job it finds is a merge of neod's that was cut
+	test("without names a job that is there is aborted and the merge is whole", async () => {
+		const l = libvirtd();
+		l.onLayer("web", { job: "type=Active Block Commit\n" });
+		expect(await l.backup.endBackupSnapshot("web", ID)).toBe("merged");
+	});
+});
 
 // the merge is done at that point: the file stays for the recovery, the backup is not thrown away
 test("a merge stands when libvirt cannot say what another machine uses", async () => {

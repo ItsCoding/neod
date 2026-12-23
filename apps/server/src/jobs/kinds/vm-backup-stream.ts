@@ -213,9 +213,13 @@ export async function runStreamBackup(
 			// Whatever happened, also a snapshot whose answer never came: the machine goes back onto its disks. Not stopped by
 			// a cancel: the job's stop time is long enough for it.
 			let mergeFailure: unknown;
-			let ended: "merged" | "nothing" | null = null;
+			let ended: "merged" | "part" | "nothing" | null = null;
 			try {
-				ended = await vm.endBackupSnapshot(p.machine, ctx.id);
+				ended = await vm.endBackupSnapshot(
+					p.machine,
+					ctx.id,
+					included.map((d) => d.target),
+				);
 			} catch (error) {
 				mergeFailure = error;
 				ctx.log(`the machine's disks could not be merged: ${reason(error)}`);
@@ -226,8 +230,8 @@ export async function runStreamBackup(
 					`${failure.message}; neod stopped the backup and ${mergeFailure ? "could not merge the machine's disks yet (it tries again within the hour)" : "merged the machine's disks again"}. Free up space, or back it up while it is shut down`,
 				);
 			if (failure) throw failure;
-			// the layer was there when the disks were read and is gone now: somebody else wrote it into the file that was read
-			if (ended === "nothing")
+			// a layer was there when the disks were read and is gone now: somebody else wrote it into the file that was read
+			if (ended === "nothing" || ended === "part")
 				throw new NeoError(
 					"CONFLICT",
 					`The disks of ${p.machine} were merged by something else while they were read, so the copy cannot be trusted; run the backup again`,

@@ -1795,7 +1795,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			};
 		},
 
-		async endBackupSnapshot(name, idIn) {
+		async endBackupSnapshot(name, idIn, targets) {
 			const id = backupId(idIn);
 			const r = recOf(name);
 			// a layer of another run is not ours to merge (the real driver refuses it the same way)
@@ -1815,7 +1815,10 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			for (const layer of layers)
 				volumes.delete(volKey("neo-vms", layer.overlay));
 			if (layers.length > 0) r.backup = null;
-			return layers.length > 0 ? "merged" : "nothing";
+			if (layers.length === 0) return "nothing";
+			return targets?.some((t) => !layers.some((l) => l.target === t))
+				? "part"
+				: "merged";
 		},
 
 		async removeBackupLayer(volume, opts) {

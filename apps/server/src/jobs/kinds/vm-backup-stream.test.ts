@@ -231,6 +231,25 @@ describe("a running machine", () => {
 		expect(heads()).toEqual([]);
 	});
 
+	// one of two disks merged by hand: the job says which disks it switched, and the driver answers for each
+	test("a disk that is no longer on its layer at the end makes no head", async () => {
+		await twoDisks();
+		const end = rig.vm.endBackupSnapshot.bind(rig.vm);
+		const told: (string[] | undefined)[] = [];
+		vi.spyOn(rig.vm, "endBackupSnapshot").mockImplementation(
+			async (name, id, targets) => {
+				told.push(targets);
+				await end(name, id);
+				return "part";
+			},
+		);
+		const { view } = await run(WIN);
+		expect(told).toEqual([["vda", "vdb"]]);
+		expect(view.state).toBe("failed");
+		expect(view.message).toContain("merged by something else");
+		expect(heads()).toEqual([]);
+	});
+
 	test("a machine that cannot be read in place fails with the reason; nothing is snapshotted or sent", async () => {
 		await twoDisks();
 		await rig.vm.power(WIN, "forceOff");

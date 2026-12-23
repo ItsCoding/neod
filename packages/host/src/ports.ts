@@ -954,9 +954,15 @@ export interface VmDriver {
 	 * layer of this run (nothing is deleted then: a stray file is `removeBackupLayer`'s). A machine that is off is marked,
 	 * started paused for the merge (no guest code runs) and destroyed again; a run that ended in the middle of that is
 	 * finished by the next call. CONFLICT when a disk is not exactly this run's layer. There is no way to stop it: a merge
-	 * that was started is waited for.
+	 * that was started is waited for. `targets`: the disks the caller put on layers and read meanwhile; `"part"` when one of
+	 * them was no longer on its layer, or somebody else's block job ran on one (what was there is merged all the same): a
+	 * file may have been written into while it was read.
 	 */
-	endBackupSnapshot(name: string, id: string): Promise<"merged" | "nothing">;
+	endBackupSnapshot(
+		name: string,
+		id: string,
+		targets?: string[],
+	): Promise<"merged" | "part" | "nothing">;
 	/** Bytes the machine has written into the overlays of run `id` so far (the allocation of each layer). */
 	backupOverlayBytes(name: string, id: string): Promise<number>;
 	/**
