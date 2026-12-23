@@ -28,6 +28,7 @@ import {
 	MachineLogsInput,
 	MachineRefInput,
 	type MachinesEvent,
+	MachineUuid,
 	MoveBackInput,
 	MoveCheckInput,
 	MoveCheckResult,
@@ -70,6 +71,7 @@ import { deleteExport, listExports } from "../machines/exports.js";
 import { boxNeed } from "../machines/guard.js";
 import { moveChecks } from "../machines/move.js";
 import {
+	onlyOnCopy,
 	planStuckMove,
 	settleStuckMove,
 	startMove,
@@ -77,6 +79,7 @@ import {
 	startOriginalDelete,
 } from "../machines/move-start.js";
 import type { Moves } from "../machines/move-wiring.js";
+import { FirmwareKind } from "../machines/originals.js";
 import type { MachineService } from "../machines/service.js";
 import { startExport } from "../machines/start-export.js";
 import {
@@ -599,6 +602,14 @@ export const machinesRouter = router({
 	originals: authedProcedure
 		.output(z.array(OriginalView))
 		.query(({ ctx }) => movesOf(ctx).deps.machines.originals.views()),
+
+	/** Which of the UEFI variables and TPM state only the copy of a moved machine holds: said before the owner deletes the copy. */
+	originalOnlyOnCopy: authedProcedure
+		.input(z.object({ uuid: MachineUuid }))
+		.output(z.object({ kinds: z.array(FirmwareKind) }))
+		.query(async ({ ctx, input }) => ({
+			kinds: await onlyOnCopy(movesOf(ctx).deps, input),
+		})),
 
 	power: authedProcedure
 		.input(PowerInput)

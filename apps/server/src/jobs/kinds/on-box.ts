@@ -78,8 +78,20 @@ export function leftoverNotes(
 	};
 }
 
+/**
+ * A delete that is asked again after its answer was lost finds the machine gone: that is done. Use as the `.catch` of a delete of a
+ * machine that was just seen there.
+ */
+export function goneIsDone(error: unknown): void {
+	if (!(error instanceof NeoError && error.code === "NOT_FOUND")) throw error;
+}
+
 /** How long a job waits for a box that is away to come back before it gives up undoing, and how often it asks. */
 export interface AwayWait {
+	/**
+	 * How long the call is asked again, counted from the first UNAVAILABLE: the whole wait can be one call longer before it and one
+	 * after it (each call has its own limit).
+	 */
 	maxMs: number;
 	pollMs: number;
 	sleep: (ms: number) => Promise<void>;

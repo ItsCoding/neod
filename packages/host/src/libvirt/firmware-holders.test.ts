@@ -150,5 +150,15 @@ describe("firmwareHoldersOf", () => {
 			code: "UNAVAILABLE",
 			message: expect.stringMatching(/sick cannot be read just now/),
 		});
+		// the machine of the name is no answer: a restore over it leaves it out, and the unreadable one may own the file
+		await expect(
+			firmwareHoldersOf(
+				box({ web: { defs: busy }, sick: { defs: busy } }),
+				WHO,
+			),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+		expect(await firmwareHoldersOf(box({ web: { defs: busy } }), WHO)).toEqual([
+			"web",
+		]);
 	});
 });

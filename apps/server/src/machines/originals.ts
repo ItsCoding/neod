@@ -32,6 +32,8 @@ const Created = z.array(z.object({ pool: z.string(), volume: z.string() }));
 const NOTES_KEY = "box.move.notes";
 const Notes = z.array(
 	z.object({
+		/** `off`: the recovery did not start a machine that ran. `ran`: a move was closed because the copy had run. */
+		kind: z.enum(["off", "ran"]).default("off"),
 		uuid: z.string(),
 		name: z.string(),
 		/** The box the machine is defined on and stopped. */
@@ -39,8 +41,27 @@ const Notes = z.array(
 		text: z.string().max(400),
 	}),
 );
-/** "The machine is off after a move, and why": shown on Home until it runs again or is gone. */
+/**
+ * What Home says about a machine after a move. "Off, and why" is shown until it runs again or is gone; "it ran before the move was
+ * finished" as long as the original of that move is there.
+ */
 export type MoveNote = z.infer<typeof Notes>[number];
+
+// What the move itself saw, beside the row (in the settings table, so that no migration is needed): what it copied from the first box and
+// what the copy's disks looked like right after they were checked. Nothing is deleted on the strength of it alone; it tells a machine
+// that never had UEFI or TPM files from one that lost them.
+const FACTS_KEY = "box.move.firmware";
+export const FirmwareKind = z.enum(["tpm", "nvram"]);
+export type FirmwareKind = z.infer<typeof FirmwareKind>;
+const Facts = z.object({
+	/** SHA-256 by file of what was read on the first box for the stage (`{}`: it had none; null: not noted). */
+	original: FirmwareFingerprint.nullable().default(null),
+	/** The kinds the first box was found without: from then on only the very files that were copied count. */
+	lost: z.array(FirmwareKind).default([]),
+	/** Each disk of the copy (`pool/volume`) as it looked after it was read back (`volumeSeen`). */
+	disks: z.record(z.string(), z.string()).default({}),
+});
+export type MoveFacts = z.infer<typeof Facts>;
 
 export interface OriginalRow {
 	uuid: string;
@@ -159,6 +180,8 @@ export class OriginalStore {
 				"CONFLICT",
 				`${row.name} has an original that was kept from an earlier move`,
 			);
+		// a panel that died between the two writes of `remove` may have left the notes of an earlier move
+		this.dropFacts(row.uuid);
 		const full: OriginalRow = {
 			xml: "",
 			state: "copying",
@@ -260,6 +283,46 @@ export class OriginalStore {
 				.where(eq(machineOriginal.uuid, uuid))
 				.run(),
 		);
+		this.dropFacts(uuid);
+	}
+
+	/** What a move noted beside its row. */
+	private dropFacts(uuid: string): void {
+		const all = this.allFacts();
+		if (all[uuid]) {
+			delete all[uuid];
+			this.writeSetting(FACTS_KEY, all);
+		}
+		this.dropNote(uuid, "ran");
+	}
+
+	private allFacts(): Record<string, MoveFacts> {
+		const row = this.db
+			.select()
+			.from(setting)
+			.where(eq(setting.key, FACTS_KEY))
+			.get();
+		// entry by entry: one that cannot be read must not take the notes of every other machine with it
+		const entries = z.record(z.string(), z.unknown()).safeParse(row?.value);
+		return Object.fromEntries(
+			Object.entries(entries.success ? entries.data : {}).flatMap(
+				([uuid, value]) => {
+					const parsed = Facts.safeParse(value);
+					return parsed.success ? [[uuid, parsed.data]] : [];
+				},
+			),
+		);
+	}
+
+	/** What the move noted (see `Facts`); null for a move that noted nothing. */
+	facts(uuid: string): MoveFacts | null {
+		return this.allFacts()[uuid] ?? null;
+	}
+
+	setFacts(uuid: string, patch: Partial<MoveFacts>): void {
+		const all = this.allFacts();
+		all[uuid] = Facts.parse({ ...all[uuid], ...patch });
+		this.writeSetting(FACTS_KEY, all);
 	}
 
 	/**
@@ -298,27 +361,36 @@ export class OriginalStore {
 		return parsed.success ? parsed.data : [];
 	}
 
-	private writeNotes(notes: MoveNote[]): void {
+	private writeSetting(key: string, value: unknown): void {
 		const at = this.clock();
-		this.db
-			.insert(setting)
-			.values({ key: NOTES_KEY, value: notes, updatedAt: at })
-			.onConflictDoUpdate({
-				target: setting.key,
-				set: { value: notes, updatedAt: at },
-			})
-			.run();
+		this.durably(() =>
+			this.db
+				.insert(setting)
+				.values({ key, value, updatedAt: at })
+				.onConflictDoUpdate({
+					target: setting.key,
+					set: { value, updatedAt: at },
+				})
+				.run(),
+		);
 	}
 
-	addNote(note: MoveNote): void {
+	private writeNotes(notes: MoveNote[]): void {
+		this.writeSetting(NOTES_KEY, notes);
+	}
+
+	addNote(note: z.input<typeof Notes>[number]): void {
+		const added = { kind: "off" as const, ...note };
 		this.writeNotes([
-			...this.notes().filter((n) => n.uuid !== note.uuid),
-			note,
+			...this.notes().filter(
+				(n) => n.uuid !== added.uuid || n.kind !== added.kind,
+			),
+			added,
 		]);
 	}
 
-	dropNote(uuid: string): void {
-		const rest = this.notes().filter((n) => n.uuid !== uuid);
+	dropNote(uuid: string, kind: MoveNote["kind"] = "off"): void {
+		const rest = this.notes().filter((n) => n.uuid !== uuid || n.kind !== kind);
 		if (rest.length !== this.notes().length) this.writeNotes(rest);
 	}
 
