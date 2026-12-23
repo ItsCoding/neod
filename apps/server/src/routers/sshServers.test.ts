@@ -57,6 +57,7 @@ describe("what a saved server call can answer", () => {
 	test("every call declares its output, and no output has a field for a password or a private key", () => {
 		expect(procedures.map(([name]) => name).sort()).toEqual([
 			"add",
+			"chooseKey",
 			"get",
 			"installKey",
 			"list",

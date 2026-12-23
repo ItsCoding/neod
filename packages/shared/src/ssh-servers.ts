@@ -156,6 +156,13 @@ export const SshServerInstallKeyInput = z.strictObject({
 });
 export type SshServerInstallKeyInput = z.infer<typeof SshServerInstallKeyInput>;
 
+/** Another key for a server whose chosen key is gone. */
+export const SshServerKeyInput = z.strictObject({
+	id: SshServerId,
+	key: SshServerKeyChoice,
+});
+export type SshServerKeyInput = z.infer<typeof SshServerKeyInput>;
+
 /** Set or change the saved password. */
 export const SshServerPasswordInput = z.strictObject({
 	id: SshServerId,

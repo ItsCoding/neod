@@ -111,6 +111,14 @@ export class ServerKeys {
 		return infoOf(server.id, described.publicKey, described.fingerprint);
 	}
 
+	/** Whether the key of Security & keys that was chosen for the server has been deleted. */
+	gone(server: KeyedServer): boolean {
+		return (
+			server.keySource === "vault" &&
+			!keyOfId(this.#on(), server.vaultKeyId ?? "")
+		);
+	}
+
 	/** The private key, for the connection that is about to be made. Never returned by a procedure. */
 	privateOf(server: KeyedServer): string {
 		if (server.keySource === "vault") {

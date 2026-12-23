@@ -1,5 +1,6 @@
 import { PasswordRefusal, SshServerView } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
+import { generateKey } from "../vault/keys.js";
 import {
 	everything,
 	formsOf,
@@ -196,6 +197,47 @@ describe("add", () => {
 			error:
 				"The key chosen for web-02 is gone. Choose another in Servers › web-02 › Sign-in.",
 		});
+		const chosen = t.service.chooseKey(
+			{ id: view.id, key: { source: "own" } },
+			WHO,
+		);
+		expect(chosen.signIn).toMatchObject({
+			source: "own",
+			fingerprint: expect.stringMatching(/^SHA256:/),
+			// it is not on the server yet
+			installedAt: null,
+		});
+		expect(t.auditLines()).toContainEqual(
+			expect.stringMatching(/^ssh-server\.key-choose SHA256:/),
+		);
+		// only for a key that is gone
+		expect(() =>
+			t.service.chooseKey({ id: view.id, key: { source: "own" } }, WHO),
+		).toThrow("web-02 has its key.");
+	});
+
+	test("a key that is gone can be replaced by another of Security & keys; not on a server with a password", async () => {
+		const t = setup();
+		const view = await t.service.add(
+			t.addInput({
+				signIn: { kind: "key", key: { source: "vault", id: "work" } },
+			}),
+			WHO,
+		);
+		const choose = (id: string, name: string) =>
+			t.service.chooseKey({ id, key: { source: "vault", id: name } }, WHO);
+		expect(() => choose(view.id, "work")).toThrow("web-02 has its key.");
+		t.db.$client.prepare("delete from ssh_key").run();
+		generateKey(t.vault, WHO, { name: "spare" });
+		expect(() => choose(view.id, "nope")).toThrow();
+		expect(choose(view.id, "spare").signIn).toMatchObject({
+			source: "vault",
+			vaultKeyName: "spare",
+		});
+		const other = await t.withPassword({ name: "other" });
+		expect(() => choose(other.id, "spare")).toThrow(
+			"other signs in with a saved password.",
+		);
 	});
 
 	test("behind a jump host; a jump host has no jump of its own", async () => {
@@ -707,10 +749,7 @@ describe("installKey", () => {
 					release = resolve;
 				});
 			t.driver.calls.length = 0;
-			const first = t.service.installKey(
-				{ id: a.id, password: PASSWORD },
-				WHO,
-			);
+			const first = t.service.installKey({ id: a.id, password: PASSWORD }, WHO);
 			const second = [
 				t.service.installKey({ id: b.id, password: PASSWORD }, WHO),
 				t.service.remove({ id: b.id, removeKeyFromServer: true }, WHO),

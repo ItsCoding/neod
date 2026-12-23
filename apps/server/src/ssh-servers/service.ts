@@ -15,6 +15,7 @@ import {
 	NeoError,
 	type SshServerAddInput,
 	type SshServerInstallKeyInput,
+	type SshServerKeyInput,
 	type SshServerPasswordInput,
 	type SshServerProbeInput,
 	type SshServerProbeResult,
@@ -670,6 +671,44 @@ export class SshServerService {
 			this.#audit(who, "ssh-server.password-removed", saved.name, saved);
 			return this.#view(saved);
 		});
+	}
+
+	/**
+	 * Another key for a server whose chosen key of Security & keys was deleted. The new one is not on the server yet: install it
+	 * with the password, or add its line there.
+	 */
+	chooseKey(input: SshServerKeyInput, who: ServerActor): SshServerView {
+		const { store, keys } = this.#o;
+		const saved = store.transaction(() => {
+			const row = store.require(input.id);
+			if (row.signIn !== "key")
+				throw new NeoError(
+					"CONFLICT",
+					`${row.name} signs in with a saved password.`,
+				);
+			if (!keys.gone(row))
+				throw new NeoError("CONFLICT", `${row.name} has its key.`);
+			const vaultKeyId =
+				input.key.source === "vault" ? keys.vaultKeyId(input.key.id) : null;
+			if (vaultKeyId === null) keys.ensure(row.id);
+			return store.update(row.id, {
+				keySource: input.key.source,
+				vaultKeyId,
+				keyInstalledAt: null,
+				lastAt: null,
+				lastOk: null,
+				lastText: null,
+			});
+		});
+		this.#audit(
+			who,
+			"ssh-server.key-choose",
+			keys.publicOf(saved).fingerprint,
+			saved,
+		);
+		// what waited because no key was there is asked again
+		this.#o.sessions()?.closeTarget(saved.id);
+		return this.#view(saved);
 	}
 
 	/** Signs in and looks. A refusal is a result, not an error, and starts nothing. */

@@ -3,6 +3,7 @@ import {
 	SshServerAddInput,
 	SshServerIdInput,
 	SshServerInstallKeyInput,
+	SshServerKeyInput,
 	SshServerPasswordInput,
 	SshServerProbeInput,
 	SshServerProbeResult,
@@ -90,6 +91,10 @@ export const sshServersRouter = router({
 		.input(SshServerInstallKeyInput)
 		.output(SshServerView)
 		.mutation(({ ctx, input }) => serviceOf(ctx).installKey(input, who(ctx))),
+	chooseKey: critical
+		.input(SshServerKeyInput)
+		.output(SshServerView)
+		.mutation(({ ctx, input }) => serviceOf(ctx).chooseKey(input, who(ctx))),
 	useKeyInstead: critical
 		.input(SshServerIdInput)
 		.output(SshServerView)
