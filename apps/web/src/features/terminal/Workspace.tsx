@@ -8,6 +8,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import clsx from "clsx";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { colourMark } from "@/components/colour";
 import { Icon } from "@/components/icons";
 import { NavLink, useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
@@ -60,7 +61,7 @@ import { useSessionList, useTerminalSettings } from "./queries";
 import { useRenderer } from "./renderer";
 import { startHereHref } from "./SessionGroups";
 import { StatusBar } from "./StatusBar";
-import { serversKey, useServerColours, useServers } from "./servers/queries";
+import { serversKey, useServers, useTargetColours } from "./servers/queries";
 import {
 	KeptNote,
 	ServerCard,
@@ -675,7 +676,9 @@ export function Workspace({
 		(serverRemoved || serverView?.keep === "neod")
 			? (serverName.current ?? "the server")
 			: undefined;
-	const colourOf = useServerColours(sessions.data);
+	const colourOf = useTargetColours(sessions.data);
+	// the colour of the session on screen: the frame of its terminal, its status line and the phone's header
+	const colour = session ? colourOf(session.target) : undefined;
 	// The tag of how the target answers gives way to what is known for certain: what neod knows of a saved server's sign-in,
 	// and that this tab waits for another one.
 	const tagged =
@@ -1058,6 +1061,7 @@ export function Workspace({
 					session={tagged}
 					socket={socket}
 					name={name}
+					colour={colour}
 					sessionId={sessionId}
 					sessions={sessions.data}
 					device={device}
@@ -1082,6 +1086,13 @@ export function Workspace({
 					>
 						<div className="trm-xt" ref={hostRef} />
 					</div>
+					{colour ? (
+						<div
+							className="trm-frame"
+							{...colourMark(colour)}
+							aria-hidden="true"
+						/>
+					) : null}
 					{chatSeen.current && claude.present ? (
 						<div className="cv-stage" hidden={!chat}>
 							<ClaudeChatView
@@ -1124,6 +1135,7 @@ export function Workspace({
 					session={tagged}
 					device={device}
 					size={size}
+					colour={colour}
 				/>
 			) : // The chat view is read only: there is no key bar to type into it and no terminal size to show.
 			chat ? (
@@ -1131,6 +1143,13 @@ export function Workspace({
 			) : (
 				<>
 					<PhoneStatus
+						colour={colour}
+						target={
+							colour && session
+								? (server?.name ??
+									targets.data?.find((t) => t.id === session.target)?.label)
+								: undefined
+						}
 						unlisted={unlisted !== undefined}
 						session={tagged}
 						socket={socket}

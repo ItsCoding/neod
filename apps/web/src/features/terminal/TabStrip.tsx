@@ -78,6 +78,16 @@ export function StateDot({ kind }: { kind: DotKind }) {
 	);
 }
 
+/** In the dot's place while the target of a coloured tab does not answer. */
+export function SilentMark() {
+	return (
+		<span className="trm-silent" title="Not responding">
+			<Icon name="alert-triangle" size="xs" />
+			<span className="sr-only">Not responding</span>
+		</span>
+	);
+}
+
 /** A link of the strip: the page's own navigation when it is given one (the strip is in a title bar), else a plain `NavLink`. */
 function StripLink({
 	href,
@@ -554,7 +564,7 @@ export function TabStrip({
 	 * it (the classic view) they are ordinary links of the page.
 	 */
 	onNavigate?: (href: string) => void;
-	/** The colour the owner gave a saved server, by target id. */
+	/** The colour of a target's tabs, by target id. */
 	colourOf?: (target: string) => Color | undefined;
 	newHref?: string;
 	sessionsHref?: string;
@@ -691,8 +701,11 @@ export function TabStrip({
 					const name = title?.full ?? id;
 					const entries = entriesOf(session);
 					const colour = session ? colourOf?.(session.target) : undefined;
+					// a coloured tab whose target does not answer says so in the dot's place; its colour stays
+					const silent =
+						colour !== undefined && session?.answering?.state === "silent";
 					const icon = (
-						<span className="trm-tg-i" {...colourMark(colour)}>
+						<span className="trm-tg-i">
 							<Icon name={tabIcon(session)} />
 							{session?.kept ? (
 								<span
@@ -716,7 +729,8 @@ export function TabStrip({
 										drag.draggedId === id && "is-drag",
 										drag.draggedId === id && release && "is-lifted",
 									)}
-									style={drag.styleOf(id)}
+									{...colourMark(colour)}
+									style={{ ...colourMark(colour)?.style, ...drag.styleOf(id) }}
 								>
 									{renaming === id ? (
 										<div className="trm-tab-b">
@@ -766,7 +780,9 @@ export function TabStrip({
 										>
 											{icon}
 											<span className="trm-tab-n">{name}</span>
-											{session ? (
+											{silent ? (
+												<SilentMark />
+											) : session ? (
 												<StateDot kind={dotKind(session, device)} />
 											) : null}
 										</button>
@@ -916,6 +932,7 @@ export function TabStrip({
 					release={release}
 					name={dragged ? titleOf(dragged).full : drag.draggedId}
 					icon={tabIcon(dragged)}
+					colour={dragged ? colourOf?.(dragged.target) : undefined}
 					dockNumber={dockNumber}
 				/>
 			) : null}

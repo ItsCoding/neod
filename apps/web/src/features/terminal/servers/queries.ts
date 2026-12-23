@@ -1,10 +1,10 @@
-import { type Color, isServerTarget, type TerminalSession } from "@neo/shared";
+import type { Color, TerminalSession } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { useAccess } from "@/features/access/useAccess";
 import { useFeatures } from "@/lib/features";
 import { trpcClient } from "@/lib/trpc";
-import { targetsKey } from "../NewSessionDialog";
+import { targetsKey } from "../queries";
 
 export const serversKey = ["terminal", "servers"] as const;
 
@@ -54,20 +54,21 @@ export function useNow(intervalMs = 15_000) {
 	return now;
 }
 
-/** The colour of a saved server's tabs; the targets are read only when a session is on one. */
-export function useServerColours(
+/**
+ * The colour of a target's tab, by target id (`terminal.targets.list` says which have one); the targets are read only while there
+ * is a session.
+ */
+export function useTargetColours(
 	sessions: readonly TerminalSession[] | undefined,
 ): (target: string) => Color | undefined {
 	const targets = useQuery({
 		queryKey: targetsKey,
 		queryFn: () => trpcClient.terminal.targets.list.query(),
-		enabled: !!sessions?.some((s) => isServerTarget(s.target)),
+		enabled: !!sessions?.length,
 		staleTime: 15_000,
 	}).data;
 	return useCallback(
-		// the server sends a colour for other targets too; their tabs do not show one yet
-		(target: string) =>
-			targets?.find((t) => t.id === target && t.kind === "server")?.colour,
+		(target: string) => targets?.find((t) => t.id === target)?.colour,
 		[targets],
 	);
 }

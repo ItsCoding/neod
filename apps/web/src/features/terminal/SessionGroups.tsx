@@ -363,16 +363,18 @@ export function SessionGroups({
 								: group.state === "online"
 									? null
 									: OFFLINE_NOTE[group.state];
+				// the saved servers' list is the fresher one: it is read again every 15 s
+				const colour = server?.colour ?? group.colour;
 				return (
 					<section
 						key={group.id}
 						className="trm-grp"
 						aria-labelledby={headId}
-						{...colourMark(server?.colour)}
+						{...colourMark(colour)}
 					>
 						<header className="trm-grp-h">
+							{colour ? <i className="bx-dot" /> : null}
 							<Icon name={GROUP_ICON[group.kind]} />
-							{server ? <i className="bx-dot" /> : null}
 							<h2 id={headId}>{group.label}</h2>
 							<Badge kind="outline">{GROUP_KIND[group.kind]}</Badge>
 							{server ? (
