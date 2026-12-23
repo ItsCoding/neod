@@ -15,6 +15,7 @@ import {
 	type MoveEnv,
 	type MoveSide,
 	machineThere,
+	onlyOnTarget,
 	onSide,
 	shutDownClean,
 	tidyFirmware,
@@ -417,7 +418,8 @@ export async function settleMove(
  *                               move's own last steps follow (`finishMove`: they also stage again what a power cut took).
  *                               When the first box is gone for good and the commit is refused, the staged files stay (`keepStaged`):
  *                               nobody else has the original's state any more.
- *   only the original is there → its own files are the state, the staged ones are copies of them
+ *   only the original is there → its own files are the state, the staged ones are copies of them; when the first box no longer
+ *                               has them, the staged ones stay (`keepStaged`)
  *   no box has the machine     → never: they stay as files
  *
  * Any other failure is thrown: the row and the files stay and the owner is told what to do. The ways out are to settle again once the
@@ -453,8 +455,15 @@ async function letGo(
 						`the machine has written state of its own and ${env.from.label} is gone`,
 					);
 				else await tidyFirmware(env, row);
-			} else if (await machineThere(env, env.from, row))
-				await tidyFirmware(env, row);
+			} else if (await machineThere(env, env.from, row)) {
+				if ((await onlyOnTarget(env, row, { stagedOnly: true })).length > 0)
+					await keepStaged(
+						env,
+						row,
+						`${env.from.label} no longer has the original's own files`,
+					);
+				else await tidyFirmware(env, row);
+			}
 		} catch (error) {
 			const why = error instanceof Error ? error.message : "?";
 			env.log(

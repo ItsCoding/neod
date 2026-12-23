@@ -1,0 +1,179 @@
+import { afterEach, describe, expect, test } from "vitest";
+import { b64 } from "../backups/box-test-helper.js";
+import {
+	type MoveRig,
+	MV,
+	moveRig,
+	NVRAM,
+	restartedRecovery,
+	TPM,
+} from "./move-rig.js";
+
+// The UEFI and TPM files of a machine are never deleted when they are the last copy (follow-up of PR #29). The first box keeps the
+// original's files and the move only ever copies them. When that box has lost them, what is on the target (staged or in place) is all
+// there is: taking the move back and going back delete nothing then.
+
+let m: MoveRig;
+afterEach(async () => {
+	await m?.dispose();
+});
+
+const DISK = `${MV}-disk0.qcow2`;
+const WHOLE = { nvram: NVRAM, tpm: TPM };
+const FRESH = {
+	nvram: NVRAM,
+	tpm: [{ name: "tpm2-00.permall", data: b64("TPM-MADE-BY-A-LATER-START") }],
+};
+const LOST = [
+	["TPM state", { nvram: NVRAM, tpm: null }],
+	["UEFI variables", { nvram: null, tpm: TPM }],
+] as const;
+
+const rowOf = () => {
+	const row = m.rig.machines.originals.get(m.uuid);
+	if (!row) throw new Error("the move has no row");
+	return row;
+};
+const names = async (vm: MoveRig["src"]) =>
+	(await vm.volumes("neo-vms")).map((v) => v.name);
+const until = async (done: () => boolean) => {
+	for (let i = 0; i < 600 && !done(); i++)
+		await new Promise((r) => setTimeout(r, 10));
+	expect(done()).toBe(true);
+};
+
+/** The panel dies before the commit touched anything: the copy is defined, the files are staged on the target. */
+async function cutBeforeCommit(
+	opts: Parameters<typeof moveRig>[0] = {},
+): Promise<void> {
+	m = await moveRig(opts);
+	m.dstHelper.hang.push({ step: "commit" });
+	await m.move();
+	await until(() => m.dstHelper.steps.includes(`commit:${m.uuid}`));
+	expect(await m.dst.get(MV)).not.toBeNull();
+	expect(rowOf().state).toBe("moving");
+}
+const undoing = () =>
+	m.rig.machines.originals.update(m.uuid, { state: "undoing" });
+const recover = () => restartedRecovery(m).recover(rowOf());
+
+/** Nothing of the copy or of the staged files was deleted and the move is still open. */
+async function nothingDeleted(): Promise<void> {
+	expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+	expect(await m.dst.get(MV)).toMatchObject({ id: m.uuid });
+	expect(await names(m.dst)).toContain(DISK);
+	expect(await names(m.src)).toContain(DISK);
+	expect(await m.src.get(MV)).toBeNull();
+	expect(rowOf().state).toBe("undoing");
+}
+
+async function undone(): Promise<void> {
+	expect(await m.src.get(MV)).toMatchObject({ id: m.uuid });
+	expect(await m.dst.get(MV)).toBeNull();
+	expect(await names(m.dst)).toEqual([]);
+	expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
+}
+
+describe("taking a move back", () => {
+	test.each(LOST)(
+		"the first box lost the %s and the copy has the only one staged: nothing is deleted, and it says so",
+		async (what, left) => {
+			await cutBeforeCommit();
+			undoing();
+			m.srcHelper.state.set(m.uuid, left);
+			await expect(recover()).rejects.toThrow(
+				new RegExp(`no longer has the ${what} of ${MV}.*Settle`),
+			);
+			await nothingDeleted();
+			// it is tried again, and refused again
+			await expect(recover()).rejects.toThrow(/no longer has/);
+			await nothingDeleted();
+			// the files are back on the first box: the move is taken back
+			m.srcHelper.state.set(m.uuid, WHOLE);
+			await recover();
+			await undone();
+		},
+	);
+
+	test("the files are in place on the target and settled, the row still open: the copy is not deleted with them", async () => {
+		await cutBeforeCommit();
+		undoing();
+		const signal = new AbortController().signal;
+		for (const step of ["commit", "settle"] as const)
+			await m.dstHelper.helper.call(
+				"vm.firmware.write",
+				{
+					name: MV,
+					uuid: m.uuid,
+					step,
+					...(step === "commit" ? { keep: true } : {}),
+				},
+				{ signal },
+			);
+		m.srcHelper.state.set(m.uuid, { nvram: NVRAM, tpm: null });
+		await expect(recover()).rejects.toThrow(/no longer has the TPM state/);
+		expect(await m.dst.get(MV)).not.toBeNull();
+		expect(m.dstHelper.state.get(m.uuid)).toEqual(WHOLE);
+		expect(rowOf().state).toBe("undoing");
+	});
+
+	test("the copy was never defined: the original is put back switched off, the staged files stay, and a later start does not unlock them", async () => {
+		await cutBeforeCommit();
+		await m.dst.retire(MV);
+		await m.rig.machines.refresh();
+		m.rig.db.$client.prepare("update machine_original set autostart = 1").run();
+		m.srcHelper.state.set(m.uuid, { nvram: NVRAM, tpm: null });
+		await expect(recover()).rejects.toThrow(/no longer has the TPM state/);
+		// on one box, never on none
+		expect(await m.src.get(MV)).toMatchObject({
+			id: m.uuid,
+			state: "stopped",
+			autostart: false,
+		});
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+		expect(await names(m.dst)).toContain(DISK);
+		expect(m.rig.machines.originals.get(m.uuid)).not.toBeNull();
+		// somebody starts it: it gets new, empty TPM files, which do not replace the ones that were copied
+		m.srcHelper.state.set(m.uuid, FRESH);
+		await expect(recover()).rejects.toThrow(/no longer has the TPM state/);
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+		expect(await names(m.dst)).toContain(DISK);
+		// the very files are back: the move is taken back
+		m.srcHelper.state.set(m.uuid, WHOLE);
+		await recover();
+		await undone();
+	});
+
+	test("a machine moved before its first boot has no files anywhere and is taken back", async () => {
+		await cutBeforeCommit({ noFirmware: true });
+		undoing();
+		await recover();
+		await undone();
+	});
+
+	test("a machine moved before its first boot whose copy was started from outside is taken back too: the original never had files", async () => {
+		await cutBeforeCommit({ noFirmware: true });
+		undoing();
+		m.dstHelper.state.set(m.uuid, FRESH, MV);
+		await recover();
+		await undone();
+	});
+
+	test("the job's own undo does not start an original that lost its TPM state, and keeps the staged copy", async () => {
+		m = await moveRig({ running: true });
+		m.dstHelper.before.stage = () => {
+			m.srcHelper.state.set(m.uuid, { nvram: NVRAM, tpm: null });
+		};
+		m.dst.flushPool = async () => {
+			throw new Error("the disk of box 2 is failing");
+		};
+		const { jobId } = await m.move();
+		await m.rig.jobs.ended(jobId);
+		const view = m.rig.jobs.get(jobId);
+		expect(view?.state).toBe("failed");
+		expect(view?.message).toMatch(/no longer has the TPM state/);
+		expect(await m.src.get(MV)).toMatchObject({ state: "stopped" });
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+		expect(m.rig.machines.originals.get(m.uuid)).not.toBeNull();
+	});
+});

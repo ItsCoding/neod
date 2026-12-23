@@ -45,6 +45,7 @@ import {
 	type VmResticJobDeps,
 	vmTag,
 } from "../../backups/vm-restic.js";
+import { isStagedNvram } from "../../helper/firmware.js";
 import { defineJob, type JobContext } from "../service.js";
 import {
 	type AwayWait,
@@ -453,9 +454,13 @@ export function createVmBackupJob(
 					}
 					tpm = { files };
 				}
-				if (firmware && firmware.skipped.length > 0)
+				// (staged UEFI variables of a move are named there too; they are not of the TPM folder)
+				const tpmSkipped = (firmware?.skipped ?? []).filter(
+					(entry) => !isStagedNvram(entry, p.uuid),
+				);
+				if (tpmSkipped.length > 0)
 					ctx.log(
-						`not copied from the TPM directory: ${firmware.skipped.join(", ")}`,
+						`not copied from the TPM directory: ${tpmSkipped.join(", ")}`,
 					);
 				ctx.step(2, "done");
 

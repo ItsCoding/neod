@@ -42,6 +42,20 @@ const Notes = z.array(
 /** "The machine is off after a move, and why": shown on Home until it runs again or is gone. */
 export type MoveNote = z.infer<typeof Notes>[number];
 
+// What the move itself saw, beside the row (in the settings table, so that no migration is needed): what it copied from the first box. Nothing is deleted on the strength of it alone; it tells a machine
+// that never had UEFI or TPM files from one that lost them.
+const FACTS_KEY = "box.move.firmware";
+export const FirmwareKind = z.enum(["tpm", "nvram"]);
+export type FirmwareKind = z.infer<typeof FirmwareKind>;
+const Facts = z.object({
+	/** SHA-256 by file of what was read on the first box for the stage (`{}`: it had none; null: not noted). */
+	original: FirmwareFingerprint.nullable().default(null),
+	/** The kinds the first box was found without: from then on only the very files that were copied count. */
+	lost: z.array(FirmwareKind).default([]),
+});
+export type MoveFacts = z.infer<typeof Facts>;
+const AllFacts = z.record(z.string(), Facts);
+
 export interface OriginalRow {
 	uuid: string;
 	name: string;
@@ -260,6 +274,32 @@ export class OriginalStore {
 				.where(eq(machineOriginal.uuid, uuid))
 				.run(),
 		);
+		const all = this.allFacts();
+		if (all[uuid]) {
+			delete all[uuid];
+			this.writeSetting(FACTS_KEY, all);
+		}
+	}
+
+	private allFacts(): Record<string, MoveFacts> {
+		const row = this.db
+			.select()
+			.from(setting)
+			.where(eq(setting.key, FACTS_KEY))
+			.get();
+		const parsed = AllFacts.safeParse(row?.value);
+		return parsed.success ? parsed.data : {};
+	}
+
+	/** What the move noted (see `Facts`); null for a move that noted nothing. */
+	facts(uuid: string): MoveFacts | null {
+		return this.allFacts()[uuid] ?? null;
+	}
+
+	setFacts(uuid: string, patch: Partial<MoveFacts>): void {
+		const all = this.allFacts();
+		all[uuid] = Facts.parse({ ...all[uuid], ...patch });
+		this.writeSetting(FACTS_KEY, all);
 	}
 
 	/**
@@ -298,16 +338,22 @@ export class OriginalStore {
 		return parsed.success ? parsed.data : [];
 	}
 
-	private writeNotes(notes: MoveNote[]): void {
+	private writeSetting(key: string, value: unknown): void {
 		const at = this.clock();
-		this.db
-			.insert(setting)
-			.values({ key: NOTES_KEY, value: notes, updatedAt: at })
-			.onConflictDoUpdate({
-				target: setting.key,
-				set: { value: notes, updatedAt: at },
-			})
-			.run();
+		this.durably(() =>
+			this.db
+				.insert(setting)
+				.values({ key, value, updatedAt: at })
+				.onConflictDoUpdate({
+					target: setting.key,
+					set: { value, updatedAt: at },
+				})
+				.run(),
+		);
+	}
+
+	private writeNotes(notes: MoveNote[]): void {
+		this.writeSetting(NOTES_KEY, notes);
 	}
 
 	addNote(note: MoveNote): void {

@@ -17,6 +17,7 @@ import {
 	finishMove,
 	flushBoth,
 	goBack,
+	LastCopyError,
 	type MoveEnv,
 	type MoveSide,
 	machineThere,
@@ -31,6 +32,7 @@ import {
 } from "../../machines/move-ops.js";
 import { writeSparse } from "../../machines/move-sparse.js";
 import type { OriginalRow, OriginalStore } from "../../machines/originals.js";
+import { fingerprintOf } from "../firmware-pending.js";
 import { volumePicture } from "../leftovers.js";
 import { defineJob, type JobContext } from "../service.js";
 import {
@@ -567,6 +569,8 @@ async function moveMachine(
 		// On disk before the stage: whoever finishes or undoes this move, also after a restart, knows what was there before it.
 		row = { ...row, firmwareBefore: await targetFirmware(env, forFirmware) };
 		deps.originals.update(p.uuid, { firmwareBefore: row.firmwareBefore });
+		// What is copied: whoever takes the move back tells a machine that never had files from one that lost them.
+		deps.originals.setFacts(p.uuid, { original: fingerprintOf(firmware) });
 		await stageFirmware(env, to, p.name, p.uuid, firmware);
 		step("UEFI and TPM state", "done");
 		ctx.signal.throwIfAborted();
@@ -649,18 +653,22 @@ async function moveMachine(
 		const early = !retireStarted;
 		if (early && row.startAfter) await startOriginalNow(env, row);
 		let undoFailed: string | null = null;
+		let refused = false;
 		await undoMove(env, row, { start: !early }).catch((undoError) => {
 			undoFailed = undoError instanceof Error ? undoError.message : "?";
+			refused = undoError instanceof LastCopyError;
 			ctx.log(
 				`The move could not be taken back yet: ${undoFailed}. It is finished when the boxes are back (the original is kept)`,
 			);
 		});
 		if (undoFailed !== null && error instanceof NeoError) {
-			const note = early
-				? `${p.name} was never taken out of ${from.label}; what the move made on ${to.label} is cleaned up when it answers`
-				: row.startAfter
-					? `${p.name} stays off: neod could not tell whether it can run on ${from.label} (${undoFailed}), and does not start it on a guess. The original is kept`
-					: `The move is not taken back yet (${undoFailed}); the original is kept`;
+			const note = refused
+				? undoFailed
+				: early
+					? `${p.name} was never taken out of ${from.label}; what the move made on ${to.label} is cleaned up when it answers`
+					: row.startAfter
+						? `${p.name} stays off: neod could not tell whether it can run on ${from.label} (${undoFailed}), and does not start it on a guess. The original is kept`
+						: `The move is not taken back yet (${undoFailed}); the original is kept`;
 			throw new NeoError(error.code, `${error.message}. ${note}`.slice(0, 500));
 		}
 		throw error;
