@@ -1,0 +1,84 @@
+import { setImmediate as breathe } from "node:timers/promises";
+import {
+	isSecretFile,
+	MEMORY_FILE_MAX,
+	MEMORY_FOLDER_MAX,
+	MEMORY_NAME_MAX,
+	MEMORY_TEXT_MAX,
+	MEMORY_TITLE_MAX,
+	type MemoryRow,
+	namesSecretFile,
+	removeSecrets,
+} from "@neo/shared";
+
+// The second pass over everything a computer sends (the first ran there). Only what comes out of here is stored; what went
+// in is not kept and not logged.
+
+const SECRET_FILE = "[secret removed: secret file]";
+/** After this much text, others get a turn: cleaning 2 MB takes about a second. */
+const BREATH = 128 * 1024;
+const LANE_MAX = 100;
+
+/** At most `max` characters, never half of one. */
+function clip(text: string, max: number): string {
+	if (text.length <= max) return text;
+	const last = text.charCodeAt(max - 1);
+	return text.slice(0, last >= 0xd800 && last <= 0xdbff ? max - 1 : max);
+}
+
+const clean = (text: string, max: number) =>
+	clip(removeSecrets(text).text, max);
+
+export const cleanTitle = (title: string) => clean(title, MEMORY_TITLE_MAX);
+export const cleanName = (name: string) => clean(name, MEMORY_NAME_MAX);
+export const cleanFolder = (folder: string) => clean(folder, MEMORY_FOLDER_MAX);
+
+function cleanRow(row: MemoryRow, now: number): MemoryRow {
+	const { uuid, at, kind, file, lane } = row;
+	let { text, output } = row;
+	const secretFile = file !== undefined && isSecretFile(file);
+	// a read is a name and a target, never a content
+	if (kind === "read") text = secretFile ? "" : clip(text, MEMORY_FILE_MAX);
+	if (kind === "change" && secretFile) {
+		text = SECRET_FILE;
+		output = undefined;
+	}
+	if (kind === "command" && (secretFile || namesSecretFile(text)))
+		output = undefined;
+	const cleaned = removeSecrets(text).text;
+	const cleanedOutput =
+		output === undefined ? undefined : removeSecrets(output).text;
+	const cut =
+		row.cut === true ||
+		cleaned.length > MEMORY_TEXT_MAX ||
+		(cleanedOutput?.length ?? 0) > MEMORY_TEXT_MAX;
+	return {
+		uuid,
+		at: Math.min(at, now),
+		kind,
+		text: clip(cleaned, MEMORY_TEXT_MAX),
+		...(cleanedOutput === undefined
+			? {}
+			: { output: clip(cleanedOutput, MEMORY_TEXT_MAX) }),
+		...(file === undefined ? {} : { file: clean(file, MEMORY_FILE_MAX) }),
+		...(cut ? { cut: true as const } : {}),
+		...(lane === undefined ? {} : { lane: clean(lane, LANE_MAX) }),
+	};
+}
+
+export async function cleanRows(
+	rows: MemoryRow[],
+	now: number,
+): Promise<MemoryRow[]> {
+	const cleaned: MemoryRow[] = [];
+	let since = 0;
+	for (const row of rows) {
+		cleaned.push(cleanRow(row, now));
+		since += row.text.length + (row.output?.length ?? 0);
+		if (since >= BREATH) {
+			since = 0;
+			await breathe();
+		}
+	}
+	return cleaned;
+}

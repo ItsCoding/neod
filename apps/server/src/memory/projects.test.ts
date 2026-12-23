@@ -1,0 +1,319 @@
+import { randomUUID } from "node:crypto";
+import type { AnswerRequest } from "@neo/shared";
+import { eq } from "drizzle-orm";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import {
+	memoryAnswer,
+	memoryDevice,
+	memoryProject,
+	memorySession,
+} from "../db/schema.js";
+import { createProjects, MAX_FOLDERS, TooManyFolders } from "./projects.js";
+import { makeStorage, type StorageHarness } from "./test-support.js";
+
+let h: StorageHarness;
+let projects: ReturnType<typeof createProjects>;
+beforeEach(async () => {
+	h = await makeStorage();
+	projects = createProjects({ db: h.db, clock: h.clock });
+	for (const id of ["a", "b"])
+		h.db
+			.insert(memoryDevice)
+			.values({
+				id,
+				name: id,
+				platform: "linux",
+				tokenId: `tok-${id}`,
+				createdAt: h.now.value,
+			})
+			.run();
+});
+afterEach(async () => {
+	await h.cleanup();
+});
+
+const REPO = "https://example.com/demo/app.git";
+
+/** A folder a computer asked about; returns its random id. */
+function folder(device: string, name = "app"): string {
+	const localId = randomUUID();
+	projects.hello(device, [{ localId, name }]);
+	return localId;
+}
+const say = (
+	device: string,
+	localId: string,
+	answer: AnswerRequest["answer"],
+	extra: Partial<AnswerRequest> = {},
+) => projects.answer(device, { v: 1, localId, name: "app", answer, ...extra });
+const entry = (device: string, localId: string) =>
+	h.db
+		.select()
+		.from(memoryAnswer)
+		.where(eq(memoryAnswer.localId, localId))
+		.all()
+		.find((row) => row.deviceId === device) as typeof memoryAnswer.$inferSelect;
+const project = (device: string, localId: string) =>
+	h.db
+		.select()
+		.from(memoryProject)
+		.where(eq(memoryProject.id, entry(device, localId).projectId))
+		.get() as typeof memoryProject.$inferSelect;
+const count = () => h.db.select().from(memoryProject).all().length;
+/** A stored session of that computer in the folder's project. */
+const sent = (device: string, localId: string) =>
+	h.db
+		.insert(memorySession)
+		.values({
+			id: randomUUID(),
+			projectId: entry(device, localId).projectId,
+			deviceId: device,
+			externalId: randomUUID(),
+			startedAt: 1,
+			lastAt: 1,
+			rows: 1,
+		})
+		.run();
+
+describe("asking", () => {
+	test("an unknown folder is a waiting project with its name and nothing else", () => {
+		const localId = randomUUID();
+		const asked = [{ localId, name: "app" }];
+		expect(projects.hello("a", asked)).toEqual([
+			{ localId, answer: null, older: null, revision: 0 },
+		]);
+		projects.hello("a", asked);
+		expect(count()).toBe(1);
+		expect(project("a", localId)).toMatchObject({
+			name: "app",
+			repositoryKey: null,
+			blocked: false,
+		});
+		expect(entry("a", localId)).toMatchObject({ answer: null, folder: null });
+	});
+
+	test("two computers with the same id and name stay apart and see nothing of each other", () => {
+		const localId = randomUUID();
+		projects.hello("a", [{ localId, name: "app" }]);
+		say("a", localId, "yes");
+		expect(projects.hello("b", [{ localId, name: "app" }])).toEqual([
+			{ localId, answer: null, older: null, revision: 0 },
+		]);
+		expect(count()).toBe(2);
+	});
+
+	test("a computer cannot make folders without end", () => {
+		const many = Array.from({ length: MAX_FOLDERS }, () => ({
+			localId: randomUUID(),
+			name: "x",
+		}));
+		projects.hello("a", many);
+		expect(() =>
+			projects.hello("a", [{ localId: randomUUID(), name: "x" }]),
+		).toThrow(TooManyFolders);
+		expect(projects.hello("a", many.slice(0, 1))).toHaveLength(1);
+		expect(count()).toBe(MAX_FOLDERS);
+	});
+});
+
+describe("answering", () => {
+	test("stores the answer, what came with it, and raises the revision only on a change", () => {
+		const localId = folder("a");
+		const reply = say("a", localId, "yes", {
+			older: true,
+			repository: REPO,
+			folder: "~/code/app",
+		});
+		expect(reply).toEqual({ localId, answer: "yes", older: true, revision: 1 });
+		expect(say("a", localId, "yes").revision).toBe(1);
+		expect(entry("a", localId)).toMatchObject({
+			folder: "~/code/app",
+			older: true,
+			decidedIn: "device",
+			decidedAt: h.now.value,
+		});
+		expect(project("a", localId).repositoryKey).toBe("example.com/demo/app");
+		expect(say("a", localId, "no")).toEqual({
+			localId,
+			answer: "no",
+			older: true,
+			revision: 2,
+		});
+		expect(entry("a", localId).folder).toBeNull();
+		// an answer for a folder never asked about is taken too
+		const fresh = randomUUID();
+		expect(say("a", fresh, "later").answer).toBe("later");
+	});
+
+	test("rows are allowed with a Yes only", () => {
+		const localId = folder("a");
+		expect(projects.gate("a", localId)).toEqual({
+			allowed: false,
+			answer: null,
+		});
+		for (const answer of ["later", "facts", "no"] as const) {
+			say("a", localId, answer);
+			expect(projects.gate("a", localId)).toEqual({ allowed: false, answer });
+		}
+		say("a", localId, "yes");
+		expect(projects.gate("a", localId)).toEqual({
+			allowed: true,
+			projectId: entry("a", localId).projectId,
+		});
+		// one computer's Yes is not another's
+		expect(projects.gate("b", localId)).toEqual({
+			allowed: false,
+			answer: null,
+		});
+	});
+
+	test("an answer counts for the computer and the project, so for both of its clones", () => {
+		const one = folder("a");
+		say("a", one, "yes", { repository: REPO });
+		const two = folder("a");
+		say("a", two, "yes", { repository: "example.com:demo/app.git" });
+		expect(entry("a", two).projectId).toBe(entry("a", one).projectId);
+		say("a", two, "no");
+		expect(projects.gate("a", one)).toEqual({ allowed: false, answer: "no" });
+	});
+
+	test("Yes to No or Only facts asks keep or delete, when something of this computer is stored", () => {
+		for (const answer of ["no", "facts"] as const) {
+			const localId = folder("a");
+			say("a", localId, "yes");
+			sent("a", localId);
+			say("a", localId, answer);
+			expect(entry("a", localId).keepPending).toBe(true);
+			say("a", localId, "yes");
+			expect(entry("a", localId).keepPending).toBe(false);
+		}
+		const empty = folder("a");
+		say("a", empty, "yes");
+		say("a", empty, "no");
+		expect(entry("a", empty).keepPending).toBe(false);
+		expect(h.db.select().from(memorySession).all()).toHaveLength(2);
+	});
+});
+
+describe("one repository, two computers", () => {
+	test("they become one project when the second Yes arrives, not before", () => {
+		const a = folder("a");
+		const b = folder("b");
+		say("a", a, "yes", { repository: REPO });
+		expect(count()).toBe(2);
+		say("b", b, "later");
+		expect(count()).toBe(2);
+		const reply = say("b", b, "yes", {
+			repository: "ssh://example.com/demo/app",
+		});
+		expect(reply.answer).toBe("yes");
+		expect(count()).toBe(1);
+		expect(entry("b", b).projectId).toBe(entry("a", a).projectId);
+		expect(projects.gate("b", b)).toEqual({
+			allowed: true,
+			projectId: entry("a", a).projectId,
+		});
+	});
+
+	test("a project with a No is not joined", () => {
+		const a = folder("a");
+		say("a", a, "yes", { repository: REPO });
+		sent("a", a);
+		say("a", a, "no");
+		const b = folder("b");
+		say("b", b, "yes", { repository: REPO });
+		expect(entry("b", b).projectId).not.toBe(entry("a", a).projectId);
+		expect(project("b", b).repositoryKey).toBeNull();
+		expect(projects.visible("b")).toEqual([entry("b", b).projectId]);
+	});
+
+	test("a project blocked in the app stops the new computer too", () => {
+		const a = folder("a");
+		say("a", a, "yes", { repository: REPO });
+		projects.block(entry("a", a).projectId, true);
+		const b = folder("b");
+		expect(say("b", b, "yes", { repository: REPO }).answer).toBe("no");
+		expect(projects.gate("b", b)).toEqual({ allowed: false, answer: "no" });
+		expect(entry("b", b).projectId).toBe(entry("a", a).projectId);
+	});
+
+	test("a block also reaches a computer that answers Only facts", () => {
+		const a = folder("a");
+		say("a", a, "yes", { repository: REPO });
+		projects.block(entry("a", a).projectId, true);
+		const b = folder("b");
+		expect(say("b", b, "facts", { repository: REPO }).answer).toBe("no");
+		expect(entry("b", b).projectId).toBe(entry("a", a).projectId);
+	});
+
+	test("content is never moved: a folder that has sessions, or is blocked, stays its own project", () => {
+		const a = folder("a");
+		say("a", a, "yes", { repository: REPO });
+		const stored = folder("b");
+		say("b", stored, "yes");
+		sent("b", stored);
+		say("b", stored, "yes", { repository: REPO });
+		expect(entry("b", stored).projectId).not.toBe(entry("a", a).projectId);
+		const blocked = folder("b");
+		projects.block(entry("b", blocked).projectId, true);
+		expect(say("b", blocked, "yes", { repository: REPO }).answer).toBe("no");
+		expect(entry("b", blocked).projectId).not.toBe(entry("a", a).projectId);
+	});
+});
+
+describe("in the Memory app", () => {
+	test("an answer set there reaches the computer through its hello", () => {
+		const localId = folder("a");
+		const id = entry("a", localId).projectId;
+		projects.setAnswer(id, "a", "yes", true);
+		expect(projects.hello("a", [{ localId, name: "app" }])).toEqual([
+			{ localId, answer: "yes", older: true, revision: 1 },
+		]);
+		expect(entry("a", localId).decidedIn).toBe("app");
+		expect(() => projects.setAnswer(id, "b", "yes")).toThrow();
+	});
+
+	test("No on all computers stops every one of them until it is taken back", () => {
+		const a = folder("a");
+		const b = folder("b");
+		say("a", a, "yes", { repository: REPO });
+		say("b", b, "yes", { repository: REPO });
+		const id = entry("a", a).projectId;
+		sent("a", a);
+		const before = entry("b", b).revision;
+		projects.block(id, true);
+		for (const [device, localId] of [
+			["a", a],
+			["b", b],
+		] as const) {
+			expect(projects.gate(device, localId)).toEqual({
+				allowed: false,
+				answer: "no",
+			});
+			expect(say(device, localId, "yes").answer).toBe("no");
+		}
+		expect(entry("b", b).revision).toBeGreaterThan(before);
+		expect(entry("a", a).keepPending).toBe(true);
+		expect(entry("b", b).keepPending).toBe(false);
+		projects.keep(id, "a");
+		expect(entry("a", a).keepPending).toBe(false);
+		projects.block(id, false);
+		expect(projects.gate("b", b)).toEqual({ allowed: true, projectId: id });
+	});
+
+	test("a computer sees the projects it sends, and those allowed to it besides", () => {
+		const a = folder("a");
+		const b = folder("b");
+		say("a", a, "yes");
+		say("b", b, "yes");
+		const mine = entry("a", a).projectId;
+		const theirs = entry("b", b).projectId;
+		expect(projects.visible("a")).toEqual([mine]);
+		projects.grant("a", theirs, true);
+		projects.grant("a", theirs, true);
+		expect(projects.visible("a").sort()).toEqual([mine, theirs].sort());
+		projects.grant("a", theirs, false);
+		say("a", a, "no");
+		expect(projects.visible("a")).toEqual([]);
+	});
+});

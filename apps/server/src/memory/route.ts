@@ -1,0 +1,441 @@
+import { randomUUID } from "node:crypto";
+import type { IncomingMessage } from "node:http";
+import {
+	AnswerRequest,
+	ConnectRequest,
+	HelloRequest,
+	MEMORY_BODY_MAX,
+	type RowsReply,
+	RowsRequest,
+	removeSecrets,
+} from "@neo/shared";
+import { and, eq } from "drizzle-orm";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import type { ApiTokenRow, TokenService } from "../api-tokens/service.js";
+import { writeAudit } from "../auth/audit.js";
+import { RateLimiter } from "../auth/ratelimit.js";
+import type { Db } from "../db/open.js";
+import { memorySession } from "../db/schema.js";
+import { ingressOf } from "../ingress/mark.js";
+import { isLoopback, unmapAddress } from "../terminal/transport.js";
+import { cleanFolder, cleanName, cleanRows, cleanTitle } from "./clean.js";
+import type { DeviceRow, Devices } from "./devices.js";
+import { MemoryLater, MemoryStopped } from "./errors.js";
+import { type Projects, TooManyFolders } from "./projects.js";
+import type { RawSession, RawStore } from "./raw-store.js";
+
+// The device protocol: `POST /api/memory/device/{connect,hello,answer,rows}`. Like `/mcp` it is served on the panel's own
+// app only, never on the tunnel ingress app, and only when Caddy on loopback says the request came in on the internal
+// listener. A reply is the protocol's own shape or `{ error: <short code> }` (with `retryAfter` seconds for `later`): never
+// a word of a conversation, a path of this server or a name of a project. Nothing of a body is ever logged.
+
+export const MEMORY_DEVICE_PATH = "/api/memory/device";
+const NAMES = ["connect", "hello", "answer", "rows"] as const;
+type Name = (typeof NAMES)[number];
+
+export const isMemoryDevicePath = (url: string): boolean => {
+	const path = url.split("?")[0];
+	return NAMES.some((name) => path === `${MEMORY_DEVICE_PATH}/${name}`);
+};
+
+const METHODS = [
+	"GET",
+	"HEAD",
+	"POST",
+	"PUT",
+	"PATCH",
+	"DELETE",
+	"OPTIONS",
+] as const;
+
+/** How much may arrive in one window. A computer back after days is told to wait, and sends on. */
+export interface MemoryLimits {
+	windowMs: number;
+	deviceRequests: number;
+	deviceBytes: number;
+	addressRequests: number;
+}
+
+const LIMITS: MemoryLimits = {
+	windowMs: 60_000,
+	deviceRequests: 300,
+	deviceBytes: 64 * 1024 * 1024,
+	addressRequests: 600,
+};
+
+/** Wrong codes from all addresses together, so many addresses do not help to guess one. */
+const CODES_IN_ALL = 30;
+/** The pause the failure counters impose (their window). */
+const PAUSE_S = 900;
+
+/** Counts requests and bytes per key in fixed windows; `take` answers 0, or the seconds to wait (and counts nothing). */
+function createBudget(windowMs: number) {
+	const used = new Map<
+		string,
+		{ since: number; requests: number; bytes: number }
+	>();
+	return (
+		key: string,
+		bytes: number,
+		now: number,
+		maxRequests: number,
+		maxBytes = Number.POSITIVE_INFINITY,
+	): number => {
+		for (const [other, entry] of used)
+			if (now - entry.since >= windowMs) used.delete(other);
+		const entry = used.get(key) ?? { since: now, requests: 0, bytes: 0 };
+		if (entry.requests >= maxRequests || entry.bytes + bytes > maxBytes)
+			return Math.max(1, Math.ceil((entry.since + windowMs - now) / 1000));
+		entry.requests++;
+		entry.bytes += bytes;
+		used.set(key, entry);
+		return 0;
+	};
+}
+
+export interface MemoryRouteDeps {
+	db: Db;
+	clock: () => number;
+	tokens: TokenService;
+	devices: Devices;
+	projects: Projects;
+	raw: RawStore;
+	limits?: Partial<MemoryLimits>;
+	/** Rows of this session were stored (the search index listens). */
+	stored(session: RawSession): void;
+	/** Whether a browser's `Origin` is one of the panel's own. A request without one is not a browser's. */
+	originAllowed(origin: string | undefined): boolean;
+	peerAddress?: (request: IncomingMessage) => string | undefined;
+	/** The client's address as the panel judges it (Caddy's forwarding header from a loopback peer). */
+	clientIp(request: FastifyRequest, peer: string): string;
+	log?: (message: string, detail?: Record<string, unknown>) => void;
+}
+
+const bearerOf = (
+	header: string | string[] | undefined,
+): string | undefined => {
+	if (typeof header !== "string") return undefined;
+	return /^Bearer ([^\s]+)$/i.exec(header.trim())?.[1];
+};
+
+function refuse(
+	reply: FastifyReply,
+	status: number,
+	error: string,
+	retryAfter?: number,
+) {
+	if (retryAfter !== undefined) reply.header("retry-after", String(retryAfter));
+	return reply
+		.code(status)
+		.header("cache-control", "no-store")
+		.send({ error, ...(retryAfter === undefined ? {} : { retryAfter }) });
+}
+
+type Authed = FastifyRequest & {
+	memory?: {
+		ip: string;
+		/** Absent on `connect` only. */
+		computer?: { device: DeviceRow; token: ApiTokenRow };
+	};
+};
+
+export function registerMemoryRoute(
+	app: FastifyInstance,
+	deps: MemoryRouteDeps,
+): void {
+	const { db, clock, tokens, devices, projects, raw } = deps;
+	const limits = { ...LIMITS, ...deps.limits };
+	const budget = createBudget(limits.windowMs);
+	const badTokens = new RateLimiter();
+	const badCodes = new RateLimiter();
+	const badCodesInAll = new RateLimiter(CODES_IN_ALL);
+	// one delivery is cleaned at a time, so the panel is served between its pieces however many computers send
+	let cleaning: Promise<unknown> = Promise.resolve();
+	const clean = <T>(task: () => Promise<T>): Promise<T> => {
+		const run = cleaning.then(task);
+		cleaning = run.catch(() => {});
+		return run;
+	};
+
+	async function connect(body: unknown, ip: string, reply: FastifyReply) {
+		const request = ConnectRequest.safeParse(body);
+		if (!request.success) return refuse(reply, 400, "invalid");
+		const now = clock();
+		// counted before the code is looked at, so tries made at once cannot all pass
+		if (badCodesInAll.blocked("all", now) || !badCodes.take(ip, now))
+			return refuse(reply, 429, "later", PAUSE_S);
+		if (!devices.redeem(request.data.code)) {
+			badCodesInAll.fail("all", now);
+			return refuse(reply, 401, "code");
+		}
+		badCodes.reset(ip);
+		const name = cleanName(request.data.name);
+		const made = devices.connect({ name, platform: request.data.platform });
+		writeAudit(db, clock(), {
+			action: "memory.device.connect",
+			target: name,
+			ip,
+			detail: { device: made.device },
+		});
+		return reply.send(made);
+	}
+
+	function hello(body: unknown, device: DeviceRow, reply: FastifyReply) {
+		const request = HelloRequest.safeParse(body);
+		if (!request.success) return refuse(reply, 400, "invalid");
+		const folders = request.data.folders.map((folder) => ({
+			localId: folder.localId,
+			name: cleanName(folder.name),
+		}));
+		return reply.send({ projects: projects.hello(device.id, folders) });
+	}
+
+	function answer(body: unknown, device: DeviceRow, reply: FastifyReply) {
+		const request = AnswerRequest.safeParse(body);
+		if (!request.success) return refuse(reply, 400, "invalid");
+		const { name, folder, repository, ...rest } = request.data;
+		return reply.send(
+			projects.answer(device.id, {
+				...rest,
+				name: cleanName(name),
+				...(folder === undefined ? {} : { folder: cleanFolder(folder) }),
+				// an address with a secret in it is dropped, not rewritten: it names the repository
+				...(repository === undefined || removeSecrets(repository).removed > 0
+					? {}
+					: { repository }),
+			}),
+		);
+	}
+
+	/** The session of this id in the project; a new one has no rows yet. */
+	const sessionFor = (
+		projectId: string,
+		deviceId: string,
+		externalId: string,
+	) => {
+		const find = () =>
+			db
+				.select()
+				.from(memorySession)
+				.where(
+					and(
+						eq(memorySession.projectId, projectId),
+						eq(memorySession.externalId, externalId),
+					),
+				)
+				.get();
+		const have = find();
+		if (have) return have;
+		const now = clock();
+		db.insert(memorySession)
+			.values({
+				id: randomUUID(),
+				projectId,
+				deviceId,
+				externalId,
+				startedAt: now,
+				lastAt: now,
+			})
+			.run();
+		return find() as NonNullable<ReturnType<typeof find>>;
+	};
+
+	async function rows(
+		body: unknown,
+		device: DeviceRow,
+		token: ApiTokenRow,
+		reply: FastifyReply,
+	) {
+		const request = RowsRequest.safeParse(body);
+		if (!request.success) return refuse(reply, 400, "invalid");
+		const { localId, waiting } = request.data;
+		devices.seen(device.id, waiting);
+		const stop = () => {
+			const gate = projects.gate(device.id, localId);
+			// allowed again, or moved: it may send this once more
+			if (gate.allowed) return refuse(reply, 503, "later", 5);
+			const answered: RowsReply = { stop: true, answer: gate.answer };
+			return reply.send(answered);
+		};
+		// nothing of a delivery is looked at without a Yes
+		if (!projects.gate(device.id, localId).allowed) return stop();
+		const { list, title } = await clean(async () => ({
+			list: await cleanRows(request.data.rows, clock()),
+			title:
+				request.data.title === undefined
+					? undefined
+					: cleanTitle(request.data.title),
+		}));
+		// asked again: the answer may have changed while others had their turn
+		const gate = projects.gate(device.id, localId);
+		if (!gate.allowed) return stop();
+		const { projectId } = gate;
+		const stillActive = () =>
+			devices.active(device.id) && tokens.isActive(token.id);
+		const allowed = () => {
+			const now = projects.gate(device.id, localId);
+			return now.allowed && now.projectId === projectId && stillActive();
+		};
+		if (!allowed()) return refuse(reply, 403, "forbidden");
+		const rename = (id: string) => {
+			if (title !== undefined)
+				db.update(memorySession)
+					.set({ title })
+					.where(eq(memorySession.id, id))
+					.run();
+		};
+		if (list.length === 0) {
+			// a new title for a session that is here
+			if (title !== undefined)
+				db.update(memorySession)
+					.set({ title })
+					.where(
+						and(
+							eq(memorySession.projectId, projectId),
+							eq(memorySession.externalId, request.data.session),
+						),
+					)
+					.run();
+			return reply.send({ stored: 0, known: 0 } satisfies RowsReply);
+		}
+		const session = sessionFor(projectId, device.id, request.data.session);
+		try {
+			const result = await raw.append(session, list, {
+				allowed,
+				onStored: () => rename(session.id),
+			});
+			if (result.stored > 0) deps.stored({ id: session.id, projectId });
+			else if (allowed()) rename(session.id);
+			return reply.send(result satisfies RowsReply);
+		} catch (error) {
+			if (!(error instanceof MemoryStopped)) throw error;
+			return stillActive() ? stop() : refuse(reply, 403, "forbidden");
+		} finally {
+			// a session that never got a row is not one
+			db.delete(memorySession)
+				.where(and(eq(memorySession.id, session.id), eq(memorySession.rows, 0)))
+				.run();
+		}
+	}
+
+	/** The guards, in this order, before the body is read. Returns the reply when the request is refused. */
+	function guard(name: Name, request: Authed, reply: FastifyReply) {
+		const listener = request.headers["x-neo-listener"];
+		const peer =
+			deps.peerAddress?.(request.raw) ?? request.raw.socket.remoteAddress;
+		// The header is Caddy's: from a peer that is not loopback it counts for nothing.
+		if (
+			listener !== "internal" ||
+			ingressOf(request.raw) === "tunnel" ||
+			!peer ||
+			!isLoopback(unmapAddress(peer))
+		)
+			return refuse(reply, 404, "not-found");
+		if (
+			request.headers.origin !== undefined &&
+			!deps.originAllowed(request.headers.origin)
+		)
+			return refuse(reply, 403, "forbidden");
+		if (request.method !== "POST") {
+			reply.header("allow", "POST");
+			return refuse(reply, 405, "method");
+		}
+		const ip = deps.clientIp(request, peer);
+		const now = clock();
+		const length = Number(request.headers["content-length"]);
+		const bytes = Number.isFinite(length) ? length : MEMORY_BODY_MAX;
+		if (name === "connect") {
+			const wait = budget(`ip ${ip}`, bytes, now, limits.addressRequests);
+			if (wait) return refuse(reply, 429, "later", wait);
+			request.memory = { ip };
+			return undefined;
+		}
+		if (badTokens.blocked(ip, now)) return refuse(reply, 429, "later", PAUSE_S);
+		const bearer = bearerOf(request.headers.authorization);
+		const token = bearer ? tokens.authenticate(bearer) : null;
+		if (!token) {
+			badTokens.fail(ip, now);
+			reply.header("www-authenticate", "Bearer");
+			return refuse(reply, 401, "unauthorized");
+		}
+		// A token of another kind is good elsewhere only, and a computer whose access was removed has none.
+		const device = token.kind === "memory-device" ? devices.of(token.id) : null;
+		if (!device) {
+			badTokens.fail(ip, now);
+			return refuse(reply, 403, "forbidden");
+		}
+		badTokens.reset(ip);
+		const wait =
+			budget(
+				`token ${token.id}`,
+				bytes,
+				now,
+				limits.deviceRequests,
+				limits.deviceBytes,
+			) || budget(`ip ${ip}`, bytes, now, limits.addressRequests);
+		if (wait) return refuse(reply, 429, "later", wait);
+		request.memory = { ip, computer: { device, token } };
+		return undefined;
+	}
+
+	void app.register(async (scope) => {
+		// the body is read as it is and parsed in the handler: a parse error must not reach a log with a piece of it
+		scope.removeAllContentTypeParsers();
+		scope.addContentTypeParser(
+			"application/json",
+			{ parseAs: "buffer" },
+			(_request, body, done) => done(null, body),
+		);
+		scope.setErrorHandler((error, _request, reply) => {
+			const status = (error as { statusCode?: number }).statusCode ?? 500;
+			return refuse(
+				reply,
+				status,
+				status === 413 ? "too-large" : status < 500 ? "invalid" : "error",
+			);
+		});
+		for (const name of NAMES)
+			scope.route({
+				method: [...METHODS],
+				url: `${MEMORY_DEVICE_PATH}/${name}`,
+				bodyLimit: MEMORY_BODY_MAX,
+				onRequest: async (request: Authed, reply) =>
+					guard(name, request, reply),
+				handler: async (request: Authed, reply) => {
+					const who = request.memory;
+					if (!who) return refuse(reply, 404, "not-found");
+					try {
+						let body: unknown;
+						try {
+							body = JSON.parse((request.body as Buffer).toString("utf8"));
+						} catch {
+							return refuse(reply, 400, "invalid");
+						}
+						if (name === "connect") return await connect(body, who.ip, reply);
+						if (!who.computer) return refuse(reply, 404, "not-found");
+						const { device, token } = who.computer;
+						if (name === "rows") return await rows(body, device, token, reply);
+						devices.seen(device.id);
+						return name === "hello"
+							? hello(body, device, reply)
+							: answer(body, device, reply);
+					} catch (error) {
+						if (error instanceof MemoryLater)
+							return refuse(reply, 503, "later", error.retryAfter);
+						if (error instanceof TooManyFolders)
+							return refuse(reply, 409, "too-many-folders");
+						// the code or kind of the error only: a message may hold a value or a path
+						const code =
+							(error as { code?: string }).code ?? (error as Error).name;
+						deps.log?.("memory: a device request failed", {
+							route: name,
+							code,
+						});
+						return code.startsWith("SQLITE_")
+							? refuse(reply, 503, "later", 300)
+							: refuse(reply, 500, "error");
+					}
+				},
+			});
+	});
+}
