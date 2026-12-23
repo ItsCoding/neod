@@ -671,6 +671,21 @@ describe("JobService with a runner", () => {
 		expect(runner.started.map((s) => s.offline)).toEqual([undefined, true]);
 	});
 
+	test("whether a stop may signal the job's children is asked of its kind", async () => {
+		const runner = new FakeRunner();
+		const { service } = makeService({ mode: "runner", runner });
+		service.register({
+			...makeImpl(async () => {}, "machine.create"),
+			signalMainOnly: (p: { name: string }) => p.name === "a",
+		} as JobImpl<unknown>);
+		await service.start("machine.create", { name: "a" });
+		await service.start("machine.create", { name: "b" });
+		expect(runner.started.map((s) => s.signalMainOnly)).toEqual([
+			true,
+			undefined,
+		]);
+	});
+
 	test("a stop timeout and the step delay are handed to the runner", async () => {
 		vi.stubEnv("NEO_JOB_STEP_DELAY_MS", "15000");
 		try {

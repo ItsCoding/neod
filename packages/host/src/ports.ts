@@ -1111,6 +1111,8 @@ export interface JobSpec {
 	 * a job that has to wait for libvirt asks for more.
 	 */
 	stopTimeoutSec?: number;
+	/** A stop signals the job's own process only: its children must not be cut off in the middle (`KillMode=mixed`). */
+	signalMainOnly?: boolean;
 }
 
 export interface JobSnapshot {

@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { IMAGE } from "../../backups/docker/mock-restic.js";
 import { finished, makeRig, type Rig, T0 } from "../../backups/test-rig.js";
 import { newJobId } from "../service.js";
+import { createVmBackupJob } from "./vm-backup.js";
 
 // The stream route of the `vm.backup` job on the mock host: the disks go from the pool straight into the (fake) repository, one
 // snapshot each, then a head with the manifest.
@@ -20,7 +21,8 @@ const nvramState = Buffer.from("NVRAM-VARS").toString("base64");
 let rig: Rig;
 afterEach(() => {
 	vi.restoreAllMocks();
-	rig.dispose();
+	// the first test needs no rig
+	rig?.dispose();
 });
 
 async function setup(opts: Parameters<typeof makeRig>[0] = {}) {
@@ -127,6 +129,13 @@ function hang(nth: number) {
 	);
 	return () => hanging;
 }
+
+// a cancel of a unit sends SIGTERM to every process of it: the virsh that switches or merges the disks must not get one
+test("a stop signals only the job itself when disks are read in place", () => {
+	const job = createVmBackupJob();
+	expect(job.signalMainOnly?.({ route: "stream" } as never)).toBe(true);
+	expect(job.signalMainOnly?.({ route: "copy" } as never)).toBe(false);
+});
 
 describe("a running machine", () => {
 	beforeEach(() => setup());

@@ -184,6 +184,8 @@ export function createVmBackupJob(deps: VmBackupJobDeps = {}) {
 		offline: true,
 		// a cancel of the stream route still has to merge what the machine wrote meanwhile into its disks: that can be many GiB
 		stopTimeoutSec: 900,
+		// ... and a virsh that switches or merges disks must not be cut off by the cancel: libvirtd would go on without it
+		signalMainOnly: (p) => p.route === "stream",
 		readWritePaths: (p) => (p.machineDir ? [p.machineDir] : []),
 		boxes: (p) => boxesOf(p),
 		async run(ctx: JobContext<VmBackupParams>): Promise<VmBackupResult> {

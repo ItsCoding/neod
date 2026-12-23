@@ -82,6 +82,8 @@ export interface JobImpl<P> {
 	boxes?(params: P): BoxId[];
 	/** How long a cancel lets the job undo what it did before the runner kills it (seconds). */
 	stopTimeoutSec?: number;
+	/** A cancel signals the job itself only: it has children that change something and must end on their own. */
+	signalMainOnly?(params: P): boolean;
 	// biome-ignore lint/suspicious/noConfusingVoidType: a job that has no result simply returns nothing
 	run(ctx: JobContext<P>): Promise<Record<string, unknown> | void>;
 }
@@ -664,6 +666,7 @@ export class JobService {
 				...(impl?.stopTimeoutSec
 					? { stopTimeoutSec: impl.stopTimeoutSec }
 					: {}),
+				...(impl?.signalMainOnly?.(params) ? { signalMainOnly: true } : {}),
 				env: {
 					NEO_HOST: "real",
 					...this.opts.env,

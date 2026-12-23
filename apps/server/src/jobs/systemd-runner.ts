@@ -171,6 +171,9 @@ export class SystemdRunner implements JobRunner {
 			"--gid=neo",
 			`--working-directory=${STATE_DIR}`,
 			...jobUnitProperties(spec.id, paths, stop),
+			// SIGTERM to the job's own process only: what it started (a virsh that changes a machine) ends by itself, and the job
+			// ends it or waits for it. SIGKILL still reaches everything when the stop time is over.
+			...(spec.signalMainOnly ? ["--property=KillMode=mixed"] : []),
 			// qemu-img and xz read files of unknown origin: such a job gets no network (libvirt is a unix socket), no
 			// capability, a narrow set of system calls and none of neo's own secrets. None of it touches virsh over its
 			// unix socket or qemu-img on a file. (No PrivateDevices: it needs /dev/kvm in the future.)
@@ -198,7 +201,15 @@ export class SystemdRunner implements JobRunner {
 		const unit = unitOf(id);
 		const progress = readProgress(this.root, id);
 		const status = readStatus(this.root, id);
-		if (status) {
+		// a cancel writes its status before it stops the unit, and the job goes on to undo what it did: it is over when the unit is
+		if (
+			status &&
+			!(
+				status.state === "failed" &&
+				status.message === "cancelled" &&
+				(await this.active(id))
+			)
+		) {
 			return {
 				id,
 				state: status.state,
