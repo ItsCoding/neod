@@ -1,7 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import {
 	afterAll,
 	afterEach,
@@ -11,6 +13,8 @@ import {
 	expect,
 	it,
 } from "vitest";
+import { FilesService } from "../../apps/server/src/files/service.js";
+import { createSftpExecutor } from "../../apps/server/src/files/sftp-executor.js";
 import {
 	ACCESS_SCRIPT,
 	ENROL_SCRIPT,
@@ -1070,6 +1074,105 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 			}
 			expect(execFileSync("ls", [work]).toString()).not.toMatch(/neo-srv-/);
 		});
+
+		it("sftp: files are listed, uploaded, read in part, renamed and deleted, and a link to /etc only goes", async () => {
+			const home = `/home/${LOGIN_USER}`;
+			const dir = `${home}/neod-sftp-files`;
+			const there = (...test: string[]) =>
+				runSecond(["test", ...test]).status === 0;
+			runSecond([
+				"sh",
+				"-c",
+				`rm -rf ${dir} && mkdir -p ${dir}/keep ${dir}/tree/sub && touch ${dir}/keep/file ${dir}/tree/sub/file && ln -s /etc ${dir}/tree/sub/etc && ln -s ${dir}/keep ${dir}/tree/sub/keep && chown -R ${LOGIN_USER}: ${dir}`,
+			]);
+			const { driver } = driverFor("tmux");
+			const executor = createSftpExecutor({
+				open: async () => {
+					const remote = await driver.openSftp?.(TARGET);
+					if (!remote) throw new Error("no sftp");
+					return remote;
+				},
+				name: "web-02",
+				user: LOGIN_USER,
+			});
+			const files = new FilesService({
+				executor,
+				user: LOGIN_USER,
+				machine: "web-02",
+				maxUploadBytes: 512 * 1024 * 1024,
+			});
+			const read = async (path: string, start: number, end: number) => {
+				const part = await files.preview(path, { start, end });
+				const chunks: Buffer[] = [];
+				try {
+					for await (const chunk of part.body) chunks.push(chunk as Buffer);
+				} finally {
+					part.done();
+				}
+				return Buffer.concat(chunks);
+			};
+			try {
+				const small = randomBytes(1024 * 1024);
+				await files.upload({
+					dir,
+					name: "small.bin",
+					size: small.length,
+					overwrite: false,
+					stream: Readable.from([small]),
+				});
+				const zeros = Buffer.alloc(1024 * 1024);
+				await files.upload({
+					dir,
+					name: "large.bin",
+					size: 200 * zeros.length,
+					overwrite: false,
+					stream: Readable.from(
+						(function* () {
+							for (let i = 0; i < 200; i += 1) yield zeros;
+						})(),
+					),
+				});
+				const listed = await files.list(dir);
+				expect(
+					listed.entries.map((e) => [e.name, e.type, e.size]).sort(),
+				).toEqual(
+					expect.arrayContaining([
+						["large.bin", "file", 200 * zeros.length],
+						["small.bin", "file", small.length],
+					]),
+				);
+				expect(listed.entries.map((e) => e.name)).not.toContainEqual(
+					expect.stringMatching(/\.part$/),
+				);
+				expect(await read(`${dir}/small.bin`, 1000, 70_999)).toEqual(
+					small.subarray(1000, 71_000),
+				);
+
+				// without replace an existing name stays; with it (an upload, OpenSSH's posix-rename) it is replaced
+				await expect(
+					files.rename(`${dir}/small.bin`, `${dir}/large.bin`),
+				).rejects.toMatchObject({ filesCode: "EXISTS" });
+				await files.rename(`${dir}/small.bin`, `${dir}/renamed.bin`);
+				expect(there("-f", `${dir}/renamed.bin`)).toBe(true);
+				await files.upload({
+					dir,
+					name: "renamed.bin",
+					size: 3,
+					overwrite: true,
+					stream: Readable.from([Buffer.from("new")]),
+				});
+				expect(runSecond(["cat", `${dir}/renamed.bin`]).out).toBe("new");
+
+				await files.remove(`${dir}/tree`, true);
+				expect(there("-e", `${dir}/tree`)).toBe(false);
+				expect(there("-f", `${dir}/keep/file`)).toBe(true);
+				expect(there("-f", "/etc/ssh/sshd_config")).toBe(true);
+			} finally {
+				await executor.close();
+				runSecond(["rm", "-rf", dir]);
+			}
+			expect(execFileSync("ls", [work]).toString()).not.toMatch(/neo-srv-/);
+		}, 300_000);
 
 		it("nothing but the generated config is on the command line of a call", async () => {
 			const files = await makeServerSshFiles(endpoint(), work);
