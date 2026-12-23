@@ -861,7 +861,7 @@ describe("what a row may take", () => {
 		expect(path.endsWith("/end.mov")).toBe(true);
 		expect(path).toContain("…");
 		// no character is cut in two
-		expect(path.isWellFormed()).toBe(true);
+		expect(Buffer.from(path, "utf8").toString("utf8")).toBe(path);
 	});
 
 	it("keeps nas within 1 KiB and counts the files that do not fit", () => {
