@@ -250,7 +250,7 @@ describe("a failure injected at every step", () => {
 			// nothing of the move is left on the target or in the books
 			expect(await names(m.dst)).not.toContain(DISK);
 			expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
-			expect(m.dstHelper.state.has(m.uuid)).toBe(false);
+			expect(m.dstHelper.state.get(m.uuid)).toBeUndefined();
 			expect(m.dstHelper.staged.size).toBe(0);
 			// the machine ran before: it runs again where it is
 			if (p.running && p.id !== "shutdown")
@@ -410,7 +410,7 @@ describe("a panel that dies at every step (the recovery decides by the facts)", 
 			// undone: nothing of the move is left, and what ran before runs again
 			expect(row).toBeNull();
 			expect(await names(m.dst)).not.toContain(DISK);
-			expect(m.dstHelper.state.has(m.uuid)).toBe(false);
+			expect(m.dstHelper.state.get(m.uuid)).toBeUndefined();
 			expect(m.dstHelper.staged.size).toBe(0);
 			if (p.running && p.id !== "shutdown")
 				expect(await m.src.get(MV)).toMatchObject({ state: "running" });

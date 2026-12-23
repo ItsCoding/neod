@@ -143,15 +143,26 @@ the connection, so nothing is written to the second box's own disks except a tem
   have) is refused before anything is copied.
 - **A restore that loses its connection.** The restore does not guess from what it was told last: when the box did not answer, it
   asks the box what is there (which machine is defined, which firmware state is kept) and waits a while for a box that is away.
-  A machine that is being replaced is never left with the firmware state (UEFI variables, TPM) of the backup and the disks of
-  the old one: the old firmware state stays on the box, in libvirt's own folders, until the restore is settled, and a restore that
-  fails or is stopped puts the old machine back as it was. If the box does not come back in time, the restore stops and says so;
-  the old machine is still there. The panel writes down the firmware state it is moving before it touches the box. If the panel is
-  restarted in the middle, or the box is away when the restore wants to put things right, the panel's next check (at the start,
-  every hour, and when the box is back) looks at what the box says: a machine that stands on the restored disks gets the state of
-  the backup, a machine on its old disks gets its old state back. Until that check has run, a new restore of the same machine is
-  refused with a message that says so (it never puts an earlier restore's old state over a machine that has run since); try again
-  after the check. A machine restored as a new machine has no old state, so nothing is kept for it.
+  The old firmware state (UEFI variables, TPM) stays on the box, in libvirt's own folders, until the restore is settled, and a
+  restore that fails or is stopped puts the old machine back as it was. If the box does not come back in time, the restore stops
+  and says so; the old machine is still there, and if its firmware state could not be put back yet the message says not to start
+  it until neo has done that. The panel writes down which firmware state it is moving, and a fingerprint of the files before and
+  after, before it touches the box. If the panel is restarted in the middle, or the box is away when the restore wants to put
+  things right, the panel's next check (at the start, every hour, and when the box is back) looks at what the box says: a machine
+  that stands on the restored disks gets the state of the backup, a machine on its old disks gets its old state back, but only
+  while the machine's firmware files are still exactly what the restore left. A machine that has run since (started by you, or by
+  the box after a reboot) keeps the state it ran with: neo changes nothing, keeps every copy and says so on Home. The Home item
+  stays until you decide: **Leave it as it is** keeps the machine's state and deletes what the restore staged and kept; **Put the
+  old state back** (only for a machine that is back on its old disks, and only while it is shut down) gives it the state it had
+  before the restore, and what it wrote to its UEFI and TPM state since is lost. Each asks you to type the machine's name, and
+  restoring the machine again ends it too. If neo gets an error from the box each time it tries to finish a restore, it asks the
+  same way on its second try, instead of trying for ever. A box that loses power, or a helper that is restarted, in the middle of
+  moving the firmware files leaves nothing half done for good: the same step, run again by the restore or by the check, picks up
+  where it stopped. The state from before a restore is also kept as long as the old disks it belongs to are there (an
+  interrupted restore lists them on Home); it goes when they do. A new restore of the same machine first finishes an earlier one
+  that did not end, or is refused at once (before anything is copied) while that needs the box or a stopped machine. A machine
+  restored as a new machine has no old state, so nothing is kept for it. All of this holds for machines on this server as well:
+  a restore over a machine keeps its old firmware state until the restore is settled, on either box.
 - **An old disk that stays.** Restoring over a machine deletes its old disks afterwards. If another machine still stands on one
   (a copy made from it), it stays: Home says so and the machine's page in Backups lists it with **Remove it** (which asks once
   more). It is removed by itself as soon as nothing uses it, and never while something does. The panel writes down the old disks
@@ -293,12 +304,64 @@ as one fixed job with a fixed script: no word of what you click is ever put into
   does every repeat of the panel's cancel), and the shell that receives it does nothing else than wait for the check.
 - **If the panel restarts** the check goes on in its job and is picked up again. A check whose start the panel could not
   confirm (the call timed out, but the box may still start it, also on a box that shows the previous check) is followed until
-  the box starts it or two and a half minutes have passed, and can be cancelled. If the box restarts, the check ends as
-  "failed" ("The check stopped unexpectedly") with what it had measured so far; the test files a power cut left are removed at
-  the next boot. "Interrupted" is for a check whose box was lost for good or whose run another one replaced.
+  the box starts it or two and a half minutes have passed, and can be cancelled. If the box is shut down in an orderly way
+  (a reboot, or `systemctl stop`), the check is stopped like a cancel and ends as "cancelled", although nobody pressed Cancel.
+  If the box loses its power or crashes, the check ends as "failed" ("The check stopped unexpectedly") with what it had
+  measured so far; the test files a power cut left are removed at the next boot. "Interrupted" is for a check whose box was
+  lost for good or whose run another one replaced.
 - **Results** are kept (the newest 50 per box) so a box can be compared with itself later and with the other box.
 
-The screens for all this come in a later milestone; the calls are `hwcheck.*` (see `apps/server/src/routers/hwcheck.ts`).
+### Where it is in the panel
+
+**Settings > Boxes > Check hardware** (the button is on the card of each box, this one too; with one box it works the same). The
+page has four moments:
+
+- **Choose.** A card for each part (memory, disk, processor, and the network between the boxes once there are two). Each says
+  what it tests and about how many minutes it takes; a part that cannot run is off with the reason ("Needs a second box that is
+  online."). Under the cards: how long all of it takes, how much it writes to the disk, which packages it installs first, and
+  **Start check…**. A warning says the check puts the box under heavy load. **If machines run on the box** a second warning says
+  they hold memory the check cannot test, and how much of the memory the test will cover (on a box with 31 GB where one machine
+  takes 28 GB, about 3 GB). Shut the machines down first to test all of it. A box that is offline, busy, or that does not answer
+  gets a banner with the reason and **Start check…** is off; while the plan is not known (being read, refused, or the box is
+  away) the page says nothing about what is written. An address of a box that is not there any more (a saved link, **Check
+  again** after the box was removed) shows that the box is gone and offers no start; it never falls back to this box.
+  **Earlier checks** lists the saved results of that box.
+- **Confirm.** Start check… asks once more, with what is installed, how much is written, how long it takes and how many machines
+  run; then the password (it is a critical action).
+- **Running.** Overall progress, each part done, running or waiting, and **Cancel check**. Cancel stops it and removes the test
+  files. Leaving the page does not stop the check; when it ends the page moves to the result. If the box cannot be reached while
+  it runs, the page says so (the check waits up to 3 minutes, then ends as interrupted; Cancel takes effect when the box is back).
+- **Result.** A verdict for the whole check and for each part, with the figures behind it under "More numbers". A part that was
+  not covered says so: the memory test cannot reach memory in use, the quick disk test checks only the part that was written. A
+  check that did not finish (cancelled, failed, interrupted) shows what it had measured and the reason. **Check again** opens
+  the choice of parts again (all ticked); it starts nothing. **Compare…** puts two finished results side by side (this box against its earlier self, or against the other box) and
+  says for each figure which side is better.
+
+The screens use the quick disk test only. The full test, which takes hours, is not offered in the panel yet.
+
+### With two boxes in the other apps
+
+Nothing changes while there is one box, or where Settings is not allowed (the boxes are not read there).
+
+- **Machines list.** Each machine carries a chip with its box's name and colour, and a second row of filter chips ("All boxes",
+  each box, with counts) sits beside the status filter. The sidebar names the box under each machine and, in place of the host
+  capacity, shows **Free on each box** (free memory and free disk of each; a box that is not online says so and shows no numbers).
+  The machines of a box that is not online stay in the list, greyed out and marked with the reason ("box-2 is offline."), their
+  actions off and no link to their page; they are not counted as running or stopped (a filter **Offline** appears), sort after
+  the others and have a grey dot in the sidebar. A note above the list says since when and has **Wake** if the box can be woken.
+  The capacity card below the list says it is about this box. When the window is narrow the table folds columns away so that it
+  never scrolls sideways: first CPU, then vCPU and Uptime, then Memory and the IP address. Status, Name, Box, Disk and the
+  buttons always stay; the machine's own page has the rest.
+- **New machine.** A step **Where** comes after Disk: each box with its free memory and free disk, and whether the machine fits
+  ("Fits. 30 GB of memory and 476 GB of disk stay free." / "Too small. It needs … and box-2 has … free. Pick another box, or
+  lower the memory in the Hardware step."). A box that is offline or on another version cannot be picked, and neither can one whose
+  library is still being read; a box that has not got the install image ("No image.") or is too small can be picked, and **Next**
+  waits (with the reason) until a box that fits is picked. **Review** shows the room on the box and holds **Create machine** back
+  if the box went away or no longer fits in the meantime. A clone has no Where step: it is made on its source's box, and waits
+  only while that box is away; if that box is removed while the wizard is open, the clone is held back ("The machine to clone is
+  not there any more") and is never made on this box instead.
+
+The calls are `hwcheck.*` (see `apps/server/src/routers/hwcheck.ts`).
 
 ## When a box is off
 

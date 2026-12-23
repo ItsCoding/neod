@@ -255,6 +255,22 @@ describe("prepare", () => {
 			service.prepare({ box: "box-ffffffff", parts: ["cpu"], disk: "quick" }),
 		).rejects.toMatchObject({ code: "NOT_FOUND" });
 	});
+
+	test("a box that was removed is refused by start, cancel and the drive read too, and nothing is saved or sent to it", async () => {
+		const { service, calls, db } = rig();
+		await expect(service.start(all("box-ffffffff"))).rejects.toMatchObject({
+			code: "NOT_FOUND",
+		});
+		await expect(service.cancel("box-ffffffff")).rejects.toMatchObject({
+			code: "NOT_FOUND",
+		});
+		await expect(service.smart("box-ffffffff")).rejects.toMatchObject({
+			code: "NOT_FOUND",
+		});
+		expect(service.status("box-ffffffff")).toBeNull();
+		expect(db.select().from(hwCheck).all()).toHaveLength(0);
+		expect(calls).toEqual([]);
+	});
 });
 
 describe("start and follow", () => {
@@ -426,8 +442,11 @@ describe("cancel", () => {
 			release = resolve;
 		});
 		const run = await r.service.start(all());
+		expect(r.service.status("local")?.cancelling).toBe(false);
 		await r.service.cancel("local");
 		expect(r.service.status("local")?.message).toBe("Cancelling");
+		// the fact is data, not the words of the message (the next look at the box writes its own line over them)
+		expect(r.service.status("local")?.cancelling).toBe(true);
 		release();
 		hold = null;
 		await r.service.ended("local");

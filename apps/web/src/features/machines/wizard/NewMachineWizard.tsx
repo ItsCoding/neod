@@ -1,4 +1,10 @@
-import type { HostCapacity, IsoImage, Machine, Preset } from "@neo/shared";
+import type {
+	BoxView,
+	HostCapacity,
+	IsoImage,
+	Machine,
+	Preset,
+} from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import {
 	type ComponentProps,
@@ -28,6 +34,10 @@ import { neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { useWindowCloseGuard } from "@/lib/window";
 import "@/features/machines/machines.css";
+import {
+	type MachineBoxes,
+	useMachineBoxes,
+} from "@/features/machines/useMachineBoxes";
 import { CreateProgress } from "@/features/machines/wizard/CreateProgress";
 import { StepDisk } from "@/features/machines/wizard/StepDisk";
 import { StepHardware } from "@/features/machines/wizard/StepHardware";
@@ -35,6 +45,7 @@ import { StepNetwork } from "@/features/machines/wizard/StepNetwork";
 import { StepOs } from "@/features/machines/wizard/StepOs";
 import { StepReview } from "@/features/machines/wizard/StepReview";
 import { StepSource } from "@/features/machines/wizard/StepSource";
+import { StepWhere, verdictsFor } from "@/features/machines/wizard/StepWhere";
 import {
 	defaultImage,
 	initialState,
@@ -45,7 +56,9 @@ import {
 	toCreateInput,
 	type WizardState,
 } from "@/features/machines/wizard/state";
+import { useRooms } from "@/features/machines/wizard/useRooms";
 import { type Step, stepError } from "@/features/machines/wizard/validate";
+import { whereGate } from "@/features/machines/wizard/where";
 
 /** Link parameters of `/machines/new`: `?source=`, `?image=` (library image) and `?clone=` (machine to clone). */
 export type NewMachineSearch = {
@@ -74,9 +87,20 @@ const STEP_LABEL: Record<Step, string> = {
 	os: "Guest OS",
 	hardware: "Hardware",
 	disk: "Disk",
+	where: "Where",
 	network: "Network",
 	review: "Review",
 };
+
+/**
+ * The box a wizard that leaves "Clone" keeps: a clone's box was its source's, not a choice made at Where, so it does not carry over
+ * (the Where step starts from this box). Any other source keeps what was picked.
+ */
+const leftClone = (s: WizardState): string =>
+	s.source === "clone" ? "local" : s.box;
+
+/** The box of a clone whose source is not in the list any more: no box has this id, so the clone is held, not made here. */
+const SOURCE_GONE = "";
 
 /** A CONFLICT about the name sends the person back to Hardware; any other conflict stays on Review. */
 const isNameConflict = (message: string) =>
@@ -134,6 +158,7 @@ export function NewMachineWizard({ search }: { search: NewMachineSearch }) {
 	const { machines, status, error: listError, retry } = useMachines();
 	const capacity = useCapacity();
 	const isos = useIsoList();
+	const boxes = useMachineBoxes();
 	const { native } = useMachinesChrome();
 	useScreen({
 		title: "New machine",
@@ -164,7 +189,8 @@ export function NewMachineWizard({ search }: { search: NewMachineSearch }) {
 			</>
 		);
 	}
-	if (status === "loading" || !capacity.data || !isos.data) {
+	// the boxes too: with a second box the steps differ (Where), and they must not change under the owner's feet
+	if (status === "loading" || !capacity.data || !isos.data || boxes.pending) {
 		return (
 			<>
 				{native ? null : <PageHeader title="New machine" />}
@@ -180,6 +206,7 @@ export function NewMachineWizard({ search }: { search: NewMachineSearch }) {
 			machines={machines}
 			capacity={capacity.data}
 			isos={isos.data}
+			boxes={boxes}
 		/>
 	);
 }
@@ -187,13 +214,16 @@ export function NewMachineWizard({ search }: { search: NewMachineSearch }) {
 function WizardForm({
 	search,
 	machines,
-	capacity,
+	capacity: localCapacity,
 	isos,
+	boxes,
 }: {
 	search: NewMachineSearch;
 	machines: Machine[];
+	/** What this box has free (the other boxes are asked for theirs, see `useRooms`). */
 	capacity: HostCapacity;
 	isos: IsoImage[];
+	boxes: MachineBoxes;
 }) {
 	const replace = useReplace();
 	const queryClient = useQueryClient();
@@ -212,11 +242,50 @@ function WizardForm({
 			taken,
 			isos,
 			machines,
-			bridged: capacity.bridges.includes("br0"),
-			natAvailable: capacity.natAvailable,
+			bridged: localCapacity.bridges.includes("br0"),
+			natAvailable: localCapacity.natAvailable,
 		}),
 	);
-	const steps = stepsFor(state.source);
+	// With a second box: the box the machine will run on (a clone stays on the box of its source), what each box has free, and
+	// the Where step. The steps after Disk and the machine itself use the room and the networks of that box.
+	// If the other boxes are removed while the wizard is open, it stays a two-box wizard (the Where step stays, so the steps do not
+	// shift under the owner) with this box alone to pick, and a machine that was meant for a removed box is held back, never made
+	// here without saying so.
+	const lastBoxes = useRef<BoxView[] | null>(null);
+	if (boxes.multi) lastBoxes.current = boxes.boxes;
+	const keptBoxes = lastBoxes.current;
+	const removedBoxes = !boxes.multi && keptBoxes !== null;
+	const twoBoxes = boxes.multi || removedBoxes;
+	const boxList: BoxView[] = boxes.multi
+		? boxes.boxes
+		: (keptBoxes?.filter((b) => b.id === "local") ?? []);
+	// A clone whose source went away with its box (removed) has no box: it is held below, never made on this box instead.
+	const boxId =
+		state.source === "clone"
+			? (machines.find((m) => m.name === state.cloneOf)?.box ??
+				(twoBoxes ? SOURCE_GONE : "local"))
+			: // with one box there is no other place to make it
+				twoBoxes
+				? state.box
+				: "local";
+	const rooms = useRooms({
+		boxes: boxList,
+		capacity: localCapacity,
+		image:
+			state.source === "iso" || state.source === "import" ? state.image : null,
+		enabled: twoBoxes,
+	});
+	const capacity = rooms.get(boxId)?.capacity ?? localCapacity;
+	const steps = stepsFor(state.source, twoBoxes);
+	const checkFit = !(twoBoxes && state.source !== "clone");
+	const chosenBox = boxList.find((b) => b.id === boxId);
+	const whereVerdictOfPick = twoBoxes
+		? verdictsFor(boxList, rooms, {
+				memoryMiB: state.memoryMiB,
+				diskGiB: state.diskGiB,
+				vcpus: state.vcpus,
+			}).get(boxId)
+		: undefined;
 	const [step, setStep] = useState(0);
 	const [stepMessage, setStepMessage] = useState<string | null>(null);
 	const [serverNameError, setServerNameError] = useState<string | null>(null);
@@ -280,12 +349,24 @@ function WizardForm({
 				};
 			}
 			if (source === "iso")
-				return { ...s, source, image: defaultImage(s.os, isos), cloneOf: null };
+				return {
+					...s,
+					source,
+					image: defaultImage(s.os, isos),
+					cloneOf: null,
+					box: leftClone(s),
+				};
 			if (source === "import") {
 				const first = isos.find((i) => i.kind === "disk-image");
-				return { ...s, source, image: first?.name ?? null, cloneOf: null };
+				return {
+					...s,
+					source,
+					image: first?.name ?? null,
+					cloneOf: null,
+					box: leftClone(s),
+				};
 			}
-			return { ...s, source, image: null, cloneOf: null };
+			return { ...s, source, image: null, cloneOf: null, box: leftClone(s) };
 		});
 		setStep(0);
 	}
@@ -304,8 +385,39 @@ function WizardForm({
 		}));
 	}
 
+	// Where and Review hold Next and Create back while the box that is picked cannot take the machine, or is not there any more
+	// (with the reason, as the approved mock does); a clone waits only while its box is away
+	const nextWhy = whereGate({
+		step: current as Step,
+		clone: state.source === "clone",
+		twoBoxes,
+		verdict: whereVerdictOfPick,
+	});
+
+	function pickBox(id: string) {
+		const room = rooms.get(id)?.capacity;
+		setStepMessage(null);
+		setState((s) => ({
+			...s,
+			box: id,
+			// the networks are the box's own: the LAN bridge when it has one, else NAT
+			...(room
+				? {
+						network:
+							room.bridges.includes("br0") || !room.natAvailable
+								? ("bridge" as const)
+								: ("nat" as const),
+					}
+				: {}),
+		}));
+	}
+
 	function next() {
-		const error = stepError(current as Step, state, { capacity, taken });
+		const error = stepError(current as Step, state, {
+			capacity,
+			taken,
+			checkFit,
+		});
 		if (error) {
 			setStepMessage(error);
 			return;
@@ -319,13 +431,13 @@ function WizardForm({
 	}
 
 	async function create() {
-		if (creating) return;
+		if (creating || nextWhy) return;
 		setCreateError(null);
 		setCreating(true);
 		opId.current ??= crypto.randomUUID();
 		try {
 			const { jobId } = await trpcClient.machines.create.mutate(
-				toCreateInput(state, opId.current),
+				toCreateInput({ ...state, box: boxId }, opId.current),
 			);
 			setJob({ jobId, name: state.name, startAfter: state.startAfter });
 		} catch (error) {
@@ -440,11 +552,34 @@ function WizardForm({
 					{current === "disk" ? (
 						<StepDisk state={state} capacity={capacity} onChange={patch} />
 					) : null}
+					{current === "where" ? (
+						<StepWhere
+							boxes={boxList}
+							rooms={rooms}
+							need={{
+								memoryMiB: state.memoryMiB,
+								diskGiB: state.diskGiB,
+								vcpus: state.vcpus,
+							}}
+							picked={boxId}
+							onPick={pickBox}
+						/>
+					) : null}
 					{current === "network" ? (
 						<StepNetwork state={state} capacity={capacity} onChange={patch} />
 					) : null}
 					{current === "review" ? (
-						<StepReview state={state} capacity={capacity} onChange={patch} />
+						<StepReview
+							state={state}
+							capacity={capacity}
+							boxName={twoBoxes ? chosenBox?.name : undefined}
+							fit={
+								twoBoxes && whereVerdictOfPick
+									? `${whereVerdictOfPick.title} ${whereVerdictOfPick.text}`
+									: undefined
+							}
+							onChange={patch}
+						/>
 					) : null}
 					{/* Hardware shows its problem at the name field and in the fit panel: one message, not a second one below. */}
 					{stepMessage && !(current === "hardware" && state.name) ? (
@@ -461,11 +596,14 @@ function WizardForm({
 								action={
 									<RetryButton
 										loading={creating}
+										// create() refuses while the box holds it back (it went away meanwhile): say why instead of doing nothing
+										disabledReason={nextWhy}
 										onClick={() => void create()}
 									/>
 								}
 							>
 								{createError}
+								{nextWhy ? ` ${nextWhy}` : null}
 							</Banner>
 						</div>
 					) : null}
@@ -477,7 +615,12 @@ function WizardForm({
 					{step > 0 ? (
 						<Button onClick={() => setStep(step - 1)}>Back</Button>
 					) : null}
-					<Button variant="primary" loading={creating} onClick={next}>
+					<Button
+						variant="primary"
+						loading={creating}
+						disabledReason={nextWhy}
+						onClick={next}
+					>
 						{last ? "Create machine" : "Next"}
 					</Button>
 				</div>

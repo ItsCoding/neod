@@ -5,6 +5,7 @@ import { NavLink } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { RebootDialog } from "@/features/settings/updates/RebootDialog";
 import { attentionHref } from "./AttentionCard";
+import { FirmwareChoice } from "./FirmwareChoice";
 import { moveUuidOf, SettleMoveDialog } from "./SettleMoveDialog";
 
 /** The rows the list shows before "N more" (spec section 8, Overview item 4: desktop and phone alike). */
@@ -53,7 +54,8 @@ function SettleMoveAction({ itemId }: { itemId: string }) {
 
 /**
  * What needs the owner, in the status line: one compact row per item (what happened, one line of why, where to look), at most
- * three, then "N more" opens the rest and "Show fewer" folds them again. An item that waits for a reboot has the inline Reboot…
+ * three, then "N more" opens the rest and "Show fewer" folds them again. An item that waits for a reboot has the inline Reboot…;
+ * one of a restore whose UEFI and TPM state waits for the owner has the owner's choices.
  */
 export function AttentionList({ items }: { items: AttentionItem[] }) {
 	const [all, setAll] = useState(false);
@@ -91,6 +93,13 @@ export function AttentionList({ items }: { items: AttentionItem[] }) {
 								{item.action === "reboot" ? <RebootAction /> : null}
 								{item.action === "settle-move" ? (
 									<SettleMoveAction itemId={item.id} />
+								) : null}
+								{typeof item.action === "object" ? (
+									<FirmwareChoice
+										jobId={item.action.jobId}
+										machine={item.action.machine}
+										back={item.action.back}
+									/>
 								) : null}
 								{href ? (
 									<NavLink

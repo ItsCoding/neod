@@ -217,7 +217,7 @@ export async function moveRig(o: MoveRigOptions = {}): Promise<MoveRig> {
 	const uuid = (await src.get(MV))?.id as string;
 	if (!o.noFirmware) {
 		const hs = o.onBox2 ? h2 : h1;
-		hs.state.set(uuid, { nvram: NVRAM, tpm: TPM });
+		hs.state.set(uuid, { nvram: NVRAM, tpm: TPM }, MV);
 	}
 	// the disk holds something that is not a bare header
 	const disk = `${MV}-disk0.qcow2`;

@@ -46,7 +46,7 @@ export async function runSwapRace(root: string): Promise<string[]> {
 	// The swap happens at the nth time the helper reaches `point`.
 	const state: { swap: "off" | "armed" | "done" } = { swap: "off" };
 	const swapped = () => state.swap === "done";
-	let when: { point: "opened" | "rename"; nth: number } = {
+	let when: { point: "opened" | "file"; nth: number } = {
 		point: "opened",
 		nth: 1,
 	};
@@ -109,7 +109,7 @@ export async function runSwapRace(root: string): Promise<string[]> {
 		tpm: [{ name: "tpm2-00.permall", data: b64("NEW") }],
 	});
 	state.swap = "armed";
-	when = { point: "rename", nth: 1 };
+	when = { point: "file", nth: 1 };
 	seen = 0;
 	await write("commit");
 	if (!swapped()) problems.push("the swap did not happen during commit");

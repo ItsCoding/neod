@@ -10,6 +10,11 @@ vi.mock("@/lib/trpc", () => ({
 			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
 			capacity: { query: async () => new Promise(() => {}) },
 		},
+		// the sidebar names the box of a machine once a second box exists
+		boxes: {
+			list: { query: async () => [] },
+			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+		},
 	},
 }));
 vi.mock("@/features/machines/MachinesPage", () => ({
