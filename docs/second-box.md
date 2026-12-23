@@ -404,9 +404,12 @@ and the Disk app lists them as owned by the original. It takes room: delete it w
   refused when a file that was moved is missing or empty on the first box. The files are compared exactly also when somebody
   defined the original again by hand beside the copy; when it ran there, going back is refused. The dialog looks before its
   button works, and says at once when going back would be refused. The copy's UEFI and TPM files are kept aside before the
-  machine is shut down, and once more when it is off; when that is not possible, the machine keeps running and nothing is
-  deleted. The end of the dialog says where they are. After a restart of neod in the middle, Home says it, or why the machine
-  did not go back.
+  machine is shut down, and once more when it is off. When that is not possible, nothing is deleted: at the first copy the
+  machine keeps running, at the second one it stays on the other box, switched off, and the message says so. The end of the
+  dialog says where the files are. When neod was restarted in the middle, it carries on by itself, and starts the original
+  only if the copy still ran then. Home then says where the files are only when the original ran before the move and stays off
+  now; otherwise the panel's log says it (`journalctl -u neo` on the first box). When a box is away then,
+  neod waits for it, and Home says so with "Settle this move". When going back is refused then, Home says why.
 - **Delete the original** removes its disks. It never removes a disk that a machine uses. The machine can move back to that box later.
 
 **Until the move is over** (or taken back) the machine on the other box does not start from neod and gets no autostart, from the

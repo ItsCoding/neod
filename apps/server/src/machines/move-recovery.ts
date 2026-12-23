@@ -368,8 +368,12 @@ export class MoveRecovery {
 				const off =
 					row.startAfter &&
 					(this.d.stateOf?.(row.name) ?? "stopped") === "stopped";
+				// (read again: the row was handed in before the choice of what to do changed it)
+				const back = this.d.originals.get(row.uuid)?.state === "going-back";
 				this.stuck.set(row.uuid, {
-					why: `A box is away. neod finishes the move when both boxes answer and decides nothing on a guess. ${row.name} is defined on at most one of them meanwhile${off ? ", and it is off because neod cannot tell where it may run" : ""}. If the box is gone for good, settle the move`,
+					why: back
+						? `A box is away. ${row.name} goes back to ${env.from.label} when both boxes answer: the copy on ${env.to.label} is deleted then, and what was written there since the move is lost. If it should stay on ${env.to.label}, or the box is gone for good, settle the move`
+						: `A box is away. neod finishes the move when both boxes answer and decides nothing on a guess. ${row.name} is defined on at most one of them meanwhile${off ? ", and it is off because neod cannot tell where it may run" : ""}. If the box is gone for good, settle the move`,
 				});
 				return "waiting";
 			}
@@ -431,7 +435,7 @@ export class MoveRecovery {
 			case "going-back": {
 				// a copy that was shut down before the restart is not told apart from one that was off: say it, as after a move
 				try {
-					const back = await goBack(env, row);
+					const back = await goBack(env, row, { resumed: true });
 					if (!back.started && !back.told)
 						noteOff(
 							this.d.originals,
@@ -447,17 +451,21 @@ export class MoveRecovery {
 					return "carried-on";
 				} catch (error) {
 					// Refused before anything was deleted: the move is as it was, and no pass takes this up again. No job says why.
+					// (A box that is away is no refusal: the move stays `going-back` and the next pass tries again.)
 					if (this.d.originals.get(row.uuid)?.state !== "kept") throw error;
 					const why = error instanceof Error ? error.message : "it failed";
+					// it may have been shut down for going back, before the restart or now
+					const copy = await machineThere(env, env.to, row).catch(() => null);
+					const off =
+						copy?.state === "stopped" && !/switched off/.test(why)
+							? ". It is switched off there"
+							: "";
 					this.d.originals.addNote({
 						kind: "back",
 						uuid: row.uuid,
 						name: row.name,
 						box: row.toBox,
-						text: `${why}${/Nothing was deleted/.test(why) ? "" : `. Nothing was deleted, ${row.name} stays on ${env.to.label}`}`.slice(
-							0,
-							400,
-						),
+						text: `${`${why}${/Nothing was deleted/.test(why) ? "" : `. Nothing was deleted, ${row.name} stays on ${env.to.label}`}`.slice(0, 400 - off.length)}${off}`,
 					});
 					this.stuck.delete(row.uuid);
 					this.d.log(`${row.name} did not go back: ${why}`);

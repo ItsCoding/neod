@@ -358,7 +358,7 @@ describe("a deletion that neod orders sets the files aside first", () => {
 					expect.objectContaining({
 						title: `${MV} did not go back to box 1`,
 						detail: expect.stringMatching(
-							/^mv-1 cannot go back: .*Nothing was deleted, it stays on box 2$/,
+							/^mv-1 cannot go back: .*Nothing was deleted, it stays on box 2\. It is switched off there$/,
 						),
 					}),
 				]);
@@ -367,6 +367,37 @@ describe("a deletion that neod orders sets the files aside first", () => {
 			m.dstHelper.asideBroken(false);
 			expect((await goBack()).view?.state).toBe("succeeded");
 			expect(await home()).toEqual([]);
+		});
+
+		test("a box goes away in the middle: it waits, Home says so on every pass, and it goes back when the box answers", async () => {
+			await moved({ running: true });
+			// box 2 answers the first looks, and is away when its files are to be kept
+			await m.dst.power(MV, "forceOff");
+			cutOff();
+			m.dstHelper.reject.push({
+				step: "keep",
+				error: new NeoError("UNAVAILABLE", "box 2 is offline"),
+			});
+			for (const _pass of [1, 2]) {
+				expect(await home()).toEqual([
+					expect.objectContaining({
+						title: `The move of ${MV} is not finished`,
+						action: "settle-move",
+						detail: expect.stringMatching(
+							/^A box is away\. mv-1 goes back to box 1 when both boxes answer: the copy on box 2 is deleted then/,
+						),
+					}),
+				]);
+				expect(rowOf()?.state).toBe("going-back");
+				expect(await names(m.dst)).toContain(DISK);
+			}
+			m.dstHelper.reject.length = 0;
+			expect(await home()).toEqual([
+				expect.objectContaining({ title: `${MV} is off after a move` }),
+			]);
+			expect(rowOf()).toBeNull();
+			expect(await m.dst.get(MV)).toBeNull();
+			expect(await m.src.get(MV)).toMatchObject({ id: m.uuid });
 		});
 
 		test("carried on: Home says where the older files are, with the machine that stays off", async () => {

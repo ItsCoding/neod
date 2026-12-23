@@ -1660,6 +1660,8 @@ export async function goBack(
 		waitMs?: number;
 		/** Called once the copy is shut down and before anything of it is deleted: the job cannot be cancelled from here on. */
 		beforeDelete?: () => void;
+		/** Carried on after a restart: a box that is away is waited for (the move stays `going-back`), nobody is there to ask again. */
+		resumed?: boolean;
 	} = {},
 ): Promise<WentBack> {
 	await assertOriginalCanReturn(env, row);
@@ -1711,8 +1713,9 @@ export async function goBack(
 		if (target) await secure(target).catch(refused);
 		opts.beforeDelete?.();
 	} catch (error) {
-		// it keeps running where it is, and the move stays as it was
-		env.originals.update(row.uuid, { state: "kept" });
+		// nothing was deleted, and the move stays as it was
+		if (!(opts.resumed && away(error)))
+			env.originals.update(row.uuid, { state: "kept" });
 		throw error;
 	}
 	if (target && apart.length > 0) {
