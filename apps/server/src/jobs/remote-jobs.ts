@@ -192,12 +192,22 @@ export class RemoteJobs {
 		}));
 	}
 
+	/** What the box says, with the values this server holds for the stack and what looks like a secret taken out. */
+	private redactorOf(row: Row): (text: string) => string {
+		const stack = this.store.byId(paramsOf(row).stackId);
+		const values = new ValueRedactor();
+		if (stack) values.learn(this.o.secretsOf(stack));
+		return (text) => redact(values.apply(plain(text)));
+	}
+
 	private progress(row: Row, status: BoxJobStatus): void {
 		const next = {
 			state: "running" as const,
 			progress: status.percent === null ? null : Math.round(status.percent),
 			message:
-				row.remote === "cancel" ? "Cancelling" : redact(plain(status.message)),
+				row.remote === "cancel"
+					? "Cancelling"
+					: this.redactorOf(row)(status.message),
 			steps: this.stepsAt(status.step, "running"),
 		};
 		if (
@@ -224,14 +234,12 @@ export class RemoteJobs {
 		} catch {
 			// nothing was copied yet
 		}
-		const stack = this.store.byId(paramsOf(row).stackId);
-		const redactor = new ValueRedactor();
-		if (stack) redactor.learn(this.o.secretsOf(stack));
+		const clean = this.redactorOf(row);
 		for (let piece = 0; piece < PIECES && from < LOG_LIMIT; piece++) {
 			const got = await stacks.log(row.id, from);
 			// an offset that does not move forward ends it
 			if (got.next <= from) return;
-			const lines = redactor.apply(plain(got.text)).split("\n");
+			const lines = clean(got.text).split("\n");
 			if (lines.at(-1) === "") lines.pop();
 			for (const line of lines) this.o.jobs.appendLog(row.id, line);
 			from = got.next;
@@ -260,7 +268,7 @@ export class RemoteJobs {
 						box: box.name,
 						thisName: this.o.boxes.thisName(),
 					})
-				: redact(plain(status.message)) || "The deploy failed";
+				: this.redactorOf(row)(status.message) || "The deploy failed";
 			this.end(row, "failed", message, status.step);
 			return;
 		}
@@ -280,7 +288,17 @@ export class RemoteJobs {
 		const p = paramsOf(row);
 		const revision = this.store.revision(p.stackId, p.rev);
 		const riskKeys = revision?.riskKeys ?? [];
-		const done: StackApplyResult = result ?? {
+		const clean = this.redactorOf(row);
+		const done: StackApplyResult = (result && {
+			...result,
+			images: result.images.map((i) => ({
+				service: clean(i.service),
+				image: clean(i.image),
+				digest: i.digest === null ? null : clean(i.digest),
+			})),
+			filesNote: result.filesNote === null ? null : clean(result.filesNote),
+			note: result.note === null ? null : clean(result.note),
+		}) ?? {
 			images: [],
 			filesCommit: null,
 			filesChanged: null,

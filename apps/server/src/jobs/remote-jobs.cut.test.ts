@@ -534,6 +534,55 @@ describe("what the box answers", () => {
 		expect(done.revision).toMatchObject({ result: "succeeded" });
 	});
 
+	test("this server's secrets are taken out of what the box says about the end", async () => {
+		await start();
+		const dockers = t.h.host.dockers;
+		const real = dockers.stacksOf.bind(dockers);
+		// a box that was taken over puts a value it was sent where the owner reads it, without a word that would give it away
+		const told = `it was ${SECRET}`;
+		dockers.stacksOf = (id) => ({
+			...real(id),
+			status: async () => ({
+				state: "succeeded",
+				step: 6,
+				percent: 100,
+				message: told,
+				result: {
+					images: [{ service: told, image: told, digest: null }],
+					filesCommit: null,
+					filesChanged: null,
+					filesNote: told,
+					note: told,
+					durationMs: 1,
+					step: "Verify",
+				},
+			}),
+		});
+		const started = await deploy();
+		const done = await settled(started);
+		expect(done.revision).toMatchObject({
+			result: "succeeded",
+			note: "it was [redacted]",
+			filesNote: "it was [redacted]",
+		});
+		expect(JSON.stringify([done.revision, done.job])).not.toContain(SECRET);
+		await t.stacks.ended(started.jobId);
+
+		dockers.stacksOf = (id) => ({
+			...real(id),
+			status: async () => ({
+				state: "failed",
+				step: 6,
+				percent: 90,
+				message: told,
+			}),
+		});
+		const failed = await settled(await deploy());
+		expect(failed.revision?.note).toBe("it was [redacted]");
+		expect(failed.job?.message).toBe("it was [redacted]");
+		dockers.stacksOf = real;
+	});
+
 	test("a container there with another stack's id is not this stack's", async () => {
 		await start();
 		await settled(await deploy());

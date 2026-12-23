@@ -57,7 +57,7 @@ const Text = (max: number) => z.string().max(max);
  * A name or a label of the box, as it is shown: a line break could fake a row of a list and a direction mark turn text around,
  * so control and format characters become the replacement character.
  */
-const Shown = (max: number) =>
+export const Shown = (max: number) =>
 	Text(max).transform((value) =>
 		value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, "\uFFFD"),
 	);

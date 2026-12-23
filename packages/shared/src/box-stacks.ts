@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { AgentError, type AgentOpTable } from "./agent-wire.js";
-import { DockerAuthWire } from "./box-docker.js";
+import { DockerAuthWire, Shown } from "./box-docker.js";
 import { BoxId } from "./ids.js";
 import { JobId } from "./jobs.js";
 import { StackId, StackName } from "./stack-names.js";
@@ -92,18 +92,18 @@ export const StackApplyResultWire = z.strictObject({
 	images: z
 		.array(
 			z.strictObject({
-				service: z.string().max(255),
-				image: z.string().max(600),
-				digest: z.string().max(100).nullable(),
+				service: Shown(255),
+				image: Shown(600),
+				digest: Shown(100).nullable(),
 			}),
 		)
 		.max(200),
 	filesCommit: CommitId.nullable(),
 	filesChanged: StackFilesChanged.nullable(),
-	filesNote: z.string().max(500).nullable(),
-	note: z.string().max(500).nullable(),
+	filesNote: Shown(500).nullable(),
+	note: Shown(500).nullable(),
 	durationMs: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
-	step: z.string().max(100),
+	step: Shown(100),
 });
 
 export const BoxJobState = z.enum([
@@ -121,7 +121,7 @@ export const BoxJobStatus = z.strictObject({
 	/** The index of the step the job is in, or was in when it ended. */
 	step: z.number().int().min(0).max(30).nullable(),
 	percent: z.number().min(0).max(100).nullable(),
-	message: z.string().max(500),
+	message: Shown(500),
 	result: StackApplyResultWire.optional(),
 });
 export type BoxJobStatus = z.infer<typeof BoxJobStatus>;
