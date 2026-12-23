@@ -2725,6 +2725,21 @@
 .mch-tbl-boxes .tbl td[data-col="state"] .mch-ran {
 	white-space: nowrap;
 }
+/* A long box name wraps in its chip, so the whole name is read and the table does not grow with it: the column never asks for more
+   than a short name ("box-2") does, and takes more when there is room. */
+.mch-tbl-boxes .tbl td[data-col="box"] {
+	min-width: 84px;
+}
+.mch-tbl-boxes .tbl td[data-col="box"] .bx-chip {
+	height: auto;
+	min-height: 20px;
+	max-width: 100%;
+	padding-block: 3px;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	line-height: 1.25;
+	border-radius: 10px;
+}
 /* The actions stay in view even if a long name ever makes the table wider than its room. The cell is opaque, so it is painted in
    its row's colours: the header band, the hover, the tint of an offline row. Without a scroll there is nothing to shade. */
 .mch-tbl-boxes .tbl th:last-child,
