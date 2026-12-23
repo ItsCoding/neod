@@ -86,6 +86,25 @@ session survives a closed window or a dropped connection.
   you close them there) and deletes the key files, the one kept aside included.
 - **What is not there yet.** The Assistant's host shell stays on the first box.
 
+### Terminals of machines on the second box
+
+A machine on the second box gets terminal access like one on the first: on its page (Machines > the machine > Terminal access) with
+an account's password, once. With a second box, **New session** in the Terminal lists the machines that have no access yet, with the way to that page.
+Its sessions run in tmux in the machine, and the pasted files go the same way.
+
+- **The way there.** The first box logs in to the machine's own address on your LAN; the connection does not pass through the second
+  box's key or agent. So a machine of the second box must be on the LAN bridge: a machine on that box's NAT network has an address
+  that exists only there, and setting up access for it is refused before the password is sent. So is it for a machine with any card
+  that is not on the LAN bridge. Directly before the login the second box is asked for the machine's address again: when it
+  cannot say it, or says another one, nothing is sent (the guest agent in the machine lets its box say the address for sure). A
+  name that machines on both boxes have is refused too.
+- **When something is cut.** A session stays in the machine's tmux through a lost connection, a restart of neod and a second box
+  that was away, and is opened again as the same session.
+- **A box that is away.** The machine's group in the Terminal stays, says which box is away and keeps its sessions and its access.
+  neod still tries to reach a machine that was running at its last known address: the machine may be up although the panel cannot
+  reach its box.
+- **A machine that moves** keeps its access: it follows the machine's UUID.
+
 ## Removing a box
 
 Remove deletes the panel's key on the box and the pin the panel kept for it. Nothing on the box is stopped, and the box can be
@@ -120,6 +139,8 @@ back), it compares the two releases.
   and is followed again afterwards.
 - **A first box installed by hand** has no signed build to send. Update it once in Settings > Updates (or run the installer
   again from a signed release); the panel says so on the box's card.
+- **Once, after this update:** terminal access that was set up for a machine of the second box while it was on that box's NAT
+  network: remove it on the machine's page and set it up again.
 
 ## Docker on the second box
 
@@ -280,8 +301,41 @@ the connection, so nothing is written to the second box's own disks except a tem
 
 A machine moves with its disks, its UEFI variables and TPM state, its UUID and its MAC addresses, so the guest sees the same computer
 and keeps its address from the router. Its schedules, backup history, notes and terminal access stay with it: they follow the
-machine's UUID and name, not the box. The screens come in a later milestone; the calls are `machines.moveCheck`, `machines.move`,
+machine's UUID and name, not the box. In the panel a machine's menu (in the list and on its page) has **Move to <box>**; see
+"Moving and going back in the panel" below. The calls are `machines.moveCheck`, `machines.move`,
 `machines.moveBack` and `machines.originalDelete` (the last two ask for the password), and `machines.originals` lists what is kept.
+
+### Moving and going back in the panel
+
+All of this is there only with a second box.
+
+- **Move to <box>** opens a dialog that first shows every check, each passed, refused (with what to change) or a note, and the
+  choice to back the machine up first. **Move** is off while a check is refused. How long the copy takes is only said once neod has
+  measured the speed between the two boxes, and it is the copy alone: shutting down, the backup and the start come on top.
+- **While it runs** the dialog shows the job's steps and its progress, with **Cancel move** until the switch over. Closing the
+  dialog changes nothing; the list and the machine's page say that the move runs and have **Show progress**. Cancelled while the
+  machine is still shutting down, neod waits until it is off and starts it again; a machine that does not shut down keeps running.
+- **When neod restarts in the middle**, the dialog says where the machine is. neod does not start it by itself after that: a
+  machine that ran and is off is said so, with **Start**.
+- **The result** says where the machine is, its address and whether a backup was taken. When it did not start on the other box it
+  says so and offers **Try starting again** and **Go back**.
+- **The kept original** is a locked row on its box in the list and the sidebar (under the status filter All), with **Go back…** and
+  **Delete the original…**; the moved machine's page has both too. Both say what is lost and ask for the password. They are off,
+  with the reason, while a box is away or on another release.
+- **Before a moved machine is deleted or restored over** the dialog says when the copy holds the only TPM state or UEFI variables
+  left (the original on the first box no longer has what was moved). The button waits while neod looks. When neod cannot look, the
+  dialog says so, and typing the machine's name stands for your own look. A restore that leaves the UEFI and TPM state alone says
+  nothing about it.
+- **A move that neod cannot finish by itself** is shown on Home and in the Machines app with what neod says about it. The panel has
+  no button that settles it yet; neod tries again every five minutes and when a box comes back.
+- **A box that is gone for good.** When a box has been away for a day, Home says what works without it. neod asks the box that is left
+  first. When the machine is defined there, Home says so, and whether it can be started; a machine whose move was over is not
+  affected at all, also while its original was being deleted. Only when it is not defined there the advice is to restore the last
+  backup of the machine as a new machine **under another name** on the box that is left. The original's disks stay where they are,
+  and the panel cannot bring the original back yet. The restore goes to the box the dialog shows, and the result names it; a box
+  that is away is refused (a request to the API that names no box goes to this server then, and the answer says so). Removing
+  the box is refused while a move or a kept original names it; the step that ends that for a box that is gone is not in the panel
+  yet. A move that is not finished refuses a restore over the machine, never a restore under another name.
 
 **Before anything stops** the panel checks, and refuses with what to change: both boxes online and on one release; the machine
 running or stopped (not paused, no saved state, no snapshots); every disk in the machine storage and none on a base image, no
@@ -309,8 +363,8 @@ and the Disk app lists them as owned by the original. It takes room: delete it w
   defines the original again; it runs again if it ran when you went back. It refuses, and deletes nothing, when a disk of the
   original is gone, and when the copy has UEFI variables or TPM state and the first box's own files are not exactly the ones that were
   moved (the copy keeps running, and the message says which file is missing, empty or different). To have the machine back there with
-  the copy's files, delete the original and then move the machine. When somebody defined the original again by hand beside the copy
-  and it ran, "Settle" on Home comes first.
+  the copy's files, delete the original and then move the machine. The files are compared exactly also when somebody defined the
+  original again by hand beside the copy; when it ran there, going back is refused.
 - **Delete the original** removes its disks. It never removes a disk that a machine uses. The machine can move back to that box later.
 
 **Until the move is over** (or taken back) the machine on the other box does not start from neod and gets no autostart, from the
@@ -326,14 +380,25 @@ cut it carries every unfinished move to its end, or takes it back, by the same f
 (a machine defined on both boxes, which neod leaves alone).
 
 **The last copy of the UEFI and TPM files is never deleted.** A move only copies them, so the first box normally still has them.
-The move notes the checksum of each file it copied. While the original is not defined on the first box, nothing can have written those
-files, so they must be exactly the ones that were copied: none missing, empty, different or added. When they are not, and the other box
-has UEFI or TPM state, neither taking the move back nor going back deletes anything there: the move says what differs and stays. An
-original that is defined there may have run and changed them, so then it is enough that the files are there, until they were once found
-gone. When
-no machine is defined on the other box at that moment, the original is defined on the first box again, switched off and without
+The move notes the checksum of each file it copied. Once the original has left the first box, its files there must be exactly the ones
+that were copied: none missing, empty, different or added. When they are not, and the other box has UEFI or TPM state, neither taking
+the move back nor going back deletes anything there: the move says what differs and stays. That holds also when somebody defined the
+original on the first box again by hand: a start that changed the files and a start that made new, empty ones look the same afterwards.
+Only an original that never left its box (the move ended before that) may have changed them itself, so there it is enough that the
+files are there and not empty.
+
+When no machine is defined on the other box at that moment, the original is defined on the first box again, switched off and without
 autostart. Put the files back (the UEFI variables are `/var/lib/libvirt/qemu/nvram/<name>_VARS.qcow2`, the TPM state is the folder
-`/var/lib/libvirt/swtpm/<uuid>/tpm2/`) and it is tried again, or use "Settle this move". A machine that was moved before its first boot has
+`/var/lib/libvirt/swtpm/<uuid>/tpm2/`) and it is tried again, but **only when the message says so**. Never copy older UEFI or TPM
+files over newer ones. neod writes down what it finds on the first box before a start can hide it, and the message follows that:
+
+- the files were the ones that were moved when neod put the original back, and differ now: a start changed them. The original is the
+  current machine and nothing needs to be done; what was copied stays on the other box.
+- a file was missing or empty there at any look: what a start made there is new and empty. The state that was moved is on the other box
+  and may be the only copy. Do not delete it there, and keep the recovery key of encrypted disks ready.
+- neod cannot tell which of the two it was: the message says that, copy nothing over the files and delete nothing on the other box.
+
+While both boxes define the machine, neod deletes neither and advises no copying. A machine that was moved before its first boot has
 no such files and is taken back as usual. For a move made before neod kept that note, a machine that never started on the first box
 cannot be told from one that lost its files, and going back is refused for it once the copy has made some. A move that is taken back
 also keeps the copy when the copy wrote to its disks since they were checked: it was started some other way, and the move stands. A copy that is off then gets what still waits put in place, unless it has written its own state, and Home says
@@ -345,8 +410,9 @@ are refused, and finishing the move and "Settle this move" carry on and keep wha
 and neod could not compare the two, Home says so until the original is deleted.
 
 When the other box cannot read its own copy of those files, the first box's files decide. A move whose copy is not defined there, or was
-started, is taken back or closed as usual when they are the ones that were moved. "Go back" then deletes nothing and says so: delete the
-machine on the other box in the Machines app (its UEFI and TPM files go with it), then go back.
+started, is taken back or closed as usual when they are the ones that were moved. "Go back" then deletes nothing and says so. Delete the
+machine on the other box in the Machines app (its UEFI and TPM files go with it) and then go back **only when the message says so**:
+where the first box's files are damaged or cannot be compared, that would delete the last copy.
 
 **The UEFI and TPM state of the copy** goes through the same helper steps as a restore (stage, commit, settle, revert), and each can
 be run again where it was cut off: a commit that was cut off is finished by running it again, or put back by a revert. The move

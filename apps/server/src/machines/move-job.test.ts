@@ -95,3 +95,47 @@ describe("a disk that is mostly empty", () => {
 		});
 	}
 });
+
+describe("a cancel while the guest is still shutting down", () => {
+	for (const onBox2 of [false, true])
+		test(`${onBox2 ? "on box 2" : "on box 1"}: it is waited for and started again, as the dialog says`, async () => {
+			m = await moveRig({ running: true, onBox2 });
+			const real = m.src.power.bind(m.src);
+			let asked = () => {};
+			const shuttingDown = new Promise<void>((resolve) => {
+				asked = resolve;
+			});
+			// the guest takes a moment to stop, as a real one does
+			m.src.power = async (name, action) => {
+				if (action !== "shutdown") return real(name, action);
+				setTimeout(() => void real(name, action), 60);
+				asked();
+			};
+			const { jobId } = await m.move();
+			await shuttingDown;
+			await m.rig.jobs.cancel(jobId);
+			await m.rig.jobs.ended(jobId);
+			// past the moment the guest would stop by itself
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			expect((await m.src.get(MV))?.state).toBe("running");
+			expect(await m.dst.get(MV)).toBeNull();
+			expect(m.rig.machines.originals.get(m.uuid)).toBeFalsy();
+		});
+
+	test("a guest that does not stop keeps running, and nothing is left of the move", async () => {
+		m = await moveRig({ running: true });
+		let asked = () => {};
+		const shuttingDown = new Promise<void>((resolve) => {
+			asked = resolve;
+		});
+		m.src.power = async (_name, action) => {
+			if (action === "shutdown") asked();
+		};
+		const { jobId } = await m.move();
+		await shuttingDown;
+		await m.rig.jobs.cancel(jobId);
+		await m.rig.jobs.ended(jobId);
+		expect((await m.src.get(MV))?.state).toBe("running");
+		expect(m.rig.machines.originals.get(m.uuid)).toBeFalsy();
+	});
+});

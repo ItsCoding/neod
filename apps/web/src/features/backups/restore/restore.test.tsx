@@ -12,11 +12,13 @@ import {
 	inPlaceBlocker,
 	inPlaceText,
 	inPlaceWarning,
+	madeOn,
 	NEO_KEPT_ASIDE,
 	overBlocker,
 	RESTORED_DIR,
 	type RestoreDraft,
 	replaces,
+	shownBox,
 	stepProblem,
 	whatOptions,
 	whereWords,
@@ -313,6 +315,7 @@ describe("restoring a machine", () => {
 		const patches: unknown[] = [];
 		const update = (patch: unknown) => patches.push(patch);
 		const facts = {
+			id: "m-1",
 			box: "box-00000b02",
 			state: "stopped",
 			snapshotCount: 0,
@@ -343,7 +346,7 @@ describe("restoring a machine", () => {
 		]);
 		await userEvent.selectOptions(select, "local");
 		expect(patches).toContainEqual({ box: "local" });
-		// untouched: the server decides (the box of the machine); chosen: it is sent
+		// (the sheet puts the box it shows into the draft before it sends it: `shownBox`)
 		expect(
 			buildRequest(machine, draft, { poolChoice: false })?.where,
 		).not.toHaveProperty("box");
@@ -416,6 +419,7 @@ describe("restoring a machine", () => {
 
 	it("refuses over the machine while it runs or has snapshots", () => {
 		const facts = {
+			id: "m-1",
 			box: "local",
 			state: "running",
 			snapshotCount: 0,
@@ -439,6 +443,41 @@ describe("restoring a machine", () => {
 		expect(
 			stepProblem("where", machine, draft, { blocker: null, overBlock: null }),
 		).toMatch(/lower-case/);
+	});
+});
+
+describe("the box a new machine is shown and sent with", () => {
+	const boxes = [{ id: "box-00000b02", name: "Box 2" }];
+	const on = (box: string) => ({ box });
+
+	it.each([
+		["the chosen one", "local", on("box-00000b02"), boxes, "local"],
+		["the box of the machine", null, on("box-00000b02"), boxes, "box-00000b02"],
+		["this server without a machine", null, undefined, boxes, "local"],
+		[
+			"the machine's box where no choice is shown",
+			null,
+			on("box-00000b02"),
+			[],
+			"box-00000b02",
+		],
+		[
+			"this server for a box that was removed",
+			null,
+			on("box-00000b03"),
+			boxes,
+			"local",
+		],
+	])("%s", (_what, chosen, vm, list, box) => {
+		expect(shownBox(chosen, vm, list)).toBe(box);
+	});
+
+	it("is named in the result only when there is more than one", () => {
+		expect(madeOn("local", on("local"), [])).toBe("");
+		expect(madeOn("local", undefined, boxes)).toBe(" on this server");
+		expect(madeOn("box-00000b02", undefined, boxes)).toBe(" on Box 2");
+		// Settings is hidden here: no name is known
+		expect(madeOn("box-00000b02", undefined, [])).toBe(" on the other box");
 	});
 });
 

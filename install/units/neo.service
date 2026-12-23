@@ -19,6 +19,8 @@ ExecStart=/opt/neo/node/bin/node /opt/neo/current/app/dist/main.js
 Restart=on-failure
 RestartSec=5
 UMask=0077
+# No core files: the memory of neod and of the ssh it starts holds passwords and keys.
+LimitCORE=0
 # /run/neo holds the Desktop view's service-auth socket (svc-auth.sock) that Caddy dials for every request of a desktop-only
 # app. Only neo can create files here (mode 0711: others may traverse to the socket, which is 0666, but not write or list),
 # so no other local process can answer Caddy's auth subrequests in neo's place.

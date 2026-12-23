@@ -370,6 +370,40 @@ describe("real terminal driver: ssh invocation", () => {
 });
 
 describe("real terminal driver: list, kill, capture", () => {
+	test("a line with a time that is no time or a name that cannot be shown is dropped; texts are cut and cleaned", async () => {
+		const stdout = [
+			"no-time:99999999999999999999:0:bash:/",
+			`${"n".repeat(201)}:1700000000:0:bash:/`,
+			"bell\u0007:1700000000:0:bash:/",
+			"turned\u202eround:1700000000:0:bash:/",
+			"clients:1700000000:99999999999999999999:bash:/",
+			`ok:1700000000:0:${"c".repeat(300)}\u001b[2J:/${"d".repeat(5000)}`,
+		].join("\n");
+		const { driver } = fixture([{ stdout }]);
+		const [only, ...rest] = await driver.list();
+		expect(rest).toEqual([]);
+		expect(only).toMatchObject({ name: "ok" });
+		expect(only?.paneCommand).toBe("c".repeat(128));
+		expect(only?.cwd).toBe(`/${"d".repeat(4095)}`);
+	});
+
+	test("at most 200 sessions of one answer, neod's own before the others", async () => {
+		const stdout = [
+			...Array.from({ length: 500 }, (_, i) => `other-${i}:1700000000:0::`),
+			`neo-${ID}:1700000000:0::`,
+		].join("\n");
+		const { driver } = fixture([{ stdout }]);
+		const sessions = await driver.list();
+		expect(sessions).toHaveLength(200);
+		expect(sessions[0]?.id).toBe(ID);
+	});
+
+	test("an answer of more than a mebibyte is not taken", async () => {
+		const stdout = `neo-${ID}:1700000000:0::\n`.padEnd(1024 * 1024 + 1, "x");
+		const { driver } = fixture([{ stdout }]);
+		await expect(driver.list()).rejects.toThrow("answered too much");
+	});
+
 	test("list parses neod sessions and foreign ones, and skips lines it does not understand", async () => {
 		const stdout = [
 			`neo-${ID}:1700000000:2:vim:/home/user/my:project`,

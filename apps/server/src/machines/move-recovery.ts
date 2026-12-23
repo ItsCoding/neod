@@ -3,17 +3,23 @@ import {
 	type AttentionItem,
 	type BoxId,
 	type Machine,
+	MOVE_RETRIES,
 	NeoError,
+	SETTLE_APPROVED,
 } from "@neo/shared";
+import { AWAY_WAIT } from "../jobs/kinds/on-box.js";
 import {
 	deleteOriginal,
 	finishMove,
 	goBack,
+	LastCopyError,
 	type MoveEnv,
 	machineThere,
 	noteOff,
+	onlyOnTarget,
 	undoMove,
 } from "./move-ops.js";
+import { goneText, type Here, wayOut } from "./move-says.js";
 import type { OriginalRow, OriginalStore } from "./originals.js";
 
 // What happens to a move whose job is not there any more: the panel was killed, the box was away for longer than the job waited, the power
@@ -25,6 +31,15 @@ import type { OriginalRow, OriginalStore } from "./originals.js";
 //   copying/moving, the target has no machine                              → the move is undone (the original is defined again)
 //   both boxes define the machine                                          → left alone and told (somebody defined it by hand)
 //   undoing, going-back, deleting                                          → carried on from where it stood (each step is idempotent)
+
+/**
+ * The notice of a move that cannot finish by itself: what is so, then what to do about it, which is nothing while the dialog that
+ * settles it is not approved. `stays`: no retry ends it. A state that says itself that neod tries again is not told so twice.
+ */
+const stuckText = (state: string, settle: string, stays = false) =>
+	SETTLE_APPROVED
+		? `${state}. ${settle}`
+		: `neod could not finish this move by itself. ${state}.${stays ? " This notice stays until the step that ends the move is in the panel" : /neod tries (that )?again/.test(state) ? "" : ` ${MOVE_RETRIES}`}`;
 
 const EVERY_MS = 5 * 60_000;
 
@@ -81,6 +96,21 @@ export class MoveRecovery {
 
 	constructor(private readonly d: MoveRecoveryDeps) {}
 
+	private twinsText(uuid: string, label: (box: BoxId) => string): string {
+		const row = this.d.originals.get(uuid);
+		const gone = this.d.originals.facts(uuid)?.gone ?? [];
+		// the owner has to choose one of the two: which of them has lost its files is said with it
+		const lost =
+			row && gone.length > 0
+				? `. ${goneText(gone, label(row.fromBox), label(row.toBox))}`
+				: "";
+		const same = `Both are the same machine (UUID ${uuid}). neod starts neither while both are defined, and deletes neither by its name${lost}`;
+		if (SETTLE_APPROVED)
+			return `${same}. Settle it: choose the one to keep; the other's definition is removed and no disk is deleted.`;
+		// with no move of neod's behind it there is nothing neod could finish
+		return row ? stuckText(same, "") : `${same}.`;
+	}
+
 	/** Whether the move is told on Home as one that cannot finish by itself (what "Settle" acts on). */
 	isStuck(uuid: string): boolean {
 		const item = this.stuck.get(uuid);
@@ -126,7 +156,7 @@ export class MoveRecovery {
 					level: running.length > 0 ? ("error" as const) : ("warn" as const),
 					title: `${name} is defined on ${where}`,
 					detail:
-						`${running.length > 0 ? `It runs on ${running.join(" and ")}. ` : ""}Both are the same machine (UUID ${uuid}). neod starts neither while both are defined, and deletes neither by its name. Settle it: choose the one to keep; the other's definition is removed and no disk is deleted.`.slice(
+						`${running.length > 0 ? `It runs on ${running.join(" and ")}. ` : ""}${this.twinsText(uuid, label)}`.slice(
 							0,
 							500,
 						),
@@ -211,14 +241,15 @@ export class MoveRecovery {
 						.map((b) => (b === row.fromBox ? env.from.label : env.to.label))
 						.join(" and ");
 					// a box that is off for the night is no reason to offer a way out yet
-					const long = away.some(
-						(b) => (this.d.awayMs?.(b) ?? 0) >= AWAY_BEFORE_SETTLE_MS,
-					);
+					const gone = away.find((b) => this.awayLong(b));
+					const moved = `${row.name} was moved from ${env.from.label} to ${env.to.label} and its original is kept`;
 					this.stuck.set(row.uuid, {
-						why: long
-							? `${names} does not answer. ${row.name} was moved from ${env.from.label} to ${env.to.label} and its original is kept; going back or deleting it needs both boxes. If a box is gone for good, settle the move`
-							: `${names} is offline. ${row.name} was moved from ${env.from.label} to ${env.to.label} and its original is kept; going back or deleting it waits until both boxes answer. Nothing needs doing; if the box stays away for a day, Home offers to settle the move`,
-						calm: !long,
+						why: !gone
+							? `${names} is offline. ${moved}; going back or deleting it waits until both boxes answer. Nothing needs doing${SETTLE_APPROVED ? "; if the box stays away for a day, Home offers to settle the move" : "."}`
+							: SETTLE_APPROVED
+								? `${names} does not answer. ${moved}; going back or deleting it needs both boxes. If a box is gone for good, settle the move`
+								: `${names} does not answer. Going back and deleting the original of ${row.name} need both boxes. Nothing is deleted meanwhile. ${await this.wayOutOf(env, row, gone)}`,
+						calm: !gone,
 					});
 				} else this.stuck.delete(row.uuid);
 				continue;
@@ -257,6 +288,46 @@ export class MoveRecovery {
 				if (state === null && this.d.offline?.(n.box)) continue;
 				this.d.originals.dropNote(n.uuid);
 			}
+	}
+
+	/** Whether a box has been away so long that it may be gone for good. */
+	private awayLong(box: BoxId): boolean {
+		return (
+			this.d.offline?.(box) === true &&
+			(this.d.awayMs?.(box) ?? 0) >= AWAY_BEFORE_SETTLE_MS
+		);
+	}
+
+	/** What can be done when a box of a move may be gone for good: the box that is left is asked, `wayOut` says it. */
+	private async wayOutOf(
+		env: MoveEnv,
+		row: OriginalRow,
+		gone: BoxId,
+	): Promise<string> {
+		const firstGone = gone === row.fromBox;
+		const [lost, left] = firstGone ? [env.from, env.to] : [env.to, env.from];
+		// asked once: this is a sentence, and the next pass asks again
+		const once = { ...(env.awayWait ?? AWAY_WAIT), maxMs: 0 };
+		const here = await machineThere({ ...env, awayWait: once }, left, row).then(
+			(m): Here => (!m ? "none" : m.state === "stopped" ? "off" : "running"),
+			(): Here => "unknown",
+		);
+		return wayOut({
+			name: row.name,
+			state: row.state,
+			firstGone,
+			lost: lost.label,
+			left: left.label,
+			here,
+			gone: this.d.originals.facts(row.uuid)?.gone ?? [],
+		});
+	}
+
+	/** "X is switched off", as far as the boxes' last lists tell; else empty. */
+	private stateSentence(name: string): string {
+		const state = this.d.stateOf?.(name);
+		if (!state) return "";
+		return `${name} ${state === "stopped" ? "is switched off" : "is running"}`;
 	}
 
 	/**
@@ -303,13 +374,33 @@ export class MoveRecovery {
 			return result;
 		} catch (error) {
 			if (error instanceof NeoError && error.code === "UNAVAILABLE") {
+				const gone = [row.fromBox, row.toBox].find((b) => this.awayLong(b));
+				if (gone && !SETTLE_APPROVED) {
+					const lost = gone === row.fromBox ? env.from : env.to;
+					this.stuck.set(row.uuid, {
+						why: `${lost.label} has not answered for a day, so ${row.state === "deleting" ? `deleting the original of ${row.name} is not finished` : `the move of ${row.name} is not finished and nothing is deleted`}. ${await this.wayOutOf(env, row, gone)}`,
+					});
+					return "waiting";
+				}
 				this.stuck.set(row.uuid, {
-					why: `A box is away. neod finishes the move when both boxes answer and decides nothing on a guess. ${row.name} is defined on at most one of them meanwhile${row.startAfter ? ", and it is off because neod cannot tell where it may run" : ""}. If the box is gone for good, settle the move`,
+					why: stuckText(
+						`A box is away, and neod decides nothing on a guess. ${row.name} is defined on at most one of them meanwhile${row.startAfter && (this.d.stateOf?.(row.name) ?? "stopped") === "stopped" ? ", and it is off because neod cannot tell where it may run" : ""}`,
+						"If the box is gone for good, settle the move",
+					),
 				});
 				return "waiting";
 			}
+			// not shortened here: what the owner has to do is in the message, and the item cuts its own end
+			const said = error instanceof Error ? error.message : "It failed";
+			const state = this.stateSentence(row.name);
 			this.stuck.set(row.uuid, {
-				why: `${error instanceof Error ? error.message : "It failed"}. The original of ${row.name} and its copy are kept. "Settle this move" shows what is where and deletes nothing`,
+				why: stuckText(
+					SETTLE_APPROVED
+						? `${said}. The original of ${row.name} and its copy are kept`
+						: [said, state].filter(Boolean).join(". "),
+					'"Settle this move" shows what is where and deletes nothing',
+					error instanceof LastCopyError && error.stays,
+				),
 			});
 			throw error;
 		}
@@ -322,9 +413,13 @@ export class MoveRecovery {
 			to: await machineThere(env, env.to, row),
 		};
 		switch (row.state) {
-			case "going-back":
-				await goBack(env, row);
+			case "going-back": {
+				// a copy that was shut down before the restart is not told apart from one that was off: say it, as after a move
+				const back = await goBack(env, row);
+				if (!back.started && !back.told)
+					noteOff(this.d.originals, row, row.fromBox, env.from.label);
 				return "carried-on";
+			}
 			case "deleting":
 				await deleteOriginal(env, row);
 				return "carried-on";
@@ -338,8 +433,13 @@ export class MoveRecovery {
 				break;
 		}
 		if (there.to && there.from) {
+			// What the first box lacks is written down while both define it: a start there hides it, and the owner may then remove the copy.
+			await onlyOnTarget(env, row);
 			this.stuck.set(row.uuid, {
-				why: `${row.name} is defined on both ${env.from.label} and ${env.to.label}. neod starts neither and deletes nothing: settle it and choose the one to keep`,
+				why: stuckText(
+					`${row.name} is defined on both ${env.from.label} and ${env.to.label}. neod starts neither`,
+					"Settle it and choose the one to keep",
+				),
 			});
 			return "left";
 		}
@@ -356,7 +456,10 @@ export class MoveRecovery {
 			// lost). Nothing is deleted on a guess: the disks of the original and of the copy stay, and the owner is told where they are.
 			const disks = row.volumes.map((v) => v.volume).join(", ");
 			this.stuck.set(row.uuid, {
-				why: `The definition of ${row.name} was not kept. neod deleted nothing: its disks${disks ? ` (${disks})` : ""} are on ${env.from.label}${row.targetCreated.length > 0 ? `, and a copy of them is on ${env.to.label}` : ""}. "Settle this move" shows what is on each box and what can be done, and deletes nothing`,
+				why: stuckText(
+					`The definition of ${row.name} was not kept. neod deleted nothing: its disks${disks ? ` (${disks})` : ""} are on ${env.from.label}${row.targetCreated.length > 0 ? `, and a copy of them is on ${env.to.label}` : ""}`,
+					'"Settle this move" shows what is on each box and what can be done, and deletes nothing',
+				),
 			});
 			return "left";
 		}

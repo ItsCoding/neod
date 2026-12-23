@@ -469,6 +469,19 @@
 	gap: 10px;
 	margin-bottom: 0;
 }
+/* the machines that are no target yet: a name, its box and the way to its page */
+.trm-tg-setup {
+	display: grid;
+	gap: 6px;
+}
+.trm-tg-setup li {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+	font-size: 13px;
+}
+
 .trm-tg-h {
 	font-size: 11px;
 	font-weight: 600;

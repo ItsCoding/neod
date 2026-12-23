@@ -3,8 +3,10 @@ import type {
 	CatalogApp,
 	CatalogSource,
 	HeldPart,
+	HistoryNas,
 	LanDeviceKind,
 	Network,
+	PasswordRefusal,
 	RunStep,
 	SafetyRef,
 	SpeedtestPoints,
@@ -2364,4 +2366,124 @@ export const hwCheck = sqliteTable(
 		endedAt: integer("ended_at"),
 	},
 	(t) => [index("hw_check_box_started").on(t.box, t.startedAt)],
+);
+
+// ---- History of the process overview (Activity > Processes): the biggest users of each minute, 7 days ----
+
+/** One minute that was recorded. `minute` is its start by the wall clock, in ms. */
+export const processRecorded = sqliteTable("process_recorded", {
+	minute: integer("minute").primaryKey(),
+	/** How much of the minute was measured. */
+	seconds: integer("seconds").notNull(),
+	/** Of it: seconds the share counters cover, and seconds the processes were compared with the look before. */
+	shareSeconds: integer("share_seconds").notNull().default(0),
+	processSeconds: integer("process_seconds").notNull().default(0),
+	/** Not every process or open file could be looked at. */
+	processesPartial: integer("processes_partial", { mode: "boolean" })
+		.notNull()
+		.default(false),
+	/** What the server's own drives read and wrote in it. */
+	diskBytes: integer("disk_bytes").notNull().default(0),
+});
+
+/** One share group that had any request in a minute, with who was judged to cause it. */
+export const shareMinute = sqliteTable(
+	"share_minute",
+	{
+		minute: integer("minute").notNull(),
+		share: text("share").notNull(),
+		readBytes: integer("read_bytes").notNull(),
+		writeBytes: integer("write_bytes").notNull(),
+		dataOps: integer("data_ops").notNull(),
+		listOps: integer("list_ops").notNull(),
+		checkOps: integer("check_ops").notNull(),
+		neodChecks: integer("neod_checks").notNull().default(0),
+		named: text("named", { enum: ["likely", "possible", "nobody"] }).notNull(),
+		/** Holders, or their bytes, may be missing: "nobody" then means "not known". */
+		partial: integer("partial", { mode: "boolean" }).notNull().default(false),
+	},
+	(t) => [primaryKey({ columns: [t.minute, t.share] })],
+);
+
+/** A program in one app, one of the biggest users of a minute. `command` is masked; `nas` holds file names. */
+export const processMinute = sqliteTable(
+	"process_minute",
+	{
+		minute: integer("minute").notNull(),
+		appKind: text("app_kind", {
+			enum: [
+				"stack",
+				"container",
+				"vm",
+				"service",
+				"host",
+				"kernel",
+				"unknown",
+			],
+		}).notNull(),
+		app: text("app").notNull(),
+		service: text("service"),
+		program: text("program").notNull(),
+		processes: integer("processes").notNull().default(1),
+		command: text("command"),
+		readBytes: integer("read_bytes").notNull(),
+		writeBytes: integer("write_bytes").notNull(),
+		netRxBytes: integer("net_rx_bytes").notNull().default(0),
+		netTxBytes: integer("net_tx_bytes").notNull().default(0),
+		cpuMs: integer("cpu_ms").notNull().default(0),
+		nas: text("nas", { mode: "json" }).$type<HistoryNas[]>(),
+	},
+	(t) => [index("process_minute_minute").on(t.minute)],
+);
+
+// ---- Saved ssh servers (Terminal > Servers) ----
+
+/** One saved server. No column holds a password or a private key: both are sealed in the secret store. */
+export const sshServer = sqliteTable(
+	"ssh_server",
+	{
+		/** `srv-` and 8 hex digits: also the terminal target. */
+		id: text("id").primaryKey(),
+		name: text("name").notNull(),
+		address: text("address").notNull(),
+		port: integer("port").notNull().default(22),
+		user: text("user").notNull(),
+		jumpId: text("jump_id"),
+		hostKeyType: text("host_key_type"),
+		hostKeyFingerprint: text("host_key_fingerprint"),
+		/** The pinned host key, `ssh-ed25519 AAAA...`. */
+		hostKey: text("host_key"),
+		hostKeyTrustedAt: integer("host_key_trusted_at"),
+		signIn: text("sign_in", { enum: ["key", "password"] })
+			.notNull()
+			.default("key"),
+		keySource: text("key_source", { enum: ["own", "vault"] })
+			.notNull()
+			.default("own"),
+		/** The row id of the key in Security & keys (not its name: a new key of the same name is another key). */
+		vaultKeyId: text("vault_key_id"),
+		keyInstalledAt: integer("key_installed_at"),
+		passwordSavedAt: integer("password_saved_at"),
+		/** Grows with every save, clearing and "Try again" of the saved password. */
+		passwordEpoch: integer("password_epoch").notNull().default(0),
+		passwordRefusedAt: integer("password_refused_at"),
+		passwordRefusedReason: text(
+			"password_refused_reason",
+		).$type<PasswordRefusal>(),
+		keep: text("keep", { enum: ["auto", "neod"] })
+			.notNull()
+			.default("auto"),
+		tmuxPresent: integer("tmux_present", { mode: "boolean" }),
+		tmuxCheckedAt: integer("tmux_checked_at"),
+		colour: text("colour").notNull().default("blue"),
+		groupName: text("group_name"),
+		lastAt: integer("last_at"),
+		lastOk: integer("last_ok", { mode: "boolean" }),
+		lastText: text("last_text"),
+		createdAt: integer("created_at").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("ssh_server_name_idx").on(sql`${table.name} COLLATE NOCASE`),
+	],
 );

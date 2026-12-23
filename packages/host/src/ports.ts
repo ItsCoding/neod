@@ -37,6 +37,14 @@ import type { VolumeReadSpec } from "./docker/volume-read.js";
 import type { LanDriver } from "./lan.js";
 import type { PasteStored, PasteStoreOptions } from "./paste.js";
 import type { NeoUnit } from "./real/units.js";
+import type { ServerFacts } from "./remote/server-key-install.js";
+import type {
+	HostKeyProbe,
+	ServerAuthReport,
+	ServerEndpoint,
+	ServerHop,
+	ServerPlace,
+} from "./remote/server-ssh.js";
 import type { RemoteServerDriver } from "./remote/types.js";
 import type {
 	ReverseTunnelOptions,
@@ -109,9 +117,36 @@ export interface RawSystemFacts {
 }
 
 /** Reads cgroup v2, `/proc` and `/sys` for the Activity app. Read-only; nothing here needs root. */
+/** One TCP socket of the host's network: its counts since it was made. No address: see `real/tcp-sockets.ts`. */
+export interface TcpSocket {
+	inode: number;
+	sent: number;
+	received: number;
+	/** Its peer is the NFS service of the NAS. */
+	nas: boolean;
+}
+export interface TcpSockets {
+	sockets: TcpSocket[];
+	/** There were more sockets than are listed. */
+	truncated: boolean;
+}
+
+/** What the NFS client says about its mounts: kernel tables only, so reading them asks the NAS nothing. */
+export interface NfsTables {
+	/** `/proc/self/mountstats`. */
+	mountstats: string;
+	/** `/proc/self/mountinfo`. */
+	mountinfo: string;
+	/** Shares these tables hold whether neod set them up or not: the scripted ones of the mock host. */
+	shares?: string[];
+}
+
 export interface ActivityDriver {
 	scopes(): Promise<ScopeSnapshot>;
 	facts(): Promise<RawSystemFacts>;
+	nfsTables(): Promise<NfsTables>;
+	/** The TCP sockets of the host's network; `nas`: the addresses whose NFS service counts as the NAS. */
+	tcpSockets(nas: readonly string[]): Promise<TcpSockets>;
 }
 
 // ---- hardware metrics (the Hardware tab of the Activity app) ----
@@ -261,6 +296,23 @@ export interface ResolvedTerminalTarget {
 	 * the target is a VM, reached with the vault's key.
 	 */
 	pinned?: PinnedSshTarget;
+	/**
+	 * A saved ssh server: reached through the generated ssh config of `remote/server-ssh.ts` (its key and pinned host key, and a jump
+	 * host when it has one). `host`, `port` and `user` repeat the endpoint's. Only sessions, pasted files and the sftp subsystem run over it.
+	 */
+	server?: ResolvedServer;
+}
+
+/** How a saved server is reached, and where its sessions live. */
+export interface ResolvedServer {
+	endpoint: ServerEndpoint;
+	/** `tmux`: in neod's own tmux server on the server (as a machine's). `neod`: an `ssh -tt` login shell kept by this process. */
+	keep: "tmux" | "neod";
+	/** The owner's name for the server and for its jump host, for the sentences of a failure (`web-02`); the address when missing. */
+	label?: string;
+	jumpLabel?: string;
+	/** Told what a login with a saved password came to (once per login check), before the calls that wait for it go on. */
+	report?: (r: ServerAuthReport) => void;
 }
 
 /** The terminal key of a box and the host key it is pinned to. The private key is never logged and never put in a message. */
@@ -348,6 +400,11 @@ export interface TerminalDriver {
 	targets?(): Promise<TerminalTarget[]>;
 	/** Gives a driver that has none the resolver of VM targets (the app builds it once the machines are known). */
 	useResolver?(resolver: TerminalTargetResolver): void;
+	/**
+	 * Ends the shells neod keeps itself for a target (a saved server without tmux), or only the one named; returns their ids.
+	 * Nothing is asked of the server for it, so it works for one that is gone or refuses.
+	 */
+	endKept?(target: string, id?: string): string[];
 	/** Shutdown: ends the programs still attached and resolves once their key files are gone. Sessions on the host live on. */
 	drain?(): Promise<void>;
 	/**
@@ -388,6 +445,55 @@ export interface TerminalDriver {
 	 * opens nothing new on the machine: one ssh connection per call, closed when the command ends.
 	 */
 	spawnRemote?(options: SpawnRemoteOptions): Promise<RemoteProcess>;
+	/**
+	 * Opens the sftp subsystem of a saved server (`target` is `srv-...`) over its generated ssh config: binary pipes (the SFTP client of
+	 * `sftp/` speaks over them), `exited` resolving once the process and its key files are gone. Only a saved server has one; anything
+	 * else is refused. ssh itself failing (no route, refused key, a changed host key) shows in `exited.failure`.
+	 */
+	openSftp?(target: string): Promise<RemoteProcess>;
+}
+
+/** What a login with a saved password of one of these calls came to; see `ServerAuthReport`. */
+export type ServerReportHandler = (report: ServerAuthReport) => void;
+
+/** Putting neod's key on a saved server, logging in once with the account's password. */
+export interface SshServerKeyInstall {
+	/** The server (its host key is the pin) and its jump host. */
+	target: ServerPlace & { hostKey: string; jump?: ServerHop };
+	/** What the owner calls the server and its jump host, for the sentences. */
+	name?: string;
+	jumpName?: string;
+	/** Typed now (a string), or a saved one with its login gate. Never kept, never in argv, env, a log or a message. */
+	password: string | { saved: () => string | null; gate: string };
+	/** `<type> <base64>` of the public key. */
+	publicKeyLine: string;
+	/** `neod-<id>`: how neod finds its line again. */
+	comment: string;
+	report?: ServerReportHandler;
+}
+
+/**
+ * The saved ssh servers, as far as neod's server side needs them beyond terminal sessions and files. Every call goes through
+ * the login gates of the saved passwords. Failures: `probe` returns them, `installKey` throws a `NeoError` with the sentence,
+ * `test` and `removeKey` throw a `RemoteError` (`serverFailureText` makes its sentence) or a `NeoError`.
+ */
+export interface SshServerDriver {
+	/** First contact: the host key and the offered login methods; sends no secret to the server. */
+	probe(
+		target: ServerPlace & { jump?: ServerHop },
+		report?: ServerReportHandler,
+	): Promise<HostKeyProbe>;
+	installKey(call: SshServerKeyInstall): Promise<void>;
+	test(
+		endpoint: ServerEndpoint,
+		report?: ServerReportHandler,
+	): Promise<ServerFacts>;
+	/** Takes neod's line (the one that ends in `comment`) out of the account's `authorized_keys`. */
+	removeKey(
+		endpoint: ServerEndpoint,
+		comment: string,
+		report?: ServerReportHandler,
+	): Promise<"removed" | "absent">;
 }
 
 /** One command of the Assistant's host shell (`HostShell.run`). */
@@ -1565,4 +1671,6 @@ export interface HostDrivers {
 	shell?: HostShell;
 	/** Other servers over SSH (B6): the host's ssh, ssh-keyscan and rsync, or a fake server in the mock host. */
 	remote?: RemoteServerDriver;
+	/** The saved ssh servers: the host's ssh, or the pretend computers of the mock host. */
+	sshServers?: SshServerDriver;
 }

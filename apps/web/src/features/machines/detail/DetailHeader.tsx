@@ -121,11 +121,14 @@ export function DetailHeader({
 	tabs,
 	activeTab,
 	features,
+	moreActions = [],
 }: {
 	m: MachineDetail;
 	tabs: DetailTab[];
 	activeTab: string;
 	features: readonly string[];
+	/** What else the page offers in the menu (moving the machine to the other box). */
+	moreActions?: MenuItem[];
 }) {
 	const wide = useWideLayout();
 	const now = useNow();
@@ -167,6 +170,7 @@ export function DetailHeader({
 		...phonePower,
 		{ label: "Rename…", icon: "list", onSelect: () => openDialog("rename") },
 		{ label: "Clone…", icon: "copy", onSelect: () => openDialog("clone") },
+		...moreActions,
 		...(features.includes("machines.export")
 			? [
 					{

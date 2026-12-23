@@ -1,0 +1,94 @@
+# Processes: what is measured and what is kept
+
+The process overview (Activity) looks at the processes of this server: what they read, write, use of the network and
+have open on the NAS shares. It reads kernel tables only; nothing on a share is opened or listed, so the NAS is not
+asked.
+
+## Command lines
+
+The live list shows a process's command line, at most 200 characters. **Secrets that neod recognises are masked**: the
+usual option names and `NAME=value` words, addresses with a password, well-known token formats, the secret options of a
+number of programs, and some programs whose arguments are hidden as a whole. It is not a promise: a secret that a program
+neod does not know takes as a plain argument stays readable. Only the first 1,024 characters are looked at.
+
+Reading a command line, or a process's disk counters, can wait while that process is busy with a file of a NAS that does
+not answer. neod then lists the process without them, with its user and app. The wait ends when the NAS answers; for a
+share that was removed while its NAS was away, it may last until the server restarts. Only a few reads can wait at once,
+2 of command lines and 8 of disk counters: with all of them taken, no further read of that kind is made until one comes
+back.
+
+While disk counters are held up like this:
+
+- what the process reads and writes in that time is not counted for it, and it is never called the likely cause of a
+  share's traffic;
+- programs whose counters were read can still be called likely, but not for traffic that a file the held-up process has
+  open could carry;
+- the history marks those minutes as incomplete, and where nobody can be named for a share, neod says that it could not
+  look at everything, not that nobody did it.
+
+## Network per program
+
+A container with its own network and a virtual machine have exact totals. A program in the host's network (also a
+container on the host's network) counts **TCP only**: neod lists the host's TCP sockets with `ss` at every look, and the
+root helper says which process holds one.
+
+- Not counted: UDP (Tailscale's own tunnel, DNS, QUIC) and a connection that opened and closed between two looks.
+- The helper is asked whose a socket is once sockets nobody is known for moved 64 KiB between two looks.
+- While it cannot tell whose 64 KiB or more of moved bytes are (it could not look at every process in time), no program
+  gets a number. It is then not asked again for a minute. In the history such looks are left out, so a figure can be low.
+- A number can be lower than the truth without any mark. Under 64 KiB of unknown sockets together is given to nobody, so
+  a program that moves little may show no number. So is what a connection moved that no process held when the helper
+  looked; while it keeps moving, the helper is asked again after a minute.
+- A connection held by several processes counts for the youngest one: a shell or helper that a server started and that
+  holds the server's connection too gets all of it.
+- A program with a network of its own, other than a container or virtual machine with exact totals, shows no number
+  (for example a service with a private network, or a container that joins another container's network).
+- Traffic inside the server counts on both ends: Caddy and neod, or `docker-proxy` and its container.
+- The kernel's own connection to the NAS belongs to no process: it is the row **NFS client (kernel)**.
+- Addresses of connections are not shown, not stored and not logged.
+
+## The history: what is kept, and for how long
+
+neod records without a switch for as long as the feature `activity` is on. Everything is kept **7 days**, then removed.
+
+For each minute:
+
+- that the minute was recorded, how many seconds of it were measured, for how many of them the share counters and the
+  processes could be read, whether everything could be looked at, and what the server's drives read and wrote;
+- for each share that had any request: bytes, requests, neod's own checks, whether somebody could be named, and whether
+  neod could look at every process and open file then. "Nobody" and "could not look" are kept apart;
+- at most 15 programs: the 10 that used the most disk and network, and up to 5 more that had files open on a share
+  that moved. For each: app, program name, number of processes, bytes, CPU time, **a short form of the command line**
+  (see below) and the **names of up to 5 files** it had open on each share. The kernel's connection to the NAS is one of
+  these programs in a minute in which it moved 64 KiB or more. No more of a command line than the short form is stored.
+
+The short form is the program, masked, at most 80 characters in all. The first argument follows it in two cases only:
+
+- it is the path of a script (a name ending in `.py`, `.sh`, `.js` and the like);
+- it is a plain word (lower-case letters and hyphens, at most 20 characters), and the program is one of these, which take
+  a sub-command there: `docker`, `podman`, `nerdctl`, `buildah`, `skopeo`, `helm`, `oras`, `crane`, `git`, `restic`,
+  `borg`, `rclone`, `kopia`, `tailscale`, `cloudflared`, `caddy`, `ngrok`, `apt`, `apt-get`, `dpkg`, `npm`, `pnpm`,
+  `node`, `python`, `python3`, `systemctl`, `zfs`, `zpool`, `btrfs`, `virsh`.
+
+Even then it is the program alone when an option without `=` stands before the argument, when the program runs another one
+(`sudo`, `env`, `nice`, `timeout`, `tini` and the like) or takes an address (`curl`, `wget` and the like), or when the
+masking would change the argument. A secret that looks like one of the two cases, for example one whose name ends like a
+script's, would be stored.
+
+The minute that is being recorded is lost when neod stops.
+
+The stored arguments and file names are personal data. They are shown only to the owner signed in to the panel (not to API
+tokens or the Assistant), are written to no log, and names of deleted files and the NAS address are not stored.
+
+- **Where:** neod's database, `/var/lib/neo/neo.db`.
+- **neod's own backup** contains that database. A backup holds the history as it was when the backup was made, until
+  the backup itself is removed by its retention.
+- **Removal:** rows older than 7 days are removed at the start and every hour, also when the feature `activity` has
+  been switched off since they were recorded. Removed rows are overwritten in the database file. Rows more than a day
+  in the future, left by a clock that was ahead, go too. After the clock was set by more than an hour, one removal is
+  left out, never two in a row (a server that is often suspended looks the same to neod).
+- **After going back to an older neod** that has no process history, nothing removes these rows: they stay in the
+  database and in new backups until the next upgrade. To remove them yourself, stop neod and run on its database:
+  `DELETE FROM process_recorded; DELETE FROM share_minute; DELETE FROM process_minute;`
+- **Size:** about 40 MB in an ordinary week with 40 containers; about 250 MB if every row of a week were as full as it
+  can be.

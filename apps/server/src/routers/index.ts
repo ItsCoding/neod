@@ -43,6 +43,7 @@ import { processesRouter } from "./processes.js";
 import { settingsRouter } from "./settings.js";
 import { speedtestRouter } from "./speedtest.js";
 import { sshKeysRouter } from "./sshKeys.js";
+import { sshServersRouter } from "./sshServers.js";
 import { stacksRouter } from "./stacks.js";
 import { statelockRouter } from "./statelock.js";
 import { storageRouter } from "./storage.js";
@@ -97,6 +98,7 @@ export const appRouter = router({
 	settings: settingsRouter,
 	speedtest: speedtestRouter,
 	sshKeys: sshKeysRouter,
+	sshServers: sshServersRouter,
 	stacks: stacksRouter,
 	statelock: statelockRouter,
 	storage: storageRouter,

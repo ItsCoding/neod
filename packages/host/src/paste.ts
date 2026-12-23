@@ -110,7 +110,12 @@ const ERR_CODE: Record<string, NeoErrorCode> = {
 const MAX_OUTPUT = 64 * 1024;
 
 /** The answer line of the script, or a `NeoError` for an `ERR` line / no answer. */
-export function parsePasteAnswer(stdout: string, stderr = ""): PasteStored {
+export function parsePasteAnswer(
+	stdout: string,
+	stderr = "",
+	/** What of the machine's own words a message may hold. */
+	told: (words: string) => string = (words) => words,
+): PasteStored {
 	for (const line of stdout.split("\n")) {
 		const ok = /^OK (\/.+)$/.exec(line);
 		// biome-ignore lint/suspicious/noControlCharactersInRegex: a path with a control character is refused
@@ -121,14 +126,14 @@ export function parsePasteAnswer(stdout: string, stderr = ""): PasteStored {
 		if (err?.[1] !== undefined) {
 			throw new NeoError(
 				ERR_CODE[err[1]] ?? "INVALID",
-				`The machine refused the file: ${(err[2] ?? "").slice(0, 200)}`,
+				`The machine refused the file: ${told((err[2] ?? "").slice(0, 200))}`,
 			);
 		}
 	}
 	const hint = stderr.trim().split("\n")[0]?.slice(0, 200);
 	throw new NeoError(
 		"UNAVAILABLE",
-		`The machine did not take the file${hint ? `: ${hint}` : ""}`,
+		`The machine did not take the file${hint ? `: ${told(hint)}` : ""}`,
 	);
 }
 
@@ -142,7 +147,11 @@ export function driveScript(
 	input: {
 		stream?: Readable;
 		signal?: AbortSignal;
-		onExit?: (code: number | null, stderr: string) => void;
+		onExit?: (code: number | null, stderr: string, stdout: string) => void;
+		/** The script's answer as neod may show it. */
+		shown?: (stdout: string) => string;
+		/** What of the machine's own words a message may hold. */
+		told?: (words: string) => string;
 	},
 ): Promise<PasteStored> {
 	return new Promise((resolve, reject) => {
@@ -171,12 +180,14 @@ export function driveScript(
 		child.once("error", (error) => kill(error));
 		child.once("close", (code) => {
 			input.signal?.removeEventListener("abort", stop);
-			if (failure !== undefined) return reject(failure);
 			try {
-				input.onExit?.(code, stderr);
-				resolve(parsePasteAnswer(stdout, stderr));
+				// also for a script that was stopped: how its ssh ended counts
+				input.onExit?.(code, stderr, stdout);
+				if (failure !== undefined) return reject(failure);
+				const answer = input.shown?.(stdout) ?? stdout;
+				resolve(parsePasteAnswer(answer, stderr, input.told));
 			} catch (error) {
-				reject(error);
+				reject(failure ?? error);
 			}
 		});
 		const { stdin } = child;

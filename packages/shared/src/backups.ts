@@ -310,7 +310,7 @@ export const RestoreInput = z.discriminatedUnion("mode", [
 		name: MachineName,
 		/**
 		 * The box the machine is made on: `local` (this server) or a box's id. Left out, it is the box the machine of the backup lives
-		 * on now, and this server when that machine is gone.
+		 * on now, and this server when that machine is gone or its box is away.
 		 */
 		box: BoxId.optional(),
 		startAfter: z.boolean(),

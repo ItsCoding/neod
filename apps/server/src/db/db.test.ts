@@ -1495,7 +1495,7 @@ describe("wave 2 on a database at exactly 0027 (what the NUC has today)", () => 
 			sql.prepare("select count(*) from __drizzle_migrations").pluck().get(),
 		).toBe(journal.entries.length);
 		expect(journal.entries.length).toBeGreaterThanOrEqual(38);
-		// 0087 gave the audit rows the box they are about: none for what was there before
+		// 0092 gave the audit rows the box they are about: none for what was there before
 		const migrated = {
 			...kept,
 			audit: kept.audit.map((row) => ({ ...(row as object), box: null })),

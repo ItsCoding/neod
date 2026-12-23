@@ -5,7 +5,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "./migrate.js";
 import { openDb } from "./open.js";
 
-// Migration 0087: which box a stack is on, which box a job and an audit row are about, and that a box carries a job out. It comes
+// Migration 0092: which box a stack is on, which box a job and an audit row are about, and that a box carries a job out. It comes
 // after 0086_box_docker and before whatever comes later: drizzle runs only entries whose `when` is greater than the last one a
 // database has run.
 const drizzleDir = fileURLToPath(new URL("../../drizzle", import.meta.url));
@@ -33,10 +33,10 @@ const column = (db: ReturnType<typeof fresh>, table: string, name: string) =>
 		)
 		.get(table, name);
 
-describe("migration 0087_stack_box", () => {
+describe("migration 0092_stack_box", () => {
 	test("is in the journal after 0086 and before what comes later", () => {
 		const { entries } = journal();
-		const at = entries.findIndex((e) => e.tag === "0087_stack_box");
+		const at = entries.findIndex((e) => e.tag === "0092_stack_box");
 		const before = entries.findIndex((e) => e.tag === "0086_box_docker");
 		expect(before).toBeGreaterThan(0);
 		expect(at).toBeGreaterThan(before);

@@ -23,6 +23,10 @@ import {
 } from "./drives.js";
 import { createMockHwcheck, type MockHwcheckOptions } from "./hwcheck.js";
 import {
+	createProcessScenario,
+	type ProcessScenario,
+} from "./process-scenario.js";
+import {
 	createMockAdvertisedRoutes,
 	type MockAdvertisedRoutes,
 } from "./tailscale.js";
@@ -36,6 +40,8 @@ export interface MockHelperOptions {
 	running?: boolean;
 	/** The clock of `since` in mount status (tests). */
 	now?: () => number;
+	/** The script of the process overview; the mock host gives the one its NFS tables come from. */
+	processes?: ProcessScenario;
 	/**
 	 * Where the mock makes a share's folder (`mount.write` creates `<mountRoot>/<name>`, `mount.remove` deletes it), so
 	 * the storage service can browse and write there like on a real mount. Default: no folders are made.
@@ -366,6 +372,7 @@ export function createMockHelperHandle(
 			: {}),
 	});
 	const now = opts.now ?? Date.now;
+	const processes = opts.processes ?? createProcessScenario(now);
 	const mountCall = (op: string, data: unknown): unknown => {
 		const share = (name: string) => {
 			const found = shares.get(name);
@@ -507,6 +514,18 @@ export function createMockHelperHandle(
 				return mockProcTop(
 					checked.data as { sort: "cpu" | "mem"; limit: number },
 					now(),
+				) as never;
+			if (op === "proc.sample")
+				return HELPER_OPS[op].result.parse(
+					processes.sample((checked.data as { describe: number[] }).describe),
+				) as never;
+			if (op === "proc.files")
+				return HELPER_OPS[op].result.parse(
+					processes.files((checked.data as { shares: string[] }).shares),
+				) as never;
+			if (op === "proc.sockets")
+				return HELPER_OPS[op].result.parse(
+					processes.sockets((checked.data as { inodes: number[] }).inodes),
 				) as never;
 			if (op === "power.read") return mockPowerRead(now()) as never;
 			if (

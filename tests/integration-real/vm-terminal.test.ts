@@ -200,6 +200,8 @@ describe.skipIf(skipRealHost)("terminal in a machine on the dev target", () => {
 						).out,
 						id: detail,
 					};
+				} else if (name === "pasted") {
+					seen[name] = { content: vmAsAccount(`cat '${detail}'`).out };
 				} else if (name === "restarted") {
 					seen[name] = {
 						inMachine: vmAsAccount(
@@ -366,6 +368,27 @@ describe.skipIf(skipRealHost)("terminal in a machine on the dev target", () => {
 		expect(seen.restarted.inMachine).toContain(`neo-${seen.session.id}`);
 	});
 
+	it("a file pasted into the session lands in the machine", () => {
+		const r = first.result;
+		expect(r.paste).toMatchObject({ status: 200, ok: true });
+		expect(seen.pasted.content).toBe("pasted into the machine\n");
+	});
+
+	it("a machine whose box is away keeps its session and its access across a restart of neo, and the same session is there when the box is back", () => {
+		const r = first.result;
+		expect(r.awayTarget).toEqual({
+			state: "unreachable",
+			away: "The other box",
+		});
+		expect(r.awaySession).toBe("running");
+		expect(r.awayStatus).toMatchObject({ enrolled: true, user: ACCOUNT });
+		expect(r.backTarget).toBe(true);
+		expect(r.backHello).toBe(true);
+		expect(r.backRepaint).toBe(true);
+		expect(r.backTyped).toBe(true);
+		expect(r.backSession).toBe("running");
+	});
+
 	it("a changed host key is refused, not trusted; the machine counts as unreachable and its sessions are kept", () => {
 		const r = first.result;
 		expect(r.hostKeyChanged).toMatchObject({
@@ -422,6 +445,7 @@ describe.skipIf(skipRealHost)("terminal in a machine on the dev target", () => {
 			"old-key-line",
 			"key-line-upgraded",
 			"session",
+			"pasted",
 			"restarted",
 			"hostkey-changed",
 		]);

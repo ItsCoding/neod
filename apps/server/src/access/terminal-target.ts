@@ -11,7 +11,7 @@ export const isBoxTarget = (target: string): boolean => BOX_TARGET.test(target);
 
 /**
  * `hostTerminal` for the host, no target, and a box (its login user has sudo, like the host's), `shells` for any other plain name
- * (a machine), `null` for what only Docker can tell (a container id: the host's terminal, or `shells` for a proven dev container).
+ * (a machine or a saved server, `srv-…`), `null` for what only Docker can tell (a container id: the host's terminal, or `shells` for a proven dev container).
  */
 export function terminalAppOfName(
 	target: string | undefined,

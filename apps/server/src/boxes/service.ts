@@ -21,6 +21,7 @@ import {
 	type BoxUpdateView,
 	type BoxView,
 	NeoError,
+	SETTLE_APPROVED,
 } from "@neo/shared";
 import type { SecretStore } from "../secrets/store.js";
 import {
@@ -83,7 +84,7 @@ export interface BoxServiceDeps {
 	 * The machines whose move names this box: an original that a move kept, or a move that is not finished. A box that is named by one
 	 * is not removed (its disks and its name are still held for the machine); `forget` does not change that.
 	 */
-	movesOn?(id: string): string[];
+	movesOn?(id: string): { name: string; kept: boolean }[];
 	/** Called when a box is connected (at start or when it was added); the function it returns is called when the connection ends. */
 	/** Called when a box is removed (its connection is gone already): what neo kept about it goes. */
 	onRemoved?(id: string): void;
@@ -575,11 +576,29 @@ export class BoxService {
 	): Promise<{ released: boolean }> {
 		const box = this.box(id);
 		const moves = this.d.movesOn?.(id) ?? [];
-		if (moves.length > 0)
+		if (moves.length > 0) {
+			const named = (kept: boolean) =>
+				moves.filter((m) => m.kept === kept).map((m) => m.name);
+			const [kept, open] = [named(true), named(false)].map((n) => n.join(", "));
+			// Going back, deleting and finishing all need the box: while it is away none of them is offered as if it worked now. A move
+			// that is not finished can neither go back nor lose its original.
+			const connected = this.live.get(id)?.conn.state.link === "online";
+			const ways = [
+				...(kept ? [`go back or delete the original of ${kept}`] : []),
+				...(open
+					? [
+							`let the move of ${open} finish (Home says what it waits for${SETTLE_APPROVED ? ', and "Settle this move" there ends it when neod cannot' : ""})`,
+						]
+					: []),
+			].join(", and ");
+			const way = connected
+				? `First ${ways}`
+				: `${box.name} cannot be removed while this is open. It is not connected${SETTLE_APPROVED ? `. If ${box.name} is gone for good, use "Settle this move" on Home; for a finished move it is offered once the box has been away for a day` : `: once it is, ${ways}. The step that ends this for a box that is gone for good is not in the panel yet`}`;
 			throw new NeoError(
 				"CONFLICT",
-				`The move of ${moves.join(", ")} names ${box.name}: an original is kept there or a move is not finished. Go back, delete the original or let the move finish first. If ${box.name} is gone for good, use "Settle this move" on Home`,
+				`The move of ${moves.map((m) => m.name).join(", ")} names ${box.name}: an original is kept there or a move is not finished. ${way}`,
 			);
+		}
 		// with "forget" too: a job that works there would lose the rows it settles into
 		const link = this.live.get(id)?.conn.state.link;
 		if (this.d.apps?.busy(id, link !== "online" && link !== "mismatch"))

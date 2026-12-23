@@ -54,6 +54,10 @@ import { MOCK_NETWORK_HEADER, mockNetworkOf } from "./access/mock-network.js";
 import type { NetworkOfRequest } from "./access/network.js";
 import type { AppId } from "./access/policy.js";
 import { createAccessService } from "./access/service.js";
+import {
+	createHistoryKeeper,
+	createProcessOverview,
+} from "./activity/procs/wiring.js";
 import { createActivity } from "./activity/wiring.js";
 import { tokenAttention } from "./api-tokens/attention.js";
 import { createTokenService } from "./api-tokens/service.js";
@@ -262,6 +266,8 @@ import { SecretStore } from "./secrets/store.js";
 import { readDropSettings } from "./settings/drop.js";
 import { SLEEP_PATHS, StackSleep } from "./sleep/service.js";
 import { createSpeedtest } from "./speedtest/wire.js";
+import type { ServerTerminalTargets } from "./ssh-servers/targets.js";
+import { wireSshServers } from "./ssh-servers/wiring.js";
 import type { StackBoxes } from "./stacks/boxes.js";
 import { HomeBinds } from "./stacks/home-binds.js";
 import {
@@ -410,6 +416,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	let terminalTargets: TerminalTargets | undefined;
 	// The boxes come later too: a box is a terminal target by its id, with its own account.
 	let boxTerminal: BoxTerminalTargets | undefined;
+	// The saved ssh servers too.
+	let serverTargets: ServerTerminalTargets | undefined;
 	// ... and the boxes themselves: a job in a process of its own is given what it takes to reach the boxes its machines live on.
 	let boxCredentials: ((ids: BoxId[]) => BoxCredentials) | undefined;
 	const terminal =
@@ -419,7 +427,11 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			driver: deps.host.terminal,
 			user: config.loginUser ?? "neo",
 			userFor: (target) =>
-				terminalTargets?.userOf(target) ?? boxTerminal?.userOf(target),
+				terminalTargets?.userOf(target) ??
+				boxTerminal?.userOf(target) ??
+				serverTargets?.userOf(target),
+			serverBlocked: (target) => serverTargets?.blocked(target) ?? false,
+			noteSession: (target, error) => serverTargets?.noteSession(target, error),
 			clock: deps.clock,
 			scrollbackLines: () => readTerminalSettings(deps.db).scrollbackLines,
 			onError: (error) =>
@@ -747,12 +759,15 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	app.addHook("onClose", async () => backupScheduler?.stop());
 	// Machines as terminal targets: the driver resolves them through this, the registry lists their sessions.
 	let terminalAccess = deps.services?.terminalAccess;
+	let terminalBoxName: (id: string) => string | undefined = () => undefined;
 	// Maintenance (made further down) collects the updates of a machine as soon as it is enrolled.
 	let maintenanceRef: Maintenance | undefined;
 	if (machines && terminalOn && config.features.includes("terminal.vms")) {
 		terminalTargets = new TerminalTargets({
 			db: deps.db,
 			machines: () => machines.list(),
+			// the boxes are made further down; asked only while a list is read
+			boxName: (id) => terminalBoxName(id),
 		});
 		deps.host.terminal.useResolver?.(terminalTargets);
 		const vault = deps.dataKey
@@ -762,6 +777,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			db: deps.db,
 			targets: terminalTargets,
 			machines: () => machines.list(),
+			// the driver's own list: the machine service keeps one entry per name
+			machinesAll: () => deps.host.vm.list(),
+			detail: (name) => machines.get(name),
+			address: async (name) => (await deps.host.vm.addresses(name))?.ip ?? null,
 			vault,
 			identity: vault ? createSshIdentity(vault) : undefined,
 			registry: terminal,
@@ -1369,8 +1388,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				: {}),
 		});
 		icloud = wired;
+		// Not waited for: a container stuck on a NAS that is off stops only when the NAS answers, and the start would fail.
 		app.addHook("onReady", async () => {
-			await wired.sweep().catch(failed("icloud container sweep failed"));
+			void wired.sweep().catch(failed("icloud container sweep failed"));
 		});
 	}
 	// The Google Photos import: jobs that run a confined worker over a Takeout folder; no backup item, no secret.
@@ -1420,8 +1440,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		attentionSources.push(() =>
 			takeoutAttention(wired.store, { icloudLastRunAt: wired.icloudLastRunAt }),
 		);
+		// Not waited for, like the iCloud sweep.
 		app.addHook("onReady", async () => {
-			await wired.service
+			void wired.service
 				.sweep()
 				.catch(failed("takeout container sweep failed"));
 		});
@@ -2598,6 +2619,32 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	app.addHook("onReady", async () => activityWiring?.start());
 	app.addHook("onClose", async () => activityWiring?.stop());
 	const activityService = deps.services?.activity ?? activityWiring?.service;
+	// The process overview (Activity > Processes): looks at the processes for as long as the app runs.
+	const processOverview =
+		deps.services?.processOverview ??
+		(config.features.includes("activity")
+			? createProcessOverview({
+					host: deps.host,
+					docker: dockerOn,
+					storage,
+					activity: activityService,
+					db: deps.db,
+					clock: deps.clock,
+					onError: failed("the process overview failed"),
+				})
+			: undefined);
+	app.addHook("onReady", async () => processOverview?.start());
+	app.addHook("onClose", async () => processOverview?.stop());
+	// Its recorder keeps the process history at 7 days; without the feature this does, for what was recorded before.
+	if (!config.features.includes("activity")) {
+		const history = createHistoryKeeper({
+			db: deps.db,
+			clock: deps.clock,
+			onError: failed("the process history could not be pruned"),
+		});
+		app.addHook("onReady", async () => history.start());
+		app.addHook("onClose", async () => history.stop());
+	}
 	// The connectivity monitor (activity spec, component 4): probes the owner's targets, records outages, feeds Home's attention list.
 	const connectivity =
 		deps.services?.connectivity ??
@@ -2726,7 +2773,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 									machines.originals
 										.list()
 										.filter((r) => r.fromBox === id || r.toBox === id)
-										.map((r) => r.name)
+										.map((r) => ({ name: r.name, kept: r.state === "kept" }))
 							: undefined,
 					},
 					deps.boxes,
@@ -2781,6 +2828,24 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			why === "removed" ? terminal.endTarget(id) : terminal.closeTarget(id),
 		);
 	}
+	// Saved ssh servers (Terminal > Servers) are terminal targets as well, next to everything above.
+	const sshServers =
+		terminalOn && deps.host.sshServers
+			? wireSshServers({
+					db: deps.db,
+					secrets,
+					dataKey: deps.dataKey,
+					clock: deps.clock,
+					driver: deps.host.sshServers,
+					sessions: () => terminal,
+				})
+			: undefined;
+	if (sshServers) {
+		serverTargets = sshServers.targets;
+		deps.host.terminal.useResolver?.(
+			new TerminalResolvers(terminalTargets, boxTerminal, serverTargets),
+		);
+	}
 	if (boxesParts) {
 		app.addHook("onReady", async () => boxesParts.start());
 		app.addHook("onClose", async () => boxesParts.stop());
@@ -2788,6 +2853,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	// What a job left on a box after a broken connection (a half-copied volume, a machine whose undo could not run) is removed when the box
 	// answers again. Started after the jobs have settled their rows, so that a job that is still running keeps what it has.
 	const boxStore = new BoxStore(deps.db);
+	terminalBoxName = (id) => boxStore.get(id)?.name;
 	const leftovers = new BoxLeftovers({
 		db: deps.db,
 		clock: deps.clock,
@@ -3091,6 +3157,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		maintenance,
 		autoUpdate,
 		activity: activityService,
+		processOverview,
 		disk: disk.parts,
 		drop,
 		media: deps.services?.media ?? mediaWiring?.service,
@@ -3099,6 +3166,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		speedtest,
 		lan,
 		boxes,
+		sshServers: sshServers?.service,
 		hwcheck,
 		vscode,
 		claudeView,

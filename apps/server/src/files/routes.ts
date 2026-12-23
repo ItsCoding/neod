@@ -14,7 +14,11 @@ import type { FastifyInstance, FastifyReply } from "fastify";
 import { writeAudit } from "../auth/audit.js";
 import type { Db } from "../db/open.js";
 import { type FilesGateDeps, type Gate, gate } from "./gate.js";
-import { type MachineFiles, MachineFilesRefusal } from "./machines.js";
+import {
+	type MachineFiles,
+	MachineFilesRefusal,
+	refuseServerFiles,
+} from "./machines.js";
 import {
 	countsAsOpening,
 	cutWhenIdle,
@@ -136,10 +140,12 @@ export function registerFilesRoutes(
 	const serviceFor = (
 		where: FilesWhere,
 		mutating: boolean,
-	): FilesService | undefined =>
-		where.session === undefined
+	): FilesService | undefined => {
+		refuseServerFiles(where);
+		return where.session === undefined
 			? deps.service()
 			: deps.machines?.forCall(where, { mutating });
+	};
 	/** Whether any service could answer (the routes answer 404 "not enabled" when none could). */
 	const anyService = () =>
 		deps.service() !== undefined || deps.machines !== undefined;

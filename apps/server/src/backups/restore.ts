@@ -2,7 +2,13 @@ import { randomUUID } from "node:crypto";
 import { unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { assertNameFreeOn, vmOn } from "@neo/host";
-import { type BoxId, isVmDiskPool, NeoError, RestoreInput } from "@neo/shared";
+import {
+	type BoxId,
+	isVmDiskPool,
+	NeoError,
+	RestoreInput,
+	SETTLE_APPROVED,
+} from "@neo/shared";
 import { FIRMWARE_KEY_FILE } from "../jobs/kinds/vm-backup.js";
 import { isFinal } from "../jobs/store.js";
 import { holdUntilEnded } from "../machines/create-claims.js";
@@ -18,6 +24,8 @@ export interface RestoreStarted {
 	jobId: string;
 	/** The machine that is made, or the one that is replaced. */
 	name: string;
+	/** The box it is made or replaced on. */
+	box: BoxId;
 	firmware: "restore" | "fresh";
 }
 
@@ -78,7 +86,8 @@ export async function startRestore(
 		if (open && open.state !== "kept")
 			throw new NeoError(
 				"CONFLICT",
-				`The move of ${name} to another box is not finished yet. Wait until it is, or settle it on Home, and restore after that`,
+				// a box that is gone for good never lets the move finish: a new machine under another name can always be made
+				`The move of ${name} to another box is not finished yet. Wait until it is${SETTLE_APPROVED ? ", or settle it on Home," : ","} and restore after that, or restore the backup as a new machine under another name`,
 			);
 	};
 	// Both are asked before the list is believed: while a move is under way the machine can be on neither box for a moment, or not be
@@ -94,7 +103,8 @@ export async function startRestore(
 	const box: BoxId =
 		input.mode === "overwrite"
 			? (original?.box ?? "local")
-			: (input.box ?? original?.box ?? "local");
+			: // left out: where the machine of the backup lives, but never a box that is away (nothing can be restored there)
+				(input.box ?? (original?.offline ? "local" : original?.box) ?? "local");
 	if (input.mode === "overwrite" && input.box && input.box !== box)
 		throw new NeoError(
 			"INVALID",
@@ -275,6 +285,8 @@ export async function startRestore(
 		return {
 			jobId: job.id,
 			name,
+			// a caller that named no box is told where the machine goes
+			box,
 			firmware: wantsFirmware ? "restore" : "fresh",
 		};
 	} catch (error) {

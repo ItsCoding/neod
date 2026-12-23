@@ -90,7 +90,7 @@ export function createBoxes(
 		version: string;
 		lan?: Pick<LanParts, "service">;
 		/** The machines whose move names a box: such a box is not removed (see `BoxServiceDeps.movesOn`). */
-		movesOn?: (id: string) => string[];
+		movesOn?: BoxServiceDeps["movesOn"];
 		apps?: BoxServiceDeps["apps"];
 		log: { warn(o: object, msg: string): void };
 	},

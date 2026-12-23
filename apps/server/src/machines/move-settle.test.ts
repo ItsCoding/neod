@@ -124,7 +124,11 @@ describe("the three stuck states of the review, and what settling does about the
 			id: `machine-move:${m.uuid}`,
 			action: "settle-move",
 		});
-		expect(item?.detail).toMatch(/Settle this move/);
+		expect(item?.detail).toMatch(
+			/^neod could not finish this move by itself\. .*was not kept.*neod tries again every 5 minutes and when both boxes answer\. Nothing is deleted\.$/,
+		);
+		// the dialog that settles it is not approved: nothing tells the owner to use it
+		expect(item?.detail).not.toMatch(/settle/i);
 		const deps = { ...restarted(), stuck: (u: string) => recovery.isStuck(u) };
 
 		const seen = await plan(deps);
@@ -448,6 +452,7 @@ describe("a box that does not answer", () => {
 			action: "settle-move",
 		});
 		expect(item?.detail).toMatch(/box 2 does not answer/);
+		expect(item?.detail).not.toMatch(/settle/i);
 		expect(recovery.isStuck(m.uuid)).toBe(true);
 		// the box is back: the item goes
 		const back = liveRecovery(m);
@@ -467,6 +472,7 @@ describe("a box that does not answer", () => {
 		expect(item?.id).toBe(`machine-move:${m.uuid}`);
 		expect(item?.action).toBeUndefined();
 		expect(item?.detail).toMatch(/Nothing needs doing/);
+		expect(item?.detail).not.toMatch(/settle/i);
 		m.startDeps.stuck = (u) => recovery.isStuck(u);
 		const seen = await plan(m.startDeps, m.dstBox);
 		expect(seen.choices).toEqual([]);
@@ -537,6 +543,7 @@ describe("I-1: a box called gone for good comes back with the copy", () => {
 			title: "mv-1 is defined on box 1 and box 2",
 		});
 		expect(item?.detail).toMatch(/^It runs on box 2\. /);
+		expect(item?.detail).not.toMatch(/settle/i);
 		// the advice can be followed without a move row: keep the one on box 2 (it runs on), box 1's definition goes
 		const seen = await plan();
 		expect(seen.facts[1]).toMatch(/it runs here/);

@@ -20,7 +20,7 @@ afterEach(async () => {
 	for (const fn of cleanup.splice(0).reverse()) await fn();
 });
 
-async function setup() {
+async function setup(extra: string[] = []) {
 	const db = openDb(":memory:");
 	runMigrations(db);
 	const auth = createAuth(db, { now: () => Date.now() });
@@ -33,7 +33,7 @@ async function setup() {
 		boxes: { mock: { entry: "unused" } },
 		config: {
 			origins: [ORIGIN],
-			features: ["machines", "settings"],
+			features: ["machines", "settings", ...extra],
 			version: "1",
 			cookieSecure: "false",
 		},
@@ -182,6 +182,14 @@ describe("moving a machine in the app", () => {
 			state: "kept",
 		});
 		expect(await boxOf(t, name, MOCK_BOX_ID)).toBe(MOCK_BOX_ID);
+		// the machine's own page says that there is an original, also where the boxes may not be read
+		expect((await t.query("machines.get", { name })).data.keptOriginal).toBe(
+			true,
+		);
+		expect(
+			(await t.query("machines.get", { name: "win11-desktop" })).data
+				.keptOriginal,
+		).toBeUndefined();
 
 		const back = await t.mutate(
 			"machines.moveBack",
@@ -198,4 +206,39 @@ describe("moving a machine in the app", () => {
 		expect((await t.query("machines.originals")).data).toEqual([]);
 		expect(await boxOf(t, name, "local")).toBe("local");
 	}, 30_000);
+});
+
+describe("terminal access of a machine on the second box", () => {
+	test("the app refuses one that is not on the LAN bridge: the machine's cards are read from its box", async () => {
+		const t = await setup(["terminal", "terminal.vms"]);
+		for (let i = 0; i < 100; i++) {
+			const list = await t.query("boxes.list");
+			if (list.data?.some((b: { link: string }) => b.link === "online")) break;
+			await wait(50);
+		}
+		const name = "media-server";
+		const ran = async (path: string, input: object) => {
+			const r = await t.mutate(path, { ...input, opId: crypto.randomUUID() });
+			expect(r.status, JSON.stringify(r.body)).toBe(200);
+		};
+		await ran("machines.power", { name, action: "forceOff" });
+		await ran("machines.hardware.update", {
+			name,
+			patch: { network: { mac: "02:00:00:00:b2:01", source: { kind: "nat" } } },
+		});
+		await ran("machines.power", { name, action: "start" });
+		let message = "";
+		for (let i = 0; i < 100 && !message.includes("LAN bridge"); i++) {
+			const r = await t.mutate(
+				"machines.terminal.enroll",
+				{ name, user: "user", password: "not-a-real-password" },
+				true,
+			);
+			message = r.body.error?.message ?? "";
+			await new Promise((resolve) => setTimeout(resolve, 100));
+		}
+		expect(message).toContain(
+			"media-server has a network card that is not on the LAN bridge",
+		);
+	});
 });

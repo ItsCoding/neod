@@ -760,6 +760,8 @@ describe("reconcile and restart", () => {
 		const t = setup();
 		const { id } = await t.registry.create({ target: "host" });
 		await t.registry.start();
+		// start does not wait for the whole first round: join it, so that the timer below starts a round of its own
+		await t.registry.reconcile();
 		expect(
 			[...t.manual.intervals.values()].map((i) => i.ms).sort((a, b) => a - b),
 		).toEqual([5000, RECONCILE_MS]);

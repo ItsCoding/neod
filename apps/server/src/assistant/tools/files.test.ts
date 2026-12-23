@@ -1954,3 +1954,23 @@ describe("env files are not reachable through the write tools (I-5)", () => {
 		expect(callsOf("files.read")).toEqual([]);
 	});
 });
+
+test("no files tool can name a terminal session or a saved server (srv-…)", () => {
+	for (const name of [
+		"files_list",
+		"files_read",
+		"files_grep",
+		"files_status",
+		"files_write",
+		"files_edit",
+		"files_mkdir",
+		"files_move",
+		"files_delete",
+		"files_extract",
+	]) {
+		const { shape } = defOf(name).input as unknown as { shape: object };
+		expect(Object.keys(shape), name).toContain("scope");
+		expect(Object.keys(shape), name).not.toContain("session");
+		expect(Object.keys(shape), name).not.toContain("server");
+	}
+});

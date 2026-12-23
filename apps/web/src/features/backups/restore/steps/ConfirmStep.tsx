@@ -1,6 +1,7 @@
 import { Banner } from "@/components/ui/banner";
 import { Field, Input } from "@/components/ui/fields";
 import { Kv } from "@/components/ui/kv";
+import { OnlyCopyNotice } from "@/features/machines/move/OnlyCopyNotice";
 import { formatDateTime } from "../../shell/format";
 import {
 	confirmName,
@@ -8,6 +9,7 @@ import {
 	dumpsAfterFiles,
 	isMachine,
 	replaces,
+	shownBox,
 } from "../model";
 import type { StepProps } from "../types";
 
@@ -26,7 +28,7 @@ export function ConfirmStep({ item, draft, update, ctx }: StepProps) {
 	);
 	// where a new machine is made, when there is a choice (the owner sees it before anything is copied)
 	if (isMachine(item) && draft.vm === "new" && ctx.boxes.length > 0) {
-		const id = draft.box ?? ctx.machine?.box ?? "local";
+		const id = shownBox(draft.box, ctx.machine, ctx.boxes);
 		const name = ctx.boxes.find((b) => b.id === id)?.name ?? "This server";
 		rows.splice(3, 0, ["Box", name]);
 	}
@@ -40,6 +42,13 @@ export function ConfirmStep({ item, draft, update, ctx }: StepProps) {
 				<Banner kind="error" title="This cannot be undone">
 					The current disks of {item.name} are deleted when the restore starts.
 				</Banner>
+			) : null}
+			{/* a restore that leaves the UEFI and TPM state alone loses none of it */}
+			{isMachine(item) &&
+			draft.vm === "over" &&
+			draft.firmware &&
+			ctx.machine ? (
+				<OnlyCopyNotice machine={ctx.machine} what="restore over" />
 			) : null}
 			{replace ? (
 				<Field

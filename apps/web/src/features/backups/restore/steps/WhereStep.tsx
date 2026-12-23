@@ -17,6 +17,7 @@ import {
 	isMachine,
 	NAME_HINT,
 	nameProblem,
+	shownBox,
 } from "../model";
 import type { StepProps } from "../types";
 
@@ -106,7 +107,7 @@ function MachineWhere({ item, draft, update, ctx }: StepProps) {
 							>
 								<Select
 									id="bk-restore-box"
-									value={draft.box ?? ctx.machine?.box ?? "local"}
+									value={shownBox(draft.box, ctx.machine, ctx.boxes)}
 									onChange={(event) => update({ box: event.target.value })}
 									options={[
 										{ value: "local", label: "This server" },

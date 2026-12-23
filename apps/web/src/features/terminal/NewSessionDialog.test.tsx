@@ -8,6 +8,20 @@ const mocks = vi.hoisted(() => ({
 	targets: vi.fn(),
 	create: vi.fn(),
 	go: vi.fn(),
+	features: vi.fn(),
+	machines: vi.fn(),
+	boxes: vi.fn(),
+}));
+
+// what the list of machines without terminal access reads
+vi.mock("@/lib/features", () => ({ useFeatures: () => mocks.features() }));
+vi.mock("@/features/access/useAccess", () => ({ useAccess: () => undefined }));
+vi.mock("@/features/machines/queries", () => ({
+	machinesKey: ["machines"],
+	fetchMachines: mocks.machines,
+}));
+vi.mock("@/features/machines/useMachineBoxes", () => ({
+	useMachineBoxes: () => mocks.boxes(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -18,7 +32,20 @@ vi.mock("@/lib/trpc", () => ({
 		},
 	},
 }));
-vi.mock("@/components/shell/nav", () => ({ useGo: () => mocks.go }));
+vi.mock("@/components/shell/nav", () => ({
+	useGo: () => mocks.go,
+	// the router is not part of this test
+	NavLink: ({ onClick, ...props }: React.ComponentProps<"a">) => (
+		<a
+			{...props}
+			href={props.href}
+			onClick={(event) => {
+				event.preventDefault();
+				onClick?.(event);
+			}}
+		/>
+	),
+}));
 
 const WEB = "0123456789ab";
 const TARGETS = [
@@ -27,7 +54,12 @@ const TARGETS = [
 	{ id: WEB, label: "webapp-web-1", kind: "container", stack: "webapp" },
 ];
 
-function renderDialog(props: { initialTarget?: string } = {}) {
+function renderDialog(
+	props: {
+		initialTarget?: string;
+		onOpenChange?: (open: boolean) => void;
+	} = {},
+) {
 	const queryClient = new QueryClient({
 		defaultOptions: { queries: { retry: false } },
 	});
@@ -42,6 +74,44 @@ beforeEach(() => {
 	mocks.targets.mockReset().mockResolvedValue(TARGETS);
 	mocks.create.mockReset().mockResolvedValue({ id: "abc1234567" });
 	mocks.go.mockReset();
+	mocks.features.mockReset();
+	mocks.machines.mockReset().mockResolvedValue([]);
+	mocks.boxes
+		.mockReset()
+		.mockReturnValue({ multi: false, boxes: [], byId: new Map() });
+});
+
+describe("New terminal session: a machine without terminal access", () => {
+	it("closes when the machine's page is opened, so it does not stay over that page", async () => {
+		mocks.features.mockReturnValue(["terminal", "terminal.vms", "machines"]);
+		mocks.machines.mockResolvedValue([
+			{ name: "media-server", box: "local", offline: false },
+		]);
+		const [host, ...rest] = TARGETS;
+		mocks.targets.mockResolvedValue([{ ...host, secondBox: true }, ...rest]);
+		const onOpenChange = vi.fn();
+		const user = userEvent.setup();
+		renderDialog({ onOpenChange });
+		await user.click(
+			await screen.findByRole("link", {
+				name: "Set up terminal access for media-server",
+			}),
+		);
+		expect(onOpenChange).toHaveBeenCalledWith(false);
+	});
+
+	it("with one box the dialog is as it was: no set-up list, and nothing more is asked", async () => {
+		mocks.features.mockReturnValue(["terminal", "terminal.vms", "machines"]);
+		mocks.machines.mockResolvedValue([
+			{ name: "media-server", box: "local", offline: false },
+		]);
+		renderDialog();
+		await screen.findByText("This host", { selector: "b" });
+		expect(mocks.targets).toHaveBeenCalledTimes(1);
+		expect(mocks.machines).not.toHaveBeenCalled();
+		expect(mocks.boxes).not.toHaveBeenCalled();
+		expect(screen.queryByText("No terminal access yet")).toBeNull();
+	});
 });
 
 describe("New terminal session: containers", () => {

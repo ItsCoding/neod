@@ -7,8 +7,10 @@ export type SessionGroup = {
 	/** The target id. */
 	id: string;
 	label: string;
-	kind: "host" | "vm" | "container" | "box";
+	kind: "host" | "vm" | "container" | "box" | "server";
 	state: GroupState;
+	/** The box of a machine that is away, by its name. */
+	away?: string;
 	/** Newest activity first. */
 	sessions: TerminalSession[];
 	ended: number;
@@ -47,6 +49,7 @@ export function groupSessions(
 			id,
 			label: target?.label ?? (id === "host" ? "This host" : id),
 			kind,
+			...(target?.away ? { away: target.away } : {}),
 			state: target
 				? stateOf(target)
 				: targets && id !== "host"

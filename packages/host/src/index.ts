@@ -18,7 +18,9 @@ import { createMockHelper, type MockHelperOptions } from "./mock/helper.js";
 import { createMockLan, type MockLanOptions } from "./mock/lan.js";
 import { createMockMetrics } from "./mock/metrics.js";
 import { createMockNetflows, type MockFlowOptions } from "./mock/netflows.js";
+import { createProcessScenario } from "./mock/process-scenario.js";
 import { createMockRemote } from "./mock/remote-server.js";
+import { createMockSshServers } from "./mock/ssh-servers.js";
 import {
 	createMockAdvertisedRoutes,
 	createMockTailscale,
@@ -49,7 +51,9 @@ import { createRealTailscale } from "./real/tailscale.js";
 import { createRealTerminal } from "./real/terminal.js";
 import { createRealUnits } from "./real/units.js";
 import { createRealRemote } from "./remote/real.js";
+import { createRealSshServers } from "./remote/server-ssh-driver.js";
 
+export { SPLIT_AUTHORIZED_KEYS } from "./authorized-keys.js";
 export * from "./box/index.js";
 export {
 	CLAUDE_READ_MAX_BYTES,
@@ -191,6 +195,12 @@ export {
 	type MockRemoteOptions,
 } from "./mock/remote-server.js";
 export {
+	createMockSshServers,
+	MOCK_JUMP_PASSWORD,
+	MOCK_SERVER_PASSWORD,
+	type MockSshServers,
+} from "./mock/ssh-servers.js";
+export {
 	createMockAdvertisedRoutes,
 	createMockTailscale,
 	type MockAdvertisedRoutes,
@@ -244,6 +254,7 @@ export type {
 	NetflowsDriver,
 	NetworkRecord,
 	NetworkSpec,
+	NfsTables,
 	PasteStored,
 	PasteStoreOptions,
 	PoolInfo,
@@ -264,6 +275,7 @@ export type {
 	RemoteExit,
 	RemoteProcess,
 	RemoteSession,
+	ResolvedServer,
 	ResolvedTerminalTarget,
 	ReverseTunnelOptions,
 	RunOnceSpec,
@@ -272,10 +284,15 @@ export type {
 	RunScriptResult,
 	ScopeCounters,
 	ScopeSnapshot,
+	ServerReportHandler,
 	ShellPty,
 	SpawnRemoteOptions,
 	SpawnStream,
+	SshServerDriver,
+	SshServerKeyInstall,
 	TailscaleDriver,
+	TcpSocket,
+	TcpSockets,
 	TerminalDriver,
 	TerminalSpec,
 	TerminalTargetResolver,
@@ -292,6 +309,7 @@ export type {
 	VolumeSpec,
 } from "./ports.js";
 export { chunkOf, writePty } from "./pty.js";
+export { type PasswordRun, runWithPassword } from "./pty-password.js";
 export {
 	type SpawnTextPty,
 	spawnTextPty,
@@ -316,7 +334,52 @@ export {
 	type NeoUnit,
 } from "./real/units.js";
 export { resolveCoolifyFolders } from "./remote/coolify.js";
+export { createLoginGates, type LoginGates } from "./remote/login-gate.js";
 export { createRealRemote, type RealRemoteOptions } from "./remote/real.js";
+export { runSsh, type SshRunOptions } from "./remote/run-ssh.js";
+export {
+	type InstallServerKeyOptions,
+	installServerKey,
+	removeServerKey,
+	SERVER_KEY_OPTIONS,
+	type ServerFacts,
+	type ServerTestDeps,
+	testServer,
+} from "./remote/server-key-install.js";
+export {
+	checkServerHop,
+	classifyServerFailure,
+	closedAfterTyped,
+	type HostKeyProbe,
+	isServerAddress,
+	type LoginRefusal,
+	loginMethodsOf,
+	makeServerSshFiles,
+	NOT_SHOWN,
+	probeServerHostKey,
+	type ServerAuthReport,
+	type ServerEndpoint,
+	type ServerExecResult,
+	type ServerHop,
+	type ServerSignIn,
+	ServerSignInError,
+	type ServerSshCall,
+	type ServerSshDeps,
+	type ServerSshFiles,
+	type ServerSshOptions,
+	type ServerWords,
+	serverFailureText,
+	serverSshArgs,
+	serverSshConfig,
+	serverSshEnv,
+	silentAfterTyped,
+	TypedPasswordError,
+	withoutServerWords,
+} from "./remote/server-ssh.js";
+export {
+	createRealSshServers,
+	type RealSshServersOptions,
+} from "./remote/server-ssh-driver.js";
 export { describeRsyncFailure, RSYNC_STATS } from "./remote/ssh.js";
 export {
 	type RemoteConn,
@@ -417,6 +480,7 @@ export function createHost(
 			netflows: { scripted: null },
 			lan: createRealLan({ root: options.root }),
 			remote: createRealRemote(),
+			sshServers: createRealSshServers(),
 			...(options.terminal && {
 				shell: createRealHostShell(options.terminal),
 			}),
@@ -428,13 +492,17 @@ export function createHost(
 	const tailscale = createMockTailscale({ routes: advertisedRoutes });
 	const vm = createMockVm(options.mockVm);
 	const docker = createMockDocker(options.mockDocker);
+	// One script for the mock helper (processes and their files) and the mock NFS tables, so that they agree.
+	const processes = createProcessScenario(options.mockHelper?.now ?? Date.now);
 	const dockers = createBoxedDocker({ local: () => docker });
+	// one set of pretend servers: what a session and what a test sees of them is the same
+	const sshServers = createMockSshServers();
 	return {
 		metrics: createMockMetrics(),
-		activity: createMockActivity({ docker, vm }),
+		activity: createMockActivity({ docker, vm, processes }),
 		hardware: createMockHardware(),
 		terminal: withContainerShells({
-			inner: createMockTerminal(),
+			inner: createMockTerminal(Date.now, { sshServers }),
 			docker,
 			spawnShell: localShellSpawner(),
 			boxes: dockers,
@@ -445,6 +513,7 @@ export function createHost(
 		tailscale,
 		helper: createMockHelper({
 			...options.mockHelper,
+			processes,
 			// After the spread: an explicit `undefined` in the options must not split the store from the mock Tailscale.
 			tailscaleRoutes: advertisedRoutes,
 		}),
@@ -454,5 +523,6 @@ export function createHost(
 		netflows: createMockNetflows(options.mockNetflows),
 		lan: createMockLan(options.mockLan),
 		remote: createMockRemote(),
+		sshServers,
 	};
 }

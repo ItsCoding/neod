@@ -6,6 +6,7 @@ import type {
 	ScopeSnapshot,
 	VmDriver,
 } from "../ports.js";
+import type { ProcessScenario } from "./process-scenario.js";
 
 // A synthetic cgroup tree for the mock host: one scope per running container and machine of the mock drivers, plus a few units.
 // The counters are cumulative like the kernel's, rise at a steady rate per scope with a slow wave on top (the wave's slope never
@@ -74,6 +75,8 @@ export interface MockActivityOptions {
 	docker: Pick<DockerDriver, "containers">;
 	vm: Pick<VmDriver, "list">;
 	clock?: () => number;
+	/** The script behind the NFS tables and the sockets, the same one the mock helper answers from; without it there is neither. */
+	processes?: Pick<ProcessScenario, "tables" | "tcp">;
 }
 
 export function createMockActivity(
@@ -81,6 +84,12 @@ export function createMockActivity(
 ): ActivityDriver {
 	const clock = options.clock ?? Date.now;
 	return {
+		async tcpSockets(nas) {
+			return options.processes?.tcp(nas) ?? { sockets: [], truncated: false };
+		},
+		async nfsTables() {
+			return options.processes?.tables() ?? { mountstats: "", mountinfo: "" };
+		},
 		async scopes(): Promise<ScopeSnapshot> {
 			const now = clock();
 			const scopes: ScopeCounters[] = [];
