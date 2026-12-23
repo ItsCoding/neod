@@ -14,6 +14,7 @@ import {
 	ProcessesService,
 	type ProcessesTimers,
 } from "../activity/processes.js";
+import { HistoryStore } from "../activity/procs/history-store.js";
 import {
 	type OverviewState,
 	ProcessOverview,
@@ -153,9 +154,15 @@ async function open(
 
 describe("processes.live: input and rules", () => {
 	test("there is no one-shot query: every list comes through the lease, the cap and the audit", () => {
-		expect(Object.keys(processesRouter._def.procedures)).toEqual([
-			"live",
-			"overview",
+		const procedures = processesRouter._def.procedures;
+		// `timeline` and `top` answer from the recorded history, never from the processes that run now
+		expect(
+			Object.entries(procedures).map(([name, p]) => [name, p._def.type]),
+		).toEqual([
+			["live", "subscription"],
+			["timeline", "query"],
+			["top", "query"],
+			["overview", "subscription"],
 		]);
 	});
 
@@ -524,6 +531,120 @@ describe("processes.overview", () => {
 			(e: unknown) => code(e) === "UNAUTHENTICATED",
 		);
 		expect(listeners.size).toBe(0);
+	});
+});
+
+describe("processes.timeline and processes.top", () => {
+	const HOUR = 3_600_000;
+	/** The clock of `signedIn`. */
+	const NOW = 5_000_000;
+	const range = { from: NOW - HOUR, to: NOW };
+	const caller = (over: Partial<Record<string, unknown>> = {}) =>
+		appRouter.createCaller({ ...signedIn(), ...over } as unknown as Context);
+	const written = () => db.select().from(audit).all();
+
+	beforeEach(() => {
+		new HistoryStore({ db }).write({
+			minute: NOW - 1_220_000,
+			seconds: 60,
+			diskBytes: 5,
+			shares: [],
+			users: [
+				{
+					appKind: "host",
+					app: "Host",
+					program: "restic",
+					command: "restic backup /secret",
+					readBytes: 9,
+					writeBytes: 0,
+				},
+			],
+		});
+	});
+
+	test("answer from the database", async () => {
+		const timeline = await caller().processes.timeline({ ...range, step: 20 });
+		expect(timeline.start).toBe(NOW - 1_220_000);
+		expect(timeline.bars.reduce((n, b) => n + b.diskBytes, 0)).toBe(5);
+		const top = await caller().processes.top(range);
+		expect(top.recordedMinutes).toBe(1);
+		expect(top.users.map((u) => u.program)).toEqual(["restic"]);
+	});
+
+	test("top writes one audit row with the range and nothing of the answer; the timeline writes none", async () => {
+		await caller().processes.timeline({ ...range, step: 5 });
+		expect(written()).toEqual([]);
+		await caller().processes.top(range);
+		expect(written().map((r) => [r.actor, r.action, r.target, r.ip])).toEqual([
+			[
+				"owner-1",
+				"processes.history",
+				"1970-01-01T00:23:20.000Z 1970-01-01T01:23:20.000Z",
+				"10.0.0.5",
+			],
+		]);
+		expect(JSON.stringify(written())).not.toContain("secret");
+	});
+
+	test("need a session and the feature, and refuse an API token", async () => {
+		const nobody = appRouter.createCaller(signedOut);
+		await expect(nobody.processes.top(range)).rejects.toMatchObject({
+			code: "UNAUTHORIZED",
+		});
+		await expect(
+			nobody.processes.timeline({ ...range, step: 1 }),
+		).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+		features = [];
+		await expect(caller().processes.top(range)).rejects.toSatisfy(
+			(e: unknown) => code(e) === "NOT_FOUND",
+		);
+		features = ["activity"];
+		const token = {
+			session: { id: "t", ownerId: "owner-1", tokenId: "tok" },
+			services: { apiTokens: { isActive: () => true } },
+			deps: {
+				...signedIn().deps,
+				auth: { isActive: () => true, anyLive: () => true },
+			},
+		};
+		for (const call of [
+			() => caller(token).processes.top(range),
+			() => caller(token).processes.timeline({ ...range, step: 1 }),
+		])
+			await expect(call()).rejects.toSatisfy(
+				(e: unknown) => code(e) === "FORBIDDEN",
+			);
+		expect(written()).toEqual([]);
+	});
+
+	test("refuse a range that is backwards or longer than 7 days, a step that is not offered and too many bars", async () => {
+		const week = 7 * 24 * HOUR;
+		for (const input of [
+			{ from: NOW, to: NOW },
+			{ from: NOW, to: NOW - 1 },
+			{ from: 0, to: week + 1 },
+			{ from: -1, to: NOW },
+		]) {
+			await expect(caller().processes.top(input)).rejects.toMatchObject({
+				code: "BAD_REQUEST",
+			});
+			await expect(
+				caller().processes.timeline({ ...input, step: 180 }),
+			).rejects.toMatchObject({ code: "BAD_REQUEST" });
+		}
+		for (const input of [
+			{ ...range, step: 3 },
+			// 2,016 bars of 5 minutes
+			{ from: 0, to: week, step: 5 },
+			{ from: 0, to: 601 * 60_000, step: 1 },
+		])
+			await expect(
+				caller().processes.timeline(input as never),
+			).rejects.toMatchObject({ code: "BAD_REQUEST" });
+		expect(
+			(await caller().processes.timeline({ from: 0, to: week, step: 20 })).bars,
+		).toHaveLength(504);
+		expect(written()).toEqual([]);
 	});
 });
 

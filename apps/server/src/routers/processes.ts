@@ -4,8 +4,14 @@ import {
 	ProcessesInput,
 	type ProcessesOverviewEvent,
 	ProcessesOverviewInput,
+	ProcessHistoryRange,
+	ProcessTimelineInput,
 } from "@neo/shared";
 import { ProcessesService } from "../activity/processes.js";
+import {
+	historyTimeline,
+	historyTop,
+} from "../activity/procs/history-query.js";
 import type { ProcessOverview } from "../activity/procs/overview.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
@@ -16,15 +22,22 @@ import {
 	sessionActive,
 } from "../trpc.js";
 
-/** The process overview of this app, for the panel alone; NOT_FOUND without the feature `activity`. */
-function overviewOf(ctx: Context): ProcessOverview {
-	if (
-		!ctx.deps.config.features.includes("activity") ||
-		!ctx.services.processOverview
-	)
+/**
+ * What the overview and its history show carries file names, so only the panel may ask: no API token, no Assistant run.
+ * NOT_FOUND without the feature `activity`.
+ */
+function forPanel(ctx: Context): void {
+	if (!ctx.deps.config.features.includes("activity"))
 		throw new NeoError("NOT_FOUND", "Not found");
 	if (!isPanelSession(ctx))
 		throw new NeoError("FORBIDDEN", "Only the panel can ask for this");
+}
+
+/** The process overview of this app. */
+function overviewOf(ctx: Context): ProcessOverview {
+	forPanel(ctx);
+	if (!ctx.services.processOverview)
+		throw new NeoError("NOT_FOUND", "Not found");
 	return ctx.services.processOverview;
 }
 
@@ -112,6 +125,29 @@ export const processesRouter = router({
 			lease.cancel();
 			stop();
 		}
+	}),
+
+	/** Bars of the recorded history: what moved on each share and on the server's drives. No file names in it. */
+	timeline: authedProcedure
+		.input(ProcessTimelineInput)
+		.query(({ ctx, input }) => {
+			forPanel(ctx);
+			return historyTimeline(ctx.deps.db, input, ctx.deps.clock());
+		}),
+
+	/**
+	 * Who used the most in a span of the history, with the files seen on the shares. Every call is written down with its
+	 * range: one that cannot be written down gets no answer.
+	 */
+	top: authedProcedure.input(ProcessHistoryRange).query(({ ctx, input }) => {
+		forPanel(ctx);
+		writeAudit(ctx.deps.db, ctx.deps.clock(), {
+			...auditActor(ctx),
+			action: "processes.history",
+			target: `${new Date(input.from).toISOString()} ${new Date(input.to).toISOString()}`,
+			ip: ctx.ip,
+		});
+		return historyTop(ctx.deps.db, input, ctx.deps.clock());
 	}),
 
 	/**
