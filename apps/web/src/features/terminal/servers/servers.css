@@ -66,7 +66,6 @@
 .srv-state {
 	display: flex;
 	align-items: baseline;
-	flex-wrap: wrap;
 	gap: 6px;
 	font-size: 12.5px;
 }
@@ -161,11 +160,6 @@
 	border-color: var(--accent);
 	box-shadow: 0 0 0 1px var(--accent);
 }
-.srv-colours label:has(:focus-visible),
-.srv-choice:has(:focus-visible) {
-	outline: 2px solid var(--accent);
-	outline-offset: 1px;
-}
 .srv-colours input {
 	position: absolute;
 	opacity: 0;
@@ -226,12 +220,20 @@
 }
 .srv-pw {
 	display: flex;
-	align-items: flex-end;
-	flex-wrap: wrap;
+	flex-direction: column;
+	align-items: flex-start;
 	gap: 8px;
 }
 .srv-pw .field {
-	flex: 1 1 220px;
+	align-self: stretch;
+	margin: 0;
+}
+.srv-remove {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.srv-remove p {
 	margin: 0;
 }
 .srv-trusted {
@@ -278,4 +280,10 @@
 }
 .srv-test dd {
 	margin: 0;
+}
+/* after the labels it outlines */
+.srv-colours label:has(:focus-visible),
+.srv-choice:has(:focus-visible) {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
 }

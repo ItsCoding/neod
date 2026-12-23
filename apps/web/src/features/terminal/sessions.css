@@ -236,6 +236,9 @@
 	flex-direction: column;
 	min-width: 0;
 }
+.trm-row-main > .badge {
+	align-self: flex-start;
+}
 .trm-row-name {
 	font-weight: 550;
 	font-size: 13.5px;

@@ -94,7 +94,7 @@ export function RemoveServerDialog({
 					first.
 				</p>
 			) : (
-				<>
+				<div className="srv-remove">
 					<p>
 						neod closes its sessions there and forgets the server, its key or
 						saved password and its host key.
@@ -111,7 +111,7 @@ export function RemoveServerDialog({
 							{failure}
 						</Banner>
 					) : null}
-				</>
+				</div>
 			)}
 		</Dialog>
 	);

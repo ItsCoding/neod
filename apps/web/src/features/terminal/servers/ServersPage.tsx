@@ -263,10 +263,12 @@ export function ServersPage({
 										<code className="srv-addr">{addressOf(server)}</code>
 										<span className="srv-state">
 											<StatusDot kind={state.dot} />
-											{state.line}
-											<span className="dim">
-												{" "}
-												· {sessionsText(server.sessions)}
+											<span>
+												{state.line}
+												<span className="dim">
+													{" "}
+													· {sessionsText(server.sessions)}
+												</span>
 											</span>
 										</span>
 									</div>

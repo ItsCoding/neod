@@ -65,6 +65,10 @@ function problemsOf(
 	return found;
 }
 
+/** The button that caused a failure sits below the steps: the reason is brought into view when it appears. */
+const reveal = (node: HTMLElement | null) =>
+	node?.scrollIntoView?.({ block: "nearest" });
+
 /**
  * Add a server: Address, Host key, Sign-in, Test (design section 4). A password lives in this component's state until the
  * call that carries it is made, and nowhere else: the calls go through `trpcClient`, not through a query or mutation.
@@ -335,9 +339,11 @@ export function AddServerSheet({
 			</ol>
 			<form id="srv-add" onSubmit={submit} noValidate>
 				{failure ? (
-					<Banner kind="error" title="Not done">
-						{failure}
-					</Banner>
+					<div ref={reveal}>
+						<Banner kind="error" title="Not done">
+							{failure}
+						</Banner>
+					</div>
 				) : null}
 				{step === 0 ? (
 					<>

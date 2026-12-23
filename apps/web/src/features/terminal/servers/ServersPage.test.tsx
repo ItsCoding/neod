@@ -407,6 +407,21 @@ describe("Add a server", () => {
 		).toBeTruthy();
 	});
 
+	it("scrolls a failure into view: the button that caused it is below the fold", async () => {
+		const scrolled = vi.fn();
+		Element.prototype.scrollIntoView = scrolled;
+		mocks.probe.mockRejectedValue(trpcError("Not now.", "UNAVAILABLE"));
+		renderPage("/terminal/servers?add=true");
+		await screen.findByRole("dialog", { name: "Add a server" });
+		await type("Name", "web-02");
+		await type("Address", "192.168.1.50");
+		await type("User", "user");
+		await click("Check");
+		const failure = await screen.findByText("Not now.");
+		const at = scrolled.mock.contexts as Element[];
+		expect(at.some((node) => node.contains(failure))).toBe(true);
+	});
+
 	it("keeps a mistake at its field and asks nothing", async () => {
 		mocks.list.mockResolvedValue([server()]);
 		renderPage("/terminal/servers?add=true");
