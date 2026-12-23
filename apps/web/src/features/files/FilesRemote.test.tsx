@@ -240,6 +240,97 @@ describe("the remote view", () => {
 				within(frame).getByRole("region", { name: "Remote files" }),
 			).toBeTruthy();
 		});
+
+		it("'Back to your files' waits for a running upload too, without asking about text first", async () => {
+			api.send.mockReturnValue(new Promise(() => {}));
+			const user = userEvent.setup();
+			renderNative(remoteHref(), { device: "desktop", features: FEATURES });
+			const { frame } = await places();
+			await user.upload(
+				within(frame).getByTestId("fb-picker"),
+				new File(["x"], "big.iso"),
+			);
+			await within(frame).findByRole("region", { name: "Uploads" });
+			await user.dblClick(
+				within(frame).getByRole("row", { name: "deploy.sh" }),
+			);
+			await user.type(
+				await within(frame).findByLabelText("Contents of deploy.sh"),
+				"x",
+			);
+			await user.click(
+				within(frame).getByRole("button", { name: "Back to your files" }),
+			);
+			expect(
+				await screen.findByText(
+					"An upload is still running. Wait until it is done.",
+				),
+			).toBeTruthy();
+			// "Discard changes" would have ended the upload as well
+			expect(
+				screen.queryByRole("dialog", { name: "Discard unsaved changes?" }),
+			).toBeNull();
+			expect(
+				within(frame).getByRole("region", { name: "Remote files" }),
+			).toBeTruthy();
+			expect(within(frame).getByText("big.iso")).toBeTruthy();
+		});
+	});
+
+	describe("the discard question names the files with unsaved text", () => {
+		const inSplit = async () => {
+			fake.nodes.set(`${DEV}/other.sh`, { type: "file", content: "y" });
+			renderNative(remoteHref(`&split=${encodeURIComponent(DEV)}`), {
+				device: "desktop",
+				features: FEATURES,
+			});
+			const frame = await frameOf();
+			const panes = await waitFor(() => {
+				const found = within(frame).getAllByRole("region", {
+					name: /^Files, (left|right) pane$/,
+				});
+				expect(found).toHaveLength(2);
+				return found as [HTMLElement, HTMLElement];
+			});
+			return { frame, panes };
+		};
+		const edit = async (
+			user: ReturnType<typeof userEvent.setup>,
+			pane: HTMLElement,
+			name: string,
+		) => {
+			await user.dblClick(await within(pane).findByRole("row", { name }));
+			await user.type(
+				await within(pane).findByLabelText(`Contents of ${name}`),
+				"x",
+			);
+		};
+		const asked = async (
+			user: ReturnType<typeof userEvent.setup>,
+			frame: HTMLElement,
+		) => {
+			await user.click(
+				within(frame).getByRole("button", { name: "Back to your files" }),
+			);
+			return screen.findByRole("dialog", { name: "Discard unsaved changes?" });
+		};
+
+		it("the right pane's, when only that one has any", async () => {
+			const user = userEvent.setup();
+			const { frame, panes } = await inSplit();
+			await edit(user, panes[1], "other.sh");
+			const dialog = await asked(user, frame);
+			expect(within(dialog).getByText("other.sh")).toBeTruthy();
+		});
+
+		it("both panes', when both have", async () => {
+			const user = userEvent.setup();
+			const { frame, panes } = await inSplit();
+			await edit(user, panes[0], "deploy.sh");
+			await edit(user, panes[1], "other.sh");
+			const dialog = await asked(user, frame);
+			expect(within(dialog).getByText("deploy.sh and other.sh")).toBeTruthy();
+		});
 	});
 
 	it("this device controls the session: files can be changed", async () => {

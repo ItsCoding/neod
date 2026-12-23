@@ -352,22 +352,23 @@ function FilesScreens({
 			: undefined;
 	const leave = (to?: string) =>
 		router.history.replace(filesAddress({ instance, path: to }));
+	// The ways out of a machine's files (the banner's button, one of this server's places in the sidebar) start the browser
+	// afresh, which would end an upload, so they wait for it; then they ask about unsaved text.
 	const back = (to?: string) => {
-		if (dirty) setLeaving({ path: to });
+		if (uploading)
+			toast("An upload is still running. Wait until it is done.", {
+				kind: "info",
+			});
+		else if (dirty) setLeaving({ path: to });
 		else leave(to);
 	};
-	// One of this server's places, picked in the sidebar beside a machine's files. Leaving starts the browser afresh, which
-	// would end an upload, so it waits.
-	const openOwnPlace =
-		target === undefined
-			? undefined
-			: (to: string) => {
-					if (uploading)
-						toast("An upload is still running. Wait until it is done.", {
-							kind: "info",
-						});
-					else back(to);
-				};
+	const openOwnPlace = target === undefined ? undefined : back;
+	// The files with unsaved text, the first pane's first.
+	const unsaved = () =>
+		[dirtyIn.a ? shown.current.file : undefined, dirtyIn.b ? fileB : undefined]
+			.filter((name): name is string => name != null)
+			.map(baseName)
+			.join(" and ");
 	const screens = (address?: string) => {
 		const banner =
 			target !== undefined ? (
@@ -490,7 +491,7 @@ function FilesScreens({
 				) : null}
 				{leaving ? (
 					<DiscardDialog
-						name={file === undefined ? "" : baseName(file)}
+						name={unsaved()}
 						onKeep={() => setLeaving(null)}
 						onDiscard={() => {
 							setLeaving(null);
