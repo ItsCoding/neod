@@ -157,7 +157,7 @@ one is on. It can read a container's log, start, stop and restart a container, r
 delete volumes on the second box. To change something or run something there, it has to name the box, also when only that box has
 the name, and the approval you are asked for shows the box. A shell in a container of the second box opens from the Terminal
 app, also while the box's own terminal is switched off. It needs the access level of the host's terminal. The Docker pages of
-the panel still show the first box only, and apps (stacks) cannot be put on the second box yet.
+the panel still show the first box only.
 
 Logs and shells that are open on the second box take memory there for as long as they are open, so at most 8 of them can be open
 at once, logs and shells together. The next one is refused: close a log view or a terminal shell and try again. A log stays open
@@ -171,6 +171,23 @@ A command in a container of the second box can run for at most 120 seconds. To p
 entered on the first box is sent to the second box for that one pull and is not kept there (the pull removes it; if the pull's
 process is killed, it goes at the next hourly clean-up once it is six hours old, or before the next pull). Whoever controls the second box could
 still keep it, so **use a read-only registry token** for the registries you pull from there.
+
+### Apps on the second box
+
+An app (a stack whose compose file is written in the panel) can be made on the second box and deployed there. It may use images
+from a registry, Docker volumes, folders below its own folder, one direct port on the second box's address, and the same
+root-level settings as on the first box (privileged, devices, the host's network, the Docker socket), with the same question
+before the deploy. **So whoever controls the first box can get root on the second.**
+
+The deploy is planned on the first box and runs on the second as a unit of its own: a lost connection or a restart of the panel
+does not stop it. While the second box is away the deploy shows "Waiting for box-2"; a deploy that was cut off on the second box
+(a power loss, say) says at which step, and is done again only when you ask. The stack's settings and secrets are kept on the
+first box; the second box holds the compose file, the variables as files that only neod reads, and the data.
+
+**Apps on the second box are not backed up yet.** Their settings are kept on the first box; the data in their volumes is not.
+
+Not yet possible there: start, stop, restart, delete and rollback from the panel; apps from git or a folder; building images;
+files, shares and the home folder; web addresses, sleep, hooks, LAN access and automatic updates.
 
 ## Backing up and restoring machines of the second box
 
