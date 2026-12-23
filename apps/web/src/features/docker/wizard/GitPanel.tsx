@@ -33,6 +33,9 @@ export function GitPanel({
 	const asked = useRef<string | null>(null);
 	const urlProblem = gitUrlError(git.url);
 	const shown = key?.draftId === git.draftId ? key : null;
+	// What is true when an answer arrives, which may be after the owner typed on.
+	const latest = useRef({ git, onChange });
+	latest.current = { git, onChange };
 
 	// The same id gives the same key, so coming back to this step shows the key the owner may already have added.
 	const fetchKey = async (draftId: string) => {
@@ -44,6 +47,14 @@ export function GitPanel({
 				draftId,
 				publicKey: result.publicKey,
 				fingerprint: result.fingerprint,
+			});
+			const now = latest.current;
+			if (now.git.draftId !== draftId || now.git.keyFp === result.fingerprint)
+				return;
+			// Another key than the one shown before (the server no longer had it): what the old one reached says nothing.
+			now.onChange({
+				keyFp: result.fingerprint,
+				...(now.git.keyFp ? { test: { state: "idle" as const } } : {}),
 			});
 		} catch (cause) {
 			setKeyError(messageOf(cause, "Could not create a deploy key."));

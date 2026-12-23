@@ -48,6 +48,8 @@ export type WizardState = {
 		test: GitTest;
 		/** The id of this setup's deploy key: one setup, one key, until it is given up or a new one is asked for. */
 		draftId: string;
+		/** The fingerprint of the key shown last: the test of the access counts for that key only. */
+		keyFp: string;
 	};
 	name: string;
 	touchedName: boolean;
@@ -95,6 +97,7 @@ export const initialState = (): WizardState => ({
 		pollMinutes: 5,
 		test: { state: "idle" },
 		draftId: crypto.randomUUID(),
+		keyFp: "",
 	},
 	name: "",
 	touchedName: false,

@@ -7,6 +7,7 @@ import {
 	RouterProvider,
 } from "@tanstack/react-router";
 import {
+	act,
 	cleanup,
 	render,
 	screen,
@@ -673,6 +674,39 @@ describe("NewStackWizard with a Git source", { timeout: 20_000 }, () => {
 		renderWizard();
 		await chooseGit(user);
 		expect(await shownKey()).not.toBe(key);
+	});
+
+	it("a key that was made again under the same id is not the one that was tested", async () => {
+		const user = userEvent.setup();
+		renderWizard();
+		await chooseGit(user);
+		await shownKey();
+		await testAccess(user);
+		await next(user);
+		// the server no longer has the draft: the same id now gets another key, and the answer takes a moment
+		let answer = () => {};
+		mocks.deployKey.mockImplementation(
+			({ draftId }: { draftId: string }) =>
+				new Promise((resolve) => {
+					answer = () =>
+						resolve({
+							publicKey: "ssh-ed25519 key-of-a-new-one",
+							fingerprint: "SHA256:another",
+							draftId,
+						});
+				}),
+		);
+		await user.click(screen.getByRole("button", { name: "Back" }));
+		// what is typed while the answer is on its way stays
+		await user.type(screen.getByLabelText("Compose file path"), "x");
+		await testAccess(user);
+		await act(async () => answer());
+		expect(await shownKey()).toBe("ssh-ed25519 key-of-a-new-one");
+		expect(screen.queryByText("Connected")).toBeNull();
+		expect(screen.getByText(/Not tested yet/)).toBeTruthy();
+		expect(
+			(screen.getByLabelText("Compose file path") as HTMLInputElement).value,
+		).toBe("compose.yamlx");
 	});
 
 	it("asks for no key and drops none when the setup never used one", async () => {
