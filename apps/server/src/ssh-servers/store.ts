@@ -62,17 +62,22 @@ export class SshServerStore {
 			);
 	}
 
+	/** Throws when a server of this name could not be saved: asked before anything is done that needs the row. */
+	assertCanInsert(name: string): void {
+		const count =
+			this.db.select({ n: sql<number>`count(*)` }).from(sshServer).get()?.n ??
+			0;
+		if (count >= SSH_SERVERS_MAX)
+			throw new NeoError(
+				"CONFLICT",
+				`${SSH_SERVERS_MAX} servers are saved. Remove one first.`,
+			);
+		this.#nameFree(name);
+	}
+
 	insert(values: NewSshServer): SshServerRow {
 		return this.transaction(() => {
-			const count =
-				this.db.select({ n: sql<number>`count(*)` }).from(sshServer).get()?.n ??
-				0;
-			if (count >= SSH_SERVERS_MAX)
-				throw new NeoError(
-					"CONFLICT",
-					`${SSH_SERVERS_MAX} servers are saved. Remove one first.`,
-				);
-			this.#nameFree(values.name);
+			this.assertCanInsert(values.name);
 			let id: string;
 			do id = `srv-${randomBytes(4).toString("hex")}`;
 			while (this.get(id));

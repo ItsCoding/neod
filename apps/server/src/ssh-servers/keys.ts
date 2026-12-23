@@ -171,6 +171,11 @@ export class ServerPasswords {
 		});
 	}
 
+	/** Whether the secret key is loaded: without it no password is saved or read. */
+	get available(): boolean {
+		return this.#secrets.available;
+	}
+
 	save(id: string, password: string): void {
 		if (!this.#secrets.available) throw new NeoError("UNAVAILABLE", VAULT_OFF);
 		this.#store.transaction(() => {
