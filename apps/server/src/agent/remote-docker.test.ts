@@ -285,6 +285,36 @@ describe("log lines of a box", () => {
 		expect(() => new Date(times[0] as number).toISOString()).not.toThrow();
 	});
 
+	test("that come far faster than the agent sends them end the stream", async () => {
+		const docker = createMockDocker();
+		// history is not rate limited by the agent: a box whose docker repeats it forever is what a taken-over one looks like
+		docker.logs = (ids, _opts, onLine) => {
+			queueMicrotask(() => {
+				for (let n = 0; n < 130_000; n++)
+					onLine({
+						container: ids[0] as string,
+						stream: "stdout",
+						at: 1,
+						text: "x",
+					});
+			});
+			return { stop() {}, done: new Promise<void>(() => {}) };
+		};
+		const b = await box({ docker });
+		const id = (await b.remoteDocker.containers())[0]?.id as string;
+		let read = 0;
+		const error = await failure(
+			b.remoteDocker.logs([id], { tail: 10, follow: true }, () => read++).done,
+		);
+		expect(error).toMatchObject({
+			code: "UNAVAILABLE",
+			message:
+				"box-2 sends log lines far faster than it may, so its logs were closed",
+		});
+		expect(read).toBeGreaterThan(100_000);
+		expect(read).toBeLessThan(130_000);
+	}, 60_000);
+
 	test("that stop without their end are a failure, not a short answer", async () => {
 		const docker = createMockDocker();
 		let cut: () => void = () => {};

@@ -183,13 +183,33 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 		catchUp.unref?.();
 	};
 
+	/**
+	 * Every line costs processor time here (schema, redactor, ring) and the cap on the box is the box's own, so box 1 has one
+	 * too, far above it: the asked history, then a minute of lines at the agent's rate at once (a link that stalled catches up),
+	 * refilled at twice that rate.
+	 */
+	const lineBudget = (history: number): (() => boolean) => {
+		const rate = 2 * L.LOG_LINES_PER_SEC;
+		const most = history + 60 * L.LOG_LINES_PER_SEC;
+		let left = most;
+		let at = Date.now();
+		return () => {
+			const now = Date.now();
+			left = Math.min(most, left + ((now - at) * rate) / 1000);
+			at = now;
+			return --left >= 0;
+		};
+	};
+
 	/** Follows the log stream of up to 50 containers until its end line. */
 	const readLogStream = async (
 		stream: Duplex,
 		asked: ReadonlyMap<string, string>,
 		onLine: (line: LogLineOut) => void,
 		stopped: () => boolean,
+		history: number,
 	): Promise<void> => {
+		const affordable = lineBudget(history);
 		const reader = new LineReader(stream, AGENT_MAX_LINE_BYTES);
 		for (;;) {
 			let line: string | null;
@@ -206,6 +226,11 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 			if ("end" in got) return;
 			const container = asked.get(got.id);
 			if (!container) throw strange();
+			if (!affordable())
+				throw new NeoError(
+					"UNAVAILABLE",
+					`${name} sends log lines far faster than it may, so its logs were closed`,
+				);
 			onLine({
 				container,
 				stream: got.stream,
@@ -232,7 +257,7 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 
 		/** Opens the streams of the containers: the box has answered once this is done. */
 		const open = async (): Promise<
-			{ stream: Duplex; asked: Map<string, string> }[]
+			{ stream: Duplex; asked: Map<string, string>; history: number }[]
 		> => {
 			const full = await fullIds(ids);
 			const asked = new Map<string, string>();
@@ -260,7 +285,8 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 					);
 					streams.add(stream);
 					if (stopped) stream.destroy();
-					return { stream, asked };
+					const tail = Math.min(L.LOG_TAIL, Math.max(0, opts.tail));
+					return { stream, asked, history: tail * chunk.length };
 				}),
 			);
 		};
@@ -282,9 +308,9 @@ export function createRemoteDocker(o: RemoteDockerOptions): RemoteDockerDriver {
 			if (stopped) return;
 			answered();
 			await Promise.all(
-				opened.map(async ({ stream, asked }) => {
+				opened.map(async ({ stream, asked, history }) => {
 					try {
-						await readLogStream(stream, asked, onLine, () => stopped);
+						await readLogStream(stream, asked, onLine, () => stopped, history);
 					} finally {
 						stream.destroy();
 						streams.delete(stream);
