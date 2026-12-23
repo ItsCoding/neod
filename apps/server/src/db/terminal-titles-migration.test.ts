@@ -73,4 +73,28 @@ describe("migration terminal_titles", () => {
 				.all(),
 		).toEqual([{ name: "build", named: null, repo: null, number: null }]);
 	});
+
+	// no listing ever shows them: without a number each would be the plain machine name
+	test("sessions that had ended get their numbers, per target, oldest first, behind those that still run", () => {
+		const db = dbBefore();
+		const insert = db.$client.prepare(
+			`insert into terminal_session (id, name, target, user, cwd, created_at, last_activity_at, scrollback_lines, state)
+			 values (?, 'x', ?, 'user', '/home/user', ?, 1, 5000, ?)`,
+		);
+		insert.run("ended-new", "host", 30, "ended");
+		insert.run("running-1", "host", 40, "running");
+		insert.run("ended-old", "host", 10, "ended");
+		insert.run("elsewhere", "0123456789ab", 20, "ended");
+		runMigrations(db);
+		expect(
+			db.$client
+				.prepare("select id, number from terminal_session order by id")
+				.all(),
+		).toEqual([
+			{ id: "elsewhere", number: 1 },
+			{ id: "ended-new", number: 3 },
+			{ id: "ended-old", number: 2 },
+			{ id: "running-1", number: null },
+		]);
+	});
 });

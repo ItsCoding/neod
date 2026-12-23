@@ -906,7 +906,44 @@ describe("what a session is titled by", () => {
 		await t.registry.reconcile();
 		expect(t.registry.get("older00000")?.number).toBe(1);
 		expect(t.registry.get("newer00000")?.number).toBe(2);
-		expect(t.registry.get("gone000000")).not.toHaveProperty("number");
+		// found gone by that listing: it gets one no session of its target has
+		expect(t.registry.get("gone000000")).toMatchObject({
+			state: "ended",
+			number: 3,
+		});
+	});
+
+	test("a session that is listed again takes a free number if a running one has its old one; a running one keeps its own", async () => {
+		const t = setup();
+		const a = await t.registry.create({ target: "host" });
+		const listed = t.remote.splice(0);
+		t.clock.advance(1);
+		await t.registry.reconcile();
+		expect(t.registry.get(a.id)?.state).toBe("ended");
+		const b = await t.registry.create({ target: "host" });
+		expect(b.number).toBe(1);
+		t.remote.push(...listed);
+		await t.registry.reconcile();
+		expect(t.registry.get(a.id)).toMatchObject({
+			state: "running",
+			number: 2,
+		});
+		expect(t.registry.get(b.id)?.number).toBe(1);
+	});
+
+	test("a session that is listed again keeps a number nobody took", async () => {
+		const t = setup();
+		await t.registry.create({ target: "host" });
+		const b = await t.registry.create({ target: "host" });
+		const listed = t.remote.splice(1);
+		t.clock.advance(1);
+		await t.registry.reconcile();
+		t.remote.push(...listed);
+		await t.registry.reconcile();
+		expect(t.registry.get(b.id)).toMatchObject({
+			state: "running",
+			number: 2,
+		});
 	});
 
 	// else a renamed machine turns neod's own name into one the owner seems to have chosen

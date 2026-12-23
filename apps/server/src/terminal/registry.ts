@@ -458,21 +458,26 @@ export class TerminalRegistry {
 		return input.name === label?.slice(0, 60);
 	}
 
-	/** The smallest number no running session of the target has. */
-	#freeNumber(target: string): number {
-		const taken = new Set(
+	/** The numbers the sessions of a target have; `running`: only those of the running ones. */
+	#numbers(target: string, running: boolean): Set<number | null> {
+		return new Set(
 			this.#db
 				.select({ number: terminalSession.number })
 				.from(terminalSession)
 				.where(
 					and(
 						eq(terminalSession.target, target),
-						eq(terminalSession.state, "running"),
+						running ? eq(terminalSession.state, "running") : undefined,
 					),
 				)
 				.all()
 				.map((row) => row.number),
 		);
+	}
+
+	/** The smallest number no running session of the target has (`running: false`: no session at all). */
+	#freeNumber(target: string, running = true): number {
+		const taken = this.#numbers(target, running);
 		let number = 1;
 		while (taken.has(number)) number += 1;
 		return number;
@@ -1183,8 +1188,13 @@ export class TerminalRegistry {
 			// a listing that could not look at the folder leaves what was seen there
 			const repo =
 				r.repo !== undefined ? r.repo : row.cwd === r.cwd ? row.repo : null;
-			// a session from before the numbers gets one now, and keeps what it has
-			const number = row.number ?? this.#freeNumber(target);
+			// a session from before the numbers gets one now; one that comes back gives up a number a running one has taken.
+			// A running session's number never changes.
+			const number =
+				row.number === null ||
+				(back && this.#numbers(target, true).has(row.number))
+					? this.#freeNumber(target)
+					: row.number;
 			if (
 				!back &&
 				row.number !== null &&
@@ -1342,12 +1352,18 @@ export class TerminalRegistry {
 
 	#end(id: string, announce = true): void {
 		this.#endedAt.set(id, ++this.#ends);
+		const row = this.#row(id);
+		// from before the numbers and gone before it was ever listed: one no session of its target has
+		const number =
+			row && row.number === null
+				? { number: this.#freeNumber(row.target, false) }
+				: {};
 		this.#db.transaction((tx) => {
 			tx.delete(terminalAttachment)
 				.where(eq(terminalAttachment.sessionId, id))
 				.run();
 			tx.update(terminalSession)
-				.set({ state: "ended" })
+				.set({ state: "ended", ...number })
 				.where(eq(terminalSession.id, id))
 				.run();
 		});
