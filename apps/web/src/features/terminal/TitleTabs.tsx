@@ -1,19 +1,17 @@
 import type { DeviceInfo, TerminalSession } from "@neo/shared";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { useGo } from "@/components/shell/nav";
 import { trpcClient } from "@/lib/trpc";
 import { type CloseChoice, CloseTerminalDialog } from "./CloseTerminalDialog";
-import { killFailure, otherController } from "./close-ask";
+import { killFailure } from "./close-ask";
 import { TabStrip } from "./TabStrip";
 import { useTabMoves } from "./tab-moves";
 import { useOpenTabs, useTerminalWindow } from "./useTerminalWindow";
-import { useWindowClose } from "./window-close";
+import { useSessionNow, useWindowClose } from "./window-close";
 
 type Ask = {
 	id: string;
 	name: string;
-	/** Another device controls the session: it is not killed from here. */
-	controlledBy?: string;
 	busy?: boolean;
 	error?: string;
 };
@@ -48,12 +46,15 @@ export function useTitleTabs({
 			close(id);
 			return;
 		}
-		setAsk({
-			id,
-			name: listed.name,
-			controlledBy: otherController(listed, device),
-		});
+		setAsk({ id, name: listed.name });
 	};
+	// The question goes by what is true now: a tab dragged to another window takes its question along.
+	const sessionNow = useSessionNow(device);
+	const askedNow = ask ? sessionNow(ask.id) : undefined;
+	const askedMoved = askedNow?.here === false && !ask?.busy;
+	useEffect(() => {
+		if (askedMoved) setAsk(null);
+	}, [askedMoved]);
 
 	const answer = async (choice: CloseChoice) => {
 		// While the kill runs nothing else can be chosen.
@@ -62,8 +63,13 @@ export function useTitleTabs({
 			setAsk(null);
 			return;
 		}
+		const at = sessionNow(ask.id);
+		if (!at.here) {
+			setAsk(null);
+			return;
+		}
 		if (choice === "kill") {
-			if (ask.controlledBy !== undefined) return;
+			if (at.controlledBy !== undefined) return;
 			setAsk({ ...ask, busy: true, error: undefined });
 			try {
 				await trpcClient.terminal.sessions.kill.mutate({ id: ask.id });
@@ -109,7 +115,7 @@ export function useTitleTabs({
 						name={ask.name}
 						busy={ask.busy}
 						error={ask.error}
-						controlledBy={ask.controlledBy}
+						controlledBy={askedNow?.controlledBy}
 						onChoice={(choice) => void answer(choice)}
 					/>
 				) : null}

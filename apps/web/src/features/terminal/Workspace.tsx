@@ -29,7 +29,7 @@ import { useWindow } from "@/lib/window";
 import { ClipboardPanel } from "./ClipboardPanel";
 import { type CloseChoice, CloseTerminalDialog } from "./CloseTerminalDialog";
 import { copyText } from "./clipboard";
-import { killFailure, otherController } from "./close-ask";
+import { killFailure } from "./close-ask";
 import { currentDevice } from "./device";
 import { filesAccess } from "./files-access";
 import { checkGate, type SocketGateControl } from "./gate";
@@ -58,7 +58,7 @@ import { Toolbar } from "./Toolbar";
 import { useTabMoves } from "./tab-moves";
 import { type TerminalSocket, useTerminalSocket } from "./useTerminalSocket";
 import { useOpenTabs, useTerminalWindow } from "./useTerminalWindow";
-import { useWindowClose } from "./window-close";
+import { useSessionNow, useWindowClose } from "./window-close";
 import { ownerOf, readTerminalWindows } from "./windows";
 import { createXterm, resolveScheme, type XtermHandle } from "./xterm";
 import "./terminal.css";
@@ -789,8 +789,6 @@ export function Workspace({
 	const [closeAsk, setCloseAsk] = useState<{
 		id: string;
 		name: string;
-		/** Another device controls the session: it is not killed from here. */
-		controlledBy?: string;
 		busy?: boolean;
 		error?: string;
 	} | null>(null);
@@ -829,14 +827,16 @@ export function Workspace({
 		const listedTab = sessions.data?.find((s) => s.id === id);
 		const asks =
 			listedTab?.state === "running" && (id !== sessionId || askable);
-		if (asks)
-			setCloseAsk({
-				id,
-				name: listedTab.name,
-				controlledBy: otherController(listedTab, device),
-			});
+		if (asks) setCloseAsk({ id, name: listedTab.name });
 		else finishTabClose(id);
 	};
+	// The question goes by what is true now: a tab dragged to another window takes its question along.
+	const sessionNow = useSessionNow(device, { id: sessionId, session });
+	const askedNow = closeAsk ? sessionNow(closeAsk.id) : undefined;
+	const askedMoved = askedNow?.here === false && !closeAsk?.busy;
+	useEffect(() => {
+		if (askedMoved) setCloseAsk(null);
+	}, [askedMoved]);
 	const answerClose = async (choice: CloseChoice) => {
 		const ask = closeAsk;
 		// While the kill runs nothing else can be chosen.
@@ -845,8 +845,13 @@ export function Workspace({
 			setCloseAsk(null);
 			return;
 		}
+		const at = sessionNow(ask.id);
+		if (!at.here) {
+			setCloseAsk(null);
+			return;
+		}
 		if (choice === "kill") {
-			if (ask.controlledBy !== undefined) return;
+			if (at.controlledBy !== undefined) return;
 			setCloseAsk({ ...ask, busy: true, error: undefined });
 			try {
 				await trpcClient.terminal.sessions.kill.mutate({ id: ask.id });
@@ -870,11 +875,7 @@ export function Workspace({
 	const killTab = (id: string) => {
 		const listedTab = sessions.data?.find((s) => s.id === id);
 		if (listedTab?.state !== "running") return;
-		setCloseAsk({
-			id,
-			name: listedTab.name,
-			controlledBy: otherController(listedTab, device),
-		});
+		setCloseAsk({ id, name: listedTab.name });
 	};
 	const strip = {
 		currentId: sessionId,
@@ -1033,7 +1034,7 @@ export function Workspace({
 					name={closeAsk.name}
 					busy={closeAsk.busy}
 					error={closeAsk.error}
-					controlledBy={closeAsk.controlledBy}
+					controlledBy={askedNow?.controlledBy}
 					onChoice={(choice) => void answerClose(choice)}
 				/>
 			) : null}

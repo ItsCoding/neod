@@ -1,4 +1,4 @@
-import { APP_IDS, refusalMessage } from "@neo/shared";
+import { APP_IDS, refusalMessage, type TerminalSession } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
 	createMemoryHistory,
@@ -34,6 +34,7 @@ import { targetsKey } from "./NewSessionDialog";
 import { sessionsKey } from "./queries";
 import { DEVICE, FakeWebSocket, hello, PHONE, session } from "./test-socket";
 import { Workspace } from "./Workspace";
+import { moveTab, updateTerminalWindows } from "./windows";
 import type { Scheme, XtermOptions } from "./xterm";
 
 const mocks = vi.hoisted(() => ({
@@ -862,6 +863,181 @@ describe("closing a terminal window", () => {
 		await screen.findByRole("button", { name: /Leave running/ });
 		expect(await w.requestClose()).toBe(false);
 		expect(screen.getAllByRole("dialog")).toHaveLength(1);
+	});
+
+	/** The list changes while the question is open: another device took `id` over. */
+	const takenOver = (id: string) => {
+		const elsewhere = { device: PHONE, attachedAt: 1, lastSeenAt: 2 };
+		act(() => {
+			lastQueryClient?.setQueryData(sessionsKey, (list: TerminalSession[]) =>
+				list.map((s) => (s.id === id ? { ...s, controller: elsewhere } : s)),
+			);
+		});
+	};
+	/** A tab leaves for another window while the question is open (the strip in the title bar is not inert). */
+	const movedAway = (id: string) =>
+		act(() => {
+			updateTerminalWindows((lists) => moveTab(lists, id, "w9"));
+		});
+	const killed = () => mocks.kill.mock.calls.map((call) => call[0].id);
+	const THIRD = "klmno13579";
+	const threeSessions = () =>
+		mocks.list.mockResolvedValue([
+			session({ id: ID, name: "build" }),
+			session({ id: OTHER, name: "logs", controller: null }),
+			session({ id: THIRD, name: "docs", controller: null }),
+		]);
+	const toKillStep = async (user: ReturnType<typeof userEvent.setup>) =>
+		user.click(
+			within(await windowDialog()).getByRole("button", { name: "Kill all…" }),
+		);
+
+	it("never kills a tab that was dragged to another window while the question was open", async () => {
+		const user = userEvent.setup();
+		threeSessions();
+		const w = await twoTabs([OTHER, THIRD]);
+		const closing = w.requestClose();
+		await toKillStep(user);
+		movedAway(OTHER);
+		const confirm = await screen.findByRole("dialog", {
+			name: "Kill 2 sessions?",
+		});
+		await user.click(
+			within(confirm).getByRole("button", { name: "Kill all and close" }),
+		);
+		expect(await closing).toBe(true);
+		expect(killed()).toEqual([THIRD, ID]);
+	});
+
+	it("never kills what another device took over while the question was open", async () => {
+		const user = userEvent.setup();
+		const w = await twoTabs();
+		const closing = w.requestClose();
+		await toKillStep(user);
+		takenOver(OTHER);
+		const confirm = await screen.findByRole("dialog", {
+			name: "Kill 1 session?",
+		});
+		expect(
+			within(confirm).getByText(
+				`“logs” keeps running: ${PHONE.label} controls it.`,
+			),
+		).toBeTruthy();
+		await user.click(
+			within(confirm).getByRole("button", { name: "Kill all and close" }),
+		);
+		expect(await closing).toBe(true);
+		expect(killed()).toEqual([ID]);
+	});
+
+	it("looks again before each kill: one taken over meanwhile keeps running and the window stays", async () => {
+		const user = userEvent.setup();
+		threeSessions();
+		const w = await twoTabs([OTHER, THIRD]);
+		mocks.kill.mockImplementation(async ({ id }: { id: string }) => {
+			if (id === OTHER) takenOver(THIRD);
+			return { ok: true };
+		});
+		let closed: boolean | undefined;
+		void w.requestClose().then((value) => {
+			closed = value;
+		});
+		await toKillStep(user);
+		await user.click(
+			await screen.findByRole("button", { name: "Kill all and close" }),
+		);
+		expect((await screen.findByRole("alert")).textContent).toBe(
+			`docs: ${PHONE.label} controls it now, so it was not killed`,
+		);
+		expect(killed()).toEqual([OTHER, ID]);
+		expect(closed).toBeUndefined();
+	});
+
+	it("looks again before each kill: one dragged away meanwhile is left alone", async () => {
+		const user = userEvent.setup();
+		threeSessions();
+		const w = await twoTabs([OTHER, THIRD]);
+		mocks.kill.mockImplementation(async ({ id }: { id: string }) => {
+			if (id === OTHER) movedAway(THIRD);
+			return { ok: true };
+		});
+		const closing = w.requestClose();
+		await toKillStep(user);
+		await user.click(
+			await screen.findByRole("button", { name: "Kill all and close" }),
+		);
+		expect(await closing).toBe(true);
+		expect(killed()).toEqual([OTHER, ID]);
+	});
+
+	it("closes the question when nothing is left to ask about, and keeps the window", async () => {
+		const w = await twoTabs();
+		const closing = w.requestClose();
+		await windowDialog();
+		movedAway(OTHER);
+		movedAway(ID);
+		expect(await closing).toBe(false);
+		expect(screen.queryByRole("dialog")).toBeNull();
+		expect(mocks.kill).not.toHaveBeenCalled();
+	});
+
+	it("answers a question whose page goes away with no", async () => {
+		const w = await twoTabs();
+		const closing = w.requestClose();
+		await windowDialog();
+		cleanup();
+		expect(await closing).toBe(false);
+		expect(mocks.kill).not.toHaveBeenCalled();
+	});
+
+	it("Kill session and close, about the only session, is taken back when that session is taken over", async () => {
+		mocks.list.mockResolvedValue([
+			session({ id: ID, name: "build", state: "ended" }),
+			session({ id: OTHER, name: "logs", controller: null }),
+		]);
+		const w = await twoTabs();
+		void w.requestClose();
+		const dialog = await screen.findByRole("dialog", {
+			name: "Close terminal",
+		});
+		takenOver(OTHER);
+		await waitFor(() =>
+			expect(
+				within(dialog).queryByRole("button", {
+					name: "Kill session and close",
+				}),
+			).toBeNull(),
+		);
+	});
+
+	it("the question about one tab goes away when the tab is dragged elsewhere, and kills nothing", async () => {
+		const user = userEvent.setup();
+		await twoTabs();
+		await user.click(screen.getByRole("button", { name: "Close logs" }));
+		await screen.findByRole("dialog", { name: "Close terminal" });
+		movedAway(OTHER);
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		expect(mocks.kill).not.toHaveBeenCalled();
+	});
+
+	it("the question about one tab offers no kill once another device controls it", async () => {
+		const user = userEvent.setup();
+		await twoTabs();
+		await user.click(screen.getByRole("button", { name: "Close logs" }));
+		const dialog = await screen.findByRole("dialog", {
+			name: "Close terminal",
+		});
+		expect(
+			within(dialog).getByRole("button", { name: "Kill session and close" }),
+		).toBeTruthy();
+		takenOver(OTHER);
+		await waitFor(() =>
+			expect(
+				within(dialog).queryByRole("button", {
+					name: "Kill session and close",
+				}),
+			).toBeNull(),
+		);
 	});
 
 	it("asks with three choices, and Cancel keeps the window and the session", async () => {

@@ -36,6 +36,7 @@ import { SessionsPage } from "./SessionsPage";
 import { TakeoverToast } from "./TakeoverToast";
 import { DEVICE, PHONE, session } from "./test-socket";
 import { instance, ROUTE, status as vsStatus } from "./vscode-fixtures";
+import { moveTab, updateTerminalWindows } from "./windows";
 
 const mocks = vi.hoisted(() => ({
 	list: vi.fn(),
@@ -999,6 +1000,32 @@ describe("the welcome screen in the native Terminal app", () => {
 					.map((t) => t.textContent),
 			).toEqual(["build"]),
 		);
+		expect(mocks.kill).not.toHaveBeenCalled();
+	});
+
+	// The strip in the title bar stays usable while the question is open, and other devices do not wait for it.
+	it("the question about a tab goes by what is true now: taken over, no kill; dragged away, no question", async () => {
+		const user = userEvent.setup();
+		localStorage.setItem("neo-terminal-tabs", JSON.stringify([HERE.id]));
+		renderHosted();
+		await screen.findByTestId("title-bar");
+		await user.click(
+			await titleBar().findByRole("button", { name: "Close build" }),
+		);
+		const dialog = await screen.findByRole("dialog", {
+			name: "Close terminal",
+		});
+		const kill = () =>
+			within(dialog).queryByRole("button", {
+				name: "Kill session and close",
+			});
+		expect(kill()).toBeTruthy();
+		pushSessions([{ ...HERE, controller: ELSEWHERE.controller }]);
+		await waitFor(() => expect(kill()).toBeNull());
+		act(() => {
+			updateTerminalWindows((lists) => moveTab(lists, HERE.id, "w9"));
+		});
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 		expect(mocks.kill).not.toHaveBeenCalled();
 	});
 
