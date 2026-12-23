@@ -15,6 +15,7 @@ import {
 	withoutServerWords,
 } from "@neo/host";
 import {
+	HOST_KEY_CHANGED_WORDS,
 	NeoError,
 	type SshServerAddInput,
 	type SshServerInstallKeyInput,
@@ -478,19 +479,33 @@ export class SshServerService {
 		const saved = store.transaction(() => {
 			if (!sameEndpoint(store.require(row.id), row))
 				throw changedMeanwhile(row.name);
-			return store.update(row.id, {
-				hostKey: hostKey.key,
-				hostKeyType: hostKey.type,
-				hostKeyFingerprint: hostKey.fingerprint,
-				hostKeyTrustedAt: this.#o.clock(),
-				lastAt: null,
-				lastOk: null,
-				lastText: null,
-			});
+			const nothingSeen = { lastAt: null, lastOk: null, lastText: null };
+			// What a server behind this one says of its old key is settled too; anything else it says stays.
+			const said = `${row.name} ${HOST_KEY_CHANGED_WORDS}`;
+			const behind = store
+				.usedAsJumpBy(row.id)
+				.filter((other) => other.lastText?.startsWith(said));
+			for (const other of behind) store.update(other.id, nothingSeen);
+			return {
+				row: store.update(row.id, {
+					hostKey: hostKey.key,
+					hostKeyType: hostKey.type,
+					hostKeyFingerprint: hostKey.fingerprint,
+					hostKeyTrustedAt: this.#o.clock(),
+					...nothingSeen,
+				}),
+				behind,
+			};
 		});
-		this.#audit(who, "ssh-server.trust-host-key", hostKey.fingerprint, saved);
-		this.#o.sessions()?.askAgain(saved.id);
-		return this.#view(saved);
+		this.#audit(
+			who,
+			"ssh-server.trust-host-key",
+			hostKey.fingerprint,
+			saved.row,
+		);
+		for (const { id } of [saved.row, ...saved.behind])
+			this.#o.sessions()?.askAgain(id);
+		return this.#view(saved.row);
 	}
 
 	/** The changed host key of a server is written down with the fingerprint that was refused. */

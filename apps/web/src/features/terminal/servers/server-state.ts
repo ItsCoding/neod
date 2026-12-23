@@ -147,12 +147,7 @@ export function serverState(
 			row: ["choose-key"],
 		};
 
-	// A jump host's key that was trusted after the last try settles that try: the next one says how it is now.
-	const settled =
-		jump?.hostKey &&
-		server.last?.text?.startsWith(`${jump.name} ${HOST_KEY_CHANGED_WORDS}`) &&
-		jump.hostKey.trustedAt > server.last.at;
-	const last = settled ? null : server.last;
+	const { last } = server;
 	const text = last && !last.ok ? (last.text ?? "") : "";
 	if (text.includes(HOST_KEY_CHANGED_WORDS)) {
 		const changed =

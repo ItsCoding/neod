@@ -1,4 +1,8 @@
-import { PasswordRefusal, SshServerView } from "@neo/shared";
+import {
+	hostKeyChangedText,
+	PasswordRefusal,
+	SshServerView,
+} from "@neo/shared";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { generateKey } from "../vault/keys.js";
 import {
@@ -708,6 +712,37 @@ describe("trustHostKey", () => {
 			`ssh-server.trust-host-key ${hostKey("n").fingerprint}`,
 		);
 		await expect(t.service.test(view.id)).resolves.toMatchObject({ ok: true });
+	});
+});
+
+describe("trustHostKey of a jump host", () => {
+	test("clears what the servers behind it say of its old key, and nothing else", async () => {
+		const t = setup();
+		const jump = await t.bastion();
+		const web = await t.service.add(t.addInput({ jumpId: jump.id }), WHO);
+		const db = await t.service.add(
+			t.addInput({ name: "db-01", address: "192.168.1.51", jumpId: jump.id }),
+			WHO,
+		);
+		// web-02 has been failing for two hours; its last sentence is about the jump host's key
+		t.connections.noteLast(web.id, false, "web-02 did not answer in time");
+		t.clock.now += 7_200_000;
+		t.connections.noteLast(web.id, false, hostKeyChangedText("bastion"));
+		t.connections.noteLast(db.id, false, "db-01 did not answer in time");
+		const untouched = t.service.get(db.id).last;
+		t.driver.hosts["bastion.example.com"] = {
+			letter: "n",
+			password: JUMP_PASSWORD,
+		};
+		t.events.length = 0;
+		await t.service.trustHostKey(
+			{ id: jump.id, fingerprint: hostKey("n").fingerprint },
+			WHO,
+		);
+		expect(t.service.get(web.id).last).toBeNull();
+		expect(t.service.get(db.id).last).toEqual(untouched);
+		// asked again at once, not after its wait
+		expect(t.events).toContain(`again ${web.id}`);
 	});
 });
 

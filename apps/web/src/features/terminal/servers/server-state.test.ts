@@ -141,22 +141,28 @@ describe("what a server's row says", () => {
 		});
 	});
 
-	// trusting the jump host's new key clears its own last try, not those of the servers behind it
-	test("a jump host's key trusted since then settles what the server still says", () => {
+	// The date is the first failure's, the sentence the newest one's: web-02 failing since 09:00, the key of bastion trusted at
+	// 10:00, another key of bastion met at 11:00. What neod says is shown; trusting a key clears it on the server.
+	test("a changed key of the jump host is said however long the server has been failing", () => {
 		const jump = bastion({
 			hostKey: {
 				type: "ED25519",
 				fingerprint: "SHA256:newnew",
-				trustedAt: NOW - 1_000,
+				trustedAt: NOW - 7_200_000,
 			},
 		});
 		const view = server({
 			jumpId: jump.id,
-			last: failed(hostKeyChangedText("bastion")),
+			last: {
+				at: NOW - 10_800_000,
+				ok: false,
+				text: hostKeyChangedText("bastion"),
+			},
 		});
 		expect(of(view, jump)).toMatchObject({
-			condition: "unused",
-			blocked: false,
+			condition: "host-key-changed",
+			blocked: true,
+			subject: jump.id,
 		});
 	});
 
