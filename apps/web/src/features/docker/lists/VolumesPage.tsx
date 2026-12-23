@@ -22,6 +22,7 @@ import {
 	DockerBoxNotes,
 	held,
 	isApp,
+	onBox,
 	onItsBox,
 	useBoxFilter,
 } from "@/features/docker/boxes";
@@ -143,8 +144,7 @@ export function VolumesPage() {
 	);
 	const away = (v: DockerVolume) => awayReason(v, boxes);
 	/** A volume's name, with its box when it is not on this server. */
-	const named = (v: DockerVolume) =>
-		elsewhere(v) ? `${v.name} on ${boxName(v, boxes)}` : v.name;
+	const named = (v: DockerVolume) => onBox(v.name, v, boxes);
 	const boxChip = (v: DockerVolume) => (
 		<MachineBoxChip machine={{ box: boxOf(v) }} boxes={boxes} />
 	);

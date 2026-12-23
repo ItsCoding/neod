@@ -838,3 +838,56 @@ describe("a confirmation and a box that comes or goes", () => {
 		expect(c.call).not.toHaveBeenCalled();
 	});
 });
+
+describe("the result of a single action", () => {
+	const stopFar = async () => {
+		renderPage(<ContainersPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await screen.findByText("web-far");
+		await openMenu(rowOf("web-far", "box-2"));
+		await userEvent.click(screen.getByRole("menuitem", { name: "Stop" }));
+	};
+
+	it("names the box of a container that was stopped", async () => {
+		await stopFar();
+		expect(await screen.findByText("web-far on box-2 stopped")).toBeTruthy();
+	});
+
+	it("names the box of a container that could not be stopped", async () => {
+		mocks.action.mockRejectedValue(new Error("no answer"));
+		await stopFar();
+		expect(
+			await screen.findByText("Could not stop web-far on box-2"),
+		).toBeTruthy();
+	});
+
+	it.each([
+		{
+			page: <ContainersPage />,
+			row: "old-far",
+			entry: "Remove container…",
+			confirm: "Remove container",
+			said: "old-far on box-2 removed",
+		},
+		{
+			page: <ImagesPage />,
+			row: "busybox",
+			entry: "Remove image",
+			confirm: "Remove image",
+			said: "busybox:1.36 on box-2 removed",
+		},
+	])("says '$said'", async (c) => {
+		renderPage(c.page);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await screen.findByRole("table");
+		await waitFor(() => expect(rowOf(c.row, "box-2")).toBeTruthy());
+		await openMenu(rowOf(c.row, "box-2"));
+		await userEvent.click(screen.getByRole("menuitem", { name: c.entry }));
+		await userEvent.click(
+			within(await screen.findByRole("dialog")).getByRole("button", {
+				name: c.confirm,
+			}),
+		);
+		expect(await screen.findByText(c.said)).toBeTruthy();
+	});
+});

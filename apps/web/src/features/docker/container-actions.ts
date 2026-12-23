@@ -2,8 +2,9 @@ import type { Container } from "@neo/shared";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 import { type ToastFn, useToast } from "@/components/ui/toast";
-import { keyOf, onItsBox } from "@/features/docker/boxes";
+import { keyOf, onBox, onItsBox } from "@/features/docker/boxes";
 import { containersKey, stackDetailKey } from "@/features/docker/queries";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { trpcClient } from "@/lib/trpc";
 
 export type ContainerOp = "restart" | "stop" | "start" | "remove";
@@ -136,9 +137,11 @@ function announce(
 	op: ContainerOp,
 	total: number,
 	{ done, failed }: ContainerRunResult,
+	named: (c: Container) => string,
 ) {
 	if (total === 1) {
-		const name = (done[0] ?? failed[0]?.container)?.name ?? "container";
+		const one = done[0] ?? failed[0]?.container;
+		const name = one ? named(one) : "container";
 		if (failed[0])
 			toast.error(`Could not ${VERB[op]} ${name}`, failed[0].error);
 		else toast(`${name} ${DONE[op]}`, { kind: "success" });
@@ -152,7 +155,7 @@ function announce(
 	toast.error(
 		`${failed.length} of ${total} containers could not be ${DONE[op]}`,
 		new Error(
-			`${first.container.name}: ${first.error instanceof Error ? first.error.message : "that did not work"}`,
+			`${named(first.container)}: ${first.error instanceof Error ? first.error.message : "that did not work"}`,
 		),
 	);
 }
@@ -167,6 +170,8 @@ export function useContainerActions() {
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const pendingNow = usePendingContainers();
+	// with a second box a result says where the container is
+	const boxes = useMachineBoxes();
 	const run = useCallback(
 		async (
 			list: Container[],
@@ -207,10 +212,12 @@ export function useContainerActions() {
 			for (const stack of stacks)
 				void queryClient.invalidateQueries({ queryKey: stackDetailKey(stack) });
 			if (!options.silent && todo.length > 0)
-				announce(toast, op, todo.length, result);
+				announce(toast, op, todo.length, result, (c) =>
+					onBox(c.name, c, boxes),
+				);
 			return result;
 		},
-		[queryClient, toast],
+		[queryClient, toast, boxes],
 	);
 	return { run, pending: pendingNow };
 }

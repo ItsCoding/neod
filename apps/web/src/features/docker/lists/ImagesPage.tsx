@@ -23,6 +23,7 @@ import {
 	DockerBoxNotes,
 	held,
 	keyOf,
+	onBox,
 	onItsBox,
 	useBoxFilter,
 } from "@/features/docker/boxes";
@@ -177,6 +178,10 @@ export function ImagesPage() {
 		}
 	};
 
+	/** `repo:tag`, with the box of an image that is not on this server. */
+	const tagged = (i: ImageInfo) =>
+		onBox(`${nameOf(i)}:${i.tag ?? "latest"}`, i, boxes);
+
 	const removeImage = useOptimisticMutation<unknown, ImageInfo>({
 		mutationFn: (i) =>
 			trpcClient.docker.images.remove.mutate({ id: i.id, ...onItsBox(i) }),
@@ -188,11 +193,11 @@ export function ImagesPage() {
 					list.filter((x) => keyOf(x) !== keyOf(i)),
 			},
 		],
-		errorTitle: (i) => `Could not remove ${nameOf(i)}:${i.tag ?? "latest"}`,
+		errorTitle: (i) => `Could not remove ${tagged(i)}`,
 		// The confirm dialog waits for the answer and shows a refusal inline.
 		toastOnError: false,
 		onSuccess: (_data, i) =>
-			toast(`${nameOf(i)}:${i.tag ?? "latest"} removed`, {
+			toast(`${tagged(i)} removed`, {
 				kind: "success",
 				sub: `${formatSize(i.sizeBytes)} freed`,
 			}),
@@ -252,13 +257,7 @@ export function ImagesPage() {
 
 	const listed = new Map(all.map((i) => [rowKey(i), i]));
 	const toRemove =
-		removing &&
-		held(
-			[removing],
-			(i) => listed.get(rowKey(i)),
-			boxes,
-			(i) => `${nameOf(i)} on ${boxName(i, boxes)}`,
-		);
+		removing && held([removing], (i) => listed.get(rowKey(i)), boxes, tagged);
 
 	const firstUpdate = updates[0];
 	if (images.isError && all.length === 0) {
@@ -615,7 +614,7 @@ export function ImagesPage() {
 					open
 					onOpenChange={(open) => !open && setRemoving(null)}
 					why={toRemove?.why}
-					title={`Remove ${nameOf(removing)}:${removing.tag ?? "latest"}${boxOf(removing) === "local" ? "" : ` on ${boxName(removing, boxes)}`}?`}
+					title={`Remove ${tagged(removing)}?`}
 					confirmLabel="Remove image"
 					danger
 					message={`The image is not used by any stack. It will be removed from ${boxOf(removing) === "local" ? "the host" : boxName(removing, boxes)} and can be pulled again later (${formatSize(removing.sizeBytes)}).`}

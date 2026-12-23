@@ -20,6 +20,7 @@ import {
 	DockerBoxNotes,
 	held,
 	keyOf,
+	onBox,
 	useBoxFilter,
 } from "@/features/docker/boxes";
 import {
@@ -589,7 +590,9 @@ export function ContainersPage() {
 						const result = await run([target], "remove", { silent: true });
 						const failure = result.failed[0];
 						if (failure) throw failure.error;
-						toast(`${target.name} removed`, { kind: "success" });
+						toast(`${onBox(target.name, target, boxes)} removed`, {
+							kind: "success",
+						});
 					}}
 				/>
 			) : null}

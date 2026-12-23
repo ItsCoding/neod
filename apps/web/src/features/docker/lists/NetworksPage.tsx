@@ -19,6 +19,7 @@ import {
 	DockerBoxNotes,
 	isApp,
 	keyOf,
+	onBox,
 	useBoxFilter,
 } from "@/features/docker/boxes";
 import { CreateNetworkDialog } from "@/features/docker/lists/CreateNetworkDialog";
@@ -108,8 +109,7 @@ export function NetworksPage() {
 	);
 	const away = (n: DockerNetwork) => awayReason(n, boxes);
 	/** A network's name, with its box when it is not on this server. */
-	const named = (n: DockerNetwork) =>
-		boxOf(n) === "local" ? n.name : `${n.name} on ${boxName(n, boxes)}`;
+	const named = (n: DockerNetwork) => onBox(n.name, n, boxes);
 	const boxChip = (n: DockerNetwork) => (
 		<MachineBoxChip machine={{ box: boxOf(n) }} boxes={boxes} />
 	);

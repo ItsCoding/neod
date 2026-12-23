@@ -38,6 +38,13 @@ export function onItsBox(entry: { box?: string }): { box?: string } {
 export const boxName = (entry: { box?: string }, boxes: MachineBoxes): string =>
 	boxes.byId.get(boxOf(entry))?.name ?? "another computer";
 
+/** A name as a message says it: with its box for an entry that is not on this server. */
+export const onBox = (
+	name: string,
+	entry: { box?: string },
+	boxes: MachineBoxes,
+): string => (elsewhere(entry) ? `${name} on ${boxName(entry, boxes)}` : name);
+
 /** Why an entry cannot be used now: its box is away, or did not give this list. Undefined while it can. */
 export function awayReason(
 	entry: OnBox,
