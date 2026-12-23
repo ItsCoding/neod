@@ -113,6 +113,16 @@ function restoreRefusal(
 
 // ---- masking ----
 
+const marks = (text: string): number => text.split(MASK).length - 1;
+
+/** Refuses a save that would write `[redacted]` where `current` has something else: a value the model was not shown. */
+export function assertNothingMasked(current: string, next: string): void {
+	if (marks(next) > marks(current))
+		throw new ToolFailure(
+			`Not saved: the new text holds ${MASK} where you were not shown a value, and saving it would write that word over the real one. Change other parts only (files_edit), or ask the owner to make this change.`,
+		);
+}
+
 const ASSIGNMENT =
 	/^([ \t]*(?:-[ \t]+)?["']?)([A-Za-z_][\w.-]*)(["']?[ \t]*[:=][ \t]*)(.*)$/gm;
 
@@ -776,7 +786,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 						});
 						const text = scrub(maskAssignments(compose.text, secretKeys));
 						out.push(
-							`## Compose${compose.readOnly ? " (read only here: edit it in its folder or repository)" : ""}, sha256 ${compose.sha256}\n${
+							`## Compose${compose.readOnly ? " (read only here: edit it in its folder or repository)" : ""}${compose.readKey ? `, read id ${compose.readKey}` : ""}\n${
 								text.length > COMPOSE_MAX
 									? `${text.slice(0, COMPOSE_MAX)}\n... (cut)`
 									: text
@@ -1128,6 +1138,9 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 				remember(secretValuesOf(input.env));
 				return respond(input.name, async () => {
 					const source = input.source;
+					// a file or a value copied from a view would hold the word where the value was
+					for (const item of input.env) assertNothingMasked("", item.value);
+					if (source.kind === "inline") assertNothingMasked("", source.compose);
 					const box = await boxIdOf(ctx, input.box);
 					const created = await ctx.caller.stacks.create({
 						opId: randomUUID(),
@@ -1225,12 +1238,12 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 					name: StackName,
 					box: BoxByName,
 					compose: ComposeText.min(1).optional(),
-					baseSha256: z
+					readId: z
 						.string()
 						.regex(/^[a-f0-9]{64}$/)
 						.optional()
 						.describe(
-							"The sha256 of the compose file you read, to refuse an edit over a newer one. Default: the current file.",
+							"The read id of the compose file you read (stack_get), to refuse an edit over a newer one. Default: the current file.",
 						),
 					env: z.array(EnvItem).max(100).optional(),
 					settings: SettingsPatch.optional(),
@@ -1260,19 +1273,31 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 					await assertStackBox(ctx, name, input.box);
 					const done: string[] = [];
 					const notes: string[] = [];
+					// (a variable's value is never shown either)
+					for (const item of input.env ?? [])
+						assertNothingMasked("", item.value);
 					if (input.compose !== undefined) {
 						const current = await ctx.caller.stacks.compose.get({ name });
 						if (current.readOnly)
 							throw new ToolFailure(
 								"This stack's compose file lives in its folder or repository; edit it there.",
 							);
+						if (
+							input.readId !== undefined &&
+							input.readId !== current.readKey &&
+							current.text !== input.compose
+						)
+							throw new ToolFailure(
+								"The file changed since you read it; read it again (stack_get).",
+							);
+						assertNothingMasked(current.text, input.compose);
 						if (current.text === input.compose) {
 							done.push("compose: unchanged");
 						} else {
 							await ctx.caller.stacks.compose.save({
 								name,
 								text: input.compose,
-								baseSha256: input.baseSha256 ?? current.sha256,
+								baseSha256: current.sha256,
 							});
 							done.push("compose: saved as the draft");
 						}

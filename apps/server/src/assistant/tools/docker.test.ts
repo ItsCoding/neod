@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { createMockDocker, type MockDocker } from "@neo/host";
 import {
 	AutonomyLevel,
@@ -16,6 +17,7 @@ import { appRouter } from "../../routers/index.js";
 import type { StackJobDeps } from "../../stacks/job-deps.js";
 import {
 	leaks,
+	PLANTED,
 	PLANTED_COMPOSE,
 	VARIABLE,
 } from "../../stacks/secrets-test-support.js";
@@ -730,6 +732,57 @@ describe("secrets are never read back", () => {
 		expect(seen[3]).toContain("WAITING FOR THE OWNER'S APPROVAL");
 	});
 
+	test("stack_get gives no hash of the file, and stack_update takes its read id", async () => {
+		await run("stack_create", {
+			name: "vault",
+			source: inline(PLANTED_COMPOSE),
+		});
+		const shown = await run("stack_get", { name: "vault" });
+		const { text } = await realCaller().stacks.compose.get({ name: "vault" });
+		expect(shown).not.toContain(
+			createHash("sha256").update(text).digest("hex"),
+		);
+		const readId = /read id ([a-f0-9]{64})/.exec(shown)?.[1];
+		expect(readId).toBeDefined();
+		await expect(
+			run("stack_update", {
+				name: "vault",
+				compose: SIMPLE_COMPOSE,
+				readId: "0".repeat(64),
+			}),
+		).rejects.toThrow("changed since you read it");
+		expect(
+			await run("stack_update", {
+				name: "vault",
+				compose: SIMPLE_COMPOSE,
+				readId,
+			}),
+		).toContain("compose: saved as the draft");
+	});
+
+	test("a hidden value is never saved over the real one", async () => {
+		await run("stack_create", {
+			name: "vault",
+			source: inline(PLANTED_COMPOSE),
+		});
+		const masked = PLANTED_COMPOSE.split(PLANTED).join("[redacted]");
+		await expect(
+			run("stack_update", { name: "vault", compose: masked }),
+		).rejects.toThrow(/\[redacted\].*Not saved|Not saved.*\[redacted\]/);
+		await expect(
+			run("stack_update", {
+				name: "vault",
+				env: [{ key: "DB", value: "[redacted]" }],
+			}),
+		).rejects.toThrow("Not saved");
+		await expect(
+			run("stack_create", { name: "other", source: inline(masked) }),
+		).rejects.toThrow("Not saved");
+		expect(
+			(await realCaller().stacks.compose.get({ name: "vault" })).text,
+		).toBe(PLANTED_COMPOSE);
+	});
+
 	test("maskAssignments hides secret-looking keys and keeps references and file paths", () => {
 		const text = [
 			"  environment:",
@@ -909,14 +962,14 @@ describe("stack_create and stack_update", () => {
 		expect(
 			await realCaller().stacks.revisions({ name: "web1", limit: 5 }),
 		).toEqual([]);
-		// a stale base is refused by the panel's own rule
+		// a stale base is refused
 		await expect(
 			run("stack_update", {
 				name: "web1",
 				compose: `${edited}# more\n`,
-				baseSha256: "0".repeat(64),
+				readId: "0".repeat(64),
 			}),
-		).rejects.toThrow("The file changed since you opened it");
+		).rejects.toThrow("The file changed since you read it");
 		// a risk flag in the draft is reported, not hidden
 		const flagged = await run("stack_update", {
 			name: "web1",

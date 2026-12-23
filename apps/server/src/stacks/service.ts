@@ -1247,6 +1247,9 @@ export class StackService {
 		return {
 			text,
 			sha256: sha256Hex(text),
+			readKey: this.opts.secrets.available
+				? this.opts.secrets.mac("neo-compose-read:v1", text)
+				: null,
 			deployedSha256: deployed?.composeSha256 ?? null,
 			deployedText: deployed?.composeText ?? null,
 			readOnly: row.source.kind !== "inline",

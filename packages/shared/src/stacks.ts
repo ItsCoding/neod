@@ -631,6 +631,11 @@ export type CreateStackResult = z.infer<typeof CreateStackResult>;
 export const ComposeGetResult = z.object({
 	text: z.string(),
 	sha256: z.string(),
+	/**
+	 * Names this text without saying anything of it: a keyed hash, for a reader that is not shown every value (a plain
+	 * one would let a password in the text be guessed). Null without the server's key.
+	 */
+	readKey: z.string().nullable().optional(),
 	deployedSha256: z.string().nullable(),
 	deployedText: z.string().nullable(),
 	/** directory and git stacks are edited in their folder or repository */
