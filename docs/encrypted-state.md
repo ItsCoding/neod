@@ -168,10 +168,11 @@ keyboard at the box after a reboot.
 
 A build that finishes with an image which then fails the check counts as a failed build in the same way, whether a refresh or a system update
 (apt) built it: the reason is recorded, **Rebuild now** reports it with what is missing, and the reboot is held back, also when an older
-kernel's image is still good. The hold ends when every installed kernel has an image that passes; `refresh` also creates an image that a
-failed first build never wrote. Only the images of installed kernels are checked: an `initrd.img-*` without a kernel of that name is named as
-ignored, and `.new`, `.bak` and `.dpkg-*` files are left alone. A refresh and an update of the
-system (apt) never write an image at the same time: the builds take one lock (`/run/neo-initramfs-build.lock`, taken by
+kernel's image is still good. The hold ends when every installed kernel has an image that passes and was built after the failure; `refresh`
+builds each kernel on its own (one that cannot be built does not stop the others) and also creates an image that a failed first build never
+wrote. A verdict counts only for the image it was made of. Only the images of installed kernels are checked: an `initrd.img-*` without a
+kernel of that name is named as ignored, and `.new`, `.bak` and `.dpkg-*` files are left alone. A refresh and an update of the system (apt)
+never write an image at the same time: the builds take one lock (`/run/neo-initramfs-build.lock`, taken by
 `/etc/initramfs-tools/conf.d/neo-preboot.conf`), so one waits for the other.
 
 ## The separate Tailscale node

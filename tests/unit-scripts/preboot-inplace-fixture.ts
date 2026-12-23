@@ -71,6 +71,7 @@ const COMMANDS = [
 	"udevadm",
 	"shred",
 	"sleep",
+	"flock",
 	"neo-preboot",
 ];
 

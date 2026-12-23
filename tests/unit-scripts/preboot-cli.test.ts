@@ -5,10 +5,12 @@ import {
 	linkSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	statSync,
 	symlinkSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1604,12 +1606,15 @@ describe("minors of review M5", () => {
 	});
 });
 
-// ---------------------------------------------------------------- review M5, fix round 1: N1
+// ---------------------------------------------------------------- review M5, fix round 1: N1 and m1 to m3
 
 type Verdict = { kernel: string; ok: boolean; missing: string[] };
 const verdicts = () =>
 	JSON.parse(h.read("var/lib/neo-preboot/check.json")) as Verdict[];
 const hold = () => verdicts().find((c) => c.kernel === "unlock-build");
+const mtime = (version: string, seconds: number) =>
+	utimesSync(h.path(`boot/initrd.img-${version}`), seconds, seconds);
+/** A time after NEO_CONV_NOW of the other calls, so that a hold recorded before is not of this run. */
 const LATER = { NEO_CONV_NOW: "1766303600" };
 
 describe("one kernel that cannot be built does not stop the others (N1)", () => {
@@ -1666,5 +1671,98 @@ describe("one kernel that cannot be built does not stop the others (N1)", () => 
 		]);
 		expect(r.stderr).toContain("update-initramfs failed for 6.12.3");
 		expect(r.stderr).toContain("update-initramfs failed for 6.12.2");
+	});
+});
+
+describe("a hold and a verdict count only for the images they are about (m1 to m3)", () => {
+	const HELD_AT = 1766300000;
+
+	test("build-ok keeps a hold that is newer than the images: a build of apt failed after they were written", () => {
+		bootHost({ "6.12.1": listing() });
+		mtime("6.12.1", HELD_AT - 100);
+		h.run(["check"]);
+		h.run(["build-failed", "an authorized ssh key"]);
+		h.run(["build-ok"]);
+		expect(hold()?.ok).toBe(false);
+	});
+
+	test("build-ok keeps a hold while one kernel still has the image from before it", () => {
+		bootHost({ "6.12.1": listing(), "6.12.2": listing() });
+		mtime("6.12.1", HELD_AT - 100);
+		mtime("6.12.2", HELD_AT + 100);
+		h.run(["check"]);
+		h.run(["build-failed", "an authorized ssh key"]);
+		h.run(["build-ok"]);
+		expect(hold()?.ok).toBe(false);
+		mtime("6.12.1", HELD_AT + 100);
+		h.run(["check"]);
+		h.run(["build-ok"]);
+		expect(hold()).toBeUndefined();
+	});
+
+	test("two writers of check.json at the same time keep both entries", async () => {
+		bootHost({ "6.12.1": listing() });
+		h.run(["check"]);
+		h.put("boot/initrd.img-6.12.2", "image\n");
+		h.put("boot/vmlinuz-6.12.2", "kernel\n");
+		h.fx("lsinitramfs-initrd.img-6.12.2", listing());
+		// both have read the old file before either has replaced it, unless one waits for the other
+		writeFileSync(
+			join(h.bin, "mv"),
+			'#!/bin/sh\n/bin/sleep 1\nexec /bin/mv "$@"\n',
+			{ mode: 0o755 },
+		);
+		const both = await Promise.all([
+			h.start(["build-failed", "an authorized ssh key"]),
+			h.start(["check", "--kernel", "6.12.2"]),
+		]);
+		expect(both).toEqual([0, 0]);
+		expect(
+			verdicts()
+				.map((c) => c.kernel)
+				.sort(),
+		).toEqual(["6.12.1", "6.12.2", "unlock-build"]);
+		expect(statSync(h.path("run/neo-preboot-check.lock")).mode & 0o777).toBe(
+			0o600,
+		);
+	});
+
+	test("a verdict that cannot be written removes check.json, so that nothing allows a reboot", () => {
+		bootHost({ "6.12.1": listing() });
+		h.run(["check"]);
+		writeFileSync(join(h.bin, "mv"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+		const r = h.run(["build-failed", "an authorized ssh key"]);
+		expect(r.status).not.toBe(0);
+		expect(h.exists("var/lib/neo-preboot/check.json")).toBe(false);
+		expect(readdirSync(h.path("var/lib/neo-preboot"))).not.toContainEqual(
+			expect.stringContaining(".new."),
+		);
+		// nor does a check pass whose verdict is lost
+		expect(h.run(["check"]).status).not.toBe(0);
+		// and a refresh ends as a failed one, not in the middle
+		const refresh = h.run(["refresh", "--now"]);
+		expect(refresh.status).toBe(1);
+		expect(refresh.stderr).toContain("A reboot is held back");
+	});
+
+	test("a verdict older than its image is none: refresh builds again although no input changed", () => {
+		bootHost({ "6.12.1": listing() });
+		h.run(["refresh", "--now"]);
+		const before = h.calls().filter((c) => c.startsWith("update-initramfs"));
+		// apt wrote the image and the power was lost before the post-update check
+		mtime("6.12.1", HELD_AT + 500_000);
+		expect(h.run(["refresh"]).status).toBe(0);
+		expect(
+			h.calls().filter((c) => c.startsWith("update-initramfs")),
+		).toHaveLength(before.length + 1);
+	});
+
+	test("pin does not take an image that was written after its verdict", () => {
+		bootHost({ "6.12.1": listing(), "6.12.2": listing() });
+		h.put("boot/grub/grub.cfg", GRUB_WITH("6.12.1", "6.12.2"));
+		h.run(["check"]);
+		mtime("6.12.2", HELD_AT + 500_000);
+		expect(h.run(["pin"]).status).toBe(0);
+		expect(h.read("var/lib/neo-preboot/pinned").trim()).toBe("6.12.1");
 	});
 });

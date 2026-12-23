@@ -470,6 +470,11 @@ grub_cfg_problem() { # prints a problem when grub.cfg has an empty root=
 	if grep -Eq '(^|[[:space:]])root=([[:space:]]|$)' "$cfg"; then echo "grub.cfg: an empty root= (no UUID)"; fi
 }
 
+# an image's time as check.json records it
+image_ms() { # image
+	echo "$(($(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1") * 1000))"
+}
+
 check_one() { # version image ts dns -> prints problems; returns 0 when none
 	local image="$2" ts="$3" dns="$4" out
 	out="$( { lsinitramfs "$image" | list_problems "$ts" "$dns"; grub_cfg_problem; } 2>&1 )" || true
@@ -519,7 +524,7 @@ cmd_check() {
 		img="${image:-$(p "/boot/initrd.img-$v")}"
 		[ -f "$img" ] || conv_die "$img does not exist"
 		problems="$(check_one "$v" "$img" "$ts" "$dns" || true)"
-		builtat=$(($(stat -c %Y "$img" 2>/dev/null || stat -f %m "$img") * 1000))
+		builtat="$(image_ms "$img")"
 		miss=""
 		if [ -n "$problems" ]; then
 			printf 'problem %s:\n%s\n' "$v" "$(printf '%s\n' "$problems" | sed 's/^/    /')"
@@ -537,12 +542,9 @@ cmd_check() {
 	done
 	# one kernel checked on its own keeps the others' results
 	if [ -n "$kernel" ] || [ -n "$image" ]; then
-		merge_check_json "$results" "$versions"
+		check_locked merge_check_json "$results" "$versions" || return 1
 	else
-		# the old image of a failed build still passes: only a successful build removes that entry
-		local failed
-		failed="$(build_entry)"
-		write_check_json "[$results${failed:+,$failed}]"
+		check_locked write_full_check "$results" || return 1
 	fi
 	[ "$first" = 1 ] || true
 	if [ "$have_default" = 1 ]; then
@@ -553,7 +555,29 @@ cmd_check() {
 	fi
 }
 
-# replaces the entries of the checked kernels in check.json and keeps the rest
+# check.json has one writer at a time, from its read to its replace: the hook of one build, the post-update check of another and a refresh run side by
+# side, and the entry of the one that read first would be lost
+check_locked() { # command...
+	local lock
+	lock="$(p /run/neo-preboot-check.lock)"
+	mkdir -p "$(p /run)"
+	(umask 077 && : >>"$lock")
+	chmod 0600 "$lock"
+	(
+		flock 7 || conv_die "the lock of check.json could not be taken. Nothing was written."
+		"$@"
+	) 7>>"$lock"
+}
+
+# the verdicts of all kernels, under the lock
+write_full_check() { # entries
+	local failed
+	# the old image of a failed build still passes: only a successful build removes that entry
+	failed="$(build_entry)"
+	write_check_json "[$1${failed:+,$failed}]"
+}
+
+# replaces the entries of the checked kernels in check.json and keeps the rest (under the lock)
 merge_check_json() { # new-entries versions
 	local new="$1" versions="$2" old keep="" entry v
 	old="$(cat "$(p "$PB_STATE/check.json")" 2>/dev/null || echo '[]')"
@@ -571,14 +595,16 @@ merge_check_json() { # new-entries versions
 	write_check_json "[$keep${new:+${keep:+,}}$new]"
 }
 
-# check.json is replaced as a whole: the hook of one build, the post-update check of another and a refresh can write at the same time, and a reader
-# must never see half a file
+# check.json is replaced as a whole: a reader must never see half a file
 write_check_json() { # text
 	local f
 	f="$(p "$PB_STATE/check.json")"
-	printf '%s\n' "$1" >"$f.new.$$"
-	chmod 0644 "$f.new.$$"
-	mv -f "$f.new.$$" "$f"
+	if ! { printf '%s\n' "$1" >"$f.new.$$" && chmod 0644 "$f.new.$$" && mv -f "$f.new.$$" "$f"; }; then
+		# no verdict is safer than an old one, which would still allow a reboot: without the file the guard blocks
+		rm -f -- "$f.new.$$" "$f"
+		conv_warn "$f could not be written and was removed: a reboot is held back until a check is recorded"
+		return 1
+	fi
 }
 
 # ============================================================ a failed build
@@ -592,14 +618,24 @@ cmd_build_failed() { # reason
 	[ $# -eq 1 ] || usage
 	[ -f "$(p "$PB_CONF")" ] || return 0
 	mkdir -p "$(p "$PB_STATE")"
-	merge_check_json "{\"kernel\":\"$BUILD_ENTRY\",\"ok\":false,\"missing\":[$(json_str "$1")],\"builtAt\":$(($(conv_now) * 1000))}" "$BUILD_ENTRY"
+	check_locked merge_check_json "{\"kernel\":\"$BUILD_ENTRY\",\"ok\":false,\"missing\":[$(json_str "$1")],\"builtAt\":$(($(conv_now) * 1000))}" "$BUILD_ENTRY"
 }
 
 cmd_build_ok() {
 	[ $# -eq 0 ] || usage
-	[ -n "$(build_entry)" ] || return 0
-	# the hold ends only when every installed kernel has an image that passed: one good build says nothing about another kernel's
+	check_locked end_hold
+}
+
+# The hold ends only when every installed kernel has an image that passed and was built after the hold: one good build says nothing about another
+# kernel's image, nor about a build that failed after it (apt beside a refresh). Under the lock: no new hold can come in between.
+end_hold() {
+	local since v
+	since="$(build_entry | sed -n 's/.*"builtAt":\([0-9]*\).*/\1/p')"
+	[ -n "$since" ] || return 0
 	[ -z "$(missing_images)" ] && [ -z "$(first_bad_image)" ] || return 0
+	for v in $(kernel_versions); do
+		[ "$(image_ms "$(p "/boot/initrd.img-$v")")" -ge "$since" ] || return 0
+	done
 	merge_check_json "" "$BUILD_ENTRY"
 }
 
@@ -653,10 +689,14 @@ GRUB_DISABLE_LINUX_UUID=false'
 	printf 'pinned %s\n' "$chosen"
 }
 
+# passed, and of the image that is there now: apt can write a new one and lose the power before its check
 check_json_ok() { # version -> true|false
 	local entry
 	entry="$(sed 's/},{"kernel"/}\n{"kernel"/g' "$(p "$PB_STATE/check.json")" 2>/dev/null | grep "\"kernel\":\"$1\"" | head -n 1 || true)"
-	case "$entry" in *'"ok":true'*) echo true ;; *) echo false ;; esac
+	case "$entry" in
+	*'"ok":true'*"\"builtAt\":$(image_ms "$(p "/boot/initrd.img-$1")")}"*) echo true ;;
+	*) echo false ;;
+	esac
 }
 
 # ============================================================ refresh

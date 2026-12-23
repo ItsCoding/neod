@@ -347,12 +347,12 @@ service has made GRUB use the new partition. It takes several minutes: do not cu
 # the status the panel shows while the split is not finished: an entry of check.json with the kernel name `boot-split`
 ip_status_set() { # text
 	mkdir -p "$(p "$PB_STATE")"
-	merge_check_json "{\"kernel\":\"boot-split\",\"ok\":false,\"missing\":[$(json_str "boot split not finished: $1")],\"builtAt\":$(ip_now_ms)}" boot-split
+	check_locked merge_check_json "{\"kernel\":\"boot-split\",\"ok\":false,\"missing\":[$(json_str "boot split not finished: $1")],\"builtAt\":$(ip_now_ms)}" boot-split
 	chmod 0644 "$(p "$PB_STATE/check.json")"
 }
 ip_status_clear() {
 	[ -f "$(p "$PB_STATE/check.json")" ] || return 0
-	merge_check_json "" boot-split
+	check_locked merge_check_json "" boot-split
 }
 
 # the old /boot files of the root file system go, but only when /boot is the new partition and a view of the root under it really shows the old
