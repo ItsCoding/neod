@@ -787,6 +787,9 @@ button.mb-b:focus-visible {
 	bottom: 10px;
 	left: 50%;
 	transform: translateX(-50%);
+	/* As wide as its content, never wider than the screen: what does not fit shrinks (see .dk-slot). */
+	width: max-content;
+	max-width: calc(100% - 20px);
 }
 .wm-dock-left,
 .wm-dock-right {
@@ -796,6 +799,7 @@ button.mb-b:focus-visible {
 	align-items: center;
 	padding: 10px 8px;
 	max-height: calc(100% - var(--wm-bar-h) - 24px);
+	height: max-content;
 }
 .wm-dock-left {
 	left: 10px;
@@ -827,6 +831,15 @@ button.mb-b:focus-visible {
 	display: flex;
 	align-items: flex-end;
 	justify-content: center;
+	/* When the Dock runs out of room the icons get smaller, long before the desktop switcher does. */
+	flex: 0 100 auto;
+	min-width: 0;
+	min-height: 0;
+}
+.wm-dock-left .dk-slot,
+.wm-dock-right .dk-slot {
+	flex-direction: column;
+	align-items: center;
 }
 .dk-anchor {
 	position: absolute;
@@ -838,8 +851,11 @@ button.mb-b:focus-visible {
 	/* An icon can be dragged onto a desktop: a finger must not scroll instead. */
 	touch-action: none;
 	-webkit-user-drag: none;
+	/* Square, also when it gives way: the badge and the dot stay at the tile. */
 	width: var(--dk, 52px);
-	height: var(--dk, 52px);
+	aspect-ratio: 1;
+	min-width: 0;
+	min-height: 0;
 	display: flex;
 	flex-direction: column;
 	align-items: center;
@@ -850,6 +866,12 @@ button.mb-b:focus-visible {
 	transition:
 		width 0.08s ease-out,
 		height 0.08s ease-out;
+}
+/* In a side Dock it is the height that gives way, and the width follows. */
+.wm-dock-left .dk,
+.wm-dock-right .dk {
+	width: auto;
+	height: var(--dk, 52px);
 }
 .dk:focus-visible {
 	outline: 2px solid var(--accent);
@@ -945,6 +967,10 @@ button.mb-b:focus-visible {
 }
 .dk.min {
 	width: calc(var(--dk, 52px) * 0.85);
+}
+.wm-dock-left .dk.min,
+.wm-dock-right .dk.min {
+	width: auto;
 	height: calc(var(--dk, 52px) * 0.85);
 }
 .dk.min .dk-t {
@@ -1072,10 +1098,13 @@ button.mb-b:focus-visible {
 	align-items: center;
 	gap: 5px;
 	align-self: center;
+	flex: none;
 }
 .wm-dock-left .dk-desks,
 .wm-dock-right .dk-desks {
 	flex-direction: column;
+	flex: 0 1 auto;
+	min-height: 0;
 }
 .dk-desk {
 	position: relative;
@@ -1087,6 +1116,12 @@ button.mb-b:focus-visible {
 	border: 1px solid var(--wm-glass-line);
 	background: color-mix(in srgb, var(--bg) 60%, transparent);
 	overflow: hidden;
+}
+/* A low screen: once the icons are small, the little screens of a side Dock get lower too. */
+.wm-dock-left .dk-desk,
+.wm-dock-right .dk-desk {
+	flex: 0 1 34px;
+	min-height: 16px;
 }
 .dk-desk[aria-current="true"] {
 	border: 2px solid var(--accent);
