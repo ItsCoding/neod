@@ -203,7 +203,7 @@ test.describe("with no box added", () => {
 		await settings.getByRole("button", { name: "Add a box" }).click();
 
 		const dialog = page.getByRole("dialog", { name: "Add a box" });
-		const name = dialog.getByLabel("Name");
+		const name = dialog.getByLabel("Name", { exact: true });
 		await expect(name).toHaveValue("box-2");
 		await name.fill("nas-two");
 		await dialog.getByRole("radio", { name: "Violet" }).check();
