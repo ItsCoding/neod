@@ -1,13 +1,14 @@
-import type {
-	BootDevice,
-	Cdrom,
-	Disk,
-	HardwareField,
-	HardwarePatch,
-	HardwareResult,
-	Keymap,
-	MachineDetail,
-	VideoModel,
+import {
+	type BootDevice,
+	type Cdrom,
+	type Disk,
+	type HardwareField,
+	type HardwarePatch,
+	type HardwareResult,
+	type Keymap,
+	type MachineDetail,
+	networkName,
+	type VideoModel,
 } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
@@ -509,13 +510,7 @@ function NetworkCard({ m }: { m: MachineDetail }) {
 			) : null}
 			{m.nics.map((nic) => (
 				<div key={nic.mac} className="row between">
-					<span>
-						{nic.source.kind === "bridge"
-							? `Bridged LAN (${nic.source.bridge})`
-							: nic.source.kind === "nat"
-								? "NAT (virbr0)"
-								: nic.source.description}
-					</span>
+					<span>{networkName(nic.source)}</span>
 					<span className="mono dim">{nic.mac}</span>
 				</div>
 			))}
