@@ -23,6 +23,7 @@ import {
 import { OfflineBoxesBanner } from "@/features/machines/MachineBox";
 import { MachineCards } from "@/features/machines/MachineCards";
 import "@/components/box-chip.css";
+import { useSettleMove } from "@/features/home/SettleMoveDialog";
 import { MachineTable } from "@/features/machines/MachineTable";
 import { MoveNotices } from "@/features/machines/move/MoveNotices";
 import { originalRows } from "@/features/machines/move/model";
@@ -61,6 +62,7 @@ export function MachinesPage() {
 	const now = useNow();
 	const { request, dialog } = usePowerControl();
 	const moves = useMoves();
+	const settle = useSettleMove();
 	const { boxes } = moves;
 	// the originals that moves keep are listed too, on the box they are on
 	const originals = boxes.multi ? originalRows(moves.originals, machines) : [];
@@ -197,7 +199,8 @@ export function MachinesPage() {
 				</p>
 			) : null}
 
-			<MoveNotices moves={moves} />
+			<MoveNotices moves={moves} settle={settle} />
+			{settle.dialog}
 
 			{total === 0 ? (
 				error ? (

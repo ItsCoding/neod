@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { useAttention } from "@/features/home/AttentionCard";
 import {
 	SettleMoveButton,
-	useSettleMove,
+	type useSettleMove,
 } from "@/features/home/SettleMoveDialog";
 import { formatDateTime } from "@/lib/format";
 import { useMoveJobs } from "./queries";
@@ -16,24 +16,29 @@ import type { Moves } from "./useMoves";
 export function MoveNotices({
 	moves,
 	machine,
+	settle,
 }: {
 	moves: Moves;
+	/** Held by the page or the list: it outlives these notices (see `useSettleMove`). */
+	settle: ReturnType<typeof useSettleMove>;
 	/** The machine of the page; on the list, every move is told. */
 	machine?: { name: string; id?: string; box?: string };
 }) {
 	const { boxes, originals } = moves;
 	const jobs = useMoveJobs(boxes.multi);
 	const attention = useAttention({ enabled: boxes.multi });
-	const settle = useSettleMove();
 	if (!boxes.multi) return null;
 	const name = (id: string) => boxes.byId.get(id)?.name ?? "the other box";
 	const running = (jobs.data ?? []).filter(
 		(j) => !machine || j.target === machine.name,
 	);
+	// (a machine that is on neither box has no detail: its page knows the name, the original of its move the rest)
+	const uuid =
+		machine?.id ?? originals?.find((o) => o.name === machine?.name)?.uuid;
 	const stuck = attention.filter(
 		(item) =>
 			item.id.startsWith("machine-move:") &&
-			(!machine || item.id === `machine-move:${machine.id}`),
+			(!machine || item.id === `machine-move:${uuid}`),
 	);
 	const kept = machine
 		? originals?.find(
@@ -43,8 +48,7 @@ export function MoveNotices({
 					o.state === "kept",
 			)
 		: undefined;
-	if (running.length === 0 && stuck.length === 0 && !kept && !settle.isOpen)
-		return null;
+	if (running.length === 0 && stuck.length === 0 && !kept) return null;
 
 	return (
 		<div className="mch-mv-notices">
@@ -128,7 +132,6 @@ export function MoveNotices({
 						: ""}
 				</Banner>
 			) : null}
-			{settle.dialog}
 		</div>
 	);
 }

@@ -35,6 +35,9 @@ const mocks = vi.hoisted(() => ({
 	isoList: vi.fn(),
 	terminalStatus: vi.fn(),
 	originals: vi.fn(),
+	attention: vi.fn(),
+	settlePlan: vi.fn(),
+	settle: vi.fn(),
 	boxes: vi.fn(),
 }));
 
@@ -49,6 +52,8 @@ vi.mock("@/lib/trpc", () => ({
 			logs: { query: mocks.logs },
 			terminal: { status: { query: mocks.terminalStatus } },
 			originals: { query: mocks.originals },
+			moveSettlePlan: { query: mocks.settlePlan },
+			moveSettle: { mutate: mocks.settle },
 			originalOnlyOnCopy: { query: async () => ({ kinds: [] }) },
 		},
 		boxes: {
@@ -57,7 +62,7 @@ vi.mock("@/lib/trpc", () => ({
 		},
 		jobs: { list: { query: async () => [] } },
 		attention: {
-			list: { query: async () => [] },
+			list: { query: mocks.attention },
 			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
 		},
 		features: { list: { query: mocks.features } },
@@ -167,6 +172,7 @@ beforeEach(() => {
 	});
 	mocks.isoList.mockReset().mockResolvedValue([]);
 	mocks.originals.mockReset().mockResolvedValue([]);
+	mocks.attention.mockReset().mockResolvedValue([]);
 	mocks.boxes.mockReset().mockResolvedValue([LOCAL]);
 	mockViewport(true);
 });
@@ -206,6 +212,67 @@ describe("MachineDetailPage", () => {
 		mocks.get.mockRejectedValue(trpcError("No such machine", "NOT_FOUND"));
 		renderDetail("ghost");
 		expect(await screen.findByText("No machine called “ghost”")).toBeTruthy();
+	});
+
+	it("the page of a machine that is on neither box has the notice of its move and its button", async () => {
+		mocks.features.mockResolvedValue(["home", "machines", "settings"]);
+		mocks.boxes.mockResolvedValue([LOCAL, SECOND]);
+		mocks.get.mockRejectedValue(trpcError("No such machine", "NOT_FOUND"));
+		mocks.originals.mockResolvedValue([
+			{
+				uuid: DEBIAN.id,
+				name: DEBIAN.name,
+				fromBox: "local",
+				toBox: SECOND.id,
+				state: "moving",
+				movedAt: 0,
+				bytes: 1,
+				volumes: [],
+				canGoBack: false,
+				canDelete: false,
+			},
+		]);
+		mocks.attention.mockResolvedValue([
+			{
+				id: `machine-move:${DEBIAN.id}`,
+				level: "warn",
+				title: `The move of ${DEBIAN.name} is not finished`,
+				detail: "Its definition is on no box.",
+				href: "/machines",
+				action: "settle-move",
+			},
+		]);
+		renderDetail(DEBIAN.name);
+		expect(
+			await screen.findByRole("button", { name: "Settle this move…" }),
+		).toBeTruthy();
+		expect(screen.getByText("Its definition is on no box.")).toBeTruthy();
+		// settling brings the machine back, and with it another page: the dialog still says what was done
+		mocks.settlePlan.mockResolvedValue({
+			name: DEBIAN.name,
+			facts: [],
+			choices: [
+				{ id: "define-original", label: "Settle this move", will: "Again." },
+			],
+			warning: null,
+			refused: null,
+			away: [],
+			seen: "0123456789abcdef",
+		});
+		mocks.settle.mockImplementation(async () => {
+			mocks.get.mockResolvedValue(detailOf(DEBIAN));
+			mocks.attention.mockResolvedValue([]);
+			return { message: "It is defined on box 1 again." };
+		});
+		const user = userEvent.setup();
+		await user.click(screen.getByRole("button", { name: "Settle this move…" }));
+		await user.click(
+			await screen.findByRole("button", { name: "Settle this move" }),
+		);
+		expect(
+			await screen.findByRole("heading", { level: 1, hidden: true }),
+		).toBeTruthy();
+		expect(screen.getByText("It is defined on box 1 again.")).toBeTruthy();
 	});
 
 	it("Export and Open terminal are absent without their features", async () => {
