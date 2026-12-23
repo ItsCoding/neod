@@ -165,7 +165,11 @@ function originalCell(
 			</Badge>
 		);
 	if (key === "name")
-		return <NameCell icon="lock" title={original.name} sub={state.sub} />;
+		return (
+			<div className="mch-mv-orig">
+				<NameCell icon="lock" title={original.name} sub={state.sub} />
+			</div>
+		);
 	if (key === "box")
 		return <MachineBoxChip machine={{ box: original.fromBox }} boxes={boxes} />;
 	if (key === "disk")

@@ -1,5 +1,21 @@
 /* Moving a machine to the other box: the checks, the steps of the job and the result (mock "Move a machine"). */
 
+/* a kept original's line is a sentence: in the table it wraps instead of widening the Name column */
+.mch-tbl .mch-mv-orig .name-2 span {
+	white-space: normal;
+	max-width: 30ch;
+}
+
+/* a notice with two buttons puts them under its words where they do not fit beside them */
+.mch-mv-notices .banner,
+.mch-mv-notices .banner .row {
+	flex-wrap: wrap;
+}
+
+.mch-mv-notices .banner .bt {
+	flex-basis: 240px;
+}
+
 .mch-mv {
 	display: grid;
 	gap: 14px;

@@ -49,8 +49,21 @@ test("moves a machine to the other box, keeps the original, and goes back", asyn
 			name: "Actions for the original of haos",
 		}),
 	).toBeVisible();
+	// its longer lines do not push the table's columns out of the window
+	if (!phone)
+		await expect
+			.poll(() =>
+				machines
+					.locator(".mch-tbl .tbl-scroll")
+					.evaluate((el) => el.scrollWidth - el.clientWidth),
+			)
+			.toBeLessThanOrEqual(0);
 
 	await gotoApp(page, "/machines/haos");
+	// both buttons of the notice are on the screen, also a narrow one
+	await expect(
+		machines.getByRole("button", { name: "Delete the original…" }),
+	).toBeInViewport({ ratio: 1 });
 	await machines.getByRole("button", { name: /^Go back to / }).click();
 	await dialog
 		.getByRole("button", { name: "Delete the copy and go back" })
