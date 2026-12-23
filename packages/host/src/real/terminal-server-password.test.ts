@@ -468,13 +468,92 @@ describe("what a server prints", () => {
 		expect(said).toMatch(/^ssh to web-02 failed/);
 	});
 
+	// the password with something between its characters that neod drops, or that is not seen
+	const apart = (between: string) =>
+		`${DEST_PASSWORD.slice(0, 7)}${between}${DEST_PASSWORD.slice(7)}`;
+	const APART = ["\r", "\u001b[0m", "\u200b"].map(apart).join(" ");
+	const seen = (text: string): string =>
+		// biome-ignore lint/suspicious/noControlCharactersInRegex: ESC starts the sequence
+		text.replace(/\u001b\[[0-9;]*m|[\r\u200b]/g, "").toLowerCase();
+	const SECRET = DEST_PASSWORD.toLowerCase();
+
+	test("a password the server sends back before it was asked for is in no message", async () => {
+		const { driver } = fixture({
+			endpoint: direct(),
+			dest: { drop: `kex says ${DEST_PASSWORD} ${APART}` },
+		});
+		expect(seen(await message(driver.list(TARGET)))).not.toContain(SECRET);
+	});
+
+	test("a password in the server's own question is in no message and no report", async () => {
+		const { driver, reports } = fixture({
+			endpoint: direct(),
+			dest: {
+				methods: ["keyboard-interactive"],
+				kbdint: [["Password: "], [`Code for ${apart("\r")}: `]],
+			},
+		});
+		const said = await message(driver.list(TARGET));
+		expect(seen(`${said} ${JSON.stringify(reports)}`)).not.toContain(SECRET);
+		expect(said).not.toContain(apart("?"));
+	});
+
+	test("a password in what a command answers reaches no list and no message", async () => {
+		const listed = fixture({
+			endpoint: direct(),
+			dest: {
+				sessions: `neo-${ID}:1700000000:0:sh:/x/${DEST_PASSWORD}/${apart("\u200b")}`,
+			},
+		});
+		const sessions = await listed.driver.list(TARGET);
+		expect(sessions.map((s) => s.id)).toEqual([ID]);
+		expect(seen(JSON.stringify(sessions))).not.toContain(SECRET);
+		const pasted = fixture({
+			endpoint: direct(),
+			dest: { stdout: `ERR FULL disk ${DEST_PASSWORD} ${APART}\n` },
+		});
+		const said = [
+			await message(pasted.driver.sweepPaste?.(TARGET)),
+			await message(
+				pasted.driver.storePaste?.({
+					target: TARGET,
+					name: "paste-1-a.png",
+					size: 3,
+					stream: Readable.from([Buffer.from("png")]),
+				}),
+			),
+		];
+		expect(said[0]).toContain("***");
+		expect(said[1]).toContain("***");
+		expect(seen(said.join(" "))).not.toContain(SECRET);
+	});
+
+	test("a kept session that fails at once does not show a password cut at the start of what is kept", async () => {
+		const { driver } = fixture({
+			endpoint: direct(),
+			keep: "neod",
+			dest: {
+				after: {
+					stderr: `${DEST_PASSWORD}${"x".repeat(4096 - 10)}`,
+					code: 255,
+				},
+			},
+		});
+		const said = await message(driver.ensure({ id: ID, target: TARGET }));
+		expect(said).toContain("web-02");
+		expect(said).not.toContain(DEST_PASSWORD.slice(-6));
+	});
+
 	test.each([1, 255])(
 		"a password the server sends back is in no message (status %i)",
 		async (code) => {
 			const { driver } = fixture({
 				endpoint: direct(),
 				dest: {
-					after: { stderr: `bad ${DEST_PASSWORD} Connection refused`, code },
+					after: {
+						stderr: `bad ${DEST_PASSWORD} ${APART} Connection refused`,
+						code,
+					},
 				},
 			});
 			const sftp = await driver.openSftp?.(TARGET);
@@ -496,9 +575,7 @@ describe("what a server prints", () => {
 				exit?.failure?.message ?? "",
 			];
 			// lower case too: a sentence writes the reason that way
-			expect(said.join("\n").toLowerCase()).not.toContain(
-				DEST_PASSWORD.toLowerCase(),
-			);
+			expect(seen(said.join("\n"))).not.toContain(SECRET);
 			expect(said[0]).toContain("***");
 		},
 		30_000,

@@ -854,7 +854,8 @@ export function failureIn(
 		outcome,
 		askpass.scrub(jumpSaid),
 	);
-	return new RemoteError(failure.kind, message, failure.hop);
+	// once more: what is not printable became "?", which a password may hold
+	return new RemoteError(failure.kind, askpass.scrub(message), failure.hop);
 }
 
 // ---- One try, and the login gate (design D5b) --------------------------------------------------------------------------------

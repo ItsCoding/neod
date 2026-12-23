@@ -81,6 +81,14 @@ describe("createRealSshServers: the four things the server side asks of a saved 
 		).toEqual([]);
 	});
 
+	test("a password the server sends back as its system name is not in what the test answers", async () => {
+		const t = setup({
+			stdout: `neod-test:system=x ${DEST_PASSWORD}\nneod-test:done\n`,
+		});
+		const facts = await t.driver.test(t.endpoint, () => {});
+		expect(facts.system).toBe("x ***");
+	});
+
 	test("a refused test is reported to the caller", async () => {
 		const t = setup({ password: "another" });
 		await expect(

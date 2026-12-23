@@ -562,7 +562,7 @@ export function createRealTerminal(
 			: exec("ssh", args, limit);
 	};
 
-	/** Throws when ssh itself did not get through; `said` is the standard error as a message may hold it. */
+	/** Throws when ssh itself did not get through. `stdout`, and `said` (the standard error), are as neod may show or keep them. */
 	function ended(
 		ep: Endpoint,
 		files: SshFiles,
@@ -576,7 +576,11 @@ export function createRealTerminal(
 				"UNAVAILABLE",
 				`${nameOf(ep.server)} did not answer in time`,
 			);
-		return { ...result, said: scrubbed(files, result.stderr) };
+		return {
+			...result,
+			stdout: scrubbed(files, result.stdout),
+			said: scrubbed(files, result.stderr),
+		};
 	}
 
 	/** An ssh with pipes: with a saved password, in its environment, known to its channel and ended by it after a refusal. */
@@ -1092,9 +1096,9 @@ export function createRealTerminal(
 			);
 			let graced = false;
 			watch = pty.onData((data) => {
-				seen = (seen + Buffer.from(chunkOf(data)).toString("utf8")).slice(
-					-4096,
-				);
+				seen += Buffer.from(chunkOf(data)).toString("utf8");
+				// passwords go before the front is cut off: what is left of a cut one would not be found
+				if (seen.length > 4096) seen = scrubbed(files, seen).slice(-4096);
 				if (graced || seen.trim() === "") return;
 				graced = true;
 				clearTimeout(timer);

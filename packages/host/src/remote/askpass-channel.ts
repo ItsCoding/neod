@@ -74,7 +74,10 @@ export interface ChannelOutcome {
 export interface AskpassChannel {
 	socketPath: string;
 	outcome(): ChannelOutcome;
-	/** `text` without the passwords that were handed out: a server can send one back in what ssh prints. */
+	/**
+	 * `text` as it may be shown or kept: a server can send a password back in what it prints. Untouched unless one is found in
+	 * it; then without it, and without the escape sequences and control characters that would hide one.
+	 */
 	scrub(text: string): string;
 	/** Ends the channel; an askpass that still waits ends the ssh that asked. */
 	close(): void;
@@ -99,6 +102,11 @@ function read(password: () => string | null): string | null {
 	}
 }
 
+// escape sequences, control and format characters: what can stand between the characters of a password without being seen
+// biome-ignore lint/suspicious/noControlCharactersInRegex: ESC starts the sequence
+const UNSEEN = /\x1b\[[0-9;?]*[ -/]*[@-~]|(?![\n\t])[\p{Cc}\p{Cf}]/gu;
+const plain = (text: string): string => text.replace(UNSEEN, "");
+
 export async function openAskpassChannel(options: {
 	dir: string;
 	hops: { dest?: Asked; jump?: Asked };
@@ -110,6 +118,18 @@ export async function openAskpassChannel(options: {
 }): Promise<AskpassChannel> {
 	const state: ChannelOutcome = { dest: "not-asked", jump: "not-asked" };
 	const answered: string[] = [];
+	/** The passwords of this ssh, handed out or not: a server knows one from an earlier sign-in and can print it first. */
+	const secrets = (): string[] =>
+		[
+			...answered,
+			...[options.hops.dest, options.hops.jump].map(
+				(asked) => asked && read(asked.password),
+			),
+		].flatMap((secret) => (secret ? [plain(secret) || secret] : []));
+	const holds = (text: string): boolean => {
+		const seen = plain(text);
+		return secrets().some((secret) => seen.includes(secret));
+	};
 
 	/** The answer to one question of a hop, or null for a refusal (noted in `state`). */
 	function answerFor(hop: "dest" | "jump", prompt: string): string | null {
@@ -127,8 +147,8 @@ export async function openAskpassChannel(options: {
 			const secret = kind === "other" ? read(asked.password) : null;
 			state[hop] = {
 				refused: kind,
-				// the server's words, unless they hold the password (or that cannot be checked)
-				...(secret && !prompt.includes(secret)
+				// the server's words, unless they hold a password (or that cannot be checked), as sent or as shown
+				...(secret && !holds(prompt) && !holds(questionOf(prompt, asked.place))
 					? { question: questionOf(prompt, asked.place) }
 					: {}),
 			};
@@ -208,7 +228,12 @@ export async function openAskpassChannel(options: {
 		socketPath,
 		outcome: () => ({ ...state }),
 		scrub: (text) =>
-			answered.reduce((out, secret) => out.split(secret).join("***"), text),
+			holds(text)
+				? secrets().reduce(
+						(out, secret) => out.split(secret).join("***"),
+						plain(text),
+					)
+				: text,
 		close() {
 			server.close();
 			for (const client of clients) client.destroy();

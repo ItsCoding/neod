@@ -353,7 +353,12 @@ async function signedInCommand(
 	deps: ServerSshDeps,
 	/** What this command prints when it ran; missing: it is not the login check. */
 	checks?: string,
-): Promise<{ code: number; stdout: string }> {
+): Promise<{
+	code: number;
+	stdout: string;
+	/** What of the server's words may be shown or kept: it can send a password back. */
+	shown(text: string): string;
+}> {
 	const call = async () => {
 		const files = await filesFor(ep, deps);
 		try {
@@ -387,7 +392,7 @@ async function signedInCommand(
 			"the server did not answer in time",
 			"dest",
 		);
-	return result;
+	return { ...result, shown: (text) => files.askpass?.scrub(text) ?? text };
 }
 
 export interface ServerFacts {
@@ -435,7 +440,10 @@ export async function testServer(
 		);
 	const system = /^neod-test:system=(.*)$/m.exec(result.stdout)?.[1]?.trim();
 	return {
-		system: system ? printable(system).slice(0, 80) : null,
+		// twice: what is not printable becomes "?", which a password may hold
+		system: system
+			? result.shown(printable(result.shown(system))).slice(0, 80)
+			: null,
 		tmux: /^neod-test:tmux=yes$/m.test(result.stdout),
 		sftp: await sftpAnswers(ep, deps),
 	};

@@ -591,12 +591,12 @@ describe("who asks is told by the process tree", () => {
 		channel.close();
 	});
 
-	test("the second question of a hop is not answered, and scrub takes the answered password out of a text", async () => {
+	test("the second question of a hop is not answered, and scrub takes both hops' passwords out, handed out or not", async () => {
 		const channel = await open();
 		const body = { prompt: own, pid: 200, ppid: 100 };
 		await request(channel.socketPath, body);
 		expect(channel.scrub(`x ${DEST_PASSWORD} y ${JUMP_PASSWORD}`)).toBe(
-			`x *** y ${JUMP_PASSWORD}`,
+			"x *** y ***",
 		);
 		await expect(request(channel.socketPath, body)).resolves.toBe(
 			'{"refused":true}\n',
