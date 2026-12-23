@@ -289,8 +289,11 @@ export function createVmRestoreJob(
 				);
 			}
 			// libvirt's UEFI file goes by the name, and a machine that was renamed keeps the one of its old name: a new machine must not take it.
+			// A backup of a BIOS machine can carry such a file too (the helper reads it by name), and the restore would write it.
 			const assertUefiFileFree = async () => {
-				if (overwrite || manifest.machine.firmware === "bios") return;
+				const noUefiFile =
+					manifest.machine.firmware === "bios" && manifest.nvram === null;
+				if (overwrite || noUefiFile) return;
 				const owners = await vm.firmwareHolders({
 					name: p.name,
 					uuid: p.uuid,

@@ -4,6 +4,8 @@ import { Readable } from "node:stream";
 import { qcow2Header } from "@neo/host";
 import { NeoError, type RestoreInput } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { minimalSpec } from "../../../../packages/host/src/contract/vm.contract.js";
+import { addMachine } from "../agent/test-rig.js";
 import { readFirmwarePending } from "../jobs/firmware-pending.js";
 import {
 	type BoxRig,
@@ -167,6 +169,49 @@ describe("a restore whose settle did not happen (review I-A a, b)", () => {
 		const again = await asNew(id, "again");
 		expect(again.view.state, again.view.message).toBe("succeeded");
 	});
+
+	// A BIOS machine with a TPM is read by the helper too, and the helper takes the UEFI file by name: when a renamed machine still
+	// owns the file of that name, its variables are in the BIOS machine's backup, and a restore would write them over the file.
+	test.each([
+		["carries a UEFI file: refused", NVRAM, "failed"],
+		["carries no UEFI file: not asked", null, "succeeded"],
+	] as const)(
+		"a restore as a new machine of a BIOS machine whose backup %s",
+		async (_what, nvram, outcome) => {
+			const vm = b.th.box.vm;
+			const spec = minimalSpec(NAME, await vm.capabilities(), {
+				tpm: true,
+				uuid: b.uuid,
+			});
+			await vm.deleteMachine(NAME, { deleteDisks: false });
+			await vm.define({
+				...spec,
+				firmware: { kind: "bios" },
+				disks: spec.disks.map((d) => ({ ...d, volume: OLD_DISK })),
+			});
+			await addMachine(vm, "renamed");
+			await b.rig.machines.refresh();
+			b.bh.state.set(b.uuid, { nvram, tpm: TPM });
+			const { id } = await b.backup();
+			// the machine `renamed` was called `again` once: its definition still names the file of that name
+			const real = vm.definitions.bind(vm);
+			vm.definitions = async (name) =>
+				(await real(name)).map((d) => ({
+					...d,
+					xml: d.xml.replace("nvram/renamed_VARS", "nvram/again_VARS"),
+				}));
+			b.bh.steps.length = 0;
+			const { view } = await asNew(id, "again");
+			expect(view.state, view.message).toBe(outcome);
+			if (outcome === "failed") {
+				expect(view.message).toMatch(
+					/belongs to a machine that is there \(renamed\)/,
+				);
+				expect(b.bh.steps).toEqual([]);
+				expect(await vm.get("again")).toBeNull();
+			}
+		},
+	);
 
 	test("an overwrite asks the helper to keep the old state, and settles it", async () => {
 		const { id } = await b.backup();
