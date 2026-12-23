@@ -87,11 +87,7 @@ describe(`migration ${TAG}`, () => {
 				.pluck()
 				.all(),
 		).toContain("process_minute_minute");
-		for (const table of [
-			"process_recorded",
-			"share_minute",
-			"process_minute",
-		])
+		for (const table of ["process_recorded", "share_minute", "process_minute"])
 			expect(
 				db.$client.prepare(`select count(*) from ${table}`).pluck().get(),
 			).toBe(0);

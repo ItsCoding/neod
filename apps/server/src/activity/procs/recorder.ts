@@ -1,0 +1,499 @@
+import {
+	type HistoryFile,
+	type HistoryNas,
+	type HolderCertainty,
+	PROC_USE_FILES_MAX,
+	PROCESS_HISTORY_BIGGEST,
+	PROCESS_HISTORY_HOLDERS,
+	PROCESS_HISTORY_SHARES_MAX,
+	type ProcFilesResult,
+	type ShareJudgement,
+} from "@neo/shared";
+import type { HistoryStore, ShareRow, UserRow } from "./history-store.js";
+import { judge } from "./judge.js";
+import type { Identity } from "./overview.js";
+import type { SamplerTick } from "./sampler.js";
+import type { ShareGroup } from "./share-groups.js";
+import { sharePathOf } from "./share-path.js";
+import {
+	type ProgramFile,
+	processId,
+	RollingWindows,
+	type WindowRead,
+} from "./windows.js";
+
+/**
+ * The history of the process overview (design D4). The sampler's looks are added up by the minute of the wall clock; when
+ * the next minute begins, the whole minute is judged once (`judge`, writes with the 35 s before it) and its rows are
+ * written. Spans and ages are monotonic, as in the sampler; the wall clock only says which minute a look belongs to, so a
+ * clock that steps leaves out minutes or repeats them, and the store takes each minute once.
+ *
+ * Kept per minute: the shares that had any request, and the biggest programs (`PROCESS_HISTORY_BIGGEST` by disk and
+ * network bytes, `PROCESS_HISTORY_HOLDERS` more that only had files open on a share that moved). File names are those on
+ * shares; no mount source and no name of a deleted file.
+ */
+
+const MINUTE_MS = 60_000;
+const PRUNE_MS = 60 * MINUTE_MS;
+/** A look that covers more than this is a gap: none of it counts as measured. */
+const MAX_LOOK_MS = 25_000;
+/** A process is remembered this long after its last look: the minute and the 35 s before it. */
+const REMEMBER_MS = 120_000;
+/** The kernel counts CPU time in hundredths of a second. */
+const TICK_MS = 10;
+
+export interface RecorderDeps {
+	store: Pick<HistoryStore, "write" | "prune">;
+	/** What the server's own drives read and write now, in bytes a second; 0 when not known. */
+	diskBps?: () => number;
+	onError?: (error: unknown) => void;
+}
+
+/** What was last seen of a process. */
+interface Seen {
+	who: Identity;
+	command: string | null;
+	at: number;
+}
+
+interface Used {
+	readBytes: number;
+	writeBytes: number;
+	rxBytes: number;
+	txBytes: number;
+	ticks: number;
+	/** By share: files the helper did not list. */
+	more: Map<string, number>;
+}
+
+interface Minute {
+	/** Its start by the wall clock. */
+	start: number;
+	/** The monotonic time its first look reaches back to: the looks after it are this minute's. */
+	since: number;
+	measuredMs: number;
+	diskBytes: number;
+	groups: readonly ShareGroup[];
+	processes: Map<string, Used>;
+	/** The processes of each look, to say how many of a program ran at once. */
+	looks: string[][];
+}
+
+interface NasSum {
+	certainty: HolderCertainty;
+	/** By place and path: the file, how far it moved, and where its kind ranks. */
+	files: Map<string, { file: HistoryFile; moved: number; rank: number }>;
+	more: number;
+}
+
+interface Row {
+	who: Identity;
+	used: Omit<Used, "more">;
+	processes: number;
+	command: string | null;
+	/** The bytes of the process the command is of. */
+	commandBytes: number;
+	nas: Map<string, NasSum>;
+}
+
+const RANK: Record<HolderCertainty, number> = {
+	likely: 2,
+	possible: 1,
+	open: 0,
+};
+const KIND_RANK = { file: 0, folder: 1, cwd: 2 } as const;
+
+/** A program of one app; one that lived too short to be described goes by its name, whatever its app was. */
+const rowKey = (who: Identity) =>
+	who.described ? who.program : JSON.stringify(["?", who.comm]);
+
+export class ProcessRecorder {
+	readonly #deps: RecorderDeps;
+	readonly #windows = new RollingWindows(MINUTE_MS);
+	readonly #seen = new Map<string, Seen>();
+	#minute: Minute | null = null;
+	/** The shares of the last look at the files: what a path is in its share is worked out from these. */
+	#shares: ProcFilesResult["shares"] = [];
+	#prunedAt: number | null = null;
+
+	constructor(deps: RecorderDeps) {
+		this.#deps = deps;
+	}
+
+	/** One look of the sampler. Never throws into it. */
+	record(tick: SamplerTick): void {
+		try {
+			this.#record(tick);
+		} catch (error) {
+			// the text could quote a name: only what kind of error it was
+			this.#deps.onError?.(
+				new Error(
+					`the process history could not be recorded (${error instanceof Error ? error.name : "unknown error"})`,
+				),
+			);
+		}
+	}
+
+	#record(tick: SamplerTick): void {
+		const { entry } = tick;
+		const start = tick.at - (tick.at % MINUTE_MS);
+		if (this.#minute && this.#minute.start !== start) {
+			const done = this.#minute;
+			this.#minute = null;
+			// before the new look is added: the window ends with the last look of the minute
+			this.#close(done, tick);
+		}
+		this.#minute ??= {
+			start,
+			since: entry.from,
+			measuredMs: 0,
+			diskBytes: 0,
+			groups: tick.groups,
+			processes: new Map(),
+			looks: [],
+		};
+		this.#add(this.#minute, tick);
+
+		if (
+			this.#prunedAt === null ||
+			Math.abs(tick.at - this.#prunedAt) >= PRUNE_MS
+		) {
+			this.#prunedAt = tick.at;
+			this.#deps.store.prune(tick.at);
+		}
+	}
+
+	#add(minute: Minute, tick: SamplerTick): void {
+		const { entry } = tick;
+		this.#windows.add(entry);
+		for (const probe of tick.probes) this.#windows.probe(probe.share, probe.at);
+		if (entry.files) this.#shares = entry.files.shares;
+		minute.groups = tick.groups;
+
+		const ids: string[] = [];
+		for (const change of entry.changes ?? []) {
+			const id = processId(change.pid, change.startTime);
+			ids.push(id);
+			this.#see(id, change.pid, change.startTime, tick);
+			const used = this.#used(minute, id);
+			used.readBytes += change.readBytes;
+			used.writeBytes += change.writeBytes;
+			used.ticks += change.ticks;
+		}
+		minute.looks.push(ids);
+		for (const holder of entry.files?.holders ?? []) {
+			const used = this.#used(minute, processId(holder.pid, holder.startTime));
+			used.more.set(
+				holder.share,
+				Math.max(holder.more, used.more.get(holder.share) ?? 0),
+			);
+		}
+
+		const ms = entry.at - entry.from;
+		const measured =
+			entry.sharesMs > 0 || (entry.changes !== null && !entry.gap);
+		if (measured && ms <= MAX_LOOK_MS) {
+			minute.measuredMs += ms;
+			minute.diskBytes += ((this.#deps.diskBps?.() ?? 0) * ms) / 1000;
+		}
+		if (!entry.gap && ms <= MAX_LOOK_MS)
+			this.#addNetwork(minute, tick, ms / 1000);
+
+		for (const [id, seen] of this.#seen)
+			if (entry.at - seen.at > REMEMBER_MS) this.#seen.delete(id);
+	}
+
+	#see(id: string, pid: number, startTime: number, tick: SamplerTick): void {
+		const who = tick.identify(pid, startTime);
+		const last = this.#seen.get(id);
+		// what is known of a described process is not given up for less
+		if (last?.who.described && !who.described) {
+			last.at = tick.entry.at;
+			return;
+		}
+		this.#seen.set(id, {
+			who,
+			command: tick.details(pid, startTime)?.command ?? last?.command ?? null,
+			at: tick.entry.at,
+		});
+	}
+
+	#used(minute: Minute, id: string): Used {
+		let used = minute.processes.get(id);
+		if (!used) {
+			used = {
+				readBytes: 0,
+				writeBytes: 0,
+				rxBytes: 0,
+				txBytes: 0,
+				ticks: 0,
+				more: new Map(),
+			};
+			minute.processes.set(id, used);
+		}
+		return used;
+	}
+
+	/**
+	 * A machine's traffic is its qemu's. A container's is its program's when all its processes are one program; with
+	 * several programs in it nobody gets it, as it cannot be split.
+	 */
+	#addNetwork(minute: Minute, tick: SamplerTick, seconds: number): void {
+		const add = (id: string, net: { rxBps: number; txBps: number }) => {
+			const used = this.#used(minute, id);
+			used.rxBytes += net.rxBps * seconds;
+			used.txBytes += net.txBps * seconds;
+		};
+		/** By container id: one process of each program in it. */
+		const containers = new Map<string, Map<string, string>>();
+		for (const { pid, startTime } of tick.entry.changes ?? []) {
+			const scope = tick.details(pid, startTime)?.scope;
+			// a process nobody has described may be in any container: its program is its own, and nothing is added to it
+			if (!scope) continue;
+			const who = tick.identify(pid, startTime);
+			if (scope.kind === "container") {
+				const programs = containers.get(scope.name) ?? new Map();
+				programs.set(who.program, processId(pid, startTime));
+				containers.set(scope.name, programs);
+			} else if (scope.kind === "vm" && who.comm.startsWith("qemu")) {
+				const net = tick.network.get(`vm:${scope.name}`);
+				if (net) add(processId(pid, startTime), net);
+			}
+		}
+		for (const [container, programs] of containers) {
+			const found = tick.container(container);
+			if (programs.size !== 1 || !found?.ownNetwork) continue;
+			const net = tick.network.get(`container:${found.name}`);
+			const [id] = programs.values();
+			if (net && id !== undefined) add(id, net);
+		}
+	}
+
+	/** Judges the minute as a whole and writes it. `next` is the look that ended it. */
+	#close(minute: Minute, next: SamplerTick): void {
+		const seconds = Math.min(60, Math.round(minute.measuredMs / 1000));
+		if (seconds === 0) return;
+		const known = new Map<string, Identity>();
+		const memberOf = (pid: number, startTime: number): Identity => {
+			const id = processId(pid, startTime);
+			let who = known.get(id) ?? this.#seen.get(id)?.who;
+			// described only now, with the look after
+			if (!who?.described) {
+				const later = next.identify(pid, startTime);
+				if (later.described || !who) who = later;
+			}
+			known.set(id, who);
+			return who;
+		};
+		const read = this.#windows.read(minute.groups, memberOf, {
+			since: minute.since,
+		});
+		if (!read) return;
+		const judgements = judge(read.window);
+		const shares = read.window.shares.flatMap((s, i): ShareRow[] =>
+			s.readBytes + s.writeBytes + s.dataOps + s.listOps + s.checkOps > 0
+				? [
+						{
+							share: s.share,
+							readBytes: s.readBytes,
+							writeBytes: s.writeBytes,
+							dataOps: s.dataOps,
+							listOps: s.listOps,
+							checkOps: s.checkOps,
+							// a probe at the edge is in two windows; no more of them than the share was asked
+							neodChecks: Math.min(s.neodChecks, s.checkOps),
+							named: judgements[i]?.named ?? "nobody",
+						},
+					]
+				: [],
+		);
+		this.#deps.store.write({
+			minute: minute.start,
+			seconds,
+			diskBytes: Math.round(minute.diskBytes),
+			shares,
+			users: this.#users(minute, memberOf, read, judgements),
+		});
+	}
+
+	#users(
+		minute: Minute,
+		memberOf: (pid: number, startTime: number) => Identity,
+		read: WindowRead,
+		judgements: readonly ShareJudgement[],
+	): UserRow[] {
+		const rows = new Map<string, Row>();
+		/** By the program key the judgement names holders with, and the files the helper left out. */
+		const programs = new Map<string, { row: Row; more: Map<string, number> }>();
+		const member = (id: string) => {
+			const [pid, startTime] = id.split(":").map(Number) as [number, number];
+			const who = memberOf(pid, startTime);
+			const key = rowKey(who);
+			let row = rows.get(key);
+			if (!row) {
+				row = {
+					who,
+					used: {
+						readBytes: 0,
+						writeBytes: 0,
+						rxBytes: 0,
+						txBytes: 0,
+						ticks: 0,
+					},
+					processes: 0,
+					command: null,
+					commandBytes: -1,
+					nas: new Map(),
+				};
+				rows.set(key, row);
+			}
+			let program = programs.get(who.program);
+			if (!program) {
+				program = { row, more: new Map() };
+				programs.set(who.program, program);
+			}
+			return { row, program };
+		};
+		const describe = (row: Row, id: string, bytes: number) => {
+			const command = this.#seen.get(id)?.command ?? null;
+			if (command === null || !row.who.described) return;
+			if (bytes <= row.commandBytes) return;
+			row.command = command;
+			row.commandBytes = bytes;
+		};
+
+		for (const [id, used] of minute.processes) {
+			const { row, program } = member(id);
+			row.used.readBytes += used.readBytes;
+			row.used.writeBytes += used.writeBytes;
+			row.used.rxBytes += used.rxBytes;
+			row.used.txBytes += used.txBytes;
+			row.used.ticks += used.ticks;
+			describe(row, id, used.readBytes + used.writeBytes);
+			for (const [share, more] of used.more)
+				program.more.set(share, Math.max(more, program.more.get(share) ?? 0));
+		}
+		for (const look of minute.looks) {
+			const running = new Map<Row, number>();
+			for (const id of look) {
+				const { row } = member(id);
+				running.set(row, (running.get(row) ?? 0) + 1);
+			}
+			for (const [row, n] of running)
+				row.processes = Math.max(row.processes, n);
+		}
+
+		for (const judgement of judgements) {
+			// a share that only neod's own check touched says nothing about who has its files open
+			if (judgement.traffic !== "data" && judgement.traffic !== "requests")
+				continue;
+			for (const holder of judgement.holders) {
+				// named for a write that is still going out, and gone before this minute began
+				if (!programs.has(holder.key))
+					for (const [id, seen] of this.#seen)
+						if (seen.who.program === holder.key) {
+							describe(member(id).row, id, 0);
+							break;
+						}
+				const program = programs.get(holder.key);
+				if (!program) continue;
+				this.#addHeld(
+					program.row,
+					judgement.share,
+					holder.certainty,
+					read.files.get(judgement.share)?.get(holder.key) ?? [],
+					program.more.get(judgement.share) ?? 0,
+				);
+			}
+		}
+		return pick([...rows.values()]);
+	}
+
+	#addHeld(
+		row: Row,
+		share: string,
+		certainty: HolderCertainty,
+		files: readonly ProgramFile[],
+		more: number,
+	): void {
+		let sum = row.nas.get(share);
+		if (!sum) {
+			sum = { certainty, files: new Map(), more: 0 };
+			row.nas.set(share, sum);
+		}
+		if (RANK[certainty] > RANK[sum.certainty]) sum.certainty = certainty;
+		sum.more = Math.max(sum.more, more);
+		for (const { held, movedBytesSpan } of files) {
+			// a deleted file has no name any more
+			if (held.deleted) continue;
+			const { path, place } = sharePathOf(held, this.#shares);
+			if (!path) continue;
+			const id = `${place} ${path}`;
+			const known = sum.files.get(id);
+			sum.files.set(id, {
+				file: { path, place },
+				moved: Math.max(movedBytesSpan, known?.moved ?? 0),
+				rank: Math.min(KIND_RANK[held.kind], known?.rank ?? KIND_RANK.cwd),
+			});
+		}
+	}
+}
+
+/** The files that moved first, then regular files, folders, working folders; at most five. */
+function nasOf(row: Row): HistoryNas[] {
+	return [...row.nas]
+		.sort(
+			([a, x], [b, y]) =>
+				RANK[y.certainty] - RANK[x.certainty] || a.localeCompare(b),
+		)
+		.slice(0, PROCESS_HISTORY_SHARES_MAX)
+		.map(([share, sum]) => {
+			const files = [...sum.files.values()]
+				.sort((a, b) => b.moved - a.moved || a.rank - b.rank)
+				.slice(0, PROC_USE_FILES_MAX)
+				.map((f) => f.file);
+			return {
+				share,
+				certainty: sum.certainty,
+				files,
+				more: sum.files.size - files.length + sum.more,
+			};
+		});
+}
+
+const total = ({ used }: Row) =>
+	used.readBytes + used.writeBytes + used.rxBytes + used.txBytes;
+const surest = (row: Row) =>
+	Math.max(-1, ...[...row.nas.values()].map((n) => RANK[n.certainty]));
+
+/** The biggest by disk and network bytes, and beside them holders of a moved share, the surest first. */
+function pick(rows: Row[]): UserRow[] {
+	const biggest = rows
+		.filter((row) => total(row) >= 1)
+		.sort((a, b) => total(b) - total(a) || surest(b) - surest(a))
+		.slice(0, PROCESS_HISTORY_BIGGEST);
+	const taken = new Set(biggest);
+	const holders = rows
+		.filter((row) => row.nas.size > 0 && !taken.has(row))
+		.sort((a, b) => surest(b) - surest(a) || total(b) - total(a))
+		.slice(0, PROCESS_HISTORY_HOLDERS);
+	return [...biggest, ...holders].map((row) => {
+		const { who, used } = row;
+		const nas = nasOf(row);
+		return {
+			appKind: who.described ? who.app.kind : "unknown",
+			app: who.described ? who.app.name : "",
+			service: who.described ? who.app.service : null,
+			program: who.comm,
+			// a writer that ended before the minute ran in none of its looks
+			processes: Math.max(1, row.processes),
+			command: row.command,
+			readBytes: Math.round(used.readBytes),
+			writeBytes: Math.round(used.writeBytes),
+			netRxBytes: Math.round(used.rxBytes),
+			netTxBytes: Math.round(used.txBytes),
+			cpuMs: used.ticks * TICK_MS,
+			nas: nas.length > 0 ? nas : null,
+		};
+	});
+}

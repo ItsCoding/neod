@@ -1,7 +1,11 @@
 import { PROCESS_HISTORY_KEEP_MS, PROCESS_HISTORY_ROWS_MAX } from "@neo/shared";
 import { lt, sql } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
-import { processMinute, processRecorded, shareMinute } from "../../db/schema.js";
+import {
+	processMinute,
+	processRecorded,
+	shareMinute,
+} from "../../db/schema.js";
 import { chunked, isBusy, writeWithoutWaiting } from "../tiers.js";
 
 /**
@@ -97,10 +101,8 @@ export class HistoryStore {
 							.where(lt(processMinute.minute, since))
 							.run();
 						const rows =
-							tx
-								.select({ n: sql<number>`count(*)` })
-								.from(processMinute)
-								.get()?.n ?? 0;
+							tx.select({ n: sql<number>`count(*)` }).from(processMinute).get()
+								?.n ?? 0;
 						if (rows > this.#rowMax)
 							tx.delete(processMinute)
 								.where(

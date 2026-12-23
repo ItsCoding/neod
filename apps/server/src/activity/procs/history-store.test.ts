@@ -169,11 +169,7 @@ describe("how long it is kept", () => {
 		store.write(record(T));
 		store.prune(now);
 		expect(errors.map(String)).toEqual([]);
-		for (const table of [
-			"process_recorded",
-			"share_minute",
-			"process_minute",
-		])
+		for (const table of ["process_recorded", "share_minute", "process_minute"])
 			expect(rows(`select minute from ${table}`)).toEqual([{ minute: T }]);
 	});
 
