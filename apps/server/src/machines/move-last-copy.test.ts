@@ -1105,6 +1105,19 @@ describe("taking a move back where the files cannot be trusted or the helper is 
 	});
 });
 
+test("a move that ends before the switch and finds a file gone: the job says that the machine stays off, and what to do", async () => {
+	m = await moveRig({ running: true });
+	m.dstHelper.before.stage = () => {
+		m.srcHelper.state.set(m.uuid, { nvram: NVRAM, tpm: null });
+		throw new NeoError("INTERNAL", "box 2 cannot write");
+	};
+	const { jobId } = await m.move();
+	await m.rig.jobs.ended(jobId);
+	expect(m.rig.jobs.get(jobId)?.message).toMatch(
+		/mv-1 is off:.*a start would make new, empty files\. Restore its last backup, or start it if new, empty files are all right/,
+	);
+});
+
 // Review of fix round 1, I-1: a notice must never tell the owner to copy older UEFI or TPM files over newer ones.
 describe("the original was put back and has been started since", () => {
 	const said = () =>

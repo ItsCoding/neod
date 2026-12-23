@@ -678,7 +678,9 @@ async function moveMachine(
 		const left =
 			undoFailed === null
 				? undone === "restored"
-					? off
+					? // (no copy is left on the other box then, so these are the two ways on)
+						off &&
+						`${off}. Restore its last backup, or start it if new, empty files are all right`
 					: `${p.name} stays on ${to.label}: it was started or written to there. The original is kept`
 				: refused
 					? undoFailed
