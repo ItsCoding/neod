@@ -8,14 +8,21 @@ import {
 	memoryProject,
 	memorySession,
 } from "../db/schema.js";
+import type { Decision } from "./decisions.js";
 import { createProjects, MAX_FOLDERS, TooManyFolders } from "./projects.js";
 import { makeStorage, type StorageHarness } from "./test-support.js";
 
 let h: StorageHarness;
 let projects: ReturnType<typeof createProjects>;
+let recorded: Decision[];
 beforeEach(async () => {
 	h = await makeStorage();
-	projects = createProjects({ db: h.db, clock: h.clock });
+	recorded = [];
+	projects = createProjects({
+		db: h.db,
+		clock: h.clock,
+		record: (decision) => void recorded.push(decision),
+	});
 	for (const id of ["a", "b"])
 		h.db
 			.insert(memoryDevice)
@@ -223,41 +230,159 @@ describe("one repository, two computers", () => {
 		const b = folder("b");
 		say("b", b, "yes", { repository: REPO });
 		expect(entry("b", b).projectId).not.toBe(entry("a", a).projectId);
-		expect(project("b", b).repositoryKey).toBeNull();
+		expect(projects.sameRepositoryAs(entry("b", b).projectId)).toBe(
+			entry("a", a).projectId,
+		);
 		expect(projects.visible("b")).toEqual([entry("b", b).projectId]);
 	});
 
-	test("a project blocked in the app stops the new computer too", () => {
+	test("a blocked project is never joined, and its repository stays blocked for the new computer", () => {
 		const a = folder("a");
 		say("a", a, "yes", { repository: REPO });
 		projects.block(entry("a", a).projectId, true);
-		const b = folder("b");
-		expect(say("b", b, "yes", { repository: REPO }).answer).toBe("no");
-		expect(projects.gate("b", b)).toEqual({ allowed: false, answer: "no" });
-		expect(entry("b", b).projectId).toBe(entry("a", a).projectId);
+		for (const answer of ["yes", "facts"] as const) {
+			const b = folder("b");
+			expect(say("b", b, answer, { repository: REPO }).answer).toBe("no");
+			expect(projects.gate("b", b)).toEqual({ allowed: false, answer: "no" });
+			expect(entry("b", b).projectId).not.toBe(entry("a", a).projectId);
+			expect(project("b", b).blocked).toBe(true);
+			expect(projects.sameRepositoryAs(entry("b", b).projectId)).not.toBeNull();
+		}
 	});
 
-	test("a block also reaches a computer that answers Only facts", () => {
+	test("a blocked folder that turns out to be a repository blocks the repository", () => {
 		const a = folder("a");
 		say("a", a, "yes", { repository: REPO });
-		projects.block(entry("a", a).projectId, true);
 		const b = folder("b");
-		expect(say("b", b, "facts", { repository: REPO }).answer).toBe("no");
-		expect(entry("b", b).projectId).toBe(entry("a", a).projectId);
+		projects.block(entry("b", b).projectId, true);
+		say("b", b, "yes", { repository: REPO });
+		expect(project("a", a).blocked).toBe(true);
+		expect(projects.gate("a", a)).toEqual({ allowed: false, answer: "no" });
+		expect(recorded.filter((d) => d.kind === "blocked")).toHaveLength(2);
 	});
 
-	test("content is never moved: a folder that has sessions, or is blocked, stays its own project", () => {
+	test("content is never moved: a folder that has sessions, or is blocked, stays its own project and names the other", () => {
 		const a = folder("a");
 		say("a", a, "yes", { repository: REPO });
 		const stored = folder("b");
 		say("b", stored, "yes");
 		sent("b", stored);
 		say("b", stored, "yes", { repository: REPO });
-		expect(entry("b", stored).projectId).not.toBe(entry("a", a).projectId);
+		const mine = entry("b", stored).projectId;
+		const theirs = entry("a", a).projectId;
+		expect(mine).not.toBe(theirs);
+		expect(projects.sameRepositoryAs(mine)).toBe(theirs);
+		expect(projects.sameRepositoryAs(theirs)).toBe(mine);
 		const blocked = folder("b");
 		projects.block(entry("b", blocked).projectId, true);
 		expect(say("b", blocked, "yes", { repository: REPO }).answer).toBe("no");
-		expect(entry("b", blocked).projectId).not.toBe(entry("a", a).projectId);
+		expect(entry("b", blocked).projectId).not.toBe(theirs);
+	});
+
+	test("a No that becomes a Yes joins the two when its own project has nothing stored", () => {
+		const a = folder("a");
+		say("a", a, "yes", { repository: REPO });
+		say("a", a, "no");
+		const b = folder("b");
+		say("b", b, "yes", { repository: REPO });
+		sent("b", b);
+		expect(entry("a", a).projectId).not.toBe(entry("b", b).projectId);
+		expect(say("a", a, "yes").answer).toBe("yes");
+		expect(entry("a", a).projectId).toBe(entry("b", b).projectId);
+		expect(count()).toBe(1);
+		expect(projects.sameRepositoryAs(entry("a", a).projectId)).toBeNull();
+	});
+
+	test("with something stored on its side both stay, also when the Yes comes from the app", () => {
+		const a = folder("a");
+		say("a", a, "yes", { repository: REPO });
+		sent("a", a);
+		say("a", a, "no");
+		const b = folder("b");
+		say("b", b, "yes", { repository: REPO });
+		const mine = entry("a", a).projectId;
+		expect(projects.setAnswer(mine, "a", "yes")).toBe(mine);
+		expect(projects.sameRepositoryAs(mine)).toBe(entry("b", b).projectId);
+		// an empty one joins when the Yes is set in the app
+		const c = folder("a", "third");
+		say("a", c, "no");
+		say("a", c, "yes", { repository: "https://example.com/demo/other" });
+		const d = folder("b", "fourth");
+		say("b", d, "facts", { repository: "https://example.com/demo/other" });
+		const target = entry("a", c).projectId;
+		expect(projects.setAnswer(entry("b", d).projectId, "b", "yes")).toBe(
+			target,
+		);
+		expect(entry("b", d).projectId).toBe(target);
+	});
+
+	test("No on all computers covers every project of the repository, and taking it back lets an empty one join", () => {
+		const a = folder("a");
+		say("a", a, "yes", { repository: REPO });
+		const one = entry("a", a).projectId;
+		projects.block(one, true);
+		const b = folder("b");
+		say("b", b, "yes", { repository: REPO });
+		const two = entry("b", b).projectId;
+		projects.block(two, false);
+		expect(projects.gate("a", a).allowed).toBe(true);
+		expect(projects.gate("b", b)).toEqual({ allowed: true, projectId: one });
+		expect(count()).toBe(1);
+	});
+});
+
+describe("what is written to the list of decisions", () => {
+	test("every change away from Yes, and No or Only facts from anything", () => {
+		const localId = folder("a");
+		const id = entry("a", localId).projectId;
+		const last = () => recorded.at(-1);
+		say("a", localId, "yes");
+		expect(recorded).toEqual([]);
+		say("a", localId, "no");
+		expect(last()).toEqual({
+			kind: "no",
+			project: id,
+			device: "a",
+			folder: localId,
+			revision: 2,
+			at: h.now.value,
+		});
+		say("a", localId, "no");
+		expect(recorded).toHaveLength(1);
+		say("a", localId, "facts");
+		expect(last()).toMatchObject({ kind: "facts", revision: 3 });
+		say("a", localId, "yes");
+		projects.setAnswer(id, "a", "later");
+		expect(last()).toMatchObject({ kind: "later", revision: 5 });
+		// "ask later" that never was a Yes says nothing worth keeping
+		const other = folder("a");
+		say("a", other, "later");
+		expect(recorded).toHaveLength(3);
+	});
+
+	test("a block and its end, with the folders it covered", () => {
+		const a = folder("a");
+		say("a", a, "yes", { repository: REPO });
+		const id = entry("a", a).projectId;
+		projects.block(id, true);
+		expect(recorded.at(-1)).toEqual({
+			kind: "blocked",
+			project: id,
+			folders: [{ device: "a", folder: a }],
+			at: h.now.value,
+		});
+		projects.block(id, false);
+		expect(recorded.at(-1)).toEqual({
+			kind: "unblocked",
+			project: id,
+			at: h.now.value,
+		});
+		// a project that turns out to be a blocked repository is blocked, and that is noted too
+		projects.block(id, true);
+		recorded.length = 0;
+		const b = folder("b");
+		say("b", b, "yes", { repository: REPO });
+		expect(recorded.map((d) => d.kind)).toContain("blocked");
 	});
 });
 

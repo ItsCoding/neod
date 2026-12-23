@@ -1,0 +1,221 @@
+import {
+	closeSync,
+	existsSync,
+	fsyncSync,
+	mkdirSync,
+	openSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+	writeSync,
+} from "node:fs";
+import { join } from "node:path";
+import { MemoryId } from "@neo/shared";
+import { eq } from "drizzle-orm";
+import { z } from "zod";
+import type { Db } from "../db/open.js";
+import { memoryProject, memorySession } from "../db/schema.js";
+import type { Devices } from "./devices.js";
+import { MemoryLater } from "./errors.js";
+import type { Projects } from "./projects.js";
+import type { RawStore } from "./raw-store.js";
+
+// What the owner decided, by id, in a folder no backup holds: what was deleted, every answer taken back from Yes, blocks and
+// their ends, removed computers. A restore brings an older database back; `applyDecisions` at the start makes the stricter
+// of list and database hold again. Ids are never reused, so a record never ends.
+
+const At = z.number().int().nonnegative();
+/** A folder of a computer: the computer and the random id it made. */
+const Folder = z.object({ device: MemoryId, folder: MemoryId });
+
+export const Decision = z.discriminatedUnion("kind", [
+	/** The list is complete from here on: written with the first computer, or when the owner confirmed. */
+	z.object({ kind: z.literal("start"), at: At }),
+	/** A whole project was deleted. */
+	z.object({ kind: z.literal("project"), id: MemoryId, at: At }),
+	/** One stored session was deleted; its project stays. */
+	z.object({
+		kind: z.literal("session"),
+		project: MemoryId,
+		id: MemoryId,
+		at: At,
+	}),
+	/** A folder's answer left Yes, or became No or Only facts; `revision` as the answer row then had it. */
+	z.object({
+		kind: z.enum(["no", "facts", "later"]),
+		project: MemoryId,
+		...Folder.shape,
+		revision: z.number().int().nonnegative(),
+		at: At,
+	}),
+	/** "No on all computers", with the folders that were in the project: they may sit elsewhere in an older database. */
+	z.object({
+		kind: z.literal("blocked"),
+		project: MemoryId,
+		folders: z.array(Folder),
+		at: At,
+	}),
+	z.object({ kind: z.literal("unblocked"), project: MemoryId, at: At }),
+	/** A computer's access was removed. */
+	z.object({ kind: z.literal("removed"), device: MemoryId, at: At }),
+]);
+export type Decision = z.infer<typeof Decision>;
+
+const FILE = "decisions.jsonl";
+
+/** `missing`: no list, or one without a start; `damaged`: a line or the file could not be read or written. */
+export type ListState = "ok" | "missing" | "damaged";
+
+export interface DecisionLog {
+	/**
+	 * Writes the record to disk before returning: call it first, then act. Never throws; false (and the state `damaged`)
+	 * when it could not be written.
+	 */
+	record(decision: Decision): boolean;
+	/** What can be read of the list. */
+	read(): { decisions: Decision[]; damaged: boolean; missing: boolean };
+	state(): ListState;
+	/**
+	 * Writes the list anew with what can be read and a start mark, keeping a damaged one beside it. Throws when it cannot
+	 * be written.
+	 */
+	begin(at: number): void;
+}
+
+export function createDecisionLog(
+	dir: string,
+	log?: (message: string, detail?: Record<string, unknown>) => void,
+): DecisionLog {
+	const path = join(dir, FILE);
+	/** An empty file left when a record could not be written; even a full disk usually takes one. */
+	const unwritten = `${path}.unwritten`;
+	const code = (error: unknown) =>
+		(error as NodeJS.ErrnoException).code ?? "unknown";
+
+	const read: DecisionLog["read"] = () => {
+		let text: string;
+		try {
+			text = readFileSync(path, "utf8");
+		} catch (error) {
+			const missing = code(error) === "ENOENT";
+			return { decisions: [], damaged: !missing, missing };
+		}
+		const decisions: Decision[] = [];
+		let damaged = existsSync(unwritten);
+		for (const line of text.split("\n")) {
+			if (line === "") continue;
+			try {
+				decisions.push(Decision.parse(JSON.parse(line)));
+			} catch {
+				damaged = true;
+			}
+		}
+		return { decisions, damaged, missing: false };
+	};
+
+	const stateOf = (): ListState => {
+		const found = read();
+		if (found.damaged) return "damaged";
+		return found.decisions.some((d) => d.kind === "start") ? "ok" : "missing";
+	};
+	let state = stateOf();
+
+	const write = (file: string, flags: "a" | "w", text: string) => {
+		const handle = openSync(file, flags, 0o600);
+		try {
+			writeSync(handle, text);
+			fsyncSync(handle);
+		} finally {
+			closeSync(handle);
+		}
+	};
+	// a newline before too: a line a crash cut off must not swallow this one
+	const line = (decision: Decision) =>
+		`\n${JSON.stringify(Decision.parse(decision))}\n`;
+
+	return {
+		read,
+		state: () => state,
+		record(decision) {
+			try {
+				const text = line(decision);
+				mkdirSync(dir, { recursive: true, mode: 0o700 });
+				write(path, "a", text);
+				return true;
+			} catch (error) {
+				log?.("memory: a decision could not be written down", {
+					code: code(error),
+				});
+				state = "damaged";
+				// so that a restart knows a decision is missing
+				try {
+					writeFileSync(unwritten, "", { mode: 0o600 });
+				} catch {
+					// nothing at all can be written; the database then takes no change either
+				}
+				return false;
+			}
+		},
+		begin(at) {
+			const found = read();
+			mkdirSync(dir, { recursive: true, mode: 0o700 });
+			const kept = found.decisions.filter((d) => d.kind !== "start");
+			const next = `${path}.next`;
+			write(
+				next,
+				"w",
+				[...kept, { kind: "start" as const, at }].map(line).join(""),
+			);
+			if (found.damaged)
+				try {
+					renameSync(path, `${path}.damaged`);
+				} catch (error) {
+					if (code(error) !== "ENOENT") throw error;
+				}
+			renameSync(next, path);
+			rmSync(unwritten, { force: true });
+			state = "ok";
+		},
+	};
+}
+
+/**
+ * Makes the list hold again. Everything in the database is done before this returns its promise, so no request sees what
+ * the list forbids; then the files and keys of what was deleted go. A share that is away keeps its files until a later start.
+ */
+export function applyDecisions(deps: {
+	db: Db;
+	raw: Pick<RawStore, "purge">;
+	decisions: Decision[];
+	projects: Pick<Projects, "enforce">;
+	devices: Pick<Devices, "enforce">;
+}): Promise<void> {
+	const projects: string[] = [];
+	const sessions: { id: string; projectId: string }[] = [];
+	deps.db.transaction(() => {
+		// deletions first: an answer taken back asks "keep or delete?" only for what is still there
+		for (const decision of deps.decisions) {
+			if (decision.kind === "project") {
+				projects.push(decision.id);
+				deps.db
+					.delete(memoryProject)
+					.where(eq(memoryProject.id, decision.id))
+					.run();
+			} else if (decision.kind === "session") {
+				sessions.push({ id: decision.id, projectId: decision.project });
+				deps.db
+					.delete(memorySession)
+					.where(eq(memorySession.id, decision.id))
+					.run();
+			}
+		}
+		deps.devices.enforce(deps.decisions);
+		deps.projects.enforce(deps.decisions);
+	});
+	if (projects.length === 0 && sessions.length === 0) return Promise.resolve();
+	return deps.raw.purge(projects, sessions).catch((error) => {
+		// the records stay, so the next start tries the files again
+		if (!(error instanceof MemoryLater)) throw error;
+	});
+}

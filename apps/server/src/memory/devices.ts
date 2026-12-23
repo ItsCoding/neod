@@ -4,6 +4,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import type { TokenService } from "../api-tokens/service.js";
 import type { Db } from "../db/open.js";
 import { memoryDevice } from "../db/schema.js";
+import type { Decision } from "./decisions.js";
 
 // The computers with access, and the one-time code of "Add a computer". A computer's token is an `api_token` of kind
 // `memory-device`; only its hash is stored. Removing access sets `revoked_at` and keeps the row, which its sessions name.
@@ -31,18 +32,53 @@ export interface Devices {
 	seen(deviceId: string, waiting?: number): void;
 	/** False when unknown or already removed. */
 	remove(deviceId: string): boolean;
+	/** For a token ended elsewhere (Settings): the computer it belongs to is removed. */
+	removeByToken(tokenId: string): void;
+	/** Whether any computer was ever connected here. */
+	known(): boolean;
+	/** Removes the computers whose token was ended without them. */
+	sync(): void;
+	/** Removes again what the list of decisions says was removed. */
+	enforce(decisions: Decision[]): void;
 }
 
 export function createDevices(deps: {
 	db: Db;
-	tokens: Pick<TokenService, "create" | "revoke">;
+	tokens: Pick<TokenService, "create" | "revoke" | "get">;
 	clock: () => number;
+	/** Writes a decision to the list beside the database. */
+	record?: (decision: Decision) => void;
+	/** Called before the first computer of this database is added: the list starts with it. */
+	first?: () => void;
 }): Devices {
 	const { db, tokens, clock } = deps;
 	/** Open codes and when they end; a restart forgets them. */
 	const codes = new Map<string, number>();
 	const byId = (id: string) =>
 		db.select().from(memoryDevice).where(eq(memoryDevice.id, id)).get();
+	const known = () =>
+		db.select({ id: memoryDevice.id }).from(memoryDevice).limit(1).get() !==
+		undefined;
+	const revoke = (row: DeviceRow) => {
+		db.update(memoryDevice)
+			.set({ revokedAt: clock() })
+			.where(eq(memoryDevice.id, row.id))
+			.run();
+		tokens.revoke(row.tokenId);
+	};
+	const remove = (deviceId: string) => {
+		const row = byId(deviceId);
+		if (!row || row.revokedAt !== null) return false;
+		deps.record?.({ kind: "removed", device: row.id, at: clock() });
+		revoke(row);
+		return true;
+	};
+	const byToken = (tokenId: string) =>
+		db
+			.select()
+			.from(memoryDevice)
+			.where(eq(memoryDevice.tokenId, tokenId))
+			.get();
 
 	return {
 		invite() {
@@ -66,6 +102,7 @@ export function createDevices(deps: {
 		},
 		connect({ name, platform }) {
 			const device = randomUUID();
+			if (!known()) deps.first?.();
 			return db.transaction(() => {
 				// token names are unique among live tokens, so never the computer's own name
 				const made = tokens.create({
@@ -108,15 +145,27 @@ export function createDevices(deps: {
 				.where(eq(memoryDevice.id, deviceId))
 				.run();
 		},
-		remove(deviceId) {
-			const row = byId(deviceId);
-			if (!row || row.revokedAt !== null) return false;
-			db.update(memoryDevice)
-				.set({ revokedAt: clock() })
-				.where(eq(memoryDevice.id, deviceId))
-				.run();
-			tokens.revoke(row.tokenId);
-			return true;
+		remove,
+		removeByToken(tokenId) {
+			const row = byToken(tokenId);
+			if (row) remove(row.id);
+		},
+		known,
+		sync() {
+			// ended, not merely unknown: a token that is missing lets nobody in anyway
+			for (const row of db
+				.select()
+				.from(memoryDevice)
+				.where(isNull(memoryDevice.revokedAt))
+				.all())
+				if (tokens.get(row.tokenId)?.revokedAt != null) remove(row.id);
+		},
+		enforce(decisions) {
+			for (const decision of decisions) {
+				if (decision.kind !== "removed") continue;
+				const row = byId(decision.device);
+				if (row && row.revokedAt === null) revoke(row);
+			}
 		},
 	};
 }

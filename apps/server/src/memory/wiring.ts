@@ -1,15 +1,20 @@
 import { hostname as osHostname } from "node:os";
-import type { MemoryInvite } from "@neo/shared";
+import type { MemoryInvite, MemoryReceiving } from "@neo/shared";
 import type { FastifyInstance } from "fastify";
 import type { TokenService } from "../api-tokens/service.js";
 import type { Db } from "../db/open.js";
 import type { SecretStore } from "../secrets/store.js";
 import type { StorageService } from "../storage/service.js";
-import { applyDeletions } from "./deletions.js";
+import {
+	applyDecisions,
+	createDecisionLog,
+	type DecisionLog,
+} from "./decisions.js";
 import { createDevices, type Devices } from "./devices.js";
 import { createProjectKeys } from "./keys.js";
 import {
 	createLocations,
+	type LocationDeps,
 	type MemoryLocations,
 	type MemoryNas,
 	memoryDirs,
@@ -44,6 +49,9 @@ export interface MemoryDeps {
 	limits?: Partial<MemoryLimits>;
 	/** For tests: see `RawStoreDeps.write`. */
 	write?: RawStoreDeps["write"];
+	/** For tests: see `LocationDeps`. */
+	nasLimitMs?: number;
+	statfs?: LocationDeps["statfs"];
 }
 
 export interface Memory {
@@ -53,6 +61,16 @@ export interface Memory {
 	places: MemoryLocations;
 	/** The raw folder on neod's disk and the ones beside it (deletions, index, model). */
 	dirs: ReturnType<typeof memoryDirs>;
+	/** Deleting writes its records here first (`decisions.record`). */
+	decisions: DecisionLog;
+	receiving: {
+		/** Whether the device routes take anything at all: false while the list of decisions is not to be trusted. */
+		open(): boolean;
+		/** For the overview, with the reasons that end by themselves (disk, NAS). */
+		state(): Promise<MemoryReceiving>;
+		/** The owner saw the answers after a list was lost or damaged: the list starts anew. */
+		confirm(): void;
+	};
 	/** A one-time code for "Add a computer", as the command to run there. */
 	invite(origin: string): MemoryInvite;
 	/** Called after rows of a session were stored; returns the way to stop. */
@@ -64,12 +82,19 @@ export interface Memory {
 
 export function createMemory(deps: MemoryDeps): Memory {
 	const { db, tokens, clock, log } = deps;
+	const dirs = memoryDirs(deps.dir);
+	const decisions = createDecisionLog(dirs.deletions, log);
+	const record = (decision: Parameters<DecisionLog["record"]>[0]) =>
+		void decisions.record(decision);
 	const places = createLocations({
 		db,
 		clock,
 		dir: deps.dir,
 		nas: deps.nas,
 		hostname: deps.hostname ?? osHostname,
+		nasLimitMs: deps.nasLimitMs,
+		statfs: deps.statfs,
+		log,
 	});
 	const raw = createRawStore({
 		db,
@@ -78,25 +103,84 @@ export function createMemory(deps: MemoryDeps): Memory {
 		write: deps.write,
 		log,
 	});
-	const devices = createDevices({ db, tokens, clock });
-	const projects = createProjects({ db, clock });
+	const devices = createDevices({
+		db,
+		tokens,
+		clock,
+		record,
+		first() {
+			try {
+				decisions.begin(clock());
+			} catch (error) {
+				// without a list the next look finds receiving closed
+				log?.("memory: the list of decisions could not be started", {
+					code: (error as NodeJS.ErrnoException).code ?? "unknown",
+				});
+			}
+		},
+	});
+	const projects = createProjects({ db, clock, record });
 	const listeners = new Set<(session: RawSession) => void>();
 	const failed = (what: string) => (error: unknown) =>
 		log?.(what, { code: (error as Error).name });
-	const dirs = memoryDirs(deps.dir);
-	// The rows of what was deleted are gone before this line returns, so before any request is answered.
-	const deleted = applyDeletions({
-		db,
-		raw,
-		dir: dirs.deletions,
-	}).catch(failed("memory: the deletions could not all be repeated"));
+	let applied = true;
+	const apply = () =>
+		applyDecisions({
+			db,
+			raw,
+			decisions: decisions.read().decisions,
+			projects,
+			devices,
+		});
+	// What was decided holds before this line returns, so before any request is answered.
+	let deleted: Promise<void> = Promise.resolve();
+	try {
+		deleted = apply().catch(failed("memory: not all files could be deleted"));
+		devices.sync();
+	} catch (error) {
+		applied = false;
+		failed("memory: the list of decisions could not be applied")(error);
+	}
 	deps.nas?.registerUser?.(async (share) => places.usersOf(share));
+	const open = () =>
+		applied && (!devices.known() || decisions.state() === "ok");
+	const receiving: Memory["receiving"] = {
+		open,
+		async state() {
+			if (!open())
+				return {
+					open: false,
+					reason:
+						decisions.state() === "missing" ? "list-missing" : "list-damaged",
+				};
+			const place = places.state().at;
+			try {
+				if (await places.low(place, await places.root(place)))
+					return { open: false, reason: "disk-full" };
+			} catch {
+				return {
+					open: false,
+					reason: place.location === "nas" ? "nas-away" : "disk-full",
+				};
+			}
+			return { open: true, reason: null };
+		},
+		confirm() {
+			if (!applied) {
+				void apply().catch(failed("memory: not all files could be deleted"));
+				applied = true;
+			}
+			decisions.begin(clock());
+		},
+	};
 	return {
 		devices,
 		projects,
 		raw,
 		places,
 		dirs,
+		decisions,
+		receiving,
 		invite(origin) {
 			const { code, expiresAt } = devices.invite();
 			return {
@@ -120,6 +204,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			devices,
 			projects,
 			raw,
+			open,
 			limits: deps.limits,
 			log,
 			stored(session) {

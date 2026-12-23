@@ -430,6 +430,8 @@ const projectShape = {
 	repository: z.string().max(MEMORY_REMOTE_MAX).nullable(),
 	/** No on all computers. */
 	blocked: z.boolean(),
+	/** Another project of the same repository: the two hold content of their own and are not merged. Null: none. */
+	sameRepositoryAs: MemoryId.nullable(),
 	computers: z.array(MemoryProjectComputer).max(MEMORY_LIST_MAX),
 	sessions: Count,
 	bytes: Count,
@@ -474,6 +476,19 @@ export const MemoryComputer = z.strictObject({
 	granted: z.array(MemoryId).max(MEMORY_LIST_MAX),
 });
 export type MemoryComputer = z.infer<typeof MemoryComputer>;
+
+/**
+ * Whether neod takes what computers send, and why not. `list-missing` and `list-damaged`: the list of what was decided
+ * (kept beside the database, not in a backup) cannot be trusted, and the owner confirms once. `disk-full` and `nas-away`:
+ * it goes on by itself when there is room or the share answers.
+ */
+export const MemoryReceiving = z.strictObject({
+	open: z.boolean(),
+	reason: z
+		.enum(["list-missing", "list-damaged", "disk-full", "nas-away"])
+		.nullable(),
+});
+export type MemoryReceiving = z.infer<typeof MemoryReceiving>;
 
 /** "Add a computer": the one command to run there, good once until `expiresAt`. */
 export const MemoryInvite = z.strictObject({

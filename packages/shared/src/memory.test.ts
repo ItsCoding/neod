@@ -18,6 +18,7 @@ import {
 	MemoryKind,
 	MemoryName,
 	MemoryProjectDetail,
+	MemoryReceiving,
 	MemoryRow,
 	MemorySearchReply,
 	MemorySearchRequest,
@@ -513,6 +514,7 @@ describe("the app's views", () => {
 		name: "neod",
 		repository: "git.example.com/user/neod",
 		blocked: false,
+		sameRepositoryAs: null,
 		computers: [
 			{
 				device: "d-1",
@@ -534,6 +536,20 @@ describe("the app's views", () => {
 		expect(
 			ok(MemoryProjectDetail, { ...summary, latest: [], path: "~/x" }),
 		).toBe(false);
+	});
+
+	test("whether neod takes what computers send, and why not", () => {
+		for (const reason of [
+			null,
+			"list-missing",
+			"list-damaged",
+			"disk-full",
+			"nas-away",
+		])
+			expect(ok(MemoryReceiving, { open: reason === null, reason })).toBe(true);
+		expect(ok(MemoryReceiving, { open: false, reason: "/mnt/neo/x" })).toBe(
+			false,
+		);
 	});
 
 	test("a computer", () => {

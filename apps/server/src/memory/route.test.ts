@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { rm } from "node:fs/promises";
 import {
 	type AnswerRequest,
 	MEMORY_BODY_MAX,
@@ -9,12 +10,13 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createTokenService } from "../api-tokens/service.js";
 import {
 	audit,
+	memoryAnswer,
 	memoryDevice,
 	memoryProject,
 	memorySession,
 } from "../db/schema.js";
 import { markTunnelRequest } from "../ingress/mark.js";
-import { recordDeletion } from "./deletions.js";
+import { createDecisionLog } from "./decisions.js";
 import { MEMORY_DEVICE_PATH } from "./route.js";
 import {
 	bytesBelow,
@@ -601,7 +603,7 @@ describe("receiving", () => {
 		expect(sessions().reduce((sum, s) => sum + s.rows, 0)).toBe(20);
 	});
 
-	test("a session taken up on a second computer is not doubled", async () => {
+	test("a session taken up on a second computer is that computer's own part, without doubles", async () => {
 		const a = await computer("a");
 		const b = await computer("b");
 		const repo = "https://example.com/demo/app";
@@ -615,12 +617,27 @@ describe("receiving", () => {
 		]);
 		expect(res.json()).toEqual({ stored: 1, known: 2 });
 		// and a transcript that got shorter sends what neod already has
-		expect((await rows(a, onA, [message("u1")])).json()).toEqual({
+		expect((await rows(a, onA, [message("u3")])).json()).toEqual({
 			stored: 0,
 			known: 1,
 		});
-		expect(sessions()).toHaveLength(1);
-		expect((await stored()).map((r) => r.uuid)).toEqual(["u1", "u2", "u3"]);
+		expect(sessions().map((s) => [s.deviceId, s.rows])).toEqual([
+			[a.device, 2],
+			[b.device, 1],
+		]);
+		expect((await stored(1)).map((r) => r.uuid)).toEqual(["u3"]);
+		// what one computer sent, and "keep or delete?", are exactly its rows
+		memory.projects.setAnswer(sessions()[0]?.projectId ?? "", b.device, "no");
+		expect(
+			h.db
+				.select()
+				.from(memoryAnswer)
+				.all()
+				.map((e) => [e.deviceId, e.keepPending]),
+		).toEqual([
+			[a.device, false],
+			[b.device, true],
+		]);
 	});
 
 	test("disk full: 'later' with a waiting time, nothing told, and the next try stores it", async () => {
@@ -702,6 +719,161 @@ describe("how much at once", () => {
 	});
 });
 
+describe("when neod cannot take anything", () => {
+	test("a database that knows computers without a list: every route is 'later' until confirmed", async () => {
+		const c = await computer();
+		const localId = await folder(c);
+		await app.close();
+		await rm(`${h.disk}-deletions`, { recursive: true });
+		app = await start();
+		const code = memory.devices.invite().code;
+		for (const [route, body, token] of [
+			["connect", { v: 1, code, name: "new", platform: "linux" }, undefined],
+			["hello", { v: 1, folders: [] }, c.token],
+			["answer", { v: 1, localId, name: "app", answer: "yes" }, c.token],
+			[
+				"rows",
+				{ v: 1, localId, session: "s1", rows: [message("u1")] },
+				c.token,
+			],
+		] as const) {
+			const res = await post(route, body, token);
+			expect(res.statusCode, route).toBe(503);
+			expect(res.json()).toEqual({ error: "later", retryAfter: 300 });
+		}
+		await nothingStored();
+		expect(h.db.select().from(memoryDevice).all()).toHaveLength(1);
+		// a stranger still hears only that they are not known
+		expect((await post("hello", { v: 1, folders: [] })).statusCode).toBe(401);
+		memory.receiving.confirm();
+		expect((await rows(c, localId, [message("u1")])).json()).toEqual({
+			stored: 1,
+			known: 0,
+		});
+	});
+
+	test("a nearly full disk: rows are 'later', and the state says why", async () => {
+		await app.close();
+		let free = 1000;
+		app = await start({
+			statfs: async () => ({ bsize: 1, blocks: 10 ** 12, bavail: free }),
+		});
+		const c = await computer();
+		const localId = await folder(c);
+		const res = await rows(c, localId, [message("u1")]);
+		expect(res.statusCode).toBe(503);
+		expect(res.json().error).toBe("later");
+		await nothingStored();
+		expect(await memory.receiving.state()).toEqual({
+			open: false,
+			reason: "disk-full",
+		});
+		free = 10 ** 11;
+		expect((await rows(c, localId, [message("u1")])).json()).toEqual({
+			stored: 1,
+			known: 0,
+		});
+		expect(await memory.receiving.state()).toEqual({
+			open: true,
+			reason: null,
+		});
+		// what neod has already is answered also when there is no room
+		free = 1000;
+		expect((await rows(c, localId, [message("u1")])).json()).toEqual({
+			stored: 0,
+			known: 1,
+		});
+	});
+
+	/** The share answers only when let go: every look at it hangs until then. */
+	function hangingNas() {
+		const mounted = h.nas.ensureMounted;
+		let release = () => {};
+		const let_go = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		h.nas.ensureMounted = async (name: string) => {
+			await let_go;
+			return mounted(name);
+		};
+		return () => {
+			h.nas.ensureMounted = mounted;
+			release();
+		};
+	}
+
+	for (const what of ["a look at the share", "a write"] as const)
+		test(`${what} that hangs on the NAS: 'later' after the limit, and nothing else waits`, async () => {
+			h.neoShare();
+			await app.close();
+			let hang: Promise<void> | null = null;
+			app = await start({
+				nasLimitMs: 300,
+				write: async (handle, data, position) => {
+					await hang;
+					await handle.write(data, 0, data.length, position);
+				},
+			});
+			const c = await computer();
+			const localId = await folder(c);
+			await memory.raw.moveTo("nas");
+			let release = () => {};
+			if (what === "a write")
+				hang = new Promise<void>((resolve) => {
+					release = resolve;
+				});
+			else release = hangingNas();
+			const first = await rows(c, localId, [message("u1")]);
+			expect(first.statusCode).toBe(503);
+			expect(first.json().error).toBe("later");
+			// the next one does not wait for it, and other requests do not notice
+			const since = performance.now();
+			expect((await rows(c, localId, [message("u1")])).statusCode).toBe(503);
+			expect(performance.now() - since).toBeLessThan(250);
+			expect(
+				(await post("hello", { v: 1, folders: [] }, c.token)).statusCode,
+			).toBe(200);
+			expect((await memory.receiving.state()).reason).toBe("nas-away");
+			release();
+			hang = null;
+			await new Promise((r) => setTimeout(r, 100));
+			expect((await rows(c, localId, [message("u1")])).json()).toEqual({
+				stored: 1,
+				known: 0,
+			});
+			expect((await stored()).map((r) => r.uuid)).toEqual(["u1"]);
+		});
+
+	test("a hanging NAS does not hold up the start", async () => {
+		h.neoShare();
+		const c = await computer();
+		const localId = await folder(c);
+		await memory.raw.moveTo("nas");
+		await rows(c, localId, [message("u1")]);
+		const { id, projectId } = sessions()[0] ?? { id: "", projectId: "" };
+		memory.places.save({
+			...memory.places.state(),
+			moving: { location: "disk" },
+		});
+		await app.close();
+		createDecisionLog(`${h.disk}-deletions`).record({
+			kind: "session",
+			project: projectId,
+			id,
+			at: h.now.value,
+		});
+		const release = hangingNas();
+		const since = performance.now();
+		app = await start({ nasLimitMs: 300 });
+		expect(performance.now() - since).toBeLessThan(2000);
+		expect(sessions()).toEqual([]);
+		expect(
+			(await post("hello", { v: 1, folders: [] }, c.token)).statusCode,
+		).toBe(200);
+		release();
+	});
+});
+
 describe("at the start", () => {
 	test("what was deleted and came back is gone before a request is answered", async () => {
 		const c = await computer();
@@ -709,7 +881,11 @@ describe("at the start", () => {
 		await rows(c, localId, [message("u1")]);
 		const { projectId } = sessions()[0] ?? { projectId: "" };
 		await app.close();
-		recordDeletion(`${h.disk}-deletions`, { kind: "project", id: projectId });
+		createDecisionLog(`${h.disk}-deletions`).record({
+			kind: "project",
+			id: projectId,
+			at: h.now.value,
+		});
 		app = await start();
 		expect(h.db.select().from(memoryProject).all()).toEqual([]);
 		expect(sessions()).toEqual([]);

@@ -101,6 +101,8 @@ export interface MemoryRouteDeps {
 	projects: Projects;
 	raw: RawStore;
 	limits?: Partial<MemoryLimits>;
+	/** False while neod may not take anything: its list of decisions is not to be trusted. */
+	open(): boolean;
 	/** Rows of this session were stored (the search index listens). */
 	stored(session: RawSession): void;
 	/** Whether a browser's `Origin` is one of the panel's own. A request without one is not a browser's. */
@@ -207,7 +209,7 @@ export function registerMemoryRoute(
 		);
 	}
 
-	/** The session of this id in the project; a new one has no rows yet. */
+	/** This computer's part of the session in the project; a new one has no rows yet. */
 	const sessionFor = (
 		projectId: string,
 		deviceId: string,
@@ -221,6 +223,7 @@ export function registerMemoryRoute(
 					and(
 						eq(memorySession.projectId, projectId),
 						eq(memorySession.externalId, externalId),
+						eq(memorySession.deviceId, deviceId),
 					),
 				)
 				.get();
@@ -293,6 +296,7 @@ export function registerMemoryRoute(
 						and(
 							eq(memorySession.projectId, projectId),
 							eq(memorySession.externalId, request.data.session),
+							eq(memorySession.deviceId, device.id),
 						),
 					)
 					.run();
@@ -344,11 +348,14 @@ export function registerMemoryRoute(
 		const now = clock();
 		const length = Number(request.headers["content-length"]);
 		const bytes = Number.isFinite(length) ? length : MEMORY_BODY_MAX;
+		// a computer waits while neod cannot say what was decided
+		const closed = () =>
+			deps.open() ? undefined : refuse(reply, 503, "later", 300);
 		if (name === "connect") {
 			const wait = budget(`ip ${ip}`, bytes, now, limits.addressRequests);
 			if (wait) return refuse(reply, 429, "later", wait);
 			request.memory = { ip };
-			return undefined;
+			return closed();
 		}
 		if (badTokens.blocked(ip, now)) return refuse(reply, 429, "later", PAUSE_S);
 		const bearer = bearerOf(request.headers.authorization);
@@ -375,7 +382,7 @@ export function registerMemoryRoute(
 			) || budget(`ip ${ip}`, bytes, now, limits.addressRequests);
 		if (wait) return refuse(reply, 429, "later", wait);
 		request.memory = { ip, computer: { device, token } };
-		return undefined;
+		return closed();
 	}
 
 	void app.register(async (scope) => {
