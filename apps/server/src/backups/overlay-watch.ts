@@ -40,7 +40,8 @@ export function watchOverlay(opts: OverlayWatchOptions): { stop(): void } {
 				opts.onLow({ free, overlay });
 				return;
 			}
-			everyMs = free < 4 * needed ? Math.min(CLOSE_MS, opts.everyMs) : opts.everyMs;
+			everyMs =
+				free < 4 * needed ? Math.min(CLOSE_MS, opts.everyMs) : opts.everyMs;
 		} catch (error) {
 			// unknown is not "too full": nothing is stopped on a probe that failed
 			if (!told && !stopped) {

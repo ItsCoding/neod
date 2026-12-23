@@ -631,35 +631,45 @@ describe("what a machine's backup does with its disks", () => {
 			"qcow2",
 			"neo-nas",
 		],
-		["off, with snapshots of its own", "local", "repository", 1, true, "stopped"],
-	] as const)("%s", async (_what, box, kind, snapshotCount, inPlace, state = "running", format = "qcow2", pool = "neo-vms") => {
-		api.machines.get.query.mockResolvedValue({
-			box,
-			state,
-			snapshotCount,
-			disks: [{ target: "vda", readonly: false, format, pool }],
-			tpm: false,
-			firmware: "bios",
-		});
-		api.backups.destination.query.mockResolvedValue({ kind, mount: "nas" });
-		api.backups.items.config.query.mockResolvedValue({
-			kind: "machine",
-			encryptFirmware: false,
-			excludeDisks: [],
-			target: null,
-		});
-		renderNative("/backups/item/vm-1/included", {
-			device: "desktop",
-			features: FEATURES,
-		});
-		await screen.findByText("The machine keeps running");
-		await waitFor(() =>
-			expect(screen.queryByText(readInPlace) !== null).toBe(inPlace),
-		);
-		expect(screen.queryByText(/the guest is not frozen/) === null).toBe(
-			inPlace,
-		);
-	});
+		[
+			"off, with snapshots of its own",
+			"local",
+			"repository",
+			1,
+			true,
+			"stopped",
+		],
+	] as const)(
+		"%s",
+		async (_what, box, kind, snapshotCount, inPlace, state = "running", format = "qcow2", pool: string = "neo-vms") => {
+			api.machines.get.query.mockResolvedValue({
+				box,
+				state,
+				snapshotCount,
+				disks: [{ target: "vda", readonly: false, format, pool }],
+				tpm: false,
+				firmware: "bios",
+			});
+			api.backups.destination.query.mockResolvedValue({ kind, mount: "nas" });
+			api.backups.items.config.query.mockResolvedValue({
+				kind: "machine",
+				encryptFirmware: false,
+				excludeDisks: [],
+				target: null,
+			});
+			renderNative("/backups/item/vm-1/included", {
+				device: "desktop",
+				features: FEATURES,
+			});
+			await screen.findByText("The machine keeps running");
+			await waitFor(() =>
+				expect(screen.queryByText(readInPlace) !== null).toBe(inPlace),
+			);
+			expect(screen.queryByText(/the guest is not frozen/) === null).toBe(
+				inPlace,
+			);
+		},
+	);
 });
 
 describe("the log of a run of a server item", () => {

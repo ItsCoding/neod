@@ -366,24 +366,21 @@ describe("SystemdRunner.attach", () => {
 		["deactivating", "running"],
 		["inactive", "failed"],
 		["failed", "failed"],
-	])(
-		"a cancelled status with the unit %s is %s",
-		async (active, expected) => {
-			writeStatus(root, ID, {
-				state: "failed",
-				message: "cancelled",
-				result: null,
-			});
-			const { exec } = fakeExec((_file, args) =>
-				args.includes("--property=ActiveState")
-					? { code: 0, stdout: `ActiveState=${active}\n`, stderr: "" }
-					: show(active),
-			);
-			expect((await new SystemdRunner({ root, exec }).attach(ID))?.state).toBe(
-				expected,
-			);
-		},
-	);
+	])("a cancelled status with the unit %s is %s", async (active, expected) => {
+		writeStatus(root, ID, {
+			state: "failed",
+			message: "cancelled",
+			result: null,
+		});
+		const { exec } = fakeExec((_file, args) =>
+			args.includes("--property=ActiveState")
+				? { code: 0, stdout: `ActiveState=${active}\n`, stderr: "" }
+				: show(active),
+		);
+		expect((await new SystemdRunner({ root, exec }).attach(ID))?.state).toBe(
+			expected,
+		);
+	});
 
 	test("a failed status is failed with its message", async () => {
 		writeStatus(root, ID, { state: "failed", message: "boom", result: null });

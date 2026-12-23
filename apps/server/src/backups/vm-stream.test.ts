@@ -546,9 +546,7 @@ describe("a repository that stands still", () => {
 			const data = bytesOf(3 * MIB);
 			const src = source(data);
 			await expect(
-				streamDiskToRestic(
-					base({ source: src, setup: s.setup, stallMs: 100 }),
-				),
+				streamDiskToRestic(base({ source: src, setup: s.setup, stallMs: 100 })),
 			).rejects.toMatchObject({
 				code: "UNAVAILABLE",
 				message:
