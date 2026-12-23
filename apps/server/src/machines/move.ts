@@ -1,6 +1,7 @@
 import { type HostFacts, readQcow2Head, type VmDriver, vmOn } from "@neo/host";
 import {
 	type BoxId,
+	formatSize,
 	type MachineDetail,
 	type MoveCheck,
 	type MoveCheckResult,
@@ -74,7 +75,8 @@ async function backingOf(
 
 const HEAD_BYTES = 1024 * 1024;
 
-const gb = (bytes: number) => `${(bytes / GB).toFixed(1)} GB`;
+// Sizes read as in the app, whose dialog shows these sentences (decimal units).
+const mib = (value: number) => formatSize(value * 2 ** 20);
 
 const pass = (id: string, text: string, warning = false): MoveCheck => ({
 	id,
@@ -437,12 +439,12 @@ export async function moveChecks(
 		room >= need + MOVE_DISK_HEADROOM
 			? pass(
 					"space",
-					`${toInfo.name} has ${gb(room)} free in the machine storage; the disks are ${gb(need)} in size`,
+					`${toInfo.name} has ${formatSize(room)} free in the machine storage; the disks are ${formatSize(need)} in size`,
 				)
 			: refuse(
 					"space",
-					`${toInfo.name} has ${gb(room)} free in the machine storage; the disks are ${gb(need)} in size and 10 GB are kept free besides`,
-					`Free ${gb(need + MOVE_DISK_HEADROOM - room)} on ${toInfo.name}, and try again`,
+					`${toInfo.name} has ${formatSize(room)} free in the machine storage; the disks are ${formatSize(need)} in size and ${formatSize(MOVE_DISK_HEADROOM)} are kept free besides`,
+					`Free ${formatSize(need + MOVE_DISK_HEADROOM - room)} on ${toInfo.name}, and try again`,
 				),
 	);
 	const freeMiB = cap.memoryMiB - cap.assignedMemoryMiB;
@@ -451,11 +453,11 @@ export async function moveChecks(
 		freeMiB >= needMiB
 			? pass(
 					"memory",
-					`${toInfo.name} has ${(freeMiB / 1024).toFixed(1)} GB of memory not promised to a machine; this one may use up to ${(detail.maxMemoryMiB / 1024).toFixed(1)} GB`,
+					`${toInfo.name} has ${mib(freeMiB)} of memory not promised to a machine; this one may use up to ${mib(detail.maxMemoryMiB)}`,
 				)
 			: refuse(
 					"memory",
-					`${toInfo.name} has ${(Math.max(0, freeMiB) / 1024).toFixed(1)} GB of memory not promised to a machine; this one may use up to ${(detail.maxMemoryMiB / 1024).toFixed(1)} GB and 2 GB are kept free besides`,
+					`${toInfo.name} has ${mib(Math.max(0, freeMiB))} of memory not promised to a machine; this one may use up to ${mib(detail.maxMemoryMiB)} and ${mib(MOVE_MEMORY_HEADROOM_MIB)} are kept free besides`,
 					"Lower the maximum memory of the machine, or stop a machine on the other box, and try again",
 				),
 	);

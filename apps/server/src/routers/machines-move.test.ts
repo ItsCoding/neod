@@ -87,6 +87,13 @@ describe("machines.moveCheck and machines.move", () => {
 		expect(out.checks.every((c) => c.ok)).toBe(true);
 		expect(await m.src.get(MV)).not.toBeNull();
 		expect(await m.dst.get(MV)).toBeNull();
+		// sizes are counted as everywhere in the app (1 GB is 10^9 bytes): the dialog shows them next to its own
+		const detail = await m.rig.machines.get(MV);
+		const said = (id: string) => out.checks.find((c) => c.id === id)?.text;
+		expect(said("space")).toContain("the disks are 67 MB in size");
+		expect(said("memory")).toContain(
+			`this one may use up to ${Number(((detail.maxMemoryMiB * 2 ** 20) / 1e9).toFixed(1))} GB`,
+		);
 
 		const { jobId } = await t.caller.machines.move({
 			name: MV,
