@@ -100,6 +100,28 @@ export interface ApplyEnv extends StepSink {
 	running?: { record(commit: string | null): void; swapped(): void };
 	/** Tests only: a point where the job is "killed" (it throws there; the files stay as they are). */
 	kill?: KillPoint;
+	/** This is the unit of another box: only the deploy of an inline stack, and nothing that runs outside its containers. */
+	boxed?: boolean;
+}
+
+/** What a box's apply never does, whatever its input says (the shared schema refuses it too; this does not rely on it). */
+function assertBoxed(input: StackApplyInput): void {
+	const local = Object.values(input.frozen.services).some((service) => {
+		const image = (service as { image?: unknown } | null)?.image;
+		return typeof image === "string" && isLocalImageRef(image);
+	});
+	if (
+		input.action !== "deploy" ||
+		input.sourceKind !== "inline" ||
+		input.commit !== null ||
+		input.hooks.pre !== "" ||
+		input.hooks.post !== "" ||
+		Object.keys(input.proxyIps).length > 0 ||
+		input.remove !== null ||
+		input.service !== null ||
+		local
+	)
+		throw new Error("This box does not do that");
 }
 
 /** The line of Compose's output that says why `up` failed (an unhealthy container first), or null. */
@@ -198,6 +220,7 @@ export async function applyStack(
 	input: StackApplyInput,
 	env: ApplyEnv,
 ): Promise<StackApplyResult> {
+	if (env.boxed) assertBoxed(input);
 	const redactor = redactorOf(input);
 	const log = (line: string) => env.log(redactor.apply(line));
 	if (input.action === "deploy") return applyDeploy(input, env, redactor, log);
