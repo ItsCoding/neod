@@ -2221,7 +2221,22 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			routes: () => gateway.routes(),
 			names: () => gateway.names(),
 			isLive: (id) => deps.auth.isActive(id),
+			db: deps.db,
+			loginEnabled: () => config.features.includes("app-login"),
 		});
+		const kept = serviceGrants;
+		const sweeper = setInterval(() => {
+			try {
+				kept.sweep();
+			} catch (error) {
+				app.log.warn(
+					{ name: error instanceof Error ? error.name : "unknown" },
+					"sweeping app grants failed",
+				);
+			}
+		}, 10 * 60_000);
+		sweeper.unref();
+		app.addHook("onClose", async () => clearInterval(sweeper));
 		desktop = new DesktopServices({
 			gateway,
 			grants: serviceGrants,
