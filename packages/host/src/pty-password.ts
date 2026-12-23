@@ -18,6 +18,8 @@ export interface PasswordRun {
 	sawPrompt: boolean;
 	/** The program asked again after the answer: the password was wrong. It was not sent twice. */
 	rejected: boolean;
+	/** Whether the program printed `marker`. Asked here because a password that is part of a marker is cut out of `text`. */
+	said(marker: string): boolean;
 }
 
 export function runWithPassword(options: {
@@ -67,6 +69,7 @@ export function runWithPassword(options: {
 		const text = (
 			options.password === "" ? output : output.split(options.password).join("")
 		).replaceAll("\r", "");
-		return { code, text, sawPrompt, rejected };
+		const said = (marker: string) => output.includes(marker);
+		return { code, text, sawPrompt, rejected, said };
 	});
 }

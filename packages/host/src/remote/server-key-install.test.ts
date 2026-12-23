@@ -192,7 +192,7 @@ describe("installServerKey", () => {
 		]);
 		await expect(run).rejects.toMatchObject({
 			code: "INVALID",
-			message: "Wrong user or password",
+			message: "Wrong user or password.",
 		});
 		expect(spawned[0]?.typed).toEqual([`${PASSWORD}\n`]);
 		expect(spawned[0]?.killed).toBe(true);
@@ -206,7 +206,7 @@ describe("installServerKey", () => {
 		);
 		await expect(run).rejects.toMatchObject({
 			code: "INVALID",
-			message: "web-02 does not accept password logins",
+			message: "web-02 does not accept passwords for user. Sign in with a key.",
 		});
 		expect(spawned[0]?.typed).toEqual([]);
 	});
@@ -249,8 +249,40 @@ describe("installServerKey", () => {
 			255,
 		);
 		await expect(run).rejects.toMatchObject({
-			message: "Wrong user or password",
+			message: "Wrong user or password.",
 		});
+	});
+
+	test("a password of up to 1023 bytes without a line break is taken, a longer one is told so", async () => {
+		// ssh reads 1023 bytes of an answer and cuts the rest: a longer password would read as a wrong one
+		const longest = `${"\u00fc".repeat(511)}a`;
+		const taken = install(["password: ", "neod-key:ok\r\n"], {
+			password: longest,
+		});
+		await taken.run;
+		expect(taken.spawned[0]?.typed).toEqual([`${longest}\n`]);
+		for (const password of [
+			"\u00fc".repeat(512),
+			"x".repeat(1024),
+			"a\nb",
+			"a\rb",
+		]) {
+			const { run, spawned } = install(["password: "], { password });
+			await expect(run).rejects.toMatchObject({
+				code: "INVALID",
+				message: "A password can have up to 1023 bytes and no line break.",
+			});
+			expect(spawned).toHaveLength(0);
+		}
+	});
+
+	test("a password that is part of neod's own marker does not hide the answer", async () => {
+		await expect(
+			install(["password: ", "neod-key:ok\r\n"], { password: "neod" }).run,
+		).resolves.toBeUndefined();
+		await expect(
+			install(["password: ", "neod-key:link\r\n"], { password: "key" }).run,
+		).rejects.toMatchObject({ code: "CONFLICT" });
 	});
 
 	test("a changed host key is refused before any password is typed", async () => {

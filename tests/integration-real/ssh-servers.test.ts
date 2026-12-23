@@ -190,7 +190,7 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 			}),
 		).rejects.toMatchObject({
 			code: "INVALID",
-			message: "Wrong user or password",
+			message: "Wrong user or password.",
 		});
 		expect(
 			runSecond(["cat", `/home/${ACCOUNT}/.ssh/authorized_keys`]).status,

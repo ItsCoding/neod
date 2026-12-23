@@ -38,6 +38,9 @@ const KEY_COMMENT = /^neod-[A-Za-z0-9_-]{1,64}$/;
 const KEY_LINE_CHARS = /^[A-Za-z0-9+/=@._ -]+$/;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const SFTP_TIMEOUT_MS = 10_000;
+/** ssh reads this much of an answer and cuts the rest, so a longer password would read as a wrong one. */
+const PASSWORD_MAX_BYTES = 1023;
+const WRONG_PASSWORD = "Wrong user or password.";
 
 /** The options of neod's line in `authorized_keys`, exactly these. */
 export const SERVER_KEY_OPTIONS = "restrict,pty";
@@ -144,7 +147,15 @@ export async function installServerKey(
 	});
 	const hostKey = checkHostKey(target.hostKey);
 	const jump = target.jump ? checkServerHop(target.jump) : undefined;
-	if (password === "" || password.length > 1024 || /\p{Cc}/u.test(password))
+	if (
+		Buffer.byteLength(password) > PASSWORD_MAX_BYTES ||
+		/[\r\n]/.test(password)
+	)
+		throw new NeoError(
+			"INVALID",
+			"A password can have up to 1023 bytes and no line break.",
+		);
+	if (password === "" || /\p{Cc}/u.test(password))
 		throw new NeoError("INVALID", "Not a valid password");
 	const key = checkedKey(options.publicKeyLine, options.comment);
 	const name = options.name ?? place.address;
@@ -180,13 +191,13 @@ export async function installServerKey(
 			timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
 		});
 		const { code, text, sawPrompt, rejected } = run;
-		if (code === 0 && text.includes("neod-key:ok")) return;
-		if (code === 0 && text.includes("neod-key:link"))
+		if (code === 0 && run.said("neod-key:ok")) return;
+		if (code === 0 && run.said("neod-key:link"))
 			throw new NeoError(
 				"CONFLICT",
 				`${linkedFile(place.user, name)} Add neod's key to that file yourself (Servers › ${name} › Sign-in).`,
 			);
-		if (rejected) throw new NeoError("INVALID", "Wrong user or password");
+		if (rejected) throw new NeoError("INVALID", WRONG_PASSWORD);
 		const failure = classifyServerFailure(text, {
 			dest: place,
 			jump,
@@ -211,8 +222,8 @@ export async function installServerKey(
 			throw new NeoError(
 				"INVALID",
 				sawPrompt
-					? "Wrong user or password"
-					: `${name} does not accept password logins`,
+					? WRONG_PASSWORD
+					: `${name} does not accept passwords for ${place.user}. Sign in with a key.`,
 			);
 		if (failure.kind === "unreachable") throw serverFailureText(failure, words);
 		throw new NeoError("INTERNAL", "The key could not be installed");
