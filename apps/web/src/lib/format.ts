@@ -104,6 +104,48 @@ export function formatWeekdayTime(moment: Moment, timeZone?: string): string {
 	return `${formatter(undefined, { weekday: "short", timeZone }).format(at(moment))} ${formatTime(moment, timeZone)}`;
 }
 
+/** "Sun 25 Oct": a day of the last weeks, with its weekday. */
+export function formatWeekdayDate(moment: Moment, timeZone?: string): string {
+	if (invalid(moment)) return DASH;
+	return `${formatter(undefined, { weekday: "short", timeZone }).format(at(moment))} ${formatShortDate(moment, timeZone)}`;
+}
+
+/**
+ * What an instant is on the clock of a zone, as numbers to reckon with (bar boundaries, axis labels). Without a time zone,
+ * the browser's.
+ */
+export function zoneParts(
+	at: number,
+	timeZone?: string,
+): {
+	/** Day of the month. */
+	day: number;
+	/** Minutes since midnight. */
+	minutes: number;
+	/** How far the zone's clock is ahead of UTC. */
+	offsetMs: number;
+} {
+	const whole = Math.floor(at / 60_000) * 60_000;
+	const part: Record<string, number> = {};
+	// a fixed locale: these are read back as numbers, never shown
+	for (const p of formatter("en-US", {
+		timeZone,
+		hourCycle: "h23",
+		year: "numeric",
+		month: "numeric",
+		day: "numeric",
+		hour: "numeric",
+		minute: "numeric",
+	}).formatToParts(whole))
+		part[p.type] = Number(p.value);
+	const { year = 0, month = 1, day = 1, hour = 0, minute = 0 } = part;
+	return {
+		day,
+		minutes: hour * 60 + minute,
+		offsetMs: Date.UTC(year, month - 1, day, hour, minute) - whole,
+	};
+}
+
 /** "Sun 25 Oct 18:42": the menu bar clock. `locale` is for tests; the app uses the browser's. */
 export function formatDayClock(moment: Moment, locale?: string): string {
 	if (invalid(moment)) return DASH;

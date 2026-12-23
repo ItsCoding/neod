@@ -13,6 +13,7 @@ import { useSharedSubscription } from "@/lib/shared-subscription";
 import { trpcClient } from "@/lib/trpc";
 
 export const sessionsKey = ["terminal", "sessions"] as const;
+export const targetsKey = ["terminal", "targets"] as const;
 const settingsKey = ["terminal", "settings"] as const;
 
 /** `terminal.sessions.list`, kept current by the `watch` subscription (it yields the full list on every change). */

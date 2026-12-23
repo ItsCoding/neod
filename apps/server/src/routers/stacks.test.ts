@@ -117,6 +117,27 @@ describe("stacks router (3.3)", () => {
 		});
 	});
 
+	test("the audit of a create names the risks the owner ticked for its deploy", async () => {
+		const compose =
+			"services:\n  web:\n    image: busybox:1.36\n    network_mode: host\n";
+		const { jobId } = await caller().stacks.create(
+			inlineInput("ticked", {
+				compose,
+				deploy: true,
+				review: {
+					acknowledge: ["network_mode_host"],
+					riskKeys: ["network_mode_host|web|"],
+				},
+			}),
+		);
+		await h.jobs.ended(jobId ?? "");
+		expect(
+			h.db.$client
+				.prepare("select target from audit where action = 'stack.create'")
+				.all(),
+		).toEqual([{ target: "ticked acknowledged network_mode_host" }]);
+	});
+
 	test("create, list, get, compose and revisions round trip, and create is audited", async () => {
 		const c = caller();
 		const made = await c.stacks.create(inlineInput("web-app"));
@@ -567,6 +588,24 @@ describe("stacks.git (3.4)", () => {
 		expect(key.draftId).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
 		expect(JSON.stringify(key)).not.toContain("PRIVATE");
 		expect(audits().map((a) => a.action)).toContain("stack.git.deploy-key");
+	});
+
+	test("dropDraftKey deletes the draft and its private key, needs CSRF, and is audited", async () => {
+		const c = caller(withGit());
+		const key = await c.stacks.git.deployKey({ draftId: "dropped-aaaaaaaaaa" });
+		csrfOk = false;
+		await expect(
+			c.stacks.git.dropDraftKey({ draftId: key.draftId }),
+		).rejects.toMatchObject({ code: "FORBIDDEN" });
+		csrfOk = true;
+		expect(h.secrets.list("draft/")).toHaveLength(2);
+		await c.stacks.git.dropDraftKey({ draftId: key.draftId });
+		expect(h.secrets.list("draft/")).toEqual([]);
+		// a second time (the wizard closes after the stack took the key) does nothing
+		await c.stacks.git.dropDraftKey({ draftId: key.draftId });
+		expect(audits().map((a) => a.action)).toContain(
+			"stack.git.deploy-key.drop",
+		);
 	});
 
 	test("testAccess passes the draft key to the source, asks for the host key confirmation flag through, and is audited", async () => {

@@ -8,6 +8,7 @@ import {
 	type HistoryNas,
 	type HistoryShare,
 	type HistoryUser,
+	type HistoryUserNas,
 	type HolderCertainty,
 	NeoError,
 	PROC_USE_FILES_MAX,
@@ -181,6 +182,8 @@ const appOf = (r: Who): HistoryApp => ({
 /** What a program held on one share over the span. */
 interface Held {
 	certainty: HolderCertainty;
+	/** Minutes in which it had that certainty. */
+	certainMinutes: number;
 	minutesOpen: number;
 	/** Bytes of the share in the minutes this program was likely, and its own bytes in them. */
 	likelyShareBytes: number;
@@ -344,6 +347,7 @@ const STEPS: ((db: Db, from: number, to: number, sums: Sums) => void)[] = [
 				if (!held) {
 					held = {
 						certainty: entry.certainty,
+						certainMinutes: 0,
 						minutesOpen: 0,
 						likelyShareBytes: 0,
 						likelyOwnBytes: 0,
@@ -353,8 +357,11 @@ const STEPS: ((db: Db, from: number, to: number, sums: Sums) => void)[] = [
 					program.nas.set(entry.share, held);
 				}
 				held.minutesOpen += 1;
-				if (RANK[entry.certainty] > RANK[held.certainty])
+				if (RANK[entry.certainty] > RANK[held.certainty]) {
 					held.certainty = entry.certainty;
+					held.certainMinutes = 0;
+				}
+				if (entry.certainty === held.certainty) held.certainMinutes += 1;
 				if (entry.certainty === "likely") {
 					held.likelyShareBytes +=
 						bytesOf.get(`${row.minute} ${entry.share}`) ?? 0;
@@ -413,7 +420,7 @@ function forgetWeakest(held: Held) {
 }
 
 /** Shares by certainty; of each the files that stood first in a minute, then those seen most often. */
-function nasOf(program: Program | undefined): HistoryNas[] {
+function nasOf(program: Program | undefined): HistoryUserNas[] {
 	return [...(program?.nas ?? [])]
 		.sort(
 			([a, x], [b, y]) =>
@@ -425,6 +432,7 @@ function nasOf(program: Program | undefined): HistoryNas[] {
 			return {
 				share,
 				certainty: held.certainty,
+				minutes: held.certainMinutes,
 				files,
 				more: Math.max(held.files.size, held.seen) - files.length,
 			};

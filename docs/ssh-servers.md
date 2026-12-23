@@ -20,6 +20,8 @@ server.
 - Adding, trusting a host key and everything about a password ask for your password (and code). Setting up neod's key while
   adding asks twice: once to save the server, once to put the key on it.
 
+What a session is called, and the menus on tabs, sidebar and lists, are in `terminal.md`.
+
 ## Host keys
 
 Adding a server first asks it for its host key, without sending anything secret. You compare the fingerprint with the server's own

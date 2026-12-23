@@ -138,6 +138,8 @@ if (mode === "one") {
 	await terminal.ensure({ id, target: "host", cwd: "/", command: "sleep 1" });
 	const listed = (await terminal.list()).filter((s) => s.id === id);
 	result.listed = listed.map((s) => ({ cwd: s.cwd, name: s.name, id: s.id }));
+	// the home folder is in no repository: the look went through and says so
+	result.homeRepo = listed[0]?.repo;
 	const first = await terminal.attach(id, {
 		mode: "control",
 		cols: 100,
@@ -203,6 +205,8 @@ if (mode === "one") {
 	});
 	const hostile = (await terminal.list()).find((s) => s.id === hostileId);
 	result.hostileCwd = hostile?.cwd === hostileCwd;
+	// the test made this folder a repository: found under the same hostile name
+	result.hostileRepo = hostile?.repo;
 	const hostileOut = await until(async () => {
 		const text = await terminal.capture(hostileId, 50);
 		return text.includes("a b|it's") && text;

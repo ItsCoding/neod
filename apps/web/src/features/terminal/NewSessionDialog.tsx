@@ -13,13 +13,14 @@ import { isTransportRefused } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { nameError } from "./names";
 import { PLACES } from "./places";
+import { targetsKey } from "./queries";
 import { SetUpAccessList } from "./SetUpAccessList";
 import { useServers, useServersFeature } from "./servers/queries";
 import { serverState } from "./servers/server-state";
 import { addressOf } from "./servers/words";
 import "@/components/box-chip.css";
 
-export const targetsKey = ["terminal", "targets"] as const;
+export { targetsKey };
 
 /** The target list is grouped by the kind of place; a search field shows from this many targets on. */
 const SEARCH_FROM = 6;
@@ -109,14 +110,17 @@ export function NewSessionDialog({
 		event.preventDefault();
 		const trimmedName = name.trim();
 		const nameProblem = trimmedName === "" ? undefined : nameError(trimmedName);
+		// a shell in a container and a session on a saved server are named after where they run
+		const typed = blankToUndefined(name);
+		const filled =
+			inContainer || picking?.kind === "server"
+				? picking?.label.slice(0, 60)
+				: undefined;
 		const parsed = CreateSessionInput.safeParse({
 			target,
-			// a shell in a container and a session on a saved server are named after where they run
-			name:
-				blankToUndefined(name) ??
-				(inContainer || picking?.kind === "server"
-					? picking?.label.slice(0, 60)
-					: undefined),
+			name: typed ?? filled,
+			// a typed name stays; the one filled in here gives way to what runs there
+			...(typed ? { named: true } : filled ? { named: false } : {}),
 			cwd: inContainer ? undefined : blankToUndefined(cwd),
 			command: inContainer ? undefined : blankToUndefined(command),
 		});

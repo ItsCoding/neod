@@ -9,7 +9,7 @@ import { Empty, Skeleton } from "@/components/ui/empty";
 import { SectionHead } from "@/components/ui/page-header";
 import { RetryButton } from "@/components/ui/retry-button";
 import { type Column, ResponsiveTable, Tile } from "@/components/ui/table";
-import { JobLog } from "@/features/docker/JobLog";
+import { JobLog, waitsForApproval } from "@/features/docker/JobLog";
 import { trpcClient } from "@/lib/trpc";
 import { errorText, timeAgo } from "../format";
 import { jobKindLabel } from "./job-kinds";
@@ -62,11 +62,17 @@ export function JobsHistory() {
 		);
 
 	const rows = [...jobs.data].sort((a, b) => b.createdAt - a.createdAt);
-	const badge = (job: JobView) => (
-		<Badge kind={STATE_TONE[job.state]} dot>
-			{STATE_LABEL[job.state]}
-		</Badge>
-	);
+	// a deploy that stopped for the owner ends its job well, and nothing was deployed
+	const badge = (job: JobView) =>
+		waitsForApproval(job) ? (
+			<Badge kind="warn" dot>
+				Waiting for approval
+			</Badge>
+		) : (
+			<Badge kind={STATE_TONE[job.state]} dot>
+				{STATE_LABEL[job.state]}
+			</Badge>
+		);
 	const columns: Column<JobView>[] = [
 		{
 			key: "kind",

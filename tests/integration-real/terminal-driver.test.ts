@@ -1,7 +1,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	container,
@@ -115,7 +115,7 @@ describe.skipIf(skipRealHost)("real terminal driver on the dev target", () => {
 		expect(r.status, r.err).toBe(0);
 
 		// A session from outside neo, and a directory with hostile characters in its name.
-		run(["mkdir", "-p", HOSTILE_CWD], "user");
+		run(["mkdir", "-p", `${HOSTILE_CWD}/.git`], "user");
 		tmux("kill-server");
 		const foreign = tmux(
 			"-f",
@@ -176,6 +176,7 @@ describe.skipIf(skipRealHost)("real terminal driver on the dev target", () => {
 	it("creates a session, shows what was typed, and keeps it across detach and reattach", () => {
 		const r = first.result;
 		expect(r.listed).toEqual([{ id, name: `neo-${id}`, cwd: "/home/user" }]);
+		expect(r.homeRepo).toBeNull();
 		expect(r.sawFirst).toBe(true);
 		expect(r.detachedClients).toBeTruthy();
 		expect(r.survivedDetach).toBe(true);
@@ -209,6 +210,7 @@ describe.skipIf(skipRealHost)("real terminal driver on the dev target", () => {
 	it("hostile values reach the host as written and run nothing", () => {
 		const r = first.result;
 		expect(r.hostileCwd).toBe(true);
+		expect(r.hostileRepo).toBe(basename(HOSTILE_CWD));
 		expect(r.hostileCommand).toBe(true);
 		expect(r.hostileGone).toBe(true);
 		expect(run(["test", "-e", "/var/tmp/neo-pwned"]).status).not.toBe(0);

@@ -110,6 +110,12 @@ export const TerminalSession = z.object({
 	createdAt: EpochMs,
 	lastActivityAt: EpochMs,
 	paneCommand: z.string().nullable(),
+	/** True: the owner named it. False: neod did. Absent: from before this was stored, so the name says which. */
+	named: z.boolean().optional(),
+	/** The Git repository around `cwd`, by its folder's name, when the listing found one. */
+	repo: z.string().optional(),
+	/** Which of its target's sessions this is: given once, when neod first has the session, and kept. It tells alike titles apart. */
+	number: z.number().int().positive().optional(),
 	scrollbackLines: z.number().int().positive(),
 	state: z.enum(["running", "ended"]),
 	controller: Attachment.nullable(),
@@ -294,6 +300,8 @@ export type TerminalTarget = z.infer<typeof TerminalTarget>;
 
 export const CreateSessionInput = z.object({
 	name: DisplayName.optional(),
+	/** The owner typed `name`; without it a name that looks automatic is taken for one. */
+	named: z.boolean().optional(),
 	target: ResourceName,
 	cwd: AbsolutePath.optional(),
 	command: SessionCommand.optional(),

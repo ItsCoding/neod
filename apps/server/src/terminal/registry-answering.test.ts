@@ -33,6 +33,7 @@ function rig(target: string, options: { blocked?: boolean } = {}) {
 			createdAt: 1,
 			lastActivityAt: 1,
 			scrollbackLines: 100,
+			number: 1,
 		})
 		.run();
 	let now = 1_000_000;

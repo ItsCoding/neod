@@ -42,6 +42,8 @@ export const StackDeployParams = z.object({
 	acknowledge: z.array(RiskCode).max(20),
 	/** Trigger `approval`: the token of the waiting approval the owner looked at (commit, compose text, flags). */
 	approvalToken: z.string().max(100).optional(),
+	/** Trigger `create` with the wizard's ticks: the flags that were shown with them (`CreateStackInput.review`). */
+	reviewed: z.array(z.string()).max(500).optional(),
 	/** Judge the flags like a webhook deploy (anything new waits for the owner), whatever the trigger. */
 	gateDetails: z.boolean().optional(),
 	/** `down` first: the LAN access or a subnet changed, and Compose does not change a network in place. */
@@ -259,6 +261,8 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 					return {
 						rev: p.rev,
 						result: "needs-approval",
+						// the steps after Validate never ran: the job service must not mark them done
+						stoppedEarly: true,
 						risks: planned.risks,
 						riskKeys: planned.riskKeys,
 						note: planned.note,
