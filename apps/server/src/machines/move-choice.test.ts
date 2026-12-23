@@ -182,8 +182,9 @@ describe("keep the one on box 2, and a step fails", () => {
 		await bothWhileUndoing();
 		const retire = m.src.retire.bind(m.src);
 		m.src.retire = async (name) => {
-			await retire(name);
+			const retired = await retire(name);
 			m.dstHelper.down.value = true;
+			return retired;
 		};
 		await expect(settle(keep("dst"))).rejects.toThrow();
 		expect((await home()).text).toMatch(/A box is away/);
