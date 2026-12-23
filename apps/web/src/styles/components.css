@@ -524,7 +524,7 @@ textarea.control { height: auto; min-height: 88px; padding: 8px 10px; resize: ve
   .menu-scrim { background: var(--scrim); }
   .toasts { left: 12px; right: 12px; bottom: calc(70px + var(--safe-b)); align-items: stretch; max-width: none; } .toast { max-width: none; min-width: 0; }
   /* an open sheet has its buttons at the bottom: toasts come from the top then, below the header of a full-height sheet */
-  body:has(.dlg-scrim, .menu-scrim) .toasts { top: calc(8px + env(safe-area-inset-top, 0px)); bottom: auto; }
+  body:has(.dlg-scrim, .menu-scrim, .nx-sheet-scrim) .toasts { top: calc(8px + env(safe-area-inset-top, 0px)); bottom: auto; }
   body:has(.dlg[data-phone='full'], .pal) .toasts { top: calc(64px + env(safe-area-inset-top, 0px)); }
   .actionbar { margin: 20px -16px 0; bottom: calc(58px + var(--safe-b)); }
   .only-desktop-inline { display: none !important; }
