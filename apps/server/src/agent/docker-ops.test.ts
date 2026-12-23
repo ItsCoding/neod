@@ -294,6 +294,7 @@ describe("while an app deploy runs on this box", () => {
 			if (name !== "jellyfin") return work();
 			return Promise.reject(new NeoError("CONFLICT", APP_BUSY_TEXT));
 		},
+		start: (_name, work) => work(),
 		images: () => Promise.reject(new NeoError("CONFLICT", IMAGES_BUSY_TEXT)),
 	};
 	const ofJellyfin = async (docker: MockDocker) => {

@@ -33,7 +33,7 @@ import { redact } from "../jobs/redact.js";
 import { writeFileAtomic } from "../stacks/compose-file.js";
 import type { StackRoots } from "../stacks/layout.js";
 import type { AgentHandlers } from "./session.js";
-import type { StackLocks } from "./stack-locks.js";
+import { APP_BUSY_TEXT, type StackLocks } from "./stack-locks.js";
 
 // The `stack.*` and `job.*` operations of the agent. An apply is a `neo-job-<id>` unit of this box, started once per job id;
 // box 1 follows it by id, over any number of connections. The job's folder is the claim of that id: whoever makes it (the start,
@@ -78,11 +78,6 @@ const CANCELLED = "cancelled";
 /** A piece of a log that still fits a line when every character is escaped. */
 const LOG_PIECE = 128 * 1024;
 
-const busyApp = () =>
-	new NeoError(
-		"CONFLICT",
-		"A deploy of this app is running; try again when it is done",
-	);
 
 export function createStackHandlers(
 	deps: StackOpsDeps | undefined,
@@ -260,12 +255,13 @@ export function createStackHandlers(
 		};
 		if (existsSync(dirOf(id))) return again();
 		await sweep();
-		return await the().locks.app(name, async () => {
+		// not the app lock: a container action that takes long holds the unit up, not the start
+		return await the().locks.start(name, async () => {
 			for (const other of jobIds()) {
 				const params = paramsOf(other);
 				if (other === id || !params) continue;
 				if (params.name !== name && params.stackId !== stackId) continue;
-				if ((await statusOf(other)).state === "running") throw busyApp();
+				if ((await statusOf(other)).state === "running") throw new NeoError("CONFLICT", APP_BUSY_TEXT);
 			}
 			const owner = ownerOfName(the().roots.state, name);
 			if (owner !== null && owner !== stackId)

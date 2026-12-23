@@ -10,7 +10,7 @@ import {
 import { execute } from "../jobs/entry.js";
 import { appendLog, writeStatus } from "../jobs/files.js";
 import { createStackApplyJob } from "../jobs/kinds/stack-apply.js";
-import { memoryStackLocks } from "./stack-locks.js";
+import { memoryStackLocks, type StackLocks } from "./stack-locks.js";
 import type { BoxUnits, StackOpsDeps } from "./stack-ops.js";
 
 // The stacks of a second box for tests: the real `stack.*` handlers and the real apply job, its units run in this process
@@ -102,10 +102,20 @@ export function testStacks(
 		},
 	};
 
+	// one object for everybody, as the lock files of a box are; what a dead unit held is free with it
+	// a short wait: what is busy in a test stays so
+	const newLocks = () => memoryStackLocks({ waitMs: 500 });
+	let lockSet = newLocks();
+	const locks: StackLocks = {
+		app: (...args) => lockSet.app(...args),
+		start: (...args) => lockSet.start(...args),
+		images: (...args) => lockSet.images(...args),
+	};
+
 	const deps = {
 		roots,
 		jobsRoot,
-		locks: memoryStackLocks(),
+		locks,
 		entry: ["node", "entry.js"],
 		docker,
 		arch: process.arch,
@@ -178,11 +188,11 @@ export function testStacks(
 		// a held step is never released, so nothing of the unit runs on; its locks go with its process
 		kill(id) {
 			running.delete(id);
-			deps.locks = memoryStackLocks();
+			lockSet = newLocks();
 		},
 		powerLoss() {
 			running.clear();
-			deps.locks = memoryStackLocks();
+			lockSet = newLocks();
 		},
 		async ended(id) {
 			await running.get(id)?.done;

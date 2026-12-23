@@ -266,7 +266,9 @@ export function createDockerHandlers(
 			const c = await exact(id);
 			const act = () => driver().containerAction(id, action);
 			// an apply of the app runs `compose` on these containers: nothing else touches them meanwhile
-			await (c.project === null ? act() : locks.app(c.project, act));
+			await (c.project === null
+				? act()
+				: locks.app(c.project, act, undefined, "shared"));
 			return null;
 		},
 		"docker.image.remove": async ({ id }) => {
@@ -301,7 +303,9 @@ export function createDockerHandlers(
 					);
 				await driver().removeVolume(name);
 			};
-			await (project === null ? remove() : locks.app(project, remove));
+			await (project === null
+				? remove()
+				: locks.app(project, remove, undefined, "shared"));
 			return null;
 		},
 		"docker.exec": async ({ id, argv, workdir, timeoutMs, maxBytes }) => {

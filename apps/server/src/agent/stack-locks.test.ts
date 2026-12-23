@@ -4,7 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import {
+	APP_BUSY_TEXT,
+	APP_IN_USE_TEXT,
 	flockStackLocks,
+	IMAGES_BUSY_TEXT,
+	IMAGES_REMOVING_TEXT,
 	memoryStackLocks,
 	type StackLocks,
 } from "./stack-locks.js";
@@ -66,7 +70,7 @@ describe.each(kinds)("stack locks %s", (_name, make) => {
 		const release = await held((work) => first.app("web", work));
 		await expect(second.app("web", nothing, 100)).rejects.toMatchObject({
 			code: "CONFLICT",
-			message: "A deploy of this app is running; try again when it is done",
+			message: APP_IN_USE_TEXT,
 		});
 		await expect(second.app("blog", nothing, 100)).resolves.toBe("ran");
 		await release();
@@ -109,6 +113,55 @@ describe.each(kinds)("stack locks %s", (_name, make) => {
 			code: "CONFLICT",
 		});
 		await alone();
+	});
+
+	test("actions of one app run together; an apply and they keep each other out", async () => {
+		const [first, second] = make();
+		const share = (work: () => Promise<void>) =>
+			first.app("web", work, 100, "shared");
+		const one = await held(share);
+		await expect(second.app("web", nothing, 100, "shared")).resolves.toBe(
+			"ran",
+		);
+		await expect(second.app("web", nothing, 100)).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: APP_IN_USE_TEXT,
+		});
+		await one();
+		const apply = await held((work) => first.app("web", work));
+		await expect(
+			second.app("web", nothing, 100, "shared"),
+		).rejects.toMatchObject({ message: APP_BUSY_TEXT });
+		await apply();
+	});
+
+	test("starts of one app take turns, whatever its containers are doing", async () => {
+		const [first, second] = make();
+		const action = await held((work) =>
+			first.app("web", work, 100, "shared"),
+		);
+		const start = await held((work) => first.start("web", work));
+		await expect(second.start("web", nothing, 100)).rejects.toMatchObject({
+			message: APP_BUSY_TEXT,
+		});
+		await start();
+		await expect(second.start("web", nothing, 100)).resolves.toBe("ran");
+		await action();
+	});
+
+	test("what is busy with the images is named", async () => {
+		const [first, second] = make();
+		const removal = await held((work) => first.images("exclusive", work));
+		for (const mode of ["shared", "exclusive"] as const)
+			await expect(second.images(mode, nothing, 100)).rejects.toMatchObject({
+				message: IMAGES_REMOVING_TEXT,
+			});
+		await removal();
+		const apply = await held((work) => first.images("shared", work));
+		await expect(
+			second.images("exclusive", nothing, 100),
+		).rejects.toMatchObject({ message: IMAGES_BUSY_TEXT });
+		await apply();
 	});
 
 	test("a name that is no stack name is nobody's to lock", async () => {

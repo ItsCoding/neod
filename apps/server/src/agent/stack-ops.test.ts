@@ -13,6 +13,12 @@ import type { StackApplyWire } from "@neo/shared";
 import { BOX_STACK_LIMITS } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { modelHashOf } from "../stacks/model-hash.js";
+import { waitFor } from "../stacks/test-support.js";
+import {
+	APP_BUSY_TEXT,
+	APP_IN_USE_TEXT,
+	IMAGES_BUSY_TEXT,
+} from "./stack-locks.js";
 import { type TestStacks, testStacks } from "./stacks-rig.js";
 import { startTestBox, type TestBox } from "./test-rig.js";
 
@@ -434,6 +440,129 @@ describe("an apply on a second box", () => {
 			state: "failed",
 		});
 		expect(stacks.ups).toEqual([]);
+	});
+});
+
+describe("while a deploy runs on the box", () => {
+	/** The app is deployed, and its next apply is held where its containers are up and the job has not heard it. */
+	async function deploying() {
+		await run(inputOf("job000000001"));
+		const hold = stacks.holdAt("after-up");
+		await startOf(inputOf("job000000002"));
+		await hold.reached;
+		const [c] = await stacks.docker.containers({ project: "web" });
+		if (!c) throw new Error("no container");
+		return { id: c.id, release: hold.release };
+	}
+	const docker = () => box.remoteDocker;
+	const refused = (message: string) => ({ code: "CONFLICT", message });
+	const IMAGE = `sha256:${"a".repeat(64)}`;
+
+	test.each(["stop", "restart", "start"] as const)(
+		"%s of a container of the app is refused, and works after it",
+		async (action) => {
+			const { id, release } = await deploying();
+			await expect(docker().containerAction(id, action)).rejects.toMatchObject(
+				refused(APP_BUSY_TEXT),
+			);
+			release();
+			await stacks.ended("job000000002");
+			await expect(
+				docker().containerAction(id, action),
+			).resolves.toBeUndefined();
+		},
+	);
+
+	test("no image goes until it is over", async () => {
+		const { release } = await deploying();
+		const before = (await stacks.docker.images()).length;
+		await expect(docker().pruneImages({ all: true })).rejects.toMatchObject(
+			refused(IMAGES_BUSY_TEXT),
+		);
+		await expect(docker().removeImage(IMAGE)).rejects.toMatchObject(
+			refused(IMAGES_BUSY_TEXT),
+		);
+		expect(await stacks.docker.images()).toHaveLength(before);
+		release();
+		await stacks.ended("job000000002");
+		await expect(docker().pruneImages({})).resolves.toMatchObject({
+			removed: expect.any(Array),
+		});
+	});
+
+	test("a unit that was killed keeps nothing away", async () => {
+		const { id } = await deploying();
+		await expect(docker().containerAction(id, "stop")).rejects.toMatchObject(
+			refused(APP_BUSY_TEXT),
+		);
+		stacks.kill("job000000002");
+		await expect(docker().containerAction(id, "stop")).resolves.toBeUndefined();
+		await expect(docker().pruneImages({})).resolves.toBeDefined();
+	});
+
+	/** Holds every container action inside Docker until `release`. */
+	function slowActions() {
+		const act = stacks.docker.containerAction.bind(stacks.docker);
+		let release = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const slow = { inside: 0, release: () => release() };
+		stacks.docker.containerAction = async (id, action) => {
+			slow.inside++;
+			await gate;
+			await act(id, action);
+		};
+		return slow;
+	}
+
+	test("power actions on one app run together, and a deploy starts and waits for them", async () => {
+		await run(inputOf("job000000001"));
+		const [c] = await stacks.docker.containers({ project: "web" });
+		if (!c) throw new Error("no container");
+		const slow = slowActions();
+		const actions = [
+			docker().containerAction(c.id, "stop"),
+			docker().containerAction(c.id, "restart"),
+		];
+		await waitFor(() => slow.inside === 2, "both inside Docker");
+		await expect(startOf(inputOf("job000000002"))).resolves.toEqual({
+			started: true,
+		});
+		slow.release();
+		await Promise.all(actions);
+		await stacks.ended("job000000002");
+		await expect(client().status("job000000002")).resolves.toMatchObject({
+			state: "succeeded",
+		});
+	});
+
+	test("a deploy that cannot get at the app says what is in its way", async () => {
+		await run(inputOf("job000000001"));
+		const [c] = await stacks.docker.containers({ project: "web" });
+		const slow = slowActions();
+		const action = docker().containerAction(c?.id ?? "", "stop");
+		await waitFor(() => slow.inside === 1, "inside Docker");
+		await expect(run(inputOf("job000000002"))).resolves.toMatchObject({
+			state: "failed",
+			message: APP_IN_USE_TEXT,
+		});
+		slow.release();
+		await action;
+	});
+
+	test("of two starts at once, before either unit holds the app, one runs", async () => {
+		const answers = await Promise.allSettled([
+			startOf(inputOf("job000000001")),
+			startOf(inputOf("job000000002")),
+		]);
+		expect(answers.map((a) => a.status).sort()).toEqual([
+			"fulfilled",
+			"rejected",
+		]);
+		await stacks.ended("job000000001");
+		await stacks.ended("job000000002");
+		expect(stacks.ups).toEqual(["web"]);
 	});
 });
 

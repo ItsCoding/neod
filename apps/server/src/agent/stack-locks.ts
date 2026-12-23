@@ -1,9 +1,10 @@
 import { type SpawnStream, spawnStream } from "@neo/host";
 import { NeoError } from "@neo/shared/errors";
 
-// One writer at a time for an app of this box, across every process on it: the agent sessions that start an apply or act on a
-// container or volume of the app, and the unit that carries the apply out. A second lock, shared by the applies, keeps an image
-// from being removed between an apply's pull and its start.
+// An apply holds its app alone, across every process of this box: the unit that carries it out and the agent sessions that act
+// on a container or volume of the app. Those actions share the app, so they run together as they do on box 1. The starts of an
+// apply take turns on a lock of their own. A lock on the images, shared by the applies, keeps an image from being removed
+// between an apply's pull and its start; the removals take turns before it, so that a refusal can say which of the two it is.
 //
 // The real lock is `flock(1)` on a file in `/var/lib/neo/locks`, held by a child process that sits on the holder's pipe (as the
 // volume locks do): the kernel drops it when the child ends, and the child ends when the pipe closes, however the holder ended
@@ -11,13 +12,27 @@ import { NeoError } from "@neo/shared/errors";
 
 export const APP_BUSY_TEXT =
 	"A deploy of this app is running; try again when it is done";
+export const APP_IN_USE_TEXT =
+	"Containers or volumes of this app are still being changed; try again when that is done";
 export const IMAGES_BUSY_TEXT =
 	"A deploy runs on this box; try again when it is done";
+export const IMAGES_REMOVING_TEXT =
+	"Images are being removed on this box; try again when that is done";
 
 export interface StackLocks {
-	/** Runs `work` while this process alone holds the app `name`; CONFLICT when somebody else holds it for `waitMs`. */
-	app<T>(name: string, work: () => Promise<T>, waitMs?: number): Promise<T>;
-	/** `shared`: an apply, any number at once. `exclusive`: what removes images, only while no apply runs. */
+	/**
+	 * Runs `work` while it holds the app `name`; CONFLICT when it is kept out for `waitMs`. `exclusive`: an apply, alone.
+	 * `shared`: an action on a container or volume of the app, any number at once.
+	 */
+	app<T>(
+		name: string,
+		work: () => Promise<T>,
+		waitMs?: number,
+		mode?: "shared" | "exclusive",
+	): Promise<T>;
+	/** One start of an apply of `name` at a time: it looks what runs and hands over to a new unit. */
+	start<T>(name: string, work: () => Promise<T>, waitMs?: number): Promise<T>;
+	/** `shared`: an apply, any number at once. `exclusive`: what removes images, one at a time and only while no apply runs. */
 	images<T>(
 		mode: "shared" | "exclusive",
 		work: () => Promise<T>,
@@ -28,12 +43,16 @@ export interface StackLocks {
 /** For an agent without stacks: nothing to keep apart. */
 export const NO_STACK_LOCKS: StackLocks = {
 	app: (_name, work) => work(),
+	start: (_name, work) => work(),
 	images: (_mode, work) => work(),
 };
 
 const WAIT_MS = 5_000;
 const POLL_MS = 50;
 const IMAGES = "images";
+const REMOVALS = "removals";
+// a stack name; anything else (a container's label of another program) has no app lock to share with an apply
+const STACK_NAME = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 
 /** Takes one lock now: a way to let go of it, or null when somebody else has it. */
 type TryLock = (
@@ -43,7 +62,7 @@ type TryLock = (
 
 const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
-function locksOf(tryLock: TryLock): StackLocks {
+function locksOf(tryLock: TryLock, defaultWaitMs: number): StackLocks {
 	async function hold<T>(
 		file: string,
 		shared: boolean,
@@ -65,18 +84,35 @@ function locksOf(tryLock: TryLock): StackLocks {
 		}
 	}
 	return {
-		app(name, work, waitMs = WAIT_MS) {
-			// a stack name; anything else (a container's label of another program) has no app lock to share with an apply
-			if (!/^[a-z0-9][a-z0-9_-]{0,62}$/.test(name)) return work();
-			return hold(`app-${name}.lock`, false, APP_BUSY_TEXT, work, waitMs);
+		app(name, work, waitMs = defaultWaitMs, mode = "exclusive") {
+			if (!STACK_NAME.test(name)) return work();
+			const shared = mode === "shared";
+			// only an apply keeps an action out; an apply is kept out by the actions
+			const busy = shared ? APP_BUSY_TEXT : APP_IN_USE_TEXT;
+			return hold(`app-${name}.lock`, shared, busy, work, waitMs);
 		},
-		images: (mode, work, waitMs = WAIT_MS) =>
-			hold(IMAGES, mode === "shared", IMAGES_BUSY_TEXT, work, waitMs),
+		start(name, work, waitMs = defaultWaitMs) {
+			if (!STACK_NAME.test(name)) return work();
+			return hold(`start-${name}.lock`, false, APP_BUSY_TEXT, work, waitMs);
+		},
+		images(mode, work, waitMs = defaultWaitMs) {
+			// only a removal holds the images alone
+			if (mode === "shared")
+				return hold(IMAGES, true, IMAGES_REMOVING_TEXT, work, waitMs);
+			// one removal at a time: whoever keeps it off the images after that is an apply
+			return hold(
+				REMOVALS,
+				false,
+				IMAGES_REMOVING_TEXT,
+				() => hold(IMAGES, false, IMAGES_BUSY_TEXT, work, waitMs),
+				waitMs,
+			);
+		},
 	};
 }
 
 /** Locks inside this process only (tests, the box of the dev loop: its agent and its units share one process). */
-export function memoryStackLocks(): StackLocks {
+export function memoryStackLocks(o: { waitMs?: number } = {}): StackLocks {
 	/** -1: held alone; a number above 0: that many sharing. */
 	const held = new Map<string, number>();
 	return locksOf(async (file, shared) => {
@@ -88,7 +124,7 @@ export function memoryStackLocks(): StackLocks {
 			if (left > 0) held.set(file, left);
 			else held.delete(file);
 		};
-	});
+	}, o.waitMs ?? WAIT_MS);
 }
 
 /** Exit status of flock when the lock is somebody else's (`-E`). */
@@ -142,6 +178,7 @@ export function flockStackLocks(
 				child.stdin?.on("error", () => {});
 				child.stdin?.write("1");
 			}),
+		WAIT_MS,
 	);
 }
 
