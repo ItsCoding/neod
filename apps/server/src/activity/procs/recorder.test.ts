@@ -650,6 +650,35 @@ describe("the NAS", () => {
 		]);
 	});
 
+	it("still has the 35 s before a minute whose first look was late", () => {
+		const h = harness();
+		h.add({ pid: 70, name: "cp" });
+		h.step(-64_000);
+		h.look();
+		// 49 s before the minute: written to the file
+		h.look({
+			bytes: { 70: { write: 5 * MIB } },
+			holders: [
+				{
+					pid: 70,
+					files: [{ path: "/copy", access: "write", moved: 5 * MIB }],
+				},
+			],
+		});
+		for (let i = 0; i < 3; i += 1) h.look();
+		// 24 s after the look before: the minute's looks reach back to 19 s before it
+		h.look({ ms: 24_000 });
+		h.look({
+			shares: { photos: { writeBytes: 5 * MIB, dataOps: 10 } },
+			holders: [],
+		});
+		for (let i = 0; i < 4; i += 1) h.look();
+		h.look();
+		expect(h.shareRows()).toMatchObject([
+			{ share: "photos", named: "likely" },
+		]);
+	});
+
 	it("after a look that failed nobody is likely", () => {
 		const h = harness();
 		immich(h);

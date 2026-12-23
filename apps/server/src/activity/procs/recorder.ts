@@ -111,7 +111,8 @@ const rowKey = (who: Identity) =>
 
 export class ProcessRecorder {
 	readonly #deps: RecorderDeps;
-	readonly #windows = new RollingWindows(MINUTE_MS);
+	// `since` says where a minute begins; the width only says what is kept, and a late first look reaches further back
+	readonly #windows = new RollingWindows(MINUTE_MS + MAX_LOOK_MS);
 	readonly #seen = new Map<string, Seen>();
 	#minute: Minute | null = null;
 	/** The shares of the last look at the files: what a path is in its share is worked out from these. */
