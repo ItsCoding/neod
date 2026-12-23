@@ -449,6 +449,19 @@ function noteLost(env: MoveEnv, uuid: string, kinds: FirmwareKind[]): void {
 	env.originals.setFacts(uuid, { lost: [...new Set([...lost, ...kinds])] });
 }
 
+/** Whether staged files of the move wait on the target (false when the box cannot say). */
+export async function stagedFilesStay(
+	env: MoveEnv,
+	row: Pick<OriginalRow, "name" | "uuid">,
+): Promise<boolean> {
+	try {
+		const staged = stagedOn((await readTarget(env, row)).skipped, row.uuid);
+		return staged.tpm || staged.nvram;
+	} catch {
+		return false;
+	}
+}
+
 /**
  * Whether a disk of the copy was written since it was read back: the copy has run then, also when it is off again and no file beside its
  * firmware shows it (a BIOS machine, a commit that was settled).

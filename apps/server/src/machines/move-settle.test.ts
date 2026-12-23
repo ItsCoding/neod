@@ -133,7 +133,11 @@ describe("the three stuck states of the review, and what settling does about the
 		expect(willOf(seen)).toMatch(/Settling forgets the move/);
 		expect(willOf(seen)).toMatch(/restore from a backup/);
 		const done = await settle(deps);
-		expect(done.message).toBe(willOf(seen));
+		// what was staged stays on box 2, and the answer says so
+		expect(done.message).toBe(
+			`${willOf(seen)} Copies of the UEFI or TPM files of mv-1 stay on box 2 and may be the only ones: the next restore or move of mv-1 to that box removes them, and so does deleting it there.`,
+		);
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
 		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
 		// the name is free and the disks are free (a new machine may use them); nothing was deleted
 		expect(m.rig.machines.isReserved(MV)).toBe(false);

@@ -8,6 +8,8 @@ import {
 	restartedRecovery,
 	TPM,
 } from "./move-rig.js";
+import { planStuckMove, settleStuckMove } from "./move-start.js";
+import { OriginalStore } from "./originals.js";
 
 // The UEFI and TPM files of a machine are never deleted when they are the last copy (follow-up of PR #29). The first box keeps the
 // original's files and the move only ever copies them. When that box has lost them, what is on the target (staged or in place) is all
@@ -193,6 +195,66 @@ describe("taking a move back", () => {
 		expect(await m.dst.get(MV)).not.toBeNull();
 		expect(await names(m.dst)).toContain(DISK);
 		expect(await m.src.get(MV)).toBeNull();
+		expect(rowOf().state).toBe("kept");
+	});
+});
+
+/** A panel that was restarted: it holds none of the claims of the job that "died". */
+const restarted = (): typeof m.startDeps => ({
+	...m.startDeps,
+	jobOn: () => null,
+	stuck: () => true,
+	machines: Object.create(m.startDeps.machines, {
+		originals: { value: new OriginalStore(m.rig.db) },
+		hold: { value: async () => () => {} },
+	}),
+});
+
+/** "Settle this move" with its one choice; returns what the dialog says. */
+async function settle(): Promise<string> {
+	const deps = restarted();
+	const plan = await planStuckMove(deps, { uuid: m.uuid });
+	expect(plan.choices).toHaveLength(1);
+	const choice = plan.choices[0];
+	const done = await settleStuckMove(deps, {
+		uuid: m.uuid,
+		choice: choice?.id as never,
+		seen: plan.seen,
+	});
+	expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
+	return done.message;
+}
+
+describe("Settle after such a refusal", () => {
+	test("the original is put back and the move forgotten: the staged files stay, and the dialog says so", async () => {
+		await cutBeforeCommit();
+		await m.dst.retire(MV);
+		await m.rig.machines.refresh();
+		m.srcHelper.state.set(m.uuid, { nvram: NVRAM, tpm: null });
+		await expect(recover()).rejects.toThrow(/no longer has/);
+		const message = await settle();
+		expect(message).toMatch(
+			/Copies of the UEFI or TPM files of mv-1 stay on box 2/,
+		);
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+	});
+
+	test("the copy is kept: what was staged is put in place and nothing waits beside it", async () => {
+		await cutBeforeCommit();
+		undoing();
+		m.srcHelper.state.set(m.uuid, { nvram: NVRAM, tpm: null });
+		await expect(recover()).rejects.toThrow(/no longer has/);
+		const deps = restarted();
+		const plan = await planStuckMove(deps, { uuid: m.uuid });
+		expect(plan.choices.map((c) => c.id)).toEqual(["keep-copy"]);
+		const done = await settleStuckMove(deps, {
+			uuid: m.uuid,
+			choice: "keep-copy",
+			seen: plan.seen,
+		});
+		expect(done.message).not.toMatch(/Copies of/);
+		expect(m.dstHelper.state.get(m.uuid)).toEqual(WHOLE);
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(false);
 		expect(rowOf().state).toBe("kept");
 	});
 });

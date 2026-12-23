@@ -18,6 +18,7 @@ import {
 	onlyOnTarget,
 	onSide,
 	shutDownClean,
+	stagedFilesStay,
 	tidyFirmware,
 	volumeExists,
 } from "./move-ops.js";
@@ -406,6 +407,11 @@ export async function settleMove(
 		throw error;
 	}
 	if (row) env.originals.dropNote(row.uuid);
+	// Files that were kept on purpose are told where the owner is looking.
+	if (row && row.toBox !== lost && (await stagedFilesStay(quick(env), row)))
+		return {
+			message: `${choice.will} Copies of the UEFI or TPM files of ${row.name} stay on ${env.to.label} and may be the only ones: the next restore or move of ${row.name} to that box removes them, and so does deleting it there.`,
+		};
 	return { message: choice.will };
 }
 
