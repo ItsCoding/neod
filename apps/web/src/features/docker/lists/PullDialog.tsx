@@ -55,9 +55,10 @@ export function PullDialog({
 	const online = (id: string) =>
 		id === "local" || boxes?.byId.get(id)?.link === "online";
 	const [target, setTarget] = useState(box);
-	const [openedOn] = useState(() => boxes?.byId.get(box)?.name);
+	/** The chosen box's name as last seen, for one that is removed under the dialog. */
+	const [lastName, setLastName] = useState(() => boxes?.byId.get(box)?.name);
 	const targetName =
-		boxes?.byId.get(target)?.name ?? openedOn ?? "another computer";
+		boxes?.byId.get(target)?.name ?? lastName ?? "another computer";
 	// a box that is away cannot pull; the choice stays, nothing moves to another box by itself
 	const away = online(target)
 		? undefined
@@ -219,6 +220,7 @@ export function PullDialog({
 									]}
 									onChange={(e) => {
 										setTarget(e.target.value);
+										setLastName(boxes?.byId.get(e.target.value)?.name);
 										onBoxChange?.(e.target.value);
 									}}
 								/>

@@ -1368,3 +1368,26 @@ describe("the image prune on a phone", () => {
 		expect(within(dialog).getByText("box-2").closest(".name-2")).toBeTruthy();
 	});
 });
+
+describe("the pull dialog's name for a box that is removed", () => {
+	it("is the box that was chosen in it, not the one it opened on", async () => {
+		const queryClient = renderPage(<ImagesPage />);
+		await screen.findByRole("group", { name: "Filter by box" });
+		await userEvent.click(screen.getByRole("button", { name: "Pull image" }));
+		const dialog = await screen.findByRole("dialog");
+		await userEvent.selectOptions(
+			within(dialog).getByRole("combobox", { name: "Pull on" }),
+			SECOND.id,
+		);
+		mocks.boxesList.mockResolvedValue([LOCAL]);
+		await act(() => queryClient.refetchQueries());
+		await waitFor(() =>
+			expect(
+				reasonOf(within(dialog).getByRole("button", { name: "Pull" })),
+			).toBe("box-2 is not connected any more."),
+		);
+		expect(
+			within(dialog).getByRole("option", { name: "box-2 (removed)" }),
+		).toBeTruthy();
+	});
+});
