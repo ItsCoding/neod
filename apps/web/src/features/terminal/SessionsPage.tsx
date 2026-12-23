@@ -26,7 +26,7 @@ import { nameError } from "./names";
 import { useSessionList } from "./queries";
 import { attachedTo, attachmentsOf, SessionGroups } from "./SessionGroups";
 import { useServers, useServersFeature } from "./servers/queries";
-import { serverState } from "./servers/server-state";
+import { lostTmux, noConnection, serverState } from "./servers/server-state";
 import { useTitleTabs } from "./TitleTabs";
 import { useTerminalWindow } from "./useTerminalWindow";
 import { WelcomeTiles } from "./WelcomeTiles";
@@ -84,7 +84,21 @@ export function SessionsPage({
 		isOffline(group) ? [] : group.sessions.filter(attachedTo),
 	);
 	const endedCount = list.filter((s) => s.state === "ended").length;
-	const candidate = continueCandidate(list, device);
+	// not one that a tab could not connect to: its row offers no Attach either
+	const candidate = continueCandidate(
+		list.filter((session) => {
+			const server = servers?.find((s) => s.id === session.target);
+			return (
+				!server ||
+				!noConnection(
+					serverState(server, servers ?? [], now),
+					lostTmux(server),
+					session.kept,
+				)
+			);
+		}),
+		device,
+	);
 	const labelOf = (target: string) =>
 		targets.data?.find((t) => t.id === target)?.label ?? target;
 	const fail = (error: unknown) => toast(reason(error), { kind: "error" });

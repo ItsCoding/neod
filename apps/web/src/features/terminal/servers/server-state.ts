@@ -79,6 +79,16 @@ export const lostTmux = ({
 	keep,
 }: Pick<SshServerView, "tmux" | "keep">) => tmux === false && keep !== "neod";
 
+/**
+ * Whether no tab gets a connection to a session on a saved server: neod signs in there only after the owner acts (`gate.ts`), or
+ * the session was in a tmux that is gone (`lost`, from `lostTmux`). `kept`: neod holds the shell itself.
+ */
+export const noConnection = (
+	{ blocked }: Pick<ServerState, "blocked">,
+	lost: boolean,
+	kept: boolean | undefined,
+): boolean => blocked || (lost && !kept);
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const since = (at: number, now: number) =>

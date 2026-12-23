@@ -1336,6 +1336,36 @@ describe("sessions on saved servers", () => {
 		expect(screen.getByRole("dialog")).toBeTruthy();
 	});
 
+	// another device still has its connection from before; a new one would not get through
+	it.each([
+		[
+			"a refused password",
+			() => server({ refused: { at: 1, reason: "password", by: "dest" } }),
+			false,
+		],
+		["a tmux that is gone", withoutTmux, false],
+		["nothing wrong", () => server(), true],
+	])(
+		"offers to continue a session on a server with %s only where a tab can attach",
+		async (_what, view, offered) => {
+			mocks.servers.mockResolvedValue([view()]);
+			mocks.list.mockResolvedValue([
+				remote({
+					answering: undefined,
+					controller: { device: PHONE, attachedAt: 1, lastSeenAt: 2 },
+				}),
+			]);
+			renderPage();
+			const group = await screen.findByRole("region", { name: "web-02" });
+			await within(group).findByText("user@192.168.1.50");
+			await waitFor(() =>
+				expect(screen.queryByText("Continue where you left off") !== null).toBe(
+					offered,
+				),
+			);
+		},
+	);
+
 	const CANNOT_ASK =
 		"neod cannot ask web-02 about this session now. It may still be running there. Forget only removes it from this list; nothing on the server is stopped.";
 

@@ -16,6 +16,7 @@ import {
 } from "./groups";
 import {
 	lostTmux,
+	noConnection,
 	ownState,
 	type ServerState,
 	serverState,
@@ -194,7 +195,8 @@ function Row({
 	// holds is still killed: that takes no connection.
 	const noSignIn = server?.blocked === true && !session.kept;
 	// no tab gets a connection there, or the session was in a tmux that is gone
-	const noAttach = server?.blocked === true || (lost === true && !session.kept);
+	const noAttach =
+		server !== undefined && noConnection(server, lost === true, session.kept);
 	// the group says it for all its sessions; a row says it when others there answer. What neod knows of a server's sign-in
 	// stands alone.
 	const ownAnswer =
