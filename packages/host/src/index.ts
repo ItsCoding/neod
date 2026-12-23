@@ -325,6 +325,28 @@ export {
 	type RemoteTransferIo,
 } from "./remote/types.js";
 export { SOCKET_PATH, SOCKET_PATH_MAX } from "./script.js";
+export {
+	SftpClient,
+	SftpConnectionError,
+	type SftpConnectionReason,
+	type SftpEntry,
+	type SftpFeatures,
+	type SftpFsStat,
+	type SftpIo,
+	type SftpKind,
+	type SftpLimits,
+	type SftpListing,
+	type SftpOptions,
+	type SftpStat,
+	SftpStatusError,
+	type SftpStatusReason,
+} from "./sftp/client.js";
+export {
+	createFakeSftpServer,
+	type FakeSftpOptions,
+	type FakeSftpServer,
+	type HostileMode,
+} from "./sftp/fake-server.js";
 
 export interface HostOptions {
 	/** The Tailscale CLI (`NEO_TAILSCALE_BIN`) and its exec seam for the real host. */
