@@ -193,6 +193,22 @@ describe("with a second box", () => {
 		expect(Date.now() - started).toBeLessThan(80);
 	});
 
+	test("a box that went on failing is not waited for again, also once its request has ended", async () => {
+		const { boxed } = setup({ timeout: 100 });
+		const b = remote();
+		b.driver.containers = () =>
+			new Promise((_resolve, reject) =>
+				setTimeout(() => reject(new NeoError("UNAVAILABLE", "silent")), 150),
+			);
+		boxed.attach(BOX, b.driver, b.link);
+		await boxed.containers({ all: true });
+		// the request has ended by now, so the next list asks again
+		await new Promise((resolve) => setTimeout(resolve, 200));
+		const started = Date.now();
+		await boxed.containers({ all: true });
+		expect(Date.now() - started).toBeLessThan(80);
+	});
+
 	test("a box that answered before and is slow once is not called away at once", async () => {
 		const { boxed } = setup({ timeout: 80 });
 		const b = remote();

@@ -244,8 +244,9 @@ export function createBoxedDocker(o: {
 		kind: K,
 	): Promise<Boxed<DockerLists[K][number]>[]> {
 		const state = entry.lists[kind];
-		// a box that already failed and has not answered yet is not waited for again
-		if (!state.failing || state.listing === null) {
+		// a box that already failed is never waited for again: it is asked in the background, and its answer says `resync`
+		if (state.failing) void ask(box, entry, kind);
+		else {
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			const timeout = new Promise<"timeout">((resolve) => {
 				timer = setTimeout(() => resolve("timeout"), timeoutMs);
