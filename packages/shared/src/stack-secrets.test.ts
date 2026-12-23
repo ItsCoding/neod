@@ -1,8 +1,8 @@
 import { describe, expect, test } from "vitest";
 import { mapRiskValue } from "./stack-risk-keys.js";
 import {
-	hideDevice,
 	hideAddress,
+	hideDevice,
 	hideMountOptions,
 	hideRiskKey,
 	hideUserinfo,
@@ -96,7 +96,9 @@ describe("a stored key", () => {
 
 	test("of an older neod is hidden, and is left alone when it holds no password", () => {
 		expect(
-			hideRiskKey('volume_mount|(project)|a:{"o":"password=Zq7","type":"cifs"}'),
+			hideRiskKey(
+				'volume_mount|(project)|a:{"o":"password=Zq7","type":"cifs"}',
+			),
 		).toBe(
 			'volume_mount|(project)|a:{"o":"password=[redacted]","type":"cifs"}',
 		);

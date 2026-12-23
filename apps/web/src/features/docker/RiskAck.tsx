@@ -1,18 +1,22 @@
-import { type RiskCode, riskValueText, splitRiskKey } from "@neo/shared";
+import {
+	isRiskMarker,
+	type RiskCode,
+	riskValueText,
+	splitRiskKey,
+} from "@neo/shared";
 import { useId } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Checkbox } from "@/components/ui/fields";
 import { needsAcknowledgement, RISK_TEXT } from "@/features/docker/risk";
-
-/** Values that only mark where a setting sits: nothing the owner could look for in the file. */
-const MARKERS = new Set(["", "true", "build", "hook", "use_api_socket"]);
 
 /** A risk key as a line: the service and the concrete value, or what it means when there is none. */
 export const riskLine = (key: string): string => {
 	const { code, service, value } = splitRiskKey(key);
 	// `(project)` is the server's word for a setting of the whole file, not the name of a service
 	const where = service && service !== "(project)" ? service : "stack";
-	return `${where}: ${MARKERS.has(value) ? RISK_TEXT[code as RiskCode].title : riskValueText(key)}`;
+	// a marker is nothing the owner could look for in the file; a code this page does not know stands as it is
+	const title = RISK_TEXT[code as RiskCode]?.title ?? code;
+	return `${where}: ${isRiskMarker(code, value) ? title : riskValueText(key)}`;
 };
 
 /** What the owner allowed this stack before and the file still asks for: named, with nothing to tick. */

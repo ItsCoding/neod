@@ -68,6 +68,8 @@ export function PruneDialog({
 	} | null>(null);
 	/** Boxes a run has pruned before it failed on a later one: the dialog is done with them. */
 	const [done, setDone] = useState<string[]>([]);
+	/** What those boxes left out: a later try no longer looks at them. */
+	const [keptBefore, setKeptBefore] = useState<string[]>([]);
 	const unused = prunableRows(opened).filter((i) => !done.includes(boxOf(i)));
 	const scoped = all ? unused : unused.filter((i) => !i.repo);
 
@@ -101,7 +103,7 @@ export function PruneDialog({
 		const total = {
 			reclaimedBytes: 0,
 			removed: [] as string[],
-			left: [...left],
+			left: [...keptBefore, ...left.filter((l) => !keptBefore.includes(l))],
 		};
 		/** The other box the call in flight is about. */
 		let at = "";
@@ -122,11 +124,18 @@ export function PruneDialog({
 				total.reclaimedBytes += pruned.reclaimedBytes;
 				total.removed.push(...pruned.removed);
 				const gone = new Set(pruned.removed);
-				total.left.push(
-					...rows
-						.filter((i) => !gone.has(i.id))
-						.map((i) => `${named(i)} (still there)`),
-				);
+				const stayed = rows
+					.filter((i) => !gone.has(i.id))
+					.map((i) => `${named(i)} (still there)`);
+				total.left.push(...stayed);
+				const changedHere = held(
+					scoped.filter((i) => boxOf(i) === box),
+					(i) => listed.get(rowKey(i)),
+					boxes,
+					named,
+					changed,
+				).left;
+				setKeptBefore((kept) => [...kept, ...changedHere, ...stayed]);
 				const n = pruned.removed.length;
 				before.push(
 					` Before that, ${n} image${n === 1 ? " was" : "s were"} removed from ${boxes.byId.get(box)?.name ?? "this server"} (${formatSize(pruned.reclaimedBytes)} freed).`,
@@ -135,8 +144,11 @@ export function PruneDialog({
 			}
 			setResult(total);
 		} catch (cause) {
+			const out = total.left.length
+				? ` Not removed: ${total.left.join(", ")}.`
+				: "";
 			setError(
-				`${at}${messageOf(cause, "The prune failed.")}${before.join("")}`,
+				`${at}${messageOf(cause, "The prune failed.")}${before.join("")}${out}`,
 			);
 		} finally {
 			void queryClient.invalidateQueries({ queryKey: imagesKey });

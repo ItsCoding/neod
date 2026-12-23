@@ -80,8 +80,7 @@ export const hideUserinfo = (text: string): string =>
 	);
 
 /** A host name or `[address]`, with a port or without. */
-const PLAIN_HOST =
-	/^(?:\[[0-9a-fA-F:.]+(?:%[\w.-]+)?\]|[\w.-]*)(?::\d{1,5})?$/;
+const PLAIN_HOST = /^(?:\[[0-9a-fA-F:.]+(?:%[\w.-]+)?\]|[\w.-]*)(?::\d{1,5})?$/;
 
 /** What a program connects to: up to the first "/", "?" or "#". */
 const authorityOf = (rest: string): string => /^[^/?#]*/.exec(rest)?.[0] ?? "";

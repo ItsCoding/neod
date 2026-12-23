@@ -30,8 +30,9 @@ export const riskDetail = (value: string, more: RiskMore): string =>
 	`${value}${RISK_MORE}${more.level ?? ""};${more.hash ?? ""};${more.user ?? ""}`;
 
 /** The second part as a key is made with it. */
-const MORE_PART =
-	/\u001f(?:|build|read|write|closed|open);(?:[0-9a-f]{16})?;[^;\u001f|]*$/;
+const MORE_PART = new RegExp(
+	`${RISK_MORE}(?:|build|read|write|closed|open);(?:[0-9a-f]{16})?;[^;|${RISK_MORE}]*$`,
+);
 
 /** Whether `key` carries the second part: it was made with its value already as it may be shown. */
 export const hasRiskMore = (key: string): boolean => MORE_PART.test(key);
