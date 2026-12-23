@@ -2272,6 +2272,16 @@ export const boxMachine = sqliteTable("box_machine", {
 	seenAt: integer("seen_at").notNull(),
 });
 
+/** The last Docker lists of a box (each the JSON of one list, null while the box has not given it), kept for the time it is away. */
+export const boxDocker = sqliteTable("box_docker", {
+	boxId: text("box_id").primaryKey(),
+	containers: text("containers"),
+	images: text("images"),
+	volumes: text("volumes"),
+	networks: text("networks"),
+	seenAt: integer("seen_at").notNull(),
+});
+
 /** Things a job left on a box other than this server, to be removed when the box is online (`boxes/leftovers.ts`). */
 export const boxLeftover = sqliteTable(
 	"box_leftover",

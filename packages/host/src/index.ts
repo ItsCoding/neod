@@ -1,3 +1,4 @@
+import { createBoxedDocker } from "./box/boxed-docker.js";
 import { createCompositeVm } from "./box/composite-vm.js";
 import {
 	dockerShellSpawner,
@@ -61,9 +62,12 @@ export {
 	type ClaudeReadResult,
 	isClaudeReadPath,
 } from "./claude-read.js";
+export type { ContainerShellOptions } from "./container-shell.js";
 export {
 	CONTAINER_SHELL_SCRIPT,
 	containerShellArgs,
+	dockerShellSpawner,
+	localShellSpawner,
 	targetIdOf,
 	withContainerShells,
 } from "./container-shell.js";
@@ -270,6 +274,7 @@ export type {
 	RunScriptResult,
 	ScopeCounters,
 	ScopeSnapshot,
+	ShellPty,
 	SpawnRemoteOptions,
 	SpawnStream,
 	TailscaleDriver,
@@ -290,6 +295,7 @@ export type {
 	VolumeRecord,
 	VolumeSpec,
 } from "./ports.js";
+export { chunkOf, writePty } from "./pty.js";
 export {
 	type SpawnTextPty,
 	spawnTextPty,
@@ -388,6 +394,8 @@ export function createHost(
 	if (env.NEO_HOST === "real") {
 		const tailscale = createRealTailscale(options.tailscale ?? {});
 		const docker = createRealDocker(options.docker ?? {});
+		// no other box until one is adopted and attached
+		const dockers = createBoxedDocker({ local: () => docker });
 		return {
 			metrics: createRealMetrics({ root: options.root }),
 			activity: createRealActivity({ root: options.root }),
@@ -399,10 +407,12 @@ export function createHost(
 					: unconfiguredTerminal,
 				docker,
 				spawnShell: dockerShellSpawner(options.docker ?? {}),
+				boxes: dockers,
 			}),
 			// box 1 only until a box is adopted: with no other box every call is the local driver's
 			vm: createCompositeVm({ local: createRealVm(options.vm ?? {}) }),
 			docker,
+			dockers,
 			tailscale,
 			helper: createRealHelper(options.helper ?? {}),
 			caddy: createRealCaddy(options.caddy ?? {}),
@@ -424,6 +434,7 @@ export function createHost(
 	const docker = createMockDocker(options.mockDocker);
 	// One script for the mock helper (processes and their files) and the mock NFS tables, so that they agree.
 	const processes = createProcessScenario(options.mockHelper?.now ?? Date.now);
+	const dockers = createBoxedDocker({ local: () => docker });
 	return {
 		metrics: createMockMetrics(),
 		activity: createMockActivity({ docker, vm, processes }),
@@ -432,9 +443,11 @@ export function createHost(
 			inner: createMockTerminal(),
 			docker,
 			spawnShell: localShellSpawner(),
+			boxes: dockers,
 		}),
 		vm: createCompositeVm({ local: vm }),
 		docker,
+		dockers,
 		tailscale,
 		helper: createMockHelper({
 			...options.mockHelper,

@@ -2,8 +2,17 @@ import { randomBytes } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHost, type HostDrivers } from "@neo/host";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import {
+	createHost,
+	createMockDocker,
+	type DockerDriver,
+	type HostDrivers,
+	type ImageRecord,
+	type MockDocker,
+} from "@neo/host";
+import { DockerNetwork, DockerVolume, ImageInfo, NeoError } from "@neo/shared";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { z } from "zod";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import { imageUpdate, registry } from "../db/schema.js";
@@ -61,6 +70,7 @@ beforeEach(() => {
 	services = new DockerServices({
 		db,
 		docker: host.docker,
+		boxes: host.dockers,
 		jobs,
 		secrets,
 		clock: () => now,
@@ -715,5 +725,238 @@ describe("containers", () => {
 			available: false,
 			version: null,
 		});
+	});
+});
+
+describe("with a second box", () => {
+	const BOX = "box-00000b02";
+	let far: MockDocker;
+
+	beforeEach(() => {
+		far = createMockDocker({ seed: "box-2" });
+		host.dockers.attach(BOX, far, {
+			name: "box-2",
+			onChange: () => () => {},
+		});
+	});
+	afterEach(() => host.dockers.detach(BOX));
+
+	test("containers of the other box are listed only when asked for, with their box and no stack", async () => {
+		expect(
+			(await services.containers.list(true)).some((c) => c.box !== undefined),
+		).toBe(false);
+		const all = await services.containers.list(true, { boxes: true });
+		const away = all.filter((c) => c.box === BOX);
+		expect(away.map((c) => c.name).sort()).toEqual([
+			"uptime-web-1",
+			"uptime-whoami-1",
+		]);
+		expect(away.every((c) => c.stack === null && c.offline === false)).toBe(
+			true,
+		);
+		expect(JSON.stringify(away)).not.toContain('"labels"');
+		// the numbers are sampled in the background: the list never waits for them
+		await vi.waitFor(async () => {
+			const again = await services.containers.list(true, { boxes: true });
+			expect(
+				again.find((c) => c.name === "uptime-web-1")?.cpuPercent,
+			).not.toBeNull();
+		});
+		const running = await services.containers.list(false, { boxes: true });
+		expect(running.filter((c) => c.box === BOX).map((c) => c.name)).toEqual([
+			"uptime-web-1",
+		]);
+		services.containers.stop();
+	});
+
+	test("an action with a box acts there; without one it acts on this server", async () => {
+		const id = (await far.containers({ all: true })).find(
+			(c) => c.name === "uptime-web-1",
+		)?.id as string;
+		await expect(services.containers.action(id, "stop")).rejects.toMatchObject({
+			code: "NOT_FOUND",
+		});
+		await services.containers.action(id, "stop", BOX);
+		expect((await far.container(id))?.state).not.toBe("running");
+	});
+
+	test("images are listed per box and removed on the box that is named", async () => {
+		const local = await services.images.list();
+		const all = await services.images.list({ boxes: true });
+		expect(all.filter((i) => i.box === undefined)).toEqual(local);
+		const away = all.filter((i) => i.box === BOX);
+		const whoami = away.find((i) => i.repo === "traefik/whoami");
+		expect(whoami).toMatchObject({ containers: 1, usedBy: [], update: null });
+		const kuma = away.find((i) => i.repo === "louislam/uptime-kuma");
+		await expect(
+			services.images.remove(kuma?.id as string, BOX),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+
+		const whoamiId = (await far.containers({ all: true })).find(
+			(c) => c.name === "uptime-whoami-1",
+		)?.id as string;
+		await far.containerAction(whoamiId, "remove");
+		await services.images.remove(whoami?.id as string, BOX);
+		expect((await far.images()).flatMap((i) => i.repoTags)).not.toContain(
+			"traefik/whoami:latest",
+		);
+		expect(await services.images.list()).toEqual(local);
+
+		const pruned = vi.spyOn(far, "pruneImages");
+		const here = vi.spyOn(host.docker, "pruneImages");
+		await services.images.prune(true, BOX);
+		expect(pruned).toHaveBeenCalledWith({ all: true });
+		expect(here).not.toHaveBeenCalled();
+		await expect(
+			services.images.prune(true, "box-0a0a0a0a"),
+		).rejects.toMatchObject({ code: "NOT_FOUND" });
+	});
+
+	test("a pull with a box runs on that box, with the stored login, and the box cannot echo it into the log", async () => {
+		services.registries.add({
+			host: "ghcr.io",
+			username: "neo-t",
+			password: PASS,
+			note: "x",
+		});
+		const here = vi.spyOn(host.docker, "pullImage");
+		let auth: unknown;
+		far.pullImage = async (_ref, opts) => {
+			auth = opts.auth;
+			opts.onLine?.(`got ${PASS}`);
+			throw new NeoError("INTERNAL", `bad login neo-t ${PASS}`);
+		};
+		const { jobId } = await services.images.pull({
+			ref: "ghcr.io/example/app:1",
+			opId: OP,
+			box: BOX,
+		});
+		await jobs.ended(jobId);
+		expect(here).not.toHaveBeenCalled();
+		expect(auth).toMatchObject({ password: PASS });
+		expect(jobs.get(jobId)?.state).toBe("failed");
+		expect(JSON.stringify(jobs.get(jobId))).not.toContain(PASS);
+		expect(
+			JSON.stringify(db.$client.prepare("select * from job").all()),
+		).not.toContain(PASS);
+	});
+
+	test("volumes and networks say their box; a volume is removed there", async () => {
+		const local = await services.volumes.list();
+		const all = await services.volumes.list({ boxes: true });
+		expect(all.filter((v) => v.box === undefined)).toEqual(local);
+		expect(all.filter((v) => v.box === BOX)).toEqual([
+			expect.objectContaining({
+				name: "uptime_data",
+				stack: "uptime",
+				inUse: true,
+				backup: null,
+				offline: false,
+			}),
+		]);
+		await expect(
+			services.volumes.remove("uptime_data", "uptime_data"),
+		).rejects.toMatchObject({ code: "NOT_FOUND" });
+		await expect(
+			services.volumes.remove("uptime_data", "uptime_data", BOX),
+		).rejects.toMatchObject({ code: "CONFLICT" });
+		for (const c of await far.containers({ all: true }))
+			await far.containerAction(c.id, "kill").catch(() => {});
+		for (const c of await far.containers({ all: true }))
+			await far.containerAction(c.id, "remove");
+		await services.volumes.remove("uptime_data", "uptime_data", BOX);
+		expect(await far.volumes()).toEqual([]);
+
+		const networks = await services.networks.list({ boxes: true });
+		expect(networks.filter((n) => n.box === BOX).map((n) => n.name)).toContain(
+			"uptime_default",
+		);
+		expect((await services.networks.list()).some((n) => n.box)).toBe(false);
+	});
+});
+
+/** What `docker compose up` in a folder `home_assistant` leaves behind: a project name no stack of the panel can have. */
+async function plainCompose(docker: DockerDriver): Promise<void> {
+	await docker.createVolume({
+		name: "home_assistant_config",
+		driver: "local",
+		options: {},
+		labels: { "com.docker.compose.project": "home_assistant" },
+	});
+	await docker.createNetwork({
+		name: "home_assistant_default",
+		internal: false,
+		labels: { "com.docker.compose.project": "home_assistant" },
+	});
+}
+
+describe("one odd project name never breaks a list", () => {
+	const BOX = "box-00000b02";
+	afterEach(() => host.dockers.detach(BOX));
+
+	test("on this server, and with one box every answer is the same whether other boxes are asked for or not", async () => {
+		await plainCompose(host.docker);
+		const volumes = await services.volumes.list();
+		expect(
+			volumes.find((v) => v.name === "home_assistant_config"),
+		).toMatchObject({ stack: "home_assistant", inUse: false });
+		expect(z.array(DockerVolume).parse(volumes)).toEqual(volumes);
+		const networks = await services.networks.list();
+		expect(z.array(DockerNetwork).parse(networks)).toEqual(networks);
+		expect(
+			networks.find((n) => n.name === "home_assistant_default")?.stack,
+		).toBe("home_assistant");
+
+		expect(await services.volumes.list({ boxes: true })).toEqual(volumes);
+		expect(await services.networks.list({ boxes: true })).toEqual(networks);
+		expect(await services.images.list({ boxes: true })).toEqual(
+			await services.images.list(),
+		);
+		for (const row of [...volumes, ...networks])
+			for (const key of ["box", "offline", "seenAt"])
+				expect(row).not.toHaveProperty(key);
+	});
+
+	test("on the other box", async () => {
+		const far = createMockDocker({ seed: "box-2" });
+		await plainCompose(far);
+		host.dockers.attach(BOX, far, {
+			name: "box-2",
+			onChange: () => () => {},
+		});
+		const volumes = await services.volumes.list({ boxes: true });
+		const networks = await services.networks.list({ boxes: true });
+		expect(z.array(DockerVolume).parse(volumes)).toEqual(volumes);
+		expect(z.array(DockerNetwork).parse(networks)).toEqual(networks);
+		expect(volumes.find((v) => v.name === "home_assistant_config")?.box).toBe(
+			BOX,
+		);
+		expect(volumes.some((v) => v.box === undefined)).toBe(true);
+	});
+
+	test("an odd number or row of this server's Docker is shown as far as it is valid, or left out and said", async () => {
+		const said: string[] = [];
+		const real = await host.docker.images();
+		host.docker.images = async () => [
+			{ ...(real[0] as ImageRecord), sizeBytes: 1.5 },
+			{ ...(real[1] as ImageRecord), createdAt: 1.5 },
+			...real.slice(2),
+		];
+		const odd = new DockerServices({
+			db,
+			docker: host.docker,
+			jobs,
+			secrets,
+			clock: () => now,
+			proxySubnet: "172.30.0.0/16",
+			redeploy: async () => {},
+			onError: (error) => said.push((error as Error).message),
+		});
+		const list = await odd.images.list();
+		expect(z.array(ImageInfo).parse(list)).toEqual(list);
+		expect(list.some((i) => i.id === real[0]?.id)).toBe(false);
+		expect(list.find((i) => i.id === real[1]?.id)?.createdAt).toBeNull();
+		await odd.images.list();
+		expect(said).toEqual(["images: 1 entry could not be read and is left out"]);
 	});
 });

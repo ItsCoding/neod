@@ -1,4 +1,4 @@
-import type { MockDocker } from "@neo/host";
+import { createMockDocker, type MockDocker } from "@neo/host";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createAppService } from "../../apps/service.js";
 import {
@@ -29,6 +29,7 @@ beforeEach(() => {
 		publishing: { addInternal: async () => ({}) as never },
 		jobs: h.jobs,
 		docker: h.host.docker,
+		dockers: h.host.dockers,
 		ipam: new ProxyIpam(h.db, "172.30.0.0/16"),
 		clock: () => h.now.value,
 		appsRoot: () => null,
@@ -456,5 +457,96 @@ describe("what an API token is offered", () => {
 		expect(riskOf(registry.tool("app_undo") as never, { name: "hello" })).toBe(
 			"safe",
 		);
+	});
+});
+
+describe("container_exec on a second box", () => {
+	const BOX = "box-00000b02";
+	let far: MockDocker;
+
+	beforeEach(() => {
+		far = createMockDocker({ seed: "box-2" });
+		h.host.dockers.attach(BOX, far, {
+			name: "box-2",
+			onChange: () => () => {},
+		});
+	});
+
+	const boxed = (): ToolCtx => {
+		const c = ctx();
+		return {
+			...c,
+			caller: {
+				...(c.caller as object),
+				boxes: { list: async () => [{ id: BOX, name: "box-2" }] },
+			},
+		} as unknown as ToolCtx;
+	};
+
+	test("runs on the box the container is on, as the host's terminal, and says so in the audit", async () => {
+		const there = vi.spyOn(far, "exec");
+		const here = vi.spyOn(docker(), "exec");
+		const { text } = await run(
+			"container_exec",
+			{ container: "uptime-web-1", box: "box-2", command: "id" },
+			boxed(),
+		);
+		expect(text).toContain("Ran on box-2.");
+		expect(there).toHaveBeenCalledOnce();
+		expect(here).not.toHaveBeenCalled();
+		expect(access).toHaveBeenCalledWith("hostTerminal", "change");
+		expect(audit).toHaveBeenCalledWith(
+			"container.exec uptime-web-1 on box-2",
+			"id",
+		);
+	});
+
+	test("a name only the box has is not run there unless the box is named", async () => {
+		const there = vi.spyOn(far, "exec");
+		await expect(
+			run(
+				"container_exec",
+				{ container: "uptime-web-1", command: "id" },
+				boxed(),
+			),
+		).rejects.toThrow(/Say which box: uptime-web-1 is on box-2/);
+		expect(there).not.toHaveBeenCalled();
+		expect(audit).not.toHaveBeenCalled();
+	});
+
+	test("a call that names a box is never a dev container's", () => {
+		const def = registry.tool("container_exec");
+		if (!def) throw new Error("no tool");
+		const input = def.input.parse({
+			container: "shop-dev-dev-1",
+			command: "ls",
+			box: "box-2",
+		});
+		vi.spyOn(apps, "appOfDevName").mockReturnValue("shop");
+		expect((def.risk as (i: unknown) => string)(input)).toBe("control");
+		expect((def.policy as (i: unknown) => { app: string })(input).app).toBe(
+			"hostTerminal",
+		);
+	});
+
+	test("a name on both asks which box, and nothing runs", async () => {
+		const near = (await docker().containers())[0];
+		const list = await far.containers({ all: true });
+		far.containers = async () =>
+			list.map((c, i) => (i === 0 ? { ...c, name: near?.name as string } : c));
+		const there = vi.spyOn(far, "exec");
+		const here = vi.spyOn(docker(), "exec");
+		await expect(
+			run("container_exec", { container: near?.name, command: "id" }, boxed()),
+		).rejects.toThrow(/Say which box: .*this server.*box-2/);
+		expect(there).not.toHaveBeenCalled();
+		expect(here).not.toHaveBeenCalled();
+		await run(
+			"container_exec",
+			{ container: near?.name, command: "id", box: "this server" },
+			boxed(),
+		);
+		expect(here).toHaveBeenCalledOnce();
+		expect(there).not.toHaveBeenCalled();
 	});
 });

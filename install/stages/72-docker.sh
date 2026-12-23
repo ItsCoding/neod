@@ -4,10 +4,24 @@
 # NEO-DOCKER firewall chain (bridged and NAT VMs keep the LAN, containers are kept off it) and the stack folders.
 # neo ends up in the group docker, which is root-equivalent on this host (spec 4.1).
 #
+# A worker (second box) runs it too, without what belongs to the panel: the neo.service drop-in, restic (its volumes are not backed
+# up yet) and the two worker images.
+#
 # --no-docker leaves all of it out. Runs after stage 70 (it reads NEO_BRIDGE) and before the service starts.
 
 if [ "$NO_DOCKER" -eq 1 ]; then
 	log "docker skipped (--no-docker)"
+	# A worker records the choice: later updates read it (update/lib.sh, neo_worker_docker_choice). NEO_DOCKER=1 stays only while that
+	# Docker is there, so that a run by hand with --no-docker takes nothing from a box that uses it.
+	if neo_is_worker && ! { [ "$(env_get "$NEO_ENV_FILE" NEO_DOCKER)" = 1 ] && command -v docker >/dev/null 2>&1; }; then
+		if [ "$(env_get "$NEO_ENV_FILE" NEO_DOCKER)" != 0 ]; then
+			env_unset "$NEO_ENV_FILE" NEO_DOCKER # rewritten in place: owner and mode of neo.env stay
+			env_add_missing "$NEO_ENV_FILE" NEO_DOCKER 0
+		fi
+		# Stage 20 of an earlier run (rolled back, or before Docker was removed) may have joined the group, and verify.sh refuses it
+		# without NEO_DOCKER=1: left there, every later update would roll back.
+		if [[ " $(id -nG "$NEO_USER") " == *" docker "* ]]; then gpasswd -d "$NEO_USER" docker >/dev/null; fi
+	fi
 	return 0
 fi
 
@@ -195,6 +209,9 @@ EOF
 
 docker_daemon_json_state=unchanged
 if command -v docker >/dev/null 2>&1; then
+	# A worker may hold machines on br0, and a Docker that somebody else installed has no rules of neod yet: they go in before
+	# anything here starts or restarts its daemon (a start may set the FORWARD policy to DROP), also when the run stops below.
+	if neo_is_worker; then docker_install_firewall; fi
 	docker_version="$(docker_server_version)"
 	if [ -z "$docker_version" ]; then
 		# The command is there, the daemon is not answering: it may only be stopped.
@@ -308,22 +325,25 @@ fi
 docker_install_firewall
 
 # ---- neo.service: the stack folder and Docker's config directory (a drop-in, so --no-docker hosts are unchanged) ----
-install -d -m 0755 -o root -g root "$NEO_DOCKER_DROPIN_DIR"
-dropin_new="$NEO_DOCKER_DROPIN.new"
-cat >"$dropin_new" <<EOF
+# A worker has no neo.service.
+if ! neo_is_worker; then
+	install -d -m 0755 -o root -g root "$NEO_DOCKER_DROPIN_DIR"
+	dropin_new="$NEO_DOCKER_DROPIN.new"
+	cat >"$dropin_new" <<EOF
 # Written by neo's installer (stage 72). neo-server writes stacks below $NEO_STACKS_DIR; docker runs with its own config directory.
 [Service]
 ReadWritePaths=$NEO_STACKS_DIR
 Environment=DOCKER_CONFIG=$NEO_DOCKER_STATE
 EOF
-chmod 0644 "$dropin_new"
-if ! cmp -s "$dropin_new" "$NEO_DOCKER_DROPIN"; then
-	mv -f "$dropin_new" "$NEO_DOCKER_DROPIN"
-	systemctl daemon-reload
-	NEO_RESTART=1
-	docker_changed=1
-else
-	rm -f "$dropin_new"
+	chmod 0644 "$dropin_new"
+	if ! cmp -s "$dropin_new" "$NEO_DOCKER_DROPIN"; then
+		mv -f "$dropin_new" "$NEO_DOCKER_DROPIN"
+		systemctl daemon-reload
+		NEO_RESTART=1
+		docker_changed=1
+	else
+		rm -f "$dropin_new"
+	fi
 fi
 
 # ---- neo.env ----
@@ -341,10 +361,10 @@ fi
 # ---- restic for backups of volumes and stack folders (4.4): the image pinned by digest, pulled now when the network allows ----
 restic_image="$(awk '$0 !~ /^#/ && NF { print $1; exit }' "$HERE/restic.image")"
 [[ "$restic_image" =~ ^[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] || die "install/restic.image has no image pinned by digest"
-env_set "$NEO_ENV_FILE" NEO_RESTIC_IMAGE "$restic_image"
+if ! neo_is_worker; then env_set "$NEO_ENV_FILE" NEO_RESTIC_IMAGE "$restic_image"; fi
 chown root:"$NEO_USER" "$NEO_ENV_FILE"
 chmod 0640 "$NEO_ENV_FILE"
-if ! docker image inspect "$restic_image" >/dev/null 2>&1; then
+if ! neo_is_worker && ! docker image inspect "$restic_image" >/dev/null 2>&1; then
 	if docker pull --quiet "$restic_image" >/dev/null 2>&1; then
 		log "pulled the restic image for Docker backups"
 		docker_changed=1
@@ -495,8 +515,11 @@ worker_image() {
 	rm -f "$wi_iid"
 }
 
-worker_image icloud neo-icloud neo.icloud.tag "iCloud worker" "iCloud run"
-worker_image takeout neo-takeout neo.takeout.tag "Google Photos import worker" "import"
+# Both belong to the panel's Backups: a second box has neither (NEO_INSTALL_ROLE is the role of this run, see neo_role_resolve).
+if [ "${NEO_INSTALL_ROLE:-}" != worker ]; then
+	worker_image icloud neo-icloud neo.icloud.tag "iCloud worker" "iCloud run"
+	worker_image takeout neo-takeout neo.takeout.tag "Google Photos import worker" "import"
+fi
 
 if [ "$docker_changed" -eq 0 ]; then
 	log "docker: no change"

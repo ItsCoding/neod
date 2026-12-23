@@ -42,6 +42,7 @@ import type {
 import { shellQuote } from "../quote.js";
 import { buildModel } from "./compose-model.js";
 import {
+	BOX2_SEED,
 	fakeId,
 	mockRemoteDigest,
 	PROXY_SUBNET,
@@ -66,6 +67,8 @@ export interface MockDockerOptions {
 	 * `unhealthy`. Default: the comma-separated `NEO_MOCK_UNHEALTHY_IMAGES`, read once when the mock is made.
 	 */
 	unhealthyImages?: string[];
+	/** The dummy of a second box: a small set of containers of its own, instead of the click dummy's. */
+	seed?: "box-2";
 }
 
 export type MockDocker = DockerDriver & {
@@ -403,7 +406,9 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 		counter = 0;
 		const now = clock();
 
-		for (const [repo, tag, mb] of SEED_IMAGES) addImage(`${repo}:${tag}`, mb);
+		const second = options.seed === "box-2" ? BOX2_SEED : null;
+		for (const [repo, tag, mb] of second?.images ?? SEED_IMAGES)
+			addImage(`${repo}:${tag}`, mb);
 
 		addNetwork({
 			name: "bridge",
@@ -413,7 +418,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 		});
 		addNetwork({ name: "host", subnet: null, system: true, driver: "host" });
 		addNetwork({ name: "none", subnet: null, system: true, driver: "null" });
-		for (const [name, subnet, stack] of SEED_NETWORKS)
+		for (const [name, subnet, stack] of second?.networks ?? SEED_NETWORKS)
 			addNetwork({
 				name,
 				subnet,
@@ -427,7 +432,7 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 			labels: { "dev.neo.managed": "1" },
 		});
 
-		for (const [name, stack, gb] of SEED_VOLUMES) {
+		for (const [name, stack, gb] of second?.volumes ?? SEED_VOLUMES) {
 			volumes.set(name, {
 				name,
 				driver: "local",
@@ -439,14 +444,15 @@ export function createMockDocker(options: MockDockerOptions = {}): MockDocker {
 		}
 
 		// something to look at in the volume browser (demos and e2e)
-		volumeFiles.set("jellyfin_config", {
-			"/config/system.xml": "<system/>\n",
-			"/config/secrets.env": "JELLYFIN_TOKEN=demo\n",
-			"/cache/readme.txt": "cache folder\n",
-			"/latest": { type: "link" },
-		});
+		if (!second)
+			volumeFiles.set("jellyfin_config", {
+				"/config/system.xml": "<system/>\n",
+				"/config/secrets.env": "JELLYFIN_TOKEN=demo\n",
+				"/cache/readme.txt": "cache folder\n",
+				"/latest": { type: "link" },
+			});
 
-		for (const s of SEED_CONTAINERS) {
+		for (const s of second?.containers ?? SEED_CONTAINERS) {
 			const net = networks.get(`${s.project}_default`);
 			const id = fakeId(`container:${s.name}`, 64);
 			const startedAt = s.upMs === null ? null : now - s.upMs;

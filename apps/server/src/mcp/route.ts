@@ -30,7 +30,7 @@ const METHODS = [
 	"DELETE",
 	"OPTIONS",
 ] as const;
-const SUMMARY_KEYS = ["name", "stack", "machine", "path"] as const;
+const SUMMARY_KEYS = ["name", "stack", "machine", "path", "box"] as const;
 const SUMMARY_VALUE_CHARS = 100;
 
 export interface McpRouteDeps {

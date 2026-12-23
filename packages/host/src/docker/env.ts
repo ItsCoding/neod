@@ -1,4 +1,4 @@
-import { NeoError } from "@neo/shared";
+import { NeoError } from "@neo/shared/errors";
 
 // The environment of every docker child (D2): an allow-list, never `process.env`.
 

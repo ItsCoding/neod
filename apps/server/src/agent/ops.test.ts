@@ -96,7 +96,23 @@ describe("box.info", () => {
 			diskFreeBytes: 120_000_000_000,
 			mac: "02:00:00:00:00:01",
 			address: "192.168.1.20",
+			docker: null,
 		});
+	});
+
+	test("tells the versions of Docker, and null when they cannot be read", async () => {
+		const docker = { version: "28.5.1", compose: "2.40.0" };
+		const there = await readBoxInfo(sources({ docker: async () => docker }));
+		expect(there.docker).toEqual(docker);
+		const broken = await readBoxInfo(
+			sources({
+				docker: async () => {
+					throw new Error("no docker");
+				},
+			}),
+		);
+		expect(broken.docker).toBeNull();
+		expect(BoxInfo.safeParse(broken).success).toBe(true);
 	});
 
 	test("no default route, no os-release and a zero mac are nulls and fallbacks, not failures", async () => {
