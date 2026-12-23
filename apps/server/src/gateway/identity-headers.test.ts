@@ -176,7 +176,11 @@ const machine = {
 } as const;
 const ownApp = { kind: "app", id: "abcdefabcdef" } as const;
 const vscode = { kind: "vscode", id: "vm-dev" } as const;
-const socket = { kind: "unix", path: "/run/neo-vscode/dev.sock" } as const;
+const socket = {
+	kind: "unix",
+	path: "/run/neo-vscode/dev.sock",
+	scheme: "http",
+} as const;
 
 const routes: GatewayRoute[] = [
 	route("open"),

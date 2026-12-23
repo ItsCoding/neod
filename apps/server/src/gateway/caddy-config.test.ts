@@ -1143,7 +1143,7 @@ describe("buildCaddyConfig", () => {
 			const text = JSON.stringify(
 				servers(tunnel)
 					.tunnel.routes.slice(0, 2)
-					.map((r: Route) => r.handle.slice(1)),
+					.map((r: { handle: unknown[] }) => r.handle.slice(1)),
 			);
 			for (const never of [
 				"frame-ancestors",
