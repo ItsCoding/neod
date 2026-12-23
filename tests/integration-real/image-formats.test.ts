@@ -50,8 +50,14 @@ const bytesOf = (path: string): Buffer =>
 	execFileSync("docker", ["exec", container, "cat", path], {
 		maxBuffer: 64 * MIB,
 	});
-const markers = (path: string): number =>
-	Number(run(["grep", "-a", "-c", MARK, path]).out.trim() || "0");
+/** grep looked through the file and found no marker: status 1 and no message. A file it cannot read is status 2. */
+const expectNoMarker = (path: string): void => {
+	expect(run(["grep", "-a", "-q", MARK, path])).toEqual({
+		status: 1,
+		out: "",
+		err: "",
+	});
+};
 /** Size and content of the two files a head names: they must never change. */
 const named = (): string =>
 	sh(
@@ -106,7 +112,7 @@ describe.skipIf(skipRealHost)(
 
 				const copy = `ct-fmt-${head}-copy.img`;
 				await driver.cloneVolume("neo-vms", v, copy, "raw");
-				expect(markers(`${POOL}/${copy}`)).toBe(0);
+				expectNoMarker(`${POOL}/${copy}`);
 				expect(bytesOf(`${POOL}/${copy}`).equals(source)).toBe(true);
 
 				const raw = `ct-fmt-${head}-conv.img`;
