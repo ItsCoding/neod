@@ -1,7 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import {
 	afterAll,
 	afterEach,
@@ -11,6 +13,8 @@ import {
 	expect,
 	it,
 } from "vitest";
+import { FilesService } from "../../apps/server/src/files/service.js";
+import { createSftpExecutor } from "../../apps/server/src/files/sftp-executor.js";
 import {
 	ACCESS_SCRIPT,
 	ENROL_SCRIPT,
@@ -1070,6 +1074,188 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 			}
 			expect(execFileSync("ls", [work]).toString()).not.toMatch(/neo-srv-/);
 		});
+
+		it("sftp: files are listed, uploaded, read in part, renamed and deleted, and a link to /etc only goes", async () => {
+			const home = `/home/${LOGIN_USER}`;
+			const dir = `${home}/neod-sftp-files`;
+			const there = (...test: string[]) =>
+				runSecond(["test", ...test]).status === 0;
+			const made = runSecond([
+				"sh",
+				"-c",
+				`rm -rf ${dir} && mkdir -p ${dir}/keep ${dir}/tree/sub && touch ${dir}/keep/file ${dir}/tree/sub/file && ln -s /etc ${dir}/tree/sub/etc && ln -s ${dir}/keep ${dir}/tree/sub/keep && chown -R ${LOGIN_USER}: ${dir}`,
+			]);
+			expect(made.status, made.out).toBe(0);
+			const { driver } = driverFor("tmux");
+			const executor = createSftpExecutor({
+				open: async () => {
+					const remote = await driver.openSftp?.(TARGET);
+					if (!remote) throw new Error("no sftp");
+					return remote;
+				},
+				name: "web-02",
+				user: LOGIN_USER,
+			});
+			const files = new FilesService({
+				executor,
+				user: LOGIN_USER,
+				machine: "web-02",
+				maxUploadBytes: 512 * 1024 * 1024,
+			});
+			const read = async (path: string, start: number, end: number) => {
+				const part = await files.preview(path, { start, end });
+				const chunks: Buffer[] = [];
+				try {
+					for await (const chunk of part.body) chunks.push(chunk as Buffer);
+				} finally {
+					part.done();
+				}
+				return Buffer.concat(chunks);
+			};
+			try {
+				const small = randomBytes(1024 * 1024);
+				await files.upload({
+					dir,
+					name: "small.bin",
+					size: small.length,
+					overwrite: false,
+					stream: Readable.from([small]),
+				});
+				const zeros = Buffer.alloc(1024 * 1024);
+				await files.upload({
+					dir,
+					name: "large.bin",
+					size: 200 * zeros.length,
+					overwrite: false,
+					stream: Readable.from(
+						(function* () {
+							for (let i = 0; i < 200; i += 1) yield zeros;
+						})(),
+					),
+				});
+				const listed = await files.list(dir);
+				expect(
+					listed.entries.map((e) => [e.name, e.type, e.size]).sort(),
+				).toEqual(
+					expect.arrayContaining([
+						["large.bin", "file", 200 * zeros.length],
+						["small.bin", "file", small.length],
+					]),
+				);
+				expect(listed.entries.map((e) => e.name)).not.toContainEqual(
+					expect.stringMatching(/\.part$/),
+				);
+				expect(await read(`${dir}/small.bin`, 1000, 70_999)).toEqual(
+					small.subarray(1000, 71_000),
+				);
+
+				// without replace an existing name stays; with it (an upload, OpenSSH's posix-rename) it is replaced
+				await expect(
+					files.rename(`${dir}/small.bin`, `${dir}/large.bin`),
+				).rejects.toMatchObject({ filesCode: "EXISTS" });
+				await files.rename(`${dir}/small.bin`, `${dir}/renamed.bin`);
+				expect(there("-f", `${dir}/renamed.bin`)).toBe(true);
+				await files.upload({
+					dir,
+					name: "renamed.bin",
+					size: 3,
+					overwrite: true,
+					stream: Readable.from([Buffer.from("new")]),
+				});
+				expect(runSecond(["cat", `${dir}/renamed.bin`]).out).toBe("new");
+
+				await files.remove(`${dir}/tree`, true);
+				expect(there("-e", `${dir}/tree`)).toBe(false);
+				expect(there("-f", `${dir}/keep/file`)).toBe(true);
+				expect(there("-f", "/etc/ssh/sshd_config")).toBe(true);
+			} finally {
+				await executor.close();
+				runSecond(["rm", "-rf", dir]);
+			}
+			expect(execFileSync("ls", [work]).toString()).not.toMatch(/neo-srv-/);
+		}, 300_000);
+
+		it("sftp: a file the account may not read is refused, and one of another group keeps what the account may give", async () => {
+			const dir = `/home/${LOGIN_USER}/neod-sftp-rights`;
+			// `neodshared` is a group of the account (a new login has it), `neodother` is not
+			const made = runSecond([
+				"sh",
+				"-c",
+				`rm -rf ${dir} && groupadd -f neodother && groupadd -f neodshared && usermod -aG neodshared ${LOGIN_USER} && mkdir -p ${dir} && printf secret > ${dir}/secret && printf old > ${dir}/other && printf old > ${dir}/shared && chown -R ${LOGIN_USER}: ${dir} && chown root: ${dir}/secret && chmod 600 ${dir}/secret && chgrp neodother ${dir}/other && chgrp neodshared ${dir}/shared && chmod 640 ${dir}/other ${dir}/shared`,
+			]);
+			expect(made.status, made.out).toBe(0);
+			const own = runSecond(["id", "-gn", LOGIN_USER]).out.trim();
+			const rights = (name: string) =>
+				runSecond(["stat", "-c", "%U:%G:%a", `${dir}/${name}`]).out.trim();
+			const { driver } = driverFor("tmux");
+			const executor = createSftpExecutor({
+				open: async () => {
+					const remote = await driver.openSftp?.(TARGET);
+					if (!remote) throw new Error("no sftp");
+					return remote;
+				},
+				name: "web-02",
+				user: LOGIN_USER,
+			});
+			const files = new FilesService({
+				executor,
+				user: LOGIN_USER,
+				machine: "web-02",
+				maxUploadBytes: 1024 * 1024,
+			});
+			const save = async (name: string, content: string) => {
+				const read = await files.read(`${dir}/${name}`);
+				if (read.kind !== "text") throw new Error("text expected");
+				return files.save({
+					path: `${dir}/${name}`,
+					content,
+					token: read.token,
+				});
+			};
+			const upload = (name: string) =>
+				files.upload({
+					dir,
+					name,
+					size: 4,
+					overwrite: true,
+					stream: Readable.from([Buffer.from("sent")]),
+				});
+			try {
+				for (const asked of [
+					() => files.download(`${dir}/secret`),
+					() => files.preview(`${dir}/secret`, null),
+					() => files.read(`${dir}/secret`),
+				])
+					await expect(asked()).rejects.toMatchObject({
+						filesCode: "PERMISSION",
+						message: `Permission denied for ${LOGIN_USER}`,
+					});
+
+				// a group of the account: a new file takes it, so the file is replaced whole
+				expect(await save("shared", "new")).toMatchObject({
+					status: "saved",
+					atomic: true,
+				});
+				expect(rights("shared")).toBe(`${LOGIN_USER}:neodshared:640`);
+				// a group that is not the account's: written in place, and the file stays what it was
+				expect(await save("other", "new")).toMatchObject({
+					status: "saved",
+					atomic: false,
+				});
+				expect(rights("other")).toBe(`${LOGIN_USER}:neodother:640`);
+
+				await upload("shared");
+				expect(rights("shared")).toBe(`${LOGIN_USER}:neodshared:640`);
+				// an upload replaces the file; the group it may not give is the account's own then
+				await upload("other");
+				expect(rights("other")).toBe(`${LOGIN_USER}:${own}:640`);
+				expect(runSecond(["cat", `${dir}/other`]).out).toBe("sent");
+			} finally {
+				await executor.close();
+				runSecond(["gpasswd", "-d", LOGIN_USER, "neodshared"]);
+				runSecond(["rm", "-rf", dir]);
+			}
+		}, 300_000);
 
 		it("nothing but the generated config is on the command line of a call", async () => {
 			const files = await makeServerSshFiles(endpoint(), work);

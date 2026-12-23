@@ -570,6 +570,36 @@ describe("openSftp", () => {
 		expect(readdirSync(dir)).toEqual([]);
 	});
 
+	test.each([
+		[255, "subsystem request failed on channel 0\n"],
+		[127, "sh: sftp-server: not found\n"],
+	])("a server without SFTP is told as that (exit %i)", async (code, said) => {
+		const { driver, processes } = fixture();
+		const process = await driver.openSftp?.(TARGET);
+		processes[0]?.child.stderr.write(said);
+		await new Promise((resolve) => setImmediate(resolve));
+		processes[0]?.child.emit("close", code);
+		await expect(process?.exited).resolves.toMatchObject({
+			failure: {
+				code: "UNAVAILABLE",
+				message:
+					"web-02 has no SFTP service, so its files cannot be browsed. The terminal works.",
+			},
+		});
+		expect(readdirSync(dir)).toEqual([]);
+	});
+
+	test("an exit after the far side has spoken is not a missing service", async () => {
+		const { driver, processes } = fixture();
+		const process = await driver.openSftp?.(TARGET);
+		const child = processes[0]?.child;
+		// what a socket counts, which the fake's stream does not
+		Object.assign(child?.stdout ?? {}, { bytesRead: 9 });
+		child?.emit("close", 127);
+		const exit = await process?.exited;
+		expect(exit?.failure?.message ?? "").not.toContain("no SFTP service");
+	});
+
 	test("kill ends the process", async () => {
 		const { driver, processes } = fixture();
 		const process = await driver.openSftp?.(TARGET);

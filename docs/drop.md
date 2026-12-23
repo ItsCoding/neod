@@ -11,7 +11,8 @@ Drop has four tabs: **History**, **Links**, **Rooms** and **Settings**.
   signed-in device can fetch them later. **Send to** a device puts a prompt on that device right away if it has neod open; a device
   that is closed sees the item the next time it opens. Text is at most 64 KiB.
 - **Share links.** A link anyone can open, without a login. It leads to one file or folder. "Share link" in the Files app first
-  makes a frozen copy in Drop, so a link never points at a live path. A link ends on its own after 1 to 30 days (7 by default). It
+  makes a frozen copy in Drop, so a link never points at a live path. It needs what downloading the same file needs (Files at
+  "view" or "full" on the network you are on) and Drop at "full". A link ends on its own after 1 to 30 days (7 by default). It
   can have a password. A folder is zipped on the fly.
 - **Upload links.** A link for guests to send files to you. The guest sees nothing else, not even what others sent. Each upload link
   has a size cap. What guests send lands in your History, marked as a guest item.

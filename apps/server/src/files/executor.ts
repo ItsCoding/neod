@@ -17,6 +17,17 @@ export class HelperUnavailable extends Error {
 	}
 }
 
+/**
+ * A call that ended while a change was on its way: no answer says whether it was made. The message is the sentence that says
+ * so, for the owner.
+ */
+export class HelperUnsettled extends HelperUnavailable {
+	constructor(message: string) {
+		super(message);
+		this.name = "HelperUnsettled";
+	}
+}
+
 /** One running helper call. */
 export interface HelperCall {
 	/** The helper's answer. Rejects with `HelperUnavailable` when it ended without one. */
