@@ -115,7 +115,11 @@ export function FolderSheet({
 					Create
 				</Button>
 			</form>
-			{make.isError ? <p className="sto-why">{make.error.message}</p> : null}
+			{make.isError ? (
+				<p className="err" role="alert">
+					{make.error.message}
+				</p>
+			) : null}
 		</Dialog>
 	);
 }

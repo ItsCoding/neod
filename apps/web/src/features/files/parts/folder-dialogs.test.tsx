@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
 	remoteDirs: vi.fn(),
 	cloudDirs: vi.fn(),
 	cloudMake: vi.fn(),
+	makeFolder: vi.fn(),
 }));
 
 // Marks every path bar and every list of rows a dialog draws with the shared parts, so that a copy of their markup does
@@ -57,6 +58,7 @@ vi.mock("@/lib/trpc", () => ({
 		host: { info: { query: vi.fn().mockResolvedValue({ timeZone: "UTC" }) } },
 		totp: { status: { query: vi.fn().mockResolvedValue({ enabled: false }) } },
 		stacks: { paths: { browse: { query: mocks.hostDirs } } },
+		catalog: { makeFolder: { mutate: mocks.makeFolder } },
 		storage: {
 			mounts: {
 				list: { query: mocks.shares },
@@ -652,6 +654,20 @@ describe("a folder that cannot be listed", () => {
 			"permission denied",
 		);
 		expect((button("Select website") as HTMLButtonElement).disabled).toBe(true);
+	});
+});
+
+describe("a folder that cannot be made", () => {
+	it("folder of a location: says why, as an error", async () => {
+		mocks.makeFolder.mockRejectedValue(new Error("the folder exists"));
+		const user = userEvent.setup();
+		wrap(sheet({}));
+		await row("photos");
+		await user.type(screen.getByLabelText("New folder"), "new");
+		await user.click(button("Create"));
+		const why = await screen.findByRole("alert");
+		expect(why.textContent).toBe("the folder exists");
+		expect(why.className).toBe("err");
 	});
 });
 
