@@ -315,9 +315,9 @@ describe("enrolVm", () => {
 	test("a password that is part of a marker does not make a successful enrolment read as failed", async () => {
 		for (const password of ["neo", "ok", "tmux=yes", "neo-enrol:ok"]) {
 			const r = rig({ chunks: OK, exit: 0, hostKey: true });
-			await expect(
-				enrolVm({ ...r.options, password }),
-			).resolves.toMatchObject({ tmux: true });
+			await expect(enrolVm({ ...r.options, password })).resolves.toMatchObject({
+				tmux: true,
+			});
 		}
 	});
 
@@ -329,9 +329,7 @@ describe("enrolVm", () => {
 				exit: 0,
 				hostKey: true,
 			});
-			await expect(
-				enrolVm({ ...r.options, password }),
-			).rejects.toMatchObject({
+			await expect(enrolVm({ ...r.options, password })).rejects.toMatchObject({
 				code: "CONFLICT",
 				message:
 					"authorized_keys of user on dev-box is a link to another file. neod did not change it. Make it a regular file, then set up the terminal access again.",
