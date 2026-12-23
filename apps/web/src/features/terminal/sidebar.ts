@@ -41,6 +41,10 @@ export type TerminalSidebarInput = {
 	currentId: string | undefined;
 	/** Opens the history of a session over its canvas. */
 	onHistory(id: string): void;
+	/** A Terminal address as this window writes it (`useTerminalWindow`); default: as given. */
+	href?: (path: string) => string;
+	/** The number of the other window that holds a session, if one does. */
+	elsewhere?: (id: string) => number | undefined;
 };
 
 /**
@@ -49,6 +53,7 @@ export type TerminalSidebarInput = {
  */
 export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 	const { sessions, targets, device, currentId, onHistory } = input;
+	const href = input.href ?? ((path: string) => path);
 	const current = currentId
 		? sessions.find((s) => s.id === currentId)
 		: undefined;
@@ -56,14 +61,14 @@ export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 		{
 			id: "sessions",
 			label: "All sessions",
-			href: "/terminal/sessions",
+			href: href("/terminal/sessions"),
 			icon: "list",
 			count: sessions.length,
 		},
 		{
 			id: "new",
 			label: "New session",
-			href: "/terminal/new",
+			href: href("/terminal/new"),
 			icon: "plus",
 		},
 	];
@@ -82,13 +87,15 @@ export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 			title: group.label,
 			items: group.sessions.map((s) => {
 				const count = attached(s);
+				const window = input.elsewhere?.(s.id);
 				return {
 					id: `session:${s.id}`,
 					label: s.name,
-					href: `/terminal/${s.id}`,
+					href: href(`/terminal/${s.id}`),
 					icon: "terminal" as const,
 					dot: dotOf(s, device),
 					...(count > 0 ? { count } : {}),
+					...(window === undefined ? {} : { tag: `Win ${window}` }),
 				};
 			}),
 			...(group.state === "online"

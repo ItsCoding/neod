@@ -8,6 +8,7 @@ import {
 } from "react";
 import { Icon } from "@/components/icons";
 import type { MenuItem } from "@/components/ui/menu";
+import { navOf } from "@/features/native/app-navs";
 import { AppIcon } from "./AppIcon";
 import {
 	type ServiceIconOf,
@@ -100,7 +101,9 @@ export function Dock({
 		if (entry.windows.length > 0) items.push({ divider: true });
 		if (
 			!entry.app.hidden &&
-			(!entry.app.single || entry.windows.length === 0)
+			(!entry.app.single ||
+				entry.windows.length === 0 ||
+				navOf(entry.app.id)?.severalWindows)
 		) {
 			items.push({
 				label: entry.windows.length === 0 ? "Open" : "New window",

@@ -27,6 +27,8 @@ export type MenuAction = {
 	/** Right-aligned mono text. */
 	right?: string;
 	checked?: boolean;
+	/** A setting that is on or off (`checked`): assistive technology is told which. */
+	toggle?: boolean;
 	danger?: boolean;
 	disabled?: boolean;
 	tag?: string;
@@ -118,6 +120,18 @@ function DesktopItem({ item }: { item: MenuItem }) {
 			</Dropdown.Item>
 		);
 	}
+	if (item.toggle) {
+		return (
+			<Dropdown.CheckboxItem
+				className={itemClass(item)}
+				checked={item.checked === true}
+				disabled={item.disabled}
+				onSelect={item.onSelect}
+			>
+				<ItemBody item={item} />
+			</Dropdown.CheckboxItem>
+		);
+	}
 	return (
 		<Dropdown.Item
 			className={itemClass(item)}
@@ -147,6 +161,7 @@ function SheetItem({ item, close }: { item: MenuItem; close: () => void }) {
 			type="button"
 			className={itemClass(item)}
 			disabled={item.disabled}
+			aria-pressed={item.toggle ? item.checked === true : undefined}
 			onClick={() => {
 				close();
 				item.onSelect?.();
@@ -163,11 +178,14 @@ export function Menu({
 	items,
 	align = "start",
 	label = "Menu",
+	onCloseAutoFocus,
 }: {
 	trigger: ReactElement;
 	items: MenuItem[];
 	align?: "start" | "end";
 	label?: string;
+	/** The menu has closed and is about to give the focus back to its trigger; `preventDefault` keeps it from doing so. */
+	onCloseAutoFocus?: (event: Event) => void;
 }) {
 	const desktop = useIsDesktop();
 	const layer = useLayer();
@@ -184,6 +202,7 @@ export function Menu({
 						align={align}
 						sideOffset={6}
 						collisionPadding={8}
+						onCloseAutoFocus={onCloseAutoFocus}
 						{...(layer.boundary ? { collisionBoundary: layer.boundary } : {})}
 					>
 						{items.map((item, i) => (
@@ -203,7 +222,11 @@ export function Menu({
 			<Sheet.Trigger asChild>{trigger}</Sheet.Trigger>
 			<Sheet.Portal container={layer.container}>
 				<Sheet.Overlay className="menu-scrim" />
-				<Sheet.Content className="menu" aria-describedby={undefined}>
+				<Sheet.Content
+					className="menu"
+					aria-describedby={undefined}
+					onCloseAutoFocus={onCloseAutoFocus}
+				>
 					<Sheet.Title className="sr-only">{label}</Sheet.Title>
 					{items.map((item, i) => (
 						<SheetItem

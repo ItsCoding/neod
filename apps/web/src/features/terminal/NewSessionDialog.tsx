@@ -1,4 +1,4 @@
-import { CreateSessionInput, DisplayName } from "@neo/shared";
+import { CreateSessionInput } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
 import { Icon } from "@/components/icons";
@@ -11,18 +11,9 @@ import { Tile } from "@/components/ui/table";
 import { useAppHost } from "@/features/native/app-host";
 import { isTransportRefused } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
+import { nameError } from "./names";
 
 export const targetsKey = ["terminal", "targets"] as const;
-
-/** Why a session name is refused. The rules are the shared `DisplayName`; the server checks again. */
-export function nameError(name: string): string | undefined {
-	if (name.length === 0) return "Give the session a name.";
-	if (name.length > 60) return "Use at most 60 characters.";
-	if (!DisplayName.safeParse(name).success) {
-		return "Names cannot contain control characters, such as tabs or line breaks.";
-	}
-	return undefined;
-}
 
 /** The tile of a target in the list. */
 const TARGET_ICON = {
@@ -61,7 +52,10 @@ export function NewSessionDialog({
 	initialTarget,
 	initialCwd,
 	initialCommand,
+	sessionHref = (id) => `/terminal/${id}`,
 }: {
+	/** Where a new session opens: the address as the page's Terminal window writes it. */
+	sessionHref?: (id: string) => string;
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	/** The target to start on (`?target=` of the route), when it exists and can be used. */
@@ -134,7 +128,7 @@ export function NewSessionDialog({
 		setPending(true);
 		trpcClient.terminal.sessions.create
 			.mutate(parsed.data)
-			.then((session) => go(`/terminal/${session.id}`))
+			.then((session) => go(sessionHref(session.id)))
 			.catch((error: unknown) => {
 				setPending(false);
 				setFailure(

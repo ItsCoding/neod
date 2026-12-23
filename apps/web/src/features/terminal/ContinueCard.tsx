@@ -2,6 +2,7 @@ import type { DeviceInfo, TerminalSession } from "@neo/shared";
 import { Icon } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
 import { ago } from "@/lib/ago";
+import { useTerminalWindow } from "./useTerminalWindow";
 
 /**
  * The session to offer under "Continue where you left off": the most recently active running session that
@@ -32,6 +33,7 @@ export function ContinueCard({
 	targetLabel: string;
 }) {
 	const at = `/terminal/${session.id}`;
+	const win = useTerminalWindow();
 	return (
 		<section className="trm-cont" aria-label="Continue where you left off">
 			<div className="trm-cont-top">
@@ -53,13 +55,13 @@ export function ContinueCard({
 			</div>
 			<div className="trm-cont-b">
 				<NavLink
-					href={`${at}?takeover=true`}
+					href={win.href(`${at}?takeover=true`)}
 					className="btn btn-primary btn-lg"
 				>
 					<Icon name="arrow-down" size="sm" />
 					<span>Take over here</span>
 				</NavLink>
-				<NavLink href={`${at}?mode=mirror`} className="btn btn-lg">
+				<NavLink href={win.href(`${at}?mode=mirror`)} className="btn btn-lg">
 					<Icon name="eye" size="sm" />
 					<span>Mirror</span>
 				</NavLink>

@@ -164,12 +164,10 @@ const menuOf = async (name: string, user: ReturnType<typeof userEvent.setup>) =>
 	);
 
 describe("the file browser beside a session in a machine", () => {
-	it("says which machine it is on and as which user, with the machine's own places", async () => {
+	it("has the machine's own places, and leaves naming the machine to the page's banner", async () => {
 		renderIn(VM);
 		await row("notes.txt");
-		const status = screen.getByRole("status");
-		expect(status.textContent).toContain("Files in the machine vm-web");
-		expect(status.textContent).toContain("as dev");
+		expect(screen.queryByRole("status")).toBeNull();
 		const place = screen.getByRole("combobox", { name: "Place" });
 		expect(
 			within(place)
@@ -346,7 +344,7 @@ describe("when this device only watches the session", () => {
 		const user = userEvent.setup();
 		renderIn(WATCHER);
 		await row("notes.txt");
-		expect(screen.getByRole("status").textContent).toContain("View only");
+		// "View only" is said by the page's banner (FilesRemote.test.tsx)
 		expect(
 			(screen.getByRole("button", { name: "New" }) as HTMLButtonElement)
 				.disabled,

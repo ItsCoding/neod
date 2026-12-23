@@ -1,8 +1,4 @@
-import type {
-	ClipboardEntry,
-	TerminalRole,
-	TerminalSession,
-} from "@neo/shared";
+import type { ClipboardEntry, TerminalRole } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import clsx from "clsx";
@@ -33,7 +29,7 @@ import { useWindow } from "@/lib/window";
 import { ClipboardPanel } from "./ClipboardPanel";
 import { type CloseChoice, CloseTerminalDialog } from "./CloseTerminalDialog";
 import { copyText } from "./clipboard";
-import { killFailure, otherController } from "./close-ask";
+import { killFailure } from "./close-ask";
 import { currentDevice } from "./device";
 import { filesAccess } from "./files-access";
 import { checkGate, type SocketGateControl } from "./gate";
@@ -57,9 +53,17 @@ import { useSessionList, useTerminalSettings } from "./queries";
 import { useRenderer } from "./renderer";
 import { startHereHref } from "./SessionGroups";
 import { StatusBar } from "./StatusBar";
-import { TabStrip, useOpenTabs } from "./TabStrip";
+import { TabStrip } from "./TabStrip";
 import { Toolbar } from "./Toolbar";
+import { useTabMoves } from "./tab-moves";
 import { type TerminalSocket, useTerminalSocket } from "./useTerminalSocket";
+import { useOpenTabs, useTerminalWindow } from "./useTerminalWindow";
+import {
+	useSeenController,
+	useSessionNow,
+	useWindowClose,
+} from "./window-close";
+import { ownerOf, readTerminalWindows } from "./windows";
 import { createXterm, resolveScheme, type XtermHandle } from "./xterm";
 import "./terminal.css";
 import "./phone.css";
@@ -124,12 +128,15 @@ function Banner({
 	);
 }
 
-const AllSessions = () => (
-	<NavLink href="/terminal/sessions" className="btn btn-sm">
-		<Icon name="list" size="sm" />
-		<span>All sessions</span>
-	</NavLink>
-);
+function AllSessions() {
+	const win = useTerminalWindow();
+	return (
+		<NavLink href={win.href("/terminal/sessions")} className="btn btn-sm">
+			<Icon name="list" size="sm" />
+			<span>All sessions</span>
+		</NavLink>
+	);
+}
 
 /** Seconds until `at`, counting down. */
 function useSecondsUntil(at: number | null) {
@@ -179,6 +186,7 @@ function Overlay({
 	/** `/terminal/new` on the machine and in the directory of this session, when they are known. */
 	startHere: string | undefined;
 }) {
+	const win = useTerminalWindow();
 	let content: ReactNode = null;
 	let card = true;
 	switch (socket.state) {
@@ -277,7 +285,10 @@ function Overlay({
 					actions={
 						<>
 							<AllSessions />
-							<NavLink href="/terminal/new" className="btn btn-sm btn-primary">
+							<NavLink
+								href={win.href("/terminal/new")}
+								className="btn btn-sm btn-primary"
+							>
 								<Icon name="plus" size="sm" />
 								<span>New session</span>
 							</NavLink>
@@ -405,7 +416,9 @@ export function Workspace({
 	const sessions = useSessionList();
 	const { settings, update } = useTerminalSettings();
 	const [renderer, setRenderer] = useRenderer();
-	const { tabs, close } = useOpenTabs(sessionId);
+	const tw = useTerminalWindow();
+	const { tabs, close, reorder } = useOpenTabs(sessionId, sessions.data);
+	const moves = useTabMoves(sessions.data);
 	const hostRef = useRef<HTMLDivElement>(null);
 	const termRef = useRef<XtermHandle | null>(null);
 	const socketRef = useRef<TerminalSocket | null>(null);
@@ -562,13 +575,52 @@ export function Workspace({
 	useEffect(() => termRef.current?.setReadOnly(!interactive), [interactive]);
 	// The chat view hides the terminal (`visibility: hidden`); a hidden terminal is never focused by code.
 	const chatShownRef = useRef(false);
+	const windowFocusedRef = useRef(win?.focused);
+	windowFocusedRef.current = win?.focused;
 	useEffect(() => {
-		if (interactive && !chatShownRef.current) termRef.current?.focus();
+		// Focusing raises the window: one behind another stays there when its session comes up (several Terminal windows).
+		if (!interactive || windowFocusedRef.current === false) return;
+		// A tab being renamed keeps the keyboard, and so does the tab that got it after a close by keyboard: the connection
+		// of the session may just have come up.
+		const held = document.activeElement?.matches(
+			".trm-tab-rename, [data-keeps-focus]",
+		);
+		if (!chatShownRef.current && !held) termRef.current?.focus();
 	}, [interactive]);
 
 	const listed = sessions.data?.find((s) => s.id === sessionId);
 	const session = listed ?? socket.session;
 	const name = session?.name ?? sessionId;
+
+	// The window is named by the session in front ("Terminal — build"), so several windows can be told apart.
+	const setTitle = useRef(win?.setTitle);
+	setTitle.current = win?.setTitle;
+	const sessionName = session?.name;
+	useEffect(() => {
+		if (!sessionName) return;
+		setTitle.current?.(sessionName);
+		return () => setTitle.current?.("Terminal");
+	}, [sessionName]);
+
+	/** The tab to show when the one at `at` leaves `rest`: the nearest to its left whose session exists, else the first. */
+	const neighbour = (rest: readonly string[], at: number) => {
+		const exists = (id: string) =>
+			!sessions.data || sessions.data.some((s) => s.id === id);
+		return rest.slice(0, at).findLast(exists) ?? rest.find(exists);
+	};
+
+	// The session on screen is now a tab of another open window (moved there, or claimed by it): show the neighbour, so this
+	// window lets go of the session and two sockets of this device never fight for it. The session runs on either way.
+	const place = useRef(0);
+	if (tabs.includes(sessionId)) place.current = tabs.indexOf(sessionId);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `tabs` is the change that is waited for
+	useEffect(() => {
+		const lists = readTerminalWindows();
+		const owner = ownerOf(lists, sessionId);
+		if (!tw.others.some((other) => other.name === owner)) return;
+		const next = neighbour(lists[tw.name] ?? [], place.current);
+		go(tw.href(next ? `/terminal/${next}` : "/terminal/sessions"));
+	}, [tabs, tw.others, sessionId]);
 
 	// The Files button opens the Files app at the session's folder: the machine's files (the remote view) for a session on a
 	// machine, the host's for a session on the host. Whether the machine can be reached is asked of the server. The app keeps
@@ -747,44 +799,16 @@ export function Workspace({
 	const [closeAsk, setCloseAsk] = useState<{
 		id: string;
 		name: string;
-		/** The window's close, waiting for the answer; absent for a tab of the classic view. */
-		resolve?: (close: boolean) => void;
-		/** Another device controls the session: it is not killed from here. */
-		controlledBy?: string;
 		busy?: boolean;
 		error?: string;
 	} | null>(null);
-	const sessionRef = useRef(session);
-	sessionRef.current = session;
-	const otherControllerRef = useRef((s: TerminalSession | null | undefined) =>
-		otherController(s, device),
-	);
-	otherControllerRef.current = (s) => otherController(s, device);
-	const nameRef = useRef(name);
-	nameRef.current = name;
-	const registerCloseGuard = win?.registerCloseGuard;
-	// Registered once the session is live, so it runs after the frame's own question about unsaved work.
-	useEffect(() => {
-		if (!registerCloseGuard || !askable) return;
-		return registerCloseGuard(
-			() =>
-				new Promise<boolean>((resolve) => {
-					setCloseAsk((pending) => {
-						// A second request while the question is open keeps the window.
-						if (pending) {
-							resolve(false);
-							return pending;
-						}
-						return {
-							id: sessionId,
-							name: nameRef.current,
-							resolve,
-							controlledBy: otherControllerRef.current(sessionRef.current),
-						};
-					});
-				}),
-		);
-	}, [registerCloseGuard, askable, sessionId]);
+	// Closing the window asks once, about every running session among its tabs.
+	const windowClose = useWindowClose({
+		sessions: sessions.data,
+		device,
+		busy: closeAsk !== null,
+		current: { id: sessionId, session, askable, detach: socket.detach },
+	});
 
 	// In a window the sessions are tabs of that window: Detach (like Close tab) takes the tab away and does not close the
 	// window, which is named by its app; the session is named by its tab. Without a window (the classic view) Detach leaves
@@ -795,48 +819,54 @@ export function Workspace({
 			return;
 		}
 		socket.detach();
-		go("/terminal/sessions");
+		go(tw.href("/terminal/sessions"));
 	};
 	/** Takes a tab away; the one on screen is detached and the next one (or Sessions) opens. */
 	const finishTabClose = (id: string) => {
 		close(id);
 		if (id !== sessionId) return;
 		socket.detach();
-		const rest = tabs.filter((t) => t !== id);
-		go(
-			rest.length
-				? `/terminal/${rest[Math.max(0, tabs.indexOf(id) - 1)]}`
-				: "/terminal/sessions",
+		const next = neighbour(
+			tabs.filter((t) => t !== id),
+			tabs.indexOf(id),
 		);
+		go(tw.href(next ? `/terminal/${next}` : "/terminal/sessions"));
 	};
 	const closeTab = (id: string) => {
 		const listedTab = sessions.data?.find((s) => s.id === id);
 		const asks =
 			listedTab?.state === "running" && (id !== sessionId || askable);
-		if (asks)
-			setCloseAsk({
-				id,
-				name: listedTab.name,
-				controlledBy: otherController(listedTab, device),
-			});
+		if (asks) setCloseAsk({ id, name: listedTab.name });
 		else finishTabClose(id);
 	};
+	// The question goes by what is true now: a tab dragged to another window takes its question along.
+	const sessionNow = useSessionNow(device, { id: sessionId, session });
+	const askedNow = closeAsk ? sessionNow(closeAsk.id) : undefined;
+	const askedMoved = askedNow?.here === false && !closeAsk?.busy;
+	useEffect(() => {
+		if (askedMoved) setCloseAsk(null);
+	}, [askedMoved]);
+	const askedBy = useSeenController(closeAsk?.id, askedNow?.controlledBy);
 	const answerClose = async (choice: CloseChoice) => {
 		const ask = closeAsk;
 		// While the kill runs nothing else can be chosen.
 		if (!ask || ask.busy) return;
 		if (choice === "cancel") {
 			setCloseAsk(null);
-			ask.resolve?.(false);
+			return;
+		}
+		const at = sessionNow(ask.id);
+		if (!at.here) {
+			setCloseAsk(null);
 			return;
 		}
 		if (choice === "kill") {
-			if (ask.controlledBy !== undefined) return;
+			if (at.controlledBy !== undefined) return;
 			setCloseAsk({ ...ask, busy: true, error: undefined });
 			try {
 				await trpcClient.terminal.sessions.kill.mutate({ id: ask.id });
 			} catch (error) {
-				// Still running: the dialog stays with the reason, and the window or tab with it.
+				// Still running: the dialog stays with the reason, and the tab with it.
 				setCloseAsk({
 					...ask,
 					busy: false,
@@ -848,23 +878,38 @@ export function Workspace({
 			socket.detach();
 		}
 		setCloseAsk(null);
-		if (ask.resolve) ask.resolve(true);
-		else finishTabClose(ask.id);
+		finishTabClose(ask.id);
 	};
 
-	// In a window the open sessions are the window's title bar (the Terminal is one window with its sessions as tabs).
+	/** "Kill session…" of a tab's menu always asks, whatever state this view of the session is in. */
+	const killTab = (id: string) => {
+		const listedTab = sessions.data?.find((s) => s.id === id);
+		if (listedTab?.state !== "running") return;
+		setCloseAsk({ id, name: listedTab.name });
+	};
+	const strip = {
+		currentId: sessionId,
+		tabs,
+		sessions: sessions.data,
+		device,
+		onOpen: (id: string) => go(tw.href(`/terminal/${id}`)),
+		onClose: closeTab,
+		onKill: killTab,
+		onReorder: reorder,
+		newHref: tw.href("/terminal/new"),
+		sessionsHref: tw.href("/terminal/sessions"),
+	};
+
+	// In a window the open sessions are the window's title bar (each Terminal window has its own tabs).
 	useScreen(
 		win
 			? {
 					title: "Terminal",
 					titleBar: (
 						<TabStrip
-							currentId={sessionId}
-							tabs={tabs}
-							sessions={sessions.data}
-							device={device}
-							onOpen={(id) => go(`/terminal/${id}`)}
-							onClose={closeTab}
+							{...strip}
+							moves={moves}
+							windowNumber={tw.number}
 							onNavigate={go}
 						/>
 					),
@@ -872,8 +917,9 @@ export function Workspace({
 			: null,
 	);
 
-	const openHistory = () => go(`/terminal/${sessionId}?history=true`);
-	const closeHistory = () => go(`/terminal/${sessionId}`);
+	const openHistory = () =>
+		go(tw.href(`/terminal/${sessionId}`, { history: true }));
+	const closeHistory = () => go(tw.href(`/terminal/${sessionId}`));
 	const swipe = useSwipeToHistory(
 		isDesktop || history ? undefined : openHistory,
 	);
@@ -882,16 +928,7 @@ export function Workspace({
 		<section className="trm-ws" aria-label="Terminal">
 			{isDesktop ? (
 				<div className="trm-top">
-					{win ? null : (
-						<TabStrip
-							currentId={sessionId}
-							tabs={tabs}
-							sessions={sessions.data}
-							device={device}
-							onOpen={(id) => go(`/terminal/${id}`)}
-							onClose={closeTab}
-						/>
-					)}
+					{win ? null : <TabStrip {...strip} />}
 					<Toolbar
 						sessionId={sessionId}
 						role={socket.role}
@@ -921,7 +958,7 @@ export function Workspace({
 					sessionId={sessionId}
 					sessions={sessions.data}
 					device={device}
-					onOpen={(id) => go(`/terminal/${id}`)}
+					onOpen={(id) => go(tw.href(`/terminal/${id}`))}
 					onBack={onPhone ? host?.back : undefined}
 					onDetach={detach}
 					onHistory={openHistory}
@@ -957,7 +994,7 @@ export function Workspace({
 						name={name}
 						sessionId={sessionId}
 						controllerLabel={session?.controller?.device.label}
-						startHere={session ? startHereHref(session) : undefined}
+						startHere={session ? tw.href(startHereHref(session)) : undefined}
 					/>
 					{history ? (
 						<HistoryViewer
@@ -1001,12 +1038,13 @@ export function Workspace({
 				onOpenChange={setClipboardOpen}
 				autoCopies={socket.role === "controller"}
 			/>
+			{windowClose}
 			{closeAsk ? (
 				<CloseTerminalDialog
 					name={closeAsk.name}
 					busy={closeAsk.busy}
 					error={closeAsk.error}
-					controlledBy={closeAsk.controlledBy}
+					controlledBy={askedBy}
 					onChoice={(choice) => void answerClose(choice)}
 				/>
 			) : null}

@@ -8,6 +8,7 @@ import { ViewToggle } from "@/features/claude-view/ViewToggle";
 import type { ViewChoice } from "@/features/claude-view/view-choice";
 import { AttachButton } from "./AttachButton";
 import { RENDERER_OPTIONS, type RendererMode } from "./renderer";
+import { useTerminalWindow } from "./useTerminalWindow";
 import { VsCodeMenu } from "./VsCodeMenu";
 import { FONT_MAX, FONT_MIN, SCHEME_OPTIONS, type SchemeId } from "./xterm";
 
@@ -61,6 +62,7 @@ export function Toolbar({
 	view?: ViewChoice;
 	onView?: (view: ViewChoice) => void;
 }) {
+	const win = useTerminalWindow();
 	const current = SCHEME_OPTIONS.find((o) => o.id === scheme);
 	return (
 		<div className="trm-tools">
@@ -165,7 +167,7 @@ export function Toolbar({
 			{/* While the VS Code feature is off the button is not there: its reason is an edit of the server's config, not an owner's step. */}
 			<VsCodeMenu sessionId={sessionId} role={role} live={live} hideWhenOff />
 			<NavLink
-				href={`/terminal/${sessionId}?history=true`}
+				href={win.href(`/terminal/${sessionId}?history=true`)}
 				className="btn btn-ghost btn-sm"
 			>
 				<Icon name="file-text" size="sm" />
