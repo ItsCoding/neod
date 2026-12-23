@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS `memory_project` (
 CREATE UNIQUE INDEX IF NOT EXISTS `memory_project_repository_key_unique` ON `memory_project` (`repository_key`);
 --> statement-breakpoint
 -- A computer with access; `token_id` is its `api_token` of kind `memory-device`. Removing access sets `revoked_at`.
+-- `waiting`: how many rows it last said still wait there.
 CREATE TABLE IF NOT EXISTS `memory_device` (
 	`id` text PRIMARY KEY NOT NULL,
 	`name` text NOT NULL,
@@ -20,13 +21,15 @@ CREATE TABLE IF NOT EXISTS `memory_device` (
 	`token_id` text NOT NULL,
 	`created_at` integer NOT NULL,
 	`last_seen_at` integer,
-	`revoked_at` integer
+	`revoked_at` integer,
+	`waiting` integer
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS `memory_device_token_unique` ON `memory_device` (`token_id`);
 --> statement-breakpoint
 -- One folder of one computer: `local_id` is the random id that computer made. `answer` NULL: asked, not answered.
 -- `decided_in`: `device` or `app`. `keep_pending`: a Yes was taken back and the owner has not said keep or delete.
+-- `folder`: the folder as the app shows it (the home folder as `~`), sent with a Yes.
 CREATE TABLE IF NOT EXISTS `memory_answer` (
 	`project_id` text NOT NULL REFERENCES `memory_project`(`id`) ON DELETE cascade,
 	`device_id` text NOT NULL REFERENCES `memory_device`(`id`) ON DELETE cascade,
@@ -36,7 +39,8 @@ CREATE TABLE IF NOT EXISTS `memory_answer` (
 	`revision` integer DEFAULT 0 NOT NULL,
 	`decided_at` integer,
 	`decided_in` text,
-	`keep_pending` integer DEFAULT false NOT NULL
+	`keep_pending` integer DEFAULT false NOT NULL,
+	`folder` text
 );
 --> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS `memory_answer_device_local_unique` ON `memory_answer` (`device_id`, `local_id`);

@@ -119,7 +119,9 @@ describe("migration 0100_memory", () => {
 		answer(db, "p", "d", "l");
 		session(db, "s", "p", "d", "e");
 		expect(db.select().from(memoryProject).get()?.blocked).toBe(false);
+		expect(db.select().from(memoryDevice).get()?.waiting).toBeNull();
 		expect(db.select().from(memoryAnswer).get()).toMatchObject({
+			folder: null,
 			answer: null,
 			older: null,
 			revision: 0,

@@ -2526,6 +2526,8 @@ export const memoryDevice = sqliteTable(
 		createdAt: integer("created_at").notNull(),
 		lastSeenAt: integer("last_seen_at"),
 		revokedAt: integer("revoked_at"),
+		/** How many rows the computer last said still wait there. */
+		waiting: integer("waiting"),
 	},
 	(table) => [uniqueIndex("memory_device_token_unique").on(table.tokenId)],
 );
@@ -2553,6 +2555,8 @@ export const memoryAnswer = sqliteTable(
 		keepPending: integer("keep_pending", { mode: "boolean" })
 			.notNull()
 			.default(false),
+		/** The folder as the app shows it (the home folder as `~`), sent with a Yes. */
+		folder: text("folder"),
 	},
 	(table) => [
 		uniqueIndex("memory_answer_device_local_unique").on(

@@ -14,6 +14,10 @@ export const MEMORY_NAME_MAX = 120;
 export const MEMORY_TITLE_MAX = 200;
 /** The most characters of a row's `file`. */
 export const MEMORY_FILE_MAX = 4096;
+/** The most characters of a folder as the app shows it. */
+export const MEMORY_FOLDER_MAX = 300;
+/** The most rows a computer reports as still waiting. */
+export const MEMORY_WAITING_MAX = 1_000_000;
 /** The most folders of one hello. */
 export const MEMORY_FOLDERS_MAX = 500;
 /** The most characters of a repository's remote. */
@@ -57,6 +61,25 @@ export const MemoryName = z
 			!/[/\\]/.test(name) &&
 			!UNSEEN.test(name),
 		"Not a plain name",
+	);
+
+// A home folder spelled out, which would name the person: Linux, macOS, root and Windows.
+const HOME_PREFIX =
+	/^(?:\/home\/|\/Users\/|\/root|[A-Za-z]:[\\/]+[Uu][Ss][Ee][Rr][Ss][\\/])/;
+
+/**
+ * A folder as the app shows it, such as `~/code/neod`: the computer puts `~` for the home folder before sending, and a value that
+ * still starts with one is refused. No control or invisible character. Sent only with a Yes or "Only facts".
+ */
+export const MemoryFolder = z
+	.string()
+	.min(1)
+	.max(MEMORY_FOLDER_MAX)
+	.refine(
+		(folder) =>
+			!UNSEEN.test(folder) &&
+			!HOME_PREFIX.test(folder.trimStart().replace(/\/{2,}/g, "/")),
+		"Not a folder with the home folder written as ~",
 	);
 
 /** A session's title: one line. */
@@ -261,7 +284,7 @@ export const HelloReply = z.strictObject({
 });
 export type HelloReply = z.infer<typeof HelloReply>;
 
-/** The owner's answer for one folder. A repository may come only with `yes` or `facts`. */
+/** The owner's answer for one folder. A repository and the folder as shown may come only with `yes` or `facts`. */
 export const AnswerRequest = z
 	.strictObject({
 		v: z.literal(1),
@@ -270,18 +293,17 @@ export const AnswerRequest = z
 		answer: MemoryAnswer,
 		older: z.boolean().optional(),
 		repository: MemoryRepository.optional(),
+		folder: MemoryFolder.optional(),
 	})
 	.superRefine((request, ctx) => {
-		if (
-			request.repository !== undefined &&
-			request.answer !== "yes" &&
-			request.answer !== "facts"
-		)
-			ctx.addIssue({
-				code: "custom",
-				path: ["repository"],
-				message: "No repository without a Yes",
-			});
+		if (request.answer === "yes" || request.answer === "facts") return;
+		for (const field of ["repository", "folder"] as const)
+			if (request[field] !== undefined)
+				ctx.addIssue({
+					code: "custom",
+					path: [field],
+					message: "Not without a Yes",
+				});
 	});
 export type AnswerRequest = z.infer<typeof AnswerRequest>;
 
@@ -296,6 +318,8 @@ export const RowsRequest = z.strictObject({
 	session: MemoryId,
 	title: MemoryTitle.optional(),
 	rows: z.array(MemoryRow).max(MEMORY_ROWS_MAX),
+	/** How many rows of approved projects still wait on the computer after this request. */
+	waiting: z.number().int().min(0).max(MEMORY_WAITING_MAX).optional(),
 });
 export type RowsRequest = z.infer<typeof RowsRequest>;
 
@@ -390,6 +414,8 @@ export const MemoryProjectComputer = z.strictObject({
 	/** Null: asked, not answered. */
 	answer: MemoryAnswer.nullable(),
 	older: z.boolean().nullable(),
+	/** The folder as the computer named it with its Yes; null: not sent. */
+	folder: MemoryFolder.nullable(),
 	sessions: Count,
 	bytes: Count,
 	/** It stopped sending, and the owner has not yet said whether to keep or delete what is stored. */
@@ -400,7 +426,7 @@ export type MemoryProjectComputer = z.infer<typeof MemoryProjectComputer>;
 const projectShape = {
 	id: MemoryId,
 	name: MemoryName,
-	/** `repositoryKey` of the remote; null: not a repository, or not known. A computer never sends a path. */
+	/** `repositoryKey` of the remote; null: not a repository, or not known. */
 	repository: z.string().max(MEMORY_REMOTE_MAX).nullable(),
 	/** No on all computers. */
 	blocked: z.boolean(),
@@ -440,6 +466,8 @@ export const MemoryComputer = z.strictObject({
 	platform: MemoryPlatform,
 	createdAt: At,
 	lastSeenAt: At.nullable(),
+	/** Rows still waiting there, as its last delivery said; null: it has not said. */
+	waiting: Count.max(MEMORY_WAITING_MAX).nullable(),
 	/** The projects it has a Yes for. */
 	sends: z.array(MemoryId).max(MEMORY_LIST_MAX),
 	/** Further projects the owner let it search and read. */

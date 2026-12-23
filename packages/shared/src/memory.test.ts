@@ -333,6 +333,66 @@ describe("device protocol", () => {
 		);
 	});
 
+	test("answer takes the folder as the app shows it, only with yes or facts", () => {
+		const base = { v: 1, localId: LOCAL, name: "neod" };
+		for (const folder of [
+			"~",
+			"~/code/neod",
+			"~\\code\\neod",
+			"/srv/work/neod",
+			"D:\\work\\neod",
+			"~/My Projects/B\u00fcro",
+			`~/${"a".repeat(298)}`,
+		]) {
+			for (const answer of ["yes", "facts"])
+				expect(ok(AnswerRequest, { ...base, answer, folder }), folder).toBe(
+					true,
+				);
+			for (const answer of ["no", "later"])
+				expect(ok(AnswerRequest, { ...base, answer, folder }), folder).toBe(
+					false,
+				);
+		}
+	});
+
+	test.each([
+		"",
+		"/home/user/code/neod",
+		"//home/user/code",
+		" /home/user/code",
+		"/Users/user/code",
+		"/root",
+		"/root/code",
+		"C:\\Users\\user\\code",
+		"c:\\users\\user",
+		"C:/Users/user/code",
+		"~/a\nb",
+		"~/a\u0000b",
+		"~/a\u200bb",
+		"~/a\u202eb",
+		`~/${"a".repeat(299)}`,
+	])("answer refuses the folder %j", (folder) => {
+		expect(
+			ok(AnswerRequest, {
+				v: 1,
+				localId: LOCAL,
+				name: "neod",
+				answer: "yes",
+				folder,
+			}),
+		).toBe(false);
+	});
+
+	test("rows may say how many still wait on the computer", () => {
+		const request = { v: 1, localId: LOCAL, session: "s-1", rows: [] };
+		for (const waiting of [0, 12, 1_000_000])
+			expect(ok(RowsRequest, { ...request, waiting })).toBe(true);
+		for (const waiting of [-1, 1.5, 1_000_001, "1", null])
+			expect(ok(RowsRequest, { ...request, waiting }), String(waiting)).toBe(
+				false,
+			);
+	});
+
 	test("rows take at most 500 and a one-line title", () => {
 		const request = { v: 1, localId: LOCAL, session: "s-1", rows: [row] };
 		expect(ok(RowsRequest, request)).toBe(true);
@@ -458,6 +518,7 @@ describe("the app's views", () => {
 				device: "d-1",
 				answer: null,
 				older: null,
+				folder: null,
 				sessions: 0,
 				bytes: 0,
 				keepPending: false,
@@ -483,6 +544,7 @@ describe("the app's views", () => {
 				platform: "linux",
 				createdAt: 1,
 				lastSeenAt: null,
+				waiting: null,
 				sends: ["p-1"],
 				granted: [],
 			}),
