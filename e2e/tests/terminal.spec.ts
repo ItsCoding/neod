@@ -380,6 +380,75 @@ test.describe("the Terminal in the native shell", () => {
 		await expect(page.locator(".trm-status")).toContainText("Controller");
 	});
 
+	test("a tab is dragged out into its own window and docked back, and closing the window asks once about both sessions", async ({
+		page,
+		server,
+	}) => {
+		await pinDomTerminalRenderer(page.context());
+		await firstRunSetup(page, server);
+		await gotoApp(page, "/terminal/sessions");
+		await newSession(page, "alpha");
+		await plusSession(page, "beta");
+		await run(page, "echo dragged-along");
+		await expect(line(page, "dragged-along")).toHaveCount(1);
+
+		/** Press the tab `name` of window `n` and move there; the caller lets go. */
+		const drag = async (n: number, name: string, x: number, y: number) => {
+			const box = await terminalWindow(page)
+				.nth(n)
+				.locator(".wm-bar")
+				.getByRole("tab")
+				.filter({ hasText: new RegExp(`^${name}$`) })
+				.boundingBox();
+			if (!box) throw new Error("tab not on screen");
+			await page.mouse.move(box.x + 30, box.y + box.height / 2);
+			await page.mouse.down();
+			await page.mouse.move(x, y, { steps: 10 });
+		};
+
+		// Out of the title bar, over the lower part of the screen: a window of its own.
+		await drag(0, "beta", 500, 620);
+		await expect(
+			page.getByText("Release to open in a new window"),
+		).toBeVisible();
+		await page.mouse.up();
+		await expect(terminalWindow(page)).toHaveCount(2);
+		await expect(tabsOf(page, 0)).toHaveText(["alpha"]);
+		await expect(tabsOf(page, 1)).toHaveText(["beta"]);
+		const second = terminalWindow(page).nth(1);
+		await expect(second.locator(".xterm-rows")).toContainText("dragged-along");
+		await expect(second.locator(".trm-status")).toContainText("Controller");
+
+		// Back onto the first window's title bar; the window left empty closes without a question.
+		const bar = await terminalWindow(page)
+			.first()
+			.locator(".wm-bar .trm-tabs-s")
+			.boundingBox();
+		if (!bar) throw new Error("no title bar");
+		await drag(1, "beta", bar.x + bar.width + 20, bar.y + bar.height / 2);
+		await expect(page.getByText("Add to Window 1")).toBeVisible();
+		await page.mouse.up();
+		await expect(terminalWindow(page)).toHaveCount(1);
+		await expect(tabsOf(page, 0)).toHaveText(["alpha", "beta"]);
+		await expect(page.locator(".xterm-rows")).toContainText("dragged-along");
+		await expect(page.locator(".trm-status")).toContainText("Controller");
+
+		// One question for the window; leaving it, both sessions keep running.
+		await terminalWindow(page)
+			.getByRole("button", { name: "Close", exact: true })
+			.click();
+		const ask = page.getByRole("dialog", { name: "Close this window?" });
+		await expect(ask.getByRole("listitem")).toHaveText(["alpha", "beta"]);
+		await ask.getByRole("button", { name: "Close window" }).click();
+		await expect(ask).toHaveCount(0);
+		await expect(terminalWindow(page)).toHaveCount(0);
+		await gotoApp(page, "/terminal/sessions");
+		await expect(tabsOf(page, 0)).toHaveText(["alpha", "beta"]);
+		await expect(
+			terminalWindow(page).locator(".wm-bar .trm-sess-btn .count"),
+		).toHaveText("2");
+	});
+
 	test("the welcome screen offers New session, Files and VS Code; Files opens the Files app and VS Code says why it is off", async ({
 		page,
 		server,
