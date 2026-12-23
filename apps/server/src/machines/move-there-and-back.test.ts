@@ -62,6 +62,8 @@ const noSideFiles = (h: Helper) => {
 	expect(h.staged.has(m.uuid)).toBe(false);
 	expect(h.kept.has(m.uuid)).toBe(false);
 };
+const disks = async (vm: MoveRig["src"]) =>
+	(await vm.volumes("neo-vms")).map((v) => v.name);
 async function moveTo(to: BoxId) {
 	await m.rig.machines.refresh();
 	const job = await startMove(m.startDeps, { name: MV, to, backup: false });
@@ -224,6 +226,9 @@ describe("a cut at each firmware step of the move back", () => {
 					expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
 					expect(m.h2.state.get(m.uuid), `cut ${n}`).toEqual(RECORDED);
 					noSideFiles(m.h2);
+					// the copy is only retired here (its files are not its own), so its disk has to go by itself; the original's stays
+					expect(await disks(m.src), `cut ${n}`).toEqual([]);
+					expect(await disks(m.dst), `cut ${n}`).toEqual([`${MV}-disk0.qcow2`]);
 					expect(m.h1.state.get(m.uuid)).toEqual(USED);
 				}
 				await m.dispose();
