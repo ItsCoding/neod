@@ -1080,11 +1080,12 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 			const dir = `${home}/neod-sftp-files`;
 			const there = (...test: string[]) =>
 				runSecond(["test", ...test]).status === 0;
-			runSecond([
+			const made = runSecond([
 				"sh",
 				"-c",
 				`rm -rf ${dir} && mkdir -p ${dir}/keep ${dir}/tree/sub && touch ${dir}/keep/file ${dir}/tree/sub/file && ln -s /etc ${dir}/tree/sub/etc && ln -s ${dir}/keep ${dir}/tree/sub/keep && chown -R ${LOGIN_USER}: ${dir}`,
 			]);
+			expect(made.status, made.out).toBe(0);
 			const { driver } = driverFor("tmux");
 			const executor = createSftpExecutor({
 				open: async () => {
@@ -1172,6 +1173,88 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 				runSecond(["rm", "-rf", dir]);
 			}
 			expect(execFileSync("ls", [work]).toString()).not.toMatch(/neo-srv-/);
+		}, 300_000);
+
+		it("sftp: a file the account may not read is refused, and one of another group keeps what the account may give", async () => {
+			const dir = `/home/${LOGIN_USER}/neod-sftp-rights`;
+			// `neodshared` is a group of the account (a new login has it), `neodother` is not
+			const made = runSecond([
+				"sh",
+				"-c",
+				`rm -rf ${dir} && groupadd -f neodother && groupadd -f neodshared && usermod -aG neodshared ${LOGIN_USER} && mkdir -p ${dir} && printf secret > ${dir}/secret && printf old > ${dir}/other && printf old > ${dir}/shared && chown -R ${LOGIN_USER}: ${dir} && chown root: ${dir}/secret && chmod 600 ${dir}/secret && chgrp neodother ${dir}/other && chgrp neodshared ${dir}/shared && chmod 640 ${dir}/other ${dir}/shared`,
+			]);
+			expect(made.status, made.out).toBe(0);
+			const own = runSecond(["id", "-gn", LOGIN_USER]).out.trim();
+			const rights = (name: string) =>
+				runSecond(["stat", "-c", "%U:%G:%a", `${dir}/${name}`]).out.trim();
+			const { driver } = driverFor("tmux");
+			const executor = createSftpExecutor({
+				open: async () => {
+					const remote = await driver.openSftp?.(TARGET);
+					if (!remote) throw new Error("no sftp");
+					return remote;
+				},
+				name: "web-02",
+				user: LOGIN_USER,
+			});
+			const files = new FilesService({
+				executor,
+				user: LOGIN_USER,
+				machine: "web-02",
+				maxUploadBytes: 1024 * 1024,
+			});
+			const save = async (name: string, content: string) => {
+				const read = await files.read(`${dir}/${name}`);
+				if (read.kind !== "text") throw new Error("text expected");
+				return files.save({
+					path: `${dir}/${name}`,
+					content,
+					token: read.token,
+				});
+			};
+			const upload = (name: string) =>
+				files.upload({
+					dir,
+					name,
+					size: 4,
+					overwrite: true,
+					stream: Readable.from([Buffer.from("sent")]),
+				});
+			try {
+				for (const asked of [
+					() => files.download(`${dir}/secret`),
+					() => files.preview(`${dir}/secret`, null),
+					() => files.read(`${dir}/secret`),
+				])
+					await expect(asked()).rejects.toMatchObject({
+						filesCode: "PERMISSION",
+						message: `Permission denied for ${LOGIN_USER}`,
+					});
+
+				// a group of the account: a new file takes it, so the file is replaced whole
+				expect(await save("shared", "new")).toMatchObject({
+					status: "saved",
+					atomic: true,
+				});
+				expect(rights("shared")).toBe(`${LOGIN_USER}:neodshared:640`);
+				// a group that is not the account's: written in place, and the file stays what it was
+				expect(await save("other", "new")).toMatchObject({
+					status: "saved",
+					atomic: false,
+				});
+				expect(rights("other")).toBe(`${LOGIN_USER}:neodother:640`);
+
+				await upload("shared");
+				expect(rights("shared")).toBe(`${LOGIN_USER}:neodshared:640`);
+				// an upload replaces the file; the group it may not give is the account's own then
+				await upload("other");
+				expect(rights("other")).toBe(`${LOGIN_USER}:${own}:640`);
+				expect(runSecond(["cat", `${dir}/other`]).out).toBe("sent");
+			} finally {
+				await executor.close();
+				runSecond(["gpasswd", "-d", LOGIN_USER, "neodshared"]);
+				runSecond(["rm", "-rf", dir]);
+			}
 		}, 300_000);
 
 		it("nothing but the generated config is on the command line of a call", async () => {
