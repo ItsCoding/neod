@@ -14,7 +14,7 @@ import {
 	serverFailureText,
 	TypedPasswordError,
 } from "@neo/host";
-import { type PasswordRefusal, type SshServerAddInput } from "@neo/shared";
+import type { PasswordRefusal, SshServerAddInput } from "@neo/shared";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import { audit } from "../db/schema.js";

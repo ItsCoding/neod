@@ -247,6 +247,8 @@ export class SshServerService {
 				: undefined;
 		const now = this.#o.clock();
 		const row = store.transaction(() => {
+			// again: it may have gone, or got a jump host of its own, while the server was asked
+			if (input.jumpId) connections.jumpRow(input.jumpId);
 			const made = store.insert({
 				name: input.name,
 				address: input.address,

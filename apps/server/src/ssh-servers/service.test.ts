@@ -253,6 +253,21 @@ describe("add", () => {
 			t.service.add(t.addInput({ name: "db-01", jumpId: "srv-00000000" }), WHO),
 		).rejects.toThrow("There is no such server");
 	});
+
+	test("a jump host that goes while the server behind it is being added: nothing is added", async () => {
+		const t = setup();
+		const jump = await t.bastion();
+		const probe = t.driver.probe.bind(t.driver);
+		t.driver.probe = async (...call) => {
+			const answer = await probe(...call);
+			await t.service.remove({ id: jump.id, removeKeyFromServer: false }, WHO);
+			return answer;
+		};
+		await expect(
+			t.service.add(t.addInput({ jumpId: jump.id }), WHO),
+		).rejects.toThrow("There is no such server");
+		expect(t.service.list()).toEqual([]);
+	});
 });
 
 describe("probe", () => {
