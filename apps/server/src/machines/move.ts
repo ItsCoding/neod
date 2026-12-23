@@ -462,7 +462,13 @@ export async function moveChecks(
 
 	// ---- the names on the target ----
 	const taken: string[] = [];
-	if ((await targetVm.get(input.name).catch(() => null)) !== null)
+	// An error is never read as "free": a box that cannot say what it has is a refusal, not an empty box.
+	let unreadable: string | null = null;
+	const unread = (error: unknown) => {
+		unreadable ??= error instanceof Error ? error.message : "it did not answer";
+		return null;
+	};
+	if ((await targetVm.get(input.name).catch(unread)) !== null)
 		taken.push(`a machine named ${input.name}`);
 	if (machines.list().some((m) => m.box === input.to && m.id === detail.id))
 		taken.push("a machine with the same UUID");
@@ -472,26 +478,35 @@ export async function moveChecks(
 	)
 		taken.push("a kept original of an earlier move");
 	if (machines.isReserved(input.name)) taken.push("a name that is in use");
+	// the pool is read again, not taken from a list that may be old
 	const targetVolumes = new Set(
-		(await targetVm.volumes("neo-vms")).map((v) => v.name),
+		(
+			(await targetVm.volumes("neo-vms", { refresh: true }).catch(unread)) ?? []
+		).map((v) => v.name),
 	);
 	const clash = detail.disks.filter(
 		(d) => d.volume && targetVolumes.has(d.volume),
 	);
 	if (clash.length > 0) taken.push(`a disk file named ${clash[0]?.volume}`);
 	checks.push(
-		taken.length === 0
-			? pass(
+		unreadable !== null
+			? refuse(
 					"names",
-					"The name, the UUID and the disk files are free on the other box",
+					`${toInfo.name} could not say which machines and disk files it has (${String(unreadable).slice(0, 200)})`,
+					"Try again when the box answers",
 				)
-			: refuse(
-					"names",
-					`${toInfo.name} has ${taken.join(" and ")}`,
-					taken.some((t) => t.includes("original"))
-						? "Go back to the box it came from, or delete the original of the earlier move, and try again"
-						: "Remove or rename that on the other box, and try again",
-				),
+			: taken.length === 0
+				? pass(
+						"names",
+						"The name, the UUID and the disk files are free on the other box",
+					)
+				: refuse(
+						"names",
+						`${toInfo.name} has ${taken.join(" and ")}`,
+						taken.some((t) => t.includes("original"))
+							? "Go back to the box it came from, or delete the original of the earlier move, and try again"
+							: "Remove or rename that on the other box, and try again",
+					),
 	);
 
 	// ---- the backup ----

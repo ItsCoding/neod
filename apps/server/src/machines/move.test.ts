@@ -275,6 +275,17 @@ describe("room, memory, names", () => {
 		expect(check.text).toMatch(/disk file/);
 	});
 
+	test("a box that cannot say which machines it has is a refusal: an error is never read as free", async () => {
+		m = await moveRig();
+		m.box.driver.get = async () => {
+			throw new Error("the box did not answer");
+		};
+		const check = await one("names");
+		expect(check.ok).toBe(false);
+		expect(check.text).toMatch(/could not say which machines/);
+		expect(check.fix).toMatch(/Try again/);
+	});
+
 	test("the kept original of an earlier move holds the name", async () => {
 		m = await moveRig();
 		m.rig.machines.originals.begin({
