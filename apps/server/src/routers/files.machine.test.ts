@@ -148,7 +148,7 @@ async function setup(
 	};
 }
 
-describe("files router and a saved server, which cannot be served yet", () => {
+describe("files router with a saved server, where none are served", () => {
 	test("every call that names a server is refused and leaves the host's files alone", async () => {
 		const t = await setup();
 		writeFileSync(join(t.hostRoot, "a.txt"), "of the host");

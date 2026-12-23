@@ -390,7 +390,13 @@ export const dropRouter = router({
 				const parts = dropOf(ctx);
 				const service = filesOf(ctx, input);
 				const device = parts.devices.touch(ctx.session.id, ctx.userAgent ?? "");
-				const { path, session: _session, device: _device, ...options } = input;
+				const {
+					path,
+					session: _session,
+					device: _device,
+					server: _server,
+					...options
+				} = input;
 				const where = auditPath(service, path);
 				return parts.links.shareFromFiles(
 					service,
