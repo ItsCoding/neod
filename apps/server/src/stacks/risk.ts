@@ -1200,9 +1200,7 @@ export function inStackFolder(keys: string[], dir: string): string[] {
 					.split(folder)
 					.reduce(
 						(head, tail) =>
-							head +
-							(/^($|[/>:,"])/.test(tail) ? STACK_FOLDER : folder) +
-							tail,
+							head + (/^($|[/>:,"])/.test(tail) ? STACK_FOLDER : folder) + tail,
 					),
 			key,
 		),

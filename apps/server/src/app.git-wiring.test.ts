@@ -43,8 +43,10 @@ describe("draft deploy keys of the git wizard", () => {
 			db.$client.close();
 		});
 		await app.ready();
-		expect(at(Date.now()).list("draft/").map((s) => s.name)).toEqual([
-			"draft/still-open-bbbbbbbb/deploy-key",
-		]);
+		expect(
+			at(Date.now())
+				.list("draft/")
+				.map((s) => s.name),
+		).toEqual(["draft/still-open-bbbbbbbb/deploy-key"]);
 	});
 });

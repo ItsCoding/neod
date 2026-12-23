@@ -183,9 +183,8 @@ export function ApprovalBanner({
 						{approval.commit
 							? `Commit ${approval.commit.slice(0, 12)}`
 							: "This stack"}{" "}
-						asks for:{" "}
-						{approval.risks.map((r) => RISK_TEXT[r].title).join(", ")}. neod did
-						not deploy it.
+						asks for: {approval.risks.map((r) => RISK_TEXT[r].title).join(", ")}
+						. neod did not deploy it.
 					</Banner>
 				</div>
 			) : null}

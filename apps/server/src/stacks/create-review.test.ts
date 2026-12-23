@@ -21,6 +21,7 @@ const HOSTNET = service("recorder", "    network_mode: host\n");
 const FROM_ENV = service(
 	"web",
 	// the variable is not at the start: the mock resolves a relative source before it fills variables
+	// biome-ignore lint/suspicious/noTemplateCurlyInString: compose syntax
 	'    volumes:\n      - "/opt/${DATA-shown}:/data"\n',
 );
 

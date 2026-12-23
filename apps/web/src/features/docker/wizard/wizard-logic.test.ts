@@ -266,11 +266,8 @@ describe("state helpers", () => {
 			"network_mode_host",
 		];
 		expect(
-			buildCreateInput(
-				state({ name: "a1", acknowledged: ticked }),
-				"op",
-				shown,
-			)?.review,
+			buildCreateInput(state({ name: "a1", acknowledged: ticked }), "op", shown)
+				?.review,
 		).toEqual({
 			acknowledge: ["privileged"],
 			riskKeys: ["privileged|web|true"],

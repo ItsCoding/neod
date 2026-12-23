@@ -290,37 +290,41 @@ describe("a stack on another box", () => {
 		["as shown: it runs there", undefined, "succeeded", ["web"]],
 		// the code was ticked, the capability was not the one shown
 		["a variable asks for more: it waits", "SYS_ADMIN", "needs-approval", []],
-	])("the ticks of Review travel with create to another box; %s", async (_what, cap, result, ups) => {
-		const compose =
-			"services:\n  web:\n    image: traefik/whoami:latest\n    cap_add:\n      - ${CAP-NET_ADMIN}\n";
-		const check = await service().validate({
-			text: compose,
-			source: { kind: "inline" },
-			box: "box-00000b02" as never,
-		});
-		const { jobId } = await service().create(
-			boxInput("web", {
-				compose,
-				deploy: true,
-				env: cap ? [{ key: "CAP", value: cap, kind: "plain" }] : [],
-				review: {
-					acknowledge: ["cap_add"],
-					riskKeys: check.riskKeys ?? [],
-				},
-			}),
-		);
-		await waitFor(
-			() => service().store.revision(rowOf().id, 1)?.result !== "running",
-			"the revision is settled",
-		);
-		await waitFor(
-			() => t.h.jobs.get(jobId ?? "")?.state !== "running",
-			"the job is over",
-		);
-		expect(service().store.revision(rowOf().id, 1)?.result).toBe(result);
-		// nothing was handed to the box before the owner allowed it
-		expect(t.stacks.ups).toEqual(ups);
-	});
+	])(
+		"the ticks of Review travel with create to another box; %s",
+		async (_what, cap, result, ups) => {
+			const compose =
+				// biome-ignore lint/suspicious/noTemplateCurlyInString: compose syntax
+				"services:\n  web:\n    image: traefik/whoami:latest\n    cap_add:\n      - ${CAP-NET_ADMIN}\n";
+			const check = await service().validate({
+				text: compose,
+				source: { kind: "inline" },
+				box: "box-00000b02" as never,
+			});
+			const { jobId } = await service().create(
+				boxInput("web", {
+					compose,
+					deploy: true,
+					env: cap ? [{ key: "CAP", value: cap, kind: "plain" }] : [],
+					review: {
+						acknowledge: ["cap_add"],
+						riskKeys: check.riskKeys ?? [],
+					},
+				}),
+			);
+			await waitFor(
+				() => service().store.revision(rowOf().id, 1)?.result !== "running",
+				"the revision is settled",
+			);
+			await waitFor(
+				() => t.h.jobs.get(jobId ?? "")?.state !== "running",
+				"the job is over",
+			);
+			expect(service().store.revision(rowOf().id, 1)?.result).toBe(result);
+			// nothing was handed to the box before the owner allowed it
+			expect(t.stacks.ups).toEqual(ups);
+		},
+	);
 
 	test.each([
 		[

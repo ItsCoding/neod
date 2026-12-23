@@ -318,10 +318,7 @@ describe("StackDetailPage", () => {
 			within(dialog)
 				.getAllByRole("listitem")
 				.map((li) => li.textContent),
-		).toEqual([
-			"recorder: Uses the host network",
-			"app: Runs privileged",
-		]);
+		).toEqual(["recorder: Uses the host network", "app: Runs privileged"]);
 		expect(dialog.textContent).not.toMatch(
 			/since the last approved|in this change|network_mode_host/,
 		);
