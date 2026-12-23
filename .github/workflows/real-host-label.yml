@@ -1,12 +1,23 @@
-# Starts the heavy run (real-host.yml) when the label `real-host` is added to a DRAFT pull request. Why a workflow of its own:
-# real-host.yml cannot listen to "a label was added" itself, because that event fires for every label (bug, ready, ...) and would
-# start a second run on the same commit whose jobs are all skipped; a skipped check hides the red result of the real run under the
-# same name. Here the other labels end in one skipped job of this workflow (named below), and the checks of the label run are
-# named "<this job's name> / ...", so none of them can replace a check of the real run.
+# The manual start of the full run (real-host.yml) for a PULL REQUEST: adding the label `real-host` starts it once, for the head
+# commit the pull request has at that moment. Draft or ready, branch of this repository or fork. A push to the pull request starts
+# nothing and leaves the new commit WITHOUT a verdict; remove the label and add it again to run the new commit (the event is "a
+# label was added", so adding it again always starts a new run). A label of another name starts nothing.
 #
-# A pull request that is not a draft already runs on every push, so the label does nothing there (and cannot cancel a run).
+# Why this and not `gh workflow run`: GitHub ignores the checks of a workflow_dispatch run when it judges a pull request, so a
+# dispatched run can never satisfy a required check. A label run is a pull_request event; its checks count. (Dispatch stays for a
+# branch without a pull request; docs/contributing.md.)
+#
+# The check to require in the ruleset of main, exactly as GitHub shows it (the name of the caller job, " / ", the name of the
+# called job):
+#     Full run for a pull request with the label real-host / Real host and e2e: all green
+# Do not rename the job below without changing the ruleset. For a label of another name the job below is skipped, which leaves
+# one skipped check named "Full run for a pull request with the label real-host" (no " / ..." part): that is not the verdict's
+# name, so it satisfies nothing. This is why the `if:` sits on this caller job and never inside real-host.yml, where a skipped
+# job named like the verdict would count as passing (see the header there).
+#
 # Safety: pull_request, never pull_request_target; read-only token, no secrets; only users with triage or write access can add a
-# label. Nothing of the label or the pull request (names, titles) reaches a shell: it is only compared in `if:`.
+# label. Nothing of the label or the pull request (names, titles) reaches a shell: it is only compared in `if:`. The jobs of a fork
+# run in the restricted fork context.
 
 name: Real host label
 
@@ -18,9 +29,11 @@ permissions:
   contents: read
 
 jobs:
-  heavy:
-    name: Heavy run for a draft with the label real-host
-    if: github.event.label.name == 'real-host' && github.event.pull_request.draft == true
+  full:
+    name: Full run for a pull request with the label real-host
+    if: github.event.label.name == 'real-host'
     uses: ./.github/workflows/real-host.yml
+    # actions: read is what the gate job of the called workflow asks for (it only uses it on a push to main).
     permissions:
       contents: read
+      actions: read

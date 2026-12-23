@@ -1,4 +1,6 @@
 import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -15,6 +17,9 @@ const run = (env: Record<string, string>) => {
 const green = {
 	GATE: "success",
 	WANTED: "true",
+	UNIT: "success",
+	WEB: "success",
+	STATE_LOCK: "success",
 	RELEASE: "success",
 	REAL_HOST: "success",
 	E2E: "success",
@@ -24,56 +29,75 @@ describe("scripts/ci-heavy-summary.sh", () => {
 	it("is green only when the run was wanted and everything succeeded", () => {
 		const r = run(green);
 		expect(r.status).toBe(0);
-		expect(r.out).toContain("All real-host shards and all e2e jobs succeeded");
+		expect(r.out).toContain(
+			"All unit, web, state-lock, real-host and e2e jobs succeeded",
+		);
 	});
 
-	it.each(["failure", "cancelled", "skipped"])(
-		"is not green when the real-host shards ended with %s",
-		(result) => {
-			const r = run({ ...green, REAL_HOST: result });
+	it.each([
+		["UNIT", "unit and contract shards"],
+		["WEB", "web shards"],
+		["STATE_LOCK", "state-lock tests"],
+		["RELEASE", "release build"],
+		["REAL_HOST", "real-host shards"],
+		["E2E", "e2e jobs"],
+	])("is not green when %s did not succeed", (key, name) => {
+		for (const result of ["failure", "cancelled", "skipped", ""]) {
+			const r = run({ ...green, [key]: result });
 			expect(r.status).toBe(1);
-			expect(r.out).toContain(`real-host shards ended with '${result}'`);
-		},
-	);
+			expect(r.out).toContain(`${name} ended with '${result || "unknown"}'`);
+		}
+	});
 
-	it.each(["failure", "cancelled", "skipped"])(
-		"is not green when the e2e jobs ended with %s",
-		(result) => {
-			const r = run({ ...green, E2E: result });
-			expect(r.status).toBe(1);
-			expect(r.out).toContain(`e2e jobs ended with '${result}'`);
-		},
-	);
-
-	it("is not green when the release build did not succeed (the shards then skip)", () => {
-		const r = run({
-			...green,
-			RELEASE: "failure",
-			REAL_HOST: "skipped",
-		});
+	it("is not green when the release build failed (the shards then skip)", () => {
+		const r = run({ ...green, RELEASE: "failure", REAL_HOST: "skipped" });
 		expect(r.status).toBe(1);
 		expect(r.out).toContain("release build ended with 'failure'");
 	});
 
-	it("does not claim success when the run was not wanted (draft without the label)", () => {
+	it("says plainly that the tests were not repeated and links the earlier run", () => {
+		const url = "https://github.com/owner/repo/actions/runs/1001";
 		const r = run({
 			GATE: "success",
 			WANTED: "false",
+			EARLIER_RUN: url,
+			UNIT: "skipped",
+			WEB: "skipped",
+			STATE_LOCK: "skipped",
 			RELEASE: "skipped",
 			REAL_HOST: "skipped",
 			E2E: "skipped",
 		});
-		expect(r.status).toBe(1);
-		expect(r.out).toContain("were not started");
-		expect(r.out).not.toContain("All real-host shards");
+		expect(r.status).toBe(0);
+		expect(r.out).toContain("The tests were NOT repeated");
+		expect(r.out).toContain(url);
 	});
 
-	it("is not green when the gate itself failed", () => {
-		const r = run({ ...green, GATE: "failure", WANTED: "" });
+	it("does not claim success when nothing ran and there is no earlier run", () => {
+		const r = run({ ...green, WANTED: "false", UNIT: "skipped" });
+		expect(r.status).toBe(1);
+		expect(r.out).toContain("not started");
+		expect(r.out).not.toContain("All unit");
+	});
+
+	it("is not green when the gate itself failed, even with an earlier run named", () => {
+		const r = run({ ...green, GATE: "failure", WANTED: "", EARLIER_RUN: "x" });
 		expect(r.status).toBe(1);
 	});
 
 	it("is not green without any input", () => {
 		expect(run({}).status).toBe(1);
+	});
+
+	it("appends its lines to the job summary", () => {
+		const dir = mkdtempSync(join(tmpdir(), "ci-summary-"));
+		try {
+			const file = join(dir, "summary.md");
+			writeFileSync(file, "");
+			run({ ...green, GITHUB_STEP_SUMMARY: file });
+			expect(readFileSync(file, "utf8")).toContain("ok: web shards succeeded");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
