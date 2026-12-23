@@ -34,7 +34,7 @@ export function useTitleTabs({
 }): { bar: ReactNode | undefined; dialog: ReactNode } {
 	const go = useGo();
 	const win = useTerminalWindow();
-	const { tabs, close, reorder } = useOpenTabs(undefined);
+	const { tabs, close, reorder } = useOpenTabs(undefined, sessions);
 	const moves = useTabMoves(sessions);
 	const [ask, setAsk] = useState<Ask | null>(null);
 

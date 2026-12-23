@@ -44,8 +44,10 @@ export function parseTerminalWindows(
 	raw: string | null,
 	oldRaw: string | null,
 ): TerminalWindows {
+	// A list is never cut on the way in: the one from before had no cap and kept the ids of killed sessions, so a running tab
+	// can be anywhere in it. `useOpenTabs` drops the dead ids once the session list is known; `addTab` caps what is left.
 	if (raw === null) {
-		const old = ids(json(oldRaw ?? "[]")).slice(-MAX_TABS);
+		const old = ids(json(oldRaw ?? "[]"));
 		return old.length > 0 ? { [MAIN_WINDOW]: old } : {};
 	}
 	const stored = record(json(raw));
@@ -59,9 +61,7 @@ export function parseTerminalWindows(
 	const seen = new Set<string>();
 	const result: Record<string, readonly string[]> = {};
 	for (const name of names) {
-		const tabs = ids(record(windows[name])?.tabs)
-			.filter((id) => !seen.has(id))
-			.slice(-MAX_TABS);
+		const tabs = ids(record(windows[name])?.tabs).filter((id) => !seen.has(id));
 		for (const id of tabs) seen.add(id);
 		result[name] = tabs;
 	}

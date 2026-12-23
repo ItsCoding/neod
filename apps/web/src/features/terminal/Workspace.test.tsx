@@ -31,6 +31,7 @@ import { type WindowApi, WindowContext } from "@/lib/window";
 import { mockViewport } from "@/test/media";
 import { renderApp } from "@/test/render-app";
 import { targetsKey } from "./NewSessionDialog";
+import { sessionsKey } from "./queries";
 import { DEVICE, FakeWebSocket, hello, PHONE, session } from "./test-socket";
 import { Workspace } from "./Workspace";
 import type { Scheme, XtermOptions } from "./xterm";
@@ -472,6 +473,58 @@ describe("in a desktop window", () => {
 				JSON.parse(localStorage.getItem("neo-terminal-windows:v1") ?? "{}")
 					.windows.main.tabs,
 			).toEqual([OTHER, ID]),
+		);
+	});
+
+	const storedMain = (): string[] =>
+		JSON.parse(localStorage.getItem("neo-terminal-windows:v1") ?? "{}").windows
+			?.main?.tabs ?? [];
+	const deadIds = Array.from(
+		{ length: 20 },
+		(_, i) => `dead${String(i).padStart(6, "0")}`,
+	);
+
+	// The upgrade: the old list had no cap and kept killed sessions, so the running ones can be anywhere in it.
+	it("keeps the old running tab when the list from before is full of dead ids", async () => {
+		localStorage.setItem(
+			"neo-terminal-tabs",
+			JSON.stringify([OTHER, ...deadIds, ID]),
+		);
+		renderWorkspace({}, fakeWindow());
+		await live();
+		await waitFor(() => expect(storedMain()).toEqual([OTHER, ID]));
+		expect(barTabs().map((t) => t.textContent)).toEqual(["logs", "build"]);
+	});
+
+	it("moves to a tab that still exists when the one beside the closed tab is gone", async () => {
+		const user = userEvent.setup();
+		const GONE = "klmno13579";
+		const three = [
+			session({ id: ID, name: "build" }),
+			session({ id: OTHER, name: "logs", controller: null }),
+			session({ id: GONE, name: "scratch", controller: null }),
+		];
+		mocks.list.mockResolvedValue(three);
+		localStorage.setItem(
+			"neo-terminal-tabs",
+			JSON.stringify([OTHER, GONE, ID]),
+		);
+		const router = renderWorkspace({}, fakeWindow());
+		await live();
+		await waitFor(() => expect(barTabs()).toHaveLength(3));
+		// removed elsewhere (the sessions page, another device) while the window is open
+		act(() => {
+			lastQueryClient?.setQueryData(sessionsKey, three.slice(0, 2));
+		});
+		await waitFor(() => expect(barTabs()).toHaveLength(2));
+		await user.click(screen.getByRole("button", { name: "Close build" }));
+		await user.click(
+			await screen.findByRole("button", {
+				name: "Leave running in the background",
+			}),
+		);
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe(`/terminal/${OTHER}`),
 		);
 	});
 

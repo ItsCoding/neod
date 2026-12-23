@@ -1,11 +1,5 @@
 import { useRouterState } from "@tanstack/react-router";
-import {
-	useCallback,
-	useEffect,
-	useMemo,
-	useRef,
-	useSyncExternalStore,
-} from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { useOptionalController } from "@/features/desktop/context";
 import type { Win, WinId } from "@/features/desktop/types";
 import { useWindow } from "@/lib/window";
@@ -108,7 +102,8 @@ const NO_TABS: readonly string[] = [];
 
 /**
  * The tabs of this window, in order; the session on screen is added and taken from every other window. `sessions` is the
- * session list, undefined while it loads: a full window drops the tabs of sessions that are gone before a running one.
+ * session list, undefined while it loads. Once it is there, tabs of sessions that no longer exist leave the stored list,
+ * so they never count against the cap and never are the neighbour a window moves to.
  */
 export function useOpenTabs(
 	currentId: string | undefined,
@@ -116,21 +111,31 @@ export function useOpenTabs(
 ) {
 	const { name } = useTerminalWindow();
 	const tabs = useTerminalLists()[name] ?? NO_TABS;
-	const known = useRef(sessions);
-	known.current = sessions;
-	const loaded = sessions !== undefined;
+	// One string, so the effect runs when a session appears or goes and not on every new copy of the list.
+	const listed = sessions?.map((s) => s.id).join();
 	useEffect(() => {
-		if (!currentId) return;
 		updateTerminalWindows((lists) => {
-			const mine = lists[name] ?? [];
-			if (mine.length < MAX_TABS || mine.includes(currentId))
-				return addTab(lists, name, currentId);
-			// Full: only the list says which tabs are of sessions that are gone, so it is waited for (`loaded`).
-			if (!loaded) return lists;
-			const listed = new Set(known.current?.map((s) => s.id));
-			return addTab(dropUnknown(lists, name, listed), name, currentId);
+			// The open session stays whatever the list says: a new one may not be in it yet.
+			const next =
+				listed === undefined
+					? lists
+					: dropUnknown(
+							lists,
+							name,
+							new Set([...listed.split(","), currentId ?? ""]),
+						);
+			if (!currentId) return next;
+			const mine = next[name] ?? [];
+			// A full window takes a tab only once the list says which of its tabs are gone.
+			if (
+				listed === undefined &&
+				mine.length >= MAX_TABS &&
+				!mine.includes(currentId)
+			)
+				return lists;
+			return addTab(next, name, currentId);
 		});
-	}, [currentId, name, loaded]);
+	}, [currentId, name, listed]);
 	const close = useCallback(
 		(id: string) =>
 			void updateTerminalWindows((lists) => removeTab(lists, name, id)),

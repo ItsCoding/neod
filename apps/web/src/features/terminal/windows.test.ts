@@ -43,6 +43,15 @@ describe("parseTerminalWindows", () => {
 		});
 	});
 
+	// The old list had no cap and kept the ids of killed sessions for good: a cut here could take a running tab.
+	it("takes over the whole old list and reads a long one back as it is", () => {
+		const long = Array.from({ length: MAX_TABS + 7 }, (_, i) => id(i + 10));
+		expect(parseTerminalWindows(null, JSON.stringify(long)).main).toEqual(long);
+		expect(parseTerminalWindows(stored({ main: long }), null).main).toEqual(
+			long,
+		);
+	});
+
 	it("does not seed once the new key exists", () => {
 		expect(
 			parseTerminalWindows(stored({ main: [C] }), JSON.stringify([A])),
@@ -75,13 +84,9 @@ describe("parseTerminalWindows", () => {
 		});
 	});
 
-	it("caps the tabs of a window and the number of windows", () => {
-		const many = Array.from({ length: 40 }, (_, i) => id(i));
+	it("caps the number of windows", () => {
 		const windows = Object.fromEntries(
 			Array.from({ length: 40 }, (_, i) => [`w${i}`, [id(100 + i)]]),
-		);
-		expect(parseTerminalWindows(stored({ main: many }), null).main).toEqual(
-			many.slice(-MAX_TABS),
 		);
 		expect(
 			Object.keys(parseTerminalWindows(stored(windows), null)),
