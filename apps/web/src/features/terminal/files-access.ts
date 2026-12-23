@@ -1,4 +1,4 @@
-import type { TerminalTarget } from "@neo/shared";
+import { isServerTarget, type TerminalTarget } from "@neo/shared";
 
 export interface FilesAccess {
 	/** The Files button can be used. */
@@ -6,6 +6,9 @@ export interface FilesAccess {
 	/** What the button's tooltip says: where the files are, or why they cannot be reached. */
 	text: string;
 }
+
+/** What a session on a saved server says where its files would be opened. */
+export const FILES_LATER = "Files on servers come with the next update";
 
 /**
  * Whether the Files panel can be opened for a session, and what to tell the person. A session on the host: always. A
@@ -19,6 +22,9 @@ export function filesAccess(
 ): FilesAccess {
 	if (sessionTarget === "host") {
 		return { available: true, text: "Files of this host" };
+	}
+	if (isServerTarget(sessionTarget)) {
+		return { available: false, text: FILES_LATER };
 	}
 	if (targets.isPending) {
 		return {

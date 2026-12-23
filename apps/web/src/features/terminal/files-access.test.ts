@@ -80,3 +80,14 @@ describe("filesAccess", () => {
 		).toBe(false);
 	});
 });
+
+describe("a session on a saved server", () => {
+	it("says that files come later, whatever the target list knows", () => {
+		expect(
+			filesAccess("srv-00000001", { isPending: true, isError: false }),
+		).toEqual({
+			available: false,
+			text: "Files on servers come with the next update",
+		});
+	});
+});
