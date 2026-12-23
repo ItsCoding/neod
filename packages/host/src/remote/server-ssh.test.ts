@@ -105,6 +105,10 @@ describe("serverSshConfig", () => {
 		expect(jumpBlock).toContain(
 			`  UserKnownHostsFile ${DIR}/jump.known_hosts\n`,
 		);
+		// the outer ssh starts its clock first: it has to outlast the jump's, or a silent jump host is told as the server
+		expect(jumpBlock).toContain("  ConnectTimeout 10\n");
+		expect(config.slice(jumpBlock.length)).toContain("  ConnectTimeout 13\n");
+		expect(serverSshConfig(hop(), DIR)).toContain("  ConnectTimeout 10\n");
 	});
 
 	const withPassword = {
@@ -549,6 +553,20 @@ describe("failures", () => {
 			classifyServerFailure("Host key verification failed.", { dest, jump })
 				.hop,
 		).toBe("dest");
+	});
+
+	// a jump host that dies half way, or cannot agree on an algorithm, says words neod has no sentence for
+	test("words neod does not know are shown under the name of the hop that said them", () => {
+		const error = classifyServerFailure(
+			"Connection closed by UNKNOWN port 65535\r\n",
+			{ dest, jump },
+			undefined,
+			"client_loop: send disconnect: Broken pipe\r\n",
+		);
+		expect(error.hop).toBe("jump");
+		expect(serverFailureText(error, words).message).toMatch(
+			/^ssh to bastion failed: /,
+		);
 	});
 
 	test("what the server printed is cut to printable text", () => {

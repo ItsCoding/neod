@@ -187,6 +187,8 @@ interface HostBlock {
 	knownHostsFile: string;
 	/** The line that says how the hop is reached. */
 	proxy: string;
+	/** Reached through the jump host: its own clock runs while the jump's ssh is still connecting. */
+	behindJump?: boolean;
 }
 
 const modeOf = (hop: ServerHop): Mode => hop.signIn.kind;
@@ -216,6 +218,8 @@ function optionsOf(block: HostBlock): SshOption[] {
 	]);
 	const algorithms = hostKeyAlgorithmsOf(block.hostKey);
 	if (algorithms) options.set("HostKeyAlgorithms", algorithms);
+	// the outer ssh starts first: with the jump's 10 s it would give up before a silent jump host is named (below `runSsh`'s 15 s)
+	if (block.behindJump) options.set("ConnectTimeout", "13");
 	if (block.mode === "probe") {
 		options.set("StrictHostKeyChecking", "accept-new");
 		options.set("PubkeyAuthentication", "no");
@@ -286,6 +290,7 @@ function renderConfig(plan: Plan): string {
 		proxy: jump
 			? `ProxyCommand ssh -E ${join(plan.dir, JUMP_LOG)} -F ${join(plan.dir, "config")} -W '[%h]:%p' ${JUMP}`
 			: "ProxyJump none",
+		behindJump: Boolean(jump),
 	});
 	return `${blocks.flatMap((block) => renderBlock(block)).join("\n")}\n`;
 }
@@ -751,7 +756,10 @@ export function serverFailureText(
 			`${name} (${address}:${port}) cannot be reached: ${reason}.`,
 		);
 	}
-	return new NeoError("UNAVAILABLE", `ssh to ${name} failed: ${error.message}`);
+	return new NeoError(
+		"UNAVAILABLE",
+		`ssh to ${hopName} failed: ${error.message}`,
+	);
 }
 
 /**
