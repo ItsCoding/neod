@@ -122,12 +122,23 @@ export async function newEnough($: Api): Promise<boolean> {
 }
 
 /**
- * Whether something may leave the computer at all, read before each request: no data rule of an organisation is in force (an
- * unknown or missing answer counts as one), and certificates are checked.
+ * Why nothing may leave the computer at all, in the words `/neo-memory` shows, or null. Read before each request: certificates
+ * are checked, and Claude Code has said that no data rule of an organisation applies (`[]`; no answer counts as one).
  */
+export async function stopped($: Api): Promise<string | null> {
+	if ((await $.env.get("NODE_TLS_REJECT_UNAUTHORIZED")) === "0")
+		return "NODE_TLS_REJECT_UNAUTHORIZED is 0, so certificates are not checked: nothing is sent.";
+	const rules = (await $.session.info()).dataRules;
+	if (rules === undefined)
+		return "Claude Code has not said yet whether data rules apply: nothing is sent for now.";
+	if (rules.length !== 0)
+		return "Claude Code reports data rules of an organisation: nothing is sent.";
+	return null;
+}
+
+// (function declarations: the engine follows `$` across files into these only)
 export async function mayLeave($: Api): Promise<boolean> {
-	if ((await $.env.get("NODE_TLS_REJECT_UNAUTHORIZED")) === "0") return false;
-	return (await $.session.info()).dataRules?.length === 0;
+	return (await stopped($)) === null;
 }
 
 // ----------------------------------------------------------------------------------------------------------------- paths
@@ -252,7 +263,22 @@ export interface Project extends Identity {
 	/** Rows written before this are not sent; 0: all. */
 	since: number;
 	used: number;
+	/** A Yes or "Only facts" (or older sessions) just chosen: not in effect before `until`, and what stood before it. */
+	held?: {
+		until: number;
+		before: Pick<
+			Project,
+			"answer" | "older" | "since" | "pending" | "described"
+		>;
+	};
 }
+
+/** How long after the last question an answer that lets more leave takes effect. */
+export const HOLD_MS = 60_000;
+
+/** Whether the answer just chosen may still be undone, and nothing of it is sent. */
+export const isHeld = (project: Project, now: number): boolean =>
+	project.held !== undefined && now < project.held.until;
 
 export type Projects = Record<string, Project>;
 

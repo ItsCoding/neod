@@ -22,6 +22,10 @@ import {
 const CURRENT = `${DIR}/${SESSION}.jsonl`;
 const SECOND = "33333333-3333-4333-8333-333333333333";
 const DAY = 86_400_000;
+/** How long after the last question a Yes takes effect. */
+const HOLD = 60_000;
+const QUIET =
+	"neod will remember this project from now on. /neo-memory to undo.";
 
 let serial = 0;
 const uuid = () =>
@@ -506,6 +510,7 @@ describe("a folder that was answered No", () => {
 			]),
 		);
 		await claude.turn();
+		await pass(pc, HOLD);
 		expect(found(neod, ["OK-HERE", "OK-OUTSIDE"])).toHaveLength(2);
 		expect(
 			found(neod, [
@@ -536,6 +541,7 @@ describe("a folder that was answered No", () => {
 			lines([typed("OK-AGAIN", { timestamp: new Date(pc.now).toISOString() })]),
 		);
 		await claude.turn();
+		await pass(pc, HOLD);
 		expect(pc.asked).toHaveLength(2);
 		expect(neod.bytes()).toContain("OK-AGAIN");
 	});
@@ -550,10 +556,8 @@ describe("older sessions after a change of the answer", () => {
 		await claude.command();
 		await pass(pc, 3_600_000);
 		expect(pc.asked).toHaveLength(5);
-		expect([...neod.answers.values()][0]).toMatchObject({
-			answer: "yes",
-			older: false,
-		});
+		// the question is still open: the Yes is not in effect, neod has the No
+		expect([...neod.answers.values()][0]).toMatchObject({ answer: "no" });
 		await claudeCode(pc, neod).start();
 		expect(pc.asked).toHaveLength(6);
 		expect(pc.asked.at(-1)?.question).toContain("Send the older sessions too?");
@@ -575,7 +579,8 @@ describe("what else must hold", () => {
 		};
 		await claudeCode(pc, neod).start();
 		await pass(pc, 60_000);
-		expect(pc.asked).toHaveLength(1);
+		// the two questions of the Yes, and none after the No
+		expect(pc.asked).toHaveLength(2);
 		expect(neod.paths()).not.toContain("rows");
 	});
 
@@ -637,6 +642,7 @@ describe("what else must hold", () => {
 		pc.replies = ["Yes"];
 		await claudeCode(pc, neod, OPTIONS, SECOND).start();
 		expect(pc.asked).toHaveLength(2);
+		await pass(pc, HOLD);
 		pc.root = ROOT;
 		pc.dir = DIR;
 		pc.repo = null;
@@ -654,7 +660,47 @@ describe("what else must hold", () => {
 			]),
 		);
 		await claude.turn();
+		await pass(pc, HOLD);
 		expect(neod.bytes()).toContain("OK-INNER");
+	});
+
+	it("takes neod's word for a repository inside the folder", async () => {
+		const pc = computer();
+		const neod = new Neod();
+		const inner = `${ROOT}/vendor/inner`;
+		write(pc, `${inner}/.git/HEAD`, "ref: x");
+		write(pc, CURRENT, "");
+		pc.replies = [...YES_NEW];
+		await claudeCode(pc, neod).start();
+		await pass(pc, HOLD);
+		pc.root = inner;
+		pc.dir = `${DIR}-vendor-inner`;
+		pc.repo = { root: inner, remote: "https://example.com/owner/inner" };
+		pc.replies = ["Yes"];
+		await claudeCode(pc, neod, OPTIONS, SECOND).start();
+		await pass(pc, HOLD);
+		// the owner says No for the inner one in the app
+		const [, project] = [...neod.answers.values()];
+		Object.assign(project as object, { answer: "no", revision: 7 });
+		pc.root = ROOT;
+		pc.dir = DIR;
+		pc.repo = null;
+		const claude = claudeCode(pc, neod);
+		await claude.start();
+		pc.now += 1_000;
+		append(
+			pc,
+			CURRENT,
+			lines([
+				typed("NO-INNER", {
+					cwd: inner,
+					timestamp: new Date(pc.now).toISOString(),
+				}),
+			]),
+		);
+		await claude.turn();
+		await pass(pc, HOLD);
+		expect(neod.bytes()).not.toContain("NO-INNER");
 	});
 
 	it("keeps what a command prints about a folder answered No", async () => {
@@ -690,6 +736,7 @@ describe("what else must hold", () => {
 			]),
 		);
 		await claude.turn();
+		await pass(pc, HOLD);
 		expect(found(neod, ["OK-OWN", "OK-PRINTED"])).toHaveLength(2);
 		expect(found(neod, ["NO-ABSOLUTE", "NO-TILDE"])).toEqual([]);
 	});
@@ -1116,7 +1163,7 @@ describe("repositories", () => {
 	});
 
 	it("writes the home folder as ~ in a title too", async () => {
-		const { pc, neod, claude } = await run(["Yes"]);
+		const { pc, neod, claude } = await run(YES_NEW);
 		pc.now += 1_000;
 		write(
 			pc,
@@ -1353,5 +1400,288 @@ describe("sending", () => {
 		await claude.emit("turn.complete", { turnId: "t" });
 		done.push("turn");
 		expect(done).toEqual(["start", "turn"]);
+	});
+});
+
+/** The answers neod was told, in order. */
+const told = (neod: Neod) =>
+	neod.sent
+		.filter((s) => s.url.endsWith("/answer"))
+		.map((s) => JSON.parse(s.body));
+
+describe("a Yes takes effect a minute after the last question", () => {
+	/** neod has seen the folder's name and nothing else. */
+	const heldBack = (neod: Neod) => {
+		expect(told(neod)).toEqual([]);
+		expect(neod.paths().every((path) => path === "hello")).toBe(true);
+		onlyNames(neod);
+	};
+	const started = async (replies: unknown[]) => {
+		const pc = setup(replies);
+		const neod = new Neod();
+		const claude = claudeCode(pc, neod);
+		await claude.start();
+		return { pc, neod, claude };
+	};
+
+	it("and then sends what was written in that minute too", async () => {
+		const { pc, neod, claude } = await started(YES_NEW);
+		expect(pc.logs).toContain(QUIET);
+		await pass(pc, 50_000);
+		append(
+			pc,
+			CURRENT,
+			lines([
+				typed("IN-THE-MINUTE", { timestamp: new Date(pc.now).toISOString() }),
+			]),
+		);
+		await claude.turn();
+		heldBack(neod);
+		expect(pc.logs).not.toContain("✓ neod remembers this project from now on.");
+		await pass(pc, 10_000);
+		expect(told(neod)).toMatchObject([{ answer: "yes", older: false }]);
+		expect(neod.bytes()).toContain("IN-THE-MINUTE");
+		expect(neod.bytes()).toContain("OK-MESSAGE");
+		expect(pc.logs).toContain("✓ neod remembers this project from now on.");
+	});
+
+	it("as Only facts does", async () => {
+		const { pc, neod } = await started(["Only facts, no full conversation"]);
+		expect(pc.logs).toContain(QUIET);
+		await pass(pc, HOLD - 1_000);
+		heldBack(neod);
+		await pass(pc, 1_000);
+		expect(told(neod)).toMatchObject([
+			{ answer: "facts", folder: "~/work/garden-planner" },
+		]);
+	});
+
+	it("while No and Ask later work at once", async () => {
+		for (const [reply, answer] of [
+			["No", "no"],
+			["Ask later", "later"],
+		] as const) {
+			const { pc, neod } = await started([reply]);
+			expect(told(neod)).toMatchObject([{ answer }]);
+			expect(pc.logs).not.toContain(QUIET);
+		}
+	});
+
+	it("counted from the older question, while which nothing takes effect", async () => {
+		const { pc, neod } = await started([
+			"Yes",
+			{ wait: 300_000, pick: "Yes, send these 2 sessions" },
+		]);
+		await pass(pc, 299_000);
+		heldBack(neod);
+		await pass(pc, 1_000);
+		await pass(pc, HOLD - 1_000);
+		heldBack(neod);
+		await pass(pc, 2_000);
+		expect(told(neod)).toMatchObject([{ answer: "yes", older: true }]);
+		expect(neod.bytes()).toContain("OLD-ONE");
+	});
+
+	it("and /neo-memory undoes it, leaving the name with Ask later", async () => {
+		const { pc, neod, claude } = await started(YES_ALL);
+		await pass(pc, 10_000);
+		// the question shown again stays open: the command alone undoes
+		await claude.command();
+		await pass(pc, 3_600_000);
+		expect(told(neod).map((a) => Object.keys(a))).toEqual([
+			["v", "localId", "name", "answer"],
+		]);
+		expect(told(neod)[0]?.answer).toBe("later");
+		expect(neod.paths()).not.toContain("rows");
+		onlyNames(neod);
+		// and asked again next time, as after Ask later
+		const asked = pc.asked.length;
+		await claudeCode(pc, neod).start();
+		expect(pc.asked).toHaveLength(asked + 1);
+		expect(pc.asked.at(-1)?.question).toContain(
+			"Remember this project in neod?",
+		);
+	});
+
+	it("so that a No chosen in the minute is the only answer neod hears", async () => {
+		const { pc, neod, claude } = await started(YES_NEW);
+		pc.replies = ["No"];
+		await claude.command();
+		await pass(pc, 3_600_000);
+		expect(told(neod).map((a) => a.answer)).toEqual(["no"]);
+		expect(neod.paths()).not.toContain("rows");
+	});
+
+	it("also for the older sessions of a Yes that is in effect already", async () => {
+		const pc = setup(["Yes, send these 2 sessions"]);
+		const neod = new Neod();
+		const fetch = neod.fetch.bind(neod);
+		neod.fetch = async (url, init) => {
+			if (neod.sent.length === 0) {
+				const { folders } = JSON.parse(init.body as string);
+				neod.answers.set(folders[0].localId, {
+					answer: "yes",
+					older: null,
+					revision: 1,
+				});
+			}
+			return fetch(url, init);
+		};
+		const claude = claudeCode(pc, neod);
+		await claude.start();
+		await claude.command();
+		await pass(pc, 3_600_000);
+		expect(found(neod, ["OLD-ONE", "OLD-TWO"])).toEqual([]);
+		expect(told(neod).some((a) => a.older === true)).toBe(false);
+		expect(neod.bytes()).toContain("OK-MESSAGE");
+	});
+
+	it("for every session of the computer, and a later one sends it", async () => {
+		const { pc, neod } = await started(YES_NEW);
+		// the first session ends
+		pc.timers = [];
+		const two = claudeCode(pc, neod, OPTIONS, SECOND);
+		await two.start();
+		await two.turn();
+		heldBack(neod);
+		pc.now += HOLD;
+		await two.turn();
+		expect(neod.bytes()).toContain("OK-MESSAGE");
+	});
+
+	it("also when neod says Yes in the meantime", async () => {
+		const { pc, neod, claude } = await started(YES_NEW);
+		neod.decide("yes");
+		await claude.turn();
+		expect(neod.paths()).not.toContain("rows");
+		await pass(pc, HOLD);
+		await claude.turn();
+		expect(neod.bytes()).toContain("OK-MESSAGE");
+	});
+
+	it("unless neod says No in the meantime", async () => {
+		const { pc, neod, claude } = await started(YES_NEW);
+		neod.decide("no");
+		await pass(pc, HOLD);
+		await claude.turn();
+		await pass(pc, 3_600_000);
+		expect(told(neod)).toEqual([]);
+		expect(neod.paths()).not.toContain("rows");
+	});
+});
+
+describe("/neo-memory says why nothing is sent", () => {
+	for (const [change, words] of [
+		[
+			{ dataRules: ["hipaa"] },
+			"Claude Code reports data rules of an organisation: nothing is sent.",
+		],
+		[
+			{ dataRules: undefined },
+			"Claude Code has not said yet whether data rules apply: nothing is sent for now.",
+		],
+		[
+			{ env: { HOME, NODE_TLS_REJECT_UNAUTHORIZED: "0" } },
+			"NODE_TLS_REJECT_UNAUTHORIZED is 0, so certificates are not checked: nothing is sent.",
+		],
+	] as const)
+		it(words, async () => {
+			const pc = Object.assign(setup(), change);
+			const neod = new Neod();
+			const claude = claudeCode(pc, neod);
+			await claude.start();
+			expect((await claude.command()).text).toBe(words);
+			expect(neod.sent).toEqual([]);
+		});
+});
+
+describe("which folders are named to neod", () => {
+	const path = (name: string) => `${HOME}/work/${name}`;
+	const dirOf = (name: string) => `${HOME}/.claude/projects/-work-${name}`;
+
+	it("the open one, those with a Yes and rows waiting, and a No once", async () => {
+		const pc = computer();
+		const neod = new Neod();
+		const open = async (name: string, replies: string[], minute = true) => {
+			pc.root = path(name);
+			pc.dir = dirOf(name);
+			pc.replies = [...replies];
+			const file = `${pc.dir}/${SESSION}.jsonl`;
+			if (!pc.files.has(file)) write(pc, file, "");
+			const claude = claudeCode(pc, neod);
+			await claude.start();
+			if (minute) await pass(pc, HOLD);
+			return claude;
+		};
+		const grows = (name: string) =>
+			append(
+				pc,
+				`${dirOf(name)}/${SESSION}.jsonl`,
+				lines([
+					typed(`SAID-IN-${name}`, {
+						cwd: path(name),
+						timestamp: new Date(pc.now).toISOString(),
+					}),
+				]),
+			);
+		const idOf = (name: string) =>
+			neod.sent
+				.filter((s) => s.url.endsWith("/hello"))
+				.flatMap((s) => JSON.parse(s.body).folders)
+				.find((f) => f.name === name).localId as string;
+		const named = (from: number) =>
+			neod.sent
+				.slice(from)
+				.filter((s) => s.url.endsWith("/hello"))
+				.map((s) =>
+					JSON.parse(s.body)
+						.folders.map((f: { name: string }) => f.name)
+						.sort(),
+				);
+
+		await open("yes-waiting", ["Yes"]);
+		await open("yes-sent", ["Yes"]);
+		await open("yes-but-app-no", ["Yes"]);
+		await open("no-told", ["No"]);
+		await open("later", ["Ask later"]);
+		await open("facts", ["Only facts, no full conversation"]);
+		await open("unanswered", []);
+		await open("yes-just-now", ["Yes"], false);
+		pc.timers = [];
+		neod.away = true;
+		await open("no-untold", ["No"], false);
+		pc.timers = [];
+		neod.away = false;
+		for (const name of ["yes-waiting", "yes-but-app-no", "yes-just-now"])
+			grows(name);
+		const project = neod.project(idOf("yes-but-app-no"));
+		project.answer = "no";
+		project.revision++;
+
+		let from = neod.sent.length;
+		const claude = await open("open-one", [], false);
+		expect(named(from)[0]).toEqual([
+			"no-untold",
+			"open-one",
+			"yes-but-app-no",
+			"yes-waiting",
+		]);
+		expect(told(neod).at(-1)).toMatchObject({
+			name: "no-untold",
+			answer: "no",
+		});
+		expect(found(neod, ["SAID-IN-yes-waiting"])).toHaveLength(1);
+		expect(
+			found(neod, ["SAID-IN-yes-but-app-no", "SAID-IN-yes-just-now"]),
+		).toEqual([]);
+		from = neod.sent.length;
+		await claude.turn();
+		expect(named(from)).toEqual([["open-one"]]);
+		// opened again, a folder answered No is named as the open one
+		pc.timers = [];
+		from = neod.sent.length;
+		await open("no-told", [], false);
+		expect(named(from)[0]).toContain("no-told");
+		expect(named(from)[0]).not.toContain("no-untold");
 	});
 });

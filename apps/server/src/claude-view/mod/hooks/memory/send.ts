@@ -19,6 +19,8 @@ import {
 	cursorKey,
 	forgetCursors,
 	homesOf,
+	inside,
+	isHeld,
 	loadProjects,
 	mayLeave,
 	type Project,
@@ -53,6 +55,8 @@ export interface Runtime {
 	holdUntil: number;
 	asking: boolean;
 	booted: boolean;
+	/** The project of the folder this session works in. */
+	open?: string;
 	/** The answers as neod last gave them. */
 	server: Map<string, HelloProject>;
 	timer?: { cancel: () => void };
@@ -142,13 +146,18 @@ export interface Grant {
 	readonly [granted]: true;
 }
 
-/** A Yes given or taken here, and the same Yes in neod's last answer. Either side's anything else stops the sending. */
+/**
+ * A Yes given or taken here, in effect (not just chosen), and the same Yes in neod's last answer. Either side's anything else
+ * stops the sending.
+ */
 export function grantOf(
 	project: Project | undefined,
 	server: HelloProject | undefined,
+	now: number,
 ): Grant | null {
 	return project?.answer === "yes" &&
 		!project.pending &&
+		!isHeld(project, now) &&
 		server?.answer === "yes"
 		? ({ localId: project.localId } as Grant)
 		: null;
@@ -267,16 +276,73 @@ function adopt(
 		project.answer = answer;
 		project.older = older;
 	} else if (older !== null) project.older = older;
+	// what lets less leave, decided in the app, ends the minute; a Yes there does not shorten it
+	if (answer !== "yes") delete project.held;
 	if (project.older === true) project.since = 0;
 	return wanted;
 }
 
+/** Whether a file has something neod has not had. */
+const unsent = (
+	cursor: Cursor | undefined,
+	file: LogFile,
+	since: number,
+): boolean =>
+	cursor
+		? cursor.at !== file.size
+		: file.size > 0 && (file.current || file.mtimeMs >= since);
+
+async function hasWaiting($: Api, project: Project): Promise<boolean> {
+	const current = await $.session.id();
+	for (const dir of project.dirs)
+		for (const file of await logFiles($, dir, current)) {
+			const key = cursorKey(project.localId, file.path);
+			const cursor = (await $.store.get(key)) as Cursor | undefined;
+			if (unsent(cursor, file, project.since)) return true;
+		}
+	return false;
+}
+
+/**
+ * The folders neod is told of: the one that is open, those with a Yes and something left to send (and those with a Yes inside
+ * them, whose rows may be among it), and those with a No neod has not confirmed. No other name leaves the computer.
+ */
+async function named($: Api, rt: Runtime): Promise<Project[]> {
+	const now = await $.clock.now();
+	const all = Object.values(await loadProjects($)).sort(
+		(a, b) =>
+			Number(b.localId === rt.open) - Number(a.localId === rt.open) ||
+			b.used - a.used,
+	);
+	const approved = (p: Project) => p.answer === "yes" && !isHeld(p, now);
+	const list: Project[] = [];
+	for (const project of all)
+		if (
+			project.localId === rt.open ||
+			(project.pending && project.answer === "no") ||
+			(approved(project) && (await hasWaiting($, project)))
+		)
+			list.push(project);
+	// neod's word on a folder inside an approved one is needed before its rows go with the outer one's
+	const around = list.filter(approved).flatMap((p) => p.roots);
+	for (const project of all)
+		if (
+			!list.includes(project) &&
+			approved(project) &&
+			project.roots.some((root) => around.some((o) => inside(root, o)))
+		)
+			list.push(project);
+	return list.slice(0, FOLDERS_MAX);
+}
+
 /** Tells neod the folders and takes over its answers; then gives it those it has not had. */
 export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
-	const list = Object.values(await loadProjects($))
-		.sort((a, b) => b.used - a.used)
-		.slice(0, FOLDERS_MAX);
-	if (list.length === 0) return "ok";
+	const list = await named($, rt);
+	// only what neod answers now counts as its word
+	if (list.length === 0) {
+		rt.server = new Map();
+		return "ok";
+	}
 	const reply = await post($, rt, "hello", helloRequest(list));
 	if (reply.why !== "ok") return reply.why;
 	const answers = Array.isArray(reply.data.projects) ? reply.data.projects : [];
@@ -312,6 +378,7 @@ export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 				project.older = null;
 				project.described = false;
 				project.revision = server.revision;
+				delete project.held;
 			}
 		}
 	});
@@ -322,6 +389,8 @@ export async function sync($: Api, rt: Runtime): Promise<Reply["why"]> {
 		const undescribed =
 			tells(answer) && !project.described && server?.answer === answer;
 		if (!server || !answer || !(project.pending || undescribed)) continue;
+		// just chosen and still to be undone: not told yet
+		if (isHeld(project, await $.clock.now())) continue;
 		const sent = await post($, rt, "answer", answerRequest(project, answer));
 		if (sent.why === "rejected") continue;
 		if (sent.why !== "ok") return sent.why;
@@ -373,6 +442,7 @@ async function deliver(
 	const grant = grantOf(
 		(await loadProjects($))[localId],
 		rt.server.get(localId),
+		await $.clock.now(),
 	);
 	if (!grant) return "stop";
 	const reply = await post(
@@ -398,6 +468,7 @@ async function deliver(
 			project.answer = answer ?? "later";
 			project.older = null;
 			project.pending = false;
+			delete project.held;
 		});
 		return "stop";
 	}
@@ -467,12 +538,15 @@ async function sendFile(
 	for (;;) {
 		const projects = await loadProjects($);
 		const project = projects[localId];
-		if (!project || !grantOf(project, rt.server.get(localId))) return "stop";
+		const now = await $.clock.now();
+		if (!project || !grantOf(project, rt.server.get(localId), now))
+			return "stop";
 		if (!(await mayLeave($))) return "blocked";
 		const homes = await homesOf($);
+		// a folder neod was not asked about just now counts as one without a Yes
 		const rootsWhere = (yes: boolean) =>
 			Object.values(projects)
-				.filter((p) => !!grantOf(p, rt.server.get(p.localId)) === yes)
+				.filter((p) => !!grantOf(p, rt.server.get(p.localId), now) === yes)
 				.flatMap((p) => p.roots);
 		const { segments, more } = await readSegments($, file, at, {
 			roots: project.roots,
@@ -543,7 +617,8 @@ async function pending(
 	const keys = await $.store.keys();
 	for (const project of Object.values(await loadProjects($))) {
 		const { localId } = project;
-		if (!grantOf(project, rt.server.get(localId))) continue;
+		if (!grantOf(project, rt.server.get(localId), await $.clock.now()))
+			continue;
 		for (const dir of project.dirs) {
 			const files = await logFiles($, dir, current);
 			const paths = new Set(files.map((f) => cursorKey(localId, f.path)));
@@ -557,7 +632,7 @@ async function pending(
 				const cursor = (await $.store.get(key)) as Cursor | undefined;
 				if (cursor?.at === file.size) continue;
 				// nothing in it is new enough: noted as dealt with, without reading it
-				if (!cursor && !file.current && file.mtimeMs < project.since) {
+				if (!cursor && file.size > 0 && !unsent(cursor, file, project.since)) {
 					await $.store.set(key, {
 						at: file.size,
 						tail: await tailOf($, file.path, file.size),

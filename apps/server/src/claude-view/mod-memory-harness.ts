@@ -175,7 +175,13 @@ export class Neod {
 	}
 }
 
-export type Reply = string | Error | { quick: string } | undefined;
+export type Reply =
+	| string
+	| Error
+	| { quick: string }
+	/** Answered after this long. */
+	| { wait: number; pick: string }
+	| undefined;
 
 export interface Computer {
 	files: Map<string, { bytes: Uint8Array; mtimeMs: number }>;
@@ -372,6 +378,14 @@ export function claudeCode(
 				const reply = pc.replies.shift();
 				if (reply === undefined) return new Promise<string>(() => {});
 				if (typeof reply === "object" && "quick" in reply) return reply.quick;
+				if (typeof reply === "object" && "wait" in reply)
+					return new Promise<string>((resolve) => {
+						pc.timers.push({
+							at: pc.now + reply.wait,
+							fn: () => resolve(reply.pick),
+							cancelled: false,
+						});
+					});
 				// a person reads before answering
 				pc.now += 5_000;
 				if (reply instanceof Error) throw reply;

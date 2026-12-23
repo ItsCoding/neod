@@ -1,12 +1,15 @@
 // The memory part of the mod: its hooks, and the question whether neod remembers a project. Without an address and a token it
 // registers nothing. No hook here waits for neod or for the owner: Claude Code's work goes on behind all of it.
 
+import type { MemoryAnswer } from "./memory.js";
 import { logFiles } from "./rows.js";
 import { later, newRuntime, type Runtime, send, sync } from "./send.js";
 import {
 	type Api,
 	forgetCursors,
+	HOLD_MS,
 	identify,
+	isHeld,
 	loadProjects,
 	mayLeave,
 	memoryConfig,
@@ -15,6 +18,7 @@ import {
 	type Project,
 	parentOf,
 	randomId,
+	stopped,
 	updateProjects,
 } from "./state.js";
 
@@ -52,6 +56,29 @@ const question = (
 	);
 
 const CHANGE = "Change it any time in neod: Memory, Projects.";
+/** While this shows, an answer just chosen is not in effect. */
+const QUIET =
+	"neod will remember this project from now on. /neo-memory to undo.";
+/** While a question is still open there is no minute to count yet. */
+const OPEN = Number.MAX_SAFE_INTEGER;
+
+const rank = (answer: MemoryAnswer | null) =>
+	answer === "yes" ? 2 : answer === "facts" ? 1 : 0;
+
+/** Keeps what stood before an answer that lets more leave, so that it can be undone. */
+function hold(project: Project): void {
+	const { answer, older, since, pending, described } = project;
+	project.held = {
+		until: OPEN,
+		before: project.held?.before ?? {
+			answer,
+			older,
+			since,
+			pending,
+			described,
+		},
+	};
+}
 
 /** The number of the picked option, "esc", or null for no answer. */
 async function choose(
@@ -89,11 +116,11 @@ function span(from: number, to: number): string {
 	return `${day(a, a.getFullYear() !== b.getFullYear())} to ${day(b, true)}`;
 }
 
-/** The second question, after a Yes: the sessions that were there before. */
-async function askOlder($: Api, rt: Runtime, localId: string): Promise<void> {
+/** The second question, after a Yes: the sessions that were there before. Returns how many of them are to be sent. */
+async function askOlder($: Api, rt: Runtime, localId: string): Promise<number> {
 	const project = (await loadProjects($))[localId];
 	// neod may have answered in the meantime (a project blocked for all computers)
-	if (project?.answer !== "yes") return;
+	if (project?.answer !== "yes") return 0;
 	const current = await $.session.id();
 	const files = [];
 	for (const dir of project.dirs)
@@ -127,27 +154,105 @@ async function askOlder($: Api, rt: Runtime, localId: string): Promise<void> {
 			),
 			options.map((o) => o.label),
 		);
-		if (picked === null) return;
+		if (picked === null) return 0;
 		// Esc is no
 		older = picked === 0;
 	}
 	await updateProjects($, (all) => {
 		const mine = all[localId];
 		if (mine?.answer !== "yes") return;
+		if (older && mine.older !== true) hold(mine);
 		mine.older = older;
 		if (older) mine.since = 0;
 		mine.pending = true;
 	});
 	if (older) await forgetCursors($, localId);
 	await sync($, rt);
-	$.ui.log("✓ neod remembers this project from now on.");
-	if (files.length > 0)
+	const mine = (await loadProjects($))[localId];
+	const waits = !!mine && isHeld(mine, await $.clock.now());
+	if (!waits) $.ui.log("✓ neod remembers this project from now on.");
+	if (files.length > 0 && !older)
+		$.ui.log("✓ Older sessions stay on this computer.");
+	const count = older ? files.length : 0;
+	if (!waits) {
+		logOlder($, count);
+		$.ui.log(CHANGE);
+	}
+	return count;
+}
+
+function logOlder($: Api, count: number): void {
+	if (count > 0)
 		$.ui.log(
-			older
-				? `✓ Sending ${files.length} older ${files.length === 1 ? "session" : "sessions"} in the background.`
-				: "✓ Older sessions stay on this computer.",
+			`✓ Sending ${count} older ${count === 1 ? "session" : "sessions"} in the background.`,
 		);
-	$.ui.log(CHANGE);
+}
+
+/** The minute is over: what was chosen is in effect, unless it was undone or chosen again meanwhile. */
+async function release(
+	$: Api,
+	rt: Runtime,
+	localId: string,
+	until: number,
+	older: number,
+): Promise<void> {
+	try {
+		const project = (await loadProjects($))[localId];
+		if (project?.held?.until !== until) return;
+		await updateProjects($, (all) => {
+			const mine = all[localId];
+			if (mine?.held?.until === until) delete mine.held;
+		});
+		if (project.answer === "yes" && (await mayLeave($))) {
+			$.ui.log("✓ neod remembers this project from now on.");
+			logOlder($, older);
+			$.ui.log(CHANGE);
+		}
+		await send($, rt);
+	} catch {
+		// never anything Claude Code would notice
+	}
+}
+
+/** After the last question: an answer that lets more leave waits a minute, in which `/neo-memory` undoes it. */
+async function settle(
+	$: Api,
+	rt: Runtime,
+	localId: string,
+	older: number,
+): Promise<void> {
+	const until = (await $.clock.now()) + HOLD_MS;
+	let waits = false;
+	await updateProjects($, (all) => {
+		const mine = all[localId];
+		waits = mine?.held !== undefined;
+		if (mine?.held) mine.held.until = until;
+	});
+	if (!waits) return;
+	$.ui.log(QUIET);
+	$.clock.after(HOLD_MS, () => {
+		void release($, rt, localId, until, older);
+	});
+}
+
+/** Takes back an answer still waiting; true where there was one. */
+async function undo($: Api, localId: string): Promise<boolean> {
+	const now = await $.clock.now();
+	let undone = false;
+	await updateProjects($, (all) => {
+		const mine = all[localId];
+		undone = false;
+		if (!mine?.held || !isHeld(mine, now)) return;
+		const { before } = mine.held;
+		// nothing before it: neod learns "Ask later", and nothing else of the answer
+		Object.assign(mine, before, {
+			answer: before.answer ?? "later",
+			pending: before.answer === null || before.pending,
+		});
+		delete mine.held;
+		undone = true;
+	});
+	return undone;
 }
 
 /** The first question. `again`: asked for with /neo-memory, where Esc leaves the answer as it is. */
@@ -156,9 +261,9 @@ async function askProject(
 	rt: Runtime,
 	localId: string,
 	again: boolean,
-): Promise<void> {
+): Promise<number> {
 	const project = (await loadProjects($))[localId];
-	if (!project) return;
+	if (!project) return 0;
 	const picked = await choose(
 		$,
 		question(
@@ -173,14 +278,17 @@ async function askProject(
 		),
 		ANSWERS.map((a) => a.label),
 	);
-	if (picked === null || (picked === "esc" && again)) return;
+	if (picked === null || (picked === "esc" && again)) return 0;
 	const answer = picked === "esc" ? "later" : ANSWERS[picked]?.answer;
-	if (!answer) return;
+	if (!answer) return 0;
 	const now = await $.clock.now();
 	await updateProjects($, (all) => {
 		const mine = all[localId];
 		if (!mine) return;
 		const before = mine.answer;
+		if (rank(answer) > rank(before)) hold(mine);
+		// what lets no more leave works at once
+		else delete mine.held;
 		if (answer === "yes" && before !== "yes") {
 			// what was written under another answer stays here
 			mine.since = before === null || before === "later" ? rt.started : now;
@@ -192,9 +300,8 @@ async function askProject(
 	});
 	await sync($, rt);
 	if (answer === "yes") {
-		if ((await loadProjects($))[localId]?.older !== true)
-			await askOlder($, rt, localId);
-		return;
+		if ((await loadProjects($))[localId]?.older === true) return 0;
+		return askOlder($, rt, localId);
 	}
 	if (answer === "facts") {
 		$.ui.log("✓ Saved: only facts.");
@@ -211,6 +318,7 @@ async function askProject(
 		);
 		$.ui.log("You can also answer in neod: Memory, Projects.");
 	}
+	return 0;
 }
 
 /**
@@ -250,10 +358,14 @@ async function ask(
 		if (!project) return;
 		rt.asking = true;
 		try {
-			if (again || project.answer === null || project.answer === "later")
-				await askProject($, rt, localId, again);
-			else if (project.answer === "yes" && project.older === null)
-				await askOlder($, rt, localId);
+			const first =
+				again || project.answer === null || project.answer === "later";
+			if (first || (project.answer === "yes" && project.older === null)) {
+				const older = first
+					? await askProject($, rt, localId, again)
+					: await askOlder($, rt, localId);
+				await settle($, rt, localId, older);
+			}
 		} finally {
 			rt.asking = false;
 		}
@@ -310,6 +422,7 @@ async function record(
 		});
 		localId = mine.localId;
 	});
+	rt.open = localId;
 	return localId;
 }
 
@@ -358,14 +471,21 @@ async function boot(
 
 async function askAgain($: Api, rt: Runtime): Promise<string> {
 	try {
-		if (!(await mayLeave($)))
-			return "neod memory sends nothing in this session: Claude Code has not confirmed that no organisation data rule applies.";
-		const localId = await record($, rt, true);
+		const reason = await stopped($);
+		const localId = await record($, rt, reason === null);
+		// taking back comes first, and also where nothing can be sent
+		const undone = !!localId && (await undo($, localId));
+		const took = "neod memory: undone, nothing of that answer was sent.";
+		if (reason) return undone ? `${took} ${reason}` : reason;
 		rt.booted = true;
 		if (!localId) return "neod memory: nothing to ask here.";
-		if (rt.asking) return "neod memory: the question is already open.";
+		if (undone) void send($, rt);
+		if (rt.asking)
+			return undone ? took : "neod memory: the question is already open.";
 		void ask($, rt, localId, true);
-		return "neod memory: asking about this project.";
+		return undone
+			? `${took} Asking again.`
+			: "neod memory: asking about this project.";
 	} catch {
 		return "neod memory: that did not work. Try again.";
 	}

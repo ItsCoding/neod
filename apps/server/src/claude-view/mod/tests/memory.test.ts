@@ -164,8 +164,10 @@ test(
 		expect(asked.length).toBe(1);
 		expect(sent.length).toBeGreaterThan(0);
 		expect(sent.every((s) => s.path === "hello")).toBe(true);
-		await clock.advance(3_000);
-		await clock.advance(10_000);
+		// a Yes takes effect a minute after the last question
+		await clock.advance(50_000);
+		expect(sent.every((s) => s.path === "hello")).toBe(true);
+		await clock.advance(20_000);
 		const rows = sent.filter((s) => s.path === "rows");
 		expect(rows.length).toBeGreaterThan(0);
 		const all = sent.map((s) => s.body).join("");
@@ -183,7 +185,7 @@ test(
 	async ($, on) => {
 		const { clock, sent } = setup(on, "No");
 		await $.session.start(start);
-		await clock.advance(20_000);
+		await clock.advance(5_000);
 		expect(sent.map((s) => s.path)).toContain("answer");
 		expect(sent.map((s) => s.path)).not.toContain("rows");
 	},
