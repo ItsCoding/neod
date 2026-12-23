@@ -514,6 +514,14 @@ describe.skipIf(skipNfs !== null)(
 			};
 			log("case1-written-back", numbers);
 			expect(
+				numbers.sentRightAfterWrite,
+				claim(
+					"3.1",
+					"the NAS gets written data later: it had not arrived when the write returned",
+					numbers,
+				),
+			).toBeLessThan(16 * MIB);
+			expect(
 				numbers.serverWrite,
 				claim("3.2", "mountstats counts the bytes sent to the NAS", numbers),
 			).toBeGreaterThanOrEqual(32 * MIB);
@@ -878,6 +886,92 @@ describe.skipIf(skipNfs !== null)(
 					numbers,
 				),
 			).toContain(pid);
+		}, 600_000);
+
+		it("3.3: proc.files of the installed helper names a host program and a container on a mounted share, each with its mount's source", async () => {
+			const holder = await ensureHostHolder();
+			const pid = await ensureBox();
+			// A second share that is set up (automount) but not mounted.
+			await neo.call("mount.write", { spec: spec("p1idle", server) });
+			try {
+				const share = parseMountinfo(cat("/proc/1/mountinfo")).find(
+					(m) => m.mountPoint === POINT && /^nfs4?$/.test(m.fstype),
+				);
+				const source = `${server}:${NFS_EXPORT}`;
+				const out = await neo.call("proc.files", {
+					shares: ["nas", "p1idle"],
+				});
+				const held = (of: number) => out.holders.find((h) => h.pid === of);
+				const numbers = {
+					shares: out.shares,
+					host: held(holder.pid),
+					container: held(pid),
+					fdsRead: out.fdsRead,
+					truncated: out.truncated,
+				};
+				log("case-proc-files", numbers);
+				expect(
+					out.shares,
+					claim(
+						"3.3",
+						"the helper gives each share's device and source, and null for one that is not mounted",
+						numbers,
+					),
+				).toEqual([
+					{ name: "nas", device: share?.dev, source },
+					{ name: "p1idle", device: null, source: null },
+				]);
+				expect(
+					held(holder.pid),
+					claim(
+						"3.3",
+						"a host program's file open for reading is on the share",
+						numbers,
+					),
+				).toMatchObject({
+					startTime: parseStat(cat(`/proc/${holder.pid}/stat`), holder.pid)
+						?.startTime,
+					device: share?.dev,
+					files: expect.arrayContaining([
+						expect.objectContaining({
+							mountPoint: POINT,
+							below: "/p1-hold",
+							kind: "file",
+							access: "read",
+							deleted: false,
+							source,
+						}),
+					]),
+				});
+				expect(
+					held(pid),
+					claim(
+						"3.3 (13)",
+						"a container's file is given with its own mount point, the path below it and the folder that was bound as the source",
+						numbers,
+					),
+				).toMatchObject({
+					device: share?.dev,
+					files: expect.arrayContaining([
+						expect.objectContaining({
+							fd: 3,
+							mountPoint: "/data",
+							below: "/f",
+							kind: "file",
+							access: "read",
+							deleted: false,
+							source: `${source}/p1-sub`,
+						}),
+					]),
+				});
+				expect(out.truncated, JSON.stringify(numbers)).toBe(false);
+				expect(
+					run(["findmnt", "-n", "-t", "nfs", "/mnt/neo/p1idle"]).status,
+					claim("8", "asking does not mount a share", numbers),
+				).not.toBe(0);
+			} finally {
+				await neo.call("mount.remove", { name: "p1idle" });
+			}
 		}, 600_000);
 
 		it("3.3: what the links say for a folder, a working folder, a pread() user and a file deleted on NFS", async () => {
