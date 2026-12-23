@@ -36,6 +36,13 @@ const api = vi.hoisted(() => ({
 		updateRetry: { mutate: vi.fn() },
 		setTerminal: { mutate: vi.fn() },
 	},
+	look: {
+		custom: {
+			list: { query: vi.fn() },
+			add: { mutate: vi.fn() },
+			remove: { mutate: vi.fn() },
+		},
+	},
 }));
 vi.mock("@/lib/trpc", () => ({ trpcClient: api }));
 
@@ -145,6 +152,7 @@ beforeEach(() => {
 	api.boxes.setTerminal.mutate.mockReset().mockResolvedValue({ applied: true });
 	api.boxes.wake.mutate.mockReset().mockResolvedValue(undefined);
 	api.boxes.updateRetry.mutate.mockReset().mockResolvedValue(undefined);
+	api.look.custom.list.query.mockReset().mockResolvedValue([]);
 });
 
 describe("Settings > Boxes with no box added", () => {
