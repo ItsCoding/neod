@@ -135,9 +135,11 @@ export function DirectoryPicker({
 						listing.isError ? "error" : listing.isLoading ? "loading" : "ready"
 					}
 					error={
-						listing.isError
-							? messageOf(listing.error, "Cannot read this folder")
-							: undefined
+						listing.isError ? (
+							<span role="alert">
+								{messageOf(listing.error, "Cannot read this folder")}
+							</span>
+						) : undefined
 					}
 					// nothing is asked for at "/" (or for text that is no path), so nothing is called empty there
 					emptyText={listing.isPending ? "" : "This folder is empty"}

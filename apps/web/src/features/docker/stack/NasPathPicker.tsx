@@ -131,9 +131,11 @@ export function NasPathPicker({
 										: "ready"
 							}
 							error={
-								entries.isError
-									? messageOf(entries.error, "Cannot read this folder")
-									: undefined
+								entries.isError ? (
+									<span role="alert">
+										{messageOf(entries.error, "Cannot read this folder")}
+									</span>
+								) : undefined
 							}
 							emptyText="No subfolders here."
 							onOpen={(name) =>

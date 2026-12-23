@@ -589,3 +589,77 @@ describe("the same clicks pick the same path", () => {
 		expect(screen.getByRole("status").textContent).toContain("not mounted");
 	});
 });
+
+describe("a crumb hands out the folder it names", () => {
+	it("folder of a share: a folder on the way, then the share itself", async () => {
+		const user = userEvent.setup();
+		const onPick = vi.fn();
+		wrap(<Disk onPick={onPick} />);
+		await user.click(await row("photos"));
+		await user.click(await row("2026"));
+		await user.click(button("photos"));
+		await user.click(button("Use this folder"));
+		expect(onPick).toHaveBeenLastCalledWith("photos");
+		await user.click(button("/mnt/neo/media"));
+		await user.click(button("Use this folder"));
+		expect(onPick).toHaveBeenLastCalledWith("");
+	});
+
+	it("folder of this host: the folder of the crumb, in place of what was typed", async () => {
+		const user = userEvent.setup();
+		const onPick = vi.fn();
+		wrap(<HostFolderPicker onPick={onPick} onClose={() => {}} />);
+		await row("photos");
+		await user.type(screen.getByLabelText("Folder"), "/typed");
+		await user.click(button("home"));
+		await user.click(button("Use this folder"));
+		expect(onPick).toHaveBeenLastCalledWith("/home");
+	});
+
+	it("folders of a server: the folder of the crumb is listed, and its folders are ticked", async () => {
+		const user = userEvent.setup();
+		const onChange = vi.fn();
+		wrap(<Remote onChange={onChange} />);
+		await screen.findByRole("checkbox", {
+			name: "Back up /home/backup/documents",
+		});
+		await user.click(button("home"));
+		await user.click(
+			await screen.findByRole("checkbox", {
+				name: "Back up /home/documents",
+			}),
+		);
+		expect(mocks.remoteDirs).toHaveBeenLastCalledWith(
+			expect.objectContaining({ path: "/home" }),
+		);
+		expect(onChange).toHaveBeenLastCalledWith(["/home/documents"]);
+	});
+});
+
+describe("a folder that cannot be listed", () => {
+	it("NAS path: says why", async () => {
+		mocks.shareDirs.mockRejectedValue(new Error("The share is not answering"));
+		wrap(<Nas onChange={() => {}} />);
+		const why = await screen.findByText("The share is not answering");
+		expect(why.getAttribute("role")).toBe("alert");
+		expect(screen.queryByText("No subfolders here.")).toBeNull();
+	});
+
+	it("Choose a folder: says why, and Select stays off", async () => {
+		mocks.hostDirs.mockRejectedValue(new Error("permission denied"));
+		wrap(directory());
+		expect((await screen.findByRole("alert")).textContent).toBe(
+			"permission denied",
+		);
+		expect((button("Select website") as HTMLButtonElement).disabled).toBe(true);
+	});
+});
+
+describe("the names of the lists", () => {
+	it("folder of a share: the list is called what it holds", async () => {
+		wrap(<Disk onPick={() => {}} />);
+		expect(
+			await screen.findByRole("list", { name: "Folders and images" }),
+		).toBeTruthy();
+	});
+});

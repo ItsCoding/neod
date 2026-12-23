@@ -31,8 +31,11 @@ export function FolderRows({
 	state,
 	error,
 	emptyText,
+	label,
 	onOpen,
 }: {
+	/** What a screen reader calls the list. */
+	label?: string;
 	folders: readonly FolderRow[];
 	state: "loading" | "error" | "ready";
 	/** Why the folder cannot be listed (`state` "error"). */
@@ -50,7 +53,7 @@ export function FolderRows({
 			) : folders.length === 0 ? (
 				<p className="fb-note">{emptyText}</p>
 			) : (
-				<ul>
+				<ul aria-label={label}>
 					{folders.map((folder) => (
 						<li
 							key={folder.name}

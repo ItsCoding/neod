@@ -73,6 +73,7 @@ export function FolderPicker({
 				) : null}
 			</div>
 			<FolderRows
+				label="Folders and images"
 				folders={[
 					...folders.map((f: NasEntry) => ({ name: f.name })),
 					...images.map((i: NasEntry) => ({
