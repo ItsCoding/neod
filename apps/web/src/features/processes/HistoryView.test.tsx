@@ -357,6 +357,32 @@ describe("the History part", () => {
 		expect(chart().querySelectorAll("rect.prc-gap")).toHaveLength(1);
 	});
 
+	it("says in the tooltip that a bar was seen only in part", async () => {
+		mocks.timeline.mockImplementation(async (input: ProcessTimelineInput) => {
+			const made = bars(input);
+			const first = made.bars[0];
+			if (first)
+				made.bars[0] = {
+					...first,
+					recordedMinutes: 3,
+					recordedSeconds: 180,
+					shareSeconds: 180,
+					processSeconds: 180,
+					shares: [],
+				};
+			return made;
+		});
+		const { user } = await open();
+		await ready();
+		act(() => chart().focus());
+		await user.keyboard("{Home}");
+		const tip = () => chart().querySelector(".ch-tip")?.textContent;
+		// no traffic in the bar: without the words it would read as quiet
+		expect(tip()).toContain("Seen only in part");
+		await user.keyboard("{ArrowRight}");
+		expect(tip()).not.toContain("Seen only in part");
+	});
+
 	it("never shows an old answer's numbers for a new time", async () => {
 		const { user } = await open();
 		await ready();

@@ -71,6 +71,17 @@ describe("what a bar shows", () => {
 		expect(shown.disk === null).toBe(gap);
 	});
 
+	it.each([
+		["all of it", {}, false],
+		["a minute of it not recorded", { recordedMinutes: 4 }, true],
+		["counters read in part of it", { shareSeconds: 240 }, true],
+		["programs seen in part of it", { processSeconds: 240 }, true],
+		["not every process looked at", { partialMinutes: 1 }, true],
+		["a gap says so itself", { recordedMinutes: 0, shareSeconds: 0 }, false],
+	])("%s: seen only in part %s", (_name, over, part) => {
+		expect(one(over).seenInPart).toBe(part);
+	});
+
 	it("is a gap for the NAS when the share counters could not be read, with the disk still known", () => {
 		const shown = one({ shareSeconds: 0, diskBytes: 300 * MB });
 		expect(shown.gap).toBe(true);

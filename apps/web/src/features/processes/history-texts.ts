@@ -103,6 +103,30 @@ const total = (
 	of: (s: HistoryShare) => number,
 ) => shares.reduce((n, s) => n + of(s), 0);
 
+/** What a span or a bar says about how much of it was seen. */
+type Coverage = Pick<
+	ProcessHistoryTop,
+	| "recordedMinutes"
+	| "recordedSeconds"
+	| "shareSeconds"
+	| "processSeconds"
+	| "partialMinutes"
+>;
+
+/** Under a minute is the slack of the looks, not something to say. */
+const short = (top: Coverage, seconds: number): boolean =>
+	top.recordedSeconds - seconds >= 60;
+
+const missingMinutes = (top: Coverage, span: Span): number =>
+	Math.round((span.to - span.from) / MINUTE_MS) - top.recordedMinutes;
+
+/** Every minute recorded, and counters and processes read in all of them: only then is a sentence about the whole span. */
+export const seenWhole = (top: Coverage, span: Span): boolean =>
+	missingMinutes(top, span) <= 0 &&
+	!short(top, top.shareSeconds) &&
+	!short(top, top.processSeconds) &&
+	top.partialMinutes === 0;
+
 /** The sentence for the span, the first that fits. `when` stands under it, where the sentence has no times. */
 export function headline(
 	top: ProcessHistoryTop,
@@ -115,12 +139,16 @@ export function headline(
 			line: "Nothing was recorded in this time.",
 			when: `${x} to ${y}`,
 		};
-	const from = `From ${x} to ${y}`;
-	const said = (rest: string) => ({ line: `${from} ${rest}`, when: null });
+	const said = (rest: string, whole = seenWhole(top, span)) => ({
+		line: `${whole ? `From ${x} to ${y}` : `In what was recorded from ${x} to ${y},`} ${rest}`,
+		when: null,
+	});
 	// without share counters an empty sum says nothing
 	if (top.shareSeconds === 0)
 		return said(
 			"neod could not read the share counters, so it is not known whether this server used the NAS.",
+			// that it says so itself; only missing minutes are left to say
+			missingMinutes(top, span) <= 0,
 		);
 	const read = total(top.shares, (s) => s.readBytes);
 	const written = total(top.shares, (s) => s.writeBytes);
@@ -142,18 +170,16 @@ export function coverageNotes(top: ProcessHistoryTop, span: Span): string[] {
 	if (top.recordedMinutes === 0) return [];
 	const notes: string[] = [];
 	const minutes = Math.round((span.to - span.from) / MINUTE_MS);
-	const missing = minutes - top.recordedMinutes;
+	const missing = missingMinutes(top, span);
 	if (missing > 0)
 		notes.push(
 			`${count(missing)} of these ${count(minutes)} minutes ${missing === 1 ? "was" : "were"} not recorded; what is said here is about the rest.`,
 		);
-	// under a minute is the slack of the looks, not something to say
-	const short = (seconds: number) => top.recordedSeconds - seconds >= 60;
-	if (top.shareSeconds > 0 && short(top.shareSeconds))
+	if (top.shareSeconds > 0 && short(top, top.shareSeconds))
 		notes.push(
 			"The share counters could be read in only part of the recorded time.",
 		);
-	if (top.processSeconds > 0 && short(top.processSeconds))
+	if (top.processSeconds > 0 && short(top, top.processSeconds))
 		notes.push(
 			"neod could see the programs in only part of the recorded time.",
 		);
@@ -233,10 +259,11 @@ function dataReasons(s: HistoryShare): Reason[] {
 	return found;
 }
 
-function scanReasons(s: HistoryShare): Reason[] {
+function scanReasons(s: HistoryShare, whole: boolean): Reason[] {
 	const asked = s.requests - s.neodChecks;
 	if (asked < SCAN_REQUESTS) return [];
-	const text = `No data on ${s.share}, but ${count(asked)} requests for folder lists and file details.`;
+	const none = whole ? "No data" : "In what was recorded, no data";
+	const text = `${none} on ${s.share}, but ${count(asked)} requests for folder lists and file details.`;
 	const unlooked = s.unknownRequests > 0;
 	const couldNot = " neod could not look at every process then, so";
 	if (s.openPrograms.length > 0)
@@ -258,10 +285,14 @@ function scanReasons(s: HistoryShare): Reason[] {
 }
 
 /** The lines under the sentence, in the server's order of the shares: most data first. */
-export const reasons = (top: ProcessHistoryTop): Reason[] =>
-	top.shares.flatMap((s) =>
-		s.readBytes + s.writeBytes >= QUIET_BYTES ? dataReasons(s) : scanReasons(s),
+export const reasons = (top: ProcessHistoryTop, span: Span): Reason[] => {
+	const whole = seenWhole(top, span);
+	return top.shares.flatMap((s) =>
+		s.readBytes + s.writeBytes >= QUIET_BYTES
+			? dataReasons(s)
+			: scanReasons(s, whole),
 	);
+};
 
 export const shareRow = (s: HistoryShare): string =>
 	`${s.share}: ${sizeText(s.readBytes)} read, ${sizeText(s.writeBytes)} written, ${plural(s.requests, "request")} (of these ${plural(s.neodChecks, "neod check")})`;

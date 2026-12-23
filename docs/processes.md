@@ -89,11 +89,16 @@ moves no data.
 | **Not known** (dotted) | nobody is named, and neod could not look at every process or open file then |
 | **Not recorded** (grey) | more than half of the bar was not recorded, or the share counters could not be read. It is not quiet: nothing is known |
 
+A bar that is drawn although not all of its time was seen says **Seen only in part** when pointed at: its rates are
+over what was seen.
+
 **Choose a time** by dragging across the chart, or by tapping a bar; with the keyboard the arrows move, Shift with an
 arrow widens and Enter chooses. **Show the whole range** undoes it. Choosing a range again makes it end now; the part
 does not renew itself.
 
-**Under the chart** stands one sentence about the chosen time, then:
+**Under the chart** stands one sentence about the chosen time. When neod did not see all of that time (minutes were not
+recorded, or the share counters or the processes could not be read), the sentence starts **In what was recorded from …**
+and says nothing about the rest. Then:
 
 - what was not seen of it (minutes that were not recorded, counters or processes that could not be read);
 - **Likely cause**: the program that was likely in the minutes with the most bytes of a share. It is named only when
@@ -111,7 +116,9 @@ does not renew itself.
 
 1. **Is it this server at all?** Open **NAS**, or for an earlier time **History**, and choose the minutes in which the
    NAS was heard. "This server did not use the NAS" or "only neod's own share check" means the work came from the NAS
-   itself (indexing, scrubbing, its own apps) or from another device. neod cannot see either.
+   itself (indexing, scrubbing, its own apps) or from another device. neod cannot see either. In the History this holds
+   for the whole time only when the sentence starts with "From": after "In what was recorded" this server may still have
+   used the NAS in the part neod did not see.
 2. **Data or only requests?** Switch the chart to **Requests**. Many requests without data are a program going through
    folders.
 3. **Which share?** The colours and the lines under the sentence say it.

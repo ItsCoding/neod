@@ -389,6 +389,7 @@ function Tip({
 		<div className="ch-tip prc-tip" role="status" ref={ref}>
 			<span className="t">{when}</span>
 			{bar.gap ? <span className="r">Not recorded</span> : null}
+			{bar.seenInPart ? <span className="r">Seen only in part</span> : null}
 			{moved.map((s) => (
 				<span className="r" key={s.share}>
 					<ShareSquare share={s.share} />

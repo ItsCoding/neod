@@ -139,6 +139,89 @@ describe("the sentence for the span: the first that fits", () => {
 	});
 });
 
+/** Seen whole, apart from what `over` says. */
+const seen = (seconds: number, over: Partial<ProcessHistoryTop> = {}) =>
+	historyTop({
+		recordedMinutes: seconds / 60,
+		recordedSeconds: seconds,
+		shareSeconds: seconds,
+		processSeconds: seconds,
+		...over,
+	});
+
+describe("a span seen only in part: no sentence sounds as if all of it was seen", () => {
+	const start = "In what was recorded from 03:00 to 03:30,";
+
+	it.each([
+		[
+			"minutes are missing: quiet",
+			seen(60),
+			`${start} this server did not use the NAS.`,
+		],
+		[
+			"minutes are missing: only neod's checks",
+			seen(1200, {
+				shares: [historyShare("photos", { requests: 20, neodChecks: 20 })],
+			}),
+			`${start} only neod's own share check touched the NAS.`,
+		],
+		[
+			"minutes are missing: requests and no data",
+			seen(1200, {
+				shares: [historyShare("media", { requests: 40, neodChecks: 20 })],
+			}),
+			`${start} this server moved no data on the NAS, but listed folders or checked files there.`,
+		],
+		[
+			"minutes are missing: data",
+			seen(1200, {
+				shares: [historyShare("photos", { readBytes: 49 * MB })],
+			}),
+			`${start} this server read 49 MB from and wrote 0 B to the NAS.`,
+		],
+		[
+			"minutes are missing: counters never read",
+			seen(1200, { shareSeconds: 0 }),
+			`${start} neod could not read the share counters, so it is not known whether this server used the NAS.`,
+		],
+		[
+			"share counters read in part of the time",
+			historyTop({ shareSeconds: 600 }),
+			`${start} this server did not use the NAS.`,
+		],
+		[
+			"programs seen in part of the time",
+			historyTop({ processSeconds: 600 }),
+			`${start} this server did not use the NAS.`,
+		],
+		[
+			"not every process could be looked at",
+			historyTop({ partialMinutes: 1 }),
+			`${start} this server did not use the NAS.`,
+		],
+		[
+			"under a minute of slack in the looks is not said",
+			historyTop({ shareSeconds: 1750, processSeconds: 1750 }),
+			"From 03:00 to 03:30 this server did not use the NAS.",
+		],
+	])("%s", (_name, top, line) => {
+		expect(said(top).line).toBe(line);
+	});
+
+	it("says of a share without data only what was recorded", () => {
+		const scanned = historyShare("media", {
+			requests: 30_430,
+			neodChecks: 30,
+			openPrograms: ["jellyfin"],
+		});
+		expect(
+			reasons(seen(1200, { shares: [scanned] }), NIGHT).map((r) => r.text),
+		).toEqual([
+			"In what was recorded, no data on media, but 30,400 requests for folder lists and file details.",
+		]);
+	});
+});
+
 describe("what was not seen of a span is said, so that it does not read as quiet", () => {
 	it("says nothing of a span that was seen whole", () => {
 		expect(coverageNotes(historyTop(), NIGHT)).toEqual([]);
@@ -216,7 +299,7 @@ describe("what was not seen of a span is said, so that it does not read as quiet
 });
 
 const lines = (share: HistoryShare) =>
-	reasons(historyTop({ shares: [share] })).map((r) => ({
+	reasons(historyTop({ shares: [share] }), NIGHT).map((r) => ({
 		kind: r.kind,
 		text: `${r.program}${r.text}${r.programs.length > 0 ? ` | ${r.programs.join(", ")}${r.after}` : ""}`,
 	}));
@@ -368,6 +451,7 @@ describe("the lines under the sentence", () => {
 						scan({ openPrograms: ["jellyfin"] }),
 					],
 				}),
+				NIGHT,
 			).map((r) => r.share),
 		).toEqual(["backups", "media"]);
 	});

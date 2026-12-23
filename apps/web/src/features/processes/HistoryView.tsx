@@ -296,7 +296,7 @@ function SpanReport({
 }) {
 	const { line, when } = headline(top, span, timeZone);
 	const notes = coverageNotes(top, span);
-	const why = reasons(top);
+	const why = reasons(top, span);
 	const unseen = noUsers(top);
 	return (
 		<>
