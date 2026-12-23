@@ -1744,7 +1744,9 @@ describe("what is remembered for later is neod's own", () => {
 		});
 		const failed = errorOf(t.service.create("/notes.txt", "file"));
 		await vi.waitFor(() =>
-			expect(t.requests().some((r) => isExtended(r, "fsync"))).toBe(true),
+			expect(
+				t.requests().some((r) => "name" in r && r.name.startsWith("fsync")),
+			).toBe(true),
 		);
 		writeFileSync(t.at("notes.txt"), "the owner's");
 		held.open();
