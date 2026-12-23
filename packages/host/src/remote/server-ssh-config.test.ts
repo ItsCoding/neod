@@ -150,6 +150,14 @@ describe.skipIf(!hasSsh)("the generated config, read by ssh -G", () => {
 				expect(config.get("numberofpasswordprompts")).toEqual(["1"]);
 				expect(config.get("identityfile")).toEqual(["none"]);
 				expect(config.get("stricthostkeychecking")).toEqual(["true"]);
+				// the mark: ssh takes the line as it is written, the redirections included
+				const mark = join(
+					files.configFile,
+					"..",
+					alias === "neo-dest" ? "dest.in" : "jump.in",
+				);
+				expect(config.get("permitlocalcommand")).toEqual(["yes"]);
+				expect(config.get("localcommand")).toEqual([`: 2>/dev/null >${mark}`]);
 			}
 		} finally {
 			await files.dispose();

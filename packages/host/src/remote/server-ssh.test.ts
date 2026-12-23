@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
 	existsSync,
 	mkdtempSync,
@@ -8,7 +9,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
@@ -162,6 +163,15 @@ describe("serverSshConfig", () => {
 					line,
 					password,
 				]);
+			// only a password hop may run a command after its login, and only the one that leaves its mark
+			const mark = `LocalCommand : 2>/dev/null >${DIR}/${alias === "neo-dest" ? "dest" : "jump"}.in`;
+			expect(
+				block.match(/^ {2}(PermitLocalCommand|LocalCommand) .*$/gm),
+			).toEqual(
+				password
+					? ["  PermitLocalCommand yes", `  ${mark}`]
+					: ["  PermitLocalCommand no"],
+			);
 			// the strict host key options are in every block
 			for (const line of [
 				"StrictHostKeyChecking yes",
@@ -174,6 +184,40 @@ describe("serverSshConfig", () => {
 				expect(block).toContain(`  ${line}\n`);
 		}
 		expect(config).not.toContain("PLANTED");
+	});
+
+	test("the mark's line makes an empty file and says nothing, also when it cannot", () => {
+		const config = serverSshConfig({ ...hop(), ...withPassword }, base);
+		const line = /^ {2}LocalCommand (.*)$/m.exec(config)?.[1] ?? "";
+		const run = () => spawnSync("/bin/sh", ["-c", line], { encoding: "utf8" });
+		expect(run()).toMatchObject({ status: 0, stdout: "", stderr: "" });
+		expect(readFileSync(join(base, "dest.in"), "utf8")).toBe("");
+		rmSync(base, { recursive: true });
+		const failed = run();
+		expect(failed.status).not.toBe(0);
+		expect([failed.stdout, failed.stderr]).toEqual(["", ""]);
+		expect(existsSync(base)).toBe(false);
+	});
+
+	test("each folder starts with no mark, and keeps what it saw when it is gone", async () => {
+		// a unix socket path is short: not in the (long) temp folder of a Mac
+		const short = mkdtempSync("/tmp/neo-mark-");
+		try {
+			const ep = { ...hop(), ...withPassword };
+			const first = await makeServerSshFiles(ep, short);
+			expect(first.loggedIn("dest")).toBe(false);
+			writeFileSync(join(dirname(first.configFile), "dest.in"), "");
+			const second = await makeServerSshFiles(ep, short);
+			expect(second.loggedIn("dest")).toBe(false);
+			await first.dispose();
+			await second.dispose();
+			expect(first.loggedIn("dest")).toBe(true);
+			expect(first.loggedIn("jump")).toBe(false);
+			expect(second.loggedIn("dest")).toBe(false);
+			expect(readdirSync(short)).toEqual([]);
+		} finally {
+			rmSync(short, { recursive: true, force: true });
+		}
 	});
 
 	test("a password hop with no getter or no gate is refused", () => {

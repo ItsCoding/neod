@@ -711,6 +711,80 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 			}
 		});
 
+		/** The password jump host in front of the saved server, as neod reaches both. */
+		const behind = (
+			user: string,
+			over: Partial<ServerEndpoint> = {},
+		): ServerEndpoint =>
+			endpoint({
+				address: addressOf(SECOND_NAME),
+				port: 22,
+				jump: { ...jump, user, signIn: saved(JUMP_SAVED, `srv-jump/${user}`) },
+				...over,
+			});
+
+		// PAM's account step runs once the password was taken and before sshd says so: the login stands still there
+		it("a jump host that stalls after its password is marked, and gets the password once", async () => {
+			const user = "neodjstall";
+			const conf = "/etc/ssh/sshd_config.d/00-neod-jump-stall-test.conf";
+			const script = "/usr/local/sbin/neod-test-stall";
+			const count = "/var/tmp/neod-test-stall.count";
+			const line = `account required pam_exec.so quiet ${script}`;
+			run(["useradd", "--create-home", "--shell", "/bin/bash", user]);
+			try {
+				const setup = run([
+					"sh",
+					"-c",
+					`printf '#!/bin/sh\\n[ "$PAM_USER" = ${user} ] || exit 0\\necho taken >> ${count}\\nexec sleep 45\\n' > ${script} && chmod 755 ${script} && sed -i '1i ${line}' /etc/pam.d/sshd && echo '${user}:${JUMP_SAVED}' | chpasswd && printf 'Match User ${user}\\nPasswordAuthentication yes\\n' > ${conf} && systemctl reload ssh`,
+				]);
+				expect(setup.status, setup.err).toBe(0);
+				const { driver, reports } = driverFor(behind(user));
+				const silent = /^bastion did not answer after the password/;
+				expect(await textOf(driver.list(TARGET))).toMatch(silent);
+				expect(await textOf(driver.list(TARGET))).toMatch(silent);
+				expect(await textOf(attach(driver))).toMatch(silent);
+				expect(reports).toEqual([
+					{ hop: "jump", result: "refused", reason: "silent" },
+				]);
+				expect(run(["cat", count]).out).toBe("taken\n");
+			} finally {
+				run([
+					"sh",
+					"-c",
+					`sed -i '\\#${script}#d' /etc/pam.d/sshd; rm -f ${conf} ${script} ${count}; systemctl reload ssh`,
+				]);
+				run(["userdel", "--remove", "--force", user]);
+			}
+		}, 120_000);
+
+		it("a server that is off behind a password jump host does not mark the jump host", async () => {
+			const ep = behind(JUMP_ACCOUNT);
+			const { driver, reports } = driverFor(ep);
+			await driver.list(TARGET);
+			// nothing listens there
+			ep.port = 1;
+			expect(await textOf(driver.list(TARGET))).toContain(
+				"bastion was reached, but web-02 cannot be reached from it",
+			);
+			// an address that does not answer (TEST-NET-1): the tab is closed while the jump host still waits for it
+			ep.port = 22;
+			await driver.list(TARGET);
+			ep.address = "192.0.2.1";
+			const before = (await atLeast(run, JUMP_ACCOUNT, 1)).length;
+			const attached = await attach(driver);
+			expect(
+				(await atLeast(run, JUMP_ACCOUNT, before + 1)).length,
+				raw(run),
+			).toBeGreaterThan(before);
+			attached.close();
+			// and one that runs into ssh's own limit
+			await textOf(driver.list(TARGET));
+			ep.address = addressOf(SECOND_NAME);
+			await driver.list(TARGET);
+			expect(reports.filter((r) => r.result === "refused")).toEqual([]);
+			await expectOnlyAccepted(run, JUMP_ACCOUNT);
+		}, 120_000);
+
 		it("a changed host key: no password is sent", async () => {
 			const user = account("neodpin");
 			// a login that does happen first, so that "no new line" below is read from a log that shows this account
@@ -749,10 +823,14 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 					"const { ep, keyed, passwords } = JSON.parse(input);",
 					"const signIn = (name) => ({ kind: 'password', password: () => passwords[name], gate: name });",
 					"ep.signIn = signIn('dest'); ep.jump.signIn = signIn('jump');",
+					// without the file ssh's `LocalCommand` leaves, a password login counts as refused and these calls throw
 					"const facts = await testServer(ep, { exec: runSsh });",
+					// a gate of its own, so that the login is checked again
+					"const direct = { ...ep, jump: undefined, signIn: { ...signIn('dest'), gate: 'direct' } };",
+					"const directFacts = await testServer(direct, { exec: runSsh });",
 					// a key on both hops: ssh gets this process's environment, not one made for the askpass program
 					"const keyFacts = await testServer(keyed, { exec: runSsh });",
-					"console.log(JSON.stringify({ shell: process.env.SHELL, facts, keyFacts }));",
+					"console.log(JSON.stringify({ shell: process.env.SHELL, facts, directFacts, keyFacts }));",
 				].join("\n"),
 			);
 			run(["rm", "-rf", remote]);
@@ -834,6 +912,7 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 					// the hard case: with this in the environment ssh would run the jump through a shell that runs nothing
 					shell: "/usr/sbin/nologin",
 					facts: { tmux: true, sftp: true },
+					directFacts: { tmux: true, sftp: true },
 					keyFacts: { tmux: true, sftp: true },
 				});
 			} finally {

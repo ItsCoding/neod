@@ -56,6 +56,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
 	await Promise.all(drivers.splice(0).map((driver) => driver.drain?.()));
+	vi.unstubAllEnvs();
 	rmSync(dir, { recursive: true, force: true });
 	rmSync(runs, { recursive: true, force: true });
 });
@@ -91,17 +92,21 @@ interface Setup {
 	keep?: ResolvedServer["keep"];
 	dest?: FakeServer;
 	jump?: FakeServer;
-	/** A time limit for every ssh that runs to its end, in place of neod's own. */
-	timeoutMs?: number;
+	/** How long a second of ssh's and of neod's time limits lasts, in ms. */
+	second?: number;
 	/** More saved servers, by target id. */
 	others?: Record<string, ServerEndpoint>;
 }
 
 function fixture(setup: Setup = {}) {
-	const fake = fakeSsh(dir, {
-		[AT_DEST]: { password: DEST_PASSWORD, ...setup.dest },
-		[AT_JUMP]: { password: JUMP_PASSWORD, ...setup.jump },
-	});
+	const fake = fakeSsh(
+		dir,
+		{
+			[AT_DEST]: { password: DEST_PASSWORD, ...setup.dest },
+			[AT_JUMP]: { password: JUMP_PASSWORD, ...setup.jump },
+		},
+		{ second: setup.second },
+	);
 	const reports: ServerAuthReport[] = [];
 	const gates = createLoginGates();
 	const driver = createRealTerminal({
@@ -129,10 +134,7 @@ function fixture(setup: Setup = {}) {
 		},
 		pinnedKeyDir: runs,
 		tmuxConf: async () => "set -g mouse on\n",
-		exec: setup.timeoutMs
-			? (file, args, more) =>
-					fake.exec(file, args, { ...more, timeoutMs: setup.timeoutMs })
-			: fake.exec,
+		exec: fake.exec,
 		spawnProcess: fake.spawnProcess,
 		spawnPty: fake.spawnPty as unknown as typeof spawn,
 		parentOf: fake.parentOf,
@@ -395,7 +397,7 @@ describe.each(["dest", "jump"] as const)(
 				expect(
 					await message(driver.ensure({ id: ID, target: TARGET })),
 				).toContain(
-					`${who} closed the connection after the password for ${account}`,
+					`The connection to ${who} ended after the password for ${account}`,
 				);
 			const at = hop === "dest" ? TO_DEST : TO_JUMP;
 			expect(fake.sends().filter((e) => e.server === at)).toHaveLength(1);
@@ -428,7 +430,7 @@ describe("a connection that ends once the gate is open", () => {
 		});
 		const before = fake.sends().length;
 		expect(await message(driver.list(TARGET))).toContain(
-			"web-02 closed the connection after the password",
+			"The connection to web-02 ended after the password",
 		);
 		await message(driver.list(TARGET));
 		expect(fake.sends().length - before).toBe(1);
@@ -616,8 +618,10 @@ describe("what a saved server lists", () => {
 	});
 });
 
+/** A second of the time limits, for the tests that wait one out. */
+const SECOND = 300;
+
 describe("an ssh that is stopped after the password, with nothing heard from the server", () => {
-	const LIMIT = 6_000;
 	const SILENT = /^web-02 did not answer after the password for user\./;
 	const silent = { hop: "dest", result: "refused", reason: "silent" };
 	const asked = (fake: FakeSsh, before: number) =>
@@ -636,7 +640,7 @@ describe("an ssh that is stopped after the password, with nothing heard from the
 		const { driver, fake, reports } = fixture({
 			endpoint: direct(),
 			dest: { stall: true },
-			timeoutMs: LIMIT,
+			second: SECOND,
 		});
 		expect(await message(driver.list(TARGET))).toMatch(SILENT);
 		expect(reports).toEqual([silent]);
@@ -646,7 +650,7 @@ describe("an ssh that is stopped after the password, with nothing heard from the
 	test("neod's time limit on a later call marks it too", async () => {
 		const { driver, fake, reports } = fixture({
 			endpoint: direct(),
-			timeoutMs: LIMIT,
+			second: SECOND,
 		});
 		await driver.list(TARGET);
 		fake.set(AT_DEST, { password: DEST_PASSWORD, stall: true });
@@ -717,27 +721,198 @@ describe("an ssh that is stopped after the password, with nothing heard from the
 		await nothingMore(driver, fake);
 	}, 30_000);
 
-	test("a jump host that does not answer after its password is the one marked", async () => {
-		const { driver, reports } = fixture({
-			jump: { stall: true },
-			timeoutMs: LIMIT,
+	// ssh's own limit (13 s) ends it first here, before neod's (15 s and 30 s)
+	test.each([
+		["a password", jumped()],
+		["a key", jumped({ signIn: { kind: "key", privateKey: "planted-key" } })],
+	])(
+		"a jump host that does not answer after its password is marked, behind it %s server",
+		async (_how, endpoint) => {
+			const { driver, fake, reports } = fixture({
+				endpoint,
+				jump: { stall: true },
+				second: SECOND,
+			});
+			for (let i = 0; i < 2; i += 1)
+				expect(await message(driver.list(TARGET))).toMatch(
+					/^bastion did not answer after the password/,
+				);
+			expect(fake.sends().map((e) => e.server)).toEqual([TO_JUMP]);
+			expect(reports).toEqual([
+				{ hop: "jump", result: "refused", reason: "silent" },
+			]);
+		},
+		30_000,
+	);
+
+	test("a kept shell still logging in when neod stops waiting for it is judged only when it ends", async () => {
+		const { driver, fake, reports } = fixture({
+			endpoint: direct(),
+			keep: "neod",
 		});
-		expect(await message(driver.list(TARGET))).toMatch(
-			/^bastion did not answer after the password/,
-		);
-		expect(reports).toEqual([
-			{ hop: "jump", result: "refused", reason: "silent" },
-		]);
-	}, 30_000);
+		await driver.ensure({ id: ID, target: TARGET });
+		fake.set(AT_DEST, { password: DEST_PASSWORD, stall: true });
+		const slow = "klmnopqrst";
+		await driver.ensure({ id: slow, target: TARGET });
+		expect(reports).not.toContainEqual(silent);
+		await driver.kill(slow, TARGET);
+		await vi.waitFor(() => expect(reports).toContainEqual(silent));
+	}, 40_000);
 
 	test("a server that is silent before it asks for the password marks nothing", async () => {
 		const { driver, reports } = fixture({
 			endpoint: direct(),
 			dest: { hang: true },
-			timeoutMs: LIMIT,
+			second: SECOND,
 		});
 		await message(driver.list(TARGET));
 		expect(reports).not.toContainEqual(silent);
+	}, 30_000);
+});
+
+describe("a login that ssh marked as taken", () => {
+	const refusals = (reports: ServerAuthReport[]) =>
+		reports.filter((report) => report.result === "refused");
+
+	test("a tab closed while a switched-off server is waited for keeps the jump host's password", async () => {
+		const { driver, fake, reports } = fixture();
+		const first = await attach(driver);
+		await shown(first, "shell$ ");
+		first.close();
+		fake.set(AT_DEST, { hang: true });
+		const forwards = fake.of("forward").length;
+		const attached = await attach(driver);
+		await vi.waitFor(
+			() => expect(fake.of("forward").length).toBeGreaterThan(forwards),
+			{ timeout: 10_000, interval: 50 },
+		);
+		const tab = fake.calls.findLast((call) => call.kind === "pty");
+		attached.close();
+		await vi.waitFor(() =>
+			expect(tab?.child.exitCode ?? tab?.child.signalCode).not.toBeNull(),
+		);
+		fake.set(AT_DEST, { password: DEST_PASSWORD });
+		await driver.list(TARGET);
+		expect(refusals(reports)).toEqual([]);
+	}, 30_000);
+
+	// a refused port is the jump's to tell; of an address that does not answer only ssh's own limit speaks
+	test.each([
+		[
+			"refuses the connection",
+			{ unreachable: "Connection refused" },
+			"bastion was reached, but web-02 cannot be reached from it",
+		],
+		[
+			"does not answer",
+			{ hang: true },
+			"web-02 (192.168.1.50:22) cannot be reached",
+		],
+	])(
+		"a server behind the jump host that %s does not mark it",
+		async (_what, dest, told) => {
+			const { driver, fake, reports } = fixture({ dest, second: SECOND });
+			for (let i = 0; i < 2; i += 1)
+				expect(await message(driver.list(TARGET))).toContain(told);
+			expect(refusals(reports)).toEqual([]);
+			expect(fake.sends().every((e) => e.server === TO_JUMP)).toBe(true);
+		},
+		30_000,
+	);
+
+	test("a command that hangs after the login marks nothing", async () => {
+		const { driver, fake, reports } = fixture({
+			endpoint: direct(),
+			second: SECOND,
+		});
+		await driver.list(TARGET);
+		fake.set(AT_DEST, { password: DEST_PASSWORD, busy: true });
+		// neod's limit ends it, and an ssh in its session then exits 255: its words, which are not shown
+		expect(await message(driver.list(TARGET))).toMatch(/^ssh to web-02 failed/);
+		expect(refusals(reports)).toEqual([]);
+		fake.set(AT_DEST, { password: DEST_PASSWORD });
+		await driver.list(TARGET);
+	}, 30_000);
+
+	test("a server that signs in and then hangs at the login check is not marked", async () => {
+		const { driver, reports } = fixture({
+			endpoint: direct(),
+			dest: { busy: "check" },
+			second: SECOND,
+		});
+		expect(await message(driver.list(TARGET))).toMatch(/^ssh to web-02 failed/);
+		expect(reports).toEqual([{ hop: "dest", result: "ok" }]);
+	}, 30_000);
+
+	// what ssh says when the connection goes while it is still logging in is not a short list
+	test.each([
+		["Connection to 192.168.1.50 port 22 timed out", "silent"],
+		[
+			"ssh_dispatch_run_fatal: Connection to 192.168.1.50 port 22: Broken pipe",
+			"closed",
+		],
+	])(
+		"a tab that ends at the login with an open gate sends once: %s",
+		async (hangup, reason) => {
+			const { driver, fake, reports } = fixture({ endpoint: direct() });
+			// one attach to the end first: it also does what neod does once for a server
+			const first = await attach(driver);
+			await shown(first, "shell$ ");
+			first.close();
+			fake.set(AT_DEST, { password: "changed on the server", hangup });
+			const before = fake.sends().length;
+			await attach(driver);
+			await vi.waitFor(
+				() =>
+					expect(reports).toContainEqual({
+						hop: "dest",
+						result: "refused",
+						reason,
+					}),
+				{ timeout: 10_000 },
+			);
+			await message(driver.list(TARGET));
+			expect(fake.sends().length - before).toBe(1);
+		},
+		30_000,
+	);
+
+	test.each(["dest", "jump"] as const)(
+		"a %s whose mark could not be written counts as refused, and says only what is known",
+		async (hop) => {
+			const { driver, fake, reports } = fixture({
+				[hop]: {
+					password: hop === "dest" ? DEST_PASSWORD : JUMP_PASSWORD,
+					unmarked: true,
+				},
+			});
+			const who = hop === "dest" ? "web-02" : "bastion";
+			for (let i = 0; i < 2; i += 1)
+				expect(await message(driver.list(TARGET))).toMatch(
+					new RegExp(
+						`^The connection to ${who} ended after the password for \\S+ was sent, and neod saw no sign that the login worked\\.`,
+					),
+				);
+			const at = hop === "dest" ? TO_DEST : TO_JUMP;
+			expect(fake.sends().filter((e) => e.server === at)).toHaveLength(1);
+			expect(refusals(reports)).toEqual([
+				{ hop, result: "refused", reason: "closed" },
+			]);
+		},
+		30_000,
+	);
+
+	test("ssh is given no SHELL, so that an account with nologin still runs its lines through /bin/sh", async () => {
+		vi.stubEnv("SHELL", "/usr/sbin/nologin");
+		const { driver, fake, reports } = fixture();
+		await driver.list(TARGET);
+		const attached = await attach(driver);
+		await shown(attached, "shell$ ");
+		expect(refusals(reports)).toEqual([]);
+		for (const call of fake.calls) {
+			expect(call.env).toBeDefined();
+			expect(call.env).not.toHaveProperty("SHELL");
+		}
 	}, 30_000);
 });
 
@@ -902,12 +1077,9 @@ describe("the login gate", () => {
 		const { driver, fake } = fixture({
 			endpoint: direct(),
 			dest: {
-				after: {
-					stderr:
-						"Received disconnect from 192.168.1.50 port 22:2: Too many authentication failures",
-					code: 255,
-					check: true,
-				},
+				password: "another",
+				hangup:
+					"Received disconnect from 192.168.1.50 port 22:2: Too many authentication failures",
 			},
 		});
 		expect(await message(driver.list(TARGET))).toContain(
@@ -1041,12 +1213,9 @@ describe("the jump host's own words", () => {
 	test("too many authentication failures said by the jump host is its refusal", async () => {
 		const { driver, reports } = fixture({
 			jump: {
-				after: {
-					stderr:
-						"Received disconnect from bastion.example.com port 22:2: Too many authentication failures",
-					code: 255,
-					check: true,
-				},
+				password: "another",
+				hangup:
+					"Received disconnect from bastion.example.com port 22:2: Too many authentication failures",
 			},
 		});
 		expect(await message(driver.list(TARGET))).toContain(

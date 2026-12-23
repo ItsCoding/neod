@@ -148,7 +148,7 @@ describe("add", () => {
 		for (let i = 0; i < 5; i += 1)
 			await expect(t.withPassword()).rejects.toMatchObject({
 				message:
-					"web-02 closed the connection after the password, before the login. The password may be wrong, or the connection broke.",
+					"The connection to web-02 ended after the password was sent, and neod saw no sign that the login worked. The password may be wrong, or the connection broke.",
 			});
 		await expect(t.withPassword()).rejects.toThrow("Too many wrong passwords.");
 		expect(sent(t)).toHaveLength(5);
@@ -708,7 +708,7 @@ describe("installKey", () => {
 		for (let i = 0; i < 5; i += 1)
 			await expect(
 				t.service.installKey({ id: view.id, password: PASSWORD }, WHO),
-			).rejects.toThrow("web-02 closed the connection after the password");
+			).rejects.toThrow("The connection to web-02 ended after the password");
 		await expect(
 			t.service.installKey({ id: view.id, password: PASSWORD }, WHO),
 		).rejects.toThrow("Too many wrong passwords.");

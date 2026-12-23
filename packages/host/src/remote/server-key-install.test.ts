@@ -212,7 +212,7 @@ describe("installServerKey", () => {
 			);
 			expect(error).toBeInstanceOf(TypedPasswordError);
 			expect((error as Error).message).toBe(
-				"web-02 closed the connection after the password, before the login. The password may be wrong, or the connection broke.",
+				"The connection to web-02 ended after the password was sent, and neod saw no sign that the login worked. The password may be wrong, or the connection broke.",
 			);
 			expect(fake.sends()).toHaveLength(1);
 		},
@@ -475,13 +475,15 @@ describe("installServerKey with a saved password", () => {
 			gates,
 		);
 		await expect(first.run).rejects.toThrow(
-			/^web-02 closed the connection after the password for user/,
+			/^The connection to web-02 ended after the password for user/,
 		);
 		expect(first.reports).toEqual([
 			{ hop: "dest", result: "refused", reason: "closed" },
 		]);
 		const again = savedInstall({}, saved(), gates);
-		await expect(again.run).rejects.toThrow(/closed the connection/);
+		await expect(again.run).rejects.toThrow(
+			/saw no sign that the login worked/,
+		);
 		expect(again.fake.calls).toEqual([]);
 	});
 

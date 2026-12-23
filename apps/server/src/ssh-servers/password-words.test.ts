@@ -4,7 +4,6 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import {
 	DEST_PASSWORD,
 	type FakeServer,
-	type FakeSsh,
 	fakeSsh,
 } from "../../../../packages/host/src/remote/__fixtures__/askpass-harness.test.support.js";
 import { SshServerService } from "./service.js";
@@ -20,21 +19,22 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-function setup(exec?: (cap: FakeSsh["exec"]) => FakeSsh["exec"]) {
+/** `second`: how long a second of ssh's and of neod's time limits lasts, in ms. */
+function setup(second?: number) {
 	const t = servers();
 	cleanup.push(t.close);
 	// short: the askpass socket's path has a limit
 	const dir = mkdtempSync("/tmp/neo-words-");
 	const runs = mkdtempSync(`${dir}/run-`);
 	cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
-	const fake = fakeSsh(dir, { [AT]: { password: DEST_PASSWORD } });
+	const fake = fakeSsh(dir, { [AT]: { password: DEST_PASSWORD } }, { second });
 	const service = new SshServerService({
 		store: t.store,
 		keys: t.keys,
 		passwords: t.passwords,
 		connections: t.connections,
 		driver: createRealSshServers({
-			exec: exec ? exec(fake.exec) : fake.exec,
+			exec: fake.exec,
 			spawnProcess: fake.spawnProcess,
 			parentOf: fake.parentOf,
 			baseDir: runs,
@@ -78,10 +78,7 @@ const SHAPES: [string, string[]][] = [
 
 describe("a typed password a server does not answer", () => {
 	test("counts as one of the tries, and is told as what it is", async () => {
-		const t = setup(
-			(exec) => (file, args, more) =>
-				exec(file, args, { ...more, timeoutMs: 6_000 }),
-		);
+		const t = setup(200);
 		t.serve({ stall: true });
 		await expect(t.add()).rejects.toThrow(
 			"web-02 did not answer after the password. neod cannot tell whether it was right.",
@@ -102,10 +99,7 @@ describe("a typed password a server does not answer", () => {
 	}, 90_000);
 
 	test("when neod was to put its key on the server", async () => {
-		const t = setup(
-			(exec) => (file, args, more) =>
-				exec(file, args, { ...more, timeoutMs: 6_000 }),
-		);
+		const t = setup(200);
 		const probe = await t.service.probe({
 			address: "192.168.1.50",
 			port: 22,
@@ -123,9 +117,29 @@ describe("a typed password a server does not answer", () => {
 			WHO,
 		);
 		t.serve({ stall: true });
-		await expect(
-			t.service.installKey({ id: view.id, password: DEST_PASSWORD }, WHO),
-		).rejects.toThrow("web-02 did not answer after the password.");
+		const install = () =>
+			t.service.installKey({ id: view.id, password: DEST_PASSWORD }, WHO);
+		// a try that got no answer is not given back
+		for (let i = 0; i < 5; i += 1)
+			await expect(install()).rejects.toThrow(
+				"web-02 did not answer after the password.",
+			);
+		await expect(install()).rejects.toThrow("Too many wrong passwords.");
+	}, 90_000);
+});
+
+describe("a saved password and an SFTP subsystem that says nothing", () => {
+	test("is marked as not answered", async () => {
+		const t = setup();
+		const view = await t.add();
+		t.serve({ stall: "sftp" });
+		const result = await t.service
+			.test(view.id, WHO)
+			.catch((error: unknown) => String(error));
+		expect(JSON.stringify(result)).toContain(
+			"did not answer after the password",
+		);
+		expect(t.store.require(view.id).passwordRefusedReason).toBe("silent");
 	}, 60_000);
 });
 

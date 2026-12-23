@@ -42,10 +42,13 @@ export interface FakeServer {
 	hangup?: string;
 	/** Printed (exit 255) before any password question. */
 	drop?: string;
-	/** Says nothing more once it has the password. */
-	stall?: boolean;
-	/** After the login the call (not the login check) is at work and never ends. */
-	busy?: boolean;
+	/** Says nothing more once it has the password ("sftp": only to the SFTP subsystem). */
+	stall?: boolean | "sftp";
+	/** After the login the call is at work and never ends ("check": the login check too). */
+	busy?: boolean | "check";
+	/** The login is taken and ssh's `LocalCommand` leaves nothing. */
+	unmarked?: boolean;
+	/** Answers nothing: at its own port, and as the far side of a jump host's channel. */
 	hang?: boolean;
 	noShell?: boolean;
 	exit?: number;
@@ -99,7 +102,15 @@ export interface FakeCall {
 	child: ChildProcess;
 }
 
-export function fakeSsh(dir: string, servers: Record<string, FakeServer>) {
+/**
+ * `second`: how long a second of a time limit lasts, in ms, for ssh's own limit and for neod's alike, so that they end in the
+ * order they have in production.
+ */
+export function fakeSsh(
+	dir: string,
+	servers: Record<string, FakeServer>,
+	{ second = 1000 }: { second?: number } = {},
+) {
 	const scenarioFile = join(dir, "scenario.json");
 	const log = join(dir, "fake.log");
 	const state: Record<string, FakeServer> = {};
@@ -112,7 +123,10 @@ export function fakeSsh(dir: string, servers: Record<string, FakeServer>) {
 		{ mode: 0o755 },
 	);
 	const save = () =>
-		writeFileSync(scenarioFile, JSON.stringify({ log, bin, servers: state }));
+		writeFileSync(
+			scenarioFile,
+			JSON.stringify({ log, bin, second, servers: state }),
+		);
 	const set = (at: string, server: FakeServer) => {
 		state[at] = {
 			hostKey: HOST_KEY,
@@ -161,11 +175,15 @@ export function fakeSsh(dir: string, servers: Record<string, FakeServer>) {
 				stderr += chunk;
 			});
 			// as `execFile` does at its time limit: the pipes go too, which a ssh under it may still hold
-			const timer = setTimeout(() => {
-				child.stdout?.destroy();
-				child.stderr?.destroy();
-				child.kill("SIGKILL");
-			}, options.timeoutMs ?? 20_000);
+			const timer = setTimeout(
+				() => {
+					child.stdout?.destroy();
+					child.stderr?.destroy();
+					child.kill("SIGTERM");
+				},
+				// `runSsh`'s 15 s where neod gives none
+				((options.timeoutMs ?? 15_000) * second) / 1000,
+			);
 			child.stdin?.end();
 			child.once("close", (code) => {
 				clearTimeout(timer);
@@ -215,7 +233,8 @@ export function fakeSsh(dir: string, servers: Record<string, FakeServer>) {
 			resize: () => {},
 			pause: () => {},
 			resume: () => {},
-			kill: () => void child.kill("SIGKILL"),
+			// node-pty's own default is SIGHUP
+			kill: (signal: NodeJS.Signals = "SIGHUP") => void child.kill(signal),
 		} as unknown as IPty;
 	};
 

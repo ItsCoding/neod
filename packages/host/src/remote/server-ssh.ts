@@ -1,4 +1,4 @@
-import { closeSync, openSync, readSync } from "node:fs";
+import { closeSync, existsSync, openSync, readSync } from "node:fs";
 import { chmod, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { isIPv4, isIPv6 } from "node:net";
 import { tmpdir } from "node:os";
@@ -187,7 +187,12 @@ interface HostBlock {
 	proxy: string;
 	/** Reached through the jump host: its own clock runs while the jump's ssh is still connecting. */
 	behindJump?: boolean;
+	/** The file a password hop's ssh leaves once the server took its login. */
+	mark: string;
 }
+
+/** `dest.in` and `jump.in`: made by ssh, never by neod, so that a new folder has none. */
+const markOf = (dir: string, hop: "dest" | "jump") => join(dir, `${hop}.in`);
 
 const modeOf = (hop: ServerHop): Mode => hop.signIn.kind;
 
@@ -233,6 +238,11 @@ function optionsOf(block: HostBlock): SshOption[] {
 		options.set("KbdInteractiveAuthentication", "yes");
 		// one counter for each of the two methods: no password is asked for a second time by the same one
 		options.set("NumberOfPasswordPrompts", "1");
+		// the mark (design D5b): ssh runs this only once the login was accepted (`ssh.c` `ssh_session2`, also with `-W`), as
+		// `$SHELL -c <line>`; neod gives ssh no `SHELL`, so `/bin/sh`. The line holds nothing but the generated folder
+		// (`SAFE_PATH`: no `%`, nothing a shell reads). Standard error first: a file that cannot be made says nothing.
+		options.set("PermitLocalCommand", "yes");
+		options.set("LocalCommand", `: 2>/dev/null >${block.mark}`);
 	}
 	return [...options];
 }
@@ -274,6 +284,7 @@ function renderConfig(plan: Plan): string {
 			keyFile: modeOf(jump) === "key" ? join(plan.dir, "jump.key") : null,
 			knownHostsFile: join(plan.dir, "jump.known_hosts"),
 			proxy: "ProxyJump none",
+			mark: markOf(plan.dir, "jump"),
 		});
 	blocks.push({
 		alias: DEST,
@@ -289,6 +300,7 @@ function renderConfig(plan: Plan): string {
 			? `ProxyCommand ssh -E ${join(plan.dir, JUMP_LOG)} -F ${join(plan.dir, "config")} -W '[%h]:%p' ${JUMP}`
 			: "ProxyJump none",
 		behindJump: Boolean(jump),
+		mark: markOf(plan.dir, "dest"),
 	});
 	return `${blocks.flatMap((block) => renderBlock(block)).join("\n")}\n`;
 }
@@ -324,6 +336,8 @@ export interface ServerSshFiles {
 	askpass?: ServerAskpass;
 	/** What the jump host's ssh said (its file, as far as it is read); "" without a jump. Kept when the folder is gone. */
 	jumpSaid(): string;
+	/** Whether this hop's ssh left its mark: a saved password of it was accepted. Kept when the folder is gone. */
+	loggedIn(hop: "dest" | "jump"): boolean;
 	/** Ends the channel, overwrites the files with zeros and removes the private folder. Safe to call twice. */
 	dispose(): Promise<void>;
 }
@@ -366,15 +380,21 @@ async function makeConnectionFolder(
 ): Promise<ServerSshFiles> {
 	const folder = await makePrivateFolder(baseDir, build);
 	const configFile = join(folder.dir, "config");
-	let kept: string | undefined;
-	const jumpSaid = () => kept ?? readJumpLog(folder.dir);
+	const read = () => ({
+		jumpSaid: readJumpLog(folder.dir),
+		dest: existsSync(markOf(folder.dir, "dest")),
+		jump: existsSync(markOf(folder.dir, "jump")),
+	});
+	let kept: ReturnType<typeof read> | undefined;
+	const jumpSaid = () => (kept ?? read()).jumpSaid;
+	const loggedIn = (hop: "dest" | "jump") => (kept ?? read())[hop];
 	// read before the folder goes
 	const remove = () => {
-		kept ??= readJumpLog(folder.dir);
+		kept ??= read();
 		return folder.dispose();
 	};
 	if (!hops.dest && !hops.jump)
-		return { configFile, jumpSaid, dispose: remove };
+		return { configFile, jumpSaid, loggedIn, dispose: remove };
 	let pid: number | undefined;
 	let taken = false;
 	let end = () => {};
@@ -394,6 +414,7 @@ async function makeConnectionFolder(
 	return {
 		configFile,
 		jumpSaid,
+		loggedIn,
 		askpass: {
 			env: {
 				PATH: process.env.PATH ?? "/usr/bin:/bin",
@@ -596,59 +617,20 @@ function refusedFirst(stderr: string, hop: ServerPlace): boolean {
 	return first?.toLowerCase().startsWith(own.toLowerCase()) ?? false;
 }
 
-/** How ssh words a connection that ended while it was logging in (in a session it says `closed by remote host`). */
-const ENDED_AT_LOGIN =
-	/^(?:Connection (?:closed|reset) by|Received disconnect from|Disconnected from) \S+ port \d+/;
-
-/** What only an ssh says that was in its session, so its login was taken. */
-const IN_SESSION =
-	/^(?:Connection to \S+ closed by remote host\.|client_loop: |Timeout, server \S+ not responding)/m;
-
-const firstSaid = (text: string): string =>
-	text
-		.split("\n")
-		.map((line) => line.trim())
-		.find(
-			(line) => line !== "" && line !== "Permission denied, please try again.",
-		) ?? "";
-
-/**
- * Whether ssh ended without anything showing that the login was taken: it failed, neod's command did not run and no words of
- * an ssh that was in its session stand in `said` (that hop's ssh). With its password handed over, that counts as refused:
- * a server may just hang up on a password it does not take, in words that cannot be listed.
- */
-export const hungUp = (
-	ended: { code: number | null; stderr: string; ran: boolean },
-	said: string,
-): boolean =>
-	ended.code === 255 &&
-	!ended.ran &&
-	!/request failed on channel/i.test(ended.stderr) &&
-	!EXPIRED_PASSWORD.test(ended.stderr) &&
-	!IN_SESSION.test(said.replaceAll("\r", ""));
-
 /** The answer to a password that is being typed, when it did not get its owner in. It counts against the limit of tries. */
 export class TypedPasswordError extends NeoError {}
 
-/** The same for a server that said nothing more: neod's own limit stopped the call. */
+/** The same for a server that said nothing more: neod's limit or ssh's own ended the call. */
 export const silentAfterTyped = (name: string): TypedPasswordError =>
 	new TypedPasswordError(
 		"UNAVAILABLE",
 		`${name} did not answer after the password. neod cannot tell whether it was right.`,
 	);
 
-/** The hop a password was last handed to, as far as can be told: the jump host until the destination has asked. */
-const waitingHop = (seen?: ChannelOutcome): "dest" | "jump" | undefined => {
-	if (seen?.dest === "answered") return "dest";
-	return seen?.jump === "answered" && seen.dest === "not-asked"
-		? "jump"
-		: undefined;
-};
-
 export const closedAfterTyped = (name: string): TypedPasswordError =>
 	new TypedPasswordError(
 		"UNAVAILABLE",
-		`${name} closed the connection after the password, before the login. The password may be wrong, or the connection broke.`,
+		`The connection to ${name} ended after the password was sent, and neod saw no sign that the login worked. The password may be wrong, or the connection broke.`,
 	);
 
 /**
@@ -682,17 +664,6 @@ export function classifyServerFailure(
 		for (const hop of ["jump", "dest"] as const)
 			if (outcome[hop] === "sign-in-changed")
 				return new ServerSignInError(hop, "changed");
-		// the password was handed over and the first thing ssh says is that the connection ended at the login
-		const [closed, said] =
-			outcome.dest === "answered"
-				? (["dest", stderr] as const)
-				: outcome.jump === "answered" && outcome.dest === "not-asked"
-					? (["jump", jumpSaid] as const)
-					: ([undefined, ""] as const);
-		if (closed && hasPassword(closed) && ENDED_AT_LOGIN.test(firstSaid(said)))
-			return new ServerSignInError(closed, {
-				reason: TOO_MANY.test(said) ? "password" : "closed",
-			});
 	}
 	const failure = classifyPlain(stderr, jumpSaid);
 	if (failure.kind !== "auth") return failure;
@@ -807,7 +778,7 @@ function signInText(
 		change: `${who} asks to change the password of ${account}. Change it on the server first (for example from another terminal), then enter the new one here.`,
 		other: `${who} asked a question at login that neod does not answer. neod did not answer it.`,
 		"not-offered": `${who} does not accept passwords for ${account}. Sign in with a key.`,
-		closed: `${who} closed the connection after the password for ${account}, before the login. neod will not try the saved password again until you enter it or choose "Try the saved password again" (Servers › ${who} › Sign-in): the password may be wrong, or the connection broke. Your sessions in tmux keep running on the server.`,
+		closed: `The connection to ${who} ended after the password for ${account} was sent, and neod saw no sign that the login worked. neod will not try the saved password again until you enter it or choose "Try the saved password again" (Servers › ${who} › Sign-in): the password may be wrong, or the connection broke. Your sessions in tmux keep running on the server.`,
 		silent: `${who} did not answer after the password for ${account}. neod will not try the saved password again until you enter it or choose "Try the saved password again" (Servers › ${who} › Sign-in): neod cannot tell whether it was taken. Your sessions in tmux keep running on the server.`,
 	};
 	return new NeoError("UNAVAILABLE", sentence[refusal.reason]);
@@ -880,13 +851,76 @@ export function serverFailureText(
 }
 
 /**
- * The failure of one ssh of a folder that has ended (`code` null: it was ended), with nothing secret in it; undefined when ssh
- * itself got through. What the askpass channel refused counts whatever the status says: the ssh that asked was ended.
+ * The hop whose password ssh was given and whose login left no mark: the destination's, handed over last, before the jump's.
+ */
+function unmarked(
+	hops: { dest: FailedHop; jump?: FailedHop },
+	files: ServerSshFiles,
+): "dest" | "jump" | undefined {
+	const outcome = files.askpass?.outcome();
+	return (["dest", "jump"] as const).find(
+		(hop) =>
+			outcome?.[hop] === "answered" &&
+			hops[hop]?.signIn?.kind === "password" &&
+			!files.loggedIn(hop),
+	);
+}
+
+/**
+ * The one rule of a password hop (design D5b), for an ssh that has ended: with its mark the password was accepted, and nothing
+ * that came later is about it; without the mark a password that was handed over counts as refused, however and by whom the
+ * connection was ended. What the askpass channel refused comes first. `stopped`: neod or the owner ended ssh before anything
+ * came back from the far side.
+ */
+function byTheMark(
+	failure: RemoteError,
+	stderr: string,
+	hops: { dest: FailedHop; jump?: FailedHop },
+	files: ServerSshFiles,
+	stopped: boolean,
+): RemoteError {
+	let judged = failure;
+	if (failure instanceof ServerSignInError) {
+		const hop = failure.hop === "jump" ? "jump" : "dest";
+		const { refusal } = failure;
+		if (
+			refusal === "changed" ||
+			refusal.reason === "change" ||
+			!files.loggedIn(hop)
+		)
+			return failure;
+		// ssh had its login: words that read like a refusal are the session's
+		judged = new RemoteError("failed", "the connection ended", hop);
+	}
+	const hop = unmarked(hops, files);
+	if (!hop) return judged;
+	const said = hop === "jump" ? files.jumpSaid() : stderr;
+	// ssh's own limit ends a connection that waits behind a jump host, before neod's does
+	const timedOut = /timed out/i.test(`${stderr}\n${files.jumpSaid()}`);
+	return new ServerSignInError(hop, {
+		reason: TOO_MANY.test(said)
+			? "password"
+			: stopped || timedOut
+				? "silent"
+				: "closed",
+	});
+}
+
+/** How one ssh ended (`code` null: it was ended); `stopped` as `byTheMark` reads it. */
+interface SshEnd {
+	code: number | null;
+	stderr: string;
+	stopped?: boolean;
+}
+
+/**
+ * The failure of one ssh of a folder that has ended, with nothing secret in it; undefined when ssh itself got through. What the
+ * askpass channel refused, and a password that was handed over to a login ssh never marked, count whatever the status says.
  */
 export function sshFailureOf(
 	hops: { dest: FailedHop; jump?: FailedHop },
 	files: ServerSshFiles,
-	ended: { code: number | null; stderr: string },
+	ended: SshEnd,
 ): RemoteError | undefined {
 	const outcome = files.askpass?.outcome();
 	const refused =
@@ -894,24 +928,32 @@ export function sshFailureOf(
 		[outcome.dest, outcome.jump].some(
 			(seen) => typeof seen === "object" || seen === "sign-in-changed",
 		);
-	if (!refused && ended.code !== 255) return undefined;
-	return failureIn(ended.stderr, hops, files);
+	if (!refused && !unmarked(hops, files) && ended.code !== 255)
+		return undefined;
+	return failureIn(ended.stderr, hops, files, ended.stopped);
 }
 
 /**
- * The failure in what ssh of this folder printed (what its askpass channel saw wins). With a saved password on the connection
- * it says nothing the server wrote (`withoutServerWords`).
+ * The failure of this folder's ssh, which has ended, from what it printed, what its askpass channel saw and the marks it left
+ * (`byTheMark`). With a saved password on the connection it says nothing the server wrote (`withoutServerWords`).
  */
 export function failureIn(
 	stderr: string,
 	hops: { dest: FailedHop; jump?: FailedHop },
 	files: ServerSshFiles,
+	stopped = false,
 ): RemoteError {
-	const failure = classifyServerFailure(
+	const failure = byTheMark(
+		classifyServerFailure(
+			stderr,
+			hops,
+			files.askpass?.outcome(),
+			files.jumpSaid(),
+		),
 		stderr,
 		hops,
-		files.askpass?.outcome(),
-		files.jumpSaid(),
+		files,
+		stopped,
 	);
 	if (!files.askpass) return failure;
 	// a jump host that signs in with a key never had a password: the destination's passes it unread
@@ -975,9 +1017,9 @@ const TOO_MANY = /Too many authentication failures/i;
 const DENIED = /^\S+@\S+: Permission denied \(/;
 
 /**
- * What an ssh that was run as the login check says about the gates, read in this order: a refused password; neod's own command
- * ran; the password has expired; the login worked though no command did (a server without a shell for commands); anything else
- * (no login, so the gates stay closed). `ran`: neod's command said it ran.
+ * What an ssh that was run as the login check says about the gates. A gate opens only for a hop whose ssh left its mark,
+ * whatever the call then came to; a refusal (`byTheMark`) or an expired password marks its hop. `ran`: neod's command said it
+ * ran.
  */
 function loginOutcome(
 	hops: { dest: FailedHop; jump?: FailedHop },
@@ -985,7 +1027,6 @@ function loginOutcome(
 	ended: { code: number; stdout: string; stderr: string; ran: boolean },
 ): LoginOutcome {
 	const asked = passwordHops(hops);
-	const seen = files.askpass?.outcome();
 	// neod's own command says nothing that looks like this: ssh's denial counts wherever it stands
 	const denial =
 		ended.code === 255
@@ -994,85 +1035,44 @@ function loginOutcome(
 					.map((line) => line.trim())
 					.find((line) => DENIED.test(line))
 			: undefined;
-	let failure = sshFailureOf(hops, files, {
+	const failure = sshFailureOf(hops, files, {
 		code: ended.code,
 		stderr: denial ?? ended.stderr,
+		stopped: ended.code === -1 && ended.stdout === "",
 	});
-	// A server that allows very few tries ends the connection without saying `Permission denied`. It is charged to the hop whose
-	// ssh said it, and only when that hop's password had been sent.
-	const said = TOO_MANY.test(files.jumpSaid())
-		? "jump"
-		: TOO_MANY.test(ended.stderr)
-			? "dest"
-			: undefined;
-	if (
-		!(failure instanceof ServerSignInError) &&
-		ended.code === 255 &&
-		said &&
-		asked.some(({ hop }) => hop === said) &&
-		seen?.[said] === "answered"
-	)
-		failure = new ServerSignInError(said, { reason: "password" });
-
-	// the hop whose password was handed over last and whose login the ending may be about
-	const last =
-		seen?.dest === "answered"
-			? "dest"
-			: seen?.jump === "answered" && failure?.hop === "jump"
-				? "jump"
-				: undefined;
-	if (
-		last &&
-		!(failure instanceof ServerSignInError) &&
-		asked.some(({ hop }) => hop === last) &&
-		hungUp(ended, last === "jump" ? files.jumpSaid() : ended.stderr)
-	)
-		failure = new ServerSignInError(last, { reason: "closed" });
-	const waiting = waitingHop(seen);
-	if (
-		!(failure instanceof ServerSignInError) &&
-		ended.code === -1 &&
-		ended.stdout === "" &&
-		waiting &&
-		asked.some(({ hop }) => hop === waiting)
-	)
-		failure = new ServerSignInError(waiting, { reason: "silent" });
-
-	/** The jump's gate, when its password got it through and what failed is further on. */
-	const through = (failed: RemoteError["hop"]) =>
-		asked
-			.filter(
-				({ hop }) =>
-					hop === "jump" && failed !== "jump" && seen?.jump === "answered",
-			)
-			.map(({ gate }) => gate);
+	const open = asked
+		.filter(({ hop }) => files.loggedIn(hop))
+		.map(({ gate }) => gate);
 	const refused = (hop: "dest" | "jump", refusal: LoginRefusal) => ({
-		open: through(hop),
+		open,
 		refused: {
 			gate: asked.find((a) => a.hop === hop)?.gate ?? "",
 			refusal,
 		},
 	});
-	const opened = { open: asked.map(({ gate }) => gate) };
-
 	if (failure instanceof ServerSignInError) {
 		if (failure.refusal !== "changed")
 			return refused(failure.hop === "jump" ? "jump" : "dest", failure.refusal);
-	} else {
-		if (ended.ran) return opened;
-		if (
-			EXPIRED_PASSWORD.test(ended.stderr) &&
-			asked.some((a) => a.hop === "dest")
-		)
-			return refused("dest", { reason: "change" });
-		if (
-			(ended.code !== 255 && ended.code !== -1) ||
-			/request failed on channel/i.test(ended.stderr)
-		)
-			return opened;
+		return { open, failed: failure };
 	}
-	const why = failure ?? new RemoteError("failed", "no answer in time", "dest");
-	return { open: through(why.hop), failed: why };
+	if (
+		!ended.ran &&
+		EXPIRED_PASSWORD.test(ended.stderr) &&
+		asked.some((a) => a.hop === "dest")
+	)
+		return refused("dest", { reason: "change" });
+	return {
+		open,
+		failed:
+			failure ??
+			new RemoteError(
+				"failed",
+				ended.code === -1
+					? "no answer in time"
+					: "the login could not be checked",
+				"dest",
+			),
+	};
 }
 
 /** Hands a report to the resolver; its own trouble is not the connection's. */
@@ -1136,22 +1136,12 @@ export function noteSshEnded(
 	hops: { dest: FailedHop; jump?: FailedHop },
 	options: ServerSshOptions,
 	files: ServerSshFiles,
-	/** `stopped`: ssh was stopped (by neod or the owner) before anything came back from the far side. */
-	ended: { code: number | null; stderr: string; stopped: boolean },
+	ended: SshEnd,
 ): ServerSignInError | undefined {
 	const names = gateNames(hops);
 	if (names.length === 0) return;
 	const gates = options.gates ?? loginGates;
-	let failure = sshFailureOf(hops, files, ended);
-	// stopped with the password handed over and nothing back: neod cannot know what the server made of it
-	const waiting = waitingHop(files.askpass?.outcome());
-	if (
-		!(failure instanceof ServerSignInError) &&
-		ended.stopped &&
-		waiting &&
-		passwordHops(hops).some(({ hop }) => hop === waiting)
-	)
-		failure = new ServerSignInError(waiting, { reason: "silent" });
+	const failure = sshFailureOf(hops, files, ended);
 	if (failure instanceof ServerSignInError && failure.refusal !== "changed") {
 		const hop = failure.hop === "jump" ? "jump" : "dest";
 		const gate = passwordHops(hops).find((a) => a.hop === hop)?.gate;

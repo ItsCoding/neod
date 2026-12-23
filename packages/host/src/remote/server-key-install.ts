@@ -17,7 +17,6 @@ import {
 	guardedEndpoint,
 	guardedHop,
 	hopFiles,
-	hungUp,
 	knownHostsLine,
 	type LoginRefusal,
 	makeConnectionFolder,
@@ -278,34 +277,21 @@ export async function installServerKey(
 	});
 	// looked for in what ssh printed as it is: a password that is part of a marker must not hide it
 	const said = (marker: string) => result.stdout.includes(marker);
-	if (result.code === 0 && said("neod-key:ok")) return;
-	if (result.code === 0 && said("neod-key:link"))
-		throw new NeoError(
-			"CONFLICT",
-			`${linkedFile(place.user, name)} Add neod's key to that file yourself (Servers › ${name} › Sign-in).`,
-		);
+	// judged with the account's password on its hop, typed or saved: a typed one has no gate to judge the ending
 	const failure = failureIn(
 		result.stderr,
 		{ dest: { ...place, signIn }, jump },
 		files,
+		result.code === -1 && result.stdout === "",
 	);
-	// a typed password has no gate to judge the ending: handed over, and neod's script did not run
-	if (
-		typed !== null &&
-		files.askpass?.outcome().dest === "answered" &&
-		hungUp({ ...result, ran: said("neod-key:") }, result.stderr) &&
-		(!(failure instanceof ServerSignInError) ||
-			(failure.refusal !== "changed" && failure.refusal.reason === "closed"))
-	)
-		throw closedAfterTyped(name);
-	// neod's limit stopped ssh with the typed password handed over and nothing back
-	if (
-		typed !== null &&
-		files.askpass?.outcome().dest === "answered" &&
-		result.code === -1 &&
-		result.stdout === ""
-	)
-		throw silentAfterTyped(name);
+	// what neod's script says counts only after a login ssh marked
+	const ran = !(failure instanceof ServerSignInError) && result.code === 0;
+	if (ran && said("neod-key:ok")) return;
+	if (ran && said("neod-key:link"))
+		throw new NeoError(
+			"CONFLICT",
+			`${linkedFile(place.user, name)} Add neod's key to that file yourself (Servers › ${name} › Sign-in).`,
+		);
 	const told = () => serverFailureText(failure, words);
 	if (failure instanceof ServerSignInError) {
 		const { refusal, hop } = failure;
@@ -319,6 +305,8 @@ export async function installServerKey(
 					"INVALID",
 					`${name} does not accept passwords for ${place.user}. Sign in with a key.`,
 				);
+			if (refusal.reason === "closed") throw closedAfterTyped(name);
+			if (refusal.reason === "silent") throw silentAfterTyped(name);
 		}
 		throw told();
 	}

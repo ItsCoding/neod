@@ -1121,6 +1121,7 @@ export function createRealTerminal(
 		shellFiles.add(gone);
 		let seen = "";
 		let watch: ReturnType<IPty["onData"]> | undefined;
+		let exited = false;
 		// ssh's own failure is text on the pty followed by exit 255 within moments; a shell that shows its prompt stays. So the create
 		// waits for the first output and a short grace for the exit: no output at all for a while (a slow login) counts as a shell.
 		const outcome = new Promise<number | null>((resolve) => {
@@ -1139,6 +1140,7 @@ export function createRealTerminal(
 				timer = setTimeout(() => resolve(null), EXIT_GRACE_MS);
 			});
 			pty.onExit(({ exitCode, signal }) => {
+				exited = true;
 				clearTimeout(timer);
 				resolve(signal ? null : exitCode);
 			});
@@ -1147,8 +1149,10 @@ export function createRealTerminal(
 		const code = await outcome;
 		// only the start is watched: the store reads the session's output from here on
 		watch?.dispose();
-		// (a shell that runs has not been stopped; its end is noted where it ends)
-		const failure = failureOf(ep, files, code, failureLines(seen), false);
+		// an ssh that runs may still be logging in: its end is judged where it ends (`startPty`)
+		const failure = exited
+			? failureOf(ep, files, code, failureLines(seen), false)
+			: undefined;
 		if (failure) throw failure;
 	}
 

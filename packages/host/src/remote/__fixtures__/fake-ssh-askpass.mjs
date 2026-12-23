@@ -6,9 +6,12 @@
 // - `sshconnect2.c`: the password method asks `user@host's password: ` (host in lower case), keyboard-interactive asks
 //   `(user@host) <text>` and sends a request's answers only when all its prompts are answered;
 // - `sshconnect.c`: a `ProxyCommand` is a child, `$SHELL -c 'exec <line>'` with `%h` and `%p` filled in, on the same standard
-//   error; `log.c`: with `-E` what ssh says goes into that file instead. The `ssh` of the line is the one on the PATH.
+//   error; `log.c`: with `-E` what ssh says goes into that file instead. The `ssh` of the line is the one on the PATH;
+// - `ssh.c` `ssh_session2`: once the login was taken, and only then, `LocalCommand` runs as `$SHELL -c <line>`;
+// - `ConnectTimeout` also limits the wait for the far side through a `ProxyCommand` (a second lasts `scenario.second` ms);
+// - `clientloop.c`: an ssh that is ended after its login catches the signal and exits 255.
 // Everything it did goes to the scenario's log, one JSON line each: `send` is what a server would have received.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
 	appendFileSync,
 	readdirSync,
@@ -118,9 +121,23 @@ function throughProxy() {
 	jump.stdin.on("error", () => {});
 	return new Promise((resolve) => {
 		let open = false;
+		// the wait for the far side's banner, the jump's own login included
+		const limit =
+			conf.ConnectTimeout &&
+			setTimeout(
+				() => {
+					jump.kill("SIGHUP");
+					die(
+						255,
+						"Connection timed out during banner exchange\r\nConnection to UNKNOWN port 65535 timed out",
+					);
+				},
+				Number(conf.ConnectTimeout) * (scenario.second ?? 1000),
+			);
 		jump.stdout.on("data", (chunk) => {
 			if (chunk.toString().includes("tunnel")) {
 				open = true;
+				clearTimeout(limit);
 				resolve();
 			}
 		});
@@ -192,13 +209,15 @@ const send = (method, answers) =>
 	});
 
 const prompts = Number(conf.NumberOfPasswordPrompts ?? 3);
+const stalls =
+	server.stall === true || (server.stall === "sftp" && argv.includes("-s"));
 
 async function passwordMethod() {
 	for (let attempt = 0; attempt < prompts; attempt += 1) {
 		if (attempt > 0) err("Permission denied, please try again.\r\n");
 		const answer = await ask(`${user}@${hostLower}'s password: `);
 		send("password", [answer]);
-		if (server.stall) await new Promise(silent);
+		if (stalls) await new Promise(silent);
 		if (answer !== server.password) {
 			// a server that ends the connection instead of asking again
 			if (server.hangup) die(255, server.hangup);
@@ -223,7 +242,7 @@ async function keyboardInteractive() {
 			for (const text of texts)
 				answers.push(await ask(`(${user}@${hostLower}) ${text}`));
 			send("keyboard-interactive", answers);
-			if (server.stall) await new Promise(silent);
+			if (stalls) await new Promise(silent);
 			// the first request takes the password; a further one wants something neod does not have
 			accepted = round === 0 && answers[0] === server.password;
 			if (!accepted) {
@@ -269,6 +288,13 @@ async function logIn() {
 if (server.drop) die(255, server.drop);
 await logIn();
 record({ event: "login", hop: hopName });
+// `unmarked`: the command could not write its file, which does not stop ssh
+if (conf.PermitLocalCommand === "yes" && !server.unmarked)
+	spawnSync(process.env.SHELL || "/bin/sh", ["-c", conf.LocalCommand], {
+		stdio: "inherit",
+	});
+for (const signal of ["SIGTERM", "SIGHUP"])
+	process.on(signal, () => process.exit(255));
 
 // ---- after the login -------------------------------------------------------------------------------------------------------------
 
@@ -290,6 +316,9 @@ if (forward) {
 	const target = /^\[(.+)\]:(\d+)$/.exec(forward);
 	const behind = scenario.servers[`${target[1]}:${target[2]}`];
 	if (!behind || behind.unreachable) die(255, "stdio forwarding failed");
+	record({ event: "forward", hop: hopName });
+	// an address that does not answer: the channel is never opened
+	if (behind.hang) await new Promise(silent);
 	out("tunnel\n");
 	await untilInputEnds();
 	process.exit(0);
@@ -317,11 +346,9 @@ if (argv.includes("-s")) {
 
 const remote = command ?? "";
 record({ event: "command", hop: hopName, command: remote });
-// logged in, and at work: what neod's script says first, then nothing
-if (server.busy && !isCheck) {
-	if (remote.includes("neod-in")) out("neod-in\n");
+// logged in, and at work that never ends ("check": the login check's command too)
+if (server.busy && (!isCheck || server.busy === "check"))
 	await new Promise(silent);
-}
 if (server.noShell) die(255, "exec request failed on channel 0");
 if (server.stdout !== undefined) {
 	out(server.stdout);

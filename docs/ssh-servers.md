@@ -43,17 +43,22 @@ in its messages: it says what it made of the failure (refused, closed, a changed
 command there answers (the system's name, the session list, a folder) is searched for the password before it is shown. What a
 server writes into a terminal is shown as it is.
 
-**One try.** When a server refuses the password, asks for a one-time code, asks you to change the password, asks something else or
-ends the connection after it got the password and before you are in (a wrong password and a broken network look the same then),
-neod marks the sign-in as refused and does not send the password again: not on a reconnect, not when it reads the session list,
-not on Test, and not for another server behind the same jump host. Your sessions in tmux keep running on the server. The mark goes
-when you enter the password again or ask neod to try the saved one once more. neod answers no other question, and it sends each
-server only its own password.
+A server that once had the password, because neod put a key on it with the password, signs in with a key afterwards, and neod
+shows its words in failures again. A hostile one could repeat the password there: change it on a server you no longer trust.
 
-The same when a server gets the password and then nothing comes back before neod stops waiting, or before the connection is
-closed from neod's side: neod cannot know whether the password was taken. That includes closing a tab, or neod restarting,
-while a slow server is still signing you in. Behind a jump host that signs in with a password, when the server behind it uses a
-key, the mark goes to the jump host.
+**One try.** neod takes a password as accepted only when its own ssh says so: right after a login was taken, ssh leaves an empty
+file in the connection's private folder. When a server got the password and there is no such file once the connection has ended,
+neod marks the sign-in as refused, whatever ended it: a refusal, a one-time code or another question, a request to change the
+password, a cut connection, silence, a closed tab. It then does not send the password again: not on a reconnect, not when it reads
+the session list, not on Test, and not for another server behind the same jump host. Your sessions in tmux keep running on the
+server. The mark goes when you enter the password again or ask neod to try the saved one once more. neod answers no other
+question, and it sends each server only its own password.
+
+Once the login was taken, nothing that comes later marks it: a command that hangs, a session that drops, or a server behind a
+jump host that is switched off. So a jump host that stands still during its own login is marked, and one that let neod in is not.
+Closing a tab while a slow server is still checking the password marks it: neod cannot know what the server would have said. One
+case is not caught: when neod itself stops while it is checking a login, the mark may not be written down, and the next start
+sends that password once more.
 
 Five wrong passwords from one address within ten minutes are refused for a while.
 

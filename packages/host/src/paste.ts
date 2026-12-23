@@ -22,9 +22,7 @@ import { NeoError, type NeoErrorCode } from "@neo/shared";
  *
  * POSIX sh with `find`, `head -c`, `ls`, `id`, `wc`, `tr`, `ln`: all there in Debian, Alpine (busybox) and macOS.
  */
-// The script says first that it runs (`neod-in`): an upload that is stopped after that was signed in.
 export const PASTE_SCRIPT = `
-echo neod-in
 mode=\${1:-}; name=\${2:-}; size=\${3:-}
 fail() { printf 'ERR %s %s\\n' "$1" "$2"; exit 1; }
 umask 077
