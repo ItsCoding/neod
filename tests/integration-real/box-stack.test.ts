@@ -4,6 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+	APP_BUSY_TEXT,
+	IMAGES_BUSY_TEXT,
+} from "../../apps/server/src/agent/stack-locks.js";
+import {
 	boxInput,
 	realBox,
 } from "../../apps/server/src/stacks/box-test-support.js";
@@ -34,7 +38,7 @@ const PORT = 18080;
 const COMPOSE = `services:
   web:
     image: busybox:1.37
-    command: sh -c "echo neo-box-hello >/tmp/index.html; sleep 25; touch /tmp/ready; exec httpd -f -p 8000 -h /tmp"
+    command: sh -c "echo neo-box-hello >/tmp/index.html; sleep 45; touch /tmp/ready; exec httpd -f -p 8000 -h /tmp"
     healthcheck:
       test: ["CMD", "test", "-f", "/tmp/ready"]
       interval: 1s
@@ -199,12 +203,33 @@ describe.skipIf(skipRealHost)("a stack on a second box", () => {
 			cut();
 			await until(() => t.connection.state.link === "online", seen);
 			await until(() => at() === "Start", seen);
+			// the unit holds the app and the images with `flock`: the agent's sessions touch neither meanwhile
+			const running = () =>
+				onBox(
+					`docker ps -q --no-trunc --filter label=dev.neo.stack=${stack.id}`,
+				);
+			await until(() => running() !== "", seen);
+			await until(() => t.connection.state.link === "online", seen);
+			const far = t.h.host.dockers.on(stack.box as never);
+			await expect(
+				far.containerAction(running(), "stop"),
+			).rejects.toMatchObject({ code: "CONFLICT", message: APP_BUSY_TEXT });
+			await expect(far.pruneImages({ all: false })).rejects.toMatchObject({
+				code: "CONFLICT",
+				message: IMAGES_BUSY_TEXT,
+			});
 			cut();
 			await t.restart();
 			await until(() => revision()?.result !== "running", seen, 5 * MINUTES);
 
 			expect(revision()?.result, seen()).toBe("succeeded");
 			await until(() => job()?.state === "succeeded", seen);
+			// the unit of the deploy was started once (a second `up` would leave one container just the same)
+			expect(
+				onBox(
+					`journalctl --no-pager -q -b -o cat UNIT=neo-job-${started.jobId}.service JOB_TYPE=start JOB_RESULT=done | wc -l`,
+				),
+			).toBe("1");
 			// one container, made once
 			expect(
 				onBox(
