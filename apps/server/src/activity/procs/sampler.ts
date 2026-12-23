@@ -165,9 +165,9 @@ export class ProcessSampler {
 		this.#now = deps.monotonic ?? (() => performance.now());
 	}
 
-	/** What the newest look says; null before the first. */
+	/** What the newest look says; null before the first and after `stop`. */
 	get latest(): OverviewState | null {
-		return this.#latest;
+		return this.#stopped ? null : this.#latest;
 	}
 
 	get watcherCount(): number {

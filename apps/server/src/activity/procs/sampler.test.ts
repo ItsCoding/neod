@@ -913,7 +913,8 @@ describe("when the helper or the server is slow", () => {
 		const w = world();
 		reading(w);
 		await watched(w);
-		await w.advance(30_000);
+		// the files were looked at right now: young enough to be compared with, but for the gap
+		await w.advance(33_000);
 		w.state.down = true;
 		await w.advance(3000);
 		w.state.down = false;
@@ -1053,6 +1054,8 @@ describe("stopping", () => {
 		const before = heard;
 		w.calls.length = 0;
 		w.sampler.stop();
+		// nor is the last state handed to one who asks now
+		expect(w.sampler.latest).toBeNull();
 		w.state.held = false;
 		w.state.answer();
 		await w.advance(60_000);
