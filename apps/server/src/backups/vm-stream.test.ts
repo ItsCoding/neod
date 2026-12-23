@@ -174,12 +174,13 @@ describe("streamDiskToRestic", () => {
 	// what stands between a neod that dies mid-run and a truncated part: the command in the container. Run here by a real shell.
 	test("the counting command exits 0 only when its input is exactly the size, and passes the bytes on", () => {
 		const data = bytesOf(MIB);
+		// through `cat`: restic gives the command a pipe, and Node would give a socket, which Linux cannot open again as /dev/fd/4
 		const run = (input: Buffer, size: number) =>
 			spawnSync(
 				"bash",
 				[
 					"-c",
-					'exec 3<&0; exec sh -c "$1" sh "$2"',
+					'set -o pipefail; exec 3<&0; sh -c "$1" sh "$2" | cat',
 					"bash",
 					COUNTED_INPUT,
 					String(size),
