@@ -15,12 +15,6 @@ afterEach(() => {
 	for (const fn of cleanup.splice(0).reverse()) fn();
 });
 
-const DEVICE = {
-	id: "3f2c1b7e-8a4d-4c0e-9b1a-0d5e6f7a8b9c",
-	label: "Desktop",
-	kind: "desktop" as const,
-};
-
 /** A pty that stays open; nothing is read from it. */
 const fakePty = () => {
 	const events = new EventEmitter();
