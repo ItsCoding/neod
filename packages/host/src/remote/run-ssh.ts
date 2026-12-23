@@ -15,6 +15,8 @@ export interface SshRunOptions {
 	 */
 	started?: (pid: number | undefined, kill: () => void) => void;
 	timeoutMs?: number;
+	/** Output beyond this ends the program, and the call is refused. */
+	maxBytes?: number;
 }
 
 export interface SshRunResult {
@@ -36,7 +38,7 @@ export function runSsh(
 			{
 				env: options.env ?? inherited,
 				timeout: options.timeoutMs ?? TIMEOUT_MS,
-				maxBuffer: MAX_BUFFER,
+				maxBuffer: options.maxBytes ?? MAX_BUFFER,
 			},
 			(error, stdout, stderr) => {
 				if (!error) resolve({ code: 0, stdout, stderr });

@@ -43,6 +43,15 @@ describe("runSsh", () => {
 		expect(result.code).toBe(-1);
 	});
 
+	test("output beyond the limit a caller sets ends the program and is refused", async () => {
+		const more = ["-c", "head -c 4096 /dev/zero"];
+		await expect(runSsh("/bin/sh", more, { maxBytes: 1024 })).rejects.toThrow();
+		await expect(
+			runSsh("/bin/sh", more, { maxBytes: 1024, started: () => {} }),
+		).rejects.toThrow();
+		await expect(runSsh("/bin/sh", more)).resolves.toMatchObject({ code: 0 });
+	});
+
 	test("an exit code is a result; a program that is not there, or runs too long, throws for a caller that did not ask", async () => {
 		await expect(runSsh("/bin/sh", ["-c", "exit 255"])).resolves.toMatchObject({
 			code: 255,

@@ -507,6 +507,22 @@ describe("what a server prints", () => {
 
 // ---- The login gate ------------------------------------------------------------------------------------------------------------
 
+describe("what a saved server lists", () => {
+	test("only the sessions neod named: nothing else there is taken over", async () => {
+		const { driver } = fixture({
+			endpoint: direct(),
+			dest: {
+				sessions: [
+					`neo-${ID}:1700000000:0:sh:/home/user`,
+					"scratch:1700000000:0:sh:/",
+					"neo-short:1700000000:0:sh:/",
+				].join("\n"),
+			},
+		});
+		expect((await driver.list(TARGET)).map((s) => s.id)).toEqual([ID]);
+	});
+});
+
 describe("the login gate", () => {
 	test("five attaches on a closed gate: one login check, then five", async () => {
 		const { driver, fake, reports } = fixture({ endpoint: direct() });

@@ -20,6 +20,8 @@ import { ClipboardStore } from "./clipboard.js";
 
 export const CONTROLLER_TIMEOUT_MS = 60_000;
 export const RECONCILE_MS = 30_000;
+/** The rows the answers of one saved server can make. */
+const SERVER_ROWS_MAX = 200;
 /** The longest wait before a saved server that did not answer is asked again. */
 export const SERVER_RECONCILE_MAX_MS = 10 * 60_000;
 const SWEEP_MS = 5_000;
@@ -121,15 +123,19 @@ const toAttachment = (row: AttachmentRow): Attachment => ({
 function toSession(row: SessionRow, rows: AttachmentRow[]): TerminalSession {
 	const mine = rows.filter((a) => a.sessionId === row.id);
 	const controller = mine.find((a) => a.role === "controller");
+	// Part of a row is another computer's words. One value no session can have would fail the output check of the whole list,
+	// so each is made to fit on the way out.
+	const time = (value: number) =>
+		Number.isSafeInteger(value) && value >= 0 ? value : 0;
 	return {
 		id: row.id,
-		name: row.name,
+		name: row.name.slice(0, 200) || "Session",
 		target: row.target,
 		user: row.user,
-		cwd: row.cwd,
-		createdAt: row.createdAt,
-		lastActivityAt: row.lastActivityAt,
-		paneCommand: row.paneCommand,
+		cwd: row.cwd.slice(0, 4096),
+		createdAt: time(row.createdAt),
+		lastActivityAt: time(row.lastActivityAt),
+		paneCommand: row.paneCommand?.slice(0, 128) ?? null,
 		scrollbackLines: row.scrollbackLines,
 		state: row.state,
 		controller: controller ? toAttachment(controller) : null,
@@ -769,6 +775,16 @@ export class TerminalRegistry {
 				.run();
 			return true;
 		}
+		// a saved server is somebody else's computer: it cannot fill the list by naming ever new sessions
+		if (
+			isServerTarget(target) &&
+			this.#db
+				.select({ id: terminalSession.id })
+				.from(terminalSession)
+				.where(eq(terminalSession.target, target))
+				.all().length >= SERVER_ROWS_MAX
+		)
+			return false;
 		if (id === null) {
 			// Not started by neo: give it an id by renaming it on the host, and show it under the name it had.
 			id = this.#newId();

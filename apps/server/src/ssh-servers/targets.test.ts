@@ -1,8 +1,9 @@
 import { EventEmitter } from "node:events";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { createLoginGates, createRealTerminal } from "@neo/host";
-import { PasswordRefusal, type SessionId } from "@neo/shared";
+import { PasswordRefusal, type SessionId, TerminalSession } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
+import { z } from "zod";
 import { TerminalResolvers } from "../boxes/terminal.js";
 import { terminalSession } from "../db/schema.js";
 import { TerminalRegistry } from "../terminal/registry.js";
@@ -403,6 +404,73 @@ describe("a session kept in neod when its server goes or changes", () => {
 		);
 		expect(t.shells.map((pty) => pty.running())).not.toContain(true);
 		expect(t.registry.list()).toEqual([]);
+	});
+});
+
+describe("what a server's answers may do to the session list", () => {
+	/** A registry over a driver that lists what the test says, for the host nothing. */
+	const listing = (t: ReturnType<typeof rig>, of: () => string[]) =>
+		new TerminalRegistry({
+			db: t.db,
+			driver: {
+				list: async (target?: string) =>
+					target === undefined
+						? []
+						: of().map((id) => ({
+								id,
+								name: `neo-${id}`,
+								createdAt: t.clock.now,
+								attachedClients: 0,
+								paneCommand: "sh",
+								cwd: "/",
+							})),
+				adopt: async () => {
+					throw new Error("nothing is adopted here");
+				},
+			} as never,
+			user: "tester",
+			clock: () => t.clock.now,
+		});
+
+	test("new ids every round do not grow it without end", async () => {
+		const t = rig();
+		const web = await t.service.add(t.addInput(), WHO);
+		const kept = t.session(web.id);
+		let round = 0;
+		const registry = listing(t, () => {
+			round += 1;
+			return [
+				kept,
+				...Array.from({ length: 150 }, (_, i) =>
+					`r${round}s${i}`.padEnd(10, "x"),
+				),
+			];
+		});
+		for (let i = 0; i < 4; i += 1) {
+			await registry.reconcile();
+			t.clock.now += 30_000;
+		}
+		expect(registry.list().length).toBeLessThanOrEqual(200);
+		expect(registry.get(kept)?.state).toBe("running");
+	});
+
+	test("a stored row with values no session has does not break the list", () => {
+		const t = rig();
+		t.session("srv-0a1b2c3d");
+		t.db
+			.update(terminalSession)
+			.set({
+				name: "",
+				createdAt: 1e23,
+				lastActivityAt: 1.5,
+				cwd: `/a\u0007${"b".repeat(9000)}`,
+				paneCommand: "x\u001b[2J".repeat(100),
+			})
+			.run();
+		const [row] = z.array(TerminalSession).parse(listing(t, () => []).list());
+		expect(row).toMatchObject({ createdAt: 0, lastActivityAt: 0 });
+		expect(row?.name).not.toBe("");
+		expect(row?.cwd.length).toBeLessThanOrEqual(4096);
 	});
 });
 

@@ -1183,10 +1183,13 @@ export function execServerSsh(
 	files: ServerSshFiles,
 	args: string[],
 	deps: ServerSshDeps,
-	options: Pick<SshRunOptions, "timeoutMs"> = {},
+	options: Pick<SshRunOptions, "timeoutMs" | "maxBytes"> = {},
 ): Promise<ServerExecResult> {
 	const { askpass } = files;
-	if (!askpass) return deps.exec("ssh", args);
+	if (!askpass)
+		return options.maxBytes === undefined
+			? deps.exec("ssh", args)
+			: deps.exec("ssh", args, { maxBytes: options.maxBytes });
 	return deps.exec("ssh", args, {
 		...options,
 		env: askpass.env,

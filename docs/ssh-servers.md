@@ -54,7 +54,8 @@ Removing a server, or changing its address, port, user or jump host, ends the se
 show as ended. Sessions in tmux stay on the server.
 
 While a server has sessions kept in tmux, neod reads their list. A server that does not answer keeps its sessions and is asked
-again after 30 seconds, then less often, down to once in ten minutes.
+again after 30 seconds, then less often, down to once in ten minutes. What a server answers is limited: neod takes only the
+sessions it made itself, at most 200, and leaves out a line it cannot show.
 
 ## What neod leaves on a server
 

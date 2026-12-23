@@ -182,6 +182,17 @@ const LIST_LINE = /^([^:]+):(\d+):(\d+):(.*?):((?:\/.*)?)$/;
 
 const NO_SERVER = /no server running|error connecting to/;
 
+// What one answer of `list-sessions` may hold.
+const LIST_MAX_BYTES = 1024 * 1024;
+const LIST_MAX_SESSIONS = 200;
+const LIST_NAME_MAX = 200;
+const LIST_COMMAND_MAX = 128;
+const LIST_CWD_MAX = 4096;
+// control characters, line separators and the ones that turn the direction of text
+const UNSHOWN = /[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/gu;
+const shownText = (text: string, max: number): string =>
+	text.replace(UNSHOWN, "").slice(0, max);
+
 /** Where a target is reached: this host over ssh to localhost, or a machine the resolver knows. */
 interface Endpoint {
 	host: string;
@@ -538,10 +549,18 @@ export function createRealTerminal(
 		(isServerFiles(files) ? files.askpass?.scrub(text) : undefined) ?? text;
 
 	/** One ssh that runs to its end: with a saved password, in its environment and known to its channel. */
-	const execOn = (files: SshFiles, args: string[]): Promise<ExecResult> =>
-		isServerFiles(files)
-			? execServerSsh(files, args, { exec })
-			: exec("ssh", args);
+	const execOn = (
+		files: SshFiles,
+		args: string[],
+		maxBytes?: number,
+	): Promise<ExecResult> => {
+		const limit = maxBytes === undefined ? {} : { maxBytes };
+		if (isServerFiles(files))
+			return execServerSsh(files, args, { exec }, limit);
+		return maxBytes === undefined
+			? exec("ssh", args)
+			: exec("ssh", args, limit);
+	};
 
 	/** Throws when ssh itself did not get through; `said` is the standard error as a message may hold it. */
 	function ended(
@@ -631,7 +650,11 @@ export function createRealTerminal(
 			const result = ended(
 				ep,
 				files,
-				await execOn(files, sshArgsFor(ep, files, false, remote)),
+				await execOn(
+					files,
+					sshArgsFor(ep, files, false, remote),
+					args[0] === "list-sessions" ? LIST_MAX_BYTES : undefined,
+				),
 			);
 			if (ep.server && result.code === COMMAND_NOT_FOUND) {
 				// Told to the resolver (the server's sessions are kept in neod from now on); a create falls back to that at once.
@@ -930,13 +953,23 @@ export function createRealTerminal(
 		};
 	}
 
-	/** The sessions in the answer of `tmux list-sessions`; a tmux server that is not running has none. */
-	function sessionsOf(result: ExecResult & { said: string }): RemoteSession[] {
+	/**
+	 * The sessions in the answer of `tmux list-sessions`; a tmux server that is not running has none. The answer is another
+	 * computer's words: its size, its rows and every field are limited, and a line that cannot be shown is left out. `ownOnly`:
+	 * only the sessions neod named (a saved server is somebody else's computer).
+	 */
+	function sessionsOf(
+		result: ExecResult & { said: string },
+		ownOnly = false,
+	): RemoteSession[] {
 		if (result.code !== 0) {
 			if (NO_SERVER.test(result.stderr)) return [];
 			throw new Error(`tmux list-sessions failed: ${result.said.trim()}`);
 		}
-		const sessions: RemoteSession[] = [];
+		if (Buffer.byteLength(result.stdout) > LIST_MAX_BYTES)
+			throw new Error("tmux list-sessions answered too much");
+		const own: RemoteSession[] = [];
+		const others: RemoteSession[] = [];
 		for (const line of result.stdout.split("\n")) {
 			const match = LIST_LINE.exec(line);
 			if (!match) continue;
@@ -944,17 +977,28 @@ export function createRealTerminal(
 			if (match[1] === VSCODE.TMUX_SESSION) continue;
 			const [, name = "", created = "", attached = "", command = "", cwd = ""] =
 				match;
+			const createdAt = Number(created) * 1000;
+			const attachedClients = Number(attached);
+			if (
+				!Number.isSafeInteger(createdAt) ||
+				!Number.isSafeInteger(attachedClients) ||
+				name.length > LIST_NAME_MAX ||
+				shownText(name, LIST_NAME_MAX) !== name
+			)
+				continue;
 			const bare = name.startsWith("neo-") ? name.slice(4) : "";
-			sessions.push({
-				id: SessionId.safeParse(bare).success ? bare : null,
+			const id = SessionId.safeParse(bare).success ? bare : null;
+			if (id === null && ownOnly) continue;
+			(id === null ? others : own).push({
+				id,
 				name,
-				createdAt: Number(created) * 1000,
-				attachedClients: Number(attached),
-				paneCommand: command === "" ? null : command,
-				cwd,
+				createdAt,
+				attachedClients,
+				paneCommand: shownText(command, LIST_COMMAND_MAX) || null,
+				cwd: shownText(cwd, LIST_CWD_MAX),
 			});
 		}
-		return sessions;
+		return [...own, ...others].slice(0, LIST_MAX_SESSIONS);
 	}
 
 	/** Puts neod's tmux settings on a saved server the first time (unless the file is there); best effort, tmux has its defaults without. */
@@ -1118,7 +1162,10 @@ export function createRealTerminal(
 				if (ep.server?.keep === "neod") return kept;
 				try {
 					return [
-						...sessionsOf(await tmuxAt(ep, "list-sessions", "-F", LIST_FORMAT)),
+						...sessionsOf(
+							await tmuxAt(ep, "list-sessions", "-F", LIST_FORMAT),
+							true,
+						),
 						...kept,
 					];
 				} catch (error) {
