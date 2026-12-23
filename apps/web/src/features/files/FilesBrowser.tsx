@@ -57,6 +57,7 @@ import { FilePreview } from "./FilePreview";
 import { FileTree } from "./FileTree";
 import { planFromEntry, planFromPicked, planLimits } from "./folder-plan";
 import { InfoDialog } from "./InfoDialog";
+import { filesLayout } from "./layout";
 import { type CrumbDrag, PathCrumbs } from "./parts/PathCrumbs";
 import {
 	ancestorsOf,
@@ -222,10 +223,16 @@ export function FilesBrowser({
 }: FilesBrowserProps) {
 	const api = useFilesApi();
 	const machine = useFilesTarget();
-	// A narrow app frame (a narrow window, the phone): the uploads are a bar that opens a sheet, the tree is a sheet too.
 	const host = useAppHost();
 	const wideFrame = useWideLayout();
-	const compact = host !== null && !wideFrame;
+	const layout = filesLayout({
+		hosted: host !== null,
+		wideFrame,
+		split: paneLabel !== undefined,
+		slot: sidebarSlot !== undefined,
+	});
+	// A narrow app frame (a narrow window, the phone): the uploads are a bar that opens a sheet, the tree is a sheet too.
+	const compact = layout.tray === "bar";
 	const [treeOpen, setTreeOpen] = useState(false);
 	// A session that only watches (a machine's terminal): changes are offered but refused. `frozen` hides them instead.
 	const readOnly = machine?.readOnly === true || frozen;
@@ -867,7 +874,7 @@ export function FilesBrowser({
 
 	// On a compact frame an open file is a screen of its own (the navigation bar's back returns to the folder): the folder's
 	// toolbar and notices are not drawn over it. They stay mounted, so a running upload or an open menu is not lost.
-	const editorScreen = compact && editing !== null;
+	const editorScreen = layout.editorScreen && editing !== null;
 	const treeOf = (onOpen: (path: string) => void) => (
 		<FileTree
 			home={root === undefined ? home.data?.home : undefined}
@@ -885,7 +892,7 @@ export function FilesBrowser({
 	// The folder's actions are not offered while a file is open in the editor (P-72): they would act on the folder behind it.
 	const folderActions = editing === null;
 	// A pane of a split window is narrow: its rare actions are one menu.
-	const inSplit = paneLabel !== undefined;
+	const inSplit = layout.toolbar === "split";
 	const uploadBlocked = !current || listing.isError || readOnly;
 	const toggleSelect = () => {
 		if (selectMode) setChecked(NOTHING);
@@ -1047,10 +1054,7 @@ export function FilesBrowser({
 			) : null}
 			<div className="fb-bar" hidden={editorScreen}>
 				{paneLabel ? <span className="fb-pane-tag">{paneLabel}</span> : null}
-				{places.length > 1 &&
-				root === undefined &&
-				sidebarSlot === undefined &&
-				!compact ? (
+				{places.length > 1 && root === undefined && layout.tree === "side" ? (
 					<Select
 						aria-label="Place"
 						value={placeOf(current, places)?.id ?? ""}
@@ -1128,7 +1132,7 @@ export function FilesBrowser({
 						</Tip>
 					</>
 				)}
-				{compact && sidebarSlot === undefined ? (
+				{layout.tree === "sheet" ? (
 					<Tip text="Folder tree">
 						<Button
 							variant="ghost"
@@ -1347,7 +1351,7 @@ export function FilesBrowser({
 				/>
 			) : null}
 			<div className="fb-main">
-				{sidebarSlot === undefined ? (
+				{layout.tree !== "slot" ? (
 					<nav className="fb-tree" aria-label="Folder tree">
 						{treeOf(go)}
 					</nav>
