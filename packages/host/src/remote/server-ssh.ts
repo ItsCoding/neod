@@ -82,21 +82,25 @@ export function checkServerPlace<T extends ServerPlace>(place: T): T {
 /** The hop with every field checked, or `NeoError("INVALID")`. Returns it with the host key in its normal form. */
 export function checkServerHop(hop: ServerHop): ServerHop {
 	checkServerPlace(hop);
-	// exactly `type base64`: a second line or a comment would be a second known_hosts entry
-	const hostKey =
-		typeof hop.hostKey === "string" &&
-		hop.hostKey.trim().split(/\s+/).length === 2
-			? parseHostKey(hop.hostKey)
-			: undefined;
+	const hostKey = checkHostKey(hop.hostKey);
 	if (
-		!hostKey ||
 		typeof hop.privateKey !== "string" ||
 		hop.privateKey.trim() === "" ||
 		hop.privateKey.length > KEY_MAX_CHARS ||
 		hop.privateKey.includes("\0")
 	)
 		invalid();
-	return { ...hop, hostKey: (hostKey as RemoteHostKey).key };
+	return { ...hop, hostKey };
+}
+
+/** A host key as `type base64`, exactly: a second line or a comment would be a second known_hosts entry. Returns its normal form. */
+export function checkHostKey(hostKey: unknown): string {
+	const parsed =
+		typeof hostKey === "string" && hostKey.trim().split(/\s+/).length === 2
+			? parseHostKey(hostKey)
+			: undefined;
+	if (!parsed) return invalid();
+	return parsed.key;
 }
 
 /** Folders in a config line: plain characters only (ssh expands `%`, `~` and `${}` in a path). */
@@ -234,7 +238,7 @@ export interface ServerSshFiles {
 	dispose(): Promise<void>;
 }
 
-const knownHostsLine = (place: ServerPlace, hostKey: string): string =>
+export const knownHostsLine = (place: ServerPlace, hostKey: string): string =>
 	`${hostPattern(place.address, place.port)} ${hostKey}\n`;
 
 const runtimeBase = (baseDir?: string): string =>
