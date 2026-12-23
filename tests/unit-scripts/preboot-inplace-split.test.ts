@@ -54,6 +54,8 @@ describe("inplace split: the request on the running system", () => {
 	const split = (input = `${phrase}\n`) =>
 		h.run(["inplace", "split", "--root-part", ROOT_DEV], { input });
 	const withImage = (carries = true) => {
+		// only the image of an installed kernel is looked at
+		h.put(`boot/vmlinuz-${KERNEL}`, "kernel\n");
 		h.put(`boot/initrd.img-${KERNEL}`, "image\n");
 		h.out(
 			"lsinitramfs",
@@ -95,6 +97,7 @@ describe("inplace split: the request on the running system", () => {
 
 	test("a long image listing is read to its end: the request stands", () => {
 		h = new InplaceHost();
+		h.put(`boot/vmlinuz-${KERNEL}`, "kernel\n");
 		h.put(`boot/initrd.img-${KERNEL}`, "image\n");
 		h.out(
 			"lsinitramfs",
