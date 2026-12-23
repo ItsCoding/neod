@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { encodeResponse, FX, FXP, type SftpRequest } from "./packets.js";
 import {
+	ANY,
 	collect,
 	pattern,
 	type Scripted,
@@ -266,23 +267,6 @@ describe("a server that is busy writing a file to disk", () => {
 		expect(finished.done).toBe(true);
 	});
 
-	test("may take long for the close of an upload that was given up", async () => {
-		const s = await scripted();
-		const stream = s.client.createWriteStream("/up", { exclusive: true });
-		await settle();
-		await s.send({
-			type: FXP.HANDLE,
-			id: only(s, FXP.OPEN).id,
-			handle: HANDLE,
-		});
-		stream.destroy();
-		await settle();
-		const close = only(s, FXP.CLOSE);
-		await tick(45_000);
-		await ok(s, close.id);
-		expect(s.client.alive).toBe(true);
-	});
-
 	test("but not for ever: an fsync that never comes back ends after 5 minutes", async () => {
 		const s = await scripted();
 		const { finished } = await upload(s);
@@ -310,5 +294,199 @@ describe("a server that is busy writing a file to disk", () => {
 		const later = watch(s.client.stat("/f"));
 		await tick(30_000);
 		expect(later.error).toMatchObject({ reason: "timeout" });
+	});
+});
+
+/** Notes when a stream has let go. */
+const closing = (stream: { once(e: "close", f: () => void): unknown }) => {
+	const state = { closed: false };
+	stream.once("close", () => {
+		state.closed = true;
+	});
+	return state;
+};
+
+describe("a cancel does not wait longer than the silence limit", () => {
+	test("an upload given up on a server that has gone silent ends the connection after 30 s", async () => {
+		const s = await scripted();
+		const stream = s.client.createWriteStream("/up", { exclusive: true });
+		await settle();
+		await s.send({
+			type: FXP.HANDLE,
+			id: only(s, FXP.OPEN).id,
+			handle: HANDLE,
+		});
+		const state = closing(stream);
+		stream.destroy();
+		await settle();
+		only(s, FXP.CLOSE);
+		await tick(29_999);
+		expect(state.closed).toBe(false);
+		expect(s.client.alive).toBe(true);
+		await tick(1);
+		expect(state.closed).toBe(true);
+		expect(s.client.alive).toBe(false);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	test("during fsync it returns after 30 s, and the busy server keeps the connection", async () => {
+		const s = await scripted();
+		const { stream, finished } = await upload(s);
+		const fsync = only(s, FXP.EXTENDED);
+		const state = closing(stream);
+		stream.destroy();
+		await settle();
+		const close = only(s, FXP.CLOSE);
+		await tick(29_999);
+		expect(state.closed).toBe(false);
+		await tick(1);
+		expect(state.closed).toBe(true);
+		expect(s.client.alive).toBe(true);
+		await tick(200_000);
+		await ok(s, fsync.id);
+		await ok(s, close.id);
+		expect(s.take()).toEqual([]);
+		expect(finished.value).toBeUndefined();
+		expect(s.client.alive).toBe(true);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	test("during the close of a finished upload it returns after 30 s", async () => {
+		const s = await scripted();
+		const { stream } = await upload(s);
+		await ok(s, only(s, FXP.EXTENDED).id);
+		const close = only(s, FXP.CLOSE);
+		const state = closing(stream);
+		stream.destroy();
+		await tick(30_000);
+		expect(state.closed).toBe(true);
+		expect(s.client.alive).toBe(true);
+		await ok(s, close.id);
+		expect(s.take()).toEqual([]);
+	});
+
+	test("a download given up while the server flushes another file returns after 30 s", async () => {
+		const s = await scripted();
+		const down = s.client.createReadStream("/f", ANY);
+		await settle();
+		await s.send({
+			type: FXP.HANDLE,
+			id: only(s, FXP.OPEN).id,
+			handle: Buffer.from("r"),
+		});
+		s.take();
+		await upload(s);
+		const state = closing(down);
+		down.destroy();
+		await tick(30_000);
+		expect(state.closed).toBe(true);
+		expect(s.client.alive).toBe(true);
+		s.client.close();
+	});
+
+	test("a listing is handed over after 30 s although its close waits behind a flush", async () => {
+		const s = await scripted();
+		const listing = watch(s.client.readdir("/d", { maxEntries: 10 }));
+		await settle();
+		await s.send({
+			type: FXP.HANDLE,
+			id: only(s, FXP.OPENDIR).id,
+			handle: Buffer.from("d"),
+		});
+		const read = only(s, FXP.READDIR);
+		await upload(s);
+		await s.send({
+			type: FXP.STATUS,
+			id: read.id,
+			code: FX.EOF,
+			message: "",
+			lang: "",
+		});
+		expect(listing.done).toBe(false);
+		await tick(30_000);
+		expect(listing.value).toEqual({ complete: true, entries: [] });
+		expect(s.client.alive).toBe(true);
+		s.client.close();
+	});
+});
+
+describe("a cancel while the server is busy with another file", () => {
+	test.each(["download", "upload"] as const)(
+		"a %s given up before its open is answered returns after 30 s, and its handle is closed when it comes",
+		async (kind) => {
+			const s = await scripted();
+			await upload(s);
+			only(s, FXP.EXTENDED);
+			const stream =
+				kind === "download"
+					? s.client.createReadStream("/f", ANY)
+					: s.client.createWriteStream("/f", { exclusive: true });
+			const state = closing(stream);
+			await settle();
+			const open = only(s, FXP.OPEN);
+			stream.destroy();
+			await tick(29_999);
+			expect(state.closed).toBe(false);
+			await tick(1);
+			expect(state.closed).toBe(true);
+			expect(s.client.alive).toBe(true);
+			await s.send({
+				type: FXP.HANDLE,
+				id: open.id,
+				handle: Buffer.from("late"),
+			});
+			expect(s.take()).toMatchObject([
+				{ type: FXP.CLOSE, handle: Buffer.from("late") },
+			]);
+			s.client.close();
+		},
+	);
+
+	test("an aborted listing ends at once while its names are still to come", async () => {
+		const s = await scripted();
+		const stop = new AbortController();
+		const listing = watch(
+			s.client.readdir("/d", { maxEntries: 10, signal: stop.signal }),
+		);
+		await settle();
+		await s.send({
+			type: FXP.HANDLE,
+			id: only(s, FXP.OPENDIR).id,
+			handle: Buffer.from("d"),
+		});
+		only(s, FXP.READDIR);
+		await upload(s);
+		only(s, FXP.EXTENDED);
+		stop.abort();
+		await settle();
+		only(s, FXP.CLOSE);
+		await tick(30_000);
+		expect(listing.error).toMatchObject({ name: "AbortError" });
+		expect(s.client.alive).toBe(true);
+		s.client.close();
+	});
+
+	test("an aborted listing ends at once while its folder is still being opened", async () => {
+		const s = await scripted();
+		await upload(s);
+		only(s, FXP.EXTENDED);
+		const stop = new AbortController();
+		const listing = watch(
+			s.client.readdir("/d", { maxEntries: 10, signal: stop.signal }),
+		);
+		await settle();
+		const open = only(s, FXP.OPENDIR);
+		stop.abort();
+		await settle();
+		expect(listing.error).toMatchObject({ name: "AbortError" });
+		await s.send({
+			type: FXP.HANDLE,
+			id: open.id,
+			handle: Buffer.from("late"),
+		});
+		expect(s.take()).toMatchObject([
+			{ type: FXP.CLOSE, handle: Buffer.from("late") },
+		]);
+		s.client.close();
 	});
 });

@@ -93,6 +93,8 @@ export function pattern(size: number): Buffer {
 }
 
 export interface Scripted {
+	/** The stream the client writes to; pause it and the client feels backpressure. */
+	stdin: PassThrough;
 	client: SftpClient;
 	/** The requests that arrived since the last call. */
 	take(): Array<SftpRequest & { id: number }>;
@@ -134,5 +136,11 @@ export async function scripted(
 		version: 3,
 		extensions: extensions.map((name) => ({ name, data: "1" })),
 	});
-	return { client: await opening, take: () => inbox.splice(0), raw, send };
+	return {
+		stdin: io.stdin,
+		client: await opening,
+		take: () => inbox.splice(0),
+		raw,
+		send,
+	};
 }

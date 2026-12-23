@@ -3,8 +3,9 @@
  * calls: requests carry ids and are answered in any order. The server on the other end is not trusted: every answer is decoded
  * strictly (see packets.ts), checked against the request it answers, and anything that cannot be true closes the connection with
  * one sentence. Time limits measure progress, so that a slow link is not cut and a silent server is; memory is bounded (one
- * packet, at most 16 requests per transfer, at most 256 requests at once), and every pending request ends with an error when the
- * connection ends.
+ * packet, at most 16 requests per transfer, at most 256 requests at once plus one CLOSE per open handle), and every pending
+ * request ends with an error when the connection ends. A request that names a handle is made by its `OpenHandle` and nowhere
+ * else.
  */
 import { EventEmitter } from "node:events";
 import { Readable, Writable } from "node:stream";
@@ -360,6 +361,8 @@ class Link extends EventEmitter {
 	readonly #pending = new Map<number, Pending>();
 	readonly #handles = new Set<string>();
 	#opening = 0;
+	/** Handles whose CLOSE is not answered yet. They still count as open, which bounds the CLOSEs that can wait. */
+	#closing = 0;
 	#backpressure = false;
 	/** The silence limit: running while a request waits, started again by every byte from the server. */
 	#quiet: NodeJS.Timeout | undefined;
@@ -600,15 +603,17 @@ class Link extends EventEmitter {
 	/**
 	 * Sends one request and resolves with what `accept` makes of the answer. `accept` throws a `SftpStatusError` for an answer
 	 * that is an honest failure (only this request fails), or a `SftpProtocolError` for one that cannot be true (the connection
-	 * ends with the violation sentence). `quietMs` is how long the server may be silent while this request waits.
+	 * ends with the violation sentence). `quietMs` is how long the server may be silent while this request waits. `uncapped` is
+	 * for CLOSE: refused, it would leave the handle open on the server.
 	 */
 	request<T>(
 		build: (id: number) => SftpRequest,
 		accept: (r: SftpResponse) => T,
 		quietMs = this.timeoutMs,
+		uncapped = false,
 	): Promise<T> {
 		if (this.error) return Promise.reject(this.error);
-		if (this.#pending.size >= MAX_PENDING)
+		if (!uncapped && this.#pending.size >= MAX_PENDING)
 			return Promise.reject(new SftpStatusError(FX.FAILURE, "", "busy"));
 		const id = this.#allocId();
 		let buf: Buffer;
@@ -636,8 +641,9 @@ class Link extends EventEmitter {
 		build: (id: number) => SftpRequest,
 		exclusive = false,
 		path = "",
-	): Promise<Buffer> {
-		if (this.#handles.size + this.#opening >= this.limits.maxHandles)
+	): Promise<OpenHandle> {
+		const open = this.#handles.size + this.#opening + this.#closing;
+		if (open >= this.limits.maxHandles)
 			throw new SftpStatusError(
 				FX.FAILURE,
 				"",
@@ -651,7 +657,7 @@ class Link extends EventEmitter {
 				const key = handle.toString("hex");
 				if (this.#handles.has(key)) return protocol("the same handle twice");
 				this.#handles.add(key);
-				return handle;
+				return new OpenHandle(this, handle);
 			});
 		} catch (err) {
 			if (
@@ -672,15 +678,135 @@ class Link extends EventEmitter {
 		}
 	}
 
-	/** `quietMs`: pass `transferTimeoutMs` for a written file, whose close may flush it to disk. */
-	async closeHandle(handle: Buffer, quietMs?: number): Promise<void> {
+	/** Sends the CLOSE of a handle. Only `OpenHandle` calls this, once per handle. */
+	sendClose(handle: Buffer, quietMs?: number): Promise<void> {
 		this.#handles.delete(handle.toString("hex"));
-		await this.request(
+		this.#closing++;
+		return this.request(
 			(id) => ({ type: FXP.CLOSE, id, handle }),
 			acceptOk,
 			quietMs,
-		);
+			true,
+		).finally(() => {
+			this.#closing--;
+		});
 	}
+}
+
+// ---- the life of a handle ----
+
+/** `p`, waited for no longer than `ms`. Never rejects: whoever gives up has nothing to do with the outcome. */
+function atMost(p: Promise<unknown>, ms: number): Promise<void> {
+	return new Promise((resolve) => {
+		const timer = setTimeout(resolve, ms);
+		const done = (): void => {
+			clearTimeout(timer);
+			resolve();
+		};
+		p.then(done, done);
+	});
+}
+
+/**
+ * One handle on the server, from the answer to its open: open until `close` or `release`, then closing and closed (`#closed`
+ * is set). OpenSSH's `sftp-server` gives the number of a closed handle to the very next open, so a request that names it
+ * afterwards acts on another file. Every request that carries a handle is therefore made here: there is one CLOSE, and nothing
+ * is sent for the handle after it.
+ */
+class OpenHandle {
+	readonly #link: Link;
+	readonly #raw: Buffer;
+	#closed: Promise<void> | undefined;
+
+	constructor(link: Link, raw: Buffer) {
+		this.#link = link;
+		this.#raw = raw;
+	}
+
+	/** A request on the handle. Rejected, with nothing sent, once the handle is closing. */
+	request<T>(
+		build: (id: number, handle: Buffer) => SftpRequest,
+		accept: (r: SftpResponse) => T,
+		quietMs?: number,
+	): Promise<T> {
+		if (this.#closed)
+			return Promise.reject(
+				new SftpStatusError(
+					FX.FAILURE,
+					"",
+					"other",
+					"The file is closed already",
+				),
+			);
+		return this.#link.request((id) => build(id, this.#raw), accept, quietMs);
+	}
+
+	/**
+	 * Sends the CLOSE; a later call gets the answer of the first. `quietMs`: pass `transferTimeoutMs` for a written file, whose
+	 * close may flush it to disk.
+	 */
+	close(quietMs?: number): Promise<void> {
+		this.#closed ??= this.#link.sendClose(this.#raw, quietMs);
+		return this.#closed;
+	}
+
+	/**
+	 * Closes a handle nobody needs any more. Returns after at most the silence limit: a server that is busy with another file
+	 * answers the CLOSE later, a silent one is cut by the connection's own limit.
+	 */
+	release(): Promise<void> {
+		return atMost(this.close(), this.#link.timeoutMs);
+	}
+}
+
+/**
+ * The handle a stream opens. Node tells a stream to let go only after its open has answered, so a stream that is destroyed
+ * before (`givenUp`) waits for that answer no longer than the silence limit, and gets nothing then; the handle is closed when it
+ * arrives.
+ */
+function openUnlessGivenUp(
+	opening: Promise<OpenHandle>,
+	givenUp: Promise<void>,
+	ms: number,
+): Promise<OpenHandle | undefined> {
+	return new Promise((resolve, reject) => {
+		let timer: NodeJS.Timeout | undefined;
+		let settled = false;
+		let late = false;
+		void givenUp.then(() => {
+			if (settled) return;
+			timer = setTimeout(() => {
+				late = true;
+				resolve(undefined);
+			}, ms);
+		});
+		opening.then(
+			(handle) => {
+				settled = true;
+				clearTimeout(timer);
+				if (late) void handle.release();
+				else resolve(handle);
+			},
+			(err: unknown) => {
+				settled = true;
+				clearTimeout(timer);
+				reject(err);
+			},
+		);
+	});
+}
+
+/** `p`, or the reason of `signal` as soon as it aborts. */
+function unlessAborted<T>(p: Promise<T>, signal?: AbortSignal): Promise<T> {
+	if (!signal) return p;
+	return new Promise((resolve, reject) => {
+		const abort = (): void => reject(signal.reason);
+		if (signal.aborted) abort();
+		signal.addEventListener("abort", abort, { once: true });
+		p.then(resolve, reject).finally(() =>
+			signal.removeEventListener("abort", abort),
+		);
+	});
 }
 
 // ---- the client ----
@@ -853,18 +979,29 @@ export class SftpClient extends EventEmitter {
 	/**
 	 * Lists a folder. At most `maxEntries` entries are returned. `.` and `..` are left out, names that cannot be shown safely
 	 * are skipped, a name that cannot exist ends the connection. The listing is `complete` only when nothing was left out.
-	 * `signal` stops a long listing between two answers.
+	 * `signal` stops the listing: the call then ends within the silence limit.
 	 */
 	async readdir(
 		path: string,
 		o: { maxEntries: number; signal?: AbortSignal },
 	): Promise<SftpListing> {
-		const link = this.#link;
-		const handle = await link.openHandle((id) => ({
+		o.signal?.throwIfAborted();
+		const opening = this.#link.openHandle((id) => ({
 			type: FXP.OPENDIR,
 			id,
 			path,
 		}));
+		let handle: OpenHandle;
+		try {
+			handle = await unlessAborted(opening, o.signal);
+		} catch (err) {
+			// Aborted while the folder was being opened: close it when the answer comes.
+			void opening.then(
+				(late) => late.release(),
+				() => undefined,
+			);
+			throw err;
+		}
 		try {
 			const entries: SftpEntry[] = [];
 			const names = new Set<string>();
@@ -873,9 +1010,12 @@ export class SftpClient extends EventEmitter {
 			let cut = false;
 			while (!cut) {
 				o.signal?.throwIfAborted();
-				const batch = await link.request(
-					(id) => ({ type: FXP.READDIR, id, handle }),
-					(r) => acceptNames(r),
+				const batch = await unlessAborted(
+					handle.request(
+						(id, h) => ({ type: FXP.READDIR, id, handle: h }),
+						(r) => acceptNames(r),
+					),
+					o.signal,
 				);
 				if (!batch) break;
 				for (const e of batch) {
@@ -899,7 +1039,7 @@ export class SftpClient extends EventEmitter {
 				? { complete: false, partialEntries: entries, skipped, cut }
 				: { complete: true, entries };
 		} finally {
-			await link.closeHandle(handle).catch(() => undefined);
+			await handle.release();
 		}
 	}
 
@@ -1029,13 +1169,17 @@ class SftpReadStream extends Readable {
 	readonly #maxBytes: number;
 	readonly #invalid: RangeError | undefined;
 	readonly #slots: Slot[] = [];
-	#handle: Buffer | undefined;
+	#handle: OpenHandle | undefined;
 	#next: number;
 	/** Where the server first said that the file ends. */
 	#eofAt = Number.POSITIVE_INFINITY;
 	#delivered = 0;
 	#want = false;
 	#finished = false;
+	#giveUp: () => void = () => undefined;
+	readonly #givenUp = new Promise<void>((resolve) => {
+		this.#giveUp = resolve;
+	});
 
 	constructor(link: Link, path: string, o: SftpReadOptions) {
 		super({ highWaterMark: 64 * 1024 });
@@ -1060,22 +1204,26 @@ class SftpReadStream extends Readable {
 			cb(this.#invalid);
 			return;
 		}
-		this.#link
-			.openHandle((id) => ({
-				type: FXP.OPEN,
-				id,
-				path: this.#path,
-				pflags: FXF.READ,
-				attrs: {},
-			}))
-			.then(
-				(h) => {
-					this.#handle = h;
-					cb();
-					this.#pump();
-				},
-				(err: unknown) => cb(err as Error),
-			);
+		const opening = this.#link.openHandle((id) => ({
+			type: FXP.OPEN,
+			id,
+			path: this.#path,
+			pflags: FXF.READ,
+			attrs: {},
+		}));
+		openUnlessGivenUp(opening, this.#givenUp, this.#link.timeoutMs).then(
+			(h) => {
+				this.#handle = h;
+				cb();
+				this.#pump();
+			},
+			(err: unknown) => cb(err as Error),
+		);
+	}
+
+	override destroy(error?: Error): this {
+		this.#giveUp();
+		return super.destroy(error);
 	}
 
 	override _read(): void {
@@ -1085,13 +1233,7 @@ class SftpReadStream extends Readable {
 	}
 
 	override _destroy(err: Error | null, cb: (err?: Error | null) => void): void {
-		const h = this.#handle;
-		this.#handle = undefined;
-		if (h && this.#link.alive)
-			this.#link.closeHandle(h).then(
-				() => cb(err),
-				() => cb(err),
-			);
+		if (this.#handle) void this.#handle.release().then(() => cb(err));
 		else cb(err);
 	}
 
@@ -1120,12 +1262,12 @@ class SftpReadStream extends Readable {
 		this.#flush();
 	}
 
-	#issue(slot: Slot, handle: Buffer): void {
+	#issue(slot: Slot, handle: OpenHandle): void {
 		const offset = slot.offset + slot.got;
 		const length = slot.len - slot.got;
-		this.#link
+		handle
 			.request(
-				(id) => ({ type: FXP.READ, id, handle, offset, length }),
+				(id, h) => ({ type: FXP.READ, id, handle: h, offset, length }),
 				(r) => acceptData(r, length),
 			)
 			.then(
@@ -1138,7 +1280,7 @@ class SftpReadStream extends Readable {
 			);
 	}
 
-	#onData(slot: Slot, data: Buffer | null, handle: Buffer): void {
+	#onData(slot: Slot, data: Buffer | null, handle: OpenHandle): void {
 		if (this.destroyed || this.#finished) return;
 		if (data === null) {
 			slot.eof = true;
@@ -1213,11 +1355,15 @@ class SftpWriteStream extends Writable {
 	readonly #path: string;
 	readonly #exclusive: boolean;
 	readonly #mode: number | undefined;
-	#handle: Buffer | undefined;
+	#handle: OpenHandle | undefined;
 	#offset = 0;
 	#inflight = 0;
 	#failure: Error | undefined;
 	#waiters: Array<() => void> = [];
+	#giveUp: () => void = () => undefined;
+	readonly #givenUp = new Promise<void>((resolve) => {
+		this.#giveUp = resolve;
+	});
 
 	constructor(
 		link: Link,
@@ -1235,19 +1381,23 @@ class SftpWriteStream extends Writable {
 		const pflags =
 			FXF.WRITE | FXF.CREAT | (this.#exclusive ? FXF.EXCL : FXF.TRUNC);
 		const attrs = this.#mode === undefined ? {} : { permissions: this.#mode };
-		this.#link
-			.openHandle(
-				(id) => ({ type: FXP.OPEN, id, path: this.#path, pflags, attrs }),
-				this.#exclusive,
-				this.#path,
-			)
-			.then(
-				(h) => {
-					this.#handle = h;
-					cb();
-				},
-				(err: unknown) => cb(err as Error),
-			);
+		const opening = this.#link.openHandle(
+			(id) => ({ type: FXP.OPEN, id, path: this.#path, pflags, attrs }),
+			this.#exclusive,
+			this.#path,
+		);
+		openUnlessGivenUp(opening, this.#givenUp, this.#link.timeoutMs).then(
+			(h) => {
+				this.#handle = h;
+				cb();
+			},
+			(err: unknown) => cb(err as Error),
+		);
+	}
+
+	override destroy(error?: Error): this {
+		this.#giveUp();
+		return super.destroy(error);
 	}
 
 	override _write(
@@ -1270,13 +1420,15 @@ class SftpWriteStream extends Writable {
 			while (this.#inflight >= MAX_IN_FLIGHT && !this.#failure)
 				await new Promise<void>((r) => this.#waiters.push(r));
 			if (this.#failure) throw this.#failure;
+			// Given up: the handle would refuse the rest, and that refusal is not an error of this stream.
+			if (this.destroyed) return;
 			const data = chunk.subarray(pos, pos + piece);
 			const offset = this.#offset;
 			this.#offset += data.length;
 			this.#inflight++;
-			this.#link
+			handle
 				.request(
-					(id) => ({ type: FXP.WRITE, id, handle, offset, data }),
+					(id, h) => ({ type: FXP.WRITE, id, handle: h, offset, data }),
 					acceptOk,
 				)
 				.then(
@@ -1308,17 +1460,20 @@ class SftpWriteStream extends Writable {
 			if (this.#failure) throw this.#failure;
 			const handle = this.#handle;
 			if (!handle) throw new SftpConnectionError("closed", this.#link.name);
-			if (this.#link.features.fsync) {
-				const data = new Writer().str(handle).bytes();
+			if (this.#link.features.fsync)
 				// The server says nothing while it flushes a large file to a slow disk.
-				await this.#link.request(
-					(id) => ({ type: FXP.EXTENDED, id, name: "fsync@openssh.com", data }),
+				await handle.request(
+					(id, h) => ({
+						type: FXP.EXTENDED,
+						id,
+						name: "fsync@openssh.com",
+						data: new Writer().str(h).bytes(),
+					}),
 					acceptOk,
 					this.#link.transferTimeoutMs,
 				);
-			}
-			this.#handle = undefined;
-			await this.#link.closeHandle(handle, this.#link.transferTimeoutMs);
+			// A stream destroyed during the fsync has sent its CLOSE already; this waits for that one.
+			await handle.close(this.#link.transferTimeoutMs);
 		})().then(
 			() => cb(),
 			(err: unknown) => cb(err as Error),
@@ -1327,13 +1482,9 @@ class SftpWriteStream extends Writable {
 
 	override _destroy(err: Error | null, cb: (err?: Error | null) => void): void {
 		this.#wake();
-		const h = this.#handle;
-		this.#handle = undefined;
-		if (h && this.#link.alive)
-			this.#link.closeHandle(h, this.#link.transferTimeoutMs).then(
-				() => cb(err),
-				() => cb(err),
-			);
+		// An upload that is given up is not flushed for its own sake: its CLOSE gets the normal silence limit, so that a silent
+		// server is cut after that, not after the long one.
+		if (this.#handle) void this.#handle.release().then(() => cb(err));
 		else cb(err);
 	}
 }
