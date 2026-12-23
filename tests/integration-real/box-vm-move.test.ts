@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { boxHelper } from "../../apps/server/src/backups/box-test-helper.js";
 import { makeRig } from "../../apps/server/src/backups/test-rig.js";
 import { moveChecks } from "../../apps/server/src/machines/move.js";
+import { deleteOriginal } from "../../apps/server/src/machines/move-ops.js";
 import { MoveRecovery } from "../../apps/server/src/machines/move-recovery.js";
 import { clientOf, moveDeps } from "../../apps/server/src/machines/move-rig.js";
 import { envFor } from "../../apps/server/src/machines/move-start.js";
@@ -32,7 +33,11 @@ import { minimalSpec } from "../../packages/host/src/contract/vm.contract.js";
 import { readQcow2Head } from "../../packages/host/src/libvirt/image-guard.js";
 import { qcow2Header } from "../../packages/host/src/libvirt/qcow2-fixture.js";
 import { createMockVm } from "../../packages/host/src/mock/vm.js";
-import type { BoxId, JobView } from "../../packages/shared/src/index.js";
+import {
+	type BoxId,
+	FIRMWARE_MAX_BYTES,
+	type JobView,
+} from "../../packages/shared/src/index.js";
 import { releaseTarball, skipRealHost } from "./helpers.js";
 import {
 	runSecond,
@@ -240,7 +245,8 @@ describe.skipIf(skipRealHost)(
 				connectionLink(connection, "box-2"),
 				box2Helper,
 			);
-			h1 = boxHelper();
+			// real UEFI variables are larger than what the unit tests allow: the limit of the real helper
+			h1 = boxHelper({ maxBytes: FIRMWARE_MAX_BYTES });
 			rig = await makeRig({
 				vm: composite as never,
 				boxName: () => "box 2",
@@ -386,6 +392,66 @@ describe.skipIf(skipRealHost)(
 			await waitState(name, "stopped");
 		}, 900_000);
 
+		test("a machine with UEFI and a TPM moves back to box 2 after its original there was deleted: the files the original left are replaced", async () => {
+			const name = "mv-again";
+			const volume = `${name}-disk0.qcow2`;
+			await driver.createVolume("neo-vms", volume, 64 * MIB, "qcow2");
+			const base = minimalSpec(name, await driver.capabilities(), {
+				tpm: true,
+			});
+			await driver.define({
+				...base,
+				disks: base.disks.map((d) => ({ ...d, volume })),
+			});
+			const uuid = (await driver.get(name))?.id as string;
+			// it has run once: libvirt and swtpm made its UEFI variables and its TPM state
+			await driver.power(name, "start");
+			await waitState(name, "running");
+			await driver.power(name, "forceOff");
+			await waitState(name, "stopped");
+			await rig.machines.refresh();
+			const move = (from: BoxId, to: BoxId) =>
+				startJob("machine.move", { name, uuid, from, to, backup: false });
+			const there = await move(BOX_ID, "local");
+			expect(there.state, there.message).toBe("succeeded");
+
+			// the original is deleted: its disk goes, its firmware files stay in libvirt's folders with no machine that owns them
+			const row = rig.machines.originals.get(uuid);
+			if (!row) throw new Error("the move kept no original");
+			await deleteOriginal(envFor(deps.startDeps, row), row);
+			expect(virsh("vol-list", "--pool", "neo-vms").includes(volume)).toBe(
+				false,
+			);
+			const left = await box2Helper.call("vm.firmware.read", { name, uuid });
+			expect(left.nvram).not.toBeNull();
+			expect((left.tpm ?? []).length).toBeGreaterThan(0);
+
+			// the machine writes its own state on box 1, and goes back to box 2
+			const nvram = randomBytes(64 * 1024).toString("base64");
+			const tpm = [
+				{
+					name: "tpm2-00.permall",
+					data: randomBytes(2048).toString("base64"),
+				},
+			];
+			h1.state.set(uuid, { nvram, tpm }, name);
+			await rig.machines.refresh();
+			const back = await move("local", BOX_ID);
+			expect(back.state, back.message).toBe("succeeded");
+			expect((await driver.get(name))?.id).toBe(uuid);
+			expect(await local.get(name)).toBeNull();
+			const got = await box2Helper.call("vm.firmware.read", { name, uuid });
+			expect(got.nvram).toBe(nvram);
+			expect(got.tpm).toEqual(tpm);
+			expect(
+				second([
+					"sh",
+					"-c",
+					`ls ${NVRAM_DIR} ${TPM_DIR}/${uuid}/tpm2 | grep -E 'neo-(new|prev|none)' || true`,
+				]).trim(),
+			).toBe("");
+		}, 900_000);
+
 		test("a real qcow2 image with data goes from box 2 to box 1 byte for byte, and box 1 looks at its header before the original is given up", async () => {
 			const name = "mv-q2";
 			const volume = `${name}-disk0.qcow2`;
@@ -464,7 +530,7 @@ describe.skipIf(skipRealHost)(
 					data: randomBytes(2048).toString("base64"),
 				},
 			];
-			h1.state.set(uuid, { nvram, tpm });
+			h1.state.set(uuid, { nvram, tpm }, name);
 			await rig.machines.refresh();
 
 			const done = await startJob("machine.move", {
