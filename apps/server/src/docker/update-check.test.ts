@@ -258,3 +258,48 @@ describe("the stored check after a job", () => {
 		expect(checker.status(JELLY)?.available).toBe(true);
 	});
 });
+
+describe("the images of another computer", () => {
+	const NEW = `sha256:${"f".repeat(64)}`;
+	const OLD = `sha256:${"a".repeat(64)}`;
+	const REF = "example/far:1";
+
+	// an app on box-2 runs REF, which box-2 has at `there`; `here` is what this server has of it
+	function withBox(there: string, here?: string): ImageUpdates {
+		const images = (digest: string | undefined, box: string) =>
+			(digest
+				? [{ box, repoDigests: [`example/far@${digest}`] }]
+				: []) as never;
+		return new ImageUpdates({
+			db,
+			docker: { ...host.docker, images: async () => images(here, "local") },
+			boxes: {
+				remote: {
+					containers: async () =>
+						[{ box: "box-2", project: "far", image: REF }] as never,
+					images: async () => images(there, "box-2"),
+				},
+			} as never,
+			registries: new Registries(
+				db,
+				new SecretStore(db, randomBytes(32), () => now),
+				() => now,
+			),
+			clock: () => now,
+			remote: async () => NEW,
+		});
+	}
+
+	test.each([
+		["behind there, not here at all", OLD, undefined, true],
+		["behind there, current here", OLD, NEW, true],
+		["current there, behind here", NEW, OLD, true],
+		["current on both", NEW, NEW, false],
+	])("%s", async (_name, there, here, available) => {
+		const checker = withBox(there, here);
+		await checker.checkAll();
+		expect(checker.status(REF)).toMatchObject({ available, error: null });
+		// what is scanned for vulnerabilities and offered in Maintenance stays this server's own
+		expect(await checker.usedRefs()).not.toContain(REF);
+	});
+});

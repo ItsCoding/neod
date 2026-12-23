@@ -112,6 +112,7 @@ export class DockerServices {
 		this.updates = new ImageUpdates({
 			db: o.db,
 			docker: o.docker,
+			boxes: o.boxes,
 			registries: this.registries,
 			clock: o.clock,
 			net: o.net,

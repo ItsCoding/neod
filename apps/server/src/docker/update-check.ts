@@ -1,4 +1,9 @@
-import type { ContainerRecord, DockerDriver, ImageRecord } from "@neo/host";
+import type {
+	BoxedDocker,
+	ContainerRecord,
+	DockerDriver,
+	ImageRecord,
+} from "@neo/host";
 import { type ImageInfo, isLocalImageRef } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
@@ -108,6 +113,8 @@ export class ImageUpdates {
 		private readonly o: {
 			db: Db;
 			docker: DockerDriver;
+			/** The Docker of the other computers: their apps are checked too. */
+			boxes?: Pick<BoxedDocker, "remote">;
 			registries: Registries;
 			clock: () => number;
 			net?: Pick<RegistryOptions, "testRegistry" | "isSafe">;
@@ -168,7 +175,7 @@ export class ImageUpdates {
 			ref !== null
 				? // a pull of `jellyfin/jellyfin` is the stored `jellyfin/jellyfin:latest`
 					[this.status(ref) === null ? withTag(ref) : ref]
-				: (await this.usedRefs()).filter((r) => {
+				: (await this.checkedRefs()).filter((r) => {
 						const known = this.status(r);
 						return known !== null && (known.available || known.error !== null);
 					});
@@ -215,6 +222,39 @@ export class ImageUpdates {
 		].sort();
 	}
 
+	/** What the check asks about: `usedRefs` and the images of the apps on other computers. */
+	private async checkedRefs(): Promise<string[]> {
+		const far =
+			(await this.o.boxes?.remote.containers({ all: true }))?.filter(
+				// a local image is built here; the other computer has no newer one to offer
+				(c) =>
+					c.project !== null &&
+					!c.image.includes("@") &&
+					!isLocalImageRef(c.image),
+			) ?? [];
+		return [
+			...new Set([...(await this.usedRefs()), ...far.map((c) => c.image)]),
+		].sort();
+	}
+
+	/** The digests each computer has of the repository of `ref`; a computer without the image is left out. */
+	private async digestsOf(ref: string): Promise<string[][]> {
+		const key = repoKey(ref);
+		const images = [
+			...(await this.o.docker.images()).map((i) => ({ ...i, box: "local" })),
+			...((await this.o.boxes?.remote.images()) ?? []),
+		];
+		const byBox = new Map<string, string[]>();
+		for (const image of images)
+			for (const digest of image.repoDigests)
+				if (repoKey(digest) === key)
+					byBox.set(image.box, [
+						...(byBox.get(image.box) ?? []),
+						digest.split("@")[1] ?? "",
+					]);
+		return [...byBox.values()];
+	}
+
 	/** One check at a time; a call while one runs waits for it. */
 	checkAll(opts: { manual?: boolean } = {}): Promise<void> {
 		if (this.running) return this.running;
@@ -226,7 +266,7 @@ export class ImageUpdates {
 
 	private async run(opts: { manual?: boolean }): Promise<void> {
 		const minAge = opts.manual ? MANUAL_MIN_MS : HOUR;
-		for (const ref of await this.usedRefs()) {
+		for (const ref of await this.checkedRefs()) {
 			const known = this.status(ref);
 			if (known && this.o.clock() - known.checkedAt < minAge) continue;
 			try {
@@ -316,14 +356,14 @@ export class ImageUpdates {
 					: undefined,
 				{ allowLan: credential?.allowLan ?? false, ...this.o.net },
 			);
-			const key = repoKey(ref);
-			const digests = (await this.o.docker.images())
-				.flatMap((i) => i.repoDigests)
-				.filter((d) => repoKey(d) === key)
-				.map((d) => d.split("@")[1] ?? "");
-			local = digests[0] ?? null;
-			if (digests.length === 0) error = "this host has no digest of the image";
-			else available = !digests.includes(remote);
+			const held = await this.digestsOf(ref);
+			// an update is there when any computer that has the image lacks what the registry says now
+			const behind = held.find(
+				(digests) => !digests.includes(remote as string),
+			);
+			local = (behind ?? held[0])?.[0] ?? null;
+			if (held.length === 0) error = "this host has no digest of the image";
+			else available = behind !== undefined;
 		} catch (cause) {
 			error =
 				cause instanceof Error
