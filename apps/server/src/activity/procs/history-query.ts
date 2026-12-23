@@ -90,6 +90,9 @@ export async function historyTimeline(
 			to: Math.min(end, from + stepMs),
 			recordedMinutes: 0,
 			recordedSeconds: 0,
+			shareSeconds: 0,
+			processSeconds: 0,
+			partialMinutes: 0,
 			diskBytes: 0,
 			shares: [],
 		});
@@ -107,10 +110,13 @@ export async function historyTimeline(
 			bar: number;
 			minutes: number;
 			seconds: number;
+			shareSeconds: number;
+			processSeconds: number;
+			partialMinutes: number;
 			disk: number;
 		}>(
 			db,
-			`select ${inBar}, count(*) as minutes, sum(seconds) as seconds, sum(disk_bytes) as disk from process_recorded ${inSlice} group by bar`,
+			`select ${inBar}, count(*) as minutes, sum(seconds) as seconds, sum(share_seconds) as shareSeconds, sum(process_seconds) as processSeconds, sum(processes_partial) as partialMinutes, sum(disk_bytes) as disk from process_recorded ${inSlice} group by bar`,
 			start,
 			stepMs,
 			from,
@@ -120,17 +126,22 @@ export async function historyTimeline(
 			if (!bar) continue;
 			bar.recordedMinutes = row.minutes;
 			bar.recordedSeconds = row.seconds;
+			bar.shareSeconds = row.shareSeconds;
+			bar.processSeconds = row.processSeconds;
+			bar.partialMinutes = row.partialMinutes;
 			bar.diskBytes = row.disk;
 		}
 		for (const row of all<{ bar: number } & HistoryBar["shares"][number]>(
 			db,
 			`select ${inBar}, share,
 				sum(case when named <> 'nobody' then read_bytes + write_bytes else 0 end) as namedBytes,
-				sum(case when named = 'nobody' then read_bytes + write_bytes else 0 end) as unnamedBytes,
+				sum(case when named = 'nobody' and not partial then read_bytes + write_bytes else 0 end) as unnamedBytes,
+				sum(case when named = 'nobody' and partial then read_bytes + write_bytes else 0 end) as unknownBytes,
 				sum(case when named <> 'nobody' then ${requests} else neod_checks end) as namedRequests,
-				sum(case when named = 'nobody' then ${requests} - neod_checks else 0 end) as unnamedRequests
+				sum(case when named = 'nobody' and not partial then ${requests} - neod_checks else 0 end) as unnamedRequests,
+				sum(case when named = 'nobody' and partial then ${requests} - neod_checks else 0 end) as unknownRequests
 			from share_minute ${inSlice} group by bar, share
-			order by bar, namedBytes + unnamedBytes desc, namedRequests + unnamedRequests desc, share`,
+			order by bar, namedBytes + unnamedBytes + unknownBytes desc, namedRequests + unnamedRequests + unknownRequests desc, share`,
 			start,
 			stepMs,
 			from,
@@ -203,6 +214,9 @@ interface UserSum {
 interface Sums {
 	recordedMinutes: number;
 	recordedSeconds: number;
+	shareSeconds: number;
+	processSeconds: number;
+	partialMinutes: number;
 	shares: Map<string, ShareSum>;
 	users: Map<string, UserSum>;
 	/** Those with files on a share. */
@@ -214,14 +228,23 @@ const byProgram = "group by app_kind, app, service, program";
 /** One statement each, over the minutes of one slice; slices come oldest first. */
 const STEPS: ((db: Db, from: number, to: number, sums: Sums) => void)[] = [
 	function addRecorded(db, from, to, sums) {
-		const [row] = all<{ minutes: number; seconds: number }>(
+		const [row] = all<{
+			minutes: number;
+			seconds: number;
+			shareSeconds: number;
+			processSeconds: number;
+			partialMinutes: number;
+		}>(
 			db,
-			`select count(*) as minutes, total(seconds) as seconds from process_recorded ${inSlice}`,
+			`select count(*) as minutes, total(seconds) as seconds, total(share_seconds) as shareSeconds, total(process_seconds) as processSeconds, total(processes_partial) as partialMinutes from process_recorded ${inSlice}`,
 			from,
 			to,
 		);
 		sums.recordedMinutes += row?.minutes ?? 0;
 		sums.recordedSeconds += row?.seconds ?? 0;
+		sums.shareSeconds += row?.shareSeconds ?? 0;
+		sums.processSeconds += row?.processSeconds ?? 0;
+		sums.partialMinutes += row?.partialMinutes ?? 0;
 	},
 	function addShares(db, from, to, sums) {
 		for (const row of all<ShareSum>(
@@ -231,7 +254,9 @@ const STEPS: ((db: Db, from: number, to: number, sums: Sums) => void)[] = [
 				sum(write_bytes) as writeBytes,
 				sum(data_ops + list_ops + check_ops) as requests,
 				sum(neod_checks) as neodChecks,
-				sum(case when named = 'nobody' then read_bytes + write_bytes else 0 end) as unnamedBytes
+				sum(case when named = 'nobody' and not partial then read_bytes + write_bytes else 0 end) as unnamedBytes,
+				sum(case when named = 'nobody' and partial then read_bytes + write_bytes else 0 end) as unknownBytes,
+				sum(case when named = 'nobody' and partial then data_ops + list_ops + check_ops - neod_checks else 0 end) as unknownRequests
 			from share_minute ${inSlice} group by share`,
 			from,
 			to,
@@ -246,6 +271,8 @@ const STEPS: ((db: Db, from: number, to: number, sums: Sums) => void)[] = [
 			sum.requests += row.requests;
 			sum.neodChecks += row.neodChecks;
 			sum.unnamedBytes += row.unnamedBytes;
+			sum.unknownBytes += row.unknownBytes;
+			sum.unknownRequests += row.unknownRequests;
 		}
 	},
 	function addUsers(db, from, to, sums) {
@@ -493,6 +520,9 @@ export async function historyTop(
 	const sums: Sums = {
 		recordedMinutes: 0,
 		recordedSeconds: 0,
+		shareSeconds: 0,
+		processSeconds: 0,
+		partialMinutes: 0,
 		shares: new Map(),
 		users: new Map(),
 		programs: new Map(),
@@ -505,6 +535,9 @@ export async function historyTop(
 	return {
 		recordedMinutes: sums.recordedMinutes,
 		recordedSeconds: sums.recordedSeconds,
+		shareSeconds: sums.shareSeconds,
+		processSeconds: sums.processSeconds,
+		partialMinutes: sums.partialMinutes,
 		shares: sharesOf(sums),
 		users: usersOf(sums),
 	};

@@ -122,6 +122,7 @@ function minuteOf(at: number, i: number, today: number) {
 				checkOps: 1,
 				neodChecks: 1,
 				named: "nobody",
+				partial: false,
 			},
 		]),
 	);
@@ -231,8 +232,17 @@ function minuteOf(at: number, i: number, today: number) {
 			(day < -2 && between(11, 5, 11, 9))
 		)
 			move("media", 3 * M * wobble, 0, "nobody");
+		// once neod could not look at every process: nobody is named, and it is not the same as nobody
+		const unseen = day === -3 && between(11, 5, 11, 9);
+		const quiet = shares.get("media");
+		if (quiet && unseen) quiet.partial = true;
 	}
-	return { shares: [...shares.values()], users, disk: Math.round(disk * 60) };
+	return {
+		shares: [...shares.values()],
+		users,
+		disk: Math.round(disk * 60),
+		partial: [...shares.values()].some((row) => row.partial),
+	};
 }
 
 /**
@@ -264,7 +274,14 @@ export function seedMockHistory(
 	for (let minute = first, i = 0; minute < end; minute += MINUTE_MS, i += 1) {
 		const script = minuteOf(minute, i, midnight);
 		if (!script) continue;
-		minutes.push({ minute, seconds: 60, diskBytes: script.disk });
+		minutes.push({
+			minute,
+			seconds: 60,
+			shareSeconds: 60,
+			processSeconds: 60,
+			processesPartial: script.partial,
+			diskBytes: script.disk,
+		});
 		for (const row of script.shares) shares.push({ ...row, minute });
 		for (const row of script.users) users.push({ ...row, minute });
 	}

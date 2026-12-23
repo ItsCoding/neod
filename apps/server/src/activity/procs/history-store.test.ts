@@ -37,6 +37,9 @@ function open(options: { rowMax?: number; path?: string } = {}) {
 const record = (minute: number, program = "immich-server"): MinuteRecord => ({
 	minute,
 	seconds: 60,
+	shareSeconds: 50,
+	processSeconds: 40,
+	processesPartial: true,
 	diskBytes: 1000,
 	shares: [
 		{
@@ -48,6 +51,7 @@ const record = (minute: number, program = "immich-server"): MinuteRecord => ({
 			checkOps: 2,
 			neodChecks: 1,
 			named: "likely",
+			partial: true,
 		},
 	],
 	users: [
@@ -80,7 +84,14 @@ describe("writing a minute", () => {
 		const { store, rows, errors } = open();
 		store.write(record(T));
 		expect(rows("select * from process_recorded")).toEqual([
-			{ minute: T, seconds: 60, disk_bytes: 1000 },
+			{
+				minute: T,
+				seconds: 60,
+				share_seconds: 50,
+				process_seconds: 40,
+				processes_partial: 1,
+				disk_bytes: 1000,
+			},
 		]);
 		expect(rows("select * from share_minute")).toEqual([
 			{
@@ -93,6 +104,7 @@ describe("writing a minute", () => {
 				check_ops: 2,
 				neod_checks: 1,
 				named: "likely",
+				partial: 1,
 			},
 		]);
 		const [user] = rows<{ nas: string; program: string; minute: number }>(

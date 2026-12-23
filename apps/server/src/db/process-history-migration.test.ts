@@ -51,6 +51,9 @@ describe(`migration ${TAG}`, () => {
 		expect(columns(db, "process_recorded")).toEqual([
 			"minute",
 			"seconds",
+			"share_seconds",
+			"process_seconds",
+			"processes_partial",
 			"disk_bytes",
 		]);
 		expect(columns(db, "share_minute")).toEqual([
@@ -63,6 +66,7 @@ describe(`migration ${TAG}`, () => {
 			"check_ops",
 			"neod_checks",
 			"named",
+			"partial",
 		]);
 		expect(columns(db, "process_minute")).toEqual([
 			"minute",
@@ -115,6 +119,6 @@ describe(`migration ${TAG}`, () => {
 		for (const statement of sql.split("--> statement-breakpoint"))
 			db.$client.exec(statement);
 		runMigrations(db);
-		expect(columns(db, "process_recorded")).toHaveLength(3);
+		expect(columns(db, "process_recorded")).toHaveLength(6);
 	});
 });

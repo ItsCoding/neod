@@ -2356,6 +2356,13 @@ export const processRecorded = sqliteTable("process_recorded", {
 	minute: integer("minute").primaryKey(),
 	/** How much of the minute was measured. */
 	seconds: integer("seconds").notNull(),
+	/** Of it: seconds the share counters cover, and seconds the processes were compared with the look before. */
+	shareSeconds: integer("share_seconds").notNull().default(0),
+	processSeconds: integer("process_seconds").notNull().default(0),
+	/** Not every process or open file could be looked at. */
+	processesPartial: integer("processes_partial", { mode: "boolean" })
+		.notNull()
+		.default(false),
 	/** What the server's own drives read and wrote in it. */
 	diskBytes: integer("disk_bytes").notNull().default(0),
 });
@@ -2373,6 +2380,8 @@ export const shareMinute = sqliteTable(
 		checkOps: integer("check_ops").notNull(),
 		neodChecks: integer("neod_checks").notNull().default(0),
 		named: text("named", { enum: ["likely", "possible", "nobody"] }).notNull(),
+		/** Holders, or their bytes, may be missing: "nobody" then means "not known". */
+		partial: integer("partial", { mode: "boolean" }).notNull().default(false),
 	},
 	(t) => [primaryKey({ columns: [t.minute, t.share] })],
 );

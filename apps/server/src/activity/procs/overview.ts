@@ -227,7 +227,8 @@ export function assemble(given: AssembleInput): OverviewState {
 			),
 		})),
 		judgements,
-		{ helper: down ? "down" : "ok", looked: read !== null },
+		// without share counters in the window nothing is known of the shares: not "idle"
+		{ helper: down ? "down" : "ok", looked: read !== null && read.sharesMs > 0 },
 	);
 	return {
 		at: input.at,

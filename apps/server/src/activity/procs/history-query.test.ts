@@ -30,6 +30,7 @@ const share = (name: string, o: Partial<ShareRow> = {}): ShareRow => ({
 	checkOps: 1,
 	neodChecks: 1,
 	named: "nobody",
+	partial: false,
 	...o,
 });
 
@@ -81,10 +82,14 @@ function history() {
 			shares: ShareRow[] = [],
 			users: UserRow[] = [],
 			seconds = 60,
+			seen: { shares?: number; processes?: number; partial?: boolean } = {},
 		) {
 			store.write({
 				minute: T + at * MINUTE,
 				seconds,
+				shareSeconds: seen.shares ?? seconds,
+				processSeconds: seen.processes ?? seconds,
+				processesPartial: seen.partial ?? false,
 				diskBytes: 1000,
 				shares,
 				users,
@@ -187,6 +192,65 @@ describe("the timeline", () => {
 		});
 	});
 
+	it("keeps apart what nobody fits from what could not be looked at", async () => {
+		const h = history();
+		h.add(0, [share("photos", { readBytes: 100, dataOps: 1 })]);
+		// the processes could not be read at all
+		h.add(1, [share("photos", { readBytes: 200, partial: true })], [], 60, {
+			processes: 0,
+			partial: true,
+		});
+		// only some of them, and listings alone
+		h.add(2, [share("media", { listOps: 50, partial: true })], [], 60, {
+			shares: 30,
+			processes: 40,
+			partial: true,
+		});
+		// named is named, however much was seen
+		h.add(3, [
+			share("photos", { readBytes: 30, partial: true, named: "likely" }),
+		]);
+		const [bar] = (await h.timeline(T, T + 5 * MINUTE, 5)).bars;
+		expect(bar).toMatchObject({
+			recordedSeconds: 240,
+			shareSeconds: 210,
+			processSeconds: 160,
+			partialMinutes: 2,
+		});
+		expect(bar?.shares).toMatchObject([
+			{
+				share: "photos",
+				namedBytes: 30,
+				unnamedBytes: 100,
+				unknownBytes: 200,
+				unnamedRequests: 1,
+				unknownRequests: 0,
+			},
+			{
+				share: "media",
+				unnamedBytes: 0,
+				unnamedRequests: 0,
+				unknownRequests: 50,
+			},
+		]);
+		const top = await h.top();
+		expect(top).toMatchObject({
+			recordedSeconds: 240,
+			shareSeconds: 210,
+			processSeconds: 160,
+			partialMinutes: 2,
+		});
+		expect(top.shares).toMatchObject([
+			{
+				share: "photos",
+				unnamedBytes: 100,
+				unknownBytes: 200,
+				unknownRequests: 0,
+			},
+			{ share: "media", unnamedBytes: 0, unknownRequests: 50 },
+		]);
+	});
+
 	it("has no start before anything was recorded", async () => {
 		expect((await history().timeline(T, NOW, 20)).start).toBeNull();
 	});
@@ -218,6 +282,9 @@ describe("the timeline", () => {
 		expect(await h.top(from, from + 60 * MINUTE)).toEqual({
 			recordedMinutes: 0,
 			recordedSeconds: 0,
+			shareSeconds: 0,
+			processSeconds: 0,
+			partialMinutes: 0,
 			shares: [],
 			users: [],
 		});
@@ -432,6 +499,8 @@ describe("the biggest users of a span", () => {
 				requests: 9 + 2 + 3,
 				neodChecks: 3,
 				unnamedBytes: 100,
+				unknownBytes: 0,
+				unknownRequests: 0,
 				likely: {
 					program: "restic",
 					app: { kind: "host", name: "Host", service: null },
@@ -582,6 +651,8 @@ describe("a span of days, read a day at a time", () => {
 				requests: 6,
 				neodChecks: 3,
 				unnamedBytes: 60,
+				unknownBytes: 0,
+				unknownRequests: 0,
 				likely: {
 					program: "rsync",
 					app: { kind: "service", name: "rsync", service: null },

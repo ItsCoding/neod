@@ -1,9 +1,14 @@
 -- Activity > Processes > History: the biggest users of each minute, kept 7 days (at most 200,000 rows of process_minute).
 -- `minute` is the start of the minute by the wall clock, in ms since the epoch. A minute that has a row in process_recorded
 -- was recorded; "nothing happened" and "not recorded" differ by that row. File names and command lines are in here.
+-- "Could not look" and "nobody" differ too: `process_seconds` and `share_seconds` say how much of the minute's processes and
+-- share counters were read, `processes_partial` and `share_minute.partial` that not everything could be seen.
 CREATE TABLE IF NOT EXISTS `process_recorded` (
 	`minute` integer PRIMARY KEY NOT NULL,
 	`seconds` integer NOT NULL,
+	`share_seconds` integer DEFAULT 0 NOT NULL,
+	`process_seconds` integer DEFAULT 0 NOT NULL,
+	`processes_partial` integer DEFAULT 0 NOT NULL,
 	`disk_bytes` integer DEFAULT 0 NOT NULL
 );
 --> statement-breakpoint
@@ -17,6 +22,7 @@ CREATE TABLE IF NOT EXISTS `share_minute` (
 	`check_ops` integer NOT NULL,
 	`neod_checks` integer DEFAULT 0 NOT NULL,
 	`named` text NOT NULL,
+	`partial` integer DEFAULT 0 NOT NULL,
 	PRIMARY KEY(`minute`, `share`)
 );
 --> statement-breakpoint

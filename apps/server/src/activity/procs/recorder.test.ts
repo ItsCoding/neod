@@ -49,6 +49,10 @@ interface Look {
 	probes?: string[];
 	failed?: boolean;
 	gap?: boolean;
+	/** The list of open files was cut. */
+	cut?: boolean;
+	/** The share counters could not be read. */
+	unread?: boolean;
 	/** What the TCP sockets moved, by pid. */
 	tcp?: {
 		by?: Record<number, { rx?: number; tx?: number }>;
@@ -154,7 +158,7 @@ function harness(
 			from,
 			at: mono,
 			procMs: ms,
-			sharesMs: l.gap ? 0 : ms,
+			sharesMs: l.gap || l.unread ? 0 : ms,
 			gap: l.gap ?? false,
 			shares: new Map(
 				Object.entries(l.shares ?? {}).map(([name, delta]) => [
@@ -180,10 +184,10 @@ function harness(
 							device: device(name),
 							source: `${NAS}/${name}`,
 						})),
-						truncated: false,
+						truncated: l.cut ?? false,
 					}
 				: null,
-			failed: l.failed ?? false,
+			failed: l.failed ?? l.unread ?? false,
 			tcp: l.tcp
 				? {
 						ms,
@@ -251,7 +255,7 @@ function harness(
 		rows,
 		recorded: () =>
 			rows<{ minute: number; seconds: number; disk_bytes: number }>(
-				"select * from process_recorded order by minute",
+				"select minute, seconds, disk_bytes from process_recorded order by minute",
 			),
 		shareRows: (minute = T) =>
 			rows<Record<string, unknown>>(
@@ -333,6 +337,7 @@ describe("a minute", () => {
 				check_ops: 1,
 				neod_checks: 1,
 				named: "nobody",
+				partial: 0,
 			},
 		]);
 		expect(h.users()).toEqual([
@@ -813,6 +818,69 @@ describe("the edges of what is counted", () => {
 	});
 });
 
+describe("what could not be seen", () => {
+	const read = { shares: { photos: { readBytes: MIB, dataOps: 1 } } };
+	const seen = (h: ReturnType<typeof harness>) =>
+		h.rows<Record<string, number>>(
+			"select seconds, share_seconds, process_seconds, processes_partial from process_recorded where minute = ?",
+			T,
+		);
+	const judged = (h: ReturnType<typeof harness>) =>
+		h.shareRows().map((r) => [r.share, r.named, r.partial]);
+
+	it("is nobody's only when neod looked at everything", () => {
+		const h = harness();
+		h.add({ pid: 100, name: "rsync" });
+		h.minute({ ...read, holders: [] });
+		expect(seen(h)).toEqual([
+			{
+				seconds: 60,
+				share_seconds: 60,
+				process_seconds: 60,
+				processes_partial: 0,
+			},
+		]);
+		expect(judged(h)).toEqual([["photos", "nobody", 0]]);
+	});
+
+	it("says that the programs could not be read", () => {
+		const h = harness();
+		h.minute({ ...read, failed: true });
+		expect(seen(h)).toEqual([
+			{
+				seconds: 60,
+				share_seconds: 60,
+				process_seconds: 0,
+				processes_partial: 1,
+			},
+		]);
+		expect(judged(h)).toEqual([["photos", "nobody", 1]]);
+	});
+
+	it("says that not every file could be looked at", () => {
+		const h = harness();
+		h.add({ pid: 100, name: "rsync" });
+		h.minute({ ...read, holders: [], cut: true });
+		expect(seen(h)[0]).toMatchObject({
+			process_seconds: 60,
+			processes_partial: 1,
+		});
+		expect(judged(h)).toEqual([["photos", "nobody", 1]]);
+	});
+
+	it("counts no seconds for share counters it could not read", () => {
+		const h = harness();
+		h.add({ pid: 100, name: "rsync" });
+		h.minute({ unread: true });
+		expect(seen(h)[0]).toMatchObject({
+			seconds: 60,
+			share_seconds: 0,
+			process_seconds: 60,
+		});
+		expect(judged(h)).toEqual([]);
+	});
+});
+
 describe("what a row may take", () => {
 	/** `nas` of the only row, as stored. */
 	const stored = (h: ReturnType<typeof harness>) => {
@@ -888,7 +956,7 @@ describe("what a row may take", () => {
 
 	it("cuts a command between characters, also where one takes two code units", () => {
 		const h = harness();
-		const start = "a".repeat(199);
+		const start = "a".repeat(79);
 		reading(h, [{ share: "photos", paths: ["/a"] }], `${start}𝄞𝄞`);
 		expect(stored(h).command).toBe(`${start}𝄞`);
 	});

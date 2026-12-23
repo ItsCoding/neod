@@ -507,13 +507,19 @@ export const ProcessTimelineInput = z
 	);
 export type ProcessTimelineInput = z.infer<typeof ProcessTimelineInput>;
 
-/** `named`: somebody was likely or possible, or it is neod's own check. */
+/**
+ * Three kinds that add up to all. `named`: somebody was likely or possible, or it is neod's own check. `unnamed`: neod
+ * looked at everything and no program with a file open fits. `unknown`: nobody is named and neod could not look at every
+ * process or open file then.
+ */
 export const HistoryBarShare = z.object({
 	share: z.string(),
 	namedBytes: Count,
 	unnamedBytes: Count,
+	unknownBytes: Count,
 	namedRequests: Count,
 	unnamedRequests: Count,
+	unknownRequests: Count,
 });
 export type HistoryBarShare = z.infer<typeof HistoryBarShare>;
 
@@ -523,6 +529,11 @@ export const HistoryBar = z.object({
 	recordedMinutes: Count,
 	/** How much of those minutes was really seen: rates are over these, never over whole minutes. */
 	recordedSeconds: Count,
+	/** Of it: what the share numbers cover, and the programs' numbers. 0 beside recorded seconds: could not be read. */
+	shareSeconds: Count,
+	processSeconds: Count,
+	/** Minutes in which not every process or open file could be looked at. */
+	partialMinutes: Count,
 	diskBytes: Count,
 	shares: z.array(HistoryBarShare).max(HISTORY_SHARES_MAX),
 });
@@ -558,8 +569,11 @@ export const HistoryShare = z.object({
 	/** All requests, neod's checks among them. */
 	requests: Count,
 	neodChecks: Count,
-	/** Bytes of the minutes in which nobody was named. */
+	/** Bytes of the minutes in which nobody was named although everything was looked at. */
 	unnamedBytes: Count,
+	/** Bytes, and requests beyond neod's checks, of the minutes in which nobody is named for want of a full look. */
+	unknownBytes: Count,
+	unknownRequests: Count,
 	likely: z
 		.object({
 			program: z.string(),
@@ -591,6 +605,10 @@ export const ProcessHistoryTop = z.object({
 	recordedMinutes: Count,
 	/** How much of those minutes was really seen: rates are over these, never over whole minutes. */
 	recordedSeconds: Count,
+	/** As in `HistoryBar`. With `processSeconds` 0 an empty `users` does not mean that nothing ran. */
+	shareSeconds: Count,
+	processSeconds: Count,
+	partialMinutes: Count,
 	shares: z.array(HistoryShare).max(HISTORY_SHARES_MAX),
 	users: z.array(HistoryUser).max(HISTORY_USERS_MAX),
 });

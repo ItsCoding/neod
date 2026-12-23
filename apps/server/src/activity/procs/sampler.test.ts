@@ -1060,6 +1060,19 @@ describe("when the helper or the server is slow", () => {
 		expect(rates).toEqual([12 * MIB, 12 * MIB, 12 * MIB, 12 * MIB]);
 	});
 
+	it("unreadable NFS tables for a while: the answer has not looked, it does not call the NAS idle", async () => {
+		const w = world();
+		reading(w);
+		await watched(w);
+		await w.advance(30_000);
+		w.state.tablesDown = true;
+		await w.advance(15_000);
+		expect(w.sampled().answer.state).toBe("first-look");
+		w.state.tablesDown = false;
+		await w.advance(6000);
+		expect(w.sampled().answer.state).toBe("data");
+	});
+
 	it("a wall clock set back an hour changes nothing but the time shown", async () => {
 		const w = world();
 		const { photos, immich } = reading(w);

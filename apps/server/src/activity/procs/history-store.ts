@@ -23,6 +23,9 @@ export interface MinuteRecord {
 	/** The start of the minute by the wall clock, in ms. */
 	minute: number;
 	seconds: number;
+	shareSeconds: number;
+	processSeconds: number;
+	processesPartial: boolean;
 	diskBytes: number;
 	shares: ShareRow[];
 	users: UserRow[];
@@ -55,22 +58,23 @@ export class HistoryStore {
 	}
 
 	write(record: MinuteRecord): void {
-		const { minute, seconds, diskBytes } = record;
+		const { shares, users, ...recorded } = record;
+		const { minute } = recorded;
 		this.#change(
 			() => {
 				const added = this.#db.transaction(
 					(tx) => {
 						const { changes } = tx
 							.insert(processRecorded)
-							.values({ minute, seconds, diskBytes })
+							.values(recorded)
 							.onConflictDoNothing()
 							.run();
 						if (changes === 0) return false;
-						for (const slice of chunked(record.shares, 50))
+						for (const slice of chunked(shares, 50))
 							tx.insert(shareMinute)
 								.values(slice.map((row) => ({ ...row, minute })))
 								.run();
-						for (const slice of chunked(record.users, 50))
+						for (const slice of chunked(users, 50))
 							tx.insert(processMinute)
 								.values(slice.map((row) => ({ ...row, minute })))
 								.run();

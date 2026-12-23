@@ -82,6 +82,9 @@ interface Minute {
 	/** The monotonic time its first look reaches back to: the looks after it are this minute's. */
 	since: number;
 	measuredMs: number;
+	/** Of it: what the share counters cover, and what the processes were compared over. */
+	shareMs: number;
+	processMs: number;
 	diskBytes: number;
 	groups: readonly ShareGroup[];
 	processes: Map<string, Used>;
@@ -160,6 +163,8 @@ export class ProcessRecorder {
 			start,
 			since: entry.from,
 			measuredMs: 0,
+			shareMs: 0,
+			processMs: 0,
 			diskBytes: 0,
 			groups: tick.groups,
 			processes: new Map(),
@@ -204,10 +209,11 @@ export class ProcessRecorder {
 		}
 
 		const ms = entry.at - entry.from;
-		const measured =
-			entry.sharesMs > 0 || (entry.changes !== null && !entry.gap);
-		if (measured && ms <= MAX_LOOK_MS) {
+		const compared = entry.changes !== null && !entry.gap;
+		if ((entry.sharesMs > 0 || compared) && ms <= MAX_LOOK_MS) {
 			minute.measuredMs += ms;
+			minute.shareMs += entry.sharesMs;
+			if (compared) minute.processMs += ms;
 			minute.diskBytes += ((this.#deps.diskBps?.() ?? 0) * ms) / 1000;
 		}
 		if (!entry.gap && ms <= MAX_LOOK_MS)
@@ -343,6 +349,7 @@ export class ProcessRecorder {
 							// a probe at the edge is in two windows; no more of them than the share was asked
 							neodChecks: Math.min(s.neodChecks, s.checkOps),
 							named: judgements[i]?.named ?? "nobody",
+							partial: judgements[i]?.partial ?? true,
 						},
 					]
 				: [],
@@ -350,6 +357,9 @@ export class ProcessRecorder {
 		this.#deps.store.write({
 			minute: minute.start,
 			seconds,
+			shareSeconds: Math.min(seconds, Math.round(minute.shareMs / 1000)),
+			processSeconds: Math.min(seconds, Math.round(minute.processMs / 1000)),
+			processesPartial: read.window.partial,
 			diskBytes: Math.round(minute.diskBytes),
 			shares,
 			users: this.#users(minute, memberOf, read, judgements),
