@@ -235,7 +235,7 @@ export class BackupService {
 	private readonly unregister: () => void;
 	/** The last prune of each machine: the next one waits for it (two would forget the same snapshots twice). */
 	private readonly pruning = new Map<string, Promise<unknown>>();
-	/** Per machine: the snapshots in the repository, past the grace, whose backup id has no row (kept, listed on Home). */
+	/** Per machine: the backups with snapshots in the repository, past the grace, that no row owns (kept, listed on Home). */
 	private readonly unowned: Map<string, string[]>;
 	/** When each retention problem was last reported (the key says which), so that a down share is told once a day. */
 	private readonly reported = new Map<string, number>();
@@ -1648,35 +1648,50 @@ export class BackupService {
 		if (!repo.ok) return;
 		const params = { repoDir: repo.repoDir, image: repo.image };
 		const failed: { snapshot: string; backup: string }[] = [];
-		const unowned: string[] = [];
+		const unowned: { snapshot: string; backup: string }[] = [];
 		const listed = await port.snapshots(uuid, params);
 		// read after the listing: a row can be marked lost while restic answers
 		const lost = new Set(readLost(this.deps.db));
+		const backupOf = (tags: string[]) =>
+			tags.find((t) => t.startsWith("backup:"))?.slice("backup:".length);
+		/** The backups that have their head: only those can be restored. */
+		const headed = new Set(
+			listed
+				.filter((s) => s.tags.includes("part:head"))
+				.map((s) => backupOf(s.tags)),
+		);
 		for (const snap of listed) {
 			if (snap.time > this.deps.clock() - ORPHAN_GRACE_MS) continue;
 			if (!snap.tags.includes(vmTag(uuid))) continue;
-			const id = snap.tags
-				.find((t) => t.startsWith("backup:"))
-				?.slice("backup:".length);
+			const id = backupOf(snap.tags);
 			if (!id) continue;
 			const row = this.store.get(id);
+			const found = { snapshot: snap.id, backup: id };
+			// The disk of a backup that failed and never got its head (a crash, a power cut): nothing can restore it.
+			if (
+				row?.state === "failed" &&
+				snap.tags.includes("part:disk") &&
+				!headed.has(id)
+			)
+				failed.push(found);
 			// No row, or a row that a restart or an interrupted job made `failed`: nothing says the snapshot is a leftover (review 8, N3-m1)
-			if (!row || (row.state === "failed" && lost.has(id)))
-				unowned.push(snap.id);
-			else if (row.state === "failed")
-				failed.push({ snapshot: snap.id, backup: id });
+			else if (!row || (row.state === "failed" && lost.has(id)))
+				unowned.push(found);
+			else if (row.state === "failed") failed.push(found);
 		}
 		const before = this.unowned.get(uuid) ?? [];
-		if (unowned.length === 0) this.unowned.delete(uuid);
+		// counted by backup: a streamed one is several snapshots
+		const backups = [...new Set(unowned.map((u) => u.backup))];
+		if (backups.length === 0) this.unowned.delete(uuid);
 		else {
-			this.unowned.set(uuid, unowned);
-			if (unowned.some((id) => !before.includes(id)))
+			this.unowned.set(uuid, backups);
+			if (backups.some((id) => !before.includes(id)))
 				this.deps.onInfo?.(
 					"VM backup snapshots that have no backup row are kept (a rollback or a restored database removed the rows)",
-					{ machine: uuid, snapshots: unowned },
+					{ machine: uuid, snapshots: unowned.map((u) => u.snapshot) },
 				);
 		}
-		if (JSON.stringify(before) !== JSON.stringify(unowned))
+		if (JSON.stringify(before) !== JSON.stringify(backups))
 			this.persistUnowned();
 		if (failed.length === 0) return;
 		await port.forget(
@@ -1705,7 +1720,7 @@ export class BackupService {
 			{
 				id: "vm-backup-snapshots-unowned",
 				level: "warn",
-				title: `${count} VM backup ${one ? "snapshot" : "snapshots"} in the repository ${one ? "has" : "have"} no entry in neod`,
+				title: `${count} VM ${one ? "backup" : "backups"} in the repository ${one ? "has" : "have"} no entry in neod`,
 				detail:
 					`They are kept, nothing was deleted (e.g. after a rollback with the database copy). Machines: ${names.join(", ")}. List them with restic snapshots --tag vm:<machine uuid>.`.slice(
 						0,

@@ -138,3 +138,57 @@ describe("the disk snapshots of a streamed backup", () => {
 		);
 	});
 });
+
+// A crash or a power cut in the middle of a streamed backup leaves disk snapshots without a head. Nothing can restore them.
+describe("the disk snapshots of a backup that did not finish", () => {
+	const seed = (n: number, backup: string, part: "disk" | "head", time = T0) =>
+		rig.restic?.repo?.snapshots.push({
+			id: hex(n),
+			time,
+			tags: ["neo", vmTag(UUID), backupTag(backup), `part:${part}`],
+			paths: ["/vm"],
+		});
+	const failedRow = (id: string, lost: boolean) => {
+		row(id, T0, 90, [], "running");
+		rig.restic?.repo?.snapshots.splice(-1);
+		rig.backups["failRow"](id, "The backup failed", lost);
+	};
+	const item = () =>
+		rig.backups.attention().find((i) => i.id === "vm-backup-snapshots-unowned")
+			?.title;
+
+	test.each([true, false])(
+		"are forgotten after the grace (row lost: %s), and Home says nothing",
+		async (lost) => {
+			failedRow("abcabcabcab1", lost);
+			seed(1, "abcabcabcab1", "disk");
+			seed(2, "abcabcabcab1", "disk");
+			rig.now.value = T0 + 60_000;
+			await rig.backups.prune(UUID, "nas");
+			expect(left()).toEqual([hex(1), hex(2)]);
+			rig.now.value = T0 + DAY;
+			await rig.backups.prune(UUID, "nas");
+			expect(left()).toEqual([]);
+			expect(item()).toBeUndefined();
+		},
+	);
+
+	test("with a head in the repository they stay as before, counted as one backup", async () => {
+		failedRow("abcabcabcab1", true);
+		seed(1, "abcabcabcab1", "disk");
+		seed(2, "abcabcabcab1", "disk");
+		seed(3, "abcabcabcab1", "head");
+		rig.now.value = T0 + DAY;
+		await rig.backups.prune(UUID, "nas");
+		expect(left()).toEqual([hex(1), hex(2), hex(3)]);
+		expect(item()).toBe("1 VM backup in the repository has no entry in neod");
+	});
+
+	test("of a backup neod has no row of are never forgotten", async () => {
+		seed(1, "abcabcabcab1", "disk");
+		rig.now.value = T0 + DAY;
+		await rig.backups.prune(UUID, "nas");
+		expect(left()).toEqual([hex(1)]);
+		expect(item()).toBe("1 VM backup in the repository has no entry in neod");
+	});
+});
