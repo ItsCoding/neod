@@ -13,6 +13,14 @@ Full and larger runs happen in CI (GitHub Actions), not on your machine. Locally
 A push to a pull request therefore starts nothing but `Biome and types` (and GitHub's own CodeQL). The tests run once, when the
 change is ready, as the **full run**.
 
+**How the real-host files are split.** Each of the 12 shards gets its files by measured duration, not by number: longest first,
+each onto the shard with the least so far (`tests/integration-real/name-sequencer.ts`); `zz-leftovers.test.ts` runs last in every
+shard. The seconds are in `tests/integration-real/file-seconds.json`. A new file needs no entry (it counts as the median one);
+when the shards drift apart, refresh the list from two or three green runs:
+`node scripts/ci-real-host-durations.mjs <run id> <run id>`. Which files a shard runs:
+`pnpm exec vitest list --project integration-real --filesOnly --shard=3/12`. A file runs next to other neighbours after a new
+file or a refresh, so a real-host test must set up what it needs itself and leave nothing behind.
+
 **Starting the full run for a pull request: the label.** Add the label `real-host` to the pull request. That is the one way to
 start it, for a draft or a ready pull request, from a branch of this repository or from a fork. It starts **once, when the label
 is added**: a push to the pull request starts nothing, and another label starts nothing. The run tests the **head commit** of
