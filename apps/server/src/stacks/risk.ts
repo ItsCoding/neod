@@ -1,10 +1,13 @@
 import { createHash } from "node:crypto";
 import {
+	closeSync,
+	constants,
+	fstatSync,
 	lstatSync,
+	openSync,
 	readFileSync,
 	readlinkSync,
 	realpathSync,
-	statSync,
 } from "node:fs";
 import {
 	basename,
@@ -1246,14 +1249,22 @@ const MAX_PROFILE = 1024 * 1024;
 
 /** What a profile file says; null for one that is not a small readable file of the owner's. */
 function readProfile(path: string): Buffer | null {
+	let fd: number | null = null;
 	try {
 		const real = realPath(path);
-		const stat = statSync(real);
-		if (!stat.isFile() || stat.size > MAX_PROFILE || isRefusedPath(real))
-			return null;
-		return readFileSync(real);
+		if (isRefusedPath(real)) return null;
+		// what was judged is what is read: no link in its place since, and a pipe is not waited for
+		fd = openSync(
+			real,
+			constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+		);
+		const stat = fstatSync(fd);
+		if (!stat.isFile() || stat.size > MAX_PROFILE) return null;
+		return readFileSync(fd);
 	} catch {
 		return null;
+	} finally {
+		if (fd !== null) closeSync(fd);
 	}
 }
 

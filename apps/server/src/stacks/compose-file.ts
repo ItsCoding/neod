@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import {
 	chmodSync,
 	closeSync,
+	fchmodSync,
 	fsyncSync,
 	mkdirSync,
 	openSync,
@@ -29,9 +30,15 @@ export function writeFileAtomic(
 	mkdirSync(dir, { recursive: true, mode: opts.dirMode ?? 0o700 });
 	const tmp = join(dir, `.${randomBytes(6).toString("hex")}.tmp`);
 	try {
-		writeFileSync(tmp, text, { mode: opts.mode });
-		chmodSync(tmp, opts.mode);
-		if (opts.durable) sync(tmp);
+		// always a new file, and its mode is set on the open file: another program may write in the folder
+		const fd = openSync(tmp, "wx", opts.mode);
+		try {
+			writeFileSync(fd, text);
+			fchmodSync(fd, opts.mode);
+			if (opts.durable) fsyncSync(fd);
+		} finally {
+			closeSync(fd);
+		}
 		renameSync(tmp, path);
 		if (opts.durable) sync(dir);
 	} catch (error) {
