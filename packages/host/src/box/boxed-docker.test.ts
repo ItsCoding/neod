@@ -344,4 +344,25 @@ describe("by container id", () => {
 			[],
 		);
 	});
+
+	test("logs go to a box only under a whole id that was found there", async () => {
+		const { boxed } = setup();
+		const b = remote();
+		boxed.attach(BOX, b.driver, b.link);
+		const far = (await b.docker.containers())[0]?.id as string;
+		const asked: string[][] = [];
+		b.driver.logs = (ids) => {
+			asked.push(ids);
+			return { stop() {}, done: Promise.resolve() };
+		};
+		const routed = boxed.routed();
+		await routed.container(far);
+		// a shorter id is not looked for on a box: it is this server's, which has no such container
+		expect(() =>
+			routed.logs([far.slice(0, 12)], { tail: 1, follow: false }, () => {}),
+		).toThrow("No such container");
+		expect(asked).toEqual([]);
+		await routed.logs([far], { tail: 1, follow: false }, () => {}).done;
+		expect(asked).toEqual([[far]]);
+	});
 });
