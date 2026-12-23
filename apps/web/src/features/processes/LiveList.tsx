@@ -12,6 +12,7 @@ import { Help } from "./Help";
 import { holdOrder, type Shown } from "./held-order";
 import { LiveCards } from "./LiveCards";
 import { LiveTable } from "./LiveTable";
+import { NotOpened, OldNotices } from "./Notices";
 import {
 	buildRows,
 	defaultDir,
@@ -134,14 +135,7 @@ export function LiveList({
 
 	let body: React.ReactNode;
 	if (live.refused) {
-		body = (
-			<Empty
-				icon="cpu"
-				title="The process list was not opened"
-				text={live.refused}
-				actions={<Button onClick={live.retry}>Try again</Button>}
-			/>
-		);
+		body = <NotOpened live={live} />;
 	} else if (live.unavailable) {
 		body = (
 			<Card>
@@ -258,17 +252,7 @@ export function LiveList({
 					</span>
 				</div>
 			) : null}
-			{sample?.stale ? (
-				<Banner kind="warn" title="Showing the last list">
-					The host did not answer the latest request. This list is old and
-					updates when it answers again.
-				</Banner>
-			) : null}
-			{live.conn === "reconnecting" ? (
-				<Banner kind="info" title="Reconnecting">
-					The connection to neod dropped; the list updates when it is back.
-				</Banner>
-			) : null}
+			<OldNotices live={live} />
 			{sample?.truncated && lines.length > 0 ? (
 				<Banner kind="info">{CUT_LIST}</Banner>
 			) : null}

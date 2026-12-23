@@ -6,20 +6,30 @@ import { useSystemFacts } from "@/features/activity/useActivity";
 import { DetailsPanel } from "./DetailsPanel";
 import { focusBack, rowsOf } from "./focus-back";
 import { FIRST_VIEW, type ListView, LiveList } from "./LiveList";
+import { NasLine } from "./NasLine";
+import { NasView } from "./NasView";
 import { filesNotLookedAt, notAllRead, TICKS_PER_SECOND } from "./texts";
 import { useOverview } from "./useOverview";
 import "./processes.css";
 
-/** The parts of the tab. The NAS and History parts join this list when they are built. */
-const PARTS = [{ value: "processes", label: "Processes" }];
+type Part = "processes" | "nas";
+
+/** The parts of the tab. The History part joins this list when it is built. */
+const PARTS: { value: Part; label: string }[] = [
+	{ value: "processes", label: "Processes" },
+	{ value: "nas", label: "NAS" },
+];
 
 /**
  * The Processes tab of the Activity app: every process of the host with what it reads, writes, sends and holds open on the
- * NAS, updated every few seconds while the tab is in front. Read-only: nothing here can stop or change a process. The
- * server sends every process; search, filter, order and grouping happen here.
+ * NAS, and the NAS part with who causes its traffic, updated every few seconds while the tab is in front. Read-only:
+ * nothing here can stop or change a process. The server sends every process; search, filter, order and grouping happen
+ * here.
  */
 export function ProcessesTab() {
-	const live = useOverview();
+	const [part, setPart] = useState<Part>("processes");
+	// one subscription for the part on the screen: the list and the line above it are the same events
+	const live = useOverview(part);
 	const { phone } = useActivityChrome();
 	const [view, setView] = useState<ListView>(FIRST_VIEW);
 	const [selected, setSelected] = useState<{
@@ -34,11 +44,29 @@ export function ProcessesTab() {
 	const section = useRef<HTMLElement>(null);
 	const { sample } = live;
 
-	const open = useCallback((id: string, process: ProcessUse) => {
+	// `row` is the entry that was chosen: in the list its id is the process's, a card's is the program's.
+	const open = useCallback((row: string, process: ProcessUse) => {
 		const rows = section.current ? rowsOf(section.current) : [];
-		setReturnTo({ id, at: rows.findIndex((row) => row.dataset.row === id) });
-		setSelected({ id, process });
+		setReturnTo({
+			id: row,
+			at: rows.findIndex((r) => r.dataset.row === row),
+		});
+		setSelected({ id: `${process.pid}:${process.startTime}`, process });
 	}, []);
+
+	// The line is gone once it has opened the NAS part: the focus goes to the part that is now chosen.
+	const fromLine = useRef(false);
+	const openNas = () => {
+		fromLine.current = true;
+		setPart("nas");
+	};
+	useEffect(() => {
+		if (part !== "nas" || !fromLine.current) return;
+		fromLine.current = false;
+		section.current
+			?.querySelector<HTMLElement>('.prc-parts [aria-pressed="true"]')
+			?.focus();
+	}, [part]);
 
 	// The dialog is gone by now, and with it its hold on the focus. An app window's body is still inert, though, until the
 	// window has drawn again: an inert element takes no focus.
@@ -78,9 +106,15 @@ export function ProcessesTab() {
 				facts.uptimeSeconds * 1000 +
 				(details.startTime * 1000) / TICKS_PER_SECOND
 			: null;
-	// Not in the list: ended, unless the list does not have every process.
+	// Not in the list: ended, unless the list does not have every process, or has only who holds something on a share.
 	const missing =
-		sample === null || current ? null : sample.truncated ? "unlisted" : "ended";
+		sample === null || current
+			? null
+			: sample.truncated
+				? "unlisted"
+				: part === "nas"
+					? "unheld"
+					: "ended";
 
 	return (
 		<section ref={section} className="prc" aria-label="Processes">
@@ -89,18 +123,32 @@ export function ProcessesTab() {
 					size="md"
 					block={phone}
 					label="Part"
-					value="processes"
+					value={part}
 					options={PARTS}
+					onValueChange={(value) => setPart(value as Part)}
 				/>
 			</div>
-			<LiveList
-				live={live}
-				view={view}
-				onView={setView}
-				selected={selected?.id ?? null}
-				holding={returnTo?.id ?? null}
-				onSelect={open}
-			/>
+			{part === "nas" ? (
+				<NasView live={live} onSelect={open} />
+			) : (
+				<>
+					{live.refused ? null : (
+						<NasLine
+							answer={(sample ?? live.unavailable)?.answer ?? null}
+							stale={sample?.stale ?? false}
+							onOpen={openNas}
+						/>
+					)}
+					<LiveList
+						live={live}
+						view={view}
+						onView={setView}
+						selected={selected?.id ?? null}
+						holding={returnTo?.id ?? null}
+						onSelect={open}
+					/>
+				</>
+			)}
 			{selected && details ? (
 				<DetailsPanel
 					process={details}

@@ -342,6 +342,224 @@ html[data-theme="light"] .prc-sq[data-s="4"] {
 	overflow-wrap: anywhere;
 }
 
+/* The NAS line above the list: as high with a sentence as without one, so that the list does not move. */
+.prc-nasline {
+	height: 34px;
+}
+.prc-nl {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	width: 100%;
+	height: 100%;
+	padding: 0 12px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--surface);
+	font-size: 13px;
+	color: var(--fg-2);
+}
+.prc-nl:hover {
+	background: var(--hover);
+	border-color: var(--line-2);
+}
+.prc-nl-text {
+	flex: 1;
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.prc-nl-go {
+	color: var(--fg-3);
+}
+.prc-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	flex: none;
+	background: var(--fg-3);
+}
+.prc-dot[data-dot="data"] {
+	background: var(--accent);
+}
+.prc-dot[data-dot="requests"] {
+	background: var(--warn);
+}
+
+/* The NAS part: the answer, what the badges mean, a card per share. */
+.prc-nas {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.prc-verdict {
+	display: flex;
+	align-items: flex-start;
+	gap: 14px;
+	padding: 16px 18px;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-md);
+}
+.prc-verdict[data-tone="busy"] {
+	border-color: var(--warn);
+	background: var(--warn-soft);
+}
+.prc-verdict[data-tone="quiet"] {
+	border-color: var(--ok);
+	background: var(--ok-soft);
+}
+.prc-verdict > i {
+	width: 10px;
+	height: 10px;
+	margin-top: 8px;
+	flex: none;
+	border-radius: 50%;
+	background: var(--fg-3);
+}
+.prc-verdict[data-tone="busy"] > i {
+	background: var(--warn);
+}
+.prc-verdict[data-tone="quiet"] > i {
+	background: var(--ok);
+}
+.prc-verdict > div {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.prc-verdict-title {
+	font-size: 18px;
+	line-height: 26px;
+	font-weight: 600;
+	letter-spacing: -0.012em;
+}
+.prc-verdict p {
+	max-width: 90ch;
+	margin-top: 4px;
+	color: var(--fg-2);
+}
+.prc-legend {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	gap: 4px 10px;
+	align-items: center;
+	padding: 0 2px;
+	font-size: 12px;
+	color: var(--fg-2);
+}
+.prc-legend > div {
+	display: contents;
+}
+/* the three badges are as wide as the widest, as in the mock */
+.prc-legend .badge {
+	width: 100%;
+}
+.badge.prc-possible {
+	border-color: var(--warn);
+	color: var(--warn);
+}
+.prc-share-h {
+	flex-wrap: wrap;
+	gap: 6px 12px;
+}
+.prc-share-h .card-title {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.prc-rates {
+	font-family: var(--font-mono);
+	font-size: 12.5px;
+	font-variant-numeric: tabular-nums;
+	text-align: right;
+}
+.prc-ops {
+	font-size: 12px;
+	color: var(--fg-3);
+	text-align: right;
+}
+.prc-msg {
+	padding: 12px 14px;
+	color: var(--fg-2);
+}
+.prc-msg + .prc-msg,
+.prc-people + .prc-msg,
+.prc-msg + .prc-people {
+	border-top: 1px solid var(--line);
+}
+.prc-people h4 {
+	padding: 10px 14px 0;
+	font-size: 11.5px;
+	font-weight: 500;
+	color: var(--fg-3);
+}
+.prc-person {
+	display: grid;
+	grid-template-columns: 108px minmax(0, 1fr) 260px minmax(0, 1.4fr);
+	gap: 8px 14px;
+	align-items: start;
+	padding: 10px 14px;
+}
+.prc-person + .prc-person {
+	border-top: 1px solid var(--line);
+}
+.prc-person-name {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.prc-person-name button {
+	display: block;
+	max-width: 100%;
+	font-family: var(--font-mono);
+	font-size: 13.5px;
+	font-weight: 500;
+}
+.prc-person-name button:hover {
+	text-decoration: underline;
+}
+.prc-person-name span {
+	display: block;
+	font-size: 11.5px;
+	color: var(--fg-3);
+}
+.prc-rw {
+	font-family: var(--font-mono);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+}
+.prc-rw em {
+	display: block;
+	font: normal 400 11px var(--font-sans);
+	color: var(--fg-3);
+}
+.prc-hfile {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 1px 0;
+	font-family: var(--font-mono);
+	font-size: 12px;
+}
+.prc-hfile > span:first-child {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.prc-hfile.prc-more {
+	font-family: var(--font-sans);
+	color: var(--fg-3);
+}
+
+@container app (max-width: 1239.98px) {
+	.prc-person {
+		grid-template-columns: 108px minmax(0, 1fr) minmax(0, 1fr);
+	}
+	.prc-held {
+		grid-column: 2 / -1;
+	}
+}
+
 /* In a window narrower than 1240 px CPU and Memory are not columns: the order select and the details have them. */
 @container app (max-width: 1239.98px) {
 	.prc-c-cpu,
@@ -372,5 +590,47 @@ html[data-theme="light"] .prc-sq[data-s="4"] {
 	/* a finger needs more than the circle it sees */
 	.prc-info::after {
 		inset: -15px;
+	}
+	/* two lines of the sentence, and more than 44 px for a finger */
+	.prc-nasline {
+		height: 52px;
+	}
+	.prc-nl-text {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		white-space: normal;
+		line-height: 1.4;
+	}
+	.prc-verdict {
+		padding: 14px;
+		gap: 10px;
+	}
+	.prc-verdict-title {
+		font-size: 16.5px;
+		line-height: 23px;
+	}
+	.prc-share-h {
+		display: block;
+	}
+	.prc-rates,
+	.prc-ops {
+		margin-top: 4px;
+		text-align: left;
+	}
+	.prc-legend {
+		font-size: 11.5px;
+	}
+	.prc-person {
+		grid-template-columns: max-content minmax(0, 1fr);
+		gap: 6px 10px;
+	}
+	.prc-rw,
+	.prc-held {
+		grid-column: 1 / -1;
+	}
+	.prc-rw em {
+		display: inline;
+		margin-left: 6px;
 	}
 }

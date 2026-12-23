@@ -1,8 +1,6 @@
 import type { Cells } from "./cells";
+import { SHARE_COLORS } from "./marks";
 import { chipText } from "./texts";
-
-/** How many colours the shares have; the sixth share starts again. */
-const COLORS = 5;
 
 /** One chip per share a row has something open on. */
 export function ShareChips({ chips }: { chips: Cells["chips"] }) {
@@ -10,7 +8,7 @@ export function ShareChips({ chips }: { chips: Cells["chips"] }) {
 		<span className="prc-chips">
 			{chips.map((chip) => (
 				<span className="prc-chip" key={chip.share}>
-					<i className="prc-sq" data-s={chip.color % COLORS} />
+					<i className="prc-sq" data-s={chip.color % SHARE_COLORS} />
 					{chipText(chip)}
 				</span>
 			))}

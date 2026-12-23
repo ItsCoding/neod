@@ -51,6 +51,8 @@ export const FIRST_LOOK = "neod is taking its first look.";
 export const CUT_LIST = "The list does not show every process of this host.";
 export const NOT_CURRENT = "These values are not current.";
 export const HAS_ENDED = "This process has ended.";
+export const NOT_HELD =
+	"This process is not in the NAS list any more. It may have closed its files or ended.";
 export const SHARED_NOT_COUNTED =
 	"Processes that share an app's network are counted only in Group by app.";
 

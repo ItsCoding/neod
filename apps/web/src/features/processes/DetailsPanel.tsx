@@ -1,6 +1,6 @@
 import type { ProcessUse } from "@neo/shared";
-import { Badge } from "@/components/ui/badge";
 import { Dialog } from "@/components/ui/dialog";
+import { InUse } from "./marks";
 import {
 	appLabel,
 	CUT_LIST,
@@ -13,6 +13,7 @@ import {
 	NO_FILES,
 	NOT_ALL_READ_FILES,
 	NOT_CURRENT,
+	NOT_HELD,
 	networkLine,
 	runningSince,
 } from "./texts";
@@ -31,8 +32,11 @@ export function DetailsPanel({
 	onClose,
 }: {
 	process: ProcessUse;
-	/** It is not in the list any more: ended, or left out of a list that does not have every process. */
-	missing: "ended" | "unlisted" | null;
+	/**
+	 * It is not in the list any more: ended, left out of a list that does not have every process, or gone from the NAS
+	 * part's list, which has only who holds something.
+	 */
+	missing: "ended" | "unlisted" | "unheld" | null;
 	/** neod has nothing newer than what is shown. */
 	old: boolean;
 	/** The last look at the processes did not see everything. */
@@ -46,7 +50,7 @@ export function DetailsPanel({
 	const known = p.command !== "" || p.user !== "";
 	const files = detailFiles(missing ? [] : p.nas);
 	// an ended process has nothing open; else an empty list means "none" only when everything was looked at
-	const unsure = missing === "unlisted" || (missing === null && partial);
+	const unsure = missing === "unlisted" || (missing !== "ended" && partial);
 	return (
 		<Dialog
 			drawer
@@ -61,6 +65,7 @@ export function DetailsPanel({
 				<div className="prc-note" role="status">
 					{missing === "ended" ? <p>{HAS_ENDED}</p> : null}
 					{missing === "unlisted" ? <p>{CUT_LIST}</p> : null}
+					{missing === "unheld" ? <p>{NOT_HELD}</p> : null}
 					{old ? <p>{NOT_CURRENT}</p> : null}
 				</div>
 				<div className="prc-kv">
@@ -83,13 +88,7 @@ export function DetailsPanel({
 							<li key={file.key}>
 								<div className="prc-fline">
 									<span className="prc-path">{file.head}</span>
-									{file.inUse ? (
-										<span title={file.inUse}>
-											<Badge kind="info">In use</Badge>
-											{/* the title is for a pointer; this is for a screen reader */}
-											<span className="sr-only">: {file.inUse}</span>
-										</span>
-									) : null}
+									<InUse title={file.inUse} />
 								</div>
 								{file.sub ? <div className="prc-fsub">{file.sub}</div> : null}
 							</li>

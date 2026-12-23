@@ -17,11 +17,16 @@ import { confirmRequiredError, trpcError } from "@/test/errors";
 import { mockViewport } from "@/test/media";
 import {
 	ALL,
+	answer,
+	BUSY,
 	CADDY,
+	holder,
 	IMMICH,
 	JELLYFIN,
+	judged,
 	KB,
 	MB,
+	ML,
 	PG1,
 	proc,
 	sample,
@@ -51,6 +56,10 @@ vi.mock("./Chips", async (load) => {
 		},
 	};
 });
+// The link to another app needs the router, which these tests do not set up.
+vi.mock("@/components/shell/nav", () => ({
+	NavLink: (props: React.ComponentProps<"a">) => <a {...props} />,
+}));
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
 		processes: { overview: { subscribe: mocks.subscribe } },
@@ -158,14 +167,14 @@ describe("the list", () => {
 		expect(screen.getByText("Reading the process list…")).toBeTruthy();
 	});
 
-	it("has only the Processes part in the switch", () => {
+	it("has the Processes and NAS parts in the switch, and no History yet", () => {
 		renderTab();
 		const parts = screen.getByRole("group", { name: "Part" });
 		expect(
 			within(parts)
 				.getAllByRole("button")
 				.map((b) => b.textContent),
-		).toEqual(["Processes"]);
+		).toEqual(["Processes", "NAS"]);
 	});
 
 	it("shows the columns, the rows by disk use and what the mock says around them", () => {
@@ -1301,6 +1310,346 @@ describe("what the parts to come need", () => {
 			shares: [share("media"), share("backups"), share("photos")],
 		});
 		expect(media()).toBe(before);
+	});
+});
+
+/* ---- the NAS line and the NAS part -------------------------------------------------------------- */
+
+const PHOTOS = () =>
+	judged(
+		"photos",
+		{
+			traffic: "data",
+			named: "likely",
+			holders: [
+				holder("immich-server", "likely", { moved: true }),
+				holder("python3", "possible"),
+			],
+		},
+		{
+			readBps: 12 * MB,
+			requestsPerSec: 140,
+			ops: { data: 820, list: 6, check: 14 },
+		},
+	);
+const busy = () => ({
+	answer: BUSY,
+	shares: [PHOTOS(), share("media"), share("backups")],
+});
+const LINE = "NAS: photos reads 12 MB/s, likely immich-server";
+const nasLine = () =>
+	screen.getByRole("button", { name: /, open NAS$/ }) as HTMLElement;
+const noNasLine = () => screen.queryByRole("button", { name: /, open NAS$/ });
+const part = (name: "Processes" | "NAS") =>
+	within(screen.getByRole("group", { name: "Part" })).getByRole("button", {
+		name,
+	});
+const openNas = async (processes: ProcessUse[] = [IMMICH, ML], over = {}) => {
+	const user = userEvent.setup();
+	renderTab();
+	await user.click(part("NAS"));
+	show(processes, { ...busy(), ...over });
+	return user;
+};
+const card = (name: string) =>
+	screen.getByRole("region", { name, hidden: true });
+
+describe("the NAS line", () => {
+	it("stands between the parts and the search, and opens the NAS part", async () => {
+		const user = userEvent.setup();
+		renderTab();
+		show([IMMICH, ML], busy());
+		const line = nasLine();
+		expect(line.getAttribute("aria-label")).toBe(`${LINE}, open NAS`);
+		expect(line.textContent).toContain(LINE);
+		const after = Node.DOCUMENT_POSITION_FOLLOWING;
+		expect(part("NAS").compareDocumentPosition(line) & after).toBeTruthy();
+		expect(line.compareDocumentPosition(search()) & after).toBeTruthy();
+		await user.click(line);
+		expect(last().input).toEqual({ view: "nas" });
+		expect(subs[0]?.unsubscribe).toHaveBeenCalled();
+		expect(part("NAS").getAttribute("aria-pressed")).toBe("true");
+		expect(document.activeElement).toBe(part("NAS"));
+		expect(noNasLine()).toBeNull();
+	});
+
+	it("stays under a search, a filter, the groups and an empty list", async () => {
+		const user = userEvent.setup();
+		renderTab();
+		show([CADDY], busy());
+		await user.type(search(), "nothing like it");
+		expect(screen.getByText("No process matches")).toBeTruthy();
+		expect(nasLine()).toBeTruthy();
+		await user.click(screen.getByRole("button", { name: "Using the NAS" }));
+		await user.click(screen.getByRole("switch", { name: "Group by app" }));
+		expect(nasLine()).toBeTruthy();
+	});
+
+	it("keeps its height while nothing is known, and is absent without a share", () => {
+		const view = renderTab();
+		const place = () => view.container.querySelector(".prc-nasline");
+		expect(place()).not.toBeNull();
+		expect(noNasLine()).toBeNull();
+		show([CADDY], { answer: answer({ state: "no-shares" }), shares: [] });
+		expect(place()).toBeNull();
+		expect(noNasLine()).toBeNull();
+	});
+
+	it("is dimmed while the list is old", () => {
+		renderTab();
+		show([IMMICH], busy());
+		expect(nasLine().classList).not.toContain("prc-stale");
+		show([IMMICH], { ...busy(), stale: true });
+		expect(nasLine().classList).toContain("prc-stale");
+	});
+
+	it("is read out when the state, the share or the program changes, not at every rate", () => {
+		renderTab();
+		show([IMMICH], busy());
+		const said = () =>
+			document.querySelector('.prc-nasline [role="status"]')?.textContent;
+		expect(said()).toBe(LINE);
+		show([IMMICH], { ...busy(), answer: { ...BUSY, rateBps: 30 * MB } });
+		expect(nasLine().textContent).toContain("30 MB/s");
+		expect(said()).toBe(LINE);
+		show([IMMICH], {
+			...busy(),
+			answer: { ...BUSY, who: null, why: "holders", file: null },
+		});
+		expect(said()).toBe(
+			"NAS: photos reads 12 MB/s, no program with a file open there fits",
+		);
+	});
+
+	it("speaks for a server whose process list is not available", () => {
+		renderTab();
+		send({
+			kind: "unavailable",
+			message: "The host did not answer",
+			answer: { ...BUSY, who: null, why: "no-list", file: null },
+			shares: busy().shares,
+		});
+		expect(nasLine().textContent).toContain(
+			"NAS: photos reads 12 MB/s, program not known",
+		);
+	});
+
+	it("is not there when the list was refused", () => {
+		const view = renderTab();
+		act(() => {
+			last().observer.onError?.(
+				trpcError("Too many process lists are open.", "UNAVAILABLE"),
+			);
+		});
+		expect(view.container.querySelector(".prc-nasline")).toBeNull();
+	});
+});
+
+describe("the NAS part", () => {
+	it("answers first, explains the badges and shows a card per share", async () => {
+		await openNas([IMMICH, ML, JELLYFIN], {
+			shares: [
+				PHOTOS(),
+				judged("media", { holders: [holder("jellyfin", "open")] }),
+				share("backups", { mounted: false }),
+			],
+		});
+		expect(
+			screen.getByRole("heading", {
+				name: "This server is using the NAS now: photos reads 12 MB/s, likely immich-server.",
+			}),
+		).toBeTruthy();
+		expect(
+			screen.getByText(
+				"immich-server is reading IMG_0412.HEIC right now: its position in the file moved since the last look. The other programs below read less, or only hold files open.",
+			),
+		).toBeTruthy();
+		expect(
+			screen.getByText(
+				"Has a file open there, and its reading or writing fits the traffic best.",
+			),
+		).toBeTruthy();
+		const photos = card("photos");
+		expect(photos.textContent).toContain(
+			"Reads 12 MB/s · Writes 0 B/s · 140 requests/s",
+		);
+		expect(photos.textContent).toContain(
+			"In the last 6 s: 820 data, 6 folder listings, 14 checks",
+		);
+		expect(photos.textContent).toContain("Who works on this share");
+		const people = within(photos).getAllByRole("button");
+		expect(people.map((b) => b.textContent)).toEqual([
+			"immich-server",
+			"python3",
+		]);
+		expect(photos.textContent).toContain(
+			"Read 12.4 MB/s · Write 310 kBall disks and shares".replace("kB", "kB/s"),
+		);
+		expect(photos.textContent).toContain("/2024/IMG_0412.HEIC");
+		expect(within(photos).getAllByText("In use")).toHaveLength(2);
+		expect(photos.textContent).toContain("and 7 more");
+		expect(card("media").textContent).toContain("Has files open");
+		expect(card("backups").textContent).toContain(
+			"Not mounted right now: nothing reaches the NAS through this share.",
+		);
+		expect(document.body.textContent).toContain(
+			"it is shown as likely or possible, never as certain.",
+		);
+		expect(screen.queryByRole("table")).toBeNull();
+		expect(screen.queryByRole("searchbox")).toBeNull();
+	});
+
+	it("says that the server is not using the NAS, and points to no History part yet", async () => {
+		await openNas([], {
+			answer: answer(),
+			shares: [share("photos"), share("media")],
+		});
+		expect(
+			screen.getByRole("heading", {
+				name: /^This server is not using the NAS right now\./,
+			}),
+		).toBeTruthy();
+		expect(document.body.textContent).not.toContain("History");
+	});
+
+	it("says it is taking its first look before the first list, and on an idle server's first one", async () => {
+		const user = userEvent.setup();
+		renderTab();
+		await user.click(part("NAS"));
+		expect(
+			screen.getByRole("heading", {
+				name: "neod is taking its first look at the NAS.",
+			}),
+		).toBeTruthy();
+		const idle = { answer: answer(), shares: [share("photos")] };
+		show([], idle);
+		expect(card("photos").textContent).toContain(
+			"neod is taking its first look.",
+		);
+		expect(document.body.textContent).not.toContain(
+			"No process on this server has a file open here.",
+		);
+		show([], idle);
+		expect(card("photos").textContent).toContain(
+			"No process on this server has a file open here.",
+		);
+	});
+
+	it("offers Storage when no share is set up", async () => {
+		await openNas([], { answer: answer({ state: "no-shares" }), shares: [] });
+		expect(
+			screen.getByRole("heading", { name: "No NAS share is set up." }),
+		).toBeTruthy();
+		expect(
+			screen.getByRole("link", { name: "Open Storage" }).getAttribute("href"),
+		).toBe("/disk/nas");
+	});
+
+	it("opens the details of a program and gives the focus back to it", async () => {
+		const user = await openNas();
+		const button = () =>
+			screen.getByRole("button", { name: "python3", hidden: true });
+		act(() => button().focus());
+		await user.keyboard("{Enter}");
+		const panel = await screen.findByRole("dialog");
+		expect(panel.textContent).toContain("python3 (process 4302)");
+		await user.keyboard("{Escape}");
+		await vi.waitFor(() => expect(document.activeElement).toBe(button()));
+	});
+
+	it("does not call a process ended that only closed its file", async () => {
+		const user = await openNas();
+		await user.click(screen.getByRole("button", { name: "python3" }));
+		const panel = await screen.findByRole("dialog");
+		// the NAS view lists only who holds something: python3 is gone from it
+		show([IMMICH], busy());
+		expect(panel.textContent).toContain(
+			"This process is not in the NAS list any more. It may have closed its files or ended.",
+		);
+		expect(panel.textContent).not.toContain("This process has ended.");
+		expect(panel.textContent).toContain("CPU – · Memory –");
+	});
+
+	it("is dimmed and says why while the list is old or the connection is gone", async () => {
+		await openNas();
+		const body = () => document.querySelector(".prc-nas") as HTMLElement;
+		expect(body().classList).not.toContain("prc-stale");
+		show([IMMICH], { ...busy(), stale: true });
+		expect(body().classList).toContain("prc-stale");
+		expect(screen.getByText("Showing the last list")).toBeTruthy();
+		act(() => {
+			last().observer.onConnectionStateChange?.({ state: "connecting" });
+		});
+		expect(screen.getByText("Reconnecting")).toBeTruthy();
+	});
+
+	it("names no program and claims nothing about them without a process list", async () => {
+		const user = userEvent.setup();
+		renderTab();
+		await user.click(part("NAS"));
+		send({
+			kind: "unavailable",
+			message: "The host did not answer",
+			answer: { ...BUSY, who: null, why: "no-list", file: null },
+			shares: busy().shares,
+		});
+		expect(
+			screen.getByRole("heading", {
+				name: "This server is using the NAS now (photos, 12 MB/s). The process list is not available, so no program can be named.",
+			}),
+		).toBeTruthy();
+		expect(card("photos").textContent).toContain(
+			"The process list is not available, so it is not known who has files open here.",
+		);
+		expect(within(card("photos")).queryByRole("button")).toBeNull();
+	});
+
+	it("says the server's words when the list was refused", async () => {
+		const user = userEvent.setup();
+		renderTab();
+		await user.click(part("NAS"));
+		act(() => {
+			last().observer.onError?.(
+				trpcError("Too many process lists are open.", "UNAVAILABLE"),
+			);
+		});
+		expect(screen.getByText("Too many process lists are open.")).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+	});
+
+	it("reads the answer out when its subject changes", async () => {
+		await openNas();
+		const said = () =>
+			document.querySelector('.prc-nas [role="status"]')?.textContent;
+		const before = said();
+		expect(before).toContain("likely immich-server.");
+		show([IMMICH, ML], { ...busy(), answer: { ...BUSY, rateBps: 30 * MB } });
+		expect(said()).toBe(before);
+		show([IMMICH, ML], { ...busy(), answer: answer() });
+		expect(said()).toContain("is not using the NAS");
+	});
+
+	it("keeps the search and the filter of the list for the way back", async () => {
+		const user = userEvent.setup();
+		renderTab();
+		show([IMMICH, CADDY]);
+		await user.type(search(), "immich");
+		await user.click(part("NAS"));
+		await user.click(part("Processes"));
+		expect(last().input).toEqual({ view: "processes" });
+		// nothing of the other view passes for the list
+		expect(screen.getByText("Reading the process list…")).toBeTruthy();
+		show([IMMICH, CADDY]);
+		expect((search() as HTMLInputElement).value).toBe("immich");
+		expect(rowNames()).toEqual(["immich-server"]);
+	});
+
+	it("has no accessibility violations", async () => {
+		await openNas();
+		const found = await axe(document.body);
+		expect(
+			found.violations.map((v) => v.id).filter((id) => id !== "region"),
+		).toEqual([]);
 	});
 });
 
