@@ -65,6 +65,7 @@ function useMachineFacts(item: BackupItemView): MachineFacts | undefined {
 	});
 	if (!detail.data) return undefined;
 	return {
+		id: detail.data.id,
 		box: detail.data.box,
 		name: detail.data.name,
 		state: detail.data.state,

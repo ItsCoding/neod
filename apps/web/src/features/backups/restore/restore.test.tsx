@@ -313,6 +313,7 @@ describe("restoring a machine", () => {
 		const patches: unknown[] = [];
 		const update = (patch: unknown) => patches.push(patch);
 		const facts = {
+			id: "m-1",
 			box: "box-00000b02",
 			state: "stopped",
 			snapshotCount: 0,
@@ -416,6 +417,7 @@ describe("restoring a machine", () => {
 
 	it("refuses over the machine while it runs or has snapshots", () => {
 		const facts = {
+			id: "m-1",
 			box: "local",
 			state: "running",
 			snapshotCount: 0,

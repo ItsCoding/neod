@@ -1,6 +1,7 @@
 import { Banner } from "@/components/ui/banner";
 import { Field, Input } from "@/components/ui/fields";
 import { Kv } from "@/components/ui/kv";
+import { OnlyCopyNotice } from "@/features/machines/move/OnlyCopyNotice";
 import { formatDateTime } from "../../shell/format";
 import {
 	confirmName,
@@ -40,6 +41,13 @@ export function ConfirmStep({ item, draft, update, ctx }: StepProps) {
 				<Banner kind="error" title="This cannot be undone">
 					The current disks of {item.name} are deleted when the restore starts.
 				</Banner>
+			) : null}
+			{isMachine(item) && draft.vm === "over" && ctx.machine ? (
+				<OnlyCopyNotice
+					uuid={ctx.machine.id}
+					box={ctx.machine.box}
+					what="restore over"
+				/>
 			) : null}
 			{replace ? (
 				<Field

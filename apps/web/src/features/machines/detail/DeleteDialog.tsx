@@ -5,6 +5,7 @@ import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Checkbox } from "@/components/ui/fields";
+import { OnlyCopyNotice } from "@/features/machines/move/OnlyCopyNotice";
 import { refreshCapacity } from "@/features/machines/queries";
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
@@ -155,6 +156,7 @@ export function DeleteDialog({
 						copy.
 					</Banner>
 				) : null}
+				<OnlyCopyNotice uuid={machine.id} box={machine.box} what="delete" />
 				<Checkbox
 					name="deleteDisks"
 					label="Also delete its disks"

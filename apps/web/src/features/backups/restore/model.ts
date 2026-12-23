@@ -130,6 +130,7 @@ export const dumpsAfterFiles = (
 ): string[] => (draft.loadDumps ? dumpsOffered(item, draft, point) : []);
 
 export type MachineFacts = {
+	id: string;
 	/** The box the machine is on now ("local" is this server). */
 	box: string;
 	state: string;
