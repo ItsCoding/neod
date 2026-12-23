@@ -65,7 +65,7 @@ async function makeApp() {
 }
 
 const makeToken = (
-	kind: "mcp" | "drop-upload" = "drop-upload",
+	kind: "mcp" | "drop-upload" | "memory-device" = "drop-upload",
 	name?: string,
 ) =>
 	tokens.create({
@@ -128,6 +128,13 @@ describe("who is let in", () => {
 	test("an MCP token is a 403 and counts as a failed bearer", async () => {
 		const mcp = makeToken("mcp");
 		const res = await post(mcp.token, [{ name: "text", data: "hi" }]);
+		expect(res.statusCode).toBe(403);
+		expect(h.db.select().from(dropItem).all()).toEqual([]);
+	});
+
+	test("a computer's token for Memory is a 403 and keeps nothing", async () => {
+		const device = makeToken("memory-device");
+		const res = await post(device.token, [{ name: "text", data: "hi" }]);
 		expect(res.statusCode).toBe(403);
 		expect(h.db.select().from(dropItem).all()).toEqual([]);
 	});

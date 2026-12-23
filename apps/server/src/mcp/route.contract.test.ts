@@ -375,6 +375,19 @@ describe("calls", () => {
 });
 
 describe("who is let in", () => {
+	test("a computer's token for Memory is not an MCP token: a 403 and no call is made", async () => {
+		const device = tokens.create({
+			name: "memory:d-1",
+			ceiling: "read",
+			allowShell: false,
+			lifetime: "none",
+			kind: "memory-device",
+		});
+		const res = await rpc(device.token, list(), {}, "127.1.1.2");
+		expect(res.statusCode).toBe(403);
+		expect(callRows(device.id)).toEqual([]);
+	});
+
 	test("an upload-only token of neod Drop is not an MCP token: a 403, counted as a failed attempt, and no call is made", async () => {
 		const drop = tokens.create({
 			name: "iPhone",

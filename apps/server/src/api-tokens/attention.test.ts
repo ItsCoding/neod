@@ -24,6 +24,18 @@ const make = (name: string, lifetime: "30d" | "90d" | "1y" | "none" = "30d") =>
 	tokens.create({ name, ceiling: "control", allowShell: false, lifetime });
 
 describe("tokenAttention", () => {
+	test("a computer's token for Memory is not an API token of the settings page: no item", () => {
+		tokens.create({
+			name: "memory:d-1",
+			ceiling: "read",
+			allowShell: false,
+			lifetime: "30d",
+			kind: "memory-device",
+		});
+		expect(tokenAttention(tokens, T0 + 25 * DAY)).toEqual([]);
+		expect(tokenAttention(tokens, T0 + 40 * DAY)).toEqual([]);
+	});
+
 	test("8 days before the expiry there is nothing; 7 days before there is an expiring item", () => {
 		make("laptop");
 		const expiry = T0 + 30 * DAY;
