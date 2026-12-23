@@ -42,7 +42,8 @@ const Notes = z.array(
 /** "The machine is off after a move, and why": shown on Home until it runs again or is gone. */
 export type MoveNote = z.infer<typeof Notes>[number];
 
-// What the move itself saw, beside the row (in the settings table, so that no migration is needed): what it copied from the first box. Nothing is deleted on the strength of it alone; it tells a machine
+// What the move itself saw, beside the row (in the settings table, so that no migration is needed): what it copied from the first box and
+// what the copy's disks looked like right after they were checked. Nothing is deleted on the strength of it alone; it tells a machine
 // that never had UEFI or TPM files from one that lost them.
 const FACTS_KEY = "box.move.firmware";
 export const FirmwareKind = z.enum(["tpm", "nvram"]);
@@ -52,6 +53,8 @@ const Facts = z.object({
 	original: FirmwareFingerprint.nullable().default(null),
 	/** The kinds the first box was found without: from then on only the very files that were copied count. */
 	lost: z.array(FirmwareKind).default([]),
+	/** Each disk of the copy (`pool/volume`) as it looked after it was read back (`volumeSeen`). */
+	disks: z.record(z.string(), z.string()).default({}),
 });
 export type MoveFacts = z.infer<typeof Facts>;
 const AllFacts = z.record(z.string(), Facts);

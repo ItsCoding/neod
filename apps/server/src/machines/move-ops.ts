@@ -17,6 +17,7 @@ import {
 import { isStagedNvram, NEW_SUFFIX } from "../helper/firmware.js";
 import { fingerprintAfter, fingerprintOf } from "../jobs/firmware-pending.js";
 import { type AwayWait, whileAway } from "../jobs/kinds/on-box.js";
+import { volumePicture } from "../jobs/leftovers.js";
 import type { FirmwareKind, OriginalRow, OriginalStore } from "./originals.js";
 
 // The pieces of moving a machine that more than one caller needs: the job that moves it, the one that goes back, the recovery after a
@@ -448,6 +449,23 @@ function noteLost(env: MoveEnv, uuid: string, kinds: FirmwareKind[]): void {
 	env.originals.setFacts(uuid, { lost: [...new Set([...lost, ...kinds])] });
 }
 
+/**
+ * Whether a disk of the copy was written since it was read back: the copy has run then, also when it is off again and no file beside its
+ * firmware shows it (a BIOS machine, a commit that was settled).
+ */
+async function copyWrote(env: MoveEnv, row: OriginalRow): Promise<boolean> {
+	const checked = env.originals.facts(row.uuid)?.disks ?? {};
+	for (const v of row.targetCreated) {
+		const was = checked[`${v.pool}/${v.volume}`];
+		if (was === undefined) continue;
+		const now = await onSide(env, env.to, () =>
+			volumePicture(env.to.vm, v.pool, v.volume),
+		);
+		if (now !== null && now !== was) return true;
+	}
+	return false;
+}
+
 // ---- facts ----
 
 /**
@@ -752,7 +770,7 @@ async function closeOnCopy(
 export type UndoResult =
 	/** The original is defined on its first box again and the move is gone. */
 	| "restored"
-	/** The machine on the target is running (or cannot be told): the move stands, the original stays. */
+	/** The machine on the target runs or has run (or cannot be told): the move stands, the original stays. */
 	| "target-runs";
 
 /**
@@ -778,7 +796,7 @@ export async function undoMove(
 		);
 	}
 	const target = await machineThere(env, env.to, row);
-	if (target && target.state !== "stopped") {
+	if (target && (target.state !== "stopped" || (await copyWrote(env, row)))) {
 		// someone started it: it is the machine that runs now, and the original must not be defined next to it
 		await closeOnCopy(env, row, target);
 		return "target-runs";

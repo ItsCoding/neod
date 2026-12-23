@@ -176,4 +176,23 @@ describe("taking a move back", () => {
 		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
 		expect(m.rig.machines.originals.get(m.uuid)).not.toBeNull();
 	});
+
+	test("a copy that wrote its disk since it was checked is not deleted: the move stands and the original is kept", async () => {
+		await cutBeforeCommit({ noFirmware: true });
+		undoing();
+		await new Promise((r) => setTimeout(r, 5));
+		const bytes = Buffer.alloc(1024, 9);
+		const { Readable } = await import("node:stream");
+		await m.dst.writeVolume(
+			"neo-vms",
+			DISK,
+			bytes.length,
+			Readable.from(bytes),
+		);
+		await recover();
+		expect(await m.dst.get(MV)).not.toBeNull();
+		expect(await names(m.dst)).toContain(DISK);
+		expect(await m.src.get(MV)).toBeNull();
+		expect(rowOf().state).toBe("kept");
+	});
 });

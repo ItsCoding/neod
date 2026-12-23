@@ -569,8 +569,19 @@ async function moveMachine(
 		// On disk before the stage: whoever finishes or undoes this move, also after a restart, knows what was there before it.
 		row = { ...row, firmwareBefore: await targetFirmware(env, forFirmware) };
 		deps.originals.update(p.uuid, { firmwareBefore: row.firmwareBefore });
-		// What is copied: whoever takes the move back tells a machine that never had files from one that lost them.
-		deps.originals.setFacts(p.uuid, { original: fingerprintOf(firmware) });
+		// What is copied and what the copy's disks look like now: whoever takes the move back tells a copy that lost nothing from the
+		// only one (`onlyOnTarget`, `copyWrote` in move-ops).
+		const disks: Record<string, string> = {};
+		for (const v of volumes) {
+			const seen = await onSide(env, to, () =>
+				volumePicture(to.vm, v.pool, v.volume),
+			);
+			if (seen !== null) disks[`${v.pool}/${v.volume}`] = seen;
+		}
+		deps.originals.setFacts(p.uuid, {
+			original: fingerprintOf(firmware),
+			disks,
+		});
 		await stageFirmware(env, to, p.name, p.uuid, firmware);
 		step("UEFI and TPM state", "done");
 		ctx.signal.throwIfAborted();
