@@ -588,10 +588,24 @@ export const CreateStackInput = z
 		internal: z.object({ service: ServiceName, port: Port }).nullable(),
 		publicHostname: HostnameSpec.nullable(),
 		deploy: z.boolean(),
-		/** A git stack with a deploy key: the key the wizard made (default: the newest draft key). */
+		/**
+		 * A git stack with a deploy key: the key the wizard made. Given, exactly that draft is used (gone: create is
+		 * refused). Without it (an older client, the Assistant) a new key is made for the stack.
+		 */
 		gitDraftId: GitDraftId.optional(),
 		/** The computer the stack runs on (absent: this server). Fixed once the stack is made. */
 		box: BoxId.optional(),
+		/**
+		 * The wizard's Review step, for the first deploy of a pasted compose file (other sources ignore it): what the owner
+		 * ticked, and the flags (`code|service|detail`, the compose check's `riskKeys`) that were shown with the ticks. A tick
+		 * counts for those flags only; a file that asks for more waits for the owner. Only the panel sends it.
+		 */
+		review: z
+			.object({
+				acknowledge: z.array(RiskCode).max(20),
+				riskKeys: z.array(z.string().max(262_144)).max(500),
+			})
+			.optional(),
 	})
 	.refine(
 		(value) =>
@@ -931,6 +945,10 @@ export const GitDeployKeyInput = z.object({
 	draftId: GitDraftId.optional(),
 });
 export type GitDeployKeyInput = z.infer<typeof GitDeployKeyInput>;
+
+/** The setup a draft key was made for is over (the wizard was closed or left): the key and its private part go. */
+export const GitDropDraftKeyInput = z.object({ draftId: GitDraftId });
+export type GitDropDraftKeyInput = z.infer<typeof GitDropDraftKeyInput>;
 
 export const GitDeployKeyResult = z.object({
 	publicKey: z.string(),

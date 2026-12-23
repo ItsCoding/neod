@@ -261,7 +261,7 @@ describe.skipIf(skipRealHost)("git stacks through neo.service", () => {
 	it(
 		"a git stack deploys the head commit through neo.service and no key file is left behind",
 		async () => {
-			createStack(STACK);
+			createStack(STACK, { gitDraftId: draft.draftId });
 			const detail = api.query<{ deployKey: { publicKey: string } | null }>(
 				"stacks.get",
 				{ name: STACK },

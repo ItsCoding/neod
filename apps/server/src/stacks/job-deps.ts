@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import type { Db } from "../db/open.js";
 import { openDb } from "../db/open.js";
+import { mockGitCompose, mockGitPrepare, mockGitRestore } from "../git/mock.js";
 import { createGitPrepare, createGitRestore } from "../git/prepare.js";
 import { loadKeyFile } from "../secrets/keyfile.js";
 import { SecretStore } from "../secrets/store.js";
@@ -73,6 +74,7 @@ export function envJobDeps(
 		projects: env.NEO_STACKS_ROOT ?? "/srv/stacks",
 		state: env.NEO_STACKS_STATE ?? "/var/lib/neo/stacks",
 	};
+	const mock = mockGitCompose(env);
 	cached = {
 		db,
 		secrets,
@@ -82,8 +84,10 @@ export function envJobDeps(
 		...(env.NEO_DOCKER_POOL ? { dockerPool: env.NEO_DOCKER_POOL } : {}),
 		lanIp: env.NEO_LAN_IP ?? "",
 		clock: Date.now,
-		git: createGitPrepare({ db, secrets, roots, clock: Date.now }),
-		gitRestore: createGitRestore({ roots }),
+		git: mock
+			? mockGitPrepare(roots, mock)
+			: createGitPrepare({ db, secrets, roots, clock: Date.now }),
+		gitRestore: mock ? mockGitRestore(roots) : createGitRestore({ roots }),
 	};
 	return cached;
 }

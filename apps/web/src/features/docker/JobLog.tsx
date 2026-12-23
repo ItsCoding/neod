@@ -19,6 +19,10 @@ export const isJobFailure = (job: JobView | null) =>
 	job !== null &&
 	JOB_FAILURES.includes(job.state as (typeof JOB_FAILURES)[number]);
 
+/** A deploy that ended well without deploying: it found something the owner has to approve first. */
+export const waitsForApproval = (job: JobView | null) =>
+	job?.state === "succeeded" && job.result?.result === "needs-approval";
+
 /**
  * `jobs.watch` for one job: the view with its steps, and a message when the link broke. `invalidate` (query keys) are fetched again
  * when the job is final, so what it changed shows without a reload (see `useWatchJob`).
@@ -157,7 +161,9 @@ export function JobLog({
 			: null;
 	const gone =
 		goneText !== undefined && (missing || (final && lines.length === 0));
-	const badge = gone ? null : state === "succeeded" ? (
+	const badge = gone ? null : waitsForApproval(view) ? (
+		<Badge kind="warn">Waiting for approval</Badge>
+	) : state === "succeeded" ? (
 		<Badge kind="running" icon="check">
 			Succeeded
 		</Badge>

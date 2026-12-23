@@ -1,8 +1,9 @@
-import { dirname, join } from "node:path";
+import { dirname } from "node:path";
 import type { ComposeModel, DockerDriver } from "@neo/host";
 import {
 	type BoxId,
 	NeoError,
+	RISK_TEXT,
 	type RiskCode,
 	type StackApplyInput,
 	type StackApplyWire,
@@ -63,6 +64,8 @@ import {
 	newRisks,
 	policyFrom,
 	riskKey,
+	TOP_LEVEL,
+	unreviewed,
 } from "./risk.js";
 import type { RevisionRow, StackRow, StackStore } from "./store.js";
 
@@ -71,6 +74,25 @@ const MAX_NOTE = 500;
 
 const messageOf = (error: unknown): string =>
 	error instanceof Error ? error.message : String(error);
+
+/**
+ * What the log says when a deploy stops for the owner: that nothing was started, what the stack asks for (the title of
+ * each flag and its service; the codes stay out of the log) and where to allow it.
+ */
+function approvalLines(added: string[]): string[] {
+	const wanted = added.map((key) => {
+		const [code, service] = key.split("|");
+		const where =
+			service && service !== TOP_LEVEL ? service : "the compose file";
+		return `  ${where}: ${RISK_TEXT[code as RiskCode].title}`;
+	});
+	return [
+		"neod did not start this stack.",
+		"It asks for what you have not allowed yet:",
+		...new Set(wanted),
+		"Allow it on the stack's page: “Review and deploy”.",
+	];
+}
 
 /** A stack on another box: what plan looks at there. The model is read here and runs there. */
 export interface PlanBox {
@@ -364,7 +386,16 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		store.revision(row.id, p.rev)?.composeSha256 ?? revision.composeSha256,
 		riskKeys,
 	);
-	if (AUTO_TRIGGERS.includes(p.trigger) || p.gateDetails) {
+	// A create from the wizard's Review step: the variables are filled in here for the first time (and this server's other
+	// stacks looked at), so the file can ask for more than was shown and ticked there. Then it waits like any other.
+	const beyondReview = p.reviewed
+		? unreviewed(riskKeys, p.reviewed, p.acknowledge, at.projectDir)
+		: [];
+	if (
+		AUTO_TRIGGERS.includes(p.trigger) ||
+		p.gateDetails ||
+		beyondReview.length > 0
+	) {
 		const deployed =
 			row.deployedRev === null
 				? []
@@ -372,8 +403,9 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		const added = newRisks(riskKeys, deployed);
 		if (added.length > 0) {
 			let note = `needs approval: ${codesOf(added).join(", ")}`;
-			log(`not deployed: ${note}`);
-			for (const key of added) log(`  new: ${key}`);
+			// the log says what the ticks did not cover; the approval below asks for all of it, nothing being allowed yet
+			const asked = beyondReview.length > 0 ? beyondReview : added;
+			for (const line of approvalLines(asked)) log(line);
 			const notBack = await e.guard.putBack();
 			if (notBack) note = `${note}; ${notBack}`.slice(0, MAX_NOTE);
 			store.update(
