@@ -103,6 +103,9 @@ function mockPanel() {
 
 test("the mock host answers the scene: immich likely, then nobody, then only requests, then idle", async () => {
 	const { overview, advance, followed } = mockPanel();
+	// what a recorder gets: every look, with the time of day it was taken
+	const ticks: number[] = [];
+	overview.onTick((tick) => ticks.push(tick.at));
 	overview.start();
 	let last: ProcessesOverviewEvent | null = null;
 	const stop = overview.watch("s1", "processes", (event) => {
@@ -184,6 +187,8 @@ test("the mock host answers the scene: immich likely, then nobody, then only req
 
 	// the Activity app was followed for as long as the page was open
 	expect(followed).toEqual(["on"]);
+	expect(ticks.length).toBeGreaterThan(20);
+	expect(ticks.at(-1)).toBeGreaterThan(1_800_000_000_000 + 80_000);
 	stop();
 	expect(followed).toEqual(["on", "off"]);
 	overview.stop();

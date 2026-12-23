@@ -14,7 +14,7 @@ import {
 } from "@neo/shared";
 import { answerOf } from "./answer.js";
 import { couldBeTraffic, judge } from "./judge.js";
-import type { ProcessSampler, SamplerTimers } from "./sampler.js";
+import type { ProcessSampler, SamplerTick, SamplerTimers } from "./sampler.js";
 import type { ShareGroup } from "./share-groups.js";
 import { sharePathOf } from "./share-path.js";
 import {
@@ -451,7 +451,10 @@ export function eventOf(
 const MAX_PER_SESSION = 3;
 
 export interface ProcessOverviewDeps {
-	sampler: Pick<ProcessSampler, "latest" | "start" | "stop" | "watch">;
+	sampler: Pick<
+		ProcessSampler,
+		"latest" | "start" | "stop" | "watch" | "onTick"
+	>;
 	timers?: SamplerTimers;
 }
 
@@ -467,6 +470,11 @@ export class ProcessOverview {
 
 	stop(): void {
 		this.deps.sampler.stop();
+	}
+
+	/** Every look of the sampler, for a recorder; returns what ends it. */
+	onTick(listener: (tick: SamplerTick) => void): () => void {
+		return this.deps.sampler.onTick(listener);
 	}
 
 	/** A timer that fires once after the lease; the router races it with the next event. */

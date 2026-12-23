@@ -392,6 +392,7 @@ describe("processes.overview", () => {
 				latest: state,
 				start: () => {},
 				stop: () => {},
+				onTick: () => () => {},
 				watch: (listener) => {
 					listeners.add(listener);
 					return () => void listeners.delete(listener);
