@@ -1,3 +1,4 @@
+import { stepDesk } from "./desk-actions";
 import { buildDockModel, dockClickAction, openApp } from "./dock-model";
 import { toggleFrameFullscreen } from "./fullscreen";
 import type { ShortcutAction } from "./keyboard";
@@ -55,6 +56,10 @@ export function runShortcut(
 		case "layouts":
 			if (current) openPicker(controller, current.id);
 			return;
+		case "desk":
+			return stepDesk(controller, action.dir);
+		case "overview":
+			return controller.overview.set(action.open);
 		case "cycle":
 			store.dispatch({ type: "cycle", dir: action.dir });
 			return;
@@ -63,9 +68,15 @@ export function runShortcut(
 			const app = ctx.apps.find((candidate) => candidate.id === action.app);
 			if (!app || app.hidden) return;
 			// A window of the app that is open comes forward as it is (its screen stays); otherwise the app opens at its start page.
+			// One on the shown desktop comes first; one elsewhere is gone to.
+			const here = (win: Win) => (win.desk === state.desk ? 1 : 0);
 			const own = Object.values(state.windows)
 				.filter((win) => win.app === app.id)
-				.sort((a, b) => state.order.indexOf(b.id) - state.order.indexOf(a.id));
+				.sort(
+					(a, b) =>
+						here(b) - here(a) ||
+						state.order.indexOf(b.id) - state.order.indexOf(a.id),
+				);
 			const top = own.find((win) => win.state !== "minimized") ?? own[0];
 			if (top) store.dispatch({ type: "focus", id: top.id });
 			else openApp(controller, app);

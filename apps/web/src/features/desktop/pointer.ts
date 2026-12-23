@@ -1,4 +1,6 @@
 import type { PointerEvent as ReactPointerEvent } from "react";
+import { moveWindows } from "./desk-actions";
+import { createDeskHold, dockHit } from "./desk-drop";
 import {
 	clampRect,
 	type Edge,
@@ -13,7 +15,7 @@ import type { LayoutId } from "./layouts";
 import { DRAG_THRESHOLD, SNAP_EDGE } from "./limits";
 import { placeWindow } from "./snap-actions";
 import type { DesktopController, DragUi } from "./store";
-import type { Rect, WinId } from "./types";
+import type { DeskId, Rect, WinId } from "./types";
 import { writeRect } from "./write-rect";
 
 /**
@@ -191,6 +193,12 @@ export function startMove(
 	let started = false;
 	let target: SnapTarget | null = null;
 	let ui = "";
+	let over: DeskId | null = null;
+	// Held over another desktop's number: the window goes there and takes the view along, so it can be placed.
+	const origin = win.desk;
+	const hold = createDeskHold((desk) =>
+		controller.store.dispatch({ type: "carry", id, desk }),
+	);
 
 	drive(
 		session,
@@ -227,7 +235,12 @@ export function startMove(
 				area,
 				win.min,
 			);
-			const snapping = controller.prefs.get().snapping.enabled;
+			// Over the Dock nothing snaps; over a desktop's number the window would move there.
+			const dock = dockHit(move.clientX, move.clientY);
+			over = dock.desk;
+			const shown = controller.store.getState().desk;
+			hold.over(over === shown ? null : over);
+			const snapping = !dock.dock && controller.prefs.get().snapping.enabled;
 			const point = layerPoint(session.frame, move);
 			const bar =
 				snapping && controller.options.get().bar
@@ -245,19 +258,39 @@ export function startMove(
 				(snapping && (!bar?.open || point.y <= area.y + SNAP_EDGE)
 					? snapAt(point, area)
 					: null);
-			const key = JSON.stringify([target, bar]);
+			const key = JSON.stringify([target, bar, over]);
 			if (key !== ui) {
 				ui = key;
 				controller.drag.set({
 					dragging: true,
 					snap: target ? targetRect(target, area) : null,
 					bar,
+					moving: true,
+					over,
 				});
 			}
 			return next;
 		},
 		(final) => {
-			if (!final || !started) return;
+			hold.stop();
+			if (!started) return;
+			const now = controller.store.getState().windows[id];
+			if (!final) {
+				// Given up: back to the desktop it came from, and the view with it.
+				if (
+					now &&
+					now.desk !== origin &&
+					controller.store.getState().desks.includes(origin)
+				)
+					controller.store.dispatch({ type: "carry", id, desk: origin });
+				return;
+			}
+			if (over !== null) {
+				// Onto a number: there it goes, where it was; the view stays.
+				moveWindows(controller, [id], over);
+				if (now) writeRect(session.frame, now.bounds);
+				return;
+			}
 			if (target?.kind === "max") {
 				controller.store.dispatch({ type: "tile", id, zone: "max" });
 				return;
@@ -267,10 +300,10 @@ export function startMove(
 				return;
 			}
 			controller.store.dispatch({ type: "moveTo", id, bounds: final });
-			const now = controller.store.getState().windows[id];
+			const moved = controller.store.getState().windows[id];
 			// A pick-up that ends where the store already says changes nothing in the store: keep the frame in sync.
-			if (now && !sameRect(now.bounds, final))
-				writeRect(session.frame, now.bounds);
+			if (moved && !sameRect(moved.bounds, final))
+				writeRect(session.frame, moved.bounds);
 		},
 	);
 }

@@ -60,7 +60,9 @@ import {
 	WindowTitlesProvider,
 } from "./context";
 import { DesktopIcons, rowsFor } from "./DesktopIcons";
+import { DesktopsOverview } from "./DesktopsOverview";
 import { Dock } from "./Dock";
+import { deskNumber } from "./desk-model";
 import { refOfWindow } from "./dock-model";
 import { useDesktopKeyboard } from "./keyboard";
 import { Launcher, type LauncherItem } from "./Launcher";
@@ -443,6 +445,9 @@ function Desktop({
 	const prefs = useSignal(controller.prefs);
 	const pinned = useSignal(controller.pins);
 	const drag = useSignal(controller.drag);
+	const overview = useSignal(controller.overview);
+	const [root, setRoot] = useState<HTMLDivElement | null>(null);
+	const shownDesk = useStoreSelector(store, (s) => s.desk);
 	const live = useSignal(controller.live);
 	const { toggle, theme } = useTheme();
 	const layerRef = useRef<HTMLDivElement | null>(null);
@@ -638,6 +643,37 @@ function Desktop({
 	}, [persist, store, controller]);
 	useAnnouncements(controller);
 
+	// The desktop's own messages (a window moved, a desktop closed).
+	useEffect(() => {
+		controller.onNotify = (text, action) =>
+			toast(text, action ? { action } : undefined);
+		return () => {
+			controller.onNotify = undefined;
+		};
+	}, [controller, toast]);
+
+	// Nothing stays behind on a desktop that is left: the picker, the offer, a captured keyboard.
+	useEffect(() => {
+		let desk = store.getState().desk;
+		return store.subscribe(() => {
+			const state = store.getState();
+			const captured = controller.capture.get();
+			if (captured && state.windows[captured]?.desk !== state.desk)
+				controller.capture.set(null);
+			if (state.desk === desk) return;
+			desk = state.desk;
+			controller.picker.set(null);
+			controller.assist.set(null);
+		});
+	}, [store, controller]);
+
+	// The keyboard never stays in a window that left the screen.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: runs when another desktop is shown
+	useLayoutEffect(() => {
+		const active = document.activeElement as HTMLElement | null;
+		if (active?.closest(".wm-win.is-away")) active.blur();
+	}, [shownDesk]);
+
 	// A click outside the window that captures the keyboard releases it.
 	useEffect(() => {
 		const onPointerDown = (event: PointerEvent) => {
@@ -664,15 +700,28 @@ function Desktop({
 			controller.capture.set(null);
 			controller.announce("Keyboard released");
 		},
+		// A dialog of a window that is not on screen is in nobody's way.
 		overlayOpen: () =>
-			document.querySelector("[role='dialog'], [role='menu']") !== null,
-		onAction: (action) =>
+			[...document.querySelectorAll("[role='dialog'], [role='menu']")].some(
+				(found) => !found.closest(".wm-win.is-away, .wm-win[hidden]"),
+			),
+		// With one desktop Alt and Left or Right stay the browser's Back and Forward.
+		accepts: (action) => {
+			if (action.type === "desk") return store.getState().desks.length > 1;
+			if (action.type === "overview")
+				return action.open || controller.overview.get();
+			return true;
+		},
+		onAction: (action) => {
+			// Any other key acts on the desktop behind the overview: it closes first.
+			if (action.type !== "overview") controller.overview.set(false);
 			runShortcut(controller, action, {
 				apps,
 				openLauncher,
 				openShortcuts,
 				openDrawer,
-			}),
+			});
+		},
 	});
 
 	// The apps this device used last: the one in front is remembered, and the Drawer offers those that are not open.
@@ -696,6 +745,14 @@ function Desktop({
 		// The start app is the owner's choice, kept on the server: it waits for the answer (a deep link did not).
 		if (!prefsKnown) return;
 		opened.current = true;
+		// Opening the start app never moves the view: where it has a window on another desktop, that one stays there.
+		const { desk } = store.getState();
+		const openHere = (href: string) => {
+			const id = open(href);
+			if (store.getState().desk !== desk)
+				store.dispatch({ type: "gotoDesk", desk });
+			return id;
+		};
 		const windowsOpen = Object.keys(store.getState().windows).length > 0;
 		if (startApp === "last") {
 			// The restored layout is the last session: it is left as it is. Without one, the app used last.
@@ -704,10 +761,10 @@ function Desktop({
 				.map((ref) => (ref.startsWith("builtin:") ? ref.slice(8) : null))
 				.find((app) => app !== null && findApp(apps, app)?.launchHref);
 			const href = id ? findApp(apps, id)?.launchHref : undefined;
-			if (href && open(href) !== null) return;
+			if (href && openHere(href) !== null) return;
 		}
-		const overview = findApp(apps, "home")?.launchHref;
-		if (overview) open(overview);
+		const overviewPage = findApp(apps, "home")?.launchHref;
+		if (overviewPage) openHere(overviewPage);
 	}, [
 		initialOpen,
 		open,
@@ -736,11 +793,15 @@ function Desktop({
 	useEffect(() => {
 		const href = pageOfFocus(store.getState());
 		if (!href) {
-			// The last window with a page is gone: the address goes back to `/`, so a reload does not reopen what was closed.
+			// The last window with a page is gone, or the page named is on another desktop: the address goes back to `/`, so a
+			// reload neither reopens what was closed nor moves the view.
 			const s = store.getState();
-			const pageLeft = Object.values(s.windows).some(
+			const pages = Object.values(s.windows).filter(
 				(w) => w.href && matchPage(w.href),
 			);
+			const pageLeft =
+				pages.some((w) => w.desk === s.desk) &&
+				!pages.some((w) => w.desk !== s.desk && w.href === told.current);
 			if (told.current && !pageLeft) {
 				told.current = null;
 				onLocationChangeRef.current?.("/");
@@ -750,7 +811,7 @@ function Desktop({
 		if (href === told.current) return;
 		told.current = href;
 		onLocationChangeRef.current?.(href);
-	}, [focusedHref, anyPage, store]);
+	}, [focusedHref, anyPage, shownDesk, store]);
 
 	const chrome = useChromeState(store);
 	const focusedRef = chrome.focused
@@ -838,7 +899,12 @@ function Desktop({
 				icon: app?.icon ?? "layers",
 				iconUrl: app?.iconUrl ?? iconOfService(win.svc),
 				tone: app?.tone,
-				sub: win.state === "minimized" ? "Minimized" : "Open window",
+				sub:
+					win.desk !== chrome.desk
+						? `Desktop ${deskNumber(chrome, win.desk)}`
+						: win.state === "minimized"
+							? "Minimized"
+							: "Open window",
 				run: () => store.dispatch({ type: "focus", id: win.id }),
 			});
 		}
@@ -886,7 +952,7 @@ function Desktop({
 		registry,
 		iconOfService,
 		launchContext,
-		chrome.windows,
+		chrome,
 		store,
 		toggle,
 		openShortcuts,
@@ -899,6 +965,7 @@ function Desktop({
 	return (
 		<WindowTitlesProvider value={windowTitles}>
 			<div
+				ref={setRoot}
 				className={clsx(
 					"wm-desktop",
 					drag.dragging && "wm-dragging",
@@ -945,6 +1012,7 @@ function Desktop({
 					ref={layerRef}
 					className="wm-windows"
 					data-testid="window-layer"
+					inert={overview}
 					onPointerDown={(event) => {
 						if (event.target === event.currentTarget)
 							store.dispatch({ type: "blur" });
@@ -985,7 +1053,11 @@ function Desktop({
 							enabled={apps.some((app) => app.id === "maintenance")}
 						>
 							{(security) => (
-								<aside className="wm-landmark" aria-label="Dock bar">
+								<aside
+									className="wm-landmark"
+									aria-label="Dock bar"
+									inert={overview}
+								>
 									<Dock
 										apps={apps}
 										badges={dockBadges(attention ?? [], {
@@ -1004,6 +1076,7 @@ function Desktop({
 						</MaintenanceBadge>
 					)}
 				</AssistantNeeds>
+				<DesktopsOverview apps={apps} host={root} />
 				<AppDrawer
 					open={drawer}
 					onOpenChange={setDrawer}

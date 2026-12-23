@@ -1,3 +1,4 @@
+import { windowsOn } from "./desk-model";
 import { type LayoutId, layoutOf, placeOf } from "./layouts";
 import type { DesktopController } from "./store";
 import type { DesktopState, WinId } from "./types";
@@ -7,9 +8,12 @@ import type { DesktopState, WinId } from "./types";
  * for the screen reader and the offer of the other windows are the same for all of them.
  */
 
-/** The windows an offer can name; a change of this set ends the offer. */
+/** The windows an offer can name, those of the shown desktop; a change of this set ends the offer. */
 export const windowSet = (state: DesktopState) =>
-	Object.keys(state.windows).sort().join(" ");
+	`${state.desk}: ${windowsOn(state, state.desk)
+		.map((win) => win.id)
+		.sort()
+		.join(" ")}`;
 
 function offer(
 	controller: DesktopController,

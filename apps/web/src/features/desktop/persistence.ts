@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { clampRect, zoneRect } from "./geometry";
 import { placeRect, ZONES } from "./layouts";
-import { DEFAULT_MIN_SIZE, MAX_WINDOWS } from "./limits";
+import { DEFAULT_MIN_SIZE, MAX_DESKS, MAX_WINDOWS } from "./limits";
 import { createInitialState, topShown } from "./reducer";
 import type { DesktopStore, Signal } from "./store";
 import type { DesktopState, Rect, Size, Win } from "./types";
@@ -47,6 +47,13 @@ const storedWindow = <T extends z.ZodType>(tile: T) =>
 		restore: StoredRect.nullable().catch(null),
 		/** Layouts stored before the sidebar existed have none: "by width". */
 		sidebar: z.boolean().nullable().catch(null),
+		/** The place of the window's desktop in the row, from 0; layouts of before had one desktop. */
+		desk: z
+			.number()
+			.int()
+			.min(0)
+			.max(MAX_DESKS - 1)
+			.catch(0),
 	});
 const StoredWindow = storedWindow(StoredPlace);
 const LegacyWindow = storedWindow(LegacyTile);
@@ -56,12 +63,22 @@ const Envelope = z.object({
 	/** Z-order, bottom to top; each entry is checked on its own. */
 	windows: z.array(z.unknown()),
 	pins: z.array(z.string().max(80)).max(24).optional().catch(undefined),
+	/** How many desktops there are, and which was shown (from 0). */
+	desks: z.number().int().min(1).max(MAX_DESKS).catch(1),
+	desk: z
+		.number()
+		.int()
+		.min(0)
+		.max(MAX_DESKS - 1)
+		.catch(0),
 });
 
 export type StoredLayout = {
 	v: 2;
 	windows: z.infer<typeof StoredWindow>[];
 	pins?: string[] | undefined;
+	desks: number;
+	desk: number;
 };
 
 export function serializeLayout(
@@ -83,8 +100,15 @@ export function serializeLayout(
 			tile: win.tile,
 			restore: win.restore,
 			sidebar: win.sidebar,
+			desk: state.desks.indexOf(win.desk),
 		}));
-	const layout: StoredLayout = { v: 2, windows, pins: [...pins] };
+	const layout: StoredLayout = {
+		v: 2,
+		windows,
+		pins: [...pins],
+		desks: state.desks.length,
+		desk: state.desks.indexOf(state.desk),
+	};
 	return JSON.stringify(layout);
 }
 
@@ -125,7 +149,8 @@ export function parseLayout(raw: string | null): StoredLayout | null {
 			return win.success ? [win.data as z.infer<typeof StoredWindow>] : [];
 		})
 		.slice(-MAX_WINDOWS);
-	return { v: 2, windows, pins: parsed.data.pins };
+	const { pins, desks, desk } = parsed.data;
+	return { v: 2, windows, pins, desks, desk };
 }
 
 /** Builds the desktop state from a stored layout: invalid windows dropped, bounds re-clamped to the current area. */
@@ -134,6 +159,18 @@ export function hydrateLayout(
 	ctx: HydrateContext,
 ): { state: DesktopState; pins: string[] | undefined } {
 	let state = createInitialState(ctx.area);
+	// As many desktops as were stored, and no fewer than a stored window names; a shown one that is not there is the first.
+	const count = Math.max(
+		layout.desks,
+		...layout.windows.map((stored) => stored.desk + 1),
+	);
+	const desks = Array.from({ length: count }, (_, i) => i + 1);
+	state = {
+		...state,
+		desks,
+		desk: desks[layout.desk] ?? 1,
+		deskSeq: count,
+	};
 	const windows: Record<string, Win> = {};
 	const order: string[] = [];
 	// Two stored windows with one key (a native app that had one window per detail, a changed key scheme, hand-edited
@@ -180,6 +217,7 @@ export function hydrateLayout(
 			chromeless: false,
 			sidebar: stored.sidebar,
 			badge: null,
+			desk: desks[stored.desk] ?? 1,
 		};
 		order.push(id);
 	}

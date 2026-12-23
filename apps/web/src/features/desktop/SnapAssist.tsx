@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { AppIcon } from "./AppIcon";
 import { useController, useWindowTitles } from "./context";
+import { windowsOn } from "./desk-model";
 import { coverage, layoutOf, placeOf, placeRect } from "./layouts";
 import type { AppDef } from "./registry";
 import { findApp } from "./registry";
@@ -36,7 +37,7 @@ export function SnapAssist({ apps }: { apps: readonly AppDef[] }) {
 		assist.windows === windowSet(state) &&
 		assist.placed.every((id) => state.windows[id]?.state === "tiled");
 	if (assist && holds) {
-		const snapped = Object.values(state.windows).flatMap((w) =>
+		const snapped = windowsOn(state, state.desk).flatMap((w) =>
 			w.state === "tiled" && w.tile ? [w.tile] : [],
 		);
 		free = layoutOf(assist.layout).places.flatMap((place, index) =>
@@ -44,10 +45,9 @@ export function SnapAssist({ apps }: { apps: readonly AppDef[] }) {
 				? []
 				: [{ index, name: place.name }],
 		);
-		candidates = [...state.order].reverse().flatMap((id) => {
-			const win = state.windows[id];
-			return win && !assist.placed.includes(id) ? [win] : [];
-		});
+		candidates = windowsOn(state, state.desk)
+			.filter((win) => !assist.placed.includes(win.id))
+			.reverse();
 	}
 	const open = holds && free.length > 0 && candidates.length > 0;
 	const next = free[0]?.index;

@@ -6,6 +6,7 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { createPortal } from "react-dom";
 import { Icon } from "@/components/icons";
 import type { MenuItem } from "@/components/ui/menu";
 import { navOf } from "@/features/native/app-navs";
@@ -16,7 +17,11 @@ import {
 	useOpenHref,
 	useWindowTitles,
 } from "./context";
+import { DeskSwitch } from "./DeskSwitch";
 import { DesktopMenu } from "./DesktopMenu";
+import { goToDesk, moveItems, moveWindows } from "./desk-actions";
+import { createDeskHold, dockHit } from "./desk-drop";
+import { deskNumber } from "./desk-model";
 import {
 	buildDockModel,
 	type DockApp,
@@ -24,6 +29,7 @@ import {
 	magnifiedSize,
 	openApp,
 } from "./dock-model";
+import { DRAG_THRESHOLD } from "./limits";
 import { type AppDef, refOfApp } from "./registry";
 import { useChromeState, useSignal } from "./store";
 
@@ -63,6 +69,14 @@ export function Dock({
 	const prefs = useSignal(controller.prefs);
 	const [menuFor, setMenuFor] = useState<string | null>(null);
 	const [tab, setTab] = useState(0);
+	const { moving } = useSignal(controller.drag);
+	const [ghost, setGhost] = useState<{
+		entry: DockApp;
+		x: number;
+		y: number;
+	} | null>(null);
+	/** A drag of an icon just ended: the click that follows does nothing. */
+	const dragged = useRef(false);
 	const barRef = useRef<HTMLDivElement | null>(null);
 	const centers = useRef<{ el: HTMLElement; x: number; y: number }[]>([]);
 
@@ -72,6 +86,11 @@ export function Dock({
 	const base = prefs.dock.size;
 
 	function activate(entry: DockApp) {
+		// The click that ends a drag of the icon is not a click.
+		if (dragged.current) {
+			dragged.current = false;
+			return;
+		}
 		const action = dockClickAction(store.getState(), entry);
 		if (action.type === "open") openApp(controller, entry.app);
 		else if (action.type === "minimize") store.dispatch(action);
@@ -93,7 +112,12 @@ export function Dock({
 		for (const win of entry.windows) {
 			items.push({
 				label: titles.title(win),
-				right: win.state === "minimized" ? "minimized" : undefined,
+				right:
+					win.desk !== state.desk
+						? `Desktop ${deskNumber(state, win.desk)}`
+						: win.state === "minimized"
+							? "minimized"
+							: undefined,
 				checked: state.focused === win.id,
 				onSelect: () => store.dispatch({ type: "focus", id: win.id }),
 			});
@@ -139,6 +163,19 @@ export function Dock({
 				},
 			});
 		}
+		// All of the app's windows on this desktop, as dragging its icon onto a number does.
+		if (menuFor === entry.app.id && entry.here.length > 0) {
+			items.push({ divider: true });
+			items.push(
+				...moveItems(
+					controller,
+					entry.here.map((win) => win.id),
+					{
+						name: entry.here.length === 1 ? undefined : entry.app.title,
+					},
+				),
+			);
+		}
 		items.push({ divider: true });
 		if (onAddApp)
 			items.push({ label: "Add app…", icon: "plus", onSelect: onAddApp });
@@ -160,11 +197,87 @@ export function Dock({
 		return items;
 	}
 
+	/**
+	 * Dragging an app's icon onto a desktop's number takes all its windows of this desktop there. Inside the Dock dragging
+	 * means nothing. Holding over a number switches there; letting go on that desktop then puts them down.
+	 */
+	function startIconDrag(
+		event: PointerEvent<HTMLButtonElement>,
+		entry: DockApp,
+	) {
+		dragged.current = false;
+		if (event.button !== 0 || entry.here.length === 0) return;
+		if (store.getState().desks.length < 2) return;
+		const button = event.currentTarget;
+		const { pointerId } = event;
+		const from = { x: event.clientX, y: event.clientY };
+		const source = store.getState().desk;
+		const ids = entry.here.map((win) => win.id);
+		const name = ids.length === 1 ? undefined : entry.app.title;
+		let started = false;
+		const hold = createDeskHold((desk) => goToDesk(controller, desk));
+		try {
+			button.setPointerCapture(pointerId);
+		} catch {
+			// A synthetic pointer without an active id (tests).
+		}
+		const move = (e: globalThis.PointerEvent) => {
+			if (
+				!started &&
+				Math.hypot(e.clientX - from.x, e.clientY - from.y) < DRAG_THRESHOLD
+			)
+				return;
+			started = true;
+			dragged.current = true;
+			const { desk } = dockHit(e.clientX, e.clientY);
+			hold.over(desk === store.getState().desk ? null : desk);
+			controller.drag.set({
+				dragging: true,
+				snap: null,
+				moving: true,
+				over: desk,
+			});
+			setGhost({ entry, x: e.clientX, y: e.clientY });
+		};
+		const end = (drop: globalThis.PointerEvent | null) => {
+			button.removeEventListener("pointermove", move);
+			button.removeEventListener("pointerup", up);
+			button.removeEventListener("pointercancel", cancel);
+			document.removeEventListener("keydown", onEscape, true);
+			hold.stop();
+			if (!started) return;
+			controller.drag.set({ dragging: false, snap: null });
+			setGhost(null);
+			if (!drop) return;
+			const { desk, dock } = dockHit(drop.clientX, drop.clientY);
+			const shown = store.getState().desk;
+			if (desk !== null) {
+				moveWindows(controller, ids, desk, { name, tell: desk !== shown });
+			} else if (!dock && shown !== source) {
+				moveWindows(controller, ids, shown, { name, tell: false });
+			}
+		};
+		const up = (e: globalThis.PointerEvent) => end(e);
+		const cancel = () => end(null);
+		const onEscape = (e: globalThis.KeyboardEvent) => {
+			if (e.key !== "Escape" || !started) return;
+			e.preventDefault();
+			e.stopPropagation();
+			end(null);
+		};
+		button.addEventListener("pointermove", move);
+		button.addEventListener("pointerup", up);
+		button.addEventListener("pointercancel", cancel);
+		document.addEventListener("keydown", onEscape, true);
+	}
+
 	function onPointerEnter() {
 		const bar = barRef.current;
 		if (!bar || !magnification) return;
 		centers.current = [
-			...bar.querySelectorAll<HTMLElement>("[data-dock-item]"),
+			...bar.querySelectorAll<HTMLElement>(
+				"[data-dock-item]:not([data-desk-switch])",
+			),
 		].map((el) => {
 			const rect = el.getBoundingClientRect();
 			return {
@@ -222,7 +335,8 @@ export function Dock({
 	// Entries are numbered in render order for the roving tab stop; compute the launcher's number up front.
 	const launcherIndex = model.apps.length + model.minimized.length;
 	const searchIndex = onDrawer ? launcherIndex + 1 : launcherIndex;
-	const activeTab = Math.min(tab, searchIndex);
+	const switches = state.desks.length > 1 ? state.desks.length + 1 : 1;
+	const activeTab = Math.min(tab, searchIndex + switches);
 	const style = { "--dk": `${base}px` } as CSSProperties;
 
 	return (
@@ -239,6 +353,8 @@ export function Dock({
 			aria-orientation={vertical ? "vertical" : "horizontal"}
 			data-autohide={prefs.dock.autoHide ? "true" : undefined}
 			data-menu={menuFor ? "open" : undefined}
+			// Always shown while something is carried, also when it hides itself.
+			data-drag={moving ? "true" : undefined}
 			style={style}
 			onKeyDown={onKeyDown}
 			onPointerEnter={onPointerEnter}
@@ -247,7 +363,8 @@ export function Dock({
 		>
 			{model.apps.map((entry) => {
 				const i = nextIndex();
-				const running = entry.windows.length > 0;
+				const running = entry.here.length > 0;
+				const away = entry.away === null ? undefined : `Desktop ${entry.away}`;
 				return (
 					<div key={entry.app.id} className="dk-slot">
 						<button
@@ -255,11 +372,15 @@ export function Dock({
 							data-dock-item
 							data-app={entry.app.id}
 							className={clsx("dk", running && "run")}
-							aria-label={entry.app.title}
+							aria-label={
+								away ? `${entry.app.title}, on ${away}` : entry.app.title
+							}
 							aria-pressed={entry.focused}
 							tabIndex={activeTab === i ? 0 : -1}
 							onFocus={() => setTab(i)}
 							onClick={() => activate(entry)}
+							onPointerDown={(event) => startIconDrag(event, entry)}
+							onDragStart={(event) => event.preventDefault()}
 							onContextMenu={(event) => {
 								event.preventDefault();
 								setMenuFor(entry.app.id);
@@ -268,12 +389,18 @@ export function Dock({
 							<span className={TILE(entry.app)}>
 								<AppIcon name={entry.app.icon} url={entry.app.iconUrl} />
 							</span>
-							<span className="dk-run" aria-hidden="true" />
+							{entry.away === null ? (
+								<span className="dk-run" aria-hidden="true" />
+							) : (
+								<span className="dk-where" aria-hidden="true">
+									{entry.away}
+								</span>
+							)}
 							{entry.badge > 0 ? (
 								<span className="dk-badge">{entry.badge}</span>
 							) : null}
 							<span className="dk-tip" aria-hidden="true">
-								{entry.app.title}
+								{away ? `${entry.app.title} · ${away}` : entry.app.title}
 							</span>
 						</button>
 						<DesktopMenu
@@ -309,7 +436,11 @@ export function Dock({
 							data-dock-item
 							data-window={win.id}
 							className="dk min"
-							aria-label={`Restore ${titles.title(win)}`}
+							aria-label={
+								win.desk === state.desk
+									? `Restore ${titles.title(win)}`
+									: `Restore ${titles.title(win)}, Desktop ${deskNumber(state, win.desk)}`
+							}
 							tabIndex={activeTab === i ? 0 : -1}
 							onFocus={() => setTab(i)}
 							onClick={() => store.dispatch({ type: "focus", id: win.id })}
@@ -363,6 +494,34 @@ export function Dock({
 					</span>
 				</button>
 			</div>
+			<hr className="dk-sep" />
+			<DeskSwitch
+				roving={(offset) => {
+					const i = searchIndex + 1 + offset;
+					return {
+						tabIndex: activeTab === i ? 0 : -1,
+						onFocus: () => setTab(i),
+					};
+				}}
+			/>
+			{ghost
+				? createPortal(
+						<div
+							className="wm-ghost"
+							style={{ left: ghost.x - 75, top: ghost.y - 70 }}
+							aria-hidden="true"
+						>
+							<span className={TILE(ghost.entry.app)}>
+								<AppIcon
+									name={ghost.entry.app.icon}
+									url={ghost.entry.app.iconUrl}
+								/>
+							</span>
+							{ghost.entry.app.title}
+						</div>,
+						barRef.current?.closest(".wm-desktop") ?? document.body,
+					)
+				: null}
 		</div>
 	);
 }

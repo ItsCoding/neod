@@ -27,6 +27,8 @@ import { type WindowApi, WindowContext } from "@/lib/window";
 import { AppIcon } from "./AppIcon";
 import { useController, useServiceIcon, useWindowTitles } from "./context";
 import { DesktopMenu } from "./DesktopMenu";
+import { moveItems } from "./desk-actions";
+import { deskOffset } from "./desk-model";
 import { toggleFrameFullscreen } from "./fullscreen";
 import { GreenButton } from "./GreenButton";
 import { type Edge, growRect } from "./geometry";
@@ -75,6 +77,11 @@ export function WindowFrame({
 	const win = useStoreSelector(store, (s) => s.windows[id]);
 	const focused = useStoreSelector(store, (s) => s.focused === id);
 	const z = useStoreSelector(store, (s) => s.order.indexOf(id) + 1);
+	// How many desktops the window is from the shown one: 0 is on screen.
+	const away = useStoreSelector(store, (s) => {
+		const own = s.windows[id];
+		return own ? deskOffset(s, own) : 0;
+	});
 	const pageVisible = usePageVisible();
 	const titleId = useId();
 
@@ -95,7 +102,8 @@ export function WindowFrame({
 	const [keyMode, setKeyMode] = useState<KeyMode>(null);
 
 	const minimized = win?.state === "minimized";
-	const visible = !minimized && pageVisible;
+	// A window on another desktop stays mounted and pauses what a minimized one pauses.
+	const visible = !minimized && away === 0 && pageVisible;
 
 	// The window's overlay layer (M1b): dialogs, menus and tooltips of the page render into it and are modal to
 	// this window only. `ready` gates the content, `dialogOpen` makes the body inert.
@@ -203,6 +211,8 @@ export function WindowFrame({
 	useEffect(() => {
 		const frame = frameRef.current;
 		if (!focused || !frame || frame.contains(document.activeElement)) return;
+		// Switched by the desktop numbers in the Dock: the keyboard stays there.
+		if (document.activeElement?.closest("[data-desk-switch]")) return;
 		const last = lastFocus.current;
 		let target: HTMLElement | null | undefined =
 			last?.isConnected && frame.contains(last) ? last : null;
@@ -219,8 +229,18 @@ export function WindowFrame({
 	}, [focused]);
 
 	const raise = () => {
-		if (store.getState().focused !== id) store.dispatch({ type: "focus", id });
+		const state = store.getState();
+		// A window out of sight never pulls the view to its desktop by itself.
+		if (state.windows[id]?.desk !== state.desk) return;
+		if (state.focused !== id) store.dispatch({ type: "focus", id });
 	};
+
+	// Move and Resize, and the window menu, end when the window leaves the screen: no key may act on it from elsewhere.
+	useEffect(() => {
+		if (away === 0) return;
+		setKeyMode(null);
+		setMenuOpen(false);
+	}, [away]);
 
 	const startKeyMode = (mode: Exclude<KeyMode, null>) => {
 		focusBodyAfterMenu.current = true;
@@ -324,18 +344,23 @@ export function WindowFrame({
 							maximized && "is-max",
 							win.state === "tiled" && "is-tiled",
 							win.chromeless && "is-chromeless",
+							away !== 0 && "is-away",
 						)}
 						data-wm-id={id}
 						data-app={win.app}
 						data-state={win.state}
 						aria-labelledby={titleId}
 						hidden={minimized}
+						// Not reachable by keyboard or screen reader while another desktop is shown.
+						inert={away !== 0}
 						style={{
 							left: bounds.x,
 							top: bounds.y,
 							width: bounds.w,
 							height: bounds.h,
 							zIndex: z,
+							// Only a window that is away is translated: a translated frame would hold the fixed dialogs of its page.
+							translate: away ? `calc(${away} * (100vw + 24px)) 0` : undefined,
 						}}
 						onPointerDownCapture={raise}
 						onFocusCapture={(event) => {
@@ -499,6 +524,8 @@ export function WindowFrame({
 											kbd: chordLabel("M"),
 											onSelect: () => store.dispatch({ type: "minimize", id }),
 										},
+										{ divider: true },
+										...(menuOpen ? moveItems(controller, [id]) : []),
 										{ divider: true },
 										{
 											label: "Close",

@@ -809,17 +809,17 @@ button.mb-b:focus-visible {
 }
 .wm-dock-bottom[data-autohide="true"]:not(:hover):not(:focus-within):not(
 	[data-menu]
-) {
+):not([data-drag]) {
 	translate: 0 calc(100% + 4px);
 }
 .wm-dock-left[data-autohide="true"]:not(:hover):not(:focus-within):not(
 	[data-menu]
-) {
+):not([data-drag]) {
 	translate: calc(-100% - 4px) 0;
 }
 .wm-dock-right[data-autohide="true"]:not(:hover):not(:focus-within):not(
 	[data-menu]
-) {
+):not([data-drag]) {
 	translate: calc(100% + 4px) 0;
 }
 .dk-slot {
@@ -835,6 +835,9 @@ button.mb-b:focus-visible {
 }
 .dk {
 	position: relative;
+	/* An icon can be dragged onto a desktop: a finger must not scroll instead. */
+	touch-action: none;
+	-webkit-user-drag: none;
 	width: var(--dk, 52px);
 	height: var(--dk, 52px);
 	display: flex;
@@ -1045,6 +1048,263 @@ button.mb-b:focus-visible {
 .wm-spot .pal-item .tile.dk-t .i {
 	width: 14px;
 	height: 14px;
+}
+
+/* ---- several desktops ---- */
+/* A window of another desktop stays mounted (terminals, uploads and players go on) and is neither seen, clicked nor read
+   out. `opacity` as well as `visibility`: a descendant can make itself visible again, not opaque. */
+.wm-win {
+	transition:
+		translate 0.26s var(--ease),
+		visibility 0s;
+}
+.wm-win.is-away {
+	visibility: hidden;
+	opacity: 0;
+	pointer-events: none;
+	transition:
+		translate 0.26s var(--ease),
+		visibility 0s linear 0.26s,
+		opacity 0s linear 0.26s;
+}
+.dk-desks {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+	align-self: center;
+}
+.wm-dock-left .dk-desks,
+.wm-dock-right .dk-desks {
+	flex-direction: column;
+}
+.dk-desk {
+	position: relative;
+	flex: none;
+	width: 46px;
+	height: 34px;
+	padding: 0;
+	border-radius: 7px;
+	border: 1px solid var(--wm-glass-line);
+	background: color-mix(in srgb, var(--bg) 60%, transparent);
+	overflow: hidden;
+}
+.dk-desk[aria-current="true"] {
+	border: 2px solid var(--accent);
+}
+.dk-desk.is-drop {
+	background: var(--accent-soft);
+	border-color: var(--accent);
+}
+.dk-desk i {
+	position: absolute;
+	background: color-mix(in srgb, var(--fg) 32%, transparent);
+	border-radius: 2px;
+}
+.dk-desk span {
+	position: absolute;
+	inset: 0;
+	display: grid;
+	place-items: center;
+	font-size: 12px;
+	font-weight: 700;
+	text-shadow: 0 0 4px var(--bg);
+}
+.dk-plus {
+	flex: none;
+	width: 30px;
+	height: 34px;
+	padding: 0;
+	border: 0;
+	background: none;
+	border-radius: 7px;
+	display: grid;
+	place-items: center;
+}
+.dk-plus:hover {
+	background: var(--hover);
+}
+.dk-desk:focus-visible,
+.dk-plus:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 2px;
+}
+.dk-where {
+	position: absolute;
+	bottom: -10px;
+	min-width: 14px;
+	height: 12px;
+	padding: 0 3px;
+	border-radius: 4px;
+	border: 1px solid var(--fg-3);
+	font-size: 9px;
+	line-height: 10px;
+	font-weight: 700;
+	color: var(--fg);
+	text-align: center;
+}
+.wm-ghost {
+	position: fixed;
+	z-index: 500;
+	width: 150px;
+	padding: 8px;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 4px;
+	border: 1px solid var(--accent);
+	border-radius: 8px;
+	background: var(--surface);
+	font-size: 12px;
+	pointer-events: none;
+	box-shadow: var(--shadow-pop);
+}
+.wm-desktop .wm-ghost .dk-t,
+.wm-desktop .wm-ov-mini .dk-t {
+	width: 30px;
+	flex: none;
+}
+.wm-ov {
+	position: absolute;
+	top: var(--wm-bar-h);
+	left: 0;
+	right: 0;
+	bottom: 0;
+	z-index: 90;
+	overflow: auto;
+	padding: 24px;
+	background: color-mix(in srgb, var(--bg) 84%, transparent);
+	-webkit-backdrop-filter: blur(18px);
+	backdrop-filter: blur(18px);
+}
+.wm-ov-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 12px;
+	margin-bottom: 16px;
+}
+.wm-ov-head h2 {
+	font-size: 17px;
+}
+.wm-ov-head p {
+	color: var(--fg-3);
+	font-size: 12.5px;
+}
+.wm-ov-head .wm-ov-done {
+	margin-left: auto;
+}
+.wm-ov-grid {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr));
+	gap: 16px;
+}
+.wm-ov-card {
+	border: 1px solid var(--line-2);
+	border-radius: 12px;
+	background: var(--surface);
+	padding: 8px;
+}
+.wm-ov-card.is-cur {
+	border: 2px solid var(--accent);
+	padding: 7px;
+}
+.wm-ov-card.is-drop {
+	background: var(--accent-soft);
+	border-color: var(--accent);
+}
+.wm-ov-bar {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	margin-bottom: 6px;
+}
+.wm-ov-go {
+	font-weight: 600;
+	padding: 4px 6px;
+	border-radius: 6px;
+}
+.wm-ov-go:hover {
+	background: var(--hover);
+}
+.wm-ov-x {
+	width: 26px;
+	height: 26px;
+	border-radius: 6px;
+	display: grid;
+	place-items: center;
+	color: var(--fg-3);
+}
+.wm-ov-x:hover {
+	background: var(--hover);
+	color: var(--fg);
+}
+.wm-ov-canvas {
+	position: relative;
+	border-radius: 8px;
+	overflow: hidden;
+	background: linear-gradient(160deg, var(--surface-2), var(--bg));
+}
+.wm-ov-mini {
+	position: absolute;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 3px;
+	padding: 0;
+	border: 1px solid var(--line-2);
+	border-radius: 6px;
+	background: var(--raised);
+	overflow: hidden;
+	font-size: 11.5px;
+	line-height: 1.2;
+	text-align: center;
+	touch-action: none;
+	cursor: grab;
+}
+.wm-desktop .wm-ov-mini .dk-t {
+	width: 24px;
+}
+.wm-ov-mini:hover {
+	border-color: var(--fg-3);
+}
+.wm-ov-mini:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
+	z-index: 99 !important;
+}
+.wm-ov-mini.is-min {
+	opacity: 0.55;
+	border-style: dashed;
+}
+.wm-ov-empty {
+	position: absolute;
+	inset: 0;
+	display: grid;
+	place-items: center;
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.wm-ov-add {
+	min-height: 160px;
+	border: 1px dashed var(--line-2);
+	border-radius: 12px;
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	justify-content: center;
+	gap: 6px;
+	color: var(--fg-2);
+	text-align: center;
+}
+.wm-ov-add:disabled {
+	opacity: 0.5;
+	cursor: default;
+}
+.wm-ov-add.is-drop,
+.wm-ov-add:hover:not(:disabled) {
+	border-color: var(--accent);
+	color: var(--fg);
 }
 
 /* Animations "off" stops all motion; "reduced" keeps the Dock's but not the windows'. */

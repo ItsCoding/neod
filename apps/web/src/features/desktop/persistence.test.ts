@@ -423,6 +423,7 @@ describe("schema rejection", () => {
 					"app",
 					"before",
 					"bounds",
+					"desk",
 					"href",
 					"key",
 					"restore",

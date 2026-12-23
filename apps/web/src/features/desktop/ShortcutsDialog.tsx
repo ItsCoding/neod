@@ -35,6 +35,10 @@ export function desktopShortcuts(
 		["Left half", chord("←")],
 		["Right half", chord("→")],
 		["Layouts for the front window", chord("S")],
+		["Previous desktop", [alt, "←"]],
+		["Next desktop", [alt, "→"]],
+		["All desktops", [alt, "↑"]],
+		["Close all desktops view", [alt, "↓"]],
 		["Next window", [alt, "`"]],
 		["Previous window", chord("`")],
 		["Focus Dock item 1 to 9", chord("1…9")],
@@ -60,7 +64,7 @@ export function ShortcutsDialog({
 			open={open}
 			onOpenChange={onOpenChange}
 			title="Keyboard shortcuts"
-			subtitle="All other keys go to the focused window, so a terminal or console receives them unchanged. Keys typed into an embedded app never reach the desktop; click the menu bar or the Dock to get them back."
+			subtitle={`All other keys go to the focused window, so a terminal or console receives them unchanged. In a text field or a terminal, ${modifiers().alt} with the arrows jumps by word there. Keys typed into an embedded app never reach the desktop; click the menu bar or the Dock to get them back.`}
 			icon="keyboard"
 			size="sm"
 			footer={

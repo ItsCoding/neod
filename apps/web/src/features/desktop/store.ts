@@ -10,7 +10,7 @@ import {
 	type OpenInput,
 	reduce,
 } from "./reducer";
-import type { DesktopState, Rect, Win, WinId } from "./types";
+import type { DeskId, DesktopState, Rect, Win, WinId } from "./types";
 import {
 	DEFAULT_WINDOW_OPTIONS,
 	saveWindowOptions,
@@ -82,6 +82,9 @@ export type DragUi = {
 	snap: Rect | null;
 	/** The bar of layouts while a window is moved: open or a closed pill, and the place under the pointer. */
 	bar?: { open: boolean; hit: SnapTarget | null } | null;
+	/** A window or a Dock icon is carried: the Dock shows itself, and `over` is the desktop number under the pointer. */
+	moving?: boolean;
+	over?: DeskId | null;
 };
 
 /** The layout picker of one window; `focus` moves the keyboard into it (opened by key or menu, not by pointing). */
@@ -106,6 +109,12 @@ export type DesktopController = {
 	picker: Signal<PickerUi | null>;
 	/** The running offer of other windows, or null. */
 	assist: Signal<Assist | null>;
+	/** The overview of all desktops is open. */
+	overview: Signal<boolean>;
+	/** A short message of the desktop (a window moved, a desktop closed), shown by the shell. */
+	notify(text: string, action?: { label: string; onClick: () => void }): void;
+	/** Who shows them; the shell sets it. */
+	onNotify?: DesktopController["notify"];
 	/** The window switches kept in this browser. */
 	options: Signal<WindowOptions>;
 	setOptions(next: WindowOptions): void;
@@ -154,6 +163,10 @@ export function createController(options: {
 		drag: createSignal<DragUi>({ dragging: false, snap: null }),
 		picker: createSignal<PickerUi | null>(null),
 		assist: createSignal<Assist | null>(null),
+		overview: createSignal(false),
+		notify(text, action) {
+			controller.onNotify?.(text, action);
+		},
 		options: createSignal(options.windowOptions ?? DEFAULT_WINDOW_OPTIONS),
 		setOptions(next) {
 			controller.options.set(next);
@@ -271,7 +284,7 @@ export function useSignal<T>(signal: Signal<T>): T {
 }
 
 const chromeSignature = (win: Win) =>
-	`${win.id}|${win.app}|${win.title}|${win.href ?? ""}|${win.state}|${win.badge ?? ""}|${win.chromeless}`;
+	`${win.id}|${win.desk}|${win.app}|${win.title}|${win.href ?? ""}|${win.state}|${win.badge ?? ""}|${win.chromeless}`;
 
 /**
  * The state as the Dock and the menu bar see it. It changes when windows open, close, minimize, retitle, change page (a
@@ -286,6 +299,8 @@ export function useChromeState(
 		(s) => s,
 		(a, b) =>
 			a.focused === b.focused &&
+			a.desk === b.desk &&
+			sameList(a.desks, b.desks) &&
 			sameList(a.order, b.order) &&
 			sameList(
 				Object.values(a.windows).map(chromeSignature),

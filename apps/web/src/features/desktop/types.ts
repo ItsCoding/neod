@@ -7,6 +7,8 @@ export type WinId = string;
 export type TileZone = "left" | "right" | "tl" | "tr" | "bl" | "br";
 /** A snapped window's place: parts (0 to 1) of the free desktop, so it survives a resize and a moved border. */
 export type Place = { x: number; y: number; w: number; h: number };
+/** One of the desktops (spec B); see `desk-model.ts`. */
+export type DeskId = number;
 export type WinState = "normal" | "minimized" | "maximized" | "tiled";
 /** The state a minimized window returns to. */
 export type RestoreState = "normal" | "maximized" | "tiled";
@@ -39,16 +41,25 @@ export type Win = {
 	sidebar: boolean | null;
 	/** Dock badge (attention count); not persisted. */
 	badge: number | null;
+	/** The desktop the window is on. */
+	desk: DeskId;
 };
 
 export type DesktopState = {
 	v: 1;
 	windows: Record<WinId, Win>;
-	/** Z-order, bottom to top. */
+	/** Z-order, bottom to top, over all desktops. */
 	order: WinId[];
+	/** Always a window of the shown desktop, or none. */
 	focused: WinId | null;
 	/** The window layer: windows live inside it and maximize to it. */
 	area: Rect;
 	/** Counter for window ids. */
 	seq: number;
+	/** The desktops from left to right, at least one. */
+	desks: DeskId[];
+	/** The shown one. */
+	desk: DeskId;
+	/** Counter for desktop ids. */
+	deskSeq: number;
 };

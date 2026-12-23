@@ -10,7 +10,7 @@ import { writeRect } from "./write-rect";
 const snappedOf = (state: DesktopState): Snapped[] =>
 	state.order.flatMap((id) => {
 		const win = state.windows[id];
-		return win?.state === "tiled" && win.tile
+		return win?.state === "tiled" && win.tile && win.desk === state.desk
 			? [{ id, place: win.tile, min: win.min }]
 			: [];
 	});
