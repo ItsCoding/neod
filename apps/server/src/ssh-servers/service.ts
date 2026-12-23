@@ -61,6 +61,8 @@ export interface ServerSessions {
 	closeTarget(target: string): void;
 	/** Ends the sessions neod keeps itself for the server (no tmux there); those in tmux stay. */
 	endKept(target: string): void;
+	/** The owner repaired the server: one that did not answer is asked again at the next round, not after its wait. */
+	askAgain(target: string): void;
 }
 
 export interface SshServerServiceDeps {
@@ -468,6 +470,7 @@ export class SshServerService {
 			});
 		});
 		this.#audit(who, "ssh-server.trust-host-key", hostKey.fingerprint, saved);
+		this.#o.sessions()?.askAgain(saved.id);
 		return this.#view(saved);
 	}
 
@@ -589,6 +592,7 @@ export class SshServerService {
 				});
 			});
 			this.#keyAudit(who, saved, key.fingerprint);
+			this.#o.sessions()?.askAgain(saved.id);
 			return this.#view(saved);
 		});
 	}
@@ -671,6 +675,7 @@ export class SshServerService {
 				return store.require(row.id);
 			});
 			this.#audit(who, "ssh-server.password-removed", saved.name, saved);
+			this.#o.sessions()?.askAgain(saved.id);
 			return this.#view(saved);
 		});
 	}
@@ -708,8 +713,7 @@ export class SshServerService {
 			keys.publicOf(saved).fingerprint,
 			saved,
 		);
-		// what waited because no key was there is asked again
-		this.#o.sessions()?.closeTarget(saved.id);
+		this.#o.sessions()?.askAgain(saved.id);
 		return this.#view(saved);
 	}
 
@@ -765,6 +769,7 @@ export class SshServerService {
 					? { keyInstalledAt: this.#o.clock() }
 					: {}),
 			});
+		this.#o.sessions()?.askAgain(id);
 		return {
 			ok: true,
 			stage: "done",
@@ -805,6 +810,7 @@ export class SshServerService {
 			return store.require(row.id);
 		});
 		this.#audit(who, "ssh-server.password-set", saved.name, saved);
+		this.#o.sessions()?.askAgain(saved.id);
 		return this.#view(saved);
 	}
 
@@ -827,6 +833,7 @@ export class SshServerService {
 	retryPassword(id: string, who: ServerActor): SshServerView {
 		const row = this.#passwordServer(id);
 		this.#o.passwords.retry(id);
+		this.#o.sessions()?.askAgain(id);
 		this.#audit(who, "ssh-server.password-retry", row.name, row);
 		return this.get(id);
 	}

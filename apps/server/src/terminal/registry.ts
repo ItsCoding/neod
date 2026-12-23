@@ -346,6 +346,11 @@ export class TerminalRegistry {
 		for (const row of rows) this.detach(row.sessionId, row.deviceId);
 	}
 
+	/** A target that did not answer is asked at the next round, not after its wait. */
+	askAgain(target: string): void {
+		this.#serverWait.delete(target);
+	}
+
 	/** Drops the running sessions of a target from the list without touching the target (its enrolment was removed). */
 	endTarget(target: string): void {
 		this.endKept(target);

@@ -264,6 +264,7 @@ export function servers() {
 				),
 			closeTarget: (target) => events.push(`close ${target}`),
 			endKept: (target) => events.push(`kept ${target}`),
+			askAgain: (target) => events.push(`again ${target}`),
 		}),
 		db,
 		clock: now,

@@ -511,6 +511,14 @@ describe("the session list", () => {
 		const before = t.started.length;
 		await t.registry.reconcile();
 		expect(t.started.length).toBe(before + 1);
+		// waiting again; a Test that signs in says the server is there, and the registry is told (`sessions` here only records)
+		await t.registry.reconcile();
+		expect(t.started.length).toBe(before + 1);
+		await expect(t.service.test(web.id)).resolves.toMatchObject({ ok: true });
+		expect(t.events).toContain(`again ${web.id}`);
+		t.registry.askAgain(web.id);
+		await t.registry.reconcile();
+		expect(t.started.length).toBe(before + 2);
 	});
 
 	test("sessions kept in neod are listed without ssh", async () => {
