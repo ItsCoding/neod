@@ -75,8 +75,8 @@ export interface MockActivityOptions {
 	docker: Pick<DockerDriver, "containers">;
 	vm: Pick<VmDriver, "list">;
 	clock?: () => number;
-	/** The script behind the NFS tables, the same one the mock helper answers from; without it there is no share. */
-	processes?: Pick<ProcessScenario, "tables">;
+	/** The script behind the NFS tables and the sockets, the same one the mock helper answers from; without it there is neither. */
+	processes?: Pick<ProcessScenario, "tables" | "tcp">;
 }
 
 export function createMockActivity(
@@ -84,6 +84,9 @@ export function createMockActivity(
 ): ActivityDriver {
 	const clock = options.clock ?? Date.now;
 	return {
+		async tcpSockets(nas) {
+			return options.processes?.tcp(nas) ?? { sockets: [], truncated: false };
+		},
 		async nfsTables() {
 			return options.processes?.tables() ?? { mountstats: "", mountinfo: "" };
 		},

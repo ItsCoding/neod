@@ -5,6 +5,7 @@ import type {
 	ProcSampleResult,
 	ProcSocketsResult,
 } from "@neo/shared";
+import type { TcpSockets } from "../ports.js";
 import { fakeId } from "./docker-seed.js";
 
 // The one scripted scene of the process overview on the mock host, with the people of its approved mock: the same processes
@@ -332,7 +333,7 @@ function nfsTables(seconds: number): {
 		const read = total(traffic.read ?? 0, seconds);
 		const point = `/mnt/neo/${name}`;
 		mountinfo.push(
-			`${60 + i} 25 ${share.device} / ${point} rw,relatime - nfs4 ${share.source} rw,vers=4.2`,
+			`${60 + i} 25 ${share.device} / ${point} rw,relatime - nfs4 ${share.source} rw,vers=4.2,addr=${NAS_ADDRESS}`,
 		);
 		const ops = {
 			GETATTR: 10 + total(traffic.check ?? 0, seconds),
@@ -369,8 +370,39 @@ function total(rate: Rate, seconds: number): number {
 	return Math.round(Math.floor(seconds / CYCLE_S) * cycle + part);
 }
 
+/** `ss` on the scene: the programs' sockets, and the kernel's connection to the NAS that carries what the shares read. */
+function tcpSockets(seconds: number, nas: readonly string[]): TcpSockets {
+	const socket = (inode: number, rx: Rate, tx: Rate, toNas = false) => ({
+		inode,
+		received: total(rx, seconds),
+		sent: total(tx, seconds),
+		nas: toNas,
+	});
+	const read = Object.values(SHARE_TRAFFIC).reduce(
+		(sum, t) => sum + total(t.read ?? 0, seconds),
+		0,
+	);
+	return {
+		sockets: [
+			...SOCKETS.map((s) => socket(s.inode, s.rx, s.tx)),
+			{
+				...socket(
+					51_300,
+					0,
+					[180 * KIB, 60 * KIB, KIB, KIB],
+					nas.includes(NAS_ADDRESS),
+				),
+				received: read,
+			},
+		],
+		truncated: false,
+	};
+}
+
 export interface ProcessScenario {
 	phase(): ScenarioPhase;
+	/** `ss`; `nas`: the addresses of the NFS mounts. */
+	tcp(nas: readonly string[]): TcpSockets;
 	/** `proc.sample`. */
 	sample(describe: number[]): ProcSampleResult;
 	/** `proc.sockets`: the kernel's NFS connection is nobody's. */
@@ -398,6 +430,7 @@ export function createProcessScenario(now: () => number): ProcessScenario {
 	return {
 		phase: phaseNow,
 		tables: () => nfsTables(seconds()),
+		tcp: (nas) => tcpSockets(seconds(), nas),
 		sockets: (inodes) => ({
 			found: SOCKETS.filter((s) => inodes.includes(s.inode)).map((s) => ({
 				inode: s.inode,

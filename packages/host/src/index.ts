@@ -273,6 +273,8 @@ export type {
 	SpawnRemoteOptions,
 	SpawnStream,
 	TailscaleDriver,
+	TcpSocket,
+	TcpSockets,
 	TerminalDriver,
 	TerminalSpec,
 	TerminalTargetResolver,

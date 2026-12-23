@@ -1,4 +1,8 @@
-import { ProcFilesResult, ProcSampleResult } from "@neo/shared";
+import {
+	ProcFilesResult,
+	ProcSampleResult,
+	ProcSocketsResult,
+} from "@neo/shared";
 import { expect, test } from "vitest";
 import { createProcessScenario } from "./process-scenario.js";
 
@@ -98,4 +102,40 @@ test("the NFS tables of the scene: the three shares are mounted and their counte
 	expect(later.media.read).toBe(requests.media.read);
 	expect(later.media.list).toBeGreaterThan(requests.media.list);
 	expect(later.media.check).toBeGreaterThan(requests.media.check);
+});
+
+test("the sockets of the scene: host programs have some, the NFS connection is nobody's", () => {
+	let now = 1_700_000_000_000;
+	const scene = createProcessScenario(() => now);
+	const nas = ["192.168.1.10"];
+	const first = scene.tcp(nas);
+	const inodes = first.sockets.map((s) => s.inode);
+	const owned = ProcSocketsResult.parse(scene.sockets(inodes)).found;
+	const kernel = first.sockets.filter((s) => s.nas);
+	expect(kernel).toHaveLength(1);
+	expect(owned.map((o) => o.inode).sort()).toEqual(
+		inodes.filter((i) => i !== kernel[0]?.inode).sort(),
+	);
+	const running = scene.sample([]).processes;
+	for (const o of owned)
+		expect(running).toContainEqual(
+			expect.objectContaining({ pid: o.pid, startTime: o.startTime }),
+		);
+	// asked about one, it says nothing of the others
+	expect(scene.sockets([inodes[0] ?? 0]).found).toHaveLength(1);
+	// another NAS: nothing of the scene is its connection
+	expect(scene.tcp(["192.168.1.11"]).sockets.filter((s) => s.nas)).toEqual([]);
+
+	// busy: the NFS connection receives what photos is read at
+	now += 5000;
+	const busy = scene.tcp(nas);
+	const received = (look: typeof first) =>
+		look.sockets.find((s) => s.nas)?.received ?? 0;
+	expect(received(busy) - received(first)).toBe(
+		5 * (12 * 1024 * 1024 + 900 * 1024),
+	);
+	for (const [i, s] of busy.sockets.entries()) {
+		expect(s.received).toBeGreaterThanOrEqual(first.sockets[i]?.received ?? 0);
+		expect(s.sent).toBeGreaterThan(first.sockets[i]?.sent ?? 0);
+	}
 });
