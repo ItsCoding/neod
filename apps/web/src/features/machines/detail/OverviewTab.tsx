@@ -163,7 +163,7 @@ export function OverviewTab({ m }: { m: MachineDetail }) {
 				<Card title="Console" className="mch-prevcard">
 					<ScreenThumb m={m} />
 				</Card>
-				<MachineColourCard m={m} />
+				<MachineColourCard key={m.id} m={m} />
 				<TerminalAccessCard m={m} />
 				<Card title="Details" className="mch-facts">
 					<Kv items={items} />

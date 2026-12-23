@@ -104,8 +104,8 @@ function ColourSheet({
 }
 
 /**
- * A machine's colour on its Overview: "Like its box", or an own one. With room it is picked right here and applies at once; on a
- * phone it is changed in a sheet.
+ * A machine's colour on its Overview: "Like its box", or an own one. With room it is picked right here and applies at once (with
+ * the arrow keys: on Enter or when the swatches are left); on a phone it is changed in a sheet.
  */
 export function MachineColourCard({ m }: { m: MachineDetail }) {
 	const boxes = useMachineBoxes();
@@ -122,10 +122,18 @@ export function MachineColourCard({ m }: { m: MachineDetail }) {
 			) : (
 				<ColourField
 					value={picked === undefined ? (m.color ?? null) : picked}
-					onChange={(color) => {
-						setPicked(color);
-						// called for the last pick only, so an earlier answer does not take a later pick back
-						set.mutate(color, { onSettled: () => setPicked(undefined) });
+					onChange={setPicked}
+					onCommit={(color) => {
+						// walked back to what the machine has: nothing to save, unless a save is under way
+						if (color === (m.color ?? null) && !set.isPending) {
+							setPicked(undefined);
+							return;
+						}
+						// called for the last save only, and leaves a pick that was walked to since
+						set.mutate(color, {
+							onSettled: () =>
+								setPicked((now) => (now === color ? undefined : now)),
+						});
 					}}
 					sample={m.name}
 					like={like}

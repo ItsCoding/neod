@@ -10,6 +10,7 @@ import clsx from "clsx";
 import {
 	type CSSProperties,
 	type KeyboardEvent,
+	useCallback,
 	useEffect,
 	useId,
 	useRef,
@@ -61,12 +62,18 @@ function AdjustedNote({ color }: { color: HexColor }) {
 export function ColourField<V extends Color | null>({
 	value,
 	onChange,
+	onCommit,
 	sample,
 	like,
 	none,
 }: {
 	value: V;
 	onChange: (colour: Color | V) => void;
+	/**
+	 * For a field that saves at once: told when a choice is made. That is right away for a click or a tap; a colour that the
+	 * arrow keys walked to counts on Enter, Space or when the swatches are left.
+	 */
+	onCommit?: (colour: Color | V) => void;
 	/** The name the preview of an own colour is shown with. */
 	sample: string;
 	/** A machine: what "Like its box" stands for. No `color` while the boxes cannot be read. */
@@ -100,13 +107,34 @@ export function ColourField<V extends Color | null>({
 		setFocus(undefined);
 	}, [focus]);
 
+	/** An arrow key is what moves the selection now, so the pick is not a choice yet. */
+	const arrows = useRef(false);
+	/** What the arrow keys walked to and `onCommit` was not told of. */
+	const walked = useRef<{ colour: Color | V }>(undefined);
+	const committer = useRef(onCommit);
+	committer.current = onCommit;
+	const commit = useCallback(() => {
+		const last = walked.current;
+		walked.current = undefined;
+		if (last) committer.current?.(last.colour);
+	}, []);
+	// a field that goes away (another page, by a shortcut) is left too
+	useEffect(() => commit, [commit]);
+	const choose = (colour: Color | V) => {
+		onChange(colour);
+		walked.current = arrows.current ? { colour } : undefined;
+		if (!arrows.current) onCommit?.(colour);
+	};
+	const isSwatch = (element: EventTarget | null) =>
+		element instanceof HTMLInputElement && element.name === group;
+
 	const add = useMutation({
 		mutationFn: (color: HexColor) =>
 			trpcClient.look.custom.add.mutate({ color }),
 		onSuccess: (list, color) => {
 			queryClient.setQueryData(customColoursKey, list);
 			setTyped(undefined);
-			onChange(color);
+			choose(color);
 			setFocus(color);
 		},
 	});
@@ -151,7 +179,7 @@ export function ColourField<V extends Color | null>({
 				value={color}
 				aria-label={colourName(color)}
 				checked={color === value}
-				onChange={() => onChange(color)}
+				onChange={() => choose(color)}
 			/>
 			<i />
 			<Icon name="check" size="xs" />
@@ -159,7 +187,22 @@ export function ColourField<V extends Color | null>({
 	);
 
 	return (
-		<fieldset className="cf" ref={root}>
+		<fieldset
+			className="cf"
+			ref={root}
+			onKeyDown={(event) => {
+				const swatched = isSwatch(event.target);
+				arrows.current = swatched && event.key.startsWith("Arrow");
+				if (swatched && (event.key === "Enter" || event.key === " ")) commit();
+			}}
+			onPointerDown={() => {
+				arrows.current = false;
+			}}
+			onBlur={(event) => {
+				// from one swatch to the next is still walking
+				if (isSwatch(event.target) && !isSwatch(event.relatedTarget)) commit();
+			}}
+		>
 			<legend className="label">Colour</legend>
 			{like ? (
 				<>
@@ -168,7 +211,7 @@ export function ColourField<V extends Color | null>({
 							type="radio"
 							name={group}
 							checked={value === null}
-							onChange={() => onChange(null as V)}
+							onChange={() => choose(null as V)}
 						/>
 						{like.color ? (
 							<span className="bx-dot" {...colourMark(like.color)} />
@@ -188,7 +231,7 @@ export function ColourField<V extends Color | null>({
 							type="radio"
 							name={group}
 							checked={value === null}
-							onChange={() => onChange(null as V)}
+							onChange={() => choose(null as V)}
 						/>
 						<span>No colour</span>
 					</label>
