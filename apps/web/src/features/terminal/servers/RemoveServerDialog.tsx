@@ -96,8 +96,9 @@ export function RemoveServerDialog({
 			) : (
 				<div className="srv-remove">
 					<p>
-						neod closes its sessions there and forgets the server, its key or
-						saved password and its host key.
+						neod forgets the server, its key or saved password and its host key.
+						Sessions neod keeps itself end. Sessions kept in tmux on{" "}
+						{server.name} keep running there; neod no longer lists them.
 					</p>
 					{server.signIn.kind === "key" ? (
 						<Checkbox

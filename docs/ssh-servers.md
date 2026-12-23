@@ -82,7 +82,9 @@ Five wrong passwords from one address within ten minutes are refused for a while
   closed browser, and ends when the connection drops or neod restarts.
 
 Removing a server, or changing its address, port, user or jump host, ends the sessions that neod holds: their ssh stops and they
-show as ended. Sessions in tmux stay on the server.
+show as ended. Sessions in tmux keep running on the server. neod lists them only while it finds them with the server's settings,
+and not at all once the server is removed or set to "keep sessions in neod". The details and the question before a removal say
+so before you save.
 
 While a server has sessions kept in tmux, neod reads their list. A server that does not answer keeps its sessions and is asked
 again after 30 seconds, then less often, down to once in ten minutes. What a server answers is limited: neod takes only the

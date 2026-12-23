@@ -311,6 +311,21 @@ describe("the list", () => {
 		expect(screen.queryByRole("button", { name: "Remove server" })).toBeNull();
 	});
 
+	it("says what a removal ends and what runs on", async () => {
+		mocks.list.mockResolvedValue([server({ sessions: 2 })]);
+		renderPage();
+		await screen.findByText("web-02");
+		await click("More actions for web-02");
+		await userEvent.click(
+			await screen.findByRole("menuitem", { name: "Remove" }),
+		);
+		expect(
+			screen.getByText(
+				"neod forgets the server, its key or saved password and its host key. Sessions neod keeps itself end. Sessions kept in tmux on web-02 keep running there; neod no longer lists them.",
+			),
+		).toBeTruthy();
+	});
+
 	it("removes a server, taking neod's key off it when asked", async () => {
 		mocks.list.mockResolvedValue([server()]);
 		mocks.remove.mockResolvedValue({ keyRemoved: true, message: null });
@@ -738,5 +753,53 @@ describe("a server's details", () => {
 			id: view.id,
 			address: "192.168.1.60",
 		});
+	});
+
+	const ENDS =
+		"Saving ends the sessions neod keeps itself on web-02. Sessions in tmux keep running on the server; neod stops listing any it does not find with the new settings.";
+
+	it.each([
+		["Address", "192.168.1.60"],
+		["Port", "2200"],
+		["User", "admin"],
+		["Jump host", "bastion"],
+	])(
+		"says what saving another %s does to the running sessions",
+		async (label, value) => {
+			await open(server({ sessions: 2 }), bastion({ usedAsJumpBy: [] }));
+			expect(screen.queryByText(/Saving ends/)).toBeNull();
+			if (label === "Jump host")
+				await userEvent.selectOptions(screen.getByLabelText(label), value);
+			else {
+				await userEvent.clear(field(label));
+				await type(label, value);
+			}
+			expect(screen.getByText(new RegExp(ENDS))).toBeTruthy();
+		},
+	);
+
+	it("says that tmux sessions drop out of the list when neod is to keep sessions itself", async () => {
+		await open(server({ sessions: 2 }));
+		await userEvent.selectOptions(screen.getByLabelText("Sessions"), "neod");
+		expect(
+			screen.getByText(
+				"Sessions in tmux on web-02 keep running there, but neod no longer lists them. Sessions neod keeps itself go on.",
+			),
+		).toBeTruthy();
+		await userEvent.clear(field("Address"));
+		await type("Address", "192.168.1.60");
+		expect(
+			screen.getByText(
+				/Saving ends the sessions neod keeps itself on web-02\. Sessions in tmux keep running on the server, but neod no longer lists them\./,
+			),
+		).toBeTruthy();
+	});
+
+	it("says nothing of sessions while the server has none", async () => {
+		await open(server({ sessions: 0 }));
+		await userEvent.clear(field("Address"));
+		await type("Address", "192.168.1.60");
+		await userEvent.selectOptions(screen.getByLabelText("Sessions"), "neod");
+		expect(screen.queryByText(/keep running/)).toBeNull();
 	});
 });

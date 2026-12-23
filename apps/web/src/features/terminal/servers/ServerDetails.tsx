@@ -52,6 +52,23 @@ function clearedBy(server: SshServerView, fields: Fields): string | null {
 	return null;
 }
 
+/** What saving these changes does to the server's running sessions; null when it leaves them alone. */
+function endedBy(server: SshServerView, fields: Fields): string | null {
+	if (server.sessions === 0) return null;
+	// another way there: neod's own shells end, and tmux is looked for where the settings now point
+	const reconnects =
+		fields.address.trim() !== server.address ||
+		Number(fields.port) !== server.port ||
+		fields.user.trim() !== server.user ||
+		fields.jumpId !== (server.jumpId ?? "");
+	const unlisted = server.keep !== "neod" && fields.keep === "neod";
+	if (reconnects)
+		return `Saving ends the sessions neod keeps itself on ${server.name}. Sessions in tmux keep running on the server${unlisted ? ", but neod no longer lists them" : "; neod stops listing any it does not find with the new settings"}.`;
+	return unlisted
+		? `Sessions in tmux on ${server.name} keep running there, but neod no longer lists them. Sessions neod keeps itself go on.`
+		: null;
+}
+
 /** The details of one saved server: its fields, how it signs in, its host key and how its sessions are kept. */
 export function ServerDetails({
 	server,
@@ -93,7 +110,9 @@ export function ServerDetails({
 	const dirty = (Object.keys(before) as (keyof Fields)[]).some(
 		(key) => before[key] !== fields[key],
 	);
-	const cleared = clearedBy(server, fields);
+	const warning = [clearedBy(server, fields), endedBy(server, fields)]
+		.filter(Boolean)
+		.join(" ");
 
 	const save = async (event: FormEvent) => {
 		event.preventDefault();
@@ -282,7 +301,7 @@ export function ServerDetails({
 						]}
 					/>
 				</Field>
-				{cleared ? <Banner kind="warn">{cleared}</Banner> : null}
+				{warning ? <Banner kind="warn">{warning}</Banner> : null}
 			</form>
 			{removing ? (
 				<RemoveServerDialog
