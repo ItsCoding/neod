@@ -29,12 +29,16 @@ export const isOffline = (
 ): boolean => group.state !== "online" && group.kind !== "server";
 
 /**
- * How the target of a group answers, when that holds for every running session of it. A saved server that lost tmux says it only
- * of the sessions that were in tmux: the shells neod keeps there work, so the rows carry the tag then, not the group.
+ * How the target of a group answers, when that holds for every running session of it. A saved server that lost tmux says "not
+ * responding" only of the sessions that were in tmux: the shells neod keeps there work, or are slow with the server, so the rows
+ * carry their own tags then, not the group.
  */
 export function groupAnswer(group: SessionGroup): TargetAnswer | undefined {
 	const running = group.sessions.filter((s) => s.state === "running");
-	return running.every((s) => s.answering) ? running[0]?.answering : undefined;
+	const first = running[0]?.answering;
+	return first && running.every((s) => s.answering?.state === first.state)
+		? first
+		: undefined;
 }
 
 const stateOf = (target: TerminalTarget): GroupState =>

@@ -289,6 +289,36 @@ describe("saved servers beside a target that does not answer", () => {
 		);
 	});
 
+	it.each([
+		["none", undefined],
+		["slow", { state: "slow", seconds: 9 } as const],
+	])(
+		"puts no tag on a server whose sessions answer differently (the other: %s)",
+		(_how, other) => {
+			const sections = terminalSidebar(
+				input({
+					sessions: [
+						session({
+							id: "aaaaaaaaaa",
+							target: "srv-00000001",
+							lastActivityAt: 2,
+							answering: silent,
+						}),
+						session({
+							id: "cccccccccc",
+							target: "srv-00000001",
+							lastActivityAt: 1,
+							...(other ? { answering: other } : {}),
+						}),
+					],
+					servers: [server()],
+					now: NOW,
+				}),
+			);
+			expect(row(sections)?.sub).toBeUndefined();
+		},
+	);
+
 	it("says nothing of how a server answers when neod knows of its sign-in", () => {
 		const sections = sidebar({
 			refused: { at: NOW, reason: "password", by: "dest" },

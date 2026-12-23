@@ -1516,6 +1516,56 @@ describe("machines of the other box", () => {
 		expect(screen.queryByRole("menuitem", { name: "Forget…" })).toBeNull();
 	});
 
+	// the same server, slow on top: the shell is tagged "slow", the old tmux session "not responding"
+	it.each([
+		["the tmux session", 2, 1],
+		["the shell", 1, 2],
+	])(
+		"leaves each row its own tag when the answers differ (newest: %s)",
+		async (_newest, tmuxAt, shellAt) => {
+			mocks.targets.mockResolvedValue([
+				HOST,
+				{
+					id: "srv-0a1b2c3d",
+					label: "web-02",
+					kind: "server",
+					state: "available",
+				},
+			]);
+			mocks.list.mockResolvedValue([
+				session({
+					id: "oldsess001",
+					name: "old work",
+					target: "srv-0a1b2c3d",
+					controller: null,
+					lastActivityAt: tmuxAt,
+					answering: { state: "silent", retrySeconds: 30 },
+				}),
+				session({
+					id: "plainsess1",
+					name: "plain shell",
+					target: "srv-0a1b2c3d",
+					controller: null,
+					lastActivityAt: shellAt,
+					answering: { state: "slow", seconds: 9 },
+				}),
+			]);
+			renderPage();
+			await screen.findByText("plain shell");
+			const group = within(screen.getByRole("region", { name: "web-02" }));
+			expect(group.getByText("Online")).toBeTruthy();
+			expect(
+				group.queryByText(/is (not responding|responding very slowly)/),
+			).toBeNull();
+			expect(
+				within(rowOf("old work")).getByText("Not responding · retrying"),
+			).toBeTruthy();
+			expect(
+				within(rowOf("plain shell")).getByText("Slow to respond"),
+			).toBeTruthy();
+		},
+	);
+
 	it("New session offers to set up terminal access for a machine that has none", async () => {
 		mocks.features.mockResolvedValue(["terminal", "terminal.vms", "machines"]);
 		mocks.targets.mockResolvedValue([
