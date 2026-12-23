@@ -17,6 +17,7 @@ import {
 	inlineInput,
 	opId,
 	type StackHarness,
+	shownBy,
 	stackHarness,
 	waitFor,
 } from "../../stacks/test-support.js";
@@ -204,6 +205,8 @@ export async function dockerBackupRig(
 				name: name as StackName,
 				opId: opId(),
 				acknowledge,
+				// a tick counts for what was shown with it
+				shown: await shownBy(h.service, name),
 			} as never);
 			await h.jobs.ended(result.jobId);
 			await waitFor(

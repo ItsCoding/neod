@@ -25,6 +25,7 @@ import {
 	inlineInput,
 	opId,
 	type StackHarness,
+	shownBy,
 	stackHarness,
 	waitFor,
 } from "./test-support.js";
@@ -99,7 +100,12 @@ async function make(name: string, text: string): Promise<StackRow> {
 }
 
 async function deploy(name: string, acknowledge: RiskCode[]) {
-	const result = await h.service.deploy({ name, opId: opId(), acknowledge });
+	const result = await h.service.deploy({
+		name,
+		opId: opId(),
+		acknowledge,
+		shown: await shownBy(h.service, name),
+	});
 	await h.jobs.ended(result.jobId);
 	await waitFor(
 		() => !h.service.busyByName().has(h.jobs.get(result.jobId)?.target ?? ""),
