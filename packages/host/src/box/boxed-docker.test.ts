@@ -137,16 +137,11 @@ describe("with a second box", () => {
 	test("a call with a box goes to that box", async () => {
 		const { local, boxed } = setup();
 		const b = remote();
+		const removed: string[] = [];
+		b.driver.removeImage = async (id) => void removed.push(id);
 		boxed.attach(BOX, b.driver, b.link);
-		expect(boxed.on(BOX)).toBe(b.driver);
-		await boxed
-			.on(BOX)
-			.removeImage(
-				(await b.docker.images()).find((i) =>
-					i.repoTags.includes("traefik/whoami:latest"),
-				)?.id as string,
-			)
-			.catch(() => {});
+		await boxed.on(BOX).removeImage("sha256:abc");
+		expect(removed).toEqual(["sha256:abc"]);
 		expect(await local.images()).toHaveLength(23);
 	});
 

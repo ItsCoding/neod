@@ -469,7 +469,8 @@ describe("a shell on a box", () => {
 		expect(s.text()).not.toContain("was lost");
 	});
 
-	test("that is closed ends the process on the box", async () => {
+	// the shell here is a local `sh`. With `docker exec` the client ends; the shell inside the container may stay, as on box 1
+	test("that is closed ends the client the agent started for it", async () => {
 		const s = await shell();
 		s.pty.write("echo pid-$$\r");
 		await vi.waitFor(() => expect(s.text()).toMatch(/pid-\d+/), {
