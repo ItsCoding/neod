@@ -12,6 +12,7 @@ import {
 	auditAgentDomain,
 	type DiskUse,
 	type DomainSpec,
+	firmwareHoldersOf,
 	hardDiskVolumes,
 	holdersIn,
 	holdingsOf,
@@ -436,6 +437,9 @@ export function createVmHandlers(
 				machines: holdersIn(await holdingsOf(driver()), pool, name),
 			};
 		},
+		"vm.firmware.holders": async (who) => ({
+			machines: await firmwareHoldersOf(driver(), who),
+		}),
 		"vm.pool.flush": async ({ pool, waitMs }) => {
 			await driver().flushPool(pool, { waitMs });
 			return null;

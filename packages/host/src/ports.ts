@@ -674,6 +674,12 @@ export interface VmDriver {
 	 */
 	volumeHolders(pool: PoolName, volume: string): Promise<string[]>;
 	/**
+	 * The machines of this box that own the UEFI variables file libvirt names after `name`, or the TPM state of `uuid`: a machine of that
+	 * name or UUID, and one that names those files in any definition libvirt keeps for it (a renamed machine keeps the path of its old
+	 * name). Reads only. UNAVAILABLE when no owner is known and a machine cannot be read.
+	 */
+	firmwareHolders(who: { name: string; uuid: string }): Promise<string[]>;
+	/**
 	 * Makes what was written to the machine storage durable: `sync -f` (syncfs, no root) on a path that this account may read on the file
 	 * system of the pool, never a bare `sync` (that would wait for every mount, a stale NAS mount too). Fails (UNAVAILABLE) when the file
 	 * system reports a write error, when no readable path of it is found, or when it has not confirmed within `waitMs`; the `sync` is

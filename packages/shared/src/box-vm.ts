@@ -337,6 +337,13 @@ export const VM_OPS = {
 		result: z.strictObject({ machines: z.array(DomainName).max(2000) }),
 		timeoutMs: SHORT_ACTION_MS,
 	},
+	// The machines of the box that own the UEFI variables file of a name or the TPM state of a UUID, by every definition the box keeps for
+	// them (a move and a restore ask before they put such files there). Names only; nothing is changed.
+	"vm.firmware.holders": {
+		args: z.strictObject({ name: DomainName, uuid: MachineUuid }),
+		result: z.strictObject({ machines: z.array(DomainName).max(2000) }),
+		timeoutMs: SHORT_ACTION_MS,
+	},
 	// What was written to the machine storage is made durable (`sync -f` on its file system, as the agent's own account, no root). The box
 	// gives up after `waitMs` and says so; the panel waits a little longer than that.
 	"vm.pool.flush": {

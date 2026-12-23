@@ -544,6 +544,7 @@ export function createCompositeVm(o: {
 			local.createVolume(pool, name, capacity, format, opts),
 		deleteVolume: (pool, name) => local.deleteVolume(pool, name),
 		volumeHolders: (pool, volume) => local.volumeHolders(pool, volume),
+		firmwareHolders: (who) => local.firmwareHolders(who),
 		flushPool: (pool, opts) => local.flushPool(pool, opts),
 		resizeVolume: (pool, name, capacity, format) =>
 			local.resizeVolume(pool, name, capacity, format),

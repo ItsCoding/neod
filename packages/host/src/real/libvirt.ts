@@ -11,6 +11,7 @@ import { flushFileSystem } from "../libvirt/flush.js";
 import { createGuest } from "../libvirt/guest.js";
 import { createHardware } from "../libvirt/hardware.js";
 import {
+	firmwareHoldersOf,
 	holdersIn,
 	holdingsOf,
 	readKeptDefinitions,
@@ -434,6 +435,8 @@ export function createRealVm(
 		async volumeHolders(pool, volume) {
 			return holdersIn(await holdingsOf(api), pool, volume);
 		},
+
+		firmwareHolders: (who) => firmwareHoldersOf(api, who),
 
 		async flushPool(pool, opts) {
 			if (pool !== "neo-vms")

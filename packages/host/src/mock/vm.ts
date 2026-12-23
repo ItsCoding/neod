@@ -30,7 +30,11 @@ import {
 	SnapshotName,
 	type SnapshotSupport,
 } from "@neo/shared";
-import { holdersIn, holdingsOf } from "../libvirt/holdings.js";
+import {
+	firmwareHoldersOf,
+	holdersIn,
+	holdingsOf,
+} from "../libvirt/holdings.js";
 import { type ParsedDomain, parseDomainXml } from "../libvirt/parse.js";
 import { qcow2Header } from "../libvirt/qcow2-fixture.js";
 import { buildDomainXml } from "../libvirt/xml/build.js";
@@ -1935,6 +1939,8 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 		async volumeHolders(pool, volume) {
 			return holdersIn(await holdingsOf(api), pool, volume);
 		},
+
+		firmwareHolders: (who) => firmwareHoldersOf(api, who),
 
 		// the mock keeps its volumes in memory: written is durable
 		async flushPool(pool) {

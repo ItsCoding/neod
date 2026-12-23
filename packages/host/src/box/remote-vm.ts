@@ -236,6 +236,10 @@ export function createRemoteVm(o: RemoteVmOptions): RemoteVmDriver {
 			return (await conn.request("vm.volume.holders", { pool, name: volume }))
 				.machines;
 		},
+		async firmwareHolders({ name, uuid }) {
+			return (await conn.request("vm.firmware.holders", { name, uuid }))
+				.machines;
+		},
 		async flushPool(pool, opts) {
 			await conn.request("vm.pool.flush", { pool, waitMs: opts.waitMs });
 		},
