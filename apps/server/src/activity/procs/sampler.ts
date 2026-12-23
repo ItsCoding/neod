@@ -82,6 +82,9 @@ export interface SamplerTick {
 	probes: Probe[];
 	groups: readonly ShareGroup[];
 	identify: (pid: number, startTime: number) => Identity;
+	details: (pid: number, startTime: number) => ProcDetails | undefined;
+	/** As `appNetwork` gave it at this look. */
+	network: ReadonlyMap<string, { rxBps: number; txBps: number }>;
 }
 
 const realTimers: SamplerTimers = {
@@ -262,6 +265,7 @@ export class ProcessSampler {
 			}
 		}
 
+		const network = this.#deps.appNetwork?.() ?? new Map();
 		if (from !== null) {
 			const entry: SamplerEntry = {
 				from,
@@ -279,6 +283,9 @@ export class ProcessSampler {
 				probes: this.#probes.filter((p) => p.at > from && p.at <= at),
 				groups: this.#groups,
 				identify: (pid, startTime) => this.#identify(pid, startTime),
+				details: (pid, startTime) =>
+					this.#details.get(processId(pid, startTime)),
+				network,
 			};
 			for (const listener of this.#recorders) this.#tell(listener, tick);
 		}
@@ -300,7 +307,7 @@ export class ProcessSampler {
 			message,
 			details: (id) => this.#details.get(id),
 			container: (id) => this.#container(id),
-			network: this.#deps.appNetwork?.() ?? new Map(),
+			network,
 			files: latestFiles,
 			before: this.#latest,
 		});

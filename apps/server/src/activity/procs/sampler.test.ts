@@ -763,5 +763,7 @@ describe("what the recorder gets", () => {
 			name: "immich-server",
 			app: { kind: "stack", name: "immich" },
 		});
+		expect(last.details(100, 1)?.command).toBe("immich-server --serve");
+		expect(last.network).toBe(w.state.network);
 	});
 });
