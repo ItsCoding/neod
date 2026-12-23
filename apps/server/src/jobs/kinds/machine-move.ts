@@ -306,7 +306,12 @@ async function moveMachine(
 			);
 	// UEFI or TPM files of a machine that is defined on the target are refused here, before this machine is shut down. Files that nobody
 	// owns (a deleted original left them) are replaced: what they hold is written down right before the stage.
-	await targetFirmware(env, { name: p.name, uuid: p.uuid });
+	const forFirmware = {
+		name: p.name,
+		uuid: p.uuid,
+		firmware: detail.firmware,
+	};
+	await targetFirmware(env, forFirmware);
 	// The definition of a machine that comes from another box is looked at before the machine is touched in any way.
 	if (untrusted)
 		await assertDefinitionAllowed(
@@ -547,7 +552,7 @@ async function moveMachine(
 			readFirmware(from, p.name, p.uuid),
 		);
 		// On disk before the stage: whoever finishes or undoes this move, also after a restart, knows what was there before it.
-		row = { ...row, firmwareBefore: await targetFirmware(env, row) };
+		row = { ...row, firmwareBefore: await targetFirmware(env, forFirmware) };
 		deps.originals.update(p.uuid, { firmwareBefore: row.firmwareBefore });
 		await stageFirmware(env, to, p.name, p.uuid, firmware);
 		step("UEFI and TPM state", "done");

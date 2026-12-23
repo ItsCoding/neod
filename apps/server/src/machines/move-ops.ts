@@ -180,31 +180,29 @@ export const hasFirmware = (f: FirmwareState): boolean =>
 // the helper removes them. The job writes down what they hold (`firmwareBefore` of the row) before it stages: the commit replaces exactly
 // that, and an undo puts exactly that back. A copy that has run since the move began has state of its own (`closeOnCopy`).
 
-/** Whether a side has a machine with this name or this UUID: libvirt's NVRAM files go by the name, its TPM folders by the UUID. */
-const definedOn = async (
-	env: MoveEnv,
-	side: MoveSide,
-	who: Pick<OriginalRow, "name" | "uuid">,
-): Promise<boolean> =>
-	(await onSide(env, side, () => side.vm.get(who.name))) !== null ||
-	(await machineThere(env, side, who)) !== null;
-
 /**
  * What the UEFI and TPM files hold that the target has for this machine now (`{}`: none). Files that no machine there owns are what a
- * deleted original left, and the move replaces them; files of a machine that is defined there are refused.
+ * deleted original left, and the move replaces them. Files that a machine there owns are refused, whatever that machine is called now
+ * (`firmwareHolders`). A UEFI machine is refused too when the file is not made yet but a definition there names it: both machines would
+ * use one file.
  */
 export async function targetFirmware(
 	env: MoveEnv,
-	who: Pick<OriginalRow, "name" | "uuid">,
+	who: Pick<MachineDetail, "name" | "firmware"> & { uuid: string },
 ): Promise<FirmwareFingerprint> {
 	const state = await onSide(env, env.to, () =>
 		readFirmware(env.to, who.name, who.uuid),
 	);
-	if (hasFirmware(state) && (await definedOn(env, env.to, who)))
-		throw new NeoError(
-			"CONFLICT",
-			`${env.to.label} has UEFI or TPM files of ${who.name} that belong to a machine defined there, so the move does not write over them. Delete that machine on ${env.to.label} first, if you do not need it, and try again`,
+	if (hasFirmware(state) || who.firmware !== "bios") {
+		const owners = await onSide(env, env.to, () =>
+			env.to.vm.firmwareHolders({ name: who.name, uuid: who.uuid }),
 		);
+		if (owners.length > 0)
+			throw new NeoError(
+				"CONFLICT",
+				`${env.to.label} has UEFI or TPM files of ${who.name} that belong to a machine defined there (${owners.slice(0, 3).join(", ")}), so the move does not write over them. Delete that machine on ${env.to.label} first, if you do not need it, and try again`,
+			);
+	}
 	return fingerprintOf(state);
 }
 
@@ -236,7 +234,8 @@ const sameFingerprint = (
 	Object.keys(a).length === Object.keys(b).length &&
 	Object.entries(a).every(([key, value]) => b[key] === value);
 
-const firmwareChanged = (error: unknown): boolean =>
+/** The helper refused a commit or a revert because the live files hold state the guest wrote since. */
+export const firmwareChanged = (error: unknown): boolean =>
 	error instanceof NeoError &&
 	error.code === "CONFLICT" &&
 	error.message.includes(FIRMWARE_CHANGED);
