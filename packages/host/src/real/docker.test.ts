@@ -65,6 +65,8 @@ function driver(
 		};
 	};
 	const streamed: Call[] = [];
+	/** The indexes of the streamed clients that were killed. */
+	const killed: number[] = [];
 	const spawn: SpawnStream = (_file, args, opts) => {
 		const call: Call = { args, ...(opts?.env ? { env: opts.env } : {}) };
 		const dir = opts?.env?.DOCKER_CONFIG;
@@ -72,7 +74,7 @@ function driver(
 			call.configFile = readFileSync(join(dir, "config.json"), "utf8");
 			call.configMode = statSync(join(dir, "config.json")).mode & 0o777;
 		}
-		streamed.push(call);
+		const index = streamed.push(call) - 1;
 		const out = new PassThrough();
 		const err = new PassThrough();
 		const stdin = new PassThrough();
@@ -92,7 +94,9 @@ function driver(
 			stdout: out,
 			stderr: err,
 			...(opts?.stdin ? { stdin } : {}),
-			kill() {},
+			kill() {
+				killed.push(index);
+			},
 			onExit(cb) {
 				done = cb;
 			},
@@ -107,6 +111,7 @@ function driver(
 		}),
 		calls,
 		streamed,
+		killed,
 		done,
 	};
 }
@@ -442,6 +447,21 @@ describe("runOnceStream", () => {
 		])
 			expect(() => docker.runOnceStream({ ...stream, ...bad })).toThrow();
 		expect(streamed).toEqual([]);
+	});
+
+	// a writer holds restic's lock on the repository: it gets SIGTERM and the time to drop it
+	test("killing one that is fed stops the container first, and ends the client only then", async () => {
+		const name = "neo-restic-0123456789ab";
+		const { docker, calls, killed } = driver(() => ({}), 30);
+		const child = docker.runOnceStream({ ...stream, stdin: true });
+		child.kill();
+		child.kill();
+		expect(calls.map((c) => c.args)).toEqual([["stop", "-t", "15", name]]);
+		// a client that goes would close the container's input under restic
+		expect(killed).toEqual([]);
+		await new Promise((r) => setTimeout(r, 80));
+		expect(killed).toEqual([0]);
+		expect(calls.map((c) => c.args)[1]).toEqual(["rm", "-f", name]);
 	});
 
 	test("killing it removes the container by its name", async () => {
