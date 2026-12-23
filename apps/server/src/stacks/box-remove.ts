@@ -75,7 +75,7 @@ export async function removeFromBox(
 			(!input.removeProjectDir || !entryAt(layout.projectDir));
 		if (!nothing)
 			throw new Error(
-				`neod cannot tell that the files of ${name} on this box are this app's (${join(layout.neoDir, OWNER_FILE)} is not there), so it removes nothing. Deploy the app once more, or move ${layout.projectDir} and ${layout.neoDir} away, then delete again`,
+				`neod cannot tell that the files of ${name} on this box are this app's (${join(layout.neoDir, OWNER_FILE)} is not there), so it removes nothing. Move ${layout.projectDir} and ${layout.neoDir} away, deploy the app once more, then delete it`,
 			);
 		if (state) rmdirSync(layout.neoDir);
 		env.step(0, "done");

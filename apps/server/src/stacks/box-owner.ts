@@ -73,7 +73,7 @@ const otherText = (name: string): string =>
 	`The files of an app named ${name} on this box belong to another app; neod leaves them alone`;
 
 export const damagedText = (layout: StackLayout, name: string): string =>
-	`${join(layout.neoDir, OWNER_FILE)} is damaged, so neod leaves the files of ${name} alone. Move it and ${layout.projectDir} away, then try again`;
+	`${join(layout.neoDir, OWNER_FILE)} is damaged, so neod leaves the files of ${name} alone. Move it and ${layout.projectDir} away, deploy the app once more, then delete it or go on using it`;
 
 /**
  * Throws unless the folders of the stack on this box are what its owner file says they are; false when there is no owner

@@ -822,6 +822,35 @@ describe("a delete or an action on a second box", () => {
 	});
 
 	test.each([
+		["missing", () => rmSync(owner()), () => [projectDir(), stateDir()]],
+		[
+			"damaged",
+			() => writeFileSync(owner(), "{"),
+			() => [owner(), projectDir()],
+		],
+	])(
+		"with the owner file %s, doing what the refusal says gets the app deleted",
+		async (_what, spoil, away) => {
+			await deployed();
+			spoil();
+			const [first, second] = away() as [string, string];
+			const refused = await unit("job000000009", "remove");
+			expect(refused.message).toContain(`Move `);
+			expect(refused.message).toContain(
+				"away, deploy the app once more, then delete it",
+			);
+			renameSync(first, join(stacks.base, "away-1"));
+			renameSync(second, join(stacks.base, "away-2"));
+			await run(inputOf("job000000010"));
+			await expect(unit("job000000011", "remove")).resolves.toMatchObject({
+				state: "succeeded",
+			});
+			expect(await containers()).toEqual([]);
+			expect(existsSync(stateDir())).toBe(false);
+		},
+	);
+
+	test.each([
 		["another name", { name: "blog" }],
 		["another id and name", { stackId: "999999999999", name: "blog" }],
 	])("is refused with %s in the owner file", async (_what, other) => {
