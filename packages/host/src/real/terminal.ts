@@ -95,8 +95,13 @@ const DRAIN_TIMEOUT_MS = 3000;
 const SSH_FAILED = 255;
 const HOST_KEY_CHANGED =
 	/REMOTE HOST IDENTIFICATION HAS CHANGED|Host key for .+ has changed|Host key verification failed/;
-/** What a shell says when a command does not exist. */
+/**
+ * What a shell says when a command does not exist, and also when one is there but cannot be loaded (a swapping computer). So tmux
+ * counts as missing only when the shell there then looks for it (`LOOK_FOR_TMUX`) and answers with neod's own word.
+ */
 const COMMAND_NOT_FOUND = 127;
+const LOOK_FOR_TMUX =
+	"command -v tmux >/dev/null 2>&1 && echo neo-tmux:there || echo neo-tmux:missing";
 
 export interface ExecResult {
 	code: number;
@@ -148,6 +153,13 @@ class TmuxMissingError extends NeoError {
 	}
 }
 
+/**
+ * Whether a call failed because a saved server has no tmux: the server itself answers, only what was in tmux there cannot be
+ * asked about.
+ */
+export const isTmuxMissing = (error: unknown): boolean =>
+	error instanceof TmuxMissingError;
+
 /** What is left of ssh's own output when it fails before the shell starts (a server's text is data: printable, cut). */
 const failureLines = (text: string): string =>
 	text
@@ -181,7 +193,13 @@ const LIST_FORMAT =
 	"#{session_name}:#{session_created}:#{session_attached}:#{pane_current_command}:#{pane_current_path}";
 const LIST_LINE = /^([^:]+):(\d+):(\d+):(.*?):((?:\/.*)?)$/;
 
-const NO_SERVER = /no server running|error connecting to/;
+// tmux's two ways of saying that no server runs (`client.c`): the socket refuses, or it is not there. It prints "error connecting to"
+// for every other error too (no memory, busy, no permission), and none of those says anything about the sessions.
+const NO_SERVER =
+	/no server running|error connecting to .* \(No such file or directory\)/;
+// What tmux answers about one session that is not there; "no current target": the server has no session at all; "session not
+// found": tmux before 2.x.
+const NO_SESSION = /can't find session|session not found|no current target/;
 
 // What one answer of `list-sessions` may hold.
 const LIST_MAX_BYTES = 1024 * 1024;
@@ -684,14 +702,18 @@ export function createRealTerminal(
 					args[0] === "list-sessions" ? LIST_MAX_BYTES : undefined,
 				),
 			);
-			if (ep.server && result.code === COMMAND_NOT_FOUND) {
+			const missing =
+				result.code === COMMAND_NOT_FOUND &&
+				Boolean(ep.server || ep.vm) &&
+				(await lookedForTmux(ep, files));
+			if (ep.server && missing) {
 				// Told to the resolver (the server's sessions are kept in neod from now on); a create falls back to that at once.
 				if (ep.target !== undefined) resolver?.tmuxMissing?.(ep.target);
 				throw new TmuxMissingError(
 					"tmux is not installed on the server; its sessions are kept in neod instead",
 				);
 			}
-			if (ep.vm && result.code === COMMAND_NOT_FOUND) {
+			if (ep.vm && missing) {
 				// Told to the resolver, so the machine's page knows after a restart of neo too.
 				if (ep.target !== undefined) resolver?.tmuxMissing?.(ep.target);
 				throw new NeoError(
@@ -703,6 +725,17 @@ export function createRealTerminal(
 		} finally {
 			await files.dispose();
 		}
+	}
+
+	/** Whether the computer says for certain that tmux is not on it; a question that fails says nothing. */
+	async function lookedForTmux(ep: Endpoint, files: SshFiles) {
+		const remote = remoteCommand("sh", "-c", LOOK_FOR_TMUX);
+		const result = ended(
+			ep,
+			files,
+			await execOn(files, sshArgsFor(ep, files, false, remote)),
+		);
+		return /^neo-tmux:missing$/m.test(result.stdout);
 	}
 
 	const tmuxOk = async (targetId: string | undefined, ...args: string[]) => {
@@ -924,6 +957,16 @@ export function createRealTerminal(
 	async function keptInNeod(targetId: string | undefined): Promise<boolean> {
 		if (targetId === undefined || !SERVER_TARGET.test(targetId)) return false;
 		return (await endpointOf(targetId)).server?.keep === "neod";
+	}
+
+	/**
+	 * Whether only neod can hold a session of the target: the owner keeps the server's sessions in neod. A server kept there because
+	 * tmux was not found may still run a tmux server with sessions from before, so only the server can say that one is gone.
+	 */
+	async function onlyInNeod(targetId: string | undefined): Promise<boolean> {
+		if (targetId === undefined || !SERVER_TARGET.test(targetId)) return false;
+		const { server } = await endpointOf(targetId);
+		return server?.keep === "neod" && !server.noTmux;
 	}
 
 	/** One ssh command with pipes, as the caller's `RemoteProcess`: the key files go with the process, ssh failing is `exited.failure`. */
@@ -1221,6 +1264,16 @@ export function createRealTerminal(
 			);
 		},
 
+		async has(id, targetId) {
+			if (shells.has(id)) return "running";
+			if (await onlyInNeod(targetId)) return "no-session";
+			const result = await tmux(targetId, "has-session", "-t", exact(id));
+			if (result.code === 0) return "running";
+			if (NO_SESSION.test(result.stderr)) return "no-session";
+			if (NO_SERVER.test(result.stderr)) return "no-server";
+			throw new Error(`tmux has-session failed: ${result.said.trim()}`);
+		},
+
 		async adopt(name, id, targetId) {
 			await tmuxOk(
 				targetId,
@@ -1239,7 +1292,12 @@ export function createRealTerminal(
 			if (kept) return kept;
 			const ep = await endpointOf(attachOptions.target);
 			if (ep.server?.keep === "neod")
-				throw new NeoError("NOT_FOUND", "The shell on the server has ended");
+				throw new NeoError(
+					"NOT_FOUND",
+					ep.server.noTmux
+						? "tmux was not found on the server, so this session cannot be opened now. It is kept; test the server again once tmux is there."
+						: "The shell on the server has ended",
+				);
 			// A session that was there before neo was upgraded runs in a server with the old settings.
 			await settleBounded(ep);
 			const remote = remoteCommand(
@@ -1509,11 +1567,11 @@ export function createRealTerminal(
 		async kill(id, targetId) {
 			if (shells.kill(id)) return;
 			// a server that keeps its sessions in neod has nothing else: the session is already gone
-			if (await keptInNeod(targetId)) return;
+			if (await onlyInNeod(targetId)) return;
 			const result = await tmux(targetId, "kill-session", "-t", exact(id));
 			if (
 				result.code !== 0 &&
-				!/can't find session/.test(result.stderr) &&
+				!NO_SESSION.test(result.stderr) &&
 				!NO_SERVER.test(result.stderr)
 			) {
 				throw new Error(`tmux kill-session failed: ${result.said.trim()}`);

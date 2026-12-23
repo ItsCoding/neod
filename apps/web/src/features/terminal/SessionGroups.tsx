@@ -6,7 +6,14 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Kebab, type MenuItem } from "@/components/ui/menu";
 import { ago } from "@/lib/ago";
-import { type GroupState, isOffline, type SessionGroup } from "./groups";
+import { AnswerBadge } from "./AnswerTag";
+import { answerText } from "./answer-words";
+import {
+	type GroupState,
+	groupAnswer,
+	isOffline,
+	type SessionGroup,
+} from "./groups";
 import { STATUS_LABEL, sessionStatus } from "./status";
 import { dotKind, StateDot } from "./TabStrip";
 import { useTerminalWindow } from "./useTerminalWindow";
@@ -152,7 +159,15 @@ function Row({
 }) {
 	const win = useTerminalWindow();
 	const ended = session.state === "ended";
-	const offline = isOffline(group);
+	// Only not answering: the session is kept, so it is opened as usual, and Forget…, which drops its name, waits in the menu.
+	// A machine of a box that is away is online here while neod still has its address: a try is worth it, and it is like any other.
+	const silent =
+		session.answering?.state === "silent" &&
+		(group.state === "online" ||
+			(group.state === "unreachable" && !group.away));
+	const offline = isOffline(group) && !silent;
+	// the group says it for all its sessions; a row says it when others there answer
+	const ownAnswer = groupAnswer(group) ? undefined : session.answering;
 	const detail = [session.paneCommand, session.cwd].filter(Boolean).join(" · ");
 	const menu: MenuItem[] = [
 		{ label: "Rename…", onSelect: () => handlers.onRename(session) },
@@ -165,9 +180,21 @@ function Row({
 			? [
 					{ divider: true } as const,
 					{
-						label: offline ? "Try to kill session…" : "Kill session…",
+						label:
+							isOffline(group) || group.away
+								? "Try to kill session…"
+								: "Kill session…",
 						danger: true,
 						onSelect: () => handlers.onKill(session),
+					},
+				]
+			: []),
+		...(silent
+			? [
+					{
+						label: "Forget…",
+						danger: true,
+						onSelect: () => handlers.onForget(session),
 					},
 				]
 			: []),
@@ -235,9 +262,17 @@ function Row({
 				{ended ? (
 					<Badge kind="stopped">{STATUS_LABEL.ended}</Badge>
 				) : offline ? (
-					<Badge kind="warn">{group.away ? "Box away" : "Machine off"}</Badge>
+					// a machine that answers slowly is not said to be off
+					group.away ? (
+						<Badge kind="warn">Box away</Badge>
+					) : session.answering ? null : (
+						<Badge kind="warn">Machine off</Badge>
+					)
 				) : (
-					<RoleBadges session={session} device={device} />
+					<>
+						{ownAnswer ? <AnswerBadge answer={ownAnswer} /> : null}
+						<RoleBadges session={session} device={device} />
+					</>
 				)}
 			</div>
 			<time className="trm-row-when dim">
@@ -267,11 +302,15 @@ export function SessionGroups({
 		<div className="trm-groups">
 			{groups.map((group) => {
 				const headId = `trm-group-${group.id}`;
-				const note =
-					group.state === "online"
-						? null
-						: group.away
-							? `${group.away} is away, so neod cannot reach this machine. Its sessions and its terminal access are kept; they are there again when the box is back. Forget removes the sessions from this list only.`
+				// a box that is away and left no address: that says more than "not responding"
+				const unreached = group.away && group.state !== "online";
+				const answering = unreached ? undefined : groupAnswer(group);
+				const note = unreached
+					? `${group.away} is away, so neod cannot reach this machine. Its sessions and its terminal access are kept; they are there again when the box is back. Forget removes the sessions from this list only.`
+					: answering
+						? answerText(answering, group.label)
+						: group.state === "online"
+							? null
 							: OFFLINE_NOTE[group.state];
 				return (
 					<section key={group.id} className="trm-grp" aria-labelledby={headId}>
@@ -281,8 +320,9 @@ export function SessionGroups({
 							<Badge kind="outline">{GROUP_KIND[group.kind]}</Badge>
 							{group.away ? (
 								<Badge kind="warn">{`${group.away} is away`}</Badge>
-							) : null}
-							{group.away ? null : group.state === "online" ? (
+							) : answering ? (
+								<AnswerBadge answer={answering} />
+							) : group.state === "online" ? (
 								<Badge kind="success">Online</Badge>
 							) : (
 								<Badge kind={STATE_BADGE[group.state].kind}>

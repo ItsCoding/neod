@@ -30,6 +30,8 @@ import {
 	type TabRelease,
 } from "./tab-drag";
 import type { OtherWindow } from "./useTerminalWindow";
+// The strip and `StateDot` style themselves: Sessions shows both and loads none of the session page, which imports this file too.
+import "./terminal.css";
 
 export type DotKind = "here" | "else" | "mirror" | "det";
 

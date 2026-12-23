@@ -90,6 +90,9 @@ function rig() {
 						join(dirname(args[args.indexOf("-F") + 1] ?? ""), `${hop}.in`),
 						"",
 					);
+			// the server's tmux has no session: asked for one by name, it says so
+			if (ssh.code === 0 && args.some((a) => a.includes("has-session")))
+				return { code: 1, stdout: "", stderr: "can't find session: neo-x\n" };
 			return {
 				code: ssh.code,
 				stdout: ssh.code === 0 ? "neod-login:ok\n" : "",
@@ -193,8 +196,12 @@ describe("resolve", () => {
 		t.targets.tmuxMissing(web.id);
 		expect(await keep()).toBe("neod");
 		expect(t.service.get(web.id).tmux).toBe(false);
+		// for want of tmux: sessions from before may still run there
+		const noTmux = async () => (await t.targets.resolve(web.id)).server?.noTmux;
+		expect(await noTmux()).toBe(true);
 		t.store.update(web.id, { tmuxPresent: true, keep: "neod" });
 		expect(await keep()).toBe("neod");
+		expect(await noTmux()).toBeUndefined();
 	});
 
 	test("refuses, and says why on the server's row: no trusted key, no jump host, nothing saved", async () => {
@@ -430,6 +437,8 @@ describe("what a server's answers may do to the session list", () => {
 								paneCommand: "sh",
 								cwd: "/",
 							})),
+				// an id of an earlier round is gone: tmux says so
+				has: async () => "no-session",
 				adopt: async () => {
 					throw new Error("nothing is adopted here");
 				},
@@ -534,12 +543,13 @@ describe("the session list", () => {
 		expect(t.started).toEqual([]);
 		t.session(web.id);
 		await t.registry.reconcile();
-		expect(t.started).toHaveLength(1);
+		expect(t.started).toHaveLength(2);
 		expect(t.started[0]?.join(" ")).toContain("list-sessions");
-		// tmux did not list it: it has ended, and the server is not asked again
+		expect(t.started[1]?.join(" ")).toContain("has-session");
+		// tmux did not list it and, asked by name, does not have it: it has ended, and the server is not asked again
 		expect(t.registry.get("abcdefghij")?.state).toBe("ended");
 		await t.registry.reconcile();
-		expect(t.started).toHaveLength(1);
+		expect(t.started).toHaveLength(2);
 	});
 
 	test("a server that cannot be reached keeps its sessions and is asked again later and later", async () => {

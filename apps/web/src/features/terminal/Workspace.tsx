@@ -26,6 +26,7 @@ import { useIsDesktop } from "@/lib/hooks";
 import { useTheme } from "@/lib/theme";
 import { trpcClient } from "@/lib/trpc";
 import { useWindow } from "@/lib/window";
+import { SessionAnswerTag } from "./AnswerTag";
 import { ClipboardPanel } from "./ClipboardPanel";
 import { type CloseChoice, CloseTerminalDialog } from "./CloseTerminalDialog";
 import { copyText } from "./clipboard";
@@ -56,6 +57,7 @@ import { StatusBar } from "./StatusBar";
 import { TabStrip } from "./TabStrip";
 import { Toolbar } from "./Toolbar";
 import { useTabMoves } from "./tab-moves";
+import { useBackFromEnded } from "./useBackFromEnded";
 import { type TerminalSocket, useTerminalSocket } from "./useTerminalSocket";
 import { useOpenTabs, useTerminalWindow } from "./useTerminalWindow";
 import {
@@ -591,6 +593,7 @@ export function Workspace({
 	const listed = sessions.data?.find((s) => s.id === sessionId);
 	const session = listed ?? socket.session;
 	const name = session?.name ?? sessionId;
+	useBackFromEnded(sessionId, listed?.state, socket);
 
 	// The window is named by the session in front ("Terminal — build"), so several windows can be told apart.
 	const setTitle = useRef(win?.setTitle);
@@ -1016,9 +1019,12 @@ export function Workspace({
 					size={size}
 				/>
 			) : // The chat view is read only: there is no key bar to type into it and no terminal size to show.
-			chat ? null : (
+			chat ? (
+				<SessionAnswerTag session={session} />
+			) : (
 				<>
 					<PhoneStatus
+						session={session}
 						socket={socket}
 						size={size}
 						fontSize={settings.fontSize}

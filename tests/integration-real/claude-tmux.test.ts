@@ -94,10 +94,19 @@ const send = (
 		...(strict ? { strict: true } : {}),
 	});
 
-const until = async (what: string, test: () => boolean, ms = 10_000) => {
+const until = async (
+	what: string,
+	test: () => boolean,
+	// what the failure says besides the name of the wait
+	explain?: () => Promise<string>,
+) => {
+	const ms = 10_000;
 	const end = Date.now() + ms;
 	while (!test()) {
-		if (Date.now() > end) throw new Error(`${what}: not within ${ms} ms`);
+		if (Date.now() > end) {
+			const why = (await explain?.().catch(String)) ?? "";
+			throw new Error(`${what}: not within ${ms} ms\n${why}`);
+		}
 		await sleep(100);
 	}
 };
@@ -574,15 +583,50 @@ describe.skipIf(skipRealHost)("the guard in a real tmux", () => {
 		// as a person runs Claude: from an interactive shell with job control, which takes the terminal back when the job stops
 		const f = await fake({}, true);
 		const lead = paneRefOf(f.id);
+		const pane = `=neo-${f.id}:`;
 		const stat = () => asLogin(`ps -o stat= -p ${f.pid}`).out.trim();
 		const sig = (name: string) => asLogin(`kill -${name} ${f.pid}`);
+		const type = (line: string) => {
+			keys(f.id, "-l", line);
+			keys(f.id, "Enter");
+		};
+		const screen = () =>
+			tmuxAs("capture-pane", "-p", "-S", "-200", "-t", pane).out.trimEnd();
+		// for a wait that ran out: the processes on the pane's terminal, the pane, and the shell's own job list
+		const explain = async () => {
+			const [shellPid = "", tty = ""] = tmuxAs(
+				"display-message",
+				"-p",
+				"-t",
+				pane,
+				"#{pane_pid} #{pane_tty}",
+			)
+				.out.trim()
+				.split(" ");
+			const processes = asLogin(
+				`ps -o pid,ppid,pgid,tpgid,stat,args -t '${tty}'`,
+			).out;
+			const before = screen();
+			let jobs = "not asked: the shell does not have the terminal";
+			if (asLogin(`ps -o stat= -p ${shellPid}`).out.includes("+")) {
+				type("jobs -l");
+				await sleep(500);
+				jobs = screen().split("\n").slice(-8).join("\n");
+			}
+			return `processes on the pane's terminal (the fake is ${f.pid}):\n${processes}\nthe pane:\n${before}\nthe shell's jobs:\n${jobs}`;
+		};
 		expect(await send(f, "before the stop", {}, false, lead)).toMatchObject({
 			ok: true,
 		});
-		await until("idle again", () => f.registry()?.status === "idle");
+		// (the registry may still say idle before the fake has read the Enter)
+		await until(
+			"the turn ends",
+			() => f.log().some((e) => e.ev === "turn-end"),
+			explain,
+		);
 		try {
 			expect(sig("STOP").status).toBe(0);
-			await until("the job stops", () => stat().startsWith("T"));
+			await until("the job stops", () => stat().startsWith("T"), explain);
 			await refused(f, lead, EXIT.STOPPED);
 			// the send says so, holds the message and tells how to bring Claude back
 			expect(await send(f, "while stopped", {}, false, lead)).toMatchObject({
@@ -593,17 +637,34 @@ describe.skipIf(skipRealHost)("the guard in a real tmux", () => {
 			});
 			// continued without `fg`: running, but in the background: the shell still has the terminal
 			expect(sig("CONT").status).toBe(0);
-			await until("the job runs", () => /^[RS]/.test(stat()));
+			await until("the job runs", () => /^[RS]/.test(stat()), explain);
 			await refused(f, lead, EXIT.STOPPED);
 			expect(f.log().filter((e) => e.ev === "paste")).toHaveLength(1);
+			// `fg` cannot be typed yet. The shell saw the CONT and lists the job as running, and `fg` sends no SIGCONT to such a
+			// job. The program still reads the terminal, so a key meant for the shell stops it again (SIGTTIN), and if that
+			// happens just as the shell takes the line, `fg` hands the terminal to a stopped job, which stays stopped. So stop it
+			// first (a stopped program reads nothing) and type `fg` once the shell lists it as stopped.
+			expect(sig("STOP").status).toBe(0);
+			await until("the job stops again", () => stat().startsWith("T"), explain);
+			await until(
+				"the shell lists the job as stopped",
+				() => {
+					type(`printf 'stopped-jobs:[%s]\\n' "$(jobs -sp)"`);
+					return screen().includes(`stopped-jobs:[${f.pid}]`);
+				},
+				explain,
+			);
+			// `fg` puts it back in the foreground
+			type("fg");
+			await until(
+				"the foreground again",
+				() => /^[RS].*\+/.test(stat()),
+				explain,
+			);
 		} finally {
 			sig("CONT");
 		}
-		// `fg` puts it back in the foreground
-		tmuxAs("send-keys", "-t", `=neo-${f.id}:`, "-l", "fg");
-		tmuxAs("send-keys", "-t", `=neo-${f.id}:`, "Enter");
-		await until("the foreground again", () => /\+/.test(stat()));
-		await until("idle again", () => f.registry()?.status === "idle");
+		await until("idle again", () => f.registry()?.status === "idle", explain);
 		// the guard lets the look and the screen through (what the sender does with a screen the shell scribbled on is not the guard's business)
 		const real = containerRun();
 		for (const p of programs(f, lead).filter(

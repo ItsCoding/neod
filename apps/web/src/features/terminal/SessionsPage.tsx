@@ -1,4 +1,4 @@
-import type { TerminalSession } from "@neo/shared";
+import { defaultSessionName, type TerminalSession } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { Icon } from "@/components/icons";
@@ -126,7 +126,7 @@ export function SessionsPage({
 		});
 		toast(`Forgot “${session.name}”`, {
 			kind: "success",
-			sub: `If it still runs when ${labelOf(session.target)} is back, it reappears as “neo-${session.id}”`,
+			sub: `If it still runs when ${labelOf(session.target)} is back, it reappears as “${defaultSessionName(session.id)}”`,
 		});
 	};
 
@@ -343,7 +343,7 @@ export function SessionsPage({
 					if (!open) setForgetting(undefined);
 				}}
 				title={`Forget “${forgetting?.name ?? ""}”?`}
-				message={`neod cannot reach ${labelOf(forgetting?.target ?? "")} now, so the session cannot be ended from here. It may still be running there. Forget only removes it from this list; nothing on the machine is stopped. If the machine comes back and the session still runs, it reappears in this list as “neo-${forgetting?.id ?? ""}”, without the name it has now.`}
+				message={`neod cannot reach ${labelOf(forgetting?.target ?? "")} now, so the session cannot be ended from here. It may still be running there. Forget only removes it from this list; nothing on the machine is stopped. If the machine comes back and the session still runs, it reappears in this list as “${defaultSessionName(forgetting?.id ?? "")}”, without the name it has now.`}
 				confirmLabel="Forget session"
 				danger
 				onConfirm={forget}

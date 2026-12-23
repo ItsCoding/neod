@@ -65,6 +65,7 @@ function rig(containers: ContainerRecord[], machines: TerminalTarget[] = []) {
 			throw new Error("inner attach");
 		}),
 		kill: vi.fn(async () => {}),
+		has: vi.fn(async () => "running" as const),
 		capture: vi.fn(async () => "inner capture"),
 		targets: vi.fn(
 			async (): Promise<TerminalTarget[]> => [
@@ -290,6 +291,17 @@ describe("a container session", () => {
 		expect(t.inner.kill).not.toHaveBeenCalled();
 	});
 
+	test("is asked about in neod itself, never in the inner driver", async () => {
+		const t = rig([record(WEB, "web")]);
+		await t.driver.ensure({ id: ID, target: WEB });
+		expect(await t.driver.has(ID, WEB)).toBe("running");
+		t.ptys[0]?.exit(0);
+		expect(await t.driver.has(ID, WEB)).toBe("no-session");
+		expect(t.inner.has).not.toHaveBeenCalled();
+		expect(await t.driver.has(ID)).toBe("running");
+		expect(t.inner.has).toHaveBeenCalledWith(ID, undefined);
+	});
+
 	test("a file cannot be pasted into it", async () => {
 		const t = rig([record(WEB, "web")]);
 		await expect(
@@ -346,6 +358,7 @@ describe("containers on another box", () => {
 				throw new Error("inner attach");
 			}),
 			kill: vi.fn(async () => {}),
+			has: vi.fn(async () => "running" as const),
 			capture: vi.fn(async () => ""),
 		} satisfies TerminalDriver;
 		const spawned: string[] = [];

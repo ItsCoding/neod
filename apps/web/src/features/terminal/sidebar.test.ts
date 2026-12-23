@@ -118,6 +118,70 @@ describe("terminalSidebar", () => {
 		const group = sections.find((s) => s.title === "web01");
 		expect(group?.footer).toBeTruthy();
 	});
+
+	it.each([
+		["available", { state: "slow", seconds: 9 }, "Slow to respond"],
+		[
+			"unreachable",
+			{ state: "silent", retrySeconds: 30 },
+			"Not responding · retrying",
+		],
+	] as const)(
+		"tags a target that does not answer as usual (%s)",
+		(state, answering, label) => {
+			const sections = terminalSidebar(
+				input({
+					targets: [HOST, VM(state)],
+					sessions: [
+						session({ id: "aaaaaaaaaa", target: "web01", answering }),
+						session({ id: "bbbbbbbbbb" }),
+					],
+				}),
+			);
+			expect(sections.find((s) => s.title === "web01")?.footer).toBe(label);
+			expect(
+				sections.find((s) => s.title === "This host")?.footer,
+			).toBeUndefined();
+		},
+	);
+
+	it.each(["available", "unreachable", "stopped"] as const)(
+		"names the box that is away under its machine (%s)",
+		(state) => {
+			const sections = terminalSidebar(
+				input({
+					targets: [HOST, { ...VM(state), away: "box-2" }],
+					sessions: [
+						session({
+							id: "aaaaaaaaaa",
+							target: "web01",
+							answering: { state: "silent", retrySeconds: 30 },
+						}),
+					],
+				}),
+			);
+			expect(sections.find((s) => s.title === "web01")?.footer).toBe(
+				"box-2 is away",
+			);
+		},
+	);
+
+	it("puts no tag under a target where only some sessions do not answer", () => {
+		const sections = terminalSidebar(
+			input({
+				targets: [HOST, VM("available")],
+				sessions: [
+					session({
+						id: "aaaaaaaaaa",
+						target: "web01",
+						answering: { state: "silent", retrySeconds: 30 },
+					}),
+					session({ id: "bbbbbbbbbb", target: "web01" }),
+				],
+			}),
+		);
+		expect(sections.find((s) => s.title === "web01")?.footer).toBeUndefined();
+	});
 });
 
 describe("terminalSidebar with several windows", () => {

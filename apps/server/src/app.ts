@@ -434,6 +434,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			noteSession: (target, error) => serverTargets?.noteSession(target, error),
 			clock: deps.clock,
 			scrollbackLines: () => readTerminalSettings(deps.db).scrollbackLines,
+			log: (line) => app.log.info(line),
 			onError: (error) =>
 				app.log.error(
 					{ name: error instanceof Error ? error.name : "unknown" },

@@ -1,4 +1,8 @@
-import type { TerminalSession, TerminalTarget } from "@neo/shared";
+import type {
+	TargetAnswer,
+	TerminalSession,
+	TerminalTarget,
+} from "@neo/shared";
 
 /** Whether the machine can be reached right now. `unknown`: neo has sessions there but no longer lists the machine. */
 export type GroupState = "online" | "stopped" | "unreachable" | "unknown";
@@ -18,6 +22,15 @@ export type SessionGroup = {
 
 export const isOffline = (group: Pick<SessionGroup, "state">): boolean =>
 	group.state !== "online";
+
+/**
+ * How the target of a group answers, when that holds for every running session of it. A saved server that lost tmux says it only
+ * of the sessions that were in tmux: the shells neod keeps there work, so the rows carry the tag then, not the group.
+ */
+export function groupAnswer(group: SessionGroup): TargetAnswer | undefined {
+	const running = group.sessions.filter((s) => s.state === "running");
+	return running.every((s) => s.answering) ? running[0]?.answering : undefined;
+}
 
 const stateOf = (target: TerminalTarget): GroupState =>
 	target.kind === "host" || target.state === undefined
