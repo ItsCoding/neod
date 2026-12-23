@@ -49,7 +49,19 @@ Files: `ops.ts` (the operations), `helper.ts` (the loop), `executor.ts` (socket,
 
 ### Places
 
-`files.home` returns the places the browser offers: **Home** (the login user's home), **Host** (`/`), **Shares** (`/mnt/neo`), **Stacks** (`/srv/stacks`), **Images** (`/var/lib/libvirt/images`), each with `available` (it exists) and `as` (`login` or `neo`). The UI has a place selector in the toolbar; the tree and the breadcrumbs work on the one path space. Without NAS support or Docker the corresponding place is greyed out. The roots are fixed in `main.ts` (the stacks one follows `NEO_STACKS_ROOT`; the unit's `--allow` list has `/srv/stacks`, so a different stacks folder needs a drop-in).
+`files.home` returns the places the browser offers, in the order they are shown, each with its `group`, its `kind` (yours, apps, neod: the storage rule, `docs/storage-order.md`), `available` and, when not, a `reason`. For this server's own files and the panel they are built by `files/places.ts`:
+
+| Group | Places |
+|---|---|
+| `favorites` | the owner's list: Home, Documents, Downloads and Pictures until it is changed, and iCloud Drive once its folder is in the home folder |
+| `locations` | the Home share ("Home on the NAS"), every other NAS share by its display name (not neod's share), each mounted USB drive; on a host without NAS storage one place "Shares" (`/mnt/neo`) |
+| `apps` | Stacks (`/srv/stacks`, or `NEO_STACKS_ROOT`; the unit's `--allow` list has `/srv/stacks`, so a different stacks folder needs a drop-in) and `<neo share>/<box>/docker` |
+| `system` | This server (`/`), Machine images, neod's share |
+
+- A place on a NAS share is judged by the share's **last known state** (the storage service's health check), never by a look over the network, so a share that hangs delays nothing. `detach` says what can be disconnected, connected again (`storage.mounts.unmount` / `.mount`, the rights of Disk › NAS shares) or ejected (`disk.drive.eject`).
+- **Favorites** are kept on the server (setting `files.favorites`), the same for every device; `files.favorites.set` sends the whole list (at most 50, Home stays in it). A favorite whose folder is gone stays, as "Folder not found". iCloud Drive joins by itself until it was removed once.
+- **Marks and questions:** `managed` lists the folders neod fills or an app uses (stack folders and their binds, iCloud, Google Takeout, backup targets, Notes, installation images, apps, `~/.neo`), with the text of the mark and who uses each (`files/managed.ts`, from `storage/where.ts`). A folder that a backup only reads is not listed. `files.placeInfo({ path })` names who uses the path, a folder it lies in or a folder below it, the machines' disks included. `areas` and `folderKind` (`packages/shared/src/files.ts`) say whether a path is yours, an app's or the system's.
+- A machine's files, a saved server's, and the answer to the Assistant keep the plain list (Home, `/` and for this server Shares, Stacks, Images), without favorites or names of what uses a folder. `favorites.set` and `placeInfo` are for the panel only.
 
 ### The gate
 

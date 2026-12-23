@@ -70,6 +70,13 @@ const EVERYTHING: FilesCapabilities = {
 	search: true,
 	folderSize: true,
 };
+/** The group and kind of the places `home()` knows; a drive (and a plain list of shares) is a location of yours. */
+const PLACE_GROUPS: Record<string, Pick<FilePlace, "group" | "kind">> = {
+	home: { group: "favorites", kind: "yours" },
+	host: { group: "system", kind: "neod" },
+	stacks: { group: "apps", kind: "apps" },
+	images: { group: "system", kind: "neod" },
+};
 /** Only a file read has a body worth more than this in a small call (its limit is the editor's, 2 MiB). */
 const QUICK_BODY_BYTES = 64 * 1024;
 /** After an upload's answer the helper has this long to be gone; it sends nothing more. */
@@ -299,6 +306,18 @@ export class FilesService {
 			},
 			...this.#places.map((place) => ({ ...place, as: "neo" as const })),
 		];
+		// These are the places of a machine, a saved server and the Assistant; the panel's sidebar for this server's files is
+		// built from them (files/places.ts).
+		const complete = (
+			place: (typeof wanted)[number],
+			available: boolean,
+		): FilePlace => ({
+			...place,
+			...(PLACE_GROUPS[place.id] ?? { group: "locations", kind: "yours" }),
+			available,
+			reason: available ? null : "Folder not found",
+			detach: null,
+		});
 		// One after the other: they share the 8 quick-call slots with the rest of the panel, and a place that is
 		// refused for want of a slot must not look like a place that is not there.
 		const places: FilePlace[] = [];
@@ -310,17 +329,31 @@ export class FilesService {
 				() => true,
 				() => false,
 			);
-			// Removable drives are a place only while one is mounted (a folder of its own below /media/neo each).
+			// Removable drives: a place for each one that is mounted (a folder of its own below /media/neo each).
 			if (place.id === "drives") {
-				const mounted = available
+				const entries = available
 					? await this.list(place.path).then(
-							(listing) => listing.entries.length > 0,
-							() => false,
+							(listing) => listing.entries,
+							() => [],
 						)
-					: false;
-				if (!mounted) continue;
+					: [];
+				const drives = entries.filter((entry) => entry.type === "dir");
+				for (const [i, { name }] of drives.entries())
+					places.push({
+						...complete(
+							{
+								id: `drive:${i}`,
+								label: name,
+								path: `${place.path}/${name}`,
+								as: "neo",
+							},
+							true,
+						),
+						detach: { kind: "drive", name, connected: true },
+					});
+				continue;
 			}
-			places.push({ ...place, available });
+			places.push(complete(place, available));
 		}
 		return {
 			home,

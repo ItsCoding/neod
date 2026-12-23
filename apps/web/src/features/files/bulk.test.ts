@@ -8,10 +8,14 @@ const place = (
 	as: FilePlace["as"],
 ): FilePlace => ({
 	id,
+	group: "locations",
+	kind: "yours",
 	label: id,
 	path,
 	available: true,
+	reason: null,
 	as,
+	detach: null,
 });
 const PLACES = [
 	place("home", "/home/user", "login"),

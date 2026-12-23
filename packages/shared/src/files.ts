@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { SshServerId } from "./ssh-servers.js";
+import { FolderUserType, StorageKind } from "./storage-layout.js";
 import {
 	CONTROL_MESSAGE,
 	DeviceInfo,
@@ -236,15 +237,117 @@ export type FileReadInput = z.infer<typeof FileReadInput>;
  * served by the neo user (in a sandbox that sees the live mounts), so a share can be written to.
  */
 export const FilePlace = z.object({
-	id: z.enum(["home", "host", "shares", "drives", "stacks", "images"]),
+	/** `home`, `fav:<n>` (the n-th favorite), `home-share`, `share:<name>`, `shares`, `drive:<n>`, `stacks`, `neo-docker`, `host`, `images`, `neo-share`. */
+	id: z.string().regex(/^[a-z][a-z0-9:-]{0,63}$/),
+	/** The group of the sidebar; the places come in the order they are shown. */
+	group: z.enum(["favorites", "locations", "apps", "system"]),
+	kind: StorageKind,
 	label: z.string(),
 	path: z.string(),
 	/** The folder exists and can be listed (a host without NAS has no /mnt/neo). */
 	available: z.boolean(),
+	/** Why it cannot be opened, in a few words; null while `available`. */
+	reason: z.string().nullable(),
 	/** Who the files there belong to for the permission check: `login` (the terminal's user) or `neo`. */
 	as: z.enum(["login", "neo"]),
+	/**
+	 * A NAS share that can be disconnected and connected again (`storage.mounts.unmount` / `.mount`, `connected` says which is
+	 * offered), or a USB drive that can be ejected (`name` is its folder below /media/neo). Null for everything else.
+	 */
+	detach: z
+		.object({
+			kind: z.enum(["share", "drive"]),
+			name: z.string(),
+			connected: z.boolean(),
+		})
+		.nullable(),
 });
 export type FilePlace = z.infer<typeof FilePlace>;
+
+export const FILE_FAVORITES_MAX = 50;
+
+/** A folder of this server in Favorites. The same for every device (kept on the server). */
+export const FileFavorite = z.strictObject({
+	path: NormalisedAbsolutePath,
+	label: z.string().min(1).max(60).refine(noControl, CONTROL_MESSAGE),
+});
+export type FileFavorite = z.infer<typeof FileFavorite>;
+
+/** The whole list, in its order. Home stays in it (the server refuses a list without it). */
+export const FileFavoritesInput = z.strictObject({
+	favorites: z
+		.array(FileFavorite)
+		.max(FILE_FAVORITES_MAX)
+		.refine((list) => new Set(list.map((f) => f.path)).size === list.length, {
+			message: "names a folder twice",
+		}),
+});
+
+/** Where the apps keep their folders, and the mount point of neod's share: what `folderKind` needs beside the home folder. */
+export const FileAreas = z.object({
+	apps: z.array(z.string()),
+	neoShare: z.string().nullable(),
+});
+export type FileAreas = z.infer<typeof FileAreas>;
+
+const within = (folder: string, path: string): boolean =>
+	path === folder || path.startsWith(folder === "/" ? "/" : `${folder}/`);
+
+/**
+ * Whose a folder is, for the path bar's badge and the question before a change: `yours` (the home folder without `.neo`, every
+ * share except neod's, USB drives), `apps` (the stacks and neod's docker folder on the share), `neod` for everything else
+ * ("System"). A home of `/` is no home folder to judge by (the mock host): all but the apps is then yours.
+ */
+export function folderKind(
+	path: string,
+	home: string,
+	areas: FileAreas,
+): StorageKind {
+	if (areas.apps.some((folder) => within(folder, path))) return "apps";
+	if (home !== "/" && within(`${home}/.neo`, path)) return "neod";
+	if (areas.neoShare !== null && within(areas.neoShare, path)) return "neod";
+	return within(home, path) ||
+		path.startsWith("/mnt/neo/") ||
+		path.startsWith("/media/neo/")
+		? "yours"
+		: "neod";
+}
+
+/** A folder neod fills or an app uses: the mark's text, and who to name in the question before a change. */
+export const ManagedFolder = z.object({
+	path: z.string(),
+	kind: StorageKind,
+	text: z.string(),
+	users: z.array(z.object({ type: FolderUserType, name: z.string() })),
+});
+export type ManagedFolder = z.infer<typeof ManagedFolder>;
+
+/** One use that a change of a path touches; `path` is the managed folder: the path itself, above it, or below it. */
+export interface FolderUse {
+	type: FolderUserType;
+	name: string;
+	path: string;
+}
+
+/** Who uses `path`, a folder it lies in, or a folder below it (renaming a parent of a used folder breaks it as well). */
+export function usesOf(
+	path: string,
+	managed: readonly ManagedFolder[],
+): FolderUse[] {
+	return managed
+		.filter((m) => within(m.path, path) || within(path, m.path))
+		.flatMap((m) => m.users.map((user) => ({ ...user, path: m.path })));
+}
+
+/** `files.placeInfo`: whose the path is, the place it belongs to, and what uses it. */
+export const FilePlaceInfo = z.object({
+	kind: StorageKind,
+	label: z.string(),
+	users: z.array(
+		z.object({ type: FolderUserType, name: z.string(), path: z.string() }),
+	),
+});
+export type FilePlaceInfo = z.infer<typeof FilePlaceInfo>;
 
 /** What a place can do. The web leaves out (or says why it cannot) what is false. */
 export const FilesCapabilities = z.object({
@@ -271,6 +374,10 @@ export const FilesHome = z.object({
 	/** The largest upload, in bytes. */
 	maxUploadBytes: z.number().int().positive(),
 	places: z.array(FilePlace),
+	/** The sidebar's data for this server's files (the panel only): absent for a machine or a saved server. */
+	favorites: z.array(FileFavorite).optional(),
+	managed: z.array(ManagedFolder).optional(),
+	areas: FileAreas.optional(),
 	/** The machine (a VM) or saved ssh server the files are on; absent for the host. */
 	machine: z.string().optional(),
 	/** What the place can do beyond browsing, up- and downloading and changing names. */

@@ -1,6 +1,8 @@
+import { hostname } from "node:os";
 import {
 	FileArchiveInput,
 	FileArchiveTicket,
+	type FileAreas,
 	FileCopyInput,
 	FileCopyResult,
 	FileCount,
@@ -8,11 +10,14 @@ import {
 	FileEntry,
 	FileExtractInput,
 	FileExtractResult,
+	FileFavoritesInput,
 	FileGrepInput,
 	FileGrepResult,
 	FileInfo,
 	FileListResult,
+	FilePath,
 	FilePathInput,
+	FilePlaceInfo,
 	FileReadInput,
 	FileReadResult,
 	FileRemoveInput,
@@ -23,14 +28,21 @@ import {
 	FilesWhere,
 	FileTreeInput,
 	FileTreeResult,
+	folderKind,
 	NeoError,
+	usesOf,
 } from "@neo/shared";
+import { z } from "zod";
 import { checkAccess } from "../access/enforce.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
+import { readFavorites, writeFavorites } from "../files/favorites.js";
+import { managedFolders } from "../files/managed.js";
+import { placeOf, sidebarPlaces } from "../files/places.js";
 import { auditPath } from "../files/routes.js";
 import type { AllowServers } from "../files/servers.js";
 import type { FilesService } from "../files/service.js";
+import { readLayout } from "../storage/layout.js";
 import { isPanelSession, router, terminalShellProcedure } from "../trpc.js";
 import { Ok } from "./stub.js";
 
@@ -110,6 +122,40 @@ async function audited<T>(
 	}
 }
 
+/** The sidebar of this server's own files: its places and favorites are the panel's, not an API token's or the Assistant's. */
+async function sidebar(ctx: Context, service: FilesService, base: FilesHome) {
+	const favorites = readFavorites(ctx.deps.db, base.home);
+	const { places, areas } = await sidebarPlaces(base, {
+		layout: readLayout(ctx.deps.db, hostname),
+		shares: ctx.services.storage?.known() ?? null,
+		favorites,
+		stat: (path) => service.stat(path),
+	});
+	return { ...base, places, favorites, areas };
+}
+
+/** What uses the folders of this server. The machines' disks take a look at every machine, so only a question asks for them. */
+async function managed(
+	ctx: Context,
+	home: string,
+	areas: FileAreas,
+	{ machines }: { machines: boolean },
+) {
+	const where = ctx.services.storageWhere;
+	if (!where) return [];
+	const deps = await where();
+	return managedFolders(
+		machines ? deps : { ...deps, machines: undefined },
+		home,
+		areas,
+	);
+}
+
+function panelOnly(ctx: Context) {
+	if (!isPanelSession(ctx))
+		throw new NeoError("FORBIDDEN", "Only the panel does this.");
+}
+
 /**
  * The file browser next to the terminal (docs/files-browser.md). Every call passes the gate of creating a terminal
  * session: a signed-in session, the transport rule, and for a change the CSRF token. The
@@ -120,7 +166,52 @@ export const filesRouter = router({
 	home: terminalShellProcedure
 		.input(FilesWhere.optional())
 		.output(FilesHome)
-		.query(({ ctx, input }) => filesOf(ctx, input).home()),
+		.query(async ({ ctx, input }) => {
+			const service = filesOf(ctx, input);
+			const base = await service.home();
+			if (base.machine !== undefined || !isPanelSession(ctx)) return base;
+			const answer = await sidebar(ctx, service, base);
+			return {
+				...answer,
+				managed: await managed(ctx, base.home, answer.areas, {
+					machines: false,
+				}),
+			};
+		}),
+
+	/** Favorites of the sidebar, the same for every device. The list is sent whole, in its order. */
+	favorites: router({
+		set: terminalShellProcedure
+			.input(FileFavoritesInput)
+			.output(Ok)
+			.mutation(async ({ ctx, input }) => {
+				panelOnly(ctx);
+				const { home } = await filesOf(ctx).home();
+				writeFavorites(ctx.deps.db, home, input.favorites, ctx.deps.clock());
+				audit(ctx, "files.favorites", `${input.favorites.length} folders`);
+				return { ok: true as const };
+			}),
+	}),
+
+	/**
+	 * What a path of this server is, and who uses it, a folder it lies in or a folder below it: asked before a rename,
+	 * delete or move.
+	 */
+	placeInfo: terminalShellProcedure
+		.input(z.strictObject({ path: FilePath }))
+		.output(FilePlaceInfo)
+		.query(async ({ ctx, input }) => {
+			panelOnly(ctx);
+			const service = filesOf(ctx);
+			const base = await service.home();
+			const { places, areas } = await sidebar(ctx, service, base);
+			const uses = await managed(ctx, base.home, areas, { machines: true });
+			return {
+				kind: folderKind(input.path, base.home, areas),
+				label: placeOf(input.path, places)?.label ?? "",
+				users: usesOf(input.path, uses),
+			};
+		}),
 
 	list: terminalShellProcedure
 		.input(FilePathInput)
