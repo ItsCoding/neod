@@ -457,8 +457,8 @@ export const stackExposure = sqliteTable(
 		port: integer("port").notNull(),
 		enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
 		access: text("access", { mode: "json" }).notNull().$type<unknown>(),
-		/** `none` or `neo` (RouteAuth); kept while the name is off. */
-		auth: text("auth", { enum: ["none", "neo"] })
+		/** RouteAuth; kept while the name is off. */
+		auth: text("auth", { enum: ["none", "neo", "login"] })
 			.notNull()
 			.default("none"),
 		check: text("check", { mode: "json" }).$type<unknown>(),
@@ -632,8 +632,8 @@ export const gatewayRoute = sqliteTable(
 			.default("internal"),
 		upstream: text("upstream", { mode: "json" }).notNull(),
 		access: text("access", { mode: "json" }).notNull(),
-		/** `none` or `neo` (RouteAuth): who may open the name. */
-		auth: text("auth", { enum: ["none", "neo"] })
+		/** RouteAuth: who may open the name. */
+		auth: text("auth", { enum: ["none", "neo", "login"] })
 			.notNull()
 			.default("none"),
 		createdAt: integer("created_at").notNull(),
@@ -2491,5 +2491,93 @@ export const sshServer = sqliteTable(
 	},
 	(table) => [
 		uniqueIndex("ssh_server_name_idx").on(sql`${table.name} COLLATE NOCASE`),
+	],
+);
+
+// Sign in to apps with neod (migration 0120, feature `app-login`). Storage kind of the three tables: neod, part of the
+// encrypted self backup.
+
+/** The owner (exactly one, the database sees to it) and the guests, who sign in to apps and never to neod. */
+export const appPerson = sqliteTable(
+	"app_person",
+	{
+		/** Random and never reused: the `sub` an app sees. */
+		id: text("id").primaryKey(),
+		kind: text("kind", { enum: ["owner", "guest"] }).notNull(),
+		shortName: text("short_name").notNull(),
+		email: text("email"),
+		displayName: text("display_name").notNull().default(""),
+		state: text("state", {
+			enum: ["invited", "active", "off", "removed"],
+		}).notNull(),
+		createdAt: integer("created_at").notNull(),
+		/** 0 on the owner: the short name has not been set yet. */
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("app_person_owner_idx")
+			.on(table.kind)
+			.where(sql`${table.kind} = 'owner'`),
+		uniqueIndex("app_person_short_name_idx").on(
+			sql`${table.shortName} COLLATE NOCASE`,
+		),
+		uniqueIndex("app_person_email_idx").on(sql`${table.email} COLLATE NOCASE`),
+	],
+);
+
+/** An address that asks neod who is there, by the owner of its route: routes are deleted and made again. */
+export const appClient = sqliteTable(
+	"app_client",
+	{
+		id: text("id").primaryKey(),
+		ownerKind: text("owner_kind").notNull(),
+		ownerRef: text("owner_ref").notNull(),
+		ownerSlot: text("owner_slot").notNull().default(""),
+		name: text("name").notNull(),
+		/** `LoginPolicy`, parsed again by whoever reads it. */
+		policy: text("policy", { mode: "json" }).notNull().$type<unknown>(),
+		enabled: integer("enabled", { mode: "boolean" }).notNull().default(false),
+		createdAt: integer("created_at").notNull(),
+		updatedAt: integer("updated_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("app_client_owner_idx").on(
+			table.ownerKind,
+			table.ownerRef,
+			table.ownerSlot,
+		),
+	],
+);
+
+/** The cookie a browser holds for one host; only the hash of its value is stored. */
+export const appGrant = sqliteTable(
+	"app_grant",
+	{
+		id: text("id").primaryKey(),
+		tokenHash: text("token_hash").notNull(),
+		kind: text("kind", { enum: ["desktop", "login"] }).notNull(),
+		personId: text("person_id")
+			.notNull()
+			.references(() => appPerson.id, { onDelete: "cascade" }),
+		/** The owner's sign-in to neod; null for a guest, who has no row in `session`. */
+		sessionId: text("session_id").references(() => session.id, {
+			onDelete: "cascade",
+		}),
+		routeId: text("route_id").notNull(),
+		clientId: text("client_id").references(() => appClient.id, {
+			onDelete: "cascade",
+		}),
+		host: text("host").notNull(),
+		subject: text("subject").notNull(),
+		network: text("network").notNull().$type<Network>(),
+		createdAt: integer("created_at").notNull(),
+		expiresAt: integer("expires_at").notNull(),
+		lastSeenAt: integer("last_seen_at").notNull(),
+	},
+	(table) => [
+		uniqueIndex("app_grant_token_hash_idx").on(table.tokenHash),
+		index("app_grant_session_idx").on(table.sessionId),
+		index("app_grant_person_idx").on(table.personId),
+		index("app_grant_expires_idx").on(table.expiresAt),
 	],
 );
