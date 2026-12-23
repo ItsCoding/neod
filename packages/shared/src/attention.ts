@@ -24,9 +24,10 @@ export const AttentionItem = z.object({
 		)
 		.nullable(),
 	/**
-	 * A button the card shows besides "Open": `reboot` opens the host's reboot confirmation (the one of Settings > Updates).
-	 * Absent for every item but the one of an auto-update that waits for a reboot while the state lock is configured.
+	 * A button the card shows besides "Open": `reboot` opens the host's reboot confirmation (the one of Settings > Updates) and is
+	 * on the item of an auto-update that waits for a reboot while the state lock is configured; `settle-move` opens "Settle this move"
+	 * on the item `machine-move:<uuid>` of a move that cannot finish by itself.
 	 */
-	action: z.literal("reboot").optional(),
+	action: z.enum(["reboot", "settle-move"]).optional(),
 });
 export type AttentionItem = z.infer<typeof AttentionItem>;

@@ -56,6 +56,41 @@ export const OriginalDeleteInput = z.strictObject({
 });
 export type OriginalDeleteInput = z.infer<typeof OriginalDeleteInput>;
 
+/**
+ * "Settle this move": a move that cannot finish by itself. `lost` says a box that is offline is gone for good (neod then does not wait
+ * for it). The plan is read first (nothing changes); the action is critical and deletes nothing.
+ */
+export const MoveSettleInput = z.strictObject({
+	uuid: MachineUuid,
+	lost: BoxId.optional(),
+});
+export type MoveSettleInput = z.infer<typeof MoveSettleInput>;
+
+export const MoveSettleRunInput = MoveSettleInput.extend({ opId: OpId });
+export type MoveSettleRunInput = z.infer<typeof MoveSettleRunInput>;
+
+/** What neod sees of a move that is stuck, and what "Settle this move" would do about it, in plain words. */
+export const MoveSettlePlan = z.object({
+	name: DomainName,
+	/** One line per box: is the machine defined there, are its disks there. */
+	facts: z.array(z.string().max(500)).max(8),
+	/** What settling does now; null when it does nothing (see `refused`). */
+	will: z.string().max(1000).nullable(),
+	/** Why nothing is done, and what the owner can do instead. */
+	refused: z.string().max(1000).nullable(),
+	/** The boxes that do not answer; `canBeLost` when the box is offline, so the owner may say it is gone for good. */
+	away: z
+		.array(
+			z.object({
+				box: BoxId,
+				label: z.string().max(100),
+				canBeLost: z.boolean(),
+			}),
+		)
+		.max(2),
+});
+export type MoveSettlePlan = z.infer<typeof MoveSettlePlan>;
+
 export const OriginalState = z.enum([
 	"copying",
 	"moving",
