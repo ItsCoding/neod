@@ -33,6 +33,7 @@ import {
 	NEO_UPDATE_PATHS,
 	NeoError,
 	panelHost,
+	panelOrigin,
 	type StackName,
 	zoneOf,
 } from "@neo/shared";
@@ -3691,6 +3692,11 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				isAllowedOrigin(policy.allowedOrigins(), origin),
 			peerAddress: deps.terminal?.peerAddress,
 			clientIp: (request, peer) => policy.clientIp(request, peer),
+			// the private name only, as in the command of "Add a computer"
+			origin: () => {
+				const names = gateway?.names();
+				return names ? panelOrigin(names) : undefined;
+			},
 		});
 
 	// Memory's export, downloaded by the signed-in browser with a one-time ticket.

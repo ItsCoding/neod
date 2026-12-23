@@ -1,4 +1,4 @@
-import { randomInt, randomUUID } from "node:crypto";
+import { createHash, randomInt, randomUUID } from "node:crypto";
 import type { MemoryPlatform } from "@neo/shared";
 import { and, eq, isNull } from "drizzle-orm";
 import type { TokenService } from "../api-tokens/service.js";
@@ -12,13 +12,22 @@ import type { Decision } from "./decisions.js";
 export const CODE_MS = 10 * 60_000;
 /** Codes open at once; a further one takes the place of the oldest. */
 const MAX_CODES = 10;
-// no 0, 1, I, L or O: the code is read off a screen and typed
+// no 0, 1, I, L or O, so a code that is read out can be told apart
 const ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+/** 26 of 31 characters: more than 128 bits. */
+const CODE_LENGTH = 26;
+
+const digest = (code: string) =>
+	createHash("sha256")
+		.update(code.toUpperCase().replace(/[^A-Z0-9]/g, ""))
+		.digest("hex");
 
 export type DeviceRow = typeof memoryDevice.$inferSelect;
 
 export interface Devices {
 	invite(): { code: string; expiresAt: number };
+	/** Whether the code is open, without using it up. */
+	open(code: string): boolean;
 	/** Whether the code is open; it is used up by this. */
 	redeem(code: string): boolean;
 	connect(computer: { name: string; platform: MemoryPlatform }): {
@@ -52,7 +61,7 @@ export function createDevices(deps: {
 	first?: () => void;
 }): Devices {
 	const { db, tokens, clock } = deps;
-	/** Open codes and when they end; a restart forgets them. */
+	/** The hashes of the open codes and when they end; a restart forgets them. */
 	const codes = new Map<string, number>();
 	const byId = (id: string) =>
 		db.select().from(memoryDevice).where(eq(memoryDevice.id, id)).get();
@@ -87,17 +96,21 @@ export function createDevices(deps: {
 			while (codes.size >= MAX_CODES)
 				codes.delete(codes.keys().next().value as string);
 			const code = Array.from(
-				{ length: 8 },
+				{ length: CODE_LENGTH },
 				() => ALPHABET[randomInt(ALPHABET.length)],
 			).join("");
 			const expiresAt = now + CODE_MS;
-			codes.set(code, expiresAt);
-			return { code: `${code.slice(0, 4)}-${code.slice(4)}`, expiresAt };
+			codes.set(digest(code), expiresAt);
+			return { code, expiresAt };
+		},
+		open(input) {
+			const until = codes.get(digest(input));
+			return until !== undefined && clock() <= until;
 		},
 		redeem(input) {
-			const code = input.toUpperCase().replace(/[^A-Z0-9]/g, "");
-			const until = codes.get(code);
-			codes.delete(code);
+			const key = digest(input);
+			const until = codes.get(key);
+			codes.delete(key);
 			return until !== undefined && clock() <= until;
 		},
 		connect({ name, platform }) {

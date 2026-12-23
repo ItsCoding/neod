@@ -25,16 +25,21 @@ describe("the code of 'Add a computer'", () => {
 	test("is good once, for ten minutes, however it is typed", () => {
 		const { devices } = make();
 		const invite = devices.invite();
-		expect(invite.code).toMatch(/^[2-9A-HJ-NP-Z]{4}-[2-9A-HJ-NP-Z]{4}$/);
+		// 26 of 31 characters: more than 128 bits
+		expect(invite.code).toMatch(/^[2-9A-HJ-NP-Z]{26}$/);
 		expect(CODE_MS).toBe(600_000);
 		expect(invite.expiresAt).toBe(h.now.value + CODE_MS);
 		expect(devices.redeem("AAAA-AAAA")).toBe(false);
-		expect(
-			devices.redeem(` ${invite.code.toLowerCase().replace("-", "")} `),
-		).toBe(true);
+		// looking does not use it up
+		expect(devices.open(invite.code)).toBe(true);
+		expect(devices.open(invite.code)).toBe(true);
+		expect(devices.open("AAAA-AAAA")).toBe(false);
+		expect(devices.redeem(` ${invite.code.toLowerCase()} `)).toBe(true);
+		expect(devices.open(invite.code)).toBe(false);
 		expect(devices.redeem(invite.code)).toBe(false);
 		const late = devices.invite();
 		h.now.value += CODE_MS + 1;
+		expect(devices.open(late.code)).toBe(false);
 		expect(devices.redeem(late.code)).toBe(false);
 	});
 

@@ -43,6 +43,15 @@ const names = (db: AppHarness["db"]) =>
 		})
 		.run();
 
+/** What a computer fetches: the same way in, without a cookie. */
+const get = (url: string) =>
+	(h as AppHarness).app.inject({
+		method: "GET",
+		url,
+		remoteAddress: "127.0.0.1",
+		headers: { "x-neo-listener": "internal" },
+	});
+
 const start = async (features: FeatureId[], named = true) => {
 	h = await createAppHarness({
 		features,
@@ -81,6 +90,11 @@ describe("Memory in the app", () => {
 		const { db, login } = await start(["home"]);
 		for (const route of ["connect", "hello", "answer", "rows"])
 			expect((await post(route, {})).statusCode).toBe(404);
+		for (const url of [
+			"/memory/plugin/marketplace.json",
+			"/memory/connect/ABCDEFGHJKMNPQRSTUVWXYZ234",
+		])
+			expect((await get(url)).statusCode).toBe(404);
 		const session = await login();
 		const invite = await session.mutate("memory.invite", undefined);
 		expect(invite.status).not.toBe(200);
@@ -169,10 +183,16 @@ describe("Memory in the app", () => {
 		const { command, expiresAt } = invite.body.result.data;
 		expect(expiresAt).toBeGreaterThan(0);
 		const code =
-			/^curl -fsSL https:\/\/neo\.lab\.example\.com\/memory\/connect\/([0-9A-Z]{4}-[0-9A-Z]{4}) \| sh$/.exec(
+			/^curl -fsS https:\/\/neo\.lab\.example\.com\/memory\/connect\/([2-9A-HJ-NP-Z]{26}) \| sh$/.exec(
 				command,
 			)?.[1];
 		expect(code).toBeDefined();
+		const script = await get(`/memory/connect/${code}`);
+		expect(script.statusCode).toBe(200);
+		expect(script.body).toContain("url='https://neo.lab.example.com'");
+		const market = await get("/memory/plugin/marketplace.json");
+		const source = market.json().plugins[0].source;
+		expect((await get(new URL(source.url).pathname)).statusCode).toBe(200);
 		const connected = await post("connect", {
 			v: 1,
 			code,

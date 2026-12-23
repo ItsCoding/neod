@@ -29,6 +29,10 @@ import {
 } from "./location.js";
 import { createMoveJob } from "./move-job.js";
 import type { MemoryNasBind } from "./nas-bind.js";
+import {
+	type MemoryPluginDeps,
+	registerMemoryPluginRoute,
+} from "./plugin-route.js";
 import { createProjects, type Projects } from "./projects.js";
 import {
 	createRawStore,
@@ -261,7 +265,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		invite(origin) {
 			const { code, expiresAt } = devices.invite();
 			return {
-				command: `curl -fsSL ${origin}/memory/connect/${code} | sh`,
+				command: `curl -fsS ${origin}/memory/connect/${code} | sh`,
 				expiresAt,
 			};
 		},
@@ -303,13 +307,21 @@ export function createMemory(deps: MemoryDeps): Memory {
 	};
 }
 
-/** The device routes on the panel's app, and the start. */
+/** The device routes and what a computer fetches, on the panel's app, and the start. */
 export function registerMemory(
 	app: FastifyInstance,
 	memory: Memory,
-	http: Pick<MemoryRouteDeps, "originAllowed" | "peerAddress" | "clientIp">,
+	http: Pick<MemoryRouteDeps, "originAllowed" | "peerAddress" | "clientIp"> &
+		Pick<MemoryPluginDeps, "origin">,
 ): void {
-	registerMemoryRoute(app, { ...memory.route, ...http });
+	const { origin, ...device } = http;
+	registerMemoryRoute(app, { ...memory.route, ...device });
+	registerMemoryPluginRoute(app, {
+		devices: memory.devices,
+		origin,
+		originAllowed: http.originAllowed,
+		peerAddress: http.peerAddress,
+	});
 	app.addHook("onReady", async () => memory.start());
 	app.addHook("onClose", async () => memory.stop());
 }
