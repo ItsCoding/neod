@@ -181,6 +181,8 @@ describe("create, rename, kill", () => {
 			createdAt: 1_000_000,
 			lastActivityAt: 1_000_000,
 			paneCommand: "bash",
+			named: false,
+			number: 1,
 			scrollbackLines: 5000,
 			state: "running",
 			controller: null,
@@ -777,5 +779,219 @@ describe("reconcile and restart", () => {
 		expect(t.registry.get(id)?.state).toBe("running");
 		t.registry.stop();
 		expect(t.manual.intervals.size).toBe(0);
+	});
+});
+
+describe("what a session is titled by", () => {
+	const only = (t: ReturnType<typeof setup>) => t.remote[0] as RemoteSession;
+
+	test("a session neod named is not the owner's; a rename makes it the owner's", async () => {
+		const t = setup();
+		const { id, named } = await t.registry.create({ target: "host" });
+		expect(named).toBe(false);
+		expect(t.registry.rename(id, "build").named).toBe(true);
+	});
+
+	test("a typed name is the owner's; a name sent without saying so is judged by what it says", async () => {
+		const t = setup();
+		const typed = await t.registry.create({
+			target: "host",
+			name: "build",
+			named: true,
+		});
+		expect(typed.named).toBe(true);
+		const sent = await t.registry.create({ target: "host", name: "This host" });
+		expect(sent).not.toHaveProperty("named");
+	});
+
+	test("an adopted session keeps the name its owner gave it in tmux", async () => {
+		const t = setup();
+		t.remote.push({
+			id: null,
+			name: "my work",
+			createdAt: 700,
+			attachedClients: 1,
+			paneCommand: "bash",
+			cwd: "/home/user/work",
+		});
+		await t.registry.reconcile();
+		expect(t.registry.list()[0]).toMatchObject({
+			name: "my work",
+			named: true,
+		});
+	});
+
+	test("the repository follows the listing and stays while a listing cannot say", async () => {
+		const t = setup();
+		const { id } = await t.registry.create({ target: "host", cwd: "/srv/app" });
+		const repo = () => t.registry.get(id)?.repo;
+		only(t).repo = "app";
+		await t.registry.reconcile();
+		expect(repo()).toBe("app");
+		const changes = t.changes();
+		// the folder could not be looked at this time
+		delete only(t).repo;
+		await t.registry.reconcile();
+		expect(repo()).toBe("app");
+		expect(t.changes()).toBe(changes);
+		// another folder, and nothing is known of it: not the old one's repository
+		only(t).cwd = "/tmp";
+		await t.registry.reconcile();
+		expect(repo()).toBeUndefined();
+		only(t).repo = "tmp";
+		await t.registry.reconcile();
+		only(t).repo = null;
+		await t.registry.reconcile();
+		expect(repo()).toBeUndefined();
+	});
+
+	test("a session gets the smallest number no live session of its target has, and keeps it", async () => {
+		const t = setup();
+		const a = await t.registry.create({ target: "host" });
+		const b = await t.registry.create({ target: "host" });
+		const elsewhere = await t.registry.create({ target: "0123456789ab" });
+		expect([a.number, b.number, elsewhere.number]).toEqual([1, 2, 1]);
+		await t.registry.kill(a.id);
+		expect(t.registry.title(b.id)?.name).toBe("This host 2");
+		expect((await t.registry.create({ target: "host" })).number).toBe(1);
+		await t.registry.reconcile();
+		expect(t.registry.get(a.id)?.number).toBe(1);
+		expect(t.registry.get(b.id)?.number).toBe(2);
+	});
+
+	test("adopted sessions are numbered oldest first", async () => {
+		const t = setup();
+		for (const [name, createdAt] of [
+			["newer", 900],
+			["older", 700],
+		] as const)
+			t.remote.push({
+				id: null,
+				name,
+				createdAt,
+				attachedClients: 0,
+				paneCommand: "bash",
+				cwd: "/home/user",
+			});
+		await t.registry.reconcile();
+		expect(t.registry.list().map((s) => [s.name, s.number])).toEqual([
+			["older", 1],
+			["newer", 2],
+		]);
+	});
+
+	test("rows from before get their numbers when they are next listed, oldest first", async () => {
+		const t = setup();
+		const insert = t.db.$client.prepare(
+			`insert into terminal_session (id, name, target, user, cwd, created_at, last_activity_at, scrollback_lines, pane_command)
+			 values (?, ?, 'host', 'user', '/home/user', ?, 1, 5000, 'bash')`,
+		);
+		for (const [id, createdAt] of [
+			["newer00000", 200],
+			["older00000", 100],
+			["gone000000", 50],
+		] as const) {
+			insert.run(id, id, createdAt);
+			if (id !== "gone000000")
+				t.remote.push({
+					id,
+					name: `neo-${id}`,
+					createdAt,
+					attachedClients: 0,
+					paneCommand: "bash",
+					cwd: "/home/user",
+				});
+		}
+		expect(t.registry.get("newer00000")).not.toHaveProperty("number");
+		await t.registry.reconcile();
+		expect(t.registry.get("older00000")?.number).toBe(1);
+		expect(t.registry.get("newer00000")?.number).toBe(2);
+		// found gone by that listing: it gets one no session of its target has
+		expect(t.registry.get("gone000000")).toMatchObject({
+			state: "ended",
+			number: 3,
+		});
+	});
+
+	test("a session that is listed again takes a free number if a running one has its old one; a running one keeps its own", async () => {
+		const t = setup();
+		const a = await t.registry.create({ target: "host" });
+		const listed = t.remote.splice(0);
+		t.clock.advance(1);
+		await t.registry.reconcile();
+		expect(t.registry.get(a.id)?.state).toBe("ended");
+		const b = await t.registry.create({ target: "host" });
+		expect(b.number).toBe(1);
+		t.remote.push(...listed);
+		await t.registry.reconcile();
+		expect(t.registry.get(a.id)).toMatchObject({
+			state: "running",
+			number: 2,
+		});
+		expect(t.registry.get(b.id)?.number).toBe(1);
+	});
+
+	test("a session that is listed again keeps a number nobody took", async () => {
+		const t = setup();
+		await t.registry.create({ target: "host" });
+		const b = await t.registry.create({ target: "host" });
+		const listed = t.remote.splice(1);
+		t.clock.advance(1);
+		await t.registry.reconcile();
+		t.remote.push(...listed);
+		await t.registry.reconcile();
+		expect(t.registry.get(b.id)).toMatchObject({
+			state: "running",
+			number: 2,
+		});
+	});
+
+	// else a renamed machine turns neod's own name into one the owner seems to have chosen
+	test("a name neod made up follows the machine's new label", async () => {
+		const t = setup();
+		let label = "web-02";
+		t.driver.targets = async () => [{ id: "host", label, kind: "host" }];
+		const said = await t.registry.create({
+			target: "host",
+			name: "web-02",
+			named: false,
+		});
+		// the shell of a container and an older web build do not say
+		const unsaid = await t.registry.create({ target: "host", name: "web-02" });
+		const other = await t.registry.create({ target: "host", name: "web-01" });
+		expect([said.named, unsaid.named]).toEqual([false, false]);
+		expect(other).not.toHaveProperty("named");
+		label = "web-prod";
+		await t.registry.reconcile();
+		expect(t.registry.title(said.id)?.name).toBe("web-prod");
+		expect(t.registry.title(unsaid.id)?.name).toBe("web-prod 2");
+		expect(t.registry.title(other.id)?.name).toBe("web-01");
+	});
+
+	test("the title for a push says program, repository and, among alike, the machine", async () => {
+		const t = setup();
+		const a = await t.registry.create({ target: "host", cwd: "/srv/app" });
+		expect(t.registry.title(a.id)?.full).toBe("This host");
+		Object.assign(only(t), { paneCommand: "npm", repo: "app" });
+		await t.registry.reconcile();
+		expect(t.registry.title(a.id)).toEqual({
+			name: "npm · app",
+			subtitle: "This host",
+			full: "npm · app",
+		});
+		expect(t.registry.title("nosuchsess")).toBeUndefined();
+	});
+
+	// an ended session keeps its last title: a push must not count it as one to tell apart
+	test("the title for a push adds no machine because of an ended session", async () => {
+		const t = setup();
+		const a = await t.registry.create({ target: "host", cwd: "/srv/app" });
+		Object.assign(only(t), { paneCommand: "npm", repo: "app" });
+		await t.registry.reconcile();
+		await t.registry.kill(a.id);
+		const b = await t.registry.create({ target: "host", cwd: "/srv/app" });
+		Object.assign(only(t), { paneCommand: "npm", repo: "app" });
+		await t.registry.reconcile();
+		expect(t.registry.title(b.id)?.full).toBe("npm · app");
 	});
 });

@@ -1,56 +1,878 @@
-/* Processes tab of the Activity app. Prefix .prc- (see CONVENTIONS.md). Tokens only. */
+/* The Processes tab of the Activity app, as its approved mock. Prefix .prc- (see CONVENTIONS.md). */
+.prc {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
 .prc-tools {
 	display: flex;
 	align-items: center;
-	gap: 12px;
+	gap: 10px 14px;
 	flex-wrap: wrap;
 }
 .prc-search {
-	flex: 0 1 340px;
-	min-width: 200px;
+	flex: 0 1 360px;
+	min-width: 240px;
 }
-.prc-name {
-	max-width: 520px;
-}
-.prc-cmd {
-	display: block;
-	max-width: 100%;
-	overflow: hidden;
-	text-overflow: ellipsis;
+.prc-order {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	color: var(--fg-3);
+	font-size: 12.5px;
 	white-space: nowrap;
+}
+.prc-order .select {
+	width: auto;
+}
+.prc-status {
+	margin-left: auto;
+	display: flex;
+	align-items: center;
+	gap: 8px;
 	font-size: 12px;
 	color: var(--fg-3);
 }
-.prc-scope {
+.prc-stale {
+	opacity: 0.55;
+}
+.prc-foot {
+	margin: 0;
+	max-width: 92ch;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+
+/* the "i" of the columns: small to look at, not to hit */
+.prc-info {
+	position: relative;
+	display: inline-grid;
+	place-items: center;
+	width: 14px;
+	height: 14px;
+	margin-left: 4px;
+	vertical-align: -2px;
+	border-radius: 50%;
+	border: 1px solid var(--line-2);
+	font: italic 600 10px / 1 var(--font-sans);
+	color: var(--fg-3);
+	cursor: pointer;
+	flex: none;
+}
+.prc-info::after {
+	content: "";
+	position: absolute;
+	inset: -6px;
+}
+.prc-info:hover,
+.prc-info[aria-expanded="true"] {
+	color: var(--fg);
+	border-color: var(--fg-3);
+}
+.prc-pop {
+	z-index: 130;
+	width: 260px;
+	max-width: calc(100vw - 24px);
+	padding: 10px 12px;
+	white-space: pre-line;
+	background: var(--surface-2);
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-md);
+	box-shadow: var(--shadow-pop);
+	font: 400 12.5px / 1.45 var(--font-sans);
+	color: var(--fg);
+	text-align: left;
+}
+
+/* the table */
+.prc-tbl {
+	table-layout: fixed;
+}
+.prc-c-app {
+	width: 17%;
+}
+.prc-c-cpu {
+	width: 64px;
+}
+.prc-c-mem {
+	width: 76px;
+}
+.prc-c-rw {
+	width: 88px;
+}
+.prc-c-net {
+	width: 104px;
+}
+.prc-c-nas {
+	width: 146px;
+}
+.tbl.prc-tbl th {
+	padding: 0 8px;
+}
+.tbl.prc-tbl td {
+	padding: 5px 8px;
+	overflow: hidden;
+}
+.tbl.prc-tbl th:first-child,
+.tbl.prc-tbl td:first-child {
+	padding-left: 14px;
+}
+.tbl.prc-tbl th:last-child,
+.tbl.prc-tbl td:last-child {
+	padding-right: 12px;
+}
+.tbl.prc-tbl td.num {
+	font-family: var(--font-mono);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+.tbl.prc-tbl tr.click {
+	cursor: pointer;
+}
+.tbl.prc-tbl tr.prc-child td:first-child {
+	padding-left: 32px;
+}
+/* what a user of the history did, under its row */
+.tbl.prc-tbl tr.prc-sub-row td:first-child {
+	height: auto;
+	padding: 10px 14px;
+	background: var(--surface-2);
+}
+.tbl.prc-tbl tr[data-ended],
+.prc-card[data-ended] {
+	opacity: 0.45;
+}
+.prc-open {
+	display: block;
+	width: 100%;
+	min-width: 0;
+	text-align: left;
+	cursor: pointer;
+}
+.prc-open:focus-visible {
+	outline: none;
+}
+.prc-open[aria-disabled="true"],
+.prc-card[aria-disabled="true"] {
+	cursor: default;
+}
+.prc-tbl tr:has(.prc-open:focus-visible) {
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
+}
+/* both headers carry the arrow of "Disk use", though only one has `aria-sort` */
+.prc-tbl th[data-sorted] {
+	color: var(--fg);
+}
+.prc-tbl th[data-sorted] .i {
+	opacity: 1;
+}
+/* what the open details say about their own age */
+.prc-note p {
+	margin: 0 0 8px;
+	font-weight: 500;
+	color: var(--fg);
+}
+.prc-exp {
+	display: inline-block;
+	width: 12px;
+	color: var(--fg-3);
+}
+.prc-app {
+	display: block;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 11.5px;
+	color: var(--fg-2);
+}
+.prc-net {
 	display: flex;
 	flex-direction: column;
-	gap: 1px;
-	min-width: 0;
+	align-items: flex-end;
+	line-height: 1.35;
 }
-.prc-kind {
+.prc-net em {
+	font-style: normal;
+	font-family: var(--font-sans);
 	font-size: 11px;
 	color: var(--fg-3);
 }
-.prc-scope-name {
+
+/* what is open on the NAS; the shares take their colours in turn */
+.prc-chips {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	align-items: flex-start;
+}
+.prc-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+	height: 20px;
+	max-width: 100%;
+	padding: 0 8px;
+	border-radius: 4px;
+	border: 1px solid var(--line-2);
+	font-size: 11.5px;
+	white-space: nowrap;
+	overflow: hidden;
+}
+.prc-sq {
+	width: 8px;
+	height: 8px;
+	border-radius: 2px;
+	flex: none;
+	background: var(--prc-share);
+}
+/* a share's colour, on its square and on its part of a bar */
+.prc-sq,
+.prc-chart [data-s] {
+	--prc-share: #00a888;
+}
+.prc-sq[data-s="1"],
+.prc-chart [data-s="1"] {
+	--prc-share: #e76624;
+}
+.prc-sq[data-s="2"],
+.prc-chart [data-s="2"] {
+	--prc-share: #338ced;
+}
+.prc-sq[data-s="3"],
+.prc-chart [data-s="3"] {
+	--prc-share: #a78bfa;
+}
+.prc-sq[data-s="4"],
+.prc-chart [data-s="4"] {
+	--prc-share: #f472b6;
+}
+html[data-theme="light"] .prc-sq,
+html[data-theme="light"] .prc-chart [data-s] {
+	--prc-share: #00b894;
+}
+html[data-theme="light"] .prc-sq[data-s="1"],
+html[data-theme="light"] .prc-chart [data-s="1"] {
+	--prc-share: #f47230;
+}
+html[data-theme="light"] .prc-sq[data-s="2"],
+html[data-theme="light"] .prc-chart [data-s="2"] {
+	--prc-share: #257de0;
+}
+html[data-theme="light"] .prc-sq[data-s="3"],
+html[data-theme="light"] .prc-chart [data-s="3"] {
+	--prc-share: #7c3aed;
+}
+html[data-theme="light"] .prc-sq[data-s="4"],
+html[data-theme="light"] .prc-chart [data-s="4"] {
+	--prc-share: #db2777;
+}
+
+/* cards: the phone and a narrow window */
+.prc-cards {
+	overflow: hidden;
+}
+.prc-card {
+	display: block;
+	width: 100%;
+	padding: 10px 14px;
+	border-bottom: 1px solid var(--line);
+	text-align: left;
+}
+.prc-card:last-child {
+	border-bottom: 0;
+}
+.prc-card.prc-child {
+	padding-left: 30px;
+}
+.prc-card-top {
+	display: flex;
+	gap: 10px;
+	justify-content: space-between;
+	align-items: flex-start;
+}
+.prc-card-top .name-2 {
+	flex: 1;
+}
+.prc-rw {
+	flex: none;
+	text-align: right;
+	white-space: nowrap;
+	font-family: var(--font-mono);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+}
+.prc-card .prc-chips {
+	flex-direction: row;
+	flex-wrap: wrap;
+	margin-top: 6px;
+}
+
+/* details */
+.dlg:has(.prc-details) .dlg-h h2 {
+	font-family: var(--font-mono);
+	overflow-wrap: anywhere;
+}
+.prc-kv p {
+	margin: 0;
+	padding: 2px 0;
+	color: var(--fg-2);
+	overflow-wrap: anywhere;
+}
+.prc-kv code {
+	font-family: var(--font-mono);
+	font-size: 12px;
+	color: var(--fg);
+}
+.prc-details h3 {
+	margin: 18px 0 4px;
+	font-size: 12px;
+	font-weight: 600;
+	color: var(--fg-2);
+}
+.prc-files {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+.prc-files li {
+	padding: 8px 0;
+	border-top: 1px solid var(--line);
+}
+.prc-files li:first-child {
+	border-top: 0;
+}
+.prc-fline {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+}
+.prc-path {
+	flex: 1;
+	min-width: 0;
+	overflow-wrap: anywhere;
+	font-family: var(--font-mono);
+	font-size: 12px;
+}
+.prc-fsub {
+	margin-top: 2px;
+	font-size: 11.5px;
+	color: var(--fg-3);
+	overflow-wrap: anywhere;
+}
+
+/* The NAS line above the list: as high with a sentence as without one, so that the list does not move. */
+.prc-nasline {
+	height: 34px;
+}
+.prc-nl {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	width: 100%;
+	height: 100%;
+	padding: 0 12px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--surface);
+	font-size: 13px;
+	color: var(--fg-2);
+}
+.prc-nl:hover {
+	background: var(--hover);
+	border-color: var(--line-2);
+}
+.prc-nl-text {
+	flex: 1;
+	min-width: 0;
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
-.prc-trail {
-	white-space: nowrap;
+.prc-nl-go {
+	color: var(--fg-3);
 }
-.prc-note {
-	margin-top: 12px;
-	max-width: 80ch;
+.prc-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	flex: none;
+	background: var(--fg-3);
+}
+.prc-dot[data-dot="data"] {
+	background: var(--accent);
+}
+.prc-dot[data-dot="requests"] {
+	background: var(--warn);
+}
+
+/* The NAS part: the answer, what the badges mean, a card per share. */
+.prc-nas {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.prc-verdict {
+	display: flex;
+	align-items: flex-start;
+	gap: 14px;
+	padding: 16px 18px;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-md);
+}
+.prc-verdict[data-tone="busy"] {
+	border-color: var(--warn);
+	background: var(--warn-soft);
+}
+.prc-verdict[data-tone="quiet"] {
+	border-color: var(--ok);
+	background: var(--ok-soft);
+}
+.prc-verdict > i {
+	width: 10px;
+	height: 10px;
+	margin-top: 8px;
+	flex: none;
+	border-radius: 50%;
+	background: var(--fg-3);
+}
+.prc-verdict[data-tone="busy"] > i {
+	background: var(--warn);
+}
+.prc-verdict[data-tone="quiet"] > i {
+	background: var(--ok);
+}
+.prc-verdict > div {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.prc-verdict-title {
+	font-size: 18px;
+	line-height: 26px;
+	font-weight: 600;
+	letter-spacing: -0.012em;
+}
+.prc-verdict p {
+	max-width: 90ch;
+	margin-top: 4px;
+	color: var(--fg-2);
+}
+.prc-legend {
+	display: grid;
+	grid-template-columns: max-content minmax(0, 1fr);
+	gap: 4px 10px;
+	align-items: center;
+	padding: 0 2px;
+	font-size: 12px;
+	color: var(--fg-2);
+}
+.prc-legend > div {
+	display: contents;
+}
+/* the three badges are as wide as the widest, as in the mock */
+.prc-legend .badge {
+	width: 100%;
+}
+.badge.prc-possible {
+	border-color: var(--warn);
+	color: var(--warn);
+}
+.prc-share-h {
+	flex-wrap: wrap;
+	gap: 6px 12px;
+}
+/* a card with its numbers only, before the first look */
+.prc-share-h:last-child {
+	border-bottom: 0;
+}
+.prc-share-h .card-title {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.prc-rates {
+	font-family: var(--font-mono);
+	font-size: 12.5px;
+	font-variant-numeric: tabular-nums;
+	text-align: right;
+}
+.prc-ops {
+	font-size: 12px;
+	color: var(--fg-3);
+	text-align: right;
+}
+.prc-msg {
+	padding: 12px 14px;
+	color: var(--fg-2);
+}
+.prc-msg + .prc-msg,
+.prc-people + .prc-msg,
+.prc-msg + .prc-people {
+	border-top: 1px solid var(--line);
+}
+.prc-people h4 {
+	padding: 10px 14px 0;
+	font-size: 11.5px;
+	font-weight: 500;
+	color: var(--fg-3);
+}
+.prc-person {
+	display: grid;
+	grid-template-columns: 108px minmax(0, 1fr) 260px minmax(0, 1.4fr);
+	gap: 8px 14px;
+	align-items: start;
+	padding: 10px 14px;
+}
+.prc-person + .prc-person {
+	border-top: 1px solid var(--line);
+}
+.prc-person-name {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.prc-person-name button {
+	display: block;
+	max-width: 100%;
+	font-family: var(--font-mono);
+	font-size: 13.5px;
+	font-weight: 500;
+}
+.prc-person-name button:hover {
+	text-decoration: underline;
+}
+.prc-person-name button[aria-disabled="true"] {
+	cursor: default;
+	text-decoration: none;
+}
+.prc-person[data-ended] {
+	opacity: 0.45;
+}
+/* the cards, one element so that the order can hold over them */
+.prc-shares {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.prc-person-name span {
+	display: block;
+	font-size: 11.5px;
+	color: var(--fg-3);
+}
+.prc-io {
+	font-family: var(--font-mono);
+	font-size: 12px;
+	font-variant-numeric: tabular-nums;
+}
+.prc-io em {
+	display: block;
+	font: normal 400 11px var(--font-sans);
+	color: var(--fg-3);
+}
+.prc-hfile {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 1px 0;
+	font-family: var(--font-mono);
+	font-size: 12px;
+}
+.prc-hfile > span:first-child {
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.prc-hfile.prc-more {
+	font-family: var(--font-sans);
+	color: var(--fg-3);
+}
+
+@container app (max-width: 1239.98px) {
+	.prc-person {
+		grid-template-columns: 108px minmax(0, 1fr) minmax(0, 1fr);
+	}
+	.prc-held {
+		grid-column: 2 / -1;
+	}
+}
+
+/* In a window narrower than 1240 px CPU and Memory are not columns: the order select and the details have them. */
+@container app (max-width: 1239.98px) {
+	.prc-c-cpu,
+	.prc-c-mem,
+	.prc-cpu,
+	.tbl.prc-tbl td.prc-cpu,
+	.prc-mem,
+	.tbl.prc-tbl td.prc-mem {
+		display: none;
+	}
 }
 
 /* The width of the app frame, not the screen. */
 @container app (max-width: 639.98px) {
 	.prc-search {
 		flex: 1 1 100%;
+		min-width: 0;
 	}
-	.prc-tools .seg {
-		max-width: 100%;
-		overflow-x: auto;
+	.prc-search .input-group {
+		height: 38px;
 	}
+	.prc-tools .chips {
+		width: calc(100% + 32px);
+	}
+	.prc-status {
+		margin-left: 0;
+	}
+	/* a finger needs more than the circle it sees */
+	.prc-info::after {
+		inset: -15px;
+	}
+	/* two lines of the sentence, and more than 44 px for a finger */
+	.prc-nasline {
+		height: 52px;
+	}
+	.prc-nl-text {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 2;
+		white-space: normal;
+		line-height: 1.4;
+	}
+	.prc-verdict {
+		padding: 14px;
+		gap: 10px;
+	}
+	.prc-verdict-title {
+		font-size: 16.5px;
+		line-height: 23px;
+	}
+	.prc-share-h {
+		display: block;
+	}
+	.prc-rates,
+	.prc-ops {
+		margin-top: 4px;
+		text-align: left;
+	}
+	.prc-legend {
+		font-size: 11.5px;
+	}
+	.prc-person {
+		grid-template-columns: max-content minmax(0, 1fr);
+		gap: 6px 10px;
+	}
+	.prc-io,
+	.prc-held {
+		grid-column: 1 / -1;
+	}
+	.prc-io em {
+		display: inline;
+		margin-left: 6px;
+	}
+}
+
+/* The History part: the range, the chart, the sentence for the chosen time, the shares and the biggest users. */
+.prc-history {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.prc-htools {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px 14px;
+}
+/* at the right, also on a line of its own */
+.prc-htools > .seg {
+	margin-left: auto;
+}
+.prc-unit {
+	margin: 0 0 8px;
+}
+.prc-chart {
+	cursor: crosshair;
+	user-select: none;
+}
+.prc-chart rect[data-s] {
+	fill: var(--prc-share);
+}
+.prc-chart .prc-gap {
+	fill: color-mix(in srgb, var(--fg-3) 28%, transparent);
+}
+.prc-chart .prc-chosen {
+	fill: var(--accent-soft);
+	stroke: var(--accent);
+	stroke-width: 1;
+}
+.prc-chart .prc-disk {
+	fill: none;
+	stroke: var(--fg-2);
+	stroke-width: 1.5;
+	stroke-linejoin: round;
+}
+.prc-tip {
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 2px;
+}
+.prc-hlegend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 14px;
+	margin-top: 8px;
+	font-size: 12px;
+	color: var(--fg-2);
+}
+.prc-key {
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+.prc-sq.prc-key-unnamed {
+	background: repeating-linear-gradient(
+		45deg,
+		var(--fg-2) 0 2px,
+		transparent 2px 4px
+	);
+}
+.prc-sq.prc-key-unknown {
+	background: radial-gradient(var(--fg-2) 1px, transparent 1.5px) 0 0 / 4px 4px;
+}
+.prc-sq.prc-key-gap {
+	background: color-mix(in srgb, var(--fg-3) 28%, transparent);
+}
+.prc-key-disk {
+	width: 14px;
+	height: 0;
+	border-top: 1.5px solid var(--fg-2);
+}
+.prc-selbar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px 12px;
+	min-height: 28px;
+	margin-top: 8px;
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.prc-span {
+	display: flex;
+	flex-direction: column;
+	gap: 12px;
+}
+.prc-headline {
+	margin: 0;
+	font-size: 16px;
+	line-height: 24px;
+	font-weight: 600;
+}
+.prc-coverage {
+	margin: 4px 0 0;
+	font-size: 12.5px;
+	color: var(--fg-2);
+}
+.prc-reasons,
+.prc-sharerows,
+.prc-users ul,
+.prc-udetail ul {
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+.prc-why {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	margin-top: 8px;
+	color: var(--fg-2);
+}
+.badge.prc-unknown {
+	border-style: dashed;
+}
+.prc-sharerow {
+	display: flex;
+	align-items: baseline;
+	gap: 8px;
+	padding: 9px 14px;
+}
+.prc-sharerow + .prc-sharerow {
+	border-top: 1px solid var(--line);
+}
+.prc-users-title {
+	margin: 4px 0 0;
+	font-size: 13.5px;
+	font-weight: 600;
+}
+.prc-c-used {
+	width: 200px;
+}
+.prc-cmd {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.prc-used {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 4px;
+}
+.prc-use {
+	display: inline-flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 6px;
+	white-space: nowrap;
+}
+/* a badge that also says for how long is wider than the column: it goes under the share, and wraps if it must */
+.prc-use .badge {
+	height: auto;
+	min-height: 20px;
+	padding-block: 2px;
+	line-height: 1.2;
+	white-space: normal;
+}
+.prc-ucard {
+	padding: 10px 14px;
+}
+.prc-ucard + .prc-ucard {
+	border-top: 1px solid var(--line);
+}
+.prc-ubtn {
+	display: block;
+	width: 100%;
+	text-align: left;
+}
+.prc-ucard .prc-used {
+	flex-direction: row;
+	flex-wrap: wrap;
+	margin-top: 6px;
+}
+.prc-udetail {
+	font-size: 12px;
+	color: var(--fg-3);
+}
+.prc-ucard .prc-udetail {
+	margin-top: 8px;
+}
+.prc-udetail p {
+	margin: 0;
+}
+.prc-udetail .prc-files-title {
+	margin-top: 6px;
+	color: var(--fg-2);
+}
+.prc-seen {
+	padding: 1px 0;
+	overflow-wrap: anywhere;
+	font-family: var(--font-mono);
+	color: var(--fg);
+}
+.prc-seen.prc-more {
+	font-family: var(--font-sans);
+	color: var(--fg-3);
 }

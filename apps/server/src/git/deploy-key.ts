@@ -113,7 +113,7 @@ export class DeployKeys {
 		};
 	}
 
-	/** The newest draft key that has not been used yet (the web wizard does not send the id back). */
+	/** The newest draft key that has not been used yet, for an access test that names none. Create never takes it. */
 	newestDraftId(): string | null {
 		const found = this.secrets
 			.list("draft/")
@@ -140,6 +140,13 @@ export class DeployKeys {
 		this.secrets.delete(privateName({ kind: "draft", draftId: id }));
 		this.secrets.delete(draftPublicName(id));
 		return true;
+	}
+
+	/** The draft of a setup that was given up goes, private key included. No such draft: nothing to do. */
+	dropDraft(draftId: string): void {
+		const id = GitDraftId.parse(draftId);
+		this.secrets.delete(privateName({ kind: "draft", draftId: id }));
+		this.secrets.delete(draftPublicName(id));
 	}
 
 	/** Drafts older than a day are deleted. */

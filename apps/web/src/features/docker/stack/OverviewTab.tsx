@@ -1,38 +1,21 @@
-import type {
-	Container,
-	RiskCode,
-	StackDetail,
-	LogLine as WireLine,
-} from "@neo/shared";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import type { Container, StackDetail, LogLine as WireLine } from "@neo/shared";
 import { useState } from "react";
 import { Icon } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
-import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
-import { Dialog } from "@/components/ui/dialog";
 import { type LogLevel, LogViewer } from "@/components/ui/log-viewer";
 import { ActivityBreakdown } from "@/features/activity/ActivityBreakdown";
-import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { formatUp, stackHref } from "@/features/docker/format";
-import { isJobFailure, JobLog, useJob } from "@/features/docker/JobLog";
-import {
-	stackDetailKey,
-	stacksKey,
-	useRevisions,
-} from "@/features/docker/queries";
-import { allAcknowledged, RiskAck } from "@/features/docker/RiskAck";
-import { RISK_TEXT } from "@/features/docker/risk";
+import { useRevisions } from "@/features/docker/queries";
 import { ContainersTable } from "@/features/docker/stack/ContainersTable";
 import { DeployTimeline } from "@/features/docker/stack/DeployTimeline";
 import { ResourceCharts } from "@/features/docker/stack/ResourceCharts";
 import { RollbackDialog } from "@/features/docker/stack/RollbackDialog";
 import { useLogStream } from "@/features/docker/useLogStream";
-import { messageOf, useStackAction } from "@/features/docker/useStacks";
+import { useStackAction } from "@/features/docker/useStacks";
 import { AutoUpdateLine } from "@/features/maintenance/autoupdate/AutoUpdateLine";
 import { formatTime } from "@/lib/format";
 import { useHostInfo } from "@/lib/host";
-import { trpcClient } from "@/lib/trpc";
 
 const LEVELS: Record<string, LogLevel> = {
 	debug: "DEBUG",
@@ -268,148 +251,6 @@ function CrashCallout({
 	);
 }
 
-/** `code|service|detail` as a line: the service and the concrete value. */
-const detailText = (key: string): string => {
-	const [code = "", service = "", ...rest] = key.split("|");
-	return `${service || "stack"}: ${rest.join("|") || code}`;
-};
-
-/** A new commit or compose change added risks that were not approved: list them and let the owner approve and deploy. */
-function ApprovalBanner({ stack }: { stack: StackDetail }) {
-	// What the owner looks at is frozen when the dialog opens (token, flags, details): a refetch that brings a newer
-	// revision must not send the ticks given for the older one.
-	const [shown, setShown] = useState<StackDetail["approval"]>(null);
-	const open = shown !== null;
-	const [acknowledged, setAcknowledged] = useState<RiskCode[]>([]);
-	const [jobId, setJobId] = useState<string | null>(null);
-	const queryClient = useQueryClient();
-	const retryAfterConfirm = useRetryAfterConfirm();
-	const approval = stack.approval;
-	const replaced = shown !== null && approval?.token !== shown.token;
-	const { job } = useJob(jobId);
-	const approve = useMutation({
-		mutationFn: () => {
-			const opId = crypto.randomUUID();
-			return retryAfterConfirm(() =>
-				trpcClient.stacks.approve.mutate({
-					name: stack.name,
-					opId,
-					acknowledge: acknowledged,
-					// The revision the owner looked at: a newer one that replaced it is refused by the server.
-					token: shown?.token ?? "",
-				}),
-			);
-		},
-		onSuccess: (result) => {
-			setJobId(result.jobId);
-			void queryClient.invalidateQueries({ queryKey: stacksKey });
-			void queryClient.invalidateQueries({
-				queryKey: stackDetailKey(stack.name),
-			});
-		},
-	});
-	if (!approval) return null;
-	const failed = isJobFailure(job);
-	return (
-		<>
-			<div className="mb12 dkr-ban">
-				<Banner
-					kind="warn"
-					title="Needs your approval"
-					action={
-						<Button
-							size="sm"
-							variant="primary"
-							onClick={() => {
-								setAcknowledged([]);
-								setShown(approval);
-							}}
-						>
-							Review and deploy
-						</Button>
-					}
-				>
-					{approval.commit ? `Commit ${approval.commit} ` : "A change "}adds{" "}
-					{approval.risks.map((r) => RISK_TEXT[r].title).join(", ")}. neod did
-					not deploy it.
-				</Banner>
-			</div>
-			<Dialog
-				open={open}
-				onOpenChange={(next) => {
-					if (jobId && job?.state !== "succeeded" && !failed) return;
-					if (!next) setShown(null);
-				}}
-				title={`Approve and deploy ${stack.name}`}
-				icon="shield-check"
-				size="md"
-				footer={
-					jobId ? (
-						<Button onClick={() => setShown(null)}>Close</Button>
-					) : (
-						<>
-							<Button onClick={() => setShown(null)}>Cancel</Button>
-							<Button
-								variant="primary"
-								icon="rocket"
-								loading={approve.isPending}
-								disabled={
-									replaced || !allAcknowledged(shown?.risks ?? [], acknowledged)
-								}
-								onClick={() => approve.mutate()}
-							>
-								Approve and deploy
-							</Button>
-						</>
-					)
-				}
-			>
-				<div className="stack-16">
-					{jobId ? (
-						<JobLog
-							jobId={jobId}
-							title={`Deploy log · ${stack.name}`}
-							height={240}
-							job={job}
-						/>
-					) : (
-						<>
-							<p className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
-								These powers are new since the last approved deploy. Tick each
-								one to allow it.
-							</p>
-							{replaced ? (
-								<Banner kind="warn" title="A newer revision is waiting">
-									This one was replaced while you were looking at it. Close this
-									window and review the new one.
-								</Banner>
-							) : null}
-							{(shown?.details.length ?? 0) > 0 ? (
-								<ul className="muted" style={{ fontSize: 12, margin: 0 }}>
-									{shown?.details.map((d) => (
-										<li key={d}>{detailText(d)}</li>
-									))}
-								</ul>
-							) : null}
-							<RiskAck
-								risks={shown?.risks ?? []}
-								acknowledged={acknowledged}
-								onChange={setAcknowledged}
-								title="New powers in this change"
-							/>
-						</>
-					)}
-					{approve.isError ? (
-						<Banner kind="error" title="Could not approve">
-							{messageOf(approve.error)}
-						</Banner>
-					) : null}
-				</div>
-			</Dialog>
-		</>
-	);
-}
-
 export function OverviewTab({ stack }: { stack: StackDetail }) {
 	const timeZone = useHostInfo().data?.timeZone;
 	const revisions = useRevisions(stack.name);
@@ -417,7 +258,6 @@ export function OverviewTab({ stack }: { stack: StackDetail }) {
 	const rollingRevision = revisions.data?.find((r) => r.rev === rolling);
 	return (
 		<>
-			<ApprovalBanner stack={stack} />
 			<CrashCallout
 				stack={stack}
 				timeZone={timeZone}

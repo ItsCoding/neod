@@ -2,9 +2,11 @@ import {
 	type DeviceInfo,
 	isServerTarget,
 	type SshServerView,
+	sessionTitles,
 	type TerminalSession,
 	type TerminalTarget,
 } from "@neo/shared";
+import type { ReactElement, ReactNode } from "react";
 import type { StatusKind } from "@/components/ui/status-dot";
 import type {
 	SidebarItem,
@@ -13,6 +15,7 @@ import type {
 import { ANSWER_LABEL } from "./answer-words";
 import { groupAnswer, groupSessions, type SessionGroup } from "./groups";
 import { ownState, serverState } from "./servers/server-state";
+import { labelFrom } from "./session-info";
 import { dotKind } from "./TabStrip";
 
 /** Why a machine's sessions cannot be opened right now (the manager says the same under the group). */
@@ -51,6 +54,15 @@ function footerOf(group: SessionGroup): { footer?: string } {
 const attached = (session: TerminalSession): number =>
 	(session.controller ? 1 : 0) + session.mirrors.length;
 
+type Wrap = (row: ReactElement) => ReactNode;
+
+/** The menus of the sidebar's rows and headings (`sidebar-menus.tsx`). */
+export type SidebarMenus = {
+	session(session: TerminalSession): Wrap;
+	/** A machine's or a saved server's own row. */
+	place(target: string): Wrap;
+};
+
 export type TerminalSidebarInput = {
 	sessions: readonly TerminalSession[];
 	/** Undefined until the server has answered; a group is then named by its id. */
@@ -67,6 +79,7 @@ export type TerminalSidebarInput = {
 	/** The saved servers, when their screens are switched on: each is listed, with its sessions under it. */
 	servers?: readonly SshServerView[] | undefined;
 	now?: number;
+	menus?: SidebarMenus | undefined;
 };
 
 /**
@@ -80,6 +93,12 @@ export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 	const current = currentId
 		? sessions.find((s) => s.id === currentId)
 		: undefined;
+	const labelOf = labelFrom(targets);
+	const titles = sessionTitles(
+		sessions,
+		(target) =>
+			labelOf(target) ?? input.servers?.find((s) => s.id === target)?.name,
+	);
 	const head: SidebarItem[] = [
 		{
 			id: "sessions",
@@ -100,21 +119,24 @@ export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 			id: "history",
 			label: "History",
 			icon: "history",
-			sub: current?.name,
+			sub: current && titles.get(current.id)?.name,
 			onSelect: () => onHistory(currentId),
 		});
 	}
 	const item = (s: TerminalSession): SidebarItem => {
 		const count = attached(s);
 		const window = input.elsewhere?.(s.id);
+		const title = titles.get(s.id);
 		return {
 			id: `session:${s.id}`,
-			label: s.name,
+			label: title?.name ?? s.name,
+			...(title?.subtitle ? { sub: title.subtitle } : {}),
 			href: href(`/terminal/${s.id}`),
 			icon: "terminal" as const,
 			dot: dotOf(s, device),
 			...(count > 0 ? { count } : {}),
 			...(window === undefined ? {} : { tag: `Win ${window}` }),
+			...(input.menus ? { menu: input.menus.session(s) } : {}),
 		};
 	};
 	const { servers } = input;
@@ -126,6 +148,7 @@ export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 				id: `target:${group.id}`,
 				title: group.label,
 				items: group.sessions.map(item),
+				...(input.menus ? { menu: input.menus.place(group.id) } : {}),
 				...footerOf(group),
 			}),
 		);
@@ -155,6 +178,7 @@ export function terminalSidebar(input: TerminalSidebarInput): SidebarSection[] {
 					dot: state.dot,
 					...(answering ? { sub: ANSWER_LABEL[answering.state] } : {}),
 					...(own ? { children: own.map(item) } : {}),
+					...(input.menus ? { menu: input.menus.place(server.id) } : {}),
 				};
 			}),
 			{

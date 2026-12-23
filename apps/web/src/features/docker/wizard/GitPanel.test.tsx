@@ -49,6 +49,7 @@ function Harness() {
 		auto: "poll",
 		pollMinutes: 5,
 		test: { state: "idle" },
+		draftId: "d".repeat(22),
 	});
 	return (
 		<GitPanel
@@ -203,6 +204,17 @@ describe("GitPanel host key confirmation", () => {
 		expect(await screen.findByText(/key of github\.com changed/)).toBeTruthy();
 		expect(screen.queryByRole("button", TRUST)).toBeNull();
 		expect(mocks.testAccess).toHaveBeenCalledTimes(1);
+	});
+
+	it("asks for the key and tests with the setup's own draft id", async () => {
+		const user = userEvent.setup();
+		renderPanel();
+		await screen.findByDisplayValue("ssh-ed25519 AAAA neod");
+		expect(mocks.deployKey).toHaveBeenCalledWith({ draftId: "d".repeat(22) });
+		await user.click(screen.getByRole("button", { name: "Test access" }));
+		expect(mocks.testAccess).toHaveBeenCalledWith(
+			expect.objectContaining({ draftId: "d".repeat(22) }),
+		);
 	});
 
 	it("changing the URL drops the question", async () => {

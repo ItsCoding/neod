@@ -671,8 +671,14 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 		);
 		if (end.state === "stopped") return sentence;
 		const after = await untilIdle(ctx, name);
-		if (after.approval)
-			return `${sentence}\n${waitingForOwner(name, after.approval.risks)}`;
+		if (after.approval) {
+			// a deploy that parked for the owner ends its job well, but nothing was deployed: do not say it succeeded
+			const head =
+				end.state === "succeeded"
+					? `Job ${started.jobId} (revision ${started.rev}) did not start ${name}.`
+					: sentence;
+			return `${head}\n${waitingForOwner(name, after.approval.risks)}`;
+		}
 		return `${sentence}\nStack ${name} is ${after.state}, ${after.containers.up} of ${after.containers.total} containers up.`;
 	}
 
@@ -1072,7 +1078,7 @@ export function createDockerTools(options: DockerToolOptions = {}): ToolModule {
 					.enum(["none", "deployKey"])
 					.default("none")
 					.describe(
-						"deployKey: neod makes the key on create (or adopts the newest wizard key). The owner must add its public part as a read-only deploy key in the repository before the first deploy; stack_create and stack_get show it.",
+						"deployKey: neod makes a new key on create. The owner must add its public part as a read-only deploy key in the repository before the first deploy; stack_create and stack_get show it.",
 					),
 			}),
 		]);

@@ -152,10 +152,53 @@ describe("TabStrip menu", () => {
 		renderStrip();
 		open("beta");
 		expect(menuItems()).toEqual([
-			"Renameor double-click the tabF2",
+			"Rename…or double-click the tabF2",
 			"Close tabThe session keeps running",
 			"Kill session…Asks first",
 		]);
+	});
+
+	it("has the entries of the sessions list too, for the page to carry out", async () => {
+		const onAction = vi.fn();
+		renderStrip({ onAction });
+		open("beta");
+		expect(menuItems()).toEqual(
+			[
+				"Rename…or double-click the tab",
+				"Close tabThe session keeps running",
+				"Detach",
+				"Kill session…Asks first",
+			].map((text, i) => (i === 0 ? `${text}F2` : text)),
+		);
+		await userEvent.click(screen.getByRole("menuitem", { name: "Detach" }));
+		expect(onAction).toHaveBeenCalledWith("detach", SESSIONS[1]);
+	});
+
+	it("titles an unnamed tab by what runs there", () => {
+		renderStrip({
+			sessions: [
+				session({
+					id: A,
+					name: "Session aaaa",
+					named: false,
+					paneCommand: "npm",
+					cwd: "/home/user/site/web",
+					repo: "site",
+				}),
+			],
+			tabs: [A],
+		});
+		expect(screen.getByRole("tab").textContent).toBe("npm · site");
+		expect(
+			screen.getByRole("button", { name: "Close npm · site" }),
+		).toBeTruthy();
+	});
+
+	it("leaves a name as it was when the field is closed unchanged, whatever runs meanwhile", async () => {
+		renderStrip();
+		tab("alpha").focus();
+		await userEvent.keyboard("{F2}{Enter}");
+		expect(mocks.rename).not.toHaveBeenCalled();
 	});
 
 	it("moves a tab to a new window or to another one", async () => {

@@ -583,7 +583,10 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 			expect(first.reports).toEqual([{ hop: "dest", result: "ok" }]);
 
 			const second = driverFor(ep).driver;
-			expect((await second.list(TARGET)).map((s) => s.id)).toContain(ID);
+			const listed = await second.list(TARGET);
+			expect(listed.map((s) => s.id)).toContain(ID);
+			// the look for repositories ran on the server and finished: the account's home is in none
+			expect(listed.find((s) => s.id === ID)?.repo).toBeNull();
 			const sftp = await second.openSftp?.(TARGET);
 			if (!sftp) throw new Error("no sftp");
 			try {

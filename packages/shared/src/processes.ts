@@ -603,6 +603,13 @@ export const HistoryShare = z.object({
 });
 export type HistoryShare = z.infer<typeof HistoryShare>;
 
+/** What a program held on a share over a span. */
+export const HistoryUserNas = HistoryNas.extend({
+	/** Minutes in which it had `certainty`, the strongest it had there in the span. */
+	minutes: Count,
+});
+export type HistoryUserNas = z.infer<typeof HistoryUserNas>;
+
 export const HistoryUser = z.object({
 	app: HistoryApp,
 	program: z.string(),
@@ -614,7 +621,7 @@ export const HistoryUser = z.object({
 	netBytes: Count,
 	/** Minutes in which it was among the biggest users. */
 	minutes: Count,
-	nas: z.array(HistoryNas).max(PROCESS_HISTORY_SHARES_MAX),
+	nas: z.array(HistoryUserNas).max(PROCESS_HISTORY_SHARES_MAX),
 });
 export type HistoryUser = z.infer<typeof HistoryUser>;
 

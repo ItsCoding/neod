@@ -113,6 +113,7 @@ import {
 	acknowledgeable,
 	DEFAULT_POLICY,
 	homeRefsOf,
+	inStackFolder,
 	type Policy,
 } from "./risk.js";
 import type { StorageGates } from "./storage-gate.js";
@@ -364,9 +365,19 @@ export class StackService {
 			touch: (name) => this.touch(name),
 			onError: (error) => opts.onError?.(error),
 		});
-		this.startCreateDeploy = async (row) =>
-			(await this.deployer.start(row, { trigger: "create", acknowledge: [] }))
-				.jobId;
+		this.startCreateDeploy = async (row, review) => {
+			// the wizard's ticks count for a pasted file alone: it went along with the create as it was shown
+			const ticks = row.source.kind === "inline" ? review : undefined;
+			const started = await this.deployer.start(row, {
+				trigger: "create",
+				acknowledge: ticks?.acknowledge ?? [],
+				...(ticks ? { reviewed: ticks.riskKeys } : {}),
+				// a git stack's compose file is first seen inside this job: what needs the owner waits for them, as on any
+				// later deploy of it, instead of failing for a tick nobody could have given yet
+				...(row.source.kind === "git" ? { gateDetails: true } : {}),
+			});
+			return started.jobId;
+		};
 	}
 
 	// ---- NAS storage (3.18) ----
@@ -1106,7 +1117,7 @@ export class StackService {
 				}
 				this.touch(row.name);
 				const jobId = input.deploy
-					? ((await this.startCreateDeploy?.(row)) ?? null)
+					? ((await this.startCreateDeploy?.(row, input.review)) ?? null)
 					: null;
 				return { name: input.name, jobId };
 			},
@@ -1156,8 +1167,14 @@ export class StackService {
 		row: StackRow,
 		input: CreateStackInput,
 	) => Promise<void> | void;
-	/** The first deploy of a new stack (a job; the risks it finds are not acknowledged yet, so a risky stack fails there). */
-	startCreateDeploy?: (row: StackRow) => Promise<string | null>;
+	/**
+	 * The first deploy of a new stack (a job). The ticks of the wizard's Review step go with a pasted file; what they do
+	 * not cover, and any risk of a git stack, waits for the owner. Without ticks a risky file or folder fails there.
+	 */
+	startCreateDeploy?: (
+		row: StackRow,
+		review?: CreateStackInput["review"],
+	) => Promise<string | null>;
 
 	private async checkedSource(
 		source: StackSource,
@@ -1467,6 +1484,11 @@ export class StackService {
 				...found,
 				ok: found.ok && refusals.length === 0,
 				issues: [...refusals, ...found.issues],
+				// a new file is checked in a private folder: its keys name the stack's own folder by a word, so that the
+				// deploy can compare the ticks of the wizard's Review step with what it finds
+				...(!row && source.kind === "inline"
+					? { riskKeys: inStackFolder(found.riskKeys ?? [], directory) }
+					: {}),
 			};
 			if (row)
 				this.analysed.set(row.id, {

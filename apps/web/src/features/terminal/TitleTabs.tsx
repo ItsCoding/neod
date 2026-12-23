@@ -5,6 +5,8 @@ import { trpcClient } from "@/lib/trpc";
 import { type CloseChoice, CloseTerminalDialog } from "./CloseTerminalDialog";
 import { killFailure } from "./close-ask";
 import { useServerColours } from "./servers/queries";
+import { useSessionActions } from "./session-actions";
+import { useSessionTitles } from "./session-info";
 import { TabStrip } from "./TabStrip";
 import { useTabMoves } from "./tab-moves";
 import { useOpenTabs, useTerminalWindow } from "./useTerminalWindow";
@@ -42,6 +44,8 @@ export function useTitleTabs({
 	const win = useTerminalWindow();
 	const { tabs, close, reorder } = useOpenTabs(undefined, sessions);
 	const moves = useTabMoves(sessions);
+	const titleOf = useSessionTitles(sessions, tabs);
+	const actions = useSessionActions(sessions);
 	const colourOf = useServerColours(sessions);
 	const [ask, setAsk] = useState<Ask | null>(null);
 	// Closing the window from this screen asks about the same tabs.
@@ -54,7 +58,7 @@ export function useTitleTabs({
 			close(id);
 			return;
 		}
-		setAsk({ id, name: listed.name });
+		setAsk({ id, name: titleOf(listed).full });
 	};
 	// The question goes by what is true now: a tab dragged to another window takes its question along.
 	const sessionNow = useSessionNow(device);
@@ -108,6 +112,14 @@ export function useTitleTabs({
 					onClose={closeTab}
 					// "Kill session…" is the same question; it is offered for running sessions only.
 					onKill={closeTab}
+					onAction={(action, of) => {
+						if (action === "detach") actions.detach([of]);
+						else if (action === "forget") actions.forget(of);
+						else {
+							actions.remove(of);
+							close(of.id);
+						}
+					}}
 					onReorder={reorder}
 					moves={moves}
 					windowNumber={win.number}
@@ -120,6 +132,7 @@ export function useTitleTabs({
 		dialog: (
 			<>
 				{windowClose}
+				{actions.dialog}
 				{ask ? (
 					<CloseTerminalDialog
 						name={ask.name}

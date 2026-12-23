@@ -511,7 +511,7 @@ textarea.control { height: auto; min-height: 88px; padding: 8px 10px; resize: ve
   .lrow { min-height: 60px; padding: 8px 4px 8px 14px; } .lrow .icon-btn { margin-right: 0; }
   /* dialogs become bottom sheets */
   .dlg-scrim { padding: 0; place-items: end stretch; overflow: hidden; }
-  .dlg { max-width: none !important; width: 100%; max-height: 92dvh; border-radius: 20px 20px 0 0; border-bottom: 0; animation: sheet-in .28s var(--ease); padding-bottom: var(--safe-b); }
+  .dlg { max-width: none !important; width: 100%; min-width: 0; max-height: 92dvh; border-radius: 20px 20px 0 0; border-bottom: 0; animation: sheet-in .28s var(--ease); padding-bottom: var(--safe-b); }
   .dlg[data-phone='full'] { max-height: none; height: 100dvh; border-radius: 0; border: 0; } .dlg[data-phone='full'] .dlg-grab { display: none; }
   @keyframes sheet-in { from { transform: translateY(100%); } to { transform: none; } }
   .dlg-grab { display: block; width: 36px; height: 4px; border-radius: 2px; background: var(--line-2); margin: 8px auto 0; flex: none; }

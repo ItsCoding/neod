@@ -3,6 +3,7 @@ import { APP_NAVS } from "@/features/native/app-navs";
 import { windowKeyOf } from "@/pages";
 import { appsFor, BUILTIN_APPS, DEFAULT_PINS } from "./builtin-apps";
 import { openApp } from "./dock-model";
+import { cascade } from "./geometry";
 import { openHref } from "./open-href";
 import { createInitialState } from "./reducer";
 import { createController, createDesktopStore } from "./store";
@@ -21,6 +22,24 @@ describe("built-in apps", () => {
 				expect(windowKeyOf(action.href), action.href).not.toBeNull();
 			}
 		}
+	});
+
+	it("Activity opens wide enough for the CPU and Memory columns of the process list", () => {
+		const activity = BUILTIN_APPS.find((app) => app.id === "activity");
+		if (!activity) throw new Error("no Activity app");
+		// processes.css drops the two columns under 1240 px of the app: the window without its two borders of 1 px
+		const needs = 1240 + 2;
+		const opened = (w: number, h: number) =>
+			cascade(
+				0,
+				activity.defaultSize,
+				{ x: 0, y: 0, w, h },
+				activity.minSize ?? { w: 320, h: 200 },
+			).w;
+		expect(opened(1440, 840)).toBeGreaterThanOrEqual(needs);
+		expect(opened(1366, 700)).toBeGreaterThanOrEqual(needs);
+		// a screen that is too small: as wide as fits
+		expect(opened(1200, 700)).toBeLessThan(1200);
 	});
 
 	// The classic command palette is gone: what it found by a word, the launcher finds in the app's keywords (and the phone's app

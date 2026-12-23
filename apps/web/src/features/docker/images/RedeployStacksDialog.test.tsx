@@ -9,12 +9,23 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
+import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
+import { JELLYFIN_DETAIL } from "../test-fixtures";
 import { RedeployStacksDialog } from "./RedeployStacksDialog";
 
-const mocks = vi.hoisted(() => ({ deploy: vi.fn(), jobGet: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+	deploy: vi.fn(),
+	jobGet: vi.fn(),
+	get: vi.fn(),
+	approve: vi.fn(),
+}));
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
-		stacks: { deploy: { mutate: mocks.deploy } },
+		stacks: {
+			deploy: { mutate: mocks.deploy },
+			get: { query: mocks.get },
+			approve: { mutate: mocks.approve },
+		},
 		jobs: { get: { query: mocks.jobGet } },
 	},
 }));
@@ -23,7 +34,9 @@ function renderDialog(stacks: string[]) {
 	const root = createRootRoute({
 		component: () => (
 			<ToastProvider>
-				<RedeployStacksDialog stacks={stacks} onClose={() => {}} />
+				<ConfirmProvider>
+					<RedeployStacksDialog stacks={stacks} onClose={() => {}} />
+				</ConfirmProvider>
 			</ToastProvider>
 		),
 	});
@@ -101,5 +114,92 @@ describe("Redeploy stacks", () => {
 		await user.click(await screen.findByRole("button", { name: "Redeploy" }));
 		expect(await screen.findByText(/compose up failed/)).toBeTruthy();
 		expect(mocks.deploy).toHaveBeenCalledTimes(1);
+	});
+	it("a stack that waits for approval is not called redeployed; it is approved right there", async () => {
+		mocks.deploy.mockImplementation(async ({ name }: { name: string }) => ({
+			jobId: `job-${name}`,
+			rev: 2,
+		}));
+		mocks.jobGet.mockImplementation(async ({ id }: { id: string }) => ({
+			id,
+			state: "succeeded",
+			message: "",
+			result: {
+				result: id === "job-shop" ? "needs-approval" : "succeeded",
+			},
+		}));
+		mocks.get.mockResolvedValue({
+			...JELLYFIN_DETAIL,
+			name: "shop",
+			approval: {
+				commit: "e81b7c4",
+				risks: ["privileged"],
+				details: ["privileged|app|true"],
+				token: "tok-1",
+				at: 1,
+			},
+		});
+		mocks.approve.mockResolvedValue({ jobId: "job-approved", rev: 3 });
+		const user = userEvent.setup();
+		renderDialog(["shop", "blog"]);
+		await user.click(await screen.findByRole("button", { name: "Redeploy" }));
+		expect(await screen.findByText("Needs your approval")).toBeTruthy();
+		expect(screen.getByText("Waiting for approval")).toBeTruthy();
+		expect(screen.queryByText("Redeployed")).toBeNull();
+		expect(screen.queryByText("All stacks run the latest build")).toBeNull();
+		expect(screen.getByText("Not started")).toBeTruthy();
+		expect(mocks.deploy).toHaveBeenCalledTimes(1);
+
+		await user.click(screen.getByRole("button", { name: "Review and deploy" }));
+		await user.click(await screen.findByRole("checkbox"));
+		await user.click(
+			screen.getByRole("button", { name: "Approve and deploy" }),
+		);
+		expect(await screen.findByText("Redeployed")).toBeTruthy();
+		expect(mocks.approve).toHaveBeenCalledWith(
+			expect.objectContaining({ name: "shop", token: "tok-1" }),
+		);
+		expect(screen.queryByText("Needs your approval")).toBeNull();
+	});
+
+	it("a look at the approved deploy that fails ends the run: the dialog can be closed", async () => {
+		mocks.deploy.mockResolvedValue({ jobId: "job-shop", rev: 2 });
+		mocks.jobGet.mockImplementation(async ({ id }: { id: string }) => {
+			if (id === "job-approved") throw new Error("The server does not answer");
+			return {
+				id,
+				state: "succeeded",
+				message: "",
+				result: { result: "needs-approval" },
+			};
+		});
+		mocks.get.mockResolvedValue({
+			...JELLYFIN_DETAIL,
+			name: "shop",
+			approval: {
+				commit: null,
+				risks: ["privileged"],
+				details: ["privileged|app|true"],
+				token: "tok-1",
+				at: 1,
+			},
+		});
+		mocks.approve.mockResolvedValue({ jobId: "job-approved", rev: 3 });
+		const user = userEvent.setup();
+		renderDialog(["shop"]);
+		await user.click(await screen.findByRole("button", { name: "Redeploy" }));
+		await user.click(
+			await screen.findByRole("button", { name: "Review and deploy" }),
+		);
+		await user.click(await screen.findByRole("checkbox"));
+		await user.click(
+			screen.getByRole("button", { name: "Approve and deploy" }),
+		);
+		expect(await screen.findByText("The server does not answer")).toBeTruthy();
+		const close = screen
+			.getAllByRole("button", { name: "Close" })
+			.at(-1) as HTMLButtonElement;
+		expect(close.disabled).toBe(false);
+		expect(screen.queryByText("Redeploying…")).toBeNull();
 	});
 });

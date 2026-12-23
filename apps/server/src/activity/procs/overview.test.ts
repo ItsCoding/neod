@@ -127,6 +127,7 @@ function input(
 	return {
 		at: 1_800_000_000_000,
 		groups: [{ label: "photos", members: ["photos" as never], device: "0:41" }],
+		tablesRead: true,
 		windows,
 		identify: (pid, startTime) =>
 			identify(
