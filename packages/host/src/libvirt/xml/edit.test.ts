@@ -421,6 +421,17 @@ describe("restore editors", () => {
 		).toContain("OVMF_VARS_4M.ms.qcow2");
 	});
 
+	test("the stock NVRAM template is qcow2, also where the one before was raw", () => {
+		const raw = SOURCE.replace(
+			"template='/usr/share/OVMF/OVMF_VARS_4M.qcow2'",
+			"template='/usr/share/OVMF/OVMF_VARS_4M.fd'",
+		).replace("templateFormat='qcow2'", "templateFormat='raw'");
+		expect(raw).toContain("templateFormat='raw'");
+		const out = editDomain(raw, (doc) => doc.useStandardNvramTemplate());
+		expect(out).toContain("template='/usr/share/OVMF/OVMF_VARS_4M.qcow2'");
+		expect(out).toContain("templateFormat='qcow2'");
+	});
+
 	test("a disk or an NVRAM that is not there is a refusal", () => {
 		expect(() =>
 			editDomain(SOURCE, (doc) => doc.setDiskFile("vdz", "/p/x")),
