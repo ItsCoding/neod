@@ -1,0 +1,252 @@
+/**
+ * Which sessions are tabs of which Terminal window (spec 14, 3.1), per browser. The rule everywhere: **a session is in at
+ * most one window's list**, so two sockets of one device never fight for it. These lists are views: nothing here talks to
+ * the server, so nothing here can end, detach or remove a session.
+ */
+import { SessionId } from "@neo/shared";
+import { MAX_WINDOWS } from "@/features/desktop/limits";
+import { instanceOf } from "./href";
+
+export const WINDOWS_KEY = "neo-terminal-windows:v1";
+/** The one flat list from before there were several windows: read once, never written. */
+export const OLD_TABS_KEY = "neo-terminal-tabs";
+export const MAX_TABS = 16;
+/** The window whose addresses have no `instance`; the phone and the classic view have only this one. */
+export const MAIN_WINDOW = "main";
+
+/** Tab ids by window name (`main` or an instance), each in the order of the strip. */
+export type TerminalWindows = Readonly<Record<string, readonly string[]>>;
+
+const isSession = (id: unknown): id is string =>
+	SessionId.safeParse(id).success;
+const isWindow = (name: string) =>
+	name === MAIN_WINDOW || instanceOf(name) !== undefined;
+
+const json = (raw: string): unknown => {
+	try {
+		return JSON.parse(raw);
+	} catch {
+		return undefined;
+	}
+};
+const record = (value: unknown): Record<string, unknown> | undefined =>
+	typeof value === "object" && value !== null && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: undefined;
+
+/** The session ids of a stored list, each once. */
+const ids = (value: unknown): string[] =>
+	Array.isArray(value) ? [...new Set(value.filter(isSession))] : [];
+
+/** The stored lists; `oldRaw` seeds the main window when there is no new key yet. Anything unreadable gives nothing. */
+export function parseTerminalWindows(
+	raw: string | null,
+	oldRaw: string | null,
+): TerminalWindows {
+	if (raw === null) {
+		const old = ids(json(oldRaw ?? "[]")).slice(-MAX_TABS);
+		return old.length > 0 ? { [MAIN_WINDOW]: old } : {};
+	}
+	const stored = record(json(raw));
+	const windows = stored?.v === 1 ? record(stored.windows) : undefined;
+	if (!windows) return {};
+	// `main` first: it wins a session that is in two lists.
+	const names = Object.keys(windows)
+		.filter(isWindow)
+		.sort((a, b) => Number(b === MAIN_WINDOW) - Number(a === MAIN_WINDOW))
+		.slice(0, MAX_WINDOWS);
+	const seen = new Set<string>();
+	const result: Record<string, readonly string[]> = {};
+	for (const name of names) {
+		const tabs = ids(record(windows[name])?.tabs)
+			.filter((id) => !seen.has(id))
+			.slice(-MAX_TABS);
+		for (const id of tabs) seen.add(id);
+		result[name] = tabs;
+	}
+	return result;
+}
+
+export function ownerOf(
+	lists: TerminalWindows,
+	id: string,
+): string | undefined {
+	return Object.keys(lists).find((name) => lists[name]?.includes(id));
+}
+
+/** The lists with `name` set to `tabs`; an empty window is forgotten (the main one stays). */
+function withList(
+	lists: TerminalWindows,
+	name: string,
+	tabs: readonly string[],
+): TerminalWindows {
+	const { [name]: _, ...rest } = lists;
+	return tabs.length === 0 && name !== MAIN_WINDOW
+		? rest
+		: { ...lists, [name]: tabs };
+}
+
+export function removeTab(
+	lists: TerminalWindows,
+	name: string,
+	id: string,
+): TerminalWindows {
+	const tabs = lists[name];
+	if (!tabs?.includes(id)) return lists;
+	return withList(
+		lists,
+		name,
+		tabs.filter((other) => other !== id),
+	);
+}
+
+/** `tabs` with `id` before `beforeId`, or at the end. */
+const inserted = (
+	tabs: readonly string[],
+	id: string,
+	beforeId: string | null,
+): string[] => {
+	const rest = tabs.filter((other) => other !== id);
+	const at = beforeId === null ? -1 : rest.indexOf(beforeId);
+	rest.splice(at < 0 ? rest.length : at, 0, id);
+	return rest;
+};
+
+/** The session as a tab of `name` and of no other window. A full window lets its oldest tab go (the session keeps running). */
+export function addTab(
+	lists: TerminalWindows,
+	name: string,
+	id: string,
+): TerminalWindows {
+	if (!isSession(id)) return lists;
+	const owner = ownerOf(lists, id);
+	if (owner === name) return lists;
+	const without = owner === undefined ? lists : removeTab(lists, owner, id);
+	return withList(
+		without,
+		name,
+		[...(without[name] ?? []), id].slice(-MAX_TABS),
+	);
+}
+
+/** Moves a tab to another window, before `beforeId` or at its end. A full window takes nothing: the lists stay as they are. */
+export function moveTab(
+	lists: TerminalWindows,
+	id: string,
+	to: string,
+	beforeId: string | null = null,
+): TerminalWindows {
+	const owner = ownerOf(lists, id);
+	const target = lists[to] ?? [];
+	if (!isSession(id) || (owner !== to && target.length >= MAX_TABS))
+		return lists;
+	const without =
+		owner === undefined || owner === to ? lists : removeTab(lists, owner, id);
+	return withList(without, to, inserted(target, id, beforeId));
+}
+
+/** A new order within one window: `id` before `beforeId`, or at the end. */
+export function reorderTab(
+	lists: TerminalWindows,
+	name: string,
+	id: string,
+	beforeId: string | null,
+): TerminalWindows {
+	const tabs = lists[name];
+	if (!tabs?.includes(id) || id === beforeId) return lists;
+	const next = inserted(tabs, id, beforeId);
+	return next.every((other, i) => other === tabs[i])
+		? lists
+		: withList(lists, name, next);
+}
+
+/**
+ * Which window shows a session that is to be opened in `fallback`: the open window (`live`) that holds it already, else
+ * `fallback`, which takes it.
+ */
+export function openTab(
+	lists: TerminalWindows,
+	id: string,
+	fallback: string,
+	live: readonly string[],
+): { lists: TerminalWindows; window: string } {
+	const owner = ownerOf(lists, id);
+	if (owner !== undefined && live.includes(owner))
+		return { lists, window: owner };
+	return { lists: addTab(lists, fallback, id), window: fallback };
+}
+
+/** Drops the lists of windows that are not open (`keep`); the main list always stays. */
+export function pruneWindows(
+	lists: TerminalWindows,
+	keep: readonly string[],
+): TerminalWindows {
+	const names = Object.keys(lists);
+	const kept = names.filter(
+		(name) => name === MAIN_WINDOW || keep.includes(name),
+	);
+	if (kept.length === names.length) return lists;
+	return Object.fromEntries(kept.map((name) => [name, lists[name] ?? []]));
+}
+
+/** Takes away the tabs of sessions that are not in `known` (they no longer exist). */
+export function dropUnknown(
+	lists: TerminalWindows,
+	name: string,
+	known: ReadonlySet<string>,
+): TerminalWindows {
+	const tabs = lists[name];
+	if (!tabs || tabs.every((id) => known.has(id))) return lists;
+	return withList(
+		lists,
+		name,
+		tabs.filter((id) => known.has(id)),
+	);
+}
+
+let cache:
+	| { raw: string | null; oldRaw: string | null; lists: TerminalWindows }
+	| undefined;
+const listeners = new Set<() => void>();
+
+/** The lists of this browser: the same object until the stored text changes. */
+export function readTerminalWindows(): TerminalWindows {
+	const raw = localStorage.getItem(WINDOWS_KEY);
+	const oldRaw = raw === null ? localStorage.getItem(OLD_TABS_KEY) : null;
+	if (cache?.raw !== raw || cache.oldRaw !== oldRaw) {
+		cache = { raw, oldRaw, lists: parseTerminalWindows(raw, oldRaw) };
+	}
+	return cache.lists;
+}
+
+/** Applies a change and stores it in one write, so a move between two windows is never half done. */
+export function updateTerminalWindows(
+	change: (lists: TerminalWindows) => TerminalWindows,
+): TerminalWindows {
+	const current = readTerminalWindows();
+	const next = change(current);
+	if (next === current) return current;
+	localStorage.setItem(
+		WINDOWS_KEY,
+		JSON.stringify({
+			v: 1,
+			windows: Object.fromEntries(
+				Object.entries(next).map(([name, tabs]) => [name, { tabs }]),
+			),
+		}),
+	);
+	for (const listener of [...listeners]) listener();
+	return readTerminalWindows();
+}
+
+export function subscribeTerminalWindows(listener: () => void): () => void {
+	listeners.add(listener);
+	return () => {
+		listeners.delete(listener);
+	};
+}
+
+/** After the layout is restored: the lists of windows that did not come back go. Their sessions are not touched. */
+export function pruneTerminalWindows(live: readonly string[]): void {
+	updateTerminalWindows((lists) => pruneWindows(lists, live));
+}

@@ -1,0 +1,203 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	addTab,
+	dropUnknown,
+	MAX_TABS,
+	moveTab,
+	OLD_TABS_KEY,
+	openTab,
+	ownerOf,
+	parseTerminalWindows,
+	pruneTerminalWindows,
+	pruneWindows,
+	readTerminalWindows,
+	removeTab,
+	reorderTab,
+	subscribeTerminalWindows,
+	type TerminalWindows,
+	updateTerminalWindows,
+	WINDOWS_KEY,
+} from "./windows";
+
+/** A session id as the server makes them: ten characters of [a-z0-9]. */
+const id = (n: number) => `s${String(n).padStart(9, "0")}`;
+const A = id(1);
+const B = id(2);
+const C = id(3);
+
+const stored = (windows: Record<string, string[]>) =>
+	JSON.stringify({
+		v: 1,
+		windows: Object.fromEntries(
+			Object.entries(windows).map(([key, tabs]) => [key, { tabs }]),
+		),
+	});
+
+describe("parseTerminalWindows", () => {
+	it("seeds the main window from the old tab list when there is no new one", () => {
+		expect(parseTerminalWindows(null, JSON.stringify([A, B]))).toEqual({
+			main: [A, B],
+		});
+	});
+
+	it("does not seed once the new key exists", () => {
+		expect(
+			parseTerminalWindows(stored({ main: [C] }), JSON.stringify([A])),
+		).toEqual({ main: [C] });
+	});
+
+	it.each([
+		"not json",
+		"[]",
+		"null",
+		'{"v":2,"windows":{}}',
+		'{"v":1,"windows":[]}',
+	])("gives empty lists for %s", (raw) => {
+		expect(parseTerminalWindows(raw, JSON.stringify([A]))).toEqual({});
+	});
+
+	it("keeps only session ids, once each, and valid window names", () => {
+		const raw = stored({
+			main: [A, "../etc", A, B],
+			"Not An Instance": [C],
+		});
+		expect(parseTerminalWindows(raw, null)).toEqual({ main: [A, B] });
+	});
+
+	it("keeps a session that is in two lists in the first window, main first", () => {
+		const raw = stored({ w1: [A, B], main: [B, C] });
+		expect(parseTerminalWindows(raw, null)).toEqual({
+			main: [B, C],
+			w1: [A],
+		});
+	});
+
+	it("caps the tabs of a window and the number of windows", () => {
+		const many = Array.from({ length: 40 }, (_, i) => id(i));
+		const windows = Object.fromEntries(
+			Array.from({ length: 40 }, (_, i) => [`w${i}`, [id(100 + i)]]),
+		);
+		expect(parseTerminalWindows(stored({ main: many }), null).main).toEqual(
+			many.slice(-MAX_TABS),
+		);
+		expect(
+			Object.keys(parseTerminalWindows(stored(windows), null)),
+		).toHaveLength(24);
+	});
+});
+
+describe("one session, one window", () => {
+	const lists: TerminalWindows = { main: [A, B], w1: [C] };
+
+	it("addTab appends, keeps a tab where it is and takes it from other windows", () => {
+		expect(addTab(lists, "main", id(4)).main).toEqual([A, B, id(4)]);
+		expect(addTab(lists, "main", A)).toBe(lists);
+		expect(addTab(lists, "w1", A)).toEqual({ main: [B], w1: [C, A] });
+	});
+
+	it("addTab into a full window lets the oldest tab go", () => {
+		const full = { main: Array.from({ length: MAX_TABS }, (_, i) => id(i)) };
+		const next = addTab(full, "main", id(99)).main ?? [];
+		expect(next).toHaveLength(MAX_TABS);
+		expect(next[0]).toBe(id(1));
+		expect(next.at(-1)).toBe(id(99));
+	});
+
+	it("ignores what is not a session id", () => {
+		expect(addTab(lists, "main", "nope")).toBe(lists);
+	});
+
+	it("moveTab moves to the end or before a tab, and drops an emptied window", () => {
+		expect(moveTab(lists, C, "main")).toEqual({ main: [A, B, C] });
+		expect(moveTab(lists, C, "main", B)).toEqual({ main: [A, C, B] });
+		expect(moveTab(lists, A, "w2")).toEqual({
+			main: [B],
+			w1: [C],
+			w2: [A],
+		});
+	});
+
+	it("moveTab leaves everything when the target window is full", () => {
+		const full = {
+			main: Array.from({ length: MAX_TABS }, (_, i) => id(i + 10)),
+			w1: [A],
+		};
+		expect(moveTab(full, A, "main")).toBe(full);
+	});
+
+	it("removeTab takes one tab; the main list stays when empty", () => {
+		expect(removeTab(lists, "w1", C)).toEqual({ main: [A, B] });
+		expect(removeTab({ main: [A] }, "main", A)).toEqual({ main: [] });
+		expect(removeTab(lists, "w1", A)).toBe(lists);
+	});
+
+	it("reorderTab puts a tab before another, or at the end", () => {
+		const three = { main: [A, B, C] };
+		expect(reorderTab(three, "main", C, A).main).toEqual([C, A, B]);
+		expect(reorderTab(three, "main", A, null).main).toEqual([B, C, A]);
+		expect(reorderTab(three, "main", A, B)).toBe(three);
+		expect(reorderTab(three, "main", id(9), A)).toBe(three);
+	});
+
+	it("ownerOf names the window a session is in", () => {
+		expect(ownerOf(lists, C)).toBe("w1");
+		expect(ownerOf(lists, id(9))).toBeUndefined();
+	});
+
+	it("openTab stays with the window that holds the session, if that window is open", () => {
+		expect(openTab(lists, C, "main", ["main", "w1"])).toEqual({
+			lists,
+			window: "w1",
+		});
+		// its window is gone: the session moves to the one asked for
+		expect(openTab(lists, C, "main", ["main"])).toEqual({
+			lists: { main: [A, B, C] },
+			window: "main",
+		});
+	});
+
+	it("pruneWindows keeps main and the windows that are open", () => {
+		const three = { main: [A], w1: [B], w2: [C] };
+		expect(pruneWindows(three, ["w2"])).toEqual({ main: [A], w2: [C] });
+		expect(pruneWindows(three, ["w1", "w2"])).toBe(three);
+	});
+
+	it("dropUnknown takes away the tabs of sessions that are gone", () => {
+		expect(dropUnknown(lists, "main", new Set([B])).main).toEqual([B]);
+		expect(dropUnknown(lists, "main", new Set([A, B]))).toBe(lists);
+	});
+});
+
+describe("the stored lists", () => {
+	beforeEach(() => localStorage.clear());
+
+	it("reads what the old tab list held and never writes the old key", () => {
+		const old = JSON.stringify([A]);
+		localStorage.setItem(OLD_TABS_KEY, old);
+		expect(readTerminalWindows()).toEqual({ main: [A] });
+		updateTerminalWindows((lists) => addTab(lists, "main", B));
+		expect(readTerminalWindows()).toEqual({ main: [A, B] });
+		expect(localStorage.getItem(OLD_TABS_KEY)).toBe(old);
+		expect(localStorage.getItem(WINDOWS_KEY)).toBe(stored({ main: [A, B] }));
+	});
+
+	it("returns the same object while nothing changed, and tells its listeners when something did", () => {
+		const first = readTerminalWindows();
+		expect(readTerminalWindows()).toBe(first);
+		const listener = vi.fn();
+		const off = subscribeTerminalWindows(listener);
+		updateTerminalWindows((lists) => lists);
+		expect(listener).not.toHaveBeenCalled();
+		updateTerminalWindows((lists) => addTab(lists, "w1", A));
+		expect(listener).toHaveBeenCalledTimes(1);
+		off();
+		updateTerminalWindows((lists) => addTab(lists, "w1", B));
+		expect(listener).toHaveBeenCalledTimes(1);
+	});
+
+	it("pruneTerminalWindows drops the list of a window that is not open", () => {
+		localStorage.setItem(WINDOWS_KEY, stored({ main: [A], w1: [B] }));
+		pruneTerminalWindows([]);
+		expect(readTerminalWindows()).toEqual({ main: [A] });
+	});
+});
