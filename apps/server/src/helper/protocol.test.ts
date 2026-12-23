@@ -493,6 +493,26 @@ describe("redaction of arguments in the journal", () => {
 		expect(r.audit[0]).not.toContain("vm-secret");
 	});
 
+	test("the UEFI and TPM state a stage carries never reaches the journal, not even its first bytes (fix round 3)", async () => {
+		const r = await rig({ handler: async () => ({ ok: true }) });
+		const nvram = Buffer.from("NVRAMSECRETNVRAMSECRET").toString("base64");
+		const tpm = Buffer.from("TPMSECRETTPMSECRET").toString("base64");
+		await ask(
+			r.socket,
+			req("vm.firmware.write", {
+				name: "w",
+				uuid: "0c6f3a52-9d41-4a4e-8d57-3f6e7b1c2a10",
+				step: "stage",
+				nvram,
+				tpm: [{ name: "tpm2-00.permall", data: tpm }],
+			}),
+		);
+		expect(r.audit).toHaveLength(1);
+		expect(r.audit[0]).toContain("vm.firmware.write");
+		for (const secret of [nvram, tpm])
+			expect(r.audit[0]).not.toContain(secret.slice(0, 8));
+	});
+
 	test("also when the operation fails and when the arguments are refused", async () => {
 		const r = await rig({
 			policy: { redactArgs: hide },

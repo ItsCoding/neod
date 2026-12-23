@@ -277,12 +277,17 @@ export class StackEnv {
 	 * read (the key is not loaded) is skipped, the log then only has the shape-based redaction.
 	 */
 	secretValues(row: StackRow): string[] {
-		const out: string[] = [];
+		return Object.values(this.secretMap(row));
+	}
+
+	/** The same as `secretValues`, by name (what the apply input of an action carries to learn them). */
+	secretMap(row: StackRow): Record<string, string> {
+		const out: Record<string, string> = {};
 		for (const r of this.rows(row.id)) {
 			if (r.kind !== "secret") continue;
 			try {
 				const value = this.secretValue(row.id, r.key);
-				if (value !== "") out.push(value);
+				if (value !== "") out[r.key] = value;
 			} catch {
 				// unreadable: nothing to learn
 			}
@@ -332,6 +337,30 @@ export class StackEnv {
 		const secretsEnvPath = opts.dir
 			? join(opts.dir, "secrets.env")
 			: l.secretsEnv;
+		const values = this.values(row, opts);
+		writeEnvFile(
+			stackEnvPath,
+			Object.entries(values.plain).map(([key, value]) => ({ key, value })),
+		);
+		writeEnvFile(
+			secretsEnvPath,
+			Object.entries(values.secret).map(([key, value]) => ({ key, value })),
+		);
+		return {
+			stackEnv: stackEnvPath,
+			secretsEnv: secretsEnvPath,
+			secretValues: Object.values(values.secret).filter((v) => v !== ""),
+		};
+	}
+
+	/**
+	 * What `materialise` writes, as values: the plain variables (`plain` replaces the stored ones) and the secrets with their
+	 * current value. A secret that cannot be read throws.
+	 */
+	values(
+		row: StackRow,
+		opts: { plain?: Record<string, string>; secrets?: boolean } = {},
+	): { plain: Record<string, string>; secret: Record<string, string> } {
 		const own = this.rows(row.id);
 		const plain =
 			opts.plain ??
@@ -340,18 +369,11 @@ export class StackEnv {
 					.filter((r) => r.kind === "plain")
 					.map((r) => [r.key, r.valuePlain ?? ""]),
 			);
-		const secretEntries = own
-			.filter((r) => r.kind === "secret" && opts.secrets !== false)
-			.map((r) => ({ key: r.key, value: this.secretValue(row.id, r.key) }));
-		writeEnvFile(
-			stackEnvPath,
-			Object.entries(plain).map(([key, value]) => ({ key, value })),
+		const secret = Object.fromEntries(
+			own
+				.filter((r) => r.kind === "secret" && opts.secrets !== false)
+				.map((r) => [r.key, this.secretValue(row.id, r.key)]),
 		);
-		writeEnvFile(secretsEnvPath, secretEntries);
-		return {
-			stackEnv: stackEnvPath,
-			secretsEnv: secretsEnvPath,
-			secretValues: secretEntries.map((e) => e.value).filter((v) => v !== ""),
-		};
+		return { plain, secret };
 	}
 }

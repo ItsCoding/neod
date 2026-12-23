@@ -1231,9 +1231,16 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 
 		async downloadVolume(pool, name, file) {
 			hostFile(file);
-			volumeOf(pool, name);
-			// The mock holds no data: the file is empty.
-			await writeFile(file, "");
+			// What a qcow2 volume holds: the bytes written to it or a header's worth, as `readVolume` gives it (a disk file is never
+			// empty on a real host). The mock holds no data of a raw volume: its file is empty.
+			const v = volumeOf(pool, name);
+			await writeFile(
+				file,
+				v.data ??
+					(v.format === "qcow2"
+						? qcow2Header({ sizeBytes: v.capacityBytes })
+						: ""),
+			);
 		},
 
 		async readVolume(pool, name, opts) {
@@ -1325,11 +1332,22 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 
 		async describeImage(file, format) {
 			hostFile(file);
-			const text = await readFile(file, "utf8");
+			const bytes = await readFile(file);
+			const text = bytes.toString("utf8");
 			// A test image may describe itself (a header with a backing file, say); an empty file is a plain image.
 			if (text.startsWith("{")) return text;
 			if (text === "")
 				return JSON.stringify({ format, "virtual-size": 2 ** 30 });
+			// The copy of a disk that came over a connection (a machine of another box) is the volume's own bytes: a qcow2 header.
+			if (
+				format === "qcow2" &&
+				bytes.length >= 32 &&
+				bytes.readUInt32BE(0) === 0x514649fb
+			)
+				return JSON.stringify({
+					format,
+					"virtual-size": Number(bytes.readBigUInt64BE(24)),
+				});
 			throw invalid(`this is not a ${format} image`);
 		},
 

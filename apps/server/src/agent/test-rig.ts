@@ -5,15 +5,17 @@ import {
 	type BoxState,
 	type CompositeVm,
 	connectionLink,
+	createBoxHelper,
 	createCompositeVm,
 	createMockVm,
 	createRemoteVm,
+	type HelperClient,
 	type MockVm,
 	type RemoteVmDriver,
 } from "@neo/host";
 import { AgentHello, type BoxId } from "@neo/shared";
 import { inProcessTransport } from "./in-process.js";
-import { createAgentOps, hashMachineId } from "./ops.js";
+import { type AgentHelper, createAgentOps, hashMachineId } from "./ops.js";
 
 // A box for tests: the real agent (session, schemas, `vm.*` operations) in the same process behind a pipe, a mock host's VM driver
 // behind it, and box 1's `BoxConnection` and `RemoteVmDriver` in front. Nothing leaves the process and no ssh is used.
@@ -32,6 +34,8 @@ export interface TestBox {
 	vm: MockVm;
 	connection: BoxConnection;
 	driver: RemoteVmDriver;
+	/** Box 1's helper for this box (what a job on a machine of the box calls). */
+	helper: HelperClient;
 	/** Makes the transport fail to open sessions (the box is away) or work again. */
 	setAway(away: boolean): void;
 	stop(): Promise<void>;
@@ -42,6 +46,8 @@ export async function startTestBox(
 		id?: BoxId;
 		name?: string;
 		vm?: MockVm;
+		/** The box's neo-helper (what the agent passes `helper.call` and the firmware operations to). */
+		helper?: AgentHelper;
 		/** The driver for work on files of this box (default: a mock of its own). */
 		local?: Pick<MockVm, "convertImage" | "describeImage">;
 		consoleDir?: string;
@@ -69,6 +75,7 @@ export async function startTestBox(
 				}),
 				now: Date.now,
 				vm,
+				helper: o.helper,
 			}),
 		hello: () =>
 			AgentHello.parse({
@@ -113,6 +120,7 @@ export async function startTestBox(
 		vm,
 		connection,
 		driver,
+		helper: createBoxHelper(connection),
 		setAway(value) {
 			away = value;
 			if (value) for (const session of [...open]) session.kill();
@@ -163,12 +171,18 @@ export interface TestHost {
 export async function startTestHost(
 	names: string[] = [],
 	boxPoolBytes?: number,
+	helper?: AgentHelper,
 ): Promise<TestHost> {
 	const vm = await emptyMockVm(boxPoolBytes);
 	for (const name of names) await addMachine(vm, name);
-	const box = await startTestBox({ vm });
+	const box = await startTestBox({ vm, helper });
 	const local = createMockVm();
 	const composite = createCompositeVm({ local });
-	composite.attach(box.id, box.driver, connectionLink(box.connection, "box-2"));
+	composite.attach(
+		box.id,
+		box.driver,
+		connectionLink(box.connection, "box-2"),
+		box.helper,
+	);
 	return { local, composite, box, stop: () => box.stop() };
 }

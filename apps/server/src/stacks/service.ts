@@ -65,6 +65,7 @@ import {
 	externalInventory,
 	variablesOf,
 } from "./analyze.js";
+import { recoverApplyState } from "./apply-journal.js";
 import {
 	readTextOrNull,
 	sha256Hex,
@@ -357,8 +358,38 @@ export class StackService {
 	// ---- lifecycle ----
 
 	/** Subscribes to Docker's events; every stack is read again when one of its containers changes. */
+	/**
+	 * I4, once for every stack when neod starts and before anything reads the state files: a deploy that was cut off after its
+	 * marker is finished, so no marker outlives a restart and the readers outside the stack jobs (backups, dumps, the server's
+	 * own Compose calls) never see a mix. Files only (a few reads per stack, no Docker), so it does not slow the start; an error
+	 * of one stack (or a marker of a newer neod) is reported and the others go on. A stack with a job running is left alone: the
+	 * job is the one that settles its files.
+	 */
+	recoverStates(): void {
+		let busy: Map<string, BusyOp>;
+		try {
+			busy = this.busyByName();
+		} catch (error) {
+			this.opts.onError?.(error);
+			return;
+		}
+		for (const row of this.store.list()) {
+			if (busy.has(row.name)) continue;
+			try {
+				recoverApplyState(this.layoutOf(row), { deploy: false });
+			} catch (error) {
+				this.opts.onError?.(
+					new Error(
+						`${row.name}: ${error instanceof Error ? error.message : String(error)}`,
+					),
+				);
+			}
+		}
+	}
+
 	async start(): Promise<void> {
 		this.stopped = false;
+		this.recoverStates();
 		if (this.opts.seedMock && seedMockStacks(this))
 			await stopSeededStoppedStacks(this.opts.docker);
 		this.unwatch = this.opts.docker.watch((event) => this.onDockerEvent(event));
