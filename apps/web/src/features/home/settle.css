@@ -20,3 +20,19 @@
 	color: var(--fg-2);
 	overflow-wrap: anywhere;
 }
+/* The two buttons are one group. A phone stacks the footer from the bottom up; inside the group they stay in the order of the text. */
+.stl-choices {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 8px;
+	min-width: 0;
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+@media (max-width: 719.98px) {
+	.stl-choices {
+		flex-direction: column;
+	}
+}

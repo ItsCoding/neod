@@ -121,6 +121,18 @@ export function SettleMoveDialog({
 	}
 
 	const two = (data?.choices.length ?? 0) > 1;
+	const buttons = (data?.choices.length ? data.choices : [null]).map((c) => (
+		<Button
+			key={c?.id ?? "none"}
+			variant="danger"
+			solid
+			loading={busy}
+			disabled={busy || !c}
+			onClick={() => c && void settle(c.id)}
+		>
+			{c?.label ?? "Settle this move"}
+		</Button>
+	));
 	return (
 		<Dialog
 			open
@@ -144,18 +156,13 @@ export function SettleMoveDialog({
 						<Button onClick={onClose} disabled={busy}>
 							Cancel
 						</Button>
-						{(data?.choices.length ? data.choices : [null]).map((c) => (
-							<Button
-								key={c?.id ?? "none"}
-								variant="danger"
-								solid
-								loading={busy}
-								disabled={busy || !c}
-								onClick={() => c && void settle(c.id)}
-							>
-								{c?.label ?? "Settle this move"}
-							</Button>
-						))}
+						{two ? (
+							<fieldset className="stl-choices" aria-label="Which one to keep">
+								{buttons}
+							</fieldset>
+						) : (
+							buttons
+						)}
 					</>
 				)
 			}

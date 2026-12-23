@@ -143,6 +143,10 @@ describe("SettleMoveDialog", () => {
 		mocks.settle.mockResolvedValue({ message: "kept on box 2" });
 		show();
 		expect(await screen.findByText("mv-1 is on two boxes")).toBeTruthy();
+		const group = screen.getByRole("group", { name: "Which one to keep" });
+		expect(
+			[...group.querySelectorAll("button")].map((b) => b.textContent),
+		).toEqual(["Keep the one on box 1", "Keep the one on box 2"]);
 		expect(screen.getByText(/it runs here/)).toBeTruthy();
 		expect(screen.getByText(/shuts mv-1 down the normal way/)).toBeTruthy();
 		expect(
