@@ -37,6 +37,7 @@ function mockPanel() {
 	let now = 1_800_000_000_000;
 	let timers: { at: number; run: () => void }[] = [];
 	const clock = () => now;
+	const followed: string[] = [];
 	const host = createHost({ NEO_HOST: "mock" }, { mockHelper: { now: clock } });
 	const overview = createProcessOverview({
 		host,
@@ -45,6 +46,10 @@ function mockPanel() {
 		monotonic: clock,
 		// the latest snapshot of the Activity app: containers by their name, machines by the name they show
 		activity: {
+			subscribe: () => {
+				followed.push("on");
+				return () => void followed.push("off");
+			},
 			snapshot: () => ({
 				at: now,
 				hostCpuCount: 8,
@@ -93,11 +98,11 @@ function mockPanel() {
 		}
 		now = end;
 	};
-	return { overview, advance };
+	return { overview, advance, followed };
 }
 
 test("the mock host answers the scene: immich likely, then nobody, then only requests, then idle", async () => {
-	const { overview, advance } = mockPanel();
+	const { overview, advance, followed } = mockPanel();
 	overview.start();
 	let last: ProcessesOverviewEvent | null = null;
 	const stop = overview.watch("s1", "processes", (event) => {
@@ -177,6 +182,9 @@ test("the mock host answers the scene: immich likely, then nobody, then only req
 	const idle = await at(84, 66);
 	expect(idle.answer.state).toBe("idle");
 
+	// the Activity app was followed for as long as the page was open
+	expect(followed).toEqual(["on"]);
 	stop();
+	expect(followed).toEqual(["on", "off"]);
 	overview.stop();
 });

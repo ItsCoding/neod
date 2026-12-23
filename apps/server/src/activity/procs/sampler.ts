@@ -83,6 +83,8 @@ export interface SamplerDeps {
 	maxRemembered?: number;
 	/** Network rates by `container:<name>` and `vm:<name>`. */
 	appNetwork?: () => ReadonlyMap<string, { rxBps: number; txBps: number }>;
+	/** Keeps those rates fresh until the returned function is called; held while anybody watches. */
+	followNetwork?: () => () => void;
 	onError?: (error: unknown) => void;
 }
 
@@ -127,6 +129,7 @@ export class ProcessSampler {
 	readonly #recorders = new Set<(tick: SamplerTick) => void>();
 
 	#timer: unknown;
+	#unfollow: (() => void) | undefined;
 	#stopped = true;
 	#running = false;
 	#lastStart = Number.NEGATIVE_INFINITY;
@@ -180,16 +183,21 @@ export class ProcessSampler {
 	stop(): void {
 		this.#stopped = true;
 		this.#timers.clearTimeout(this.#timer);
+		this.#letGo();
 	}
 
 	/** While anybody watches, the sampler looks every few seconds and keeps looking at who has files open. */
 	watch(listener: (state: OverviewState) => void): () => void {
 		this.#watchers.add(listener);
+		this.#unfollow ??= this.#deps.followNetwork?.();
 		if (!this.#stopped && !this.#running)
 			this.#schedule(
 				Math.max(0, this.#lastStart + SAMPLE_WATCHED_MS - this.#now()),
 			);
-		return () => void this.#watchers.delete(listener);
+		return () => {
+			if (this.#watchers.delete(listener) && this.#watchers.size === 0)
+				this.#letGo();
+		};
 	}
 
 	onTick(listener: (tick: SamplerTick) => void): () => void {
@@ -204,6 +212,12 @@ export class ProcessSampler {
 		this.#probes.push({ share, at });
 		// without a look to drop them, only the newest matter
 		if (this.#probes.length > 100) this.#probes.shift();
+	}
+
+	#letGo(): void {
+		const unfollow = this.#unfollow;
+		this.#unfollow = undefined;
+		unfollow?.();
 	}
 
 	#schedule(delay: number): void {

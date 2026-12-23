@@ -10,8 +10,11 @@ export interface ProcessOverviewOptions {
 	docker: boolean;
 	/** The shares and their probes; absent on a panel without NAS shares. */
 	storage?: Partial<Pick<StorageService, "shareNames" | "onShareCheck">>;
-	/** Its latest snapshot gives the network of containers and machines. */
-	activity?: Pick<ActivityService, "snapshot">;
+	/**
+	 * Its latest snapshot gives the network of containers and machines. While the overview is watched it is subscribed to,
+	 * which puts it on its faster rounds.
+	 */
+	activity?: Pick<ActivityService, "snapshot" | "subscribe">;
 	clock: () => number;
 	/** For a test on its own clock. */
 	monotonic?: () => number;
@@ -42,6 +45,7 @@ export function createProcessOverview(
 			}
 			return networks;
 		},
+		followNetwork: activity && (() => activity.subscribe(() => {})),
 	});
 	storage?.onShareCheck?.((name) => sampler.shareChecked(name));
 	return new ProcessOverview({ sampler, timers: options.timers });

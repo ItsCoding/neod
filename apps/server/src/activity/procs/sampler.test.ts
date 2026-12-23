@@ -1052,3 +1052,25 @@ describe("stopping", () => {
 		expect(w.calls).toEqual([]);
 	});
 });
+
+describe("the Activity app is followed while somebody watches", () => {
+	it("once for several watchers, and let go of exactly once", async () => {
+		const w = world();
+		w.sampler.start();
+		await w.advance(30_000);
+		expect([w.state.follows, w.state.releases]).toEqual([0, 0]);
+		const one = w.sampler.watch(() => {});
+		const two = w.sampler.watch(() => {});
+		expect([w.state.follows, w.state.releases]).toEqual([1, 0]);
+		one();
+		one();
+		expect([w.state.follows, w.state.releases]).toEqual([1, 0]);
+		two();
+		two();
+		expect([w.state.follows, w.state.releases]).toEqual([1, 1]);
+		const three = w.sampler.watch(() => {});
+		w.sampler.stop();
+		three();
+		expect([w.state.follows, w.state.releases]).toEqual([2, 2]);
+	});
+});
