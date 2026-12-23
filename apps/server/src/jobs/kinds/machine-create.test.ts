@@ -1135,7 +1135,7 @@ describe("limits on a program that reads an untrusted image", () => {
 // into it, and take it along when it is deleted.
 describe("the UEFI file of a renamed machine", () => {
 	/** A box on which haos was once called new-box: its definition still names that file. */
-	const renamed = (): VmDriver => {
+	const renamed = () => {
 		const mock = createMockVm();
 		const real = mock.definitions.bind(mock);
 		mock.definitions = async (name) =>
