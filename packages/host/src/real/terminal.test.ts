@@ -52,7 +52,7 @@ function shArgv(remote: string): string[] {
 
 const TMUX_PREFIX = ["-u", "-L", "neo", "-f", "/usr/share/neo/tmux.conf"];
 
-function fixture(replies: Array<Partial<ExecResult>> = []) {
+function fixture(replies: Array<Partial<ExecResult> | Error> = []) {
 	const calls: Array<{ file: string; args: string[] }> = [];
 	const events: string[] = [];
 	const queue = [...replies];
@@ -73,7 +73,9 @@ function fixture(replies: Array<Partial<ExecResult>> = []) {
 		identity,
 		async exec(file, args) {
 			calls.push({ file, args });
-			return { code: 0, stdout: "", stderr: "", ...queue.shift() };
+			const reply = queue.shift();
+			if (reply instanceof Error) throw reply;
+			return { code: 0, stdout: "", stderr: "", ...reply };
 		},
 	});
 	return { driver, calls, events };
@@ -466,6 +468,7 @@ describe("real terminal driver: list, kill, capture", () => {
 		const stdout = [
 			`neo-${ID}:1700000000:0:node:/home/user/site/web`,
 			"scratch:1700000100:0:bash:/tmp",
+			":repo-list",
 			":repo:1:si\u001bte",
 			":repo-done",
 			"",
@@ -478,7 +481,7 @@ describe("real terminal driver: list, kill, capture", () => {
 	test("a look that did not finish says nothing, and the next listings go without it for a while", async () => {
 		vi.useFakeTimers({ toFake: ["Date"] });
 		try {
-			const line = `neo-${ID}:1700000000:0:node:/mnt/nas\n`;
+			const line = `neo-${ID}:1700000000:0:node:/mnt/nas\n:repo-list\n`;
 			const { driver, calls } = fixture([
 				{ stdout: line },
 				{ stdout: line },
@@ -499,9 +502,112 @@ describe("real terminal driver: list, kill, capture", () => {
 
 	test("the repository lines do not count against the listing's own limit", async () => {
 		const line = `neo-${ID}:1700000000:0:bash:/`;
-		const stdout = `${line.padEnd(1024 * 1024 - 1, "x")}\n:repo-done\n`;
+		const stdout = `${line.padEnd(1024 * 1024 - 1, "x")}\n:repo-list\n:repo-done\n`;
 		const { driver } = fixture([{ stdout }]);
 		expect(await driver.list()).toHaveLength(1);
+	});
+
+	// The look is decoration: whatever happens to the call it goes with, what tmux said stands, and the next one goes without.
+	describe("a look that goes wrong", () => {
+		const line = `neo-${ID}:1700000000:0:node:/mnt/nas`;
+		const whole = `${line}\n:repo-list\n`;
+		const looked = (call: { args: string[] }) =>
+			remoteOf(call).includes("'neo-list'");
+
+		test.each([
+			[
+				"the shell ends with its own status (no process left)",
+				{ code: 2, stdout: whole, stderr: "sh: 0: Cannot fork\n" },
+			],
+			[
+				"ssh is ended at the time limit and exits by itself",
+				{ code: 255, stdout: whole, stopped: true },
+			],
+			["a server's ssh is ended at the time limit", { code: -1, stdout: whole }],
+		])("%s: the listing stands, the next goes without", async (_, reply) => {
+			const { driver, calls } = fixture([reply, { stdout: `${line}\n` }]);
+			expect((await driver.list()).map((s) => s.id)).toEqual([ID]);
+			await driver.list();
+			expect(calls.map(looked)).toEqual([true, false]);
+		});
+
+		test.each([
+			["is rejected", new Error("Command failed: ssh")],
+			[
+				"is ended before the listing was out",
+				{ code: 255, stdout: "", stopped: true },
+			],
+		])("a call that %s fails, and the next goes without", async (_, reply) => {
+			const { driver, calls } = fixture([reply, { stdout: `${line}\n` }]);
+			await expect(driver.list()).rejects.toThrow();
+			await driver.list();
+			expect(calls.map(looked)).toEqual([true, false]);
+		});
+
+		test("counts nothing against a look that never began: no tmux server, ssh's own failure", async () => {
+			const { driver, calls } = fixture([
+				{ code: 1, stderr: "no server running on /tmp/tmux-1000/neo\n" },
+				{ code: 255, stderr: "ssh: connect to host x port 22: refused\n" },
+				{ stdout: `${whole}:repo-done\n` },
+			]);
+			expect(await driver.list()).toEqual([]);
+			await expect(driver.list()).rejects.toThrow();
+			await driver.list();
+			expect(calls.map(looked)).toEqual([true, true, true]);
+		});
+
+		test("starts no second look beside one that is still out", async () => {
+			const { driver, calls } = fixture([{ stdout: whole }, { stdout: whole }]);
+			await Promise.all([driver.list(), driver.list()]);
+			expect(calls.map(looked).sort()).toEqual([false, true]);
+		});
+
+		// a look at a dead mount stays on the target until the mount returns: fewer of them, the longer it lasts
+		test("waits twice as long after each look that did not finish, up to a day; a finished one starts over", async () => {
+			vi.useFakeTimers({ toFake: ["Date"] });
+			try {
+				const replies = Array.from({ length: 30 }, () => ({ stdout: whole }));
+				const { driver, calls } = fixture(replies);
+				const looksAfter = async (ms: number) => {
+					vi.advanceTimersByTime(ms);
+					await driver.list();
+					return looked(calls.at(-1) as { args: string[] });
+				};
+				const DAY = 24 * 60 * 60_000;
+				expect(await looksAfter(0)).toBe(true);
+				const waits = [1, 2, 4, 8, 16, 32, 64, 128].map((n) => n * 10 * 60_000);
+				for (const wait of [...waits, DAY, DAY]) {
+					expect(await looksAfter(wait - 1)).toBe(false);
+					expect(await looksAfter(1)).toBe(true);
+				}
+				const { driver: again, calls: made } = fixture([
+					{ stdout: whole },
+					{ stdout: `${whole}:repo-done\n` },
+					{ stdout: whole },
+					{ stdout: whole },
+					{ stdout: whole },
+				]);
+				await again.list();
+				vi.advanceTimersByTime(10 * 60_000);
+				await again.list();
+				await again.list();
+				vi.advanceTimersByTime(10 * 60_000);
+				await again.list();
+				expect(made.map(looked)).toEqual([true, true, true, true]);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		test("takes nothing out of a listing that went without a look", async () => {
+			const two = `${line}\n:repo-list\nneo-bcdefghijk:1700000000:0:bash:/b\n`;
+			const { driver } = fixture([{ stdout: whole }, { stdout: two }]);
+			await driver.list();
+			expect((await driver.list()).map((s) => s.id)).toEqual([
+				ID,
+				"bcdefghijk",
+			]);
+		});
 	});
 
 	test("list is empty when no tmux server runs", async () => {

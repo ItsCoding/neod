@@ -112,6 +112,12 @@ export interface ExecResult {
 	stderr: string;
 }
 
+/** What a look for repositories brought with a listing (`list-repo.ts`). */
+type RepoListing = Pick<
+	ReturnType<typeof splitRepoLines>,
+	"repos" | "done"
+>;
+
 export interface RealTerminalOptions {
 	/** `NEO_LOGIN_USER`: the account neo logs in as over ssh to localhost. */
 	loginUser: string;
@@ -210,8 +216,12 @@ const NO_SESSION = /can't find session|session not found|no current target/;
 const LIST_MAX_BYTES = 1024 * 1024;
 /** The repository lines that come with it (200 of them, a folder name each). */
 const LIST_REPO_BYTES = 64 * 1024;
-/** A target whose look for repositories did not finish is listed without one for this long (a look may never end there). */
+/**
+ * A target whose look for repositories did not finish is listed without one for this long, and twice as long after each
+ * further one that does not, up to the longest: a look at a dead mount stays on the target until the mount returns.
+ */
 const REPO_RETRY_MS = 10 * 60_000;
+const REPO_RETRY_MAX_MS = 24 * 60 * 60_000;
 const LIST_MAX_SESSIONS = 200;
 const LIST_NAME_MAX = 200;
 const LIST_COMMAND_MAX = 128;
@@ -736,46 +746,92 @@ export function createRealTerminal(
 	const tmux = async (targetId: string | undefined, ...args: string[]) =>
 		tmuxAt(await endpointOf(targetId), ...args);
 
-	/** Targets that are listed without the repositories until then. */
-	const noRepoUntil = new Map<string, number>();
+	/** Targets that are listed without the repositories until then, and how long the last wait was. */
+	const noRepo = new Map<string, { until: number; wait: number }>();
 
-	async function tmuxAt(ep: Endpoint, ...args: string[]) {
+	/**
+	 * A listing with the look for repositories. The look is decoration: whatever happens to it, what tmux said stands, and the
+	 * next listing goes without. So the wait is set before the call and only a call that reports back takes it away; this
+	 * also keeps a second look from running beside one that is out. A look that never began counts for nothing.
+	 */
+	async function looked(
+		ep: Endpoint,
+		files: SshFiles,
+		args: string[],
+	): Promise<ExecResult & { said: string } & RepoListing> {
+		const key = ep.target ?? "host";
+		const before = noRepo.get(key);
+		const wait = before
+			? Math.min(before.wait * 2, REPO_RETRY_MAX_MS)
+			: REPO_RETRY_MS;
+		noRepo.set(key, { wait, until: Date.now() + wait });
+		const notCounted = () => {
+			if (before) noRepo.set(key, before);
+			else noRepo.delete(key);
+		};
+		const remote = remoteCommand(
+			"sh",
+			"-c",
+			LIST_REPO_SCRIPT,
+			"neo-list",
+			...ep.tmux,
+			...args,
+		);
+		const raw: ExecResult & { stopped?: true } = await execOn(
+			files,
+			sshArgsFor(ep, files, false, remote),
+			LIST_MAX_BYTES + LIST_REPO_BYTES,
+		);
+		const { whole, done } = splitRepoLines(raw.stdout);
+		// ssh's own failure, before anything of the script ran (not the time limit: the script may be why)
+		if (!whole && !raw.stopped && raw.code === SSH_FAILED) notCounted();
+		// Behind the end of the listing all of it is here and tmux succeeded, however the call ended then.
+		const result = ended(ep, files, whole ? { ...raw, code: 0 } : raw);
+		if (raw.code === 0 && done) noRepo.delete(key);
+		else if (result.code === COMMAND_NOT_FOUND || NO_SERVER.test(raw.stderr))
+			notCounted();
+		const split = splitRepoLines(result.stdout);
+		return {
+			...result,
+			stdout: split.listing,
+			repos: split.repos,
+			done: split.done,
+		};
+	}
+
+	async function tmuxAt(
+		ep: Endpoint,
+		...args: string[]
+	): Promise<ExecResult & { said: string } & Partial<RepoListing>> {
 		const key = ep.target ?? "host";
 		const listing = args[0] === "list-sessions";
-		const look = listing && (noRepoUntil.get(key) ?? 0) <= Date.now();
-		const remote =
-			ep.server && args[0] === "new-session"
-				? remoteCommand(
-						"sh",
-						"-c",
-						SERVER_TMUX_START,
-						"neo-tmux",
-						VM_TMUX_CONF,
-						...args,
-					)
-				: look
-					? remoteCommand(
-							"sh",
-							"-c",
-							LIST_REPO_SCRIPT,
-							"neo-list",
-							...ep.tmux,
-							...args,
-						)
-					: remoteCommand(...ep.tmux, ...args);
 		const files = await openIdentity(ep);
 		try {
-			const result = ended(
-				ep,
-				files,
-				await execOn(
+			const run = async () => {
+				const remote =
+					ep.server && args[0] === "new-session"
+						? remoteCommand(
+								"sh",
+								"-c",
+								SERVER_TMUX_START,
+								"neo-tmux",
+								VM_TMUX_CONF,
+								...args,
+							)
+						: remoteCommand(...ep.tmux, ...args);
+				return ended(
+					ep,
 					files,
-					sshArgsFor(ep, files, false, remote),
-					listing ? LIST_MAX_BYTES + LIST_REPO_BYTES : undefined,
-				),
-			);
-			if (look && result.code === 0 && !splitRepoLines(result.stdout).done)
-				noRepoUntil.set(key, Date.now() + REPO_RETRY_MS);
+					await execOn(
+						files,
+						sshArgsFor(ep, files, false, remote),
+						listing ? LIST_MAX_BYTES + LIST_REPO_BYTES : undefined,
+					),
+				);
+			};
+			// asked here, with nothing to wait for before the wait is set
+			const look = listing && (noRepo.get(key)?.until ?? 0) <= Date.now();
+			const result = look ? await looked(ep, files, args) : await run();
 			const missing =
 				result.code === COMMAND_NOT_FOUND &&
 				Boolean(ep.server || ep.vm) &&
@@ -1113,14 +1169,14 @@ export function createRealTerminal(
 	 * only the sessions neod named (a saved server is somebody else's computer).
 	 */
 	function sessionsOf(
-		result: ExecResult & { said: string },
+		result: ExecResult & { said: string } & Partial<RepoListing>,
 		ownOnly = false,
 	): RemoteSession[] {
 		if (result.code !== 0) {
 			if (NO_SERVER.test(result.stderr)) return [];
 			throw new Error(`tmux list-sessions failed: ${result.said.trim()}`);
 		}
-		const { listing, repos, done } = splitRepoLines(result.stdout);
+		const { stdout: listing, repos, done } = result;
 		if (Buffer.byteLength(listing) > LIST_MAX_BYTES)
 			throw new Error("tmux list-sessions answered too much");
 		const own: RemoteSession[] = [];
@@ -1144,7 +1200,7 @@ export function createRealTerminal(
 			const bare = name.startsWith("neo-") ? name.slice(4) : "";
 			const id = SessionId.safeParse(bare).success ? bare : null;
 			if (id === null && ownOnly) continue;
-			const found = repos.get(at);
+			const found = repos?.get(at);
 			// the first 200 lines are looked at; "none" is said only of a line that was, by a look that finished
 			const repo =
 				found !== undefined

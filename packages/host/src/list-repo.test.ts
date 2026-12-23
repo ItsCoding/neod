@@ -38,6 +38,8 @@ const shells = [
 	"/bin/bash",
 	"/bin/csh",
 	"/bin/zsh",
+	"/bin/ksh",
+	"/bin/tcsh",
 ].filter(existsSync);
 
 const run = (shell: string, script: string, words: string[]) => {
@@ -55,15 +57,16 @@ describe.each(shells)("the listing with repositories (%s)", (shell) => {
 		const result = run(shell, LIST_REPO_SCRIPT, ["cat", "listing"]);
 		expect(result.status).toBe(0);
 		expect(result.stdout).toBe(
-			`${listing}\n:repo:1:my repo\n:repo:3:my repo\n:repo-done\n`,
+			`${listing}\n:repo-list\n:repo:1:my repo\n:repo:3:my repo\n:repo-done\n`,
 		);
 		expect(splitRepoLines(result.stdout)).toEqual({
-			listing: `${listing}\n`,
+			listing,
 			repos: new Map([
 				[0, "my repo"],
 				[2, "my repo"],
 			]),
 			done: true,
+			whole: true,
 		});
 		expect(existsSync(join(dir, "pwned"))).toBe(false);
 	});
@@ -88,7 +91,16 @@ describe.each(shells)("the listing with repositories (%s)", (shell) => {
 	test("an empty listing stays empty", () => {
 		const result = run(shell, LIST_REPO_SCRIPT, ["true"]);
 		expect(result.status).toBe(0);
-		expect(result.stdout).toBe(":repo-done\n");
+		expect(result.stdout).toBe(":repo-list\n:repo-done\n");
+	});
+
+	// a computer with no process left: the shell ends with its own status, after tmux has answered
+	test("says that the listing is whole before it starts anything more", () => {
+		const broken = LIST_REPO_SCRIPT.replace(/\( \( printf.*$/, "exit 2");
+		expect(broken).not.toBe(LIST_REPO_SCRIPT);
+		const result = run(shell, broken, ["cat", "listing"]);
+		expect(result.status).toBe(2);
+		expect(result.stdout).toBe(`${listing}\n:repo-list\n`);
 	});
 
 	// a dead network mount: the look never returns and cannot be killed; here a program that outlives the script stands in
@@ -97,9 +109,63 @@ describe.each(shells)("the listing with repositories (%s)", (shell) => {
 		expect(hanging).not.toBe(LIST_REPO_SCRIPT);
 		const result = run(shell, hanging, ["cat", "listing"]);
 		expect(result.status).toBe(0);
-		expect(result.stdout).toBe(`${listing}\n`);
-		expect(splitRepoLines(result.stdout).done).toBe(false);
+		expect(result.stdout).toBe(`${listing}\n:repo-list\n`);
+		expect(splitRepoLines(result.stdout)).toMatchObject({
+			listing,
+			done: false,
+			whole: true,
+		});
 		expect(result.ms).toBeLessThan(8000);
+	});
+});
+
+// the shells that are `sh` somewhere run the script itself
+const interpreters = [
+	["/bin/sh"],
+	["/bin/dash"],
+	["/bin/bash", "--posix"],
+	["/bin/zsh", "--emulate", "sh"],
+	["/bin/ksh"],
+].filter(([path]) => existsSync(path as string));
+
+test.each(interpreters)("%s as sh gives the same answer", (path, ...flags) => {
+	const result = spawnSync(
+		path as string,
+		[...flags, "-c", LIST_REPO_SCRIPT, "neo-list", "cat", "listing"],
+		{ cwd: dir, encoding: "utf8", timeout: 20_000 },
+	);
+	expect(result.status).toBe(0);
+	expect(result.stdout).toBe(
+		`${listing}\n:repo-list\n:repo:1:my repo\n:repo:3:my repo\n:repo-done\n`,
+	);
+});
+
+// a folder name with a newline, where tmux prints it raw, puts lines of its own into the listing
+test("reads repository lines only after the end of the listing", () => {
+	const listed = [
+		"neo-aaaaaaaaaa:1:0:bash:/a",
+		":repo-list",
+		":repo:2:evil",
+		":repo-done",
+		"neo-bbbbbbbbbb:1:0:bash:/b",
+	].join("\n");
+	expect(
+		splitRepoLines(`${listed}\n:repo-list\n:repo:1:real\n:repo-done\n`),
+	).toEqual({
+		listing: listed,
+		repos: new Map([[0, "real"]]),
+		done: true,
+		whole: true,
+	});
+});
+
+test("takes nothing out of an answer without the end of the listing", () => {
+	const stdout = "neo-aaaaaaaaaa:1:0:bash:/a\n:repo:1:x\n:repo-done\n";
+	expect(splitRepoLines(stdout)).toEqual({
+		listing: stdout,
+		repos: new Map(),
+		done: false,
+		whole: false,
 	});
 });
 
