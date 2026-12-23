@@ -702,35 +702,6 @@ a.dkr-sc:hover {
 	font-weight: 600;
 	margin: 16px 0 8px;
 }
-.dkr-crumbs {
-	display: flex;
-	align-items: center;
-	gap: 4px;
-	flex-wrap: wrap;
-	font-family: var(--font-mono);
-	font-size: 12.5px;
-	margin-top: 12px;
-	padding: 7px 10px;
-	border: 1px solid var(--line);
-	border-radius: var(--r);
-	background: var(--surface-2);
-}
-.dkr-crumbs button {
-	padding: 2px 5px;
-	border-radius: 4px;
-	color: var(--fg-2);
-}
-.dkr-crumbs button:hover {
-	background: var(--hover);
-	color: var(--fg);
-}
-.dkr-crumbs button[aria-current] {
-	color: var(--fg);
-	font-weight: 600;
-}
-.dkr-crumbs .sep {
-	color: var(--fg-3);
-}
 .dkr-roots {
 	display: flex;
 	gap: 8px;
@@ -739,26 +710,6 @@ a.dkr-sc:hover {
 .dkr-roots .chip {
 	font-family: var(--font-mono);
 	font-size: 12px;
-}
-.dkr-fslist {
-	max-height: 340px;
-	overflow-y: auto;
-}
-.dkr-fsrow {
-	width: 100%;
-	text-align: left;
-	min-height: 48px;
-}
-.dkr-fsrow.is-file {
-	opacity: 0.55;
-	cursor: default;
-}
-.dkr-fsrow .tile {
-	width: 28px;
-	height: 28px;
-}
-.dkr-fsrow b {
-	font-size: 13px;
 }
 .dkr-fsempty {
 	display: flex;
