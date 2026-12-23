@@ -1138,6 +1138,11 @@ describe("the original was put back and has been started since", () => {
 		await putBack();
 		await m.src.power(MV, "start");
 		m.srcHelper.state.set(m.uuid, FRESH);
+		// (a move that neod ends by itself only clears what a commit set aside: that is the step box 2 still fails)
+		m.dstHelper.reject.push({
+			step: "settle",
+			error: new NeoError("INTERNAL", "input/output error"),
+		});
 		const recovery = restartedRecovery(m, { stateOf: () => "running" });
 		await expect(recovery.recover(rowOf())).rejects.toThrow(
 			/mv-1 is on box 1, running\. box 2 could not clear its own UEFI and TPM files.*neod tries that again/,
@@ -1149,7 +1154,8 @@ describe("the original was put back and has been started since", () => {
 		m.dstHelper.reject.length = 0;
 		await recovery.recover(rowOf());
 		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
-		expect(m.dstHelper.staged.has(m.uuid)).toBe(false);
+		// the files on box 1 differ from the copied ones, which therefore stay
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
 		expect(m.srcHelper.state.get(m.uuid)).toEqual(FRESH);
 		expect(await m.src.get(MV)).toMatchObject({ state: "running" });
 		expect(recovery.attention()).toEqual([]);

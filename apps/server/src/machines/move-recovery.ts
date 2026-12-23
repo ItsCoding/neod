@@ -9,13 +9,14 @@ import {
 	deleteOriginal,
 	finishMove,
 	goBack,
+	LastCopyError,
 	type MoveEnv,
 	machineThere,
 	noteOff,
 	onlyOnTarget,
 	undoMove,
 } from "./move-ops.js";
-import { goneText } from "./move-says.js";
+import { goneText, sayOriginal } from "./move-says.js";
 import { carryOut } from "./move-settle.js";
 import type { OriginalRow, OriginalStore } from "./originals.js";
 
@@ -30,7 +31,8 @@ import type { OriginalRow, OriginalStore } from "./originals.js";
 //   undoing, going-back, deleting                                          → carried on from where it stood (each step is idempotent)
 //
 // Before all of these: a choice the owner made in "Settle this move" that was not carried out to its end (`MoveFacts.chosen`). It is
-// carried out when the chosen box alone defines the machine; otherwise nothing is done and the owner is asked again.
+// carried out when the chosen box alone defines the machine; otherwise, and when files would be left on box 2 that the owner has to
+// know about, nothing is done and the owner is asked again.
 //
 // An undo that box 2 held up is finished also when the machine has run on box 1 meanwhile and neod is certain that nothing is only on
 // box 2 (`ranSinceItCameBack` in move-ops); in every other case such a move stays a question for the owner.
@@ -378,6 +380,24 @@ export class MoveRecovery {
 					: [there.to, there.from];
 			if (kept && other) return this.onBoth(env, row);
 			if (kept) {
+				// The first box was chosen, but it lacks what waits on the other box. "Settle this move" says that in its answer, which
+				// the owner never got: asked again, not ended here without a word.
+				const only =
+					chosen === row.fromBox && row.state !== "kept"
+						? await onlyOnTarget(env, row, { stagedOnly: true })
+						: null;
+				if (only)
+					throw new LastCopyError(
+						sayOriginal(
+							{
+								name: row.name,
+								from: env.from.label,
+								to: env.to.label,
+								running: kept.state !== "stopped",
+							},
+							only,
+						),
+					);
 				await carryOut(env, row, chosen, null);
 				return "finished";
 			}

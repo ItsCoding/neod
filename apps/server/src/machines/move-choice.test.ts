@@ -17,6 +17,7 @@ import {
 	settleStuckMove,
 	startOriginalDelete,
 } from "./move-start.js";
+import { OriginalStore } from "./originals.js";
 
 // The owner settles a move with a choice, and one of its steps fails or is cut off. The next pass of the recovery keeps to that choice:
 // it finishes it when the box the owner chose has the machine and the other one does not, and asks again otherwise. It never takes the
@@ -62,11 +63,24 @@ async function home(): Promise<{ text: string; settle: boolean }> {
 	};
 }
 
+/** What a restarted panel has: the same boxes, none of the claims, holds and jobs of the process that died. */
+const restarted = (): typeof m.startDeps => ({
+	...m.startDeps,
+	jobOn: () => null,
+	machines: Object.create(m.startDeps.machines, {
+		originals: { value: new OriginalStore(m.rig.db) },
+		hold: { value: async () => () => {} },
+	}),
+});
+
 /** Settles by the plan the owner reads now. */
-async function settle(choice: string): Promise<{ message: string }> {
-	m.startDeps.stuck = () => true;
-	const plan = await planStuckMove(m.startDeps, { uuid: m.uuid });
-	return settleStuckMove(m.startDeps, {
+async function settle(
+	choice: string,
+	deps = m.startDeps,
+): Promise<{ message: string }> {
+	deps.stuck = () => true;
+	const plan = await planStuckMove(deps, { uuid: m.uuid });
+	return settleStuckMove(deps, {
 		uuid: m.uuid,
 		choice,
 		seen: plan.seen,
@@ -235,16 +249,16 @@ describe("keep the one on box 2, and a step fails", () => {
 });
 
 describe("keep the one on box 1, and a step fails", () => {
-	// (the staged files are only discarded where box 1 still has the moved ones; with other files they stay, and only `settle` runs)
+	// (the staged files are only discarded where box 1 still has the moved ones)
 	test.each([
-		["discard", "ran", WHOLE],
-		["settle", "ran", STARTED],
-		["discard", "never ran", WHOLE],
-		["settle", "never ran", STARTED],
+		["discard", "ran"],
+		["settle", "ran"],
+		["discard", "never ran"],
+		["settle", "never ran"],
 	])(
 		"%s on box 2 fails once, the copy %s: the next pass forgets the move and box 2's disk stays",
-		async (step, ran, files) => {
-			await bothWhileUndoing(files);
+		async (step, ran) => {
+			await bothWhileUndoing(WHOLE);
 			if (ran === "ran") await copyRan();
 			m.dstHelper.reject.push({ step, error: failed() });
 			await expect(settle(keep("src"))).rejects.toThrow(
@@ -257,8 +271,30 @@ describe("keep the one on box 1, and a step fails", () => {
 		},
 	);
 
-	test("the answer of box 2's retire is lost: the next pass forgets the move and box 2's disk stays", async () => {
+	// with other files on box 1 the move is not ended without the owner: what waits on box 2 may be needed, and they never heard of it
+	test("box 1 has other files and `settle` fails: the next pass asks, the disk and the waiting files stay", async () => {
 		await bothWhileUndoing();
+		await copyRan();
+		m.dstHelper.reject.push({ step: "settle", error: failed() });
+		await expect(settle(keep("src"))).rejects.toThrow(/could not be finished/);
+		m.dstHelper.reject.length = 0;
+		for (const _pass of [1, 2]) {
+			const said = await home();
+			expect(said.text).toMatch(/What was copied stays on box 2/);
+			expect(said.settle).toBe(true);
+			expect(rowOf()).not.toBeNull();
+			await keptOnOne();
+			expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+		}
+		const done = await settle("forget");
+		expect(done.message).toMatch(/stay on box 2 and may be the only ones/);
+		expect(rowOf()).toBeNull();
+		await keptOnOne();
+		expect(movedKeys()).toBe(true);
+	});
+
+	test("the answer of box 2's retire is lost: the next pass forgets the move and box 2's disk stays", async () => {
+		await bothWhileUndoing(WHOLE);
 		failOnce(m.dst, "retire", true);
 		await expect(settle(keep("src"))).rejects.toThrow();
 		await home();
@@ -361,11 +397,11 @@ describe("together", () => {
 			await expect(settle(keep("src"))).rejects.toThrow();
 			m.dstHelper.reject.length = 0;
 			await away(true);
-			await home();
+			expect((await home()).text).toMatch(/A box is away/);
 			await away(false);
 			await home();
-			await home();
-			expect(rowOf()).toBeNull();
+			expect((await home()).settle).toBe(true);
+			expect(rowOf()).not.toBeNull();
 			await keptOnOne();
 			expect(movedKeys()).toBe(true);
 			expect(
