@@ -1177,10 +1177,17 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			zone: hostZone,
 			jobs,
 			storage,
+			// the backups are of this server's volumes and folders: a stack on a box is not one of them (yet)
 			stacks: {
-				list: () => stacks.store.list(),
-				byName: (name) => stacks.store.byName(name),
-				byId: (id) => stacks.store.byId(id),
+				list: () => stacks.store.list().filter((row) => !row.box),
+				byName: (name) => {
+					const row = stacks.store.byName(name);
+					return row?.box ? null : row;
+				},
+				byId: (id) => {
+					const row = stacks.store.byId(id);
+					return row?.box ? null : row;
+				},
 				layoutOf: (row) => stacks.layoutOf(row),
 				services: async (name) =>
 					(await stacks.get(name))?.services.map((s) => ({
