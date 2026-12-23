@@ -288,3 +288,65 @@ describe("kill the apply at every state change", () => {
 		expect(existsSync(layout.projectDir)).toBe(false);
 	});
 });
+
+describe("our own bookkeeping after `up` has worked", () => {
+	const git = () => {
+		const calls: string[] = [];
+		return {
+			calls,
+			running: {
+				record: (commit: string | null) => calls.push(`record:${commit}`),
+				swapped: () => calls.push("swapped"),
+			},
+		};
+	};
+
+	test("a marker that cannot be written: the deploy goes on with the plain renames and the owner is told", async () => {
+		await applyStack(inputOf(), envOf());
+		// the temporary marker name is taken by a folder: opening it fails like a full disk would
+		mkdirSync(join(layout.neoDir, "apply.commit.tmp"));
+		const result = await applyStack(
+			inputOf({ jobId: "job-2", revision: 2 }, "sleep 7200"),
+			envOf(),
+		);
+		expect(result.note).toContain("without the safety marker");
+		expect(logged.join("\n")).toContain("without the safety marker");
+		expect(readFileSync(layout.frozen, "utf8")).toContain("sleep 7200");
+		expect(existsSync(layout.frozenNext)).toBe(false);
+		expect(existsSync(join(layout.neoDir, "apply.commit"))).toBe(false);
+	});
+
+	test("state files that cannot be saved at all: the containers keep running the new version, nothing is put back, the owner is told", async () => {
+		const g = git();
+		// a folder with something in it where `frozen.json` goes: no rename can replace it
+		mkdirSync(layout.frozen, { recursive: true });
+		writeFileSync(join(layout.frozen, "x"), "x");
+		mkdirSync(join(layout.neoDir, "apply.commit.tmp"));
+		await expect(
+			applyStack(
+				inputOf({ commit: "a".repeat(40), sourceKind: "git" }),
+				envOf({ running: g.running }),
+			),
+		).rejects.toThrow(/running its new version.*could not save/);
+		// the project folder is never put back under the running containers
+		expect(g.calls[0]).toBe("swapped");
+		expect(
+			(await host.docker.containers({ project: "web" })).map((c) => c.state),
+		).toEqual(["running"]);
+		expect(logged.join("\n")).toContain("could not be saved");
+	});
+
+	test("an error that is not the file system's (a kill) is not swallowed", async () => {
+		class Killed extends Error {}
+		await expect(
+			applyStack(
+				inputOf(),
+				envOf({
+					kill: (p) => {
+						if (p === "marker") throw new Killed(p);
+					},
+				}),
+			),
+		).rejects.toBeInstanceOf(Killed);
+	});
+});

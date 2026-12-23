@@ -44,6 +44,12 @@ const MAX_NOTE = 500;
 const messageOf = (error: unknown): string =>
 	error instanceof Error ? error.message : String(error);
 
+/** An error of the file system (ENOSPC, EIO, ...): a failure of neod's own files, as opposed to a kill hook of a test. */
+const isFsError = (error: unknown): boolean => {
+	const code = (error as { code?: unknown } | null)?.code;
+	return typeof code === "string" && code.startsWith("E");
+};
+
 /** Where the steps and the progress of a job go (the job's context). */
 export interface StepSink {
 	step(index: number, state: "running" | "done" | "failed"): void;
@@ -561,10 +567,35 @@ async function applyDeploy(
 	if (git && input.commit)
 		writeFileAtomic(l.runningCommitNext, `${input.commit}\n`, { mode: 0o600 });
 	kill("wrote:runningCommitNext");
-	// I4: the new files become the set as a whole (marker, then the renames; the old merged text goes first).
-	commitSet(l, input.jobId, kill);
+	// `up` has worked: the containers run the new model, whatever happens to our own bookkeeping below. So the project folder
+	// is never put back from here on (it stays with what runs), and a failure to save the files is told to the owner and
+	// leaves the containers alone.
 	env.running?.swapped();
-	env.running?.record(input.commit);
+	let bookkeeping: string | null = null;
+	let lost: string | null = null;
+	try {
+		// I4: the new files become the set as a whole (marker, then the renames; the old merged text goes first). A marker that
+		// cannot be written falls back to the plain renames.
+		const done = commitSet(l, input.jobId, kill);
+		if (!done.journaled) {
+			bookkeeping = `The new state files were switched without the safety marker (${done.reason ?? "it could not be written"}).`;
+			log(bookkeeping);
+		}
+		env.running?.record(input.commit);
+	} catch (error) {
+		if (!isFsError(error)) throw error;
+		lost = messageOf(error);
+		log(`The new state files could not be saved: ${lost}`);
+		try {
+			env.running?.record(input.commit);
+		} catch {
+			// the commit of the running containers could not be written either: the log line above says why
+		}
+	}
+	if (lost !== null)
+		throw new Error(
+			`The stack is running its new version, but neod could not save the new state files (${lost}). Nothing was undone and the project folder stays as it is; free the disk space and deploy again.`,
+		);
 	project = composeProjectOf(input.name, l);
 	steps.end(START);
 
@@ -616,7 +647,7 @@ async function applyDeploy(
 		filesCommit,
 		filesChanged,
 		filesNote,
-		note,
+		note: note ?? bookkeeping,
 		durationMs: env.clock() - env.started,
 		step: DEPLOY_STEPS[VERIFY] as string,
 	};
