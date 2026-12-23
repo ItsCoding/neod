@@ -42,7 +42,32 @@ export function boxHelper() {
 	writeFileSync(join(root, "passwd"), "tss:x:106:107::/:/bin/false\n");
 	writeFileSync(join(root, "group"), "tss:x:107:\n");
 	const tpmDir = (uuid: string) => join(swtpmDir, uuid, "tpm2");
+	/**
+	 * The helper process dies at the `at`th file operation of the next call of `step` (fix round 4): that one and every later one of
+	 * the call never happen, nothing of its clean-up runs. The caller then sees what `ends` says: `hang` (the panel died with it, no
+	 * answer ever comes) or `away` (the connection broke: UNAVAILABLE, and the box stays away for `awayMs`). `fired` counts the cuts.
+	 */
+	const cut = {
+		step: "",
+		at: 0,
+		ends: "hang" as "hang" | "away",
+		awayMs: 0,
+		fired: 0,
+		seen: 0,
+		on: false,
+		dead: false,
+	};
+	const DIED = new Error("the helper process died");
 	const module = createFirmwareModule({
+		hook: (point) => {
+			if (point === "opened" || !cut.on) return;
+			if (cut.dead) throw DIED;
+			cut.seen += 1;
+			if (cut.seen === cut.at) {
+				cut.dead = true;
+				throw DIED;
+			}
+		},
 		nvramDir,
 		swtpmDir,
 		qemuRunDir: runDir,
@@ -194,11 +219,25 @@ export function boxHelper() {
 			}
 			calls.now += 1;
 			calls.most = Math.max(calls.most, calls.now);
-			const { result } = await runOp(module.ops as never, op, args).finally(
-				() => {
-					calls.now -= 1;
-				},
-			);
+			cut.on = cut.at > 0 && op === "vm.firmware.write" && a.step === cut.step;
+			let result: unknown;
+			try {
+				({ result } = await runOp(module.ops as never, op, args));
+			} catch (error) {
+				if (!cut.dead) throw error;
+				// the process is gone; the next call reaches a new one
+				Object.assign(cut, { at: 0, seen: 0, on: false, dead: false });
+				cut.fired += 1;
+				if (cut.ends === "hang") await new Promise(() => {});
+				down.value = true;
+				setTimeout(() => {
+					down.value = false;
+				}, cut.awayMs);
+				throw new NeoError("UNAVAILABLE", "the box went away");
+			} finally {
+				calls.now -= 1;
+				cut.on = false;
+			}
 			const lost =
 				op === "vm.firmware.write" &&
 				lose.find((l) => l.step === a.step && l.times > 0);
@@ -212,6 +251,7 @@ export function boxHelper() {
 	};
 	return {
 		helper,
+		cut,
 		down,
 		reject,
 		state,

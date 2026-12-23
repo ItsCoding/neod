@@ -7,6 +7,7 @@ import {
 	BackupRunInput,
 	BackupScheduleSetInput,
 	BoxId,
+	FirmwareChoiceInput,
 	HeaderBackups,
 	JobId,
 	MachineBackupSettings,
@@ -221,6 +222,26 @@ export const backupsRouter = router({
 		.mutation(async ({ ctx, input }) => {
 			await backupsOf(ctx).removeOldDisk(input.box, input.pool, input.volume);
 			auditMachine(ctx, "backup.old-disk.remove", input.volume);
+			return { ok: true as const };
+		}),
+
+	/**
+	 * The owner's choice on the Home item of a restore whose UEFI and TPM state neo left as it was: leave it as it is, or put the kept
+	 * earlier state back (confirmed by typing the machine's name). Audited first, like the Home item's reboot, and again when it fails.
+	 */
+	firmwareChoice: authedProcedure
+		.input(FirmwareChoiceInput)
+		.output(Ok)
+		.mutation(async ({ ctx, input }) => {
+			const backups = backupsOf(ctx);
+			const action = `backup.restore.firmware ${input.choice} job=${input.jobId}`;
+			auditMachine(ctx, action, input.confirmName);
+			try {
+				await backups.chooseFirmware(input);
+			} catch (error) {
+				auditMachine(ctx, `${action} failed`, input.confirmName);
+				throw error;
+			}
 			return { ok: true as const };
 		}),
 

@@ -148,11 +148,19 @@ export interface BackupDeps {
 type FirmwareOutcome =
 	| { kind: "done" }
 	| { kind: "wait"; notice?: { title: string; detail: string } }
-	| { kind: "ask"; notice: { title: string; detail: string } };
-const ask = (title: string, detail: string): FirmwareOutcome => ({
+	| {
+			kind: "ask";
+			notice: { title: string; detail: string };
+			/** The kept earlier state fits the disks the machine is on: the owner may have it put back. */
+			back?: boolean;
+	  };
+const ask = (title: string, detail: string, back = false): FirmwareOutcome => ({
 	kind: "ask",
 	notice: { title, detail },
+	back,
 });
+/** An error that is no fact (not a box away, not a machine that runs) is looked at again once; the second time the owner is asked. */
+const FIRMWARE_ERRORS_BEFORE_ASK = 2;
 
 /** Exactly what `backupName` of the host package writes: the job id and the guest device of the copied disk. */
 const SCRATCH =
@@ -196,6 +204,8 @@ export class BackupService {
 	private sweep: { run: Promise<string[]>; again: boolean } | null = null;
 	/** Home items about restores whose UEFI and TPM state neo could not finish by itself, by job id (set by each `recoverFirmware`). */
 	private firmwareNotices = new Map<string, AttentionItem>();
+	/** Per job id: how many looks in a row at its note ended in an error that is no fact (N-1). */
+	private readonly firmwareErrors = new Map<string, number>();
 	private readonly unregister: () => void;
 	/** The last prune of each machine: the next one waits for it (two would forget the same snapshots twice). */
 	private readonly pruning = new Map<string, Promise<unknown>>();
@@ -1785,12 +1795,8 @@ export class BackupService {
 			jobs.list({ active: true, kind: "vm.restore" }).map((job) => job.target),
 		);
 		const notices = new Map<string, AttentionItem>();
-		for (const view of jobs.list({ kind: "vm.restore" })) {
-			if (!isFinal(view.state)) continue;
-			const dir = jobs.dirOf(view.id);
-			const note = readFirmwarePending(dir);
-			if (!note) continue;
-			const shown = this.firmwareNotices.get(view.id);
+		for (const { jobId, note } of this.firmwareNotes()) {
+			const shown = this.firmwareNotices.get(jobId);
 			// One actor per machine (I-2): a restore of it, a panel operation or another pass has it now; looked at again next time.
 			let release: (() => void) | null = null;
 			if (!running.has(note.machine))
@@ -1798,50 +1804,144 @@ export class BackupService {
 					.hold(note.machine, "restore")
 					.catch(() => null);
 			if (!release) {
-				if (shown) notices.set(view.id, shown);
+				if (shown) notices.set(jobId, shown);
 				continue;
 			}
 			try {
-				const outcome = await this.firmwareOutcome(note);
-				if (outcome.kind === "done") dropFirmwarePending(dir);
+				const outcome = await this.firmwareOutcome(jobId, note);
+				if (outcome.kind === "done") this.dropFirmwareNote(jobId);
 				else if (outcome.notice)
 					notices.set(
-						view.id,
-						this.firmwareItem(view.id, note, outcome.notice),
+						jobId,
+						this.firmwareItem(
+							jobId,
+							note,
+							outcome.notice,
+							outcome.kind === "ask" ? { back: outcome.back === true } : null,
+						),
 					);
 			} finally {
 				release();
 			}
 		}
+		// a note that went while this pass ran (a restore or the owner's choice let go of it) takes its item with it (m-C)
+		for (const jobId of notices.keys())
+			if (!readFirmwarePending(jobs.dirOf(jobId))) notices.delete(jobId);
 		this.firmwareNotices = notices;
+	}
+
+	/** The notes of restores that are over, by job id; only those of one machine on one box when `of` is given. */
+	private firmwareNotes(of?: {
+		box: BoxId;
+		uuid: string;
+	}): { jobId: string; note: FirmwarePending }[] {
+		const { jobs } = this.deps;
+		const out: { jobId: string; note: FirmwarePending }[] = [];
+		for (const view of jobs.list({ kind: "vm.restore" })) {
+			if (!isFinal(view.state)) continue;
+			const note = readFirmwarePending(jobs.dirOf(view.id));
+			if (!note || (of && (note.box !== of.box || note.uuid !== of.uuid)))
+				continue;
+			out.push({ jobId: view.id, note });
+		}
+		return out;
+	}
+
+	/** The note is done with: it goes, and its Home item with it. */
+	private dropFirmwareNote(jobId: string): void {
+		dropFirmwarePending(this.deps.jobs.dirOf(jobId));
+		this.firmwareNotices.delete(jobId);
+		this.firmwareErrors.delete(jobId);
 	}
 
 	/**
 	 * Before a restore over a machine (under the restore's hold, before any disk is copied: m-3): the notes of earlier restores of that
 	 * machine are worked off first. One that neo finishes by the facts goes; one that waits for the owner goes too, because restoring
-	 * again is the way out its Home item names (its kept state is let go); one that waits for the box or a stop refuses the restore.
+	 * again is a way out its Home item names (its kept state is let go); one that waits for the box or a stop refuses the restore.
 	 */
 	async finishFirmwareBefore(
 		box: BoxId,
 		machine: { name: string; uuid: string },
 	): Promise<void> {
-		const { jobs } = this.deps;
-		for (const view of jobs.list({ kind: "vm.restore" })) {
-			if (!isFinal(view.state)) continue;
-			const dir = jobs.dirOf(view.id);
-			const note = readFirmwarePending(dir);
-			if (!note || note.box !== box || note.uuid !== machine.uuid) continue;
-			const outcome = await this.firmwareOutcome(note);
-			if (outcome.kind === "ask") {
-				await this.firmwareStep(note, machine.name, "discard");
-				await this.firmwareStep(note, machine.name, "settle");
-			} else if (outcome.kind === "wait")
+		for (const { jobId, note } of this.firmwareNotes({
+			box,
+			uuid: machine.uuid,
+		})) {
+			const outcome = await this.firmwareOutcome(jobId, note);
+			if (outcome.kind === "ask") await this.letGo(note, machine.name);
+			else if (outcome.kind === "wait")
 				throw new NeoError(
 					"CONFLICT",
 					`An earlier restore of ${machine.name} has not finished with its UEFI and TPM state yet${outcome.notice ? ` (${outcome.notice.title})` : ""}. Try again later`,
 				);
-			dropFirmwarePending(dir);
-			this.firmwareNotices.delete(view.id);
+			this.dropFirmwareNote(jobId);
+		}
+	}
+
+	/** The machine keeps the state it has: what the restore staged and what it kept are deleted. */
+	private async letGo(note: FirmwarePending, name: string): Promise<void> {
+		await this.firmwareStep(note, name, "discard");
+		await this.firmwareStep(note, name, "settle");
+	}
+
+	/**
+	 * The owner's choice on the Home item of a restore whose UEFI and TPM state neo left as it was (N-2): `leave` keeps the machine's
+	 * state as it is and deletes what the restore staged and kept; `back` puts the kept earlier state back (only where it fits the
+	 * disks the machine is on). Under the machine's hold, like the sweep, and only after the facts were looked at again: a note that
+	 * neo can finish by itself now is finished instead, one that waits for the box or a stop refuses. Afterwards the note, the kept
+	 * copies and the Home item are gone.
+	 */
+	async chooseFirmware(input: {
+		jobId: string;
+		choice: "leave" | "back";
+		confirmName: string;
+	}): Promise<{ machine: string }> {
+		const found = this.firmwareNotes().find((n) => n.jobId === input.jobId);
+		if (!found)
+			throw new NeoError(
+				"NOT_FOUND",
+				"This restore has nothing left to decide; neo has finished it",
+			);
+		const { note } = found;
+		const m = note.machine;
+		if (input.confirmName !== m)
+			throw new NeoError("INVALID", `Type ${m} to confirm`);
+		const release = await this.deps.machines.hold(m, "restore");
+		try {
+			const outcome = await this.firmwareOutcome(input.jobId, note);
+			if (outcome.kind === "done") {
+				this.dropFirmwareNote(input.jobId);
+				return { machine: m };
+			}
+			if (outcome.kind === "wait")
+				throw new NeoError(
+					"CONFLICT",
+					outcome.notice
+						? `${outcome.notice.title}. Try again after it has stopped`
+						: `The box of ${m} cannot be reached now. Try again later`,
+				);
+			if (input.choice === "back") {
+				if (!outcome.back)
+					throw new NeoError(
+						"CONFLICT",
+						`The earlier UEFI and TPM state does not fit the disks ${m} is on; only "Leave it as it is" can be chosen`,
+					);
+				// the owner chose it, knowing what the guest wrote since: no fingerprint
+				await this.firmwareStep(note, m, "revert").catch((error: unknown) => {
+					if (
+						error instanceof NeoError &&
+						error.code === "CONFLICT" &&
+						/is running/.test(error.message)
+					)
+						throw new NeoError("CONFLICT", `Shut down ${m} first`);
+					throw error;
+				});
+			}
+			await this.letGo(note, m);
+			this.dropFirmwareNote(input.jobId);
+			return { machine: m };
+		} finally {
+			release();
 		}
 	}
 
@@ -1867,12 +1967,18 @@ export class BackupService {
 		});
 	}
 
-	/** What a note comes to now; errors are facts too (a box away, a machine that runs). */
+	/**
+	 * What a note comes to now; errors are facts too (a box away, a machine that runs). Any other error is logged and looked at again
+	 * at the next look; when it comes back, the owner is asked instead of neo trying for ever in silence (N-1).
+	 */
 	private async firmwareOutcome(
+		jobId: string,
 		note: FirmwarePending,
 	): Promise<FirmwareOutcome> {
 		try {
-			return await this.decideFirmware(note);
+			const outcome = await this.decideFirmware(note);
+			this.firmwareErrors.delete(jobId);
+			return outcome;
 		} catch (error) {
 			if (error instanceof NeoError) {
 				// a box that was forgotten has no machine and no files left to look at
@@ -1891,7 +1997,13 @@ export class BackupService {
 			this.err("the UEFI and TPM state of a restore could not be settled")(
 				error,
 			);
-			return { kind: "wait" };
+			const seen = (this.firmwareErrors.get(jobId) ?? 0) + 1;
+			this.firmwareErrors.set(jobId, seen);
+			if (seen < FIRMWARE_ERRORS_BEFORE_ASK) return { kind: "wait" };
+			return ask(
+				`neo could not finish the UEFI and TPM state of ${note.machine}`,
+				`A restore of ${note.machine} did not finish, and the box answered with an error each time neo tried to finish it (the error is in neod's log). neo changed nothing more.`,
+			);
 		}
 	}
 
@@ -1929,9 +2041,15 @@ export class BackupService {
 		const onRestored = detail.disks.some(
 			(d) => d.volume !== null && note.volumes.includes(d.volume),
 		);
-		const onOld = detail.disks.some((d) =>
-			note.oldVolumes.some((o) => o.pool === d.pool && o.volume === d.volume),
-		);
+		// old disks that are no pool volumes are not written down: then "not on the restored ones" is "on the old ones" (m-D)
+		const onOld =
+			note.oldVolumes.length === 0
+				? !onRestored
+				: detail.disks.some((d) =>
+						note.oldVolumes.some(
+							(o) => o.pool === d.pool && o.volume === d.volume,
+						),
+					);
 		const unclear = ask(
 			`A restore of ${m} did not finish its UEFI and TPM state`,
 			`${m} is not on the disks neo expected after an interrupted restore, so neo changed nothing of its UEFI and TPM state. ${again(m)}`,
@@ -1951,6 +2069,7 @@ export class BackupService {
 				return ask(
 					`${m} runs with the UEFI and TPM state of a backup`,
 					`A restore of ${m} failed and its old disks are back, but ${m} has run since with the UEFI and TPM state of the backup. neo changed nothing and keeps the state ${m} had before beside it. ${again(m)}`,
+					true,
 				);
 			}
 		}
@@ -1976,7 +2095,11 @@ export class BackupService {
 			)
 				throw error;
 		}
-		if (!note.overwrite) return { kind: "done" };
+		// a new machine keeps nothing; a commit cut off while it deleted the old files may have left some (they are no state of it)
+		if (!note.overwrite) {
+			await this.firmwareStep(note, m, "settle");
+			return { kind: "done" };
+		}
 		// The state from before belongs to the old disks: it is kept as long as one of them is there and the owner did not keep them.
 		if (!note.oldDisksKept) {
 			const left: string[] = [];
@@ -2001,10 +2124,13 @@ export class BackupService {
 		return [...this.firmwareNotices.values()];
 	}
 
+	/** The Home item of a note; one that waits for the owner has the owner's choices (`chooseFirmware`). */
 	private firmwareItem(
 		jobId: string,
 		note: FirmwarePending,
 		notice: { title: string; detail: string },
+		/** Set for a note that waits for the owner. */
+		choice: { back: boolean } | null,
 	): AttentionItem {
 		return {
 			id: `restore-firmware:${jobId}`,
@@ -2012,6 +2138,16 @@ export class BackupService {
 			title: notice.title.slice(0, 300),
 			detail: notice.detail.slice(0, 500),
 			href: `/backups/item/${machineItemId(note.uuid)}`,
+			...(choice
+				? {
+						action: {
+							kind: "restore-firmware" as const,
+							jobId,
+							machine: note.machine,
+							back: choice.back,
+						},
+					}
+				: {}),
 		};
 	}
 
