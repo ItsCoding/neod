@@ -298,9 +298,10 @@ describe("the biggest users of a span", () => {
 		expect(nas?.more).toBe(1);
 	});
 
-	it("counts at most 500 files of a program on a share, so a week of new names does not fill the memory", async () => {
+	/** `minutes` of a program that lists five new files each, then `held` minutes in one and the same file. */
+	const scanThenHold = (minutes: number, held: number) => {
 		const h = history();
-		for (let i = 0; i < 110; i += 1)
+		for (let i = 0; i < minutes + held; i += 1)
 			h.add(
 				i,
 				[],
@@ -309,14 +310,44 @@ describe("the biggest users of a span", () => {
 						nas: holding(
 							"photos",
 							"likely",
-							[0, 1, 2, 3, 4].map((f) => `/${i}-${f}`),
+							i < minutes
+								? [0, 1, 2, 3, 4].map((f) => `/${i}-${f}`)
+								: ["/big.img"],
 						),
 					}),
 				],
 			);
-		const [nas] = (await h.top()).users[0]?.nas ?? [];
-		expect(nas?.files).toHaveLength(5);
-		expect(nas?.more).toBe(495);
+		return h;
+	};
+	const seenBy = async (h: ReturnType<typeof history>) =>
+		(await h.top(T, T + 600 * MINUTE)).users[0]?.nas[0];
+
+	it("drops the weakest names past 1,000 files of a program on a share; more is then at least what was held", async () => {
+		const nas = await seenBy(scanThenHold(250, 0));
+		// the same five as with every name kept
+		expect(nas?.files.map((f) => f.path)).toEqual([
+			"/0-0",
+			"/1-0",
+			"/2-0",
+			"/3-0",
+			"/4-0",
+		]);
+		// 1,250 files were seen; 1,000 were held at once before the first were dropped
+		expect(nas?.more).toBe(995);
+	});
+
+	it.each([
+		["after 500 other names", 100],
+		["after the first names were dropped", 250],
+	])("names a file that shows up %s and then stays", async (_, minutes) => {
+		const nas = await seenBy(scanThenHold(minutes, 60));
+		expect(nas?.files.map((f) => f.path)).toEqual([
+			"/big.img",
+			"/0-0",
+			"/1-0",
+			"/2-0",
+			"/3-0",
+		]);
 	});
 
 	it("keeps the strongest certainty of a share and merges its files without doubles", async () => {

@@ -32,10 +32,10 @@ const MINUTE_MS = 60_000;
 const inSlice = "where minute >= ? and minute < ?";
 /** Half an hour of the most rows the history takes is read in about 15 ms; a whole day of them took 650 ms. */
 const SLICE_MS = 30 * MINUTE_MS;
-// ponytail: past this many distinct files of one program on one share, new names are not kept, so "more" is then a floor and
-// a file seen only late is not listed. Without it a full history held 750,000 names, and collecting them stopped the server
-// for a few hundred ms at a time.
-const FILES_COUNTED_MAX = 500;
+// ponytail: when the distinct files of one program on one share reach this, the weakest half is forgotten, so "more" is then
+// a floor. Without a bound a full history held 750,000 names, and collecting them stopped the server for a few hundred ms
+// at a time.
+const FILES_COUNTED_MAX = 1000;
 /** A program is named for a span only when its likely minutes hold this part of the share's bytes (design 5.4). */
 const REAL_PART_OF_SPAN = 1 / 4;
 
@@ -340,8 +340,10 @@ const STEPS: ((db: Db, from: number, to: number, sums: Sums) => void)[] = [
 					if (known) {
 						known.best = Math.min(known.best, place);
 						known.count += 1;
-					} else if (held.files.size < FILES_COUNTED_MAX)
-						held.files.set(id, { file, best: place, count: 1 });
+						return;
+					}
+					held.files.set(id, { file, best: place, count: 1 });
+					if (held.files.size >= FILES_COUNTED_MAX) forgetWeakest(held);
 				});
 			}
 		}
@@ -365,6 +367,22 @@ function foremost<F extends { best: number; count: number }>(
 		if (top.length > PROC_USE_FILES_MAX) top.pop();
 	}
 	return top;
+}
+
+/**
+ * Keeps the better half of a program's files on a share: those that would be named now, then by best place and how often
+ * seen, the newest first among equals, so that a file that shows up late has until the next cut to come back.
+ */
+function forgetWeakest(held: Held) {
+	held.seen = Math.max(held.seen, held.files.size);
+	const keep = new Set(foremost(held.files.values()));
+	for (const f of [...held.files.values()]
+		.reverse()
+		.sort((a, b) => a.best - b.best || b.count - a.count)) {
+		if (keep.size >= FILES_COUNTED_MAX / 2) break;
+		keep.add(f);
+	}
+	for (const [id, f] of held.files) if (!keep.has(f)) held.files.delete(id);
 }
 
 /** Shares by certainty; of each the files that stood first in a minute, then those seen most often. */
