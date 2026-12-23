@@ -244,14 +244,17 @@ Nothing changes while there is one box, or where Settings is not allowed (the bo
   The machines of a box that is not online stay in the list, greyed out and marked with the reason ("box-2 is offline."), their
   actions off and no link to their page; they are not counted as running or stopped (a filter **Offline** appears), sort after
   the others and have a grey dot in the sidebar. A note above the list says since when and has **Wake** if the box can be woken.
-  The capacity card below the list says it is about this box.
+  The capacity card below the list says it is about this box. When the window is narrow the table folds columns away so that it
+  never scrolls sideways: first CPU, then vCPU and Uptime, then Memory and the IP address. Status, Name, Box, Disk and the
+  buttons always stay; the machine's own page has the rest.
 - **New machine.** A step **Where** comes after Disk: each box with its free memory and free disk, and whether the machine fits
   ("Fits. 30 GB of memory and 476 GB of disk stay free." / "Too small. It needs … and box-2 has … free. Pick another box, or
   lower the memory in the Hardware step."). A box that is offline or on another version cannot be picked, and neither can one whose
   library is still being read; a box that has not got the install image ("No image.") or is too small can be picked, and **Next**
   waits (with the reason) until a box that fits is picked. **Review** shows the room on the box and holds **Create machine** back
   if the box went away or no longer fits in the meantime. A clone has no Where step: it is made on its source's box, and waits
-  only while that box is away.
+  only while that box is away; if that box is removed while the wizard is open, the clone is held back ("The machine to clone is
+  not there any more") and is never made on this box instead.
 
 The calls are `hwcheck.*` (see `apps/server/src/routers/hwcheck.ts`).
 
