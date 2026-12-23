@@ -58,6 +58,11 @@ export interface CompositeVm extends BoxedVmDriver {
 	boxes(): BoxId[];
 	/** The machines a box had when it was last asked (empty for a box that is not attached): what a removal checks. */
 	known(box: BoxId): Machine[];
+	/**
+	 * The owner said a box that is gone for good does not have this machine any more: its name is no longer held by that box's last list
+	 * (what "Settle this move" does before it defines the original on another box). Nothing is asked of the box.
+	 */
+	forgetKnown(box: BoxId, name: string): void;
 	/** Where the last lists are kept; set once the database is there (a list that was stored is read when its box is attached). */
 	setOfflineStore(store: OfflineMachines): void;
 	/** Where a box's failures are told (once for each time it starts to fail, not on every list). */
@@ -573,6 +578,14 @@ export function createCompositeVm(o: {
 		},
 		boxes: () => [...attached.keys()],
 		known: (box) => attached.get(box)?.last ?? [],
+		forgetKnown(box, name) {
+			const entry = attached.get(box);
+			if (!entry) return;
+			entry.last = entry.last.filter((m) => m.name !== name);
+			entry.added.delete(name);
+			if (owners.get(name) === box) owners.delete(name);
+			offline?.save(box, entry.last);
+		},
 		helperOf(box) {
 			const helper = attached.get(box)?.helper;
 			if (!helper) throw new NeoError("NOT_FOUND", "There is no such box");

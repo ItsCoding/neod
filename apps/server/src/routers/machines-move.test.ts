@@ -204,3 +204,41 @@ describe("going back and deleting the original", () => {
 		).rejects.toMatchObject({ code: "NOT_FOUND" });
 	});
 });
+
+describe("settling a move that cannot finish by itself", () => {
+	test("the plan reads only; settling needs the password, deletes nothing and is audited", async () => {
+		const t = await setup();
+		const { jobId } = await t.caller.machines.move({
+			name: MV,
+			to: m.dstBox,
+			backup: false,
+			opId: OP(),
+		});
+		await finished(m.rig.jobs, jobId);
+		// the copy is gone (the owner deleted it behind neod's back): the move cannot go back, and its row is all that is left
+		await m.dst.deleteMachine(MV, { deleteDisks: true });
+		await m.composite.list();
+
+		const plan = await t.caller.machines.moveSettlePlan({
+			uuid: m.uuid as never,
+		});
+		expect(plan.will).toMatch(/defines it there again/);
+		expect(plan.facts).toHaveLength(2);
+		expect(m.rig.machines.originals.get(m.uuid)).not.toBeNull();
+
+		await expect(
+			t.caller.machines.moveSettle({ uuid: m.uuid as never, opId: OP() }),
+		).rejects.toThrow(CONFIRM_MESSAGE);
+		expect(m.rig.machines.originals.get(m.uuid)).not.toBeNull();
+
+		await t.confirm();
+		const done = await t.caller.machines.moveSettle({
+			uuid: m.uuid as never,
+			opId: OP(),
+		});
+		expect(done.message).toBe(plan.will);
+		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
+		expect(await m.src.get(MV)).toMatchObject({ id: m.uuid });
+		expect(t.actions()).toContain("machine.move.settle");
+	});
+});

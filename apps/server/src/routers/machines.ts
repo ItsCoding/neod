@@ -32,6 +32,9 @@ import {
 	MoveCheckInput,
 	MoveCheckResult,
 	MoveInput,
+	MoveSettleInput,
+	MoveSettlePlan,
+	MoveSettleRunInput,
 	NeoError,
 	OriginalDeleteInput,
 	OriginalView,
@@ -67,6 +70,8 @@ import { deleteExport, listExports } from "../machines/exports.js";
 import { boxNeed } from "../machines/guard.js";
 import { moveChecks } from "../machines/move.js";
 import {
+	planStuckMove,
+	settleStuckMove,
 	startMove,
 	startMoveBack,
 	startOriginalDelete,
@@ -541,6 +546,35 @@ export const machinesRouter = router({
 			await startOriginalDelete(moves.deps, { uuid: input.uuid });
 			auditMachine(ctx, "machine.original.delete", name);
 			return { ok: true as const };
+		}),
+
+	/**
+	 * What neod sees of a move that cannot finish by itself (the item "Settle this move" on Home) and what settling would do about it,
+	 * in plain words. Reads only; `lost` is a box that is offline and gone for good.
+	 */
+	moveSettlePlan: authedProcedure
+		.input(MoveSettleInput)
+		.output(MoveSettlePlan)
+		.query(({ ctx, input }) => planStuckMove(movesOf(ctx).deps, input)),
+
+	/** Settles a stuck move by that plan. It deletes nothing; critical because it ends the reservation of the original's name and disks. */
+	moveSettle: criticalProcedure
+		.input(MoveSettleRunInput)
+		.output(z.object({ message: z.string() }))
+		.mutation(async ({ ctx, input }) => {
+			const moves = movesOf(ctx);
+			const name =
+				moves.deps.machines.originals.get(input.uuid)?.name ?? input.uuid;
+			const done = await settleStuckMove(moves.deps, {
+				uuid: input.uuid,
+				lost: input.lost,
+			});
+			auditMachine(
+				ctx,
+				`machine.move.settle${input.lost ? ` lost=${input.lost}` : ""}`,
+				name,
+			);
+			return done;
 		}),
 
 	/** The originals that moves keep on the box a machine came from, with where each machine lives now. */
