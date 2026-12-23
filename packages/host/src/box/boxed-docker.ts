@@ -76,7 +76,9 @@ export interface BoxedDocker extends DockerListsOf {
 	 * What the log view reads: a container by id on whichever box it is, its logs from there. Lists by project and events stay
 	 * box 1's (no app is on another box yet).
 	 */
-	routed(): Pick<DockerDriver, "container" | "containers" | "logs" | "watch">;
+	routed(
+		local?: DockerDriver,
+	): Pick<DockerDriver, "container" | "containers" | "logs" | "watch">;
 	attach(box: BoxId, driver: BoxDockerDriver, link: DockerBoxLink): () => void;
 	/** The box was removed: its entries leave the lists and its stored lists are forgotten. */
 	detach(box: BoxId): void;
@@ -356,26 +358,26 @@ export function createBoxedDocker(o: {
 			};
 		},
 		locate,
-		routed: () => ({
+		routed: (local = o.local()) => ({
 			async container(id) {
-				const mine = await o.local().container(id);
+				const mine = await local.container(id);
 				if (mine) return mine;
 				const found = await locate(id);
 				if (!found) return null;
 				where.set(found.record.id, found.box);
 				return found.record;
 			},
-			containers: (filter) => o.local().containers(filter),
-			watch: (listener) => o.local().watch(listener),
+			containers: (filter) => local.containers(filter),
+			watch: (listener) => local.watch(listener),
 			logs(ids, opts, onLine) {
 				const byBox = new Map<BoxId, string[]>();
 				for (const id of ids) {
 					const box = boxFor(id);
 					byBox.set(box, [...(byBox.get(box) ?? []), id]);
 				}
-				if (byBox.size === 0) return o.local().logs(ids, opts, onLine);
+				if (byBox.size === 0) return local.logs(ids, opts, onLine);
 				const handles = [...byBox].map(([box, some]) =>
-					self.on(box).logs(some, opts, onLine),
+					(box === "local" ? local : self.on(box)).logs(some, opts, onLine),
 				);
 				if (handles.length === 1) return handles[0] as (typeof handles)[number];
 				const done = Promise.all(handles.map((h) => h.done)).then(() => {});

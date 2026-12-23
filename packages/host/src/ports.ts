@@ -31,6 +31,7 @@ import type {
 	TerminalTarget,
 	VideoModel,
 } from "@neo/shared";
+import type { BoxedDocker } from "./box/boxed-docker.js";
 import type { ClaudeReadOptions, ClaudeReadResult } from "./claude-read.js";
 import type { VolumeReadSpec } from "./docker/volume-read.js";
 import type { LanDriver } from "./lan.js";
@@ -1539,7 +1540,10 @@ export interface HostDrivers {
 	hardware: HardwareDriver;
 	terminal: TerminalDriver;
 	vm: VmDriver;
+	/** This server's own Docker. */
 	docker: DockerDriver;
+	/** `docker` and the Docker of the other boxes: only what shows or operates containers, images, volumes and networks uses it. */
+	dockers: BoxedDocker;
 	tailscale: TailscaleDriver;
 	helper: HelperClient;
 	caddy: CaddyAdmin;

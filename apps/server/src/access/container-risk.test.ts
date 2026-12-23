@@ -479,3 +479,20 @@ describe("devProofOf", () => {
 		expect(await proof?.("other")).toBe(false);
 	});
 });
+
+describe("terminalAppOf with other boxes", () => {
+	const none = { container: async () => null };
+	const id = "c".repeat(64);
+
+	test("a container this server does not have is the host's terminal: it may be on another box", async () => {
+		expect(await terminalAppOf(none, id, undefined, () => true)).toBe(
+			"hostTerminal",
+		);
+		expect(await terminalAppOf(none, id, undefined, () => false)).toBe(
+			"shells",
+		);
+		expect(await terminalAppOf(none, "windows-vm", undefined, () => true)).toBe(
+			"shells",
+		);
+	});
+});
