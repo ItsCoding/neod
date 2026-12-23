@@ -534,3 +534,165 @@ describe("a first box that cannot read its UEFI and TPM files", () => {
 		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
 	});
 });
+
+/** A TPM of two files, to lose one of. */
+const TWO = {
+	nvram: NVRAM,
+	tpm: [
+		...TPM,
+		{ name: "tpm2-00.volatilestate", data: b64("VOLATILE-OF-BOX-2") },
+	],
+};
+const DAMAGED = [
+	[
+		"an empty TPM file",
+		{ nvram: NVRAM, tpm: [{ name: "tpm2-00.permall", data: "" }, TWO.tpm[1]] },
+		/tpm2-00\.permall is empty/,
+	],
+	[
+		"another TPM file",
+		{ nvram: NVRAM, tpm: [...FRESH.tpm, TWO.tpm[1]] },
+		/tpm2-00\.permall is not the one that was moved/,
+	],
+	[
+		"only some TPM files",
+		{ nvram: NVRAM, tpm: TPM },
+		/tpm2-00\.volatilestate is missing/,
+	],
+	[
+		"a TPM file more",
+		{
+			nvram: NVRAM,
+			tpm: [...TWO.tpm, { name: "tpm2-00.savestate", data: b64("LATER") }],
+		},
+		/tpm2-00\.savestate was not there when it was moved/,
+	],
+	[
+		"other UEFI variables",
+		{ nvram: b64("VARS-OF-A-LATER-START"), tpm: TWO.tpm },
+		/UEFI variables file is not the one that was moved/,
+	],
+] as const;
+const two = () => {
+	m.srcHelper.state.set(m.uuid, TWO);
+};
+const movedTwo = async (
+	opts: Parameters<typeof moveRig>[0] = {},
+	before: () => void = two,
+) => {
+	m = await moveRig(opts);
+	before();
+	const { jobId } = await m.move();
+	await m.rig.jobs.ended(jobId);
+	expect(m.rig.jobs.get(jobId)?.state).toBe("succeeded");
+};
+/** Somebody defines the original again by hand; the owner keeps the one on box 2. */
+async function keepBox2() {
+	await m.src.defineXml(rowOf().xml, "create");
+	await m.rig.machines.refresh();
+	const deps = restarted();
+	const plan = await planStuckMove(deps, { uuid: m.uuid });
+	const choice = `keep:${rowOf().toBox}` as never;
+	expect(plan.choices.map((c) => c.id)).toContain(choice);
+	await settleStuckMove(deps, { uuid: m.uuid, choice, seen: plan.seen });
+	expect(rowOf().state).toBe("kept");
+}
+
+describe("files of the first box that are not the ones that were moved", () => {
+	test.each(DAMAGED)(
+		"%s: going back is refused and says what differs, the copy keeps running",
+		async (_what, left, said) => {
+			await movedTwo({ running: true });
+			m.srcHelper.state.set(m.uuid, left as never);
+			const view = await goBackJob();
+			expect(view?.state).toBe("failed");
+			expect(view?.message).toMatch(/cannot go back.*that was moved/);
+			expect(view?.message).toMatch(said);
+			expect(await m.dst.get(MV)).toMatchObject({ state: "running" });
+			expect(m.dstHelper.state.get(m.uuid)).toEqual(TWO);
+		},
+	);
+
+	test.each(DAMAGED)(
+		"%s: taking the move back deletes nothing",
+		async (_what, left, said) => {
+			m = await moveRig();
+			two();
+			m.dstHelper.hang.push({ step: "commit" });
+			await m.move();
+			await until(() => m.dstHelper.steps.includes(`commit:${m.uuid}`));
+			undoing();
+			m.srcHelper.state.set(m.uuid, left as never);
+			await expect(recover()).rejects.toThrow(said);
+			await nothingDeleted();
+		},
+	);
+
+	test("finishing a move does not stage them over what was copied", async () => {
+		await cutBeforeCommit();
+		await discardStaged();
+		m.srcHelper.state.set(m.uuid, FRESH);
+		await recover();
+		expect(rowOf().state).toBe("kept");
+		expect(m.dstHelper.state.get(m.uuid)).toBeUndefined();
+		expect(notes()).toHaveLength(1);
+	});
+
+	test("Settle that defines the original again keeps the staged files", async () => {
+		await cutBeforeCommit();
+		await m.dst.retire(MV);
+		await m.rig.machines.refresh();
+		m.srcHelper.state.set(m.uuid, FRESH);
+		await settleWith("define-original");
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+	});
+
+	test("files the target held before the move that are the original's own are not deleted either", async () => {
+		await movedTwo({}, () => m.dstHelper.state.set(m.uuid, WHOLE, MV));
+		m.srcHelper.state.set(m.uuid, FRESH);
+		const view = await goBackJob();
+		expect(view?.state).toBe("failed");
+		expect(await m.dst.get(MV)).not.toBeNull();
+	});
+
+	test("an original that is defined again and has run keeps the rule of before: the move is taken back", async () => {
+		m = await moveRig({ running: true });
+		m.dstHelper.before.stage = () => {
+			m.srcHelper.state.set(m.uuid, FRESH);
+		};
+		m.dst.flushPool = async () => {
+			throw new Error("the disk of box 2 is failing");
+		};
+		const { jobId } = await m.move();
+		await m.rig.jobs.ended(jobId);
+		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
+		expect(await m.src.get(MV)).toMatchObject({ state: "running" });
+		expect(await m.dst.get(MV)).toBeNull();
+	});
+
+	test("a move without the record of what was moved keeps the rule of before", async () => {
+		await moved();
+		dropFacts();
+		m.srcHelper.state.set(m.uuid, FRESH);
+		const view = await goBackJob();
+		expect(view?.state, view?.message).toBe("succeeded");
+	});
+
+	test("defined on both boxes and box 2 kept: the original may have run, going back is not refused for that", async () => {
+		await moved();
+		m.srcHelper.state.set(m.uuid, FRESH);
+		await keepBox2();
+		const view = await goBackJob();
+		expect(view?.state, view?.message).toBe("succeeded");
+		expect(m.srcHelper.state.get(m.uuid)).toEqual(FRESH);
+	});
+
+	test("defined on both boxes and box 2 kept: files that were found lost stay lost", async () => {
+		await moved();
+		m.srcHelper.state.set(m.uuid, FRESH);
+		expect((await goBackJob())?.state).toBe("failed");
+		await keepBox2();
+		expect((await goBackJob())?.state).toBe("failed");
+		expect(await m.dst.get(MV)).not.toBeNull();
+	});
+});

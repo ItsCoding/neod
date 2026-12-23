@@ -201,8 +201,9 @@ and the Disk app lists them as owned by the original. It takes room: delete it w
 
 - **Go back** shuts the machine down on the other box, deletes it there with its disks (what was written since the move is lost) and
   defines the original again; it runs again if it ran when you went back. It refuses, and deletes nothing, when a disk of the
-  original is gone, and when the copy has UEFI variables or TPM state that the first box no longer has (the copy keeps running). To
-  have the machine back there with those files, delete the original and then move the machine.
+  original is gone, and when the copy has UEFI variables or TPM state and the first box's own files are not exactly the ones that were
+  moved (the copy keeps running, and the message says which file is missing, empty or different). To have the machine back there with
+  the copy's files, delete the original and then move the machine.
 - **Delete the original** removes its disks. It never removes a disk that a machine uses. The machine can move back to that box later.
 
 **Until the move is over** (or taken back) the machine on the other box does not start from neod and gets no autostart, from the
@@ -218,8 +219,11 @@ cut it carries every unfinished move to its end, or takes it back, by the same f
 (a machine defined on both boxes, which neod leaves alone).
 
 **The last copy of the UEFI and TPM files is never deleted.** A move only copies them, so the first box normally still has them.
-The move notes what it copied. When the first box no longer has that (or has only the new, empty files a later start made), and the
-other box has it, neither taking the move back nor going back deletes anything there: the move says what is missing and stays. When
+The move notes the checksum of each file it copied. While the original is not defined on the first box, nothing can have written those
+files, so they must be exactly the ones that were copied: none missing, empty, different or added. When they are not, and the other box
+has UEFI or TPM state, neither taking the move back nor going back deletes anything there: the move says what differs and stays. An
+original that is defined there may have run and changed them, so then it is enough that the files are there, until they were once found
+gone. When
 no machine is defined on the other box at that moment, the original is defined on the first box again, switched off and without
 autostart. Put the files back and it is tried again, or use "Settle this move". A machine that was moved before its first boot has
 no such files and is taken back as usual. For a move made before neod kept that note, a machine that never started on the first box

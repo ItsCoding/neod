@@ -15,6 +15,7 @@ import {
 	type MoveEnv,
 	type MoveSide,
 	machineThere,
+	noteKeptOriginal,
 	onlyOnTarget,
 	onSide,
 	shutDownClean,
@@ -373,7 +374,8 @@ export async function settleMove(
 		if (choice.id === "define-original" && row) {
 			// A box that is only cut off may still run the copy: the next start of this box must not start the original beside it.
 			await defineOriginal(env, row, { autostart: lost === null });
-			await letGo(env, row, lost);
+			// it was on no box until now: its files must still be the ones that were moved
+			await letGo(env, row, lost, true);
 		} else if (choice.id === "keep-copy" && row) {
 			await closeMove(env, row);
 		} else if (choice.id === "forget" && row) {
@@ -388,6 +390,7 @@ export async function settleMove(
 					`${subject.name} is not on ${drop.label} any more. Look again`,
 				);
 			await shutDownClean(env, drop, there.name);
+			if (row && drop.box === row.fromBox) await noteKeptOriginal(env, row);
 			await onSide(env, drop, () => drop.vm.retire(there.name));
 			if (row) {
 				const fresh = env.originals.get(row.uuid) ?? row;
@@ -435,6 +438,8 @@ async function letGo(
 	envFull: MoveEnv,
 	row: OriginalRow,
 	lost: BoxId | null,
+	/** The original had no definition when the settle began (see `onlyOnTarget`). */
+	exact?: boolean,
 ): Promise<void> {
 	if (!moveOver(row) && row.toBox !== lost) {
 		const env = quick(envFull);
@@ -462,7 +467,7 @@ async function letGo(
 					);
 				else await tidyFirmware(env, row);
 			} else if (await machineThere(env, env.from, row)) {
-				if (await onlyOnTarget(env, row, { stagedOnly: true }))
+				if (await onlyOnTarget(env, row, { stagedOnly: true, exact }))
 					await keepStaged(
 						env,
 						row,

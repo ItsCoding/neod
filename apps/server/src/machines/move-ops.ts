@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
 	assertDefinitionDisksSelfContained,
 	auditAgentDomain,
@@ -363,8 +364,9 @@ export async function revertFirmware(
 // ---- the last copy ----
 //
 // The move only ever copies the original's UEFI and TPM files, so while the first box has them nothing on the target is the only copy.
-// When it has lost them (or gets new, empty ones by a later start), what is on the target, staged or in place, may be all there is:
-// nothing that would delete it is done then.
+// While no definition of the original is there, nothing can have written them: they are then the very files that were moved, each one
+// and no other, or what is on the target, staged or in place, may be all there is, and nothing that would delete it is done. An original
+// that is defined there may have run and written them, so presence counts then, until the box was once found without them.
 
 const WHAT: Record<FirmwareKind, string> = {
 	tpm: "TPM state",
@@ -377,6 +379,10 @@ const keysOf = (files: FirmwareFingerprint, kind: FirmwareKind): string[] =>
 	Object.keys(files).filter((key) =>
 		kind === "nvram" ? key === "nvram" : key.startsWith("tpm/"),
 	);
+
+const EMPTY = createHash("sha256").digest("hex");
+const fileOf = (key: string) =>
+	key === "nvram" ? "the UEFI variables file" : key.slice("tpm/".length);
 
 /** A deletion was refused because it could have taken the last copy; the message is for the owner. */
 export class LastCopyError extends NeoError {
@@ -398,21 +404,64 @@ const stagedOn = (skipped: string[], uuid: string) => ({
 	nvram: skipped.some((entry) => isStagedNvram(entry, uuid)),
 });
 
-/** Whether the first box holds what was copied, as far as this kind goes. */
-function firstBoxHas(
+/**
+ * How the first box fails to hold this kind of what was copied (null: it holds it; `own` is what it has now, `exact` while the original
+ * is not defined there). A move that noted nothing cannot be compared: there, presence counts until the box was found without them.
+ */
+function differences(
 	env: MoveEnv,
 	uuid: string,
 	own: FirmwareFingerprint,
 	kind: FirmwareKind,
-): boolean {
+	exact: boolean,
+): string[] | null {
 	const facts = env.originals.facts(uuid);
-	const copied = facts?.original ? keysOf(facts.original, kind) : null;
-	if (copied?.length === 0) return true; // it never had any, so there is nothing it could have lost
-	if (keysOf(own, kind).length === 0) return false;
-	// Once found without them, only the very files count: a machine started since has made new, empty ones.
-	if (!facts?.lost.includes(kind)) return true;
-	// without the note of what was copied nothing can be compared: not held
-	return copied?.every((key) => own[key] === facts.original?.[key]) === true;
+	const recorded = facts?.original ?? {};
+	const copied = facts?.original ? keysOf(recorded, kind) : null;
+	if (copied?.length === 0) return null; // it never had any, so there is nothing it could have lost
+	const held = keysOf(own, kind);
+	const lost = facts?.lost.includes(kind) === true;
+	if (!copied) return held.length === 0 || lost ? [] : null;
+	if (held.length > 0 && !exact && !lost) return null;
+	const out = copied
+		.filter((key) => own[key] !== recorded[key])
+		.map(
+			(key) =>
+				`${fileOf(key)} is ${own[key] === undefined ? "missing" : own[key] === EMPTY ? "empty" : "not the one that was moved"}`,
+		);
+	if (exact)
+		for (const key of held)
+			if (!copied.includes(key))
+				out.push(`${fileOf(key)} was not there when it was moved`);
+	return out.length > 0 ? out : null;
+}
+
+/** Whether the original has no definition on the first box, so that nothing can have written its files. */
+const notDefined = async (
+	env: MoveEnv,
+	row: Pick<OriginalRow, "name" | "uuid">,
+): Promise<boolean> => (await machineThere(env, env.from, row)) === null;
+
+/**
+ * The original was defined again and is dropped now ("defined on both boxes"): it may have run, so what it holds now is what the kept
+ * original holds. Not for a kind that was found lost: what a later start made never stands for what was moved.
+ */
+export async function noteKeptOriginal(
+	env: MoveEnv,
+	row: Pick<OriginalRow, "name" | "uuid">,
+): Promise<void> {
+	const facts = env.originals.facts(row.uuid);
+	if (!facts?.original) return;
+	const read = await readOriginal(env, row);
+	if (!read) return;
+	const now = fingerprintOf(read);
+	const original = { ...facts.original };
+	for (const kind of ["tpm", "nvram"] as const) {
+		if (facts.lost.includes(kind) || keysOf(now, kind).length === 0) continue;
+		for (const key of keysOf(original, kind)) delete original[key];
+		for (const key of keysOf(now, kind)) original[key] = now[key] as string;
+	}
+	env.originals.setFacts(row.uuid, { original });
 }
 
 /**
@@ -436,6 +485,12 @@ async function readOriginal(
 	}
 }
 
+/** At most two of the differences are named; the message is for a small dialog. */
+const clip = (said: string[]) =>
+	said.length > 2
+		? `${said.slice(0, 2).join(", ")} and ${said.length - 2} more`
+		: said.join(", ");
+
 /** State that only the target has, and how the first box fails to hold it (for the owner). */
 export interface OnlyThere {
 	kinds: FirmwareKind[];
@@ -452,29 +507,41 @@ export interface OnlyThere {
 export async function onlyOnTarget(
 	env: MoveEnv,
 	row: OriginalRow,
-	opts: { stagedOnly?: boolean } = {},
+	opts: { stagedOnly?: boolean; exact?: boolean } = {},
 ): Promise<OnlyThere | null> {
 	const there = await readTarget(env, row);
 	const live = fingerprintOf(there);
 	const staged = stagedOn(there.skipped, row.uuid);
+	const copied = env.originals.facts(row.uuid)?.original;
 	const kinds = (["tpm", "nvram"] as const).filter(
 		(kind) =>
 			staged[kind] ||
 			(!opts.stagedOnly &&
 				row.xml !== "" &&
+				// in place and not what was there before, or what was copied (the target may have held the very same files)
 				keysOf(live, kind).some(
-					(key) => live[key] !== row.firmwareBefore[key],
+					(key) =>
+						live[key] !== row.firmwareBefore[key] ||
+						live[key] === copied?.[key],
 				)),
 	);
 	if (kinds.length === 0) return null;
 	const read = await readOriginal(env, row);
 	const own = read ? fingerprintOf(read) : {};
-	const only = kinds.filter((kind) => !firstBoxHas(env, row.uuid, own, kind));
-	if (only.length === 0) return null;
+	const exact = opts.exact ?? (await notDefined(env, row));
+	const found = kinds.flatMap((kind) => {
+		const said = differences(env, row.uuid, own, kind, exact);
+		return said ? [{ kind, said }] : [];
+	});
+	if (found.length === 0) return null;
+	const only = found.map((f) => f.kind);
 	noteLost(env, row.uuid, only);
+	const said = found.flatMap((f) => f.said);
 	return {
 		kinds: only,
-		says: `${read ? "no longer has" : "cannot read"} the ${whatOf(only)} of ${row.name}`,
+		says: read
+			? `no longer has the ${whatOf(only)} of ${row.name}${said.length > 0 ? ` that was moved (${clip(said)})` : ""}`
+			: `cannot read the ${whatOf(only)} of ${row.name}`,
 	};
 }
 
@@ -931,7 +998,7 @@ export async function startOriginalNow(
 			const read = await readOriginal(env, row);
 			const own = read ? fingerprintOf(read) : {};
 			const gone = (["tpm", "nvram"] as const).filter(
-				(kind) => !firstBoxHas(env, row.uuid, own, kind),
+				(kind) => differences(env, row.uuid, own, kind, false) !== null,
 			);
 			if (gone.length > 0) {
 				noteLost(env, row.uuid, gone);
@@ -998,7 +1065,8 @@ export async function finishMove(
 		!want ||
 		(recorded &&
 			(["tpm", "nvram"] as const).some(
-				(kind) => !firstBoxHas(env, row.uuid, fingerprintOf(want), kind),
+				(kind) =>
+					differences(env, row.uuid, fingerprintOf(want), kind, true) !== null,
 			));
 	if (want && !lacking && hasFirmware(want)) {
 		const after = fingerprintAfter(before, {
