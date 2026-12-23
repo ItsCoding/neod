@@ -54,7 +54,8 @@ export const KEY_INSTALL_SCRIPT = [
 	'touch "$HOME/.ssh/authorized_keys"',
 	'tmp="$HOME/.ssh/authorized_keys.neod.$$"',
 	"trap 'rm -f \"$tmp\"' EXIT",
-	'grep -v " $comment\\$" "$HOME/.ssh/authorized_keys" > "$tmp" || true',
+	// status 1 is "no other line"; anything else is a failed read or write, and the file must then stay as it is
+	'grep -v " $comment\\$" "$HOME/.ssh/authorized_keys" > "$tmp" || [ "$?" -eq 1 ]',
 	`printf '%s\\n' "${SERVER_KEY_OPTIONS} $key $comment" >> "$tmp"`,
 	'chmod 600 "$tmp"',
 	'mv "$tmp" "$HOME/.ssh/authorized_keys"',
@@ -69,7 +70,7 @@ export const KEY_REMOVE_SCRIPT = [
 	'if [ ! -f "$file" ]; then echo neod-key:absent; exit 0; fi',
 	'tmp="$HOME/.ssh/authorized_keys.neod.$$"',
 	"trap 'rm -f \"$tmp\"' EXIT",
-	'grep -v " $comment\\$" "$file" > "$tmp" || true',
+	'grep -v " $comment\\$" "$file" > "$tmp" || [ "$?" -eq 1 ]',
 	'if cmp -s "$tmp" "$file"; then echo neod-key:absent; exit 0; fi',
 	'chmod 600 "$tmp"',
 	'mv "$tmp" "$file"',

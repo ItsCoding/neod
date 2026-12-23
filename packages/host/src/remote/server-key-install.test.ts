@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
@@ -324,6 +325,8 @@ describe("the scripts, run for real in a scratch home (no ssh)", () => {
 		execFileSync("sh", ["-c", script, "neo-key", ...args], {
 			env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home },
 			encoding: "utf8",
+			// a failing script's complaint belongs to the thrown error, not to the test run's output
+			stdio: ["ignore", "pipe", "pipe"],
 		});
 	const authorized = (home: string) => join(home, ".ssh", "authorized_keys");
 	const OTHER =
@@ -382,6 +385,26 @@ describe("the scripts, run for real in a scratch home (no ssh)", () => {
 		);
 		expect(existsSync(join(empty, ".ssh"))).toBe(false);
 	});
+
+	// root reads a file whatever its mode says, so the failing read cannot be made there
+	test.skipIf(process.getuid?.() === 0)(
+		"a key file that cannot be read is left as it is: the other keys are not lost",
+		() => {
+			const home = join(base, "home6");
+			mkdirSync(join(home, ".ssh"), { recursive: true });
+			const before = `${OTHER}\n${OLD}\n`;
+			writeFileSync(authorized(home), before);
+			// writable (so `touch` passes) but not readable: grep fails, which is not "no other line"
+			chmodSync(authorized(home), 0o200);
+			expect(() =>
+				run(KEY_INSTALL_SCRIPT, home, PUBLIC_KEY, COMMENT),
+			).toThrow();
+			expect(() => run(KEY_REMOVE_SCRIPT, home, COMMENT)).toThrow();
+			chmodSync(authorized(home), 0o600);
+			expect(readFileSync(authorized(home), "utf8")).toBe(before);
+			expect(readdirSync(join(home, ".ssh"))).toEqual(["authorized_keys"]);
+		},
+	);
 
 	test("the test script prints its markers", () => {
 		const out = execFileSync("sh", ["-c", SERVER_TEST_SCRIPT], {
