@@ -500,6 +500,40 @@ describe("a request with the OK", () => {
 		expect(confirmed).toBe("password");
 	});
 
+	test.each([
+		[
+			"the sign-in is switched off and on again",
+			(route: string) => {
+				routes.setAuth(route, "neo", { widen: true });
+				routes.setAuth(route, "login", { widen: true });
+			},
+		],
+		[
+			"the name is switched off and on again",
+			() => {
+				const stack = { kind: "stack", id: "docs" } as const;
+				routes.remove(stack);
+				routes.put({
+					owner: stack,
+					label: "docs",
+					upstream: APP_UPSTREAM,
+					access: { kind: "any" },
+					auth: "login",
+				});
+			},
+		],
+	])(
+		"has ended when %s, with nothing asked in between",
+		async (_name, change) => {
+			const route = address("docs", { kind: "stack", id: "docs" });
+			await allow(route, { host: "docs.lab.example.test" });
+			change(route);
+			const now = routes.byOwner({ kind: "stack", id: "docs" })?.id as string;
+			expect(await get(now)).toMatchObject({ needsOwner: true });
+			expect(reached).toEqual([]);
+		},
+	);
+
 	test("ends with the owner's sign-in also while neod looks at the app's containers", async () => {
 		const route = address("docs", { kind: "stack", id: "docs" });
 		await allow(route, { host: "docs.lab.example.test" });

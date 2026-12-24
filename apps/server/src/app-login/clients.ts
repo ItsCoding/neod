@@ -6,9 +6,10 @@ import {
 	ownerSlotOf,
 	type RouteOwner,
 } from "@neo/shared";
-import { and, eq } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull } from "drizzle-orm";
+import { writeAudit } from "../auth/audit.js";
 import type { Db } from "../db/open.js";
-import { appClient, appGrant } from "../db/schema.js";
+import { appAssistantAccess, appClient, appGrant } from "../db/schema.js";
 import { endAccess } from "./guest-access.js";
 
 // The addresses that ask for sign-in (`app_client`), by the owner of the route: routes are deleted and made again. Read for
@@ -120,6 +121,46 @@ export function ensureClient(
 		policy: DEFAULT_LOGIN_POLICY,
 		enabled: true,
 	});
+}
+
+/**
+ * Ends the Assistant's leaves at an address whose sign-in or name is switched off: the owner's OK was for that address
+ * with its sign-in, so switched on again it is asked for again. Without `slot`, at every address of the owner.
+ */
+export function endLeaves(
+	db: Db,
+	now: number,
+	kind: RouteOwner["kind"],
+	ref: string,
+	slot?: string,
+): void {
+	const ofAddress = db
+		.select({ id: appClient.id })
+		.from(appClient)
+		.where(
+			and(
+				eq(appClient.ownerKind, kind),
+				eq(appClient.ownerRef, ref),
+				...(slot === undefined ? [] : [eq(appClient.ownerSlot, slot)]),
+			),
+		);
+	const ended = db
+		.update(appAssistantAccess)
+		.set({ endedAt: now })
+		.where(
+			and(
+				isNull(appAssistantAccess.endedAt),
+				gt(appAssistantAccess.expiresAt, now),
+				inArray(appAssistantAccess.clientId, ofAddress),
+			),
+		)
+		.returning({ host: appAssistantAccess.host })
+		.all();
+	for (const { host } of ended)
+		writeAudit(db, now, {
+			action: "app-login.assistant.ended",
+			target: host,
+		});
 }
 
 /**

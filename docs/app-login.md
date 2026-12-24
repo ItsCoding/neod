@@ -122,8 +122,10 @@ these are its bounds:
   of your own: never neod itself, the sign-in address or VS Code, and never a stack with a container that can reach the
   server (privileged, the Docker socket, host networking and the like) or that neod cannot judge.
 - **It reads and changes there as you**: the app is told your name, with the groups `owner` and `assistant`.
-- **It ends** when the time is over, when you end it, when you sign out of neod, when the address is switched off or pointed
-  elsewhere, after a restore, and after 500 requests. A request already on its way finishes.
+- **It ends** when the time is over, when you end it, when the neod sign-in you gave it from is signed out (signing out on
+  another device does not end it), when the address or its sign-in is switched off or it is pointed elsewhere, after a
+  restore, and after 500 requests. A request already on its way finishes. A restart of neod does not end it: only the app's
+  cookies it had are gone.
 - **Every request is written down before it is sent**: time, method, path (without the query). No body and no header. The
   overview says so while a leave runs.
 - neod sends the request through its own gateway and follows no redirect. The app's cookies stay in neod, in memory, for that

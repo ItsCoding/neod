@@ -12,6 +12,7 @@ import {
 import { and, eq } from "drizzle-orm";
 import {
 	closeOpenings,
+	endLeaves,
 	ensureClient,
 	forgetPortsWord,
 	nameClient,
@@ -389,6 +390,13 @@ export class RouteStore {
 			return;
 		}
 		closeOpenings(this.db, this.clock(), owner);
+		endLeaves(
+			this.db,
+			this.clock(),
+			owner.kind,
+			ownerRefOf(owner),
+			ownerSlotOf(owner),
+		);
 		// each value of `auth` keeps the grants it asks for, and no other
 		this.db
 			.delete(appGrant)
@@ -451,6 +459,13 @@ export class RouteStore {
 	}
 
 	#remove(owner: RouteOwner): boolean {
+		endLeaves(
+			this.db,
+			this.clock(),
+			owner.kind,
+			ownerRefOf(owner),
+			ownerSlotOf(owner),
+		);
 		forgetPortsWord(this.db, owner.kind, ownerRefOf(owner), ownerSlotOf(owner));
 		// What comes under this owner next is another address. A stack's route also goes while its name is switched off.
 		if (owner.kind === "machine" || owner.kind === "app")
@@ -474,6 +489,7 @@ export class RouteStore {
 	}
 
 	#removeAll(kind: RouteOwner["kind"], ref: string): number {
+		endLeaves(this.db, this.clock(), kind, ref);
 		forgetPortsWord(this.db, kind, ref);
 		if (kind === "machine") renewClient(this.db, kind, ref);
 		return this.db
