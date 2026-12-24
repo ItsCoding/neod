@@ -190,6 +190,9 @@ export class DbStore {
 	/** A to-do list: what the server said about its groups. */
 	private server: DueServer | null = null;
 	private doneOpen = false;
+	/** The server's time zone and how far its clock is ahead: kept for answers worked out without it. */
+	private zone: string | undefined;
+	private skew = 0;
 	private fresh = new Set<string>();
 	private lingering = new Map<
 		string,
@@ -233,6 +236,7 @@ export class DbStore {
 
 	private end() {
 		this.stopped = true;
+		this.stopLingering();
 		clearTimeout(this.timer);
 		clearTimeout(this.retry);
 		window.removeEventListener("online", this.onNetwork);
@@ -510,17 +514,19 @@ export class DbStore {
 
 	private dueServer(page: NotesDbPage): DueServer | null {
 		if (!page.groups || !page.day || !page.timeZone) return null;
+		this.zone = page.timeZone;
+		if (page.now !== undefined) this.skew = page.now - this.now();
 		return {
 			membership: membershipOf(page.entries, page.groups),
 			groups: page.groups,
 			day: page.day,
 			timeZone: page.timeZone,
-			skew: page.now === undefined ? 0 : page.now - this.now(),
+			skew: this.skew,
 		};
 	}
 
 	/** Reads more of one group of a to-do list. */
-	loadGroup = async (key: DbDueGroup): Promise<void> => {
+	loadDueGroup = async (key: DbDueGroup): Promise<void> => {
 		const info = this.server?.groups.find((g) => g.key === key);
 		if (!info?.next || this.loadingMore) return;
 		this.loadingMore = true;
@@ -1229,7 +1235,9 @@ export class DbStore {
 			// Optional: an older server does not send it.
 			const hidden = (applied as { hidden?: number }).hidden ?? 0;
 			if (job.kind !== "change" && hidden > 0) this.options.onHidden?.(hidden);
-			if (job.kind === "change") this.options.onSaved?.(job.commands);
+			// A tick that another device made first changed nothing: there is nothing to take back.
+			if (job.kind === "change" && !(job.tick && !applied.inverses.length))
+				this.options.onSaved?.(job.commands);
 			job.done?.({ ok: true });
 			this.changed();
 			this.refreshSoon(applied.reload === true || back);
@@ -1311,8 +1319,8 @@ export class DbStore {
 							[...this.lingering].map(([id, l]) => [id, l.group]),
 						),
 						doneOpen: this.doneOpen,
-						now: this.now(),
-						timeZone: this.options.timeZone ?? deviceTimeZone(),
+						now: this.now() + (this.server ? 0 : this.skew),
+						timeZone: this.zone ?? this.options.timeZone ?? deviceTimeZone(),
 					})
 				: null;
 		// As they stand on the screen, for next and previous.

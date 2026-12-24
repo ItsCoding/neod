@@ -213,6 +213,23 @@ describe("a to-do list", () => {
 		await screen.findByRole("region", { name: /^Done 2/ });
 	});
 
+	it("offers no Undo for a tick that another window made first", async () => {
+		await mount();
+		await screen.findByRole("region", { name: /^Today/ });
+		await userEvent.click(box("Book the car"));
+		await screen.findByText("Done: Book the car");
+		// The other window's tick, not told yet.
+		const bin = entry("Put out the bin")?.id as string;
+		const watchers = [...api.watchers];
+		api.watchers.clear();
+		api.remote([{ op: "entry.set", entry: bin, column: DONE, value: true }]);
+		for (const watcher of watchers) api.watchers.add(watcher);
+		await userEvent.click(box("Put out the bin"));
+		await waitFor(() => expect(api.called("tick")).toHaveLength(2));
+		await wait(500);
+		expect(screen.queryByText("Done: Put out the bin")).toBeNull();
+	});
+
 	it("turns over at midnight of the server, while the page is open", async () => {
 		// 23:59 in Auckland.
 		vi.setSystemTime(new Date("2027-01-15T10:59:00Z"));

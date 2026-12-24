@@ -1217,8 +1217,8 @@ export function DatabasePage({
 			{view && view.kind !== "table" && !todo ? (
 				<p className="db-kind">This view is shown here as a table.</p>
 			) : null}
-			<div className="db-scroll scroll-thin">
-				{todo && !db.unread ? (
+			{todo && !db.unread ? (
+				<div className="db-scroll scroll-thin">
 					<TodoView
 						block={place !== undefined}
 						columns={columns}
@@ -1256,7 +1256,7 @@ export function DatabasePage({
 							)
 						}
 						onDoneOpen={(isOpen) => store.setDoneOpen(isOpen)}
-						onGroup={(key) => void store.loadGroup(key)}
+						onGroup={(key) => void store.loadDueGroup(key)}
 						onLeave={place?.onLeave}
 						onMove={(entry, sort) =>
 							change([{ op: "entry.move", entry, sort }])
@@ -1270,7 +1270,12 @@ export function DatabasePage({
 						say={(message) => toast(message, { kind: "info" })}
 						schema={schema}
 					/>
-				) : (
+					<p className="sr-only" role="status">
+						{menu ? "" : said}
+					</p>
+				</div>
+			) : (
+				<div className="db-scroll scroll-thin">
 					<DbTable
 						addColumn={
 							locked ? null : (
@@ -1361,73 +1366,73 @@ export function DatabasePage({
 						rows={db.rows}
 						total={db.total}
 					/>
-				)}
-				{empty && !todo ? (
-					<Empty
-						actions={
-							locked ? undefined : (
-								<Button icon="plus" onClick={addEntry} variant="primary">
-									New entry
-								</Button>
-							)
-						}
-						icon="table"
-						text="An entry is one line here, with a page of its own behind it."
-						title="No entries yet"
-					/>
-				) : null}
-				{db.unread ? (
-					<Empty
-						icon="table"
-						text="They are shown when the connection is back."
-						title="The entries of this view cannot be read without a connection"
-					/>
-				) : null}
-				{nothing && !todo ? (
-					<Empty
-						actions={
-							<>
-								{filtered ? (
-									<Button
-										disabled={!db.online}
-										onClick={() =>
-											onlyHere && place
-												? place.onExtra?.(undefined)
-												: setFilter(undefined)
-										}
-									>
-										Clear the filter
+					{empty ? (
+						<Empty
+							actions={
+								locked ? undefined : (
+									<Button icon="plus" onClick={addEntry} variant="primary">
+										New entry
 									</Button>
-								) : null}
-								{db.query.search ? (
-									<Button onClick={closeSearch}>Clear the search</Button>
-								) : null}
-							</>
-						}
-						icon="search"
-						title="Nothing matches"
-					/>
-				) : null}
-				<p className="sr-only" role="status">
-					{menu ? "" : said}
-				</p>
-				{db.hasMore ? (
-					<div className="db-more">
-						<span>
-							Showing {db.rows.length.toLocaleString("en-GB")} of{" "}
-							{db.total.toLocaleString("en-GB")}
-						</span>
-						<Button
-							loading={db.loadingMore}
-							onClick={() => void store.loadMore()}
-							size="sm"
-						>
-							{`Load ${PART} more`}
-						</Button>
-						<span>Search looks through all of them.</span>
-					</div>
-				) : null}
-			</div>
+								)
+							}
+							icon="table"
+							text="An entry is one line here, with a page of its own behind it."
+							title="No entries yet"
+						/>
+					) : null}
+					{db.unread ? (
+						<Empty
+							icon="table"
+							text="They are shown when the connection is back."
+							title="The entries of this view cannot be read without a connection"
+						/>
+					) : null}
+					{nothing ? (
+						<Empty
+							actions={
+								<>
+									{filtered ? (
+										<Button
+											disabled={!db.online}
+											onClick={() =>
+												onlyHere && place
+													? place.onExtra?.(undefined)
+													: setFilter(undefined)
+											}
+										>
+											Clear the filter
+										</Button>
+									) : null}
+									{db.query.search ? (
+										<Button onClick={closeSearch}>Clear the search</Button>
+									) : null}
+								</>
+							}
+							icon="search"
+							title="Nothing matches"
+						/>
+					) : null}
+					<p className="sr-only" role="status">
+						{menu ? "" : said}
+					</p>
+					{db.hasMore ? (
+						<div className="db-more">
+							<span>
+								Showing {db.rows.length.toLocaleString("en-GB")} of{" "}
+								{db.total.toLocaleString("en-GB")}
+							</span>
+							<Button
+								loading={db.loadingMore}
+								onClick={() => void store.loadMore()}
+								size="sm"
+							>
+								{`Load ${PART} more`}
+							</Button>
+							<span>Search looks through all of them.</span>
+						</div>
+					) : null}
+				</div>
+			)}
 			{place ? null : (
 				<OwnText
 					createSocket={createSocket}

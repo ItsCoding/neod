@@ -276,6 +276,7 @@ export function TodoView({
 					<input
 						aria-label={`Done: ${entry.title}`}
 						checked={ticked}
+						className="db-check"
 						disabled={locked}
 						onChange={() => onTick(entry, !ticked)}
 						onKeyDown={(event) => onKeyDown(event, entry, false)}
