@@ -1,8 +1,8 @@
 import { NeoError } from "@neo/shared";
 import { eq, sql } from "drizzle-orm";
 import {
-	calculateJwkThumbprint,
 	type CryptoKey,
+	calculateJwkThumbprint,
 	exportJWK,
 	generateKeyPair,
 	importJWK,
@@ -85,8 +85,7 @@ export function createPassKeys(
 ): PassKeys {
 	const opened = new Map<string, CryptoKey>();
 
-	const rows = () =>
-		db.select().from(appPassKey).orderBy(sql`rowid`).all();
+	const rows = () => db.select().from(appPassKey).orderBy(sql`rowid`).all();
 
 	/** Throws when what is stored does not open under this server's key. */
 	const sealed = (kid: string): JWK | null => {

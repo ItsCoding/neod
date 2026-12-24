@@ -1157,11 +1157,7 @@ describe("neod app-login", () => {
 			enabled: true,
 		});
 		const person = () =>
-			made.db
-				.select()
-				.from(appPerson)
-				.where(eq(appPerson.kind, "owner"))
-				.get();
+			made.db.select().from(appPerson).where(eq(appPerson.kind, "owner")).get();
 		const keys = () => made.db.select().from(appPassKey).all();
 		/** What one command printed. */
 		const printed = async (...argv: string[]) => {
@@ -1217,9 +1213,9 @@ describe("neod app-login", () => {
 
 	test("takes no address that is none", async () => {
 		const f = await apps();
-		expect(
-			await f.run("app-login", "owner", "--email", "not an address"),
-		).toBe(EXIT.failed);
+		expect(await f.run("app-login", "owner", "--email", "not an address")).toBe(
+			EXIT.failed,
+		);
 		expect(f.person()?.email).toBeNull();
 		expect(
 			await f.run(

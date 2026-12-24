@@ -1156,9 +1156,9 @@ describe("the signed pass", () => {
 		await expect(
 			verify(w, other.pass, w.clients.grafana),
 		).resolves.toBeDefined();
-		await expect(
-			verify(w, other.pass, w.clients.immich),
-		).rejects.toMatchObject({ claim: "aud" });
+		await expect(verify(w, other.pass, w.clients.immich)).rejects.toMatchObject(
+			{ claim: "aud" },
+		);
 	});
 
 	test("none when the app is not to be told", async () => {

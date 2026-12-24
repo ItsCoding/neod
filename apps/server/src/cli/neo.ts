@@ -489,8 +489,7 @@ async function appLogin(
 			io.err(
 				"Sign-in to apps is switched off, so no app is told anything: add app-login to NEO_FEATURES and restart neod.",
 			);
-		if (command.sub === "owner")
-			return setOwnerDetails(db, now(), command, io);
+		if (command.sub === "owner") return setOwnerDetails(db, now(), command, io);
 		const keys = createPassKeys(db, new SecretStore(db, dataKey, now), now);
 		if (command.sub === "show") {
 			if (!command.keys) return showAppLogin(db, now, io);
