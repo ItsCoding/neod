@@ -1,5 +1,7 @@
-import type { DriveHealthView } from "@neo/shared";
+import { type DriveHealthView, diskUseHref } from "@neo/shared";
 import { useState } from "react";
+import { Icon } from "@/components/icons";
+import { NavLink } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -7,6 +9,7 @@ import { Skeleton } from "@/components/ui/empty";
 import { Kv } from "@/components/ui/kv";
 import { useToast } from "@/components/ui/toast";
 import { errorText } from "@/lib/errors";
+import { useFeatures } from "@/lib/features";
 import { useHostInfo } from "@/lib/host";
 import { DayBars } from "./DayBars";
 import { busLabel } from "./format";
@@ -85,6 +88,7 @@ export function DriveSheet({
 	onRating: () => void;
 }) {
 	const toast = useToast();
+	const features = useFeatures();
 	const check = useCheckDrive();
 	const timeZone = useHostInfo().data?.timeZone;
 	const away = box.away !== null;
@@ -142,8 +146,18 @@ export function DriveSheet({
 					</Banner>
 				) : null}
 				<DriveTiles view={view} box={box} />
-				<WhyLine view={view} box={box} onRating={onRating} />
+				<WhyLine view={view} box={box} onRating={onRating} change />
 				<DayBars days={view.days} away={away} />
+				{features?.includes("activity") ? (
+					<NavLink className="drv-go" href={diskUseHref(view.box, "30")}>
+						<Icon name="activity" size="sm" />
+						<span>
+							<b>See which apps write</b>
+							<em>Activity, Disk use</em>
+						</span>
+						<Icon name="chevron-right" size="sm" />
+					</NavLink>
+				) : null}
 				{facts.length > 0 ? (
 					<>
 						<h3 className="drv-h3">From the drive</h3>

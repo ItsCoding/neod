@@ -267,10 +267,13 @@ export function WhyLine({
 	view,
 	box,
 	onRating,
+	change,
 }: {
 	view: DriveHealthView;
 	box: HealthBox;
 	onRating: () => void;
+	/** A rating that is in use gets a "Change" (the sheet). */
+	change?: boolean;
 }) {
 	return (
 		<p className="drv-why">
@@ -280,6 +283,19 @@ export function WhyLine({
 					{" "}
 					<button type="button" className="btn-link" onClick={onRating}>
 						Type in the maker's rating…
+					</button>
+				</>
+			) : null}
+			{change && view.estimate.kind === "rating" && box.away === null ? (
+				<>
+					{" "}
+					<button
+						type="button"
+						className="btn-link"
+						aria-label="Change the maker's rating"
+						onClick={onRating}
+					>
+						Change
 					</button>
 				</>
 			) : null}

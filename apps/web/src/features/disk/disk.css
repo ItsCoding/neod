@@ -852,6 +852,34 @@ a.dsk-owner:hover {
 }
 
 /* The opened drive: it is a panel of its own width, so its tiles ask it, not the window */
+/* from a drive to who writes to it (Activity > Disk use) */
+.drv-go {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 10px 12px;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-md);
+	color: inherit;
+	text-decoration: none;
+}
+.drv-go:hover {
+	background: var(--hover);
+}
+.drv-go span {
+	flex: 1;
+	min-width: 0;
+}
+.drv-go b {
+	display: block;
+	font-weight: 500;
+}
+.drv-go em {
+	display: block;
+	font-style: normal;
+	font-size: 12px;
+	color: var(--fg-3);
+}
 .drv-sheet {
 	display: flex;
 	flex-direction: column;

@@ -237,6 +237,8 @@ describe("the page table", () => {
 				"/$",
 				"/activity",
 				"/activity/$tab",
+				"/activity/use",
+				"/activity/use/$box",
 				"/activity/containers/$name",
 				"/activity/vms/$name",
 				"/activity/network",
@@ -392,6 +394,8 @@ describe("the page table, split per app (native UI U1a.2)", () => {
 			"/notes/$id",
 			"/activity",
 			"/activity/$tab",
+			"/activity/use",
+			"/activity/use/$box",
 			"/activity/containers/$name",
 			"/activity/vms/$name",
 			"/activity/network",
@@ -828,9 +832,12 @@ describe("buildPageRoutes", () => {
 		).toEqual({ mounts: 1, unmounts: 0 });
 	});
 
-	it("only the Drives rows, the Assistant rows and the Maintenance tab rows opt in to sharing a mounted page", () => {
+	it("only the Disk use, Drives, Assistant and Maintenance tab rows opt in to sharing a mounted page", () => {
 		const keyed = PAGES.filter((def) => def.mountKey !== undefined);
 		expect(keyed.map((def) => [def.path, def.mountKey])).toEqual([
+			// Disk use keeps its order when the box or the range in the address changes
+			["/activity/use", "activity-use"],
+			["/activity/use/$box", "activity-use"],
 			// a finding, an auto-update item or a report opens on its tab without starting the tab over (its filters, its scan log)
 			["/maintenance/$tab", "maintenance"],
 			["/maintenance/vulnerabilities/$cve", "maintenance"],

@@ -223,3 +223,7 @@ export const DiskUseView = z.strictObject({
 	drives: z.array(DiskUseDrive).max(64),
 });
 export type DiskUseView = z.infer<typeof DiskUseView>;
+
+/** Where the tab shows a box and a range (the switches, and the link from a drive). */
+export const diskUseHref = (box: string, range: DiskUseRange): string =>
+	`/activity/use/${box}${range === "today" ? "" : `?range=${range}`}`;

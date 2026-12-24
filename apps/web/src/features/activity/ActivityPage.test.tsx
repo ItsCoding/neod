@@ -167,7 +167,7 @@ beforeEach(() => {
 });
 
 describe("tabs", () => {
-	it("shows Overview, Processes, Hardware, Containers, Machines, System", async () => {
+	it("shows Overview, Processes, Disk use, Hardware, Containers, Machines, System", async () => {
 		mount();
 		const tablist = await screen.findByRole("tablist", {
 			name: "Activity sections",
@@ -180,6 +180,7 @@ describe("tabs", () => {
 			).toEqual([
 				"Overview",
 				"Processes",
+				"Disk use",
 				"Hardware",
 				"Containers",
 				"Machines",
@@ -202,7 +203,7 @@ describe("tabs", () => {
 				within(tablist)
 					.getAllByRole("tab")
 					.map((t) => t.textContent),
-			).toEqual(["Overview", "Processes", "Hardware", "System"]),
+			).toEqual(["Overview", "Processes", "Disk use", "Hardware", "System"]),
 		);
 		expect(screen.queryByRole("heading", { name: "Containers" })).toBeNull();
 		expect(screen.getByRole("tabpanel", { name: "Overview" })).toBeTruthy();

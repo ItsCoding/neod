@@ -757,3 +757,70 @@ describe("the maker's rating", () => {
 		await waitFor(() => expect(document.activeElement).toBe(ask));
 	});
 });
+
+describe("a drive's sheet, to the rating and to who writes", () => {
+	const rated = () =>
+		view({ wear: null, total: 6200 * GB, over: { ratingTb: 300 } });
+	const openSheet = async (of: DriveHealthView, features = FEATURES) => {
+		renderNative(`/disk/drives/local/${of.key}`, {
+			device: "desktop",
+			features: features as never,
+		});
+		return screen.findByRole("dialog", { name: "NVMe SSD 1 TB" });
+	};
+
+	it("offers to change a rating that is in use, with the value filled in; emptied it goes", async () => {
+		const user = userEvent.setup();
+		answer([rated()], boxes(false));
+		api.disk.health.setRating.mutate.mockResolvedValue(rated());
+		const sheet = await openSheet(rated());
+		await user.click(
+			within(sheet).getByRole("button", { name: "Change the maker's rating" }),
+		);
+		const dialog = await screen.findByRole("dialog", {
+			name: "Maker's rating",
+		});
+		const input = within(dialog).getByRole("textbox");
+		expect(input).toHaveProperty("value", "300");
+		await user.clear(input);
+		await user.click(within(dialog).getByRole("button", { name: "Save" }));
+		await waitFor(() =>
+			expect(api.disk.health.setRating.mutate).toHaveBeenCalledWith({
+				box: "local",
+				key: rated().key,
+				ratingTb: null,
+			}),
+		);
+	});
+
+	it("has no Change where no typed rating is in use", async () => {
+		// the estimate comes from the drive's wear figure, a rating or not
+		const worn = view({ over: { ratingTb: 300 } });
+		answer([worn], boxes(false));
+		const sheet = await openSheet(worn);
+		expect(within(sheet).queryByRole("button", { name: /rating/ })).toBeNull();
+	});
+
+	it("leads to who writes on that box over 30 days, where Activity is on", async () => {
+		const there = view({ box: BOX });
+		answer([there]);
+		renderNative(`/disk/drives/${BOX}/${there.key}`, {
+			device: "desktop",
+			features: [...FEATURES, "activity"],
+		});
+		const sheet = await screen.findByRole("dialog", { name: "NVMe SSD 1 TB" });
+		expect(
+			within(sheet)
+				.getByRole("link", { name: /See which apps write/ })
+				.getAttribute("href"),
+		).toBe(`/activity/use/${BOX}?range=30`);
+	});
+
+	it("has no such way where Activity is off", async () => {
+		answer([view()], boxes(false));
+		const sheet = await openSheet(view());
+		expect(
+			within(sheet).queryByRole("link", { name: /See which apps write/ }),
+		).toBeNull();
+	});
+});
