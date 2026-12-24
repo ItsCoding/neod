@@ -137,7 +137,14 @@ async function refusedPath(
 		// what is not there is another matter, and Compose says it
 		(await paths.real(path)) ? judge(path) : null;
 	for (const path of [layout.projectDir, ...builds.read, ...builds.write]) {
-		const denial = await found(path, build);
+		const at = await paths.real(path);
+		if (!at) continue;
+		// what neod may not read at all would arrive empty, which a deploy refuses too
+		const denial =
+			(await build(path)) ??
+			((await paths.readable(at.path))
+				? null
+				: { path, unreadable: true as const });
 		if (denial) return wallDeniedError(denial, "stack").message;
 	}
 	for (const file of seccompFiles(model)) {
