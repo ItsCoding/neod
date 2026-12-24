@@ -401,7 +401,7 @@ describe.skipIf(skipRealHost)("who signed in, on a real Caddy", () => {
 	it("neod's cookies stay with neod, also a second one of the same name", () => {
 		const got = ask(APP, "/", [
 			"Cookie: __Host-neo_svc=a; keep=1; test=full; __Host-neo_svc=b; __Host-neo_round=1; __Host-neo_login_x=2",
-			"Cookie: neo_session=c; __Host-neo_way=owner; __Host-neo_session=d; more=2",
+			"Cookie: neo_session=c; __Host-neo_way=owner; __Host-neo_session=d; more=2; __Host-neo_guest=g",
 		]);
 		const cookies = got.body
 			.filter((l) => read(l) === "cookie")

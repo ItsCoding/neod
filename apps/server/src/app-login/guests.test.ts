@@ -150,6 +150,7 @@ describe("guest accounts", () => {
 			state: "invited",
 			createdAt: T0,
 			stateSince: T0,
+			fromBackup: false,
 			inviteUntil: T0 + 3 * DAY,
 		});
 		w.clock.now = T0 + 3 * DAY - 1;

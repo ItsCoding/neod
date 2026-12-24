@@ -147,6 +147,7 @@ describe("migration app_login", () => {
 				// 0: the short name has not been set by anything yet
 				updatedAt: 0,
 				userHandle: null,
+				restoredAt: null,
 			},
 		]);
 	});
