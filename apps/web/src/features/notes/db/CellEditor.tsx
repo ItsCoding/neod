@@ -6,7 +6,6 @@ import {
 	type DbCommand,
 	type DbDateValue,
 	type DbEntry,
-	DbOption,
 	type DbSchema,
 	DbThingValue,
 	type NoteNode,
@@ -25,7 +24,6 @@ import {
 } from "react";
 import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
-import { useIsDesktop } from "@/lib/hooks";
 import { useKeepMounted } from "@/lib/window";
 import { ThingCard } from "../things/react";
 import { statusThing } from "../things/source";
@@ -37,8 +35,9 @@ import { forgetTyped, keepTyped, readTyped, watchUnsaved } from "./kept";
 import { MiniMonth } from "./MiniMonth";
 import { dayOfInstant, timeOfInstant } from "./model";
 import { plainError } from "./plain-error";
+import { Refused } from "./Refused";
 import { ThingPicker } from "./ThingPicker";
-import { checkTyped } from "./typed";
+import { checkName, checkTyped } from "./typed";
 
 /** What an editor with typed text answers for when something else is asked for. */
 export type EditorGuard = {
@@ -115,7 +114,6 @@ function TextEditor({
 		const checked = checkTyped(column, draft);
 		return draft === initial || checked.ok ? null : checked.message;
 	});
-	const desktop = useIsDesktop();
 	const field = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
 	/** What is saved, as far as this editor knows. */
 	const base = useRef(initial);
@@ -210,7 +208,7 @@ function TextEditor({
 						discard();
 						close();
 					}}
-					problem={desktop ? `${problem} Escape to discard.` : problem}
+					problem={problem}
 				/>
 			) : (
 				<p className="dim t11">
@@ -219,26 +217,6 @@ function TextEditor({
 						: "Enter saves."}
 				</p>
 			)}
-		</div>
-	);
-}
-
-/** Why typed text is not taken, at its field, with the way to give it up. */
-function Refused({
-	problem,
-	onDiscard,
-}: {
-	problem: string;
-	onDiscard(): void;
-}) {
-	return (
-		<div className="db-refused">
-			<p className="err" role="alert">
-				{problem}
-			</p>
-			<Button onClick={onDiscard} size="sm">
-				Discard
-			</Button>
 		</div>
 	);
 }
@@ -285,9 +263,9 @@ function ChoiceEditor(props: EditorProps) {
 		if (blocked) return false;
 		const option = newOption(options, draft, newDbId);
 		if (!option) return true;
-		const parsed = DbOption.safeParse(option);
-		if (!parsed.success) {
-			setProblem(parsed.error.issues[0]?.message ?? "Give it a name");
+		const name = checkName(draft);
+		if (!name.ok) {
+			setProblem(name.message);
 			return false;
 		}
 		const rest = chosen.filter((c): c is string => typeof c === "string");
@@ -376,7 +354,6 @@ function ChoiceEditor(props: EditorProps) {
 					<input
 						aria-label="New choice"
 						className="control db-input"
-						maxLength={100}
 						onChange={(event) => {
 							touched.current = true;
 							setDraft(event.target.value);
@@ -397,9 +374,14 @@ function ChoiceEditor(props: EditorProps) {
 					</Button>
 				</div>
 				{problem ? (
-					<p className="err" role="alert">
-						{problem}
-					</p>
+					<Refused
+						onDiscard={() => {
+							touched.current = false;
+							setDraft("");
+							setProblem(null);
+						}}
+						problem={problem}
+					/>
 				) : null}
 			</div>
 			<div className="menu-sep" />

@@ -3,7 +3,6 @@
 import {
 	type DbColumn,
 	type DbCommand,
-	DbColumn as Schema,
 	THING_KINDS,
 	type ThingKind,
 } from "@neo/shared";
@@ -19,6 +18,8 @@ import { Button } from "@/components/ui/button";
 import { THING_INFO } from "../things/words";
 import { ChoicesPanel } from "./ChoicesPanel";
 import { isShownType, OFFERED_TYPES, sumChoices, typeInfo } from "./model";
+import { Refused } from "./Refused";
+import { checkName } from "./typed";
 
 export type ColumnMode =
 	"menu" | "rename" | "types" | "choices" | "kinds" | "sums";
@@ -121,7 +122,7 @@ export function ColumnPanel({
 	canRight: boolean;
 	/** Told to a screen reader after a move or a new width. */
 	said: string;
-	leave: MutableRefObject<(() => void) | null>;
+	leave: MutableRefObject<(() => unknown) | null>;
 	actions: ColumnActions;
 }) {
 	const [mode, setMode] = useState<ColumnMode>(initial);
@@ -147,23 +148,17 @@ export function ColumnPanel({
 	const commit = (): boolean => {
 		if (draft === began || draft === column.name) return true;
 		if (blocked) return false;
-		const name = Schema.shape.name.safeParse(draft.trim());
-		if (!name.success) {
-			setProblem(name.error.issues[0]?.message ?? "Give it a name");
+		const name = checkName(draft);
+		if (!name.ok) {
+			setProblem(name.message);
 			return false;
 		}
 		return actions.change([
-			{ op: "column.rename", column: column.id, name: name.data },
+			{ op: "column.rename", column: column.id, name: name.value },
 		]);
 	};
 	// The list of choices says itself what is to be saved on leaving.
-	if (mode !== "choices")
-		leave.current =
-			mode === "rename"
-				? () => {
-						commit();
-					}
-				: null;
+	if (mode !== "choices") leave.current = mode === "rename" ? commit : null;
 	const submit = () => {
 		if (commit()) actions.close();
 	};
@@ -212,7 +207,6 @@ export function ColumnPanel({
 								aria-label="Name of the column"
 								className="control db-input"
 								data-autofocus
-								maxLength={100}
 								onChange={(event) => {
 									setDraft(event.target.value);
 									setProblem(null);
@@ -235,9 +229,7 @@ export function ColumnPanel({
 							</Button>
 						</div>
 						{problem ? (
-							<p className="err" role="alert">
-								{problem}
-							</p>
+							<Refused onDiscard={actions.close} problem={problem} />
 						) : null}
 					</div>
 				</>

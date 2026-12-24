@@ -4,6 +4,7 @@ import {
 	type DbColumn,
 	NOTES_DB_LIMITS,
 	NoteTitle,
+	PLAIN_TEXT,
 	TITLE_COLUMN,
 } from "@neo/shared";
 import { parseNumberInput } from "./model";
@@ -48,4 +49,21 @@ export function checkTyped(column: DbColumn, text: string): Typed {
 		);
 	const checked = checkValue(column, text);
 	return checked.ok ? { ok: true, value: text } : bad(checked.message);
+}
+
+/** The name of a column, a view or a choice. */
+export function checkName(
+	text: string,
+): { ok: true; value: string } | { ok: false; message: string } {
+	const name = text.trim();
+	const limit = NOTES_DB_LIMITS.nameChars;
+	if (name === "") return { ok: false, message: "Give it a name." };
+	if (name.length > limit)
+		return {
+			ok: false,
+			message: `A name can have up to ${limit} characters, this has ${name.length.toLocaleString("en-GB")}.`,
+		};
+	return PLAIN_TEXT.test(name)
+		? { ok: true, value: name }
+		: { ok: false, message: "Use plain characters only." };
 }

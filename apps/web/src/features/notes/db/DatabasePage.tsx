@@ -217,9 +217,9 @@ export function DatabasePage({
 	const [retype, setRetype] = useState<(ColumnRefTo & { to: string }) | null>(
 		null,
 	);
-	const menuLeave = useRef<(() => void) | null>(null);
+	const menuLeave = useRef<(() => unknown) | null>(null);
 	const [popup, setPopup] = useState<Popup | null>(null);
-	const popupLeave = useRef<(() => void) | null>(null);
+	const popupLeave = useRef<(() => unknown) | null>(null);
 	const [searching, setSearching] = useState(false);
 	const [deletingView, setDeletingView] = useState<DbView | null>(null);
 	const filterButton = useRef<HTMLButtonElement>(null);
@@ -374,9 +374,14 @@ export function DatabasePage({
 			? change([{ op: "view.change", view: view.id, patch }], message)
 			: false;
 
+	/** False while a typed name is not taken: nothing else opens over it, or in its place. */
+	const settleNames = () =>
+		!(menu && menuLeave.current?.() === false) &&
+		!(popup && popupLeave.current?.() === false);
+
 	const openColumn = (column: string, mode: ColumnMode = "menu") => {
 		const schema = store.getSnapshot().schema;
-		if (!schema) return;
+		if (!schema || !settle() || !settleNames()) return;
 		menuLeave.current = null;
 		setSaid("");
 		setMenu({ column, mode, before: schema });
@@ -413,6 +418,7 @@ export function DatabasePage({
 	};
 
 	const openPopup = (next: Popup) => {
+		if (!settle() || !settleNames()) return;
 		popupLeave.current = null;
 		setPopup(next);
 	};
@@ -503,7 +509,7 @@ export function DatabasePage({
 			leave.current?.focus();
 			return;
 		}
-		if (!settle()) return;
+		if (!settle() || !settleNames()) return;
 		store.pin(ref.entry);
 		leave.current = null;
 		setEditing(ref);
@@ -1425,10 +1431,7 @@ export function DatabasePage({
 					key={`${menu.column}:${menu.mode}`}
 					label={`Column ${menuColumn.name}`}
 					onDismiss={(reason) => {
-						const stuck =
-							!db.online || goneMessage(menu.before, schema, menu.column);
-						if (reason === "outside" && stuck && menuLeave.current) return;
-						if (reason === "outside") menuLeave.current?.();
+						if (reason === "outside" && menuLeave.current?.() === false) return;
 						closeColumn(reason === "escape");
 					}}
 				>
@@ -1568,7 +1571,8 @@ export function DatabasePage({
 										: "Below the column"
 					}
 					onDismiss={(reason) => {
-						if (reason === "outside") popupLeave.current?.();
+						if (reason === "outside" && popupLeave.current?.() === false)
+							return;
 						if (reason === "escape") closePopup();
 						else setPopup(null);
 					}}

@@ -1,9 +1,11 @@
 // The popup of one saved view: rename, copy, move and delete. A view another device deletes is said so, and a typed name
 // stays.
-import { type DbView, DbView as Schema } from "@neo/shared";
+import type { DbView } from "@neo/shared";
 import { type MutableRefObject, useEffect, useRef, useState } from "react";
 import { Icon, type IconName } from "@/components/icons";
 import { Button } from "@/components/ui/button";
+import { Refused } from "./Refused";
+import { checkName } from "./typed";
 
 export function ViewPanel({
 	view,
@@ -30,7 +32,7 @@ export function ViewPanel({
 	move(step: -1 | 1): void;
 	remove(): void;
 	close(): void;
-	leave: MutableRefObject<(() => void) | null>;
+	leave: MutableRefObject<(() => unknown) | null>;
 }) {
 	const [mode, setMode] = useState(initial);
 	const [draft, setDraft] = useState(view.name);
@@ -48,19 +50,14 @@ export function ViewPanel({
 	const commit = (): boolean => {
 		if (draft === began || draft === view.name) return true;
 		if (blocked) return false;
-		const name = Schema.shape.name.safeParse(draft.trim());
-		if (!name.success) {
-			setProblem(name.error.issues[0]?.message ?? "Give it a name");
+		const name = checkName(draft);
+		if (!name.ok) {
+			setProblem(name.message);
 			return false;
 		}
-		return rename(name.data);
+		return rename(name.value);
 	};
-	leave.current =
-		mode === "rename"
-			? () => {
-					commit();
-				}
-			: null;
+	leave.current = mode === "rename" ? commit : null;
 	const submit = () => {
 		if (commit()) close();
 	};
@@ -101,7 +98,6 @@ export function ViewPanel({
 								aria-label="Name of the view"
 								className="control db-input"
 								data-autofocus
-								maxLength={100}
 								onChange={(event) => {
 									setDraft(event.target.value);
 									setProblem(null);
@@ -124,11 +120,7 @@ export function ViewPanel({
 								Save
 							</Button>
 						</div>
-						{problem ? (
-							<p className="err" role="alert">
-								{problem}
-							</p>
-						) : null}
+						{problem ? <Refused onDiscard={close} problem={problem} /> : null}
 					</div>
 					{blocked ? item("x", "Close", close) : null}
 				</>

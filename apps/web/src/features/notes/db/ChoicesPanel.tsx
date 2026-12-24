@@ -3,7 +3,7 @@
 import {
 	type DbColumn,
 	type DbCommand,
-	DbOption,
+	type DbOption,
 	NOTES_DB_COLOURS,
 } from "@neo/shared";
 import { type MutableRefObject, useEffect, useRef, useState } from "react";
@@ -11,6 +11,8 @@ import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { newOption } from "./columns";
 import { newDbId } from "./ids";
+import { Refused } from "./Refused";
+import { checkName } from "./typed";
 
 type Mode = "list" | "add" | "rename" | "delete";
 
@@ -67,9 +69,9 @@ export function ChoicesPanel({
 			if (!name) return true;
 			const option = newOption(options, name, newDbId);
 			if (!option) return true;
-			const parsed = DbOption.safeParse(option);
-			if (!parsed.success) {
-				setProblem(parsed.error.issues[0]?.message ?? "Give it a name");
+			const checked = checkName(name);
+			if (!checked.ok) {
+				setProblem(checked.message);
 				return false;
 			}
 			if (
@@ -80,14 +82,18 @@ export function ChoicesPanel({
 			setPicked(option);
 		}
 		if (mode === "rename" && selected && name !== selected.name) {
-			const parsed = DbOption.safeParse({ ...selected, name });
-			if (!parsed.success) {
-				setProblem(parsed.error.issues[0]?.message ?? "Give it a name");
+			const checked = checkName(name);
+			if (!checked.ok) {
+				setProblem(checked.message);
 				return false;
 			}
 			if (
 				!change([
-					{ op: "option.change", column: column.id, option: parsed.data },
+					{
+						op: "option.change",
+						column: column.id,
+						option: { ...selected, name: checked.value },
+					},
 				])
 			)
 				return false;
@@ -100,6 +106,11 @@ export function ChoicesPanel({
 			: mode === "rename" && draft.trim() !== selected?.name;
 	leave.current = () => !typed || commit();
 	if (typedRef) typedRef.current = typed;
+	/**
+	 * Before something else in this panel: what was typed is saved first, or the step is not made. Where nothing can be
+	 * saved any more, the step gives it up.
+	 */
+	const settled = () => !typed || blocked || gone || commit();
 	const submit = () => {
 		if (commit()) go("list");
 	};
@@ -122,7 +133,6 @@ export function ChoicesPanel({
 					aria-label={label}
 					className="control db-input"
 					data-step
-					maxLength={100}
 					onChange={(event) => {
 						setDraft(event.target.value);
 						setProblem(null);
@@ -148,9 +158,7 @@ export function ChoicesPanel({
 					This choice was deleted meanwhile.
 				</p>
 			) : problem ? (
-				<p className="err" role="alert">
-					{problem}
-				</p>
+				<Refused onDiscard={() => go("list")} problem={problem} />
 			) : null}
 		</div>
 	);
@@ -167,6 +175,7 @@ export function ChoicesPanel({
 					className="menu-item"
 					key={option.id}
 					onClick={() => {
+						if (!settled()) return;
 						setPicked(option);
 						go("list");
 					}}
@@ -297,7 +306,13 @@ export function ChoicesPanel({
 				</>
 			) : null}
 			<div className="menu-sep" />
-			<button className="menu-item" onClick={onDone} type="button">
+			<button
+				className="menu-item"
+				onClick={() => {
+					if (settled()) onDone();
+				}}
+				type="button"
+			>
 				<Icon name="check" />
 				<span>Done</span>
 			</button>

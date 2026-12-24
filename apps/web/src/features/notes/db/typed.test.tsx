@@ -421,3 +421,117 @@ describe("Escape in the text of an entry's page", () => {
 		await waitFor(() => expect(document.activeElement).toBe(cell("title")));
 	});
 });
+
+describe("a name that is not accepted", () => {
+	const ROOM = "roomaaaaaaaa";
+	const HALL = "hallaaaaaaaa";
+	const long = "n".repeat(201);
+	const TOO_LONG =
+		"A name can have up to 100 characters, this has 201. Escape to discard.";
+	const press = (name: string | RegExp) =>
+		userEvent.click(screen.getByRole("button", { name }));
+	const paste = (name: string) =>
+		fireEvent.change(screen.getByRole("textbox", { name }), {
+			target: { value: long },
+		});
+	const value = (name: string) =>
+		screen.getByRole<HTMLInputElement>("textbox", { name }).value;
+	const head = (name: string) =>
+		within(screen.getByRole("grid")).getByRole("button", { name });
+	const open: [string, string, () => Promise<void>][] = [
+		[
+			"column",
+			"Name of the column",
+			async () => {
+				await userEvent.click(head("Cost"));
+				await press(/Rename/);
+			},
+		],
+		[
+			"view",
+			"Name of the view",
+			async () => {
+				await press("View options: Table");
+				await press("Rename");
+			},
+		],
+		[
+			"new choice in a column's list",
+			"Name of the new choice",
+			async () => {
+				await userEvent.click(head("Room"));
+				await press(/choices/i);
+				await press("Add a choice");
+			},
+		],
+		[
+			"choice",
+			"Name of the choice",
+			async () => {
+				await userEvent.click(cell(ROOM));
+				await press("Edit choices and colours");
+				await press("Rename");
+			},
+		],
+		[
+			"new choice in a cell",
+			"New choice",
+			async () => {
+				await userEvent.click(cell(ROOM));
+			},
+		],
+	];
+
+	beforeEach(() => {
+		api = new FakeNotesDbApi(
+			{
+				...schema,
+				columns: [
+					...schema.columns,
+					{
+						id: ROOM,
+						name: "Room",
+						type: "choice",
+						options: [{ id: HALL, name: "Hall", colour: "gray" }],
+					},
+				],
+			},
+			entries,
+		);
+		notes.db = api;
+	});
+
+	it.each(open)("of a %s stays, with why", async (_, name, begin) => {
+		await mount();
+		await begin();
+		paste(name);
+		await elsewhere();
+		expect(value(name)).toBe(long);
+		expect(escapeSays()).toBe(TOO_LONG);
+		// Another header does not take its place.
+		await userEvent.click(head("Note"));
+		expect(value(name)).toBe(long);
+		expect(api.called("change")).toEqual([]);
+		await userEvent.keyboard("{Escape}");
+		await waitFor(() =>
+			expect(screen.queryByRole("textbox", { name })).toBeNull(),
+		);
+		expect(api.called("change")).toEqual([]);
+	});
+
+	it("of a choice is not lost by Done or by picking another one", async () => {
+		await mount();
+		await userEvent.click(cell(ROOM));
+		await press("Edit choices and colours");
+		await press("Rename");
+		paste("Name of the choice");
+		await press("Done");
+		await userEvent.click(
+			screen.getByRole("button", { name: "Hall", pressed: true }),
+		);
+		expect(value("Name of the choice")).toBe(long);
+		await press("Discard");
+		expect(screen.queryByRole("textbox")).toBeNull();
+		expect(api.called("change")).toEqual([]);
+	});
+});
