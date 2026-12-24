@@ -91,6 +91,12 @@ test("add a computer, search, open at the place, Yes to No with delete", async (
 		"https://git.example.com/user/invoice-tool",
 	);
 	await laptop.rows("invoice-tool", "session-1", "Invoice total", ROWS);
+	// a second project that stays, so that there is still something to search after the first one is deleted
+	await laptop.ask("site");
+	await laptop.answer("site", "yes");
+	await laptop.rows("site", "session-2", "Readme", [
+		{ kind: "message", text: "Tidy the readme of the site." },
+	]);
 
 	await gotoApp(page, "/memory/projects");
 	await app.getByRole("link", { name: /invoice-tool/ }).click();
@@ -142,12 +148,13 @@ test("add a computer, search, open at the place, Yes to No with delete", async (
 		app.getByText("No sessions stored from this project."),
 	).toBeVisible();
 
-	// what was deleted is found no more
+	// what was deleted is found no more; a search by meaning still lists the nearest of what is left
 	await gotoApp(page, "/memory");
 	await app
 		.getByRole("searchbox", { name: "Search everything" })
 		.fill("rounding");
-	await expect(app.getByText("Nothing found")).toBeVisible();
+	await expect(app.getByRole("link", { name: /Readme/ })).toBeVisible();
+	await expect(app.getByRole("link", { name: /invoice/i })).toHaveCount(0);
 
 	await gotoApp(page, "/memory/storage");
 	await expect(app.getByText(/The search index takes/)).toBeVisible();
