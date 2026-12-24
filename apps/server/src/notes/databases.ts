@@ -21,6 +21,7 @@ import {
 	isDone,
 	type JsonValue,
 	NeoError,
+	NOTES_DB_WEEK_DAYS,
 	type NoteNode,
 	type NotesDbApplied,
 	type NotesDbApplyInput,
@@ -39,6 +40,8 @@ import {
 	type NotesDbRestored,
 	type NotesDbRestoreVersionInput,
 	type NotesDbTickInput,
+	type NotesDbTodos,
+	type NotesDbTodosInput,
 	type NotesDbTypePlan,
 	type NotesDbVersionContent,
 	type NotesDbVersionReason,
@@ -62,6 +65,7 @@ import {
 } from "../db/schema.js";
 import { createDbChanges } from "./db-changes.js";
 import { forgetSeen, sweepValues } from "./db-orphans.js";
+import { createDbTodos } from "./db-todos.js";
 import {
 	createDbVersions,
 	type StoredDbVersion,
@@ -108,6 +112,8 @@ export interface NoteDatabases {
 	create(input: NotesDbCreateInput, device: string): NoteNode;
 	get(id: string): Promise<NotesDbInfo>;
 	entries(input: NotesDbEntriesInput): NotesDbPage;
+	/** What is due over all to-do lists. */
+	todos(input: NotesDbTodosInput): Promise<NotesDbTodos>;
 	/** The entries of a calendar. */
 	range(input: NotesDbRangeInput): NotesDbRange;
 	/** Also a deleted one. */
@@ -278,6 +284,7 @@ export function createNoteDatabases(deps: {
 		settings: () => settingsOf.settings(),
 	});
 	const client = db.$client;
+	const dueLists = createDbTodos({ db, clock, timeZone });
 	const cache = new Map<string, Loaded>();
 
 	/** What the pure functions need beside the entries: the zone, the moment, and the titles of pages when one is asked. */
@@ -1285,6 +1292,7 @@ export function createNoteDatabases(deps: {
 
 		apply,
 		tick,
+		todos: (input) => dueLists.todos(input.days ?? NOTES_DB_WEEK_DAYS),
 		openPage,
 		exists,
 		history,

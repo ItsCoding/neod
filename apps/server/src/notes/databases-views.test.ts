@@ -2,7 +2,7 @@
 
 import type { DbSchema, NotesDbPage } from "@neo/shared";
 import { describe, expect, test } from "vitest";
-import { cid, nid, setup } from "../../test/notes-databases.js";
+import { cid, entry, nid, setup } from "../../test/notes-databases.js";
 import { appOfProcedure, kindOfProcedure } from "../access/map.js";
 
 /** NOW of the app is 2027-01-15T08:00:00Z, a Friday. */
@@ -401,5 +401,155 @@ describe("tick", () => {
 				targetOf: () => undefined,
 			}),
 		).toBe("notes");
+	});
+});
+
+describe("todos", () => {
+	const at = (instant: string) => ({
+		time: true as const,
+		start: Date.parse(instant),
+	});
+
+	test("over all lists what is not done and has a date, the earliest first", async () => {
+		const t = await setup();
+		const one = await todoList(t);
+		const two = await todoList(t);
+		await t.notes.rename({ id: two.id, title: "House" });
+		await one.task("late", "2027-01-13");
+		await two.task("later than late", "2027-01-14");
+		await two.task("oldest", "2027-01-01");
+		await one.task("now", TODAY);
+		await one.task("in seven", "2027-01-22");
+		await one.task("in eight", "2027-01-23");
+		await one.task("no date");
+		await one.task("done", TODAY, true);
+		const gone = await one.task("deleted", TODAY);
+		await t.apply(one.id, { op: "entry.delete", entry: gone, at: 0 });
+		const passed = await t.add(two.id, "passed", {
+			values: { [two.due]: at("2027-01-15T07:00:00Z") },
+		});
+		await t.add(two.id, "tonight", {
+			values: { [two.due]: at("2027-01-15T20:00:00Z") },
+		});
+
+		const found = await t.dbs.todos({});
+		expect(found).toMatchObject({
+			day: TODAY,
+			timeZone: "UTC",
+			lists: [
+				{ id: one.id, title: "Jobs" },
+				{ id: two.id, title: "House" },
+			],
+			counts: { overdue: 4, today: 2, week: 1 },
+		});
+		expect(found.overdue.map((i) => [i.title, i.overdueDays])).toEqual([
+			["oldest", 14],
+			["late", 2],
+			["later than late", 1],
+			["passed", 0],
+		]);
+		expect(found.overdue[3]).toEqual({
+			databaseId: two.id,
+			list: "House",
+			entryId: passed,
+			title: "passed",
+			due: at("2027-01-15T07:00:00Z"),
+			overdueDays: 0,
+		});
+		expect(found.today.map((i) => i.title)).toEqual(["now", "tonight"]);
+		expect(found.week.map((i) => i.title)).toEqual(["in seven"]);
+		expect((await t.dbs.todos({ days: 8 })).counts.week).toBe(2);
+	});
+
+	test("follows every change, also of the clock", async () => {
+		const t = await setup();
+		const list = await todoList(t);
+		const one = await list.task("one", TODAY);
+		expect((await t.dbs.todos({})).counts.today).toBe(1);
+		await t.dbs.tick({
+			id: list.id,
+			entryId: one,
+			done: true,
+			commandId: cid(),
+		});
+		expect((await t.dbs.todos({})).counts.today).toBe(0);
+		await t.dbs.tick({
+			id: list.id,
+			entryId: one,
+			done: false,
+			commandId: cid(),
+		});
+		await t.apply(list.id, {
+			op: "entry.set",
+			entry: one,
+			column: "title",
+			value: "renamed",
+		});
+		t.app.clock.now += 86_400_000;
+		expect((await t.dbs.todos({})).overdue).toMatchObject([
+			{ title: "renamed", overdueDays: 1 },
+		]);
+	});
+
+	test("leaves out lists in the trash and lists without done or due", async () => {
+		const t = await setup();
+		const folder = await t.notes.create({
+			parentId: null,
+			kind: "folder",
+			title: "F",
+		});
+		const inFolder = await t.make("todo", folder.id);
+		const lost = await todoList(t);
+		await lost.task("lost", TODAY);
+		await t.make("empty");
+		expect((await t.dbs.todos({})).lists.map((l) => l.id)).toEqual([
+			inFolder,
+			lost.id,
+		]);
+		await t.notes.trash({ id: folder.id });
+		await t.apply(lost.id, { op: "column.delete", column: lost.done });
+		expect(await t.dbs.todos({})).toMatchObject({
+			lists: [],
+			today: [],
+			counts: { overdue: 0, today: 0, week: 0 },
+		});
+	});
+
+	test("a choice as done; at most fifty of each, with the whole count", async () => {
+		const t = await setup();
+		const id = await t.make("board");
+		const schema = await t.schemaOf(id);
+		const status = schema.columns[0]?.id as string;
+		const finished = schema.roles.done?.option as string;
+		const due = schema.roles.due?.column as string;
+		await t.apply(
+			id,
+			...Array.from(
+				{ length: 60 },
+				(_, i) =>
+					({
+						op: "entry.add",
+						entry: entry(`e${i}`, {
+							values: {
+								[due]: day(TODAY),
+								...(i < 5 ? { [status]: finished } : {}),
+							},
+						}),
+					}) as const,
+			),
+		);
+		const found = await t.dbs.todos({});
+		expect(found.counts.today).toBe(55);
+		expect(found.today).toHaveLength(50);
+		expect(found.today[0]?.title).toBe("e5");
+	});
+
+	test("reads only", () => {
+		expect(
+			appOfProcedure("notes.db.todos", undefined, {
+				targetOf: () => undefined,
+			}),
+		).toBe("notes");
+		expect(kindOfProcedure("notes.db.todos", "query")).toBe("view");
 	});
 });
