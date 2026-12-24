@@ -7,12 +7,18 @@ import {
 	createMockUnits,
 	type DockerDriver,
 } from "@neo/host";
-import { NeoError, ownerSlotOf, type TcpUpstream } from "@neo/shared";
+import {
+	DEFAULT_LOGIN_POLICY,
+	NeoError,
+	ownerSlotOf,
+	type TcpUpstream,
+} from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
 	type FakeCloudflare,
 	startFakeCloudflare,
 } from "../../../../tests/fakes/fake-cloudflare.js";
+import { saveClient, storedClient } from "../app-login/clients.js";
 import type { Context } from "../context.js";
 import { publicHostname, stackExposure } from "../db/schema.js";
 import { reserveLabel } from "../gateway/routes.js";
@@ -1430,6 +1436,25 @@ describe("publishing: nothing opens beside a name that asks for sign-in", {
 });
 
 describe("publishing: direct port and LAN access", { timeout: 30_000 }, () => {
+	test("switching a direct port on forgets the owner's word about ports neod could not see", async () => {
+		const id = (await make("blog"))?.id as string;
+		const owner = { kind: "stack", id } as const;
+		saveClient(h.db, h.now.value, owner, {
+			name: "blog",
+			policy: DEFAULT_LOGIN_POLICY,
+			enabled: true,
+			portsConfirmed: true,
+		});
+		await publishing.setDirect({
+			name: "blog",
+			enabled: true,
+			service: "web",
+			containerPort: 8080,
+			hostPort: 18_080,
+		});
+		expect(storedClient(h.db, owner)?.portsConfirmed).toBe(false);
+	});
+
 	test("a direct port is stored, needs a deploy, conflicts with another stack and cannot be neod's own", async () => {
 		await make("one");
 		await make("two");

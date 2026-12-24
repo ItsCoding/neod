@@ -21,6 +21,7 @@ import {
 	type StackName,
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
+import { forgetPortsWord } from "../app-login/clients.js";
 import type { Db } from "../db/open.js";
 import {
 	publicHostname,
@@ -858,6 +859,8 @@ export class Publishing {
 				now,
 			);
 			this.pending(row, `the direct port ${input.hostPort} needs a deploy`);
+			// the word about ports neod cannot see was about the stack without this one
+			forgetPortsWord(this.d.db, "stack", row.id);
 		}
 		this.d.stacks.touch(row.name);
 		return this.get(input.name);
