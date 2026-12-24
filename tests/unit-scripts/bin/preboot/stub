@@ -106,8 +106,12 @@ update-initramfs)
 		# as mkinitramfs: a new file beside the old one, moved over it
 		{ echo image; cat "$keys" 2>/dev/null || true; } >"$boot/initrd.img-$1.new" &&
 			/bin/mv -f "$boot/initrd.img-$1.new" "$boot/initrd.img-$1" || return 1
-		# as the hook of the unlock environment: it notes the keys it copied (preboot-hook.test.ts)
-		[ ! -f "$keys" ] || { mkdir -p "$NEO_CONV_ROOT/var/lib/neo-preboot" && cat "$keys" >>"$NEO_CONV_ROOT/var/lib/neo-preboot/keys.seen"; }
+		# as the hook of the unlock environment: it notes the keys it copied (preboot-hook.test.ts). fx/keys-unnoted: it cannot, and takes the record away
+		if [ -f "$S/fx/keys-unnoted" ]; then
+			rm -f "$NEO_CONV_ROOT/var/lib/neo-preboot/keys.seen" "$NEO_CONV_ROOT/var/lib/neo-preboot/keys.older"
+		else
+			[ ! -f "$keys" ] || { mkdir -p "$NEO_CONV_ROOT/var/lib/neo-preboot" && cat "$keys" >>"$NEO_CONV_ROOT/var/lib/neo-preboot/keys.seen"; }
+		fi
 		[ ! -f "$S/fx/keys-after-$1" ] || /bin/mv -f "$S/fx/keys-after-$1" "$keys"
 	}
 	if [ "${3:-}" = all ]; then

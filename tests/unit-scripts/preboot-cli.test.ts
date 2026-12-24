@@ -1807,6 +1807,86 @@ describe("one kernel that cannot be built does not stop the others (N1)", () => 
 		expect(rebuilds()).toHaveLength(4);
 	});
 
+	// review of n1 to n7, m4: the file is the same before and after, one kernel cannot be built, and the others copied the key that came and went
+	test.each([
+		["a kernel cannot be built", "fails"],
+		["an image fails its check", "check"],
+	])(
+		"a key added and removed again within one run is built out although %s",
+		(_name, how) => {
+			bootHost({ "6.12.1": listing(), "6.12.2": listing() });
+			authorize("phone");
+			expect(h.run(["refresh", "--now"]).status).toBe(0);
+			h.run(["build-failed", "the network driver"]);
+			h.fx("keys-before-6.12.2", `${sshKey("phone")}\n${sshKey("laptop")}\n`);
+			h.fx("keys-after-6.12.2", `${sshKey("phone")}\n`);
+			if (how === "fails") h.fx("update-initramfs-fails", "6.12.1\n");
+			else
+				h.fx(
+					"lsinitramfs-initrd.img-6.12.1",
+					listing(["neo-preboot/preboot/main.js"]),
+				);
+			const r = h.run(["refresh", "--now"], LATER);
+			expect(r.status, r.stdout + r.stderr).toBe(1);
+			expect(image("6.12.2")).not.toContain("laptop");
+			expect(h.read("var/lib/neo-preboot/pinned").trim()).toBe("6.12.2");
+			expect(hold()?.ok).toBe(false);
+		},
+	);
+
+	// m5: what is not noted is not trusted
+	test.each([
+		["is gone", undefined],
+		["is empty", ""],
+		["holds only zeros", "\0\0\0\0\n"],
+	])(
+		"a record of the keys that %s is not trusted: every image is built at once, one time",
+		(_name, text) => {
+			bootHost({ "6.12.1": listing(), "6.12.2": listing() });
+			authorize("phone", "laptop");
+			expect(h.run(["refresh"]).status).toBe(0);
+			const built = rebuilds().length;
+			authorize("phone");
+			if (text === undefined) rmSync(h.path("var/lib/neo-preboot/keys.seen"));
+			else h.put("var/lib/neo-preboot/keys.seen", text);
+			const r = h.run(["refresh"]);
+			expect(r.status, r.stdout + r.stderr).toBe(0);
+			expect(r.stdout).toContain("is not noted: rebuilding them at once");
+			expect(image("6.12.1")).not.toContain("laptop");
+			expect(image("6.12.2")).not.toContain("laptop");
+			h.run(["refresh"]);
+			expect(rebuilds()).toHaveLength(built + 2);
+		},
+	);
+
+	test("a record with a zero byte in it still names its keys", () => {
+		bootHost({ "6.12.1": listing() });
+		authorize("phone", "laptop");
+		expect(h.run(["refresh"]).status).toBe(0);
+		const seen = () =>
+			h.put(
+				"var/lib/neo-preboot/keys.seen",
+				`\0\0\n${sshKey("phone")}\n${sshKey("laptop")}\n`,
+			);
+		seen();
+		expect(h.run(["refresh"]).stdout).toContain("the inputs did not change");
+		seen();
+		authorize("phone");
+		const r = h.run(["refresh"]);
+		expect(r.stdout).toContain("an ssh key was removed");
+		expect(image("6.12.1")).not.toContain("laptop");
+	});
+
+	test("a record that cannot be written is said, and the run does not build again and again", () => {
+		bootHost({ "6.12.1": listing(), "6.12.2": listing() });
+		authorize("phone");
+		h.fx("keys-unnoted", "");
+		const r = h.run(["refresh", "--now"]);
+		expect(r.status, r.stdout + r.stderr).toBe(0);
+		expect(r.stderr).toContain("could not be noted");
+		expect(rebuilds()).toHaveLength(2);
+	});
+
 	// review of the merge fix, n3
 	test("a changed comment, option or comment line is not a removed key", () => {
 		bootHost({ "6.12.1": listing() });

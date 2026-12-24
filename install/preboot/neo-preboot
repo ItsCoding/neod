@@ -728,14 +728,18 @@ check_json_ok() { # version -> true|false
 
 # The hook of every build appends the keys it copied into the image to keys.seen (public keys, under the lock of check.json). A refresh that builds sets
 # that aside as keys.older; once every image was built keys.older is gone, and keys.seen holds what those builds copied. So the two files together name
-# every key that can be in an image that can still boot, also one that the owner added and took away again while a build ran.
+# every key that can be in an image that can still boot, also one that the owner added and took away again while a build ran. A hook that cannot write
+# removes both: a record that is not there is not trusted (keys_lost).
 keys_now() { cat "$(p "$PB_DIR/authorized_keys")" 2>/dev/null || true; }
 
-keys_recorded() { cat "$(p "$PB_STATE/keys.older")" "$(p "$PB_STATE/keys.seen")" 2>/dev/null || true; }
+keys_recorded() { # record files; both when none is named
+	[ $# -gt 0 ] || set -- "$(p "$PB_STATE/keys.older")" "$(p "$PB_STATE/keys.seen")"
+	cat "$@" 2>/dev/null || true
+}
 
 # type and key only: a comment or an option changes nothing about who gets in
 keys_of() {
-	sed '/^[[:space:]]*#/d' | grep -oE '(sk-)?(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+)(@openssh\.com)? +[A-Za-z0-9+/=]+' | tr -s ' ' || true
+	sed '/^[[:space:]]*#/d' | grep -aoE '(sk-)?(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+)(@openssh\.com)? +[A-Za-z0-9+/=]+' | tr -s ' ' || true
 }
 
 keys_set_aside() {
@@ -751,14 +755,23 @@ keys_set_aside() {
 
 keys_settle() { rm -f -- "$(p "$PB_STATE/keys.older")"; }
 
-# whether a key that may be in an image is not authorized any more
-keys_removed() {
+# whether a key that may be in an image (by the record files named; both when none is) is not authorized any more
+keys_removed() { # [record file]...
 	local key now
 	now="$(keys_now | keys_of)"
 	while IFS= read -r key; do
 		[ -z "$key" ] || grep -qxF -- "$key" <<<"$now" || return 0
-	done < <(keys_recorded | keys_of)
+	done < <(keys_recorded "$@" | keys_of)
 	return 1
+}
+
+# there are images, and the record is gone or holds nothing (empty, or the zeros of a power cut): which keys they hold is not known
+keys_lost() { [ -n "$(kernel_versions)" ] && [ -z "$(keys_recorded | tr -d '\000[:space:]')" ]; }
+
+# after a run that could not build or check every image: whether the keys changed under it. The file is not what it was, or an image that was built
+# in this run copied a key that is not authorized now (keys.seen: what this run noted; keys.older still names what the images that stayed hold).
+keys_changed_under() { # the keys file at the start of the run
+	[ "$(keys_now)" != "$1" ] || keys_removed "$(p "$PB_STATE/keys.seen")"
 }
 
 # ============================================================ refresh
@@ -813,10 +826,16 @@ refresh_locked() { # 1 when asked with --now
 	# zzz-neo-preboot-pin covers that, this is the safety net). pin only moves the default to an image that passed its check.
 	# A build that failed is tried again whatever the hash says: an input that was removed and put back gives the old hash.
 	# An image that does not pass (apt wrote it) is built again too, whatever the hash says.
-	local failed bad started v how broken="" img before unbuilt="" why next keys removed=""
+	local failed bad started v how broken="" img before unbuilt="" why next keys removed="" lost=""
 	keys="$(keys_now)"
-	# a removed key: every image is built at once, whatever the hash and the hour say, and one that cannot be built is not booted by choice
-	! keys_removed || removed=1
+	# a removed key: every image is built at once, whatever the hash and the hour say, and one that cannot be built is not booted by choice.
+	# A record that is gone counts the same: a key may have been removed since.
+	if keys_removed; then
+		removed=1
+	elif keys_lost; then
+		removed=1
+		lost=1
+	fi
 	failed="$(build_entry)"
 	bad="$(first_bad_image)"
 	if [ -z "$failed$bad$removed" ] && [ "$hash" = "$old" ]; then
@@ -831,7 +850,9 @@ refresh_locked() { # 1 when asked with --now
 		cmd_pin >/dev/null || true
 		return 0
 	fi
-	if [ -n "$removed" ]; then
+	if [ -n "$lost" ]; then
+		conv_say "which ssh keys the initramfs images hold is not noted: rebuilding them at once"
+	elif [ -n "$removed" ]; then
 		conv_say "an ssh key was removed: rebuilding the initramfs images at once"
 	elif [ -n "$failed" ]; then
 		conv_say "the last build of the unlock environment failed: rebuilding the initramfs images"
@@ -888,7 +909,7 @@ refresh_locked() { # 1 when asked with --now
 			next="No image passes the check: the next boot takes the one GRUB had, which may still hold what was taken away"
 		fi
 		conv_warn "$why: those kernels keep the image they had, a reboot is held back and the rebuild is tried again at the next run. $next"
-		[ "$(keys_now)" != "$keys" ] || return 1
+		keys_changed_under "$keys" || return 1
 		refresh_again
 		return
 	fi
@@ -905,7 +926,9 @@ refresh_locked() { # 1 when asked with --now
 		cmd_build_failed "$bad" || true
 		cmd_pin || true
 		conv_warn "$bad. A reboot is held back until a build passes"
-		return 1
+		keys_changed_under "$keys" || return 1
+		refresh_again
+		return
 	fi
 	# only now, after the check: the hold is never cleared before it
 	cmd_build_ok
@@ -915,7 +938,12 @@ refresh_locked() { # 1 when asked with --now
 	printf '%s\n' "$hash" >"$(p "$PB_STATE/inputs.sha256")"
 	printf '%s\n' "$(conv_now)" >"$(p "$PB_STATE/refresh.at")"
 	# the file may be what it was and one image still have copied another key in between
-	if [ "$(keys_now)" != "$keys" ] || keys_removed; then refresh_again; fi
+	if [ "$(keys_now)" != "$keys" ] || keys_removed; then
+		refresh_again
+	elif keys_lost; then
+		# once per run: looking again would not make the record writable
+		conv_warn "which ssh keys the initramfs images hold could not be noted ($PB_STATE/keys.seen): every run builds them again until it can"
+	fi
 }
 
 # The path unit starts no second run while one is running: keys that changed under this one are dealt with before it ends.
