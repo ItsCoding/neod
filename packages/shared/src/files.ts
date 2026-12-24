@@ -354,6 +354,17 @@ export const FilePlaceInfo = z.object({
 });
 export type FilePlaceInfo = z.infer<typeof FilePlaceInfo>;
 
+/**
+ * neod's own "full": too many calls at once, over in a moment. It carries the code of "cannot reach", so the web tells the
+ * two apart by the text: a queue of work goes on after it, and stops after a server that refused.
+ */
+export const FILES_TRANSFERS_BUSY =
+	"Too many transfers are running; wait for one to finish";
+const BUSY_END = " is busy; try again in a moment";
+export const filesBusyText = (who: string): string => `${who}${BUSY_END}`;
+export const isFilesBusy = (message: string): boolean =>
+	message === FILES_TRANSFERS_BUSY || message.endsWith(BUSY_END);
+
 /** What a place can do. The web leaves out (or says why it cannot) what is false. */
 export const FilesCapabilities = z.object({
 	/** A folder or several items can be downloaded as a zip. */

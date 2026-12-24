@@ -2,6 +2,7 @@ import { pipeline, type Readable, Transform } from "node:stream";
 import { pipeline as pipelineAsync } from "node:stream/promises";
 import {
 	FILES,
+	FILES_TRANSFERS_BUSY,
 	type FileArchiveSkipped,
 	type FileCopyResult,
 	type FileCount,
@@ -20,6 +21,7 @@ import {
 	type FilesErrorCode,
 	type FilesHome,
 	type FileTreeResult,
+	filesBusyText,
 	NeoError,
 	type NeoErrorCode,
 } from "@neo/shared";
@@ -1089,10 +1091,7 @@ export class FilesService {
 
 	#takeTransfer(): () => void {
 		if (this.#transfers >= this.#maxTransfers) {
-			throw new NeoError(
-				"UNAVAILABLE",
-				"Too many transfers are running; wait for one to finish",
-			);
+			throw new NeoError("UNAVAILABLE", FILES_TRANSFERS_BUSY);
 		}
 		this.#transfers += 1;
 		let released = false;
@@ -1350,7 +1349,7 @@ export class FilesService {
 		if (this.#quick >= this.#maxQuick) {
 			throw new NeoError(
 				"UNAVAILABLE",
-				`${this.machine ?? "The host"} is busy; try again in a moment`,
+				filesBusyText(this.machine ?? "The host"),
 			);
 		}
 		this.#quick += 1;

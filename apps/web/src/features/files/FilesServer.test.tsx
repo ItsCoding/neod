@@ -992,6 +992,46 @@ describe("small truths", () => {
 		expect(lists()).toBe(before);
 		expect(serverCalls(api.home).length).toBe(homes);
 	});
+
+	const refusedKey = () =>
+		trpcError("web-02 refused neod's key", "UNAVAILABLE");
+
+	it("asks nothing again on focus after a file that was opened met a refused key", async () => {
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		api.read.mockRejectedValue(refusedKey());
+		await user.dblClick(
+			within(frame).getByRole("row", { name: "deploy.sh" }),
+		);
+		await within(frame).findByText("Cannot open this file");
+		await user.click(
+			within(frame).getByRole("button", { name: "Close the editor" }),
+		);
+		await within(frame).findByRole("row", { name: "deploy.sh" });
+		const lists = serverCalls(api.list).length;
+		const homes = serverCalls(api.home).length;
+		await refocus();
+		expect(serverCalls(api.list).length).toBe(lists);
+		expect(serverCalls(api.home).length).toBe(homes);
+	});
+
+	it("asks nothing again on focus after a change met a refused key", async () => {
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		api.rename.mockRejectedValue(refusedKey());
+		await user.click(
+			within(frame).getByRole("button", { name: "Actions for deploy.sh" }),
+		);
+		await user.click(await screen.findByRole("menuitem", { name: /Rename/ }));
+		const dialog = await screen.findByRole("dialog", { name: "Rename" });
+		await user.type(within(dialog).getByLabelText("New name"), "x");
+		await user.click(within(dialog).getByRole("button", { name: "Rename" }));
+		await within(dialog).findByText("web-02 refused neod's key");
+		await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+		const lists = serverCalls(api.list).length;
+		await refocus();
+		expect(serverCalls(api.list).length).toBe(lists);
+	});
 });
 
 describe("a machine and a server of the same name", () => {

@@ -1,8 +1,11 @@
 import type { FileExtractInput, FileSaveInput } from "@neo/shared";
+import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useRef } from "react";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { trpcClient } from "@/lib/trpc";
+import { heardOf, isRefusal, noteRefusal } from "./server-heard";
 import { scopeOf, useFilesTarget, whereOf } from "./target";
+import { sendUpload } from "./upload";
 
 export const homeKey = ["files", "home"] as const;
 export const listKey = (path: string) => ["files", "list", path] as const;
@@ -10,11 +13,12 @@ export const listKey = (path: string) => ["files", "list", path] as const;
 /**
  * The calls of the file browser. Each one runs again after a sign-in when the server asks for one
  * (the confirm dialog opens), like creating a terminal session does. For a machine or a saved server they carry what names
- * it (`whereOf`), and their cache keys are its own (`scopeOf`).
+ * it (`whereOf`), and their cache keys are its own (`scopeOf`). What a saved server answers is noted (`server-heard`).
  */
 export function useFilesApi() {
-	const retry = useRetryAfterConfirm();
+	const confirm = useRetryAfterConfirm();
 	const target = useFilesTarget();
+	const queryClient = useQueryClient();
 	// The way to a place can change while something runs (the terminal session ends): every call takes the way of now, also
 	// one made by a folder upload or a batch that started before.
 	const way = useRef(whereOf(target));
@@ -25,6 +29,24 @@ export function useFilesApi() {
 		// A saved server's address or account can change under the same id: its home and listings are kept per account. The text
 		// open in the editor keeps its key (it stays on screen, and its save compares the file before it writes).
 		const account = target?.kind === "server" ? [target.account] : [];
+		const heard =
+			target?.kind === "server"
+				? heardOf(queryClient, target.serverId)
+				: undefined;
+		const noting = <T>(answer: Promise<T>): Promise<T> =>
+			heard
+				? answer.then(
+						(value) => {
+							heard.down = false;
+							return value;
+						},
+						(error) => {
+							noteRefusal(heard, error);
+							throw error;
+						},
+					)
+				: answer;
+		const retry = <T>(call: () => Promise<T>) => noting(confirm(call));
 		return {
 			home: () =>
 				retry(() =>
@@ -75,6 +97,16 @@ export function useFilesApi() {
 				retry(() =>
 					trpcClient.files.extract.mutate({ ...input, ...way.current }),
 				),
+			/** One file of an upload, to the folder and by the way of now. */
+			upload: (input: Omit<Parameters<typeof sendUpload>[0], "where">) =>
+				noting(sendUpload({ ...input, where: way.current })),
+			/** How often the saved server has refused so far: work notes it when it is queued. Always 0 elsewhere. */
+			refusals: () => heard?.refusals ?? 0,
+			/** What the saved server said, when it has refused since `refusals()` answered `count`; else undefined. */
+			refusedSince: (count: number) =>
+				heard && heard.refusals > count ? heard.message : undefined,
+			/** Whether this failure is the saved server refusing (not neod being busy, not a fault of the one file). */
+			refused: (error: unknown) => heard !== undefined && isRefusal(error),
 			key,
 			/** The query key of the home answer / of a folder's listing. */
 			homeKey: key("home", ...account),
@@ -85,9 +117,9 @@ export function useFilesApi() {
 			get where() {
 				return way.current;
 			},
-			retry,
+			retry: confirm,
 		};
-	}, [retry, target]);
+	}, [confirm, target, queryClient]);
 }
 
 export type FilesApi = ReturnType<typeof useFilesApi>;
