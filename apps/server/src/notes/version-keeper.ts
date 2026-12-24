@@ -148,6 +148,8 @@ export function createVersionKeeper(deps: {
 			let cause: ChangeCause = { kind: "device", device: "" };
 			let due = false;
 			let much = false;
+			/** The interval as the last `before` read it: `changed` reads nothing that could fail. */
+			let every = RETRY_MS;
 
 			const interval = () =>
 				Math.max(
@@ -169,10 +171,11 @@ export function createVersionKeeper(deps: {
 					try {
 						if (next.kind === "restore") return;
 						const now = versions.clock();
+						every = interval();
 						due =
 							known.lookedAt === undefined ||
 							now < known.lookedAt ||
-							now - known.lookedAt >= interval();
+							now - known.lookedAt >= every;
 						much = next.update !== undefined && deletesMuch(doc, next.update);
 						if (copy || !(due || much || next.kind === "ai")) return;
 						const blocks = blocksOf(doc.get(NOTES_YJS_CONTENT_KEY, Y.XmlText));
@@ -217,7 +220,7 @@ export function createVersionKeeper(deps: {
 						onError("notes version not kept", error);
 					}
 					// After a failure the next try is a minute away: neither at once (every key) nor a whole interval.
-					if (failed) known.lookedAt = now - interval() + RETRY_MS;
+					if (failed) known.lookedAt = now - every + RETRY_MS;
 					else if (due) known.lookedAt = now;
 					copy = undefined;
 					due = much = false;
