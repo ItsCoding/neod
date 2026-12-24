@@ -23,6 +23,7 @@ import { runHook } from "./hooks.js";
 import { composeProjectOf, isInside, type StackLayout } from "./layout.js";
 import { PROXY_NETWORK } from "./override.js";
 import { markStarting } from "./rollback-files.js";
+import { composeReads } from "./stack-file.js";
 
 /** The steps of a deploy job, in order. Plan runs the first two and the first part of the third; apply the rest. */
 export const DEPLOY_STEPS = [
@@ -242,6 +243,39 @@ const emptyResult = (env: ApplyEnv, step: string): StackApplyResult => ({
 	step,
 });
 
+/** Why Compose is not let near the folder's own files; null when it may read them. */
+const folderProblem = (o: {
+	composeFile: string;
+	composeDir: string;
+	projectDir: string;
+}): string | null => composeReads(o)[0]?.message ?? null;
+
+/**
+ * A lifecycle action without Compose, for a stack with no frozen model whose folder neod does not read: what runs is
+ * stopped, started or removed as it is. Nothing new is made.
+ */
+async function actOnContainers(
+	input: StackApplyInput,
+	env: ApplyEnv,
+	why: string,
+): Promise<void> {
+	const { action, service } = input;
+	if (action !== "stop" && action !== "start" && action !== "restart")
+		if (action !== "down") throw new Error(why);
+	env.log(`${why}. Acting on the containers themselves`);
+	const all = await env.docker.containers({ project: input.name, all: true });
+	for (const c of all) {
+		if (service && c.service !== service) continue;
+		if (action === "start" || action === "restart")
+			await env.docker.containerAction(c.id, action);
+		else
+			await env.docker.containerAction(
+				c.id,
+				action === "down" ? "remove" : "stop",
+			);
+	}
+}
+
 /** `up`, `down`, `restart`, `stop`, `start`, `pause` or `unpause` of a stack that was deployed before. */
 async function applyAction(
 	input: StackApplyInput,
@@ -253,9 +287,16 @@ async function applyAction(
 		StackApplyInput["action"],
 		"deploy" | "remove"
 	>;
-	const project = composeProjectOf(input.name, needLayout(env));
+	const layout = needLayout(env);
+	const project = composeProjectOf(input.name, layout);
 	const compose = env.docker.compose;
 	const services = input.service ? [input.service] : undefined;
+	// without a frozen model Compose reads the folder's compose file
+	const unsafe = existsSync(layout.frozen) ? null : folderProblem(layout);
+	if (unsafe) {
+		await actOnContainers(input, env, unsafe);
+		return emptyResult(env, action);
+	}
 	log(compose.commandLine(project, action));
 	try {
 		// a stack that sleeps paused: Compose starts nothing that is frozen, and a frozen process cannot stop cleanly
@@ -304,20 +345,28 @@ async function applyRemove(
 	const docker = env.docker;
 	env.step(0, "running");
 	const override = join(r.neoDir, "override.yaml");
+	const variables = [
+		join(r.neoDir, "stack.env"),
+		join(r.neoDir, "secrets.env"),
+	].filter((f) => existsSync(f));
+	const unsafe = folderProblem(r);
+	// a folder neod does not read: the model the containers were made from, where there is one
+	const frozen = join(r.neoDir, "frozen.json");
 	const project: ComposeProject = {
 		name: input.name,
 		directory: r.composeDir,
-		files: [r.composeFile, override].filter((f) => existsSync(f)),
-		envFiles: withProjectEnv(
-			r.composeDir,
-			[join(r.neoDir, "stack.env"), join(r.neoDir, "secrets.env")].filter((f) =>
-				existsSync(f),
-			),
-			existsSync,
+		files: [unsafe ? frozen : r.composeFile, override].filter((f) =>
+			existsSync(f),
 		),
+		envFiles: unsafe
+			? [join(r.neoDir, "frozen.env"), ...variables].filter((f) =>
+					existsSync(f),
+				)
+			: withProjectEnv(r.composeDir, variables, existsSync),
 	};
 	let down = false;
-	if (existsSync(r.composeFile)) {
+	if (unsafe) env.log(unsafe);
+	if (existsSync(unsafe ? frozen : r.composeFile)) {
 		try {
 			env.progress(null, "docker compose down");
 			await docker.compose.down(project, {
@@ -410,6 +459,8 @@ async function applyDeploy(
 	// "What gets deployed": the merged text is made now, without any value filled in (`frozen.json` holds them
 	// all and is never shown). It is a view only, so a Compose that cannot make it does not stop the deploy.
 	try {
+		const unsafe = folderProblem(l);
+		if (unsafe) throw new Error(unsafe);
 		const merged = await compose.mergedText({
 			name: input.name,
 			directory: l.composeDir,

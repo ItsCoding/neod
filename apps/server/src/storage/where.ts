@@ -1,5 +1,4 @@
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { hostname as osHostname } from "node:os";
 import { dirname, posix } from "node:path";
 import {
@@ -29,6 +28,7 @@ import {
 import { DiskStore } from "../disk/store.js";
 import { findNode } from "../disk/tree.js";
 import { stackLayout } from "../stacks/layout.js";
+import { readStackFile } from "../stacks/stack-file.js";
 import { readLayout } from "./layout.js";
 import type { StorageService } from "./service.js";
 
@@ -609,12 +609,20 @@ async function collect(deps: WhereDeps): Promise<Found[]> {
 			["compose", layout.composeFile, "compose.yaml"],
 			["env", layout.dotEnv, ".env"],
 		] as const) {
-			let text: string;
+			let text: string | null;
 			try {
-				text = await readFile(file, "utf8");
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-					broken(user, where, s.name, field);
+				text = readStackFile(file, {
+					root: layout.projectDir,
+					home: deps.env.loginHome ?? null,
+				});
+			} catch {
+				// also a file neod does not read: what it names cannot be told
+				broken(user, where, s.name, field);
+				continue;
+			}
+			if (text === null) {
+				// a folder where the file belongs
+				if (existsSync(file)) broken(user, where, s.name, field);
 				continue;
 			}
 			const paths = where === "env" ? envPaths(text) : composePaths(text);

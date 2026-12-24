@@ -40,7 +40,6 @@ import {
 } from "./box-rules.js";
 import { BOX_TEXT, boxOf, rebasePaths } from "./boxes.js";
 import {
-	readTextOrNull,
 	sha256Hex,
 	writeComposeFile,
 	writeFileAtomic,
@@ -69,6 +68,7 @@ import {
 	codesOf,
 	crossKeys,
 	notShown,
+	pinProfiles,
 	policyFrom,
 	riskKey,
 	TOP_LEVEL,
@@ -76,6 +76,7 @@ import {
 } from "./risk.js";
 import { noteRollback, withNotBack } from "./rollback-files.js";
 import { serverSeal } from "./seal.js";
+import { composeReads, readStackFile } from "./stack-file.js";
 import type { RevisionRow, StackRow, StackStore } from "./store.js";
 
 const AUTO_TRIGGERS = ["webhook", "poll", "image-update"];
@@ -173,6 +174,11 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 	const compose = docker.compose;
 	const steps = stepper(e);
 
+	/** Where a link of the stack's folder may lead too: nowhere else for a git stack. */
+	const linkHome =
+		row.source.kind === "git" || box ? null : (p.home?.folder ?? null);
+	const stackDirs = { root: layout.projectDir, home: linkHome };
+
 	// ---- 1. prepare the source ----
 	steps.begin(PREPARE, "Preparing the source");
 	if (box) {
@@ -253,7 +259,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		}
 		writeComposeFile(layout.composeFile, revision.composeText);
 	} else if (row.source.kind === "directory") {
-		const text = readTextOrNull(layout.composeFile);
+		const text = readStackFile(layout.composeFile, stackDirs);
 		if (text === null)
 			throw new Error(`${layout.composeFile} does not exist any more`);
 		if (sha256Hex(text) !== revision.composeSha256)
@@ -270,7 +276,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 				{ commit: revision.commit, keep: e.guard.putBackTo() },
 			)
 		).commit;
-		const text = readTextOrNull(layout.composeFile);
+		const text = readStackFile(layout.composeFile, stackDirs);
 		if (text === null)
 			throw new Error("the compose file is not in the checkout");
 		store.updateRevision(row.id, p.rev, {
@@ -292,7 +298,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 	const seal = serverSeal(deps.secrets, probe.secretValues);
 	// The project's `.env` is read once, into the state folder; the check and the start both use that copy
 	// (a container with a writable project folder cannot change it in between).
-	const frozenEnv = readTextOrNull(layout.dotEnv) ?? "";
+	const frozenEnv = readStackFile(layout.dotEnv, stackDirs) ?? "";
 	writeFileAtomic(layout.frozenEnvNext, frozenEnv, { mode: 0o600 });
 	/** A stack on another box: the first of the refusals ends the deploy. */
 	const refuseForBox = ([refusal]: BoxRefusal[]): void => {
@@ -303,6 +309,14 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 			);
 	};
 	if (box) refuseForBox(boxWrittenRules(at.projectDir, revision.composeText));
+	// before Compose: what it cannot read it quotes, and a pipe it waits for
+	const [unreadable] = composeReads({
+		composeFile: layout.composeFile,
+		composeDir: layout.composeDir,
+		projectDir: layout.projectDir,
+		home: linkHome,
+	});
+	if (unreadable) throw new NeoError("INVALID", unreadable.message);
 	const checkProject = {
 		name: row.name,
 		directory: layout.composeDir,
@@ -376,7 +390,10 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		dockerPool: deps.dockerPool,
 	});
 	const others = await footprints(false);
+	const profiles = new Map<string, Buffer | null>();
 	const analysis = analyzeCompose(model, {
+		linkHome,
+		profiles,
 		projectDir: at.projectDir,
 		baseDir: at.composeDir,
 		nasMounts: p.nasMounts,
@@ -428,11 +445,17 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		p.trigger === "rollback" && p.fromRev !== undefined
 			? store.revision(row.id, p.fromRev)
 			: null;
+	const dirs = {
+		root: at.projectDir,
+		base: at.composeDir,
+		linkHome,
+		profiles,
+	};
 	/** What the model of a revision asks for, judged as the new file is. */
 	const asksFor = async (model: ComposeModel | null) =>
 		modelKeys(model, {
 			docker: box?.docker ?? docker,
-			dirs: { root: at.projectDir, base: at.composeDir },
+			dirs,
 			policy: { ...policy, ...(p.home ? { home: p.home.folder } : {}) },
 			others,
 			panel: mine,
@@ -539,7 +562,11 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 	// The model goes to the state folder first (under its temporary name): apply writes it again, but this one is what the
 	// check of the stacks in flight below reads.
 	await deps.afterCheck?.(row.name);
-	writeFileAtomic(layout.frozenNext, JSON.stringify(model), { mode: 0o600 });
+	// a seccomp profile is read by Compose at every `up`: it gets neod's copy of what was just judged and approved
+	const frozen = box
+		? model
+		: pinProfiles(model, dirs, join(layout.neoDir, "profiles"));
+	writeFileAtomic(layout.frozenNext, JSON.stringify(frozen), { mode: 0o600 });
 	// G1-4 I-11: stacks are queued one by one, not across each other, and this check was made minutes ago. Written
 	// first, read now: of two deploys in flight at least one sees the other's model here. Anything that was not in
 	// the set judged at Validate stops the deploy; the next one compares with the model written above.
@@ -701,7 +728,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 			sourceKind: row.source.kind,
 			commit,
 			env: values,
-			frozen: model as unknown as StackApplyInput["frozen"],
+			frozen: frozen as unknown as StackApplyInput["frozen"],
 			frozenEnv,
 			override: built.yaml,
 			hooks: { pre: row.hooks.pre, post: row.hooks.post },

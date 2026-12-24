@@ -134,6 +134,7 @@ import {
 	withNotBack,
 } from "./rollback-files.js";
 import { type Seal, serverSeal } from "./seal.js";
+import { composeReads, readStackFile, StackFileRefused } from "./stack-file.js";
 import type { StorageGates } from "./storage-gate.js";
 import {
 	type RevisionRow,
@@ -359,7 +360,11 @@ export class StackService {
 			clock: opts.clock,
 			layoutOf: (row) => this.layoutOf(row),
 			putBackRollback: (row) => this.putBackRollback(row),
-			composeText: (row) => this.composeText(row),
+			// (a git stack's file comes with the checkout, which also puts back what stood in its place)
+			composeText: (row) =>
+				row.source.kind === "git"
+					? this.composeTextOrNull(row)
+					: this.composeText(row),
 			busy: (name) => this.busyByName().get(name),
 			nasMounts: async () =>
 				((await opts.storage?.list().catch(() => [])) ?? []).filter(
@@ -727,6 +732,12 @@ export class StackService {
 	async project(name: string): Promise<ComposeProject> {
 		const row = this.require(name);
 		this.here(row, (box) => BOX_TEXT.later("Running Compose for", box));
+		// without a frozen model Compose reads the folder's compose file
+		const layout = this.layoutOf(row);
+		if (!existsSync(layout.frozen)) {
+			const [unsafe] = composeReads(layout);
+			if (unsafe) throw new NeoError("INVALID", unsafe.message);
+		}
 		return this.projectOf(row);
 	}
 
@@ -1046,7 +1057,7 @@ export class StackService {
 			row.deployedRev === null
 				? null
 				: this.store.revision(row.id, row.deployedRev);
-		const text = await this.composeText(row);
+		const text = await this.composeTextOrNull(row);
 		let commandLine = "";
 		try {
 			commandLine = this.opts.docker.compose.commandLine(project, "up");
@@ -1121,10 +1132,39 @@ export class StackService {
 		row: StackRow,
 	) => Pick<StackDetail, "webhook" | "poll" | "deployKey">;
 
-	/** The compose text as it is now: the draft of an inline stack, the file of a directory or git stack. */
+	/**
+	 * The compose text as it is now: the draft of an inline stack, the file of a directory or git stack. Throws
+	 * `StackFileRefused` for a file neod does not read.
+	 */
 	async composeText(row: StackRow): Promise<string | null> {
 		if (row.source.kind === "inline") return row.composeDraft;
-		return readTextOrNull(this.layoutOf(row).composeFile);
+		const layout = this.layoutOf(row);
+		const dirs = { root: layout.projectDir };
+		try {
+			return readStackFile(layout.composeFile, dirs);
+		} catch (error) {
+			if (!(error instanceof StackFileRefused)) throw error;
+			// the home folder is asked for only when the file leads out of the stack's own
+			const home = await this.linkHome(row);
+			if (!home) throw error;
+			return readStackFile(layout.composeFile, { ...dirs, home });
+		}
+	}
+
+	/** `composeText` for what must work with a file neod does not read: what runs is shown and stopped all the same. */
+	private async composeTextOrNull(row: StackRow): Promise<string | null> {
+		try {
+			return await this.composeText(row);
+		} catch (error) {
+			if (error instanceof StackFileRefused) return null;
+			throw error;
+		}
+	}
+
+	/** The home folder a link of the stack's folder may lead into; none for a git stack or one on another box. */
+	private async linkHome(row: StackRow): Promise<string | null> {
+		if (row.source.kind === "git" || isElsewhere(row)) return null;
+		return (await this.opts.homeBinds?.folder()) ?? null;
 	}
 
 	/** The analysis of the current text, cached until the text or the variables change (a failure gives none). */
@@ -1134,7 +1174,7 @@ export class StackService {
 	}> {
 		const cached = this.analysed.get(row.id);
 		if (cached) return cached;
-		const text = await this.composeText(row);
+		const text = await this.composeTextOrNull(row);
 		if (text === null) return { services: [], variables: [] };
 		try {
 			const check = await this.validate({ name: row.name as StackName, text });
@@ -1551,6 +1591,34 @@ export class StackService {
 							})),
 						};
 			};
+			const linkHome =
+				far || source.kind === "git"
+					? null
+					: (o.homeFolder ?? (await this.opts.homeBinds?.folder()) ?? null);
+			// before Compose: what it cannot read it quotes, and a pipe it waits for
+			const unsafe = composeReads({
+				composeFile: file,
+				composeDir: directory,
+				projectDir: projectRoot ?? directory,
+				home: linkHome,
+				own: source.kind === "inline",
+			});
+			if (unsafe.length > 0)
+				return rewriteWork(
+					{
+						ok: false,
+						issues: [...written, ...unsafe],
+						services: [],
+						variables: [],
+						risks: [],
+					},
+					work,
+					row
+						? this.layoutOf(row).projectDir
+						: input.name
+							? join(this.roots.projects, input.name)
+							: null,
+				);
 			const compose = this.opts.docker.compose;
 			let raw: Awaited<ReturnType<typeof compose.config>>["model"] | undefined;
 			try {
@@ -1593,6 +1661,7 @@ export class StackService {
 					);
 			if (o.homeOut) o.homeOut.report = home;
 			const result = analyzeCompose(interpolated.model, {
+				linkHome,
 				projectDir: projectRoot ?? directory,
 				baseDir: directory,
 				panel,
@@ -1621,6 +1690,7 @@ export class StackService {
 						directory,
 						root: projectRoot ?? directory,
 						home: home?.folder,
+						linkHome,
 						others,
 						panel,
 						seal,
@@ -1677,6 +1747,7 @@ export class StackService {
 			directory: string;
 			root: string;
 			home: string | undefined;
+			linkHome: string | null;
 			others: Footprint[];
 			panel: PanelMount[];
 			seal: Seal;
@@ -1715,7 +1786,7 @@ export class StackService {
 						docker: this.opts.docker,
 						dirs: far
 							? { root: folder, base: folder }
-							: { root: o.root, base: o.directory },
+							: { root: o.root, base: o.directory, linkHome: o.linkHome },
 						policy: { ...policy, ...(o.home ? { home: o.home } : {}) },
 						others: o.others,
 						panel: o.panel,
@@ -2255,7 +2326,7 @@ export class StackService {
 		if (row.approval !== null) return true;
 		if (row.deployedRev === null) return false;
 		const deployed = this.store.revision(row.id, row.deployedRev);
-		const text = await this.composeText(row);
+		const text = await this.composeTextOrNull(row);
 		return (
 			deployed !== null &&
 			text !== null &&

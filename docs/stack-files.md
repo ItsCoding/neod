@@ -59,6 +59,27 @@ At each deploy (step "Snapshot files", after "Pull images") the job drops the re
 longer keeps (the same count and days as the revision history), drops `pre-rollback` refs older than 7 days, and runs
 `git gc` at most once a day (stamp file `neo-gc-at` in the repository).
 
+## What neod reads in a stack's folder
+
+An app may write in its folder, and neod and Compose run with more rights than the app. So a file of a stack's folder
+(`compose.yaml`, `.env`, a file named by `include`, `extends`, `env_file` or `label_file`, the `.env` beside an included file, a
+build's folder and Dockerfile, a seccomp profile in the folder) is used only when:
+
+- it is a plain file, at most 8 MB (a seccomp profile: 1 MB). A pipe or a device is refused, not waited for;
+- a link on the way leads to a place inside the same stack folder (for a git stack: the checkout). For a stack made from a folder
+  or typed in (App Store apps too) it may also lead into your home folder, but not into a dot folder there. neod itself cannot look
+  into `/home` on the server, so such a file still cannot be opened there. What `include`, `extends`, `env_file` and
+  `label_file` name must stay inside the stack folder, as before.
+
+Anything else is refused with a sentence that names the file and says what to do, never what is in it or where a link leads. It
+refuses the new deploy (and the editor's check, the compose tab, the list of `.env` variables) only: what runs keeps running and
+can be stopped, started and removed. For a stack without a frozen model those actions act on its containers directly, and `up` is
+refused.
+
+A seccomp profile file is copied into the stack's state folder (`profiles/`) as it was checked and approved, and the containers
+are made from the copy, also at an `up` after a `down`. When the file in the folder changes, the next deploy asks again. A stack
+deployed before this was so reads the file in the folder until its next deploy.
+
 ## Rollback and restore order
 
 `stacks.rollback` (the mutation) computes the dry run (`stacks.filesRestorePlan`) and audits `stack.rollback` with

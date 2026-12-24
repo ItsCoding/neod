@@ -14,7 +14,9 @@ file of the stack changed meanwhile) waits for you on the stack's page. An app f
 looked at it is not installed until you have looked again.
 
 A seccomp profile read from a file is judged by what it holds. A file that cannot be read, or is larger than 1 MB, is refused; for
-a stack on a second server any profile file is refused for now. It is judged at each deploy, not at a later start.
+a stack on a second server any profile file is refused for now. It is judged at each deploy, and the containers are made from
+neod's copy of what was judged, also at a later `up`: a change to the file takes effect only with a new deploy, which asks again.
+A link may not lead it out of the stack's folder ([stack-files.md](stack-files.md)).
 
 An allowance belongs to one stack. It is asked for again when:
 

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import type { ComposeModel, DockerDriver } from "@neo/host";
 import {
@@ -10,8 +10,10 @@ import {
 	type RiskCode,
 	ServiceName,
 } from "@neo/shared";
+import { readTextOrNull } from "./compose-file.js";
 import type { HomeReport } from "./home-binds.js";
 import { homeClass, plainPath } from "./home-path.js";
+import { isInside } from "./layout.js";
 import {
 	DEFAULT_POLICY,
 	type ExternalInventory,
@@ -29,6 +31,7 @@ import {
 	unresolvedExternal,
 } from "./risk.js";
 import { type Seal, unkeptSeal } from "./seal.js";
+import { readStackFile } from "./stack-file.js";
 
 type Obj = Record<string, unknown>;
 const isObj = (value: unknown): value is Obj =>
@@ -81,6 +84,9 @@ export interface AnalyzeContext {
 	homeDown?: boolean;
 	/** What keys are made with (`serverSeal`). Absent: for a caller that reads only the codes. */
 	seal?: Seal;
+	/** See `ProjectDirs`: where a link of the folder may lead too, and the profiles read for this check. */
+	linkHome?: string | null;
+	profiles?: Map<string, Buffer | null>;
 }
 
 /** " (a link to /home/…)" for a path that is outside /home as written and in it as a real path. */
@@ -395,7 +401,12 @@ export function analyzeCompose(
 	flags: RiskFlag[];
 } {
 	const issues: ComposeIssue[] = [];
-	const dirs = { root: ctx.projectDir, base: ctx.baseDir ?? ctx.projectDir };
+	const dirs = {
+		root: ctx.projectDir,
+		base: ctx.baseDir ?? ctx.projectDir,
+		linkHome: ctx.linkHome ?? null,
+		profiles: ctx.profiles ?? new Map<string, Buffer | null>(),
+	};
 	const seal = ctx.seal ?? unkeptSeal;
 	const services = Object.entries(model.services).map(([name, value]) =>
 		serviceOf(name, isObj(value) ? value : {}, model, ctx, issues),
@@ -413,9 +424,18 @@ export function analyzeCompose(
 				ctx.composeFile.path,
 				ctx.composeFile.base,
 				ctx.projectDir,
+				// What a stack's folder holds was judged before Compose read it (`composeReads`, which says why not); here
+				// what neod does not read says nothing. For a stack on another box these paths are that box's.
 				(path) => {
 					try {
-						return readFileSync(path, "utf8");
+						// (the text of an inline stack that is checked in a private folder of neod's own)
+						return path === ctx.composeFile?.path &&
+							!isInside(ctx.projectDir, path)
+							? readTextOrNull(path)
+							: readStackFile(path, {
+									root: ctx.projectDir,
+									home: ctx.linkHome ?? null,
+								});
 					} catch {
 						return null;
 					}
