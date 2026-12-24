@@ -51,6 +51,8 @@ const TICK_MS = 5000;
 const AT_MOST_MS = 60_000;
 /** So many entries are read, then the server does other things. */
 const SLICE = 500;
+/** So often a file is made anew when its database changed while it was made; then the next pass does. */
+const ATTEMPTS = 3;
 const RETRY_MS = 30_000;
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -220,8 +222,8 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 		return rows;
 	}
 
-	/** The bytes of `<id>.json`. */
-	async function compose(id: string): Promise<Buffer> {
+	/** The bytes of `<id>.json`, or null when the database changed while its entries were read. */
+	async function compose(id: string): Promise<Buffer | null> {
 		const node = deps.tree.get(id);
 		const database = db
 			.select()
@@ -230,6 +232,13 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 			.get();
 		if (!node || !database) throw new Error("The database is not there");
 		const rows = await readEntries(id);
+		// Half before a change and half after is a state the database never had.
+		const rev = db
+			.select({ rev: noteDatabase.rev })
+			.from(noteDatabase)
+			.where(eq(noteDatabase.noteId, id))
+			.get()?.rev;
+		if (rev !== database.rev) return null;
 		const named = new Set<string>();
 		return makeDatabaseFile(
 			{
@@ -430,10 +439,13 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 			const title = deps.tree.get(id)?.title;
 			// deleted for good while this pass ran: the next one removes its files
 			if (title === undefined) continue;
-			let bytes: Buffer;
+			let bytes: Buffer | null = null;
 			let history: Awaited<ReturnType<typeof composeHistory>>;
 			try {
-				bytes = await compose(id);
+				for (let i = 0; i < ATTEMPTS && bytes === null; i++)
+					bytes = await compose(id);
+				// still changing: the next pass sees it as changed
+				if (bytes === null) continue;
 				history = await composeHistory(id);
 			} catch (error) {
 				// this database alone cannot be copied

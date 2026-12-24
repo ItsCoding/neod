@@ -183,6 +183,69 @@ describe("the copy of a database", () => {
 	});
 });
 
+describe("a database that changes while its file is made", () => {
+	test("is not put in place half before and half after; it is made again", async () => {
+		const t = setup();
+		const id = t.create();
+		const ids: string[] = [];
+		for (let i = 0; i < 1200; i++) ids.push(t.add(id, `${i}`));
+		await t.copies.runNow();
+		const before = readFileSync(t.path(id), "latin1");
+		/** Changes the first and the last entry together, at every turn of the event loop. */
+		let changes = 0;
+		let on = true;
+		const change = () => {
+			if (!on) return;
+			changes += 1;
+			t.apply(
+				id,
+				...[ids[0], ids.at(-1)].map((entry) => ({
+					op: "entry.set" as const,
+					entry: entry as string,
+					column: "title",
+					value: `change ${changes}`,
+				})),
+			);
+			setImmediate(change);
+		};
+		change();
+		await t.copies.runNow();
+		on = false;
+		expect(changes).toBeGreaterThan(1);
+		// neod may stop now: what is there is whole, the old one
+		expect(readFileSync(t.path(id), "latin1")).toBe(before);
+		expect(t.copies.lastError()).toBeNull();
+		await t.copies.runNow();
+		expect(t.read(id).entries.at(-1)?.title).toBe(`change ${changes}`);
+	});
+
+	test("is made again at once when it only changed once", async () => {
+		const t = setup();
+		const id = t.create();
+		const ids: string[] = [];
+		for (let i = 0; i < 1200; i++) ids.push(t.add(id, `${i}`));
+		const run = t.copies.runNow();
+		let changed = false;
+		const change = () => {
+			// once the entries are being read
+			if (!t.storage.asked) return void setImmediate(change);
+			t.apply(id, {
+				op: "entry.set",
+				entry: ids[0] as string,
+				column: "title",
+				value: "changed",
+			});
+			changed = true;
+		};
+		setImmediate(change);
+		await run;
+		expect(changed).toBe(true);
+		const file = t.read(id);
+		expect(file.rev).toBe(t.databases.entries({ id, timeZone: "UTC" }).rev);
+		expect(file.entries[0]?.title).toBe("changed");
+	});
+});
+
 describe("a database that goes away", () => {
 	test("in the trash, its copy stays and says so, also with its folder", async () => {
 		const t = setup();
