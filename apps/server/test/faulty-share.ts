@@ -104,7 +104,14 @@ export function faulty<T extends object>(module: T): T {
 				const handle = (await (real.open as Fn)(path, ...rest)) as FileHandle;
 				const methods = handle as unknown as Record<string, Fn>;
 				share.handles.push({ close: handle.close.bind(handle) });
-				for (const name of ["close", "readFile", "stat", "sync", "writeFile"]) {
+				for (const name of [
+					"close",
+					"readFile",
+					"stat",
+					"sync",
+					"write",
+					"writeFile",
+				]) {
 					const method = (methods[name] as Fn).bind(handle);
 					methods[name] = (...args: unknown[]) =>
 						through(`handle.${name}`, path, () => method(...args));
