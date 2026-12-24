@@ -342,8 +342,9 @@ async function hasWaiting($: Api, project: Project): Promise<boolean> {
 }
 
 /**
- * The folders neod is told of: the one that is open, those with a Yes and something left to send (and those with a Yes inside
- * them, whose rows may be among it), and those with a No neod has not confirmed. No other name leaves the computer.
+ * The folders neod is told of: the one that is open (not one only a script was started in), those with a Yes and something
+ * left to send (and those with a Yes inside them, whose rows may be among it), and those with a No neod has not confirmed.
+ * No other name leaves the computer.
  */
 async function named($: Api, rt: Runtime): Promise<Project[]> {
 	const now = await $.clock.now();
@@ -356,7 +357,7 @@ async function named($: Api, rt: Runtime): Promise<Project[]> {
 	const list: Project[] = [];
 	for (const project of all)
 		if (
-			project.localId === rt.open ||
+			(project.localId === rt.open && !project.quiet) ||
 			(project.pending && project.answer === "no") ||
 			(approved(project) && (await hasWaiting($, project)))
 		)

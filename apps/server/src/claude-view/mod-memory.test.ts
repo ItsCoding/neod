@@ -1110,6 +1110,32 @@ describe("when the memory part does nothing at all", () => {
 		expect(pc.asked).toHaveLength(2);
 		expect(neod.bytes()).toContain("FROM-A-SCRIPT");
 	});
+
+	it("names no folder inside an approved one that only a script was started in, until someone is there", async () => {
+		const { pc, neod } = await run(YES_NEW);
+		const sub = `${ROOT}/tools-KIWI`;
+		pc.root = sub;
+		pc.dir = `${DIR}-tools-KIWI`;
+		pc.interactive = false;
+		write(
+			pc,
+			`${pc.dir}/${SECOND}.jsonl`,
+			lines([typed("NO-IN-SUB", { cwd: sub })]),
+		);
+		await claudeCode(pc, neod, OPTIONS, SECOND).start();
+		await pass(pc, 70_000);
+		expect(neod.bytes()).not.toContain("KIWI");
+		expect(neod.bytes()).not.toContain("NO-IN-SUB");
+
+		pc.interactive = true;
+		pc.replies = [];
+		const claude = claudeCode(pc, neod);
+		await claude.start();
+		await claude.turn();
+		await pass(pc, 70_000);
+		expect(pc.asked.length).toBeGreaterThan(2);
+		expect(neod.bytes()).toContain("tools-KIWI");
+	});
 });
 
 describe("how it asks", () => {

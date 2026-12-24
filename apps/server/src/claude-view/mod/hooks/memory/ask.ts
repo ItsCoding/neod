@@ -422,6 +422,7 @@ async function record(
 				revision: 0,
 				pending: false,
 				described: false,
+				...(create ? {} : { quiet: true }),
 				since: rt.started,
 				used: now,
 			};
@@ -433,6 +434,7 @@ async function record(
 			if (other !== mine && (mine || other.answer === "yes"))
 				other.roots = other.roots.filter((r) => !here.has(normalPath(r)));
 		if (!mine) return;
+		if (create) delete mine.quiet;
 		Object.assign(mine, {
 			name: identity.name,
 			label: identity.label,

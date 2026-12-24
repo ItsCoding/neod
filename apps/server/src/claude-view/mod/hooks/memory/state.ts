@@ -260,6 +260,8 @@ export interface Project extends Identity {
 	dirs: string[];
 	answer: MemoryAnswer | null;
 	older: boolean | null;
+	/** Noted where nobody could be asked: neod is not told of the folder until someone is there. */
+	quiet?: boolean;
 	/** neod's counter of changes of the answer, as last heard. */
 	revision: number;
 	/** Answered here, not yet taken by neod. */
