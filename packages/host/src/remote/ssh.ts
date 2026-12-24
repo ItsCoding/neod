@@ -287,9 +287,39 @@ const SSH_LOGIN_REFUSED = /^(?:\S+: )?Permission denied \(([a-z][a-z,-]*)\)/im;
 /** Strips everything but printable ASCII (a server's text is data, not terminal output). */
 const printable = (text: string): string => text.replace(/[^\x20-\x7e]/g, "?");
 
-/** One rsync complaint: `rsync: [sender] opendir "/x" failed: Permission denied (13)` (the part after `rsync: [side] `). */
-const RSYNC_COMPLAINT =
-	/^rsync: (?:\[\w+\] )?([^"]*"([^"]+)".*?([A-Za-z][^:()]* \(\d+\)))$/;
+/**
+ * One rsync complaint: `rsync: [sender] opendir "/x" failed: Permission denied (13)`. `what` is the part after `rsync: [side] `,
+ * `path` its first quoted words, `reason` the words and number at its end, after the path and the last `:`, `(` or `)`. Plain
+ * string work, not a pattern: the server chooses these lines, and a pattern takes quadratic time on a long one.
+ */
+function rsyncComplaint(
+	line: string,
+): { what: string; path: string; reason: string } | undefined {
+	if (!line.startsWith("rsync: ")) return;
+	const what = line.slice("rsync: ".length).replace(/^\[\w+\] /, "");
+	const open = what.indexOf('"');
+	const close = what.indexOf('"', open + 1);
+	if (open < 0 || close <= open + 1) return;
+	const paren = what.lastIndexOf("(");
+	if (what[paren - 1] !== " " || !what.endsWith(")")) return;
+	if (!/^\d+$/.test(what.slice(paren + 1, -1))) return;
+	const words = what.slice(0, paren - 1);
+	const from =
+		1 +
+		Math.max(
+			close,
+			words.lastIndexOf(":"),
+			words.lastIndexOf("("),
+			words.lastIndexOf(")"),
+		);
+	const letter = words.slice(from).search(/[A-Za-z]/);
+	if (letter < 0) return;
+	return {
+		what,
+		path: what.slice(open + 1, close),
+		reason: what.slice(from + letter),
+	};
+}
 
 /** Up to three paths rsync complained about, with their reasons, as `opendir "/x" failed: Permission denied (13)`. */
 function rsyncComplaints(lines: readonly string[]): {
@@ -299,9 +329,9 @@ function rsyncComplaints(lines: readonly string[]): {
 	const seen = new Set<string>();
 	const found: { text: string; reason: string }[] = [];
 	for (const raw of lines) {
-		const match = RSYNC_COMPLAINT.exec(printable(raw).trim());
-		const [, what, path, reason] = match ?? [];
-		if (!what || !path || !reason || seen.has(path)) continue;
+		const complaint = rsyncComplaint(printable(raw).trim());
+		if (!complaint || seen.has(complaint.path)) continue;
+		const { what, path, reason } = complaint;
 		seen.add(path);
 		found.push({ text: what.replace(path, path.slice(0, 200)), reason });
 		if (found.length === 3) break;

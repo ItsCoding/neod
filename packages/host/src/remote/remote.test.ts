@@ -816,6 +816,74 @@ describe("what a failed rsync says", () => {
 		expect(said).not.toContain("sudo");
 	});
 
+	const failed23 = "Some files could not be read on the server";
+	const sshHint = "neod reads as the SSH user; allow sudo for rsync";
+
+	// the last column: whether the reason at the end of the line asks for the hint about rights
+	test.each([
+		[
+			'send_files failed to open "/srv/my "old" notes.txt": Permission denied (13)',
+			true,
+		],
+		['opendir "/srv/a: b (copy) [2]" failed: Permission denied (13)', true],
+		[
+			'link_stat "/srv/Permission denied (13)" failed: No such file or directory (2)',
+			false,
+		],
+		['change_dir "/srv/x" (in data) failed: Input/output error (5)', false],
+	])("a complaint is read from %j", (what, rights) => {
+		for (const side of ["[sender] ", ""])
+			expect(
+				describeRsyncFailure(23, [`rsync: ${side}${what}`], { elevate: false }),
+			).toBe(
+				[failed23, ...(rights ? [sshHint] : []), `rsync said: ${what}`].join(
+					". ",
+				),
+			);
+	});
+
+	test("a path that is not ASCII is shown printable", () => {
+		expect(
+			describeRsyncFailure(
+				23,
+				[
+					'rsync: [sender] opendir "/srv/Bücher" failed: Permission denied (13)',
+				],
+				{ elevate: false },
+			),
+		).toContain(
+			'rsync said: opendir "/srv/B?cher" failed: Permission denied (13)',
+		);
+	});
+
+	// no complaint: the line is repeated as the server said it, with its `rsync: ` in front
+	test.each([
+		'rsync: [sender] opendir "/srv/x" failed',
+		'rsync: [sender] opendir "/srv/x" failed: Permission denied (13) again',
+		'rsync: [sender] opendir "/srv/x" failed: Permission denied(13)',
+		'rsync: [sender] opendir "/srv/x" failed: (13)',
+		'rsync: [sender] opendir "" failed: Permission denied (13)',
+		'rsync: [sender] opendir "/srv/x (13)',
+		"rsync: [sender] opendir /srv/x failed: Permission denied (13)",
+	])("no reason or no path, no complaint: %j", (line) => {
+		expect(describeRsyncFailure(23, [line], { elevate: false })).toBe(
+			`${failed23}. rsync said: ${line}`,
+		);
+	});
+
+	// long enough that a pattern which tries every start against the rest of the line does not end within the test's limit
+	test("a long line made to hold up a pattern is read to its end", () => {
+		const long = "a ".repeat(100_000);
+		const what = `opendir "/x" ${long}failed: Permission denied (13)`;
+		expect(
+			describeRsyncFailure(23, [`rsync: [sender] ${what}`], { elevate: false }),
+		).toBe(`${failed23}. ${sshHint}. rsync said: ${what}`);
+		const open = `rsync: [sender] opendir "/x" ${long}end`;
+		expect(describeRsyncFailure(23, [open], { elevate: false })).toBe(
+			`${failed23}. rsync said: ${open.slice(0, 200)}`,
+		);
+	});
+
 	test("at most three paths, each cut to 200 characters, printable only", () => {
 		const lines = [1, 2, 3, 4].map(
 			(n) =>
