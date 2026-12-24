@@ -89,7 +89,10 @@ export function createDbChanges(deps: {
 						last.device === device &&
 						now >= what.since &&
 						now - what.since < ONE_LINE_MS &&
-						sameJson(what.after, before)
+						sameJson(what.after, before) &&
+						// Clearing, or going back, is a line of its own: else what was typed would be in no line.
+						after !== null &&
+						!sameJson(what.before, after)
 					) {
 						merge.run(now, JSON.stringify({ ...what, after }), last.seq);
 						continue;

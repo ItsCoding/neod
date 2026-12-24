@@ -60,6 +60,22 @@ describe("the changes of an entry", () => {
 		expect(await t.lines()).toHaveLength(3);
 	});
 
+	test("clearing a field, or going back to what was there, keeps what was typed in the list", async () => {
+		const t = await one();
+		await t.set("important");
+		await t.set(null);
+		expect(await t.lines()).toEqual([
+			[t.note, null, "important"],
+			[t.note, "important", null],
+		]);
+		await t.set("x", "title");
+		await t.set("One", "title");
+		expect((await t.lines()).slice(2)).toEqual([
+			["title", "One", "x"],
+			["title", "x", "One"],
+		]);
+	});
+
 	test("an undo is a line of its own, and moving an entry or setting what is there writes none", async () => {
 		const t = await one();
 		const done = await t.set("a");
