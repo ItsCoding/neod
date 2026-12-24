@@ -28,7 +28,11 @@ HERE="$NEO_TEST_INSTALL"
 NEO_SYSTEMD_DIR=/etc/systemd/system
 log() { echo "log: $*"; }
 warn() { echo "warn: $*"; }
-systemctl() { echo "systemctl $*" >>"$LOG"; }
+systemctl() {
+	if [ "$1" = is-enabled ]; then grep -qx "\${!#}" "$LOG.enabled" 2>/dev/null; return; fi
+	if [ "$1" = enable ]; then printf '%s\\n' "\${@:2}" >>"$LOG.enabled"; fi
+	echo "systemctl $*" >>"$LOG"
+}
 apt-get() { echo "apt-get $*" >>"$LOG"; return "\${APT_RC:-0}"; }
 dpkg-query() { if [ "\${HAVE_DROPBEAR:-0}" = 1 ]; then printf 'install ok installed'; else return 1; fi; }
 install() {
@@ -216,6 +220,20 @@ describe("stage 80 on a host that is not encrypted", () => {
 		expect(h.status, h.stderr).toBe(0);
 		expect(h.stdout + h.stderr).toBe("");
 		expect(spawnSync("ls", ["-A", dest], { encoding: "utf8" }).stdout).toBe("");
+	});
+
+	// review m3: enabled only when the unit file was new, a run that stopped between the copy and the enable never enabled it
+	test("a unit that was copied and not enabled is enabled by the next run", () => {
+		setup(false);
+		stage();
+		rmSync(join(dir, "log"));
+		rmSync(join(dir, "log.enabled"));
+		const r = stage();
+		expect(r.status, r.stderr).toBe(0);
+		expect(r.calls).toEqual([
+			"systemctl enable neo-preboot-inplace-finish.service",
+			"systemctl enable neo-preboot-reencrypt.service",
+		]);
 	});
 
 	test("is safe to run again: nothing is installed twice and no daemon-reload is needed", () => {
