@@ -3,12 +3,16 @@ import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { listenTargetOf } from "./listen.js";
+import { listenTargetOf } from "../../listen-fd.js";
 import { startPublic } from "./test-support.js";
+
+const PORT = "NEO_DROP_PUBLIC_PORT";
 
 describe("where the public service listens", () => {
 	test("the socket systemd passes, when it is for this process and is exactly one", () => {
-		expect(listenTargetOf({ LISTEN_FDS: "1", LISTEN_PID: "42" }, 42)).toEqual({
+		expect(
+			listenTargetOf({ LISTEN_FDS: "1", LISTEN_PID: "42" }, 42, PORT),
+		).toEqual({
 			kind: "fd",
 			fd: 3,
 		});
@@ -21,7 +25,7 @@ describe("where the public service listens", () => {
 			{ LISTEN_FDS: "2", LISTEN_PID: "42" },
 			{ LISTEN_FDS: "0", LISTEN_PID: "42" },
 		]) {
-			expect(() => listenTargetOf(env, 42)).toThrow(/LISTEN_FDS/);
+			expect(() => listenTargetOf(env, 42, PORT)).toThrow(/LISTEN_FDS/);
 		}
 	});
 
@@ -32,14 +36,18 @@ describe("where the public service listens", () => {
 				42,
 			).kind,
 		).toBe("fd");
-		expect(listenTargetOf({ NEO_DROP_PUBLIC_PORT: 8460 }, 42)).toEqual({
+		expect(listenTargetOf({ NEO_DROP_PUBLIC_PORT: 8460 }, 42, PORT)).toEqual({
 			kind: "tcp",
 			port: 8460,
 		});
 	});
 
 	test("with neither the service does not start", () => {
-		expect(() => listenTargetOf({}, 42)).toThrow(/nothing to listen on/);
+		expect(() => listenTargetOf({}, 42, PORT)).toThrow(/nothing to listen on/);
+		// the name of the test port is the caller's: another service's does not count
+		expect(() =>
+			listenTargetOf({ NEO_DROP_PUBLIC_PORT: 8460 }, 42, "NEO_OTHER_PORT"),
+		).toThrow(/no NEO_OTHER_PORT/);
 	});
 });
 

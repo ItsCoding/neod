@@ -198,7 +198,7 @@ REQUIRED=(
   install/units/neo-update-recover.service
   install/units/neo-cloudflared.service
   app/dist/drop/public/main.js
-  app/dist/drop/public/listen.js
+  app/dist/listen-fd.js
   app/dist/drop/public/server.js
   app/dist/drop/public/assets.js
   app/dist/drop/public/assets-direct.js
@@ -256,10 +256,10 @@ if grep -q 'neo-drop-public' "$NEO/install/polkit/51-neo-gateway.rules"; then
   echo "51-neo-gateway.rules must not let neod control neo-drop-public.service" >&2; exit 1
 fi
 drop_public_dir="$NEO/app/dist/drop/public"
-# The files main.js can load: everything under public/ (any depth) and the two modules it may import from outside the folder.
+# The files main.js can load: everything under public/ (any depth) and the three modules it may import from outside the folder.
 # The compiled test helper and tests are in the build but never loaded by main.js.
 drop_public_files="$(find "$drop_public_dir" -type f -name '*.js' ! -name 'test-support.js' ! -name '*.test.js')"
-for drop_public_js in $drop_public_files "$NEO/app/dist/drop/internal-protocol.js" "$NEO/app/dist/auth/ratelimit.js"; do
+for drop_public_js in $drop_public_files "$NEO/app/dist/drop/internal-protocol.js" "$NEO/app/dist/auth/ratelimit.js" "$NEO/app/dist/listen-fd.js"; do
   [ -f "$drop_public_js" ] || { echo "${drop_public_js#"$NEO"/} is missing" >&2; exit 1; }
   if grep -Eq "from ['\"](node:)?(fs|fs/promises|child_process)['\"]|better-sqlite3|drizzle-orm|/db/|/storage\\.js|@neo/host" "$drop_public_js"; then
     echo "${drop_public_js#"$NEO"/} imports the database, the file system or a Drop service" >&2; exit 1
@@ -267,7 +267,7 @@ for drop_public_js in $drop_public_files "$NEO/app/dist/drop/internal-protocol.j
 done
 # A new import out of the public folder would pull code in that the check above does not look at.
 # shellcheck disable=SC2086  # the list is words by design
-drop_public_foreign="$(grep -hoE "from ['\"]\\.\\.[^'\"]*['\"]" $drop_public_files | sort -u | grep -vxE "from ['\"](\\.\\./internal-protocol\\.js|\\.\\./\\.\\./auth/ratelimit\\.js)['\"]" || true)"
+drop_public_foreign="$(grep -hoE "from ['\"]\\.\\.[^'\"]*['\"]" $drop_public_files | sort -u | grep -vxE "from ['\"](\\.\\./internal-protocol\\.js|\\.\\./\\.\\./auth/ratelimit\\.js|\\.\\./\\.\\./listen-fd\\.js)['\"]" || true)"
 if [ -n "$drop_public_foreign" ]; then
   echo "the Drop public service imports code from outside its folder that is not checked: $drop_public_foreign" >&2; exit 1
 fi
