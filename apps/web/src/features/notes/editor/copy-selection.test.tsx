@@ -85,10 +85,15 @@ describe("copying a selection with pictures", () => {
 		await select(editor, 0, 2);
 		// fetched ahead, while it is selected
 		await waitFor(() => expect(fetch).toHaveBeenCalledWith(URL_));
-		await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
-		const data = copyEvent(box());
-		expect(data.get("text/plain")).toBe("Before\n[Image: boat.png]\nAfter");
+		// jsdom cannot draw a picture: a copy before the bytes are there has none. Not `waitFor`: a copy changes the DOM
+		// (Slate adds an element for the clipboard), and `waitFor` would then copy again without end.
+		let data = copyEvent(box());
+		for (let i = 0; i < 100 && !data.get("text/html")?.includes("<img"); i++) {
+			await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+			data = copyEvent(box());
+		}
 		expect(data.get("text/html")).toContain('src="data:image/png;base64,');
+		expect(data.get("text/plain")).toBe("Before\n[Image: boat.png]\nAfter");
 		expect(data.get("text/html")).toContain('data-neo-image-line="1"');
 		expect(data.get("application/x-slate-fragment")).toBeTruthy();
 	});
@@ -135,7 +140,7 @@ describe("copying a selection with pictures", () => {
 			expect(found).toBeTruthy();
 			return found as Element;
 		});
-		await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+		await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
 		const data = copyEvent(input);
 		expect(data.get("text/plain")).toBe("Before\n[Image: boat.png]\nAfter\n");
 		expect(data.get("text/html")).toContain('data-neo-image-line="1"');
@@ -144,7 +149,7 @@ describe("copying a selection with pictures", () => {
 	it("a cut takes the pictures along too", async () => {
 		const { editor } = await mount();
 		await select(editor, 0, 2);
-		await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+		await act(() => new Promise((resolve) => setTimeout(resolve, 200)));
 		const data = copyEvent(box(), "cut");
 		expect(data.get("text/plain")).toBe("Before\n[Image: boat.png]\nAfter");
 		expect(editor.api.string([])).toBe("");

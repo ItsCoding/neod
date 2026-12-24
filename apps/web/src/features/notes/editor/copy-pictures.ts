@@ -21,7 +21,7 @@ export type CopyNode = {
 };
 
 /** A picture's bytes as they go on the clipboard. */
-export type PictureBytes = { src: string; bytes: number; name?: string };
+export type PictureBytes = { src?: string; bytes: number; name?: string };
 
 const isPicture = (node: CopyNode): boolean =>
 	node.type === "img" && isOwnFileUrl(node.url ?? "");
@@ -113,6 +113,7 @@ export function buildCopy(
 		lines.push(label(name));
 		if (!found) notLoaded++;
 		else if (
+			!found.src ||
 			taken >= NOTE_COPY.MAX_IMAGES ||
 			size + found.bytes > NOTE_COPY.MAX_BYTES
 		)

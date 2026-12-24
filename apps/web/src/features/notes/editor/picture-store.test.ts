@@ -1,0 +1,129 @@
+import { NOTE_COPY } from "@neo/shared";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createPictureStore, drawPicture } from "./picture-store";
+
+/** A served picture: `bytes` long, with its Content-Length, and a spy for reading its body. */
+function served(bytes: number) {
+	const blob = vi.fn(
+		async () => new Blob([new Uint8Array(bytes)], { type: "image/png" }),
+	);
+	const cancel = vi.fn(async () => {});
+	return {
+		ok: true,
+		headers: new Headers({ "content-length": String(bytes) }),
+		body: { cancel },
+		blob,
+	};
+}
+
+const settled = () => new Promise((resolve) => setTimeout(resolve, 100));
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("the pictures fetched ahead of a copy", () => {
+	it("keeps the bytes of a selected picture, and drops them when it is not selected", async () => {
+		const fetch = vi.fn(async () => served(3));
+		vi.stubGlobal("fetch", fetch);
+		const store = createPictureStore();
+		store.want(["/a"]);
+		await settled();
+		expect(store.get("/a")?.src).toMatch(/^data:image\/png;base64,/);
+		store.want([]);
+		expect(store.get("/a")).toBeUndefined();
+	});
+
+	it("does not read a picture whose Content-Length is over the limit, nor ask for it again", async () => {
+		const big = served(3);
+		big.headers.set("content-length", String(NOTE_COPY.MAX_BYTES + 1));
+		const fetch = vi.fn(async () => big);
+		vi.stubGlobal("fetch", fetch);
+		const store = createPictureStore();
+		store.want(["/big"]);
+		await settled();
+		expect(big.blob).not.toHaveBeenCalled();
+		expect(big.body.cancel).toHaveBeenCalled();
+		expect(store.get("/big")).toEqual({ bytes: NOTE_COPY.MAX_BYTES + 1 });
+		store.want([]);
+		store.want(["/big"]);
+		await settled();
+		expect(fetch).toHaveBeenCalledTimes(1);
+		// a copy still knows that it is too large
+		expect(store.get("/big")).toEqual({ bytes: NOTE_COPY.MAX_BYTES + 1 });
+	});
+
+	it("keeps no bytes beyond the limit of one copy, in the order of the selection", async () => {
+		const size = 11 * 1024 * 1024;
+		const second = served(size);
+		const answers: Record<string, ReturnType<typeof served>> = {
+			"/1": served(size),
+			"/2": second,
+			"/3": served(5),
+		};
+		const fetch = vi.fn(async (url: string) => answers[url]);
+		vi.stubGlobal("fetch", fetch);
+		const store = createPictureStore();
+		store.want(["/1", "/2", "/3"]);
+		await settled();
+		expect(store.get("/1")?.src).toBeTruthy();
+		expect(store.get("/2")).toEqual({ bytes: size });
+		expect(second.blob).not.toHaveBeenCalled();
+		expect(store.get("/3")?.src).toBeTruthy();
+
+		// alone it fits, and is fetched then
+		store.want(["/2"]);
+		await settled();
+		expect(store.get("/2")?.src).toBeTruthy();
+	});
+
+	it("forgets a picture that could not be fetched, so that it is tried again", async () => {
+		const fetch = vi.fn(async () => Promise.reject(new TypeError("offline")));
+		vi.stubGlobal("fetch", fetch);
+		const store = createPictureStore();
+		store.want(["/a"]);
+		await settled();
+		expect(store.get("/a")).toBeUndefined();
+		store.want(["/a"]);
+		await settled();
+		expect(fetch).toHaveBeenCalledTimes(2);
+	});
+});
+
+describe("a picture drawn at copy time", () => {
+	const drawn = (width: number, height: number) => {
+		const calls: string[] = [];
+		const context = {
+			fillStyle: "",
+			fillRect: () => calls.push(`fill ${context.fillStyle}`),
+			drawImage: () => calls.push("draw"),
+		};
+		vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(
+			context as unknown as CanvasRenderingContext2D,
+		);
+		vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockImplementation(
+			(type) => `data:${type};base64,AAAA`,
+		);
+		const img = { complete: true, naturalWidth: width, naturalHeight: height };
+		return { made: drawPicture(img as HTMLImageElement), calls };
+	};
+
+	afterEach(() => vi.restoreAllMocks());
+
+	it("stays a PNG with its transparency up to 2 megapixels", () => {
+		const { made, calls } = drawn(1000, 1000);
+		expect(made?.src).toMatch(/^data:image\/png/);
+		expect(calls).toEqual(["draw"]);
+	});
+
+	it("becomes a JPEG above, on white so that what is transparent is not black", () => {
+		const { made, calls } = drawn(2000, 1001);
+		expect(made?.src).toMatch(/^data:image\/jpeg/);
+		expect(calls).toEqual(["fill #fff", "draw"]);
+	});
+
+	it("is nothing while the picture has not loaded", () => {
+		expect(drawPicture(null)).toBeNull();
+		expect(
+			drawPicture({ complete: false, naturalWidth: 0 } as HTMLImageElement),
+		).toBeNull();
+	});
+});

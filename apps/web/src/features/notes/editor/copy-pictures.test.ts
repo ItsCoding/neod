@@ -267,6 +267,14 @@ describe("buildCopy", () => {
 		expect(big.text.split("\n")).toHaveLength(3);
 	});
 
+	it("a picture whose bytes were not kept does not fit, and counts as too many", () => {
+		const made = buildCopy([img(1), img(2)], "E", (node) =>
+			node.url === url(1) ? { bytes: 5 } : bytes(),
+		);
+		expect(parse(made.html).querySelectorAll("img")).toHaveLength(1);
+		expect(made.tooMany).toBe(1);
+	});
+
 	it("a picture that is not loaded is left out and counted", () => {
 		const made = buildCopy([p("a"), img(1)], "E", () => null);
 		expect(parse(made.html).querySelector("img")).toBeNull();

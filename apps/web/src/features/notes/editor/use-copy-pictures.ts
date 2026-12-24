@@ -6,65 +6,11 @@ import { BlockSelectionPlugin } from "@platejs/selection/react";
 import { KEYS } from "platejs";
 import { useEditorSelector, usePluginOption } from "platejs/react";
 import type * as React from "react";
-import { useEffect, useRef } from "react";
+import { useEffect, useState } from "react";
 import { useNoteEditorEnv } from "./context";
-import {
-	buildCopy,
-	type CopyNode,
-	hasOwnPicture,
-	type PictureBytes,
-} from "./copy-pictures";
+import { buildCopy, type CopyNode, hasOwnPicture } from "./copy-pictures";
 import { isOwnFileUrl } from "./embed";
-
-/** Above this many pixels a picture drawn at copy time becomes a JPEG, so that it stays small. */
-const PNG_PIXELS = 2_000_000;
-
-type Fetched = { bytes: number; src?: string; name?: string };
-
-const dataUrl = (blob: Blob) =>
-	new Promise<string>((resolve, reject) => {
-		const reader = new FileReader();
-		reader.onload = () => resolve(reader.result as string);
-		reader.onerror = () => reject(reader.error);
-		reader.readAsDataURL(blob);
-	});
-
-/** The name the server sends with a picture. */
-function sentName(headers: Headers): string | undefined {
-	const found = /filename\*=UTF-8''([^;]+)/.exec(
-		headers.get("content-disposition") ?? "",
-	);
-	try {
-		return found?.[1] ? decodeURIComponent(found[1]) : undefined;
-	} catch {
-		return undefined;
-	}
-}
-
-async function fetchPicture(url: string): Promise<Fetched | undefined> {
-	const response = await fetch(url);
-	if (!response.ok) return undefined;
-	const blob = await response.blob();
-	const name = sentName(response.headers);
-	// too large for any copy: its size is kept, so that it is not drawn smaller and taken after all
-	if (blob.size > NOTE_COPY.MAX_BYTES) return { bytes: blob.size, name };
-	return { bytes: blob.size, name, src: await dataUrl(blob) };
-}
-
-/** The picture as the page shows it, drawn now: for a copy that comes before the bytes. */
-function drawn(img: HTMLImageElement | null): PictureBytes | null {
-	if (!img?.complete || img.naturalWidth === 0) return null;
-	const canvas = document.createElement("canvas");
-	canvas.width = img.naturalWidth;
-	canvas.height = img.naturalHeight;
-	const context = canvas.getContext("2d");
-	if (!context) return null;
-	context.drawImage(img, 0, 0);
-	const type =
-		canvas.width * canvas.height > PNG_PIXELS ? "image/jpeg" : "image/png";
-	const src = canvas.toDataURL(type, 0.9);
-	return { src, bytes: Math.floor(((src.length - src.indexOf(",")) * 3) / 4) };
-}
+import { createPictureStore, drawPicture } from "./picture-store";
 
 function leftOutMessage(tooMany: number, notLoaded: number): string {
 	const count = tooMany + notLoaded;
@@ -80,7 +26,7 @@ function leftOutMessage(tooMany: number, notLoaded: number): string {
 /** The handlers for the element around the editor; they run after Slate's own. */
 export function useCopyPictures() {
 	const { notify } = useNoteEditorEnv();
-	const cache = useRef(new Map<string, Fetched | "pending">());
+	const [store] = useState(createPictureStore);
 	const selectedIds = usePluginOption(BlockSelectionPlugin, "selectedIds");
 
 	// The own pictures in the text selection or in the selected blocks, as one string so that it compares.
@@ -118,21 +64,8 @@ export function useCopyPictures() {
 	);
 
 	useEffect(() => {
-		const urls = new Set(wanted ? wanted.split("\n") : []);
-		for (const url of cache.current.keys())
-			if (!urls.has(url)) cache.current.delete(url);
-		for (const url of urls) {
-			if (cache.current.has(url)) continue;
-			cache.current.set(url, "pending");
-			const settle = (found: Fetched | undefined) => {
-				// no longer selected: not kept
-				if (cache.current.get(url) !== "pending") return;
-				if (found) cache.current.set(url, found);
-				else cache.current.delete(url);
-			};
-			fetchPicture(url).then(settle, () => settle(undefined));
-		}
-	}, [wanted]);
+		store.want(wanted ? wanted.split("\n") : []);
+	}, [wanted, store]);
 
 	const onCopy = (event: React.ClipboardEvent<HTMLElement>) => {
 		const data = event.clipboardData;
@@ -147,12 +80,9 @@ export function useCopyPictures() {
 		if (!hasOwnPicture(fragment)) return;
 		const box = event.currentTarget;
 		const made = buildCopy(fragment, encoded, ({ url }) => {
-			const kept = cache.current.get(url);
-			if (kept && kept !== "pending") {
-				// without bytes it is one that is too large
-				return { src: kept.src ?? "", bytes: kept.bytes, name: kept.name };
-			}
-			return drawn(box.querySelector(`img[src="${url}"]`));
+			const kept = store.get(url);
+			if (kept) return kept;
+			return drawPicture(box.querySelector(`img[src="${url}"]`));
 		});
 		data.setData("text/html", made.html);
 		data.setData("text/plain", made.text);
