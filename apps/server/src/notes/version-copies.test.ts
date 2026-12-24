@@ -124,6 +124,24 @@ function setup() {
 }
 
 describe("a copy of each version", () => {
+	test("says nothing is wrong while there is no version and neod's own folder is not there", async () => {
+		const t = setup();
+		rmSync(t.root, { recursive: true });
+		await t.copies.runNow();
+		expect(t.copies.lastError()).toBeNull();
+		expect(existsSync(t.root)).toBe(false);
+	});
+
+	test("is written when neod's own folder is not there yet (no page was backed up so far)", async () => {
+		const t = setup();
+		const note = t.page();
+		t.keep(note, "one");
+		rmSync(t.root, { recursive: true });
+		await t.copies.runNow();
+		expect(t.copies.lastError()).toBeNull();
+		expect(t.files(note)).toHaveLength(1);
+	});
+
 	test("reads back to exactly the content, with what the version is", async () => {
 		const t = setup();
 		const home = t.store.create({

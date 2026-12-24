@@ -256,8 +256,14 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 		const root = resolved.root as string;
 		const key = `${resolved.kind}:${resolved.share ?? ""}:${root}`;
 		calls.on(key, "the notes storage");
-		if (!(await answers(root))) throw new Error("The storage is not answering");
 		const wanted = rows();
+		// neod's own folder may not be there before the first page was backed up: a folder that is missing does not answer.
+		// (A share's folder is never made here: one that is gone is an error.)
+		if (resolved.kind === "local") {
+			if (wanted.length > 0) await ensureDirs(resolved);
+			else if ((await present(root)) === null) return null;
+		}
+		if (!(await answers(root))) throw new Error("The storage is not answering");
 		const folder = joinInside(root, FOLDER);
 		const listPath = joinInside(folder, LIST);
 		const there = await present(folder);
