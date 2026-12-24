@@ -433,6 +433,25 @@ describe("search in the app", () => {
 		expect(texts(await search({ q: "nginx" }))).toEqual([]);
 	});
 
+	it("rebuilds the index for the owner, and writes it into the audit", async () => {
+		const laptop = await app.computer("laptop");
+		const demo = laptop.folder("demo");
+		await demo.answer("yes");
+		await demo.send("ext-1", [row("u1", "nginx", { at: 1 })]);
+		await indexed();
+		await app.run("memory.storage.rebuild");
+		await expect
+			.poll(async () => {
+				const s = await app.get<MemoryStorage>("memory.storage.get");
+				return s.rebuildPercent;
+			})
+			.toBeNull();
+		expect(texts(await search({ q: "nginx" }))).toEqual(["nginx"]);
+		expect(app.h.db.select().from(audit).all().map((a) => a.action)).toContain(
+			"memory.index.rebuild",
+		);
+	});
+
 	it("gives Search is not ready yet when the index cannot be reached, and keeps the question out of everything", async () => {
 		await app.h.close();
 		app = await startMemoryApp(join(dir, "other"), {
