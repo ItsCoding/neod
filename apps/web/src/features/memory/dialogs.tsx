@@ -1,0 +1,255 @@
+import { type ReactNode, useState } from "react";
+import { Icon } from "@/components/icons";
+import { Banner } from "@/components/ui/banner";
+import { Button } from "@/components/ui/button";
+import { Dialog } from "@/components/ui/dialog";
+import { Field, Input } from "@/components/ui/fields";
+import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
+import { errorText, isConfirmCancelled } from "@/lib/errors";
+import { memorySize, plural } from "./model";
+
+/** Said before every deletion: what is still there afterwards, and for how long. */
+export const BACKUP_NOTE =
+	"They are gone from the search at once. Older encrypted backups still contain them until those backups expire. Restoring a backup does not bring them back.";
+
+/**
+ * One final action: it may ask for the password, shows a failure where it was asked, and closes when it is done.
+ */
+function useFinal(run: () => Promise<unknown>, onDone: () => void) {
+	const retryAfterConfirm = useRetryAfterConfirm();
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string>();
+	const go = async () => {
+		setBusy(true);
+		setError(undefined);
+		try {
+			await retryAfterConfirm(run);
+			onDone();
+		} catch (cause) {
+			if (!isConfirmCancelled(cause)) setError(errorText(cause));
+			setBusy(false);
+		}
+	};
+	return { busy, error, go };
+}
+
+const Failure = ({ error }: { error: string | undefined }) =>
+	error ? (
+		<Banner kind="error" title="Not done">
+			{error}
+		</Banner>
+	) : null;
+
+/** "Delete conversations": what goes, and what stays. With `typed` the word `delete` has to be written first. */
+export function DeleteDialog({
+	title,
+	sessions,
+	bytes,
+	note,
+	typed,
+	run,
+	onClose,
+	onDone = onClose,
+}: {
+	title: string;
+	sessions: number;
+	bytes: number;
+	note?: string;
+	typed?: boolean;
+	run: () => Promise<unknown>;
+	onClose: () => void;
+	onDone?: () => void;
+}) {
+	const [word, setWord] = useState("");
+	const { busy, error, go } = useFinal(run, onDone);
+	return (
+		<Dialog
+			open
+			onOpenChange={(open) => !open && !busy && onClose()}
+			title={title}
+			icon="trash"
+			tone="bad"
+			size="sm"
+			footer={
+				<>
+					<Button onClick={onClose} disabled={busy}>
+						Cancel
+					</Button>
+					<Button
+						variant="danger"
+						solid
+						loading={busy}
+						disabled={typed && word.trim().toLowerCase() !== "delete"}
+						onClick={() => void go()}
+					>
+						Delete {plural(sessions, "session")}
+					</Button>
+				</>
+			}
+		>
+			<p className="mm-p">This deletes</p>
+			<ul className="mm-goes">
+				<li>
+					<Icon name="message-square" size="sm" />
+					<span>
+						Conversations: {plural(sessions, "session")}, {memorySize(bytes)}
+					</span>
+				</li>
+				<li>
+					<Icon name="search" size="sm" />
+					<span>Their part of the search index</span>
+				</li>
+			</ul>
+			{note ? <p className="mm-p">{note}</p> : null}
+			<p className="mm-p">{BACKUP_NOTE}</p>
+			{typed ? (
+				<Field label="Type delete to confirm" htmlFor="mm-confirm-delete">
+					<Input
+						id="mm-confirm-delete"
+						className="mono"
+						autoComplete="off"
+						value={word}
+						onChange={(event) => setWord(event.target.value)}
+					/>
+				</Field>
+			) : null}
+			<Failure error={error} />
+		</Dialog>
+	);
+}
+
+export function ForgetDialog({
+	name,
+	run,
+	onClose,
+	onDone,
+}: {
+	name: string;
+	run: () => Promise<unknown>;
+	onClose: () => void;
+	onDone: () => void;
+}) {
+	const { busy, error, go } = useFinal(run, onDone);
+	return (
+		<Dialog
+			open
+			onOpenChange={(open) => !open && !busy && onClose()}
+			title={`Forget ${name}?`}
+			icon="trash"
+			tone="bad"
+			size="sm"
+			footer={
+				<>
+					<Button onClick={onClose} disabled={busy}>
+						Cancel
+					</Button>
+					<Button
+						variant="danger"
+						solid
+						loading={busy}
+						onClick={() => void go()}
+					>
+						Forget project
+					</Button>
+				</>
+			}
+		>
+			<p className="mm-p">
+				Everything about this project goes: its conversations, its name, its
+				folder and every answer. The computers ask again the next time it is
+				opened. A “No on all computers” is gone too.
+			</p>
+			<p className="mm-p">
+				Older encrypted backups still contain it until those backups expire.
+			</p>
+			<Failure error={error} />
+		</Dialog>
+	);
+}
+
+/** After a Yes turned into something else and something of that computer is stored. Closing it keeps everything. */
+export function KeepDialog({
+	name,
+	computers,
+	holds,
+	onDelete,
+	onKeep,
+	onClose,
+}: {
+	name: string;
+	computers: string[];
+	/** "3 sessions (2.1 MB) from laptop". */
+	holds: string;
+	onDelete: () => void;
+	onKeep: () => void;
+	onClose: () => void;
+}) {
+	return (
+		<Dialog
+			open
+			onOpenChange={(open) => !open && onClose()}
+			title="Keep or delete what is stored?"
+			subtitle={`${computers.join(" and ")} ${computers.length === 1 ? "has" : "have"} stopped sending ${name}.`}
+			icon="database"
+			size="sm"
+			footer={
+				<>
+					<Button variant="danger" onClick={onDelete}>
+						Delete…
+					</Button>
+					<Button variant="primary" data-autofocus onClick={onKeep}>
+						Keep
+					</Button>
+				</>
+			}
+		>
+			<p className="mm-p">
+				neod holds {holds}. Kept conversations can still be searched. Nothing
+				new arrives from {computers.join(" or ")} either way.
+			</p>
+			<p className="mm-p dim t12">
+				If you close this, everything is kept until you answer.
+			</p>
+		</Dialog>
+	);
+}
+
+/** A question with one primary button, for what can be undone. */
+export function AskDialog({
+	title,
+	subtitle,
+	icon,
+	confirm,
+	onConfirm,
+	onClose,
+	children,
+}: {
+	title: string;
+	subtitle?: string;
+	icon: "server" | "hard-drive";
+	confirm: string;
+	onConfirm: () => void;
+	onClose: () => void;
+	children: ReactNode;
+}) {
+	return (
+		<Dialog
+			open
+			onOpenChange={(open) => !open && onClose()}
+			title={title}
+			subtitle={subtitle}
+			icon={icon}
+			size="sm"
+			footer={
+				<>
+					<Button onClick={onClose}>Cancel</Button>
+					<Button variant="primary" onClick={onConfirm}>
+						{confirm}
+					</Button>
+				</>
+			}
+		>
+			{children}
+		</Dialog>
+	);
+}

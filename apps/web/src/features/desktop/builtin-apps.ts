@@ -131,6 +131,22 @@ export const BUILTIN_APPS: readonly AppDef[] = [
 		load: routerWindow,
 	},
 	{
+		// One window: the search, and the screens about what neod stores of the conversations.
+		id: "memory",
+		goKey: "y",
+		title: "Memory",
+		icon: "brain",
+		tone: "purple",
+		feature: "memory",
+		single: true,
+		defaultSize: { w: 1180, h: 760 },
+		minSize: { w: 420, h: 320 },
+		kw: "memory conversations sessions claude code search projects computers",
+		launchHref: "/memory",
+		launchKey: "memory",
+		load: routerWindow,
+	},
+	{
 		// One window; the tab is the page inside it (`/activity/system`).
 		id: "activity",
 		goKey: "a",

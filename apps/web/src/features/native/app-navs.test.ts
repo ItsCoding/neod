@@ -20,6 +20,7 @@ const IDS: BuiltinAppId[] = [
 	"drop",
 	"network",
 	"store",
+	"memory",
 ];
 
 describe("APP_NAVS", () => {
@@ -40,7 +41,7 @@ describe("APP_NAVS", () => {
 		for (const id of IDS) expect(APP_NAVS[id].app).toBe(id);
 	});
 
-	it("only Overview, Machines, Docker, Settings, Backups, Disk, Terminal, Files, Activity, Notes, Maintenance, Assistant, Drop and Network are native until the milestone of another app moves it", () => {
+	it("only Overview, Machines, Docker, Settings, Backups, Disk, Terminal, Files, Activity, Notes, Maintenance, Assistant, Drop, Network and Memory are native until the milestone of another app moves it", () => {
 		const native: readonly BuiltinAppId[] = [
 			"home",
 			"machines",
@@ -57,6 +58,7 @@ describe("APP_NAVS", () => {
 			"drop",
 			"network",
 			"store",
+			"memory",
 		];
 		for (const id of IDS)
 			expect(APP_NAVS[id].native, id).toBe(native.includes(id));

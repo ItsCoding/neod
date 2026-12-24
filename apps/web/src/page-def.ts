@@ -21,7 +21,8 @@ export type BuiltinAppId =
 	| "disk"
 	| "drop"
 	| "network"
-	| "store";
+	| "store"
+	| "memory";
 
 /** `/machines/$name/$tab` gives `{ name: string; tab: string }`. */
 type ParamsOf<P extends string> = P extends `${string}$${infer K}/${infer Rest}`

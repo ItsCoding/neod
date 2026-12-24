@@ -11,6 +11,7 @@ import { filesNav } from "@/features/files/app-nav";
 import { homeNav } from "@/features/home/app-nav";
 import { machinesNav } from "@/features/machines/app-nav";
 import { maintenanceNav } from "@/features/maintenance/app-nav";
+import { memoryNav } from "@/features/memory/app-nav";
 import { networkNav } from "@/features/network/app-nav";
 import { notesNav } from "@/features/notes/app-nav";
 import { settingsNav } from "@/features/settings/app-nav";
@@ -51,6 +52,10 @@ export type AppNav = {
 	useSidebar?: () => SidebarSection[];
 	/** Live counts of the roots by root id (Activity: running containers and machines); a root without one shows none. */
 	useCounts?: () => Readonly<Record<string, number>>;
+	/** Live attention dots of the roots by root id, for the phone's pills (Memory: a project waits for an answer). */
+	useDots?: () => Readonly<Record<string, boolean>>;
+	/** The phone's pills are names alone, without icon and count (Memory). */
+	plainPills?: boolean;
 	/** The root is itself a list shown in the sidebar on wide frames (Settings, Notes, Files, Assistant). */
 	listRoot?: boolean;
 	/** A sidebar of the app's own instead of sections (the Notes tree, the Files places and tree, the Assistant chat rail). */
@@ -79,6 +84,7 @@ export const APP_NAVS: Record<BuiltinAppId, AppNav> = {
 	drop: dropNav,
 	network: networkNav,
 	store: storeNav,
+	memory: memoryNav,
 };
 
 /** The record of a registry app id (`machines`), or undefined for apps that are not built in (`svc:`, `browser`, custom). */

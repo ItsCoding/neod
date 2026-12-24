@@ -18,6 +18,7 @@ import { usePhoneApp } from "./phone-app-context";
 import { runScreenAction, useScreenState } from "./ScreenChrome";
 
 const noCounts = (): Readonly<Record<string, number>> => ({});
+const noDots = (): Readonly<Record<string, boolean>> => ({});
 
 /**
  * What surrounds a screen on the phone (native UI spec 6): the navigation bar, and on a root the large title and the
@@ -43,11 +44,17 @@ export function PhoneChrome({ children }: { children: ReactNode }) {
 	const appTitle = findApp(BUILTIN_APPS, host?.app ?? "")?.title ?? "";
 	const nav = host ? navOf(host.app) : undefined;
 	const counts = (nav?.useCounts ?? noCounts)();
+	const dots = (nav?.useDots ?? noDots)();
 	const tabs =
 		nav?.native && root
 			? nav.roots
 					.filter((r) => !r.feature || features?.includes(r.feature))
-					.map((r) => ({ ...r, count: counts[r.id] ?? r.count }))
+					.map((r) => ({
+						...r,
+						icon: nav.plainPills ? undefined : r.icon,
+						count: nav.plainPills ? undefined : (counts[r.id] ?? r.count),
+						dot: dots[r.id],
+					}))
 			: [];
 
 	// An immersive screen (a terminal session, the console, a web page) has its own top bar: no bar and no banner here.

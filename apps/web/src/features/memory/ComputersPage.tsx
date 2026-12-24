@@ -1,0 +1,378 @@
+import type { MemoryComputer } from "@neo/shared";
+import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { Icon } from "@/components/icons";
+import { Banner } from "@/components/ui/banner";
+import { Button } from "@/components/ui/button";
+import { ConfirmDialog, Dialog } from "@/components/ui/dialog";
+import { Empty, Skeleton } from "@/components/ui/empty";
+import { Checkbox } from "@/components/ui/fields";
+import { StatusDot } from "@/components/ui/status-dot";
+import { useToast } from "@/components/ui/toast";
+import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
+import { useAppHost } from "@/features/native/app-host";
+import { ago } from "@/lib/ago";
+import { errorText, isConfirmCancelled } from "@/lib/errors";
+import { formatDate, formatShortDate } from "@/lib/format";
+import { trpcClient } from "@/lib/trpc";
+import { AddComputerDialog } from "./AddComputerDialog";
+import { MemoryFrame } from "./MemoryFrame";
+import { computerIcon, computerState, nameOf, plural } from "./model";
+import { memoryKeys, useComputers, useNames, useProjects } from "./queries";
+import { visible } from "./safe-text";
+
+const SUBTITLE = "Each computer sends with its own access";
+
+const waitingText = (computer: MemoryComputer) =>
+	computer.waiting
+		? `${plural(computer.waiting, "message")}${computer.lastSeenAt === null ? "" : `, as of ${formatShortDate(computer.lastSeenAt)}`}`
+		: "Nothing";
+
+type Open =
+	| { type: "add" }
+	| { type: "allow"; computer: MemoryComputer }
+	| { type: "remove"; computer: MemoryComputer };
+
+export function ComputersPage() {
+	const query = useComputers();
+	const projects = useProjects().data ?? [];
+	const queryClient = useQueryClient();
+	const toast = useToast();
+	const phone = useAppHost()?.kind === "phone";
+	const retryAfterConfirm = useRetryAfterConfirm();
+	const [open, setOpen] = useState<Open>();
+	const list = query.data?.filter((c) => c.removedAt === null);
+	const projectName = (id: string) =>
+		visible(projects.find((p) => p.id === id)?.name ?? "");
+
+	const refresh = () =>
+		queryClient.invalidateQueries({ queryKey: memoryKeys.all });
+
+	const setGrants = async (computer: MemoryComputer, granted: string[]) => {
+		await retryAfterConfirm(() =>
+			trpcClient.memory.computers.setGrants.mutate({
+				device: computer.id,
+				projects: granted,
+			}),
+		);
+		void refresh();
+	};
+	const unsee = async (computer: MemoryComputer, project: string) => {
+		try {
+			await setGrants(
+				computer,
+				computer.granted.filter((id) => id !== project),
+			);
+			toast(`${computer.name} no longer sees ${projectName(project)}`, {
+				kind: "success",
+			});
+		} catch (cause) {
+			if (!isConfirmCancelled(cause))
+				toast(errorText(cause), { kind: "error" });
+		}
+	};
+
+	const add = () => setOpen({ type: "add" });
+	const addButton = (
+		<Button variant="primary" icon="plus" onClick={add}>
+			Add a computer
+		</Button>
+	);
+	const now = Date.now();
+
+	let body: React.ReactNode;
+	if (!list)
+		body = query.error ? (
+			<Banner kind="error" title="Memory cannot be read">
+				{errorText(query.error)}
+			</Banner>
+		) : (
+			<Skeleton kind="rows" />
+		);
+	else if (list.length === 0)
+		body = (
+			<div className="card">
+				<Empty
+					icon="monitor-smartphone"
+					title="No computers yet"
+					text="Add one to start. You get a single command to run on it."
+					actions={addButton}
+				/>
+			</div>
+		);
+	else
+		body = (
+			<>
+				<p className="muted mm-gap">
+					A computer can search only the projects it sends itself, unless you
+					allow more.
+				</p>
+				<div className="stack-16">
+					{list.map((computer) => {
+						const state = computerState(computer, now);
+						const added = computer.granted.filter(
+							(id) => !computer.sends.includes(id),
+						);
+						const name = visible(computer.name);
+						return (
+							<section className="card" key={computer.id} aria-label={name}>
+								<div className="card-h">
+									<div className="row g12 min0">
+										<span className="tile tile-lg">
+											<Icon name={computerIcon(computer.platform)} />
+										</span>
+										<div className="min0">
+											<h2 className="card-title">
+												<bdi>{name}</bdi>
+											</h2>
+											<span className="status">
+												<StatusDot kind={state.warn ? "warn" : "running"} />
+												{state.text}
+											</span>
+										</div>
+									</div>
+								</div>
+								<div className="card-b">
+									<dl className="kv">
+										<dt>Last delivery</dt>
+										<dd>
+											{computer.sessions === 0 || computer.lastSeenAt === null
+												? "Nothing yet"
+												: ago(computer.lastSeenAt, now)}
+										</dd>
+										<dt>Waiting to send</dt>
+										<dd>{waitingText(computer)}</dd>
+										<dt>May see</dt>
+										<dd>
+											<div className="mm-chips">
+												{computer.sends.map((id) => (
+													<a
+														className="chip"
+														href={`/memory/projects/${id}`}
+														key={id}
+													>
+														{projectName(id)}
+													</a>
+												))}
+												{added.map((id) => (
+													<span className="chip" key={id}>
+														{projectName(id)}
+														<em>added by you</em>
+														<button
+															type="button"
+															className="chip-x"
+															aria-label={`Stop ${name} seeing ${projectName(id)}`}
+															onClick={() => void unsee(computer, id)}
+														>
+															<Icon name="x" size="xs" />
+														</button>
+													</span>
+												))}
+												{computer.sends.length + added.length === 0 ? (
+													<span className="muted">
+														Only what it sends, and it sends nothing yet
+													</span>
+												) : null}
+											</div>
+										</dd>
+										<dt>Added</dt>
+										<dd>{formatDate(computer.createdAt)}</dd>
+									</dl>
+								</div>
+								<div className="card-f mm-cfoot">
+									<Button
+										size="sm"
+										onClick={() => setOpen({ type: "allow", computer })}
+									>
+										Allow more projects…
+									</Button>
+									<Button
+										size="sm"
+										variant="danger"
+										onClick={() => setOpen({ type: "remove", computer })}
+									>
+										Remove access…
+									</Button>
+								</div>
+							</section>
+						);
+					})}
+				</div>
+			</>
+		);
+
+	return (
+		<MemoryFrame
+			section="computers"
+			title="Computers"
+			subtitle={`${SUBTITLE}, and you can take it away.`}
+			phoneSubtitle={`${SUBTITLE}.`}
+			primary={addButton}
+			phoneAction={
+				phone
+					? { id: "add", label: "Add", icon: "plus", onSelect: add }
+					: undefined
+			}
+		>
+			{body}
+			{open?.type === "add" ? (
+				<AddComputerDialog
+					onClose={() => {
+						setOpen(undefined);
+						void refresh();
+					}}
+				/>
+			) : null}
+			{open?.type === "allow" ? (
+				<AllowDialog
+					computer={open.computer}
+					onSave={(granted) => setGrants(open.computer, granted)}
+					onClose={() => setOpen(undefined)}
+				/>
+			) : null}
+			{open?.type === "remove" ? (
+				<RemoveAccess
+					computer={open.computer}
+					onRemove={async () => {
+						await trpcClient.memory.computers.remove.mutate({
+							device: open.computer.id,
+						});
+						toast(`Access removed for ${open.computer.name}`, {
+							kind: "success",
+						});
+						void refresh();
+					}}
+					onClose={() => setOpen(undefined)}
+				/>
+			) : null}
+		</MemoryFrame>
+	);
+}
+
+function AllowDialog({
+	computer,
+	onSave,
+	onClose,
+}: {
+	computer: MemoryComputer;
+	onSave: (projects: string[]) => Promise<void>;
+	onClose: () => void;
+}) {
+	const projects = useProjects().data ?? [];
+	const names = useNames();
+	const toast = useToast();
+	const [chosen, setChosen] = useState(() => new Set(computer.granted));
+	const [busy, setBusy] = useState(false);
+	const [error, setError] = useState<string>();
+	const rest = projects.filter(
+		(p) => !computer.sends.includes(p.id) && p.sessions > 0,
+	);
+	const name = visible(computer.name);
+	const save = async () => {
+		setBusy(true);
+		setError(undefined);
+		try {
+			await onSave([...chosen]);
+			toast("Saved", { kind: "success" });
+			onClose();
+		} catch (cause) {
+			if (!isConfirmCancelled(cause)) setError(errorText(cause));
+			setBusy(false);
+		}
+	};
+	return (
+		<Dialog
+			open
+			onOpenChange={(open) => !open && !busy && onClose()}
+			title={`Projects ${name} may see`}
+			subtitle="It always sees what it sends itself."
+			size="sm"
+			footer={
+				<>
+					<Button onClick={onClose} disabled={busy}>
+						Cancel
+					</Button>
+					<Button
+						variant="primary"
+						loading={busy}
+						disabled={rest.length === 0}
+						onClick={() => void save()}
+					>
+						Save
+					</Button>
+				</>
+			}
+		>
+			{rest.length === 0 ? (
+				<p className="mm-p">
+					There is no other project with stored conversations.
+				</p>
+			) : (
+				<>
+					<div className="stack-12">
+						{rest.map((project) => (
+							<Checkbox
+								key={project.id}
+								label={visible(project.name)}
+								desc={`Sent by ${project.computers
+									.filter((c) => c.sessions > 0)
+									.map((c) => nameOf(names, c.device))
+									.join(", ")}`}
+								checked={chosen.has(project.id)}
+								onChange={(event) => {
+									const next = new Set(chosen);
+									if (event.target.checked) next.add(project.id);
+									else next.delete(project.id);
+									setChosen(next);
+								}}
+							/>
+						))}
+					</div>
+					<p className="mm-p t12 dim mt16">
+						Claude Code on {name} can then search and read these conversations.
+					</p>
+				</>
+			)}
+			{error ? (
+				<Banner kind="error" title="Not saved">
+					{error}
+				</Banner>
+			) : null}
+		</Dialog>
+	);
+}
+
+function RemoveAccess({
+	computer,
+	onRemove,
+	onClose,
+}: {
+	computer: MemoryComputer;
+	onRemove: () => Promise<void>;
+	onClose: () => void;
+}) {
+	return (
+		<ConfirmDialog
+			open
+			onOpenChange={(open) => !open && onClose()}
+			title={`Remove access for ${visible(computer.name)}?`}
+			danger
+			confirmLabel="Remove access"
+			onConfirm={onRemove}
+			message={
+				<>
+					<span className="mm-line">
+						It can no longer send or search.
+						{computer.waiting
+							? ` The ${plural(computer.waiting, "message")} still waiting on it will not arrive.`
+							: ""}
+					</span>
+					<span className="mm-line">
+						What it already sent stays in neod. You can delete it under Storage
+						and settings.
+					</span>
+				</>
+			}
+		/>
+	);
+}

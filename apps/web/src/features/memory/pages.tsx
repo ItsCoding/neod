@@ -1,0 +1,77 @@
+import { lazyRouteComponent } from "@tanstack/react-router";
+import { type AnyPageDef, definePage } from "@/page-def";
+
+/** The screens load only when a Memory window opens. */
+const Search = lazyRouteComponent(() => import("./SearchPage"), "SearchPage");
+const Conversation = lazyRouteComponent(
+	() => import("./ConversationPage"),
+	"ConversationPage",
+);
+const Projects = lazyRouteComponent(
+	() => import("./ProjectsPage"),
+	"ProjectsPage",
+);
+const Project = lazyRouteComponent(
+	() => import("./ProjectPage"),
+	"ProjectPage",
+);
+const Computers = lazyRouteComponent(
+	() => import("./ComputersPage"),
+	"ComputersPage",
+);
+const Storage = lazyRouteComponent(
+	() => import("./StoragePage"),
+	"StoragePage",
+);
+
+/** The row number of a conversation's address; anything else opens it at the start. */
+const rowOf = (at: string) => (/^[1-9][0-9]{0,8}$/.test(at) ? Number(at) : 0);
+
+const page = (
+	path: string,
+	title: string,
+	render: () => React.ReactNode,
+	parent?: string,
+) =>
+	definePage({
+		path,
+		app: "memory",
+		windowKey: () => "memory",
+		title: () => title,
+		...(parent ? { parent: () => parent } : {}),
+		render,
+	});
+
+// Memory: one window. The address holds ids and row numbers only, never what was typed or what a conversation says.
+export const memoryPages: AnyPageDef[] = [
+	page("/memory", "Search", () => <Search />),
+	definePage({
+		path: "/memory/c/$id",
+		app: "memory",
+		windowKey: () => "memory",
+		title: () => "Conversation",
+		parent: () => "/memory",
+		render: ({ params }) => <Conversation session={params.id} at={0} />,
+	}),
+	definePage({
+		path: "/memory/c/$id/$at",
+		app: "memory",
+		windowKey: () => "memory",
+		title: () => "Conversation",
+		parent: () => "/memory",
+		render: ({ params }) => (
+			<Conversation session={params.id} at={rowOf(params.at)} />
+		),
+	}),
+	page("/memory/projects", "Projects", () => <Projects />),
+	definePage({
+		path: "/memory/projects/$id",
+		app: "memory",
+		windowKey: () => "memory",
+		title: () => "Project",
+		parent: () => "/memory/projects",
+		render: ({ params }) => <Project id={params.id} />,
+	}),
+	page("/memory/computers", "Computers", () => <Computers />),
+	page("/memory/storage", "Storage", () => <Storage />),
+];

@@ -1,0 +1,103 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	type AnyRouter,
+	createMemoryHistory,
+	createRootRoute,
+	createRoute,
+	createRouter,
+	RouterProvider,
+	useParams,
+} from "@tanstack/react-router";
+import { type RenderResult, render } from "@testing-library/react";
+import { type Mock, vi } from "vitest";
+import { ToastProvider } from "@/components/ui/toast";
+import { memoryPages } from "./pages";
+
+// biome-ignore lint/suspicious/noExplicitAny: a fake takes what the screen gives it
+type Fn = Mock<(...args: any[]) => any>;
+type Q = { query: Fn };
+type M = { mutate: Fn };
+const query = (): Q => ({ query: vi.fn() });
+const mutate = (): M => ({ mutate: vi.fn() });
+
+export type Api = {
+	features: { list: Q };
+	jobs: { watch: { subscribe: Fn } };
+	memory: {
+		overview: Q;
+		projects: Record<"list" | "get", Q> &
+			Record<"setAnswer" | "block" | "keep" | "forget", M>;
+		computers: { list: Q } & Record<"remove" | "setGrants", M>;
+		storage: Record<"get" | "keepSize" | "deleteSize", Q> &
+			Record<"setKeep" | "delete" | "move" | "stopMove" | "export", M>;
+		conversations: { get: Q };
+		search: M;
+		invite: M;
+		receiving: { state: Q; confirm: M };
+	};
+};
+
+/** The server as the Memory screens see it; every call is a `vi.fn` without an answer. */
+export const makeApi = (): Api => ({
+	features: { list: query() },
+	jobs: { watch: { subscribe: vi.fn() } },
+	memory: {
+		overview: query(),
+		projects: {
+			list: query(),
+			get: query(),
+			setAnswer: mutate(),
+			block: mutate(),
+			keep: mutate(),
+			forget: mutate(),
+		},
+		computers: { list: query(), remove: mutate(), setGrants: mutate() },
+		storage: {
+			get: query(),
+			keepSize: query(),
+			setKeep: mutate(),
+			deleteSize: query(),
+			delete: mutate(),
+			move: mutate(),
+			stopMove: mutate(),
+			export: mutate(),
+		},
+		conversations: { get: query() },
+		search: mutate(),
+		invite: mutate(),
+		receiving: { state: query(), confirm: mutate() },
+	},
+});
+
+/** The real pages of the app at `path`, on an in-memory history. */
+export function renderMemory(
+	path: string,
+): RenderResult & { router: AnyRouter; client: QueryClient } {
+	const root = createRootRoute();
+	const history = createMemoryHistory({ initialEntries: [path] });
+	const routes = memoryPages.map((page) =>
+		createRoute({
+			getParentRoute: () => root,
+			path: page.path,
+			component: function Page() {
+				const params = useParams({ strict: false }) as Record<string, string>;
+				return <>{page.render({ params, search: {} })}</>;
+			},
+		}),
+	);
+	const router = createRouter({
+		routeTree: root.addChildren(routes),
+		history,
+	});
+	const client = new QueryClient({
+		defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+	});
+	const result = render(
+		<QueryClientProvider client={client}>
+			<ToastProvider>
+				<RouterProvider router={router} />
+			</ToastProvider>
+		</QueryClientProvider>,
+	);
+	return { ...result, router, client };
+}
