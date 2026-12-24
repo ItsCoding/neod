@@ -38,7 +38,8 @@ export const BlockSelectionKit = [
 	EmptyLastBlockPlugin,
 	BlockSelectionPlugin.configure(({ editor }) => ({
 		options: {
-			enableContextMenu: true,
+			// Which block a right click is about is decided in one place (block-menu-target.ts).
+			enableContextMenu: false,
 			// No selection area by finger (it would read the ids before they are repaired): a swipe scrolls.
 			areaOptions: { features: { touch: false, singleTap: { allow: false } } },
 			isSelectable: (element) =>
