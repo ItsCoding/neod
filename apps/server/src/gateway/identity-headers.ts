@@ -40,7 +40,14 @@ const AUTHENTIK_IDENTITY = [
 	"X-Authentik-Uid",
 	"X-Authentik-Jwt",
 ];
-const OTHER_IDENTITY = ["X-Authenticated-User", ...AUTHENTIK_IDENTITY];
+const OTHER_IDENTITY = [
+	"X-Authenticated-User",
+	...AUTHENTIK_IDENTITY,
+	// oauth2-proxy's `--pass-access-token`: the signed-in person's token
+	"X-Forwarded-Access-Token",
+	// what `tailscale serve` says the signed-in person may do
+	"Tailscale-App-Capabilities",
+];
 
 /**
  * Names some apps take the address of a request from, in place of the request line: a visitor could name another path

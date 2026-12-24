@@ -36,6 +36,8 @@ const IDENTITY = [
 	"X-Webauth-Email",
 	"Tailscale-User-Login",
 	"X-Authenticated-User",
+	"X-Forwarded-Access-Token",
+	"Tailscale-App-Capabilities",
 ];
 /** authentik's own page sends it to its own server: it is no identity and has to arrive. */
 const AUTHENTIK_CSRF = "X-authentik-CSRF";

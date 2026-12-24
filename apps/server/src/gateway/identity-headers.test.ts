@@ -96,6 +96,9 @@ const OTHERS = [
 	"X-Webauth-Email",
 	"Tailscale-User-Login",
 	"X-Authenticated-User",
+	// the signed-in person's token (oauth2-proxy `--pass-access-token`) and what `tailscale serve` says they may do
+	"X-Forwarded-Access-Token",
+	"Tailscale-App-Capabilities",
 ];
 /** Names a proxy or an app's own page uses for something else than saying who somebody is. */
 const TECHNICAL = ["X-authentik-CSRF", "X-Authentik-Remote-Ip"];
