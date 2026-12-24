@@ -250,8 +250,9 @@ so and waits.
 **Reaching it.** An app of the second box has no web address yet. It is reached on its **direct port**: one port opened on
 the second box's LAN address, never on every address. **Publishing** in the wizard offers it with the port the compose file
 publishes, switched on; the port can be changed, and the switch turned off. It starts switched off for a port the file
-keeps to one address (`127.0.0.1:8090:80`) or only exposes. neod's own ports (8080 and the like) are free on the second
-box, which is asked what listens there before anything starts.
+keeps to one address (`127.0.0.1:8090:80`) or only exposes, and for a database's port (5432 and the like), which is also
+not the one proposed while the file publishes another. neod's own ports (8080 and the like) are free on the second box,
+which is asked what listens there before anything starts.
 
 **Its page** carries the box and **Not backed up**. It has no Files or Storage tab. **Publishing** holds the direct port:
 a port turned on or changed there opens with the next deploy, which the tab offers (**Redeploy**). **Settings** lists what is not there yet, each with the reason. While the box is away the app is shown the way it was:
