@@ -145,9 +145,7 @@ function CollabPlate({
 			yjs
 				.init({
 					id: doc.noteId,
-					// The first line of a page that has none. Its id follows from the page, not from chance: two devices that
-					// open the page at once have to write the same thing, or it gets two lines.
-					value: [{ ...EMPTY_VALUE[0], id: `${doc.noteId}-1` }] as Value,
+					value: EMPTY_VALUE,
 					// Plate draws nothing while the editor has no content and does not always notice that init has filled it in
 					// (it did not after React's double mount), so draw again explicitly.
 					onReady: () => {
