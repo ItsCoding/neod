@@ -60,26 +60,124 @@ desktop-only or open: the release before this one cannot read them.
 | `Remote-Email` | the e-mail address, when there is one |
 | `Remote-Name` | the display name |
 | `Remote-Groups` | `owner` |
+| `X-Neo-Jwt-Assertion` | the signed pass, see below |
 
 Header values are printable ASCII. In a name, control characters are dropped, and every byte of UTF-8 outside space to `~`,
 and `%` itself, is written as `%XX`: percent-decoding gives the name back.
 
 The gateway removes whatever a visitor sends under these names, and under those other sign-in proxies use, in every spelling.
 
+Nothing in the screens of neod sets your e-mail address yet. On the server:
+
+```
+sudo neo app-login owner --email sam@example.com --name "Sam"
+```
+
+## Checking who signed in
+
+The `Remote-*` headers are only as good as the way to the app: an app that trusts them alone trusts whoever can reach it past
+neod. The pass, the header `X-Neo-Jwt-Assertion`, is a token neod signs for exactly one app. Whoever does not hold neod's key
+cannot make one, and one made for another app does not count. neod itself takes it nowhere.
+
+It is a JWT signed with ES256, with `typ` `neod-app+jwt` and the id of the key (`kid`) in its header:
+
+| Claim | Value |
+| --- | --- |
+| `iss` | `https://login.<zone>` |
+| `aud` | a list with the app's own id; every address with sign-in has its own |
+| `sub` | the person's id, which stays the same |
+| `preferred_username` | the short name, as `Remote-User` |
+| `name` | the display name as it is written |
+| `email` | the e-mail address, when there is one |
+| `groups` | `["owner"]` |
+| `iat`, `nbf`, `exp` | when it was made, and until when it is good: five minutes |
+
+An app checks the signature, `typ`, `iss`, `aud` and `exp`. `sudo neo app-login show` prints what it needs for that: the
+issuer, the header, the address of the keys, and the audience of every address with sign-in.
+
+### The example
+
+For Node with the `jose` package (`apps/server/examples/app-login/check-pass.mjs`):
+
+```js
+// Checks the pass neod gives an app, the request header `X-Neo-Jwt-Assertion`. Needs Node 22 or newer and `jose`.
+import { createLocalJWKSet, createRemoteJWKSet, jwtVerify } from "jose";
+
+/**
+ * `issuer` is `https://login.<zone>` and `audience` the app's own id, both as `sudo neo app-login show` prints them.
+ * `keys` is the key list for an app that cannot fetch it (`sudo neo app-login show --keys`); without it the list is
+ * fetched from the sign-in address and kept.
+ */
+export function createPassCheck({ issuer, audience, keys }) {
+	// without these two a pass made for another app, or by somebody else, would be taken
+	if (!issuer || !audience) throw new Error("issuer and audience are needed");
+	const keySet = keys
+		? createLocalJWKSet(keys)
+		: createRemoteJWKSet(new URL("/.well-known/jwks.json", issuer));
+	return async (token) => {
+		if (!token) throw new Error("no pass");
+		const { payload } = await jwtVerify(token, keySet, {
+			issuer,
+			audience,
+			typ: "neod-app+jwt",
+			algorithms: ["ES256"],
+			requiredClaims: ["exp", "sub"],
+			clockTolerance: 60,
+		});
+		return payload;
+	};
+}
+```
+
+```js
+const check = createPassCheck({ issuer: "https://login.lab.example.net", audience: "<the app's audience>" });
+const who = await check(request.headers["x-neo-jwt-assertion"]); // throws for anything that does not hold
+```
+
+### Getting the keys to the app
+
+**Copying the list by hand always works.** `sudo neo app-login show --keys` prints it; give it to the app, and do that again
+after each change of the key. The list holds public keys only.
+
+An app can fetch it from `https://login.<zone>/.well-known/jwks.json` instead, where it can reach that address. From a
+container on this server that takes all of these:
+
+- a Docker network with a way out: an internal one has none, and `neo-proxy` is internal;
+- the name `login.<zone>` answering inside the container with this server's home-network or Tailscale address;
+- a certificate the app trusts. With neod's own certificate authority the app needs that root (Node:
+  `NODE_EXTRA_CA_CERTS`).
+
+neod's firewall for containers does not stand in the way of a connection to this server itself, but your DNS or your own
+firewall can. Try it from inside the app's container before you rely on it.
+
+### Changing the key
+
+The key changes only when you say so:
+
+```
+sudo neo app-login rotate-key [--now]
+```
+
+The new key is listed at once and signs an hour later, so that apps have fetched it by then; the old one leaves the list a
+few minutes after that. A list you copied by hand has to be copied again within that hour. With `--now` the new key signs at
+once and the old ones are gone: an app may refuse passes until it has the new list. If neod can no longer open its key, apps
+still open, with the headers and without the pass, and the overview says so.
+
 ## Limits
 
 - **Open connections are not cut.** A websocket or a long download that is already running keeps running after you sign out,
   after you restore neod, after the network changes and after you change the rules of the address, until the app or the
   browser closes it.
+- **A pass outlives a sign-out** by up to its five minutes, and a websocket is checked when it is opened, not again.
 - **Direct ports.** An app that is told who signed in believes the headers, so it must be reached through neod's gateway only.
   neod refuses "Tell the app" while the app's stack has a direct port, and when a port is added later it stops opening the app
-  to you and says why. For a virtual machine, a device on your network and a stack with a network of its own or on the
+  to you and says why. That holds for the pass as for the headers, also for an app that checks it. For a virtual machine, a device on your network and a stack with a network of its own or on the
   host's, neod cannot see the ports: you confirm once that nothing else reaches them. While a deploy runs, and after one
   that failed or was stopped, the ports it was applying count. After one that did not get as far as the containers, neod
   cannot see the ports until a deploy succeeds or you confirm. Switching a direct port on takes your confirmation back.
 - **What runs on this server.** Every process on the server, every container with `network_mode: host` and every container
   that shares the proxy network with an app reaches it without passing neod, and could send these headers itself. Tell an
-  app who signed in only if you trust what runs next to it.
+  app who signed in only if you trust what runs next to it, or let the app check the pass.
 - **Who counts as at home.** A Tailscale subnet router at home, or a router that rewrites the sender of forwarded ports,
   makes visitors from outside arrive with a home address. Do not use "Home network without sign-in" there.
 - **Public names are their own door.** A public name of the same app does not ask for this sign-in; who may use it is set
