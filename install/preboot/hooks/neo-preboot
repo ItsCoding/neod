@@ -189,8 +189,14 @@ chmod 0600 "$DB/.ssh/authorized_keys"
 # What this image holds, so that `neo-preboot refresh` knows when one of these keys is taken away, also after a build of apt or a change while a refresh
 # runs. Public keys; the copy is read, not the file, which may have changed since. The lock is the one of check.json.
 mkdir -p "$R/var/lib/neo-preboot" "$R/run"
-(flock 7 && umask 077 && cat "$DB/.ssh/authorized_keys" >>"$R/var/lib/neo-preboot/keys.seen") 7>>"$R/run/neo-preboot-check.lock" ||
-	echo "neo-preboot: the keys of this image could not be noted: after you remove a key, run sudo neo-preboot refresh --now" >&2
+# The lock is root's alone, and it is made so before the redirect below would make it with mkinitramfs's umask: whoever can open it can hold it, and
+# with it every later build and check.
+(umask 077 && : >>"$R/run/neo-preboot-check.lock") && chmod 0600 "$R/run/neo-preboot-check.lock"
+# A record that misses this image would be trusted: without one, `refresh` builds every image again.
+if ! (flock 7 && umask 077 && cat "$DB/.ssh/authorized_keys" >>"$R/var/lib/neo-preboot/keys.seen") 7>>"$R/run/neo-preboot-check.lock"; then
+	rm -f "$R/var/lib/neo-preboot/keys.seen" "$R/var/lib/neo-preboot/keys.older"
+	echo "neo-preboot: the keys of this image could not be noted: the next sudo neo-preboot refresh builds every image again" >&2
+fi
 
 copy_exec "$CRYPTSETUP" /usr/sbin/cryptsetup || fail "cryptsetup"
 manual_add_modules dm_crypt dm_mod tun aesni_intel xts cryptd crypto_simd gf128mul af_alg algif_skcipher "$NIC"

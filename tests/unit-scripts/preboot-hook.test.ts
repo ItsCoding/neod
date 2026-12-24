@@ -1,4 +1,10 @@
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	readFileSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import {
@@ -186,6 +192,35 @@ describe("the hook, a complete host", () => {
 		expect(
 			readFileSync(join(h.root, "var/lib/neo-preboot/keys.seen"), "utf8"),
 		).toBe(`an earlier build\n${h.image("root-AbC123/.ssh/authorized_keys")}`);
+	});
+
+	// review of n1 to n7, m5: a record that misses an image would be trusted by `neo-preboot refresh`
+	test("a record the keys cannot be added to is taken away, both files", () => {
+		host();
+		h.put("var/lib/neo-preboot/keys.seen", "an earlier build\n", 0o400);
+		h.put("var/lib/neo-preboot/keys.older", "an earlier build\n");
+		const r = run();
+		expect(r.status, r.stderr).toBe(0);
+		expect(r.stderr).toContain("could not be noted");
+		expect(existsSync(join(h.root, "var/lib/neo-preboot/keys.seen"))).toBe(
+			false,
+		);
+		expect(existsSync(join(h.root, "var/lib/neo-preboot/keys.older"))).toBe(
+			false,
+		);
+	});
+
+	// m6: mkinitramfs runs with umask 022, and whoever can open the lock of check.json can hold every later build and check
+	test.each([
+		["made by the hook", false],
+		["there already, readable by everyone", true],
+	])("the lock of the check, %s, is root's alone", (_name, there) => {
+		host();
+		if (there) h.put("run/neo-preboot-check.lock", "", 0o644);
+		expect(run().status).toBe(0);
+		expect(
+			statSync(join(h.root, "run/neo-preboot-check.lock")).mode & 0o777,
+		).toBe(0o600);
 	});
 
 	test("the DNS configs lose their user and group (the initramfs has no `dnsmasq` user) and run as root", () => {
