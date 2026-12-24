@@ -34,11 +34,18 @@ const mocks = vi.hoisted(() => ({
 	providers: vi.fn(),
 	services: vi.fn(),
 	setAuth: vi.fn(),
+	confirm: vi.fn(),
+	totp: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
 		features: { list: { query: mocks.features } },
+		totp: { status: { query: mocks.totp } },
+		auth: {
+			confirm: { mutate: mocks.confirm },
+			status: { query: async () => ({}) },
+		},
 		network: { gateway: { status: { query: mocks.gateway } } },
 		desktop: {
 			services: {
@@ -208,6 +215,8 @@ beforeEach(() => {
 	mocks.add.mockResolvedValue([]);
 	mocks.update.mockResolvedValue([]);
 	mocks.remove.mockResolvedValue([]);
+	mocks.totp.mockResolvedValue({ enabled: false });
+	mocks.confirm.mockResolvedValue({ csrfToken: "c" });
 	mocks.takeOver.mockResolvedValue([]);
 	mocks.test.mockResolvedValue({ ok: true, status: 200, ms: 90, error: null });
 	mocks.services.mockResolvedValue([]);
@@ -626,4 +635,62 @@ describe("machine PublishingTab", () => {
 		await screen.findByRole("table");
 		expect((await axe(document.body)).violations.map((v) => v.id)).toEqual([]);
 	});
+});
+
+describe("machine PublishingTab: a change of a public name that would open an app beside its sign-in", () => {
+	const WHAT =
+		"wiki.lab.example.org asks for sign-in with neod, and ha.example.org would be open beside it";
+	const refusing = async (input: { widen?: boolean }) => {
+		if (!input.widen)
+			throw trpcError(
+				`${WHAT}. Send widen: true (your password is asked), or switch that sign-in off first.`,
+				"INVALID",
+			);
+		return [];
+	};
+
+	it.each([
+		{
+			change: "removing it",
+			call: mocks.remove,
+			entry: /Remove address/,
+			confirm: "Remove address",
+		},
+		{
+			change: "switching it off",
+			call: mocks.update,
+			entry: /Disable/,
+			confirm: null,
+		},
+	])(
+		"$change says what would open and sends widen after the password",
+		async ({ call, entry, confirm }) => {
+			mocks.list.mockResolvedValue([machineName()]);
+			call.mockImplementation(refusing);
+			const user = userEvent.setup();
+			renderTab();
+			await user.click(
+				await screen.findByRole("button", {
+					name: "Actions for ha.example.org",
+				}),
+			);
+			await user.click(await screen.findByRole("menuitem", { name: entry }));
+			if (confirm)
+				await user.click(await screen.findByRole("button", { name: confirm }));
+			const question = await screen.findByRole("dialog", {
+				name: "Confirm it's you",
+			});
+			expect(within(question).getByText(`${WHAT}.`)).toBeTruthy();
+			expect(call).toHaveBeenCalledTimes(1);
+			await user.type(within(question).getByLabelText("Password"), "pw");
+			await user.click(
+				within(question).getByRole("button", { name: "Confirm" }),
+			);
+			await waitFor(() => expect(call).toHaveBeenCalledTimes(2));
+			expect(call.mock.calls[1]?.[0]).toEqual({
+				...(call.mock.calls[0]?.[0] as object),
+				widen: true,
+			});
+		},
+	);
 });
