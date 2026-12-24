@@ -103,6 +103,30 @@ describe("commands", () => {
 		expect((await t.dbs.get({ id })).stats.total).toBe(1);
 	});
 
+	test("a request that names another revision than the database's is refused, one sent again is not", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const one = await t.add(id, "One");
+		const { rev } = await t.dbs.get({ id });
+		const request = {
+			id,
+			commandId: cid(),
+			ifRev: rev,
+			commands: [
+				{ op: "entry.set", entry: one, column: "title", value: "Changed" },
+			] as DbCommand[],
+		};
+		const first = await t.dbs.change(request);
+		expect(await t.dbs.change(request)).toEqual(first);
+		await expect(
+			t.dbs.change({ ...request, commandId: cid() }),
+		).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringMatching(/changed meanwhile/),
+		});
+		expect((await t.dbs.get({ id })).rev).toBe(rev + 1);
+	});
+
 	test("all of a request or nothing", async () => {
 		const t = await setup();
 		const id = await t.make();

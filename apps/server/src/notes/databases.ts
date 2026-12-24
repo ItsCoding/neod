@@ -634,6 +634,11 @@ export function createNoteDatabases(deps: {
 		const before = replayed(id, commandId);
 		if (before) return { answer: before, audit: [], purgePages: [] };
 		writable(id);
+		if (input.ifRev !== undefined && input.ifRev !== row(id).rev)
+			fail(
+				"CONFLICT",
+				"The database was changed meanwhile, so nothing was done. Look again.",
+			);
 		const parsed = parseDbCommands(input.commands);
 		if (!parsed.ok) return fail("INVALID", parsed.message);
 		return commit(

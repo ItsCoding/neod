@@ -196,6 +196,11 @@ export const NotesDbApplyInput = z.object({
 	commands: z.array(z.unknown()).min(1).max(NOTES_DB_LIMITS.commands),
 	/** These are inverses being applied: what another device changed meanwhile is skipped. */
 	undo: z.boolean().optional(),
+	/**
+	 * Done only when the database is still at this revision: for a change the owner said yes to after seeing what it does
+	 * (a type change and its list of losses).
+	 */
+	ifRev: z.number().int().nonnegative().optional(),
 });
 export type NotesDbApplyInput = z.infer<typeof NotesDbApplyInput>;
 
