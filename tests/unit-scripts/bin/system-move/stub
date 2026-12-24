@@ -121,9 +121,12 @@ hostname) echo neo-host ;;
 sleep | sync | partprobe | udevadm | chown | blkdiscard | wipefs-real)
 	case "$name" in
 	blkdiscard)
+		# as util-linux: with a terminal on stdin and something on the disk it asks for -f, and a failure says why
+		[ /dev/stdin -ef /dev/null ] || { echo "blkdiscard: This is destructive operation, data will be lost! Use the -f option to override." >&2; exit 1; }
 		# the overwrite with zeros has an exit code of its own: it works where TRIM does not
-		case " $* " in *" -z "*) exit "$(rc_of blkdiscard-z-rc 0)" ;; esac
-		exit "$(rc_of blkdiscard-rc 0)"
+		case " $* " in *" -z "*) rc="$(rc_of blkdiscard-z-rc 0)" ;; *) rc="$(rc_of blkdiscard-rc 0)" ;; esac
+		[ "$rc" = 0 ] || echo "blkdiscard: cannot open $last: Device or resource busy" >&2
+		exit "$rc"
 		;;
 	esac
 	exit 0
@@ -150,6 +153,11 @@ lsblk)
 			;;
 		NAME) for n in $names; do echo "$n"; done ;;
 		*)
+			# fx/mounted-late: the disk is mounted after it was looked at once (someone mounts it while the questions are open)
+			if [ "$field" = MOUNTPOINT ] && [ -f "$FX/mounted-late" ] && [ "$d" = "$(cat "$FX/mounted-late")" ]; then
+				[ -f "$S/seen-unmounted" ] && { echo /mnt/late; exit 0; }
+				: >"$S/seen-unmounted"
+			fi
 			for n in $names; do
 				if [ -f "$FX/lsblk/$n.$field" ]; then cat "$FX/lsblk/$n.$field"; else echo; fi
 			done

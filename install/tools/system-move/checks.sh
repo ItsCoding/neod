@@ -14,7 +14,7 @@ chk_problem() {
 
 # 1. the disks
 chk_disks() { # from to mode
-	local from="$1" to="$2" what dev type serial root_src root_disk efi_src efi_disk pttype rtype fstype types
+	local from="$1" to="$2" what dev type serial root_src root_disk efi_src efi_disk pttype rtype fstype
 	for what in from to; do
 		if [ "$what" = from ]; then dev="$from"; else dev="$to"; fi
 		if ! conv_device_name_ok "$dev"; then
@@ -61,10 +61,23 @@ chk_disks() { # from to mode
 		[ "$efi_disk" = "$from" ] || chk_problem "/boot/efi is on $efi_src of $efi_disk, not on a partition of --from $from"
 	fi
 	# the new disk is used by nothing
-	if conv_device_mounted "$to"; then chk_problem "$to or one of its partitions is mounted"; fi
-	if [ -f "$(mp /proc/swaps)" ] && grep -q "^$to" "$(mp /proc/swaps)"; then chk_problem "$to is used as swap"; fi
-	types="$(lsblk -nro TYPE "$to" 2>/dev/null | tr -d ' ' | awk 'NF && $1 != "disk" && $1 != "part"' || true)"
-	[ -z "$types" ] || chk_problem "something holds $to (a device-mapper or RAID device on it: $(printf '%s' "$types" | tr '\n' ' '))"
+	local why
+	while IFS= read -r why; do
+		[ -z "$why" ] || chk_problem "$why"
+	done <<<"$(move_disk_in_use "$to")"
+}
+
+# Why <disk> must not be written now, a line per reason; nothing when it is free. Asked by the checks and again right before the first write: the
+# questions of prepare lie in between, and can stay open for long.
+move_disk_in_use() { # disk
+	local disk="$1" root_src types
+	root_src="$(findmnt -no SOURCE / 2>/dev/null | head -n 1 || true)"
+	if [ -n "$root_src" ] && [ "$(conv_parent_disk "$root_src")" = "$disk" ]; then echo "$disk is the disk the system runs from"; fi
+	if conv_device_mounted "$disk"; then echo "$disk or one of its partitions is mounted"; fi
+	if [ -f "$(mp /proc/swaps)" ] && grep -q "^$disk" "$(mp /proc/swaps)"; then echo "$disk is used as swap"; fi
+	types="$(lsblk -nro TYPE "$disk" 2>/dev/null | tr -d ' ' | awk 'NF && $1 != "disk" && $1 != "part"' || true)"
+	[ -z "$types" ] || echo "something holds $disk (a device-mapper or RAID device on it: $(printf '%s' "$types" | tr '\n' ' '))"
+	if grep -qx LVM2_member <<<"$(lsblk -nro FSTYPE "$disk" 2>/dev/null || true)"; then echo "$disk or one of its partitions belongs to LVM"; fi
 }
 
 # The PARTUUIDs of the new partitions that prepare wrote down: the preboot config (encrypted) and the identity of the disk name them, and an empty one (lsblk

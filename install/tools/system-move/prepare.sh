@@ -98,6 +98,9 @@ Type the serial of the new disk to go on."
 	fi
 
 	conv_say "step 2: the new disk"
+	local busy
+	busy="$(move_disk_in_use "$to")"
+	[ -z "$busy" ] || conv_die "$(head -n 1 <<<"$busy"). Nothing was written."
 	ident_from="$from|$(move_disk_identity "$from")"
 	ident_to="$to|$(move_disk_identity "$to")"
 	move_make_run_dir
@@ -106,13 +109,16 @@ Type the serial of the new disk to go on."
 	move_record_write "$(mp "")" source preparing "$mode" "$ident_from" "$ident_to"
 	# TRIM is what forgets what a used disk held. Where it does not work, an encrypted move must not leave that readable beside the new volume (the reserve
 	# and unused blocks are never written), so the whole disk is overwritten. Nothing is stopped yet; asking instead would offer to leave it readable.
-	if ! blkdiscard -f "$to" >/dev/null 2>&1; then
+	# Never -f: it would take away the kernel's refusal of a disk in use. stdin is /dev/null because on a terminal blkdiscard asks for -f when the disk
+	# holds a signature (an empty partition table is one); what is on this disk was looked at by the checks and confirmed with its serial.
+	local said
+	if ! said="$(blkdiscard "$to" </dev/null 2>&1)"; then
 		if [ "$mode" = encrypted ]; then
-			conv_warn "blkdiscard (TRIM) of $to did not work. What the disk held before would stay readable outside the encrypted volume, so the whole disk is overwritten with zeros now. This can take hours on a large disk; the system keeps running."
-			blkdiscard -f -z "$to" >/dev/null 2>&1 ||
-				conv_die "$to could not be overwritten with zeros either: an encrypted move onto it could leave its old data readable. Check the disk, then run prepare --redo."
+			conv_warn "blkdiscard (TRIM) of $to did not work: $said. What the disk held before would stay readable outside the encrypted volume, so the whole disk is overwritten with zeros now. This can take hours on a large disk; the system keeps running."
+			said="$(blkdiscard -z "$to" </dev/null 2>&1)" ||
+				conv_die "$to could not be overwritten with zeros either: $said. An encrypted move onto it could leave its old data readable. Check the disk, then run prepare --redo."
 		else
-			conv_warn "blkdiscard (TRIM) of $to did not work; the partitions are made anyway"
+			conv_warn "blkdiscard (TRIM) of $to did not work ($said); the partitions are made anyway"
 		fi
 	fi
 	move_sfdisk_script "$layout" | sfdisk --quiet -- "$to" >/dev/null || conv_die "sfdisk failed on $to. The record names the disk; run prepare --redo."

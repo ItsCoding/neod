@@ -69,7 +69,8 @@ describe("prepare --plain", () => {
 			].join("\n"),
 		);
 		const calls = m.h.calls();
-		expect(calls).toContain(`blkdiscard -f ${NEW}`);
+		// never with -f: that would take the kernel's refusal of a disk in use away
+		expect(calls).toContain(`blkdiscard ${NEW}`);
 		expect(calls).toContain("mkfs.vfat -F 32 -n NEO-EFI /dev/nvme0n1p1");
 		expect(calls).toContain("mkfs.ext4 -q -L neo-boot /dev/nvme0n1p2");
 		expect(calls).toContain("mkfs.ext4 -q -L neo-root /dev/nvme0n1p3");
@@ -252,6 +253,16 @@ describe("prepare --plain", () => {
 });
 
 describe("prepare --encrypted", () => {
+	// review of the merge fix, n4: the password prompts lie between the check of the disk and the first write
+	test("a new disk that is mounted while the questions are open is not written", () => {
+		m = moveHost();
+		m.h.set("mounted-late", NEW.replace("/dev/", ""));
+		const r = enc();
+		expect(r.status).toBe(1);
+		expect(r.stderr).toContain("is mounted");
+		expect(noWrites()).toEqual([]);
+	});
+
 	// review of the merge, m6: a disk that was used before, and a TRIM that does not work
 	test("a new disk that cannot be trimmed is overwritten with zeros before anything is put on it, and says so", () => {
 		m = moveHost();
@@ -260,8 +271,9 @@ describe("prepare --encrypted", () => {
 		expect(r.status, r.stdout + r.stderr).toBe(0);
 		expect(r.stderr).toContain("overwritten with zeros now");
 		const calls = m.h.calls();
-		const zeros = calls.indexOf(`blkdiscard -f -z ${NEW}`);
-		expect(zeros).toBeGreaterThan(calls.indexOf(`blkdiscard -f ${NEW}`));
+		const zeros = calls.indexOf(`blkdiscard -z ${NEW}`);
+		expect(zeros).toBeGreaterThan(calls.indexOf(`blkdiscard ${NEW}`));
+		expect(calls.some((c) => /^blkdiscard .*(-f|--force)/.test(c))).toBe(false);
 		expect(calls.findIndex((c) => c.startsWith("mkfs"))).toBeGreaterThan(zeros);
 	});
 
@@ -272,6 +284,8 @@ describe("prepare --encrypted", () => {
 		const r = enc();
 		expect(r.status).toBe(1);
 		expect(r.stderr).toContain("could not be overwritten with zeros either");
+		// what the program said is shown: busy, an I/O error and an unsupported request are not the same
+		expect(r.stderr).toContain("Device or resource busy");
 		expect(m.h.calls().filter((c) => c.startsWith("mkfs"))).toEqual([]);
 		expect(m.record("state")).toBe("preparing");
 	});

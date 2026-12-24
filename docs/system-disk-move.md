@@ -1,5 +1,8 @@
 # Move the system to a new disk
 
+**Not used on a real computer yet:** this tool has been run in virtual machines only. Do not use it on a computer you depend on until its
+proof (`install/tools/system-move/MUST-PROVE.md`) has passed.
+
 This is the runbook for moving a running neod host to a new internal disk, and, in the same move, encrypting the whole system. It is for
 the owner at the machine. Follow it in order. At every stop it says what you should see, what to do when it goes wrong, and how to go back.
 
@@ -261,7 +264,10 @@ yet.
 **A new disk that held something before:** `prepare` discards it (TRIM). If that does not work, an encrypted move overwrites the whole disk
 with zeros before it goes on (this can take hours; the system keeps running) and stops if that fails too. A discard that works does not
 promise that the old data is gone, and the empty parts of the disk are never written afterwards: for a disk that held something secret,
-erase it yourself first (`sudo blkdiscard -f -z /dev/nvme0n1`, with the right device).
+erase it yourself first. Look with `lsblk -f` which device is the **new** disk (not the one `/` is on), then `sudo blkdiscard -z /dev/nvme0n1`
+with that device. It refuses a disk in use. If it says `Use the -f option`, the disk still carries a file system or partition table: check
+once more that it is the right disk and run the same command with `</dev/null` at the end. **Do not add `-f`:** it also switches off the
+refusal of a disk in use, and would overwrite the running system.
 
 **If the power goes or it stops midway:** the old disk is fine. Run `prepare` again. It says `an earlier run prepared ... Run prepare
 --redo`. With `--redo` it asks `Type exactly  erase the earlier move copy  to go on` and starts over. A stop before the new partition table exists is picked up by a plain `prepare`.
