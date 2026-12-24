@@ -601,7 +601,7 @@ export function registerNotesSync(
 					compact(open);
 				if (open.docBytes + added > limits.maxDocBytes)
 					throw new NeoError("INVALID", "That page is too big to change here");
-				if (open.conns.size > 0) {
+				if (author && open.conns.size > 0) {
 					open.awareness.setLocalState({ data: author });
 					clearTimeout(presence.get(id));
 					const timer = setTimeout(() => {

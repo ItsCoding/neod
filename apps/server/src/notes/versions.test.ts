@@ -401,6 +401,16 @@ describe("restore", () => {
 		expect(env.versions.content(keptId).length).toBe(4);
 	});
 
+	// A restore is the owner's own doing, from this very screen: nobody else came into the page.
+	test("shows nobody in the open page, unlike a change by the Assistant", async () => {
+		const { env, id, old, desk } = await changed();
+		await env.caller.notes.versions.restore({ id: old });
+		await vi.waitFor(() => expect(texts(shown(desk))[1]).toBe("middle, old"));
+		env.live.edit(id, AUTHOR, (c) => append(c, [p("added")]));
+		await vi.waitFor(() => expect(desk.seen).toContain("Assistant"));
+		expect(desk.seen).not.toContain("Restore");
+	});
+
 	test("does not happen when the safety copy cannot be saved", async () => {
 		const { env, id, old, desk } = await changed();
 		const before = await env.stored(id);

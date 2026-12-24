@@ -394,7 +394,8 @@ export function restoreVersion(
 	let keptId = "";
 	live.edit(
 		noteId,
-		{ name: "Restore", color: "#64748b" },
+		// The owner's own doing: nobody else came into the page.
+		null,
 		(content) => replaceBlocks(content, blocks),
 		{
 			device,
