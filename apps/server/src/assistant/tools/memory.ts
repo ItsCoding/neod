@@ -1,14 +1,10 @@
-import {
-	MEMORY_TOOLS,
-	MemoryFactKind,
-	type MemoryFactSource,
-	NeoError,
-} from "@neo/shared";
+import { MEMORY_TOOLS, type MemoryFactSource, NeoError } from "@neo/shared";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../../db/open.js";
 import { assistantMessage } from "../../db/schema.js";
 import {
+	MEMORY_INPUTS,
 	type MemoryTools,
 	rememberedText,
 	type ToolScope,
@@ -29,9 +25,6 @@ function refusal(error: unknown): never {
 
 /** The owner's own Assistant sees all of Memory. */
 const OWNER: ToolScope = { projects: null, everywhere: true };
-
-const id = z.string().min(1).max(64);
-const question = z.string().min(1).max(500);
 
 /** The tools on Memory. `remember` takes the place of the one on the notes. */
 function factTools(
@@ -76,11 +69,7 @@ function factTools(
 		policy: view,
 		description: MEMORY_TOOLS.memory_search.description,
 		risk: "read",
-		input: z.object({
-			query: question,
-			also: question.optional(),
-			project: id.optional(),
-		}),
+		input: MEMORY_INPUTS.memory_search,
 		execute: (input) => answer(() => tools.search(input, OWNER)),
 	});
 
@@ -89,11 +78,7 @@ function factTools(
 		policy: view,
 		description: MEMORY_TOOLS.memory_read.description,
 		risk: "read",
-		input: z.object({
-			address: z.string().min(3).max(80).optional(),
-			fact: id.optional(),
-			rows: z.number().int().min(1).max(50).optional(),
-		}),
+		input: MEMORY_INPUTS.memory_read,
 		execute: (input) => answer(() => tools.read(input, OWNER)),
 	});
 
@@ -102,7 +87,7 @@ function factTools(
 		policy: view,
 		description: MEMORY_TOOLS.memory_project.description,
 		risk: "read",
-		input: z.object({ project: id.optional() }),
+		input: MEMORY_INPUTS.memory_project,
 		execute: (input) => answer(() => tools.project(input, OWNER)),
 	});
 
@@ -115,13 +100,7 @@ function factTools(
 		}),
 		description: MEMORY_TOOLS.memory_remember.description,
 		risk: "safe",
-		input: z.object({
-			text: z.string().min(1).max(MEMORY_LIMITS.toolChars),
-			kind: MemoryFactKind.optional(),
-			project: id.optional(),
-			quote: z.string().max(200).optional(),
-			replaces: id.optional(),
-		}),
+		input: MEMORY_INPUTS.memory_remember,
 		execute: (input, ctx) =>
 			answer(() => {
 				const owner = typed(ctx.chatId);

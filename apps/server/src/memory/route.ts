@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { IncomingMessage } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import {
 	AnswerRequest,
 	ConnectRequest,
@@ -25,13 +25,13 @@ import { MemoryLater, MemoryStopped } from "./errors.js";
 import { type Projects, TooManyFolders } from "./projects.js";
 import type { RawSession, RawStore } from "./raw-store.js";
 
-// The device protocol: `POST /api/memory/device/{connect,hello,answer,rows}`. Like `/mcp` it is served on the panel's own
+// The device protocol: `POST /api/memory/device/{connect,hello,answer,rows,mcp}`. Like `/mcp` it is served on the panel's own
 // app only, never on the tunnel ingress app, and only when Caddy on loopback says the request came in on the internal
 // listener. A reply is the protocol's own shape or `{ error: <short code> }` (with `retryAfter` seconds for `later`): never
 // a word of a conversation, a path of this server or a name of a project. Nothing of a body is ever logged.
 
 export const MEMORY_DEVICE_PATH = "/api/memory/device";
-const NAMES = ["connect", "hello", "answer", "rows"] as const;
+const NAMES = ["connect", "hello", "answer", "rows", "mcp"] as const;
 type Name = (typeof NAMES)[number];
 
 export const isMemoryDevicePath = (url: string): boolean => {
@@ -110,6 +110,13 @@ export interface MemoryRouteDeps {
 	stored(session: RawSession): void;
 	/** The same, for drawing facts: when the session is due, and whether a person types in it. */
 	delivered?(session: string, interactive: boolean): void;
+	/** Answers a memory tool call of a computer on the raw response; without it there are no tools. */
+	mcp?(
+		device: string,
+		body: unknown,
+		request: IncomingMessage,
+		response: ServerResponse,
+	): Promise<void>;
 	/** Whether a browser's `Origin` is one of the panel's own. A request without one is not a browser's. */
 	originAllowed(origin: string | undefined): boolean;
 	peerAddress?: (request: IncomingMessage) => string | undefined;
@@ -450,6 +457,22 @@ export function registerMemoryRoute(
 						const { device, token } = who.computer;
 						if (name === "rows") return await rows(body, device, token, reply);
 						devices.seen(device.id);
+						if (name === "mcp") {
+							if (!deps.mcp) return refuse(reply, 404, "not-found");
+							reply.hijack();
+							// past the hijack nothing else answers: a failure ends the response here
+							await deps
+								.mcp(device.id, body, request.raw, reply.raw)
+								.catch((error) => {
+									deps.log?.("memory: a device request failed", {
+										route: name,
+										code: (error as Error).name,
+									});
+									if (!reply.raw.headersSent) reply.raw.statusCode = 500;
+									reply.raw.end();
+								});
+							return reply;
+						}
 						return name === "hello"
 							? hello(body, device, reply)
 							: answer(body, device, reply);

@@ -4,13 +4,15 @@ import {
 	formatAddress,
 	levelFromQuote,
 	type MemoryFact,
-	type MemoryFactKind,
+	MemoryFactKind,
 	type MemoryFactSource,
+	type MemoryToolName,
 	type MemoryViewRow,
 	NeoError,
 	parseAddress,
 } from "@neo/shared";
 import { eq, inArray } from "drizzle-orm";
+import { z } from "zod";
 import type { Db } from "../db/open.js";
 import { memoryProject, memorySession } from "../db/schema.js";
 import type { FactOutcome, Facts } from "./facts/store.js";
@@ -46,6 +48,31 @@ export interface RememberBy {
 	ownerText?: string;
 	source: MemoryFactSource;
 }
+
+const id = z.string().min(1).max(64);
+const question = z.string().min(1).max(500);
+
+/** What the tools take, as the server checks it; `MEMORY_TOOLS` says the same to a model. */
+export const MEMORY_INPUTS = {
+	memory_search: z.object({
+		query: question,
+		also: question.optional(),
+		project: id.optional(),
+	}),
+	memory_read: z.object({
+		address: z.string().min(3).max(80).optional(),
+		fact: id.optional(),
+		rows: z.number().int().min(1).max(50).optional(),
+	}),
+	memory_remember: z.object({
+		text: z.string().min(1).max(500),
+		kind: MemoryFactKind.optional(),
+		project: id.optional(),
+		quote: z.string().max(200).optional(),
+		replaces: id.optional(),
+	}),
+	memory_project: z.object({ project: id.optional() }),
+} satisfies Record<MemoryToolName, z.ZodType>;
 
 export interface Remembered {
 	id: string | null;

@@ -1,0 +1,157 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import {
+	CallToolRequestSchema,
+	ListToolsRequestSchema,
+} from "@modelcontextprotocol/sdk/types.js";
+import {
+	MEMORY_BODY_MAX,
+	MEMORY_TOOL_NAMES,
+	MEMORY_TOOLS,
+	type MemoryToolName,
+	NeoError,
+} from "@neo/shared";
+import { and, eq, inArray } from "drizzle-orm";
+import type { Db } from "../db/open.js";
+import { memoryAnswer } from "../db/schema.js";
+import type { Projects } from "./projects.js";
+import { deviceScope } from "./search.js";
+import {
+	MEMORY_INPUTS,
+	type MemoryTools,
+	rememberedText,
+	type ToolScope,
+} from "./tools.js";
+
+// The memory tools for a connected computer: MCP over `POST /api/memory/device/mcp`, stateless, one request and one JSON
+// answer. The guards of the device routes have run before. A computer reads its own projects and those it was given; it
+// writes only into those it sends. Nothing of a call is logged.
+
+export interface MemoryMcpDeps {
+	db: Db;
+	tools: MemoryTools;
+	projects: Pick<Projects, "visible">;
+	log?: (message: string, detail?: Record<string, unknown>) => void;
+}
+
+interface Answer {
+	text: string;
+	isError: boolean;
+}
+
+const refused = (text: string): Answer => ({ text, isError: true });
+
+/** One tool call of a computer. Never throws. */
+export async function callMemoryTool(
+	deps: MemoryMcpDeps,
+	device: string,
+	name: string,
+	args: unknown,
+): Promise<Answer> {
+	const { db, tools } = deps;
+	if (!(MEMORY_TOOL_NAMES as readonly string[]).includes(name))
+		return refused("Unknown tool.");
+	const tool = name as MemoryToolName;
+	try {
+		const parsed = MEMORY_INPUTS[tool].safeParse(args ?? {});
+		if (!parsed.success) return refused("The input does not fit this tool.");
+		const read: ToolScope = {
+			...deviceScope(db, deps.projects, device),
+			everywhere: false,
+			device,
+		};
+		const input = parsed.data as never;
+		const ok = (text: string): Answer => ({ text, isError: false });
+		switch (tool) {
+			case "memory_search":
+				return ok(await tools.search(input, read));
+			case "memory_read":
+				return ok(await tools.read(input, read));
+			case "memory_project":
+				return ok(tools.project(input, read));
+			case "memory_remember": {
+				const { project } = input as { project?: string };
+				if (!project)
+					return refused("Name a project this computer sends to neod.");
+				// its own folders with a Yes or Only facts: a project it was given is read only
+				const own = db
+					.select({ project: memoryAnswer.projectId })
+					.from(memoryAnswer)
+					.where(
+						and(
+							eq(memoryAnswer.deviceId, device),
+							inArray(memoryAnswer.answer, ["yes", "facts"]),
+						),
+					)
+					.all()
+					.map((a) => a.project)
+					.filter((id) => read.projects?.includes(id));
+				return ok(
+					rememberedText(
+						tools.remember(
+							input,
+							{ ...read, projects: own },
+							{ origin: "session", source: { type: "none", device } },
+						),
+						project,
+					),
+				);
+			}
+		}
+	} catch (error) {
+		if (error instanceof NeoError) return refused(error.message);
+		// the kind of the error only: a message may hold a value or a path
+		deps.log?.("memory: a tool call failed", {
+			tool,
+			code: (error as Error).name,
+		});
+		return refused("The tool failed.");
+	}
+}
+
+/** Answers one MCP request of `device` on the raw response. */
+export function createMemoryMcp(deps: MemoryMcpDeps) {
+	return async (
+		device: string,
+		body: unknown,
+		request: IncomingMessage,
+		response: ServerResponse,
+	): Promise<void> => {
+		const server = new Server(
+			{ name: "neod-memory", version: "1" },
+			{ capabilities: { tools: {} } },
+		);
+		server.setRequestHandler(ListToolsRequestSchema, async () => ({
+			tools: MEMORY_TOOL_NAMES.map((name) => ({
+				name,
+				...MEMORY_TOOLS[name],
+			})),
+		}));
+		server.setRequestHandler(CallToolRequestSchema, async ({ params }) => {
+			const answer = await callMemoryTool(
+				deps,
+				device,
+				params.name,
+				params.arguments,
+			);
+			return {
+				content: [{ type: "text" as const, text: answer.text }],
+				isError: answer.isError,
+			};
+		});
+		const transport = new StreamableHTTPServerTransport({
+			sessionIdGenerator: undefined,
+			enableJsonResponse: true,
+			maxRequestBodySize: MEMORY_BODY_MAX,
+		});
+		response.setHeader("cache-control", "no-store");
+		response.setHeader("x-content-type-options", "nosniff");
+		response.once("close", () => {
+			void transport.close().catch(() => undefined);
+			void server.close().catch(() => undefined);
+		});
+		await server.connect(transport);
+		await transport.handleRequest(request, response, body);
+	};
+}

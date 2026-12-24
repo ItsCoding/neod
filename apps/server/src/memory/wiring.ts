@@ -46,6 +46,7 @@ import {
 	memoryDirs,
 } from "./location.js";
 import { createMemoryMachines, type MemoryMachines } from "./machines.js";
+import { createMemoryMcp } from "./mcp.js";
 import { createMoveJob } from "./move-job.js";
 import type { MemoryNasBind } from "./nas-bind.js";
 import {
@@ -548,6 +549,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 					ready: indexer.ready,
 				})
 			: undefined;
+	const tools = createMemoryTools({ db, facts, views, search, clock });
 	return {
 		devices,
 		machines: createMemoryMachines({
@@ -569,7 +571,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		views,
 		rebuild: indexer?.rebuild,
 		search,
-		tools: createMemoryTools({ db, facts, views, search, clock }),
+		tools,
 		export: exporter,
 		restore,
 		async backupSource() {
@@ -626,6 +628,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			limits: deps.limits,
 			log,
 			delivered: queue.delivered,
+			mcp: createMemoryMcp({ db, tools, projects, log }),
 			stored(session) {
 				for (const listener of listeners)
 					try {
