@@ -426,7 +426,9 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 		for (const id of wanted) {
 			const sig = signature(id).full;
 			if (memo.get(id) === sig) continue;
-			const title = deps.tree.get(id)?.title ?? id;
+			const title = deps.tree.get(id)?.title;
+			// deleted for good while this pass ran: the next one removes its files
+			if (title === undefined) continue;
 			let bytes: Buffer;
 			let history: Awaited<ReturnType<typeof composeHistory>>;
 			try {
