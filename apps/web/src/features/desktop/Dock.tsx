@@ -5,6 +5,7 @@ import {
 	type PointerEvent,
 	useRef,
 	useState,
+	type WheelEvent,
 } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "@/components/icons";
@@ -39,6 +40,16 @@ import { useChromeState, useSignal } from "./store";
  */
 
 const TILE = (app: AppDef) => `dk-t dk-tone-${app.tone}`;
+
+/** A tooltip in a part that scrolls lies over the Dock: it is placed from where its icon is now. */
+function placeTip(target: EventTarget) {
+	const item = (target as Element).closest<HTMLElement>(".dk");
+	const dock = item?.closest(".wm-dock")?.getBoundingClientRect();
+	if (!item || !dock) return;
+	const at = item.getBoundingClientRect();
+	item.style.setProperty("--x", `${at.left + at.width / 2 - dock.left}px`);
+	item.style.setProperty("--y", `${at.top + at.height / 2 - dock.top}px`);
+}
 
 export function Dock({
 	apps,
@@ -342,7 +353,29 @@ export function Dock({
 	const searchIndex = onDrawer ? launcherIndex + 1 : launcherIndex;
 	const switches = state.desks.length > 1 ? state.desks.length + 1 : 1;
 	const activeTab = Math.min(tab, searchIndex + switches);
-	const style = { "--dk": `${base}px` } as CSSProperties;
+	// The icons and the desktops' little screens give way together, down to 28 px (desktop.css). The sizes are worked
+	// out from how many there are and the room that is not theirs: padding, gaps, lines and the grid button.
+	const icons = model.apps.length + (onDrawer ? 2 : 1);
+	const mins = model.minimized.length;
+	const desks = switches - 1;
+	const seps = mins > 0 ? 3 : 2;
+	const style = {
+		"--dk": `${base}px`,
+		"--units": icons + mins * 0.85 + desks * (vertical ? 0.65 : 0.88),
+		"--fixed": `${20 + 6 * (icons + mins + seps) + 7 * seps + (vertical ? 34 : 30) + 5 * desks}px`,
+	} as CSSProperties;
+
+	/** A mouse wheel turns up and down only: in a bottom Dock that moves the row. */
+	const onWheel = (event: WheelEvent<HTMLDivElement>) => {
+		if (!vertical && !event.deltaX)
+			event.currentTarget.scrollLeft += event.deltaY;
+		// The icons moved under the pointer.
+		onPointerLeave();
+	};
+	const tips = {
+		onPointerOver: (event: { target: EventTarget }) => placeTip(event.target),
+		onFocus: (event: { target: EventTarget }) => placeTip(event.target),
+	};
 
 	return (
 		<div
@@ -366,100 +399,108 @@ export function Dock({
 			onPointerMove={onPointerMove}
 			onPointerLeave={onPointerLeave}
 		>
-			{model.apps.map((entry) => {
-				const i = nextIndex();
-				const running = entry.here.length > 0;
-				const away = entry.away === null ? undefined : `Desktop ${entry.away}`;
-				return (
-					<div key={entry.app.id} className="dk-slot">
-						<button
-							type="button"
-							data-dock-item
-							data-app={entry.app.id}
-							className={clsx("dk", running && "run")}
-							aria-label={
-								away ? `${entry.app.title}, on ${away}` : entry.app.title
-							}
-							aria-pressed={entry.focused}
-							tabIndex={activeTab === i ? 0 : -1}
-							onFocus={() => setTab(i)}
-							onClick={() => activate(entry)}
-							onPointerDown={(event) => startIconDrag(event, entry)}
-							onDragStart={(event) => event.preventDefault()}
-							onContextMenu={(event) => {
-								event.preventDefault();
-								setMenuFor(entry.app.id);
-							}}
-						>
-							<span className={TILE(entry.app)}>
-								<AppIcon name={entry.app.icon} url={entry.app.iconUrl} />
-							</span>
-							{entry.away === null ? (
-								<span className="dk-run" aria-hidden="true" />
-							) : (
-								<span className="dk-where" aria-hidden="true">
-									{entry.away}
+			{/* The two parts that scroll when their icons at their smallest do not fit: minimised windows first. */}
+			<div className="dk-scroll dk-apps" onWheel={onWheel} {...tips}>
+				{model.apps.map((entry) => {
+					const i = nextIndex();
+					const running = entry.here.length > 0;
+					const away =
+						entry.away === null ? undefined : `Desktop ${entry.away}`;
+					return (
+						<div key={entry.app.id} className="dk-slot">
+							<button
+								type="button"
+								data-dock-item
+								data-app={entry.app.id}
+								className={clsx("dk", running && "run")}
+								aria-label={
+									away ? `${entry.app.title}, on ${away}` : entry.app.title
+								}
+								aria-pressed={entry.focused}
+								tabIndex={activeTab === i ? 0 : -1}
+								onFocus={() => setTab(i)}
+								onClick={() => activate(entry)}
+								onPointerDown={(event) => startIconDrag(event, entry)}
+								onDragStart={(event) => event.preventDefault()}
+								onContextMenu={(event) => {
+									event.preventDefault();
+									setMenuFor(entry.app.id);
+								}}
+							>
+								<span className={TILE(entry.app)}>
+									<AppIcon name={entry.app.icon} url={entry.app.iconUrl} />
 								</span>
-							)}
-							{entry.badge > 0 ? (
-								<span className="dk-badge">{entry.badge}</span>
-							) : null}
-							<span className="dk-tip" aria-hidden="true">
-								{away ? `${entry.app.title} · ${away}` : entry.app.title}
-							</span>
-						</button>
-						<DesktopMenu
-							open={menuFor === entry.app.id}
-							onOpenChange={(open) => setMenuFor(open ? entry.app.id : null)}
-							side={
-								vertical
-									? prefs.dock.position === "left"
-										? "right"
-										: "left"
-									: "top"
-							}
-							align="center"
-							label={`${entry.app.title} menu`}
-							items={menuItems(entry)}
-							trigger={<span className="dk-anchor" aria-hidden="true" />}
-						/>
-					</div>
-				);
-			})}
+								{entry.away === null ? (
+									<span className="dk-run" aria-hidden="true" />
+								) : (
+									<span className="dk-where" aria-hidden="true">
+										{entry.away}
+									</span>
+								)}
+								{entry.badge > 0 ? (
+									<span className="dk-badge">{entry.badge}</span>
+								) : null}
+								<span className="dk-tip" aria-hidden="true">
+									{away ? `${entry.app.title} · ${away}` : entry.app.title}
+								</span>
+							</button>
+							<DesktopMenu
+								open={menuFor === entry.app.id}
+								onOpenChange={(open) => setMenuFor(open ? entry.app.id : null)}
+								side={
+									vertical
+										? prefs.dock.position === "left"
+											? "right"
+											: "left"
+										: "top"
+								}
+								align="center"
+								label={`${entry.app.title} menu`}
+								items={menuItems(entry)}
+								trigger={<span className="dk-anchor" aria-hidden="true" />}
+							/>
+						</div>
+					);
+				})}
+			</div>
 			{model.minimized.length > 0 ? <hr className="dk-sep" /> : null}
-			{model.minimized.map((win) => {
-				// A web app window shows its own route's icon, as its running entry does.
-				const app = model.apps.find((entry) =>
-					entry.windows.some((w) => w.id === win.id),
-				)?.app;
-				if (!app) return null;
-				const i = nextIndex();
-				return (
-					<div key={win.id} className="dk-slot">
-						<button
-							type="button"
-							data-dock-item
-							data-window={win.id}
-							className="dk min"
-							aria-label={
-								win.desk === state.desk
-									? `Restore ${titles.title(win)}`
-									: `Restore ${titles.title(win)}, Desktop ${deskNumber(state, win.desk)}`
-							}
-							tabIndex={activeTab === i ? 0 : -1}
-							onFocus={() => setTab(i)}
-							onClick={() => store.dispatch({ type: "focus", id: win.id })}
-						>
-							<span className={TILE(app)}>
-								<AppIcon name={app.icon} url={app.iconUrl} />
-							</span>
-							<span className="dk-tip" aria-hidden="true">
-								{titles.title(win)}
-							</span>
-						</button>
-					</div>
-				);
-			})}
+			{model.minimized.length > 0 ? (
+				<div className="dk-scroll dk-mins" onWheel={onWheel} {...tips}>
+					{model.minimized.map((win) => {
+						// A web app window shows its own route's icon, as its running entry does.
+						const app = model.apps.find((entry) =>
+							entry.windows.some((w) => w.id === win.id),
+						)?.app;
+						if (!app) return null;
+						const i = nextIndex();
+						return (
+							<div key={win.id} className="dk-slot">
+								<button
+									type="button"
+									data-dock-item
+									data-window={win.id}
+									className="dk min"
+									aria-label={
+										win.desk === state.desk
+											? `Restore ${titles.title(win)}`
+											: `Restore ${titles.title(win)}, Desktop ${deskNumber(state, win.desk)}`
+									}
+									tabIndex={activeTab === i ? 0 : -1}
+									onFocus={() => setTab(i)}
+									onClick={() => store.dispatch({ type: "focus", id: win.id })}
+								>
+									<span className={TILE(app)}>
+										<AppIcon name={app.icon} url={app.iconUrl} />
+									</span>
+									<span className="dk-tip" aria-hidden="true">
+										{titles.title(win)}
+									</span>
+								</button>
+							</div>
+						);
+					})}
+				</div>
+			) : null}
 			<hr className="dk-sep" />
 			{onDrawer ? (
 				<div className="dk-slot">
