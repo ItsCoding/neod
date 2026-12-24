@@ -280,7 +280,6 @@ describe("system facts", () => {
 		const first = await h.service.system();
 		expect(first.disks[0]).toMatchObject({ mount: "/", usedBytes: 500 });
 		expect(first.disks[0]?.forecast.reason).toBe("short-history");
-		expect(first.smart.available).toBe(false);
 		const calls = h.state.factsCalls;
 		await h.service.system();
 		expect(h.state.factsCalls).toBe(calls);

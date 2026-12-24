@@ -693,11 +693,8 @@ describe("System", () => {
 		expect(screen.getByText("54 °C")).toBeTruthy();
 		expect(screen.getByText("1180 rpm")).toBeTruthy();
 		expect(screen.getByText("neo-backup.service")).toBeTruthy();
-		// SMART cannot be read in this build: no card that only apologises
+		// the health of the drives is on Disk > Drives, not here
 		expect(screen.queryByText("Disk health (SMART)")).toBeNull();
-		expect(
-			screen.queryByText("SMART needs a helper this version lacks."),
-		).toBeNull();
 		// services come from the live numbers, with column headers, and each row opens Processes
 		expect(screen.getByText("docker.service")).toBeTruthy();
 		const units = document.querySelector(".act-units");

@@ -181,7 +181,6 @@ describe("queries", () => {
 		const system = await query(h.app, cookie, "activity.system");
 		expect(system.statusCode).toBe(200);
 		expect(system.json().result.data.disks.length).toBeGreaterThan(0);
-		expect(system.json().result.data.smart.available).toBe(false);
 
 		const events = await query(h.app, cookie, "activity.events", {
 			subjectKind: "stack",
