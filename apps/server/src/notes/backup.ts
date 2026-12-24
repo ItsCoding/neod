@@ -874,13 +874,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 					}
 					const old = data.notes[id];
 					if (old && isLegacy(old.path))
-						await retireLegacy(
-							root,
-							old,
-							{ dirs, name, hash },
-							stamp,
-							prunes,
-						);
+						await retireLegacy(root, old, { dirs, name, hash }, stamp, prunes);
 					await record(id, { path, hash });
 				} catch (error) {
 					await failed(id, error);
