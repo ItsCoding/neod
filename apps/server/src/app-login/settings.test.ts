@@ -294,6 +294,10 @@ describe("the ports that reach an app past the gateway", () => {
 				),
 			}),
 		]);
+		// neod reads secret.key at its start only, and the recovered one opens the old key again
+		expect(appLoginAttention(d, [route("login")], false)[0]?.detail).toMatch(
+			/secrets recover.*restart.*only if/,
+		);
 		tell(false);
 		expect(appLoginAttention(d, [route("login")], false)).toEqual([]);
 	});

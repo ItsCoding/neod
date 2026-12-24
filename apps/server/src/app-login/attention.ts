@@ -25,7 +25,7 @@ export function appLoginAttention(
 			level: "warn",
 			title: "Apps are told who signed in without the signed pass",
 			detail:
-				"neod cannot open the key that signs it. On the server: sudo neo app-login rotate-key --now. If secret.key is missing, bring it back first (sudo neo secrets recover).",
+				"neod cannot open the key that signs it. If secret.key is missing, on the server: sudo neo secrets recover, then sudo systemctl restart neo. Make a new key only if this notice stays: sudo neo app-login rotate-key --now.",
 			href: null,
 		});
 	for (const route of routes) {

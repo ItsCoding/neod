@@ -147,8 +147,8 @@ container on this server that takes all of these:
 - a certificate the app trusts. With neod's own certificate authority the app needs that root (Node:
   `NODE_EXTRA_CA_CERTS`).
 
-neod's firewall for containers does not stand in the way of a connection to this server itself, but your DNS or your own
-firewall can. Try it from inside the app's container before you rely on it.
+neod's firewall for containers should not stand in the way of a connection to this server itself; your DNS or a firewall
+of your own may. Try it from inside the app's container before you rely on it.
 
 ### Changing the key
 
@@ -161,14 +161,18 @@ sudo neo app-login rotate-key [--now]
 The new key is listed at once and signs an hour later, so that apps have fetched it by then; the old one leaves the list a
 few minutes after that. A list you copied by hand has to be copied again within that hour. With `--now` the new key signs at
 once and the old ones are gone: an app may refuse passes until it has the new list. If neod can no longer open its key, apps
-still open, with the headers and without the pass, and the overview says so: `rotate-key --now` makes a new key.
+still open, with the headers and without the pass, and the overview says so. If `secret.key` is missing, bring it back with
+`sudo neo secrets recover` and restart neod (`sudo systemctl restart neo`), which reads it only when it starts. Make a new
+key with `rotate-key --now` only if the notice stays.
 
 ## Limits
 
 - **Open connections are not cut.** A websocket or a long download that is already running keeps running after you sign out,
   after you restore neod, after the network changes and after you change the rules of the address, until the app or the
   browser closes it.
-- **A pass outlives a sign-out** by up to its five minutes, and a websocket is checked when it is opened, not again.
+- **A pass outlives what ended it.** After a sign-out, a session that ran out, a changed rule of the address or a person
+  switched off, a pass already given stays good for up to five minutes, six with the clock tolerance of the example. A
+  websocket is checked when it is opened, not again.
 - **Direct ports.** An app that is told who signed in believes the headers, so it must be reached through neod's gateway only.
   neod refuses "Tell the app" while the app's stack has a direct port, and when a port is added later it stops opening the app
   to you and says why. That holds for the pass as for the headers, also for an app that checks it. For a virtual machine, a device on your network and a stack with a network of its own or on the
