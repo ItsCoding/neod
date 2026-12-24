@@ -37,14 +37,20 @@ export async function copyImage(url: string, notify: Notify): Promise<void> {
 		);
 		return;
 	}
+	// The write rejects for a picture that could not be had too; which of the two it was decides what is said.
+	let loaded = true;
+	const png = pngOf(url);
+	png.catch(() => {
+		loaded = false;
+	});
 	try {
-		await navigator.clipboard.write([
-			new ClipboardItem({ "image/png": pngOf(url) }),
-		]);
+		await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
 		notify("Picture copied", "success");
 	} catch {
 		notify(
-			"The browser did not allow copying the picture. Use Download instead.",
+			loaded
+				? "The browser did not allow copying the picture. Use Download instead."
+				: "The picture could not be loaded, so it was not copied.",
 			"error",
 		);
 	}

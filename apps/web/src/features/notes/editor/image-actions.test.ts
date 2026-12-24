@@ -73,6 +73,24 @@ describe("copyImage", () => {
 		);
 	});
 
+	it("a picture that cannot be fetched is not blamed on the browser", async () => {
+		clipboard(
+			vi.fn(async (items: Item[]) => {
+				await items[0]?.data["image/png"];
+			}),
+		);
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => ({ ok: false, status: 404 })),
+		);
+		const notify = vi.fn();
+		await copyImage(URL_, notify);
+		expect(notify).toHaveBeenCalledWith(
+			"The picture could not be loaded, so it was not copied.",
+			"error",
+		);
+	});
+
 	it("says so when the browser refuses", async () => {
 		clipboard(vi.fn(async () => Promise.reject(new Error("NotAllowedError"))));
 		vi.stubGlobal("fetch", served("image/png"));
