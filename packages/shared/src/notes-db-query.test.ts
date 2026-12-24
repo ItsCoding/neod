@@ -115,6 +115,31 @@ describe("compareText", () => {
 	});
 });
 
+describe("searching a part", () => {
+	const list = [
+		entry("Order 117"),
+		entry("Plan 2024", { [TEXT]: "Größe 007" }),
+		entry("Other"),
+	];
+	const found = (search: string) =>
+		titles(queryEntries(schema, list, { search }, ctx));
+
+	it("finds any part of a word or of a number", () => {
+		expect(found("17")).toEqual(["Order 117"]);
+		expect(found("20")).toEqual(["Plan 2024"]);
+		expect(found("07")).toEqual(["Plan 2024"]);
+		expect(found("rosse")).toEqual(["Plan 2024"]);
+	});
+
+	it("does the same in a condition; is means the whole text", () => {
+		const text = (op: string, value: string) =>
+			where(list, { column: TEXT, op, value });
+		expect(text("contains", "07")).toEqual(["Plan 2024"]);
+		expect(text("is", "grosse 007")).toEqual(["Plan 2024"]);
+		expect(text("is", "grosse 7")).toEqual([]);
+	});
+});
+
 describe("sort", () => {
 	const by = (list: DbEntry[], column: string, dir: "asc" | "desc" = "asc") =>
 		titles(queryEntries(schema, list, { sorts: [{ column, dir }] }, ctx));

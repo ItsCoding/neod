@@ -1,143 +1,29 @@
-// Notes databases on the real app, through the router: creating, commands from several devices, limits, reading and a
-// change of type.
+// Notes databases on the real app, through the router: creating, commands from several devices, limits, reading, a change
+// of type, entry pages, trash and delete, files, search and live updates.
+
+import type { AddressInfo } from "node:net";
+import { Readable } from "node:stream";
+import { gunzipSync } from "node:zlib";
 
 import {
 	type DbCommand,
-	type DbEntry,
 	type DbSchema,
 	NOTES_DB_LIMITS,
-	type NotesDbTemplate,
+	NoteNode,
+	type NotesDbEvent,
 } from "@neo/shared";
-import { slateNodesToInsertDelta } from "@slate-yjs/core";
-import { afterEach, describe, expect, test } from "vitest";
-import { NOW, type RunningApp, startApp } from "../../test/notes-today.js";
+import { describe, expect, test } from "vitest";
+import { NOW } from "../../test/notes-today.js";
 import { appOfProcedure, kindOfProcedure } from "../access/map.js";
-import type { Context } from "../context.js";
-import { createCsrf } from "../csrf.js";
-import { runMigrations } from "../db/migrate.js";
-import { openDb } from "../db/open.js";
-import { appRouter } from "../routers/index.js";
-import { createNoteDatabases } from "./databases.js";
-import type { NotesLive } from "./events.js";
-
-const cleanup: Array<() => Promise<void> | void> = [];
-afterEach(async () => {
-	for (const fn of cleanup.splice(0).reverse()) await fn();
-});
-
-let counter = 0;
-/** A fresh id of the shape of entries, columns and options. */
-const nid = () => `t${String(++counter).padStart(11, "0")}`;
-const cid = () => `command-${++counter}`;
-
-const entry = (title: string, more: Partial<DbEntry> = {}): DbEntry => ({
-	id: nid(),
-	title,
-	values: {},
-	sort: `m${String(counter).padStart(6, "0")}1`,
-	createdAt: 0,
-	deletedAt: null,
-	pageId: null,
-	...more,
-});
-
-async function setup() {
-	const db = openDb(":memory:");
-	runMigrations(db);
-	const app = await startApp(db);
-	cleanup.push(async () => {
-		await app.close();
-		db.$client.close();
-	});
-	const clock = () => app.clock.now;
-	const live = (app.app as unknown as { notesLive: NotesLive }).notesLive;
-	const csrf = createCsrf(db, NOW);
-	const session = app.session as NonNullable<RunningApp["session"]>;
-
-	/** A server's part for databases, as a new start of neod makes it. */
-	const start = () => {
-		const databases = createNoteDatabases({ db, clock, store: app.store });
-		const router = appRouter.createCaller({
-			deps: {
-				db,
-				auth: app.auth,
-				clock,
-				config: { origins: [], features: ["home", "notes"], version: "1" },
-			},
-			csrf,
-			services: { notes: { ...app.service, live, databases } },
-			session,
-			ip: "127.0.0.1",
-			network: "lan",
-			csrfHeader: csrf.token(session.id),
-		} as unknown as Context);
-		return { databases, notes: router.notes, dbs: router.notes.db };
-	};
-	const server = start();
-
-	const make = async (
-		template: NotesDbTemplate = "empty",
-		parentId: string | null = null,
-	) => {
-		const node = await server.dbs.create({ parentId, title: "Jobs", template });
-		return node.id;
-	};
-	const schemaOf = async (id: string) =>
-		(await server.dbs.get({ id })).schema as DbSchema;
-	const apply = (id: string, ...commands: DbCommand[]) =>
-		server.dbs.change({ id, commandId: cid(), commands });
-	const add = async (id: string, title: string, more?: Partial<DbEntry>) => {
-		const e = entry(title, more);
-		await apply(id, { op: "entry.add", entry: e });
-		return e.id;
-	};
-	const column = async (id: string, type: string, name = type) => {
-		const def = {
-			id: nid(),
-			name,
-			type,
-			...(type === "choice" || type === "choices" ? { options: [] } : {}),
-		};
-		await apply(id, { op: "column.add", column: def });
-		return def.id;
-	};
-	const list = (id: string, more: Record<string, unknown> = {}) =>
-		server.dbs.entries({ id, timeZone: "UTC", ...more });
-	const read = (id: string, entryId: string) =>
-		server.dbs.entry({ id, entryId });
-	const node = async (id: string) =>
-		(await server.notes.tree()).find((n) => n.id === id);
-	const count = (table: string, where = "1") =>
-		db.$client
-			.prepare(`select count(*) from ${table} where ${where}`)
-			.pluck()
-			.get() as number;
-	const type = (pageId: string, text: string) =>
-		live.edit(pageId, { name: "A", color: "#000000" }, (content) => {
-			content.applyDelta([
-				...(content.length ? [{ retain: content.length }] : []),
-				...slateNodesToInsertDelta([
-					{ type: "p", children: [{ text }] },
-				] as never),
-			] as never);
-		});
-	return {
-		db,
-		app,
-		start,
-		...server,
-		make,
-		schemaOf,
-		apply,
-		add,
-		column,
-		list,
-		read,
-		node,
-		count,
-		type,
-	};
-}
+import type { createNoteDatabases } from "./databases.js";
+import {
+	cid,
+	cleanup,
+	entry,
+	MINUTE,
+	nid,
+	setup,
+} from "./databases-test-support.js";
 
 describe("creating a database", () => {
 	test("is a page in the tree with its own columns; nothing of it goes into the audit", async () => {
@@ -175,7 +61,7 @@ describe("creating a database", () => {
 		expect(
 			JSON.stringify(t.db.$client.prepare("select * from audit").all()),
 		).not.toContain("private");
-		expect(t.count("audit", "action = 'notes.db.change'")).toBe(1);
+		expect(t.count("audit", "action = 'notes.db.entry.create'")).toBe(1);
 	});
 
 	test("nothing can be made or moved into one, and a page that is none has no database", async () => {
@@ -487,7 +373,8 @@ describe("reading", () => {
 			"Job 1",
 			"Job 0",
 		]);
-		expect((await t.list(id, { search: "job 17" })).total).toBe(1);
+		// 17, 117 and 170 to 179, and 217
+		expect((await t.list(id, { search: "job 17" })).total).toBe(13);
 		await expect(t.list(id, { view: nid() })).rejects.toThrow(/view/);
 	});
 
@@ -571,5 +458,558 @@ describe("a change of type", () => {
 		});
 		expect((await t.schemaOf(id)).columns.map((c) => c.id)).toEqual([note]);
 		expect((await t.read(id, one)).values).toEqual({ [note]: "12" });
+	});
+});
+
+describe("entry pages", () => {
+	test("are made once, hang below the database and share the title", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const one = await t.add(id, "One");
+		const [a, b] = await Promise.all([
+			t.dbs.openPage({ id, entryId: one }),
+			t.dbs.openPage({ id, entryId: one }),
+		]);
+		expect(a.pageId).toBe(b.pageId);
+		expect((await t.read(id, one)).pageId).toBe(a.pageId);
+		expect(await t.node(a.pageId)).toMatchObject({
+			kind: "page",
+			parentId: id,
+			title: "One",
+			entryOf: id,
+		});
+		await t.apply(id, {
+			op: "entry.set",
+			entry: one,
+			column: "title",
+			value: "Renamed in the table",
+		});
+		expect((await t.node(a.pageId))?.title).toBe("Renamed in the table");
+		await t.notes.rename({ id: a.pageId, title: "Renamed on the page" });
+		expect((await t.read(id, one)).title).toBe("Renamed on the page");
+		expect((await t.list(id)).entries[0]?.title).toBe("Renamed on the page");
+	});
+
+	test("a title is taken over also from a long list of changed notes", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const one = await t.add(id, "One");
+		const { pageId } = await t.dbs.openPage({ id, entryId: one });
+		t.app.store.rename(pageId, "Renamed");
+		const others = Array.from({ length: 1200 }, () => "aaaaaaaaaaaa");
+		t.app.events.emit({ kind: "tree", ids: [...others, pageId] });
+		expect((await t.dbs.entry({ id, entryId: one })).title).toBe("Renamed");
+	});
+
+	test("a title changed by an older neod is taken over at the next start", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const one = await t.add(id, "One");
+		const { pageId } = await t.dbs.openPage({ id, entryId: one });
+		const { rev } = await t.dbs.get({ id });
+		// as an older neod writes it: the page alone
+		t.app.store.rename(pageId, "Old neod was here");
+		const later = t.start();
+		expect((await later.dbs.entry({ id, entryId: one })).title).toBe(
+			"Old neod was here",
+		);
+		expect((await later.dbs.get({ id })).rev).toBeGreaterThan(rev);
+	});
+
+	test("go to the trash with their entry and come back with it", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const one = await t.add(id, "One");
+		const { pageId } = await t.dbs.openPage({ id, entryId: one });
+		const gone = await t.apply(id, { op: "entry.delete", entry: one, at: 0 });
+		expect((await t.node(pageId))?.trashedAt).toBe(NOW);
+		await expect(t.dbs.openPage({ id, entryId: one })).rejects.toThrow(
+			/deleted/,
+		);
+		await t.dbs.change({
+			id,
+			commandId: cid(),
+			commands: gone.inverses,
+			undo: true,
+		});
+		expect((await t.node(pageId))?.trashedAt).toBeNull();
+	});
+
+	test("trashed on its own, moved away or deleted for good, the entry stays", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const one = await t.add(id, "One");
+		const { pageId } = await t.dbs.openPage({ id, entryId: one });
+		t.type(pageId, "what the page says");
+
+		await t.notes.trash({ id: pageId });
+		expect((await t.read(id, one)).deletedAt).toBeNull();
+		expect((await t.dbs.openPage({ id, entryId: one })).pageId).toBe(pageId);
+		expect((await t.node(pageId))?.trashedAt).toBeNull();
+
+		const folder = await t.notes.create({
+			parentId: null,
+			kind: "folder",
+			title: "F",
+		});
+		await t.notes.move({ id: pageId, parentId: folder.id, index: 0 });
+		expect((await t.node(pageId))?.entryOf).toBeUndefined();
+		expect((await t.read(id, one)).pageId).toBe(pageId);
+		// its entry is deleted: a page the owner put elsewhere stays where it is
+		await t.apply(id, { op: "entry.delete", entry: one, at: 0 });
+		expect((await t.node(pageId))?.trashedAt).toBeNull();
+		await t.apply(id, { op: "entry.restore", entry: one });
+
+		await t.notes.move({ id: folder.id, parentId: null, index: 0 });
+		const { rev } = await t.dbs.get({ id });
+		await t.notes.trash({ id: pageId });
+		await t.notes.deleteForever({ id: pageId });
+		expect((await t.read(id, one)).pageId).toBeNull();
+		expect((await t.dbs.get({ id })).rev).toBeGreaterThan(rev);
+		const fresh = await t.dbs.openPage({ id, entryId: one });
+		expect(fresh.pageId).not.toBe(pageId);
+	});
+
+	test("an entry deleted for good takes its page along; undoing an added one only trashes it", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const e = entry("Added");
+		const added = await t.apply(id, { op: "entry.add", entry: e });
+		const one = await t.add(id, "One");
+		const { pageId } = await t.dbs.openPage({ id, entryId: one });
+		await t.apply(id, { op: "entry.delete", entry: one, at: 0 });
+		const purged = await t.apply(id, { op: "entry.purge", entry: one });
+		expect(purged.gone).toEqual([one]);
+		expect(await t.node(pageId)).toBeUndefined();
+		expect(t.count("note_entry", `id = '${one}'`)).toBe(0);
+
+		const undone = await t.dbs.change({
+			id,
+			commandId: cid(),
+			commands: added.inverses,
+			undo: true,
+		});
+		expect(undone.gone).toEqual([e.id]);
+		await t.dbs.change({
+			id,
+			commandId: cid(),
+			commands: undone.inverses,
+			undo: true,
+		});
+		expect((await t.read(id, e.id)).title).toBe("Added");
+	});
+
+	test("a page named for a new entry must be a free page of this database", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const one = await t.add(id, "One");
+		const { pageId } = await t.dbs.openPage({ id, entryId: one });
+		const other = await t.notes.create({
+			parentId: null,
+			kind: "page",
+			title: "Mine",
+		});
+		for (const taken of [pageId, other.id, nid()])
+			await expect(
+				t.apply(id, { op: "entry.add", entry: entry("x", { pageId: taken }) }),
+			).rejects.toThrow();
+		expect(t.count("note_entry")).toBe(1);
+	});
+});
+
+describe("trash and delete", () => {
+	test("in the trash nothing can be changed; restoring brings the entry pages back", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const one = await t.add(id, "One");
+		const two = await t.add(id, "Two");
+		const { pageId } = await t.dbs.openPage({ id, entryId: one });
+		const gone = await t.dbs.openPage({ id, entryId: two });
+		await t.apply(id, { op: "entry.delete", entry: two, at: 0 });
+		t.app.clock.now += 1000;
+		await t.notes.trash({ id });
+		await expect(t.add(id, "x")).rejects.toThrow(/trash/);
+		await expect(t.dbs.openPage({ id, entryId: one })).rejects.toThrow(/trash/);
+		expect((await t.list(id)).total).toBe(1);
+		expect((await t.node(pageId))?.trashedAt).not.toBeNull();
+		await t.notes.restore({ id });
+		expect((await t.node(pageId))?.trashedAt).toBeNull();
+		// the deleted entry's page stays in the trash
+		expect((await t.node(gone.pageId))?.trashedAt).not.toBeNull();
+	});
+
+	test("deleting the database, or its folder, for good takes entries, pages and history", async () => {
+		const t = await setup();
+		const folder = await t.notes.create({
+			parentId: null,
+			kind: "folder",
+			title: "F",
+		});
+		for (const parent of [null, folder.id]) {
+			const id = await t.make("empty", parent);
+			const note = await t.column(id, "text");
+			const one = await t.add(id, "One", { values: { [note]: "x" } });
+			await t.dbs.openPage({ id, entryId: one });
+			await t.apply(id, { op: "column.delete", column: note });
+			const root = parent ?? id;
+			await t.notes.trash({ id: root });
+			await t.notes.deleteForever({ id: root });
+			await expect(t.dbs.get({ id })).rejects.toThrow(/No such/);
+		}
+		expect(await t.notes.tree()).toEqual([]);
+		for (const table of [
+			"note_database",
+			"note_entry",
+			"note_database_request",
+		])
+			expect(t.count(table), table).toBe(0);
+	});
+});
+
+describe("files", () => {
+	const PNG = Buffer.concat([
+		Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+		Buffer.alloc(64),
+	]);
+
+	test("a file that an entry uses, also a deleted one, goes to the database when its page is deleted", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const files = await t.column(id, "file");
+		const page = await t.notes.create({
+			parentId: null,
+			kind: "page",
+			title: "P",
+		});
+		const store = () =>
+			t.attachments.store({
+				noteId: page.id,
+				name: "a.png",
+				size: PNG.length,
+				stream: Readable.from([PNG]),
+			});
+		const live = await store();
+		const dead = await store();
+		const unused = await store();
+		const ref = (fileId: string) => [{ fileId, name: "a.png" }];
+		await t.add(id, "live", { values: { [files]: ref(live.fileId) } });
+		const gone = await t.add(id, "gone", {
+			values: { [files]: ref(dead.fileId) },
+		});
+		await t.apply(id, { op: "entry.delete", entry: gone, at: 0 });
+		// also in a column that was deleted since
+		await t.apply(id, { op: "column.delete", column: files });
+		await t.notes.trash({ id: page.id });
+		await t.notes.deleteForever({ id: page.id });
+		const ownerOf = (fileId: string) =>
+			t.db.$client
+				.prepare("select note_id from note_file where id = ?")
+				.pluck()
+				.get(fileId);
+		expect(ownerOf(live.fileId)).toBe(id);
+		expect(ownerOf(dead.fileId)).toBe(id);
+		expect(ownerOf(unused.fileId)).toBeUndefined();
+		await t.notes.trash({ id });
+		await t.notes.deleteForever({ id });
+		expect(t.count("note_file")).toBe(0);
+	});
+});
+
+describe("search", () => {
+	test("finds the database by what its entries say, and an entry's page itself", async () => {
+		const t = await setup();
+		const id = await t.make("board");
+		const schema = await t.schemaOf(id);
+		const status = schema.columns[0]?.id as string;
+		const doing = schema.columns[0]?.options?.[2];
+		const one = await t.add(id, "Repair the gutter", {
+			values: { [status]: doing?.id as string },
+		});
+		expect(await t.found("gutter")).toEqual([id]);
+		expect(await t.found("gutter doing")).toEqual([id]);
+		await t.apply(id, {
+			op: "option.change",
+			column: status,
+			option: { ...(doing as object), name: "Underway" } as never,
+		});
+		expect(await t.found("underway")).toEqual([id]);
+		expect(await t.found("doing")).toEqual([]);
+		const { pageId } = await t.dbs.openPage({ id, entryId: one });
+		expect((await t.found("gutter")).sort()).toEqual([id, pageId].sort());
+		await t.apply(id, { op: "entry.delete", entry: one, at: 0 });
+		expect(await t.found("gutter")).toEqual([]);
+	});
+
+	test("text written into the database's own page is said to be there and kept", async () => {
+		const t = await setup();
+		const id = await t.make();
+		expect((await t.dbs.get({ id })).hasText).toBe(false);
+		t.type(id, "written by an older neod");
+		expect((await t.dbs.get({ id })).hasText).toBe(true);
+		await t.add(id, "Entry words");
+		await t.add(id, "Größe der Tür");
+		expect(await t.found("größe tür")).toEqual([id]);
+		expect(await t.found("older")).toEqual([id]);
+		expect(await t.found("words")).toEqual([id]);
+	});
+});
+
+describe("live", () => {
+	const listen = (
+		databases: ReturnType<typeof createNoteDatabases>,
+		id: string,
+		rev: number,
+	) => {
+		const got: NotesDbEvent[] = [];
+		const watch = databases.watch(id, rev, (event) => got.push(event));
+		cleanup.push(watch.stop);
+		got.unshift(...watch.missed);
+		return got;
+	};
+
+	test("tells every change, also the ones missed while away", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const got = listen(t.databases, id, 0);
+		const one = await t.add(id, "One");
+		expect(got).toEqual([
+			expect.objectContaining({
+				rev: 1,
+				entries: [expect.objectContaining({ id: one })],
+				gone: [],
+			}),
+		]);
+		await t.add(id, "Two");
+		expect(listen(t.databases, id, 1)).toEqual([
+			expect.objectContaining({ rev: 2 }),
+		]);
+		expect(listen(t.databases, id, 2)).toEqual([]);
+		// a database put back from a backup
+		expect(listen(t.databases, id, 9)).toEqual([{ reset: true }]);
+		await t.column(id, "text");
+		expect(got.at(-1)).toMatchObject({ rev: 3, schema: expect.anything() });
+	});
+
+	test("after a restart, or when it went to the trash, a device is told to read anew", async () => {
+		const t = await setup();
+		const id = await t.make();
+		await t.add(id, "One");
+		// the server stopped between the change and telling the others
+		const later = t.start();
+		expect(listen(later.databases, id, 0)).toEqual([{ reset: true }]);
+		const got = listen(t.databases, id, 1);
+		await t.notes.trash({ id });
+		expect(got).toEqual([{ reset: true }]);
+	});
+});
+
+describe("an older neod", () => {
+	test("sees the database as an empty page and no entry in its tree", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const one = await t.add(id, "One");
+		await t.dbs.openPage({ id, entryId: one });
+		const old = NoteNode.omit({ database: true, entryOf: true });
+		const nodes = (await t.notes.tree()).map((n) => old.parse(n));
+		// its tree shows what hangs below folders
+		const folders = new Set(
+			nodes.filter((n) => n.kind === "folder").map((n) => n.id),
+		);
+		expect(
+			nodes
+				.filter((n) => n.parentId === null || folders.has(n.parentId))
+				.map((n) => [n.id, n.kind]),
+		).toEqual([[id, "page"]]);
+	});
+});
+
+describe("more about entry pages and files", () => {
+	const PNG = Buffer.concat([
+		Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+		Buffer.alloc(64),
+	]);
+	const upload = (t: Awaited<ReturnType<typeof setup>>, noteId: string) =>
+		t.attachments.store({
+			noteId,
+			name: "a.png",
+			size: PNG.length,
+			stream: Readable.from([PNG]),
+		});
+
+	test("an entry deleted for good takes the files of its page along", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const one = await t.add(id, "One");
+		const { pageId } = await t.dbs.openPage({ id, entryId: one });
+		await upload(t, pageId);
+		await t.apply(id, { op: "entry.delete", entry: one, at: 0 });
+		await t.apply(id, { op: "entry.purge", entry: one });
+		expect(await t.node(pageId)).toBeUndefined();
+		expect(t.count("note_file")).toBe(0);
+	});
+
+	test("with the storage away the entry goes and its page stays in the trash", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const one = await t.add(id, "One");
+		const { pageId } = await t.dbs.openPage({ id, entryId: one });
+		await upload(t, pageId);
+		await t.apply(id, { op: "entry.delete", entry: one, at: 0 });
+		t.storage.up = false;
+		const done = await t.apply(id, { op: "entry.purge", entry: one });
+		expect(done.gone).toEqual([one]);
+		expect((await t.node(pageId))?.trashedAt).not.toBeNull();
+		expect((await t.node(pageId))?.entryOf).toBeUndefined();
+		expect(t.count("note_file")).toBe(1);
+	});
+
+	test("the undo of a restore puts the page back into the trash", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const one = await t.add(id, "One");
+		const { pageId } = await t.dbs.openPage({ id, entryId: one });
+		await t.apply(id, { op: "entry.delete", entry: one, at: 0 });
+		t.app.clock.now += 1000;
+		const back = await t.apply(id, { op: "entry.restore", entry: one });
+		expect((await t.node(pageId))?.trashedAt).toBeNull();
+		await t.dbs.change({
+			id,
+			commandId: cid(),
+			commands: back.inverses,
+			undo: true,
+		});
+		expect((await t.node(pageId))?.trashedAt).not.toBeNull();
+	});
+});
+
+describe("remembered answers and the audit", () => {
+	test("an answer is kept for an hour", async () => {
+		const t = await setup();
+		const id = await t.make();
+		await t.add(id, "One");
+		expect(t.count("note_database_request")).toBe(1);
+		t.app.clock.now += 61 * MINUTE;
+		t.databases.housekeeping();
+		expect(t.count("note_database_request")).toBe(0);
+	});
+
+	test("an entry deleted for good leaves no value of it behind", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const one = await t.add(id, "Very private words");
+		await t.apply(id, { op: "entry.delete", entry: one, at: 0 });
+		const request = {
+			id,
+			commandId: cid(),
+			commands: [{ op: "entry.purge", entry: one } as DbCommand],
+		};
+		const first = await t.dbs.change(request);
+		expect(first.inverses).toHaveLength(1);
+		const rows = t.db.$client
+			.prepare("select result from note_database_request")
+			.pluck()
+			.all() as Buffer[];
+		expect(rows).toHaveLength(1);
+		expect(gunzipSync(rows[0] as Buffer).toString()).not.toContain("private");
+		expect(await t.dbs.change(request)).toEqual({ ...first, inverses: [] });
+	});
+
+	test("values and moving write no line, entries and columns one each", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const note = await t.column(id, "text");
+		const one = await t.add(id, "One");
+		expect(t.audits()).toEqual([
+			"notes.db.create",
+			"notes.db.schema",
+			"notes.db.entry.create",
+		]);
+		await t.apply(
+			id,
+			{ op: "entry.set", entry: one, column: note, value: "x" },
+			{ op: "entry.move", entry: one, sort: "z" },
+		);
+		expect(t.audits()).toHaveLength(3);
+		await t.apply(id, { op: "entry.delete", entry: one, at: 0 });
+		await t.apply(id, { op: "entry.restore", entry: one });
+		await t.apply(id, { op: "entry.delete", entry: one, at: 0 });
+		await t.apply(id, { op: "entry.purge", entry: one });
+		expect(t.audits().slice(3)).toEqual([
+			"notes.db.entry.delete",
+			"notes.db.entry.restore",
+			"notes.db.entry.delete",
+			"notes.db.entry.purge",
+		]);
+	});
+});
+
+describe("the size of a request", () => {
+	test("a change too large for HTTP is refused in plain words", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const note = await t.column(id, "text");
+		const port = (t.app.app.server.address() as AddressInfo).port;
+		const post = async (count: number) => {
+			const commands = Array.from({ length: count }, (_, i) => ({
+				op: "entry.add",
+				entry: entry(`${i}`, { values: { [note]: "x".repeat(20_000) } }),
+			}));
+			return fetch(`http://127.0.0.1:${port}/trpc/notes.db.change?batch=1`, {
+				method: "POST",
+				headers: {
+					"content-type": "application/json",
+					origin: "https://neo.test",
+					cookie: t.app.cookie,
+					"x-neo-csrf": t.csrf.token(t.session.id),
+				},
+				body: JSON.stringify({ 0: { id, commandId: cid(), commands } }),
+			});
+		};
+		const small = await post(50);
+		expect(small.status).toBe(200);
+		const large = await post(60);
+		expect(large.status).toBe(413);
+		expect(await large.json()).toMatchObject({
+			error: {
+				message: expect.stringContaining("too large"),
+				data: { code: "PAYLOAD_TOO_LARGE" },
+			},
+		});
+		expect((await t.dbs.get({ id })).stats.live).toBe(50);
+		// the same in a batch whose first call is another one
+		const batched = await fetch(
+			`http://127.0.0.1:${port}/trpc/notes.tree,notes.db.change?batch=1`,
+			{
+				method: "POST",
+				body: "x".repeat(2 * 1024 * 1024),
+				headers: {
+					origin: "https://neo.test",
+					"content-type": "application/json",
+				},
+			},
+		);
+		expect(await batched.json()).toMatchObject({
+			error: { data: { code: "PAYLOAD_TOO_LARGE" } },
+		});
+	});
+});
+
+describe("watching through the router", () => {
+	test("sends each change with the device's name, and ends with the database", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const events = (await t.dbs.watch({ id, rev: 0 }))[Symbol.asyncIterator]();
+		const first = events.next();
+		await new Promise((resolve) => setImmediate(resolve));
+		await t.add(id, "One");
+		expect((await first).value).toMatchObject({
+			rev: 1,
+			device: "Test browser",
+		});
+		await t.notes.trash({ id });
+		expect((await events.next()).value).toEqual({ reset: true });
+		await t.notes.deleteForever({ id });
+		expect((await events.next()).value).toEqual({ reset: true });
+		expect((await events.next()).done).toBe(true);
 	});
 });

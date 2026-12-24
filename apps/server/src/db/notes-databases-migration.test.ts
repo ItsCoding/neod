@@ -36,6 +36,14 @@ describe("migration 0142_notes_databases", () => {
 		runMigrations(db);
 		for (const table of TABLES) expect(count(db, table)).toBe(0);
 		expect(db.$client.prepare("select * from note").all()).toEqual(before);
+		const columns = (table: string) =>
+			db.$client
+				.prepare(`select name from pragma_table_info('${table}')`)
+				.pluck()
+				.all();
+		// for the housekeeping of values and for "stop keeping" of a version
+		expect(columns("note_database")).toContain("orphans");
+		expect(columns("note_database_version")).toContain("unnamed_at");
 	});
 
 	test("deleting the database's page takes everything along; an entry's page only lets go", () => {
