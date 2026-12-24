@@ -116,8 +116,8 @@ export interface RawStoreDeps {
 	places: MemoryLocations;
 	/** Writes all of `data` at `position`; tests replace it to fill the disk or to act in the middle of a write. */
 	write?: (handle: FileHandle, data: Buffer, position: number) => Promise<void>;
-	/** Counts that rows were stored, in the step that stores them (`count`) and after it (`keep`, which must not throw). */
-	written?: { count(): void; keep(): void };
+	/** Counts that rows were stored, in the step that stores them (`count`) and after it (`note`, which must not throw). */
+	written?: { count(): void; note(): void };
 	/** True while nothing may be moved (a restore is not done with). */
 	holdMoves?: () => boolean;
 	/** How many sessions' row ids are kept in memory, and how many ids in all. */
@@ -558,7 +558,7 @@ export function createRawStore(deps: RawStoreDeps): RawStore {
 			await cut();
 			throw outcome === "stopped" ? new MemoryStopped() : new MemoryLater(5);
 		}
-		deps.written?.keep();
+		deps.written?.note();
 		for (const row of writing) known.add(row.uuid);
 		const entry = cache.get(session.id);
 		if (entry) entry.bytes = position + data.length;

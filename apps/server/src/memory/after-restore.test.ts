@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import {
 	cp,
 	mkdir,
+	readdir,
 	readFile,
 	rm,
 	stat,
@@ -173,7 +174,7 @@ describe("with the conversations on the NAS", () => {
 		const after = await stat(fileIn(nasFolder(), kept));
 		expect([after.ino, after.mtimeMs]).toEqual([before.ino, before.mtimeMs]);
 		// the backup's copy is done with
-		expect(existsSync(restoredDir())).toBe(false);
+		expect(await readdir(restoredDir())).toEqual([]);
 		expect(again.memory.receiving.open()).toBe(true);
 		expect(await filesBelow(h.disk)).toEqual([]);
 	});
@@ -248,7 +249,7 @@ describe("with the conversations on the NAS", () => {
 			".neo-memory",
 			`${stays.projectId}/${stays.id}.mem`,
 		]);
-		expect(existsSync(restoredDir())).toBe(false);
+		expect(await readdir(restoredDir())).toEqual([]);
 	});
 
 	test("a NAS that does not answer loses nothing, and it is finished later", async () => {
@@ -291,6 +292,7 @@ describe("with the conversations on the NAS", () => {
 		expect(await again.memory.receiving.state()).toEqual({
 			open: true,
 			reason: null,
+			confirmKeep: { keepMonths: 12 },
 		});
 	});
 
@@ -317,6 +319,8 @@ describe("with the conversations on the NAS", () => {
 		await new Promise((resolve) => setTimeout(resolve, 60));
 
 		// the row that was written after the backup counts before the keep time is looked at
+		again.memory.receiving.confirmKeep();
+		await new Promise((resolve) => setTimeout(resolve, 40));
 		expect(await texts(again.memory, old)).toEqual(["a1", "a2"]);
 	});
 
@@ -403,50 +407,213 @@ describe("with the conversations on the NAS", () => {
 		expect(rowOf(again.db, s)?.rows).toBe(1);
 		expect(await texts(again.memory, s)).toEqual([]);
 	});
+});
 
-	test("without the list of deletions nothing is put back: a missing file counts as deleted", async () => {
-		const { memory, c } = await onNas();
-		const deleted = await c.session("a1");
-		const kept = await c.session("b1");
-		const copy = await backup(memory);
-		await memory.removal.delete({ by: "project", project: c.project });
-		await rm(listDir(), { recursive: true });
-		// only `deleted` is meant: `kept` is put where it was
-		await mkdir(dirname(fileIn(nasFolder(), kept)), { recursive: true });
-		await cp(fileIn(copy.files, kept), fileIn(nasFolder(), kept));
+/** A restore on a machine that has lost the list of deletions: one conversation is gone there, one is in its place. */
+async function withoutList(where: "nas" | "disk") {
+	const memory = start();
+	const c = computer(memory);
+	if (where === "nas") await memory.raw.moveTo("nas");
+	const lost = await c.session("a1");
+	const kept = await c.session("b1");
+	const copy = await backup(memory);
+	const root = where === "nas" ? nasFolder() : h.disk;
+	await rm(fileIn(root, lost));
+	await rm(listDir(), { recursive: true });
+	return { copy, lost, kept, root };
+}
 
+describe("without the list of deletions", () => {
+	for (const where of ["nas", "disk"] as const) {
+		test(`${where}: the owner is asked, and until then nothing is put back and no row goes`, async () => {
+			const { copy, lost, kept, root } = await withoutList(where);
+			const again = await restore(copy);
+
+			expect(await again.memory.restore.run()).toBe(false);
+
+			expect(again.memory.restore.asking()).toBe(true);
+			expect(existsSync(fileIn(root, lost))).toBe(false);
+			expect(rowOf(again.db, lost)?.rows).toBe(1);
+			expect(rowOf(again.db, kept)?.rows).toBe(1);
+			expect(await again.memory.receiving.state()).toEqual({
+				open: false,
+				reason: "list-missing",
+				askPutBack: true,
+			});
+			// the answers are confirmed: the question still keeps receiving closed
+			again.memory.receiving.confirm();
+			expect(again.memory.receiving.open()).toBe(false);
+			expect(await again.memory.receiving.state()).toEqual({
+				open: false,
+				reason: "put-back",
+				askPutBack: true,
+			});
+		});
+
+		test(`${where}: yes puts back what is missing and writes over nothing`, async () => {
+			const { copy, lost, kept, root } = await withoutList(where);
+			const again = await restore(copy);
+			await again.memory.restore.run();
+			const before = await stat(fileIn(root, kept));
+
+			again.memory.restore.answer(true);
+			expect(await again.memory.restore.run()).toBe(true);
+
+			expect(await texts(again.memory, lost)).toEqual(["a1"]);
+			const after = await stat(fileIn(root, kept));
+			expect([after.ino, after.mtimeMs]).toEqual([before.ino, before.mtimeMs]);
+			expect(await readdir(restoredDir())).toEqual([]);
+			// the keep time is asked about beside the list
+			expect(await again.memory.receiving.state()).toEqual({
+				open: false,
+				reason: "list-missing",
+				confirmKeep: { keepMonths: 12 },
+			});
+			again.memory.receiving.confirm();
+			expect(again.memory.receiving.open()).toBe(true);
+		});
+
+		test(`${where}: no leaves the files and takes the rows without a file out`, async () => {
+			const { copy, lost, kept, root } = await withoutList(where);
+			const again = await restore(copy);
+			await again.memory.restore.run();
+
+			again.memory.restore.answer(false);
+			expect(await again.memory.restore.run()).toBe(true);
+
+			expect(rowOf(again.db, lost)).toBeUndefined();
+			expect(rowOf(again.db, kept)?.rows).toBe(1);
+			expect(existsSync(fileIn(root, lost))).toBe(false);
+			expect(existsSync(fileIn(root, kept))).toBe(true);
+			expect(await readdir(restoredDir())).toEqual([]);
+			expect(again.memory.restore.asking()).toBe(false);
+		});
+	}
+
+	test("it asks again after a restart, and an answer given holds over one", async () => {
+		const { copy, lost } = await withoutList("nas");
 		const again = await restore(copy);
 		await again.memory.restore.run();
 
-		expect(rowOf(again.db, deleted)).toBeUndefined();
-		expect(existsSync(fileIn(nasFolder(), deleted))).toBe(false);
-		expect(rowOf(again.db, kept)?.rows).toBe(1);
-		expect(existsSync(restoredDir())).toBe(false);
-		// closed until the owner has looked
-		expect(await again.memory.receiving.state()).toEqual({
-			open: false,
-			reason: "list-missing",
-		});
-		again.memory.receiving.confirm();
-		expect(again.memory.receiving.open()).toBe(true);
+		const second = start(again.db);
+		await second.restore.run();
+		expect(second.restore.asking()).toBe(true);
+		expect(rowOf(again.db, lost)?.rows).toBe(1);
+
+		// answered, and neod ends before it is done
+		h.nas.state.gone = true;
+		second.restore.answer(true);
+		expect(await second.restore.run()).toBe(false);
+		h.nas.state.gone = false;
+		const third = start(again.db);
+		expect(await third.restore.run()).toBe(true);
+		expect(third.restore.asking()).toBe(false);
+		expect(await texts(third, lost)).toEqual(["a1"]);
 	});
 
-	test("confirming before the NAS answers does not turn the list into a trusted one", async () => {
-		const { memory, c } = await onNas();
-		const deleted = await c.session("a1");
-		const copy = await backup(memory);
-		await memory.removal.delete({ by: "everything" });
-		await rm(listDir(), { recursive: true });
+	test("a NAS that is away loses nothing: the question comes when it answers, and the answer waits for it", async () => {
+		const { copy, lost, root } = await withoutList("nas");
 		h.nas.state.gone = true;
 		const again = await restore(copy);
-		await again.memory.restore.run();
+
+		expect(await again.memory.restore.run()).toBe(false);
+		expect(again.memory.restore.asking()).toBe(false);
+		expect(() => again.memory.restore.answer(true)).toThrow();
 		again.memory.receiving.confirm();
-		expect(again.memory.receiving.open()).toBe(false);
+		expect(await again.memory.receiving.state()).toEqual({
+			open: false,
+			reason: "nas-away",
+		});
+		expect(rowOf(again.db, lost)?.rows).toBe(1);
+		expect(existsSync(restoredDir())).toBe(true);
 
 		h.nas.state.gone = false;
 		await again.memory.restore.run();
-		expect(rowOf(again.db, deleted)).toBeUndefined();
-		expect(existsSync(fileIn(nasFolder(), deleted))).toBe(false);
+		expect(again.memory.restore.asking()).toBe(true);
+		h.nas.state.gone = true;
+		again.memory.restore.answer(true);
+		expect(await again.memory.restore.run()).toBe(false);
+		expect(await again.memory.receiving.state()).toEqual({
+			open: false,
+			reason: "nas-away",
+		});
+		h.nas.state.gone = false;
+		expect(await again.memory.restore.run()).toBe(true);
+		expect(existsSync(fileIn(root, lost))).toBe(true);
+	});
+
+	test("with nothing to put back it does not ask", async () => {
+		const { memory, c } = await onNas();
+		const s = await c.session("a1");
+		const copy = await backup(memory);
+		await rm(listDir(), { recursive: true });
+		const again = await restore(copy);
+
+		expect(await again.memory.restore.run()).toBe(true);
+
+		expect(again.memory.restore.asking()).toBe(false);
+		expect(rowOf(again.db, s)?.rows).toBe(1);
+		expect(() => again.memory.restore.answer(false)).toThrow();
+	});
+
+	test("a backup without conversations asks nothing and takes no row out", async () => {
+		const { copy, lost } = await withoutList("nas");
+		const again = await restore(copy, { files: false });
+
+		expect(await again.memory.restore.run()).toBe(true);
+
+		expect(again.memory.restore.asking()).toBe(false);
+		expect(rowOf(again.db, lost)?.rows).toBe(1);
+	});
+});
+
+describe("the keep time that comes back", () => {
+	const DAYS = 24 * 60 * 60_000;
+	const pause = () => new Promise((resolve) => setTimeout(resolve, 40));
+
+	test("deletes nothing until the owner has confirmed it, also after a restart", async () => {
+		const { memory, c } = await onNas();
+		const old = await c.session("a1");
+		memory.keep.setMonths(3);
+		const copy = await backup(memory);
+		// the only change since the backup: the owner keeps everything now
+		memory.keep.setMonths(null);
+		h.now.value += 200 * DAYS;
+
+		const again = await restore(copy);
+		again.memory.start();
+		await expect.poll(() => again.memory.restore.pending()).toBe(false);
+		await pause();
+		expect(rowOf(again.db, old)).toBeDefined();
+		expect(await again.memory.receiving.state()).toEqual({
+			open: true,
+			reason: null,
+			confirmKeep: { keepMonths: 3 },
+		});
+
+		const next = start(again.db);
+		next.start();
+		await pause();
+		expect(rowOf(again.db, old)).toBeDefined();
+		expect(next.restore.keepHeld()).toBe(true);
+
+		next.receiving.confirmKeep();
+		await expect.poll(() => rowOf(again.db, old)).toBeUndefined();
+		expect(await next.receiving.state()).toEqual({ open: true, reason: null });
+		expect(start(again.db).restore.keepHeld()).toBe(false);
+	});
+
+	test("cannot be confirmed while the conversations are still being put back", async () => {
+		const { memory, c } = await onNas();
+		await c.session("a1");
+		const copy = await backup(memory);
+		h.nas.state.gone = true;
+		const again = await restore(copy);
+		await again.memory.restore.run();
+
+		expect(() => again.memory.receiving.confirmKeep()).toThrow();
+		expect((await again.memory.receiving.state()).confirmKeep).toBeUndefined();
+		expect(again.memory.restore.keepHeld()).toBe(true);
 	});
 });
 
@@ -511,6 +678,7 @@ describe("where the conversations are", () => {
 		h.nas.state.gone = true;
 		const next = start();
 		expect(next.restore.pending()).toBe(false);
+		expect(next.restore.keepHeld()).toBe(false);
 	});
 
 	test("a damaged record of neod's own counts as none", async () => {
@@ -541,24 +709,20 @@ describe("with the conversations on neod's own disk", () => {
 		expect(await texts(again.memory, lost)).toEqual(["a1"]);
 		expect(await texts(again.memory, newer)).toEqual(["b1", "b2"]);
 	});
-
-	test("a new machine without the list gets the backup's conversations", async () => {
-		const memory = start();
-		const c = computer(memory);
-		const s = await c.session("a1", "a2");
-		const copy = await backup(memory);
-		await rm(h.disk, { recursive: true });
-		await rm(listDir(), { recursive: true });
-
-		const again = await restore(copy);
-		await again.memory.restore.run();
-
-		expect(await texts(again.memory, s)).toEqual(["a1", "a2"]);
-		expect(rowOf(again.db, s)?.rows).toBe(2);
-	});
 });
 
 describe("what a backup reads", () => {
+	test("the folder a restore fills is neod's own from the start, and stays", async () => {
+		const memory = start();
+		expect(await readdir(restoredDir())).toEqual([]);
+		const c = computer(memory);
+		await c.session("a1");
+		const again = await restore(await backup(memory));
+		await again.memory.restore.run();
+		// the root swap would make a missing one root's, and neod could not read it
+		expect((await stat(restoredDir())).isDirectory()).toBe(true);
+	});
+
 	test("is the folder the conversations are in", async () => {
 		const memory = start();
 		expect(await memory.backupSource()).toBe(h.disk);

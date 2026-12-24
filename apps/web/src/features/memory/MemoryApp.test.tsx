@@ -253,6 +253,63 @@ describe("search", () => {
 		expect(confirmed).toHaveBeenCalled();
 	});
 
+	for (const [label, putBack] of [
+		["Yes, put back", true],
+		["No", false],
+	] as const)
+		test(`asks after a restore whether to put the conversations back: ${label}`, async () => {
+			const user = userEvent.setup();
+			api.memory.receiving.state.query.mockResolvedValue({
+				open: false,
+				reason: "put-back",
+				askPutBack: true,
+			});
+			api.memory.receiving.putBack.mutate.mockResolvedValue({
+				open: true,
+				reason: null,
+			});
+			renderMemory("/memory");
+			expect(
+				await text("Put back the conversations from the backup?"),
+			).toBeDefined();
+			expect(
+				await text(/What was deleted after that backup comes back too\./),
+			).toBeDefined();
+			await user.click(await button(label));
+			await waitFor(() =>
+				expect(
+					screen.queryByText("Put back the conversations from the backup?"),
+				).toBeNull(),
+			);
+			expect(api.memory.receiving.putBack.mutate).toHaveBeenCalledWith({
+				putBack,
+			});
+			expect(confirmed).toHaveBeenCalled();
+		});
+
+	test("after a restore the keep time waits to be confirmed, also while neod takes what comes", async () => {
+		const user = userEvent.setup();
+		api.memory.receiving.state.query.mockResolvedValue({
+			open: true,
+			reason: null,
+			confirmKeep: { keepMonths: 3 },
+		});
+		api.memory.receiving.confirmKeep.mutate.mockResolvedValue({
+			open: true,
+			reason: null,
+		});
+		renderMemory("/memory");
+		expect(await text(/conversations are kept for 3 months/)).toBeDefined();
+		expect(
+			screen.queryByText("neod takes nothing from your computers right now"),
+		).toBeNull();
+		await user.click(await button("Confirm keep time"));
+		await waitFor(() =>
+			expect(screen.queryByText(/conversations are kept for/)).toBeNull(),
+		);
+		expect(api.memory.receiving.confirmKeep.mutate).toHaveBeenCalled();
+	});
+
 	test("says that a restore is still being finished, with nothing to confirm", async () => {
 		api.memory.receiving.state.query.mockResolvedValue({
 			open: false,

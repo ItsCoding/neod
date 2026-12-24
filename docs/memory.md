@@ -95,6 +95,29 @@ ask for your password.
 The app says so at the top. A full disk or a NAS that does not answer passes by itself. After a restore without the list of
 decisions, or when that list cannot be read, neod takes nothing until you have looked at the answers and confirmed once.
 
+## After a restore of neod
+
+A restore brings an older database back. The conversations on the NAS or on neod's disk lived on since then, so neod does
+not replace them. The same holds for both places:
+
+- **Only what is missing is put back.** A file that is there is never written over; where it holds more than the older
+  database counts, the newer messages count again. (Putting back needs the backup to hold the conversations.)
+- **What you deleted since the backup stays deleted**, by the list neod keeps outside the backup.
+- **Without that list** (a new machine, for example) neod cannot know what you deleted. It asks once: "Put back the
+  conversations from the backup?" What was deleted after that backup comes back too. **Yes** puts back what is missing.
+  **No** leaves the files as they are and takes conversations without a file out of the lists. Until you answer, nothing is
+  put back, nothing is taken out, and neod takes nothing from your computers. The question asks for your password.
+- **The keep time** of the backup comes back with the database. Nothing is deleted by age until you have confirmed it in the
+  app (or chosen another one).
+- When the NAS does not answer, nothing is lost: neod tries again every minute. Until it is done it takes nothing from your
+  computers, does not move the conversations and deletes nothing by age.
+- Where the conversations are is remembered outside the backup: a backup from before a move to the NAS does not send neod
+  back to its own disk. On a new machine that memory is gone and the backup's place counts.
+
+**Sessions that began after the backup** are not in the older database, and a project first stored after it has lost its key
+with it. Their files stay where they are, sealed, and are not shown. A restore never deletes them. A later move of the
+conversations to the other place does not take them along and removes them with the old folder.
+
 ## Limits
 
 - Only Claude Code, on macOS and Linux, 2.1.326 or newer. The question has been tried in the terminal; the VS Code extension

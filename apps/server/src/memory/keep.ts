@@ -43,6 +43,10 @@ export function createKeep(deps: {
 	clock: () => number;
 	removal: Pick<Removal, "finish" | "deleteBefore">;
 	log?: (message: string, detail?: Record<string, unknown>) => void;
+	/** Told of every change of the keep time (a restore of an older backup would lose it). */
+	changed?: () => void;
+	/** True while nothing may go by age (a keep time that a restore brought back); noted deletions are still finished. */
+	held?: () => boolean;
 	/** For tests. */
 	everyMs?: number;
 }): Keep {
@@ -66,7 +70,7 @@ export function createKeep(deps: {
 		running ??= (async () => {
 			await removal.finish();
 			const keep = months();
-			if (keep !== null)
+			if (keep !== null && !deps.held?.())
 				await removal.deleteBefore(monthsBefore(clock(), keep));
 		})().finally(() => {
 			running = null;
@@ -93,6 +97,7 @@ export function createKeep(deps: {
 					set: { value, updatedAt: clock() },
 				})
 				.run();
+			deps.changed?.();
 		},
 		run,
 		start() {

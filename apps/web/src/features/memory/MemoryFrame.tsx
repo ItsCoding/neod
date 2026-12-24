@@ -1,3 +1,4 @@
+import type { MemoryReceiving } from "@neo/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Banner } from "@/components/ui/banner";
@@ -102,9 +103,11 @@ const CLOSED = {
 		"The NAS does not answer. Computers keep their conversations and send them when it is back.",
 	restoring:
 		"neod was restored and is putting your conversations back. Computers keep theirs and send them when this is done.",
+	"put-back":
+		"neod was restored and waits for your answer. Computers keep their conversations and send them after it.",
 } as const;
 
-/** Shown while neod takes nothing from the computers. */
+/** Shown while neod takes nothing from the computers, and for what a restore of neod asks the owner. */
 function ReceivingBanner() {
 	const queryClient = useQueryClient();
 	const retryAfterConfirm = useRetryAfterConfirm();
@@ -115,37 +118,118 @@ function ReceivingBanner() {
 		refetchInterval: (query) =>
 			query.state.data?.open === false ? 10_000 : false,
 	}).data;
-	const confirm = useMutation({
-		mutationFn: () =>
-			retryAfterConfirm(() => trpcClient.memory.receiving.confirm.mutate()),
-		onSuccess: (next) => queryClient.setQueryData(memoryKeys.receiving, next),
-		onError: (error) => {
+	const answered = {
+		onSuccess: (next: MemoryReceiving) => {
+			queryClient.setQueryData(memoryKeys.receiving, next);
+			// an answer may take conversations out of the lists
+			void queryClient.invalidateQueries({
+				queryKey: memoryKeys.all,
+				predicate: (query) => query.queryKey[1] !== memoryKeys.receiving[1],
+			});
+		},
+		onError: (error: unknown) => {
 			if (!isConfirmCancelled(error))
 				toast(errorText(error), { kind: "error" });
 		},
+	};
+	const confirm = useMutation({
+		mutationFn: () =>
+			retryAfterConfirm(() => trpcClient.memory.receiving.confirm.mutate()),
+		...answered,
 	});
-	if (!state || state.open || state.reason === null) return null;
+	const putBack = useMutation({
+		mutationFn: (yes: boolean) =>
+			retryAfterConfirm(() =>
+				trpcClient.memory.receiving.putBack.mutate({ putBack: yes }),
+			),
+		...answered,
+	});
+	const confirmKeep = useMutation({
+		mutationFn: () =>
+			retryAfterConfirm(() => trpcClient.memory.receiving.confirmKeep.mutate()),
+		...answered,
+	});
+	if (!state) return null;
 	const owner =
 		state.reason === "list-missing" || state.reason === "list-damaged";
+	const keep = state.confirmKeep?.keepMonths;
 	return (
-		<div className="mm-gap">
-			<Banner
-				kind="warn"
-				title="neod takes nothing from your computers right now"
-				action={
-					owner ? (
-						<Button
-							size="sm"
-							loading={confirm.isPending}
-							onClick={() => confirm.mutate()}
-						>
-							Confirm
-						</Button>
-					) : undefined
-				}
-			>
-				{CLOSED[state.reason]}
-			</Banner>
-		</div>
+		<>
+			{state.askPutBack ? (
+				<div className="mm-gap">
+					<Banner
+						kind="warn"
+						title="Put back the conversations from the backup?"
+						action={
+							<>
+								<Button
+									size="sm"
+									disabled={putBack.isPending}
+									onClick={() => putBack.mutate(true)}
+								>
+									Yes, put back
+								</Button>
+								<Button
+									size="sm"
+									variant="ghost"
+									disabled={putBack.isPending}
+									onClick={() => putBack.mutate(false)}
+								>
+									No
+								</Button>
+							</>
+						}
+					>
+						neod was restored and the list of what you deleted is gone. Yes puts
+						back only what is missing and overwrites nothing. What was deleted
+						after that backup comes back too. With No, conversations whose files
+						are gone leave the list.
+					</Banner>
+				</div>
+			) : null}
+			{!state.open && state.reason !== null ? (
+				<div className="mm-gap">
+					<Banner
+						kind="warn"
+						title="neod takes nothing from your computers right now"
+						action={
+							owner ? (
+								<Button
+									size="sm"
+									loading={confirm.isPending}
+									onClick={() => confirm.mutate()}
+								>
+									Confirm
+								</Button>
+							) : undefined
+						}
+					>
+						{CLOSED[state.reason]}
+					</Banner>
+				</div>
+			) : null}
+			{state.confirmKeep ? (
+				<div className="mm-gap">
+					<Banner
+						kind="warn"
+						title="Check how long conversations are kept"
+						action={
+							<Button
+								size="sm"
+								loading={confirmKeep.isPending}
+								onClick={() => confirmKeep.mutate()}
+							>
+								Confirm keep time
+							</Button>
+						}
+					>
+						neod was restored with the keep time of that backup: conversations
+						are kept {keep === null ? "with no limit" : `for ${keep} months`}.
+						Nothing is deleted by age until you confirm. To change it, open
+						Storage.
+					</Banner>
+				</div>
+			) : null}
+		</>
 	);
 }

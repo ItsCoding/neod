@@ -498,26 +498,6 @@ export const MemoryComputer = z.strictObject({
 });
 export type MemoryComputer = z.infer<typeof MemoryComputer>;
 
-/**
- * Whether neod takes what computers send, and why not. `list-missing` and `list-damaged`: the list of what was decided
- * (kept beside the database, not in a backup) cannot be trusted, and the owner confirms once. `disk-full`, `nas-away` and
- * `restoring` (after a restore of neod, until what is missing is back) go on by themselves: when there is room, when the
- * share answers, when the files are through.
- */
-export const MemoryReceiving = z.strictObject({
-	open: z.boolean(),
-	reason: z
-		.enum([
-			"list-missing",
-			"list-damaged",
-			"disk-full",
-			"nas-away",
-			"restoring",
-		])
-		.nullable(),
-});
-export type MemoryReceiving = z.infer<typeof MemoryReceiving>;
-
 /** "Add a computer": the one command to run there, good once until `expiresAt`. */
 export const MemoryInvite = z.strictObject({
 	command: z.string().min(1).max(2000),
@@ -530,6 +510,31 @@ export const MemoryKeepMonths = z
 	.union([z.literal(3), z.literal(6), z.literal(12), z.literal(24)])
 	.nullable();
 export type MemoryKeepMonths = z.infer<typeof MemoryKeepMonths>;
+
+/**
+ * Whether neod takes what computers send, and why not. `list-missing` and `list-damaged`: the list of what was decided
+ * (kept beside the database, not in a backup) cannot be trusted, and the owner confirms once. `disk-full`, `nas-away` and
+ * `restoring` (after a restore of neod, until what is missing is back) go on by themselves: when there is room, when the
+ * share answers, when the files are through. `put-back`: after a restore, until the owner has answered.
+ */
+export const MemoryReceiving = z.strictObject({
+	open: z.boolean(),
+	reason: z
+		.enum([
+			"list-missing",
+			"list-damaged",
+			"disk-full",
+			"nas-away",
+			"restoring",
+			"put-back",
+		])
+		.nullable(),
+	/** After a restore without the list of deletions: put back the conversations of the backup? Asked once. */
+	askPutBack: z.literal(true).optional(),
+	/** After a restore: the keep time that came back. Nothing goes by age until the owner confirms it. */
+	confirmKeep: z.strictObject({ keepMonths: MemoryKeepMonths }).optional(),
+});
+export type MemoryReceiving = z.infer<typeof MemoryReceiving>;
 
 /** Where the stored conversations are. */
 export const MemoryLocation = z.enum(["disk", "nas"]);

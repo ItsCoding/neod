@@ -49,6 +49,15 @@ function memoryOf(ctx: Context) {
 	return memory;
 }
 
+/** Before anything goes by age: not while a restore still has files to put back. */
+function notWhileRestoring(memory: ReturnType<typeof memoryOf>) {
+	if (memory.restore.pending())
+		throw new NeoError(
+			"CONFLICT",
+			"The conversations are still being put back after a restore",
+		);
+}
+
 /** `target`: an id, never a name. */
 const audit = (ctx: Context, action: string, target?: string) =>
 	writeAudit(ctx.deps.db, ctx.deps.clock(), {
@@ -207,8 +216,13 @@ const storage = router({
 					: monthsBefore(ctx.deps.clock(), input.keepMonths);
 			const goes =
 				before !== null && memory.removal.sizeBefore(before).sessions > 0;
-			if (goes) consumeConfirmation(ctx);
+			if (goes) {
+				notWhileRestoring(memory);
+				consumeConfirmation(ctx);
+			}
 			memory.keep.setMonths(input.keepMonths);
+			// chosen now: the question after a restore is answered
+			if (!memory.restore.pending()) memory.restore.confirmKeep();
 			if (goes) await memory.removal.deleteBefore(before);
 			audit(ctx, "memory.keep.set", String(input.keepMonths ?? "no-limit"));
 			return memory.views.storage();
@@ -223,7 +237,10 @@ const storage = router({
 		.input(MemoryDelete)
 		.output(MemoryDeleteSize)
 		.mutation(async ({ ctx, input }) => {
-			const deleted = await memoryOf(ctx).removal.delete(input);
+			const memory = memoryOf(ctx);
+			// the ages in the database may still be those of the backup
+			if (input.by === "age") notWhileRestoring(memory);
+			const deleted = await memory.removal.delete(input);
 			audit(
 				ctx,
 				"memory.delete",
@@ -328,5 +345,33 @@ export const memoryRouter = router({
 				audit(ctx, "memory.receiving.confirm");
 				return memory.receiving.state();
 			}),
+
+		// critical: yes brings back what may have been deleted, no takes rows out for good
+		putBack: panelOnly
+			.use(criticalStep)
+			.input(z.strictObject({ putBack: z.boolean() }))
+			.output(MemoryReceiving)
+			.mutation(({ ctx, input }) => {
+				const memory = memoryOf(ctx);
+				memory.receiving.putBack(input.putBack);
+				audit(ctx, "memory.restore.putback", input.putBack ? "yes" : "no");
+				return memory.receiving.state();
+			}),
+
+		/** The keep time a restore brought back is right. What is older than it goes, so then it asks for the password. */
+		confirmKeep: panelOnly.output(MemoryReceiving).mutation(({ ctx }) => {
+			const memory = memoryOf(ctx);
+			const months = memory.keep.months();
+			notWhileRestoring(memory);
+			if (
+				months !== null &&
+				memory.removal.sizeBefore(monthsBefore(ctx.deps.clock(), months))
+					.sessions > 0
+			)
+				consumeConfirmation(ctx);
+			memory.receiving.confirmKeep();
+			audit(ctx, "memory.keep.confirm", String(months ?? "no-limit"));
+			return memory.receiving.state();
+		}),
 	}),
 });

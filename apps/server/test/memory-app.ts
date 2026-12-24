@@ -22,6 +22,7 @@ export async function startMemoryApp(
 		...options,
 		// the gateway's private names, as the owner sets them up
 		seed: (db) => {
+			options.seed?.(db);
 			db.insert(setting)
 				.values({
 					key: "gateway",

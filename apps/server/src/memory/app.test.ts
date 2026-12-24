@@ -1,4 +1,10 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type {
@@ -8,6 +14,7 @@ import type {
 	MemoryOverview,
 	MemoryProjectDetail,
 	MemoryProjectSummary,
+	MemoryReceiving,
 	MemorySessionPage,
 	MemoryStorage,
 } from "@neo/shared";
@@ -18,7 +25,12 @@ import {
 	startMemoryApp,
 } from "../../test/memory-app.js";
 import { kindOfProcedure } from "../access/map.js";
-import { audit, memoryDevice } from "../db/schema.js";
+import {
+	audit,
+	memoryDevice,
+	memoryProject,
+	memorySession,
+} from "../db/schema.js";
 
 let dir: string;
 let app: MemoryApp;
@@ -427,4 +439,104 @@ test("no audit line holds a project's name or a text", async () => {
 	const lines = JSON.stringify(app.h.db.select().from(audit).all());
 	for (const word of ["demo", "site", "first", "third", "An old one"])
 		expect(lines).not.toContain(word);
+});
+
+describe("after a restore", () => {
+	/**
+	 * neod on a new machine: the database knows a conversation of long ago that the disk does not have, the backup's copy
+	 * of the files has it, and the list of deletions is gone.
+	 */
+	async function restored() {
+		await app.h.close();
+		const folder = join(dir, "after");
+		mkdirSync(`${folder}-deletions`, { recursive: true });
+		writeFileSync(
+			join(`${folder}-deletions`, "state.json"),
+			JSON.stringify({ v: 1, place: { at: { location: "disk" } }, writes: 3 }),
+		);
+		mkdirSync(join(`${folder}-restored`, "p1"), { recursive: true });
+		writeFileSync(join(`${folder}-restored`, "p1", "s1.mem"), "sealed");
+		app = await startMemoryApp(folder, {
+			seed: (db) => {
+				db.insert(memoryProject)
+					.values({ id: "p1", name: "demo", createdAt: 1 })
+					.run();
+				db.insert(memoryDevice)
+					.values({
+						id: "d1",
+						name: "laptop",
+						platform: "linux",
+						tokenId: "t1",
+						createdAt: 1,
+					})
+					.run();
+				db.insert(memorySession)
+					.values({
+						id: "s1",
+						projectId: "p1",
+						deviceId: "d1",
+						externalId: "e1",
+						startedAt: 1,
+						lastAt: 1,
+						rows: 1,
+						bytes: 6,
+					})
+					.run();
+			},
+		});
+		return join(folder, "p1", "s1.mem");
+	}
+	const state = () => app.get<MemoryReceiving>("memory.receiving.state");
+	const sessions = () => app.h.db.select().from(memorySession).all();
+
+	test("the question and the keep time are the owner's, with the password", async () => {
+		const file = await restored();
+		await expect.poll(async () => (await state()).askPutBack).toBe(true);
+		const answer = () =>
+			app.session.mutate("memory.receiving.putBack", { putBack: true });
+		expect((await answer()).status).toBe(403);
+		expect(existsSync(file)).toBe(false);
+		await app.confirm();
+		expect((await answer()).status).toBe(200);
+		await expect.poll(() => existsSync(file)).toBe(true);
+		await expect
+			.poll(async () => (await state()).confirmKeep)
+			.toEqual({ keepMonths: 12 });
+		expect(actions()).toContain("memory.restore.putback");
+		// asked once
+		await app.confirm();
+		expect((await answer()).status).not.toBe(200);
+
+		// the conversation is older than the keep time: confirming deletes it, so it asks again
+		expect(sessions()).toHaveLength(1);
+		const confirmKeep = () =>
+			app.session.mutate("memory.receiving.confirmKeep", undefined);
+		expect((await confirmKeep()).status).toBe(403);
+		expect(sessions()).toHaveLength(1);
+		await app.confirm();
+		expect((await confirmKeep()).status).toBe(200);
+		await expect.poll(() => sessions()).toHaveLength(0);
+		expect((await state()).confirmKeep).toBeUndefined();
+		expect(actions()).toContain("memory.keep.confirm");
+	});
+
+	test("a keep time chosen anew is the confirmation", async () => {
+		await restored();
+		await expect.poll(async () => (await state()).askPutBack).toBe(true);
+		// while files are still to be put back, nothing is deleted by age at the owner's word either
+		await app.confirm();
+		const early = await app.session.mutate("memory.storage.delete", {
+			by: "age",
+			months: 6,
+		});
+		expect(early.status).toBe(409);
+		await app.confirm();
+		await app.run("memory.receiving.putBack", { putBack: false });
+		await expect.poll(() => sessions()).toHaveLength(0);
+		await expect
+			.poll(async () => (await state()).confirmKeep)
+			.toEqual({ keepMonths: 12 });
+		await app.run("memory.storage.setKeep", { keepMonths: null });
+		expect((await state()).confirmKeep).toBeUndefined();
+	});
 });

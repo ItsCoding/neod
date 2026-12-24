@@ -33,7 +33,7 @@ export type Api = {
 		conversations: { get: Q };
 		search: M;
 		invite: M;
-		receiving: { state: Q; confirm: M };
+		receiving: { state: Q; confirm: M; putBack: M; confirmKeep: M };
 	};
 };
 
@@ -65,7 +65,12 @@ export const makeApi = (): Api => ({
 		conversations: { get: query() },
 		search: mutate(),
 		invite: mutate(),
-		receiving: { state: query(), confirm: mutate() },
+		receiving: {
+			state: query(),
+			confirm: mutate(),
+			putBack: mutate(),
+			confirmKeep: mutate(),
+		},
 	},
 });
 

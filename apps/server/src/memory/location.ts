@@ -21,7 +21,8 @@ import { createNasGuard } from "./nas-guard.js";
 
 /**
  * The one configured folder (`NEO_MEMORY_DIR`) and the folders beside it. Only `raw` is backed up. `restored` is where a
- * restore of neod leaves the backup's copy of it, until what is missing has been taken from there (`after-restore.ts`).
+ * restore of neod leaves the backup's copy of it, until what is missing has been taken from there (`after-restore.ts`);
+ * it is made and emptied by neod.
  */
 export const memoryDirs = (dir: string) => ({
 	raw: dir,

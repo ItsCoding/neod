@@ -119,6 +119,10 @@ export interface Memory {
 		state(): Promise<MemoryReceiving>;
 		/** The owner saw the answers after a list was lost or damaged: the list starts anew. */
 		confirm(): void;
+		/** The owner's answer to the question after a restore without the list. Throws `NeoError` when none is open. */
+		putBack(yes: boolean): void;
+		/** The owner saw the keep time a restore brought back; what is older than it goes now. Throws `NeoError`. */
+		confirmKeep(): void;
 	};
 	/** A one-time code for "Add a computer", as the command to run there. */
 	invite(origin: string): MemoryInvite;
@@ -164,12 +168,13 @@ export function createMemory(deps: MemoryDeps): Memory {
 		listed: decisions.state() === "ok",
 		log,
 	});
+	const written = record.written(() => places.state());
 	const raw = createRawStore({
 		db,
 		keys: createProjectKeys(deps.secrets),
 		places,
 		write: deps.write,
-		written: record.written(() => places.state()),
+		written,
 		holdMoves: () => restore.pending(),
 		log,
 	});
@@ -204,7 +209,17 @@ export function createMemory(deps: MemoryDeps): Memory {
 		});
 	const removal = createRemoval({ db, raw, decisions, clock });
 	restore.follow(removal);
-	const keep = createKeep({ db, clock, removal, log });
+	const keep = createKeep({
+		db,
+		clock,
+		removal,
+		log,
+		changed() {
+			written.count();
+			written.note();
+		},
+		held: () => restore.keepHeld(),
+	});
 	const exporter = createExport({
 		db,
 		raw,
@@ -263,10 +278,15 @@ export function createMemory(deps: MemoryDeps): Memory {
 	const open = () => listed() && !restore.pending();
 	let retry: ReturnType<typeof setTimeout> | undefined;
 	let stopped = false;
+	let started = false;
+	let gone = false;
 	/** What waits for a restore to be done with: the keep rounds, and a move that was cut off. */
 	const goOn = async (): Promise<void> => {
+		clearTimeout(retry);
 		if (!(await restore.run())) {
-			if (stopped) return;
+			// while the owner is asked, the answer goes on from here
+			if (stopped || restore.asking()) return;
+			clearTimeout(retry);
 			retry = setTimeout(
 				() => void goOn().catch(failed("memory: a move could not go on")),
 				deps.restoreRetryMs ?? RETRY_MS,
@@ -274,34 +294,46 @@ export function createMemory(deps: MemoryDeps): Memory {
 			retry.unref();
 			return;
 		}
-		if (stopped) return;
+		if (stopped || gone) return;
+		gone = true;
 		keep.start();
 		const { moving } = places.state();
 		// a move that was cut off goes on where it can be seen and stopped
 		if (moving && jobs) await startMove(moving.location);
 		else await raw.resume();
 	};
+	/** Whether the device routes take anything, and why not. */
+	const taking = async (): Promise<MemoryReceiving> => {
+		const asked = restore.asking() ? { askPutBack: true as const } : {};
+		if (!listed())
+			return {
+				open: false,
+				reason:
+					decisions.state() === "missing" ? "list-missing" : "list-damaged",
+				...asked,
+			};
+		if (restore.asking()) return { open: false, reason: "put-back", ...asked };
+		const place = places.state().at;
+		try {
+			if (await places.low(place, await places.root(place)))
+				return { open: false, reason: "disk-full" };
+		} catch {
+			return {
+				open: false,
+				reason: place.location === "nas" ? "nas-away" : "disk-full",
+			};
+		}
+		if (restore.pending()) return { open: false, reason: "restoring" };
+		return { open: true, reason: null };
+	};
 	const receiving: Memory["receiving"] = {
 		open,
 		async state() {
-			if (!listed())
-				return {
-					open: false,
-					reason:
-						decisions.state() === "missing" ? "list-missing" : "list-damaged",
-				};
-			const place = places.state().at;
-			try {
-				if (await places.low(place, await places.root(place)))
-					return { open: false, reason: "disk-full" };
-			} catch {
-				return {
-					open: false,
-					reason: place.location === "nas" ? "nas-away" : "disk-full",
-				};
-			}
-			if (restore.pending()) return { open: false, reason: "restoring" };
-			return { open: true, reason: null };
+			const now = await taking();
+			// asked beside whatever else holds, once the files are through
+			return restore.keepHeld() && !restore.pending()
+				? { ...now, confirmKeep: { keepMonths: keep.months() } }
+				: now;
 		},
 		confirm() {
 			if (!applied) {
@@ -309,6 +341,15 @@ export function createMemory(deps: MemoryDeps): Memory {
 				applied = true;
 			}
 			decisions.begin(clock());
+		},
+		putBack(yes) {
+			restore.answer(yes);
+			if (started) void goOn().catch(failed("memory: a move could not go on"));
+			else void restore.run();
+		},
+		confirmKeep() {
+			restore.confirmKeep();
+			void keep.run().catch(failed("memory: old conversations stayed"));
 		},
 	};
 	return {
@@ -354,6 +395,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		},
 		start() {
 			stopped = false;
+			started = true;
 			void deleted.then(goOn).catch(failed("memory: a move could not go on"));
 		},
 		stop() {

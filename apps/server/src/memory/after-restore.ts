@@ -1,5 +1,6 @@
 import {
 	closeSync,
+	existsSync,
 	fsyncSync,
 	mkdirSync,
 	openSync,
@@ -10,6 +11,7 @@ import {
 } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
+import { NeoError } from "@neo/shared";
 import { and, eq, gt } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/open.js";
@@ -20,22 +22,34 @@ import type { RawStore } from "./raw-store.js";
 import type { Removal } from "./remove.js";
 
 // A restore of neod brings an older database back. The conversations lived on: on the NAS, or in neod's folder. What holds
-// then (the owner's rule): only what is missing is put back, a file that is there is never written over, and what was
-// deleted since the backup stays deleted.
+// then (the owner's rules): only what is missing is put back, a file that is there is never written over, and what was
+// deleted since the backup stays deleted. Without the list of deletions neod cannot tell what that was: then it asks the
+// owner once whether to put back what is missing, and takes no row out before the answer. The keep time of the backup comes
+// back with the database: nothing goes by age until the owner has confirmed it.
 //
 // Kept beside the list of decisions, in the folder no backup holds: where the conversations are (the restored database may
 // name an older place, or old places to clean), how many writes there were (a database with fewer is an older one), and
-// whether a restore is still to be done with. Receiving, moving and the keep rounds wait for that.
+// what of a restore is still open. Receiving and moving wait for the files.
 
 const STATE_FILE = "state.json";
 const WRITES = "memory.writes";
+
+const Restore = z.strictObject({
+	/** The list of decisions was there to be trusted when the restore was seen. */
+	listed: z.boolean(),
+	/** The owner's answer to "put back the conversations from the backup?", once given. */
+	putBack: z.boolean().optional(),
+});
+type Restore = z.infer<typeof Restore>;
 
 const Kept = z.strictObject({
 	v: z.literal(1),
 	place: PlaceState,
 	writes: z.number().int().nonnegative(),
-	/** A restore that is not done with; `listed`: the list of decisions was there to be trusted when it was seen. */
-	restore: z.strictObject({ listed: z.boolean() }).optional(),
+	/** A restore whose files are not done with. */
+	restore: Restore.optional(),
+	/** A restore brought a keep time back that the owner has not confirmed. */
+	keepHeld: z.literal(true).optional(),
 });
 type Kept = z.infer<typeof Kept>;
 
@@ -101,10 +115,10 @@ export function createKeptRecord(deps: {
 		setWrites,
 		/** For `LocationDeps.saving`. */
 		placeSaved: (place: PlaceState) => change({ place }),
-		/** For `RawStoreDeps.written`. */
+		/** A change that a restore of an older backup would lose: rows stored, the keep time. */
 		written: (place: () => PlaceState) => ({
 			count: () => setWrites(writes() + 1),
-			keep() {
+			note() {
 				try {
 					change({ place: place(), writes: writes() });
 				} catch (error) {
@@ -121,10 +135,17 @@ export function createKeptRecord(deps: {
 export type KeptRecord = ReturnType<typeof createKeptRecord>;
 
 export interface AfterRestore {
-	/** A restore is not done with: nothing is received, moved or removed by age. */
+	/** The files of a restore are not done with: nothing is received or moved, and nothing goes by age. */
 	pending(): boolean;
 	/** Does what can be done now; true when nothing is left. Never throws. One run at a time. */
 	run(): Promise<boolean>;
+	/** The owner is to be asked whether to put back the conversations of the backup. */
+	asking(): boolean;
+	/** The owner's answer; `run` then does it. Throws `NeoError` CONFLICT when nothing is asked. */
+	answer(putBack: boolean): void;
+	/** Nothing goes by age until the owner has confirmed the keep time that came back. */
+	keepHeld(): boolean;
+	confirmKeep(): void;
 }
 
 export function createAfterRestore(deps: {
@@ -140,16 +161,32 @@ export function createAfterRestore(deps: {
 }): AfterRestore & { follow(removal: Pick<Removal, "onRemove">): void } {
 	const { db, record, places, restoredDir } = deps;
 
-	const hasCopy = () => {
+	// neod's own from the start: the root swap of a restore would make a missing one root's, and neod could not read it
+	try {
+		mkdirSync(restoredDir, { recursive: true, mode: 0o700 });
+	} catch (error) {
+		deps.log?.("memory: the folder for a restore could not be made", {
+			code: code(error),
+		});
+	}
+
+	const copied = () => {
 		try {
-			return readdirSync(restoredDir).length > 0;
-		} catch {
-			return false;
+			return readdirSync(restoredDir);
+		} catch (error) {
+			if (code(error) !== "ENOENT")
+				deps.log?.("memory: the backup's copy could not be read", {
+					code: code(error),
+				});
+			return [];
 		}
 	};
+	const hasCopy = () => copied().length > 0;
+
+	let keepHeld = false;
 
 	/** Before anything looks at a place: was the database put back, and where are the conversations? */
-	function detect(): { listed: boolean } | undefined {
+	function detect(): Restore | undefined {
 		const kept = record.read();
 		const writes = record.writes();
 		const older = kept ? kept.writes > writes : writes > 0;
@@ -163,7 +200,9 @@ export function createAfterRestore(deps: {
 			const state = places.state();
 			if (state.moving || state.leftover) places.save({ at: state.at });
 		}
+		keepHeld = restored || kept?.keepHeld === true;
 		if (!restored) return kept?.restore;
+		// a restore on top of one that is still open: asked anew
 		const restore = {
 			listed: (kept?.restore?.listed ?? true) && deps.listed,
 		};
@@ -172,6 +211,7 @@ export function createAfterRestore(deps: {
 			place: places.state(),
 			writes: record.writes(),
 			restore,
+			keepHeld: true,
 		});
 		return restore;
 	}
@@ -185,41 +225,50 @@ export function createAfterRestore(deps: {
 		return false;
 	};
 	/** "unknown": the start could not tell (the record could not be written, say); it is asked again. */
-	let open: { listed: boolean } | "unknown" | undefined;
+	let open: Restore | "unknown" | undefined;
 	try {
 		open = detect();
 	} catch (error) {
 		failed(error);
 		open = "unknown";
 	}
+	let asking = false;
+
+	const inCopy = (session: { id: string; projectId: string }) =>
+		existsSync(join(restoredDir, session.projectId, `${session.id}.mem`));
 
 	async function finish(): Promise<boolean> {
 		try {
 			if (open === "unknown") open = detect();
-		} catch (error) {
-			return failed(error);
-		}
-		if (!open) return true;
-		const onNas = places.state().at.location === "nas";
-		// Without the list, a file that the NAS lacks may be one that was deleted: the NAS is then all that knows. On neod's
-		// own disk the backup is all there is.
-		const copy = open.listed || !onNas ? restoredDir : null;
-		try {
+			if (!open) return true;
+			const { listed, putBack } = open;
+			// without the list, what the place lacks may have been deleted: then only the owner says whether it comes back
+			const copy = listed || putBack ? restoredDir : null;
 			const sessions = db
 				.select({ id: memorySession.id, projectId: memorySession.projectId })
 				.from(memorySession)
 				.all();
-			for (const session of sessions) {
-				const found = await deps.raw().takeBack(session, copy);
-				if (found === "missing" && !open.listed && onNas)
+			const missing: typeof sessions = [];
+			for (const session of sessions)
+				if ((await deps.raw().takeBack(session, copy)) === "missing")
+					missing.push(session);
+			// answered meanwhile: once more, with the answer
+			if (open.putBack !== putBack) return finish();
+			if (!listed && putBack === undefined && missing.some(inCopy)) {
+				asking = true;
+				return false;
+			}
+			if (putBack === false)
+				for (const session of missing)
 					db.delete(memorySession)
 						.where(
 							and(eq(memorySession.id, session.id), gt(memorySession.rows, 0)),
 						)
 						.run();
-			}
+			asking = false;
 			// the backup still has it; here it would hold what is deleted from now on
-			await rm(restoredDir, { recursive: true, force: true });
+			for (const name of copied())
+				await rm(join(restoredDir, name), { recursive: true, force: true });
 			record.change({ place: places.state(), restore: undefined });
 			open = undefined;
 			return true;
@@ -231,6 +280,27 @@ export function createAfterRestore(deps: {
 	let running: Promise<boolean> | null = null;
 	return {
 		pending: () => open !== undefined,
+		asking: () => asking,
+		answer(putBack) {
+			if (!asking || !open || open === "unknown")
+				throw new NeoError("CONFLICT", "There is nothing to answer");
+			const next = { ...open, putBack };
+			record.change({ place: places.state(), restore: next });
+			open = next;
+			asking = false;
+		},
+		// while the start could not tell, nothing goes by age either
+		keepHeld: () => keepHeld || open === "unknown",
+		confirmKeep() {
+			if (open)
+				throw new NeoError(
+					"CONFLICT",
+					"The conversations are still being put back after a restore",
+				);
+			if (!keepHeld) return;
+			record.change({ place: places.state(), keepHeld: undefined });
+			keepHeld = false;
+		},
 		run() {
 			running ??= finish().finally(() => {
 				running = null;
