@@ -74,6 +74,8 @@ interface Opts {
 	rollbackResult?: string;
 	/** These volumes have no place to be restored into until the previous revision is deployed. */
 	placedAfterRollback?: string[];
+	/** The refusal such a volume gets until then. */
+	refusal?: "NOT_FOUND" | "CONFLICT" | "INVALID";
 }
 
 function rig(o: Opts = {}) {
@@ -189,7 +191,10 @@ function rig(o: Opts = {}) {
 					o.placedAfterRollback?.includes(input.item.name) &&
 					!calls.includes("rollback 3")
 				)
-					throw new NeoError("NOT_FOUND", "web has no volume at /data now");
+					throw new NeoError(
+						o.refusal ?? "NOT_FOUND",
+						"web has no volume at /data now",
+					);
 				calls.push(
 					`restore ${input.snapshotId} ${input.item.kind === "volume" ? `volume:${input.item.name}` : "projectDir"} ${input.target}`,
 				);
@@ -605,7 +610,7 @@ describe("stack pipeline", () => {
 		});
 		await chosen.run();
 		expect(chosen.safety[0]).toMatchObject({
-			notBackedUp: ["an unnamed volume the app no longer has"],
+			notBackedUp: ["an unnamed volume the app no longer has", "project"],
 		});
 	});
 
@@ -628,6 +633,35 @@ describe("stack pipeline", () => {
 			`restore snapnew volume:${RANDOM} in-place`,
 			"watch",
 		]);
+	});
+
+	test.each(["CONFLICT", "INVALID"] as const)(
+		"a plan refused with %s waits the same way: the rollback does not stop half way",
+		async (refusal) => {
+			const r = rig({
+				mounts: [...VOLUME_MOUNTS, ...UNNAMED],
+				placedAfterRollback: [RANDOM],
+				refusal,
+				watches: [
+					{ healthy: false, reason: "web-1 restarted" },
+					{ healthy: true, reason: null },
+				],
+			});
+			const out = await r.run();
+			expect(out.outcome).toBe("rolled-back");
+			expect(r.calls).toContain("rollback 3");
+		},
+	);
+
+	test("a list of its own that leaves a volume of the stack's backups out says so, by the place for an unnamed one", async () => {
+		const r = rig({
+			mounts: [...VOLUME_MOUNTS, ...UNNAMED],
+			overrides: { backupMounts: ["project"] },
+		});
+		await r.run();
+		expect(r.safety[0]).toMatchObject({
+			notBackedUp: ["volume:data", "web · /data"],
+		});
 	});
 
 	test("a rollback that waits for the owner's approval did not roll back", async () => {
@@ -764,7 +798,8 @@ describe("stack pipeline", () => {
 		expect(r.calls).toContain("backup volume:cache");
 		expect(r.safety[0]).toMatchObject({
 			items: [{ kind: "volume", name: "cache" }],
-			notBackedUp: ["volume:gone"],
+			// what is in the stack's backups and not in this list is named too
+			notBackedUp: ["volume:gone", "project", "volume:data"],
 		});
 	});
 

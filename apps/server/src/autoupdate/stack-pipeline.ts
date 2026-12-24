@@ -472,12 +472,17 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 						// named by its label below
 						else if (!m.id.startsWith("bind:")) notBackedUp.push(said(m.id));
 					}
-				} else
+				} else {
 					for (const id of choice) {
 						const m = mounts.find((x) => x.id === id);
 						if (m?.backupable) chosen.push(id);
 						else notBackedUp.push(said(id));
 					}
+					// the list was made earlier: what the stack's backups take and it does not name (a volume added since) is said
+					for (const m of mounts)
+						if (m.inSelection && m.backupable && !choice.includes(m.id))
+							notBackedUp.push(said(m.id));
+				}
 				for (const m of mounts)
 					if (m.id.startsWith("bind:") && !notBackedUp.includes(m.label))
 						notBackedUp.push(m.label);
@@ -655,8 +660,9 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 									!(
 										part.kind === "volume" &&
 										volumeWords.has(part.name) &&
+										// every refusal of the plan: nothing was touched, and the previous revision may give it its place back
 										error instanceof NeoError &&
-										error.code === "NOT_FOUND"
+										["NOT_FOUND", "CONFLICT", "INVALID"].includes(error.code)
 									)
 								)
 									throw error;
