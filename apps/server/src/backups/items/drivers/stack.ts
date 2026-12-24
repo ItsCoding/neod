@@ -295,6 +295,16 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 					copied.map((key) => bindSnapshotPath(key)),
 					d.restoredRoot,
 				);
+			// a volume that has moved to the NAS since: judged here, not when its part comes up
+			await d.docker.assertNasVolumes(
+				row.name,
+				listed.id,
+				listed.tags
+					.filter((t) => t.startsWith("volume:"))
+					.map((t) => t.slice(7)),
+				target,
+				copied.map((key) => bindSnapshotPath(key)),
+			);
 			const steps: (() => Promise<{ jobId: string }>)[] = [
 				...items.map((item) => () => one(item)),
 				...binds.map(bindStep),

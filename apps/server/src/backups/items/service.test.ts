@@ -1188,6 +1188,50 @@ describe("stacks and the repository as items", () => {
 		).toEqual(["running"]);
 	});
 
+	// the later parts of a chain would find this out only after the earlier ones were written
+	test("a whole-stack restore with a volume that is on the NAS now is judged before its first step: not in place, a copy only when it fits", async () => {
+		await t.rig.deploy("app", APP_COMPOSE);
+		const { id } = stackItem();
+		await t.items.setEnabled(id, true);
+		const run = await t.items.runNow(id);
+		await t.rig.done(run.jobId);
+		const [point] = await t.items.points(id);
+		const { jobId: down } = await t.rig.h.service.action({
+			name: "app" as never,
+			action: "down",
+			opId: opId(),
+		});
+		await t.rig.h.jobs.ended(down);
+		await waitFor(() => !t.rig.h.service.busyByName().has("app"), "idle");
+		await t.rig.h.host.docker.removeVolume("app_data");
+		await t.rig.h.host.docker.createVolume({
+			name: "app_data",
+			driver: "local",
+			options: {},
+			labels: { "com.docker.compose.project": "app", "dev.neo.nas": "nas" },
+		});
+		t.rig.jobDeps.statfs = () => ({
+			capacityBytes: 2 ** 40,
+			availableBytes: 2 ** 30,
+		});
+		const whole = (where: "copy" | "in-place") =>
+			t.items.restore({
+				itemId: id,
+				pointId: point?.pointId ?? "",
+				what: { kind: "whole" },
+				where,
+				...(where === "in-place" ? { confirm: "app" } : {}),
+			});
+		const before = t.rig.h.jobs.list({ kind: "volume.restore" }).length;
+		await expect(whole("in-place")).rejects.toThrow(
+			"The volume app_data is on the NAS now. Restore it as a copy. The other parts can be restored one by one.",
+		);
+		await expect(whole("copy")).rejects.toThrow(
+			/Not enough free disk space: [\d.]+ GB needed, 1\.0 GB free/,
+		);
+		expect(t.rig.h.jobs.list({ kind: "volume.restore" })).toHaveLength(before);
+	});
+
 	test("run everything backs up what is switched on, one after the other", async () => {
 		await t.rig.deploy("app", APP_COMPOSE);
 		const a = t.folder("a", { "x.txt": "1" });

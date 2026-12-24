@@ -357,12 +357,26 @@ describe("restore as a copy", () => {
 		).rejects.toThrow(
 			"The volume app_data is on the NAS now; restore it as a copy",
 		);
-		const { jobId } = await rig.service.restore({
-			...ask,
-			target: "copy",
-			confirm: "",
-			opId: opId(),
+		const copy = () =>
+			rig.service.restore({
+				...ask,
+				target: "copy",
+				confirm: "",
+				opId: opId(),
+			});
+		// the copy goes to this computer's disk, not to the NAS: it must fit there, and that is asked before anything starts
+		const room = rig.jobDeps.statfs;
+		rig.jobDeps.statfs = () => ({
+			capacityBytes: 2 ** 40,
+			availableBytes: 2 ** 30,
 		});
+		const jobs = rig.h.jobs.list({ kind: "volume.restore" }).length;
+		await expect(copy()).rejects.toThrow(
+			/Not enough free disk space: [\d.]+ GB needed, 1\.0 GB free.*on the NAS now is written to this computer's disk/,
+		);
+		expect(rig.h.jobs.list({ kind: "volume.restore" })).toHaveLength(jobs);
+		rig.jobDeps.statfs = room;
+		const { jobId } = await copy();
 		await rig.done(jobId);
 		expect(rig.h.jobs.get(jobId)?.state).toBe("succeeded");
 	});
