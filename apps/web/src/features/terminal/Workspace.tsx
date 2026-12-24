@@ -22,6 +22,7 @@ import {
 	type ViewChoice,
 	writeViewChoice,
 } from "@/features/claude-view/view-choice";
+import { DiscardDialog } from "@/features/files/dialogs";
 import { filesAddress, filesRemoteHref } from "@/features/files/href";
 import { hasControlChars, shellQuote } from "@/features/files/paths";
 import { registerTerminalCd } from "@/features/files/terminal-bridge";
@@ -769,6 +770,13 @@ export function Workspace({
 	// The chat view stays mounted once opened, so its thread survives a switch to the terminal and back.
 	const chatSeen = useRef(false);
 	if (chat) chatSeen.current = true;
+	// A message to Claude that is typed and not sent goes with the tab: a step that takes the tab away asks first.
+	const unsentMessage = useRef(false);
+	const [discard, setDiscard] = useState<{ step: () => void } | null>(null);
+	const unlessUnsent = (step: () => void) => {
+		if (unsentMessage.current) setDiscard({ step });
+		else step();
+	};
 	const toggle = claude.present
 		? { view: viewChoice, onView: chooseView }
 		: undefined;
@@ -916,7 +924,7 @@ export function Workspace({
 	// for the sessions manager and the tab stays.
 	const detach = () => {
 		if (win) {
-			finishTabClose(sessionId);
+			unlessUnsent(() => finishTabClose(sessionId));
 			return;
 		}
 		socket.detach();
@@ -939,8 +947,12 @@ export function Workspace({
 		const listedTab = sessions.data?.find((s) => s.id === id);
 		const asks =
 			listedTab?.state === "running" && (id !== sessionId || askable);
-		if (asks) setCloseAsk({ id, name: titleOf(listedTab).full });
-		else finishTabClose(id);
+		const close = () => {
+			if (asks) setCloseAsk({ id, name: titleOf(listedTab).full });
+			else finishTabClose(id);
+		};
+		if (id === sessionId) unlessUnsent(close);
+		else close();
 	};
 	// The question goes by what is true now: a tab dragged to another window takes its question along.
 	const sessionNow = useSessionNow(device, { id: sessionId, session });
@@ -1109,6 +1121,7 @@ export function Workspace({
 								active={chat}
 								onShowTerminal={() => chooseView("terminal")}
 								sessionName={name}
+								unsentRef={unsentMessage}
 							/>
 						</div>
 					) : null}
@@ -1182,6 +1195,16 @@ export function Workspace({
 			/>
 			{windowClose}
 			{actions.dialog}
+			{discard ? (
+				<DiscardDialog
+					text="The message to Claude that you typed and did not send is lost."
+					onKeep={() => setDiscard(null)}
+					onDiscard={() => {
+						setDiscard(null);
+						discard.step();
+					}}
+				/>
+			) : null}
 			{closeAsk ? (
 				<CloseTerminalDialog
 					name={closeAsk.name}

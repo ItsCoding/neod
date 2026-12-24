@@ -14,6 +14,7 @@ import {
 import {
 	act,
 	cleanup,
+	fireEvent,
 	render,
 	screen,
 	waitFor,
@@ -701,6 +702,62 @@ describe("in a desktop window", () => {
 		);
 		expect(router.state.location.pathname).toBe("/terminal/sessions");
 	});
+
+	it.each([["Close build"], ["Detach"]])(
+		"%s asks first when a message to Claude is typed and not sent",
+		async (step) => {
+			// the chat thread's stick-to-bottom needs it
+			vi.stubGlobal(
+				"ResizeObserver",
+				class {
+					observe() {}
+					unobserve() {}
+					disconnect() {}
+				},
+			);
+			const user = userEvent.setup();
+			mocks.claudeProbe.mockResolvedValue({ present: true, state: "idle" });
+			localStorage.setItem("neo-terminal-tabs", JSON.stringify([OTHER]));
+			const router = renderWorkspace({}, fakeWindow());
+			await live();
+			await user.click(await screen.findByRole("button", { name: "Chat" }));
+			const message = () =>
+				screen.getByRole<HTMLTextAreaElement>("textbox", {
+					name: "Message Claude Code",
+				});
+			await screen.findByRole("textbox", { name: "Message Claude Code" });
+			// the fake session never says it listens, which keeps the field off: typed into all the same
+			fireEvent.change(message(), { target: { value: "run the tests" } });
+			const question = () =>
+				screen.findByRole("dialog", { name: "Discard unsaved changes?" });
+
+			await user.click(screen.getByRole("button", { name: step }));
+			await user.click(
+				within(await question()).getByRole("button", { name: "Keep editing" }),
+			);
+			expect(message().value).toBe("run the tests");
+			expect(router.state.location.pathname).toBe("/");
+			expect(localStorage.getItem("neo-terminal-windows:v1")).toContain(ID);
+
+			await user.click(screen.getByRole("button", { name: step }));
+			await user.click(
+				within(await question()).getByRole("button", {
+					name: "Discard changes",
+				}),
+			);
+			// closing a running session still asks what is to become of it
+			if (step === "Close build")
+				await user.click(
+					await screen.findByRole("button", {
+						name: "Leave running in the background",
+					}),
+				);
+			await waitFor(() =>
+				expect(router.state.location.pathname).toBe(`/terminal/${OTHER}`),
+			);
+			vi.unstubAllGlobals();
+		},
+	);
 
 	it("Close tab on another session asks, and leaving it running only takes its tab away", async () => {
 		const user = userEvent.setup();

@@ -31,19 +31,30 @@ export function ClaudeChatView({
 	onShowTerminal,
 	active = true,
 	sessionName,
+	unsentRef,
 }: {
 	terminalId: string;
 	onShowTerminal: () => void;
 	active?: boolean;
 	/** The name of the session, for the lines of the confirm dialog. */
 	sessionName?: string;
+	/** Set while a message is typed and not sent, for the screen that can take this view away. */
+	unsentRef?: { current: boolean };
 }) {
 	const { state, error, historyError, loadOlder, loadingOlder, reconnecting } =
 		useClaudeView(terminalId, active);
 	const send = useClaudeSend(terminalId, state.status);
 	const approvals = useApprovals(terminalId, active, sessionName);
 	const [draft, setDraft] = useState("");
-	useKeepMounted(draft.trim() !== "");
+	const unsent = draft.trim() !== "";
+	useKeepMounted(unsent);
+	useEffect(() => {
+		if (!unsentRef) return;
+		unsentRef.current = unsent;
+		return () => {
+			unsentRef.current = false;
+		};
+	}, [unsent, unsentRef]);
 	// the search in the thread: open or not, and the row it shows
 	const [searching, setSearching] = useState(false);
 	const [hitId, setHitId] = useState<string | null>(null);
