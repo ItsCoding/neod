@@ -35,11 +35,18 @@ export function headerValue(text: string): string {
 		);
 }
 
-/** Null: there is nobody to name (not active, or a short name that is none), so the request is refused. */
-export function identityHeaders(
-	db: Db,
-	personId: string,
-): Record<string, string> | null {
+/** Who signed in, as an app is told: in the headers and in the signed pass. */
+export interface PassPerson {
+	id: string;
+	shortName: string;
+	email: string | null;
+	/** The display name as written, else the short name. */
+	name: string;
+	groups: string[];
+}
+
+/** Null: there is nobody to name (not active, or a short name that is none). */
+export function personOf(db: Db, personId: string): PassPerson | null {
 	const person = db
 		.select()
 		.from(appPerson)
@@ -51,9 +58,28 @@ export function identityHeaders(
 	if (!user.success) return null;
 	const email = PersonEmail.safeParse(person.email);
 	return {
-		"remote-user": user.data,
-		...(email.success ? { "remote-email": headerValue(email.data) } : {}),
-		"remote-name": headerValue(person.displayName) || user.data,
-		"remote-groups": "owner",
+		id: person.id,
+		shortName: user.data,
+		email: email.success ? email.data : null,
+		name: person.displayName.trim() ? person.displayName : user.data,
+		groups: ["owner"],
 	};
+}
+
+export function headersOf(person: PassPerson): Record<string, string> {
+	return {
+		"remote-user": person.shortName,
+		...(person.email ? { "remote-email": headerValue(person.email) } : {}),
+		"remote-name": headerValue(person.name) || person.shortName,
+		"remote-groups": person.groups.join(","),
+	};
+}
+
+/** Null under the same conditions as `personOf`, and then the request is refused. */
+export function identityHeaders(
+	db: Db,
+	personId: string,
+): Record<string, string> | null {
+	const person = personOf(db, personId);
+	return person && headersOf(person);
 }
