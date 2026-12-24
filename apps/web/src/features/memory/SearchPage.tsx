@@ -195,7 +195,18 @@ function Results() {
 	if (results.isPending) return <Skeleton kind="rows" />;
 
 	const percent = storage?.rebuildPercent;
-	const note = results.rebuilding ? (
+	const wordsOnly = results.meaning ? (
+		<div className="mm-gap">
+			<Banner
+				title={
+					results.meaning === "loading"
+						? "Searching by words for now. Search by meaning is getting ready."
+						: "Searching by words only: the search model is not on neod yet."
+				}
+			/>
+		</div>
+	) : null;
+	const rebuilding = results.rebuilding ? (
 		<div className="mm-gap">
 			<Banner title="The search index is being rebuilt">
 				Search still works. Some older passages may be missing until it is done.
@@ -211,6 +222,12 @@ function Results() {
 			</Banner>
 		</div>
 	) : null;
+	const note = (
+		<>
+			{wordsOnly}
+			{rebuilding}
+		</>
+	);
 
 	if (conversations.length === 0)
 		return (
@@ -392,6 +409,8 @@ export function SearchPage() {
 					autoComplete="off"
 					maxLength={500}
 					value={q}
+					// the index process and its model start while the question is typed
+					onFocus={() => void trpcClient.memory.warm.mutate()?.catch(() => {})}
 					onChange={(event) => setSearch({ q: event.target.value, open: {} })}
 				/>
 			</label>

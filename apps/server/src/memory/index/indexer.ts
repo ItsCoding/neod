@@ -593,9 +593,8 @@ export function createIndexer(deps: {
 			const meaningLeft = counts.live.unembedded + rebuilt.unembedded;
 			const pieces = samples.reduce((sum, s) => sum + s.pieces, 0);
 			const ms = samples.reduce((sum, s) => sum + s.ms, 0);
-			const { state, doneBytes, totalBytes } = deps.model.state();
 			return {
-				model: { state, doneBytes, totalBytes },
+				model: deps.model.state(),
 				rowsLeft,
 				meaningLeft,
 				meaningTotal: counts.live.meaning + rebuilt.meaning,

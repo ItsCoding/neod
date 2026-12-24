@@ -447,9 +447,13 @@ describe("search in the app", () => {
 			})
 			.toBeNull();
 		expect(texts(await search({ q: "nginx" }))).toEqual(["nginx"]);
-		expect(app.h.db.select().from(audit).all().map((a) => a.action)).toContain(
-			"memory.index.rebuild",
-		);
+		expect(
+			app.h.db
+				.select()
+				.from(audit)
+				.all()
+				.map((a) => a.action),
+		).toContain("memory.index.rebuild");
 	});
 
 	it("gives Search is not ready yet when the index cannot be reached, and keeps the question out of everything", async () => {

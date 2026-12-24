@@ -53,6 +53,7 @@ export const makeApi = (): Api => ({
 		},
 		computers: { list: query(), remove: mutate(), setGrants: mutate() },
 		storage: {
+			rebuild: mutate(),
 			get: query(),
 			keepSize: query(),
 			setKeep: mutate(),
@@ -63,6 +64,7 @@ export const makeApi = (): Api => ({
 			export: mutate(),
 		},
 		conversations: { get: query() },
+		warm: mutate(),
 		search: mutate(),
 		invite: mutate(),
 		receiving: {

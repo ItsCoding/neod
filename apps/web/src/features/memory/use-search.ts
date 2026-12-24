@@ -6,6 +6,7 @@ import { memoryKeys } from "./queries";
 import { requestOf, useSearch } from "./search-store";
 
 const TYPING_MS = 250;
+const LOADING_MS = 3_000;
 
 /** The server has no search index yet. */
 export const isNotReady = (error: unknown) =>
@@ -36,6 +37,11 @@ export function useSearchResults() {
 		enabled: request !== null,
 		initialPageParam: "",
 		getNextPageParam: (last) => last.cursor,
+		// asked again while the model is loading, so that the answer by meaning comes by itself
+		refetchInterval: (query) =>
+			query.state.data?.pages.some((p) => p.meaning === "loading")
+				? LOADING_MS
+				: false,
 		retry: false,
 		staleTime: 60_000,
 		gcTime: 5 * 60_000,
@@ -46,5 +52,6 @@ export function useSearchResults() {
 		asked: q.trim(),
 		conversations: query.data?.pages.flatMap((p) => p.conversations) ?? [],
 		rebuilding: query.data?.pages.some((p) => p.rebuilding) ?? false,
+		meaning: query.data?.pages[0]?.meaning,
 	};
 }

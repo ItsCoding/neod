@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { trpcError } from "@/test/errors";
@@ -775,7 +775,7 @@ describe("storage and settings", () => {
 					name: "Rebuild index",
 				}) as HTMLButtonElement
 			).disabled,
-		).toBe(true);
+		).toBe(false);
 	});
 
 	test("moving to the NAS is asked first", async () => {
@@ -923,5 +923,155 @@ describe("storage and settings", () => {
 		await waitFor(() => expect(clicked).toHaveBeenCalled());
 		expect(confirmed).toHaveBeenCalled();
 		clicked.mockRestore();
+	});
+});
+
+describe("the search index", () => {
+	const status = (more: Record<string, unknown> = {}) => ({
+		...storage().index,
+		...more,
+	});
+	const open = async (index: Record<string, unknown>) => {
+		api.memory.storage.get.query.mockResolvedValue(
+			storage({ index: status(index), indexBytes: 5_000_000 }),
+		);
+		renderMemory("/memory/storage");
+		await button("Rebuild index");
+	};
+
+	test("says what is left by words, with no time while that is not known", async () => {
+		await open({ rowsLeft: 1200, meaningLeft: 90, meaningTotal: 100 });
+		expect(await text("Indexing: 1,200 messages left.")).toBeDefined();
+		expect(screen.queryByText(/left\)|about .* left|estimating/)).toBeNull();
+	});
+
+	test("says that words are ready while meaning still comes, with a time only when there is one", async () => {
+		await open({ meaningLeft: 4000, meaningTotal: 9000 });
+		expect(
+			await text(
+				"Everything can be found by words. Search by meaning: 4,000 pieces left, estimating the time left.",
+			),
+		).toBeDefined();
+	});
+
+	test("says how long it takes once there is a rate", async () => {
+		await open({
+			meaningLeft: 4000,
+			meaningTotal: 9000,
+			secondsLeft: 3 * 3600,
+		});
+		expect(await text(/about 3 hours left/)).toBeDefined();
+	});
+
+	for (const [index, say] of [
+		[
+			{ paused: "disk-full" },
+			"Paused: neod’s disk is almost full. It goes on by itself.",
+		],
+		[
+			{ paused: "hardware-check" },
+			"Paused while the hardware check runs. It goes on by itself.",
+		],
+		[
+			{ paused: "unavailable" },
+			"Paused: the search index is not running. neod goes on trying.",
+		],
+		[
+			{ model: { state: "downloading", doneBytes: 1e8, totalBytes: 437e6 } },
+			"Downloading the search model, 100 of 437 MB.",
+		],
+		[
+			{ model: { state: "missing", doneBytes: 0, totalBytes: 437e6 } },
+			"The search model is not on neod yet. It is downloaded once the search index runs.",
+		],
+		[
+			{
+				model: {
+					state: "failed",
+					reason: "network",
+					doneBytes: 0,
+					totalBytes: 437e6,
+				},
+			},
+			"The search model could not be downloaded: huggingface.co cannot be reached. neod tries again.",
+		],
+		[
+			{
+				model: {
+					state: "failed",
+					reason: "checksum",
+					doneBytes: 0,
+					totalBytes: 437e6,
+				},
+			},
+			"The search model could not be downloaded: what arrived is not the expected file.",
+		],
+		[
+			{ setAside: 2 },
+			"2 conversations could not be indexed. neod tries them again when it restarts.",
+		],
+	] as const)
+		test(`says: ${say}`, async () => {
+			await open(index);
+			expect(await text(say)).toBeDefined();
+		});
+
+	test("rebuild is disabled without the model, and asks neod with it", async () => {
+		const user = userEvent.setup();
+		await open({
+			model: { state: "missing", doneBytes: 0, totalBytes: 437e6 },
+		});
+		expect((await button("Rebuild index")).hasAttribute("disabled")).toBe(true);
+		cleanup();
+		api.memory.storage.rebuild.mutate.mockResolvedValue(undefined);
+		await open({});
+		await user.click(await button("Rebuild index"));
+		expect(api.memory.storage.rebuild.mutate).toHaveBeenCalled();
+	});
+
+	test("results while the model loads say so and are asked again", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		api.memory.search.mutate.mockResolvedValue({
+			...page([9]),
+			meaning: "loading",
+		});
+		setSearch({ q: "pdf" });
+		renderMemory("/memory");
+		expect(
+			await text(
+				"Searching by words for now. Search by meaning is getting ready.",
+			),
+		).toBeDefined();
+		const asked = api.memory.search.mutate.mock.calls.length;
+		api.memory.search.mutate.mockResolvedValue(page([9]));
+		await vi.advanceTimersByTimeAsync(3_100);
+		expect(api.memory.search.mutate.mock.calls.length).toBeGreaterThan(asked);
+		vi.useRealTimers();
+	});
+
+	test("says when only words are searched", async () => {
+		api.memory.search.mutate.mockResolvedValue({
+			...page([9]),
+			meaning: "off",
+		});
+		setSearch({ q: "pdf" });
+		renderMemory("/memory");
+		expect(
+			await text(
+				"Searching by words only: the search model is not on neod yet.",
+			),
+		).toBeDefined();
+	});
+
+	test("the search field wakes the index, and the question is never in the address", async () => {
+		const user = userEvent.setup();
+		api.memory.warm.mutate.mockResolvedValue(undefined);
+		renderMemory("/memory");
+		await user.type(
+			await screen.findByLabelText("Search everything"),
+			"Zebrakennwort",
+		);
+		expect(api.memory.warm.mutate).toHaveBeenCalled();
+		expect(window.location.href).not.toContain("Zebrakennwort");
 	});
 });

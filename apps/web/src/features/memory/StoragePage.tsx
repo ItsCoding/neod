@@ -1,6 +1,7 @@
 import type {
 	MemoryDelete,
 	MemoryDeleteSize,
+	MemoryIndexStatus,
 	MemoryKeepMonths,
 	MemoryLocation,
 	MemoryStorage,
@@ -73,6 +74,14 @@ function deletionOf(mode: Mode, value: string): MemoryDelete | null {
 const BUSY_MS = 1_000;
 const AFTER_ASKING_MS = 6_000;
 const IDLE_MS = 15_000;
+const INDEXING_MS = 5_000;
+
+/** The search index still changes: something is left to take in, to download or to rebuild. */
+const indexing = ({ index, rebuildPercent }: MemoryStorage) =>
+	rebuildPercent !== null ||
+	index.rowsLeft > 0 ||
+	index.meaningLeft > 0 ||
+	index.model.state === "downloading";
 
 function useStorage(expectUntil: number) {
 	const interval = useInFrontInterval(IDLE_MS, memoryKeys.storage);
@@ -86,7 +95,8 @@ function useStorage(expectUntil: number) {
 				data?.move?.running === true ||
 				(data?.exportPercent ?? null) !== null ||
 				Date.now() < expectUntil;
-			return busy ? BUSY_MS : interval;
+			if (busy) return BUSY_MS;
+			return data && indexing(data) ? INDEXING_MS : interval;
 		},
 	});
 }
@@ -99,6 +109,76 @@ const download = (url: string) => {
 	link.click();
 	link.remove();
 };
+
+type ModelStatus = MemoryIndexStatus["model"];
+
+const count = (n: number) => n.toLocaleString("en-US");
+
+/** A time only when the server measured a rate. */
+function timeLeft(seconds: number | null) {
+	if (seconds === null) return "estimating the time left";
+	if (seconds < 60) return "less than a minute left";
+	if (seconds < 3600) {
+		const minutes = Math.round(seconds / 60);
+		return `about ${plural(minutes, "minute")} left`;
+	}
+	return `about ${plural(Math.round(seconds / 3600), "hour")} left`;
+}
+
+const PAUSED = {
+	"disk-full": "Paused: neod’s disk is almost full. It goes on by itself.",
+	"hardware-check":
+		"Paused while the hardware check runs. It goes on by itself.",
+	unavailable: "Paused: the search index is not running. neod goes on trying.",
+} as const;
+
+const FAILED = {
+	network:
+		"The search model could not be downloaded: huggingface.co cannot be reached. neod tries again.",
+	checksum:
+		"The search model could not be downloaded: what arrived is not the expected file.",
+	"disk-full":
+		"The search model could not be downloaded: neod’s disk has too little room. neod tries again.",
+} as const;
+
+function modelLine({ state, doneBytes, totalBytes, reason }: ModelStatus) {
+	const mb = (bytes: number) => Math.round(bytes / 1_000_000);
+	if (state === "downloading")
+		return `Downloading the search model, ${mb(doneBytes)} of ${mb(totalBytes)} MB.`;
+	if (state === "failed") return FAILED[reason ?? "network"];
+	if (state === "missing")
+		return "The search model is not on neod yet. It is downloaded once the search index runs.";
+	return null;
+}
+
+function IndexStatus({ storage }: { storage: MemoryStorage }) {
+	const { index, indexBytes } = storage;
+	const lines = [
+		index.paused ? PAUSED[index.paused] : null,
+		modelLine(index.model),
+		index.rowsLeft > 0
+			? `Indexing: ${count(index.rowsLeft)} messages left.`
+			: null,
+		index.rowsLeft === 0 && index.meaningLeft > 0
+			? `Everything can be found by words. Search by meaning: ${count(index.meaningLeft)} pieces left, ${timeLeft(index.secondsLeft)}.`
+			: null,
+		index.setAside > 0
+			? `${plural(index.setAside, "conversation")} could not be indexed. neod tries them again when it restarts.`
+			: null,
+	].filter((line) => line !== null);
+	return (
+		<div className="mm-gap">
+			<p className="t12 dim">
+				The search index takes {formatBytes(indexBytes)} on neod’s disk.
+			</p>
+			{lines.map((line) => (
+				<p className="muted mt8" key={line} role="status">
+					{line}
+				</p>
+			))}
+		</div>
+	);
+}
 
 export function StoragePage() {
 	const [expectUntil, setExpectUntil] = useState(0);
@@ -156,6 +236,15 @@ function Cards({
 
 	const refresh = () =>
 		queryClient.invalidateQueries({ queryKey: memoryKeys.all });
+	const rebuild = async () => {
+		try {
+			await trpcClient.memory.storage.rebuild.mutate();
+			expect();
+			await refresh();
+		} catch (error) {
+			toast(errorText(error), { kind: "error" });
+		}
+	};
 	useWatchJob(job, {
 		invalidate: [memoryKeys.storage],
 		onDone: (done) => {
@@ -395,22 +484,21 @@ function Cards({
 			</Section>
 
 			<Section title="Search index">
+				<IndexStatus storage={storage} />
 				{storage.rebuildPercent === null ? (
-					<>
-						<div className="mm-set">
-							<p className="muted">
-								Rebuild it if results look wrong or incomplete. With many
-								conversations this takes hours; search keeps working.
-							</p>
-							{/* neod has no search index to rebuild yet */}
-							<Button icon="refresh" disabled>
-								Rebuild index
-							</Button>
-						</div>
-						<p className="t12 dim mt8">
-							The search index comes with a later version of neod.
+					<div className="mm-set">
+						<p className="muted">
+							Rebuild it if results look wrong or incomplete. With many
+							conversations this takes hours; search keeps working.
 						</p>
-					</>
+						<Button
+							icon="refresh"
+							disabled={busy || storage.index.model.state !== "ready"}
+							onClick={() => void rebuild()}
+						>
+							Rebuild index
+						</Button>
+					</div>
 				) : (
 					<>
 						<Progress

@@ -559,6 +559,8 @@ export const MemoryIndexStatus = z.strictObject({
 		state: z.enum(["missing", "downloading", "ready", "failed"]),
 		doneBytes: Count,
 		totalBytes: Count,
+		/** Why it failed. */
+		reason: z.enum(["network", "checksum", "disk-full"]).optional(),
 	}),
 	/** Stored rows that are not findable by words yet. */
 	rowsLeft: Count,
