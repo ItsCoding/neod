@@ -124,11 +124,58 @@ where a link leads or what a variable stands for. It refuses the new deploy (and
 `.env` variables) only: what runs keeps running and can be stopped, started and removed. For a stack without a frozen model those
 actions act on its containers directly, and `up` is refused.
 
-neod judges the files as they are when the deploy starts.
+neod judges the files as they are when the deploy starts. What changes after that is held back by the limit described in "What
+Compose can open" below.
 
 A seccomp profile file is copied into the stack's state folder (`profiles/`) as it was checked and approved, and the containers
 are made from the copy, also at an `up` after a `down`. When the file in the folder changes, the next deploy asks again. A stack
 deployed before this was so reads the file in the folder until its next deploy.
+
+## What Compose can open
+
+The check above reads the files before Compose runs. As a second protection neod starts every Compose and build command with a
+limit that the Linux kernel holds it to (Landlock, set with `setpriv`). It applies to Compose, the builder and every program
+they start, whatever the files say by then. Such a command can open only:
+
+- the stack's folder, to read and write (for a git stack the whole checkout);
+- the stack's state folder and the files neod calls Compose with (the checked model, neod's override, the variables), to read;
+- what the `build` sections name outside the stack folder, for the `up` that may build: build folders, additional contexts,
+  Dockerfiles and their ignore files, build secrets and SSH key files to read, local build cache folders to write. These are the
+  places you allowed or that need no question ([stack-approvals.md](stack-approvals.md));
+- a temporary folder and the Docker settings of that one command;
+- what any program needs: `/usr`, the certificates in `/etc/ssl/certs` and `/etc/docker/certs.d`, `/etc/resolv.conf`,
+  `/etc/hosts`, `/etc/nsswitch.conf`, `/etc/gai.conf`, `/etc/ld.so.cache`, `/etc/passwd`, `/etc/group`, `/etc/localtime`,
+  `/dev/null`, `/dev/urandom` and `/proc/cpuinfo`.
+
+So not another stack's folder, not neod's own data, not your home. A folder that holds more than one stack's files (`/`, `/etc`,
+`/srv`, `/srv/stacks`, `/mnt`, `/var/lib/neo` and the like) is never given as a whole, also not to a build that names it. A
+build on the Images page can open its project folder.
+
+**Links.** A link in the stack's folder that leads elsewhere does not work under this limit. When a command fails for that
+reason, neod says which file it was: put the file itself into the stack's folder. One kind of link keeps working: what a build
+reads through a link to a place below `/srv`, `/mnt` or `/media` that is not a stack's folder is followed once, at the deploy.
+The deploy log says where it leads, and that place is what the stack builds from until the next deploy. (A build folder or
+Dockerfile written plainly as such a link is refused by the check above already; write the place itself.)
+
+A local build cache written as a relative path is kept in the stack's folder.
+
+**What it does not do.**
+
+- It limits opening files and listing folders. Whether a file exists, its size and its owner can still be seen.
+- It does not limit the Docker socket. What Docker is asked to mount into a container (volumes, secret and config files) is
+  opened by Docker, not by Compose, and stays under the rules for approvals.
+- neod itself does not run under it, and neither do your deploy hooks: a `docker compose` call in a hook is not limited.
+
+**Checking your stacks.** `sudo neo docker wall-check` says whether this server limits Compose, and for each stack whether
+something its deployed model names would be refused. It starts, stops and writes nothing of a stack. After a start neod looks by
+itself and shows a note on Home for a stack that would be stopped.
+
+**When a server cannot do it** (`setpriv` older than util-linux 2.40, a kernel without Landlock, a `neo.service` from before
+this release), Compose runs as it did before. Home and the deploy log say so and why. For an old unit file, run the installer
+again.
+
+**The switch.** To turn the limit off, add `NEO_COMPOSE_WALL=off` to `/etc/neo/neo.env` and run `sudo systemctl restart neo`.
+Home shows that it is off. Remove the line and restart to turn it on again.
 
 ## Rollback and restore order
 

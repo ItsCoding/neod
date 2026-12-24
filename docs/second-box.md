@@ -205,6 +205,8 @@ on box-2 is not answering yet." (with your box's name). A box without Docker by 
   `/etc/docker/daemon.json` where they are missing and then restarts Docker: without `live-restore` your containers stop, and
   only those with the restart policy `always` or `unless-stopped` come back by themselves. Its firewall also keeps your
   containers off your LAN and tailnet (DNS stays open), even when `daemon.json` did not change.
+- **What Compose can open** there is limited as on the first box ([stack-files.md](stack-files.md#what-compose-can-open)). Home
+  on the first box does not say when the second one cannot do it: the deploy log and `verify.sh` on that box do.
 - **Removing neod** from the second box keeps Docker, its containers and volumes, and what is in `/srv/stacks`.
 
 ### Using it from the first box
