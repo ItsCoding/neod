@@ -1430,3 +1430,40 @@ describe("new keys for the own order", () => {
 		}
 	});
 });
+
+describe("the page of an entry that is gone", () => {
+	/** As an older neod leaves it: the entry is gone, its page is under the database. */
+	const world = async () => {
+		const t = await setup();
+		const folder = await t.notes.create({
+			parentId: null,
+			kind: "folder",
+			title: "Work",
+		});
+		const id = await t.make("empty", folder.id);
+		const kept = await t.add(id, "Kept");
+		const gone = await t.add(id, "Orphan");
+		const { pageId: keptPage } = await t.dbs.openPage({ id, entryId: kept });
+		const { pageId } = await t.dbs.openPage({ id, entryId: gone });
+		t.type(pageId, "words to keep");
+		await t.apply(id, { op: "entry.delete", entry: kept, at: 0 });
+		const lose = () =>
+			t.db.$client.prepare("delete from note_entry where id = ?").run(gone);
+		return { t, folder, id, keptPage, pageId, lose };
+	};
+
+	test("is shown beside its database after the next start, with its text", async () => {
+		const { t, folder, id, keptPage, pageId, lose } = await world();
+		lose();
+		t.start();
+		expect(await t.node(pageId)).toMatchObject({
+			parentId: folder.id,
+			title: "Orphan",
+			trashedAt: null,
+		});
+		expect((await t.node(pageId))?.entryOf).toBeUndefined();
+		expect(await t.found("words")).toEqual([pageId]);
+		// The page of an entry that is there, deleted or not, stays where it is.
+		expect((await t.node(keptPage))?.parentId).toBe(id);
+	});
+});

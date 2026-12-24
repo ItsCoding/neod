@@ -635,6 +635,27 @@ export function createNoteDatabases(deps: {
 		}
 	};
 
+	/**
+	 * A page under a database that is no entry's page can only be one an older neod restored after its entry was gone. The
+	 * tree does not show it there, so it goes beside its database at the next start: moved, never dropped. (Restored by
+	 * this neod it goes to the top level, `store.restore`.)
+	 */
+	const takeStrays = () => {
+		const strays = client
+			.prepare(
+				`select n.id, d.parent_id as beside from note n
+					join note_database b on b.note_id = n.parent_id
+					join note d on d.id = b.note_id
+					where n.kind = 'page' and n.trashed_at is null and d.trashed_at is null
+						and not exists (select 1 from note_entry e where e.page_id = n.id)`,
+			)
+			.all() as { id: string; beside: string | null }[];
+		for (const page of strays)
+			store.move(page.id, page.beside, Number.MAX_SAFE_INTEGER);
+		if (strays.length)
+			events.emit({ kind: "tree", ids: strays.map((p) => p.id) });
+	};
+
 	const exists = (id: string) =>
 		db
 			.select({ id: noteDatabase.noteId })
@@ -1251,6 +1272,7 @@ export function createNoteDatabases(deps: {
 
 	// What an older neod renamed while this one was not running.
 	takeTitles("all");
+	takeStrays();
 
 	return {
 		warm,
