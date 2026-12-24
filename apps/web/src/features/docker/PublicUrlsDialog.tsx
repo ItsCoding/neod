@@ -53,7 +53,7 @@ export function PublicUrlsDialog({
 						<Button variant="ghost" icon="settings" asChild>
 							<NavLink
 								href="/settings/cloudflare"
-								onClick={() => onOpenChange(false)}
+								onFollow={() => onOpenChange(false)}
 							>
 								Tunnel settings
 							</NavLink>
@@ -108,7 +108,7 @@ export function PublicUrlsDialog({
 										className="btn btn-ghost btn-sm btn-icon"
 										href={stackHref(h.stack, "publishing")}
 										aria-label={`Manage ${h.hostname}`}
-										onClick={() => onOpenChange(false)}
+										onFollow={() => onOpenChange(false)}
 									>
 										<Icon name="settings" />
 									</NavLink>
@@ -132,7 +132,7 @@ export function PublicUrlsDialog({
 									{i > 0 ? " · " : ""}
 									<NavLink
 										href={stackHref(s.name, "publishing")}
-										onClick={() => onOpenChange(false)}
+										onFollow={() => onOpenChange(false)}
 									>
 										{s.name}
 									</NavLink>

@@ -16,6 +16,7 @@ import {
 	publicHostname,
 	stackExposure,
 	stackMount,
+	stackRevision,
 } from "../db/schema.js";
 import { whyItFailed } from "../jobs/kinds/stack-deploy.js";
 import { computeStackAttention } from "./attention.js";
@@ -1449,6 +1450,43 @@ describe("settle", () => {
 		expect(revision(row, 1)).toMatchObject({ result: "succeeded" });
 		expect(h.service.store.byName("fresh")?.deployedRev).toBe(1);
 		expect(h.service.store.byName("goneapp")).toBeNull();
+	});
+
+	// the rows are written first: a hook that is not told then is never told, no later start finds that deploy again
+	test("a delete of the start that fails does not lose the word of a deploy that ended while neod was down", async () => {
+		const gone = await make("goneapp");
+		const row = await make("ended");
+		await deploy("ended");
+		await waitFor(() => revision(row, 1)?.result === "succeeded", "the deploy");
+		h.db
+			.update(stackRevision)
+			.set({ result: "running" })
+			.where(eq(stackRevision.stackId, row.id))
+			.run();
+		h.db
+			.insert(job)
+			.values({
+				id: "delete000001",
+				kind: "stack.delete",
+				state: "succeeded",
+				target: "goneapp",
+				params: { stackId: gone.id },
+				createdAt: h.now.value,
+				updatedAt: h.now.value,
+				runner: "in-process",
+			})
+			.run();
+		vi.spyOn(h.service.store, "delete").mockImplementation(() => {
+			throw new Error("database is locked");
+		});
+		const told: string[] = [];
+		h.service.onDeployed((stack) => {
+			told.push(stack.name);
+		});
+
+		await h.service.settleAtStart();
+
+		expect(told).toContain("ended");
 	});
 
 	test("the onDeployed hooks run after a succeeded deploy and not after a failed one", async () => {

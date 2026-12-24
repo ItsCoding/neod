@@ -371,6 +371,34 @@ describe("the reason of a server that was not reached", () => {
 });
 
 describe("the advice of ssh trouble", () => {
+	test("a reset of a connection in use is read from one line", () => {
+		const reset = "the connection was reset while in use";
+		expect(
+			sshTrouble("client_loop: send disconnect: Connection reset by peer")
+				?.reason,
+		).toBe(reset);
+		expect(
+			sshTrouble(
+				"Read from remote host 192.168.1.50: Connection reset by peer\r\n",
+			)?.reason,
+		).toBe(reset);
+		// the words the other way round, or on two lines, are not ssh's line for it
+		for (const said of [
+			"Connection reset by 192.168.1.50 port 22, client_loop:",
+			"client_loop: send disconnect\nConnection reset by 192.168.1.50 port 22",
+		])
+			expect(sshTrouble(said)?.reason).toBe("it closed the connection at once");
+	});
+
+	// long enough that a pattern which tries every start against the rest of the line does not end within the test's limit
+	test("a long line that repeats the start of a reset is read to its end", () => {
+		const hostile = "client_loop:".repeat(100_000);
+		expect(sshTrouble(hostile)).toBeUndefined();
+		expect(sshTrouble(`${hostile} connection reset`)?.reason).toBe(
+			"the connection was reset while in use",
+		);
+	});
+
 	test("a host key type that is gone is not called a cipher problem", () => {
 		expect(
 			sshTrouble(

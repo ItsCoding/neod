@@ -22,6 +22,7 @@ import {
 	resolveScope,
 	ScopePath,
 	toAbsolute,
+	UNREAD_FILES,
 } from "./files-scope.js";
 
 // The Assistant's file tools for the folders of stacks and image projects (spec 3.8; docs/assistant-runbook.md, "Stack and
@@ -360,6 +361,9 @@ export const filesTools: ToolModule = (base: ToolRegistry) => {
 					const head = `${scope.label}: ${where(input.path)} (${plural(tree.entries.length, "entry", "entries")}, ${input.depth} ${input.depth === 1 ? "level" : "levels"})`;
 					return text([
 						head,
+						...(scope.unread
+							? [`${UNREAD_FILES}: every entry is marked [live data].`]
+							: []),
 						...(lines.length > 0 ? lines : ["The folder is empty."]),
 						...(tree.truncated
 							? [
@@ -466,7 +470,9 @@ export const filesTools: ToolModule = (base: ToolRegistry) => {
 			const skip = skipFor(scope, base);
 			if (skip === "all") {
 				return text([
-					`${scope.label}: ${where(base)} is live data of a running service, so it is not searched.`,
+					scope.unread
+						? `${scope.label}: ${UNREAD_FILES}, and ${where(base)} is not searched. compose.yaml can be read with files_read.`
+						: `${scope.label}: ${where(base)} is live data of a running service, so it is not searched.`,
 				]);
 			}
 			return inScope(scope, `${scope.label}, ${where(base)}`, async () => {

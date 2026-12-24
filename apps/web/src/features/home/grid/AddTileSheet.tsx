@@ -110,7 +110,7 @@ function Card({
 						{blocked.reason}{" "}
 						{blocked.href ? (
 							// the page opens behind the dialog: close it so the owner sees the page
-							<NavLink href={blocked.href} onClick={onLeave}>
+							<NavLink href={blocked.href} onFollow={onLeave}>
 								{blocked.linkLabel ?? "Open"}
 							</NavLink>
 						) : null}

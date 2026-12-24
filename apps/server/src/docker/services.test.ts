@@ -751,6 +751,18 @@ describe("containers", () => {
 		services.containers.stop();
 	});
 
+	test("the list asks Docker to go around a container it cannot inspect", async () => {
+		const containers = host.docker.containers.bind(host.docker);
+		const asked: unknown[] = [];
+		host.docker.containers = async (filter) => {
+			asked.push(filter);
+			return containers(filter);
+		};
+		await services.containers.list(true);
+		expect(asked).toContainEqual({ all: true, partial: true });
+		services.containers.stop();
+	});
+
 	test("info reports the engine and the proxy subnet; an unreachable engine is not an error", async () => {
 		const info = await services.info();
 		expect(info).toMatchObject({

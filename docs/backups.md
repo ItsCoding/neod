@@ -68,6 +68,10 @@ While neod cannot read a stack's compose file (a mistake in a saved draft, say),
 switches stay as they are, a run takes the volumes, the project folder and the dumps, and ends failed, naming each switched-on
 folder it did not take.
 
+A saved draft that is not deployed ends no switch: a folder the deployed app still binds is taken. Where what was deployed cannot
+be read, neod cannot tell whether the app binds a switched-on folder the draft lacks: the switch stays, and a run does not take the
+folder and ends failed. Deploy the stack again, or switch the folder off.
+
 **Volumes without a name** (Docker's random names: a `VOLUME` of an image, `- /data` in a compose file) are in it too, on by
 default. neod finds them on the containers of the stack's services, running or stopped, and calls each by service and path
 (`web · /data`), never by the random name. The switch and the restore go by that place, because Docker gives the volume a new name

@@ -75,8 +75,13 @@ export const isPlainClick = (event: {
 export function NavLink({
 	href,
 	onClick,
+	onFollow,
 	...props
-}: ComponentProps<"a"> & { href: string }) {
+}: ComponentProps<"a"> & {
+	href: string;
+	/** This page goes there (not on a click that opens a new tab or window): where a dialog or sheet closes itself. */
+	onFollow?: () => void;
+}) {
 	const go = useGo();
 	const pathname = useRouterState({ select: (s) => s.location.pathname });
 	const active = pathname === href || pathname.startsWith(`${href}/`);
@@ -87,6 +92,7 @@ export function NavLink({
 			onClick={(event) => {
 				onClick?.(event);
 				if (event.defaultPrevented || !isPlainClick(event)) return;
+				onFollow?.();
 				event.preventDefault();
 				go(href);
 			}}

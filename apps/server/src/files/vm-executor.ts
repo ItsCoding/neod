@@ -28,11 +28,11 @@ const NOISE_LIMIT = 64 * 1024;
 const HEADER_LIMIT = 4 * 1024 * 1024;
 /** Objects and arrays in it: a listing has one or two per entry (the entry and its link), at most 20 000 entries. */
 const STRUCTURAL_LIMIT = 3 * FILES.LIST_MAX_ENTRIES + 64;
-/** The first line of the machine's standard error, cut: a message for the owner, not a log. */
+/** The first line of the machine's standard error, printable and cut. */
 const firstLine = (text: string) =>
 	text
 		.trim()
-		.split("\n")[0]
+		.split(/\r?\n/)[0]
 		?.replace(/[^\x20-\x7e]/g, "?")
 		.slice(0, 200) ?? "";
 
@@ -101,11 +101,17 @@ function sshFailed(
 		);
 	// what kind of trouble it was, in neod's words; the advice fits the kind
 	const trouble = sshTrouble(`${stderr}\n${failure.message}`);
-	if (!trouble)
+	if (!trouble) {
+		// the cause is nowhere else: the first line, printable and cut, for the journal alone (a key sign-in: nothing of
+		// neod's is secret in it)
+		console.warn(
+			`ssh to machine ${machine} failed (exit ${code}): ${firstLine(stderr) || firstLine(failure.message)}`,
+		);
 		return new HelperUnavailable(
 			`neod cannot reach ${machine} over ssh. Check that it runs and that its ssh server is on`,
 			{ cause: failure },
 		);
+	}
 	const { reason, advice } = trouble;
 	return new HelperUnavailable(
 		`neod cannot reach ${machine} over ssh: ${reason}. ${advice}`,

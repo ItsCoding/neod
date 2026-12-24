@@ -176,13 +176,14 @@ export function createOverview(deps: OverviewDeps): Overview {
 			.join(" · ");
 		return {
 			...base,
-			// `OverviewRow.summary` takes 400: a longer one would fail the whole overview
-			summary: cutText(
-				(waiting
-					? `${waiting.charAt(0).toUpperCase()}${waiting.slice(1)}`
-					: "Up to date") + reboot,
-				400,
-			),
+			// `OverviewRow.summary` takes 400: a longer one would fail the whole overview. The reboot hint is not what is cut.
+			summary:
+				cutText(
+					waiting
+						? `${waiting.charAt(0).toUpperCase()}${waiting.slice(1)}`
+						: "Up to date",
+					400 - reboot.length,
+				) + reboot,
 			state: kernel ? "security" : stateOfPackages(packages),
 			updates: packages,
 			reason: null,

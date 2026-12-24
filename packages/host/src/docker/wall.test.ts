@@ -807,6 +807,21 @@ describe("what a build reads or writes, judged before it starts", () => {
 		},
 	);
 
+	test("a folder to be made inside a moved stack folder named `backups` is made, not through a link there", async () => {
+		const target = "/mnt/neo/nas/docker/backups";
+		const paths = host({
+			[`${target}/`]: null,
+			"/srv/stacks/backups": target,
+			[`${target}/out`]: target,
+		});
+		await commandFor(paths, {
+			write: ["/srv/stacks/backups"],
+			read: [],
+			make: ["/srv/stacks/backups/cache", "/srv/stacks/backups/out/cache"],
+		});
+		expect(paths.made).toEqual(["/srv/stacks/backups/cache"]);
+	});
+
 	test("a long line of a build step is not Compose's refusal, also in its second half", async () => {
 		const paths = host({ "/srv/x.env": null });
 		const wall = createComposeWall({ exec: noExec, paths });

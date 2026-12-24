@@ -209,6 +209,32 @@ describe("the route", () => {
 		);
 	});
 
+	test("a disk outside the machine storage refuses the backup before anything starts, and says what to do", async () => {
+		await setup();
+		const real = rig.vm.get.bind(rig.vm);
+		vi.spyOn(rig.vm, "get").mockImplementation(async (name) => {
+			const detail = await real(name);
+			const disks = detail?.disks ?? [];
+			return detail && name === HAOS
+				? {
+						...detail,
+						disks: disks.map((d) => ({
+							...d,
+							pool: null,
+							volume: null,
+							path: "/mnt/ssd/haos.qcow2",
+						})),
+					}
+				: detail;
+		});
+		const params = jobParams();
+		await expect(rig.backups.run({ name: HAOS })).rejects.toThrow(
+			"The disk vda of haos cannot be backed up: it lies at /mnt/ssd/haos.qcow2, outside neod's machine storage. Move it to /var/lib/libvirt/images/neo-vms and point the machine at it there, or leave this disk out of the backup.",
+		);
+		expect(params).toEqual([]);
+		expect(rig.backups.list()).toEqual([]);
+	});
+
 	test("the folder route is as before", async () => {
 		await setup();
 		rig.world.repo = "unset";
