@@ -109,7 +109,11 @@ export function RiskAck({
 			<AllowedList keys={allowed} />
 			{info.map((risk) => (
 				<p key={risk} className="help">
-					{RISK_TEXT[risk].title}: {RISK_TEXT[risk].detail}
+					{RISK_TEXT[risk].title}:{" "}
+					{box && risk === "published_ports"
+						? // there is no gateway for an app on another box
+							`neod removes host ports (an app on ${box} is reached by its direct port); this is only a note.`
+						: RISK_TEXT[risk].detail}
 				</p>
 			))}
 		</div>

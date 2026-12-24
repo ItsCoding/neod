@@ -15,17 +15,17 @@ import {
 	waitsForApproval,
 } from "@/features/docker/JobLog";
 import {
+	composeKey,
 	filesStatusKey,
 	revisionsKey,
 	stackDetailKey,
 	stacksKey,
 } from "@/features/docker/queries";
 import { DeployWaiting } from "@/features/docker/stack/Approval";
-import { composeKey } from "@/features/docker/stack/DeployDialog";
 import { DiffView } from "@/features/docker/stack/DiffView";
 import { FilesPlan } from "@/features/docker/stack/FilesPlan";
 import { BoxLost, useStackFar } from "@/features/docker/stack-box";
-import { messageOf } from "@/features/docker/useStacks";
+import { messageOf, useShownStackId } from "@/features/docker/useStacks";
 import { diffLines, diffStat, hunks } from "@/features/docker/yaml-tools";
 import { trpcClient } from "@/lib/trpc";
 
@@ -43,6 +43,7 @@ export function RollbackDialog({
 }) {
 	const queryClient = useQueryClient();
 	const far = useStackFar(name);
+	const shownId = useShownStackId(name, true);
 	const label = far ? `${name} on ${far.name}` : name;
 	const [jobId, setJobId] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
@@ -80,6 +81,7 @@ export function RollbackDialog({
 		try {
 			const result = await trpcClient.stacks.rollback.mutate({
 				name,
+				...shownId(),
 				rev: revision.rev,
 				opId: crypto.randomUUID(),
 			});

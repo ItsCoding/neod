@@ -1,4 +1,4 @@
-import type { BoxView, Stack, StackDetail } from "@neo/shared";
+import type { BoxView, Stack, StackDetail, StacksEvent } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
 	createMemoryHistory,
@@ -20,6 +20,7 @@ import { mockViewport } from "@/test/media";
 import {
 	COMPOSE_TEXT,
 	composeCheck,
+	composeService,
 	container,
 	detail,
 	ENV_SUMMARY,
@@ -40,6 +41,9 @@ const mocks = vi.hoisted(() => ({
 	deploy: vi.fn(),
 	cancel: vi.fn(),
 	jobWatch: vi.fn(),
+	stacksWatch: vi.fn(),
+	action: vi.fn(),
+	del: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -55,7 +59,9 @@ vi.mock("@/lib/trpc", () => ({
 		stacks: {
 			get: { query: mocks.get },
 			list: { query: mocks.list },
-			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+			watch: { subscribe: mocks.stacksWatch },
+			action: { mutate: mocks.action },
+			delete: { mutate: mocks.del },
 			revisions: { query: async () => REVISIONS },
 			env: { list: { query: async () => ENV_SUMMARY } },
 			compose: {
@@ -167,6 +173,9 @@ beforeEach(() => {
 	mocks.deploy.mockReset().mockResolvedValue({ jobId: "job-1", rev: 4 });
 	mocks.cancel.mockReset().mockResolvedValue({ ok: true });
 	mocks.jobWatch.mockReset().mockReturnValue({ unsubscribe: () => {} });
+	mocks.stacksWatch.mockReset().mockReturnValue({ unsubscribe: () => {} });
+	mocks.action.mockReset().mockResolvedValue({});
+	mocks.del.mockReset().mockResolvedValue({ jobId: "job-2" });
 	mockViewport(true);
 });
 
@@ -223,11 +232,9 @@ describe("the page of a stack on another box", () => {
 			.getByRole("table")
 			.querySelector("tbody tr") as HTMLElement;
 		expect(within(row).getByText("Offline")).toBeTruthy();
-		expect(
-			within(row)
-				.getByRole("button", { name: /^Restart/ })
-				.hasAttribute("disabled"),
-		).toBe(true);
+		expect(offAttr(within(row).getByRole("button", { name: /^Restart/ }))).toBe(
+			"true",
+		);
 	});
 
 	it("has no log while the box is away", async () => {
@@ -316,6 +323,8 @@ describe("the page of a stack on another box", () => {
 		await waitFor(() => expect(start.hasAttribute("disabled")).toBe(false));
 		await user.click(start);
 		await waitFor(() => expect(mocks.deploy).toHaveBeenCalled());
+		// the stack that is on screen, not only its name
+		expect(mocks.deploy.mock.calls[0]?.[0]).toMatchObject({ id: ROW.id });
 		act(() => {
 			client.setQueryData(["boxes", "list"], [LOCAL, offline()]);
 		});
@@ -330,5 +339,265 @@ describe("the page of a stack on another box", () => {
 			within(dialog).getByRole("button", { name: "Cancel the deploy" }),
 		);
 		expect(mocks.cancel).toHaveBeenCalledWith({ id: "job-1" });
+	});
+});
+
+/** What `stacks.watch` tells the open page from here on. */
+function watched() {
+	const events: { push: (event: StacksEvent) => void } = { push: () => {} };
+	mocks.stacksWatch.mockImplementation(
+		(_input: unknown, o: { onData: (event: StacksEvent) => void }) => {
+			events.push = (event) => act(() => o.onData(event));
+			return { unsubscribe: () => {} };
+		},
+	);
+	return events;
+}
+
+const HERE: Stack = stack({ name: "status-page", id: "statuspage99" });
+
+describe("a stack page that is open while things change", () => {
+	it("works again when the box comes back, without being opened again", async () => {
+		const events = watched();
+		mocks.get.mockResolvedValue(AWAY);
+		mocks.list.mockResolvedValue([AWAY]);
+		mocks.boxesList.mockResolvedValue([LOCAL, offline()]);
+		renderPage("overview");
+		await screen.findByRole("heading", { level: 1 });
+		await chipped();
+		expect(hero().textContent).toContain("box-2 is offline.");
+
+		mocks.get.mockResolvedValue(FAR);
+		mocks.boxesList.mockResolvedValue([LOCAL, SECOND]);
+		act(() => {
+			client.setQueryData(["boxes", "list"], [LOCAL, SECOND]);
+		});
+		events.push({ kind: "upsert", stack: ROW });
+
+		await waitFor(() =>
+			expect(hero().textContent).not.toContain("box-2 is offline."),
+		);
+		expect(within(hero()).queryByText("Offline")).toBeNull();
+		expect(
+			offAttr(within(hero()).getByRole("button", { name: "Stop" })),
+		).not.toBe("true");
+		// the containers are read again: what they said came with the answer of the box that was away
+		await waitFor(() => {
+			const row = screen
+				.getByRole("table")
+				.querySelector("tbody tr") as HTMLElement;
+			expect(within(row).getByText("Running")).toBeTruthy();
+			expect(
+				within(row)
+					.getByRole("button", { name: /^Restart/ })
+					.hasAttribute("disabled"),
+			).toBe(false);
+		});
+	});
+
+	it("forgets the box when the name is made again on this server, and acts on that stack", async () => {
+		const events = watched();
+		renderPage("overview");
+		await screen.findByRole("heading", { level: 1 });
+		await chipped();
+
+		mocks.get.mockResolvedValue(detail(HERE));
+		events.push({ kind: "remove", name: HERE.name });
+		events.push({ kind: "upsert", stack: HERE });
+
+		await waitFor(() =>
+			expect(within(hero()).queryByText("Not backed up")).toBeNull(),
+		);
+		expect(within(hero()).queryByText("192.168.1.11:3001")).toBeNull();
+		expect(page()).not.toContain("box-2");
+		const user = userEvent.setup();
+		await user.click(within(hero()).getByRole("button", { name: "Stop" }));
+		const confirm = screen.queryByRole("dialog");
+		if (confirm)
+			await user.click(
+				within(confirm).getByRole("button", { name: /^(Stop|Take down)/ }),
+			);
+		await waitFor(() => expect(mocks.action).toHaveBeenCalled());
+		expect(mocks.action.mock.calls[0]?.[0]).toMatchObject({ id: HERE.id });
+	});
+
+	it("lets the delete dialog be left when the box goes away meanwhile", async () => {
+		mocks.jobWatch.mockImplementation(
+			(_input: unknown, o: { onData: (e: unknown) => void }) => {
+				queueMicrotask(() =>
+					o.onData({ id: "job-2", state: "running", message: "", steps: [] }),
+				);
+				return { unsubscribe: () => {} };
+			},
+		);
+		renderPage("settings");
+		await screen.findByText("Not on box-2 yet");
+		const user = userEvent.setup();
+		await user.click(screen.getByRole("button", { name: /^Delete stack/ }));
+		const dialog = await screen.findByRole("dialog", {
+			name: "Delete status-page on box-2?",
+		});
+		await user.type(within(dialog).getByRole("textbox"), "status-page");
+		await user.click(
+			within(dialog).getByRole("button", { name: "Delete stack" }),
+		);
+		await waitFor(() => expect(mocks.del).toHaveBeenCalled());
+		expect(mocks.del.mock.calls[0]?.[0]).toMatchObject({ id: ROW.id });
+		act(() => {
+			client.setQueryData(["boxes", "list"], [LOCAL, offline()]);
+		});
+		expect(
+			await within(dialog).findByText("The connection to box-2 was lost"),
+		).toBeTruthy();
+		expect(dialog.textContent).toContain("The delete keeps running on box-2.");
+		const close = within(dialog).getAllByRole("button", { name: "Close" });
+		expect(close.length).toBe(2);
+		await user.click(close[0] as HTMLElement);
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+	});
+
+	it("does not start a delete once the box is away", async () => {
+		renderPage("settings");
+		await screen.findByText("Not on box-2 yet");
+		const user = userEvent.setup();
+		await user.click(screen.getByRole("button", { name: /^Delete stack/ }));
+		const dialog = await screen.findByRole("dialog");
+		await user.type(within(dialog).getByRole("textbox"), "status-page");
+		mocks.boxesList.mockResolvedValue([LOCAL, offline()]);
+		act(() => {
+			client.setQueryData(["boxes", "list"], [LOCAL, offline()]);
+		});
+		await waitFor(() =>
+			expect(dialog.textContent).toContain("box-2 is offline."),
+		);
+		const start = within(dialog).getByRole("button", { name: "Delete stack" });
+		expect(offAttr(start)).toBe("true");
+		await user.click(start);
+		expect(mocks.del).not.toHaveBeenCalled();
+	});
+
+	it("says why a container of another box takes nothing", async () => {
+		mocks.get.mockResolvedValue(AWAY);
+		mocks.list.mockResolvedValue([AWAY]);
+		mocks.boxesList.mockResolvedValue([LOCAL, offline()]);
+		renderPage("overview");
+		await screen.findByRole("heading", { level: 1 });
+		await chipped();
+		const row = screen
+			.getByRole("table")
+			.querySelector("tbody tr") as HTMLElement;
+		const restart = within(row).getByRole("button", { name: /^Restart/ });
+		expect(
+			document.getElementById(
+				restart.getAttribute("aria-describedby") ?? "none",
+			)?.textContent,
+		).toBe("box-2 is offline.");
+	});
+
+	it("names a box that is being updated, not one that is offline", async () => {
+		const updating: BoxView = {
+			...SECOND,
+			link: "mismatch",
+			since: SINCE,
+			update: { step: "sending" } as BoxView["update"],
+		};
+		mocks.get.mockResolvedValue(AWAY);
+		mocks.list.mockResolvedValue([AWAY]);
+		mocks.boxesList.mockResolvedValue([LOCAL, updating]);
+		renderPage("logs");
+		expect(
+			await screen.findAllByText("box-2 is being updated."),
+		).not.toHaveLength(0);
+		expect(page()).not.toContain("offline since");
+	});
+});
+
+describe("the direct port of a stack on another box", () => {
+	const exposure = (over: Record<string, unknown> = {}) => ({
+		gateway: true,
+		internal: [],
+		hostnames: [],
+		lanAccess: false,
+		pendingDeploy: null,
+		direct: {
+			enabled: true,
+			service: "web",
+			containerPort: 3001,
+			hostPort: 3001,
+			url: "http://192.168.1.11:3001",
+		},
+		...over,
+	});
+
+	it("is not said to be reached before a deploy has opened it, and offers that deploy", async () => {
+		mocks.publishing.mockResolvedValue(
+			exposure({ pendingDeploy: "the direct port 3001 needs a deploy" }),
+		);
+		renderPage("publishing");
+		expect(
+			await screen.findByText("Port 3001 opens with the next deploy"),
+		).toBeTruthy();
+		expect(page()).not.toContain("Reach it on its direct port");
+		const user = userEvent.setup();
+		await user.click(
+			within(document.querySelector(".bx-away") as HTMLElement).getByRole(
+				"button",
+				{ name: "Redeploy" },
+			),
+		);
+		expect(
+			await screen.findByRole("dialog", {
+				name: "Redeploy status-page on box-2",
+			}),
+		).toBeTruthy();
+	});
+
+	it("can be another port than the app's own, and names the stack when it is refused", async () => {
+		mocks.publishing.mockResolvedValue(exposure({ direct: null }));
+		mocks.setDirect.mockRejectedValue(new Error("Port 8081 is taken"));
+		mocks.get.mockResolvedValue({
+			...FAR,
+			services: [composeService({ name: "web", exposes: [80] })],
+		});
+		renderPage("publishing");
+		const field = await screen.findByLabelText("Port on box-2");
+		// a port under 1024 cannot be one: something near it is proposed
+		expect((field as HTMLInputElement).value).toBe("8080");
+		const user = userEvent.setup();
+		await user.clear(field);
+		await user.type(field, "80");
+		expect(page()).toContain("Use a port from 1024 to 65535.");
+		const toggle = screen.getByRole("switch", { name: "Direct port access" });
+		expect(toggle.hasAttribute("disabled")).toBe(true);
+		await user.clear(field);
+		await user.type(field, "8081");
+		await user.click(toggle);
+		await waitFor(() => expect(mocks.setDirect).toHaveBeenCalled());
+		expect(mocks.setDirect.mock.calls[0]?.[0]).toMatchObject({
+			enabled: true,
+			containerPort: 80,
+			hostPort: 8081,
+		});
+		expect(
+			await screen.findByText(
+				"Could not change direct port access of status-page on box-2",
+			),
+		).toBeTruthy();
+	});
+
+	it("changes to the typed port when it is already on", async () => {
+		mocks.publishing.mockResolvedValue(exposure());
+		mocks.setDirect.mockResolvedValue(exposure());
+		renderPage("publishing");
+		const field = await screen.findByLabelText("Port on box-2");
+		const user = userEvent.setup();
+		await user.clear(field);
+		await user.type(field, "3002");
+		await user.click(screen.getByRole("button", { name: "Use port 3002" }));
+		await waitFor(() => expect(mocks.setDirect).toHaveBeenCalled());
+		expect(mocks.setDirect.mock.calls[0]?.[0]).toMatchObject({
+			enabled: true,
+			hostPort: 3002,
+		});
 	});
 });

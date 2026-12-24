@@ -1,4 +1,4 @@
-import type { Stack, StackDetail } from "@neo/shared";
+import type { BoxView, Stack, StackDetail } from "@neo/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BoxChip } from "@/components/BoxChip";
 import { Banner } from "@/components/ui/banner";
@@ -20,10 +20,27 @@ import {
 	type MachineBoxes,
 	useMachineBoxes,
 } from "@/features/machines/useMachineBoxes";
+import { whyNot } from "@/features/settings/boxes/labels";
 import { formatTime } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
 
 // What is shown of a stack that is on a second box. A stack of this server has no `box`: nothing here changes it.
+
+/** A box that is not there, in a word or two: for a row, a status and the line under the title. */
+export function awayWord(box: BoxView | undefined): string {
+	switch (box?.link) {
+		case "connecting":
+			return "connecting";
+		case "refused":
+			return "not connected";
+		case "mismatch":
+			return box.update && box.update.step !== "failed"
+				? "being updated"
+				: "needs an update";
+		default:
+			return "offline";
+	}
+}
 
 /** The box of a stack as its screens name it; undefined for a stack of this server. */
 export function stackBox(
@@ -36,20 +53,19 @@ export function stackBox(
 	const removed = !box && boxes.local !== undefined;
 	const name =
 		box?.name ?? (removed ? "a computer that was removed" : "another computer");
+	const thisName = boxes.local?.name ?? "this server";
 	return {
 		id: stack.box,
 		box,
 		name,
-		thisName: boxes.local?.name ?? "this server",
+		thisName,
 		removed,
-		/** Why nothing can be asked of it now. */
+		/** Why nothing can be asked of it now, as the box's own banner says it. */
 		away: removed
 			? "That computer is not one of your computers any more."
 			: stack.offlineSince === undefined
 				? undefined
-				: box?.link === "mismatch"
-					? `${name} is being updated.`
-					: `${name} is offline.`,
+				: ((box && whyNot(box, thisName)) ?? `${name} is offline.`),
 	};
 }
 
@@ -110,11 +126,13 @@ export function stackStatus(
 				pending: true,
 			};
 		const link = far.box?.link;
-		if (link === "mismatch") return { kind: "warn", label: "Being updated" };
-		if (link === "refused") return { kind: "warn", label: "Not connected" };
+		const word = awayWord(far.box);
+		const label = word.charAt(0).toUpperCase() + word.slice(1);
+		if (link === "mismatch" || link === "refused" || link === "connecting")
+			return { kind: "warn", label };
 		return {
 			kind: "stopped",
-			label: "Offline",
+			label,
 			sub: `since ${formatTime(stack.offlineSince ?? 0)}`,
 		};
 	}
@@ -191,8 +209,16 @@ export function useStackFar(name: string) {
 	);
 }
 
-/** While a deploy waits for its box: it goes on there, and the only thing to do is to cancel it, sent when the box is back. */
-export function BoxLost({ box, jobId }: { box: string; jobId: string }) {
+/** While a deploy or a delete waits for its box: it goes on there, and the only thing to do is to cancel it, sent when the box is back. */
+export function BoxLost({
+	box,
+	jobId,
+	what = "deploy",
+}: {
+	box: string;
+	jobId: string;
+	what?: "deploy" | "delete";
+}) {
 	const toast = useToast();
 	const cancel = useMutation({
 		mutationFn: () => trpcClient.jobs.cancel.mutate({ id: jobId }),
@@ -213,11 +239,11 @@ export function BoxLost({ box, jobId }: { box: string; jobId: string }) {
 						loading={cancel.isPending}
 						onClick={() => cancel.mutate()}
 					>
-						Cancel the deploy
+						Cancel the {what}
 					</Button>
 				}
 			>
-				The deploy keeps running on {box}. neod looks at it again as soon as{" "}
+				The {what} keeps running on {box}. neod looks at it again as soon as{" "}
 				{box} answers, and carries on from where it is. You do not need to do
 				anything.
 			</Banner>

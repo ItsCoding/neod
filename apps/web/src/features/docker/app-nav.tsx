@@ -11,7 +11,7 @@ import {
 	useVolumes,
 } from "@/features/docker/queries";
 import { StackIcon } from "@/features/docker/StackIcon";
-import { stackBox } from "@/features/docker/stack-box";
+import { awayWord, stackBox } from "@/features/docker/stack-box";
 import {
 	tunnelKind,
 	tunnelText,
@@ -37,14 +37,15 @@ function boxLine(s: Stack, boxes: MachineBoxes): Partial<SidebarItem> {
 	const box = far?.box ?? (far ? undefined : boxes.byId.get("local"));
 	const name = far?.name ?? box?.name;
 	if (!name) return {};
-	return isAway(s)
-		? {
-				sub: `${name} · offline`,
-				colour: box?.color,
-				dot: "neutral",
-				off: true,
-			}
-		: { sub: name, colour: box?.color };
+	if (!isAway(s)) return { sub: name, colour: box?.color };
+	const word = awayWord(box);
+	return {
+		sub: `${name} · ${word}`,
+		colour: box?.color,
+		dot: "neutral",
+		dotText: word.charAt(0).toUpperCase() + word.slice(1),
+		off: true,
+	};
 }
 
 /** The live lists of the five roots (a root shows none before its list has arrived). */

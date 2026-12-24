@@ -53,7 +53,9 @@ function ItemBody({ item }: { item: SidebarItem }) {
 			{item.dot && (item.icon || item.lead) ? (
 				<StatusDot kind={item.dot} />
 			) : null}
-			{item.dot ? <span className="sr-only"> {DOT_TEXT[item.dot]}</span> : null}
+			{item.dot ? (
+				<span className="sr-only"> {item.dotText ?? DOT_TEXT[item.dot]}</span>
+			) : null}
 			{item.count !== undefined ? (
 				<>
 					{" "}

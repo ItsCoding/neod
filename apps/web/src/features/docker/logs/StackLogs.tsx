@@ -17,9 +17,9 @@ export function StackLogs({ stack }: { stack: StackDetail }) {
 					icon="file-text"
 					title={`Logs come back when ${far.name} is online.`}
 					text={
-						stack.offlineSince === undefined || far.removed
-							? far.away
-							: `${far.name} is offline since ${formatTime(stack.offlineSince)}. The lines it had before are not kept here.`
+						far.box?.link === "offline" && stack.offlineSince !== undefined
+							? `${far.name} is offline since ${formatTime(stack.offlineSince)}. The lines it had before are not kept here.`
+							: far.away
 					}
 				/>
 			</Card>

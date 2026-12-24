@@ -5,6 +5,7 @@ import {
 	type InternalUpdateInput,
 	type PublicHostname,
 	type RouteCheck,
+	SetDirectInput,
 	type StackDetail,
 } from "@neo/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -16,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/empty";
-import { Switch } from "@/components/ui/fields";
+import { Field, Input, Switch } from "@/components/ui/fields";
 import { RetryButton } from "@/components/ui/retry-button";
 import { useToast } from "@/components/ui/toast";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
@@ -37,6 +38,7 @@ import {
 	stacksKey,
 	useDockerFeatures,
 } from "@/features/docker/queries";
+import { DeployDialog } from "@/features/docker/stack/DeployDialog";
 import { stackBox } from "@/features/docker/stack-box";
 import { TunnelStatusCard } from "@/features/docker/TunnelStatusCard";
 import { serviceTargets } from "@/features/docker/targets";
@@ -60,15 +62,21 @@ import { useOptimisticMutation } from "@/lib/mutations";
 import { trpcClient } from "@/lib/trpc";
 import { useRefreshWhenDone } from "@/lib/use-watch-job";
 
-/** The switch of a stack's one direct port on the LAN: of this server, or of the other box the stack is on. */
+/**
+ * The switch of a stack's one direct port on the LAN: of this server, or of the other box the stack is on. On another box
+ * it is the only way in, so the port can be chosen there: its own may be taken by another app of that box.
+ */
 function DirectPortSwitch({
 	stack,
 	exposure,
 	note,
+	box,
 }: {
 	stack: StackDetail;
 	exposure: Exposure;
 	note: string;
+	/** The name of the other box the stack is on. */
+	box?: string | undefined;
 }) {
 	const retry = useRetryAfterConfirm();
 	const first = serviceTargets(stack.services)[0];
@@ -78,6 +86,19 @@ function DirectPortSwitch({
 		stacksKey,
 		servicesKey,
 	];
+	/** What the port field holds; null until it is typed in. */
+	const [typed, setTyped] = useState<string | null>(null);
+	const inside = exposure.direct?.containerPort ?? first?.port;
+	const proposed =
+		exposure.direct?.hostPort ??
+		(inside === undefined || inside >= 1024 ? inside : 8000 + inside);
+	const field = typed ?? String(proposed ?? "");
+	const wanted = SetDirectInput.shape.hostPort.safeParse(
+		/^\d+$/.test(field) ? Number(field) : Number.NaN,
+	);
+	// a port that is on can be changed or switched off, also when the file has stopped naming one
+	const none = first === undefined && !(box && exposure.direct);
+	const bad = box !== undefined && !none && !wanted.success;
 	const setDirect = useOptimisticMutation<unknown, boolean>({
 		updates: [
 			{
@@ -89,7 +110,9 @@ function DirectPortSwitch({
 			},
 		],
 		invalidate: settled,
-		errorTitle: "Could not change direct port access",
+		errorTitle: box
+			? `Could not change direct port access of ${stack.name} on ${box}`
+			: "Could not change direct port access",
 		mutationFn: async (enabled: boolean) => {
 			const t = exposure.direct
 				? {
@@ -106,8 +129,11 @@ function DirectPortSwitch({
 					enabled,
 					service: t.service,
 					containerPort: t.port,
-					// The service's own port, as the compose file states it (a fixed 8080 is neo's own).
-					hostPort: exposure.direct?.hostPort ?? t.port,
+					// The service's own port, as the compose file states it (a fixed 8080 is neo's own, on this server).
+					hostPort:
+						box && wanted.success
+							? wanted.data
+							: (exposure.direct?.hostPort ?? t.port),
 				}),
 			);
 		},
@@ -116,20 +142,57 @@ function DirectPortSwitch({
 	const direct = setDirect.isPending
 		? setDirect.variables
 		: (exposure.direct?.enabled ?? false);
-	return (
+	const toggle = (
 		<Switch
 			label="Direct port access"
 			desc={
 				exposure.direct
-					? `Publishes ${exposure.direct.url} on the LAN address only. ${note}`
+					? box && exposure.pendingDeploy
+						? `Opens ${exposure.direct.url} on the LAN address only, with the next deploy. ${note}`
+						: `Publishes ${exposure.direct.url} on the LAN address only. ${note}`
 					: first === undefined
 						? "No service in the compose file names a port. Add one (ports or expose) to turn this on."
 						: `Publishes one port on the LAN address only. ${note}`
 			}
 			checked={direct}
-			disabled={first === undefined || setDirect.isPending}
+			disabled={none || setDirect.isPending || (bad && !direct)}
 			onChange={(e) => setDirect.mutate(e.target.checked)}
 		/>
+	);
+	if (!box || none) return toggle;
+	const changed =
+		exposure.direct !== null &&
+		wanted.success &&
+		wanted.data !== exposure.direct.hostPort;
+	return (
+		<>
+			{toggle}
+			<Field
+				label={`Port on ${box}`}
+				htmlFor="direct-port"
+				error={bad ? "Use a port from 1024 to 65535." : undefined}
+			>
+				<div className="row g8">
+					<Input
+						id="direct-port"
+						mono
+						inputMode="numeric"
+						value={field}
+						invalid={bad}
+						onChange={(e) => setTyped(e.target.value.trim())}
+					/>
+					{changed ? (
+						<Button
+							size="sm"
+							loading={setDirect.isPending}
+							onClick={() => setDirect.mutate(true)}
+						>
+							Use port {field}
+						</Button>
+					) : null}
+				</div>
+			</Field>
+		</>
 	);
 }
 
@@ -145,19 +208,51 @@ function BoxPublishing({
 	const far = stackBox(stack, boxes);
 	const name = far?.name ?? "another computer";
 	const address = far?.box?.address;
-	const port = exposure.direct?.enabled ? exposure.direct.hostPort : null;
+	const [redeploy, setRedeploy] = useState(false);
+	const enabled = exposure.direct?.enabled ? exposure.direct : null;
+	// open only once a deploy has opened it: until then nothing answers there
+	const open = !exposure.pendingDeploy && stack.deployedRev !== null;
 	const text = BOX_TEXT.web(
 		name,
 		address ?? "",
-		address === undefined ? null : port,
+		address === undefined || !open ? null : (enabled?.hostPort ?? null),
 	);
 	return (
 		<Card title="Web addresses">
 			<div className="stack-16">
 				<BoxNote>{text}</BoxNote>
+				{exposure.pendingDeploy ? (
+					// the wrapper puts the button under the text on a phone
+					<div className="bx-away">
+						<Banner
+							kind="warn"
+							title={
+								enabled
+									? `Port ${enabled.hostPort} opens with the next deploy`
+									: "The direct port changes with the next deploy"
+							}
+							action={
+								<Button
+									size="sm"
+									icon="rocket"
+									disabled={stack.busy !== null}
+									disabledReason={far?.away}
+									onClick={() => setRedeploy(true)}
+								>
+									Redeploy
+								</Button>
+							}
+						>
+							{enabled
+								? `Until then ${stack.name} is not reached on it.`
+								: "A port that was opened before stays open until then."}
+						</Banner>
+					</div>
+				) : null}
 				<DirectPortSwitch
 					stack={stack}
 					exposure={exposure}
+					box={name}
 					note={`It is how this app on ${name} is reached.`}
 				/>
 				<Switch
@@ -168,6 +263,9 @@ function BoxPublishing({
 					onChange={() => {}}
 				/>
 			</div>
+			{redeploy ? (
+				<DeployDialog name={stack.name} open onOpenChange={setRedeploy} />
+			) : null}
 		</Card>
 	);
 }

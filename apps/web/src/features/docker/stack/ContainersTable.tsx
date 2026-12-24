@@ -64,6 +64,7 @@ export function ContainersTable({ stack }: { stack: StackDetail }) {
 		return <Status kind={b.kind}>{b.label}</Status>;
 	};
 	const menu = (c: Container): MenuItem[] => [
+		...(awayOf(c) ? [{ heading: awayOf(c) as string }] : []),
 		{
 			label: "View logs",
 			icon: "file-text",
@@ -243,7 +244,8 @@ export function ContainersTable({ stack }: { stack: StackDetail }) {
 								iconOnly
 								icon="terminal"
 								aria-label={`Shell in ${c.name}`}
-								disabled={!canOpenShell(c) || Boolean(awayOf(c))}
+								disabled={!canOpenShell(c)}
+								disabledReason={awayOf(c)}
 								onClick={() => void openShell(c)}
 							/>
 							<Button
@@ -254,6 +256,7 @@ export function ContainersTable({ stack }: { stack: StackDetail }) {
 								aria-label={`Restart ${c.name}`}
 								loading={pending.get(keyOf(c)) === "restart"}
 								disabled={busy(c)}
+								disabledReason={awayOf(c)}
 								onClick={() => void act(c, "restart")}
 							/>
 							<Button
@@ -267,6 +270,7 @@ export function ContainersTable({ stack }: { stack: StackDetail }) {
 									pending.get(keyOf(c)) === "start"
 								}
 								disabled={busy(c)}
+								disabledReason={awayOf(c)}
 								onClick={() => void act(c, isUp(c) ? "stop" : "start")}
 							/>
 						</div>

@@ -10,13 +10,18 @@ import {
 	useQuery,
 	useQueryClient,
 } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import { useToast } from "@/components/ui/toast";
 import {
+	composeKey,
 	containersKey,
+	deploymentsKey,
+	envKey,
+	revisionsKey,
 	stackDetailKey,
 	stacksKey,
 } from "@/features/docker/queries";
+import { publishingKey } from "@/features/docker/tunnel";
 import { jobDidNotSucceed, waitForJob } from "@/features/docker/wait-for-job";
 import { boxesKey } from "@/features/settings/boxes/queries";
 import { errorText, neoCode } from "@/lib/errors";
@@ -47,11 +52,33 @@ export function applyStacksEvent(
 	}
 }
 
-/** The list fields of a stack, merged into an open detail so it follows the stack without a refetch. */
+/**
+ * The list fields of a stack, merged into an open detail so it follows the stack without a refetch. When the stack of that
+ * name is another one, is on another computer, or its box went away or came back, the rest of the detail (services,
+ * containers, revisions) says nothing about it any more: it is read again.
+ */
 function mergeDetail(queryClient: QueryClient, stack: Stack) {
-	queryClient.setQueryData<StackDetail>(stackDetailKey(stack.name), (detail) =>
-		detail ? { ...detail, ...stack } : detail,
-	);
+	const key = stackDetailKey(stack.name);
+	const detail = queryClient.getQueryData<StackDetail>(key);
+	if (!detail) return;
+	// these fields are absent when they do not apply: a spread alone would keep what the last answer said
+	const { box, notBackedUp, offlineSince, directPending, sleep, ...rest } =
+		detail;
+	queryClient.setQueryData<StackDetail>(key, { ...rest, ...stack });
+	const other = detail.id !== stack.id;
+	const moved =
+		other ||
+		box !== stack.box ||
+		(offlineSince === undefined) !== (stack.offlineSince === undefined);
+	if (!moved) return;
+	for (const stale of [
+		key,
+		revisionsKey(stack.name),
+		deploymentsKey(stack.name),
+		publishingKey(stack.name),
+		...(other ? [envKey(stack.name), composeKey(stack.name)] : []),
+	])
+		void queryClient.invalidateQueries({ queryKey: stale });
 }
 
 /**
@@ -71,6 +98,12 @@ export function useWatchStacks(): Link {
 						applyStacksEvent(list, event),
 					);
 					if (event.kind === "upsert") mergeDetail(queryClient, event.stack);
+					// marked old only: reading it now would take the page away under a delete dialog that is finishing
+					if (event.kind === "remove")
+						void queryClient.invalidateQueries({
+							queryKey: stackDetailKey(event.name),
+							refetchType: "none",
+						});
 					if (event.kind === "snapshot") {
 						for (const stack of event.stacks) mergeDetail(queryClient, stack);
 					}
@@ -173,6 +206,28 @@ function markBusy(queryClient: QueryClient, name: string, op: StackActionName) {
 	};
 }
 
+/** The id of the stack that is on screen under this name, from the lists already read. */
+function stackIdOf(queryClient: QueryClient, name: string) {
+	return (
+		queryClient
+			.getQueryData<Stack[]>(stacksKey)
+			?.find((s) => s.name === name) ??
+		queryClient.getQueryData<StackDetail>(stackDetailKey(name))
+	)?.id;
+}
+
+/**
+ * The id a dialog sends with what it does: of the stack that had this name when it was opened. The server refuses when the
+ * name is another stack's by then.
+ */
+export function useShownStackId(name: string, open: boolean) {
+	const queryClient = useQueryClient();
+	const shown = useRef<string>(undefined);
+	if (!open) shown.current = undefined;
+	else shown.current ??= stackIdOf(queryClient, name);
+	return () => (shown.current ? { id: shown.current } : {});
+}
+
 /** A stack's name as a toast says it: with its box, from the lists already read, when it is not on this server. */
 export function stackLabel(queryClient: QueryClient, name: string): string {
 	const box = (
@@ -205,10 +260,12 @@ export function useStackAction() {
 				.getQueryData<Stack[]>(stacksKey)
 				?.find((s) => s.name === name);
 			if (current?.busy) return null;
+			const id = stackIdOf(queryClient, name);
 			const undo = markBusy(queryClient, name, action);
 			try {
 				const result = await trpcClient.stacks.action.mutate({
 					name,
+					...(id ? { id } : {}),
 					action,
 					opId: crypto.randomUUID(),
 					...(service ? { service } : {}),
@@ -235,6 +292,13 @@ export function useStackAction() {
 				return result;
 			} catch (error) {
 				undo();
+				// what was put back may be out of date, when the server refused because the stack is another one by now
+				if (neoCode(error) === "CONFLICT") {
+					void queryClient.invalidateQueries({ queryKey: stacksKey });
+					void queryClient.invalidateQueries({
+						queryKey: stackDetailKey(name),
+					});
+				}
 				toast.error(`Could not ${words.verb} ${what}`, error);
 				return null;
 			}

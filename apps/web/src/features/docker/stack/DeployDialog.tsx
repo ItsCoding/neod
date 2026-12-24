@@ -16,6 +16,7 @@ import {
 	waitsForApproval,
 } from "@/features/docker/JobLog";
 import {
+	composeKey,
 	deploymentsKey,
 	revisionsKey,
 	stackDetailKey,
@@ -25,12 +26,15 @@ import { allAcknowledged, RiskAck } from "@/features/docker/RiskAck";
 import { errorsOf } from "@/features/docker/risk";
 import { DeployWaiting } from "@/features/docker/stack/Approval";
 import { BoxLost, useStackFar } from "@/features/docker/stack-box";
-import { messageOf, useStackDetail } from "@/features/docker/useStacks";
+import {
+	messageOf,
+	useShownStackId,
+	useStackDetail,
+} from "@/features/docker/useStacks";
 import { trpcClient } from "@/lib/trpc";
 import { isJobFinal } from "@/lib/use-watch-job";
 
-export const composeKey = (name: string) =>
-	["docker", "compose", name] as const;
+export { composeKey };
 
 /**
  * Deploys the stack's saved compose file: shows what is in it (services, images, risks that need a tick), starts the
@@ -61,6 +65,7 @@ export function DeployDialog({
 }) {
 	const queryClient = useQueryClient();
 	const far = useStackFar(name);
+	const shownId = useShownStackId(name, open);
 	const label = far ? `${name} on ${far.name}` : name;
 	const title = asked ?? `Redeploy ${label}`;
 	const retryAfterConfirm = useRetryAfterConfirm();
@@ -128,6 +133,7 @@ export function DeployDialog({
 			const result = await retryAfterConfirm(() =>
 				trpcClient.stacks.deploy.mutate({
 					name,
+					...shownId(),
 					opId,
 					acknowledge: acknowledged.filter((code) => risks.includes(code)),
 					// what was shown with the ticks: anything new since then waits for approval

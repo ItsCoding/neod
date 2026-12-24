@@ -486,7 +486,14 @@ export function SettingsTab({ stack }: { stack: StackDetail }) {
 					name={far.name}
 					thisName={far.thisName}
 					address={far.box?.address ?? ""}
-					port={far.box && stack.directPort ? Number(stack.directPort) : null}
+					port={
+						far.box &&
+						stack.directPort &&
+						!stack.directPending &&
+						stack.deployedRev !== null
+							? Number(stack.directPort)
+							: null
+					}
 				/>
 			) : git ? (
 				<FieldGroup

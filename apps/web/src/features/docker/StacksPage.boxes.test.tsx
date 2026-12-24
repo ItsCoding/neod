@@ -196,6 +196,26 @@ describe("StacksPage with a second box", () => {
 		);
 	});
 
+	it("does not say all is running while a box with stacks is being updated", async () => {
+		mocks.list.mockResolvedValue([HERE, AWAY]);
+		mocks.boxesList.mockResolvedValue([
+			LOCAL,
+			{
+				...SECOND,
+				link: "mismatch",
+				since: AWAY_SINCE,
+				update: { step: "sending" } as BoxView["update"],
+			},
+		]);
+		await withBoxes();
+		await waitFor(() =>
+			expect(document.body.textContent).toContain(
+				"2 stacks · 0 containers · box-2 being updated",
+			),
+		);
+		expect(document.body.textContent).not.toContain("all running");
+	});
+
 	it("shows the stacks of a box that is away the way they were, and offers nothing", async () => {
 		mocks.list.mockResolvedValue([HERE, AWAY]);
 		mocks.boxesList.mockResolvedValue([LOCAL, offline()]);

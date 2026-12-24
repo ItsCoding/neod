@@ -353,6 +353,19 @@ describe("dockerNav with a second box", () => {
 		]);
 	});
 
+	it("says what a box that is not there is doing, also in words for the dot", async () => {
+		mocks.features.mockResolvedValue(["docker", "settings"]);
+		mocks.boxesList.mockResolvedValue([
+			LOCAL,
+			{ ...SECOND, link: "mismatch", update: { step: "sending" } },
+		]);
+		mocks.list.mockResolvedValue(two);
+		expect((await rows())?.[1]).toMatchObject({
+			sub: "box-2 · being updated",
+			dotText: "Being updated",
+		});
+	});
+
 	it("says nothing of a box with one box", async () => {
 		mocks.features.mockResolvedValue(["docker", "settings"]);
 		mocks.list.mockResolvedValue([two[0]]);

@@ -21,6 +21,8 @@ export type SidebarItem = {
 	trailLabel?: string;
 	/** A state dot (trailing); the item names its state in text for assistive technology. */
 	dot?: StatusKind;
+	/** What the dot says in text, where its kind's own word would be wrong ("Offline", not "Idle"). */
+	dotText?: string;
 	sub?: string;
 	/** Drawn faded: what the row names cannot be reached now. */
 	off?: boolean;

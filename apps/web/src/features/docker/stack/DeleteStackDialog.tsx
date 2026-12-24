@@ -16,7 +16,8 @@ import {
 	stacksKey,
 	volumesKey,
 } from "@/features/docker/queries";
-import { messageOf } from "@/features/docker/useStacks";
+import { BoxLost, useStackFar } from "@/features/docker/stack-box";
+import { messageOf, useShownStackId } from "@/features/docker/useStacks";
 import { trpcClient } from "@/lib/trpc";
 
 /**
@@ -37,7 +38,9 @@ export function DeleteStackDialog({
 	/** The stack's `ownFolder`: a directory stack whose folder is neo's own (a detached stack) may have it deleted too. */
 	ownFolder?: boolean | undefined;
 	/** The other box the stack is on. */
-	far?: { name: string; removed: boolean } | undefined;
+	far?:
+		| { name: string; removed: boolean; away?: string | undefined }
+		| undefined;
 	open: boolean;
 	onOpenChange: (open: boolean) => void;
 	onDeleted: () => void;
@@ -58,6 +61,13 @@ export function DeleteStackDialog({
 	const failed = isJobFailure(job);
 	const running = jobId !== null && job?.state !== "succeeded" && !failed;
 	const [announced, setAnnounced] = useState(false);
+	const shownId = useShownStackId(name, open);
+	// follows the box itself: `far` may be what the list said when the menu was opened
+	const live = useStackFar(name);
+	const away = gone ? undefined : live ? live.away : far?.away;
+	// the job goes on on a box that cannot be heard: the dialog may then be left
+	const lost = running && away !== undefined;
+	const held = running && !lost;
 
 	if (job?.state === "succeeded" && !announced) {
 		setAnnounced(true);
@@ -82,6 +92,7 @@ export function DeleteStackDialog({
 		try {
 			const result = await trpcClient.stacks.delete.mutate({
 				name,
+				...shownId(),
 				confirm: typed.trim(),
 				removeVolumes,
 				removeProjectDir: folderIsNeos ? removeProjectDir : false,
@@ -99,29 +110,34 @@ export function DeleteStackDialog({
 		<Dialog
 			open={open}
 			onOpenChange={(next) => {
-				if (running) return;
+				if (held) return;
 				onOpenChange(next);
 			}}
 			title={`Delete ${label}?`}
 			icon="trash"
 			tone="bad"
 			size="sm"
-			persistent={running}
+			persistent={held}
 			footer={
-				<>
-					<Button disabled={running} onClick={() => onOpenChange(false)}>
-						Cancel
-					</Button>
-					<Button
-						variant="danger"
-						solid
-						disabled={typed.trim() !== name || busy || jobId !== null}
-						loading={busy || running}
-						onClick={() => void start()}
-					>
-						Delete stack
-					</Button>
-				</>
+				lost ? (
+					<Button onClick={() => onOpenChange(false)}>Close</Button>
+				) : (
+					<>
+						<Button disabled={running} onClick={() => onOpenChange(false)}>
+							Cancel
+						</Button>
+						<Button
+							variant="danger"
+							solid
+							disabled={typed.trim() !== name || busy || jobId !== null}
+							disabledReason={jobId === null ? away : undefined}
+							loading={busy || running}
+							onClick={() => void start()}
+						>
+							Delete stack
+						</Button>
+					</>
+				)
 			}
 		>
 			<div className="stack-16">
@@ -181,6 +197,9 @@ export function DeleteStackDialog({
 						onChange={(e) => setTyped(e.target.value)}
 					/>
 				</div>
+				{lost && jobId && far ? (
+					<BoxLost box={far.name} jobId={jobId} what="delete" />
+				) : null}
 				{jobId ? (
 					<JobLog
 						jobId={jobId}

@@ -154,6 +154,8 @@ export function useDockerFeatures() {
 	};
 }
 
+export const composeKey = (name: string) =>
+	["docker", "compose", name] as const;
 export const envKey = (name: string) => ["docker", "env", name] as const;
 export const revisionsKey = (name: string) =>
 	["docker", "revisions", name] as const;
