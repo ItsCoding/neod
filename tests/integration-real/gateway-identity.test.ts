@@ -60,15 +60,13 @@ function spellings(name: string): string[] {
 const oddCase = (name: string) =>
 	[...name].map((c, i) => (i % 2 ? c.toUpperCase() : c.toLowerCase())).join("");
 
-/** The header lines a visitor sends: each spelling four times, so every name arrives more than once. */
+/**
+ * The header lines a visitor sends: each spelling three times, so every name arrives more than once. All in capitals is
+ * a test of its own: Caddy sees the same name whatever the case, and a fourth writing is too many lines for one request.
+ */
 const FORGED: string[] = [...IDENTITY, ...ADDRESS, ...CF_ACCESS]
 	.flatMap(spellings)
-	.flatMap((name) => [
-		name,
-		name.toLowerCase(),
-		name.toUpperCase(),
-		oddCase(name),
-	])
+	.flatMap((name) => [name, name.toLowerCase(), oddCase(name)])
 	.concat(["X-Neo-Listener", "x_neo_listener", "X-Neo-Anything", "X_Neo-Thing"])
 	.map((name) => `${name}: forged`);
 
@@ -177,6 +175,9 @@ const config = () =>
 
 /** A request from inside the target; the header lines the app got. */
 function get(url: string, headers: string[], extra: string[] = []): string[] {
+	// Caddy (Go's HTTP server) answers 431 to a request with more than 500 header lines, curl's own among them, so a name
+	// added to the lists above must fail here with that reason and not as a refused request.
+	expect(headers.length, "too many header lines for Caddy").toBeLessThan(450);
 	const r = run([
 		"curl",
 		"-sk",
@@ -315,6 +316,24 @@ describe.skipIf(skipRealHost)(
 					expect(neoIn(lines)).toEqual(["X-Neo-Listener: internal"]);
 					expect(addressIn(lines)).toEqual([]);
 				});
+
+		// HTTP/1.1 only: HTTP/2 has no capitals in a header name
+		it("home, names in capitals: none of them arrives", () => {
+			const lines = get(
+				"https://open.lab.example.test/",
+				[
+					...[...IDENTITY, ...ADDRESS, ...CF_ACCESS].map(
+						(n) => `${n.toUpperCase()}: forged`,
+					),
+					"X-Harmless: yes",
+				],
+				["--http1.1", "--resolve", "open.lab.example.test:443:127.0.0.1"],
+			);
+			expect(has(lines, "X-Harmless")).toBe(true);
+			expect(identityIn(lines)).toEqual([]);
+			expect(cloudflareIn(lines)).toEqual([]);
+			expect(addressIn(lines)).toEqual([]);
+		});
 
 		it("neod's own listener is not asked with them either", () => {
 			sh(`rm -f ${DIR}/auth.log`);
