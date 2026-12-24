@@ -8,6 +8,8 @@ import {
 	copyText,
 	initialDraft,
 	inPlaceBlocker,
+	inPlaceText,
+	inPlaceWarning,
 	whatOptions,
 	whatWords,
 	whereWords,
@@ -119,6 +121,22 @@ describe("unnamed volumes in the restore sheet", () => {
 			"Volume old_cache",
 		]);
 		expect(options[0]?.desc).toBe("1 volume.");
+	});
+
+	it("name no project folder in a restore of the whole stack from a backup that holds none", () => {
+		const draft = initialDraft(stack);
+		const said = (at: RestorePointView) =>
+			[
+				inPlaceText(stack, whole, config, at),
+				inPlaceWarning(stack, "9 Dec", whole, config, at).text,
+				copyText(stack, whole, at),
+				whereWords(stack, draft, config, at),
+				whereWords(stack, { ...draft, mode: "in-place" }, config, at),
+			].join(" ");
+		expect(said(point({ projectDir: false }))).not.toMatch(/project|folder, /i);
+		expect(said(point({ projectDir: false }))).not.toContain("new folder");
+		expect(said(point({ projectDir: true }))).toContain("project folder");
+		expect(said(point({ projectDir: true }))).toContain("a new folder");
 	});
 
 	it("block in place only what the server says it would refuse: one volume, the whole stack, picked files", () => {

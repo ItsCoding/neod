@@ -494,7 +494,7 @@ export function copyText(
 	if (what.kind === "project-dir")
 		return `Next to the original, which is not touched. Safe. The new folder is called ${item.name}.restored-<date>, next to the project folder.`;
 	const binds = what.kind === "whole" ? (point?.binds?.length ?? 0) : 0;
-	return `Next to the original, which is not touched. Safe. New volumes called …-restored-<date> and a new folder called ${item.name}.restored-<date>.${binds > 0 ? ` ${binds === 1 ? "The bind mount" : "The bind mounts"} come back into new folders of the restore area (${RESTORED_DIR}/${item.name}-bind-…-<date>), never next to the host folders.` : ""}`;
+	return `Next to the original, which is not touched. Safe. New volumes called …-restored-<date>${point?.projectDir !== false ? ` and a new folder called ${item.name}.restored-<date>` : ""}.${binds > 0 ? ` ${binds === 1 ? "The bind mount" : "The bind mounts"} come back into new folders of the restore area (${RESTORED_DIR}/${item.name}-bind-…-<date>), never next to the host folders.` : ""}`;
 }
 
 /** The hidden folder an in-place restore of a stack or of folders keeps the old content in (inside the volume or folder). */
@@ -702,7 +702,9 @@ export function inPlaceText(
 	if (item.kind === "host-folders")
 		return `Replaces the live files${isPart(what) ? " you picked" : ""}. The old files are first renamed into a hidden folder named ${ASIDE_WORDS} inside each folder (nothing is copied), and stay there until you delete them. Stop what uses the folder first: running programs, containers and machines keep writing into the renamed files until they are restarted. Not offered for system folders or folders that hold another drive, a share or parts left out of the backup: restore those as a copy.`;
 	const binds = what.kind === "whole" ? (point?.binds?.length ?? 0) : 0;
-	return `Replaces the live content. ${item.name} is stopped first and started again after. The old content is kept aside in a hidden folder named ${ASIDE_WORDS} inside each volume and inside the project folder, and stays until you delete it.${what.kind === "whole" ? ` The whole stack is restored part by part, one after the other (the project folder, then each volume${binds > 0 ? ", then each bind mount" : ""}), and each part stops the stack and starts it again.` : ""}${binds > 0 ? ` A bind mount is restored over its host folder the same way (the old content is renamed into ${ASIDE_WORDS} inside the folder); one that the stack does not bind any more, or that is one file or a system folder, comes back as a copy in the restore area (${RESTORED_DIR}/${item.name}-bind-…-<date>) instead.` : ""}`;
+	// a backup without the project folder restores none: it is not named
+	const project = point?.projectDir !== false;
+	return `Replaces the live content. ${item.name} is stopped first and started again after. The old content is kept aside in a hidden folder named ${ASIDE_WORDS} inside each volume${project ? " and inside the project folder" : ""}, and stays until you delete it.${what.kind === "whole" ? ` The whole stack is restored part by part, one after the other (${project ? "the project folder, then " : ""}each volume${binds > 0 ? ", then each bind mount" : ""}), and each part stops the stack and starts it again.` : ""}${binds > 0 ? ` A bind mount is restored over its host folder the same way (the old content is renamed into ${ASIDE_WORDS} inside the folder); one that the stack does not bind any more, or that is one file or a system folder, comes back as a copy in the restore area (${RESTORED_DIR}/${item.name}-bind-…-<date>) instead.` : ""}`;
 }
 
 /** The warning under the choice "In place": what is lost and what is kept. */
@@ -711,6 +713,7 @@ export function inPlaceWarning(
 	when: string,
 	what?: RestoreWhat,
 	config?: ItemConfig,
+	point?: RestorePointView,
 ): { title: string; text: string } {
 	if (isServer(item) && what?.kind === "paths")
 		return {
@@ -744,7 +747,7 @@ export function inPlaceWarning(
 		};
 	return {
 		title: "The live content is replaced",
-		text: `The old content is kept aside in a hidden folder named ${ASIDE_WORDS} inside each volume and the project folder, and stays until you delete it.`,
+		text: `The old content is kept aside in a hidden folder named ${ASIDE_WORDS} inside each volume${point?.projectDir !== false ? " and the project folder" : ""}, and stays until you delete it.`,
 	};
 }
 
@@ -752,6 +755,7 @@ export function whereWords(
 	item: BackupItemView,
 	draft: RestoreDraft,
 	config?: ItemConfig,
+	point?: RestorePointView,
 ): string {
 	if (isMachine(item))
 		return draft.vm === "new"
@@ -777,7 +781,7 @@ export function whereWords(
 				? `A new volume, ${ANONYMOUS_VOLUME.test(draft.what.name) ? "named after the service and the path, ending in " : draft.what.name}-restored-<date>`
 				: draft.what.kind === "project-dir"
 					? `A new folder, ${item.name}.restored-<date>`
-					: "New volumes named …-restored-<date> and a new folder";
+					: `New volumes named …-restored-<date>${point?.projectDir !== false ? " and a new folder" : ""}`;
 	if (draft.what.kind === "paths")
 		return item.kind === "stack" && config?.kind === "stack"
 			? config.stopDuringBackup
@@ -813,7 +817,7 @@ export function confirmRows(
 	const rows: [string, string][] = [
 		["From", `${item.name} · ${pointLabel}`],
 		["What", whatWords(item, draft.what, config, point)],
-		["Where", whereWords(item, draft, config)],
+		["Where", whereWords(item, draft, config, point)],
 	];
 	if (isMachine(item)) {
 		rows.push([

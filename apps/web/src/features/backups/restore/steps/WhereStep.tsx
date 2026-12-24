@@ -175,7 +175,7 @@ export function WhereStep(props: StepProps) {
 	const inPlace = draft.mode === "in-place";
 	const point = ctx.points.find((p) => p.pointId === draft.pointId);
 	const when = point ? formatDateTime(point.at, ctx.zone) : "this backup";
-	const warning = inPlaceWarning(item, when, draft.what, ctx.config);
+	const warning = inPlaceWarning(item, when, draft.what, ctx.config, point);
 	const blocked = inPlaceBlocker(item, ctx.config, draft.what, point);
 	const dumps = dumpsOffered(item, draft, point);
 	const stoppedWithDumps =
