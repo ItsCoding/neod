@@ -22,6 +22,7 @@ import { NotesBlockContext } from "./db/block-host";
 import { DatabasePage } from "./db/DatabasePage";
 import type { HistoryView } from "./db/HistoryDialog";
 import { NewDatabaseDialog } from "./db/NewDatabaseDialog";
+import { useForgetKept } from "./db/useForgetKept";
 import { getDeviceLabel } from "./device";
 import { MoveDialog, TitleDialog } from "./dialogs";
 import type { CollabState, SocketLike } from "./editor/collab";
@@ -216,6 +217,8 @@ function NotesShell({
 			setPane("note");
 		}
 	}, [restored, tree.data, noteId, selectedId]);
+
+	useForgetKept(tree.isSuccess ? tree.data : undefined);
 
 	// Folders above the open page are open in the tree.
 	useEffect(() => {

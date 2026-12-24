@@ -393,6 +393,43 @@ it("keeps the sheet on the phone, where the second tap lands behind it", async (
 	await waitFor(() => expect(noField("Note")).toBeNull());
 });
 
+describe("Ctrl+Z beside the text of an entry's page", () => {
+	it("goes to the text that had the keyboard last, not to the database", async () => {
+		entries[0] = { ...(entries[0] as DbEntry), pageId: "pageaaaaaaa1" };
+		api = new FakeNotesDbApi(schema, entries);
+		notes.db = api;
+		await mount();
+		await typeInto(COST, "Cost", "99");
+		await userEvent.keyboard("{Enter}");
+		await userEvent.click(
+			screen.getByRole("button", { name: "Open Order tiles" }),
+		);
+		const panel = await screen.findByRole("dialog", {
+			name: "Entry in House jobs",
+		});
+		const text = await within(panel).findByRole(
+			"textbox",
+			{ name: "Note text" },
+			{ timeout: 10_000 },
+		);
+		await userEvent.click(text);
+		await userEvent.keyboard("Tiles");
+		await userEvent.click(panel);
+		expect(document.activeElement).toBe(panel);
+		const sent = api.called("change").length;
+		// (the editor reads the old key codes, which userEvent does not set)
+		const left = fireEvent.keyDown(panel, {
+			key: "z",
+			keyCode: 90,
+			ctrlKey: true,
+		});
+		// The text took the key, and nothing went to the database.
+		expect(left).toBe(false);
+		expect(within(panel).getByRole("button", { name: "Cost 99" })).toBeTruthy();
+		expect(api.called("change")).toHaveLength(sent);
+	});
+});
+
 describe("Escape in the text of an entry's page", () => {
 	it("selects the block, then closes the panel with the focus back at the row", async () => {
 		entries[0] = { ...(entries[0] as DbEntry), pageId: "pageaaaaaaa1" };

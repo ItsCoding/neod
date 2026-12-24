@@ -1338,6 +1338,7 @@ body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
 }
 
 .db-refused {
+	margin-top: 8px;
 	display: flex;
 	align-items: center;
 	gap: 8px;
