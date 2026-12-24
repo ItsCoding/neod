@@ -1,4 +1,5 @@
 import {
+	isBlankPage,
 	NeoError,
 	NotesVersionsSettings,
 	NotesVersionsState,
@@ -15,11 +16,7 @@ import type { Context } from "../context.js";
 import type { NotesService } from "../notes/events.js";
 import { createNoteContentSource } from "../notes/readers.js";
 import { restoreVersion } from "../notes/version-restore.js";
-import {
-	canonicalContent,
-	isBlankPage,
-	type StoredVersion,
-} from "../notes/versions.js";
+import { canonicalContent, type StoredVersion } from "../notes/versions.js";
 import { authedProcedure, router } from "../trpc.js";
 import { Ok } from "./stub.js";
 

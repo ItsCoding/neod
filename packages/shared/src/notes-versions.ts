@@ -164,6 +164,35 @@ export function isTooDeepForVersion(content: unknown): boolean {
 	return false;
 }
 
+/** Blocks of text: with nothing written in them there is nothing to see. */
+const PLAIN = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6"]);
+
+/**
+ * Whether a page has no visible content: nothing, or only empty paragraphs and headings (a page nothing was written on is
+ * a bare text outside any block). A list item, a divider, a picture or an empty table can be seen.
+ */
+export function isBlankPage(blocks: readonly unknown[]): boolean {
+	const stack = [...blocks];
+	while (stack.length > 0) {
+		const node = stack.pop() as {
+			type?: unknown;
+			text?: unknown;
+			children?: unknown;
+			listStyleType?: unknown;
+		};
+		if (typeof node?.text === "string") {
+			if (node.text.trim() !== "") return false;
+		} else if (
+			!PLAIN.has(node?.type as string) ||
+			node.listStyleType !== undefined ||
+			!Array.isArray(node.children)
+		)
+			return false;
+		else stack.push(...node.children);
+	}
+	return true;
+}
+
 /** The most characters of the name the owner gives a version. */
 export const NOTES_VERSION_NAME_MAX = 120;
 

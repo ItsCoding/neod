@@ -1,5 +1,6 @@
 // "Version history" of one page: the list at the side and the version that is open. On a narrow screen one of the two.
 import {
+	isBlankPage,
 	isTooDeepForVersion,
 	type NoteVersionContent,
 	type NoteVersionInfo,
@@ -278,6 +279,7 @@ function VersionView({
 	now,
 	onSelect,
 	onClose,
+	page,
 }: HistoryProps & {
 	versionId: string;
 	/** The version as the list has it now; undefined when the list no longer has it (or is not there yet). */
@@ -338,6 +340,7 @@ function VersionView({
 					onChanges={onChanges}
 					onRestored={onClose}
 					readOnly={readOnly}
+					page={page}
 					trashed={trashed}
 					version={version.data}
 				/>
@@ -382,8 +385,11 @@ function VersionBar({
 	trashed,
 	readOnly,
 	now,
+	page,
 }: {
 	info: NoteVersionInfo;
+	/** The open page: a restore onto one with nothing on it has no undo. */
+	page: PageNow | null;
 	version: NoteVersionContent | undefined;
 	changes: boolean;
 	onChanges: (changes: boolean) => void;
@@ -401,6 +407,7 @@ function VersionBar({
 	const mayChange = !trashed && !readOnly;
 	const reread = () =>
 		queryClient.invalidateQueries({ queryKey: versionKeys.all });
+	const blank = asking === "restore" && page && isBlankPage(page.read());
 
 	const undo = (id: string) => ({
 		label: "Undo",
@@ -540,9 +547,10 @@ function VersionBar({
 				message={
 					<>
 						The page goes back to{" "}
-						<strong>{versionWhenInText(info.at, now)}</strong>. The page as it
-						is now is kept as a version first. Your other devices get the change
-						at once, and you can undo it.
+						<strong>{versionWhenInText(info.at, now)}</strong>.{" "}
+						{blank
+							? "There is nothing on it now. Your other devices get the change at once."
+							: "The page as it is now is kept as a version first. Your other devices get the change at once, and you can undo it."}
 					</>
 				}
 				onConfirm={restore}

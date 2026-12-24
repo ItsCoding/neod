@@ -1,13 +1,10 @@
+import { isBlankPage } from "@neo/shared";
 import { slateNodesToInsertDelta, yTextToSlateElement } from "@slate-yjs/core";
 import * as Y from "yjs";
 import type { NotesLive } from "./events.js";
 import { blocksOf } from "./version-keeper.js";
 import { matchBlocks, type Node, textual } from "./version-match.js";
-import {
-	canonicalContent,
-	isBlankPage,
-	type NoteVersions,
-} from "./versions.js";
+import { canonicalContent, type NoteVersions } from "./versions.js";
 
 // A restore is one ordinary edit of the page: only the top-level blocks that differ are touched, and a block of text is
 // changed in place, so what a device types meanwhile (also one that was offline for days) stays. Lost can be what is typed

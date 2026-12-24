@@ -57,35 +57,6 @@ function sorted(value: unknown, depth = 0): unknown {
 export const canonicalContent = (content: unknown): string =>
 	JSON.stringify(sorted(content));
 
-/** Blocks of text: with nothing written in them there is nothing to see. */
-const PLAIN = new Set(["p", "h1", "h2", "h3", "h4", "h5", "h6"]);
-
-/**
- * Whether a page has no visible content: nothing, or only empty paragraphs and headings (a page nothing was written on is
- * a bare text outside any block). A list item, a divider, a picture or an empty table can be seen.
- */
-export function isBlankPage(blocks: readonly unknown[]): boolean {
-	const stack = [...blocks];
-	while (stack.length > 0) {
-		const node = stack.pop() as {
-			type?: unknown;
-			text?: unknown;
-			children?: unknown;
-			listStyleType?: unknown;
-		};
-		if (typeof node?.text === "string") {
-			if (node.text.trim() !== "") return false;
-		} else if (
-			!PLAIN.has(node?.type as string) ||
-			node.listStyleType !== undefined ||
-			!Array.isArray(node.children)
-		)
-			return false;
-		else stack.push(...node.children);
-	}
-	return true;
-}
-
 export interface VersionInput {
 	noteId: string;
 	/** When this content was last changed. */
