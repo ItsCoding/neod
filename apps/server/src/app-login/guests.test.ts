@@ -176,7 +176,7 @@ describe("guest accounts", () => {
 		const w = world({ ownerEmail: null });
 		expect(code(() => w.guests.add(ROBIN, by))).toBe("INVALID");
 		expect(() => w.guests.add(ROBIN, by)).toThrow(
-			/sudo neo app-login owner --email/,
+			/under Settings, Guests, or on the server with `sudo neo app-login owner --email <address>`/,
 		);
 		expect(w.guests.list()).toEqual([]);
 	});

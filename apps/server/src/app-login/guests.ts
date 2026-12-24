@@ -218,7 +218,7 @@ export function createGuests(
 				if (!owner?.email)
 					throw new NeoError(
 						"INVALID",
-						"Set your own e-mail first: sudo neo app-login owner --email <address>",
+						"Set your own e-mail first: under Settings, Guests, or on the server with `sudo neo app-login owner --email <address>`",
 					);
 				// over every row, removed ones too: an app keeps its accounts by these
 				const taken = (
