@@ -65,7 +65,7 @@ test("mount the stick, open it in Files, unmount it and eject it", async ({
 		await expect(
 			files
 				.getByRole("navigation", { name: "Places" })
-				.getByRole("button", { name: "TRAVEL" }),
+				.getByRole("button", { name: "TRAVEL", exact: true }),
 		).toBeVisible();
 	await expect(files.getByText("This folder is empty")).toBeVisible();
 
