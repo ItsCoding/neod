@@ -13,6 +13,7 @@ import {
 	memoryAnswer,
 	memoryDevice,
 	memoryDraw,
+	memoryFact,
 	memoryPending,
 	memoryProject,
 	memorySession,
@@ -201,6 +202,8 @@ describe("who is let in", () => {
 			rows: [message("u1")],
 		}),
 		mcp: () => ({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+		summary: () => ({ v: 1, localId: randomUUID() }),
+		remember: () => ({ v: 1, localId: randomUUID(), text: "x" }),
 	};
 	const written = () => [
 		h.db.select().from(memoryProject).all().length,
@@ -509,6 +512,100 @@ describe("an Only facts folder", () => {
 		await memory.draw.queue.tick();
 		expect(await filesBelow(`${h.disk}-pending`)).toEqual([]);
 		expect(memory.pending.lost()).toBe(1);
+	});
+});
+
+describe("the summary and remember", () => {
+	const ask = (c: Computer, localId: string) =>
+		post("summary", { v: 1, localId }, c.token);
+	const remember = (
+		c: Computer,
+		localId: string,
+		text: string,
+		extra: Record<string, unknown> = {},
+	) => post("remember", { v: 1, localId, text, ...extra }, c.token);
+	const facts = () => h.db.select().from(memoryFact).all();
+
+	test("a Yes folder keeps what the owner asked for as said, and is told it at the next start", async () => {
+		const c = await computer();
+		const localId = await folder(c);
+		await post(
+			"rows",
+			{ v: 1, localId, session: "s1", rows: [message("u1")] },
+			c.token,
+		);
+		const empty = (await ask(c, localId)).json();
+		expect(empty.text).toBe("");
+		const project = empty.project as string;
+		const kept = await remember(c, localId, "the hose is in the shed", {
+			session: "s1",
+		});
+		expect(kept.json()).toMatchObject({ outcome: "added" });
+		expect(facts()).toMatchObject([
+			{
+				projectId: project,
+				level: "said",
+				origin: "command",
+				sessionId: sessions()[0]?.id,
+				number: 1,
+				deviceId: c.device,
+			},
+		]);
+		const told = (await ask(c, localId)).json();
+		expect(told).toMatchObject({ project });
+		expect(told.text).toContain("the hose is in the shed");
+		expect(
+			(await remember(c, localId, "The hose is in the shed")).json(),
+		).toMatchObject({ outcome: "known" });
+	});
+
+	test("an Only facts folder too, whether or not neod can draw now", async () => {
+		const c = await computer();
+		const localId = await folder(c, "facts");
+		const kept = await remember(c, localId, "the gate sticks", {
+			kind: "open",
+		});
+		expect(kept.json()).toMatchObject({ outcome: "added" });
+		expect(facts()).toMatchObject([
+			{ kind: "open", level: "said", sessionId: null, deviceId: c.device },
+		]);
+		expect((await ask(c, localId)).json().text).toContain("the gate sticks");
+	});
+
+	test.each(["no", "later", null] as const)(
+		"a folder answered %s: an empty summary, and remember stops",
+		async (answer) => {
+			const c = await computer();
+			const localId = answer === null ? randomUUID() : await folder(c, answer);
+			expect((await ask(c, localId)).json()).toEqual({ text: "" });
+			expect((await remember(c, localId, "not kept")).json()).toEqual({
+				stop: true,
+				answer,
+			});
+			expect(facts()).toEqual([]);
+		},
+	);
+
+	test("a blocked project: the same", async () => {
+		const c = await computer();
+		const localId = await folder(c);
+		h.db.update(memoryProject).set({ blocked: true }).run();
+		expect((await ask(c, localId)).json()).toEqual({ text: "" });
+		expect((await remember(c, localId, "not kept")).json()).toEqual({
+			stop: true,
+			answer: "no",
+		});
+		expect(facts()).toEqual([]);
+	});
+
+	test("a key in it stores nothing and says so; nothing of it is logged", async () => {
+		const c = await computer();
+		const localId = await folder(c);
+		const res = await remember(c, localId, `the token is ${TOKEN}`);
+		expect(res.json()).toEqual({ id: null, outcome: "secret" });
+		expect((await remember(c, localId, "x".repeat(501))).statusCode).toBe(400);
+		expect(facts()).toEqual([]);
+		expect(logged.join("\n")).not.toContain(TOKEN);
 	});
 });
 

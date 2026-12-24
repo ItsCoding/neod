@@ -1,6 +1,7 @@
 import { MemoryEntry } from "@neo/shared";
 import { z } from "zod";
 import { writeAudit } from "../auth/audit.js";
+import type { Context } from "../context.js";
 import { authedProcedure, router } from "../trpc.js";
 import { assistantOf } from "./feature.js";
 import { createMemory } from "./memory.js";
@@ -11,11 +12,15 @@ import { createMemory } from "./memory.js";
 const Id = z.string().min(1).max(64);
 const Text = z.string().max(10_000);
 
+/** With Memory on, the notes have their facts behind them. */
+const notesOf = (ctx: Context) =>
+	ctx.services.memory?.notes ?? createMemory(ctx.deps.db, ctx.deps.clock);
+
 export const memoryRouter = router({
 	/** Every entry, the newest first, with the chat it came from while that chat exists. */
 	list: authedProcedure.output(z.array(MemoryEntry)).query(({ ctx }) => {
 		assistantOf(ctx);
-		return createMemory(ctx.deps.db, ctx.deps.clock).list();
+		return notesOf(ctx).list();
 	}),
 
 	/** An entry the owner writes: `manual`, so the Assistant cannot forget it. */
@@ -24,7 +29,7 @@ export const memoryRouter = router({
 		.output(MemoryEntry)
 		.mutation(({ ctx, input }) => {
 			assistantOf(ctx);
-			const { entry } = createMemory(ctx.deps.db, ctx.deps.clock).add({
+			const { entry } = notesOf(ctx).add({
 				text: input.text,
 				manual: true,
 			});
@@ -43,10 +48,7 @@ export const memoryRouter = router({
 		.output(MemoryEntry)
 		.mutation(({ ctx, input }) => {
 			assistantOf(ctx);
-			const entry = createMemory(ctx.deps.db, ctx.deps.clock).update(
-				input.id,
-				input.text,
-			);
+			const entry = notesOf(ctx).update(input.id, input.text);
 			writeAudit(ctx.deps.db, ctx.deps.clock(), {
 				actor: ctx.session?.ownerId,
 				action: "assistant.memory.edit",
@@ -60,7 +62,7 @@ export const memoryRouter = router({
 		.input(z.object({ id: Id }))
 		.mutation(({ ctx, input }) => {
 			assistantOf(ctx);
-			createMemory(ctx.deps.db, ctx.deps.clock).remove(input.id);
+			notesOf(ctx).remove(input.id);
 			writeAudit(ctx.deps.db, ctx.deps.clock(), {
 				actor: ctx.session?.ownerId,
 				action: "assistant.memory.remove",

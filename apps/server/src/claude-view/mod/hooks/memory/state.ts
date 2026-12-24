@@ -83,6 +83,11 @@ export interface Api {
 		fill: (args: { text: string; mode: "insert" }) => Promise<unknown>;
 	};
 	command: { register: (spec: Record<string, unknown>) => Promise<unknown> };
+	tool: {
+		register: (
+			spec: Record<string, unknown>,
+		) => Promise<{ dispose: () => Promise<void> }>;
+	};
 }
 
 // -------------------------------------------------------------------------------------------------------------- settings

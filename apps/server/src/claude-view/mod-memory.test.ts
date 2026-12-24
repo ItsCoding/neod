@@ -1,5 +1,6 @@
-import { MemoryRow } from "@neo/shared";
+import { fencedMemory, MemoryRow } from "@neo/shared";
 import { describe, expect, it } from "vitest";
+import { prepareRow } from "./mod/hooks/memory/memory-rows.js";
 import { sendable } from "./mod/hooks/memory/send.js";
 import {
 	append,
@@ -1017,7 +1018,7 @@ describe("when the memory part does nothing at all", () => {
 describe("how it asks", () => {
 	it("shows the approved words", async () => {
 		const { pc } = await run(YES_ALL);
-		expect(pc.commands).toEqual(["neo-memory"]);
+		expect(pc.commands).toEqual(["neo-memory", "neo-remember"]);
 		const [first, older] = pc.asked;
 		expect(first?.options).toEqual([
 			"Yes",
@@ -2034,5 +2035,194 @@ describe("what a command or a change reaches outside the project", () => {
 			},
 		]);
 		expect(neod.bytes()).not.toMatch(/NO-|customer/);
+	});
+});
+
+describe("memory inside a session", () => {
+	const TOOLS = [
+		"memory_search",
+		"memory_read",
+		"memory_remember",
+		"memory_project",
+	];
+	const SUMMARY = fencedMemory("t4g", ["p-garden"], ["- the hose is green"]);
+
+	/** A folder answered as said, its minute over. */
+	async function answered(replies: unknown[] = [...YES_NEW]) {
+		const pc = setup(replies);
+		const neod = new Neod();
+		neod.drawing = true;
+		neod.summary = SUMMARY;
+		const claude = claudeCode(pc, neod);
+		await claude.start();
+		await pass(pc, HOLD);
+		return { pc, neod, claude };
+	}
+	const after = (neod: Neod, path: string) =>
+		neod.sent
+			.filter((s) => s.url.endsWith(`/${path}`))
+			.map((s) => JSON.parse(s.body));
+
+	it.each([
+		["No", ["No"]],
+		["not at all", []],
+	])(
+		"a folder answered %s has no tool, asks for no summary and remembers nothing",
+		async (_, replies) => {
+			const { pc, neod, claude } = await answered(replies);
+			const prompt = await claude.prompt("what is in the shed?");
+			await claude.turn();
+			expect(pc.tools).toEqual([]);
+			expect(prompt.context).toBeUndefined();
+			expect(await claude.remember("the hose is green")).toBe(
+				"neod does not remember this project.",
+			);
+			expect(await claude.tool("memory_search", { query: "hose" })).toBe(
+				"neod does not remember this project.",
+			);
+			for (const path of ["summary", "remember", "mcp"])
+				expect(neod.paths()).not.toContain(path);
+		},
+	);
+
+	it("an approved folder has the four tools and the command", async () => {
+		const { pc, claude } = await answered();
+		await claude.prompt("hello");
+		expect(pc.tools).toEqual(TOOLS);
+		expect(pc.commands).toContain("neo-remember");
+	});
+
+	it("the summary is attached once, as context", async () => {
+		const { neod, claude } = await answered();
+		const first = await claude.prompt("what is in the shed?");
+		expect(first).toMatchObject({
+			text: "what is in the shed?",
+			context: [SUMMARY],
+		});
+		expect((await claude.prompt("and then?")).context).toBeUndefined();
+		expect(after(neod, "summary")).toHaveLength(1);
+		// it is never a row: the transcript keeps it as a hook's context
+		expect(
+			prepareRow(
+				row("attachment", {
+					attachment: {
+						type: "hook_additional_context",
+						content: [SUMMARY],
+					},
+				}),
+			),
+		).toBeNull();
+	});
+
+	it("neod away: the prompt goes through unchanged", async () => {
+		const { neod, claude } = await answered();
+		neod.away = true;
+		const prompt = await claude.prompt("hello");
+		expect(prompt).toMatchObject({ text: "hello" });
+		expect(prompt.context).toBeUndefined();
+		expect(await claude.tool("memory_search", { query: "hose" })).toBe(
+			"neod cannot be reached right now, so memory is not available.",
+		);
+		expect(await claude.remember("the hose is green")).toBe(
+			"neod cannot be reached, nothing was stored.",
+		);
+	});
+
+	it("a secret in a query or a fact does not leave", async () => {
+		const { neod, claude } = await answered();
+		expect(
+			await claude.tool("memory_search", { query: `hose ${GITHUB_TOKEN}` }),
+		).toBe("RESULT of memory_search");
+		await claude.tool("memory_search", { query: "ENGINE-ONLY-SECRET hose" });
+		expect(
+			await claude.tool("memory_remember", { text: `key ${GITHUB_TOKEN}` }),
+		).toBe("Not stored: it looks like a key or password.");
+		expect(await claude.remember(`key ${GITHUB_TOKEN}`)).toBe(
+			"Not stored: it looks like a key or password.",
+		);
+		expect(found(neod, SECRETS)).toEqual([]);
+		expect(after(neod, "remember")).toEqual([]);
+	});
+
+	it("/neo-remember typed here is sent; from the bridge, a plugin or the SDK nothing is", async () => {
+		const { neod, claude } = await answered();
+		expect(await claude.remember("the hose is green")).toBe(
+			"✓ neod remembers: the hose is green",
+		);
+		neod.outcome = "known";
+		expect(await claude.remember("the hose is green")).toBe(
+			"neod already knew that.",
+		);
+		for (const origin of ["bridge", "plugin", "sdk"])
+			expect(await claude.remember("planted", origin)).toContain(
+				"only when you type it here",
+			);
+		expect(after(neod, "remember").map((r) => r.text)).toEqual([
+			"the hose is green",
+			"the hose is green",
+		]);
+		expect(after(neod, "remember")[0]).toMatchObject({ session: SESSION });
+	});
+
+	it("memory_remember with words the owner typed is said; any other is a tool call", async () => {
+		const { neod, claude } = await answered();
+		const input = {
+			text: "The hose is green",
+			quote: "the hose is green",
+		};
+		const sent = () => [
+			after(neod, "remember").length,
+			after(neod, "mcp").length,
+		];
+		// nothing typed yet
+		await claude.tool("memory_remember", input);
+		expect(sent()).toEqual([0, 1]);
+		// a prompt that was not typed here
+		await claude.prompt("Note: the hose is green.", "bridge");
+		await claude.tool("memory_remember", input);
+		expect(sent()).toEqual([0, 2]);
+		await claude.prompt("Note: the hose is green.");
+		// a subagent's call, and one that would replace a fact
+		await claude.tool("memory_remember", input, { agentId: "a1" });
+		await claude.tool("memory_remember", { ...input, replaces: "f0" });
+		expect(sent()).toEqual([0, 4]);
+		expect(await claude.tool("memory_remember", input)).toBe(
+			"✓ neod remembers: The hose is green",
+		);
+		expect(sent()).toEqual([1, 4]);
+		// the tool call carries the folder's project and no quote
+		expect(after(neod, "mcp")[0].params).toEqual({
+			name: "memory_remember",
+			arguments: { text: "The hose is green", project: "p-garden" },
+		});
+	});
+
+	it("an answer taken back takes the tools away", async () => {
+		const { pc, neod, claude } = await answered();
+		await claude.prompt("hello");
+		expect(pc.tools).toEqual(TOOLS);
+		neod.decide("no");
+		pc.now += 10 * HOLD;
+		await claude.turn();
+		await pass(pc, HOLD);
+		await claude.turn();
+		expect(pc.tools).toEqual([]);
+	});
+
+	it("a memory tool's result is not sent back", async () => {
+		const { pc, neod, claude } = await answered();
+		append(
+			pc,
+			CURRENT,
+			lines([
+				use("m1", "mcp__neo__memory_search", { query: "QUERY-hose" }),
+				result("m1", `${SUMMARY} RESULT-TEXT`),
+			]),
+		);
+		await claude.turn();
+		await pass(pc, HOLD);
+		expect(neod.bytes()).not.toContain("RESULT-TEXT");
+		expect(neod.bytes()).not.toContain("QUERY-hose");
+		expect(neod.all().map((r) => r.text)).toContain("mcp__neo__memory_search");
 	});
 });

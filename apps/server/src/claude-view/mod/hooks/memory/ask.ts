@@ -28,6 +28,8 @@ import {
 	stopped,
 	updateProjects,
 } from "./state.js";
+import { startContext } from "./summary.js";
+import { callTool, offerTools, rememberCommand } from "./tools.js";
 
 const HEADER = "neod memory";
 /** An answer that comes faster than anyone reads the question was a key meant for the prompt. */
@@ -472,7 +474,9 @@ async function boot(
 		// other approved projects do not wait for this one's answer
 		void send($, rt);
 		if (!project) return;
+		await offerTools($, rt);
 		await ask($, rt, localId, false);
+		await offerTools($, rt);
 	} catch {
 		// never anything Claude Code would notice
 	}
@@ -526,6 +530,12 @@ export function registerMemory(on: On, options: unknown): void {
 						description: "Ask again whether neod remembers this project",
 						immediate: true,
 					});
+					await $.command.register({
+						name: "neo-remember",
+						description: "Keep one thing in neod’s memory for this project",
+						argumentHint: "<what to remember>",
+						immediate: true,
+					});
 					void boot($, rt, e.isInteractive === true && e.surface !== null);
 				}
 			} catch {
@@ -539,10 +549,62 @@ export function registerMemory(on: On, options: unknown): void {
 	on("turn.complete", { turnId: /(?:)/ }, async ($, e, next) => {
 		if (rt.booted && rt.failures === 0)
 			await later($, rt, SEND_AFTER_TURN_MS).catch(() => {});
+		// the answer may have changed, here or in the app
+		if (rt.booted) await offerTools($, rt).catch(() => {});
 		return next(e);
 	});
+
+	on(
+		"prompt.submit",
+		{ text: /(?:)/ },
+		async (
+			$,
+			e: {
+				text: string;
+				origin?: { kind?: string };
+				command?: unknown;
+				isMeta?: true;
+				context?: readonly string[];
+			},
+			next,
+		) => {
+			let prompt = e;
+			try {
+				if (e.origin?.kind === "composer" && !e.isMeta && !e.command)
+					rt.typed = e.text;
+				await offerTools($, rt);
+				const context = e.command ? "" : await startContext($, rt);
+				if (context)
+					prompt = { ...e, context: [...(e.context ?? []), context] };
+			} catch {
+				// the prompt goes through as it is
+			}
+			return next(prompt);
+		},
+	);
+
+	on("tool.call", { tool: "mcp__neo__memory_search" }, async ($, e) => ({
+		result: await callTool($, rt, "memory_search", e),
+	}));
+	on("tool.call", { tool: "mcp__neo__memory_read" }, async ($, e) => ({
+		result: await callTool($, rt, "memory_read", e),
+	}));
+	on("tool.call", { tool: "mcp__neo__memory_remember" }, async ($, e) => ({
+		result: await callTool($, rt, "memory_remember", e),
+	}));
+	on("tool.call", { tool: "mcp__neo__memory_project" }, async ($, e) => ({
+		result: await callTool($, rt, "memory_project", e),
+	}));
 
 	on("command.run", { command: "neo-memory" }, async ($) => ({
 		text: await askAgain($, rt),
 	}));
+
+	on(
+		"command.run",
+		{ command: "neo-remember" },
+		async ($, e: { args?: string; origin?: { kind?: string } }) => ({
+			text: await rememberCommand($, rt, e),
+		}),
+	);
 }

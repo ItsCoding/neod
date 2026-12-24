@@ -9,7 +9,12 @@ import {
 	rememberedText,
 	type ToolScope,
 } from "../../memory/tools.js";
-import { createMemory, MEMORY_LIMITS, SHORT_ID } from "../memory.js";
+import {
+	createMemory,
+	MEMORY_LIMITS,
+	type Memory as Notes,
+	SHORT_ID,
+} from "../memory.js";
 import { ToolFailure, type ToolModule } from "../registry.js";
 
 // The memory tools (spec 5, 9). The Assistant writes what it wants to keep across chats and takes back its own entries. What it
@@ -31,6 +36,7 @@ function factTools(
 	registry: Parameters<ToolModule>[0],
 	db: Db,
 	tools: MemoryTools,
+	notes: Pick<Notes, "prepare">,
 ) {
 	/** The last thing the owner typed into the chat: what a quote can be checked against. */
 	const typed = (chatId: string) => {
@@ -103,6 +109,8 @@ function factTools(
 		input: MEMORY_INPUTS.memory_remember,
 		execute: (input, ctx) =>
 			answer(() => {
+				// a fact of no project is a note too: the same limits hold
+				if (!input.project) notes.prepare({ text: input.text, manual: false });
 				const owner = typed(ctx.chatId);
 				const source: MemoryFactSource = owner
 					? { type: "chat", chat: ctx.chatId, message: owner.id }
@@ -122,10 +130,12 @@ function factTools(
 export const memoryTools: ToolModule = (registry, deps) => {
 	const db = deps.db as Db;
 	const clock = (deps.clock as (() => number) | undefined) ?? Date.now;
-	const memory = createMemory(db, clock);
 	const tools = deps.memoryTools as MemoryTools | undefined;
+	// with Memory on the notes have their facts behind them, and forgetting keeps the history
+	const memory =
+		(deps.memoryNotes as Notes | undefined) ?? createMemory(db, clock);
 	// remembering is a fact with Memory, a note without it
-	if (tools) factTools(registry, db, tools);
+	if (tools) factTools(registry, db, tools, memory);
 	else
 		registry.registerTool({
 			name: "memory_remember",

@@ -277,7 +277,7 @@ async function redact($: Api, text: string): Promise<string> {
 }
 
 // (a function declaration: the engine follows `$` across files into these only)
-async function clean($: Api, text: string): Promise<string> {
+export async function clean($: Api, text: string): Promise<string> {
 	return redact($, removeSecrets(text).text);
 }
 

@@ -1,13 +1,17 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
 	AnswerRequest,
 	ConnectRequest,
 	HelloRequest,
 	MEMORY_BODY_MAX,
+	type RememberReply,
+	RememberRequest,
 	type RowsReply,
 	RowsRequest,
 	removeSecrets,
+	type SummaryReply,
+	SummaryRequest,
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -22,16 +26,26 @@ import { cleanFolder, cleanName, cleanRows, cleanTitle } from "./clean.js";
 import type { DeviceRow, Devices } from "./devices.js";
 import type { Pending } from "./draw/pending.js";
 import { MemoryLater, MemoryStopped } from "./errors.js";
+import type { Facts } from "./facts/store.js";
 import { type Projects, TooManyFolders } from "./projects.js";
 import type { RawSession, RawStore } from "./raw-store.js";
+import { summaryFor } from "./summary.js";
 
-// The device protocol: `POST /api/memory/device/{connect,hello,answer,rows,mcp}`. Like `/mcp` it is served on the panel's own
+// The device protocol: `POST /api/memory/device/{connect,hello,answer,rows,summary,remember,mcp}`. Like `/mcp` it is served on the panel's own
 // app only, never on the tunnel ingress app, and only when Caddy on loopback says the request came in on the internal
 // listener. A reply is the protocol's own shape or `{ error: <short code> }` (with `retryAfter` seconds for `later`): never
 // a word of a conversation, a path of this server or a name of a project. Nothing of a body is ever logged.
 
 export const MEMORY_DEVICE_PATH = "/api/memory/device";
-const NAMES = ["connect", "hello", "answer", "rows", "mcp"] as const;
+const NAMES = [
+	"connect",
+	"hello",
+	"answer",
+	"rows",
+	"summary",
+	"remember",
+	"mcp",
+] as const;
 type Name = (typeof NAMES)[number];
 
 export const isMemoryDevicePath = (url: string): boolean => {
@@ -101,6 +115,8 @@ export interface MemoryRouteDeps {
 	devices: Devices;
 	projects: Projects;
 	raw: RawStore;
+	/** What `summary` tells and `remember` keeps. */
+	facts: Pick<Facts, "list" | "add">;
 	/** Where the rows of "Only facts" folders wait; without it they are not taken. */
 	pending?: Pick<Pending, "append">;
 	limits?: Partial<MemoryLimits>;
@@ -219,6 +235,69 @@ export function registerMemoryRoute(
 					: { repository }),
 			}),
 		);
+	}
+
+	function summary(body: unknown, device: DeviceRow, reply: FastifyReply) {
+		const request = SummaryRequest.safeParse(body);
+		if (!request.success) return refuse(reply, 400, "invalid");
+		const found = projects.approved(device.id, request.data.localId);
+		if (!found) return reply.send({ text: "" } satisfies SummaryReply);
+		return reply.send({
+			text: summaryFor(deps.facts, found, randomBytes(6).toString("hex")),
+			project: found.id,
+		} satisfies SummaryReply);
+	}
+
+	function remember(body: unknown, device: DeviceRow, reply: FastifyReply) {
+		const request = RememberRequest.safeParse(body);
+		if (!request.success) return refuse(reply, 400, "invalid");
+		const { localId, text, kind } = request.data;
+		const found = projects.approved(device.id, localId);
+		if (!found) {
+			const gate = projects.gate(device.id, localId);
+			return reply.send({
+				stop: true,
+				answer: gate.allowed ? null : gate.answer,
+			} satisfies RememberReply);
+		}
+		const session =
+			request.data.session === undefined
+				? undefined
+				: db
+						.select({ id: memorySession.id, rows: memorySession.rows })
+						.from(memorySession)
+						.where(
+							and(
+								eq(memorySession.projectId, found.id),
+								eq(memorySession.externalId, request.data.session),
+								eq(memorySession.deviceId, device.id),
+							),
+						)
+						.get();
+		const made = deps.facts.add({
+			project: found.id,
+			kind: kind ?? "fact",
+			text,
+			// the computer sends this only for a command a person typed
+			level: "said",
+			origin: "command",
+			source:
+				session && session.rows > 0
+					? {
+							type: "session",
+							session: session.id,
+							number: session.rows,
+							device: device.id,
+							stored: true,
+						}
+					: { type: "none", device: device.id },
+			happenedAt: clock(),
+		});
+		return reply.send({
+			id: made.fact?.id ?? null,
+			// what the owner marked as wrong does not come back: to the computer it is known
+			outcome: made.outcome === "refused-wrong" ? "known" : made.outcome,
+		} satisfies RememberReply);
 	}
 
 	/** This computer's part of the session in the project; a new one has no rows yet. */
@@ -473,6 +552,8 @@ export function registerMemoryRoute(
 								});
 							return reply;
 						}
+						if (name === "summary") return summary(body, device, reply);
+						if (name === "remember") return remember(body, device, reply);
 						return name === "hello"
 							? hello(body, device, reply)
 							: answer(body, device, reply);

@@ -31,6 +31,11 @@ import { createDrawQueue, type DrawQueue } from "./draw/queue.js";
 import { readDrawSettings } from "./draw/settings.js";
 import { MemoryLater } from "./errors.js";
 import { createExport, type MemoryExport } from "./export.js";
+import {
+	createNoteMirror,
+	createNotes,
+	type FactNotes,
+} from "./facts/notes.js";
 import { createFacts, type Facts } from "./facts/store.js";
 import { createIndexClient } from "./index/client.js";
 import { createIndexer, type Indexer } from "./index/indexer.js";
@@ -158,6 +163,8 @@ export interface Memory {
 	raw: RawStore;
 	/** The short facts neod keeps, with their history. */
 	facts: Facts;
+	/** The Assistant's notes, kept as facts of no project. */
+	notes: FactNotes;
 	/** What the memory tools answer. */
 	tools: MemoryTools;
 	/** Drawing facts from sessions: the model and what waits for it. */
@@ -280,12 +287,30 @@ export function createMemory(deps: MemoryDeps): Memory {
 		record: note,
 		takesFacts: () => takesFacts(),
 	});
+	const factKeys = createFactKeys(deps.secrets);
 	const facts = createFacts({
 		db,
-		keys: createFactKeys(deps.secrets),
+		keys: factKeys,
 		clock,
 		record: (decision) => decisions.record(decision),
+		mirror: createNoteMirror(db),
 		log,
+	});
+	/** The Assistant's notes, with their facts behind them. */
+	const notes = createNotes({
+		db,
+		facts,
+		clock,
+		log,
+		// without the secret store no fact can be sealed: the notes then work as before
+		ready() {
+			try {
+				factKeys.ensure(null);
+				return true;
+			} catch {
+				return false;
+			}
+		},
 	});
 	const listeners = new Set<(session: RawSession) => void>();
 	const failed = (what: string) => (error: unknown) =>
@@ -428,6 +453,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 			failed("memory: not all files could be deleted"),
 		);
 		devices.sync();
+		// after what was decided holds: what the notes table got while Memory was off
+		notes.sync();
 	} catch (error) {
 		applied = false;
 		failed("memory: the list of decisions could not be applied")(error);
@@ -561,6 +588,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		projects,
 		raw,
 		facts,
+		notes,
 		draw: { model: drawModel, queue },
 		pending,
 		places,
@@ -623,6 +651,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			devices,
 			projects,
 			raw,
+			facts,
 			pending,
 			open,
 			limits: deps.limits,
