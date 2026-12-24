@@ -89,7 +89,6 @@ export function useKeepMounted(
 	unsaved: boolean,
 	leaving: Leaving = "loses",
 ): void {
-
 	const keepMounted = useContext(PhoneAppContext)?.keepMounted;
 	useEffect(
 		() => (unsaved ? keepMounted?.(leaving) : undefined),
