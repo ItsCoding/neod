@@ -623,6 +623,27 @@ describe("endBackupSnapshot", () => {
 		});
 	});
 
+	test("a machine neod left paused is not told to start it", async () => {
+		const xml = layered(FILE_DISK, [
+			{
+				base: "fx-linux-disk0.qcow2",
+				active: "mine.qcow2",
+				chain: [layer("fx-linux-disk0.qcow2"), "fx-linux-disk0.qcow2"],
+			},
+		]);
+		// neod's merge mark: it started the machine only to merge, so it is on as far as a command for its owner goes
+		const marked = FILE_DISK.replace(
+			"<devices>",
+			`<metadata><neomerge:merge xmlns:neomerge="urn:neod:backup-merge" run="${ID}"/></metadata><devices>`,
+		);
+		const r = rig({ xml, inactive: marked, state: "paused (unknown)" });
+		await expect(
+			r.backup.endBackupSnapshot("fx-linux", ID),
+		).rejects.toMatchObject({
+			message: expect.not.stringContaining("start fx-linux"),
+		});
+	});
+
 	test("a machine that was off is told to start it, also when only the running look finds the file", async () => {
 		const plain = {
 			base: "fx-linux-disk1.qcow2",
