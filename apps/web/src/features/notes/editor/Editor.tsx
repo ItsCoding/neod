@@ -234,8 +234,14 @@ export function NoteEditor({
 	onEditorReady,
 	autoFocus,
 	fullWidth,
+	readOnly,
+	onUnsent,
 	...options
 }: {
+	/** Nothing can be typed: who may only look. */
+	readOnly?: boolean;
+	/** Whether there is text that the server does not have yet. */
+	onUnsent?: (unsent: boolean) => void;
 	/** Told once, when the page is in sync and can be typed into. */
 	onEditorReady?: (editor: PlateEditor) => void;
 	/** Told how to read the page as it is now (its version history compares with it). */
@@ -251,7 +257,7 @@ export function NoteEditor({
 	/** Told who else is in the page now (the app's presence chips); an empty list when nobody is or the page is closed. */
 	onPeers?: (peers: Peer[]) => void;
 } & NoteDocOptions) {
-	const { doc, state, timedOut, retry } = useNoteDoc(noteId, options);
+	const { doc, state, timedOut, retry, unsent } = useNoteDoc(noteId, options);
 	const env = useMemo<NoteEditorEnv>(
 		() => ({ noteId, notify: notify ?? (() => {}) }),
 		[noteId, notify],
@@ -260,6 +266,12 @@ export function NoteEditor({
 	useEffect(() => {
 		onState?.(state);
 	}, [state, onState]);
+
+	const tellUnsent = useRef(onUnsent);
+	tellUnsent.current = onUnsent;
+	useEffect(() => {
+		if (doc) tellUnsent.current?.(unsent);
+	}, [doc, unsent]);
 
 	useEffect(() => {
 		if (!doc || !onPeers) return;
@@ -293,7 +305,7 @@ export function NoteEditor({
 					key={doc.ydoc.guid}
 					onEditorReady={onEditorReady}
 					onPage={onPage}
-					readOnly={FINAL.includes(state)}
+					readOnly={readOnly || FINAL.includes(state)}
 				/>
 			) : null}
 		</div>

@@ -17,8 +17,19 @@ export type NoteDocOptions = {
 	/** Tests pass a fake socket factory. */
 	createSocket?: (url: string) => SocketLike;
 	backoff?: Backoff;
+	/**
+	 * Keeps what is not sent yet outside this document, for one that is closed before the connection is back. Without it
+	 * that text goes with the document.
+	 */
+	keep?: UnsentCopy;
 	/** Overrides the derived `ws(s)://<panel>/ws/notes/<id>`. */
 	url?: string;
+};
+
+export type UnsentCopy = {
+	read(): Uint8Array | null;
+	write(update: Uint8Array): void;
+	clear(): void;
 };
 
 /** How long the editor waits for the first connection before it says so and offers "Try again" (design rule 6). */
@@ -52,6 +63,8 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 	/** Something was changed here since the last sync. */
 	const [edited, setEdited] = useState(false);
 	const { createSocket, backoff, url } = options;
+	const keep = useRef(options.keep);
+	keep.current = options.keep;
 	const label = options.label ?? getDeviceLabel();
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `attempt` builds a new document and connection ("Try again")
@@ -62,9 +75,20 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 			Y.applyUpdate(ydoc, carry.current.update);
 		else setEdited(false);
 		carry.current = null;
+		const kept = keep.current?.read();
+		if (kept) {
+			Y.applyUpdate(ydoc, kept);
+			setEdited(true);
+		}
+		let synced = false;
+		let own = kept !== null && kept !== undefined;
+		const hold = () => keep.current?.write(Y.encodeStateAsUpdate(ydoc));
 		// an edit of this page, not what came from the server or from the document before
 		ydoc.on("update", (_update, _origin, _doc, transaction) => {
-			if (transaction.local) setEdited(true);
+			if (!transaction.local) return;
+			own = true;
+			setEdited(true);
+			if (!synced) hold();
 		});
 		const awareness = new Awareness(ydoc);
 		setState("connecting");
@@ -80,7 +104,18 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 					url: url ?? notesSocketUrl(noteId),
 					onState: (next: CollabState) => {
 						setState(next);
-						if (next === "synced") setEdited(false);
+						synced = next === "synced";
+						if (!synced) {
+							if (own) hold();
+							return;
+						}
+						setEdited(false);
+						// After the answer to the server's own question, which carries what it lacks.
+						setTimeout(() => {
+							if (!synced) return;
+							own = false;
+							keep.current?.clear();
+						}, 0);
 					},
 					createSocket,
 					backoff,
@@ -107,7 +142,8 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 	}, [state, attempt]);
 
 	// Without a synced connection, what was typed exists only in this document.
-	useKeepMounted(edited && state !== "synced");
+	const unsent = edited && state !== "synced";
+	useKeepMounted(unsent);
 
 	const retry = useCallback(() => {
 		setTimedOut(false);
@@ -115,7 +151,7 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 	}, []);
 
 	return useMemo(
-		() => ({ doc, state, timedOut, retry }),
-		[doc, state, timedOut, retry],
+		() => ({ doc, state, timedOut, retry, unsent }),
+		[doc, state, timedOut, retry, unsent],
 	);
 }

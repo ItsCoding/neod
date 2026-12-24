@@ -23,6 +23,12 @@ export type LazyNoteEditorProps = {
 	autoFocus?: boolean;
 	/** Told once, when the page is in sync and can be typed into. */
 	onEditorReady?: (editor: import("platejs/react").PlateEditor) => void;
+	/** Nothing can be typed: who may only look. */
+	readOnly?: boolean;
+	/** Whether there is text that the server does not have yet. */
+	onUnsent?: (unsent: boolean) => void;
+	/** Keeps unsent text for a page that is closed before the connection is back. */
+	keep?: import("./editor/useNoteDoc").UnsentCopy;
 	/** The text uses the whole width of the window. */
 	fullWidth?: boolean;
 	/** Tests hand in a fake socket factory. */
