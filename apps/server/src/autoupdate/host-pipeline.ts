@@ -117,13 +117,17 @@ const KERNEL_NOT_OFFERED =
 
 const KERNEL_META = /^linux-image-(cloud-|rt-)?(amd64|arm64)(-16k)?$/;
 
+/** How the part of a package that the install only kept back begins: it has the name and reason of a held kernel's part. */
+const KEPT_BACK = /^(Held back:|Needs the same version of )/;
+
 /** The held kernel's sentence, read back from the parts of a run (a run that was left open has no other trace of it). */
 const heldKernelOf = (parts: HeldPart[]): string | null =>
 	parts.find(
 		(p) =>
 			p.reason === "other" &&
 			KERNEL_META.test(p.what) &&
-			p.detail !== KERNEL_NOT_OFFERED,
+			p.detail !== KERNEL_NOT_OFFERED &&
+			!KEPT_BACK.test(p.detail),
 	)?.detail ?? null;
 
 /**

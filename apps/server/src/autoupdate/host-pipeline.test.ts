@@ -1804,6 +1804,17 @@ describe("security kernels", () => {
 			expect(await settle([part(held)])).toMatchObject({
 				summary: `${said}. A security kernel is held: ${held}`,
 			});
+			// nor is a kernel package that the install only kept back, as the upgrade of any package
+			for (const detail of [
+				"Held back: it needs a new package that is not on this host yet (a new kernel image, for example). Auto-update installs no new package but a Debian security kernel: install it by hand.",
+				"Needs the same version of linux-base, which this run does not install",
+			])
+				expect(await settle([part(detail)])).toMatchObject({ summary: said });
+			expect(
+				await settle([part("Held back: kept by apt"), part(held)]),
+			).toMatchObject({
+				summary: `${said}. A security kernel is held: ${held}`,
+			});
 			// a kernel apt no longer offered is not a held one
 			expect(
 				await settle([
