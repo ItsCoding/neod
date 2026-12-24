@@ -2,7 +2,15 @@ import { z } from "zod";
 import { noControl } from "./terminal.js";
 
 /** A volume as Docker names it (compose prefixes the project, so this is longer than the names neo makes). */
-const DockerVolumeRef = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/);
+export const VolumeRef = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/);
+
+/** What the server says when the image of the reading container is not there; the browser tells them from other failures. */
+export const VOLUME_IMAGE_MISSING = {
+	unset:
+		"Browsing a volume needs the backup tool's image (NEO_RESTIC_IMAGE); it is not set on this host",
+	absent:
+		"The backup tool's image is not on this host yet, so the volume cannot be browsed. Run a backup once, or pull the image.",
+} as const;
 
 /**
  * Looking into a Docker volume from the panel, read only (docs/superpowers/specs/files-v2-as-built.md). The files are read by a
@@ -39,7 +47,7 @@ export const VolumePath = z
 export type VolumePath = z.infer<typeof VolumePath>;
 
 export const VolumeFilesListInput = z.object({
-	volume: DockerVolumeRef,
+	volume: VolumeRef,
 	path: VolumePath,
 });
 export type VolumeFilesListInput = z.infer<typeof VolumeFilesListInput>;
@@ -50,7 +58,7 @@ export const VolumeFileEntry = z.object({
 	size: z.number().int().nonnegative(),
 	/** Epoch ms. */
 	mtime: z.number().int().nonnegative(),
-	/** The name looks like a secret (`secrets.env`, `*.key`, `id_*`): downloading it asks for a login from the last 5 minutes. */
+	/** The name looks like a secret (`secrets.env`, `*.key`, `id_*`): a hint on screen, no protection. */
 	secret: z.boolean(),
 });
 export type VolumeFileEntry = z.infer<typeof VolumeFileEntry>;
@@ -82,7 +90,7 @@ export const VolumeFileQuery = z.object({
 });
 export type VolumeFileQuery = z.infer<typeof VolumeFileQuery>;
 
-/** `secrets.env`, `*.key` and `id_*`, whatever the case: the names that ask for the 5 minute rule. */
+/** `secrets.env`, `*.key` and `id_*`, whatever the case: the names that are marked as possibly holding a secret. */
 export function looksSecret(name: string): boolean {
 	const lower = name.toLowerCase();
 	return (

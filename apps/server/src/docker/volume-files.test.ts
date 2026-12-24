@@ -310,3 +310,70 @@ describe("downloading a file of a volume", () => {
 		expect((await read(download.body)).toString()).toBe("abc");
 	});
 });
+
+describe("when the caller goes away, or the reader takes too long", () => {
+	test("a listing nobody waits for is stopped and frees its place", async () => {
+		// a container of its own for every read
+		const held = Array.from({ length: 6 }, () =>
+			stub({ stdout: "NEOVOL1 LIST\n", hold: true }),
+		);
+		let started = 0;
+		const reader = new VolumeFiles({
+			docker: {
+				volumes: async () => [{ name: "v" }] as never,
+				readVolume: (spec) =>
+					(held[started++] as ReturnType<typeof stub>).driver.readVolume(spec),
+			},
+			image: () => IMAGE,
+		});
+		for (let i = 0; i < 6; i++) {
+			const gone = new AbortController();
+			const listing = reader.list("v", "/", gone.signal);
+			setTimeout(() => gone.abort(), 10);
+			// six in a row: were the places (four) not freed, the fifth would be refused for another reason
+			await expect(listing).rejects.toMatchObject({
+				code: "UNAVAILABLE",
+				message: "The read was stopped",
+			});
+		}
+		expect(held.map((one) => one.kills.count)).toEqual([1, 1, 1, 1, 1, 1]);
+	});
+
+	test("the same while the container has not said anything yet", async () => {
+		const silent = stub({ hold: true });
+		const gone = new AbortController();
+		const listing = new VolumeFiles({
+			docker: silent.driver,
+			image: () => IMAGE,
+		}).list("v", "/", gone.signal);
+		setTimeout(() => gone.abort(), 10);
+		await expect(listing).rejects.toMatchObject({
+			message: "The read was stopped",
+		});
+		expect(silent.kills.count).toBe(1);
+	});
+
+	test("a caller that is gone already starts nothing", async () => {
+		const gone = new AbortController();
+		gone.abort();
+		await expect(files.list("vf_data", "/", gone.signal)).rejects.toMatchObject(
+			{ message: "The read was stopped" },
+		);
+		expect(docker.readVolumeCalls).toHaveLength(0);
+	});
+
+	test("a reader that never answers took too long, and does not say aborted", async () => {
+		const silent = stub({ hold: true });
+		await expect(
+			new VolumeFiles({
+				docker: silent.driver,
+				image: () => IMAGE,
+				listMs: 50,
+			}).list("v", "/"),
+		).rejects.toMatchObject({
+			code: "UNAVAILABLE",
+			message: "Reading the volume took too long",
+		});
+		expect(silent.kills.count).toBe(1);
+	});
+});

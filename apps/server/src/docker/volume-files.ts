@@ -9,6 +9,7 @@ import {
 	looksSecret,
 	NeoError,
 	VOLUME_FILES,
+	VOLUME_IMAGE_MISSING,
 	type VolumeFileEntry,
 	type VolumeFilesListing,
 } from "@neo/shared";
@@ -19,6 +20,9 @@ const HEADER_MAX = 256;
 const STDERR_MAX = 4096;
 /** Listings at the same time; downloads are held to `VOLUME_FILES.READS_AT_ONCE`. */
 const LISTS_AT_ONCE = 4;
+
+/** The caller went away: the container is removed and there is nobody to tell more. */
+const stopped = () => new NeoError("UNAVAILABLE", "The read was stopped");
 
 export interface VolumeFilesOptions {
 	docker: Pick<DockerDriver, "readVolume" | "volumes">;
@@ -70,11 +74,7 @@ export class VolumeFiles {
 
 	async #image(): Promise<string> {
 		const image = this.o.image();
-		if (!image)
-			throw new NeoError(
-				"UNAVAILABLE",
-				"Browsing a volume needs the backup tool's image (NEO_RESTIC_IMAGE); it is not set on this host",
-			);
+		if (!image) throw new NeoError("UNAVAILABLE", VOLUME_IMAGE_MISSING.unset);
 		return image;
 	}
 
@@ -91,10 +91,7 @@ export class VolumeFiles {
 				stderr,
 			)
 		)
-			return new NeoError(
-				"UNAVAILABLE",
-				"The backup tool's image is not on this host yet, so the volume cannot be browsed. Run a backup once, or pull the image.",
-			);
+			return new NeoError("UNAVAILABLE", VOLUME_IMAGE_MISSING.absent);
 		if (
 			/Cannot connect to the Docker daemon|Is the docker daemon running/i.test(
 				stderr,
@@ -117,8 +114,10 @@ export class VolumeFiles {
 		volume: string,
 		path: string,
 		op: "list" | "read",
+		signal?: AbortSignal,
 	): Promise<{ header: VolumeHeader; opened: Opened }> {
 		const image = await this.#image();
+		if (signal?.aborted) throw stopped();
 		const child = this.o.docker.readVolume({
 			image,
 			volume,
@@ -143,6 +142,7 @@ export class VolumeFiles {
 			killed = true;
 			if (exitCode === undefined) child.kill();
 		};
+		signal?.addEventListener("abort", kill, { once: true });
 		const iterator = (child.stdout as Readable)[
 			Symbol.asyncIterator
 		]() as AsyncIterator<Buffer | string>;
@@ -168,9 +168,14 @@ export class VolumeFiles {
 					};
 				}
 				if (buffered.length > HEADER_MAX) throw this.#startError(stderr);
-				const next = await iterator.next();
+				// a kill destroys the stream, which throws here: said as what it was, not as "aborted"
+				const next = await iterator.next().catch((error: unknown) => {
+					if (killed) return { done: true as const, value: undefined };
+					throw error;
+				});
 				if (next.done) {
 					await done;
+					if (signal?.aborted) throw stopped();
 					throw killed
 						? new NeoError("UNAVAILABLE", "Reading the volume took too long")
 						: this.#startError(stderr);
@@ -188,7 +193,13 @@ export class VolumeFiles {
 		}
 	}
 
-	async list(volume: string, path: string): Promise<VolumeFilesListing> {
+	/** `signal`: the caller's; a listing nobody waits for any more stops its container. */
+	async list(
+		volume: string,
+		path: string,
+		signal?: AbortSignal,
+	): Promise<VolumeFilesListing> {
+		if (signal?.aborted) throw stopped();
 		await this.#mustExist(volume);
 		if (this.#lists >= LISTS_AT_ONCE)
 			throw new NeoError(
@@ -197,7 +208,7 @@ export class VolumeFiles {
 			);
 		this.#lists += 1;
 		try {
-			const { header, opened } = await this.#open(volume, path, "list");
+			const { header, opened } = await this.#open(volume, path, "list", signal);
 			const timer = setTimeout(
 				opened.kill,
 				this.o.listMs ?? VOLUME_FILES.LIST_MS,
@@ -231,6 +242,7 @@ export class VolumeFiles {
 					text += chunk.toString("utf8");
 				}
 				await opened.done;
+				if (signal?.aborted) throw stopped();
 				const lines = text.split("\n");
 				if (lines.at(-1) === "") lines.pop();
 				const parsed = parseVolumeListing(lines);
