@@ -387,8 +387,8 @@ describe("a moment left far in the past by a wrong clock", () => {
 	});
 
 	it("does not jump ahead with a version from a clock far ahead", () => {
-		expect(thinningClock(now, now + 900 * DAY, now - DAY, now + 900 * DAY)).toBe(
-			now + DAY,
-		);
+		expect(
+			thinningClock(now, now + 900 * DAY, now - DAY, now + 900 * DAY),
+		).toBe(now + DAY);
 	});
 });
