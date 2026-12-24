@@ -373,21 +373,21 @@ export function registerMemoryRoute(
 			request.memory = { ip };
 			return closed();
 		}
-		if (badTokens.blocked(ip, now)) return refuse(reply, 429, "later", PAUSE_S);
 		const bearer = bearerOf(request.headers.authorization);
 		const token = bearer ? tokens.authenticate(bearer) : null;
-		if (!token) {
+		// A token of another kind is good elsewhere only, and a computer whose access was removed has none.
+		const device =
+			token?.kind === "memory-device" ? devices.of(token.id) : null;
+		if (!token || !device) {
+			// Only further wrong tries pause. A good token is never refused for what others behind its address sent: a token is
+			// too long to guess, and a removed computer behind the same router must not hold the others off.
+			if (badTokens.blocked(ip, now))
+				return refuse(reply, 429, "later", PAUSE_S);
 			badTokens.fail(ip, now);
+			if (token) return refuse(reply, 403, "forbidden");
 			reply.header("www-authenticate", "Bearer");
 			return refuse(reply, 401, "unauthorized");
 		}
-		// A token of another kind is good elsewhere only, and a computer whose access was removed has none.
-		const device = token.kind === "memory-device" ? devices.of(token.id) : null;
-		if (!device) {
-			badTokens.fail(ip, now);
-			return refuse(reply, 403, "forbidden");
-		}
-		badTokens.reset(ip);
 		const wait =
 			budget(
 				`token ${token.id}`,

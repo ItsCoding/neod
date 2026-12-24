@@ -275,20 +275,36 @@ describe("who is let in", () => {
 		expect(written()).toEqual(before);
 	});
 
-	test("after five wrong tokens an address pauses", async () => {
+	test("after five wrong tokens further wrong ones pause; a good token from the same address is still served", async () => {
 		const c = await computer();
-		for (let i = 0; i < 5; i++)
+		const removed = await computer("tower");
+		memory.devices.remove(removed.device);
+		for (let i = 0; i < 4; i++)
 			expect(
 				(await post("hello", bodies.hello?.(), "neo_wrong")).statusCode,
 			).toBe(401);
-		const res = await post("hello", bodies.hello?.(), c.token);
-		expect(res.statusCode).toBe(429);
-		expect(res.json()).toEqual({ error: "later", retryAfter: 900 });
-		expect(res.headers["retry-after"]).toBe("900");
+		// a removed computer behind the same address goes on asking
+		expect(
+			(await post("hello", bodies.hello?.(), removed.token)).statusCode,
+		).toBe(401);
+		for (const token of ["neo_wrong", removed.token, undefined]) {
+			const res = await post("hello", bodies.hello?.(), token);
+			expect(res.statusCode).toBe(429);
+			expect(res.json()).toEqual({ error: "later", retryAfter: 900 });
+			expect(res.headers["retry-after"]).toBe("900");
+		}
+		for (let i = 0; i < 3; i++)
+			expect((await post("hello", bodies.hello?.(), c.token)).statusCode).toBe(
+				200,
+			);
+		// and the good one does not lift the pause of the wrong ones
+		expect(
+			(await post("hello", bodies.hello?.(), "neo_wrong")).statusCode,
+		).toBe(429);
 		h.now.value += 16 * 60_000;
-		expect((await post("hello", bodies.hello?.(), c.token)).statusCode).toBe(
-			200,
-		);
+		expect(
+			(await post("hello", bodies.hello?.(), "neo_wrong")).statusCode,
+		).toBe(401);
 	});
 
 	test("a code is good once; after five wrong tries even the right one waits", async () => {
