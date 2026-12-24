@@ -15,6 +15,7 @@ import {
 	startMemoryApp,
 } from "../../test/memory-app.js";
 import { sealedSecret } from "../db/schema.js";
+import { engine, engineBuilt } from "./index/engine.js";
 import { memoryDirs } from "./location.js";
 import { bytesBelow, filesBelow } from "./test-support.js";
 
@@ -56,7 +57,14 @@ beforeEach(async () => {
 	dir = mkdtempSync(join(tmpdir(), "neo-memory-proof-"));
 	dbPath = join(dir, "neo.db");
 	logs = [];
-	app = await startMemoryApp(join(dir, "memory"), { dbPath, logs });
+	// with the search database of a real host, so that the proof is about its files
+	app = await startMemoryApp(join(dir, "memory"), {
+		dbPath,
+		logs,
+		...(engineBuilt
+			? { appDeps: { memory: { dir: join(dir, "memory"), store: engine } } }
+			: {}),
+	});
 });
 afterEach(async () => {
 	await app.h.close();
@@ -176,6 +184,17 @@ const indexed = () =>
 const inTheIndex = async (markers: Record<string, string>) =>
 	(await found(markers)).filter((hit) => hit.endsWith("in the index folder"));
 
+/** The same for a word index's way of writing a word: in lower case. */
+const inTheIndexAsWords = (markers: Record<string, string>) =>
+	inTheIndex(
+		Object.fromEntries(
+			Object.entries(markers).map(([what, marker]) => [
+				what,
+				marker.toLowerCase(),
+			]),
+		),
+	);
+
 /** The sealed key of a project as the database holds it. */
 const sealedKey = (project: string) =>
 	app.h.db
@@ -282,6 +301,7 @@ test("deleting by computer and by age, and forgetting, leave no text in the sear
 	await app.confirm();
 	await app.run("memory.storage.delete", { by: "age", months: 6 });
 	expect(await inTheIndex(markers)).toEqual(["new in the index folder"]);
+	expect(await inTheIndexAsWords(markers)).toEqual(["new in the index folder"]);
 
 	const [project] = (
 		await app.get<MemoryProjectSummary[]>("memory.projects.list")
@@ -289,4 +309,5 @@ test("deleting by computer and by age, and forgetting, leave no text in the sear
 	await app.confirm();
 	await app.run("memory.projects.forget", { project: project?.id as string });
 	expect(await inTheIndex(markers)).toEqual([]);
+	expect(await inTheIndexAsWords(markers)).toEqual([]);
 }, 60_000);

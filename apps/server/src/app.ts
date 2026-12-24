@@ -384,7 +384,11 @@ function memoryIndexOf({ memory, clock }: AppDeps) {
 			}
 		: {
 				index: {
-					transport: inProcessIndex(memoryDirs(memory.dir).index, clock),
+					transport: inProcessIndex(
+						memoryDirs(memory.dir).index,
+						clock,
+						memory.store,
+					),
 				},
 			};
 }

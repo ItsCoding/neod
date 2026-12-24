@@ -360,6 +360,8 @@ export interface AppDeps {
 		nasBind?: boolean;
 		/** The index process's socket. Absent (the mock host, tests): the index runs in this process, with a stand-in. */
 		socket?: string;
+		/** The store of the index that runs in this process. Absent: the plain one. */
+		store?: import("./memory/index/store.js").StoreKind;
 		/** Fetches the search model; absent: nothing is downloaded. */
 		fetch?: typeof fetch;
 	};

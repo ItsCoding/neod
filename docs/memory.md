@@ -92,6 +92,12 @@ The process has no network and no core dump. Of neod's folders it sees the index
 it is missing or cannot start, only search is affected. The app then says that search is not running; `systemctl status
 neo-memory.socket` and `journalctl -u neo-memory` on the server say why. neod tries again, after longer and longer pauses.
 
+The index keeps one file per project. Forgetting a project removes its files; a damaged file costs that project's index
+only, which neod then makes again from the stored conversations. A large project gets a faster index for the search by
+meaning, made in the background. As measured on a test machine with a million pieces (many years of heavy use): a search
+over all projects took about 0.1 s, at worst 0.5 s, the index took about 3.7 GB of disk, and building it again from
+vectors already made about 10 minutes.
+
 The index and the model stay when `memory` is switched off, until `uninstall.sh --purge-data`.
 
 ## Where it is stored
