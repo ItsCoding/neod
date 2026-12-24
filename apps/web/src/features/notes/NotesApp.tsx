@@ -46,6 +46,7 @@ import { TagEditor, TagFilter } from "./TagBar";
 import { TrashView } from "./TrashView";
 import { TreeSidebar } from "./TreeSidebar";
 import { allTags, ancestorsOf, isWithin, pathLabel, trashRoots } from "./tree";
+import { UnsentNotice } from "./UnsentNotice";
 import { deleteMessage, useDoomedVersions } from "./versions/delete-question";
 import { History } from "./versions/History";
 import type { PageNow } from "./versions/model";
@@ -243,6 +244,10 @@ function NotesShell({
 		() => void queryClient.invalidateQueries({ queryKey: ["notes"] }),
 		[queryClient],
 	);
+	// The page went to the trash or away while it was open: the tree says which.
+	useEffect(() => {
+		if (live === "gone") readTree();
+	}, [live, readTree]);
 	const livePage =
 		selected && selected.kind === "page" && selected.trashedAt === null
 			? selected
@@ -553,6 +558,13 @@ function NotesShell({
 
 	return (
 		<div className="nt-box">
+			{tree.data ? (
+				<UnsentNotice
+					nodes={nodes}
+					readOnly={readOnly}
+					treeAt={tree.dataUpdatedAt}
+				/>
+			) : null}
 			<div
 				className="nt"
 				data-pane={pane}

@@ -14,17 +14,12 @@ import { Button } from "@/components/ui/button";
 import { errorText } from "@/lib/errors";
 import { useKeepMounted } from "@/lib/window";
 import type { SocketLike } from "../editor/collab";
+import { unsentRecords } from "../editor/unsent";
 import { LazyNoteEditor } from "../NoteEditorLazy";
 import { History } from "../versions/History";
 import type { PageNow } from "../versions/model";
 import { typeInto } from "./draft-editor";
-import {
-	clearDraft,
-	hasUnsent,
-	readDraft,
-	unsentPage,
-	writeDraft,
-} from "./drafts";
+import { clearDraft, readDraft, writeDraft } from "./drafts";
 
 export const PAGE_HINT =
 	"Write something, or press / for blocks. The page is made with your first letter.";
@@ -86,11 +81,15 @@ export function EntryPage({
 	shown.current = visible;
 	const trashed = pageId !== null && !deleted && pageTrashed(pageId);
 	const drafting = !handed && draft !== "";
-	useKeepMounted(drafting);
-	const [unsent, setUnsent] = useState(() => hasUnsent(entryId));
+	/** This browser would not store the draft. */
+	const [onlyHere, setOnlyHere] = useState(false);
+	useKeepMounted(drafting && onlyHere);
+	const [unsent, setUnsent] = useState(
+		() => saved !== null && unsentRecords(saved).some((r) => !r.refused),
+	);
 	const pending = drafting || unsent;
-	const keep = useMemo(
-		() => unsentPage(databaseId, entryId),
+	const belongsTo = useMemo(
+		() => ({ databaseId, entryId }),
 		[databaseId, entryId],
 	);
 
@@ -253,7 +252,7 @@ export function EntryPage({
 					onChange={(event) => {
 						const text = event.target.value;
 						setDraft(text);
-						writeDraft(entryId, text);
+						setOnlyHere(!writeDraft(entryId, text));
 						if (text && pageId === null && !failed && !deleted) make();
 					}}
 					onCompositionEnd={() => {
@@ -281,8 +280,8 @@ export function EntryPage({
 					hidden={past}
 				>
 					<LazyNoteEditor
+						belongsTo={belongsTo}
 						createSocket={createSocket}
-						keep={keep}
 						key={pageId}
 						noteId={pageId}
 						notify={notify}

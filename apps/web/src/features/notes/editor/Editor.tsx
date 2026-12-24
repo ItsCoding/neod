@@ -20,7 +20,14 @@ import type { PageNow } from "../versions/model";
 export const EMPTY_VALUE: Value = [{ type: "p", children: [{ text: "" }] }];
 
 /** Shown while the page is not in sync, and when it cannot be. Nothing while everything is fine. */
-export function CollabBanner({ state }: { state: CollabState }) {
+export function CollabBanner({
+	state,
+	onlyHere = false,
+}: {
+	state: CollabState;
+	/** This browser would not store the copy of what is not sent. */
+	onlyHere?: boolean;
+}) {
 	switch (state) {
 		case "synced":
 			return null;
@@ -29,8 +36,9 @@ export function CollabBanner({ state }: { state: CollabState }) {
 		case "offline":
 			return (
 				<Banner kind="warn" title="Offline">
-					Your changes are kept in this tab and are sent when the connection is
-					back.
+					{onlyHere
+						? "This browser would not store your changes: they are only in this tab. Leave it open until the connection is back."
+						: "Your changes are kept on this device and are sent when the connection is back, or when you open this page again."}
 				</Banner>
 			);
 		case "gone":
@@ -43,15 +51,16 @@ export function CollabBanner({ state }: { state: CollabState }) {
 		case "signed-out":
 			return (
 				<Banner kind="error" title="You are signed out">
-					Sign in again to keep editing. Changes made since are not saved.
+					{onlyHere
+						? "Sign in again to keep editing. What was not sent yet is only in this tab."
+						: "Sign in again to keep editing. What was not sent yet is kept on this device and is sent when you open this page again."}
 				</Banner>
 			);
 		case "too-big":
 			return (
 				<Banner kind="error" title="This note is too large to sync">
-					The server refused it. This can be one very large paste: reload the
-					page (what was typed since it stopped syncing is lost) or split the
-					note into smaller pages.
+					The server refused it. This can be one very large paste: copy what was
+					not sent, reload the page, or split the note into smaller pages.
 				</Banner>
 			);
 	}
@@ -257,7 +266,10 @@ export function NoteEditor({
 	/** Told who else is in the page now (the app's presence chips); an empty list when nobody is or the page is closed. */
 	onPeers?: (peers: Peer[]) => void;
 } & NoteDocOptions) {
-	const { doc, state, timedOut, retry, unsent } = useNoteDoc(noteId, options);
+	const { doc, state, timedOut, retry, unsent, onlyHere } = useNoteDoc(noteId, {
+		...options,
+		readOnly,
+	});
 	const env = useMemo<NoteEditorEnv>(
 		() => ({ noteId, notify: notify ?? (() => {}) }),
 		[noteId, notify],
@@ -290,11 +302,13 @@ export function NoteEditor({
 					kind="error"
 					title="Could not connect to the server"
 				>
-					It did not answer within 15 seconds. What you type now is kept in this
-					tab and is sent when the connection is made.
+					It did not answer within 15 seconds.{" "}
+					{onlyHere
+						? "What you type now is only in this tab and is sent when the connection is made."
+						: "What you type now is kept on this device and is sent when the connection is made."}
 				</Banner>
 			) : (
-				<CollabBanner state={state} />
+				<CollabBanner onlyHere={onlyHere} state={state} />
 			)}
 			{doc ? (
 				<CollabPlate

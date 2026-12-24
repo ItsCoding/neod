@@ -27,8 +27,8 @@ export type LazyNoteEditorProps = {
 	readOnly?: boolean;
 	/** Whether there is text that the server does not have yet. */
 	onUnsent?: (unsent: boolean) => void;
-	/** Keeps unsent text for a page that is closed before the connection is back. */
-	keep?: import("./editor/useNoteDoc").UnsentCopy;
+	/** The database entry whose page this is. */
+	belongsTo?: import("./editor/unsent").KeptFor;
 	/** The text uses the whole width of the window. */
 	fullWidth?: boolean;
 	/** Tests hand in a fake socket factory. */
