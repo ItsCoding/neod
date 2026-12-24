@@ -32,6 +32,8 @@ export async function startMemoryApp(
 					},
 					updatedAt: 1,
 				})
+				// a second start over the same database has it already
+				.onConflictDoNothing()
 				.run();
 		},
 		appDeps: {
