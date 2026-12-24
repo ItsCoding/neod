@@ -73,7 +73,12 @@ function make(): BackupWriter {
 			],
 		},
 		files: { lookup: () => null },
-		root: async () => ({ kind, root, share: shareName }),
+		root: async () => ({
+			kind,
+			root,
+			share: shareName,
+			...(kind === "down" ? { warning: "The share is not mounted" } : {}),
+		}),
 		deleted: { has: (at) => gone.has(at) },
 		clock: () => {
 			now += 1000;
@@ -793,7 +798,10 @@ describe("the storage changes or goes away during a run", () => {
 			};
 			ask(w, 1);
 			await run(w);
-			expect(w.status().pending).toBe(1);
+			expect(w.status()).toMatchObject({
+				lastError: "The share is not mounted",
+				pending: 1,
+			});
 			share.fault = null;
 			restore?.();
 			await run(w);
@@ -903,7 +911,9 @@ describe("the list of backed-up pages", () => {
 					: `could not be read (${fault})`,
 			);
 			if (fault === "a timeout")
-				expect(w.status().lastError).not.toContain("move");
+				expect(w.status().lastError).toBe(
+					"A file on the NAS share nas1 did not answer in time. If this stays, restart the NAS or neod",
+				);
 			await run(w);
 			expect(manifest()).toBe(list);
 			expect(live()).toEqual(["Page 1.json"]);
@@ -932,6 +942,7 @@ describe("the list of backed-up pages", () => {
 		expect(w.status().lastError).toContain(
 			"written by another version of neod",
 		);
+		expect(w.status().lastError).toContain("Update neod to go on");
 		expect(w.status().pending).toBe(1);
 	});
 
@@ -971,6 +982,9 @@ describe("the list of backed-up pages", () => {
 		ask(w, 3);
 		await run(w);
 		expect(writes).toBe(1);
+		expect(w.status().lastError).toBe(
+			"Still waiting for the list of backed-up pages on the NAS share nas1. If this stays, restart the NAS or neod",
+		);
 		await out?.();
 		await run(w);
 		expect(Object.keys(JSON.parse(manifest()).notes).sort()).toEqual([

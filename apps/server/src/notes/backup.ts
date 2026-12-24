@@ -289,6 +289,10 @@ const defaultTimers: BackupTimers = {
 const messageOf = (error: unknown): string =>
 	error instanceof Error ? error.message : "unknown error";
 
+/** What the owner can do about calls on `place` that stay out. */
+const advice = (place: string): string =>
+	`If this stays, restart ${place.startsWith("the NAS") ? "the NAS or neod" : "neod"}`;
+
 // ---- the writer ----
 
 export function createBackupWriter(deps: BackupDeps): BackupWriter {
@@ -432,14 +436,14 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 	async function loadManifest(
 		root: string,
 		resolved: NotesRoot,
+		waiting: () => Error,
 	): Promise<NonNullable<typeof manifest>> {
 		const kind = resolved.kind;
 		// every share is bound onto the same path, so the path alone does not say whose list this is
 		const key = `${kind}:${resolved.share ?? ""}:${root}`;
 		if (manifest?.key === key) return manifest;
 		calls.workOn([MANIFEST]);
-		if (calls.holds([MANIFEST]))
-			throw new Error("Still waiting for the list of backed-up pages");
+		if (calls.holds([MANIFEST])) throw waiting();
 		let data: Manifest = { version: 1, notes: {} };
 		try {
 			data = parseManifest(await io(readFile(join(root, MANIFEST), "utf8")));
@@ -463,7 +467,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 						? 'move that file away in Files (it is in the share\'s neo-notes folder; turn on "Show hidden files")'
 						: `move ${join(root, MANIFEST)} away in a root shell on this machine (Files does not open that folder)`;
 				throw new Error(
-					`The backup stopped: its list of files (${MANIFEST}) could not be read (${why}). neod tries again. To start a new list, ${move}; no copy is deleted.`,
+					`The backup stopped: its list of files (${MANIFEST}) could not be read (${why}). neod tries again. ${error instanceof OtherVersion ? "Update neod to go on with this list. " : ""}To start a new list, ${move}; no copy is deleted.`,
 				);
 			}
 		}
@@ -765,10 +769,13 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 		// calls out on another storage, chosen before, neither hold anything here nor lose their name in a message
 		calls.on(`${resolved.kind}:${resolved.share ?? ""}:${root}`, place);
 		/** What the owner can do about calls that stay out. */
-		const help = () =>
-			`If this stays, restart ${(calls.where() ?? place).startsWith("the NAS") ? "the NAS or neod" : "neod"}`;
+		const help = () => advice(calls.where() ?? place);
 		const stillOut = () =>
 			`${calls.count()} file calls on ${calls.where() ?? place} have not come back; neod waits for them. ${help()}`;
+		const waitingForList = () =>
+			new Error(
+				`Still waiting for the list of backed-up pages on ${calls.where() ?? place}. ${help()}`,
+			);
 		if (calls.count() >= MAX_UNANSWERED) throw new Error(stillOut());
 		if (calls.count() > 0 && !(await answers(root))) throw new Error(silent);
 		/** After a call that did not answer: the run goes on only if few calls are out and the storage still answers. */
@@ -780,7 +787,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 		const stamp = new Date(deps.clock()).toISOString().replace(/[:.]/g, "-");
 		await keepParked(root, stamp, carryOn);
 		const kept = manifest;
-		const loaded = await loadManifest(root, resolved);
+		const loaded = await loadManifest(root, resolved, waitingForList);
 		const data = loaded.data;
 		/** False while a list read just now is not yet known to be this storage's. */
 		let checked = loaded === kept;
@@ -790,13 +797,16 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 		 * about the files of this one. Everything is looked at again.
 		 */
 		const stillHere = async () => {
-			if (isSameStorage(resolved, await deps.root().catch(() => null))) return;
+			const now = await deps.root().catch(() => null);
+			if (isSameStorage(resolved, now)) return;
 			// A list read just now may be another storage's, or "none yet" only because the mount went away. One that passed
 			// this check before is this storage's, line by line: it keeps what is not saved yet.
 			if (!checked) manifest = null;
 			reconcile = true;
+			// a storage that is only away says so itself
 			throw new StorageChanged(
-				"The notes storage changed during the backup; neod runs it again",
+				(now?.kind === "down" && now.warning) ||
+					"The notes storage changed during the backup; neod runs it again",
 			);
 		};
 		await stillHere();
@@ -1135,8 +1145,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 		if (loaded.dirty) {
 			calls.workOn([MANIFEST]);
 			// an earlier write of the list that is still out could land on top of this one
-			if (calls.holds([MANIFEST]))
-				throw new Error("Still waiting for the list of backed-up pages");
+			if (calls.holds([MANIFEST])) throw waitingForList();
 			await stillHere();
 			await atomicWrite(root, [], MANIFEST, `${JSON.stringify(data)}\n`);
 			loaded.dirty = false;
@@ -1159,7 +1168,12 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 			errors = await runBatch(ids);
 			down = false;
 		} catch (error) {
-			errors = new Map(ids.map((id) => [id, messageOf(error)]));
+			// a call of the run itself (the list, `.tmp/`) says where it was made and what helps, as a page's message does
+			const why =
+				error instanceof Unanswered
+					? `A file on ${error.work.place} did not answer in time. ${advice(error.work.place)}`
+					: messageOf(error);
+			errors = new Map(ids.map((id) => [id, why]));
 			deps.onError?.("the notes backup could not run", error);
 			down = true;
 		}
