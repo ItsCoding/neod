@@ -185,8 +185,16 @@ export async function attachRoomSocket(
 				if (status === 404) return end(1008, "not available");
 				reason = "refused";
 			}
+			// a refused post goes back to its sender with its text: the page emptied its box when it sent it
+			const text2 = type === "post" ? body.text : undefined;
 			send(
-				JSON.stringify({ type: "error", for: type, reason, message: message2 }),
+				JSON.stringify({
+					type: "error",
+					for: type,
+					reason,
+					message: message2,
+					...(typeof text2 === "string" ? { text: text2 } : {}),
+				}),
 			);
 		} catch {
 			end(1011, "neod did not answer");
