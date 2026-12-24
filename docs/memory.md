@@ -69,8 +69,7 @@ file that was only read, its name. Filters narrow it to a project, a computer, a
 
 - A word is found wherever it stands. A search by meaning also finds what says the same in other words, in German and
   English. Of a very long output, only the beginning and the end are found by meaning; words find all of it.
-- In a longer question only what names something (an error code, a file, a service, a word in quotes) is searched as a
-  word; the rest is left to the search by meaning.
+- Very common words do not choose what is found by words; they only count in the order.
 - New messages are found by words within seconds. The vectors for the search by meaning follow; a large first import takes
   hours. The Storage page says how much is left, and how long once neod has measured its own speed.
 - The index runs in a process of its own, only while something is searched or taken in. When it has just started, neod
