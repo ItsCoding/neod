@@ -545,7 +545,13 @@ export const MemoryReceiving = z.strictObject({
 	/** After a restore without the list of deletions: put back the conversations of the backup? Asked once. */
 	askPutBack: z.literal(true).optional(),
 	/** After a restore: the keep time that came back. Nothing goes by age until the owner confirms it. */
-	confirmKeep: z.strictObject({ keepMonths: MemoryKeepMonths }).optional(),
+	confirmKeep: z
+		.strictObject({
+			keepMonths: MemoryKeepMonths,
+			/** Listed conversations whose content the restore could not bring back. */
+			lost: z.number().int().positive().optional(),
+		})
+		.optional(),
 });
 export type MemoryReceiving = z.infer<typeof MemoryReceiving>;
 

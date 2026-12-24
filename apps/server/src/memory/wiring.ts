@@ -417,7 +417,13 @@ export function createMemory(deps: MemoryDeps): Memory {
 			const now = await taking();
 			// asked beside whatever else holds, once the files are through
 			return restore.keepHeld() && !restore.pending()
-				? { ...now, confirmKeep: { keepMonths: keep.months() } }
+				? {
+						...now,
+						confirmKeep: {
+							keepMonths: keep.months(),
+							...(restore.lost() ? { lost: restore.lost() } : {}),
+						},
+					}
 				: now;
 		},
 		confirm() {

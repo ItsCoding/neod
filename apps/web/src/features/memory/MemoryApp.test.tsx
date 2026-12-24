@@ -329,6 +329,20 @@ describe("search", () => {
 		expect(api.memory.receiving.confirmKeep.mutate).toHaveBeenCalled();
 	});
 
+	test("after a restore it says how many conversations are listed without their content", async () => {
+		api.memory.receiving.state.query.mockResolvedValue({
+			open: true,
+			reason: null,
+			confirmKeep: { keepMonths: 3, lost: 2 },
+		});
+		renderMemory("/memory");
+		expect(
+			await text(
+				/2 conversations are listed without their content: the restored backup did not hold it/,
+			),
+		).toBeDefined();
+	});
+
 	test("says that a restore is still being finished, with nothing to confirm", async () => {
 		api.memory.receiving.state.query.mockResolvedValue({
 			open: false,
