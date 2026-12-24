@@ -98,12 +98,18 @@ describe("machines as items", () => {
 		await backupAt("win11-desktop", rig.now.value);
 		const itemId = `vm-${WIN_UUID}`;
 		const runId = items.runs({ itemId, limit: 10 })[0]?.id as string;
+		let target = "in-place";
 		const list = rig.jobs.list.bind(rig.jobs);
 		rig.jobs.list = (filter) =>
 			filter?.kind === "neo.restore" ? ([{}] as never) : list(filter);
-		expect(() =>
-			items.setNote({ id: itemId, runId, note: "x", keep: "forever" }),
-		).toThrow("being restored");
+		rig.jobs.activeParams = (kind) =>
+			kind === "neo.restore" ? [{ id: "j", params: { target } }] : [];
+		const set = () =>
+			items.setNote({ id: itemId, runId, note: "x", keep: "forever" });
+		expect(set).toThrow("being restored");
+		// a restore as a copy replaces nothing: the choice is taken
+		target = "copy";
+		expect(set).not.toThrow();
 	});
 
 	test("lists every machine and neod, in the order of the lists, with derived ids and groups", () => {
