@@ -1,4 +1,4 @@
-import type { OverviewRow } from "@neo/shared";
+import { kernelsBeside, type OverviewRow } from "@neo/shared";
 import { type ReactNode, useRef } from "react";
 import type { IconName } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
@@ -90,16 +90,27 @@ function HostHero({
 }) {
 	const apt = useAptStatus();
 	const packages = apt.data?.lastCheck?.packages ?? [];
+	// a security kernel is only kept back, so it is in none of the packages (but one that is updated in place)
+	const kernels = kernelsBeside(packages, apt.data?.lastCheck?.kernels).length;
 	return (
 		<HeroOf
 			row={row}
 			actions={actions}
 			facts={[
-				{ label: "Updates", value: packages.length },
-				{ label: "Security", value: packages.filter((p) => p.security).length },
+				{ label: "Updates", value: packages.length + kernels },
+				{
+					label: "Security",
+					value: packages.filter((p) => p.security).length + kernels,
+				},
 				{
 					label: "Reboot",
-					value: apt.data?.reboot.required ? "waiting" : "none",
+					value: apt.data?.kernelHold
+						? apt.data.kernelHold.why === "incomplete"
+							? "do not reboot"
+							: "held"
+						: apt.data?.reboot.required
+							? "waiting"
+							: "none",
 				},
 				{
 					label: "Checked",

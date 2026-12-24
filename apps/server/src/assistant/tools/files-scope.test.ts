@@ -35,6 +35,8 @@ interface FakeStack {
 	services: { name: string; mounts: ReturnType<typeof mount>[] }[];
 	/** What `stacks.directoryFolder` answers for a directory stack: its real path (default: `projectDir`), or a refusal. */
 	realDir?: string | NeoError;
+	unanswered?: string;
+	servicesUnread?: boolean;
 }
 
 const stackOf = (over: Partial<FakeStack> = {}): FakeStack => ({
@@ -186,6 +188,29 @@ describe("resolveScope", () => {
 			liveData: [],
 			confineTo: null,
 		});
+	});
+
+	test("a stack that names a path that does not answer: which files are in use cannot be told", async () => {
+		await expect(
+			resolveScope(
+				fakeCaller({
+					stacks: { web: stackOf({ unanswered: "/mnt/neo/nas/data" }) },
+				}),
+				{ stack: "web" },
+			),
+		).rejects.toThrow(
+			"/mnt/neo/nas/data does not answer (is the server of that share reachable?), so neod cannot tell which files of web are in use",
+		);
+	});
+
+	test("with a compose file that cannot be read, every file of the stack counts as live data", async () => {
+		const scope = await resolveScope(
+			fakeCaller({ stacks: { web: stackOf({ servicesUnread: true }) } }),
+			{ stack: "web" },
+		);
+		expect(() => checkWrite(scope, ["data/x"], { liveData: false })).toThrow(
+			/is live data/,
+		);
 	});
 
 	test("a git stack is read-only with the reason the Files tab gives", async () => {

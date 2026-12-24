@@ -17,14 +17,14 @@ function migrated() {
 	return db.$client;
 }
 
-describe("migration 0140_note_view", () => {
+describe("migration 0099_note_view", () => {
 	test("is in the journal under its number, after the one before it", () => {
 		const { entries } = JSON.parse(
 			readFileSync(`${drizzleDir}/meta/_journal.json`, "utf8"),
 		) as { entries: { idx: number; tag: string; when: number }[] };
-		const at = entries.findIndex((e) => e.tag === "0140_note_view");
+		const at = entries.findIndex((e) => e.tag === "0099_note_view");
 		expect(at).toBeGreaterThan(0);
-		expect(entries[at]).toMatchObject({ idx: at, when: 1793500140000 });
+		expect(entries[at]).toMatchObject({ idx: at, when: 1793500099000 });
 		expect(entries[at]?.when).toBeGreaterThan(entries[at - 1]?.when ?? 0);
 	});
 
@@ -36,7 +36,7 @@ describe("migration 0140_note_view", () => {
 		db.prepare(
 			"insert into note_view (note_id, full_width) values ('aaaaaaaaaaaa', 1)",
 		).run();
-		db.exec(readFileSync(`${drizzleDir}/0140_note_view.sql`, "utf8"));
+		db.exec(readFileSync(`${drizzleDir}/0099_note_view.sql`, "utf8"));
 		expect(db.prepare("select * from note_view").all()).toEqual([
 			{ note_id: "aaaaaaaaaaaa", full_width: 1 },
 		]);

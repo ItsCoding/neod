@@ -518,6 +518,52 @@ describe("Maintenance: host packages", () => {
 		).toBe(true);
 	});
 
+	it.each([
+		["not-used", "The old kernel is still running"],
+		["incomplete", "Do not reboot: kernel 6.12.48 has no initramfs"],
+		["unreadable", "Automatic reboots are off: /boot cannot be read"],
+	] as const)(
+		"a kernel hold (%s): no 'reboot is waiting', the reason, and Reboot by hand with the danger in its question",
+		async (why, title) => {
+			api.updates.apt.status.query.mockResolvedValue(
+				status({
+					reboot: { required: true, packages: ["libc6"] },
+					kernelHold: {
+						why,
+						running: "6.12.38",
+						newest: why === "unreadable" ? null : "6.12.48",
+					},
+				}),
+			);
+			wrap();
+			const { row, user } = await openRow("host:host");
+			expect(await row.findByText(title)).toBeTruthy();
+			expect(row.queryByText("A reboot is waiting")).toBeNull();
+			await user.click(row.getByRole("button", { name: "Reboot…" }));
+			const dialog = within(
+				await screen.findByRole("dialog", {
+					name:
+						why === "incomplete"
+							? "Reboot although kernel 6.12.48 would not start?"
+							: "Reboot the host?",
+				}),
+			);
+			expect(dialog.getByText(title)).toBeTruthy();
+			// the owner may still decide to
+			await user.type(
+				dialog.getByLabelText("Type reboot to confirm"),
+				"reboot",
+			);
+			expect(
+				(
+					dialog.getByRole("button", {
+						name: "Reboot now",
+					}) as HTMLButtonElement
+				).disabled,
+			).toBe(false);
+		},
+	);
+
 	it("shows why the last check failed, and a load error", async () => {
 		api.updates.apt.status.query.mockResolvedValue(
 			status({ lastCheckError: "E: Failed to fetch InRelease" }),
