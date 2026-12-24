@@ -149,7 +149,7 @@ export interface AssistantAccessDeps {
 	names: () => GatewayNames | null;
 	gateway: Pick<
 		GatewayService,
-		"assertRouteUpstream" | "appRequest" | "ownAddress"
+		"assertRouteUpstream" | "appRequest" | "ownAddress" | "ownRequestProblem"
 	>;
 	grants: ServiceGrants;
 	/** Whether a session of the panel is still good. */
@@ -217,10 +217,12 @@ export function createAssistantAccess(d: AssistantAccessDeps) {
 		if (identityHeld(db, t.route.owner, t.client))
 			return "neod holds back who signed in at this address: the app is also reached past neod.";
 		// its request comes from this server's own address, at home or on Tailscale
-		if (d.gateway.ownAddress(t.route.id) === null)
+		if ((await d.gateway.ownAddress(t.route.id)) === null)
 			return t.route.access.kind === "any"
 				? "The gateway is not running."
 				: "This address is open only to addresses that neod's own request does not come from, so the Assistant cannot reach it.";
+		const unchecked = await d.gateway.ownRequestProblem(t.route.id);
+		if (unchecked) return unchecked;
 		if (t.route.owner.kind !== "stack") return null;
 		try {
 			return await d.stack(t.route.owner.id);
@@ -519,6 +521,7 @@ export function createAssistantAccess(d: AssistantAccessDeps) {
 				throw new NeoError("INVALID", "That body is too large.");
 			const refused = await refusalOf(t);
 			if (refused) throw new NeoError("FORBIDDEN", refused);
+			const address = await d.gateway.ownAddress(t.route.id);
 			// after the wait: the time, the owner's sign-in and the End button once more
 			if (!assistantLive(db, clock(), row.id, d.isLive))
 				return needsOwner(NO_LEAVE);
@@ -528,7 +531,6 @@ export function createAssistantAccess(d: AssistantAccessDeps) {
 				return needsOwner(USED_UP);
 			}
 			const person = ownerPerson();
-			const address = d.gateway.ownAddress(t.route.id);
 			if (!person || !address)
 				throw new NeoError("UNAVAILABLE", "The gateway is not running.");
 			// written down before it is sent: what cannot be recorded is not sent

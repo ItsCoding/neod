@@ -92,6 +92,9 @@ let duringLook: () => void;
 let beforeCheck: () => void;
 /** The addresses the requests went to, which are the ones they come from. */
 let askedFrom: string[];
+/** The home address this server holds now, and what the handshake with its own gateway shows. */
+let lanNow: string;
+let shows: "ok" | "certificate" | "unreachable";
 const clock = { now: 1_800_000_000_000 };
 
 /** What reached the app, past the check. */
@@ -203,12 +206,17 @@ beforeEach(async () => {
 		.run();
 	routes = new RouteStore(db, () => clock.now);
 	caddy = createMockCaddy();
+	lanNow = "192.168.1.20";
+	shows = "ok";
 	gateway = new Gateway({
 		db,
 		clock: () => clock.now,
 		caddy,
 		units: createMockUnits(["neo-caddy.service"]),
-		addresses: createMockAddresses({ tailscale: createMockTailscale() }),
+		addresses: {
+			...createMockAddresses({ tailscale: createMockTailscale() }),
+			lan: async () => lanNow,
+		},
 		panelPort: 8080,
 		issuer: "internal",
 		acmeCa: "production",
@@ -218,6 +226,7 @@ beforeEach(async () => {
 		probe: async () => null,
 		visitorRequest: async () => null,
 		appRequest: throughTheGateway,
+		ownCheck: async () => shows,
 		appLoginSocket: "/run/neo/app-login.sock",
 		audienceOf: (route) => storedClient(db, route.owner)?.id ?? null,
 	});
@@ -481,7 +490,7 @@ describe("a request with the OK", () => {
 		});
 		await allow(route);
 		expect(await get(route)).toMatchObject({ status: 200 });
-		expect(askedFrom).toEqual([gateway.ownAddress(route)]);
+		expect(askedFrom).toEqual([await gateway.ownAddress(route)]);
 		expect(askedFrom[0]).toMatch(/^100\./);
 	});
 
@@ -523,6 +532,20 @@ describe("a request with the OK", () => {
 				});
 			},
 		],
+		[
+			"every address of the stack is removed and one is made again",
+			() => {
+				const stack = { kind: "stack", id: "docs" } as const;
+				routes.removeAll("stack", "docs");
+				routes.put({
+					owner: stack,
+					label: "docs",
+					upstream: APP_UPSTREAM,
+					access: { kind: "any" },
+					auth: "login",
+				});
+			},
+		],
 	])(
 		"has ended when %s, with nothing asked in between",
 		async (_name, change) => {
@@ -542,6 +565,48 @@ describe("a request with the OK", () => {
 		await expect(allow(route)).rejects.toMatchObject({ code: "FORBIDDEN" });
 		expect(confirmed).toBe("password");
 	});
+
+	test("goes nowhere once this server no longer holds the address the gateway was loaded on", async () => {
+		const route = address();
+		// open to the home network only, so that no other address of this server would do
+		routes.put({
+			owner: APP_OWNER,
+			label: "immich",
+			upstream: APP_UPSTREAM,
+			access: { kind: "lan" },
+		});
+		await allow(route);
+		// a new lease: whoever has the old address now would be the one to answer there
+		lanNow = "192.168.1.21";
+		const answer = await get(route).then(
+			(reply) => reply,
+			(error) => error,
+		);
+		expect(askedFrom).toEqual([]);
+		expect(reached).toEqual([]);
+		expect(db.select().from(appAssistantRequest).all()).toEqual([]);
+		expect(answer).toMatchObject({ code: "FORBIDDEN" });
+	});
+
+	test.each([
+		["certificate", /cannot check the gateway's certificate/],
+		["unreachable", /does not answer/],
+	] as const)(
+		"is not offered and sends nothing while its own gateway shows: %s",
+		async (seen, why) => {
+			const route = address();
+			shows = seen;
+			expect((await panel().question({ route })).refused).toMatch(why);
+			await expect(allow(route)).rejects.toMatchObject({ code: "FORBIDDEN" });
+			expect(confirmed).toBe("password");
+			shows = "ok";
+			await allow(route);
+			shows = seen;
+			await expect(get(route)).rejects.toThrow(why);
+			expect(askedFrom).toEqual([]);
+			expect(db.select().from(appAssistantRequest).all()).toEqual([]);
+		},
+	);
 
 	test("ends with the owner's sign-in also while neod looks at the app's containers", async () => {
 		const route = address("docs", { kind: "stack", id: "docs" });

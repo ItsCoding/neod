@@ -20,7 +20,7 @@ const DAY = 86_400_000;
  */
 export function mockGatewayNet(
 	clock: () => number,
-): Pick<GatewayDeps, "probe" | "gatewayRequest"> {
+): Pick<GatewayDeps, "probe" | "gatewayRequest" | "ownCheck"> {
 	const firstSeen = new Map<string, number>();
 	const wildcardOf = (host: string) =>
 		`*.${host.split(".").slice(1).join(".")}`;
@@ -35,6 +35,10 @@ export function mockGatewayNet(
 				notAfter: now + 89 * DAY,
 				sans: [wildcardOf(servername)],
 			};
+		},
+		// the mock host has no gateway to shake hands with
+		async ownCheck() {
+			return "ok";
 		},
 		async gatewayRequest(_address, host) {
 			return {

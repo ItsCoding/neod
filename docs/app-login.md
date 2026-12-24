@@ -80,7 +80,7 @@ page and VS Code are never given. Asking for a sign-in on a desktop-only address
 neod asks your password for that.
 
 A name that is switched off keeps what guests were given: the list shows it as switched off, `take` takes it away, and
-switched on again it opens to them again. With the feature off the command line only takes away (`list`, `take`, `off`,
+switched on again it opens to them again. Where another address has that name by then, `take` takes both. With the feature off the command line only takes away (`list`, `take`, `off`,
 `remove`, `passkey-remove`).
 
 Adding a guest prints a link **once**: `https://login.<zone>/invite#…`. It works once, for three days. Send it to them. They
@@ -133,6 +133,10 @@ these are its bounds:
   leave only; no token or cookie comes back to the Assistant, except the value an app wants returned against forged requests.
 - The request comes from this server's own address: its home address, or its Tailscale address where the app is open over
   Tailscale only. An address that is limited to a list with neither of them in it is not offered, and neod says why.
+- The request goes to this server's gateway or nowhere: it is made from an address the server holds at that moment, and the
+  certificate is checked for the app's name before anything is sent. With no certificate that checks, the Assistant is not
+  given the app; that includes a gateway with an authority of its own (`NEO_GATEWAY_ISSUER=internal`) or with Let's
+  Encrypt's staging certificates.
 
 What it cannot do, and what neod cannot promise:
 

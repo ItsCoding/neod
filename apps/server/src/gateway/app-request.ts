@@ -1,7 +1,12 @@
 import { request as httpsRequest } from "node:https";
+import { connect as tlsConnect } from "node:tls";
 
 // One request to an app the way a visitor's goes: through the gateway, at this server's own address, under the app's name.
 // For the Assistant with the owner's leave; who may ask and what is sent is decided before. Nothing is followed.
+//
+// It carries the grant and the app's cookies, so it goes to this server's gateway or nowhere: the connection is made from
+// the address it goes to (an address that is not this server's cannot be bound), and the certificate is checked for the
+// app's name before anything is sent.
 
 export const APP_REQUEST_TIMEOUT_MS = 30_000;
 
@@ -33,6 +38,8 @@ export function appRequest(
 		timeoutMs?: number;
 		port?: number;
 		send?: typeof httpsRequest;
+		/** The authorities a test trusts in place of the usual ones. */
+		ca?: string;
 	},
 ): Promise<AppReply | null> {
 	return new Promise((resolve) => {
@@ -50,6 +57,7 @@ export function appRequest(
 			const sent = (options.send ?? httpsRequest)(
 				{
 					host: address,
+					localAddress: address,
 					port: options.port ?? 443,
 					servername: host,
 					method: request.method,
@@ -59,8 +67,7 @@ export function appRequest(
 						host,
 						...(body ? { "content-length": String(body.length) } : {}),
 					},
-					// the certificate is judged by the route's check; this is this server's own gateway
-					rejectUnauthorized: false,
+					...(options.ca === undefined ? {} : { ca: options.ca }),
 					agent: false,
 				},
 				(response) => {
@@ -96,5 +103,37 @@ export function appRequest(
 		} catch {
 			finish(null);
 		}
+	});
+}
+
+/** What this server's gateway at `address` shows for `host`; nothing is sent. */
+export type OwnCheck = "ok" | "certificate" | "unreachable";
+
+export function ownCheck(
+	address: string,
+	host: string,
+	options: { port?: number; ca?: string; timeoutMs?: number } = {},
+): Promise<OwnCheck> {
+	return new Promise((resolve) => {
+		const done = (result: OwnCheck) => {
+			socket.destroy();
+			resolve(result);
+		};
+		// `localAddress` is taken by the socket underneath and missing from the types of `tls.connect`
+		const to = {
+			host: address,
+			localAddress: address,
+			port: options.port ?? 443,
+			servername: host,
+			...(options.ca === undefined ? {} : { ca: options.ca }),
+		};
+		const socket = tlsConnect(to);
+		socket.setTimeout(options.timeoutMs ?? 5_000, () => done("unreachable"));
+		socket.once("secureConnect", () => done("ok"));
+		socket.once("error", (error) => {
+			// the network's errors are system errors (`E...`), everything else is what the certificate did not satisfy
+			const code = (error as NodeJS.ErrnoException).code ?? "";
+			done(/^E(?!RR_TLS)[A-Z]+$/.test(code) ? "unreachable" : "certificate");
+		});
 	});
 }

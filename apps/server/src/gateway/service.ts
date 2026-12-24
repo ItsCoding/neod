@@ -32,7 +32,13 @@ import { publicForAnyone } from "../app-login/public-rules.js";
 import type { Db } from "../db/open.js";
 import { setting, stackExposure } from "../db/schema.js";
 import { inCidrRange } from "../desktop/app-target.js";
-import { type AppReply, type AppRequest, appRequest } from "./app-request.js";
+import {
+	type AppReply,
+	type AppRequest,
+	appRequest,
+	type OwnCheck,
+	ownCheck,
+} from "./app-request.js";
 import {
 	accessRanges,
 	buildCaddyConfig,
@@ -179,10 +185,12 @@ export interface GatewayService {
 	/** Throws NeoError INVALID when the route's stored upstream would be refused by the policy now (the frame probe dials it). */
 	assertRouteUpstream(route: GatewayRoute): void;
 	/**
-	 * This server's own address, as the loaded gateway answers on it, that this route lets a request in from: a request to
-	 * one of them comes from it. Null before anything is loaded, and for a route whose access takes neither.
+	 * This server's own address that the loaded gateway answers on, that this server holds now and that this route lets a
+	 * request in from: a request to it comes from it. Null before anything is loaded, and where there is no such address.
 	 */
-	ownAddress(routeId: string): string | null;
+	ownAddress(routeId: string): Promise<string | null>;
+	/** Why neod sends nothing to its own gateway for this route now, in words; null: the certificate checks. */
+	ownRequestProblem(routeId: string): Promise<string | null>;
 	/** One request to an app through the gateway, at that address. Null: there is none, or no answer came. */
 	appRequest(
 		routeId: string,
@@ -266,6 +274,8 @@ export interface GatewayDeps {
 		host: string,
 	) => Promise<{ status: number; location: string | null } | null>;
 	/** The request of `appRequest` (a test's own gateway). */
+	/** The handshake with this server's own gateway before the Assistant's request; a test plays it. */
+	ownCheck?: (address: string, host: string) => Promise<OwnCheck>;
 	appRequest?: typeof appRequest;
 	/** Default: a request through the gateway itself. */
 	gatewayRequest?: (
@@ -710,19 +720,39 @@ export class Gateway implements GatewayService {
 		this.assertUpstream(route.owner, route.upstream);
 	}
 
-	ownAddress(routeId: string): string | null {
+	async ownAddress(routeId: string): Promise<string | null> {
 		const route = this.store.byId(routeId);
 		const applied = this.applied;
 		if (!route || !applied) return null;
+		// looked at now: an address of the last load may be somebody else's by this time
+		const now = await this.listen();
 		const ranges = accessRanges(route.access, applied.lanCidr);
 		return (
-			[applied.lan, applied.tailscale].find(
+			[
+				applied.lan === now.lan ? applied.lan : null,
+				applied.tailscale === now.tailscale ? applied.tailscale : null,
+			].find(
 				(address): address is string =>
 					address !== null &&
 					(ranges === null ||
 						ranges.some((range) => inCidrRange(address, range))),
 			) ?? null
 		);
+	}
+
+	async ownRequestProblem(routeId: string): Promise<string | null> {
+		const route = this.store.byId(routeId);
+		const names = this.names();
+		const address = await this.ownAddress(routeId);
+		if (!route || !names || !address) return "The gateway is not running.";
+		const seen = await (this.deps.ownCheck ?? ownCheck)(
+			address,
+			internalHost(route.label, names),
+		);
+		if (seen === "ok") return null;
+		return seen === "certificate"
+			? "neod cannot check the gateway's certificate for this address, so it sends nothing there (Settings > Network)."
+			: "The gateway does not answer on this server's own address for this name.";
 	}
 
 	async appRequest(
@@ -732,7 +762,7 @@ export class Gateway implements GatewayService {
 	): Promise<AppReply | null> {
 		const route = this.store.byId(routeId);
 		const names = this.names();
-		const address = this.ownAddress(routeId);
+		const address = await this.ownAddress(routeId);
 		if (!route || !names || !address) return null;
 		return (this.deps.appRequest ?? appRequest)(
 			address,
