@@ -500,6 +500,60 @@ const LOCAL_CONTEXT_REMOTE = /^([a-z][a-z0-9+.-]*:|[\w.-]+@[\w.-]+:)/i;
 export const isLocalContext = (value: string): boolean =>
 	!LOCAL_CONTEXT_REMOTE.test(value);
 
+/** The paths of one `ssh` value as buildx reads it: several keys stand in it with commas. */
+export const sshPaths = (value: string): string[] =>
+	value.split(",").filter((path) => path !== "");
+
+/** The fields of a `cache_from` or `cache_to` entry as buildx reads them: split at commas, one may stand in quotes. */
+function cacheFields(entry: string): string[] {
+	const fields: string[] = [];
+	for (let i = 0; ; i++) {
+		let field = "";
+		if (entry[i] === '"')
+			for (i++; i < entry.length; i++) {
+				if (entry[i] === '"' && entry[++i] !== '"') break;
+				field += entry[i];
+			}
+		for (; i < entry.length && entry[i] !== ","; i++) field += entry[i];
+		fields.push(field);
+		if (i >= entry.length) return fields;
+	}
+}
+
+/**
+ * A `cache_from` or `cache_to` entry with each path it names on this host given to `change`: the value of `src` or `dest`
+ * (a key in any case) that is written as a path, or any value of a `type=local` entry. Unchanged, it is the text as it was.
+ */
+export function cacheEntry(
+	entry: string,
+	change: (path: string) => string,
+): string {
+	const fields = cacheFields(entry).map((field) => {
+		const at = field.indexOf("=");
+		return at < 0
+			? { key: field, value: null }
+			: { key: field.slice(0, at), value: field.slice(at + 1) };
+	});
+	const local = fields.some(
+		(f) => f.key.toLowerCase() === "type" && f.value === "local",
+	);
+	let changed = false;
+	const out = fields.map(({ key, value }) => {
+		if (value === null) return key;
+		let next = value;
+		if (
+			["src", "dest"].includes(key.toLowerCase()) &&
+			value !== "" &&
+			(local || value.startsWith("/") || value.startsWith("."))
+		)
+			next = change(value);
+		changed ||= next !== value;
+		const field = `${key}=${next}`;
+		return /[",]/.test(field) ? `"${field.replaceAll('"', '""')}"` : field;
+	});
+	return changed ? out.join(",") : entry;
+}
+
 /** Propagation modes that hand mounts made inside on to the host, or take the host's in. */
 const PASSING = new Set(["shared", "rshared", "slave", "rslave"]);
 
@@ -700,20 +754,22 @@ export function buildRefs(
 			push(`the build context ${key}`, "builds with", path);
 	}
 	const ssh = spec.ssh;
-	const sshPaths = isObj(ssh)
+	const sshValues = isObj(ssh)
 		? Object.values(ssh)
 		: strings(ssh).map((s) => s.split("=").slice(1).join("="));
-	for (const path of sshPaths)
-		if (typeof path === "string" && path !== "")
-			push("the build ssh key", "uses the ssh key", path);
+	for (const value of sshValues)
+		if (typeof value === "string")
+			for (const path of sshPaths(value))
+				push("the build ssh key", "uses the ssh key", path);
 	for (const [entries, writes] of [
 		[strings(spec.cache_from), false],
 		[strings(spec.cache_to), true],
 	] as const)
 		for (const cache of entries)
-			for (const m of cache.matchAll(/(?:src|dest)=([^,]+)/g))
-				if (m[1]?.startsWith("/") || m[1]?.startsWith("."))
-					push("the build cache", "uses the build cache", m[1], { writes });
+			cacheEntry(cache, (path) => {
+				push("the build cache", "uses the build cache", path, { writes });
+				return path;
+			});
 	return refs;
 }
 
