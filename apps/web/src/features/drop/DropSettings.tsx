@@ -24,6 +24,7 @@ import { errorText, timeAgo } from "@/features/settings/format";
 import { useGatewayStatus } from "@/features/settings/network/queries";
 import { useFeatures } from "@/lib/features";
 import { trpcClient } from "@/lib/trpc";
+import { useKeepMounted } from "@/lib/window";
 import { DropPage } from "./DropPage";
 import { PublicHostname } from "./PublicHostname";
 import {
@@ -101,7 +102,7 @@ export function parseForm(form: FormState): {
 	return { value: parsed.data, errors };
 }
 
-function StorageForm({ settings }: { settings: DropSettingsValue }) {
+export function StorageForm({ settings }: { settings: DropSettingsValue }) {
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const retryAfterConfirm = useRetryAfterConfirm();
@@ -110,6 +111,7 @@ function StorageForm({ settings }: { settings: DropSettingsValue }) {
 	const [attempted, setAttempted] = useState(false);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
+	useKeepMounted(JSON.stringify(form) !== JSON.stringify(formOf(settings)));
 	const shares = useNasShares(
 		form.target === "nas" && (features?.includes("settings.storage") ?? true),
 	);
