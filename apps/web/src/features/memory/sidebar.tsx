@@ -41,6 +41,12 @@ export function MemorySidebar() {
 							count: computers?.filter((c) => c.removedAt === null).length,
 						},
 						{
+							id: "files",
+							label: "Agent files",
+							href: "/memory/files",
+							icon: "file-text",
+						},
+						{
 							id: "storage",
 							label: "Storage and settings",
 							href: "/memory/storage",

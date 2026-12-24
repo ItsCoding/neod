@@ -21,6 +21,7 @@ import { formatBytes } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
 import { useWatchJob } from "@/lib/use-watch-job";
 import { useInFrontInterval } from "@/lib/visible-interval";
+import { AgentRightsCard } from "./AgentRights";
 import { AskDialog, DeleteDialog } from "./dialogs";
 import { MemoryFrame } from "./MemoryFrame";
 import { memorySize, plural } from "./model";
@@ -599,6 +600,8 @@ function Cards({
 						: "Nothing chosen"}
 				</p>
 			</Section>
+
+			<AgentRightsCard />
 
 			<Banner title="Secrets">
 				Known forms of keys, tokens, passwords and private keys are removed on

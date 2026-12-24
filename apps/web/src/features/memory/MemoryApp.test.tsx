@@ -82,6 +82,10 @@ beforeEach(() => {
 	Object.assign(api, makeApi());
 	confirmed.mockImplementation((run: () => Promise<unknown>) => run());
 	api.features.list.query.mockResolvedValue(["memory"]);
+	api.memory.agentFiles.rights.query.mockResolvedValue({
+		assistant: true,
+		computers: [],
+	});
 	api.memory.overview.query.mockResolvedValue({
 		sessions: 3,
 		projects: 1,

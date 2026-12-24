@@ -62,6 +62,7 @@ describe("memory.agentFiles", () => {
 			blocked: false,
 			backedUp: false,
 			bytes: 28,
+			path: expect.stringMatching(/\/Agent files$/),
 		});
 		expect(listed.files).toEqual([
 			expect.objectContaining({

@@ -16,6 +16,7 @@ import { errorText, isConfirmCancelled } from "@/lib/errors";
 import { formatDate, formatShortDate } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
 import { AddComputerDialog } from "./AddComputerDialog";
+import { ComputerAgentRight } from "./AgentRights";
 import { MemoryFrame } from "./MemoryFrame";
 import { computerIcon, computerState, nameOf, plural } from "./model";
 import { memoryKeys, useComputers, useNames, useProjects } from "./queries";
@@ -174,6 +175,7 @@ export function ComputersPage() {
 											) : null}
 										</div>
 									</dd>
+									<ComputerAgentRight device={computer.id} />
 									<dt>Added</dt>
 									<dd>{formatDate(computer.createdAt)}</dd>
 								</dl>

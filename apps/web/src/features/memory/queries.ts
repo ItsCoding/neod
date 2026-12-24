@@ -13,6 +13,9 @@ export const memoryKeys = {
 	computers: ["memory", "computers"] as const,
 	storage: ["memory", "storage"] as const,
 	receiving: ["memory", "receiving"] as const,
+	agentFiles: ["memory", "agentFiles"] as const,
+	agentFile: (name: string) => ["memory", "agentFiles", name] as const,
+	agentRights: ["memory", "agentRights"] as const,
 	search: (input: MemorySearchRequest) => ["memory", "search", input] as const,
 	conversation: (session: string, at: number) =>
 		["memory", "conversation", session, at] as const,

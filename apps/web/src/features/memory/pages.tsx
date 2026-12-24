@@ -19,6 +19,10 @@ const Computers = lazyRouteComponent(
 	() => import("./ComputersPage"),
 	"ComputersPage",
 );
+const AgentFiles = lazyRouteComponent(
+	() => import("./AgentFilesPage"),
+	"AgentFilesPage",
+);
 const Storage = lazyRouteComponent(
 	() => import("./StoragePage"),
 	"StoragePage",
@@ -73,5 +77,6 @@ export const memoryPages: AnyPageDef[] = [
 		render: ({ params }) => <Project id={params.id} />,
 	}),
 	page("/memory/computers", "Computers", () => <Computers />),
+	page("/memory/files", "Agent files", () => <AgentFiles />),
 	page("/memory/storage", "Storage", () => <Storage />),
 ];

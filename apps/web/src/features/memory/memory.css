@@ -652,3 +652,32 @@
 		min-height: 44px;
 	}
 }
+
+/* Agent files: names and contents are words of others, shown as text */
+.mm-af-name {
+	font-weight: 500;
+	text-align: left;
+	overflow-wrap: anywhere;
+}
+.mm-af-name:hover {
+	color: var(--accent);
+}
+.mm-af-where {
+	max-width: 300px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.mm-af-pre {
+	max-height: 46vh;
+	overflow: auto;
+	margin: 0 0 12px;
+	padding: 12px 14px;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	background: var(--code-bg);
+	font-size: 12px;
+	line-height: 1.6;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}

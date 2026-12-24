@@ -41,6 +41,12 @@ export const memoryNav: AppNav = {
 			icon: "monitor-smartphone",
 		},
 		{
+			id: "files",
+			label: "Agent files",
+			href: "/memory/files",
+			icon: "file-text",
+		},
+		{
 			id: "storage",
 			label: "Storage",
 			href: "/memory/storage",

@@ -88,6 +88,7 @@ export async function agentFolder(
 	const nothing = {
 		available: files !== undefined,
 		blocked: false,
+		path: null,
 		files: [],
 		bytes: 0,
 		backedUp: false,
@@ -95,11 +96,13 @@ export async function agentFolder(
 	if (!files) return nothing;
 	try {
 		const listed = await files.list();
+		const path = await files.path();
 		return {
 			...nothing,
 			files: listed.files.slice(0, 1000).map((file) => shown(db, file)),
 			bytes: listed.bytes,
-			backedUp: backedUp(db, await files.path()),
+			path,
+			backedUp: backedUp(db, path),
 		};
 	} catch (error) {
 		if (error instanceof NeoError && error.code === "CONFLICT")

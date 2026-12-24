@@ -27,6 +27,8 @@ export const MemoryAgentFolder = z.strictObject({
 	available: z.boolean(),
 	/** `Agent files` in the home folder is a file or a link. */
 	blocked: z.boolean(),
+	/** Where the folder is, for a link into Files; null when there is no such folder to open. */
+	path: z.string().nullable(),
 	files: z.array(MemoryAgentFile).max(1000),
 	bytes: Count,
 	/** A folder backup of the owner's holds the folder. */
