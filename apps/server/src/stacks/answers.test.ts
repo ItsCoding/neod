@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { firstSilent, mustAnswer, shareMounts } from "./answers.js";
 
@@ -67,19 +70,18 @@ describe("one silent path", () => {
 		expect(asked).toHaveLength(1);
 	});
 
-	test("is asked again after a while: the old look may never end", async () => {
-		vi.useFakeTimers();
-		const ask = async () => {
-			const found = firstSilent(["/srv/stacks/b/gone"], look);
-			await vi.advanceTimersByTimeAsync(20);
-			return found;
-		};
-		await ask();
-		await vi.advanceTimersByTimeAsync(4 * 60_000);
-		await ask();
+	test("is not asked twice while the first look is out, unless its share was mounted again", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const ask = (nas: number) =>
+			firstSilent(["/mnt/neo/nas/again/gone"], {
+				...look,
+				mounts: shareMounts(table(nas)),
+			});
+		await ask(90);
+		vi.setSystemTime(Date.now() + 6 * 60_000);
+		await ask(90);
 		expect(asked).toHaveLength(1);
-		await vi.advanceTimersByTimeAsync(2 * 60_000);
-		await ask();
+		await ask(120);
 		expect(asked).toHaveLength(2);
 	});
 
@@ -119,6 +121,61 @@ describe("how many looks wait at once", () => {
 		);
 		expect(found.every((f) => f === null)).toBe(true);
 		expect(asked).toHaveLength(30);
+	});
+});
+
+describe("a dead NAS and the rest of the server", () => {
+	/** Asks `dead` every half minute for 15 minutes, as the watch and the pages do, then what must still answer. */
+	const forAQuarterHour = async (
+		dead: string[],
+		mounts: string[],
+		healthy: string[],
+	) => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		for (let round = 0; round < 30; round++) {
+			await Promise.all(
+				dead.map((path) => firstSilent([path], { ...look, mounts })),
+			);
+			vi.setSystemTime(Date.now() + 30_000);
+		}
+		for (const path of healthy)
+			expect(await firstSilent([path], { ...look, mounts })).toBeNull();
+	};
+
+	test("three dead shares with four paths each leave the local disk and other shares answered", async () => {
+		const dead = ["a", "b", "c"].flatMap((share) =>
+			[1, 2, 3, 4].map((n) => `/mnt/neo/${share}/gone${n}`),
+		);
+		await forAQuarterHour(
+			dead,
+			["a", "b", "c", "d"].map((share) => `/mnt/neo/${share}`),
+			["/srv/stacks/app", "/mnt/neo/d/there"],
+		);
+		expect(asked.filter((p) => p.includes("/gone")).length).toBeLessThanOrEqual(
+			8,
+		);
+	});
+
+	test("stack folders that are links into one share are on that share", async () => {
+		const stacks = mkdtempSync(join(tmpdir(), "neo-answers-"));
+		try {
+			const dead = [1, 2, 3].flatMap((n) => {
+				const folder = join(stacks, `gone${n}`);
+				symlinkSync(`/mnt/neo/a/app${n}`, folder);
+				return ["compose.yaml", ".env", "data", "config"].map(
+					(name) => `${folder}/${name}`,
+				);
+			});
+			await forAQuarterHour(
+				dead,
+				["/mnt/neo/a"],
+				[join(stacks, "healthy", "compose.yaml")],
+			);
+			// one place: its four looks, not four for each stack
+			expect(asked.filter((p) => p.includes("/gone"))).toHaveLength(4);
+		} finally {
+			rmSync(stacks, { recursive: true, force: true });
+		}
 	});
 });
 

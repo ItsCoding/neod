@@ -1,6 +1,6 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, readlinkSync } from "node:fs";
 import { readdir, readlink, statfs } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { BUILD_ANSWER_MS, counted } from "@neo/host";
 import { NeoError } from "@neo/shared";
 import { isInside } from "./layout.js";
@@ -17,7 +17,7 @@ export interface Asking {
 	/** Shares, and paths outside any, that did not answer before: they are not asked again. */
 	silent?: Set<string>;
 	/** The mount points of the shares of this server (tests). */
-	mounts?: readonly string[];
+	mounts?: readonly (string | Mount)[];
 }
 
 export interface Mount {
@@ -49,19 +49,24 @@ export async function silentForBuild(
 /** A look that has not ended: it holds one of neod's file threads until it does. */
 interface Look {
 	place: string;
-	since: number;
+	share: boolean;
 	done: Promise<void>;
 }
 
-/** After this a path is asked again: a look whose mount was taken away may never end. */
-const FORGET_MS = 5 * 60_000;
-/** Looks that may be under way at one share (or one path of a local disk), and in all: neod has 16 file threads. */
+/**
+ * Looks that may be under way at one share (or one path of a local disk), at all shares together, and in all: neod has 16
+ * file threads, and what is left to the local disk is never taken by shares.
+ */
 const PER_PLACE = 4;
+const MAX_SHARES = 8;
 const MAX_OPEN = 12;
 
-/** Every look that has not ended, the forgotten ones too. */
+/** Every look that has not ended. */
 const open = new Set<Look>();
-/** The look of a path that further questions about it join. */
+/**
+ * The latest look of a path. While it is out no second one starts, unless the share was mounted again since, which is another
+ * place.
+ */
 const newest = new Map<string, Look>();
 
 /**
@@ -70,8 +75,8 @@ const newest = new Map<string, Look>();
  */
 const askOnce = (path: string): Promise<unknown> => statfs(path);
 
-function start(path: string, place: string, o: Asking): void {
-	const look = { place, since: Date.now() } as Look;
+function start(path: string, place: string, share: boolean, o: Asking): void {
+	const look = { place, share } as Look;
 	const ended = () => {
 		open.delete(look);
 		if (newest.get(path) === look) newest.delete(path);
@@ -81,10 +86,25 @@ function start(path: string, place: string, o: Asking): void {
 	newest.set(path, look);
 }
 
+/** The looks of which one has to end before another starts at `place`, else null. */
+function inTheWay(place: string, share: boolean): Look[] | null {
+	const here = [...open].filter((look) => look.place === place);
+	if (here.length >= PER_PLACE) return here;
+	if (share) {
+		const shares = [...open].filter((look) => look.share);
+		// a share has its first look while any is left to shares, more only while few are out: one dead NAS with several
+		// shares must not take what the others need
+		if (here.length > 0 && shares.length >= PER_PLACE) return here;
+		if (shares.length >= MAX_SHARES) return shares;
+	}
+	return open.size >= MAX_OPEN ? [...open] : null;
+}
+
 /** Whether the file system answers about `path` at all; that nothing is there is an answer. */
 async function answers(
 	path: string,
 	place: string,
+	share: boolean,
 	o: Asking,
 ): Promise<boolean> {
 	let timer: NodeJS.Timeout | undefined;
@@ -97,16 +117,9 @@ async function answers(
 	try {
 		for (;;) {
 			const known = newest.get(path);
-			if (known && Date.now() - known.since < FORGET_MS)
-				return await one([known]);
-			const here = [...open].filter((look) => look.place === place);
-			const full =
-				here.length >= PER_PLACE
-					? here
-					: open.size >= MAX_OPEN
-						? [...open]
-						: null;
-			if (!full) start(path, place, o);
+			if (known?.place === place) return await one([known]);
+			const full = inTheWay(place, share);
+			if (!full) start(path, place, share, o);
 			// no further look until one of these has ended
 			else if (!(await one(full))) return false;
 		}
@@ -139,22 +152,61 @@ function mountTable(): Mount[] {
 	}
 }
 
+/** `path` with its first link followed; null where there is none before a share is reached. */
+function oneLink(path: string, mounts: readonly Mount[]): string | null {
+	// written as a place on a share: that is where it is
+	if (mounts.some((m) => isInside(m.at, path))) return null;
+	const parts = resolve(path).split("/");
+	for (let end = 2; end <= parts.length; end++) {
+		const prefix = parts.slice(0, end).join("/");
+		if (mounts.some((m) => isInside(m.at, prefix))) return null;
+		try {
+			return resolve(
+				dirname(prefix),
+				readlinkSync(prefix),
+				...parts.slice(end),
+			);
+		} catch {
+			// not a link, or not there
+		}
+	}
+	return null;
+}
+
+/**
+ * Where `path` leads, followed on this server's own disk only: a stack folder that is a link into a share is on that share.
+ * Nothing on a share is asked.
+ */
+function leadsTo(path: string, mounts: readonly Mount[]): string {
+	let at = path;
+	// (a loop of links ends here)
+	for (let hops = 0; hops < 8; hops++) {
+		const next = oneLink(at, mounts);
+		if (next === null) break;
+		at = next;
+	}
+	return at;
+}
+
 /** The first of `paths` that does not answer. A share that did not is not asked again (`silent`). */
 export async function firstSilent(
 	paths: readonly string[],
 	o: Asking = {},
 ): Promise<string | null> {
 	if (paths.length === 0) return null;
-	const mounts = o.mounts?.map((at) => ({ at, place: at })) ?? mountTable();
+	const mounts =
+		o.mounts?.map((m) => (typeof m === "string" ? { at: m, place: m } : m)) ??
+		mountTable();
 	for (const path of paths) {
+		const to = mounts.length > 0 ? leadsTo(path, mounts) : path;
 		// the deepest, and of two on one folder the upper one, which is listed later
 		let mount: Mount | undefined;
 		for (const m of mounts)
-			if (isInside(m.at, path) && m.at.length >= (mount?.at.length ?? 0))
+			if (isInside(m.at, to) && m.at.length >= (mount?.at.length ?? 0))
 				mount = m;
 		const place = mount?.place ?? path;
 		if (o.silent?.has(place)) return path;
-		if (!(await answers(path, place, o))) {
+		if (!(await answers(path, place, mount !== undefined, o))) {
 			o.silent?.add(place);
 			return path;
 		}
@@ -165,6 +217,9 @@ export async function firstSilent(
 /** The sentence for a folder that does not answer. It is not a folder that is not there. */
 export const noAnswer = (path: string, seconds: 5 | 30): string =>
 	`${path} did not answer within ${seconds} seconds (is the server of that share reachable?). Try again.`;
+
+/** Said where the services of a stack are not known: its compose file cannot be read. That is not a stack without any. */
+export const UNREAD_COMPOSE = "The compose file of the stack cannot be read";
 
 /**
  * Throws where one of `paths` does not answer, before anything looks at it in a way that would hold up neod or take it for
