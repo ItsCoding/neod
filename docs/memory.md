@@ -83,20 +83,16 @@ away and builds it again.
 
 ### The index on the server
 
-The index is `neo-memory.service`, started by `neo-memory.socket` when neod asks it and gone after ten idle minutes. It has
-no network, and of neod's folders it sees the index (`/var/lib/neo/memory-index`) and the model (`/var/lib/neo/memory-model`)
-only. It runs as neod's own user, so these limits keep its mistakes in; they are no wall against someone who took the
-process over. neod runs without it: when it is missing or does not start, only search is affected, and the Storage page says
-so.
+The index is `neo-memory.service`, started by `neo-memory.socket` when neod asks it and gone after ten idle minutes. The
+installer and every update put both there, and the socket listens whether `memory` is on or not: nothing runs until neod
+asks, and switching `memory` on needs nothing on the host.
 
-The installer and every update put it there. After you add `memory` to `NEO_FEATURES` and restart neod, switch it on once:
+The process has no network and no core dump. Of neod's folders it sees the index (`/var/lib/neo/memory-index`) and the model
+(`/var/lib/neo/memory-model`) only, it sees no other process and none of the sockets under `/run`. neod runs without it: when
+it is missing or cannot start, only search is affected. The app then says that search is not running; `systemctl status
+neo-memory.socket` and `journalctl -u neo-memory` on the server say why. neod tries again, after longer and longer pauses.
 
-```sh
-sudo systemctl enable --now neo-memory.socket
-```
-
-With the [state lock](encrypted-state.md), run the installer again instead. With the feature off the socket is disabled;
-the index and the model stay until `uninstall.sh --purge-data`.
+The index and the model stay when `memory` is switched off, until `uninstall.sh --purge-data`.
 
 ## Where it is stored
 

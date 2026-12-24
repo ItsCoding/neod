@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { container, root, run, sh, skipRealHost } from "./helpers.js";
+import { container, ok, root, run, sh, skipRealHost } from "./helpers.js";
 import { installNeo, type NeoHost, removeNeoHost } from "./neo-host.js";
 
 // Memory's search index as neo-memory.socket and neo-memory.service on a real systemd (install/stages/80-memory.sh): who
@@ -14,15 +14,28 @@ const NODE = "/opt/neo/node/bin/node";
 const DROP_IN = "/etc/systemd/system/neo-memory.service.d";
 const PROBE = "/opt/neo/memory-probe.cjs";
 
-// Runs as ExecStartPre=, so inside the sandbox of the unit: a failed line stops the start, and no request is answered.
-const probe = `
+// Runs as ExecStartPre=, so as a process of the unit, inside its sandbox and its PID namespace: a failed line stops the
+// start, and no request is answered. `neod` is the process id of neod's server outside.
+const probe = (neod: string) => `
 const assert = require("node:assert");
 const fs = require("node:fs");
 const load = require("node:module").createRequire(fs.realpathSync("/opt/neo/current/app/package.json"));
 load("onnxruntime-node");
 load("@huggingface/tokenizers");
-for (const path of ["/var/lib/neo/neo.db", "/var/lib/neo/secret.key", "/var/lib/neo/memory", "/etc/neo/neo.env", "/run/docker.sock", "/run/neo-helper/helper.sock"])
+
+// no process but itself: nothing of neod's, though both run as neo
+assert.strictEqual(process.pid, 1);
+assert.deepStrictEqual(fs.readdirSync("/proc").filter((name) => /^[0-9]+$/.test(name)), ["1"]);
+assert.strictEqual(fs.existsSync("/proc/${neod}"), false, "neod's /proc entry is there");
+
+// neither by their own paths nor through neod's view of the file system
+for (const path of ["/var/lib/neo/neo.db", "/var/lib/neo/secret.key", "/etc/neo/neo.env"])
+	for (const at of [path, "/proc/${neod}/root" + path])
+		assert.throws(() => fs.openSync(at, "r"), undefined, at + " can be opened");
+for (const path of ["/var/lib/neo/memory", "/run/docker.sock", "/proc/${neod}/root/run/docker.sock", "/run/neo-helper/helper.sock"])
 	assert.strictEqual(fs.existsSync(path), false, path + " is visible");
+require("node:net").connect("/run/docker.sock").on("connect", () => process.exit(1)).on("error", () => {});
+
 const links = fs.readFileSync("/proc/net/dev", "utf8").split("\\n").slice(2).filter(Boolean).map((line) => line.split(":")[0].trim());
 assert.deepStrictEqual(links.filter((name) => name !== "lo"), [], "a network is there");
 assert.match(fs.readFileSync("/proc/self/limits", "utf8"), /Max core file size\\s+0\\s+0/);
@@ -63,15 +76,20 @@ const active = (unit: string) =>
 	run(["systemctl", "is-active", "--quiet", unit]).status === 0;
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
-/** Extra lines for [Service], or none, and a process that runs with them from the next request on. */
-function dropIn(lines: string[]) {
+/** Extra lines for [Service], or none; the socket is left as it is. */
+function writeDropIn(lines: string[]) {
 	sh(
 		lines.length === 0
-			? `rm -rf ${DROP_IN}`
-			: `mkdir -p ${DROP_IN} && printf '%s\\n' '[Service]' ${lines.map((l) => `'${l}'`).join(" ")} > ${DROP_IN}/90-test.conf`,
+			? `rm -rf ${DROP_IN} && systemctl daemon-reload`
+			: `mkdir -p ${DROP_IN} && printf '%s\\n' '[Service]' ${lines.map((l) => `'${l}'`).join(" ")} > ${DROP_IN}/90-test.conf && systemctl daemon-reload`,
 	);
+}
+
+/** The same, and a process that runs with them from the next request on. */
+function dropIn(lines: string[]) {
+	writeDropIn(lines);
 	sh(
-		"systemctl daemon-reload && systemctl stop neo-memory.socket neo-memory.service && systemctl reset-failed neo-memory.socket neo-memory.service 2>/dev/null; systemctl start neo-memory.socket",
+		"systemctl stop neo-memory.socket neo-memory.service && systemctl reset-failed neo-memory.socket neo-memory.service 2>/dev/null; systemctl start neo-memory.socket",
 	);
 }
 
@@ -98,11 +116,10 @@ describe.skipIf(skipRealHost)("Memory's search index as a unit", () => {
 		if (host) removeNeoHost(host);
 	}, 10 * 60_000);
 
-	it("installed with the feature off, the socket is disabled and the folders are neo's", () => {
-		expect(
-			run(["systemctl", "is-enabled", "neo-memory.socket"]).out.trim(),
-		).toBe("disabled");
-		expect(active("neo-memory.socket")).toBe(false);
+	it("has the socket listening as neo's own, and the folders", () => {
+		expect(sh("systemctl is-enabled neo-memory.socket")).toBe("enabled\n");
+		expect(active("neo-memory.socket")).toBe(true);
+		expect(sh(`stat -c '%a %U:%G' ${SOCKET}`)).toBe("600 neo:neo\n");
 		expect(
 			sh(
 				"stat -c '%a %U:%G' /var/lib/neo/memory-index /var/lib/neo/memory-model /var/lib/neo/memory-restored",
@@ -110,20 +127,13 @@ describe.skipIf(skipRealHost)("Memory's search index as a unit", () => {
 		).toBe("700 neo:neo\n700 neo:neo\n700 neo:neo\n");
 	});
 
-	it("listens after the command of the docs, with nothing running yet", () => {
-		sh("systemctl enable --now neo-memory.socket");
-		expect(sh(`stat -c '%a %U:%G' ${SOCKET}`)).toBe("600 neo:neo\n");
-		expect(active("neo-memory.service")).toBe(false);
-	});
-
 	it("refuses another user", () => {
 		const r = client("user", [progress]);
 		expect(r.status).toBe(1);
 		expect(r.err).toContain("EACCES");
-		expect(active("neo-memory.service")).toBe(false);
 	});
 
-	it("starts with the first request and finds an added row by its words", () => {
+	it("is started by the socket and finds an added row by its words", () => {
 		const [added, found] = ask(
 			{
 				op: "add",
@@ -152,16 +162,54 @@ describe.skipIf(skipRealHost)("Memory's search index as a unit", () => {
 		expect(show("User")).toBe("neo");
 	});
 
-	it("loads the model's runtime inside its sandbox and sees no database, key, host socket or network", () => {
-		execFileSync(
-			"docker",
-			["exec", "-i", container, "tee", PROBE],
-			{ input: probe },
+	it("sees from inside no process of neod's, and opens no database, key or Docker socket", () => {
+		// what the probe must not reach is there
+		sh(
+			"test -f /var/lib/neo/neo.db && test -f /var/lib/neo/secret.key && test -S /run/docker.sock",
 		);
+		const neod = sh("systemctl show neo.service -p MainPID --value").trim();
+		expect(Number(neod)).toBeGreaterThan(1);
+		execFileSync("docker", ["exec", "-i", container, "tee", PROBE], {
+			input: probe(neod),
+		});
 		sh(`chmod 0644 ${PROBE}`);
+		// loads the model's runtime too: the syscall filter lets it in
 		dropIn([`ExecStartPre=${NODE} ${PROBE}`]);
 		expect(ask(progress)[0]?.ok).toBe(true);
+		// and the process that answers is the first of a PID namespace of its own
+		const main = sh(
+			"systemctl show neo-memory.service -p MainPID --value",
+		).trim();
+		expect(sh(`grep NSpid /proc/${main}/status`).trim()).toMatch(/\s1$/);
 		dropIn([]);
+	});
+
+	it("is found by neod by its command, so that a process that hangs can be ended", () => {
+		ask(progress);
+		const main = sh(
+			"systemctl show neo-memory.service -p MainPID --value",
+		).trim();
+		ok([
+			"runuser",
+			"-u",
+			"neo",
+			"--",
+			NODE,
+			"-e",
+			'import("/opt/neo/current/app/dist/memory/index/transport.js").then((m) => m.killIndexProcesses())',
+		]);
+		sh(`for i in $(seq 50); do [ -d /proc/${main} ] || exit 0; sleep 0.1; done; exit 1`);
+		expect(active("neo.service")).toBe(true);
+	});
+
+	it("keeps the socket when the process cannot start, and answers the next request once it can", () => {
+		writeDropIn(["ExecStartPre=/bin/false"]);
+		sh("systemctl stop neo-memory.service");
+		for (let i = 0; i < 6; i++)
+			expect(client("neo", [progress]).status).not.toBe(0);
+		expect(active("neo-memory.socket")).toBe(true);
+		writeDropIn([]);
+		expect(ask(progress)[0]?.ok).toBe(true);
 	});
 
 	it("is started again after it was killed, and neod stays up", () => {

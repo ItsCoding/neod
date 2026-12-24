@@ -4,7 +4,8 @@
 [Unit]
 Description=neo-memory (the search index of Memory)
 Requires=neo-memory.socket
-# A process that was killed is started again by the next request, however often that was.
+# A process that was killed or could not start is started again by the next request, however often that was. A limit here
+# would take the socket down with the service; neo-memory.socket paces the starts.
 StartLimitIntervalSec=0
 
 [Service]
@@ -45,6 +46,9 @@ ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
 ProtectProc=invisible
+# A PID namespace of its own: it sees no process of neod's, though both run as neo, and so cannot reach the database, the
+# key or a socket through /proc/<pid>/root.
+PrivatePIDs=yes
 PrivateDevices=yes
 RestrictSUIDSGID=yes
 RestrictRealtime=yes

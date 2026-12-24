@@ -10,6 +10,12 @@ SocketMode=0600
 DirectoryMode=0755
 RemoveOnStop=yes
 Accept=no
+# A process that cannot start must not take the socket with it. What waited for a process that went is turned away
+# (FlushPending), so only a new request of neod starts the next one, and neod waits longer after each failure. More than
+# three starts in ten seconds pause the socket for the rest of them; it does not fail.
+FlushPending=yes
+PollLimitIntervalSec=10s
+PollLimitBurst=3
 
 [Install]
 WantedBy=sockets.target

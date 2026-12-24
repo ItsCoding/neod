@@ -60,8 +60,8 @@ The project is called neod, but on a host the services, the service user, the pa
 
 ## Memory's search index (stage 80)
 
-- **What it is:** `neo-memory.socket` (`/run/neo-memory/index.sock`, 0600, `neo`) and `neo-memory.service`, the process that holds the search index of the Memory app (`docs/memory.md`). It runs as `neo` without a network, sees `memory-index` and `memory-model` of `/var/lib/neo` and nothing else of it, and goes after ten idle minutes. `neo.service` names no unit of it.
-- **Feature `memory` on:** the socket is enabled. **Off:** it is disabled (behind the state lock the units are removed); the folders stay. After switching the feature on in `neo.env`: `sudo systemctl enable --now neo-memory.socket`.
+- **What it is:** `neo-memory.socket` (`/run/neo-memory/index.sock`, 0600, `neo`) and `neo-memory.service`, the process that holds the search index of the Memory app (`docs/memory.md`). It runs as `neo` without a network and in a PID namespace of its own, sees `memory-index` and `memory-model` of `/var/lib/neo` and nothing else of it, and goes after ten idle minutes. `neo.service` names no unit of it.
+- **Feature `memory` on or off:** the socket is enabled and only listens; the process starts when neod connects, which it does with the feature on only. Nothing has to be done on the host to switch the feature on.
 - A socket that does not start is a warning of the installer and of `verify.sh`, never a failure: an update is not undone for the search.
 
 ## Hardware check (stage 78, with the self-update)

@@ -54,6 +54,8 @@ describe("neo-memory.service", () => {
 			IOWeight: "20",
 			Nice: "10",
 			TasksMax: "64",
+			PrivatePIDs: "yes",
+			ProtectProc: "invisible",
 			StartLimitIntervalSec: "0",
 		};
 		for (const [key, value] of Object.entries(want))
@@ -121,6 +123,9 @@ describe("neo-memory.socket", () => {
 			SocketGroup: "neo",
 			SocketMode: "0600",
 			Accept: "no",
+			FlushPending: "yes",
+			PollLimitIntervalSec: "10s",
+			PollLimitBurst: "3",
 			WantedBy: "sockets.target",
 		};
 		for (const [key, value] of Object.entries(want))
@@ -143,10 +148,9 @@ function host(features = "home,memory") {
 	const dir = mkdtempSync(join(root, "host-"));
 	for (const sub of ["systemd", "state", "etc"]) mkdirSync(join(dir, sub));
 	writeFileSync(join(dir, "etc/neo.env"), `NEO_FEATURES=${features}\n`);
-	const run = (opts: { locked?: boolean; startFails?: boolean } = {}) => {
+	const run = (opts: { startFails?: boolean } = {}) => {
 		const calls = join(dir, "calls.log");
 		rmSync(calls, { force: true });
-		if (opts.locked) writeFileSync(join(dir, "state-lock.conf"), "");
 		const script = `
 set -euo pipefail
 . "$INSTALL/lib.sh"
@@ -154,7 +158,6 @@ HERE="$INSTALL"
 NEO_SYSTEMD_DIR='${dir}/systemd'
 NEO_STATE='${dir}/state'
 NEO_ENV_FILE='${dir}/etc/neo.env'
-NEO_STATE_LOCK_CONF='${dir}/state-lock.conf'
 NEO_USER="$(id -un)"
 # the real install, without the owners only root can give
 install() {
@@ -216,16 +219,6 @@ describe("stage 80", () => {
 		);
 	});
 
-	test("reads a quoted NEO_FEATURES with blanks, as systemd does", () => {
-		const { run } = host('"home, memory"');
-		expect(run().calls).toContain("systemctl start neo-memory.socket");
-	});
-
-	test("does not take machines.memory-snapshots for the feature", () => {
-		const { run } = host("home,machines.memory-snapshots");
-		expect(run().calls).not.toContain("systemctl start neo-memory.socket");
-	});
-
 	test("goes on when the socket does not start, and says so", () => {
 		const { run } = host();
 		const r = run({ startFails: true });
@@ -234,35 +227,18 @@ describe("stage 80", () => {
 		expect(r.out).toContain("STAGE_DONE");
 	});
 
-	test("with the feature off: the socket is disabled; units, index and model stay", () => {
-		const { dir, run } = host();
-		run();
-		writeFileSync(join(dir, "state/memory-index/kept"), "x");
-		writeFileSync(join(dir, "etc/neo.env"), "NEO_FEATURES=home\n");
-		const r = run();
-		expect(r.status, r.err).toBe(0);
-		expect(r.calls).toContain("systemctl disable --now neo-memory.socket");
-		expect(r.calls).toContain("systemctl stop neo-memory.service");
-		expect(r.calls).not.toContain("systemctl start");
-		expect(r.calls).not.toContain("systemctl enable");
-		expect(installed(dir)).toEqual([...UNITS].sort());
-		expect(existsSync(join(dir, "state/memory-index/kept"))).toBe(true);
-	});
-
-	test("behind the state lock with the feature off there are no units, so that nothing starts them at the unlock", () => {
-		const { dir, run } = host();
-		run({ locked: true });
-		expect(installed(dir)).toEqual([...UNITS].sort());
-		writeFileSync(join(dir, "etc/neo.env"), "NEO_FEATURES=home\n");
-		const r = run({ locked: true });
-		expect(r.status, r.err).toBe(0);
-		expect(r.calls).toContain("systemctl disable --now neo-memory.socket");
-		expect(installed(dir)).toEqual([]);
-		expect(existsSync(join(dir, "state/memory-index"))).toBe(true);
-		const again = run({ locked: true });
-		expect(again.status, again.err).toBe(0);
-		expect(again.calls).toBe("");
-	});
+	test.each(["home", "home,memory"])(
+		"enables the socket with NEO_FEATURES=%s: switching Memory on needs nothing on the host",
+		(features) => {
+			const { dir, run } = host(features);
+			const r = run();
+			expect(r.status, r.err).toBe(0);
+			expect(installed(dir)).toEqual([...UNITS].sort());
+			expect(r.calls).toContain("systemctl enable --quiet neo-memory.socket");
+			expect(r.calls).toContain("systemctl start neo-memory.socket");
+			expect(r.calls).not.toContain("disable");
+		},
+	);
 
 	test("does not follow a link that stands where a folder belongs", () => {
 		const { dir, run } = host();
@@ -380,13 +356,39 @@ memory_index_answers_neo`;
 		expect((await answers(false)).status).toBe(1);
 	});
 
+	test("asks the index only with the feature on, so that a check starts nothing otherwise", () => {
+		const text = read("verify.sh");
+		expect(text).toMatch(
+			/if neo_feature_on memory; then\n\tmemory_warn "the neo user gets an answer from the search index"/,
+		);
+	});
+
+	test("reads a quoted NEO_FEATURES with blanks, as systemd does, and takes no other name for the feature", () => {
+		const dir = mkdtempSync(join(root, "feature-"));
+		const on = (value: string) => {
+			writeFileSync(join(dir, "neo.env"), `NEO_FEATURES=${value}\n`);
+			return (
+				spawnSync(
+					"bash",
+					[
+						"-c",
+						`. "$INSTALL/lib.sh"; NEO_ENV_FILE='${dir}/neo.env'; neo_feature_on memory`,
+					],
+					{ env: { ...process.env, INSTALL } },
+				).status === 0
+			);
+		};
+		expect(on('"home, memory"')).toBe(true);
+		expect(on("home,machines.memory-snapshots")).toBe(false);
+	});
+
 	test("only warns about a search that does not work", () => {
 		const text = read("verify.sh");
 		const block = text.slice(
 			text.indexOf("# Memory's search index (stage 80)"),
 			text.indexOf("# The power button (stage 61): logind"),
 		);
-		expect(block).toContain("neo_feature_on memory");
+		expect(block).toContain("memory_warn");
 		expect(block).not.toMatch(/^\s*check /m);
 		expect(block).not.toMatch(/^\s*fail /m);
 	});
