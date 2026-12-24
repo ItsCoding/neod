@@ -307,6 +307,13 @@ export type BackupsSummary = z.infer<typeof BackupsSummary>;
 export const NeoItemConfig = z.strictObject({});
 export type NeoItemConfig = z.infer<typeof NeoItemConfig>;
 
+/**
+ * Said where the services of a stack are not known: its saved compose file (which may not be the deployed one) cannot be read.
+ * That is not a stack without any.
+ */
+export const UNREAD_COMPOSE =
+	"The saved compose file of the stack cannot be read";
+
 /** A bind mount of a stack that lies outside its project folder, with the owner's switch. */
 export const StackBindMount = z.strictObject({
 	/** Any path the compose file binds (what may be backed up is `problem`, not the shape: the list must show every bind mount). */

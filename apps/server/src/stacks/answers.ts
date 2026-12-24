@@ -2,7 +2,7 @@ import { readFileSync, readlinkSync } from "node:fs";
 import { readdir, readlink, statfs } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { BUILD_ANSWER_MS, counted } from "@neo/host";
-import { NeoError } from "@neo/shared";
+import { NeoError, UNREAD_COMPOSE } from "@neo/shared";
 import { isInside } from "./layout.js";
 
 // Whether a folder answers at all, asked before anything looks at it in a way that would hold up neod: a share whose server
@@ -218,8 +218,7 @@ export async function firstSilent(
 export const noAnswer = (path: string, seconds: 5 | 30): string =>
 	`${path} did not answer within ${seconds} seconds (is the server of that share reachable?). Try again.`;
 
-/** Said where the services of a stack are not known: its compose file cannot be read. That is not a stack without any. */
-export const UNREAD_COMPOSE = "The compose file of the stack cannot be read";
+export { UNREAD_COMPOSE };
 
 /**
  * Throws where one of `paths` does not answer, before anything looks at it in a way that would hold up neod or take it for

@@ -481,7 +481,7 @@ describe("a compose file that cannot be read", () => {
 				target: "/data",
 				readOnly: false,
 			}),
-		).rejects.toThrow(/compose file of the stack cannot be read/);
+		).rejects.toThrow(/saved compose file of the stack cannot be read/);
 	});
 });
 

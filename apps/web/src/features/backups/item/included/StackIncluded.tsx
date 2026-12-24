@@ -1,6 +1,7 @@
 import {
 	type BackupItemView,
 	type StackItemConfig,
+	UNREAD_COMPOSE,
 	unnamedVolumeLabel,
 } from "@neo/shared";
 import { Card } from "@/components/ui/card";
@@ -11,7 +12,7 @@ import { LoadError } from "../../shell/parts";
 import { DumpsSection } from "./DumpsSection";
 
 const lower = (problem: string): string =>
-	problem.replace(/^The folder /, "the folder ");
+	problem.replace(/^The (folder|saved) /, "the $1 ");
 
 /** What the line of a bind mount says: what it is, or why it is not backed up (and what happens when it is switched on). */
 export function bindNote(mount: {
@@ -20,7 +21,7 @@ export function bindNote(mount: {
 	file?: boolean | undefined;
 }): string {
 	if (mount.problem && mount.enabled)
-		return `Switched on, but not backed up: ${lower(mount.problem)}. The rest of the stack is still backed up, and each run says this part is missing. Switch it off, or bring the folder back.`;
+		return `Switched on, but not backed up: ${lower(mount.problem)}. The rest of the stack is still backed up, and each run says this part is missing. Switch it off, or ${mount.problem === UNREAD_COMPOSE ? "repair the compose file" : "bring the folder back"}.`;
 	if (mount.problem) return `Not backed up: ${lower(mount.problem)}`;
 	return mount.file ? "Host file" : "Host folder";
 }

@@ -369,7 +369,7 @@ describe("a compose file that cannot be read is not a stack without bind mounts"
 		const job = rig.h.jobs.get(jobId);
 		expect(job?.state).toBe("failed");
 		expect(job?.message).toBe(
-			`The bind mount ${media} was not backed up: The compose file of the stack cannot be read`,
+			`The bind mount ${media} was not backed up: The saved compose file of the stack cannot be read`,
 		);
 		expect(rig.restic.repo?.snapshots[0]?.tags).toContain("volume:app_pg");
 		expect(await rig.service.bindsOf("app")).toMatchObject([
