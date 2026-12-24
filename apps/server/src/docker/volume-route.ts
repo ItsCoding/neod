@@ -120,7 +120,12 @@ export function registerVolumeFileRoute(
 		while (!slot && !over.aborted) {
 			const own = leaving.get(session);
 			if (!own?.size) break;
-			await Promise.race([...own, given]);
+			// Whatever has resolved is forgotten before the next turn: each turn waits for something new or ends the loop. A
+			// loop of microtasks alone would stop neod, as no timer and no `close` runs under it.
+			await Promise.race([
+				...[...own].map((one) => one.then(() => void own.delete(one))),
+				given,
+			]);
 			if (!left.aborted) slot = views.take(session);
 		}
 		return slot;
@@ -176,6 +181,8 @@ export function registerVolumeFileRoute(
 		});
 		const release = () => {
 			slot?.release();
+			// given back: the `close` that may still come must not list it as a place that is about to be free
+			slot = null;
 			free();
 			leaving.get(session.id)?.delete(freed);
 		};

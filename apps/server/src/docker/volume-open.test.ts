@@ -24,7 +24,15 @@ import {
 } from "@neo/shared";
 import { fastifyTRPCPlugin } from "@trpc/server/adapters/fastify";
 import Fastify, { type FastifyInstance } from "fastify";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	onTestFinished,
+	test,
+	vi,
+} from "vitest";
 import { type Policy, PRESET, writePolicy } from "../access/policy.js";
 import { tokenContext } from "../api-tokens/session.js";
 import type { Auth } from "../auth/sessions.js";
@@ -34,6 +42,7 @@ import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { audit } from "../db/schema.js";
 import { createLocalExecutor } from "../files/executor.js";
+import { PreviewSlots } from "../files/preview.js";
 import { FilesService } from "../files/service.js";
 import { Tickets } from "../files/tickets.js";
 import type { PanelPolicy } from "../panel-policy.js";
@@ -1019,6 +1028,59 @@ describe("how many readers run, and for how long", () => {
 		for (const one of after) expect((await one.res).statusCode).toBe(206);
 		for (const one of after) one.leave();
 	});
+
+	// A place that was given back must not be waited for: that wait would go round in microtasks alone and stop neod.
+	// `take` is guarded, so that such a loop fails this test and does not hang the run.
+	test.each([
+		["409", "NEOVOL1 FILE 5 1 1 1\nabc", ""],
+		["404", "NEOVOL1 ERR NOT_FOUND\n", ""],
+		["500", "", "docker: something went wrong"],
+	])(
+		"after a piece that failed with %s, a request with no free place is refused at once",
+		async (status, said, stderr) => {
+			const real = PreviewSlots.prototype.take;
+			let takes = 0;
+			const spy = vi
+				.spyOn(PreviewSlots.prototype, "take")
+				.mockImplementation(function (this: PreviewSlots, session) {
+					takes += 1;
+					if (takes > 50) throw new Error("the wait for a place goes round");
+					return real.call(this, session);
+				});
+			onTestFinished(() => spy.mockRestore());
+			const ticket = await show("/film.mp4");
+			readVolume = () => {
+				const stdout = new PassThrough();
+				const errors = new PassThrough();
+				errors.write(stderr);
+				stdout.end(said);
+				return {
+					stdout,
+					stderr: errors,
+					kill() {},
+					onExit(cb) {
+						stdout.once("end", () => cb(1));
+					},
+				};
+			};
+			const failed = await open(ticket);
+			expect((await failed.res).statusCode).toBe(Number(status));
+			await moment();
+			const { held, start } = holding("");
+			readVolume = start;
+			const starting = [];
+			for (let i = 0; i < VOLUME_FILES.VIEWS_PER_SESSION; i += 1)
+				starting.push(await open(ticket));
+			await vi.waitFor(() =>
+				expect(held.started).toBe(VOLUME_FILES.VIEWS_PER_SESSION),
+			);
+			takes = 0;
+			const more = await open(ticket);
+			expect((await more.res).statusCode).toBe(503);
+			expect(takes).toBe(1);
+			for (const one of starting) one.leave();
+		},
+	);
 
 	test("a player that reads nothing for a while loses its container", async () => {
 		idleMs = 50;
