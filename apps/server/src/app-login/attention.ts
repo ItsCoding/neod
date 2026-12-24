@@ -44,7 +44,7 @@ function publicItems(db: Db, unreadable: readonly string[]): AttentionItem[] {
 					level: "warn",
 					title: `${row.hostname}: neod cannot check Cloudflare's sign-in`,
 					detail:
-						"neod could not read the Access application of this address from Cloudflare, so it refuses every visitor there. Check the Cloudflare token in Settings > Cloudflare; neod tries again by itself.",
+						"neod does not have what it needs from Cloudflare to check a visitor of this address, so it refuses every one. Look at the token and the team in Settings > Cloudflare and at who may open the name in its Publishing tab. A read that failed is tried again by itself.",
 					href: "/settings/cloudflare",
 				});
 			return items;
