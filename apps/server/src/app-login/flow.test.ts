@@ -629,6 +629,39 @@ describe("who passes, and what the app is told", () => {
 		expect((await away.request(appUrl())).app).toBeUndefined();
 	});
 
+	test("being at home lets no page of another site ask for the app", async () => {
+		const w = await world();
+		w.setPolicy("immich", { tellApp: false, skipLan: true });
+		const home = w.browser({ signedIn: false });
+		const passes = async (
+			headers: Record<string, string>,
+			method = "GET",
+		): Promise<boolean> =>
+			(await home.request(appUrl("/x"), { method, headers })).app !== undefined;
+		const own = `https://${APP}`;
+		const asset = { "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" };
+		for (const site of ["cross-site", "same-site"]) {
+			expect(await passes({ ...asset, "sec-fetch-site": site }), site).toBe(
+				false,
+			);
+			// going there is no request of that page's own
+			expect(await passes({ "sec-fetch-site": site }), site).toBe(true);
+		}
+		expect(
+			await passes({ "sec-fetch-site": "same-origin", origin: own }, "POST"),
+		).toBe(true);
+		for (const origin of ["https://other.example.net", "null"])
+			expect(await passes({ origin }, "POST"), origin).toBe(false);
+		// a program that says nothing of the kind goes on working
+		const silent = {
+			"sec-fetch-mode": "",
+			"sec-fetch-dest": "",
+			"sec-fetch-site": "",
+		};
+		expect(await passes(silent)).toBe(true);
+		expect(await passes(silent, "POST")).toBe(true);
+	});
+
 	test("an open path passes without a sign-in and without a name; with a sign-in the name is told", async () => {
 		const w = await world();
 		w.setPolicy("immich", { openPaths: ["/api/*", "/ping"] });

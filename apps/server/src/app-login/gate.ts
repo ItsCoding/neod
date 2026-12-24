@@ -69,6 +69,22 @@ export interface LoginGate {
 	logout(request: GateRequest): GateAnswer | null;
 }
 
+/**
+ * Whether a page of another site is behind the request: it asks by itself (not by going there), or changes something with
+ * a foreign `Origin`. Being at home lets nobody in that way. A client that sends neither header is not such a page.
+ */
+function fromAnotherSite({ method, headers, upgrade, host }: CheckRequest) {
+	const site = header(headers, "sec-fetch-site");
+	if (
+		(site === "cross-site" || site === "same-site") &&
+		header(headers, "sec-fetch-mode") !== "navigate"
+	)
+		return true;
+	const reads = ["GET", "HEAD", "OPTIONS"].includes(method) && !upgrade;
+	const origin = header(headers, "origin");
+	return !reads && origin !== undefined && origin !== `https://${host}`;
+}
+
 const MAX_ROUNDS = 2;
 const BINDING_MAX_AGE_S = 10 * 60;
 const ROUND_MAX_AGE_S = 60;
@@ -171,7 +187,12 @@ export function createGate(state: AppLoginState): LoginGate {
 
 			// What needs no sign-in passes, and nobody is named.
 			const { policy } = client;
-			if (policy.skipLan && !policy.tellApp && network === "lan")
+			if (
+				policy.skipLan &&
+				!policy.tellApp &&
+				network === "lan" &&
+				!fromAnotherSite(request)
+			)
 				return allow();
 			if (isOpenPath(policy.openPaths, request.uri)) return allow();
 
