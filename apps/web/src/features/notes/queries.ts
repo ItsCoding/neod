@@ -17,6 +17,7 @@ import { createContext, useContext } from "react";
 import { useOptimisticMutation } from "@/lib/mutations";
 import { trpcClient } from "@/lib/trpc";
 import { useInFrontInterval } from "@/lib/visible-interval";
+import { type NoteVersionsApi, trpcVersionsApi } from "./versions/api";
 
 /** What `notes.status` answers: where the files and the JSON backup go, how full that is, and how the copy is doing. */
 export type StatusView = NotesStatus;
@@ -37,6 +38,8 @@ export type NotesApi = {
 	shares(): Promise<NotesShares>;
 	/** Chooses the share (null: this machine's data directory). Needs a signed-in session. */
 	chooseShare(input: { share: string | null }): Promise<StatusView>;
+	/** The kept versions of pages. */
+	versions: NoteVersionsApi;
 };
 
 export const trpcNotesApi: NotesApi = {
@@ -52,6 +55,7 @@ export const trpcNotesApi: NotesApi = {
 	status: () => trpcClient.notes.status.query(),
 	shares: () => trpcClient.notes.shares.query(),
 	chooseShare: (input) => trpcClient.notes.chooseShare.mutate(input),
+	versions: trpcVersionsApi,
 };
 
 export const NotesApiContext = createContext<NotesApi>(trpcNotesApi);

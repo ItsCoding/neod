@@ -1,6 +1,13 @@
 // An in-memory stand-in for the `notes.*` procedures, with the server's rules that the app relies on (a folder cannot go into
 // itself, trashed notes cannot be changed, positions are renumbered). For tests of the app.
-import type { NoteNode, NotesShares } from "@neo/shared";
+import {
+	NOTES_VERSIONS_DEFAULTS,
+	type NoteNode,
+	type NotesShares,
+	type NotesVersionsSettings,
+	type NoteVersionContent,
+	type NoteVersionInfo,
+} from "@neo/shared";
 import type { NotesApi, StatusView } from "./queries";
 
 export type FakeCall = { name: string; input: unknown };
@@ -21,6 +28,9 @@ export class FakeNotesApi implements NotesApi {
 			{ name: "nas2", mounted: false },
 		],
 	};
+	/** Kept versions of all pages, newest first. */
+	versionRows: NoteVersionContent[] = [];
+	versionSettings: NotesVersionsSettings = { ...NOTES_VERSIONS_DEFAULTS };
 	/** While set, rename, move, trash and restore wait for it (a slow server: the screen must not wait with it). */
 	holding: Promise<void> | null = null;
 	/** Set to make the next call of that name fail. */
@@ -191,6 +201,80 @@ export class FakeNotesApi implements NotesApi {
 			)
 			.map((n) => ({ ...n }));
 	}
+
+	private version(id: string) {
+		const found = this.versionRows.find((v) => v.id === id);
+		if (!found) throw new Error("No such version");
+		return found;
+	}
+
+	private info({ content: _, ...info }: NoteVersionContent): NoteVersionInfo {
+		return { ...info };
+	}
+
+	versions: NotesApi["versions"] = {
+		list: async (input) => {
+			this.record("versions.list", input);
+			return this.versionRows
+				.filter((v) => v.noteId === input.noteId)
+				.sort((a, b) => b.at - a.at)
+				.map((v) => this.info(v));
+		},
+		get: async (input) => {
+			this.record("versions.get", input);
+			return structuredClone(this.version(input.id));
+		},
+		keep: async (input) => {
+			this.record("versions.keep", input);
+			const version = this.version(input.id);
+			version.name = input.name;
+			return this.info(version);
+		},
+		unname: async (input) => {
+			this.record("versions.unname", input);
+			const version = this.version(input.id);
+			version.name = null;
+			return this.info(version);
+		},
+		restore: async (input) => {
+			this.record("versions.restore", input);
+			const { noteId } = this.version(input.id);
+			const keptId = `kept${String(++this.seq).padStart(8, "0")}`;
+			this.versionRows.push({
+				id: keptId,
+				noteId,
+				at: ++this.clock,
+				device: null,
+				reason: "restore",
+				name: null,
+				size: 0,
+				content: [],
+			});
+			return { keptId };
+		},
+		count: async (input) => {
+			this.record("versions.count", input);
+			const ids = new Set(this.below(input.noteId));
+			return {
+				count: this.versionRows.filter((v) => ids.has(v.noteId)).length,
+			};
+		},
+		settings: async () => {
+			this.record("versions.settings");
+			return {
+				settings: { ...this.versionSettings },
+				bytes: 38_000_000,
+				versions: 1214,
+				pages: 86,
+				named: 2,
+			};
+		},
+		setSettings: async (input) => {
+			this.record("versions.setSettings", input);
+			this.versionSettings = { ...input };
+			return { ok: true };
+		},
+	};
 
 	async status() {
 		this.record("status");
