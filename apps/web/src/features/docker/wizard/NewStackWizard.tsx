@@ -1,4 +1,4 @@
-import type { BoxId } from "@neo/shared";
+import type { BoxId, BoxView } from "@neo/shared";
 import {
 	Fragment,
 	useCallback,
@@ -22,6 +22,7 @@ import { serviceTargets, targetValue } from "@/features/docker/targets";
 import { usePublicHostnames } from "@/features/docker/tunnel";
 import { messageOf, useStacks } from "@/features/docker/useStacks";
 import { DeployProgress } from "@/features/docker/wizard/DeployProgress";
+import { boxDirect } from "@/features/docker/wizard/direct";
 import { onPrefill, takePrefill } from "@/features/docker/wizard/prefill";
 import { StepDetails } from "@/features/docker/wizard/StepDetails";
 import { StepEnvironment } from "@/features/docker/wizard/StepEnvironment";
@@ -43,12 +44,17 @@ import {
 	type StepContext,
 	validateStep,
 } from "@/features/docker/wizard/validate";
+import { awayVerdict } from "@/features/docker/wizard/where";
 import { firstServiceName } from "@/features/docker/yaml-tools";
 import { useReplace } from "@/features/machines/chrome";
 import { MachineBoxChip } from "@/features/machines/MachineBox";
-import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
+import {
+	type MachineBoxes,
+	useMachineBoxes,
+} from "@/features/machines/useMachineBoxes";
 import { useAppHost } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
+import { whyNot } from "@/features/settings/boxes/labels";
 import { neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
 import { useWindowCloseGuard } from "@/lib/window";
@@ -86,21 +92,22 @@ export function NewStackWizard() {
 	const retryAfterConfirm = useRetryAfterConfirm();
 	const { stacks } = useStacks();
 	const hostnames = usePublicHostnames(features.tunnel);
-	const boxes = useMachineBoxes();
-	const [state, setS] = useState<WizardState>(initialState);
-	// a box that was removed meanwhile is not where anything goes
-	const s =
-		state.box !== "local" && !boxes.byId.has(state.box)
-			? { ...state, box: "local" }
-			: state;
-	const steps = stepsFor(boxes.multi);
+	const readBoxes = useMachineBoxes();
+	const [s, setS] = useState<WizardState>(initialState);
+	// The pick stays what it is when its computer is removed, or the computers cannot be read any more: nothing is ever
+	// made on another computer than the one picked. The wizard holds it back and says so.
+	const boxes = useKeptBoxes(readBoxes);
+	const steps = stepsFor(boxes.view.multi);
 	const stepId = steps[s.step]?.[0];
 	/** The step as `validateStep` numbers them: without "Where", which holds itself back. */
 	const base = STEPS.findIndex(([id]) => id === stepId);
 	const [blocked, setBlocked] = useState<string | null>(null);
-	const far = s.box === "local" ? undefined : boxes.byId.get(s.box);
+	const elsewhere = s.box !== "local";
+	const farBox = elsewhere ? boxes.known.get(s.box) : undefined;
+	const farName = elsewhere ? (farBox?.name ?? "another computer") : undefined;
+	const { gone, held } = holdOf(s.box, boxes, farName);
 	// what Publishing holds is left out for another box: it has no web addresses yet
-	const sent: WizardState = far
+	const sent: WizardState = elsewhere
 		? { ...s, publish: false, internal: { ...s.internal, on: false } }
 		: s;
 	const [message, setMessage] = useState<string | null>(null);
@@ -125,7 +132,13 @@ export function NewStackWizard() {
 				const other =
 					(p.text !== undefined && p.text !== prev.text) ||
 					(p.src !== undefined && p.src !== prev.src);
-				return { ...prev, ...p, ...(other ? { acknowledged: [] } : {}) };
+				return {
+					...prev,
+					...p,
+					...(other
+						? { acknowledged: [], direct: { ...prev.direct, on: null } }
+						: {}),
+				};
 			}),
 		[],
 	);
@@ -174,21 +187,58 @@ export function NewStackWizard() {
 		apply();
 		return onPrefill(apply);
 	}, []);
-	const { check, checking, error: checkError } = useComposeCheck(s);
+	// Source checks the file for this server: it is the one step before Where, and no box may keep the owner from getting
+	// there. From Where on the file is checked as the picked box takes it.
+	const checkFor = elsewhere && stepId !== "source" ? s.box : undefined;
+	const {
+		check,
+		checking,
+		error: checkError,
+	} = useComposeCheck(s, {
+		box: checkFor,
+		hold: checkFor !== undefined && held !== undefined,
+	});
 	// A step's refusal appears under the form, where the sticky action bar can cover it: bring it into view (P-95).
 	const errorRef = useRef<HTMLDivElement>(null);
+	// what is said of the computer: at Where when it is not there to be picked any more, and at Review
+	const holding =
+		held && (stepId === "review" || (gone && stepId === "where"))
+			? held
+			: undefined;
 	useEffect(() => {
-		if (message) errorRef.current?.scrollIntoView?.({ block: "center" });
-	}, [message]);
+		if (message || holding)
+			errorRef.current?.scrollIntoView?.({ block: "center" });
+	}, [message, holding]);
+	// what was refused belongs to the computer as it was: not to stay once that has changed
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `held` is what changed
+	useEffect(() => setMessage(null), [held]);
 
-	const ctx: StepContext = useMemo(
-		() => ({
-			check,
-			existing: stacks.map((x) => x.name),
-			taken: (hostnames.data ?? []).map((h) => h.hostname),
-		}),
-		[check, stacks, hostnames.data],
-	);
+	const direct = farName
+		? boxDirect(
+				s,
+				check,
+				stacks.filter((x) => x.box === s.box),
+			)
+		: undefined;
+	const ctx: StepContext = {
+		check,
+		existing: stacks.map((x) => x.name),
+		taken: (hostnames.data ?? []).map((h) => h.hostname),
+		...(direct && farName
+			? {
+					direct: {
+						...direct,
+						box: farName,
+						address: farBox?.address ?? "",
+					},
+				}
+			: {}),
+	};
+	// without the box's answer the port it would be made with is not known
+	const unchecked =
+		elsewhere && !check && !checkError
+			? "The compose file is still being checked."
+			: undefined;
 	const allTags = useMemo(() => {
 		const counts = new Map<string, number>();
 		for (const x of stacks)
@@ -205,7 +255,9 @@ export function NewStackWizard() {
 	};
 	const next = () => {
 		const result =
-			stepId === "where" ? (blocked ?? true) : validateStep(base, sent, ctx);
+			stepId === "where"
+				? (gone ?? blocked ?? true)
+				: validateStep(base, sent, ctx);
 		if (result !== true) {
 			setMessage(result);
 			return;
@@ -223,6 +275,7 @@ export function NewStackWizard() {
 	};
 
 	const deploy = async () => {
+		if (held || unchecked) return;
 		const result = validateStep(4, sent, ctx);
 		if (result !== true) {
 			setMessage(result);
@@ -242,6 +295,7 @@ export function NewStackWizard() {
 			},
 			crypto.randomUUID(),
 			check,
+			ctx.direct?.value,
 		);
 		if (!input) {
 			setMessage("The source is not complete.");
@@ -269,8 +323,10 @@ export function NewStackWizard() {
 				setJob({ jobId: created.jobId, name: created.name, box: s.box });
 			else replace(stackHref(created.name));
 		} catch (cause) {
-			if (neoCode(cause) === "CONFLICT") {
-				setConflict(messageOf(cause, `${s.name} already exists.`));
+			// only a conflict about the name is shown at the name; "box-2 is offline." is one too
+			const why = messageOf(cause, "");
+			if (neoCode(cause) === "CONFLICT" && /name|already exists/i.test(why)) {
+				setConflict(why);
 				setS((prev) => ({
 					...prev,
 					step: steps.findIndex(([id]) => id === "details"),
@@ -307,7 +363,7 @@ export function NewStackWizard() {
 					jobId={job.jobId}
 					name={job.name}
 					onSucceeded={() => replace(stackHref(job.name))}
-					box={job.box === "local" ? undefined : boxes.byId.get(job.box)}
+					box={job.box === "local" ? undefined : boxes.known.get(job.box)}
 					onApproved={(jobId) => setJob({ ...job, jobId })}
 					onOpenStack={() => replace(stackHref(job.name))}
 					onOpenDeployment={() => replace(deploymentsHref(job.name, job.jobId))}
@@ -354,7 +410,7 @@ export function NewStackWizard() {
 							<StepWhere
 								s={s}
 								check={check}
-								boxes={boxes}
+								boxes={boxes.view}
 								picked={s.box}
 								onPick={(box) => {
 									setMessage(null);
@@ -387,7 +443,13 @@ export function NewStackWizard() {
 							<StepEnvironment s={s} patch={patch} missing={missing} />
 						) : base === 3 ? (
 							<StepPublishing
-								box={far?.name}
+								box={
+									farName
+										? { name: farName, address: farBox?.address ?? "" }
+										: undefined
+								}
+								direct={direct}
+								checkError={checkError}
 								s={s}
 								patch={patch}
 								check={check}
@@ -401,23 +463,25 @@ export function NewStackWizard() {
 								ctx={ctx}
 								checking={checking}
 								runsOn={
-									boxes.multi ? (
+									boxes.view.multi ? (
 										<MachineBoxChip
 											machine={{ box: s.box as BoxId }}
-											boxes={boxes}
+											boxes={{ ...boxes.view, byId: boxes.known }}
 										/>
 									) : undefined
 								}
-								box={far?.name}
+								box={farName}
 								goto={(to) =>
 									goto(steps.findIndex(([id]) => id === STEPS[to]?.[0]))
 								}
 							/>
 						)}
 					</div>
-					{message ? (
+					{holding || message ? (
 						<div className="dkr-wizerr" ref={errorRef}>
-							<Banner kind="error">{message}</Banner>
+							<Banner kind={holding ? "warn" : "error"}>
+								{holding ?? message}
+							</Banner>
 						</div>
 					) : null}
 					<div className="actionbar">
@@ -451,6 +515,7 @@ export function NewStackWizard() {
 								variant="primary"
 								icon="rocket"
 								loading={creating}
+								disabledReason={held ?? unchecked}
 								onClick={() => void deploy()}
 							>
 								{s.deploy ? "Deploy stack" : "Create stack"}
@@ -458,12 +523,16 @@ export function NewStackWizard() {
 						) : (
 							<Button
 								variant={
-									base === 3 && !sent.publish && !far ? "secondary" : "primary"
+									base === 3 && !sent.publish && !elsewhere
+										? "secondary"
+										: "primary"
 								}
 								iconRight="arrow-right"
 								onClick={next}
 							>
-								{base === 3 && !sent.publish && !far ? "Skip" : "Continue"}
+								{base === 3 && !sent.publish && !elsewhere
+									? "Skip"
+									: "Continue"}
 							</Button>
 						)}
 					</div>
@@ -471,4 +540,64 @@ export function NewStackWizard() {
 			)}
 		</div>
 	);
+}
+
+/**
+ * The computers as the wizard goes by them. Once there were two, that stays so: when the others are removed, or the list
+ * may not be read from here any more (another network), the steps do not shift under the owner, and this server, when
+ * it is still known, is what is left to pick. `known` also holds those that are gone, for their names.
+ */
+function useKeptBoxes(boxes: MachineBoxes) {
+	const last = useRef<BoxView[] | null>(null);
+	const seen = useRef(new Map<string, BoxView>());
+	if (boxes.multi) {
+		last.current = boxes.boxes;
+		for (const box of boxes.boxes) seen.current.set(box.id, box);
+	}
+	const kept = last.current;
+	const known: ReadonlyMap<string, BoxView> = seen.current;
+	if (boxes.multi || !kept) return { view: boxes, known, unreadable: false };
+	const local = boxes.local ?? kept.find((b) => b.id === "local");
+	// read again for the first time since: as it was
+	const list = boxes.pending ? kept : local ? [local] : [];
+	const view: MachineBoxes = {
+		multi: true,
+		boxes: list,
+		byId: new Map(list.map((b) => [b.id, b])),
+		...(local ? { local } : {}),
+	};
+	return {
+		view,
+		known,
+		unreadable: !boxes.pending && !boxes.local,
+	};
+}
+
+/**
+ * Why the stack cannot be made on the computer that was picked, though it was. `gone`: it is not there to be picked at
+ * all; `held`: that, or it takes no work now. Nothing for this server.
+ */
+function holdOf(
+	picked: string,
+	boxes: ReturnType<typeof useKeptBoxes>,
+	name: string | undefined,
+): { gone?: string | undefined; held?: string | undefined } {
+	if (picked === "local") return {};
+	const box = boxes.view.byId.get(picked);
+	if (!box) {
+		const gone = boxes.unreadable
+			? "The computers cannot be read from this network. Pick where it should run again."
+			: `${name} is not one of your computers any more. Pick where it should run again.`;
+		return { gone, held: gone };
+	}
+	const localName = boxes.view.byId.get("local")?.name ?? "this server";
+	const why =
+		box.link === "online"
+			? awayVerdict(box, localName)?.title
+			: whyNot(box, localName);
+	return why
+		? {
+				held: `${why} Nothing you entered is lost: make the stack when ${box.name} is ready, or pick another computer under Where.`,
+			}
+		: {};
 }

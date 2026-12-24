@@ -84,10 +84,21 @@ export function StepWhere({
 		const here = errorsAt("local");
 		return errorsAt(id).find((message) => !here.includes(message));
 	};
+	/** Whether a box has answered; its answer is read against this server's, so both are needed. */
+	const answerOf = (id: string): "checking" | "failed" | undefined => {
+		// a file of a folder or a repository is refused without asking
+		if (id === "local" || s.src !== "inline") return undefined;
+		const asked = [checks[ids.indexOf(id)], checks[ids.indexOf("local")]];
+		if (asked.some((q) => q?.isError)) return "failed";
+		return asked.some((q) => q?.isPending) ? "checking" : undefined;
+	};
 
+	// this server's answer, not `check`: that one is of the picked box and is asked again with every pick
+	const services =
+		checks[ids.indexOf("local")]?.data?.services ?? check?.services ?? [];
 	const need = stackNeed(
 		text,
-		(check?.services ?? []).flatMap((svc) => (svc.image ? [svc.image] : [])),
+		services.flatMap((svc) => (svc.image ? [svc.image] : [])),
 		images,
 	);
 	const cards = boxes.boxes.map((box) => {
@@ -101,6 +112,7 @@ export function StepWhere({
 				box,
 				localName,
 				refusal: refusalOf(box.id, box.name),
+				checking: answerOf(box.id),
 				figures,
 				need,
 			}),

@@ -63,6 +63,11 @@ export type WizardState = {
 	envFor: string;
 	/** Reachable by name on the private network (the gateway), with the service and port it targets. */
 	internal: { on: boolean; target: string };
+	/**
+	 * A stack on another box: its direct port. `on` and `port` are null until the owner touches them, and `target` "" until
+	 * one is chosen; what is proposed then is in `direct.ts`.
+	 */
+	direct: { on: boolean | null; target: string; port: string | null };
 	publish: boolean;
 	pub: {
 		label: string;
@@ -109,6 +114,7 @@ export const initialState = (): WizardState => ({
 	env: [],
 	envFor: "",
 	internal: { on: true, target: "" },
+	direct: { on: null, target: "", port: null },
 	publish: false,
 	pub: { label: "", zone: "", target: "", access: "access", emails: [] },
 	acknowledged: [],
@@ -211,6 +217,8 @@ export function buildCreateInput(
 	opId: string,
 	/** The compose check the Review step showed. */
 	check: ComposeCheck | null = null,
+	/** The direct port as Review showed it (`boxDirect`); only a stack on another box is made with one. */
+	direct: CreateStackInput["direct"] = null,
 ): CreateStackInput | null {
 	const source = sourceOf(s);
 	if (!source) return null;
@@ -223,6 +231,7 @@ export function buildCreateInput(
 		name: s.name,
 		source,
 		...(far ? { box: s.box } : {}),
+		...(far && direct ? { direct } : {}),
 		// with a pasted file go the ticks of Review, for what was shown there and nothing else
 		...(s.src === "inline"
 			? {

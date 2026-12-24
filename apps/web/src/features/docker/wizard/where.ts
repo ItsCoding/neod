@@ -79,20 +79,11 @@ export type StackVerdict = {
 	text: string;
 };
 
-export function stackVerdict({
-	box,
-	localName,
-	refusal,
-	figures,
-	need,
-}: {
-	box: BoxView;
-	localName: string;
-	/** Why the box does not take this file at all. */
-	refusal?: string | undefined;
-	figures: WhereFigures | undefined;
-	need: StackNeed;
-}): StackVerdict {
+/** Why nothing can be made on the box now, whatever the file is; undefined while it takes work. */
+export function awayVerdict(
+	box: BoxView,
+	localName: string,
+): StackVerdict | undefined {
 	const away = (title: string, text: string): StackVerdict => ({
 		state: "away",
 		title,
@@ -113,8 +104,43 @@ export function stackVerdict({
 				: `Docker is not set up on ${box.name} yet.`,
 			`Pick ${localName}.`,
 		);
+	return undefined;
+}
+
+export function stackVerdict({
+	box,
+	localName,
+	refusal,
+	checking,
+	figures,
+	need,
+}: {
+	box: BoxView;
+	localName: string;
+	/** Why the box does not take this file at all. */
+	refusal?: string | undefined;
+	/** Whether it takes the file is not answered yet (`checking`), or could not be asked (`failed`). */
+	checking?: "checking" | "failed" | undefined;
+	figures: WhereFigures | undefined;
+	need: StackNeed;
+}): StackVerdict {
+	const away = awayVerdict(box, localName);
+	if (away) return away;
 	if (refusal)
 		return { state: "refused", title: "Not possible here.", text: refusal };
+	// nothing is said to fit before the box has said that it takes the file at all
+	if (checking === "checking")
+		return {
+			state: "unknown",
+			title: "Checking…",
+			text: `Asking whether ${box.name} takes this file.`,
+		};
+	if (checking === "failed")
+		return {
+			state: "unknown",
+			title: "Not known.",
+			text: `Whether ${box.name} takes this file could not be checked.`,
+		};
 	if (!figures)
 		return {
 			state: "unknown",

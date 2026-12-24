@@ -41,7 +41,7 @@ test("a stack is made on box-2, runs there and carries its box everywhere", asyn
 	).toBeVisible();
 	const far = docker.locator(".bx-wcard", { hasText: "box-2" });
 	await expect(far).toContainText("Apps on box-2 are not backed up yet.");
-	await expect(far).toContainText(/Fits\.|May be too small\.|Not known\./);
+	await expect(far).toContainText("Fits.");
 	await far.click();
 	await fitsTheWindow(page);
 	await go();

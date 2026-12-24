@@ -8,14 +8,22 @@ const DEBOUNCE_MS = 450;
 
 /**
  * `stacks.compose.validate` for the wizard's source, 450 ms after the last change. An inline stack sends its text; a
- * directory or git stack sends the source (the server reads the file; the text is empty).
+ * directory or git stack sends the source (the server reads the file; the text is empty). `box`: the other box it is
+ * asked for, which takes less than this server. While that box is away (`hold`) nothing is asked, and its last answer
+ * stays. An answer of one box is never given for another.
  */
-export function useComposeCheck(s: WizardState): {
+export function useComposeCheck(
+	s: WizardState,
+	{ box, hold = false }: { box?: string | undefined; hold?: boolean },
+): {
 	check: ComposeCheck | null;
 	checking: boolean;
 	error: string | null;
 } {
-	const [check, setCheck] = useState<ComposeCheck | null>(null);
+	const [answer, setAnswer] = useState<{
+		box: string | undefined;
+		check: ComposeCheck;
+	} | null>(null);
 	const [checking, setChecking] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const generation = useRef(0);
@@ -30,30 +38,32 @@ export function useComposeCheck(s: WizardState): {
 				: s.git.test.state === "ok");
 	const text = s.src === "inline" ? s.text : "";
 	const sourceJson = JSON.stringify(source);
-	// another box takes less than this server: it is asked as the box would have it
-	const box = s.box === "local" ? undefined : s.box;
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `sourceJson` stands for `source`
 	useEffect(() => {
+		const mine = ++generation.current;
 		if (!ready || !source) {
-			setCheck(null);
+			setAnswer(null);
 			setChecking(false);
 			setError(null);
 			return;
 		}
-		const mine = ++generation.current;
+		if (hold) {
+			setChecking(false);
+			return;
+		}
 		setChecking(true);
 		const timer = setTimeout(() => {
 			trpcClient.stacks.compose.validate
 				.mutate({ text, source, ...(box ? { box } : {}) })
 				.then((result) => {
 					if (generation.current !== mine) return;
-					setCheck(result);
+					setAnswer({ box, check: result });
 					setError(null);
 				})
 				.catch((cause: unknown) => {
 					if (generation.current !== mine) return;
-					setCheck(null);
+					setAnswer(null);
 					setError(messageOf(cause, "The compose file could not be checked."));
 				})
 				.finally(() => {
@@ -61,7 +71,11 @@ export function useComposeCheck(s: WizardState): {
 				});
 		}, DEBOUNCE_MS);
 		return () => clearTimeout(timer);
-	}, [ready, text, sourceJson, box]);
+	}, [ready, text, sourceJson, box, hold]);
 
-	return { check, checking, error };
+	return {
+		check: answer && answer.box === box ? answer.check : null,
+		checking,
+		error,
+	};
 }

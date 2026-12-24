@@ -243,11 +243,18 @@ boxes: a compose project or a stack folder of that name on the first one is refu
 it has not given to machines and the room for machines' disks, and the one with the most free memory is marked
 **Suggested**. What the stack needs is read from the file: the memory limits (512 MB is assumed for a service without one)
 and the sizes of the images that are already there. A box that is offline cannot be picked; one that does not take the file
-(a folder of the host in it, say) or is too small for its limits says why. An app of the second box has no web address yet:
-after the first deploy, turn on **Direct port access** on its **Publishing** tab.
+(a folder of the host in it, say) or is too small for its limits says why. If the picked box is removed, goes offline, or
+can no longer be read from your network while you are still in the wizard, the stack is not made anywhere else: Review says
+so and waits.
 
-**Its page** carries the box and **Not backed up**. It has no Files or Storage tab. **Publishing** holds the direct port,
-and **Settings** lists what is not there yet, each with the reason. While the box is away the app is shown the way it was:
+**Reaching it.** An app of the second box has no web address yet. It is reached on its **direct port**: one port opened on
+the second box's LAN address, never on every address. **Publishing** in the wizard offers it with the port the compose file
+publishes, switched on; the port can be changed, and the switch turned off. It starts switched off for a port the file
+keeps to one address (`127.0.0.1:8090:80`) or only exposes. neod's own ports (8080 and the like) are free on the second
+box, which is asked what listens there before anything starts.
+
+**Its page** carries the box and **Not backed up**. It has no Files or Storage tab. **Publishing** holds the direct port:
+a port turned on or changed there opens with the next deploy, which the tab offers (**Redeploy**). **Settings** lists what is not there yet, each with the reason. While the box is away the app is shown the way it was:
 nothing can be started, stopped or deleted, the compose file and the environment can still be edited and saved, and
 **Backups** and Home do not count it as running. The **Backups** app lists the apps of the second box under **Not covered
 yet**.

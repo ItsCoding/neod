@@ -121,7 +121,11 @@ export function StepReview({
 									<span className="dkr-url is-lan">
 										<Icon name="network" size="sm" />
 										<span>
-											{s.internal.on ? "Private network" : "Not published"}
+											{ctx.direct?.value
+												? `${ctx.direct.address}:${ctx.direct.value.hostPort}`
+												: s.internal.on
+													? "Private network"
+													: "Not published"}
 										</span>
 									</span>
 								),

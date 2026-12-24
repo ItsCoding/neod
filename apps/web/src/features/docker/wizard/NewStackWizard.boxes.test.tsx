@@ -7,8 +7,9 @@ import {
 	createRouter,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { TRPCClientError } from "@trpc/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { ToastProvider } from "@/components/ui/toast";
@@ -18,7 +19,7 @@ import {
 	SECOND,
 } from "@/features/settings/boxes/hardware/test-fixtures";
 import { mockViewport } from "@/test/media";
-import { composeCheck } from "../test-fixtures";
+import { composeCheck, composeService, stack } from "../test-fixtures";
 import { NewStackWizard } from "./NewStackWizard";
 
 /** The "Where" step of a new stack once there is a second box, and what follows from the pick. */
@@ -30,12 +31,14 @@ const mocks = vi.hoisted(() => ({
 	create: vi.fn(),
 	jobWatch: vi.fn(),
 	cancel: vi.fn(),
+	stacksList: vi.fn(),
+	features: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
 		features: {
-			list: { query: async () => ["docker", "settings", "machines"] },
+			list: { query: mocks.features },
 		},
 		boxes: {
 			list: { query: mocks.boxesList },
@@ -43,7 +46,7 @@ vi.mock("@/lib/trpc", () => ({
 		},
 		machines: { capacity: { query: mocks.capacity } },
 		stacks: {
-			list: { query: async () => [] },
+			list: { query: mocks.stacksList },
 			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
 			create: { mutate: mocks.create },
 			compose: { validate: { mutate: mocks.validate } },
@@ -108,6 +111,18 @@ type User = ReturnType<typeof userEvent.setup>;
 const next = async (user: User, label = /^Continue$/) =>
 	user.click(await screen.findByRole("button", { name: label }));
 
+/** Deploy stack, once the button takes it: the box has answered for the file by then. */
+async function deploy(user: User) {
+	// found again each time: the button is drawn anew once its reason goes
+	const button = () => screen.getByRole("button", { name: /^Deploy stack$/ });
+	await screen.findByRole("button", { name: /^Deploy stack$/ });
+	await waitFor(
+		() => expect(button().getAttribute("aria-disabled")).not.toBe("true"),
+		{ timeout: 3000 },
+	);
+	await user.click(button());
+}
+
 /** To the Where step: the boxes are read by then. */
 async function toWhere(user: User) {
 	renderWizard();
@@ -132,6 +147,10 @@ beforeEach(() => {
 	mocks.create.mockReset().mockResolvedValue({ name: "web", jobId: "job-1" });
 	mocks.jobWatch.mockReset().mockReturnValue({ unsubscribe: () => {} });
 	mocks.cancel.mockReset();
+	mocks.stacksList.mockReset().mockResolvedValue([]);
+	mocks.features
+		.mockReset()
+		.mockResolvedValue(["docker", "settings", "machines"]);
 	mockViewport(true);
 });
 
@@ -167,7 +186,7 @@ describe("NewStackWizard with a second box", () => {
 		await next(user);
 		expect(page()).toContain("Runs on");
 		expect(page()).toContain("Not published");
-		await next(user, /^Deploy stack$/);
+		await deploy(user);
 		await waitFor(() => expect(mocks.create).toHaveBeenCalled());
 		expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({
 			box: SECOND.id,
@@ -191,7 +210,7 @@ describe("NewStackWizard with a second box", () => {
 		await next(user);
 		await next(user);
 		await next(user);
-		await next(user, /^Deploy stack$/);
+		await deploy(user);
 		await screen.findByTestId("deploy-progress");
 		expect(page()).not.toContain("was lost");
 		mocks.boxesList.mockResolvedValue([
@@ -216,7 +235,7 @@ describe("NewStackWizard with a second box", () => {
 		await next(user);
 		await next(user);
 		await next(user, /^Skip$/);
-		await next(user, /^Deploy stack$/);
+		await deploy(user);
 		await waitFor(() => expect(mocks.create).toHaveBeenCalled());
 		expect(mocks.create.mock.calls[0]?.[0]).not.toHaveProperty("box");
 	});
@@ -275,5 +294,296 @@ describe("NewStackWizard with one box", () => {
 		expect(screen.queryByText("Where should it run?")).toBeNull();
 		expect(screen.queryByText("Where")).toBeNull();
 		expect(mocks.capacity).not.toHaveBeenCalled();
+	});
+});
+
+/** To a step of a stack meant for box-2, with a name typed. */
+async function forBox(user: User, to: "details" | "publishing" | "review") {
+	const queryClient = renderWizard();
+	await screen.findByText("Step 1 of 6");
+	await next(user);
+	await user.click(await screen.findByRole("radio", { name: /box-2/ }));
+	await next(user);
+	await user.type(await screen.findByLabelText(/Stack name/), "web");
+	if (to === "details") return queryClient;
+	await next(user);
+	await next(user);
+	await screen.findByText("Step 5 of 6");
+	if (to === "publishing") return queryClient;
+	await next(user);
+	await screen.findByText("Step 6 of 6");
+	return queryClient;
+}
+
+const deployButton = () =>
+	screen.getByRole("button", { name: /^Deploy stack$/ });
+const isOff = (button: HTMLElement) =>
+	button.getAttribute("aria-disabled") === "true";
+
+/** The boxes as they are read from now on. */
+async function boxesAre(queryClient: QueryClient, list: BoxView[]) {
+	mocks.boxesList.mockResolvedValue(list);
+	await act(() =>
+		queryClient.invalidateQueries({ queryKey: ["boxes", "list"] }),
+	);
+}
+/** This network may not use Settings any more: the boxes are not read. */
+async function boxesUnreadable(queryClient: QueryClient) {
+	mocks.features.mockResolvedValue(["docker", "machines"]);
+	await act(() => queryClient.invalidateQueries({ queryKey: ["features"] }));
+}
+
+const OFFLINE: BoxView = { ...second, link: "offline", since: 1000 };
+const REMOVED = "box-2 is not one of your computers any more.";
+const UNREADABLE = "The computers cannot be read from this network.";
+
+describe("NewStackWizard when the picked box goes away", () => {
+	it.each([
+		["removed", REMOVED],
+		["unreadable", UNREADABLE],
+	])(
+		"never makes the stack here in its stead: the box %s on Publishing",
+		async (how, sentence) => {
+			const user = userEvent.setup();
+			const queryClient = await forBox(user, "publishing");
+			if (how === "removed") await boxesAre(queryClient, [LOCAL]);
+			else await boxesUnreadable(queryClient);
+			// the steps do not shift: this is still Publishing, of six
+			expect(await screen.findByText("Step 5 of 6")).toBeTruthy();
+			expect(page()).toContain("Web addresses for apps on box-2");
+			await next(user);
+			expect(await screen.findByText("Step 6 of 6")).toBeTruthy();
+			expect(page()).toContain(sentence);
+			expect(page()).toContain("Runs on");
+			expect(page()).toContain("box-2");
+			expect(page()).not.toContain("Private network");
+			expect(isOff(deployButton())).toBe(true);
+			await user.click(deployButton());
+			expect(mocks.create).not.toHaveBeenCalled();
+		},
+	);
+
+	it("holds it back on Review, keeps what was typed, and makes it where the owner then picks", async () => {
+		const user = userEvent.setup();
+		const queryClient = await forBox(user, "review");
+		await boxesUnreadable(queryClient);
+		expect(await screen.findByText("Step 6 of 6")).toBeTruthy();
+		expect(page()).toContain(`${UNREADABLE} Pick where it should run again.`);
+		expect(isOff(deployButton())).toBe(true);
+		// back to Where: this server alone is left to pick
+		for (let i = 0; i < 4; i++) await next(user, /^Back$/);
+		await screen.findByRole("heading", { name: "Where should it run?" });
+		expect(screen.queryByRole("radio", { name: /box-2/ })).toBeNull();
+		await next(user);
+		expect(page()).toContain("Pick where it should run again.");
+		expect(
+			screen.getByRole("heading", { name: "Where should it run?" }),
+		).toBeTruthy();
+		await user.click(card("neo-host"));
+		await next(user);
+		expect(
+			((await screen.findByLabelText(/Stack name/)) as HTMLInputElement).value,
+		).toBe("web");
+		await next(user);
+		await next(user);
+		await next(user, /^Skip$/);
+		await deploy(user);
+		await waitFor(() => expect(mocks.create).toHaveBeenCalled());
+		expect(mocks.create.mock.calls[0]?.[0]).not.toHaveProperty("box");
+		expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({ name: "web" });
+	});
+
+	it("names a box that is offline on Review, and goes on when it is back, ticks and all", async () => {
+		mocks.validate.mockResolvedValue(
+			composeCheck({
+				risks: ["privileged"],
+				riskKeys: ["privileged|web|true"],
+			}),
+		);
+		const user = userEvent.setup();
+		const queryClient = await forBox(user, "review");
+		await user.click(await screen.findByRole("checkbox"));
+		await boxesAre(queryClient, [LOCAL, OFFLINE]);
+		expect(await screen.findAllByText(/box-2 is offline\./)).not.toHaveLength(
+			0,
+		);
+		expect(isOff(deployButton())).toBe(true);
+		await boxesAre(queryClient, [LOCAL, second]);
+		await waitFor(() => expect(isOff(deployButton())).toBe(false));
+		expect(page()).not.toContain("box-2 is offline.");
+		await deploy(user);
+		await waitFor(() => expect(mocks.create).toHaveBeenCalled());
+		expect(mocks.create.mock.calls[0]?.[0]).toMatchObject({
+			box: SECOND.id,
+			review: { acknowledge: ["privileged"] },
+		});
+	});
+
+	it("keeps a refusal about the box out of the name field", async () => {
+		mocks.create.mockRejectedValue(
+			Object.assign(new TRPCClientError("box-2 is offline."), {
+				data: { neoCode: "CONFLICT" },
+			}),
+		);
+		const user = userEvent.setup();
+		await forBox(user, "review");
+		await deploy(user);
+		await waitFor(() => expect(mocks.create).toHaveBeenCalled());
+		expect(await screen.findByText("box-2 is offline.")).toBeTruthy();
+		expect(screen.getByText("Step 6 of 6")).toBeTruthy();
+	});
+
+	it("does not lock Source with what that box does not take", async () => {
+		mocks.validate.mockImplementation(
+			async (input: { box?: string; text: string }) =>
+				input.box && input.text.includes("/etc:")
+					? composeCheck({
+							ok: false,
+							issues: [
+								{
+									severity: "error",
+									code: "refused-path",
+									message: "On box-2, a stack can only use its own folder.",
+									line: null,
+									service: null,
+								},
+							],
+						})
+					: composeCheck(),
+		);
+		const user = userEvent.setup();
+		await toWhere(user);
+		await user.click(card("box-2"));
+		// back, and a file with a folder of the host: fine for this server, not for box-2
+		await next(user, /^Back$/);
+		const editor = await screen.findByRole("textbox");
+		await user.clear(editor);
+		await user.click(editor);
+		await user.paste(
+			'services:\n  web:\n    image: busybox\n    volumes: ["/etc:/e"]\n',
+		);
+		// the check of Source comes some 450 ms later, and is this server's
+		await act(() => new Promise((done) => setTimeout(done, 700)));
+		await next(user);
+		expect(
+			await screen.findByRole("heading", { name: "Where should it run?" }),
+		).toBeTruthy();
+	});
+
+	it("does not say a box fits before it has answered", async () => {
+		mocks.validate.mockImplementation((input: { box?: string }) =>
+			input.box ? new Promise(() => {}) : Promise.resolve(composeCheck()),
+		);
+		await toWhere(userEvent.setup());
+		await waitFor(() => expect(cardText("neo-host")).toContain("Fits."));
+		expect(cardText("box-2")).toContain("Checking…");
+		expect(cardText("box-2")).not.toContain("Fits.");
+		expect(cardText("box-2")).not.toContain("Suggested");
+	});
+
+	it("still names the box of a deploy when the boxes cannot be read any more", async () => {
+		const user = userEvent.setup();
+		const queryClient = await forBox(user, "review");
+		await deploy(user);
+		await screen.findByTestId("deploy-progress");
+		await boxesUnreadable(queryClient);
+		await act(() => new Promise((done) => setTimeout(done, 100)));
+		expect(page()).toContain("Streaming from box-2.");
+	});
+});
+
+/** A compose file whose port the file publishes as `ports`. */
+const FILE_PORTS = (ports: string) =>
+	`services:\n  web:\n    image: traefik/whoami:latest\n    ports: [${ports}]\n`;
+
+async function withFile(user: User, text: string) {
+	mocks.validate.mockResolvedValue(
+		composeCheck({
+			services: [
+				composeService({
+					name: "web",
+					ports: [{ container: 80, protocol: "tcp" }],
+				}),
+			],
+		}),
+	);
+	renderWizard();
+	await screen.findByText("Step 1 of 6");
+	const editor = await screen.findByRole("textbox");
+	await user.clear(editor);
+	await user.click(editor);
+	await user.paste(text);
+	await next(user);
+	await user.click(await screen.findByRole("radio", { name: /box-2/ }));
+	await next(user);
+	await user.type(await screen.findByLabelText(/Stack name/), "web");
+	await next(user);
+	await next(user);
+	await screen.findByRole("switch", { name: "Direct port access" });
+}
+
+const directSwitch = () =>
+	screen.getByRole("switch", {
+		name: "Direct port access",
+	}) as HTMLInputElement;
+const portField = () =>
+	screen.getByLabelText("Port on box-2") as HTMLInputElement;
+
+async function make(user: User) {
+	await next(user);
+	await screen.findByText("Step 6 of 6");
+	await deploy(user);
+	await waitFor(() => expect(mocks.create).toHaveBeenCalled());
+	return mocks.create.mock.calls[0]?.[0];
+}
+
+describe("NewStackWizard: the direct port of a stack for another box", () => {
+	it("is on from the start with the port the file publishes, and says the address", async () => {
+		const user = userEvent.setup();
+		await withFile(user, FILE_PORTS('"8090:80"'));
+		expect(directSwitch().checked).toBe(true);
+		expect(portField().value).toBe("8090");
+		expect(page()).toContain(`http://${SECOND.address}:8090`);
+		const input = await make(user);
+		expect(input).toMatchObject({
+			direct: { service: "web", containerPort: 80, hostPort: 8090 },
+		});
+		expect(page()).toContain("Deploying web");
+	});
+
+	it("can be changed, and switched off", async () => {
+		const user = userEvent.setup();
+		await withFile(user, FILE_PORTS('"8090:80"'));
+		await user.clear(portField());
+		await user.type(portField(), "9100");
+		await next(user);
+		await screen.findByText("Step 6 of 6");
+		expect(page()).toContain(`${SECOND.address}:9100`);
+		await next(user, /^Back$/);
+		await user.click(directSwitch());
+		const input = await make(user);
+		expect(input).not.toHaveProperty("direct");
+	});
+
+	it("is off for a port the file keeps to one address, until the owner turns it on", async () => {
+		const user = userEvent.setup();
+		await withFile(user, FILE_PORTS('"127.0.0.1:8090:80"'));
+		expect(directSwitch().checked).toBe(false);
+		expect(page()).toContain(
+			"The file keeps port 80 to one address (127.0.0.1).",
+		);
+		const input = await make(user);
+		expect(input).not.toHaveProperty("direct");
+	});
+
+	it("is not sent with a port that another app of that box has", async () => {
+		mocks.stacksList.mockResolvedValue([
+			stack({ name: "other", box: SECOND.id, directPort: "8090" }),
+		]);
+		const user = userEvent.setup();
+		await withFile(user, FILE_PORTS('"8090:80"'));
+		expect(page()).toContain("Port 8090 is already the direct port of other.");
+		await next(user);
+		expect(screen.getByText("Step 5 of 6")).toBeTruthy();
 	});
 });
