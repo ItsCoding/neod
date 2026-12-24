@@ -1,14 +1,41 @@
 import {
+	JobId,
+	MemoryComputer,
+	MemoryConversation,
+	MemoryDelete,
+	MemoryDeleteSize,
+	MemoryExportLink,
+	MemoryId,
 	MemoryInvite,
+	MemoryKeepMonths,
+	MemoryLocation,
+	MemoryOverview,
+	MemoryProjectDetail,
+	MemoryProjectSummary,
 	MemoryReceiving,
+	MemorySearchReply,
+	MemorySearchRequest,
+	MemorySessionPage,
+	MemoryStorage,
 	NeoError,
 	panelOrigin,
 } from "@neo/shared";
+import { z } from "zod";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
-import { authedProcedure, criticalStep, router } from "../trpc.js";
+import { MemoryLater } from "../memory/errors.js";
+import { MEMORY_EXPORT_PATH } from "../memory/export.js";
+import { monthsBefore } from "../memory/keep.js";
+import {
+	authedProcedure,
+	consumeConfirmation,
+	criticalStep,
+	router,
+} from "../trpc.js";
 
-// The Memory app's calls. Everything here is the owner's: a token session is refused before anything else.
+// The Memory app's calls. Everything here is the owner's: a token session is refused before anything else. What opens more
+// (a computer's view, receiving), exports or deletes for good asks for the password. No call puts a conversation's text into
+// an error or the audit log, and no search text travels in an address (the search is a POST).
 
 const panelOnly = authedProcedure.use(({ ctx, next }) => {
 	if (ctx.session.tokenId !== undefined || ctx.apiToken !== undefined)
@@ -22,14 +49,247 @@ function memoryOf(ctx: Context) {
 	return memory;
 }
 
-const audit = (ctx: Context, action: string) =>
+/** `target`: an id, never a name. */
+const audit = (ctx: Context, action: string, target?: string) =>
 	writeAudit(ctx.deps.db, ctx.deps.clock(), {
 		...auditActor(ctx),
 		action,
+		target,
 		ip: ctx.ip,
 	});
 
+/** A disk or share that cannot be reached is an answer to try again, not an internal error. */
+async function reaching<T>(task: () => Promise<T>): Promise<T> {
+	try {
+		return await task();
+	} catch (error) {
+		if (!(error instanceof MemoryLater)) throw error;
+		throw new NeoError(
+			"UNAVAILABLE",
+			"The conversations cannot be reached right now",
+		);
+	}
+}
+
+const Project = z.strictObject({ project: MemoryId });
+const Devices = z.array(MemoryId).min(1).max(1000);
+
+const projects = router({
+	list: panelOnly
+		.output(z.array(MemoryProjectSummary))
+		.query(({ ctx }) => memoryOf(ctx).views.projects()),
+	get: panelOnly
+		.input(Project)
+		.output(MemoryProjectDetail)
+		.query(({ ctx, input }) => memoryOf(ctx).views.project(input.project)),
+	sessions: panelOnly
+		.input(
+			z.strictObject({
+				project: MemoryId,
+				cursor: z.string().max(200).optional(),
+			}),
+		)
+		.output(MemorySessionPage)
+		.query(({ ctx, input }) =>
+			memoryOf(ctx).views.sessions(input.project, input.cursor),
+		),
+	/** Also how a waiting folder is answered. The computer may be in another project afterwards. */
+	setAnswer: panelOnly
+		.input(
+			z.strictObject({
+				project: MemoryId,
+				device: MemoryId,
+				answer: z.enum(["yes", "facts", "no"]),
+			}),
+		)
+		.output(Project)
+		.mutation(({ ctx, input }) => {
+			const project = memoryOf(ctx).projects.answerInApp(
+				input.project,
+				input.device,
+				input.answer,
+			);
+			audit(ctx, "memory.project.answer", input.project);
+			return { project };
+		}),
+	/** "No on all computers", and taking it back. */
+	block: panelOnly
+		.input(z.strictObject({ project: MemoryId, blocked: z.boolean() }))
+		.mutation(({ ctx, input }) => {
+			memoryOf(ctx).projects.block(input.project, input.blocked);
+			audit(ctx, "memory.project.block", input.project);
+		}),
+	/** "Keep" of "keep or delete what is stored?"; Delete is `storage.delete` with these computers. */
+	keep: panelOnly
+		.input(z.strictObject({ project: MemoryId, devices: Devices }))
+		.mutation(({ ctx, input }) => {
+			const memory = memoryOf(ctx);
+			for (const device of input.devices)
+				memory.projects.keep(input.project, device);
+			audit(ctx, "memory.project.keep", input.project);
+		}),
+	// critical: the whole project goes, its name and answers too
+	forget: panelOnly
+		.use(criticalStep)
+		.input(Project)
+		.mutation(async ({ ctx, input }) => {
+			await memoryOf(ctx).removal.forget(input.project);
+			audit(ctx, "memory.project.forget", input.project);
+		}),
+});
+
+const computers = router({
+	list: panelOnly
+		.output(z.array(MemoryComputer))
+		.query(({ ctx }) => memoryOf(ctx).views.computers()),
+	/** "Remove access": it can no longer send or search; what it sent stays. */
+	remove: panelOnly
+		.input(z.strictObject({ device: MemoryId }))
+		.mutation(({ ctx, input }) => {
+			if (!memoryOf(ctx).devices.remove(input.device))
+				throw new NeoError("NOT_FOUND", "No such computer");
+			audit(ctx, "memory.computer.remove", input.device);
+		}),
+	/** The further projects a computer may search and read. A project more asks for the password. */
+	setGrants: panelOnly
+		.input(
+			z.strictObject({
+				device: MemoryId,
+				projects: z.array(MemoryId).max(1000),
+			}),
+		)
+		.mutation(({ ctx, input }) => {
+			const memory = memoryOf(ctx);
+			const computer = memory.views
+				.computers()
+				.find((c) => c.id === input.device && c.removedAt === null);
+			if (!computer) throw new NeoError("NOT_FOUND", "No such computer");
+			const have = new Set(computer.granted);
+			const added = input.projects.filter((id) => !have.has(id));
+			if (added.length > 0) {
+				const known = new Set(memory.views.projects().map((p) => p.id));
+				if (!added.every((id) => known.has(id)))
+					throw new NeoError("NOT_FOUND", "No such project");
+				consumeConfirmation(ctx);
+			}
+			for (const id of added) memory.projects.grant(input.device, id, true);
+			for (const id of have)
+				if (!input.projects.includes(id))
+					memory.projects.grant(input.device, id, false);
+			audit(ctx, "memory.computer.grant", input.device);
+		}),
+});
+
+const storage = router({
+	get: panelOnly
+		.output(MemoryStorage)
+		.query(({ ctx }) => memoryOf(ctx).views.storage()),
+	/** How much would go when conversations are kept only this long. */
+	keepSize: panelOnly
+		.input(z.strictObject({ keepMonths: MemoryKeepMonths }))
+		.output(MemoryDeleteSize)
+		.query(({ ctx, input }) =>
+			input.keepMonths === null
+				? { sessions: 0, bytes: 0 }
+				: memoryOf(ctx).removal.sizeBefore(
+						monthsBefore(ctx.deps.clock(), input.keepMonths),
+					),
+		),
+	/** A shorter time deletes what is older at once; then it asks for the password. */
+	setKeep: panelOnly
+		.input(z.strictObject({ keepMonths: MemoryKeepMonths }))
+		.output(MemoryStorage)
+		.mutation(async ({ ctx, input }) => {
+			const memory = memoryOf(ctx);
+			const before =
+				input.keepMonths === null
+					? null
+					: monthsBefore(ctx.deps.clock(), input.keepMonths);
+			const goes =
+				before !== null && memory.removal.sizeBefore(before).sessions > 0;
+			if (goes) consumeConfirmation(ctx);
+			memory.keep.setMonths(input.keepMonths);
+			if (goes) await memory.removal.deleteBefore(before);
+			audit(ctx, "memory.keep.set", String(input.keepMonths ?? "no-limit"));
+			return memory.views.storage();
+		}),
+	deleteSize: panelOnly
+		.input(MemoryDelete)
+		.output(MemoryDeleteSize)
+		.query(({ ctx, input }) => memoryOf(ctx).removal.size(input)),
+	// critical: gone for good
+	delete: panelOnly
+		.use(criticalStep)
+		.input(MemoryDelete)
+		.output(MemoryDeleteSize)
+		.mutation(async ({ ctx, input }) => {
+			const deleted = await memoryOf(ctx).removal.delete(input);
+			audit(
+				ctx,
+				"memory.delete",
+				input.by === "project"
+					? input.project
+					: input.by === "device"
+						? input.device
+						: input.by,
+			);
+			return deleted;
+		}),
+	move: panelOnly
+		.input(z.strictObject({ to: MemoryLocation }))
+		.output(z.strictObject({ job: JobId }))
+		.mutation(async ({ ctx, input }) => {
+			const job = await memoryOf(ctx).startMove(input.to);
+			audit(ctx, "memory.move", input.to);
+			return { job };
+		}),
+	stopMove: panelOnly.mutation(async ({ ctx }) => {
+		await reaching(() => memoryOf(ctx).stopMove());
+		audit(ctx, "memory.move.stop");
+	}),
+	// critical: every conversation in clear text
+	export: panelOnly
+		.use(criticalStep)
+		.output(MemoryExportLink)
+		.mutation(({ ctx }) => {
+			const ticket = memoryOf(ctx).export.ticket(ctx.session.id);
+			audit(ctx, "memory.export");
+			return { url: `${MEMORY_EXPORT_PATH}/${ticket}` };
+		}),
+});
+
 export const memoryRouter = router({
+	overview: panelOnly
+		.output(MemoryOverview)
+		.query(({ ctx }) => memoryOf(ctx).views.overview()),
+	projects,
+	computers,
+	storage,
+	conversations: router({
+		/** A part of one conversation, from row `from` on. */
+		get: panelOnly
+			.input(
+				z.strictObject({
+					session: MemoryId,
+					from: z.number().int().positive().max(1_000_000_000).optional(),
+				}),
+			)
+			.output(MemoryConversation)
+			.query(({ ctx, input }) =>
+				reaching(() =>
+					memoryOf(ctx).views.conversation(input.session, input.from ?? 1),
+				),
+			),
+	}),
+	// A mutation so that the client sends it by POST; it changes nothing (access/map.ts counts it as looking).
+	search: panelOnly
+		.input(MemorySearchRequest)
+		.output(MemorySearchReply)
+		.mutation(({ ctx }) => {
+			memoryOf(ctx);
+			throw new NeoError("UNAVAILABLE", "Search is not ready yet");
+		}),
+
 	/** "Add a computer": the command to run there, with a code that is good once. */
 	invite: panelOnly.output(MemoryInvite).mutation(({ ctx }) => {
 		const memory = memoryOf(ctx);

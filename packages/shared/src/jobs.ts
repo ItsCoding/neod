@@ -50,6 +50,7 @@ export const JobKind = z.enum([
 	"media.tv-version",
 	"media.tidy",
 	"app.archive",
+	"memory.move",
 	"icloud.sync",
 	"icloud.test",
 	"icloud.folder",

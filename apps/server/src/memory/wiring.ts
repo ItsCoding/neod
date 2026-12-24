@@ -1,8 +1,14 @@
 import { hostname as osHostname } from "node:os";
-import type { MemoryInvite, MemoryReceiving } from "@neo/shared";
+import {
+	type MemoryInvite,
+	type MemoryLocation,
+	type MemoryReceiving,
+	NeoError,
+} from "@neo/shared";
 import type { FastifyInstance } from "fastify";
 import type { TokenService } from "../api-tokens/service.js";
 import type { Db } from "../db/open.js";
+import type { JobService } from "../jobs/service.js";
 import type { SecretStore } from "../secrets/store.js";
 import type { StorageService } from "../storage/service.js";
 import {
@@ -11,6 +17,7 @@ import {
 	type DecisionLog,
 } from "./decisions.js";
 import { createDevices, type Devices } from "./devices.js";
+import { createExport, type MemoryExport } from "./export.js";
 import { createKeep, type Keep } from "./keep.js";
 import { createProjectKeys } from "./keys.js";
 import {
@@ -20,6 +27,7 @@ import {
 	type MemoryNas,
 	memoryDirs,
 } from "./location.js";
+import { createMoveJob } from "./move-job.js";
 import type { MemoryNasBind } from "./nas-bind.js";
 import { createProjects, type Projects } from "./projects.js";
 import {
@@ -34,6 +42,7 @@ import {
 	type MemoryRouteDeps,
 	registerMemoryRoute,
 } from "./route.js";
+import { createViews, type MemoryViews } from "./views.js";
 
 // Memory's parts, put together in one place. Nothing here runs while the feature `memory` is off: no folder, no key, no
 // route and no timer.
@@ -47,6 +56,8 @@ export interface MemoryDeps {
 	dir: string;
 	/** The NAS shares; absent when this server has none. */
 	nas?: MemoryNas & Partial<Pick<StorageService, "registerUser">>;
+	/** The job system, for the move. */
+	jobs?: Pick<JobService, "register" | "start" | "list" | "cancel">;
 	/** The root helper's bind of the NAS folder (the real host). */
 	nasBind?: MemoryNasBind;
 	hostname?: () => string;
@@ -72,6 +83,13 @@ export interface Memory {
 	removal: Removal;
 	/** The keep time and its daily round. */
 	keep: Keep;
+	/** What the app reads. */
+	views: MemoryViews;
+	export: MemoryExport;
+	/** Starts the move as a job; returns its id. Throws `NeoError` (no NAS set up, already there, a move runs). */
+	startMove(to: MemoryLocation): Promise<string>;
+	/** Ends a move: everything stays where it was. */
+	stopMove(): Promise<void>;
 	receiving: {
 		/** Whether the device routes take anything at all: false while the list of decisions is not to be trusted. */
 		open(): boolean;
@@ -145,6 +163,35 @@ export function createMemory(deps: MemoryDeps): Memory {
 		});
 	const removal = createRemoval({ db, raw, decisions, clock });
 	const keep = createKeep({ db, clock, removal, log });
+	const exporter = createExport({
+		db,
+		raw,
+		places,
+		clock,
+		keepMonths: keep.months,
+	});
+	const views = createViews({
+		db,
+		raw,
+		places,
+		keep,
+		exporter,
+		dirs,
+	});
+	const { jobs } = deps;
+	jobs?.register(createMoveJob(raw) as Parameters<JobService["register"]>[0]);
+	const moves = () => jobs?.list({ active: true, kind: "memory.move" }) ?? [];
+	const startMove: Memory["startMove"] = async (to) => {
+		if (!jobs) throw new NeoError("UNAVAILABLE", "Moving is not available");
+		// says at once that no NAS is set up
+		places.target(to);
+		if (moves().length > 0 || raw.moveProgress())
+			throw new NeoError("CONFLICT", "The conversations are being moved");
+		const { at, moving } = places.state();
+		if (at.location === to && !moving)
+			throw new NeoError("CONFLICT", "The conversations are there already");
+		return (await jobs.start("memory.move", { to })).id;
+	};
 	const applyAll = () =>
 		apply().then((gone) => {
 			if (!gone) removal.filesLeft();
@@ -202,6 +249,14 @@ export function createMemory(deps: MemoryDeps): Memory {
 		decisions,
 		removal,
 		keep,
+		views,
+		export: exporter,
+		startMove,
+		async stopMove() {
+			// it may have ended meanwhile
+			for (const job of moves()) await jobs?.cancel(job.id).catch(() => {});
+			await raw.stopMove();
+		},
 		receiving,
 		invite(origin) {
 			const { code, expiresAt } = devices.invite();
@@ -216,9 +271,12 @@ export function createMemory(deps: MemoryDeps): Memory {
 		},
 		start() {
 			void deleted
-				.then(() => {
+				.then(async () => {
 					keep.start();
-					return raw.resume();
+					const { moving } = places.state();
+					// a move that was cut off goes on where it can be seen and stopped
+					if (moving && jobs) await startMove(moving.location);
+					else await raw.resume();
 				})
 				.catch(failed("memory: a move could not go on"));
 		},

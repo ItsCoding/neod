@@ -563,6 +563,9 @@ describe("the app's views", () => {
 				waiting: null,
 				sends: ["p-1"],
 				granted: [],
+				removedAt: null,
+				sessions: 0,
+				bytes: 0,
 			}),
 		).toBe(true);
 	});
@@ -593,7 +596,6 @@ describe("the app's views", () => {
 				move: null,
 				rebuildPercent: null,
 				exportPercent: null,
-				exportBytes: null,
 			}),
 		).toBe(true);
 	});

@@ -55,6 +55,15 @@ export interface Projects {
 		answer: MemoryAnswer,
 		older?: boolean,
 	): string;
+	/**
+	 * The owner's answer in the app. A Yes or "Only facts" for a project under "No on all computers" lifts that block for this
+	 * computer alone: every other one then says No itself. Returns the project the computer is in afterwards.
+	 */
+	answerInApp(
+		projectId: string,
+		deviceId: string,
+		answer: "yes" | "facts" | "no",
+	): string;
 	/** Another project of the same repository, or null. */
 	sameRepositoryAs(projectId: string): string | null;
 	/** Makes the answers and blocks of the list of decisions hold, where the database is laxer. */
@@ -371,6 +380,33 @@ export function createProjects(deps: {
 					? tryJoin(projectId, deviceId, older, "app")
 					: projectId;
 			}),
+
+		answerInApp(projectId, deviceId, answer) {
+			return db.transaction(() => {
+				const project = projectOf(projectId);
+				const own = entriesIn(projectId).find((e) => e.deviceId === deviceId);
+				if (!project || !own)
+					throw new NeoError(
+						"NOT_FOUND",
+						"This computer has no folder in the project",
+					);
+				if (!project.blocked || answer === "no") {
+					apply(projectId, deviceId, answer, undefined, "app");
+					return answer === "yes"
+						? tryJoin(projectId, deviceId, undefined, "app")
+						: projectId;
+				}
+				for (const each of [project, ...siblings(project)])
+					for (const other of new Set(
+						entriesIn(each.id).map((e) => e.deviceId),
+					))
+						if (other !== deviceId)
+							apply(each.id, other, "no", undefined, "app");
+				apply(projectId, deviceId, answer, undefined, "app");
+				block(projectId, false, true);
+				return (entryOf(deviceId, own.localId) as Entry).projectId;
+			});
+		},
 
 		sameRepositoryAs(projectId) {
 			const project = projectOf(projectId);

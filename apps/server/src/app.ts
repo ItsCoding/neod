@@ -230,6 +230,8 @@ import {
 import { createMaintenance, type Maintenance } from "./maintenance/wiring.js";
 import { MCP_PATH, registerMcpRoute } from "./mcp/route.js";
 import { createMedia } from "./media/wiring.js";
+import { registerMemoryExport } from "./memory/export.js";
+import { createMemoryNasBind } from "./memory/nas-bind.js";
 import { isMemoryDevicePath } from "./memory/route.js";
 import { registerMemory, wireMemory } from "./memory/wiring.js";
 import { MetricsService } from "./metrics/service.js";
@@ -3070,6 +3072,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			tokens: apiTokens,
 			clock: deps.clock,
 			nas: nasStorage,
+			jobs,
+			nasBind: deps.memory?.nasBind
+				? createMemoryNasBind(deps.host.helper)
+				: undefined,
 			log: (message, detail) => app.log.warn(detail ?? {}, message),
 		},
 	);
@@ -3685,6 +3691,20 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				isAllowedOrigin(policy.allowedOrigins(), origin),
 			peerAddress: deps.terminal?.peerAddress,
 			clientIp: (request, peer) => policy.clientIp(request, peer),
+		});
+
+	// Memory's export, downloaded by the signed-in browser with a one-time ticket.
+	if (memory)
+		registerMemoryExport(app, {
+			db: deps.db,
+			clock: deps.clock,
+			auth: deps.auth,
+			networkOf: networkOfRequest,
+			csrf,
+			policy,
+			refusal: refusals,
+			peerAddress: deps.terminal?.peerAddress,
+			exporter: memory.export,
 		});
 
 	// The setup script of a new box, its release and its ready message (served only while an adoption is open).

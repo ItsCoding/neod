@@ -347,7 +347,8 @@ export interface AppDeps {
 	/** Replaces parts of the VM services, for tests. */
 	services?: Partial<AppServices>;
 	/** Memory's folder (`NEO_MEMORY_DIR`). Absent: no Memory, whatever the features say. */
-	memory?: { dir: string };
+	/** `nasBind`: the NAS folder is reached through the root helper's bind (the real host). */
+	memory?: { dir: string; nasBind?: boolean };
 	/** Defaults to in-process jobs in a temporary directory. */
 	jobs?: JobsConfig;
 	/** Where exports are kept and staged (`NEO_EXPORTS_DIR`, `NEO_STAGING_DIR`); default to temporary directories. */

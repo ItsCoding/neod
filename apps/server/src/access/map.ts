@@ -281,7 +281,8 @@ export function kindOfProcedure(
 	path: string,
 	type: "query" | "mutation" | "subscription",
 ): Kind {
-	if (type === "mutation") return "change";
+	// Memory's search is a POST so that no search text is in an address; it changes nothing.
+	if (type === "mutation") return path === "memory.search" ? "view" : "change";
 	if (SHELL_READS.has(path) || path.startsWith("vscode.")) return "change";
 	return "view";
 }
@@ -298,6 +299,8 @@ const ROUTES: ReadonlyArray<readonly [RegExp, AppId | "open" | "outside"]> = [
 	[/^\/api\/drop\/inbox(\/|$)/, "outside"],
 	// Memory's computers: each has its own token
 	[/^\/api\/memory\/device(\/|$)/, "outside"],
+	// the one-time download of Memory's export
+	[/^\/api\/memory\/export(\/|$)/, "memory"],
 	// the setup script of a new box, its release and its ready message: the adoption id and a proof are their own credential
 	[/^\/api\/boxes\/setup(\/|$)/, "outside"],
 	[/^\/api\/drop(\/|$)/, "drop"],

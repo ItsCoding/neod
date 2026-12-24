@@ -536,7 +536,7 @@ const app = await createApp({
 	catalog: { dir: env.NEO_CATALOG_DIR, mock: env.NEO_HOST !== "real" },
 	notes: { dir: env.NEO_NOTES_DIR },
 	assistant: { dir: env.NEO_ASSISTANT_DIR },
-	memory: { dir: env.NEO_MEMORY_DIR },
+	memory: { dir: env.NEO_MEMORY_DIR, nasBind: env.NEO_HOST === "real" },
 	// Updating neo itself needs the root helper and the installer's folders: real host only.
 	neoUpdate: mockUpdate
 		? {

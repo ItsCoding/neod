@@ -28,7 +28,7 @@ import {
 	renderMemoryBindUnit,
 } from "./memory-bind.js";
 import { renderAutomountUnit, renderMountUnit } from "./mounts.js";
-import { createOps, defaultOpsDeps } from "./ops.js";
+import { createOps, defaultOpsDeps, runOp } from "./ops.js";
 import { UNIT_MARKER } from "./units.js";
 
 // The bind of `<share>/<box>/memory` for the stored conversations: built like the one of Notes (notes-bind.test.ts covers the
@@ -244,8 +244,17 @@ describe("memory.bind.stop", () => {
 	});
 });
 
-test("the helper has both operations", () => {
-	const ops = createOps(defaultOpsDeps());
-	expect(typeof ops["memory.bind.start"]).toBe("function");
-	expect(typeof ops["memory.bind.stop"]).toBe("function");
+test("the helper's own operations refuse anything but a share and a box folder name", async () => {
+	const ops = createOps({
+		...defaultOpsDeps(() => "test"),
+		mounts: { unitDir, mountRoot, run },
+	});
+	for (const args of [
+		{ share: "nas", box: ".." },
+		{ share: "nas", box: "box1", path: "/etc" },
+	])
+		await expect(runOp(ops, "memory.bind.start", args)).rejects.toMatchObject({
+			code: "INVALID",
+		});
+	expect(calls).toEqual([]);
 });

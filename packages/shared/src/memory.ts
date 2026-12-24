@@ -474,6 +474,11 @@ export const MemoryComputer = z.strictObject({
 	sends: z.array(MemoryId).max(MEMORY_LIST_MAX),
 	/** Further projects the owner let it search and read. */
 	granted: z.array(MemoryId).max(MEMORY_LIST_MAX),
+	/** Set when its access was removed; it is listed while something it sent is stored. */
+	removedAt: At.nullable(),
+	/** What is stored of what it sent. */
+	sessions: Count,
+	bytes: Count,
 });
 export type MemoryComputer = z.infer<typeof MemoryComputer>;
 
@@ -529,20 +534,60 @@ export const MemoryStorage = z.strictObject({
 	/** `share <name>, folder <path>` in words when a NAS is set up; null: there is none. */
 	nasFolder: z.string().max(500).nullable(),
 	settings: MemorySettings,
-	/** A move in progress. */
+	/**
+	 * A move in progress. `running` false: it did not finish (the share was away); it goes on at the next start, or when it
+	 * is asked for again, and Stop calls it off.
+	 */
 	move: z
 		.strictObject({
 			to: MemoryLocation,
 			doneBytes: Count,
 			totalBytes: Count,
+			running: z.boolean(),
 		})
 		.nullable(),
 	rebuildPercent: Percent.nullable(),
+	/** How far the export that is being downloaded is; null: none. */
 	exportPercent: Percent.nullable(),
-	/** The size of a finished export; null: none to download. */
-	exportBytes: Count.nullable(),
 });
 export type MemoryStorage = z.infer<typeof MemoryStorage>;
+
+/** A project in one of the overview's lists, with the computers it is about. */
+export const MemoryProjectComputers = z.strictObject({
+	project: MemoryId,
+	name: MemoryName,
+	devices: z.array(MemoryId).min(1).max(MEMORY_LIST_MAX),
+});
+export type MemoryProjectComputers = z.infer<typeof MemoryProjectComputers>;
+
+/** What the app's frame and its empty search page show. */
+export const MemoryOverview = z.strictObject({
+	sessions: Count,
+	/** Projects with something stored. */
+	projects: Count,
+	/** Computers with access. */
+	computers: Count,
+	bytes: Count,
+	/** When the oldest stored conversation started; null: nothing stored. */
+	oldestAt: At.nullable(),
+	/** Projects a computer asked about and the owner has not answered. */
+	waiting: z.array(MemoryProjectComputers).max(MEMORY_LIST_MAX),
+	/** "Keep or delete what is stored?" is open for these. */
+	keepOrDelete: z.array(MemoryProjectComputers).max(MEMORY_LIST_MAX),
+});
+export type MemoryOverview = z.infer<typeof MemoryOverview>;
+
+/** Sessions of a project, newest first. */
+export const MemorySessionPage = z.strictObject({
+	sessions: z.array(MemorySessionSummary).max(MEMORY_LATEST_MAX),
+	/** The `cursor` of the next page; null at the end. */
+	next: z.string().max(200).nullable(),
+});
+export type MemorySessionPage = z.infer<typeof MemorySessionPage>;
+
+/** Where the finished export is downloaded: once, within a minute, by the session that asked. */
+export const MemoryExportLink = z.strictObject({ url: z.string().max(500) });
+export type MemoryExportLink = z.infer<typeof MemoryExportLink>;
 
 /** What "Delete conversations" (or a project's page) deletes. */
 export const MemoryDelete = z.discriminatedUnion("by", [
