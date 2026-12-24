@@ -281,3 +281,41 @@ test("the search finds a page of Settings under its old name", async ({
 		}),
 	).toBeVisible();
 });
+
+test("on a 320 px phone the bar keeps the whole title, and the way back keeps its name", async ({
+	page,
+	server,
+	isMobile,
+}) => {
+	test.skip(!isMobile, "the phone's bar");
+	await firstRunSetup(page, server);
+	const settings = appFrame(page, "settings");
+	const back = settings.getByRole("button", { name: "Back to Settings" });
+	const title = settings.locator(".nx-nav-t");
+	/** The word beside the chevron is inside the button, not on the line the button cuts off. */
+	const labelShows = () =>
+		back.evaluate((button) => {
+			const label = button.querySelector("span") as HTMLElement;
+			return (
+				label.getBoundingClientRect().top <
+				button.getBoundingClientRect().bottom - 1
+			);
+		});
+	const titleFits = () =>
+		title.evaluate((el) => el.scrollWidth <= el.clientWidth);
+
+	await page.setViewportSize({ width: 320, height: 640 });
+	await gotoApp(page, "/settings/terminal");
+	await expect(title).toHaveText("Terminal & Claude Code");
+	await expect.poll(titleFits).toBe(true);
+	await expect.poll(labelShows).toBe(false);
+	await expect(back).toBeVisible();
+
+	// a short title leaves the word its room, and so does a wider phone
+	await gotoApp(page, "/settings/about");
+	await expect.poll(labelShows).toBe(true);
+	await page.setViewportSize({ width: 390, height: 844 });
+	await gotoApp(page, "/settings/terminal");
+	await expect.poll(titleFits).toBe(true);
+	await expect.poll(labelShows).toBe(true);
+});
