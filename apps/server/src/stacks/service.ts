@@ -80,6 +80,7 @@ import {
 	mustAnswer,
 	noAnswer,
 	silentForBuild,
+	UNREAD_COMPOSE,
 } from "./answers.js";
 import { recoverApplyState } from "./apply-journal.js";
 import {
@@ -152,7 +153,7 @@ import {
 	StackFileRefused,
 	stackReader,
 } from "./stack-file.js";
-import type { StorageGates } from "./storage-gate.js";
+import type { StackStorageDep, StorageGates } from "./storage-gate.js";
 import {
 	type RevisionRow,
 	type StackPatch,
@@ -200,8 +201,8 @@ export interface StackServiceOptions {
 /** What the NAS storage of 3.18 gives the stack engine (set with `attachNas`, because the watch needs the engine too). */
 export interface NasHooks {
 	gates: StorageGates;
-	/** The host paths of the stack that may be on a NAS share (compose file, override, panel mounts, NFS volumes). */
-	pathsOf(row: StackRow): Promise<string[]>;
+	/** What the stack waits for on `gates`. */
+	depsOf(row: StackRow): Promise<StackStorageDep[]>;
 	/** A start or deploy was refused: the owner wants the stack running, it waits for the storage. */
 	refused(row: StackRow, message: string): void;
 	/** The owner stopped the stack: forget that it wants it running. */
@@ -452,7 +453,7 @@ export class StackService {
 	private async nasGate(row: StackRow): Promise<void> {
 		const nas = this.nas;
 		if (!nas) return;
-		const deps = nas.gates.depsOf(await nas.pathsOf(row));
+		const deps = await nas.depsOf(row);
 		if (deps.length === 0) return;
 		const bad = await nas.gates.firstNotReady(deps);
 		if (!bad) return;
@@ -1131,7 +1132,7 @@ export class StackService {
 				? (await this.farContainers([row])).get(row.id)
 				: (await this.containersByProject()).get(row.name)) ?? [];
 		const stats = await this.statsById([row]);
-		const { services, silent: unanswered } = await this.analysisOf(row);
+		const { services, silent: unanswered, unread } = await this.analysisOf(row);
 		const deployed =
 			row.deployedRev === null
 				? null
@@ -1157,6 +1158,7 @@ export class StackService {
 			neoDir: layout.neoDir,
 			commandLine,
 			...(unanswered === undefined ? {} : { unanswered }),
+			...(unread ? { servicesUnread: true } : {}),
 			deployedRev: row.deployedRev,
 			composeDirty:
 				deployed === null || text === null
@@ -1269,17 +1271,22 @@ export class StackService {
 	 * The analysis of the current text, cached until the text or the variables change (a failure gives none). `silent`: a
 	 * path the stack names that did not answer, so what it has is not known.
 	 */
-	private async analysisOf(row: StackRow): Promise<{
+	private async analysisOf(
+		row: StackRow,
+		patient = false,
+	): Promise<{
 		services: ComposeService[];
 		variables: ComposeCheck["variables"];
 		silent?: string;
+		/** The file was not analysed: that no services are listed says nothing about what the stack has. */
+		unread?: true;
 	}> {
 		const cached = this.analysed.get(row.id);
 		if (cached) return cached;
-		const none = { services: [], variables: [] };
+		const none = { services: [], variables: [], unread: true as const };
 		let text: string | null;
 		try {
-			text = await this.composeText(row);
+			text = await this.composeText(row, patient);
 		} catch (error) {
 			if (error instanceof SilentFolder) return { ...none, silent: error.path };
 			if (error instanceof StackFileRefused) return none;
@@ -1287,15 +1294,17 @@ export class StackService {
 		}
 		if (text === null) return none;
 		const silentOut: { path?: string } = {};
+		const analysedOut: { done?: true } = {};
 		try {
 			const check = await this.validate(
 				{ name: row.name as StackName, text },
-				{ silentOut },
+				{ silentOut, analysedOut, patient },
 			);
 			return {
 				services: check.services,
 				variables: check.variables,
 				...(silentOut.path ? { silent: silentOut.path } : {}),
+				...(analysedOut.done ? {} : { unread: true as const }),
 			};
 		} catch {
 			return none;
@@ -1303,15 +1312,23 @@ export class StackService {
 	}
 
 	/**
-	 * The services of a stack for what acts on them: throws where something the stack names does not answer, which is not a
-	 * stack without services.
+	 * The services of a stack for what acts on them: throws where they are not known (something the stack names does not
+	 * answer, or the compose file cannot be read), which is not a stack without services. `patient` gives a sleeping disk its
+	 * 30 seconds.
 	 */
-	async knownServices(name: string): Promise<ComposeService[]> {
+	async knownServices(
+		name: string,
+		o: { patient?: boolean } = {},
+	): Promise<ComposeService[]> {
 		const row = this.store.byName(name);
 		if (!row) return [];
-		const found = await this.analysisOf(row);
+		const found = await this.analysisOf(row, o.patient);
 		if (found.silent !== undefined)
-			throw new NeoError("UNAVAILABLE", noAnswer(found.silent, 5));
+			throw new NeoError(
+				"UNAVAILABLE",
+				noAnswer(found.silent, o.patient ? 30 : 5),
+			);
+		if (found.unread) throw new NeoError("INVALID", UNREAD_COMPOSE);
 		return found.services;
 	}
 
@@ -1642,6 +1659,8 @@ export class StackService {
 			homeFolder?: string;
 			/** Gets the path that did not answer, when one did not. */
 			silentOut?: { path?: string };
+			/** Set when the file was analysed to the end: a check that stops earlier lists no services, which says nothing. */
+			analysedOut?: { done?: true };
 			/** A deploy asks: a sleeping disk gets its 30 seconds. */
 			patient?: boolean;
 		} = {},
@@ -1962,7 +1981,9 @@ export class StackService {
 					? { riskKeys: inStackFolder(found.riskKeys ?? [], directory) }
 					: {}),
 			};
-			if (row)
+			if (o.analysedOut) o.analysedOut.done = true;
+			// (not what an editor has open and has not saved: what acts on the services reads the stored file)
+			if (row && (source.kind !== "inline" || input.text === row.composeDraft))
 				this.analysed.set(row.id, {
 					services: check.services,
 					variables: check.variables,

@@ -179,6 +179,10 @@ describe("Notes on the phone", () => {
 		expect(
 			within(frame).queryByRole("button", { name: "Back to the list" }),
 		).toBeNull();
+		// the text always uses the whole width here
+		expect(
+			within(frame).queryByRole("button", { name: "Full width" }),
+		).toBeNull();
 		await user.click(
 			await screen.findByRole("button", { name: "Back to Notes" }),
 		);

@@ -4,6 +4,7 @@ import {
 	type ClipboardHistory,
 } from "@neo/shared";
 import { useSyncExternalStore } from "react";
+import { clipboardWritten } from "@/lib/copied-pictures";
 
 /** What the browser knows of a session's clipboard history (the server holds the real one, in memory). */
 export type ClipboardState = {
@@ -139,6 +140,7 @@ export function useClipboardHistory(sessionId: string): ClipboardState {
  * did, so the caller can offer a button.
  */
 export async function copyText(text: string): Promise<void> {
+	clipboardWritten();
 	try {
 		if (!navigator.clipboard?.writeText) throw new Error("no clipboard API");
 		await navigator.clipboard.writeText(text);

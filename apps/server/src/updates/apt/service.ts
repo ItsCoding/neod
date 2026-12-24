@@ -14,15 +14,20 @@ import {
 	type KernelHold,
 	kernelHoldText,
 	kernelReleaseOf,
+	kernelsBeside,
 	NeoError,
 	parseKernelLines,
 	type RebootImpact,
+	SECURITY_KERNEL_HELD,
+	SECURITY_KERNEL_HOW,
+	SECURITY_KERNEL_WAITS,
+	securityKernelNote,
 } from "@neo/shared";
 import { desc, eq } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import { aptRun } from "../../db/schema.js";
 import { type AptFiles, lastUnattendedRun, realAptFiles } from "./files.js";
-import { parseCheckLog, summaryOfCheck } from "./parse.js";
+import { cutText, parseCheckLog, summaryOfCheck } from "./parse.js";
 
 const KEEP_RUNS = 200;
 const MAX_LOG_CHARS = 256 * 1024;
@@ -317,7 +322,8 @@ export class AptService {
 				state: patch.state,
 				endedAt: patch.endedAt,
 				exitStatus: patch.exitStatus ?? null,
-				summary: patch.summary,
+				// `AptRun.summary` takes 200: one longer row would fail the whole history
+				summary: cutText(patch.summary, 200),
 				...(patch.log !== undefined ? { log: patch.log } : {}),
 				...(patch.result ? { result: patch.result } : {}),
 			})
@@ -378,7 +384,10 @@ export class AptService {
 	/** How many packages the last successful check listed, or null when there was none. */
 	waiting(): number | null {
 		const check = this.lastCheck();
-		return check ? check.result.packages.length : null;
+		if (!check) return null;
+		// a security kernel is only kept back by `upgrade`: it is in none of the packages
+		const { packages, kernels } = check.result;
+		return packages.length + kernelsBeside(packages, kernels).length;
 	}
 
 	// ---- operations ----
@@ -738,15 +747,43 @@ export class AptService {
 		const check = this.lastCheck();
 		const security =
 			check?.result.packages.filter((p) => p.security).length ?? 0;
-		if (check && this.o.clock() - check.at <= 7 * 86_400_000 && security > 0)
+		const securityKernel = check
+			? securityKernelNote(check.result.packages, check.result.kernels)
+			: null;
+		if (
+			check &&
+			this.o.clock() - check.at <= 7 * 86_400_000 &&
+			(security > 0 || securityKernel)
+		) {
+			const count = `${security} security update${security === 1 ? "" : "s"} waiting`;
+			// A held one is told with the script's sentence alone. Else Maintenance's Install button keeps a new kernel back,
+			// so the line says how this one gets in.
+			const held = check.result.kernels?.find((k) => k.held !== null)?.held;
+			const kernelTitle = held ? SECURITY_KERNEL_HELD : SECURITY_KERNEL_WAITS;
+			const how = held ?? SECURITY_KERNEL_HOW;
+			// a kernel updated in place is one of the packages, and auto-update may well leave that one
+			const inPlace = check.result.kernels?.some((k) =>
+				check.result?.packages.some((p) => p.name === k.meta),
+			);
+			const packages = inPlace
+				? "Install them in Maintenance."
+				: "Install them in Maintenance, or let auto-update install them (Maintenance > Auto-update).";
 			items.push({
 				id: "apt-security-updates",
 				level: "warn",
-				title: `${security} security update${security === 1 ? "" : "s"} waiting`,
-				detail:
-					"Install them in Maintenance, or let auto-update install them (Maintenance > Auto-update).",
+				title: securityKernel
+					? security > 0
+						? `${count} · ${kernelTitle}`
+						: `A${kernelTitle.slice(1)}`
+					: count,
+				detail: securityKernel
+					? security > 0
+						? `${packages} ${how}`
+						: how
+					: packages,
 				href: "/maintenance",
 			});
+		}
 		return items;
 	}
 }

@@ -48,6 +48,7 @@ import {
 	firstSilent,
 	mustAnswer,
 	silentForBuild,
+	UNREAD_COMPOSE,
 } from "../../stacks/answers.js";
 import { isInside, type StackLayout } from "../../stacks/layout.js";
 import type { StackRow } from "../../stacks/store.js";
@@ -185,7 +186,11 @@ export interface DockerBackupDeps {
 		byName(name: string): StackRow | null;
 		byId(id: string): StackRow | null;
 		layoutOf(row: StackRow): StackLayout;
-		services(name: string): Promise<
+		/** Throws where the services are not known (see `StackService.knownServices`). */
+		services(
+			name: string,
+			o?: { patient?: boolean },
+		): Promise<
 			{
 				name: string;
 				image: string | null;
@@ -709,13 +714,18 @@ export class DockerBackupService {
 		return (await this.stackVolumes(this.requireStack(name))).config;
 	}
 
-	/** A stack's services; none where they cannot be read. A folder that does not answer is said, never read as none. */
-	private async servicesOf(stack: string) {
-		return this.d.stacks.services(stack).catch((error) => {
+	/**
+	 * A stack's services. `read` is false where the compose file could not be read: the empty list then says nothing about the
+	 * stack, and nothing may be forgotten or left out because of it. A folder that does not answer throws.
+	 */
+	private async servicesOf(stack: string, o: { patient?: boolean } = {}) {
+		try {
+			return { services: await this.d.stacks.services(stack, o), read: true };
+		} catch (error) {
 			if (error instanceof NeoError && error.code === "UNAVAILABLE")
 				throw error;
-			return [];
-		});
+			return { services: [], read: false };
+		}
 	}
 
 	/**
@@ -729,16 +739,20 @@ export class DockerBackupService {
 		});
 	}
 
-	private async stackVolumes(row: StackRow): Promise<StackVolumes> {
+	private async stackVolumes(
+		row: StackRow,
+		o: { patient?: boolean } = {},
+	): Promise<StackVolumes> {
 		const name = row.name;
 		const stored = this.storedConfig(row.id);
 		const switches = storedUnnamed(this.configOf(row.id));
 		const all = await this.d.volumes();
 		// a list that cannot be read throws: it must not look like an app without unnamed volumes
-		const uses = stackUses(
-			name,
-			await this.d.docker.containers({ all: true, project: name }),
-		);
+		const containers = await this.d.docker.containers({
+			all: true,
+			project: name,
+		});
+		const uses = stackUses(name, containers);
 		const live = stackLiveVolumes(name, all, uses);
 		const found = new Map(live.map((v) => [v.name, v]));
 		// the one rule (eligibility.ts): a volume on the NAS is listed, never backed up; one the settings do not name is backed up
@@ -762,7 +776,9 @@ export class DockerBackupService {
 				gone: true,
 			});
 		}
-		const services = await this.servicesOf(name);
+		const { services, read } = await this.servicesOf(name, o);
+		// with a file that cannot be read, the containers say whether there is a database to stop
+		const images = read ? services : containers;
 		return {
 			config: {
 				stack: name as StackName,
@@ -770,7 +786,7 @@ export class DockerBackupService {
 				projectDir: stackBackupProjectDir(stored),
 				stopDuringBackup:
 					stored?.stopDuringBackup ??
-					services.some((s) => s.image !== null && DB_IMAGE.test(s.image)),
+					images.some((s) => s.image !== null && DB_IMAGE.test(s.image)),
 			},
 			uses,
 			switches,
@@ -1157,7 +1173,7 @@ export class DockerBackupService {
 	): Promise<{ jobId: string }> {
 		const { repoDir, image, s } = await this.prepare(row, { needsStack: true });
 		await this.folderAnswers(row);
-		const { config, uses } = await this.stackVolumes(row);
+		const { config, uses } = await this.stackVolumes(row, { patient: true });
 		const layout = this.d.stacks.layoutOf(row);
 		const taken = config.volumes.filter((v) => v.enabled && !v.nfs && !v.gone);
 		const volumes = taken.map((v) => v.name);
@@ -1253,9 +1269,9 @@ export class DockerBackupService {
 	 */
 	async mountsOf(stack: string): Promise<StackMount[]> {
 		const row = this.requireStack(stack);
-		const config = await this.stackConfig(stack);
+		const { config } = await this.stackVolumes(row, { patient: true });
 		const layout = this.d.stacks.layoutOf(row);
-		await mustAnswer([layout.projectDir]);
+		await mustAnswer([layout.projectDir], { patient: true });
 		const out: StackMount[] = [
 			{
 				id: "project",
@@ -1289,7 +1305,7 @@ export class DockerBackupService {
 					volumes: there,
 				});
 		}
-		const services = await this.servicesOf(stack);
+		const { services } = await this.servicesOf(stack, { patient: true });
 		const binds = new Set<string>();
 		for (const s of services)
 			for (const m of s.mounts ?? [])
@@ -1332,7 +1348,17 @@ export class DockerBackupService {
 	): Promise<BindCandidate[]> {
 		const row = this.requireStack(stack);
 		const layout = this.d.stacks.layoutOf(row);
-		const services = await this.servicesOf(stack);
+		const { services, read } = await this.servicesOf(stack, o);
+		// what the stack binds is not known: every stored switch stays, and says why its folder is not taken
+		if (!read)
+			return storedBinds(this.d.db, row.id).map((b) => ({
+				source: b.source,
+				key: bindKey(b.source),
+				enabled: b.enabled,
+				problem: UNREAD_COMPOSE,
+				file: false,
+				nas: false,
+			}));
 		const found = new Map<string, boolean>();
 		for (const s of services)
 			for (const m of s.mounts ?? [])
@@ -1641,7 +1667,7 @@ export class DockerBackupService {
 		const { repoDir, image, s } = await this.prepare(row, { needsStack: true });
 		await this.folderAnswers(row);
 		const layout = this.d.stacks.layoutOf(row);
-		const { config, uses } = await this.stackVolumes(row);
+		const { config, uses } = await this.stackVolumes(row, { patient: true });
 		const chosen = new Set(
 			input.mounts
 				.filter((m) => m.startsWith("volume:"))
@@ -2110,7 +2136,7 @@ export class DockerBackupService {
 	 */
 	planReader(row: StackRow, listed?: StackSnapshots) {
 		const load = async () => ({
-			now: await this.stackVolumes(row),
+			now: await this.stackVolumes(row, { patient: true }),
 			snapshots: listed ?? (await this.snapshotsWithTag(stackTag(row.name))),
 		});
 		let read: ReturnType<typeof load> | undefined;

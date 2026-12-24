@@ -77,13 +77,20 @@ colours" in `second-box.md`).
 
 A new Debian kernel is a new package, so an ordinary upgrade keeps it back. Auto-update of the host (Maintenance > Auto-update)
 installs it with the other security updates when the host item may reboot. Without that permission nothing of it is installed, and
-the run says so.
+the run says so. While one waits, the host's row in Maintenance says "a security kernel waits" and Home counts it with the waiting
+security updates. **Install** in Maintenance leaves it out: auto-update installs it only when the host is set to update by itself
+and may reboot; otherwise `sudo apt upgrade` installs it, and it runs after the next reboot. A kernel that is held back (see below)
+is said as "a security kernel is held", with the reason, on Home, in the row, on the host's screen, in the run summaries and to the
+Assistant.
 
 Only the kernel that your installed `linux-image-<architecture>` package (also `cloud` and `rt`) asks for is installed, and only when
-it comes from Debian's security archive. Other kernels stay yours to install, with `sudo apt upgrade`. The kernel is also left
-alone, with a sentence that says why, when a package is on hold, an earlier installation did not finish (or another one is
-running), the computer builds its own kernel modules (dkms), `/boot`, the EFI partition (systemd-boot) or the system disk is too
-full, or installing it would remove or add anything else.
+it comes from Debian's security archive. Other kernels stay yours to install, with `sudo apt upgrade`; neod never installs them.
+When Debian's main archive has a newer one (a point release), the host's row says "a newer kernel waits: sudo apt upgrade". It does
+not count as a security update and Home raises no warning for it. Where the security archive has a newer kernel than yours
+underneath it, the line says "a newer kernel with security fixes waits". The security kernel is also left alone, with a sentence
+that says why, when a package is on hold, an earlier installation did not finish (or another one is running), the computer builds its own
+kernel modules (dkms), `/boot`, the EFI partition (systemd-boot) or the system disk is too full, or installing it would remove or
+add anything else.
 
 The older kernels stay installed. If the new one does not start the computer, pick the older one in the boot menu. That choice holds
 for one start: the next one takes the new kernel again unless you change the boot menu's default (`GRUB_DEFAULT` in
@@ -99,6 +106,8 @@ With the default pinned to an older kernel this stays so after the next one; rem
 The same holds while a newer kernel has no initramfs: Home says not to reboot. `sudo dpkg --configure -a` finishes an interrupted
 installation; if the initramfs is still missing, `sudo dpkg-reconfigure linux-image-<version>` builds it. It also holds while neod
 cannot list `/boot` (a stock Debian lets everybody list it), because it cannot tell then what the next start would use.
+`sudo chmod 755 /boot` allows it again; where `/boot` is a FAT partition, that changes nothing, so set `umask=0022` for it in
+`/etc/fstab` and mount it again.
 
 With the encrypted state the kernel is installed and the reboot waits for you. A second server gets no package updates through neod,
 and neod never reboots it by itself.

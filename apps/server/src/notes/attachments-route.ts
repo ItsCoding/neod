@@ -175,7 +175,10 @@ export function registerNotesFiles(
 				.header("content-length", String(file.size))
 				.header(
 					"content-disposition",
-					file.inline ? "inline" : contentDisposition(file.downloadName),
+					contentDisposition(
+						file.downloadName,
+						file.inline ? "inline" : "attachment",
+					),
 				)
 				.header("x-content-type-options", "nosniff")
 				.header("cache-control", "private, max-age=3600")

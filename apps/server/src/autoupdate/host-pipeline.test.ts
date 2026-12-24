@@ -47,6 +47,10 @@ interface Opts {
 	kernelRelease?: string;
 	/** Why the host must not reboot by itself because of `/boot`. */
 	kernelHold?: KernelHold | null;
+	/** The answers of one hold after the other (the last one repeats). */
+	kernelHolds?: (KernelHold | null)[];
+	/** The newer kernels of the main archive the check names. */
+	manualKernels?: AptCheckResult["manualKernels"];
 	/** The encrypted state is configured. */
 	stateLocked?: boolean;
 	overrides?: Parameters<typeof resolveSettings>[2];
@@ -140,7 +144,9 @@ function rig(o: Opts = {}) {
 		keptBack: [],
 		downloadBytes: null,
 		...(o.kernels ? { kernels: o.kernels } : {}),
+		...(o.manualKernels ? { manualKernels: o.manualKernels } : {}),
 	};
+	let holdCalls = 0;
 	let checks = 0;
 	let listings = 0;
 	let runCounter = 0;
@@ -281,7 +287,13 @@ function rig(o: Opts = {}) {
 		}),
 		bootId: () => o.bootId ?? null,
 		kernelRelease: () => o.kernelRelease ?? "6.12.38+deb13-amd64",
-		kernelHold: () => o.kernelHold ?? null,
+		kernelHold: () => {
+			holdCalls += 1;
+			const holds = o.kernelHolds;
+			return holds
+				? (holds[Math.min(holdCalls, holds.length) - 1] ?? null)
+				: (o.kernelHold ?? null);
+		},
 		...(o.stateLocked ? { stateLocked: () => true } : {}),
 		audit: (action, target) => calls.push(`audit ${action} ${target}`),
 	};
@@ -1699,6 +1711,40 @@ describe("security kernels", () => {
 		]);
 	});
 
+	test.each([true, false])(
+		"a held kernel is said as held in the summary, also when the host may not reboot (allowed: %s)",
+		async (allowReboot) => {
+			const held = "/boot has 20 MB free.";
+			const alone = await rig({
+				packages: [],
+				kernels: [kernel(held)],
+				overrides: { allowReboot },
+			}).go();
+			expect(alone.summary).toBe(`Nothing was installed. ${held}`);
+
+			const t = rig({
+				packages: [pkg("curl")],
+				kernels: [kernel(held)],
+				overrides: { allowReboot },
+			});
+			const out = await t.go();
+			expect(out.summary).toContain(`A security kernel is held: ${held}`);
+			expect(t.held).toEqual([
+				{ what: "linux-image-amd64", reason: "other", detail: held },
+			]);
+
+			// beside something that does wait for a permission, the kernel is not counted among those
+			const both = await rig({
+				packages: [pkg("docker-ce")],
+				kernels: [kernel(held)],
+				overrides: { allowReboot },
+			}).go();
+			expect(both.summary).toBe(
+				`1 update waits for your permission: docker-ce. A security kernel is held: ${held}`,
+			);
+		},
+	);
+
 	test("when the only thing waiting is a blocked kernel the summary says why, not that a permission is missing", async () => {
 		const t = rig({
 			packages: [],
@@ -1723,7 +1769,9 @@ describe("security kernels", () => {
 		});
 		const out = await t.go();
 		expect(out.outcome).toBe("held");
-		expect(out.summary).toBe("Nothing was installed: 1 update was held back");
+		expect(out.summary).toBe(
+			"Nothing was installed: 1 update was held back. A security kernel is held: linux-image-amd64 is on hold (apt-mark hold), so the new kernel is not installed.",
+		);
 		expect(t.held[0]?.detail).toMatch(/on hold/);
 		expect(t.calls).not.toContain("reboot");
 	});
@@ -1833,6 +1881,48 @@ describe("security kernels", () => {
 			]);
 		},
 	);
+
+	// Stopping the machines takes up to three minutes: a kernel installed by hand meanwhile (half done perhaps) holds too.
+	test("a hold that begins while the machines stop: no reboot, the machines are started again", async () => {
+		const t = rebooting({
+			packages: [pkg("libc6")],
+			running: ["haos"],
+			overrides: { allowReboot: true },
+			kernelHolds: [null, INCOMPLETE],
+		});
+		const out = await t.go();
+		expect(t.calls).toContain("power shutdown haos");
+		expect(t.calls).not.toContain("reboot");
+		expect(t.calls).toContain("power start haos");
+		expect(out).toMatchObject({ outcome: "updated", level: "warn" });
+		expect(out.rebootWaiting).toBeUndefined();
+		expect(out.summary).toContain(
+			`do not reboot: kernel ${NEW} has no initramfs. The machines were started again: haos.`,
+		);
+		expect(t.held).toEqual([
+			{
+				what: "Kernel",
+				reason: "other",
+				detail: `${kernelHoldText(INCOMPLETE).detail} The machines were started again: haos.`,
+			},
+		]);
+	});
+
+	test("nothing waits but a newer kernel of the main archive: the run says it and installs nothing", async () => {
+		const t = rig({
+			packages: [],
+			manualKernels: [
+				{ meta: "linux-image-amd64", from: "6.12.41-1", to: "6.12.57-1" },
+			],
+		});
+		const out = await t.go();
+		expect(out).toMatchObject({
+			outcome: "nothing",
+			summary:
+				"No updates are waiting, but a newer kernel waits: sudo apt upgrade",
+		});
+		expect(t.calls).toEqual(["check"]);
+	});
 
 	// An earlier run may have said that a reboot waits; under a hold none of its words or parts may still ask for one.
 	test.each<[string, Opts]>([

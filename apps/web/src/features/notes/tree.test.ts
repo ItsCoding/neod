@@ -27,6 +27,7 @@ const note = (
 	createdAt: ++counter,
 	updatedAt: counter,
 	trashedAt: null,
+	fullWidth: false,
 	...over,
 });
 

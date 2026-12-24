@@ -86,11 +86,25 @@ describe("a folder that does not answer", () => {
 
 	test("a switched-on bind: the run fails instead of taking less", async () => {
 		gone.folder = media;
-		expect(await end(() => rig.service.runNow("app"))).toMatch(
-			new RegExp(`${media}.*(did|does) not answer`),
+		expect(await end(() => rig.service.runNow("app"))).toContain(
+			`${media}: It does not answer`,
 		);
 		expect(rig.restic.calledWith("backup")).toEqual([]);
 	});
+
+	test.each([
+		["a run", () => rig.service.runNow("app")],
+		["the list for an auto-update", () => rig.service.mountsOf("app")],
+	])(
+		"a sleeping disk gets its 30 seconds after a restart too: %s",
+		async (_, work) => {
+			forgetAnalysis();
+			gone.folder = media;
+			expect(await end(work)).toContain(
+				`${media} did not answer within 30 seconds`,
+			);
+		},
+	);
 
 	test("the safety copy before an update fails too", async () => {
 		gone.folder = projectDir();

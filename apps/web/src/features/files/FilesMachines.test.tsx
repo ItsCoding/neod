@@ -1683,6 +1683,110 @@ describe("what the review of the screens asked for", () => {
 		expect(within(frame).queryByText(/is busy/)).toBeNull();
 	});
 
+	/** A machine's files with the tree unfolded from `/` to the folder on screen. */
+	const unfolded = async () => {
+		const user = userEvent.setup();
+		const opened = await openMachine();
+		const tree = within(opened.frame).getByRole("tree", { name: "Folders" });
+		await user.click(within(tree).getByRole("button", { name: "Expand /" }));
+		await within(tree).findByRole("treeitem", { name: /etc/ });
+		await waitFor(() =>
+			expect(
+				new Set(api.list.mock.calls.map(([i]) => (i as { path: string }).path)),
+			).toEqual(new Set(["/", "/home", DEV])),
+		);
+		api.list.mockClear();
+		return { ...opened, user };
+	};
+	const pause = (ms = 100) => new Promise((resolve) => setTimeout(resolve, ms));
+
+	it("'Refresh' of a machine that refuses asks it once, however many folders are unfolded", async () => {
+		const { frame, user } = await unfolded();
+		api.list.mockRejectedValue(unavailable(true));
+		await user.click(within(frame).getByRole("button", { name: "Refresh" }));
+		await waitFor(() => expect(api.list).toHaveBeenCalled());
+		await pause();
+		expect(api.list).toHaveBeenCalledTimes(1);
+	});
+
+	it("a folder neod was too busy to list is not asked again once the machine refused", async () => {
+		const { frame, user } = await unfolded();
+		const list = api.list.getMockImplementation() as NonNullable<
+			ReturnType<typeof api.list.getMockImplementation>
+		>;
+		api.list.mockImplementation(async (input: { path: string } & Where) => {
+			if (input.path === "/")
+				throw trpcError("vm-web is busy; try again in a moment", "UNAVAILABLE");
+			if (input.path === "/home") {
+				await pause(20);
+				throw unavailable(true);
+			}
+			return list(input);
+		});
+		await user.click(within(frame).getByRole("button", { name: "Refresh" }));
+		await pause(1300);
+		expect(
+			api.list.mock.calls.filter(([i]) => (i as { path: string }).path === "/"),
+		).toHaveLength(1);
+	});
+
+	it("a folder unfolded while the machine refuses says that it was not read", async () => {
+		const user = userEvent.setup();
+		const { frame } = await openMachine();
+		const tree = within(frame).getByRole("tree", { name: "Folders" });
+		api.list.mockRejectedValue(unavailable(true));
+		await user.click(within(frame).getByRole("button", { name: "Refresh" }));
+		await within(frame).findAllByText(/cannot be listed now/);
+		await user.click(within(tree).getByRole("button", { name: "Expand /" }));
+		expect(await within(tree).findByText("Not read yet")).toBeTruthy();
+	});
+
+	it("'Refresh' goes no further when a busy listing gave up because the machine is down", async () => {
+		// with the tree unfolded there are other folders that could be asked
+		const { frame, user } = await unfolded();
+		// an upload that is refused: the machine is down, the folder on screen is not asked by it
+		api.stat.mockRejectedValue(unavailable(true));
+		await user.upload(
+			within(frame).getByTestId("fb-picker"),
+			new File(["x"], "up.txt"),
+		);
+		await within(frame).findAllByText(/cannot be listed now/);
+		api.list.mockClear();
+		api.list.mockRejectedValue(
+			trpcError("vm-web is busy; try again in a moment", "UNAVAILABLE"),
+		);
+		await user.click(within(frame).getByRole("button", { name: "Refresh" }));
+		// longer than the wait between two tries of a busy call
+		await pause(1300);
+		expect(
+			new Set(api.list.mock.calls.map(([i]) => (i as { path: string }).path)),
+		).toEqual(new Set([DEV]));
+	});
+
+	it("another account seen when the tab comes back: one folder is asked first", async () => {
+		await unfolded();
+		api.list.mockRejectedValue(unavailable(true));
+		api.access.mockResolvedValue({ enrolled: true, user: "ops", tmux: true });
+		act(() => {
+			focusManager.setFocused(false);
+			focusManager.setFocused(true);
+		});
+		await waitFor(() => expect(api.list).toHaveBeenCalled());
+		await pause();
+		expect(api.list).toHaveBeenCalledTimes(1);
+	});
+
+	it("the page of a machine that cannot be reached says what kind of failure it was", async () => {
+		api.machine.mockResolvedValue(
+			view({
+				state: "unreachable",
+				text: "Connection refused. Check that its ssh server is on and listens on its ssh port, and that no ban list (such as fail2ban) refuses this server.",
+			}),
+		);
+		const { frame } = await open();
+		await within(frame).findByText(/^Connection refused\. Check that/);
+	});
+
 	it("access set up anew with another account while files are open: Home is read as that account", async () => {
 		const { frame, queryClient } = await openMachine();
 		const before = api.home.getMockImplementation() as NonNullable<

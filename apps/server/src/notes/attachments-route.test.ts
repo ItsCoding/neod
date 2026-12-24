@@ -301,7 +301,7 @@ describe("GET /api/notes/files/:fileId", () => {
 		expect(res.rawPayload).toEqual(PNG);
 		expect(res.headers).toMatchObject({
 			"content-type": "image/png",
-			"content-disposition": "inline",
+			"content-disposition": `inline; filename="pic.png"; filename*=UTF-8''pic.png`,
 			"x-content-type-options": "nosniff",
 			"cache-control": "private, max-age=3600",
 			"cross-origin-resource-policy": "same-origin",

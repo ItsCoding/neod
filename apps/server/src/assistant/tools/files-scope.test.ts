@@ -36,6 +36,7 @@ interface FakeStack {
 	/** What `stacks.directoryFolder` answers for a directory stack: its real path (default: `projectDir`), or a refusal. */
 	realDir?: string | NeoError;
 	unanswered?: string;
+	servicesUnread?: boolean;
 }
 
 const stackOf = (over: Partial<FakeStack> = {}): FakeStack => ({
@@ -199,6 +200,16 @@ describe("resolveScope", () => {
 			),
 		).rejects.toThrow(
 			"/mnt/neo/nas/data does not answer (is the server of that share reachable?), so neod cannot tell which files of web are in use",
+		);
+	});
+
+	test("with a compose file that cannot be read, every file of the stack counts as live data", async () => {
+		const scope = await resolveScope(
+			fakeCaller({ stacks: { web: stackOf({ servicesUnread: true }) } }),
+			{ stack: "web" },
+		);
+		expect(() => checkWrite(scope, ["data/x"], { liveData: false })).toThrow(
+			/is live data/,
 		);
 	});
 

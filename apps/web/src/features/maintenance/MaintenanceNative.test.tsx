@@ -124,6 +124,98 @@ describe("Maintenance in a desktop window", () => {
 		expect(within(frame).queryByTestId("mx-row-host:host")).toBeNull();
 	});
 
+	it("a security kernel, which is in none of the packages, counts in the facts and is said under them", async () => {
+		api.updates.apt.status.query.mockResolvedValue({
+			...status(),
+			lastCheck: {
+				checkedAt: Date.now(),
+				packages: [],
+				keptBack: ["linux-image-amd64"],
+				downloadBytes: 0,
+				kernels: [
+					{
+						meta: "linux-image-amd64",
+						from: "6.12.41-1",
+						to: "6.12.43-1",
+						image: "linux-image-6.12.43+deb13-amd64",
+						held: null,
+					},
+				],
+			},
+		});
+		renderNative(`/maintenance/targets/${encodeURIComponent("host:host")}`, {
+			device: "desktop",
+			features: FEATURES,
+		});
+		const frame = await frameOf();
+		expect(
+			await within(frame).findByText(
+				"A security kernel waits (linux-image-amd64). Auto-update installs a security kernel only when the host is set to update by itself and may reboot; otherwise sudo apt upgrade installs it, and it runs after the next reboot.",
+			),
+		).toBeTruthy();
+		// it is not also said to be held back for new dependencies
+		expect(within(frame).queryByText(/held back/)).toBeNull();
+		const card = hero(frame);
+		for (const fact of ["Updates", "Security"])
+			expect(within(card).getByText(fact).parentElement?.textContent).toContain(
+				"1",
+			);
+	});
+
+	it("a held security kernel says the root script's reason and promises nothing", async () => {
+		api.updates.apt.status.query.mockResolvedValue({
+			...status(),
+			lastCheck: {
+				checkedAt: Date.now(),
+				packages: [],
+				keptBack: ["linux-image-amd64"],
+				downloadBytes: 0,
+				kernels: [
+					{
+						meta: "linux-image-amd64",
+						from: "6.12.41-1",
+						to: "6.12.43-1",
+						image: "linux-image-6.12.43+deb13-amd64",
+						held: "/boot has 20 MB free. Make room first.",
+					},
+				],
+			},
+		});
+		renderNative(`/maintenance/targets/${encodeURIComponent("host:host")}`, {
+			device: "desktop",
+			features: FEATURES,
+		});
+		const frame = await frameOf();
+		const note = await within(frame).findByText(/A security kernel is held/);
+		expect(note.textContent).toBe(
+			"A security kernel is held (linux-image-amd64): /boot has 20 MB free. Make room first. ",
+		);
+		expect(within(frame).queryByText(/auto-update installs/i)).toBeNull();
+	});
+
+	it("a newer kernel of the main archive is not said a second time as a held-back package", async () => {
+		api.updates.apt.status.query.mockResolvedValue({
+			...status(),
+			lastCheck: {
+				checkedAt: Date.now(),
+				packages: [],
+				keptBack: ["linux-image-amd64", "mesa-vulkan-drivers"],
+				downloadBytes: 0,
+				manualKernels: [
+					{ meta: "linux-image-amd64", from: "6.12.41-1", to: "6.12.57-1" },
+				],
+			},
+		});
+		renderNative(`/maintenance/targets/${encodeURIComponent("host:host")}`, {
+			device: "desktop",
+			features: FEATURES,
+		});
+		const frame = await frameOf();
+		const note = await within(frame).findByText(/held back/);
+		expect(note.textContent).toContain("1 package is held back");
+		expect(note.textContent).not.toContain("linux-image-amd64");
+	});
+
 	it("the hero's back link goes up to the Overview", async () => {
 		const user = userEvent.setup();
 		renderNative(`/maintenance/targets/${encodeURIComponent("host:host")}`, {

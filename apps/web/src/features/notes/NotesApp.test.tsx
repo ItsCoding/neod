@@ -23,14 +23,20 @@ vi.mock("./NoteEditorLazy", () => ({
 		noteId,
 		onState,
 		autoFocus,
+		fullWidth,
 	}: {
+		fullWidth?: boolean;
 		noteId: string;
 		onState: (s: "synced") => void;
 		autoFocus?: boolean;
 	}) => {
 		onState("synced");
 		return (
-			<div data-autofocus={String(Boolean(autoFocus))} data-testid="editor">
+			<div
+				data-autofocus={String(Boolean(autoFocus))}
+				data-full={String(Boolean(fullWidth))}
+				data-testid="editor"
+			>
 				editor for {noteId}
 			</div>
 		);
@@ -685,5 +691,43 @@ describe("the status line and the narrow layout", () => {
 					`${v.id}: ${v.nodes.map((n) => n.html.slice(0, 120)).join(" | ")}`,
 			),
 		).toEqual([]);
+	});
+});
+
+describe("page width", () => {
+	const widthButton = () => screen.getByRole("button", { name: "Full width" });
+	const full = () => screen.getByTestId("editor").getAttribute("data-full");
+
+	it("switches the open page between normal and full width", async () => {
+		mount({ noteId: id("home") });
+		await screen.findByTestId("editor");
+		expect(widthButton().getAttribute("aria-pressed")).toBe("false");
+		expect(full()).toBe("false");
+		await userEvent.click(widthButton());
+		await waitFor(() => expect(full()).toBe("true"));
+		expect(widthButton().getAttribute("aria-pressed")).toBe("true");
+		await userEvent.click(widthButton());
+		await waitFor(() => expect(full()).toBe("false"));
+		expect(api.called("setWidth")).toEqual([
+			{ id: id("home"), fullWidth: true },
+			{ id: id("home"), fullWidth: false },
+		]);
+	});
+
+	it("changes at once and goes back with a reason when the server refuses", async () => {
+		mount({ noteId: id("home") });
+		await screen.findByTestId("editor");
+		let release: () => void = () => {};
+		api.holding = new Promise((resolve) => {
+			release = resolve;
+		});
+		api.failNext.set("setWidth", new Error("Read-only"));
+		await userEvent.click(widthButton());
+		await waitFor(() => expect(full()).toBe("true"));
+		release();
+		expect(
+			await screen.findByText(/Could not change the width of "home"/),
+		).toBeTruthy();
+		await waitFor(() => expect(full()).toBe("false"));
 	});
 });

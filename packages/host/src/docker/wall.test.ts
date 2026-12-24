@@ -792,6 +792,11 @@ describe("what a build reads or writes, judged before it starts", () => {
 	test.each([
 		["a stack of that name is its own", "/srv/stacks/backups", true],
 		["a stack of another name is not", "/srv/stacks/blog", false],
+		[
+			"a link inside that stack's folder is not",
+			"/srv/stacks/backups/x",
+			false,
+		],
 	])(
 		"a folder `backups` below a share's docker folder: %s",
 		async (_w, folder, given) => {

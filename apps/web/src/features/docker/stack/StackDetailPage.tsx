@@ -151,6 +151,11 @@ export function StackDetailPage({
 			<StackHeader stack={stack} />
 			{/* on every tab: a deploy can be started, and followed, from most of them */}
 			<ApprovalBanner key={stack.id} stack={stack} />
+			{stack.unanswered ? (
+				<Banner kind="warn" title="A folder of this stack does not answer">
+					{`${stack.unanswered} does not answer (is the server of that share reachable?), so the services are not listed.`}
+				</Banner>
+			) : null}
 			{(DOCKER_ROUTE_NAMES as readonly string[]).includes(stack.name) ? (
 				<Banner kind="warn" title="This name is also a Docker page">
 					{`/docker/${stack.name} opens the ${stack.name} list of the Docker section, not this stack. Use the tabs to reach it, or duplicate the stack under another name. It keeps working as it is.`}
