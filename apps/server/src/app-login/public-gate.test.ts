@@ -579,6 +579,21 @@ describe("an app that is told", () => {
 		expect(answer.body).not.toContain("9000");
 	});
 
+	test("the owner's word that nothing else reaches it counts for the service and port it was given for", async () => {
+		// a release neod cannot read: only the owner can say that no other way leads to it
+		db.update(stack).set({ deployedRev: 1 }).run();
+		for (const confirmedTarget of [
+			null,
+			`stack:${STACK}:web:9000`,
+			`stack:${STACK}:api:8080`,
+		]) {
+			tell({ confirmedTarget });
+			await refused(await ask(withPass()), "public-held");
+		}
+		tell();
+		expect((await ask(withPass())).status).toBe(204);
+	});
+
 	test("switching a person off acts at the next request", async () => {
 		tell();
 		const on = gate();
