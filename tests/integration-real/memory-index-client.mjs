@@ -35,7 +35,8 @@ socket.on("data", (chunk) => {
 	}
 });
 socket.on("close", () => {
-	if (replies.length < queue.length) process.exitCode = 3;
+	// a socket that could not be connected closes too: its code stays
+	if (replies.length < queue.length) process.exitCode ||= 3;
 	clearTimeout(timer);
 });
 socket.on("error", (error) => {

@@ -45,7 +45,8 @@ assert.throws(() => fs.accessSync("/var/lib/neo/memory-model", fs.constants.W_OK
 
 interface Reply {
 	ok: boolean;
-	pid: number;
+	/** Another one in every process; the process id is always 1 to itself. */
+	instance: number;
 	hits?: { session: string }[];
 }
 
@@ -210,9 +211,9 @@ describe.skipIf(skipRealHost)("Memory's search index as a unit", () => {
 	});
 
 	it("is started again after it was killed, and neod stays up", () => {
-		const first = ask(progress)[0]?.pid;
+		const first = ask(progress)[0]?.instance;
 		sh("systemctl kill -s KILL neo-memory.service");
-		const second = ask(progress)[0]?.pid;
+		const second = ask(progress)[0]?.instance;
 		expect(second).toBeGreaterThan(0);
 		expect(second).not.toBe(first);
 		expect(active("neo.service")).toBe(true);
@@ -229,6 +230,30 @@ describe.skipIf(skipRealHost)("Memory's search index as a unit", () => {
 		expect(ask(progress)[0]?.ok).toBe(true);
 		dropIn([]);
 	});
+
+	it(
+		"comes with an update of an installation that had no unit",
+		() => {
+			sh(
+				"systemctl disable --now neo-memory.socket neo-memory.service; rm /etc/systemd/system/neo-memory.socket /etc/systemd/system/neo-memory.service; systemctl daemon-reload",
+			);
+			// as update/run.sh does it: install.sh of the new release, with the flags it works out for this host
+			const updated = run(
+				[
+					"bash",
+					"-c",
+					`cd ${remote}/a/neo && . install/update/lib.sh && mapfile -t flags < <(update_flags) && bash install/install.sh "\${flags[@]}"`,
+				],
+				undefined,
+				900_000,
+			);
+			expect(updated.status, updated.out.slice(-3000)).toBe(0);
+			expect(sh("systemctl is-enabled neo-memory.socket")).toBe("enabled\n");
+			expect(active("neo-memory.socket")).toBe(true);
+			expect(ask(progress)[0]?.ok).toBe(true);
+		},
+		20 * 60_000,
+	);
 
 	it("passes its lines of verify.sh", () => {
 		const out = run(["bash", `${remote}/a/neo/install/verify.sh`]).out;
