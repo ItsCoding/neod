@@ -3213,8 +3213,11 @@ describe("pasting files", () => {
 		]);
 		renderWorkspace();
 		await live();
-		await waitFor(() => expect(mocks.targets).toHaveBeenCalled());
-		await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+		await waitFor(() =>
+			expect(lastQueryClient?.getQueryData(targetsKey)).toBeDefined(),
+		);
+		// the page is told of it on a timer set before this one
+		await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 		paste(note(0), "[Image: a]");
 		expect(await screen.findByText("The pictures were not taken")).toBeTruthy();
 		expect(
