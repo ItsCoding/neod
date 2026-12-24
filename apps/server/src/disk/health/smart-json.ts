@@ -122,10 +122,13 @@ function attributeWear(json: Json): number | null {
 		const entry = attribute(json, id);
 		if (entry?.name !== name) continue;
 		const value = count(entry.value);
-		if (value === null || value < 1 || value > 100) continue;
+		if (value === null || value > 100) continue;
+		const raw = count(obj(entry.raw).value);
 		// at 100: a drive that does not report it (raw 0); 233 is then as likely a count of what was written
-		if (value === 100 && (id === 233 || count(obj(entry.raw).value) === 0))
-			continue;
+		if (value === 100 && (id === 233 || raw === 0)) continue;
+		// at 0: no life left, unless not reported. 233 and 177 are also smartctl's default names, and no drive that means wear
+		// by them goes below 1
+		if (value === 0 && (id === 233 || id === 177 || raw === 0)) continue;
 		return 100 - value;
 	}
 	return null;
@@ -146,7 +149,9 @@ export function wearOf(reading: unknown): number | null {
 	const statistic = byte(deviceStatistic(json, 7, 8));
 	const counted = attributeWear(json);
 	if (statistic === null) return counted;
-	return counted !== null && Math.abs(statistic - counted) > WEAR_AGREE
+	// the statistics count past 100 and a life value cannot: past its life both say the same
+	return counted !== null &&
+		Math.abs(Math.min(statistic, 100) - counted) > WEAR_AGREE
 		? null
 		: statistic;
 }

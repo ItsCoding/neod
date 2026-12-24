@@ -347,9 +347,6 @@ describe("wear", () => {
 				),
 			),
 		).toBeNull();
-		// 0 is no figure of a life attribute
-		expect(wearOf(table(wearout233(0, 1234)))).toBeNull();
-		expect(wearOf(table(life231(0, 0)))).toBeNull();
 		// and 233 at 100 may as well count what was written
 		expect(wearOf(table(wearout233(100, 45_000)))).toBeNull();
 	});
@@ -391,6 +388,53 @@ describe("wear", () => {
 		expect(wearOf({ ...statistics(100), ...table(life231(95, 1)) })).toBeNull();
 		// a few percent apart is the same answer counted two ways
 		expect(wearOf({ ...statistics(6), ...table(life231(90, 1)) })).toBe(6);
+	});
+
+	// Every pair of the two figures of a SATA SSD. Down: the device statistics' percent used, which counts past 100. Across:
+	// the value of the maker's life attribute, percent left, which stops at the bottom of its scale (raw value 5: it reports).
+	// `-`: the drive does not give the figure, or (in the answer) neod shows no wear.
+	const _ = null;
+	const LIFE = [0, 1, 90, 99, 100, 120, 255, _] as const;
+	test.each([
+		// statistics, then the wear shown for each value of LIFE
+		[0, [_, _, 0, 0, 0, 0, 0, 0]],
+		[6, [_, _, 6, 6, 6, 6, 6, 6]],
+		[90, [90, 90, _, _, _, 90, 90, 90]],
+		[99, [99, 99, _, _, _, 99, 99, 99]],
+		[100, [100, 100, _, _, _, 100, 100, 100]],
+		[120, [120, 120, _, _, _, 120, 120, 120]],
+		[255, [255, 255, _, _, _, 255, 255, 255]],
+		[_, [100, 99, 10, 1, 0, _, _, _]],
+	] as const)("statistics %s against every life value", (used, shown) => {
+		expect(
+			LIFE.map((value) =>
+				wearOf({
+					...(used === null ? {} : statistics(used)),
+					...(value === null ? {} : table(life231(value, 5))),
+				}),
+			),
+		).toEqual(shown);
+	});
+
+	test("a drive far past its life is warned about, not healthy", () => {
+		const reading = readSmart(
+			smart({ ...statistics(140), ...table(life231(1, 5)) }),
+			0,
+			1,
+		);
+		expect(
+			judgeDrive(reading, { badSectors: null, crcErrors: null, hot: false }),
+		).toMatchObject({ health: "warning" });
+	});
+
+	test("a life value of 0 is a drive with no life left, unless its raw value is 0 too", () => {
+		expect(wearOf(table(life231(0, 5)))).toBe(100);
+		expect(wearOf(table(remain202(0, 100)))).toBe(100);
+		expect(wearOf(table(life231(0, 0)))).toBeNull();
+		expect(wearOf(table(remain202(0, 0)))).toBeNull();
+		// 233 and 177 are also smartctl's default names, and no drive that means wear by them goes below 1
+		expect(wearOf(table(wearout233(0, 1234)))).toBeNull();
+		expect(wearOf(table(levelling177(0, 1234)))).toBeNull();
 	});
 });
 
