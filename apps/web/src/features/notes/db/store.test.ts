@@ -73,7 +73,7 @@ describe("the store of a database", () => {
 
 	it("puts a refused change back and says why", async () => {
 		const { api, store, value, set, messages } = await setup();
-		api.failNext.set("apply", new Error("This database is full."));
+		api.failNext.set("change", new Error("This database is full."));
 		set(9);
 		await settled(store);
 		expect(value()).toBe(2);
@@ -85,7 +85,7 @@ describe("the store of a database", () => {
 		expect(set("many")).toBe(false);
 		expect(value()).toBe(2);
 		expect(messages).toEqual(["This needs a number."]);
-		expect(api.called("apply")).toHaveLength(0);
+		expect(api.called("change")).toHaveLength(0);
 	});
 
 	it("undoes and redoes its own changes", async () => {
@@ -165,7 +165,7 @@ describe("the store of a database", () => {
 		store.setReadOnly(true);
 		expect(set(5)).toBe(false);
 		expect(value()).toBe(2);
-		expect(api.called("apply")).toHaveLength(0);
+		expect(api.called("change")).toHaveLength(0);
 	});
 
 	it("knows when the connection is gone, and reads again when it is back", async () => {

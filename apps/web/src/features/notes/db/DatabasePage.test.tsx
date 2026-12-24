@@ -294,7 +294,7 @@ describe("the table of a database", () => {
 
 	it("says why a change is refused and shows the old value", async () => {
 		await mount();
-		api.failNext.set("apply", new Error("This database is full."));
+		api.failNext.set("change", new Error("This database is full."));
 		cell("Cost").focus();
 		await userEvent.keyboard("{Delete}");
 		expect(await screen.findByText("This database is full.")).toBeTruthy();

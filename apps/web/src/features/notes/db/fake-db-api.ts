@@ -55,7 +55,7 @@ export class FakeNotesDbApi implements NotesDbApi {
 	rev = 1;
 	calls: { name: string; input: unknown }[] = [];
 	failNext = new Map<string, Error>();
-	/** While set, apply waits for it. */
+	/** While set, a change waits for it. */
 	holding: Promise<void> | null = null;
 	watchers = new Set<NotesDbWatcher>();
 	pageSize = 100;
@@ -93,7 +93,7 @@ export class FakeNotesDbApi implements NotesDbApi {
 	}
 
 	commands(): DbCommand[] {
-		return this.called<NotesDbApplyInput>("apply").flatMap(
+		return this.called<NotesDbApplyInput>("change").flatMap(
 			(input) => input.commands as DbCommand[],
 		);
 	}
@@ -169,9 +169,9 @@ export class FakeNotesDbApi implements NotesDbApi {
 		return entry;
 	}
 
-	async apply(input: NotesDbApplyInput): Promise<NotesDbApplied> {
+	async change(input: NotesDbApplyInput): Promise<NotesDbApplied> {
 		await this.holding;
-		this.record("apply", input);
+		this.record("change", input);
 		const before = this.seen.get(input.commandId);
 		if (before) return before;
 		const result = applyAll(this.state, input.commands as DbCommand[], {

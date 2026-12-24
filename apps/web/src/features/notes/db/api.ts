@@ -31,7 +31,7 @@ export type NotesDbApi = {
 	entries(input: NotesDbEntriesInput): Promise<NotesDbPage>;
 	/** One entry, also a deleted one. */
 	entry(input: NotesDbEntryInput): Promise<DbEntry>;
-	apply(input: NotesDbApplyInput): Promise<NotesDbApplied>;
+	change(input: NotesDbApplyInput): Promise<NotesDbApplied>;
 	planType(input: NotesDbPlanTypeInput): Promise<NotesDbTypePlan>;
 	/** The entry's page, made if it has none. */
 	openPage(input: NotesDbEntryInput): Promise<{ pageId: string }>;
@@ -41,21 +41,12 @@ export type NotesDbApi = {
 	watch(input: NotesDbWatchInput, watcher: NotesDbWatcher): () => void;
 };
 
-type Query<I, O> = { query(input: I): Promise<O> };
-type Mutation<I, O> = { mutate(input: I): Promise<O> };
-
 /**
- * The server's router, named by the shared types. TODO: once `notes.db` is part of `AppRouter` here, use
- * `trpcClient.notes.db` and drop these.
+ * Not on the server yet (part D2b), named by the shared types. TODO: use `trpcClient.notes.db` for these two as well and
+ * drop this.
  */
-type Router = {
-	create: Mutation<NotesDbCreateInput, NoteNode>;
-	get: Query<NotesDbIdInput, NotesDbInfo>;
-	entries: Query<NotesDbEntriesInput, NotesDbPage>;
-	entry: Query<NotesDbEntryInput, DbEntry>;
-	apply: Mutation<NotesDbApplyInput, NotesDbApplied>;
-	planType: Query<NotesDbPlanTypeInput, NotesDbTypePlan>;
-	openPage: Mutation<NotesDbEntryInput, { pageId: string }>;
+type Later = {
+	openPage: { mutate(input: NotesDbEntryInput): Promise<{ pageId: string }> };
 	watch: {
 		subscribe(
 			input: NotesDbWatchInput,
@@ -71,28 +62,29 @@ type Router = {
 		): { unsubscribe(): void };
 	};
 };
-const router = () => (trpcClient.notes as unknown as { db: Router }).db;
+const later = () => (trpcClient.notes as unknown as { db: Later }).db;
 
 export const trpcNotesDbApi: NotesDbApi = {
-	create: (input) => router().create.mutate(input),
-	get: (input) => router().get.query(input),
-	entries: (input) => router().entries.query(input),
-	entry: (input) => router().entry.query(input),
-	apply: (input) => router().apply.mutate(input),
-	planType: (input) => router().planType.query(input),
-	openPage: (input) => router().openPage.mutate(input),
+	create: (input) => trpcClient.notes.db.create.mutate(input),
+	get: (input) => trpcClient.notes.db.get.query(input),
+	entries: (input) => trpcClient.notes.db.entries.query(input),
+	entry: (input) => trpcClient.notes.db.entry.query(input),
+	change: (input) => trpcClient.notes.db.change.mutate(input),
+	planType: (input) => trpcClient.notes.db.planType.query(input),
+	openPage: (input) => later().openPage.mutate(input),
 	upload: async (databaseId, file) => {
 		const info = await uploadNoteFile(databaseId, file);
 		return { fileId: info.fileId, name: info.name };
 	},
 	watch: (input, watcher) => {
-		const subscription = router().watch.subscribe(input, {
+		const subscription = later().watch.subscribe(input, {
 			onData: (event) => {
 				watcher.onOnline(true);
 				watcher.onEvent(event);
 			},
 			onStarted: () => watcher.onOnline(true),
-			onError: () => watcher.onOnline(false),
+			// An answer of the server, not a lost connection: that is what the state below says.
+			onError: () => {},
 			onConnectionStateChange: (change) => {
 				if (change.state === "connecting" && change.error)
 					watcher.onOnline(false);

@@ -433,7 +433,7 @@ export class DbStore {
 			}
 			this.mine.add(job.commandId);
 			try {
-				const applied = await this.api.apply({
+				const applied = await this.api.change({
 					id: this.id,
 					commandId: job.commandId,
 					commands: job.commands,
