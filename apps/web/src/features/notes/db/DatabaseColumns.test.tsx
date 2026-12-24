@@ -183,6 +183,17 @@ describe("the menu of a column", () => {
 		expect(screen.getByText("420")).toBeTruthy();
 	});
 
+	it("leaves the keyboard on the header beside a deleted column", async () => {
+		await mount();
+		const before = headers()[headers().indexOf("Cost") - 1] as string;
+		await open("Cost");
+		await press("Delete column");
+		await press("Delete column");
+		await waitFor(() =>
+			expect(document.activeElement?.textContent).toBe(before),
+		);
+	});
+
 	it("renames, moves and deletes a column of a later neod, but does not change it", async () => {
 		await mount();
 		await open("Related");

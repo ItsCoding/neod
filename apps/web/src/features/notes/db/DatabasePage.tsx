@@ -1511,7 +1511,15 @@ export function DatabasePage({
 					onOpenChange={(open) => {
 						if (!open) {
 							setRemoving(null);
-							toHead(removing.column);
+							// A column that is gone leaves the keyboard to the one before it.
+							const at = shownIds.indexOf(removing.column);
+							const next = shownIds[at - 1] ?? shownIds[at + 1];
+							focusSoon(
+								() =>
+									headElement(removing.column) ??
+									(next ? headElement(next) : null) ??
+									root.current,
+							);
 						}
 					}}
 					open
