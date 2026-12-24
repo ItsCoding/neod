@@ -1853,11 +1853,27 @@ export class DockerBackupService {
 					copyName = copyVolumeName(row.name, plan.place, plan.from, stamp);
 			} else {
 				const volume = live.find((v) => v.name === name);
-				if (volume?.nfs)
-					throw new NeoError(
-						"INVALID",
-						"A volume on the NAS is not in the backups",
-					);
+				// one that moved to the NAS since: a backup from before holds it, and a copy of that touches nothing on the NAS
+				if (volume?.nfs) {
+					const held = (await this.snapshotsWithTag(stackTag(row.name)))
+						.find(
+							(s) =>
+								s.id === input.snapshotId ||
+								(input.snapshotId.length >= 8 &&
+									s.id.startsWith(input.snapshotId)),
+						)
+						?.tags.includes(`volume:${name}`);
+					if (!held)
+						throw new NeoError(
+							"INVALID",
+							"A volume on the NAS is not in the backups",
+						);
+					if (input.target === "in-place")
+						throw new NeoError(
+							"INVALID",
+							`The volume ${name} is on the NAS now; restore it as a copy`,
+						);
+				}
 				if (input.target === "in-place" && !volume)
 					throw new NeoError(
 						"NOT_FOUND",

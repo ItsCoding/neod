@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
 	asideScript,
 	STAMP,
@@ -317,6 +317,54 @@ describe("restore as a copy", () => {
 				v.name.includes("restored"),
 			),
 		).toBe(false);
+	});
+
+	// the backup was taken before the volume moved to the NAS: what it holds can still be got back, beside it
+	test("a volume that is on the NAS now comes back as a copy from a backup that holds it, not in place", async () => {
+		const snapshotId = await backedUp();
+		const { jobId: down } = await rig.h.service.action({
+			name: "app" as never,
+			action: "down",
+			opId: opId(),
+		});
+		await rig.h.jobs.ended(down);
+		await vi.waitFor(() =>
+			expect(rig.h.service.busyByName().has("app")).toBe(false),
+		);
+		await rig.h.host.docker.removeVolume("app_data");
+		await rig.h.host.docker.createVolume({
+			name: "app_data",
+			driver: "local",
+			options: {},
+			labels: {
+				"com.docker.compose.project": "app",
+				"dev.neo.nas": "nas",
+				"dev.neo.nas-subdir": "data",
+			},
+		});
+		const ask = {
+			snapshotId,
+			stack: "app" as never,
+			item: { kind: "volume" as const, name: "app_data" as never },
+		};
+		await expect(
+			rig.service.restore({
+				...ask,
+				target: "in-place",
+				confirm: "app",
+				opId: opId(),
+			}),
+		).rejects.toThrow(
+			"The volume app_data is on the NAS now; restore it as a copy",
+		);
+		const { jobId } = await rig.service.restore({
+			...ask,
+			target: "copy",
+			confirm: "",
+			opId: opId(),
+		});
+		await rig.done(jobId);
+		expect(rig.h.jobs.get(jobId)?.state).toBe("succeeded");
 	});
 
 	test("a volume on the NAS is not in the backups", async () => {
