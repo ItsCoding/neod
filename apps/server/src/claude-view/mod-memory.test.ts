@@ -350,13 +350,12 @@ describe("what leaves the computer", () => {
 		expect(rows.find((r) => r.file?.includes("OK-CAT-NAME"))).toMatchObject({
 			kind: "read",
 		});
-		const fromEnv = rows.find((r) => r.text.includes(". ./.env"));
-		expect(fromEnv?.output).toBeUndefined();
-		// the row says that something was left out, and that reaches neod
-		expect(fromEnv?.outputLeftOut).toBe(true);
-		expect(rows.find((r) => r.text.startsWith("cat > .env"))).toMatchObject({
-			outputLeftOut: true,
-		});
+		// a command that does more with `.env` than read it sends its program's name, and the row says so to neod
+		for (const name of ["set", "cat"]) {
+			const fromEnv = rows.find((r) => r.kind === "command" && r.text === name);
+			expect(fromEnv?.output).toBeUndefined();
+			expect(fromEnv?.outputLeftOut).toBe(true);
+		}
 		expect(rows.find((r) => r.text === "echo OK-COMMAND")).not.toHaveProperty(
 			"outputLeftOut",
 		);
@@ -1842,8 +1841,8 @@ describe("what a command or a change reaches outside the project", () => {
 	it("leaves commands of the project and of the system as they are", async () => {
 		const commands = [
 			"cd src && make -C ../sub OK-ONE",
-			"systemctl status --file=/var/log/OK-TWO",
-			"ls /tmp /usr/share /etc/OK-THREE",
+			"systemctl status --file=/usr/lib/OK-TWO",
+			"ls /tmp /usr/share /proc/OK-THREE",
 			`make -C ${ROOT}/sub OK-FOUR`,
 			"git log main..OK-FIVE",
 			"sed -i 's/a/b/c/' src/OK-SIX",

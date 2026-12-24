@@ -52,17 +52,55 @@ Only from projects with a Yes:
 ## What is never sent
 
 - Claude's thinking, pictures, the contents of attached files.
-- The contents of `.env` files, key files and other files that hold secrets by their name. A command that names such a file,
-  or that may reach outside the project, is kept without what it printed, and the conversation says "Output left out: the
-  command may reach a secret file or a place outside the project".
-- Anything from a folder without a Yes. A command that reaches outside the project sends only the program's name.
+- Anything written while there was no Yes (see above), and anything from a folder without one.
 - Rows of a kind the plugin does not know.
+
+### Secret files
+
+A file is secret by its name or its folder: `.env` files, key and certificate files, `.ssh`, `.aws`, `.kube`, `.gnupg`, what
+stands in a folder named `secrets` (not source code or documents there), WireGuard and Terraform variable files, cloud account
+files, Ansible vaults, password databases, `/etc/shadow` and the like. A link counts as what it leads to.
+
+- A change to such a file is not sent. A file that was only read is kept as its name; of a search in it, not what was
+  searched for.
+- A command that names such a file and does more than read it sends **its program's name only**: no command line, no output.
+- What such a file holds is also cut out where something else shows it, in what a command printed, in a message or in an
+  answer: the parts of a diff that belong to it (`git diff`, `git show`, `diff -r`, ...), the lines a search found in it, and
+  what stands under its name as a heading. Where it is not clear where such a part ends, more is cut.
+- A command that prints the environment or a filled-in configuration (`env`, `printenv`, `set`, `export -p`,
+  `docker compose config`, `docker inspect`, `systemctl show`, `kubectl get secret`, `helm template`, `terraform output`, a
+  one-line program that reads the environment, and more of the kind) is kept without what it printed.
+
+### What a command printed
+
+A command is judged by the places it names, also the folders of `cd`, `pushd`, `git -C`, `make -C`, `npm --prefix` and the
+like, and where their links lead. The strictest place counts.
+
+| It names | What is sent |
+| --- | --- |
+| Only the project, other folders with a Yes, or `/usr`, `/bin`, `/sbin`, `/lib`, `/proc`, `/sys`, `/dev` | The command and what it printed |
+| The system's temporary folder (`/tmp` and the like), outside any git repository there | The command and what it printed |
+| `/etc` | The command, without what it printed |
+| Something neod cannot follow (a variable, `$(...)`, a folder answered No below a named one) | The command, without what it printed |
+| Anything else: a folder without a Yes, another git repository inside the project, `/opt`, `/srv`, `/var`, `/mnt`, `/Volumes`, the rest of your home folder, a folder added with `/add-dir` | **The program's name only** |
+
+A word in quotes that starts with `/` counts as a place only when its first folder exists on the computer, so `'/api/users'`
+or a search pattern is not one. A file that Claude changed or read outside the project is kept as its name only, also in
+`/etc` and in the temporary folder; of a search there, the tool's name.
+
+Where the conversation says "Output left out: the command may reach a secret file or a place outside the project", one of
+these rules held the output back.
+
+### What these rules do not see
+
+- A command that shows a file without naming it (`cat .*`, `find . -exec cat {} +`, unpacking an archive) sends what it
+  printed; known forms of secrets are still removed.
+- What a command prints from a container or another machine is judged by the words of the command only.
+- **An answer that quotes a file Claude read elsewhere is sent as it was written**, with the quote, even if the file itself is
+  outside the project.
 
 Known forms of keys, tokens, passwords, cookies and private keys are removed on the computer before anything is sent, and a
 second time on neod. **This finds much, not everything.** A secret with no known shape and no name next to it stays in.
-
-**An answer that quotes a file Claude read elsewhere is sent as it was written**, with the quote, even if the file itself is
-outside the project.
 
 Work projects may have rules against storing their conversations privately. That is your decision per project; when in doubt,
 answer No.

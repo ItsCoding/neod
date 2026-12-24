@@ -23,6 +23,7 @@ import {
 	loadProjects,
 	mayLeave,
 	type Project,
+	realPathOf,
 	release,
 	updateProjects,
 } from "./state.js";
@@ -557,6 +558,18 @@ async function deliverReadable(
 	return "ok";
 }
 
+/** The system's temporary folders as the environment names them; one that holds the home folder is none. */
+async function tempsOf($: Api, homes: readonly string[]): Promise<string[]> {
+	const out = new Set<string>();
+	for (const name of ["TMPDIR", "TEMP", "TMP"]) {
+		const value = (await $.env.get(name))?.replace(/[\\/]+$/, "");
+		if (!value || !/^(?:\/|[A-Za-z]:)[^\r\n]{1,}$/.test(value)) continue;
+		for (const path of [value, await realPathOf($, value)])
+			if (!homes.some((home) => inside(home, path))) out.add(path);
+	}
+	return [...out];
+}
+
 /** Sends what is new in one file, piece by piece. */
 async function sendFile(
 	$: Api,
@@ -601,6 +614,7 @@ async function sendFile(
 			blocked: rootsWhere(false),
 			open: rootsWhere(true),
 			homes,
+			temps: await tempsOf($, homes),
 			since: project.since,
 		});
 		if (segments.length === 0) return "ok";

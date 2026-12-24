@@ -52,9 +52,13 @@ export * from "./machine-move.js";
 export * from "./machines.js";
 export * from "./maintenance.js";
 export * from "./memory.js";
+export { withoutSecretOutputs } from "./memory-outputs.js";
+export { programName } from "./memory-paths.js";
 export {
 	isSecretFile,
 	namesSecretFile,
+	namesSecretPath,
+	printsEnvironment,
 	removeSecrets,
 } from "./memory-secrets.js";
 export * from "./metrics.js";

@@ -3,6 +3,7 @@
 // Code's own removal, and only then cutting.
 
 import type { MemoryRow } from "./memory.js";
+import { withoutSecretOutputs } from "./memory-outputs.js";
 import { namedPaths, programName } from "./memory-paths.js";
 import {
 	bashModeOutput,
@@ -15,7 +16,8 @@ import {
 } from "./memory-rows.js";
 import {
 	isSecretFile,
-	namesSecretFile,
+	namesSecretPath,
+	printsEnvironment,
 	removeSecrets,
 } from "./memory-secrets.js";
 import { type Api, inside, normalPath, parentOf, realPathOf } from "./state.js";
@@ -124,13 +126,44 @@ export interface Scope {
 	roots: string[];
 	/** Folders of projects without a Yes. */
 	blocked: string[];
-	/** Folders of projects with a Yes: a repository below the project that is one of them is sent too. */
+	/** Folders of projects with a Yes: a command may read there, and a repository below the project that is one is sent too. */
 	open: string[];
 	homes: string[];
+	/** The system's temporary folders. */
+	temps: string[];
 	since: number;
 }
 
-type Where = "own" | "system" | "other";
+/**
+ * Where a path leads: into the project, into another folder with a Yes, into the system (what a command prints of it is
+ * sent), into `/etc` (its line only), or anywhere else.
+ */
+type Where = "own" | "yes" | "system" | "etc" | "other";
+
+// Linux's own folders and macOS's names for them. Everything that is not named here, or in a folder with a Yes, is outside.
+const SYSTEM = [
+	"/usr",
+	"/bin",
+	"/sbin",
+	"/lib",
+	"/lib64",
+	"/lib32",
+	"/proc",
+	"/sys",
+	"/dev",
+];
+const ETC = ["/etc", "/private/etc"];
+const TEMPS = [
+	"/tmp",
+	"/var/tmp",
+	"/private/tmp",
+	"/private/var/tmp",
+	"/var/folders",
+	"/private/var/folders",
+	"/dev/shm",
+];
+/** A process's links lead anywhere. */
+const PROCESS_LINK = /^\/proc\/[^/]+\/(?:root|cwd|fd|map_files)(?:\/|$)/;
 
 /**
  * Whether a folder's or file's content is the project's to send: inside its folders, not inside a folder answered otherwise,
@@ -189,16 +222,33 @@ function places($: Api, scope: Scope) {
 		if (best === undefined) return anywhere;
 		return !(await nested(folder, best));
 	};
+	/** A temporary folder's content counts as the session's own, unless it is a checkout of something. */
+	const temporary = async (path: string) => {
+		const temps = [...TEMPS, ...scope.temps];
+		const temp = temps.find((t) => within(path, t));
+		if (temp === undefined) return false;
+		for (
+			let at = path;
+			normalPath(at) !== normalPath(temp) && inside(at, temp);
+			at = parentOf(at)
+		)
+			if (await $.fs.exists(`${at}/.git`)) return false;
+		return true;
+	};
 	const kind = async (path: string): Promise<Where> => {
 		const { best, blocked } = lies(path);
 		if (blocked) return "other";
 		if (best !== undefined) return (await nested(path, best)) ? "other" : "own";
-		// the home folder, what is in it and what it is in
-		const home =
-			scope.homes.length === 0 ||
-			scope.homes.some((h) => within(path, h) || inside(h, path));
-		return home ? "other" : "system";
+		const yes = scope.open
+			.filter((root) => within(path, root))
+			.sort((a, b) => length(b) - length(a))[0];
+		if (yes !== undefined) return (await nested(path, yes)) ? "other" : "yes";
+		if (PROCESS_LINK.test(path)) return "other";
+		if (await temporary(path)) return "system";
+		if (ETC.some((folder) => within(path, folder))) return "etc";
+		return SYSTEM.some((folder) => within(path, folder)) ? "system" : "other";
 	};
+	const WORST: readonly Where[] = ["other", "etc", "system", "yes", "own"];
 	const placed = new Map<string, Promise<Where>>();
 	const where = (path: string) => {
 		let answer = placed.get(path);
@@ -207,19 +257,28 @@ function places($: Api, scope: Scope) {
 				const home = scope.homes[0];
 				if (/^~(?:\/|$)/.test(path) && !home) return "other";
 				const spelledOut = normalPath(path.replace(/^~(?=\/|$)/, home ?? "~"));
+				// a process's link is followed by whoever opens it, not by us
+				if (PROCESS_LINK.test(spelledOut)) return "other";
 				const both = [
 					await kind(spelledOut),
 					await kind(await realPathOf($, spelledOut)),
 				];
-				return both.includes("other")
-					? "other"
-					: both.includes("system")
-						? "system"
-						: "own";
+				return WORST.find((w) => both.includes(w)) as Where;
 			})();
 			placed.set(path, answer);
 		}
 		return answer;
+	};
+	/** Whether a word in quotes can be a path at all: the first folder of it is on this computer. */
+	const onDisk = async (path: string) => {
+		const top = /^(?:[A-Za-z]:)?\/[^/]+/.exec(normalPath(path))?.[0];
+		return top === undefined || (await $.fs.exists(top));
+	};
+	/** Whether what stands at a path, or where it leads, holds secrets. */
+	const secret = async (path: string) => {
+		if (isSecretFile(path)) return true;
+		const real = await realPathOf($, path);
+		return real !== path && isSecretFile(real);
 	};
 	const ask = (path: string, isFile: boolean) => {
 		const key = `${isFile}:${path}`;
@@ -241,11 +300,9 @@ function places($: Api, scope: Scope) {
 		folder: (path: string) => ask(path, false),
 		/** A file of the conversation may lie elsewhere, but not in a folder that was answered otherwise. */
 		file: (path: string) => ask(path, true),
-		/**
-		 * Where a path leads: into the project, into what is not the project's to show (a folder answered otherwise, the rest
-		 * of the home folder), or into the system.
-		 */
 		where,
+		onDisk,
+		secret,
 	};
 }
 
@@ -276,9 +333,14 @@ async function redact($: Api, text: string): Promise<string> {
 	return out;
 }
 
-// (a function declaration: the engine follows `$` across files into these only)
+// (function declarations: the engine follows `$` across files into these only)
+async function cleanName($: Api, name: string): Promise<string> {
+	return redact($, removeSecrets(name).text);
+}
+
 async function clean($: Api, text: string): Promise<string> {
-	return redact($, removeSecrets(text).text);
+	// what a secret file holds, shown by whatever brought it, then the secrets known by shape and name
+	return redact($, removeSecrets(withoutSecretOutputs(text)).text);
 }
 
 /** A command line that names a blocked folder, spelled out or with `~`; a folder around the project does not count. */
@@ -299,22 +361,32 @@ const holdsBlocked = (path: string, scope: Scope) =>
 	);
 
 /**
- * What a command may show: all of it; its line without what it printed, where not everything in it can be followed; or the
- * program's name only, where it reaches outside the project.
+ * What a command may show: all of it; its line without what it printed, where not everything in it can be followed or it
+ * reads `/etc`; or the program's name only, where it reaches outside, or does more with a secret file than read it.
  */
 async function reach(
+	$: Api,
 	command: string,
 	cwd: string,
 	scope: Scope,
 	place: Places,
+	reading: boolean,
 ): Promise<"all" | "line" | "name"> {
 	if (namesBlocked(command, scope)) return "name";
+	// a pure read is kept as the file's name only, whatever the file is
+	if (!reading && namesSecretPath(command)) return "name";
 	const named = namedPaths(command, cwd, scope.homes[0] ?? "");
 	if (named.tooMany) return "name";
 	let doubt = named.doubt;
+	const quoted = new Set(named.quoted);
 	for (const path of named.paths) {
-		if ((await place.where(path)) === "other") return "name";
-		doubt ||= holdsBlocked(path, scope);
+		// a word without a file behind it is no file, whatever folder it would be in
+		if (!reading && (await $.fs.exists(path)) && (await place.secret(path)))
+			return "name";
+		if (quoted.has(path) && !(await place.onDisk(path))) continue;
+		const where = await place.where(path);
+		if (where === "other") return "name";
+		doubt ||= where === "etc" || holdsBlocked(path, scope);
 	}
 	return doubt ? "line" : "all";
 }
@@ -352,7 +424,7 @@ async function finish(
 	const reached =
 		used.command === undefined
 			? "all"
-			: await reach(used.command, cwd, scope, place);
+			: await reach($, used.command, cwd, scope, place, row.kind === "read");
 	if (reached === "name") {
 		const { uuid, at, lane } = row;
 		const text = await clean($, programName(used.command as string));
@@ -366,14 +438,19 @@ async function finish(
 		});
 	}
 	let { text, output, file } = row;
-	if (row.kind === "change" && file && isSecretFile(file)) return null;
+	const secretFile = (name: string) => place.secret(absolute(name, cwd));
+	if (row.kind === "change" && file && (await secretFile(file))) return null;
 	if (row.kind === "change" || row.kind === "read") {
 		const files = [file, ...(row.kind === "read" ? text.split("\n") : [])];
+		let secret = false;
 		for (const [index, name] of files.entries()) {
 			// a search's text is its command line, which is not a file
 			if (!name || (index > 0 && /\s/.test(name))) continue;
 			if (!(await place.file(absolute(name, cwd)))) return null;
+			if (row.kind === "read") secret ||= await secretFile(name);
 		}
+		// a search in a secret file names the files and not what was looked for
+		if (secret && /\s/.test(text)) text = "";
 	}
 	// a file outside the project, used by a tool, gives its name only
 	if (used.command === undefined && row.kind !== "command") {
@@ -395,17 +472,14 @@ async function finish(
 			if (row.kind === "change") text = file;
 		}
 	}
-	const secret = row.kind === "command" && namesSecretFile(text);
-	// what it printed may be from elsewhere, or be what the secret file holds; the row says only that it is not there
-	const leftOut = row.kind === "command" && (secret || reached === "line");
-	if (reached === "line" || secret) output = undefined;
-	if (secret) {
-		// a heredoc or here-string writes into such a file what follows the first line
-		if (/<<|@["']/.test(text)) text = `${text.split("\n")[0]}\n[left out]`;
-	}
-	text = await clean($, text);
+	// what it printed may be from elsewhere, or be what was filled into the program; the row says only that it is not there
+	const leftOut =
+		row.kind === "command" && (reached === "line" || printsEnvironment(text));
+	if (leftOut) output = undefined;
+	// a read's text is names and a command line, not what a file holds
+	text = row.kind === "read" ? await cleanName($, text) : await clean($, text);
 	output = output === undefined ? undefined : await clean($, output);
-	file = file === undefined ? undefined : await clean($, file);
+	file = file === undefined ? undefined : await cleanName($, file);
 	if (row.kind === "read")
 		text = text
 			.split("\n")

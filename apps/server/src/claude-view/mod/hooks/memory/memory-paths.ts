@@ -4,6 +4,11 @@
 export interface Named {
 	/** Every path it may name, absolute, `.` and `..` resolved; plain words too, which may be links. */
 	paths: string[];
+	/**
+	 * Of `paths`, those that stand only inside quotes or a heredoc's text: they may be a pattern or a web address as well as
+	 * a path.
+	 */
+	quoted: string[];
 	/** Something in it cannot be followed: what it printed should not be taken for this project's. */
 	doubt: boolean;
 	/** More names than are looked at. */
@@ -12,6 +17,8 @@ export interface Named {
 
 const PATHS_MAX = 600;
 const FOLDERS_MAX = 20;
+/** No file system takes a longer path; a chain of `cd a &&` would grow without end. */
+const PATH_MAX = 4096;
 const WINDOWS = /(?:\.\.|~|\.|[A-Za-z]:)\\/;
 
 interface Token {
@@ -272,6 +279,8 @@ function pieces(word: string): { piece: string; whole: boolean }[] {
 /** The paths `command` may name when it is run in `cwd`. */
 export function namedPaths(command: string, cwd: string, home: string): Named {
 	const paths = new Set<string>();
+	/** Paths seen outside quotes. */
+	const plain = new Set<string>();
 	let doubt = false;
 	let tooMany = false;
 
@@ -281,9 +290,10 @@ export function namedPaths(command: string, cwd: string, home: string): Named {
 		let folders = [cwd];
 		const outer: string[][] = [];
 
-		const put = (path: string) => {
+		const put = (path: string, quoted = false) => {
+			if (!quoted) plain.add(path);
 			if (paths.has(path)) return;
-			if (paths.size >= PATHS_MAX) tooMany = true;
+			if (paths.size >= PATHS_MAX || path.length > PATH_MAX) tooMany = true;
 			else paths.add(path);
 		};
 		/** The paths a piece leads to from each folder the command may be in. */
@@ -307,11 +317,13 @@ export function namedPaths(command: string, cwd: string, home: string): Named {
 			}
 			const also: string[] = [];
 			const led = folders.map((folder) => resolve(path, folder, also));
-			also.forEach(put);
+			for (const found of also) put(found);
 			return led;
 		};
 
 		for (const part of simple(read.tokens)) {
+			// nothing that follows changes what is made of the command
+			if (tooMany) break;
 			if (part.words.length === 0) {
 				if (part.before === "(") outer.push(folders);
 				else folders = outer.pop() ?? folders;
@@ -319,7 +331,8 @@ export function namedPaths(command: string, cwd: string, home: string): Named {
 			}
 			for (const token of part.words)
 				for (const { piece, whole } of pieces(token.word as string))
-					lead(piece, whole && !token.quoted).forEach(put);
+					for (const path of lead(piece, whole && !token.quoted))
+						put(path, token.quoted);
 			const [program, ...args] = fromProgram(
 				part.words.map((token) => token.word as string),
 			);
@@ -332,7 +345,12 @@ export function namedPaths(command: string, cwd: string, home: string): Named {
 				continue;
 			}
 			const led = lead(target ?? "~", false);
-			led.forEach(put);
+			// a change of folder leads there, quoted or not
+			for (const path of led) put(path);
+			if (led.some((folder) => folder.length > PATH_MAX)) {
+				tooMany = true;
+				break;
+			}
 			// a change of folder in a pipe stays in the pipe
 			if (part.before === "|" || part.after === "|" || led.length === 0)
 				continue;
@@ -349,14 +367,15 @@ export function namedPaths(command: string, cwd: string, home: string): Named {
 			if (/\.\.[\\/]/.test(body)) doubt = true;
 			for (const [found] of body.matchAll(/[~/][^\s'"`()<>|;,=:{}[\]]*/g))
 				if (found.startsWith("~/") || found.startsWith(`${home}/`))
-					lead(found, false).forEach(put);
+					for (const path of lead(found, false)) put(path, true);
 		}
 	};
 
 	walk(command);
 	// PowerShell writes its paths with `\`, which a shell reads as something else
 	if (WINDOWS.test(command)) walk(command.replaceAll("\\", "/"));
-	return { paths: [...paths], doubt, tooMany };
+	const quoted = [...paths].filter((path) => !plain.has(path));
+	return { paths: [...paths], quoted, doubt, tooMany };
 }
 
 /** The name of the program a command starts (`cd` passed over), without its folder and arguments. */

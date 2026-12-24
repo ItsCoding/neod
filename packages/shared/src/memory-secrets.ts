@@ -31,7 +31,7 @@ const RANK: Record<SecretKind, number> = {
 /** Stands in for a mark that is already in the text, so that no rule looks into it or at it. */
 const DONE = "\uFFFC";
 const MARK =
-	/\[secret removed: (?:private key|token|password|connection|cookie)\]/g;
+	/\[secret removed: (?:private key|token|password|connection|cookie|secret file)\]/g;
 
 /** A value longer than this is never taken for a placeholder or for code. */
 const LONGEST_HARMLESS = 200;
@@ -1975,7 +1975,7 @@ function namesFile(command: string): boolean {
 }
 
 const WRAPPERS = new Set(
-	"sudo doas nohup time timeout exec command builtin xargs nice stdbuf then do else".split(
+	"sudo doas nohup time timeout exec command builtin xargs nice stdbuf watch then do else".split(
 		" ",
 	),
 );
@@ -2018,6 +2018,7 @@ function printsSecrets(part: string): boolean {
 	const program = words[first];
 	if (program === undefined) return false;
 	const rest = words.slice(first + 1);
+	const has = (flag: RegExp) => rest.some((word) => flag.test(word));
 	if (program === "printenv") return true;
 	if (program === "env") {
 		// `env` alone prints; `env A=1 program` runs a program.
@@ -2026,10 +2027,14 @@ function printsSecrets(part: string): boolean {
 				word.startsWith("-") || word.includes("=") || rest[i - 1] === "-u",
 		);
 	}
-	if (program === "export") return rest.every((word) => word === "-p");
+	if (program === "export" || program === "readonly")
+		return rest.every((word) => word === "-p");
 	if (program === "set") return rest.length === 0;
 	if (program === "declare" || program === "typeset")
 		return rest.every((word) => word.startsWith("-")) || rest.includes("-p");
+	if (program === "compgen") return has(/^-[ev]$/);
+	// `ps e` shows each process's environment
+	if (program === "ps") return has(/^[auxwf]*e[auxwfe]*$/);
 	const all = words.slice(first);
 	if (CONTAINERS.has(program)) {
 		const last = rest[rest.length - 1];
@@ -2055,27 +2060,122 @@ function printsSecrets(part: string): boolean {
 		case "oc":
 			return (
 				inOrder(rest, "get", /(?:^|,)secrets?(?:$|[,/.])/) ||
-				inOrder(rest, "config", "view", "--raw")
+				inOrder(rest, "config", "view", "--raw") ||
+				inOrder(rest, "kustomize") ||
+				// an object written out in full holds what was filled into it
+				(inOrder(rest, "get") &&
+					has(
+						/^(?:-o=?|--output=?)(?:yaml|json|jsonpath|go-template|template)/,
+					)) ||
+				(inOrder(rest, "get") &&
+					has(/^(?:-o|--output)$/) &&
+					has(/^(?:yaml|json|jsonpath|go-template|template)/))
 			);
 		case "docker":
 		case "podman":
-			return inOrder(all, "inspect") || inOrder(all, "compose", "config");
+			return (
+				inOrder(all, "inspect") ||
+				inOrder(all, "compose", /^(?:config|convert)$/)
+			);
 		case "docker-compose":
-			return inOrder(rest, "config");
+		case "podman-compose":
+			return has(/^(?:config|convert)$/);
 		case "gcloud":
-			return inOrder(rest, "auth", /^print-(?:access|identity)-token$/);
+			return (
+				inOrder(rest, "auth", /^print-(?:access|identity)-token$/) ||
+				inOrder(rest, "secrets", "versions", "access")
+			);
 		case "aws":
 			return (
 				inOrder(rest, "configure", "get") ||
-				inOrder(rest, "configure", "export-credentials")
+				inOrder(rest, "configure", "export-credentials") ||
+				inOrder(rest, "secretsmanager", "get-secret-value") ||
+				inOrder(rest, "ssm", /^get-parameters?(?:-by-path)?$/) ||
+				inOrder(rest, "sts", /^(?:get-session-token|assume-role)/)
 			);
 		case "az":
-			return inOrder(rest, "account", "get-access-token");
+			return (
+				inOrder(rest, "account", "get-access-token") ||
+				inOrder(rest, "keyvault", "secret", "show")
+			);
 		case "systemctl":
-			return inOrder(rest, "show-environment");
+			return has(/^(?:show-environment|show|cat)$/);
+		case "kustomize":
+			return inOrder(rest, "build");
+		case "helm":
+			return inOrder(rest, "template") || inOrder(rest, "get");
+		case "terraform":
+		case "tofu":
+			return has(/^(?:output|show)$/) || inOrder(rest, "state", "show");
+		case "pulumi":
+			return has(/^--show-secrets$/);
+		case "heroku":
+			return has(/^config(?::get)?$/);
+		case "vercel":
+		case "netlify":
+			return has(/^env(?::\w+)?$/);
+		case "railway":
+			return has(/^variables$/);
+		case "doppler":
+			return has(/^secrets$/);
+		case "sops":
+			return has(/^(?:-d|--decrypt|decrypt|exec-env|exec-file)$/);
+		case "ansible-vault":
+			return has(/^(?:view|decrypt)$/);
+		case "gpg":
+			return has(/^(?:-d|--decrypt|--export-secret-(?:sub)?keys)$/);
+		case "age":
+			return has(/^(?:-d|--decrypt)$/);
+		case "age-keygen":
+		case "pwgen":
+		case "mkpasswd":
+			return true;
+		case "openssl":
+			return rest[0] === "rand";
+		case "wg":
+			return has(/^(?:show|showconf|genkey|genpsk)$/);
+		case "nmcli":
+			return has(/^(?:-s|--show-secrets)$/);
+		case "bw":
+			return inOrder(rest, "get");
+		case "secret-tool":
+			return inOrder(rest, "lookup");
+		case "keyring":
+			return inOrder(rest, "get");
+		case "git":
+			return inOrder(rest, "config") && has(/^(?:-l|--list|--get-regexp)$/);
+		case "npm":
+		case "pnpm":
+		case "yarn":
+			return inOrder(rest, "config", /^(?:list|get|ls)$/);
 		default:
 			return false;
 	}
+}
+
+/** A program's own code, given on the line, that reads the environment. */
+const INLINE =
+	/(?:^|[\s;|&(])(?:node|nodejs|deno|bun|python[0-9.]*|ruby|perl|php)\s[^;|&\n]{0,200}?(?:-[cepr]\b|--eval\b|--print\b|\beval\b)[^\n]{0,400}?(?:process\.env|os\.environ|\$_ENV|\$_SERVER|%ENV|\bENV\b|getenv|phpinfo)/;
+
+/** The two ways a command's words are read: as written (Windows paths), and as a shell takes quotes away. */
+const unquotedOf = (command: string) =>
+	command.replace(/["']/g, "").replace(/\\(?=[^\\\s])/g, "");
+
+/** Whether this shell command names a file that holds secrets, as written. */
+export function namesSecretPath(command: string): boolean {
+	const unquoted = unquotedOf(command);
+	return namesFile(command) || (unquoted !== command && namesFile(unquoted));
+}
+
+/** Whether this shell command prints the environment, a filled-in configuration or a secret by its nature. */
+export function printsEnvironment(command: string): boolean {
+	return (
+		INLINE.test(command) ||
+		unquotedOf(command)
+			.replace(/^#!.*$/gm, "")
+			.split(/[;|\n\r()`{}]|&&|(?<![<>])&|\$\(/)
+			.some(printsSecrets)
+	);
 }
 
 /**
@@ -2083,12 +2183,5 @@ function printsSecrets(part: string): boolean {
  * secrets by its nature (`env`, `gh auth token`, `docker inspect` …).
  */
 export function namesSecretFile(command: string): boolean {
-	// Once as it is written (Windows paths), once without the quotes and backslashes a shell takes away.
-	const unquoted = command.replace(/["']/g, "").replace(/\\(?=[^\\\s])/g, "");
-	if (namesFile(command)) return true;
-	if (unquoted !== command && namesFile(unquoted)) return true;
-	return unquoted
-		.replace(/^#!.*$/gm, "")
-		.split(/[;|\n\r()`{}]|&&|(?<![<>])&|\$\(/)
-		.some(printsSecrets);
+	return namesSecretPath(command) || printsEnvironment(command);
 }

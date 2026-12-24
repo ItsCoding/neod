@@ -132,3 +132,23 @@ describe("the program a command starts", () => {
 	] as const)
 		it(JSON.stringify(command), () => expect(programName(command)).toBe(name));
 });
+
+it("reads a long chain of changes of folder in one go, and then takes it for more than is looked at", () => {
+	for (const unit of ["cd a && ", "cd a; ", "pushd x && "]) {
+		const command = `${unit.repeat(Math.ceil(64_000 / unit.length))}ls`;
+		const before = performance.now();
+		const found = named(command);
+		expect(performance.now() - before).toBeLessThan(500);
+		// past what is looked at, such a command shows its program's name only
+		expect(found.tooMany).toBe(true);
+	}
+});
+
+it("says which paths stand in quotes only", () => {
+	const found = named(`sed '/start/p' /srv/a "/srv/b" && cat "/srv/a"`);
+	expect(found.paths).toEqual(
+		expect.arrayContaining(["/start/p", "/srv/a", "/srv/b"]),
+	);
+	expect(found.quoted).toEqual(expect.arrayContaining(["/start/p", "/srv/b"]));
+	expect(found.quoted).not.toContain("/srv/a");
+});
