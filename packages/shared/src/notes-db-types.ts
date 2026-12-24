@@ -327,7 +327,7 @@ export interface DbSchema {
 	[key: string]: unknown;
 }
 
-const DbSchemaShape = z
+export const DbSchema = z
 	.looseObject({
 		titleName: Name,
 		columns: z
@@ -370,7 +370,7 @@ export function structuredCopy<T>(value: T): T {
 }
 
 export function parseDbSchema(input: unknown): Parsed<DbSchema> {
-	const result = parseJson<DbSchema>(DbSchemaShape, input);
+	const result = parseJson<DbSchema>(DbSchema, input);
 	if (
 		result.ok &&
 		utf8Length(JSON.stringify(result.value)) > NOTES_DB_LIMITS.schemaBytes
