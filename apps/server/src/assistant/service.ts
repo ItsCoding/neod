@@ -334,6 +334,7 @@ export function createService(deps: AssistantDeps) {
 		risk: pending.risk,
 		...(pending.machine !== undefined && { machine: pending.machine }),
 		input: pending.input === undefined ? null : pending.input,
+		...(pending.card && { card: pending.card }),
 	});
 	const approvalPart = (
 		pending: PendingApproval,

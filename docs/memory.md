@@ -110,6 +110,10 @@ The Facts page lists every fact with its source. **Mark wrong** takes it out and
 take it again. You can also correct its text, add facts, pin them, join two that say the same, or delete them. A fact that
 speaks against what you said, or that reads like a permission, is listed for you to look at.
 
+In a chat, the Assistant can correct or delete **any** fact, also one you wrote, when you ask it to. Each change is its own
+card: the fact as it is, what becomes of it, its project and who said it, and nothing happens until you click Allow. There is
+no "always allow" for it, at any level of the chat, and computers and API tokens have no such tool.
+
 In a session, `/neo-remember <text>` keeps one thing for the project. The Assistant and Claude Code have the tools
 `memory_search`, `memory_read`, `memory_remember` and `memory_project`.
 

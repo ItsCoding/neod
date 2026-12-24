@@ -99,7 +99,7 @@ export interface Facts {
 	/** Newest first. */
 	list(filter: FactFilter): { facts: MemoryFact[]; cursor?: string };
 	/** The owner's text: a new `owner` fact, the old one `replaced`. */
-	correct(id: string, text: string): MemoryFact;
+	correct(id: string, text: string, kind?: MemoryFactKind): MemoryFact;
 	/** What a wrong fact had replaced is current again. */
 	markWrong(ids: string[]): void;
 	restore(id: string): MemoryFact;
@@ -425,7 +425,9 @@ export function createFacts(deps: FactsDeps): Facts {
 						row.state === "current" &&
 						(device === undefined || row.deviceId === device) &&
 						(!input.apart ||
-							(row.id === input.replaces && toFact(row)?.text === text)),
+							(row.id === input.replaces &&
+								row.kind === input.kind &&
+								toFact(row)?.text === text)),
 				);
 		if (!known && !input.noteId && input.level !== "owner")
 			if (same.some((row) => row.state === "wrong"))
@@ -757,7 +759,7 @@ export function createFacts(deps: FactsDeps): Facts {
 			};
 		},
 
-		correct(id, text) {
+		correct(id, text, kind) {
 			return change((touched) => {
 				const old = must(id);
 				if (old.state !== "current")
@@ -765,7 +767,7 @@ export function createFacts(deps: FactsDeps): Facts {
 				const done = insert(
 					{
 						project: old.projectId,
-						kind: old.kind,
+						kind: kind ?? old.kind,
 						text,
 						level: "owner",
 						origin: "app",

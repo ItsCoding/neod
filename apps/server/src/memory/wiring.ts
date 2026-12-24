@@ -19,6 +19,7 @@ import {
 	createAfterRestore,
 	createKeptRecord,
 } from "./after-restore.js";
+import { createMemoryChanges, type MemoryChanges } from "./changes.js";
 import {
 	applyDecisions,
 	createDecisionLog,
@@ -170,6 +171,8 @@ export interface Memory {
 	tools: MemoryTools;
 	/** Drawing facts from sessions: the model and what waits for it. */
 	draw: { model: DrawModel; queue: DrawQueue };
+	/** The Assistant's corrections and deletions, each after a click. */
+	changes: MemoryChanges;
 	/** What the screens ask about facts and drawing. */
 	factsApp: FactsApp;
 	/** The rows of "Only facts" sessions that wait for their facts. */
@@ -588,6 +591,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 				})
 			: undefined;
 	const tools = createMemoryTools({ db, facts, views, search, clock });
+	const changes = createMemoryChanges({ db, facts });
 	return {
 		devices,
 		machines: createMemoryMachines({
@@ -601,6 +605,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		facts,
 		notes,
 		draw: { model: drawModel, queue },
+		changes,
 		factsApp: createFactsApp({
 			db,
 			facts,

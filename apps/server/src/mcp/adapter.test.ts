@@ -71,6 +71,8 @@ describe("the exclusion list", () => {
 		expect([...MCP_EXCLUDED].sort()).toEqual([
 			"computer",
 			"machine_use",
+			"memory_correct",
+			"memory_delete",
 			"memory_forget",
 			"memory_project",
 			"memory_read",
@@ -107,6 +109,7 @@ describe("the exclusion list", () => {
 			vm: { driver: {}, shellGate },
 			// Memory on: its tools are there, and none of them is offered
 			memoryTools: {},
+			memoryChanges: {},
 		};
 		registerToolModules(registry, deps, toolModules);
 		registerToolModules(registry, deps, [
@@ -1862,6 +1865,8 @@ const EXCLUDED_IN_REAL_REGISTRY: string[] = [
 	"computer",
 	"machine_use",
 	"machine_wait",
+	"memory_correct",
+	"memory_delete",
 	"memory_forget",
 	"memory_project",
 	"memory_read",

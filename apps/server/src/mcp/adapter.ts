@@ -37,6 +37,8 @@ export const MCP_EXCLUDED: readonly string[] = [
 	"memory_search",
 	"memory_read",
 	"memory_project",
+	"memory_correct",
+	"memory_delete",
 	"web_access",
 	"computer",
 	"machine_use",
