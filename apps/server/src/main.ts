@@ -23,6 +23,7 @@ import { runMigrations } from "./db/migrate.js";
 import { openDb } from "./db/open.js";
 import { owner } from "./db/schema.js";
 import { seedMockDrives } from "./diskuse/mock-seed.js";
+import { seedMockDiskApps } from "./diskuse/mock-seed-apps.js";
 import { DROP_PUBLIC_SOCKET } from "./drop/internal-protocol.js";
 import { parseFeatureList } from "./feature-list.js";
 import {
@@ -385,6 +386,14 @@ seedMockDrives(db, {
 	scenario: driveScenario,
 	secondBox: process.env.NEO_MOCK_BOX === "1",
 	now: Date.now(),
+});
+// ... and what the apps read and wrote on those days, for Activity > Disk use (not with `NEO_MOCK_DISK_USE=fresh`).
+seedMockDiskApps(db, {
+	host: env.NEO_HOST,
+	scenario: driveScenario,
+	secondBox: process.env.NEO_MOCK_BOX === "1",
+	now: Date.now(),
+	fresh: process.env.NEO_MOCK_DISK_USE === "fresh",
 });
 // The file browser. On the real host two systemd socket units serve it, each starting a helper per connection: the
 // host one runs as the account the terminal runs as (home, /etc, /var/log ...), the roots one runs as the neo user in
