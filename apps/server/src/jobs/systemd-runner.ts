@@ -12,6 +12,18 @@ import {
 } from "./files.js";
 
 const STATE_DIR = "/var/lib/neo";
+
+/**
+ * What a unit that switches or merges a machine's disks is ordered after (`JobSpec.after`): at a shutdown it is stopped before
+ * these, so its stop still has them. libvirt asks polkit about every connection of the account neo, and a polkit that stopped
+ * cannot be started again during a shutdown. libvirt-guests would save or shut down the machine in the middle of the merge.
+ * D-Bus needs no entry of its own: libvirtd is ordered after it.
+ */
+export const LIBVIRT_STOP_ORDER = [
+	"polkit.service",
+	"libvirtd.service",
+	"libvirt-guests.service",
+] as const;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const SERVICE_NAME = /^[a-z][a-z0-9-]*\.service$/;
 /**

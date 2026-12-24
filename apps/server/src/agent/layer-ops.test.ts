@@ -220,8 +220,12 @@ describe("vm.layer.begin", () => {
 			offline: true,
 			signalMainOnly: true,
 			stopTimeoutSec: 900,
-			// stopped before libvirt at a shutdown, so that the merge of the stop still has it
-			after: ["libvirtd.service", "libvirt-guests.service"],
+			// stopped before polkit, libvirt and libvirt-guests at a shutdown, so that the merge of the stop still has them
+			after: [
+				"polkit.service",
+				"libvirtd.service",
+				"libvirt-guests.service",
+			],
 		});
 	});
 
@@ -522,6 +526,8 @@ describe("vm.layer.list and vm.layer.merge", () => {
 		expect(await volumes()).toEqual([BASE]);
 		expect(rig.started.map((s) => s.id)).toEqual([RUN, expect.any(String)]);
 		expect(rig.started[1]?.id).not.toBe(RUN);
+		// a shutdown during this merge waits for it too
+		expect(rig.started[1]?.after).toEqual(rig.started[0]?.after);
 		// box 1 must never read "merged because you asked" for a run whose disk was written while it was read
 		expect(await end()).toMatchObject({ result: "failed" });
 		expect(await merge()).toMatchObject({ result: "nothing" });

@@ -16,6 +16,7 @@ import {
 	type LayerEndWire,
 	NeoError,
 } from "@neo/shared";
+import { LIBVIRT_STOP_ORDER } from "../jobs/systemd-runner.js";
 import {
 	cutReason,
 	END_FILE,
@@ -218,9 +219,8 @@ export function createLayers(
 			// a virsh that switches or merges a disk is never cut off: the unit gets the stop and ends what it started
 			signalMainOnly: true,
 			stopTimeoutSec: STOP_SECONDS,
-			// At a shutdown a unit is stopped before what it is ordered after: before libvirt, which the merge of the stop needs,
-			// and before libvirt-guests, which would save or shut down the machine in the middle of that merge.
-			after: ["libvirtd.service", "libvirt-guests.service"],
+			// the merge of a stop still has libvirt and polkit at a shutdown, and the machine still runs
+			after: [...LIBVIRT_STOP_ORDER],
 		};
 		try {
 			await d.units.start(spec);
