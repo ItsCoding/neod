@@ -5,12 +5,14 @@ export interface BatchResult {
 	name: string;
 	ok: boolean;
 	error?: string;
+	/** Not done because the saved server refused: offered again with "Try again". */
+	refused?: boolean;
 }
 
 /**
  * Runs `work` for every name, a few at a time (the server takes eight small calls and four transfers at once, and the panel
  * has other calls to make), and keeps going after a failure. Names that were not started when `signal` fired come back as
- * not done ("Stopped").
+ * not done ("Stopped"). Once `refusal` says something (a saved server that refused), no further name is tried.
  */
 export async function runBatch(
 	names: readonly string[],
@@ -19,6 +21,7 @@ export async function runBatch(
 		concurrency?: number;
 		signal?: AbortSignal;
 		onProgress?: (done: number, total: number) => void;
+		refusal?: () => string | undefined;
 	} = {},
 ): Promise<BatchResult[]> {
 	const results: BatchResult[] = names.map((name) => ({
@@ -34,11 +37,21 @@ export async function runBatch(
 			const at = next++;
 			if (at >= names.length) return;
 			const name = names[at] as string;
+			const before = options.refusal?.();
+			if (before !== undefined) {
+				results[at] = { name, ok: false, error: before, refused: true };
+				continue;
+			}
 			try {
 				await work(name);
 				results[at] = { name, ok: true };
 			} catch (error) {
-				results[at] = { name, ok: false, error: errorText(error) };
+				results[at] = {
+					name,
+					ok: false,
+					error: errorText(error),
+					...(options.refusal?.() === undefined ? {} : { refused: true }),
+				};
 			}
 			done += 1;
 			options.onProgress?.(done, names.length);

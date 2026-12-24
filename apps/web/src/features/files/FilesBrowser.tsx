@@ -647,10 +647,11 @@ export function FilesBrowser({
 		setSelected(null);
 	};
 	const deleteTicked = async (
-		names: string[],
+		names: readonly string[],
 		onProgress: (n: number) => void,
 	) => {
 		if (!current) return [];
+		const since = api.refusals();
 		const results = await runBatch(
 			names,
 			async (name) => {
@@ -661,14 +662,17 @@ export function FilesBrowser({
 				if (editing === path || editing?.startsWith(`${path}/`))
 					setEditing(null);
 			},
-			{ onProgress: (done) => onProgress(done) },
+			{
+				onProgress: (done) => onProgress(done),
+				refusal: () => api.refusedSince(since),
+			},
 		);
 		await refreshDir(current);
 		return results;
 	};
 	const moveOrCopy = async (
 		verb: "Move" | "Copy",
-		names: string[],
+		names: readonly string[],
 		to: string,
 		onProgress: (n: number) => void,
 		/** The folder the names are in (another pane's folder for a drop from there). */
@@ -690,6 +694,7 @@ export function FilesBrowser({
 			used.add(chosen);
 			return chosen;
 		};
+		const since = api.refusals();
 		const results = await runBatch(
 			names,
 			async (name) => {
@@ -703,6 +708,7 @@ export function FilesBrowser({
 			{
 				onProgress: (done) => onProgress(done),
 				concurrency: verb === "Copy" ? 1 : 3,
+				refusal: () => api.refusedSince(since),
 			},
 		);
 		// Both folders are read again wherever they are shown: every pane and window that lists them shares these queries.
@@ -780,29 +786,30 @@ export function FilesBrowser({
 		// The ticks that follow the result are those of the pane the rows came from, when this is that pane (another pane
 		// drops its own ticked rows when its list is read again). Asked now: the drag is over before the batch is.
 		const here = drag.pane === paneId;
-		const results = await moveOrCopy(
-			verb,
-			payload.names,
-			to,
-			() => {},
-			payload.dir,
-		);
-		const first = results.find((r) => !r.ok);
-		if (!first) {
-			if (here) settleBatch(past, results);
-			else toast(summarize(past, results), { kind: "success" });
-			return;
-		}
-		// Say why, once: the first refusal is usually the reason for the others too.
-		toast(`${summarize(past, results)}. ${first.name}: ${first.error}`, {
-			kind: "warn",
-		});
-		if (!here) return;
-		setChecked({
-			names: new Set(results.filter((r) => !r.ok).map((r) => r.name)),
-			anchor: first.name,
-		});
-		setSelected(null);
+		const run = async (names: readonly string[]) => {
+			const results = await moveOrCopy(verb, names, to, () => {}, payload.dir);
+			const first = results.find((r) => !r.ok);
+			if (!first) {
+				if (here) settleBatch(past, results);
+				else toast(summarize(past, results), { kind: "success" });
+				return;
+			}
+			const held = results.filter((r) => r.refused).map((r) => r.name);
+			// Say why, once: the first refusal is usually the reason for the others too.
+			toast(`${summarize(past, results)}. ${first.name}: ${first.error}`, {
+				kind: "warn",
+				...(held.length > 0
+					? { action: { label: "Try again", onClick: () => void run(held) } }
+					: {}),
+			});
+			if (!here) return;
+			setChecked({
+				names: new Set(results.filter((r) => !r.ok).map((r) => r.name)),
+				anchor: first.name,
+			});
+			setSelected(null);
+		};
+		await run(payload.names);
 	};
 	const rowDrag: RowDrag = {
 		onStart: (entry, event) => {
@@ -1304,7 +1311,7 @@ export function FilesBrowser({
 				<BulkDeleteDialog
 					names={dialog.names}
 					entries={byName}
-					onConfirm={(onProgress) => deleteTicked(dialog.names, onProgress)}
+					onConfirm={deleteTicked}
 					onClose={(results) => {
 						setDialog(null);
 						settleBatch("Deleted", results);
@@ -1321,8 +1328,8 @@ export function FilesBrowser({
 					home={home.data?.home}
 					root={root}
 					rootLabel={rootLabel}
-					onSubmit={(to, onProgress) =>
-						moveOrCopy(dialog.verb, dialog.names, to, onProgress)
+					onSubmit={(to, names, onProgress) =>
+						moveOrCopy(dialog.verb, names, to, onProgress)
 					}
 					onClose={(results) => {
 						setDialog(null);

@@ -30,27 +30,86 @@ function NameList({ names }: { names: readonly string[] }) {
 	);
 }
 
-/** What went wrong for the items that failed, one line each (the first few). */
-function Failures({ results }: { results: readonly BatchResult[] }) {
-	const failed = results.filter((r) => !r.ok);
-	if (failed.length === 0) return null;
+/**
+ * What went wrong for the items that failed, one line each (the first few). What a saved server's refusal held back is said
+ * once, with "Try again" for all of it.
+ */
+function Failures({
+	results,
+	busy,
+	onRetry,
+}: {
+	results: readonly BatchResult[];
+	busy: boolean;
+	onRetry: (names: string[]) => void;
+}) {
+	const held = results.filter((r) => r.refused);
+	const failed = results.filter((r) => !r.ok && !r.refused);
 	return (
-		<Banner kind="error">
-			{failed.length === 1
-				? "1 item could not be done:"
-				: `${failed.length} items could not be done:`}
-			<ul className="fb-bulk-names">
-				{failed.slice(0, SHOWN).map((r) => (
-					<li key={r.name}>
-						<span className="mono">{r.name}</span>: {r.error}
-					</li>
-				))}
-				{failed.length > SHOWN ? (
-					<li>and {failed.length - SHOWN} more</li>
-				) : null}
-			</ul>
-		</Banner>
+		<>
+			{held[0] ? (
+				<Banner kind="error">
+					<p>{held[0].error}</p>
+					<p>
+						{held.length === 1
+							? "1 item was not done."
+							: `${held.length} items were not done.`}
+					</p>
+					<Button
+						size="sm"
+						loading={busy}
+						onClick={() => onRetry(held.map((r) => r.name))}
+					>
+						Try again
+					</Button>
+				</Banner>
+			) : null}
+			{failed.length > 0 ? (
+				<Banner kind="error">
+					{failed.length === 1
+						? "1 item could not be done:"
+						: `${failed.length} items could not be done:`}
+					<ul className="fb-bulk-names">
+						{failed.slice(0, SHOWN).map((r) => (
+							<li key={r.name}>
+								<span className="mono">{r.name}</span>: {r.error}
+							</li>
+						))}
+						{failed.length > SHOWN ? (
+							<li>and {failed.length - SHOWN} more</li>
+						) : null}
+					</ul>
+				</Banner>
+			) : null}
+		</>
 	);
+}
+
+/** One batch of a dialog and the further tries of it: the dialog closes by itself once everything is done. */
+function useBatch(
+	run: (
+		names: readonly string[],
+		onProgress: (done: number) => void,
+	) => Promise<BatchResult[]>,
+	onClose: (results: BatchResult[]) => void,
+) {
+	const [busy, setBusy] = useState(false);
+	const [done, setDone] = useState(0);
+	const [total, setTotal] = useState(0);
+	const [results, setResults] = useState<BatchResult[] | null>(null);
+	const start = async (names: readonly string[]) => {
+		setBusy(true);
+		setDone(0);
+		setTotal(names.length);
+		const outcome = await run(names, setDone);
+		setBusy(false);
+		const all = results
+			? results.map((r) => outcome.find((o) => o.name === r.name) ?? r)
+			: outcome;
+		if (all.every((r) => r.ok)) onClose(all);
+		else setResults(all);
+	};
+	return { busy, done, total, results, start };
 }
 
 /**
@@ -65,24 +124,21 @@ export function BulkDeleteDialog({
 }: {
 	names: readonly string[];
 	entries: ReadonlyMap<string, FileEntry>;
-	onConfirm: (onProgress: (done: number) => void) => Promise<BatchResult[]>;
+	onConfirm: (
+		names: readonly string[],
+		onProgress: (done: number) => void,
+	) => Promise<BatchResult[]>;
 	onClose: (results: BatchResult[] | null) => void;
 }) {
 	const folders = names.filter((n) => entries.get(n)?.type === "dir").length;
 	const [typed, setTyped] = useState("");
-	const [busy, setBusy] = useState(false);
-	const [done, setDone] = useState(0);
-	const [results, setResults] = useState<BatchResult[] | null>(null);
+	const { busy, done, total, results, start } = useBatch(onConfirm, onClose);
 	const blocked = folders > 0 && typed.trim() !== String(names.length);
 
 	const submit = async (event: FormEvent) => {
 		event.preventDefault();
 		if (blocked || busy) return;
-		setBusy(true);
-		const outcome = await onConfirm(setDone);
-		setBusy(false);
-		if (outcome.every((r) => r.ok)) onClose(outcome);
-		else setResults(outcome);
+		await start(names);
 	};
 
 	return (
@@ -110,7 +166,7 @@ export function BulkDeleteDialog({
 							disabled={blocked}
 						>
 							{busy
-								? `Deleting ${done} of ${names.length}`
+								? `Deleting ${done} of ${total}`
 								: `Delete ${names.length} ${names.length === 1 ? "item" : "items"}`}
 						</Button>
 					</>
@@ -140,7 +196,9 @@ export function BulkDeleteDialog({
 						/>
 					</Field>
 				) : null}
-				{results ? <Failures results={results} /> : null}
+				{results ? (
+					<Failures results={results} busy={busy} onRetry={start} />
+				) : null}
 			</form>
 		</Dialog>
 	);
@@ -175,14 +233,16 @@ export function FolderPickerDialog({
 	rootLabel?: string;
 	onSubmit: (
 		to: string,
+		names: readonly string[],
 		onProgress: (done: number) => void,
 	) => Promise<BatchResult[]>;
 	onClose: (results: BatchResult[] | null) => void;
 }) {
 	const [dir, setDir] = useState(from);
-	const [busy, setBusy] = useState(false);
-	const [done, setDone] = useState(0);
-	const [results, setResults] = useState<BatchResult[] | null>(null);
+	const { busy, done, total, results, start } = useBatch(
+		(some, onProgress) => onSubmit(dir, some, onProgress),
+		onClose,
+	);
 	const listing = useQuery({
 		queryKey: api.listKey(dir),
 		queryFn: () => api.list(dir),
@@ -204,11 +264,7 @@ export function FolderPickerDialog({
 	const submit = async (event: FormEvent) => {
 		event.preventDefault();
 		if (busy || crossing || same || listing.isError) return;
-		setBusy(true);
-		const outcome = await onSubmit(dir, setDone);
-		setBusy(false);
-		if (outcome.every((r) => r.ok)) onClose(outcome);
-		else setResults(outcome);
+		await start(names);
 	};
 
 	return (
@@ -233,7 +289,7 @@ export function FolderPickerDialog({
 							disabled={crossing || same || listing.isError}
 						>
 							{busy
-								? `${verb === "Move" ? "Moving" : "Copying"} ${done} of ${names.length}`
+								? `${verb === "Move" ? "Moving" : "Copying"} ${done} of ${total}`
 								: `${verb} to ${target}`}
 						</Button>
 					</>
@@ -305,7 +361,9 @@ export function FolderPickerDialog({
 				{same ? (
 					<Banner kind="info">The items are in this folder already.</Banner>
 				) : null}
-				{results ? <Failures results={results} /> : null}
+				{results ? (
+					<Failures results={results} busy={busy} onRetry={start} />
+				) : null}
 			</form>
 		</Dialog>
 	);

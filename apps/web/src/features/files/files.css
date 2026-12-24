@@ -439,6 +439,16 @@
 	margin: 2px 0 0 24px;
 	font-size: 12px;
 }
+/* a saved server refused: said once above the rows it held back */
+.fb-up-stopped {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+	padding: 4px 10px;
+	color: var(--bad);
+	font-size: 12px;
+}
 
 /* the editor */
 .fb-ed {

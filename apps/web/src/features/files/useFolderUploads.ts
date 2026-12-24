@@ -9,7 +9,6 @@ import {
 	type SendInput,
 	uploadFolder,
 } from "./folder-upload";
-import { sendUpload } from "./upload";
 
 export type FolderState =
 	/** Waiting for the folders before it. */
@@ -44,6 +43,10 @@ export interface FolderUploadItem {
 	removable?: number;
 	/** After a cancel or a removal: what the clean-up did. */
 	note?: string;
+	/** `api.refusals()` when it was queued: a saved server that refused since is not tried again by itself. */
+	since?: number;
+	/** Not uploaded because the saved server refused; `error` is what it said. */
+	stopped?: boolean;
 }
 
 let nextId = 1;
@@ -96,17 +99,16 @@ export function useFolderUploads(options: {
 
 	const send = useCallback(
 		async (input: SendInput) => {
-			await sendUpload({
+			await api.upload({
 				dir: input.dir,
 				name: input.name,
 				overwrite: input.overwrite,
 				file: input.file,
-				where: api.where,
 				signal: input.signal,
 				onProgress: input.onProgress,
 			});
 		},
-		[api.where],
+		[api],
 	);
 
 	const run = useCallback(
@@ -190,6 +192,7 @@ export function useFolderUploads(options: {
 					const left = partial ? partial.files.length + partial.dirs.length : 0;
 					patch(item.id, {
 						state: "error",
+						stopped: api.refusedSince(item.since ?? 0) !== undefined,
 						error: error instanceof Error ? error.message : "The upload failed",
 						removable: left,
 					});
@@ -215,9 +218,14 @@ export function useFolderUploads(options: {
 			(i) => i.state === "queued" && !started.current.has(i.id),
 		);
 		if (!next) return;
+		const refusal = api.refusedSince(next.since ?? 0);
+		if (refusal !== undefined) {
+			patch(next.id, { state: "error", stopped: true, error: refusal });
+			return;
+		}
 		started.current.add(next.id);
 		void run(next).finally(() => started.current.delete(next.id));
-	}, [items, run]);
+	}, [items, run, api, patch]);
 
 	useEffect(
 		() => () => {
@@ -227,46 +235,64 @@ export function useFolderUploads(options: {
 		[],
 	);
 
-	const add = useCallback((results: readonly PlanResult[], dir: string) => {
-		const fresh: FolderUploadItem[] = results.map((result) => {
-			if (!result.ok) {
+	const add = useCallback(
+		(results: readonly PlanResult[], dir: string) => {
+			const since = api.refusals();
+			const fresh: FolderUploadItem[] = results.map((result) => {
+				if (!result.ok) {
+					return {
+						since,
+						id: nextId++,
+						dir,
+						name: result.name,
+						state: "error",
+						files: 0,
+						dirs: 0,
+						bytes: 0,
+						doneFiles: 0,
+						loaded: 0,
+						conflicts: 0,
+						skipped: 0,
+						error: result.error,
+					};
+				}
+				const id = nextId++;
+				plans.current.set(id, result.plan);
 				return {
-					id: nextId++,
+					since,
+					id,
 					dir,
-					name: result.name,
-					state: "error",
-					files: 0,
-					dirs: 0,
-					bytes: 0,
+					name: result.plan.name,
+					state: "queued",
+					files: result.plan.files,
+					dirs: result.plan.dirs,
+					bytes: result.plan.bytes,
 					doneFiles: 0,
 					loaded: 0,
 					conflicts: 0,
 					skipped: 0,
-					error: result.error,
 				};
-			}
-			const id = nextId++;
-			plans.current.set(id, result.plan);
-			return {
-				id,
-				dir,
-				name: result.plan.name,
-				state: "queued",
-				files: result.plan.files,
-				dirs: result.plan.dirs,
-				bytes: result.plan.bytes,
-				doneFiles: 0,
-				loaded: 0,
-				conflicts: 0,
-				skipped: 0,
-			};
-		});
-		setItems((all) => [...all, ...fresh]);
-	}, []);
+			});
+			setItems((all) => [...all, ...fresh]);
+		},
+		[api],
+	);
 
 	return {
 		items,
 		add,
+		/** "Try again" after a saved server refused: the folders it held back. */
+		retryStopped: () => {
+			for (const item of items)
+				if (item.stopped)
+					patch(item.id, {
+						state: "queued",
+						stopped: false,
+						error: undefined,
+						removable: undefined,
+						since: api.refusals(),
+					});
+		},
 		/** The answer to "some files exist": replace them, or leave them. */
 		decide: useCallback(
 			(id: number, replace: boolean) => decisions.current.get(id)?.(replace),
