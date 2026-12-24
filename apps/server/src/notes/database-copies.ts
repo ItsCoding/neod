@@ -326,8 +326,12 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 		const root = resolved.root as string;
 		const key = storageKey(resolved);
 		calls.on(key, "the notes storage");
-		if (!(await answers(root))) throw new Error("The storage is not answering");
 		const wanted = ids();
+		// neod's own folder may not be there before the first page was backed up: a folder that is missing does not answer.
+		// (A share's folder is never made here: one that is gone is an error.)
+		if (resolved.kind === "local" && wanted.length > 0)
+			await ensureDirs(resolved);
+		if (!(await answers(root))) throw new Error("The storage is not answering");
 		const folder = joinInside(root, FOLDER);
 		const storages = records();
 		const known = storages[key] ?? {};

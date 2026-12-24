@@ -122,6 +122,15 @@ describe("the copy of a database", () => {
 		]);
 	});
 
+	test("is written when neod's own folder is not there yet (no page was backed up so far)", async () => {
+		const t = setup();
+		const id = t.create();
+		rmSync(t.root, { recursive: true });
+		await t.copies.runNow();
+		expect(t.copies.lastError()).toBeNull();
+		expect(t.names()).toContain(`${id}.json`);
+	});
+
 	test("nothing is made in the storage while there is no database", async () => {
 		const t = setup();
 		await t.copies.runNow();
