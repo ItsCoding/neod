@@ -326,6 +326,7 @@ describe("what is refused", () => {
 			["notes.db.entries", "query", "view"],
 			["notes.db.entry", "query", "view"],
 			["notes.db.planType", "query", "view"],
+			["notes.db.entryByPage", "query", "view"],
 			["notes.db.change", "mutation", "change"],
 			["notes.db.create", "mutation", "change"],
 		] as const) {
@@ -512,6 +513,17 @@ describe("entry pages", () => {
 		await t.notes.rename({ id: a.pageId, title: "Renamed on the page" });
 		expect((await t.read(id, one)).title).toBe("Renamed on the page");
 		expect((await t.list(id)).entries[0]?.title).toBe("Renamed on the page");
+	});
+
+	test("an entry is found by its page, also a deleted one; another page finds nothing", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const one = await t.add(id, "One");
+		const { pageId } = await t.dbs.openPage({ id, entryId: one });
+		expect(await t.dbs.entryByPage({ pageId })).toEqual({ id, entryId: one });
+		expect(await t.dbs.entryByPage({ pageId: id })).toBeNull();
+		await t.apply(id, { op: "entry.delete", entry: one, at: NOW });
+		expect(await t.dbs.entryByPage({ pageId })).toEqual({ id, entryId: one });
 	});
 
 	test("a title is taken over also from a long list of changed notes", async () => {

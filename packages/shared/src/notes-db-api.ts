@@ -164,6 +164,11 @@ export type NotesDbIdInput = z.infer<typeof NotesDbIdInput>;
 export const NotesDbEntryInput = z.object({ id: NoteId, entryId: NotesDbId });
 export type NotesDbEntryInput = z.infer<typeof NotesDbEntryInput>;
 
+export const NotesDbByPageInput = z.object({ pageId: NoteId });
+export type NotesDbByPageInput = z.infer<typeof NotesDbByPageInput>;
+/** Which entry a page belongs to, also a deleted one; null for any other page. */
+export type NotesDbEntryOfPage = { id: string; entryId: string } | null;
+
 const ColumnRef = z.union([NotesDbId, z.literal(TITLE_COLUMN)]);
 
 export const NotesDbEntriesInput = z.object({

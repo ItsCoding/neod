@@ -22,6 +22,7 @@ import {
 	type NotesDbDeletedPage,
 	type NotesDbEntriesInput,
 	type NotesDbEntryChange,
+	type NotesDbEntryOfPage,
 	type NotesDbEvent,
 	type NotesDbInfo,
 	type NotesDbKeepVersionInput,
@@ -116,6 +117,7 @@ export interface NoteDatabases {
 		listener: (event: NotesDbEvent) => void,
 	): { missed: NotesDbEvent[]; stop(): void };
 	exists(id: string): boolean;
+	entryByPage(pageId: string): NotesDbEntryOfPage;
 	/** The databases whose entries say this (`searchable` text). */
 	idsWithText(term: string): Set<string>;
 	history: NotesDbHistory;
@@ -1140,6 +1142,14 @@ export function createNoteDatabases(deps: {
 		apply,
 		openPage,
 		exists,
+		entryByPage(pageId) {
+			const found = client
+				.prepare(
+					"select database_id as id, id as entryId from note_entry where page_id = ?",
+				)
+				.get(pageId) as { id: string; entryId: string } | undefined;
+			return found ?? null;
+		},
 		history,
 		housekeeping,
 

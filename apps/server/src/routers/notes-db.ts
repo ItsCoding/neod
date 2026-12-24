@@ -2,6 +2,7 @@ import {
 	NeoError,
 	NoteNode,
 	NotesDbApplyInput,
+	NotesDbByPageInput,
 	NotesDbCreateInput,
 	NotesDbDeletedInput,
 	NotesDbEntriesInput,
@@ -134,6 +135,10 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 			.query(({ ctx, input }) =>
 				of(ctx).databases.entry(input.id, input.entryId),
 			),
+
+		entryByPage: authedProcedure
+			.input(NotesDbByPageInput)
+			.query(({ ctx, input }) => of(ctx).databases.entryByPage(input.pageId)),
 
 		// Not `apply`: tRPC reserves that name.
 		change: authedProcedure
