@@ -1,4 +1,9 @@
-import { FILES, type FileEntry, previewKindOf } from "@neo/shared";
+import {
+	FILES,
+	type FileEntry,
+	type FilePlace,
+	previewKindOf,
+} from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import {
@@ -26,7 +31,7 @@ import {
 import { SidebarHeading } from "@/features/native/AppSidebar";
 import { useAppHost, useWideLayout } from "@/features/native/app-host";
 import { errorText } from "@/features/settings/format";
-import { neoCode } from "@/lib/errors";
+import { isConfirmCancelled, neoCode } from "@/lib/errors";
 import { copyText } from "@/lib/hooks";
 import { useWindow } from "@/lib/window";
 import { BulkBar } from "./BulkBar";
@@ -42,6 +47,7 @@ import {
 import { BulkDeleteDialog, FolderPickerDialog } from "./bulk-dialogs";
 import { useFilesApi } from "./client";
 import {
+	CHECKING,
 	DeleteDialog,
 	DiscardDialog,
 	NameDialog,
@@ -74,7 +80,7 @@ import { GoToFolder } from "./GoToFolder";
 import { useFilesHome } from "./home";
 import { InfoDialog } from "./InfoDialog";
 import { filesLayout } from "./layout";
-import { badgeFor, localQuestion, markFor } from "./outside";
+import { answerFor, badgeFor, type ChangeVerb, markFor } from "./outside";
 import { FilesToolbar } from "./parts/FilesToolbar";
 import { FolderState } from "./parts/FolderState";
 import type { CrumbDrag } from "./parts/PathCrumbs";
@@ -292,6 +298,9 @@ export function FilesBrowser({
 	// A session that only watches (a machine's or a server's terminal): changes are offered but refused. `frozen` hides them
 	// instead.
 	const readOnly = target?.readOnly === true || frozen;
+	// This server's own files: before a folder there changes, neod is asked who uses it. A machine or a saved server has
+	// nothing of that kind to say.
+	const mine = target === null || target === undefined;
 	/** A path inside the root stays; any other goes to the root. */
 	const confine = useCallback(
 		(path: string) =>
@@ -313,17 +322,29 @@ export function FilesBrowser({
 	const favorites = useFavorites();
 	const shares = useShareActions();
 	// A share that is disconnected or does not answer is not asked about at all: a silent NAS would hang the question and
-	// what waits behind it.
+	// what waits behind it. It is judged by the share's state, so neod's own, which has no button, counts too.
 	const blockedAt = useCallback(
-		(path: string) =>
-			target
+		(path: string): FilePlace | undefined => {
+			const share = target
 				? undefined
-				: home.data?.places.find(
-						(place) =>
-							place.detach?.kind === "share" &&
-							!place.available &&
-							isWithin(path, place.path),
-					),
+				: home.data?.shares?.find(
+						(s) => s.reason !== null && isWithin(path, s.path),
+					);
+			if (!share) return undefined;
+			const place = home.data?.places.find((p) => p.path === share.path);
+			return {
+				id: "share",
+				group: "system",
+				kind: "yours",
+				label: baseName(share.path),
+				path: share.path,
+				as: "neo",
+				detach: null,
+				...place,
+				available: false,
+				reason: share.reason,
+			};
+		},
 		[target, home.data],
 	);
 	const why = (path: string) => {
@@ -811,6 +832,27 @@ export function FilesBrowser({
 		event.dataTransfer.dropEffect = event.altKey ? "copy" : "move";
 		return true;
 	};
+	/**
+	 * Who uses what a drag is about to move: nothing happens until neod has said, or could not. Null: the person called the
+	 * sign-in off.
+	 */
+	const askBeforeMove = async (paths: string[]) => {
+		let waiting: { dismiss: () => void } | undefined;
+		const timer = setTimeout(() => {
+			waiting = toast(CHECKING, { kind: "busy" });
+		}, 200);
+		try {
+			const info = await api.placeInfo(paths);
+			return { question: answerFor(paths, "move", home.data, info) };
+		} catch (error) {
+			return isConfirmCancelled(error)
+				? null
+				: { question: answerFor(paths, "move", home.data, null) };
+		} finally {
+			clearTimeout(timer);
+			waiting?.dismiss();
+		}
+	};
 	const dropRows = async (event: DragEvent, to: string) => {
 		// The data can only be read here, in the event itself.
 		const payload = decodeMove(event.dataTransfer.getData(MOVE_TYPE));
@@ -876,14 +918,15 @@ export function FilesBrowser({
 			});
 			setSelected(null);
 		};
-		const question =
-			decision.kind === "copy"
-				? undefined
-				: localQuestion(
-						payload.names.map((name) => joinPath(payload.dir, name)),
-						"move",
-						home.data,
-					);
+		let question: string | undefined;
+		// a copy changes nothing; another computer's folders are not neod's to know
+		if (decision.kind !== "copy" && mine) {
+			const asked = await askBeforeMove(
+				payload.names.map((name) => joinPath(payload.dir, name)),
+			);
+			if (asked === null) return;
+			question = asked.question;
+		}
 		if (question === undefined) await run(payload.names);
 		else
 			setAsking({
@@ -1044,25 +1087,30 @@ export function FilesBrowser({
 			? (entry: FileEntry) =>
 					managed.find((f) => f.path === joinPath(current, entry.name))?.text
 			: undefined;
-	// the question before the rename or delete the dialog is about to do
-	const changing =
-		dialog?.kind === "rename" || dialog?.kind === "delete" ? dialog : undefined;
+	// the question before the rename, delete or move the open dialog is about to do
+	const changing = ((): { verb: ChangeVerb; names: string[] } | undefined => {
+		switch (dialog?.kind) {
+			case "rename":
+			case "delete":
+				return { verb: dialog.kind, names: [dialog.entry.name] };
+			case "bulkDelete":
+				return { verb: "delete", names: dialog.names };
+			case "pick":
+				return dialog.verb === "Move"
+					? { verb: "move", names: dialog.names }
+					: undefined;
+			default:
+				return undefined;
+		}
+	})();
 	const question = useQuestion(
 		api,
 		home.data,
-		changing?.kind,
-		changing && current !== undefined
-			? joinPath(current, changing.entry.name)
+		changing?.verb,
+		mine && current !== undefined
+			? changing?.names.map((name) => joinPath(current, name))
 			: undefined,
 	);
-	const questionOfTicked = (names: string[], verb: "delete" | "move") =>
-		current === undefined
-			? undefined
-			: localQuestion(
-					names.map((name) => joinPath(current, name)),
-					verb,
-					home.data,
-				);
 
 	// Names the server holds that cannot be shown: said under a list, and where there is no list.
 	const skipped = listing.data?.skipped
@@ -1164,12 +1212,18 @@ export function FilesBrowser({
 						<Button
 							icon="plug"
 							loading={shares.busy !== undefined}
+							disabled={shares.refused !== null}
+							disabledReason={shares.refused ?? undefined}
 							onClick={() => void shares.connect(blocked)}
 						>
 							Connect
 						</Button>
 					) : (
-						<Button icon="refresh" onClick={() => void home.refetch()}>
+						<Button
+							icon="refresh"
+							loading={shares.busy !== undefined}
+							onClick={() => void shares.recheck(blocked.path)}
+						>
 							Try again
 						</Button>
 					)
@@ -1530,7 +1584,8 @@ export function FilesBrowser({
 				<BulkDeleteDialog
 					names={dialog.names}
 					entries={byName}
-					warning={questionOfTicked(dialog.names, "delete")}
+					warning={question.warning}
+					checking={question.checking}
 					onConfirm={deleteTicked}
 					onClose={(results) => {
 						setDialog(null);
@@ -1547,11 +1602,8 @@ export function FilesBrowser({
 					places={places}
 					grouped={grouped}
 					why={why}
-					warning={
-						dialog.verb === "Move"
-							? questionOfTicked(dialog.names, "move")
-							: undefined
-					}
+					warning={question.warning}
+					checking={question.checking}
 					home={home.data?.home}
 					root={root}
 					rootLabel={rootLabel}

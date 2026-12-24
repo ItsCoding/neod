@@ -17,6 +17,7 @@ import {
 	createMockVmApt,
 	linkGuest,
 	type MockRemote,
+	parseDomainXml,
 } from "@neo/host";
 import {
 	type AttentionItem,
@@ -182,6 +183,7 @@ import { DROP_PUBLIC_SOCKET } from "./drop/internal-protocol.js";
 import { registerDropRoutes } from "./drop/owner-routes.js";
 import { createDrop } from "./drop/wiring.js";
 import { MachineFiles } from "./files/machines.js";
+import { silentFolders } from "./files/places.js";
 import {
 	type ArchiveTicketValue,
 	registerFilesRoutes,
@@ -3155,22 +3157,29 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		});
 		wireStackIcons(stacks, stackIcons);
 	}
+	// The file browser leaves a share that does not answer alone, whatever asks it (files/places.ts).
+	if (storage) deps.files?.avoidFrom(() => silentFolders(storage.known()));
 	// What "Where things are" reads: the settings, the shares, the stack folders, the login user's home and the machines' disks.
 	const storageWhere =
 		deps.services?.storageWhere ??
 		(storage
-			? async (): Promise<WhereDeps> => ({
+			? async (o?: {
+					home?: string;
+					definitions?: boolean;
+				}): Promise<WhereDeps> => ({
 					db: deps.db,
 					storage,
 					env: {
 						stacksRoot: stackRoots.projects,
 						stacksState: stackRoots.state,
-						loginHome: deps.files
-							? await deps.files.home().then(
-									(h) => h.home,
-									() => null,
-								)
-							: null,
+						loginHome:
+							o?.home ??
+							(deps.files
+								? await deps.files.home().then(
+										(h) => h.home,
+										() => null,
+									)
+								: null),
 					},
 					machines: machines
 						? {
@@ -3182,9 +3191,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 											.filter((m) => m.box === "local")
 											.map(async (m) => ({
 												name: m.name,
-												disks: (await machines.get(m.name)).disks.map(
-													(d) => d.path,
-												),
+												disks: o?.definitions
+													? parseDomainXml(
+															await machines.driver.dumpXml(m.name),
+														).disks.flatMap((d) => (d.path ? [d.path] : []))
+													: (await machines.get(m.name)).disks.map(
+															(d) => d.path,
+														),
 											})),
 									),
 							}

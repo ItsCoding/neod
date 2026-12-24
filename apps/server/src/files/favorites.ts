@@ -1,7 +1,9 @@
 import { posix } from "node:path";
 import {
+	changeFavorites,
 	FILE_FAVORITES_MAX,
 	FileFavorite,
+	type FileFavoritesChange,
 	HOME_FOLDERS,
 	ICloudTarget,
 	NeoError,
@@ -51,16 +53,31 @@ function icloudDriveFolders(db: Db, home: string): string[] {
 		});
 }
 
+/**
+ * The stored list with the home folder of today in it. It moves when a box is restored onto another account: the stored
+ * list then holds the old one, which stays as an ordinary folder, to be removed like any other.
+ */
+function withHome(stored: FileFavorite[], home: string): FileFavorite[] {
+	if (stored.some((f) => f.path === home)) return [...stored];
+	const kept = stored.map((f) =>
+		f.label === "Home"
+			? { ...f, label: posix.basename(f.path).slice(0, 60) || "/" }
+			: f,
+	);
+	return [{ path: home, label: "Home" }, ...kept].slice(0, FILE_FAVORITES_MAX);
+}
+
 const list = (db: Db, home: string, stored: Stored): FileFavorite[] => {
-	const favorites = [
-		...(stored.favorites ?? [
+	const favorites = withHome(
+		stored.favorites ?? [
 			{ path: home, label: "Home" },
 			...HOME_FOLDERS.map((name) => ({
 				path: posix.join(home, name),
 				label: name,
 			})),
-		]),
-	];
+		],
+		home,
+	);
 	if (!stored.icloudRemoved)
 		for (const path of icloudDriveFolders(db, home))
 			if (
@@ -74,25 +91,32 @@ const list = (db: Db, home: string, stored: Stored): FileFavorite[] => {
 export const readFavorites = (db: Db, home: string): FileFavorite[] =>
 	list(db, home, readStored(db));
 
-export function writeFavorites(
+/**
+ * One change, made on the list as it is now: read and write happen in one go, so a change from another device a moment ago
+ * is in it. Returns the number of folders afterwards.
+ */
+export function editFavorites(
 	db: Db,
 	home: string,
-	next: FileFavorite[],
-	removed: string[],
+	change: FileFavoritesChange,
 	now: number,
-): void {
-	const kept = new Set(next.map((f) => f.path));
-	if (!kept.has(home))
+): number {
+	const stored = readStored(db);
+	const next = changeFavorites(list(db, home, stored), change);
+	if (!next.some((f) => f.path === home))
 		throw new NeoError("INVALID", "Home cannot be removed from Favorites");
-	const taken = new Set(removed);
+	if (next.length > FILE_FAVORITES_MAX)
+		throw new NeoError("INVALID", `Favorites are full (${FILE_FAVORITES_MAX})`);
 	const value: Stored = {
 		favorites: next,
 		icloudRemoved:
-			readStored(db).icloudRemoved ||
-			icloudDriveFolders(db, home).some((p) => taken.has(p) && !kept.has(p)),
+			stored.icloudRemoved ||
+			(change.op === "remove" &&
+				icloudDriveFolders(db, home).includes(change.path)),
 	};
 	db.insert(setting)
 		.values({ key: FAVORITES_KEY, value, updatedAt: now })
 		.onConflictDoUpdate({ target: setting.key, set: { value, updatedAt: now } })
 		.run();
+	return next.length;
 }

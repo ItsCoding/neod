@@ -71,6 +71,69 @@ describe("the question before a change", () => {
 		).toMatch(/^The stack “immich” uses part of what you chose/);
 	});
 
+	const stack = (name: string, path: string, second?: true) => ({
+		type: "stack" as const,
+		name,
+		path,
+		...(second ? { second } : {}),
+	});
+	const takeout = {
+		type: "takeout" as const,
+		name: "Google Takeout",
+		path: "/mnt/neo/media/Takeout",
+	};
+
+	it("says Immich reads the Takeout photos only when it uses that folder", () => {
+		const ask = (immich: string) =>
+			questionFor(["/mnt/neo/media"], "move", {
+				uses: [takeout, stack("immich", immich)],
+				kinds: ["yours"],
+			});
+		expect(ask("/mnt/neo/media/Takeout")).toMatch(/Immich reads the Google/);
+		expect(ask("/mnt/neo/media")).toMatch(/Immich reads the Google/);
+		expect(ask("/mnt/neo/media/library")).toMatch(
+			/neod's Google Takeout import uses/,
+		);
+	});
+
+	it("names a stack of the second computer as one", () => {
+		expect(
+			questionFor(["/mnt/neo/media"], "delete", {
+				uses: [stack("far", "/mnt/neo/media", true)],
+				kinds: ["yours"],
+			}),
+		).toMatch(/^The stack “far” on the second computer uses this folder\./);
+	});
+
+	it("tells this folder from one in it by where the path really lies", () => {
+		expect(
+			questionFor(["/home/user/apps/immich/data"], "delete", {
+				uses: [stack("immich", "/srv/stacks/immich")],
+				reals: ["/srv/stacks/immich/data"],
+				kinds: ["apps"],
+			}),
+		).toMatch(/uses this folder/);
+	});
+
+	it("says that it could not check, alone or beside what it knows", () => {
+		expect(
+			questionFor(["/home/user/docs"], "delete", {
+				uses: [],
+				kinds: ["yours"],
+				unchecked: true,
+			}),
+		).toBe(
+			"neod could not check what uses this. If an app or a machine does, it may stop working after deleting it.",
+		);
+		expect(
+			questionFor(["/srv/stacks/immich"], "delete", {
+				uses: [stack("immich", "/srv/stacks/immich")],
+				kinds: ["apps"],
+				unchecked: true,
+			}),
+		).toMatch(/^The stack “immich” .* neod could not check what uses/);
+	});
+
 	it("warns about an app's or a system folder that nothing is known to use", () => {
 		expect(
 			questionFor(["/srv/x"], "delete", { uses: [], kinds: ["apps"] }),

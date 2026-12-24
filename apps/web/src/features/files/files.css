@@ -1107,6 +1107,11 @@ a.fb-place-row:focus-visible {
 		padding-right: 30px;
 	}
 }
+/* one that is off (the Settings row is view only here) looks it, also where it is shown */
+.fg-row:hover .fg-act:where(:disabled),
+.fg-row .fg-act.is-always:where(:disabled) {
+	opacity: 0.35;
+}
 .fg-drop {
 	background: color-mix(in srgb, var(--accent) 8%, transparent);
 	border-radius: 8px;
@@ -1146,6 +1151,10 @@ a.fb-place-row:focus-visible {
 }
 .fg-question {
 	margin-bottom: 14px;
+}
+.fg-checking {
+	margin: 0 0 14px;
+	font-size: 13px;
 }
 .fg-h:focus-visible,
 .fg-act:focus-visible,

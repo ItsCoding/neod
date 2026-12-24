@@ -16,6 +16,7 @@ import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { trpcError } from "@/test/errors";
 import { FilesBrowser, type FilesBrowserProps } from "./FilesBrowser";
 import { baseName, parentOf } from "./paths";
+import { nobodyUses } from "./test-fixtures";
 import { UploadError } from "./upload";
 
 type Node = { type: "dir" } | { type: "file"; content: string; token: string };
@@ -50,6 +51,9 @@ vi.mock("@/lib/trpc", () => ({
 			save: { mutate: host.files.save },
 			create: { mutate: host.files.create },
 			rename: { mutate: host.files.rename },
+			placeInfo: {
+				query: (input: { paths: string[] }) => nobodyUses(input),
+			},
 			remove: { mutate: host.files.remove },
 		},
 	},

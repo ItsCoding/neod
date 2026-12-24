@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { lstat, readFile } from "node:fs/promises";
 import { hostname as osHostname } from "node:os";
 import { dirname, posix } from "node:path";
 import {
@@ -81,6 +81,9 @@ const DEFAULT_LEGACY_ROOTS = [
 // or `${NAME-default}` is read as its default first) or the whole source of a compose bind (`/srv/x:/data`). Never a piece of a longer
 // value: a secret that holds `=`, `,`, a quote or a space before `/srv` shows nothing of itself.
 const PATH_VALUE = /^(?:\/mnt\/neo|\/srv|\/home)\/[^\s"'`:,}\]#]+$/;
+// The same with blanks in it, for the question of the Files sidebar (`folderUses`), which shows who uses a folder and never
+// the text of a file.
+const PATH_WITH_BLANKS = /^(?:\/mnt\/neo|\/srv|\/home)\/[^"'`:,}\]#\r\n\t]+$/;
 // A default that holds no `$`, `{` or `}`; a nested `${A:-${B:-/srv/n}}` is not read (it lists nothing).
 const DEFAULTED = /\$\{[A-Za-z_]\w*:?-([^${}]*)\}/g;
 const ASSIGNED = /^[A-Za-z_][\w.-]*=(.*)$/;
@@ -117,33 +120,37 @@ function scalarOf(raw: string): string {
 }
 
 /** The path a value is, when the whole value is one (`bind`: the source of `source:target[:options]`). */
-function wholePath(raw: string, bind: boolean): string | null {
+function wholePath(
+	raw: string,
+	bind: boolean,
+	is: RegExp = PATH_VALUE,
+): string | null {
 	// the defaults first, so that `${DATA:-/srv/data}/media:/media` is the bind source `/srv/data/media`
 	let v = scalarOf(raw).replace(DEFAULTED, "$1");
 	if (bind) v = v.split(":")[0] ?? "";
-	return PATH_VALUE.test(v) ? v : null;
+	return is.test(v) ? v : null;
 }
 
 /** One list entry or flow element: `KEY=value` (an environment entry) or a bind. */
-function entryPath(raw: string): string | null {
+function entryPath(raw: string, is?: RegExp): string | null {
 	const u = scalarOf(raw);
 	const a = ASSIGNED.exec(u);
-	return a ? wholePath(a[1] ?? "", false) : wholePath(u, true);
+	return a ? wholePath(a[1] ?? "", false, is) : wholePath(u, true, is);
 }
 
 /** The paths of a `.env` text: the whole value of each `KEY=value` line. */
-function envPaths(text: string): string[] {
+function envPaths(text: string, is?: RegExp): string[] {
 	const out: string[] = [];
 	for (const line of text.split(/\r?\n/)) {
 		const m = /^\s*(?:export\s+)?[A-Za-z_][\w.-]*\s*=(.*)$/.exec(line);
-		const p = m ? wholePath(m[1] ?? "", false) : null;
+		const p = m ? wholePath(m[1] ?? "", false, is) : null;
 		if (p) out.push(p);
 	}
 	return out;
 }
 
 /** The paths of a compose text: whole values of keys, `KEY=value` entries and bind sources. */
-function composePaths(text: string): string[] {
+function composePaths(text: string, is?: RegExp): string[] {
 	const out: string[] = [];
 	const push = (p: string | null): void => {
 		if (p) out.push(p);
@@ -157,14 +164,14 @@ function composePaths(text: string): string[] {
 		if (key) {
 			const v = (key[1] ?? "").trim();
 			if (v.startsWith("[") && v.endsWith("]"))
-				for (const e of v.slice(1, -1).split(",")) push(entryPath(e));
+				for (const e of v.slice(1, -1).split(",")) push(entryPath(e, is));
 			else if (v.startsWith("{") && v.endsWith("}"))
 				for (const e of v.slice(1, -1).split(",")) {
 					const kv = MAPPED.exec(e.trim());
-					if (kv) push(wholePath(kv[1] ?? "", false));
+					if (kv) push(wholePath(kv[1] ?? "", false, is));
 				}
-			else push(wholePath(v, false));
-		} else if (listed) push(entryPath(l));
+			else push(wholePath(v, false, is));
+		} else if (listed) push(entryPath(l, is));
 	}
 	return out;
 }
@@ -650,17 +657,92 @@ export interface FolderUseRef {
 	type: UserType;
 	name: string;
 	field: string;
+	/** A stack of the second computer. */
+	second?: true;
 }
+
+/** A compose or `.env` file larger than this is not one a person wrote. */
+const STACK_TEXT_BYTES = 1024 * 1024;
+
+/**
+ * The text of a stack's file, or null when there is none. Nothing is followed: a link on the way (a repository or a
+ * container can put one there) or anything but a regular file of a sane size throws.
+ */
+async function stackText(folder: string, file: string): Promise<string | null> {
+	const steps = posix.relative(folder, file).split("/");
+	try {
+		let at = folder;
+		for (const [i, step] of steps.entries()) {
+			at = posix.join(at, step);
+			const st = await lstat(at);
+			if (i < steps.length - 1) {
+				if (!st.isDirectory()) throw new Error("not a plain folder");
+			} else if (!st.isFile() || st.size > STACK_TEXT_BYTES)
+				throw new Error("not a plain file");
+		}
+		return await readFile(at, "utf8");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+		throw error;
+	}
+}
+
+/**
+ * What the compose file and `.env` of every inline and git stack name, more generously than `pathRefs`: a path with blanks
+ * counts, and so does what a git stack brought along.
+ */
+async function stackFileUses(
+	deps: WhereDeps,
+	unread: () => void,
+): Promise<FolderUseRef[]> {
+	const uses: FolderUseRef[] = [];
+	for (const s of deps.db.select().from(stack).all()) {
+		if (s.sourceKind !== "inline" && s.sourceKind !== "git") continue;
+		try {
+			const layout = stackLayout(
+				{ projects: deps.env.stacksRoot, state: deps.env.stacksState },
+				{ id: s.id, name: s.name, source: StackSource.parse(s.source) },
+			);
+			for (const [file, field, paths] of [
+				[layout.composeFile, "compose.yaml", composePaths],
+				[layout.dotEnv, ".env", envPaths],
+			] as const) {
+				const text = await stackText(layout.projectDir, file);
+				for (const path of new Set(paths(text ?? "", PATH_WITH_BLANKS)))
+					uses.push({
+						path: normal(path),
+						type: "stack",
+						name: s.name,
+						field,
+					});
+			}
+		} catch {
+			unread();
+		}
+	}
+	return uses;
+}
+
+/** Where a failed read means a folder in use may be missing: the machines and the files of the stacks. */
+const UNREAD = new Set<PathRef["where"]>(["libvirt", "compose", "env"]);
 
 /**
  * The folders neod fills or an app uses, one entry per use: what the Files sidebar marks and asks about. Unlike
  * `usedFolders` nothing is grouped or measured, a stack on this server also uses its own project folder, and a folder that
- * a backup only reads is not listed (the backup does not manage it).
+ * a backup only reads is not listed (the backup does not manage it). Of a stack on the second computer only what it uses of
+ * a share counts: its other paths are folders of that computer. `unread` is told when the list may be short.
  */
-export async function folderUses(deps: WhereDeps): Promise<FolderUseRef[]> {
+export async function folderUses(
+	deps: WhereDeps,
+	unread: () => void = () => {},
+): Promise<FolderUseRef[]> {
 	const uses: FolderUseRef[] = [];
 	for (const { ref, user } of await collect(deps)) {
-		if (ref.unreadable || ref.key.startsWith("nas_mount:")) continue;
+		if (ref.unreadable) {
+			if (UNREAD.has(ref.where)) unread();
+			continue;
+		}
+		if (ref.key.startsWith("nas_mount:")) continue;
 		if (/^config\.(paths|bindMounts)\./.test(ref.field)) continue;
 		uses.push({
 			path: ref.where === "libvirt" ? dirname(ref.value) : ref.value,
@@ -669,7 +751,10 @@ export async function folderUses(deps: WhereDeps): Promise<FolderUseRef[]> {
 			field: ref.field,
 		});
 	}
-	for (const s of deps.db.select().from(stack).all()) {
+	uses.push(...(await stackFileUses(deps, unread)));
+
+	const stacks = deps.db.select().from(stack).all();
+	for (const s of stacks) {
 		if (s.box !== "local") continue;
 		try {
 			const { projectDir } = stackLayout(
@@ -686,7 +771,22 @@ export async function folderUses(deps: WhereDeps): Promise<FolderUseRef[]> {
 			// a row that names no folder: `pathRefs` reports it
 		}
 	}
-	return uses;
+
+	// names are unique across this server and the second computer
+	const away = new Set(
+		stacks.filter((s) => s.box !== "local").map((s) => s.name),
+	);
+	const shares = deps.db
+		.select({ name: nasMount.name })
+		.from(nasMount)
+		.all()
+		.map(({ name }) => deps.storage.pathOf(name as MountName));
+	return uses.flatMap((use) => {
+		if (use.type !== "stack" || !away.has(use.name)) return [use];
+		return shares.some((share) => inside(share, use.path))
+			? [{ ...use, second: true as const }]
+			: [];
+	});
 }
 
 /** Every place a share path, a `/srv` path or a home path is written. A place that cannot be read is there with `unreadable: true`. */

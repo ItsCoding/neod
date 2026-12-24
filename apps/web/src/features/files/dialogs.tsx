@@ -7,51 +7,59 @@ import { Dialog } from "@/components/ui/dialog";
 import { Field, Input } from "@/components/ui/fields";
 import { errorText } from "@/features/settings/format";
 import type { FilesApi } from "./client";
-import { type ChangeVerb, localQuestion, questionFor } from "./outside";
+import { answerFor, type ChangeVerb } from "./outside";
 import { isFolder, nameProblem } from "./paths";
 
 /**
- * The question before a rename or a delete outside the owner's own folders: `files.placeInfo` says who uses the path (a
- * machine's disks included, which the home answer does not look for). Nothing is submitted while it is being asked.
+ * The question before `paths` of this server are renamed, deleted or moved: `files.placeInfo` says who uses them. Nothing
+ * is submitted while it is being asked; without `paths` (another computer's files) nothing is asked.
  */
 export function useQuestion(
 	api: FilesApi,
 	home: FilesHome | undefined,
 	verb: ChangeVerb | undefined,
-	path: string | undefined,
+	paths: readonly string[] | undefined,
 ): { warning?: string; checking: boolean } {
-	const asked =
-		verb !== undefined && path !== undefined && home?.areas !== undefined;
+	const asked = verb !== undefined && paths !== undefined && paths.length > 0;
 	const info = useQuery({
-		queryKey: api.key("place-info", path ?? ""),
-		queryFn: () => api.placeInfo(path as string),
+		queryKey: api.key("place-info", ...(paths ?? [])),
+		queryFn: () => api.placeInfo(paths as readonly string[]),
 		enabled: asked,
 		gcTime: 0,
 		retry: false,
+		refetchOnWindowFocus: false,
+		refetchOnReconnect: false,
 	});
 	if (!asked) return { checking: false };
-	if (info.data)
-		return {
-			checking: false,
-			warning: questionFor([path], verb, {
-				uses: info.data.users,
-				kinds: [info.data.kind],
-				managed: home.managed,
-			}),
-		};
 	if (info.isPending) return { checking: true };
-	// the server did not say: what the home answer knows
-	return { checking: false, warning: localQuestion([path], verb, home) };
+	return {
+		checking: false,
+		warning: answerFor(paths, verb, home, info.data ?? null),
+	};
 }
 
-/** What the question says, above a dialog's own words. */
-export function Question({ text }: { text: string | undefined }) {
+/** What the question says, above a dialog's own words; while it is being asked, that it is. */
+export function Question({
+	text,
+	checking = false,
+}: {
+	text: string | undefined;
+	checking?: boolean;
+}) {
+	if (checking)
+		return (
+			<p className="fg-checking muted" role="status">
+				{CHECKING}
+			</p>
+		);
 	return text ? (
 		<div className="fg-question">
 			<Banner kind="warn">{text}</Banner>
 		</div>
 	) : null;
 }
+
+export const CHECKING = "Checking what uses this…";
 
 /** Asks for a file or folder name: a new item, or the new name of an existing one. */
 export function NameDialog({
@@ -143,7 +151,7 @@ export function NameDialog({
 			}
 		>
 			<form id="fb-name-form" onSubmit={submit} noValidate>
-				<Question text={warning} />
+				<Question text={warning} checking={checking} />
 				<Field
 					label={label}
 					htmlFor="fb-name"
@@ -259,7 +267,7 @@ export function DeleteDialog({
 			}
 		>
 			<form id="fb-delete-form" onSubmit={submit}>
-				<Question text={warning} />
+				<Question text={warning} checking={checking} />
 				<p className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
 					{entry.type === "symlink"
 						? `Only the link will be deleted; what it points at (${entry.link?.target ?? "?"}) stays.`

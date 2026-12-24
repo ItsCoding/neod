@@ -6,8 +6,15 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { useToast } from "@/components/ui/toast";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
+import { useDriveBlocked } from "@/features/disk/drives/actions";
 import { isConfirmCancelled, neoCode } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
+
+/**
+ * The refusals of a busy share (the helper's words), where forcing helps. What neod itself refuses ("Cannot unmount …")
+ * stays refused with force.
+ */
+const BUSY = /^The share (is busy|could not be unmounted)/;
 
 const FORCE_HELP =
 	"Programs still in the share keep the old view until they leave it.";
@@ -27,6 +34,8 @@ export function useShareActions({
 	const retry = useRetryAfterConfirm();
 	const toast = useToast();
 	const [busy, setBusy] = useState<string>();
+	// the same Settings row as the Disk app's buttons: the server refuses where it is view only
+	const refused = useDriveBlocked();
 	const [held, setHeld] = useState<{ place: FilePlace; message: string }>();
 
 	// this server's places and folders only: asking a saved server again is a sign-in
@@ -51,9 +60,13 @@ export function useShareActions({
 			toast(await work(), { kind: "success" });
 			setHeld(undefined);
 		} catch (error) {
-			if (asks && neoCode(error) === "CONFLICT")
-				setHeld({ place, message: (error as Error).message });
-			else if (!isConfirmCancelled(error)) toast.error(failed, error);
+			const message = (error as Error).message;
+			if (asks && neoCode(error) === "CONFLICT" && BUSY.test(message))
+				setHeld({ place, message });
+			else if (!isConfirmCancelled(error)) {
+				setHeld(undefined);
+				toast.error(failed, error);
+			}
 		} finally {
 			await refresh();
 			setBusy(undefined);
@@ -100,6 +113,19 @@ export function useShareActions({
 			return `${place.label} can be unplugged.`;
 		});
 
+	/** Asks the shares for their state of now (the places keep the one of the last health check), then reads them again. */
+	const recheck = async (path: string) => {
+		setBusy(path);
+		try {
+			await trpcClient.storage.mounts.list.query();
+		} catch {
+			// the places are read again all the same, and say what neod knows
+		} finally {
+			await refresh();
+			setBusy(undefined);
+		}
+	};
+
 	const dialog = held ? (
 		<Dialog
 			open
@@ -129,7 +155,7 @@ export function useShareActions({
 		</Dialog>
 	) : null;
 
-	return { busy, connect, disconnect, eject, dialog };
+	return { busy, refused, connect, disconnect, eject, recheck, dialog };
 }
 
 export type ShareActions = ReturnType<typeof useShareActions>;

@@ -50,27 +50,32 @@ function Failures({
 	return (
 		<>
 			{held[0] ? (
-				<Banner kind="error">
-					<p>{held[0].error}</p>
-					<p>
-						{held.length === 1
-							? "1 item was not done."
-							: `${held.length} items were not done.`}
-					</p>
-					<Button
-						size="sm"
-						loading={busy}
-						onClick={() => onRetry(held.map((r) => r.name))}
-					>
-						Try again
-					</Button>
+				<Banner
+					kind="error"
+					title={held[0].error}
+					action={
+						<Button
+							size="sm"
+							loading={busy}
+							onClick={() => onRetry(held.map((r) => r.name))}
+						>
+							Try again
+						</Button>
+					}
+				>
+					{held.length === 1
+						? "1 item was not done."
+						: `${held.length} items were not done.`}
 				</Banner>
 			) : null}
+			{/* the list follows its banner: a banner's text is a paragraph, which holds no list */}
 			{failed.length > 0 ? (
-				<Banner kind="error">
-					{failed.length === 1
-						? "1 item could not be done:"
-						: `${failed.length} items could not be done:`}
+				<>
+					<Banner kind="error">
+						{failed.length === 1
+							? "1 item could not be done:"
+							: `${failed.length} items could not be done:`}
+					</Banner>
 					<ul className="fb-bulk-names">
 						{failed.slice(0, SHOWN).map((r) => (
 							<li key={r.name}>
@@ -81,7 +86,7 @@ function Failures({
 							<li>and {failed.length - SHOWN} more</li>
 						) : null}
 					</ul>
-				</Banner>
+				</>
 			) : null}
 		</>
 	);
@@ -122,6 +127,7 @@ export function BulkDeleteDialog({
 	names,
 	entries,
 	warning,
+	checking = false,
 	onConfirm,
 	onClose,
 }: {
@@ -129,6 +135,8 @@ export function BulkDeleteDialog({
 	entries: ReadonlyMap<string, FileEntry>;
 	/** What deleting could break. */
 	warning?: string;
+	/** That is still being asked. */
+	checking?: boolean;
 	onConfirm: (
 		names: readonly string[],
 		onProgress: (done: number) => void,
@@ -142,7 +150,7 @@ export function BulkDeleteDialog({
 
 	const submit = async (event: FormEvent) => {
 		event.preventDefault();
-		if (blocked || busy) return;
+		if (blocked || busy || checking) return;
 		await start(names);
 	};
 
@@ -167,8 +175,8 @@ export function BulkDeleteDialog({
 							form="fb-bulk-delete-form"
 							variant="danger"
 							solid
-							loading={busy}
-							disabled={blocked}
+							loading={busy || checking}
+							disabled={blocked || checking}
 						>
 							{busy
 								? `Deleting ${done} of ${total}`
@@ -179,7 +187,7 @@ export function BulkDeleteDialog({
 			}
 		>
 			<form id="fb-bulk-delete-form" onSubmit={submit}>
-				<Question text={warning} />
+				<Question text={warning} checking={checking} />
 				<p className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
 					{folders > 0
 						? `${folders === 1 ? "A folder is" : `${folders} folders are`} deleted with everything in it. This cannot be undone. Links are deleted, not what they point at.`
@@ -227,9 +235,12 @@ export function FolderPickerDialog({
 	root,
 	rootLabel,
 	warning,
+	checking = false,
 	onSubmit,
 	onClose,
 }: {
+	/** What moving could break is still being asked. */
+	checking?: boolean;
 	/** The places are this server's own, shown in their groups. */
 	grouped?: boolean;
 	/** Why a folder is not to be listed (below a share that does not answer). */
@@ -278,7 +289,7 @@ export function FolderPickerDialog({
 
 	const submit = async (event: FormEvent) => {
 		event.preventDefault();
-		if (busy || crossing || same || unlisted) return;
+		if (busy || checking || crossing || same || unlisted) return;
 		await start(names);
 	};
 
@@ -300,8 +311,8 @@ export function FolderPickerDialog({
 							type="submit"
 							form="fb-pick-form"
 							variant="primary"
-							loading={busy}
-							disabled={crossing || same || unlisted}
+							loading={busy || checking}
+							disabled={checking || crossing || same || unlisted}
 						>
 							{busy
 								? `${verb === "Move" ? "Moving" : "Copying"} ${done} of ${total}`
@@ -312,7 +323,7 @@ export function FolderPickerDialog({
 			}
 		>
 			<form id="fb-pick-form" onSubmit={submit}>
-				<Question text={warning} />
+				<Question text={warning} checking={checking} />
 				<div className="fb-pick-bar">
 					{places.length > 1 && root === undefined ? (
 						<PlaceSelect

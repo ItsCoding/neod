@@ -7,6 +7,20 @@ import { heardOf, isRefusal, noteRefusal } from "./server-heard";
 import { scopeOf, useFilesTarget, whereOf } from "./target";
 import { sendUpload } from "./upload";
 
+/** How long `placeInfo` may take before a change asks without its answer (dialogs.tsx, outside.ts). */
+const QUESTION_MS = 6000;
+
+/** `answer`, or a failure when it takes too long. */
+function inTime<T>(answer: Promise<T>, ms: number): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	return Promise.race([
+		answer,
+		new Promise<never>((_, reject) => {
+			timer = setTimeout(() => reject(new Error("No answer in time")), ms);
+		}),
+	]).finally(() => clearTimeout(timer));
+}
+
 export const homeKey = ["files", "home"] as const;
 export const listKey = (path: string) => ["files", "list", path] as const;
 
@@ -63,9 +77,14 @@ export function useFilesApi() {
 			/** `stat` with the owner and group. */
 			info: (path: string) =>
 				retry(() => trpcClient.files.info.query({ path, ...way.current })),
-			/** Who uses a path of this server, machine disks included (this server's files only). */
-			placeInfo: (path: string) =>
-				retry(() => trpcClient.files.placeInfo.query({ path })),
+			/** Who uses these paths of this server, machine disks included (this server's files only). */
+			placeInfo: (paths: readonly string[]) =>
+				retry(() =>
+					inTime(
+						trpcClient.files.placeInfo.query({ paths: [...paths] }),
+						QUESTION_MS,
+					),
+				),
 			/** The size of a folder. */
 			count: (path: string) =>
 				retry(() => trpcClient.files.count.query({ path, ...way.current })),

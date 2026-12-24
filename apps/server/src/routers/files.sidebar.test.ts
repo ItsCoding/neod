@@ -1,9 +1,16 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHost } from "@neo/host";
 import type { FilesHome, MountName, NfsMountState } from "@neo/shared";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { signIn } from "../../test/signin.js";
 import { createAuth } from "../auth/sessions.js";
 import { issueSetupToken } from "../auth/setup-token.js";
@@ -18,12 +25,77 @@ import {
 	stack,
 	stackMount,
 } from "../db/schema.js";
-import { createLocalExecutor } from "../files/executor.js";
+import { createLocalExecutor, type FilesExecutor } from "../files/executor.js";
+import { silentFolders } from "../files/places.js";
 import { FilesService } from "../files/service.js";
 import { writeLayout } from "../storage/layout.js";
 import type { WhereDeps } from "../storage/where.js";
 import { createRefusalAudit } from "../terminal/ws.js";
 import { appRouter } from "./index.js";
+
+/**
+ * A share whose file system calls never return, as on a hard NFS mount whose server is gone: every call that would reach
+ * into `under` (also through a link) is noted in `touched` and left unanswered.
+ */
+const hang = vi.hoisted(() => ({
+	under: undefined as string | undefined,
+	touched: [] as string[],
+}));
+
+vi.mock("node:fs/promises", async (original) => {
+	const fs = await original<typeof import("node:fs/promises")>();
+	const { lstatSync, readlinkSync } = await import("node:fs");
+	const { dirname, join, resolve } = await import("node:path");
+	const inHang = (path: string) =>
+		path === hang.under || path.startsWith(`${hang.under}/`);
+	/** Where the kernel would get to; the last part is followed only with `follow`. */
+	const lands = (path: string, follow: boolean): string => {
+		let done = "/";
+		let rest = resolve(path).split("/").filter(Boolean);
+		for (let hops = 0; rest.length > 0; ) {
+			const next = join(done, rest[0] as string);
+			if (inHang(next)) return next;
+			rest = rest.slice(1);
+			let link = false;
+			try {
+				link = lstatSync(next).isSymbolicLink();
+			} catch {
+				return join(next, ...rest);
+			}
+			if (link && (rest.length > 0 || follow) && ++hops < 40) {
+				const target = resolve(dirname(next), readlinkSync(next));
+				rest = [...target.split("/").filter(Boolean), ...rest];
+				done = "/";
+			} else done = next;
+		}
+		return done;
+	};
+	const guard = <F>(call: F, follow: boolean): F =>
+		((...args: unknown[]) => {
+			const [path] = args;
+			if (
+				hang.under !== undefined &&
+				typeof path === "string" &&
+				inHang(lands(path, follow))
+			) {
+				hang.touched.push(path);
+				return new Promise(() => {});
+			}
+			return (call as (...a: unknown[]) => unknown)(...args);
+		}) as F;
+	const wrapped = {
+		...fs,
+		lstat: guard(fs.lstat, false),
+		readlink: guard(fs.readlink, false),
+		stat: guard(fs.stat, true),
+		realpath: guard(fs.realpath, true),
+		opendir: guard(fs.opendir, true),
+		readdir: guard(fs.readdir, true),
+		open: guard(fs.open, true),
+		statfs: guard(fs.statfs, true),
+	};
+	return { ...wrapped, default: wrapped };
+});
 
 const T0 = 1_800_000_000_000;
 const PASSWORD = "correct horse battery";
@@ -31,6 +103,8 @@ const HOME = "/home/user";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
+	hang.under = undefined;
+	hang.touched.length = 0;
 	for (const fn of cleanup.splice(0).reverse()) fn();
 });
 
@@ -46,6 +120,9 @@ interface Options {
 	drives?: string[];
 	/** Where the storage service keeps the shares (the mock host keeps them elsewhere than Files shows them). */
 	shareRoot?: string;
+	/** The stacks' folders lie on disk below the test's folder, so their compose files can be written and read. */
+	diskStacks?: boolean;
+	machines?: WhereDeps["machines"];
 }
 
 async function setup(options: Options = {}) {
@@ -54,6 +131,12 @@ async function setup(options: Options = {}) {
 		layout = true,
 		drives = [],
 		shareRoot = "/mnt/neo",
+		diskStacks = false,
+		machines = {
+			list: async () => [
+				{ name: "web", disks: ["/srv/vm-disks/web/disk.qcow2"] },
+			],
+		},
 	} = options;
 	const root = mkdtempSync(join(tmpdir(), "neo-sidebar-"));
 	const dir = (path: string) =>
@@ -78,10 +161,29 @@ async function setup(options: Options = {}) {
 	const { session } = login;
 	const csrf = createCsrf(db, T0);
 
+	const local = createLocalExecutor({ root, user: "user", stuckMs: 200 });
+	/** The helper calls, one process each on a real host. */
+	const starts: string[] = [];
+	const executor: FilesExecutor = {
+		async start(request) {
+			starts.push(request.op);
+			const call = await local.start(request);
+			// The mock helper's home is `/`; a real host's is the login user's folder.
+			if (request.op !== "home") return call;
+			return {
+				...call,
+				header: call.header.then((header) =>
+					header.ok
+						? { ok: true, result: { ...header.result, home: HOME } }
+						: header,
+				),
+			};
+		},
+	};
 	const service = new FilesService({
 		user: "user",
 		maxUploadBytes: 1024,
-		executor: createLocalExecutor({ root, user: "user" }),
+		executor,
 		places: [
 			{ id: "shares", label: "Shares", path: "/mnt/neo" },
 			{ id: "stacks", label: "Stacks", path: "/srv/stacks" },
@@ -89,18 +191,6 @@ async function setup(options: Options = {}) {
 			{ id: "drives", label: "Drives", path: "/media/neo" },
 		],
 	});
-	// The mock helper's home is `/`; a real host's is the login user's folder.
-	const home = service.home.bind(service);
-	service.home = async () => {
-		const answer = await home();
-		return {
-			...answer,
-			home: HOME,
-			places: answer.places.map((p) =>
-				p.id === "home" ? { ...p, path: HOME } : p,
-			),
-		};
-	};
 	const stats: string[] = [];
 	const stat = service.stat.bind(service);
 	service.stat = async (path) => {
@@ -119,6 +209,8 @@ async function setup(options: Options = {}) {
 	});
 	// only what reads the last known state: `list` would ask the helper, which a hanging share holds up
 	const storage = shares && { known: () => names.map(share) };
+	// as app.ts wires it
+	if (storage) service.avoidFrom(() => silentFolders(storage.known() as never));
 	for (const name of names)
 		db.insert(nasMount)
 			.values({
@@ -151,17 +243,13 @@ async function setup(options: Options = {}) {
 				rel === "" ? `${shareRoot}/${name}` : `${shareRoot}/${name}/${rel}`,
 		},
 		env: {
-			stacksRoot: "/srv/stacks",
+			stacksRoot: diskStacks ? join(root, "projects") : "/srv/stacks",
 			stacksState: join(root, "state"),
 			loginHome: HOME,
 			exists: () => false,
 			hostname: () => "neo-host",
 		},
-		machines: {
-			list: async () => [
-				{ name: "web", disks: ["/srv/vm-disks/web/disk.qcow2"] },
-			],
-		},
+		machines,
 	});
 
 	const ctx = {
@@ -203,6 +291,7 @@ async function setup(options: Options = {}) {
 		root,
 		dir,
 		stats,
+		starts,
 		caller,
 		home: () => caller.files.home(),
 		/** `<group>: <label> <path>` of every place, in order. */
@@ -238,7 +327,12 @@ function icloud(t: T, folder = "iCloud Drive") {
 		.run();
 }
 
-function addStack(t: T, name: string, id: string) {
+function addStack(
+	t: T,
+	name: string,
+	id: string,
+	extra: Partial<typeof stack.$inferInsert> = {},
+) {
 	t.db
 		.insert(stack)
 		.values({
@@ -253,6 +347,7 @@ function addStack(t: T, name: string, id: string) {
 			limits: {},
 			createdAt: 1,
 			updatedAt: 1,
+			...extra,
 		})
 		.run();
 }
@@ -262,11 +357,12 @@ const favorites = async (t: T) => labels((await t.home()).favorites ?? []);
 /** What a page sends when the owner takes a favorite out. */
 const without = async (t: T, label: string) => {
 	const list = (await t.home()).favorites ?? [];
-	return {
-		favorites: list.filter((f) => f.label !== label),
-		removed: list.filter((f) => f.label === label).map((f) => f.path),
-	};
+	const found = list.find((f) => f.label === label);
+	if (!found) throw new Error(`no favorite ${label}`);
+	return { op: "remove" as const, path: found.path };
 };
+const add = (t: T, ...paths: string[]) =>
+	t.caller.files.favorites.change({ op: "add", paths, before: null });
 
 describe("files.home: the sidebar", () => {
 	test("groups and order with a layout: the Home share first, neod's share under System", async () => {
@@ -363,13 +459,7 @@ describe("files.home: the sidebar", () => {
 			const t = await setup({
 				shares: { movies: state, nas: state, private: "mounted" },
 			});
-			await t.caller.files.favorites.set({
-				favorites: [
-					{ path: HOME, label: "Home" },
-					{ path: "/mnt/neo/movies/Films", label: "Films" },
-				],
-				removed: [],
-			});
+			await add(t, "/mnt/neo/movies/Films");
 			t.stats.length = 0;
 			const home = await t.home();
 			for (const path of [
@@ -389,13 +479,7 @@ describe("files.home: the sidebar", () => {
 		const t = await setup({
 			shares: { movies: "idle", nas: "idle", private: "mounted" },
 		});
-		await t.caller.files.favorites.set({
-			favorites: [
-				{ path: HOME, label: "Home" },
-				{ path: "/mnt/neo/movies/Films", label: "Films" },
-			],
-			removed: [],
-		});
+		await add(t, "/mnt/neo/movies/Films");
 		t.stats.length = 0;
 		const home = await t.home();
 		for (const path of [
@@ -414,13 +498,7 @@ describe("files.home: the sidebar", () => {
 
 	test("a favorite on a share that is not configured is not found, without a look over the network", async () => {
 		const t = await setup();
-		await t.caller.files.favorites.set({
-			favorites: [
-				{ path: HOME, label: "Home" },
-				{ path: "/mnt/neo/gone/x", label: "x" },
-			],
-			removed: [],
-		});
+		await add(t, "/mnt/neo/gone/x");
 		t.stats.length = 0;
 		expect(place(await t.home(), "/mnt/neo/gone/x")).toMatchObject({
 			available: false,
@@ -469,58 +547,79 @@ describe("files.home: the sidebar", () => {
 		expect(answer.managed).toBeUndefined();
 		expect(answer.places.find((p) => p.id === "stacks")?.available).toBe(true);
 		await expect(
-			assistant.files.placeInfo({ path: "/srv/stacks" }),
+			assistant.files.placeInfo({ paths: ["/srv/stacks"] }),
 		).rejects.toMatchObject({ code: "FORBIDDEN" });
 		await expect(
-			assistant.files.favorites.set({
-				favorites: [{ path: HOME, label: "Home" }],
-				removed: [],
-			}),
+			assistant.files.favorites.change({ op: "remove", path: HOME }),
 		).rejects.toMatchObject({ code: "FORBIDDEN" });
 	});
 });
 
-describe("files.favorites.set", () => {
+describe("files.favorites.change", () => {
 	test("the order and the list are kept on the server, for every device", async () => {
 		const t = await setup();
 		t.dir(`${HOME}/scans`);
-		await t.caller.files.favorites.set({
-			favorites: [
-				{ path: `${HOME}/scans`, label: "Scans" },
-				{ path: HOME, label: "Home" },
-			],
-			removed: [],
+		await t.caller.files.favorites.change({
+			op: "add",
+			paths: [`${HOME}/scans`],
+			before: HOME,
 		});
-		expect(await favorites(t)).toEqual(["Scans", "Home"]);
+		for (const name of ["Documents", "Downloads", "Pictures"])
+			await t.caller.files.favorites.change(await without(t, name));
+		expect(await favorites(t)).toEqual(["scans", "Home"]);
 		expect((await t.home()).places.slice(0, 2).map((p) => p.id)).toEqual([
 			"fav:0",
 			"home",
 		]);
+		await t.caller.files.favorites.change({
+			op: "step",
+			path: HOME,
+			by: -1,
+		});
+		expect(await favorites(t)).toEqual(["Home", "scans"]);
+	});
+
+	test("two devices that change the list do not lose each other's change", async () => {
+		const t = await setup();
+		t.dir(`${HOME}/a`);
+		t.dir(`${HOME}/b`);
+		// both looked at the same list; each then says what was done there
+		await Promise.all([
+			add(t, `${HOME}/a`),
+			add(t, `${HOME}/b`),
+			t.caller.files.favorites.change({
+				op: "remove",
+				path: `${HOME}/Documents`,
+			}),
+		]);
+		expect((await favorites(t)).sort()).toEqual([
+			"Downloads",
+			"Home",
+			"Pictures",
+			"a",
+			"b",
+		]);
+	});
+
+	test("one change is one helper call", async () => {
+		const t = await setup();
+		t.starts.length = 0;
+		await add(t, `${HOME}/a`);
+		expect(t.starts).toEqual(["home"]);
 	});
 
 	test("Home can be moved but not removed; at most 50; unknown keys are refused", async () => {
 		const t = await setup();
-		const home = { path: HOME, label: "Home" };
 		await expect(
-			t.caller.files.favorites.set({
-				favorites: [{ path: `${HOME}/Documents`, label: "Documents" }],
-				removed: [],
-			}),
-		).rejects.toMatchObject({ code: "BAD_REQUEST" });
-		const many = Array.from({ length: 50 }, (_, i) => ({
-			path: `${HOME}/f${i}`,
-			label: `f${i}`,
-		}));
-		await expect(
-			t.caller.files.favorites.set({
-				favorites: [home, ...many],
-				removed: [],
-			}),
+			t.caller.files.favorites.change({ op: "remove", path: HOME }),
 		).rejects.toMatchObject({ code: "BAD_REQUEST" });
 		await expect(
-			t.caller.files.favorites.set({
-				favorites: [home],
-				removed: [],
+			add(t, ...Array.from({ length: 47 }, (_, i) => `${HOME}/f${i}`)),
+		).rejects.toMatchObject({ code: "BAD_REQUEST" });
+		await expect(
+			t.caller.files.favorites.change({
+				op: "remove",
+				path: HOME,
 				server: "s",
 			} as never),
 		).rejects.toMatchObject({ code: "BAD_REQUEST" });
@@ -532,9 +631,35 @@ describe("files.favorites.set", () => {
 		]);
 	});
 
+	test("a home folder that moved is in the list again, and the list can be changed", async () => {
+		const t = await setup();
+		// stored while the login user's home was another one (a restore onto another account)
+		t.db
+			.insert(setting)
+			.values({
+				key: "files.favorites",
+				value: {
+					favorites: [
+						{ path: "/home/old", label: "Home" },
+						{ path: `${HOME}/Documents`, label: "Documents" },
+					],
+					icloudRemoved: false,
+				},
+				updatedAt: 1,
+			})
+			.run();
+		expect(await favorites(t)).toEqual(["Home", "old", "Documents"]);
+		expect((await t.home()).places[0]).toMatchObject({
+			id: "home",
+			path: HOME,
+		});
+		await t.caller.files.favorites.change({ op: "remove", path: "/home/old" });
+		expect(await favorites(t)).toEqual(["Home", "Documents"]);
+	});
+
 	test("iCloud Drive joins by itself when it arrives, also after the favorites were changed", async () => {
 		const t = await setup();
-		await t.caller.files.favorites.set(await without(t, "Downloads"));
+		await t.caller.files.favorites.change(await without(t, "Downloads"));
 		icloud(t);
 		expect(await favorites(t)).toEqual([
 			"Home",
@@ -548,54 +673,25 @@ describe("files.favorites.set", () => {
 		const t = await setup();
 		icloud(t);
 		expect(await favorites(t)).toContain("iCloud Drive");
-		await t.caller.files.favorites.set(await without(t, "iCloud Drive"));
+		await t.caller.files.favorites.change(await without(t, "iCloud Drive"));
 		expect(await favorites(t)).not.toContain("iCloud Drive");
 		// and after later changes
-		await t.caller.files.favorites.set(await without(t, "Documents"));
+		await t.caller.files.favorites.change(await without(t, "Documents"));
 		expect(await favorites(t)).not.toContain("iCloud Drive");
 	});
 
-	test("a page opened before iCloud Drive was set up removes nothing when it saves", async () => {
+	test("a change from a page that never saw iCloud Drive removes nothing", async () => {
 		const t = await setup();
-		const seen = (await t.home()).favorites ?? [];
+		await t.home();
 		icloud(t);
-		await t.caller.files.favorites.set({
-			favorites: [...seen].reverse(),
-			removed: [],
-		});
+		await t.caller.files.favorites.change({ op: "step", path: HOME, by: 1 });
 		expect(await favorites(t)).toEqual([
-			"Pictures",
-			"Downloads",
 			"Documents",
 			"Home",
+			"Downloads",
+			"Pictures",
 			"iCloud Drive",
 		]);
-	});
-
-	test("a path named as removed that stays in the list is no removal", async () => {
-		const t = await setup();
-		icloud(t);
-		const list = (await t.home()).favorites ?? [];
-		await t.caller.files.favorites.set({
-			favorites: list,
-			removed: [`${HOME}/iCloud Drive`],
-		});
-		await t.caller.files.favorites.set({
-			favorites: list.filter((f) => f.label !== "iCloud Drive"),
-			removed: [],
-		});
-		expect(await favorites(t)).toContain("iCloud Drive");
-	});
-
-	test("a reorder that keeps iCloud Drive is no removal", async () => {
-		const t = await setup();
-		icloud(t);
-		const list = (await t.home()).favorites ?? [];
-		await t.caller.files.favorites.set({
-			favorites: [...list].reverse(),
-			removed: [],
-		});
-		expect((await favorites(t))[0]).toBe("iCloud Drive");
 		expect(
 			t.db
 				.select()
@@ -717,47 +813,296 @@ describe("marks and placeInfo", () => {
 		expect(managed.map((m) => m.path)).toContain("/mnt/neo/private/neo-notes");
 	});
 
+	/** Who is named for these paths, as `type name`. */
+	const users = async (t: T, ...paths: string[]) =>
+		(await t.caller.files.placeInfo({ paths })).users.map(
+			(u) => `${u.type} ${u.name}`,
+		);
+
 	test("placeInfo: a stack folder, and the folder above the stacks", async () => {
 		const t = await setup();
 		seed(t);
 		expect(
-			await t.caller.files.placeInfo({ path: "/srv/stacks/immich" }),
+			await t.caller.files.placeInfo({ paths: ["/srv/stacks/immich"] }),
 		).toEqual({
-			kind: "apps",
-			label: "Stacks",
+			items: [
+				{
+					path: "/srv/stacks/immich",
+					real: "/srv/stacks/immich",
+					kind: "apps",
+				},
+			],
 			users: [{ type: "stack", name: "immich", path: "/srv/stacks/immich" }],
+			unchecked: false,
 		});
-		expect(
-			(await t.caller.files.placeInfo({ path: "/srv/stacks" })).users.map(
-				(u) => u.name,
-			),
-		).toEqual(["immich", "jellyfin"]);
+		expect(await users(t, "/srv/stacks")).toEqual([
+			"stack immich",
+			"stack jellyfin",
+		]);
 	});
 
 	test("placeInfo: an iCloud target, a system folder, a plain home folder", async () => {
 		const t = await setup();
 		seed(t);
-		expect(
-			await t.caller.files.placeInfo({ path: `${HOME}/iCloud Drive/a` }),
-		).toEqual({
-			kind: "yours",
-			label: "iCloud Drive",
-			users: [{ type: "icloud", name: "iCloud", path: `${HOME}/iCloud Drive` }],
-		});
-		expect(await t.caller.files.placeInfo({ path: "/etc" })).toEqual({
-			kind: "neod",
-			label: "This server (/)",
+		expect(await users(t, `${HOME}/iCloud Drive/a`)).toEqual(["icloud iCloud"]);
+		expect(await t.caller.files.placeInfo({ paths: ["/etc"] })).toMatchObject({
+			items: [{ kind: "neod" }],
 			users: [],
 		});
 		expect(
-			await t.caller.files.placeInfo({ path: `${HOME}/Documents` }),
-		).toEqual({ kind: "yours", label: "Documents", users: [] });
+			await t.caller.files.placeInfo({ paths: [`${HOME}/Documents`] }),
+		).toMatchObject({
+			items: [{ kind: "yours" }],
+			users: [],
+			unchecked: false,
+		});
 	});
 
-	test("placeInfo names a machine whose disk lies in the folder", async () => {
+	test("placeInfo names a machine whose disk lies in the folder, also among several paths", async () => {
 		const t = await setup();
-		expect(
-			(await t.caller.files.placeInfo({ path: "/srv/vm-disks" })).users,
-		).toEqual([{ type: "machine", name: "web", path: "/srv/vm-disks/web" }]);
+		expect(await users(t, "/srv/vm-disks")).toEqual(["machine web"]);
+		expect(await users(t, `${HOME}/Documents`, "/srv/vm-disks")).toEqual([
+			"machine web",
+		]);
 	});
+
+	test("placeInfo follows the links of the folders on the way", async () => {
+		const t = await setup();
+		addStack(t, "immich", "aaaaaaaaaaaa");
+		t.dir("/srv/stacks/immich");
+		symlinkSync("../../srv/stacks", join(t.root, HOME, "apps"));
+		const answer = await t.caller.files.placeInfo({
+			paths: [`${HOME}/apps/immich`],
+		});
+		expect(answer.items).toEqual([
+			{
+				path: `${HOME}/apps/immich`,
+				real: "/srv/stacks/immich",
+				kind: "apps",
+			},
+		]);
+		expect(answer.users.map((u) => u.name)).toEqual(["immich"]);
+		// a change of the link itself does not touch what it points at
+		expect(await users(t, `${HOME}/apps`)).toEqual([]);
+	});
+
+	test("placeInfo follows the links of the folders in use as well", async () => {
+		const t = await setup();
+		addStack(t, "immich", "aaaaaaaaaaaa");
+		t.dir("/mnt/neo/movies/immich");
+		symlinkSync(
+			"../../mnt/neo/movies/immich",
+			join(t.root, "srv/stacks/immich"),
+		);
+		expect(await users(t, "/mnt/neo/movies/immich")).toEqual(["stack immich"]);
+	});
+
+	test("a path with blanks, and a git stack's compose file, are named", async () => {
+		const t = await setup({ diskStacks: true });
+		addStack(t, "media", "cccccccccccc");
+		addStack(t, "site", "dddddddddddd", {
+			sourceKind: "git",
+			source: {
+				kind: "git",
+				url: "https://example.com/r.git",
+				branch: "main",
+				composePath: "compose.yaml",
+				auth: "none",
+				allowLan: false,
+			} as never,
+		});
+		for (const [name, bind] of [
+			["media", "/srv/My Films:/films"],
+			["site", "/srv/www:/www"],
+		] as const) {
+			t.dir(`/projects/${name}`);
+			writeFileSync(
+				join(t.root, "projects", name, "compose.yaml"),
+				`services:\n  app:\n    volumes:\n      - "${bind}"\n`,
+			);
+		}
+		expect(await users(t, "/srv/My Films")).toEqual(["stack media"]);
+		expect(await users(t, "/srv/www")).toEqual(["stack site"]);
+	});
+
+	test("a stack of the second computer is named as one, and only for a share", async () => {
+		const t = await setup({ diskStacks: true });
+		addStack(t, "far", "eeeeeeeeeeee", { box: "box-0a1b2c3d" });
+		t.dir("/projects/far");
+		writeFileSync(
+			join(t.root, "projects/far/compose.yaml"),
+			"services:\n  app:\n    volumes:\n      - /mnt/neo/movies/Films:/films\n      - /srv/far:/far\n",
+		);
+		const answer = await t.caller.files.placeInfo({
+			paths: ["/mnt/neo/movies/Films"],
+		});
+		expect(answer.users).toEqual([
+			{
+				type: "stack",
+				name: "far",
+				path: "/mnt/neo/movies/Films",
+				second: true,
+			},
+		]);
+		// a folder of the other computer is not a folder of this one
+		expect(await users(t, "/srv/far")).toEqual([]);
+		const managed = (await t.home()).managed ?? [];
+		expect(managed.find((m) => m.path === "/mnt/neo/movies/Films")?.text).toBe(
+			"The stack “far” on the second computer uses this folder.",
+		);
+	});
+
+	test("a compose file that is not read leaves the answer unchecked", async () => {
+		const t = await setup({ diskStacks: true });
+		addStack(t, "media", "cccccccccccc");
+		t.dir("/projects/media");
+		symlinkSync("/etc/hosts", join(t.root, "projects/media/compose.yaml"));
+		expect(
+			await t.caller.files.placeInfo({ paths: [`${HOME}/Documents`] }),
+		).toMatchObject({ unchecked: true });
+	});
+
+	test.each([
+		["fail", () => Promise.reject(new Error("libvirt is away"))],
+		["never answer", () => new Promise<never>(() => {})],
+	])(
+		"machines that %s leave the answer unchecked",
+		async (_how, list) => {
+			const t = await setup({ machines: { list } });
+			addStack(t, "immich", "aaaaaaaaaaaa");
+			const answer = await t.caller.files.placeInfo({
+				paths: ["/srv/stacks/immich"],
+			});
+			expect(answer.unchecked).toBe(true);
+			expect(answer.users.map((u) => u.name)).toEqual(["immich"]);
+		},
+		10_000,
+	);
+});
+
+describe("how many helper calls", () => {
+	test("opening looks at every favorite in one, and asks for the home folder once", async () => {
+		const t = await setup();
+		t.starts.length = 0;
+		t.stats.length = 0;
+		await t.home();
+		// `home()` of the file service: the home folder, its four places, and the drives
+		expect(t.starts).toEqual([
+			"home",
+			"stat",
+			"stat",
+			"stat",
+			"stat",
+			"stat",
+			"stat",
+			"list",
+			"resolve",
+		]);
+		expect(t.stats).toEqual([]);
+	});
+
+	test("the question before a change takes two, and looks at no place", async () => {
+		const t = await setup();
+		addStack(t, "immich", "aaaaaaaaaaaa");
+		t.starts.length = 0;
+		await t.caller.files.placeInfo({ paths: ["/srv/stacks/immich"] });
+		expect(t.starts).toEqual(["home", "resolve"]);
+	});
+});
+
+describe.each([
+	["is reported as not answering", "stalled" as const],
+	["stopped answering just now", "mounted" as const],
+])("a share that %s, with calls that never return", (_what, state) => {
+	const reported = state === "stalled";
+	/** `~/Pictures` is a link into the share, as after a move of the pictures to the NAS. */
+	async function silent() {
+		const t = await setup({
+			shares: {
+				movies: "mounted",
+				nas: "mounted",
+				private: "mounted",
+				silent: state,
+			},
+		});
+		t.dir("/mnt/neo/movies");
+		t.dir("/mnt/neo/nas");
+		t.dir("/mnt/neo/silent/Pictures");
+		rmSync(join(t.root, HOME, "Pictures"), { recursive: true });
+		symlinkSync(
+			"../../mnt/neo/silent/Pictures",
+			join(t.root, HOME, "Pictures"),
+		);
+		hang.under = join(realpathSync(t.root), "mnt/neo/silent");
+		return t;
+	}
+	/** While neod knows the share does not answer, nothing of it is asked at all. */
+	const untouched = () => {
+		if (reported) expect(hang.touched).toEqual([]);
+	};
+
+	test("the sidebar answers, and the favorite that leads there says why", async () => {
+		const t = await silent();
+		const home = await t.home();
+		expect(place(home, `${HOME}/Pictures`, "favorites")).toMatchObject({
+			available: false,
+			reason: reported ? "The NAS does not answer" : "Does not answer",
+		});
+		expect(place(home, `${HOME}/Documents`, "favorites").available).toBe(true);
+		expect(home.shares).toContainEqual({
+			path: "/mnt/neo/silent",
+			reason: reported ? "The NAS does not answer" : null,
+		});
+		untouched();
+	});
+
+	test("the folder of the shares is listed", async () => {
+		const t = await silent();
+		const listing = await t.caller.files.list({ path: "/mnt/neo" });
+		expect(listing.entries.map((e) => `${e.name} ${e.type}`).sort()).toEqual([
+			"movies dir",
+			"nas dir",
+			"silent dir",
+		]);
+		untouched();
+	});
+
+	test("the home folder, which holds the link, is listed for completion", async () => {
+		const t = await silent();
+		const listing = await t.caller.files.list({ path: HOME });
+		expect(listing.entries.find((e) => e.name === "Pictures")?.link?.kind).toBe(
+			"dir",
+		);
+		untouched();
+	});
+
+	test("the question is answered, and says it could not check", async () => {
+		const t = await silent();
+		for (const path of [`${HOME}/Pictures/holiday`, "/mnt/neo/silent/x/y"])
+			expect(await t.caller.files.placeInfo({ paths: [path] })).toMatchObject({
+				unchecked: true,
+			});
+		// the link itself is a thing of the home folder
+		expect(
+			await t.caller.files.placeInfo({ paths: [`${HOME}/Pictures`] }),
+		).toMatchObject({ unchecked: false });
+		untouched();
+	});
+
+	test.runIf(reported)(
+		"a folder behind the link and a walk above the share are refused at once",
+		async () => {
+			const t = await silent();
+			await expect(
+				t.caller.files.list({ path: `${HOME}/Pictures` }),
+			).rejects.toThrow("The NAS does not answer");
+			await expect(
+				t.caller.files.list({ path: "/mnt/neo/silent" }),
+			).rejects.toThrow("The NAS does not answer");
+			await expect(t.caller.files.count({ path: "/mnt" })).rejects.toThrow(
+				"A NAS share below this folder does not answer",
+			);
+			untouched();
+		},
+	);
 });

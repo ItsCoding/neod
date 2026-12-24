@@ -51,6 +51,8 @@ const actions = () => ({
 	favorites: { add: vi.fn(), remove: vi.fn(), step: vi.fn() },
 	shares: {
 		busy: undefined,
+		refused: null,
+		recheck: vi.fn(async () => {}),
 		dialog: null,
 		connect: vi.fn(async () => {}),
 		disconnect: vi.fn(async () => {}),

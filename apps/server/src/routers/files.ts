@@ -10,14 +10,14 @@ import {
 	FileEntry,
 	FileExtractInput,
 	FileExtractResult,
-	FileFavoritesInput,
+	FileFavoritesChange,
 	FileGrepInput,
 	FileGrepResult,
 	FileInfo,
 	FileListResult,
-	FilePath,
 	FilePathInput,
 	FilePlaceInfo,
+	FilePlaceInfoInput,
 	FileReadInput,
 	FileReadResult,
 	FileRemoveInput,
@@ -28,17 +28,15 @@ import {
 	FilesWhere,
 	FileTreeInput,
 	FileTreeResult,
-	folderKind,
 	NeoError,
-	usesOf,
 } from "@neo/shared";
-import { z } from "zod";
 import { checkAccess } from "../access/enforce.js";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
-import { readFavorites, writeFavorites } from "../files/favorites.js";
+import { editFavorites, readFavorites } from "../files/favorites.js";
 import { managedFolders } from "../files/managed.js";
-import { placeOf, sidebarPlaces } from "../files/places.js";
+import { placeInfo } from "../files/place-info.js";
+import { areasOf, shareStates, sidebarPlaces } from "../files/places.js";
 import { auditPath } from "../files/routes.js";
 import type { AllowServers } from "../files/servers.js";
 import type { FilesService } from "../files/service.js";
@@ -125,30 +123,29 @@ async function audited<T>(
 /** The sidebar of this server's own files: its places and favorites are the panel's, not an API token's or the Assistant's. */
 async function sidebar(ctx: Context, service: FilesService, base: FilesHome) {
 	const favorites = readFavorites(ctx.deps.db, base.home);
+	const shares = ctx.services.storage?.known() ?? null;
 	const { places, areas } = await sidebarPlaces(base, {
 		layout: readLayout(ctx.deps.db, hostname),
-		shares: ctx.services.storage?.known() ?? null,
+		shares,
 		favorites,
+		resolve: (paths) => service.resolve(paths),
 		stat: (path) => service.stat(path),
 	});
-	return { ...base, places, favorites, areas };
+	return {
+		...base,
+		places,
+		favorites,
+		areas,
+		shares: shareStates(shares ?? []),
+	};
 }
 
-/** What uses the folders of this server. The machines' disks take a look at every machine, so only a question asks for them. */
-async function managed(
-	ctx: Context,
-	home: string,
-	areas: FileAreas,
-	{ machines }: { machines: boolean },
-) {
+/** What the marks of the sidebar are made from. No machine is asked: that takes a look at every one of them. */
+async function managed(ctx: Context, home: string, areas: FileAreas) {
 	const where = ctx.services.storageWhere;
 	if (!where) return [];
-	const deps = await where();
-	return managedFolders(
-		machines ? deps : { ...deps, machines: undefined },
-		home,
-		areas,
-	);
+	const deps = await where({ home });
+	return managedFolders({ ...deps, machines: undefined }, home, areas);
 }
 
 function panelOnly(ctx: Context) {
@@ -173,50 +170,45 @@ export const filesRouter = router({
 			const answer = await sidebar(ctx, service, base);
 			return {
 				...answer,
-				managed: await managed(ctx, base.home, answer.areas, {
-					machines: false,
-				}),
+				managed: await managed(ctx, base.home, answer.areas),
 			};
 		}),
 
-	/** Favorites of the sidebar, the same for every device. The list is sent whole, in its order, with what was taken out. */
+	/** Favorites of the sidebar, the same for every device: one change at a time, made on the list the server has. */
 	favorites: router({
-		set: terminalShellProcedure
-			.input(FileFavoritesInput)
+		change: terminalShellProcedure
+			.input(FileFavoritesChange)
 			.output(Ok)
 			.mutation(async ({ ctx, input }) => {
 				panelOnly(ctx);
-				const { home } = await filesOf(ctx).home();
-				writeFavorites(
-					ctx.deps.db,
-					home,
-					input.favorites,
-					input.removed,
-					ctx.deps.clock(),
-				);
-				audit(ctx, "files.favorites", `${input.favorites.length} folders`);
+				const home = await filesOf(ctx).homePath();
+				const count = editFavorites(ctx.deps.db, home, input, ctx.deps.clock());
+				audit(ctx, "files.favorites", `${count} folders`);
 				return { ok: true as const };
 			}),
 	}),
 
 	/**
-	 * What a path of this server is, and who uses it, a folder it lies in or a folder below it: asked before a rename,
-	 * delete or move.
+	 * Who uses these paths of this server, folders they lie in or folders below them: asked before a rename, delete or move
+	 * (files/place-info.ts).
 	 */
 	placeInfo: terminalShellProcedure
-		.input(z.strictObject({ path: FilePath }))
+		.input(FilePlaceInfoInput)
 		.output(FilePlaceInfo)
-		.query(async ({ ctx, input }) => {
+		.query(({ ctx, input }) => {
 			panelOnly(ctx);
 			const service = filesOf(ctx);
-			const base = await service.home();
-			const { places, areas } = await sidebar(ctx, service, base);
-			const uses = await managed(ctx, base.home, areas, { machines: true });
-			return {
-				kind: folderKind(input.path, base.home, areas),
-				label: placeOf(input.path, places)?.label ?? "",
-				users: usesOf(input.path, uses),
-			};
+			const where = ctx.services.storageWhere;
+			const shares = ctx.services.storage?.known() ?? null;
+			return placeInfo(input.paths, {
+				service,
+				areas: areasOf(
+					readLayout(ctx.deps.db, hostname),
+					service.placePath("stacks"),
+					shares,
+				).areas,
+				where: where && ((home) => where({ home, definitions: true })),
+			});
 		}),
 
 	list: terminalShellProcedure

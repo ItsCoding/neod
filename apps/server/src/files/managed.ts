@@ -25,10 +25,12 @@ const TEXT: Record<FolderUserType, (use: FolderUseRef) => string> = {
 		field === "settings.source"
 			? "neod reads your Google Takeout from here."
 			: "Copied from Google Takeout.",
-	stack: ({ name, field }) =>
-		field === "project"
-			? `Folder of the stack “${name}”. The app reads and writes here.`
-			: `The stack “${name}” uses this folder.`,
+	stack: ({ name, field, second }) =>
+		second
+			? `The stack “${name}” on the second computer uses this folder.`
+			: field === "project"
+				? `Folder of the stack “${name}”. The app reads and writes here.`
+				: `The stack “${name}” uses this folder.`,
 	backup: () => "neod's backups. Changing them can make a restore impossible.",
 	notes: () => "neod keeps your Notes here.",
 	apps: () => "Files of an app built in neod.",
@@ -43,6 +45,8 @@ export async function managedFolders(
 	deps: WhereDeps,
 	home: string,
 	areas: FileAreas,
+	/** Told when something that names folders could not be read: the list may then miss some. */
+	unread?: () => void,
 ): Promise<ManagedFolder[]> {
 	// The storage service may keep the shares elsewhere than Files shows them (the mock host).
 	const shares = deps.db
@@ -60,7 +64,7 @@ export async function managedFolders(
 		return share ? `${share.to}${path.slice(share.from.length)}` : path;
 	};
 
-	const uses = await folderUses(deps);
+	const uses = await folderUses(deps, unread);
 	uses.push({
 		path: `${home === "/" ? "" : home}/${NEO_HOME_DIR}`,
 		type: "neod",
@@ -93,7 +97,10 @@ export async function managedFolders(
 			);
 			const first = sorted[0] as FolderUseRef;
 			const users = new Map(
-				sorted.map(({ type, name }) => [`${type}|${name}`, { type, name }]),
+				sorted.map(({ type, name, second }) => [
+					`${type}|${name}|${second ?? ""}`,
+					{ type, name, ...(second ? { second } : {}) },
+				]),
 			);
 			return {
 				path,

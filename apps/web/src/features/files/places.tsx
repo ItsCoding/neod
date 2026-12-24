@@ -192,9 +192,9 @@ function DetachButton({
 		<button
 			type="button"
 			className={clsx("fg-act", !place.detach.connected && "is-always")}
-			title={`${label} ${place.label}`}
+			title={shares.refused ?? `${label} ${place.label}`}
 			aria-label={`${label} ${place.label}`}
-			disabled={shares.busy !== undefined}
+			disabled={shares.busy !== undefined || shares.refused !== null}
 			onClick={() => void run(place)}
 		>
 			<Icon name={icon} size="sm" />

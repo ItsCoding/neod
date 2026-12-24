@@ -1115,6 +1115,8 @@ describe("a refused key stops what is queued", () => {
 			within(dialog).getByRole("button", { name: "Delete 6 items" }),
 		);
 		await within(dialog).findByRole("button", { name: "Try again" });
+		// a paragraph holds text only, no list, box or other paragraph
+		expect(dialog.querySelectorAll("p p, p ul, p div")).toHaveLength(0);
 		// the three on their way at once share one sign-in
 		expect(api.remove.mock.calls.length).toBeLessThanOrEqual(3);
 		expect(
