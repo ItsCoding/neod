@@ -184,7 +184,7 @@ export function DeleteStackDialog({
 				{jobId ? (
 					<JobLog
 						jobId={jobId}
-						title={`Delete log · ${name}`}
+						title={`Delete log · ${label}`}
 						height={160}
 						job={job}
 						showError={false}
