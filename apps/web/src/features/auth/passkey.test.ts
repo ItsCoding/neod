@@ -265,6 +265,19 @@ describe("an answer that comes too late is not sent", () => {
 			expect(webauthn.cancelCeremony).not.toHaveBeenCalled();
 		},
 	);
+
+	it("the timer of a prompt that never settled does not close the next one", async () => {
+		api.auth.passkeyOptions.mutate.mockResolvedValue(OPTIONS);
+		webauthn.startAuthentication.mockReturnValue(new Promise(() => {}));
+		void signInWithPasskey();
+		await vi.advanceTimersByTimeAsync(60_000);
+		void signInWithPasskey();
+		// The first one's 100 s are over, the second one has had 40.
+		await vi.advanceTimersByTimeAsync(PASSKEY_ANSWER_MS - 60_000);
+		expect(webauthn.cancelCeremony).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(webauthn.cancelCeremony).toHaveBeenCalledTimes(1);
+	});
 });
 
 describe("an automatic try", () => {
