@@ -18,7 +18,7 @@ import { UNLOCK_ATTEMPTS_FILE } from "./config.js";
 
 const DAY_MS = 86_400_000;
 const ACK_KEY = "statelock.failures.ackedAt";
-const HREF = "/settings/security";
+const HREF = "/settings/sign-in";
 /** An attempts file longer than this is not read (the open service stops writing at 1 MiB). */
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 

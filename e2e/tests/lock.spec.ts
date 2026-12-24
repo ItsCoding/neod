@@ -34,9 +34,11 @@ test("a session that was revoked: the sign-in over the desktop says why, and the
 	neoCli(server, "sessions", "revoke");
 	refuse = true;
 	for (const socket of sockets) socket.close();
-	// Opening an app in the page (not a reload) makes calls with the dead session.
+	// Opening an app in the page (not a reload) makes calls with the dead session. Settings opens on Appearance & Dock, which has
+	// all it needs already, so go on to a page that has to ask.
 	await page.getByRole("button", { name: "Account menu" }).click();
 	await page.getByRole("menuitem", { name: /Settings/ }).click();
+	await page.getByRole("link", { name: "Keys & tokens" }).click();
 	const cover = page.getByRole("dialog", { name: "Signed out" });
 	await expect(cover).toBeVisible();
 	await expect(

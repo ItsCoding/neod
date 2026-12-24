@@ -14,7 +14,6 @@ import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { useFeatures } from "@/lib/features";
 import { trpcClient } from "@/lib/trpc";
 import { errorText, timeAgo } from "../format";
-import { SettingsHead } from "../SettingsHead";
 import "../settings.css";
 import { CreateTokenDialog } from "./CreateTokenDialog";
 import { ceilingLabel, dateText } from "./labels";
@@ -98,14 +97,15 @@ const COLUMNS: Column<ApiTokenView>[] = [
 ];
 
 /**
- * Settings > API tokens: the tokens Claude Code uses to reach neo over MCP. Making one asks for the password and a code first (the
- * confirm dialog). A token is shown once, when it is made. Its calls work while the owner is signed in on any network.
+ * The "API tokens" part of Settings > Keys & tokens: the tokens Claude Code uses to reach neod over MCP. Making one asks for
+ * the password and a code first (the confirm dialog). A token is shown once, when it is made. Its calls work while the owner is
+ * signed in on any network. `/settings/keys#api-tokens` comes here.
  */
-export function ApiTokensPage() {
+export function ApiTokensSection() {
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const retryAfterConfirm = useRetryAfterConfirm();
-	// /mcp is part of the Assistant. The page stays (a token can still be revoked, and the expiry notices link here); it says so.
+	// /mcp is part of the Assistant. The section stays (a token can still be revoked, and the expiry notices link here); it says so.
 	const features = useFeatures();
 	const assistantOff =
 		features !== undefined && !features.includes("assistant");
@@ -178,35 +178,27 @@ export function ApiTokensPage() {
 		);
 
 	return (
-		<div className="set">
-			<SettingsHead
-				current="api-tokens"
-				subtitle="Let Claude Code on another computer use neod, with a token that has a ceiling."
+		<section id="api-tokens" aria-label="API tokens" tabIndex={-1}>
+			<SectionHead
+				title="API tokens"
+				desc="Let Claude Code on another computer use neod over MCP, with a token that has a ceiling. Its calls work only while you are signed in to neod, on any network."
+				actions={
+					<Button
+						size="sm"
+						variant="primary"
+						icon="plus"
+						onClick={() => setCreating(true)}
+					>
+						New token
+					</Button>
+				}
 			/>
-			<div className="set-sections">
-				{assistantOff ? (
-					<Banner kind="warn" title="The Assistant is off">
-						/mcp is served only while the Assistant is on.
-					</Banner>
-				) : null}
-				<section>
-					<SectionHead
-						title="Tokens"
-						desc="A token may run the Assistant's tools up to its ceiling. Its calls work only while you are signed in to neod, on any network."
-						actions={
-							<Button
-								size="sm"
-								variant="primary"
-								icon="plus"
-								onClick={() => setCreating(true)}
-							>
-								New token
-							</Button>
-						}
-					/>
-					{body}
-				</section>
-			</div>
+			{assistantOff ? (
+				<Banner kind="warn" title="The Assistant is off">
+					/mcp is served only while the Assistant is on.
+				</Banner>
+			) : null}
+			{body}
 			{creating ? (
 				<CreateTokenDialog onClose={() => setCreating(false)} />
 			) : null}
@@ -237,6 +229,6 @@ export function ApiTokensPage() {
 					}}
 				/>
 			) : null}
-		</div>
+		</section>
 	);
 }

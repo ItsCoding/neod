@@ -105,7 +105,15 @@ export function mockVolumeRead(
 	else if (target.type !== "file") chunks.push(fail("NOT_FILE"));
 	else {
 		const body = Buffer.from(target.content);
-		chunks.push(`${VOLUME_PROTOCOL} FILE ${body.length}\n`, body);
+		// the mock's files have no change time or inode of their own: the modification time stands for both
+		const mtime = Math.floor((target.mtime ?? 1_700_000_000_000) / 1000);
+		const from = spec.offset ?? 0;
+		chunks.push(
+			`${VOLUME_PROTOCOL} FILE ${body.length} ${mtime} ${mtime} 1\n`,
+			spec.op === "range"
+				? body.subarray(from, from + (spec.length ?? 0))
+				: body,
+		);
 	}
 
 	const stdout = Readable.from(chunks, { objectMode: false });

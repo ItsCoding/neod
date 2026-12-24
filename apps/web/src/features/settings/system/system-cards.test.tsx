@@ -5,8 +5,9 @@ import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { mockViewport } from "@/test/media";
+import { FeaturesCard } from "../about/FeaturesCard";
+import { formatUptime, osName, ServerCard } from "../about/ServerCard";
 import { JobsHistory } from "./JobsHistory";
-import { AboutCard, FeaturesCard, formatUptime, osName } from "./SystemPage";
 
 const mocks = vi.hoisted(() => ({
 	hostInfo: vi.fn(),
@@ -94,11 +95,11 @@ describe("formatUptime", () => {
 	});
 });
 
-describe("About", () => {
-	it("shows the neod version, host name, OS, kernel, time zone and uptime", async () => {
-		renderWith(<AboutCard />);
-		expect(await screen.findByText("0.4.2-abc1234")).toBeTruthy();
-		expect(screen.getByText("neo-host")).toBeTruthy();
+describe("This server", () => {
+	it("shows host name, OS, kernel, time zone and uptime, and leaves the version to About neod", async () => {
+		renderWith(<ServerCard host={HOST} />);
+		expect(await screen.findByText("neo-host")).toBeTruthy();
+		expect(screen.queryByText("0.4.2-abc1234")).toBeNull();
 		expect(screen.getByText("Debian GNU/Linux 13 (trixie)")).toBeTruthy();
 		expect(screen.getByText("6.12.0-amd64")).toBeTruthy();
 		expect(screen.getByText("Europe/Berlin")).toBeTruthy();

@@ -2,9 +2,12 @@ import { spawnSync } from "node:child_process";
 import {
 	mkdirSync,
 	mkdtempSync,
+	readFileSync,
 	realpathSync,
 	rmSync,
+	statSync,
 	symlinkSync,
+	utimesSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,7 +20,7 @@ import {
 } from "./volume-read.js";
 
 // The real script, run by `sh` against a temporary folder. Linux only: the script uses `stat -c` (macOS has no such option).
-// The same script runs in the restic image's busybox on a dev target (tests/integration-real/files-v2.test.ts); here it is
+// The same script runs in the restic image's busybox on a dev target (tests/integration-real/volume-read.test.ts); here it is
 // GNU coreutils, which catches mistakes in the script's own logic (quoting, names, links, the entry limit).
 
 const run = (op: string, path: string, max = 2000) => {
@@ -32,6 +35,14 @@ const run = (op: string, path: string, max = 2000) => {
 };
 const text = (out: Buffer) => out.toString("utf8");
 const hex = (name: string) => Buffer.from(name, "utf8").toString("hex");
+// What a file header says of the file's version: modification time and change time (whole seconds) and inode. The
+// modification time is set far back first, so that it cannot pass for the change time.
+const MTIME = 1_000_000_000;
+const versionOf = (path: string) => {
+	utimesSync(path, MTIME, MTIME);
+	const s = statSync(path, { bigint: true });
+	return [MTIME, s.ctimeNs / 1_000_000_000n, s.ino].map(String);
+};
 
 describe.skipIf(process.platform !== "linux")(
 	"VOLUME_READ_SCRIPT, run by sh",
@@ -131,21 +142,84 @@ describe.skipIf(process.platform !== "linux")(
 		});
 
 		it("reads a file: its size, then exactly its bytes (binary and empty files too)", () => {
-			const bin = run("read", join(top, "sub", "inner.bin")).out;
+			const inner = join(top, "sub", "inner.bin");
+			const version = versionOf(inner);
+			const bin = run("read", inner).out;
 			const at = bin.indexOf(0x0a);
-			expect(parseVolumeHeader(bin.subarray(0, at).toString("utf8"))).toEqual({
+			const header = bin.subarray(0, at).toString("utf8");
+			expect(header).toBe(`NEOVOL1 FILE 5 ${version.join(" ")}`);
+			expect(parseVolumeHeader(header)).toEqual({
 				kind: "file",
 				size: 5,
+				version: version.join("."),
 			});
 			expect([...bin.subarray(at + 1)]).toEqual([0, 1, 2, 3, 4]);
 			writeFileSync(join(top, "empty"), "");
+			const emptied = versionOf(join(top, "empty"));
 			const empty = text(run("read", join(top, "empty")).out);
-			expect(empty).toBe("NEOVOL1 FILE 0\n");
+			expect(empty).toBe(`NEOVOL1 FILE 0 ${emptied.join(" ")}\n`);
 		});
 
 		it("a name that looks like an option or a command is only a name", () => {
+			const version = versionOf(join(top, "-rf"));
 			const dash = run("read", join(top, "-rf")).out;
-			expect(dash.toString("utf8")).toBe("NEOVOL1 FILE 4\ndash");
+			expect(dash.toString("utf8")).toBe(
+				`NEOVOL1 FILE 4 ${version.join(" ")}\ndash`,
+			);
+		});
+	},
+);
+
+// Also on macOS: `stat` is a stand-in on the PATH that asks the real one and then, as an app could at that very moment, renames
+// another file over the one that is read. Whatever the header says must be of the bytes that follow it.
+describe.skipIf(!["linux", "darwin"].includes(process.platform))(
+	"VOLUME_READ_SCRIPT, while the file is replaced",
+	() => {
+		const asked =
+			process.platform === "linux"
+				? 'command -p stat "$@"'
+				: `for last; do :; done
+case "$last" in
+/proc/self/fd/3) command -p stat -f '%z %m %c %i' <&3 ;;
+*) command -p stat -f '%z %m %c %i' "$last" ;;
+esac`;
+		let top = "";
+		beforeAll(() => {
+			top = realpathSync(mkdtempSync(join(tmpdir(), "neo-volswap-")));
+			mkdirSync(join(top, "bin"));
+			writeFileSync(
+				join(top, "bin", "stat"),
+				`#!/bin/sh\n${asked} || exit 1\n[ ! -f "$SWAP" ] || mv "$SWAP" "$TARGET"\n`,
+				{ mode: 0o755 },
+			);
+		});
+		afterAll(() => rmSync(top, { recursive: true, force: true }));
+
+		it.each([
+			["read", "a longer file that was written in its place"],
+			["read", "new"],
+			["range", "a longer file that was written in its place"],
+		])("%s sends the file its header is of (replaced by %j)", (op, newer) => {
+			const target = join(top, "data");
+			const swap = join(top, "next");
+			writeFileSync(target, "old-bytes");
+			writeFileSync(swap, newer);
+			const r = spawnSync(
+				"sh",
+				["-c", VOLUME_READ_SCRIPT, "sh", op, target, "2000", "0", "100"],
+				{
+					env: {
+						PATH: `${join(top, "bin")}:/usr/bin:/bin`,
+						SWAP: swap,
+						TARGET: target,
+					},
+				},
+			);
+			// the replacement did happen under the read
+			expect(readFileSync(target, "utf8")).toBe(newer);
+			const [header, body] = r.stdout.toString("utf8").split("\n");
+			expect(header).toMatch(/^NEOVOL1 FILE 9 /);
+			expect(body).toBe("old-bytes");
 		});
 	},
 );

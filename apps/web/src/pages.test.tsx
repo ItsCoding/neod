@@ -67,6 +67,8 @@ describe("windowKeyOf (desktop spec 2.2)", () => {
 		["/files?instance=NOT-A-TOKEN", "files"],
 		["/settings", "settings"],
 		["/settings/security", "settings"],
+		["/settings/sign-in", "settings"],
+		["/settings/keys#api-tokens", "settings"],
 		["/settings/backups", "backups"],
 		["/backups", "backups"],
 		// Not pages of the table: the shell, public pages and unknown paths have no window.
@@ -122,7 +124,7 @@ describe("titleOf", () => {
 		);
 		expect(titleOf("/docker/hello/logview")).toBe("hello logs");
 		expect(titleOf("/machines/new")).toBe("New machine");
-		expect(titleOf("/settings/network")).toBe("Settings");
+		expect(titleOf("/settings/names")).toBe("Settings");
 		expect(titleOf("/notes/abcdefghij12")).toBe("Notes");
 		expect(titleOf("/files")).toBe("Files");
 		expect(titleOf("/maintenance")).toBe("Maintenance");
@@ -286,6 +288,11 @@ describe("the page table", () => {
 				"/notes/$id",
 				"/files",
 				"/settings",
+				"/settings/sign-in",
+				"/settings/keys",
+				"/settings/names",
+				"/settings/tailscale",
+				"/settings/terminal",
 				"/settings/security",
 				"/settings/access",
 				"/settings/api-tokens",
@@ -416,20 +423,25 @@ describe("the page table, split per app (native UI U1a.2)", () => {
 			"/files",
 			"/settings",
 			"/settings/security",
-			"/settings/access",
 			"/settings/api-tokens",
 			"/settings/network",
+			"/settings/system",
+			"/settings/desktop",
+			"/settings/sign-in",
+			"/settings/keys",
+			"/settings/access",
+			"/settings/names",
+			"/settings/tailscale",
+			"/settings/terminal",
 			"/settings/storage",
 			"/settings/storage/$section",
 			"/settings/cloudflare",
 			"/settings/backups",
 			"/settings/appearance",
-			"/settings/desktop",
 			"/settings/boxes",
 			"/settings/boxes/check/$box",
 			"/settings/boxes/result/$id",
 			"/settings/boxes/compare/$a/$b",
-			"/settings/system",
 			"/settings/about",
 			"/settings/docker",
 			"/settings/updates",
@@ -546,6 +558,11 @@ describe("the page table, split per app (native UI U1a.2)", () => {
 		["/assistant/rules", "/assistant"],
 		["/assistant/settings", "/assistant"],
 		["/settings/security", "/settings"],
+		["/settings/sign-in", "/settings"],
+		["/settings/keys", "/settings"],
+		["/settings/names", "/settings"],
+		["/settings/tailscale", "/settings"],
+		["/settings/terminal", "/settings"],
 		["/settings/access", "/settings"],
 		["/settings/api-tokens", "/settings"],
 		["/settings/network", "/settings"],

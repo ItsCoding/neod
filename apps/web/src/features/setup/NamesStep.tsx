@@ -8,7 +8,7 @@ import { useNamesForm } from "@/features/settings/network/useNamesForm";
 
 /**
  * Setup step "Names and certificate", shown after the password when the gateway is built. The owner is signed in by now.
- * Skipping leaves the panel on plain HTTP (with a warning) until Settings > Network is filled in.
+ * Skipping leaves the panel on plain HTTP (with a warning) until Settings > Names & DNS is filled in.
  */
 export function NamesStep({
 	onDone,
@@ -82,7 +82,7 @@ export function NamesStep({
 					onChange={(event) => setSkip(event.target.checked)}
 				/>
 				<span>
-					Set up later in Settings &gt; Network
+					Set up later in Settings &gt; Names &amp; DNS
 					<span className="block text-fg-3">
 						The panel stays on plain HTTP until then.
 					</span>
@@ -91,7 +91,7 @@ export function NamesStep({
 			{skip ? (
 				<Banner kind="warn" title="Plain HTTP, no certificate">
 					Browsers mark the panel as not secure and the sign-in is not
-					encrypted. Fix this in Settings &gt; Network.
+					encrypted. Fix this in Settings &gt; Names &amp; DNS.
 				</Banner>
 			) : null}
 			{form.error ? (

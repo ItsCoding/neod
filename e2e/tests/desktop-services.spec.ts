@@ -294,7 +294,7 @@ test("Only through the neod desktop: set from the Web address page, needs the ga
 	await expect(app.getByText(/Desktop apps need the gateway/)).toBeVisible();
 	await expect(frameOf(app)).toHaveCount(0);
 	await expect(
-		app.getByRole("button", { name: "Network settings" }),
+		app.getByRole("button", { name: "Open Names & DNS" }),
 	).toBeVisible();
 	await expect(app.getByText("Desktop only")).toBeVisible();
 

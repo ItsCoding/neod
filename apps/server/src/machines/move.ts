@@ -181,7 +181,7 @@ function networkCheck(
 		return refuse(
 			"network",
 			`${toName} has no network bridge called ${missing.join(", ")} (it has ${toBridges.join(", ") || "none"})`,
-			`Set up the bridge ${missing[0]} on ${toName} (Settings > Network), and try again`,
+			`Set up the bridge ${missing[0]} on ${toName}, and try again`,
 		);
 	void fromBridges;
 	const a = from?.gateway;

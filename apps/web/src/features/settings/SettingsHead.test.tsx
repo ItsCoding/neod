@@ -30,7 +30,7 @@ function Declared() {
 
 function renderHead(
 	inHost: AppHost | null,
-	current: "network" | "backups" = "network",
+	current: "names" | "backups" = "names",
 ) {
 	const client = new QueryClient({
 		defaultOptions: { queries: { retry: false } },
@@ -39,7 +39,7 @@ function renderHead(
 	const head = (
 		<SettingsHead
 			current={current}
-			title={current === "network" ? "Network" : "Backups"}
+			title={current === "names" ? "Names & DNS" : "Backups"}
 			subtitle="What neod reaches"
 		/>
 	);
@@ -67,16 +67,16 @@ describe("SettingsHead", () => {
 		client.setQueryData(["features"], ["settings", "settings.network"]);
 		render(
 			<QueryClientProvider client={client}>
-				<SettingsHead current="network" />
+				<SettingsHead current="names" />
 			</QueryClientProvider>,
 		);
-		expect(screen.getByText("Tailscale, names, certificate, DNS")).toBeTruthy();
+		expect(screen.getByText("Names, certificate, private DNS")).toBeTruthy();
 	});
 
 	it("is the page header with the breadcrumb and the section tabs outside the native shell", () => {
 		renderHead(null);
 		expect(
-			screen.getByRole("heading", { level: 1, name: "Network" }),
+			screen.getByRole("heading", { level: 1, name: "Names & DNS" }),
 		).toBeTruthy();
 		expect(screen.getByRole("navigation", { name: "Breadcrumb" })).toBeTruthy();
 		expect(
@@ -90,7 +90,7 @@ describe("SettingsHead", () => {
 			renderHead(host());
 			expect(screen.getByTestId("declared").textContent).toBe("Settings|");
 			expect(
-				screen.getByRole("heading", { level: 1, name: "Network" }),
+				screen.getByRole("heading", { level: 1, name: "Names & DNS" }),
 			).toBeTruthy();
 			expect(screen.getByText("What neod reaches")).toBeTruthy();
 			expect(
@@ -119,7 +119,7 @@ describe("SettingsHead", () => {
 	describe("on the phone", () => {
 		it("declares the page's title to the navigation bar and draws no heading, tabs or back link of its own", () => {
 			renderHead(host({ kind: "phone", wide: false }));
-			expect(screen.getByTestId("declared").textContent).toBe("Network|");
+			expect(screen.getByTestId("declared").textContent).toBe("Names & DNS|");
 			expect(screen.queryByRole("heading", { level: 1 })).toBeNull();
 			expect(screen.queryByRole("tablist")).toBeNull();
 			expect(screen.queryByRole("link", { name: "Settings" })).toBeNull();
