@@ -48,6 +48,7 @@ import { type CellRef, cellKey, DbTable, type Foot } from "./DbTable";
 import { waitingEntries } from "./drafts";
 import { EntryPage } from "./EntryPage";
 import { EntryPanel } from "./EntryPanel";
+import { focusSoon } from "./focus-soon";
 import { HistoryDialog, type HistoryView } from "./HistoryDialog";
 import { newDbId } from "./ids";
 import {
@@ -321,7 +322,7 @@ export function DatabasePage({
 
 	/** A header's focus back, after the popup or dialog has gone; the database's, if the column has. */
 	const toHead = (column: string) =>
-		setTimeout(() => (headElement(column) ?? root.current)?.focus(), 0);
+		focusSoon(() => headElement(column) ?? root.current);
 	/** Set when a type was picked from the "+", whose menu then leaves the focus to the new column's name. */
 	const adding = useRef(false);
 
@@ -477,7 +478,7 @@ export function DatabasePage({
 		// The entry in the panel stays at hand.
 		store.pin(panel?.entry ?? null);
 		// After the popup has gone.
-		if (ref && refocus) setTimeout(() => editedElement(ref)?.focus(), 0);
+		if (ref && refocus) focusSoon(() => editedElement(ref));
 	};
 
 	/** Saves what is typed in an editor that is open, and closes it. */
@@ -498,14 +499,14 @@ export function DatabasePage({
 
 	/** The title cell of a row, or else the database. */
 	const toRow = (opener: CellRef | null, row: number) =>
-		setTimeout(() => {
+		focusSoon(() => {
 			const rows = store.getSnapshot().rows;
 			const at = rows[Math.min(row, rows.length - 1)];
 			const cell =
 				(opener && cellElement(opener)) ??
 				(at && cellElement({ entry: at.id, column: TITLE_COLUMN }));
-			(cell ?? root.current)?.focus();
-		}, 0);
+			return cell ?? root.current;
+		});
 
 	const closePanel = () => {
 		const at = panel;
@@ -719,6 +720,11 @@ export function DatabasePage({
 	const closeSearch = () => {
 		setSearching(false);
 		store.setQuery({ search: "" });
+		focusSoon(() =>
+			root.current?.querySelector<HTMLElement>(
+				'[aria-label="Search in this database"]',
+			),
+		);
 	};
 	// The entry as it was last seen is good enough to keep typing into, should another device delete it now.
 	const none = db.rows.length === 0 && db.settled;

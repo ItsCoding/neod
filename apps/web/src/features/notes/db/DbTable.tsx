@@ -275,6 +275,8 @@ export function DbTable({
 
 	return (
 		<table
+			// Alt with the arrows moves a row here: the desktop's own keys stay away.
+			data-wm-alt-keys={onMove ? "" : undefined}
 			onCopy={(event) => {
 				// Marked text is copied as it is; else the focused cell.
 				if (window.getSelection()?.toString()) return;
