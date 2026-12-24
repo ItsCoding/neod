@@ -12,6 +12,7 @@ import { Writable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import {
 	escapeUnsafeNameChars,
+	type GatewayRoute,
 	internalHost,
 	LOGIN_LABEL,
 	NETWORK_LABELS,
@@ -31,6 +32,7 @@ import {
 	accessOf,
 	awayOf,
 	giveAccess,
+	guestsWithAccess,
 	shareable,
 	takeAccess,
 	takeAway,
@@ -498,6 +500,15 @@ function parseGuest(rest: string[]): AppLoginCommand | null {
 
 type GuestCommand = Extract<AppLoginCommand, { sub: "guest" }>;
 
+/** What a guest was given, by name: the addresses there are now, then those that are switched off. */
+const givenTo = (db: Db, personId: string, routes: GatewayRoute[]): string =>
+	[
+		...accessOf(db, personId, routes).map((route) => route.label),
+		...awayOf(db, personId, routes).map(
+			(right) => `${printable(right.name)} (switched off)`,
+		),
+	].join(", ");
+
 /** `app-login guest …`: what the panel does with guests, as root and without a password. */
 function guestCommand(
 	db: Db,
@@ -514,19 +525,13 @@ function guestCommand(
 		const all = guests.list();
 		if (all.length === 0) io.out("There are no guests.");
 		for (const guest of all) {
-			const apps = [
-				...accessOf(db, guest.id, routes).map((route) => route.label),
-				...awayOf(db, guest.id, routes).map(
-					(right) => `${printable(right.name)} (switched off)`,
-				),
-			];
 			io.out(
 				[
 					guest.shortName,
 					guest.state,
 					guest.email,
 					printable(guest.displayName),
-					`apps: ${apps.join(", ") || "none"}`,
+					`apps: ${givenTo(db, guest.id, routes) || "none"}`,
 					...(guest.inviteUntil === null
 						? []
 						: [`link open until ${new Date(guest.inviteUntil).toISOString()}`]),
@@ -578,28 +583,32 @@ function guestCommand(
 		return EXIT.done;
 	}
 	if (command.action === "give" || command.action === "take") {
-		const route = routes.find((r) => r.label === command.label);
-		// an address that is switched off has no route, and what was given stays until it is taken
-		const away =
-			route || command.action === "give"
-				? undefined
-				: awayOf(db, guest.id, routes).find((r) => r.name === command.label);
-		if (away) {
-			takeAway(db, now(), guest.id, away.key, routes, by);
-			io.out(`${command.label} is taken from ${guest.shortName}.`);
+		const { label } = command;
+		const route = routes.find((r) => r.label === label);
+		if (command.action === "give") {
+			if (!route) {
+				io.err(`There is no address ${label} that a guest can have.`);
+				return EXIT.failed;
+			}
+			giveAccess(db, now(), guest.id, route, by);
+			io.out(`${guest.shortName} may open ${route.label}.`);
 			return EXIT.done;
 		}
-		if (!route) {
-			io.err(`There is no address ${command.label} that a guest can have.`);
+		// a name can stand for two rights: on the address that has it now, and on one that is switched off, which has no
+		// route and opens again when its name does
+		const here = route ? accessOf(db, guest.id, [route]).length > 0 : false;
+		const away = awayOf(db, guest.id, routes).filter((r) => r.name === label);
+		if (!here && away.length === 0) {
+			const has = givenTo(db, guest.id, routes);
+			io.err(
+				`${guest.shortName} was not given ${label}, so nothing was taken. Given: ${has || "nothing"}.`,
+			);
 			return EXIT.failed;
 		}
-		if (command.action === "give") giveAccess(db, now(), guest.id, route, by);
-		else takeAccess(db, now(), guest.id, route, by);
-		io.out(
-			command.action === "give"
-				? `${guest.shortName} may open ${route.label}.`
-				: `${route.label} is taken from ${guest.shortName}.`,
-		);
+		if (route && here) takeAccess(db, now(), guest.id, route, by);
+		for (const right of away)
+			takeAway(db, now(), guest.id, right.key, routes, by);
+		io.out(`${label} is taken from ${guest.shortName}.`);
 		return EXIT.done;
 	}
 	let fromBackup = false;
@@ -964,12 +973,22 @@ function markAddress(
 		io.err(problem);
 		return EXIT.failed;
 	}
-	if (!yes && storedClient(db, route.owner)?.policy.tellApp) {
-		io.err(
-			`${label} tells its app who signed in. Marked as another neod it is told nothing: the app gets no name for anybody, guests included, while the panel still shows "Tell the app" as on. Another neod reads no such name; an ordinary app may take everybody without one for its owner.`,
-		);
-		io.err("To mark it all the same, run the command again with --yes.");
-		return EXIT.failed;
+	if (!yes) {
+		const warnings: string[] = [];
+		if (storedClient(db, route.owner)?.policy.tellApp)
+			warnings.push(
+				`${label} tells its app who signed in. Marked as another neod it is told nothing: the app gets no name for anybody, guests included, while the panel still shows "Tell the app" as on. Another neod reads no such name; an ordinary app may take everybody without one for its owner.`,
+			);
+		const guests = guestsWithAccess(db, route.owner);
+		if (guests > 0)
+			warnings.push(
+				`${guests === 1 ? "1 guest was" : `${guests} guests were`} given ${label}. Marked, they reach the other neod's own sign-in, which takes every visitor through this gateway for one on its home network and counts their wrong tries together.`,
+			);
+		if (warnings.length > 0) {
+			for (const warning of warnings) io.err(warning);
+			io.err("To mark it all the same, run the command again with --yes.");
+			return EXIT.failed;
+		}
 	}
 	markOtherNeod(db, now, route.owner, host);
 	writeAudit(db, now, {

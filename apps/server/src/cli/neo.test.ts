@@ -1630,6 +1630,45 @@ describe("neod app-login guest", () => {
 		expect(listed).toContain("Robin\\u{1b}[2J");
 	});
 
+	test("take says taken only for a right that is gone, and takes both a name can stand for", async () => {
+		const f = await guests();
+		await f.guest(
+			"add",
+			"--name",
+			"Robin Example",
+			"--email",
+			"robin@example.com",
+			"--short",
+			"robin",
+		);
+		f.err.length = 0;
+		expect(await f.run("app-login", "guest", "take", "robin", "immich")).toBe(
+			EXIT.failed,
+		);
+		expect(f.err.join("\n")).toContain(
+			"was not given immich, so nothing was taken. Given: nothing.",
+		);
+		await f.guest("give", "robin", "immich");
+		// the stack's name is switched off, and another address takes the name
+		new RouteStore(f.db, () => T).remove({ kind: "stack", id: "immich" });
+		new RouteStore(f.db, () => T).put({
+			owner: { kind: "app", id: "otherimmich1" },
+			label: "immich",
+			upstream: {
+				host: "192.168.1.40",
+				port: 80,
+				scheme: "http",
+				tlsInsecure: false,
+			},
+			access: { kind: "any" },
+			auth: "login",
+		});
+		expect(await f.guest("take", "robin", "immich")).toContain(
+			"immich is taken from robin.",
+		);
+		expect(f.apps()).toEqual([]);
+	});
+
 	test("after a restore, switching on lists the passkeys of the backup, and one can be removed", async () => {
 		const f = await guests();
 		await f.add();
@@ -1698,6 +1737,9 @@ describe("neod app-login guest", () => {
 			);
 		}
 		expect(f.apps()).toEqual([]);
+		// given while sign-in was on, to be taken while it is off
+		f.out.length = 0;
+		await f.guest("give", f.row()?.shortName as string, "immich");
 		for (const argv of [
 			["list"],
 			["take", "robin", "immich"],
@@ -1777,6 +1819,36 @@ describe("neo gateway other-neod", () => {
 				.map((r) => [r.actor, r.action, r.target]);
 		return { ...made, put, marks, actions };
 	}
+
+	test("an address that guests have is marked only with --yes", async () => {
+		const { db, put, run, err, marks } = await published();
+		put("secondsecond", "second");
+		db.insert(appPerson)
+			.values({
+				id: "a".repeat(32),
+				kind: "guest",
+				shortName: "robin",
+				state: "active",
+				createdAt: T,
+				updatedAt: T,
+			})
+			.run();
+		db.insert(appAccess)
+			.values({
+				personId: "a".repeat(32),
+				ownerKind: "app",
+				ownerRef: "secondsecond",
+				createdAt: T,
+			})
+			.run();
+		const mark = ["gateway", "other-neod", "second", "--host", HOST];
+		expect(await run(...mark)).toBe(EXIT.failed);
+		expect(err.join("\n")).toContain("1 guest was given second.");
+		expect(err.join("\n")).toContain("--yes");
+		expect(marks()).toEqual([]);
+		expect(await run(...mark, "--yes")).toBe(EXIT.done);
+		expect(marks()).toHaveLength(1);
+	});
 
 	test("an address is marked, told what to do there, and unmarked", async () => {
 		const { put, run, out, marks, actions } = await published();

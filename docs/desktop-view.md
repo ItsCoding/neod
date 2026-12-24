@@ -147,7 +147,9 @@ with the next request. `sudo neo gateway status` lists, on each server, the addr
 its panel answers to.
 
 Do not mark the address of an app that is told who signed in (**Tell the app**): a marked address is told no name, and an
-ordinary app may take everybody without one for its owner. The command says so and asks for `--yes`.
+ordinary app may take everybody without one for its owner. The command says so and asks for `--yes`. It does the same for
+an address that guests were given: they would reach the other neod's sign-in, which takes them for visitors from its home
+network.
 
 **What the mark changes, at that one internal address:** the request reaches the other neod under its own name (`Host`
 and the certificate's name), with its session and device cookie and its `X-Neo-*` headers. This server's own cookies for
