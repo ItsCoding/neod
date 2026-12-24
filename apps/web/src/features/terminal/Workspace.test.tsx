@@ -762,6 +762,50 @@ describe("in a desktop window", () => {
 		},
 	);
 
+	it("Detach without a window asks before it detaches when a message to Claude is not sent", async () => {
+		vi.stubGlobal(
+			"ResizeObserver",
+			class {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			},
+		);
+		mockViewport(false);
+		const user = userEvent.setup();
+		mocks.claudeProbe.mockResolvedValue({ present: true, state: "idle" });
+		const router = renderWorkspace();
+		const socket = await live();
+		await user.click(await screen.findByRole("button", { name: "Chat" }));
+		const message = await screen.findByRole("textbox", {
+			name: "Message Claude Code",
+		});
+		fireEvent.change(message, { target: { value: "run the tests" } });
+		const question = () =>
+			screen.findByRole("dialog", { name: "Discard unsaved changes?" });
+
+		await user.click(screen.getByRole("button", { name: "Detach" }));
+		await user.click(
+			within(await question()).getByRole("button", { name: "Keep editing" }),
+		);
+		// still attached: nothing was let go of before the answer
+		expect(socket.frames.map((f) => f.t)).not.toContain("detach");
+		expect(router.state.location.pathname).toBe("/");
+
+		await user.click(screen.getByRole("button", { name: "Detach" }));
+		await user.click(
+			within(await question()).getByRole("button", {
+				name: "Discard changes",
+			}),
+		);
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe("/terminal/sessions"),
+		);
+		// one question, not a second one from the screen that is left
+		expect(router.history.location.state).toMatchObject(DONE);
+		vi.unstubAllGlobals();
+	});
+
 	it("Close tab on another session asks, and leaving it running only takes its tab away", async () => {
 		const user = userEvent.setup();
 		localStorage.setItem("neo-terminal-tabs", JSON.stringify([OTHER]));

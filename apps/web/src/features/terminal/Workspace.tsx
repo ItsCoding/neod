@@ -927,8 +927,13 @@ export function Workspace({
 			unlessUnsent(() => finishTabClose(sessionId));
 			return;
 		}
-		socket.detach();
-		go(tw.href("/terminal/sessions"));
+		// asked before the socket lets go; having asked, the screen that is left does not ask again (`DONE`)
+		const leave = (state?: typeof DONE) => {
+			socket.detach();
+			go(tw.href("/terminal/sessions"), state);
+		};
+		if (unsentMessage.current) setDiscard({ step: () => leave(DONE) });
+		else leave();
 	};
 	/** Takes a tab away; the one on screen is detached and the next one (or Sessions) opens. */
 	const finishTabClose = (id: string) => {
