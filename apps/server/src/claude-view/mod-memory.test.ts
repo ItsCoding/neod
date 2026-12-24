@@ -1896,7 +1896,7 @@ describe("what a command or a change reaches outside the project", () => {
 		expect(neod.bytes()).not.toContain("NO-");
 	});
 
-	it("keeps the line but not what was printed where it cannot tell", async () => {
+	it("counts as outside what it cannot tell for certain: the program's name only", async () => {
 		const { rows, neod } = await sent((at) => [
 			...bash("wc -c $OK_NOTES", "NO-VARIABLE", at),
 			...bash("wc -c $(cat OK-list)", "NO-SUBSTITUTION", at),
@@ -1904,12 +1904,7 @@ describe("what a command or a change reaches outside the project", () => {
 			...bash("find . | xargs wc", "NO-XARGS", at),
 		]);
 		expect(rows).toEqual(
-			[
-				"wc -c $OK_NOTES",
-				"wc -c $(cat OK-list)",
-				"cd - && make OK-AGAIN",
-				"find . | xargs wc",
-			].map((text) => ({ kind: "command", text })),
+			["wc", "wc", "make", "find"].map((text) => ({ kind: "command", text })),
 		);
 		expect(neod.bytes()).not.toContain("NO-");
 		expect(neod.all().every((r) => r.outputLeftOut === true)).toBe(true);
@@ -1932,7 +1927,7 @@ describe("what a command or a change reaches outside the project", () => {
 		await claude.turn();
 		await pass(pc, HOLD);
 		expect(neod.all().map((r) => [r.text, r.output])).toEqual([
-			["du -a . OK-DU", undefined],
+			["du", undefined],
 		]);
 	});
 

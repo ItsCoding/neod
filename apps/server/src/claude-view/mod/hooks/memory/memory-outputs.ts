@@ -33,8 +33,19 @@ function namesIn(rest: string): string[] {
 
 const namesSecret = (rest: string) => namesIn(rest).some(isSecretFile);
 
+/** What a diff's own next line looks like: without one, a line that starts with `diff` is a sentence. */
+const DIFF_NEXT =
+	/^(?:index |--- |\+\+\+ |new file mode|deleted file mode|old mode|new mode|similarity |dissimilarity |rename |copy |Binary files|GIT binary patch|@@|[<>] |\d{1,9}(?:,\d{1,9})?[acd]\d)/;
+
 /** Whether `path`, the start of a search's line, names a secret file; `rest` is what follows it. */
 function secretPath(path: string, rest: string): boolean {
+	// `server.key: unreadable`, `secrets.yaml:12: error`: a bare name and then words is a sentence, not a search's line
+	if (
+		!/[\\/]/.test(path) &&
+		!path.startsWith(".") &&
+		/^(?:\d{1,9}:)?\s/.test(rest)
+	)
+		return false;
 	const spaced = /\s/.test(path);
 	const slashed = /[\\/]/.test(path);
 	// prose ("see .env: …") has spaces and no folder
@@ -82,6 +93,8 @@ function found(line: string): boolean {
 /** A name on a line of its own, as a listing has it. */
 const LISTED = /^[\w.@+~*?![\]/-]{0,200}$/;
 const NUMBERED = /^\d{1,9}[:-]/;
+/** A line of what such a file holds: a name with its value, or the start of a key. */
+const ASSIGNS = /^(?:export )?[\w.-]{1,80}(?:=|: ?)\S|^-----BEGIN /;
 /** A line that may be the heading of the next file of a search. */
 const HEADING = /^[\w.@+~/\\-]{0,200}[./\\][\w.@+~/\\-]{0,200}$/;
 
@@ -104,6 +117,8 @@ export function withoutSecretOutputs(text: string): string {
 	/** Inside the diff of a secret file: what stands before its lines, and what its hunk still counts. */
 	let diff: { prefix: string; old: number; new: number } | null = null;
 
+	/** Below this line a heading's block was found to be a plain listing: it has been looked through. */
+	let listed = 0;
 	for (let i = 0; i < lines.length; i++) {
 		const line = bare[i] as string;
 		const head = DIFF_HEAD.exec(line);
@@ -113,11 +128,12 @@ export function withoutSecretOutputs(text: string): string {
 			const pair =
 				(word === "---" && next.startsWith(`${prefix}+++ `)) ||
 				(word === "***" && next.startsWith(`${prefix}--- `));
+			const after = next.startsWith(prefix) ? next.slice(prefix.length) : next;
 			const header =
-				word === "diff" ||
-				word === "rename" ||
-				word === "copy" ||
-				word === "Index:" ||
+				(word === "diff" && (/^-/.test(rest) || DIFF_NEXT.test(after))) ||
+				((word === "rename" || word === "copy") &&
+					/^(?:from|to) /.test(rest)) ||
+				(word === "Index:" && next.startsWith(`${prefix}===`)) ||
 				pair;
 			if (header) {
 				const secret =
@@ -179,14 +195,11 @@ export function withoutSecretOutputs(text: string): string {
 			continue;
 		}
 
-		// the heading of `rg --heading`, `git grep --heading` and `ack`
-		if (
-			HEADING.test(line) &&
-			isSecretFile(line) &&
-			(bare[i + 1] ?? "") !== ""
-		) {
+		// the heading of `rg --heading`, `git grep --heading` and `ack`: over numbered lines, or over what such a file holds
+		if (i >= listed && HEADING.test(line) && isSecretFile(line)) {
+			const under = bare[i + 1] ?? "";
 			const first = i === 0 || bare[i - 1] === "";
-			if (first || NUMBERED.test(bare[i + 1] as string)) {
+			if (NUMBERED.test(under) || (first && ASSIGNS.test(under))) {
 				// up to the next heading after an empty line, or the end
 				let end = i + 1;
 				let listing = true;
@@ -205,6 +218,7 @@ export function withoutSecretOutputs(text: string): string {
 					i = end - 1;
 					continue;
 				}
+				listed = end;
 			}
 		}
 

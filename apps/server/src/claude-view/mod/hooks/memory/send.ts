@@ -564,8 +564,10 @@ async function tempsOf($: Api, homes: readonly string[]): Promise<string[]> {
 	for (const name of ["TMPDIR", "TEMP", "TMP"]) {
 		const value = (await $.env.get(name))?.replace(/[\\/]+$/, "");
 		if (!value || !/^(?:\/|[A-Za-z]:)[^\r\n]{1,}$/.test(value)) continue;
+		// a folder that holds the home folder, or lies in it, is where people keep their own things
 		for (const path of [value, await realPathOf($, value)])
-			if (!homes.some((home) => inside(home, path))) out.add(path);
+			if (!homes.some((home) => inside(home, path) || inside(path, home)))
+				out.add(path);
 	}
 	return [...out];
 }
@@ -614,6 +616,11 @@ async function sendFile(
 			blocked: rootsWhere(false),
 			open: rootsWhere(true),
 			homes,
+			home: (
+				(await $.env.get("HOME")) ??
+				(await $.env.get("USERPROFILE")) ??
+				""
+			).replace(/[\\/]+$/, ""),
 			temps: await tempsOf($, homes),
 			since: project.since,
 		});

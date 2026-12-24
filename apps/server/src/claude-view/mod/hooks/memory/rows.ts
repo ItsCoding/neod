@@ -4,7 +4,7 @@
 
 import type { MemoryRow } from "./memory.js";
 import { withoutSecretOutputs } from "./memory-outputs.js";
-import { namedPaths, programName } from "./memory-paths.js";
+import { namedPaths, programName, type Walk } from "./memory-paths.js";
 import {
 	bashModeOutput,
 	cutRow,
@@ -20,6 +20,7 @@ import {
 	printsEnvironment,
 	removeSecrets,
 } from "./memory-secrets.js";
+import { scanTree, type Tree } from "./scan.js";
 import { type Api, inside, normalPath, parentOf, realPathOf } from "./state.js";
 
 /** One read of `$.fs.read` takes at most this. */
@@ -129,6 +130,8 @@ export interface Scope {
 	/** Folders of projects with a Yes: a command may read there, and a repository below the project that is one is sent too. */
 	open: string[];
 	homes: string[];
+	/** The home folder as the environment names it: what `~` and `$HOME` mean in a command. */
+	home: string;
 	/** The system's temporary folders. */
 	temps: string[];
 	since: number;
@@ -223,8 +226,8 @@ function places($: Api, scope: Scope) {
 		return !(await nested(folder, best));
 	};
 	/** A temporary folder's content counts as the session's own, unless it is a checkout of something. */
+	const temps = [...TEMPS, ...scope.temps];
 	const temporary = async (path: string) => {
-		const temps = [...TEMPS, ...scope.temps];
 		const temp = temps.find((t) => within(path, t));
 		if (temp === undefined) return false;
 		for (
@@ -254,9 +257,9 @@ function places($: Api, scope: Scope) {
 		let answer = placed.get(path);
 		if (!answer) {
 			answer = (async (): Promise<Where> => {
-				const home = scope.homes[0];
+				const home = scope.home;
 				if (/^~(?:\/|$)/.test(path) && !home) return "other";
-				const spelledOut = normalPath(path.replace(/^~(?=\/|$)/, home ?? "~"));
+				const spelledOut = normalPath(path.replace(/^~(?=\/|$)/, home));
 				// a process's link is followed by whoever opens it, not by us
 				if (PROCESS_LINK.test(spelledOut)) return "other";
 				const both = [
@@ -295,6 +298,32 @@ function places($: Api, scope: Scope) {
 		}
 		return answer;
 	};
+	const trees = new Map<string, Promise<Tree>>();
+	const same = (a: string, b: string) =>
+		normalPath(spelled(a)) === normalPath(spelled(b));
+	/** Whether a search through this folder can read what is not the project's to send. */
+	const holds = async (folder: string, follows: boolean) => {
+		const real = await realPathOf($, folder);
+		let tree = trees.get(real);
+		if (!tree) {
+			tree = scanTree($, real);
+			trees.set(real, tree);
+		}
+		const found = await tree;
+		if (!found.whole) return true;
+		if (found.repos.some((at) => !scope.open.some((yes) => same(yes, at))))
+			return true;
+		if (
+			scope.blocked.some(
+				(other) => within(other, folder) && !same(other, folder),
+			)
+		)
+			return true;
+		if (!follows) return false;
+		for (const link of found.links)
+			if ((await where(link.to)) === "other") return true;
+		return false;
+	};
 	return {
 		/** A row is sent from a folder of the project only. */
 		folder: (path: string) => ask(path, false),
@@ -303,10 +332,28 @@ function places($: Api, scope: Scope) {
 		where,
 		onDisk,
 		secret,
+		holds,
+		/** Whether a path lies in one of the system's temporary folders. */
+		passing: (path: string) => temps.some((temp) => within(path, temp)),
 	};
 }
 
 type Places = ReturnType<typeof places>;
+
+/** The folders a search goes through: those it names, and with no file or folder named the ones it may run in. */
+async function searched($: Api, walk: Walk): Promise<string[]> {
+	const folders: string[] = [];
+	let files = false;
+	for (const path of walk.named) {
+		const kind = await $.fs.stat(path, { resolve: true }).then(
+			(found) => found.kind,
+			() => undefined,
+		);
+		if (kind === "dir") folders.push(path);
+		else if (kind !== undefined) files = true;
+	}
+	return folders.length === 0 && !files ? walk.from : folders;
+}
 
 const absolute = (file: string, cwd: string) => {
 	if (file === "~" || file.startsWith("~/")) return file;
@@ -375,9 +422,10 @@ async function reach(
 	if (namesBlocked(command, scope)) return "name";
 	// a pure read is kept as the file's name only, whatever the file is
 	if (!reading && namesSecretPath(command)) return "name";
-	const named = namedPaths(command, cwd, scope.homes[0] ?? "");
-	if (named.tooMany) return "name";
-	let doubt = named.doubt;
+	const named = namedPaths(command, cwd, scope.home);
+	// what cannot be said for certain counts as outside
+	if (named.tooMany || named.doubt) return "name";
+	let doubt = false;
 	const quoted = new Set(named.quoted);
 	for (const path of named.paths) {
 		// a word without a file behind it is no file, whatever folder it would be in
@@ -388,6 +436,16 @@ async function reach(
 		if (where === "other") return "name";
 		doubt ||= where === "etc" || holdsBlocked(path, scope);
 	}
+	for (const walk of named.walks)
+		for (const folder of await searched($, walk)) {
+			const where = await place.where(folder);
+			if (where === "other") return "name";
+			if (where === "etc") doubt = true;
+			// below a temporary folder there may be checkouts of anything
+			else if (where === "system" && place.passing(folder)) return "name";
+			else if (where !== "system" && (await place.holds(folder, walk.follows)))
+				return "name";
+		}
 	return doubt ? "line" : "all";
 }
 

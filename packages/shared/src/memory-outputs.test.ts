@@ -171,3 +171,53 @@ test("a long text full of near matches is read in one pass", () => {
 		expect(performance.now() - before).toBeLessThan(500);
 	}
 });
+
+describe("ordinary text that only looks like a secret file's", () => {
+	test.each([
+		["a line about a key file", "server.key: KEEP unreadable, check the mode"],
+		["a property in a log", "event.key: KEEP\ne.key: KEEP2\nitem.key: KEEP3"],
+		[
+			"a compiler's line about a file",
+			"secrets.yaml:12: KEEP error: mapping values are not allowed",
+		],
+		[
+			"a file's name alone on a line",
+			"## Setup\n\n.env\nKEEP holds the settings.\nKEEP2 more lines.",
+		],
+		[
+			"an example to copy, named alone",
+			"Run:\n\n.env.example\nKEEP then edit it.",
+		],
+		["a command told in prose", "diff .env.example .env\n KEEP"],
+		[
+			"a list after such a line",
+			"copy .env.example to .env, then:\n- KEEP one\n  KEEP2 two",
+		],
+		[
+			"a build file in a folder of secrets",
+			"diff --git a/src/secrets/go.mod b/src/secrets/go.mod\n@@ -1 +1 @@\n-KEEP\n+KEEP2",
+		],
+	])("stays: %s", (_name, text) => same(text));
+
+	test.each([
+		["a search's line", ".env:API_TOKEN_NAME=VALUE"],
+		["a search's line with its number", "secrets.yaml:12:pass: VALUE"],
+		["a search's line in a folder", "config/server.key: VALUE"],
+		["a heading over assignments", ".env\nA_NAME=VALUE\nB=VALUE"],
+		[
+			"a diff typed with its option",
+			"diff -r a/.env b/.env\n1c1\n< A=VALUE\n---\n> A=VALUE2",
+		],
+	])("still goes: %s", (_name, text) => {
+		cut(text);
+	});
+
+	test("headings over long listings are read once", () => {
+		for (const unit of [".env\n1-a\n", ".env\nA=1\n"]) {
+			const text = unit.repeat(Math.ceil(64_000 / unit.length));
+			const before = performance.now();
+			withoutSecretOutputs(text);
+			expect(performance.now() - before).toBeLessThan(300);
+		}
+	});
+});

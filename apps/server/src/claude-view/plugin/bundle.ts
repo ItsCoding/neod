@@ -38,6 +38,7 @@ const MEMORY_FILES = [
 	"memory.ts",
 	...SHARED_COPIES,
 	"rows.ts",
+	"scan.ts",
 	"send.ts",
 	"state.ts",
 ];

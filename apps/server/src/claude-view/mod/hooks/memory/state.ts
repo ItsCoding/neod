@@ -26,12 +26,18 @@ export interface Api {
 				kind: "file" | "dir" | "other";
 				size: number;
 				mtimeMs: number;
+				/** A symbolic link, which is listed as `other`. */
+				isLink: boolean;
 			}[]
 		>;
 		stat: (
 			path: string,
 			options: { resolve: true },
-		) => Promise<{ realPath?: string }>;
+		) => Promise<{
+			kind?: "file" | "dir" | "other";
+			size?: number;
+			realPath?: string;
+		}>;
 		exists: (path: string) => Promise<boolean>;
 	};
 	store: {

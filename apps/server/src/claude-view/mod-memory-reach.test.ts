@@ -313,7 +313,7 @@ describe("commands that print the environment or a filled-in configuration send 
 		"kubectl get pods -o wide",
 		"systemctl status app",
 		"git config user.name",
-		`node -e 'console.log(1)'`,
+		"node scripts/check.js",
 		"ps aux",
 		"npm run env-check",
 	])

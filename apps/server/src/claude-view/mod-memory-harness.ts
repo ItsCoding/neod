@@ -301,7 +301,15 @@ export function claudeCode(
 			handler: (handler ?? matcher) as Handler,
 		});
 	};
-	const real = (path: string) => pc.links.get(path) ?? path;
+	// a link leads on for what is below it too, the longest one first
+	const real = (path: string): string => {
+		for (const [from, to] of [...pc.links].sort(
+			([a], [b]) => b.length - a.length,
+		))
+			if (path === from || path.startsWith(`${from}/`))
+				return `${to}${path.slice(from.length)}`;
+		return path;
+	};
 	const isDir = (path: string) =>
 		[...pc.files.keys()].some((file) => file.startsWith(`${path}/`));
 	const $ = {
@@ -323,8 +331,12 @@ export function claudeCode(
 					? { base64: Buffer.from(bytes).toString("base64") }
 					: new TextDecoder().decode(bytes);
 			},
-			list: async (dir: string) => {
-				if (!isDir(dir)) throw new Error("ENOENT");
+			list: async (asked: string) => {
+				const dir = real(asked);
+				const links = [...pc.links.keys()].filter(
+					(from) => from.slice(0, from.lastIndexOf("/")) === dir,
+				);
+				if (!isDir(dir) && links.length === 0) throw new Error("ENOENT");
 				const entries = new Map<string, unknown>();
 				for (const [path, file] of pc.files) {
 					if (!path.startsWith(`${dir}/`)) continue;
@@ -337,9 +349,29 @@ export function claudeCode(
 						isLink: false,
 					});
 				}
+				// a link stands as itself, as the engine lists it
+				for (const from of links) {
+					const name = from.slice(dir.length + 1);
+					entries.set(name, {
+						name,
+						kind: "other",
+						size: 0,
+						mtimeMs: 0,
+						isLink: true,
+					});
+				}
 				return [...entries.values()];
 			},
-			stat: async (path: string) => ({ realPath: real(path) }),
+			stat: async (path: string) => {
+				const at = real(path);
+				const file = pc.files.get(at);
+				if (file)
+					return { kind: "file", size: file.bytes.length, realPath: at };
+				if (isDir(at)) return { kind: "dir", size: 0, realPath: at };
+				// a link to somewhere this computer has no files for still says where it lands
+				if (at !== path) return { kind: "other", size: 0, realPath: at };
+				throw new Error("ENOENT");
+			},
 			exists: async (path: string) =>
 				pc.files.has(real(path)) || isDir(real(path)),
 		},

@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import {
 	isSecretFile,
 	namesSecretFile,
+	namesSecretPath,
 	removeSecrets,
 } from "./memory-secrets.js";
 
@@ -1803,5 +1804,57 @@ describe("the module", () => {
 		);
 		expect(source).not.toMatch(/^\s*(?:import|export\s[^;]*\sfrom)\s/m);
 		expect(source).not.toMatch(/\b(?:require|import)\s*\(/);
+	});
+});
+
+describe("ordinary code named like a secret", () => {
+	test.each([
+		"crates/secrets/Cargo.toml",
+		"src/secrets/go.mod",
+		"packages/secrets/package.json",
+		"tools/secrets/Makefile",
+		"src/secrets/Dockerfile",
+		"./internal/secrets/...",
+	])("is not a secret file: %s", (path) => {
+		expect(isSecretFile(path)).toBe(false);
+	});
+
+	test.each([
+		"secrets/db_password",
+		"deploy/secrets/prod.yaml",
+		"/run/secrets/db",
+	])("is one: %s", (path) => {
+		expect(isSecretFile(path)).toBe(true);
+	});
+
+	test.each([
+		"go test ./internal/secrets/...",
+		"cargo test --manifest-path crates/secrets/Cargo.toml",
+		"jq '.event.key' data.json",
+		"yq .server.key config.yaml",
+	])("a command that names none: %s", (command) => {
+		expect(namesSecretPath(command)).toBe(false);
+	});
+
+	test.each(["jq . .env.local", "jq -r .key secrets/a.json", "cat .event.key"])(
+		"a command that names one: %s",
+		(command) => {
+			expect(namesSecretPath(command)).toBe(true);
+		},
+	);
+});
+
+describe("long lines", () => {
+	test.each([
+		["dashes", `a|b\n${"-".repeat(64_000)}x\n`],
+		["drawn", `a|b\n${"─".repeat(64_000)}x\n`],
+		["plus and dashes", `|\n+${"- ".repeat(32_000)}x\n`],
+		["spaces", `|\n${" ".repeat(64_000)}x\n`],
+		["spaces and a pipe", `a|b\n${" ".repeat(64_000)}-x\n`],
+		["marks of a diff", `|\n${"+ ".repeat(32_000)}x\n`],
+	])("are read in one pass: %s", (_name, text) => {
+		const before = performance.now();
+		removeSecrets(text);
+		expect(performance.now() - before).toBeLessThan(500);
 	});
 });

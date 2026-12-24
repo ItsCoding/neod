@@ -1613,14 +1613,16 @@ function tables(scan: Scan) {
 		from = end + 1;
 		const next = text.slice(from, Math.min(scan.lineEnd(from), from + 200));
 		// the line under a table's head: Markdown, psql (`---+---`), mysql (`+---+`), lines that are drawn
+		// (each part of these starts with a character the one before cannot take: a line of 64,000 dashes is read once)
 		const heading =
-			/^[ \t+-]*\|?[ \t]*:?-{2,}:?[ \t]*[|+]/.test(next) ||
+			/^[ \t+]*(?:-(?!-)[ \t]*)?(?:\|[ \t]*)?:?-{2,}:?[ \t]*[|+]/.test(next) ||
 			/^[ \t]*[├╞┝][─━═┼╪╡┤┥]/.test(next);
 		// such a line holds nothing and ends nothing
 		if (
-			/^[ \t]*(?:\+[-=+ \t]*|-{2,}[-+ \t]*|[─━═┄┈┌┐└┘├┤┬┴┼╔╗╚╝╠╣╦╩╬╭╮╰╯╞╪╡ \t]+)$/.test(
+			/^[ \t]*(?:\+[-=+ \t]*|--[-+ \t]*|[─━═┄┈┌┐└┘├┤┬┴┼╔╗╚╝╠╣╦╩╬╭╮╰╯╞╪╡][─━═┄┈┌┐└┘├┤┬┴┼╔╗╚╝╠╣╦╩╬╭╮╰╯╞╪╡ \t]*)?$/.test(
 				line,
-			)
+			) &&
+			line !== ""
 		)
 			continue;
 		if (
@@ -1886,9 +1888,12 @@ const SECRET_PATTERNS = [
 /** Code and documents: a `secrets.ts` or a folder named `secrets` in a source tree is not a store of secrets. */
 const CODE =
 	/\.(?:[cm]?[jt]sx?|py|go|rs|java|kts?|scala|rb|php|swift|c|h|cc|cpp|hpp|cs|mdx?|html?|s?css|vue|svelte|astro|exs?|erl|hs|ml|cljs?|dart|lua|r|proto|graphql|gql|snap)$/;
+/** Files that say how a source tree is built: in a folder named `secrets` they are a package's, not a store. */
+const BUILD =
+	/^(?:go\.(?:mod|sum|work)|cargo\.(?:toml|lock)|package(?:-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|tsconfig[\w.-]{0,40}\.json|makefile|cmakelists\.txt|dockerfile|build\.(?:gradle|xml)|pom\.xml|setup\.(?:py|cfg)|pyproject\.toml|gemfile(?:\.lock)?|composer\.(?:json|lock))$/;
 /** Folders of sources and translations, where an `auth.json` is text for people or for tests. */
 const SOURCES = new Set(
-	"src source lib app locales locale i18n l10n lang langs translations messages schemas schema components pages routes docs test tests __tests__ __mocks__ fixtures".split(
+	"src source lib app internal pkg cmd crates locales locale i18n l10n lang langs translations messages schemas schema components pages routes docs test tests __tests__ __mocks__ fixtures".split(
 		" ",
 	),
 );
@@ -1900,7 +1905,7 @@ function secretThere(base: string, parts: string[]): boolean {
 	const above = parts[parts.length - 2] ?? "";
 	// what a container or a deployment mounts as its secrets
 	if (parts.includes("secrets") || parts.includes(".secrets"))
-		return !CODE.test(base);
+		return !CODE.test(base) && !BUILD.test(base);
 	for (let i = 1; i < parts.length; i++)
 		if (parts[i] === "secrets" && parts[i - 1] === "run") return true;
 	switch (base) {
@@ -1936,6 +1941,8 @@ function secretThere(base: string, parts: string[]): boolean {
 export function isSecretFile(path: string): boolean {
 	let clean = path.trim().replace(/^["']|["']$/g, "");
 	clean = clean.replaceAll("\\", "/").toLowerCase();
+	// Go's way of writing every package below a folder
+	if (clean.endsWith("/...")) return false;
 	// Windows drops dots and spaces at the end of a name.
 	let length = clean.length;
 	while (length > 0 && " ./".includes(clean[length - 1] as string)) length--;
@@ -1961,12 +1968,18 @@ export function isSecretFile(path: string): boolean {
 	);
 }
 
+/** A filter of `jq` or `yq` that reads like a file's name: `.event.key`. `.env…` is never one. */
+const PROPERTY =
+	/^\.(?!env\b)[A-Za-z_]\w{0,60}(?:\.\w{1,60}|\[\d{0,9}\]){0,20}$/;
+
 function namesFile(command: string): boolean {
+	const filters = /(?:^|[|;&(]\s{0,20})(?:jq|yq)\s/.test(command);
 	for (const piece of command.split(/[\s;|&<>()=,{}:`"']+/)) {
 		// Every name above has a dot, an underscore or a slash, or is one of two words.
 		if (!/[._/\\]|^(?:credentials|kubeconfig|htpasswd)$/i.test(piece)) continue;
 		// `-d @file`, `-i~/.ssh/key`
 		const word = piece.replace(/^@/, "").replace(/^-[A-Za-z](?=[~./$])/, "");
+		if (filters && PROPERTY.test(word)) continue;
 		if (isSecretFile(word)) return true;
 		if (/[*?[]/.test(word) && isSecretFile(word.replace(/[*?[\]]/g, "")))
 			return true;
