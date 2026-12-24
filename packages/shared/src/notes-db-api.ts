@@ -4,6 +4,8 @@ import type { DbCommand, DbSkipped, DbStats } from "./notes-db-apply.js";
 import type { TypeLoss } from "./notes-db-convert.js";
 import {
 	type DbColumn,
+	DbDateValue,
+	DbDay,
 	type DbEntry,
 	DbFilter,
 	type DbOption,
@@ -176,9 +178,18 @@ export const NotesDbEntriesInput = z.object({
 	/** The extra filter of the place the database is shown in. */
 	extra: DbFilter.optional(),
 	search: z.string().max(200).optional(),
-	/** Instead of the view's `groupBy`. */
-	group: ColumnRef.optional(),
-	/** `next` of the page before. */
+	/**
+	 * Instead of the view's `groupBy`. "due" groups a to-do list by its roles (`DB_DUE_GROUPS`); a view of kind "todo"
+	 * does that without being told.
+	 */
+	group: z.union([ColumnRef, z.literal("due")]).optional(),
+	/**
+	 * With a grouping: this many entries of every group, and a cursor per group, instead of one list cut into pages.
+	 */
+	perGroup: z.number().int().min(1).max(100).optional(),
+	/** With a grouping: only this group (`NotesDbGroupInfo.key`), from `cursor`, `limit` at a time. */
+	groupKey: z.string().max(NOTES_DB_LIMITS.textChars).nullable().optional(),
+	/** `next` of the page before, or of the group. */
 	cursor: z.string().max(100).optional(),
 	limit: z.number().int().min(1).max(100).default(100),
 	/** IANA name of the device's zone: says which day an instant is on. */
@@ -259,6 +270,84 @@ export const NotesDbDeletedInput = z.object({
 });
 export type NotesDbDeletedInput = z.infer<typeof NotesDbDeletedInput>;
 
+/** How many days after today count as "the next days" of a to-do list. */
+export const NOTES_DB_WEEK_DAYS = 7;
+
+/** The groups of a to-do list (`group: "due"`), in the order they are shown. */
+export const DB_DUE_GROUPS = [
+	"overdue",
+	"today",
+	"week",
+	"later",
+	"none",
+	"done",
+] as const;
+export type DbDueGroup = (typeof DB_DUE_GROUPS)[number];
+
+/** `notes.db.range`: the entries of a calendar, from the day `from` to the day `to`, both included. */
+export const NotesDbRangeInput = z
+	.object({
+		id: NoteId,
+		/** A saved view: its filter. */
+		view: NotesDbId.optional(),
+		/** The extra filter of the place the database is shown in. */
+		extra: DbFilter.optional(),
+		search: z.string().max(200).optional(),
+		/** The date column the calendar places by. */
+		column: NotesDbId,
+		from: DbDay,
+		to: DbDay,
+		limit: z.number().int().min(1).max(500).default(500),
+	})
+	.refine((r) => r.to >= r.from, "Ends before it starts");
+export type NotesDbRangeInput = z.input<typeof NotesDbRangeInput>;
+
+/** `notes.db.todos` */
+export const NotesDbTodosInput = z.object({
+	days: z.number().int().min(1).max(31).default(NOTES_DB_WEEK_DAYS),
+});
+export type NotesDbTodosInput = z.input<typeof NotesDbTodosInput>;
+
+/** `notes.db.tick`: ticks or unticks an entry, whatever "done" means in that list. */
+export const NotesDbTickInput = z.object({
+	id: NoteId,
+	entryId: NotesDbId,
+	done: z.boolean(),
+	commandId: NotesDbCommandId,
+});
+export type NotesDbTickInput = z.infer<typeof NotesDbTickInput>;
+
+/** `notes.db.quickAdd` */
+export const NotesDbQuickAddInput = z.object({
+	/** The list. Without it: the one used last, else the first to-do list, else a new one. */
+	id: NoteId.optional(),
+	title: NoteTitle,
+	due: DbDateValue.optional(),
+	commandId: NotesDbCommandId,
+});
+export type NotesDbQuickAddInput = z.infer<typeof NotesDbQuickAddInput>;
+
+export const NOTES_DB_FROM_LIST_ITEMS = 1_000;
+
+/** `notes.db.fromList`: a new to-do list out of a check list, all of it or nothing. */
+export const NotesDbFromListInput = z.object({
+	parentId: NoteId.nullable(),
+	title: NoteTitle,
+	items: z
+		.array(
+			z.object({
+				title: NoteTitle,
+				done: z.boolean(),
+				/** The blocks of the entry's page, when the item holds more than its title can. */
+				content: z.array(z.unknown()).min(1).max(1_000).optional(),
+			}),
+		)
+		.min(1)
+		.max(NOTES_DB_FROM_LIST_ITEMS, "At most 1,000 items"),
+	commandId: NotesDbCommandId,
+});
+export type NotesDbFromListInput = z.infer<typeof NotesDbFromListInput>;
+
 // --- what comes back --------------------------------------------------------------------------------------------------
 
 /** `notes.db.get` */
@@ -276,6 +365,10 @@ export interface NotesDbGroupInfo {
 	key: string | null;
 	label: string;
 	count: number;
+	/** Only with `perGroup` or `groupKey`: how many of `entries` are of this group, in the order of the groups. */
+	shown?: number;
+	/** Only with `perGroup` or `groupKey`: the cursor for more of this group, or null. */
+	next?: string | null;
 }
 
 /** `notes.db.entries` */
@@ -289,8 +382,68 @@ export interface NotesDbPage {
 	next: string | null;
 	/** By column reference, for the view's `sums`, over all matching entries. */
 	sums: Record<string, number>;
-	/** Only with a grouping: every group in order. The counts say where one ends in the list. */
+	/** Only with a grouping: every group in order. The counts (or `shown`) say where one ends in the list. */
 	groups?: NotesDbGroupInfo[];
+	/** Only with `group: "due"`: the day that counts as today, and the server's time zone that says so. */
+	day?: string;
+	timeZone?: string;
+}
+
+/** `notes.db.range` */
+export interface NotesDbRange {
+	rev: number;
+	/** The entries with a date that touches the range, by date. */
+	entries: DbEntry[];
+	/** There are more than `limit`. */
+	more: boolean;
+	/** Entries that match and have no date in the column. */
+	undated: number;
+	/** Today, and the server's time zone: the days of instants are counted in it. */
+	day: string;
+	timeZone: string;
+}
+
+export interface NotesDbTodo {
+	databaseId: string;
+	/** The title of the list. */
+	list: string;
+	entryId: string;
+	title: string;
+	due: DbDateValue;
+	/** Days from the day it was due (its end) to today; 0 unless it is overdue by days. */
+	overdueDays: number;
+}
+
+/** `notes.db.todos`: over all to-do lists, what is not done and has a date. */
+export interface NotesDbTodos {
+	day: string;
+	timeZone: string;
+	/** Every list that has both "done" and "due". */
+	lists: { id: string; title: string }[];
+	/** The first 50 of each, the earliest first. */
+	overdue: NotesDbTodo[];
+	today: NotesDbTodo[];
+	week: NotesDbTodo[];
+	/** All of them. */
+	counts: { overdue: number; today: number; week: number };
+}
+
+/** `notes.db.quickAdd`: as `change`, and where it went. */
+export interface NotesDbQuickAdded extends NotesDbApplied {
+	databaseId: string;
+	/** The title of the list. */
+	list: string;
+	entryId: string;
+	/** The list was made by this request. */
+	newList: boolean;
+}
+
+/** `notes.db.fromList` */
+export interface NotesDbFromListResult {
+	id: string;
+	viewId: string;
+	/** The revision as made: the database was not changed since while it is still this. */
+	rev: number;
 }
 
 /** `notes.db.change`. The procedure is not called `apply`: tRPC reserves that name. */
