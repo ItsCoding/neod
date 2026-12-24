@@ -56,9 +56,8 @@ const codeOf = (error: unknown) => {
 };
 
 const kindOf = (code: string) => {
-	if (code === "ENOSPC" || code === "SQLITE_FULL") return "no-space";
-	if (code.startsWith("SQLITE_CORRUPT") || code === "SQLITE_NOTADB")
-		return "damaged";
+	if (code === "ENOSPC" || code === "STORE_NO_SPACE") return "no-space";
+	if (code === "STORE_DAMAGED") return "damaged";
 	return "failed";
 };
 
@@ -75,11 +74,14 @@ export function createWorker(deps: {
 	handle(request: WorkerRequest): Promise<WorkerReply>;
 	close(): Promise<void>;
 } {
-	const instance = randomInt(1, 2 ** 47);
+	/** New when this process may have lost something: neod then compares what the index has with what it holds. */
+	const newInstance = () => randomInt(1, 2 ** 47);
+	let instance = newInstance();
 	const meta = {
 		revision: MODEL.revision,
 		cutter: CUTTER,
 		store: deps.store.name,
+		storeVersion: deps.store.version,
 		dims: MODEL.dims,
 	};
 	let closed = false;
@@ -457,6 +459,34 @@ export function createWorker(deps: {
 		embedder = null;
 	}
 
+	/** The open indexes with a part that can no longer be read, and the projects of those parts. */
+	async function damaged() {
+		const found: { at: Open; projects: string[] }[] = [];
+		for (const opening of [...opened.values()]) {
+			const at = await opening.catch(() => null);
+			const projects = at ? await at.store.damaged() : [];
+			if (at && projects.length) found.push({ at, projects });
+		}
+		return found;
+	}
+
+	/** Removes the damaged parts and forgets what was taken in of them, so that neod sends it again. */
+	async function heal(): Promise<boolean> {
+		// outside the order of writes unless there is something to do: a search does not wait behind them
+		if (closed || !(await damaged()).length) return false;
+		await write(async () => {
+			for (const { at, projects } of await damaged())
+				for (const project of projects) {
+					// forgotten first: a process that ends in between finds the damage again
+					at.progress.removeProject(project);
+					await at.store.removeProject(project);
+					deps.log?.("memory index: a part of the index is damaged, it goes");
+				}
+		});
+		instance = newInstance();
+		return true;
+	}
+
 	async function answer(request: WorkerRequest): Promise<WorkerReply> {
 		switch (request.op) {
 			case "wake":
@@ -532,7 +562,15 @@ export function createWorker(deps: {
 			busy += 1;
 			clearTimeout(idle);
 			try {
-				return await answer(request);
+				try {
+					const done = await answer(request);
+					// found while reading, which goes on without the part
+					return (await heal()) && done.ok ? { ...done, instance } : done;
+				} catch (error) {
+					// found while writing: without the part the request is tried once more
+					if (!(await heal())) throw error;
+					return await answer(request);
+				}
 			} catch (error) {
 				const code = codeOf(error);
 				deps.log?.("memory index: a request failed", { op: request.op, code });

@@ -21,7 +21,7 @@ export const wordsOf = (text: string): string[] =>
 export const foldWord = (word: string): string =>
 	word.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
-/** The text as SQLite's `unicode61 remove_diacritics 2` cuts it: folded runs of letters and numbers, without `_`. */
+/** The text as the word index cuts it: folded runs of letters and numbers, without `_`. */
 export const tokensOf = (text: string): string[] =>
 	foldWord(text).match(/[\p{L}\p{N}\p{Co}]+/gu) ?? [];
 

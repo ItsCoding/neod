@@ -440,8 +440,8 @@ describe("the index worker", () => {
 		for (const [code, want] of [
 			[undefined, "failed"],
 			["ENOSPC", "no-space"],
-			["SQLITE_FULL", "no-space"],
-			["SQLITE_CORRUPT", "damaged"],
+			["STORE_NO_SPACE", "no-space"],
+			["STORE_DAMAGED", "damaged"],
 		] as const) {
 			const throwing: StoreKind = {
 				...plainStore,
