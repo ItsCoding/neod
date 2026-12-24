@@ -183,16 +183,18 @@ export function DbTable({
 					</tr>
 				) : null}
 			</tbody>
-			<tfoot>
-				<tr>
-					<td>
-						<div className="db-sum">
-							Count <b>{count.toLocaleString("en-GB")}</b>
-						</div>
-					</td>
-					<td colSpan={columns.length} />
-				</tr>
-			</tfoot>
+			{rows.length === 0 ? null : (
+				<tfoot>
+					<tr>
+						<td>
+							<div className="db-sum">
+								Count <b>{count.toLocaleString("en-GB")}</b>
+							</div>
+						</td>
+						<td colSpan={columns.length} />
+					</tr>
+				</tfoot>
+			)}
 		</table>
 	);
 }

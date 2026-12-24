@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { RetryButton } from "@/components/ui/retry-button";
 import { type ToastHandle, useToast } from "@/components/ui/toast";
+import { useIsDesktop } from "@/lib/hooks";
 import type { CollabState } from "../editor/collab";
 import { CellEditor } from "./CellEditor";
 import { CellPopup } from "./CellPopup";
@@ -26,6 +27,7 @@ import { useDbStore } from "./useDbStore";
 import "./db.css";
 
 const NEW_TITLE = "New entry";
+const PHONE_TITLE_WIDTH = 190;
 
 export function DatabasePage({
 	id,
@@ -84,9 +86,16 @@ export function DatabasePage({
 
 	const today = dayOfInstant(now());
 	const view = db.schema?.views.find((v) => v.id === db.viewId);
+	const desktop = useIsDesktop();
 	const columns = useMemo(
-		() => (db.schema ? viewColumns(db.schema, view) : []),
-		[db.schema, view],
+		() =>
+			(db.schema ? viewColumns(db.schema, view) : []).map((c) =>
+				// 390 px has to show more than the names.
+				c.isTitle && !desktop
+					? { ...c, width: Math.min(c.width, PHONE_TITLE_WIDTH) }
+					: c,
+			),
+		[db.schema, view, desktop],
 	);
 	const context = useMemo(
 		() =>

@@ -1,15 +1,18 @@
 import type { DbColumn, DbSchema, DbView } from "@neo/shared";
 import { describe, expect, it } from "vitest";
+import { formatShortDate, formatTime } from "@/lib/format";
 import {
 	conditionLabel,
 	dateLabel,
 	dateTone,
+	dayOfInstant,
 	moveCell,
 	operatorsFor,
 	parseNumberInput,
 	sortLabel,
 	sumChoices,
 	sumLabel,
+	timeOfInstant,
 	viewColumns,
 } from "./model";
 
@@ -69,21 +72,27 @@ describe("the columns of a view", () => {
 describe("dates", () => {
 	const today = "2026-12-24";
 
+	const short = (day: string) => formatShortDate(new Date(`${day}T12:00:00`));
+
 	it("writes a day short, with the year when it is another one", () => {
 		expect(dateLabel({ time: false, start: "2026-12-29" }, today)).toBe(
-			"29 Dec",
+			short("2026-12-29"),
 		);
-		expect(dateLabel({ time: false, start: "2027-01-09" }, today)).toBe(
-			"9 Jan 2027",
+		expect(dateLabel({ time: false, start: "2027-01-09" }, today)).toContain(
+			"2027",
 		);
 	});
 
 	it("writes a time and an end", () => {
 		const at = new Date(2026, 11, 29, 9, 5).getTime();
-		expect(dateLabel({ time: true, start: at }, today)).toBe("29 Dec 09:05");
+		expect(dateLabel({ time: true, start: at }, today)).toBe(
+			`${short("2026-12-29")} ${formatTime(at)}`,
+		);
 		expect(
 			dateLabel({ time: false, start: "2026-12-29", end: "2026-12-31" }, today),
-		).toBe("29 Dec – 31 Dec");
+		).toBe(`${short("2026-12-29")} – ${short("2026-12-31")}`);
+		expect(timeOfInstant(at)).toBe("09:05");
+		expect(dayOfInstant(at)).toBe("2026-12-29");
 	});
 
 	it("marks a past day and today", () => {

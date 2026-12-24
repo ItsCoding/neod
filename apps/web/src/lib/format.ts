@@ -44,6 +44,10 @@ function formatter(
 	return cached;
 }
 
+/** The IANA name of this device's time zone, to send to the server. */
+export const deviceTimeZone = (): string =>
+	Intl.DateTimeFormat().resolvedOptions().timeZone;
+
 /** "14 Dec 2026". `timeZone` (an IANA name, the host's) reads the instant in that zone; without it the browser's zone is used. */
 export function formatDate(moment: Moment, timeZone?: string): string {
 	if (invalid(moment)) return DASH;

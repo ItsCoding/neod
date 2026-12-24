@@ -69,7 +69,9 @@ export const trpcNotesDbApi: NotesDbApi = {
 	get: (input) => trpcClient.notes.db.get.query(input),
 	entries: (input) => trpcClient.notes.db.entries.query(input),
 	entry: (input) => trpcClient.notes.db.entry.query(input),
-	change: (input) => trpcClient.notes.db.change.mutate(input),
+	// The router takes the commands as unknown and checks them itself; its answer types them a little looser.
+	change: (input) =>
+		trpcClient.notes.db.change.mutate(input) as Promise<NotesDbApplied>,
 	planType: (input) => trpcClient.notes.db.planType.query(input),
 	openPage: (input) => later().openPage.mutate(input),
 	upload: async (databaseId, file) => {

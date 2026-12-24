@@ -73,7 +73,7 @@ export function CellPopup({
 			<Sheet.Portal container={layer.container}>
 				<Sheet.Overlay className="menu-scrim" />
 				<Sheet.Content {...content} className="menu db-pop">
-					<Sheet.Title className="menu-h">{label}</Sheet.Title>
+					<Sheet.Title className="sr-only">{label}</Sheet.Title>
 					{children}
 				</Sheet.Content>
 			</Sheet.Portal>

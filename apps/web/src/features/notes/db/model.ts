@@ -11,6 +11,12 @@ import {
 	TITLE_COLUMN,
 } from "@neo/shared";
 import type { IconName } from "@/components/icons";
+import {
+	formatDate,
+	formatShortDate,
+	formatTime,
+	zoneParts,
+} from "@/lib/format";
 
 /** A column as the table shows it; the title is one too. */
 export type ShownColumn = DbColumn & { width: number; isTitle: boolean };
@@ -96,45 +102,34 @@ export const isEditableType = (type: string) => type in TYPE_INFO;
 
 // --- dates -------------------------------------------------------------------------------------------------------------
 
-const MONTHS = [
-	"Jan",
-	"Feb",
-	"Mar",
-	"Apr",
-	"May",
-	"Jun",
-	"Jul",
-	"Aug",
-	"Sep",
-	"Oct",
-	"Nov",
-	"Dec",
-];
-
+const DAY_MINUTES = 24 * 60;
 const pad = (n: number) => String(n).padStart(2, "0");
 
 /** The plain day of an instant, in this device's time zone. */
 export function dayOfInstant(at: number): string {
-	const d = new Date(at);
-	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+	return new Date(at + zoneParts(at).offsetMs).toISOString().slice(0, 10);
 }
 
-export const timeOfInstant = (at: number): string => {
-	const d = new Date(at);
-	return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-};
+/** "09:05", as a time field wants it. */
+export function timeOfInstant(at: number): string {
+	const minutes = zoneParts(at).minutes % DAY_MINUTES;
+	return `${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
+}
 
+/** A plain day, written without the year when it is this one. */
 function dayLabel(day: string, today: string): string {
-	const [year, month, date] = day.split("-");
-	const text = `${Number(date)} ${MONTHS[Number(month) - 1]}`;
-	return year === today.slice(0, 4) ? text : `${text} ${year}`;
+	// Noon, so that no time zone moves it to another day.
+	const at = new Date(`${day}T12:00:00`);
+	return day.slice(0, 4) === today.slice(0, 4)
+		? formatShortDate(at)
+		: formatDate(at);
 }
 
 export function dateLabel(date: DbDateValue, today: string): string {
 	const one = (value: string | number) =>
 		typeof value === "string"
 			? dayLabel(value, today)
-			: `${dayLabel(dayOfInstant(value), today)} ${timeOfInstant(value)}`;
+			: `${dayLabel(dayOfInstant(value), today)} ${formatTime(value)}`;
 	return date.end === undefined
 		? one(date.start)
 		: `${one(date.start)} – ${one(date.end)}`;

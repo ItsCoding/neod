@@ -82,7 +82,7 @@ export function NewDatabaseDialog({
 					value={title}
 				/>
 			</Field>
-			<p className="label" id="nt-db-start">
+			<p className="label nt-db-start" id="nt-db-start">
 				Start with
 			</p>
 			<fieldset aria-labelledby="nt-db-start" className="nt-db-templates">

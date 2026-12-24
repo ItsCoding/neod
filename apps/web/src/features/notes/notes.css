@@ -509,6 +509,9 @@
 }
 
 /* ---- new database (mock db-new) ---------------------------------------------------------------------------------- */
+.nt-db-start {
+	margin-top: 12px;
+}
 .nt-db-templates {
 	display: grid;
 	grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));

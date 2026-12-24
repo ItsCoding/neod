@@ -1,6 +1,7 @@
 /* The page of a Notes database (features/notes/db), as the approved mock draws it. */
 .db {
 	display: flex;
+	flex: 1;
 	flex-direction: column;
 	height: 100%;
 	min-height: 0;
@@ -325,6 +326,7 @@ textarea.db-input {
 }
 .db-day {
 	height: 28px;
+	text-align: center;
 	border-radius: 6px;
 	font-size: 12px;
 }

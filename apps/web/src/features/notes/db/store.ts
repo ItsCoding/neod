@@ -17,6 +17,7 @@ import {
 	type NotesDbInfo,
 	type NotesDbPage,
 } from "@neo/shared";
+import { deviceTimeZone } from "@/lib/format";
 import type { NotesDbApi } from "./api";
 
 export const PART = 100;
@@ -66,7 +67,6 @@ export type DbStoreOptions = {
 	newCommandId?: () => string;
 };
 
-const deviceZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const errorMessage = (error: unknown) =>
 	error instanceof Error ? error.message : "That did not work.";
 
@@ -156,7 +156,7 @@ export class DbStore {
 			search: search.trim() || undefined,
 			cursor,
 			limit: PART,
-			timeZone: this.options.timeZone ?? deviceZone(),
+			timeZone: this.options.timeZone ?? deviceTimeZone(),
 		};
 	}
 
