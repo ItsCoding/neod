@@ -582,6 +582,14 @@ describe("every request is checked anew", () => {
 		);
 		expect(grantOf(browser)).toBeDefined();
 		expect((await browser.request(appUrl())).app).toBeUndefined();
+		// inside the desktop's frame the page says what is missing, and does not ask the panel for another ticket
+		const framed = await browser.request(appUrl(), {
+			headers: { "sec-fetch-dest": "iframe" },
+		});
+		expect(framed.status).toBe(403);
+		expect(framed.body).toContain("sign in with your passkey");
+		expect(framed.body).not.toContain("neo-svc-auth");
+		expect(framed.body).not.toContain("<a ");
 		w.db.update(session).set({ passkeyAt: w.clock.now }).run();
 		expect((await browser.request(appUrl())).app).toEqual(WHO);
 	});

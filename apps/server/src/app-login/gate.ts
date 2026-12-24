@@ -178,8 +178,16 @@ export function createGate(state: AppLoginState): LoginGate {
 			const dead = clear ? [clearCookie(SVC_COOKIE)] : [];
 			if (reason.startsWith("fetch-metadata") || reason === "bad-request")
 				return text(403, "Refused by neod");
-			if (isInFrame(headers))
+			if (isInFrame(headers)) {
+				// a new ticket would not help where the passkey is what is missing: the frame says so and asks for none
+				if (reason === "passkey-needed")
+					return page({
+						...passkeyPage(client.name, request.host, panel()),
+						// the panel does not open inside its own frame
+						actions: [],
+					});
 				return { frame: true, reason, clearCookie: clear };
+			}
 			if (!isPageView(request.method, headers))
 				return text(401, SIGN_IN_AGAIN, dead);
 			if (reason === "passkey-needed")

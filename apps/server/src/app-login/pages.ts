@@ -120,7 +120,7 @@ export const passkeyPage = (
 	title: `${app} asks for a passkey`,
 	host,
 	lines: [
-		`Sign in to neod with your passkey, or confirm with it there. Then open ${app} again.`,
+		`Sign out of neod and sign in with your passkey. Then open ${app} again.`,
 	],
 	actions: [
 		{ label: "Open neod", href: panel },
@@ -137,11 +137,11 @@ export const heldPage = (app: string, host: string, held: Held): Page => ({
 		held.reason === "direct-port"
 			? [
 					`neod is set to tell this app who you are, but the app also has a direct port (${held.ports.join(", ")}). Anyone on your network can send it the same headers there, so neod holds them back.`,
-					"Remove the direct port, or stop telling the app who signed in.",
+					"Remove the direct port, or stop telling the app who signed in (network.gateway.route.set).",
 				]
 			: [
 					"neod is set to tell this app who you are, but it cannot see which ports this device answers on, and nobody has confirmed that only neod reaches it.",
-					"Confirm that in the sign-in settings of the address, or stop telling the app who signed in.",
+					"Confirm that only neod reaches it, or stop telling the app who signed in (network.gateway.route.set).",
 				],
 });
 
