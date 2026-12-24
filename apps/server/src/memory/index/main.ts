@@ -31,6 +31,9 @@ if (
 
 const dirs = memoryDirs(process.env.NEO_MEMORY_DIR ?? "/var/lib/neo/memory");
 
+// for the real-host test: ten minutes is too long to wait there
+const idleMs = Number(process.env.NEO_MEMORY_IDLE_MS);
+
 const server = createServer();
 /** Stops taking connections first: what comes now waits for the next process, which systemd starts. */
 async function leave() {
@@ -45,6 +48,7 @@ const worker = createWorker({
 	store: plainStore,
 	embedder: embedderFrom(dirs.model, indexThreads(availableParallelism())),
 	clock: Date.now,
+	idleMs: idleMs > 0 ? idleMs : undefined,
 	onIdle: () => void leave(),
 	log: say,
 });

@@ -731,6 +731,39 @@ helper_answers_neo() {
 }
 check "the neo user gets an answer from neo-helper" "a helper.ping from the neo user failed (journalctl -u neo-helper)" helper_answers_neo
 
+# Memory's search index (stage 80). With the feature on, the socket is neod's alone and the process behind it answers; with it
+# off nothing of it runs or starts at boot. All of it warns only: neod runs without, and an update is not undone for a search.
+memory_warn() {
+	local name="$1" fact="$2"
+	shift 2
+	if "$@" >/dev/null 2>&1; then pass "$name"; else warn_check "$name: $fact"; fi
+}
+memory_socket_is_neos() {
+	[ "$(stat -c '%a %U:%G' "$NEO_MEMORY_RUN/index.sock")" = "600 $NEO_USER:$NEO_USER" ]
+}
+memory_index_is_off() {
+	! systemctl is-active --quiet neo-memory.socket && ! systemctl is-enabled --quiet neo-memory.socket
+}
+memory_folders_are_neos() {
+	[ "$(stat -c '%a %U:%G' "$NEO_STATE/memory-index")" = "700 $NEO_USER:$NEO_USER" ] &&
+		[ "$(stat -c '%a %U:%G' "$NEO_STATE/memory-model")" = "700 $NEO_USER:$NEO_USER" ]
+}
+# One request over the socket, as neod asks it (`progress` reads and loads no model): 4 bytes of length, then JSON.
+memory_index_answers_neo() {
+	local script
+	script='const s=require("node:net").connect(process.argv[1]);const q=Buffer.from(JSON.stringify({id:1,request:{op:"progress",to:"live"}}));const h=Buffer.alloc(4);h.writeUInt32BE(q.length);let b=Buffer.alloc(0);s.on("connect",()=>s.write(Buffer.concat([h,q])));s.on("data",d=>{b=Buffer.concat([b,d]);if(b.length>=4&&b.length>=4+b.readUInt32BE(0))process.exit(JSON.parse(b.subarray(4).toString()).reply.ok===true?0:1)});s.on("error",()=>process.exit(1));s.on("close",()=>process.exit(1));setTimeout(()=>process.exit(1),15000)'
+	setsid --wait runuser -u "$NEO_USER" -- timeout 20 "$NEO_OPT/node/bin/node" -e "$script" "$NEO_MEMORY_RUN/index.sock"
+}
+if neo_feature_on memory; then
+	memory_warn "neo-memory.socket is active" "Memory's search does not work (systemctl status neo-memory.socket)" systemctl is-active --quiet neo-memory.socket
+	memory_warn "neo-memory.socket starts at boot" "it is not enabled: run install.sh again" unit_enabled neo-memory.socket
+	memory_warn "the search index socket is 0600 $NEO_USER:$NEO_USER" "$NEO_MEMORY_RUN/index.sock is missing or has the wrong mode or owner" memory_socket_is_neos
+	memory_warn "Memory's index and model folders are $NEO_USER's alone" "$NEO_STATE/memory-index or memory-model is missing or not 0700: run install.sh again" memory_folders_are_neos
+	memory_warn "the neo user gets an answer from the search index" "no answer (journalctl -u neo-memory)" memory_index_answers_neo
+else
+	memory_warn "memory is off: neo-memory.socket is neither enabled nor listening" "NEO_FEATURES has no memory: run install.sh again" memory_index_is_off
+fi
+
 # The power button (stage 61): logind must ignore the key (the drop-in), and neo-power.service, which reads the button, starts at boot.
 # A host without a power button (a VM) leaves the service stopped on purpose: it logs "no power button" and exits 0.
 power_dropin_is_neos() {

@@ -58,6 +58,12 @@ The project is called neod, but on a host the services, the service user, the pa
 - **Marks:** `neo-flows-marks.service` runs `/usr/local/lib/neo/flows/neo-flows-marks.sh apply`, a chain `NEO-FLOWS-MARK` in the mangle table (iptables and ip6tables) that `OUTPUT` jumps to. It sets connmarks (mask `0xffff`) for the Caddy, cloudflared, DNS and neo accounts and for docker, tailscaled, ssh and libvirtd, so the tab can say which host service a flow belongs to. It never accepts or drops. The unit is `PartOf` the four services, because a rule holds the service's control group: a restart of one applies the rules again.
 - **Uninstall:** removes the units, the marks, the script and the two boot files; the packages, the account and the live kernel settings stay.
 
+## Memory's search index (stage 80)
+
+- **What it is:** `neo-memory.socket` (`/run/neo-memory/index.sock`, 0600, `neo`) and `neo-memory.service`, the process that holds the search index of the Memory app (`docs/memory.md`). It runs as `neo` without a network, sees `memory-index` and `memory-model` of `/var/lib/neo` and nothing else of it, and goes after ten idle minutes. `neo.service` names no unit of it.
+- **Feature `memory` on:** the socket is enabled. **Off:** it is disabled (behind the state lock the units are removed); the folders stay. After switching the feature on in `neo.env`: `sudo systemctl enable --now neo-memory.socket`.
+- A socket that does not start is a warning of the installer and of `verify.sh`, never a failure: an update is not undone for the search.
+
 ## Hardware check (stage 78, with the self-update)
 
 - **What it is:** the memory, disk and processor check of a box (second box phase 2, milestone 4, `docs/second-box.md`). Stage 78 installs it on panels and workers alike, so either box can be checked.

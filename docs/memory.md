@@ -2,7 +2,7 @@
 
 With the feature `memory`, neod keeps the Claude Code conversations of the projects you allow, from all your computers, in one
 place. The Memory app shows them. The feature is off unless you switch it on; while it is off, neod has no Memory app, no
-routes for computers and no folder for it.
+routes for computers and stores nothing for it.
 
 ## Where it stands
 
@@ -80,6 +80,23 @@ file that was only read, its name. Filters narrow it to a project, a computer, a
 
 What you delete leaves the index before it is gone from the app. When the index cannot delete it, neod throws the whole index
 away and builds it again.
+
+### The index on the server
+
+The index is `neo-memory.service`, started by `neo-memory.socket` when neod asks it and gone after ten idle minutes. It has
+no network, and of neod's folders it sees the index (`/var/lib/neo/memory-index`) and the model (`/var/lib/neo/memory-model`)
+only. It runs as neod's own user, so these limits keep its mistakes in; they are no wall against someone who took the
+process over. neod runs without it: when it is missing or does not start, only search is affected, and the Storage page says
+so.
+
+The installer and every update put it there. After you add `memory` to `NEO_FEATURES` and restart neod, switch it on once:
+
+```sh
+sudo systemctl enable --now neo-memory.socket
+```
+
+With the [state lock](encrypted-state.md), run the installer again instead. With the feature off the socket is disabled;
+the index and the model stay until `uninstall.sh --purge-data`.
 
 ## Where it is stored
 

@@ -93,6 +93,7 @@ RUN set -eux; \
     test -f /out/neo/app/dist/helper/main.js; \
     test -f /out/neo/app/dist/power/main.js; \
     test -f /out/neo/app/dist/agent/main.js; \
+    test -f /out/neo/app/dist/memory/index/main.js; \
     test -d /out/neo/app/drizzle; \
     test -f /out/neo/web/index.html
 

@@ -179,6 +179,9 @@ main() {
 	# The helper keeps the code and the Node it started with: stop it, as stage 67 does on every update, so the socket starts it again
 	# from the release that runs now.
 	systemctl stop neo-helper.service 2>/dev/null || true
+	# The same for Memory's search index: its socket starts it again. A release without it has no code at that path, and a neod
+	# of such a release never asks.
+	systemctl stop neo-memory.service 2>/dev/null || true
 	# The newest modification time marks the release activated last (stage 40 keeps the newest ones).
 	touch "$target"
 	if [ "$BOOT" -eq 1 ]; then
