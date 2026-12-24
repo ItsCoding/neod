@@ -235,6 +235,10 @@ function sourceOf(row: Row): MemoryFactSource {
 	return { type: "none", ...(row.deviceId ? { device: row.deviceId } : {}) };
 }
 
+/** The computer a fact came from; none: the owner's, or a chat's. */
+export const factDevice = (fact: MemoryFact): string | undefined =>
+	fact.source.type === "chat" ? undefined : fact.source.device;
+
 const inProject = (project: string | null) =>
 	project === null
 		? isNull(memoryFact.projectId)
@@ -399,11 +403,15 @@ export function createFacts(deps: FactsDeps): Facts {
 			.from(memoryFact)
 			.where(and(inProject(input.project), eq(memoryFact.hash, hash)))
 			.all();
+		// what one computer sends is its own fact: it neither takes over nor hides behind another's
+		const device =
+			input.source.type === "chat" ? undefined : input.source.device;
 		const known = input.noteId
 			? undefined
 			: same.find(
 					(row) =>
 						row.state === "current" &&
+						(device === undefined || row.deviceId === device) &&
 						(!input.apart ||
 							(row.id === input.replaces && toFact(row)?.text === text)),
 				);

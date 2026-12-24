@@ -11,7 +11,13 @@ import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createTokenService } from "../api-tokens/service.js";
-import { assistantMemory, memoryProject, memorySession } from "../db/schema.js";
+import {
+	assistantMemory,
+	memoryDevice,
+	memoryGrant,
+	memoryProject,
+	memorySession,
+} from "../db/schema.js";
 import {
 	applyDecisions,
 	createDecisionLog,
@@ -190,6 +196,51 @@ describe("the list of decisions", () => {
 		const left = await filesBelow(join(h.nasRoot, "nas1/box1/memory"));
 		expect(left.filter((f) => f.startsWith("p1/"))).toEqual([]);
 		expect(left).toHaveLength(2);
+	});
+});
+
+describe("an OK to see a project in an older database", () => {
+	const grants = () =>
+		h.db
+			.select()
+			.from(memoryGrant)
+			.all()
+			.map((g) => `${g.deviceId} ${g.projectId}`)
+			.sort();
+
+	test("that was taken back goes again; one given again after that stays", async () => {
+		h.session("p1");
+		h.session("p2");
+		for (const id of ["d1", "d2"])
+			h.db
+				.insert(memoryDevice)
+				.values({
+					id,
+					name: id,
+					platform: "linux",
+					tokenId: `tok-${id}`,
+					createdAt: 1,
+				})
+				.onConflictDoNothing()
+				.run();
+		const projects = createProjects({
+			db: h.db,
+			clock: h.clock,
+			record: (decision) => void log.record(decision),
+		});
+		projects.grant("d1", "p2", true);
+		projects.grant("d2", "p2", true);
+		projects.grant("d1", "p2", false);
+		projects.grant("d2", "p2", false);
+		projects.grant("d2", "p2", true);
+		// what a backup from before brings back
+		h.db.insert(memoryGrant).values({ deviceId: "d1", projectId: "p2" }).run();
+		await apply();
+		expect(grants()).toEqual(["d2 p2"]);
+		// and the list alone gives no OK to a database that has none
+		h.db.delete(memoryGrant).run();
+		await apply();
+		expect(grants()).toEqual([]);
 	});
 });
 

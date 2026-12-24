@@ -9,6 +9,7 @@ import type { Db } from "../../db/open.js";
 import {
 	memoryAnswer,
 	memoryDraw,
+	memoryGrant,
 	memoryPending,
 	memoryProject,
 	memorySession,
@@ -169,12 +170,27 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 
 	// ------------------------------------------------------------------------------------------------ both kinds
 
-	const knownOf = (project: string): Known =>
-		facts
+	// A computer writes what is read here, so the call names it only what that computer may see: otherwise its own
+	// session could have the model repeat what others sent.
+	const knownOf = (project: string, device?: string): Known => {
+		const given =
+			device === undefined ||
+			db
+				.select({ id: memoryGrant.projectId })
+				.from(memoryGrant)
+				.where(
+					and(
+						eq(memoryGrant.projectId, project),
+						eq(memoryGrant.deviceId, device),
+					),
+				)
+				.get() !== undefined;
+		return facts
 			.list({
 				projects: [project],
 				everywhere: false,
 				state: "current",
+				device: given ? undefined : device,
 				limit: KNOWN_MAX,
 			})
 			.facts.map((fact, i) => ({
@@ -183,6 +199,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 				kind: fact.kind,
 				text: fact.text,
 			}));
+	};
 
 	const callsOf = (rows: MemoryViewRow[], known: Known, interactive: boolean) =>
 		drawCalls(
@@ -328,7 +345,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			return true;
 		}
 		if (rows.length === 0) return true;
-		const known = knownOf(s.projectId);
+		const known = knownOf(s.projectId, s.deviceId);
 		const asked = await ask(callsOf(rows, known, !!s.interactive));
 		if ("stop" in asked) return false;
 		if ("failed" in asked) {
@@ -425,7 +442,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 			return true;
 		}
 		if (rows.length === 0) return true;
-		const known = knownOf(p.projectId);
+		const known = knownOf(p.projectId, p.deviceId);
 		const asked = await ask(callsOf(rows, known, p.interactive));
 		if ("stop" in asked) return false;
 		if ("failed" in asked) {
@@ -545,6 +562,7 @@ export function createDrawQueue(deps: DrawQueueDeps): DrawQueue {
 		async estimate(project) {
 			const known = knownOf(project);
 			const { model: name } = readDrawSettings(db);
+			// an estimate only: nothing of it is sent
 			let [sessions, guessed, worst] = [0, 0, 0];
 			for (const s of olderOf(project)) {
 				let calls: DrawCall[];

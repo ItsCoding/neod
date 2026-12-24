@@ -66,6 +66,13 @@ export const Decision = z.discriminatedUnion("kind", [
 		at: At,
 	}),
 	z.object({ kind: z.literal("unblocked"), project: MemoryId, at: At }),
+	/** The owner's OK for a computer to see a project, given or taken back. */
+	z.object({
+		kind: z.enum(["granted", "ungranted"]),
+		project: MemoryId,
+		device: MemoryId,
+		at: At,
+	}),
 	/** A computer's access was removed. */
 	z.object({ kind: z.literal("removed"), device: MemoryId, at: At }),
 ]);

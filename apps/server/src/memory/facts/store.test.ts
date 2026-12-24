@@ -388,7 +388,7 @@ describe("the history", () => {
 			type: "session",
 			session: "s2",
 			number: 9,
-			device: "d2",
+			device: "d1",
 			stored: true,
 		} as const;
 		const said = s.facts.add(
@@ -414,6 +414,21 @@ describe("the history", () => {
 		expect(h.db.select().from(memoryFact).all()).toHaveLength(1);
 		// the same words in another project are that project's own fact
 		added(s, { project: "p2" });
+	});
+
+	test("the same text from another computer is that computer's own fact", () => {
+		const s = makeStore();
+		const fact = added(s);
+		const theirs = added(s, {
+			level: "said",
+			origin: "command",
+			source: { type: "none", device: "d2" },
+		});
+		expect(theirs.id).not.toBe(fact.id);
+		expect(now(s, fact.id)).toMatchObject({
+			level: "guess",
+			source: { type: "session", device: "d1" },
+		});
 	});
 
 	test("pin", () => {

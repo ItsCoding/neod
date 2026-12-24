@@ -7,11 +7,13 @@ import {
 	NeoError,
 	repositoryKey,
 } from "@neo/shared";
-import { and, asc, eq, inArray, ne } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, ne } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import {
 	memoryAnswer,
+	memoryFact,
 	memoryGrant,
+	memoryPending,
 	memoryProject,
 	memorySession,
 } from "../db/schema.js";
@@ -133,6 +135,24 @@ export function createProjects(deps: {
 			.limit(1)
 			.get() !== undefined;
 
+	/** Facts or waiting text: what a project has besides conversations. */
+	const hasContent = (projectId: string) =>
+		hasSessions(projectId) ||
+		db
+			.select({ id: memoryFact.id })
+			.from(memoryFact)
+			.where(eq(memoryFact.projectId, projectId))
+			.limit(1)
+			.get() !== undefined ||
+		db
+			.select({ id: memoryPending.id })
+			.from(memoryPending)
+			.where(
+				and(eq(memoryPending.projectId, projectId), gt(memoryPending.rows, 0)),
+			)
+			.limit(1)
+			.get() !== undefined;
+
 	const view = (deviceId: string, localId: string): AnswerReply => {
 		const entry = entryOf(deviceId, localId) as Entry;
 		const blocked = projectOf(entry.projectId)?.blocked === true;
@@ -236,15 +256,7 @@ export function createProjects(deps: {
 			.set({ projectId: into })
 			.where(eq(memoryAnswer.projectId, from))
 			.run();
-		for (const grant of db
-			.select()
-			.from(memoryGrant)
-			.where(eq(memoryGrant.projectId, from))
-			.all())
-			db.insert(memoryGrant)
-				.values({ deviceId: grant.deviceId, projectId: into })
-				.onConflictDoNothing()
-				.run();
+		// an OK to see `from` is none to see what `into` holds: those of `from` go with it
 		db.delete(memoryProject).where(eq(memoryProject.id, from)).run();
 	}
 
@@ -260,7 +272,7 @@ export function createProjects(deps: {
 		by: "device" | "app",
 	): string {
 		const own = projectOf(projectId) as Project;
-		if (own.blocked || hasSessions(own.id)) return own.id;
+		if (own.blocked || hasContent(own.id)) return own.id;
 		const target = siblings(own).find((other) => {
 			const entries = entriesIn(other.id);
 			return (
@@ -445,6 +457,11 @@ export function createProjects(deps: {
 				>();
 				/** The last word on each project: blocked or not. */
 				const blocks = new Map<string, Decision>();
+				/** The last word on each OK to see a project: given or taken back. */
+				const grants = new Map<
+					string,
+					Extract<Decision, { kind: "granted" | "ungranted" }>
+				>();
 				for (const d of decisions) {
 					if (d.kind === "no" || d.kind === "facts" || d.kind === "later") {
 						const key = `${d.device} ${d.folder}`;
@@ -452,7 +469,20 @@ export function createProjects(deps: {
 							answers.set(key, d);
 					} else if (d.kind === "blocked" || d.kind === "unblocked")
 						blocks.set(d.project, d);
+					else if (d.kind === "granted" || d.kind === "ungranted")
+						grants.set(`${d.device} ${d.project}`, d);
 				}
+				// only taken back: an older database never gains an OK from the list
+				for (const d of grants.values())
+					if (d.kind === "ungranted")
+						db.delete(memoryGrant)
+							.where(
+								and(
+									eq(memoryGrant.deviceId, d.device),
+									eq(memoryGrant.projectId, d.project),
+								),
+							)
+							.run();
 				for (const d of answers.values()) {
 					const entry = entryOf(d.device, d.folder);
 					// a database as new as the decision knows it, and what came after it
@@ -501,6 +531,9 @@ export function createProjects(deps: {
 		},
 
 		grant(deviceId, projectId, granted) {
+			const decision = { project: projectId, device: deviceId, at: clock() };
+			// what closes is written down before it counts, what opens afterwards
+			if (!granted) deps.record?.({ kind: "ungranted", ...decision });
 			if (granted)
 				db.insert(memoryGrant)
 					.values({ deviceId, projectId })
@@ -515,6 +548,7 @@ export function createProjects(deps: {
 						),
 					)
 					.run();
+			if (granted) deps.record?.({ kind: "granted", ...decision });
 		},
 
 		visible(deviceId) {

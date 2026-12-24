@@ -28,6 +28,8 @@ export function summaryFor(
 	facts: Pick<Facts, "list">,
 	project: { id: string; name: string },
 	tag: string,
+	/** Which of the project's facts may be told. */
+	may: (fact: MemoryFact) => boolean = () => true,
 ): string {
 	const trusted: MemoryFact[] = [];
 	let cursor: string | undefined;
@@ -39,13 +41,28 @@ export function summaryFor(
 			cursor,
 			limit: 200,
 		});
-		trusted.push(...page.facts.filter((fact) => fact.level !== "guess"));
+		trusted.push(
+			...page.facts.filter((fact) => fact.level !== "guess" && may(fact)),
+		);
 		cursor = page.cursor;
 	} while (cursor);
 
-	const rest = trusted.filter((fact) => !fact.pinned);
+	// two computers may have said the same: once is enough
+	const once = new Map<string, MemoryFact>();
+	for (const fact of trusted) {
+		const key = fact.text.toLowerCase();
+		const have = once.get(key);
+		if (
+			!have ||
+			(fact.pinned && !have.pinned) ||
+			(fact.level === "owner" && have.level !== "owner")
+		)
+			once.set(key, fact);
+	}
+	const told = [...once.values()];
+	const rest = told.filter((fact) => !fact.pinned);
 	const sections: [string, MemoryFact[]][] = [
-		["Pinned", trusted.filter((fact) => fact.pinned)],
+		["Pinned", told.filter((fact) => fact.pinned)],
 		...SECTIONS.map(([title, kinds]): [string, MemoryFact[]] => [
 			title,
 			rest.filter((fact) => kinds.includes(fact.kind)).slice(0, PER_SECTION),
