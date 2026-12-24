@@ -6,7 +6,7 @@ import { type RefObject, useLayoutEffect, useState } from "react";
 export const VIRTUAL_FROM = 200;
 const AROUND = 15;
 /** The range moves in steps, so that not every pixel of scrolling draws anew. */
-const STEP = 5;
+const STEP = 10;
 const ROW_HEIGHT = 36;
 
 export type Part = { row: number } | { gap: number; after: number };
