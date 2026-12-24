@@ -1,5 +1,11 @@
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
 import type { Page } from "@playwright/test";
-import { expect, test } from "../fixtures/mock-server.ts";
+import {
+	expect,
+	pinDomTerminalRenderer,
+	test,
+} from "../fixtures/mock-server.ts";
 import { gotoApp } from "../fixtures/native.ts";
 import { firstRunSetup } from "../fixtures/session.ts";
 
@@ -83,7 +89,165 @@ const clipboardTypes = (page: Page) =>
 const emptyClipboard = (page: Page) =>
 	page.evaluate(() => navigator.clipboard.writeText(""));
 
+/** What Ctrl+V gets from the system clipboard, read in a box of its own. */
+async function readClipboard(page: Page) {
+	await page.evaluate(() => {
+		const box = document.createElement("textarea");
+		box.id = "clipboard-probe";
+		box.addEventListener("paste", (event) => {
+			event.preventDefault();
+			box.dataset.html = event.clipboardData?.getData("text/html") ?? "";
+			box.dataset.text = event.clipboardData?.getData("text/plain") ?? "";
+		});
+		document.body.append(box);
+		box.focus();
+	});
+	await page.keyboard.press("ControlOrMeta+V");
+	const probe = page.locator("#clipboard-probe");
+	await expect(probe).toHaveAttribute("data-text", /./);
+	return probe.evaluate((box: HTMLTextAreaElement) => {
+		const made = { html: box.dataset.html ?? "", text: box.dataset.text ?? "" };
+		box.remove();
+		return made;
+	});
+}
+
+/** A page with a line, a picture, a line, a picture and a line. */
+async function pageWithTwoPictures(page: Page, title: string) {
+	await createPage(page, title);
+	for (const line of ["Look at these", "and then", "That is all"]) {
+		if (line !== "Look at these") await page.keyboard.press("Enter");
+		await page.keyboard.type(line);
+	}
+	for (const [line, name, colour] of [
+		["Look at these", "boat.png", "#2f6f8f"],
+		["and then", "house.png", "#8f4f2f"],
+	] as const) {
+		await editor(page).getByText(line).click();
+		await page.keyboard.press("End");
+		// Slate reads the cursor from the page at most every 100 ms
+		await page.waitForTimeout(150);
+		await pastePicture(page, name, colour);
+	}
+}
+
+/** Selects the whole text the way a person does: the start of the first line, Shift+click at the end of the last. */
+async function selectAllText(page: Page) {
+	await editor(page)
+		.getByText("Look at these")
+		.click({ position: { x: 1, y: 8 } });
+	await page.keyboard.press("Home");
+	const last = editor(page).getByText("That is all");
+	const box = await last.boundingBox();
+	if (!box) throw new Error("no last line");
+	await last.click({
+		modifiers: ["Shift"],
+		position: { x: box.width - 1, y: box.height / 2 },
+	});
+}
+
+const LINES = [
+	"Look at these",
+	"[Image: boat.png]",
+	"and then",
+	"[Image: house.png]",
+	"That is all",
+];
+
+/** The HTML holds the two pictures as data: addresses, each naming its line. */
+async function expectTwoPictures(page: Page, html: string) {
+	const found = await page.evaluate((source) => {
+		const doc = new DOMParser().parseFromString(source, "text/html");
+		return [...doc.querySelectorAll("img")].map((img) => ({
+			src: img.getAttribute("src")?.slice(0, 22),
+			line: img.getAttribute("data-neo-image-line"),
+		}));
+	}, html);
+	expect(found).toEqual([
+		{ src: "data:image/png;base64,", line: "1" },
+		{ src: "data:image/png;base64,", line: "3" },
+	]);
+}
+
 test.describe("Pictures in a note", () => {
+	test("copying text with two pictures puts them on the clipboard, and a note takes them back as they were", async ({
+		page,
+		context,
+		server,
+	}) => {
+		await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+		await firstRunSetup(page, server);
+		await pageWithTwoPictures(page, "Copy");
+		const sources = await pictures(page).evaluateAll((all) =>
+			all.map((img) => img.getAttribute("src")),
+		);
+
+		await selectAllText(page);
+		await page.keyboard.press("ControlOrMeta+C");
+		const copied = await readClipboard(page);
+		expect(copied.text).toBe(LINES.join("\n"));
+		await expectTwoPictures(page, copied.html);
+
+		// The same from a selection of whole blocks (Escape, then Shift+Down).
+		await emptyClipboard(page);
+		await editor(page).getByText("Look at these").click();
+		await page.keyboard.press("Escape");
+		for (let i = 0; i < 4; i++) await page.keyboard.press("Shift+ArrowDown");
+		await page.keyboard.press("ControlOrMeta+C");
+		const blocks = await readClipboard(page);
+		expect(blocks.text).toBe(LINES.join("\n"));
+		await expectTwoPictures(page, blocks.html);
+
+		// Into a note: the same pictures again, by their address, nothing uploaded twice.
+		await createPage(page, "Paste");
+		await page.keyboard.press("ControlOrMeta+V");
+		await expect(pictures(page)).toHaveCount(2);
+		expect(
+			await pictures(page).evaluateAll((all) =>
+				all.map((img) => img.getAttribute("src")),
+			),
+		).toEqual(sources);
+		expect(readdirSync(join(server.notesDir, "files"))).toHaveLength(2);
+	});
+
+	test("pasting that text into the terminal uploads the pictures and puts their paths on their lines", async ({
+		page,
+		context,
+		server,
+	}) => {
+		await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+		await pinDomTerminalRenderer(context);
+		await firstRunSetup(page, server);
+		await pageWithTwoPictures(page, "To the terminal");
+		await selectAllText(page);
+		await page.keyboard.press("ControlOrMeta+C");
+
+		await page.goto("/terminal/new");
+		await page.getByLabel("Session name").fill("paste");
+		await page.getByRole("button", { name: "Create session" }).click();
+		await expect(page).toHaveURL(/\/terminal\/[a-z0-9]{10}$/);
+		await expect(page.locator(".trm-status")).toContainText("Controller");
+		await page.locator(".xterm-screen").click();
+		// `cat` shows what arrives without running any of it
+		await page.keyboard.type("clear; cat");
+		await page.keyboard.press("Enter");
+		// Shift+Insert brings the formatted text; Chrome's Ctrl+Shift+V pastes the plain text only (docs/notes.md)
+		await page.keyboard.press("Shift+Insert");
+
+		await expect(page.getByText(/^Pasted as /)).toHaveCount(2);
+		const rows = page.locator(".xterm-rows > div");
+		await expect(rows.filter({ hasText: "That is all" })).toHaveCount(1);
+		// long paths wrap, so the rows are read as one string; `cat` repeats each line it got an Enter for
+		const screen = (await rows.allTextContents())
+			.map((row) => row.trimEnd())
+			.join("");
+		const path = "\\/\\S+?\\/paste-\\d+-[0-9a-f]+\\.png";
+		expect(screen).toMatch(
+			new RegExp(`Look at these${path}and then${path}That is all`),
+		);
+		expect(screen).not.toContain("[Image:");
+	});
+
 	test("the picture's entries by right click: copy, download with its name, open large", async ({
 		page,
 		context,
