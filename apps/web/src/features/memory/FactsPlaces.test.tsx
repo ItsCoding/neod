@@ -92,6 +92,15 @@ describe("a project's page", () => {
 		);
 	});
 
+	test("names a single fact's history without “All 1”", async () => {
+		api.memory.facts.list.query.mockResolvedValue({
+			facts: [fact()],
+			total: 1,
+		});
+		renderMemory("/memory/projects/p-invoice");
+		expect(await button("1 fact of this project, with history")).toBeTruthy();
+	});
+
 	test("an only-facts project says what waits and can throw it away", async () => {
 		api.memory.projects.get.query.mockResolvedValue(onlyFacts);
 		api.memory.draw.project.query.mockResolvedValue({

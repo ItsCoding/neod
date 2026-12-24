@@ -249,7 +249,8 @@ export function ProjectFacts({
 									go("/memory/facts");
 								}}
 							>
-								All {factCount(total)} of this project, with history
+								{total === 1 ? "1 fact" : `All ${factCount(total)}`} of this
+								project, with history
 							</button>
 						</div>
 					) : null}
