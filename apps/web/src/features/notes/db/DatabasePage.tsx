@@ -188,9 +188,11 @@ export function DatabasePage({
 		setMenuAnchor(menu ? (headElement(menu.column) ?? root.current) : null);
 	}, [menu, headElement, db.schema, view]);
 
-	/** A header's focus back, after the popup or dialog has gone. */
+	/** A header's focus back, after the popup or dialog has gone; the database's, if the column has. */
 	const toHead = (column: string) =>
-		setTimeout(() => headElement(column)?.focus(), 0);
+		setTimeout(() => (headElement(column) ?? root.current)?.focus(), 0);
+	/** Set when a type was picked from the "+", whose menu then leaves the focus to the new column's name. */
+	const adding = useRef(false);
 
 	/** A change of the columns or choices. It takes the place of the last one's toast, whose Undo would now mean this. */
 	const change = (commands: DbCommand[], message?: string): boolean => {
@@ -434,11 +436,17 @@ export function DatabasePage({
 										label: typeInfo(type).label,
 										icon: typeInfo(type).icon,
 										// After the menu has closed, so that it does not take the focus from the name.
-										onSelect: () => setTimeout(() => newColumn(type), 0),
+										onSelect: () => {
+											adding.current = true;
+											setTimeout(() => newColumn(type), 0);
+										},
 									})),
 								]}
 								label="New column"
-								onCloseAutoFocus={(event) => event.preventDefault()}
+								onCloseAutoFocus={(event) => {
+									if (adding.current) event.preventDefault();
+									adding.current = false;
+								}}
 								trigger={
 									<button
 										aria-label="Add a column"
@@ -513,15 +521,20 @@ export function DatabasePage({
 					label={`${column.name} of ${entry.title}`}
 					onDismiss={(reason) => {
 						// Typed text of a column that is gone is not thrown away by a click elsewhere.
-						if (reason === "outside" && cellGone) return;
+						if (reason === "outside" && cellNotice) return;
 						if (reason === "outside") leave.current?.();
 						close(reason === "escape");
 					}}
 				>
 					{cellNotice ? (
-						<p className="err db-note" role="alert">
-							{cellNotice}
-						</p>
+						<div className="db-notice">
+							<p className="err" role="alert">
+								{cellNotice}
+							</p>
+							<Button icon="x" onClick={() => close(true)} size="sm">
+								Close
+							</Button>
+						</div>
 					) : null}
 					<CellEditor
 						blocked={cellNotice !== null}
@@ -548,8 +561,9 @@ export function DatabasePage({
 					key={`${menu.column}:${menu.mode}`}
 					label={`Column ${menuColumn.name}`}
 					onDismiss={(reason) => {
-						const gone = goneMessage(menu.before, schema, menu.column);
-						if (reason === "outside" && gone && menuLeave.current) return;
+						const stuck =
+							!db.online || goneMessage(menu.before, schema, menu.column);
+						if (reason === "outside" && stuck && menuLeave.current) return;
 						if (reason === "outside") menuLeave.current?.();
 						closeColumn(reason === "escape");
 					}}

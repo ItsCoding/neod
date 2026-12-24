@@ -426,10 +426,6 @@ button.db-th:focus-visible {
 .db-pop .menu-item[aria-pressed="true"] {
 	background: var(--hover);
 }
-.db-pop > .db-note.err,
-.db-pop div > .db-note.err {
-	white-space: normal;
-}
 .db-swatches {
 	display: grid;
 	grid-template-columns: repeat(5, 32px);
@@ -496,6 +492,14 @@ button.db-th:focus-visible {
 .db-changed {
 	padding: 0 0 8px;
 	color: var(--warn);
+}
+
+.db-notice {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: 6px;
+	padding: 6px 9px;
 }
 
 @media (max-width: 719.98px) {

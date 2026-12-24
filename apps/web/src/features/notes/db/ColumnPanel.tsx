@@ -159,6 +159,10 @@ export function ColumnPanel({
 					{notice}
 				</p>
 			) : null}
+			{/* A phone has no Escape, and what was typed keeps a tap beside the sheet from closing it. */}
+			{notice && mode === "rename" ? (
+				<Item icon="x" label="Close" onClick={actions.close} />
+			) : null}
 			{mode === "rename" ? (
 				<>
 					<div className="menu-h">Rename “{column.name}”</div>

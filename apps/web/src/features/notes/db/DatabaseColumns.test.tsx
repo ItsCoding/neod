@@ -358,8 +358,54 @@ describe("another device while a menu or an editor is open", () => {
 		await userEvent.type(screen.getByRole("textbox"), "x");
 		api.online(false);
 		await screen.findByText(/offline/i);
-		expect((screen.getByRole("textbox") as HTMLInputElement).value).toBe("Costx");
+		expect((screen.getByRole("textbox") as HTMLInputElement).value).toBe(
+			"Costx",
+		);
 		expect((item("Save") as HTMLButtonElement).disabled).toBe(true);
+	});
+});
+
+describe("on the phone, and where the focus goes", () => {
+	it("closes a popup that cannot save, by a button of its own", async () => {
+		mockViewport(false);
+		await mount();
+		await open("Cost");
+		await press("Rename");
+		await userEvent.type(screen.getByRole("textbox"), "x");
+		api.online(false);
+		await screen.findByText(/offline/i);
+		await press("Close");
+		expect(screen.queryByRole("textbox")).toBeNull();
+	});
+
+	it("closes the editor of a cell whose column goes", async () => {
+		mockViewport(false);
+		await mount();
+		await userEvent.click(screen.getByText("420"));
+		api.remote([{ op: "column.delete", column: COST }]);
+		await screen.findByText(/This column was deleted meanwhile\./);
+		await press("Close");
+		expect(screen.queryByRole("textbox")).toBeNull();
+	});
+
+	it("gives the focus back to the + when its menu is left", async () => {
+		await mount();
+		await press("Add a column");
+		await userEvent.keyboard("{Escape}");
+		await waitFor(() =>
+			expect(document.activeElement).toBe(item("Add a column")),
+		);
+	});
+
+	it("keeps the focus in the database after a column is deleted", async () => {
+		await mount();
+		await open("Cost");
+		await press("Delete column");
+		await press("Delete column");
+		await waitFor(() => expect(headers()).not.toContain("Cost"));
+		await waitFor(() =>
+			expect(document.activeElement?.closest(".db")).toBeTruthy(),
+		);
 	});
 });
 
