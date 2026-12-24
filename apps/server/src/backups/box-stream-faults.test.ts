@@ -1,7 +1,7 @@
 import { Readable } from "node:stream";
 import { NeoError } from "@neo/shared";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { type StreamRig, sha, streamRig } from "./box-stream-rig.js";
+import { NAME, type StreamRig, sha, streamRig } from "./box-stream-rig.js";
 import { finished } from "./test-rig.js";
 
 // A direct backup of a running machine on box 2 with box 2 away, restarted, updated, or its unit gone at each step. What holds in
@@ -16,7 +16,7 @@ afterEach(async () => {
 
 const lost = () => new NeoError("UNAVAILABLE", "the box went away");
 const NEXT = "This backup was not kept. The next one starts from the beginning";
-const UNREACHED = `neod could not reach box 2 to merge the machine's disks; box 2 puts them back together by itself after 5 minutes without word from neod. ${NEXT}`;
+const UNREACHED = `neod could not reach box 2 to merge the machine's disks; box 2 puts them back together by itself after 5 minutes without word from neod. If box 2 was restarted or lost power, neod does it when box 2 is connected again. ${NEXT}`;
 const UNIT_GONE = `On box 2: The unit that held the layer stopped before the disks were merged. neod merges them later. ${NEXT}`;
 const STOPPED = `box 2 stopped the unit that held the machine's layer (was it restarted or updated?), and merged the disks by itself. ${NEXT}`;
 const LEASE = `The connection to box 2 was gone for more than 5 minutes, so box 2 put its disk back together by itself. ${NEXT}`;
@@ -162,6 +162,105 @@ describe("while the layer is made", () => {
 	});
 });
 
+describe("while the layer is made, more", () => {
+	test("the unit is killed: the run says so, and the recovery merges what was made", async () => {
+		s = await streamRig();
+		const hold = s.layers.holdAt("snapshot");
+		const started = await s.rig.backups.run({ name: NAME });
+		await hold.reached;
+		s.layers.kill(started.jobId);
+		const view = await finished(s.rig.jobs, started.jobId);
+		expect(view).toMatchObject({
+			state: "failed",
+			message:
+				"On box 2: The unit that was to hold the layer stopped before it was in place",
+		});
+		expect(s.heads()).toBe(0);
+		await vi.waitFor(async () => expect(await s.layered()).toBe(false));
+		await nextWorks();
+	});
+
+	test("cancelled: the layer that is being made is merged at once", async () => {
+		s = await streamRig();
+		const hold = s.layers.holdAt("snapshot");
+		const started = await s.rig.backups.run({ name: NAME });
+		await hold.reached;
+		await s.rig.jobs.cancel(started.jobId);
+		hold.release();
+		const view = await finished(s.rig.jobs, started.jobId);
+		expect(view.state).toBe("cancelled");
+		await s.layers.ended(started.jobId);
+		expect(s.heads()).toBe(0);
+		expect(await s.left()).toBe(0);
+		expect(await s.layered()).toBe(false);
+		await nextWorks();
+	});
+
+	test("cancelled while another copy is waited for: the wait ends at once", async () => {
+		// a pause longer than the test may run: only the cancel can end it
+		s = await streamRig({
+			rig: { busyWait: { maxMs: 600_000, pollMs: 600_000 } },
+		});
+		const job = await held();
+		vi.spyOn(s.th.box.vm, "volumes").mockRejectedValue(
+			new NeoError("UNAVAILABLE", "the pool is busy"),
+		);
+		let waiting: () => void = () => {};
+		const reached = new Promise<void>((r) => {
+			waiting = r;
+		});
+		s.rig.jobs.watch(job.jobId, (view) => {
+			if (view.message.startsWith("Waiting for box 2:")) waiting();
+		});
+		const ended = job.end();
+		await reached;
+		await s.rig.jobs.cancel(job.jobId);
+		expect((await ended).state).toBe("cancelled");
+		expect(s.heads()).toBe(0);
+		expect(await s.left()).toBe(0);
+		vi.restoreAllMocks();
+		await nextWorks();
+	});
+
+	// cancelled before box 2 has made the unit's folder: there is nothing to end, and the unit comes to life afterwards
+	test("cancelled before box 2 knows of the run: the next backup is refused while that unit lives", async () => {
+		s = await streamRig();
+		const keeper = s.th.box.driver.layers;
+		if (!keeper) throw new Error("no keeper");
+		const real = keeper.begin;
+		let asked: (input: Parameters<typeof real>[0]) => void = () => {};
+		const onTheWay = new Promise<Parameters<typeof real>[0]>((r) => {
+			asked = r;
+		});
+		keeper.begin = async (input, opts) => {
+			asked(input);
+			return await new Promise<never>((_, reject) =>
+				opts?.signal?.addEventListener("abort", () =>
+					reject(opts.signal?.reason),
+				),
+			);
+		};
+		const started = await s.rig.backups.run({ name: NAME });
+		const input = await onTheWay;
+		await s.rig.jobs.cancel(started.jobId);
+		expect((await finished(s.rig.jobs, started.jobId)).state).toBe("cancelled");
+		keeper.begin = real;
+		// the question arrives on box 2 now; its unit has no layer yet
+		const hold = s.layers.holdAt("locks");
+		const late = real(input);
+		await hold.reached;
+		expect(await s.left()).toBe(0);
+		await expect(s.rig.backups.run({ name: NAME })).rejects.toThrow(
+			`The last backup of ${NAME} on box 2 left its working layer in place; neod merges it first. Try again in a few minutes`,
+		);
+		hold.release();
+		await late;
+		await s.lease(started.jobId);
+		expect(s.heads()).toBe(0);
+		await nextWorks();
+	});
+});
+
 describe("while a disk is read", () => {
 	test("box 2 is gone for good in the second disk: the first part stays, no head, box 2 merges by itself", async () => {
 		s = await streamRig({ disks: 2 });
@@ -298,7 +397,46 @@ describe("box 2 merges by itself while every byte still arrives", () => {
 	});
 });
 
+// the other half of D4: merged because this run asked, but not all of it by that merge
+describe("the disks are merged by something else while they are read", () => {
+	test("no backup, though every byte arrives", async () => {
+		s = await streamRig();
+		cutRead(1, async () => {
+			const id = s.layers.started[0]?.id as string;
+			await s.th.box.vm.endBackupSnapshot(NAME, id, ["vda"]);
+		});
+		const made = await s.backup();
+		expect(made).toMatchObject({
+			state: "failed",
+			message: `The disks of ${NAME} on box 2 were merged by something else while they were read, so the copy cannot be trusted; run the backup again`,
+		});
+		expect(partsOfRepo()).toBe(1);
+		expect(s.heads()).toBe(0);
+		expect(await s.left()).toBe(0);
+		vi.restoreAllMocks();
+		await nextWorks();
+	});
+});
+
 describe("every disk is read, the merge is still to come", () => {
+	test("the unit is killed: no head, the recovery merges the layer", async () => {
+		s = await streamRig();
+		const keeper = s.th.box.driver.layers;
+		if (!keeper) throw new Error("no keeper");
+		const real = keeper.end;
+		keeper.end = async (id) => {
+			s.layers.kill(id);
+			return real(id);
+		};
+		const made = await s.backup();
+		expect(made).toMatchObject({ state: "failed", message: UNIT_GONE });
+		expect(partsOfRepo()).toBe(1);
+		expect(s.heads()).toBe(0);
+		await vi.waitFor(async () => expect(await s.layered()).toBe(false));
+		keeper.end = real;
+		await nextWorks();
+	});
+
 	test("box 2 is gone: no head, box 2 merges by itself", async () => {
 		s = await streamRig();
 		const keeper = s.th.box.driver.layers;

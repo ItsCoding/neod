@@ -174,7 +174,7 @@ export async function startRestore(
 		uuid = machine.id;
 		// The safety copy: the replaced disks stay in the pool until the owner deletes them.
 		keepOldDisks = input.safetySnapshot;
-		release = await machines.hold(name, "restore");
+		release = await machines.hold(name, "restore", machine.box ?? "local");
 		// asked again under the hold: a move may have started since the check above
 		try {
 			assertMoveClosed(name);

@@ -215,8 +215,6 @@ const copiedBecause = (why: string, on: string): string =>
 /** A machine by the computer it is on: two boxes may each have a machine of one name. */
 const onBox = (box: BoxId, machine: string): string =>
 	box === "local" ? machine : `${box}/${machine}`;
-const isAway = (error: unknown): boolean =>
-	error instanceof NeoError && error.code === "UNAVAILABLE";
 /** The name of a disk that is on the working layer of a backup (`overlayName` of the host package). */
 const BACKUP_LAYER = ".neo-bk-";
 /** When libvirt could not say where the layers of earlier backups are (a start before it is up), it is asked again this soon. */
@@ -272,8 +270,6 @@ export class BackupService {
 	>();
 	/** Why the last look for layers that were left behind failed (on Home), per computer. */
 	private readonly layersUnknown = new Map<BoxId, string>();
-	/** Boxes that were not there at the last look. */
-	private readonly awayBoxes = new Set<BoxId>();
 	private retryLayers: ReturnType<typeof setTimeout> | undefined;
 
 	constructor(readonly deps: BackupDeps) {
@@ -496,7 +492,6 @@ export class BackupService {
 			this.keptLayers.set(box, out.kept);
 			this.unreadLayers.set(box, out.unread);
 			this.layersUnknown.delete(box);
-			this.awayBoxes.delete(box);
 			// a machine that was busy keeps what was said of it; a layer that is gone is no problem any more
 			const still = new Map(
 				out.skipped.flatMap((name) => {
@@ -510,9 +505,10 @@ export class BackupService {
 				if (item.box === box) this.mergePending.delete(key);
 			for (const [key, item] of still) this.mergePending.set(key, item);
 		} catch (error) {
-			// a box that is away is looked at when it is back (`resync`); what was said of it stays
-			if (box !== "local" && isAway(error)) {
-				this.awayBoxes.add(box);
+			// A box that is away is looked at when it is back (`resync`); what was said of a merge there stays. By its link,
+			// not by the error: a box that is there and whose libvirt does not answer says UNAVAILABLE too.
+			if (this.boxAway(box)) {
+				this.layersUnknown.delete(box);
 				return;
 			}
 			this.errDaily(
@@ -529,6 +525,12 @@ export class BackupService {
 				this.retryLayers.unref();
 			}
 		}
+	}
+
+	/** Whether a box's connection is down now; never true for this server. */
+	private boxAway(box: BoxId): boolean {
+		const driver = this.deps.machines.driver;
+		return box !== "local" && isCompositeVm(driver) && driver.away(box);
 	}
 
 	/** " on box 2" for a box, nothing for this server: what follows a machine or a pool in the owner's words. */
@@ -570,7 +572,9 @@ export class BackupService {
 	}
 
 	private lookAttention(): AttentionItem[] {
-		return [...this.layersUnknown].map(([box, why]) => ({
+		// Judged now, not when the look failed: a call can fail before the connection says that the box is gone.
+		const there = [...this.layersUnknown].filter(([box]) => !this.boxAway(box));
+		return there.map(([box, why]) => ({
 			id:
 				box === "local"
 					? "vm-backup-layers-unknown"
@@ -592,7 +596,7 @@ export class BackupService {
 			level: "warn" as const,
 			title: `neod could not merge the backup layer of ${machine}${this.onWhere(box)}`,
 			// the item's limit is 1000: a long reason is cut, never the sentence behind it
-			detail: `${reason.replace(/\.$/, "").slice(0, 900)}. ${this.awayBoxes.has(box) ? `neod puts it back together when ${this.boxLabel(box).slice(0, 40)} is connected again` : "neod tries again every hour; until then backups of this machine wait"}`,
+			detail: `${reason.replace(/\.$/, "").slice(0, 900)}. ${this.boxAway(box) ? `neod puts it back together when ${this.boxLabel(box).slice(0, 40)} is connected again` : "neod tries again every hour; until then backups of this machine wait"}`,
 			href: "/backups",
 		}));
 	}
@@ -2346,7 +2350,7 @@ export class BackupService {
 			let release: (() => void) | null = null;
 			if (!running.has(note.machine))
 				release = await machines
-					.hold(note.machine, "restore")
+					.hold(note.machine, "restore", note.box)
 					.catch(() => null);
 			if (!release) {
 				if (shown) notices.set(jobId, shown);
@@ -2459,7 +2463,7 @@ export class BackupService {
 		const m = note.machine;
 		if (input.confirmName !== m)
 			throw new NeoError("INVALID", `Type ${m} to confirm`);
-		const release = await this.deps.machines.hold(m, "restore");
+		const release = await this.deps.machines.hold(m, "restore", note.box);
 		try {
 			const outcome = await this.firmwareOutcome(input.jobId, note);
 			if (outcome.kind === "done") {

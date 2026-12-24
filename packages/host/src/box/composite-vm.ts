@@ -44,6 +44,8 @@ export interface BoxLinkInfo {
 	name: string;
 	/** Calls `callback` when the box comes or goes (the machine lists are asked again then). Returns the way to stop. */
 	onChange(callback: () => void): () => void;
+	/** Whether the box is connected now and takes every operation. Absent (a test's link): taken to be so. */
+	online?(): boolean;
 }
 
 export interface CompositeVm extends BoxedVmDriver {
@@ -62,6 +64,8 @@ export interface CompositeVm extends BoxedVmDriver {
 	boxes(): BoxId[];
 	/** The name the owner gave a box, when it is attached. */
 	nameOf(box: BoxId): string | undefined;
+	/** Whether the link to an attached box is down (offline, or on another release): by the connection, not by an error. */
+	away(box: BoxId): boolean;
 	/** The machines a box had when it was last asked (empty for a box that is not attached): what a removal checks. */
 	known(box: BoxId): Machine[];
 	/**
@@ -699,6 +703,7 @@ export function createCompositeVm(o: {
 		},
 		boxes: () => [...attached.keys()],
 		nameOf: (box) => attached.get(box)?.link.name,
+		away: (box) => attached.get(box)?.link.online?.() === false,
 		known: (box) => attached.get(box)?.last ?? [],
 		forgetKnown(box, machine) {
 			// The caller checks that the box is offline (the connection's word); a list that the box gives later is the truth again.
@@ -762,6 +767,7 @@ export function connectionLink(
 ): BoxLinkInfo {
 	return {
 		name,
+		online: () => connection.state.link === "online",
 		onChange(callback) {
 			let was = connection.state.link === "online" ? "online" : "away";
 			return connection.onState((state) => {

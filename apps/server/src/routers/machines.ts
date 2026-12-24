@@ -364,7 +364,11 @@ async function startCreateClaimed(
 				);
 			bytes = Math.max(bytes, source.diskCapacityBytes);
 			// The source cannot be started or changed while it is being copied.
-			release = await machines.hold(source.name, "export");
+			release = await machines.hold(
+				source.name,
+				"export",
+				source.box ?? "local",
+			);
 		}
 		// The room stays promised to this job until it ends, so a second request cannot spend it again.
 		const unspace = await machines.guard.check({

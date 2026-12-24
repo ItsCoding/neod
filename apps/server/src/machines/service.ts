@@ -364,8 +364,11 @@ export class MachineService {
 		});
 	}
 
-	/** Marks a machine busy for a job (export, clone source) until the returned function is called. */
-	async hold(name: string, op: MachineOp): Promise<() => void> {
+	/**
+	 * Marks a machine busy for a job (export, clone source) until the returned function is called. `box`: the computer the
+	 * machine is on, when the caller knows it; without it every computer that has a machine of this name is asked.
+	 */
+	async hold(name: string, op: MachineOp, box?: BoxId): Promise<() => void> {
 		this.assertNotBusy(name);
 		const entry: Busy = { op, since: this.clock() };
 		this.holds.set(name, entry);
@@ -380,26 +383,28 @@ export class MachineService {
 		if (COPIES_DISKS.has(op)) {
 			// A disk on the working layer of a backup holds only what was written since: a copy of that one file, or new disks in
 			// its place, would lose the rest. Taken first and looked at second, so that nothing slips in between.
-			// Every computer that has a machine of this name is asked itself: by the name alone one would answer for both where
-			// two define it. A box that does not answer cannot be worked on either.
+			// The computer itself is asked: by the name alone one would answer for both where two define it. A box that does
+			// not answer cannot be worked on either.
 			const driver = this.driver;
-			const boxes: BoxId[] = ["local"];
-			if (isCompositeVm(driver))
+			const boxes: BoxId[] = box ? [box] : ["local"];
+			if (!box && isCompositeVm(driver))
 				boxes.push(
 					...driver
 						.boxes()
-						.filter((box) => driver.known(box).some((m) => m.name === name)),
+						.filter((other) =>
+							driver.known(other).some((m) => m.name === name),
+						),
 				);
-			for (const box of boxes) {
-				const detail = await vmOn(driver, box)
+			for (const on of boxes) {
+				const detail = await vmOn(driver, on)
 					.get(name)
 					.catch(() => null);
 				if (detail?.disks.some((d) => d.volume?.includes(".neo-bk-"))) {
 					release();
 					throw new OnBackupLayer(
 						name,
-						box !== "local" && isCompositeVm(driver)
-							? (driver.nameOf(box) ?? "another box")
+						on !== "local" && isCompositeVm(driver)
+							? (driver.nameOf(on) ?? "another box")
 							: undefined,
 					);
 				}

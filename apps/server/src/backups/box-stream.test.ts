@@ -179,6 +179,7 @@ describe("another copy in box 2's storage", () => {
 			go = r;
 		});
 		const started = await s.rig.backups.run({ name: NAME });
+		s.rig.jobs.watch(started.jobId, (view) => said.add(view.message));
 		const real = s.th.box.vm.volumes.bind(s.th.box.vm);
 		vi.spyOn(s.th.box.vm, "volumes").mockImplementation(async (pool) => {
 			if (failing()) throw new NeoError("UNAVAILABLE", "the pool is busy");
@@ -190,12 +191,18 @@ describe("another copy in box 2's storage", () => {
 	}
 
 	const patient = { rig: { busyWait: { maxMs: 10_000, pollMs: 10 } } };
+	/** Every progress line the job showed. */
+	const said = new Set<string>();
 
 	test("is waited for: the layer is asked for again with the same run", async () => {
 		s = await streamRig(patient);
 		let refused = 0;
 		const view = await atStart(() => refused++ < 3);
 		expect(view.state, view.message).toBe("succeeded");
+		// the box's own reason, not one cause for every refusal that passes
+		expect(said).toContain(
+			"Waiting for box 2: The machine storage of this computer could not be refreshed (is another copy running?), so no layer was made. Try again when it is done",
+		);
 		expect(s.layers.started.length).toBeGreaterThan(1);
 		expect(new Set(s.layers.started.map((u) => u.id)).size).toBe(1);
 		expect(await s.left()).toBe(0);
@@ -330,6 +337,53 @@ describe("a layer that was left behind on box 2", () => {
 		(await s.rig.machines.hold(NAME, "export"))();
 	});
 
+	test("the machine of the same name on this server is not held back by it", async () => {
+		s = await streamRig();
+		await addMachine(s.th.local as never, NAME);
+		await s.rig.machines.refresh();
+		await leftOver();
+		for (const op of ["export", "move", "restore"] as const) {
+			(await s.rig.machines.hold(NAME, op, "local"))();
+			await expect(s.rig.machines.hold(NAME, op, s.th.box.id)).rejects.toThrow(
+				`${NAME} on box-2 still runs`,
+			);
+			// no computer named: every one that has such a machine is asked
+			await expect(s.rig.machines.hold(NAME, op)).rejects.toThrow(
+				`${NAME} on box-2 still runs`,
+			);
+		}
+	});
+
+	// a box that is connected and whose libvirt does not answer is not a box that is away
+	test("a look that fails on a box that is there is said on Home, and an older merge is not said to wait for the box", async () => {
+		s = await streamRig();
+		await leftOver();
+		vi.spyOn(s.th.box.vm, "endBackupSnapshot").mockRejectedValue(
+			new NeoError("INVALID", "the disk is in use"),
+		);
+		await s.rig.backups.recoverOverlays();
+		vi.spyOn(s.th.box.vm, "backupLayers").mockRejectedValue(
+			new NeoError("UNAVAILABLE", "libvirt does not answer"),
+		);
+		await s.rig.backups.recoverOverlays();
+		const found = (id: string) => items().find((i) => i.id === id);
+		expect(found(`vm-backup-layers-unknown:${s.th.box.id}`)?.title).toBe(
+			"neod cannot look for backup layers that were left behind on box 2",
+		);
+		expect(
+			found(`vm-backup-merge-pending:${s.th.box.id}/${NAME}`)?.detail,
+		).toContain("neod tries again every hour");
+		// now the box goes: the merge waits for it, and the look is not blamed on libvirt any more
+		s.th.box.setAway(true);
+		await vi.waitFor(async () => {
+			await s.rig.backups.recoverOverlays();
+			expect(found(`vm-backup-layers-unknown:${s.th.box.id}`)).toBeUndefined();
+			expect(
+				found(`vm-backup-merge-pending:${s.th.box.id}/${NAME}`)?.detail,
+			).toContain("when box 2 is connected again");
+		});
+	});
+
 	test("a unit that still works on its layer is left alone", async () => {
 		s = await streamRig();
 		await s.th.box.driver.beginBackupSnapshot(NAME, "deadbeef0000", ["vda"]);
@@ -361,6 +415,10 @@ describe("a layer that was left behind on box 2", () => {
 		);
 		expect(item()?.detail).toMatch(/neod tries again every hour/);
 		s.th.box.setAway(true);
+		// the connection says it a moment after the box is gone
+		await vi.waitFor(() =>
+			expect(s?.th.box.connection.state.link).not.toBe("online"),
+		);
 		await s.rig.backups.recoverOverlays();
 		expect(item()?.detail).toContain(
 			"neod puts it back together when box 2 is connected again",

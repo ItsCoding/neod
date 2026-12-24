@@ -233,7 +233,7 @@ export function boxLayer(
 				asked = false;
 				if (!made.busy || Date.now() >= until)
 					throw new NeoError("CONFLICT", `On ${box}: ${plain(made.reason)}`);
-				ctx.progress(0, `Waiting for another copy on ${box} to finish`);
+				ctx.progress(0, `Waiting for ${box}: ${plain(made.reason)}`);
 				ctx.log(`the layer is asked for again: ${plain(made.reason)}`);
 				await sleep(busy.pollMs);
 			}
@@ -293,7 +293,7 @@ export function boxLayer(
 			if (unreached || !end)
 				throw new NeoError(
 					"UNAVAILABLE",
-					`neod could not reach ${box} to merge the machine's disks; ${box} puts them back together by itself after 5 minutes without word from neod. ${NOT_KEPT}`,
+					`neod could not reach ${box} to merge the machine's disks; ${box} puts them back together by itself after 5 minutes without word from neod. If ${box} was restarted or lost power, neod does it when ${box} is connected again. ${NOT_KEPT}`,
 				);
 			const refused = refusalOf(end, p.machine, box);
 			if (refused) throw refused;

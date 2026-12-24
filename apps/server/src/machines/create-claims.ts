@@ -118,7 +118,8 @@ export async function restoreCreateClaims(
 		let unhold: (() => void) | null = null;
 		if (source.kind === "clone") {
 			try {
-				unhold = await machines.hold(source.from, "export");
+				// a clone is made on the computer of its source
+				unhold = await machines.hold(source.from, "export", box ?? "local");
 			} catch {
 				// busy for another reason: the job's own check of the source state covers it
 			}
@@ -143,13 +144,17 @@ export async function restoreCreateClaims(
 	for (const { id, params } of jobs.activeParams("disk.export")) {
 		const name = (params as { name?: unknown } | null)?.name;
 		if (typeof name !== "string") continue;
+		const parsed = DiskExportParams.safeParse(params);
 		let unhold: (() => void) | null = null;
 		try {
-			unhold = await machines.hold(name, "export");
+			unhold = await machines.hold(
+				name,
+				"export",
+				parsed.success ? (parsed.data.box ?? "local") : undefined,
+			);
 		} catch {
 			continue;
 		}
-		const parsed = DiskExportParams.safeParse(params);
 		let room: Release | undefined;
 		if (parsed.success) {
 			const p = parsed.data;
