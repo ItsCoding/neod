@@ -238,13 +238,14 @@ the other fails.
 | Temperature | the last reading | **Not reported**; **Unknown** while the box does not answer (the banner says from when), and, with when it was last read, while the drive sleeps, could not be read or was not asked since neod started |
 
 Where the wear figure says too little and the drive has a total, the card offers **Type in the maker's rating** (the TBW figure of
-the data sheet). neod keeps it with the drive. While a typed rating is what "Time left" is worked out from, the sheet has a
-**Change** next to it: the same dialog, filled with the value; saved empty, the rating is gone. A day that was not counted is a
-dash in the chart, not a zero. A reading of the counters that says more than 20 GB a second were moved cannot be true: it is not
+the data sheet). neod keeps it with the drive. While a typed rating counts (it is what "Time left" is worked out from, the drive
+is past it, or there is not yet enough to work out a time) the sheet has a **Change** next to it: the same dialog, filled with the
+value; saved empty, the rating is gone. Another figure starts over: a warning the old one raised does not stay. A day that was not
+counted is a dash in the chart, not a zero. A reading of the counters that says more than 20 GB a second were moved cannot be true: it is not
 counted, and neod's log says so once a day.
 
-**See which apps write** in the sheet opens Activity › Disk use for that computer over 30 days ([processes.md](processes.md#disk-use)).
-It is there while the Activity app is on.
+**See which apps write** in the sheet opens Activity › Disk use for that computer over 30 days ([processes.md](processes.md#disk-use)),
+all its drives together. It is there while the Activity app is on.
 
 Home also has a **Drives** row: how many there are, or how many are failing or warned about. It is left out on a network that may
 not open the Disk app.
