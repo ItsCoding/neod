@@ -916,6 +916,31 @@ describe("a drive's sheet, to the rating and to who writes", () => {
 		expect(within(sheet).queryByRole("button", { name: /rating/ })).toBeNull();
 	});
 
+	// a passed rating warns: a typo in it must be correctable, in every state in which neod holds on to it
+	it.each([
+		["passed", "past", { total: 70_000 * GB }],
+		["typed, with too few days counted", "not-yet", { counted: 3 }],
+		["typed for a drive that is hardly written", "idle", { perDay: 1000 }],
+	] as const)("has a Change for a rating that is %s", async (_is, kind, of) => {
+		const user = userEvent.setup();
+		const typed = view({
+			wear: null,
+			total: 6200 * GB,
+			...of,
+			over: { ratingTb: 60 },
+		});
+		expect(typed.estimate.kind).toBe(kind);
+		answer([typed], boxes(false));
+		const sheet = await openSheet(typed);
+		await user.click(
+			within(sheet).getByRole("button", { name: "Change the maker's rating" }),
+		);
+		const dialog = await screen.findByRole("dialog", {
+			name: "Maker's rating",
+		});
+		expect(within(dialog).getByRole("textbox")).toHaveProperty("value", "60");
+	});
+
 	it("leads to who writes on that box over 30 days, where Activity is on", async () => {
 		const there = view({ box: BOX });
 		answer([there]);

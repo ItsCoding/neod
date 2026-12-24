@@ -5,6 +5,7 @@ import {
 	type DriveHealthView,
 	formatWritten,
 	LIFE_SHORT_DAYS,
+	type LifeEstimateKind,
 	lifeValue,
 } from "@neo/shared";
 import clsx from "clsx";
@@ -280,6 +281,17 @@ export function DriveTiles({
 	);
 }
 
+/**
+ * The estimates in which a typed rating counts: it gives the time, it is passed (which warns), or it will count once there is
+ * enough to work from. In all of them a typo must be correctable.
+ */
+const RATING_HELD: readonly LifeEstimateKind[] = [
+	"rating",
+	"past",
+	"not-yet",
+	"idle",
+];
+
 /** The sentence under the tiles: what "Time left" is based on, or why there is none, with the way to type in a rating. */
 export function WhyLine({
 	view,
@@ -290,7 +302,7 @@ export function WhyLine({
 	view: DriveHealthView;
 	box: HealthBox;
 	onRating: () => void;
-	/** A rating that is in use gets a "Change" (the sheet). */
+	/** A rating that neod holds on to gets a "Change" (the sheet). */
 	change?: boolean;
 }) {
 	return (
@@ -304,7 +316,10 @@ export function WhyLine({
 					</button>
 				</>
 			) : null}
-			{change && view.estimate.kind === "rating" && box.away === null ? (
+			{change &&
+			view.ratingTb !== null &&
+			RATING_HELD.includes(view.estimate.kind) &&
+			box.away === null ? (
 				<>
 					{" "}
 					<button

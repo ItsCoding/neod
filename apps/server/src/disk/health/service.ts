@@ -894,9 +894,14 @@ export class DriveHealthService {
 					`The rating must be more than what was already written (${formatWritten(written)})`,
 				);
 		}
+		// another figure starts over: a warning the old one raised must not stay while there is no time to give
 		this.d.db
 			.update(diskDrive)
-			.set({ ratingTb })
+			.set(
+				ratingTb === before.ratingTb
+					? { ratingTb }
+					: { ratingTb, shortLife: false },
+			)
 			.where(this.where(box, key))
 			.run();
 		return this.viewOf(box, key);

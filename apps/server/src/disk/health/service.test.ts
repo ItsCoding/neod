@@ -627,6 +627,32 @@ describe("warnings", () => {
 });
 
 describe("the rating", () => {
+	test("a corrected rating takes its warning away, also before a time can be given", async () => {
+		const t = make();
+		t.local.answers.set(
+			"sda",
+			good({ wearPercent: null, written: { bytes: 10e12, raw: null } }),
+		);
+		t.counts.rate = { fullDays: 30, bytesPerDay: 1e9 };
+		await t.refresh();
+		const key = t.key("sda");
+		t.service.setRating("local", key, 11);
+		t.local.answers.set(
+			"sda",
+			good({ wearPercent: null, written: { bytes: 12e12, raw: null } }),
+		);
+		await t.refresh();
+		expect(t.view()).toMatchObject({ shortLife: true, health: "warning" });
+		// too few days for a number: nothing but the typed rating had raised the warning
+		t.counts.rate = { fullDays: 3, bytesPerDay: 1e9 };
+		expect(t.service.setRating("local", key, 600)).toMatchObject({
+			shortLife: false,
+			health: "healthy",
+			estimate: { kind: "not-yet" },
+		});
+		expect(t.service.attention()).toEqual([]);
+	});
+
 	test("has to be above what is written; empty removes it", async () => {
 		const t = make();
 		t.local.answers.set("sda", good({ wearPercent: null }));
