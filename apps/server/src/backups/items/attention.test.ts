@@ -156,3 +156,36 @@ describe("an incomplete backup (RB3 I3)", () => {
 		expect(JSON.stringify(out)).not.toMatch(/overdue|due more than/);
 	});
 });
+
+describe("an incomplete item of another server", () => {
+	test("what did not fit into it is not said to have a switch", () => {
+		const over = "3 more volumes or folders than the 100 of each an item holds";
+		const [said] = run([
+			{
+				...item("srv-1-p1", "server-project", "box › notes", "incomplete"),
+				missing: ["volume old_db", over],
+				missingGone: ["volume old_db", over],
+			},
+		]);
+		expect(said?.detail).toBe(
+			`Cannot be copied: volume old_db. Switch it off under What is included if it is meant to be gone. Not included: ${over}.`,
+		);
+	});
+
+	test("a Folders item names what waits for its next backup", () => {
+		const [said] = run([
+			{
+				...item(
+					"srv-1-folders",
+					"server-folders",
+					"box › Folders",
+					"incomplete",
+				),
+				missing: ["folder /srv/new"],
+			},
+		]);
+		expect(said?.title).toBe(
+			"Part of box › Folders is waiting for its next backup",
+		);
+	});
+});

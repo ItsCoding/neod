@@ -54,7 +54,11 @@ export type ItemTabId = "backups" | "browse" | "included" | "schedule";
  */
 function incompleteWords(item: BackupItemView): string {
 	const parts = item.missing?.join(", ") || "a part you switched on";
-	if (item.kind !== "server-project" && item.kind !== "server-container")
+	if (
+		item.kind !== "server-project" &&
+		item.kind !== "server-container" &&
+		item.kind !== "server-folders"
+	)
 		return `Some parts are missing from the last backup: ${parts}`;
 	const gone = item.missingGone ?? [];
 	const waiting = (item.missing ?? []).filter((p) => !gone.includes(p));

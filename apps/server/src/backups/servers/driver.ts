@@ -156,7 +156,7 @@ export function createServerItemDriver(
 	 */
 	const seen = (
 		id: string,
-		before: ServerProjectConfig | ServerContainerConfig,
+		before: ServerFoldersConfig | ServerProjectConfig | ServerContainerConfig,
 	) => {
 		const memory = seedCopied(readMemory(d.db, id), before);
 		writeMemory(d.db, id, { ...memory, new: [], changes: null }, d.clock());
@@ -200,13 +200,17 @@ export function createServerItemDriver(
 				.byKind(kind)
 				.filter((row) => row.ref)
 				.map((row): DriverItem => {
-					const missing =
-						row.kind === "server-folders"
-							? null
-							: missingUnit(
-									row.config as Record<string, unknown>,
-									readMemory(d.db, row.id),
-								);
+					const newest = d.ledger.list({
+						itemId: row.id,
+						kinds: ["backup"],
+						results: ["succeeded"],
+						limit: 1,
+					})[0];
+					const missing = missingUnit(
+						row.config as Record<string, unknown>,
+						readMemory(d.db, row.id),
+						newest?.startedAt,
+					);
 					return {
 						id: row.id,
 						name: row.name,
@@ -215,12 +219,8 @@ export function createServerItemDriver(
 						own: ownScheduleOf(row),
 						savedAt: row.updatedAt,
 						links: {},
-						...(missing && missing.all.length > 0
-							? { missing: missing.all }
-							: {}),
-						...(missing && missing.gone.length > 0
-							? { missingGone: missing.gone }
-							: {}),
+						...(missing.all.length > 0 ? { missing: missing.all } : {}),
+						...(missing.gone.length > 0 ? { missingGone: missing.gone } : {}),
 					};
 				});
 		},
@@ -554,6 +554,8 @@ export function createServerItemDriver(
 			const { kind: _kind, ...rest } = config;
 			if (kind === "server-folders") {
 				const parsed = ServerFoldersConfig.parse(rest);
+				// what was picked until now is what an item of the release before is taken to hold
+				seen(id, configOf(id));
 				d.store.update(
 					id,
 					{
