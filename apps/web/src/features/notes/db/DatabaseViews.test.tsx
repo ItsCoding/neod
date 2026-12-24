@@ -287,6 +287,9 @@ describe("sorting and searching", () => {
 		expect(asked()?.search).toBe("boil");
 		expect(api.commands()).toEqual([]);
 		await press("Close the search");
+		await waitFor(() =>
+			expect(document.activeElement).toBe(button("Search in this database")),
+		);
 		await shows("Tiles", "Apple tree", "Boiler");
 	});
 
@@ -401,6 +404,13 @@ describe("saved views", () => {
 });
 
 describe("the own order", () => {
+	it("keeps Alt and the arrows from the desktop, which would open its overview", async () => {
+		await mount();
+		expect(screen.getByRole("grid").hasAttribute("data-wm-alt-keys")).toBe(
+			true,
+		);
+	});
+
 	it("is changed with Alt and the arrows", async () => {
 		await mount();
 		cell("Tiles", 1).focus();

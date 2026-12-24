@@ -231,6 +231,22 @@ describe("a change from elsewhere under one's hands", () => {
 	});
 });
 
+describe("a database with no column but the name", () => {
+	it("is a table of names that takes new entries and opens them", async () => {
+		api = new FakeNotesDbApi({ ...schema, columns: [] }, [
+			fakeEntry("Order tiles", {}, "1"),
+		]);
+		entries = api.entryList();
+		await show();
+		expect(
+			screen.getAllByRole("columnheader").map((h) => h.textContent),
+		).toContain("Name");
+		expect(screen.getByRole("button", { name: "New entry" })).toBeTruthy();
+		await openFirst();
+		expect(panel().textContent).toContain("Order tiles");
+	});
+});
+
 describe("view only", () => {
 	it("offers no change anywhere, and filter and sort stay one's own", async () => {
 		await mount({ readOnly: true, page: "pageaaaaaaa1" });

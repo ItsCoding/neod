@@ -17,11 +17,19 @@ const hanging = (): SocketLike => ({
 	close: () => {},
 });
 
-beforeEach(() => vi.useFakeTimers());
+beforeEach(() => {
+	vi.useFakeTimers();
+	localStorage.clear();
+});
 afterEach(() => vi.useRealTimers());
 
 describe("useNoteDoc", () => {
-	it("keeps its phone app mounted while something typed has not synced", () => {
+	it("keeps its phone app mounted while something typed is only in this tab", () => {
+		const refused = vi
+			.spyOn(Storage.prototype, "setItem")
+			.mockImplementation(() => {
+				throw new DOMException("full", "QuotaExceededError");
+			});
 		const createSocket = vi.fn(hanging);
 		const { Kept, held } = keptApp();
 		const { result } = renderHook(
@@ -42,6 +50,7 @@ describe("useNoteDoc", () => {
 		act(() => report("synced"));
 		act(() => report("offline"));
 		expect(held()).toBe(false);
+		refused.mockRestore();
 	});
 
 	it("holds nothing for a note that is not synced and was not typed into", () => {

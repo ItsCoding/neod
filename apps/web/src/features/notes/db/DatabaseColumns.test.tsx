@@ -173,6 +173,7 @@ describe("the menu of a column", () => {
 			name: "Delete the column “Cost”?",
 		});
 		expect(dialog.textContent).toContain("Undo brings");
+		expect(dialog.textContent).toContain("history");
 		expect(api.commands()).toEqual([]);
 		await press("Delete column");
 		await waitFor(() => expect(headers()).not.toContain("Cost"));
@@ -180,6 +181,17 @@ describe("the menu of a column", () => {
 		await undo();
 		await waitFor(() => expect(headers()).toContain("Cost"));
 		expect(screen.getByText("420")).toBeTruthy();
+	});
+
+	it("leaves the keyboard on the header beside a deleted column", async () => {
+		await mount();
+		const before = headers()[headers().indexOf("Cost") - 1] as string;
+		await open("Cost");
+		await press("Delete column");
+		await press("Delete column");
+		await waitFor(() =>
+			expect(document.activeElement?.textContent).toBe(before),
+		);
 	});
 
 	it("renames, moves and deletes a column of a later neod, but does not change it", async () => {
@@ -243,6 +255,7 @@ describe("a change of type", () => {
 			expect(dialog.textContent).toContain("example.com/tiles → empty"),
 		);
 		expect(dialog.textContent).toContain("Order tiles");
+		expect(dialog.textContent).toContain("stays in the database’s history");
 		expect(api.commands()).toEqual([]);
 		await press("Cancel");
 		expect(api.commands()).toEqual([]);

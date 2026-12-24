@@ -18,7 +18,9 @@ import {
 	type NotesDbInfo,
 	type NotesDbPage,
 	type NotesDbPlanTypeInput,
+	type NotesDbRestored,
 	queryEntries,
+	sumColumn,
 	TITLE_COLUMN,
 } from "@neo/shared";
 import { TRPCClientError } from "@trpc/client";
@@ -99,6 +101,8 @@ export type DbStoreOptions = {
 	onReset?: () => void;
 	/** The server took a change of this device (not an undo). */
 	onSaved?: (commands: readonly DbCommand[]) => void;
+	/** An undo put away values that were typed since; the database's history keeps them. */
+	onHidden?: (count: number) => void;
 	timeZone?: string;
 	newCommandId?: () => string;
 	now?: () => number;
@@ -141,6 +145,8 @@ export class DbStore {
 	/** What the sums at hand were worked out as, by column. */
 	private sumsFor: Record<string, string> = {};
 	private settled = false;
+	/** Every matching entry has been read: count and sums can be worked out here. */
+	private complete = false;
 	private readOnly = false;
 	/** The live connection, the browser's own word, and a change that could not be sent. */
 	private link = true;
@@ -246,7 +252,10 @@ export class DbStore {
 	};
 
 	setHandlers(
-		handlers: Pick<DbStoreOptions, "onMessage" | "onSaved" | "onReset">,
+		handlers: Pick<
+			DbStoreOptions,
+			"onMessage" | "onSaved" | "onReset" | "onHidden"
+		>,
 	): void {
 		Object.assign(this.options, handlers);
 	}
@@ -303,7 +312,8 @@ export class DbStore {
 				!full &&
 				this.status === "ready" &&
 				want > (this.options.lightFrom ?? LIGHT_FROM) &&
-				this.sameQuestion(info.schema, viewId);
+				this.sameQuestion(info.schema, viewId) &&
+				!this.needsPageTitles(info.schema, viewId);
 			let part = await this.api.entries(this.entriesInput(viewId));
 			let entries = [...part.entries];
 			while (!light && entries.length < want && part.next) {
@@ -344,6 +354,7 @@ export class DbStore {
 				sums: part.sums,
 				groups: part.groups,
 			};
+			this.complete = part.next === null;
 			this.status = "ready";
 			this.settled = true;
 			this.error = null;
@@ -370,6 +381,22 @@ export class DbStore {
 			if (!lost(error)) this.purged.add(id);
 			return undefined;
 		}
+	}
+
+	/**
+	 * Whether what is shown depends on the titles of referenced pages (their order, or a search that looks in them): only
+	 * neod has all of those, so nothing of it is worked out here.
+	 */
+	private needsPageTitles(schema: DbSchema, viewId: string | null): boolean {
+		const pages = new Set(
+			schema.columns.filter((c) => c.type === "page").map((c) => c.id),
+		);
+		if (pages.size === 0) return false;
+		if (this.query.search.trim()) return true;
+		const view = schema.views.find((v) => v.id === viewId);
+		return (this.query.sorts ?? view?.sorts ?? []).some((s) =>
+			pages.has(s.column),
+		);
 	}
 
 	/** Whether the entries read so far were read for the same columns, filter and order. */
@@ -484,6 +511,7 @@ export class DbStore {
 					...part.entries.filter((e) => !have.has(e.id)),
 				];
 				this.page = { ...this.page, next: part.next, total: part.total };
+				this.complete = part.next === null;
 			}
 		} catch (error) {
 			this.say(errorMessage(error));
@@ -529,6 +557,7 @@ export class DbStore {
 	private newQuery() {
 		this.held.clear();
 		this.full = true;
+		this.complete = false;
 		this.reads++;
 		this.page = { ...this.page, next: null };
 	}
@@ -590,6 +619,29 @@ export class DbStore {
 			// A status starts out following by itself.
 			to: { type, ...(type === "status" ? { from: [] } : {}) },
 		});
+	}
+
+	/**
+	 * Takes the columns and views of a kept state. With `expect` (to undo a restore) only while they are as that restore
+	 * left them. Not part of the own undo: a restore is undone by restoring what it kept.
+	 */
+	async restoreVersion(
+		versionId: string,
+		commandId: string,
+		expect?: string,
+	): Promise<NotesDbRestored> {
+		await this.idle();
+		this.mine.add(commandId);
+		const answer = await this.api.history.restoreVersion({
+			id: this.id,
+			versionId,
+			commandId,
+			expect,
+		});
+		this.take(answer);
+		this.changed();
+		this.refreshSoon(true);
+		return answer;
 	}
 
 	upload(file: File) {
@@ -863,10 +915,17 @@ export class DbStore {
 			this.queue.shift();
 			this.take(applied);
 			const stack = job.kind === "undo" ? this.redoStack : this.undoStack;
-			if (applied.inverses.length) stack.push(applied.inverses);
+			// Nothing brings back what was deleted for good.
+			const final = job.commands.some(
+				(c) => c.op === "entry.purge" && c.expect === undefined,
+			);
+			if (applied.inverses.length && !final) stack.push(applied.inverses);
 			if (stack.length > UNDO_STEPS) stack.shift();
 			const skipped = applied.skipped[0];
 			if (skipped) this.say(skipped.message);
+			// Optional: an older server does not send it.
+			const hidden = (applied as { hidden?: number }).hidden ?? 0;
+			if (job.kind !== "change" && hidden > 0) this.options.onHidden?.(hidden);
 			if (job.kind === "change") this.options.onSaved?.(job.commands);
 			job.done?.({ ok: true });
 			this.changed();
@@ -898,6 +957,32 @@ export class DbStore {
 		);
 	}
 
+	/**
+	 * Count and sums of what is here, by the server's own functions: they follow a change at once, also one from another
+	 * device after which there is no connection to read them again.
+	 */
+	private counted(schema: DbSchema, rows: readonly DbEntry[]) {
+		const view = schema.views.find((v) => v.id === this.viewId(schema));
+		const matching = queryEntries(
+			schema,
+			rows.filter((e) => e.deletedAt === null),
+			{
+				filter: this.query.filter ?? view?.filter,
+				search: this.query.search.trim() || undefined,
+			},
+			{
+				timeZone: this.options.timeZone ?? deviceTimeZone(),
+				now: this.now(),
+			},
+		);
+		const sums: Record<string, number> = {};
+		for (const [column, fn] of Object.entries(view?.sums ?? {})) {
+			const value = sumColumn(schema, matching, column, fn);
+			if (value !== null) sums[column] = value;
+		}
+		return { total: matching.length, sums };
+	}
+
 	private build(): DbSnapshot {
 		const now = this.overlay();
 		const schema = now?.state.schema ?? null;
@@ -907,6 +992,12 @@ export class DbStore {
 			if (entry) extras.set(id, entry);
 		}
 		const rows = now?.list ?? [];
+		const here =
+			this.complete &&
+			schema &&
+			!this.needsPageTitles(schema, this.viewId(schema))
+				? this.counted(schema, rows)
+				: null;
 		return {
 			status: this.status,
 			error: this.error,
@@ -919,10 +1010,10 @@ export class DbStore {
 			viewId: schema ? this.viewId(schema) : null,
 			query: this.query,
 			rows,
-			total: this.page.total,
+			total: here?.total ?? this.page.total,
 			hasMore: this.page.next !== null,
 			loadingMore: this.loadingMore,
-			sums: this.sums(schema),
+			sums: here?.sums ?? this.sums(schema),
 			groups: this.page.groups,
 			entry: (id) => rows.find((e) => e.id === id) ?? extras.get(id),
 			online: this.online,

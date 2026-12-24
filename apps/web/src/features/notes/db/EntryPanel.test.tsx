@@ -257,7 +257,10 @@ describe("the page of an entry", () => {
 		expect(stored().pageId).not.toBeNull();
 		expect(server.sockets[0]?.url).toContain(stored().pageId as string);
 		expect(treeReads).toBeGreaterThan(0);
-		expect(localStorage.length).toBe(0);
+		// once the server has said it holds the text
+		await waitFor(() => expect(localStorage.length).toBe(0), {
+			timeout: 4_000,
+		});
 	});
 
 	it("keeps the text while the page is being made, also when the panel closes", async () => {

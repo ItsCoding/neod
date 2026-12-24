@@ -12,14 +12,23 @@ import {
 	type NotesDbApplyInput,
 	type NotesDbByPageInput,
 	type NotesDbCreateInput,
+	type NotesDbDeletedInput,
+	type NotesDbDeletedPage,
 	type NotesDbEntriesInput,
+	type NotesDbEntryChange,
 	type NotesDbEntryInput,
 	type NotesDbEvent,
 	type NotesDbIdInput,
 	type NotesDbInfo,
+	type NotesDbKeepVersionInput,
 	type NotesDbPage,
 	type NotesDbPlanTypeInput,
+	type NotesDbRestored,
+	type NotesDbRestoreVersionInput,
 	type NotesDbTypePlan,
+	type NotesDbVersionContent,
+	type NotesDbVersionInput,
+	type NotesDbVersionReason,
 	type NotesDbWatchInput,
 	notesDbTemplate,
 	orderBetween,
@@ -51,6 +60,9 @@ export function fakeEntry(
 	};
 }
 
+/** Stands in for the server's hash of the columns and views. */
+const hashOf = (schema: DbSchema) => JSON.stringify(schema);
+
 export class FakeNotesDbApi implements NotesDbApi {
 	state: DbState;
 	rev = 1;
@@ -67,6 +79,116 @@ export class FakeNotesDbApi implements NotesDbApi {
 	/** Told of an entry's page, so that the fake tree can show it. */
 	onPage?: (pageId: string, entry: DbEntry) => void;
 	private seen = new Map<string, NotesDbApplied>();
+	/** Kept columns and views, newest first. */
+	versions: NotesDbVersionContent[] = [];
+	/** The lines of each entry's history, newest first. */
+	changes = new Map<string, NotesDbEntryChange[]>();
+	deletedPageSize = 100;
+
+	/** Keeps the columns and views as they are now. */
+	keep(
+		reason: NotesDbVersionReason = "edit",
+		name: string | null = null,
+		at = Date.now(),
+	): NotesDbVersionContent {
+		const version: NotesDbVersionContent = {
+			id: fakeId(),
+			at,
+			device: "Laptop",
+			reason,
+			name,
+			size: hashOf(this.schema).length,
+			schema: this.schema,
+		};
+		this.versions.unshift(version);
+		return version;
+	}
+
+	private note(
+		touched: {
+			entry: string;
+			field: string;
+			before: NotesDbEntryChange["before"];
+			after: NotesDbEntryChange["after"];
+		}[],
+		device: string,
+	) {
+		for (const { entry, field, before, after } of touched) {
+			if (field === "sort") continue;
+			const lines = this.changes.get(entry) ?? [];
+			const line = { at: Date.now(), device, field, before, after };
+			this.changes.set(entry, [{ seq: ++seq, ...line }, ...lines]);
+		}
+	}
+
+	history: NotesDbApi["history"] = {
+		entry: async (input: NotesDbEntryInput) => {
+			this.record("history.entry", input);
+			return this.changes.get(input.entryId) ?? [];
+		},
+		deleted: async (
+			input: NotesDbDeletedInput,
+		): Promise<NotesDbDeletedPage> => {
+			this.record("history.deleted", input);
+			const all = this.entryList()
+				.filter((e) => e.deletedAt !== null)
+				.sort((a, b) => (b.deletedAt as number) - (a.deletedAt as number));
+			const from = Number(input.cursor ?? 0);
+			const to = from + this.deletedPageSize;
+			return {
+				entries: all.slice(from, to),
+				next: to < all.length ? String(to) : null,
+			};
+		},
+		versions: async (input: NotesDbIdInput) => {
+			this.record("history.versions", input);
+			return this.versions.map(({ schema: _, ...info }) => info);
+		},
+		versionContent: async (input: NotesDbVersionInput) => {
+			this.record("history.versionContent", input);
+			const found = this.versions.find((v) => v.id === input.versionId);
+			if (!found) throw new Error("No such version");
+			return found;
+		},
+		keepVersion: async (input: NotesDbKeepVersionInput) => {
+			this.record("history.keepVersion", input);
+			const found = input.versionId
+				? this.versions.find((v) => v.id === input.versionId)
+				: this.keep("edit", input.name);
+			if (!found) throw new Error("No such version");
+			found.name = input.name;
+			const { schema: _, ...info } = found;
+			return info;
+		},
+		restoreVersion: async (
+			input: NotesDbRestoreVersionInput,
+		): Promise<NotesDbRestored> => {
+			this.record("history.restoreVersion", input);
+			const found = this.versions.find((v) => v.id === input.versionId);
+			if (!found) throw new Error("No such version");
+			if (input.expect && input.expect !== hashOf(this.schema))
+				throw new Error(
+					"The columns or views were changed meanwhile, so they were left as they are.",
+				);
+			const kept = this.keep("restore");
+			const result = applyAll(this.state, [
+				{ op: "schema.restore", schema: found.schema },
+			]);
+			if (!result.ok) throw new Error(result.message);
+			this.state = result.state;
+			this.rev += 1;
+			return {
+				rev: this.rev,
+				inverses: [],
+				skipped: [],
+				entries: [],
+				gone: [],
+				schema: this.schema,
+				keptId: kept.id,
+				schemaHash: hashOf(this.schema),
+			};
+		},
+	};
 
 	constructor(
 		schema: DbSchema,
@@ -214,8 +336,16 @@ export class FakeNotesDbApi implements NotesDbApi {
 			undo: input.undo,
 		});
 		if (!result.ok) throw new Error(result.message);
+		const commands = input.commands as DbCommand[];
+		if (
+			commands.some(
+				(c) => c.op === "column.delete" || c.op === "column.changeType",
+			)
+		)
+			this.keep("deletion");
 		this.state = result.state;
 		this.rev += 1;
+		this.note(result.touched.changes, "This device");
 		const entries: DbEntry[] = [];
 		const gone: string[] = [];
 		for (const id of result.touched.entries) {
@@ -249,6 +379,7 @@ export class FakeNotesDbApi implements NotesDbApi {
 		if (!result.ok) throw new Error(result.message);
 		this.state = result.state;
 		this.rev += 1;
+		this.note(result.touched.changes, "Other device");
 		this.emit({
 			rev: this.rev,
 			commandId: "remote-change",

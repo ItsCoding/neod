@@ -12,6 +12,7 @@ import {
 } from "@neo/shared";
 import {
 	type KeyboardEvent,
+	type ReactNode,
 	useCallback,
 	useEffect,
 	useLayoutEffect,
@@ -36,6 +37,7 @@ import { BlockBar, type DbPlace } from "./BlockBar";
 import { CellEditor } from "./CellEditor";
 import { CellPopup } from "./CellPopup";
 import { rawCell } from "./CellValue";
+import { ChangesList } from "./ChangesList";
 import { type ColumnMode, ColumnPanel } from "./ColumnPanel";
 import {
 	addColumn,
@@ -49,6 +51,8 @@ import { type CellRef, cellKey, DbTable, type Foot } from "./DbTable";
 import { waitingEntries } from "./drafts";
 import { EntryPage } from "./EntryPage";
 import { EntryPanel } from "./EntryPanel";
+import { focusSoon } from "./focus-soon";
+import { HistoryDialog, type HistoryView } from "./HistoryDialog";
 import { newDbId } from "./ids";
 import {
 	dayOfInstant,
@@ -138,6 +142,9 @@ export function DatabasePage({
 	trashedPages = NO_PAGES,
 	createSocket,
 	place,
+	history = null,
+	onHistory,
+	pageTags,
 }: {
 	/** The block of a note that shows it; without it, this is the database's own page. */
 	place?: DbPlace;
@@ -162,6 +169,11 @@ export function DatabasePage({
 	trashedPages?: ReadonlySet<string>;
 	/** Replaces the browser WebSocket of an entry's page (tests). */
 	createSocket?: (url: string) => SocketLike;
+	/** The history that is asked for (the page's menu). */
+	history?: HistoryView | null;
+	onHistory?: (view: HistoryView | null) => void;
+	/** The tags of an entry's page, to show and change. */
+	pageTags?: (pageId: string, disabled: boolean) => ReactNode;
 }) {
 	const [store, db] = useDbStore(
 		id,
@@ -176,6 +188,11 @@ export function DatabasePage({
 	const [editing, setEditing] = useState<Editing | null>(null);
 	const [panel, setPanel] = useState<Panel | null>(null);
 	const [wide, setWide] = useState(false);
+	/** The entry whose page's version history is open. */
+	const [pastOf, setPastOf] = useState<string | null>(null);
+	// Another entry, or none, closes it.
+	if (pastOf !== null && pastOf !== panel?.entry) setPastOf(null);
+	const past = pastOf !== null && pastOf === panel?.entry;
 	/** Entries whose typed text is not in their page yet. */
 	// Also from before, so that it is sent now.
 	const [pending, setPending] = useState<readonly string[]>(() =>
@@ -210,11 +227,24 @@ export function DatabasePage({
 	const locked = readOnly || !db.online;
 	store.setReadOnly(readOnly);
 
+	const toHistory = useRef(onHistory);
+	toHistory.current = onHistory;
 	useEffect(() => {
 		store.setHandlers({
 			// Into the trash or back: the list of notes knows which.
 			onReset: () => treeChanged.current?.(),
 			onMessage: (message) => toast(message, { kind: "error" }),
+			onHidden: (count) =>
+				toast(
+					`Undone. ${count.toLocaleString("en-GB")} ${count === 1 ? "value typed since is" : "values typed since are"} kept in the history.`,
+					{
+						kind: "info",
+						action: {
+							label: "Show history",
+							onClick: () => toHistory.current?.("versions"),
+						},
+					},
+				),
 			onSaved: (commands) => {
 				let message = words.current.get(commands);
 				const added = commands.find((c) => c.op === "entry.add");
@@ -230,13 +260,21 @@ export function DatabasePage({
 				)
 					treeChanged.current?.();
 				if (added) message = "Entry added";
-				else if (set)
-					message = `Saved: ${store.getSnapshot().entry(set.entry)?.title ?? "the entry"}`;
+				else if (set) {
+					const title =
+						store.getSnapshot().entry(set.entry)?.title ?? "the entry";
+					// A very long title would cover half a phone.
+					message = `Saved: ${title.length > 60 ? `${title.slice(0, 60)}…` : title}`;
+				}
 				if (!message) return;
 				saved.current?.dismiss();
+				// What is deleted for good does not come back.
+				const final = commands.some((c) => c.op === "entry.purge");
 				saved.current = toast(message, {
 					kind: "success",
-					action: { label: "Undo", onClick: () => store.undo() },
+					action: final
+						? undefined
+						: { label: "Undo", onClick: () => store.undo() },
 				});
 			},
 		});
@@ -305,7 +343,7 @@ export function DatabasePage({
 
 	/** A header's focus back, after the popup or dialog has gone; the database's, if the column has. */
 	const toHead = (column: string) =>
-		setTimeout(() => (headElement(column) ?? root.current)?.focus(), 0);
+		focusSoon(() => headElement(column) ?? root.current);
 	/** Set when a type was picked from the "+", whose menu then leaves the focus to the new column's name. */
 	const adding = useRef(false);
 
@@ -463,7 +501,7 @@ export function DatabasePage({
 		// The entry in the panel stays at hand.
 		store.pin(panel?.entry ?? null);
 		// After the popup has gone.
-		if (ref && refocus) setTimeout(() => editedElement(ref)?.focus(), 0);
+		if (ref && refocus) focusSoon(() => editedElement(ref));
 	};
 
 	/** Saves what is typed in an editor that is open, and closes it. */
@@ -484,14 +522,14 @@ export function DatabasePage({
 
 	/** The title cell of a row, or else the database. */
 	const toRow = (opener: CellRef | null, row: number) =>
-		setTimeout(() => {
+		focusSoon(() => {
 			const rows = store.getSnapshot().rows;
 			const at = rows[Math.min(row, rows.length - 1)];
 			const cell =
 				(opener && cellElement(opener)) ??
 				(at && cellElement({ entry: at.id, column: TITLE_COLUMN }));
-			(cell ?? root.current)?.focus();
-		}, 0);
+			return cell ?? root.current;
+		});
 
 	const closePanel = () => {
 		const at = panel;
@@ -730,6 +768,11 @@ export function DatabasePage({
 	const closeSearch = () => {
 		setSearching(false);
 		store.setQuery({ search: "" });
+		focusSoon(() =>
+			root.current?.querySelector<HTMLElement>(
+				'[aria-label="Search in this database"]',
+			),
+		);
 	};
 	// The entry as it was last seen is good enough to keep typing into, should another device delete it now.
 	const none = db.rows.length === 0 && db.settled;
@@ -1287,6 +1330,20 @@ export function DatabasePage({
 							: undefined
 					}
 					onPrevious={rowOfPanel > 0 ? () => void step(-1) : undefined}
+					changes={(of) => (
+						<ChangesList
+							context={context}
+							databaseId={id}
+							entry={of}
+							locked={locked}
+							now={now()}
+							online={db.online}
+							onPutBack={(column, value) =>
+								set({ entry: of.id, column: column.id }, value)
+							}
+							rev={db.rev}
+						/>
+					)}
 					onRestore={() => {
 						if (panel?.entry)
 							change(
@@ -1300,6 +1357,7 @@ export function DatabasePage({
 						set({ entry: panel.entry, column }, at === true ? undefined : true);
 					}}
 					open={panel !== null}
+					past={past}
 					panelRef={panelRef}
 					state={
 						panel?.gone || (panel?.entry && db.gone(panel.entry))
@@ -1316,6 +1374,10 @@ export function DatabasePage({
 								<div hidden={of.id !== panel?.entry} key={of.id}>
 									<EntryPage
 										createSocket={createSocket}
+										history={past && of.id === panel?.entry}
+										now={now}
+										onHistory={(open) => setPastOf(open ? of.id : null)}
+										tags={pageTags}
 										databaseId={id}
 										online={db.online}
 										deleted={of.deletedAt !== null}
@@ -1429,6 +1491,40 @@ export function DatabasePage({
 					/>
 				</CellPopup>
 			) : null}
+			{history ? (
+				<HistoryDialog
+					name={name}
+					now={now()}
+					onBringBack={async (entryId) => {
+						// The change is made to an entry that is at hand.
+						if (await store.show(entryId))
+							change(
+								[{ op: "entry.restore", entry: entryId }],
+								"Entry restored",
+							);
+					}}
+					onClose={() => onHistory?.(null)}
+					onPurge={async (entryId) => {
+						if (await store.show(entryId))
+							change(
+								[{ op: "entry.purge", entry: entryId }],
+								"Entry deleted for good",
+							);
+					}}
+					online={db.online}
+					onView={(view) => onHistory?.(view)}
+					readOnly={readOnly}
+					restored={() => saved.current?.dismiss()}
+					rev={db.rev}
+					saving={db.saving}
+					schema={schema}
+					stillDeleted={(entryId) =>
+						!db.gone(entryId) && db.entry(entryId)?.deletedAt !== null
+					}
+					store={store}
+					view={history}
+				/>
+			) : null}
 			{popup ? (
 				<CellPopup
 					anchor={
@@ -1500,7 +1596,7 @@ export function DatabasePage({
 					message={
 						goneMessage(removing.before, schema, removing.column) ??
 						(db.online
-							? "The column and what is in it are not shown any more, in no view. The entries stay. Undo brings the column back with its values."
+							? "The column and what is in it are not shown any more, in no view. The entries stay. Undo brings the column back with its values, and the columns as they were stay in the database’s history."
 							: OFFLINE)
 					}
 					onConfirm={() => {
@@ -1512,7 +1608,15 @@ export function DatabasePage({
 					onOpenChange={(open) => {
 						if (!open) {
 							setRemoving(null);
-							toHead(removing.column);
+							// A column that is gone leaves the keyboard to the one before it.
+							const at = shownIds.indexOf(removing.column);
+							const next = shownIds[at - 1] ?? shownIds[at + 1];
+							focusSoon(
+								() =>
+									headElement(removing.column) ??
+									(next ? headElement(next) : null) ??
+									root.current,
+							);
 						}
 					}}
 					open

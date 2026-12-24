@@ -10,6 +10,7 @@ import {
 	TITLE_COLUMN,
 } from "@neo/shared";
 import clsx from "clsx";
+import { memo } from "react";
 import { Icon } from "@/components/icons";
 import { ThingStatusValue, ThingValue } from "../things/react";
 import { statusThing } from "../things/source";
@@ -43,7 +44,8 @@ const isDone = (schema: DbSchema, entry: DbEntry): boolean => {
 };
 
 /** What a cell of the table shows. A link and a file name are links of their own; the grid keeps them out of the tab order. */
-export function CellValue({
+/** Memoised: scrolling a long table draws the rows anew, not what stands in them. */
+export const CellValue = memo(function CellValue({
 	entry,
 	column,
 	context,
@@ -145,4 +147,4 @@ export function CellValue({
 		default:
 			return <span className="truncate">{String(value)}</span>;
 	}
-}
+});

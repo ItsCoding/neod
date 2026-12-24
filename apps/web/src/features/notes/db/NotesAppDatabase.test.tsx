@@ -67,6 +67,8 @@ describe("databases in the Notes app", () => {
 			{ parentId: null, title: "Seed orders", template: "reading" },
 		]);
 		expect(screen.queryByTestId("editor")).toBeNull();
+		// A table takes the whole width anyway.
+		expect(screen.queryByRole("button", { name: "Full width" })).toBeNull();
 		expect(within(tree()).getByText("Seed orders")).toBeTruthy();
 	});
 
@@ -217,6 +219,89 @@ describe("databases in the Notes app", () => {
 		);
 		await waitFor(() =>
 			expect(api.db.state.entries.get(entry.id)?.deletedAt).toBeNull(),
+		);
+	});
+
+	it("has the history and the deleted entries in the database's menu", async () => {
+		mount([makeNote("jobs", { title: "House jobs", database: true })], {
+			noteId: "jobs00000000",
+		});
+		await screen.findByRole("grid", { name: "House jobs" });
+		const choose = async (name: string) => {
+			await userEvent.click(
+				screen.getByRole("button", { name: "Page actions" }),
+			);
+			await userEvent.click(screen.getByRole("menuitem", { name }));
+		};
+		await choose("Version history");
+		const history = await screen.findByRole("dialog", {
+			name: "Columns and views of “House jobs”",
+		});
+		await userEvent.click(
+			within(history).getByRole("button", { name: "Close" }),
+		);
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		await choose("Deleted entries");
+		await screen.findByRole("dialog", {
+			name: "Deleted entries of “House jobs”",
+		});
+		expect(api.called("versions.list")).toEqual([]);
+	});
+
+	const openEntry = async () => {
+		mount(jobs(), { noteId: "tiles0000000" });
+		withEntry();
+		const panel = await screen.findByRole("dialog", {
+			name: "Entry in House jobs",
+		});
+		await within(panel).findByTestId("editor");
+		return panel;
+	};
+
+	it("gives an entry's page its tags", async () => {
+		const panel = await openEntry();
+		await userEvent.type(
+			within(panel).getByRole("combobox", { name: "Add a tag" }),
+			"roof{Enter}",
+		);
+		await waitFor(() =>
+			expect(api.called("setTags")).toEqual([
+				{ id: "tiles0000000", tags: ["roof"] },
+			]),
+		);
+		expect(
+			within(panel).getByRole("list", { name: "Tags" }).textContent,
+		).toContain("roof");
+	});
+
+	it("shows the version history of an entry's page inside the panel", async () => {
+		const panel = await openEntry();
+		api.versionRows.push({
+			id: "version00001",
+			noteId: "tiles0000000",
+			at: 1_000,
+			device: "Laptop",
+			reason: "edit",
+			name: "Before the order",
+			size: 1,
+			content: [{ type: "p", children: [{ text: "old" }] }],
+		});
+		const button = within(panel).getByRole("button", {
+			name: "Version history",
+		});
+		await userEvent.click(button);
+		const history = await within(panel).findByRole("region", {
+			name: "History",
+		});
+		await within(history).findByText("Before the order");
+		expect(within(panel).queryByRole("button", { name: /^Name:/ })).toBeNull();
+		// The editor stays, so that what is typed goes on being sent.
+		expect(within(panel).getByTestId("editor")).toBeTruthy();
+		await userEvent.keyboard("{Escape}");
+		expect(within(panel).queryByRole("region", { name: "History" })).toBeNull();
+		await within(panel).findByRole("button", { name: "Name: Order tiles" });
+		expect(screen.getByRole("dialog", { name: "Entry in House jobs" })).toBe(
+			panel,
 		);
 	});
 });

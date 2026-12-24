@@ -20,7 +20,14 @@ import type { PageNow } from "../versions/model";
 export const EMPTY_VALUE: Value = [{ type: "p", children: [{ text: "" }] }];
 
 /** Shown while the page is not in sync, and when it cannot be. Nothing while everything is fine. */
-export function CollabBanner({ state }: { state: CollabState }) {
+export function CollabBanner({
+	state,
+	onlyHere = false,
+}: {
+	state: CollabState;
+	/** This browser would not store the copy of what is not sent. */
+	onlyHere?: boolean;
+}) {
 	switch (state) {
 		case "synced":
 			return null;
@@ -29,8 +36,9 @@ export function CollabBanner({ state }: { state: CollabState }) {
 		case "offline":
 			return (
 				<Banner kind="warn" title="Offline">
-					Your changes are kept in this tab and are sent when the connection is
-					back.
+					{onlyHere
+						? "This browser would not store your changes: they are only in this tab. Leave it open until the connection is back."
+						: "Your changes are kept on this device and are sent when the connection is back, or when you open this page again."}
 				</Banner>
 			);
 		case "gone":
@@ -43,31 +51,49 @@ export function CollabBanner({ state }: { state: CollabState }) {
 		case "signed-out":
 			return (
 				<Banner kind="error" title="You are signed out">
-					Sign in again to keep editing. Changes made since are not saved.
+					{onlyHere
+						? "Sign in again to keep editing. What was not sent yet is only in this tab."
+						: "Sign in again to keep editing. What was not sent yet is kept on this device and is sent when you open this page again."}
 				</Banner>
 			);
 		case "too-big":
 			return (
 				<Banner kind="error" title="This note is too large to sync">
-					The server refused it. This can be one very large paste: reload the
-					page (what was typed since it stopped syncing is lost) or split the
-					note into smaller pages.
+					The server refused it. This can be one very large paste: copy what was
+					not sent, reload the page, or split the note into smaller pages.
 				</Banner>
 			);
 	}
 }
 
 /** The editable area. Copying from it takes the pictures along. */
-function EditorSurface({ fullWidth }: { fullWidth?: boolean }) {
+function EditorSurface({
+	fullWidth,
+	onDrawn,
+}: {
+	fullWidth?: boolean;
+	/** The editable area itself, once it is on the page: only then can it be focused. */
+	onDrawn?: (editable: HTMLDivElement | null) => void;
+}) {
 	const copy = useCopyPictures();
 	return (
 		<EditorContainer className="notes-editor" {...copy}>
 			<Editor
 				aria-label="Note text"
 				data-width={fullWidth ? "full" : "normal"}
+				ref={onDrawn}
 			/>
 		</EditorContainer>
 	);
+}
+
+/**
+ * Whether the keyboard is nowhere in particular, so that the cursor may be put into the page: not in something else that
+ * a person went to while the page was loading.
+ */
+function nowhereElse(editable: HTMLElement): boolean {
+	const active = document.activeElement;
+	return !active || active === document.body || active.contains(editable);
 }
 
 const FINAL: readonly CollabState[] = ["gone", "signed-out", "too-big"];
@@ -127,7 +153,10 @@ function CollabPlate({
 	/** Put the cursor in the page once it is ready (a page that was just made). */
 	autoFocus?: boolean;
 }) {
-	const [, setReady] = useState(false);
+	const [ready, setReady] = useState(false);
+	// Plate draws its editable on a later render than the one that setReady asks for, how much later is not known.
+	const [editable, setEditable] = useState<HTMLDivElement | null>(null);
+	const told = useRef<PlateEditor | null>(null);
 	// Read when the page is ready, not when it re-renders: a page that is already open keeps the cursor where it is.
 	const focusWhenReady = useRef(autoFocus);
 	const listeners = useRef(new Set<() => void>());
@@ -180,13 +209,6 @@ function CollabPlate({
 								return () => listeners.current.delete(listener);
 							},
 						});
-						// Plate draws its editable on the render that setReady asks for: focus on the frame after it.
-						requestAnimationFrame(() => {
-							if (disposed) return;
-							if (focusWhenReady.current)
-								editor.tf.focus({ edge: "startEditor" });
-							tellEditor.current?.(editor);
-						});
 					},
 				})
 				.catch((error: unknown) => {
@@ -207,6 +229,15 @@ function CollabPlate({
 		};
 	}, [editor, doc]);
 
+	// Once for an editor, when its page is in sync and on the screen.
+	useEffect(() => {
+		if (!ready || !editable || told.current === editor) return;
+		told.current = editor;
+		if (focusWhenReady.current && nowhereElse(editable))
+			editor.tf.focus({ edge: "startEditor" });
+		tellEditor.current?.(editor);
+	}, [ready, editable, editor]);
+
 	return (
 		<NoteEditorContext.Provider value={env}>
 			<TooltipProvider delayDuration={300}>
@@ -217,7 +248,7 @@ function CollabPlate({
 					}}
 					readOnly={readOnly}
 				>
-					<EditorSurface fullWidth={fullWidth} />
+					<EditorSurface fullWidth={fullWidth} onDrawn={setEditable} />
 				</Plate>
 			</TooltipProvider>
 		</NoteEditorContext.Provider>
@@ -257,7 +288,10 @@ export function NoteEditor({
 	/** Told who else is in the page now (the app's presence chips); an empty list when nobody is or the page is closed. */
 	onPeers?: (peers: Peer[]) => void;
 } & NoteDocOptions) {
-	const { doc, state, timedOut, retry, unsent } = useNoteDoc(noteId, options);
+	const { doc, state, timedOut, retry, unsent, onlyHere } = useNoteDoc(noteId, {
+		...options,
+		readOnly,
+	});
 	const env = useMemo<NoteEditorEnv>(
 		() => ({ noteId, notify: notify ?? (() => {}) }),
 		[noteId, notify],
@@ -290,11 +324,13 @@ export function NoteEditor({
 					kind="error"
 					title="Could not connect to the server"
 				>
-					It did not answer within 15 seconds. What you type now is kept in this
-					tab and is sent when the connection is made.
+					It did not answer within 15 seconds.{" "}
+					{onlyHere
+						? "What you type now is only in this tab and is sent when the connection is made."
+						: "What you type now is kept on this device and is sent when the connection is made."}
 				</Banner>
 			) : (
-				<CollabBanner state={state} />
+				<CollabBanner onlyHere={onlyHere} state={state} />
 			)}
 			{doc ? (
 				<CollabPlate

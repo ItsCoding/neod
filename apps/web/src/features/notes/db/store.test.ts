@@ -117,6 +117,34 @@ describe("the store of a database", () => {
 		expect(messages.at(-1)).toContain("Another device");
 	});
 
+	it("counts and sums what another device added, also when the connection goes right after", async () => {
+		const { api, store } = await setup();
+		const added = fakeEntry("Tap", { [COST]: 5 }, "2");
+		api.remote([{ op: "entry.add", entry: added }]);
+		api.online(false);
+		const snapshot = store.getSnapshot();
+		expect(snapshot.rows).toHaveLength(2);
+		expect(snapshot.total).toBe(2);
+		expect(snapshot.sums[COST]).toBe(7);
+		api.remote([{ op: "entry.delete", entry: added.id, at: 1 }]);
+		expect(store.getSnapshot().total).toBe(1);
+		expect(store.getSnapshot().sums[COST]).toBe(2);
+	});
+
+	it("does not work out count or sums from a part of the entries", async () => {
+		const entries = [1, 2, 3].map((n) =>
+			fakeEntry(`E${n}`, { [COST]: n }, String(n)),
+		);
+		const api = new FakeNotesDbApi(schema(), entries);
+		api.pageSize = 2;
+		const store = new DbStore(api, DB_ID, {});
+		stores.push(store);
+		store.start();
+		await vi.waitFor(() => expect(store.getSnapshot().status).toBe("ready"));
+		expect(store.getSnapshot().total).toBe(3);
+		expect(store.getSnapshot().sums[COST]).toBe(6);
+	});
+
 	it("shows what another device changes", async () => {
 		const { api, store, value, id } = await setup();
 		api.remote([{ op: "entry.set", entry: id, column: COST, value: 8 }]);

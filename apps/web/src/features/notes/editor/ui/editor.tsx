@@ -66,7 +66,7 @@ export const Editor = ({
 	variant,
 	ref,
 	...props
-}: EditorProps & { ref?: React.RefObject<HTMLDivElement | null> }) => (
+}: EditorProps & { ref?: React.Ref<HTMLDivElement> }) => (
 	<PlateContent
 		className={cn(editorVariants({ disabled, focused, variant }), className)}
 		disableDefaultStyles

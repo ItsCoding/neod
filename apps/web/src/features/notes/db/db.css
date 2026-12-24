@@ -508,7 +508,7 @@ button.db-th:focus-visible {
 	}
 	button.db-th,
 	.db-addcol {
-		height: 39px;
+		height: 40px;
 	}
 	.db-addcol {
 		width: 44px;
@@ -878,6 +878,11 @@ body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
 .db-entry .db-check:disabled {
 	opacity: 1;
 }
+/* In the panel there is no cell around it that takes the click. */
+.db-entry .db-check:not(:disabled) {
+	pointer-events: auto;
+	cursor: pointer;
+}
 .db-table {
 	user-select: text;
 }
@@ -888,6 +893,18 @@ body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
 		.toasts {
 		top: auto;
 		bottom: calc(12px + var(--safe-b));
+	}
+}
+
+/* The full-screen history of a database begins with its first row and ends with its own buttons: a message lies above
+   those, not on the header. A question over it has its buttons at the foot, so then the message keeps the shell's place. */
+@media (max-width: 719.98px) {
+	body:has(.dlg .db-history):not(:has(.menu-scrim)):not(
+			:has(.dlg:not(.is-drawer))
+		)
+		.toasts {
+		top: auto;
+		bottom: calc(132px + var(--safe-b));
 	}
 }
 
@@ -1130,4 +1147,171 @@ body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
 }
 .db-things-note {
 	max-width: 230px;
+}
+/* A very long text or very many choices scroll in their own field: the next field and the editor's popup stay near. */
+.db-entry .db-field-v {
+	max-height: 180px;
+	overflow-y: auto;
+}
+
+/* A page that can only be read has no toolbar: what is left of it would change the text. */
+.db-entry-editor:has([data-slate-editor][contenteditable="false"])
+	[role="toolbar"] {
+	display: none;
+}
+
+/* ---- history: of a database, of an entry ------------------------------------------------------------------------ */
+.db-log {
+	list-style: none;
+	margin: 0 0 8px;
+	padding: 0;
+}
+.db-log > * {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	padding: 9px 0;
+	border-bottom: 1px solid var(--line);
+	font-size: 13px;
+}
+.db-log time {
+	flex: none;
+	width: 104px;
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.db-log-what {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.db-log-what small {
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.db-log-what .db-choice {
+	margin-right: 3px;
+}
+.db-log-name {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+}
+.db-log-text {
+	white-space: pre-wrap;
+}
+.db-log-more {
+	align-self: flex-start;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--accent);
+	font: inherit;
+	cursor: pointer;
+}
+.db-log-acts {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 4px;
+}
+.db-log-none {
+	font-size: 13px;
+}
+@media (max-width: 719px) {
+	.db-log time {
+		width: 72px;
+	}
+}
+.db-entry-tabs {
+	margin-bottom: 12px;
+}
+.db-page-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin-bottom: 8px;
+}
+.db-page-history {
+	margin-left: auto;
+}
+.db-entry-editor[hidden] {
+	display: none;
+}
+/* The history of the page takes the panel, which scrolls as a whole. */
+.db-entry-page:has(> .db-page-past) {
+	margin-top: 0;
+	border-top: 0;
+	padding-top: 0;
+}
+.db-page-past {
+	display: flex;
+	flex-direction: column;
+	min-height: 60vh;
+}
+.db-page-past > .nt-history {
+	flex: 1 0 auto;
+	margin: 0;
+	border-left: 0;
+	background: transparent;
+}
+.db-page-past .nt-history-b {
+	flex: none;
+	overflow: visible;
+}
+.db-page-past > .nt-version {
+	flex: 1 0 auto;
+}
+/* On the phone the history of a database and of an entry's page fill the screen. */
+@media (max-width: 719.98px) {
+	.dlg.is-drawer:has(.db-history) {
+		height: 100dvh;
+		max-height: none;
+		padding-top: env(safe-area-inset-top, 0px);
+		border-radius: 0;
+	}
+	.dlg.is-drawer:has(.db-history) .dlg-grab {
+		display: none;
+	}
+	.dlg.is-drawer:has(.db-history) .dlg-b {
+		flex: 1 1 0;
+	}
+	.db-page-past {
+		min-height: calc(100dvh - 90px);
+	}
+}
+
+/* The row of views scrolls, which would cut a ring drawn outside a tab. */
+.db-views :focus-visible {
+	outline-offset: -2px;
+}
+
+/* A finger needs 40 px in the panel of an entry and in the history too. */
+@media (max-width: 719.98px) {
+	.db-entry .btn-icon,
+	.db-history .btn-icon {
+		min-width: 40px;
+		min-height: 40px;
+	}
+	.db-entry button,
+	.db-history button:not(.db-log-more, .db-field-v) {
+		min-height: 40px;
+	}
+	.db-log-more {
+		min-height: 40px;
+		text-align: left;
+	}
+}
+
+/* A condition of a filter and its remove button stay on one line; "Load more" is a finger's size. */
+@media (max-width: 719.98px) {
+	.db-cond .control {
+		flex-basis: 76px;
+	}
+	.db-more .btn {
+		min-height: 40px;
+	}
 }
