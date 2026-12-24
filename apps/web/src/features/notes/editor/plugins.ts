@@ -6,6 +6,7 @@ import { TrailingBlockPlugin } from "platejs";
 import { AutoformatKit } from "@/features/notes/editor/plugins/autoformat-kit";
 import { BasicBlocksKit } from "@/features/notes/editor/plugins/basic-blocks-kit";
 import { BasicMarksKit } from "@/features/notes/editor/plugins/basic-marks-kit";
+import { BlockIdKit } from "@/features/notes/editor/plugins/block-id-kit";
 import { BlockMenuKit } from "@/features/notes/editor/plugins/block-menu-kit";
 import { BlockPlaceholderKit } from "@/features/notes/editor/plugins/block-placeholder-kit";
 import { CalloutKit } from "@/features/notes/editor/plugins/callout-kit";
@@ -24,6 +25,9 @@ import { TableKit } from "@/features/notes/editor/plugins/table-kit";
 import { ToggleKit } from "@/features/notes/editor/plugins/toggle-kit";
 
 export const NotesEditorKit = [
+	// An id per block (block selection and dragging go by it)
+	...BlockIdKit,
+
 	// Elements
 	...BasicBlocksKit,
 	...CodeBlockKit,

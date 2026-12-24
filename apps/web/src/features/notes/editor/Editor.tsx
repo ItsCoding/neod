@@ -99,16 +99,20 @@ function CollabPlate({
 	readOnly,
 	env,
 	autoFocus,
+	onReady,
 }: {
 	doc: NoteDoc;
 	readOnly: boolean;
 	env: NoteEditorEnv;
 	/** Put the cursor in the page once it is ready (a page that was just made). */
 	autoFocus?: boolean;
+	/** Told of the editor once the page is in it (tests). */
+	onReady?: (editor: PlateEditor) => void;
 }) {
 	const [, setReady] = useState(false);
 	// Read when the page is ready, not when it re-renders: a page that is already open keeps the cursor where it is.
 	const focusWhenReady = useRef(autoFocus);
+	const readyRef = useRef(onReady);
 	const editor = usePlateEditor(
 		{
 			plugins: [
@@ -141,12 +145,15 @@ function CollabPlate({
 			yjs
 				.init({
 					id: doc.noteId,
-					value: EMPTY_VALUE,
+					// The first line of a page that has none. Its id follows from the page, not from chance: two devices that
+					// open the page at once have to write the same thing, or it gets two lines.
+					value: [{ ...EMPTY_VALUE[0], id: `${doc.noteId}-1` }] as Value,
 					// Plate draws nothing while the editor has no content and does not always notice that init has filled it in
 					// (it did not after React's double mount), so draw again explicitly.
 					onReady: () => {
 						if (disposed) return;
 						setReady(true);
+						readyRef.current?.(editor);
 						if (focusWhenReady.current)
 							// Plate draws its editable on the render that setReady asks for: focus on the frame after it.
 							requestAnimationFrame(() => {
@@ -191,11 +198,14 @@ export function NoteEditor({
 	onState,
 	onPeers,
 	autoFocus,
+	onReady,
 	...options
 }: {
 	noteId: string;
 	/** Put the cursor in the page once it is ready (a page that was just made). */
 	autoFocus?: boolean;
+	/** Told of the editor once the page is in it (tests). */
+	onReady?: (editor: PlateEditor) => void;
 	notify?: NoteEditorEnv["notify"];
 	/** Told of every connection state (the app's status line). */
 	onState?: (state: CollabState) => void;
@@ -241,6 +251,7 @@ export function NoteEditor({
 					doc={doc}
 					env={env}
 					key={doc.ydoc.guid}
+					onReady={onReady}
 					readOnly={FINAL.includes(state)}
 				/>
 			) : null}
