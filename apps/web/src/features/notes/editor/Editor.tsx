@@ -67,16 +67,33 @@ export function CollabBanner({
 }
 
 /** The editable area. Copying from it takes the pictures along. */
-function EditorSurface({ fullWidth }: { fullWidth?: boolean }) {
+function EditorSurface({
+	fullWidth,
+	onDrawn,
+}: {
+	fullWidth?: boolean;
+	/** The editable area itself, once it is on the page: only then can it be focused. */
+	onDrawn?: (editable: HTMLDivElement | null) => void;
+}) {
 	const copy = useCopyPictures();
 	return (
 		<EditorContainer className="notes-editor" {...copy}>
 			<Editor
 				aria-label="Note text"
 				data-width={fullWidth ? "full" : "normal"}
+				ref={onDrawn}
 			/>
 		</EditorContainer>
 	);
+}
+
+/**
+ * Whether the keyboard is nowhere in particular, so that the cursor may be put into the page: not in something else that
+ * a person went to while the page was loading.
+ */
+function nowhereElse(editable: HTMLElement): boolean {
+	const active = document.activeElement;
+	return !active || active === document.body || active.contains(editable);
 }
 
 const FINAL: readonly CollabState[] = ["gone", "signed-out", "too-big"];
@@ -136,7 +153,10 @@ function CollabPlate({
 	/** Put the cursor in the page once it is ready (a page that was just made). */
 	autoFocus?: boolean;
 }) {
-	const [, setReady] = useState(false);
+	const [ready, setReady] = useState(false);
+	// Plate draws its editable on a later render than the one that setReady asks for, how much later is not known.
+	const [editable, setEditable] = useState<HTMLDivElement | null>(null);
+	const told = useRef<PlateEditor | null>(null);
 	// Read when the page is ready, not when it re-renders: a page that is already open keeps the cursor where it is.
 	const focusWhenReady = useRef(autoFocus);
 	const listeners = useRef(new Set<() => void>());
@@ -189,13 +209,6 @@ function CollabPlate({
 								return () => listeners.current.delete(listener);
 							},
 						});
-						// Plate draws its editable on the render that setReady asks for: focus on the frame after it.
-						requestAnimationFrame(() => {
-							if (disposed) return;
-							if (focusWhenReady.current)
-								editor.tf.focus({ edge: "startEditor" });
-							tellEditor.current?.(editor);
-						});
 					},
 				})
 				.catch((error: unknown) => {
@@ -216,6 +229,15 @@ function CollabPlate({
 		};
 	}, [editor, doc]);
 
+	// Once for an editor, when its page is in sync and on the screen.
+	useEffect(() => {
+		if (!ready || !editable || told.current === editor) return;
+		told.current = editor;
+		if (focusWhenReady.current && nowhereElse(editable))
+			editor.tf.focus({ edge: "startEditor" });
+		tellEditor.current?.(editor);
+	}, [ready, editable, editor]);
+
 	return (
 		<NoteEditorContext.Provider value={env}>
 			<TooltipProvider delayDuration={300}>
@@ -226,7 +248,7 @@ function CollabPlate({
 					}}
 					readOnly={readOnly}
 				>
-					<EditorSurface fullWidth={fullWidth} />
+					<EditorSurface fullWidth={fullWidth} onDrawn={setEditable} />
 				</Plate>
 			</TooltipProvider>
 		</NoteEditorContext.Provider>
