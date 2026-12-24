@@ -47,30 +47,34 @@ test("the sidebar lists the sections of Settings, with no strip of tabs, and Bac
 	const settings = appFrame(page, "settings");
 	// a wide window opens on the first section
 	await expect(
-		settings.getByRole("heading", { name: "Security & keys", level: 1 }),
+		settings.getByRole("heading", { name: "Appearance & Dock", level: 1 }),
 	).toBeVisible();
 	const nav = settings.getByRole("navigation", { name: "Settings sections" });
 	await expect(nav.getByRole("link")).toHaveText([
-		"Security & keys",
-		"API tokens",
-		"This device",
-		"Network",
-		"Access by network",
-		"Backups",
-		"Notifications",
 		"Appearance & Dock",
+		"This device",
+		"Sign-in security",
+		"Keys & tokens",
+		"Names & DNS",
+		"Tailscale",
+		"Access by network",
+		"Terminal & Claude Code",
+		"Backups",
+		"Disks",
 		"Boxes",
-		"System",
+		"Notifications",
 		"About",
 	]);
 	// the network pages sit together under one title, not on tabs far apart
-	await expect(nav.getByRole("group", { name: "Network" })).toBeVisible();
+	await expect(
+		nav.getByRole("group", { name: "Network & remote access" }),
+	).toBeVisible();
 	await expect(settings.getByRole("tablist")).toHaveCount(0);
 	// the title bar keeps the app's name; the page has its own heading
 	await expect(win(page, "Settings")).toBeVisible();
-	await nav.getByRole("link", { name: "API tokens" }).click();
+	await nav.getByRole("link", { name: "Keys & tokens" }).click();
 	await expect(
-		settings.getByRole("heading", { name: "API tokens", level: 1 }),
+		settings.getByRole("heading", { name: "Keys & tokens", level: 1 }),
 	).toBeVisible();
 	await expect(win(page, "Settings")).toHaveCount(1);
 });
@@ -84,19 +88,22 @@ test("Settings opens its pages from the list on the phone and the bar goes back 
 	await firstRunSetup(page, server);
 	await gotoApp(page, "/settings");
 	const settings = appFrame(page, "settings");
-	await expect(settings.getByText("Account and security")).toBeVisible();
-	await openSection(page, true, "API tokens");
-	await expect(settings.getByText("Account and security")).toHaveCount(0);
+	await expect(settings.getByText("Account & security")).toBeVisible();
+	await openSection(page, true, "Keys & tokens");
+	await expect(settings.getByText("Account & security")).toHaveCount(0);
 	await settings.getByRole("button", { name: "Back to Settings" }).click();
-	await expect(settings.getByText("Account and security")).toBeVisible();
-	// the groups end with Appearance & Dock, Boxes, System and About
+	await expect(settings.getByText("Account & security")).toBeVisible();
+	// the groups begin with General and end with System
 	const hrefs = await settings
 		.locator("[data-href]")
 		.evaluateAll((rows) => rows.map((r) => r.getAttribute("data-href")));
-	expect(hrefs.slice(-4)).toEqual([
+	expect(hrefs.slice(0, 2)).toEqual([
 		"/settings/appearance",
+		"/settings/device",
+	]);
+	expect(hrefs.slice(-3)).toEqual([
 		"/settings/boxes",
-		"/settings/system",
+		"/settings/notifications",
 		"/settings/about",
 	]);
 });

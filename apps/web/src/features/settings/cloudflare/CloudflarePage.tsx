@@ -7,6 +7,7 @@ import { useFeatures } from "@/lib/features";
 import { useHostInfo } from "@/lib/host";
 import { errorText } from "../format";
 import { SettingsHead } from "../SettingsHead";
+import { firstPage } from "../sections";
 import { AccessCard } from "./AccessCard";
 import { AccountCard } from "./AccountCard";
 import { GeneratedConfigCard } from "./GeneratedConfigCard";
@@ -79,7 +80,8 @@ export function CloudflarePage() {
 	const on = features?.includes("docker.tunnel") ?? false;
 	const host = useHostInfo();
 	const status = useTunnelStatus(on);
-	if (features && !on) return <Navigate to="/settings/security" replace />;
+	if (features && !on)
+		return <Navigate to={firstPage(features).href} replace />;
 	const data = status.data;
 	const timeZone = host.data?.timeZone;
 	return (

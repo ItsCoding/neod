@@ -68,10 +68,10 @@ describe("windowTitle", () => {
 	it("is 'App — Page' for a page of a page app", () => {
 		expect(
 			windowTitle(
-				win("settings", "Settings", "/settings/security"),
+				win("settings", "Settings", "/settings/sign-in"),
 				BUILTIN_APPS,
 			),
-		).toBe("Settings — Security & keys");
+		).toBe("Settings — Sign-in security");
 		expect(
 			windowTitle(win("docker", "immich", "/docker/immich"), BUILTIN_APPS),
 		).toBe("Docker — immich");

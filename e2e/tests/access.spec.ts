@@ -24,9 +24,9 @@ test.use({
 	serverEnv: { NEO_FEATURES: DOCKER_ONLY, NEO_MOCK_NETWORK_HEADER: "1" },
 });
 
-/** Turns two-factor on from the LAN (Settings › Security & keys); returns the secret to make codes with. Setting it up asks for the password. */
+/** Turns two-factor on from the LAN (Settings › Sign-in security); returns the secret to make codes with. Setting it up asks for the password. */
 async function enrollTwoFactor(page: Page): Promise<string> {
-	await page.goto("/settings/security");
+	await page.goto("/settings/sign-in");
 	await page.getByRole("button", { name: "Set up two-factor" }).click();
 	const confirm = page.getByRole("dialog", { name: "Confirm it's you" });
 	await confirm.getByLabel("Password").fill(PASSWORD);

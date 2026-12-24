@@ -1,0 +1,184 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	createMemoryHistory,
+	createRootRoute,
+	createRoute,
+	createRouter,
+	RouterProvider,
+} from "@tanstack/react-router";
+import { render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { FeatureId } from "@/lib/trpc";
+import { mockViewport } from "@/test/media";
+import { AboutPage } from "./about/AboutPage";
+import { KeysPage } from "./KeysPage";
+import { NamesPage } from "./network/NamesPage";
+import { TailscalePage } from "./network/TailscalePage";
+import { SignInPage } from "./SecurityKeysPage";
+import { TerminalSettingsPage } from "./terminal/TerminalSettingsPage";
+
+// Which card sits on which page. The cards themselves have their own tests: here each one is only a name.
+const card = vi.hoisted(() => (name: string) => () => (
+	<p data-testid="card">{name}</p>
+));
+vi.mock("./TotpCard", () => ({ TotpCard: card("two-factor") }));
+vi.mock("./PasskeysCard", () => ({ PasskeysCard: card("passkeys") }));
+vi.mock("./DevicesCard", () => ({ DevicesCard: card("devices") }));
+vi.mock("./UnlockLogCard", () => ({ UnlockLogCard: card("unlock-log") }));
+vi.mock("./KeyTable", () => ({
+	KeyTable: card("key-vault"),
+	useSshKeys: () => ({ isError: false, isPending: false }),
+	SSH_VAULT_UNAVAILABLE_REASON: "no vault",
+}));
+vi.mock("./KnownHostsCard", () => ({
+	KnownHostsCard: card("known-hosts"),
+	KNOWN_HOSTS_QUERY_KEY: ["knownHosts", "list"],
+}));
+vi.mock("./api-tokens/ApiTokensSection", () => ({
+	ApiTokensSection: card("api-tokens"),
+}));
+vi.mock("./ClaudePluginCard", () => ({
+	ClaudePluginCard: card("claude-plugin"),
+}));
+vi.mock("./VsCodeCard", () => ({ VsCodeCard: card("vscode") }));
+vi.mock("./network/TailscaleCard", () => ({
+	TailscaleCard: card("tailscale"),
+}));
+vi.mock("./network/GatewayCard", () => ({ GatewayCard: card("gateway") }));
+vi.mock("./network/DnsModePanel", () => ({
+	DnsModePanel: card("dns-tailscale"),
+}));
+vi.mock("./network/LanPanel", () => ({ LanPanel: card("dns-lan") }));
+vi.mock("./network/LockCard", () => ({ LockCard: card("plain-address") }));
+vi.mock("./about/ServerCard", () => ({ ServerCard: card("this-server") }));
+vi.mock("./about/FeaturesCard", () => ({ FeaturesCard: card("features") }));
+vi.mock("./system/JobsHistory", () => ({ JobsHistory: card("jobs") }));
+
+const api = vi.hoisted(() => ({
+	features: { list: { query: vi.fn() } },
+	host: { info: { query: vi.fn() } },
+	knownHosts: { list: { query: vi.fn().mockResolvedValue([]) } },
+	apiTokens: { list: { query: vi.fn().mockResolvedValue([]) } },
+	network: {
+		tailscale: { status: { query: vi.fn() } },
+		gateway: { status: { query: vi.fn() } },
+		dns: { status: { query: vi.fn() } },
+	},
+}));
+vi.mock("@/lib/trpc", () => ({ trpcClient: api }));
+
+const ALL: FeatureId[] = [
+	"settings",
+	"settings.network",
+	"gateway",
+	"gateway.lan-dns",
+	"terminal",
+	"vscode",
+];
+
+const PAGES = {
+	"Sign-in security": {
+		component: SignInPage,
+		cards: ["two-factor", "passkeys", "devices", "unlock-log"],
+	},
+	"Keys & tokens": {
+		component: KeysPage,
+		cards: ["key-vault", "known-hosts", "api-tokens"],
+	},
+	"Terminal & Claude Code": {
+		component: TerminalSettingsPage,
+		cards: ["claude-plugin", "vscode"],
+	},
+	"Names & DNS": {
+		component: NamesPage,
+		cards: ["gateway", "dns-tailscale", "dns-lan", "plain-address"],
+	},
+	Tailscale: { component: TailscalePage, cards: ["tailscale"] },
+	About: {
+		component: AboutPage,
+		cards: ["this-server", "features", "jobs"],
+	},
+} as const;
+
+function renderPage(component: () => React.ReactNode) {
+	const root = createRootRoute();
+	const router = createRouter({
+		routeTree: root.addChildren([
+			createRoute({ getParentRoute: () => root, path: "/page", component }),
+		]),
+		history: createMemoryHistory({ initialEntries: ["/page"] }),
+	});
+	const client = new QueryClient({
+		defaultOptions: { queries: { retry: false } },
+	});
+	return render(
+		<QueryClientProvider client={client}>
+			<RouterProvider router={router} />
+		</QueryClientProvider>,
+	);
+}
+
+const cards = () => screen.queryAllByTestId("card").map((c) => c.textContent);
+
+beforeEach(() => {
+	mockViewport(true);
+	api.features.list.query.mockReset().mockResolvedValue(ALL);
+	api.host.info.query.mockReset().mockResolvedValue({
+		hostname: "neo-host",
+		os: "Debian GNU/Linux 13 (trixie)",
+		kernel: "6.12.0-amd64",
+		uptimeSeconds: 3_600,
+		neoVersion: "1.0.0",
+		timeZone: "UTC",
+	});
+	api.network.tailscale.status.query.mockReset().mockResolvedValue({});
+	api.network.gateway.status.query.mockReset().mockResolvedValue({
+		names: { base: "example.com", sub: "lab" },
+		certificate: { state: "valid" },
+		listen: { tailscale: "100.64.0.10", lan: "192.168.1.10" },
+	});
+	api.network.dns.status.query.mockReset().mockResolvedValue({
+		tailscale: { enabled: true },
+		lan: { enabled: true },
+	});
+});
+
+describe("the cards of the pages that changed", () => {
+	it("each card is on exactly one page", () => {
+		const all = Object.values(PAGES).flatMap((p) => [...p.cards]);
+		expect(new Set(all).size).toBe(all.length);
+	});
+
+	it.each(Object.entries(PAGES))(
+		"%s shows its cards, in this order, under its title",
+		async (title, page) => {
+			renderPage(page.component);
+			expect(
+				await screen.findByRole("heading", { level: 1, name: title }),
+			).toBeTruthy();
+			await waitFor(() => expect(cards()).toEqual(page.cards));
+		},
+	);
+
+	it.each(Object.entries(PAGES))(
+		"%s draws with nothing switched on",
+		async (title, page) => {
+			api.features.list.query.mockResolvedValue([]);
+			renderPage(page.component);
+			expect(
+				await screen.findByRole("heading", { level: 1, name: title }),
+			).toBeTruthy();
+		},
+	);
+
+	it.each(Object.entries(PAGES))(
+		"%s draws while the features still load",
+		async (title, page) => {
+			api.features.list.query.mockReturnValue(new Promise(() => {}));
+			renderPage(page.component);
+			expect(
+				await screen.findByRole("heading", { level: 1, name: title }),
+			).toBeTruthy();
+		},
+	);
+});

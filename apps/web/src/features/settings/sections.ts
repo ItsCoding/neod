@@ -2,22 +2,24 @@ import type { IconName } from "@/components/icons";
 import type { FeatureId } from "@/lib/trpc";
 
 export type SectionId =
-	| "security"
-	| "api-tokens"
-	| "device"
-	| "network"
-	| "access"
-	| "cloudflare"
-	| "docker"
-	| "updates"
-	| "backups"
-	| "notifications"
 	| "appearance"
+	| "device"
+	| "signin"
+	| "keys"
+	| "names"
+	| "tailscale"
+	| "cloudflare"
+	| "access"
+	| "docker"
+	| "terminal"
+	| "backups"
+	| "disks"
 	| "boxes"
-	| "system"
+	| "updates"
+	| "notifications"
 	| "about";
 
-export type GroupId = "account" | "network" | "apps" | "appearance" | "system";
+export type GroupId = "general" | "account" | "network" | "apps" | "system";
 
 export type SettingsSection = {
 	id: SectionId;
@@ -31,68 +33,76 @@ export type SettingsSection = {
 	 * (`sections.test.ts` keeps the length).
 	 */
 	sub: string;
-	/** Shown only when this feature is on; Security & keys, System and This device are always there. */
+	/** Shown only when this feature is on; a row without one is always there. */
 	feature?: FeatureId;
-	/** The entry opens another app instead of a page of Settings (Backups). */
-	opens?: string;
+	/** The entry opens another app instead of a page of Settings; the app's name. */
+	opens?: "Backups" | "Disk";
 };
 
 /** The titled groups of the sidebar and the phone list, in order: the same list on the desktop and on the phone (P-51). */
 export const SETTINGS_GROUPS: readonly { id: GroupId; title: string }[] = [
-	{ id: "account", title: "Account and security" },
-	{ id: "network", title: "Network" },
-	{ id: "apps", title: "Apps and data" },
-	{ id: "appearance", title: "Appearance" },
+	{ id: "general", title: "General" },
+	{ id: "account", title: "Account & security" },
+	{ id: "network", title: "Network & remote access" },
+	{ id: "apps", title: "Apps & data" },
 	{ id: "system", title: "System" },
 ];
 
 /**
  * The sections in the order of their groups (the sidebar of the Settings window, the phone's grouped list, the tab strip of the
- * classic layout). "Appearance & Dock" holds the theme and the phone's dock too, so it is there with the `desktop` feature off
- * (it then saves on this device only). Network access is called "Access by network" and sits with the other network settings;
- * its address stays `/settings/access`.
+ * classic layout, the command palette). "Appearance & Dock" holds the theme and the phone's dock too, so it is there with the
+ * `desktop` feature off (it then saves on this device only).
  */
 export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 	{
-		id: "security",
-		label: "Security & keys",
-		href: "/settings/security",
-		group: "account",
-		icon: "shield",
-		sub: "Two-factor, passkeys, SSH keys",
-	},
-	{
-		id: "api-tokens",
-		label: "API tokens",
-		href: "/settings/api-tokens",
-		group: "account",
-		icon: "key",
-		sub: "Let Claude Code use neod over MCP",
+		id: "appearance",
+		label: "Appearance & Dock",
+		href: "/settings/appearance",
+		group: "general",
+		icon: "sliders",
+		sub: "Theme, Dock, wallpaper, windows",
 	},
 	{
 		id: "device",
 		label: "This device",
 		href: "/settings/device",
-		group: "account",
+		group: "general",
 		icon: "smartphone",
 		sub: "Install on iPhone, shortcuts, log out",
 	},
 	{
-		id: "network",
-		label: "Network",
-		href: "/settings/network",
+		id: "signin",
+		label: "Sign-in security",
+		href: "/settings/sign-in",
+		group: "account",
+		icon: "shield",
+		sub: "Two-factor, passkeys, known devices",
+	},
+	{
+		id: "keys",
+		label: "Keys & tokens",
+		href: "/settings/keys",
+		group: "account",
+		icon: "key",
+		sub: "SSH keys, known hosts, API tokens",
+	},
+	{
+		id: "names",
+		label: "Names & DNS",
+		href: "/settings/names",
 		group: "network",
-		icon: "wifi",
-		sub: "Tailscale, names, certificate, DNS",
+		icon: "globe",
+		sub: "Names, certificate, private DNS",
 		feature: "settings.network",
 	},
 	{
-		id: "access",
-		label: "Access by network",
-		href: "/settings/access",
+		id: "tailscale",
+		label: "Tailscale",
+		href: "/settings/tailscale",
 		group: "network",
-		icon: "lock",
-		sub: "Sign-in and app levels per network",
+		icon: "network",
+		sub: "Connection and advertised routes",
+		feature: "settings.network",
 	},
 	{
 		id: "cloudflare",
@@ -104,6 +114,14 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		feature: "docker.tunnel",
 	},
 	{
+		id: "access",
+		label: "Access by network",
+		href: "/settings/access",
+		group: "network",
+		icon: "lock",
+		sub: "Sign-in and app levels per network",
+	},
+	{
 		id: "docker",
 		label: "Docker",
 		href: "/settings/docker",
@@ -113,13 +131,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		feature: "docker",
 	},
 	{
-		id: "updates",
-		label: "Updates",
-		href: "/settings/updates",
+		id: "terminal",
+		label: "Terminal & Claude Code",
+		href: "/settings/terminal",
 		group: "apps",
-		icon: "download",
-		sub: "neod updates and host reboot",
-		feature: "updates",
+		icon: "terminal",
+		sub: "Claude Code plugin, VS Code idle time",
+		feature: "terminal",
 	},
 	{
 		id: "backups",
@@ -129,23 +147,16 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		icon: "archive",
 		sub: "Schedule, destination and history",
 		feature: "settings.backups",
-		opens: "/backups",
+		opens: "Backups",
 	},
 	{
-		id: "notifications",
-		label: "Notifications",
-		href: "/settings/notifications",
+		id: "disks",
+		label: "Disks",
+		href: "/disk",
 		group: "apps",
-		icon: "inbox",
-		sub: "E-mail and push for backup events",
-	},
-	{
-		id: "appearance",
-		label: "Appearance & Dock",
-		href: "/settings/appearance",
-		group: "appearance",
-		icon: "sliders",
-		sub: "Theme, Dock, wallpaper, windows",
+		icon: "hard-drive",
+		sub: "Space, drives, NAS shares",
+		opens: "Disk",
 	},
 	{
 		id: "boxes",
@@ -156,21 +167,48 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 		sub: "Add a second computer to run things on",
 	},
 	{
-		id: "system",
-		label: "System",
-		href: "/settings/system",
+		id: "updates",
+		label: "Updates",
+		href: "/settings/updates",
 		group: "system",
-		icon: "server",
-		sub: "Version, host, features, jobs",
+		icon: "download",
+		sub: "neod releases and going back",
+		feature: "updates",
+	},
+	{
+		id: "notifications",
+		label: "Notifications",
+		href: "/settings/notifications",
+		group: "system",
+		icon: "inbox",
+		sub: "E-mail and push messages",
 	},
 	{
 		id: "about",
 		label: "About",
 		href: "/settings/about",
 		group: "system",
-		icon: "info",
-		sub: "neod version, licence and source",
+		icon: "server",
+		sub: "Version, licence, host, jobs",
 	},
+];
+
+/**
+ * Addresses of pages that moved: saved window layouts, bookmarks and sent messages still use them, so they stay for good. Each
+ * entry is a row of the page table that takes the place of itself with the new page. No entry points at another old address.
+ * (`/settings/connectivity`, `/settings/storage` and `/settings/backups` moved into other apps; their rows are with those.)
+ */
+export const LEGACY_ADDRESSES: readonly {
+	from: string;
+	to: string;
+	/** The part of the new page the old page was, when it is only a part. */
+	hash?: string;
+}[] = [
+	{ from: "/settings/security", to: "/settings/sign-in" },
+	{ from: "/settings/api-tokens", to: "/settings/keys", hash: "api-tokens" },
+	{ from: "/settings/network", to: "/settings/names" },
+	{ from: "/settings/system", to: "/settings/about" },
+	{ from: "/settings/desktop", to: "/settings/appearance" },
 ];
 
 const isVisible = (
@@ -178,14 +216,21 @@ const isVisible = (
 	features: readonly FeatureId[] | undefined,
 ) => !section.feature || Boolean(features?.includes(section.feature));
 
-/** The sections a host shows: the ones whose feature is on (`features` is undefined while it loads: only the always-on ones). */
 export function visibleSections(
 	features: readonly FeatureId[] | undefined,
 ): SettingsSection[] {
 	return SETTINGS_SECTIONS.filter((s) => isVisible(s, features));
 }
 
-/** The visible sections by titled group, in order; a group with no visible section is left out. */
+/** Where `/settings` goes in a wide window: the first row that does not open another app. */
+export function firstPage(
+	features: readonly FeatureId[] | undefined,
+): SettingsSection {
+	// Appearance & Dock needs no feature, so there is always such a row.
+	return visibleSections(features).find((s) => !s.opens) as SettingsSection;
+}
+
+/** The groups with their visible sections; a group whose sections are all off is left out. */
 export function visibleGroups(
 	features: readonly FeatureId[] | undefined,
 ): { id: GroupId; title: string; sections: SettingsSection[] }[] {

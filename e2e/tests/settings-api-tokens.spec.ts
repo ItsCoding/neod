@@ -3,7 +3,7 @@ import { expect, test } from "../fixtures/mock-server.ts";
 import { appFrame, gotoApp } from "../fixtures/native.ts";
 import { confirmWithPassword, firstRunSetup } from "../fixtures/session.ts";
 
-// Settings > API tokens against the real server on the mock host: make a token (a critical call: the owner confirms with the password), see the token and the command once, revoke it, and (desktop) call /mcp with a token and find the call in
+// Settings > Keys & tokens > API tokens against the real server on the mock host: make a token (a critical call: the owner confirms with the password), see the token and the command once, revoke it, and (desktop) call /mcp with a token and find the call in
 // the Calls dialog. `/mcp` needs the Assistant's tools, so the feature `assistant` is on. Both projects unless a test says otherwise.
 
 test.use({
@@ -59,7 +59,7 @@ test("make a token, see it once, close the dialog, revoke it", async ({
 	isMobile,
 }) => {
 	await firstRunSetup(page, server);
-	await gotoApp(page, "/settings/api-tokens");
+	await gotoApp(page, "/settings/keys");
 	const settings = appFrame(page, "settings");
 	await expect(settings.getByText("No API tokens")).toBeVisible();
 
@@ -95,7 +95,7 @@ test("desktop: a call to /mcp with the token is in the Calls dialog, and a revok
 }) => {
 	test.skip(Boolean(isMobile), "the call comes from the test, not the device");
 	await firstRunSetup(page, server);
-	await gotoApp(page, "/settings/api-tokens");
+	await gotoApp(page, "/settings/keys");
 	const token = await createToken(page, "e2e-mcp");
 
 	// The e2e server is reached directly, with no Caddy in front: the test sets the header Caddy would set for the panel's own name.

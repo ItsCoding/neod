@@ -5,7 +5,7 @@ import { List, ListRow, Tile } from "@/components/ui/table";
 import { useAppHost, useWideLayout } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
 import { useFeatures } from "@/lib/features";
-import { visibleGroups } from "./sections";
+import { firstPage, visibleGroups } from "./sections";
 import "./settings.css";
 
 /**
@@ -20,11 +20,11 @@ export function SettingsPage() {
 	const features = useFeatures();
 	// The phone has no sidebar, however wide its frame is (landscape).
 	const sidebar = wide && host?.kind !== "phone";
-	// A compact window is drawn at the viewport's width first: it goes to Security & keys only once its frame has measured.
+	// A compact window is drawn at the viewport's width first: it goes to the first page only once its frame has measured.
 	const measured = host?.measured ?? true;
 	useScreen(host ? { title: "Settings" } : null);
 	if (sidebar) {
-		return measured ? <Navigate to="/settings/security" replace /> : null;
+		return measured ? <Navigate to={firstPage(features).href} replace /> : null;
 	}
 	const go = (href: string) => void navigate({ to: href });
 	return (
@@ -44,7 +44,7 @@ export function SettingsPage() {
 									s.opens ? (
 										<>
 											<Icon name="arrow-up-right" />
-											<span className="sr-only">Opens the {s.label} app</span>
+											<span className="sr-only">Opens the {s.opens} app</span>
 										</>
 									) : undefined
 								}

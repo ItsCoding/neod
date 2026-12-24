@@ -71,13 +71,13 @@ async function confirmWithPasskey(page: Page, code?: string) {
 const passkeyList = (page: Page) =>
 	page.getByRole("list", { name: "Passkeys" });
 
-/** Settings > Security & keys: adds a passkey, confirming with the password. */
+/** Settings > Sign-in security: adds a passkey, confirming with the password. */
 async function addPasskey(
 	page: Page,
 	name: string,
 	confirm = confirmWithPassword,
 ) {
-	await page.goto("/settings/security");
+	await page.goto("/settings/sign-in");
 	await page.getByLabel("Name of the new passkey").fill(name);
 	await page.getByRole("button", { name: "Add a passkey" }).click();
 	await confirm(page);
@@ -139,7 +139,7 @@ async function createToken(
 	name: string,
 	confirm: (page: Page) => Promise<void>,
 ) {
-	await gotoApp(page, "/settings/api-tokens");
+	await gotoApp(page, "/settings/keys");
 	await page.getByRole("button", { name: "New token" }).click();
 	const dialog = page.getByRole("dialog", { name: "New API token" });
 	await dialog.getByLabel("Name").fill(name);
@@ -150,11 +150,11 @@ async function createToken(
 	await shown.getByRole("button", { name: "Done" }).click();
 }
 
-/** Two-factor from Settings > Security & keys (confirm with the password); returns the secret and the 10 recovery codes. */
+/** Two-factor from Settings > Sign-in security (confirm with the password); returns the secret and the 10 recovery codes. */
 async function enrollTwoFactor(
 	page: Page,
 ): Promise<{ secret: string; codes: string[] }> {
-	await page.goto("/settings/security");
+	await page.goto("/settings/sign-in");
 	await page.getByRole("button", { name: "Set up two-factor" }).click();
 	await confirmWithPassword(page);
 	const setup = page.getByRole("dialog", { name: /two-factor/i });
@@ -191,7 +191,7 @@ test("signs in with the passkey on a known device, no approval, and the list sho
 	await signOut(page);
 	await signInWithPasskey(page).click();
 	await expect(page).toHaveURL(/\/home$/);
-	await page.goto("/settings/security");
+	await page.goto("/settings/sign-in");
 	await expect(passkeyList(page)).toContainText(/Last used .* from LAN/);
 });
 
@@ -233,7 +233,7 @@ test("an API token is confirmed with a passkey, offered before the password", as
 	server,
 }) => {
 	await setUp(page, server);
-	await gotoApp(page, "/settings/api-tokens");
+	await gotoApp(page, "/settings/keys");
 	await page.getByRole("button", { name: "New token" }).click();
 	const dialog = page.getByRole("dialog", { name: "New API token" });
 	await dialog.getByLabel("Name").fill("with a passkey");
@@ -278,7 +278,7 @@ test("Sign in without password and code: no password anywhere, until `neo passke
 	server,
 }) => {
 	await setUp(page, server);
-	await page.goto("/settings/security");
+	await page.goto("/settings/sign-in");
 	await page
 		.getByLabel("Sign in without password and code")
 		.click({ force: true });
@@ -296,7 +296,7 @@ test("Sign in without password and code: no password anywhere, until `neo passke
 	await expect(page).toHaveURL(/\/home$/);
 
 	// A critical call offers the passkey and no password form.
-	await gotoApp(page, "/settings/api-tokens");
+	await gotoApp(page, "/settings/keys");
 	await page.getByRole("button", { name: "New token" }).click();
 	const dialog = page.getByRole("dialog", { name: "New API token" });
 	await dialog.getByLabel("Name").fill("passwordless");
@@ -328,7 +328,7 @@ test("Sign in without password and code: turning two-factor off asks for a passk
 }) => {
 	await setUp(page, server);
 	await enrollTwoFactor(page);
-	await page.goto("/settings/security");
+	await page.goto("/settings/sign-in");
 	await page
 		.getByLabel("Sign in without password and code")
 		.click({ force: true });
@@ -366,7 +366,7 @@ test("Ask for the code with a passkey: sign-in and confirm need the code too, an
 		return totpCode(secret, step * STEP_MS);
 	};
 
-	await page.goto("/settings/security");
+	await page.goto("/settings/sign-in");
 	await page
 		.getByLabel("Ask for the code with a passkey")
 		.click({ force: true });
@@ -389,7 +389,7 @@ test("Ask for the code with a passkey: sign-in and confirm need the code too, an
 	);
 
 	// Two-factor off: the dialog says the passkeys stop asking too.
-	await page.goto("/settings/security");
+	await page.goto("/settings/sign-in");
 	await page.getByRole("button", { name: "Turn off…" }).click();
 	const off = page.getByRole("dialog", { name: "Turn off two-factor?" });
 	await expect(off.getByText(CODE_WITH_PASSKEY_GOES)).toBeVisible();
@@ -433,7 +433,7 @@ test("removing the last passkey warns that the password comes back, and the Inte
 		0,
 	);
 
-	await page.goto("/settings/security");
+	await page.goto("/settings/sign-in");
 	await page.getByRole("button", { name: "Remove MacBook Touch ID" }).click();
 	const remove = page.getByRole("dialog", { name: "Remove MacBook Touch ID?" });
 	await expect(remove.getByText(LAST_WARNING)).toBeVisible();

@@ -26,7 +26,7 @@ describe("decideNavigation (the blocker of a window)", () => {
 		expect(decide("/docker", "/docker/images?pull=1", "PUSH")).toEqual({
 			allow: true,
 		});
-		expect(decide("/settings/security", "/settings/network", "PUSH")).toEqual({
+		expect(decide("/settings/sign-in", "/settings/names", "PUSH")).toEqual({
 			allow: true,
 		});
 		expect(
@@ -64,17 +64,17 @@ describe("decideNavigation (the blocker of a window)", () => {
 		expect(decide("/terminal", "/terminal/abc", "REPLACE")).toEqual({
 			allow: true,
 		});
-		expect(decide("/settings", "/settings/security", "REPLACE")).toEqual({
+		expect(decide("/settings", "/settings/appearance", "REPLACE")).toEqual({
 			allow: true,
 		});
 	});
 
 	it("a REPLACE into another app opens that app's window instead of re-keying this one; a REPLACE to a non-page is refused", () => {
-		expect(decide("/settings/security", "/docker/blog", "REPLACE")).toEqual(
+		expect(decide("/settings/sign-in", "/docker/blog", "REPLACE")).toEqual(
 			open("/docker/blog"),
 		);
-		expect(decide("/settings/security", "/nowhere", "REPLACE")).toEqual(refuse);
-		expect(decide("/settings/security", "/login", "REPLACE")).toEqual(refuse);
+		expect(decide("/settings/sign-in", "/nowhere", "REPLACE")).toEqual(refuse);
+		expect(decide("/settings/sign-in", "/login", "REPLACE")).toEqual(refuse);
 	});
 
 	it("a wizard hands over on a PUSH to another key, and stays for its own steps", () => {
