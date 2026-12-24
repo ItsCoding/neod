@@ -608,10 +608,43 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 		await io(rename(file, target));
 	}
 
+	/** Whether a copy says it is from a later state of the page than this database has (see `baseline`). */
+	const isLater = (updatedAt: number | null, node: NoteTreeNode): boolean =>
+		updatedAt !== null &&
+		node.updatedAt !== undefined &&
+		updatedAt >
+			Math.min(node.updatedAt, baseline.get(node.id) ?? node.updatedAt);
+
+	/**
+	 * Whether the file a write left behind (`bk-`) holds nothing that is not elsewhere: it was never finished, it is a list
+	 * of files, or it is a copy of a page no later than the database has. Everything else whole may be the only one of its
+	 * kind (a copy newer than a restored database, of a page it does not know, or of a newer neod).
+	 */
+	function isSpent(bytes: Buffer): boolean {
+		const text = bytes.toString("utf8");
+		try {
+			JSON.parse(text);
+		} catch {
+			return true;
+		}
+		const parsed = parseBackup(bytes);
+		if (parsed.ok) {
+			const node = deps.tree.get(parsed.file.id);
+			if (node === null) return deps.deleted?.has(parsed.file.id) === true;
+			return !isLater(parsed.file.updatedAt, node);
+		}
+		try {
+			parseManifest(text);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
 	/**
 	 * What a run left in `.tmp/` (it ended, or a call did not answer). A page file that was being moved (`mv-`) is set aside
-	 * in `.orphaned/`: kept and not left where nobody looks. A write that never got into place (`bk-`) is removed, as the copy
-	 * it was to replace is still there; only a whole copy of a page this database does not know is set aside too.
+	 * in `.orphaned/`: kept and not left where nobody looks. A write that never got into place (`bk-`) is removed when it is
+	 * spent (see `isSpent`), and set aside too when not.
 	 */
 	async function keepParked(root: string, stamp: string) {
 		calls.workOn([]);
@@ -622,13 +655,9 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 			const file = joinInside(root, TMP_DIR, name);
 			try {
 				if (name.startsWith("bk-")) {
+					// what cannot be read here (too large, not a plain file) is set aside, not judged
 					const bytes = await readBounded(file);
-					const parsed = bytes === null ? null : parseBackup(bytes);
-					if (
-						!parsed?.ok ||
-						deps.tree.get(parsed.file.id) !== null ||
-						deps.deleted?.has(parsed.file.id)
-					) {
+					if (bytes !== null && isSpent(bytes)) {
 						await io(unlink(file));
 						continue;
 					}
@@ -699,18 +728,13 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 	async function mayBeLater(
 		file: string,
 		node: NoteTreeNode,
-		baseline: number | undefined,
 	): Promise<boolean> {
 		if (node.updatedAt === undefined) return false;
 		const bytes = await readBounded(file);
 		if (bytes === null) return true;
 		const parsed = parseBackup(bytes);
 		if (!parsed.ok || parsed.file.id !== node.id) return true;
-		if (parsed.file.updatedAt === null) return false;
-		return (
-			parsed.file.updatedAt >
-			Math.min(node.updatedAt, baseline ?? node.updatedAt)
-		);
+		return isLater(parsed.file.updatedAt, node);
 	}
 
 	// -- one export run --
@@ -1062,7 +1086,7 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 							(await holds(file, entry.hash)) === "yes";
 						// The manifest vouches for the file, but a database restored from an older copy has the older state of the
 						// page: a file from a later state is kept in .orphaned/, not replaced.
-						if (mine && (await mayBeLater(file, node, baseline.get(id))))
+						if (mine && (await mayBeLater(file, node)))
 							mine = false;
 						if (!mine) {
 							// Not a file this writer put there (or changed since): never overwritten. When it is exactly what would be

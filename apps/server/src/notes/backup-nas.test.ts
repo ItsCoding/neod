@@ -393,6 +393,31 @@ describe("what a run left in .tmp/", () => {
 		expect(w.status()).toMatchObject({ lastError: null, pending: 0 });
 	});
 
+	test("a whole copy later than the database has, or of a newer neod, is set aside; a spent list is removed", async () => {
+		const w = await backedUp();
+		const whole = JSON.parse(read("Page 1.json"));
+		const later = JSON.stringify({ ...whole, updatedAt: 99 });
+		const newer = JSON.stringify({ ...whole, version: 2, blocks: [] });
+		const newerList = JSON.stringify({ version: 2, notes: {} });
+		writeFileSync(join(root, ".tmp/bk-later"), later);
+		writeFileSync(join(root, ".tmp/bk-newer"), newer);
+		writeFileSync(join(root, ".tmp/bk-newer-list"), newerList);
+		writeFileSync(join(root, ".tmp/bk-list"), manifest());
+		bodies.set(id(1), "edited");
+		ask(w, 1);
+		await run(w);
+		expect(files().filter((f) => f.startsWith(".tmp/"))).toEqual([]);
+		const aside = files()
+			.filter((f) => f.startsWith(".orphaned/"))
+			.sort();
+		expect(aside.map((f) => f.split("/").at(-1))).toEqual([
+			"bk-later",
+			"bk-newer",
+			"bk-newer-list",
+		]);
+		expect(aside.map(read)).toEqual([later, newer, newerList]);
+	});
+
 	test("one whose call is still out is left alone", async () => {
 		nodes = [page(1), page(2)];
 		const w = await backedUp();
