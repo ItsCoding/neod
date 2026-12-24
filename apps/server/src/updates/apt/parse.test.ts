@@ -1,11 +1,18 @@
 import { MOCK_APT_CHECK_LOG } from "@neo/host";
 import { describe, expect, test } from "vitest";
 import {
+	cutText,
 	isSecurityOrigin,
 	parseCheckLog,
 	parseSimulate,
 	summaryOfCheck,
 } from "./parse.js";
+
+test("cutText keeps the limit and does not take a surrogate pair apart", () => {
+	expect(cutText("abcd", 4)).toBe("abcd");
+	expect(cutText("abcde", 4)).toBe("abc…");
+	expect(cutText("ab😀de", 4)).toBe("ab…");
+});
 
 describe("parseCheckLog", () => {
 	test("a Debian 13 check: packages with versions, origin, security flag, size, restart reason; security first", () => {

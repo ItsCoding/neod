@@ -10,6 +10,7 @@ import {
 	securityKernelNote,
 	type VmCheckView,
 } from "@neo/shared";
+import { cutText } from "../updates/apt/parse.js";
 import type { ExposureFacts, ExposureTarget } from "./exposure.js";
 import { exposureOf } from "./exposure.js";
 
@@ -175,10 +176,13 @@ export function createOverview(deps: OverviewDeps): Overview {
 			.join(" · ");
 		return {
 			...base,
-			summary:
+			// `OverviewRow.summary` takes 400: a longer one would fail the whole overview
+			summary: cutText(
 				(waiting
 					? `${waiting.charAt(0).toUpperCase()}${waiting.slice(1)}`
 					: "Up to date") + reboot,
+				400,
+			),
 			state: kernel ? "security" : stateOfPackages(packages),
 			updates: packages,
 			reason: null,

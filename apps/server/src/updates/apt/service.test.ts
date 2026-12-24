@@ -1,5 +1,7 @@
 import { createMockHelperHandle, MOCK_APT_CHECK_LOG } from "@neo/host";
+import { AptRun, AptRunDetail } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { z } from "zod";
 import { runMigrations } from "../../db/migrate.js";
 import { openDb } from "../../db/open.js";
 import { aptRun } from "../../db/schema.js";
@@ -1033,5 +1035,23 @@ describe("a held security kernel on Home", () => {
 		await checked(r);
 		expect(r.apt.waiting()).toBe(1);
 		expect(r.apt.attention()[0]?.title).toBe("1 security update waiting");
+	});
+
+	test("a long reason is cut in the run's summary, so the history can still be read", async () => {
+		const r = mk();
+		r.helper.apt.setCheckLog(
+			log("", false).replace(
+				"== end ==",
+				"neo-kernel-held: linux-image-amd64 An earlier installation did not finish, or another one is running right now. If this stays, run sudo dpkg --configure -a on this computer. An older kernel is still there.\n== end ==",
+			),
+		);
+		await checked(r);
+		const [run] = z.array(AptRun).parse(r.apt.runs());
+		expect(run?.summary).toHaveLength(200);
+		expect(run?.summary).toMatch(
+			/^1 update found \(1 security\); a security kernel is held: An earlier installation did not finish.*…$/,
+		);
+		const detail = await r.apt.run(run?.id ?? "");
+		expect(() => AptRunDetail.parse(detail)).not.toThrow();
 	});
 });

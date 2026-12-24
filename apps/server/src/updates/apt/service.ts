@@ -27,7 +27,7 @@ import { desc, eq } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import { aptRun } from "../../db/schema.js";
 import { type AptFiles, lastUnattendedRun, realAptFiles } from "./files.js";
-import { parseCheckLog, summaryOfCheck } from "./parse.js";
+import { cutText, parseCheckLog, summaryOfCheck } from "./parse.js";
 
 const KEEP_RUNS = 200;
 const MAX_LOG_CHARS = 256 * 1024;
@@ -322,7 +322,8 @@ export class AptService {
 				state: patch.state,
 				endedAt: patch.endedAt,
 				exitStatus: patch.exitStatus ?? null,
-				summary: patch.summary,
+				// `AptRun.summary` takes 200: one longer row would fail the whole history
+				summary: cutText(patch.summary, 200),
 				...(patch.log !== undefined ? { log: patch.log } : {}),
 				...(patch.result ? { result: patch.result } : {}),
 			})

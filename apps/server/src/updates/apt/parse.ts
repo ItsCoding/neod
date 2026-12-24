@@ -151,6 +151,14 @@ export function parseSimulate(
 	return { packages, keptBack };
 }
 
+/** At most `max` UTF-16 units (what an output schema counts), `…` where it was cut, never half of a surrogate pair. */
+export function cutText(text: string, max: number): string {
+	if (text.length <= max) return text;
+	const last = text.charCodeAt(max - 2);
+	const end = last >= 0xd800 && last <= 0xdbff ? max - 2 : max - 1;
+	return `${text.slice(0, end)}…`;
+}
+
 /** One line for the history: "3 updates found (1 security)". A security kernel that is only kept back counts too. */
 export function summaryOfCheck(result: ParsedCheck): string {
 	const kernels = kernelsBeside(result.packages, result.kernels).length;

@@ -1,11 +1,13 @@
-import type {
-	AptPackage,
-	AptStatusView,
-	Machine,
-	NeoUpdateState,
-	VmCheckView,
+import {
+	type AptPackage,
+	type AptStatusView,
+	type Machine,
+	type NeoUpdateState,
+	OverviewRow,
+	type VmCheckView,
 } from "@neo/shared";
 import { describe, expect, test } from "vitest";
+import { z } from "zod";
 import type { ExposureFacts } from "./exposure.js";
 import {
 	createOverview,
@@ -217,6 +219,31 @@ describe("host row", () => {
 			}),
 		);
 		expect(host).toMatchObject({ summary, state });
+	});
+
+	test("a very long held reason is cut, so the overview can still be read", async () => {
+		const held = `${"x".repeat(399)}.`;
+		const found = await rows(
+			deps({
+				apt: {
+					status: async () =>
+						apt({
+							lastCheck: {
+								checkedAt: 1,
+								packages: [pkg("a")],
+								keptBack: [],
+								downloadBytes: 0,
+								kernels: [{ ...kernel, held }],
+							},
+						}),
+				},
+			}),
+		);
+		const [host] = z.array(OverviewRow).parse(found);
+		expect(host?.summary).toHaveLength(400);
+		expect(host?.summary).toMatch(
+			/^1 update · a security kernel is held: x+…$/,
+		);
 	});
 
 	test("updates without a security one are 'updates'", async () => {
