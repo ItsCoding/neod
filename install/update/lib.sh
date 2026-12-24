@@ -36,7 +36,7 @@ update_preboot_refresh() {
 	[ -f "$NEO_UPDATE_PREBOOT_CONF" ] || return 0
 	update_say "rebuilding the unlock environment's initramfs images for $1"
 	"$NEO_UPDATE_PREBOOT_BIN" refresh --now ||
-		update_say "the unlock environment's images could not be rebuilt or did not pass their check; look at the Encryption card before a reboot. The daily check tries again (sudo neo-preboot refresh --now)"
+		update_say "the unlock environment's images could not be rebuilt or did not pass their check; look at the Encryption card (Settings > Sign-in security) before a reboot. The daily check tries again (sudo neo-preboot refresh --now)"
 	return 0
 }
 
@@ -45,7 +45,7 @@ update_preboot_refresh() {
 update_preboot_hold() {
 	[ -f "$NEO_UPDATE_PREBOOT_CONF" ] || return 0
 	"$NEO_UPDATE_PREBOOT_BIN" build-failed "neod was rolled back to $1: the initramfs images are being built again" ||
-		update_say "the reboot could not be held back; look at the Encryption card before a reboot (sudo neo-preboot refresh --now)"
+		update_say "the reboot could not be held back; look at the Encryption card (Settings > Sign-in security) before a reboot (sudo neo-preboot refresh --now)"
 	return 0
 }
 

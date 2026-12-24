@@ -10,7 +10,7 @@ or console) before the system starts. What that environment is, what `/boot` sho
 in `docs/encrypted-state.md`.
 
 It takes a person at the machine: a reboot, a password typed at the unlock page, `ssh` or the console, and a few commands.
-There is no button in the panel for it. The Encryption card shows the commands.
+There is no button in the panel for it. The Encryption card (Settings > Sign-in security) shows the commands.
 
 **Read this before you start:**
 
@@ -140,7 +140,7 @@ volume is opened as every other.
 
 After that boot the system runs normally and `neo-preboot-reencrypt.service` encrypts the rest of the disk, in the background with
 idle I/O priority. Roughly `data in use / 150 MB/s` (on slower disks and under emulation: about 45 MB/s, so 20 GiB take 8 minutes
-there). The panel shows the Encryption card's bar; or:
+there). The panel shows a progress bar on the Encryption card (Settings > Sign-in security); or:
 
 ```
 sudo neo-preboot inplace status
@@ -247,5 +247,5 @@ restore from the backup.
 ## For neod
 
 `neo-preboot inplace status --json` prints the progress (`state`, `bytesDone`, `bytesTotal`, `rateBps`, `etaSeconds`, `at`) that the
-Encryption card shows. The texts the card shows (the help with these commands, the progress line) are in
+Encryption card (Settings > Sign-in security) shows. The texts the card shows (the help with these commands, the progress line) are in
 `packages/shared/src/encrypt-in-place-help.ts`.

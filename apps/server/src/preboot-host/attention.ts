@@ -12,7 +12,11 @@ import { OUTDATED_IMAGE_WARNING, pinnedImageOnlyOutdated } from "./guard.js";
 // it every minute), so this is a plain function of that answer. The levels are warn and error only (the Home schema has no "info"):
 // the progress of an encryption pass is a warn that goes away when the pass is done.
 
-const HREF = "/settings/security";
+const HREF = "/settings/sign-in#encryption";
+/** Where the card is, for the sentences that send the owner to it. */
+const CARD = "the Encryption card (Settings > Sign-in security)";
+/** The longest detail Home takes (`AttentionItem`): the commands stand at the end of a detail and must not be cut. */
+const DETAIL_MAX = 1000;
 
 const minutes = (seconds: number): string => {
 	const m = Math.ceil(seconds / 60);
@@ -65,9 +69,9 @@ function inplaceItems(status: EncryptionStatus): AttentionItem[] {
 			title: "Encrypting the system disk was refused; the host boots as before",
 			detail: `${
 				status.inplaceReason ?? "The step record gives no reason."
-			} Nothing was encrypted. Open the Encryption card for what to do next.`.slice(
+			} Nothing was encrypted. Open ${CARD} for what to do next.`.slice(
 				0,
-				500,
+				DETAIL_MAX,
 			),
 			href: HREF,
 		});
@@ -82,7 +86,7 @@ function inplaceItems(status: EncryptionStatus): AttentionItem[] {
 			detail:
 				`${bootSplit.missing[0] ?? "A file of the in-place steps cannot be read"}. ${UNREADABLE_FILE_REMEDY}`.slice(
 					0,
-					500,
+					DETAIL_MAX,
 				),
 			href: HREF,
 		});
@@ -94,7 +98,7 @@ function inplaceItems(status: EncryptionStatus): AttentionItem[] {
 			detail:
 				`${bootSplit.missing.slice(0, 2).join("; ") || "The split of /boot did not complete."} Do not reboot until it is finished: run sudo neo-preboot inplace finish.`.slice(
 					0,
-					500,
+					DETAIL_MAX,
 				),
 			href: HREF,
 		});
@@ -136,9 +140,9 @@ export function prebootAttention(
 				status.pinnedKernel === null
 					? "No kernel with a checked unlock environment is set to boot next."
 					: `The kernel that boots next (${status.pinnedKernel}) has no complete unlock environment.`
-			}${missingOf(status)} A reboot now would need a keyboard at the box. Press Rebuild now on the Encryption card, or run sudo neo-preboot refresh --now.`.slice(
+			}${missingOf(status)} A reboot now would need a keyboard at the box. Press Rebuild now on ${CARD}, or run sudo neo-preboot refresh --now.`.slice(
 				0,
-				500,
+				DETAIL_MAX,
 			),
 			href: HREF,
 		});
@@ -150,9 +154,9 @@ export function prebootAttention(
 			level: "error",
 			title: "The unlock environment is outdated: do not reboot",
 			detail:
-				`The kernel that boots next (${status.pinnedKernel}) has an unlock environment that was not rebuilt after its inputs changed: it may still hold what was taken away, such as a removed ssh key. A reboot is held back. Press Rebuild now on the Encryption card, or run sudo neo-preboot refresh --now.`.slice(
+				`The kernel that boots next (${status.pinnedKernel}) has an unlock environment that was not rebuilt after its inputs changed: it may still hold what was taken away, such as a removed ssh key. A reboot is held back. Press Rebuild now on ${CARD}, or run sudo neo-preboot refresh --now.`.slice(
 					0,
-					500,
+					DETAIL_MAX,
 				),
 			href: HREF,
 		});
@@ -163,9 +167,9 @@ export function prebootAttention(
 			level: "error",
 			title: "The unlock environment is not rebuilt: do not reboot",
 			detail:
-				`Reason: ${failed}. ${outdated ? `${OUTDATED_IMAGE_WARNING}. ` : ""}A reboot is held back until every image is built and passes its check. If something failed, repair it, then press Rebuild now on the Encryption card or run sudo neo-preboot refresh --now.`.slice(
+				`Reason: ${failed}. ${outdated ? `${OUTDATED_IMAGE_WARNING}. ` : ""}A reboot is held back until every image is built and passes its check. If something failed, repair it, then press Rebuild now on ${CARD} or run sudo neo-preboot refresh --now.`.slice(
 					0,
-					500,
+					DETAIL_MAX,
 				),
 			href: HREF,
 		});
@@ -192,8 +196,7 @@ export function prebootAttention(
 			id: "preboot-reencrypt-failed",
 			level: "error",
 			title: "Encrypting the system disk stopped with an error",
-			detail:
-				"Part of the disk may not be encrypted yet. Open the Encryption card for what to do next.",
+			detail: `Part of the disk may not be encrypted yet. Open ${CARD} for what to do next.`,
 			href: HREF,
 		});
 	}

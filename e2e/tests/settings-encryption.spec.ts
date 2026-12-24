@@ -3,7 +3,7 @@ import { expect, test } from "../fixtures/mock-server.ts";
 import { appFrame, gotoApp } from "../fixtures/native.ts";
 import { confirmWithPassword, firstRunSetup } from "../fixtures/session.ts";
 
-// Settings > Security & keys, the Encryption card on the mock host (T21, T24): what it says on a host encrypted by the move tool, while
+// Settings > Sign-in security, the Encryption card on the mock host (T21, T24): what it says on a host encrypted by the move tool, while
 // an in-place pass runs, and when the unlock environment of the kernel that boots next is incomplete (the Rebuild now button, a critical
 // call that asks for the password). `NEO_MOCK_ENCRYPTION` picks the mode; every test starts its own server. Both projects.
 const FEATURES = "home,machines,docker,terminal,settings,desktop";
@@ -21,7 +21,7 @@ test.describe("encrypted by the move tool", () => {
 		server,
 	}) => {
 		await firstRunSetup(page, server);
-		await gotoApp(page, "/settings/security");
+		await gotoApp(page, "/settings/sign-in");
 		const enc = card(page);
 		await expect(enc.getByText("Encrypted at boot")).toBeVisible();
 		await expect(enc.getByText("On", { exact: true })).toBeVisible();
@@ -59,7 +59,7 @@ test.describe("encrypted in place, the pass is running", () => {
 		server,
 	}) => {
 		await firstRunSetup(page, server);
-		await gotoApp(page, "/settings/security");
+		await gotoApp(page, "/settings/sign-in");
 		const enc = card(page);
 		await expect(enc.getByText("Encrypting the disk")).toBeVisible();
 		await expect(enc.getByText("42 %", { exact: true })).toBeVisible();
@@ -78,7 +78,7 @@ test.describe("the unlock environment is incomplete", () => {
 		server,
 	}) => {
 		await firstRunSetup(page, server);
-		await gotoApp(page, "/settings/security");
+		await gotoApp(page, "/settings/sign-in");
 		const enc = card(page);
 		await expect(
 			enc.getByText("The unlock environment is incomplete: do not reboot"),
@@ -114,7 +114,7 @@ test.describe("no encryption", () => {
 		server,
 	}) => {
 		await firstRunSetup(page, server);
-		await gotoApp(page, "/settings/security");
+		await gotoApp(page, "/settings/sign-in");
 		const enc = card(page);
 		await expect(enc.getByText("Off", { exact: true })).toBeVisible();
 		await expect(enc.getByRole("button", { name: "Rebuild now" })).toHaveCount(

@@ -15,6 +15,8 @@ export const LOCKOUT_INTERVAL_MS = 6 * 3600_000;
 /** How often a watch with `enabled` looks whether the host has become encrypted. */
 export const LOCKOUT_FOLLOW_MS = 60_000;
 const HREF = "/settings/sign-in";
+/** On a preboot host the problems are about the unlock environment: that is the Encryption card on the same page. */
+const PREBOOT_HREF = `${HREF}#encryption`;
 const TITLE =
 	"After a reboot this host may not be reachable while it is locked";
 
@@ -58,6 +60,15 @@ export class LockoutWatch {
 	private running: Promise<void> = Promise.resolve();
 	constructor(private readonly d: LockoutWatchDeps) {}
 
+	/** False on a preboot host (`needsLogin` of the deps). */
+	private needsLogin(): boolean {
+		return (
+			(typeof this.d.needsLogin === "function"
+				? this.d.needsLogin()
+				: this.d.needsLogin) !== false
+		);
+	}
+
 	/**
 	 * One check now. Serialised. A single failure after an answer keeps that answer (a helper restart is not news); a failure with no
 	 * answer before it, or a second one in a row, becomes the item itself, so a check that cannot run never leaves Home silent
@@ -70,10 +81,7 @@ export class LockoutWatch {
 				return;
 			}
 			const login = this.d.login();
-			const needsLogin =
-				(typeof this.d.needsLogin === "function"
-					? this.d.needsLogin()
-					: this.d.needsLogin) !== false;
+			const needsLogin = this.needsLogin();
 			if (needsLogin && (login === undefined || login === "")) {
 				this.problems = [
 					"no login user is known (NEO_LOGIN_USER in neo.env), so ssh while the host is locked cannot be checked",
@@ -133,7 +141,7 @@ export class LockoutWatch {
 				level: "warn",
 				title: TITLE,
 				detail: detail.slice(0, 500),
-				href: HREF,
+				href: this.needsLogin() ? HREF : PREBOOT_HREF,
 			},
 		];
 	}

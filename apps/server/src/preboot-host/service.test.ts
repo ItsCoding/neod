@@ -75,6 +75,23 @@ describe("prebootAttention", () => {
 		expect(items[0]?.detail).toContain("sudo neo-preboot refresh --now");
 	});
 
+	test("the items lead to the Encryption card and say where it is, without cutting the command off", () => {
+		const [item] = prebootAttention(
+			status({
+				initramfs: [
+					bad("6.12.2", ["a".repeat(120), "b".repeat(120), "c".repeat(120)]),
+				],
+				pinnedKernel: "6.12.2",
+			}),
+		);
+		expect(item?.href).toBe("/settings/sign-in#encryption");
+		expect(item?.detail).toContain(
+			"the Encryption card (Settings > Sign-in security)",
+		);
+		expect(item?.detail).toMatch(/sudo neo-preboot refresh --now\.$/);
+		expect(AttentionItem.safeParse(item).success).toBe(true);
+	});
+
 	test("nothing assumed good: no pinned kernel, or none with a verdict, is the same error", () => {
 		expect(ids(status({ pinnedKernel: null }))).toEqual(["preboot-incomplete"]);
 		expect(ids(status({ pinnedKernel: "6.12.9" }))).toEqual([
@@ -567,7 +584,7 @@ describe("an image that is only outdated on Home (E9)", () => {
 			}),
 		);
 		expect(items.map((i) => i.id)).toEqual(["preboot-build-failed"]);
-		// right after the reason, where the 500-character cut cannot drop it
+		// right after the reason, where no cut can drop it
 		expect(items[0]?.detail).toContain(
 			"Reason: an authorized ssh key. The image that boots next is outdated and may still hold what was taken away (such as a removed ssh key). A reboot is held back",
 		);

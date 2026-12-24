@@ -67,7 +67,7 @@ The recovery key may be typed with or without dashes. A wrong try says `Wrong pa
 **Tries.** Five wrong tries from one address in 15 minutes lock that address out at the page. Twenty wrong tries from all network
 sources together (page and ssh) in 15 minutes stop every network try for 15 minutes. The console has no extra limit: the password check
 itself takes about two seconds. The counters live in memory: a power cycle resets them. Every try (time, address, ok or not) is written
-down and shown after the unlock in Settings > Security > Unlock log. Home flags failed tries that came before the unlock.
+down and shown after the unlock in Settings > Sign-in security > Unlock log. Home flags failed tries that came before the unlock.
 
 **Memory.** The host needs **at least 2 GiB of RAM**. The unlock environment holds about 0.5 GiB while it waits (one emulated measurement:
 493 MiB; the move runbook has you measure it on the real host), and the password check needs the memory of the key slot, up to
@@ -156,7 +156,7 @@ then boots **the newest kernel whose image passed the check**, and never one tha
 - `sudo neo-preboot status` shows the cipher, key slots, the pinned kernel and the result for each image.
 - `sudo neo-preboot check` checks every image (`ok <kernel>` or `problem <kernel>` and what is missing).
 - `sudo neo-preboot refresh --now` rebuilds the images (also done when ssh keys, network, certificate, Tailscale node or DNS settings
-  change, when neod updates or is rolled back, and daily). The Encryption card in Settings > Security has the same as **Rebuild now**.
+  change, when neod updates or is rolled back, and daily). The Encryption card in Settings > Sign-in security has the same as **Rebuild now**.
 - `sudo neo-preboot pin` moves the GRUB default to the newest good image.
 
 **Removing an ssh key** (from `/etc/neo/preboot/authorized_keys`, or by `neo-preboot prepare` after you removed it from your login's keys)

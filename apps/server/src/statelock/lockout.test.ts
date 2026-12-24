@@ -197,6 +197,22 @@ describe("LockoutWatch on a host that is encrypted later", () => {
 		return { watch, timers, asked };
 	}
 
+	test("on a preboot host the item leads to the Encryption card", async () => {
+		const watch = new LockoutWatch({
+			needsLogin: () => false,
+			check: async () => ({
+				problems: ["no ssh key feeds the unlock environment"],
+			}),
+			login: () => undefined,
+			addresses: async () => [],
+			log: { warn: () => {} },
+		});
+		await watch.run();
+		const [item] = watch.attention();
+		expect(item?.href).toBe("/settings/sign-in#encryption");
+		expect(() => AttentionItem.parse(item)).not.toThrow();
+	});
+
 	test("a plain host is never checked and shows nothing", async () => {
 		const g = gated({ on: false });
 		await g.watch.run();

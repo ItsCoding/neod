@@ -121,7 +121,7 @@ function InplaceBanners({
 	);
 }
 
-/** Settings > Security & keys: whether the system disk is encrypted at boot, how the host is unlocked, and whether the unlock environment is whole. */
+/** Settings > Sign-in security: whether the system disk is encrypted at boot, how the host is unlocked, and whether the unlock environment is whole. */
 export function EncryptionCard() {
 	const status = useQuery({
 		queryKey: ENCRYPTION_QUERY_KEY,

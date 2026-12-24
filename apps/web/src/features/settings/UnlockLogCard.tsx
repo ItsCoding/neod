@@ -36,7 +36,7 @@ const sourceText = (source: string): string =>
 				: source;
 
 /**
- * Settings > Security & keys: when the encrypted state was opened or tried, and from where. Shown only when this host uses the
+ * Settings > Sign-in security: when the encrypted state was opened or tried, and from where. Shown only when this host uses the
  * encrypted state (otherwise nothing at all). The log is read-only; the one button dismisses Home's notice about failed tries.
  */
 export function UnlockLogCard() {

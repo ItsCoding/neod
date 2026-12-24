@@ -155,7 +155,7 @@ export interface AppServices {
 	apiTokens?: TokenService;
 	/** The unlock log of the encrypted state volume (migration 0054). Present when the host is built with the state lock configured; main.ts makes it. */
 	statelock?: UnlockLog;
-	/** Preboot disk encryption: the facts the root helper reads (Settings > Security, Home, the lockout watch). Present when the host is built for it; main.ts makes it. */
+	/** Preboot disk encryption: the facts the root helper reads (Settings > Sign-in security, Home, the lockout watch). Present when the host is built for it; main.ts makes it. */
 	preboot?: PrebootHost;
 	/** Present when `machines` is in the features list. */
 	machines?: MachineService;

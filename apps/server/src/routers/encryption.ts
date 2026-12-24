@@ -5,7 +5,7 @@ import { pinnedImageOnlyOutdated } from "../preboot-host/guard.js";
 import { NOT_CONFIGURED } from "../preboot-host/service.js";
 import { authedProcedure, criticalStep, router } from "../trpc.js";
 
-// Preboot disk encryption in Settings > Security (docs/encrypted-state.md). The status is shown to the owner's browser session only: an
+// Preboot disk encryption in Settings > Sign-in security (docs/encrypted-state.md). The status is shown to the owner's browser session only: an
 // API token (the MCP tools) never reads it or rebuilds anything. The status holds facts and flags, never a key or a password.
 
 const PANEL_ONLY = "The encryption status is shown in the panel.";

@@ -445,7 +445,7 @@ Look at:
 
 - the panel opens; Home has no critical item (an item about the unlock environment would be one);
 - your stacks and VMs are running (`finish` lists the ones that ran before and do not now);
-- Settings > Security > Encryption shows the disk as encrypted, and the unlock environment ✓ for the kernel that boots next;
+- Settings > Sign-in security > Encryption shows the disk as encrypted, and the unlock environment ✓ for the kernel that boots next;
 - `sudo neo-preboot status` and `sudo neo-preboot check` (the second says `ok <kernel>`);
 - Tailscale: the host is on its **old** tailnet IP and name.
 
