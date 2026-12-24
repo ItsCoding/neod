@@ -106,6 +106,7 @@ export {
 	type ComposeWall,
 	nodeWallPaths,
 	projectGrant,
+	runsUnlimited,
 	type WallDenial,
 	type WallGrant,
 	type WallMode,

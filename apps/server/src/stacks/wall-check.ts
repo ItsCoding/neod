@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import {
 	type ComposeModel,
@@ -44,6 +45,27 @@ export interface WallCheckDeps {
 	work: string;
 	/** How paths are looked at (tests). */
 	wallPaths?: WallPaths;
+	/** How long a stack's folder may take to answer before the stack is left out (default 5 s), and its `stat` (tests). */
+	answerMs?: number;
+	stat?: (path: string) => Promise<unknown>;
+}
+
+const ANSWER_MS = 5000;
+
+/** Whether the file system answers about `path` at all; that nothing is there is an answer. */
+function answers(
+	path: string,
+	ms: number,
+	look: (path: string) => Promise<unknown> = stat,
+): Promise<boolean> {
+	return new Promise((done) => {
+		const timer = setTimeout(() => done(false), ms);
+		const answered = () => {
+			clearTimeout(timer);
+			done(true);
+		};
+		look(path).then(answered, answered);
+	});
 }
 
 const messageOf = (error: unknown): string =>
@@ -124,6 +146,11 @@ async function check(
 	stack: WallStack,
 ): Promise<{ problem: string | null; unchecked?: string }> {
 	const layout = stackLayout(deps.roots, stack);
+	// asked before the folder is touched in a way that would hold up the server: a share that hangs never answers
+	if (
+		!(await answers(layout.projectDir, deps.answerMs ?? ANSWER_MS, deps.stat))
+	)
+		return { problem: null, unchecked: "its folder does not answer" };
 	const deployed = existsSync(layout.frozen);
 	const config = async (project: ComposeProject) =>
 		(await deps.compose.config(project, { interpolate: true })).model;

@@ -212,6 +212,21 @@ describe("whether the limit would stop a stack", () => {
 		},
 	);
 
+	test("a folder that never answers is left out, and Compose is not started on it", async () => {
+		onDisk();
+		const c = compose();
+		const found = await checkStack(
+			{ ...c.deps, answerMs: 10, stat: () => new Promise(() => {}) },
+			stack,
+		);
+		expect(found).toEqual({
+			name: "blog",
+			problem: null,
+			unchecked: "its folder does not answer",
+		});
+		expect(c.asked).toEqual([]);
+	});
+
 	test("one stack at a time, and none after neod says to stop", async () => {
 		onDisk();
 		let stop = false;

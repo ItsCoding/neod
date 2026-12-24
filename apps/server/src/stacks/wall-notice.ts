@@ -1,5 +1,10 @@
 import { mkdirSync } from "node:fs";
-import type { DockerDriver, WallPaths, WallState } from "@neo/host";
+import {
+	type DockerDriver,
+	runsUnlimited,
+	type WallPaths,
+	type WallState,
+} from "@neo/host";
 import type { AttentionItem } from "@neo/shared";
 import { stackHref } from "./attention.js";
 import type { StackRoots } from "./layout.js";
@@ -122,7 +127,11 @@ export class WallNotice {
 					id: "compose-wall",
 					level: "warn",
 					title: "Compose runs without its second protection",
-					detail: `${capital(wallReason(this.state.why))}. Stacks deploy as before. ${DOCS}`,
+					detail: `${capital(wallReason(this.state.why))}. ${
+						runsUnlimited(this.state.why)
+							? "Stacks deploy as before."
+							: "neod does not start Compose until this is fixed."
+					} ${DOCS}`,
 					href: "/docker",
 				},
 			];
