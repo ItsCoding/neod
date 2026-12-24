@@ -264,9 +264,11 @@ export interface UserSwitch {
 	getegid?(): number;
 	seteuid?(id: number): void;
 	setegid?(id: number): void;
+	getgroups?(): number[];
+	setgroups?(ids: number[]): void;
 }
 
-/** Runs `work` (synchronous) as the user `uid`:`gid`, then goes back. */
+/** Runs `work` (synchronous) as the user `uid`:`gid`, in no other group, then goes back. */
 export function runAs<T>(
 	uid: number,
 	gid: number,
@@ -276,7 +278,9 @@ export function runAs<T>(
 	const user = ids.geteuid?.();
 	const group = ids.getegid?.();
 	if (user === undefined || group === undefined || user === uid) return work();
-	// the group first: once the user is switched, the group cannot be
+	const groups = ids.getgroups?.();
+	// the groups first: once the user is switched, they cannot be
+	ids.setgroups?.([gid]);
 	ids.setegid?.(gid);
 	try {
 		ids.seteuid?.(uid);
@@ -284,6 +288,7 @@ export function runAs<T>(
 	} finally {
 		ids.seteuid?.(user);
 		ids.setegid?.(group);
+		if (groups) ids.setgroups?.(groups);
 	}
 }
 

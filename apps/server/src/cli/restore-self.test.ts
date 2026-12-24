@@ -785,6 +785,10 @@ describe("running work as another user", () => {
 		const ids = {
 			geteuid: () => user,
 			getegid: () => group,
+			getgroups: () => [group, 4, 27],
+			setgroups: (ids: number[]) => {
+				calls.push(`groups ${ids.join(",")}`);
+			},
 			seteuid: (id: number) => {
 				calls.push(`user ${id}`);
 			},
@@ -808,11 +812,13 @@ describe("running work as another user", () => {
 		);
 		expect(done).toBe(5);
 		expect(calls).toEqual([
+			"groups 997",
 			"group 997",
 			"user 998",
 			"work",
 			"user 0",
 			"group 0",
+			"groups 0,4,27",
 		]);
 	});
 
@@ -822,7 +828,14 @@ describe("running work as another user", () => {
 			throw new Error("no");
 		};
 		expect(() => runAs(998, 997, work, ids)).toThrow("no");
-		expect(calls).toEqual(["group 997", "user 998", "user 0", "group 0"]);
+		expect(calls).toEqual([
+			"groups 997",
+			"group 997",
+			"user 998",
+			"user 0",
+			"group 0",
+			"groups 0,4,27",
+		]);
 	});
 
 	test("changes nothing for that user itself", () => {
