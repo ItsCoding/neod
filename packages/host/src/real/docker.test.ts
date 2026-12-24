@@ -9,7 +9,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { HostExec, SpawnStream } from "../ports.js";
 import { createRealDocker } from "./docker.js";
 
@@ -1278,6 +1278,36 @@ describe("readVolume", () => {
 		expect(removes).toHaveLength(1);
 		expect(removes[0]?.args.slice(0, 2)).toEqual(["rm", "-f"]);
 		expect(removes[0]?.args[2]).toMatch(/^neo-volread-/);
+	});
+
+	// `docker run` passes SIGTERM on and stays until its output is written: unread output would keep the client for ever
+	test("a killed reader whose output nobody reads has it closed after a moment", async () => {
+		const image = `restic/restic@sha256:${"b".repeat(64)}`;
+		vi.useFakeTimers();
+		try {
+			const { docker } = driver();
+			const readers = [
+				docker.readVolume(spec),
+				docker.runOnceStream({
+					image,
+					args: ["dump"],
+					mounts: [],
+					network: "none",
+					labels: {},
+					name: "neo-restic-0123456789ab",
+				}),
+			];
+			for (const child of readers) {
+				const out = child.stdout as PassThrough;
+				child.kill();
+				// not at once: a reader that does read gets the rest and the end of it
+				expect(out.destroyed).toBe(false);
+				await vi.advanceTimersByTimeAsync(2000);
+				expect(out.destroyed).toBe(true);
+			}
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
 
