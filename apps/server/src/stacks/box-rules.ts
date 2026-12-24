@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import type { ComposeModel } from "@neo/host";
 import { isLocalImageRef } from "@neo/shared";
-import { composeYaml, MAX_YAML } from "./compose-yaml.js";
+import { looseYaml } from "./compose-yaml.js";
 import { isInside } from "./layout.js";
 
 // What a stack on another box may use (second-box phase 3, D8, as the owner answered question 1 on 2026-12-23): everything this
@@ -81,11 +81,8 @@ function fileSources(model: Obj): string[] {
 }
 
 function written(text: string | undefined): Obj {
-	// (what neod does not read as YAML its own walk of the file refuses; reading it here would keep the server busy)
-	if (text === undefined || text.length > MAX_YAML) return {};
-	const read = composeYaml(text);
-	if ("why" in read || read.docs.length !== 1) return {};
-	const [doc] = read.docs;
+	// (the lenient reading: it also sees an include or extends in a form that neod's own walk of the file refuses)
+	const doc = text === undefined ? null : looseYaml(text)?.doc;
 	return isObj(doc) ? doc : {};
 }
 

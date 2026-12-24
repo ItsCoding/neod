@@ -219,6 +219,19 @@ describe("a text neod does not read as YAML is not read for the rules either", (
 	});
 
 	test.each([
+		["include", "include: {path: /srv/x.yaml}\n"],
+		["include", "include: [/srv/x.yaml]\n"],
+		["extends", "services: {app: {image: a, extends: {file: /srv/x.yaml}}}\n"],
+	])(
+		"an %s in a form that neod's own walk refuses is found too",
+		(_what, text) => {
+			expect(boxWrittenRules(DIR, text).map((r) => r.code)).toEqual([
+				"outside",
+			]);
+		},
+	);
+
+	test.each([
 		["larger than neod reads", `${include}# ${"x".repeat(512 * 1024)}\n`],
 		[
 			"one that merges stand for too much in",
