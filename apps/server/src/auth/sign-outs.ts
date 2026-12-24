@@ -1,0 +1,96 @@
+import { lstatSync } from "node:fs";
+import Database from "better-sqlite3";
+
+// A database of neod that was restored from a backup is signed out before it is used: no session, approved browser or app
+// sign-in of it counts. The password, the second factor, recovery codes, passkeys and share links stay as they are in the
+// backup. Both ways of restoring neod call this on the staged file (`cli/restore-self.ts`, `backups/neo-self/restore.ts`).
+// Plain SQL, each step only where its table is there: the backup may be older than this neod.
+
+/** Tables of which a restore ends or removes what signs somebody in (of `sealed_secret` only the pass keys). */
+export const ENDED_TABLES: readonly string[] = [
+	"app_grant",
+	"app_pass_key",
+	"login_approval",
+	"login_device",
+	"sealed_secret",
+	"session",
+	"signin_failure",
+];
+
+/** Tables with such names that stay as they are in the backup. */
+export const KEPT_TABLES: readonly string[] = [
+	"api_token",
+	"api_token_call",
+	"app_client",
+	"app_person",
+	"drop_device",
+	"drop_link",
+	"lan_device",
+	"passkey",
+	"push_subscription",
+	"ssh_key",
+	"terminal_session",
+	"totp_recovery_code",
+];
+
+/** Signs everybody out in the database file at `database` (not yet in use). False: it could not; the restore must not go on. */
+export function signEverybodyOut(database: string, now: number): boolean {
+	let client: Database.Database | null = null;
+	try {
+		// A link could name another file: only a plain file is written.
+		if (!lstatSync(database).isFile()) return false;
+		const open = new Database(database, { fileMustExist: true });
+		client = open;
+		open.pragma("secure_delete = ON");
+		const columns = (table: string): Set<string> =>
+			new Set(
+				(open.pragma(`table_info(${table})`) as { name: string }[]).map(
+					(column) => column.name,
+				),
+			);
+		const has = (table: string) => columns(table).size > 0;
+		open.transaction(() => {
+			for (const table of [
+				"app_grant",
+				"login_approval",
+				"signin_failure",
+				"app_pass_key",
+			])
+				if (has(table)) open.prepare(`delete from ${table}`).run();
+			if (has("sealed_secret"))
+				open
+					.prepare(
+						"delete from sealed_secret where name like 'app-login/pass-key/%'",
+					)
+					.run();
+			const sessions = columns("session");
+			if (sessions.size > 0) {
+				// Also a session that had ended by time: it is ended on purpose now, so no run goes on under it.
+				const reason = sessions.has("ended_by") ? ", ended_by = 'revoked'" : "";
+				open
+					.prepare(
+						`update session set revoked_at = coalesce(revoked_at, ?)${reason}`,
+					)
+					.run(now);
+			}
+			if (has("login_device"))
+				open
+					.prepare(
+						"update login_device set revoked_at = ? where revoked_at is null",
+					)
+					.run(now);
+			if (has("audit"))
+				open
+					.prepare(
+						"insert into audit (ts, actor, action) values (?, 'restore', 'restore.signed-out')",
+					)
+					.run(now);
+		})();
+		// The swap moves the database file alone: leaving write-ahead mode puts all of the change into it.
+		return open.pragma("journal_mode = DELETE", { simple: true }) === "delete";
+	} catch {
+		return false;
+	} finally {
+		client?.close();
+	}
+}

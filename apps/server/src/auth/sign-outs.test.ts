@@ -1,0 +1,195 @@
+import {
+	copyFileSync,
+	existsSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Database from "better-sqlite3";
+import { afterEach, describe, expect, test } from "vitest";
+import { runMigrations } from "../db/migrate.js";
+import { openDb } from "../db/open.js";
+import { ENDED_TABLES, KEPT_TABLES, signEverybodyOut } from "./sign-outs.js";
+
+const NOW = 1_800_000_000_000;
+
+const cleanup: Array<() => void> = [];
+afterEach(() => {
+	for (const fn of cleanup.splice(0)) fn();
+});
+
+function folder(): string {
+	const dir = mkdtempSync(join(tmpdir(), "neo-sign-outs-"));
+	cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+	return dir;
+}
+
+/** A database of neod with one of everything that signs somebody in, and some of what a restore keeps. Closed. */
+function seeded(): string {
+	const path = join(folder(), "neo.db");
+	const db = openDb(path);
+	runMigrations(db);
+	db.$client.exec(`
+		insert into owner (id, password_hash, created_at) values ('owner', 'the hash', 1);
+		insert into session (id, token_hash, owner_id, created_at, last_seen_at, expires_at, revoked_at, ended_by) values
+			('live', 't1', 'owner', 1, 1, 2, null, null),
+			('idle', 't2', 'owner', 1, 1, 2, 5, 'idle'),
+			('left', 't3', 'owner', 1, 1, 2, 6, 'revoked');
+		insert into login_device (id, token_hash, name, created_at, approved_at, approved_via, revoked_at) values
+			('d1', 'h1', 'Laptop', 1, 1, 'cli', null),
+			('d2', 'h2', 'Phone', 1, 1, 'cli', 7);
+		insert into login_approval (id, challenge_hash, ip_hash, device_name, network, via, created_at, expires_at)
+			values (1, 'c', 'i', 'Tablet', 'lan', 'button', 1, 2);
+		insert into app_grant (id, token_hash, kind, person_id, session_id, route_id, host, subject, network, created_at, expires_at, last_seen_at)
+			select 'g1', 'g', 'login', id, 'live', 'r', 'app.example.com', 's', 'lan', 1, 2, 1 from app_person where kind = 'owner';
+		insert into signin_failure (key, failures, last_at) values ('network:lan', 12, 1);
+		create table if not exists app_pass_key (id text primary key not null, public_jwk text not null,
+			created_at integer not null, signs_from integer not null, retired_at integer);
+		insert into app_pass_key (id, public_jwk, created_at, signs_from) values ('k1', '{}', 1, 1);
+		insert into sealed_secret (name, blob, updated_at) values
+			('app-login/pass-key/k1', 'sealed', 1),
+			('something/else', 'sealed too', 1);
+		insert into passkey (id, credential_id, public_key, device_type, backed_up, rp_id, name, created_at)
+			values ('p1', 'cred', x'010203', 'singleDevice', 0, 'example.com', 'Key', 1);
+	`);
+	db.$client.close();
+	return path;
+}
+
+const read = (path: string, sql: string): unknown[] => {
+	const client = new Database(path, { readonly: true, fileMustExist: true });
+	try {
+		return client.prepare(sql).all();
+	} finally {
+		client.close();
+	}
+};
+
+describe("signEverybodyOut", () => {
+	test("everybody is signed out", () => {
+		const path = seeded();
+		expect(signEverybodyOut(path, NOW)).toBe(true);
+		for (const table of [
+			"app_grant",
+			"login_approval",
+			"signin_failure",
+			"app_pass_key",
+		])
+			expect(read(path, `select * from ${table}`), table).toEqual([]);
+		expect(read(path, "select name from sealed_secret")).toEqual([
+			{ name: "something/else" },
+		]);
+		expect(
+			read(path, "select id, revoked_at, ended_by from session order by id"),
+		).toEqual([
+			{ id: "idle", revoked_at: 5, ended_by: "revoked" },
+			{ id: "left", revoked_at: 6, ended_by: "revoked" },
+			{ id: "live", revoked_at: NOW, ended_by: "revoked" },
+		]);
+		expect(
+			read(path, "select id, revoked_at from login_device order by id"),
+		).toEqual([
+			{ id: "d1", revoked_at: NOW },
+			{ id: "d2", revoked_at: 7 },
+		]);
+		expect(read(path, "select password_hash from owner")).toEqual([
+			{ password_hash: "the hash" },
+		]);
+		expect(read(path, "select id from passkey")).toEqual([{ id: "p1" }]);
+		expect(
+			read(
+				path,
+				"select ts, actor from audit where action = 'restore.signed-out'",
+			),
+		).toEqual([{ ts: NOW, actor: "restore" }]);
+	});
+
+	test("the change is in the database file itself", () => {
+		const path = seeded();
+		expect(signEverybodyOut(path, NOW)).toBe(true);
+		expect(existsSync(`${path}-wal`)).toBe(false);
+		expect(existsSync(`${path}-shm`)).toBe(false);
+		const alone = join(folder(), "neo.db");
+		copyFileSync(path, alone);
+		expect(read(alone, "select * from app_grant")).toEqual([]);
+		expect(
+			read(alone, "select count(*) as live from session where revoked_at is null"),
+		).toEqual([{ live: 0 }]);
+	});
+
+	test("a database somebody else holds open gives false", () => {
+		const path = seeded();
+		const other = openDb(path);
+		cleanup.push(() => other.$client.close());
+		other.$client.prepare("select count(*) from session").get();
+		expect(signEverybodyOut(path, NOW)).toBe(false);
+	}, 20_000);
+
+	test("a database without the newer tables is fine", () => {
+		const path = join(folder(), "neo.db");
+		const client = new Database(path);
+		client.exec(
+			"create table session (id text primary key, revoked_at integer); insert into session values ('s', null)",
+		);
+		client.close();
+		expect(signEverybodyOut(path, NOW)).toBe(true);
+		expect(read(path, "select revoked_at from session")).toEqual([
+			{ revoked_at: NOW },
+		]);
+	});
+
+	test("a file that is no database gives false", () => {
+		const path = join(folder(), "neo.db");
+		writeFileSync(path, "not a database, only some text\n".repeat(20));
+		expect(signEverybodyOut(path, NOW)).toBe(false);
+	});
+
+	test("a missing file gives false and is not created", () => {
+		const path = join(folder(), "neo.db");
+		expect(signEverybodyOut(path, NOW)).toBe(false);
+		expect(existsSync(path)).toBe(false);
+	});
+
+	test("a link in place of the database gives false and leaves the other file alone", () => {
+		const target = seeded();
+		const before = readFileSync(target);
+		const path = join(folder(), "neo.db");
+		symlinkSync(target, path);
+		expect(signEverybodyOut(path, NOW)).toBe(false);
+		expect(readFileSync(target).equals(before)).toBe(true);
+	});
+
+	test("can run twice", () => {
+		const path = seeded();
+		expect(signEverybodyOut(path, NOW)).toBe(true);
+		expect(signEverybodyOut(path, NOW + 1)).toBe(true);
+		expect(
+			read(path, "select revoked_at from session where id = 'live'"),
+		).toEqual([{ revoked_at: NOW }]);
+	});
+
+	// A table with such a name that is added later has to be put on one of the two lists.
+	test("every table that may hold a sign-in is on one of the two lists", () => {
+		const db = openDb(":memory:");
+		cleanup.push(() => db.$client.close());
+		runMigrations(db);
+		const tables = db.$client
+			.prepare("select name from sqlite_master where type = 'table'")
+			.pluck()
+			.all() as string[];
+		const named = tables.filter((name) =>
+			/session|device|approval|grant|token|passkey|pass_key|recovery|signin|invit|sealed|subscription|link|ssh_key|^app_/.test(
+				name,
+			),
+		);
+		const listed = [...ENDED_TABLES, ...KEPT_TABLES];
+		expect(named.filter((name) => !listed.includes(name))).toEqual([]);
+		expect(ENDED_TABLES.filter((name) => KEPT_TABLES.includes(name))).toEqual(
+			[],
+		);
+	});
+});
