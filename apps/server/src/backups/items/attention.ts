@@ -179,6 +179,18 @@ export function itemsAttention(input: ItemsAttentionInput): AttentionItem[] {
 	for (const item of input.items) {
 		const n = input.warningsOf?.(item.id) ?? 0;
 		if (n <= 0 || item.state === "failed") continue;
+		// neod's own backup has one such thing: Memory's conversations
+		if (item.kind === "neo") {
+			out.push({
+				id: `backup-warnings:${item.id}`,
+				level: "warn",
+				title: "Backup of neod is not complete",
+				detail:
+					"The conversations of Memory are not in the latest backup. Earlier backups keep them; the next run that can read them takes them again.",
+				href: itemHref(item.id),
+			});
+			continue;
+		}
 		out.push({
 			id: `backup-warnings:${item.id}`,
 			level: "warn",

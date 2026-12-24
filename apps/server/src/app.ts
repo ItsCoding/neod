@@ -241,6 +241,7 @@ import {
 import { createMaintenance, type Maintenance } from "./maintenance/wiring.js";
 import { MCP_PATH, registerMcpRoute } from "./mcp/route.js";
 import { createMedia } from "./media/wiring.js";
+import { conversationsForBackup } from "./memory/backup-source.js";
 import { registerMemoryExport } from "./memory/export.js";
 import { inProcessIndex } from "./memory/index/mock.js";
 import { socketTransport } from "./memory/index/transport.js";
@@ -1394,6 +1395,22 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			restic: dockerBackups,
 			clock: deps.clock,
 			zone: hostZone,
+			// Memory's conversations, also while the feature is off (`memory` is made further down, before any backup runs)
+			conversations: deps.memory?.dir
+				? conversationsForBackup(
+						{
+							db: deps.db,
+							clock: deps.clock,
+							dir: deps.memory.dir,
+							nas: nasStorage,
+							bind: deps.memory.nasBind
+								? createMemoryNasBind(deps.host.helper)
+								: undefined,
+							hostname,
+						},
+						() => memory,
+					)
+				: undefined,
 			onError: (what, error) => failed(what)(error),
 		});
 		if (neoSelf) {

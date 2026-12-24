@@ -9,7 +9,7 @@ routes for computers and stores nothing for it.
 - Computers can be added, send, and be answered; stored conversations can be read, exported, kept for a set time and deleted.
 - What is stored can be searched, by words and by meaning ([Searching](#searching)).
 - **"Only facts" sends nothing yet.** The answer is stored.
-- **The stored conversations are not yet part of neod's backup.** The database (projects, answers, keys) is.
+- neod's backup holds the stored conversations, sealed, beside its database (`docs/backups-disaster-recovery.md`).
 
 ## Computers
 
@@ -150,6 +150,8 @@ The index and the model stay when `memory` is switched off, until `uninstall.sh 
 - **A move takes what neod knows.** On the old place it removes only the files it has copied and checked (and what you have
   deleted), and folders only when they are empty. Anything else stays; the Storage page says how many files and how much
   space. A file with other content under a name neod is about to use is set aside as `…mem.kept`, not written over.
+- **The conversations are in neod's backup**, sealed as they are stored, from wherever they are. When they are on the NAS
+  and it does not answer, or a move is under way, the backup says that it lacks them and does not count as complete.
 - Beside them, never backed up: the list of what was deleted and decided (`/var/lib/neo/memory-deletions/`), the search
   index (`/var/lib/neo/memory-index/`) and its model (`/var/lib/neo/memory-model/`).
 - **The search index holds readable text on neod's own disk, open only to neod and root, never on the NAS and never in the
@@ -165,7 +167,7 @@ You can delete by project, by computer, by age, or everything (Storage and setti
 ask for your password.
 
 - What you delete is gone from the app and from the search **at once**, with a project's key.
-- **Older encrypted backups still contain it** (names, answers and keys; conversations once they are part of the backup) until
+- **Older encrypted backups still contain it** (names, answers, keys and conversations) until
   those backups expire. Restoring a backup does not bring deleted conversations back: neod notes what was deleted and deletes it
   again before it shows anything.
 - Deleting a project's data keeps its answers, so its computers go on sending if they say Yes. Choose No first to stop that.
@@ -187,7 +189,7 @@ A restore brings an older database back. The conversations on the NAS or on neod
 not replace them. The same holds for both places:
 
 - **Only what is missing is put back.** A file that is there is never written over; where it holds more than the older
-  database counts, the newer messages count again. (Putting back needs the backup to hold the conversations.)
+  database counts, the newer messages count again.
 - **What you deleted since the backup stays deleted**, by the list neod keeps outside the backup.
 - **Without that list** (a new machine, for example) neod cannot know what you deleted. It asks once: "Put back the
   conversations from the backup?" What was deleted after that backup comes back too. **Yes** puts back what is missing.

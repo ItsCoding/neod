@@ -24,6 +24,8 @@ import {
 	resticRun,
 } from "../docker/restic.js";
 import {
+	type Conversations,
+	MEMORY_MOUNT,
 	type NeoSelfPaths,
 	SELF_MOUNTS,
 	SelfMountId,
@@ -58,10 +60,18 @@ export const NeoBackupParams = z.strictObject({
 	/** The server's zone, for the clean-up. */
 	zone: z.string().max(80).optional(),
 	trigger: Trigger,
+	/** A file that must be there, before and after, for the folder of Memory's conversations to count (a NAS). */
+	conversationsMark: NormalisedAbsolutePath.optional(),
+	/** The conversations could not be read when the run was made ready. */
+	conversationsMissing: z.boolean().optional(),
 });
 export type NeoBackupParams = z.infer<typeof NeoBackupParams>;
 
 const PERCENT = /"percent_done":\s*([0-9.]+)/;
+
+/** The note of a run without Memory's conversations: the run does not count as complete. */
+export const NO_CONVERSATIONS =
+	"The conversations of Memory are not in this backup: neod could not read them (the NAS share is not there, or a restore is still being finished). Earlier backups keep them.";
 
 /** `total_bytes_processed` of restic's backup summary: the size of what the snapshot covers. */
 function parseProcessed(lines: string[]): number | null {
@@ -120,6 +130,14 @@ export function createNeoBackupJob(getDeps: () => BackupJobDeps) {
 					if (mount.from === "staged" && source !== join(p.staged, mount.id))
 						throw new Error(`${mount.id} is not in the staging folder`);
 				}
+				let missing = p.conversationsMissing === true;
+				const gone = async () =>
+					p.conversationsMark !== undefined &&
+					!(await exists(p.conversationsMark));
+				if (byId.has(MEMORY_MOUNT) && (await gone())) {
+					byId.delete(MEMORY_MOUNT);
+					missing = true;
+				}
 				const mounts = SELF_MOUNTS.filter((m) => byId.has(m.id)).map((m) => ({
 					target: m.target,
 					source: byId.get(m.id) as string,
@@ -175,21 +193,26 @@ export function createNeoBackupJob(getDeps: () => BackupJobDeps) {
 
 				ctx.step(2, "running");
 				ctx.progress(null, "Retention");
-				let note: string | null = null;
+				// the share may have gone while restic read it
+				if (byId.has(MEMORY_MOUNT) && (await gone())) missing = true;
+				let note: string | null = missing ? NO_CONVERSATIONS : null;
+				if (missing) ctx.log(NO_CONVERSATIONS);
 				try {
-					await cleanUpItemSnapshots({
-						setup,
-						db: deps.stack.db,
-						itemId: p.itemId,
-						runId: p.runId,
-						snapshotId: summary.snapshotId,
-						trigger: p.trigger,
-						good: true,
-						retention: p.retention,
-						zone: p.zone,
-						now: deps.stack.clock(),
-						signal: ctx.signal,
-					});
+					// nothing is forgotten by a run that lacks them: an older one may be the last that has them
+					if (!missing)
+						await cleanUpItemSnapshots({
+							setup,
+							db: deps.stack.db,
+							itemId: p.itemId,
+							runId: p.runId,
+							snapshotId: summary.snapshotId,
+							trigger: p.trigger,
+							good: true,
+							retention: p.retention,
+							zone: p.zone,
+							now: deps.stack.clock(),
+							signal: ctx.signal,
+						});
 				} catch (error) {
 					// the backup itself succeeded: an old snapshot that stays is reported, not a failed backup
 					note = `retention did not finish: ${error instanceof Error ? error.message : String(error)}`;
@@ -203,6 +226,7 @@ export function createNeoBackupJob(getDeps: () => BackupJobDeps) {
 					bytesAdded: summary.bytesAdded,
 					bytes,
 					note,
+					...(missing ? { warnings: 1 } : {}),
 				};
 			} finally {
 				await rm(p.staged, { recursive: true, force: true }).catch((error) =>
@@ -219,6 +243,8 @@ export const neoBackupJob = createNeoBackupJob(() => envBackupJobDeps());
 
 export interface StagingDeps {
 	paths: NeoSelfPaths;
+	/** Where Memory's conversations are; null: none are stored. Throws when they cannot be read now. */
+	conversations?: () => Promise<Conversations | null>;
 	/** The database to copy (online, consistent while neo writes). */
 	db: Pick<Database, "backup">;
 }
@@ -246,6 +272,8 @@ export async function prepareStaging(
 ): Promise<{
 	staged: string;
 	sources: { id: string; source: string }[];
+	conversationsMark?: string;
+	conversationsMissing?: true;
 }> {
 	const base = stagingBaseOf(deps.paths.stagingRoot);
 	const staged = join(base, runId);
@@ -287,11 +315,28 @@ export async function prepareStaging(
 		}
 		// neo's own folders, when they exist on this host
 		for (const mount of SELF_MOUNTS) {
-			if (mount.from === "staged") continue;
+			if (mount.from === "staged" || mount.id === MEMORY_MOUNT) continue;
 			const source = deps.paths[mount.from];
 			if (await exists(source)) sources.push({ id: mount.id, source });
 		}
-		return { staged, sources };
+		// Memory's conversations, from where they are: the database still backs up when they cannot be read
+		let found: Conversations | null = null;
+		let missing = false;
+		try {
+			found = (await deps.conversations?.()) ?? null;
+			if (found) {
+				missing = !(await exists(found.dir));
+				if (!missing) sources.push({ id: MEMORY_MOUNT, source: found.dir });
+			}
+		} catch {
+			missing = true;
+		}
+		return {
+			staged,
+			sources,
+			...(found?.mark && !missing ? { conversationsMark: found.mark } : {}),
+			...(missing ? { conversationsMissing: true as const } : {}),
+		};
 	} catch (error) {
 		await rm(staged, { recursive: true, force: true });
 		throw error;

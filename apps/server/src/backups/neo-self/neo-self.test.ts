@@ -41,6 +41,8 @@ let base: string;
 let helperCalls: { op: string; args: unknown }[];
 let started: { kind: string; params: Record<string, unknown> }[];
 let detach: (() => void) | undefined;
+/** Where Memory says its conversations are. */
+let conversations: () => Promise<{ dir: string; mark: string | null } | null>;
 
 const write = (path: string, text: string, mode = 0o600) => {
 	mkdirSync(join(path, ".."), { recursive: true });
@@ -60,6 +62,7 @@ beforeEach(async () => {
 		wallpaperDir: at("state", "wallpaper"),
 		iconsDir: at("state", "icons"),
 		notesDir: at("state", "notes"),
+		memoryRestoredDir: at("state", "memory-restored"),
 		envFile: at("etc", "neo.env"),
 	};
 	write(paths.secretKey, "the vault key");
@@ -70,6 +73,9 @@ beforeEach(async () => {
 	write(join(paths.wallpaperDir, "w.webp"), "wallpaper");
 	write(join(paths.notesDir, "n.txt"), "note");
 	// no icons folder on this host: its mount is left out
+	const memory = at("memory");
+	write(join(memory, "p1", "s1.mem"), "sealed");
+	conversations = async () => ({ dir: memory, mark: null });
 
 	const holder: { rig?: DockerBackupRig } = {};
 	const deps = () => (holder.rig as DockerBackupRig).jobDeps;
@@ -113,6 +119,7 @@ beforeEach(async () => {
 		clock: () => rig.h.now.value,
 		zone: () => rig.zone.value,
 		paths,
+		conversations: () => conversations(),
 	})?.detach;
 });
 afterEach(async () => {
@@ -321,6 +328,92 @@ describe("backing up neod", () => {
 			});
 		};
 		await backup();
+	});
+});
+
+describe("Memory's conversations in neod's backup", () => {
+	const mountOfMemory = () =>
+		rig.restic
+			.calledWith("backup")
+			.at(-1)
+			?.spec.mounts?.find((m) => m.target === "/neo-self/memory");
+	const lastRun = () => items.runs({ itemId: NEO_ITEM_ID, limit: 1 })[0];
+	/** A retention that forgets every backup but the newest of a day. */
+	const short = () =>
+		items.setSchedule(NEO_ITEM_ID, {
+			mode: "own",
+			at: "04:00",
+			days: [],
+			retention: { daily: 1, weekly: 0, monthly: 0 },
+		});
+	const scheduled = async () => {
+		const { jobId } = (await items.registry
+			.require("neo")
+			.start(NEO_ITEM_ID, "scheduled")) as { jobId: string };
+		await rig.done(jobId);
+		rig.h.now.value += 60_000;
+		items.ledger.settle();
+	};
+
+	test("are read from where Memory has them, not from where a restore puts them", async () => {
+		await backup();
+		expect(mountOfMemory()).toMatchObject({
+			source: join(base, "memory"),
+			readOnly: true,
+		});
+		const snapshot = rig.restic.repo?.snapshots.at(-1);
+		expect(snapshot?.files.get("/neo-self/memory/p1/s1.mem")?.toString()).toBe(
+			"sealed",
+		);
+	});
+
+	test("when they cannot be read, the run goes through, says so, is not complete and forgets nothing", async () => {
+		await short();
+		await scheduled();
+		conversations = async () => {
+			throw new Error("The NAS share nas1 is not mounted");
+		};
+		await scheduled();
+		expect(mountOfMemory()).toBeUndefined();
+		expect(lastRun()).toMatchObject({
+			result: "succeeded",
+			warnings: 1,
+			error: expect.stringContaining("conversations of Memory are not in"),
+		});
+		// the one before may be the last that has them
+		expect(rig.restic.forgets).toEqual([]);
+		expect(items.attention()).toContainEqual(
+			expect.objectContaining({ title: "Backup of neod is not complete" }),
+		);
+	});
+
+	test("a share without its mark is not taken for them", async () => {
+		const mark = join(base, "memory", ".neo-memory");
+		conversations = async () => ({ dir: join(base, "memory"), mark });
+		await backup();
+		items.ledger.settle();
+		expect(mountOfMemory()).toBeUndefined();
+		expect(lastRun()).toMatchObject({ warnings: 1 });
+	});
+
+	test("a share that goes while they are read makes the run incomplete", async () => {
+		const mark = join(base, "memory", ".neo-memory");
+		write(mark, "mark");
+		conversations = async () => ({ dir: join(base, "memory"), mark });
+		rig.restic.onBackup = () => rmSync(mark);
+		await backup();
+		items.ledger.settle();
+		expect(mountOfMemory()).toBeDefined();
+		expect(lastRun()).toMatchObject({ result: "succeeded", warnings: 1 });
+	});
+
+	test("none stored: nothing is missing", async () => {
+		conversations = async () => null;
+		await backup();
+		items.ledger.settle();
+		expect(mountOfMemory()).toBeUndefined();
+		expect(lastRun()?.warnings ?? 0).toBe(0);
+		expect(lastRun()?.error).toBeNull();
 	});
 });
 

@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { type NEO_SELF_CONTENTS, NEO_SELF_STAGING_NAME } from "@neo/shared";
 import { z } from "zod";
+import { memoryDirs } from "../../memory/location.js";
 
 // Where neo's own data lives on this host, and what a backup of neo mounts (milestone B2). One place for the env defaults of
 // `main.ts`, so that the backup in the server, the swap in the root unit and the command line of a fresh install agree.
@@ -18,6 +19,11 @@ export interface NeoSelfPaths {
 	wallpaperDir: string;
 	iconsDir: string;
 	notesDir: string;
+	/**
+	 * Where a restore leaves the backup's copy of Memory's conversations (`<NEO_MEMORY_DIR>-restored`). They are read from
+	 * where Memory has them (the disk or the NAS), and put back from here: never over what is there.
+	 */
+	memoryRestoredDir: string;
 	/** neo's configuration file (root's, group neo may read it). */
 	envFile: string;
 }
@@ -39,6 +45,8 @@ export function neoSelfPathsFromEnv(
 		wallpaperDir: env.NEO_WALLPAPER_DIR ?? "/var/lib/neo/desktop/wallpaper",
 		iconsDir: env.NEO_ICONS_DIR ?? "/var/lib/neo/desktop/icons",
 		notesDir: env.NEO_NOTES_DIR ?? "/var/lib/neo/notes",
+		memoryRestoredDir: memoryDirs(env.NEO_MEMORY_DIR ?? "/var/lib/neo/memory")
+			.restored,
 		envFile: NEO_ENV_FILE,
 	};
 }
@@ -46,6 +54,15 @@ export function neoSelfPathsFromEnv(
 /** The folder of the staged copies and restored snapshots: `<stagingRoot>/neo-self`. */
 export const stagingBaseOf = (stagingRoot: string): string =>
 	join(stagingRoot, NEO_SELF_STAGING_NAME);
+
+/** The mount of Memory's stored conversations. */
+export const MEMORY_MOUNT = "memory";
+
+/** Where Memory has its conversations now; `mark`: a file that must be there for the folder to be them (on a NAS). */
+export interface Conversations {
+	dir: string;
+	mark: string | null;
+}
 
 /** Inside the restic container and inside every snapshot: the one tree a backup of neo writes. */
 export const SELF_TREE = "/neo-self";
@@ -64,7 +81,10 @@ export interface SelfMount {
 	content: ContentId;
 	/** Where it appears in the container (and in a snapshot). */
 	target: string;
-	/** The source: `staged` (a folder of the run's staging folder named like the id) or a path of `NeoSelfPaths`. */
+	/**
+	 * The source: `staged` (a folder of the run's staging folder named like the id) or a path of `NeoSelfPaths`. The mount
+	 * `memory` is read from where Memory says instead; its path here is where a restore puts it.
+	 */
 	from: "staged" | keyof NeoSelfPaths;
 	/** A backup fails without it. */
 	required: boolean;
@@ -133,6 +153,14 @@ export const SELF_MOUNTS: readonly SelfMount[] = [
 		content: "notes-files",
 		target: `${SELF_TREE}/notes-files`,
 		from: "notesDir",
+		required: false,
+		swap: "folder",
+	},
+	{
+		id: MEMORY_MOUNT,
+		content: "memory",
+		target: `${SELF_TREE}/memory`,
+		from: "memoryRestoredDir",
 		required: false,
 		swap: "folder",
 	},

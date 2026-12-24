@@ -5,7 +5,11 @@ import type { ResticPort } from "../items/restic-port.js";
 import type { ItemsService } from "../items/service.js";
 import { ownScheduleOf } from "../items/store.js";
 import { createNeoSelfHooks } from "./hooks.js";
-import { type NeoSelfPaths, neoSelfPathsFromEnv } from "./paths.js";
+import {
+	type Conversations,
+	type NeoSelfPaths,
+	neoSelfPathsFromEnv,
+} from "./paths.js";
 import { reportSelfRestore } from "./report.js";
 import { startStoppedStacks } from "./stacks.js";
 
@@ -26,6 +30,8 @@ export interface NeoSelfWiring {
 	zone: () => string;
 	/** Defaults to the paths of the environment. */
 	paths?: NeoSelfPaths;
+	/** See `StagingDeps.conversations`. */
+	conversations?: () => Promise<Conversations | null>;
 	onError?: (what: string, error: unknown) => void;
 }
 
@@ -48,6 +54,7 @@ export function attachNeoSelfBackup(
 		restic: w.restic,
 		ledger: w.items.ledger,
 		paths,
+		conversations: w.conversations,
 		retention: () =>
 			(
 				ownScheduleOf(w.items.store.get(NEO_ITEM_ID) ?? { schedule: null }) ??

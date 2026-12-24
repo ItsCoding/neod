@@ -18,6 +18,11 @@ count towards these; `docs/backups.md` says how long each stays.
 | Stack project folders | `/srv/stacks` and the files neod generates for each stack (`/var/lib/neo/stacks`). |
 | Desktop wallpaper and icons | What you uploaded for the desktop. |
 | Notes files on this host | The attachments of your notes, when they are kept on the host and not on a share. |
+| Memory’s conversations | With the feature `memory`: the stored conversations as they are, sealed with keys that are in the database, from neod’s disk or from the NAS. Not the search index, which is built again. |
+
+When the conversations cannot be read (they are on the NAS and it does not answer), the rest is backed up, the run is marked
+**Saved with warnings** and says so, and no older backup is removed by that run. A restore puts them into
+`/var/lib/neo/memory-restored`, never over the ones that are there; `docs/memory.md` says what neod then does.
 
 **Not in it:** machines (back them up as their own items), stack volumes (they are backed up with their stacks), NAS content,
 neod Drop files, caches, jobs, uploads and exports. Files that neod keeps outside its own folders are not in it either: the
