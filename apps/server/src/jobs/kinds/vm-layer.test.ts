@@ -775,6 +775,37 @@ describe("how a held layer ends", () => {
 			expect(state).toMatchObject({ cause: "asked", result: "part" });
 		});
 
+		// the driver says so at once: its answer is lost when the call then fails, and the next try sees nothing wrong
+		test.each([1, 2])(
+			"part, when another merge finished a disk first in try %i, which then failed or was not the only one",
+			async (overtaken) => {
+				clock.at(3_000, () => askEnd());
+				let tries = 0;
+				const d = deps();
+				const state = await keep(
+					{
+						...d,
+						vm: {
+							...d.vm,
+							endBackupSnapshot: async (...args) => {
+								tries += 1;
+								if (tries === 1) args[3]?.judged?.(true);
+								if (tries === overtaken) {
+									args[3]?.overtaken?.();
+									vm.mergeBackupTarget("web", "vda");
+								}
+								if (tries === 1)
+									throw new NeoError("UNAVAILABLE", "libvirt went away");
+								return await vm.endBackupSnapshot(...args);
+							},
+						},
+					},
+					two(),
+				);
+				expect(state).toMatchObject({ cause: "asked", result: "part" });
+			},
+		);
+
 		// a disk that was off its layer (or had somebody's block job) when the read ended was written into while it was read
 		test("never merged, when the first try found a disk that was not wholly its own", async () => {
 			clock.at(3_000, () => askEnd());

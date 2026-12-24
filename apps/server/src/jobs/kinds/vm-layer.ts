@@ -263,6 +263,8 @@ export async function keepLayer(
 	let wholly: boolean | null = null;
 	/** Whether the last try came after one that had looked: only then can its "part" be the work of this unit itself. */
 	let lookedBefore = false;
+	/** Another merge finished a disk before a try of this unit did: its file may have been written into while it was read. */
+	let overtaken = false;
 
 	/**
 	 * The bases and layers this unit made, known from the snapshot on: a layer the pool does not list and that was never written
@@ -293,6 +295,10 @@ export async function keepLayer(
 				{
 					judged: (whole) => {
 						wholly ??= whole;
+					},
+					// a unit that names no disks reads nothing, and finds the jobs a merge of neod's own left
+					overtaken: () => {
+						if (targets.length > 0) overtaken = true;
 					},
 					giveUp,
 				},
@@ -344,6 +350,8 @@ export async function keepLayer(
 			let { result } = done;
 			if (wholly === true && lookedBefore) result = "merged";
 			else if (wholly === false && result === "merged") result = "part";
+			// whichever try saw it: when the other merge began cannot be told, and a doubtful copy is no backup
+			if (overtaken) result = "part";
 			save({
 				phase: "ended",
 				result,

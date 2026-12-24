@@ -646,6 +646,7 @@ export function createBackupSnapshot(
 		ref: string,
 		id: string,
 		layers: { disk: ParsedDisk; base: string }[],
+		overtaken?: () => void,
 	): Promise<ParsedDisk[]> {
 		const elsewhere: ParsedDisk[] = [];
 		for (const { disk, base } of layers) {
@@ -655,6 +656,8 @@ export function createBackupSnapshot(
 				if (!(await mergedInto(ref, disk.target, base).catch(() => false)))
 					throw error;
 				elsewhere.push(disk);
+				// told now: a later disk that fails would take this list with it
+				overtaken?.();
 			}
 		}
 		domains.invalidate(name);
@@ -838,7 +841,7 @@ export function createBackupSnapshot(
 				else
 					try {
 						layers = await layered(ref, id, "live", true);
-						elsewhere = await mergeAll(name, ref, id, layers);
+						elsewhere = await mergeAll(name, ref, id, layers, opts?.overtaken);
 					} catch (error) {
 						failure = error;
 					}
@@ -849,7 +852,7 @@ export function createBackupSnapshot(
 				}
 			} else {
 				try {
-					elsewhere = await mergeAll(name, ref, id, layers);
+					elsewhere = await mergeAll(name, ref, id, layers, opts?.overtaken);
 				} catch (error) {
 					failure = error;
 				}

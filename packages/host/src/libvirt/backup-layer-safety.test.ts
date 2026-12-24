@@ -74,6 +74,8 @@ function libvirtd() {
 		/** A clone or a transfer runs in the pool: libvirt refuses to refresh it. */
 		busyPool?: boolean;
 		unreadableVolume?: string;
+		/** Another merge gets to the disk first: what it leaves behind, after which `blockcommit` is refused. */
+		overtaken?: () => void;
 	} = { snapshot: "ok", start: "ok", onWait: () => {}, unreadable: null };
 	let waits = 0;
 
@@ -249,6 +251,10 @@ function libvirtd() {
 			return reply();
 		}
 		if (command === "blockcommit") {
+			if (behaviour.overtaken) {
+				behaviour.overtaken();
+				return fail("error: block job already active\n");
+			}
 			d.live = { active: BASE, chain: [] };
 			d.next = { active: BASE, chain: [] };
 			return reply();
@@ -760,6 +766,22 @@ describe("an end that is told which disks were switched", () => {
 		const web = l.onLayer("web", { job: "type=Active Block Commit\n" });
 		expect(await l.backup.endBackupSnapshot("web", ID, ["vda"])).toBe("part");
 		expect(web.live.active).toBe(BASE);
+	});
+
+	// another merge got there first: `blockcommit` is refused and the running disk is on its base
+	test("a merge somebody else finished first is told at once, also when the call then fails", async () => {
+		const l = libvirtd();
+		const web = l.onLayer();
+		l.behaviour.overtaken = () => {
+			// the saved definition still names the layer, so the call ends with a refusal further down
+			web.live = { active: BASE, chain: [] };
+		};
+		await expect(
+			l.backup.endBackupSnapshot("web", ID, ["vda"], {
+				overtaken: () => l.calls.push("overtaken vda"),
+			}),
+		).rejects.toThrow();
+		expect(l.ran("overtaken")).toEqual(["overtaken vda"]);
 	});
 
 	// the recovery names no disks: a job it finds is a merge of neod's that was cut

@@ -1039,14 +1039,19 @@ export interface VmDriver {
 	 * disk, and the call that saw it leaves its layer file; a later call may delete it). `targets`: the disks the caller put on
 	 * layers and read meanwhile; `"part"` when one of them was no longer on its layer, or somebody else's block job ran on one
 	 * or merged it (what was there is merged all the same): a file may have been written into while it was read. `judged` is told that verdict before anything is merged: a caller that
-	 * tries again after a failure keeps the first one. `giveUp` is asked while the merged files are waited to become known to
+	 * tries again after a failure keeps the first one. `overtaken` is told at once when another merge finished a disk first: a
+	 * call that fails afterwards answers no "part" for it. `giveUp` is asked while the merged files are waited to become known to
 	 * the pool (a copy runs in it): once true the wait ends, the merge stands and the files stay.
 	 */
 	endBackupSnapshot(
 		name: string,
 		id: string,
 		targets?: string[],
-		opts?: { judged?: (whole: boolean) => void; giveUp?: () => boolean },
+		opts?: {
+			judged?: (whole: boolean) => void;
+			overtaken?: () => void;
+			giveUp?: () => boolean;
+		},
 	): Promise<"merged" | "part" | "nothing">;
 	/** Bytes the machine has written into the overlays of run `id` so far (the allocation of each layer). */
 	backupOverlayBytes(name: string, id: string): Promise<number>;
