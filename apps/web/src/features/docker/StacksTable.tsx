@@ -145,7 +145,10 @@ export function StacksTable({
 							<StackBoxChip stack={s} boxes={boxes} />
 						</b>
 						<span>
-							<TagList tags={s.tags} />
+							{/* "no tags" beside the backup mark would only push it to a line of its own */}
+							{s.tags.length || !s.notBackedUp ? (
+								<TagList tags={s.tags} />
+							) : null}
 							{s.notBackedUp ? (
 								<NotBackedUp
 									box={stackBox(s, boxes)?.name ?? "another computer"}

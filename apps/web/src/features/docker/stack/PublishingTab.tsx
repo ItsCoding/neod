@@ -122,7 +122,9 @@ function DirectPortSwitch({
 			desc={
 				exposure.direct
 					? `Publishes ${exposure.direct.url} on the LAN address only. ${note}`
-					: `Publishes one port on the LAN address only. ${note}`
+					: first === undefined
+						? "No service in the compose file names a port. Add one (ports or expose) to turn this on."
+						: `Publishes one port on the LAN address only. ${note}`
 			}
 			checked={direct}
 			disabled={first === undefined || setDirect.isPending}

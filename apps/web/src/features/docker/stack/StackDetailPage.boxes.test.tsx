@@ -257,6 +257,25 @@ describe("the page of a stack on another box", () => {
 		expect(page()).not.toContain("Internal address");
 	});
 
+	it("says why the direct port cannot be turned on for a file that names none", async () => {
+		mocks.publishing.mockResolvedValue({
+			gateway: true,
+			internal: [],
+			hostnames: [],
+			lanAccess: false,
+			direct: null,
+		});
+		renderPage("publishing");
+		const toggle = await screen.findByRole("switch", {
+			name: "Direct port access",
+		});
+		expect(toggle.hasAttribute("disabled")).toBe(true);
+		expect(page()).toContain("Add one (ports or expose) to turn this on.");
+		expect(page()).toContain(
+			"Web addresses for apps on box-2 come in a later version.",
+		);
+	});
+
 	it("lists the settings it does not have, each off with the reason", async () => {
 		renderPage("settings");
 		await screen.findByText("Not on box-2 yet");
