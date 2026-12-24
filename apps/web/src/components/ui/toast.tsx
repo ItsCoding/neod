@@ -26,6 +26,8 @@ export type ToastOptions = {
 };
 export type ToastHandle = {
 	update: (message: string, options?: ToastOptions) => void;
+	/** Ends this toast with a new one, which is shown also when this one was dismissed or pushed out in the meantime. */
+	replace: (message: string, options?: ToastOptions) => void;
 	dismiss: () => void;
 };
 type ToastItem = { id: number; message: string; options: ToastOptions };
@@ -152,8 +154,8 @@ function Toast({
 }
 
 /** Over the limit the oldest toast that times out anyway goes first; an error is dropped only when nothing else can be. */
-function trim(items: ToastItem[]) {
-	if (items.length <= MAX_TOASTS) return items;
+function trim(items: ToastItem[], max = MAX_TOASTS) {
+	if (items.length <= max) return items;
 	const droppable = items.findIndex(
 		(t) => !needsAttention(t.options.kind ?? "info"),
 	);
@@ -179,13 +181,24 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 								: t,
 						),
 					),
+				replace: (next, patch = {}) => {
+					const item = { id: ++nextId, message: next, options: patch };
+					// the new one is never the one pushed out
+					setItems((all) => [
+						...trim(
+							all.filter((t) => t.id !== id),
+							MAX_TOASTS - 1,
+						),
+						item,
+					]);
+				},
 				dismiss: () => remove(id),
 			};
 		};
 		const error: ToastFn["error"] = (title, cause, options) => {
 			// Cancelling the password confirmation is the owner's choice, not a failure.
 			if (isConfirmCancelled(cause))
-				return { update: () => {}, dismiss: () => {} };
+				return { update: () => {}, replace: () => {}, dismiss: () => {} };
 			return show(title, { ...options, kind: "error", sub: errorText(cause) });
 		};
 		return Object.assign(show, { error });

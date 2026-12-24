@@ -90,6 +90,8 @@ describe("attachments in the editor", () => {
 		expect(types()).not.toContain("placeholder");
 		const image = editor.children.find((n) => n.type === "img");
 		expect(image?.url).toBe(STORED.url);
+		// kept for the download and the line it gets in a copied text
+		expect(image?.name).toBe(STORED.name);
 		expect(notify).not.toHaveBeenCalled();
 	});
 
