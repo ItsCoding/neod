@@ -230,6 +230,7 @@ describe("dragging items to move them", () => {
 		renderBrowser({
 			sessionId: "s1",
 			device: "d1",
+			kind: "machine",
 			machine: "vm",
 			readOnly: true,
 		});
@@ -471,6 +472,7 @@ describe("dropping rows that another pane or window dragged", () => {
 		renderBrowser({
 			sessionId: "s1",
 			device: "d1",
+			kind: "machine",
 			machine: "vm",
 			readOnly: true,
 		});
@@ -601,7 +603,12 @@ describe("dropping rows that another pane or window dragged", () => {
 	});
 
 	it("a pane of a machine renames through its own session when the rows come from the same machine", async () => {
-		renderBrowser({ sessionId: "s1", device: "d1", machine: "vm" });
+		renderBrowser({
+			kind: "machine",
+			sessionId: "s1",
+			device: "d1",
+			machine: "vm",
+		});
 		await row("notes.txt");
 		drop(
 			screen.getByRole("region", { name: "Files" }),
@@ -621,6 +628,7 @@ describe("dropping rows that another pane or window dragged", () => {
 		renderBrowser({
 			sessionId: "s1",
 			device: "d1",
+			kind: "machine",
 			machine: "vm",
 			readOnly: true,
 		});

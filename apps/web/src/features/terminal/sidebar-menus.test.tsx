@@ -6,7 +6,13 @@ import {
 	createRouter,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
@@ -213,8 +219,8 @@ describe("the sidebar's menus", () => {
 		);
 	});
 
-	it("offers a saved server its own entries too, Files greyed until servers have them", async () => {
-		renderSidebar();
+	it("offers a saved server its own entries too, its files among them", async () => {
+		const router = renderSidebar();
 		fireEvent.contextMenu(await link(`^${SRV.name}`));
 		await screen.findByRole("menuitem", { name: "Test" });
 		expect(items()).toEqual([
@@ -226,12 +232,14 @@ describe("the sidebar's menus", () => {
 			"Host key",
 			"Remove",
 		]);
-		expect(
-			screen
-				.getByRole("menuitem", { name: "Files" })
-				.getAttribute("aria-disabled"),
-		).toBe("true");
 		await userEvent.click(screen.getByRole("menuitem", { name: "Test" }));
 		expect(mocks.test).toHaveBeenCalledWith({ id: SRV.id });
+		fireEvent.contextMenu(await link(`^${SRV.name}`));
+		await userEvent.click(
+			await screen.findByRole("menuitem", { name: "Files" }),
+		);
+		await waitFor(() =>
+			expect(router.state.location.href).toBe(`/files?server=${SRV.id}`),
+		);
 	});
 });

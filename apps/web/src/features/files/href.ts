@@ -20,7 +20,8 @@ export function filesHref(
 
 /**
  * What a Files window shows: which window it is, the folder, the open file, the folder of the second pane when the window is
- * split and, for a machine's files, the machine and the session.
+ * split and, for a machine's files, the machine and the session; for a saved server's, the server (and the session when they
+ * were opened from one of its terminals).
  */
 export interface FilesView {
 	/** Tells the windows of Files apart (it is part of the window's key); the phone has one Files and ignores it. */
@@ -32,6 +33,8 @@ export interface FilesView {
 	/** The machine whose files these are (the remote view); the session is how the server finds it. */
 	target?: string;
 	session?: string;
+	/** The saved server whose files these are. */
+	server?: string;
 }
 
 /** The address a Files window keeps for what it shows (its `instance` first, so a reload finds the same window). */
@@ -39,6 +42,7 @@ export function filesAddress(shown: FilesView): string {
 	const query = new URLSearchParams();
 	if (shown.instance !== undefined) query.set("instance", shown.instance);
 	if (shown.target !== undefined) query.set("target", shown.target);
+	if (shown.server !== undefined) query.set("server", shown.server);
 	if (shown.path !== undefined) query.set("path", shown.path);
 	if (shown.file !== undefined) query.set("file", shown.file);
 	if (shown.split !== undefined) query.set("split", shown.split);

@@ -4,19 +4,28 @@ import clsx from "clsx";
 import { useRef } from "react";
 import { Icon, type IconName } from "@/components/icons";
 import { Empty, Skeleton } from "@/components/ui/empty";
+import { StatusDot } from "@/components/ui/status-dot";
 import {
 	moveFocusOnArrows,
 	SidebarHeading,
 } from "@/features/native/AppSidebar";
 import { errorText } from "@/features/settings/format";
+import {
+	useNow,
+	useServers,
+	useServersFeature,
+} from "@/features/terminal/servers/queries";
+import { serverState } from "@/features/terminal/servers/server-state";
+import { addressOf } from "@/features/terminal/servers/words";
 import { useFilesApi } from "./client";
 import { filesAddress } from "./href";
-import { FilesTargetProvider } from "./target";
+import { FilesTargetProvider, useFilesTarget } from "./target";
+import "@/components/box-chip.css";
 
 /**
  * The places of the files (Home, the host, shares, stacks, images) as the app shows them outside the browser's own bar: the
  * sidebar column of a wide window (buttons that mark the place the folder shown belongs to) and the phone's root screen (a
- * list of links with the folder's path under each name).
+ * list of links with the folder's path under each name). The saved ssh servers are a group of their own in both.
  */
 
 const ICONS: Record<FilePlace["id"], IconName> = {
@@ -107,28 +116,26 @@ export function PlacesNav({
 }
 
 /**
- * The sidebar column beside a machine's files: this server's own places stay there and can be opened, and the machine is the
- * one marked. It asks for the places outside the machine's target.
+ * The sidebar column beside the files of a machine or a saved server: this server's own places stay there and can be opened,
+ * and a machine is the one marked (a server is marked in its own group). It asks for the places outside the target.
  */
-export function MachinePlacesNav(props: {
-	machine: string;
-	onMachine: () => void;
+export function OwnPlacesNav(props: {
+	/** The machine whose files are shown. */
+	open?: { label: string; onOpen: () => void };
 	onOpen: (path: string) => void;
 }) {
 	return (
 		<FilesTargetProvider target={null}>
-			<OwnPlacesNav {...props} />
+			<HostPlacesNav {...props} />
 		</FilesTargetProvider>
 	);
 }
 
-function OwnPlacesNav({
-	machine,
-	onMachine,
+function HostPlacesNav({
+	open,
 	onOpen,
 }: {
-	machine: string;
-	onMachine: () => void;
+	open?: { label: string; onOpen: () => void };
 	onOpen: (path: string) => void;
 }) {
 	const api = useFilesApi();
@@ -143,8 +150,103 @@ function OwnPlacesNav({
 			places={home.data?.places ?? []}
 			current={undefined}
 			onOpen={onOpen}
-			open={{ label: machine, onOpen: onMachine }}
+			open={open}
 		/>
+	);
+}
+
+/** The saved servers with what stands in the way of each, if anything does; none where their screens are not offered. */
+function useSavedServers() {
+	const on = useServersFeature();
+	const servers = useServers(on).data;
+	const now = useNow();
+	if (!on || !servers) return [];
+	return servers.map((server) => {
+		const state = serverState(server, servers, now);
+		const bad = state.dot === "error" || state.dot === "warn";
+		return { server, problem: bad ? state : undefined };
+	});
+}
+
+/** The saved servers in the sidebar column: each with its colour, and its state where neod cannot reach or use it. */
+export function ServersNav({
+	current,
+	onOpen,
+}: {
+	/** The server whose files are shown. */
+	current: string | undefined;
+	onOpen: (id: string) => void;
+}) {
+	const rows = useSavedServers();
+	const nav = useRef<HTMLElement>(null);
+	if (rows.length === 0) return null;
+	return (
+		<nav
+			ref={nav}
+			className="nx-nav fb-places fb-servers"
+			aria-label="Servers"
+			onKeyDown={(event) => moveFocusOnArrows(nav.current, event)}
+		>
+			<div className="nv-sec">
+				<SidebarHeading title="Servers" />
+				{rows.map(({ server, problem }) => (
+					<button
+						key={server.id}
+						type="button"
+						className={clsx("nv-i", server.id === current && "on")}
+						aria-current={server.id === current ? "true" : undefined}
+						title={problem?.line}
+						data-nx-focus
+						onClick={() => onOpen(server.id)}
+					>
+						<span className="nv-l">
+							<i className="bx-dot" data-c={server.colour} />
+						</span>
+						<span className="nv-t">{server.name}</span>
+						{problem ? (
+							<>
+								<StatusDot kind={problem.dot} />
+								<span className="sr-only"> {problem.line}</span>
+							</>
+						) : null}
+					</button>
+				))}
+			</div>
+		</nav>
+	);
+}
+
+/** The saved servers under the places of the app's root screen. */
+function ServersList({ onOpen }: { onOpen: (id: string) => void }) {
+	const rows = useSavedServers();
+	if (rows.length === 0) return null;
+	return (
+		<>
+			<h2 className="fb-places-head">Servers</h2>
+			<ul className="fb-places-list" aria-label="Servers">
+				{rows.map(({ server, problem }) => (
+					<li key={server.id}>
+						<a
+							className="fb-place-row"
+							href={filesAddress({ server: server.id })}
+							onClick={(event) => {
+								event.preventDefault();
+								onOpen(server.id);
+							}}
+						>
+							<span className="fb-place-ico">
+								<i className="bx-dot" data-c={server.colour} />
+							</span>
+							<span className="fb-place-text">
+								<b>{server.name}</b>
+								<small>{problem?.line ?? addressOf(server)}</small>
+							</span>
+							{problem ? <StatusDot kind={problem.dot} /> : null}
+						</a>
+					</li>
+				))}
+			</ul>
+		</>
 	);
 }
 
@@ -153,8 +255,21 @@ function OwnPlacesNav({
  * available is shown but is no link. Opening one is the page's business (`onOpen`); the link also carries the address, so a
  * long press or a middle click means what it says.
  */
-export function PlacesScreen({ onOpen }: { onOpen: (path: string) => void }) {
+export function PlacesScreen({
+	hrefOf,
+	onOpen,
+	onServer,
+}: {
+	/** The address of a folder of this place, for a link opened apart. */
+	hrefOf: (path: string) => string;
+	onOpen: (path: string) => void;
+	/** Opens a saved server; the list of them is under this server's own places only. */
+	onServer?: (id: string) => void;
+}) {
 	const api = useFilesApi();
+	const target = useFilesTarget();
+	const servers =
+		onServer && !target ? <ServersList onOpen={onServer} /> : null;
 	const home = useQuery({
 		queryKey: api.homeKey,
 		queryFn: api.home,
@@ -177,14 +292,14 @@ export function PlacesScreen({ onOpen }: { onOpen: (path: string) => void }) {
 				<Skeleton lines={4} />
 			</div>
 		);
-	return (
+	const places = (
 		<ul className="fb-places-list" aria-label="Places">
 			{home.data.places.map((place) => (
 				<li key={place.id}>
 					{place.available ? (
 						<a
 							className="fb-place-row"
-							href={filesAddress({ path: place.path })}
+							href={hrefOf(place.path)}
 							onClick={(event) => {
 								event.preventDefault();
 								onOpen(place.path);
@@ -200,6 +315,12 @@ export function PlacesScreen({ onOpen }: { onOpen: (path: string) => void }) {
 				</li>
 			))}
 		</ul>
+	);
+	return (
+		<>
+			{places}
+			{servers}
+		</>
 	);
 }
 

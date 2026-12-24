@@ -271,7 +271,7 @@ describe("the list", () => {
 		expect(web.getByText("key")).toBeTruthy();
 		expect(web.getByText(/2 sessions/)).toBeTruthy();
 		const files = web.getByRole("button", { name: "Files" });
-		expect(files.getAttribute("aria-disabled")).toBe("true");
+		expect(files.getAttribute("aria-disabled")).not.toBe("true");
 		const nas = row("nas-01");
 		expect(nas.getByText("Saved password refused: not signed in")).toBeTruthy();
 		expect(nas.getByText("password")).toBeTruthy();

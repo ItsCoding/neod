@@ -714,7 +714,8 @@ export function Workspace({
 	}, [tabs, tw.others, sessionId]);
 
 	// The Files button opens the Files app at the session's folder: the machine's files (the remote view) for a session on a
-	// machine, the host's for a session on the host. Whether the machine can be reached is asked of the server. The app keeps
+	// machine, the server's for a session on a saved server, the host's for a session on the host. Whether a machine can be
+	// reached is asked of the server. The app keeps
 	// its own guards for unsaved text and running uploads.
 	const sessionTarget = session?.target ?? "host";
 	const targets = useQuery({
@@ -773,7 +774,13 @@ export function Workspace({
 		go(
 			sessionTarget === "host"
 				? filesAddress({ path: cwd, session: sessionId })
-				: filesRemoteHref(sessionTarget, cwd, sessionId),
+				: isServerTarget(sessionTarget)
+					? filesAddress({
+							server: sessionTarget,
+							path: cwd,
+							session: sessionId,
+						})
+					: filesRemoteHref(sessionTarget, cwd, sessionId),
 		);
 	};
 	// Types `cd` into the session, which only its controller may do. Ctrl-E and Ctrl-U first clear a half-typed command line of
