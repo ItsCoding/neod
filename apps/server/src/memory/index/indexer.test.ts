@@ -7,12 +7,13 @@ import { MemoryLater } from "../errors.js";
 import { memoryDirs } from "../location.js";
 import { makeStorage, type StorageHarness } from "../test-support.js";
 import { createIndexClient, type IndexClient, IndexDown } from "./client.js";
+import type { Embedder } from "./embed.js";
 import { createIndexer } from "./indexer.js";
 import type { ModelState } from "./model.js";
 import type { WorkerRequest } from "./protocol.js";
 import { plainStore } from "./store-memory.js";
 import { inProcessTransport } from "./transport.js";
-import { createWorker, type Embedder } from "./worker.js";
+import { createWorker } from "./worker.js";
 
 const vectorOf = (text: string) => {
 	const vector = new Float32Array(384);

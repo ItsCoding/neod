@@ -10,10 +10,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MemoryViewRow } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Embedder } from "./embed.js";
 import type { WorkerReply, WorkerRequest } from "./protocol.js";
 import type { PieceFilter, StoreKind } from "./store.js";
 import { plainStore } from "./store-memory.js";
-import { createWorker, type Embedder } from "./worker.js";
+import { createWorker } from "./worker.js";
 
 /** Each group of words is one direction: what a model would call the same meaning. German and English stay apart. */
 const CONCEPTS = [

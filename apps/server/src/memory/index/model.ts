@@ -60,6 +60,10 @@ const WRONG_MOST = 3;
 const STALL_MS = 60_000;
 const REDIRECTS_MOST = 5;
 
+/** Where the files are below the top folder of the model files. */
+export const modelFolder = (dir: string) =>
+	join(dir, `${MODEL.id}-${MODEL.revision.slice(0, 8)}`);
+
 export type ModelState = {
 	state: "missing" | "downloading" | "ready" | "failed";
 	doneBytes: number;
@@ -112,7 +116,7 @@ export function createModel(deps: {
 } {
 	const files = deps.files ?? MODEL.files;
 	const retryMs = deps.retryMs ?? RETRY_MS;
-	const folder = join(deps.dir, `${MODEL.id}-${MODEL.revision.slice(0, 8)}`);
+	const folder = modelFolder(deps.dir);
 	const verified = join(folder, "verified.json");
 	const totalBytes = files.reduce((sum, file) => sum + file.bytes, 0);
 

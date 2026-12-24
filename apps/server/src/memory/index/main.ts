@@ -1,5 +1,7 @@
 import { createServer } from "node:net";
+import { availableParallelism } from "node:os";
 import { memoryDirs } from "../location.js";
+import { embedderFrom, indexThreads } from "./embed.js";
 import { plainStore } from "./store-memory.js";
 import { serveConnection } from "./transport.js";
 import { createWorker } from "./worker.js";
@@ -41,8 +43,7 @@ const worker = createWorker({
 	dir: dirs.index,
 	// until the database is chosen
 	store: plainStore,
-	// until the model runtime is in: every search is by words
-	embedder: async () => null,
+	embedder: embedderFrom(dirs.model, indexThreads(availableParallelism())),
 	clock: Date.now,
 	onIdle: () => void leave(),
 	log: say,

@@ -10,6 +10,7 @@ import {
 import { join } from "node:path";
 import type { MemoryViewRow } from "@neo/shared";
 import { cutRow } from "./cut.js";
+import type { Embedder } from "./embed.js";
 import { joinHits } from "./join.js";
 import { MODEL } from "./model.js";
 import { openProgress, type Progress } from "./progress.js";
@@ -21,13 +22,6 @@ import { wordsForSearch } from "./words.js";
 //
 // The index folder holds `current` (a number), the folder of that number (the index in use) and, during a rebuild, the next
 // one. Each holds the store's files, `progress.db` and `meta.json`.
-
-export interface Embedder {
-	dims: 384;
-	/** One vector of unit length for each text. */
-	embed(texts: string[]): Promise<Float32Array[]>;
-	close(): Promise<void>;
-}
 
 /** Changes when rows are cut differently: the index then starts again. */
 const CUTTER = 1;

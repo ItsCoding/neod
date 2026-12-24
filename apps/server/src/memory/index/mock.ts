@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
+import type { Embedder } from "./embed.js";
 import { plainStore } from "./store-memory.js";
 import { inProcessTransport, type Transport } from "./transport.js";
-import { createWorker, type Embedder } from "./worker.js";
+import { createWorker } from "./worker.js";
 
 // The mock host's search index, and that of the tests of the app: the same worker in neod's own process, with the plain
 // store and a stand-in for the model. No socket, no unit, nothing downloaded.
