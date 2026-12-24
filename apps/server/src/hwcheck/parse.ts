@@ -11,6 +11,7 @@ import {
 	type HwVerdict,
 	hwStrictWorst,
 } from "@neo/shared";
+import { wearOf } from "../disk/health/smart-json.js";
 
 // Reads the report of `install/hwcheck/run.sh` and the raw readings of the tools in it, and turns them into results with a verdict
 // and a one-line summary. Nothing here runs a program. A line of the report that starts with "@@ " is the script's own; every line
@@ -363,13 +364,13 @@ export function parseSmartJson(text: string, device: string): HwDrive {
 		asNum(obj(json.power_on_time).hours) ?? asNum(nvme.power_on_hours);
 	let temperature =
 		asNum(obj(json.temperature).current) ?? asNum(nvme.temperature);
-	let wear: number | null = null;
+	// the same rule as the drive health of the Drives page: "100 with raw 0" is not 0 % worn
+	const wear = wearOf(json);
 	let bad: number | null = null;
 	const notes: string[] = [];
 	let critical = 0;
 
 	if (kind === "nvme") {
-		wear = asNum(nvme.percentage_used);
 		bad = asNum(nvme.media_errors);
 		critical = asNum(nvme.critical_warning) ?? 0;
 		const spare = asNum(nvme.available_spare);
@@ -388,7 +389,6 @@ export function parseSmartJson(text: string, device: string): HwDrive {
 			const attr = obj(entry);
 			const id = asNum(attr.id);
 			const raw = asNum(obj(attr.raw).value);
-			const value = asNum(attr.value);
 			if (id === null) continue;
 			if (id === 5 && raw !== null) {
 				reallocated += raw;
@@ -401,14 +401,6 @@ export function parseSmartJson(text: string, device: string): HwDrive {
 			if (id === 9 && hours === null && raw !== null) hours = raw;
 			if (id === 194 && temperature === null && raw !== null)
 				temperature = raw & 0xff;
-			// the normalised value of these counts down from 100: the wear is what is gone
-			if (
-				[177, 231, 233, 202].includes(id) &&
-				value !== null &&
-				value <= 100 &&
-				wear === null
-			)
-				wear = 100 - value;
 		}
 		if (seen) bad = reallocated + pending;
 		if (reallocated > 0) notes.push(`${reallocated} reallocated sectors.`);
