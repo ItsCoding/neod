@@ -541,7 +541,8 @@ conv_unlisted_volumes() { # base list
 }
 
 # conv_backup_check <base: a folder that holds var/lib/neo/neo.db and etc/libvirt/qemu> <live: 1 when neo is running on it> [exempt list file]
-# Sets CONV_BACKUP_MISSING and CONV_BACKUP_EXEMPT (one "stack NAME" or "VM NAME" per line) and CONV_BACKUP_ERROR.
+# Sets CONV_BACKUP_MISSING and CONV_BACKUP_EXEMPT (one "stack NAME" or "VM NAME" per line) and CONV_BACKUP_ERROR, and CONV_BACKUP_ELSEWHERE: the apps on
+# another computer (stack.box), comma separated. Their data is not on this disk and neod does not back them up, so they are not asked for.
 # Returns 0 when nothing is missing, 1 when something is, 2 when the records cannot be read.
 # A stopped root is read from a COPY of neo.db with its -wal and -shm (a neo that was stopped without a checkpoint keeps its newest rows only in the
 # -wal, which an immutable open ignores); a running neo is opened in place, read only.
@@ -550,6 +551,7 @@ conv_backup_check() {
 	CONV_BACKUP_MISSING=""
 	CONV_BACKUP_EXEMPT=""
 	CONV_BACKUP_ERROR=""
+	CONV_BACKUP_ELSEWHERE=""
 	if [ -n "$exempt" ] && [ -f "$exempt" ]; then
 		unlisted="$(conv_unlisted_volumes "$base" "$exempt" | tr '\n' ' ')"
 	fi
@@ -594,11 +596,12 @@ conv_backup_check() {
 		[ -z "$tmp" ] || rm -rf "$tmp"
 		return 2
 	fi
-	out="$(sqlite3 -readonly "$dbfile" "SELECT s.name, EXISTS (SELECT 1 FROM backup_stack b WHERE b.stack_id = s.id AND json_valid(b.config) AND json_extract(b.config, '\$.projectDir') = 0 AND NOT EXISTS (SELECT 1 FROM json_each(b.config, '\$.volumes') v WHERE json_extract(v.value, '\$.enabled') = 1)) FROM stack s WHERE NOT EXISTS (SELECT 1 FROM docker_backup_run r WHERE r.stack_id = s.id AND r.kind = 'backup' AND r.result = 'succeeded' AND r.at >= $cutoff) ORDER BY s.name;" 2>&1)" || {
+	out="$(sqlite3 -readonly "$dbfile" "SELECT s.name, EXISTS (SELECT 1 FROM backup_stack b WHERE b.stack_id = s.id AND json_valid(b.config) AND json_extract(b.config, '\$.projectDir') = 0 AND NOT EXISTS (SELECT 1 FROM json_each(b.config, '\$.volumes') v WHERE json_extract(v.value, '\$.enabled') = 1)) FROM stack s WHERE s.box = 'local' AND NOT EXISTS (SELECT 1 FROM docker_backup_run r WHERE r.stack_id = s.id AND r.kind = 'backup' AND r.result = 'succeeded' AND r.at >= $cutoff) ORDER BY s.name;" 2>&1)" || {
 		CONV_BACKUP_ERROR="the backup records could not be read from $db: $out"
 		[ -z "$tmp" ] || rm -rf "$tmp"
 		return 2
 	}
+	CONV_BACKUP_ELSEWHERE="$(sqlite3 -readonly "$dbfile" "SELECT group_concat(name, ', ') FROM (SELECT name FROM stack WHERE box <> 'local' ORDER BY name);" 2>/dev/null || true)"
 	while IFS='|' read -r name flag; do
 		[ -n "$name" ] || continue
 		if [ "$flag" = 1 ] && [ -n "$exempt" ] && grep -qxF "stack $name" "$exempt" 2>/dev/null && [ -z "$unlisted" ]; then
@@ -654,6 +657,7 @@ The visit (convert.sh) REFUSES until each has one: back them up in neo (Backups)
 	*) conv_warn "$CONV_BACKUP_ERROR. The backup records are checked again at the visit, where a failure stops the conversion." ;;
 	esac
 	[ -z "$CONV_BACKUP_EXEMPT" ] || conv_note "not counted (nothing to back up):$CONV_BACKUP_EXEMPT"
+	[ -z "$CONV_BACKUP_ELSEWHERE" ] || conv_note "not checked, these apps are on another computer: $CONV_BACKUP_ELSEWHERE"
 	return 0
 }
 

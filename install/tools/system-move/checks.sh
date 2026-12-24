@@ -366,6 +366,7 @@ chk_backups() { # for
 	conv_exempt_list "$list" 2>/dev/null || true
 	conv_backup_check "$(mp "")" 1 "$list" || rc=$?
 	rm -f "$list"
+	[ -z "$CONV_BACKUP_ELSEWHERE" ] || chk_note "not checked, these apps are on another computer (their data is not on this disk): $CONV_BACKUP_ELSEWHERE"
 	case "$rc" in
 	0) chk_ok "every stack and VM has a successful backup less than $CONV_BACKUP_MAX_AGE_HOURS hours old" ;;
 	1)

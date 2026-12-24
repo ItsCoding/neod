@@ -189,6 +189,7 @@ ip_check() {
 	rc=0
 	conv_backup_check "${ROOT:-/}" 1 "$tmp" || rc=$?
 	rm -f "$tmp"
+	[ -z "$CONV_BACKUP_ELSEWHERE" ] || ip_ok "not checked, these apps are on another computer (their data is not on this disk): $CONV_BACKUP_ELSEWHERE"
 	case "$rc" in
 	0) ip_ok "every stack and VM has a successful backup less than $CONV_BACKUP_MAX_AGE_HOURS hours old" ;;
 	1) ip_problem "these have no successful backup less than $CONV_BACKUP_MAX_AGE_HOURS hours old:$CONV_BACKUP_MISSING

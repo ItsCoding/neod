@@ -8,6 +8,7 @@ import {
 	neoDb,
 	ROOT_DEV,
 } from "./preboot-inplace-fixture.js";
+import { otherBoxStack } from "./conversion-visit.js";
 
 // `neo-preboot inplace check` (plan T29): read-only, every check one case. The disk is a set of stand-in answers (tests/unit-scripts/bin/preboot-inplace).
 
@@ -305,6 +306,14 @@ describe("inplace check", () => {
 			expect(r.stderr).toContain(
 				"rewrites every block of this disk; without a fresh backup off this box a power cut in the wrong second can cost everything",
 			);
+		});
+		test("an app on another computer is not asked for, and is named", () => {
+			h = new InplaceHost();
+			otherBoxStack(h.path("var/lib/neo/neo.db"));
+			const r = check();
+			expect(r.status, r.stdout + r.stderr).toBe(0);
+			expect(r.stdout).toContain("on another computer");
+			expect(r.stdout).toContain("shelf");
 		});
 		test("a VM without a recent backup", () => {
 			h = new InplaceHost();

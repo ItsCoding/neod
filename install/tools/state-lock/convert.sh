@@ -316,6 +316,7 @@ While the state is off the root the USB volume is the only full copy on site; a 
 	*) conv_die "$CONV_BACKUP_ERROR. Nothing was changed." ;;
 	esac
 	EXEMPT_STACKS="$CONV_BACKUP_EXEMPT"
+	[ -z "$CONV_BACKUP_ELSEWHERE" ] || conv_note "not checked, these apps are on another computer: $CONV_BACKUP_ELSEWHERE"
 }
 
 preflight_root() {

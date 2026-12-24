@@ -112,8 +112,8 @@ export function neoDb(
 		opts.vmBackupAt === undefined ? Date.now() - 2 * hour : opts.vmBackupAt;
 	rmSync(path, { force: true });
 	const sql = [
-		"create table stack(id text primary key, name text);",
-		"insert into stack values('s1','web');",
+		"create table stack(id text primary key, name text, box text not null default 'local');",
+		"insert into stack(id, name) values('s1','web');",
 		"create table backup_stack(stack_id text primary key, config text not null, updated_at integer not null);",
 		"create table docker_backup_run(id text, stack_id text, kind text, result text, at integer);",
 		"create table vm_backup(id text, machine_uuid text, state text, finished_at integer);",

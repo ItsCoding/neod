@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { StackBackupConfig } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import {
 	type LiveStackVolume,
 	nothingToBackUp,
@@ -13,7 +14,7 @@ import {
 // Output, one per line: `stack <name>` for each stack with nothing to back up, then `volume <name>` for each Docker volume.
 
 export interface ConversionExemptDeps {
-	/** Every stack with its stored backup settings (the raw JSON of backup_stack.config, undefined without a row), or null when unreadable. */
+	/** Every stack of this server (not one on another computer) with its stored backup settings (the raw JSON of backup_stack.config, undefined without a row), or null when unreadable. */
 	stacks: () => Promise<{ name: string; config: unknown }[] | null>;
 	/** Every Docker volume of the host with its compose project and NAS share (labels), or null when Docker cannot be asked. */
 	volumes: () => Promise<
@@ -91,6 +92,7 @@ export function realConversionExemptDeps(
 				return db
 					.select({ id: stack.id, name: stack.name })
 					.from(stack)
+					.where(eq(stack.box, "local"))
 					.all()
 					.map((s) => ({ name: s.name, config: configs.get(s.id) }));
 			} catch {

@@ -203,7 +203,13 @@ describe("the real reading: neod's database and `docker volume ls`", () => {
 			updatedAt: 1,
 		});
 		db.insert(stack)
-			.values([row("s1", "web"), row("s2", "app"), row("s3", "plain")])
+			.values([
+				row("s1", "web"),
+				row("s2", "app"),
+				row("s3", "plain"),
+				// on a second computer, with no volume here: it must not show up as "nothing to back up" (review I2)
+				{ ...row("s4", "shelf"), box: "box-2" },
+			])
 			.run();
 		db.insert(backupStack)
 			.values([
@@ -214,6 +220,7 @@ describe("the real reading: neod's database and `docker volume ls`", () => {
 				},
 				// app's settings name none of its volumes: app_db is still backed up
 				{ stackId: "s2", config: { ...off(), stack: "app" }, updatedAt: 1 },
+				{ stackId: "s4", config: { ...off(), stack: "shelf" }, updatedAt: 1 },
 			])
 			.run();
 		db.$client.close();

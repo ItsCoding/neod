@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { hashTree, neoDb } from "./conversion-visit.js";
+import { hashTree, neoDb, otherBoxStack } from "./conversion-visit.js";
 import {
 	type Move,
 	moveHost,
@@ -555,6 +555,17 @@ describe("9: backups", () => {
 		expect(c.stdout).toContain("note: these have no successful backup");
 		const cut = m.call(`move_check ${OLD} ${NEW} plain cutover`);
 		expect(problems(cut.stdout)).toContain("no successful backup");
+	});
+
+	// review I2: an app on a second computer is never backed up, so it blocked every cut-over
+	test("an app on another computer is not asked for, and is named", () => {
+		m = moveHost();
+		otherBoxStack(join(m.h.root, "var/lib/neo/neo.db"));
+		const cut = m.call(`move_check ${OLD} ${NEW} plain cutover`);
+		expect(problems(cut.stdout)).not.toContain("no successful backup");
+		expect(cut.stdout).toContain(
+			"not checked, these apps are on another computer (their data is not on this disk): shelf",
+		);
 	});
 
 	test("backup records that cannot be read are a note, and a problem for cutover", () => {
