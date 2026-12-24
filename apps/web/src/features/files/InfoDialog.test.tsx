@@ -45,6 +45,7 @@ function show(
 		info: vi.fn(calls.info ?? (async () => infoOf(entry))),
 		count: vi.fn(calls.count ?? (async () => counted)),
 		where: {},
+		key: (...parts: string[]) => ["files", ...parts],
 	};
 	const onClose = vi.fn();
 	const client = new QueryClient();

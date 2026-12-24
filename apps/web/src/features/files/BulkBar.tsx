@@ -10,6 +10,8 @@ export function BulkBar({
 	folders,
 	readOnly,
 	changes = true,
+	zip = true,
+	copy = true,
 	onDownload,
 	onMove,
 	onCopy,
@@ -22,6 +24,10 @@ export function BulkBar({
 	readOnly: boolean;
 	/** False in a browser that cannot change anything: Move, Copy and Delete are left out. */
 	changes?: boolean;
+	/** False where no zip can be made: only a single file is downloaded. */
+	zip?: boolean;
+	/** False where nothing can be copied: Copy is left out. */
+	copy?: boolean;
 	onDownload: () => void;
 	onMove: () => void;
 	onCopy: () => void;
@@ -36,9 +42,11 @@ export function BulkBar({
 					? ` (${folders} ${folders === 1 ? "folder" : "folders"})`
 					: ""}
 			</span>
-			<Button size="sm" icon="download" onClick={onDownload}>
-				{count === 1 && folders === 0 ? "Download" : "Download as zip"}
-			</Button>
+			{zip || (count === 1 && folders === 0) ? (
+				<Button size="sm" icon="download" onClick={onDownload}>
+					{count === 1 && folders === 0 ? "Download" : "Download as zip"}
+				</Button>
+			) : null}
 			{changes ? (
 				<>
 					<Button
@@ -49,9 +57,11 @@ export function BulkBar({
 					>
 						Move to…
 					</Button>
-					<Button size="sm" icon="copy" onClick={onCopy} disabled={readOnly}>
-						Copy to…
-					</Button>
+					{copy ? (
+						<Button size="sm" icon="copy" onClick={onCopy} disabled={readOnly}>
+							Copy to…
+						</Button>
+					) : null}
 					<Button
 						size="sm"
 						variant="danger"

@@ -198,6 +198,20 @@ const find = (
 		throw error;
 	});
 
+/**
+ * Takes away the file a failed "new file" made: only an empty regular file, so that nothing with content is lost (whatever
+ * else is at the name by now is not that file). False when it may still be there.
+ */
+const takeBack = async (client: SftpClient, path: string): Promise<boolean> => {
+	try {
+		const at = await find(client, path);
+		if (at?.kind === "file" && at.size === 0) await client.remove(path);
+		return true;
+	} catch {
+		return false;
+	}
+};
+
 function assertRegular(at: SftpStat): void {
 	if (at.kind === "dir") throw new FsError("IS_DIR", "That is a folder");
 	if (at.kind !== "file")
@@ -818,9 +832,21 @@ export function createSftpExecutor(options: SftpExecutorOptions): SftpExecutor {
 				} catch (error) {
 					// Made by this call and not finished: it does not stay. One try, now: it has the owner's name, so it is never
 					// remembered for later, and not touched once the call has been answered.
-					if (opened && error instanceof SftpStatusError && !job.signal.aborted)
-						await client.remove(path).catch(() => {});
-					throw error;
+					if (
+						!opened ||
+						!(error instanceof SftpStatusError) ||
+						job.signal.aborted ||
+						(await takeBack(client, path))
+					)
+						throw error;
+					const refusal = refusalOf(error) as FsError;
+					throw new FsError(
+						refusal.code,
+						and(
+							refusal.message,
+							"An empty file may have stayed under that name.",
+						),
+					);
 				}
 			});
 		}

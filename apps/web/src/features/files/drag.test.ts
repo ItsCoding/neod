@@ -123,6 +123,26 @@ describe("the drop decision", () => {
 		expect(decideDrop({ ...base, altKey: true })).toEqual({ kind: "copy" });
 	});
 
+	it("refuses a copy where the place cannot copy, and still moves", () => {
+		expect(decideDrop({ ...base, altKey: true, canCopy: false })).toEqual({
+			kind: "refuse",
+			message: "Copying is not available for files on servers yet.",
+		});
+		expect(decideDrop({ ...base, canCopy: false })).toEqual({ kind: "move" });
+	});
+
+	it("tells a saved server from the host and from a machine of the same name", () => {
+		const from = { ...payload, target: "server:srv-00000001" };
+		for (const toTarget of ["host", "web-02", "server:srv-00000002"])
+			expect(decideDrop({ ...base, payload: from, toTarget })).toEqual({
+				kind: "refuse",
+				message: SAME_MACHINE_MESSAGE,
+			});
+		expect(
+			decideDrop({ ...base, payload: from, toTarget: "server:srv-00000001" }),
+		).toEqual({ kind: "move" });
+	});
+
 	it("refuses in a read-only pane, with the pane's own words, before anything else", () => {
 		expect(
 			decideDrop({
