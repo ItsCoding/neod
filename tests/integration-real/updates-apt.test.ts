@@ -48,6 +48,11 @@ const BUNDLES = "/var/lib/neo-apt/auto-update";
 /** A second local repository that poses as Debian-Security, with dummy kernel packages. */
 const KERNEL_REPO = "/var/tmp/neo-kernel-repo";
 const KERNEL_LIST = "/etc/apt/sources.list.d/neo-kernel-test.list";
+/**
+ * apt refuses a repository whose label changed since it last read it (until somebody accepts that), so what it remembers of
+ * this one is removed before every new release file, and at the end: a later run starts with another label.
+ */
+const FORGET_KERNEL_REPO = "rm -f /var/lib/apt/lists/*neo-kernel-repo*";
 /** The dummy kernel packages this run installed (purged at the end; empty when the kernel test did not get that far). */
 let kernelDummies: string[] = [];
 
@@ -159,7 +164,7 @@ describe.skipIf(skipRealHost)(
 				sh(
 					`apt-mark unhold ${kernelDummies.join(" ")} >/dev/null 2>&1; dpkg --purge ${kernelDummies.join(" ")} >/dev/null 2>&1; rm -f /run/reboot-required /run/reboot-required.pkgs; true`,
 				);
-			sh(`rm -rf ${KERNEL_REPO} ${KERNEL_LIST}; true`);
+			sh(`rm -rf ${KERNEL_REPO} ${KERNEL_LIST}; ${FORGET_KERNEL_REPO}; true`);
 			// the container image's own apt cache setting (see the check test)
 			sh(
 				"test -e /var/tmp/docker-clean.neo-test && mv /var/tmp/docker-clean.neo-test /etc/apt/apt.conf.d/docker-clean; true",
@@ -677,7 +682,7 @@ describe.skipIf(skipRealHost)(
 				// a flat local repository that calls itself Debian-Security (trusted by the line in sources.list, nothing is signed)
 				const publish = (label = "Debian-Security") =>
 					sh(
-						`cd ${KERNEL_REPO} && : > Packages && for f in *.deb; do dpkg-deb -f "$f" >> Packages && printf 'Filename: ./%s\\nSize: %s\\nSHA256: %s\\n\\n' "$f" "$(stat -c %s "$f")" "$(sha256sum "$f" | cut -d' ' -f1)" >> Packages; done && printf 'Origin: Debian\\nLabel: ${label}\\nSuite: stable-security\\nCodename: trixie-security\\nDate: %s\\nSHA256:\\n %s %s Packages\\n' "$(date -Ru)" "$(sha256sum Packages | cut -d' ' -f1)" "$(stat -c %s Packages)" > Release && apt-get update -q >/dev/null 2>&1; true`,
+						`cd ${KERNEL_REPO} && : > Packages && for f in *.deb; do dpkg-deb -f "$f" >> Packages && printf 'Filename: ./%s\\nSize: %s\\nSHA256: %s\\n\\n' "$f" "$(stat -c %s "$f")" "$(sha256sum "$f" | cut -d' ' -f1)" >> Packages; done && printf 'Origin: Debian\\nLabel: ${label}\\nSuite: stable-security\\nCodename: trixie-security\\nDate: %s\\nSHA256:\\n %s %s Packages\\n' "$(date -Ru)" "$(sha256sum Packages | cut -d' ' -f1)" "$(stat -c %s Packages)" > Release && ${FORGET_KERNEL_REPO} && apt-get update -q >/dev/null 2>&1; true`,
 					);
 				const kernelLines = async () => {
 					await startGap();
