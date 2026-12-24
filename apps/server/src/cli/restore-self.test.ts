@@ -18,6 +18,7 @@ import { openDb } from "../db/open.js";
 import { owner, setting } from "../db/schema.js";
 import { type CliIo, runNeo } from "./neo.js";
 import {
+	endAppSignIns,
 	hasOwner,
 	parseRestoreSelfArgs,
 	type RestoreSelfDeps,
@@ -722,5 +723,41 @@ describe("finding the repository on a share without --folder", () => {
 		).toBe(X.noRepo);
 		expect(usedFolder()).toBe("neo-backups/docker");
 		expect(err.join("\n")).toContain("no restic repository");
+	});
+});
+
+describe("the sign-ins to apps of a restored database", () => {
+	const made = () => {
+		const dir = mkdtempSync(join(tmpdir(), "neo-restore-grants-"));
+		return { dir, file: join(dir, "neo.db") };
+	};
+
+	test("are taken out before it is put in place", () => {
+		const { dir, file } = made();
+		const db = openDb(file);
+		runMigrations(db);
+		db.$client
+			.prepare(
+				"insert into app_grant (id, token_hash, kind, person_id, route_id, host, subject, network, created_at, expires_at, last_seen_at) values ('g1', 'h', 'login', (select id from app_person limit 1), 'r', 'wiki.example.test', 's', 'lan', 1, 2, 1)",
+			)
+			.run();
+		db.$client.close();
+		expect(endAppSignIns(file)).toBe(true);
+		const after = openDb(file);
+		expect(
+			after.$client.prepare("select count(*) as n from app_grant").get(),
+		).toEqual({ n: 0 });
+		after.$client.close();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	test("a database that has no such table is fine, a file that is none is not", () => {
+		const { dir, file } = made();
+		writeFileSync(file, "");
+		expect(endAppSignIns(file)).toBe(true);
+		writeFileSync(file, "not a database, and long enough to be read as one");
+		expect(endAppSignIns(file)).toBe(false);
+		expect(endAppSignIns(join(dir, "missing.db"))).toBe(false);
+		rmSync(dir, { recursive: true, force: true });
 	});
 });
