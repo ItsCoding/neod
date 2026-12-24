@@ -966,6 +966,29 @@ describe("the composer on the phone", () => {
 	});
 });
 
+describe("a file on its way up", () => {
+	it("is work that leaving the chat would lose", async () => {
+		const upload = vi
+			.spyOn(FakeAssistantServer.prototype, "upload")
+			.mockReturnValue(new Promise(() => {}));
+		const user = userEvent.setup();
+		const { Kept, blocks } = keptApp();
+		render(<Harness server={new FakeAssistantServer()} start="c1" />, {
+			wrapper: Kept,
+		});
+		await field();
+		const input = document.querySelector(
+			'input[type="file"]',
+		) as HTMLInputElement;
+		await user.upload(
+			input,
+			new File(["x"], "big.txt", { type: "text/plain" }),
+		);
+		await waitFor(() => expect(blocks()).toBe(true));
+		upload.mockRestore();
+	});
+});
+
 describe("drafts that are gone do not keep the phone app", () => {
 	const openRow = (user: ReturnType<typeof userEvent.setup>, title: RegExp) =>
 		user.click(screen.getByRole("button", { name: title }));
