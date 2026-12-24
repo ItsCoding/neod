@@ -27,7 +27,7 @@ import { MemoryFrame } from "./MemoryFrame";
 import { deletedWords, memorySize, plural } from "./model";
 import { memoryKeys, useComputers, useProjects } from "./queries";
 import { visible } from "./safe-text";
-import { type DeleteSize, useDeleteSize } from "./use-facts-going";
+import { useDeleteSize } from "./use-facts-going";
 
 const Section = ({
 	title,
@@ -216,7 +216,7 @@ type Open =
 			type: "delete";
 			what: MemoryDelete;
 			title: string;
-			size: DeleteSize;
+			size: MemoryDeleteSize;
 	  };
 
 function Cards({
