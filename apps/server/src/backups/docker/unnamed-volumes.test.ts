@@ -872,6 +872,19 @@ describe("what the restore sheet is told: the judgement of the restore itself", 
 		expect(restoredInto(first)).toBe(first);
 	});
 
+	test("Docker not answering for the judgement: the backups are still listed, and nothing is said about them", async () => {
+		await mountedAt("/data");
+		const snap = await backup();
+		docker().containers = async () => {
+			throw new Error("docker is not answering");
+		};
+		const point = await told();
+		expect(point.pointId).toBe(snap.id);
+		expect(point.unnamed?.[0]?.label).toBe("web · /data");
+		expect(point.unnamed?.[0]?.blocked).toBeUndefined();
+		expect(point.wholeBlocked).toBeUndefined();
+	});
+
 	test("an older backup is said to lack the volume", async () => {
 		await switchData(false);
 		await backup();
