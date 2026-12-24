@@ -425,6 +425,7 @@ export function createAutoUpdate(
 		clock: o.clock,
 		zone: o.zone ?? hostZone,
 		...(o.stateLocked ? { stateLocked: o.stateLocked } : {}),
+		kernelHeld: () => o.updates.apt.kernelHold() !== null,
 		...(o.gate ? { gate: o.gate } : {}),
 		inventory: () =>
 			buildInventory({

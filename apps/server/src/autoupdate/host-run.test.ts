@@ -30,6 +30,7 @@ function setup(
 		/** A machine takes this long to shut down (the default: it is off at once). */
 		slowStopMs?: number;
 		kernelNotStarted?: boolean;
+		bootUnreadable?: boolean;
 	} = {},
 ) {
 	const db = openDb(":memory:");
@@ -71,7 +72,9 @@ function setup(
 							installedAt: 1,
 							complete: true,
 						}
-					: null,
+					: o.bootUnreadable
+						? "unreadable"
+						: null,
 		},
 		onError: () => {},
 		waitPollMs: 5,
@@ -302,20 +305,23 @@ describe("a host run on the mock host", () => {
 		});
 	});
 
-	test("a newer kernel the last start did not use: no machine is stopped and nothing reboots, although a reboot is wanted and allowed", async () => {
-		const t = setup({
-			rebootRequired: true,
-			machines: ["haos"],
-			kernelNotStarted: true,
-		});
-		t.store.setOverrides(t.item.id, { mode: "auto", allowReboot: true });
-		const { result, row } = await runOnce(t);
-		expect(result).toMatchObject({ outcome: "updated", rebootWaiting: true });
-		expect(t.power).toEqual([]);
-		expect(t.helper.apt.rebootCalls()).toBe(0);
-		expect(row?.held.map((h) => h.what)).toContain("Reboot");
-		expect(t.helper.apt.installedLists()).toHaveLength(1);
-	});
+	test.each([
+		["a newer kernel the last start did not use", { kernelNotStarted: true }],
+		["a /boot that cannot be read", { bootUnreadable: true }],
+	])(
+		"%s: no machine is stopped and nothing reboots, although a reboot is wanted and allowed",
+		async (_label, o) => {
+			const t = setup({ rebootRequired: true, machines: ["haos"], ...o });
+			t.store.setOverrides(t.item.id, { mode: "auto", allowReboot: true });
+			const { result, row } = await runOnce(t);
+			expect(result).toMatchObject({ outcome: "updated", level: "warn" });
+			expect(row?.rebootWaiting).toBe(false);
+			expect(t.power).toEqual([]);
+			expect(t.helper.apt.rebootCalls()).toBe(0);
+			expect(row?.held.map((h) => h.what)).toContain("Kernel");
+			expect(t.helper.apt.installedLists()).toHaveLength(1);
+		},
+	);
 
 	test("I-H2/M-H3: a running backup or restore blocks the reboot before any machine is stopped", async () => {
 		for (const kind of ["vm.backup", "volume.backup", "image.build"]) {

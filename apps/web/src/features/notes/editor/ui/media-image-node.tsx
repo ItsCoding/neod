@@ -7,8 +7,13 @@ import { ImageOffIcon } from "lucide-react";
 import { sanitizeUrl, type TImageElement } from "platejs";
 import type { PlateElementProps } from "platejs/react";
 import { PlateElement, withHOC } from "platejs/react";
+import { useState } from "react";
+import { Menu } from "@/components/ui/menu";
+import { useLongPress } from "@/features/home/grid/useLongPress";
 
 import { isOwnFileUrl } from "@/features/notes/editor/embed";
+import { useImageActions } from "@/features/notes/editor/image-actions";
+import { TOUCH_QUERY, useMediaQuery } from "@/lib/hooks";
 import { cn } from "@/lib/utils";
 
 import { Caption, CaptionTextarea } from "./caption";
@@ -34,6 +39,12 @@ export const ImageElement = withHOC(
 		const { isDragging, handleRef } = useDraggable({
 			element: props.element,
 		});
+		// A finger has no right click and the block menu is off there: holding the picture opens the same entries.
+		const [sheet, setSheet] = useState(false);
+		const longPress = useLongPress(() => setSheet(true));
+		// Where a finger is the pointer, a draggable picture would take the long press for a drag of its own.
+		const finger = useMediaQuery(TOUCH_QUERY, false);
+		const imageActions = useImageActions();
 
 		if (!isOwnFileUrl(unsafeUrl ?? "")) {
 			const href = sanitizeUrl(unsafeUrl ?? "", {
@@ -74,7 +85,10 @@ export const ImageElement = withHOC(
 								className={mediaResizeHandleVariants({ direction: "left" })}
 								options={{ direction: "left" }}
 							/>
-							<div>
+							<div
+								{...longPress}
+								className="select-none [-webkit-touch-callout:none]"
+							>
 								<Image
 									alt={props.attributes.alt as string | undefined}
 									className={cn(
@@ -83,8 +97,10 @@ export const ImageElement = withHOC(
 										focused && selected && "ring-2 ring-ring",
 										isDragging && "opacity-50",
 									)}
-									data-block-handle
-									ref={handleRef}
+									// a finger scrolls or opens the menu here, it does not drag
+									data-block-handle={finger ? undefined : true}
+									draggable={finger ? false : undefined}
+									ref={finger ? undefined : handleRef}
 								/>
 							</div>
 							<ResizeHandle
@@ -92,6 +108,19 @@ export const ImageElement = withHOC(
 								options={{ direction: "right" }}
 							/>
 						</Resizable>
+
+						{sheet ? (
+							<Menu
+								items={imageActions(props.element).map((action) => ({
+									label: action.label,
+									onSelect: action.run,
+								}))}
+								label="Picture"
+								onOpenChange={setSheet}
+								open
+								trigger={<span aria-hidden className="block h-0" />}
+							/>
+						) : null}
 
 						<Caption align={align} style={{ width }}>
 							<CaptionTextarea

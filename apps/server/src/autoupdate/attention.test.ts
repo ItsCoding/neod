@@ -47,6 +47,48 @@ const part = (n: number): HeldPart => ({
 });
 
 describe("autoUpdateAttention", () => {
+	// e.g. the run installed a kernel, the owner rebooted, it did not start and they chose the older one: the run of before
+	// still says that a reboot waits, and Home must not
+	test("while the kernel holds reboots, an earlier host run asks for none", () => {
+		const t = setup();
+		const host = t.item("host", "host");
+		t.run(host.id, {
+			summary:
+				"3 updates installed, a reboot is waiting for you (unlock needed)",
+			held: [
+				{
+					what: "Reboot",
+					reason: "reboot",
+					detail: "A reboot is needed. Reboot when you can unlock it.",
+				},
+			],
+			rebootWaiting: true,
+		});
+		for (const stateLocked of [false, true]) {
+			expect(autoUpdateAttention(t.store, { stateLocked })).toHaveLength(2);
+			expect(
+				autoUpdateAttention(t.store, { stateLocked, kernelHeld: true }),
+			).toEqual([]);
+		}
+	});
+
+	test("the hold's own part stays on Home, and a VM's reboot is not the host's", () => {
+		const t = setup();
+		const host = t.item("host", "host");
+		t.run(host.id, {
+			held: [{ what: "Kernel", reason: "other", detail: "Do not reboot." }],
+			level: "warn",
+		});
+		const vm = t.item("vm", "vm");
+		t.run(vm.id, { rebootWaiting: true });
+		const items = autoUpdateAttention(t.store, { kernelHeld: true });
+		expect(items.map((i) => i.id)).toEqual([
+			`autoupdate-run:${host.id}`,
+			`autoupdate-reboot:${vm.id}`,
+		]);
+		expect(items[0]?.detail).toContain("Kernel: Do not reboot.");
+	});
+
 	test("a rolled-back run gives one warn run item and one held item", () => {
 		const t = setup();
 		const item = t.item();

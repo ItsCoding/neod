@@ -6,7 +6,13 @@ import type { MountName } from "@neo/shared";
 // registers one more and nothing else changes.
 
 export type StackStorageDep =
-	{ kind: "nas"; share: MountName } | { kind: "block" };
+	| {
+			kind: "nas";
+			share: MountName;
+			/** Only the stack's own folder is on the share: it has to be mounted, whatever it is set up for. */
+			folderOnly?: true;
+	  }
+	| { kind: "block" };
 
 export interface StorageGate {
 	/** The dependencies the stack's host paths (bind sources, `device` of local volumes) have on this gate's storage. */

@@ -81,7 +81,10 @@ export function stateText(view: FilesMachineView, box: string): Said {
 			return {
 				icon: "alert-triangle",
 				title: `${name} does not answer`,
-				text: "The machine runs, but it cannot be reached over the network.",
+				// what kind of failure it was, where neod can tell
+				text:
+					view.text ??
+					"The machine runs, but it cannot be reached over the network.",
 			};
 		case "ready":
 			return { icon: "folder", title: name };

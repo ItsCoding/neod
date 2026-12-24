@@ -1,5 +1,6 @@
 import { BlockSelectionPlugin } from "@platejs/selection/react";
-import { getPluginTypes, KEYS } from "platejs";
+import { getPluginTypes, KEYS, type TRange } from "platejs";
+import { createPlatePlugin } from "platejs/react";
 
 import { BlockSelection } from "@/features/notes/editor/ui/block-selection";
 
@@ -15,7 +16,26 @@ export const hasSelectableClass = ({
 		.join(" ")
 		.includes("slate-selectable");
 
+// Copying selected blocks selects, for an empty block, from its start to the point after it. At the end of the page there is
+// none, the select throws and nothing is copied. An empty last line is there under every picture that ends a page.
+const EmptyLastBlockPlugin = createPlatePlugin({
+	key: "emptyLastBlockCopy",
+}).overrideEditor(({ tf: { select } }) => ({
+	transforms: {
+		select(target, options) {
+			const range = target as Partial<TRange>;
+			select(
+				range?.anchor && "focus" in range && !range.focus
+					? { anchor: range.anchor, focus: range.anchor }
+					: target,
+				options,
+			);
+		},
+	},
+}));
+
 export const BlockSelectionKit = [
+	EmptyLastBlockPlugin,
 	BlockSelectionPlugin.configure(({ editor }) => ({
 		options: {
 			enableContextMenu: true,
