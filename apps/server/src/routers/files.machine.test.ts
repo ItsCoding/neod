@@ -650,6 +650,20 @@ describe("files router with a machine by its UUID", () => {
 		},
 	);
 
+	test("the ticket of a zip names the machine, so the download is made of its files", async () => {
+		const t = await setup();
+		put(t);
+		const tickets = t.ctx.services.archiveTickets;
+		if (!tickets) throw new Error("tickets expected");
+		const { ticket } = await t.caller.files.archivePrepare({
+			dir: t.machine,
+			names: ["a.txt"],
+			machine: VM1,
+		});
+		const session = t.ctx.session?.id ?? "";
+		expect(tickets.take(session, ticket)?.where).toEqual({ machine: VM1 });
+	});
+
 	test("a share link for a machine's file holds the machine's file, not this server's file of that path", async () => {
 		const t = await setup();
 		const path = join(t.machine, "a.txt");
