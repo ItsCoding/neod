@@ -73,7 +73,12 @@ if [ "$phase" = finished ]; then
 	n_deb="$(printf '%s\n' "$vb" | grep -cE '^Boot[0-9A-F]{4}\*? debian' || true)"
 	expect_eq "$item" "exactly one 'debian' boot entry" 1 "$n_deb"
 else
-	expect_match "$item" "an entry 'neod old disk' exists (the way back)" 'neod old disk' "$vb"
+	# by the partition id, not the name: an entry of an earlier prepare or move carries the same name and points nowhere, or at another disk
+	old_disk="$(lsblk -dpno NAME,SERIAL | awk -v s="$OLD_SERIAL" '$2 == s { print $1; exit }')"
+	old_esp="$(lsblk -rpno NAME,PARTTYPE "${old_disk:-/dev/no-old-disk}" 2>/dev/null | awk 'tolower($2) == "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" { print $1; exit }')"
+	old_esp_guid="$(blkid -s PARTUUID -o value "${old_esp:-/dev/no-old-esp}" 2>/dev/null || true)"
+	got="$(printf '%s\n' "$vb" | grep -E '^Boot[0-9A-F]{4}\*? neod old disk[[:space:]]' | grep -oiE 'GPT,[0-9a-f-]{36}' | cut -d, -f2 | tr 'A-F' 'a-f' | tr '\n' ' ' | sed 's/ $//')"
+	expect_eq "$item" "one entry 'neod old disk', and it points at the ESP of the old disk" "${old_esp_guid:-no-old-ESP}" "$got"
 fi
 
 # VMs and stacks that were running before the move run now

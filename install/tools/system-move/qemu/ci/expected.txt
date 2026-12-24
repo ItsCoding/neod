@@ -23,7 +23,7 @@ set encrypted /etc/kernel/postinst.d/zzz-neo-preboot-pin exists and is executabl
 set encrypted /etc/kernel/postrm.d/zzz-neo-preboot-pin exists and is executable
 set encrypted the post-update check hook exists
 set encrypted check.json says the pinned kernel's image is ok
-set trial an entry 'neod old disk' exists
+set trial one entry 'neod old disk', and it points at the ESP of the old disk
 set finished the first boot entry is debian on the NEW ESP
 set finished no boot entry 'neod new disk' is left
 set finished exactly one 'debian' boot entry
@@ -132,6 +132,21 @@ p10 use old-held P10
 p11 use old-held P11
 p11 use old-normal P11
 p11 P11 the old disk has the state of the cut-over
+p15 P15 the trial boot is up
+p15 use old-held P15
+p15 P15 way-back --confirm left no entry 'neod new disk'
+p15 use old-normal P15
+p15 P15 an entry 'neod old disk' points at the ESP that prepare --redo replaces
+p15 P15 an entry 'neod new disk' points at the ESP that prepare --redo replaces
+p15 P15 prepare --redo after the way back
+p15 P15 the partition of the planted entries is gone
+p15 P15 copy after the redo
+p15 P15 the second cut-over completed
+p15 P15 the trial boot is up
+p15 use new P15
+p15 use plain P15
+p15 use trial P15
+p15 P15 one entry 'neod new disk', and it points at the ESP of the new disk as it is now
 p12 fill root filled
 p12 P12 check refuses on a full old root, and for nothing else
 p12 fill ballast removed

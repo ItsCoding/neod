@@ -246,6 +246,30 @@ cmd_p11() {
 	mvq status | out
 }
 
+# ---- P15: way back, prepare --redo, and a second cut-over (review I1) ----
+# The new disk gets new partition ids from the second prepare. An entry that the move finds by its name only then points nowhere, the firmware skips
+# it and starts the old disk, which is held back: "the new disk does not start", with no way out in the tool.
+cmd_p15() {
+	start_log p15 >/dev/null
+	stage_if_missing plain-cut
+	cmd_restore plain-cut
+	trial_is_up P15
+	mvx "go back to the old disk" -- way-back || c_fail P15 "way-back on the new disk failed"
+	reboot_wait 1800 || c_fail P15 "no reboot to the old disk"
+	gcheck "$GUEST/checks-old.sh" P15 held || true
+	mvx "use the old disk again" -- way-back --confirm || c_fail P15 "way-back --confirm failed"
+	gcheck "$GUEST/checks-old.sh" P15 normal || true
+	gcheck "$GUEST/p15.sh" plant || true
+	redo_plain && c_pass P15 "prepare --redo after the way back" || c_fail P15 "prepare --redo after the way back failed"
+	gcheck "$GUEST/p15.sh" gone || true
+	mvq copy && c_pass P15 "copy after the redo" || c_fail P15 "copy after the redo failed"
+	flow_cutover plain && c_pass P15 "the second cut-over completed" || c_fail P15 "the second cut-over failed"
+	reboot_wait 1800 || c_fail P15 "no reboot after the second cut-over"
+	trial_is_up P15
+	gcheck "$GUEST/checks-after.sh" P15 plain trial "$(rel_dir)/install" || true
+	gcheck "$GUEST/p15.sh" after || true
+}
+
 # ---- P12: a full old disk ----
 cmd_p12() {
 	start_log p12 >/dev/null

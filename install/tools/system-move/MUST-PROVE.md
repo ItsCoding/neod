@@ -26,6 +26,7 @@ process loses nothing that the guest handed to the host; the cache-dropping cut 
 | P11 | PASS | 2026-12-23 | e057a83d | CI run 51219014052 (f71d817c, KVM), job plain-misc-p10, logs/p11.out | way back after changes on the new disk :: way back after changes on the new disk (14 PASS) |
 | P12 | PASS | 2026-12-23 | a3eb4a34 | CI run 51256289546 (c7baa1c4, KVM), job plain-misc-p12, logs/p12.out | full old disk: check refuses, nothing written :: check refuses a full old root (free 1 GiB first), nothing written to the new disk |
 | P13 | PASS | 2026-12-23 | a3eb4a34 | CI run 51256289546 (c7baa1c4, KVM), job plain-misc-p12, logs/p13.out | NVRAM reset after finish :: fresh NVRAM and only the new disk: the removable fallback EFI/BOOT/BOOTX64.EFI boots the new system; with fresh NVRAM and both disks the firmware chooses by its own device order (in this run it booted the new disk, root /dev/nvme0n1p3): the product cannot decide it |
+| P15 | NOT RUN | | | | way back, `prepare --redo`, copy, cut-over, trial boot, with entries `neod old disk` and `neod new disk` planted on the partition that the redo replaces: the trial boots the new disk, each name has one entry and it points at the ESP that is there now (group plain-redo; review I1) |
 | P14 | NOT RUN | 2026-12-23 | e057a83d | CI run 51219014052 (f71d817c, KVM), job plain-happy, logs/p1.out | downtime estimate against the measured cut-over (emulated) :: cut-over wall time 908 s against the estimate 'about 20 minutes (15 to 25 minutes)' printed by copy (emulated, KVM on a hosted runner; the NUC's disks and CPU differ) :: not counted: the cut-over changed since; comes with group plain-happy |
 | E1 | NOT RUN | 2026-12-23 | ab34ca123 | CI run 51256289546 (c7baa1c4, KVM), jobs doubts-d10, enc-kernel-g13, enc-kernel-e9, logs/e1.out (34 PASS 0 FAIL in each) | encrypted happy path, unlock through the page, finish :: encrypted happy path end to end on a Debian 13 guest: check, prepare, copy, cut-over (chroot image build, pin, check, leak check), reboot, lock page after 12 s, unlock through the page (curl sees opened), real system on the opened volume on the new disk, verify.sh 188 lines no FAIL, finish, one debian entry first, old disk bit-for-bit unchanged after the cut-over (35 PASS 0 FAIL, 1722 s) :: not counted: the cut-over stops the armed timers since f8b00e18; the next run of doubts-d10, enc-kernel-g13 or enc-kernel-e9 runs E1 again :: review M5 fix round 2: not counted: neo-preboot check, pin, refresh and the post-update hook changed since this run (92abae59 and later); needs one of doubts-d10, enc-kernel-g13, enc-kernel-e9 again :: review M5 merge fix: the cut-over's own leak check of every run before the fix of conv_parent_disk scanned the end of the encrypted root partition instead of the reserve; its "nothing on the reserve" proved nothing |
 | E2 | NOT RUN | 2026-12-23 | a3eb4a34 | CI run 51219014052 (f71d817c, KVM), job enc-happy, logs/e2.out: 16 PASS | unlock by ssh -p 2222 :: unlock by ssh -p 2222 as root: opened with source ssh:10.0.2.2, the real system on the opened volume, verify.sh 188 lines no FAIL (16 PASS) :: not counted: the ssh menu's line reader changed since (2c1d852f); needs group enc-happy |
@@ -80,3 +81,15 @@ process loses nothing that the guest handed to the host; the cache-dropping cut 
 | D11 | PASS | 2026-12-23 | e057a83d | CI run 51219014052 (f71d817c, KVM), job doubts-d11, logs/d11.out | `finish` and a VM that is not set to autostart :: finish and a VM that is not set to autostart (2 PASS) |
 | D12 | NOT RUN | | | | `MODULES=most` on the old host, `dep` in the new root |
 | D13 | NOT RUN | | | | following the runbook literally for P1 and E1: where reality differs |
+
+## What no scenario proves (full review, m12)
+
+A green run says nothing about any of these. Each is shown by unit tests against stand-ins at most.
+
+- **The in-place encryption** (splitting `/boot` off and encrypting the single disk, `neo-preboot inplace ...`): in no group at all. The docs and the Encryption card say not to use it on a real computer yet.
+- **E14** (house DNS while locked): no scenario.
+- **E16** (a build that ends with a bad image, or fails for one kernel): no scenario.
+- **The drive's own NVMe format** of the erase: G14 erases a virtual SATA disk, so `nvme format` never runs.
+- **The rebuild of the unlock images after a rollback**: no scenario rolls a release back.
+- **Overwriting a new disk with zeros** in `prepare` when its discard fails: the virtual disk's discard does not fail.
+- From the same review's fix round, in unit tests only: a `tailscale up` that fails in `neo-preboot prepare` (I3), an app on a second computer in the backup check (I2), a job that starts between the typed phrase and the stop (m2).

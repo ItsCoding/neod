@@ -30,4 +30,5 @@ gates-g3: g3
 plain-misc-p8: p8 p9
 plain-misc-p10: p10 p11
 plain-misc-p12: p12 p13 g14
+plain-redo: p15
 enc-ts: e4
