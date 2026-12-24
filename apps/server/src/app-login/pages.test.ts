@@ -6,6 +6,7 @@ import { pageHtml, SIGN_IN_DOWN } from "../gateway/pages.js";
 import { invitePage, ownPage, signInPage } from "./guest-pages.js";
 import {
 	askPage,
+	downPage,
 	guestSignedOutPage,
 	noAccessPage,
 	notLoadedPage,
@@ -14,7 +15,7 @@ import {
 	signedOutPage,
 } from "./pages.js";
 
-// What every page of signing in shows of neod: the logo, drawn inside the page.
+// The sign-in pages as text: what every one of them must hold to, whatever it says.
 
 const HOST = "immich.lab.example.net";
 const LOGIN = "login.lab.example.net";
@@ -81,5 +82,31 @@ describe("the logo on the pages of signing in", () => {
 			expect(drawn, name).toContain(ink);
 			expect(drawn, name).toContain(plug);
 		}
+	});
+});
+
+describe("the page of an app that cannot be reached", () => {
+	const html = downPage("immich");
+
+	test("says so, and tries again by itself", () => {
+		expect(html).toContain("immich can’t be reached");
+		expect(html).toContain(
+			"neod may be restarting, or the app is stopped. This page tries again by itself.",
+		);
+		expect(html).toContain('<meta http-equiv="refresh" content="5">');
+		expect(html).toContain('<a href=""');
+		expect(html).toContain("Try again");
+	});
+
+	// Caddy answers it, and reads a brace as a placeholder; the gateway's policy allows style attributes only
+	test("has no brace, no script, no style element and loads nothing", () => {
+		expect(html).not.toMatch(/[{}]/);
+		expect(html).not.toMatch(/<script|<style|<link|src=|url\(/i);
+	});
+
+	test("escapes the app's name", () => {
+		const odd = downPage(`<b>"x" & 'y'</b>`);
+		expect(odd).not.toContain("<b>");
+		expect(odd).toContain("&lt;b&gt;&quot;x&quot; &amp; &#39;y&#39;&lt;/b&gt;");
 	});
 });

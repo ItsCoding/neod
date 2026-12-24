@@ -15,6 +15,7 @@ import {
 	COPIED_HEADERS,
 	PUBLIC_COPIED_HEADERS,
 } from "../app-login/identity.js";
+import { downPage } from "../app-login/pages.js";
 import {
 	IGNORE_PATH,
 	type SleepInput,
@@ -31,6 +32,7 @@ import {
 	authDownExpression,
 	type ClientKind,
 	NOT_FOUND,
+	type PageDef,
 	pageRoutes,
 	refusal,
 	SIGN_IN_DOWN,
@@ -668,6 +670,18 @@ function desktopOnlyRoute(
 	};
 }
 
+/** The page of an address with neod's sign-in, for when neod or its app does not answer. */
+const appDown = (name: string): PageDef => ({
+	status: 502,
+	code: "502",
+	title: `${name} can’t be reached`,
+	host: "",
+	line: "neod may be restarting, or the app is stopped.",
+	next: "This page tries again by itself.",
+	plain: `${name} cannot be reached`,
+	html: downPage(name),
+});
+
 /** The server's `errors`: an app that does not answer (502, 503, 504) gets a page instead of Caddy's empty body. */
 function errorRoutes(
 	def: typeof UPSTREAM_DOWN,
@@ -676,6 +690,8 @@ function errorRoutes(
 	svcAuthSocket?: string,
 	/** The internal server's: the sign-in host has no app behind it. */
 	signInSocket?: string,
+	/** The internal server's: the addresses with neod's sign-in, which have one page for whatever does not answer. */
+	signInApps: ReadonlyArray<{ host: string; name: string }> = [],
 ): Record<string, unknown> {
 	return {
 		routes: [
@@ -684,6 +700,13 @@ function errorRoutes(
 				: pageRoutes(SIGN_IN_DOWN, null, {
 						expression: authDownExpression(signInSocket),
 					})),
+			// before the page about neod's check: to whoever uses the app it is one thing, that it cannot be reached
+			...signInApps.flatMap(({ host, name }) =>
+				pageRoutes(appDown(name), frameAncestors, {
+					host: [host],
+					expression: UPSTREAM_DOWN_EXPRESSION,
+				}),
+			),
 			...(svcAuthSocket === undefined
 				? []
 				: pageRoutes(AUTH_DOWN, frameAncestors, {
@@ -1169,6 +1192,15 @@ export function buildCaddyConfig(input: CaddyInput): CaddyConfig {
 				frameAncestors,
 				svcAuthSocket,
 				signInSocket,
+				input.appLogin
+					? input.routes
+							.filter((r) => r.auth === "login")
+							.sort((a, b) => a.label.localeCompare(b.label))
+							.map((r) => ({
+								host: internalHost(r.label, input.names),
+								name: r.label,
+							}))
+					: [],
 			),
 			...sleepServerLogs(
 				input.routes

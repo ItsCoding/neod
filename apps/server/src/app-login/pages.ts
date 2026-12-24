@@ -4,6 +4,7 @@
 
 import { logoSvg } from "@neo/shared";
 import type { Held } from "./settings.js";
+import { TONES } from "./style.js";
 
 /** As tall as on the panel's own sign-in page. */
 const LOGO_HEIGHT = 30;
@@ -94,6 +95,34 @@ export function renderPage(page: Page): string {
 		page.passkey || page.script
 			? `<p id="note" role="alert" style="margin:12px 0 0;${MUTED}"></p><script src="/guest.js"></script>`
 			: "",
+		"</main></body></html>",
+	].join("");
+}
+
+/** One of neod's colours as a style attribute takes it: dark, and light where the browser prefers it. */
+const tone = (property: string, name: keyof typeof TONES) =>
+	`${property}:${TONES[name].dark};${property}:light-dark(${TONES[name].light},${TONES[name].dark})`;
+
+const WIFI_OFF =
+	'<svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h.01"/><path d="M8.5 16.4a5 5 0 0 1 7 0"/><path d="M5 12.9a10 10 0 0 1 5.2-2.7"/><path d="M19 12.9a10 10 0 0 0-2-1.5"/><path d="M2 8.8a15 15 0 0 1 4.2-2.6"/><path d="M22 8.8a15 15 0 0 0-11.3-3.8"/><path d="m2 2 20 20"/></svg>';
+
+/**
+ * What the gateway itself answers for an address with a sign-in when neod or the app does not. It is part of the gateway's
+ * configuration, so that it is there while neod is not: style attributes only (the policy of the gateway's pages), and no
+ * brace anywhere, which Caddy would read as a placeholder. It asks again every five seconds.
+ */
+export function downPage(app: string): string {
+	const title = `${escapeHtml(app)} can’t be reached`;
+	return [
+		`<!doctype html><html lang="en" style="color-scheme:dark;color-scheme:light dark">`,
+		`<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta http-equiv="refresh" content="5"><title>${title}</title></head>`,
+		`<body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;font:14px/1.45 ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif;${tone("background", "bg")};${tone("color", "fg")}">`,
+		`<main style="width:100%;max-width:360px;text-align:center">`,
+		`<div style="display:grid;place-items:center;width:60px;height:60px;margin:0 auto;border:1px solid;border-radius:50%;${tone("border-color", "warn")};${tone("color", "warn")};${tone("background", "warn-soft")}">${WIFI_OFF}</div>`,
+		`<h1 style="margin:18px 0 0;font-size:22px;font-weight:600;line-height:1.25;overflow-wrap:anywhere">${title}</h1>`,
+		`<p style="margin:8px 0 0;${tone("color", "fg-2")}">neod may be restarting, or the app is stopped. This page tries again by itself.</p>`,
+		`<a href="" style="display:block;margin-top:26px;padding:12px 16px;border:1px solid;border-radius:8px;font-size:15px;font-weight:600;text-decoration:none;${tone("background", "btn-bg")};${tone("border-color", "btn-bg")};${tone("color", "btn-fg")}">Try again</a>`,
+		`<p style="margin:26px 0 0;font-size:12px;${tone("color", "fg-3")}">neod</p>`,
 		"</main></body></html>",
 	].join("");
 }

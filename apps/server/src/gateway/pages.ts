@@ -75,6 +75,8 @@ export interface PageDef {
 	extra?: string;
 	/** neod's logo at the top, drawn in the page: for the pages of signing in. */
 	logo?: boolean;
+	/** The whole HTML page, for one that has a look of its own. No brace in it: Caddy would read a placeholder. */
+	html?: string;
 }
 
 // neo's own colours (the web app's tokens): dark by default, the light set where the browser prefers it.
@@ -179,7 +181,7 @@ export function pageRoutes(
 	return [
 		{
 			match: [{ ...htmlBase, ...ACCEPTS_HTML }],
-			handle: [handler(pageHtml(def), "html")],
+			handle: [handler(def.html ?? pageHtml(def), "html")],
 			terminal: true,
 		},
 		{

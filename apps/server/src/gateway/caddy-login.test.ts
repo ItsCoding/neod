@@ -233,6 +233,56 @@ describe("a login address", () => {
 	});
 });
 
+describe("a login address whose app is down", () => {
+	const errors = (config?: Json) =>
+		servers(config).internal.errors.routes as Json[];
+	const ofHost = (host: string) =>
+		errors().filter((r) => r.match?.[0]?.host?.includes(host));
+
+	test("answers with a page of its own, also when it is neod that is down", () => {
+		const own = ofHost("immich.lab.example.net");
+		expect(own).toHaveLength(2);
+		const [html, text] = own as [Json, Json];
+		for (const r of own) {
+			expect(r.match[0].expression).toBe(
+				"{http.error.status_code} in [502, 503, 504]",
+			);
+			expect(r.handle[0].status_code).toBe(502);
+			expect(r.terminal).toBe(true);
+		}
+		expect(html.match[0].header_regexp).toBeDefined();
+		expect(html.handle[0].body).toContain("immich can’t be reached");
+		expect(html.handle[0].headers["Content-Security-Policy"]).toEqual([
+			"default-src 'none'; style-src-attr 'unsafe-inline'; frame-ancestors https://neo.lab.example.net",
+		]);
+		expect(text.handle[0].body).toBe("immich cannot be reached");
+		// before the page that says neod's check did not answer
+		const authDown = errors().findIndex((r) =>
+			String(r.match?.[0]?.expression).includes(CHECK),
+		);
+		expect(errors().indexOf(html)).toBeLessThan(authDown);
+		// no other address says it
+		for (const other of ["grafana", "wiki"])
+			expect(ofHost(`${other}.lab.example.net`)).toEqual([]);
+	});
+
+	test("without the feature the pages are those of a desktop-only address", () => {
+		const { appLogin: _, ...without } = input;
+		const desktopOnly = {
+			...without,
+			routes: without.routes.map((r) =>
+				r.auth === "login" ? { ...r, auth: "neo" as const } : r,
+			),
+		};
+		expect(errors(buildCaddyConfig(without))).toEqual(
+			errors(buildCaddyConfig(desktopOnly)),
+		);
+		expect(JSON.stringify(buildCaddyConfig(without))).not.toContain(
+			"be reached",
+		);
+	});
+});
+
 describe("the sign-in host", () => {
 	const host = "login.lab.example.net";
 
