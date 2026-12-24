@@ -1,12 +1,20 @@
 import { describe, expect, test } from "vitest";
 import {
+	ASSISTANT_MINUTES,
+	AssistantMinutes,
+	AssistantNeedsOwner,
+	assistantQuestion,
 	BypassPath,
 	DEFAULT_LOGIN_POLICY,
+	GuestPasskeyRef,
+	GuestShortName,
+	GuestView,
 	LOGIN_LABEL,
 	LoginPolicy,
 	PersonEmail,
 	PersonShortName,
 	PersonView,
+	RESERVED_SHORT_NAMES,
 } from "./app-login.js";
 import { ServiceSetAuthInput } from "./desktop.js";
 import { DesktopAppRouteInput } from "./desktop-apps.js";
@@ -113,6 +121,85 @@ describe("people", () => {
 		expect(PersonView.safeParse({ ...view, state: "deleted" }).success).toBe(
 			false,
 		);
+	});
+});
+
+describe("guests", () => {
+	const id = "0123456789abcdef0123456789abcdef";
+
+	test("no guest gets a name an app may treat as special, the owner's rule stays", () => {
+		for (const name of RESERVED_SHORT_NAMES) {
+			expect(PersonShortName.safeParse(name).success, name).toBe(true);
+			expect(GuestShortName.safeParse(name).success, name).toBe(false);
+		}
+		expect(GuestShortName.safeParse("Admin").success).toBe(false);
+		expect(GuestShortName.safeParse("robin").success).toBe(true);
+	});
+
+	test("a passkey is removed by the guest's id and its own", () => {
+		expect(GuestPasskeyRef.parse({ id, passkey: "pk" })).toEqual({
+			id,
+			passkey: "pk",
+		});
+		expect(GuestPasskeyRef.safeParse({ id }).success).toBe(false);
+		expect(GuestPasskeyRef.safeParse({ passkey: "pk" }).success).toBe(false);
+	});
+
+	test("a removed guest is listed with its state and since when", () => {
+		const view = {
+			id,
+			shortName: "kim",
+			email: "kim@example.com",
+			displayName: "Kim",
+			state: "removed",
+			createdAt: 1,
+			stateSince: 2,
+			apps: [],
+			inviteUntil: null,
+			passkeys: [],
+			sessions: [],
+		};
+		expect(GuestView.parse(view)).toEqual(view);
+		expect(GuestView.safeParse({ ...view, secretHash: "x" }).success).toBe(
+			false,
+		);
+	});
+});
+
+describe("the assistant and one app", () => {
+	test("the question names app, address and time and says that things can be changed there", () => {
+		const asked = {
+			name: "Immich",
+			host: "immich.lab.example.net",
+			minutes: 15,
+			unseen: false,
+		};
+		const text = assistantQuestion(asked);
+		for (const part of ["Immich", "immich.lab.example.net", "15 minutes"])
+			expect(text).toContain(part);
+		expect(text).toMatch(/read and change/);
+		expect(text).not.toMatch(/cannot see/);
+		expect(assistantQuestion({ ...asked, minutes: 1 })).toContain("1 minute.");
+		expect(assistantQuestion({ ...asked, unseen: true })).toMatch(
+			/cannot see what/,
+		);
+	});
+
+	test("a leave lasts at most an hour, and a call without one says what is needed", () => {
+		expect(AssistantMinutes.safeParse(ASSISTANT_MINUTES).success).toBe(true);
+		for (const minutes of [0, 61, 1.5])
+			expect(AssistantMinutes.safeParse(minutes).success, `${minutes}`).toBe(
+				false,
+			);
+		const needed = {
+			needsOwner: true,
+			route: "aaaaaaaaaaaa",
+			name: "Immich",
+			host: "immich.lab.example.net",
+			maxMinutes: 60,
+			reason: "no leave",
+		};
+		expect(AssistantNeedsOwner.parse(needed)).toEqual(needed);
 	});
 });
 

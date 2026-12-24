@@ -110,6 +110,252 @@ export const SignInSettings = z.strictObject({
 });
 export type SignInSettings = z.infer<typeof SignInSettings>;
 
+// ---- guests: what the owner's calls (`guests.*`) take and answer ---------------------------------------------------------
+
+/** Names an app may treat as special. No guest gets one; the owner's name comes from the install and may be one. */
+export const RESERVED_SHORT_NAMES: readonly string[] = [
+	"admin",
+	"administrator",
+	"root",
+	"owner",
+	"superuser",
+	"sysadmin",
+	"system",
+	"daemon",
+	"nobody",
+	"neo",
+	"neod",
+	"guest",
+	"assistant",
+	"external",
+	"user",
+	"support",
+];
+
+export const GuestShortName = PersonShortName.refine(
+	(name) => !RESERVED_SHORT_NAMES.includes(name),
+	{ message: "An app may treat this name as special: choose another one" },
+);
+
+export const PersonId = z.string().regex(/^[0-9a-f]{32}$/);
+
+/** `guests.add`: `apps` are the ids of the addresses the guest may open from the start. */
+export const GuestAdd = z.strictObject({
+	name: z.string().trim().min(1).max(100),
+	email: PersonEmail,
+	shortName: GuestShortName,
+	apps: z.array(RouteId).max(100),
+});
+export type GuestAdd = z.infer<typeof GuestAdd>;
+
+/** `guests.link`, `switchOn`, `switchOff`, `remove`, `undo`, `signOutEverywhere`. */
+export const GuestRef = z.strictObject({ id: PersonId });
+/** `guests.give`, `take`: `app` is the id of an address. */
+export const GuestApp = z.strictObject({ id: PersonId, app: RouteId });
+/** `guests.signOutApp`: `grant` as the list names it. */
+export const GuestSignOutApp = z.strictObject({
+	id: PersonId,
+	grant: z.string().min(1).max(100),
+});
+/** `guests.removePasskey`: the guest's id and the passkey's id. */
+export const GuestPasskeyRef = z.strictObject({
+	id: PersonId,
+	passkey: z.string().min(1).max(100),
+});
+
+/** What `guests.add` and `guests.link` answer: the invitation link, shown this once. */
+export const GuestLink = z.strictObject({
+	id: PersonId,
+	url: z.string(),
+	expiresAt: z.number().int(),
+});
+export type GuestLink = z.infer<typeof GuestLink>;
+
+/** One guest of `guests.list`; removed ones are listed too, without passkeys and sessions, with the apps they had. */
+export const GuestView = z.strictObject({
+	id: PersonId,
+	shortName: z.string(),
+	email: z.string(),
+	displayName: z.string(),
+	state: PersonState,
+	createdAt: z.number().int(),
+	/** When the state last changed: for a removed guest the day of removal. */
+	stateSince: z.number().int(),
+	/** Ids of the addresses the guest may open. */
+	apps: z.array(RouteId),
+	/** The end of the open invitation link; null: none is open. */
+	inviteUntil: z.number().int().nullable(),
+	passkeys: z.array(
+		z.strictObject({
+			id: z.string(),
+			name: z.string(),
+			createdAt: z.number().int(),
+			lastUsedAt: z.number().int().nullable(),
+		}),
+	),
+	/** Where the guest is signed in, one entry per app. */
+	sessions: z.array(
+		z.strictObject({
+			grant: z.string(),
+			app: RouteId,
+			userAgent: z.string(),
+			network: z.string(),
+			since: z.number().int(),
+		}),
+	),
+});
+export type GuestView = z.infer<typeof GuestView>;
+
+/** One entry of `guests.apps`: an address a guest can be given. */
+export const GuestAppChoice = z.strictObject({
+	id: RouteId,
+	label: GatewayLabel,
+	auth: RouteAuth,
+});
+export type GuestAppChoice = z.infer<typeof GuestAppChoice>;
+
+// ---- the assistant and one app (`network.gateway.assistant.*`) ----------------------------------------------------------
+
+/** How long a leave lasts when nothing else is chosen, and at most, in minutes. */
+export const ASSISTANT_MINUTES = 15;
+export const ASSISTANT_MINUTES_MAX = 60;
+/** How many requests one leave carries. */
+export const ASSISTANT_REQUESTS_MAX = 500;
+/** The most of a body that is sent or given back. */
+export const ASSISTANT_BODY_MAX = 200_000;
+
+export const AssistantMinutes = z
+	.number()
+	.int()
+	.min(1)
+	.max(ASSISTANT_MINUTES_MAX);
+
+/** `allow`: `host` and `minutes` are what the owner was shown. */
+export const AssistantAllow = z.strictObject({
+	route: RouteId,
+	host: z.string().max(253),
+	minutes: AssistantMinutes,
+	chatId: z.string().min(1).max(100),
+});
+export type AssistantAllow = z.infer<typeof AssistantAllow>;
+
+/** A header value: one line, at most 500 letters. */
+const OneLine = z
+	.string()
+	.max(500)
+	.regex(/^[\t\u0020-\u007e]*$/, "A header value is one line of plain text");
+
+export const AssistantRequest = z.strictObject({
+	route: RouteId,
+	method: z.enum(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]),
+	path: z.string().max(2000),
+	headers: z
+		.strictObject({
+			accept: OneLine,
+			"content-type": OneLine,
+			"x-csrf-token": OneLine,
+			"x-xsrf-token": OneLine,
+			"x-requested-with": OneLine,
+		})
+		.partial()
+		.optional(),
+	body: z.string().max(ASSISTANT_BODY_MAX).optional(),
+});
+export type AssistantRequest = z.infer<typeof AssistantRequest>;
+
+/** The words of the question to the owner, built from neod's own data and never from what the Assistant wrote. */
+export function assistantQuestion(input: {
+	name: string;
+	host: string;
+	minutes: number;
+	unseen: boolean;
+}): string {
+	const time = `${input.minutes} ${input.minutes === 1 ? "minute" : "minutes"}`;
+	const unseen = input.unseen
+		? " neod cannot see what this machine or device can reach from there."
+		: "";
+	return `The Assistant may read and change things in ${input.name} (${input.host}) with your rights, for ${time}.${unseen}`;
+}
+
+/** `question({route})`: what the panel shows before the OK. `refused`: why this address cannot be given, else null. */
+export const AssistantQuestionView = z.strictObject({
+	name: z.string(),
+	host: z.string(),
+	/** The address asks for a passkey, so the OK does too. */
+	passkey: z.boolean(),
+	/** neod cannot see what a machine or a device reaches. */
+	unseen: z.boolean(),
+	refused: z.string().nullable(),
+});
+export type AssistantQuestionView = z.infer<typeof AssistantQuestionView>;
+
+/** `running`: it can be used now. `expired`: its time ran out. `ended`: ended before that. */
+export const AssistantLeaveState = z.enum(["running", "ended", "expired"]);
+export type AssistantLeaveState = z.infer<typeof AssistantLeaveState>;
+
+/** One leave of `list()`, newest first: the app, its address, the chat, start and end, and its state. */
+export const AssistantLeaveView = z.strictObject({
+	id: z.string(),
+	chatId: z.string(),
+	/** The app's name. */
+	name: z.string(),
+	/** The app's address. */
+	host: z.string(),
+	createdAt: z.number().int(),
+	expiresAt: z.number().int(),
+	/** When it ended; null while it runs. */
+	endedAt: z.number().int().nullable(),
+	state: AssistantLeaveState,
+	running: z.boolean(),
+	/** How many requests were sent with it. */
+	requests: z.number().int(),
+});
+export type AssistantLeaveView = z.infer<typeof AssistantLeaveView>;
+
+/** One request of `log({id})`, oldest first. The path is without query and fragment. */
+export const AssistantRequestRecord = z.strictObject({
+	at: z.number().int(),
+	method: z.string(),
+	path: z.string(),
+	/** Null: no answer came. */
+	status: z.number().int().nullable(),
+});
+export type AssistantRequestRecord = z.infer<typeof AssistantRequestRecord>;
+
+/** `apps()`: what can be asked for, and the running leave of the asking chat (for the panel: of any chat). */
+export const AssistantAppsView = z.strictObject({
+	apps: z.array(
+		z.strictObject({ route: RouteId, name: z.string(), host: z.string() }),
+	),
+	leave: AssistantLeaveView.nullable(),
+});
+export type AssistantAppsView = z.infer<typeof AssistantAppsView>;
+
+/** What an app answered. `location` is a path on the same address; `outside`: it pointed somewhere else. */
+export const AssistantReply = z.strictObject({
+	status: z.number().int(),
+	contentType: z.string().nullable(),
+	location: z.string().nullable(),
+	outside: z.boolean(),
+	body: z.string(),
+	truncated: z.boolean(),
+	/** The value of the app's request-forgery cookie, to send back as `x-csrf-token` or `x-xsrf-token`. */
+	csrf: z.string().nullable(),
+});
+export type AssistantReply = z.infer<typeof AssistantReply>;
+
+/** What `request` (and the tool `app_request`) answers when no leave covers the call: nothing was sent. */
+export const AssistantNeedsOwner = z.strictObject({
+	needsOwner: z.literal(true),
+	route: RouteId,
+	name: z.string(),
+	host: z.string(),
+	/** The longest the owner can choose. */
+	maxMinutes: z.number().int(),
+	reason: z.string(),
+});
+export type AssistantNeedsOwner = z.infer<typeof AssistantNeedsOwner>;
+
 /** What a visitor who is not signed in gets for an address, asked through Caddy (`network.gateway.route.check`). */
 export const VisitorCheck = z.strictObject({
 	at: z.number().int(),
