@@ -23,6 +23,8 @@ const Storage = lazyRouteComponent(
 	() => import("./StoragePage"),
 	"StoragePage",
 );
+const Facts = lazyRouteComponent(() => import("./FactsPage"), "FactsPage");
+const Fact = lazyRouteComponent(() => import("./FactPage"), "FactPage");
 
 /** The row number of a conversation's address; anything else opens it at the start. */
 const rowOf = (at: string) => (/^[1-9][0-9]{0,8}$/.test(at) ? Number(at) : 0);
@@ -62,6 +64,15 @@ export const memoryPages: AnyPageDef[] = [
 		render: ({ params }) => (
 			<Conversation session={params.id} at={rowOf(params.at)} />
 		),
+	}),
+	page("/memory/facts", "Facts", () => <Facts />),
+	definePage({
+		path: "/memory/facts/$id",
+		app: "memory",
+		windowKey: () => "memory",
+		title: () => "Fact",
+		parent: () => "/memory/facts",
+		render: ({ params }) => <Fact key={params.id} id={params.id} />,
 	}),
 	page("/memory/projects", "Projects", () => <Projects />),
 	definePage({

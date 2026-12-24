@@ -6,12 +6,12 @@ import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Empty, Skeleton } from "@/components/ui/empty";
-import { Menu } from "@/components/ui/menu";
 import { Progress } from "@/components/ui/progress";
 import { errorText } from "@/lib/errors";
 import { formatDate, formatShortDate, formatTime } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
 import { AddComputerDialog } from "./AddComputerDialog";
+import { FilterChip } from "./filter-chip";
 import { MemoryFrame } from "./MemoryFrame";
 import { matchCount, nameOf, numberOf, plural, type TimeFilter } from "./model";
 import { memoryKeys, useNames, useOverview, useProjects } from "./queries";
@@ -45,35 +45,6 @@ const EXAMPLES = [
 	"no space left",
 	"time zone",
 ];
-
-function FilterChip({
-	value,
-	options,
-	onPick,
-}: {
-	value: string;
-	options: [string, string][];
-	onPick: (value: string) => void;
-}) {
-	const current = options.find(([v]) => v === value) ?? options[0];
-	const label = current?.[1] ?? "";
-	return (
-		<Menu
-			label={label}
-			items={options.map(([v, l]) => ({
-				label: l,
-				checked: v === value,
-				onSelect: () => onPick(v),
-			}))}
-			trigger={
-				<button type="button" className={value ? "chip is-active" : "chip"}>
-					{visible(label)}
-					<Icon name="chevron-down" size="xs" />
-				</button>
-			}
-		/>
-	);
-}
 
 function FilterChips() {
 	const { filters } = useSearch();

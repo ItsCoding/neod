@@ -1,0 +1,100 @@
+import { describe, expect, test } from "vitest";
+import { fact } from "./facts-fixtures";
+import {
+	doubtOf,
+	historyOf,
+	howSure,
+	LEVELS,
+	olderCost,
+	sourceShort,
+	tellLine,
+	toldAtStart,
+} from "./facts-model";
+
+describe("how sure", () => {
+	test("written and said are You said, a quoted guess was seen, the rest is a guess", () => {
+		expect(howSure(fact({ level: "owner" }))).toBe("said");
+		expect(howSure(fact({ level: "said" }))).toBe("said");
+		expect(howSure(fact({ level: "guess" }))).toBe("seen");
+		expect(howSure(fact({ level: "guess", quote: null }))).toBe("guess");
+		expect(LEVELS.said.label).toBe("You said");
+		expect(LEVELS.seen.label).toBe("Seen in a conversation");
+		expect(LEVELS.guess.label).toBe("Guess");
+	});
+
+	test("only what was said about a project is told at the start", () => {
+		expect(toldAtStart(fact())).toBe(true);
+		expect(toldAtStart(fact({ level: "owner" }))).toBe(true);
+		expect(toldAtStart(fact({ level: "guess" }))).toBe(false);
+		expect(toldAtStart(fact({ state: "replaced" }))).toBe(false);
+		expect(toldAtStart(fact({ project: null }))).toBe(false);
+	});
+
+	test("the sentence under a fact says why", () => {
+		expect(tellLine(fact())).toContain("Claude is told this");
+		expect(tellLine(fact({ state: "wrong" }))).toContain("in the history");
+		expect(tellLine(fact({ project: null }))).toContain("no project");
+		expect(tellLine(fact({ level: "guess" }))).toContain("not said by you");
+	});
+});
+
+describe("source", () => {
+	test("says where a fact comes from", () => {
+		expect(sourceShort(fact({ origin: "app" }))).toBe("You wrote it");
+		expect(sourceShort(fact({ origin: "note" }))).toBe(
+			"From the Assistant’s notes",
+		);
+		expect(sourceShort(fact({ origin: "assistant" }))).toBe(
+			"Told to the Assistant",
+		);
+		expect(sourceShort(fact({ origin: "chat" }))).toBe("Assistant chat");
+		expect(sourceShort(fact({ origin: "command" }))).toBe("/neo-remember");
+		expect(sourceShort(fact({ sourceTitle: "PDF export" }))).toBe("PDF export");
+		expect(sourceShort(fact({ sourceTitle: null }))).toBe(
+			"Conversation no longer kept",
+		);
+		expect(sourceShort(fact())).toBe("From a conversation");
+		expect(
+			sourceShort(
+				fact({
+					source: {
+						type: "session",
+						session: "s",
+						number: 1,
+						device: "d",
+						stored: false,
+					},
+				}),
+			),
+		).toBe("Conversation not kept");
+	});
+});
+
+test("only a fact that speaks against yours or asks for a permission waits for you", () => {
+	expect(doubtOf(fact())).toBeNull();
+	expect(doubtOf(fact({ contradicts: "f-other" }))).toBe("contradicts");
+	expect(doubtOf(fact({ doubt: "permission" }))).toBe("permission");
+	expect(doubtOf(fact({ doubt: "permission", state: "wrong" }))).toBeNull();
+});
+
+test("the history runs from the newest to the oldest, whatever order it comes in", () => {
+	const old = fact({ id: "a", state: "replaced", replacedBy: "b" });
+	const middle = fact({
+		id: "b",
+		state: "replaced",
+		replaces: "a",
+		replacedBy: "c",
+	});
+	const newest = fact({ id: "c", replaces: "b" });
+	expect(historyOf(middle, [old, newest]).map((f) => f.id)).toEqual([
+		"c",
+		"b",
+		"a",
+	]);
+	expect(historyOf(newest, []).map((f) => f.id)).toEqual(["c"]);
+});
+
+test("the cost of older sessions is a range", () => {
+	expect(olderCost(119)).toBe("about $7 to $17");
+	expect(olderCost(1)).toBe("about $1 to $2");
+});

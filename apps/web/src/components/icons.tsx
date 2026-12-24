@@ -32,6 +32,7 @@ import {
 	Copy,
 	Cpu,
 	Database,
+	Diamond,
 	Disc,
 	Download,
 	Eject,
@@ -269,6 +270,7 @@ const ICONS = {
 	"file-diff": FileDiff,
 	laptop: Laptop,
 	"search-x": SearchX,
+	diamond: Diamond,
 	user: User,
 } satisfies Record<string, ComponentType<SVGProps<SVGSVGElement>>>;
 

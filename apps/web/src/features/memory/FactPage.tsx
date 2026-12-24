@@ -1,0 +1,372 @@
+import { useState } from "react";
+import { useGo } from "@/components/shell/nav";
+import { Banner } from "@/components/ui/banner";
+import { Button } from "@/components/ui/button";
+import { Empty, Skeleton } from "@/components/ui/empty";
+import { errorText, neoCode } from "@/lib/errors";
+import { formatDate } from "@/lib/format";
+import { CorrectDialog, DeleteFactDialog, ReplaceDialog } from "./FactDialogs";
+import { useFactChange } from "./fact-actions";
+import { FactTags } from "./fact-parts";
+import { type FactRow, factsApi } from "./facts-api";
+import {
+	doubtOf,
+	doubtText,
+	historyOf,
+	historyWhen,
+	KINDS,
+	levelWhy,
+	tellLine,
+} from "./facts-model";
+import { MemoryFrame } from "./MemoryFrame";
+import { type Names, nameOf } from "./model";
+import { useFact, useNames, useProjects } from "./queries";
+import { visible } from "./safe-text";
+
+const Card = ({
+	title,
+	children,
+}: {
+	title: string;
+	children: React.ReactNode;
+}) => (
+	<section className="card" aria-label={title}>
+		<div className="card-h">
+			<h2 className="card-title">{title}</h2>
+		</div>
+		<div className="card-b">{children}</div>
+	</section>
+);
+
+const Quote = ({ fact }: { fact: FactRow }) =>
+	fact.quote === null ? (
+		<p className="mm-p">No single sentence says this.</p>
+	) : (
+		<blockquote className="mf-quote" dir="auto">
+			{visible(fact.quote)}
+		</blockquote>
+	);
+
+const title = (fact: FactRow) =>
+	fact.sourceTitle ? `“${visible(fact.sourceTitle)}”` : null;
+
+/** Where the fact comes from, with the way to the place where it can be read. */
+function Source({ fact, names }: { fact: FactRow; names: Names }) {
+	const { source, origin } = fact;
+	const day = formatDate(fact.happenedAt);
+	const device = source.type === "chat" ? undefined : source.device;
+	const where = [device ? nameOf(names, device) : null, day]
+		.filter(Boolean)
+		.join(" · ");
+	if (source.type === "session" && !source.stored)
+		return (
+			<>
+				<p className="mm-p">
+					The conversation is not kept: this project keeps only facts. There is
+					no quote either.
+				</p>
+				<p className="t12 dim">{where}</p>
+			</>
+		);
+	if (origin === "app")
+		return <p className="mm-p">You wrote this in the Memory app on {day}.</p>;
+	if (origin === "note")
+		return (
+			<>
+				<p className="mm-p">
+					It was one of the Assistant’s notes before facts existed.
+				</p>
+				<p className="t12 dim">{day}</p>
+			</>
+		);
+	if (origin === "command")
+		return <p className="mm-p">You typed /neo-remember on {where}.</p>;
+	if (source.type === "chat")
+		return (
+			<>
+				<Quote fact={fact} />
+				<p className="mm-p">
+					{origin === "assistant"
+						? "You asked the Assistant to remember it, in"
+						: "Drawn from the Assistant chat"}{" "}
+					{title(fact) ?? "a chat"}, {day}.
+				</p>
+				<a className="btn btn-sm" href={`/assistant/${source.chat}`}>
+					Open the chat
+				</a>
+			</>
+		);
+	if (source.type === "session")
+		return fact.sourceTitle === null ? (
+			<>
+				<Quote fact={fact} />
+				<p className="mm-p">
+					The conversation is no longer kept. The fact stays.
+				</p>
+			</>
+		) : (
+			<>
+				<Quote fact={fact} />
+				<p className="mm-p">From {title(fact) ?? "a conversation"}</p>
+				<p className="t12 dim">{where}</p>
+				<p className="mt8">
+					<a
+						className="btn btn-sm"
+						href={`/memory/c/${source.session}/${source.number}`}
+					>
+						Open at this place
+					</a>
+				</p>
+			</>
+		);
+	return (
+		<>
+			<Quote fact={fact} />
+			<p className="t12 dim">{where}</p>
+		</>
+	);
+}
+
+/** What was true when. */
+function History({ fact, chain }: { fact: FactRow; chain: FactRow[] }) {
+	if (chain.length === 1 && fact.state === "current")
+		return (
+			<p className="mm-p">
+				True since {formatDate(fact.happenedAt)}. Nothing has replaced it.
+			</p>
+		);
+	return (
+		<ol className="mf-hist">
+			{chain.map((other) => (
+				<li
+					key={other.id}
+					className={[
+						other.id === fact.id ? "is-here" : "",
+						other.state === "current" ? "" : "is-past",
+					]
+						.join(" ")
+						.trim()}
+				>
+					<span className="mf-when">{historyWhen(other)}</span>
+					{other.id === fact.id ? (
+						<>
+							<b dir="auto">{visible(other.text)}</b>
+							<small>This fact</small>
+						</>
+					) : (
+						<>
+							<a href={`/memory/facts/${other.id}`} dir="auto">
+								{visible(other.text)}
+							</a>
+							<small>
+								{other.state === "current"
+									? "Replaced the older one"
+									: "Before"}
+							</small>
+						</>
+					)}
+				</li>
+			))}
+		</ol>
+	);
+}
+
+type Open = "correct" | "replace" | "delete";
+
+const back = { label: "Facts", href: "/memory/facts" };
+
+export function FactPage({ id }: { id: string }) {
+	const query = useFact(id);
+	const names = useNames();
+	const projects = useProjects().data;
+	const go = useGo();
+	const { busy, run } = useFactChange();
+	const [open, setOpen] = useState<Open>();
+	const fact = query.data?.fact;
+
+	if (!fact || fact.id !== id) {
+		const gone = neoCode(query.error) === "NOT_FOUND";
+		return (
+			<MemoryFrame section="facts" title="Fact" back={back}>
+				{gone ? (
+					<Empty
+						icon="search-x"
+						title="This fact was deleted"
+						text="It is no longer in neod."
+						actions={
+							<a className="btn" href="/memory/facts">
+								All facts
+							</a>
+						}
+					/>
+				) : query.error ? (
+					<Banner kind="error" title="The fact cannot be read">
+						{errorText(query.error)}
+					</Banner>
+				) : (
+					<Skeleton kind="rows" />
+				)}
+			</MemoryFrame>
+		);
+	}
+
+	const history = query.data?.history ?? [];
+	const chain = historyOf(fact, history);
+	const project =
+		fact.project === null
+			? "No project"
+			: (projects?.find((p) => p.id === fact.project)?.name ?? "A project");
+	const other = fact.contradicts
+		? history.find((f) => f.id === fact.contradicts)
+		: undefined;
+	const ids = { ids: [fact.id] };
+	const markWrong = () =>
+		void run(() => factsApi().facts.wrong.mutate(ids), {
+			title: "Marked wrong",
+			sub: fact.replaces
+				? "The older fact is current again. neod won’t learn this one again."
+				: "neod won’t learn it again.",
+		});
+	const restore = () =>
+		void run(() => factsApi().facts.restore.mutate({ id: fact.id }), {
+			title: "Current again",
+		});
+	const action = (
+		label: string,
+		onClick: () => void,
+		rest: Partial<React.ComponentProps<typeof Button>> = {},
+	) => (
+		<Button size="sm" disabled={busy} onClick={onClick} {...rest}>
+			{label}
+		</Button>
+	);
+
+	return (
+		<MemoryFrame
+			section="facts"
+			title="Fact"
+			subtitle={`${visible(project)} · ${KINDS[fact.kind]}`}
+			back={back}
+			narrow
+		>
+			{doubtOf(fact) ? (
+				<div className="mm-gap">
+					<Banner kind="warn" title="Is this right?">
+						{doubtText(fact)}
+						{other ? ` You wrote: “${visible(other.text)}”.` : ""}
+						<span className="row g8 wrap-f mt8">
+							{action("It is wrong", markWrong, { variant: "primary" })}
+							{action("It is true", () => {
+								void run(
+									() => factsApi().facts.confirm.mutate({ id: fact.id }),
+									{
+										title: "Saved as yours",
+										sub: fact.contradicts
+											? "What you wrote before is in the history."
+											: "It counts as “You said”.",
+									},
+								);
+							})}
+							{fact.contradicts ? (
+								<a
+									className="btn btn-sm btn-ghost"
+									href={`/memory/facts/${fact.contradicts}`}
+								>
+									See what you wrote
+								</a>
+							) : null}
+						</span>
+					</Banner>
+				</div>
+			) : null}
+			<section className="card mm-gap">
+				<div className="card-b">
+					<div className="mf-tags">
+						<FactTags fact={fact} />
+					</div>
+					<p
+						className={fact.state === "current" ? "mf-text" : "mf-text is-past"}
+						dir="auto"
+					>
+						{visible(fact.text)}
+					</p>
+					<p className="mm-p">{levelWhy(fact)}</p>
+					<p className="mm-p">{tellLine(fact)}</p>
+					<div className="row g8 wrap-f mt16">
+						{fact.state === "wrong" ? (
+							action("It is not wrong", restore, { variant: "primary" })
+						) : fact.state === "replaced" ? (
+							action("Make it current again", restore)
+						) : (
+							<>
+								{action("Correct…", () => setOpen("correct"), {
+									variant: "primary",
+								})}
+								{action("Replace with…", () => setOpen("replace"))}
+								{action(
+									fact.pinned ? "Unpin" : "Pin",
+									() =>
+										void run(
+											() =>
+												factsApi().facts.pin.mutate({
+													id: fact.id,
+													on: !fact.pinned,
+												}),
+											fact.pinned
+												? { title: "Unpinned" }
+												: {
+														title: "Pinned",
+														sub: "It comes first in what Claude is told.",
+													},
+										),
+									{ icon: "pin" },
+								)}
+								{action("Mark wrong", markWrong)}
+							</>
+						)}
+						{action("Delete…", () => setOpen("delete"), { variant: "danger" })}
+					</div>
+				</div>
+			</section>
+			<div className="stack-16">
+				<Card title="Where it comes from">
+					<Source fact={fact} names={names} />
+				</Card>
+				<Card title="History">
+					<History fact={fact} chain={chain} />
+				</Card>
+			</div>
+
+			{open === "correct" ? (
+				<CorrectDialog
+					fact={fact}
+					onClose={() => setOpen(undefined)}
+					onDone={(next) => {
+						setOpen(undefined);
+						go(`/memory/facts/${next}`);
+					}}
+				/>
+			) : null}
+			{open === "replace" ? (
+				<ReplaceDialog
+					fact={fact}
+					onClose={() => setOpen(undefined)}
+					onDone={(by) => {
+						setOpen(undefined);
+						go(`/memory/facts/${by}`);
+					}}
+				/>
+			) : null}
+			{open === "delete" ? (
+				<DeleteFactDialog
+					fact={fact}
+					onClose={() => setOpen(undefined)}
+					onDone={() => {
+						setOpen(undefined);
+						go("/memory/facts");
+					}}
+				/>
+			) : null}
+		</MemoryFrame>
+	);
+}

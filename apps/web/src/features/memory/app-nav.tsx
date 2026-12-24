@@ -1,13 +1,18 @@
+import { useState } from "react";
 import type { AppNav } from "@/features/native/app-navs";
+import { lookSince } from "./facts-store";
 import { waits } from "./model";
-import { useComputers, useProjects } from "./queries";
+import { useComputers, useNewFacts, useProjects } from "./queries";
 import { MemorySidebar } from "./sidebar";
 
 /** The counts of the sidebar (the phone's pills carry none, as the approved mock has them). */
 function useMemoryCounts(): Readonly<Record<string, number>> {
 	const projects = useProjects().data;
 	const computers = useComputers().data;
+	const [since] = useState(() => lookSince(Date.now()));
+	const fresh = useNewFacts(since);
 	return {
+		...(fresh ? { facts: fresh } : {}),
 		...(projects ? { projects: projects.length } : {}),
 		...(computers
 			? { computers: computers.filter((c) => c.removedAt === null).length }
@@ -28,6 +33,7 @@ export const memoryNav: AppNav = {
 	native: true,
 	roots: [
 		{ id: "search", label: "Search", href: "/memory", icon: "search" },
+		{ id: "facts", label: "Facts", href: "/memory/facts", icon: "diamond" },
 		{
 			id: "projects",
 			label: "Projects",

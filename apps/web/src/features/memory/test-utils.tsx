@@ -38,6 +38,23 @@ export type Api = {
 		search: M;
 		invite: M;
 		receiving: { state: Q; confirm: M; putBack: M; confirmKeep: M };
+		facts: Record<"list" | "get" | "told", Q> &
+			Record<
+				| "add"
+				| "correct"
+				| "wrong"
+				| "restore"
+				| "replace"
+				| "pin"
+				| "delete"
+				| "confirm",
+				M
+			>;
+		draw: Record<"status" | "project", Q> &
+			Record<
+				"set" | "older" | "retry" | "tryNow" | "dropText" | "understood",
+				M
+			>;
 	};
 };
 
@@ -76,6 +93,29 @@ export const makeApi = (): Api => ({
 			confirm: mutate(),
 			putBack: mutate(),
 			confirmKeep: mutate(),
+		},
+		facts: {
+			list: query(),
+			get: query(),
+			told: query(),
+			add: mutate(),
+			correct: mutate(),
+			wrong: mutate(),
+			restore: mutate(),
+			replace: mutate(),
+			pin: mutate(),
+			delete: mutate(),
+			confirm: mutate(),
+		},
+		draw: {
+			status: query(),
+			project: query(),
+			set: mutate(),
+			older: mutate(),
+			retry: mutate(),
+			tryNow: mutate(),
+			dropText: mutate(),
+			understood: mutate(),
 		},
 	},
 });

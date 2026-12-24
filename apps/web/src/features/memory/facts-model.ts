@@ -1,0 +1,116 @@
+import { type MemoryFactKind, removeSecrets } from "@neo/shared";
+import type { IconName } from "@/components/icons";
+import type { BadgeKind } from "@/components/ui/badge";
+import { formatDate } from "@/lib/format";
+import type { FactRow, HowSure } from "./facts-api";
+import { plural } from "./model";
+
+// What the facts screens work out from a fact. No React here.
+
+export const KINDS: Record<MemoryFactKind, string> = {
+	decision: "Decision",
+	preference: "Preference",
+	lesson: "Lesson",
+	open: "Open end",
+	fact: "Fact",
+};
+
+export const FACT_ICON: IconName = "diamond";
+
+export const LEVELS: Record<HowSure, { label: string; badge: BadgeKind }> = {
+	said: { label: "You said", badge: "success" },
+	seen: { label: "Seen in a conversation", badge: "info" },
+	guess: { label: "Guess", badge: "neutral" },
+};
+
+/** The one place that decides which of the three labels a fact has. */
+export const howSure = (fact: FactRow): HowSure =>
+	fact.level !== "guess" ? "said" : fact.quote !== null ? "seen" : "guess";
+
+export function levelWhy(fact: FactRow): string {
+	if (fact.level === "owner") return "You wrote this in neod.";
+	if (fact.level === "said") return "neod took this from your own words.";
+	return howSure(fact) === "seen"
+		? "It stands in an answer or a command, not in words you typed."
+		: "neod worked it out. No sentence says it.";
+}
+
+export const toldAtStart = (fact: FactRow) =>
+	fact.state === "current" && fact.level !== "guess" && fact.project !== null;
+
+export function tellLine(fact: FactRow): string {
+	if (toldAtStart(fact))
+		return "Claude is told this at the start of a session in this project.";
+	if (fact.state !== "current")
+		return "Claude is not told this. Search can still find it in the history.";
+	if (fact.project === null)
+		return "It belongs to no project, so Claude Code is not told this. The Assistant knows it.";
+	return "Claude is not told this at the start. Search finds it, marked as not said by you.";
+}
+
+export function sourceShort(fact: FactRow): string {
+	if (fact.source.type === "session" && !fact.source.stored)
+		return "Conversation not kept";
+	if (fact.origin === "app") return "You wrote it";
+	if (fact.origin === "note") return "From the Assistant’s notes";
+	if (fact.origin === "assistant") return "Told to the Assistant";
+	if (fact.origin === "chat") return "Assistant chat";
+	if (fact.origin === "command") return "/neo-remember";
+	if (fact.sourceTitle === null) return "Conversation no longer kept";
+	return fact.sourceTitle ?? "From a conversation";
+}
+
+/** Why it waits for the owner, or null. */
+export function doubtOf(fact: FactRow): "contradicts" | "permission" | null {
+	if (fact.state !== "current") return null;
+	return fact.doubt ?? (fact.contradicts ? "contradicts" : null);
+}
+
+export function doubtText(fact: FactRow): string {
+	if (doubtOf(fact) === "permission")
+		return "It is not from you, and it asks for a permission.";
+	return fact.level === "guess"
+		? "It says the opposite of something you wrote. Nothing you said supports it."
+		: "It says the opposite of something you wrote.";
+}
+
+/** The chain around `fact`, the newest first. */
+export function historyOf(fact: FactRow, history: readonly FactRow[]) {
+	const byId = new Map([...history, fact].map((f) => [f.id, f]));
+	const seen = new Set<string>();
+	let newest = fact;
+	while (newest.replacedBy && !seen.has(newest.id)) {
+		seen.add(newest.id);
+		const next = byId.get(newest.replacedBy);
+		if (!next) break;
+		newest = next;
+	}
+	const chain = [newest];
+	const taken = new Set([newest.id]);
+	let at = newest;
+	while (at.replaces) {
+		const before = byId.get(at.replaces);
+		if (!before || taken.has(before.id)) break;
+		chain.push(before);
+		taken.add(before.id);
+		at = before;
+	}
+	return chain;
+}
+
+export function historyWhen(fact: FactRow): string {
+	if (fact.state === "current") return `Since ${formatDate(fact.happenedAt)}`;
+	const ended = formatDate(fact.endedAt ?? fact.happenedAt);
+	return fact.state === "wrong"
+		? `Marked wrong on ${ended}`
+		: `${formatDate(fact.happenedAt)} to ${ended}`;
+}
+
+/** Older sessions cost about $0.06 to $0.14 each. */
+export const olderCost = (sessions: number) =>
+	`about $${Math.max(1, Math.round(sessions * 0.06))} to $${Math.max(2, Math.round(sessions * 0.14))}`;
+
+export const factCount = (n: number) => plural(n, "fact");
+
+export const SECRET_REFUSED = "Not stored: it looks like a key or password.";
+export const looksSecret = (text: string) => removeSecrets(text).removed > 0;

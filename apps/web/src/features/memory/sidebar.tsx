@@ -1,14 +1,18 @@
 import { useRouterState } from "@tanstack/react-router";
+import { useState } from "react";
 import { useGo } from "@/components/shell/nav";
 import { AppSidebar } from "@/features/native/AppSidebar";
+import { lookSince } from "./facts-store";
 import { waits } from "./model";
-import { useComputers, useProjects } from "./queries";
+import { useComputers, useNewFacts, useProjects } from "./queries";
 
 export function MemorySidebar() {
 	const go = useGo();
 	const pathname = useRouterState({ select: (s) => s.location.pathname });
 	const projects = useProjects().data;
 	const computers = useComputers().data;
+	const [since] = useState(() => lookSince(Date.now()));
+	const fresh = useNewFacts(since);
 	return (
 		<AppSidebar
 			app="memory"
@@ -19,6 +23,13 @@ export function MemorySidebar() {
 					id: "search",
 					items: [
 						{ id: "search", label: "Search", href: "/memory", icon: "search" },
+						{
+							id: "facts",
+							label: "Facts",
+							href: "/memory/facts",
+							icon: "diamond",
+							...(fresh ? { count: fresh } : {}),
+						},
 					],
 				},
 				{

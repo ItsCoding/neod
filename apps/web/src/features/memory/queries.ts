@@ -1,7 +1,8 @@
 import type { MemorySearchRequest } from "@neo/shared";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { trpcClient } from "@/lib/trpc";
 import { useInFrontInterval } from "@/lib/visible-interval";
+import { type FactFilter, factsApi } from "./facts-api";
 
 // What the Memory app reads. Nothing of it is kept across a reload: no query here is marked to be persisted.
 
@@ -16,6 +17,12 @@ export const memoryKeys = {
 	search: (input: MemorySearchRequest) => ["memory", "search", input] as const,
 	conversation: (session: string, at: number) =>
 		["memory", "conversation", session, at] as const,
+	factLists: ["memory", "facts"] as const,
+	facts: (filter: FactFilter) => ["memory", "facts", filter] as const,
+	fact: (id: string) => ["memory", "fact", id] as const,
+	draw: ["memory", "draw"] as const,
+	projectDraw: (id: string) => ["memory", "draw", id] as const,
+	told: (id: string) => ["memory", "told", id] as const,
 };
 
 /** How often the lists are read again while the app is on screen: computers send by themselves. */
@@ -55,6 +62,48 @@ export function useComputers(every = POLL_MS) {
 	return useQuery({
 		queryKey: memoryKeys.computers,
 		queryFn: () => trpcClient.memory.computers.list.query(),
+		refetchInterval: interval,
+	});
+}
+
+/** One page of facts after another, as neod cuts them. */
+export function useFacts(filter: FactFilter, enabled = true) {
+	const key = memoryKeys.facts(filter);
+	const interval = useInFrontInterval(POLL_MS, key);
+	return useInfiniteQuery({
+		queryKey: key,
+		queryFn: ({ pageParam }) =>
+			factsApi().facts.list.query(
+				pageParam ? { ...filter, cursor: pageParam } : filter,
+			),
+		initialPageParam: "",
+		getNextPageParam: (last) => last?.cursor,
+		refetchInterval: interval,
+		enabled,
+	});
+}
+
+/** How many facts are new since `since`; a number to show, 50 is also "more than that". */
+export function useNewFacts(since: number) {
+	const found = useFacts({ since, state: "current" }).data;
+	return found?.pages[0]?.total ?? found?.pages[0]?.facts.length;
+}
+
+export function useFact(id: string) {
+	const key = memoryKeys.fact(id);
+	const interval = useInFrontInterval(POLL_MS, key);
+	return useQuery({
+		queryKey: key,
+		queryFn: () => factsApi().facts.get.query({ id }),
+		refetchInterval: interval,
+	});
+}
+
+export function useDrawStatus() {
+	const interval = useInFrontInterval(POLL_MS, memoryKeys.draw);
+	return useQuery({
+		queryKey: memoryKeys.draw,
+		queryFn: () => factsApi().draw.status.query(),
 		refetchInterval: interval,
 	});
 }
