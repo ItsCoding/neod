@@ -23,6 +23,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
+import { DONE } from "@/components/shell/nav";
 import { ToastProvider } from "@/components/ui/toast";
 import { AccessProvider } from "@/features/access/useAccess";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
@@ -755,6 +756,8 @@ describe("in a desktop window", () => {
 			await waitFor(() =>
 				expect(router.state.location.pathname).toBe(`/terminal/${OTHER}`),
 			);
+			// the tab is gone by the owner's step: the router is told that nothing is left to ask about
+			expect(router.history.location.state).toMatchObject(DONE);
 			vi.unstubAllGlobals();
 		},
 	);

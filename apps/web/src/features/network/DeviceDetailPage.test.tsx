@@ -2,6 +2,7 @@ import { APP_IDS, type LanDevice } from "@neo/shared";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DONE } from "@/components/shell/nav";
 import { AccessProvider } from "@/features/access/useAccess";
 import { stored } from "@/features/connectivity/fixtures";
 import { trpcError } from "@/test/errors";
@@ -39,12 +40,13 @@ beforeEach(() => {
 });
 
 async function open(mac = current.mac) {
-	renderNet(<DeviceDetailPage mac={mac} />);
+	const view = renderNet(<DeviceDetailPage mac={mac} />);
 	await screen.findByRole(
 		"heading",
 		{ name: current.displayName },
 		{ timeout: 4000 },
 	);
+	return view;
 }
 
 describe("macOfParam", () => {
@@ -235,7 +237,7 @@ describe("pin, known and remove", () => {
 
 	it("removes a device that is off, after a confirmation", async () => {
 		current = device({ online: false });
-		await open();
+		const { router } = await open();
 		await userEvent.click(screen.getByRole("button", { name: "Remove" }));
 		const dialog = within(await screen.findByRole("dialog"));
 		expect(api.lan.remove.mutate).not.toHaveBeenCalled();
@@ -247,6 +249,10 @@ describe("pin, known and remove", () => {
 				mac: "aa:bb:cc:00:00:01",
 			}),
 		);
+		await waitFor(() =>
+			expect(router.history.location.pathname).toBe("/network/devices"),
+		);
+		expect(router.history.location.state).toMatchObject(DONE);
 	});
 
 	it("does not offer Remove for a device that is online and was found by neod", async () => {
