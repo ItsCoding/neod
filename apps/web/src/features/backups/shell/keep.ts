@@ -6,6 +6,7 @@ import {
 	longestSpan,
 	type RetentionPolicy,
 } from "@neo/shared";
+import { formatDate, formatShortDate, zoneParts } from "@/lib/format";
 
 // The words of a backup's note and of how long it stays.
 
@@ -83,12 +84,7 @@ export function keptWords(
 	if (until === "forever") return "Kept until you delete it";
 	if (until <= now) return "Goes with the next backup";
 	const year = (at: number) =>
-		new Intl.DateTimeFormat("en-GB", { year: "numeric", timeZone }).format(at);
-	const date = new Intl.DateTimeFormat("en-GB", {
-		day: "numeric",
-		month: "short",
-		...(year(until) === year(now) ? {} : { year: "numeric" as const }),
-		timeZone,
-	}).format(until);
-	return `Goes on ${date}`;
+		new Date(at + zoneParts(at, timeZone).offsetMs).getUTCFullYear();
+	const format = year(until) === year(now) ? formatShortDate : formatDate;
+	return `Goes on ${format(until, timeZone)}`;
 }

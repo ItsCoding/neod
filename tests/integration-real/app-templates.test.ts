@@ -41,7 +41,8 @@ describe.skipIf(skipRealHost)("app templates", () => {
 			`${container}:${REMOTE}`,
 		]);
 		expect(cp.status).toBe(0);
-	}, 120_000);
+		// on a fresh target `ensureDockerHost` installs neod first: the time its neighbours give that
+	}, 45 * 60_000);
 
 	afterAll(() => {
 		for (const id of FILLED) run(["docker", "rmi", "-f", NAME(id)]);
