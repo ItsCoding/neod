@@ -12,14 +12,22 @@ import {
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { errorText } from "@/lib/errors";
+import { copyText } from "@/lib/hooks";
 import { useKeepMounted } from "@/lib/window";
 import type { SocketLike } from "../editor/collab";
-import { unsentRecords } from "../editor/unsent";
+import { unsentRecords, watchUnsent } from "../editor/unsent";
+import type { Kept } from "../editor/useNoteDoc";
 import { LazyNoteEditor } from "../NoteEditorLazy";
 import { History } from "../versions/History";
 import type { PageNow } from "../versions/model";
 import { typeInto } from "./draft-editor";
-import { clearDraft, readDraft, writeDraft } from "./drafts";
+import {
+	claimDraft,
+	clearDraft,
+	givenDraft,
+	readDraft,
+	writeDraft,
+} from "./drafts";
 
 export const PAGE_HINT =
 	"Write something, or press / for blocks. The page is made with your first letter.";
@@ -76,7 +84,8 @@ export function EntryPage({
 	const [handed, setHanded] = useState(() => saved !== null && draft === "");
 	const box = useRef<HTMLTextAreaElement>(null);
 	const making = useRef(false);
-	const composing = useRef<PlateEditor | boolean>(false);
+	/** True while a character is composed; a function once the editor waits for it. */
+	const composing = useRef<boolean | (() => void)>(false);
 	const shown = useRef(visible);
 	shown.current = visible;
 	const trashed = pageId !== null && !deleted && pageTrashed(pageId);
@@ -85,7 +94,9 @@ export function EntryPage({
 	const [onlyHere, setOnlyHere] = useState(false);
 	useKeepMounted(drafting && onlyHere);
 	const [unsent, setUnsent] = useState(
-		() => saved !== null && unsentRecords(saved).some((r) => !r.refused),
+		() =>
+			saved !== null &&
+			unsentRecords(saved).some((r) => !r.refused && !r.stale),
 	);
 	const pending = drafting || unsent;
 	const belongsTo = useMemo(
@@ -136,21 +147,53 @@ export function EntryPage({
 		if (back && failed && draft !== "" && saved === null && !deleted) make();
 	});
 
-	const takeOver = (editor: PlateEditor) => {
+	// The draft can be taken into the page by another block or tab: the box does not hold on to it then.
+	useEffect(
+		() =>
+			watchUnsent(() => {
+				if (!composing.current && !readDraft(entryId)) setDraft("");
+			}),
+		[entryId],
+	);
+
+	const gone = useRef(false);
+	useEffect(() => {
+		gone.current = false;
+		return () => {
+			gone.current = true;
+		};
+	}, []);
+
+	const takeOver = (editor: PlateEditor, keep: () => Kept) => {
+		// Where nothing can be changed, the draft stays as it is.
+		if (readOnly) return;
 		// A character that is being composed is not there yet.
 		if (composing.current) {
-			composing.current = editor;
+			composing.current = () => takeOver(editor, keep);
 			return;
 		}
-		const field = box.current;
-		// Focus first, then read: no key press can come between the two.
-		if (field && shown.current && document.activeElement === field)
-			editor.tf.focus({ edge: "endEditor" });
-		const text = field?.value ?? readDraft(entryId);
-		if (text) typeInto(editor, text);
-		clearDraft(entryId);
-		setDraft("");
-		setHanded(true);
+		void claimDraft(entryId, () => {
+			// The panel was closed while the claim was waited for: the draft stays for the next time.
+			if (gone.current) return;
+			const field = box.current;
+			// Focus first, then read: no key press can come between the two.
+			if (field && shown.current && document.activeElement === field)
+				editor.tf.focus({ edge: "endEditor" });
+			// What is stored, not what the box shows: another block or tab may have taken it.
+			const text = readDraft(entryId);
+			if (text) {
+				typeInto(editor, text);
+				// It goes only when something else holds it: the page's kept copy, or the server.
+				const kept = keep();
+				if (kept.stored) clearDraft(entryId);
+				else {
+					givenDraft(entryId);
+					kept.onHeld(() => clearDraft(entryId));
+				}
+			}
+			setDraft("");
+			setHanded(true);
+		});
 	};
 
 	const editor = pageId !== null && !deleted && !trashed;
@@ -241,6 +284,19 @@ export function EntryPage({
 					{failed}
 				</p>
 			) : null}
+			{readOnly && draft !== "" ? (
+				<Banner
+					action={
+						<Button onClick={() => void copyText(draft)} size="sm">
+							Copy text
+						</Button>
+					}
+					kind="warn"
+					title="Text on this device was not sent"
+				>
+					You may only view this page now. The text below stays in this browser.
+				</Banner>
+			) : null}
 			{handed && pageId !== null ? null : readOnly &&
 				pageId === null &&
 				draft === "" ? (
@@ -252,15 +308,14 @@ export function EntryPage({
 					onChange={(event) => {
 						const text = event.target.value;
 						setDraft(text);
-						setOnlyHere(!writeDraft(entryId, text));
+						setOnlyHere(!writeDraft(entryId, text, databaseId));
 						if (text && pageId === null && !failed && !deleted) make();
 					}}
 					onCompositionEnd={() => {
 						const waiting = composing.current;
 						composing.current = false;
 						// After the change event of the composed text.
-						if (typeof waiting === "object")
-							setTimeout(() => takeOver(waiting), 0);
+						if (typeof waiting === "function") setTimeout(waiting, 0);
 					}}
 					onCompositionStart={() => {
 						composing.current = true;
@@ -276,7 +331,7 @@ export function EntryPage({
 				// Stays behind the history: it goes on syncing, and it is what a version is compared with.
 				<div
 					className="db-entry-editor"
-					data-waiting={!handed || undefined}
+					data-waiting={(!handed && !readOnly) || undefined}
 					hidden={past}
 				>
 					<LazyNoteEditor

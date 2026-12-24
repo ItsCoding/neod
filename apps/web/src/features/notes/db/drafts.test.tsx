@@ -32,7 +32,7 @@ const lines = (editor: PlateEditor) =>
 describe("what was typed before the page was there", () => {
 	it("is kept in this browser until it is in the page", () => {
 		expect(readDraft("entry1")).toBe("");
-		writeDraft("entry1", "Measure first");
+		writeDraft("entry1", "Measure first", "database1");
 		expect(readDraft("entry1")).toBe("Measure first");
 		expect(readDraft("entry2")).toBe("");
 		clearDraft("entry1");
