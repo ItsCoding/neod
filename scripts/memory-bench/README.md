@@ -49,12 +49,12 @@ implementation (sentence-transformers, full precision) says: cosine at least 0.9
 precision. `sh scripts/memory-bench/reference/run-reference.sh` makes that file again, in throwaway Python containers with
 network; the bench image has no Python.
 
-| model          | numbers     | file                                    | licence                                |
-| -------------- | ----------- | --------------------------------------- | -------------------------------------- |
-| `e5-small`     | 384         | int8, 7-bit weights (for AVX2, no VNNI) | MIT                                    |
-| `granite-107m` | 384         | full precision (there is no other)      | Apache-2.0                             |
-| `arctic-m-v2`  | 256         | int8, 7-bit weights                     | Apache-2.0                             |
-| `bekko-a25m`   | 384         | the default file (int8 token table)     | MIT                                    |
+| model          | numbers     | file                                    | licence                                 |
+| -------------- | ----------- | --------------------------------------- | --------------------------------------- |
+| `e5-small`     | 384         | int8, 7-bit weights (for AVX2, no VNNI) | MIT                                     |
+| `granite-107m` | 384         | full precision (there is no other)      | Apache-2.0                              |
+| `arctic-m-v2`  | 256         | int8, 7-bit weights                     | Apache-2.0                              |
+| `bekko-a25m`   | 384         | the default file (int8 token table)     | MIT                                     |
 | `gemma-2`      | 256 and 768 | q8                                      | Apache-2.0, and a use policy (see note) |
 
 The int8 file of e5-small is the conversion in `Xenova/multilingual-e5-small`: the one in the model's own repository uses all
@@ -68,21 +68,21 @@ each also written in the other language) on a pool of pieces that holds every ex
 shares for a model that would need more than 90 minutes for 50,000. A question counts when an expected path is among the
 first 10 paths. The ways of searching (`results/quality.json`):
 
-| way             | the list                                                                                                 |
-| --------------- | -------------------------------------------------------------------------------------------------------- |
-| `words`         | SQLite FTS5 with bm25, the words joined by OR, no model                                                  |
-| `plain`         | by meaning alone                                                                                         |
-| `allWords`      | `plain` joined with `words` (reciprocal rank, k = 60, the best 100 pieces of each)                       |
+| way             | the list                                                                                                  |
+| --------------- | --------------------------------------------------------------------------------------------------------- |
+| `words`         | SQLite FTS5 with bm25, the words joined by OR, no model                                                   |
+| `plain`         | by meaning alone                                                                                          |
+| `allWords`      | `plain` joined with `words` (reciprocal rank, k = 60, the best 100 pieces of each)                        |
 | `balanced`      | the best German, English and code paths in turns; the language is told from the text (`lib/language.mjs`) |
-| `balancedRare`  | `balanced` joined with the words that are in at most 0.1 % of the pieces, at half the weight             |
-| `bothLanguages` | `plain` for the question and for the question in the other language, joined                              |
-| `bothBalanced`  | the same with `balanced`                                                                                 |
+| `balancedRare`  | `balanced` joined with the words that are in at most 0.1 % of the pieces, at half the weight              |
+| `bothLanguages` | `plain` for the question and for the question in the other language, joined                               |
+| `bothBalanced`  | the same with `balanced`                                                                                  |
 
 One question is 2.5 points of all 40, 10 points of a group of 10 and 20 of a group of 5.
 
 `speed` is the only source of speed numbers, because `models` may run beside other work. It refuses to start while more than
 `MEMORY_BENCH_MAX_BUSY` processors (default 1) are busy or another container of this tool runs, and looks again before each
-model. Three rounds, the models one after another: each embeds the same 3,000 pieces one at a time, answers single questions,
+model. Three rounds, the models one after another: each embeds the same 3,000 pieces one at a time (`gemma-2` every sixth of them), answers single questions,
 is started with its file out of the page cache and in it, and has its peak memory taken. `results/speed.json` holds the middle
 of the three, the spread, and which values differ by more than 10 %; each run also stores what others used of the processors
 before and during it.

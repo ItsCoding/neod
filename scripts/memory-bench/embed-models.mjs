@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import {
 	createReadStream,
+	existsSync,
 	mkdirSync,
 	readFileSync,
 	renameSync,
@@ -33,8 +34,11 @@ import { runStage } from "./lib/stage.mjs";
 import { embedToFile } from "./lib/vector-file.mjs";
 
 const EVAL_PIECES = 50_000;
-/** The smaller pool, for every model whose 50,000 would take more than `MOST_MINUTES`. */
-const SMALL_PIECES = 15_000;
+/**
+ * The pools quality is measured on, each a part of the one before. A model gets the largest it can embed in `MOST_MINUTES`,
+ * the smallest when none.
+ */
+const POOLS = [EVAL_PIECES, 15_000, 4000];
 const MOST_MINUTES = 90;
 const PROBE_PIECES = 500;
 export const THREADS = 4;
@@ -54,6 +58,9 @@ const round = (x, digits = 1) => Math.round(x * 10 ** digits) / 10 ** digits;
 export const queries = () => json(here("queries.json"));
 export const modelDir = (data, model) => join(data, "models", model);
 export const evalDir = (data) => join(data, "eval");
+/** The pool for a model that embeds `perSecond` pieces. */
+export const poolFor = (perSecond) =>
+	POOLS.find((size) => size / perSecond / 60 <= MOST_MINUTES) ?? POOLS.at(-1);
 /** How many numbers of a model's vectors are stored: the longest cut quality is measured at. */
 export const storedDims = (model) =>
 	Math.max(...(MODELS[model].cuts ?? [MODELS[model].dims]));
@@ -223,15 +230,18 @@ async function compareReference(data, model) {
 }
 
 /**
- * Which pool a model is measured on, decided once: the 50,000, unless embedding them would take more than 90 minutes by the
- * rate of 500 of them. That rate only decides this; it is taken while others may work and is no speed result.
+ * Which pool a model is measured on: the one `poolFor` gives for the rate of 500 pieces, taken once. That rate only decides
+ * this; it is taken while others may work and is no speed result. A model whose 50,000 are already begun keeps them.
  */
 async function choosePool(data, model, pieces, evalPrint) {
 	const note = join(evalDir(data), `${model}.pool.json`);
 	const full = vectorsPrint(evalPrint, model, EVAL_PIECES);
 	try {
 		const stored = json(note);
-		if (stored.full === full) return stored;
+		if (stored.full === full)
+			return stored.probe
+				? { ...stored, pool: poolFor(stored.probe.perSecond) }
+				: stored;
 	} catch {}
 	const chosen = { full, pool: EVAL_PIECES };
 	const begun = (() => {
@@ -261,10 +271,38 @@ async function choosePool(data, model, pieces, evalPrint) {
 			perSecond: round(perSecond),
 			minutesForAll: Math.round(EVAL_PIECES / perSecond / 60),
 		};
-		if (chosen.probe.minutesForAll > MOST_MINUTES) chosen.pool = SMALL_PIECES;
+		chosen.pool = poolFor(perSecond);
 	}
 	writeFileSync(note, JSON.stringify(chosen));
 	return chosen;
+}
+
+/** The vectors a larger pool of this model already holds, by the place of the piece in the eval set. */
+function storedVectors(data, model, pool, pieces, evalPrint) {
+	const dims = storedDims(model);
+	const known = new Map();
+	for (const size of POOLS.filter((one) => one > pool)) {
+		const file = vectorFile(data, model, size);
+		let state;
+		try {
+			state = json(`${file}.state.json`);
+		} catch {
+			continue;
+		}
+		if (state.fingerprint !== vectorsPrint(evalPrint, model, size)) continue;
+		const bytes = readFileSync(existsSync(file) ? file : `${file}.partial`);
+		const rows = new Float32Array(
+			bytes.buffer,
+			bytes.byteOffset,
+			bytes.length / 4,
+		);
+		poolOf(pieces, size)
+			.slice(0, state.done)
+			.forEach((place, row) => {
+				known.set(place, rows.subarray(row * dims, (row + 1) * dims));
+			});
+	}
+	return known;
 }
 
 async function measureModel(data, model) {
@@ -291,6 +329,9 @@ async function measureModel(data, model) {
 			dims,
 		});
 		const places = poolOf(pieces, pool);
+		const known = storedVectors(data, model, pool, pieces, evalPrint);
+		const reused = places.filter((place) => known.has(place)).length;
+		if (reused > 0) console.log(model, `${reused} vectors reused`);
 		let windows = 0;
 		const embedded = await embedToFile({
 			file: vectorFile(data, model, pool),
@@ -298,8 +339,16 @@ async function measureModel(data, model) {
 			rows: places.length,
 			count: places.length,
 			dims,
-			textOf: (i) => pieces[places[i]].text,
-			embed: (texts) => embedder.embed(texts, "passage"),
+			textOf: (i) => places[i],
+			embed: async (window) => {
+				const missing = window.filter((place) => !known.has(place));
+				const made = await embedder.embed(
+					missing.map((place) => pieces[place].text),
+					"passage",
+				);
+				let next = 0;
+				return window.map((place) => known.get(place) ?? made[next++]);
+			},
 			onProgress: ({ done }) => {
 				if (++windows % 10 === 0)
 					console.log(model, `${done}/${places.length} embedded`);
@@ -331,6 +380,7 @@ async function measureModel(data, model) {
 			reference,
 			pool,
 			probe,
+			reused,
 		};
 	});
 }
@@ -506,10 +556,9 @@ async function score(data) {
 	);
 	return measureOnce("quality", data, print, async () => {
 		const languages = pieces.map((piece) => detectLanguage(piece.text));
-		const sizes = [
-			EVAL_PIECES,
-			...(models.some((one) => one.pool < EVAL_PIECES) ? [SMALL_PIECES] : []),
-		];
+		const sizes = POOLS.filter(
+			(size) => size === EVAL_PIECES || models.some((one) => one.pool <= size),
+		);
 		const pools = {};
 		for (const size of sizes) {
 			const places = poolOf(pieces, size);
@@ -541,15 +590,18 @@ async function score(data) {
 					const name = MODELS[one.model].cuts
 						? `${one.model}@${length}`
 						: one.model;
-					pool.models[name] = ways({
-						pieces,
-						places,
-						languages,
-						words,
-						of: (i) => row(rowAt.get(i)),
-						asked: (q) => question(q),
-						askedOther: (q) => question(queries().length + q),
-					});
+					pool.models[name] = {
+						referencePassed: one.reference.passed,
+						...ways({
+							pieces,
+							places,
+							languages,
+							words,
+							of: (i) => row(rowAt.get(i)),
+							asked: (q) => question(q),
+							askedOther: (q) => question(queries().length + q),
+						}),
+					};
 					console.log(size, name, "scored");
 				}
 			}

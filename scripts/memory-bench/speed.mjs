@@ -1,7 +1,7 @@
 // The `speed` stage, the only source of speed numbers. run.sh starts it on a quiet machine, three rounds of all models:
 // `speed.mjs <model> <round> <load before, as JSON>`, then `speed.mjs summary`. Each model embeds the same 3,000 pieces one
-// at a time; also measured: one question, the start of a process to its first answer (with the model file in the page cache
-// and not), and the memory. What others used of the processors during a run is stored with it.
+// at a time (a slow one a sixth of them); also measured: one question, the start of a process to its first answer (with the
+// model file in the page cache and not), and the memory. What others used of the processors during a run is stored with it.
 // `probe <what> <model>` is what a measurement starts in a process of its own, so that its start and memory are its own.
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -10,10 +10,9 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BATCH, evalSet, modelDir, queries, THREADS } from "./embed-models.mjs";
 import { loadEmbedder, MODELS } from "./lib/embed.mjs";
-import { cpuTicks, outsideCpus, summarise } from "./lib/speed.mjs";
+import { cpuTicks, outsideCpus, speedSample, summarise } from "./lib/speed.mjs";
 import { runStage } from "./lib/stage.mjs";
 
-const PIECES = 3000;
 /** The texts to embed, written for the probe, so that its memory holds no other pieces. */
 const SAMPLE = "/tmp/speed-sample.json";
 
@@ -25,15 +24,6 @@ const median = (list) => {
 const megabytes = (bytes) => Math.round(bytes / 2 ** 20);
 const rss = () => megabytes(process.memoryUsage().rss);
 const peakRss = () => megabytes(process.resourceUsage().maxRSS * 1024);
-
-/** Every `n`th piece of the eval set, so that all projects are in it, the same ones for every model. */
-const sample = (pieces) => {
-	const step = Math.max(1, Math.floor(pieces.length / PIECES));
-	return pieces
-		.filter((_, i) => i % step === 0)
-		.slice(0, PIECES)
-		.map((piece) => piece.text);
-};
 
 /** The processors the threads of this process may run on: one list when the runtime pins none. */
 const affinity = () => {
@@ -123,7 +113,8 @@ async function measure(data, model, turn, before) {
 	return runStage(`speed-${model}-${turn}`, data, async () => {
 		// Before the clock starts: making the eval set is no part of the measurement.
 		const { pieces } = await evalSet(data);
-		writeFileSync(SAMPLE, JSON.stringify(sample(pieces)));
+		const texts = speedSample(pieces, model);
+		writeFileSync(SAMPLE, JSON.stringify(texts));
 		const started = performance.now();
 		const [ticks, own] = [machine(), ownSeconds()];
 
@@ -136,6 +127,7 @@ async function measure(data, model, turn, before) {
 
 		return {
 			model,
+			pieces: texts.length,
 			turn: Number(turn),
 			cpu: cpus()[0].model,
 			threads: THREADS,
@@ -177,7 +169,7 @@ const summary = (data) => {
 		if (runs.length === 0 || failed.length > 0)
 			throw new Error(`${failed.length} of ${runs.length} speed runs failed`);
 		return {
-			pieces: PIECES,
+			pieces: Object.fromEntries(runs.map((run) => [run.model, run.pieces])),
 			batchSize: BATCH,
 			outsideCpusDuringMost: Math.max(
 				...runs.map((run) => run.outside.cpusDuring),

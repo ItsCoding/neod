@@ -27,6 +27,7 @@ import {
 	expect,
 	test,
 } from "vitest";
+import { poolFor } from "../../scripts/memory-bench/embed-models.mjs";
 import { chunkText } from "../../scripts/memory-bench/lib/chunk.mjs";
 import {
 	createEmbedder,
@@ -50,6 +51,7 @@ import {
 	cpuTicks,
 	outsideCpus,
 	realNew,
+	speedSample,
 	summarise,
 } from "../../scripts/memory-bench/lib/speed.mjs";
 import { runStage } from "../../scripts/memory-bench/lib/stage.mjs";
@@ -801,6 +803,18 @@ describe("score", () => {
 			),
 		).toEqual(["err42"]);
 	});
+	test("takes the largest pool a model can fill in 90 minutes", () => {
+		expect(poolFor(20)).toBe(50_000);
+		expect(poolFor(5.9)).toBe(15_000);
+		expect(poolFor(1)).toBe(4000);
+		expect(poolFor(0.1)).toBe(4000);
+	});
+	test("keeps a smaller pool a part of a larger one", () => {
+		const paths = Array.from({ length: 500 }, (_, i) => `p${i % 100}`);
+		const larger = new Set(selectEval(paths, new Set(["p7"]), 200));
+		const smaller = selectEval(paths, new Set(["p7"]), 50);
+		expect(smaller.every((id) => larger.has(id))).toBe(true);
+	});
 	test("gives a list of less weight less say", () => {
 		expect(reciprocalRank([[1, 2], [3]], 60, [1, 0.5])).toEqual([1, 2, 3]);
 		expect(reciprocalRank([[1, 2], [2]], 60, [1, 0.5])).toEqual([2, 1]);
@@ -935,6 +949,17 @@ describe("speed", () => {
 		// 60 busy seconds in 20 seconds, 40 of them our own: one processor was someone else's.
 		expect(outsideCpus(before, after, 40, 20)).toBe(1);
 		expect(outsideCpus(before, after, 90, 20)).toBe(0);
+	});
+	test("gives every model the same pieces, a slow one a part of them", () => {
+		const pieces = Array.from({ length: 50_000 }, (_, i) => ({ text: `${i}` }));
+		const all = speedSample(pieces, "e5-small");
+		expect(all.length).toBe(3000);
+		const few = speedSample(pieces, "gemma-2");
+		expect(few.length).toBe(500);
+		expect(few.every((text) => all.includes(text))).toBe(true);
+		// Spread over the whole, not its beginning.
+		expect(Number(few.at(-1))).toBeGreaterThan(45_000);
+		expect(speedSample(pieces.slice(0, 10), "e5-small").length).toBe(10);
 	});
 	test("embeds as many as 5 hours at the measured speed allow", () => {
 		expect(realNew(950_000, 10)).toBe(180_000);

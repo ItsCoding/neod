@@ -50,3 +50,21 @@ export const summarise = (runs) =>
 /** Of `rest` pieces still to embed, as many as `hours` allow at `perSecond`. */
 export const realNew = (rest, perSecond, hours = 5) =>
 	Math.min(rest, Math.floor(perSecond * hours * 3600));
+
+const SPEED_PIECES = 3000;
+/** A model too slow for them all gets so many, a short sample. */
+const SHORT = { "gemma-2": 500 };
+
+/**
+ * The texts a model is timed on: every `n`th of `pieces`, so that all projects are in them, the same 3,000 for every
+ * model; a slow one gets every sixth of those.
+ */
+export const speedSample = (pieces, model) => {
+	const step = Math.max(1, Math.floor(pieces.length / SPEED_PIECES));
+	const all = pieces
+		.filter((_, i) => i % step === 0)
+		.slice(0, SPEED_PIECES)
+		.map((piece) => piece.text);
+	const nth = SHORT[model] ? Math.floor(SPEED_PIECES / SHORT[model]) : 1;
+	return all.filter((_, i) => i % nth === 0);
+};
