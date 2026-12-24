@@ -885,6 +885,19 @@ describe("what the restore sheet is told: the judgement of the restore itself", 
 		expect(point.wholeBlocked).toBeUndefined();
 	});
 
+	test("a point says which named volumes and whether the project folder are in it", async () => {
+		const held = await mountedAt("/data");
+		const snap = await backup();
+		const point = await told();
+		const named = snap.tags
+			.filter((tag) => tag.startsWith("volume:"))
+			.map((tag) => tag.slice("volume:".length))
+			.filter((name) => name !== held);
+		expect(named.length).toBeGreaterThan(0);
+		expect(point.volumes).toEqual(named);
+		expect(point.projectDir).toBe(snap.tags.includes("project"));
+	});
+
 	test("an older backup is said to lack the volume", async () => {
 		await switchData(false);
 		await backup();

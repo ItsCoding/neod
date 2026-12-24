@@ -287,9 +287,13 @@ export function whatOptions(
 			];
 		case "stack": {
 			const stack = config?.kind === "stack" ? config : undefined;
-			const named = (stack?.volumes ?? []).filter(
-				(v) => v.enabled && !v.nfs && !v.mount,
-			);
+			// what the chosen backup holds; today's settings only until there is one
+			const named =
+				point?.volumes ??
+				(stack?.volumes ?? [])
+					.filter((v) => v.enabled && !v.nfs && !v.mount)
+					.map((v) => v.name);
+			const projectDir = point?.projectDir ?? stack?.projectDir;
 			// a volume without a name of its own is what the chosen backup holds, not what today's app has
 			const unnamed = point?.unnamed ?? [];
 			// the bind mounts this backup holds (older backups hold none)
@@ -301,13 +305,13 @@ export function whatOptions(
 				id: "whole",
 				what: { kind: "whole" },
 				title: "The whole stack",
-				desc: `${count > 0 ? `${count === 1 ? "1 volume" : `${count} volumes`}` : "No volumes"}${binds.length > 0 ? `, ${binds.length === 1 ? "1 bind mount" : `${binds.length} bind mounts`}` : ""}${stack?.projectDir ? " and the project folder." : "."}${lacking.length > 0 ? ` Not in this backup: ${lacking.join(", ")}.` : ""}`,
+				desc: `${count > 0 ? `${count === 1 ? "1 volume" : `${count} volumes`}` : "No volumes"}${binds.length > 0 ? `, ${binds.length === 1 ? "1 bind mount" : `${binds.length} bind mounts`}` : ""}${projectDir ? " and the project folder." : "."}${lacking.length > 0 ? ` Not in this backup: ${lacking.join(", ")}.` : ""}`,
 			});
-			for (const volume of named)
+			for (const name of named)
 				out.push({
-					id: `volume:${volume.name}`,
-					what: { kind: "volume", name: volume.name },
-					title: `Volume ${volume.name}`,
+					id: `volume:${name}`,
+					what: { kind: "volume", name },
+					title: `Volume ${name}`,
 					desc: "Only this volume.",
 				});
 			for (const volume of unnamed)
@@ -319,7 +323,7 @@ export function whatOptions(
 						? "Only this volume. It can only be restored as a copy now."
 						: "Only this volume.",
 				});
-			if (stack?.projectDir)
+			if (projectDir)
 				out.push({
 					id: "project-dir",
 					what: { kind: "project-dir" },

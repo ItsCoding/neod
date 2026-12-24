@@ -110,6 +110,17 @@ describe("unnamed volumes in the restore sheet", () => {
 			);
 	});
 
+	it("named volumes and the project folder go by the chosen backup too, not by today's settings", () => {
+		// "pgdata" was added after this backup, "old_cache" switched off since, and the project folder was not backed up then
+		const then = point({ volumes: ["old_cache"], projectDir: false });
+		const options = whatOptions(stack, config, [], then);
+		expect(options.map((o) => o.title)).toEqual([
+			"The whole stack",
+			"Volume old_cache",
+		]);
+		expect(options[0]?.desc).toBe("1 volume.");
+	});
+
 	it("block in place only what the server says it would refuse: one volume, the whole stack, picked files", () => {
 		expect(inPlaceBlocker(stack, config, volume(HELD_GONE), taken)).toBe(
 			NO_PLACE,

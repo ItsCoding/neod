@@ -572,4 +572,33 @@ describe("choosing another backup", () => {
 		await user.click(screen.getAllByRole("radio")[1] as HTMLElement);
 		expect(patches).toEqual([{ pointId: "older", what: { kind: "whole" } }]);
 	});
+
+	it.each([
+		["lacks it", ["cache"], { pointId: "older", what: { kind: "whole" } }],
+		["holds it too", ["pgdata"], { pointId: "older" }],
+	])(
+		"keeps a named volume that was picked only while the backup holds it: the older one %s",
+		async (_case, volumes, patch) => {
+			const user = userEvent.setup();
+			const patches: Partial<RestoreDraft>[] = [];
+			render(
+				<BackupStep
+					item={stack}
+					draft={{
+						...initialDraft(stack, { pointId: "newer" }),
+						what: { kind: "volume", name: "pgdata" },
+					}}
+					update={(p) => patches.push(p)}
+					ctx={ctxOf({
+						points: [
+							point({ pointId: "newer", at: 2_000_000, volumes: ["pgdata"] }),
+							point({ pointId: "older", at: 1_000_000, volumes }),
+						],
+					})}
+				/>,
+			);
+			await user.click(screen.getAllByRole("radio")[1] as HTMLElement);
+			expect(patches).toEqual([patch]);
+		},
+	);
 });

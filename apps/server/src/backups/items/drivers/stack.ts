@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+	ANONYMOUS_VOLUME,
 	type BackupRunView,
 	bindKeysOfTags,
 	bindSnapshotPath,
@@ -173,6 +174,12 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 				folder: null,
 				...pointRun(s.tags),
 				...DumpsService.pointInfo(s.tags),
+				volumes: s.tags
+					.filter((t) => t.startsWith("volume:"))
+					.map((t) => t.slice("volume:".length))
+					.filter((name) => !ANONYMOUS_VOLUME.test(name))
+					.slice(0, 400),
+				projectDir: s.tags.includes("project"),
 				...(bindKeysOfTags(s.tags).length > 0
 					? { binds: bindKeysOfTags(s.tags) }
 					: {}),

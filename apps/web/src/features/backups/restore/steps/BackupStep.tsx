@@ -40,15 +40,17 @@ export function BackupStep({ item, draft, update, ctx }: StepProps) {
 					<RadioCards
 						name="bk-restore-point"
 						value={draft.pointId ?? ""}
-						onValueChange={(pointId) =>
-							// which unnamed volumes there are to pick goes by the backup: another one starts at the whole again
+						onValueChange={(pointId) => {
+							// which volumes there are to pick goes by the backup: one it lacks starts at the whole again
+							const next = points.find((p) => p.pointId === pointId);
 							update(
 								draft.what.kind === "volume" &&
-									ANONYMOUS_VOLUME.test(draft.what.name)
+									(ANONYMOUS_VOLUME.test(draft.what.name) ||
+										next?.volumes?.includes(draft.what.name) === false)
 									? { pointId, what: { kind: "whole" } }
 									: { pointId },
-							)
-						}
+							);
+						}}
 						options={points.map((p) => ({
 							value: p.pointId,
 							title: formatDateTime(p.at, ctx.zone),
