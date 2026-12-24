@@ -1,7 +1,8 @@
 # shellcheck shell=bash disable=SC2034
 # Stage 80: the unlock environment of the preboot disk encryption (docs/encrypted-state.md). The tools and the initramfs hook are installed on every
 # host; without /etc/neo/preboot.conf (written when a host is encrypted: the system move or the in-place encryption) the hook ends at once and
-# copies nothing, so a plain host's initramfs images are exactly what they were.
+# copies nothing. A plain host's initramfs images still get the three boot scripts when they are next rebuilt (mkinitramfs copies every script below
+# /etc/initramfs-tools/scripts); each of them ends at once without the unlock environment.
 #
 # always   /usr/local/lib/neo/preboot (neo-preboot, lib.sh, common.sh, allow-list.txt), the link /usr/local/sbin/neo-preboot, the hook, the three boot
 #          scripts and the post-update check in the initramfs-tools folders, and the units of the refresh

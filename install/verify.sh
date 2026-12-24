@@ -1506,7 +1506,7 @@ if [ -f /etc/neo/preboot.conf ]; then
 	check "neo-preboot-refresh.path is enabled" "systemctl is-enabled neo-preboot-refresh.path" systemctl is-enabled --quiet neo-preboot-refresh.path
 	check "neo-preboot-refresh.timer is enabled" "systemctl is-enabled neo-preboot-refresh.timer" systemctl is-enabled --quiet neo-preboot-refresh.timer
 else
-	check "the initramfs hook is dormant (no /etc/neo/preboot.conf: images are unchanged)" "the hook does something without the config" preboot_hook_dormant
+	check "the initramfs hook is dormant (no /etc/neo/preboot.conf: it copies nothing into an image)" "the hook does something without the config" preboot_hook_dormant
 	info "preboot encryption: not configured (the disk is not encrypted at boot)"
 fi
 
