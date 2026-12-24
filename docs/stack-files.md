@@ -77,9 +77,13 @@ A file is used only when:
 
 What the compose file names:
 
-- `include`, `extends`, `env_file` and `label_file` stay inside the stack folder, written from the folder or in full, on one
-  line. Refused: a part of the path that starts with `~`, a full path with `..` in it, and a line break, a tab or another control
-  character in the path (also once a variable is filled in, and also bytes that are not UTF-8);
+- `include`, `extends`, `env_file` and `label_file` stay inside the stack folder, written from the folder (`env_file` and
+  `label_file` also in full), on one line. Refused: a part of the path that starts with `~`, a full path with `..` in it, and a
+  line break, a tab or another control character in the path (also once a variable is filled in, and also bytes that are not
+  UTF-8);
+- a build's folder or Dockerfile written as a path longer than 512 characters is refused (an address to build from is no path).
+  One written as a path outside the stack folder is judged with the resolved model, as a mount of it would be
+  ([stack-approvals.md](stack-approvals.md));
 - `include` and `extends` are taken in these forms, and in no other:
   - `include` is a list, written at the top level of the file. An item is a path, or a mapping with `path` (one or a list) and, if
     wanted, `env_file` (one or a list) and `project_directory`;
