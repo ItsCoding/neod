@@ -161,6 +161,10 @@ describe.skipIf(skipRealHost)("signing in to apps in a real browser", () => {
 				tokenFile: join(work, "token"),
 				debounceMs: 1,
 				probe: async () => null,
+				// Not neod's own places: this Caddy runs as root, and what it left in `/var/lib/neo-caddy` could not be
+				// written by the Caddy of a later file's install.
+				adminSocket: `unix/${DIR}/admin.sock|0660`,
+				storageRoot: `${DIR}/data`,
 			},
 			desktop: { svcAuth: { socket: checkSocket } },
 			appLogin: { socket: signInSocket },
