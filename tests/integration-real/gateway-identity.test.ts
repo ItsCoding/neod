@@ -31,10 +31,14 @@ const IDENTITY = [
 	"X-Remote-User",
 	"X-Auth-Request-User",
 	"X-Authentik-Username",
+	"X-Authentik-Jwt",
+	"X-Authentik-Meta-App",
 	"X-Webauth-Email",
 	"Tailscale-User-Login",
 	"X-Authenticated-User",
 ];
+/** authentik's own page sends it to its own server: it is no identity and has to arrive. */
+const AUTHENTIK_CSRF = "X-authentik-CSRF";
 /** Names an app may take the request's address from: gone before an app, not before the panel. */
 const ADDRESS = ["X-Original-URL", "X-Rewrite-URL"];
 const CF_ACCESS = [
@@ -202,7 +206,13 @@ const cookiesIn = (lines: string[]) =>
 const home = (name: string, version: "--http1.1" | "--http2") =>
 	get(
 		`https://${name}.lab.example.test/`,
-		[...FORGED, COOKIE, "X-Harmless: yes", "X-Neo-Csrf: token"],
+		[
+			...FORGED,
+			COOKIE,
+			"X-Harmless: yes",
+			"X-Neo-Csrf: token",
+			`${AUTHENTIK_CSRF}: token`,
+		],
 		[version, "--resolve", `${name}.lab.example.test:443:127.0.0.1`],
 	);
 
@@ -213,6 +223,7 @@ const tunnel = (host: string) =>
 		COOKIE,
 		"X-Harmless: yes",
 		"X-Neo-Csrf: token",
+		`${AUTHENTIK_CSRF}: token`,
 	]);
 
 const forbidden = new Set(IDENTITY.map((n) => n.toLowerCase()));
@@ -295,6 +306,7 @@ describe.skipIf(skipRealHost)(
 				it(`home, ${name} app, ${version}: none of them arrives`, () => {
 					const lines = home(name, version);
 					expect(has(lines, "X-Harmless")).toBe(true);
+					expect(has(lines, AUTHENTIK_CSRF)).toBe(true);
 					expect(identityIn(lines)).toEqual([]);
 					expect(cloudflareIn(lines)).toEqual([]);
 					expect(cookiesIn(lines)).toEqual(["keep=1", "XCF_Authorization=2"]);
@@ -325,6 +337,7 @@ describe.skipIf(skipRealHost)(
 		it("tunnel, an app without a Cloudflare Access policy: none of Cloudflare's arrives, nor its cookie", () => {
 			const lines = tunnel("open.example.com");
 			expect(has(lines, "X-Harmless")).toBe(true);
+			expect(has(lines, AUTHENTIK_CSRF)).toBe(true);
 			expect(identityIn(lines)).toEqual([]);
 			expect(cloudflareIn(lines)).toEqual([]);
 			expect(cookiesIn(lines)).toEqual(["keep=1", "XCF_Authorization=2"]);
@@ -334,6 +347,7 @@ describe.skipIf(skipRealHost)(
 		it("tunnel, a protected app: only Cloudflare's own spelling of its headers is left, and its cookie", () => {
 			const lines = tunnel("app.example.com");
 			expect(has(lines, "X-Harmless")).toBe(true);
+			expect(has(lines, AUTHENTIK_CSRF)).toBe(true);
 			expect(identityIn(lines)).toEqual([]);
 			expect(neoIn(lines)).toEqual(["X-Neo-Listener: tunnel"]);
 			const left = cloudflareIn(lines).map((l) => l.slice(0, l.indexOf(":")));
