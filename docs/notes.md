@@ -96,7 +96,7 @@ Everything a template makes can be renamed, changed or deleted.
 
 "New entry" (on a phone "New") adds a line and lets you type its name. With a filter on, the new entry is filled in to fit it where that is possible.
 
-Click a cell to change it. Enter or "Save" keeps typed text, and so does clicking somewhere else; Escape leaves the cell as it was. In a text column Shift+Enter starts a new line. With the keyboard the arrow keys move from cell to cell, Enter or F2 changes a cell, Space ticks a checkbox and Delete empties a cell.
+Click a cell to change it. Enter or "Save" keeps typed text, and so does clicking somewhere else; Escape leaves the cell as it was. A value that does not fit (words in a number column, a text that is too long) is not saved: the field stays open and says why, until you change it or press "Discard". In a text column Shift+Enter starts a new line. With the keyboard the arrow keys move from cell to cell, Enter or F2 changes a cell, Space ticks a checkbox and Delete empties a cell.
 
 ### Kinds of columns
 
@@ -249,7 +249,7 @@ A database in the Trash keeps its files, marked as trashed; deleting it for good
 
 ## Between versions of neod
 
-A newer neod may put kinds of content into a page that this one does not know. They show as "Needs a newer neod": you can delete, copy and move them, not change them, and they stay on the page as they are. A neod older than this one does not have that rule and may remove such content from a page you open with it. It also keeps no versions and leaves the kept ones alone, in its database and in `.versions/`; deleting a page for good there still removes that page's versions from the database. Its "delete forever" also still removes pictures and files that other pages or versions use. A neod without databases shows one as an ordinary page, empty unless it has text of its own, and leaves `.databases/` alone: the files stay as they were until the newer neod runs again. **Do not delete that page for good there:** that deletes the database with all its entries. What you type into it there is shown below the table when you are back on this neod. The pages of entries are not listed in its tree; its search finds them.
+A newer neod may put kinds of content into a page that this one does not know. They show as "Needs a newer neod": you can delete, copy and move them, not change them, and they stay on the page as they are. A neod older than this one does not have that rule and may remove such content from a page you open with it. It also keeps no versions and leaves the kept ones alone, in its database and in `.versions/`; deleting a page for good there still removes that page's versions from the database. Its "delete forever" also still removes pictures and files that other pages or versions use. A neod without databases shows one as an ordinary page, empty unless it has text of its own, and leaves `.databases/` alone: the files stay as they were until the newer neod runs again. **Do not delete that page for good there:** that deletes the database with all its entries. What you type into it there is shown below the table when you are back on this neod. The pages of entries are not listed in its tree; its search finds them. A database inside a note looks like an empty line there: do not type into that line, this neod does not show such text.
 
 ## What it does not do
 
