@@ -530,6 +530,147 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			expect(await resticContainers()).toEqual([]);
 		});
 
+		it("a volume without a name of its own is backed up by its service and path, and goes back into the one the service has after a redeploy", async () => {
+			const name = "neo-t-bk2";
+			const containers = () =>
+				run([
+					"docker",
+					"ps",
+					"-aq",
+					"--filter",
+					`label=com.docker.compose.project=${name}`,
+				])
+					.out.split("\n")
+					.filter(Boolean);
+			/** The volume the app's container has at /data now, as Docker says it. */
+			const atData = () =>
+				run([
+					"docker",
+					"inspect",
+					"--format",
+					'{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}',
+					containers()[0] ?? "no-container",
+				]).out.trim();
+			const deploy = async () => {
+				const started = host.api.do<{ jobId: string }>("stacks.deploy", {
+					name,
+					opId: host.api.opId(),
+					acknowledge: [],
+				});
+				const job = await finish(started.jobId, 10);
+				expect(job.state, job.message).toBe("succeeded");
+			};
+			const volumes = () =>
+				host.api.query<{
+					volumes: {
+						name: string;
+						enabled: boolean;
+						label?: string;
+						mount?: { service: string; path: string };
+					}[];
+				}>("backups.docker.stack.get", { name }).volumes;
+			const made: string[] = [];
+			try {
+				host.api.do("stacks.create", {
+					opId: host.api.opId(),
+					name,
+					source: { kind: "inline" },
+					compose: `services:
+  web:
+    image: ${BUSYBOX}
+    command: ["sleep", "3600"]
+    volumes:
+      - /data
+`,
+					tags: [],
+					description: "",
+					env: [],
+					internal: null,
+					publicHostname: null,
+					deploy: false,
+				});
+				await deploy();
+				const first = atData();
+				made.push(first);
+				expect(first, "the volume Docker made for /data").toMatch(
+					/^[0-9a-f]{64}$/,
+				);
+				inVolume(first, "echo v1 > /d/file");
+				expect(volumes()).toEqual([
+					expect.objectContaining({
+						name: first,
+						enabled: true,
+						label: "web · /data",
+						mount: { service: "web", path: "/data" },
+					}),
+				]);
+				const started = host.api.do<{ jobId: string }>(
+					"backups.docker.runNow",
+					{ stack: name, opId: host.api.opId() },
+				);
+				const backup = await finish(started.jobId);
+				expect(backup.state, backup.message).toBe("succeeded");
+				const [point] = host.api.query<Point[]>(
+					"backups.docker.restorePoints",
+					{
+						stack: name,
+					},
+				);
+				expect(point?.paths, JSON.stringify(point)).toContain(`/data/${first}`);
+
+				// the container is made anew and Docker gives it a new, empty volume; the old one stays and belongs to no one
+				inVolume(first, "echo left-behind > /d/file");
+				run(["docker", "rm", "-f", ...containers()]);
+				await deploy();
+				const second = atData();
+				made.push(second);
+				expect(second, `before the redeploy it was ${first}`).toMatch(
+					/^[0-9a-f]{64}$/,
+				);
+				expect(second).not.toBe(first);
+				inVolume(second, "echo v2 > /d/file");
+				expect(volumes().map((v) => v.name)).toEqual([second]);
+
+				const back = (target: "copy" | "in-place") =>
+					finish(
+						jobIdOf(
+							restore({
+								stack: name,
+								snapshotId: point?.snapshotId,
+								item: { kind: "volume", name: second },
+								target,
+								confirm: target === "in-place" ? name : "",
+							}),
+						),
+					);
+				const copied = await back("copy");
+				expect(copied.state, copied.message).toBe("succeeded");
+				const copy = String(copied.result?.restoredTo);
+				made.push(copy);
+				expect(copy).toMatch(
+					/^neo-t-bk2-web-data-[0-9a-f]{4}-restored-[0-9]{8}-[0-9]{4}$/,
+				);
+				expect(inVolume(copy, "cat /d/file").trim()).toBe("v1");
+				expect(inVolume(second, "cat /d/file").trim()).toBe("v2");
+
+				const placed = await back("in-place");
+				expect(placed.state, placed.message).toBe("succeeded");
+				expect(inVolume(second, "cat /d/file").trim()).toBe("v1");
+				const aside = String(placed.result?.keptAside);
+				expect(inVolume(second, `cat /d/${aside}/file`).trim()).toBe("v2");
+				expect(inVolume(first, "cat /d/file").trim()).toBe("left-behind");
+				expect(await resticContainers()).toEqual([]);
+			} finally {
+				if (process.env.NEO_TEST_KEEP !== "1") {
+					const left = containers();
+					if (left.length > 0) run(["docker", "rm", "-f", "-v", ...left]);
+					const volumeNames = made.filter(Boolean);
+					if (volumeNames.length > 0)
+						run(["docker", "volume", "rm", "-f", ...volumeNames]);
+				}
+			}
+		});
+
 		it("a backup that is asked for while the share does not answer is refused and starts nothing", async () => {
 			const before = runs().length;
 			freezeNfsServer();
