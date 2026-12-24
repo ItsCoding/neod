@@ -942,7 +942,8 @@ export function createNoteDatabases(deps: {
 					? { reset: true }
 					: {
 							rev,
-							commandId,
+							// As the device sent it, so that it knows its own change.
+							commandId: commandId.replace(/^[qf]:/, ""),
 							device,
 							...(touched.schema ? { schema: state.schema } : {}),
 							entries,

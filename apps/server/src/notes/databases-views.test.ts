@@ -872,3 +872,29 @@ describe("fromList", () => {
 		expect(kindOfProcedure("notes.db.fromList", "mutation")).toBe("change");
 	});
 });
+
+describe("live", () => {
+	test("tick and quickAdd are told with the id the device chose", async () => {
+		const t = await setup();
+		const list = await todoList(t);
+		const one = await list.task("one");
+		const seen: unknown[] = [];
+		const { rev } = await t.dbs.get({ id: list.id });
+		const watch = t.databases.watch(list.id, rev, (event) =>
+			seen.push("reset" in event ? "reset" : event.commandId),
+		);
+		await t.dbs.tick({
+			id: list.id,
+			entryId: one,
+			done: true,
+			commandId: "ticked-000001",
+		});
+		await t.dbs.quickAdd({
+			id: list.id,
+			title: "two",
+			commandId: "added-000001",
+		});
+		watch.stop();
+		expect(seen).toEqual(["ticked-000001", "added-000001"]);
+	});
+});
