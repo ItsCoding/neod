@@ -81,40 +81,41 @@ export function useWindowFullscreen(): boolean {
  */
 export type Leaving = "loses" | "asks" | "safe";
 
+const UNSAVED_MESSAGE =
+	"Unsaved text or a running upload in this window is lost if you close it.";
+
 /**
- * While `unsaved`, the phone shell does not drop the app this page is in (it keeps only the last six mounted). For text or
- * an upload that would be lost with the page; a no-op outside the phone shell.
+ * While `unsaved`: for text or an upload that would be lost with the page. `useWindowCloseGuard` with the plain question.
  */
-export function useKeepMounted(
-	unsaved: boolean,
-	leaving: Leaving = "loses",
-): void {
-	const keepMounted = useContext(PhoneAppContext)?.keepMounted;
-	useEffect(
-		() => (unsaved ? keepMounted?.(leaving) : undefined),
-		[unsaved, leaving, keepMounted],
-	);
+export function useKeepMounted(unsaved: boolean, leaving?: Leaving): void {
+	useWindowCloseGuard(unsaved ? UNSAVED_MESSAGE : null, leaving);
 }
 
 /**
  * While `message` is not null, closing the window (button, shortcut, `close()`) asks for confirmation first, and the phone
- * shell keeps the app mounted. Pass null when there is nothing to lose.
+ * shell does not drop the app the page is in (it keeps only the last six mounted). Back, a link and a tab ask too when
+ * the screen `loses` its work (`useLeaveQuestion`). Pass null when there is nothing to lose.
  */
 export function useWindowCloseGuard(
 	message: string | null,
-	leaving?: Leaving,
+	leaving: Leaving = "loses",
 ): void {
 	const win = useWindow();
 	const winId = win?.id;
 	const setCloseGuard = win?.setCloseGuard;
 	const token = useId();
-	useKeepMounted(message !== null, leaving);
+	const keepMounted = useContext(PhoneAppContext)?.keepMounted;
+	const held = message !== null;
+	useEffect(
+		() => (held ? keepMounted?.(leaving) : undefined),
+		[held, leaving, keepMounted],
+	);
 	useEffect(() => {
 		if (!setCloseGuard || winId === undefined) return;
 		// The window has one guard slot; every guard of the window is kept here and the slot gets the first message, so a
 		// page with nothing to lose never clears the question of another (m-1).
 		const mine = guardsOf(winId);
-		if (message) mine.set(token, message);
+		if (message) mine.set(token, { message, leaving });
 		else mine.delete(token);
 		setCloseGuard(first(mine));
 		return () => {
@@ -122,15 +123,21 @@ export function useWindowCloseGuard(
 			setCloseGuard(first(mine));
 			if (mine.size === 0) guards.delete(winId);
 		};
-	}, [setCloseGuard, winId, token, message]);
+	}, [setCloseGuard, winId, token, message, leaving]);
 }
 
-const guards = new Map<string, Map<string, string>>();
+type Guard = { message: string; leaving: Leaving };
+const guards = new Map<string, Map<string, Guard>>();
 function guardsOf(winId: string) {
 	const known = guards.get(winId);
 	if (known) return known;
-	const created = new Map<string, string>();
+	const created = new Map<string, Guard>();
 	guards.set(winId, created);
 	return created;
 }
-const first = (mine: Map<string, string>) => mine.values().next().value ?? null;
+const first = (mine: Map<string, Guard>) =>
+	mine.values().next().value?.message ?? null;
+
+/** A page of the window holds work that another screen in the same window would lose. */
+export const windowLoses = (winId: string) =>
+	[...(guards.get(winId)?.values() ?? [])].some((g) => g.leaving === "loses");

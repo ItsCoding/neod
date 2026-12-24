@@ -17,6 +17,7 @@ import { Field, Input, Select } from "@/components/ui/fields";
 import { useToast } from "@/components/ui/toast";
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
+import { useKeepMounted } from "@/lib/window";
 import { HostKeySection } from "./HostKeySection";
 import { useRefreshServers } from "./queries";
 import { RemoveServerDialog } from "./RemoveServerDialog";
@@ -110,6 +111,7 @@ export function ServerDetails({
 	const dirty = (Object.keys(before) as (keyof Fields)[]).some(
 		(key) => before[key] !== fields[key],
 	);
+	useKeepMounted(dirty);
 	const warning = [clearedBy(server, fields), endedBy(server, fields)]
 		.filter(Boolean)
 		.join(" ");

@@ -23,10 +23,12 @@ import {
 	within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { type ComponentType, Fragment, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { confirmRequiredError, trpcError } from "@/test/errors";
+import { keptApp } from "@/test/kept-app";
 import { mockViewport } from "@/test/media";
 import {
 	bastion,
@@ -112,11 +114,16 @@ function Page() {
 	return <ServersPage selected={search.server} add={search.add === true} />;
 }
 
-function renderPage(at = "/terminal/servers") {
+function renderPage(
+	at = "/terminal/servers",
+	Around: ComponentType<{ children: ReactNode }> = Fragment,
+) {
 	const root = createRootRoute({
 		component: () => (
 			<ToastProvider>
-				<Page />
+				<Around>
+					<Page />
+				</Around>
 			</ToastProvider>
 		),
 	});
@@ -664,6 +671,16 @@ describe("a server's details", () => {
 		await screen.findByRole("dialog", { name: servers[0]?.name });
 		return router;
 	};
+
+	it("holds its screen while a change is not saved", async () => {
+		const { Kept, held } = keptApp();
+		mocks.list.mockResolvedValue([server()]);
+		renderPage(`/terminal/servers?server=${server().id}`, Kept);
+		await screen.findByRole("dialog", { name: server().name });
+		expect(held()).toBe(false);
+		await type(/^Group/, "home");
+		expect(held()).toBe(true);
+	});
 
 	it("changes the saved password, and keeps it nowhere", async () => {
 		const view = server({ signIn: passwordSignIn() });
