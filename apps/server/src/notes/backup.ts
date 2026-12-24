@@ -355,8 +355,14 @@ export function createBackupWriter(deps: BackupDeps): BackupWriter {
 		let data: Manifest = { version: 1, notes: {} };
 		try {
 			data = parseManifest(await io(readFile(join(root, MANIFEST), "utf8")));
-		} catch {
-			// none yet, or unreadable: start empty (stale copies may stay; nothing is deleted without the manifest)
+		} catch (error) {
+			// Only "there is none yet" starts empty. A list that is there but cannot be read (a share that answers badly) must
+			// not count as empty: the run would write a second copy of every page and then save the empty list over the real one.
+			const code = (error as NodeJS.ErrnoException).code;
+			if (code !== "ENOENT")
+				throw new Error(
+					`The backup stopped: its list of files (${MANIFEST}) could not be read (${code ?? messageOf(error)}). neod tries again.`,
+				);
 		}
 		manifest = { root, data };
 		return data;

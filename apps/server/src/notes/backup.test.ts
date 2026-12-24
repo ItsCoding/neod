@@ -548,6 +548,33 @@ describe("renames, moves, trash, delete", () => {
 		expect(v.status().lastError).toBeNull();
 	});
 
+	test("a manifest that cannot be read stops the backup, and nothing is written until it can", async () => {
+		page("p1", "First");
+		const a = make();
+		a.schedule("p1");
+		await a.flushAll();
+		a.stop();
+		const manifest = join(root, ".neo-backup-manifest.json");
+		const kept = readFileSync(manifest, "utf8");
+		// a folder in its place: reading it fails, and not with "file not found"
+		rmSync(manifest);
+		mkdirSync(manifest);
+		nodes.p1 = { ...(nodes.p1 as NoteTreeNode), title: "Second" };
+		const b = make();
+		b.schedule("p1");
+		await b.flushAll();
+		expect(listing()).toEqual(["First.json"]);
+		expect(b.status()).toMatchObject({ pending: 1 });
+		expect(b.status().lastError).toBe(
+			"The backup stopped: its list of files (.neo-backup-manifest.json) could not be read (EISDIR). neod tries again.",
+		);
+		rmSync(manifest, { recursive: true });
+		writeFileSync(manifest, kept);
+		await b.flushAll();
+		expect(listing()).toEqual(["Second.json"]);
+		expect(b.status()).toMatchObject({ lastError: null, pending: 0 });
+	});
+
 	test("a manifest that names a path outside the root is never followed", async () => {
 		const { writeFileSync } = await import("node:fs");
 		mkdirSync(root, { recursive: true });
