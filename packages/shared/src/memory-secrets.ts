@@ -345,6 +345,23 @@ const SHAPES: Shape[] = [
 	anywhere("neo_[a-z2-7]{32,}"),
 ];
 
+/** Stored passwords: `/etc/shadow`, htpasswd, a users table. Each starts with a fixed sign. */
+const HASH = "[./A-Za-z0-9]";
+const HASHES = [
+	String.raw`\$(?:apr1|1)\$${HASH}{1,16}\$${HASH}{22}`,
+	String.raw`\$2[abxy]?\$\d{2}\$${HASH}{53}`,
+	String.raw`\$[56]\$(?:rounds=\d{1,9}\$)?${HASH}{1,16}\$${HASH}{43,86}`,
+	String.raw`\$(?:y|gy|7)\$${HASH}{1,30}\$${HASH}{1,86}\$${HASH}{43}`,
+	String.raw`\$argon2(?:id?|d)\$v=\d{1,3}\$m=\d{1,9},t=\d{1,9},p=\d{1,3}\$[A-Za-z0-9+/]{4,128}\$[A-Za-z0-9+/]{16,512}`,
+	String.raw`\{S?SHA\}[A-Za-z0-9+/]{27,200}={0,2}`,
+].map((source) => new RegExp(source, "g"));
+
+function hashes(scan: Scan) {
+	for (const pattern of HASHES)
+		for (const match of scan.text.matchAll(pattern))
+			add(scan, match.index, match.index + match[0].length, "password");
+}
+
 function shapes(scan: Scan) {
 	for (const { pattern, accept } of SHAPES) {
 		for (const match of scan.text.matchAll(pattern)) {
@@ -747,7 +764,7 @@ const ABOUT = new Set(
 const PASSWORD_WORD =
 	/passwor|passwör|passwd|kennwort|kennwör|passphrase|passcode|zugangsdaten|zugangscode|contraseña|contrasena|wachtwoord|motdepasse|hasło/;
 const TOKEN_WORD =
-	/token(?!iz)|secret|api[_.-]?key|api[_.-]?schlüssel|access[_.-]?key|private[_.-]?key|account[_.-]?key|auth[_.-]?key|client[_.-]?key|credential|authorization|session[_.-]?(?:id|key)|connection[_.-]?string|webhook|geheimnis/;
+	/token(?!iz)|secret|pre[_.-]?shared[_.-]?key|api[_.-]?key|api[_.-]?schlüssel|access[_.-]?key|private[_.-]?key|account[_.-]?key|auth[_.-]?key|client[_.-]?key|credential|authorization|session[_.-]?(?:id|key)|connection[_.-]?string|webhook|geheimnis/;
 const COOKIE_WORD = /cookie|neo_(?:session|device|svc)|jsessionid|phpsessid/;
 const KEY_OF =
 	/(?:api|secret|access|private|app|encryption|signing|master|session|client|auth|jwt|admin|deploy|license|cookie|hmac|crypt)[_.-]?key$/;
@@ -1595,7 +1612,17 @@ function tables(scan: Scan) {
 		const start = from;
 		from = end + 1;
 		const next = text.slice(from, Math.min(scan.lineEnd(from), from + 200));
-		const heading = /^[ \t+-]*\|?[ \t]*:?-{2,}:?[ \t]*\|/.test(next);
+		// the line under a table's head: Markdown, psql (`---+---`), mysql (`+---+`), lines that are drawn
+		const heading =
+			/^[ \t+-]*\|?[ \t]*:?-{2,}:?[ \t]*[|+]/.test(next) ||
+			/^[ \t]*[├╞┝][─━═┼╪╡┤┥]/.test(next);
+		// such a line holds nothing and ends nothing
+		if (
+			/^[ \t]*(?:\+[-=+ \t]*|-{2,}[-+ \t]*|[─━═┄┈┌┐└┘├┤┬┴┼╔╗╚╝╠╣╦╩╬╭╮╰╯╞╪╡ \t]+)$/.test(
+				line,
+			)
+		)
+			continue;
 		if (
 			!/^[ \t+-]*[|│┃]/.test(line) &&
 			!(line.includes("|") && (heading || columns))
@@ -1631,7 +1658,8 @@ function tables(scan: Scan) {
 			if (!harmless(cell.value, context))
 				add(scan, cell.at, cell.at + cell.value.length, label);
 		};
-		if (heading) columns = labels;
+		// the last row of a drawn table has a line under it too
+		if (heading && (labels.size > 0 || !columns)) columns = labels;
 		else {
 			for (const [i, label] of columns ?? []) hide(i, label);
 			for (const [i, label] of labels) hide(i + 1, label);
@@ -1642,7 +1670,7 @@ function tables(scan: Scan) {
 /** `name,password` and the rows below it. */
 function separated(scan: Scan) {
 	const { text } = scan;
-	if (!/[,;\t]/.test(text)) return;
+	if (!/[,;\t|]/.test(text)) return;
 	let columns: { at: number[]; count: number; sign: string } | null = null;
 	let from = 0;
 	while (from < text.length) {
@@ -1671,7 +1699,7 @@ function separated(scan: Scan) {
 			columns = null;
 		}
 		if (line.length > 400) continue;
-		const sign = line.includes(";") ? ";" : line.includes("\t") ? "\t" : ",";
+		const sign = [";", "\t", "|"].find((s) => line.includes(s)) ?? ",";
 		const cells = line.split(sign);
 		if (
 			cells.length < 2 ||
@@ -1754,6 +1782,7 @@ function kubernetes(scan: Scan) {
 
 const RULES = [
 	privateKeys,
+	hashes,
 	shapes,
 	webTokens,
 	pairs,
@@ -1819,10 +1848,89 @@ export function removeSecrets(text: string): { text: string; removed: number } {
 
 const SECRET_NAMES = new Set(
 	`.envrc .netrc _netrc .pgpass pgpass.conf .npmrc .pypirc .git-credentials credentials credentials.json
-	.credentials.json kubeconfig .htpasswd`.split(/\s+/),
+	.credentials.json kubeconfig .htpasswd htpasswd .secrets .smbcredentials .s3cfg .boto .my.cnf .vault-token
+	.vault_pass .vault-pass vault_pass vault-password .terraformrc credentials.tfrc.json .dockercfg .authinfo
+	rclone.conf local.settings.json wp-config.php wpa_supplicant.conf private_key.json accesstokens.json
+	msal_token_cache.json master.key`.split(/\s+/),
 );
-const SECRET_FOLDERS = new Set([".ssh", ".gnupg", ".aws", ".kube"]);
-const BACKUP = /(?:~|\.(?:bak|old|orig|swp|save|backup))$/;
+const SECRET_FOLDERS = new Set([
+	".ssh",
+	".gnupg",
+	".aws",
+	".kube",
+	".password-store",
+]);
+/** Files whose name says it by its end. */
+const SECRET_ENDS =
+	/\.(?:pem|key|p12|pfx|p8|jks|jceks|bks|keystore|keytab|kdb|kdbx|ppk|ovpn|tfstate|tfvars|tfplan|kubeconfig|agekey|secret|secrets|vault|nmconnection)$/;
+const SECRET_PATTERNS = [
+	/^\.env(?:$|[.\-_*?])/,
+	/\.tfstate\./,
+	/\.tfvars\.json$/,
+	// keys for a machine to sign in with
+	/^ssh_host_\w{0,20}_key$/,
+	/service[-_]?account[\w.-]{0,60}\.json$/,
+	/firebase-adminsdk[\w.-]{0,60}\.json$/,
+	/^client_secret[\w.-]{0,200}\.json$/,
+	/credentials\.json$/,
+	/[-_]kubeconfig$|^kubeconfig\.ya?ml$/,
+	/^(?:[\w-]{1,60}[._-])?vault\.ya?ml$/,
+	// `db.secrets.yaml`
+	/\.secrets?\.(?:ya?ml|json|toml|properties|ini|txt|xml)$/,
+	// WireGuard: `wg0.conf`, `wg-home.conf`
+	/^wg(?:\d{1,3}|[-_][\w-]{1,40})?\.conf$/,
+	// profiles of an application that runs for real
+	/^application-(?:prod|production|staging|stage|live|secrets?|local)\.(?:properties|ya?ml)$/,
+	/^appsettings\.(?:production|staging|live|secrets?|local)\.json$/,
+];
+/** Code and documents: a `secrets.ts` or a folder named `secrets` in a source tree is not a store of secrets. */
+const CODE =
+	/\.(?:[cm]?[jt]sx?|py|go|rs|java|kts?|scala|rb|php|swift|c|h|cc|cpp|hpp|cs|mdx?|html?|s?css|vue|svelte|astro|exs?|erl|hs|ml|cljs?|dart|lua|r|proto|graphql|gql|snap)$/;
+/** Folders of sources and translations, where an `auth.json` is text for people or for tests. */
+const SOURCES = new Set(
+	"src source lib app locales locale i18n l10n lang langs translations messages schemas schema components pages routes docs test tests __tests__ __mocks__ fixtures".split(
+		" ",
+	),
+);
+const BACKUP = /(?:-|~|\.(?:bak|old|orig|swp|save|backup))$/;
+
+/** A file that holds secrets because of the folder it is in. */
+function secretThere(base: string, parts: string[]): boolean {
+	const parent = parts[parts.length - 1] ?? "";
+	const above = parts[parts.length - 2] ?? "";
+	// what a container or a deployment mounts as its secrets
+	if (parts.includes("secrets") || parts.includes(".secrets"))
+		return !CODE.test(base);
+	for (let i = 1; i < parts.length; i++)
+		if (parts[i] === "secrets" && parts[i - 1] === "run") return true;
+	switch (base) {
+		case "config.json":
+			return parent === ".docker";
+		case "environ":
+			return parts.includes("proc");
+		case "shadow":
+		case "gshadow":
+			return parent === "etc";
+		case "secrets":
+		case "auth.json":
+		case "token.json":
+			return !SOURCES.has(parent) && !SOURCES.has(above);
+		case "hosts.yml":
+		case "hosts.yaml":
+			return parent === "gh";
+		case "config.yml":
+			return parent === "glab-cli";
+		case "keys.txt":
+			return parent === "age";
+		case "settings.xml":
+			return parent === ".m2";
+		case "gradle.properties":
+			return parent === ".gradle";
+	}
+	if (parent === "private" && above === "ssl") return true;
+	if (parts.includes("gcloud") && base.endsWith(".json")) return true;
+	return parts.includes("wireguard") && base.endsWith(".conf");
+}
 
 /** Whether a file of this path holds secrets, going by its name. */
 export function isSecretFile(path: string): boolean {
@@ -1837,21 +1945,18 @@ export function isSecretFile(path: string): boolean {
 	base = base.replace(/(?<!:\d{0,9}):\d{1,9}(?::\d{1,9})?$/, "");
 	if (parts.some((part) => SECRET_FOLDERS.has(part))) return true;
 	if (SECRET_FOLDERS.has(base)) return true;
-	const parent = parts[parts.length - 1];
-	if (base === "config.json" && parent === ".docker") return true;
-	if (base === "environ" && parts.includes("proc")) return true;
 	if (base === "process.env" || base === "import.meta.env") return false;
-	// `server.key.bak`, `.env~`
+	// `server.key.bak`, `.env~`, `shadow-`
 	for (let i = 0; i < 4 && BACKUP.test(base); i++)
 		base = base.replace(BACKUP, "");
+	if (secretThere(base, parts)) return true;
 	return (
 		base.endsWith(".env") ||
-		/^\.env(?:$|[.\-_*?])/.test(base) ||
-		/\.(?:pem|key|p12|pfx|jks|keystore|kdbx|tfstate|kubeconfig)$/.test(base) ||
-		(/^id_(?:rsa|ed25519|ecdsa|dsa|[*?])/.test(base) &&
+		SECRET_ENDS.test(base) ||
+		SECRET_PATTERNS.some((pattern) => pattern.test(base)) ||
+		(/^id_(?:rsa|ed25519|ecdsa|dsa|xmss|[*?])/.test(base) &&
 			!base.endsWith(".pub")) ||
-		base.startsWith("secrets.") ||
-		base.includes(".tfstate.") ||
+		(base.startsWith("secrets.") && !CODE.test(base)) ||
 		SECRET_NAMES.has(base)
 	);
 }
@@ -1859,7 +1964,7 @@ export function isSecretFile(path: string): boolean {
 function namesFile(command: string): boolean {
 	for (const piece of command.split(/[\s;|&<>()=,{}:`"']+/)) {
 		// Every name above has a dot, an underscore or a slash, or is one of two words.
-		if (!/[._/\\]|^(?:credentials|kubeconfig)$/i.test(piece)) continue;
+		if (!/[._/\\]|^(?:credentials|kubeconfig|htpasswd)$/i.test(piece)) continue;
 		// `-d @file`, `-i~/.ssh/key`
 		const word = piece.replace(/^@/, "").replace(/^-[A-Za-z](?=[~./$])/, "");
 		if (isSecretFile(word)) return true;
