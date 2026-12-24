@@ -1,8 +1,8 @@
 import { NeoError } from "@neo/shared";
 import { eq, sql } from "drizzle-orm";
 import {
-	type CryptoKey,
 	calculateJwkThumbprint,
+	type CryptoKey,
 	exportJWK,
 	generateKeyPair,
 	importJWK,
