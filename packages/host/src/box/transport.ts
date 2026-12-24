@@ -16,7 +16,10 @@ export interface BoxSession {
 	stderr: Readable;
 	/** Resolves when the process is gone; `code` is null when a signal ended it or it never started. */
 	done: Promise<{ code: number | null }>;
-	/** Ends the process (SIGTERM, SIGKILL if it does not leave). */
+	/**
+	 * Ends the process (SIGTERM, SIGKILL if it does not leave). Output not read yet is thrown away and `stream` then ends as
+	 * if it were complete: a reader that must not take part of it for all of it counts what it gets.
+	 */
 	kill(): void;
 }
 

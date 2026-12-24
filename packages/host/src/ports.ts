@@ -1036,9 +1036,9 @@ export interface VmDriver {
 	 * started paused for the merge (no guest code runs) and destroyed again; a run that ended in the middle of that is
 	 * finished by the next call. CONFLICT when a disk is not exactly this run's layer. There is no way to stop it: a merge
 	 * that was started is waited for, and one that somebody else finished first counts as done (told by the running machine's
-	 * disk, its layer file then stays). `targets`: the disks the caller put on layers and read meanwhile; `"part"` when one of
-	 * them was no longer on its layer, or somebody else's block job ran on one or merged it (what was there is merged all
-	 * the same): a file may have been written into while it was read. `judged` is told that verdict before anything is merged: a caller that
+	 * disk, and the call that saw it leaves its layer file; a later call may delete it). `targets`: the disks the caller put on
+	 * layers and read meanwhile; `"part"` when one of them was no longer on its layer, or somebody else's block job ran on one
+	 * or merged it (what was there is merged all the same): a file may have been written into while it was read. `judged` is told that verdict before anything is merged: a caller that
 	 * tries again after a failure keeps the first one. `giveUp` is asked while the merged files are waited to become known to
 	 * the pool (a copy runs in it): once true the wait ends, the merge stands and the files stay.
 	 */
