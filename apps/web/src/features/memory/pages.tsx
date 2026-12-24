@@ -3,6 +3,7 @@ import { type AnyPageDef, definePage } from "@/page-def";
 
 /** The screens load only when a Memory window opens. */
 const Search = lazyRouteComponent(() => import("./SearchPage"), "SearchPage");
+const Usage = lazyRouteComponent(() => import("./UsagePage"), "UsagePage");
 const Timeline = lazyRouteComponent(
 	() => import("./TimelinePage"),
 	"TimelinePage",
@@ -54,6 +55,7 @@ const page = (
 export const memoryPages: AnyPageDef[] = [
 	page("/memory", "Search", () => <Search />),
 	page("/memory/timeline", "Timeline", () => <Timeline />),
+	page("/memory/usage", "Usage", () => <Usage />),
 	definePage({
 		path: "/memory/c/$id",
 		app: "memory",

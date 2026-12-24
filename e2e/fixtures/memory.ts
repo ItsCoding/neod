@@ -52,6 +52,13 @@ export async function connectComputer(
 	};
 	let at = Date.now() - 2 * 3_600_000;
 	return {
+		/** What the computer reports about its work: tokens, limits, commits, pull requests. */
+		activity: (folder: string, session: string, events: unknown[]) =>
+			send(
+				"activity",
+				{ v: 1, localId: localId(folder), session, events },
+				token,
+			),
 		/** Asks about a folder, as the computer does before an answer: its name only. */
 		ask: (folder: string) =>
 			send(

@@ -24,6 +24,12 @@ export function MemorySidebar() {
 							href: "/memory/timeline",
 							icon: "history",
 						},
+						{
+							id: "usage",
+							label: "Usage",
+							href: "/memory/usage",
+							icon: "gauge",
+						},
 						{ id: "search", label: "Search", href: "/memory", icon: "search" },
 					],
 				},
