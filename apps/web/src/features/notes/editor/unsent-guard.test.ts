@@ -269,7 +269,9 @@ describe("the kept copy", () => {
 			});
 		tab.type(" only here");
 		await wait(500);
-		expect(unsentText(NOTE)).toBe("kept");
+		// The browser has the older copy, the window the newer one.
+		expect(stored()).not.toContain("only here");
+		expect(unsentText(NOTE)).toBe("kept only here");
 		comeBack();
 		await wait();
 		set.mockRestore();

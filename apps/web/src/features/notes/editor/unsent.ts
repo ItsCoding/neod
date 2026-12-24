@@ -45,6 +45,8 @@ type Stored = Partial<KeptFor> & {
 	/** The words that are typed here and not on the server, one line per block. */
 	text: string;
 	at: number;
+	/** It also holds deletions that the server does not have. */
+	cut?: boolean;
 	/** The server refused it as too large: it is not applied again, only offered to be copied. */
 	refused?: boolean;
 	/** It no longer fits the server's page: never applied, only offered to be copied. */
@@ -92,33 +94,76 @@ export function watchUnsent(listener: () => void): () => void {
 	};
 }
 
+/**
+ * Copies the browser would not store (it is full, or blocked): they last as long as the window, and are read, sent and
+ * shown like the stored ones.
+ */
+const inWindow = new Map<string, string>();
+const stay = (event: Event) => event.preventDefault();
+
+/** Keeps `raw` under `key` in this window, or forgets it; the window asks before it closes while there is any. */
+function holdInWindow(key: string, raw: string | null): void {
+	if (raw === null) inWindow.delete(key);
+	else inWindow.set(key, raw);
+	if (typeof window === "undefined") return;
+	if (inWindow.size > 0) window.addEventListener("beforeunload", stay);
+	else window.removeEventListener("beforeunload", stay);
+}
+
+/** Whether some text is only in this window. */
+export const onlyInWindow = () => inWindow.size > 0;
+
 export function unsentRecords(noteId?: string): UnsentRecord[] {
+	const all = new Map<string, string>();
 	const found: UnsentRecord[] = [];
 	const old: string[] = [];
 	try {
 		for (let i = 0; i < localStorage.length; i++) {
 			const key = localStorage.key(i);
 			if (!key?.startsWith(PREFIX)) continue;
-			const note = key.slice(PREFIX.length).split(".")[0] ?? "";
-			if (noteId !== undefined && note !== noteId) continue;
 			const raw = localStorage.getItem(key);
-			if (raw === null) continue;
-			try {
-				const value = JSON.parse(raw) as Stored;
-				if (value?.v === VERSION)
-					found.push({ ...value, key, noteId: note, raw });
-				// The first form held the whole page: it is not kept, and never sent.
-				else if ((value as { v?: unknown })?.v === 1) old.push(key);
-			} catch {
-				// Not a copy of ours.
-			}
+			if (raw !== null) all.set(key, raw);
 		}
-		// After the walk: removing moves the others.
-		for (const key of old) localStorage.removeItem(key);
 	} catch {
 		// This browser gives no storage.
 	}
+	// What only the window holds is newer than what is stored under its key.
+	for (const [key, raw] of inWindow) all.set(key, raw);
+	for (const [key, raw] of all) {
+		const note = key.slice(PREFIX.length).split(".")[0] ?? "";
+		if (noteId !== undefined && note !== noteId) continue;
+		try {
+			const value = JSON.parse(raw) as Stored;
+			if (value?.v === VERSION)
+				found.push({ ...value, key, noteId: note, raw });
+			// The first form held the whole page: it is not kept, and never sent.
+			else if ((value as { v?: unknown })?.v === 1) old.push(key);
+		} catch {
+			// Not a copy of ours.
+		}
+	}
+	for (const key of old) remove(key);
 	return found.sort((a, b) => a.at - b.at);
+}
+
+/** What is kept under `key` now. */
+function read(key: string): string | null {
+	const held = inWindow.get(key);
+	if (held !== undefined) return held;
+	try {
+		return localStorage.getItem(key);
+	} catch {
+		return null;
+	}
+}
+
+function remove(key: string): void {
+	holdInWindow(key, null);
+	try {
+		localStorage.removeItem(key);
+	} catch {
+		// Nothing is stored.
+	}
 }
 
 const bytesOf = (update: string) =>
@@ -133,11 +178,7 @@ function textOf(update: Uint8Array): string {
 
 /** Removes a copy that nobody has written since it was read. */
 function removeUnchanged(key: string, raw: string): void {
-	try {
-		if (localStorage.getItem(key) === raw) localStorage.removeItem(key);
-	} catch {
-		// Nothing is stored.
-	}
+	if (read(key) === raw) remove(key);
 }
 
 /** Removes these copies, unless they were written since. */
@@ -250,6 +291,81 @@ const vectorBytes = (vector: Vector) => {
 	return encoding.toUint8Array(encoder);
 };
 
+/** The parts of `all` that are not in `known`. */
+function without(all: Spans, known: Spans): Spans {
+	const left: Spans = new Map();
+	for (const [client, ranges] of all) {
+		const out: Range[] = [];
+		const gone = known.get(client) ?? [];
+		let next = 0;
+		for (const range of ranges) {
+			let from = range.clock;
+			while (next < gone.length && (gone[next] as Range).end <= from) next++;
+			for (let i = next; i < gone.length; i++) {
+				const cut = gone[i] as Range;
+				if (cut.clock >= range.end) break;
+				if (cut.clock > from) out.push({ client, clock: from, end: cut.clock });
+				from = Math.max(from, cut.end);
+			}
+			if (from < range.end) out.push({ client, clock: from, end: range.end });
+		}
+		if (out.length > 0) left.set(client, out);
+	}
+	return left;
+}
+
+/** Deletions as an update of Yjs carries them at its end. */
+function deletionBytes(spans: Spans): Uint8Array {
+	const encoder = encoding.createEncoder();
+	encoding.writeVarUint(encoder, spans.size);
+	for (const [client, ranges] of spans) {
+		encoding.writeVarUint(encoder, client);
+		encoding.writeVarUint(encoder, ranges.length);
+		for (const range of ranges) {
+			encoding.writeVarUint(encoder, range.clock);
+			encoding.writeVarUint(encoder, range.end - range.clock);
+		}
+	}
+	return encoding.toUint8Array(encoder);
+}
+
+type Deleted = ReadonlyMap<number, readonly { clock: number; len: number }[]>;
+
+const rangesOf = (deleted: Deleted): Range[] => {
+	const ranges: Range[] = [];
+	for (const [client, items] of deleted)
+		for (const { clock, len } of items)
+			ranges.push({ client, clock, end: clock + len });
+	return ranges;
+};
+
+/** What the server was known to have: how far each writer goes, and what is deleted there. */
+export type Known = { vector: Vector; deleted: readonly Range[] };
+
+/**
+ * The update from what the server has to `doc`. Yjs writes every deletion the document ever saw into an update; only
+ * those the server has not reported stay, so that the copy stays small and never deletes again what was brought back.
+ */
+function beyond(doc: Y.Doc, known: Known) {
+	const update = Y.encodeStateAsUpdate(doc, vectorBytes(known.vector));
+	if (doc.store.pendingStructs || doc.store.pendingDs)
+		return { update, cut: true };
+	const all: Spans = new Map();
+	for (const [client, items] of Y.createDeleteSetFromStructStore(doc.store)
+		.clients)
+		all.set(
+			client,
+			items.map((d) => ({ client, clock: d.clock, end: d.clock + d.len })),
+		);
+	const left = without(all, spansOf(known.deleted));
+	const head = update.subarray(0, update.length - deletionBytes(all).length);
+	const tail = deletionBytes(left);
+	const out = new Uint8Array(head.length + tail.length);
+	out.set(head);
+	out.set(tail, head.length);
+	return { update: out, cut: left.size > 0 };
+}
+
 const contains = (has: Vector, wanted: Iterable<[number, number]>) => {
 	for (const [client, clock] of wanted)
 		if ((has.get(client) ?? 0) < clock) return false;
@@ -309,14 +425,25 @@ export function createKeeper(
 		/** Whether the last write went through. */
 		onStored?: (stored: boolean) => void;
 		/** What the server was known to have of the document this one continues. */
-		held?: Vector;
+		held?: Known;
 	} = {},
 ) {
 	const key = `${PREFIX}${noteId}.${Math.random().toString(36).slice(2, 10)}`;
 	/** Copies of other tabs and earlier visits that are in this document now: key to what was read. */
 	const absorbed = new Map<string, string>();
 	/** What the server has had at any time, as far as this document knows. */
-	const held = new Map<number, number>(before);
+	const held = new Map<number, number>(before?.vector);
+	/** The same for deletions, joined now and then. */
+	let deleted: Range[] = [...(before?.deleted ?? [])];
+	let joined = deleted.length;
+	const gone = (more: Range[]) => {
+		for (const range of more) deleted.push(range);
+		if (deleted.length <= 2 * joined + 1000) return;
+		deleted = [...spansOf(deleted).values()].flat();
+		joined = deleted.length;
+	};
+	/** The entry whose page this is; a copy that is taken over says it too. */
+	let owner = belongsTo;
 	/** What it has now; null until it has said so. */
 	let server: Map<number, number> | null = null;
 	let own = false;
@@ -324,25 +451,32 @@ export function createKeeper(
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let wrote = Number.NEGATIVE_INFINITY;
 
+	/** False when only the window holds it now. */
 	const store = (at: string, value: Stored): boolean => {
+		const raw = JSON.stringify(value);
 		try {
-			localStorage.setItem(at, JSON.stringify(value));
+			localStorage.setItem(at, raw);
+			holdInWindow(at, null);
 			return true;
 		} catch {
-			// Full or refused: the text is only in this document.
+			holdInWindow(at, raw);
 			return false;
 		}
 	};
 
-	const record = (text: string): Stored => ({
-		v: VERSION,
-		...belongsTo,
-		place,
-		base: [...held],
-		update: textOf(Y.encodeStateAsUpdate(ydoc, vectorBytes(held))),
-		text,
-		at: Date.now(),
-	});
+	const record = (text: string): Stored => {
+		const { update, cut } = beyond(ydoc, { vector: held, deleted });
+		return {
+			v: VERSION,
+			...owner,
+			place,
+			base: [...held],
+			update: textOf(update),
+			text,
+			at: Date.now(),
+			...(cut ? { cut } : null),
+		};
+	};
 
 	const write = (refused = false): boolean => {
 		clearTimeout(timer);
@@ -353,10 +487,9 @@ export function createKeeper(
 			...(refused ? { refused } : null),
 		});
 		// What was taken over is in this copy now.
-		if (stored) {
-			for (const [other, raw] of absorbed) removeUnchanged(other, raw);
-			absorbed.clear();
-		}
+		for (const [other, raw] of absorbed)
+			if (stored) removeUnchanged(other, raw);
+		if (stored) absorbed.clear();
 		onStored?.(stored);
 		changed();
 		return stored;
@@ -365,7 +498,7 @@ export function createKeeper(
 	/** Words the page lost before the server had them: kept apart, to be copied. */
 	const keepLost = (text: string) => {
 		if (!text) return;
-		const lost = { ...record(text), update: "", stale: true };
+		const lost = { ...record(text), update: "", cut: false, stale: true };
 		// One of its own each time: a later loss does not write over an earlier one.
 		const at = `${key}.lost-${Math.random().toString(36).slice(2, 8)}`;
 		onStored?.(store(at, lost));
@@ -374,7 +507,8 @@ export function createKeeper(
 
 	return {
 		/** The state or the changes the server sent. `all`: its whole state vector. */
-		serverHas(vector: Vector, all: boolean) {
+		serverHas(vector: Vector, all: boolean, removed?: Deleted) {
+			if (removed) gone(rangesOf(removed));
 			const now = all || !server ? new Map<number, number>() : server;
 			for (const [client, clock] of vector)
 				now.set(client, Math.max(clock, now.get(client) ?? 0));
@@ -382,8 +516,8 @@ export function createKeeper(
 			for (const [client, clock] of vector)
 				held.set(client, Math.max(clock, held.get(client) ?? 0));
 		},
-		get held(): Vector {
-			return held;
+		get held(): Known {
+			return { vector: held, deleted };
 		},
 		/** Puts the copies of this page into the document, once the server has said what it has. True when there was one. */
 		load(): boolean {
@@ -402,12 +536,16 @@ export function createKeeper(
 				left = left.filter((kept) => {
 					if (!server || !fits(ydoc, server, kept)) return true;
 					Y.applyUpdate(ydoc, bytesOf(kept.update), KEPT);
+					const { databaseId, entryId } = kept;
+					if (databaseId && entryId) owner ??= { databaseId, entryId };
 					absorbed.set(kept.key, kept.raw);
 					any = more = true;
 					return false;
 				});
 			}
-			for (const { key: at, noteId: _, raw: __, ...value } of left) {
+			for (const { key: at, noteId: _, raw, ...value } of left) {
+				// Another tab may have written or removed it since it was read.
+				if (read(at) !== raw) continue;
 				store(at, { ...value, stale: true });
 				changed();
 			}
@@ -429,7 +567,8 @@ export function createKeeper(
 		typed() {
 			own = true;
 			if (timer !== undefined) return;
-			const wait = wrote + WRITE_GAP_MS - Date.now();
+			// Never longer than one gap, also when the clock was set back.
+			const wait = Math.min(wrote + WRITE_GAP_MS - Date.now(), WRITE_GAP_MS);
 			if (wait <= 0) write();
 			else timer = setTimeout(write, wait);
 		},
@@ -451,15 +590,10 @@ export function createKeeper(
 				Y.encodeStateVector(ydoc),
 			))
 				held.set(client, Math.max(clock, held.get(client) ?? 0));
+			gone(rangesOf(Y.createDeleteSetFromStructStore(ydoc.store).clients));
 			for (const [other, raw] of absorbed) removeUnchanged(other, raw);
 			absorbed.clear();
-			if (own) {
-				try {
-					localStorage.removeItem(key);
-				} catch {
-					// Nothing is stored.
-				}
-			}
+			if (own) remove(key);
 			own = false;
 			onStored?.(true);
 			for (const then of waiting.splice(0)) then();
@@ -508,8 +642,10 @@ export function stopSender(noteId: string): void {
 	senders.get(noteId)?.();
 }
 
+/** Ends every sender and forgets what only this window holds, as closing it would. */
 export function stopSenders(): void {
 	for (const stop of [...senders.values()]) stop();
+	for (const key of [...inWindow.keys()]) holdInWindow(key, null);
 }
 
 /**

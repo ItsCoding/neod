@@ -10,6 +10,7 @@ import {
 	currentPlace,
 	discardRecords,
 	isElsewhere,
+	onlyInWindow,
 	type UnsentRecord,
 	unsentRecords,
 	watchUnsent,
@@ -19,6 +20,7 @@ import { useNotesApi } from "./queries";
 const signature = () =>
 	[
 		currentPlace(),
+		onlyInWindow(),
 		...unsentRecords().map(
 			(r) => `${r.key}:${r.at}:${r.refused ? 1 : 0}:${r.stale ? 1 : 0}`,
 		),
@@ -96,7 +98,9 @@ export function UnsentNotice({
 			...ids: (string | undefined)[]
 		) => {
 			if (ids.some(has)) return "here";
-			if (treeAt < mine.at || !currentPlace()) return "wait";
+			// (a time ahead of the clock says that the clock was set back since)
+			const newer = treeAt < mine.at && mine.at <= Date.now();
+			if (newer || !currentPlace()) return "wait";
 			return isElsewhere(mine) ? "elsewhere" : "here";
 		};
 		for (const record of unsentRecords()) {
@@ -125,11 +129,15 @@ export function UnsentNotice({
 							? `You may only view ${name} here now.`
 							: lost.some((r) => r.refused)
 								? `The server refused it as too large for ${name}.`
-								: `${name} was changed elsewhere where you typed, or neod was put back to an older state, before this text arrived.`;
+								: `${name} was changed elsewhere where you typed, or neod was put back to an older state, before this text arrived.${
+										lost.some((r) => r.cut)
+											? " What you deleted there was not deleted either."
+											: ""
+									}`;
 			const text = [...new Set(all.map((r) => r.text).filter(Boolean))].join(
 				"\n",
 			);
-			if (why && text)
+			if (why && all.length > 0)
 				found.push({
 					id: noteId,
 					why,
@@ -180,6 +188,14 @@ export function UnsentNotice({
 
 	return (
 		<>
+			{onlyInWindow() ? (
+				<div className="nt-unsent">
+					<Banner kind="warn" title="Text is only in this window">
+						This browser would not store it. Keep the window open until neod has
+						it.
+					</Banner>
+				</div>
+			) : null}
 			{left.map(({ id, why, text }) => (
 				<div className="nt-unsent" key={id}>
 					<Banner
@@ -206,7 +222,9 @@ export function UnsentNotice({
 						title="Text on this device was not sent"
 					>
 						{why}
-						<span className="nt-unsent-start">{text}</span>
+						<span className="nt-unsent-start">
+							{id === ELSEWHERE ? "" : text || "Changes without text"}
+						</span>
 					</Banner>
 					{byHand === id ? (
 						<textarea
@@ -224,7 +242,7 @@ export function UnsentNotice({
 			<ConfirmDialog
 				confirmLabel="Discard text"
 				danger
-				message="The text kept on this device is removed. It cannot be brought back."
+				message="The text kept on this device is removed, and cannot be brought back from here; a page that is open still shows it until it is closed or reloaded."
 				onConfirm={async () => {
 					left.find((l) => l.id === asked)?.discard();
 				}}

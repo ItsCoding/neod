@@ -14,9 +14,9 @@ import {
 	createAsker,
 	createKeeper,
 	type KeptFor,
+	type Known,
 	sendKept,
 	stopSender,
-	type Vector,
 } from "./unsent";
 
 export type NoteDocOptions = {
@@ -73,7 +73,7 @@ export function useNoteDoc(noteId: string, options: NoteDocOptions = {}) {
 		noteId: string;
 		update: Uint8Array;
 		pending: boolean;
-		held: Vector;
+		held: Known;
 	} | null>(null);
 	/** Something was changed here since the last sync. */
 	const [edited, setEdited] = useState(false);

@@ -60,7 +60,11 @@ export type NotesProviderOptions = {
 	/** The server holds everything that is in the document. */
 	onHeld?: () => void;
 	/** What the server says it has: its whole state vector (`all`), or how far the changes it sent go. */
-	serverHas?: (vector: Map<number, number>, all: boolean) => void;
+	serverHas?: (
+		vector: Map<number, number>,
+		all: boolean,
+		deleted?: Map<number, { clock: number; len: number }[]>,
+	) => void;
 };
 
 type Handlers = {
@@ -467,7 +471,7 @@ export class NotesProvider implements UnifiedProvider {
 		// What it says is deleted, it has had: it never keeps a deletion of something it does not know.
 		for (const [client, items] of ds.clients)
 			for (const item of items) end(client, item.clock + item.len);
-		this.#options.serverHas(ends, false);
+		this.#options.serverHas(ends, false, ds.clients);
 	}
 
 	/**

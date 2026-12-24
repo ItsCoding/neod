@@ -13,6 +13,8 @@ type Draft = {
 	databaseId: string;
 	place?: string;
 	at: number;
+	/** It was typed into its page, which may or may not have reached the server. */
+	sent?: boolean;
 };
 
 // Every box that takes text for an entry has a draft of its own (two blocks of a database, two tabs), so that one never
@@ -129,7 +131,20 @@ export function clearDraft(entryId: string, box = ""): void {
 
 /** It is in a page, but nothing is stored that holds it: it stays until the server does, and is not typed again. */
 export function givenDraft(entryId: string, box = ""): void {
-	given.add(nameOf(entryId, box));
+	const name = nameOf(entryId, box);
+	given.add(name);
+	const draft = stored(name);
+	if (!draft) return;
+	// Marked for the next visit. Without the id of the Notes it is smaller than it was, so a full storage takes it.
+	const { place: _, ...rest } = draft;
+	try {
+		localStorage.setItem(
+			PREFIX + name,
+			JSON.stringify({ ...rest, sent: true }),
+		);
+	} catch {
+		// It stays as it is.
+	}
 }
 
 /** The drafts of an entry that are in no page yet, the oldest first. */
@@ -161,28 +176,33 @@ export async function claimDraft(
 	const key = CLAIM + entryId;
 	const tab = Math.random().toString(36).slice(2);
 	for (;;) {
+		let mine = false;
 		try {
 			const claim = JSON.parse(localStorage.getItem(key) ?? "null") as {
 				tab: string;
 				at: number;
 			} | null;
-			if (!claim || claim.tab === tab || Date.now() - claim.at >= CLAIM_MS) {
+			// One dated far ahead is from a clock that was set back since: nobody holds it.
+			if (!claim || Math.abs(Date.now() - claim.at) >= CLAIM_MS) {
 				localStorage.setItem(key, JSON.stringify({ tab, at: Date.now() }));
 				await pause(50);
-				if (parseTab(localStorage.getItem(key)) !== tab) continue;
-				try {
-					hand();
-				} finally {
-					localStorage.removeItem(key);
-				}
-				return;
+				mine = parseTab(localStorage.getItem(key)) === tab;
 			}
 		} catch {
 			// No storage to claim in: nothing another tab could read either.
-			hand();
-			return;
+			mine = true;
 		}
+		if (mine) break;
 		await pause(100);
+	}
+	try {
+		hand();
+	} finally {
+		try {
+			localStorage.removeItem(key);
+		} catch {
+			// Nothing was stored.
+		}
 	}
 }
 
@@ -224,4 +244,12 @@ export function waitingEntries(databaseId: string): string[] {
 	for (const draft of drafts())
 		if (draft.databaseId === databaseId) found.add(draft.entryId);
 	return [...found];
+}
+
+/** For tests: what only this window knows is forgotten, as by a reload. */
+export function forgetWindow(): void {
+	given.clear();
+	memory.clear();
+	refused.clear();
+	open.clear();
 }

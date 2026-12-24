@@ -194,13 +194,22 @@ export function EntryPage({
 			// What is stored, not what the box shows: another block or tab may have taken it. Every box's, in one go.
 			const all = draftsOf(entryId);
 			if (all.length > 0) {
-				typeInto(editor, all.map((one) => one.text).join("\n"));
+				// What was typed into the page before a reload, and arrived, is not typed a second time.
+				const lines = new Set(
+					editor.children.map((_, i) => editor.api.string([i])),
+				);
+				const missing = all.filter(
+					(one) =>
+						!one.sent || !one.text.split("\n").every((line) => lines.has(line)),
+				);
+				if (missing.length > 0)
+					typeInto(editor, missing.map((one) => one.text).join("\n"));
 				// They go only when something else holds them: the page's kept copy, or the server.
 				const kept = keep();
 				const clear = () => {
 					for (const one of all) clearDraft(entryId, one.box);
 				};
-				if (kept.stored) clear();
+				if (kept.stored || missing.length === 0) clear();
 				else {
 					for (const one of all) givenDraft(entryId, one.box);
 					kept.onHeld(clear);

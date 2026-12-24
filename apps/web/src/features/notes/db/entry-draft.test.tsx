@@ -15,7 +15,7 @@ import * as Y from "yjs";
 import { installEditorDom } from "../editor/test-dom";
 import { FakeNotesServer } from "../editor/test-socket";
 import { setPlace, stopSenders, unsentRecords } from "../editor/unsent";
-import { readDraft, writeDraft } from "./drafts";
+import { forgetWindow, readDraft, writeDraft } from "./drafts";
 import { EntryPage } from "./EntryPage";
 
 const DB = "dbaaaaaaaaaa";
@@ -282,4 +282,41 @@ describe("a draft for an entry's page", () => {
 		expect(times(onServer(), "Kept two")).toBe(1);
 		expect(localStorage.length).toBe(0);
 	});
+
+	it("is not typed again after a reload when the page has it, with a storage that took no copy of it", async () => {
+		writeDraft(ENTRY, "Only the once", DB);
+		const real = Storage.prototype.setItem;
+		vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+			this: Storage,
+			key,
+			value,
+		) {
+			if (key.startsWith("neo.notes.unsent."))
+				throw new DOMException("full", "QuotaExceededError");
+			real.call(this, key, value);
+		});
+		// Nothing is confirmed: the server's answers to questions are lost.
+		const receive = server.receive.bind(server);
+		let asked = 0;
+		server.receive = (socket, data) => {
+			if (data[0] !== 0 || data[1] !== 0 || asked++ === 0)
+				receive(socket, data);
+		};
+		const first = render(page());
+		await waitFor(() => expect(onServer()).toContain("Only the once"));
+		const left = { ...localStorage };
+		first.unmount();
+		// The reload: the window forgets, the browser keeps.
+		stopSenders();
+		forgetWindow();
+		localStorage.clear();
+		for (const [key, value] of Object.entries(left))
+			real.call(localStorage, key, value);
+		server.receive = receive;
+		render(page());
+		await screen.findByRole("textbox", { name: "Note text" });
+		await pause(2500);
+		expect(times(onServer(), "Only the once")).toBe(1);
+		expect(readDraft(ENTRY)).toBe("");
+	}, 20_000);
 });
