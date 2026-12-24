@@ -392,8 +392,9 @@ export function FilesBrowser({
 	}>();
 	const [dragging, setDragging] = useState(false);
 	const dirty = useRef(false);
-	// In a machine each folder of the tree is an ssh sign-in: its tree stays folded until the person unfolds it.
-	const foldedTree = target?.kind === "machine";
+	// In a machine or on a server each folder of the tree is a call over ssh: its tree stays folded until the person
+	// unfolds it.
+	const foldedTree = !mine;
 	const [expanded, setExpanded] = useState<ReadonlySet<string>>(
 		() => new Set(foldedTree ? [] : ancestorsOf(start ?? "/")),
 	);
@@ -418,6 +419,36 @@ export function FilesBrowser({
 		},
 		[queryClient, api],
 	);
+	/**
+	 * The folder on screen is asked first, and a home folder that failed and `then` only when the place answered it: a
+	 * key it no longer takes is one failed sign-in for one click, not one for each folder.
+	 */
+	const askFirst = async (dir: string, then?: () => void) => {
+		const queryKey = api.listKey(dir);
+		await queryClient.refetchQueries({ queryKey, exact: true });
+		const error = queryClient.getQueryState(queryKey)?.error;
+		// also a "busy" listing that gave up because the place is down
+		if (error && (api.refused(error) || api.down())) return;
+		if (home.isError) void home.refetch();
+		then?.();
+	};
+	/**
+	 * "Refresh". Nothing else reads a machine's or a server's files again, so there it reads every folder on screen, the
+	 * tree's too, and a home folder that failed.
+	 */
+	const refresh = (dir: string) => {
+		if (mine) return void refreshDir(dir);
+		changed.current?.();
+		const shown = api.listKey(dir).join("\n");
+		void askFirst(
+			dir,
+			() =>
+				void queryClient.invalidateQueries({
+					queryKey: api.key("list"),
+					predicate: (query) => query.queryKey.join("\n") !== shown,
+				}),
+		);
+	};
 	// Zips that were just uploaded and not yet asked about (one question at a time). Folder uploads never ask.
 	const [zips, setZips] = useState<{ dir: string; name: string }[]>([]);
 	const uploads = useUploads({
@@ -1188,6 +1219,12 @@ export function FilesBrowser({
 			onOpen={onOpen}
 			blocked={(path) => blockedAt(path) !== undefined}
 			draggable={!target}
+			// a machine's and a server's tree asks one level at a time, and nothing until the folder on screen was answered
+			inTurn={!mine}
+			hold={
+				!mine &&
+				(listing.isPending || (listing.isError && api.refused(listing.error)))
+			}
 		/>
 	);
 
@@ -1307,11 +1344,8 @@ export function FilesBrowser({
 						) : null}
 						<Button
 							icon="refresh"
-							onClick={() => {
-								// the home folder failed with it: without it there is no Home, no places and no upload limit
-								if (home.isError) void home.refetch();
-								void listing.refetch();
-							}}
+							// the home folder failed with it: without it there is no Home, no places and no upload limit
+							onClick={() => void askFirst(current)}
 						>
 							Try again
 						</Button>
@@ -1391,7 +1425,7 @@ export function FilesBrowser({
 				root={root}
 				rootLabel={rootLabel}
 				onOpen={go}
-				onRefresh={(dir) => void refreshDir(dir)}
+				onRefresh={refresh}
 				crumbDrag={crumbDrag}
 				goToField={
 					goingTo && current !== undefined ? (
@@ -1419,8 +1453,8 @@ export function FilesBrowser({
 				badge={badge}
 				onCopyPath={() => current !== undefined && copyPathOf(current)}
 				onShowTree={() => {
-					// asking for the tree is unfolding it
-					unfoldTree();
+					// asking for a tree that is folded from the top is unfolding it; what the person folded since stays folded
+					if (foldedTree && !expanded.has("/")) unfoldTree();
 					setTreeOpen(true);
 				}}
 				folderActions={folderActions}

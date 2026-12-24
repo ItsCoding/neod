@@ -942,7 +942,11 @@ describe("Auto-update: the item drawer", () => {
 				"A failed host update is not undone automatically; a downgrade is manual.",
 			),
 		).toBeTruthy();
-		expect(d.getByText(/Kernel updates stay manual/)).toBeTruthy();
+		expect(
+			d.getByText(
+				"Kernel updates stay manual, except Debian's security kernels: those are installed when auto-update updates this host by itself and may reboot, unless one is held back. Install the others on the computer with sudo apt upgrade.",
+			),
+		).toBeTruthy();
 		expect(d.queryByTestId("au-mounts")).toBeNull();
 		expect(d.getByTestId("au-ov-hostScope")).toBeTruthy();
 		expect(d.getByTestId("au-ov-allowReboot")).toBeTruthy();

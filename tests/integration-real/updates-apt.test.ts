@@ -680,9 +680,13 @@ describe.skipIf(skipRealHost)(
 						`d=$(mktemp -d) && mkdir -p $d/DEBIAN && printf 'Package: ${name}\\nVersion: ${version}\\nArchitecture: ${arch}\\nMaintainer: neo test <neo@localhost>\\nDescription: neo kernel test package\\n${depends ? `Depends: ${depends}\\n` : ""}' > $d/DEBIAN/control && dpkg-deb --build $d ${KERNEL_REPO}/${name}_${version}_${arch}.deb >/dev/null && rm -rf $d`,
 					);
 				// a flat local repository that calls itself Debian-Security (trusted by the line in sources.list, nothing is signed)
-				const publish = (label = "Debian-Security") =>
+				const publish = (
+					label = "Debian-Security",
+					suite = "stable-security",
+					codename = "trixie-security",
+				) =>
 					sh(
-						`cd ${KERNEL_REPO} && : > Packages && for f in *.deb; do dpkg-deb -f "$f" >> Packages && printf 'Filename: ./%s\\nSize: %s\\nSHA256: %s\\n\\n' "$f" "$(stat -c %s "$f")" "$(sha256sum "$f" | cut -d' ' -f1)" >> Packages; done && printf 'Origin: Debian\\nLabel: ${label}\\nSuite: stable-security\\nCodename: trixie-security\\nDate: %s\\nSHA256:\\n %s %s Packages\\n' "$(date -Ru)" "$(sha256sum Packages | cut -d' ' -f1)" "$(stat -c %s Packages)" > Release && ${FORGET_KERNEL_REPO} && apt-get update -q >/dev/null 2>&1; true`,
+						`cd ${KERNEL_REPO} && : > Packages && for f in *.deb; do dpkg-deb -f "$f" >> Packages && printf 'Filename: ./%s\\nSize: %s\\nSHA256: %s\\n\\n' "$f" "$(stat -c %s "$f")" "$(sha256sum "$f" | cut -d' ' -f1)" >> Packages; done && printf 'Origin: Debian\\nLabel: ${label}\\nSuite: ${suite}\\nCodename: ${codename}\\nDate: %s\\nSHA256:\\n %s %s Packages\\n' "$(date -Ru)" "$(sha256sum Packages | cut -d' ' -f1)" "$(stat -c %s Packages)" > Release && ${FORGET_KERNEL_REPO} && apt-get update -q >/dev/null 2>&1; true`,
 					);
 				const kernelLines = async () => {
 					await startGap();
@@ -690,7 +694,8 @@ describe.skipIf(skipRealHost)(
 					const view = await finished(h, "check");
 					const log = (await h.call("apt.log", { unit: "check" })).text;
 					expect(view.state, log).toBe("succeeded");
-					return { kernels: parseCheckLog(log).kernels, log };
+					const { kernels, manualKernels } = parseCheckLog(log);
+					return { kernels, manualKernels, log };
 				};
 				const install = async () => {
 					await startGap();
@@ -726,7 +731,20 @@ describe.skipIf(skipRealHost)(
 
 				// the same repository under another label is not the security archive: nothing is said, nothing installed
 				publish("Somebody");
-				expect((await kernelLines()).kernels).toBeUndefined();
+				expect(await kernelLines()).toMatchObject({
+					kernels: undefined,
+					manualKernels: undefined,
+				});
+
+				// as Debian's main archive (a point release): named for `apt upgrade`, never installed
+				publish("Debian", "stable", "trixie");
+				const main = await kernelLines();
+				expect(main.kernels, main.log).toBeUndefined();
+				expect(main.manualKernels, main.log).toEqual([
+					{ meta, from: "999.1", to: "999.2" },
+				]);
+				expect((await install()).installed).toEqual([]);
+				expect(installed(image("999.2"))).toBe(false);
 
 				publish();
 				const { kernels, log } = await kernelLines();

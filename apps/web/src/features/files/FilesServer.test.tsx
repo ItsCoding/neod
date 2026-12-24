@@ -6,7 +6,7 @@ import {
 import { focusManager } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { deviceId } from "@/features/terminal/device";
 import { sessionsKey } from "@/features/terminal/queries";
 import { server } from "@/features/terminal/servers/fixtures.test.support";
@@ -1039,38 +1039,135 @@ describe("small truths", () => {
 			focusManager.setFocused(undefined);
 		});
 
-	it("asks again on focus for a home folder that failed alone, once the server answers", async () => {
-		api.home.mockRejectedValue(
-			trpcError("The connection to web-02 is closed", "UNAVAILABLE"),
-		);
-		api.list.mockImplementation(async (input: { path: string } & Where) => {
-			await new Promise((resolve) => setTimeout(resolve, 20));
-			return remote.calls.list(input);
-		});
-		await openServer();
-		const homes = serverCalls(api.home).length;
-		await refocus();
-		expect(serverCalls(api.home).length).toBeGreaterThan(homes);
-	});
-
-	it("asks a server again when the tab gets the focus, but not one that refused", async () => {
+	it("never asks a server by itself when the tab gets the focus; 'Refresh' reads again", async () => {
+		const user = userEvent.setup();
 		const { frame } = await openServer();
 		const lists = () => serverCalls(api.list).length;
-		let before = lists();
-		await refocus();
-		expect(lists()).toBeGreaterThan(before);
-
-		api.list.mockRejectedValue(
-			trpcError("web-02 refused neod's key", "UNAVAILABLE"),
-		);
-		await refocus();
-		await within(frame).findByText("Cannot show this folder");
-		before = lists();
+		const before = lists();
 		const homes = serverCalls(api.home).length;
-		await refocus();
 		await refocus();
 		expect(lists()).toBe(before);
 		expect(serverCalls(api.home).length).toBe(homes);
+		await user.click(within(frame).getByRole("button", { name: "Refresh" }));
+		await waitFor(() => expect(lists()).toBeGreaterThan(before));
+	});
+
+	it("'Refresh' asks again for a home folder that failed alone", async () => {
+		api.home.mockRejectedValue(
+			trpcError("The connection to web-02 is closed", "UNAVAILABLE"),
+		);
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		await waitFor(() => expect(serverCalls(api.home)).not.toEqual([]));
+		const homes = serverCalls(api.home).length;
+		await user.click(within(frame).getByRole("button", { name: "Refresh" }));
+		await waitFor(() =>
+			expect(serverCalls(api.home).length).toBeGreaterThan(homes),
+		);
+	});
+
+	it("a click on a server lists its home folder alone: the tree waits to be unfolded", async () => {
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		const paths = () => [
+			...new Set(
+				serverCalls(api.list).map(([i]) => (i as { path: string }).path),
+			),
+		];
+		expect(paths()).toEqual([ROOT]);
+		const tree = within(frame).getByRole("tree", { name: "Folders" });
+		await user.click(within(tree).getByRole("button", { name: "Expand /" }));
+		await waitFor(() => expect(paths().sort()).toEqual(["/", "/home", ROOT]));
+	});
+
+	it("a restored server window signs in only once it is looked at", async () => {
+		const hidden = vi
+			.spyOn(document, "visibilityState", "get")
+			.mockReturnValue("hidden");
+		onTestFinished(() => hidden.mockRestore());
+		const { frame } = await open(serverHref());
+		await waitFor(() => expect(api.servers).toHaveBeenCalled());
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(serverCalls(api.home)).toEqual([]);
+		expect(serverCalls(api.list)).toEqual([]);
+		hidden.mockReturnValue("visible");
+		act(() => {
+			document.dispatchEvent(new Event("visibilitychange"));
+		});
+		await within(frame).findByRole("row", { name: "deploy.sh" });
+	});
+
+	it("'Try again' of a server that still refuses asks for the folder alone", async () => {
+		const gone = () => trpcError("web-02 refused neod's key", "UNAVAILABLE");
+		api.home.mockRejectedValue(gone());
+		api.list.mockRejectedValue(gone());
+		const user = userEvent.setup();
+		const { frame } = await open(serverHref());
+		await within(frame).findByText("Cannot show this folder");
+		const homes = serverCalls(api.home).length;
+		const lists = serverCalls(api.list).length;
+		await user.click(within(frame).getByRole("button", { name: "Try again" }));
+		await waitFor(() => expect(serverCalls(api.list).length).toBe(lists + 1));
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(serverCalls(api.home).length).toBe(homes);
+	});
+
+	it("showing the tree of a server that refuses by now asks for one folder", async () => {
+		const user = userEvent.setup();
+		const { frame } = await open(serverHref(), "phone");
+		const showTree = async () => {
+			await user.click(
+				await within(frame).findByRole("button", { name: "More actions" }),
+			);
+			await user.click(
+				await screen.findByRole("button", { name: "Folder tree" }),
+			);
+			const sheet = await screen.findByRole("dialog", { name: "Folder tree" });
+			return within(sheet).findByRole("tree", { name: "Folders" });
+		};
+		const tree = await showTree();
+		await within(tree).findByRole("treeitem", { name: /^user/ });
+		await user.keyboard("{Escape}");
+		await waitFor(() =>
+			expect(screen.queryByRole("dialog", { name: "Folder tree" })).toBeNull(),
+		);
+		api.list.mockClear();
+		api.list.mockRejectedValue(
+			trpcError("web-02 refused neod's key", "UNAVAILABLE"),
+		);
+		await showTree();
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(serverCalls(api.list)).toHaveLength(1);
+	});
+
+	it("this server's tree, shown again on the phone, keeps what was folded", async () => {
+		const user = userEvent.setup();
+		const { frame } = await open(
+			`/files?path=${encodeURIComponent(`${ROOT}/docs`)}`,
+			"phone",
+		);
+		const showTree = async () => {
+			await user.click(
+				await within(frame).findByRole("button", { name: "More actions" }),
+			);
+			await user.click(
+				await screen.findByRole("button", { name: "Folder tree" }),
+			);
+			const sheet = await screen.findByRole("dialog", { name: "Folder tree" });
+			return within(sheet).findByRole("tree", { name: "Folders" });
+		};
+		let tree = await showTree();
+		await user.click(
+			await within(tree).findByRole("button", { name: "Collapse home" }),
+		);
+		await user.keyboard("{Escape}");
+		await waitFor(() =>
+			expect(screen.queryByRole("dialog", { name: "Folder tree" })).toBeNull(),
+		);
+		tree = await showTree();
+		expect(
+			within(tree).getByRole("button", { name: "Expand home" }),
+		).toBeTruthy();
 	});
 
 	const refusedKey = () =>

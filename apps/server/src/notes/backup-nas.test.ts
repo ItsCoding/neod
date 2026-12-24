@@ -73,7 +73,12 @@ function make(): BackupWriter {
 			],
 		},
 		files: { lookup: () => null },
-		root: async () => ({ kind, root, share: shareName }),
+		root: async () => ({
+			kind,
+			root,
+			share: shareName,
+			...(kind === "down" ? { warning: "The share is not mounted" } : {}),
+		}),
 		deleted: { has: (at) => gone.has(at) },
 		clock: () => {
 			now += 1000;
@@ -390,6 +395,49 @@ describe("what a run left in .tmp/", () => {
 		const aside = files().filter((f) => f.startsWith(".orphaned/"));
 		expect(aside.map((f) => f.split("/").at(-1))).toEqual(["bk-unknown"]);
 		expect(read(aside[0] as string)).toBe(unknown);
+		expect(w.status()).toMatchObject({ lastError: null, pending: 0 });
+	});
+
+	test("a whole copy later than the database has, or of a newer neod, is set aside; a spent list is removed", async () => {
+		const w = await backedUp();
+		const whole = JSON.parse(read("Page 1.json"));
+		const later = JSON.stringify({ ...whole, updatedAt: 99 });
+		const newer = JSON.stringify({ ...whole, version: 2, blocks: [] });
+		const newerList = JSON.stringify({ version: 2, notes: {} });
+		writeFileSync(join(root, ".tmp/bk-later"), later);
+		writeFileSync(join(root, ".tmp/bk-newer"), newer);
+		writeFileSync(join(root, ".tmp/bk-newer-list"), newerList);
+		writeFileSync(join(root, ".tmp/bk-list"), manifest());
+		bodies.set(id(1), "edited");
+		ask(w, 1);
+		await run(w);
+		expect(files().filter((f) => f.startsWith(".tmp/"))).toEqual([]);
+		const aside = files()
+			.filter((f) => f.startsWith(".orphaned/"))
+			.sort();
+		expect(aside.map((f) => f.split("/").at(-1))).toEqual([
+			"bk-later",
+			"bk-newer",
+			"bk-newer-list",
+		]);
+		expect(aside.map(read)).toEqual([later, newer, newerList]);
+	});
+
+	test("one that never answers does not stop the backup of the pages", async () => {
+		const w = await backedUp();
+		writeFileSync(join(root, ".tmp/bk-bad"), "{");
+		share.fault = (call) =>
+			call.op === "lstat" && call.path.endsWith("bk-bad") ? never() : undefined;
+		nodes = [page(1), page(2)];
+		ask(w, 2);
+		await run(w);
+		expect(read("Page 2.json")).toContain("first");
+		expect(w.status()).toMatchObject({ lastError: null, pending: 0 });
+		// still out: not asked for again
+		bodies.set(id(2), "edited");
+		ask(w, 2);
+		await run(w);
+		expect(read("Page 2.json")).toContain("edited");
 		expect(w.status()).toMatchObject({ lastError: null, pending: 0 });
 	});
 
@@ -750,7 +798,10 @@ describe("the storage changes or goes away during a run", () => {
 			};
 			ask(w, 1);
 			await run(w);
-			expect(w.status().pending).toBe(1);
+			expect(w.status()).toMatchObject({
+				lastError: "The share is not mounted",
+				pending: 1,
+			});
 			share.fault = null;
 			restore?.();
 			await run(w);
@@ -758,6 +809,59 @@ describe("the storage changes or goes away during a run", () => {
 			expect(w.status()).toMatchObject({ lastError: null, pending: 0 });
 		},
 	);
+
+	test("a share that is away for a moment mid-run does not cost the lines already noted", async () => {
+		const w = await backedUp();
+		nodes = [page(1), page(4), page(5)];
+		share.fault = (call) => {
+			if (call.op !== "rename" || !call.to?.endsWith("Page 5.json"))
+				return undefined;
+			return call.run().then((value) => {
+				kind = "down";
+				return value;
+			});
+		};
+		ask(w, 4, 5);
+		await run(w);
+		share.fault = null;
+		kind = "nas";
+		remove(4);
+		ask(w, 4);
+		await run(w);
+		expect(live().sort()).toEqual(["Page 1.json", "Page 5.json"]);
+		expect(listed()).toEqual([id(1), id(5)]);
+		expect(w.status()).toMatchObject({ lastError: null, pending: 0 });
+	});
+
+	test("a late write is not given up because the mount was away when it was looked for", async () => {
+		nodes = [page(1), page(2)];
+		const w = make();
+		let out: (() => Promise<void>) | undefined;
+		share.fault = (call) => {
+			if (out || call.op !== "rename" || !call.to?.endsWith("Page 1.json"))
+				return undefined;
+			const h = held(call);
+			out = h.release;
+			return h.promise;
+		};
+		ask(w, 1);
+		await run(w);
+		await out?.();
+		remove(1);
+		let restore: (() => void) | undefined;
+		share.fault = (call) => {
+			if (!restore && call.op === "lstat" && call.path.endsWith("Page 1.json"))
+				restore = unmount();
+			return undefined;
+		};
+		ask(w, 1);
+		await run(w);
+		share.fault = null;
+		restore?.();
+		await run(w);
+		expect(live()).toEqual([]);
+		expect(w.status()).toMatchObject({ lastError: null, pending: 0 });
+	});
 
 	test("a list not found because the mount went away is not an empty list", async () => {
 		nodes = [page(1), page(2)];
@@ -803,7 +907,9 @@ describe("the list of backed-up pages", () => {
 					: `could not be read (${fault})`,
 			);
 			if (fault === "a timeout")
-				expect(w.status().lastError).not.toContain("move");
+				expect(w.status().lastError).toBe(
+					"A file on the NAS share nas1 did not answer in time. If this stays, restart the NAS or neod",
+				);
 			await run(w);
 			expect(manifest()).toBe(list);
 			expect(live()).toEqual(["Page 1.json"]);
@@ -832,6 +938,7 @@ describe("the list of backed-up pages", () => {
 		expect(w.status().lastError).toContain(
 			"written by another version of neod",
 		);
+		expect(w.status().lastError).toContain("Update neod to go on");
 		expect(w.status().pending).toBe(1);
 	});
 
@@ -871,6 +978,9 @@ describe("the list of backed-up pages", () => {
 		ask(w, 3);
 		await run(w);
 		expect(writes).toBe(1);
+		expect(w.status().lastError).toBe(
+			"Still waiting for the list of backed-up pages on the NAS share nas1. If this stays, restart the NAS or neod",
+		);
 		await out?.();
 		await run(w);
 		expect(Object.keys(JSON.parse(manifest()).notes).sort()).toEqual([

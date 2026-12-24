@@ -244,14 +244,20 @@ export class StorageService {
 		const foreign = await Promise.all(
 			this.foreign
 				.filter((s) => !rows.some((r) => r.spec.name === s.name))
-				.map(
-					async (spec): Promise<NasMount> => ({
+				.map(async (spec): Promise<NasMount> => {
+					// kept as long as the status of neod's own shares: every caller would else ask that other server again
+					let cached = this.statuses.get(spec.name);
+					if (!cached || this.deps.clock() - cached.at >= maxAge) {
+						this.remember(await this.fetchStatus(spec.name));
+						cached = this.statuses.get(spec.name) as NonNullable<typeof cached>;
+					}
+					return {
 						spec,
 						purposes: [],
-						status: await this.fetchStatus(spec.name),
+						status: cached.status,
 						foreign: true,
-					}),
-				),
+					};
+				}),
 		);
 		return [...mounts, ...foreign];
 	}

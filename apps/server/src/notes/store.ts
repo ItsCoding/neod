@@ -16,6 +16,8 @@ import {
 	noteSnapshot,
 	noteTag,
 	noteUpdate,
+	noteView,
+	setting,
 } from "../db/schema.js";
 
 /** Folders inside folders: a note at the top level is level 1. */
@@ -23,6 +25,8 @@ export const MAX_DEPTH = 32;
 /** The most words one search takes into account. */
 const MAX_TERMS = 8;
 const MAX_RESULTS = 200;
+/** The setting that holds the last width choice; a new page starts with it. */
+const FULL_WIDTH_KEY = "notes.fullWidth";
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
 
 const fail = (code: NeoError["code"], message: string): never => {
@@ -72,6 +76,8 @@ export interface NotesStore {
 	/** Forgets the deletions older than `before` (epoch ms); returns how many. */
 	pruneDeleted(before: number): number;
 	setTags(id: string, tags: string[]): NoteNode;
+	/** Sets one page's width and remembers it for new pages. The note itself (and its date) is not touched. */
+	setWidth(id: string, fullWidth: boolean): NoteNode;
 	/** Words that must all be found in the title, the tags or the text; `tag` narrows to notes that have it. Trash is left out. */
 	search(query: string, tag?: string): NoteNode[];
 	/** Appends one Yjs update; refuses one longer than `maxBytes`. Returns its seq, which only grows per note. */
@@ -109,7 +115,7 @@ export function createNotesStore(
 	/** A query runner: the database or a transaction of it. */
 	type Q = Db | Tx;
 
-	const toNode = (row: Row, tags: string[]): NoteNode => ({
+	const toNode = (row: Row, tags: string[], fullWidth: boolean): NoteNode => ({
 		id: row.id,
 		parentId: row.parentId,
 		kind: row.kind,
@@ -119,7 +125,12 @@ export function createNotesStore(
 		createdAt: row.createdAt,
 		updatedAt: row.updatedAt,
 		trashedAt: row.trashedAt,
+		fullWidth,
 	});
+
+	const widthOf = (q: Q, id: string): boolean =>
+		q.select().from(noteView).where(eq(noteView.noteId, id)).get()?.fullWidth ??
+		false;
 
 	const tagsOf = (q: Q, id: string): string[] =>
 		q
@@ -133,7 +144,7 @@ export function createNotesStore(
 	const nodeOf = (q: Q, id: string): NoteNode => {
 		const row = q.select().from(note).where(eq(note.id, id)).get();
 		if (!row) return fail("NOT_FOUND", "No such note");
-		return toNode(row, tagsOf(q, id));
+		return toNode(row, tagsOf(q, id), widthOf(q, id));
 	};
 
 	/** The text as the search reads it: cut to the limit, lower case. */
@@ -250,7 +261,17 @@ export function createNotesStore(
 			if (list) list.push(t.tag);
 			else byNote.set(t.noteId, [t.tag]);
 		}
-		return rows.map((row) => toNode(row, byNote.get(row.id) ?? []));
+		const wide = new Set(
+			db
+				.select()
+				.from(noteView)
+				.where(eq(noteView.fullWidth, true))
+				.all()
+				.map((v) => v.noteId),
+		);
+		return rows.map((row) =>
+			toNode(row, byNote.get(row.id) ?? [], wide.has(row.id)),
+		);
 	};
 
 	return {
@@ -258,7 +279,7 @@ export function createNotesStore(
 
 		get(id) {
 			const row = db.select().from(note).where(eq(note.id, id)).get();
-			return row ? toNode(row, tagsOf(db, id)) : undefined;
+			return row ? toNode(row, tagsOf(db, id), widthOf(db, id)) : undefined;
 		},
 
 		create(input) {
@@ -282,6 +303,13 @@ export function createNotesStore(
 						updatedAt: now,
 					})
 					.run();
+				const last = tx
+					.select()
+					.from(setting)
+					.where(eq(setting.key, FULL_WIDTH_KEY))
+					.get();
+				if (input.kind === "page" && last?.value === true)
+					tx.insert(noteView).values({ noteId: id, fullWidth: true }).run();
 				return nodeOf(tx, id);
 			});
 		},
@@ -427,6 +455,26 @@ export function createNotesStore(
 				tx.update(note)
 					.set({ updatedAt: clock() })
 					.where(eq(note.id, id))
+					.run();
+				return nodeOf(tx, id);
+			});
+		},
+
+		setWidth(id, fullWidth) {
+			return db.transaction((tx) => {
+				if (liveRow(tx, id).kind !== "page")
+					return fail("INVALID", "Only a page has a width");
+				tx.insert(noteView)
+					.values({ noteId: id, fullWidth })
+					.onConflictDoUpdate({ target: noteView.noteId, set: { fullWidth } })
+					.run();
+				const now = clock();
+				tx.insert(setting)
+					.values({ key: FULL_WIDTH_KEY, value: fullWidth, updatedAt: now })
+					.onConflictDoUpdate({
+						target: setting.key,
+						set: { value: fullWidth, updatedAt: now },
+					})
 					.run();
 				return nodeOf(tx, id);
 			});

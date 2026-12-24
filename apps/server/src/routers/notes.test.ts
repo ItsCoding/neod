@@ -223,6 +223,25 @@ describe("notes router", () => {
 		expect((await t.caller.notes.tree()).map((n) => n.id)).toEqual([folder.id]);
 	});
 
+	test("setWidth sets one page, tells no listener and is audited without text", async () => {
+		const t = await setup();
+		const n = await t.caller.notes.create(page);
+		const told = t.seen.length;
+		t.clock.now += 1000;
+		const wide = await t.caller.notes.setWidth({ id: n.id, fullWidth: true });
+		expect(wide).toMatchObject({ fullWidth: true, updatedAt: n.updatedAt });
+		expect((await t.caller.notes.tree())[0]?.fullWidth).toBe(true);
+		// no event: the JSON backup and the open editors have nothing to do
+		expect(t.seen).toHaveLength(told);
+		expect(t.rows().at(-1)).toMatchObject({
+			action: "notes.width",
+			target: n.id,
+		});
+		await expect(
+			t.noCsrf.notes.setWidth({ id: n.id, fullWidth: false }),
+		).rejects.toMatchObject({ code: "FORBIDDEN" });
+	});
+
 	test("status without a storage service answers an unconfigured one", async () => {
 		const t = await setup();
 		expect(await t.caller.notes.status()).toEqual({
@@ -249,6 +268,7 @@ describe("notes router", () => {
 			() => t.anonymous.notes.restore({ id: n.id }),
 			() => t.anonymous.notes.deleteForever({ id: n.id }),
 			() => t.anonymous.notes.setTags({ id: n.id, tags: [] }),
+			() => t.anonymous.notes.setWidth({ id: n.id, fullWidth: true }),
 			() => t.anonymous.notes.search({ query: "x" }),
 			() => t.anonymous.notes.status(),
 			() => t.anonymous.notes.shares(),

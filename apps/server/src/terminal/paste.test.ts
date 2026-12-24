@@ -487,6 +487,16 @@ describe("PasteService.store", () => {
 		});
 	});
 
+	test("by default twenty uploads a minute: a paste of 8 files and one of 10 pictures go through", async () => {
+		const fake = setup();
+		for (let i = 0; i < 20; i++) await upload(fake, PNG);
+		await expect(upload(fake, PNG)).rejects.toMatchObject({
+			status: 429,
+			message: "At most 20 files can be pasted into a session per minute",
+		});
+		expect(fake.stored).toHaveLength(20);
+	});
+
 	test("uploads at the same time are limited too, and a finished one frees its place", async () => {
 		const release: Array<() => void> = [];
 		const fake = setup({
