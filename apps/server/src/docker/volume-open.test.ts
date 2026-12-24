@@ -1253,6 +1253,13 @@ describe("opening and copying over real HTTP", () => {
 				["volume.files.copy.failed", "v:/notes.txt -> /home/copy.txt"],
 			]),
 		);
+		// and both places are free again
+		readVolume = undefined;
+		for (const one of await Promise.all([
+			volumes.download("v", "/notes.txt"),
+			volumes.download("v", "/notes.txt"),
+		]))
+			await one.abort();
 	});
 
 	test("a browser that leaves while a text is read stops the container", async () => {
@@ -1303,6 +1310,30 @@ describe("copying a file out of a volume", () => {
 			["volume.files.copy", "v:/notes.txt -> /home/copy.txt"],
 			["volume.files.copy", "v:/film.mp4 -> /home/film.mp4"],
 		]);
+	});
+
+	// a small file is all here before the writer has started: the stop has to reach the writer too
+	test("a copy that is called off while the writer is starting leaves nothing", async () => {
+		// the whole file arrives with the header: killing the reader takes none of it back
+		readVolume = lingering("NEOVOL1 FILE 3 1 1 1\nabc").start;
+		const leave = new AbortController();
+		const into = {
+			maxUploadBytes: files.maxUploadBytes,
+			stat: (path: string) => files.stat(path),
+			upload: (input: Parameters<FilesService["upload"]>[0]) => {
+				const written = files.upload(input);
+				leave.abort();
+				return written;
+			},
+		};
+		await expect(
+			volumes.copyOut(
+				{ ...file("/notes.txt"), dir: "/home", name: "copy.txt" },
+				into,
+				leave.signal,
+			),
+		).rejects.toThrow("stopped");
+		expect(home()).toEqual([]);
 	});
 
 	test("never replaces: a name that is taken is refused and nothing changes", async () => {
