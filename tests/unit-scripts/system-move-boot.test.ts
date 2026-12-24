@@ -371,6 +371,25 @@ describe("the firmware entries", () => {
 		expect(existsSync(newRoot("boot/efi/EFI/BOOT/BOOTX64.EFI"))).toBe(false);
 	});
 
+	// review of n1 to n7, m8: the refusal is said inside `$(...)`, and nothing saw that it ended only the substitution
+	test.each([
+		["the old ESP", "sda1", 0],
+		["the new ESP", "nvme0n1p1", 1],
+	])(
+		"%s that is no partition of a disk makes no boot entry for it",
+		(_what, name, made) => {
+			ready();
+			m.h.set(`lsblk-inverse/${name}`, `/dev/${name} part\n`);
+			const r = m.call("move_efi_entries /dev/nvme0n1p1");
+			expect(r.status, r.stdout + r.stderr).not.toBe(0);
+			expect(r.stderr).toContain(`/dev/${name} is not a partition`);
+			expect(calls().filter((c) => c.startsWith("efibootmgr -c"))).toHaveLength(
+				made,
+			);
+			expect(calls().some((c) => /^efibootmgr -(o|n) /.test(c))).toBe(false);
+		},
+	);
+
 	test("a power cut at BootNext leaves the records done; running cutover again finishes without doubling the entries", () => {
 		ready();
 		m.h.set("kill-on-efibootmgr", "-n 0");

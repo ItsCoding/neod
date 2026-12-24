@@ -326,7 +326,7 @@ move_efi_part() { # partition device -> "disk number"
 # appended to BootOrder without reordering, then BootNext = the new disk. Idempotent; an existing entry is never made twice. The Windows entry is left
 # alone.
 move_efi_entries() {
-	local new_esp="$1" old_esp out cur loader order old_id new_id disk num
+	local new_esp="$1" old_esp out cur loader order old_id new_id disk num part
 	old_esp="$(findmnt -no SOURCE /boot/efi | head -n 1 | tr -d '[:space:]')"
 	[ -n "$old_esp" ] || conv_die "cannot tell which partition is the ESP of this system."
 	out="$(efibootmgr -v)" || conv_die "efibootmgr does not work here."
@@ -336,13 +336,17 @@ move_efi_entries() {
 	order="$(move_efi_order)"
 	old_id="$(move_efi_id "$MOVE_EFI_OLD")"
 	if [ -z "$old_id" ]; then
-		read -r disk num <<<"$(move_efi_part "$old_esp")"
+		# assigned first: a refusal inside $(...) ends only the substitution, and inside `<<<` nothing sees that
+		part="$(move_efi_part "$old_esp")" || exit 1
+		read -r disk num <<<"$part"
 		efibootmgr -c -d "$disk" -p "$num" -L "$MOVE_EFI_OLD" -l "$loader" >/dev/null || conv_die "the boot entry '$MOVE_EFI_OLD' could not be made."
 		old_id="$(move_efi_id "$MOVE_EFI_OLD")"
 	fi
 	new_id="$(move_efi_id "$MOVE_EFI_NEW")"
 	if [ -z "$new_id" ]; then
-		read -r disk num <<<"$(move_efi_part "$new_esp")"
+		# assigned first: a refusal inside $(...) ends only the substitution, and inside `<<<` nothing sees that
+		part="$(move_efi_part "$new_esp")" || exit 1
+		read -r disk num <<<"$part"
 		efibootmgr -c -d "$disk" -p "$num" -L "$MOVE_EFI_NEW" -l '\EFI\debian\shimx64.efi' >/dev/null || conv_die "the boot entry '$MOVE_EFI_NEW' could not be made."
 		new_id="$(move_efi_id "$MOVE_EFI_NEW")"
 	fi
