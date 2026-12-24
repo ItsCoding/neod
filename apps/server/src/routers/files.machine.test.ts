@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { createHost } from "@neo/host";
 import {
 	type FeatureId,
+	type Machine,
 	type TerminalSession,
 	TRANSPORT_REFUSED_MESSAGE,
 } from "@neo/shared";
@@ -28,6 +29,7 @@ import { audit } from "../db/schema.js";
 import { createLocalExecutor } from "../files/executor.js";
 import { MachineFiles } from "../files/machines.js";
 import { FilesService } from "../files/service.js";
+import { Tickets } from "../files/tickets.js";
 import { buildZip } from "../files/zip-test-support.js";
 import { createRefusalAudit } from "../terminal/ws.js";
 import { appRouter } from "./index.js";
@@ -40,6 +42,8 @@ const WATCHER = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d";
 const VM = "vmsession1";
 const HOST = "hostsess01";
 const ENDED = "endedsess1";
+const VM1 = "11111111-1111-4111-8111-111111111111";
+const UNKNOWN = "33333333-3333-4333-8333-333333333333";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -106,6 +110,18 @@ async function setup(
 		driver: () => vm.driver,
 		vmsEnabled: () => features.includes("terminal.vms"),
 		maxUploadBytes: 1024,
+		machines: () => [
+			{
+				id: VM1,
+				name: "vm1",
+				box: "local",
+				offline: false,
+				state: "running",
+				ip: "192.168.1.41",
+				busy: null,
+			} as Machine,
+		],
+		enrolmentOf: (id) => (id === VM1 ? { user: "devuser" } : undefined),
 	});
 	const ctx = {
 		deps: {
@@ -116,7 +132,11 @@ async function setup(
 			config: { origins: [], features, version: "1", cookieSecure: "false" },
 		},
 		csrf,
-		services: { files: host, machineFiles: machines },
+		services: {
+			files: host,
+			machineFiles: machines,
+			archiveTickets: new Tickets(),
+		},
 		session,
 		ip: "127.0.0.1",
 		network: "lan",
@@ -138,6 +158,8 @@ async function setup(
 		vm,
 		clock,
 		ctx,
+		auth,
+		csrf,
 		caller: appRouter.createCaller(ctx),
 		allRows: () => db.select().from(audit).all(),
 		rows: () =>
@@ -453,5 +475,346 @@ describe("files.extract with a terminal session on a machine", () => {
 			}),
 		).rejects.toMatchObject({ code: "FORBIDDEN" });
 		expect(existsSync(join(t.machine, "site"))).toBe(false);
+	});
+});
+
+type Setup = Awaited<ReturnType<typeof setup>>;
+/** The two ways into a machine; a change by session is the controller's. */
+const WAYS = [
+	["UUID", { machine: VM1 }],
+	["session", { session: VM, device: CONTROLLER }],
+] as const;
+
+/** Every procedure that reads, then every one that changes, on files of `dir`. */
+const reads = (t: Setup, where: object, context?: Context) => {
+	const caller = context ? appRouter.createCaller(context) : t.caller;
+	const path = join(t.machine, "a.txt");
+	return [
+		() => caller.files.home(where),
+		() => caller.files.list({ path: t.machine, ...where }),
+		() => caller.files.read({ path, ...where }),
+		() =>
+			caller.files.archivePrepare({
+				dir: t.machine,
+				names: ["a.txt"],
+				...where,
+			}),
+	];
+};
+const changes = (t: Setup, where: object, context?: Context) => {
+	const caller = context ? appRouter.createCaller(context) : t.caller;
+	const path = join(t.machine, "a.txt");
+	const next = join(t.machine, "b.txt");
+	return [
+		() =>
+			caller.files.save({
+				path,
+				content: "y",
+				token: "1:1",
+				force: true,
+				...where,
+			}),
+		() => caller.files.create({ path: next, kind: "file", ...where }),
+		() => caller.files.rename({ from: path, to: next, ...where }),
+		() => caller.files.copy({ from: path, to: next, ...where }),
+		() => caller.files.remove({ path, recursive: false, ...where }),
+	];
+};
+
+describe("files router with a machine by its UUID", () => {
+	const put = (t: Setup) => writeFileSync(join(t.machine, "a.txt"), "x");
+	const setShells = (t: Setup, level: "hidden" | "view") => {
+		const policy = readPolicy(t.ctx.deps.db);
+		policy.levels.shells.lan = level;
+		writePolicy(t.ctx.deps.db, policy, "owner1", t.clock.now);
+	};
+
+	test("`files.machine` says the UUID and the state; a change needs no session and no device", async () => {
+		const t = await setup();
+		put(t);
+		expect(await t.caller.files.machine({ name: "vm1" })).toEqual({
+			id: VM1,
+			name: "vm1",
+			box: "local",
+			address: "192.168.1.41",
+			user: "devuser",
+			state: "ready",
+			text: null,
+		});
+		await t.caller.files.rename({
+			from: join(t.machine, "a.txt"),
+			to: join(t.machine, "b.txt"),
+			machine: VM1,
+		});
+		expect(readFileSync(join(t.machine, "b.txt"), "utf8")).toBe("x");
+		const home = await t.caller.files.home({ machine: VM1 });
+		expect(home.machine).toBe("vm1");
+		expect(home.places.map((p) => p.label)).toEqual(["Home", "vm1 (/)"]);
+	});
+
+	test("the first look of a sign-in into a machine is audited once; asking for its state and a session are not", async () => {
+		const t = await setup();
+		const opened = () =>
+			t.rows().filter((r) => r.action === "files.machine.open");
+		await t.caller.files.machine({ name: "vm1" });
+		await t.caller.files.list({ path: t.machine, session: VM });
+		expect(opened()).toEqual([]);
+		await t.caller.files.list({ path: t.machine, machine: VM1 });
+		await t.caller.files.list({ path: t.machine, machine: VM1 });
+		expect(opened().map((r) => r.target)).toEqual(["vm1"]);
+		const again = await signIn(t.auth, PASSWORD, "127.0.0.1", "test", false);
+		if (!("session" in again)) throw new Error("expected a session");
+		const other = appRouter.createCaller({
+			...t.ctx,
+			session: again.session,
+			csrfHeader: t.csrf.token(again.session.id),
+		});
+		await other.files.list({ path: t.machine, machine: VM1 });
+		expect(opened()).toHaveLength(2);
+	});
+
+	test("the gate: sign-in, the transport rule and for a change the CSRF token", async () => {
+		const t = await setup();
+		put(t);
+		const where = { machine: VM1 };
+		const state = (context: Context) => () =>
+			appRouter.createCaller(context).files.machine({ name: "vm1" });
+		const nobody = { ...t.ctx, session: null } as Context;
+		for (const call of [state(nobody), ...reads(t, where, nobody)])
+			await expect(call()).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+		const plain = { ...t.ctx, peer: "192.168.1.20" } as Context;
+		for (const call of [state(plain), ...reads(t, where, plain)])
+			await expect(call()).rejects.toMatchObject({
+				message: TRANSPORT_REFUSED_MESSAGE,
+			});
+		const forged = { ...t.ctx, csrfHeader: "wrong" } as Context;
+		for (const call of changes(t, where, forged))
+			await expect(call()).rejects.toMatchObject({
+				message: "CSRF token missing or wrong",
+			});
+		expect(t.vm.started).toBe(0);
+	});
+
+	test.each(WAYS)(
+		"with Terminals and consoles hidden everything is refused, by %s",
+		async (_way, where) => {
+			const t = await setup();
+			put(t);
+			setShells(t, "hidden");
+			for (const call of [
+				() => t.caller.files.machine({ name: "vm1" }),
+				...reads(t, where),
+				...changes(t, where),
+			])
+				await expect(call()).rejects.toMatchObject({ code: "FORBIDDEN" });
+			expect(t.vm.started).toBe(0);
+		},
+	);
+
+	test.each(WAYS)(
+		"with Terminals and consoles at view a machine is read and not changed, by %s",
+		async (_way, where) => {
+			const t = await setup();
+			put(t);
+			setShells(t, "view");
+			for (const call of changes(t, where))
+				await expect(call()).rejects.toMatchObject({ code: "FORBIDDEN" });
+			expect(t.vm.started).toBe(0);
+			await t.caller.files.machine({ name: "vm1" });
+			for (const call of reads(t, where)) await call();
+			expect(readFileSync(join(t.machine, "a.txt"), "utf8")).toBe("x");
+		},
+	);
+
+	test.each(WAYS)(
+		"the Assistant and an API token are refused and the machine is not asked, by %s",
+		async (_way, where) => {
+			const t = await setup();
+			put(t);
+			const assistant = { ...t.ctx, assistant: { chatId: "c1" } } as Context;
+			// a token that is live, so that it is the files' own rule that refuses it
+			const token = {
+				...t.ctx,
+				session: { ...t.ctx.session, tokenId: "t1" },
+				apiToken: { id: "t1", name: "ci" },
+				services: { ...t.ctx.services, apiTokens: { isActive: () => true } },
+			} as unknown as Context;
+			for (const context of [assistant, token])
+				for (const call of [
+					() => appRouter.createCaller(context).files.machine({ name: "vm1" }),
+					...reads(t, where, context),
+					...changes(t, where, context),
+				])
+					await expect(call()).rejects.toMatchObject({ code: "FORBIDDEN" });
+			expect(t.vm.started).toBe(0);
+		},
+	);
+
+	test("a share link for a machine's file holds the machine's file, not this server's file of that path", async () => {
+		const t = await setup();
+		const path = join(t.machine, "a.txt");
+		writeFileSync(path, "of the machine");
+		mkdirSync(join(t.hostRoot, t.machine), { recursive: true });
+		writeFileSync(join(t.hostRoot, path), "of this server");
+		let read = "";
+		const shareFromFiles = vi.fn(
+			async (service: FilesService, file: string, options: object) => {
+				const found = await service.read(file, {});
+				if (found.kind === "text") read = found.content;
+				expect(options).toEqual({});
+				return {
+					state: "running" as const,
+					jobId: "j1",
+					copiedBytes: 0,
+					totalBytes: 1,
+				};
+			},
+		);
+		const drop = { devices: { touch: () => "d1" }, links: { shareFromFiles } };
+		await appRouter
+			.createCaller({
+				...t.ctx,
+				services: { ...t.ctx.services, drop: drop as never },
+			})
+			.drop.links.shareFromFiles({ path, machine: VM1 });
+		expect(read).toBe("of the machine");
+	});
+});
+
+/** A procedure whose input has the `FilesWhere` shape, however it was built. */
+function takesFilesWhere(procedure: unknown): boolean {
+	type Schema = { shape?: object; unwrap?: () => Schema };
+	const inputs = (procedure as { _def: { inputs: Schema[] } })._def.inputs;
+	return inputs.some((input) => {
+		const object = input.shape ? input : input.unwrap?.();
+		const shape = object?.shape;
+		return !!shape && "session" in shape && "server" in shape;
+	});
+}
+
+describe("a call that names a machine is never answered with this server's files", () => {
+	/** One call of every procedure that takes `FilesWhere`. A new one belongs here, or this test fails. */
+	const calls: Record<
+		string,
+		(
+			caller: ReturnType<typeof appRouter.createCaller>,
+			t: Setup,
+			where: object,
+		) => Promise<unknown>
+	> = {
+		"files.home": (c, _t, w) => c.files.home(w),
+		"files.list": (c, t, w) => c.files.list({ path: t.machine, ...w }),
+		"files.stat": (c, t, w) => c.files.stat({ path: at(t), ...w }),
+		"files.info": (c, t, w) => c.files.info({ path: at(t), ...w }),
+		"files.count": (c, t, w) => c.files.count({ path: t.machine, ...w }),
+		"files.read": (c, t, w) => c.files.read({ path: at(t), ...w }),
+		"files.tree": (c, t, w) => c.files.tree({ path: t.machine, ...w }),
+		"files.grep": (c, t, w) =>
+			c.files.grep({ path: t.machine, pattern: "x", ...w }),
+		"files.save": (c, t, w) =>
+			c.files.save({
+				path: at(t),
+				content: "y",
+				token: "1:1",
+				force: true,
+				...w,
+			}),
+		"files.archivePrepare": (c, t, w) =>
+			c.files.archivePrepare({ dir: t.machine, names: ["a.txt"], ...w }),
+		"files.create": (c, t, w) =>
+			c.files.create({ path: join(t.machine, "n"), kind: "file", ...w }),
+		"files.extract": (c, t, w) =>
+			c.files.extract({
+				path: join(t.machine, "z.zip"),
+				target: "folder",
+				onConflict: "ask",
+				removeZip: false,
+				...w,
+			}),
+		"files.copy": (c, t, w) =>
+			c.files.copy({ from: at(t), to: join(t.machine, "c"), ...w }),
+		"files.rename": (c, t, w) =>
+			c.files.rename({ from: at(t), to: join(t.machine, "r"), ...w }),
+		"files.remove": (c, t, w) =>
+			c.files.remove({ path: at(t), recursive: false, ...w }),
+		"drop.links.shareFromFiles": (c, t, w) =>
+			c.drop.links.shareFromFiles({ path: at(t), ...w }),
+	};
+	const at = (t: Setup) => join(t.machine, "a.txt");
+
+	test("the list is every procedure that takes it", () => {
+		const found = Object.entries(appRouter._def.procedures)
+			.filter(([, procedure]) => takesFilesWhere(procedure))
+			.map(([path]) => path);
+		expect(found.sort()).toEqual(Object.keys(calls).sort());
+	});
+
+	test.each(Object.keys(calls))("%s", async (name) => {
+		const t = await setup();
+		writeFileSync(at(t), "x");
+		writeFileSync(
+			join(t.machine, "z.zip"),
+			buildZip([{ name: "in.txt", data: Buffer.from("x") }]),
+		);
+		// this server's file service, which fails the test when it is touched
+		const touched: string[] = [];
+		const trap = new Proxy(
+			{},
+			{
+				get: (_t, property) => {
+					if (property === "then") return undefined;
+					touched.push(String(property));
+					throw new Error("this server's files were used");
+				},
+			},
+		) as FilesService;
+		let asked: FilesService | undefined;
+		const drop = {
+			devices: { touch: () => "d1" },
+			links: {
+				shareFromFiles: async (service: FilesService) => {
+					asked = service;
+					return {
+						state: "running",
+						jobId: "j1",
+						copiedBytes: 0,
+						totalBytes: 1,
+					};
+				},
+			},
+		};
+		const machines = new MachineFiles({
+			host: () => trap,
+			registry: { get: () => undefined },
+			driver: () => t.vm.driver,
+			vmsEnabled: () => true,
+			maxUploadBytes: 1024,
+			machines: () => [
+				{ id: VM1, name: "vm1", state: "running", busy: null } as Machine,
+			],
+			enrolmentOf: () => ({ user: "devuser" }),
+		});
+		const caller = (served: MachineFiles | undefined) =>
+			appRouter.createCaller({
+				...t.ctx,
+				services: {
+					...t.ctx.services,
+					files: trap,
+					machineFiles: served,
+					archiveTickets: new Tickets(),
+					drop: drop as never,
+				},
+			});
+		const call = calls[name] as (typeof calls)[string];
+		await call(caller(machines), t, { machine: VM1 });
+		if (asked) expect(asked.machine).toBe("vm1");
+		else expect(new Set(t.vm.calls.map((c) => c[0]))).toEqual(new Set(["vm1"]));
+		await expect(
+			call(caller(machines), t, { machine: UNKNOWN }),
+		).rejects.toMatchObject({ code: "NOT_FOUND" });
+		await expect(
+			call(caller(undefined), t, { machine: VM1 }),
+		).rejects.toMatchObject({ code: "SERVICE_UNAVAILABLE" });
+		expect(touched).toEqual([]);
 	});
 });

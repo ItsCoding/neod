@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { BoxId } from "./ids.js";
+import { DomainName, MachineUuid } from "./machines.js";
 import { SshServerId } from "./ssh-servers.js";
 import { FolderUserType, StorageKind } from "./storage-layout.js";
 import {
@@ -202,26 +204,69 @@ export type FileFsStats = z.infer<typeof FileFsStats>;
 
 /**
  * Whose files a call is about. Without it: the host's, as the login user. With `session`, the files of the machine that
- * terminal session runs on (a VM), as that session's login user; the server finds the machine from the session, the
- * client never names one. `device` (the browser's device id) is needed for changes: only the session's controller may
- * change a machine's files, the same rule as pasting a file into the session.
+ * terminal session runs on (a VM), as that session's login user; the server finds the machine from the session, and a
+ * change needs `device` (the browser's device id): only the session's controller may change a machine's files that way,
+ * the same rule as pasting a file into the session.
  *
- * With `server`, the files of that saved ssh server. Never together with `session`; the schemas that spread this shape do not
- * carry that rule, so the server's gate has to hold it.
+ * With `machine`, the files of that machine without a session: its UUID, never an address, an account or a name
+ * (`files.machine` turns a name into it). With `server`, the files of that saved ssh server. At most one of `session`,
+ * `server` and `machine`; the schemas that spread this shape do not carry that rule, so the server's gate has to hold it.
  */
 export const FilesWhere = z
 	.object({
 		session: SessionId.optional(),
 		device: DeviceInfo.shape.id.optional(),
 		server: SshServerId.optional(),
+		machine: MachineUuid.optional(),
 	})
 	.refine(
-		(where) => where.session === undefined || where.server === undefined,
-		{
-			message: "name a session or a server, not both",
-		},
+		(where) =>
+			[where.session, where.server, where.machine].filter(
+				(named) => named !== undefined,
+			).length <= 1,
+		{ message: "name a session, a server or a machine, only one of them" },
 	);
 export type FilesWhere = z.infer<typeof FilesWhere>;
+
+/** Input of `files.machine`: the machine by the name the window's address has. */
+export const FilesMachineInput = z.strictObject({ name: DomainName });
+export type FilesMachineInput = z.infer<typeof FilesMachineInput>;
+
+/**
+ * Whether the files of a machine can be opened, in the order it is decided. Only `node`, `hostkey`, `unreachable` and
+ * `ready` come from asking the machine.
+ */
+export const FilesMachineState = z.enum([
+	/** The second server is away. */
+	"away",
+	/** Off, paused, being moved or restored. */
+	"off",
+	/** No terminal access yet. */
+	"setup",
+	/** Running, no address yet. */
+	"starting",
+	/** No Node.js that can be used. */
+	"node",
+	/** Another host key than the one neod knows. */
+	"hostkey",
+	"unreachable",
+	"ready",
+]);
+export type FilesMachineState = z.infer<typeof FilesMachineState>;
+
+export const FilesMachineView = z.object({
+	/** The UUID every later call names the machine by (`FilesWhere.machine`). */
+	id: MachineUuid,
+	name: DomainName,
+	box: BoxId,
+	address: z.string().nullable(),
+	/** The account of the terminal access; null without one. */
+	user: z.string().nullable(),
+	state: FilesMachineState,
+	/** The sentence about this state where it depends on the facts; null where the screen's own words stand. */
+	text: z.string().nullable(),
+});
+export type FilesMachineView = z.infer<typeof FilesMachineView>;
 
 export const FilePathInput = z.object({ path: FilePath, ...FilesWhere.shape });
 export type FilePathInput = z.infer<typeof FilePathInput>;

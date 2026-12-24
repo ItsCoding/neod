@@ -18,7 +18,7 @@ import {
 	WHO,
 } from "../ssh-servers/test-support.js";
 import { MachineFiles, MachineFilesRefusal } from "./machines.js";
-import { type AllowServers, ServerFiles } from "./servers.js";
+import { type AllowShells, ServerFiles } from "./servers.js";
 import { FilesService } from "./service.js";
 
 const CONTROLLER = "3f2c1b7e-8a4d-4c0e-9b1a-0d5e6f7a8b9c";
@@ -84,7 +84,7 @@ afterEach(async () => {
 	rmSync(root, { recursive: true, force: true });
 });
 
-const allowed: AllowServers = () => {};
+const allowed: AllowShells = () => {};
 const read = (where: FilesWhere) =>
 	files.forCall(where, { mutating: false, allow: allowed });
 const change = (where: FilesWhere) =>
@@ -130,10 +130,13 @@ describe("which calls a saved server answers", () => {
 	});
 
 	test("what this request may do is asked first, as view or as change", () => {
-		const allow = vi.fn<AllowServers>();
+		const allow = vi.fn<AllowShells>();
 		files.forCall({ server: id }, { mutating: false, allow });
 		files.forCall({ server: id }, { mutating: true, allow });
-		expect(allow.mock.calls).toEqual([["view"], ["change"]]);
+		expect(allow.mock.calls).toEqual([
+			["view", "server"],
+			["change", "server"],
+		]);
 
 		const get = vi.spyOn(s.store, "get");
 		const no = () => {

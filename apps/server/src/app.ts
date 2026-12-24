@@ -480,6 +480,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			servers: () => serverFiles,
 			// made further down: asked only while a call is served
 			machines: () => (machines?.loaded ? machines.list() : undefined),
+			enrolmentOf: (id) => terminalTargets?.enrolmentOf({ id }),
+			boxName: (id) => terminalBoxName(id),
 			build: deps.machineFilesBuild,
 		});
 	const archiveTickets =

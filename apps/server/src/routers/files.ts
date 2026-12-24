@@ -25,6 +25,8 @@ import {
 	FileSaveInput,
 	FileSaveResult,
 	FilesHome,
+	FilesMachineInput,
+	FilesMachineView,
 	FilesWhere,
 	FileTreeInput,
 	FileTreeResult,
@@ -38,23 +40,23 @@ import { managedFolders } from "../files/managed.js";
 import { placeInfo } from "../files/place-info.js";
 import { areasOf, shareStates, sidebarPlaces } from "../files/places.js";
 import { auditPath } from "../files/routes.js";
-import type { AllowServers } from "../files/servers.js";
+import type { AllowShells } from "../files/servers.js";
 import type { FilesService } from "../files/service.js";
 import { readLayout } from "../storage/layout.js";
 import { isPanelSession, router, terminalShellProcedure } from "../trpc.js";
 import { Ok } from "./stub.js";
 
 /**
- * Saved servers are shells on other computers: their files need `shells` on this network as well as the files, and only the
- * panel reaches them (no API token, no Assistant run).
+ * Saved servers and machines are shells on other computers: their files need `shells` on this network as well as the
+ * files, and only the panel reaches them (no API token, no Assistant run).
  */
-const allowServers =
-	(ctx: Context): AllowServers =>
-	(kind) => {
+const allowShells =
+	(ctx: Context): AllowShells =>
+	(kind, what) => {
 		if (!isPanelSession(ctx))
 			throw new NeoError(
 				"FORBIDDEN",
-				"Saved servers are not available to the Assistant.",
+				`${what === "server" ? "Saved servers" : "Machines"} are not available to the Assistant.`,
 			);
 		try {
 			checkAccess(ctx, "shells", kind);
@@ -68,24 +70,49 @@ const allowServers =
 		}
 	};
 
+function requireTerminalFeature(ctx: Context): void {
+	if (!ctx.deps.config.features.includes("terminal")) {
+		throw new NeoError("UNAVAILABLE", "The terminal is not enabled");
+	}
+}
+
+function machineFilesOf(ctx: Context) {
+	const machines = ctx.services.machineFiles;
+	if (!machines) throw new NeoError("UNAVAILABLE", "Files are not available");
+	return machines;
+}
+
 /**
  * The file service of this request, unless the terminal is switched off or the host has no files helper. A call with a
  * terminal session (`where.session`) is about the machine or saved server that session runs on, which the server finds from
- * the session, and a change needs the session's controller (`mutating`). With `where.server` it is about that saved server.
+ * the session, and a change needs the session's controller (`mutating`). With `where.machine` it is about that machine,
+ * with `where.server` about that saved server.
  */
 export function filesOf(
 	ctx: Context,
 	where: FilesWhere = {},
 	mutating = false,
 ): FilesService {
-	if (!ctx.deps.config.features.includes("terminal")) {
-		throw new NeoError("UNAVAILABLE", "The terminal is not enabled");
-	}
-	// never the host's files for a call that names a session or a server
-	if (where.session !== undefined || where.server !== undefined) {
-		const machines = ctx.services.machineFiles;
-		if (!machines) throw new NeoError("UNAVAILABLE", "Files are not available");
-		return machines.forCall(where, { mutating, allow: allowServers(ctx) });
+	requireTerminalFeature(ctx);
+	// never the host's files for a call that names a session, a server or a machine
+	if (
+		where.session !== undefined ||
+		where.server !== undefined ||
+		where.machine !== undefined
+	) {
+		const machines = machineFilesOf(ctx);
+		const service = machines.forCall(where, {
+			mutating,
+			allow: allowShells(ctx),
+		});
+		// no terminal entry comes before this way in, so the first look of a sign-in into a machine is audited
+		if (
+			where.machine !== undefined &&
+			machines.opened.first(ctx.session?.id ?? "", where.machine)
+		) {
+			audit(ctx, "files.machine.open", service.auditAs ?? where.machine);
+		}
+		return service;
 	}
 	const service = ctx.services.files;
 	if (!service) throw new NeoError("UNAVAILABLE", "Files are not available");
@@ -167,10 +194,19 @@ function panelOnly(ctx: Context) {
 /**
  * The file browser next to the terminal (docs/files-browser.md). Every call passes the gate of creating a terminal
  * session: a signed-in session, the transport rule, and for a change the CSRF token. The
- * files are those of the login user, with that user's permissions; with a terminal session in the call, those of the
- * session's machine and its login user (docs/superpowers/specs/vm-files-as-built.md).
+ * files are those of the login user, with that user's permissions; with a terminal session or a machine in the call,
+ * those of that machine and its login user (docs/superpowers/specs/vm-files-as-built.md).
  */
 export const filesRouter = router({
+	/** A machine by its name: the UUID every later call names it by, and whether its files can be opened. */
+	machine: terminalShellProcedure
+		.input(FilesMachineInput)
+		.output(FilesMachineView)
+		.query(({ ctx, input }) => {
+			requireTerminalFeature(ctx);
+			return machineFilesOf(ctx).state(input.name, { allow: allowShells(ctx) });
+		}),
+
 	home: terminalShellProcedure
 		.input(FilesWhere.optional())
 		.output(FilesHome)
@@ -330,6 +366,7 @@ export const filesRouter = router({
 						...(input.session === undefined ? {} : { session: input.session }),
 						...(input.device === undefined ? {} : { device: input.device }),
 						...(input.server === undefined ? {} : { server: input.server }),
+						...(input.machine === undefined ? {} : { machine: input.machine }),
 					},
 					dir: input.dir,
 					names: input.names,
