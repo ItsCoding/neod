@@ -52,4 +52,51 @@ describe("small programs on the command line", () => {
 	] as const)("%s does not read %s", (language, code) => {
 		expect(readCode(language, code)).toBeNull();
 	});
+
+	// what stands after a sign that may divide or begin a pattern, in a place taken for text, or behind another name
+	it.each([
+		["node", 'typeof /"/; fetch("../x"); //"'],
+		["node", 'if (1) /"/.test("a"); fetch("../x"); //"'],
+		["node", "let n = {}/1; fetch(1); n = 1/1"],
+		["node", "let n = 1; n = n++ / 2; fetch(1); n = 3 / 1"],
+		["node", 'const f = [fs.readFileSync, 1][0]; f("../x")'],
+		["node", 'const p = (f, x) => f(x); p(fs.readFileSync, "../x")'],
+		[
+			"node",
+			'const { readFileSync } = require("fs"); const f = { readFileSync }; f',
+		],
+		["node", "`${1 // }\n + fetch(1)}`"],
+		["node", "`${1 /* } */ + fetch(1)}`"],
+		["node", '<!-- "\nfetch("../x") //"'],
+		["node", "1 // a\u2028fetch(1)"],
+		["python", "n = '../x'\nprint(f\"{(lambda p: open(p).read())(n)}\")"],
+		["python", 'print(f"\\{open(n).read()}")'],
+		["python", "print(f'''{1 # }\n + eval(n)}''')"],
+		["python", "n = 1 # a\reval(n)"],
+		["python", 't = 1; print(t"{open(n)}")'],
+		["python", "import sys; print('{0.modules[os].environ}'.format(sys))"],
+	] as const)("%s hides nothing in %j", (language, code) => {
+		expect(readCode(language, code)).toBeNull();
+	});
+
+	it.each([
+		[
+			"node",
+			'const { readFileSync, existsSync } = require("fs"); existsSync("a")',
+			["a"],
+		],
+		[
+			"node",
+			'import { readFileSync } from "node:fs"; readFileSync("a")',
+			["a"],
+		],
+		["node", "console.log((1 + 2) / 3,\n/a\\/b/.test('x'), `${4 / 2} b`)", []],
+		[
+			"python",
+			"x = 7\nprint(f'{x // 2:>10} {x:#x} {x!r}', '{:>5} {0}'.format(x))",
+			[],
+		],
+	] as const)("%s still reads %j", (language, code, files) => {
+		expect(readCode(language, code)).toEqual(files);
+	});
 });

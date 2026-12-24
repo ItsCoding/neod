@@ -335,7 +335,10 @@ describe("values of the project's files of secrets", () => {
 			return bytes;
 		};
 		const { neod } = await sent(
-			[1, 2, 3, 4, 5, 6].map((n) => typed(`KEEP_${n} ${VALUE}-${n}n`)),
+			[
+				...[1, 2, 3, 4, 5, 6].map((n) => typed(`KEEP_${n} ${VALUE}-${n}n`)),
+				typed("KEEP_7 OTHER-VALUE-w8-harbour"),
+			],
 			(pc) => {
 				pc.files.set(`${ROOT}/.env`, {
 					bytes: wide(`K=${VALUE}-1n\r\n`),
@@ -355,9 +358,15 @@ describe("values of the project's files of secrets", () => {
 					`${ROOT}/appsettings.Development.json`,
 					`{"ApiKey":"${VALUE}-6n"}`,
 				);
+				// a disk that was full, an editor that failed: a zero byte in it
+				write(
+					pc,
+					`${ROOT}/.env.test`,
+					`A=1\n\u0000\u0000\nk=OTHER-VALUE-w8-harbour\n`,
+				);
 			},
 		);
-		for (let n = 1; n <= 6; n++) expect(neod.bytes()).toContain(`KEEP_${n}`);
+		for (let n = 1; n <= 7; n++) expect(neod.bytes()).toContain(`KEEP_${n}`);
 		expect(neod.bytes()).not.toContain("VALUE");
 	});
 

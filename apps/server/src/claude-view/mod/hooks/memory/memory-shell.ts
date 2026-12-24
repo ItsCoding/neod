@@ -64,6 +64,8 @@ const LENGTH_MAX = 200_000;
 const DEPTH_MAX = 8;
 /** What `{a,b}` and `{1..9}` may make of one word. */
 const BRACES_MAX = 64;
+/** The longest `[…]` of a pattern. */
+const SET_MAX = 200;
 
 /** Thrown inside, never out of here. */
 const UNKNOWN = Symbol("not understood");
@@ -490,8 +492,11 @@ class Reader {
 				parts.push({ is: "glob", text: char });
 				this.i++;
 			} else if (char === "[") {
-				const set_ = /^\[[^\]\s;|&()<>"'`$/]*\]/.exec(this.text.slice(this.i));
-				if (set_ && set_[0].length > 2) {
+				const set_ = /^\[[^\]\s;|&()<>"'`$/]*\]?/.exec(
+					this.text.slice(this.i, this.i + SET_MAX),
+				);
+				if (set_ && set_[0].length >= SET_MAX) fail();
+				if (set_ && set_[0].length > 2 && set_[0].endsWith("]")) {
 					parts.push({ is: "glob", text: set_[0] });
 					this.i += set_[0].length;
 				} else {
@@ -620,7 +625,9 @@ const variable = (name: string, quoted: boolean): Part =>
 
 /** The words a word with braces makes: `a{b,c}` is `ab` and `ac`. */
 function written(parts: Raw[]): Word[] {
-	const open = parts.findIndex((p) => p.is === "brace" && p.text === "{");
+	const opens = (p: Raw) => p.is === "brace" && p.text === "{";
+	if (parts.filter(opens).length > BRACES_MAX) fail();
+	const open = parts.findIndex(opens);
 	const plain = (raw: Raw): Part =>
 		raw.is === "brace" ? { is: "text", text: raw.text, quoted: false } : raw;
 	if (open < 0) return [joined(parts.map(plain))];

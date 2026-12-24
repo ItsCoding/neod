@@ -179,8 +179,8 @@ export interface Look {
 
 const TEMPLATES = /\.(?:example|sample|template|tmpl|dist|defaults?|schema)$/i;
 
-/** The bytes of a file as text: also what PowerShell writes (UTF-16). Null: no text. */
-function textOf(bytes: Uint8Array): string | null {
+/** The bytes of a file as text: also what PowerShell writes (UTF-16). Null: no text; a `.env` is always one. */
+function textOf(bytes: Uint8Array, env: boolean): string | null {
 	const [a, b] = bytes;
 	const zero = (from: number) => {
 		let count = 0;
@@ -197,7 +197,8 @@ function textOf(bytes: Uint8Array): string | null {
 		return new TextDecoder("utf-16le").decode(turned);
 	}
 	const text = new TextDecoder().decode(bytes);
-	return text.includes("\u0000") ? null : text;
+	if (!text.includes("\u0000")) return text;
+	return env ? text.replaceAll("\u0000", "\n") : null;
 }
 
 const decode64 = (text: string): Uint8Array =>
@@ -253,7 +254,7 @@ async function readSecrets($: Api, trees: readonly Tree[], look: Look) {
 				offset: 0,
 				length: size,
 			});
-			const text = textOf(decode64(base64));
+			const text = textOf(decode64(base64), env);
 			if (text !== null) look.texts.push({ text, path, settings });
 			count++;
 			total += size;

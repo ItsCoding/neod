@@ -193,6 +193,15 @@ describe("a name in capitals with its value, wherever it comes from", () => {
 			expect(performance.now() - before).toBeLessThan(300);
 		}
 	});
+
+	test("a file of quotes that do not end is read in one pass", () => {
+		const before = performance.now();
+		valueCutter(
+			[{ text: `K=${'\\"'.repeat(80_000)}`, path: "/p/.env", settings: false }],
+			[],
+		);
+		expect(performance.now() - before).toBeLessThan(3_000);
+	});
 });
 
 const V = "VALUEq7-lantern-9";

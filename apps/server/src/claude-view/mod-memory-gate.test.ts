@@ -1,7 +1,7 @@
 // The gate of the mod, against the table in mod-memory-gate-table.ts: what of each shell command and tool call may leave the
 // computer, on Linux and on macOS, with a home that is not the test runner's. Made-up files, places and values only.
 
-import { FOLLOWED_PROGRAMS, MEMORY_KINDS, type MemoryRow } from "@neo/shared";
+import { FOLLOWED_PROGRAMS, type MemoryRow } from "@neo/shared";
 import { describe, expect, it } from "vitest";
 import {
 	EVERYDAY,
@@ -300,4 +300,3 @@ it("every program the gate follows is on the list", () => {
 		`". : [ ack actionlint ag alembic ant arch astro ava awk babel bandit base64 basename bash bat batcat bg biome black break builtin bun bundle bunx c++ c8 caffeinate cargo cat cc cd chdir chmod chown cksum clang clang++ clang-format clang-tidy clear cmake cmp colordiff column comm command composer continue corepack coverage cp cross-env ctest curl cut cypress dart dash date declare deno diff dir dirname disown doas docker docker-compose dotnet drizzle-kit du echo egrep elixir env esbuild eslint exec exit expand export false fd fdfind fg fgrep file find flake8 flutter fmt fnm fold g++ gawk gc gcc gci get-childitem get-content gfind gh git gmake go gofmt golangci-lint gradle grep gsed gtimeout hadolint hash hatch head hexdump id ionice isort java javac jest jobs jq just kill killall knip kotlinc ksh ld lerna less ln local ls lsof madge make markdownlint mawk md5 md5sum meson mix mkdir mktemp mocha more mv mvn mypy nawk netstat next nice ninja nl node nodejs nodemon nohup nox npm nproc npx nuxt nvm nx nyc od oxlint parcel paste pdm perl pgrep php phpstan phpunit pint pip pip3 pipenv pkill playwright pnpm podman podman-compose poetry prettier printenv printf prisma ps pwd pylint pyright pytest python python3 python3.10 python3.11 python3.12 python3.13 python3.14 rails rake read readlink readonly realpath return rev rg rm rmdir rollup rspec rubocop ruby ruff rustc rustfmt sbt sed select-object seq set set-location setopt sh sha1sum sha256sum shasum shellcheck shfmt shopt sl sleep sort source ss stat staticcheck stdbuf storybook strings stylelint sudo svelte-check swc swift sync tac tail tap tee test time timeout touch tox tput tr tree true truncate ts-node tsc tsup tsx turbo type typeset umask uname uniq unset uptime uv vite vitest vue-tsc wait wc webpack wget where whereis which whoami write-host write-output xcodebuild xxd yamllint yarn yq zcat zgrep zsh"`,
 	);
 });
-void MEMORY_KINDS;

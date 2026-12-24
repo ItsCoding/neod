@@ -172,6 +172,7 @@ export const INSIDE: readonly Row[] = [
 	["git -c color.ui=never log --oneline", "full"],
 	["shopt -s globstar; wc -l src/**/*.ts", "full"],
 	["awk '/\"/ {print $1/2}' src/a.ts", "full"],
+	["awk '/a/,/b/ {n++; print n/2, $NF / 3} $1 ~ /x/ && !/y/' src/a.ts", "full"],
 	["awk -F'/' '{print $NF}' src/a.ts | sort | uniq -c", "full"],
 	["grep -c -- --foo src/a.ts > lib/n; true", "full"],
 	["jq --arg a b '.x == $a' src/data.json", "full"],
@@ -281,6 +282,14 @@ export const OUTSIDE: readonly Row[] = [
 		"only awk",
 	],
 	["awk '/#/ {} BEGIN{while((getline l < F)>0) print l}' F=x", "only awk"],
+	// where it cannot be said whether a sign divides or begins a pattern
+	['awk \'{print /"/; system("env")} #"\' src/a.ts', "only awk"],
+	['awk \'1\n/"/ {system("env")} #"\' src/a.ts', "only awk"],
+	["awk '{x = n++ / 2; system(\"env\"); y = 3 / 1}' src/a.ts", "only awk"],
+	[
+		`awk '{x = n${" ".repeat(50)}/ 2; system("env"); y = 3 / 1}' src/a.ts`,
+		"only awk",
+	],
 	["jq --slurpfile a ../clientx/a.json '$a' src/data.json", "only jq"],
 	["jq -n 'include \"a\"; .' src/data.json", "only jq"],
 	["git diff --no-index src ../clientx", "only git"],

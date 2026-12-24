@@ -235,9 +235,14 @@ function* passwordsIn(text: string): Generator<Value> {
 function* quotedIn(text: string, around: boolean): Generator<Value> {
 	if (!/["']/.test(text)) return;
 	for (const found of text.matchAll(
-		/(?:["']?([\w.$@/:-]{1,120})["']?[ \t]{0,20}(?:=>|[:=])[ \t]{0,20})?(?:"((?:\\.|[^"\\])*)"|'([^']*)')([ \t]*:)?/g,
+		/(?:["']?([\w.$@/:-]{1,120})["']?[ \t]{0,20}(?:=>|[:=])[ \t]{0,20})?(?:"((?:\\[\s\S]|[^"\\])*)("|\\?$)|'([^']*)')([ \t]*:)?/g,
 	)) {
-		const [, name = "", double, single, key] = found;
+		const [, name = "", double, close, single, key] = found;
+		if (double !== undefined && close !== '"') {
+			// a quote that does not end here: what follows is looked at without it
+			yield* quotedIn(double.replaceAll('"', " "), around);
+			continue;
+		}
 		// a key of JSON is a name
 		if (key !== undefined) continue;
 		const secret = around || saysSecret(name);

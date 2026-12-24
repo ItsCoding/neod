@@ -91,6 +91,10 @@ it("takes its time by the length of the command only", () => {
 	readCommand(`sed -n '${"1,2p;".repeat(5_000)}' a`, at);
 	readCommand(`awk '${"{print $1} ".repeat(5_000)}' a`, at);
 	readCommand(`awk '${"(".repeat(20_000)}' a`, at);
+	readCommand(`awk '${"://".repeat(60_000)}' a`, at);
+	readCommand(`cat ${"x ".repeat(90_000)}`, at);
+	readCommand(`cat ${"[".repeat(150_000)}`, at);
+	readCommand(`cat ${"{a,b}x".repeat(30_000)}`, at);
 	readCommand(`grep '${"(a*)*".repeat(5_000)}' a`, at);
 	expect(Date.now() - start).toBeLessThan(5_000);
 });

@@ -323,7 +323,10 @@ class Evaluator {
 		if (choices.length === 0) return;
 		let lines: Arg[][] = [[]];
 		for (const choice of choices) {
-			lines = lines.flatMap((line) => choice.map((one) => [...line, one]));
+			// (one choice is the usual case, and a command may have thousands of words)
+			if (choice.length === 1)
+				for (const line of lines) line.push(choice[0] as Arg);
+			else lines = lines.flatMap((line) => choice.map((one) => [...line, one]));
 			if (lines.length > CHOICES_MAX) fail();
 		}
 		for (const line of lines) this.dispatch(line, state, given);
@@ -1192,19 +1195,42 @@ const sed: Rule = ({ ev, args, state }) => {
 	ev.words(rest, state, { reads: true });
 };
 
+/** Words of `awk` after which a value begins. */
+const AWK_WORDS = /^(?:print|printf|return|in|else|do|case|exit|getline)$/;
+
 /** An `awk` program without its texts, patterns and notes; null where it cannot be said which is which. */
 function awkCode(text: string): string | null {
 	let out = "";
+	// what stands before a sign, blanks left out: its last sign, the word it ends, and whether a line ended since
+	let last = "";
+	let word = "";
+	let line = false;
 	for (let i = 0; i < text.length; i++) {
 		const char = text[i] as string;
 		if (char === "#") {
 			while (i < text.length && text[i] !== "\n") i++;
 			out += "\n";
+			line = true;
+			continue;
+		}
+		if (/\s/.test(char)) {
+			out += char;
+			line ||= char === "\n";
 			continue;
 		}
 		// a pattern stands where no value stands before it: elsewhere the sign divides
-		const pattern = char === "/" && !/[\w)\]$"]\s*$/.test(out.slice(-40));
+		const value = /[\w)\]$"]/.test(last);
+		if (char === "/" && last !== "") {
+			// `print /x/` and `a++ / 2` look like the other one, and after a line's end it may be either
+			if ((value && line) || /[+-]/.test(last) || AWK_WORDS.test(word))
+				return null;
+		}
+		const pattern = char === "/" && !value;
 		if (char !== '"' && !pattern) {
+			const joined = /\w/.test(text[i - 1] ?? "") ? word : "";
+			word = /\w/.test(char) ? (joined + char).slice(-20) : "";
+			last = char;
+			line = false;
 			out += char;
 			continue;
 		}
@@ -1221,6 +1247,9 @@ function awkCode(text: string): string | null {
 		}
 		if (end >= text.length) return null;
 		out += " 0 ";
+		last = "0";
+		word = "";
+		line = false;
 		i = end;
 	}
 	return out;

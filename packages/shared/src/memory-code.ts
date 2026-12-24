@@ -85,6 +85,10 @@ const JS_PARTS = set(
 	href host hostname port pathname protocol searchParams hash origin append getAll
 	byteLength buffer encode decode subarray toUpperCase scripts dependencies devDependencies exports`,
 );
+/** Words after which a value begins. */
+const JS_BEFORE = set(
+	"return typeof case in of do else void delete throw new instanceof await yield default",
+);
 /** `fs.readFileSync("name")`: only with the name written out. */
 const JS_FILES = set(
 	"readFileSync existsSync writeFileSync appendFileSync statSync mkdirSync unlinkSync",
@@ -111,8 +115,8 @@ function plain(inner: string): string {
 	);
 }
 
-/** Up to the bracket that closes the one before `from`; strings inside it are passed over. */
-function closing(code: string, from: number): number {
+/** Up to the bracket that closes the one before `from`; strings inside it are passed over, notes are not read. */
+function closing(code: string, from: number, python: boolean): number {
 	let depth = 1;
 	for (let i = from; i < code.length; i++) {
 		const char = code[i] as string;
@@ -122,12 +126,19 @@ function closing(code: string, from: number): number {
 			i = code.indexOf(char, i + 1);
 			if (i < 0) fail();
 		} else if (char === "`" || char === "\\") fail();
+		else if (
+			python
+				? char === "#" && code.includes("\n", i)
+				: /^\/[/*]/.test(code.slice(i, i + 2))
+		)
+			fail();
 	}
 	fail();
 }
 
 function tokensOf(code: string, python: boolean, depth = 0): Token[] {
-	if (depth > 4) fail();
+	// (other signs that end a line, and with it a note)
+	if (depth > 4 || /\r(?!\n)|[\u2028\u2029]/.test(code)) fail();
 	const out: Token[] = [];
 	let i = 0;
 	while (i < code.length) {
@@ -153,7 +164,8 @@ function tokensOf(code: string, python: boolean, depth = 0): Token[] {
 			: null;
 		const quote = code[i + (prefix?.length ?? 0)] as string;
 		if (quote === '"' || quote === "'" || (!python && quote === "`")) {
-			if (python && prefix === null) fail();
+			// a kind of string that is not known: `t"…"`
+			if (python && (prefix === null || /\w/.test(code[i - 1] ?? ""))) fail();
 			i += prefix?.length ?? 0;
 			const three = python && code.startsWith(quote.repeat(3), i);
 			const end = three ? quote.repeat(3) : quote;
@@ -161,7 +173,10 @@ function tokensOf(code: string, python: boolean, depth = 0): Token[] {
 			while (stop < code.length && !code.startsWith(end, stop)) {
 				if (code[stop] === "\\") stop++;
 				else if (quote === "`" && code.startsWith("${", stop))
-					stop = closing(code, stop + 2);
+					stop = closing(code, stop + 2, python);
+				// no string goes on in the next line like this
+				else if (code[stop] === "\n" && end.length === 1 && quote !== "`")
+					fail();
 				stop++;
 			}
 			if (stop >= code.length) fail();
@@ -172,6 +187,8 @@ function tokensOf(code: string, python: boolean, depth = 0): Token[] {
 				let filled = false;
 				for (let at = 0; at < inner.length; at++) {
 					if (inner[at] === "\\") {
+						// (Python writes the sign and fills in what follows)
+						if (python && inner[at + 1] === "{") fail();
 						at++;
 						continue;
 					}
@@ -182,9 +199,11 @@ function tokensOf(code: string, python: boolean, depth = 0): Token[] {
 					if (python ? inner[at] !== "{" : !inner.startsWith("${", at))
 						continue;
 					const from = at + (python ? 1 : 2);
-					const close = closing(inner, from);
+					const close = closing(inner, from, python);
 					const written = python
-						? inner.slice(from, close).replace(/(?:![rsa])?(?::[^{}'"]*)?$/, "")
+						? inner
+								.slice(from, close)
+								.replace(/(?:![rsa])?(?::[^{}'"()[\]]*)?$/, "")
 						: inner.slice(from, close);
 					filled = true;
 					out.push({ is: "sign", text: "(" });
@@ -207,9 +226,13 @@ function tokensOf(code: string, python: boolean, depth = 0): Token[] {
 				last !== undefined &&
 				(last.is === "string" ||
 					last.is === "number" ||
-					(last.is === "name" && last.text !== "return") ||
+					(last.is === "name" && !JS_BEFORE.has(last.text)) ||
 					last.text === ")" ||
+					last.text === "}" ||
 					last.text === "]");
+			// `if (a) /x/`, `{} /x/` and `a++ / 2 / 1` look like the other one: read only where no second sign follows
+			const line = code.slice(i + 1).split("\n", 1)[0] as string;
+			if (/^[)}+-]$/.test(last?.text ?? "") && line.includes("/")) fail();
 			if (!value) {
 				const pattern =
 					/^\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/[a-z]*/.exec(
@@ -331,6 +354,8 @@ function python(tokens: Token[]): string[] {
 	for (let i = 0; i < tokens.length; i++) {
 		const token = tokens[i] as Token;
 		if (token.text === "@") fail();
+		// `"{0.modules}".format(sys)` reaches into what it is given
+		if (token.is === "string" && /\{\w*[.[]/.test(token.text)) fail();
 		if (token.is !== "name") continue;
 		const { text } = token;
 		if (text.startsWith("__") || FORBIDDEN.has(text)) fail();
@@ -411,7 +436,17 @@ function script(tokens: Token[]): string[] {
 		const after = tokens[i + 1]?.text;
 		if (JS_FILES.has(text)) {
 			// named in `const { readFileSync } = require("fs")`
-			if (after === "," || after === "}") continue;
+			if (after === "," || after === "}") {
+				let end = i;
+				while (
+					JS_FILES.has(tokens[end]?.text ?? "") ||
+					tokens[end]?.text === ","
+				)
+					end++;
+				if (!/^(?:=|from)$/.test(tokens[end + 1]?.text ?? "") || !taken(end))
+					fail();
+				continue;
+			}
 			const file = fileAt(tokens, i + 1);
 			if (file === null) fail();
 			else if (file !== "") files.push(file);
