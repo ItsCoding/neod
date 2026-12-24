@@ -23,7 +23,10 @@ const MACHINES_MS = 3000;
 export async function placeInfo(
 	asked: readonly string[],
 	o: {
-		service: Pick<FilesService, "homePath" | "resolve" | "placePaths">;
+		service: Pick<
+			FilesService,
+			"homePath" | "resolve" | "placePath" | "placePaths"
+		>;
 		areas: FileAreas;
 		/** What the storage registry reads; absent without NAS storage. */
 		where: ((home: string) => Promise<WhereDeps>) | undefined;
@@ -57,6 +60,7 @@ export async function placeInfo(
 			() => {
 				unchecked = true;
 			},
+			o.service.placePath("stacks"),
 		);
 	}
 

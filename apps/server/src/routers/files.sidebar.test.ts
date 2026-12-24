@@ -933,6 +933,11 @@ describe("marks and placeInfo", () => {
 		}
 		expect(await users(t, "/srv/My Films")).toEqual(["stack media"]);
 		expect(await users(t, "/srv/www")).toEqual(["stack site"]);
+		// the mock host keeps the stacks elsewhere than Files shows them: the folders are named as Files shows them
+		expect(await users(t, "/srv/stacks/media")).toEqual(["stack media"]);
+		expect((await t.home()).managed?.map((m) => m.path)).toContain(
+			"/srv/stacks/site",
+		);
 	});
 
 	test("a stack of the second computer is named as one, and only for a share", async () => {

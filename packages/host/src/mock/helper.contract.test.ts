@@ -76,6 +76,23 @@ test("a mock share that was written or started mounts on first use until it is d
 	expect(await status()).not.toHaveProperty("onDemand");
 });
 
+test("a share of a server named silent. does not answer", async () => {
+	const helper = createMockHelper();
+	await helper.call("mount.write", {
+		spec: {
+			name: "nas",
+			server: "silent.example.com",
+			export: "/x",
+			readOnly: false,
+		},
+	});
+	await helper.call("mount.start", { name: "nas" });
+	expect(await helper.call("mount.status", { name: "nas" })).toMatchObject({
+		state: "stalled",
+		freeBytes: null,
+	});
+});
+
 test("the mock log is fixture text and the sizes are fixtures", async () => {
 	const helper = createMockHelper();
 	const log = await helper.call("qemu.log.tail", {

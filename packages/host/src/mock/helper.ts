@@ -421,14 +421,16 @@ export function createMockHelperHandle(
 			return { ok: true };
 		}
 		const s = shares.get(name);
+		// a server named `silent.…` never answers: how the browser shows a share that hangs
+		const state = s?.spec.server.startsWith("silent.") ? "stalled" : s?.state;
 		return {
 			name,
-			state: s ? s.state : "missing",
+			state: state ?? "missing",
 			since: s?.since ?? null,
 			message: s?.message ?? (s ? null : "The mount unit is gone"),
-			freeBytes: s?.state === "mounted" ? 2 * GIB * 100 : null,
-			sizeBytes: s?.state === "mounted" ? 4 * GIB * 1000 : null,
-			...(s?.state === "unmounted" && s.armed ? { onDemand: true } : {}),
+			freeBytes: state === "mounted" ? 2 * GIB * 100 : null,
+			sizeBytes: state === "mounted" ? 4 * GIB * 1000 : null,
+			...(state === "unmounted" && s?.armed ? { onDemand: true } : {}),
 		};
 	};
 	const apt = createMockApt(opts.apt ?? {}, now);

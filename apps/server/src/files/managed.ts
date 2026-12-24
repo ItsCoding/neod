@@ -47,9 +47,11 @@ export async function managedFolders(
 	areas: FileAreas,
 	/** Told when something that names folders could not be read: the list may then miss some. */
 	unread?: () => void,
+	/** Where Files shows the stacks' folders. */
+	stacksShown?: string,
 ): Promise<ManagedFolder[]> {
-	// The storage service may keep the shares elsewhere than Files shows them (the mock host).
-	const shares = deps.db
+	// The mock host keeps the shares and the stacks' folders elsewhere than Files shows them.
+	const moved = deps.db
 		.select({ name: nasMount.name })
 		.from(nasMount)
 		.all()
@@ -57,11 +59,13 @@ export async function managedFolders(
 			from: deps.storage.pathOf(name as MountName),
 			to: `${MOUNT_ROOT}/${name}`,
 		}));
+	if (stacksShown)
+		moved.push({ from: deps.env.stacksRoot, to: stacksShown });
 	const shown = (path: string): string => {
-		const share = shares.find(
-			(s) => path === s.from || path.startsWith(`${s.from}/`),
+		const at = moved.find(
+			(m) => path === m.from || path.startsWith(`${m.from}/`),
 		);
-		return share ? `${share.to}${path.slice(share.from.length)}` : path;
+		return at ? `${at.to}${path.slice(at.from.length)}` : path;
 	};
 
 	const uses = await folderUses(deps, unread);

@@ -141,11 +141,22 @@ async function sidebar(ctx: Context, service: FilesService, base: FilesHome) {
 }
 
 /** What the marks of the sidebar are made from. No machine is asked: that takes a look at every one of them. */
-async function managed(ctx: Context, home: string, areas: FileAreas) {
+async function managed(
+	ctx: Context,
+	home: string,
+	areas: FileAreas,
+	stacksShown: string | undefined,
+) {
 	const where = ctx.services.storageWhere;
 	if (!where) return [];
 	const deps = await where({ home });
-	return managedFolders({ ...deps, machines: undefined }, home, areas);
+	return managedFolders(
+		{ ...deps, machines: undefined },
+		home,
+		areas,
+		undefined,
+		stacksShown,
+	);
 }
 
 function panelOnly(ctx: Context) {
@@ -170,7 +181,12 @@ export const filesRouter = router({
 			const answer = await sidebar(ctx, service, base);
 			return {
 				...answer,
-				managed: await managed(ctx, base.home, answer.areas),
+				managed: await managed(
+					ctx,
+					base.home,
+					answer.areas,
+					service.placePath("stacks"),
+				),
 			};
 		}),
 
