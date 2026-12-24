@@ -247,6 +247,8 @@ jobs:
           NEO_RELEASE_ARCH: arm64
           NEO_DEV_TARGET_MIN_FREE_GB: "6"
           NEO_MAC_MIN_FREE_GB: "3"
+          # a runner that just freed its disk can need more than the usual 10 s for a first answer of Docker
+          NEO_PREFLIGHT_WAIT_S: "120"
       - run: ls -l dist-release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
