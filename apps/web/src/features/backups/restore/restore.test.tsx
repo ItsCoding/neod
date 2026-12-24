@@ -24,6 +24,7 @@ import {
 	whereWords,
 } from "./model";
 import { firstStep, RESTORE_STEPS } from "./steps";
+import { BackupStep } from "./steps/BackupStep";
 import { ConfirmStep } from "./steps/ConfirmStep";
 import { WhereStep } from "./steps/WhereStep";
 import type { RestoreContext } from "./types";
@@ -545,5 +546,30 @@ describe("the request", () => {
 				overBlock: null,
 			}),
 		).toBe("Choose a backup.");
+	});
+});
+
+describe("choosing another backup", () => {
+	it("starts at the whole again when an unnamed volume was picked: which ones there are goes by the backup", async () => {
+		const user = userEvent.setup();
+		const patches: Partial<RestoreDraft>[] = [];
+		render(
+			<BackupStep
+				item={stack}
+				draft={{
+					...initialDraft(stack, { pointId: "newer" }),
+					what: { kind: "volume", name: "a".repeat(64) },
+				}}
+				update={(patch) => patches.push(patch)}
+				ctx={ctxOf({
+					points: [
+						point({ pointId: "newer", at: 2_000_000 }),
+						point({ pointId: "older", at: 1_000_000 }),
+					],
+				})}
+			/>,
+		);
+		await user.click(screen.getAllByRole("radio")[1] as HTMLElement);
+		expect(patches).toEqual([{ pointId: "older", what: { kind: "whole" } }]);
 	});
 });

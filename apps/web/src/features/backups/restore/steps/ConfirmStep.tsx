@@ -25,6 +25,7 @@ export function ConfirmStep({ item, draft, update, ctx }: StepProps) {
 		label,
 		ctx.config,
 		dumpsAfterFiles(item, draft, point),
+		point,
 	);
 	// where a new machine is made, when there is a choice (the owner sees it before anything is copied)
 	if (isMachine(item) && draft.vm === "new" && ctx.boxes.length > 0) {

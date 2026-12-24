@@ -10,6 +10,7 @@ import {
 	type RestorePointView,
 	type RestoreRequest,
 	serverInPlaceProblem,
+	unnamedVolumeLabel,
 	volumeTitle,
 } from "@neo/shared";
 
@@ -57,10 +58,45 @@ export function bindLabel(config: ItemConfig | undefined, key: string): string {
 	return bindsByKey(config).get(key)?.source ?? key;
 }
 
-/** A stack's volume without a name of its own, as its configuration has it: `name` is the random one, `label` its service and path. */
-function unnamedOf(config: ItemConfig | undefined, name: string) {
-	if (config?.kind !== "stack") return undefined;
-	return config.volumes.find((v) => v.name === name && v.mount);
+type Place = { service: string; path: string };
+const samePlace = (a: Place, b: Place) =>
+	a.service === b.service && a.path === b.path;
+
+/** The unnamed volumes a stack's app has now (not on the NAS, not one that is gone), with their switches. */
+function unnamedNow(config: ItemConfig | undefined) {
+	if (config?.kind !== "stack") return [];
+	return config.volumes.flatMap((v) =>
+		v.mount && !v.gone && !v.nfs
+			? [{ ...v.mount, enabled: v.enabled, name: v.name }]
+			: [],
+	);
+}
+
+/** Whether the app has no unnamed volume at this place now; unknown (the settings are not read yet) counts as it has one. */
+const placeless = (config: ItemConfig | undefined, place: Place) =>
+	config?.kind === "stack" &&
+	!unnamedNow(config).some((v) => samePlace(v, place));
+
+/**
+ * What today's app has of unnamed volumes that the chosen backup holds no copy of, in words: an older backup, or a second
+ * container since.
+ */
+function lackingIn(
+	config: ItemConfig | undefined,
+	point: RestorePointView | undefined,
+): string[] {
+	if (!point) return [];
+	const held = point.unnamed ?? [];
+	const now = unnamedNow(config).filter((v) => v.enabled);
+	const places = new Map(
+		now.map((v) => [unnamedVolumeLabel(v.service, v.path), v]),
+	);
+	return [...places].flatMap(([words, place]) => {
+		const has = held.filter((h) => samePlace(h, place)).length;
+		const there = now.filter((v) => samePlace(v, place)).length;
+		if (has === 0) return [words];
+		return has < there ? [`${words} (holds ${has} of ${there})`] : [];
+	});
 }
 
 export type RestoreDraft = {
@@ -293,22 +329,34 @@ export function whatOptions(
 			];
 		case "stack": {
 			const stack = config?.kind === "stack" ? config : undefined;
-			const volumes = (stack?.volumes ?? []).filter((v) => v.enabled && !v.nfs);
+			const named = (stack?.volumes ?? []).filter(
+				(v) => v.enabled && !v.nfs && !v.mount,
+			);
+			// a volume without a name of its own is what the chosen backup holds, not what today's app has
+			const unnamed = point?.unnamed ?? [];
 			// the bind mounts this backup holds (older backups hold none)
 			const binds = point?.binds ?? [];
-			const there = volumes.filter((v) => !v.gone).length;
+			const count = named.length + unnamed.length;
+			const lacking = lackingIn(config, point);
 			out.push({
 				id: "whole",
 				what: { kind: "whole" },
 				title: "The whole stack",
-				desc: `${there > 0 ? `${there === 1 ? "1 volume" : `${there} volumes`}` : "No volumes"}${binds.length > 0 ? `, ${binds.length === 1 ? "1 bind mount" : `${binds.length} bind mounts`}` : ""}${stack?.projectDir ? " and the project folder." : "."}`,
+				desc: `${count > 0 ? `${count === 1 ? "1 volume" : `${count} volumes`}` : "No volumes"}${binds.length > 0 ? `, ${binds.length === 1 ? "1 bind mount" : `${binds.length} bind mounts`}` : ""}${stack?.projectDir ? " and the project folder." : "."}${lacking.length > 0 ? ` Not in this backup: ${lacking.join(", ")}.` : ""}`,
 			});
-			for (const volume of volumes)
+			for (const volume of named)
 				out.push({
 					id: `volume:${volume.name}`,
 					what: { kind: "volume", name: volume.name },
-					title: `Volume ${volume.label ?? volume.name}`,
-					desc: volume.gone
+					title: `Volume ${volume.name}`,
+					desc: "Only this volume.",
+				});
+			for (const volume of unnamed)
+				out.push({
+					id: `volume:${volume.name}`,
+					what: { kind: "volume", name: volume.name },
+					title: `Volume ${volume.label}`,
+					desc: placeless(config, volume)
 						? "Only this volume. The app has none at this path now: it can only be restored as a copy."
 						: "Only this volume.",
 				});
@@ -409,6 +457,7 @@ export function whatWords(
 	item: BackupItemView,
 	what: RestoreWhat,
 	config?: ItemConfig,
+	point?: RestorePointView,
 ): string {
 	if (isMachine(item)) return "The whole machine";
 	switch (what.kind) {
@@ -425,7 +474,11 @@ export function whatWords(
 		case "volume": {
 			if (!ANONYMOUS_VOLUME.test(what.name)) return `Volume ${what.name}`;
 			if (item.kind === "stack") {
-				const label = unnamedOf(config, what.name)?.label;
+				const label =
+					point?.unnamed?.find((v) => v.name === what.name)?.label ??
+					(config?.kind === "stack"
+						? config.volumes.find((v) => v.name === what.name)?.label
+						: undefined);
 				return label ? `Volume ${label}` : "An unnamed volume";
 			}
 			const volume =
@@ -534,9 +587,15 @@ export function inPlaceBlocker(
 		return pathsBlocker(item, config, what.paths, point);
 	if (what?.kind === "bind") return bindBlocker(config, what.key);
 	if (what?.kind === "volume") {
-		const volume = unnamedOf(config, what.name);
-		if (volume?.gone && volume.mount)
-			return `${volume.mount.service} has no volume at ${volume.mount.path} now, so this one can only be restored as a copy.`;
+		const held = point?.unnamed?.find((v) => v.name === what.name);
+		if (held && placeless(config, held))
+			return `${held.service} has no unnamed volume at ${held.path} now, so this one can only be restored as a copy.`;
+	}
+	if (what?.kind === "whole" && item.kind === "stack") {
+		// the server refuses the whole restore before its first step then: said here, not after the stack's name was typed
+		const lost = (point?.unnamed ?? []).filter((v) => placeless(config, v));
+		if (lost.length > 0)
+			return `This backup holds ${lost.map((v) => v.label).join(", ")}, and the app has no unnamed volume there now. Restore the parts one by one, or the whole stack as a copy.`;
 	}
 	if (item.kind !== "host-folders" || config?.kind !== "host-folders")
 		return null;
@@ -772,10 +831,11 @@ export function confirmRows(
 	pointLabel: string,
 	config?: ItemConfig,
 	dumps: readonly string[] = [],
+	point?: RestorePointView,
 ): [string, string][] {
 	const rows: [string, string][] = [
 		["From", `${item.name} · ${pointLabel}`],
-		["What", whatWords(item, draft.what, config)],
+		["What", whatWords(item, draft.what, config, point)],
 		["Where", whereWords(item, draft, config)],
 	];
 	if (isMachine(item)) {
