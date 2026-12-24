@@ -574,6 +574,8 @@ export const MemoryStorage = z.strictObject({
 			running: z.boolean(),
 		})
 		.nullable(),
+	/** Files the last move left on the old place because neod does not know them; absent: none. Numbers only. */
+	left: z.strictObject({ files: Count, bytes: Count }).optional(),
 	rebuildPercent: Percent.nullable(),
 	/** How far the export that is being downloaded is; null: none. */
 	exportPercent: Percent.nullable(),

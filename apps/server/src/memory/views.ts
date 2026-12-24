@@ -30,7 +30,7 @@ import {
 import type { MemoryExport } from "./export.js";
 import type { Keep } from "./keep.js";
 import type { MemoryLocations } from "./location.js";
-import type { RawStore } from "./raw-store.js";
+import { leftBehind, type RawStore } from "./raw-store.js";
 
 // What the Memory app reads. Counts and lists come from the database alone; only a conversation opens a session's file.
 
@@ -341,8 +341,10 @@ export function createViews(deps: {
 			const { at, moving } = places.state();
 			const progress = raw.moveProgress();
 			const total = sum(have);
+			const left = leftBehind(db);
 			return {
 				...total,
+				...(left ? { left } : {}),
 				projects: new Set(have.map((s) => s.projectId)).size,
 				indexBytes: await bytesBelow(deps.dirs.index),
 				freeBytes: await freeBytes(deps.dirs.raw),

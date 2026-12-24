@@ -123,9 +123,10 @@ export function createRemoval(deps: {
 		projectId: string,
 		sessions: string[] | null,
 		rows: () => void,
+		options?: { folder?: boolean },
 	) {
 		try {
-			await raw.erase(projectId, sessions, rows);
+			await raw.erase(projectId, sessions, rows, options);
 		} catch (error) {
 			if (!(error instanceof MemoryLater)) throw error;
 			missed = true;
@@ -163,8 +164,23 @@ export function createRemoval(deps: {
 	/** The write-ahead log holds old pages: they are written into the database, zeroed there, and the log is emptied. */
 	const checkpoint = () => db.$client.pragma("wal_checkpoint(TRUNCATE)");
 
+	/** The projects whose data goes as a whole: their folders go too, with whatever is in them. */
+	function wholeFolders(what: MemoryDelete): Set<string> {
+		if (what.by === "everything")
+			return new Set(
+				db
+					.select({ id: memoryProject.id })
+					.from(memoryProject)
+					.all()
+					.map((p) => p.id),
+			);
+		if (what.by === "project" && !what.devices && projectOf(what.project))
+			return new Set([what.project]);
+		return new Set();
+	}
+
 	/** The sessions, already noted, project by project in steps. */
-	async function remove(list: Found) {
+	async function remove(list: Found, whole = new Set<string>()) {
 		const projects = new Map<string, RawSession[]>();
 		for (const { id, projectId } of list) {
 			const of = projects.get(projectId) ?? [];
@@ -176,16 +192,26 @@ export function createRemoval(deps: {
 				const step = sessions.slice(from, from + STEP);
 				const ids = step.map((s) => s.id);
 				await tell({ projects: [], sessions: step });
-				await erase(projectId, ids, () => {
-					db.delete(memorySession).where(inArray(memorySession.id, ids)).run();
-				});
+				await erase(
+					projectId,
+					ids,
+					() => {
+						db.delete(memorySession)
+							.where(inArray(memorySession.id, ids))
+							.run();
+					},
+					{ folder: whole.has(projectId) },
+				);
 				await breathe();
 			}
+		for (const projectId of whole)
+			if (!projects.has(projectId))
+				await erase(projectId, [], () => {}, { folder: true });
 		answerWhatIsGone();
 		checkpoint();
 	}
 
-	async function deleteFound(list: Found) {
+	async function deleteFound(list: Found, whole?: Set<string>) {
 		note(
 			list.map((s) => ({
 				kind: "session",
@@ -194,7 +220,7 @@ export function createRemoval(deps: {
 				at: clock(),
 			})),
 		);
-		await remove(list);
+		await remove(list, whole);
 		return sizeOf(list);
 	}
 
@@ -249,7 +275,8 @@ export function createRemoval(deps: {
 
 	return {
 		size: (what) => sizeOf(matching(what)),
-		delete: (what) => alone(() => deleteFound(matching(what))),
+		delete: (what) =>
+			alone(() => deleteFound(matching(what), wholeFolders(what))),
 		sizeBefore: (before) => sizeOf(found(endedBefore(before))),
 		deleteBefore: (before) =>
 			alone(() => deleteFound(found(endedBefore(before)))),

@@ -61,6 +61,15 @@ import { createViews, type MemoryViews } from "./views.js";
 /** How often a restore that could not be finished is tried again. */
 const RETRY_MS = 60_000;
 
+/** What the list of decisions says was deleted for good. */
+function deletedOf(decisions: Pick<DecisionLog, "read">) {
+	const gone = { projects: new Set<string>(), sessions: new Set<string>() };
+	for (const decision of decisions.read().decisions)
+		if (decision.kind === "project") gone.projects.add(decision.id);
+		else if (decision.kind === "session") gone.sessions.add(decision.id);
+	return gone;
+}
+
 export interface MemoryDeps {
 	db: Db;
 	secrets: Pick<SecretStore, "get" | "put" | "delete">;
@@ -166,6 +175,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		raw: () => raw,
 		restoredDir: dirs.restored,
 		listed: decisions.state() === "ok",
+		deleted: () => deletedOf(decisions),
 		log,
 	});
 	const written = record.written(() => places.state());
@@ -176,6 +186,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		write: deps.write,
 		written,
 		holdMoves: () => restore.pending(),
+		deleted: () => deletedOf(decisions),
 		log,
 	});
 	const devices = createDevices({

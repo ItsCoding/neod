@@ -20,7 +20,7 @@ export function createMoveJob(raw: Pick<RawStore, "moveTo">) {
 			const { to } = ctx.params;
 			ctx.step(0, "running");
 			try {
-				await raw.moveTo(
+				const left = await raw.moveTo(
 					to,
 					({ doneBytes, totalBytes }) =>
 						ctx.progress(
@@ -29,6 +29,13 @@ export function createMoveJob(raw: Pick<RawStore, "moveTo">) {
 						),
 					ctx.signal,
 				);
+				// numbers only: no name of a file
+				if (left.files > 0)
+					ctx.log(
+						`${left.files} ${left.files === 1 ? "file" : "files"} (${left.bytes} bytes) unknown to neod stayed on the old place`,
+					);
+				ctx.step(0, "done");
+				return left;
 			} catch (error) {
 				if (!(error instanceof MemoryLater)) throw error;
 				throw new NeoError(
@@ -36,7 +43,6 @@ export function createMoveJob(raw: Pick<RawStore, "moveTo">) {
 					`${to === "nas" ? "The NAS" : "A disk"} did not take everything; nothing is lost, start the move again`,
 				);
 			}
-			ctx.step(0, "done");
 		},
 	});
 }

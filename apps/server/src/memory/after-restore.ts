@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { NeoError } from "@neo/shared";
+import { MemoryId, NeoError } from "@neo/shared";
 import { and, eq, gt } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/open.js";
@@ -152,7 +152,9 @@ export function createAfterRestore(deps: {
 	db: Db;
 	record: KeptRecord;
 	places: MemoryLocations;
-	raw: () => Pick<RawStore, "takeBack">;
+	raw: () => Pick<RawStore, "takeBack" | "putBackUnknown">;
+	/** What was deleted for good: it does not come back from the backup's copy. */
+	deleted: () => { projects: Set<string>; sessions: Set<string> };
 	/** Where a restore leaves the backup's copy of the conversations (`memoryDirs().restored`). */
 	restoredDir: string;
 	/** Whether the list of decisions is there and can be read. */
@@ -237,6 +239,32 @@ export function createAfterRestore(deps: {
 	const inCopy = (session: { id: string; projectId: string }) =>
 		existsSync(join(restoredDir, session.projectId, `${session.id}.mem`));
 
+	/**
+	 * The files of the backup's copy that no row knows (a session begun while the backup ran, say): put where nothing has
+	 * their name, so that clearing the copy takes nothing with it that neod would not know again.
+	 */
+	async function putBackStrangers(known: Set<string>) {
+		const deleted = deps.deleted();
+		for (const project of copied()) {
+			if (!MemoryId.safeParse(project).success || deleted.projects.has(project))
+				continue;
+			let names: string[];
+			try {
+				names = readdirSync(join(restoredDir, project));
+			} catch {
+				continue;
+			}
+			for (const name of names) {
+				const [, id] = /^([^.]+)\.mem$/.exec(name) ?? [];
+				if (!id || !MemoryId.safeParse(id).success) continue;
+				if (known.has(id) || deleted.sessions.has(id)) continue;
+				await deps
+					.raw()
+					.putBackUnknown({ id, projectId: project }, restoredDir);
+			}
+		}
+	}
+
 	async function finish(): Promise<boolean> {
 		try {
 			if (open === "unknown") open = detect();
@@ -265,6 +293,7 @@ export function createAfterRestore(deps: {
 							and(eq(memorySession.id, session.id), gt(memorySession.rows, 0)),
 						)
 						.run();
+			if (copy) await putBackStrangers(new Set(sessions.map((s) => s.id)));
 			asking = false;
 			// the backup still has it; here it would hold what is deleted from now on
 			for (const name of copied())

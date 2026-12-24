@@ -735,6 +735,24 @@ describe("computers", () => {
 });
 
 describe("storage and settings", () => {
+	for (const [files, sentence] of [
+		[
+			3,
+			"3 files (12 kB) on the old place are unknown to neod and were left there.",
+		],
+		[
+			1,
+			"1 file (12 kB) on the old place is unknown to neod and was left there.",
+		],
+	] as const)
+		test(`says what a move left on the old place: ${files}`, async () => {
+			api.memory.storage.get.query.mockResolvedValue(
+				storage({ left: { files, bytes: 12 * 1024 } }),
+			);
+			renderMemory("/memory/storage");
+			expect(await text(sentence)).toBeDefined();
+		});
+
 	test("sizes, the disk, and what is said about secrets", async () => {
 		renderMemory("/memory/storage");
 		expect(await text("240 MB")).toBeDefined();

@@ -68,6 +68,9 @@ answer No.
 - On neod's own disk, `/var/lib/neo/memory/`, sealed with one key per project. The keys are in neod's secret store.
 - Or on the NAS, `<neo share>/<box>/memory` (Storage and settings, **Move to the NAS**). The files there are encrypted and
   cannot be opened on the NAS; use Export. When the NAS does not answer, computers keep their conversations and send later.
+- **A move takes what neod knows.** On the old place it removes only the files it has copied and checked (and what you have
+  deleted), and folders only when they are empty. Anything else stays; the Storage page says how many files and how much
+  space. A file with other content under a name neod is about to use is set aside as `…mem.kept`, not written over.
 - Beside them, never backed up: the list of what was deleted and decided (`/var/lib/neo/memory-deletions/`), and later the
   search index and its model.
 
@@ -85,6 +88,8 @@ ask for your password.
   those backups expire. Restoring a backup does not bring deleted conversations back: neod notes what was deleted and deletes it
   again before it shows anything.
 - Deleting a project's data keeps its answers, so its computers go on sending if they say Yes. Choose No first to stop that.
+- Deleting a project's data, everything, or forgetting a project removes the project's folder with whatever is in it.
+  Deleting by computer or by age, and the keep time, remove only the files of what goes.
 - **Forget project** removes everything about it: conversations, name, folder, answers and a "No on all computers". The
   computers ask again the next time it is opened.
 - neod cannot prove that data is physically erased from a solid state disk, or from snapshots a NAS keeps (those stay sealed,
@@ -115,8 +120,7 @@ not replace them. The same holds for both places:
   back to its own disk. On a new machine that memory is gone and the backup's place counts.
 
 **Sessions that began after the backup** are not in the older database, and a project first stored after it has lost its key
-with it. Their files stay where they are, sealed, and are not shown. A restore never deletes them. A later move of the
-conversations to the other place does not take them along and removes them with the old folder.
+with it. Their files stay where they are, sealed, and are not shown. A restore never deletes them.
 
 ## Limits
 

@@ -362,6 +362,13 @@ function Cards({
 						</p>
 					</>
 				)}
+				{storage.left ? (
+					<p className="t12 dim mt12">
+						{storage.left.files === 1
+							? `1 file (${formatBytes(storage.left.bytes)}) on the old place is unknown to neod and was left there.`
+							: `${storage.left.files} files (${formatBytes(storage.left.bytes)}) on the old place are unknown to neod and were left there.`}
+					</p>
+				) : null}
 			</Section>
 
 			<Section title="Keep conversations">
