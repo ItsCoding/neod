@@ -20,6 +20,7 @@ import { Skeleton } from "@/components/ui/empty";
 import { Field, Input, Switch } from "@/components/ui/fields";
 import { RetryButton } from "@/components/ui/retry-button";
 import { useToast } from "@/components/ui/toast";
+import { PublicSignInCard } from "@/features/app-access/PublicSignIn";
 import { useWidening } from "@/features/app-access/widening";
 import { formatAgo, hostOf } from "@/features/docker/format";
 import { HostnameDialog } from "@/features/docker/HostnameDialog";
@@ -671,6 +672,7 @@ function TunnelCard({
 					ownerKeeps="The stack keeps running."
 				/>
 			)}
+			<PublicSignInCard kind="stack" hostnames={hostnames} refresh={refresh} />
 			{adding ? (
 				<HostnameDialog
 					open

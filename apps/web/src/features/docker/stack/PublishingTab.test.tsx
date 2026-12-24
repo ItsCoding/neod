@@ -1012,3 +1012,20 @@ describe("PublishingTab: a change that would open an app beside its sign-in", ()
 		},
 	);
 });
+
+describe("PublishingTab: who gets in at public addresses", () => {
+	it("lists the names behind Cloudflare Access while sign-in to apps is on", async () => {
+		renderTab(["docker", "docker.tunnel", "app-login", "gateway"]);
+		expect(
+			await screen.findByRole("button", {
+				name: "Who gets in at web.example.org",
+			}),
+		).toBeTruthy();
+	});
+
+	it("shows nothing of it while sign-in to apps is off", async () => {
+		renderTab();
+		await screen.findByRole("table");
+		expect(screen.queryByText("Who gets in at public addresses")).toBeNull();
+	});
+});

@@ -7,6 +7,7 @@ import { NavLink } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { PublicSignInCard } from "@/features/app-access/PublicSignIn";
 import { useWidening } from "@/features/app-access/widening";
 import { HostnameDialog } from "@/features/docker/HostnameDialog";
 import {
@@ -211,6 +212,11 @@ function PublicCard({ m }: { m: MachineDetail }) {
 					ownerKeeps="The machine keeps running."
 				/>
 			)}
+			<PublicSignInCard
+				kind="machine"
+				hostnames={hostnames}
+				refresh={refresh}
+			/>
 			{adding ? (
 				<HostnameDialog
 					open

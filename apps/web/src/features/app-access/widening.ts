@@ -1,5 +1,6 @@
 import { useCallback } from "react";
 import {
+	type ConfirmOptions,
 	useConfirm,
 	useRetryAfterConfirm,
 } from "@/features/auth/ConfirmDialog";
@@ -24,9 +25,13 @@ export function useWidening() {
 	const retry = useRetryAfterConfirm();
 	const { requestConfirm } = useConfirm();
 	return useCallback(
-		async <T>(run: (extra: { widen?: true }) => Promise<T>): Promise<T> => {
+		async <T>(
+			run: (extra: { widen?: true }) => Promise<T>,
+			/** For a call that asks for the password by itself: what the dialog then lists. */
+			options?: ConfirmOptions,
+		): Promise<T> => {
 			try {
-				return await retry(() => run({}));
+				return await retry(() => run({}), options);
 			} catch (cause) {
 				const what = openingOf(cause);
 				if (what === null) throw cause;

@@ -694,3 +694,15 @@ describe("machine PublishingTab: a change of a public name that would open an ap
 		},
 	);
 });
+
+describe("machine PublishingTab: who gets in at public addresses", () => {
+	it("lists the names behind Cloudflare Access while sign-in to apps is on", async () => {
+		mocks.list.mockResolvedValue([machineName()]);
+		renderTab([...ALL, "app-login"]);
+		expect(
+			await screen.findByRole("button", {
+				name: "Who gets in at ha.example.org",
+			}),
+		).toBeTruthy();
+	});
+});
