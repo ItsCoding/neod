@@ -227,8 +227,8 @@ export const SetLanAccessInput = z.object({
 export type SetLanAccessInput = z.infer<typeof SetLanAccessInput>;
 
 /**
- * Set to open a public address for anyone beside an address of the same app that asks for sign-in with neod; the password
- * is asked, as for every other such opening.
+ * Set to open a public address for anyone beside an address of the same app that asks for sign-in with neod, or to leave
+ * a told app a way without a name (`app-login/public-rules.ts`); the password is asked, as for every other such opening.
  */
 const Widen = z.boolean().optional();
 
@@ -283,7 +283,11 @@ export const HostnameUpdateInput = z.object({
 });
 export type HostnameUpdateInput = z.infer<typeof HostnameUpdateInput>;
 
-export const HostnameRemoveInput = z.object({ id: HostnameId });
+export const HostnameRemoveInput = z.object({
+	id: HostnameId,
+	/** To remove a name that tells the app who signed in (the password is asked). */
+	widen: Widen,
+});
 export type HostnameRemoveInput = z.infer<typeof HostnameRemoveInput>;
 
 export const HostnameTestInput = z.object({ id: HostnameId });

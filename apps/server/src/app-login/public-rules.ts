@@ -85,6 +85,78 @@ const modeOf = (access: unknown): "public" | "access" =>
 		? "public"
 		: "access";
 
+/** What the name leads to, as far as the app behind it goes: the same service or machine, and the port. */
+const placeOf = (name: PublicState) =>
+	name.kind === "stack"
+		? `stack:${name.stackId}:${name.service}:${name.port}`
+		: `machine:${name.machineId}:${name.port}`;
+
+/** A told name of the same app and port as `name`, switched off or not. */
+const toldBeside = (db: Db, name: PublicState) =>
+	db
+		.select()
+		.from(publicHostname)
+		.all()
+		.find(
+			(row) =>
+				row.id !== name.id &&
+				row.kind === name.kind &&
+				row.port === name.port &&
+				(name.kind === "stack"
+					? row.stackId === name.stackId && row.service === name.service
+					: row.machineId === name.machineId) &&
+				publicName(db, row.id).tellApp,
+		);
+
+/**
+ * An app that is told who signed in may take a request without a name for its owner's. So what takes the told name away
+ * from it, or puts a name beside it at which it is told nobody, needs the owner's step, as switching "Tell the app" off
+ * does: removing the told name or pointing it elsewhere, and adding, switching on or pointing here a name that is not told.
+ */
+function assertStaysNamed(
+	db: Db,
+	after: PublicState | null,
+	before: PublicState | null,
+	allow: AllowOpening | undefined,
+): void {
+	let what: string | null = null;
+	let label = "";
+	if (
+		before?.id &&
+		publicName(db, before.id).tellApp &&
+		(after === null || placeOf(after) !== placeOf(before))
+	) {
+		label = before.hostname;
+		what = `${label} tells the app who signed in, and without it the app can get requests that name nobody`;
+	} else if (
+		after?.enabled &&
+		!after.tellApp &&
+		(!before?.enabled || placeOf(before) !== placeOf(after))
+	) {
+		const told = toldBeside(db, after);
+		if (told) {
+			label = after.hostname;
+			what = `${told.hostname} tells the app who signed in, and at ${label} the same app would be told nobody`;
+		}
+	}
+	if (what === null) return;
+	if (!allow)
+		throw new NeoError(
+			"INVALID",
+			`${what}. That is done in the panel, with your password.`,
+		);
+	allow({ what, label, instead: "leave it as it is" });
+}
+
+/** A public name that is removed, before anything is changed. Throws NeoError. */
+export function assertPublicNameRemovable(
+	db: Db,
+	name: PublicState,
+	allow?: AllowOpening,
+): void {
+	assertStaysNamed(db, null, name, allow);
+}
+
 /**
  * Checks a public name that is added (`before` null) or changed, before anything is written. A name that tells the app
  * is never a public address for anyone, and none stands beside it. A public address for anyone beside a sign-in with neod
@@ -119,6 +191,7 @@ export function assertPublicNameAllowed(
 				`${open.hostname} is a public address for anyone and leads to the same app. Remove it or put it behind Cloudflare Access first.`,
 			);
 	}
+	assertStaysNamed(db, after, before, allow);
 	if (!opens(after)) return;
 	const label = signInBeside(db, routes, after);
 	if (label === null) return;

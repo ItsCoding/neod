@@ -207,9 +207,9 @@ describe("beside a name that tells the app", () => {
 		expect(() => asked(name())).toThrow(/tells the app who signed in/);
 	});
 
-	test("one behind Access does, and one for another port", () => {
+	test("one behind Access does with the owner's step, and one for another port as before", () => {
 		stored({ mode: "access", tellApp: true });
-		expect(asked(name({ mode: "access" }))).toEqual([]);
+		expect(asked(name({ id: null, mode: "access" }), null)).toHaveLength(1);
 		expect(asked(name({ port: 9000 }))).toEqual([]);
 	});
 
@@ -387,7 +387,7 @@ describe("the public names of the Cloudflare service", () => {
 			access: { mode: "access", emails: ["robin@example.com"] },
 		});
 		expect(kept()).toMatchObject({ tellApp: true, passAudience: first });
-		await svc.updateHostname({ id: added.id, port: 9000 });
+		await svc.updateHostname({ id: added.id, port: 9000 }, { allow: () => {} });
 		expect(kept()?.passAudience).not.toBe(first);
 		expect(kept()?.tellApp).toBe(true);
 		const lines = JSON.stringify(db.select().from(audit).all());
@@ -416,5 +416,191 @@ describe("the public names of the Cloudflare service", () => {
 				.where(eq(publicHostname.id, added.id))
 				.get()?.access,
 		).toMatchObject({ mode: "access" });
+	});
+});
+
+describe("a told app is not left without a name", () => {
+	let fake: FakeCloudflare;
+	let svc: CloudflareService;
+	const MUSIC = {
+		label: "music",
+		zone: BASE,
+		service: "web",
+		port: 8080,
+		access: { mode: "access" as const, emails: ["sam@example.com"] },
+	};
+	const yes = () => {};
+	/** The id of the told name of `web:8080`. */
+	let told: string;
+
+	beforeEach(async () => {
+		fake = await startFakeCloudflare({
+			zones: [BASE],
+			tokens: { [TOKEN]: {} },
+		});
+		const secrets = new SecretStore(db, randomBytes(32), () => 1);
+		const stacks = [
+			{ id: STACK, name: "music", autoDeploy: { mode: "manual" } },
+		];
+		svc = new CloudflareService({
+			db,
+			secrets,
+			clock: () => 1_800_000_000_000,
+			gateway: { names: () => ({ base: BASE, sub: "lab" }), routes: () => [] },
+			refreshTunnel: async () => {},
+			api: fake.api,
+			certsUrl: fake.certs,
+			caddyPort: 8444,
+			stacks: {
+				byName: (n) => stacks.find((s) => s.name === n) ?? null,
+				byId: (i) => stacks.find((s) => s.id === i) ?? null,
+				list: () => stacks,
+			},
+			services: async () => ["web", "api"],
+			sleep: async () => {},
+			log: () => {},
+			audit: () => {},
+			onError: () => {},
+		});
+		cleanup.push(async () => {
+			svc.stop();
+			await fake.close();
+		});
+		await svc.setToken(TOKEN);
+		await svc.accessDefaults({
+			teamDomain: fake.team,
+			sessionDuration: "24h",
+			defaultEmails: ["sam@example.com"],
+		});
+		await svc.createTunnel("neo-host");
+		told = (await svc.addHostname("music", MUSIC)).id;
+		await svc.updateHostname({ id: told, tellApp: true });
+	});
+
+	const names = () =>
+		db
+			.select()
+			.from(publicHostname)
+			.all()
+			.map((r) => `${r.hostname} ${r.service}:${r.port} ${r.enabled}`)
+			.sort();
+	const refused = /tells the app who signed in/;
+
+	test("removing the told name is asked for", async () => {
+		const before = names();
+		await expect(svc.removeHostname(told)).rejects.toThrow(refused);
+		expect(names()).toEqual(before);
+		await svc.removeHostname(told, { allow: yes });
+		expect(names()).toEqual([]);
+	});
+
+	test("pointing the told name elsewhere is asked for", async () => {
+		for (const change of [{ service: "api" }, { port: 8081 }])
+			await expect(svc.updateHostname({ id: told, ...change })).rejects.toThrow(
+				refused,
+			);
+		await svc.updateHostname({ id: told, port: 8081 }, { allow: yes });
+		expect(names()).toEqual(["music.example.test web:8081 true"]);
+	});
+
+	test("an untold name beside it for the same service and port is asked for", async () => {
+		const other = { ...MUSIC, label: "second" };
+		await expect(svc.addHostname("music", other)).rejects.toThrow(refused);
+		expect(names()).toHaveLength(1);
+		await svc.addHostname("music", other, { allow: yes });
+		expect(names()).toHaveLength(2);
+		// another port, or another service: another app
+		await svc.addHostname("music", { ...MUSIC, label: "third", port: 8081 });
+		await svc.addHostname("music", {
+			...MUSIC,
+			label: "fourth",
+			service: "api",
+		});
+		expect(names()).toHaveLength(4);
+	});
+
+	test("so is bringing one beside it: by its target, or by switching it on again", async () => {
+		const { id } = await svc.addHostname("music", {
+			...MUSIC,
+			label: "second",
+			port: 8081,
+		});
+		await expect(svc.updateHostname({ id, port: 8080 })).rejects.toThrow(
+			refused,
+		);
+		await svc.updateHostname({ id, enabled: false });
+		// switched off it reaches nothing, wherever it points
+		await svc.updateHostname({ id, port: 8080 });
+		await expect(svc.updateHostname({ id, enabled: true })).rejects.toThrow(
+			refused,
+		);
+		await svc.updateHostname({ id, enabled: true }, { allow: yes });
+		// standing there already, another change asks nothing
+		await svc.updateHostname({
+			id,
+			access: { mode: "access", emails: ["kim@example.com"] },
+		});
+	});
+
+	test("a told name that is switched off still counts", async () => {
+		await svc.updateHostname({ id: told, enabled: false });
+		await expect(
+			svc.addHostname("music", { ...MUSIC, label: "second" }),
+		).rejects.toThrow(refused);
+		await expect(svc.removeHostname(told)).rejects.toThrow(refused);
+	});
+
+	test("an untold name is removed as before", async () => {
+		const { id } = await svc.addHostname("music", {
+			...MUSIC,
+			label: "third",
+			port: 8081,
+		});
+		await svc.removeHostname(id);
+		await svc.updateHostname({ id: told, tellApp: false });
+		await svc.removeHostname(told);
+		expect(names()).toEqual([]);
+	});
+
+	test("the same for the name of a machine", () => {
+		db.insert(publicHostname)
+			.values({
+				id: "vm1",
+				kind: "machine",
+				machineId: MACHINE,
+				hostname: "vm.example.test",
+				zone: BASE,
+				port: 3000,
+				access: { mode: "access", emails: [] },
+				createdAt: 1,
+			})
+			.run();
+		db.insert(appPublic).values({ hostnameId: "vm1", tellApp: true }).run();
+		const state = (over: Partial<PublicState> = {}): PublicState => ({
+			id: null,
+			kind: "machine",
+			stackId: null,
+			machineId: MACHINE,
+			service: null,
+			port: 3000,
+			hostname: "vm2.example.test",
+			mode: "access",
+			enabled: true,
+			tellApp: false,
+			...over,
+		});
+		expect(() => assertPublicNameAllowed(db, [], state(), null)).toThrow(
+			refused,
+		);
+		assertPublicNameAllowed(db, [], state(), null, yes);
+		assertPublicNameAllowed(db, [], state({ port: 3001 }), null);
+		const own = state({
+			id: "vm1",
+			hostname: "vm.example.test",
+			tellApp: true,
+		});
+		expect(() =>
+			assertPublicNameAllowed(db, [], { ...own, port: 3001 }, own),
+		).toThrow(refused);
 	});
 });

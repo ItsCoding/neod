@@ -782,7 +782,9 @@ export const stacksRouter = router({
 				.mutation(async ({ ctx, input }) => {
 					const cloudflare = cloudflareOf(ctx);
 					const stack = cloudflare.stackNameOfHostname(input.id);
-					await cloudflare.removeHostname(input.id);
+					await cloudflare.removeHostname(input.id, {
+						allow: allowOpening(ctx, input.widen),
+					});
 					auditStack(ctx, "stack.publishing.hostname-remove", input.id);
 					return publishingOf(ctx).get(stack);
 				}),

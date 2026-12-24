@@ -28,6 +28,7 @@ import {
 } from "../app-login/public-names.js";
 import {
 	assertPublicNameAllowed,
+	assertPublicNameRemovable,
 	type PublicState,
 } from "../app-login/public-rules.js";
 import {
@@ -1475,8 +1476,15 @@ export class CloudflareService {
 		if (row.accessAppId) await access.removeApp(d.access, row.accessAppId);
 	}
 
-	async removeHostname(id: string): Promise<void> {
-		await this.removeRow(id);
+	async removeHostname(id: string, opening: OpeningStep = {}): Promise<void> {
+		await this.removeRow(id, (row) => {
+			if (row.kind === "stack" || row.kind === "machine")
+				assertPublicNameRemovable(
+					this.o.db,
+					stateOfRow(this.o.db, row),
+					opening.allow,
+				);
+		});
 	}
 
 	/** The one removal path. `check` runs inside the queue, on the row as it is then, before anything is changed. */

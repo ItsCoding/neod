@@ -1130,7 +1130,9 @@ export const machinesRouter = router({
 				const hostname =
 					cloudflare.list().find((h) => h.id === input.id)?.hostname ??
 					input.id;
-				await cloudflare.removeHostname(input.id);
+				await cloudflare.removeHostname(input.id, {
+					allow: allowOpening(ctx, input.widen),
+				});
 				auditMachine(ctx, "machine.publishing.hostname-remove", hostname);
 				return namesOfMachine(cloudflare, machine);
 			}),

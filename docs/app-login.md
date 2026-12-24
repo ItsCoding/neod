@@ -251,20 +251,24 @@ the change. A change made with the command line is loaded within a minute.
   told one. It is the audience of the address at home that asks for sign-in and leads to the same service and port, so the
   app takes both as itself; without such an address it is the name's own. It changes when the name leads somewhere else.
 
+Such an app may take a request without a name for its owner's. So these take your password too, as `tell off` does, and
+an API token or the Assistant cannot make them: removing a told name or pointing it at another service, port or machine,
+and adding, switching on or pointing beside it a name that is not told (in the calls: `widen: true`).
+
 With the feature switched off, names that do not tell the app behave as before. A name that does is closed until you switch
 the feature on again or end it with `tell off`.
 
-### SpotifyDL
+### An app that takes who you are from a header
 
-SpotifyDL takes who you are from a header, so it needs settings only:
+Such an app needs settings only:
 
-1. Set `USER_HEADER=Remote-Email` in the stack's `.env` and deploy. Give it no direct port in neod (neod leaves out the
-   compose file's own `ports`).
+1. Tell the app which header to read (`Remote-Email`, in its own settings) and deploy. Give it no direct port in neod
+   (neod leaves out the compose file's own `ports`).
 2. `sudo neo app-login public <its public name> tell on`.
 3. For the same account at home, give its home address sign-in with "Tell the app", and give yourself the e-mail address
    you sign in with at Cloudflare: `sudo neo app-login owner --email <address>`.
 
-A home address without sign-in names nobody, and SpotifyDL then shows everything to whoever opens it.
+A home address without sign-in names nobody, and such an app may then take whoever opens it for its owner.
 
 ## Limits
 
