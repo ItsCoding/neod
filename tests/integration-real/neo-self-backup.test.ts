@@ -114,6 +114,26 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 					`${String(error)}: ${JSON.stringify(host.api.query("jobs.list", { active: true }))}`,
 				);
 			});
+		/**
+		 * After a restore nobody is signed in: waits until the neod that runs on the restored database refuses the session, then
+		 * signs in with the password (and has the new device approved).
+		 */
+		const signInAfterRestore = async () => {
+			await waitFor(
+				"the restored neo to ask for a sign-in",
+				() => {
+					try {
+						atNow();
+						return false;
+					} catch (error) {
+						return String(error).includes("UNAUTHORIZED");
+					}
+				},
+				5 * MINUTES,
+				2000,
+			);
+			host.api.login(PASSWORD);
+		};
 		/** Reads through neo's API while it restarts: a refused connection or an empty answer is "not yet". */
 		const tryRead = <T>(read: () => T): T | null => {
 			try {
@@ -254,13 +274,9 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			);
 			expect(String(job.result?.preRestoreCopy)).toMatch(/pre-restore\.db$/);
 
-			// neo stops, swaps and starts: the old value comes back through the restored database
-			await waitFor(
-				"the old setting after the restart",
-				() => tryRead(atNow) === "02:30",
-				5 * MINUTES,
-				2000,
-			);
+			// neo stops, swaps and starts on the restored database, which holds the old value
+			await signInAfterRestore();
+			expect(atNow()).toBe("02:30");
 			await host.api.waitHealthy();
 			expect(sh(`sha256sum ${STATE}/secret.key`).split(" ")[0]).toBe(keyBefore);
 			// what the swap replaced is kept, with the copy taken before it began
@@ -311,12 +327,8 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				);
 				const job = await host.api.job(started.jobId, 10 * MINUTES);
 				expect(job.state, job.message).toBe("succeeded");
-				await waitFor(
-					"the old setting after the restart",
-					() => tryRead(atNow) === "02:30",
-					5 * MINUTES,
-					2000,
-				);
+				await signInAfterRestore();
+				expect(atNow()).toBe("02:30");
 				await host.api.waitHealthy();
 				const restoreRun = await waitFor(
 					"the restore in the history",
@@ -344,11 +356,16 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 
 		it("restore-self brings neo back with its owner after the database was wiped, with the password on standard input", async () => {
 			const keyBefore = sh(`sha256sum ${STATE}/secret.key`).split(" ")[0];
+			// the session in use is in this backup, so its refusal after the restore is the restore's doing
+			const last = await host.api.job(backupNow().jobId, 10 * MINUTES);
+			expect(last.state, last.message).toBe("succeeded");
 			sh("systemctl stop neo.service");
 			sh(
 				`rm -f ${STATE}/neo.db ${STATE}/neo.db-wal ${STATE}/neo.db-shm ${STATE}/secret.key`,
 			);
 			sh(`rm -rf /srv/stacks/neo-t-self`);
+			// as on a fresh install: the command makes the staging folder itself
+			sh(`rm -rf ${STATE}/staging`);
 			// the command refuses to run as anybody but root (the dev target's commands run as root; as neo it is refused)
 			const notRoot = run(
 				["neo", "backups", "restore-self", "--repo", REPO],
@@ -397,6 +414,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 					.trim()
 					.split("\n"),
 			).toEqual(["neo:600", "neo:600"]);
+			expect(sh(`stat -c '%U' ${STATE}/staging`).trim()).toBe("neo");
 			// the stacks' folder is back, owned by neo
 			expect(sh(`cat ${STACKS_FILE}`).trim()).toBe("services: {}");
 			// neo has its owner again: a second owner cannot be set up
@@ -408,9 +426,11 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 				sh(`ls -d ${STATE}/restored/neo-before-* | wc -l`).trim(),
 			).not.toBe("0");
 
-			// neo works with the restored vault: the same owner password signs in, and a backup runs with the restored repository password
-			// (the sessions are in the restored database, so the cookie of before still works; sign in again when it does not)
-			if (!tryRead(() => atNow())) host.api.login(PASSWORD);
+			// neo works with the restored vault: the same owner password signs in, and a backup runs with the restored repository password.
+			// Nobody is signed in to the restored neo, so the session of before is refused.
+			expect(done.out).toContain("Everybody is signed out");
+			expect(tryRead(atNow)).toBeNull();
+			host.api.login(PASSWORD);
 			const job = await host.api.job(backupNow().jobId, 10 * MINUTES);
 			expect(job.state, job.message).toBe("succeeded");
 		});

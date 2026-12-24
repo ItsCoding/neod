@@ -16,7 +16,12 @@ import {
 } from "@neo/shared";
 import { and, desc, eq, isNull, lte, or } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { loginApproval, loginDevice, session } from "../db/schema.js";
+import {
+	loginApproval,
+	loginDevice,
+	session,
+	signinFailure,
+} from "../db/schema.js";
 import { writeAudit } from "./audit.js";
 
 export const DEVICE_COOKIE = "__Host-neo_device";
@@ -273,6 +278,10 @@ export function createDevices(db: Db, now: () => number): Devices {
 				db.update(session)
 					.set({ revokedAt: t, endedBy: "revoked" })
 					.where(and(eq(session.deviceId, id), isNull(session.revokedAt)))
+					.run();
+				// its count of sign-in attempts goes with it
+				db.delete(signinFailure)
+					.where(eq(signinFailure.key, `device:${id}`))
 					.run();
 				writeAudit(db, t, {
 					...(by.actor !== undefined && { actor: by.actor }),

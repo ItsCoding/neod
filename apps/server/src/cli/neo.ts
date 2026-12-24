@@ -20,6 +20,7 @@ import { clearPasswordlessFlag, createPasskeys } from "../auth/passkeys.js";
 import { hashPassword, MIN_PASSWORD_LENGTH } from "../auth/password.js";
 import { endTimedOutOnPurpose } from "../auth/sessions.js";
 import { issueSetupToken } from "../auth/setup-token.js";
+import { createSigninLimit } from "../auth/signin-limit.js";
 import { clearTotp, createTotp } from "../auth/totp.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
@@ -35,7 +36,7 @@ import type { RestoreSelfDeps } from "./restore-self.js";
 import type { WallCheckCliDeps } from "./wall-check.js";
 
 const USAGE =
-	"Usage: neo reset-password | disable-2fa | sessions revoke [<session-id>] | device list | device approve [--button] | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)";
+	"Usage: neo reset-password | disable-2fa | sessions revoke [<session-id>] | signin unlock | device list | device approve [--button] | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)";
 /**
  * A name from the database as one safe field on the terminal: control, C1, separator and bidi characters (and the tab that splits the
  * columns) print as `\u{hex}`, so a name cannot act on the terminal or make a line read differently from what it is.
@@ -90,7 +91,7 @@ export async function readLine(
 	}
 }
 
-/** Sets a new password and signs every session out. Returns false when there is no owner yet. */
+/** Sets a new password, signs every session out and clears the sign-in waits. Returns false when there is no owner yet. */
 export async function resetPassword(
 	db: Db,
 	now: number,
@@ -111,6 +112,7 @@ export async function resetPassword(
 			.run();
 		// A session that had already timed out is ended on purpose now too: its run stops.
 		endTimedOutOnPurpose(db);
+		createSigninLimit(db).clearAll();
 		// Resetting the password over SSH means the owner wants to use it: passwordless goes off (D14). The passkeys stay.
 		clearPasswordlessFlag(db, now);
 		writeAudit(db, now, { actor: ACTOR, action: "reset-password" });
@@ -456,6 +458,24 @@ export async function runNeo(
 				) ?? origins.find((o) => o.startsWith("http://"));
 			io.out(
 				`The plain address is open again${plain ? `: ${plain}` : ""} (neod listens on NEO_BIND after the restart).`,
+			);
+			return EXIT.done;
+		} catch (error) {
+			io.err(error instanceof Error ? error.message : "The command failed.");
+			return EXIT.failed;
+		} finally {
+			db.$client.close();
+		}
+	}
+	if (command === "signin" && sub === "unlock" && rest.length === 0) {
+		// The waits after many sign-in attempts, ended from the host itself (root).
+		const db = openDb(env.NEO_DB ?? DEFAULT_DB);
+		try {
+			runMigrations(db);
+			const cleared = createSigninLimit(db).clearAll();
+			writeAudit(db, now(), { actor: ACTOR, action: "signin.unlocked" });
+			io.out(
+				`Cleared ${cleared} sign-in count${cleared === 1 ? "" : "s"}. The counts per address are cleared too.`,
 			);
 			return EXIT.done;
 		} catch (error) {

@@ -1,6 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, test } from "vitest";
-import { login, loginTotp, type TestLogin } from "../../test/signin.js";
+import {
+	knownDevice,
+	login,
+	loginTotp,
+	type TestLogin,
+} from "../../test/signin.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { audit, owner, session, totpRecoveryCode } from "../db/schema.js";
@@ -47,8 +52,20 @@ async function setup() {
 	return { db, auth, clock, code, recoveryCodes, key };
 }
 
-async function challengeFor(auth: Auth, ip = IP): Promise<string> {
-	const result = await login(auth, PASSWORD, ip);
+async function challengeFor(
+	auth: Auth,
+	ip = IP,
+	browser?: string,
+): Promise<string> {
+	const result = await login(
+		auth,
+		PASSWORD,
+		ip,
+		undefined,
+		true,
+		"lan",
+		browser,
+	);
 	if (!("challenge" in result)) throw new Error("expected a challenge");
 	return result.challenge;
 }
@@ -247,34 +264,45 @@ describe("login with TOTP on", () => {
 	});
 });
 
+/** One approved browser for both steps: each approved browser is counted for itself. */
+function oneBrowser(auth: Auth) {
+	const cookie = knownDevice(auth, "Mine", true);
+	return {
+		password: (ip: string) =>
+			login(auth, PASSWORD, ip, undefined, true, "lan", cookie),
+		challenge: (ip: string) => challengeFor(auth, ip, cookie),
+		code: (challenge: string, value: string, ip: string) =>
+			loginTotp(auth, challenge, value, ip, undefined, true, "lan", cookie),
+	};
+}
+
 describe("rate limit shared with the password step", () => {
 	test("5 wrong codes lock the IP out, the right code and the password too", async () => {
 		const { auth, code } = await setup();
-		const challenge = await challengeFor(auth, "7.7.7.7");
+		const browser = oneBrowser(auth);
+		const challenge = await browser.challenge("7.7.7.7");
 		// The password step counted once; four wrong codes make five.
 		for (let i = 0; i < 4; i++) {
-			await fail(() => loginTotp(auth, `x${i}`, "000000", "7.7.7.7"));
+			await fail(() => browser.code(`x${i}`, "000000", "7.7.7.7"));
 		}
 		expect(
-			(await fail(() => loginTotp(auth, challenge, code(), "7.7.7.7"))).code,
+			(await fail(() => browser.code(challenge, code(), "7.7.7.7"))).code,
 		).toBe("FORBIDDEN");
-		expect((await fail(login(auth, PASSWORD, "7.7.7.7"))).code).toBe(
-			"FORBIDDEN",
-		);
+		expect((await fail(browser.password("7.7.7.7"))).code).toBe("FORBIDDEN");
 		// Another IP is unaffected.
 		loginTotp(auth, await challengeFor(auth, "8.8.8.8"), code(), "8.8.8.8");
 	});
 
 	test("the password step does not wipe the count of wrong codes", async () => {
 		const { auth } = await setup();
+		const browser = oneBrowser(auth);
 		let guesses = 0;
 		for (let i = 0; i < 20; i++) {
-			const r = await login(auth, PASSWORD, "6.6.6.6").catch((e: unknown) => e);
+			const r = await browser.password("6.6.6.6").catch((e: unknown) => e);
 			if (!("challenge" in (r as object))) break;
 			guesses++;
 			await fail(() =>
-				loginTotp(
-					auth,
+				browser.code(
 					(r as { challenge: string }).challenge,
 					"000000",
 					"6.6.6.6",
@@ -282,9 +310,7 @@ describe("rate limit shared with the password step", () => {
 			);
 		}
 		expect(guesses).toBeLessThanOrEqual(5);
-		expect((await fail(login(auth, PASSWORD, "6.6.6.6"))).code).toBe(
-			"FORBIDDEN",
-		);
+		expect((await fail(browser.password("6.6.6.6"))).code).toBe("FORBIDDEN");
 	});
 
 	test("a finished sign-in clears the count", async () => {
@@ -299,11 +325,12 @@ describe("rate limit shared with the password step", () => {
 
 	test("parallel wrong codes from one IP are locked out", async () => {
 		const { auth } = await setup();
-		const challenge = await challengeFor(auth, "4.4.4.4");
+		const browser = oneBrowser(auth);
+		const challenge = await browser.challenge("4.4.4.4");
 		const results = await Promise.all(
 			Array.from({ length: 10 }, () =>
 				Promise.resolve()
-					.then(() => loginTotp(auth, challenge, "000000", "4.4.4.4"))
+					.then(() => browser.code(challenge, "000000", "4.4.4.4"))
 					.then(
 						() => "ok",
 						(e: { message: string }) => e.message,
