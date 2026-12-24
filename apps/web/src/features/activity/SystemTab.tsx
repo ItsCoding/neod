@@ -200,12 +200,6 @@ function Facts({ facts }: { facts: SystemFacts }) {
 						</ul>
 					)}
 				</Card>
-				{/* Shown once this build can read SMART; until then the card would only apologise. */}
-				{facts.smart.available ? (
-					<Card title="Disk health (SMART)">
-						<p className="dim">{facts.smart.reason}</p>
-					</Card>
-				) : null}
 			</div>
 		</>
 	);

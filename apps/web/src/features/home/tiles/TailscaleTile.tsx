@@ -7,7 +7,7 @@ import { More, rowsBy, TileHead, TileLoading, TileNote } from "./parts";
 import type { TileDef } from "./registry";
 
 const ROWS = { "1x2": 8, "2x2": 10 } as const;
-const HREF = "/settings/network";
+const HREF = "/settings/tailscale";
 
 function TailscaleBody({ size }: { size: TileSize }) {
 	const on = useFeatures()?.includes("settings.network") === true;
@@ -19,7 +19,7 @@ function TailscaleBody({ size }: { size: TileSize }) {
 				title="Tailscale"
 				text="Tailscale does not answer."
 				href={HREF}
-				linkLabel="Open Network settings"
+				linkLabel="Open Tailscale settings"
 			/>
 		);
 	if (!status.data) return <TileLoading icon="shield" title="Tailscale" />;
@@ -31,7 +31,7 @@ function TailscaleBody({ size }: { size: TileSize }) {
 				title="Tailscale"
 				text="Tailscale is not installed on this host."
 				href={HREF}
-				linkLabel="Open Network settings"
+				linkLabel="Open Tailscale settings"
 			/>
 		);
 	if (ts.backend !== "running" || !ts.ipv4)
@@ -45,7 +45,7 @@ function TailscaleBody({ size }: { size: TileSize }) {
 						: "Tailscale is not connected."
 				}
 				href={HREF}
-				linkLabel="Open Network settings"
+				linkLabel="Open Tailscale settings"
 				aside={<StatusDot kind="warn" />}
 			/>
 		);
@@ -92,7 +92,7 @@ export const tailscaleTile: TileDef = {
 	sizes: ["1x1", "1x2", "2x2"],
 	defaultSize: "1x1",
 	feature: "settings.network",
-	featureOff: "Needs Settings > Network, which is off on this host.",
+	featureOff: "Needs Settings > Tailscale, which is off on this host.",
 	component: ({ size }) => <TailscaleBody size={size} />,
 	open: () => HREF,
 };

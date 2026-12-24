@@ -74,6 +74,32 @@ describe("the docker argv of a volume read", () => {
 		expect(VOLUME_READ_SCRIPT).not.toContain(IMAGE);
 	});
 
+	it("gives a range two more arguments, both whole numbers, and refuses anything else", () => {
+		const args = volumeReadArgs(
+			spec({ op: "range", path: "/x", offset: 8_589_934_592, length: 1 }),
+			"n",
+		);
+		expect(args.slice(-5)).toEqual([
+			"range",
+			"/v/x",
+			"2000",
+			"8589934592",
+			"1",
+		]);
+		for (const bad of [
+			{},
+			{ offset: 0 },
+			{ length: 1 },
+			{ offset: -1, length: 1 },
+			{ offset: 0, length: 1.5 },
+			{ offset: Number.NaN, length: 1 },
+			{ offset: "0; rm -rf /v" as unknown as number, length: 1 },
+		])
+			expect(() =>
+				volumeReadArgs(spec({ op: "range", path: "/x", ...bad }), "n"),
+			).toThrow();
+	});
+
 	it("refuses a volume name that could add a mount option or a flag, and a bad image, path or limit", () => {
 		for (const volume of [
 			"a,target=/etc",
@@ -149,9 +175,10 @@ describe("volumePathProblem", () => {
 describe("the first line of the script", () => {
 	it("is a listing, a file with its size, or one of the known refusals; anything else is not a header", () => {
 		expect(parseVolumeHeader("NEOVOL1 LIST")).toEqual({ kind: "list" });
-		expect(parseVolumeHeader("NEOVOL1 FILE 12")).toEqual({
+		expect(parseVolumeHeader("NEOVOL1 FILE 12 1700000000 -1 42")).toEqual({
 			kind: "file",
 			size: 12,
+			version: "1700000000.-1.42",
 		});
 		expect(parseVolumeHeader("NEOVOL1 ERR LINK")).toEqual({
 			kind: "error",
@@ -164,6 +191,12 @@ describe("the first line of the script", () => {
 			"NEOVOL1 FILE -1",
 			"NEOVOL1 FILE 1x",
 			"NEOVOL1 FILE 99999999999999999",
+			// a size alone says nothing about which version of the file it is
+			"NEOVOL1 FILE 12",
+			"NEOVOL1 FILE -1 1 1 1",
+			"NEOVOL1 FILE 12 1 1 x",
+			"NEOVOL1 FILE 12 1 1 1 1",
+			"NEOVOL1 FILE 99999999999999999 1 1 1",
 			"NEOVOL1 ERR WHATEVER",
 			"NEOVOL2 LIST",
 			"NEOVOL1 LIST extra",
@@ -266,7 +299,18 @@ describe("the mock host's volume read", () => {
 			["sub", "dir"],
 		]);
 		const file = await run(driver, { op: "read", path: "/a.txt" });
-		expect(file.toString("utf8")).toBe("NEOVOL1 FILE 5\nhello");
+		expect(file.toString("utf8")).toBe(
+			"NEOVOL1 FILE 5 1700000000 1700000000 1\nhello",
+		);
+		const part = await run(driver, {
+			op: "range",
+			path: "/a.txt",
+			offset: 1,
+			length: 3,
+		});
+		expect(part.toString("utf8")).toBe(
+			"NEOVOL1 FILE 5 1700000000 1700000000 1\nell",
+		);
 		const deep = await run(driver, { path: "/sub" });
 		expect(deep.toString("utf8")).toContain(hex("b.bin"));
 	});

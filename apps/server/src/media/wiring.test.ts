@@ -4,6 +4,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { fixtureProbe } from "./fixtures.js";
+import { jobCtx } from "./test-support.js";
 import { verdictOf } from "./tv-profile.js";
 import { createMedia, pinned } from "./wiring.js";
 
@@ -65,7 +66,11 @@ function rig(
 	const configCalls: ComposeProject[] = [];
 	const projectCalls: string[] = [];
 	const removed: string[] = [];
+	/** Set: the removal of leftover containers ends only when this does. */
+	const slowRemoval: { until?: Promise<void> } = {};
+	const jobImpls = new Map<string, { run(ctx: unknown): Promise<unknown> }>();
 	const failStart = { value: "" };
+	const errors: unknown[][] = [];
 	const media = createMedia({
 		db,
 		host: {
@@ -79,12 +84,19 @@ function rig(
 				},
 				removeLabelled: async (l: string) => {
 					removed.push(l);
+					await slowRemoval.until;
 					return 0;
 				},
 			},
 		} as never,
 		jobs: {
-			register: (impl: { kind: string }) => registered.push(impl.kind),
+			register: (impl: {
+				kind: string;
+				run(ctx: unknown): Promise<unknown>;
+			}) => {
+				registered.push(impl.kind);
+				jobImpls.set(impl.kind, impl);
+			},
 			start: async (kind: string, params: unknown) => {
 				started.push({ kind, params });
 				if (failStart.value) throw new Error(failStart.value);
@@ -113,7 +125,7 @@ function rig(
 		},
 		nas: nas as never,
 		clock: () => now,
-		onError: () => {},
+		onError: (...said: unknown[]) => errors.push(said),
 	});
 	return {
 		media,
@@ -123,7 +135,10 @@ function rig(
 		configCalls,
 		projectCalls,
 		removed,
+		slowRemoval,
+		jobImpls,
 		failStart,
+		errors,
 		tick: (ms: number) => {
 			now += ms;
 		},
@@ -345,5 +360,58 @@ describe("createMedia", () => {
 		expect(t.removed).toEqual(["dev.neo.media=1"]);
 		t.media.stop();
 		expect(t.listeners).toHaveLength(0);
+	});
+});
+
+describe("media work while the leftover containers of a stopped neod are still being removed", () => {
+	// the removal asks for every media container by label: run beside other media work it would take that one's too
+	const held = () => {
+		const t = rig();
+		let release = () => {};
+		t.slowRemoval.until = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		return { t, release: () => release(), starting: t.media.start() };
+	};
+
+	test.each(["media.tv-version", "media.scan", "media.tidy"])(
+		"%s starts its work only after them",
+		async (kind) => {
+			const { t, release, starting } = held();
+			const run = t.jobImpls
+				.get(kind)
+				?.run(jobCtx({ stack: "jellyfin", items: [] }).ctx);
+			// how the work ends is not the point: the rig has no media folder
+			const over = Promise.allSettled([run]);
+			await new Promise((resolve) => setTimeout(resolve, 10));
+			expect(t.configCalls).toHaveLength(0);
+			release();
+			await Promise.all([starting, over]);
+			expect(t.configCalls).toHaveLength(1);
+			t.media.stop();
+		},
+	);
+
+	test("removing a TV version waits for them too", async () => {
+		const { t, release, starting } = held();
+		const over = Promise.allSettled([
+			t.media.service.deleteVersion("jellyfin", "nothing"),
+		]);
+		await new Promise((resolve) => setTimeout(resolve, 10));
+		expect(t.configCalls).toHaveLength(0);
+		release();
+		await Promise.all([starting, over]);
+		expect(t.configCalls).toHaveLength(1);
+		t.media.stop();
+	});
+
+	test("a removal that fails is said, and the start goes on", async () => {
+		const t = rig();
+		t.slowRemoval.until = Promise.reject(new Error("docker did not finish"));
+		await t.media.start();
+		expect(t.errors.map(String)).toEqual([
+			"the leftover TV-version containers were not removed,Error: docker did not finish",
+		]);
+		t.media.stop();
 	});
 });

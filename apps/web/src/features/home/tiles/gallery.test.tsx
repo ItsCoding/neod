@@ -157,12 +157,12 @@ describe("every registered tile", () => {
 		expect(open("network-devices")).toBe("/network/devices");
 		expect(open("updates")).toBe("/maintenance");
 		expect(open("published-apps")).toBe("/docker");
-		expect(open("sessions")).toBe("/settings/security");
-		expect(open("tailscale")).toBe("/settings/network");
+		expect(open("sessions")).toBe("/settings/sign-in");
+		expect(open("tailscale")).toBe("/settings/tailscale");
 		expect(open("notes")).toBe("/notes");
 		expect(open("drop")).toBe("/drop");
 		expect(open("assistant")).toBe("/assistant");
-		expect(open("system-info")).toBe("/settings/system");
+		expect(open("system-info")).toBe("/settings/about");
 		expect(open("network-globe")).toBe("/network/traffic");
 		expect(open("connections")).toBe("/network/traffic");
 		expect(open("traffic")).toBe("/network/traffic");

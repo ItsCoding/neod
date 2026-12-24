@@ -1,5 +1,6 @@
 # shellcheck shell=bash disable=SC2034
-# Stage 63: drives (Disk > Drives). Mounts a small tmpfs on /media/neo (install/units/media-neo.mount: root 0755, nosuid, nodev,
+# Stage 63: drives (Disk > Drives). First, on a panel and on a second box, smartmontools, which reads the health of a drive; the
+# rest is for the panel only. It mounts a small tmpfs on /media/neo (install/units/media-neo.mount: root 0755, nosuid, nodev,
 # noexec), the folder neo-helper mounts removable drives below (one folder per drive, made and removed by the helper). A tmpfs, so
 # that the folders, which are named after the drives' labels, never reach the root disk and none outlives a reboot. Then it makes
 # sure the programs that change a drive are there:
@@ -10,6 +11,27 @@
 # Disk > Drives offers only what is there (the helper refuses a format or a partition whose program is missing, and says which
 # package gives it). Nothing here mounts or formats anything: the helper does that when the owner asks (a format and a partition
 # always with the sign-in confirmation).
+
+# smartmontools: `drive.health` of neo-helper runs /usr/sbin/smartctl. Optional like the tools below: when it cannot be installed
+# this logs it and goes on, and Disk > Drives says that the tool is missing. Installing it starts Debian's smartd, which watches
+# every drive and mails root: neod switches that service off where neod brought the package. A smartmontools that was there before
+# is not touched.
+if [ ! -x /usr/sbin/smartctl ]; then
+	smart_unit_state="$(systemctl show -p LoadState --value smartmontools.service 2>/dev/null || true)"
+	log "installing smartmontools (optional: Disk > Drives reads the health of the drives with it)"
+	DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
+	if ! DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends smartmontools >/dev/null 2>&1; then
+		log "drives: smartmontools could not be installed; Disk > Drives shows no drive health until it is (run the installer again)"
+	fi
+	if [ "$smart_unit_state" != loaded ] &&
+		[ "$(systemctl show -p LoadState --value smartmontools.service 2>/dev/null || true)" = loaded ]; then
+		systemctl disable --now smartmontools.service >/dev/null 2>&1 ||
+			log "drives: smartd could not be switched off (systemctl disable --now smartmontools.service)"
+	fi
+fi
+if neo_is_worker; then
+	return 0
+fi
 
 NEO_MEDIA_ROOT=/media/neo
 drives_changed=0

@@ -6,6 +6,7 @@ import {
 	DiskScanProgress,
 	DiskScanResult,
 } from "./disk.js";
+import { DriveHealthArgs, DriveReading } from "./drive-health.js";
 import {
 	DriveEjectArgs,
 	DriveEjectResult,
@@ -605,6 +606,13 @@ export const HELPER_OPS = {
 		args: DrivesArgs,
 		result: DriveList,
 		timeoutMs: 20_000,
+	},
+	// The health of one drive (Disk > Drives, drive health): smartctl reads it and changes nothing, and a sleeping disk is not woken.
+	// The one argument is a drive id of `disk.drives`; path, device type and options come from the helper's own read and table.
+	"drive.health": {
+		args: DriveHealthArgs,
+		result: DriveReading,
+		timeoutMs: 60_000,
 	},
 	// Disk > Drives, D2: mount, unmount, eject, format and partition a drive. Each one names a drive by the id of `disk.drives` and
 	// a device by its `/dev` path; the helper reads the drives again as root, compares the id and applies the rule of

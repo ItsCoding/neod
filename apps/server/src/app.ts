@@ -163,7 +163,9 @@ import {
 	registerWallpaperRoutes,
 	WallpaperStore,
 } from "./desktop/wallpaper.js";
+import { createDriveHealth } from "./disk/health/wire.js";
 import { createDisk } from "./disk/wiring.js";
+import { createDiskUse } from "./diskuse/wiring.js";
 import { Dns } from "./dns/service.js";
 import { imageProjectFiles } from "./docker/image-projects/files.js";
 import { ImageProjectService } from "./docker/image-projects/service.js";
@@ -298,6 +300,7 @@ import { StorageGates } from "./stacks/storage-gate.js";
 import type { StackRow } from "./stacks/store.js";
 import { WallNotice } from "./stacks/wall-notice.js";
 import { WALL_REPORT } from "./stacks/wall-report.js";
+import { waitAMoment } from "./start-wait.js";
 import { runStartup } from "./startup.js";
 import { UNLOCK_DNS_DIR } from "./statelock/config.js";
 import {
@@ -905,11 +908,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			new LanSubnets(deps.db, stackRoots.lanSubnet ?? "172.29.0.0/16"),
 		);
 	}
-	app.addHook("onReady", async () => {
-		await stacks?.start();
-		await stacks?.settleDeletes();
-		await stacks?.settleDeploys();
-	});
+	// Settling a deploy that ended while neod was down asks Docker (the stack's volumes and images).
+	app.addHook("onReady", async () =>
+		waitAMoment(async () => {
+			await stacks?.start();
+			await stacks?.settleAtStart();
+		}, failed("the stacks could not be settled")),
+	);
 	app.addHook("onClose", async () => stacks?.stop());
 	// The App Store (docs/app-store.md): catalog templates, converted and kept on this box.
 	let catalog = deps.services?.catalog;
@@ -1299,18 +1304,19 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onReady", async () => created.settle());
 		// restic containers a killed neo left behind hold the repository lock (review 7, N2-m3)
 		app.addHook("onReady", async () => {
-			await sweepResticContainers(deps.host.docker, {
-				jobRunning: jobRunningOf(jobs),
-				log: (message) => app.log.warn(message),
-			})
-				.then((swept) => {
-					if (swept.length > 0)
-						app.log.info(
-							{ containers: swept },
-							"restic containers of an earlier start were removed",
-						);
-				})
-				.catch(failed("restic container sweep failed"));
+			const sweepFailed = failed("restic container sweep failed");
+			// a sweep that fails never keeps neod from starting, now or before
+			await waitAMoment(async () => {
+				const swept = await sweepResticContainers(deps.host.docker, {
+					jobRunning: jobRunningOf(jobs),
+					log: (message) => app.log.warn(message),
+				});
+				if (swept.length > 0)
+					app.log.info(
+						{ containers: swept },
+						"restic containers of an earlier start were removed",
+					);
+			}, sweepFailed).catch(sweepFailed);
 		});
 	}
 	// Notifications (B7): e-mail and Web Push to neo's own app. The mock host of the e2e specs may name a fake push service (loopback
@@ -1720,8 +1726,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onClose", async () => offSweep());
 	}
 	app.addHook("onReady", async () => {
-		// Docker's networks are read before the first apply, so an app route that collides with one is never served.
-		await appTargets?.refresh();
+		// Docker's networks are read before the first apply, so an app route that collides with one is never served. A Docker that
+		// does not answer is not waited for: the check then knows this server's interfaces (Docker's bridges are among them), and
+		// the gateway's later re-checks read the networks again.
+		await waitAMoment(
+			async () => appTargets?.refresh(),
+			failed("app target check failed"),
+		);
 		// An app route without an app (a crash between the two writes) is removed before the first configuration.
 		await desktopApps?.sweepOrphans().catch(() => undefined);
 		await gateway?.start();
@@ -2728,7 +2739,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			: undefined);
 	if (autoUpdate) {
 		attentionSources.push(() => autoUpdate.attention());
-		app.addHook("onReady", async () => autoUpdate.start());
+		// settling and the move of the old settings read the stacks; the first tick still comes only after both
+		app.addHook("onReady", async () =>
+			waitAMoment(
+				() => autoUpdate.start(),
+				failed("auto-update could not start"),
+			),
+		);
 		app.addHook("onClose", async () => autoUpdate.stop());
 	}
 	// The Activity app: samples the cgroups, Docker and libvirt, keeps the history in `activity_sample` and the timeline in
@@ -3128,6 +3145,35 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	// Scans a stopped neo left running are over before the job service settles its own rows.
 	app.addHook("onReady", async () => disk.start());
 	app.addHook("onClose", async () => disk.stop());
+	// Who reads and writes how much (Disk > Drives, Activity > Disk use): one look a minute at this server and each box.
+	const diskUse = createDiskUse({
+		db: deps.db,
+		host: deps.host,
+		// the box service itself, not a stand-in a test puts in its place
+		boxes: boxesParts?.service,
+		clock: deps.clock,
+		log: (line) => app.log.warn(line),
+		onError: (what, error) => failed(what)(error),
+	});
+	app.addHook("onReady", async () => diskUse.start());
+	app.addHook("onClose", async () => diskUse.stop());
+	// The health of the drives (Disk > Drives), of this box and of the boxes. Always on, like the Disk app.
+	const driveHealth =
+		deps.services?.driveHealth ??
+		createDriveHealth({
+			db: deps.db,
+			local: deps.host.helper,
+			counts: diskUse.service,
+			boxes,
+			clock: deps.clock,
+			serverName: () => new LookStore(deps.db).local().name ?? hostname(),
+			// the mock host (development, end-to-end specs) does not make anyone wait three minutes
+			...(process.env.NEO_HOST === "mock" ? { firstAfterMs: 2000 } : {}),
+			onError: (what, error) => failed(what)(error),
+		});
+	attentionSources.push(() => driveHealth.attention());
+	app.addHook("onReady", async () => driveHealth.start());
+	app.addHook("onClose", async () => driveHealth.stop());
 	// neo Drop: the history, devices, uploads and the Drop folder. Always on (a NAS target needs the storage service).
 	const drop = createDrop({
 		db: deps.db,
@@ -3198,7 +3244,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			: undefined;
 	if (mediaWiring) {
 		const wired = mediaWiring;
-		app.addHook("onReady", async () => wired.start());
+		// the containers a stopped neod left behind are removed through Docker
+		app.addHook("onReady", async () =>
+			waitAMoment(() => wired.start(), failed("media could not start")),
+		);
 		app.addHook("onClose", async () => wired.stop());
 	}
 	// API tokens (MCP access): the table and the check of a token session. Always on; /mcp itself needs the Assistant's tools.
@@ -3360,6 +3409,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		activity: activityService,
 		processOverview,
 		disk: disk.parts,
+		driveHealth,
+		diskUse: diskUse.service,
 		drop,
 		media: deps.services?.media ?? mediaWiring?.service,
 		netflows: netflowsService,
@@ -3906,6 +3957,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		refusal: refusals,
 		peerAddress: deps.terminal?.peerAddress,
 		docker: () => dockerServices,
+		refusedAccess: (reason, ip, actor) =>
+			accessService.refused(reason, ip, actor),
 	});
 
 	registerTerminalPaste(app, {

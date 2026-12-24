@@ -11,10 +11,12 @@ import type { FilesApi } from "./client";
 import { Question } from "./dialogs";
 import { FolderRows } from "./parts/FolderRows";
 import { PathCrumbs } from "./parts/PathCrumbs";
-import { baseName, isFolder, joinPath, parentOf } from "./paths";
+import { baseName, isFolder, joinPath, nameProblem, parentOf } from "./paths";
 import { PlaceSelect } from "./places";
 
 const SHOWN = 6;
+/** The server's sentence for a name that is taken. */
+const TAKEN = "Already exists";
 
 /** The names of what a bulk action is about: the first few, then how many more. */
 function NameList({ names }: { names: readonly string[] }) {
@@ -110,7 +112,8 @@ function useBatch(
 		setTotal(names.length);
 		const outcome = await run(names, setDone);
 		setBusy(false);
-		const all = results
+		// the items of the last try are replaced by their new outcome; other names (a copy that was renamed) stand alone
+		const all = results?.some((r) => names.includes(r.name))
 			? results.map((r) => outcome.find((o) => o.name === r.name) ?? r)
 			: outcome;
 		if (all.every((r) => r.ok)) onClose(all);
@@ -227,6 +230,7 @@ export function FolderPickerDialog({
 	verb,
 	names,
 	from,
+	outside = false,
 	api,
 	places,
 	grouped = false,
@@ -238,6 +242,7 @@ export function FolderPickerDialog({
 	checking = false,
 	onSubmit,
 	onClose,
+	onStop,
 }: {
 	/** What moving could break is still being asked. */
 	checking?: boolean;
@@ -249,8 +254,10 @@ export function FolderPickerDialog({
 	warning?: string;
 	verb: "Move" | "Copy";
 	names: readonly string[];
-	/** The folder the items are in. */
+	/** The folder the items are in; with `outside`, only where the picker starts. */
 	from: string;
+	/** The items are not in a folder of this server (a file of a volume): any folder may take them. */
+	outside?: boolean;
 	api: FilesApi;
 	places: readonly FilePlace[];
 	home: string | undefined;
@@ -263,8 +270,13 @@ export function FolderPickerDialog({
 		onProgress: (done: number) => void,
 	) => Promise<BatchResult[]>;
 	onClose: (results: BatchResult[] | null) => void;
+	/** The work can be called off while it runs: a "Stop" button, and closing the dialog does the same. */
+	onStop?: () => void;
 }) {
 	const [dir, setDir] = useState(from);
+	// with `outside`, the one item may get another name: a file of a volume is not in the folder it goes to
+	const [newName, setNewName] = useState(names[0] ?? "");
+	const [tried, setTried] = useState<{ dir: string; name: string }>();
 	const { busy, done, total, results, start } = useBatch(
 		(some, onProgress) => onSubmit(dir, some, onProgress),
 		onClose,
@@ -281,38 +293,59 @@ export function FolderPickerDialog({
 		.filter((e) => isFolder(e) && e.type === "dir")
 		.sort((a, b) => a.name.localeCompare(b.name));
 	// A folder that is being moved cannot be entered as a destination.
-	const moving = new Set(names.map((n) => joinPath(from, n)));
+	const moving = new Set(outside ? [] : names.map((n) => joinPath(from, n)));
 	const side = sideOf(dir, places);
-	const crossing = side !== sideOf(from, places);
+	const crossing = !outside && side !== sideOf(from, places);
 	const same = verb === "Move" && dir === from;
 	const target = baseName(dir) || "/";
+	// what the last try was told, while the folder and the name are still the ones it was about
+	const refused =
+		outside && tried?.dir === dir && tried.name === newName
+			? results?.find((r) => !r.ok)?.error
+			: undefined;
+	const inUse =
+		!busy && (listing.data?.entries.some((e) => e.name === newName) ?? false);
+	const nameError = outside
+		? (nameProblem(newName) ?? (inUse || refused === TAKEN ? TAKEN : null))
+		: null;
 
 	const submit = async (event: FormEvent) => {
 		event.preventDefault();
-		if (busy || checking || crossing || same || unlisted) return;
-		await start(names);
+		if (busy || checking || crossing || same || unlisted || nameError) return;
+		if (outside) setTried({ dir, name: newName });
+		await start(outside ? [newName] : names);
 	};
 
 	return (
 		<Dialog
 			open
-			onOpenChange={(open) => !open && !busy && onClose(results)}
+			onOpenChange={(open) => {
+				if (open) return;
+				if (busy) onStop?.();
+				else onClose(results);
+			}}
 			title={`${verb} ${names.length} ${names.length === 1 ? "item" : "items"} to…`}
 			size="md"
 			footer={
-				results ? (
+				results && !outside ? (
 					<Button onClick={() => onClose(results)}>Close</Button>
 				) : (
 					<>
-						<Button onClick={() => onClose(null)} disabled={busy}>
-							Cancel
-						</Button>
+						{busy && onStop ? (
+							<Button onClick={onStop}>Stop</Button>
+						) : (
+							<Button onClick={() => onClose(null)} disabled={busy}>
+								Cancel
+							</Button>
+						)}
 						<Button
 							type="submit"
 							form="fb-pick-form"
 							variant="primary"
 							loading={busy || checking}
-							disabled={checking || crossing || same || unlisted}
+							disabled={
+								checking || crossing || same || unlisted || nameError !== null
+							}
 						>
 							{busy
 								? `${verb === "Move" ? "Moving" : "Copying"} ${done} of ${total}`
@@ -385,7 +418,27 @@ export function FolderPickerDialog({
 				{same ? (
 					<Banner kind="info">The items are in this folder already.</Banner>
 				) : null}
-				{results ? (
+				{outside ? (
+					<Field
+						className="mt16"
+						label="Name"
+						htmlFor="fb-pick-name"
+						error={nameError ?? undefined}
+					>
+						<Input
+							id="fb-pick-name"
+							mono
+							value={newName}
+							invalid={nameError !== null}
+							disabled={busy}
+							onChange={(e) => setNewName(e.target.value)}
+						/>
+					</Field>
+				) : null}
+				{refused !== undefined && refused !== TAKEN ? (
+					<Banner kind="error">{refused}</Banner>
+				) : null}
+				{results && !outside ? (
 					<Failures results={results} busy={busy} onRetry={start} />
 				) : null}
 			</form>

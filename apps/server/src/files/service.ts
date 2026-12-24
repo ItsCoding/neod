@@ -888,6 +888,8 @@ export class FilesService {
 			const started = call;
 			const stop = () => started.abort();
 			input.signal?.addEventListener("abort", stop, { once: true });
+			// called off while the helper was being started: that abort is not heard again
+			if (input.signal?.aborted) stop();
 			// The helper may answer before it has read everything (the name is taken): then its input closes under the pipe.
 			const piped = pipelineAsync(input.stream, started.stdin).catch(() => {});
 			// Once the whole body is in the helper's hands it must answer soon (a machine's helper may not): then it is stopped and the slot freed.

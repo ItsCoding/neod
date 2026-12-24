@@ -7,19 +7,13 @@ import {
 	RouterProvider,
 } from "@tanstack/react-router";
 import { render, screen, waitFor } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { mockViewport } from "@/test/media";
 import { SettingsPage } from "../SettingsPage";
-import {
-	dnsStatus,
-	gatewayStatus,
-	tailscaleStatus,
-	unconfiguredGateway,
-} from "./fixtures";
-import { NetworkPage } from "./NetworkPage";
+import { dnsStatus, gatewayStatus, unconfiguredGateway } from "./fixtures";
+import { NamesPage } from "./NamesPage";
 
 const api = vi.hoisted(() => ({
 	features: { list: { query: vi.fn() } },
@@ -42,13 +36,13 @@ function renderAt(path: string) {
 			}),
 			createRoute({
 				getParentRoute: () => root,
-				path: "/settings/network",
-				component: NetworkPage,
+				path: "/settings/names",
+				component: NamesPage,
 			}),
 			createRoute({
 				getParentRoute: () => root,
-				path: "/settings/security",
-				component: () => <div>security</div>,
+				path: "/settings/appearance",
+				component: () => <div>appearance</div>,
 			}),
 		]),
 		history: createMemoryHistory({ initialEntries: [path] }),
@@ -74,22 +68,29 @@ beforeEach(() => {
 		"settings.network",
 		"gateway",
 	]);
-	api.network.tailscale.status.query.mockResolvedValue(tailscaleStatus());
 	api.network.gateway.status.query.mockResolvedValue(gatewayStatus());
 	api.network.dns.status.query.mockResolvedValue(dnsStatus());
 });
 
-describe("NetworkPage states", () => {
-	it("shows a skeleton under the heading while Tailscale and the gateway load, not a blank page", async () => {
-		api.network.tailscale.status.query.mockReturnValue(new Promise(() => {}));
+describe("NamesPage and the Tailscale page", () => {
+	it.each([
+		["with the gateway", ["settings", "settings.network", "gateway"]],
+		["without the gateway", ["settings", "settings.network"]],
+	])("links to Tailscale %s", async (_name, features) => {
+		api.features.list.query.mockResolvedValue(features);
+		renderAt("/settings/names");
+		const link = await screen.findByRole("link", { name: "Tailscale" });
+		expect(link.getAttribute("href")).toBe("/settings/tailscale");
+	});
+});
+
+describe("NamesPage states", () => {
+	it("shows a skeleton under the heading while the gateway loads, not a blank page", async () => {
 		api.network.gateway.status.query.mockReturnValue(new Promise(() => {}));
-		renderAt("/settings/network");
+		renderAt("/settings/names");
 		expect(
-			await screen.findByRole("heading", { level: 1, name: "Network" }),
+			await screen.findByRole("heading", { level: 1, name: "Names & DNS" }),
 		).toBeTruthy();
-		expect(
-			(await screen.findByLabelText("Tailscale")).querySelector(".skel"),
-		).not.toBeNull();
 		await waitFor(() =>
 			expect(
 				screen.getByLabelText("Gateway").querySelector(".skel"),
@@ -97,42 +98,28 @@ describe("NetworkPage states", () => {
 		);
 	});
 
-	it("says why Tailscale cannot be read and asks again on Try again", async () => {
-		const user = userEvent.setup();
-		api.network.tailscale.status.query
-			.mockRejectedValueOnce(new Error("tailscaled is not running"))
-			.mockResolvedValue(tailscaleStatus());
-		renderAt("/settings/network");
-		expect(
-			await screen.findByText("Could not read the Tailscale state"),
-		).toBeTruthy();
-		expect(screen.getByText("tailscaled is not running")).toBeTruthy();
-		await user.click(screen.getByRole("button", { name: "Try again" }));
-		expect(await screen.findByText("Connected")).toBeTruthy();
-		expect(screen.queryByText("Could not read the Tailscale state")).toBeNull();
-	});
-
 	it("says why the gateway cannot be read and offers Try again", async () => {
 		api.network.gateway.status.query.mockRejectedValue(
 			new Error("caddy is down"),
 		);
-		renderAt("/settings/network");
+		renderAt("/settings/names");
 		expect(await screen.findByText("Could not read the gateway")).toBeTruthy();
 		expect(screen.getByText("caddy is down")).toBeTruthy();
 		expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
 	});
 });
 
-describe("NetworkPage", () => {
-	it("shows Tailscale, the gateway and the Tailscale mode, but no LAN mode without its feature", async () => {
-		renderAt("/settings/network");
-		expect(await screen.findByText("Connected")).toBeTruthy();
+describe("NamesPage", () => {
+	it("shows the gateway and the Tailscale mode, but no LAN mode without its feature, and no Tailscale card", async () => {
+		renderAt("/settings/names");
 		expect(await screen.findByText("Internal DNS & gateway")).toBeTruthy();
 		expect(
 			await screen.findByRole("switch", { name: "Tailscale mode" }),
 		).toBeTruthy();
 		expect(screen.queryByRole("switch", { name: "LAN mode" })).toBeNull();
 		expect(screen.getByText("How it resolves")).toBeTruthy();
+		expect(screen.queryByLabelText("Tailscale")).toBeNull();
+		expect(screen.queryByText("Connected")).toBeNull();
 	});
 
 	it("LAN mode appears with the feature gateway.lan-dns", async () => {
@@ -142,7 +129,7 @@ describe("NetworkPage", () => {
 			"gateway",
 			"gateway.lan-dns",
 		]);
-		renderAt("/settings/network");
+		renderAt("/settings/names");
 		expect(
 			await screen.findByRole("switch", { name: "LAN mode" }),
 		).toBeTruthy();
@@ -160,13 +147,13 @@ describe("NetworkPage", () => {
 				},
 			}),
 		);
-		renderAt("/settings/network");
+		renderAt("/settings/names");
 		expect(await screen.findByText("No private DNS is answering")).toBeTruthy();
 	});
 
 	it("before the names are set only the gateway card shows", async () => {
 		api.network.gateway.status.query.mockResolvedValue(unconfiguredGateway());
-		renderAt("/settings/network");
+		renderAt("/settings/names");
 		expect(
 			await screen.findByRole("button", {
 				name: "Set up names and certificate",
@@ -175,26 +162,31 @@ describe("NetworkPage", () => {
 		expect(screen.queryByText("Private DNS")).toBeNull();
 	});
 
-	it("without the gateway feature only Tailscale shows", async () => {
+	it("without the gateway feature it says what needs the gateway", async () => {
 		api.features.list.query.mockResolvedValue(["settings", "settings.network"]);
-		renderAt("/settings/network");
-		expect(await screen.findByText("Connected")).toBeTruthy();
+		renderAt("/settings/names");
+		expect(
+			await screen.findByLabelText("Names, certificate and DNS"),
+		).toBeTruthy();
 		expect(screen.queryByText("Internal DNS & gateway")).toBeNull();
 		expect(api.network.gateway.status.query).not.toHaveBeenCalled();
 	});
 
-	it("the section tabs and the phone list offer Network only with its feature", async () => {
-		renderAt("/settings/network");
+	it("the section tabs and the phone list offer Names & DNS only with their feature", async () => {
+		renderAt("/settings/names");
 		expect(
-			await screen.findByRole("tab", { name: "Security & keys" }),
+			await screen.findByRole("tab", { name: "Sign-in security" }),
 		).toBeTruthy();
-		// The strip shows as soon as two sections are known (System is always there), so Network may load after it.
-		expect(await screen.findByRole("tab", { name: "Network" })).toBeTruthy();
+		// The strip shows as soon as two sections are known (About is always there), so this one may load after it.
+		expect(
+			await screen.findByRole("tab", { name: "Names & DNS" }),
+		).toBeTruthy();
 	});
 
-	it("the phone settings list has a Network row", async () => {
+	it("the phone settings list has a Names & DNS row and a Tailscale row", async () => {
 		mockViewport(false);
 		renderAt("/settings");
-		expect(await screen.findByText("Network")).toBeTruthy();
+		expect(await screen.findByText("Names & DNS")).toBeTruthy();
+		expect(screen.getByText("Tailscale")).toBeTruthy();
 	});
 });

@@ -221,8 +221,10 @@ export function createLocalExecutor(
 				stdout.end();
 				return code;
 			});
+			// As with the socket: a call that is stopped before the answer (no `end`, only `close`) must not wait for ever.
+			const closed = new Promise<void>((done) => stdout.once("close", done));
 			return {
-				header: awaitHeader(stdout, () => ""),
+				header: awaitHeader(stdout, () => "", closed),
 				body: stdout,
 				stdin,
 				abort() {

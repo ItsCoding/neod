@@ -309,7 +309,7 @@ export class VsCodeService {
 		if (!this.#d.gateway())
 			throw new NeoError(
 				"UNAVAILABLE",
-				"Set up the gateway first (Settings > Network): VS Code in neod is served through it",
+				"Set up the gateway first (Settings > Names & DNS): VS Code in neod is served through it",
 			);
 		const current = this.#insts.get(machine.ownerId);
 		if (

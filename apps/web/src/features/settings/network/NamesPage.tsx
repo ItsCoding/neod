@@ -1,4 +1,5 @@
 import { zoneOf } from "@neo/shared";
+import { NavLink } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Skeleton } from "@/components/ui/empty";
 import { SectionHead } from "@/components/ui/page-header";
@@ -10,8 +11,7 @@ import { DnsModePanel } from "./DnsModePanel";
 import { GatewayCard } from "./GatewayCard";
 import { LanPanel } from "./LanPanel";
 import { LockCard } from "./LockCard";
-import { useDnsStatus, useGatewayStatus, useTailscaleStatus } from "./queries";
-import { TailscaleCard } from "./TailscaleCard";
+import { useDnsStatus, useGatewayStatus } from "./queries";
 import { TailscaleSteps } from "./TailscaleSteps";
 import "../settings.css";
 import "./network.css";
@@ -30,12 +30,11 @@ function TryAgain({
 	);
 }
 
-/** Settings > Network: Tailscale, the gateway (names, token, certificate), the two DNS modes and the lock. */
-export function NetworkPage() {
+/** Settings > Names & DNS: the gateway (names, token, certificate), the two DNS modes and the lock. */
+export function NamesPage() {
 	const features = useFeatures();
 	const gatewayOn = features?.includes("gateway") ?? false;
 	const lanOn = features?.includes("gateway.lan-dns") ?? false;
-	const tailscale = useTailscaleStatus();
 	const gateway = useGatewayStatus(gatewayOn);
 	const dns = useDnsStatus(gatewayOn);
 
@@ -49,23 +48,8 @@ export function NetworkPage() {
 
 	return (
 		<div className="set">
-			<SettingsHead current="network" />
+			<SettingsHead current="names" />
 			<div className="set-sections">
-				{tailscale.isError ? (
-					<Banner
-						kind="error"
-						title="Could not read the Tailscale state"
-						action={<TryAgain query={tailscale} />}
-					>
-						{errorText(tailscale.error)}
-					</Banner>
-				) : tailscale.data ? (
-					<TailscaleCard status={tailscale.data} />
-				) : (
-					<section aria-label="Tailscale">
-						<Skeleton kind="rows" lines={3} />
-					</section>
-				)}
 				{gatewayOn && gateway.isError ? (
 					<Banner
 						kind="error"
@@ -129,14 +113,20 @@ export function NetworkPage() {
 						<LockCard status={gateway.data} />
 					</>
 				) : null}
+				{features ? (
+					<p className="set-ts-names">
+						The Tailscale connection and its routes are under{" "}
+						<NavLink href="/settings/tailscale">Tailscale</NavLink>.
+					</p>
+				) : null}
 			</div>
 		</div>
 	);
 }
 
 /**
- * What the gateway gives, shown but off while this neo has no gateway, so the Tailscale card's promise of names, a certificate
- * and DNS has a place to point at.
+ * What the gateway gives, shown but off while this neo has no gateway, so the page says what is missing and the Tailscale
+ * page's line has a place to point at.
  */
 function NeedsGateway() {
 	return (

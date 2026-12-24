@@ -165,10 +165,6 @@ export function facts(patch: Partial<SystemFacts> = {}): SystemFacts {
 			known: true,
 			units: [{ unit: "neo-backup.service", description: "Neo backup run" }],
 		},
-		smart: {
-			available: false,
-			reason: "SMART needs a helper this version lacks.",
-		},
 		...patch,
 	};
 }

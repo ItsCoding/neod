@@ -710,10 +710,11 @@ as one fixed job with a fixed script: no word of what you click is ever put into
 
 - **Before it starts** the panel says what it will do and write: how much memory it will test, how much it will write to the
   disk, about how many minutes it takes, how many machines are running (they slow the test down and are slowed down by it) and
-  which Debian packages it would install first. Nothing is installed until you agree: `smartmontools` (disk health),
-  `memtester`, `fio` (disk speed) and `sysbench` (processor). They come from the box's Debian mirrors, once. Debian starts
-  `smartd` (a service that watches every drive and mails root) when `smartmontools` is installed; if the check brought the
-  package, it switches that service off again. A `smartmontools` that was there before is left as it was.
+  which Debian packages it would install first. Nothing is installed until you agree: `memtester`, `fio` (disk speed),
+  `sysbench` (processor) and, where the installer could not bring it, `smartmontools` (disk health; the installer installs it
+  for the drive health of Disk > Drives, on both boxes). They come from the box's Debian mirrors, once. Debian starts `smartd`
+  (a service that watches every drive and mails root) when `smartmontools` is installed; if the check brought the package, it
+  switches that service off again. A `smartmontools` that was there before is left as it was.
 - **It refuses to start** while a backup, a restore, a move, an update, a download, an image or stack job, a machine being
   created or a disk job runs on that box, and says which; try again when it is over. The other way round too: **while a check
   runs on the first box, heavy work does not start next to it.** A backup, a restore, a move, a deployment, a download, an image
@@ -826,6 +827,9 @@ The screens use the quick disk test only. The full test, which takes hours, is n
 Apart from the colours above, nothing changes while there is one box, or where Settings is not allowed (the boxes are not read
 there).
 
+- **Disk > Drives.** The drives stand under a heading per box, with each box's health and writes (`docs/disk.md`, "Drive health").
+  The second box's drives are only looked at: no partitions, no buttons. While it is off its cards keep the last values and say
+  from when; **Check now** waits until it answers.
 - **Machines list.** Each machine carries a chip with its box's name and colour, and a second row of filter chips ("All boxes",
   each box, with counts) sits beside the status filter. The sidebar names the box under each machine and, in place of the host
   capacity, shows **Free on each box** (free memory and free disk of each; a box that is not online says so and shows no numbers).

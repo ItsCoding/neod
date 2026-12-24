@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ScopeCounters, ScopeSnapshot } from "../ports.js";
+import { type IoDevices, ioDevices } from "./disk-counters.js";
 
 // cgroup v2 under `<root>/sys/fs/cgroup`. A scope's counters include everything below it, so one directory per VM, container or
 // service is enough: `machine.slice/*.scope` (libvirt), `system.slice/*.service` and `system.slice/docker-*.scope` (Docker with
@@ -39,18 +40,25 @@ export function parseInactiveFile(content: string | null): number {
 	return match ? Number(match[1]) : 0;
 }
 
-/** `rbytes` and `wbytes` of `io.stat`, summed over the devices. A line without them adds nothing. */
-export function parseIoStat(content: string | null): {
+/**
+ * `rbytes` and `wbytes` of `io.stat`, summed over the devices that count (`ioDevices`: a byte that goes through LVM or LUKS
+ * has a line per layer), or over all of them without that set. A line without the numbers adds nothing.
+ */
+export function parseIoStat(
+	content: string | null,
+	devices?: IoDevices,
+): {
 	read: number;
 	write: number;
 } {
 	let read = 0;
 	let write = 0;
 	for (const line of (content ?? "").split("\n")) {
+		const device = line.slice(0, line.indexOf(" "));
 		const r = /\brbytes=(\d+)/.exec(line);
 		const w = /\bwbytes=(\d+)/.exec(line);
-		if (r) read += Number(r[1]);
-		if (w) write += Number(w[1]);
+		if (r && (devices?.read.has(device) ?? true)) read += Number(r[1]);
+		if (w && (devices?.write.has(device) ?? true)) write += Number(w[1]);
 	}
 	return { read, write };
 }
@@ -114,6 +122,7 @@ export async function listScopes(root: string): Promise<string[]> {
 async function readScope(
 	root: string,
 	path: string,
+	devices: IoDevices | undefined,
 ): Promise<ScopeCounters | null> {
 	const base = join(root, CGROUP, path);
 	const [cpu, current, stat, max, io, pids] = await Promise.all([
@@ -129,7 +138,7 @@ async function readScope(
 	// The directory went away between the listing and the read: nothing to report.
 	if (cpuUsec === null && memory === null) return null;
 	const inactive = parseInactiveFile(stat);
-	const { read, write } = parseIoStat(io);
+	const { read, write } = parseIoStat(io, devices);
 	return {
 		path,
 		cpuUsec: cpuUsec ?? 0,
@@ -171,7 +180,8 @@ export async function readScopes(
 		};
 	}
 	const paths = await listScopes(root);
-	const read = await Promise.all(paths.map((p) => readScope(root, p)));
+	const devices = await ioDevices(root);
+	const read = await Promise.all(paths.map((p) => readScope(root, p, devices)));
 	return {
 		...base,
 		available: true,

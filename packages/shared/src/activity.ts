@@ -187,8 +187,6 @@ export const SystemFacts = z.object({
 		known: z.boolean(),
 		units: z.array(FailedUnit),
 	}),
-	/** SMART needs a root helper operation this build does not have: always unavailable here. */
-	smart: z.object({ available: z.boolean(), reason: z.string() }),
 });
 export type SystemFacts = z.infer<typeof SystemFacts>;
 

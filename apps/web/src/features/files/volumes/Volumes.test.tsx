@@ -4,9 +4,11 @@ import {
 	type VolumeFileEntry,
 	type VolumePlace,
 } from "@neo/shared";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
 	act,
 	fireEvent,
+	render,
 	screen,
 	waitFor,
 	within,
@@ -22,10 +24,13 @@ import {
 	vi,
 } from "vitest";
 import { axe } from "vitest-axe";
+import { ToastProvider } from "@/components/ui/toast";
+import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { formatDate } from "@/lib/format";
 import { trpcError } from "@/test/errors";
 import { renderNative } from "@/test/render-native";
 import { createFakeFs, HOME } from "../test-fixtures";
+import { VolumeCopy } from "./VolumeCopy";
 
 /** Docker volumes in Files: listed by app, looked into and downloaded from, never changed. */
 
@@ -35,6 +40,9 @@ const api = vi.hoisted(() => ({
 	volumes: vi.fn(),
 	volumeList: vi.fn(),
 	prepare: vi.fn(),
+	openText: vi.fn(),
+	copyOut: vi.fn(),
+	stopCopy: vi.fn(),
 	home: vi.fn(),
 	list: vi.fn(),
 	stat: vi.fn(),
@@ -65,6 +73,9 @@ vi.mock("@/lib/trpc", () => ({
 				files: {
 					list: { query: api.volumeList },
 					prepareDownload: { mutate: api.prepare },
+					openText: { mutate: api.openText },
+					copyOut: { mutate: api.copyOut },
+					stopCopy: { mutate: api.stopCopy },
 				},
 			},
 		},
@@ -191,6 +202,8 @@ beforeEach(() => {
 		size: 3,
 		secret: false,
 	});
+	// a file without a kind of its own is asked about first: not text, so it is downloaded
+	api.openText.mockResolvedValue({ kind: "binary", size: 3 });
 	api.home.mockResolvedValue({
 		...host.home(),
 		places: [
@@ -418,7 +431,7 @@ describe("inside a volume", () => {
 			),
 		);
 		expect(head.textContent).toContain(
-			"A database is writing here. Look and download only.",
+			"A database is writing here. Look, download and copy only.",
 		);
 		await rowOf(frame, "PG_VERSION");
 		expect(names(frame)).toEqual(["base", "latest", "PG_VERSION", "zeta.conf"]);
@@ -944,5 +957,787 @@ describe("a name the address could garble", () => {
 		await me.click(within(nav).getByRole("button", { name: /My films/ }));
 		await banner(frame, "Project My films (old) & more");
 		await rowOf(frame, "films");
+	});
+});
+
+const MEDIA = [
+	entry({ name: "a.png" }),
+	entry({ name: "b.jpg" }),
+	entry({ name: "clip.mp4" }),
+	entry({ name: "doc.pdf" }),
+	entry({ name: "notes.txt" }),
+	entry({ name: "page.HTML" }),
+	entry({ name: "r.md" }),
+	entry({ name: "secrets.env", secret: true }),
+	entry({ name: "tone.mp3" }),
+	entry({ name: "base", type: "dir" }),
+];
+const PLAIN = volumeHref("stack:immich", "immich_model-cache");
+const DB = volumeHref("stack:immich", "immich_pgdata");
+const LINK = "/api/docker/volume-file?ticket=";
+const text = (content: string) => ({
+	kind: "text",
+	content,
+	size: content.length,
+});
+const never = () => new Promise<never>(() => {});
+
+/** The folder above, with a link per file and per asking: `a.png-1`, `a.png-2`. */
+function media() {
+	let links = 0;
+	api.volumeList.mockImplementation(async ({ path }: { path: string }) =>
+		listing(path, path === "/" ? MEDIA : [entry({ name: "inner.bin" })]),
+	);
+	api.prepare.mockImplementation(async ({ path }: { path: string }) => ({
+		ticket: `${path.slice(1)}-${++links}`,
+		name: path.slice(1),
+		size: 10,
+		secret: false,
+	}));
+	api.openText.mockImplementation(async ({ path }: { path: string }) =>
+		text(`inside ${path}\n`),
+	);
+}
+
+const rowButton = async (frame: HTMLElement, name: string) =>
+	within(await rowOf(frame, name)).getByRole("button", { name });
+const preview = (name: string) => screen.findByRole("dialog", { name });
+/** The signal of the nth call of openText: what ends the container that reads. */
+const signalOf = (nth: number) =>
+	(api.openText.mock.calls[nth]?.[1] as { signal: AbortSignal } | undefined)
+		?.signal as AbortSignal;
+
+describe("opening a file of a volume", () => {
+	beforeEach(() => {
+		media();
+		vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
+	});
+
+	it("shows a text read only, in the dialog of own files, after one read", async () => {
+		const { frame, me } = await open(PLAIN);
+		await me.click(await rowButton(frame, "notes.txt"));
+		const dialog = await preview("notes.txt");
+		const editor = await within(dialog).findByLabelText(
+			"Contents of notes.txt",
+		);
+		expect(editor.textContent).toContain("inside /notes.txt");
+		expect(api.openText).toHaveBeenCalledTimes(1);
+		expect(api.openText.mock.calls[0]?.[0]).toEqual({
+			volume: "immich_model-cache",
+			path: "/notes.txt",
+		});
+		// no Edit, and nothing to step to from a text
+		for (const name of ["Edit", "Previous", "Next"])
+			expect(within(dialog).queryByRole("button", { name })).toBeNull();
+		expect(api.prepare).not.toHaveBeenCalled();
+		await me.click(within(dialog).getByRole("button", { name: "Download" }));
+		await waitFor(() => expect(clicked).toEqual([`${LINK}notes.txt-1`]));
+		expect(api.prepare).toHaveBeenCalledWith({
+			volume: "immich_model-cache",
+			path: "/notes.txt",
+		});
+	});
+
+	it("opens a file that may hold a secret like the others, with its badge and no sign-in", async () => {
+		const { frame, me } = await open(PLAIN);
+		const row = await rowOf(frame, "secrets.env");
+		expect(within(row).getByText("May hold a secret")).toBeTruthy();
+		await me.click(row);
+		const dialog = await preview("secrets.env");
+		await within(dialog).findByLabelText("Contents of secrets.env");
+		expect(screen.queryByLabelText(/password/i)).toBeNull();
+	});
+
+	it("shows pictures through a link of their own, and steps from one to the next", async () => {
+		const { frame, me } = await open(PLAIN);
+		await me.click(await rowButton(frame, "a.png"));
+		const dialog = await preview("a.png");
+		const img = await within(dialog).findByRole("img", { name: "a.png" });
+		expect(img.getAttribute("src")).toBe(`${LINK}a.png-1`);
+		// the dialog is run twice by React in development: one link all the same
+		expect(api.prepare).toHaveBeenCalledTimes(1);
+		expect(api.prepare.mock.calls[0]?.[0]).toEqual({
+			volume: "immich_model-cache",
+			path: "/a.png",
+			show: true,
+		});
+		// pictures, players and Markdown: a, b, clip, r, tone
+		expect(within(dialog).getByText("1 of 5")).toBeTruthy();
+		await me.click(within(dialog).getByRole("button", { name: "Next" }));
+		const next = await preview("b.jpg");
+		expect(
+			(await within(next).findByRole("img", { name: "b.jpg" })).getAttribute(
+				"src",
+			),
+		).toBe(`${LINK}b.jpg-2`);
+		// the picture left behind lets go of its stream
+		expect(img.hasAttribute("src")).toBe(false);
+		expect(api.openText).not.toHaveBeenCalled();
+		expect((await axe(next)).violations).toEqual([]);
+	});
+
+	it.each([
+		["clip.mp4", "video"],
+		["tone.mp3", "audio"],
+	])("plays %s with the players of own files", async (name, tag) => {
+		const { frame, me } = await open(PLAIN);
+		await me.click(await rowButton(frame, name));
+		const dialog = await preview(name);
+		const player = await waitFor(() => {
+			const found = dialog.querySelector(`${tag}[controls]`);
+			if (!found) throw new Error("no player yet");
+			return found;
+		});
+		expect(player.getAttribute("src")).toBe(`${LINK}${name}-1`);
+		expect(player.getAttribute("preload")).toBe("metadata");
+		await me.keyboard("{Escape}");
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		// gone from the page and told to let go: its container stops
+		expect(player.hasAttribute("src")).toBe(false);
+	});
+
+	it.each([
+		["the button", "button"],
+		["the arrow key", "key"],
+	])(
+		"asks only for the file the stepping stops at, with %s",
+		async (_with, way) => {
+			const { frame, me } = await open(PLAIN);
+			await me.click(await rowButton(frame, "a.png"));
+			const dialog = await preview("a.png");
+			// a click asks at once
+			expect(api.prepare).toHaveBeenCalledTimes(1);
+			const next = () =>
+				way === "key"
+					? me.keyboard("{ArrowRight}")
+					: me.click(
+							within(screen.getByRole("dialog")).getByRole("button", {
+								name: "Next",
+							}),
+						);
+			within(dialog).getByRole("button", { name: "Next" }).focus();
+			await next();
+			await preview("b.jpg");
+			await next();
+			const last = await preview("clip.mp4");
+			await waitFor(() => expect(last.querySelector("video")).toBeTruthy());
+			// b.jpg was stepped over before its turn came
+			expect(api.prepare.mock.calls.map((call) => call[0].path)).toEqual([
+				"/a.png",
+				"/clip.mp4",
+			]);
+		},
+	);
+
+	it("renders Markdown as own files do", async () => {
+		api.openText.mockResolvedValue(text("# Heading\n\n<script>x</script>"));
+		const { frame, me } = await open(PLAIN);
+		await me.click(await rowButton(frame, "r.md"));
+		const dialog = await preview("r.md");
+		await within(dialog).findByRole("heading", { name: "Heading" });
+		expect(dialog.querySelector("script")).toBeNull();
+	});
+
+	it("only downloads an HTML file: nothing is read to show it", async () => {
+		const { frame, me } = await open(PLAIN);
+		await me.click(await rowButton(frame, "page.HTML"));
+		await waitFor(() => expect(clicked).toEqual([`${LINK}page.HTML-1`]));
+		expect(api.prepare.mock.calls[0]?.[0]).toEqual({
+			volume: "immich_model-cache",
+			path: "/page.HTML",
+		});
+		expect(api.openText).not.toHaveBeenCalled();
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it.each([
+		[{ kind: "binary", size: 3 }],
+		[{ kind: "encoding", size: 3 }],
+		[{ kind: "toolarge", size: 3e8 }],
+	])("downloads a file that is not shown as text: %o", async (answer) => {
+		api.openText.mockResolvedValue(answer);
+		const { frame, me } = await open(PLAIN);
+		await me.click(await rowButton(frame, "notes.txt"));
+		await waitFor(() => expect(clicked).toEqual([`${LINK}notes.txt-1`]));
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("opens a PDF in a tab of its own, taken at the click", async () => {
+		const tab = {
+			opener: window as Window | null,
+			location: { replace: vi.fn() },
+			close: vi.fn(),
+		};
+		const opened = vi
+			.spyOn(window, "open")
+			.mockReturnValue(tab as unknown as Window);
+		const { frame, me } = await open(PLAIN);
+		await me.click(await rowButton(frame, "doc.pdf"));
+		await waitFor(() =>
+			expect(tab.location.replace).toHaveBeenCalledWith(`${LINK}doc.pdf-1`),
+		);
+		expect(opened).toHaveBeenCalledWith("about:blank", "_blank");
+		expect(tab.opener).toBeNull();
+		expect(api.prepare.mock.calls[0]?.[0]).toEqual({
+			volume: "immich_model-cache",
+			path: "/doc.pdf",
+			show: true,
+		});
+		expect(screen.queryByRole("dialog")).toBeNull();
+		// the next click leaves the tab that has its file alone
+		await me.click(await rowButton(frame, "a.png"));
+		await preview("a.png");
+		expect(tab.close).not.toHaveBeenCalled();
+	});
+
+	it("closes the tab again where the PDF cannot be read", async () => {
+		const tab = {
+			opener: null,
+			location: { replace: vi.fn() },
+			close: vi.fn(),
+		};
+		vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
+		api.prepare.mockRejectedValue(trpcError("No such volume", "NOT_FOUND"));
+		const { frame, me } = await open(PLAIN);
+		await me.click(await rowButton(frame, "doc.pdf"));
+		await screen.findByText("Could not open that");
+		expect(tab.close).toHaveBeenCalled();
+		expect(tab.location.replace).not.toHaveBeenCalled();
+	});
+
+	it("downloads a PDF on an iPhone, which shows only its first page in a tab", async () => {
+		vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+			"Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)",
+		);
+		const opened = vi.spyOn(window, "open");
+		const { frame, me } = await open(PLAIN, "phone");
+		await me.click(await rowButton(frame, "doc.pdf"));
+		await waitFor(() => expect(clicked).toEqual([`${LINK}doc.pdf-1`]));
+		expect(opened).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["The file changed since it was opened; open it again", "CONFLICT"],
+		["Too many files are being read; try again in a moment", "UNAVAILABLE"],
+		["The NAS does not answer", "UNAVAILABLE"],
+		["Docker is not running", "UNAVAILABLE"],
+	] as const)(
+		"says why a file does not open (%s) and reads the folder again",
+		async (sentence, code) => {
+			api.openText.mockRejectedValue(trpcError(sentence, code));
+			const { frame, me } = await open(PLAIN);
+			await me.click(await rowButton(frame, "notes.txt"));
+			await screen.findByText("Could not open that");
+			expect(screen.getByText(sentence)).toBeTruthy();
+			expect(screen.queryByRole("dialog")).toBeNull();
+			expect(clicked).toEqual([]);
+			await waitFor(() => expect(api.volumeList).toHaveBeenCalledTimes(2));
+			const button = await rowButton(frame, "notes.txt");
+			expect(button.getAttribute("aria-busy")).toBeNull();
+		},
+	);
+
+	it("says why a picture has no link, and asks again only when told to", async () => {
+		api.prepare.mockRejectedValueOnce(
+			trpcError(
+				"Too many files are being read; try again in a moment",
+				"UNAVAILABLE",
+			),
+		);
+		const { frame, me } = await open(PLAIN);
+		await me.click(await rowButton(frame, "a.png"));
+		const dialog = await preview("a.png");
+		await within(dialog).findByText("This file cannot be shown.");
+		expect(dialog.textContent).toContain("Too many files are being read");
+		expect(api.prepare).toHaveBeenCalledTimes(1);
+		await me.click(within(dialog).getByRole("button", { name: "Try again" }));
+		await within(dialog).findByRole("img", { name: "a.png" });
+		expect(api.prepare).toHaveBeenCalledTimes(2);
+	});
+
+	/** A player that had read what the file is, and stopped at 42 s. */
+	const playing = async (dialog: HTMLElement) => {
+		const video = await waitFor(() => {
+			const found = dialog.querySelector("video");
+			if (!found) throw new Error("no player yet");
+			return found;
+		});
+		Object.defineProperty(video, "readyState", { value: 1 });
+		video.currentTime = 42;
+		return video;
+	};
+
+	it("goes on where it stood with a new link after a file changed or a share went away", async () => {
+		const { frame, me } = await open(PLAIN);
+		await me.click(await rowButton(frame, "clip.mp4"));
+		const dialog = await preview("clip.mp4");
+		const first = await playing(dialog);
+		fireEvent.error(first);
+		await within(dialog).findByText("Playing stopped.");
+		expect(dialog.textContent).toContain(
+			"The file may have changed or be gone, or the server could not go on reading it.",
+		);
+		expect(first.hasAttribute("src")).toBe(false);
+		// nothing is asked for behind the person's back
+		expect(api.prepare).toHaveBeenCalledTimes(1);
+		await me.click(within(dialog).getByRole("button", { name: "Open again" }));
+		const second = await waitFor(() => {
+			const found = dialog.querySelector("video");
+			if (!found) throw new Error("no player yet");
+			return found;
+		});
+		expect(second.getAttribute("src")).toBe(`${LINK}clip.mp4-2`);
+		fireEvent.loadedMetadata(second);
+		expect(second.currentTime).toBe(42);
+	});
+
+	it("says that the link ran out where it is older than 4 hours", async () => {
+		const { frame, me } = await open(PLAIN);
+		await me.click(await rowButton(frame, "clip.mp4"));
+		const dialog = await preview("clip.mp4");
+		const video = await playing(dialog);
+		later(4 * 3_600_000 + 1_000);
+		fireEvent.error(video);
+		await within(dialog).findByText(
+			"The link to this file has run out. Open it again to go on.",
+		);
+	});
+
+	it("says that a picture could not be shown, with Download", async () => {
+		const { frame, me } = await open(PLAIN);
+		await me.click(await rowButton(frame, "a.png"));
+		const dialog = await preview("a.png");
+		fireEvent.error(await within(dialog).findByRole("img"));
+		await within(dialog).findByText("This file could not be shown.");
+		expect(
+			within(dialog).getByRole("button", { name: "Try again" }),
+		).toBeTruthy();
+		expect(
+			within(dialog).getAllByRole("button", { name: "Download" }).length,
+		).toBe(2);
+	});
+
+	it("stops the read of a file when another one is clicked while it loads", async () => {
+		api.openText.mockImplementationOnce(never);
+		const { frame, me } = await open(PLAIN);
+		const first = await rowButton(frame, "notes.txt");
+		await me.click(first);
+		await waitFor(() => expect(first.getAttribute("aria-busy")).toBe("true"));
+		// a second click on the same one starts nothing
+		await me.click(first);
+		expect(api.openText).toHaveBeenCalledTimes(1);
+		expect(signalOf(0).aborted).toBe(false);
+		await me.click(await rowButton(frame, "secrets.env"));
+		expect(signalOf(0).aborted).toBe(true);
+		await preview("secrets.env");
+		expect(first.getAttribute("aria-busy")).toBeNull();
+	});
+
+	it.each([
+		["another folder", "base"],
+		["Back to your files", "Back to your files"],
+	])("stops the read on the way to %s", async (_where, name) => {
+		api.openText.mockImplementationOnce(never);
+		const { frame, me } = await open(PLAIN);
+		await me.click(await rowButton(frame, "notes.txt"));
+		await waitFor(() => expect(api.openText).toHaveBeenCalled());
+		await me.click(within(frame).getByRole("button", { name }));
+		await waitFor(() => expect(signalOf(0).aborted).toBe(true));
+		expect(screen.queryByText("Could not open that")).toBeNull();
+	});
+
+	it("stops asking for a picture's link when the next one is stepped to", async () => {
+		api.prepare.mockImplementationOnce(never);
+		const { frame, me } = await open(PLAIN);
+		await me.click(await rowButton(frame, "a.png"));
+		const dialog = await preview("a.png");
+		await waitFor(() => expect(api.prepare).toHaveBeenCalled());
+		const [, { signal }] = api.prepare.mock.calls[0] as [
+			unknown,
+			{
+				signal: AbortSignal;
+			},
+		];
+		expect(signal.aborted).toBe(false);
+		await me.click(within(dialog).getByRole("button", { name: "Next" }));
+		await waitFor(() => expect(signal.aborted).toBe(true));
+		const next = await preview("b.jpg");
+		await within(next).findByRole("img", { name: "b.jpg" });
+	});
+
+	it("stops the read of a dialog that is closed while its text loads", async () => {
+		api.openText.mockImplementation(never);
+		const { frame, me } = await open(PLAIN);
+		await me.click(await rowButton(frame, "r.md"));
+		const dialog = await preview("r.md");
+		await waitFor(() => expect(api.openText).toHaveBeenCalled());
+		const last = api.openText.mock.calls.length - 1;
+		await me.click(within(dialog).getByRole("button", { name: "Close" }));
+		await waitFor(() => expect(signalOf(last).aborted).toBe(true));
+	});
+
+	it("is opened and closed with the keyboard, and the focus goes back to the row", async () => {
+		const { frame, me } = await open(PLAIN);
+		for (const name of ["notes.txt", "a.png"]) {
+			const button = await rowButton(frame, name);
+			button.focus();
+			await me.keyboard("{Enter}");
+			const dialog = await preview(name);
+			expect(dialog.contains(document.activeElement)).toBe(true);
+			await me.keyboard("{Escape}");
+			await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+			await waitFor(() => expect(document.activeElement).toBe(button));
+		}
+	});
+
+	it("asks before the download from the dialog where a database is writing", async () => {
+		const { frame, me } = await open(DB);
+		await me.click(await rowButton(frame, "a.png"));
+		const dialog = await preview("a.png");
+		await me.click(within(dialog).getByRole("button", { name: "Download" }));
+		const question = await screen.findByRole("dialog", {
+			name: "Download “a.png”?",
+		});
+		await me.click(
+			within(question).getByRole("button", { name: "Download anyway" }),
+		);
+		await waitFor(() => expect(clicked).toHaveLength(1));
+		expect(await preview("a.png")).toBeTruthy();
+	});
+
+	it("opens nothing from Tailscale at view level: the names and the sentence only", async () => {
+		api.access.mockReturnValue({
+			network: "tailscale",
+			levels: { files: "full", docker: "view" },
+		});
+		const { frame, me } = await open(PLAIN);
+		for (const name of ["a.png", "notes.txt", "doc.pdf"])
+			await me.click(await rowOf(frame, name));
+		expect(screen.queryByRole("dialog")).toBeNull();
+		expect(api.openText).not.toHaveBeenCalled();
+		expect(api.prepare).not.toHaveBeenCalled();
+		expect(within(frame).queryByRole("button", { name: /Actions for/ })).toBe(
+			null,
+		);
+	});
+});
+
+describe("Copy to…", () => {
+	const DOCS = `${HOME}/docs`;
+	beforeEach(() => {
+		media();
+		api.copyOut.mockResolvedValue({ name: "a.png", size: 10 });
+	});
+
+	const chooseCopy = async (
+		me: ReturnType<typeof userEvent.setup>,
+		frame: HTMLElement,
+		name: string,
+	) => {
+		await me.click(
+			within(await rowOf(frame, name)).getByRole("button", {
+				name: `Actions for ${name}`,
+			}),
+		);
+		await me.click(await screen.findByRole("menuitem", { name: "Copy to…" }));
+	};
+	const picker = () => screen.findByRole("dialog", { name: "Copy 1 item to…" });
+
+	it("copies one file into a folder chosen in the folder picker, starting in Home", async () => {
+		const { frame, me } = await open(PLAIN);
+		await chooseCopy(me, frame, "a.png");
+		const dialog = await picker();
+		await me.click(await within(dialog).findByRole("button", { name: "docs" }));
+		await me.click(
+			within(dialog).getByRole("button", { name: "Copy to docs" }),
+		);
+		await screen.findByText(`Copied “a.png” to ${DOCS}`);
+		expect(api.copyOut.mock.calls[0]?.[0]).toEqual({
+			volume: "immich_model-cache",
+			path: "/a.png",
+			dir: DOCS,
+			name: "a.png",
+			id: expect.any(String),
+		});
+		expect(screen.queryByRole("dialog")).toBeNull();
+		expect(api.prepare).not.toHaveBeenCalled();
+	});
+
+	/** The picker, open for a.png, with its folders listed; the name field and the button that copies. */
+	const named = async () => {
+		const { frame, me } = await open(PLAIN);
+		await chooseCopy(me, frame, "a.png");
+		const dialog = await picker();
+		await within(dialog).findByRole("button", { name: "docs" });
+		const field = within(dialog).getByRole<HTMLInputElement>("textbox", {
+			name: "Name",
+		});
+		const go = () =>
+			within(dialog).getByRole<HTMLButtonElement>("button", {
+				name: /^Copy to /,
+			});
+		const retype = async (name: string) => {
+			await me.clear(field);
+			if (name !== "") await me.type(field, name);
+		};
+		return { me, dialog, field, go, retype };
+	};
+
+	it("copies under the name that is typed, which starts as the file's", async () => {
+		const { me, field, go, retype } = await named();
+		expect(field.value).toBe("a.png");
+		await retype("second.png");
+		await me.click(go());
+		await screen.findByText(`Copied “second.png” to ${HOME}`);
+		expect(api.copyOut.mock.calls[0]?.[0]).toEqual({
+			volume: "immich_model-cache",
+			path: "/a.png",
+			dir: HOME,
+			name: "second.png",
+			id: expect.any(String),
+		});
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("says at the field what a name cannot be, and which one is there already", async () => {
+		const { me, dialog, field, go, retype } = await named();
+		for (const [name, words] of [
+			["x/y", "A name cannot contain /"],
+			["..", "That name is not allowed"],
+			["", "Enter a name"],
+			// a file of the folder the copy would go to
+			["notes.txt", "Already exists"],
+		] as const) {
+			await retype(name);
+			expect(within(dialog).getByText(words), name).toBeTruthy();
+			expect(field.getAttribute("aria-invalid"), name).toBe("true");
+			expect(go().disabled, name).toBe(true);
+		}
+		await me.type(field, "{Enter}");
+		expect(api.copyOut).not.toHaveBeenCalled();
+	});
+
+	it("says at the field that the server found the name taken, and takes another one", async () => {
+		api.copyOut.mockRejectedValueOnce(trpcError("Already exists", "CONFLICT"));
+		const { me, dialog, go, retype } = await named();
+		await me.click(go());
+		await within(dialog).findByText("Already exists");
+		expect(api.copyOut.mock.calls[0]?.[0]).toMatchObject({
+			dir: HOME,
+			name: "a.png",
+		});
+		expect(go().disabled).toBe(true);
+		await retype("a-2.png");
+		expect(within(dialog).queryByText("Already exists")).toBeNull();
+		await me.click(go());
+		await screen.findByText(`Copied “a-2.png” to ${HOME}`);
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("says what else the server refused, and may be tried again", async () => {
+		api.copyOut.mockRejectedValueOnce(
+			trpcError(
+				"The file could not be read from the volume to its end; nothing was copied",
+				"UNAVAILABLE",
+			),
+		);
+		const { me, dialog, go } = await named();
+		await me.click(go());
+		await within(dialog).findByText(/nothing was copied/);
+		expect(go().disabled).toBe(false);
+		await me.click(go());
+		await screen.findByText(`Copied “a.png” to ${HOME}`);
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("has no name field where files of this server are copied", async () => {
+		const { frame, me } = await open(`/files?path=${encodeURIComponent(HOME)}`);
+		await me.click(
+			within(
+				await within(frame).findByRole("row", { name: "notes.txt" }),
+			).getByRole("button", { name: "Actions for notes.txt" }),
+		);
+		await me.click(await screen.findByRole("menuitem", { name: "Copy to…" }));
+		const dialog = await picker();
+		expect(within(dialog).queryByRole("textbox", { name: "Name" })).toBeNull();
+	});
+
+	/** A copy that runs until the test says how it ended, as the server would: a stop alone settles nothing. */
+	const hanging = () => {
+		const copy = {
+			done: () => {},
+			fail: (_message: string) => {},
+		};
+		api.stopCopy.mockResolvedValue({ ok: true });
+		api.copyOut.mockImplementationOnce(
+			() =>
+				new Promise((resolve, reject) => {
+					copy.done = () => resolve({ name: "a.png", size: 10 });
+					copy.fail = (message) => reject(trpcError(message, "UNAVAILABLE"));
+				}),
+		);
+		return copy;
+	};
+	const startCopy = async (
+		me: ReturnType<typeof userEvent.setup>,
+		frame: HTMLElement,
+	) => {
+		await chooseCopy(me, frame, "a.png");
+		const dialog = await picker();
+		await within(dialog).findByRole("button", { name: "docs" });
+		await me.click(within(dialog).getByRole("button", { name: /^Copy to / }));
+		await waitFor(() => expect(api.copyOut).toHaveBeenCalled());
+		return dialog;
+	};
+	const STOPPED = "Copy stopped. Nothing was copied.";
+
+	it.each([
+		["the Stop button", "stop"],
+		["closing the dialog", "close"],
+		["Escape", "escape"],
+		["leaving the volume", "leave"],
+	])(
+		"asks the server to stop a running copy with %s, and says what it answers",
+		async (_with, way) => {
+			const copy = hanging();
+			const { frame, me } = await open(PLAIN);
+			const dialog = await startCopy(me, frame);
+			expect(api.stopCopy).not.toHaveBeenCalled();
+			expect(
+				within(dialog).queryByRole("button", { name: "Cancel" }),
+			).toBeNull();
+			if (way === "stop")
+				await me.click(within(dialog).getByRole("button", { name: "Stop" }));
+			else if (way === "close")
+				await me.click(within(dialog).getByRole("button", { name: "Close" }));
+			else if (way === "escape") await me.keyboard("{Escape}");
+			else
+				await me.click(
+					within(frame).getByRole("button", { name: "Back to your files" }),
+				);
+			await waitFor(() => expect(api.stopCopy).toHaveBeenCalledTimes(1));
+			expect(api.stopCopy.mock.calls[0]?.[0]).toEqual({
+				id: api.copyOut.mock.calls[0]?.[0].id,
+			});
+			// nothing is said before the server has
+			expect(screen.queryByText(STOPPED)).toBeNull();
+			copy.fail(STOPPED);
+			await screen.findByText(STOPPED);
+			await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+			expect(screen.queryByText(/Could not copy/)).toBeNull();
+		},
+	);
+
+	it.each([
+		["stays", false],
+		["has left the volume", true],
+	])(
+		"says that it was copied where the stop came too late and the person %s",
+		async (_who, leaves) => {
+			const copy = hanging();
+			const { frame, me } = await open(PLAIN);
+			const dialog = await startCopy(me, frame);
+			await me.click(
+				leaves
+					? within(frame).getByRole("button", { name: "Back to your files" })
+					: within(dialog).getByRole("button", { name: "Stop" }),
+			);
+			await waitFor(() => expect(api.stopCopy).toHaveBeenCalled());
+			copy.done();
+			await screen.findByText(`Copied “a.png” to ${HOME}`);
+			expect(screen.queryByText(STOPPED)).toBeNull();
+			await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		},
+	);
+
+	// `onClose` clears "what is being copied" of the view, which may be another copy by the time this one ends
+	it("does not call its owner back once it is gone", async () => {
+		const copy = hanging();
+		const closed = vi.fn();
+		const me = userEvent.setup();
+		const view = render(
+			<QueryClientProvider client={new QueryClient()}>
+				<ToastProvider>
+					<ConfirmProvider>
+						<VolumeCopy
+							volume="immich_model-cache"
+							path="/a.png"
+							name="a.png"
+							onClose={closed}
+						/>
+					</ConfirmProvider>
+				</ToastProvider>
+			</QueryClientProvider>,
+		);
+		const dialog = await picker();
+		await within(dialog).findByRole("button", { name: "docs" });
+		await me.click(within(dialog).getByRole("button", { name: /^Copy to / }));
+		await waitFor(() => expect(api.copyOut).toHaveBeenCalled());
+		view.rerender(<span />);
+		await waitFor(() => expect(api.stopCopy).toHaveBeenCalled());
+		await act(async () => copy.done());
+		expect(closed).not.toHaveBeenCalled();
+	});
+
+	// the old file of that name is there for anyone who looks: only the server knows that nothing was copied
+	it("says what the server refused, not that it copied, when a stop crossed the answer", async () => {
+		const copy = hanging();
+		const { frame, me } = await open(PLAIN);
+		const dialog = await startCopy(me, frame);
+		host.nodes.set(`${HOME}/a.png`, { type: "file", content: "old" });
+		await me.click(within(dialog).getByRole("button", { name: "Stop" }));
+		copy.fail("Already exists");
+		await within(dialog).findByText("Already exists");
+		expect(screen.queryByText(/Copied/)).toBeNull();
+		expect(screen.queryByText(STOPPED)).toBeNull();
+	});
+
+	it("says that the server could not be asked to stop", async () => {
+		hanging();
+		api.stopCopy.mockRejectedValueOnce(new Error("Failed to fetch"));
+		const { frame, me } = await open(PLAIN);
+		const dialog = await startCopy(me, frame);
+		await me.click(within(dialog).getByRole("button", { name: "Stop" }));
+		await screen.findByText("Could not stop the copy");
+	});
+
+	it("asks the question of a download first where a database is writing", async () => {
+		const { frame, me } = await open(DB);
+		await chooseCopy(me, frame, "a.png");
+		const question = await screen.findByRole("dialog", {
+			name: "Copy “a.png”?",
+		});
+		expect(question.textContent).toContain(
+			"immich_postgres is running and writing to these files.",
+		);
+		await me.click(
+			within(question).getByRole("button", { name: "Copy anyway" }),
+		);
+		await picker();
+		expect(api.copyOut).not.toHaveBeenCalled();
+	});
+
+	it("is not offered where Files is view only: a copy writes there", async () => {
+		api.access.mockReturnValue({
+			network: "tailscale",
+			levels: { files: "view", docker: "full" },
+		});
+		const { frame, me } = await open(PLAIN);
+		const head = await banner(frame, "immich_model-cache");
+		expect(head.textContent).toContain("Look and download only.");
+		await me.click(
+			within(await rowOf(frame, "a.png")).getByRole("button", {
+				name: "Actions for a.png",
+			}),
+		);
+		await screen.findByRole("menuitem", { name: "Download" });
+		expect(screen.queryByRole("menuitem", { name: "Copy to…" })).toBeNull();
+	});
+
+	it("says so where no database writes", async () => {
+		const { frame } = await open(PLAIN);
+		const head = await banner(frame, "immich_model-cache");
+		expect(head.textContent).toContain("Look, download and copy only.");
+		expect(head.textContent).not.toContain("A database is writing");
 	});
 });

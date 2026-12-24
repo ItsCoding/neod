@@ -46,6 +46,14 @@ vi.mock("@/lib/trpc", () => ({
 	},
 }));
 
+// Stand-ins for the two Settings pages the old addresses below lead to.
+vi.mock("@/features/settings/SecurityKeysPage", () => ({
+	SignInPage: () => <p>sign-in page</p>,
+}));
+vi.mock("@/features/settings/KeysPage", () => ({
+	KeysPage: () => <p>keys page</p>,
+}));
+
 vi.mock("@/features/machines/detail/ConsoleTab", () => ({
 	ConsoleTab: () => <p>console here</p>,
 }));
@@ -245,6 +253,22 @@ describe("WindowRouterHost", () => {
 const framed = (node: ReactNode, id: string) => (
 	<WindowFrame id={id}>{node}</WindowFrame>
 );
+
+describe("WindowRouterHost: a saved window at an old address of Settings", () => {
+	it.each([
+		["/settings/security", "/settings/sign-in", "sign-in page"],
+		["/settings/api-tokens", "/settings/keys#api-tokens", "keys page"],
+	])("%s opens %s in the same window", async (from, to, shown) => {
+		mocks.features.mockResolvedValue(["home", "settings"]);
+		const { controller, id, wins } = renderWindow(from);
+		expect(await screen.findByText(shown)).toBeTruthy();
+		await waitFor(() =>
+			expect(controller.store.getState().windows[id]?.href).toBe(to),
+		);
+		expect(wins()).toHaveLength(1);
+		expect(controller.store.getState().windows[id]?.key).toBe("settings");
+	});
+});
 
 describe("WindowRouterHost: a native app is one window with a sidebar", () => {
 	const nav = APP_NAVS.machines;

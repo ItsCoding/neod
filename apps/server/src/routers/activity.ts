@@ -3,11 +3,14 @@ import {
 	ActivityHistoryInput,
 	type ActivityLiveEvent,
 	ActivitySeriesInput,
+	DiskUseInput,
+	DiskUseView,
 	type HardwareLive,
 	HardwareSeriesInput,
 	NeoError,
 } from "@neo/shared";
 import type { Context } from "../context.js";
+import { diskUseView } from "../diskuse/view.js";
 import { authedProcedure, router, sessionActive } from "../trpc.js";
 
 /** The Activity service of this request; with the feature off the whole router does not exist as far as the caller can tell. */
@@ -71,6 +74,18 @@ export const activityRouter = router({
 	series: authedProcedure
 		.input(ActivitySeriesInput)
 		.query(({ ctx, input }) => activityOf(ctx).series(input)),
+
+	/** Who read and wrote how much on the drives of a box: today, or the last 7 or 30 days, from the stored sums. */
+	diskUse: authedProcedure
+		.input(DiskUseInput)
+		.output(DiskUseView)
+		.query(({ ctx, input }) => {
+			activityOf(ctx);
+			const { diskUse, driveHealth } = ctx.services;
+			if (!diskUse || !driveHealth)
+				throw new NeoError("NOT_FOUND", "Not found");
+			return diskUseView({ counts: diskUse, health: driveHealth }, input);
+		}),
 
 	/** Load, swap, pressure, disks with their fill forecast, sensors, failed units. */
 	system: authedProcedure.query(({ ctx }) => activityOf(ctx).system()),

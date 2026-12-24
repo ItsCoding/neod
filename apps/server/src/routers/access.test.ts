@@ -262,7 +262,7 @@ describe("access.policy and access.save", () => {
 			await t.confirm();
 			await expect(
 				caller.access.save({ policy: internetOnly() }),
-			).rejects.toThrow("Add a passkey first (Settings › Security & keys).");
+			).rejects.toThrow("Add a passkey first (Settings › Sign-in security).");
 			expect(readPolicy(t.db).signin.internet.passkeyOnly).toBe(false);
 			// The same confirmation still lets the next call through once a passkey exists.
 			addPasskeyRow(t.db, { rpId: "example.test" });

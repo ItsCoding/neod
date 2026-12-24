@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	calendarDay,
 	formatBytes,
 	formatDate,
 	formatDateTime,
@@ -172,6 +173,19 @@ describe("a bad timestamp", () => {
 			expect(formatRange(bad, good)).toBe("—");
 			expect(formatRange(good, bad)).toBe("—");
 		}
+	});
+});
+
+describe("calendarDay", () => {
+	const at = Date.UTC(2026, 11, 31, 23, 30);
+
+	it("is the day of the calendar in the given zone", () => {
+		expect(calendarDay(at, "UTC")).toBe("2026-12-31");
+		expect(calendarDay(at, "Europe/Berlin")).toBe("2027-01-01");
+	});
+
+	it("is empty for a timestamp that is none", () => {
+		expect(calendarDay(Number.NaN, "UTC")).toBe("");
 	});
 });
 

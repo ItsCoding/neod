@@ -377,7 +377,7 @@ export default function PhoneShell({
 				label: page.label,
 				icon: page.icon,
 				tone: "gray",
-				kw: `settings ${page.sub}`,
+				kw: `settings ${page.words ?? ""} ${page.sub}`,
 				sub: "Settings",
 				run: () => openHref(page.href),
 			})),

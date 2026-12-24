@@ -152,6 +152,7 @@ export class AutoUpdateService {
 	>();
 	private timer: ReturnType<typeof setInterval> | null = null;
 	private pass: Promise<void> | null = null;
+	private stopped = false;
 	/**
 	 * The runs whose pipeline is working in this process now. A cancel flips the job row at once while the pipeline goes on
 	 * (starts the machines again, ends the backup), so the row is not proof that the run is over: such a run is closed by its
@@ -174,6 +175,7 @@ export class AutoUpdateService {
 	}
 
 	async start(): Promise<void> {
+		this.stopped = false;
 		await this.settleOpen();
 		// The old settings move once, before the first tick can run anything; a failure is tried again at the next start.
 		try {
@@ -181,12 +183,14 @@ export class AutoUpdateService {
 		} catch (error) {
 			this.d.onError("the legacy auto-update settings were not moved", error);
 		}
-		if (this.timer) return;
+		// neod can be closed while this still settles: its start does not wait for a Docker that does not answer
+		if (this.timer || this.stopped) return;
 		this.timer = setInterval(() => void this.tick(), this.d.tickMs ?? TICK_MS);
 		this.timer.unref?.();
 	}
 
 	stop(): void {
+		this.stopped = true;
 		if (this.timer) clearInterval(this.timer);
 		this.timer = null;
 	}

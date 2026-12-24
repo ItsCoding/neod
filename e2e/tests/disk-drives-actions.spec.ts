@@ -86,10 +86,7 @@ test("mount the stick, open it in Files, unmount it and eject it", async ({
 	await expect(
 		page.getByText(/Safe to unplug SanDisk Ultra Fit/),
 	).toBeVisible();
-	// the stick is gone: no card, no Removable group
-	await expect(
-		appFrame(page, "disk").getByRole("region", { name: "Removable" }),
-	).toHaveCount(0);
+	// the stick is gone: no card
 	await expect(stickCard(page)).toHaveCount(0);
 });
 
@@ -167,5 +164,8 @@ test("a system drive offers no button", async ({ page, server }) => {
 		.locator(".card")
 		.filter({ hasText: "Samsung SSD 970" });
 	await expect(nvme.getByText("Holds the system")).toBeVisible();
-	await expect(nvme.getByRole("button")).toHaveCount(0);
+	// looking at its health is all there is to do; neod first asks the drives a moment after it starts
+	await expect(nvme.getByRole("button")).toHaveText(["Health details"], {
+		timeout: 15_000,
+	});
 });

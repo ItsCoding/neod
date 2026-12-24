@@ -148,7 +148,7 @@ export class TerminalAccessService {
 		if (!key)
 			throw new NeoError(
 				"CONFLICT",
-				"Make or import an ssh key first (Settings > Security & keys)",
+				"Make or import an ssh key first (Settings > Keys & tokens)",
 			);
 		const now = this.#o.clock();
 		const limiterKey = who.ip ?? "unknown";

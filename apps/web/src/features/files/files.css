@@ -283,7 +283,8 @@
 .fb-preview audio {
 	width: 100%;
 }
-.fb-preview .sto-readme {
+.fb-preview .sto-readme,
+.fb-preview .dkr-ed {
 	align-self: stretch;
 }
 .fb-state {

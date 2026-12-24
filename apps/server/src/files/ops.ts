@@ -251,6 +251,20 @@ export function checkName(value: unknown): string {
 }
 
 /**
+ * Why the bytes of a whole file are not text the editor shows, or null: a NUL near the start means binary, anything but
+ * UTF-8 another encoding. The one rule for every place that shows a file as text.
+ */
+export function textProblem(content: Buffer): "binary" | "encoding" | null {
+	if (content.subarray(0, BINARY_SNIFF_BYTES).includes(0)) return "binary";
+	try {
+		new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(content);
+	} catch {
+		return "encoding";
+	}
+	return null;
+}
+
+/**
  * The bytes a range means in a file of `total` bytes, as the first byte and the count; null when none of it is in the
  * file. The numbers come from the request and are checked here.
  */
@@ -888,14 +902,8 @@ function buildOps(options: OpsOptions): Ops {
 				throw new FsError("INCOMPLETE", "The file changed while it was read");
 			}
 			const text = content.subarray(0, got);
-			if (text.subarray(0, BINARY_SNIFF_BYTES).includes(0)) {
-				return { result: { kind: "binary", size } };
-			}
-			try {
-				new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(text);
-			} catch {
-				return { result: { kind: "encoding", size } };
-			}
+			const problem = textProblem(text);
+			if (problem !== null) return { result: { kind: problem, size } };
 			return {
 				result: {
 					kind: "text",

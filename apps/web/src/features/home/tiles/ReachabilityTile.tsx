@@ -159,8 +159,8 @@ export function ReachabilityBody({
 						icon="globe"
 						title="Gateway"
 						sub="Names and certificate are not set up"
-						value={`Set up in ${place("Settings", "Network")}`}
-						href="/settings/network"
+						value={`Set up in ${place("Settings", "Names & DNS")}`}
+						href="/settings/names"
 						tone="warn"
 						compact={compact}
 					/>
@@ -188,5 +188,13 @@ export const reachabilityTile: TileDef = {
 	sizes: ["1x1", "2x1"],
 	defaultSize: "1x1",
 	component: ({ size }) => <ReachabilityTileBody size={size} />,
-	open: () => "/settings/network",
+	open: () => "/settings/names",
+	useOpen: () => {
+		const features = useFeatures();
+		// Without the gateway there is nothing to set up under Names & DNS: what this host has to show is Tailscale.
+		return features?.includes("settings.network") &&
+			!features.includes("gateway")
+			? "/settings/tailscale"
+			: "/settings/names";
+	},
 };
