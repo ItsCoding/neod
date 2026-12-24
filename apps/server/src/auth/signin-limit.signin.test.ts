@@ -4,6 +4,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import {
 	knownDevice,
 	login,
+	sessionOn,
 	setGatewayNames,
 	signIn,
 } from "../../test/signin.js";
@@ -13,7 +14,7 @@ import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { audit, owner, signinFailure } from "../db/schema.js";
 import { decrypt } from "../secrets/cipher.js";
-import { createAuth } from "./sessions.js";
+import { createAuth, type Session } from "./sessions.js";
 import { issueSetupToken } from "./setup-token.js";
 import { MAX_WAIT_MS } from "./signin-limit.js";
 import { totpAt } from "./totp.js";
@@ -135,7 +136,7 @@ const challengeOf = (result: {
 	return result.answer.challenge;
 };
 
-/** A passkey of the owner, and the whole passkey sign-in from a browser neod does not know. */
+/** A passkey of the owner: the sign-in with it from a browser neod does not know, and the confirm with it. */
 async function withPasskey(t: Awaited<ReturnType<typeof setup>>) {
 	setGatewayNames(t.db, "example.test");
 	const soft = createSoftAuthenticator();
@@ -154,7 +155,7 @@ async function withPasskey(t: Awaited<ReturnType<typeof setup>>) {
 		"MacBook",
 		soft.register(options, { origin: ORIGIN }),
 	);
-	return async (ip: string) => {
+	const login = async (ip: string) => {
 		const req = {
 			ip,
 			network: "lan" as Network,
@@ -169,6 +170,25 @@ async function withPasskey(t: Awaited<ReturnType<typeof setup>>) {
 			response: soft.assert(asked, { origin: ORIGIN }),
 		});
 	};
+	const confirm = async (s: Session, ip: string, code?: string) => {
+		const req = { ip, origin: ORIGIN, allowedOrigins: [ORIGIN] };
+		const asked = await t.auth.passkeyConfirmOptions(s, req);
+		return t.auth.confirmPasskey(s, {
+			...req,
+			...(code !== undefined && { code }),
+			challenge: asked.challenge,
+			response: soft.assert(asked, { origin: ORIGIN }),
+		});
+	};
+	return { login, confirm };
+}
+
+/** A session on the LAN, as the router would hold it. */
+function sessionOf(t: Awaited<ReturnType<typeof setup>>): Session {
+	const row = sessionOn(t.db, "lan", t.clock.t);
+	const s = t.auth.validate(row.cookie, "lan");
+	if (!s) throw new Error("no session");
+	return s;
 }
 
 describe("the sign-in counts attempts for the account", () => {
@@ -207,23 +227,75 @@ describe("the sign-in counts attempts for the account", () => {
 		const passkey = await withPasskey(t);
 		await t.miss(10);
 		expect((await fail(t.attempt(PASSWORD))).message).toBe(WAIT);
-		expect((await passkey(t.address())).answer.kind).toBe("approval");
+		expect((await passkey.login(t.address())).answer.kind).toBe("approval");
 		// The finished sign-in clears the count.
 		expect(t.counts()).toEqual({});
 	});
 
-	test("with the code asked with a passkey, the code step does not wait and adds nothing", async () => {
+	test("with the code asked with a passkey, the codes have a count of their own", async () => {
 		const t = await setup({ totp: true });
 		const passkey = await withPasskey(t);
 		t.db.update(owner).set({ codeWithPasskey: true }).run();
 		await t.miss(10);
 		const ip = t.address();
-		const challenge = challengeOf(await passkey(ip));
+		const challenge = challengeOf(await passkey.login(ip));
 		expect((await fail(() => t.codeStep(challenge, "000000", ip))).code).toBe(
 			"FORBIDDEN",
 		);
-		expect(t.counts()).toEqual({ "network:lan": 10 });
+		expect(t.counts()).toEqual({ "network:lan": 10, "passkey-code": 1 });
 		expect(t.codeStep(challenge, t.code(), ip).answer.kind).toBe("approval");
+		expect(t.counts()).toEqual({});
+	});
+
+	test("after ten codes behind a passkey the next one waits, the passkey does not", async () => {
+		const t = await setup({ totp: true });
+		const passkey = await withPasskey(t);
+		t.db.update(owner).set({ codeWithPasskey: true }).run();
+		t.db
+			.insert(signinFailure)
+			.values({ key: "passkey-code", failures: 10, lastAt: t.clock.t })
+			.run();
+		const ip = t.address();
+		const challenge = challengeOf(await passkey.login(ip));
+		expect(
+			(await fail(() => t.codeStep(challenge, "000000", ip))).message,
+		).toBe(WAIT);
+		expect(t.counts()).toEqual({ "passkey-code": 10 });
+		// A password from the same unknown browser is not held up by it.
+		await t.miss(1);
+		expect(t.codeStep(challenge, t.code(), ip).answer.kind).toBe("approval");
+	});
+
+	test("confirming with a passkey and a code: the codes count for that browser", async () => {
+		const t = await setup({ totp: true });
+		const passkey = await withPasskey(t);
+		t.db.update(owner).set({ codeWithPasskey: true }).run();
+		const s = sessionOf(t);
+		for (let i = 0; i < 10; i++)
+			expect(
+				(await fail(passkey.confirm(s, t.address(), "000000"))).message,
+			).not.toBe(WAIT);
+		expect(t.counts()).toEqual({ [`device:${s.deviceId}`]: 10 });
+		expect(
+			(await fail(passkey.confirm(s, t.address(), t.codeNow()))).message,
+		).toBe(WAIT);
+		await passkey.confirm(s, t.address(), t.code());
+		expect(t.counts()).toEqual({});
+	});
+
+	test("a passkey alone confirms while that browser's count waits", async () => {
+		const t = await setup();
+		const passkey = await withPasskey(t);
+		const s = sessionOf(t);
+		t.db
+			.insert(signinFailure)
+			.values({
+				key: `device:${s.deviceId}`,
+				failures: 30,
+				lastAt: t.clock.t,
+			})
+			.run();
+		await passkey.confirm(s, t.address());
 	});
 
 	test("a code with an unknown challenge adds nothing to the account's count", async () => {

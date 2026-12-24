@@ -59,6 +59,7 @@ import { checkSetupToken } from "./setup-token.js";
 import {
 	createSigninLimit,
 	FREE_ATTEMPTS,
+	PASSKEY_CODE_KEY,
 	type SigninKey,
 	signinKeyOf,
 } from "./signin-limit.js";
@@ -170,7 +171,8 @@ export interface Auth {
 	login(input: LoginInput): Promise<LoginResult>;
 	/**
 	 * Step two: the challenge from `login` (5 minutes, single use, same IP and network) and a 6-digit or recovery code. Behind a
-	 * password, the first code belongs to the attempt the password was; each further one is counted for the account.
+	 * password, the first code belongs to the attempt the password was; each further one is counted for the account. Behind a
+	 * passkey every code is counted.
 	 */
 	loginTotp(input: LoginTotpInput): LoginResult;
 	/**
@@ -205,7 +207,8 @@ export interface Auth {
 	): Promise<PublicKeyCredentialRequestOptionsJSON>;
 	/**
 	 * Confirms a critical call with a passkey (and the 6-digit app code while "Ask for the code with a passkey" is in force), behind
-	 * the shared limiter. The passkey is the first factor and the code is checked only after it verified, in one call.
+	 * the shared limiter. The passkey is the first factor and the code is checked only after it verified, in one call. A call
+	 * with a code is counted for the browser (`signin-limit.ts`) and may have to wait; the passkey alone never does.
 	 */
 	confirmPasskey(
 		session: Session,
@@ -953,10 +956,15 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			if (limiter.blocked(ip, t)) {
 				throw new NeoError("FORBIDDEN", "Too many attempts, try again later");
 			}
-			const key = signinKeyOf(network, device?.id);
-			// The password step counted an attempt, and the first code belongs to it. A passkey's code is not counted.
-			if (entry?.method === "password") {
-				if (entry.codeTried) countAttempt(key, network, t);
+			const own = signinKeyOf(network, device?.id);
+			// A passkey's codes from a browser neod does not know have a count of their own, apart from its passwords.
+			const key =
+				entry?.method === "passkey" && !device ? PASSKEY_CODE_KEY : own;
+			// Behind a password, that step counted an attempt and the first code belongs to it. Behind a passkey nothing was
+			// counted (a passkey never waits), so every code is.
+			if (entry) {
+				if (entry.method === "passkey" || entry.codeTried)
+					countAttempt(key, network, t);
 				entry.codeTried = true;
 			}
 			limiter.fail(ip, t);
@@ -973,6 +981,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			}
 			dropChallenge(entry);
 			limiter.reset(ip);
+			accountLimit.clear(own);
 			accountLimit.clear(key);
 			return proven(input, rule, device, t, {
 				method: entry.method,
@@ -1076,6 +1085,11 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			if (limiter.blocked(ip, t)) {
 				throw new NeoError("FORBIDDEN", "Too many attempts, try again later");
 			}
+			// A call that brings a code is an attempt at the code: counted for this browser before anything is looked at. The
+			// passkey alone is never counted.
+			const key = signinKeyOf(s.network, s.deviceId);
+			if (passkeys.codeWithPasskey() && input.code !== undefined)
+				countAttempt(key, s.network, t);
 			// Counted before the verify, as the password is; only a finished confirm resets it.
 			limiter.fail(ip, t);
 			const result = await passkeys.verifyAuthentication(
@@ -1110,7 +1124,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 					return refuse(BAD_CREDENTIALS);
 			}
 			limiter.reset(ip);
-			accountLimit.clear(signinKeyOf(s.network, s.deviceId));
+			accountLimit.clear(key);
 			db.update(session)
 				.set({ passkeyAt: t })
 				.where(eq(session.id, s.id))

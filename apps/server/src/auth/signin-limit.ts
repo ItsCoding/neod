@@ -4,16 +4,22 @@ import type { Db } from "../db/open.js";
 import { signinFailure } from "../db/schema.js";
 
 // Sign-in attempts counted for the account, beside the per-address limiter of `ratelimit.ts`. A known device has a count
-// of its own, everybody else shares one per network. It makes the next attempt wait and never locks: the wait ends by itself,
-// the count is forgotten after a day, and `neo signin unlock` clears it. Kept in the database, so a restart keeps it and
-// the command line can clear it.
+// of its own, everybody else shares one per network, and the codes asked with a passkey of unknown browsers share one more.
+// It makes the next attempt wait and never locks: the wait ends by itself, the count is forgotten after a day, and
+// `neo signin unlock` clears it. Kept in the database, so a restart keeps it and the command line can clear it.
 
 export const FREE_ATTEMPTS = 10;
 export const FIRST_WAIT_MS = 1_000;
 export const MAX_WAIT_MS = 5 * 60_000;
 export const FORGET_MS = 24 * 60 * 60_000;
 
-export type SigninKey = `network:${Network}` | `device:${string}`;
+/** Codes asked with a passkey by browsers neod does not know: the passkey itself is never counted, the code is. */
+export const PASSKEY_CODE_KEY = "passkey-code";
+
+export type SigninKey =
+	| `network:${Network}`
+	| `device:${string}`
+	| typeof PASSKEY_CODE_KEY;
 
 /** A known device counts for itself; everybody else together, per network. */
 export function signinKeyOf(
