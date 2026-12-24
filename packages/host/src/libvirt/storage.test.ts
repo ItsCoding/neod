@@ -1,6 +1,10 @@
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
+import { spawnStream } from "../exec.js";
 import type { HostExec, SpawnStream } from "../ports.js";
 import { createDomains } from "./domains.js";
 import { createStorage, parseVolumeNames, parseVolumeXml } from "./storage.js";
@@ -965,6 +969,75 @@ describe("readVolume and writeVolume", () => {
 		).readVolume("neo-vms", "a.img");
 		expect(read.bytes).toBe(0);
 		expect((await collect(read.stream)).length).toBe(0);
+	});
+
+	// the real shell and pipe, with a stand-in for virsh that has more to say than the pipes in between can take
+	test("a reader that stops early leaves no process behind", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "neo-read-volume-"));
+		const stand = join(dir, "virsh");
+		const pidFile = join(dir, "pids");
+		// $$ is this program, $PPID the shell that stands around the pipeline
+		writeFileSync(
+			stand,
+			`#!/bin/sh\necho "$$ $PPID" > '${pidFile}'\nexec head -c 33554432 /dev/zero >&3\n`,
+			{ mode: 0o755 },
+		);
+		const storage = make(
+			{
+				"vol-dumpxml --pool neo-vms --vol a.img": {
+					stdout: dump("33554432"),
+				},
+			},
+			(file, args, opts) =>
+				spawnStream(
+					file,
+					args.map((a) => (a === "virsh" ? stand : a)),
+					opts,
+				),
+		);
+		/** Every process there is, as [pid, parent]. */
+		const processes = (): number[][] =>
+			execFileSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" })
+				.split("\n")
+				.map((line) => line.trim().split(/\s+/).map(Number));
+		/** The shell of the read and whatever it started. */
+		const ofTheRead = (): number[] => {
+			const [virsh, shell] = readFileSync(pidFile, "utf8")
+				.trim()
+				.split(" ")
+				.map(Number);
+			return processes()
+				.filter(
+					([pid, parent]) => pid === virsh || pid === shell || parent === shell,
+				)
+				.map(([pid]) => pid as number);
+		};
+		let seen: number[] = [];
+		try {
+			const read = await storage.readVolume("neo-vms", "a.img");
+			for await (const _chunk of read.stream) {
+				seen = ofTheRead();
+				break;
+			}
+			// the shell, virsh and cat
+			expect(seen).toHaveLength(3);
+			// (by pid: without their shell they have another parent)
+			await vi.waitFor(
+				() =>
+					expect(
+						processes().filter(([pid]) => seen.includes(pid as number)),
+					).toEqual([]),
+				{ timeout: 5000, interval: 50 },
+			);
+		} finally {
+			for (const pid of seen)
+				try {
+					process.kill(pid, "SIGKILL");
+				} catch {
+					// gone, as it should be
+				}
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	test("a volume is written from the source through a pipe", async () => {
