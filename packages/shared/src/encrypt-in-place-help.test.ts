@@ -63,6 +63,11 @@ describe("encryptInPlaceSteps", () => {
 		expect(ENCRYPT_IN_PLACE_INTRO).toContain("waits at the password prompt");
 		expect(ENCRYPT_IN_PLACE_INTRO).toContain("one-time code");
 		expect(ENCRYPT_IN_PLACE_INTRO).toContain("not yet on a real disk");
+		// every computer without encryption shows this card: it must not read as an offer
+		expect(ENCRYPT_IN_PLACE_INTRO).toContain("nothing happens by itself");
+		expect(ENCRYPT_IN_PLACE_INTRO).toContain(
+			"Do not use the steps below on a real computer yet",
+		);
 		const encrypt = encryptInPlaceSteps("/dev/sda2").find(
 			(s) => s.title === "Request the encryption",
 		);

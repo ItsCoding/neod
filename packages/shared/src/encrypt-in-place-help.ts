@@ -25,7 +25,7 @@ function partOf(rootPart: string | undefined): string {
 
 export const ENCRYPT_IN_PLACE_TITLE = "Encrypt this disk";
 export const ENCRYPT_IN_PLACE_INTRO =
-	"This host is not encrypted. With one SSD the disk is encrypted in place: /boot is split off, then the root partition is encrypted in the background. It needs you at the host (two reboots, a password typed at the console, or at the unlock page or ssh with a one-time code), so there is no button. After the request is armed, the host waits at the password prompt after a reboot and stays down until someone answers. The steps were tested with stand-ins, not yet on a real disk: back up first, the backups are the safety net.";
+	"This host is not encrypted, and nothing happens by itself. Do not use the steps below on a real computer yet: they were tested with stand-ins, not yet on a real disk. With one SSD the disk is encrypted in place: /boot is split off, then the root partition is encrypted in the background. It needs you at the host (two reboots, a password typed at the console, or at the unlock page or ssh with a one-time code), so there is no button. After the request is armed, the host waits at the password prompt after a reboot and stays down until someone answers.";
 export const ENCRYPT_IN_PLACE_SSD_NOTE =
 	"Old plaintext can stay in blocks the SSD remapped. For full assurance use a new disk (the move tool).";
 

@@ -1,5 +1,7 @@
 # Encrypt this disk in place
 
+**Do not use this on a real computer yet:** the steps were tested with stand-ins, not yet on a real disk.
+
 For a host with **one SSD** (UEFI, GPT, Debian with `/` as plain ext4 on a partition of that SSD). The system stays where it is; neod splits
 `/boot` off it, then encrypts the root partition **in place**, in two reboots and a background pass. A host with a second disk, or a new
 one, should use the system move tool instead (`docs/system-disk-move.md`: it copies the system to a fresh encrypted disk and leaves the old one as it was). Both
