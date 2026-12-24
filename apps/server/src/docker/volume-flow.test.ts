@@ -1,8 +1,10 @@
 import { createMockDocker, type MockDocker } from "@neo/host";
-import { TRANSPORT_REFUSED_MESSAGE } from "@neo/shared";
+import { refusalMessage, TRANSPORT_REFUSED_MESSAGE } from "@neo/shared";
+import { fastifyTRPCPlugin } from "@trpc/server/adapters/fastify";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { lanOf } from "../../test/signin.js";
+import { tokenContext } from "../api-tokens/session.js";
 import type { Auth } from "../auth/sessions.js";
 import type { Context } from "../context.js";
 import type { Csrf } from "../csrf.js";
@@ -14,6 +16,7 @@ import type { PanelPolicy } from "../panel-policy.js";
 import { appRouter } from "../routers/index.js";
 import type { VolumeTicketValue } from "./services.js";
 import { FirstListings, VolumeFiles } from "./volume-files.js";
+import { volumePlaces } from "./volume-places.js";
 import { registerVolumeFileRoute } from "./volume-route.js";
 
 // The whole way of a file of a volume: `docker.volumes.files.list`, `.prepareDownload`, and `GET /api/docker/volume-file`.
@@ -24,12 +27,16 @@ let docker: MockDocker;
 let db: ReturnType<typeof openDb>;
 let app: FastifyInstance;
 let caller: ReturnType<typeof appRouter.createCaller>;
+let base: Context;
+let services: { volumeFiles: VolumeFiles };
+let network: "lan" | "tailscale" | "internet" = "lan";
 let transport = "interim";
 let peerAddress = "127.0.0.1";
 const refusal = vi.fn();
 const tickets = { current: new Tickets<VolumeTicketValue>() };
 
 beforeEach(async () => {
+	network = "lan";
 	transport = "interim";
 	peerAddress = "127.0.0.1";
 	refusal.mockClear();
@@ -52,13 +59,22 @@ beforeEach(async () => {
 		volumeFiles: new VolumeFiles({ docker, image: () => IMAGE }),
 		volumeTickets: tickets.current,
 		volumeListed: new FirstListings(),
+		volumePlaces: async () =>
+			volumePlaces({
+				volumes: await docker.volumes(),
+				containers: await docker.containers({ all: true }),
+				isStackHere: () => false,
+				shares: [],
+			}),
 	};
+	services = dockerServices;
 	const auth = {
 		validate: (cookie: string) =>
 			cookie.includes("neo_session=ok")
 				? { id: "s1", ownerId: "owner1" }
 				: null,
 		isActive: () => true,
+		anyLive: () => true,
 	} as unknown as Auth;
 	const policy = {
 		allowedOrigins: () => [ORIGIN],
@@ -68,11 +84,16 @@ beforeEach(async () => {
 	} as unknown as PanelPolicy;
 	const ctx = {
 		deps: { db, auth, clock: () => 1_800_000_000_000 },
-		csrf: { valid: () => true },
-		services: { dockerServices },
+		csrf: { valid: () => true, token: () => "t" },
+		services: {
+			dockerServices,
+			apiTokens: { isActive: () => true, get: () => null },
+		},
 		session: { id: "s1", ownerId: "owner1" },
 		ip: "127.0.0.1",
-		network: "lan",
+		get network() {
+			return network;
+		},
 		get peer() {
 			return peerAddress;
 		},
@@ -81,6 +102,7 @@ beforeEach(async () => {
 		refusal,
 		csrfHeader: "t",
 	} as unknown as Context;
+	base = ctx;
 	caller = appRouter.createCaller(ctx);
 	app = Fastify();
 	registerVolumeFileRoute(app, {
@@ -250,5 +272,98 @@ describe("a download of a volume file", () => {
 		});
 		expect(anon.statusCode).toBe(401);
 		expect((await get(ticket)).statusCode).toBe(200);
+	});
+});
+
+// App data is read as root: what may be seen is Docker's level on the caller's network, whoever calls.
+describe("a volume and the network access policy", () => {
+	const file = { volume: "vf_data", path: "/notes.txt" };
+	const callers = {
+		"the panel": () => appRouter.createCaller(base),
+		"an API token": () =>
+			appRouter.createCaller(tokenContext(base, { id: "t1", name: "ci" })),
+		"the Assistant": () =>
+			appRouter.createCaller({ ...base, assistant: { chatId: "c1" } }),
+	};
+
+	for (const [who, call] of Object.entries(callers)) {
+		test(`view only (Tailscale), ${who}: names yes, contents no`, async () => {
+			network = "tailscale";
+			const { docker: api } = call();
+			const places = await api.volumes.places();
+			expect(places.map((p) => p.name)).toContain("vf_data");
+			await expect(
+				api.volumes.files.list({ volume: "vf_data", path: "/" }),
+			).resolves.toBeTruthy();
+			await expect(api.volumes.files.prepareDownload(file)).rejects.toThrow(
+				refusalMessage("docker", "tailscale", "view"),
+			);
+			expect(tickets.current.size).toBe(0);
+		});
+
+		test(`hidden (internet), ${who}: nothing`, async () => {
+			network = "internet";
+			const { docker: api } = call();
+			const refused = refusalMessage("docker", "internet", "hidden");
+			await expect(api.volumes.places()).rejects.toThrow(refused);
+			await expect(
+				api.volumes.files.list({ volume: "vf_data", path: "/" }),
+			).rejects.toThrow(refused);
+			await expect(api.volumes.files.prepareDownload(file)).rejects.toThrow(
+				refused,
+			);
+			expect(docker.readVolumeCalls).toHaveLength(0);
+			expect(tickets.current.size).toBe(0);
+		});
+	}
+
+	test("the list of volumes never carries a volume's driver options", async () => {
+		await docker.createVolume({
+			name: "vf_cifs",
+			driver: "local",
+			options: {
+				type: "cifs",
+				device: "//192.168.1.5/data",
+				o: "username=user,password=hunter2",
+			},
+			labels: {},
+		});
+		const places = await caller.docker.volumes.places();
+		expect(places.find((p) => p.name === "vf_cifs")?.closed).toBeTruthy();
+		expect(JSON.stringify(places)).not.toMatch(/hunter2|192\.168\.1\.5/);
+	});
+});
+
+describe("a listing over real HTTP", () => {
+	test("is stopped when the browser closes the request", async () => {
+		const http = Fastify();
+		await http.register(fastifyTRPCPlugin, {
+			prefix: "/trpc",
+			trpcOptions: { router: appRouter, createContext: () => base },
+		});
+		await http.listen({ port: 0, host: "127.0.0.1" });
+		let seen: AbortSignal | undefined;
+		vi.spyOn(services.volumeFiles, "list").mockImplementation(
+			(_volume, _path, signal) => {
+				seen = signal;
+				return new Promise(() => {});
+			},
+		);
+		const { port } = http.server.address() as { port: number };
+		const input = encodeURIComponent(
+			JSON.stringify({ volume: "vf_data", path: "/" }),
+		);
+		const leave = new AbortController();
+		const request = fetch(
+			`http://127.0.0.1:${port}/trpc/docker.volumes.files.list?input=${input}`,
+			{ signal: leave.signal },
+		).catch(() => undefined);
+		await vi.waitFor(() => expect(seen).toBeDefined());
+		expect(seen?.aborted).toBe(false);
+		leave.abort();
+		await request;
+		await vi.waitFor(() => expect(seen?.aborted).toBe(true));
+		http.server.closeAllConnections();
+		await http.close();
 	});
 });

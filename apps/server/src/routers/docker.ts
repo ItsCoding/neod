@@ -27,6 +27,7 @@ import {
 	VolumeFilesListInput,
 	VolumeFilesListing,
 	VolumeFileTicket,
+	VolumePlace,
 	VolumeRemoveInput,
 } from "@neo/shared";
 import { z } from "zod";
@@ -156,6 +157,11 @@ export const dockerRouter = router({
 			.input(DockerListInput)
 			.output(z.array(DockerVolume))
 			.query(({ ctx, input }) => dockerOf(ctx).volumes.list(input)),
+		// For Files: names, owners and users of this server's volumes, never their driver options. Apart from `list`, which
+		// waits for the size of every volume and the sidebar must not.
+		places: authedProcedure
+			.output(z.array(VolumePlace))
+			.query(({ ctx }) => dockerOf(ctx).volumePlaces()),
 		create: authedProcedure
 			.input(VolumeCreateInput)
 			.output(Ok)
@@ -184,11 +190,12 @@ export const dockerRouter = router({
 			list: terminalShellProcedure
 				.input(VolumeFilesListInput)
 				.output(VolumeFilesListing)
-				.query(async ({ ctx, input }) => {
+				.query(async ({ ctx, input, signal }) => {
 					const docker = dockerOf(ctx);
 					const listing = await docker.volumeFiles.list(
 						input.volume,
 						input.path,
+						signal,
 					);
 					// One row the first time a session looks into a volume (whatever folder it asks for first), not one per folder walked.
 					if (docker.volumeListed.first(ctx.session.id, input.volume))

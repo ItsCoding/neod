@@ -90,6 +90,7 @@ export * from "./updates.js";
 export * from "./vault.js";
 export * from "./vm-input.js";
 export * from "./volume-files.js";
+export * from "./volume-places.js";
 export * from "./vscode.js";
 export * from "./vulns.js";
 export * from "./web-address.js";

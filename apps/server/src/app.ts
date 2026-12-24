@@ -184,7 +184,7 @@ import { DROP_PUBLIC_SOCKET } from "./drop/internal-protocol.js";
 import { registerDropRoutes } from "./drop/owner-routes.js";
 import { createDrop } from "./drop/wiring.js";
 import { MachineFiles } from "./files/machines.js";
-import { silentFolders } from "./files/places.js";
+import { shareStates, silentFolders } from "./files/places.js";
 import {
 	type ArchiveTicketValue,
 	registerFilesRoutes,
@@ -1045,6 +1045,16 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				? { remote: mockRegistryRemote(deps.host.docker) }
 				: {}),
 			nfsVolume: (name, nfs) => nfsVolumeSpec(name, nfs, nasStorage),
+			// Files' list of volumes: the folder a NAS volume is, and why it is not opened while its share does not answer
+			volumeShares: () => {
+				const known = storage?.known() ?? [];
+				const states = shareStates(known);
+				return known.map(({ spec }, i) => ({
+					name: spec.name,
+					export: spec.export,
+					reason: states[i]?.reason ?? null,
+				}));
+			},
 			volumeImage: () =>
 				process.env.NEO_RESTIC_IMAGE ||
 				(process.env.NEO_HOST === "mock" ? MOCK_RESTIC_IMAGE : undefined),

@@ -164,7 +164,7 @@ export interface DockerBackupDeps {
 	onError?: (what: string, error: unknown) => void;
 }
 
-const DB_IMAGE = /\b(postgres(ql)?|mysql|mariadb|mongo(db)?|redis)\b/i;
+export const DB_IMAGE = /\b(postgres(ql)?|mysql|mariadb|mongo(db)?|redis)\b/i;
 /** The stored dump switches and last results (inside `backup_stack.config`, beside the typed configuration). */
 const StoredDumps = z.array(
 	z.object({ service: ServiceName, engine: DumpEngine, enabled: z.boolean() }),
