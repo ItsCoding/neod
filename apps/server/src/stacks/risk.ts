@@ -1408,6 +1408,19 @@ export interface PanelMount {
 	readOnly: boolean;
 }
 
+/** Every path on this host that a model names, by name only: what has to answer before anything here looks at it. */
+export function namedByModel(model: ComposeModel, dirs: ProjectDirs): string[] {
+	const paths = hostRefs(model, dirs).map((ref) => resolve(ref.base, ref.raw));
+	for (const value of Object.values(model.services)) {
+		const service = isObj(value) ? value : {};
+		for (const key of ["env_file", "label_file"])
+			paths.push(
+				...envFilesOf(service, key).map((file) => resolve(dirs.base, file)),
+			);
+	}
+	return [...new Set(paths)];
+}
+
 /** A panel mount's path as written (normalised) and, when it is a link, where it points: both are judged (G1-5 I-14). */
 const panelPaths = (source: string): string[] => [
 	...new Set([resolve("/", source), realPath(source, "/")]),

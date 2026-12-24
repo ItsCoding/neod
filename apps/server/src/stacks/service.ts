@@ -75,7 +75,12 @@ import {
 	externalInventory,
 	variablesOf,
 } from "./analyze.js";
-import { firstSilent, silentForBuild } from "./answers.js";
+import {
+	firstSilent,
+	mustAnswer,
+	noAnswer,
+	silentForBuild,
+} from "./answers.js";
 import { recoverApplyState } from "./apply-journal.js";
 import {
 	type BoxRefusal,
@@ -113,7 +118,7 @@ import {
 	stackLayout,
 } from "./layout.js";
 import { seedMockStacks, stopSeededStoppedStacks } from "./mock-seed.js";
-import { panelMountsOf } from "./mounts.js";
+import { NAS_TOKEN, panelMountsOf } from "./mounts.js";
 import {
 	browsePaths,
 	checkDirectoryReal,
@@ -125,6 +130,7 @@ import {
 	type Footprint,
 	homeRefsOf,
 	inStackFolder,
+	namedByModel,
 	type PanelMount,
 	type Policy,
 	type RiskFlag,
@@ -309,6 +315,16 @@ export type StackEvents = {
  * on each read, and `docker.watch` only tells when to read again. Mutations of one stack are serialised through
  * `queue` (key `stack:<name>`), and a retried request with the same `opId` gets the first answer.
  */
+/** `composeText` where the folder did not answer: not a file neod does not read, and not one that is not there. */
+class SilentFolder extends StackFileRefused {
+	constructor(
+		readonly path: string,
+		message: string,
+	) {
+		super(message);
+	}
+}
+
 export class StackService {
 	readonly events = new EventEmitter<StackEvents>();
 	readonly store: StackStore;
@@ -770,6 +786,11 @@ export class StackService {
 		// without a frozen model Compose reads the folder's compose file
 		const layout = this.layoutOf(row);
 		if (!existsSync(layout.frozen)) {
+			await mustAnswer([
+				layout.projectDir,
+				layout.composeFile,
+				join(layout.composeDir, ".env"),
+			]);
 			const unsafe = await readsProblem(
 				layout,
 				this.opts.docker.compose,
@@ -1097,13 +1118,20 @@ export class StackService {
 		const [view] = await this.views([row]);
 		if (!view) return null;
 		const layout = this.layoutOf(row);
-		const project = this.projectOf(row);
+		// (a deployed stack's command line comes from neod's own folder)
+		const silent =
+			!existsSync(layout.frozen) &&
+			(await firstSilent([
+				layout.composeFile,
+				join(layout.composeDir, ".env"),
+			])) !== null;
+		const project = silent ? null : this.projectOf(row);
 		const containers: (ContainerRecord & Partial<FarContainer>)[] =
 			(isElsewhere(row)
 				? (await this.farContainers([row])).get(row.id)
 				: (await this.containersByProject()).get(row.name)) ?? [];
 		const stats = await this.statsById([row]);
-		const services = await this.servicesOf(row);
+		const { services, silent: unanswered } = await this.analysisOf(row);
 		const deployed =
 			row.deployedRev === null
 				? null
@@ -1111,7 +1139,8 @@ export class StackService {
 		const text = await this.composeTextOrNull(row);
 		let commandLine = "";
 		try {
-			commandLine = this.opts.docker.compose.commandLine(project, "up");
+			if (project)
+				commandLine = this.opts.docker.compose.commandLine(project, "up");
 		} catch {
 			// a name the argv builder refuses cannot occur for a stored stack
 		}
@@ -1127,6 +1156,7 @@ export class StackService {
 			composeFile: layout.composeFile,
 			neoDir: layout.neoDir,
 			commandLine,
+			...(unanswered === undefined ? {} : { unanswered }),
 			deployedRev: row.deployedRev,
 			composeDirty:
 				deployed === null || text === null
@@ -1200,7 +1230,8 @@ export class StackService {
 				)
 			: await firstSilent(file);
 		if (silent !== null)
-			throw new StackFileRefused(
+			throw new SilentFolder(
+				silent,
 				`neod does not read ${basename(silent)}: its folder did not answer within ${patient ? 30 : 5} seconds (is the server of that share reachable?). Try again.`,
 			);
 		const dirs = { root: layout.projectDir };
@@ -1234,25 +1265,54 @@ export class StackService {
 		return (await this.opts.homeBinds?.folder()) ?? null;
 	}
 
-	/** The analysis of the current text, cached until the text or the variables change (a failure gives none). */
+	/**
+	 * The analysis of the current text, cached until the text or the variables change (a failure gives none). `silent`: a
+	 * path the stack names that did not answer, so what it has is not known.
+	 */
 	private async analysisOf(row: StackRow): Promise<{
 		services: ComposeService[];
 		variables: ComposeCheck["variables"];
+		silent?: string;
 	}> {
 		const cached = this.analysed.get(row.id);
 		if (cached) return cached;
-		const text = await this.composeTextOrNull(row);
-		if (text === null) return { services: [], variables: [] };
+		const none = { services: [], variables: [] };
+		let text: string | null;
 		try {
-			const check = await this.validate({ name: row.name as StackName, text });
-			return { services: check.services, variables: check.variables };
+			text = await this.composeText(row);
+		} catch (error) {
+			if (error instanceof SilentFolder) return { ...none, silent: error.path };
+			if (error instanceof StackFileRefused) return none;
+			throw error;
+		}
+		if (text === null) return none;
+		const silentOut: { path?: string } = {};
+		try {
+			const check = await this.validate(
+				{ name: row.name as StackName, text },
+				{ silentOut },
+			);
+			return {
+				services: check.services,
+				variables: check.variables,
+				...(silentOut.path ? { silent: silentOut.path } : {}),
+			};
 		} catch {
-			return { services: [], variables: [] };
+			return none;
 		}
 	}
 
-	private servicesOf(row: StackRow): Promise<ComposeService[]> {
-		return this.analysisOf(row).then((a) => a.services);
+	/**
+	 * The services of a stack for what acts on them: throws where something the stack names does not answer, which is not a
+	 * stack without services.
+	 */
+	async knownServices(name: string): Promise<ComposeService[]> {
+		const row = this.store.byName(name);
+		if (!row) return [];
+		const found = await this.analysisOf(row);
+		if (found.silent !== undefined)
+			throw new NeoError("UNAVAILABLE", noAnswer(found.silent, 5));
+		return found.services;
 	}
 
 	private async variablesOf(row: StackRow): Promise<ComposeCheck["variables"]> {
@@ -1421,6 +1481,7 @@ export class StackService {
 		name: string,
 	): Promise<StackSource> {
 		if (source.kind !== "directory") return source;
+		await mustAnswer([source.path]);
 		const found = await checkDirectorySource(source.path, {
 			roots: this.opts.directoryRoots ?? DIRECTORY_ROOTS,
 		});
@@ -1486,8 +1547,11 @@ export class StackService {
 				const sha = sha256Hex(input.text);
 				// Saved even when invalid: the editor shows the issues, and deploy refuses an invalid draft.
 				// the file of a stack on another box is written there, by the next deploy
-				if (!isElsewhere(row))
-					writeComposeFile(this.layoutOf(row).composeFile, input.text);
+				if (!isElsewhere(row)) {
+					const layout = this.layoutOf(row);
+					await mustAnswer([layout.projectDir]);
+					writeComposeFile(layout.composeFile, input.text);
+				}
 				this.store.update(
 					row.id,
 					{ composeDraft: input.text, draftSha256: sha },
@@ -1547,7 +1611,7 @@ export class StackService {
 					const out: { report: HomeReport | null } = { report: null };
 					await this.validate(
 						{ name: row.name, text },
-						{ homeOut: out, homeFolder: probed },
+						{ homeOut: out, homeFolder: probed, patient: true },
 					);
 					if (out.report) return out.report;
 				}
@@ -1576,6 +1640,10 @@ export class StackService {
 			homeOut?: { report: HomeReport | null };
 			/** The home folder the caller already has (the deploy's probe): the look at the home paths does not ask for it again. */
 			homeFolder?: string;
+			/** Gets the path that did not answer, when one did not. */
+			silentOut?: { path?: string };
+			/** A deploy asks: a sleeping disk gets its 30 seconds. */
+			patient?: boolean;
 		} = {},
 	): Promise<ComposeCheck> {
 		const row = input.name ? this.store.byName(input.name) : null;
@@ -1588,6 +1656,35 @@ export class StackService {
 		const base = this.opts.tmpDir ?? join(tmpdir(), "neo-stacks-validate");
 		mkdirSync(base, { recursive: true, mode: 0o700 });
 		const work = mkdtempSync(join(base, "v-"));
+		/**
+		 * The check of a stack where one of `paths` does not answer, else null. Asked before anything here looks at them: a
+		 * share whose server is gone would hold up all of neod.
+		 */
+		const quiet = async (paths: string[]): Promise<ComposeCheck | null> => {
+			if (far) return null;
+			const path = o.patient
+				? await silentForBuild(paths, (line) =>
+						this.opts.onError?.(new Error(line)),
+					)
+				: await firstSilent(paths);
+			if (path === null) return null;
+			if (o.silentOut) o.silentOut.path = path;
+			return {
+				ok: false,
+				issues: [
+					{
+						severity: "error",
+						code: "nas-down",
+						service: null,
+						message: noAnswer(path, o.patient ? 30 : 5),
+						line: null,
+					},
+				],
+				services: [],
+				variables: [],
+				risks: [],
+			};
+		};
 		try {
 			let directory: string;
 			/** The folder the stack's own paths must stay in: `directory`, but the checkout for a git stack. */
@@ -1600,6 +1697,8 @@ export class StackService {
 					: input.name
 						? join(this.roots.projects, input.name)
 						: work;
+				const gone = await quiet([intended]);
+				if (gone) return gone;
 				// a folder of this server says nothing about a stack on another box
 				directory = !far && existsSync(intended) ? intended : work;
 				file = join(work, "compose.yaml");
@@ -1619,6 +1718,27 @@ export class StackService {
 				projectRoot = l.projectDir;
 				file = l.composeFile;
 			}
+			const gone = await quiet([
+				projectRoot ?? directory,
+				file,
+				join(directory, ".env"),
+			]);
+			if (gone) return gone;
+			// what the text names on a share, before the checks below follow those paths
+			let text: string | null = input.text;
+			if (source.kind !== "inline")
+				try {
+					text = readStackFile(
+						file,
+						{ root: projectRoot ?? directory },
+						MAX_YAML,
+					);
+				} catch {
+					// (a file neod does not read: the checks below say why)
+					text = null;
+				}
+			const goneThere = await quiet(text?.match(NAS_TOKEN) ?? []);
+			if (goneThere) return goneThere;
 			const envFiles = await this.validationEnv(row, work);
 			if (!row && o.env && o.env.length > 0) {
 				const file = join(work, "new.env");
@@ -1717,6 +1837,9 @@ export class StackService {
 			} catch (error) {
 				return unreadable(error);
 			}
+			const where = { root: projectRoot ?? directory, base: directory };
+			const rawGone = await quiet(namedByModel(raw, where));
+			if (rawGone) return rawGone;
 			// the paths with a variable, and what Compose itself lists, before it opens one of them
 			const judged = {
 				base: directory,
@@ -1756,12 +1879,23 @@ export class StackService {
 			// The same inputs as the deploy job's gate (other stacks, the panel mounts), so that the dialog asks for what
 			// the job will ask for (G1-5 I-13). A new stack has neither.
 			const panel = row && !far ? panelMountsOf(this.opts.db, row.id) : [];
+			// (with what the deployed model names, which the check compares with)
+			const layout = row && !far ? this.layoutOf(row) : null;
+			const before = layout ? frozenModel(layout) : null;
+			const namedGone = await quiet([
+				...namedByModel(interpolated.model, where),
+				...panel.map((m) => m.source),
+				...(before ? namedByModel(before, where) : []),
+			]);
+			if (namedGone) return namedGone;
 			// a stack on another box shares no paths with the stacks here, and has no home folder or NAS share
 			const others =
 				row && !far
 					? await deployedFootprints(this.store, this.roots, row, {
 							panelOf: (id) => panelMountsOf(this.opts.db, id),
 							volumes: () => this.opts.docker.volumes(),
+							// (another stack's silent share does not stop this check; the deploy job compares again)
+							skipSilent: true,
 						}).catch(() => [])
 					: [];
 			const home = far
@@ -2439,7 +2573,11 @@ export class StackService {
 		if (row.approval !== null) return true;
 		if (row.deployedRev === null) return false;
 		const deployed = this.store.revision(row.id, row.deployedRev);
-		const text = await this.composeTextOrNull(row);
+		const text = await this.composeText(row).catch((error) => {
+			if (error instanceof StackFileRefused && !(error instanceof SilentFolder))
+				return null;
+			throw error;
+		});
 		return (
 			deployed !== null &&
 			text !== null &&
@@ -2587,6 +2725,7 @@ export class StackService {
 						`The compose file is ${row.source.composePath}. A directory stack needs it at the top of the folder as compose.yaml, compose.yml, docker-compose.yaml or docker-compose.yml, so detaching would change where the running containers' relative paths point. Move the file in the repository first.`,
 					);
 				const layout = this.layoutOf(row);
+				await mustAnswer([layout.composeFile]);
 				if (!existsSync(layout.composeFile))
 					throw new NeoError(
 						"INVALID",

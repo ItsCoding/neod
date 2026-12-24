@@ -44,6 +44,11 @@ import type { VolumeRestoreParams } from "../../jobs/kinds/volume-restore.js";
 import type { JobService } from "../../jobs/service.js";
 import { readStorageSettings } from "../../machines/storage-settings.js";
 import type { SecretStore } from "../../secrets/store.js";
+import {
+	firstSilent,
+	mustAnswer,
+	silentForBuild,
+} from "../../stacks/answers.js";
 import { isInside, type StackLayout } from "../../stacks/layout.js";
 import type { StackRow } from "../../stacks/store.js";
 import type { StorageService } from "../../storage/service.js";
@@ -292,6 +297,9 @@ export function stampOf(ms: number, zone: string): string {
  * runs in a root container, and a backup, a restore and the weekly upkeep are jobs. The scheduler is 2c's: this class
  * only says which stacks are due (`subjectKind`).
  */
+const NOT_ANSWERING =
+	"It does not answer (is the server of that share reachable?)";
+
 export class DockerBackupService {
 	/** The databases of the stacks and the dumps taken of them (B5). */
 	readonly dumps: DumpsService;
@@ -701,6 +709,26 @@ export class DockerBackupService {
 		return (await this.stackVolumes(this.requireStack(name))).config;
 	}
 
+	/** A stack's services; none where they cannot be read. A folder that does not answer is said, never read as none. */
+	private async servicesOf(stack: string) {
+		return this.d.stacks.services(stack).catch((error) => {
+			if (error instanceof NeoError && error.code === "UNAVAILABLE")
+				throw error;
+			return [];
+		});
+	}
+
+	/**
+	 * Before a run or a restore reads a stack's folder: one that does not answer is not one that is not there, so it fails
+	 * here, after the wait a sleeping disk may need, instead of taking less.
+	 */
+	private async folderAnswers(row: StackRow): Promise<void> {
+		const layout = this.d.stacks.layoutOf(row);
+		await mustAnswer([layout.projectDir, layout.composeFile], {
+			patient: true,
+		});
+	}
+
 	private async stackVolumes(row: StackRow): Promise<StackVolumes> {
 		const name = row.name;
 		const stored = this.storedConfig(row.id);
@@ -734,7 +762,7 @@ export class DockerBackupService {
 				gone: true,
 			});
 		}
-		const services = await this.d.stacks.services(name).catch(() => []);
+		const services = await this.servicesOf(name);
 		return {
 			config: {
 				stack: name as StackName,
@@ -1128,6 +1156,7 @@ export class DockerBackupService {
 		trigger: "manual" | "scheduled",
 	): Promise<{ jobId: string }> {
 		const { repoDir, image, s } = await this.prepare(row, { needsStack: true });
+		await this.folderAnswers(row);
 		const { config, uses } = await this.stackVolumes(row);
 		const layout = this.d.stacks.layoutOf(row);
 		const taken = config.volumes.filter((v) => v.enabled && !v.nfs && !v.gone);
@@ -1226,6 +1255,7 @@ export class DockerBackupService {
 		const row = this.requireStack(stack);
 		const config = await this.stackConfig(stack);
 		const layout = this.d.stacks.layoutOf(row);
+		await mustAnswer([layout.projectDir]);
 		const out: StackMount[] = [
 			{
 				id: "project",
@@ -1259,7 +1289,7 @@ export class DockerBackupService {
 					volumes: there,
 				});
 		}
-		const services = await this.d.stacks.services(stack).catch(() => []);
+		const services = await this.servicesOf(stack);
 		const binds = new Set<string>();
 		for (const s of services)
 			for (const m of s.mounts ?? [])
@@ -1296,10 +1326,13 @@ export class DockerBackupService {
 	 * the owner's switch and, when a backup may not take it, why. A bind of a NAS share is listed and never taken (it is on the NAS
 	 * already, like a volume on the NAS).
 	 */
-	async bindsOf(stack: string): Promise<BindCandidate[]> {
+	async bindsOf(
+		stack: string,
+		o: { patient?: boolean } = {},
+	): Promise<BindCandidate[]> {
 		const row = this.requireStack(stack);
 		const layout = this.d.stacks.layoutOf(row);
-		const services = await this.d.stacks.services(stack).catch(() => []);
+		const services = await this.servicesOf(stack);
 		const found = new Map<string, boolean>();
 		for (const s of services)
 			for (const m of s.mounts ?? [])
@@ -1330,6 +1363,14 @@ export class DockerBackupService {
 			if (!problem && (keys.get(key) ?? 0) > 1)
 				problem =
 					"Another bind mount of this stack has the same name in a backup";
+			// asked before the checks below, which would wait for a share that is gone
+			if (
+				!problem &&
+				(o.patient
+					? await silentForBuild([source], () => {})
+					: await firstSilent([source])) !== null
+			)
+				problem = NOT_ANSWERING;
 			let file = false;
 			if (!problem)
 				// the same checks a run makes (where a link leads, what is there), so the list never says "fine" for what a run refuses
@@ -1401,9 +1442,12 @@ export class DockerBackupService {
 	 * Forgets the switches of folders the stack does not bind any more, so that a switch nobody can see cannot hold the state of
 	 * the item back. Returns the bind mounts as `bindsOf` says.
 	 */
-	async bindsOfHealed(stack: string): Promise<BindCandidate[]> {
+	async bindsOfHealed(
+		stack: string,
+		o: { patient?: boolean } = {},
+	): Promise<BindCandidate[]> {
 		const row = this.requireStack(stack);
-		const known = await this.bindsOf(stack);
+		const known = await this.bindsOf(stack, o);
 		const stored = storedBinds(this.d.db, row.id);
 		const kept = stored.filter((b) => known.some((k) => k.source === b.source));
 		if (kept.length !== stored.length) this.setBindMounts(row.id, kept);
@@ -1425,6 +1469,8 @@ export class DockerBackupService {
 	private async expectedParts(row: StackRow): Promise<ExpectedPart[]> {
 		const config = await this.stackConfig(row.name);
 		const layout = this.d.stacks.layoutOf(row);
+		// (throws: what was known is kept, see `refreshParts`)
+		await mustAnswer([layout.projectDir]);
 		const parts: ExpectedPart[] = [];
 		for (const v of config.volumes) {
 			if (!v.enabled || v.nfs) continue;
@@ -1541,7 +1587,10 @@ export class DockerBackupService {
 		if (!storedBinds(this.d.db, row.id).some((b) => b.enabled))
 			return { binds: [], failed: [] };
 		const known = new Map(
-			(await this.bindsOfHealed(row.name)).map((b) => [b.source, b]),
+			(await this.bindsOfHealed(row.name, { patient: true })).map((b) => [
+				b.source,
+				b,
+			]),
 		);
 		// a switch for a folder the compose file does not bind any more is forgotten (above), so that it cannot hold a state back
 		const kept = storedBinds(this.d.db, row.id);
@@ -1550,6 +1599,9 @@ export class DockerBackupService {
 		for (const bind of kept) {
 			if (!bind.enabled) continue;
 			const mine = known.get(bind.source) as BindCandidate;
+			// a share that is gone is not a folder that is: the run fails rather than take a backup without it
+			if (mine.problem === NOT_ANSWERING)
+				throw new NeoError("UNAVAILABLE", `${bind.source}: ${mine.problem}`);
 			// a bind mount that cannot be read now (a folder that is gone, a drive that is away, a place the rule refuses) must not stop
 			// the volumes and dumps of the stack: it is left out and the run says so
 			if (mine.problem) {
@@ -1587,6 +1639,7 @@ export class DockerBackupService {
 	): Promise<{ jobId: string }> {
 		const row = this.requireStack(stack);
 		const { repoDir, image, s } = await this.prepare(row, { needsStack: true });
+		await this.folderAnswers(row);
 		const layout = this.d.stacks.layoutOf(row);
 		const { config, uses } = await this.stackVolumes(row);
 		const chosen = new Set(
@@ -1802,7 +1855,9 @@ export class DockerBackupService {
 				);
 			if (!snap.tags.includes(bindTag(key)))
 				throw new NeoError("NOT_FOUND", "That backup holds no such bind mount");
-			const mine = (await this.bindsOf(row.name)).find((b) => b.key === key);
+			const mine = (await this.bindsOf(row.name, { patient: true })).find(
+				(b) => b.key === key,
+			);
 			if (input.target === "in-place") {
 				if (!mine)
 					throw new NeoError(
@@ -1898,8 +1953,11 @@ export class DockerBackupService {
 						"The volume name is too long for a copy",
 					);
 			}
-		} else if (!existsSync(layout.projectDir) && input.target === "in-place")
-			throw new NeoError("NOT_FOUND", "The project folder does not exist");
+		} else {
+			await mustAnswer([layout.projectDir], { patient: true });
+			if (!existsSync(layout.projectDir) && input.target === "in-place")
+				throw new NeoError("NOT_FOUND", "The project folder does not exist");
+		}
 		// a bind mount copy is written into neo's restore area, on the disk that holds neo's database: it must fit beside the reserve
 		// (the job asks again before it writes)
 		if (destDir && input.item.kind === "bind")

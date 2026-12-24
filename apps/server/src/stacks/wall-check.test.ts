@@ -1,4 +1,5 @@
 import {
+	chmodSync,
 	mkdirSync,
 	mkdtempSync,
 	realpathSync,
@@ -193,6 +194,18 @@ describe("whether the limit would stop a stack", () => {
 			stack,
 		);
 		expect(found.problem).toContain("common leads to");
+	});
+
+	test("a build input neod may not read: found before a deploy stops on it", async () => {
+		const l = onDisk();
+		const locked = join(l.projectDir, "locked");
+		mkdirSync(locked, { mode: 0o000 });
+		const found = await checkStack(
+			compose(() => model({ build: locked })).deps,
+			stack,
+		);
+		chmodSync(locked, 0o700);
+		expect(found.problem).toContain(`neod may not read ${locked}`);
 	});
 
 	test("a build section that names a path of neod's", async () => {
