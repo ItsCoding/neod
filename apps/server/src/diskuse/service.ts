@@ -155,6 +155,8 @@ export class DiskUseService implements DriveCounts {
 	private readonly startedAt: number;
 	private stopTimers: () => void = () => {};
 	private flushedAt: number;
+	/** Whether the clock was read before by this process: the first reading has nothing to agree with. */
+	private clockRead = false;
 	private stopped = false;
 
 	constructor(private readonly deps: DiskUseDeps) {
@@ -531,8 +533,11 @@ export class DiskUseService implements DriveCounts {
 				hooks,
 			);
 		const clock = this.pruneClock.check(this.deps.clock(), this.monotonic());
-		if (!clock) return;
-		// a clock that is far ahead after a boot would take everything: the first prune waits until a later flush has agreed
+		const first = !this.clockRead;
+		this.clockRead = true;
+		// a clock that is far ahead after a boot would take everything: no prune by the first reading of it, and none before
+		// there was time to set it
+		if (!clock || first) return;
 		if (this.monotonic() - this.startedAt < FLUSH_EVERY_MS) return;
 		const today = dayKey(clock.now, this.zone);
 		writeWithoutWaiting(

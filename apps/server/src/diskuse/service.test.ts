@@ -596,6 +596,33 @@ describe("DiskUseService", () => {
 		expect(kept()).toEqual([1, 1]);
 	});
 
+	test("nor after a restart of neod, where its first flush is already ten minutes in", async () => {
+		const { db, time, local, make, pass } = rig();
+		const before = make();
+		await before.look("local");
+		local.write(SERVICE, 1);
+		pass(MIN);
+		await before.look("local");
+		before.stop();
+		db.insert(diskDriveDay)
+			.values({ box: "local", drive: "a", day: "2026-12-01" })
+			.run();
+		const kept = () =>
+			db.select().from(diskDriveDay).where(eq(diskDriveDay.drive, "a")).all()
+				.length;
+		time.wall += 5 * 365 * DAY;
+		const after = make();
+		pass(FLUSH_EVERY_MS);
+		after.flush();
+		expect(kept()).toBe(1);
+		time.wall -= 5 * 365 * DAY;
+		for (let i = 0; i < 3; i += 1) {
+			pass(FLUSH_EVERY_MS);
+			after.flush();
+		}
+		expect(kept()).toBe(1);
+	});
+
 	test("today is left out of the rate, also when it is nearly over", async () => {
 		const { local, make, pass } = rig();
 		const service = make();
