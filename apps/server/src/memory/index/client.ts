@@ -10,6 +10,8 @@ export type IndexDownCode =
 	| "closed"
 	| "timeout"
 	| "waiting"
+	/** The index was not looked at yet since neod started. */
+	| "starting"
 	| "too-large"
 	| Extract<WorkerReply, { ok: false }>["code"];
 
@@ -28,6 +30,8 @@ export interface IndexClient {
 		request: WorkerRequest,
 		options?: { timeoutMs?: number; anyway?: boolean },
 	): Promise<Reply>;
+	/** The last try to reach the process failed, and none has succeeded since. */
+	down(): boolean;
 	/** Called when another process answers than before: what it holds may be another index. Returns the way to stop. */
 	onProcess(listener: () => void): () => void;
 	/**
@@ -57,26 +61,19 @@ export function createIndexClient(deps: {
 	transport: Transport;
 	/** The index folder, which `drop` empties. */
 	dir: string;
-	kill?: (pid: number) => void;
+	/** Ends a process that does not answer; without one, the transport's own way. */
+	kill?: () => void | Promise<void>;
 	log?: (message: string, detail?: Record<string, unknown>) => void;
 	clock?: () => number;
 	quitMs?: number;
 }): IndexClient {
 	const clock = deps.clock ?? Date.now;
-	const kill =
-		deps.kill ??
-		((pid: number) => {
-			try {
-				process.kill(pid, "SIGKILL");
-			} catch {
-				// it is gone already
-			}
-		});
+	const kill = deps.kill ?? deps.transport.kill;
 	let open: Open | undefined;
 	let opening: Promise<Open> | undefined;
 	let until = 0;
 	let failures = 0;
-	let pid: number | undefined;
+	let instance: number | undefined;
 	let ids = 0;
 	let dropping: Promise<void> | undefined;
 	let closed = false;
@@ -114,8 +111,8 @@ export function createIndexClient(deps: {
 		failures = 0;
 		const { reply } = message;
 		if (!reply.ok) return waiting.reject(new IndexDown(reply.code));
-		const other = pid !== undefined && reply.pid !== pid;
-		pid = reply.pid;
+		const other = instance !== undefined && reply.instance !== instance;
+		instance = reply.instance;
 		if (other) for (const listener of restarts) listener();
 		waiting.resolve(reply);
 	}
@@ -251,19 +248,18 @@ export function createIndexClient(deps: {
 		} catch (error) {
 			const { code } = error as IndexDown;
 			const lives = code !== "unreachable" && code !== "closed";
-			// never this process: a worker in it reports neod's own number
-			if (lives && pid !== undefined && pid > 1 && pid !== process.pid)
-				kill(pid);
+			if (lives) await kill?.();
 		}
 		letGo();
 		until = 0;
 		failures = 0;
-		pid = undefined;
+		instance = undefined;
 		await empty();
 	}
 
 	return {
 		call,
+		down: () => failures > 0,
 		onProcess(listener) {
 			restarts.add(listener);
 			return () => void restarts.delete(listener);

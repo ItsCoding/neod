@@ -73,7 +73,7 @@ export interface Search {
 
 export function createSearch(deps: {
 	db: Db;
-	client: Pick<IndexClient, "call">;
+	client: Pick<IndexClient, "call" | "down">;
 	/** The sessions that are being deleted. */
 	going(): ReadonlySet<string>;
 	rebuilding(): boolean;
@@ -126,7 +126,8 @@ export function createSearch(deps: {
 
 	return {
 		async search(request, scope) {
-			if (deps.ready && !deps.ready()) throw new IndexDown("waiting");
+			if (deps.ready && !deps.ready())
+				throw new IndexDown(client.down() ? "unreachable" : "starting");
 			const offset = offsetOf(request.cursor);
 			const { q, also, project, device, since, until, kind } = request;
 			const empty = { conversations: [], rebuilding: deps.rebuilding() };

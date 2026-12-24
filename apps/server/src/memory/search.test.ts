@@ -52,13 +52,14 @@ describe("search", () => {
 		createSearch({
 			db: h.db,
 			client: {
+				down: () => false,
 				call: async (request) => {
 					asked.push(request);
 					during();
 					return {
 						ok: true,
 						model: "ready",
-						pid: 1,
+						instance: 1,
 						counts: { pieces: 0, meaning: 0, unembedded: 0 },
 						hits,
 						meaning,
@@ -456,7 +457,7 @@ describe("search in the app", () => {
 		).toContain("memory.index.rebuild");
 	});
 
-	it("gives Search is not ready yet when the index cannot be reached, and keeps the question out of everything", async () => {
+	it("says Search is not running when the index cannot be reached, and keeps the question out of everything", async () => {
 		await app.h.close();
 		app = await startMemoryApp(join(dir, "other"), {
 			appDeps: {
@@ -467,11 +468,14 @@ describe("search in the app", () => {
 			},
 		});
 		const warned = vi.spyOn(app.h.app.log, "warn");
-		const res = await app.session.mutate("memory.search", {
-			q: "Zebrakennwort",
-		});
+		const search = () =>
+			app.session.mutate("memory.search", { q: "Zebrakennwort" });
+		// "not ready" until neod has tried the socket once
+		await expect
+			.poll(async () => (await search()).body.error.message)
+			.toBe("Search is not running");
+		const res = await search();
 		expect(res.status).toBe(503);
-		expect(res.body.error.message).toBe("Search is not ready yet");
 		expect(JSON.stringify(res.body)).not.toContain("Zebra");
 		expect(JSON.stringify(warned.mock.calls)).not.toContain("Zebra");
 		expect(JSON.stringify(app.h.db.select().from(audit).all())).not.toContain(

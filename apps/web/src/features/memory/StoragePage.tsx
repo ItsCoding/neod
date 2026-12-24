@@ -129,7 +129,8 @@ const PAUSED = {
 	"disk-full": "Paused: neod’s disk is almost full. It goes on by itself.",
 	"hardware-check":
 		"Paused while the hardware check runs. It goes on by itself.",
-	unavailable: "Paused: the search index is not running. neod goes on trying.",
+	unavailable:
+		"Search is not running, neither by words nor by meaning. neod goes on trying. On the server, systemctl status neo-memory.socket and journalctl -u neo-memory say why.",
 } as const;
 
 const FAILED = {

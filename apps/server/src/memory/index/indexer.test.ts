@@ -447,6 +447,30 @@ describe("the indexer", () => {
 		expect(indexer.ready()).toBe(true);
 	});
 
+	it("asks a process that did not answer again, also with nothing to index", async () => {
+		const made = client();
+		let down = false;
+		const asked: string[] = [];
+		const { indexer } = await run({
+			client: {
+				...made,
+				down: () => down,
+				call: async (request, options) => {
+					asked.push(request.op);
+					const reply = await made.call(request, options);
+					down = false;
+					return reply;
+				},
+			},
+		});
+		down = true;
+		expect(indexer.status().paused).toBe("unavailable");
+		asked.length = 0;
+		indexer.stored();
+		await expect.poll(() => asked).toContain("progress");
+		await expect.poll(() => indexer.status().paused).toBeNull();
+	});
+
 	it("starts a damaged index over", async () => {
 		const session = h.session();
 		put(session, "nginx");
@@ -492,7 +516,7 @@ describe("the indexer", () => {
 		const reply = () => ({
 			ok: true as const,
 			model: "ready" as const,
-			pid: 1,
+			instance: 1,
 			counts: { pieces: 1000, meaning: 1000, unembedded: left },
 			sessions: undefined,
 		});

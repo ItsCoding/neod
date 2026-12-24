@@ -1,3 +1,4 @@
+import { randomInt } from "node:crypto";
 import { existsSync } from "node:fs";
 import {
 	mkdir,
@@ -74,6 +75,7 @@ export function createWorker(deps: {
 	handle(request: WorkerRequest): Promise<WorkerReply>;
 	close(): Promise<void>;
 } {
+	const instance = randomInt(1, 2 ** 47);
 	const meta = {
 		revision: MODEL.revision,
 		cutter: CUTTER,
@@ -285,7 +287,7 @@ export function createWorker(deps: {
 		return {
 			ok: true,
 			model: model(),
-			pid: process.pid,
+			instance,
 			counts: {
 				...counts,
 				// what is left out is not waiting
@@ -508,7 +510,7 @@ export function createWorker(deps: {
 				return {
 					ok: true,
 					model: "missing",
-					pid: process.pid,
+					instance,
 					counts: { pieces: 0, meaning: 0, unembedded: 0 },
 				};
 		}

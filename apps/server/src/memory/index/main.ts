@@ -21,9 +21,11 @@ for (const event of ["uncaughtException", "unhandledRejection"] as const)
 		process.exit(1);
 	});
 
+// With PrivatePIDs= systemd 257 writes LISTEN_PID before it makes the namespace, so it names the number the process had
+// outside: as the first process of its own namespace it takes the socket that LISTEN_FDS names.
 if (
 	process.env.LISTEN_FDS !== "1" ||
-	Number(process.env.LISTEN_PID) !== process.pid
+	(process.pid !== 1 && Number(process.env.LISTEN_PID) !== process.pid)
 ) {
 	say("memory index: no socket was passed in");
 	process.exit(1);

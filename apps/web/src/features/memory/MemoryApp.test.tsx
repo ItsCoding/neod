@@ -239,6 +239,16 @@ describe("search", () => {
 		expect(await text("Search is not ready yet")).toBeDefined();
 	});
 
+	test("says that search is not running, and what to look at", async () => {
+		api.memory.search.mutate.mockRejectedValue(
+			trpcError("Search is not running", "UNAVAILABLE"),
+		);
+		setSearch({ q: "pdf" });
+		renderMemory("/memory");
+		expect(await text("Search is not running")).toBeDefined();
+		expect(await text(/journalctl -u neo-memory/)).toBeDefined();
+	});
+
 	test("says when neod takes nothing from the computers, and the owner confirms", async () => {
 		const user = userEvent.setup();
 		api.memory.receiving.state.query.mockResolvedValue({
@@ -974,7 +984,7 @@ describe("the search index", () => {
 		],
 		[
 			{ paused: "unavailable" },
-			"Paused: the search index is not running. neod goes on trying.",
+			"Search is not running, neither by words nor by meaning. neod goes on trying. On the server, systemctl status neo-memory.socket and journalctl -u neo-memory say why.",
 		],
 		[
 			{ model: { state: "downloading", doneBytes: 1e8, totalBytes: 437e6 } },

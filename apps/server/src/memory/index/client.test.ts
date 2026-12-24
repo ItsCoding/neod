@@ -11,6 +11,7 @@ import {
 	encodeFrame,
 	frameReader,
 	inProcessTransport,
+	killIndexProcesses,
 	serveConnection,
 	socketTransport,
 } from "./transport.js";
@@ -39,10 +40,10 @@ afterEach(async () => {
 	await rm(dir, { recursive: true, force: true });
 });
 
-const OK = (pid = 42): WorkerReply => ({
+const OK = (instance = 42): WorkerReply => ({
 	ok: true,
 	model: "missing",
-	pid,
+	instance,
 	counts: { pieces: 0, meaning: 0, unembedded: 0 },
 });
 
@@ -108,7 +109,7 @@ describe("the index client", () => {
 		});
 		const calls = client();
 		const replies = await Promise.all([1, 2, 3].map(() => calls.call(wake)));
-		expect(replies.map((r) => r.pid)).toEqual(waiting);
+		expect(replies.map((r) => r.instance)).toEqual(waiting);
 	});
 
 	it("closes the connection on an oversized frame", async () => {
@@ -133,7 +134,7 @@ describe("the index client", () => {
 		now += 999;
 		expect(await code(calls.call(wake))).toBe("waiting");
 		now += 1;
-		expect((await calls.call(wake)).pid).toBe(42);
+		expect((await calls.call(wake)).instance).toBe(42);
 	});
 
 	it("waits 1, 5, 30 and then 300 seconds between tries that fail", async () => {
@@ -175,7 +176,7 @@ describe("the index client", () => {
 		});
 		const calls = client();
 		expect(await code(calls.call(wake, { timeoutMs: 20 }))).toBe("timeout");
-		expect((await calls.call(wake)).pid).toBe(2);
+		expect((await calls.call(wake)).instance).toBe(2);
 	});
 
 	it("ends a connection that opens only after it was closed", async () => {
@@ -202,15 +203,15 @@ describe("the index client", () => {
 	});
 
 	it("says when another process answers, and not for the same one", async () => {
-		let pid = 7;
-		await listen(({ id }, socket) => socket.write(reply(id, OK(pid))));
+		let run = 7;
+		await listen(({ id }, socket) => socket.write(reply(id, OK(run))));
 		const calls = client();
 		const heard = vi.fn();
 		calls.onProcess(heard);
 		await calls.call(wake);
 		await calls.call(wake);
 		expect(heard).not.toHaveBeenCalled();
-		pid = 8;
+		run = 8;
 		await calls.call(wake);
 		expect(heard).toHaveBeenCalledTimes(1);
 	});
@@ -269,26 +270,58 @@ describe("the index client", () => {
 
 	it("kills a worker that does not answer the drop, and still empties the folder", async () => {
 		await listen(({ id, request }, socket) => {
-			if (request.op === "wake") socket.write(reply(id, OK(4711)));
+			if (request.op === "wake") socket.write(reply(id));
 		});
 		await writeFile(join(index, "current"), "1");
 		const kill = vi.fn();
 		const calls = client({ kill, quitMs: 20 });
 		await calls.call(wake);
 		await calls.drop();
-		expect(kill).toHaveBeenCalledWith(4711);
+		expect(kill).toHaveBeenCalled();
 		expect(await readdir(index)).toEqual([]);
 	});
 
-	it("never kills its own process, whose number a worker in it gives", async () => {
-		await listen(({ id, request }, socket) => {
-			if (request.op === "wake") socket.write(reply(id, OK(process.pid)));
+	it("ends such a process the transport's way, and knows that the last try failed until one answers", async () => {
+		const kill = vi.fn(async () => {});
+		let gone = true;
+		const inner = inProcessTransport(() => ({
+			handle: async () => OK(),
+			close: async () => {},
+		}));
+		const calls = client({
+			kill: undefined,
+			transport: {
+				kill,
+				open: async () => {
+					if (gone) throw new Error("gone");
+					return inner.open();
+				},
+			},
 		});
-		const kill = vi.fn();
-		const calls = client({ kill, quitMs: 20 });
+		expect(calls.down()).toBe(false);
+		expect(await code(calls.call(wake))).toBe("unreachable");
+		expect(calls.down()).toBe(true);
+		gone = false;
+		now += 1000;
 		await calls.call(wake);
-		await calls.drop();
-		expect(kill).not.toHaveBeenCalled();
+		expect(calls.down()).toBe(false);
+	});
+
+	it("finds the index process by its command, and no other", async () => {
+		const proc = join(dir, "proc");
+		const commands: Record<string, string> = {
+			"100": "/opt/neo/node/bin/node\0/opt/neo/current/app/dist/memory/index/main.js\0",
+			"101": "/opt/neo/node/bin/node\0/opt/neo/current/app/dist/main.js\0",
+			"102": "grep\0-r\0/dist/memory/index/main.js\0",
+		};
+		for (const [pid, command] of Object.entries(commands)) {
+			await mkdir(join(proc, pid), { recursive: true });
+			await writeFile(join(proc, pid, "cmdline"), command);
+		}
+		await mkdir(join(proc, "self"), { recursive: true });
+		const killed: number[] = [];
+		await killIndexProcesses(proc, (pid) => killed.push(pid));
+		expect(killed).toEqual([100]);
 	});
 
 	it("empties the folder with the process gone, also while it is waiting to try again", async () => {

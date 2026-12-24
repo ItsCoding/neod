@@ -17,7 +17,7 @@ import { matchCount, nameOf, numberOf, plural, type TimeFilter } from "./model";
 import { memoryKeys, useNames, useOverview, useProjects } from "./queries";
 import { SafeText, visible } from "./safe-text";
 import { type Filters, NO_FILTERS, setSearch, useSearch } from "./search-store";
-import { isNotReady, useSearchResults } from "./use-search";
+import { isNotReady, isNotRunning, useSearchResults } from "./use-search";
 
 export const KINDS: Record<
 	Exclude<MemoryKind, "read">,
@@ -180,6 +180,13 @@ function Results() {
 	}).data;
 	const filtered = Object.values(state.filters).some(Boolean);
 
+	if (results.error && isNotRunning(results.error))
+		return (
+			<Banner kind="error" title="Search is not running">
+				Neither by words nor by meaning. neod goes on trying. On the server,
+				systemctl status neo-memory.socket and journalctl -u neo-memory say why.
+			</Banner>
+		);
 	if (results.error)
 		return isNotReady(results.error) ? (
 			<Empty

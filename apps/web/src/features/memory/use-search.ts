@@ -9,6 +9,12 @@ const TYPING_MS = 250;
 const LOADING_MS = 3_000;
 
 /** The server has no search index yet. */
+/** The index process does not answer: nothing is searched, by words or by meaning. */
+export const isNotRunning = (error: unknown) =>
+	neoCode(error) === "UNAVAILABLE" &&
+	error instanceof Error &&
+	error.message === "Search is not running";
+
 export const isNotReady = (error: unknown) =>
 	neoCode(error) === "UNAVAILABLE" &&
 	error instanceof Error &&

@@ -1,4 +1,6 @@
+import { readdir, readFile } from "node:fs/promises";
 import { connect, type Socket } from "node:net";
+import { join } from "node:path";
 import { FRAME_MAX, type WorkerReply, type WorkerRequest } from "./protocol.js";
 
 // How neod reaches the index process: its socket on a server, a worker in the same process on the mock host and in tests.
@@ -13,6 +15,8 @@ export interface Connection {
 
 export interface Transport {
 	open(): Promise<Connection>;
+	/** Ends a process that no longer answers. A worker in this process has none. */
+	kill?(): Promise<void>;
 	/** Ends what the transport itself holds: a worker in this process. */
 	close?(): void;
 }
@@ -69,8 +73,32 @@ export function frameReader(
 	};
 }
 
+/**
+ * Kills the index process, found by its command among the processes neod may see (its own user's). The unit has a PID
+ * namespace of its own, so the process cannot tell neod a number that means anything outside it.
+ */
+export async function killIndexProcesses(
+	proc = "/proc",
+	kill: (pid: number) => void = (pid) => process.kill(pid, "SIGKILL"),
+): Promise<void> {
+	for (const entry of await readdir(proc).catch(() => [] as string[])) {
+		if (!/^\d+$/.test(entry) || Number(entry) === process.pid) continue;
+		const command = await readFile(join(proc, entry, "cmdline"), "utf8").catch(
+			() => "",
+		);
+		if (!command.split("\0")[1]?.endsWith("/dist/memory/index/main.js"))
+			continue;
+		try {
+			kill(Number(entry));
+		} catch {
+			// it is gone already, or somebody else's
+		}
+	}
+}
+
 export function socketTransport(path: string): Transport {
 	return {
+		kill: () => killIndexProcesses(),
 		open: () =>
 			new Promise((resolve, reject) => {
 				const socket = connect(path);

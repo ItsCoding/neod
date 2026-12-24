@@ -390,6 +390,9 @@ export function createIndexer(deps: {
 			return true;
 		}
 		paused = null;
+		// a process that did not answer is asked again, also when nothing waits for it
+		if (client.down())
+			note(await call({ op: "progress", to: "live" }), "live");
 		if (deps.restoring?.()) return false;
 		const all = sessions();
 		const open = all.filter((s) => usable(s) && due(s));
@@ -454,6 +457,7 @@ export function createIndexer(deps: {
 	/** Something is left that a later look may get on with. */
 	const outstanding = () =>
 		!compared ||
+		client.down() ||
 		paused !== null ||
 		next !== null ||
 		counts.live.unembedded > 0 ||
@@ -586,6 +590,7 @@ export function createIndexer(deps: {
 		},
 		rebuildPercent,
 		status() {
+			const stalled = paused ?? (client.down() ? "unavailable" : null);
 			const rowsLeft = sessions()
 				.filter(usable)
 				.reduce((sum, s) => sum + Math.max(0, s.rows - s.indexedRows), 0);
@@ -600,10 +605,10 @@ export function createIndexer(deps: {
 				meaningTotal: counts.live.meaning + rebuilt.meaning,
 				// no number with nothing behind it: the total is not known while rows wait
 				secondsLeft:
-					paused || rowsLeft > 0 || pieces < ESTIMATE_AFTER || ms <= 0
+					stalled || rowsLeft > 0 || pieces < ESTIMATE_AFTER || ms <= 0
 						? null
 						: Math.ceil((meaningLeft * ms) / pieces / 1000),
-				paused,
+				paused: stalled,
 				setAside: aside.size,
 			};
 		},

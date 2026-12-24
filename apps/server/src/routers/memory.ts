@@ -60,6 +60,9 @@ function notWhileRestoring(memory: ReturnType<typeof memoryOf>) {
 }
 
 /** `target`: an id, never a name. */
+/** The ways a call ends when the index process did not answer. */
+const NOT_RUNNING = new Set(["unreachable", "closed", "timeout", "waiting"]);
+
 const audit = (ctx: Context, action: string, target?: string) =>
 	writeAudit(ctx.deps.db, ctx.deps.clock(), {
 		...auditActor(ctx),
@@ -308,7 +311,7 @@ export const memoryRouter = router({
 			),
 	}),
 	// A mutation so that the client sends it by POST; it changes nothing (access/map.ts counts it as looking).
-	// The question is in no audit entry, and no error says more than that search is not ready.
+	// The question is in no audit entry, and no error says more than that search is not ready or not running.
 	search: panelOnly
 		.input(MemorySearchRequest)
 		.output(MemorySearchReply)
@@ -320,8 +323,10 @@ export const memoryRouter = router({
 				// the owner sees every project
 				return await search.search(input, () => ({ projects: null }));
 			} catch (error) {
-				if (error instanceof IndexDown) throw notReady;
-				throw error;
+				if (!(error instanceof IndexDown)) throw error;
+				if (NOT_RUNNING.has(error.code))
+					throw new NeoError("UNAVAILABLE", "Search is not running");
+				throw notReady;
 			}
 		}),
 	/** Starts the index and its model, for a search that is about to come. Waits for neither. */

@@ -39,7 +39,11 @@ export type WorkerReply =
 	| {
 			ok: true;
 			model: "missing" | "loading" | "ready" | "failed";
-			pid: number;
+			/**
+			 * A number of this run of the worker, another after a restart. Not the process id: in its PID namespace the index
+			 * process is always 1.
+			 */
+			instance: number;
 			/** Of the generation the request names, else of the live one. */
 			counts: { pieces: number; meaning: number; unembedded: number };
 			embedded?: number;
