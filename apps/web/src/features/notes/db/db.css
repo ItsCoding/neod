@@ -378,3 +378,154 @@ textarea.db-input {
 		height: 40px;
 	}
 }
+
+/* ---- the header of a column, its popup and the changes of columns ------------------------------------------------ */
+button.db-th {
+	height: 31px;
+	font: inherit;
+	color: inherit;
+	text-align: left;
+	cursor: pointer;
+}
+button.db-th:hover,
+button.db-th[aria-expanded="true"] {
+	background: var(--hover);
+	color: var(--fg);
+}
+button.db-th:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: -2px;
+}
+.db-grip {
+	position: absolute;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	width: 7px;
+	cursor: col-resize;
+	touch-action: none;
+}
+.db-grip:hover,
+.db-grip:active {
+	background: var(--accent-line);
+}
+.db-addcol {
+	display: grid;
+	place-items: center;
+	width: 40px;
+	height: 31px;
+	color: var(--fg-3);
+}
+.db-addcol:hover {
+	background: var(--hover);
+	color: var(--fg);
+}
+.db-pop .menu-item[aria-disabled="true"] {
+	opacity: 0.4;
+}
+.db-pop .menu-item[aria-pressed="true"] {
+	background: var(--hover);
+}
+.db-pop > .db-note.err,
+.db-pop div > .db-note.err {
+	white-space: normal;
+}
+.db-swatches {
+	display: grid;
+	grid-template-columns: repeat(5, 32px);
+	gap: 6px;
+	padding: 2px 8px 8px;
+}
+.db-swatches button {
+	display: grid;
+	place-items: center;
+	width: 32px;
+	height: 32px;
+	border: 1px solid var(--line-2);
+	border-radius: 7px;
+	font-weight: 600;
+	font-size: 13px;
+	color: var(--cf);
+	background: var(--cb);
+}
+.db-swatches button[aria-pressed="true"] {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
+}
+.db-confirm {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: flex-end;
+	gap: 6px;
+	padding-top: 8px;
+}
+.db-confirm button {
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.db-loss {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+	border: 1px solid var(--line);
+	border-radius: var(--r-md);
+	font-size: 13px;
+}
+.db-loss li {
+	display: flex;
+	justify-content: space-between;
+	gap: 10px;
+	padding: 7px 10px;
+	border-bottom: 1px solid var(--line);
+}
+.db-loss li:last-child {
+	border-bottom: 0;
+}
+.db-loss li span:last-child {
+	min-width: 0;
+	overflow-wrap: anywhere;
+	text-align: right;
+	color: var(--bad);
+}
+.db-kept,
+.db-changed {
+	padding-top: 8px;
+	font-size: 12px;
+}
+.db-changed {
+	padding: 0 0 8px;
+	color: var(--warn);
+}
+
+@media (max-width: 719.98px) {
+	.db-table th {
+		height: 40px;
+	}
+	button.db-th,
+	.db-addcol {
+		height: 39px;
+	}
+	.db-addcol {
+		width: 44px;
+	}
+	.db-grip {
+		display: none;
+	}
+	.db-swatches {
+		grid-template-columns: repeat(5, 44px);
+	}
+	.db-swatches button {
+		width: 44px;
+		height: 44px;
+	}
+	.db-pop .control,
+	.db-pop .btn,
+	.db-bar .btn {
+		min-height: 40px;
+	}
+	.db-bar .btn.btn-icon,
+	.db-bar .btn[aria-label] {
+		min-width: 40px;
+	}
+}

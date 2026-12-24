@@ -16,6 +16,7 @@ import {
 	type NotesDbGroupInfo,
 	type NotesDbInfo,
 	type NotesDbPage,
+	type NotesDbPlanTypeInput,
 } from "@neo/shared";
 import { deviceTimeZone } from "@/lib/format";
 import type { NotesDbApi } from "./api";
@@ -46,6 +47,8 @@ export type DbSnapshot = {
 	loadingMore: boolean;
 	sums: Record<string, number>;
 	groups: NotesDbGroupInfo[] | undefined;
+	/** Grows with every change of the database. */
+	rev: number;
 	/** Entries asked for one by one (the entry panel). */
 	entry(id: string): DbEntry | undefined;
 	online: boolean;
@@ -274,6 +277,11 @@ export class DbStore {
 		this.changed();
 	}
 
+	/** What a change of type would do, asked from the server, which has all entries. */
+	planType(columnId: string, type: NotesDbPlanTypeInput["to"]["type"]) {
+		return this.api.planType({ id: this.id, columnId, to: { type } });
+	}
+
 	upload(file: File) {
 		return this.api.upload(this.id, file);
 	}
@@ -386,6 +394,8 @@ export class DbStore {
 		if (!now) return false;
 		let state = now.state;
 		for (const command of commands) {
+			// A change of type needs all entries: only the server has them, and it says if it cannot be done.
+			if (command.op === "column.changeType") continue;
 			const result = applyCommand(state, command);
 			if (!result.ok) {
 				this.say(result.message);
@@ -472,6 +482,7 @@ export class DbStore {
 			schema,
 			stats: now?.state.stats ?? null,
 			hasText: this.info?.hasText ?? false,
+			rev: this.info?.rev ?? 0,
 			viewId: schema ? this.viewId(schema) : null,
 			query: this.query,
 			rows,

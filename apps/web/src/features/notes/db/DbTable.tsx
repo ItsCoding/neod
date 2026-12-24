@@ -11,9 +11,19 @@ import {
 } from "react";
 import { Icon } from "@/components/icons";
 import { type CellContext, CellValue } from "./CellValue";
-import { isEditableType, moveCell, type ShownColumn, typeInfo } from "./model";
+import {
+	isEditableType,
+	MAX_WIDTH,
+	MIN_WIDTH,
+	moveCell,
+	type ShownColumn,
+	typeInfo,
+} from "./model";
 
 export type CellRef = { entry: string; column: string };
+
+/** The "entry" of a header: no entry has an empty id. */
+const HEAD = "";
 
 export const cellKey = (ref: CellRef) => `${ref.entry}:${ref.column}`;
 
@@ -29,6 +39,10 @@ export function DbTable({
 	onClear,
 	addRow,
 	count,
+	openColumn,
+	onColumn,
+	onWidth,
+	addColumn,
 }: {
 	name: string;
 	columns: readonly ShownColumn[];
@@ -43,18 +57,42 @@ export function DbTable({
 	/** The "New entry" line below the last row. */
 	addRow: ReactNode;
 	count: number;
+	/** The column whose popup is open. */
+	openColumn?: string;
+	/** Opens a column's popup. */
+	onColumn(column: string): void;
+	/** A width dragged with the mouse. */
+	onWidth(column: string, width: number): void;
+	/** The "+" after the last column. */
+	addColumn: ReactNode;
 }) {
 	const grid = useRef<HTMLTableElement>(null);
 	const [focus, setFocus] = useState<CellRef | null>(null);
+	const [drag, setDrag] = useState<{ column: string; width: number } | null>(
+		null,
+	);
+	const dragFrom = useRef({ x: 0, width: 0 });
+	const widthOf = (column: ShownColumn) =>
+		drag?.column === column.id ? drag.width : column.width;
+	const focusOn = (ref: CellRef) => {
+		setFocus(ref);
+		grid.current
+			?.querySelector<HTMLElement>(`[data-cell="${cellKey(ref)}"]`)
+			?.focus();
+	};
 	// By id, so that rows another device adds or moves do not shift the focus to another cell.
 	const current: CellRef | null =
 		focus &&
-		rows.some((r) => r.id === focus.entry) &&
+		(focus.entry === HEAD
+			? !readOnly
+			: rows.some((r) => r.id === focus.entry)) &&
 		columns.some((c) => c.id === focus.column)
 			? focus
 			: rows[0] && columns[0]
 				? { entry: rows[0].id, column: columns[0].id }
-				: null;
+				: !readOnly && columns[0]
+					? { entry: HEAD, column: columns[0].id }
+					: null;
 
 	const activate = (ref: CellRef, column: ShownColumn) => {
 		if (readOnly || !isEditableType(column.type)) return;
@@ -70,6 +108,11 @@ export function DbTable({
 		column: ShownColumn,
 	) => {
 		if (event.altKey) return;
+		if (event.key === "ArrowUp" && row === 0 && !readOnly) {
+			event.preventDefault();
+			focusOn({ entry: HEAD, column: ref.column });
+			return;
+		}
 		const to = moveCell(
 			{ row, col },
 			event.key,
@@ -78,14 +121,10 @@ export function DbTable({
 		);
 		if (to) {
 			event.preventDefault();
-			const next = {
+			focusOn({
 				entry: (rows[to.row] as DbEntry).id,
 				column: (columns[to.col] as ShownColumn).id,
-			};
-			setFocus(next);
-			grid.current
-				?.querySelector<HTMLElement>(`[data-cell="${cellKey(next)}"]`)
-				?.focus();
+			});
 			return;
 		}
 		if (event.ctrlKey || event.metaKey) return;
@@ -100,6 +139,27 @@ export function DbTable({
 			if (!readOnly && !column.isTitle && isEditableType(column.type))
 				onClear(ref);
 		}
+	};
+
+	const onHeadKeyDown = (
+		event: KeyboardEvent<HTMLButtonElement>,
+		col: number,
+	) => {
+		if (event.altKey || event.ctrlKey || event.metaKey) return;
+		const column = columns[col] as ShownColumn;
+		let next: CellRef | null = null;
+		if (event.key === "ArrowDown" && rows[0])
+			next = { entry: rows[0].id, column: column.id };
+		const to = { ArrowLeft: col - 1, ArrowRight: col + 1 }[event.key];
+		const beside = columns[to ?? -1];
+		if (beside) next = { entry: HEAD, column: beside.id };
+		if (event.key === "Home" && columns[0])
+			next = { entry: HEAD, column: columns[0].id };
+		const last = columns.at(-1);
+		if (event.key === "End" && last) next = { entry: HEAD, column: last.id };
+		if (!next) return;
+		event.preventDefault();
+		focusOn(next);
 	};
 
 	const onClick = (
@@ -125,19 +185,94 @@ export function DbTable({
 		>
 			<thead>
 				<tr>
-					{columns.map((column) => (
-						<th key={column.id} scope="col">
-							<div className="db-th" style={{ width: column.width }}>
+					{columns.map((column, col) => {
+						const label = (
+							<>
 								<Icon
 									name={column.isTitle ? "type" : typeInfo(column.type).icon}
 									size="xs"
 								/>
 								<span className="truncate">{column.name}</span>
-							</div>
-						</th>
-					))}
-					{/* biome-ignore lint/a11y/noAriaHiddenOnFocusable: an empty header cell that only takes up room */}
-					<th aria-hidden="true" className="db-fill" />
+							</>
+						);
+						const style = { width: widthOf(column) };
+						return (
+							<th key={column.id} scope="col">
+								{readOnly ? (
+									<div className="db-th" style={style}>
+										{label}
+									</div>
+								) : (
+									<>
+										<button
+											aria-expanded={openColumn === column.id}
+											aria-haspopup="dialog"
+											className="db-th"
+											data-cell={cellKey({ entry: HEAD, column: column.id })}
+											onClick={() => {
+												setFocus({ entry: HEAD, column: column.id });
+												onColumn(column.id);
+											}}
+											onFocus={() =>
+												setFocus({ entry: HEAD, column: column.id })
+											}
+											onKeyDown={(event) => onHeadKeyDown(event, col)}
+											style={style}
+											tabIndex={
+												current?.entry === HEAD && current.column === column.id
+													? 0
+													: -1
+											}
+											type="button"
+										>
+											{label}
+										</button>
+										{/* The mouse's way; the column's menu has Wider and Narrower. */}
+										<span
+											aria-hidden="true"
+											className="db-grip"
+											onPointerCancel={() => setDrag(null)}
+											onPointerDown={(event) => {
+												if (event.button !== 0) return;
+												event.preventDefault();
+												event.currentTarget.setPointerCapture?.(
+													event.pointerId,
+												);
+												dragFrom.current = {
+													x: event.clientX,
+													width: column.width,
+												};
+												setDrag({ column: column.id, width: column.width });
+											}}
+											onPointerMove={(event) => {
+												if (drag?.column !== column.id) return;
+												const { x, width } = dragFrom.current;
+												setDrag({
+													column: column.id,
+													width: Math.max(
+														MIN_WIDTH,
+														Math.min(MAX_WIDTH, width + event.clientX - x),
+													),
+												});
+											}}
+											onPointerUp={() => {
+												if (drag?.column !== column.id) return;
+												setDrag(null);
+												if (drag.width !== column.width)
+													onWidth(column.id, drag.width);
+											}}
+										/>
+									</>
+								)}
+							</th>
+						);
+					})}
+					{addColumn ? (
+						<th className="db-fill">{addColumn}</th>
+					) : (
+						// biome-ignore lint/a11y/noAriaHiddenOnFocusable: an empty header cell that only takes up room
+						<th aria-hidden="true" className="db-fill" />
+					)}
 				</tr>
 			</thead>
 			<tbody>
@@ -164,7 +299,7 @@ export function DbTable({
 									role="gridcell"
 									tabIndex={tab ? 0 : -1}
 								>
-									<div className="db-cell" style={{ width: column.width }}>
+									<div className="db-cell" style={{ width: widthOf(column) }}>
 										<CellValue
 											column={column}
 											context={context}

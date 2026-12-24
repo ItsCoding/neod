@@ -1,5 +1,12 @@
 // The page of a database below its title: the views, the table and the editor of the cell that is open.
-import { type NoteNode, orderBetween, TITLE_COLUMN } from "@neo/shared";
+import {
+	type DbColumn,
+	type DbCommand,
+	type DbSchema,
+	type NoteNode,
+	orderBetween,
+	TITLE_COLUMN,
+} from "@neo/shared";
 import {
 	type KeyboardEvent,
 	useCallback,
@@ -9,9 +16,12 @@ import {
 	useRef,
 	useState,
 } from "react";
+import { Icon, type IconName } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/dialog";
 import { Empty, Skeleton } from "@/components/ui/empty";
+import { Menu } from "@/components/ui/menu";
 import { RetryButton } from "@/components/ui/retry-button";
 import { type ToastHandle, useToast } from "@/components/ui/toast";
 import { useIsDesktop } from "@/lib/hooks";
@@ -19,15 +29,53 @@ import type { CollabState } from "../editor/collab";
 import { CellEditor } from "./CellEditor";
 import { CellPopup } from "./CellPopup";
 import { rawCell } from "./CellValue";
+import { type ColumnMode, ColumnPanel } from "./ColumnPanel";
+import {
+	addColumn,
+	columnPlace,
+	goneMessage,
+	hiddenPatch,
+	movePatch,
+	widthPatch,
+} from "./columns";
 import { type CellRef, cellKey, DbTable } from "./DbTable";
 import { newDbId } from "./ids";
-import { dayOfInstant, titleColumn, viewColumns } from "./model";
+import {
+	dayOfInstant,
+	OFFERED_TYPES,
+	orderedColumns,
+	titleColumn,
+	typeInfo,
+	viewColumns,
+} from "./model";
 import { PART } from "./store";
+import { TypeChangeDialog } from "./TypeChangeDialog";
 import { useDbStore } from "./useDbStore";
 import "./db.css";
 
 const NEW_TITLE = "New entry";
 const PHONE_TITLE_WIDTH = 190;
+const WIDTH_STEP = 20;
+const OFFLINE =
+	"You are offline. Nothing can be changed until the connection is back.";
+const VIEW_ICONS: Record<string, IconName> = {
+	table: "table",
+	board: "kanban",
+	calendar: "calendar",
+	todo: "list-todo",
+};
+
+/** What is open for a column, with the columns as they were when it was opened. */
+type ColumnRefTo = { column: string; before: DbSchema };
+
+/** The column, or what it was before another device took it away. */
+function lastSeen(schema: DbSchema, at: ColumnRefTo): DbColumn | undefined {
+	const find = (s: DbSchema) =>
+		at.column === TITLE_COLUMN
+			? titleColumn(s)
+			: s.columns.find((c) => c.id === at.column);
+	return find(schema) ?? find(at.before);
+}
 
 export function DatabasePage({
 	id,
@@ -54,6 +102,20 @@ export function DatabasePage({
 	const [anchor, setAnchor] = useState<HTMLElement | null>(null);
 	const leave = useRef<(() => void) | null>(null);
 	const saved = useRef<ToastHandle | null>(null);
+	/** What the toast of a change says, by its list of commands. */
+	const words = useRef(new WeakMap<readonly DbCommand[], string>());
+	/** What each column looked like when last there, for an editor whose column goes. */
+	const seen = useRef(new Map<string, DbColumn>());
+	const [menu, setMenu] = useState<(ColumnRefTo & { mode: ColumnMode }) | null>(
+		null,
+	);
+	const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
+	const [said, setSaid] = useState("");
+	const [removing, setRemoving] = useState<ColumnRefTo | null>(null);
+	const [retype, setRetype] = useState<(ColumnRefTo & { to: string }) | null>(
+		null,
+	);
+	const menuLeave = useRef<(() => void) | null>(null);
 	const locked = readOnly || !db.online;
 	store.setReadOnly(readOnly);
 
@@ -61,21 +123,18 @@ export function DatabasePage({
 		store.setHandlers({
 			onMessage: (message) => toast(message, { kind: "error" }),
 			onSaved: (commands) => {
-				const first = commands[0];
-				if (first?.op !== "entry.set" && first?.op !== "entry.add") return;
-				const entry = store
-					.getSnapshot()
-					.entry(first.op === "entry.add" ? first.entry.id : first.entry);
+				let message = words.current.get(commands);
+				const added = commands.find((c) => c.op === "entry.add");
+				const set = commands.find((c) => c.op === "entry.set");
+				if (added) message = "Entry added";
+				else if (set)
+					message = `Saved: ${store.getSnapshot().entry(set.entry)?.title ?? "the entry"}`;
+				if (!message) return;
 				saved.current?.dismiss();
-				saved.current = toast(
-					first.op === "entry.add"
-						? "Entry added"
-						: `Saved: ${entry?.title ?? "the entry"}`,
-					{
-						kind: "success",
-						action: { label: "Undo", onClick: () => store.undo() },
-					},
-				);
+				saved.current = toast(message, {
+					kind: "success",
+					action: { label: "Undo", onClick: () => store.undo() },
+				});
 			},
 		});
 	}, [store, toast]);
@@ -119,7 +178,77 @@ export function DatabasePage({
 		setAnchor(editing ? cellElement(editing) : null);
 	}, [editing, cellElement]);
 
+	const headElement = useCallback(
+		(column: string) => cellElement({ entry: "", column }),
+		[cellElement],
+	);
+	// A column that is gone or hidden has no header: the popup stays by the database.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: looked for again when the columns or the view change
+	useLayoutEffect(() => {
+		setMenuAnchor(menu ? (headElement(menu.column) ?? root.current) : null);
+	}, [menu, headElement, db.schema, view]);
+
+	/** A header's focus back, after the popup or dialog has gone. */
+	const toHead = (column: string) =>
+		setTimeout(() => headElement(column)?.focus(), 0);
+
+	/** A change of the columns or choices. It takes the place of the last one's toast, whose Undo would now mean this. */
+	const change = (commands: DbCommand[], message?: string): boolean => {
+		if (message) words.current.set(commands, message);
+		if (!store.send(commands)) return false;
+		saved.current?.dismiss();
+		return true;
+	};
+
+	/** The same, with the words for the toast taken from what the commands do. */
+	const changeColumns = (commands: DbCommand[]): boolean => {
+		const first = commands[0];
+		let message: string | undefined;
+		if (first?.op === "option.delete") {
+			const name = store
+				.getSnapshot()
+				.schema?.columns.find((c) => c.id === first.column)
+				?.options?.find((o) => o.id === first.option)?.name;
+			message = `Deleted the choice “${name}”`;
+		}
+		return change(commands, message);
+	};
+
+	const changeView = (patch: Record<string, unknown>, message?: string) =>
+		view
+			? change([{ op: "view.change", view: view.id, patch }], message)
+			: false;
+
+	const openColumn = (column: string, mode: ColumnMode = "menu") => {
+		const schema = store.getSnapshot().schema;
+		if (!schema) return;
+		menuLeave.current = null;
+		setSaid("");
+		setMenu({ column, mode, before: schema });
+	};
+
+	const closeColumn = (refocus: boolean) => {
+		const column = menu?.column;
+		menuLeave.current = null;
+		setMenu(null);
+		if (column && refocus) toHead(column);
+	};
+
+	const newColumn = (type: string) => {
+		if (!db.schema) return;
+		const column = addColumn(db.schema, type, newDbId);
+		if (change([{ op: "column.add", column }], "Column added"))
+			openColumn(column.id, "rename");
+	};
+
 	const open = (ref: CellRef) => {
+		// What is typed for a column that is gone stays until it is closed by hand.
+		if (
+			editing &&
+			editing.column !== TITLE_COLUMN &&
+			!db.schema?.columns.some((c) => c.id === editing.column)
+		)
+			return;
 		store.pin(ref.entry);
 		leave.current = null;
 		setEditing(ref);
@@ -202,11 +331,28 @@ export function DatabasePage({
 			</div>
 		);
 
+	const schema = db.schema;
+	for (const c of schema.columns) seen.current.set(c.id, c);
 	const entry = editing ? db.entry(editing.entry) : undefined;
-	const column =
+	const present =
 		editing?.column === TITLE_COLUMN
-			? titleColumn(db.schema)
-			: db.schema.columns.find((c) => c.id === editing?.column);
+			? titleColumn(schema)
+			: schema.columns.find((c) => c.id === editing?.column);
+	const column =
+		present ?? (editing ? seen.current.get(editing.column) : undefined);
+	const cellGone =
+		editing && column && !present
+			? goneMessage(
+					{ ...schema, columns: [...seen.current.values()] },
+					schema,
+					editing.column,
+				)
+			: null;
+	const cellNotice = cellGone ?? (db.online ? null : OFFLINE);
+	const menuColumn = menu && lastSeen(schema, menu);
+	const removed = removing && lastSeen(schema, removing);
+	const retyped = retype && lastSeen(schema, retype);
+	const shownIds = columns.map((c) => c.id);
 	// The entry as it was last seen is good enough to keep typing into, should another device delete it now.
 	const empty =
 		db.rows.length === 0 && !db.query.search && (db.stats?.live ?? 0) === 0;
@@ -226,10 +372,45 @@ export function DatabasePage({
 							role="tab"
 							type="button"
 						>
+							<Icon name={VIEW_ICONS[v.kind] ?? "table"} />
 							{v.name}
 						</button>
 					))}
 				</div>
+				{locked || !view ? null : (
+					<Menu
+						align="end"
+						items={[
+							{ heading: "Columns in this view" },
+							...orderedColumns(schema, view).map((c) => ({
+								label: c.name,
+								icon:
+									c.id === TITLE_COLUMN
+										? ("type" as const)
+										: typeInfo(c.type).icon,
+								toggle: true,
+								checked: c.id === TITLE_COLUMN || shownIds.includes(c.id),
+								disabled: c.id === TITLE_COLUMN,
+								onSelect: () => {
+									const hide = shownIds.includes(c.id);
+									changeView(
+										hiddenPatch(view, c.id, hide),
+										hide ? `“${c.name}” is hidden in this view` : undefined,
+									);
+								},
+							})),
+						]}
+						label="Columns in this view"
+						trigger={
+							<Button
+								aria-label="Columns in this view"
+								icon="sliders"
+								iconOnly
+								size="sm"
+							/>
+						}
+					/>
+				)}
 				{locked ? null : (
 					<Button
 						disabled={full}
@@ -238,12 +419,42 @@ export function DatabasePage({
 						size="sm"
 						variant="primary"
 					>
-						New entry
+						{desktop ? "New entry" : "New"}
 					</Button>
 				)}
 			</div>
 			<div className="db-scroll scroll-thin">
 				<DbTable
+					addColumn={
+						locked ? null : (
+							<Menu
+								items={[
+									{ heading: "New column (50 at most)" },
+									...OFFERED_TYPES.map((type) => ({
+										label: typeInfo(type).label,
+										icon: typeInfo(type).icon,
+										// After the menu has closed, so that it does not take the focus from the name.
+										onSelect: () => setTimeout(() => newColumn(type), 0),
+									})),
+								]}
+								label="New column"
+								onCloseAutoFocus={(event) => event.preventDefault()}
+								trigger={
+									<button
+										aria-label="Add a column"
+										className="db-addcol"
+										disabled={schema.columns.length >= 50}
+										type="button"
+									>
+										<Icon name="plus" size="sm" />
+									</button>
+								}
+							/>
+						)
+					}
+					onColumn={(id) => openColumn(id)}
+					onWidth={(id, width) => changeView(widthPatch(view, id, width))}
+					openColumn={menu?.column}
 					addRow={
 						locked || full || empty ? null : (
 							<button className="db-addbtn" onClick={addEntry} type="button">
@@ -301,11 +512,20 @@ export function DatabasePage({
 					key={cellKey(editing)}
 					label={`${column.name} of ${entry.title}`}
 					onDismiss={(reason) => {
+						// Typed text of a column that is gone is not thrown away by a click elsewhere.
+						if (reason === "outside" && cellGone) return;
 						if (reason === "outside") leave.current?.();
 						close(reason === "escape");
 					}}
 				>
+					{cellNotice ? (
+						<p className="err db-note" role="alert">
+							{cellNotice}
+						</p>
+					) : null}
 					<CellEditor
+						blocked={cellNotice !== null}
+						change={changeColumns}
 						close={() => close(true)}
 						column={column}
 						current={() => {
@@ -321,6 +541,127 @@ export function DatabasePage({
 						upload={(file) => store.upload(file)}
 					/>
 				</CellPopup>
+			) : null}
+			{menu && menuColumn && menuAnchor ? (
+				<CellPopup
+					anchor={menuAnchor}
+					key={`${menu.column}:${menu.mode}`}
+					label={`Column ${menuColumn.name}`}
+					onDismiss={(reason) => {
+						const gone = goneMessage(menu.before, schema, menu.column);
+						if (reason === "outside" && gone && menuLeave.current) return;
+						if (reason === "outside") menuLeave.current?.();
+						closeColumn(reason === "escape");
+					}}
+				>
+					<ColumnPanel
+						actions={{
+							change: changeColumns,
+							move: (step) => {
+								const patch = movePatch(schema, view, menu.column, step);
+								if (!patch || !view || !changeView(patch)) return;
+								const at = columnPlace(
+									schema,
+									{ ...view, ...patch },
+									menu.column,
+								);
+								setSaid(
+									`${menuColumn.name} is now column ${at.at} of ${at.of}.`,
+								);
+							},
+							resize: (step) => {
+								const now = columns.find((c) => c.id === menu.column);
+								if (!now) return;
+								const patch = widthPatch(
+									view,
+									menu.column,
+									(view?.widths?.[menu.column] ?? now.width) +
+										step * WIDTH_STEP,
+								);
+								if (changeView(patch))
+									setSaid(
+										`${menuColumn.name} is ${patch.widths[menu.column]} pixels wide.`,
+									);
+							},
+							hide: () => {
+								closeColumn(false);
+								changeView(
+									hiddenPatch(view, menu.column, true),
+									`“${menuColumn.name}” is hidden in this view`,
+								);
+							},
+							remove: () => {
+								closeColumn(false);
+								setRemoving(menu);
+							},
+							changeType: (to) => {
+								closeColumn(to === menuColumn.type);
+								if (to !== menuColumn.type) setRetype({ ...menu, to });
+							},
+							close: () => closeColumn(true),
+						}}
+						canLeft={movePatch(schema, view, menu.column, -1) !== null}
+						canRight={movePatch(schema, view, menu.column, 1) !== null}
+						column={menuColumn}
+						gone={goneMessage(menu.before, schema, menu.column)}
+						initial={menu.mode}
+						isTitle={menu.column === TITLE_COLUMN}
+						leave={menuLeave}
+						offline={!db.online}
+						place={columnPlace(schema, view, menu.column)}
+						said={said}
+					/>
+				</CellPopup>
+			) : null}
+			{removing && removed ? (
+				<ConfirmDialog
+					confirmDisabled={
+						locked || !schema.columns.some((c) => c.id === removing.column)
+					}
+					confirmLabel="Delete column"
+					danger
+					message={
+						goneMessage(removing.before, schema, removing.column) ??
+						(db.online
+							? "The column and what is in it are not shown any more, in no view. The entries stay. Undo brings the column back with its values."
+							: OFFLINE)
+					}
+					onConfirm={() => {
+						change(
+							[{ op: "column.delete", column: removing.column }],
+							`Deleted the column “${removed.name}”`,
+						);
+					}}
+					onOpenChange={(open) => {
+						if (!open) {
+							setRemoving(null);
+							toHead(removing.column);
+						}
+					}}
+					open
+					title={`Delete the column “${removed.name}”?`}
+				/>
+			) : null}
+			{retype && retyped ? (
+				<TypeChangeDialog
+					column={retyped}
+					gone={goneMessage(retype.before, schema, retype.column)}
+					offline={!db.online}
+					onApply={(command) => {
+						change(
+							[command],
+							`“${retyped.name}” is now of the type ${typeInfo(retype.to).label}`,
+						);
+					}}
+					onClose={() => {
+						setRetype(null);
+						toHead(retype.column);
+					}}
+					plan={() => store.planType(retype.column, retype.to as never)}
+					rev={db.rev}
+					saving={db.saving}
+					to={retype.to}
+				/>
 			) : null}
 		</div>
 	);

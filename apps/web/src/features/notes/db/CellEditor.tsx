@@ -3,8 +3,10 @@
 import {
 	asDate,
 	type DbColumn,
+	type DbCommand,
 	type DbDateValue,
 	type DbEntry,
+	DbOption,
 	type NoteNode,
 	NoteTitle,
 	noteFileUrl,
@@ -17,6 +19,9 @@ import { Button } from "@/components/ui/button";
 import { errorText } from "@/lib/errors";
 import { useKeepMounted } from "@/lib/window";
 import { Choice, filesOf, rawCell } from "./CellValue";
+import { ChoicesPanel } from "./ChoicesPanel";
+import { newOption } from "./columns";
+import { newDbId } from "./ids";
 import { MiniMonth } from "./MiniMonth";
 import { dayOfInstant, parseNumberInput, timeOfInstant } from "./model";
 
@@ -27,6 +32,10 @@ export type EditorProps = {
 	today: string;
 	/** Saves a value (undefined: empty). False when it could not be done, which was said. */
 	save(value: unknown): boolean;
+	/** Changes of the choices, alone or with the value of the cell. */
+	change(commands: DbCommand[]): boolean;
+	/** Nothing can be changed just now; the popup says why. */
+	blocked: boolean;
 	close(): void;
 	/** Set by an editor with typed text: saves it when the editor is left. */
 	leave: MutableRefObject<(() => void) | null>;
@@ -131,7 +140,11 @@ function arrows(event: KeyboardEvent<HTMLDivElement>) {
 	all[(at + step + all.length) % all.length]?.focus();
 }
 
-function ChoiceEditor({ entry, column, save, close }: EditorProps) {
+function ChoiceEditor(props: EditorProps) {
+	const { entry, column, save, close, change, blocked, leave } = props;
+	const [editing, setEditing] = useState(false);
+	const [draft, setDraft] = useState("");
+	const [problem, setProblem] = useState<string | null>(null);
 	const several = column.type === "choices";
 	const value = rawCell(entry, column);
 	const chosen: unknown[] = Array.isArray(value) ? value : [value];
@@ -146,6 +159,49 @@ function ChoiceEditor({ entry, column, save, close }: EditorProps) {
 		}
 		const rest = chosen.filter((c): c is string => typeof c === "string");
 		save(has ? rest.filter((c) => c !== id) : [...rest, id]);
+	};
+
+	/** Adds the typed choice and picks it, in one change. */
+	const add = (): boolean => {
+		if (blocked) return false;
+		const option = newOption(options, draft, newDbId);
+		if (!option) return true;
+		const parsed = DbOption.safeParse(option);
+		if (!parsed.success) {
+			setProblem(parsed.error.issues[0]?.message ?? "Give it a name");
+			return false;
+		}
+		const rest = chosen.filter((c): c is string => typeof c === "string");
+		const next = several ? [...new Set([...rest, option.id])] : option.id;
+		const done = change([
+			...(options.includes(option)
+				? []
+				: [{ op: "option.add" as const, column: column.id, option }]),
+			{ op: "entry.set", entry: entry.id, column: column.id, value: next },
+		]);
+		if (done) setDraft("");
+		return done;
+	};
+	const submit = () => {
+		if (draft.trim() && add() && !several) close();
+	};
+
+	if (editing)
+		return (
+			<ChoicesPanel
+				blocked={blocked}
+				change={change}
+				column={column}
+				leave={leave}
+				onDone={() => {
+					leave.current = null;
+					setEditing(false);
+				}}
+				start={chosen[0]}
+			/>
+		);
+	leave.current = () => {
+		if (draft.trim()) add();
 	};
 
 	return (
@@ -182,6 +238,44 @@ function ChoiceEditor({ entry, column, save, close }: EditorProps) {
 					))}
 				</div>
 			)}
+			<div className="db-edit">
+				<div className="db-edit-row">
+					<input
+						aria-label="New choice"
+						className="control db-input"
+						maxLength={100}
+						onChange={(event) => {
+							setDraft(event.target.value);
+							setProblem(null);
+						}}
+						onKeyDown={(event) => {
+							if (event.key !== "Enter" || event.nativeEvent.isComposing)
+								return;
+							event.preventDefault();
+							submit();
+						}}
+						placeholder="New choice"
+						value={draft}
+					/>
+					<Button disabled={blocked} onClick={submit} size="sm">
+						Add
+					</Button>
+				</div>
+				{problem ? (
+					<p className="err" role="alert">
+						{problem}
+					</p>
+				) : null}
+			</div>
+			<div className="menu-sep" />
+			<button
+				className="menu-item"
+				onClick={() => setEditing(true)}
+				type="button"
+			>
+				<Icon name="tag" />
+				<span>Edit choices and colours</span>
+			</button>
 		</>
 	);
 }
