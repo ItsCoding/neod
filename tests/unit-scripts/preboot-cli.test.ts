@@ -483,6 +483,27 @@ describe("prepare: the unlock node of Tailscale", () => {
 		).toContain("no Tailscale state");
 	});
 
+	test("a run with a used key keeps the node that an earlier run made", () => {
+		h = new Host();
+		const state = "etc/neo/preboot/ts-unlock/tailscaled.state";
+		h.put(state, "an earlier node\n", 0o600);
+		h.fx("ts-up-fails", "");
+		const keyfile = join(h.dir, "authkey");
+		writeFileSync(keyfile, `${AUTHKEY}\n`, { mode: 0o600 });
+		const r = h.run([
+			"prepare",
+			"--tailscale",
+			"host",
+			"--ts-authkey-file",
+			keyfile,
+			"--wait-minutes",
+			"0",
+		]);
+		expect(r.status).toBe(1);
+		expect(readFileSync(h.path(state), "utf8")).toBe("an earlier node\n");
+		expect(h.exists(`${state}.new`)).toBe(false);
+	});
+
 	// A key without the tag makes the node an ordinary device of the owner: the rule of the tag (443 and 2222 only) would not hold for it, and its key
 	// would lie unencrypted on /boot. It must not join silently (M5, doubt 4).
 	test("a key that does not carry the tag is refused: the node is stopped, its state is removed, the message names the tag", () => {

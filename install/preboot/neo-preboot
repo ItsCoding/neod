@@ -322,7 +322,7 @@ prepare_ts_node() { # authkey-file
 	mkdir -p "$dir"
 	chmod 0700 "$dir"
 	ts_node_discard "$dir"
-	rm -f "$state"
+	# the node of an earlier run stays until the new one has joined with the tag: a used or mistyped key must not cost a working node
 	sock="$(p /run)/neo-preboot-ts.sock"
 	hostname_="$(hostname -s 2>/dev/null || echo neo-host)-unlock"
 	TS_NO_LOGS_NO_SUPPORT=true tailscaled --state="$new" --socket="$sock" --tun=userspace-networking --port=0 >"$dir/tailscaled.log" 2>&1 &
