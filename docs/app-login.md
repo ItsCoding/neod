@@ -38,8 +38,10 @@ server does, and prints what it was before.
 
 The same holds for what would open such an app beside its address: removing the address, or moving it to another service or
 another custom app's address; adding an open address for the same service, machine or custom app, or pointing one there; and
-switching on a direct port of its service. These calls take `widen: true` and your password too, and an API token or the
-Assistant cannot make them. A virtual machine's web addresses have no password step, so there neod refuses and says what to
+switching on a direct port of its service. A public name without Cloudflare Access that leads to the same service or
+machine is such a way too, in both orders: adding it or changing a public name into it beside a sign-in, and switching
+sign-in on while it stands. These calls take `widen: true` and your password too, and an API token or the Assistant cannot
+make them. A virtual machine's web addresses have no password step, so there neod refuses and says what to
 open first.
 
 Deleting a custom app that has sign-in takes you, signed in to the panel: an API token and the Assistant are refused. No
@@ -65,7 +67,7 @@ overview says so.
 | `Remote-User` | the person's short name |
 | `Remote-Email` | the e-mail address, when there is one |
 | `Remote-Name` | the display name |
-| `Remote-Groups` | `owner` |
+| `Remote-Groups` | `owner`; at a [public address](#public-addresses-behind-cloudflare-access) `external` |
 | `X-Neo-Jwt-Assertion` | the signed pass, see below |
 
 Header values are printable ASCII. In a name, control characters are dropped, and every byte of UTF-8 outside space to `~`,
@@ -212,11 +214,60 @@ If neod can no longer open its key, apps still open, with the headers and withou
 `sudo neo secrets recover` and restart neod (`sudo systemctl restart neo`), which reads it only when it starts. Make a new
 key with `rotate-key --now` only if the notice stays.
 
+## Public addresses behind Cloudflare Access
+
+While sign-in to apps is on, neod also checks the public names of stacks and machines that are behind Cloudflare Access
+(set in the Publishing tab). Cloudflare decides who gets in. neod asks of every request that it carries Cloudflare's pass
+for exactly this address (the header `Cf-Access-Jwt-Assertion`), signed with the keys of your team, and refuses it
+otherwise. It also refuses while it cannot read those keys or the Access application of the address; the overview says so
+for the latter.
+
+- **Who is let in, and as what.** Whoever Cloudflare lets in. An e-mail address that neod knows names that person, one it
+  does not know names itself, and everybody there is in the group `external`, you too: only Cloudflare checked who it is.
+  A person switched off or removed in neod is refused, by their e-mail address.
+- **What stops working.** Whatever Cloudflare lets through without its pass for this address is refused at every such
+  name: Bypass policies, public paths and applications for one path that you made yourself in Cloudflare, and "Bypass
+  options requests" (a preflight carries no pass). The overview names such rules beside these names. Service tokens keep
+  working, except at a name that tells the app who signed in: a token names nobody.
+- **What the app receives.** `Cf-Access-Jwt-Assertion` as Cloudflare wrote it and, for a person,
+  `Cf-Access-Authenticated-User-Email`. A visitor's own copies of these are not passed on, and neither are other
+  `Cf-Access-*` headers or the `CF_Authorization` cookie.
+- **Tell the app.** Off until you switch it on, name by name:
+
+  ```
+  sudo neo app-login public music.example.com tell on
+  ```
+
+  The app then gets the headers and the pass of [What the app is told](#what-the-app-is-told), as at home, with
+  `Remote-Groups: external`; the pass also says `"via": "cloudflare"`. A visitor neod cannot name is refused. What
+  [Direct ports](#limits) says holds here too: for a virtual machine or a stack with a network of its own you confirm once,
+  with `--nothing-else-reaches-it`, that only neod reaches it. A name that tells the app is never a public address for
+  anyone, and no such address stands beside it on the same port. `tell off` ends it.
+- **Which audience.** `sudo neo app-login public` lists the names, whether each one is told or held, and the audience of a
+  told one. It is the audience of the address at home that asks for sign-in and leads to the same service and port, so the
+  app takes both as itself; without such an address it is the name's own. It changes when the name leads somewhere else.
+
+With the feature switched off, names that do not tell the app behave as before. A name that does is closed until you switch
+the feature on again or end it with `tell off`.
+
+### SpotifyDL
+
+SpotifyDL takes who you are from a header, so it needs settings only:
+
+1. Set `USER_HEADER=Remote-Email` in the stack's `.env` and deploy. Give it no direct port in neod (neod leaves out the
+   compose file's own `ports`).
+2. `sudo neo app-login public <its public name> tell on`.
+3. For the same account at home, give its home address sign-in with "Tell the app", and give yourself the e-mail address
+   you sign in with at Cloudflare: `sudo neo app-login owner --email <address>`.
+
+A home address without sign-in names nobody, and SpotifyDL then shows everything to whoever opens it.
+
 ## Limits
 
 - **Open connections are not cut.** A websocket or a long download that is already running keeps running after you sign out,
   after you restore neod, after the network changes and after you change the rules of the address, until the app or the
-  browser closes it.
+  browser closes it. At a public address the same holds after a session revoked at Cloudflare or a person switched off.
+
 - **A pass outlives what ended it.** After a sign-out, a session that ran out, a changed rule of the address or a person
   switched off, a pass already given stays good for up to five minutes, six with the clock tolerance of the example. A
   websocket is checked when it is opened, not again.
@@ -227,14 +278,16 @@ key with `rotate-key --now` only if the notice stays.
   that failed or was stopped, the ports it was applying count. After one that did not get as far as the containers, neod
   cannot see the ports until a deploy succeeds or you confirm. Switching a direct port on takes your confirmation back.
 - **What runs on this server.** Every process on the server, every container with `network_mode: host` and every container
-  that shares the proxy network with an app reaches it without passing neod, and could send these headers itself. Tell an
+  that shares the proxy network with an app reaches it without passing neod or Cloudflare, and could send these headers
+  itself. Tell an
   app who signed in only if you trust what runs next to it, or let the app check the pass.
 - **Who counts as at home.** A Tailscale subnet router at home, or a router that rewrites the sender of forwarded ports,
   makes visitors from outside arrive with a home address. Do not use "Home network without sign-in" there.
-- **Public names are their own door.** A public name of the same app does not ask for this sign-in; who may use it is set
-  where the public name is (the Publishing tab of the stack or machine). The `Cf-Access-*` headers reach an app there when
-  neod's own record says a Cloudflare Access policy protects the name: if you delete the Access application in
-  Cloudflare's dashboard, change or remove the public name in neod too.
+- **Public names are their own door.** A public name does not ask for this sign-in. One without Cloudflare Access lets
+  anyone in; who may use one behind Access is set where the public name is (the Publishing tab of the stack or machine).
+- **Cloudflare's word at a public address.** neod trusts the e-mail address Cloudflare verified. A login method that lets
+  people choose their e-mail address lets them choose who they are there, and whoever controls your Cloudflare account or
+  your mailbox arrives with your e-mail address.
 - **Restores.** After a restore of neod, addresses are as they were when the backup was made: one set to sign-in since then
   is open or desktop-only again. A restore of neod, from the command line or from the Backups app, starts with everybody signed
   out, of the panel and of the apps ([backups-disaster-recovery.md](backups-disaster-recovery.md#signing-in-after-a-restore)).
