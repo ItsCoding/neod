@@ -19,6 +19,7 @@ import {
 	setting,
 } from "../db/schema.js";
 import { attachmentIdsOf } from "./backup-format.js";
+import { namedInCopies } from "./version-copy-names.js";
 
 // The kept versions of pages in the database: each is a full copy of its own (compaction deletes old Yjs updates). Nothing
 // here ever touches a page. When a version is taken is in `version-keeper.ts`.
@@ -153,9 +154,19 @@ export function createNoteVersions(deps: {
 			kept?.newest,
 		);
 		writeSetting(THINNED_KEY, now);
-		db.delete(noteVersionRemoved)
+		// Not one whose copy a storage still lists (a share that has been away).
+		const listed = namedInCopies(db).versions;
+		const forgotten = db
+			.select({ id: noteVersionRemoved.id })
+			.from(noteVersionRemoved)
 			.where(lt(noteVersionRemoved.removedAt, now - REMEMBER_REMOVED_MS))
-			.run();
+			.all()
+			.map((row) => row.id)
+			.filter((id) => !listed.has(id));
+		for (let i = 0; i < forgotten.length; i += 400)
+			db.delete(noteVersionRemoved)
+				.where(inArray(noteVersionRemoved.id, forgotten.slice(i, i + 400)))
+				.run();
 		const pages = db
 			.selectDistinct({ noteId: noteVersion.noteId })
 			.from(noteVersion)
