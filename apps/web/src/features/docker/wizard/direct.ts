@@ -123,7 +123,9 @@ export function boxDirect(
 	const published = filePorts(s.src === "inline" ? s.text : "");
 	const entries = (t: ServiceTarget) =>
 		published.filter((p) => p.service === t.service && p.container === t.port);
-	const others = targets.filter((t) => !isDatabasePort(t.port));
+	const isDatabase = (t: ServiceTarget) =>
+		isDatabasePort(t, check?.services ?? []);
+	const others = targets.filter((t) => !isDatabase(t));
 	const target =
 		targets.find((t) => targetValue(t) === s.direct.target) ??
 		others.find((t) => entries(t).some(open)) ??
@@ -132,7 +134,7 @@ export function boxDirect(
 		targets[0];
 	const mine = target ? entries(target) : [];
 	const openly = mine.find(open);
-	const database = target !== undefined && isDatabasePort(target.port);
+	const database = target !== undefined && isDatabase(target);
 	const on =
 		target !== undefined &&
 		(s.direct.on ?? (openly !== undefined && !database));
