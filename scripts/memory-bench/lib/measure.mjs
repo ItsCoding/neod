@@ -2,7 +2,6 @@
 import { execFileSync } from "node:child_process";
 import {
 	closeSync,
-	existsSync,
 	openSync,
 	readdirSync,
 	readFileSync,
@@ -151,21 +150,28 @@ export const findInFiles = (paths, needles, chunkSize = 4 << 20) => {
 	return found;
 };
 
+// One `dd` for each file it is given; a file that is gone meanwhile is nothing to drop.
+const DROP = `for file; do
+	dd if="$file" iflag=nocache count=0 status=none 2>/dev/null || [ ! -e "$file" ] || exit 1
+done`;
+const FILES_PER_SHELL = 500;
+
 /** Forgets the files in the page cache, so that the next read comes from the disk. */
 export const dropCache = (paths) => {
 	// The kernel only drops what is already written.
 	execFileSync("sync");
-	for (const file of listFiles(paths))
-		try {
-			execFileSync("dd", [
-				`if=${file}`,
-				"iflag=nocache",
-				"count=0",
-				"status=none",
-			]);
-		} catch (error) {
-			if (existsSync(file)) throw error;
-		}
+	// An empty file has nothing in the cache, and an engine may leave thousands of them.
+	const files = listFiles(paths).filter(
+		(file) => unlessGone(() => statSync(file))?.size,
+	);
+	// From a shell: starting thousands of programs from a large process takes minutes.
+	for (let at = 0; at < files.length; at += FILES_PER_SHELL)
+		execFileSync("sh", [
+			"-c",
+			DROP,
+			"drop",
+			...files.slice(at, at + FILES_PER_SHELL),
+		]);
 };
 
 /**

@@ -12,6 +12,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
+	dropCache,
 	exactNeighbours,
 	findInFiles,
 	percentiles,
@@ -108,6 +109,17 @@ describe("findInFiles", () => {
 	});
 	test("takes a folder that is not there as empty", () => {
 		expect(findInFiles([join(dir, "no")], [Buffer.from("x")])).toEqual([[]]);
+	});
+});
+
+describe("dropCache", () => {
+	test("takes empty files and any name, and leaves them as they are", () => {
+		put("a/log with space", "");
+		put("-dash", "x");
+		put("$(touch nothing)", "x".repeat(10_000));
+		dropCache([dir]);
+		expect(readFileSync(join(dir, "-dash"), "utf8")).toBe("x");
+		expect(readFileSync(join(dir, "a/log with space"), "utf8")).toBe("");
 	});
 });
 
