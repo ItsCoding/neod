@@ -130,7 +130,7 @@ describe("the ground of the feature", () => {
 		expect(RouteAuthChoice.safeParse("basic").success).toBe(false);
 	});
 
-	test("every input that sets who may open an address takes `login`, and none takes `widen`", () => {
+	test("every input that sets who may open an address takes `login`", () => {
 		const inputs = [
 			InternalAddInput.shape.auth,
 			InternalUpdateInput.shape.auth,
@@ -140,7 +140,11 @@ describe("the ground of the feature", () => {
 		];
 		for (const input of inputs)
 			expect(input.safeParse("login").success).toBe(true);
-		// opening an address has one door, the sign-in settings
-		expect(Object.keys(ServiceSetAuthInput.shape)).not.toContain("widen");
+		// opening beside an address with a sign-in is asked for by name, and nothing says it for the caller
+		const asked = ServiceSetAuthInput.parse({
+			routeId: "aaaaaaaaaaaa",
+			auth: "none",
+		});
+		expect(asked.widen).toBeUndefined();
 	});
 });
