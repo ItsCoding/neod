@@ -151,6 +151,8 @@ describe("text that stays on this device", () => {
 	it("of another neod is one line without its text", async () => {
 		kept("page1", { place: "neod-old" });
 		writeDraft("entry1", "Their draft", DB);
+		// another window: one keeps the first it heard
+		setPlace(undefined);
 		setPlace("neod-two");
 		mount([]);
 		expect(document.body.textContent).toContain("another neod");
