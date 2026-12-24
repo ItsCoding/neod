@@ -1,6 +1,8 @@
 import { QueryClient } from "@tanstack/react-query";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { copyText as copyFromTerminal } from "@/features/terminal/clipboard";
 import { forgetCopy, recallCopy, rememberCopy } from "./copied-pictures";
+import { copyText } from "./hooks";
 import { persistQueries } from "./persist";
 import { meQueryKey } from "./session";
 
@@ -25,6 +27,37 @@ describe("the last copy with pictures", () => {
 		rememberCopy("one", "1");
 		document.body.dispatchEvent(new Event(type, { bubbles: true }));
 		expect(recallCopy("one")).toBeNull();
+	});
+
+	it("is dropped by a copy in another tab, which tells nothing of what it copied", async () => {
+		const other = new BroadcastChannel("neo-copied");
+		const heard: unknown[] = [];
+		other.onmessage = (event) => heard.push(event.data);
+		rememberCopy("one", "1");
+		other.postMessage(null);
+		await vi.waitFor(() => expect(recallCopy("one")).toBeNull());
+
+		document.body.dispatchEvent(new Event("copy", { bubbles: true }));
+		await vi.waitFor(() => expect(heard).toEqual([null]));
+		other.close();
+	});
+
+	it("is dropped, here and in other tabs, when neod writes the clipboard itself", async () => {
+		const other = new BroadcastChannel("neo-copied");
+		const heard: unknown[] = [];
+		other.onmessage = (event) => heard.push(event.data);
+		vi.stubGlobal("navigator", {
+			...navigator,
+			clipboard: { writeText: vi.fn(async () => {}) },
+		});
+		for (const copy of [copyText, copyFromTerminal]) {
+			rememberCopy("one", "1");
+			await copy("something else");
+			expect(recallCopy("one")).toBeNull();
+		}
+		await vi.waitFor(() => expect(heard).toEqual([null, null]));
+		other.close();
+		vi.unstubAllGlobals();
 	});
 
 	it("is dropped when the session ends", () => {

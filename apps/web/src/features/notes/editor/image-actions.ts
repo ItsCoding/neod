@@ -1,9 +1,11 @@
 // What a picture of a page can be asked to do: copy, download, open large. One list for the block menu, the picture's
 // toolbar and the sheet of a long press.
+
 import { openImagePreview } from "@platejs/media/react";
 import { Copy, Download, Maximize2 } from "lucide-react";
 import type { TImageElement } from "platejs";
 import { useEditorRef } from "platejs/react";
+import { clipboardWritten } from "@/lib/copied-pictures";
 import { useNoteEditorEnv } from "./context";
 
 type Notify = (message: string, kind: "error" | "info" | "success") => void;
@@ -44,6 +46,7 @@ export async function copyImage(url: string, notify: Notify): Promise<void> {
 		loaded = false;
 	});
 	try {
+		clipboardWritten();
 		await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
 		notify("Picture copied", "success");
 	} catch {

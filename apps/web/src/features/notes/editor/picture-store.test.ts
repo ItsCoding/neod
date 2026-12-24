@@ -75,6 +75,32 @@ describe("the pictures fetched ahead of a copy", () => {
 		expect(store.get("/2")?.src).toBeTruthy();
 	});
 
+	it("does not ask again for a picture that does not fit beside the others, on a new selection", async () => {
+		const size = 11 * 1024 * 1024;
+		const fetch = vi.fn(async (_url: string) => served(size));
+		vi.stubGlobal("fetch", fetch);
+		const store = createPictureStore();
+		const asked = (url: string) =>
+			fetch.mock.calls.filter(([at]) => at === url).length;
+		store.want(["/1", "/2"]);
+		await settled();
+		for (let i = 0; i < 2; i++) {
+			store.want([]);
+			store.want(["/1", "/2"]);
+			await settled();
+		}
+		expect(asked("/1")).toBe(3);
+		expect(asked("/2")).toBe(1);
+		// the other way round the one that is kept stays, and the other one is not asked for
+		store.want(["/2", "/1"]);
+		await settled();
+		expect(asked("/2")).toBe(1);
+		store.want(["/2"]);
+		await settled();
+		expect(asked("/2")).toBe(2);
+		expect(store.get("/2")?.src).toBeTruthy();
+	});
+
 	it("forgets a picture that could not be fetched, so that it is tried again", async () => {
 		const fetch = vi.fn(async () => Promise.reject(new TypeError("offline")));
 		vi.stubGlobal("fetch", fetch);

@@ -10,7 +10,7 @@ import clsx from "clsx";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { colourMark } from "@/components/colour";
 import { Icon } from "@/components/icons";
-import { DONE, NavLink, useGo } from "@/components/shell/nav";
+import { DONE, isMac, NavLink, useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
 import { type ToastOptions, useToast } from "@/components/ui/toast";
 import { accessMineKey } from "@/features/access/keys";
@@ -29,7 +29,7 @@ import { registerTerminalCd } from "@/features/files/terminal-bridge";
 import { useAppHost, useImmersive } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
 import { formatBytes } from "@/lib/format";
-import { useIsDesktop } from "@/lib/hooks";
+import { TOUCH_QUERY, useIsDesktop } from "@/lib/hooks";
 import { useTheme } from "@/lib/theme";
 import { trpcClient } from "@/lib/trpc";
 import { useWindow } from "@/lib/window";
@@ -627,6 +627,11 @@ export function Workspace({
 	const interactive = socket.state === "live" && socket.role === "controller";
 	const interactiveRef = useRef(interactive);
 	interactiveRef.current = interactive;
+	// why this device may not type, when it may not: no connection, or another device in control
+	const lostRef = useRef(false);
+	lostRef.current = ["connecting", "reconnecting", "unreachable"].includes(
+		socket.state,
+	);
 	useEffect(() => termRef.current?.setReadOnly(!interactive), [interactive]);
 	// The chat view hides the terminal (`visibility: hidden`); a hidden terminal is never focused by code.
 	const chatShownRef = useRef(false);
@@ -844,7 +849,7 @@ export function Workspace({
 		const busy = toast(`Uploading ${label}…`, { kind: "busy" });
 		try {
 			const { path } = await uploadFile(file);
-			busy.update(`Pasted as ${path}`, {
+			busy.replace(`Pasted as ${path}`, {
 				kind: "success",
 				sub: label === "file" ? undefined : label,
 				duration: 8000,
@@ -859,7 +864,7 @@ export function Workspace({
 			});
 			return path;
 		} catch (error) {
-			busy.update(`${label} was not pasted`, {
+			busy.replace(`${label} was not pasted`, {
 				kind: "error",
 				sub: error instanceof PasteError ? error.message : "The upload failed",
 				duration: 8000,
@@ -878,7 +883,9 @@ export function Workspace({
 			target === null || termRef.current !== target
 				? "the terminal was closed"
 				: !interactiveRef.current
-					? "control of the session moved"
+					? lostRef.current
+						? "the connection was lost"
+						: "control of the session moved"
 					: null;
 		if (refused || target === null) {
 			toast(`The paths were not typed: ${refused}`, {
@@ -923,7 +930,14 @@ export function Workspace({
 				: null;
 	onPlainPicturesRef.current = () => {
 		if (noPictures()) return;
-		toast("To paste the pictures too, press Shift+Insert.", { duration: 8000 });
+		// a touch screen and a Mac have no Shift+Insert
+		const shiftInsert = !isMac() && !window.matchMedia(TOUCH_QUERY).matches;
+		toast(
+			shiftInsert
+				? "To paste the pictures too, press Shift+Insert."
+				: "The pictures were not pasted.",
+			{ duration: 8000 },
+		);
 	};
 	// A paste from a note: the pictures are uploaded one after the other, then the text is typed with their paths, and one
 	// message says what became of all of them.
@@ -963,9 +977,7 @@ export function Workspace({
 			}
 			const paths = uploaded.map((p) => p.path);
 			const report = (message: string, options: ToastOptions) =>
-				busy
-					? busy.update(message, { duration: undefined, ...options })
-					: toast(message, options);
+				busy ? busy.replace(message, options) : toast(message, options);
 			const copy = {
 				label: paths.length === 1 ? "Copy path" : "Copy paths",
 				onClick: () => {
@@ -979,15 +991,18 @@ export function Workspace({
 				target === null || termRef.current !== target
 					? "The terminal was closed."
 					: !interactiveRef.current
-						? "Control of the session moved."
+						? lostRef.current
+							? "The connection was lost."
+							: "Control of the session moved."
 						: null;
 			if (gone || target === null) {
 				report("The text was not pasted", {
 					kind: "warn",
-					sub:
-						paths.length > 0
-							? `${gone} Uploaded: ${paths.join(" ")}`
-							: (gone ?? ""),
+					sub: [
+						gone,
+						...reasons,
+						...(paths.length > 0 ? [`Uploaded: ${paths.join(" ")}`] : []),
+					].join(" "),
 					action: paths.length > 0 ? copy : undefined,
 				});
 				return;

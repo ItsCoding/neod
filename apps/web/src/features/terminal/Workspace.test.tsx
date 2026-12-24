@@ -3181,7 +3181,11 @@ describe("pasting files", () => {
 		);
 		await act(async () => finish(refusal(403, "Another device controls it")));
 		expect(await screen.findByText("The text was not pasted")).toBeTruthy();
-		expect(screen.getByText("Control of the session moved.")).toBeTruthy();
+		expect(
+			screen.getByText(
+				"Control of the session moved. Another device controls it.",
+			),
+		).toBeTruthy();
 		expect(screen_.pasted).toEqual([]);
 	});
 
@@ -3224,6 +3228,71 @@ describe("pasting files", () => {
 		act(() => screen_.options?.onPlainPictures?.());
 		expect(screen.queryByText(/press Shift\+Insert/)).toBeNull();
 	});
+
+	const slow = () => {
+		let finish: (value: Response) => void = () => {};
+		fetchMock.mockImplementationOnce(
+			() => new Promise<Response>((resolve) => (finish = resolve)),
+		);
+		return (value: Response) => act(async () => finish(value));
+	};
+
+	it("text with pictures: the message still comes when the one about uploading was dismissed", async () => {
+		const finish = slow();
+		renderWorkspace();
+		await live();
+		paste(note(0), "[Image: a]");
+		await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+		await waitFor(() => expect(screen.queryByText(/^Uploading/)).toBeNull());
+		await finish(answer("/h/a.png"));
+		expect(await screen.findByText("1 picture pasted as a path")).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Copy path" })).toBeTruthy();
+	});
+
+	it("a pasted file: its path is still shown when the message about uploading was dismissed", async () => {
+		const finish = slow();
+		renderWorkspace();
+		await live();
+		act(() => screen_.options?.onFiles?.([file()]));
+		await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+		await waitFor(() => expect(screen.queryByText(/^Uploading/)).toBeNull());
+		await finish(answer());
+		expect(await screen.findByText(`Pasted as ${STORED}`)).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Copy path" })).toBeTruthy();
+	});
+
+	it("text with pictures: a lost connection is named, and the upload's reason is kept", async () => {
+		const finish = slow();
+		renderWorkspace();
+		const socket = await live();
+		paste(note(0), "[Image: a]");
+		act(() => socket.serverClose(1006));
+		await finish(refusal(507, "The disk is full"));
+		expect(await screen.findByText("The text was not pasted")).toBeTruthy();
+		expect(
+			screen.getByText("The connection was lost. The disk is full."),
+		).toBeTruthy();
+	});
+
+	it.each([
+		["a touch device", () => mockViewport(true, { touch: true })],
+		[
+			"a Mac",
+			() => vi.stubGlobal("navigator", { ...navigator, platform: "MacIntel" }),
+		],
+	])(
+		"on %s the pictures of another tab are not said to come by Shift+Insert",
+		async (_, set) => {
+			set();
+			renderWorkspace();
+			await live();
+			act(() => screen_.options?.onPlainPictures?.());
+			expect(
+				await screen.findByText("The pictures were not pasted."),
+			).toBeTruthy();
+			expect(screen.queryByText(/Shift\+Insert/)).toBeNull();
+		},
+	);
 
 	it("says how to paste the pictures of another tab", async () => {
 		renderWorkspace();

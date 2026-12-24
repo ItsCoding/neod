@@ -85,9 +85,10 @@ export function createPictureStore() {
 			const blob = await response.blob();
 			const src = fits(blob.size) ? await dataUrl(blob) : undefined;
 			if (!waiting()) return;
-			if (src && fits(blob.size))
+			if (src && fits(blob.size)) {
+				known.set(url, { bytes: blob.size, name });
 				selected.set(url, { bytes: blob.size, name, src });
-			else leave(blob.size, name);
+			} else leave(blob.size, name);
 		} catch {
 			if (waiting()) selected.delete(url);
 		}
@@ -103,14 +104,21 @@ export function createPictureStore() {
 			for (const url of selected.keys())
 				if (!urls.includes(url)) selected.delete(url);
 			const asked: [string, Promise<Response>][] = [];
+			// what is kept, and what is on its way as far as its size is known: asking for more than fits would be in vain
+			let planned = kept();
 			for (const url of urls) {
 				const entry = selected.get(url);
-				if (entry === "pending" || entry?.src) continue;
+				if (entry !== "pending" && entry?.src) continue;
 				const size = known.get(url);
-				if (size && !fits(size.bytes)) {
+				if (entry === "pending") {
+					planned += size?.bytes ?? 0;
+					continue;
+				}
+				if (size && planned + size.bytes > NOTE_COPY.MAX_BYTES) {
 					selected.set(url, size);
 					continue;
 				}
+				planned += size?.bytes ?? 0;
 				selected.set(url, "pending");
 				const response = fetch(url);
 				response.catch(() => {});
