@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { bindKey } from "@neo/shared";
+import { bindKey, UNREAD_DEPLOYED } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { type DockerBackupRig, dockerBackupRig } from "./test-support.js";
 
@@ -430,5 +430,38 @@ describe("a saved draft that is not deployed does not end a switch", () => {
 			expect(
 				(await rig.service.bindsOfHealed("app")).map((b) => b.source),
 			).toEqual(renamed ? [other] : []);
+		});
+
+	for (const [what, spoil] of [
+		["is missing", (path: string) => rmSync(path)],
+		["is damaged", (path: string) => writeFileSync(path, '{"services":')],
+	] as const)
+		test(`a draft without a bind mount while the deployed model ${what}: the switch stays and the run is not green`, async () => {
+			const media = join(rig.bindsDir, "media");
+			put(join(media, "a.txt"), "a");
+			await stackWithBind(media);
+			await rig.service.setBinds("app", [{ source: media, enabled: true }]);
+			await draft();
+			const row = rig.h.service.store.byName("app");
+			if (!row) throw new Error("no stack");
+			spoil(rig.h.service.layoutOf(row).frozen);
+
+			expect(await rig.service.bindsOfHealed("app")).toMatchObject([
+				{ source: media, enabled: true, problem: UNREAD_DEPLOYED },
+			]);
+			const { jobId } = await rig.service.runNow("app");
+			await rig.done(jobId);
+			const job = rig.h.jobs.get(jobId);
+			expect(job?.state).toBe("failed");
+			expect(job?.message).toBe(
+				`The bind mount ${media} was not backed up: ${UNREAD_DEPLOYED}`,
+			);
+			expect(await rig.service.bindsOf("app")).toMatchObject([
+				{ source: media, enabled: true },
+			]);
+
+			// a deploy writes the model again: the app does not bind the folder any more
+			await rig.redeploy("app", ["bind_outside_roots"]);
+			expect(await rig.service.bindsOfHealed("app")).toEqual([]);
 		});
 });

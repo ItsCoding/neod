@@ -1,4 +1,4 @@
-import { UNREAD_COMPOSE } from "@neo/shared";
+import { UNREAD_COMPOSE, UNREAD_DEPLOYED } from "@neo/shared";
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -129,6 +129,12 @@ describe("a switched-on bind mount that cannot be read (RB3 I2)", () => {
 		const note = bindNote({ enabled: true, problem: UNREAD_COMPOSE });
 		expect(note).toContain("not backed up: the saved compose file");
 		expect(note).toMatch(/Switch it off, or repair the compose file\.$/);
+	});
+
+	it("the note of a switched-on folder while what was deployed cannot be read", () => {
+		const note = bindNote({ enabled: true, problem: UNREAD_DEPLOYED });
+		expect(note).toContain("not backed up: the deployed model");
+		expect(note).toMatch(/Switch it off, or deploy the stack again\.$/);
 	});
 
 	it("the note of a bad bind mount that is off, and of a good one", () => {

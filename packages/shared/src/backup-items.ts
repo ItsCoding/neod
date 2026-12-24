@@ -314,6 +314,12 @@ export type NeoItemConfig = z.infer<typeof NeoItemConfig>;
 export const UNREAD_COMPOSE =
 	"The saved compose file of the stack cannot be read";
 
+/**
+ * Said of a switched-on folder that the saved compose file does not bind, where what was deployed cannot be read: whether the
+ * app that runs still binds it is not known.
+ */
+export const UNREAD_DEPLOYED = "The deployed model of the stack cannot be read";
+
 /** A bind mount of a stack that lies outside its project folder, with the owner's switch. */
 export const StackBindMount = z.strictObject({
 	/** Any path the compose file binds (what may be backed up is `problem`, not the shape: the list must show every bind mount). */
