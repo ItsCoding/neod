@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	NOTES_VERSIONS_DEFAULTS,
 	NotesVersionsSettings,
+	thinningClock,
 	thinVersions,
 	type VersionStamp,
 } from "./notes-versions.js";
@@ -24,13 +25,11 @@ const thin = (
 	now: string,
 	settings: Partial<NotesVersionsSettings> = {},
 	timeZone = "UTC",
-	newestEdit: string = now,
 ) =>
 	thinVersions(versions, {
 		settings: { ...NOTES_VERSIONS_DEFAULTS, ...settings },
 		now: at(now),
 		timeZone,
-		newestEdit: at(newestEdit),
 	}).sort();
 
 describe("NotesVersionsSettings", () => {
@@ -212,42 +211,61 @@ describe("thinVersions", () => {
 			expect(twice).toEqual(all.filter((x) => !goneAtOnce.has(x.id)));
 		}
 	});
+});
 
-	describe("after a clock that jumped", () => {
+describe("thinningClock", () => {
+	const now = at("2026-06-15T12:00:00Z");
+
+	it("moves on by at most a day per run, however far the clock jumped", () => {
+		const jumped = at("2040-01-01T00:00:00Z");
+		const first = thinningClock(now, jumped);
+		expect(first).toBe(now + DAY);
+		expect(thinningClock(first, jumped)).toBe(now + 2 * DAY);
+	});
+
+	it("is the real clock when that is not more than a day ahead", () => {
+		expect(thinningClock(now, now + HOUR)).toBe(now + HOUR);
+		expect(thinningClock(now, now + DAY)).toBe(now + DAY);
+	});
+
+	it("goes back with a real clock that is earlier: it wins", () => {
+		expect(thinningClock(now + 400 * DAY, now)).toBe(now);
+	});
+
+	it("catches up after a server that was off", () => {
+		let clock = now;
+		const real = now + 10 * DAY + HOUR;
+		for (let run = 0; run < 11; run += 1) clock = thinningClock(clock, real);
+		expect(clock).toBe(real);
+	});
+
+	it("starts at the real clock, but no later than a day after the oldest version", () => {
+		expect(thinningClock(null, now)).toBe(now);
+		expect(thinningClock(null, now, now - HOUR)).toBe(now);
+		expect(thinningClock(null, now + 9000 * DAY, now)).toBe(now + DAY);
+	});
+
+	it("takes a stored value it cannot read as none", () => {
+		expect(thinningClock(Number.NaN, now)).toBe(now);
+	});
+});
+
+describe("after a clock that jumped", () => {
+	it("costs at most a day of thinning per run", () => {
 		const list = [
 			v("a", "2026-06-10T09:00:00Z"),
 			v("b", "2026-06-10T18:00:00Z"),
 			v("c", "2026-06-15T10:00:00Z"),
 			v("d", "2026-06-15T11:00:00Z"),
 		];
-		const newest = "2026-06-15T11:00:00Z";
-
-		it("thins no further than a day after the newest edit, however often", () => {
-			const gone = thin(list, "2040-01-01T00:00:00Z", {}, "UTC", newest);
-			expect(gone).toEqual(["a", "c"]);
-			const rest = list.filter((x) => !gone.includes(x.id));
-			expect(thin(rest, "2041-01-01T00:00:00Z", {}, "UTC", newest)).toEqual([]);
-		});
-
-		it("goes by the clock while the newest edit is at most 400 days old", () => {
-			const after = (days: number) =>
-				new Date(at(newest) + days * DAY).toISOString();
-			expect(thin(list, after(100), {}, "UTC", newest)).toEqual(["a", "c"]);
-			expect(thin(list, after(400), {}, "UTC", newest)).toEqual([
-				"a",
-				"b",
-				"c",
-				"d",
-			]);
-		});
-
-		it("takes the newest of the list when the newest edit is not known", () => {
-			const gone = thinVersions(list, {
-				settings: NOTES_VERSIONS_DEFAULTS,
-				now: at("2040-01-01T00:00:00Z"),
-				timeZone: "UTC",
-			}).sort();
-			expect(gone).toEqual(["a", "c"]);
-		});
+		const gone = thinVersions(list, {
+			settings: NOTES_VERSIONS_DEFAULTS,
+			now: thinningClock(
+				at("2026-06-15T11:00:00Z"),
+				at("2040-01-01T00:00:00Z"),
+			),
+			timeZone: "UTC",
+		}).sort();
+		expect(gone).toEqual(["a", "c"]);
 	});
 });

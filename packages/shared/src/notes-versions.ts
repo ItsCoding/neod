@@ -33,14 +33,25 @@ export interface ThinOptions {
 	now: number;
 	/** IANA name, such as `Europe/Berlin`: says where a day ends. An unknown one counts as UTC. */
 	timeZone: string;
-	/** The newest edit of all pages. Without it, the newest of the versions given. */
-	newestEdit?: number | null;
 }
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-/** A newest edit older than this makes the clock suspect. */
-const SUSPECT = 400 * DAY;
+
+/**
+ * The "now" that thinning goes by, so that a clock that jumped far ahead cannot wipe the versions at once: it moves on from
+ * the one of the last run by at most a day (the runs are hourly), and a real clock that is earlier wins. Without a last run it
+ * starts no later than a day after `oldest`, the oldest version there is.
+ */
+export function thinningClock(
+	previous: number | null,
+	now: number,
+	oldest?: number | null,
+): number {
+	const from =
+		previous !== null && Number.isFinite(previous) ? previous : (oldest ?? null);
+	return from === null ? now : Math.min(now, from + DAY);
+}
 
 /** The number of the local calendar day of a time, counted from 1970-01-01. */
 function localDays(timeZone: string): (at: number) => number {
@@ -70,13 +81,10 @@ function localDays(timeZone: string): (at: number) => number {
 /**
  * The ids of the versions of ONE page that are to be removed: all of the last `keepAllHours` stay, then the newest per local
  * day for `dailyDays`, then the newest per week (from Monday) for `weeklyWeeks`, then none. Named ones always stay.
- *
- * When the newest edit of all pages is over 400 days old the clock may have jumped ahead: then the rule is applied as of one
- * day after that edit, however late it says it is, so that nothing more than that day's worth ever goes.
  */
 export function thinVersions(
 	versions: readonly VersionStamp[],
-	{ settings, now, timeZone, newestEdit }: ThinOptions,
+	{ settings, now, timeZone }: ThinOptions,
 ): string[] {
 	const rows = versions.filter(
 		// A time that cannot be read is no reason to delete.
@@ -84,12 +92,8 @@ export function thinVersions(
 	);
 	// Newest first; of two equal times the higher id, so that the same one stays every time.
 	rows.sort((a, b) => b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0));
-	const newest =
-		newestEdit ?? versions.reduce((max, v) => Math.max(max, v.at || 0), 0);
-	const clock = now - newest > SUSPECT ? newest + DAY : now;
-
 	const dayOf = localDays(timeZone);
-	const today = dayOf(clock);
+	const today = dayOf(now);
 	const days = new Set<number>();
 	const weeks = new Set<number>();
 	const gone: string[] = [];
@@ -103,7 +107,7 @@ export function thinVersions(
 		weeks.add(week);
 		const age = today - day;
 		const stays =
-			clock - version.at <= settings.keepAllHours * HOUR ||
+			now - version.at <= settings.keepAllHours * HOUR ||
 			(age <= settings.dailyDays && newestOfDay) ||
 			(age > settings.dailyDays &&
 				age <= settings.dailyDays + 7 * settings.weeklyWeeks &&
@@ -112,3 +116,54 @@ export function thinVersions(
 	}
 	return gone;
 }
+
+/** The most characters of the name the owner gives a version. */
+export const NOTES_VERSION_NAME_MAX = 120;
+
+export const NoteVersionReason = z.enum(["edit", "deletion", "restore", "ai"]);
+export type NoteVersionReason = z.infer<typeof NoteVersionReason>;
+
+const VersionId = z.string().regex(/^[a-z0-9]{12}$/);
+const VersionName = z.string().trim().min(1).max(NOTES_VERSION_NAME_MAX);
+
+/** One kept version as the list shows it (no content). */
+export const NoteVersionInfo = z.object({
+	id: VersionId,
+	noteId: VersionId,
+	/** When this content was last changed. */
+	at: z.number(),
+	/** The name of the device that changed it last; null when it is not known. */
+	device: z.string().nullable(),
+	reason: NoteVersionReason,
+	name: z.string().nullable(),
+	/** Bytes of the page as JSON. */
+	size: z.number(),
+});
+export type NoteVersionInfo = z.infer<typeof NoteVersionInfo>;
+
+export const NoteVersionContent = NoteVersionInfo.extend({
+	content: z.array(z.unknown()),
+});
+export type NoteVersionContent = z.infer<typeof NoteVersionContent>;
+
+export const NoteVersionIdInput = z.object({ id: VersionId });
+export const NoteVersionPageInput = z.object({ noteId: VersionId });
+export const NoteVersionKeepInput = z.object({
+	id: VersionId,
+	name: VersionName,
+});
+export const NoteVersionKeepNowInput = z.object({
+	noteId: VersionId,
+	name: VersionName,
+});
+
+/** The settings and what the versions take up. */
+export const NotesVersionsState = z.object({
+	settings: NotesVersionsSettings,
+	/** Bytes the kept versions take in the database. */
+	bytes: z.number(),
+	versions: z.number(),
+	pages: z.number(),
+	named: z.number(),
+});
+export type NotesVersionsState = z.infer<typeof NotesVersionsState>;
