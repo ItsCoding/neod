@@ -309,15 +309,21 @@ test("on a 320 px phone the bar keeps the whole title, and the way back keeps it
 	await expect.poll(labelShows).toBe(false);
 	await expect(back).toBeVisible();
 
-	// a bar with actions on the right is laid out as ever: the title stays clear of them
+	// a bar with actions on the right is laid out as ever: the title stays clear of them. With a title longer than any
+	// screen has and buttons with icons, which cannot shrink to make room for it
 	const clear = await title.evaluate((el) => {
 		const right = el.parentElement?.querySelector(".nx-nav-r") as HTMLElement;
+		const text = el.textContent;
+		el.textContent = "A much longer title than any screen has";
 		right.innerHTML =
-			'<button type="button" class="nx-nav-act"></button>'.repeat(3);
+			'<button type="button" class="nx-nav-act"><svg class="i" width="22" height="22"></svg></button>'.repeat(
+				3,
+			);
 		const first = right.firstElementChild as HTMLElement;
 		const free =
 			el.getBoundingClientRect().right <= first.getBoundingClientRect().left;
 		right.innerHTML = "";
+		el.textContent = text;
 		return free;
 	});
 	expect(clear).toBe(true);

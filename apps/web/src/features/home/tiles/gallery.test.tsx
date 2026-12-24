@@ -57,20 +57,11 @@ vi.mock("@/features/auth/ConfirmDialog", () => ({
 vi.mock("@/features/notes/queries", () => ({
 	useNotesTree: () => ({ data: state.notes, isPending: false }),
 }));
-vi.mock("@/components/shell/nav", () => ({
-	NavLink: ({
-		href,
-		children,
-		onClick,
-	}: {
-		href: string;
-		children?: ReactNode;
-		onClick?: () => void;
-	}) => (
-		<a href={href} onClick={onClick}>
-			{children}
-		</a>
-	),
+// no router around the sheet: the links are the real ones, over a router that goes nowhere
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@tanstack/react-router")>()),
+	useRouterState: () => "/",
+	useRouter: () => ({ history: { push: () => {} } }),
 }));
 
 const ALL_FEATURES = [
@@ -344,9 +335,16 @@ describe("the Add tile gallery", () => {
 		const globe = document.querySelector(
 			'li[data-kind="network-globe"]',
 		) as HTMLElement;
-		await userEvent.click(
-			await within(globe).findByRole("link", { name: "Open Traffic" }),
-		);
+		const link = await within(globe).findByRole("link", {
+			name: "Open Traffic",
+		});
+		// a new tab leaves this page where it is: the gallery stays
+		const user = userEvent.setup();
+		await user.keyboard("{Meta>}");
+		await user.click(link);
+		await user.keyboard("{/Meta}");
+		expect(onClose).not.toHaveBeenCalled();
+		await user.click(link);
 		expect(onClose).toHaveBeenCalled();
 	});
 
