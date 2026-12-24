@@ -478,7 +478,9 @@ describe("prepare: the unlock node of Tailscale", () => {
 		const again = h.run(base);
 		expect(again.status).toBe(1);
 		expect(again.stderr).toContain("--ts-authkey-file");
-		expect(h.run(["prepare", "--check"]).stderr).toContain("no Tailscale state");
+		expect(
+			h.run(["prepare", "--check", "--tailscale", "host"]).stderr,
+		).toContain("no Tailscale state");
 	});
 
 	// A key without the tag makes the node an ordinary device of the owner: the rule of the tag (443 and 2222 only) would not hold for it, and its key
