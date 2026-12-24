@@ -903,3 +903,8 @@ body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
 	/* A cell reached by keys comes out from under the header and the sums. */
 	scroll-margin: 34px 0;
 }
+/* A very long text or very many choices scroll in their own field: the next field and the editor's popup stay near. */
+.db-entry .db-field-v {
+	max-height: 180px;
+	overflow-y: auto;
+}

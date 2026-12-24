@@ -67,6 +67,8 @@ describe("databases in the Notes app", () => {
 			{ parentId: null, title: "Seed orders", template: "reading" },
 		]);
 		expect(screen.queryByTestId("editor")).toBeNull();
+		// A table takes the whole width anyway.
+		expect(screen.queryByRole("button", { name: "Full width" })).toBeNull();
 		expect(within(tree()).getByText("Seed orders")).toBeTruthy();
 	});
 
