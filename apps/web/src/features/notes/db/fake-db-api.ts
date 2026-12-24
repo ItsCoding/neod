@@ -10,6 +10,7 @@ import {
 	type NoteNode,
 	type NotesDbApplied,
 	type NotesDbApplyInput,
+	type NotesDbByPageInput,
 	type NotesDbCreateInput,
 	type NotesDbEntriesInput,
 	type NotesDbEntryInput,
@@ -60,6 +61,9 @@ export class FakeNotesDbApi implements NotesDbApi {
 	watchers = new Set<NotesDbWatcher>();
 	pageSize = 100;
 	hasText = false;
+	/** The database that `entryByPage` names; by default the one that was read. */
+	databaseId = "";
+	private read = DB_ID;
 	/** Told of an entry's page, so that the fake tree can show it. */
 	onPage?: (pageId: string, entry: DbEntry) => void;
 	private seen = new Map<string, NotesDbApplied>();
@@ -127,6 +131,7 @@ export class FakeNotesDbApi implements NotesDbApi {
 
 	async get(input: NotesDbIdInput): Promise<NotesDbInfo> {
 		this.record("get", input);
+		this.read = input.id;
 		return {
 			id: input.id,
 			rev: this.rev,
@@ -172,11 +177,38 @@ export class FakeNotesDbApi implements NotesDbApi {
 		return entry;
 	}
 
+	async entryByPage(input: NotesDbByPageInput) {
+		this.record("entryByPage", input);
+		const found = this.entryList().find((e) => e.pageId === input.pageId);
+		const id = this.databaseId || this.read;
+		return found ? { id, entryId: found.id } : null;
+	}
+
+	/** An entry deleted for good, as another device does it. */
+	purge(id: string) {
+		this.state = dbState(
+			this.schema,
+			this.entryList().filter((e) => e.id !== id),
+		);
+		this.rev += 1;
+		this.emit({
+			rev: this.rev,
+			commandId: "remote-change",
+			device: "Other device",
+			entries: [],
+			gone: [id],
+		});
+	}
+
 	async change(input: NotesDbApplyInput): Promise<NotesDbApplied> {
 		await this.holding;
 		this.record("change", input);
 		const before = this.seen.get(input.commandId);
 		if (before) return before;
+		if (input.ifRev !== undefined && input.ifRev !== this.rev)
+			throw new Error(
+				"The database was changed meanwhile, so nothing was done. Look again.",
+			);
 		const result = applyAll(this.state, input.commands as DbCommand[], {
 			undo: input.undo,
 		});

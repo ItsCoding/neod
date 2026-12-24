@@ -12,17 +12,36 @@ import {
 	type DbState,
 	type DbStats,
 	dbState,
+	type NotesDbApplied,
 	type NotesDbEvent,
 	type NotesDbGroupInfo,
 	type NotesDbInfo,
 	type NotesDbPage,
 	type NotesDbPlanTypeInput,
+	queryEntries,
+	TITLE_COLUMN,
 } from "@neo/shared";
+import { TRPCClientError } from "@trpc/client";
 import { deviceTimeZone } from "@/lib/format";
 import type { NotesDbApi } from "./api";
 
 export const PART = 100;
 const UNDO_STEPS = 50;
+/** With more entries read than this, a change is not answered by reading all of them again. */
+const LIGHT_FROM = 500;
+/** The server knows a request again for an hour: an older one is not sent a second time. */
+const RESEND_MS = 50 * 60_000;
+const RETRY_MS = 1_000;
+const RETRY_MAX_MS = 15_000;
+
+/** No answer of neod: whether it has the change is not known, so the same request is sent again. */
+function lost(error: unknown): boolean {
+	if (!(error instanceof TRPCClientError) || error.data) return false;
+	const status = (error.meta?.response as Response | undefined)?.status;
+	return status === undefined || status >= 500 || status === 408;
+}
+
+export type DbSent = { ok: true } | { ok: false; message: string };
 
 export type DbQueryState = {
 	viewId: string | null;
@@ -51,6 +70,8 @@ export type DbSnapshot = {
 	settled: boolean;
 	/** Grows with every change of the database. */
 	rev: number;
+	/** Whether an entry was deleted for good meanwhile; `entry` still has it as it was. */
+	gone(id: string): boolean;
 	/** Entries asked for one by one (the entry panel). */
 	entry(id: string): DbEntry | undefined;
 	online: boolean;
@@ -59,10 +80,18 @@ export type DbSnapshot = {
 	canRedo: boolean;
 };
 
-type Job =
-	| { kind: "change"; commandId: string; commands: DbCommand[] }
-	/** The commands are taken from the stack when its turn comes. */
-	| { kind: "undo" | "redo"; commandId: string; commands: DbCommand[] };
+type Job = {
+	/** An undo or redo takes its commands from the stack when its turn comes. */
+	kind: "change" | "undo" | "redo";
+	commandId: string;
+	commands: DbCommand[];
+	taken?: boolean;
+	/** When it was first sent. */
+	sentAt?: number;
+	ifRev?: number;
+	/** Who waits to hear how it went; a refusal is then theirs to say. */
+	done?: (result: DbSent) => void;
+};
 
 export type DbStoreOptions = {
 	onMessage?: (message: string) => void;
@@ -70,7 +99,14 @@ export type DbStoreOptions = {
 	onSaved?: (commands: readonly DbCommand[]) => void;
 	timeZone?: string;
 	newCommandId?: () => string;
+	now?: () => number;
+	lightFrom?: number;
 };
+
+/** Stores with something not sent yet, so that the page that opens the database again finds them. */
+const unsent = new WeakMap<NotesDbApi, Map<string, DbStore>>();
+export const storeOf = (api: NotesDbApi, id: string): DbStore =>
+	unsent.get(api)?.get(id) ?? new DbStore(api, id, {});
 
 const errorMessage = (error: unknown) =>
 	error instanceof Error ? error.message : "That did not work.";
@@ -101,7 +137,18 @@ export class DbStore {
 	private sumsFor: Record<string, string> = {};
 	private settled = false;
 	private readOnly = false;
-	private online = true;
+	/** The live connection, the browser's own word, and a change that could not be sent. */
+	private link = true;
+	private net = true;
+	private unreachable = false;
+	private retry: ReturnType<typeof setTimeout> | undefined;
+	private retryMs = RETRY_MS;
+	private sending = false;
+	/** The page is closed; what is queued is still sent. */
+	private detached = false;
+	/** The next read reads every entry that is shown again. */
+	private full = false;
+	private purged = new Set<string>();
 	private loadingMore = false;
 	private status: DbSnapshot["status"] = "loading";
 	private error: string | null = null;
@@ -121,14 +168,65 @@ export class DbStore {
 
 	start(): void {
 		this.stopped = false;
+		this.detached = false;
+		this.net = navigator.onLine !== false;
+		window.addEventListener("online", this.onNetwork);
+		window.addEventListener("offline", this.onNoNetwork);
+		window.addEventListener("beforeunload", this.onLeave);
+		this.full = true;
 		void this.reload();
 	}
 
 	stop(): void {
+		if (this.queue.length) {
+			this.detached = true;
+			const stores = unsent.get(this.api) ?? new Map<string, DbStore>();
+			unsent.set(this.api, stores.set(this.id, this));
+			return;
+		}
+		this.end();
+	}
+
+	private end() {
 		this.stopped = true;
 		clearTimeout(this.timer);
+		clearTimeout(this.retry);
+		window.removeEventListener("online", this.onNetwork);
+		window.removeEventListener("offline", this.onNoNetwork);
+		window.removeEventListener("beforeunload", this.onLeave);
 		this.unwatch?.();
 		this.unwatch = null;
+		if (unsent.get(this.api)?.get(this.id) === this)
+			unsent.get(this.api)?.delete(this.id);
+	}
+
+	private get online(): boolean {
+		return this.link && this.net && !this.unreachable;
+	}
+
+	private onNetwork = () => {
+		this.net = true;
+		this.changed();
+		this.sendNow();
+		this.refreshSoon(true);
+	};
+
+	private onNoNetwork = () => {
+		this.net = false;
+		this.changed();
+	};
+
+	private onLeave = (event: Event) => {
+		if (this.queue.length) event.preventDefault();
+	};
+
+	/** What waits for its next try is tried at once. */
+	private sendNow() {
+		if (this.retry === undefined) return;
+		clearTimeout(this.retry);
+		this.retry = undefined;
+		this.retryMs = RETRY_MS;
+		void this.run();
 	}
 
 	subscribe = (listener: () => void): (() => void) => {
@@ -181,6 +279,8 @@ export class DbStore {
 		// What is on its way first: the server does not know it yet, and it is read anew after it.
 		if (this.status === "ready" && this.queue.length) return;
 		const read = ++this.reads;
+		const full = this.full;
+		this.full = false;
 		if (this.status === "error") {
 			this.status = "loading";
 			this.changed();
@@ -190,20 +290,28 @@ export class DbStore {
 			const viewId = this.viewId(info.schema);
 			const sumsFor = info.schema.views.find((v) => v.id === viewId)?.sums;
 			const want = this.list.length;
+			const light =
+				!full &&
+				this.status === "ready" &&
+				want > (this.options.lightFrom ?? LIGHT_FROM) &&
+				this.sameQuestion(info.schema, viewId);
 			let part = await this.api.entries(this.entriesInput(viewId));
-			const entries = [...part.entries];
-			while (entries.length < want && part.next) {
+			let entries = [...part.entries];
+			while (!light && entries.length < want && part.next) {
 				part = await this.api.entries(this.entriesInput(viewId, part.next));
 				entries.push(...part.entries);
+			}
+			if (light) {
+				entries = this.merged(info.schema, viewId, entries);
+				part = { ...part, next: this.page.next };
 			}
 			// What stays shown without matching is read by itself, so that it is as the server has it.
 			const kept: DbEntry[] = [];
 			for (const id of this.keptIds()) {
 				if (entries.some((e) => e.id === id)) continue;
-				const entry = await this.api
-					.entry({ id: this.id, entryId: id })
-					.catch(() => undefined);
+				const entry = await this.readEntry(id);
 				if (entry && entry.deletedAt === null) kept.push(entry);
+				else if (entry && id === this.pinned) kept.push(entry);
 				// What is typed in stays, also when it is gone elsewhere; a new entry that is gone leaves.
 				else if (id === this.pinned) {
 					const old = this.list.find((e) => e.id === id);
@@ -212,14 +320,11 @@ export class DbStore {
 			}
 			for (const id of this.extras.keys()) {
 				const found = entries.find((e) => e.id === id);
-				const fresh =
-					found ??
-					(await this.api
-						.entry({ id: this.id, entryId: id })
-						.catch(() => undefined));
+				const fresh = found ?? (await this.readEntry(id));
 				if (fresh) this.extras.set(id, fresh);
 			}
 			if (read !== this.reads || this.stopped) return;
+			this.sayViewGone(info.schema);
 			this.info = info;
 			this.query = { ...this.query, viewId };
 			this.setList(entries, kept);
@@ -235,6 +340,7 @@ export class DbStore {
 			this.error = null;
 			this.watch(info.rev);
 		} catch (error) {
+			this.full ||= full;
 			if (read !== this.reads || this.stopped) return;
 			// What is on the screen stays; only a page with nothing on it shows the error.
 			if (this.status !== "ready") {
@@ -244,6 +350,74 @@ export class DbStore {
 		}
 		this.changed();
 	};
+
+	/** One entry; one that neod says is not there is remembered as deleted for good. */
+	private async readEntry(id: string): Promise<DbEntry | undefined> {
+		try {
+			const entry = await this.api.entry({ id: this.id, entryId: id });
+			this.purged.delete(id);
+			return entry;
+		} catch (error) {
+			if (!lost(error)) this.purged.add(id);
+			return undefined;
+		}
+	}
+
+	/** Whether the entries read so far were read for the same columns, filter and order. */
+	private sameQuestion(schema: DbSchema, viewId: string | null): boolean {
+		const asked = (s: DbSchema) => {
+			const view = s.views.find((v) => v.id === viewId);
+			return JSON.stringify([
+				s.columns,
+				view?.filter,
+				view?.sorts,
+				view?.groupBy,
+			]);
+		};
+		return this.info !== null && asked(this.info.schema) === asked(schema);
+	}
+
+	/**
+	 * The entries read so far with the first part read again: who matches no more leaves and the order is made anew, by the
+	 * same functions as on the server. Entries of another device's change are in them already (`take`).
+	 */
+	private merged(
+		schema: DbSchema,
+		viewId: string | null,
+		first: DbEntry[],
+	): DbEntry[] {
+		const all = new Map(this.list.map((e) => [e.id, e]));
+		for (const entry of first) all.set(entry.id, entry);
+		const view = schema.views.find((v) => v.id === viewId);
+		// The order within groups is the server's.
+		if (view?.groupBy) return [...all.values()];
+		return queryEntries(
+			schema,
+			all.values(),
+			{
+				filter: this.query.filter ?? view?.filter,
+				sorts: this.query.sorts ?? view?.sorts,
+				search: this.query.search.trim() || undefined,
+			},
+			{
+				timeZone: this.options.timeZone ?? deviceTimeZone(),
+				now: this.now(),
+			},
+		);
+	}
+
+	private now(): number {
+		return this.options.now?.() ?? Date.now();
+	}
+
+	/** Said when the view that is shown went away under one's hands. */
+	private sayViewGone(next: DbSchema | undefined) {
+		const id = this.query.viewId;
+		const before = this.info?.schema.views.find((v) => v.id === id);
+		if (!next || !before || next.views.some((v) => v.id === id)) return;
+		this.say(`The view “${before.name}” was deleted meanwhile.`);
+		this.query = { viewId: null, search: "" };
+	}
 
 	private keptIds(): string[] {
 		return [...new Set([...(this.pinned ? [this.pinned] : []), ...this.held])];
@@ -276,7 +450,9 @@ export class DbStore {
 		this.held.add(id);
 	}
 
-	private refreshSoon() {
+	private refreshSoon(full = false) {
+		this.full ||= full;
+		if (this.detached || this.stopped) return;
 		clearTimeout(this.timer);
 		this.timer = setTimeout(() => void this.reload(), 150);
 	}
@@ -325,6 +501,7 @@ export class DbStore {
 	/** What was read for the old filter or order counts no longer. */
 	private newQuery() {
 		this.held.clear();
+		this.full = true;
 		this.reads++;
 		this.page = { ...this.page, next: null };
 	}
@@ -351,32 +528,11 @@ export class DbStore {
 		return true;
 	}
 
-	/**
-	 * The entry whose page this is; null when no entry that is not deleted has it. The router cannot look an entry up
-	 * by its page: the entries are searched by the page's title first, which is the entry's, and then all of them.
-	 */
-	async findByPage(pageId: string, title: string): Promise<string | null> {
-		const search = title.trim().slice(0, 200) || undefined;
-		for (const words of search ? [search, undefined] : [undefined]) {
-			let cursor: string | undefined;
-			do {
-				const part = await this.api.entries({
-					id: this.id,
-					search: words,
-					cursor,
-					limit: PART,
-					timeZone: this.options.timeZone ?? deviceTimeZone(),
-				});
-				const found = part.entries.find((e) => e.pageId === pageId);
-				if (found) {
-					this.extras.set(found.id, found);
-					this.changed();
-					return found.id;
-				}
-				cursor = part.next ?? undefined;
-			} while (cursor);
-		}
-		return null;
+	/** The entry of this database whose page this is, also a deleted one; null when there is none. */
+	async findByPage(pageId: string): Promise<string | null> {
+		const found = await this.api.entryByPage({ pageId });
+		if (found?.id !== this.id) return null;
+		return (await this.show(found.entryId)) ? found.entryId : null;
 	}
 
 	/** Resolves when nothing is waiting to be saved. */
@@ -422,19 +578,27 @@ export class DbStore {
 	}
 
 	setOnline(online: boolean) {
-		if (this.online === online) return;
-		this.online = online;
+		if (this.link === online) return;
+		this.link = online;
 		this.changed();
-		if (online) this.refreshSoon();
+		if (!online) return;
+		this.sendNow();
+		this.refreshSoon(true);
 	}
 
 	private onEvent(event: NotesDbEvent) {
 		if ("reset" in event) {
-			this.refreshSoon();
+			this.refreshSoon(true);
 			return;
 		}
 		// The own requests are taken in from their answers.
 		if (event.commandId && this.mine.has(event.commandId)) return;
+		// A new connection may tell old changes again: what is here is newer.
+		if (this.info && event.rev <= this.info.rev) {
+			this.refreshSoon();
+			return;
+		}
+		this.sayViewGone(event.schema);
 		this.take(event);
 		this.changed();
 		this.refreshSoon();
@@ -458,6 +622,8 @@ export class DbStore {
 			(e) => (byId.get(e.id)?.sort ?? e.sort) !== e.sort,
 		);
 		const gone = new Set(news.gone);
+		for (const id of gone) this.purged.add(id);
+		for (const entry of news.entries) this.purged.delete(entry.id);
 		const update = (e: DbEntry) => byId.get(e.id) ?? e;
 		this.list = this.list
 			.filter((e) => !gone.has(e.id) || e.id === this.pinned)
@@ -519,11 +685,8 @@ export class DbStore {
 		return { state, list };
 	}
 
-	/**
-	 * Makes a change: shown at once, then sent. False when it is not made (read only, or against a rule, which is said).
-	 */
-	send(commands: DbCommand[]): boolean {
-		if (this.readOnly || !this.online) return false;
+	/** The commands as they would be made now; false, and said, when one is against a rule. */
+	private allowed(commands: DbCommand[]): boolean {
 		const now = this.overlay();
 		if (!now) return false;
 		let state = now.state;
@@ -537,10 +700,42 @@ export class DbStore {
 			}
 			state = result.state;
 		}
+		return true;
+	}
+
+	/**
+	 * Makes a change: shown at once, then sent. False when it is not made (read only, or against a rule, which is said).
+	 */
+	send(commands: DbCommand[]): boolean {
+		if (this.readOnly) return false;
+		if (!this.online) {
+			this.say("Not saved: you are offline.");
+			return false;
+		}
+		if (!this.allowed(commands)) return false;
 		this.redoStack = [];
 		if (commands.some(changesWhatIsShown)) this.newQuery();
 		this.enqueue({ kind: "change", commandId: this.commandId(), commands });
 		return true;
+	}
+
+	/** A change that is made only if the database is still at `ifRev`; the answer says how it went. */
+	sendFor(commands: DbCommand[], ifRev: number): Promise<DbSent> {
+		if (this.readOnly || !this.online)
+			return Promise.resolve({
+				ok: false,
+				message: "Not saved: you are offline.",
+			});
+		return new Promise((done) => {
+			this.redoStack = [];
+			this.enqueue({
+				kind: "change",
+				commandId: this.commandId(),
+				commands,
+				ifRev,
+				done,
+			});
+		});
 	}
 
 	private commandId(): string {
@@ -563,9 +758,30 @@ export class DbStore {
 		this.changed();
 	}
 
+	/** What a change was about, for the words when it is given up. */
+	private about(commands: readonly DbCommand[]): string {
+		const [first] = commands;
+		if (first?.op === "entry.add") return `“${first.entry.title}”`;
+		const id = first && "entry" in first ? first.entry : undefined;
+		if (typeof id !== "string") return "the database";
+		const title =
+			first?.op === "entry.set" && first.column === TITLE_COLUMN
+				? String(first.value)
+				: this.getSnapshot().entry(id)?.title;
+		return title ? `“${title}”` : "an entry";
+	}
+
+	private drop(job: Job, message: string) {
+		this.queue.shift();
+		if (job.done) job.done({ ok: false, message });
+		else this.say(message);
+	}
+
 	private async run() {
+		if (this.sending || this.retry !== undefined) return;
+		this.sending = true;
 		for (let job = this.queue[0]; job; job = this.queue[0]) {
-			if (job.kind !== "change") {
+			if (job.kind !== "change" && !job.taken) {
 				const stack = job.kind === "undo" ? this.undoStack : this.redoStack;
 				const commands = stack.pop();
 				if (!commands) {
@@ -574,32 +790,68 @@ export class DbStore {
 					continue;
 				}
 				job.commands = commands;
+				job.taken = true;
 				this.changed();
 			}
+			if (job.sentAt !== undefined && this.now() - job.sentAt > RESEND_MS) {
+				this.drop(
+					job,
+					`Not saved: the connection was away too long. Make the change to ${this.about(job.commands)} again.`,
+				);
+				this.changed();
+				this.refreshSoon(true);
+				continue;
+			}
+			job.sentAt ??= this.now();
 			this.mine.add(job.commandId);
+			let applied: NotesDbApplied;
 			try {
-				const applied = await this.api.change({
+				applied = await this.api.change({
 					id: this.id,
 					commandId: job.commandId,
 					commands: job.commands,
 					undo: job.kind === "change" ? undefined : true,
+					ifRev: job.ifRev,
 				});
-				this.queue.shift();
-				if (applied.reload) this.refreshSoon();
-				this.take(applied);
-				const stack = job.kind === "undo" ? this.redoStack : this.undoStack;
-				if (applied.inverses.length) stack.push(applied.inverses);
-				if (stack.length > UNDO_STEPS) stack.shift();
-				const skipped = applied.skipped[0];
-				if (skipped) this.say(skipped.message);
-				if (job.kind === "change") this.options.onSaved?.(job.commands);
 			} catch (error) {
-				this.queue.shift();
-				this.say(errorMessage(error));
+				if (lost(error)) {
+					this.wait();
+					break;
+				}
+				this.unreachable = false;
+				this.drop(job, errorMessage(error));
+				this.changed();
+				this.refreshSoon();
+				continue;
 			}
+			this.retryMs = RETRY_MS;
+			const back = this.unreachable;
+			this.unreachable = false;
+			this.queue.shift();
+			this.take(applied);
+			const stack = job.kind === "undo" ? this.redoStack : this.undoStack;
+			if (applied.inverses.length) stack.push(applied.inverses);
+			if (stack.length > UNDO_STEPS) stack.shift();
+			const skipped = applied.skipped[0];
+			if (skipped) this.say(skipped.message);
+			if (job.kind === "change") this.options.onSaved?.(job.commands);
+			job.done?.({ ok: true });
 			this.changed();
-			this.refreshSoon();
+			this.refreshSoon(applied.reload === true || back);
 		}
+		this.sending = false;
+		if (this.detached && this.queue.length === 0) this.end();
+	}
+
+	/** neod did not answer: the change stays first in the queue and is tried again. */
+	private wait() {
+		this.unreachable = true;
+		this.retry = setTimeout(() => {
+			this.retry = undefined;
+			void this.run();
+		}, this.retryMs);
+		this.retryMs = Math.min(RETRY_MAX_MS, this.retryMs * 2);
+		this.changed();
 	}
 
 	/** Without the ones that were worked out as something else than the view asks for now. */
@@ -629,6 +881,7 @@ export class DbStore {
 			stats: now?.state.stats ?? null,
 			hasText: this.info?.hasText ?? false,
 			rev: this.info?.rev ?? 0,
+			gone: (id) => this.purged.has(id),
 			settled: this.settled,
 			viewId: schema ? this.viewId(schema) : null,
 			query: this.query,

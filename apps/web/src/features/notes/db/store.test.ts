@@ -192,21 +192,6 @@ describe("the store of a database", () => {
 		expect(await store.show("nothinghere0")).toBe(false);
 	});
 
-	it("finds the entry of a page by its title, and without it", async () => {
-		const other = fakeEntry("Roof", {}, "1");
-		const wanted = {
-			...fakeEntry("Roof", {}, "2"),
-			pageId: "pageaaaaaaa1",
-		};
-		const renamed = { ...fakeEntry("Tap", {}, "3"), pageId: "pageaaaaaaa2" };
-		const { api, store } = await setup([other, wanted, renamed]);
-		api.pageSize = 1;
-		expect(await store.findByPage("pageaaaaaaa1", "Roof")).toBe(wanted.id);
-		expect(store.getSnapshot().entry(wanted.id)?.title).toBe("Roof");
-		expect(await store.findByPage("pageaaaaaaa2", "Old name")).toBe(renamed.id);
-		expect(await store.findByPage("pageaaaaaaa3", "Roof")).toBeNull();
-	});
-
 	it("asks for a page only after what is queued is saved", async () => {
 		const { api, store, set, id } = await setup();
 		let release = () => {};

@@ -494,8 +494,6 @@ export function DatabasePage({
 
 	// An address that names an entry's page opens that entry; leaving the address closes what it opened.
 	const linkedPage = linked?.pageId;
-	const linkedTitle = useRef(linked?.title ?? "");
-	linkedTitle.current = linked?.title ?? "";
 	const ready = db.status === "ready";
 	useEffect(() => {
 		if (!linkedPage) {
@@ -506,7 +504,7 @@ export function DatabasePage({
 		let stale = false;
 		const none = { entry: null, opener: null, from: linkedPage };
 		setPanel({ ...none, gone: false });
-		store.findByPage(linkedPage, linkedTitle.current).then(
+		store.findByPage(linkedPage).then(
 			(found) => {
 				if (stale) return;
 				if (found === null) {

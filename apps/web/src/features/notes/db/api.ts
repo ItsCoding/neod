@@ -5,9 +5,11 @@ import type {
 	NoteNode,
 	NotesDbApplied,
 	NotesDbApplyInput,
+	NotesDbByPageInput,
 	NotesDbCreateInput,
 	NotesDbEntriesInput,
 	NotesDbEntryInput,
+	NotesDbEntryOfPage,
 	NotesDbEvent,
 	NotesDbIdInput,
 	NotesDbInfo,
@@ -31,6 +33,8 @@ export type NotesDbApi = {
 	entries(input: NotesDbEntriesInput): Promise<NotesDbPage>;
 	/** One entry, also a deleted one. */
 	entry(input: NotesDbEntryInput): Promise<DbEntry>;
+	/** Which entry a page belongs to. */
+	entryByPage(input: NotesDbByPageInput): Promise<NotesDbEntryOfPage>;
 	change(input: NotesDbApplyInput): Promise<NotesDbApplied>;
 	planType(input: NotesDbPlanTypeInput): Promise<NotesDbTypePlan>;
 	/** The entry's page, made if it has none. */
@@ -48,8 +52,12 @@ export const trpcNotesDbApi: NotesDbApi = {
 	entry: (input) => trpcClient.notes.db.entry.query(input),
 	// The router takes the commands as unknown and checks them itself; its answer types them a little looser.
 	change: (input) =>
-		trpcClient.notes.db.change.mutate(input) as Promise<NotesDbApplied>,
+		// Alone: a batch is one request, and its size and its failing are everybody's in it.
+		trpcClient.notes.db.change.mutate(input, {
+			context: { skipBatch: true },
+		}) as Promise<NotesDbApplied>,
 	planType: (input) => trpcClient.notes.db.planType.query(input),
+	entryByPage: (input) => trpcClient.notes.db.entryByPage.query(input),
 	openPage: (input) => trpcClient.notes.db.openPage.mutate(input),
 	upload: async (databaseId, file) => {
 		const info = await uploadNoteFile(databaseId, file);
