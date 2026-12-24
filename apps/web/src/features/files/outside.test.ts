@@ -134,6 +134,39 @@ describe("the question before a change", () => {
 		).toMatch(/^The stack “immich” .* neod could not check what uses/);
 	});
 
+	it("says that a folder backup copies the folder, or one in it", () => {
+		const copied = (path: string, name = "My files") => ({
+			type: "backup" as const,
+			name,
+			path,
+			copied: true as const,
+		});
+		const ask = (chosen: string[], ...uses: ReturnType<typeof copied>[]) =>
+			questionFor(chosen, "rename", { uses, kinds: ["yours"] });
+		expect(ask(["/home/user/docs"], copied("/home/user/docs"))).toBe(
+			"This folder is backed up as “My files”. After renaming it, that backup fails until you change its folders.",
+		);
+		expect(ask(["/home/user/docs"], copied("/home/user/docs/letters"))).toMatch(
+			/^“letters” in this folder is backed up as “My files”\./,
+		);
+		expect(
+			ask(
+				["/home/user/docs"],
+				copied("/home/user/docs/a"),
+				copied("/home/user/docs/b", "Work"),
+			),
+		).toBe(
+			"Folders in this folder are backed up as “My files” and “Work”. After renaming it, those backups fail until you change their folders.",
+		);
+		// beside a folder that holds neod's backups, which is something else
+		expect(
+			ask(["/mnt/neo/nas"], copied("/mnt/neo/nas/a"), {
+				...copied("/mnt/neo/nas/backups"),
+				copied: undefined,
+			} as never),
+		).toMatch(/^neod's backups are here\..* “a” in this folder is backed up/);
+	});
+
 	it("warns about an app's or a system folder that nothing is known to use", () => {
 		expect(
 			questionFor(["/srv/x"], "delete", { uses: [], kinds: ["apps"] }),

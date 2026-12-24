@@ -1532,6 +1532,41 @@ describe("who uses a folder: nothing is silently left out", () => {
 		expect((await ask(t, `${HOME}/Documents`)).unchecked).toBe(false);
 	});
 
+	test("a folder of a folder backup is named when it, or a folder that holds it, is chosen", async () => {
+		const t = await setup();
+		t.dir("/mnt/neo/movies/Photos");
+		symlinkSync("../../mnt/neo/movies/Photos", join(t.root, HOME, "Photos"));
+		const letters = `${HOME}/Documents/Letters`;
+		t.db
+			.insert(backupItem)
+			.values({
+				id: "folders-1",
+				kind: "host-folders",
+				name: "My files",
+				config: { kind: "host-folders", paths: [letters, `${HOME}/Photos`] },
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		const named = async (path: string) => (await ask(t, path)).users;
+		const use = {
+			type: "backup",
+			name: "My files",
+			path: letters,
+			copied: true,
+		};
+		expect(await named(letters)).toEqual([use]);
+		expect(await named(`${HOME}/Documents`)).toEqual([use]);
+		// the backup goes on when something inside its folder changes
+		expect(await named(`${letters}/2026`)).toEqual([]);
+		// where the folder really lies
+		expect(await named("/mnt/neo/movies/Photos")).toMatchObject([
+			{ name: "My files", copied: true },
+		]);
+		// the marks stay without it
+		expect((await t.home()).managed?.map((m) => m.path)).not.toContain(letters);
+	});
+
 	test.each([
 		["fails", () => Promise.reject(new Error("docker is away"))],
 		["never answers", () => new Promise<never>(() => {})],

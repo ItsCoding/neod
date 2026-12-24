@@ -13,7 +13,7 @@ import {
 	type ManagedFolder,
 	usesOf,
 } from "@neo/shared";
-import type { WhereDeps } from "../storage/where.js";
+import { folderBackups, type WhereDeps } from "../storage/where.js";
 import { managedFolders } from "./managed.js";
 import type { FilesService } from "./service.js";
 import { inTime, isIn, type Walked } from "./walk.js";
@@ -46,6 +46,7 @@ export async function placeInfo(
 		unchecked = true;
 	};
 	let folders: ManagedFolder[] = [];
+	let backups: ReturnType<typeof folderBackups> = [];
 	if (o.where) {
 		const deps = await o.where(home);
 		const { machines, containers } = deps;
@@ -66,10 +67,11 @@ export async function placeInfo(
 			unread,
 			o.service.placePath("stacks"),
 		);
+		backups = folderBackups(deps.db);
 	}
 
 	const parents = paths.map((path) => posix.dirname(path));
-	const inUse = folders.map(({ path }) => path);
+	const inUse = [...folders, ...backups].map(({ path }) => path);
 	// what is no path of a file (a machine's share may name anything) is nowhere, and would fail the call for all
 	const wanted = [...new Set([...parents, ...inUse])].filter(
 		(path) => FilePath.safeParse(path).success,
@@ -131,6 +133,7 @@ export async function placeInfo(
 			})),
 		);
 	const used = both(folders);
+	const copied = both(backups);
 	const users = new Map<string, FilePlaceInfo["users"][number]>();
 	for (const item of items)
 		for (const at of new Set([item.path, item.real])) {
@@ -139,6 +142,15 @@ export async function placeInfo(
 					`${use.type}|${use.name}|${use.second ?? ""}|${use.path}`,
 					use,
 				);
+			// a change inside a folder that is backed up is nothing to the backup
+			for (const { name, path } of copied)
+				if (isIn(at, path))
+					users.set(`copied|${name}|${path}`, {
+						type: "backup",
+						name,
+						path,
+						copied: true,
+					});
 		}
 
 	return { items, users: [...users.values()], unchecked };

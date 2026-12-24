@@ -88,8 +88,10 @@ export function questionFor(
 			: "folders in this folder";
 	};
 	const byType = new Map<FolderUse["type"], FolderUse[]>();
+	const copies = uses.filter((use) => use.copied);
 	for (const use of uses)
-		byType.set(use.type, [...(byType.get(use.type) ?? []), use]);
+		if (!use.copied)
+			byType.set(use.type, [...(byType.get(use.type) ?? []), use]);
 
 	const sentences = [...byType].map(([type, found]) => {
 		const names = [...new Set(found.map((use) => use.name))];
@@ -156,6 +158,13 @@ export function questionFor(
 				return `neod keeps its own files in ${at}.`;
 		}
 	});
+	if (copies.length > 0) {
+		const names = [...new Set(copies.map((use) => use.name))];
+		const at = capital(where(copies));
+		sentences.push(
+			`${at} ${at.startsWith("Folders") ? "are" : "is"} backed up as ${list(names)}. After ${what} ${it}, ${names.length === 1 ? "that backup fails" : "those backups fail"} until you change ${names.length === 1 ? "its" : "their"} folders.`,
+		);
+	}
 	const known =
 		sentences.length > 0
 			? sentences.join(" ")

@@ -378,6 +378,8 @@ export interface FolderUse {
 	name: string;
 	path: string;
 	second?: true;
+	/** A folder backup that copies `path`: asked for by `files.placeInfo` alone, for the folder itself or one above it. */
+	copied?: true;
 }
 
 /** Who uses `path`, a folder it lies in, or a folder below it (renaming a parent of a used folder breaks it as well). */
@@ -412,6 +414,7 @@ export const FilePlaceInfo = z.object({
 			name: z.string(),
 			path: z.string(),
 			second: z.literal(true).optional(),
+			copied: z.literal(true).optional(),
 		}),
 	),
 	unchecked: z.boolean(),

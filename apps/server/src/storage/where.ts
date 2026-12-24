@@ -859,7 +859,7 @@ const ONLY_READ = /^config\.(paths|bindMounts)\b/;
 /**
  * The folders neod fills or an app uses, one entry per use: what the Files sidebar marks and asks about. Unlike
  * `usedFolders` nothing is grouped or measured, a stack on this server also uses its own project folder, and a folder that
- * a backup only reads is not listed (the backup does not manage it). `unread` is told when something that
+ * a backup only reads is not listed (the backup does not manage it; `folderBackups`). `unread` is told when something that
  * may name any folder could not be read.
  */
 export async function folderUses(
@@ -924,6 +924,25 @@ export async function folderUses(
 				add({ path: normal(m.source), ...owner, field: "container" }, c.box);
 	}
 	return uses;
+}
+
+/** The folders the folder backups copy, with the backup's name. */
+export function folderBackups(db: Db): { name: string; path: string }[] {
+	return db
+		.select()
+		.from(backupItem)
+		.all()
+		.flatMap(({ name, config }) => {
+			const c = z
+				.object({
+					kind: z.literal("host-folders"),
+					paths: z.array(z.string()),
+				})
+				.safeParse(config);
+			return c.success
+				? c.data.paths.map((path) => ({ name, path: normal(path) }))
+				: [];
+		});
 }
 
 /** Every place a share path, a `/srv` path or a home path is written. A place that cannot be read is there with `unreadable: true`. */
