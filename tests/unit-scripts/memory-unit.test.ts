@@ -295,6 +295,12 @@ describe("the rest of the installer", () => {
 		expect(list).toContain("neo-memory.service ondemand");
 	});
 
+	test("makes the folder a restore fills, so that it is not left to root (stage 20)", () => {
+		expect(read("stages/20-user-dirs.sh")).toContain(
+			'install -d -m 0700 -o "$NEO_USER" -g "$NEO_USER" "$NEO_STATE/memory-restored"',
+		);
+	});
+
 	test("stops the process when a release is rolled back", () => {
 		expect(read("update/rollback.sh")).toContain(
 			"systemctl stop neo-memory.service",

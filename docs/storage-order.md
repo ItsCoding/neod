@@ -21,7 +21,7 @@ moved by the job `memory.move`. Beside the raw folder are `/var/lib/neo/memory-d
 restored backup does not bring it back, and in `state.json` where the conversations are and what of a restore is still open),
 `memory-index/` and `memory-model/` (the search index and its model, both can be made again); none of the three is backed up.
 `/var/lib/neo/memory-restored/` is where a restore leaves the backup's copy of the conversations, until neod has taken what
-is missing from it; it is emptied then and is not backed up either. neod makes that folder itself. "Export everything" is made while it is downloaded and leaves no file on neod.
+is missing from it; it is emptied then and is not backed up either. The installer makes that folder, and neod when it is gone. "Export everything" is made while it is downloaded and leaves no file on neod.
 
 **Fixed paths are never moved.** The installer, the root helper, `verify.sh` and the self-update expect `/opt/neo` (with
 `releases` and `current`), `/var/lib/neo` (with `neo.db`, `secret.key`, `jobs/`), `/etc/neo`, `/var/lib/neo-update`,

@@ -28,6 +28,10 @@ if neo_is_worker; then
 	return 0
 fi
 install -d -m 0700 -o "$NEO_USER" -g "$NEO_USER" "$NEO_STATE/catalog"
+# Where a restore of neod's own backup leaves the stored conversations for neod to take over. Made here too, and whether Memory
+# is on or not: the restore makes a folder that is missing as root's, and neod could not read it. neo owns the folder above, so
+# a link in its place is not followed.
+[ -L "$NEO_STATE/memory-restored" ] || install -d -m 0700 -o "$NEO_USER" -g "$NEO_USER" "$NEO_STATE/memory-restored"
 install -d -m 0750 -o root -g "$NEO_USER" "$NEO_ETC"
 # The mount point of the Notes folder of a NAS share (neo-helper mounts onto it as root, so it is root's, not neo's, and it must
 # exist before neo.service starts: its ReadWritePaths names it). Mode 0755: with nothing mounted neo cannot write into it.
