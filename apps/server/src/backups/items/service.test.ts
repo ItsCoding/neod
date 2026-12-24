@@ -1120,11 +1120,11 @@ describe("stacks and the repository as items", () => {
 		});
 		const restores = () => t.rig.h.jobs.list({ kind: "volume.restore" });
 		await waitFor(() => restores().length >= 1, "the first restore");
-		for (let n = 0; n < 6; n += 1) {
+		// each part starts when the one before has ended: waited for by state, not by a number of rounds
+		await waitFor(async () => {
 			for (const job of restores()) await t.rig.done(job.id);
-			if (t.items.restoreChain(started.chain ?? "").state !== "running") break;
-			await new Promise((r) => setTimeout(r, 20));
-		}
+			return t.items.restoreChain(started.chain ?? "").state !== "running";
+		}, "the chain to end");
 		expect(t.items.restoreChain(started.chain ?? "")).toMatchObject({
 			message: null,
 			state: "succeeded",
