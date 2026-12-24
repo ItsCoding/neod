@@ -197,7 +197,7 @@ export function WhereStep(props: StepProps) {
 					{
 						value: "copy",
 						title: "As a copy",
-						desc: copyText(item, draft.what, point),
+						desc: copyText(item, draft.what, point, ctx.config),
 					},
 					{
 						value: "in-place",

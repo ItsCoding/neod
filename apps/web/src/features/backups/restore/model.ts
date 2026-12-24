@@ -473,7 +473,20 @@ export function copyText(
 	item: BackupItemView,
 	what: RestoreWhat,
 	point?: RestorePointView,
+	config?: ItemConfig,
 ): string {
+	// a volume that is on the NAS now is copied onto this computer's disk: "next to the original" would not be true of it
+	const onNas = (
+		what.kind === "volume"
+			? [what.name]
+			: what.kind === "whole"
+				? (point?.volumes ?? [])
+				: []
+	).filter(
+		(name) =>
+			config?.kind === "stack" &&
+			config.volumes.some((v) => v.name === name && v.nfs),
+	);
 	// an unnamed volume has another name after a redeploy; when neod cannot tell which is which, the copy stays here
 	const unplaced =
 		stoppedWord(item) && what.kind !== "project-dir"
@@ -489,12 +502,14 @@ export function copyText(
 		return `Into a new folder in the restore area, which you can open in Files: ${RESTORED_DIR}. Nothing existing is touched. Safe.`;
 	if (what.kind === "bind")
 		return `Into a new folder in the restore area, which you can open in Files: ${RESTORED_DIR}/${item.name}-bind-…-<date>. The host folder is not touched, and nothing is written next to it. Safe.`;
+	if (what.kind === "volume" && onNas.length > 0)
+		return `The volume ${what.name} stays on the NAS, untouched. The copy is a new volume on this computer's disk, called ${what.name}-restored-<date>, and needs room there.`;
 	if (what.kind === "volume")
 		return `Next to the original, which is not touched. Safe. The new volume is ${ANONYMOUS_VOLUME.test(what.name) ? "named after the service and the path, ending in -restored-<date>" : `called ${what.name}-restored-<date>`}.`;
 	if (what.kind === "project-dir")
 		return `Next to the original, which is not touched. Safe. The new folder is called ${item.name}.restored-<date>, next to the project folder.`;
 	const binds = what.kind === "whole" ? (point?.binds?.length ?? 0) : 0;
-	return `Next to the original, which is not touched. Safe. New volumes called …-restored-<date>${point?.projectDir !== false ? ` and a new folder called ${item.name}.restored-<date>` : ""}.${binds > 0 ? ` ${binds === 1 ? "The bind mount" : "The bind mounts"} come back into new folders of the restore area (${RESTORED_DIR}/${item.name}-bind-…-<date>), never next to the host folders.` : ""}`;
+	return `Next to the original, which is not touched. Safe. New volumes called …-restored-<date>${point?.projectDir !== false ? ` and a new folder called ${item.name}.restored-<date>` : ""}.${binds > 0 ? ` ${binds === 1 ? "The bind mount" : "The bind mounts"} come back into new folders of the restore area (${RESTORED_DIR}/${item.name}-bind-…-<date>), never next to the host folders.` : ""}${onNas.length > 0 ? ` The copy of ${onNas.join(", ")} is made on this computer's disk, not on the NAS, and needs room there.` : ""}`;
 }
 
 /** The hidden folder an in-place restore of a stack or of folders keeps the old content in (inside the volume or folder). */

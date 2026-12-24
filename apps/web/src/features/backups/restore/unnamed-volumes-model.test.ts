@@ -139,6 +139,21 @@ describe("unnamed volumes in the restore sheet", () => {
 		expect(said(point({ projectDir: true }))).toContain("a new folder");
 	});
 
+	it("say of a volume that is on the NAS now that its copy is made on this computer's disk", () => {
+		const nas: ItemConfig = {
+			...config,
+			volumes: [{ name: "media", enabled: true, nfs: true }],
+		};
+		const at = point({ volumes: ["media"] });
+		expect(copyText(stack, volume("media"), at, nas)).toBe(
+			"The volume media stays on the NAS, untouched. The copy is a new volume on this computer's disk, called media-restored-<date>, and needs room there.",
+		);
+		expect(copyText(stack, whole, at, nas)).toContain(
+			"The copy of media is made on this computer's disk, not on the NAS, and needs room there.",
+		);
+		expect(copyText(stack, whole, at, config)).not.toContain("NAS");
+	});
+
 	it("block in place only what the server says it would refuse: one volume, the whole stack, picked files", () => {
 		expect(inPlaceBlocker(stack, config, volume(HELD_GONE), taken)).toBe(
 			NO_PLACE,
