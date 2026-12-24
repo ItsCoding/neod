@@ -12,6 +12,7 @@ import {
 	groupsNow,
 	newCardValues,
 	statusColumn,
+	withEmptyTarget,
 } from "./board-model";
 
 const option = (id: string, name: string) => ({
@@ -99,6 +100,44 @@ describe("the groups of a board", () => {
 				groupsNow({ schema, column: status, rows: [a], sorts: [], ctx }),
 			).map((g) => g[0]),
 		).toEqual(["Idea", "Done"]);
+	});
+
+	it("adds the empty group for those without a value at the end, as a place to drop", () => {
+		const groups = groupsNow({
+			schema,
+			column: status,
+			rows: [a],
+			sorts: [],
+			ctx,
+		});
+		expect(titles(withEmptyTarget(groups, status)).at(-1)).toEqual([
+			"No Status",
+			0,
+			[],
+		]);
+		expect(withEmptyTarget(groups, status).slice(0, -1)).toEqual(groups);
+		// One that stands already stays where it is.
+		const all = groupsNow({
+			schema,
+			column: status,
+			rows: [b],
+			ctx,
+			sorts: [],
+		});
+		expect(withEmptyTarget(all, status)).toBe(all);
+		// A tick: its empty group, also when empty groups are hidden.
+		const ticks = groupsNow({
+			schema,
+			column: paid,
+			rows: [entry("p", { [paid.id]: true })],
+			sorts: [],
+			ctx,
+			hideEmpty: true,
+		});
+		expect(withEmptyTarget(ticks, paid).map((g) => g.name)).toEqual([
+			"Paid",
+			"No Paid",
+		]);
 	});
 
 	it("has both groups of a tick", () => {

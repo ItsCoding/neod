@@ -279,6 +279,43 @@ describe("a board", () => {
 		await shows("Done", "Boiler");
 	});
 
+	it("offers No <column> while a card is dragged, also when empty, and clears the value there", async () => {
+		await mount();
+		await shows("Idea", "Tiles", "Paint");
+		const names = () =>
+			screen
+				.getAllByRole("region")
+				.map((r) => r.getAttribute("aria-label"))
+				.filter((n) => n === "Idea" || n === "Done" || n === "No Status");
+		expect(names()).toEqual(["Idea", "Done"]);
+		pickUp("Tiles");
+		// After the others, so that none of them moves under the pointer.
+		await waitFor(() => expect(names()).toEqual(["Idea", "Done", "No Status"]));
+		dropOn("No Status");
+		await shows("No Status", "Tiles");
+		expect(value("Tiles", STATUS)).toBeUndefined();
+		// It has an entry now and stands first.
+		expect(names()).toEqual(["No Status", "Idea", "Done"]);
+	});
+
+	it("takes the empty No <column> away again when the drag is given up", async () => {
+		await mount();
+		await shows("Idea", "Tiles", "Paint");
+		pickUp("Tiles");
+		await screen.findByRole("region", { name: "No Status" });
+		fireEvent.keyDown(window, { key: "Escape" });
+		await waitFor(() =>
+			expect(screen.queryByRole("region", { name: "No Status" })).toBeNull(),
+		);
+	});
+
+	it("never offers it where nothing may be changed", async () => {
+		await mount({ readOnly: true });
+		await shows("Idea", "Tiles", "Paint");
+		pickUp("Tiles");
+		expect(screen.queryByRole("region", { name: "No Status" })).toBeNull();
+	});
+
 	it("drags inside a group to change the order", async () => {
 		await mount();
 		await shows("Idea", "Tiles", "Paint");

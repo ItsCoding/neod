@@ -46,6 +46,7 @@ import {
 	groupName,
 	groupsNow,
 	newCardValues,
+	withEmptyTarget,
 } from "./board-model";
 import { GroupChooser } from "./GroupChooser";
 import { type CardDrag, useCardDrag } from "./use-card-drag";
@@ -293,14 +294,20 @@ export function BoardView(props: BoardViewProps) {
 		board,
 		enabled: !locked,
 		ghost,
-		onDrop: (dropped: CardDrag & { to: string }) =>
-			move(
+		onDrop: (dropped: CardDrag & { to: string }) => {
+			const moved = move(
 				dropped.entry,
 				keyOf(dropped.from),
 				keyOf(dropped.to),
 				dropped.index,
-			),
+			);
+			// The group that stood last as a target has an entry now and stands first: the card stays in sight.
+			const added = !groups.some((g) => laneOf(g.key) === dropped.to);
+			if (moved && added && board.current) board.current.scrollLeft = 0;
+		},
 	});
+	/** As drawn: while a card is dragged also the empty group it can be cleared in. */
+	const lanes = drag && column ? withEmptyTarget(groups, column) : groups;
 
 	// What is dragged was changed under one's hand: the card is where the data says, and that is said.
 	const title = useRef("");
@@ -568,7 +575,7 @@ export function BoardView(props: BoardViewProps) {
 				ref={board}
 			>
 				<div className="db-lanes">
-					{groups.map((group) => {
+					{lanes.map((group) => {
 						const lane = laneOf(group.key);
 						const folded =
 							!!view.collapsed?.includes(lane) &&

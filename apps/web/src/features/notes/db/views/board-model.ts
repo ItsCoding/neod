@@ -149,6 +149,27 @@ export function groupsNow({
 	return groups.filter((g) => g.count > 0 || (!hideEmpty && !(g.key === null)));
 }
 
+/**
+ * The groups while a card is dragged: the one for entries without a value is there as a target, also when it is empty, so
+ * that a value can be cleared by dragging. An empty one comes last, so that no other group moves under the pointer.
+ */
+export function withEmptyTarget(
+	groups: BoardGroup[],
+	column: DbColumn,
+): BoardGroup[] {
+	const key: BoardKey = column.type === "checkbox" ? "false" : null;
+	if (groups.some((g) => g.key === key)) return groups;
+	const empty = {
+		key,
+		name: groupName(column, key),
+		colour: null,
+		count: 0,
+		entries: [],
+		more: false,
+	};
+	return [...groups, empty];
+}
+
 const valueFor = (
 	column: DbColumn,
 	current: unknown,
