@@ -38,6 +38,8 @@ export interface Reach {
 	packages?: boolean;
 	/** The folder the command runs in, gone through because (or where) none of these is there. */
 	unless?: string[];
+	/** A `..` comes behind it: where it is a link, that is another folder than the words say. */
+	up?: boolean;
 }
 
 export interface Reading {
@@ -109,6 +111,8 @@ interface Arg {
 	foreign: boolean;
 	/** Holds a variable the command did not set itself. */
 	env: boolean;
+	/** Holds something unknown outside quotes: the shell may make several words of it. */
+	loose: boolean;
 }
 
 const arg = (text: string, more: Partial<Arg> = {}): Arg => ({
@@ -118,6 +122,7 @@ const arg = (text: string, more: Partial<Arg> = {}): Arg => ({
 	path: false,
 	foreign: false,
 	env: false,
+	loose: false,
 	...more,
 });
 const holed = (a: Arg) => a.text.includes(HOLE);
@@ -214,11 +219,17 @@ class Evaluator {
 		for (const chain of chains) {
 			const seen = new Set(state.folders);
 			const before = new Set(state.vars.keys());
-			for (const { commands, then } of chain) {
+			let either = false;
+			for (const { commands, then, not } of chain) {
 				this.pipe(commands, state);
 				for (const folder of state.folders) seen.add(folder);
 				if (seen.size > FOLDERS_MAX) fail();
-				if (then === "||") state.folders = [...seen];
+				// from the first `||` or `!` on, any of the commands before may have failed or not have run
+				either ||= then === "||" || not === true;
+				if (either) {
+					state.folders = [...seen];
+					this.maybe(state, before);
+				}
 			}
 			// without `&&` a change of folder may have failed, and the next command runs where this one did
 			state.folders = [...seen];
@@ -279,6 +290,7 @@ class Evaluator {
 			const before = new Set(state.vars.keys());
 			const folders = new Set(state.folders);
 			const values = command.words.flatMap((word) => this.expand(word, state));
+			for (const value of values) this.named(value, state);
 			for (let round = 0; round < 2; round++)
 				for (const value of values) {
 					state.vars.set(command.name, [value]);
@@ -301,7 +313,10 @@ class Evaluator {
 			if (command.words.length > 0) this.setting(name);
 			for (const one of this.expand(value, state)) {
 				if (command.words.length > 0) this.judge(one, state, { silent: true });
-				else this.set(state, name, one);
+				else {
+					this.named(one, state);
+					this.set(state, name, one);
+				}
 			}
 		}
 		const choices = command.words.map((word) => this.expand(word, state));
@@ -387,8 +402,12 @@ class Evaluator {
 						const cut = part.cut ? CUTS[part.cut](value) : value;
 						// without quotes it falls apart at its spaces, and patterns in it are filled in
 						return !part.quoted && /[\s*?[]/.test(cut.text) && cut.glob < 0
-							? { ...cut, text: HOLE, path: false }
-							: { ...cut, quoted: part.quoted && !cut.path };
+							? { ...cut, text: HOLE, path: false, loose: true }
+							: {
+									...cut,
+									quoted: part.quoted && !cut.path,
+									loose: !part.quoted && holed(cut),
+								};
 					});
 					break;
 				case "output":
@@ -408,6 +427,7 @@ class Evaluator {
 					path: index === 0 ? right.path : left.path,
 					foreign: left.foreign || right.foreign,
 					env: left.env || right.env,
+					loose: left.loose || right.loose,
 				})),
 			);
 			if (out.length > CHOICES_MAX) fail();
@@ -443,7 +463,7 @@ class Evaluator {
 					return arg(state.folders[0] as string, { path: true });
 			}
 		}
-		return arg(HOLE, { quoted, foreign });
+		return arg(HOLE, { quoted, foreign, loose: !quoted });
 	}
 
 	// ------------------------------------------------------------------------------------------------------------- programs
@@ -474,6 +494,9 @@ class Evaluator {
 		}
 		const rule = Object.hasOwn(PROGRAMS, name) ? PROGRAMS[name] : undefined;
 		if (!rule) fail();
+		// whatever a word is to the program, the shell puts names of files there
+		for (const one of args)
+			if (one.glob >= 0) this.judge(one, state, { silent: true });
 		rule({ ev: this, args, state, fed });
 	}
 
@@ -563,7 +586,8 @@ class Evaluator {
 			path = this.where.home + path.slice(atHome.length);
 			sure = "sure";
 		}
-		const named = /[./]/.test(piece);
+		const named =
+			/[./]/.test(piece) || /^id_(?:rsa|ed25519|ecdsa|dsa)$/.test(piece);
 		// Go's way of writing every package below a folder
 		const below = path.endsWith("/...");
 		if (below) path = path.slice(0, -"/...".length) || "/";
@@ -571,7 +595,7 @@ class Evaluator {
 			const also: string[] = [];
 			const found = resolved(path, folder, also);
 			for (const prefix of also)
-				this.put({ path: prefix, how: sure, named: false });
+				this.put({ path: prefix, how: sure, named: false, up: true });
 			if (this.isTemp(found)) {
 				if (writes) continue;
 				if (this.wrote.has(found) && !walks) continue;
@@ -622,7 +646,8 @@ class Evaluator {
 				folder,
 				also,
 			);
-			for (const prefix of also) this.put({ path: prefix, how, named: false });
+			for (const prefix of also)
+				this.put({ path: prefix, how, named: false, up: true });
 			this.put({
 				path,
 				how,
@@ -641,7 +666,8 @@ class Evaluator {
 		if (ADDRESS.test(text) && (word.quoted || !holed(word))) return;
 		if (word.foreign && !how.silent) fail();
 		if (holed(word)) {
-			if (!how.silent) fail();
+			// (below a folder nobody knows, it can be anywhere)
+			if (!how.silent || text.includes(`${HOLE}/`)) fail();
 			// what is known of it still counts
 			text = text.slice(0, text.indexOf(HOLE));
 		}
@@ -711,7 +737,9 @@ class Evaluator {
 					? "quoted"
 					: "sure";
 			if (glob >= start) {
-				if (glob < start + stop || stop === rest.length)
+				// (`[` is a separating sign as well as a pattern's)
+				const whole = glob <= start + stop || stop === rest.length;
+				if (whole || start === 0)
 					this.pattern(
 						/\s/.test(rest) ? rest : rest.slice(0, stop === 0 ? 1 : undefined),
 						glob - start,
@@ -719,7 +747,8 @@ class Evaluator {
 						state,
 						how,
 					);
-				else this.lead(rest.slice(0, stop), sort, this.bases(state), how);
+				if (!whole)
+					this.lead(rest.slice(0, stop), sort, this.bases(state), how);
 				continue;
 			}
 			// what stands behind a pattern belongs to it
@@ -741,6 +770,19 @@ class Evaluator {
 		return this.told.length > 0 && /(?:^|\/)\.\.(?:\/|$)/.test(piece)
 			? [...new Set([...state.folders, ...this.told])]
 			: state.folders;
+	}
+
+	/** What a variable is given: a place it names counts, whether the variable is used or not. */
+	private named(value: Arg, state: State): void {
+		if (value.text.includes(`${HOLE}/`)) fail();
+		if (!holed(value))
+			this.judge({ ...value, quoted: !value.path }, state, { silent: true });
+	}
+
+	/** A word that is a text to its program, no path. */
+	text(word: Arg | undefined): void {
+		// (what the shell makes of a pattern in it is looked at where the program is started)
+		if (word?.foreign || word?.loose) fail();
 	}
 
 	/** Every word of a program. */
@@ -796,13 +838,25 @@ const CUTS: Record<"end" | "start", (value: Arg) => Arg> = {
 
 /** Variables that change what a program works on, or what the shell makes of the words that follow. */
 const REFUSED_SETTINGS =
-	/^(?:HOME|PWD|OLDPWD|CDPATH|PATH|IFS|ENV|SHELL\w*|BASH\w*|ZDOTDIR|PROMPT_COMMAND|LD_\w+|DYLD_\w+|GIT_\w+|GH_\w+|COMPOSE_\w+|DOCKER_\w+|KUBECONFIG|XDG_\w+|NODE_PATH|PYTHON(?:PATH|STARTUP|HOME)|PERL5?LIB|RUBY(?:LIB|OPT)|NODE_OPTIONS|npm_config_\w+|MAKEFLAGS|TMPDIR|REPLY)$/;
+	/^(?:HOME|PWD|OLDPWD|CDPATH|PATH|IFS|ENV|SHELL\w*|BASH\w*|ZDOTDIR|PROMPT_COMMAND|LD_\w+|DYLD_\w+|GIT_\w+|GH_\w+|COMPOSE_\w+|DOCKER_\w+|KUBECONFIG|XDG_\w+|NODE_PATH|PYTHON(?:PATH|STARTUP|HOME)|PERL5?LIB|RUBY(?:LIB|OPT)|NODE_OPTIONS|npm_config_\w+|MAKEFLAGS|TMPDIR|REPLY|PS\d|PROMPT|RPROMPT|GLOBIGNORE|F?PATH|FIGNORE|AWK\w*PATH|(?:GREP|TAR|LS|JQ|RUBY|JAVA|JAVA_TOOL|MAVEN|GRADLE|SBT|ZIP|LESS)_?OPT(?:ION)?S?|LESS\w*|MAKEFILES|\w*PAGER|EDITOR|VISUAL|RIPGREP_CONFIG_PATH|NPM_CONFIG_\w+|GO(?:FLAGS|WORK|PATH|ROOT|ENV)|CARGO_\w+|RUSTC_\w+|UV_\w+|PIP_\w+|PYTEST_ADDOPTS|\w*RC|POSIXLY_CORRECT)$/;
 
 // ---------------------------------------------------------------------------------------------------------- kinds of programs
 
 const literal = (args: readonly Arg[]) => args.map((a) => a.text);
+/** Long options that lead somewhere else. Most programs take the beginning of a long option for the whole. */
+const LONG =
+	"recursive dereference-recursive directories files0-from files-from compress-program from-file to-file file reference recurse-submodules submodule no-index output global location prefix config netrc input-file execute check target-directory"
+		.split(" ")
+		.map((name) => `--${name}`);
 const matches = (args: readonly Arg[], pattern: RegExp) =>
-	args.some((a) => pattern.test(a.text));
+	args.some(({ text }) => {
+		if (pattern.test(text)) return true;
+		const written = /^--[a-z][a-z0-9-]*(?==|$)/.exec(text)?.[0];
+		return (
+			written !== undefined &&
+			LONG.some((name) => name.startsWith(written) && pattern.test(name))
+		);
+	});
 
 interface Files {
 	/** Goes through folders: always, or with an option that matches. */
@@ -817,6 +871,8 @@ interface Files {
 	refuse?: RegExp;
 	/** Options whose next word is a text, no path. */
 	texts?: RegExp;
+	/** Options with a name and a text behind them. */
+	pairs?: RegExp;
 	/** This many words that are no options come first and are no paths. */
 	first?: number;
 	/** With one of these the first word is a file as well. */
@@ -845,18 +901,24 @@ const files =
 				: (spec.first ?? 0);
 		const judged: Arg[] = [];
 		const operands: Arg[] = [];
+		let ended = false;
 		for (let i = 0; i < args.length; i++) {
 			const word = args[i] as Arg;
-			const option = word.text.startsWith("-") && word.text !== "-";
-			if (option && spec.texts?.test(word.text)) {
-				const value = args[++i];
-				if (value?.foreign) fail();
-			} else if (option && spec.writes?.test(word.text)) {
+			if (word.text === "--" && !ended) {
+				ended = true;
+				continue;
+			}
+			const option = !ended && word.text.startsWith("-") && word.text !== "-";
+			if (option && spec.pairs?.test(word.text)) {
+				ev.text(args[++i]);
+				ev.text(args[++i]);
+			} else if (option && spec.texts?.test(word.text)) ev.text(args[++i]);
+			else if (option && spec.writes?.test(word.text)) {
 				const file = args[++i];
 				if (file) ev.write(file, state);
 			} else if (!option && first > 0) {
 				first--;
-				if (word.foreign) fail();
+				ev.text(word);
 			} else {
 				judged.push(word);
 				if (!option) operands.push(word);
@@ -869,6 +931,8 @@ const files =
 
 /** What it prints is made of its words, or is a word or number of its own: any text may stand there. */
 const says: Rule = ({ ev, args, state }) => {
+	// `printf -v NAME`
+	if (/^-v/.test(args[0]?.text ?? "")) fail();
 	for (const word of args) {
 		if (word.foreign) fail();
 		// what a variable of the system holds may be a secret
@@ -878,6 +942,17 @@ const says: Rule = ({ ev, args, state }) => {
 };
 /** Prints nothing of its words. */
 const silent: Rule = () => {};
+/** The same, with options that start nothing and set nothing. */
+const quiet =
+	(words: RegExp): Rule =>
+	({ args }) => {
+		if (args.some((a) => holed(a) || !words.test(a.text))) fail();
+	};
+const forgets: Rule = ({ ev, args, state }) => {
+	for (const { text } of args)
+		if (/^[A-Za-z_]\w*$/.test(text)) ev.unknown(state, text);
+		else if (text !== "-v") fail();
+};
 
 /** What it prints is of the whole computer, or of all projects: to be used inside `kill $(…)`, not to be sent. */
 const foreign: Rule = ({ ev, args, state }) => {
@@ -938,7 +1013,7 @@ const assigns: Rule = ({ ev, args, state }) => {
 	let named = 0;
 	for (const word of args) {
 		const text = word.text;
-		if (/^-[xgirn]*$/.test(text)) continue;
+		if (/^-[xgir]*$/.test(text)) continue;
 		if (/^-p$/.test(text)) {
 			ev.bare = true;
 			continue;
@@ -1117,13 +1192,44 @@ const sed: Rule = ({ ev, args, state }) => {
 	ev.words(rest, state, { reads: true });
 };
 
+/** An `awk` program without its texts, patterns and notes; null where it cannot be said which is which. */
+function awkCode(text: string): string | null {
+	let out = "";
+	for (let i = 0; i < text.length; i++) {
+		const char = text[i] as string;
+		if (char === "#") {
+			while (i < text.length && text[i] !== "\n") i++;
+			out += "\n";
+			continue;
+		}
+		// a pattern stands where no value stands before it: elsewhere the sign divides
+		const pattern = char === "/" && !/[\w)\]$"]\s*$/.test(out.slice(-40));
+		if (char !== '"' && !pattern) {
+			out += char;
+			continue;
+		}
+		let end = i + 1;
+		while (end < text.length && text[end] !== char) {
+			if (text[end] === "\n") return null;
+			// not every awk ends a pattern at a `/` in brackets
+			if (pattern && text[end] === "[") {
+				const close = text.indexOf("]", end + 2);
+				if (close < 0 || text.slice(end, close).includes("/")) return null;
+				end = close;
+			}
+			end += text[end] === "\\" ? 2 : 1;
+		}
+		if (end >= text.length) return null;
+		out += " 0 ";
+		i = end;
+	}
+	return out;
+}
+
 /** An `awk` program that reads its input and nothing else: no `getline`, no pipe, no list of files, no variables of the system. */
 function harmlessAwk(text: string): boolean {
-	const bare = text
-		.replace(/"(?:\\.|[^"\\\n])*"/g, " 0 ")
-		// a pattern stands where no value stands before it: elsewhere the sign divides
-		.replace(/(^|[(,~!{;&|\n])([ \t]*)\/(?:\\.|[^/\\\n])+\//g, "$1$2 0 ")
-		.replace(/#[^\n]*/g, "");
+	const bare = awkCode(text);
+	if (bare === null) return false;
 	return !/\b(?:getline|system|close|ENVIRON|ARGV|ARGC|ARGIND|PROCINFO|SYMTAB|FUNCTAB)\b|["@]|(?<!\|)\|(?!\|)/.test(
 		bare,
 	);
@@ -1134,7 +1240,7 @@ const awk: Rule = ({ ev, args, state }) => {
 	const rest: Arg[] = [];
 	for (let i = 0; i < args.length; i++) {
 		const word = args[i] as Arg;
-		if (word.text === "-F") i++;
+		if (word.text === "-F") ev.text(args[++i]);
 		else if (word.text === "-v") {
 			const value = args[++i];
 			if (value) ev.judge(value, state, { silent: true });
@@ -1150,20 +1256,20 @@ const awk: Rule = ({ ev, args, state }) => {
 
 /** `jq` and `yq`: the filter first, which cannot read files on its own but for a few words. */
 const query: Rule = (run) => {
-	const filter = run.args.find((a) => !a.text.startsWith("-"));
+	// any of the words may be the filter
 	if (
-		run.args.some((a) => /\$ENV|\$__/.test(a.text)) ||
-		(filter &&
-			/(?:^|[^.\w"])(?:env|import|include|load\w*|strenv|envsubst|input_filename)\b/.test(
-				filter.text,
-			))
+		matches(
+			run.args,
+			/\$ENV|\$__|(?:^|[^.\w"/])(?:env|import|include|load\w*|strenv|envsubst|input_filename)\b(?![\w./-])/,
+		)
 	)
 		fail();
 	files({
 		reads: true,
 		first: 1,
 		unlessFirst: /^(?:-f|--from-file)$/,
-		texts: /^--(?:arg|argjson|indent|tab)$/,
+		pairs: /^--arg(?:json)?$/,
+		texts: /^--indent$/,
 	})(run);
 };
 
@@ -1178,7 +1284,8 @@ const FIND_ALONE =
 const find: Rule = ({ ev, args, state }) => {
 	const how: Judging = {
 		walks: true,
-		follows: matches(args, /^-(?:L|follow)$/),
+		// a program that is given a link goes where it leads
+		follows: matches(args, /^-(?:L|follow|exec)$/),
 	};
 	const folders: Arg[] = [];
 	let at = 0;
@@ -1199,7 +1306,7 @@ const find: Rule = ({ ev, args, state }) => {
 			// `-name *.py`: the names of files here
 			if (value && value.glob >= 0) ev.judge(value, state, {});
 			else if (!value || holed(value)) fail();
-		} else if (/^-(?:exec|execdir)$/.test(word.text)) {
+		} else if (word.text === "-exec") {
 			if (!HARMLESS_EXEC.test(args[++at]?.text ?? "")) fail();
 			for (at++; at < args.length; at++) {
 				const one = args[at] as Arg;
@@ -1225,6 +1332,12 @@ const GIT_TEXTS =
 const GIT_TEXT =
 	/^--(?:message|author|date|grep|format|pretty|since|until|after|before|trailer)=/;
 
+/** Settings for one command that change how it looks, and not what it works on. */
+const GIT_SETTING =
+	/^(?:color\.[\w.]+|core\.(?:pager|quotepath|autocrlf|filemode|editor)|user\.(?:name|email)|(?:commit|tag)\.gpgsign|advice\.\w+|init\.defaultbranch|(?:pull|push|rebase|merge|fetch|log|gc|protocol)\.\w+|diff\.(?:renames|renamelimit|algorithm|context|colormoved))=(?:[\w,:%@+-][\w.,:%@+-]*)?$/i;
+/** Another repository, by its address. */
+const GIT_ADDRESS = /:\/\/|^[\w.-]+@[\w.-]+:|^[\w-]+(?:\.[\w-]+)+:|\.git\/?$/;
+
 const git: Rule = ({ ev, args, state }) => {
 	const own: State = { folders: [...state.folders], vars: state.vars };
 	let at = 0;
@@ -1232,8 +1345,7 @@ const git: Rule = ({ ev, args, state }) => {
 		const word = args[at] as Arg;
 		if (word.text === "-C") ev.into(args[++at] ?? fail(), own);
 		else if (word.text === "-c") {
-			if (!/^(?!alias\.)[\w.-]+=[\w.,:%-]*$/.test(args[++at]?.text ?? ""))
-				fail();
+			if (!GIT_SETTING.test(args[++at]?.text ?? "")) fail();
 		} else if (
 			/^--(?:no-pager|no-optional-locks|version|help)$/.test(word.text)
 		)
@@ -1252,11 +1364,12 @@ const git: Rule = ({ ev, args, state }) => {
 	for (let i = 0; i < rest.length; i++) {
 		const word = rest[i] as Arg;
 		if (GIT_TEXTS.test(word.text)) {
-			if (rest[++i]?.foreign) fail();
-		} else if (GIT_TEXT.test(word.text)) {
-			if (word.foreign) fail();
-		} else judged.push(word);
+			ev.text(rest[++i]);
+		} else if (GIT_TEXT.test(word.text)) ev.text(word);
+		else judged.push(word);
 	}
+	if (/^(?:ls-remote|fetch|pull|push|remote)$/.test(sub))
+		if (matches(judged, GIT_ADDRESS)) fail();
 	ev.words(judged, own, { reads: true });
 	if (sub !== "clone" && sub !== "init") ev.lookup(own, [".git"]);
 };
@@ -1327,7 +1440,8 @@ const gh: Rule = ({ ev, args, state }) => {
 		if (/^(?:-R|--repo)/.test(word.text)) fail();
 		if (GH_TEXTS.test(word.text)) {
 			const value = rest[++i];
-			if (value?.foreign || /\benv\b|\$ENV/.test(value?.text ?? "")) fail();
+			ev.text(value);
+			if (/\benv\b|\$ENV/.test(value?.text ?? "")) fail();
 		} else if (/^(?:-F|--body-file|--notes-file|-D|--dir)$/.test(word.text))
 			ev.path(rest[++i] ?? fail(), state, {});
 		else if (!word.text.startsWith("-") && /[/#]/.test(word.text)) fail();
@@ -1459,7 +1573,7 @@ const download =
 				if (file && !DEVICES.test(file.text)) ev.write(file, state);
 			} else if (TOLD.test(word.text)) {
 				const value = args[++i];
-				if (value?.foreign) fail();
+				ev.text(value);
 				if (value?.text.startsWith("@")) rest.push(from(value, 1));
 			} else rest.push(word);
 		}
@@ -1475,7 +1589,10 @@ const tee: Rule = ({ ev, args, state }) => {
 /** Copies and moves: the last word is written to. */
 const copies: Rule = ({ ev, args, state }) => {
 	if (matches(args, /^(?:-t|--target-directory)/)) fail();
-	const how: Judging = { walks: matches(args, /^-[a-zA-Z]*[rRa]/) };
+	const how: Judging = {
+		walks: matches(args, /^-[a-zA-Z]*[rRa]|^--(?:recursive|archive)$/),
+		reads: true,
+	};
 	const last = args.findLastIndex((a) => !a.text.startsWith("-"));
 	ev.words(
 		args.filter((_, i) => i !== last),
@@ -1518,7 +1635,7 @@ const PYTHON_MODULES: Record<string, Rule> = {
 	unittest: tool(),
 	venv: changes,
 	pip: files({
-		refuse: /^(?:config|cache|--user|--log|debug|inspect)$/,
+		refuse: /^(?:config|cache|--user|--log|debug|inspect|list|freeze|show)$/,
 	}),
 	"json.tool": files({ reads: true }),
 	mypy: checker({ above: PYTHON_PROJECT }),
@@ -1542,8 +1659,16 @@ const TABLE: readonly (readonly [string, Rule])[] = [
 		says,
 	],
 	[
-		": true false sleep wait exit return kill pkill killall clear sync umask hash jobs bg fg disown break continue unset shopt setopt",
+		": true false sleep exit return kill pkill killall clear sync umask hash bg fg disown break continue",
 		silent,
+	],
+	["wait jobs", quiet(/^(?:-[lnprs]|%?\d+|%[+-]?)$/)],
+	["unset", forgets],
+	[
+		"shopt setopt",
+		quiet(
+			/^(?:-[su]|globstar|nullglob|failglob|null_?glob|extended_?glob|pipefail|no_?nomatch|err_?exit)$/i,
+		),
 	],
 	["date", files({ refuse: /^(?:-[a-zA-Z]*[fr]|--file|--reference)/ })],
 	[
@@ -1601,10 +1726,22 @@ const TABLE: readonly (readonly [string, Rule])[] = [
 		files({ walks: true, here: true, refuse: /^--files0/, follows: /^-\w*L/ }),
 	],
 	[
-		"wc stat file basename dirname realpath readlink md5sum sha1sum sha256sum shasum cksum md5",
+		"wc stat file basename dirname realpath readlink",
 		files({ refuse: /^(?:--files0|-f$|--files-from)/ }),
 	],
-	["mkdir rmdir rm touch chmod chown truncate mktemp ln", changes],
+	[
+		"md5sum sha1sum sha256sum shasum cksum md5",
+		files({ reads: true, refuse: /^(?:-[a-zA-Z]*c|--check)$/ }),
+	],
+	["mkdir rmdir rm touch chmod chown truncate mktemp", changes],
+	[
+		"ln",
+		(run) => {
+			// where a link leads is said from the folder it is put in
+			if (matches(run.args, /(?:^|\/)\.\.(?:\/|$)/)) fail();
+			changes(run);
+		},
+	],
 	["cp mv", copies],
 	["tee", tee],
 	[
@@ -1660,7 +1797,7 @@ const TABLE: readonly (readonly [string, Rule])[] = [
 			follows: /^-[a-zA-Z]*L|^--follow$/,
 			first: 1,
 			texts: /^(?:-[a-zA-Z]*[etEdS]|--extension|--type|--exclude|--max-depth)$/,
-			refuse: /^(?:-[a-zA-Z]*[xX]|--exec|--exec-batch|--ignore-file)$/,
+			refuse: /^(?:-[a-zA-Z]*[xX]$|--exec|--ignore-file)/,
 		}),
 	],
 	["find gfind", find],
@@ -1766,13 +1903,15 @@ const TABLE: readonly (readonly [string, Rule])[] = [
 	],
 	[
 		"pip pip3",
-		files({ refuse: /^(?:config|cache|--user|--log|debug|inspect)$/ }),
+		files({
+			refuse: /^(?:config|cache|--user|--log|debug|inspect|list|freeze|show)$/,
+		}),
 	],
 	["tox nox coverage alembic", tool({ above: PYTHON_PROJECT })],
 	[
 		"cargo",
 		tool({
-			refuse: /^(?:config|login|owner|--config)$/,
+			refuse: /^(?:config|login|owner|--config|--list)$/,
 			above: ["Cargo.toml"],
 		}),
 	],

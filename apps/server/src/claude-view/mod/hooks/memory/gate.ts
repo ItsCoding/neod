@@ -47,7 +47,7 @@ const SYSTEM =
 
 /** A pattern of file names as a test for one part of a path. */
 function partTest(part: string): (name: string) => boolean {
-	if (part === "**") return () => true;
+	if (part.includes("**")) return () => true;
 	const test = new RegExp(
 		`^${part.replace(/\[[^\]]*\]|[*?]|[\\^$.|+(){}[\]]/g, (sign) =>
 			sign === "*" ? ".*" : sign === "?" || sign.length > 1 ? "." : `\\${sign}`,
@@ -62,7 +62,7 @@ function partTest(part: string): (name: string) => boolean {
 function touches(pattern: string, below: string, walks: boolean): boolean {
 	const parts = pattern.split("/").filter(Boolean);
 	const names = below.split("/").filter(Boolean);
-	if (parts.includes("**")) return true;
+	if (parts.some((part) => part.includes("**"))) return true;
 	const common = Math.min(parts.length, names.length);
 	for (let i = 0; i < common; i++)
 		if (!partTest(parts[i] as string)(names[i] as string)) return false;
@@ -186,6 +186,18 @@ export function createGate($: Api, scope: Scope) {
 			: "own";
 	};
 
+	/** Whether there is a link between the project's folder and a path in it. */
+	const linked = async (path: string): Promise<boolean> => {
+		const root = around(path);
+		if (root === undefined) return true;
+		const at = normalPath(path);
+		const from = normalPath(root);
+		return (
+			!inside(at, from) ||
+			(await real(at)) !== (await real(from)) + at.slice(from.length)
+		);
+	};
+
 	const place = async (reach: Reach): Promise<Place> => {
 		const { path, how } = reach;
 		if (how !== "sure") {
@@ -209,6 +221,7 @@ export function createGate($: Api, scope: Scope) {
 			await scope.reached(at);
 			return "other";
 		}
+		if (reach.up && (await linked(path))) return "other";
 		if (
 			(reach.named && isSecretFile(path) && !(await isFolder(path))) ||
 			(!reach.packages && (await exists(path)) && (await secret(path)))

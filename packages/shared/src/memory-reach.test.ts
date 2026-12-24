@@ -30,6 +30,9 @@ describe("paths", () => {
 		["cat ~/b", ["/home/user/b"]],
 		["sort < ../b", ["/home/user/b"]],
 		["A=../b; cat $A/c", ["/home/user/b/c"]],
+		["true || cd src && cat ../b", ["/home/user/b"]],
+		["! cd src/none && cat ../b", ["/home/user/b"]],
+		["cat s[r]c/a.ts", ["/home/user/shop : s[r]c/a.ts"]],
 		["cat src/*.ts", ["/home/user/shop/src : *.ts"]],
 	])("%s", (command, expected) => {
 		expect(paths(command)).toEqual(expect.arrayContaining(expected));
@@ -37,6 +40,7 @@ describe("paths", () => {
 
 	it.each([
 		"cat $UNKNOWN/a",
+		"cat .[e]nv",
 		"frobnicate src",
 		"cat a; frobnicate",
 		"eval cat a",
@@ -67,11 +71,7 @@ describe("the name of a program", () => {
 });
 
 it("knows a command that touches a file of secrets", () => {
-	for (const command of [
-		"cat .env",
-		"sort < ../x/.env",
-		"base64 ~/.ssh/id_rsa",
-	])
+	for (const command of ["cat .env", "sort < ../x/.env", "base64 id_rsa"])
 		expect(touchesSecretFile(command), command).toBe(true);
 	for (const command of ["cat a.ts", "git status", "echo env"])
 		expect(touchesSecretFile(command), command).toBe(false);
