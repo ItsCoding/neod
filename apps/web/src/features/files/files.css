@@ -1312,6 +1312,9 @@ a.fb-place-row:focus-visible {
 	white-space: nowrap;
 	cursor: pointer;
 }
+.fg-open:disabled {
+	cursor: progress;
+}
 /* a row without actions (a folder) is as high as the others */
 .fb-table td.c-act:empty {
 	height: 36px;

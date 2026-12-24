@@ -6,7 +6,7 @@ import {
 	type VolumePlace,
 } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
-import { type MouseEvent, useEffect, useRef, useState } from "react";
+import { type MouseEvent, useEffect, useState } from "react";
 import { Icon } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
@@ -62,14 +62,15 @@ export function VolumeView({
 	const listing = useVolumeListing(place.name, path);
 	const { busy, download } = useVolumeDownload(place.name);
 	const { sort, by } = useSort<"name" | "size" | "mtime">("name");
-	/** The file a running database is writing next to, while the question is open. */
+	/** The file a question is open about, and the database writing next to it where one is known. */
 	const [asking, setAsking] = useState<{
 		name: string;
 		path: string;
-		writer: string;
+		writer: string | undefined;
 	} | null>(null);
-	/** A click is waiting for the list of who uses the volume. */
-	const checking = useRef(false);
+	/** The file whose download waits for the list of who uses the volume. */
+	const [checking, setChecking] = useState<string | null>(null);
+	const working = checking ?? busy;
 
 	const readPlaces = () =>
 		void queryClient.invalidateQueries({ queryKey: volumePlacesKey });
@@ -95,21 +96,23 @@ export function VolumeView({
 				: "Look and download only.";
 
 	const fetchFile = async (name: string) => {
-		if (checking.current) return;
-		checking.current = true;
+		if (working !== null) return;
 		const file = joinPath(path, name);
 		// the question goes by who writes now, not by the list the page was opened with
-		const known = await currentVolumePlaces(queryClient);
-		checking.current = false;
+		setChecking(file);
+		const read = await currentVolumePlaces(queryClient);
+		setChecking(null);
+		const known =
+			read ?? queryClient.getQueryData<VolumePlace[]>(volumePlacesKey);
 		const now = known?.find((p) => p.name === place.name) ?? place;
 		const writer = now.usedBy.find((u) => u.database)?.container;
-		if (writer) setAsking({ name, path: file, writer });
+		// where the list could not be read, "no database" is only what was true before: ask then as well
+		if (writer || !read) setAsking({ name, path: file, writer });
 		else void download(file);
 	};
 	const act = (entry: VolumeFileEntry) => {
 		if (entry.type === "dir") onOpen(joinPath(path, entry.name));
-		else if (entry.type === "file" && !viewOnly && busy === null)
-			void fetchFile(entry.name);
+		else if (entry.type === "file" && !viewOnly) void fetchFile(entry.name);
 	};
 	// The menu of a row is drawn outside the table and its clicks still come here: only what is in the row counts, and not
 	// its menu's button.
@@ -193,28 +196,34 @@ export function VolumeView({
 						{entries.map((entry) => {
 							const opens =
 								entry.type === "dir" || (entry.type === "file" && !viewOnly);
+							const fetching = working === joinPath(path, entry.name);
 							return (
 								<tr key={entry.name} onClick={(event) => onRow(event, entry)}>
 									<td className="c-name">
 										<div className="fb-cell">
 											<Icon
 												name={
-													entry.secret
-														? "key"
-														: iconOf({
-																type:
-																	entry.type === "link"
-																		? "symlink"
-																		: entry.type,
-															})
+													fetching
+														? "loader"
+														: entry.secret
+															? "key"
+															: iconOf({
+																	type:
+																		entry.type === "link"
+																			? "symlink"
+																			: entry.type,
+																})
 												}
 												size="sm"
+												spin={fetching}
 											/>
 											{opens ? (
 												<button
 													type="button"
 													className="fg-open fb-name"
 													title={entry.name}
+													disabled={fetching}
+													aria-busy={fetching || undefined}
 												>
 													{entry.name}
 												</button>
@@ -255,7 +264,7 @@ export function VolumeView({
 													{
 														label: "Download",
 														icon: "download",
-														disabled: busy !== null,
+														disabled: working !== null,
 														onSelect: () => void fetchFile(entry.name),
 													},
 												]}
@@ -335,9 +344,9 @@ export function VolumeView({
 					}
 				>
 					<Banner kind="warn">
-						{asking.writer} is running and writing to these files. A file copied
-						now may be broken or out of date. To save a database, use the
-						stack's backup.
+						{asking.writer
+							? `${asking.writer} is running and writing to these files. A file copied now may be broken or out of date. To save a database, use the stack's backup.`
+							: "neod could not check whether something is writing in this volume."}
 					</Banner>
 				</Dialog>
 			) : null}

@@ -12,6 +12,8 @@ const ALONE = { context: { skipBatch: true } };
 /** How old the list may be where only rows are drawn from it, and where it decides about a download. */
 const SHOWN_MS = 60_000;
 const DECIDING_MS = 5_000;
+/** How long a download waits for the list that decides about it. */
+const DECIDING_WAIT_MS = 5_000;
 
 const places = {
 	queryKey: volumePlacesKey,
@@ -20,19 +22,30 @@ const places = {
 };
 
 const read = (client: QueryClient, maxAge: number) =>
-	// "always": a browser that is offline gets an error at once, not a read that waits for the network
-	client.fetchQuery({ ...places, staleTime: maxAge, networkMode: "always" });
+	client.fetchQuery({
+		...places,
+		staleTime: maxAge,
+		// a browser that is offline gets an error at once, not a read that waits for the network
+		networkMode: "always",
+		retry: false,
+	});
 
 /** Reads the list again where it has grown old: a window that is left open keeps it for as long as it likes. */
 export const readOldVolumePlaces = (client: QueryClient) =>
 	// what goes wrong is shown by whoever draws the list
 	void read(client, SHOWN_MS).catch(() => {});
 
-/** The list as it is now, a few seconds old at most; the one already known where it cannot be read. */
-export const currentVolumePlaces = (client: QueryClient) =>
-	read(client, DECIDING_MS).catch(() =>
-		client.getQueryData<VolumePlace[]>(volumePlacesKey),
-	);
+/**
+ * The list as it is now, a few seconds old at most. Undefined where it cannot be read or does not come in time: nobody then
+ * knows who writes, which is not the same as nobody writing.
+ */
+export const currentVolumePlaces = (
+	client: QueryClient,
+): Promise<VolumePlace[] | undefined> =>
+	Promise.race([
+		read(client, DECIDING_MS),
+		new Promise<undefined>((late) => setTimeout(late, DECIDING_WAIT_MS)),
+	]).catch(() => undefined);
 
 /** What stands where there is no list: a refusal of this network is said as it is, anything else is Docker not answering. */
 export function placesTrouble(error: unknown): {

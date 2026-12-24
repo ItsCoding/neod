@@ -4,9 +4,23 @@ import {
 	type VolumeFileEntry,
 	type VolumePlace,
 } from "@neo/shared";
-import { screen, waitFor, within } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	onTestFinished,
+	vi,
+} from "vitest";
 import { axe } from "vitest-axe";
 import { formatDate } from "@/lib/format";
 import { trpcError } from "@/test/errors";
@@ -702,27 +716,18 @@ describe("a window that is left open while the list changes", () => {
 		expect(api.prepare).not.toHaveBeenCalled();
 	});
 
-	it("goes by the list it has where Docker does not answer at a download", async () => {
-		const plain = await open(volumeHref("stack:immich", "immich_model-cache"));
-		const file = await rowOf(plain.frame, "PG_VERSION");
-		api.places.mockRejectedValue(
-			trpcError("Docker does not answer", "UNAVAILABLE"),
+	it("does not ask where the database has stopped since the list was read", async () => {
+		const { frame, me } = await open(
+			volumeHref("stack:immich", "immich_pgdata"),
+		);
+		const file = await rowOf(frame, "PG_VERSION");
+		api.places.mockResolvedValue(
+			changed("immich_pgdata", { database: false, usedBy: [] }),
 		);
 		later(10_000);
-		await plain.me.click(file);
+		await me.click(file);
 		await waitFor(() => expect(clicked).toHaveLength(1));
 		expect(screen.queryByRole("dialog", { name: /Download/ })).toBeNull();
-		plain.unmount();
-
-		api.places.mockResolvedValue(PLACES);
-		const db = await open(volumeHref("stack:immich", "immich_pgdata"));
-		const row = await rowOf(db.frame, "PG_VERSION");
-		api.places.mockRejectedValue(
-			trpcError("Docker does not answer", "UNAVAILABLE"),
-		);
-		later(20_000);
-		await db.me.click(row);
-		await screen.findByRole("dialog", { name: "Download “PG_VERSION”?" });
 	});
 
 	it("reads a list that has grown old again on the way to another group", async () => {
@@ -747,6 +752,82 @@ describe("a window that is left open while the list changes", () => {
 		later(61_000);
 		await me.click(head);
 		await waitFor(() => expect(head.parentElement?.textContent).toContain("8"));
+	});
+});
+
+describe("a download where the list cannot be read", () => {
+	const UNKNOWN =
+		"neod could not check whether something is writing in this volume.";
+	const gone = () => trpcError("Docker does not answer", "UNAVAILABLE");
+	const question = () =>
+		screen.findByRole("dialog", { name: "Download “PG_VERSION”?" });
+
+	it("asks, and says that it could not check, where the list it has names no database", async () => {
+		const { frame, me, queryClient } = await open(
+			volumeHref("stack:immich", "immich_model-cache"),
+		);
+		const file = await rowOf(frame, "PG_VERSION");
+		// as the panel's own client does: a failed call is made again, which a download does not wait for
+		queryClient.setDefaultOptions({ queries: { retry: 2, retryDelay: 0 } });
+		const reads = api.places.mock.calls.length;
+		api.places.mockRejectedValue(gone());
+		later(10_000);
+		await me.click(file);
+		const dialog = await question();
+		expect(dialog.textContent).toContain(UNKNOWN);
+		expect(api.prepare).not.toHaveBeenCalled();
+		expect(api.places).toHaveBeenCalledTimes(reads + 1);
+		await me.click(
+			within(dialog).getByRole("button", { name: "Download anyway" }),
+		);
+		await waitFor(() => expect(clicked).toHaveLength(1));
+	});
+
+	it("asks with the database the list it has names, and downloads nothing at Cancel", async () => {
+		const { frame, me } = await open(
+			volumeHref("stack:immich", "immich_pgdata"),
+		);
+		const file = await rowOf(frame, "PG_VERSION");
+		api.places.mockRejectedValue(gone());
+		later(10_000);
+		await me.click(file);
+		const dialog = await question();
+		expect(dialog.textContent).toContain(
+			"immich_postgres is running and writing to these files.",
+		);
+		expect(dialog.textContent).not.toContain(UNKNOWN);
+		await me.click(within(dialog).getByRole("button", { name: "Cancel" }));
+		expect(api.prepare).not.toHaveBeenCalled();
+		expect(clicked).toEqual([]);
+	});
+
+	it("shows that it is working while the list is read, takes no second click, and asks after 5 seconds", async () => {
+		const { frame } = await open(
+			volumeHref("stack:immich", "immich_model-cache"),
+		);
+		const row = await rowOf(frame, "PG_VERSION");
+		const button = within(row).getByRole<HTMLButtonElement>("button", {
+			name: "PG_VERSION",
+		});
+		const reads = api.places.mock.calls.length;
+		api.places.mockReturnValue(new Promise(() => {}));
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		onTestFinished(() => void vi.useRealTimers());
+		vi.setSystemTime(Date.now() + 10_000);
+
+		fireEvent.click(button);
+		await waitFor(() => expect(button.disabled).toBe(true));
+		expect(button.getAttribute("aria-busy")).toBe("true");
+		fireEvent.click(button);
+		fireEvent.click(row);
+		await act(() => vi.advanceTimersByTimeAsync(4_000));
+		expect(screen.queryByRole("dialog", { name: /Download/ })).toBeNull();
+		await act(() => vi.advanceTimersByTimeAsync(1_500));
+
+		expect((await question()).textContent).toContain(UNKNOWN);
+		expect(api.places).toHaveBeenCalledTimes(reads + 1);
+		expect(api.prepare).not.toHaveBeenCalled();
+		expect(button.disabled).toBe(false);
 	});
 });
 
