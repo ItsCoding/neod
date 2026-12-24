@@ -79,6 +79,8 @@ interface Opts {
 	busyRestore?: string[];
 	/** The refusal such a volume gets until then. */
 	refusal?: "NOT_FOUND" | "CONFLICT" | "INVALID";
+	/** The previous revision does not give it its place back either. */
+	refusedForGood?: boolean;
 }
 
 function rig(o: Opts = {}) {
@@ -200,11 +202,11 @@ function rig(o: Opts = {}) {
 				if (
 					input.item.kind === "volume" &&
 					o.placedAfterRollback?.includes(input.item.name) &&
-					!calls.includes("rollback 3")
+					(o.refusedForGood || !calls.includes("rollback 3"))
 				)
 					throw new VolumePlaceError(
 						o.refusal ?? "NOT_FOUND",
-						"web has no volume at /data now",
+						"web has no volume at /data now. Nothing was changed. Restore it as a copy.",
 					);
 				calls.push(
 					`restore ${input.snapshotId} ${input.item.kind === "volume" ? `volume:${input.item.name}` : "projectDir"} ${input.target}`,
@@ -647,6 +649,22 @@ describe("stack pipeline", () => {
 			`restore snapnew volume:${RANDOM} in-place`,
 			"watch",
 		]);
+	});
+
+	test("a volume refused again after the previous revision is deployed is not reported as nothing changed", async () => {
+		const r = rig({
+			mounts: [...VOLUME_MOUNTS, ...UNNAMED],
+			placedAfterRollback: [RANDOM],
+			refusedForGood: true,
+			watches: [{ healthy: false, reason: "web-1 restarted" }],
+		});
+		const out = await r.run();
+		expect(r.calls).toContain("rollback 3");
+		expect(out.hold).toContain(
+			"web has no volume at /data now. Restore it as a copy.",
+		);
+		expect(out.summary).not.toContain("Nothing was changed");
+		expect(out.hold).not.toContain("Nothing was changed");
 	});
 
 	test.each(["CONFLICT", "INVALID"] as const)(

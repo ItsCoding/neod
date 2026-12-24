@@ -639,16 +639,26 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 					s: { job(jobId: string): void },
 				) => {
 					const label = labelOf(part);
-					const { jobId } = await d.backups.restore({
-						snapshotId: (copy as { snapshotId: string }).snapshotId,
-						stack: name as DockerRestoreInput["stack"],
-						item: part,
-						target: "in-place",
-						confirm: name,
-						opId: crypto.randomUUID(),
-					});
-					s.job(jobId);
-					await waitOk(jobId, RESTORE_MS, `The restore of the ${label}`);
+					try {
+						const { jobId } = await d.backups.restore({
+							snapshotId: (copy as { snapshotId: string }).snapshotId,
+							stack: name as DockerRestoreInput["stack"],
+							item: part,
+							target: "in-place",
+							confirm: name,
+							opId: crypto.randomUUID(),
+						});
+						s.job(jobId);
+						await waitOk(jobId, RESTORE_MS, `The restore of the ${label}`);
+					} catch (error) {
+						// true of this one restore, not of a rollback that is under way: the update has changed things
+						if (error instanceof Error)
+							error.message = error.message.replace(
+								" Nothing was changed.",
+								"",
+							);
+						throw error;
+					}
 				};
 				/** Unnamed volumes the new version has no place for: they wait for the previous one. */
 				const later: Part[] = [];
