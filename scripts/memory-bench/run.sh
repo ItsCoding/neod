@@ -97,7 +97,7 @@ measure() {
 # what that cannot end. What was measured until then stays in results/<result>.partial.json.
 measure_engine() {
 	minutes=${MEMORY_BENCH_ENGINE_MINUTES:-300}
-	before="timeout -k 60 ${minutes}m"
+	before="timeout --foreground -k 60 ${minutes}m"
 	ended=0
 	measure "$@" || ended=$?
 	before=
