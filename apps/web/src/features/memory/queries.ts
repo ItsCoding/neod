@@ -2,7 +2,7 @@ import type { MemorySearchRequest } from "@neo/shared";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { trpcClient } from "@/lib/trpc";
 import { useInFrontInterval } from "@/lib/visible-interval";
-import { type FactFilter, factsApi } from "./facts-api";
+import type { FactFilter } from "./facts-api";
 
 // What the Memory app reads. Nothing of it is kept across a reload: no query here is marked to be persisted.
 
@@ -23,6 +23,7 @@ export const memoryKeys = {
 	draw: ["memory", "draw"] as const,
 	projectDraw: (id: string) => ["memory", "draw", id] as const,
 	told: (id: string) => ["memory", "told", id] as const,
+	estimate: (id: string) => ["memory", "estimate", id] as const,
 };
 
 /** How often the lists are read again while the app is on screen: computers send by themselves. */
@@ -73,7 +74,7 @@ export function useFacts(filter: FactFilter, enabled = true) {
 	return useInfiniteQuery({
 		queryKey: key,
 		queryFn: ({ pageParam }) =>
-			factsApi().facts.list.query(
+			trpcClient.memory.facts.list.query(
 				pageParam ? { ...filter, cursor: pageParam } : filter,
 			),
 		initialPageParam: "",
@@ -94,7 +95,7 @@ export function useFact(id: string) {
 	const interval = useInFrontInterval(POLL_MS, key);
 	return useQuery({
 		queryKey: key,
-		queryFn: () => factsApi().facts.get.query({ id }),
+		queryFn: () => trpcClient.memory.facts.get.query({ id }),
 		refetchInterval: interval,
 	});
 }
@@ -103,7 +104,7 @@ export function useDrawStatus() {
 	const interval = useInFrontInterval(POLL_MS, memoryKeys.draw);
 	return useQuery({
 		queryKey: memoryKeys.draw,
-		queryFn: () => factsApi().draw.status.query(),
+		queryFn: () => trpcClient.memory.draw.status.query(),
 		refetchInterval: interval,
 	});
 }
@@ -112,4 +113,14 @@ export function useDrawStatus() {
 export function useNames(): ReadonlyMap<string, string> {
 	const computers = useComputers().data;
 	return new Map(computers?.map((c) => [c.id, c.name]));
+}
+
+/** What drawing a project's older sessions would cost; neod sends nothing for it. */
+export function useEstimate(project: string) {
+	return useQuery({
+		queryKey: memoryKeys.estimate(project),
+		queryFn: () => trpcClient.memory.draw.estimate.query({ project }),
+		staleTime: 10 * 60_000,
+		retry: false,
+	}).data;
 }

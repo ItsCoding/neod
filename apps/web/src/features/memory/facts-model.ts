@@ -106,9 +106,16 @@ export function historyWhen(fact: FactRow): string {
 		: `${formatDate(fact.happenedAt)} to ${ended}`;
 }
 
-/** Older sessions cost about $0.06 to $0.14 each. */
-export const olderCost = (sessions: number) =>
-	`about $${Math.max(1, Math.round(sessions * 0.06))} to $${Math.max(2, Math.round(sessions * 0.14))}`;
+const dollars = (amount: number) =>
+	amount < 1 ? `$${amount.toFixed(2)}` : `$${Math.round(amount)}`;
+
+/** What drawing older sessions may cost, from neod's own estimate. */
+export function olderCost(estimated: number, atMost: number): string {
+	const high = Math.max(estimated, atMost);
+	if (high < 0.01) return "less than $0.01";
+	const [from, to] = [dollars(estimated), dollars(high)];
+	return from === to ? `about ${to}` : `about ${from} to ${to}`;
+}
 
 export const factCount = (n: number) => plural(n, "fact");
 

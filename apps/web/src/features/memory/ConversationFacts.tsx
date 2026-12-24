@@ -1,7 +1,7 @@
 import { Button } from "@/components/ui/button";
+import { trpcClient } from "@/lib/trpc";
 import { useFactChange } from "./fact-actions";
 import { FactLink } from "./fact-parts";
-import { factsApi } from "./facts-api";
 import { useFacts } from "./queries";
 
 /** The facts taken from one conversation. Nothing is shown while neod does not answer for facts. */
@@ -29,7 +29,9 @@ export function ConversationFacts({ session }: { session: string }) {
 					onClick={() =>
 						void run(
 							() =>
-								factsApi().facts.wrong.mutate({ ids: open.map((f) => f.id) }),
+								trpcClient.memory.facts.wrong.mutate({
+									ids: open.map((f) => f.id),
+								}),
 							{ title: "All facts from this conversation are marked wrong" },
 						)
 					}

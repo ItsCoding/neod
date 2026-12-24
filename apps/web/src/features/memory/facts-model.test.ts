@@ -95,6 +95,8 @@ test("the history runs from the newest to the oldest, whatever order it comes in
 });
 
 test("the cost of older sessions is a range", () => {
-	expect(olderCost(119)).toBe("about $7 to $17");
-	expect(olderCost(1)).toBe("about $1 to $2");
+	expect(olderCost(7.2, 16.7)).toBe("about $7 to $17");
+	expect(olderCost(0.03, 0.07)).toBe("about $0.03 to $0.07");
+	expect(olderCost(2.1, 1.8)).toBe("about $2");
+	expect(olderCost(0.001, 0.002)).toBe("less than $0.01");
 });

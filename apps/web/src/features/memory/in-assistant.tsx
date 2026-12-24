@@ -3,10 +3,10 @@ import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { useFeatures } from "@/lib/features";
+import { trpcClient } from "@/lib/trpc";
 import { BannerLink } from "./draw-state";
 import { useFactChange } from "./fact-actions";
 import { LevelBadge } from "./fact-parts";
-import { factsApi } from "./facts-api";
 import { useFact } from "./queries";
 import { visible } from "./safe-text";
 import "./memory.css";
@@ -62,10 +62,13 @@ export function RememberedCard({
 						size="sm"
 						disabled={busy}
 						onClick={() =>
-							void run(() => factsApi().facts.delete.mutate({ ids: [id] }), {
-								title: "Undone",
-								sub: "neod forgot it again.",
-							})
+							void run(
+								() => trpcClient.memory.facts.delete.mutate({ ids: [id] }),
+								{
+									title: "Undone",
+									sub: "neod forgot it again.",
+								},
+							)
 						}
 					>
 						Undo

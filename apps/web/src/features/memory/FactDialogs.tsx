@@ -6,7 +6,8 @@ import { Select, Textarea } from "@/components/ui/fields";
 import { useToast } from "@/components/ui/toast";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText, isConfirmCancelled } from "@/lib/errors";
-import { type FactRow, factsApi } from "./facts-api";
+import { trpcClient } from "@/lib/trpc";
+import type { FactRow } from "./facts-api";
 import { KINDS, looksSecret, SECRET_REFUSED } from "./facts-model";
 import { shownAnswer } from "./model";
 import { useFacts, useProjects } from "./queries";
@@ -78,7 +79,7 @@ export function AddFactDialog({
 			return setError(result.problem);
 		}
 		void go(() =>
-			factsApi().facts.add.mutate({
+			trpcClient.memory.facts.add.mutate({
 				project: of || null,
 				kind,
 				text: result.line,
@@ -189,7 +190,7 @@ export function CorrectDialog({
 		}
 		if (result.line === fact.text) return onClose();
 		void go(async () => {
-			const made = await factsApi().facts.correct.mutate({
+			const made = await trpcClient.memory.facts.correct.mutate({
 				id: fact.id,
 				text: result.line,
 			});
@@ -264,10 +265,13 @@ export function ReplaceDialog({
 			let by = other;
 			// a new wording replaces the old one the way a correction does
 			if (other)
-				await factsApi().facts.replace.mutate({ old: fact.id, by: other });
+				await trpcClient.memory.facts.replace.mutate({
+					old: fact.id,
+					by: other,
+				});
 			else
 				by = (
-					await factsApi().facts.correct.mutate({
+					await trpcClient.memory.facts.correct.mutate({
 						id: fact.id,
 						text: result.line,
 					})
@@ -366,7 +370,9 @@ export function DeleteFactDialog({
 						solid
 						loading={busy}
 						onClick={() =>
-							void go(() => factsApi().facts.delete.mutate({ ids: [fact.id] }))
+							void go(() =>
+								trpcClient.memory.facts.delete.mutate({ ids: [fact.id] }),
+							)
 						}
 					>
 						Delete

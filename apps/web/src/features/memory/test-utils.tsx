@@ -115,6 +115,7 @@ export const makeApi = (): Api => ({
 			status: refused(),
 			project: refused(),
 			set: mutate(),
+			estimate: refused(),
 			older: mutate(),
 			retry: mutate(),
 			tryNow: mutate(),

@@ -6,16 +6,12 @@ import { Empty, Skeleton } from "@/components/ui/empty";
 import { useAppHost } from "@/features/native/app-host";
 import { errorText } from "@/lib/errors";
 import { formatDate } from "@/lib/format";
+import { trpcClient } from "@/lib/trpc";
 import { BannerLink, DrawNote } from "./draw-state";
 import { AddFactDialog } from "./FactDialogs";
 import { useFactChange } from "./fact-actions";
 import { FactLink } from "./fact-parts";
-import {
-	type FactFilter,
-	type FactRow,
-	factsApi,
-	type HowSure,
-} from "./facts-api";
+import type { FactFilter, FactRow, HowSure } from "./facts-api";
 import {
 	doubtOf,
 	doubtText,
@@ -106,7 +102,8 @@ function ToLookAt({
 								disabled={busy}
 								onClick={() =>
 									void run(
-										() => factsApi().facts.wrong.mutate({ ids: [fact.id] }),
+										() =>
+											trpcClient.memory.facts.wrong.mutate({ ids: [fact.id] }),
 										{
 											title: "Marked wrong",
 											sub: "neod won’t learn it again.",
@@ -121,7 +118,8 @@ function ToLookAt({
 								disabled={busy}
 								onClick={() =>
 									void run(
-										() => factsApi().facts.confirm.mutate({ id: fact.id }),
+										() =>
+											trpcClient.memory.facts.confirm.mutate({ id: fact.id }),
 										{
 											title: "Saved as yours",
 											sub: "It counts as “You said”.",

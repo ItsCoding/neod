@@ -5,10 +5,11 @@ import { Button } from "@/components/ui/button";
 import { Empty, Skeleton } from "@/components/ui/empty";
 import { errorText, neoCode } from "@/lib/errors";
 import { formatDate } from "@/lib/format";
+import { trpcClient } from "@/lib/trpc";
 import { CorrectDialog, DeleteFactDialog, ReplaceDialog } from "./FactDialogs";
 import { useFactChange } from "./fact-actions";
 import { FactTags } from "./fact-parts";
-import { type FactRow, factsApi } from "./facts-api";
+import type { FactRow } from "./facts-api";
 import {
 	doubtOf,
 	doubtText,
@@ -221,14 +222,14 @@ export function FactPage({ id }: { id: string }) {
 		: undefined;
 	const ids = { ids: [fact.id] };
 	const markWrong = () =>
-		void run(() => factsApi().facts.wrong.mutate(ids), {
+		void run(() => trpcClient.memory.facts.wrong.mutate(ids), {
 			title: "Marked wrong",
 			sub: fact.replaces
 				? "The older fact is current again. neod won’t learn this one again."
 				: "neod won’t learn it again.",
 		});
 	const restore = () =>
-		void run(() => factsApi().facts.restore.mutate({ id: fact.id }), {
+		void run(() => trpcClient.memory.facts.restore.mutate({ id: fact.id }), {
 			title: "Current again",
 		});
 	const action = (
@@ -258,7 +259,7 @@ export function FactPage({ id }: { id: string }) {
 							{action("It is wrong", markWrong, { variant: "primary" })}
 							{action("It is true", () => {
 								void run(
-									() => factsApi().facts.confirm.mutate({ id: fact.id }),
+									() => trpcClient.memory.facts.confirm.mutate({ id: fact.id }),
 									{
 										title: "Saved as yours",
 										sub: fact.contradicts
@@ -308,7 +309,7 @@ export function FactPage({ id }: { id: string }) {
 									() =>
 										void run(
 											() =>
-												factsApi().facts.pin.mutate({
+												trpcClient.memory.facts.pin.mutate({
 													id: fact.id,
 													on: !fact.pinned,
 												}),

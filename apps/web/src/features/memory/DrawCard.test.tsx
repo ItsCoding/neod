@@ -112,6 +112,11 @@ describe("Draw facts", () => {
 			}),
 		);
 		api.memory.draw.older.mutate.mockResolvedValue({ sessions: 33 });
+		api.memory.draw.estimate.query.mockResolvedValue({
+			sessions: 33,
+			estimatedUsd: 3.2,
+			atMostUsd: 9.4,
+		});
 		api.memory.draw.retry.mutate.mockResolvedValue(undefined);
 		renderMemory("/memory/storage");
 		expect(await screen.findByText(/about \$1\.84 of \$10\.00/)).toBeTruthy();
@@ -121,7 +126,12 @@ describe("Draw facts", () => {
 		expect(api.memory.draw.retry.mutate).toHaveBeenCalled();
 		await userEvent.click(await button("Draw…"));
 		const box = await dialog();
-		expect(box.textContent).toContain("33 sessions, about $2 to $5");
+		await waitFor(() =>
+			expect(box.textContent).toContain("33 sessions, about $3 to $9"),
+		);
+		expect(api.memory.draw.estimate.query).toHaveBeenCalledWith({
+			project: "p-invoice",
+		});
 		await userEvent.click(
 			within(box).getByRole("button", { name: "Draw 33 sessions" }),
 		);

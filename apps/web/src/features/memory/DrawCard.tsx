@@ -12,11 +12,12 @@ import { MODELS, modelLabel } from "@/features/assistant/autonomy";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { errorText, isConfirmCancelled } from "@/lib/errors";
 import { formatDate, formatTime } from "@/lib/format";
+import { trpcClient } from "@/lib/trpc";
 import { BannerLink, nextMonth } from "./draw-state";
-import { type DrawStatus, factsApi } from "./facts-api";
+import type { DrawStatus } from "./facts-api";
 import { ago, olderCost } from "./facts-model";
 import { plural } from "./model";
-import { memoryKeys, useDrawStatus, useProjects } from "./queries";
+import { memoryKeys, useDrawStatus, useEstimate, useProjects } from "./queries";
 import { visible } from "./safe-text";
 
 // "Draw facts": off until the owner switches it on, and the switch says first that cleaned conversations go to Anthropic.
@@ -126,6 +127,91 @@ function Problem({ status }: { status: DrawStatus }) {
 	return banner ? <div className="mm-gap">{banner}</div> : null;
 }
 
+type OlderProject = DrawStatus["older"][number];
+
+function OlderRow({
+	older,
+	name,
+	disabled,
+	onDraw,
+}: {
+	older: OlderProject;
+	name: string;
+	disabled: boolean;
+	onDraw: () => void;
+}) {
+	const cost = useEstimate(older.project);
+	return (
+		<div className="lrow mm-answer">
+			<div className="name-2">
+				<b>
+					<bdi>{name}</bdi>
+				</b>
+				<span className="mm-wrap">
+					{plural(older.sessions, "older session")}
+					{cost ? ` · ${olderCost(cost.estimatedUsd, cost.atMostUsd)}` : null}
+				</span>
+			</div>
+			{older.queued ? (
+				<Badge kind="info">Drawing: {older.queued} waiting</Badge>
+			) : (
+				<Button size="sm" disabled={disabled} onClick={onDraw}>
+					Draw…
+				</Button>
+			)}
+		</div>
+	);
+}
+
+/** Number and cost before anything goes. */
+function OlderDialog({
+	older,
+	name,
+	left,
+	onDraw,
+	onClose,
+}: {
+	older: OlderProject;
+	name: string;
+	/** What the month's limit still allows. */
+	left: number;
+	onDraw: () => void;
+	onClose: () => void;
+}) {
+	const cost = useEstimate(older.project);
+	return (
+		<Dialog
+			open
+			onOpenChange={(next) => !next && onClose()}
+			title={`Draw facts from older sessions of ${name}?`}
+			size="sm"
+			footer={
+				<>
+					<Button onClick={onClose}>Cancel</Button>
+					<Button variant="primary" onClick={onDraw}>
+						Draw {plural(older.sessions, "session")}
+					</Button>
+				</>
+			}
+		>
+			<p className="mm-p">
+				<b className="mf-b">
+					{plural(older.sessions, "session")}
+					{cost ? `, ${olderCost(cost.estimatedUsd, cost.atMostUsd)}` : null}
+				</b>
+				{cost ? " (estimate)." : "."}
+			</p>
+			<p className="mm-p">They go to Anthropic in the same way as new ones.</p>
+			{cost && cost.atMostUsd > left ? (
+				<p className="mm-p">
+					About {usd(left)} are left this month. What does not fit is drawn from{" "}
+					{formatDate(nextMonth(Date.now()))}.
+				</p>
+			) : null}
+		</Dialog>
+	);
+}
+
 function Older({
 	status,
 	disabled,
@@ -151,27 +237,13 @@ function Older({
 			</p>
 			<div className="list">
 				{older.map((o) => (
-					<div className="lrow mm-answer" key={o.project}>
-						<div className="name-2">
-							<b>
-								<bdi>{name(o.project)}</bdi>
-							</b>
-							<span className="mm-wrap">
-								{plural(o.sessions, "older session")} · {olderCost(o.sessions)}
-							</span>
-						</div>
-						{o.queued ? (
-							<Badge kind="info">Drawing: {o.queued} waiting</Badge>
-						) : (
-							<Button
-								size="sm"
-								disabled={disabled}
-								onClick={() => onDraw(o.project)}
-							>
-								Draw…
-							</Button>
-						)}
-					</div>
+					<OlderRow
+						key={o.project}
+						older={o}
+						name={name(o.project)}
+						disabled={disabled}
+						onDraw={() => onDraw(o.project)}
+					/>
 				))}
 			</div>
 		</div>
@@ -208,7 +280,7 @@ export function DrawCard() {
 	const save = (patch: Partial<MemoryDrawSettings>, said = "Saved") =>
 		run(async () => {
 			const next = await retryAfterConfirm(() =>
-				factsApi().draw.set.mutate({ ...settings, ...patch }),
+				trpcClient.memory.draw.set.mutate({ ...settings, ...patch }),
 			);
 			queryClient.setQueryData(memoryKeys.draw, next);
 			toast(said, {
@@ -347,7 +419,7 @@ export function DrawCard() {
 											disabled={busy}
 											onClick={() =>
 												void run(async () => {
-													await factsApi().draw.retry.mutate();
+													await trpcClient.memory.draw.retry.mutate();
 													toast("Trying again", { kind: "success" });
 												})
 											}
@@ -400,50 +472,24 @@ export function DrawCard() {
 				/>
 			) : null}
 			{older ? (
-				<Dialog
-					open
-					onOpenChange={(next) => !next && setOpen(undefined)}
-					title={`Draw facts from older sessions of ${olderName}?`}
-					size="sm"
-					footer={
-						<>
-							<Button onClick={() => setOpen(undefined)}>Cancel</Button>
-							<Button
-								variant="primary"
-								onClick={() => {
-									setOpen(undefined);
-									void run(async () => {
-										await factsApi().draw.older.mutate({
-											project: older.project,
-										});
-										toast("Drawing in the background", {
-											kind: "success",
-											sub: "New sessions come first.",
-										});
-									});
-								}}
-							>
-								Draw {plural(older.sessions, "session")}
-							</Button>
-						</>
-					}
-				>
-					<p className="mm-p">
-						<b className="mf-b">
-							{plural(older.sessions, "session")}, {olderCost(older.sessions)}
-						</b>{" "}
-						(estimate).
-					</p>
-					<p className="mm-p">
-						They go to Anthropic in the same way as new ones.
-					</p>
-					{older.sessions * 0.14 > left ? (
-						<p className="mm-p">
-							About {usd(left)} are left this month. What does not fit is drawn
-							from {formatDate(nextMonth(Date.now()))}.
-						</p>
-					) : null}
-				</Dialog>
+				<OlderDialog
+					older={older}
+					name={olderName}
+					left={left}
+					onClose={() => setOpen(undefined)}
+					onDraw={() => {
+						setOpen(undefined);
+						void run(async () => {
+							await trpcClient.memory.draw.older.mutate({
+								project: older.project,
+							});
+							toast("Drawing in the background", {
+								kind: "success",
+								sub: "New sessions come first.",
+							});
+						});
+					}}
+				/>
 			) : null}
 		</section>
 	);

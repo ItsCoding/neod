@@ -6,11 +6,12 @@ import { useGo } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { formatDate, formatTime } from "@/lib/format";
+import { trpcClient } from "@/lib/trpc";
 import { BannerLink } from "./draw-state";
 import { AddFactDialog } from "./FactDialogs";
 import { useFactChange } from "./fact-actions";
 import { FactLink } from "./fact-parts";
-import { type DrawState, type DrawStatus, factsApi } from "./facts-api";
+import type { DrawState, DrawStatus } from "./facts-api";
 import { ago, factCount } from "./facts-model";
 import { NO_FACT_FILTERS, setFactsView } from "./facts-store";
 import { plural, type ShownAnswer } from "./model";
@@ -42,7 +43,8 @@ function OnlyFacts({
 	const { busy, run } = useFactChange();
 	const state = useQuery({
 		queryKey: memoryKeys.projectDraw(project.id),
-		queryFn: () => factsApi().draw.project.query({ project: project.id }),
+		queryFn: () =>
+			trpcClient.memory.draw.project.query({ project: project.id }),
 		refetchInterval: 10_000,
 	}).data;
 	const of = { project: project.id };
@@ -82,7 +84,9 @@ function OnlyFacts({
 						size="sm"
 						variant="primary"
 						disabled={busy}
-						onClick={() => change(() => factsApi().draw.tryNow.mutate(of))}
+						onClick={() =>
+							change(() => trpcClient.memory.draw.tryNow.mutate(of))
+						}
 					>
 						Try now
 					</Button>
@@ -91,7 +95,7 @@ function OnlyFacts({
 						variant="danger"
 						disabled={busy}
 						onClick={() =>
-							change(() => factsApi().draw.dropText.mutate(of), {
+							change(() => trpcClient.memory.draw.dropText.mutate(of), {
 								title: "Text deleted",
 								sub: "No facts were taken from it.",
 							})
@@ -117,7 +121,9 @@ function OnlyFacts({
 					<Button
 						size="sm"
 						disabled={busy}
-						onClick={() => change(() => factsApi().draw.understood.mutate(of))}
+						onClick={() =>
+							change(() => trpcClient.memory.draw.understood.mutate(of))
+						}
 					>
 						Understood
 					</Button>
@@ -139,7 +145,7 @@ function ToldCard({ project, main }: { project: string; main: ShownAnswer }) {
 	const asks = main === "yes" || main === "facts";
 	const told = useQuery({
 		queryKey: memoryKeys.told(project),
-		queryFn: () => factsApi().facts.told.query({ project }),
+		queryFn: () => trpcClient.memory.facts.told.query({ project }),
 		enabled: asks,
 	});
 	const text = asks ? told.data?.text : "";
