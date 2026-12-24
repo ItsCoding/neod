@@ -1,5 +1,9 @@
 // Page versions on the real app: two devices over the sync socket, the router, the Assistant's way in, and the housekeeping.
 
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Readable } from "node:stream";
 import { NOTES_VERSIONS_DEFAULTS, NOTES_YJS_CONTENT_KEY } from "@neo/shared";
 import { slateNodesToInsertDelta, yTextToSlateElement } from "@slate-yjs/core";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -17,6 +21,7 @@ import { createCsrf } from "../csrf.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import { appRouter } from "../routers/index.js";
+import { createAttachments } from "./attachments.js";
 import { serializeBackup } from "./backup-format.js";
 import type { NotesLive } from "./events.js";
 import { createNoteContentSource } from "./readers.js";
@@ -579,6 +584,108 @@ describe("the router", () => {
 		expect(
 			env.db.$client.prepare("select count(*) from note_version").pluck().get(),
 		).toBe(0);
+	});
+});
+
+describe("a picture that two pages use", () => {
+	const PNG = Buffer.concat([
+		Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+		Buffer.alloc(64),
+	]);
+	const picture = (url: string) => ({
+		type: "img",
+		url,
+		children: [{ text: "" }],
+	});
+
+	async function withFiles() {
+		const env = await setup();
+		const dir = mkdtempSync(join(tmpdir(), "neo-versions-files-"));
+		cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+		const attachments = createAttachments({
+			db: env.db,
+			clock: () => env.app.clock.now,
+			root: async () => ({ kind: "local", root: dir }),
+		});
+		const notes = env.make({
+			services: {
+				notes: {
+					...env.app.service,
+					versions: env.versions,
+					live: env.live,
+					files: { attachments },
+				},
+			},
+		}).notes;
+		/** A page with a picture uploaded into it. */
+		const owner = async () => {
+			const id = env.seed([p("x")]);
+			const info = await attachments.store({
+				noteId: id,
+				name: "a.png",
+				size: PNG.length,
+				stream: Readable.from([PNG]),
+			});
+			env.live.edit(id, AUTHOR, (c) => append(c, [picture(info.url)]));
+			return { id, info };
+		};
+		const remove = async (id: string) => {
+			await notes.trash({ id });
+			await notes.deleteForever({ id });
+		};
+		const ownerOf = (fileId: string) =>
+			env.db.$client
+				.prepare("select note_id from note_file where id = ?")
+				.pluck()
+				.get(fileId);
+		return { env, notes, attachments, owner, remove, ownerOf };
+	}
+
+	test("goes to the other page when its own is deleted for good", async () => {
+		const t = await withFiles();
+		const { id, info } = await t.owner();
+		const other = t.env.seed([picture(info.url)]);
+		await t.remove(id);
+		expect(t.ownerOf(info.fileId)).toBe(other);
+		(await t.attachments.open(info.fileId)).stream.destroy();
+		await t.remove(other);
+		expect(t.ownerOf(info.fileId)).toBeUndefined();
+	});
+
+	test("goes to a page that is in the trash", async () => {
+		const t = await withFiles();
+		const { id, info } = await t.owner();
+		const other = t.env.seed([picture(info.url)]);
+		await t.notes.trash({ id: other });
+		await t.remove(id);
+		expect(t.ownerOf(info.fileId)).toBe(other);
+	});
+
+	test("goes to a page of which only a version still has it", async () => {
+		const t = await withFiles();
+		const { id, info } = await t.owner();
+		const other = t.env.seed([picture(info.url)]);
+		assistantReplaces(t.env, other, [p("without it")]);
+		await t.remove(id);
+		expect(t.ownerOf(info.fileId)).toBe(other);
+	});
+
+	test("goes when only the deleted folder's own pages use it", async () => {
+		const t = await withFiles();
+		const { id, info } = await t.owner();
+		await t.remove(id);
+		expect(t.ownerOf(info.fileId)).toBeUndefined();
+	});
+
+	test("stays, and the page too, when another page cannot be checked", async () => {
+		const t = await withFiles();
+		const { id, info } = await t.owner();
+		const other = t.env.seed([p("y")]);
+		t.env.db.$client.exec("drop table note_snapshot");
+		await expect(t.remove(id)).rejects.toThrow();
+		expect(t.ownerOf(info.fileId)).toBe(id);
+		expect(t.env.app.store.get(other)).toBeDefined();
+		expect(t.env.app.store.get(id)).toBeDefined();
 	});
 });
 

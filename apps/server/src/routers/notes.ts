@@ -22,6 +22,7 @@ import {
 	readNotesStorageSettings,
 	storeNotesShare,
 } from "../notes/storage.js";
+import { keepSharedFiles } from "../notes/version-files.js";
 import { authedProcedure, router } from "../trpc.js";
 import { notesVersionsRouter } from "./notes-versions.js";
 import { Ok } from "./stub.js";
@@ -177,6 +178,12 @@ export const notesRouter = router({
 			for (const id of subtree) busy.add(id);
 			try {
 				if (files && store.get(input.id)?.trashedAt != null) {
+					// What another page or version still uses becomes that page's, so the purge below leaves it.
+					await keepSharedFiles(
+						{ db: ctx.deps.db, store },
+						new Set(subtree),
+						busy,
+					);
 					for (const id of subtree) {
 						try {
 							await files.attachments.purgeNote(id);
