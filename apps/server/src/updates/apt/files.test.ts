@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { lastUnattendedRun, securityStateOf } from "./files.js";
+import { lastUnattendedRun, newerKernelOf, securityStateOf } from "./files.js";
 
 describe("lastUnattendedRun", () => {
 	test("no log, or a log without a run, is null", () => {
@@ -107,5 +107,84 @@ describe("securityStateOf: what apt will really do, not whether neod's file exis
 				{ ...debian20, name: "20auto-upgrades~" },
 			]),
 		).toEqual({ enabled: false, byNeo: false });
+	});
+});
+
+describe("newerKernelOf: a kernel in /boot that does not run", () => {
+	const at = (names: string[]) =>
+		names.map((name, i) => ({ name, changedAt: i + 1, size: 1 }));
+
+	test("the newest one, by numbers and not by letters", () => {
+		expect(
+			newerKernelOf(
+				"6.1.0-9-amd64",
+				at([
+					"vmlinuz-6.1.0-9-amd64",
+					"vmlinuz-6.1.0-23-amd64",
+					"vmlinuz-6.1.0-10-amd64",
+				]),
+			),
+		).toEqual({
+			running: "6.1.0-9-amd64",
+			newest: "6.1.0-23-amd64",
+			installedAt: 2,
+			complete: true,
+		});
+		expect(
+			newerKernelOf(
+				"6.12.9+deb13-amd64",
+				at(["vmlinuz-6.12.48+deb13-amd64", "initrd.img-6.13.0-amd64"]),
+			)?.newest,
+		).toBe("6.12.48+deb13-amd64");
+	});
+
+	test("nothing for an older one, the same version, or a running kernel of another shape", () => {
+		const boot = at([
+			"vmlinuz-6.12.38+deb13-amd64",
+			"vmlinuz-6.12.48+deb13-cloud-amd64",
+		]);
+		expect(newerKernelOf("6.12.48+deb13-amd64", boot)).toBeNull();
+		expect(newerKernelOf("25.6.0", boot)).toBeNull();
+	});
+
+	test("another flavour counts: the boot loader starts the newest version whatever its flavour", () => {
+		expect(
+			newerKernelOf(
+				"6.12.38+deb13-amd64",
+				at(["vmlinuz-6.12.48+deb13-cloud-amd64"]),
+			)?.newest,
+		).toBe("6.12.48+deb13-cloud-amd64");
+	});
+
+	test("complete only with its initramfs, on a host whose running kernel has one", () => {
+		const running = "6.12.38+deb13-amd64";
+		const complete = (files: [string, number][]) =>
+			newerKernelOf(
+				running,
+				[[`initrd.img-${running}`, 9] as [string, number], ...files].map(
+					([name, size]) => ({ name, size, changedAt: 1 }),
+				),
+			)?.complete;
+		const kernel = "vmlinuz-6.12.48+deb13-amd64";
+		const initrd = "initrd.img-6.12.48+deb13-amd64";
+		expect(
+			complete([
+				[kernel, 9],
+				[initrd, 9],
+			]),
+		).toBe(true);
+		expect(complete([[kernel, 9]])).toBe(false);
+		expect(
+			complete([
+				[kernel, 9],
+				[initrd, 0],
+			]),
+		).toBe(false);
+		expect(
+			complete([
+				[kernel, 0],
+				[initrd, 9],
+			]),
+		).toBe(false);
 	});
 });

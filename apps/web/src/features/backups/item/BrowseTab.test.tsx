@@ -211,6 +211,52 @@ describe("the Browse tab", () => {
 		expect(within(picker).getAllByRole("option")).toHaveLength(2);
 	});
 
+	it("stays on its backup when the list is read again, and takes no other when that one is gone", async () => {
+		const user = userEvent.setup();
+		const at = (pointId: string, hours: number) =>
+			point({ pointId, snapshotId: pointId, at: NOW - hours * 3_600_000 });
+		api.backups.items.points.query.mockResolvedValue([at("abcd1234", 9)]);
+		const { queryClient } = renderNative("/backups/item/stack-s1/browse", {
+			device: "desktop",
+			features: FEATURES,
+		});
+		const win = await screen.findByRole("region", { name: "Backups" });
+		const browse = await within(win).findByTestId("bk-browse");
+		await user.click(
+			await within(browse).findByRole("checkbox", { name: "Select pgdata" }),
+		);
+		const picker = () =>
+			within(win).getByTestId("bk-browse-point") as HTMLSelectElement;
+
+		api.backups.items.points.query.mockResolvedValue([
+			at("newer000", 1),
+			at("abcd1234", 9),
+		]);
+		await queryClient.invalidateQueries();
+		await waitFor(() =>
+			expect(within(picker()).getAllByRole("option")).toHaveLength(2),
+		);
+		expect(picker().value).toBe("abcd1234");
+		expect(within(win).getByTestId("bk-count").textContent).toContain(
+			"1 item selected",
+		);
+
+		api.backups.items.points.query.mockResolvedValue([at("newer000", 1)]);
+		await queryClient.invalidateQueries();
+		expect(
+			await within(win).findByText(
+				"The backup you were looking at is not there any more",
+			),
+		).toBeTruthy();
+		expect(within(win).queryByTestId("bk-files")).toBeNull();
+		// chosen by the person: from its top, with nothing picked
+		await user.selectOptions(picker(), "newer000");
+		expect(picker().value).toBe("newer000");
+		expect(within(win).getByTestId("bk-count").textContent).toBe(
+			"Select files or folders",
+		);
+	});
+
 	it("downloads one file from a one-time link", async () => {
 		const user = userEvent.setup();
 		api.backups.items.downloadLink.mutate.mockResolvedValue({

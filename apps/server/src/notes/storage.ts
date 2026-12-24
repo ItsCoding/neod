@@ -31,6 +31,12 @@ import { createFlights } from "./flight.js";
 export const NOTES_DIR = NOTES_NAS_FOLDER;
 export const FILES_DIR = "files";
 export const TMP_DIR = ".tmp";
+/**
+ * Where what the database does not know is put aside, below `<root>/.orphaned/<timestamp>/`: copies of pages, and
+ * attachments. A database that was reinstalled or restored from an older copy does not know files that are still wanted, so
+ * neod never deletes them. Only the owner removes them.
+ */
+export const ORPHANED = ".orphaned";
 const SETTING_KEY = "notes.storage";
 /** Bound of one status call on the share (a hung NFS server must not hang neo). */
 const FILE_DEADLINE_MS = 8000;
@@ -188,6 +194,22 @@ export function notesShareUser(db: Db): InUseCheck {
 			? ["Notes keeps its files and JSON backups on it"]
 			: [];
 	};
+}
+
+/**
+ * Whether `now` (the root resolved again) is still the storage `began` was resolved on. Every share is bound onto the same
+ * path, so the share's name is part of it. Work that found a file missing, or wrote one, only knows that about `began`.
+ */
+export function isSameStorage(
+	began: NotesRoot,
+	now: NotesRoot | null,
+): boolean {
+	return (
+		now !== null &&
+		now.kind === began.kind &&
+		now.root === began.root &&
+		now.share === began.share
+	);
 }
 
 const down = (share: string | undefined, why: string): NotesRoot => ({

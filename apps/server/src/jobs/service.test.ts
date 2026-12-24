@@ -28,6 +28,12 @@ import {
 	writeProgress,
 	writeStatus,
 } from "./files.js";
+import { createDiskExportJob } from "./kinds/disk-export.js";
+import { createIsoDownloadJob } from "./kinds/iso-download.js";
+import { isoUploadJob } from "./kinds/iso-upload.js";
+import { createMachineCreateJob } from "./kinds/machine-create.js";
+import { createVmBackupJob } from "./kinds/vm-backup.js";
+import { createVmRestoreJob } from "./kinds/vm-restore.js";
 import {
 	defineJob,
 	type JobImpl,
@@ -703,6 +709,63 @@ describe("JobService with a runner", () => {
 		]);
 		expect(runner.started[1]).not.toHaveProperty("after");
 	});
+
+	// such a job's own order goes by where it runs: a backup of a machine on another box holds up nothing here
+	test("a job that signals its own process only and says what it needs is ordered by that alone", async () => {
+		const runner = new FakeRunner();
+		const { service } = makeService({ mode: "runner", runner });
+		service.register({
+			...makeImpl(async () => {}, "machine.create"),
+			signalMainOnly: () => true,
+			stopAfter: () => [],
+		} as JobImpl<unknown>);
+		await service.start("machine.create", { name: "a" });
+		expect(runner.started[0]).toMatchObject({ signalMainOnly: true });
+		expect(runner.started[0]?.after ?? []).toEqual([]);
+	});
+
+	// a stopped restore puts the machine back through libvirt and neod's helper: both have to be there at a shutdown
+	test("a restore is stopped before what its undo needs at a shutdown, and its programs are told to stop too", async () => {
+		const runner = new FakeRunner();
+		const { service } = makeService({ mode: "runner", runner });
+		service.register(createVmRestoreJob() as JobImpl<unknown>);
+		await service.start("vm.restore", {
+			backupId: "abcdefabcdef",
+			dir: "/mnt/neo/nas/neo-backups/vms/web/abcdefabcdef",
+			mode: "new",
+			name: "web",
+			uuid: "00000000-0000-4000-8000-000000000001",
+		});
+		expect(runner.started[0]?.after).toEqual([
+			"polkit.service",
+			"libvirtd.service",
+			"libvirt-guests.service",
+			"neo-helper.service",
+		]);
+		expect(runner.started[0]).not.toHaveProperty("signalMainOnly");
+	});
+
+	// an undo on another box goes through that box's libvirt: this server's guests are not held up while it waits for the box
+	test.each([
+		["vm.restore", createVmRestoreJob],
+		["machine.create", createMachineCreateJob],
+		["disk.export", createDiskExportJob],
+		["vm.backup", createVmBackupJob],
+		["iso.download", createIsoDownloadJob],
+		["iso.upload", () => isoUploadJob],
+	])(
+		"%s is stopped before what its undo needs, on this server only",
+		(_kind, create) => {
+			const job = create() as JobImpl<unknown>;
+			expect(job.stopAfter?.({})).toEqual([
+				"polkit.service",
+				"libvirtd.service",
+				"libvirt-guests.service",
+				"neo-helper.service",
+			]);
+			expect(job.stopAfter?.({ box: "box-00000b02" })).toEqual([]);
+		},
+	);
 
 	test("a stop timeout and the step delay are handed to the runner", async () => {
 		vi.stubEnv("NEO_JOB_STEP_DELAY_MS", "15000");

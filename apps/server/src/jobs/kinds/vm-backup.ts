@@ -48,6 +48,7 @@ import {
 	boxesOf,
 	helperOfJob,
 	JobBox,
+	undoNeeds,
 	vmOfJob,
 	whileAway,
 } from "./on-box.js";
@@ -194,6 +195,8 @@ export function createVmBackupJob(deps: VmBackupJobDeps = {}) {
 		signalMainOnly: (p) => p.route === "stream",
 		readWritePaths: (p) => (p.machineDir ? [p.machineDir] : []),
 		boxes: (p) => boxesOf(p),
+		// a stopped backup merges the disks back, or removes its scratch copy, through libvirt
+		stopAfter: (p) => undoNeeds(p),
 		async run(ctx: JobContext<VmBackupParams>): Promise<VmBackupResult> {
 			const p = ctx.params;
 			const vm = vmOfJob(ctx.host, p.box);

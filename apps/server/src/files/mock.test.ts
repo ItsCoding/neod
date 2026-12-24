@@ -117,12 +117,16 @@ describe("the files of the mock host's machines", () => {
 });
 
 /** The real app on the mock host, signed in; `stand` gives it the stand-in for the machines' files, as `main` does. */
-async function panel(stand: boolean) {
+async function panel(
+	stand: boolean,
+	prepare?: (host: ReturnType<typeof createHost>) => void,
+) {
 	const db = openDb(":memory:");
 	runMigrations(db);
 	enrolMockMachines(db, 1);
 	const auth = createAuth(db, { now: () => Date.now() });
 	const host = createHost({ NEO_HOST: "mock" });
+	prepare?.(host);
 	const spawn = vi.spyOn(
 		host.terminal as Required<typeof host.terminal>,
 		"spawnRemote",
@@ -181,7 +185,19 @@ async function panel(stand: boolean) {
 		await app.close();
 		db.$client.close();
 	};
-	return { query, mutate, spawn, close };
+	const upload = async (search: string) =>
+		app.inject({
+			method: "PUT",
+			url: `/api/files/upload?${search}`,
+			headers: {
+				origin,
+				cookie,
+				"x-neo-csrf": csrf,
+				"content-type": "application/octet-stream",
+			},
+			payload: "text",
+		});
+	return { query, mutate, upload, spawn, close };
 }
 
 describe("the panel on the mock host", () => {
@@ -242,12 +258,60 @@ describe("the panel on the mock host", () => {
 
 	test("without the stand-in a machine's files are unavailable, and nothing is run on this computer", async () => {
 		const t = await panel(false);
+		// neod's own refusal, said so: the page does not mark the machine as silent for it
 		for (const answer of [
 			await t.query("files.machine", { name: "dev-debian-01" }),
 			await t.query("files.list", { path: "/", machine: DEV }),
 		])
-			expect(answer.error.data.neoCode).toBe("UNAVAILABLE");
+			expect(answer.error.data).toMatchObject({
+				neoCode: "UNAVAILABLE",
+				neodOwn: true,
+			});
+		const upload = await t.upload(
+			`dir=%2Fhome%2Fuser&name=a.txt&overwrite=0&machine=${DEV}`,
+		);
+		expect(upload.json()).toMatchObject({ code: "NEOD" });
 		expect(t.spawn).not.toHaveBeenCalled();
+		await t.close();
+	});
+
+	test("a terminal session of a machine that was renamed since its access was set up reaches that machine", async () => {
+		// renamed outside neod (virsh domrename): the list has the new name, the session and the access the old one
+		const t = await panel(true, (host) => {
+			const list = host.vm.list.bind(host.vm);
+			vi.spyOn(host.vm, "list").mockImplementation(async () =>
+				(await list()).map((m) =>
+					m.id === DEV ? { ...m, name: "dev-renamed" } : m,
+				),
+			);
+			// the mock's terminal lists no machine and would run a shell on this computer: neither is looked at here
+			vi.spyOn(
+				host.terminal as Required<typeof host.terminal>,
+				"targets",
+			).mockResolvedValue([
+				{
+					id: "dev-debian-01",
+					label: "dev-debian-01",
+					kind: "vm",
+					state: "available",
+				},
+			]);
+			vi.spyOn(host.terminal, "ensure").mockResolvedValue();
+		});
+		const opened = (
+			await t.mutate("terminal.sessions.create", { target: "dev-debian-01" })
+		).json();
+		expect(opened.error).toBeUndefined();
+		const session = opened.result.data.id;
+		await vi.waitFor(async () =>
+			expect(
+				(await t.query("files.machine", { name: "dev-renamed" })).result?.data,
+			).toMatchObject({ id: DEV }),
+		);
+		const home = await t.query("files.home", { session });
+		expect(home.result.data.home).toBe("/home/user");
+		const byUuid = await t.query("files.home", { machine: DEV });
+		expect(byUuid.result.data).toEqual(home.result.data);
 		await t.close();
 	});
 });

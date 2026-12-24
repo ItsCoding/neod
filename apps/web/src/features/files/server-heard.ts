@@ -1,12 +1,14 @@
 import { isFilesBusy } from "@neo/shared";
 import type { QueryClient } from "@tanstack/react-query";
-import { neoCode } from "@/lib/errors";
+import { useSyncExternalStore } from "react";
+import { isNeodOwn, neoCode } from "@/lib/errors";
 import { UploadError } from "./upload";
 
 /**
- * What was last heard of each saved server. Every call to a server that neod cannot reach, or that refused its key, is one
- * ssh sign-in, and a server with a ban for failed sign-ins locks neod out. So a refusal is noted here, whatever call met it
- * (also one the query cache forgets: an opened file, a change, an upload), and nothing more is asked on its own afterwards.
+ * What was last heard of each saved server and each machine. Every call to one that neod cannot reach, or that refused its
+ * key, is one ssh sign-in, and a computer with a ban for failed sign-ins locks neod out. So a refusal is noted here, whatever
+ * call met it (also one the query cache forgets: an opened file, a change, an upload), and nothing more is asked on its own
+ * afterwards. One is kept for each place, by its id (a server's) or its UUID (a machine's).
  */
 export interface Heard {
 	/** How often it has refused: work queued before the latest refusal is not tried. */
@@ -15,38 +17,78 @@ export interface Heard {
 	message: string;
 	/** The latest thing heard is a refusal: no query of it is asked again by itself. */
 	down: boolean;
+	/** What a machine was like when it did not answer: the mark in the sidebar holds only while it is still like that. */
+	at?: string | undefined;
 }
 
 // one for each query client: a page has one
 const all = new WeakMap<QueryClient, Map<string, Heard>>();
 
-export function heardOf(client: QueryClient, serverId: string): Heard {
-	let servers = all.get(client);
-	if (!servers) {
-		servers = new Map();
-		all.set(client, servers);
+export function heardOf(client: QueryClient, placeId: string): Heard {
+	let places = all.get(client);
+	if (!places) {
+		places = new Map();
+		all.set(client, places);
 	}
-	let heard = servers.get(serverId);
+	let heard = places.get(placeId);
 	if (!heard) {
 		heard = { refusals: 0, message: "", down: false };
-		servers.set(serverId, heard);
+		places.set(placeId, heard);
 	}
 	return heard;
 }
 
-/** The server itself is not there for neod; neod being full for a moment is not that. */
+// the sidebar marks a machine that did not answer, so it has to hear of a change
+let version = 0;
+const listeners = new Set<() => void>();
+const changed = () => {
+	version += 1;
+	for (const listener of listeners) listener();
+};
+const subscribe = (listener: () => void) => {
+	listeners.add(listener);
+	return () => {
+		listeners.delete(listener);
+	};
+};
+
+/** Draws again whenever something new was heard of a place. */
+export const useHeardChanges = () =>
+	useSyncExternalStore(subscribe, () => version);
+
+/**
+ * The server itself is not there for neod; neod being full for a moment, or saying no by itself (its list of machines is
+ * not read yet, the ssh key vault is off), is not that.
+ */
 export function isRefusal(error: unknown): error is Error {
 	return (
 		error instanceof Error &&
-		(neoCode(error) === "UNAVAILABLE" ||
-			(error instanceof UploadError && error.status === 503)) &&
+		(error instanceof UploadError
+			? error.status === 503 && error.code !== "NEOD"
+			: neoCode(error) === "UNAVAILABLE" && !isNeodOwn(error)) &&
 		!isFilesBusy(error.message)
 	);
 }
 
-export function noteRefusal(heard: Heard, error: unknown) {
+export function noteRefusal(heard: Heard, error: unknown, at?: string) {
 	if (!isRefusal(error)) return;
 	heard.refusals += 1;
 	heard.message = error.message;
 	heard.down = true;
+	heard.at = at;
+	changed();
+}
+
+/** It did not answer, said by no failed call: the look at a machine that found it silent. */
+export function noteSilent(heard: Heard, at: string) {
+	heard.down = true;
+	heard.at = at;
+	changed();
+}
+
+/** Something of it was answered again. */
+export function noteAnswered(heard: Heard) {
+	if (!heard.down) return;
+	heard.down = false;
+	changed();
 }

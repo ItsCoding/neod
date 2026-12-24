@@ -34,9 +34,16 @@ import type {
 	TerminalTarget,
 	VideoModel,
 } from "@neo/shared";
+import type { NeoError } from "@neo/shared/errors";
 import type { BoxedDocker } from "./box/boxed-docker.js";
 import type { ClaudeReadOptions, ClaudeReadResult } from "./claude-read.js";
 import type { VolumeReadSpec } from "./docker/volume-read.js";
+import type {
+	WallGrant,
+	WallMode,
+	WallPaths,
+	WallState,
+} from "./docker/wall.js";
 import type { LanDriver } from "./lan.js";
 import type { PasteStored, PasteStoreOptions } from "./paste.js";
 import type { NeoUnit } from "./real/units.js";
@@ -1243,6 +1250,15 @@ export interface ComposeProject {
 	name: string;
 	/** `--project-directory` */
 	directory: string;
+	/** The stack's folder when it is more than `directory` (a git stack's checkout): Compose may read and write it. */
+	root?: string;
+	/**
+	 * neod's own folders Compose may read besides the stack's folder and the files it is called with: the stack's state folder,
+	 * a private folder of a check. They may lie in neod's own places; nothing a stack can write is named here.
+	 */
+	reads?: string[];
+	/** Other folders it may read, judged like any path a stack names: the stack's folder, for a check that runs elsewhere. */
+	also?: string[];
 	/** `-f` files, in order (the user's file first, neo's override last). */
 	files: string[];
 	/** `--env-file` files, in order (later files win). */
@@ -1317,6 +1333,8 @@ export interface ImageBuildSpec {
 	buildArgs: Record<string, string>;
 	/** `--label key=value` of the image. */
 	labels?: Record<string, string>;
+	/** The context is a folder of neod's own release (a worker image), not one the owner can write. */
+	release?: true;
 }
 
 export interface ContainerStats {
@@ -1405,7 +1423,19 @@ export interface DockerInfo {
 	available: boolean;
 }
 
+/** What the `build` sections of a model need of this machine (see `WallGrant`). */
+export type ComposeBuilds = Pick<WallGrant, "read" | "write" | "make" | "list">;
+
 export interface ComposeRunner {
+	/**
+	 * The sentence for what a build of this `up` would read or write and the limit on Compose would keep closed; null when
+	 * there is none, or no limit is set. The builder sends such a folder as empty and says nothing.
+	 */
+	closedBuildInput(
+		p: ComposeProject,
+		builds: ComposeBuilds,
+		opts?: { signal?: AbortSignal },
+	): Promise<NeoError | null>;
 	config(
 		p: ComposeProject,
 		opts: { interpolate: boolean },
@@ -1423,6 +1453,10 @@ export interface ComposeRunner {
 			wait: boolean;
 			waitTimeoutS: number;
 			services?: string[];
+			/** Outside the stack's folder, what the `build` sections of the model name: Compose may open it for this `up`. */
+			builds?: ComposeBuilds;
+			/** A missing image is not built: the start then fails on it (`--no-build`). */
+			noBuild?: boolean;
 			onLine(line: string): void;
 			signal?: AbortSignal;
 		},
@@ -1559,6 +1593,8 @@ export type ShellPty = Pick<
 /** The only way neo talks to Docker (D1):the `docker` and `docker compose` CLIs, never the Engine socket. */
 export interface DockerDriver {
 	info(): Promise<DockerInfo>;
+	/** Whether Compose and builds are limited here (docker/wall.ts). A driver that runs no Docker of its own has none. */
+	wall?(): Promise<WallState>;
 	containers(filter?: {
 		project?: string;
 		all?: boolean;
@@ -1684,8 +1720,16 @@ export interface RealDockerOptions {
 	dockerConfigDir?: string;
 	/** `HOME` of every child (default `/var/lib/neo`, D2). */
 	home?: string;
-	/** Where a per-call `DOCKER_CONFIG` for registry credentials is made (default the OS temp dir). */
+	/** Where a call's temporary folders are made: registry credentials, a build's `TMPDIR` (default the OS temp dir). */
 	tmpDir?: string;
+	/** Limit what Compose and builds may open. Default "on": a caller that says nothing is limited, not open. */
+	wall?: WallMode;
+	/** How paths are looked at for that limit (default: this file system). */
+	wallPaths?: WallPaths;
+	/** Where the stacks and their state are kept (`NEO_STACKS_ROOT`, `NEO_STACKS_STATE`), for what that limit never gives. */
+	wallRoots?: { stacks?: string; state?: string };
+	/** How long one look at a path may take for that limit (default 5 s). */
+	wallAnswerMs?: number;
 	/** How long an aborted `runOnce` waits before it removes a container again that was not there yet (default 2000 ms). */
 	removeRetryMs?: number;
 	/**

@@ -247,8 +247,8 @@ export function createRealVm(
 		},
 	);
 
-	// One call at a time for a machine's power and its retirement: a start must not land between the check that a machine is
-	// stopped and the undefine that takes it out of libvirt.
+	// One call at a time for a machine's power, its retirement and its deletion: a start must not land between the check that a
+	// machine is stopped and the undefine that takes it out of libvirt.
 	const busy = new Map<string, Promise<unknown>>();
 	async function exclusive<T>(
 		name: string,
@@ -358,6 +358,10 @@ export function createRealVm(
 
 		...storage,
 		...createBackup({ virsh, domains, storage }),
+
+		// a start between the look and the undefine would leave the machine running on disks that are then deleted
+		deleteMachine: (name, opts) =>
+			exclusive(name, () => storage.deleteMachine(name, opts)),
 
 		retire: (name) =>
 			exclusive(name, async () => {

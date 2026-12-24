@@ -1,21 +1,24 @@
 import { createContext, type ReactNode, useContext } from "react";
 
 /**
- * Whose files the browser shows when they are not the host's: a machine's (a VM), reached through a terminal session that
- * runs there, or a saved ssh server's. The browser never names a machine: it sends the session id (and its device id,
- * which the server needs for changes) and the server finds the machine from the session. A server is named by its id, or by
- * the session when the files were opened from one of its terminals.
+ * Whose files the browser shows when they are not the host's: a machine's (a VM) or a saved ssh server's. A machine is named
+ * by its UUID, which `files.machine` answered for the name in the window's address, and by nothing else: no session, no
+ * address, no account. A server is named by its id, or by the session when the files were opened from one of its terminals.
+ *
+ * The two differ there on purpose. Files opened from a server's session go through it while a device controls it, so the
+ * server enforces the controller. A machine's files opened from a session do not: only the page switches changes off
+ * while another device controls the session (`readOnly`).
  */
 export type FilesTarget =
 	| {
 			kind: "machine";
-			/** The terminal session whose machine this is. */
-			sessionId: string;
-			/** This browser's device id: only the session's controller may change files. */
-			device: string;
-			/** The machine's name, to show which machine the panel is on (the server's answer names it too). */
+			/** The machine's UUID: what every call carries. */
+			machineId: string;
+			/** The machine's name, to show which machine the panel is on. */
 			machine: string;
-			/** This device only watches the session: it may look at the files but not change them (the server enforces it too). */
+			/** The account the files are read and written as: what one account was answered is not shown to another. */
+			account: string;
+			/** Opened from a terminal session that another device controls: the files are looked at, not changed. */
 			readOnly?: boolean;
 	  }
 	| {
@@ -63,14 +66,21 @@ export const useFilesTarget = () => useContext(FilesTargetContext);
 export const nameOf = (target: FilesTarget | null) =>
 	target?.kind === "machine" ? target.machine : target?.name;
 
+/** What names a place in a files call. Never two of session, server and machine: the server refuses that. */
+export interface FilesWhereFields {
+	session?: string;
+	device?: string;
+	server?: string;
+	machine?: string;
+}
+
 /** The fields every files call carries for a target (none for the host). */
-export const whereOf = (
-	target: FilesTarget | null,
-): { session?: string; device?: string; server?: string } => {
+export const whereOf = (target: FilesTarget | null): FilesWhereFields => {
 	if (!target) return {};
-	if (target.sessionId !== undefined)
-		return { session: target.sessionId, device: target.device };
-	return target.kind === "server" ? { server: target.serverId } : {};
+	if (target.kind === "machine") return { machine: target.machineId };
+	return target.sessionId !== undefined
+		? { session: target.sessionId, device: target.device }
+		: { server: target.serverId };
 };
 
 /**
@@ -80,14 +90,14 @@ export const whereOf = (
 export const scopeOf = (target: FilesTarget | null): string[] => {
 	if (!target) return [];
 	return target.kind === "machine"
-		? ["machine", target.machine]
+		? ["machine", target.machineId]
 		: ["server", target.serverId];
 };
 
-/** The same, in a drag of rows: a machine's name holds no ":", so a server's mark is never taken for a machine. */
+/** The same, in a drag of rows: a machine's UUID is a machine's whatever it is called, and however it was opened. */
 export const dragTargetOf = (target: FilesTarget | null): string => {
 	if (!target) return "host";
 	return target.kind === "machine"
-		? target.machine
+		? `machine:${target.machineId}`
 		: `server:${target.serverId}`;
 };

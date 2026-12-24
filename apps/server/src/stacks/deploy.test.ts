@@ -328,6 +328,19 @@ describe("deploy", () => {
 		expect(existsSync(l.overrideNext)).toBe(false);
 	});
 
+	test("a relative build cache is named from the stack's folder in the model that runs", async () => {
+		const row = await make(
+			"cached",
+			"services:\n  web:\n    image: busybox:1.36\n    build:\n      context: .\n      cache_to:\n        - type=local,dest=./cache\n",
+		);
+		const l = h.service.layoutOf(row);
+		await deploy("cached");
+		expect(revision(row, 1)?.result).toBe("succeeded");
+		expect(readFileSync(l.frozen, "utf8")).toContain(
+			`type=local,dest=${join(l.projectDir, "cache")}`,
+		);
+	});
+
 	test("G1-3 M-1: a deploy that fails at start leaves the model and override of the last good deploy", async () => {
 		const row = await make("keeps");
 		const l = h.service.layoutOf(row);

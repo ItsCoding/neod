@@ -176,6 +176,10 @@ export const ROOM_SCRIPT = `"use strict";
     } else if (event.type === "signal") {
       emit("room:signal", { from: event.from, data: event.data });
     } else if (event.type === "error") {
+      // a refused message comes back with its text: into the box again, above what was typed since
+      if (event.for === "post" && typeof event.text === "string") {
+        textBox.value = textBox.value ? event.text + String.fromCharCode(10) + textBox.value : event.text;
+      }
       say(event.message, true);
       emit("room:error", event);
     } else if (event.type === "closed") {

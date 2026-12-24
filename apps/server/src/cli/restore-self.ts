@@ -46,6 +46,7 @@ import {
 	swapIn,
 } from "../backups/neo-self/swap.js";
 import { realSwapDeps } from "../backups/neo-self/system.js";
+import { wallOptions } from "../stacks/wall-options.js";
 import { backupFolderCandidates } from "../storage/defaults.js";
 
 // `neo backups restore-self`: the way back after a total loss. On a fresh install of neo, as root, it opens the backup repository
@@ -113,7 +114,8 @@ const run = (file: string, args: string[]): Promise<void> =>
 
 export const realRestoreSelfDeps = (): RestoreSelfDeps => ({
 	uid: () => process.getuid?.() ?? -1,
-	docker: createRealDocker(),
+	// started by `neo` with neo.env in its environment (install/bin/neo)
+	docker: createRealDocker(wallOptions(process.env)),
 	mount: (spec, dir) =>
 		run("/usr/bin/mount", [
 			"-t",

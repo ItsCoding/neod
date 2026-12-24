@@ -20,6 +20,11 @@ a stack on a second server any profile file is refused for now. It is judged at 
 neod's copy of what was judged, also at a later `up`: a change to the file takes effect only with a new deploy, which asks again.
 A link may not lead it out of the stack's folder ([stack-files.md](stack-files.md)).
 
+What a `build` section names on this server (build folders, additional contexts, Dockerfiles, SSH keys, caches) is judged as
+mounts are. What passes, with or without a question, is also what Compose may open for that stack's builds
+([stack-files.md](stack-files.md#what-compose-can-open)). A build input that is a link in the stack's folder to a place below
+`/srv`, `/mnt` or `/media` asks, and what you allow is followed once, at the deploy.
+
 An allowance belongs to one stack. It is asked for again when:
 
 - it is another service, folder, device or capability;

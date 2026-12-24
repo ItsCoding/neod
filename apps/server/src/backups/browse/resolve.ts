@@ -3,6 +3,7 @@ import {
 	type BackupItemView,
 	itemTag,
 	NeoError,
+	type RestorePointView,
 } from "@neo/shared";
 import { stackTag } from "../docker/restic.js";
 import type { ItemsService } from "../items/service.js";
@@ -32,7 +33,13 @@ export interface ResolvedPoint {
 	/** The full id of the snapshot, from the item's own points. */
 	snapshotId: string;
 	/** The newest point of the item: its point id and snapshot id (the same as `snapshotId` for the newest). */
-	newest: { pointId: string; snapshotId: string } | null;
+	newest: {
+		pointId: string;
+		snapshotId: string;
+		unnamed?: RestorePointView["unnamed"];
+	} | null;
+	/** A stack's: the volumes without a name of their own that the backup holds. */
+	unnamed?: RestorePointView["unnamed"];
 }
 
 /** The kinds that have files to browse: a machine is restored whole. */
@@ -67,8 +74,13 @@ export async function resolvePoint(
 		kind: item.kind,
 		snapshotId: hit.snapshotId,
 		newest: first?.snapshotId
-			? { pointId: first.pointId, snapshotId: first.snapshotId }
+			? {
+					pointId: first.pointId,
+					snapshotId: first.snapshotId,
+					unnamed: first.unnamed,
+				}
 			: null,
+		unnamed: hit.unnamed,
 	};
 }
 

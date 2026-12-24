@@ -102,6 +102,8 @@ export async function removeFromBox(
 		.map((files) => ({
 			name,
 			directory: layout.composeDir,
+			root: layout.projectDir,
+			reads: [layout.neoDir],
 			files: files.filter((f) => existsSync(f as string)) as string[],
 			envFiles: [layout.stackEnv, layout.secretsEnv].filter((f) =>
 				existsSync(f),

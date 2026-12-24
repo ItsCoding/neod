@@ -15,6 +15,7 @@ import {
 	stampLeftover,
 	volumePicture,
 } from "../leftovers.js";
+import { LIBVIRT_STOP_ORDER } from "../systemd-runner.js";
 
 // The box a job works on. Every job that follows the disks of a machine, or a pool, carries `box` in its parameters (absent means this
 // server) and takes its VM driver and its helper from that box: `vmOn(host.vm, box)` says which box a pool or volume call is about.
@@ -24,6 +25,14 @@ export const JobBox = BoxId.optional();
 /** The boxes (other than this server) a job with this `box` parameter works on: what `JobImpl.boxes` answers. */
 export const boxesOf = (p: { box?: BoxId | undefined }): BoxId[] =>
 	p.box && p.box !== "local" ? [p.box] : [];
+
+/**
+ * What a job's undo needs on this server, so that at a shutdown its unit is stopped before them (`JobImpl.stopAfter`): libvirt,
+ * which asks polkit, and neod's helper. Nothing for a job on another box: that box does the work, and this server's guests must
+ * not be held up while the undo waits for a box that is away.
+ */
+export const undoNeeds = (p: { box?: BoxId | undefined }): string[] =>
+	boxesOf(p).length > 0 ? [] : [...LIBVIRT_STOP_ORDER, "neo-helper.service"];
 
 /** The VM driver of the box the job works on. */
 export const vmOfJob = (host: HostDrivers, box: BoxId | undefined): VmDriver =>
