@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { access } from "node:fs/promises";
 import {
+	type Drive,
 	type DriveBus,
 	DriveDevicePath,
 	type DriveReading,
@@ -115,6 +116,12 @@ interface Run {
 	code: number | null;
 }
 
+const gone = () =>
+	new NeoError(
+		"NOT_FOUND",
+		"That drive is not there any more. Look at the list again.",
+	);
+
 export function createSmartModule(deps: SmartDeps): OpsModule {
 	const busy = new Set<string>();
 	let seq = 0;
@@ -177,11 +184,7 @@ export function createSmartModule(deps: SmartDeps): OpsModule {
 		const started = deps.monotonic();
 		const { list } = await readDrives(deps.drives);
 		const drive = list.drives.find((d) => d.id === driveId);
-		if (!drive)
-			throw new NeoError(
-				"NOT_FOUND",
-				"That drive is not there any more. Look at the list again.",
-			);
+		if (!drive) throw gone();
 		if (!DriveDevicePath.safeParse(drive.path).success)
 			throw new NeoError("INVALID", "That drive cannot be read");
 		if (
@@ -193,6 +196,16 @@ export function createSmartModule(deps: SmartDeps): OpsModule {
 		if (!(await deps.exists(deps.smartctl)))
 			return emptyReading(deps.now(), "no-tool");
 
+		const reading = await ask(drive, started);
+		// another drive may have taken the name between the lookup and smartctl: its figures are not this drive's
+		const after = (await readDrives(deps.drives)).list.drives;
+		if (after.find((d) => d.id === driveId)?.path !== drive.path) throw gone();
+		return reading;
+	}
+
+	/** Runs smartctl on a drive that was looked up. */
+	async function ask(drive: Drive, started: number): Promise<DriveReading> {
+		const driveId = drive.id;
 		/** The seconds a run may take now. */
 		const left = () =>
 			Math.min(

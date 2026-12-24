@@ -389,3 +389,32 @@ describe("a USB drive", () => {
 		expect(calls).toHaveLength(3);
 	});
 });
+
+describe("the name of the drive", () => {
+	it("an answer of another drive that took the name meanwhile is not taken", async () => {
+		let swapped = false;
+		const { calls, ops } = host(
+			[
+				async () => {
+					swapped = true;
+					return { code: 0, stdout: fixture("sata-ssd-old") };
+				},
+			],
+			{
+				drives: {
+					...drivesDeps,
+					run: async () => ({
+						code: 0,
+						stdout: swapped
+							? LSBLK.replace("SERIALSATA1", "SERIALOTHER1")
+							: LSBLK,
+					}),
+				},
+			},
+		);
+		await expect(
+			ops["drive.health"]?.({ driveId: await idOf("sda") }),
+		).rejects.toMatchObject({ code: "NOT_FOUND" });
+		expect(calls).toHaveLength(1);
+	});
+});
