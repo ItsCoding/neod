@@ -1,4 +1,5 @@
 import {
+	DISK_USE_SMALL_BYTES,
 	DiskUseRange,
 	type DiskUseView,
 	diskUseHref,
@@ -22,10 +23,10 @@ import { useHostInfo } from "@/lib/host";
 import { trpcClient } from "@/lib/trpc";
 import { useInFrontInterval } from "@/lib/visible-interval";
 import {
-	aboutSize,
 	durationText,
 	momentText,
 	rangeWords,
+	roundSize,
 	sinceWords,
 } from "./format";
 import {
@@ -122,13 +123,13 @@ function Numbers({
 	const Rows = wide ? UseTable : UseList;
 	return (
 		<div className="use-numbers" ref={root}>
-			{top && top.writtenBytes >= 1e8 ? (
+			{top && top.writtenBytes >= DISK_USE_SMALL_BYTES ? (
 				<div className="use-say">
 					<p>
 						<b>{top.name}</b>
 						{top.writtenBytes > view.writtenBytes / 2
-							? ` wrote ${aboutSize(top.writtenBytes)} of the ${aboutSize(view.writtenBytes).replace(/^about /, "")} written ${words}.`
-							: ` wrote the most ${words}: ${aboutSize(top.writtenBytes)} of ${aboutSize(view.writtenBytes).replace(/^about /, "")}.`}
+							? ` wrote about ${roundSize(top.writtenBytes)} of the ${roundSize(view.writtenBytes)} written ${words}.`
+							: ` wrote the most ${words}: about ${roundSize(top.writtenBytes)} of ${roundSize(view.writtenBytes)}.`}
 					</p>
 					<button
 						type="button"

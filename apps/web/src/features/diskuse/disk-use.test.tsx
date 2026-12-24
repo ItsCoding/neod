@@ -449,12 +449,15 @@ describe("Activity > Disk use", () => {
 			"No numbers today",
 			"They are added when neo-host answers again.",
 		],
-	] as const)("has no numbers to show: %s", async (_name, over, title, text) => {
-		answer({ rows: [], ...over });
-		const { frame } = await open();
-		expect(await within(frame).findByText(title)).toBeTruthy();
-		expect(within(frame).getByText(text)).toBeTruthy();
-	});
+	] as const)(
+		"has no numbers to show: %s",
+		async (_name, over, title, text) => {
+			answer({ rows: [], ...over });
+			const { frame } = await open();
+			expect(await within(frame).findByText(title)).toBeTruthy();
+			expect(within(frame).getByText(text)).toBeTruthy();
+		},
+	);
 
 	it("shows the drives of the box as links, with the time they have left", async () => {
 		const { frame } = await open();

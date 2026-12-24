@@ -64,9 +64,5 @@ export function durationText(ms: number): string {
 }
 
 /** A number of the sentence: whole GB from 10 GB on. */
-export function aboutSize(bytes: number): string {
-	const size = formatWritten(
-		bytes >= 10e9 ? Math.round(bytes / 1e9) * 1e9 : bytes,
-	);
-	return size.startsWith("under") || bytes <= 0 ? size : `about ${size}`;
-}
+export const roundSize = (bytes: number): string =>
+	formatWritten(bytes >= 10e9 ? Math.round(bytes / 1e9) * 1e9 : bytes);
