@@ -26,10 +26,13 @@ export function KeptInMemory() {
 	);
 }
 
-/** The fact a `memory_remember` result names, or null. */
+// neod's own two sentences for a fact it made now; "knew that already" is left out, or Undo would take an older fact
+const MADE = /^(?:Remembered|Kept) \(fact ([A-Za-z0-9_-]+)\)[.,]/m;
+
+/** The fact a `memory_remember` result made, or null. */
 export function rememberedFact(output: unknown): string | null {
-	const id = (output as { factId?: unknown } | null | undefined)?.factId;
-	return typeof id === "string" && id !== "" ? id : null;
+	const text = (output as { text?: unknown } | null | undefined)?.text;
+	return (typeof text === "string" && MADE.exec(text)?.[1]) || null;
 }
 
 /** In a chat, after "remember this": what was kept, with a way back. */

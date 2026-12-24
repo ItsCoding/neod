@@ -1,3 +1,4 @@
+import { fencedMemory } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -76,10 +77,28 @@ describe("what the Assistant just remembered", () => {
 		expect(await screen.findByText("tool line")).toBeTruthy();
 	});
 
-	test("only a result that names a fact makes the card", () => {
-		expect(rememberedFact({ factId: "f-1" })).toBe("f-1");
-		expect(rememberedFact({ text: "Remembered (abc)." })).toBeNull();
-		expect(rememberedFact("f-1")).toBeNull();
+	test("only a fact that was made now gets the card, so Undo never takes an older one", () => {
+		// what `memory_remember` answers: neod's sentence inside its fence
+		const said = (line: string) => ({
+			text: fencedMemory("tag", ["p-1"], [line]),
+		});
+		expect(rememberedFact(said("Remembered (fact f-1)."))).toBe("f-1");
+		expect(
+			rememberedFact(
+				said(
+					"Kept (fact f-2), beside a fact it speaks against and cannot replace.",
+				),
+			),
+		).toBe("f-2");
+		expect(
+			rememberedFact(said("neod knew that already (fact f-3).")),
+		).toBeNull();
+		expect(
+			rememberedFact(said("Not stored: the owner marked this as wrong.")),
+		).toBeNull();
+		// the notes, with Memory off
+		expect(rememberedFact({ text: "Remembered (abc12345)." })).toBeNull();
+		expect(rememberedFact("Remembered (fact f-1).")).toBeNull();
 		expect(rememberedFact(null)).toBeNull();
 	});
 });
