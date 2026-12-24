@@ -1,7 +1,11 @@
 // Kept versions of a database's columns and views, through the router: when one is kept, names, restore and its undo,
 // thinning.
 
-import { type DbSchema, NOTES_VERSIONS_DEFAULTS } from "@neo/shared";
+import {
+	type DbCommand,
+	type DbSchema,
+	NOTES_VERSIONS_DEFAULTS,
+} from "@neo/shared";
 import { describe, expect, test } from "vitest";
 import { cid, MINUTE, nid, setup } from "../../test/notes-databases.js";
 
@@ -95,6 +99,114 @@ describe("kept columns and views", () => {
 		expect((await t.dbs.get({ id })).schema).toMatchObject({
 			columns: [{ name: "renamed" }, { name: "second" }],
 		});
+	});
+
+	test("are kept before a choice, a view or a filter goes, so that it can be brought back", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const note = await t.column(id, "choice");
+		const red = { id: nid(), name: "Red", colour: "red" as const };
+		const blue = { id: nid(), name: "Blue", colour: "blue" as const };
+		const view = {
+			id: nid(),
+			name: "Mine",
+			kind: "table",
+			filter: {
+				match: "all" as const,
+				conditions: [{ column: note, op: "is" as const, value: red.id }],
+			},
+		};
+		await t.apply(
+			id,
+			{ op: "option.add", column: note, option: red },
+			{ op: "option.add", column: note, option: blue },
+			{ op: "view.add", view },
+		);
+		const { columns } = await t.schemaOf(id);
+		const def = columns[0] as DbSchema["columns"][number];
+		const losses: DbCommand[] = [
+			{ op: "option.delete", column: note, option: red.id },
+			{ op: "column.change", column: note, def: { ...def, options: [] } },
+			{ op: "view.change", view: view.id, patch: { filter: null } },
+			{ op: "view.delete", view: view.id },
+		];
+		for (const command of losses) {
+			t.app.clock.now += MINUTE;
+			const before = await t.schemaOf(id);
+			await t.apply(id, command);
+			const [newest] = await list(t, id);
+			expect(newest, command.op).toMatchObject({ reason: "deletion" });
+			expect(
+				(
+					await t.dbs.history.versionContent({
+						id,
+						versionId: newest?.id as string,
+					})
+				).schema,
+				command.op,
+			).toEqual(before);
+			// put back for the next one
+			await t.dbs.history.restoreVersion({
+				id,
+				versionId: newest?.id as string,
+				commandId: cid(),
+			});
+		}
+		// typing a filter or a name keeps none of its own
+		const { length } = await list(t, id);
+		for (const value of ["b", "bl", "blu"]) {
+			t.app.clock.now += 1000;
+			await t.apply(id, {
+				op: "view.change",
+				view: view.id,
+				patch: {
+					filter: {
+						match: "all",
+						conditions: [{ column: "title", op: "contains", value }],
+					},
+				},
+			});
+		}
+		t.app.clock.now += 1000;
+		await t.apply(id, {
+			op: "option.change",
+			column: note,
+			option: { ...blue, name: "Navy" },
+		});
+		expect(await list(t, id)).toHaveLength(length);
+	});
+
+	test("that cannot be kept stop the deletion of a choice, a view and a filter", async () => {
+		const t = await setup();
+		const id = await t.make();
+		const note = await t.column(id, "choice");
+		const option = { id: nid(), name: "Red", colour: "red" as const };
+		const view = {
+			id: nid(),
+			name: "Mine",
+			kind: "table",
+			filter: {
+				match: "all" as const,
+				conditions: [{ column: note, op: "is" as const, value: option.id }],
+			},
+		};
+		await t.apply(
+			id,
+			{ op: "option.add", column: note, option },
+			{ op: "view.add", view },
+		);
+		breakKeeping(t);
+		t.app.clock.now += DAY;
+		const before = await t.dbs.get({ id });
+		for (const command of [
+			{ op: "option.delete", column: note, option: option.id },
+			{ op: "view.delete", view: view.id },
+			{ op: "view.change", view: view.id, patch: { filter: null } },
+		] as DbCommand[])
+			await expect(t.apply(id, command), command.op).rejects.toThrow(
+				/copy of the columns/,
+			);
+		expect(await t.dbs.get({ id })).toEqual(before);
 	});
 
 	test("are kept at most once per interval for other changes, also after a restart", async () => {

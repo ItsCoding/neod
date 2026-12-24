@@ -75,13 +75,6 @@ const REQUEST_KEPT_MS = 3_600_000;
 /** What is kept for a device that was away a moment: so many events, holding so many entries. */
 const KEPT_EVENTS = 100;
 const KEPT_ENTRIES = 1_000;
-/** What takes columns or their values out of sight: a copy of the columns is kept first, or it is not done. */
-const COPY_FIRST = new Set<DbCommand["op"]>([
-	"column.delete",
-	"column.changeType",
-	"column.revertType",
-	"schema.restore",
-]);
 /** More changed entries than this are not sent back: the device reads anew. */
 const SEND_MAX = 500;
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -173,6 +166,31 @@ function auditOf(command: DbCommand): string | null {
 		default:
 			return "schema";
 	}
+}
+
+/**
+ * Whether something of `before` is gone in `after` that only a kept version brings back once the undo is lost: a column, a
+ * choice, a view, or a condition of a view's filter. A value typed into a filter or a new name is no loss.
+ */
+function takesAway(before: DbSchema, after: DbSchema): boolean {
+	const columns = new Map(after.columns.map((c) => [c.id, c]));
+	const views = new Map(after.views.map((v) => [v.id, v]));
+	return (
+		before.columns.some((column) => {
+			const next = columns.get(column.id);
+			if (!next) return true;
+			const options = new Set((next.options ?? []).map((o) => o.id));
+			return (column.options ?? []).some((o) => !options.has(o.id));
+		}) ||
+		before.views.some((view) => {
+			const next = views.get(view.id);
+			return (
+				!next ||
+				(next.filter?.conditions.length ?? 0) <
+					(view.filter?.conditions.length ?? 0)
+			);
+		})
+	);
 }
 
 /** A database as it is in the tables. */
@@ -615,17 +633,18 @@ export function createNoteDatabases(deps: {
 	};
 
 	/**
-	 * Keeps the columns as they are before a change of them. When that change takes something out of sight, a failure stops
+	 * Keeps the columns as they are before a change of them. When that change takes something away (`takesAway`), a failure stops
 	 * it; otherwise a copy is taken by the interval of the settings, and never stops anything.
 	 */
 	const keepBefore = (
 		id: string,
 		schema: DbSchema,
-		ops: ReadonlySet<DbCommand["op"]>,
+		next: DbSchema,
+		restore: boolean,
 		device: string,
 	): string | undefined => {
-		const must = [...ops].some((op) => COPY_FIRST.has(op));
-		const reason: NotesDbVersionReason = ops.has("schema.restore")
+		const must = restore || takesAway(schema, next);
+		const reason: NotesDbVersionReason = restore
 			? "restore"
 			: must
 				? "deletion"
@@ -743,7 +762,8 @@ export function createNoteDatabases(deps: {
 			? keepBefore(
 					id,
 					loaded.schema,
-					new Set(commands.flatMap((c, i) => (skipped.has(i) ? [] : [c.op]))),
+					state.schema,
+					commands.some((c) => c.op === "schema.restore"),
 					device,
 				)
 			: undefined;
