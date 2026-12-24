@@ -30,6 +30,8 @@ export function useComposeCheck(s: WizardState): {
 				: s.git.test.state === "ok");
 	const text = s.src === "inline" ? s.text : "";
 	const sourceJson = JSON.stringify(source);
+	// another box takes less than this server: it is asked as the box would have it
+	const box = s.box === "local" ? undefined : s.box;
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `sourceJson` stands for `source`
 	useEffect(() => {
@@ -43,7 +45,7 @@ export function useComposeCheck(s: WizardState): {
 		setChecking(true);
 		const timer = setTimeout(() => {
 			trpcClient.stacks.compose.validate
-				.mutate({ text, source })
+				.mutate({ text, source, ...(box ? { box } : {}) })
 				.then((result) => {
 					if (generation.current !== mine) return;
 					setCheck(result);
@@ -59,7 +61,7 @@ export function useComposeCheck(s: WizardState): {
 				});
 		}, DEBOUNCE_MS);
 		return () => clearTimeout(timer);
-	}, [ready, text, sourceJson]);
+	}, [ready, text, sourceJson, box]);
 
 	return { check, checking, error };
 }

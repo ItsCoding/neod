@@ -1,5 +1,6 @@
 import type { ComposeCheck } from "@neo/shared";
 import { useEffect, useState } from "react";
+import { BoxNote } from "@/components/BoxNote";
 import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
 import {
@@ -16,12 +17,15 @@ import type { WizardState } from "@/features/docker/wizard/state";
 
 /** Step 4: keep the stack private (internal address through the gateway) or publish it through the tunnel. */
 export function StepPublishing({
+	box,
 	s,
 	patch,
 	check,
 	suggestion,
 	taken,
 }: {
+	/** The other box it is made on: no web address can be chosen for it. */
+	box?: string | undefined;
 	s: WizardState;
 	patch: (p: Partial<WizardState>) => void;
 	check: ComposeCheck | null;
@@ -68,6 +72,19 @@ export function StepPublishing({
 			patch({ pub: { ...s.pub, emails: [...s.pub.emails, value] } });
 		setMail("");
 	};
+
+	if (box)
+		return (
+			<>
+				<div className="dkr-sec">
+					<h2>Publishing</h2>
+				</div>
+				<BoxNote>
+					Web addresses for apps on {box} come in a later version. Once it runs,
+					you can turn on its direct port on the stack's Publishing tab.
+				</BoxNote>
+			</>
+		);
 
 	return (
 		<>

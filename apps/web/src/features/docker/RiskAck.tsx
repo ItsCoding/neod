@@ -50,6 +50,7 @@ export function RiskAck({
 	onChange,
 	title = "This stack asks for powers beyond a normal container",
 	later = false,
+	box,
 }: {
 	risks: RiskCode[];
 	/** The flags as `code|service|detail`: which path, stack or capability each tick is about. */
@@ -61,6 +62,8 @@ export function RiskAck({
 	title?: string;
 	/** The ticks are asked for somewhere else (the stack's page): what will be asked is listed, with nothing to tick. */
 	later?: boolean;
+	/** The other box the stack is on: the confirmation names it. */
+	box?: string | undefined;
 }) {
 	const must = risks.filter(needsAcknowledgement);
 	const info = risks.filter((r) => !needsAcknowledgement(r));
@@ -68,11 +71,14 @@ export function RiskAck({
 	return (
 		<div className="stack-8">
 			{must.length ? (
-				<Banner kind="warn" title={title}>
+				<Banner kind="warn" title={box ? `${title}, on ${box}` : title}>
 					{later
 						? "neod creates the stack and asks you to allow these on its page before it starts anything:"
 						: "Tick each one to confirm you want it. neod asks again if a later revision adds a new one."}
 					{later ? ` ${must.map((r) => RISK_TEXT[r].title).join(", ")}.` : null}
+					{box
+						? ` Whoever controls this server can get root on ${box} this way.`
+						: null}
 				</Banner>
 			) : null}
 			{(later ? [] : must).map((risk) => (

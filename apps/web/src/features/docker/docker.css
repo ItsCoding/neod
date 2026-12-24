@@ -4093,3 +4093,16 @@ div > .dkr-diffcap + .dkr-diff {
 	margin-top: 2px;
 	color: var(--fg);
 }
+/* the "Where" step of a new stack: the line under a card of another box */
+.bx-nbline {
+	display: flex;
+	gap: 6px;
+	align-items: center;
+	font-size: 12px;
+	color: var(--fg-2);
+}
+.bx-nbline .i {
+	width: 13px;
+	height: 13px;
+	color: var(--fg-3);
+}

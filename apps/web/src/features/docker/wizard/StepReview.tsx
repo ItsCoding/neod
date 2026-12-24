@@ -1,4 +1,5 @@
 import type { ComposeCheck } from "@neo/shared";
+import type { ReactNode } from "react";
 import { Icon } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,12 +19,18 @@ export function StepReview({
 	patch,
 	ctx,
 	checking,
+	runsOn,
+	box,
 	goto,
 }: {
 	s: WizardState;
 	patch: (p: Partial<WizardState>) => void;
 	ctx: StepContext;
 	checking: boolean;
+	/** The chip of the box it is made on, once there is a second one. */
+	runsOn?: ReactNode;
+	/** The name of that box when it is not this server. */
+	box?: string | undefined;
 	goto: (step: number) => void;
 }) {
 	const check: ComposeCheck | null = ctx.check;
@@ -62,6 +69,7 @@ export function StepReview({
 						compact
 						items={[
 							{ k: "Name", value: s.name, mono: true },
+							...(runsOn ? [{ k: "Runs on", value: runsOn }] : []),
 							{ k: "Source", value: source },
 							{
 								k: "Services",
@@ -160,6 +168,7 @@ export function StepReview({
 				<RiskAck
 					risks={check?.risks ?? []}
 					details={check?.riskKeys ?? []}
+					box={box}
 					acknowledged={s.acknowledged}
 					onChange={(acknowledged) => patch({ acknowledged })}
 					// the server takes ticks from here for a pasted file alone; for a folder or a repository it asks itself

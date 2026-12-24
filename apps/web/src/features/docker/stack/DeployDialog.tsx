@@ -309,6 +309,7 @@ export function DeployDialog({
 								</Banner>
 							) : null}
 							<RiskAck
+								box={far?.name}
 								risks={risks}
 								details={newKeys}
 								allowed={allowed}

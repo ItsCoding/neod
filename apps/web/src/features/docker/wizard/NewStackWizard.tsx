@@ -1,3 +1,4 @@
+import type { BoxId } from "@neo/shared";
 import {
 	Fragment,
 	useCallback,
@@ -27,11 +28,13 @@ import { StepEnvironment } from "@/features/docker/wizard/StepEnvironment";
 import { StepPublishing } from "@/features/docker/wizard/StepPublishing";
 import { StepReview } from "@/features/docker/wizard/StepReview";
 import { StepSource } from "@/features/docker/wizard/StepSource";
+import { StepWhere } from "@/features/docker/wizard/StepWhere";
 import {
 	buildCreateInput,
 	initialState,
 	STEPS,
 	sourceKey,
+	stepsFor,
 	type WizardState,
 } from "@/features/docker/wizard/state";
 import { useComposeCheck } from "@/features/docker/wizard/useCheck";
@@ -42,6 +45,8 @@ import {
 } from "@/features/docker/wizard/validate";
 import { firstServiceName } from "@/features/docker/yaml-tools";
 import { useReplace } from "@/features/machines/chrome";
+import { MachineBoxChip } from "@/features/machines/MachineBox";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { useAppHost } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
 import { neoCode } from "@/lib/errors";
@@ -68,7 +73,10 @@ const SUBTITLE =
 /** How often an open setup says that it still wants its draft key; the server sweeps a draft after a day without it. */
 const KEEP_DRAFT_KEY_MS = 3_600_000;
 
-/** The five-step "New stack" page: Source, Details, Environment, Publishing, Review; then the deploy log. */
+/**
+ * The "New stack" page: Source, Details, Environment, Publishing, Review, with Where after Source once there is a second box;
+ * then the deploy log.
+ */
 export function NewStackWizard() {
 	const replace = useReplace();
 	const native = useAppHost() !== null;
@@ -78,11 +86,31 @@ export function NewStackWizard() {
 	const retryAfterConfirm = useRetryAfterConfirm();
 	const { stacks } = useStacks();
 	const hostnames = usePublicHostnames(features.tunnel);
-	const [s, setS] = useState<WizardState>(initialState);
+	const boxes = useMachineBoxes();
+	const [state, setS] = useState<WizardState>(initialState);
+	// a box that was removed meanwhile is not where anything goes
+	const s =
+		state.box !== "local" && !boxes.byId.has(state.box)
+			? { ...state, box: "local" }
+			: state;
+	const steps = stepsFor(boxes.multi);
+	const stepId = steps[s.step]?.[0];
+	/** The step as `validateStep` numbers them: without "Where", which holds itself back. */
+	const base = STEPS.findIndex(([id]) => id === stepId);
+	const [blocked, setBlocked] = useState<string | null>(null);
+	const far = s.box === "local" ? undefined : boxes.byId.get(s.box);
+	// what Publishing holds is left out for another box: it has no web addresses yet
+	const sent: WizardState = far
+		? { ...s, publish: false, internal: { ...s.internal, on: false } }
+		: s;
 	const [message, setMessage] = useState<string | null>(null);
 	const [conflict, setConflict] = useState<string | null>(null);
 	const [creating, setCreating] = useState(false);
-	const [job, setJob] = useState<{ jobId: string; name: string } | null>(null);
+	const [job, setJob] = useState<{
+		jobId: string;
+		name: string;
+		box: string;
+	} | null>(null);
 	// In a desktop window, closing a wizard with input asks first (spec 9.1); a deploy that has started is not lost by closing.
 	const initial = useRef(JSON.stringify(s));
 	useWindowCloseGuard(
@@ -170,18 +198,20 @@ export function NewStackWizard() {
 	const suggestion = suggest(s);
 
 	const goto = (step: number) => {
+		setBlocked(null);
 		setMessage(null);
 		setS((prev) => ({ ...prev, step }));
 		window.scrollTo?.(0, 0);
 	};
 	const next = () => {
-		const result = validateStep(s.step, s, ctx);
+		const result =
+			stepId === "where" ? (blocked ?? true) : validateStep(base, sent, ctx);
 		if (result !== true) {
 			setMessage(result);
 			return;
 		}
 		// Variables belong to the source: a different source starts with a clean list.
-		if (s.step === 0) {
+		if (base === 0) {
 			const key = sourceKey(s);
 			setS((prev) => ({
 				...prev,
@@ -193,7 +223,7 @@ export function NewStackWizard() {
 	};
 
 	const deploy = async () => {
-		const result = validateStep(4, s, ctx);
+		const result = validateStep(4, sent, ctx);
 		if (result !== true) {
 			setMessage(result);
 			return;
@@ -203,9 +233,12 @@ export function NewStackWizard() {
 		const firstTarget = first ? targetValue(first) : "";
 		const input = buildCreateInput(
 			{
-				...s,
-				internal: { ...s.internal, target: s.internal.target || firstTarget },
-				pub: { ...s.pub, target: s.pub.target || firstTarget },
+				...sent,
+				internal: {
+					...sent.internal,
+					target: sent.internal.target || firstTarget,
+				},
+				pub: { ...sent.pub, target: sent.pub.target || firstTarget },
 			},
 			crypto.randomUUID(),
 			check,
@@ -232,12 +265,16 @@ export function NewStackWizard() {
 					})
 					.catch(() => undefined);
 			}
-			if (created.jobId) setJob({ jobId: created.jobId, name: created.name });
+			if (created.jobId)
+				setJob({ jobId: created.jobId, name: created.name, box: s.box });
 			else replace(stackHref(created.name));
 		} catch (cause) {
 			if (neoCode(cause) === "CONFLICT") {
 				setConflict(messageOf(cause, `${s.name} already exists.`));
-				setS((prev) => ({ ...prev, step: 1 }));
+				setS((prev) => ({
+					...prev,
+					step: steps.findIndex(([id]) => id === "details"),
+				}));
 				setMessage(null);
 			} else {
 				setMessage(messageOf(cause, "The stack could not be created."));
@@ -247,7 +284,7 @@ export function NewStackWizard() {
 		}
 	};
 
-	const last = s.step === STEPS.length - 1;
+	const last = s.step === steps.length - 1;
 	const missing = missingVariables(
 		check,
 		s.env.map((r) => r.key).filter(Boolean),
@@ -270,14 +307,15 @@ export function NewStackWizard() {
 					jobId={job.jobId}
 					name={job.name}
 					onSucceeded={() => replace(stackHref(job.name))}
-					onApproved={(jobId) => setJob({ jobId, name: job.name })}
+					box={job.box === "local" ? undefined : boxes.byId.get(job.box)}
+					onApproved={(jobId) => setJob({ ...job, jobId })}
 					onOpenStack={() => replace(stackHref(job.name))}
 					onOpenDeployment={() => replace(deploymentsHref(job.name, job.jobId))}
 				/>
 			) : (
 				<>
 					<ol className="dkr-steps" aria-label="Progress">
-						{STEPS.map(([id, label], i) => (
+						{steps.map(([id, label], i) => (
 							<Fragment key={id}>
 								<li
 									className={
@@ -288,7 +326,7 @@ export function NewStackWizard() {
 									<b>{i < s.step ? <Icon name="check" size="xs" /> : i + 1}</b>
 									<span>{label}</span>
 								</li>
-								{i < STEPS.length - 1 ? (
+								{i < steps.length - 1 ? (
 									<li
 										aria-hidden="true"
 										className={`bar${i < s.step ? " is-done" : ""}`}
@@ -300,11 +338,11 @@ export function NewStackWizard() {
 					<div className="dkr-stepp">
 						<div>
 							<b>
-								Step {s.step + 1} of {STEPS.length}
+								Step {s.step + 1} of {steps.length}
 							</b>
-							<span>{STEPS[s.step]?.[1]}</span>
+							<span>{steps[s.step]?.[1]}</span>
 						</div>
-						<Progress value={s.step + 1} max={STEPS.length} thin />
+						<Progress value={s.step + 1} max={steps.length} thin />
 					</div>
 					{s.note ? (
 						<Banner kind="warn" title="Finish this one by hand">
@@ -312,7 +350,20 @@ export function NewStackWizard() {
 						</Banner>
 					) : null}
 					<div className="dkr-wiz-body">
-						{s.step === 0 ? (
+						{stepId === "where" ? (
+							<StepWhere
+								s={s}
+								check={check}
+								boxes={boxes}
+								picked={s.box}
+								onPick={(box) => {
+									setMessage(null);
+									// ticks are for what was shown, on the box it was shown for
+									patch({ box, acknowledged: [] });
+								}}
+								onBlock={setBlocked}
+							/>
+						) : base === 0 ? (
 							<StepSource
 								s={s}
 								patch={patch}
@@ -320,7 +371,7 @@ export function NewStackWizard() {
 								checkError={checkError}
 								onKeyAsked={onKeyAsked}
 							/>
-						) : s.step === 1 ? (
+						) : base === 1 ? (
 							<StepDetails
 								s={s}
 								patch={(p) => {
@@ -332,10 +383,11 @@ export function NewStackWizard() {
 								suggestion={suggestion}
 								conflict={conflict}
 							/>
-						) : s.step === 2 ? (
+						) : base === 2 ? (
 							<StepEnvironment s={s} patch={patch} missing={missing} />
-						) : s.step === 3 ? (
+						) : base === 3 ? (
 							<StepPublishing
+								box={far?.name}
 								s={s}
 								patch={patch}
 								check={check}
@@ -344,11 +396,22 @@ export function NewStackWizard() {
 							/>
 						) : (
 							<StepReview
-								s={s}
+								s={sent}
 								patch={patch}
 								ctx={ctx}
 								checking={checking}
-								goto={goto}
+								runsOn={
+									boxes.multi ? (
+										<MachineBoxChip
+											machine={{ box: s.box as BoxId }}
+											boxes={boxes}
+										/>
+									) : undefined
+								}
+								box={far?.name}
+								goto={(to) =>
+									goto(steps.findIndex(([id]) => id === STEPS[to]?.[0]))
+								}
 							/>
 						)}
 					</div>
@@ -394,11 +457,13 @@ export function NewStackWizard() {
 							</Button>
 						) : (
 							<Button
-								variant={s.step === 3 && !s.publish ? "secondary" : "primary"}
+								variant={
+									base === 3 && !sent.publish && !far ? "secondary" : "primary"
+								}
 								iconRight="arrow-right"
 								onClick={next}
 							>
-								{s.step === 3 ? (s.publish ? "Continue" : "Skip") : "Continue"}
+								{base === 3 && !sent.publish && !far ? "Skip" : "Continue"}
 							</Button>
 						)}
 					</div>
