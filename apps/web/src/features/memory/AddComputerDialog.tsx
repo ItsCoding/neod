@@ -47,7 +47,8 @@ export function AddComputerDialog({ onClose }: { onClose: () => void }) {
 		refetchOnReconnect: false,
 	});
 	const computers = useComputers(WATCH_MS);
-	const [copied, setCopied] = useState(false);
+	// asked to copy: from then on the computer is waited for, also where the browser gives no clipboard (plain http)
+	const [copied, setCopied] = useState<boolean>();
 	const [now, setNow] = useState(() => Date.now());
 	useEffect(() => {
 		const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -66,10 +67,10 @@ export function AddComputerDialog({ onClose }: { onClose: () => void }) {
 
 	const copy = () => {
 		if (!data) return;
-		void copyText(data.command).then((done) => setCopied(done));
+		void copyText(data.command).then(setCopied);
 	};
 	const again = () => {
-		setCopied(false);
+		setCopied(undefined);
 		arrived.current = undefined;
 		setAttempt(Date.now());
 	};
@@ -178,12 +179,17 @@ export function AddComputerDialog({ onClose }: { onClose: () => void }) {
 						It gives that computer its own access to neod.
 					</p>
 				) : null}
-				{copied ? (
+				{copied === false ? (
+					<p className="mm-p t12">
+						The browser did not allow copying. Select the command and copy it.
+					</p>
+				) : null}
+				{copied === undefined ? null : (
 					<div className="mm-wait" role="status">
 						<Icon name="loader" spin />
 						<span>Waiting for the computer…</span>
 					</div>
-				) : null}
+				)}
 			</>
 		),
 	});
