@@ -12,12 +12,20 @@ import {
 	readlinkSync,
 } from "node:fs";
 import { basename, relative, resolve, sep } from "node:path";
-import { type ComposeIssue, NeoError } from "@neo/shared";
+import type { ComposeProject, DockerDriver } from "@neo/host";
+import { NeoError } from "@neo/shared";
 import { readTextOrNull } from "./compose-file.js";
+import {
+	type ComposeRefs,
+	composeRefs,
+	MAX_YAML,
+	variableRefIssues,
+} from "./compose-refs.js";
 import { isInside } from "./layout.js";
-import { isRefusedPath, outsideReferences, realPath } from "./risk.js";
+import { isRefusedPath, realPath } from "./risk.js";
 
 export const MAX_STACK_FILE = 8 * 1024 * 1024;
+export { MAX_YAML };
 
 /** Where a file of a stack may really lie. */
 export interface StackDirs {
@@ -103,7 +111,7 @@ function withStackFile<T>(
 			throw refuse("it is not a regular file. Put a plain file there");
 		if (info.size > max)
 			throw refuse(
-				`it is larger than ${Math.round(max / (1024 * 1024))} MB. Make it smaller`,
+				`it is larger than ${max < 1024 * 1024 ? `${max / 1024} kB` : `${Math.round(max / (1024 * 1024))} MB`}. Make it smaller`,
 			);
 		return use(fd);
 	} finally {
@@ -134,35 +142,76 @@ export function stackFileProblem(
 	}
 }
 
-/**
- * What `compose config` would read of a stack's folder, judged before it does (its own messages quote what it reads): the
- * compose file, the `.env` beside it, and every file the compose file names. `own`: a compose text neod holds itself.
- */
-export function composeReads(o: {
+export interface ReadsInput {
 	composeFile: string;
 	composeDir: string;
 	projectDir: string;
 	home?: string | null;
+	/** `composeFile` is a text neod holds itself. */
 	own?: boolean;
-}): ComposeIssue[] {
+	/** Compose is given env files of neod's own, so it does not read the `.env` of the folder. */
+	ownEnv?: boolean;
+}
+
+/** How a file of a stack's folder is read for what Compose opens. */
+export const stackReader =
+	(o: ReadsInput) =>
+	(path: string, max: number): string | null =>
+		o.own && path === o.composeFile
+			? readTextOrNull(path)
+			: readStackFile(path, { root: o.projectDir, home: o.home ?? null }, max);
+
+/**
+ * What `compose config` would read of a stack's folder, judged before it does (its own messages quote what it reads): the
+ * compose file, the `.env` beside it, and every file the compose file names. The paths with a variable are left for Compose
+ * to fill in (`variableRefIssues`).
+ */
+export function composeReads(o: ReadsInput): ComposeRefs {
 	const dirs = { root: o.projectDir, home: o.home ?? null };
-	const refused = stackFileProblem(resolve(o.composeDir, ".env"), dirs);
-	const issues = outsideReferences(
-		o.composeFile,
-		o.composeDir,
-		o.projectDir,
-		(path) =>
-			o.own && path === o.composeFile
-				? readTextOrNull(path)
-				: readStackFile(path, dirs),
-	);
+	const refused = o.ownEnv
+		? null
+		: stackFileProblem(resolve(o.composeDir, ".env"), dirs);
+	const refs = composeRefs({
+		composeFile: o.composeFile,
+		base: o.composeDir,
+		projectDir: o.projectDir,
+		read: stackReader(o),
+		strict: true,
+	});
 	if (refused)
-		issues.unshift({
+		refs.issues.unshift({
 			severity: "error",
 			code: "env-file",
 			service: null,
 			message: refused,
 			line: null,
 		});
-	return issues;
+	return refs;
+}
+
+/**
+ * Why Compose may not be let near the folder's own files; null when it may. `project` is how Compose would be called, `work`
+ * a private folder of neod's.
+ */
+export async function readsProblem(
+	o: ReadsInput,
+	compose: Pick<DockerDriver["compose"], "config">,
+	project: ComposeProject,
+	work: string,
+): Promise<string | null> {
+	const refs = composeReads(o);
+	const [first] = refs.issues.length
+		? refs.issues
+		: await variableRefIssues({
+				variables: refs.variables,
+				compose,
+				project: {
+					...project,
+					envFiles: project.envFiles.filter((file) => existsSync(file)),
+				},
+				work,
+				projectDir: o.projectDir,
+				read: stackReader(o),
+			});
+	return first?.message ?? null;
 }

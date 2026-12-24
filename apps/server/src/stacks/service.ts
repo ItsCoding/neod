@@ -95,6 +95,7 @@ import {
 	writeComposeFile,
 	writeFileAtomic,
 } from "./compose-file.js";
+import { rawRefIssues, variableRefIssues } from "./compose-refs.js";
 import { type AutoTrigger, type DeployedHook, Deployer } from "./deploy.js";
 import { StackEnv } from "./env.js";
 import { writeEnvFile } from "./envfile.js";
@@ -134,7 +135,14 @@ import {
 	withNotBack,
 } from "./rollback-files.js";
 import { type Seal, serverSeal } from "./seal.js";
-import { composeReads, readStackFile, StackFileRefused } from "./stack-file.js";
+import {
+	composeReads,
+	MAX_YAML,
+	readStackFile,
+	readsProblem,
+	StackFileRefused,
+	stackReader,
+} from "./stack-file.js";
 import type { StorageGates } from "./storage-gate.js";
 import {
 	type RevisionRow,
@@ -735,8 +743,13 @@ export class StackService {
 		// without a frozen model Compose reads the folder's compose file
 		const layout = this.layoutOf(row);
 		if (!existsSync(layout.frozen)) {
-			const [unsafe] = composeReads(layout);
-			if (unsafe) throw new NeoError("INVALID", unsafe.message);
+			const unsafe = await readsProblem(
+				layout,
+				this.opts.docker.compose,
+				this.projectOf(row),
+				layout.neoDir,
+			);
+			if (unsafe) throw new NeoError("INVALID", unsafe);
 		}
 		return this.projectOf(row);
 	}
@@ -1141,13 +1154,13 @@ export class StackService {
 		const layout = this.layoutOf(row);
 		const dirs = { root: layout.projectDir };
 		try {
-			return readStackFile(layout.composeFile, dirs);
+			return readStackFile(layout.composeFile, dirs, MAX_YAML);
 		} catch (error) {
 			if (!(error instanceof StackFileRefused)) throw error;
 			// the home folder is asked for only when the file leads out of the stack's own
 			const home = await this.linkHome(row);
 			if (!home) throw error;
-			return readStackFile(layout.composeFile, { ...dirs, home });
+			return readStackFile(layout.composeFile, { ...dirs, home }, MAX_YAML);
 		}
 	}
 
@@ -1596,18 +1609,19 @@ export class StackService {
 					? null
 					: (o.homeFolder ?? (await this.opts.homeBinds?.folder()) ?? null);
 			// before Compose: what it cannot read it quotes, and a pipe it waits for
-			const unsafe = composeReads({
+			const reads = {
 				composeFile: file,
 				composeDir: directory,
 				projectDir: projectRoot ?? directory,
 				home: linkHome,
 				own: source.kind === "inline",
-			});
-			if (unsafe.length > 0)
-				return rewriteWork(
+			};
+			const refusedCheck = (issues: ComposeIssue[]) =>
+				rewriteWork(
 					{
 						ok: false,
-						issues: [...written, ...unsafe],
+						// (the box's own reasons say it better than what is not here)
+						issues: written.length > 0 ? written : issues,
 						services: [],
 						variables: [],
 						risks: [],
@@ -1619,6 +1633,8 @@ export class StackService {
 							? join(this.roots.projects, input.name)
 							: null,
 				);
+			const refs = composeReads(reads);
+			if (refs.issues.length > 0) return refusedCheck(refs.issues);
 			const compose = this.opts.docker.compose;
 			let raw: Awaited<ReturnType<typeof compose.config>>["model"] | undefined;
 			try {
@@ -1626,6 +1642,23 @@ export class StackService {
 			} catch (error) {
 				return unreadable(error);
 			}
+			// the paths with a variable, and what Compose itself lists, before it opens one of them
+			const judged = {
+				base: directory,
+				projectDir: reads.projectDir,
+				read: stackReader(reads),
+			};
+			const unsafe = [
+				...rawRefIssues(raw, refs.variables, judged),
+				...(await variableRefIssues({
+					...judged,
+					variables: refs.variables,
+					compose,
+					project,
+					work,
+				})),
+			];
+			if (unsafe.length > 0) return refusedCheck(unsafe);
 			let interpolated: Awaited<ReturnType<typeof compose.config>>;
 			try {
 				interpolated = await compose.config(project, { interpolate: true });

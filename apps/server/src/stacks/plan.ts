@@ -2,6 +2,7 @@ import { dirname, join } from "node:path";
 import type { ComposeModel, DockerDriver } from "@neo/host";
 import {
 	type BoxId,
+	type ComposeIssue,
 	NeoError,
 	RISK_TEXT,
 	type RiskCode,
@@ -44,6 +45,7 @@ import {
 	writeComposeFile,
 	writeFileAtomic,
 } from "./compose-file.js";
+import { rawRefIssues, variableRefIssues } from "./compose-refs.js";
 import type { StackEnv } from "./env.js";
 import { protectedForBox, protectedPaths } from "./files-protect.js";
 import { bindExclusions, bindSourcesOf } from "./files-set.js";
@@ -76,7 +78,12 @@ import {
 } from "./risk.js";
 import { noteRollback, withNotBack } from "./rollback-files.js";
 import { serverSeal } from "./seal.js";
-import { composeReads, readStackFile } from "./stack-file.js";
+import {
+	composeReads,
+	MAX_YAML,
+	readStackFile,
+	stackReader,
+} from "./stack-file.js";
 import type { RevisionRow, StackRow, StackStore } from "./store.js";
 
 const AUTO_TRIGGERS = ["webhook", "poll", "image-update"];
@@ -259,7 +266,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 		}
 		writeComposeFile(layout.composeFile, revision.composeText);
 	} else if (row.source.kind === "directory") {
-		const text = readStackFile(layout.composeFile, stackDirs);
+		const text = readStackFile(layout.composeFile, stackDirs, MAX_YAML);
 		if (text === null)
 			throw new Error(`${layout.composeFile} does not exist any more`);
 		if (sha256Hex(text) !== revision.composeSha256)
@@ -276,7 +283,7 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 				{ commit: revision.commit, keep: e.guard.putBackTo() },
 			)
 		).commit;
-		const text = readStackFile(layout.composeFile, stackDirs);
+		const text = readStackFile(layout.composeFile, stackDirs, MAX_YAML);
 		if (text === null)
 			throw new Error("the compose file is not in the checkout");
 		store.updateRevision(row.id, p.rev, {
@@ -310,13 +317,17 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 	};
 	if (box) refuseForBox(boxWrittenRules(at.projectDir, revision.composeText));
 	// before Compose: what it cannot read it quotes, and a pipe it waits for
-	const [unreadable] = composeReads({
+	const reads = {
 		composeFile: layout.composeFile,
 		composeDir: layout.composeDir,
 		projectDir: layout.projectDir,
 		home: linkHome,
-	});
-	if (unreadable) throw new NeoError("INVALID", unreadable.message);
+	};
+	const refuseUnread = ([first]: ComposeIssue[]): void => {
+		if (first) throw new NeoError("INVALID", first.message);
+	};
+	const refs = composeReads(reads);
+	refuseUnread(refs.issues);
 	const checkProject = {
 		name: row.name,
 		directory: layout.composeDir,
@@ -325,6 +336,22 @@ export async function planDeploy(e: PlanEnv): Promise<Planned> {
 	};
 	const asWritten = (await compose.config(checkProject, { interpolate: false }))
 		.model;
+	// the paths with a variable, and what Compose itself lists, before it opens one of them
+	const judged = {
+		base: layout.composeDir,
+		projectDir: layout.projectDir,
+		read: stackReader(reads),
+	};
+	refuseUnread(rawRefIssues(asWritten, refs.variables, judged));
+	refuseUnread(
+		await variableRefIssues({
+			...judged,
+			variables: refs.variables,
+			compose,
+			project: checkProject,
+			work: e.work,
+		}),
+	);
 	const resolved = await compose.config(checkProject, { interpolate: true });
 	// for another box: the paths Compose resolved in the folder here are the ones below the stack's folder there
 	const raw = box

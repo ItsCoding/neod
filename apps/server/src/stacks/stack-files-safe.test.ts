@@ -400,6 +400,8 @@ services:
 		expect(readFileSync(h.service.layoutOf(row).frozenEnv, "utf8")).toBe(
 			"A=from-home\n",
 		);
+		// (also for the view of what gets deployed)
+		expect(existsSync(h.service.layoutOf(row).deployed)).toBe(true);
 	});
 });
 
@@ -431,6 +433,18 @@ describe("a stack made from a folder", () => {
 		expect(await h.service.draftWaiting("folder")).toBe(false);
 		expect((await action(row, "stop"))?.state).toBe("succeeded");
 		expect(await states("folder")).toEqual(["exited"]);
+	});
+
+	test("whose compose.yaml is too large to read as a compose file is neither shown nor deployed", async () => {
+		const { row, path } = await made("large");
+		write(
+			join(path, "compose.yaml"),
+			`${SIMPLE_COMPOSE}# ${"x".repeat(512 * 1024)}\n`,
+		);
+		const sentence =
+			"neod does not read compose.yaml: it is larger than 512 kB";
+		await expect(h.service.composeGet("large")).rejects.toThrow(sentence);
+		await expect(deploy(row)).rejects.toThrow(sentence);
 	});
 
 	test("whose compose.yaml is a pipe is stopped and removed without waiting for it", async () => {

@@ -1,0 +1,307 @@
+import { execFileSync } from "node:child_process";
+import {
+	mkdirSync,
+	mkdtempSync,
+	realpathSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { dirname, join } from "node:path";
+import { afterAll, beforeAll, describe, expect, test } from "vitest";
+import {
+	rawRefIssues,
+	variableRefIssues,
+} from "../../apps/server/src/stacks/compose-refs.js";
+import {
+	composeReads,
+	stackReader,
+} from "../../apps/server/src/stacks/stack-file.js";
+import { createRealDocker } from "../../packages/host/src/real/docker.js";
+import {
+	cleanupInnerDocker,
+	dockerExec,
+	dockerSpawn,
+	ensureDockerHost,
+} from "./docker-host.js";
+import { container, skipRealHost } from "./helpers.js";
+
+// What neod judges before Compose opens a file, held against the real Compose: each way of naming a file that neod refuses
+// is one Compose really follows, what Compose answers without the values is what neod expects, and ordinary stacks start.
+// The files lie at the same path here (where neod reads them) and in the dev target (where Compose does).
+
+const MINUTES = 60_000;
+const MARK = "of-another-stack";
+const web =
+	"services:\n  web:\n    image: busybox:1.37\n    command: ['sleep', '600']\n";
+/** A second service of another folder's compose file: what a stack must not be able to take in. */
+const OTHER = `services:\n  db:\n    image: busybox:1.37\n    command: ['true']\n    environment:\n      MARK: ${MARK}\n`;
+
+describe.skipIf(skipRealHost)("compose references against real Compose", () => {
+	let base = "";
+	beforeAll(() => {
+		ensureDockerHost();
+		cleanupInnerDocker();
+		base = realpathSync(mkdtempSync("/var/tmp/neo-refs-"));
+	}, 45 * MINUTES);
+	afterAll(() => {
+		cleanupInnerDocker();
+		execFileSync("docker", ["exec", container, "rm", "-rf", base]);
+		rmSync(base, { recursive: true, force: true });
+	}, 5 * MINUTES);
+
+	const driver = () =>
+		createRealDocker({ exec: dockerExec, spawn: dockerSpawn });
+
+	/** The folder of this machine, as it is, at the same path in the dev target. */
+	function carry(folder: string): void {
+		execFileSync("docker", ["exec", container, "mkdir", "-p", folder]);
+		execFileSync("docker", ["cp", `${folder}/.`, `${container}:${folder}`]);
+		execFileSync("docker", [
+			"exec",
+			container,
+			"chown",
+			"-R",
+			"neo:neo",
+			folder,
+		]);
+	}
+
+	/** A stack `name` of `files`, with another stack's folder beside it. */
+	function stack(name: string, files: Record<string, string>) {
+		const root = join(base, name);
+		const dir = join(root, "mine");
+		for (const [file, text] of Object.entries({
+			"../other/compose.yaml": OTHER,
+			"../other/.env": `MARK=${MARK}\n`,
+			".env": "",
+			...files,
+		})) {
+			mkdirSync(dirname(join(dir, file)), { recursive: true });
+			writeFileSync(join(dir, file), text);
+		}
+		const work = join(root, "work");
+		mkdirSync(work, { recursive: true });
+		carry(root);
+		const project = {
+			name: `neo-t-refs-${name}`,
+			directory: dir,
+			files: [join(dir, "compose.yaml")],
+			envFiles: [join(dir, ".env")],
+		};
+		const reads = {
+			composeFile: join(dir, "compose.yaml"),
+			composeDir: dir,
+			projectDir: dir,
+		};
+		return { dir, work, project, reads };
+	}
+
+	/** neod's gate as the deploy runs it: its own reading, then what Compose answers. */
+	async function gate(s: ReturnType<typeof stack>): Promise<string[]> {
+		const refs = composeReads(s.reads);
+		if (refs.issues.length > 0) return refs.issues.map((i) => i.message);
+		const compose = driver().compose;
+		const raw = (await compose.config(s.project, { interpolate: false })).model;
+		const judged = {
+			base: s.dir,
+			projectDir: s.dir,
+			read: stackReader(s.reads),
+		};
+		const asked: typeof compose.config = (project, o) => {
+			// (neod writes its own file beside the stack: the dev target needs it too)
+			carry(dirname(project.files[0] ?? ""));
+			return compose.config(project, o);
+		};
+		return [
+			...rawRefIssues(raw, refs.variables, judged),
+			...(await variableRefIssues({
+				...judged,
+				variables: refs.variables,
+				compose: { config: asked },
+				project: s.project,
+				work: s.work,
+			})),
+		].map((i) => i.message);
+	}
+
+	const seen = async (s: ReturnType<typeof stack>) =>
+		JSON.stringify(
+			(await driver().compose.config(s.project, { interpolate: true })).model,
+		);
+
+	const EXT = "extends: {file: ../other/compose.yaml, service: db}";
+
+	test.each<[string, Record<string, string>]>([
+		[
+			"default",
+			{ "compose.yaml": `${web}    env_file: "\${NOPE:-../other/.env}"\n` },
+		],
+		[
+			"dotenv",
+			{
+				"compose.yaml": `${web}    env_file: "\${WHERE}"\n`,
+				".env": "WHERE=../other/.env\n",
+			},
+		],
+		[
+			"merge-key",
+			{
+				"compose.yaml": `x-a: &a\n  ${EXT}\nservices:\n  web:\n    <<: *a\n    image: busybox:1.37\n`,
+			},
+		],
+		[
+			"second-document",
+			{ "compose.yaml": `${web}---\ninclude:\n  - ../other/compose.yaml\n` },
+		],
+		[
+			"line-break",
+			{
+				"compose.yaml": `# \u2028include: [../other/compose.yaml]\n${web}`,
+			},
+		],
+		[
+			"long-chain",
+			{
+				"compose.yaml": `include: [0.yaml]\n${web}`,
+				...Object.fromEntries(
+					Array.from({ length: 7 }, (_, i) => [
+						`${i}.yaml`,
+						i === 6
+							? "include: [../other/compose.yaml]\n"
+							: `include: [${i + 1}.yaml]\n`,
+					]),
+				),
+			},
+		],
+		[
+			"project-directory",
+			{
+				"compose.yaml": `include:\n  - path: sub/a.yaml\n    project_directory: .\n${web}`,
+				"sub/a.yaml":
+					"services:\n  more:\n    extends: {file: ../other/compose.yaml, service: db}\n",
+			},
+		],
+		[
+			"first-path",
+			{
+				"compose.yaml": `include:\n  - path: [a.yaml, sub/a.yaml]\n${web}`,
+				"a.yaml": "services: {}\n",
+				"sub/a.yaml":
+					"services:\n  more:\n    extends: {file: ../other/compose.yaml, service: db}\n",
+			},
+		],
+		[
+			"empty-env-list",
+			{
+				"compose.yaml": `include:\n  - path: sub/a.yaml\n    env_file: []\n${web}`,
+				"sub/a.yaml":
+					"services:\n  more:\n    image: busybox:1.37\n    environment:\n      MARK: ${MARK}\n",
+				"sub/.env": `MARK=${MARK}\n`,
+			},
+		],
+	])(
+		"%s: Compose takes in the other folder's file, and neod refuses it first",
+		async (name, files) => {
+			const s = stack(name, files);
+			// (the included file's `.env` leads to the other folder's)
+			if (name === "empty-env-list") {
+				rmSync(join(s.dir, "sub/.env"));
+				execFileSync("docker", [
+					"exec",
+					container,
+					"ln",
+					"-sfn",
+					"../../other/.env",
+					join(s.dir, "sub/.env"),
+				]);
+				execFileSync("ln", ["-s", "../../other/.env", join(s.dir, "sub/.env")]);
+			}
+			expect(await seen(s)).toContain(MARK);
+			const refused = await gate(s);
+			expect(refused.length).toBeGreaterThan(0);
+			expect(refused.join("\n")).not.toContain(MARK);
+		},
+		10 * MINUTES,
+	);
+
+	test(
+		"a seccomp profile of any name but unconfined and builtin is a file Compose reads",
+		async () => {
+			const s = stack("seccomp", {
+				"compose.yaml": `${web}    security_opt: ['seccomp:{p.json']\n`,
+				"{p.json": '{"defaultAction": "SCMP_ACT_ALLOW"}\n',
+			});
+			const docker = async (args: string[]) =>
+				(await dockerExec("docker", args)).stdout;
+			await docker([
+				"compose",
+				"--project-name",
+				s.project.name,
+				"-f",
+				join(s.dir, "compose.yaml"),
+				"up",
+				"--no-start",
+				"--pull",
+				"never",
+			]);
+			const id = (
+				await docker([
+					"ps",
+					"-aq",
+					"--filter",
+					`label=com.docker.compose.project=${s.project.name}`,
+				])
+			).trim();
+			const opts = await docker([
+				"inspect",
+				"--format",
+				"{{json .HostConfig.SecurityOpt}}",
+				id,
+			]);
+			expect(opts).toContain("SCMP_ACT_ALLOW");
+		},
+		10 * MINUTES,
+	);
+
+	test.each<[string, Record<string, string>]>([
+		[
+			"ordinary-variables",
+			{
+				"compose.yaml": `x-common: &common\n  restart: "no"\n${web}    <<: *common\n    env_file:\n      - \${ENV_FILE:-app.env}\n      - path: \${NOPE}\n        required: false\n      - path: local.env\n        required: false\n    label_file: labels\n`,
+				"app.env": "FROM_APP=1\n",
+				labels: "a=b\n",
+			},
+		],
+		[
+			"ordinary-include",
+			{
+				"compose.yaml": `include:\n  - path: sub/a.yaml\n    project_directory: sub\n  - plain.yaml\n${web}    extends: {file: base.yaml, service: base}\n---\nservices:\n  web:\n    environment:\n      SECOND: "1"\n`,
+				"base.yaml": "services:\n  base:\n    env_file: ${BASE:-base.env}\n",
+				"base.env": "FROM_BASE=1\n",
+				"plain.yaml": "services: {}\n",
+				"sub/a.yaml":
+					'services:\n  more:\n    image: busybox:1.37\n    command: ["sleep", "600"]\n    env_file: "${INNER}"\n',
+				"sub/.env": "INNER=inner.env\n",
+				"sub/inner.env": "FROM_INNER=1\n",
+			},
+		],
+	])(
+		"%s: nothing is refused and it starts",
+		async (name, files) => {
+			const s = stack(name, files);
+			expect(await gate(s)).toEqual([]);
+			const lines: string[] = [];
+			await driver().compose.up(s.project, {
+				pull: "never",
+				build: false,
+				wait: false,
+				waitTimeoutS: 60,
+				onLine: (line) => lines.push(line),
+			});
+			const states = (await driver().compose.ps(s.project)).map((c) => c.state);
+			expect(states.length).toBeGreaterThan(0);
+			expect(states.every((state) => state === "running")).toBe(true);
+		},
+		10 * MINUTES,
+	);
+});

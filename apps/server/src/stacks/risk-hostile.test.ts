@@ -10,9 +10,9 @@ import { join } from "node:path";
 import type { ComposeModel } from "@neo/host";
 import { RISK_MORE, riskDetail } from "@neo/shared";
 import { afterAll, describe, expect, test } from "vitest";
+import { composeRefs } from "./compose-refs.js";
 import {
 	footprintOf,
-	outsideReferences,
 	refusedPaths,
 	riskFlags,
 	unresolvedExternal,
@@ -31,6 +31,15 @@ const volume = (opts: Record<string, string>, extra = {}) =>
 		{ volumes: [{ type: "volume", source: "v", target: "/v" }] },
 		{ volumes: { v: { driver: "local", driver_opts: opts, ...extra } } },
 	);
+
+/** What the files of a stack name, judged without looking whether they are there. */
+const refsOf = (read: (path: string) => string | null) =>
+	composeRefs({
+		composeFile: `${DIR}/compose.yaml`,
+		base: DIR,
+		projectDir: DIR,
+		read,
+	}).issues;
 
 describe("top-level volumes are bind mounts by another name (C-1)", () => {
 	test("device /run with o=bind hands out the Docker socket", () => {
@@ -1005,9 +1014,7 @@ describe("smaller holes of the second review (G1-2 minors)", () => {
 		const files = (map: Record<string, string>) => (path: string) =>
 			map[path] ?? null;
 		const run = (map: Record<string, string>) =>
-			outsideReferences(`${DIR}/compose.yaml`, DIR, DIR, files(map)).map(
-				(i) => `${i.code}`,
-			);
+			refsOf(files(map)).map((i) => `${i.code}`);
 
 		test("an include of another stack's secrets file as env_file", () => {
 			expect(
@@ -1300,9 +1307,9 @@ describe("smaller holes of the third review (G1-3 minors)", () => {
 
 	test("M-6: an include path that holds a variable is refused, not skipped", () => {
 		const run = (text: string) =>
-			outsideReferences(`${DIR}/compose.yaml`, DIR, DIR, (p) =>
-				p === `${DIR}/compose.yaml` ? text : null,
-			).map((i) => `${i.code}`);
+			refsOf((p) => (p === `${DIR}/compose.yaml` ? text : null)).map(
+				(i) => `${i.code}`,
+			);
 		expect(run("include:\n  - ${WHERE}/x.yaml\n")).toEqual(["env-file"]);
 		expect(
 			run(

@@ -34,18 +34,13 @@ import {
 	riskDetail,
 	splitRiskKey,
 } from "@neo/shared";
-import { parse as parseYaml } from "yaml";
 import { SECCOMP_FILE } from "./box-rules.js";
 import { writeFileAtomic } from "./compose-file.js";
 import { homeClass, plainPath } from "./home-path.js";
 import { cidrOverlaps } from "./ipam.js";
 import { isInside } from "./layout.js";
 import { type Seal, unkeptSeal } from "./seal.js";
-import {
-	type StackDirs,
-	StackFileRefused,
-	stackFileProblem,
-} from "./stack-file.js";
+import { type StackDirs, stackFileProblem } from "./stack-file.js";
 
 type Obj = Record<string, unknown>;
 const isObj = (value: unknown): value is Obj =>
@@ -416,7 +411,7 @@ export function realPath(path: string, base = "/", depth = 0): string {
 }
 
 /** What D7 judges: the path as written (resolved) and its real path. Either one matching refuses. */
-const refusedEither = (
+export const refusedEither = (
 	path: string,
 	base: string,
 	readOnly = false,
@@ -502,7 +497,7 @@ interface HostRef {
 
 const LOCAL_CONTEXT_REMOTE = /^([a-z][a-z0-9+.-]*:|[\w.-]+@[\w.-]+:)/i;
 /** A build context, `additional_contexts` value or Dockerfile that names a path on this host. */
-const isLocalContext = (value: string): boolean =>
+export const isLocalContext = (value: string): boolean =>
 	!LOCAL_CONTEXT_REMOTE.test(value);
 
 /** Propagation modes that hand mounts made inside on to the host, or take the host's in. */
@@ -961,143 +956,6 @@ export function refusedPaths(
 
 /** The log drivers that write on the host and connect nowhere. */
 const LOG_DRIVERS = new Set(["local", "json-file", "journald", "none"]);
-
-/**
- * M-b: `include` (its `path`, `env_file` and `project_directory`) and `extends.file` are read by Compose as neo and are
- * merged away before the model reaches the checks above. Reads the compose file itself (and what it names inside the
- * project, a few levels deep) and refuses every such path that leaves the project folder. Every other file Compose or a
- * build reads from a path in the folder goes through `read` too (the env and label files, the `.env` beside an included
- * file, the Dockerfile): a `StackFileRefused` of it is an error of the file.
- */
-export function outsideReferences(
-	composeFile: string,
-	base: string,
-	projectDir: string,
-	read: (path: string) => string | null,
-	seen = new Set<string>(),
-	depth = 0,
-): ComposeIssue[] {
-	const out: ComposeIssue[] = [];
-	const project = realPath(projectDir);
-	const judged = (path: string): string | null => {
-		try {
-			return read(path);
-		} catch (error) {
-			if (!(error instanceof StackFileRefused)) throw error;
-			out.push(issue("env-file", null, error.message));
-			return null;
-		}
-	};
-	const text = judged(composeFile);
-	if (text === null || depth > 5 || seen.has(composeFile)) return out;
-	seen.add(composeFile);
-	let doc: unknown;
-	try {
-		// no duplicate-key check: it is quadratic, and Compose refuses a duplicate itself
-		doc = parseYaml(text, { uniqueKeys: false, prettyErrors: false });
-	} catch {
-		return out;
-	}
-	if (!isObj(doc)) return out;
-	const check = (raw: unknown, from: string, what: string, follow: boolean) => {
-		if (typeof raw !== "string") return;
-		// A value Compose interpolates from the project's own `.env` (which a container can write) cannot be judged here.
-		if (raw.includes("$")) {
-			out.push(
-				issue(
-					"env-file",
-					null,
-					`${what} ${raw} holds a variable and cannot be checked: write the path`,
-				),
-			);
-			return;
-		}
-		const resolved = isAbsolute(raw) ? resolve(raw) : resolve(from, raw);
-		const hit = refusedEither(raw, from);
-		if (hit)
-			out.push(
-				issue(
-					"refused-path",
-					null,
-					`${what} ${raw} is not allowed (${hit} belongs to neod or to the host's system)`,
-				),
-			);
-		else if (!isInside(project, realPath(resolved)))
-			out.push(
-				issue(
-					"env-file",
-					null,
-					`${what} ${raw} must be inside the project folder`,
-				),
-			);
-		else if (follow)
-			out.push(
-				...outsideReferences(
-					resolved,
-					dirname(resolved),
-					projectDir,
-					read,
-					seen,
-					depth + 1,
-				),
-			);
-	};
-	const each = (v: unknown): unknown[] => (Array.isArray(v) ? v : [v]);
-	/** A file read as it is: one written outside the folder is judged with the model, one inside it may lead away. */
-	const plain = (raw: unknown, from: string) => {
-		if (typeof raw !== "string" || raw.includes("$")) return;
-		const path = resolve(from, raw);
-		if (isInside(resolve(projectDir), path)) judged(path);
-	};
-	for (const entry of list(doc.include)) {
-		// Compose fills in an included file from the `.env` beside it (or beside its project directory)
-		const first = isObj(entry) ? each(entry.path)[0] : entry;
-		const own = isObj(entry) ? entry.project_directory : undefined;
-		if (typeof first === "string" && !(isObj(entry) && entry.env_file))
-			plain(
-				".env",
-				typeof own === "string"
-					? resolve(base, own)
-					: dirname(resolve(base, first)),
-			);
-		if (typeof entry === "string") check(entry, base, "the include", true);
-		else if (isObj(entry)) {
-			for (const p of each(entry.path)) check(p, base, "the include", true);
-			for (const p of each(entry.env_file)) {
-				check(p, base, "the include env_file", false);
-				plain(p, base);
-			}
-			check(
-				entry.project_directory,
-				base,
-				"the include project_directory",
-				false,
-			);
-		}
-	}
-	if (isObj(doc.services))
-		for (const svc of Object.values(doc.services)) {
-			if (!isObj(svc)) continue;
-			const ext = svc.extends;
-			if (isObj(ext)) check(ext.file, base, "the extends file", true);
-			for (const key of ["env_file", "label_file"])
-				for (const file of envFilesOf(svc, key)) plain(file, base);
-			const build =
-				typeof svc.build === "string" ? { context: svc.build } : svc.build;
-			if (!isObj(build)) continue;
-			const context = typeof build.context === "string" ? build.context : ".";
-			if (!isLocalContext(context)) continue;
-			plain(context, base);
-			if (build.dockerfile_inline === undefined)
-				plain(
-					typeof build.dockerfile === "string"
-						? build.dockerfile
-						: "Dockerfile",
-					resolve(base, context),
-				);
-		}
-	return out;
-}
 
 const SECURITY_UNCONFINED = /^(seccomp|apparmor|systempaths)[:=]unconfined$/i;
 

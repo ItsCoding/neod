@@ -19,6 +19,7 @@ import {
 	riskKey,
 } from "./risk.js";
 import type { Seal } from "./seal.js";
+import { readsProblem } from "./stack-file.js";
 import type { RevisionRow, StackRow } from "./store.js";
 
 /**
@@ -106,16 +107,22 @@ export async function revisionModel(o: {
 		plain: o.revision.envPlain,
 		secrets: "unknown",
 	});
+	const project = {
+		name: o.row.name,
+		directory: o.work,
+		files: [file],
+		envFiles: [env.stackEnv, env.secretsEnv],
+	};
 	try {
-		const { model } = await o.compose.config(
-			{
-				name: o.row.name,
-				directory: o.work,
-				files: [file],
-				envFiles: [env.stackEnv, env.secretsEnv],
-			},
-			{ interpolate: true },
+		// (an old revision may name a file Compose would read from somewhere else)
+		const unsafe = await readsProblem(
+			{ composeFile: file, composeDir: o.work, projectDir: o.work, own: true },
+			o.compose,
+			project,
+			o.work,
 		);
+		if (unsafe !== null) return null;
+		const { model } = await o.compose.config(project, { interpolate: true });
 		return rebasePaths(model, o.work, o.folder);
 	} catch {
 		// the text alone makes no model (another file of the repository, a secret where Compose checks the value)

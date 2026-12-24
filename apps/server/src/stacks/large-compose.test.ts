@@ -1,8 +1,8 @@
 import { describe, expect, test } from "vitest";
 import { iconLabelOf } from "../desktop/icon-label.js";
 import { plannedBinds } from "../disk/owners.js";
+import { composeRefs } from "./compose-refs.js";
 import { composeTextBindSources } from "./files-set.js";
-import { outsideReferences } from "./risk.js";
 
 // An app of the catalog becomes the compose file of a stack, which neo reads in several places on its own. A large map
 // in it must not hold the panel: the YAML library's duplicate-key check is quadratic (Compose refuses duplicates itself).
@@ -18,12 +18,12 @@ describe("a compose file with a very large map", () => {
 		[
 			"the deploy's outside references",
 			() =>
-				outsideReferences(
-					"/srv/stacks/a/compose.yaml",
-					"/srv/stacks/a",
-					"/srv/stacks/a",
-					() => text,
-				),
+				composeRefs({
+					composeFile: "/srv/stacks/a/compose.yaml",
+					base: "/srv/stacks/a",
+					projectDir: "/srv/stacks/a",
+					read: () => text,
+				}),
 		],
 	])("is read in linear time: %s", { timeout: 60_000 }, (_, read) => {
 		const start = performance.now();

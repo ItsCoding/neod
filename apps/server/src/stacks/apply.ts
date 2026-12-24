@@ -243,13 +243,6 @@ const emptyResult = (env: ApplyEnv, step: string): StackApplyResult => ({
 	step,
 });
 
-/** Why Compose is not let near the folder's own files; null when it may read them. */
-const folderProblem = (o: {
-	composeFile: string;
-	composeDir: string;
-	projectDir: string;
-}): string | null => composeReads(o)[0]?.message ?? null;
-
 /**
  * A lifecycle action without Compose, for a stack with no frozen model whose folder neod does not read: what runs is
  * stopped, started or removed as it is. Nothing new is made.
@@ -292,7 +285,9 @@ async function applyAction(
 	const compose = env.docker.compose;
 	const services = input.service ? [input.service] : undefined;
 	// without a frozen model Compose reads the folder's compose file
-	const unsafe = existsSync(layout.frozen) ? null : folderProblem(layout);
+	const unsafe = existsSync(layout.frozen)
+		? null
+		: await readsProblem(layout, compose, project, layout.neoDir);
 	if (unsafe) {
 		await actOnContainers(input, env, unsafe);
 		return emptyResult(env, action);
@@ -349,7 +344,17 @@ async function applyRemove(
 		join(r.neoDir, "stack.env"),
 		join(r.neoDir, "secrets.env"),
 	].filter((f) => existsSync(f));
-	const unsafe = folderProblem(r);
+	const unsafe = await readsProblem(
+		r,
+		docker.compose,
+		{
+			name: input.name,
+			directory: r.composeDir,
+			files: [],
+			envFiles: [join(r.composeDir, ".env"), ...variables],
+		},
+		r.neoDir,
+	);
 	// a folder neod does not read: the model the containers were made from, where there is one
 	const frozen = join(r.neoDir, "frozen.json");
 	const project: ComposeProject = {
@@ -459,7 +464,8 @@ async function applyDeploy(
 	// "What gets deployed": the merged text is made now, without any value filled in (`frozen.json` holds them
 	// all and is never shown). It is a view only, so a Compose that cannot make it does not stop the deploy.
 	try {
-		const unsafe = folderProblem(l);
+		// (the env files are neod's own here, so the folder's `.env` is not read; nothing opens an env_file)
+		const unsafe = composeReads({ ...l, ownEnv: true }).issues[0]?.message;
 		if (unsafe) throw new Error(unsafe);
 		const merged = await compose.mergedText({
 			name: input.name,

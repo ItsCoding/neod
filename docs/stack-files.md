@@ -61,20 +61,42 @@ longer keeps (the same count and days as the revision history), drops `pre-rollb
 
 ## What neod reads in a stack's folder
 
-An app may write in its folder, and neod and Compose run with more rights than the app. So a file of a stack's folder
-(`compose.yaml`, `.env`, a file named by `include`, `extends`, `env_file` or `label_file`, the `.env` beside an included file, a
-build's folder and Dockerfile, a seccomp profile in the folder) is used only when:
+An app may write in its folder, and neod and Compose run with more rights than the app. So before Compose opens a file for a
+deploy (and for the editor's check), neod judges it: `compose.yaml`, `.env`, every file named by `include`, `extends`, `env_file`
+and `label_file`, the `.env` of an included file, a build's folder and Dockerfile, and a seccomp profile file.
 
-- it is a plain file, at most 8 MB (a seccomp profile: 1 MB). A pipe or a device is refused, not waited for;
+A file is used only when:
+
+- it is a plain file. A pipe or a device is refused, not waited for;
+- it is not too large: a compose file, also an included or extended one, 512 kB, and 1 MB for all of a stack's together (the
+  largest app template of the public stores is 149 kB); a seccomp profile 1 MB; other files 8 MB;
 - a link on the way leads to a place inside the same stack folder (for a git stack: the checkout). For a stack made from a folder
-  or typed in (App Store apps too) it may also lead into your home folder, but not into a dot folder there. neod itself cannot look
-  into `/home` on the server, so such a file still cannot be opened there. What `include`, `extends`, `env_file` and
-  `label_file` name must stay inside the stack folder, as before.
+  or typed in (App Store apps too), `compose.yaml`, `.env`, a build's folder and Dockerfile and a seccomp profile may also lead
+  into your home folder, but not into a dot folder there. neod itself cannot look into `/home` on the server, so such a file
+  still cannot be opened there. What `include`, `extends`, `env_file` and `label_file` name may not.
 
-Anything else is refused with a sentence that names the file and says what to do, never what is in it or where a link leads. It
-refuses the new deploy (and the editor's check, the compose tab, the list of `.env` variables) only: what runs keeps running and
-can be stopped, started and removed. For a stack without a frozen model those actions act on its containers directly, and `up` is
-refused.
+What the compose file names:
+
+- `include`, `extends`, `env_file` and `label_file` stay inside the stack folder, written from the folder or in full. A path that
+  starts with `~`, or a full path with `..` in it, is refused;
+- `include` and `extends` name a file of the folder: not one from the network (a Git or OCI address), and without a variable.
+  neod follows them 16 files deep, 64 in all. An include inside an included file cannot give its own `env_file` or
+  `project_directory` from the folder;
+- an `env_file` or `label_file` path may hold a variable (`${ENV_FILE:-app.env}`). Compose fills it in first, from a file of
+  neod's own that holds nothing but these texts, and the answer is judged by the same rules before Compose opens it;
+- a file that is named and is not there is refused, unless the entry says `required: false` or only a profile starts the service.
+
+neod reads only what it can read the way Compose does. It refuses a compose file that is not valid YAML (naming the line), not
+UTF-8, holds one of the unusual line breaks (U+0085, U+2028, U+2029), or uses YAML tags of its own. `!reset` and `!override` are
+accepted under the keys of a service that name no file (`ports`, `volumes`, `environment` and the like).
+
+Anything else is refused with a sentence of neod's that names what it is about and says what to do: never what a file holds,
+where a link leads or what a variable stands for. It refuses the new deploy (and the editor's check, the compose tab, the list of
+`.env` variables) only: what runs keeps running and can be stopped, started and removed. For a stack without a frozen model those
+actions act on its containers directly, and `up` is refused.
+
+The check comes first and Compose reads afterwards. A program that keeps rewriting the folder at that moment is not fully shut
+out by it.
 
 A seccomp profile file is copied into the stack's state folder (`profiles/`) as it was checked and approved, and the containers
 are made from the copy, also at an `up` after a `down`. When the file in the folder changes, the next deploy asks again. A stack

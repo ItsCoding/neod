@@ -11,6 +11,7 @@ import {
 	ServiceName,
 } from "@neo/shared";
 import { readTextOrNull } from "./compose-file.js";
+import { composeRefs } from "./compose-refs.js";
 import type { HomeReport } from "./home-binds.js";
 import { homeClass, plainPath } from "./home-path.js";
 import { isInside } from "./layout.js";
@@ -19,7 +20,6 @@ import {
 	type ExternalInventory,
 	type Footprint,
 	homeRefsOf,
-	outsideReferences,
 	type PanelMount,
 	type Policy,
 	profileIssues,
@@ -418,30 +418,32 @@ export function analyzeCompose(
 	if (ctx.home)
 		issues.push(...homeIssues(model, dirs, ctx.home, ctx.strictHome === true));
 	else if (ctx.homeDown) issues.push(...homeDownIssues(model, dirs));
-	if (ctx.composeFile)
+	if (ctx.composeFile) {
+		const { path: composeFile, base } = ctx.composeFile;
 		issues.push(
-			...outsideReferences(
-				ctx.composeFile.path,
-				ctx.composeFile.base,
-				ctx.projectDir,
+			...composeRefs({
+				composeFile,
+				base,
+				projectDir: ctx.projectDir,
 				// What a stack's folder holds was judged before Compose read it (`composeReads`, which says why not); here
 				// what neod does not read says nothing. For a stack on another box these paths are that box's.
-				(path) => {
+				read: (path, max) => {
 					try {
 						// (the text of an inline stack that is checked in a private folder of neod's own)
-						return path === ctx.composeFile?.path &&
-							!isInside(ctx.projectDir, path)
+						return path === composeFile && !isInside(ctx.projectDir, path)
 							? readTextOrNull(path)
-							: readStackFile(path, {
-									root: ctx.projectDir,
-									home: ctx.linkHome ?? null,
-								});
+							: readStackFile(
+									path,
+									{ root: ctx.projectDir, home: ctx.linkHome ?? null },
+									max,
+								);
 					} catch {
 						return null;
 					}
 				},
-			),
+			}).issues,
 		);
+	}
 	for (const message of unresolvedExternal(model, ctx.existing))
 		issues.push({
 			severity: ctx.strictExternal ? "error" : "warning",
