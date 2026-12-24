@@ -179,9 +179,9 @@ export function DriveTiles({
 	const perDay = perDayText(view);
 	const timeZone = useHostInfo().data?.timeZone;
 	const { estimate } = view;
-	// a drive that sleeps, or could not be read, keeps its last values: its temperature is not the one of now
-	const readAt =
-		view.state === null || view.state === "ok" ? null : view.readAt;
+	// a drive that sleeps, could not be read or was not asked since neod started keeps its last values: its temperature is not
+	// the one of now
+	const readAt = view.state === "ok" ? null : view.readAt;
 	return (
 		<dl className="drv-tiles">
 			<Tile

@@ -235,7 +235,7 @@ the other fails.
 | Total written | the drive's own count since it was made | **Written since** a date, neod's own count, when the drive has no usable figure |
 | Written per day | neod's count, the average of the full days counted (30 at most), today left out | **Not yet** before the first full day; **Nothing** below 50 MB a day |
 | Time left | from the wear figure and the rate, else (also where the wear figure is still too coarse) from the maker's rating you typed in | the card says why: fewer than 7 days counted, a hard disk, almost nothing written, too little wear to work from, no total (yet), no health data, a failing drive, past the maker's figure (100 % used, or more written than the rating) |
-| Temperature | the last reading | **Not reported**; **Unknown**, with when it was last read, while the box does not answer, the drive sleeps or it could not be read |
+| Temperature | the last reading | **Not reported**; **Unknown** while the box does not answer (the banner says from when), and, with when it was last read, while the drive sleeps, could not be read or was not asked since neod started |
 
 Where the wear figure says too little and the drive has a total, the card offers **Type in the maker's rating** (the TBW figure of
 the data sheet). neod keeps it with the drive. A day that was not counted is a dash in the chart, not a zero. A reading of the

@@ -527,6 +527,17 @@ describe("Disk > Drives, health", () => {
 		expect(within(here).getByText("last read yesterday at 21:40")).toBeTruthy();
 	});
 
+	it("shows no stored temperature as current before the drive was asked again", async () => {
+		answer(
+			[view({ over: { state: null, readAt: at(1, 21, 40) } })],
+			boxes(false),
+		);
+		const { frame } = await open();
+		const here = await cardOf(frame, "Drives");
+		expect(within(here).queryByText("38 °C")).toBeNull();
+		expect(within(here).getByText("last read yesterday at 21:40")).toBeTruthy();
+	});
+
 	it("takes absurd hours of a drive without breaking, and the larger count of failed reads", () => {
 		const base = view();
 		const facts = base.facts as NonNullable<typeof base.facts>;
