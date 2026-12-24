@@ -52,7 +52,9 @@ test.describe("two boxes, and a drive that does not say how worn it is", () => {
 		await expect(second.getByRole("table")).toHaveCount(0);
 
 		const card = disk.locator(".card").filter({ hasText: "WDC WD20EFRX" });
-		await expect(card.getByText("Not reported")).toBeVisible(FIRST_ROUND);
+		// not before it was asked: until then its temperature is "Not reported" as well
+		await expect(card.getByText("Healthy")).toBeVisible(FIRST_ROUND);
+		await expect(card.getByText("Not reported")).toBeVisible();
 		await expectNoSidewaysScroll(page);
 
 		// the sheet, at its own address
