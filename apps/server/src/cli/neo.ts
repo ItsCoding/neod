@@ -16,7 +16,11 @@ import {
 	LOGIN_LABEL,
 	NETWORK_LABELS,
 	NeoError,
+	ownerRefOf,
+	ownerSlotOf,
 	PersonEmail,
+	panelHost,
+	zoneOf,
 } from "@neo/shared";
 import Database from "better-sqlite3";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
@@ -68,6 +72,11 @@ import {
 	stackExposure,
 } from "../db/schema.js";
 import { parseFeatureList } from "../feature-list.js";
+import {
+	forgetOtherNeod,
+	markOtherNeod,
+	otherNeodProblem,
+} from "../gateway/other-neod.js";
 import { RouteStore } from "../gateway/routes.js";
 import { readGatewaySettings, setGatewayLocked } from "../gateway/service.js";
 import { encrypt } from "../secrets/cipher.js";
@@ -75,12 +84,13 @@ import { generateKeyFile, loadKeyFile } from "../secrets/keyfile.js";
 import { unwrapWithRecovery, wrapKeyForRecovery } from "../secrets/recovery.js";
 import { generateEd25519 } from "../secrets/sshkey.js";
 import { SecretStore } from "../secrets/store.js";
+import { addAlsoAt, parseAlsoAt, removeAlsoAt } from "../settings/also-at.js";
 import { EXIT } from "./exit.js";
 import type { RestoreSelfDeps } from "./restore-self.js";
 import type { WallCheckCliDeps } from "./wall-check.js";
 
 const USAGE =
-	"Usage: neo reset-password | disable-2fa | sessions revoke [<session-id>] | signin unlock | device list | device approve [--button] | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none | app-login show [--keys] | app-login owner --email <address|none> [--name <display name>] | app-login rotate-key [--now] | app-login public [<hostname> tell on|off [--nothing-else-reaches-it]] | app-login guest list | app-login guest add --name <name> --email <address> --short <short name> | app-login guest link|off|on|remove|undo <short name> | app-login guest give|take <short name> <label> | app-login guest passkey-remove <short name> <id> | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)";
+	"Usage: neo reset-password | disable-2fa | sessions revoke [<session-id>] | signin unlock | device list | device approve [--button] | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none | gateway other-neod <label> --host <name> | gateway other-neod <label> off | gateway also-at <url> | gateway also-at off <url> | app-login show [--keys] | app-login owner --email <address|none> [--name <display name>] | app-login rotate-key [--now] | app-login public [<hostname> tell on|off [--nothing-else-reaches-it]] | app-login guest list | app-login guest add --name <name> --email <address> --short <short name> | app-login guest link|off|on|remove|undo <short name> | app-login guest give|take <short name> <label> | app-login guest passkey-remove <short name> <id> | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)";
 /**
  * A name from the database as one safe field on the terminal: control, C1, separator and bidi characters (and the tab that splits the
  * columns) print as `\u{hex}`, so a name cannot act on the terminal or make a line read differently from what it is.
@@ -896,6 +906,99 @@ async function appLogin(
 	}
 }
 
+/** `gateway other-neod`: marks an address as another neod that answers to `host`; without `host`, takes the mark away. */
+function markAddress(
+	db: Db,
+	now: number,
+	label: string,
+	host: string | undefined,
+	io: CliIo,
+): number {
+	const route = new RouteStore(db, () => now)
+		.list()
+		.find((r) => r.label === label);
+	const { names } = readGatewaySettings(db);
+	if (!route || !names) {
+		io.err(`There is no address named ${printable(label)}.`);
+		return EXIT.failed;
+	}
+	const zone = zoneOf(names);
+	if (host === undefined) {
+		if (
+			!forgetOtherNeod(
+				db,
+				route.owner.kind,
+				ownerRefOf(route.owner),
+				ownerSlotOf(route.owner),
+			)
+		) {
+			io.out(`${label}: not marked; nothing to do.`);
+			return EXIT.done;
+		}
+		writeAudit(db, now, {
+			actor: ACTOR,
+			action: "gateway.other-neod off",
+			target: label,
+		});
+		io.out(
+			`${label}: no longer marked. Within a minute the gateway serves it like any other app.`,
+		);
+		return EXIT.done;
+	}
+	const problem = otherNeodProblem(route, host, zone);
+	if (problem) {
+		io.err(problem);
+		return EXIT.failed;
+	}
+	markOtherNeod(db, now, route.owner, host);
+	writeAudit(db, now, {
+		actor: ACTOR,
+		action: "gateway.other-neod on",
+		target: label,
+	});
+	io.out(
+		`${label}: marked as another neod. Within a minute its own sign-in cookies and headers pass to it, under the name ${host}.`,
+	);
+	io.out(
+		`On that server, run: sudo neo gateway also-at https://${label}.${zone}`,
+	);
+	return EXIT.done;
+}
+
+/** `gateway also-at`: one more address, or one less, that this panel answers to. */
+function alsoAt(
+	db: Db,
+	now: number,
+	url: string,
+	add: boolean,
+	io: CliIo,
+): number {
+	const origin = parseAlsoAt(url);
+	const changed = add
+		? addAlsoAt(db, origin, now)
+		: removeAlsoAt(db, origin, now);
+	if (changed)
+		writeAudit(db, now, {
+			actor: ACTOR,
+			action: `gateway.also-at ${add ? "add" : "remove"}`,
+		});
+	io.out(
+		add
+			? `This panel also answers to ${origin}.`
+			: changed
+				? `This panel no longer answers to ${origin}.`
+				: `${origin} was not one of this panel's addresses.`,
+	);
+	const { names } = readGatewaySettings(db);
+	if (add)
+		io.out(
+			names
+				? `On the server that publishes it: sudo neo gateway other-neod <label> --host ${panelHost(names)}`
+				: "That server reaches this one through this gateway, which is not set up yet (Settings > Network).",
+		);
+	return EXIT.done;
+}
+
 /** Runs one command and returns the exit code. `env`, `io` and `now` are parameters so a test can drive it. */
 export async function runNeo(
 	argv: string[],
@@ -984,6 +1087,30 @@ export async function runNeo(
 		try {
 			runMigrations(db);
 			return openAddress(db, now(), rest[0] ?? "", io);
+		} catch (error) {
+			io.err(error instanceof Error ? error.message : "The command failed.");
+			return EXIT.failed;
+		} finally {
+			db.$client.close();
+		}
+	}
+	const marking =
+		command === "gateway" &&
+		sub === "other-neod" &&
+		(rest.length === 2
+			? rest[1] === "off"
+			: rest.length === 3 && rest[1] === "--host");
+	const also =
+		command === "gateway" &&
+		sub === "also-at" &&
+		(rest.length === 1 || (rest.length === 2 && rest[0] === "off"));
+	if (marking || also) {
+		const db = openDb(env.NEO_DB ?? DEFAULT_DB);
+		try {
+			runMigrations(db);
+			return marking
+				? markAddress(db, now(), rest[0] ?? "", rest[2], io)
+				: alsoAt(db, now(), rest.at(-1) ?? "", rest.length === 1, io);
 		} catch (error) {
 			io.err(error instanceof Error ? error.message : "The command failed.");
 			return EXIT.failed;

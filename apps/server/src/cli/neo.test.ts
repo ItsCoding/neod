@@ -39,6 +39,7 @@ import {
 	appPerson,
 	appPublic,
 	audit,
+	gatewayNeod,
 	owner,
 	passkey,
 	publicHostname,
@@ -52,6 +53,7 @@ import { RouteStore } from "../gateway/routes.js";
 import { decrypt, encrypt } from "../secrets/cipher.js";
 import { generateKeyFile, loadKeyFile } from "../secrets/keyfile.js";
 import { unwrapWithRecovery } from "../secrets/recovery.js";
+import { readAlsoAt } from "../settings/also-at.js";
 import { type CliIo, EXIT, readLine, runNeo } from "./neo.js";
 
 describe("readLine", () => {
@@ -1739,5 +1741,116 @@ describe("neod app-login guest", () => {
 			expect(f.err[0]).toContain("app-login guest add");
 		}
 		expect(f.row()).toBeUndefined();
+	});
+});
+
+describe("neo gateway other-neod", () => {
+	const HOST = "neo.lab2.example.com";
+
+	async function published() {
+		const made = await fixture();
+		setGatewayNames(made.db, "example.com");
+		const routes = new RouteStore(made.db, () => T);
+		const put = (
+			id: string,
+			label: string,
+			scheme: "http" | "https" = "https",
+		) =>
+			routes.put({
+				owner: { kind: "app", id },
+				label,
+				upstream: {
+					host: "192.168.1.11",
+					port: 443,
+					scheme,
+					tlsInsecure: false,
+				},
+				access: { kind: "any" },
+			});
+		const marks = () => made.db.select().from(gatewayNeod).all();
+		const actions = () =>
+			made.db
+				.select()
+				.from(audit)
+				.all()
+				.filter((r) => r.action.startsWith("gateway.other-neod"))
+				.map((r) => [r.actor, r.action, r.target]);
+		return { ...made, put, marks, actions };
+	}
+
+	test("an address is marked, told what to do there, and unmarked", async () => {
+		const { put, run, out, marks, actions } = await published();
+		put("secondsecond", "second");
+		expect(await run("gateway", "other-neod", "second", "--host", HOST)).toBe(
+			EXIT.done,
+		);
+		expect(marks()).toMatchObject([
+			{ ownerKind: "app", ownerRef: "secondsecond", host: HOST },
+		]);
+		expect(out.join("\n")).toContain(
+			"sudo neo gateway also-at https://second.lab.example.com",
+		);
+		expect(await run("gateway", "other-neod", "second", "off")).toBe(EXIT.done);
+		expect(marks()).toEqual([]);
+		expect(actions()).toEqual([
+			["cli", "gateway.other-neod on", "second"],
+			["cli", "gateway.other-neod off", "second"],
+		]);
+	});
+
+	test("what cannot be another neod is refused and nothing is stored", async () => {
+		const { put, run, err, marks } = await published();
+		put("plainplainpl", "plain", "http");
+		put("secondsecond", "second");
+		for (const argv of [
+			["nothing", "--host", HOST],
+			["plain", "--host", HOST],
+			["second", "--host", "192.168.1.11"],
+			["second", "--host", "neo.lab.example.com"],
+			["second", "--host", `https://${HOST}`],
+			["second", "--host", `${HOST}:443`],
+		])
+			expect(await run("gateway", "other-neod", ...argv), argv.join(" ")).toBe(
+				EXIT.failed,
+			);
+		for (const argv of [
+			["second"],
+			["second", "on"],
+			["second", "--host"],
+			["second", HOST],
+			["second", "--host", HOST, "--force"],
+		])
+			expect(await run("gateway", "other-neod", ...argv), argv.join(" ")).toBe(
+				EXIT.usage,
+			);
+		expect(err.join("\n")).toContain("no address named nothing");
+		expect(err.join("\n")).toContain("https");
+		expect(marks()).toEqual([]);
+	});
+
+	test("also-at adds and removes another address of this panel", async () => {
+		const { db, run, out, err } = await published();
+		const url = "https://second.lab.example.com";
+		expect(await run("gateway", "also-at", url)).toBe(EXIT.done);
+		expect(readAlsoAt(db)).toEqual([url]);
+		for (const bad of ["http://second.lab.example.com", `${url}/panel`])
+			expect(await run("gateway", "also-at", bad), bad).toBe(EXIT.failed);
+		expect(err.join("\n")).toContain("https");
+		expect(await run("gateway", "also-at", "off", url)).toBe(EXIT.done);
+		expect(readAlsoAt(db)).toEqual([]);
+		expect(await run("gateway", "also-at")).toBe(EXIT.usage);
+		expect(await run("gateway", "also-at", "off")).toBe(EXIT.failed);
+		expect(out.join("\n")).toContain(url);
+		expect(
+			db
+				.select()
+				.from(audit)
+				.all()
+				.filter((r) => r.action.startsWith("gateway.also-at"))
+				.map((r) => [r.action, r.target]),
+		).toEqual([
+			["gateway.also-at add", null],
+			["gateway.also-at remove", null],
+		]);
 	});
 });
