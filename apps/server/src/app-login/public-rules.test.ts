@@ -165,6 +165,21 @@ describe("a public address for anyone beside the sign-in with neod", () => {
 		expect(() => assertPublicNameAllowed(db, [], name(), null)).not.toThrow();
 	});
 
+	test("is asked once for a change that also stands beside a told name: a confirmation counts once", () => {
+		home("blog");
+		stored({ tellApp: true, mode: "access", enabled: false });
+		// the panel's password step: what it confirmed is used up by the first ask
+		let confirmed = true;
+		const allow = () => {
+			if (!confirmed) throw new Error("Confirm with your password");
+			confirmed = false;
+		};
+		expect(() =>
+			assertPublicNameAllowed(db, [], name(), null, allow),
+		).not.toThrow();
+		expect(confirmed).toBe(false);
+	});
+
 	test("is asked when a name is changed to it, and not again for a name that is open already", () => {
 		home("music");
 		const behind = name({ mode: "access" });

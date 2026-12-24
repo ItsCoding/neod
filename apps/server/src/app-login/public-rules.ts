@@ -2,7 +2,11 @@ import { DEFAULT_LOGIN_POLICY, type GatewayRoute, NeoError } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { publicHostname, stackExposure } from "../db/schema.js";
-import { type AllowOpening, assertOpeningAllowed } from "../gateway/routes.js";
+import {
+	type AllowOpening,
+	askedOnce,
+	assertOpeningAllowed,
+} from "../gateway/routes.js";
 import { publicName } from "./public-names.js";
 import { openings, type Reach } from "./settings.js";
 
@@ -169,6 +173,8 @@ export function assertPublicNameAllowed(
 	before: PublicState | null,
 	allow?: AllowOpening,
 ): void {
+	// a change may open in two ways at once, and the password step counts once
+	const once = askedOnce(allow);
 	const invalid = (message: string): never => {
 		throw new NeoError("INVALID", message);
 	};
@@ -191,7 +197,7 @@ export function assertPublicNameAllowed(
 				`${open.hostname} is a public address for anyone and leads to the same app. Remove it or put it behind Cloudflare Access first.`,
 			);
 	}
-	assertStaysNamed(db, after, before, allow);
+	assertStaysNamed(db, after, before, once);
 	if (!opens(after)) return;
 	const label = signInBeside(db, routes, after);
 	if (label === null) return;
@@ -203,7 +209,7 @@ export function assertPublicNameAllowed(
 			what: `${label} asks for sign-in with neod, and ${after.hostname} would reach the same app without it`,
 			label,
 		},
-		allow,
+		once,
 	);
 }
 
