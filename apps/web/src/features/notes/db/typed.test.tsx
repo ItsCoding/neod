@@ -672,3 +672,16 @@ describe("a value of the filter", () => {
 		},
 	);
 });
+
+it("has the keyboard in the editor after a double click, also without a text field", async () => {
+	api = new FakeNotesDbApi(
+		{ ...schema, columns: [{ id: TEXT, name: "When", type: "date" }] },
+		entries,
+	);
+	notes.db = api;
+	await mount();
+	await userEvent.dblClick(cell(TEXT));
+	await waitFor(() =>
+		expect(document.activeElement?.closest(".db-pop")).not.toBeNull(),
+	);
+});

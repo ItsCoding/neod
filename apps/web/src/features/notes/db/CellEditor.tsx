@@ -484,6 +484,7 @@ function DateEditor({
 
 	/** Typed times that are not saved. At once, not with the next draw: leaving a field and the popup both save. */
 	const typed = useRef<Times>({});
+	const timeFields = useRef<HTMLDivElement>(null);
 	const [, redraw] = useState(0);
 	const [problem, setProblem] = useState<string | null>(null);
 
@@ -571,7 +572,10 @@ function DateEditor({
 	leave.current = {
 		save: commit,
 		discard,
-		focus: () => {},
+		focus: () =>
+			timeFields.current
+				?.querySelector<HTMLElement>('[aria-label="End time"]')
+				?.focus(),
 	};
 	useUnsaved(() =>
 		(["start", "end"] as const).some((which) => {
@@ -627,7 +631,7 @@ function DateEditor({
 			) : null}
 			<div className="menu-sep" />
 			{date?.time ? (
-				<div className="db-times">
+				<div className="db-times" ref={timeFields}>
 					<TimeInput
 						label="Start time"
 						onType={(value) => onType("start", value)}

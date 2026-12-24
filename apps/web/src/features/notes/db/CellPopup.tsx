@@ -26,6 +26,7 @@ export function CellPopup({
 	const escaped = useRef(false);
 	const anchorRef = useRef<HTMLElement>(anchor);
 	anchorRef.current = anchor;
+	const contentRef = useRef<HTMLDivElement>(null);
 	useSheetPresence(!desktop);
 
 	const change = (open: boolean) => {
@@ -36,6 +37,7 @@ export function CellPopup({
 	};
 	const content = {
 		"aria-describedby": undefined,
+		ref: contentRef,
 		onEscapeKeyDown: () => {
 			escaped.current = true;
 		},
@@ -61,7 +63,14 @@ export function CellPopup({
 				pointer.clientX <= right &&
 				pointer.clientY >= top &&
 				pointer.clientY <= bottom;
-			if (over || at.contains(event.target as Node)) event.preventDefault();
+			if (!over && !at.contains(event.target as Node)) return;
+			event.preventDefault();
+			// The click has put the keyboard on the cell: it goes back into the editor.
+			const content = contentRef.current;
+			setTimeout(() => {
+				if (!content || content.contains(document.activeElement)) return;
+				content.querySelector<HTMLElement>("[data-autofocus]")?.focus();
+			}, 0);
 		},
 		// The page gives the focus back to the cell itself.
 		onCloseAutoFocus: (event: Event) => event.preventDefault(),
