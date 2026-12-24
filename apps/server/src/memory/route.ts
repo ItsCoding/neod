@@ -103,6 +103,8 @@ export interface MemoryRouteDeps {
 	limits?: Partial<MemoryLimits>;
 	/** False while neod may not take anything: its list of decisions is not to be trusted. */
 	open(): boolean;
+	/** Whether the owner deleted this computer's conversation of this id. */
+	gone(device: string, session: string): boolean;
 	/** Rows of this session were stored (the search index listens). */
 	stored(session: RawSession): void;
 	/** Whether a browser's `Origin` is one of the panel's own. A request without one is not a browser's. */
@@ -288,6 +290,12 @@ export function registerMemoryRoute(
 			);
 		};
 		if (!allowed()) return refuse(reply, 403, "forbidden");
+		// deleted by the owner: nothing of it is taken again. To the computer neod has it, so it moves on.
+		if (deps.gone(device.id, request.data.session))
+			return reply.send({
+				stored: 0,
+				known: request.data.rows.length,
+			} satisfies RowsReply);
 		const rename = (id: string) => {
 			if (title !== undefined)
 				db.update(memorySession)

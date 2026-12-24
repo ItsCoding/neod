@@ -23,7 +23,8 @@ import type { RawStore } from "./raw-store.js";
 
 // What the owner decided, by id, in a folder no backup holds: what was deleted, every answer taken back from Yes, blocks and
 // their ends, removed computers. A restore brings an older database back; `applyDecisions` at the start makes the stricter
-// of list and database hold again. Ids are never reused, so a record never ends.
+// of list and database hold again. Ids are never reused, so a record never ends. The list also says what a computer may
+// not send again: a deleted conversation, by the id the computer gave it (no text).
 
 const At = z.number().int().nonnegative();
 /** A folder of a computer: the computer and the random id it made. */
@@ -39,6 +40,9 @@ export const Decision = z.discriminatedUnion("kind", [
 		kind: z.literal("session"),
 		project: MemoryId,
 		id: MemoryId,
+		/** The computer, and its own id of the conversation: neod takes nothing of that one from it again. */
+		device: MemoryId.optional(),
+		external: MemoryId.optional(),
 		at: At,
 	}),
 	/** A folder's answer left Yes, or became No or Only facts; `revision` as the answer row then had it. */
@@ -76,6 +80,8 @@ export interface DecisionLog {
 	/** What can be read of the list. */
 	read(): { decisions: Decision[]; damaged: boolean; missing: boolean };
 	state(): ListState;
+	/** Whether this computer's conversation of this id was deleted: nothing of it is taken again. */
+	gone(device: string, external: string): boolean;
 	/**
 	 * Writes the list anew with what can be read and a start mark, keeping a damaged one beside it. Throws when it cannot
 	 * be written.
@@ -114,8 +120,17 @@ export function createDecisionLog(
 		return { decisions, damaged, missing: false };
 	};
 
+	/** `<computer> <its id>` of every deleted conversation: asked for with every delivery, so not read from the file. */
+	const deleted = new Set<string>();
+	const remember = (list: Decision[]) => {
+		for (const d of list)
+			if (d.kind === "session" && d.device && d.external)
+				deleted.add(`${d.device} ${d.external}`);
+	};
+
 	const stateOf = (): ListState => {
 		const found = read();
+		remember(found.decisions);
 		if (found.damaged) return "damaged";
 		return found.decisions.some((d) => d.kind === "start") ? "ok" : "missing";
 	};
@@ -137,11 +152,13 @@ export function createDecisionLog(
 	return {
 		read,
 		state: () => state,
+		gone: (device, external) => deleted.has(`${device} ${external}`),
 		record(...list) {
 			try {
 				const text = list.map(line).join("");
 				mkdirSync(dir, { recursive: true, mode: 0o700 });
 				write(path, "a", text);
+				remember(list);
 				return true;
 			} catch (error) {
 				log?.("memory: a decision could not be written down", {

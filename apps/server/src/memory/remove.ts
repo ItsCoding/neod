@@ -77,6 +77,8 @@ export function createRemoval(deps: {
 			.select({
 				id: memorySession.id,
 				projectId: memorySession.projectId,
+				deviceId: memorySession.deviceId,
+				externalId: memorySession.externalId,
 				rows: memorySession.rows,
 				bytes: memorySession.bytes,
 			})
@@ -215,15 +217,19 @@ export function createRemoval(deps: {
 		if (whole.size) await tell({ projects: [...whole], sessions: [] });
 	}
 
+	/** What the list says about conversations that are deleted: with it their computers cannot send them again. */
+	const noted = (list: Found): Decision[] =>
+		list.map((s) => ({
+			kind: "session",
+			project: s.projectId,
+			id: s.id,
+			device: s.deviceId,
+			external: s.externalId,
+			at: clock(),
+		}));
+
 	async function deleteFound(list: Found, whole?: Set<string>) {
-		note(
-			list.map((s) => ({
-				kind: "session",
-				project: s.projectId,
-				id: s.id,
-				at: clock(),
-			})),
-		);
+		note(noted(list));
 		await remove(list, whole);
 		return sizeOf(list);
 	}
@@ -290,7 +296,10 @@ export function createRemoval(deps: {
 			alone(async () => {
 				if (!projectOf(projectId))
 					throw new NeoError("NOT_FOUND", "No such project");
-				note([{ kind: "project", id: projectId, at: clock() }]);
+				note([
+					...noted(found(eq(memorySession.projectId, projectId))),
+					{ kind: "project", id: projectId, at: clock() },
+				]);
 				await drop(projectId);
 			}),
 		finish: () => alone(finishNow),

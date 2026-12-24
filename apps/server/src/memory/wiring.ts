@@ -514,6 +514,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			projects,
 			raw,
 			open,
+			gone: decisions.gone,
 			limits: deps.limits,
 			log,
 			stored(session) {

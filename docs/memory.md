@@ -183,6 +183,10 @@ ask for your password.
 - **Older encrypted backups still contain it** (names, answers, keys and conversations) until
   those backups expire. Restoring a backup does not bring deleted conversations back: neod notes what was deleted and deletes it
   again before it shows anything.
+- **A deleted conversation is not taken again.** neod keeps its id, without any text, and takes nothing more of it from
+  that computer: not when the computer sends it anew, not with older sessions, and not what you write when you go on with it
+  there. Start a new conversation to have it stored. This holds for what you delete and for what the keep time deletes. A
+  computer you connect anew is a new computer to neod.
 - Deleting a project's data keeps its answers, so its computers go on sending if they say Yes. Choose No first to stop that.
 - Deleting a project's data, everything, or forgetting a project removes the project's folder with whatever is in it.
   Deleting by computer or by age, and the keep time, remove only the files of what goes.
