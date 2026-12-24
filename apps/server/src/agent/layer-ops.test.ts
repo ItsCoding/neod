@@ -221,11 +221,7 @@ describe("vm.layer.begin", () => {
 			signalMainOnly: true,
 			stopTimeoutSec: 900,
 			// stopped before polkit, libvirt and libvirt-guests at a shutdown, so that the merge of the stop still has them
-			after: [
-				"polkit.service",
-				"libvirtd.service",
-				"libvirt-guests.service",
-			],
+			after: ["polkit.service", "libvirtd.service", "libvirt-guests.service"],
 		});
 	});
 
