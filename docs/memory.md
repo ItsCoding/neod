@@ -1,0 +1,107 @@
+# Memory
+
+With the feature `memory`, neod keeps the Claude Code conversations of the projects you allow, from all your computers, in one
+place. The Memory app shows them. The feature is off unless you switch it on; while it is off, neod has no Memory app, no
+routes for computers and no folder for it.
+
+## Where it stands
+
+- Computers can be added, send, and be answered; stored conversations can be read, exported, kept for a set time and deleted.
+- **Search does not work yet.** The search screen says so. The index and the model for it come with a later version. Stored
+  conversations are reached from a project's page.
+- **"Only facts" sends nothing yet.** The answer is stored.
+- **The stored conversations are not yet part of neod's backup.** The database (projects, answers, keys) is.
+
+## Computers
+
+A computer is added under Memory, Computers, with one command. [Memory on your computers](memory-computers.md) says what it
+needs, what the command changes, and how to update and remove it.
+
+Each computer has its own access. **Remove access** ends it at once; what it already sent stays.
+
+A computer may search and read only the projects it sends itself, unless you allow it more under Computers.
+
+## The answer per folder
+
+Claude Code asks once per project on each computer: **Yes**, **Only facts**, **No**, or later. The same can be answered in the
+app, per computer.
+
+- **Before an answer** neod learns the folder's (or repository's) name and a random number, nothing else: no path, no address,
+  no count.
+- A **Yes** starts after one minute. `/neo-memory` within that minute takes it back.
+- A Yes sends what happens from then on. Older sessions of the folder are a separate question, asked on the computer.
+- **No** sends nothing. **No on all computers** stops every computer for that project, also ones that are added later.
+- Changing a Yes to something else stops sending at once. neod then asks whether to **keep or delete** what that computer sent;
+  until you answer, it is kept.
+- Where a computer cannot ask (a script without a person), nothing is asked and nothing new is allowed. A computer whose
+  Claude Code runs under an organisation's data rules, or cannot tell, sends nothing.
+
+## What is sent
+
+Only from projects with a Yes:
+
+- your messages and Claude's answers,
+- commands and what they printed,
+- file changes (the old and new text),
+- the **names** of files that were only read.
+
+## What is never sent
+
+- Claude's thinking, pictures, the contents of attached files.
+- The contents of `.env` files, key files and other files that hold secrets by their name.
+- Anything from a folder without a Yes. A command that reaches outside the project sends only the program's name.
+- Rows of a kind the plugin does not know.
+
+Known forms of keys, tokens, passwords, cookies and private keys are removed on the computer before anything is sent, and a
+second time on neod. **This finds much, not everything.** A secret with no known shape and no name next to it stays in.
+
+**An answer that quotes a file Claude read elsewhere is sent as it was written**, with the quote, even if the file itself is
+outside the project.
+
+Work projects may have rules against storing their conversations privately. That is your decision per project; when in doubt,
+answer No.
+
+## Where it is stored
+
+- On neod's own disk, `/var/lib/neo/memory/`, sealed with one key per project. The keys are in neod's secret store.
+- Or on the NAS, `<neo share>/<box>/memory` (Storage and settings, **Move to the NAS**). The files there are encrypted and
+  cannot be opened on the NAS; use Export. When the NAS does not answer, computers keep their conversations and send later.
+- Beside them, never backed up: the list of what was deleted and decided (`/var/lib/neo/memory-deletions/`), and later the
+  search index and its model.
+
+**Export everything** makes one file while it is downloaded and asks for your password. **The file is not encrypted.**
+
+## How long, and deleting
+
+Conversations are kept 12 months unless you choose 3, 6, 24 months or no limit. A shorter time deletes what is older at once.
+
+You can delete by project, by computer, by age, or everything (Storage and settings), and a project's data on its page. All
+ask for your password.
+
+- What you delete is gone from the app and from the search **at once**, with a project's key.
+- **Older encrypted backups still contain it** (names, answers and keys; conversations once they are part of the backup) until
+  those backups expire. Restoring a backup does not bring deleted conversations back: neod notes what was deleted and deletes it
+  again before it shows anything.
+- Deleting a project's data keeps its answers, so its computers go on sending if they say Yes. Choose No first to stop that.
+- **Forget project** removes everything about it: conversations, name, folder, answers and a "No on all computers". The
+  computers ask again the next time it is opened.
+- neod cannot prove that data is physically erased from a solid state disk, or from snapshots a NAS keeps (those stay sealed,
+  and the key is gone).
+
+## When neod takes nothing
+
+The app says so at the top. A full disk or a NAS that does not answer passes by itself. After a restore without the list of
+decisions, or when that list cannot be read, neod takes nothing until you have looked at the answers and confirmed once.
+
+## Limits
+
+- Only Claude Code, on macOS and Linux, 2.1.326 or newer. The question has been tried in the terminal; the VS Code extension
+  and the desktop app may not show it.
+- Sessions that Claude Code deletes on a computer (after 30 days by default) while neod is away for that long are lost.
+- A very long message or output is cut, and the app says so.
+- A session resumed on a second computer is stored once; its second part counts as that computer's.
+- Two checkouts of one repository that both have stored conversations stay two projects.
+
+## Who is called
+
+Only your neod. Computers send to neod's private name over HTTPS, and neod sends nothing about Memory anywhere.
