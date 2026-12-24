@@ -135,6 +135,30 @@ describe("unnamed volumes in the restore sheet", () => {
 		expect(inPlaceBlocker(stack, config, whole, point())).toBeNull();
 	});
 
+	// the restore would refuse these at Go, the whole stack only after it had restored other parts
+	it("block in place a named volume the backup holds that the stack has no more, or has on the NAS now", () => {
+		const now: ItemConfig = {
+			...config,
+			volumes: [
+				{ name: "pgdata", enabled: true, nfs: false },
+				{ name: "media", enabled: true, nfs: true },
+			],
+		};
+		for (const [name, why] of [
+			["old_cache", "does not exist now"],
+			["media", "is on the NAS now"],
+		] as const) {
+			const at = point({ volumes: ["pgdata", name] });
+			expect(inPlaceBlocker(stack, now, volume(name), at)).toBe(
+				`The volume ${name} ${why}, so it can only be restored as a copy.`,
+			);
+			expect(inPlaceBlocker(stack, now, whole, at)).toBe(
+				`The volume ${name} ${why}, so the whole stack can only be restored as a copy. The other parts can be restored one by one.`,
+			);
+			expect(inPlaceBlocker(stack, now, volume("pgdata"), at)).toBeNull();
+		}
+	});
+
 	it("judge nothing from today's settings: a place that has a named volume now is not called empty", () => {
 		// the unnamed volume got a name in the compose file: the settings list only the named one, with no place
 		const named: ItemConfig = {

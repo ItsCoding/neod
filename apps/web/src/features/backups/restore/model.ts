@@ -549,6 +549,23 @@ export function inPlaceBlocker(
 	if (what?.kind === "paths")
 		return pathsBlocker(item, config, what.paths, point);
 	if (what?.kind === "bind") return bindBlocker(config, what.key);
+	// a backup can hold a named volume the stack has no more, or has on the NAS now: there is nothing to restore it over
+	if (item.kind === "stack" && config?.kind === "stack") {
+		const names =
+			what?.kind === "volume"
+				? [what.name]
+				: what?.kind === "whole"
+					? (point?.volumes ?? [])
+					: [];
+		for (const name of names) {
+			const now = config.volumes.find((v) => v.name === name);
+			if (ANONYMOUS_VOLUME.test(name) || (now && !now.nfs)) continue;
+			const why = `The volume ${name} ${now ? "is on the NAS now" : "does not exist now"}`;
+			return what?.kind === "whole"
+				? `${why}, so the whole stack can only be restored as a copy. The other parts can be restored one by one.`
+				: `${why}, so it can only be restored as a copy.`;
+		}
+	}
 	// the server's own refusals, said here and not after the stack's name was typed
 	if (what?.kind === "volume") {
 		const held = point?.unnamed?.find((v) => v.name === what.name);
