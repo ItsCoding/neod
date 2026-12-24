@@ -610,7 +610,14 @@ async function appLogin(
 				"Sign-in to apps is switched off, so no app is told anything: add app-login to NEO_FEATURES and restart neod.",
 			);
 		if (command.sub === "owner") return setOwnerDetails(db, now(), command, io);
-		if (command.sub === "public") return publicNames(db, now, command.tell, io);
+		if (command.sub === "public") {
+			// switched on while neod does not ask anything, the name would close at some later time
+			if (command.tell?.on && !listed.includes("app-login")) {
+				io.err("Nothing was changed.");
+				return EXIT.failed;
+			}
+			return publicNames(db, now, command.tell, io);
+		}
 		const keys = createPassKeys(db, new SecretStore(db, dataKey, now), now);
 		if (command.sub === "show") {
 			if (!command.keys) return showAppLogin(db, now, io);

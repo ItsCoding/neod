@@ -1424,6 +1424,20 @@ describe("neod app-login", () => {
 		expect(f.audited("app-login.public.changed off")).toHaveLength(1);
 	});
 
+	test("Tell the app is not switched on while sign-in to apps is off; off is always taken", async () => {
+		const f = await apps({ features: "home,gateway" });
+		publicName(f);
+		const tell = (state: string) =>
+			f.run("app-login", "public", "photos.example.com", "tell", state);
+		f.err.length = 0;
+		expect(await tell("on")).toBe(EXIT.failed);
+		expect(f.err.join("\n")).toContain("add app-login to NEO_FEATURES");
+		expect(f.db.select().from(appPublic).all()).toEqual([]);
+		f.db.insert(appPublic).values({ hostnameId: "h1", tellApp: true }).run();
+		expect(await tell("off")).toBe(EXIT.done);
+		expect(f.db.select().from(appPublic).get()?.tellApp).toBe(false);
+	});
+
 	test("public refuses what may not be told, and says how a machine is confirmed", async () => {
 		const f = await apps();
 		publicName(f, {
