@@ -231,7 +231,11 @@ describe("when the container misbehaves", () => {
 describe("downloading a file of a volume", () => {
 	test("announces the exact size and streams the bytes", async () => {
 		const stat = await files.stat("vf_data", "/data/db.bin");
-		expect(stat).toEqual({ name: "db.bin", size: 3000 });
+		expect(stat).toEqual({
+			name: "db.bin",
+			size: 3000,
+			version: "1700000000.1700000000.1",
+		});
 		const download = await files.download("vf_data", "/data/db.bin");
 		expect(download.size).toBe(3000);
 		expect(await read(download.body)).toEqual(Buffer.alloc(3000, 7));
@@ -271,7 +275,7 @@ describe("downloading a file of a volume", () => {
 			volumes: async () => [{ name: "v" }],
 			readVolume: () => {
 				const out = new PassThrough();
-				setTimeout(() => out.end("NEOVOL1 FILE 3\n"), 50);
+				setTimeout(() => out.end("NEOVOL1 FILE 3 1 1 1\n"), 50);
 				return {
 					stdout: out,
 					stderr: new PassThrough(),
@@ -305,7 +309,7 @@ describe("downloading a file of a volume", () => {
 	});
 
 	test("aborting kills the container and ends the stream; it can be called twice", async () => {
-		const held = stub({ stdout: "NEOVOL1 FILE 10\nabc", hold: true });
+		const held = stub({ stdout: "NEOVOL1 FILE 10 1 1 1\nabc", hold: true });
 		const service = new VolumeFiles({
 			docker: held.driver,
 			image: () => IMAGE,
@@ -319,7 +323,7 @@ describe("downloading a file of a volume", () => {
 	});
 
 	test("a file that ends before its announced size ends the stream with an error, not with a short file", async () => {
-		const short = stub({ stdout: "NEOVOL1 FILE 10\nabc" });
+		const short = stub({ stdout: "NEOVOL1 FILE 10 1 1 1\nabc" });
 		const service = new VolumeFiles({
 			docker: short.driver,
 			image: () => IMAGE,
@@ -329,7 +333,7 @@ describe("downloading a file of a volume", () => {
 	});
 
 	test("a file that grows is cut at its announced size", async () => {
-		const long = stub({ stdout: "NEOVOL1 FILE 3\nabcdefgh" });
+		const long = stub({ stdout: "NEOVOL1 FILE 3 1 1 1\nabcdefgh" });
 		const service = new VolumeFiles({
 			docker: long.driver,
 			image: () => IMAGE,

@@ -6,13 +6,19 @@ import {
 	type VolumeHeader,
 } from "@neo/host";
 import {
+	FILES,
 	looksSecret,
 	NeoError,
 	VOLUME_FILES,
 	VOLUME_IMAGE_MISSING,
+	type VolumeCopyOutInput,
+	type VolumeCopyOutResult,
 	type VolumeFileEntry,
 	type VolumeFilesListing,
+	type VolumeTextResult,
 } from "@neo/shared";
+import { textProblem } from "../files/ops.js";
+import type { FilesService } from "../files/service.js";
 
 /** The most a listing may print before it is cut off (2000 entries of at most 560 characters, with room to spare). */
 const LIST_OUTPUT_MAX = 4 * 1024 * 1024;
@@ -39,6 +45,8 @@ export interface VolumeDownload {
 	body: Readable;
 	/** Breaks the read off and removes the container. Safe to call more than once. */
 	abort(): void;
+	/** The read ended by itself before it had given `size` bytes. */
+	short(): boolean;
 }
 
 /** What a read said before any file data: how big the file is, or why it cannot be read. */
@@ -62,6 +70,22 @@ const refusal: Record<string, [NeoError["code"], string]> = {
 	NOT_FILE: ["INVALID", "That is not a regular file"],
 	BAD_OP: ["INTERNAL", "The volume could not be read"],
 };
+
+/** What the header of a read of one file says, or why the file cannot be read. */
+function fileHeader(header: VolumeHeader): { size: number; version: string } {
+	if (header.kind === "error") {
+		const [code, message] = refusal[header.code] ?? [
+			"INTERNAL",
+			"The volume could not be read",
+		];
+		throw new NeoError(code, message);
+	}
+	if (header.kind !== "file")
+		throw new NeoError("INTERNAL", "The volume could not be read");
+	return header;
+}
+
+const baseName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 
 /**
  * Looks into a Docker volume, read only. A throwaway container (the driver's `readVolume`) lists one folder or sends one
@@ -115,8 +139,9 @@ export class VolumeFiles {
 	async #open(
 		volume: string,
 		path: string,
-		op: "list" | "read",
+		op: "list" | "read" | "range",
 		signal?: AbortSignal,
+		part?: { start: number; size: number },
 	): Promise<{ header: VolumeHeader; opened: Opened }> {
 		const image = await this.#image();
 		if (signal?.aborted) throw stopped();
@@ -126,6 +151,7 @@ export class VolumeFiles {
 			op,
 			path,
 			maxEntries: this.o.maxEntries ?? VOLUME_FILES.LIST_MAX_ENTRIES,
+			...(part ? { offset: part.start, length: part.size } : {}),
 		});
 		let stderr = "";
 		child.stderr?.on("data", (chunk: Buffer | string) => {
@@ -282,11 +308,36 @@ export class VolumeFiles {
 		}
 	}
 
-	/** Size and name of a file, checked now: the read is started and stopped after its first line. */
+	#readMax(): number {
+		return this.o.readMaxBytes ?? VOLUME_FILES.READ_MAX_BYTES;
+	}
+
+	/** Takes one of the places of downloads (a download, an opened text, a copy out); the function returned gives it back. */
+	#takeRead(): () => void {
+		if (this.#reads >= VOLUME_FILES.READS_AT_ONCE)
+			throw new NeoError(
+				"UNAVAILABLE",
+				"Two files are being read from volumes already; try again when one has finished",
+			);
+		this.#reads += 1;
+		let released = false;
+		return () => {
+			if (!released) {
+				released = true;
+				this.#reads -= 1;
+			}
+		};
+	}
+
+	/**
+	 * Name, size and version of a file, checked now: the read is started and stopped after its first line. `max`: the most
+	 * the caller can use, with `tooLarge` as the refusal (null: any size, for a player, which reads in pieces).
+	 */
 	async stat(
 		volume: string,
 		path: string,
-	): Promise<{ name: string; size: number }> {
+		options: { max?: number | null; tooLarge?: string } = {},
+	): Promise<{ name: string; size: number; version: string }> {
 		await this.#mustExist(volume);
 		// A stat starts a container like a listing does, so it takes a listing's place while it runs.
 		if (this.#lists >= LISTS_AT_ONCE)
@@ -303,102 +354,229 @@ export class VolumeFiles {
 		} finally {
 			this.#lists -= 1;
 		}
-		if (header.kind === "error") {
-			const [code, message] = refusal[header.code] ?? [
-				"INTERNAL",
-				"The volume could not be read",
-			];
-			throw new NeoError(code, message);
-		}
-		if (header.kind !== "file")
-			throw new NeoError("INTERNAL", "The volume could not be read");
-		const limit = this.o.readMaxBytes ?? VOLUME_FILES.READ_MAX_BYTES;
-		if (header.size > limit)
+		const { size, version } = fileHeader(header);
+		const max = options.max === undefined ? this.#readMax() : options.max;
+		if (max !== null && size > max)
 			throw new NeoError(
 				"INVALID",
-				`That file is larger than ${Math.floor(limit / 1024 ** 3)} GiB, the most that can be downloaded from a volume`,
+				options.tooLarge ??
+					`That file is larger than ${Math.floor(max / 1024 ** 3)} GiB, the most that can be downloaded from a volume`,
 			);
-		return { name: path.slice(path.lastIndexOf("/") + 1), size: header.size };
+		return { name: baseName(path), size, version };
 	}
 
 	/**
-	 * The file as a stream, with its exact size known before the first byte. A file that ends early (it shrank while it was
-	 * read) or a read that fails ends the stream with an error, so the browser sees a broken download and not a short file.
+	 * A file's text for the editor, by the rules of Files. It takes a download's place. A file too large for the editor is
+	 * not read: the container is ended at the header.
 	 */
-	async download(volume: string, path: string): Promise<VolumeDownload> {
+	async text(
+		volume: string,
+		path: string,
+		signal?: AbortSignal,
+	): Promise<VolumeTextResult> {
+		if (signal?.aborted) throw stopped();
 		await this.#mustExist(volume);
-		if (this.#reads >= VOLUME_FILES.READS_AT_ONCE)
-			throw new NeoError(
-				"UNAVAILABLE",
-				"Two files are being read from volumes already; try again when one has finished",
-			);
-		this.#reads += 1;
-		let released = false;
-		const release = () => {
-			if (!released) {
-				released = true;
-				this.#reads -= 1;
-			}
-		};
+		const release = this.#takeRead();
 		try {
-			const { header, opened } = await this.#open(volume, path, "read");
-			if (header.kind === "error") {
-				const [code, message] = refusal[header.code] ?? [
-					"INTERNAL",
-					"The volume could not be read",
-				];
-				throw new NeoError(code, message);
-			}
-			if (header.kind !== "file")
-				throw new NeoError("INTERNAL", "The volume could not be read");
-			const limit = this.o.readMaxBytes ?? VOLUME_FILES.READ_MAX_BYTES;
-			if (header.size > limit)
-				throw new NeoError(
-					"INVALID",
-					"That file is too large to download from a volume",
-				);
-			const size = header.size;
-			const generate = async function* () {
-				let sent = 0;
-				if (opened.rest.length > 0) {
-					const part = opened.rest.subarray(0, size);
-					sent += part.length;
-					yield part;
-				}
-				while (sent < size) {
-					const next = await opened.iterator.next();
+			const { header, opened } = await this.#open(volume, path, "read", signal);
+			const timer = setTimeout(
+				opened.kill,
+				this.o.listMs ?? VOLUME_FILES.LIST_MS,
+			);
+			timer.unref();
+			try {
+				const { size } = fileHeader(header);
+				if (size > FILES.MAX_EDIT_BYTES) return { kind: "toolarge", size };
+				const chunks = [opened.rest];
+				let got = opened.rest.length;
+				while (got < size) {
+					const next = await opened.iterator.next().catch((error: unknown) => {
+						if (opened.killed())
+							return { done: true as const, value: undefined };
+						throw error;
+					});
 					if (next.done) break;
 					const chunk =
 						typeof next.value === "string"
 							? Buffer.from(next.value)
 							: next.value;
-					const part = chunk.subarray(0, size - sent);
-					sent += part.length;
-					yield part;
+					chunks.push(chunk);
+					got += chunk.length;
 				}
-				if (sent < size)
-					throw new NeoError("INTERNAL", "The file ended before its size");
-			};
-			const body = Readable.from(generate(), { objectMode: false });
-			const finish = () => {
+				if (signal?.aborted) throw stopped();
+				if (got < size)
+					throw opened.killed()
+						? new NeoError("UNAVAILABLE", "Reading the file took too long")
+						: new NeoError("CONFLICT", "The file changed while it was read");
+				const content = Buffer.concat(chunks).subarray(0, size);
+				const problem = textProblem(content);
+				if (problem !== null) return { kind: problem, size };
+				return { kind: "text", content: content.toString("utf8"), size };
+			} finally {
+				clearTimeout(timer);
 				opened.kill();
+			}
+		} finally {
+			release();
+		}
+	}
+
+	/**
+	 * The `size` bytes after the header as a stream. A read that gives fewer ends the stream with an error, so whoever takes
+	 * it sees a broken transfer and not a short file. `release` runs when the container is over.
+	 */
+	#bytes(
+		name: string,
+		size: number,
+		opened: Opened,
+		release: () => void,
+	): VolumeDownload {
+		let short = false;
+		const generate = async function* () {
+			let sent = 0;
+			if (opened.rest.length > 0) {
+				const part = opened.rest.subarray(0, size);
+				sent += part.length;
+				yield part;
+			}
+			while (sent < size) {
+				const next = await opened.iterator.next();
+				if (next.done) break;
+				const chunk =
+					typeof next.value === "string"
+						? Buffer.from(next.value)
+						: next.value;
+				const part = chunk.subarray(0, size - sent);
+				sent += part.length;
+				yield part;
+			}
+			if (sent < size) {
+				// Not a stream this server ended itself: the container stopped, or the file shrank.
+				short = !opened.killed();
+				throw new NeoError("INTERNAL", "The file ended before its size");
+			}
+		};
+		const body = Readable.from(generate(), { objectMode: false });
+		body.once("close", () => {
+			opened.kill();
+			release();
+		});
+		void opened.done.then(() => release());
+		return {
+			name,
+			size,
+			body,
+			short: () => short,
+			abort: () => {
+				opened.kill();
+				body.destroy();
 				release();
-			};
-			body.once("close", finish);
-			void opened.done.then(() => release());
-			return {
-				name: path.slice(path.lastIndexOf("/") + 1),
-				size,
-				body,
-				abort: () => {
-					opened.kill();
-					body.destroy();
-					release();
-				},
-			};
+			},
+		};
+	}
+
+	/**
+	 * The whole file as a stream, with its exact size known before the first byte. It takes a download's place until the
+	 * container is over.
+	 */
+	async download(
+		volume: string,
+		path: string,
+		signal?: AbortSignal,
+	): Promise<VolumeDownload> {
+		await this.#mustExist(volume);
+		const release = this.#takeRead();
+		try {
+			const { header, opened } = await this.#open(volume, path, "read", signal);
+			try {
+				const { size } = fileHeader(header);
+				if (size > this.#readMax())
+					throw new NeoError(
+						"INVALID",
+						"That file is too large to download from a volume",
+					);
+				return this.#bytes(baseName(path), size, opened, release);
+			} catch (error) {
+				opened.kill();
+				throw error;
+			}
 		} catch (error) {
 			release();
 			throw error;
+		}
+	}
+
+	/**
+	 * One piece of a file for a player or a PDF viewer, and only of the version its link was made for: a file that is not
+	 * that version any more is an error before the first byte, never a mix of two. The caller counts these
+	 * (`VIEWS_AT_ONCE`): a player takes no download's place.
+	 */
+	async view(
+		volume: string,
+		path: string,
+		of: { size: number; version: string },
+		part: { start: number; size: number },
+		signal?: AbortSignal,
+	): Promise<VolumeDownload> {
+		await this.#mustExist(volume);
+		const { header, opened } = await this.#open(
+			volume,
+			path,
+			"range",
+			signal,
+			part,
+		);
+		try {
+			const now = fileHeader(header);
+			if (now.size !== of.size || now.version !== of.version)
+				throw new NeoError(
+					"CONFLICT",
+					"The file changed since it was opened; open it again",
+				);
+			return this.#bytes(baseName(path), part.size, opened, () => {});
+		} catch (error) {
+			opened.kill();
+			throw error;
+		}
+	}
+
+	/**
+	 * Copies a file into a folder of this server through the Files service: the login user writes it, under a temporary name
+	 * that becomes `name` only when all of it is there. Nothing is replaced. The size is known before the first byte is
+	 * written, and a read that breaks off leaves nothing behind.
+	 */
+	async copyOut(
+		input: VolumeCopyOutInput,
+		into: Pick<FilesService, "upload" | "maxUploadBytes">,
+		signal?: AbortSignal,
+	): Promise<VolumeCopyOutResult> {
+		const source = await this.download(input.volume, input.path, signal);
+		// an upload that is refused never reads it, and a stream nobody listens to must not be able to end the process
+		source.body.on("error", () => {});
+		try {
+			if (source.size > into.maxUploadBytes)
+				throw new NeoError(
+					"INVALID",
+					"That file is larger than the most that can be copied out of a volume (the upload limit of Files)",
+				);
+			return await into.upload({
+				dir: input.dir,
+				name: input.name,
+				size: source.size,
+				overwrite: false,
+				stream: source.body,
+				...(signal ? { signal } : {}),
+			});
+		} catch (error) {
+			if (signal?.aborted) throw stopped();
+			if (source.short())
+				throw new NeoError(
+					"UNAVAILABLE",
+					"The file could not be read from the volume to its end; nothing was copied",
+				);
+			throw error;
+		} finally {
+			source.abort();
 		}
 	}
 }

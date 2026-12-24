@@ -4,6 +4,7 @@ import {
 	type DockerInfoView,
 	type StackName,
 	shownRows,
+	VOLUME_FILES,
 	VolumePlace,
 } from "@neo/shared";
 import type { Db } from "../db/open.js";
@@ -28,6 +29,21 @@ export interface VolumeTicketValue {
 	path: string;
 	/** The name looked like a secret when the link was made. */
 	secret: boolean;
+	/** A picture the page shows: the link answers `inline` with the type of the name, not as a download. */
+	show?: boolean;
+}
+
+/** What the link of a video, a sound or a PDF stands for: one version of one file, for one session, more than once. */
+export interface VolumeViewTicketValue {
+	volume: string;
+	path: string;
+	size: number;
+	/** Says which version of the file it was; another one is refused. */
+	version: string;
+	/** The audit row of opening it is written. */
+	opened: boolean;
+	/** The audit row of a failure to open it is written. */
+	failed: boolean;
 }
 
 export interface DockerServicesOptions {
@@ -84,6 +100,13 @@ export class DockerServices {
 	readonly volumeListed = new FirstListings();
 	readonly volumeTickets = new Tickets<VolumeTicketValue>({
 		clock: () => this.o.clock(),
+	});
+	/** The links of players, which stay: a new one pushes out the oldest, so that opening a file never fails for them. */
+	readonly volumeViews = new Tickets<VolumeViewTicketValue>({
+		clock: () => this.o.clock(),
+		ttlMs: VOLUME_FILES.VIEW_TICKET_MS,
+		max: 64,
+		dropOldest: true,
 	});
 	readonly networks: NetworkService;
 	readonly containers: ContainerService;

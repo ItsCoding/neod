@@ -3870,6 +3870,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		refusal: refusals,
 		peerAddress: deps.terminal?.peerAddress,
 		docker: () => dockerServices,
+		refusedAccess: (reason, ip, actor) =>
+			accessService.refused(reason, ip, actor),
 	});
 
 	registerTerminalPaste(app, {
