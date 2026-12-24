@@ -44,7 +44,12 @@ export interface Drawn {
 		projects: { whole: string[]; touched: string[] },
 	): Promise<void>;
 	/** What noted deletions left, after a restart or a restore. */
-	finish(noted: { facts: string[]; projects: string[] }): Promise<void>;
+	finish(noted: {
+		facts: string[];
+		projects: string[];
+		/** Deleted sessions, without those the keep time took. */
+		sessions: string[];
+	}): Promise<void>;
 }
 
 export interface Removal {
@@ -295,13 +300,24 @@ export function createRemoval(deps: {
 		const projects = new Set<string>();
 		/** Session id to its project. */
 		const sessions = new Map<string, string>();
+		/** Sessions the keep time took: what was drawn from them stays as it is. */
+		const aged = new Set<string>();
 		const facts: string[] = [];
 		for (const d of decisions.read().decisions) {
 			if (d.kind === "project") projects.add(d.id);
-			else if (d.kind === "session") sessions.set(d.id, d.project);
-			else if (d.kind === "fact") facts.push(d.id);
+			else if (d.kind === "session") {
+				sessions.set(d.id, d.project);
+				if (d.facts === "kept") aged.add(d.id);
+			} else if (d.kind === "fact") facts.push(d.id);
 		}
-		if (untold) await drawn?.finish({ facts, projects: [...projects] });
+		if (untold)
+			await drawn?.finish({
+				facts,
+				projects: [...projects],
+				sessions: [...sessions]
+					.filter(([id]) => !aged.has(id))
+					.map(([id]) => id),
+			});
 		if (projects.size === 0 && sessions.size === 0) return;
 		for (const id of projects) if (projectOf(id)) await drop(id);
 		const present = found(undefined).filter((s) => sessions.has(s.id));

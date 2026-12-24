@@ -51,6 +51,11 @@ const apply = () => {
 		decisions: createDecisionLog(dir).read().decisions,
 		devices: createDevices({ db: h.db, tokens, clock: h.clock }),
 		projects: createProjects({ db: h.db, clock: h.clock }),
+		unlink: createFacts({
+			db: h.db,
+			keys: createFactKeys(h.secrets),
+			clock: h.clock,
+		}).unlinkSessions,
 	});
 };
 const project = (id: string): Decision => ({ kind: "project", id, at: 1 });
@@ -210,13 +215,14 @@ describe("facts in an older database", () => {
 	const add = (
 		text: string,
 		session: string | null,
-		origin: "session" | "app" = "session",
+		origin: "session" | "app" | "command" = "session",
 	) =>
 		facts().add({
 			project: session === null ? null : "p2",
 			kind: "fact",
 			text,
-			level: origin === "app" ? "owner" : "guess",
+			level:
+				origin === "app" ? "owner" : origin === "command" ? "said" : "guess",
 			origin,
 			source:
 				session === null
@@ -257,6 +263,7 @@ describe("facts in an older database", () => {
 		const { a, b, c } = await filled();
 		add("from the deleted one", c.id);
 		add("written in the app", c.id, "app");
+		const asked = add("asked to remember", c.id, "command");
 		add("from the one that aged out", b.id);
 		log.record(
 			{ kind: "session", project: c.projectId, id: c.id, at: 2 },
@@ -271,8 +278,14 @@ describe("facts in an older database", () => {
 		await apply();
 		expect(sessionIds()).toEqual([a.id]);
 		expect(left()).toEqual([
+			"asked to remember",
 			"from the one that aged out",
 			"written in the app",
 		]);
+		// it stays, without the place in the conversation that went
+		expect(facts().get(asked)?.fact.source).toEqual({
+			type: "none",
+			device: "d1",
+		});
 	});
 });

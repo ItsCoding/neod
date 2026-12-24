@@ -358,18 +358,45 @@ describe("deleting what was drawn", () => {
 			app: true,
 			daysOld: 400,
 		});
+		const asked = memory.facts.add({
+			project: "p1",
+			kind: "decision",
+			text: "the owner asked for this",
+			quote: "remember this",
+			level: "said",
+			origin: "command",
+			source: {
+				type: "session",
+				session: old.id,
+				number: 1,
+				device: "dev2",
+				stored: true,
+			},
+			happenedAt: NOW - 400 * DAY,
+		}).fact?.id as string;
 		await memory.removal.delete({ by: "age", months: 6 });
-		expect(factIds()).toEqual([ofFresh, written].sort());
+		expect(factIds()).toEqual([ofFresh, written, asked].sort());
+		expect(memory.facts.get(asked)?.fact).toMatchObject({
+			quote: null,
+			source: { type: "none", device: "dev2" },
+		});
 		expect(factIds()).not.toContain(ofOld);
 		expect(factIds()).not.toContain(oldWithout);
 
 		await wait("p1", "dev2");
 		await memory.removal.delete({ by: "device", device: "dev2" });
-		expect(factIds()).toEqual([written]);
+		expect(factIds()).toEqual([written, asked].sort());
+		expect(memory.facts.get(asked)?.fact.source).toEqual({ type: "none" });
 		expect(memory.pending.list()).toEqual([]);
 		expect(
 			memory.decisions.read().decisions.filter((d) => d.kind === "fact"),
 		).toHaveLength(3);
+
+		// everything: what was written or asked for stays, and can still be read
+		await memory.removal.delete({ by: "everything" });
+		expect(factIds()).toEqual([written, asked].sort());
+		expect(memory.facts.get(written)?.fact.text).toBe("the owner wrote this");
+		expect(factKey("p1")).toBeTruthy();
 	});
 
 	test("the keep time leaves facts", async () => {

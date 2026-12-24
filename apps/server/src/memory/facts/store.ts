@@ -30,6 +30,7 @@ import {
 	isNull,
 	lt,
 	ne,
+	not,
 	notInArray,
 	or,
 	type SQL,
@@ -120,7 +121,14 @@ export interface Facts {
 	drop(ids: string[]): void;
 	/** The keys of projects whose facts are all gone. */
 	dropKeys(projects: string[]): void;
-	/** `matching`, `delete` and, for a whole project, its key. Returns what went. */
+	/**
+	 * The facts the owner asked for that outlive what `what` deletes lose what points into it: the link, the quote and, for a
+	 * computer's deletion, the computer.
+	 */
+	unlink(what: FactRemoval): void;
+	/** The same for facts that point into these sessions; for a deletion that is applied again. */
+	unlinkSessions(sessions: string[]): void;
+	/** `matching`, `delete`, `unlink` and, for a whole project, its key. Returns what went. */
 	removeFor(what: FactRemoval): string[];
 	/** Told the ids of what changed. */
 	onChange(listener: (ids: string[]) => void): () => void;
@@ -140,6 +148,20 @@ export interface FactsDeps {
 type Row = typeof memoryFact.$inferSelect;
 
 const RANK: Record<MemoryFactLevel, number> = { guess: 0, said: 1, owner: 2 };
+/**
+ * A fact the owner wrote in neod or asked it to remember: with the `/neo-remember` command, or in typed words that a
+ * memory tool took down (a tool's fact without them is a guess). It outlives the conversations it came from.
+ */
+const askedFor = (fact: { origin: MemoryFactOrigin; level: MemoryFactLevel }) =>
+	fact.origin === "app" ||
+	fact.origin === "command" ||
+	(fact.origin === "assistant" && fact.level !== "guess");
+/** `askedFor` as a condition on the rows. A moved note stays too: it is the owner's list. */
+export const factAskedFor = () =>
+	or(
+		inArray(memoryFact.origin, ["app", "command", "note"]),
+		and(eq(memoryFact.origin, "assistant"), ne(memoryFact.level, "guess")),
+	) as SQL;
 /** Who writes a fact that also belongs in the old list: a person or the Assistant, never a drawing. */
 const MIRRORED = new Set<MemoryFactOrigin>([
 	"note",
@@ -403,9 +425,12 @@ export function createFacts(deps: FactsDeps): Facts {
 
 		const id = known?.id ?? newId();
 		if (known) {
-			if (RANK[input.level] > RANK[known.level]) {
+			// trusted more now, or asked for now what was only noticed before
+			const asked = askedFor(input) && !askedFor(known);
+			if (RANK[input.level] > RANK[known.level] || asked) {
 				set(id, {
-					level: input.level,
+					level:
+						RANK[input.level] > RANK[known.level] ? input.level : known.level,
 					origin: input.origin,
 					...columnsOf(input.source),
 					sealed: seal(key, id, { text, quote }),
@@ -472,31 +497,24 @@ export function createFacts(deps: FactsDeps): Facts {
 		db.$client.pragma("wal_checkpoint(TRUNCATE)");
 	}
 
-	function removalWhere(what: FactRemoval): SQL | undefined {
+	/** Every fact that stands on what `what` deletes, whoever wrote it. */
+	function reached(what: FactRemoval): SQL | undefined {
 		if ("forget" in what) return eq(memoryFact.projectId, what.forget);
-		if ("chat" in what)
-			return and(
-				eq(memoryFact.chatId, what.chat),
-				eq(memoryFact.origin, "chat"),
-			);
-		// what the owner wrote in the app stays, unless the whole project's data goes
-		const notFromApp = ne(memoryFact.origin, "app");
+		if ("chat" in what) return eq(memoryFact.chatId, what.chat);
 		switch (what.by) {
 			case "project":
 				return and(
 					eq(memoryFact.projectId, what.project),
-					what.devices &&
-						and(inArray(memoryFact.deviceId, what.devices), notFromApp),
+					what.devices && inArray(memoryFact.deviceId, what.devices),
 				);
 			case "device":
-				return and(eq(memoryFact.deviceId, what.device), notFromApp);
+				return eq(memoryFact.deviceId, what.device);
 			case "age": {
 				const before = monthsBefore(clock(), what.months);
 				const ids = () =>
 					db.select({ id: memorySession.id }).from(memorySession);
 				return and(
 					isNotNull(memoryFact.deviceId),
-					notFromApp,
 					or(
 						inArray(
 							memoryFact.sessionId,
@@ -516,6 +534,65 @@ export function createFacts(deps: FactsDeps): Facts {
 			case "everything":
 				return isNotNull(memoryFact.projectId);
 		}
+	}
+
+	/** A project's deletion takes everything of it; every other one leaves what the owner asked for. */
+	const takesAll = (what: FactRemoval) =>
+		"forget" in what ||
+		(!("chat" in what) && what.by === "project" && !what.devices);
+
+	const removalWhere = (what: FactRemoval): SQL | undefined =>
+		takesAll(what) ? reached(what) : and(reached(what), not(factAskedFor()));
+
+	/** Takes the link and the quote from these rows; with `device` the computer too. */
+	function strip(rows: Row[], device: (row: Row) => boolean) {
+		if (rows.length === 0) return;
+		change((touched) => {
+			for (const row of rows) {
+				const gone = device(row) && row.deviceId !== null;
+				if (!row.sessionId && !row.chatId && !gone) continue;
+				const key = keys.get(row.projectId);
+				const fact = key && toFact(row);
+				set(row.id, {
+					sessionId: null,
+					number: null,
+					stored: null,
+					chatId: null,
+					messageId: null,
+					...(gone && { deviceId: null }),
+					...(key &&
+						fact && {
+							sealed: seal(key, row.id, { text: fact.text, quote: null }),
+						}),
+				});
+				touched.add(row.id);
+			}
+		});
+		// the log of the database holds the old pages until here; inside a caller's transaction it cannot be emptied yet
+		if (!db.$client.inTransaction)
+			db.$client.pragma("wal_checkpoint(TRUNCATE)");
+	}
+
+	function unlink(what: FactRemoval) {
+		if (takesAll(what) || "forget" in what) return;
+		const rows = db
+			.select()
+			.from(memoryFact)
+			.where(
+				and(
+					reached(what),
+					factAskedFor(),
+					// "everything" leaves the chats, so a link into one stays
+					!("chat" in what) && what.by === "everything"
+						? isNotNull(memoryFact.sessionId)
+						: undefined,
+				),
+			)
+			.all();
+		const ofComputer =
+			!("chat" in what) &&
+			(what.by === "device" || (what.by === "project" && !!what.devices));
+		strip(rows, () => ofComputer);
 	}
 
 	const matching = (what: FactRemoval) =>
@@ -541,7 +618,16 @@ export function createFacts(deps: FactsDeps): Facts {
 	}
 
 	const dropKeys = (projects: string[]) => {
-		for (const project of projects) keys.remove(project);
+		for (const project of projects) {
+			const left = db
+				.select({ id: memoryFact.id })
+				.from(memoryFact)
+				.where(eq(memoryFact.projectId, project))
+				.limit(1)
+				.get();
+			// what stays is sealed with it
+			if (!left) keys.remove(project);
+		}
 	};
 
 	return {
@@ -816,12 +902,25 @@ export function createFacts(deps: FactsDeps): Facts {
 		],
 		drop: dropRows,
 		dropKeys,
+		unlink,
+		unlinkSessions(sessions) {
+			if (sessions.length === 0) return;
+			strip(
+				db
+					.select()
+					.from(memoryFact)
+					.where(and(inArray(memoryFact.sessionId, sessions), factAskedFor()))
+					.all(),
+				() => false,
+			);
+		},
 
 		removeFor(what) {
 			const projects = wholeProjects(what);
 			const ids = matching(what);
 			record(ids);
 			dropRows(ids);
+			unlink(what);
 			dropKeys(projects);
 			return ids;
 		},

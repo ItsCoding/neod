@@ -326,6 +326,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			decisions: decisions.read().decisions,
 			projects,
 			devices,
+			unlink: facts.unlinkSessions,
 		});
 	const pending = createPending({
 		db,
@@ -340,6 +341,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 		async remove(what, noted, { whole, touched }) {
 			const of = facts.projectsOf(noted);
 			facts.drop(noted);
+			// now, while the conversations are still there to say what points into them
+			facts.unlink(what);
 			const waiting = pending.removeFor(what);
 			scrubMemory(db, [...new Set([...whole, ...touched, ...of])]);
 			await waiting;
@@ -347,8 +350,9 @@ export function createMemory(deps: MemoryDeps): Memory {
 			facts.removeFor(what);
 			facts.dropKeys(whole);
 		},
-		async finish({ facts: noted, projects }) {
+		async finish({ facts: noted, projects, sessions }) {
 			facts.drop(noted);
+			facts.unlinkSessions(sessions);
 			const waiting = projects.map((id) => pending.removeFor({ forget: id }));
 			scrubMemory(db, projects);
 			await Promise.all(waiting);

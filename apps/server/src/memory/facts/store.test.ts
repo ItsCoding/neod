@@ -497,6 +497,113 @@ describe("the notes' mirror", () => {
 	});
 });
 
+describe("what the owner asked neod to remember", () => {
+	const said = {
+		level: "said",
+		origin: "command",
+		quote: "please remember the green gate",
+	} as const;
+	function filled() {
+		const s = makeStore();
+		const of = (text: string, over: Partial<FactInput> = {}) =>
+			added(s, { text, ...over }).id;
+		return {
+			s,
+			of,
+			drawn: of("drawn by the model", { quote: "drawn words" }),
+			drawnSaid: of("drawn from typed words", { level: "said" }),
+			own: of("noted by the model on its own", { origin: "assistant" }),
+			command: of("asked by the command", said),
+			tool: of("asked of the model", { ...said, origin: "assistant" }),
+		};
+	}
+
+	test("stays when a computer goes, without the link, the quote or the computer", () => {
+		const { s, command, tool } = filled();
+		s.facts.removeFor({ by: "device", device: "d1" });
+		expect(current(s)).toEqual(["asked by the command", "asked of the model"]);
+		for (const id of [command, tool])
+			expect(now(s, id)).toMatchObject({
+				quote: null,
+				source: { type: "none" },
+				level: "said",
+			});
+		expect(now(s, command).source).toEqual({ type: "none" });
+	});
+
+	test("stays when old conversations go, and the computer stays named", () => {
+		const { s, command } = filled();
+		h.now.value += 400 * 86_400_000;
+		s.facts.removeFor({ by: "age", months: 6 });
+		expect(current(s)).toEqual(["asked by the command", "asked of the model"]);
+		expect(now(s, command).source).toEqual({ type: "none", device: "d1" });
+		expect(now(s, command).quote).toBeNull();
+	});
+
+	test("stays when everything goes, and so does its key", () => {
+		const { s, command, of } = filled();
+		of("written in the app", {
+			level: "owner",
+			origin: "app",
+			source: { type: "none" },
+		});
+		s.facts.removeFor({ by: "everything" });
+		expect(current(s)).toEqual([
+			"asked by the command",
+			"asked of the model",
+			"written in the app",
+		]);
+		expect(s.keys.get("p1")).not.toBeNull();
+		expect(now(s, command).source).toEqual({ type: "none", device: "d1" });
+	});
+
+	test("a deleted chat takes what the model noted on its own, not what was asked", () => {
+		const s = makeStore();
+		const chat = { type: "chat", chat: "c1", message: "m1" } as const;
+		added(s, { text: "drawn", origin: "chat", source: chat });
+		added(s, { text: "noted", origin: "assistant", source: chat });
+		const asked = added(s, {
+			text: "asked",
+			origin: "assistant",
+			source: chat,
+			level: "said",
+			quote: "remember it",
+		});
+		s.facts.removeFor({ chat: "c1" });
+		expect(current(s)).toEqual(["asked"]);
+		expect(now(s, asked.id)).toMatchObject({
+			quote: null,
+			source: { type: "none" },
+		});
+	});
+
+	test("goes with its project, like every fact", () => {
+		const { s, of } = filled();
+		of("written in the app", {
+			level: "owner",
+			origin: "app",
+			source: { type: "none" },
+		});
+		s.facts.removeFor({ by: "project", project: "p1" });
+		expect(current(s)).toEqual([]);
+		expect(s.keys.get("p1")).toBeNull();
+	});
+
+	test("counts when it is asked for after it was drawn", () => {
+		const s = makeStore();
+		const drawn = added(s, { level: "said", quote: "drawn words" });
+		const again = s.facts.add(
+			input({
+				...said,
+				source: { type: "none", device: "d1" },
+			}),
+		);
+		expect(again).toMatchObject({ outcome: "known", fact: { id: drawn.id } });
+		s.facts.removeFor({ by: "device", device: "d1" });
+		expect(current(s)).toEqual(["Deploy with make release"]);
+	});
+});
+
 describe("deleting", () => {
 	test("is recorded before it happens, and takes the links with it", () => {
 		const s = makeStore();
