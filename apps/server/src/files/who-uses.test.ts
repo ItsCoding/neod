@@ -674,8 +674,11 @@ describe("a folder behind a volume", () => {
 		await volumes().create({ name: "plain", driver: "local" });
 		await stackWith("app", compose("plain", "    external: true\n"));
 		expect(await users(FILMS, running())).toEqual([]);
-		expect(
-			await users("/var/lib/docker/volumes/plain/_data", running()),
-		).toEqual([]);
+		// where Docker is installed the login user may not look in there, so only the names are asked
+		const inDocker = await ask(
+			"/var/lib/docker/volumes/plain/_data",
+			running(),
+		);
+		expect(inDocker.users).toEqual([]);
 	});
 });
