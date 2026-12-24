@@ -1,7 +1,7 @@
 import type { BackupItemView } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { useGo } from "@/components/shell/nav";
+import { DONE, useGo } from "@/components/shell/nav";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -54,7 +54,12 @@ export type ItemTabId = "backups" | "browse" | "included" | "schedule";
  */
 function incompleteWords(item: BackupItemView): string {
 	const parts = item.missing?.join(", ") || "a part you switched on";
-	if (item.kind !== "server-project" && item.kind !== "server-container")
+	if (
+		item.kind !== "server-project" &&
+		item.kind !== "server-container" &&
+		item.kind !== "server-folders" &&
+		!item.missingGone?.length
+	)
 		return `Some parts are missing from the last backup: ${parts}`;
 	const gone = item.missingGone ?? [];
 	const waiting = (item.missing ?? []).filter((p) => !gone.includes(p));
@@ -119,7 +124,7 @@ function RemoveFolderItem({
 				);
 				await refreshBackups(queryClient);
 				toast(`${item.name} was removed`, { kind: "success" });
-				replace("/backups");
+				replace("/backups", DONE);
 			}}
 		/>
 	);

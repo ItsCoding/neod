@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
 import { useToast } from "@/components/ui/toast";
-import { volumesKey } from "@/features/docker/queries";
+import { refreshVolumes } from "@/features/docker/queries";
 import { jobDidNotSucceed, waitForJob } from "@/features/docker/wait-for-job";
 import { refreshDockerBackups } from "@/features/settings/backups/dockerQueries";
 import { trpcClient } from "@/lib/trpc";
@@ -60,7 +60,7 @@ export function useBackUpNow() {
 			} finally {
 				mark(stack, false);
 				void refreshDockerBackups(queryClient);
-				void queryClient.invalidateQueries({ queryKey: volumesKey });
+				refreshVolumes(queryClient);
 			}
 		},
 		[queryClient, toast],

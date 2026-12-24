@@ -80,6 +80,11 @@ import {
 	type ShareFilesDeps,
 } from "./share-files.js";
 import {
+	createSmartModule,
+	defaultSmartDeps,
+	type SmartDeps,
+} from "./smart.js";
+import {
 	createSocketsModule,
 	defaultSocketsDeps,
 	type SocketsDeps,
@@ -174,6 +179,8 @@ export interface OpsDeps {
 	disk?: DiskDeps;
 	/** `disk.drives` (Disk > Drives); tests replace the programs, the files and the clock. */
 	drives?: DrivesDeps;
+	/** `drive.health` (drive health); tests replace systemd, the drives and the clock. */
+	smart?: SmartDeps;
 	/** `drive.mount`, `drive.unmount`, `drive.eject`, `drive.format`, `drive.partition` (Disk > Drives); tests replace the programs and the host. */
 	driveOps?: DriveOpsDeps;
 	/** `system-move.erase-plan`, `system-move.erase-old` (the old system disk after a move); tests replace the programs, the record and the drives. */
@@ -469,6 +476,10 @@ export function createOps(deps: OpsDeps): Handlers {
 	registerOps(
 		handlers,
 		createHwcheckModule(deps.hwcheck ?? defaultHwcheckDeps()),
+	);
+	registerOps(
+		handlers,
+		createSmartModule(deps.smart ?? defaultSmartDeps(deps.drives)),
 	);
 	return complete(handlers);
 }

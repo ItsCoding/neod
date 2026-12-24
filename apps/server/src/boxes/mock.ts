@@ -1,13 +1,12 @@
 import { dirname } from "node:path";
 import {
+	createMockActivity,
 	createMockHelper,
 	type DockerDriver,
 	localShellSpawner,
 	localTransport,
-	type VmDriver,
-	type VmKeptDefinitions,
 } from "@neo/host";
-import { AgentHello, type HelperOp } from "@neo/shared";
+import { AgentHello, type HelperOp, NeoError } from "@neo/shared";
 import { MOCK_DOCKER } from "../agent/docker-info.js";
 import { inProcessTransport } from "../agent/in-process.js";
 import {
@@ -17,7 +16,9 @@ import {
 	readBoxInfo,
 	realInfoSources,
 } from "../agent/ops.js";
+import type { AgentVm } from "../agent/safe-write.js";
 import { testStacks } from "../agent/stacks-rig.js";
+import { memoryLocks } from "../agent/volume-locks.js";
 import type { SecretStore } from "../secrets/store.js";
 import { makeBoxKeys, saveBoxKeys } from "./keys.js";
 import type { BoxServiceDeps } from "./service.js";
@@ -38,7 +39,8 @@ const MOCK_HOST_KEY =
 /** The mock helper behind the agent: made when an operation is asked for, as in agent/main.ts. */
 const mockHelper: AgentHelper = {
 	async call(op, args, opts) {
-		return await createMockHelper().call(op as HelperOp, args as never, {
+		const helper = createMockHelper({ secondBox: true });
+		return await helper.call(op as HelperOp, args as never, {
 			signal: opts.signal,
 			onProgress: opts.onProgress as never,
 		});
@@ -50,7 +52,7 @@ const mockHelper: AgentHelper = {
  * stages on this box is still there when the move commits it (a helper made per call forgets what was staged).
  */
 function lastingMockHelper(): AgentHelper {
-	const helper = createMockHelper();
+	const helper = createMockHelper({ secondBox: true });
 	return {
 		call: (op, args, opts) =>
 			helper.call(op as HelperOp, args as never, {
@@ -63,14 +65,24 @@ function lastingMockHelper(): AgentHelper {
 export function mockTransportFor(o: {
 	entry: string;
 	release: string;
-	vm?: VmDriver & VmKeptDefinitions;
+	vm?: AgentVm;
 	docker?: DockerDriver;
 	/** This server's stacks folder: with it the mock box takes apps, its units run inside this process. */
 	stackProjects?: string | undefined;
+	/** The box never answers: its drives page shows what it said before (`NEO_MOCK_DRIVE_HEALTH=boxoff`). */
+	offline?: boolean | undefined;
 }): NonNullable<BoxServiceDeps["transportFor"]> {
+	if (o.offline)
+		return () => ({
+			open() {
+				throw new NeoError("UNAVAILABLE", "box-2 is offline");
+			},
+		});
 	if (o.vm) {
 		const vm = o.vm;
 		const helper = lastingMockHelper();
+		// one for every session, as the lock files of a box are
+		const volumeLocks = memoryLocks();
 		const stacks =
 			o.docker && o.stackProjects
 				? testStacks({
@@ -80,9 +92,14 @@ export function mockTransportFor(o: {
 						base: dirname(o.stackProjects),
 					}).deps
 				: undefined;
+		// the box's own counters of disk use: its mock containers and machines
+		const activity = o.docker
+			? createMockActivity({ docker: o.docker, vm })
+			: undefined;
 		const transport = inProcessTransport({
 			ops: () =>
 				createAgentOps({
+					...(activity ? { diskCounters: () => activity.diskCounters() } : {}),
 					info: () =>
 						readBoxInfo({
 							...realInfoSources,
@@ -93,6 +110,7 @@ export function mockTransportFor(o: {
 					loginUser: async () => "user",
 					helper,
 					vm,
+					volumeLocks,
 					docker: o.docker,
 					stacks,
 					containerShell: localShellSpawner(),

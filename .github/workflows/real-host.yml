@@ -18,19 +18,21 @@
 # list of runs with the workflow's own read-only token; scripts/ci-full-run-evidence.sh), the tests are NOT repeated: the verdict
 # is green, says so plainly and links the earlier run. On any doubt or API error the tests run. Only a push can skip.
 #
-# What is in it: unit and contract tests, web tests, the state-lock script tests under bash 5, the release build, the real-host
+# What is in it: unit and contract tests, web tests, the state-lock script tests under bash 5, the Python tests of the Takeout and
+# iCloud workers in their own images, the release build, the real-host
 # tests in the dev target (vitest project `integration-real`, what `pnpm test:real` runs locally) and the Playwright specs of
 # e2e/. Together with ci.yml this is all of `pnpm check` and more, so a full run never has to happen on a developer's machine;
 # locally one runs single files for a quick loop.
 #
 # Result: the job "Real host and e2e: all green" is the ONE check to look at. It is green only when the unit, web, state-lock,
-# release, real-host and e2e jobs all succeeded (skipped and cancelled are not success), or when the gate found the earlier run.
+# Python worker, release, real-host and e2e jobs all succeeded (skipped and cancelled are not success), or when the gate found the earlier run.
 #
 # Jobs:
 #   gate        decides whether the tests run (the rule above) and sets the shard counts, the ONLY place that has them: the
 #               matrices, the job names and `--shard=` all read them from the step `shards`.
 #   all-green   the verdict (scripts/ci-heavy-summary.sh), runs always.
 #   unit, web, state-lock   the tests that need no privileges (the mock host and fakes).
+#   takeout-worker   the Python tests of the two workers, Takeout and iCloud (Docker builds their images).
 #   release     builds the arm64 release tarball once (install/release/build.sh); the real-host shards download it.
 #   built       runs `tsc -b` once; the real-host shards download what it wrote (the tests import the packages through it).
 #   real-host   the dev target (install/dev-target/up.sh: a privileged Debian 13 container with systemd, libvirt, Docker) and
@@ -198,6 +200,29 @@ jobs:
       # the scripts did not really run under a bash 5 (on a Mac /bin/bash is 3.2); the runner's /usr/bin/bash is 5.x.
       - run: sh scripts/test-state-lock-bash5.sh
 
+  takeout-worker:
+    name: Python worker tests (Takeout, iCloud)
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      # The worker's own image (pinned base, hashed requirements): the Python and the packages a box runs.
+      - run: docker build -t neo-takeout-test apps/server/takeout
+      # The repository at /repo (test_xmp compares with the iCloud worker's files); the read-only /ro is for test_container.
+      - run: >-
+          docker run --rm -v "$PWD:/repo:ro" -v "$PWD/tests:/ro:ro" -e NEO_TAKEOUT_RO_MOUNT=/ro -e PYTHONPATH=/opt/neo_takeout
+          -e PYTHONDONTWRITEBYTECODE=1 -w /repo/tests/takeout-worker --entrypoint python neo-takeout-test -m unittest
+      # The iCloud archive worker the same way, in its own image (the command of docs/icloud-backup.md).
+      - run: docker build -t neo-icloud-test apps/server/icloud
+      - run: >-
+          docker run --rm -v "$PWD/tests/icloud-worker:/tests:ro" -e PYTHONPATH=/opt/neo_icloud -e PYTHONDONTWRITEBYTECODE=1
+          -w /tests --entrypoint python neo-icloud-test -m unittest
+
   release:
     name: Release tarball (arm64)
     needs: gate
@@ -222,6 +247,8 @@ jobs:
           NEO_RELEASE_ARCH: arm64
           NEO_DEV_TARGET_MIN_FREE_GB: "6"
           NEO_MAC_MIN_FREE_GB: "3"
+          # a runner that just freed its disk can need more than the usual 10 s for a first answer of Docker
+          NEO_PREFLIGHT_WAIT_S: "120"
       - run: ls -l dist-release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -394,7 +421,8 @@ jobs:
   # cancelled run too, not be skipped with it. The needs results are constants of GitHub, passed through env, never in the shell.
   all-green:
     name: "Real host and e2e: all green"
-    needs: [gate, unit, web, state-lock, release, real-host, e2e]
+    needs:
+      [gate, unit, web, state-lock, takeout-worker, release, real-host, e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -412,6 +440,7 @@ jobs:
           UNIT: ${{ needs.unit.result }}
           WEB: ${{ needs.web.result }}
           STATE_LOCK: ${{ needs.state-lock.result }}
+          TAKEOUT: ${{ needs.takeout-worker.result }}
           RELEASE: ${{ needs.release.result }}
           REAL_HOST: ${{ needs.real-host.result }}
           E2E: ${{ needs.e2e.result }}

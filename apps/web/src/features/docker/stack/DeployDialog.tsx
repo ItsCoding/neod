@@ -18,6 +18,7 @@ import {
 import {
 	composeKey,
 	deploymentsKey,
+	refreshVolumes,
 	revisionsKey,
 	stackDetailKey,
 	stacksKey,
@@ -118,6 +119,7 @@ export function DeployDialog({
 			allAcknowledged(risks, acknowledged));
 
 	const refresh = () => {
+		refreshVolumes(queryClient);
 		void queryClient.invalidateQueries({ queryKey: stacksKey });
 		void queryClient.invalidateQueries({ queryKey: stackDetailKey(name) });
 		void queryClient.invalidateQueries({ queryKey: revisionsKey(name) });

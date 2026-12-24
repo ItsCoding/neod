@@ -1,9 +1,13 @@
-import { FILES, type FileEntry, previewKindOf } from "@neo/shared";
+import {
+	FILES,
+	type FileEntry,
+	type FilePlace,
+	previewKindOf,
+} from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import {
 	type DragEvent,
-	type FormEvent,
 	type ReactNode,
 	useCallback,
 	useEffect,
@@ -16,14 +20,20 @@ import { createPortal } from "react-dom";
 import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
-import { Sheet } from "@/components/ui/dialog";
+import { Dialog as Modal, Sheet } from "@/components/ui/dialog";
 import type { MenuItem } from "@/components/ui/menu";
 import { useToast } from "@/components/ui/toast";
+import {
+	detectPlatform,
+	inTerminal,
+	isTyping,
+} from "@/features/desktop/keyboard";
 import { SidebarHeading } from "@/features/native/AppSidebar";
 import { useAppHost, useWideLayout } from "@/features/native/app-host";
 import { errorText } from "@/features/settings/format";
-import { neoCode } from "@/lib/errors";
+import { isConfirmCancelled, neoCode } from "@/lib/errors";
 import { copyText } from "@/lib/hooks";
+import { useWindow } from "@/lib/window";
 import { BulkBar } from "./BulkBar";
 import {
 	type BatchResult,
@@ -36,7 +46,14 @@ import {
 } from "./bulk";
 import { BulkDeleteDialog, FolderPickerDialog } from "./bulk-dialogs";
 import { useFilesApi } from "./client";
-import { DeleteDialog, DiscardDialog, NameDialog } from "./dialogs";
+import {
+	CHECKING,
+	DeleteDialog,
+	DiscardDialog,
+	NameDialog,
+	Question,
+	useQuestion,
+} from "./dialogs";
 import {
 	decideDrop,
 	decodeMove,
@@ -57,9 +74,20 @@ import { FileEditor } from "./FileEditor";
 import { type EntryAction, FileList, type RowDrag } from "./FileList";
 import { FilePreview } from "./FilePreview";
 import { FileTree } from "./FileTree";
+import { useFavorites } from "./favorites";
 import { planFromEntry, planFromPicked, planLimits } from "./folder-plan";
+import { GoToFolder } from "./GoToFolder";
+import { useFilesHome } from "./home";
 import { InfoDialog } from "./InfoDialog";
 import { filesLayout } from "./layout";
+import { MachinesNav } from "./machines/MachinesNav";
+import {
+	answerFor,
+	badgeFor,
+	type ChangeVerb,
+	machineQuestion,
+	markFor,
+} from "./outside";
 import { FilesToolbar } from "./parts/FilesToolbar";
 import { FolderState } from "./parts/FolderState";
 import type { CrumbDrag } from "./parts/PathCrumbs";
@@ -73,11 +101,10 @@ import {
 	joinPath,
 	parentOf,
 	previewUrl,
-	resolveTyped,
 	type SortKey,
 	sortEntries,
 } from "./paths";
-import { OwnPlacesNav, PlacesNav, ServersNav } from "./places";
+import { OwnPlacesNav, PlacesSidebar, ServersNav } from "./places";
 import { isIOS, openInTab, previewSiblings } from "./preview";
 import {
 	type Checked,
@@ -88,6 +115,8 @@ import {
 	selectAll,
 	toggle,
 } from "./selection";
+import { useShareActions } from "./shares";
+import { filesShortcut } from "./shortcut";
 import {
 	dragTargetOf,
 	nameOf,
@@ -154,6 +183,11 @@ export interface FilesBrowserProps {
 	onServer?: (id: string) => void;
 	/** Where the upload tray is drawn instead of the foot of the pane: the foot of the window, shared by the panes of a split. */
 	traySlot?: HTMLElement | null;
+	/**
+	 * False for the pane of a split window that is not the active one: Ctrl/Cmd+Shift+G and Ctrl/Cmd+Shift+. from the
+	 * window's body or its sidebar are the other pane's.
+	 */
+	keys?: boolean;
 	/**
 	 * Locks the browser to this folder (an absolute path). A path outside it opens the root instead, the breadcrumb and the
 	 * tree start at it, and the places, Home and the folder picker of Move and Copy stay inside it. `initialPath` defaults to it.
@@ -238,6 +272,7 @@ export function FilesBrowser({
 	onOwnPlace,
 	onServer,
 	traySlot,
+	keys = true,
 	root,
 	rootLabel,
 	readOnly: frozen = false,
@@ -270,6 +305,9 @@ export function FilesBrowser({
 	// A session that only watches (a machine's or a server's terminal): changes are offered but refused. `frozen` hides them
 	// instead.
 	const readOnly = target?.readOnly === true || frozen;
+	// This server's own files: before a folder there changes, neod is asked who uses it. A machine or a saved server has
+	// nothing of that kind to say.
+	const mine = target === null || target === undefined;
 	/** A path inside the root stays; any other goes to the root. */
 	const confine = useCallback(
 		(path: string) =>
@@ -285,12 +323,41 @@ export function FilesBrowser({
 	const queryClient = useQueryClient();
 	const download = useDownload();
 	const downloadZip = useArchiveDownload();
-	const home = useQuery({
-		queryKey: api.homeKey,
-		queryFn: api.home,
-		staleTime: Number.POSITIVE_INFINITY,
-		retry: false,
-	});
+	const home = useFilesHome();
+	// this server's own places, in their groups: Favorites are changed here
+	const grouped = home.data?.favorites !== undefined;
+	const favorites = useFavorites();
+	const shares = useShareActions();
+	// A share that is disconnected or does not answer is not asked about at all: a silent NAS would hang the question and
+	// what waits behind it. It is judged by the share's state, so neod's own, which has no button, counts too.
+	const blockedAt = useCallback(
+		(path: string): FilePlace | undefined => {
+			const share = target
+				? undefined
+				: home.data?.shares?.find(
+						(s) => s.reason !== null && isWithin(path, s.path),
+					);
+			if (!share) return undefined;
+			const place = home.data?.places.find((p) => p.path === share.path);
+			return {
+				id: "share",
+				group: "system",
+				kind: "yours",
+				label: baseName(share.path),
+				path: share.path,
+				as: "neo",
+				detach: null,
+				...place,
+				available: false,
+				reason: share.reason,
+			};
+		},
+		[target, home.data],
+	);
+	const why = (path: string) => {
+		const place = blockedAt(path);
+		return place && (place.reason ?? "Not available");
+	};
 	// What cannot be done on this place is not offered. A saved server can do none of it, also before it has said so.
 	const capabilities =
 		home.data?.capabilities ??
@@ -315,17 +382,31 @@ export function FilesBrowser({
 	const [previewing, setPreviewing] = useState<string | null>(null);
 	const [dialog, setDialog] = useState<Dialog | null>(null);
 	const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
-	const [typing, setTyping] = useState<string | null>(null);
+	const [goingTo, setGoingTo] = useState(false);
+	// a move by drag that could break an app, while it is asked about
+	const [asking, setAsking] = useState<{
+		names: string[];
+		to: string;
+		question: string;
+		go: () => void;
+	}>();
 	const [dragging, setDragging] = useState(false);
 	const dirty = useRef(false);
+	// In a machine or on a server each folder of the tree is a call over ssh: its tree stays folded until the person
+	// unfolds it.
+	const foldedTree = !mine;
 	const [expanded, setExpanded] = useState<ReadonlySet<string>>(
-		() => new Set(ancestorsOf(start ?? "/")),
+		() => new Set(foldedTree ? [] : ancestorsOf(start ?? "/")),
 	);
 
+	const blocked = current === undefined ? undefined : blockedAt(current);
+	// a folder of a share waits for the places, which say whether it may be asked at all
+	const waits =
+		!target && home.isPending && current?.startsWith("/mnt/neo/") === true;
 	const listing = useQuery({
 		queryKey: api.listKey(current ?? ""),
 		queryFn: () => api.list(current as string),
-		enabled: current !== undefined,
+		enabled: current !== undefined && blocked === undefined && !waits,
 		retry: false,
 	});
 
@@ -338,6 +419,36 @@ export function FilesBrowser({
 		},
 		[queryClient, api],
 	);
+	/**
+	 * The folder on screen is asked first, and a home folder that failed and `then` only when the place answered it: a
+	 * key it no longer takes is one failed sign-in for one click, not one for each folder.
+	 */
+	const askFirst = async (dir: string, then?: () => void) => {
+		const queryKey = api.listKey(dir);
+		await queryClient.refetchQueries({ queryKey, exact: true });
+		const error = queryClient.getQueryState(queryKey)?.error;
+		// also a "busy" listing that gave up because the place is down
+		if (error && (api.refused(error) || api.down())) return;
+		if (home.isError) void home.refetch();
+		then?.();
+	};
+	/**
+	 * "Refresh". Nothing else reads a machine's or a server's files again, so there it reads every folder on screen, the
+	 * tree's too, and a home folder that failed.
+	 */
+	const refresh = (dir: string) => {
+		if (mine) return void refreshDir(dir);
+		changed.current?.();
+		const shown = api.listKey(dir).join("\n");
+		void askFirst(
+			dir,
+			() =>
+				void queryClient.invalidateQueries({
+					queryKey: api.key("list"),
+					predicate: (query) => query.queryKey.join("\n") !== shown,
+				}),
+		);
+	};
 	// Zips that were just uploaded and not yet asked about (one question at a time). Folder uploads never ask.
 	const [zips, setZips] = useState<{ dir: string; name: string }[]>([]);
 	const uploads = useUploads({
@@ -378,6 +489,8 @@ export function FilesBrowser({
 			!listing.isError ||
 			// no connection (a saved server, a machine): the folder is not gone, and the person stays where they are
 			neoCode(listing.error) === "UNAVAILABLE" ||
+			// a machine that was deleted, or whose access was taken back, under an open folder: it stays on screen
+			(target?.kind === "machine" && listing.data !== undefined) ||
 			navigated ||
 			!home.data ||
 			current === home.data.home
@@ -387,18 +500,32 @@ export function FilesBrowser({
 			`${current} could not be opened (${errorText(listing.error)}). Showing your home folder instead.`,
 		);
 		setCwd(home.data.home);
-	}, [listing.isError, listing.error, navigated, home.data, current, root]);
+	}, [
+		listing.isError,
+		listing.error,
+		listing.data,
+		target,
+		navigated,
+		home.data,
+		current,
+		root,
+	]);
 
 	// The last folder this browser showed (and told its host about): an `initialPath` that differs from it was set by the
 	// host (a folder opened onto this window), not echoed back from here.
 	const reported = useRef<string | undefined>(initialPath);
 	useEffect(() => {
 		if (current) {
-			setExpanded((open) => new Set([...open, ...ancestorsOf(current)]));
+			// the way to the folder on screen is unfolded in a tree that is unfolded
+			setExpanded((open) =>
+				foldedTree && !open.has("/")
+					? open
+					: new Set([...open, ...ancestorsOf(current)]),
+			);
 			reported.current = current;
 			onPathChange?.(current);
 		}
-	}, [current, onPathChange]);
+	}, [current, onPathChange, foldedTree]);
 
 	const setDirty = useCallback(
 		(value: boolean) => {
@@ -555,6 +682,13 @@ export function FilesBrowser({
 		);
 	};
 
+	const copyPathOf = (path: string) =>
+		void copyText(path).then((copied) =>
+			toast(copied ? "Path copied" : "The path could not be copied", {
+				kind: copied ? "success" : "warn",
+			}),
+		);
+
 	const menuFor = (entry: FileEntry): MenuItem[] => {
 		if (!current) return [];
 		const path = joinPath(current, entry.name);
@@ -572,14 +706,17 @@ export function FilesBrowser({
 			move: () => pick("Move"),
 			copy: () => pick("Copy"),
 			rename: () => act("rename", entry),
-			copyPath: () =>
-				void copyText(path).then(() =>
-					toast("Path copied", { kind: "success" }),
-				),
+			copyPath: () => copyPathOf(path),
 			shareLink: () => onShareLink?.(path, entry),
 			openInTerminal: () => onOpenInTerminal?.(path),
 			delete: () => act("delete", entry),
+			favorite: () => favorites.add([path]),
+			unfavorite: () => favorite && favorites.remove(favorite),
 		};
+		const favorite = home.data?.favorites?.find((f) => f.path === path);
+		// Home is a favorite that stays, and a stack's Files tab (`root`) offers none
+		const favorable =
+			grouped && root === undefined && !frozen && path !== home.data?.home;
 		return entryActions(entry, {
 			capabilities,
 			frozen,
@@ -587,6 +724,7 @@ export function FilesBrowser({
 			pinned: pinned(entry.name),
 			shareLink: onShareLink !== undefined,
 			openInTerminal: onOpenInTerminal !== undefined,
+			favorite: favorable ? (favorite ? "remove" : "add") : undefined,
 		}).map((row) => {
 			if ("divider" in row) return row;
 			const { command, ...item } = row;
@@ -594,13 +732,22 @@ export function FilesBrowser({
 		});
 	};
 
-	const onToggle = (path: string) =>
-		setExpanded((open) => {
-			const next = new Set(open);
-			if (next.has(path)) next.delete(path);
-			else next.add(path);
-			return next;
-		});
+	/** Unfolds the tree from its top to the folder on screen. */
+	const unfoldTree = () =>
+		setExpanded(
+			(open) => new Set([...open, "/", ...ancestorsOf(current ?? "/")]),
+		);
+
+	const onToggle = (path: string) => {
+		if (foldedTree && path === "/" && !expanded.has("/")) unfoldTree();
+		else
+			setExpanded((open) => {
+				const next = new Set(open);
+				if (next.has(path)) next.delete(path);
+				else next.add(path);
+				return next;
+			});
+	};
 
 	const createItem = async (type: "file" | "dir", name: string) => {
 		if (!current) return;
@@ -647,10 +794,11 @@ export function FilesBrowser({
 		setSelected(null);
 	};
 	const deleteTicked = async (
-		names: string[],
+		names: readonly string[],
 		onProgress: (n: number) => void,
 	) => {
 		if (!current) return [];
+		const since = api.refusals();
 		const results = await runBatch(
 			names,
 			async (name) => {
@@ -661,14 +809,17 @@ export function FilesBrowser({
 				if (editing === path || editing?.startsWith(`${path}/`))
 					setEditing(null);
 			},
-			{ onProgress: (done) => onProgress(done) },
+			{
+				onProgress: (done) => onProgress(done),
+				refusal: () => api.refusedSince(since),
+			},
 		);
 		await refreshDir(current);
 		return results;
 	};
 	const moveOrCopy = async (
 		verb: "Move" | "Copy",
-		names: string[],
+		names: readonly string[],
 		to: string,
 		onProgress: (n: number) => void,
 		/** The folder the names are in (another pane's folder for a drop from there). */
@@ -690,6 +841,7 @@ export function FilesBrowser({
 			used.add(chosen);
 			return chosen;
 		};
+		const since = api.refusals();
 		const results = await runBatch(
 			names,
 			async (name) => {
@@ -703,6 +855,7 @@ export function FilesBrowser({
 			{
 				onProgress: (done) => onProgress(done),
 				concurrency: verb === "Copy" ? 1 : 3,
+				refusal: () => api.refusedSince(since),
 			},
 		);
 		// Both folders are read again wherever they are shown: every pane and window that lists them shares these queries.
@@ -744,6 +897,27 @@ export function FilesBrowser({
 		event.dataTransfer.dropEffect = event.altKey ? "copy" : "move";
 		return true;
 	};
+	/**
+	 * Who uses what a drag is about to move: nothing happens until neod has said, or could not. Null: the person called the
+	 * sign-in off.
+	 */
+	const askBeforeMove = async (paths: string[]) => {
+		let waiting: { dismiss: () => void } | undefined;
+		const timer = setTimeout(() => {
+			waiting = toast(CHECKING, { kind: "busy" });
+		}, 200);
+		try {
+			const info = await api.placeInfo(paths);
+			return { question: answerFor(paths, "move", home.data, info) };
+		} catch (error) {
+			return isConfirmCancelled(error)
+				? null
+				: { question: answerFor(paths, "move", home.data, null) };
+		} finally {
+			clearTimeout(timer);
+			waiting?.dismiss();
+		}
+	};
 	const dropRows = async (event: DragEvent, to: string) => {
 		// The data can only be read here, in the event itself.
 		const payload = decodeMove(event.dataTransfer.getData(MOVE_TYPE));
@@ -775,34 +949,59 @@ export function FilesBrowser({
 			toast(decision.message, { kind: readOnly ? "info" : "warn" });
 			return;
 		}
+		// nothing is written below the mount point of a share that is not there
+		const gone = why(to);
+		if (gone !== undefined) {
+			toast(`${to}: ${gone}.`, { kind: "warn" });
+			return;
+		}
 		const verb = decision.kind === "copy" ? "Copy" : "Move";
 		const past = decision.kind === "copy" ? "Copied" : "Moved";
 		// The ticks that follow the result are those of the pane the rows came from, when this is that pane (another pane
 		// drops its own ticked rows when its list is read again). Asked now: the drag is over before the batch is.
 		const here = drag.pane === paneId;
-		const results = await moveOrCopy(
-			verb,
-			payload.names,
-			to,
-			() => {},
-			payload.dir,
-		);
-		const first = results.find((r) => !r.ok);
-		if (!first) {
-			if (here) settleBatch(past, results);
-			else toast(summarize(past, results), { kind: "success" });
-			return;
+		const run = async (names: readonly string[]) => {
+			const results = await moveOrCopy(verb, names, to, () => {}, payload.dir);
+			const first = results.find((r) => !r.ok);
+			if (!first) {
+				if (here) settleBatch(past, results);
+				else toast(summarize(past, results), { kind: "success" });
+				return;
+			}
+			const held = results.filter((r) => r.refused).map((r) => r.name);
+			// Say why, once: the first refusal is usually the reason for the others too.
+			toast(`${summarize(past, results)}. ${first.name}: ${first.error}`, {
+				kind: "warn",
+				...(held.length > 0
+					? { action: { label: "Try again", onClick: () => void run(held) } }
+					: {}),
+			});
+			if (!here) return;
+			setChecked({
+				names: new Set(results.filter((r) => !r.ok).map((r) => r.name)),
+				anchor: first.name,
+			});
+			setSelected(null);
+		};
+		let question: string | undefined;
+		// a copy changes nothing. Another computer's folders are not neod's to know: a server's are not asked about, a
+		// machine's only by where they lie
+		const moved = payload.names.map((name) => joinPath(payload.dir, name));
+		if (decision.kind !== "copy" && mine) {
+			const asked = await askBeforeMove(moved);
+			if (asked === null) return;
+			question = asked.question;
+		} else if (decision.kind !== "copy" && target?.kind === "machine") {
+			question = machineQuestion(moved, home.data?.home, target.machine);
 		}
-		// Say why, once: the first refusal is usually the reason for the others too.
-		toast(`${summarize(past, results)}. ${first.name}: ${first.error}`, {
-			kind: "warn",
-		});
-		if (!here) return;
-		setChecked({
-			names: new Set(results.filter((r) => !r.ok).map((r) => r.name)),
-			anchor: first.name,
-		});
-		setSelected(null);
+		if (question === undefined) await run(payload.names);
+		else
+			setAsking({
+				names: payload.names,
+				to,
+				question,
+				go: () => void run(payload.names),
+			});
 	};
 	const rowDrag: RowDrag = {
 		onStart: (entry, event) => {
@@ -816,13 +1015,25 @@ export function FilesBrowser({
 				refuse(pinnedMessage(held));
 				return false;
 			}
-			startDrag({ pane: paneId, dir: current, names });
+			startDrag({
+				pane: paneId,
+				dir: current,
+				names,
+				folders: target
+					? undefined
+					: names.flatMap((name) => {
+							const dragged = byName.get(name);
+							return dragged && isFolder(dragged)
+								? [joinPath(current, name)]
+								: [];
+						}),
+			});
 			event.dataTransfer.effectAllowed = "copyMove";
 			event.dataTransfer.setData(
 				MOVE_TYPE,
 				encodeMove({
 					target: dragTargetOf(target),
-					session: target?.sessionId,
+					session: target?.kind === "server" ? target.sessionId : undefined,
 					dir: current,
 					names,
 				}),
@@ -864,6 +1075,10 @@ export function FilesBrowser({
 			refuse();
 			return;
 		}
+		if (blocked) {
+			toast(`${why(current)}.`, { kind: "warn" });
+			return;
+		}
 		const files: File[] = [];
 		const dropped: FileSystemDirectoryEntry[] = [];
 		for (const item of [...event.dataTransfer.items]) {
@@ -892,18 +1107,86 @@ export function FilesBrowser({
 	const hasFiles = (event: DragEvent) =>
 		[...event.dataTransfer.types].includes("Files");
 
-	const goTyped = (event: FormEvent) => {
+	const toggleHidden = useCallback(
+		(show: boolean) => {
+			setShowHidden(show);
+			toast(show ? "Hidden files are shown" : "Hidden files are hidden", {
+				kind: "info",
+			});
+		},
+		[setShowHidden, toast],
+	);
+	// Ctrl/Cmd+Shift+G and Ctrl/Cmd+Shift+. belong to the browser the person is at: the focus in it or in its sidebar, or,
+	// in the focused window, on what is around it (the window's body after a click on the title bar). A terminal and a text
+	// field keep every key.
+	const win = useWindow();
+	const onKey = useRef<(event: KeyboardEvent) => void>(() => {});
+	onKey.current = (event) => {
+		const shortcut = filesShortcut(event, detectPlatform() === "mac");
+		const at = event.target as Node;
+		const own = box.current;
+		if (!shortcut || !own || own.closest("[hidden], [inert]")) return;
+		if (isTyping(at) || inTerminal(at)) return;
+		const within = own.contains(at);
+		const beside =
+			keys &&
+			(sidebarSlot?.contains(at) === true ||
+				(at.contains(own) && win?.focused !== false));
+		if (!within && !beside) return;
 		event.preventDefault();
-		const target = resolveTyped(
-			typing ?? "",
-			current ?? "/",
-			home.data?.home ?? "/",
-		);
-		if (target) {
-			go(target);
-			setTyping(null);
-		}
+		if (shortcut === "hidden") toggleHidden(!showHidden);
+		else if (current !== undefined) setGoingTo(true);
 	};
+	useEffect(() => {
+		const listen = (event: KeyboardEvent) => onKey.current(event);
+		document.addEventListener("keydown", listen);
+		return () => document.removeEventListener("keydown", listen);
+	}, []);
+
+	// What the folder shown is, outside the owner's own places.
+	const badge =
+		current === undefined ? undefined : badgeFor(current, home.data);
+	const marked =
+		current === undefined ? undefined : markFor(current, home.data?.managed);
+	const managed = home.data?.managed;
+	const markOf =
+		managed && current !== undefined
+			? (entry: FileEntry) =>
+					managed.find((f) => f.path === joinPath(current, entry.name))?.text
+			: undefined;
+	// the question before the rename, delete or move the open dialog is about to do
+	const changing = ((): { verb: ChangeVerb; names: string[] } | undefined => {
+		switch (dialog?.kind) {
+			case "rename":
+			case "delete":
+				return { verb: dialog.kind, names: [dialog.entry.name] };
+			case "bulkDelete":
+				return { verb: "delete", names: dialog.names };
+			case "pick":
+				return dialog.verb === "Move"
+					? { verb: "move", names: dialog.names }
+					: undefined;
+			default:
+				return undefined;
+		}
+	})();
+	const question = useQuestion(
+		api,
+		home.data,
+		changing?.verb,
+		mine && current !== undefined
+			? changing?.names.map((name) => joinPath(current, name))
+			: undefined,
+	);
+	// in a machine there is nothing to check: the question is about leaving its home folder
+	const warning =
+		target?.kind === "machine" && changing && current !== undefined
+			? machineQuestion(
+					changing.names.map((name) => joinPath(current, name)),
+					home.data?.home,
+					target.machine,
+				)
+			: question.warning;
 
 	// Names the server holds that cannot be shown: said under a list, and where there is no list.
 	const skipped = listing.data?.skipped
@@ -934,6 +1217,14 @@ export function FilesBrowser({
 			api={api}
 			onToggle={onToggle}
 			onOpen={onOpen}
+			blocked={(path) => blockedAt(path) !== undefined}
+			draggable={!target}
+			// a machine's and a server's tree asks one level at a time, and nothing until the folder on screen was answered
+			inTurn={!mine}
+			hold={
+				!mine &&
+				(listing.isPending || (listing.isError && api.refused(listing.error)))
+			}
 		/>
 	);
 
@@ -979,6 +1270,48 @@ export function FilesBrowser({
 				}
 			/>
 		);
+	} else if (blocked) {
+		const gone = blocked.reason === "Disconnected";
+		content = (
+			<FolderState
+				state="error"
+				title={
+					gone
+						? "This share is disconnected"
+						: blocked.reason === "The NAS does not answer"
+							? `${blocked.label} does not answer`
+							: `Cannot open ${blocked.label}`
+				}
+				text={
+					gone
+						? "Connect it to see its files."
+						: blocked.reason === "The NAS does not answer"
+							? "The NAS has not replied. The other places work as usual."
+							: `${blocked.reason ?? "Not available"}. The other places work as usual.`
+				}
+				actions={
+					blocked.detach?.connected === false ? (
+						<Button
+							icon="plug"
+							loading={shares.busy !== undefined}
+							disabled={shares.refused !== null}
+							disabledReason={shares.refused ?? undefined}
+							onClick={() => void shares.connect(blocked)}
+						>
+							Connect
+						</Button>
+					) : (
+						<Button
+							icon="refresh"
+							loading={shares.busy !== undefined}
+							onClick={() => void shares.recheck(blocked.path)}
+						>
+							Try again
+						</Button>
+					)
+				}
+			/>
+		);
 	} else if (current === undefined || listing.isPending) {
 		content = <FolderState state="loading" />;
 	} else if (listError) {
@@ -1011,11 +1344,8 @@ export function FilesBrowser({
 						) : null}
 						<Button
 							icon="refresh"
-							onClick={() => {
-								// the home folder failed with it: without it there is no Home, no places and no upload limit
-								if (home.isError) void home.refetch();
-								void listing.refetch();
-							}}
+							// the home folder failed with it: without it there is no Home, no places and no upload limit
+							onClick={() => void askFirst(current)}
 						>
 							Try again
 						</Button>
@@ -1039,7 +1369,7 @@ export function FilesBrowser({
 				}
 				actions={
 					hiddenCount > 0 ? (
-						<Button icon="eye" onClick={() => setShowHidden(true)}>
+						<Button icon="eye" onClick={() => toggleHidden(true)}>
 							Show hidden files
 						</Button>
 					) : undefined
@@ -1070,6 +1400,7 @@ export function FilesBrowser({
 					readOnly={readOnly}
 					drag={rowDrag}
 					badgeOf={decorate ? (entry) => decorOf(entry)?.badge : undefined}
+					markOf={markOf}
 				/>
 				{listing.data?.truncated ? (
 					<p className="fb-note">
@@ -1089,24 +1420,51 @@ export function FilesBrowser({
 				hidden={editorScreen}
 				paneLabel={paneLabel}
 				places={placeSwitch ? places : []}
+				grouped={grouped}
 				current={current}
 				root={root}
 				rootLabel={rootLabel}
 				onOpen={go}
-				onRefresh={(dir) => void refreshDir(dir)}
+				onRefresh={refresh}
 				crumbDrag={crumbDrag}
-				typing={typing}
-				onType={setTyping}
-				onSubmitTyped={goTyped}
-				onShowTree={() => setTreeOpen(true)}
+				goToField={
+					goingTo && current !== undefined ? (
+						<GoToFolder
+							current={current}
+							home={home.data?.home ?? "/"}
+							root={root}
+							showHidden={showHidden}
+							api={api}
+							why={why}
+							onGo={(path) => {
+								setGoingTo(false);
+								go(path);
+							}}
+							onClose={() => setGoingTo(false)}
+						/>
+					) : undefined
+				}
+				onGoTo={() => setGoingTo(true)}
+				mark={
+					marked
+						? { name: baseName(marked.path) || "/", text: marked.text }
+						: undefined
+				}
+				badge={badge}
+				onCopyPath={() => current !== undefined && copyPathOf(current)}
+				onShowTree={() => {
+					// asking for a tree that is folded from the top is unfolding it; what the person folded since stays folded
+					if (foldedTree && !expanded.has("/")) unfoldTree();
+					setTreeOpen(true);
+				}}
 				folderActions={folderActions}
 				showHidden={showHidden}
-				onShowHidden={setShowHidden}
+				onShowHidden={toggleHidden}
 				onOpenInTerminal={onOpenInTerminal}
 				barExtra={barExtra}
 				frozen={frozen}
 				readOnly={readOnly}
-				failed={listing.isError}
+				failed={listing.isError || blocked !== undefined}
 				selectMode={selectMode}
 				onToggleSelect={toggleSelect}
 				onNew={(type) => setDialog({ kind: "new", type })}
@@ -1213,19 +1571,14 @@ export function FilesBrowser({
 				? createPortal(
 						<>
 							{target && onOwnPlace ? (
-								<OwnPlacesNav
-									open={
-										target.kind === "machine"
-											? {
-													label: target.machine,
-													onOpen: () => home.data && go(home.data.home),
-												}
-											: undefined
-									}
-									onOpen={onOwnPlace}
-								/>
+								<OwnPlacesNav onOpen={onOwnPlace} />
 							) : places.length > 1 && root === undefined ? (
-								<PlacesNav places={places} current={current} onOpen={go} />
+								<PlacesSidebar current={current} onOpen={go} />
+							) : null}
+							{root === undefined ? (
+								<MachinesNav
+									onCurrent={() => home.data && go(home.data.home)}
+								/>
 							) : null}
 							{onServer && root === undefined ? (
 								<ServersNav
@@ -1283,10 +1636,13 @@ export function FilesBrowser({
 			{dialog?.kind === "rename" ? (
 				<NameDialog
 					title="Rename"
+					subtitle={current && joinPath(current, dialog.entry.name)}
 					label="New name"
 					initial={dialog.entry.name}
 					submitLabel="Rename"
 					taken={takenNames}
+					warning={warning}
+					checking={question.checking}
 					onSubmit={(name) => renameItem(dialog.entry, name)}
 					onClose={() => setDialog(null)}
 				/>
@@ -1296,6 +1652,8 @@ export function FilesBrowser({
 					entry={dialog.entry}
 					path={joinPath(current, dialog.entry.name)}
 					api={api}
+					warning={warning}
+					checking={question.checking}
 					onConfirm={(recursive) => deleteItem(dialog.entry, recursive)}
 					onClose={() => setDialog(null)}
 				/>
@@ -1304,7 +1662,9 @@ export function FilesBrowser({
 				<BulkDeleteDialog
 					names={dialog.names}
 					entries={byName}
-					onConfirm={(onProgress) => deleteTicked(dialog.names, onProgress)}
+					warning={warning}
+					checking={question.checking}
+					onConfirm={deleteTicked}
 					onClose={(results) => {
 						setDialog(null);
 						settleBatch("Deleted", results);
@@ -1318,17 +1678,50 @@ export function FilesBrowser({
 					from={current}
 					api={api}
 					places={places}
+					grouped={grouped}
+					why={why}
+					warning={warning}
+					checking={question.checking}
 					home={home.data?.home}
 					root={root}
 					rootLabel={rootLabel}
-					onSubmit={(to, onProgress) =>
-						moveOrCopy(dialog.verb, dialog.names, to, onProgress)
+					onSubmit={(to, names, onProgress) =>
+						moveOrCopy(dialog.verb, names, to, onProgress)
 					}
 					onClose={(results) => {
 						setDialog(null);
 						settleBatch(dialog.verb === "Move" ? "Moved" : "Copied", results);
 					}}
 				/>
+			) : null}
+			{asking ? (
+				<Modal
+					open
+					onOpenChange={(open) => !open && setAsking(undefined)}
+					title={
+						asking.names.length === 1
+							? `Move “${asking.names[0]}”?`
+							: `Move ${asking.names.length} items?`
+					}
+					subtitle={`to ${asking.to}`}
+					size="sm"
+					footer={
+						<>
+							<Button onClick={() => setAsking(undefined)}>Cancel</Button>
+							<Button
+								variant="primary"
+								onClick={() => {
+									setAsking(undefined);
+									asking.go();
+								}}
+							>
+								Move anyway
+							</Button>
+						</>
+					}
+				>
+					<Question text={asking.question} />
+				</Modal>
 			) : null}
 			{dialog?.kind === "extract" && current ? (
 				<ExtractDialog

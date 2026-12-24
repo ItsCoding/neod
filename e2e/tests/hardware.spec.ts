@@ -23,6 +23,7 @@ test("the Hardware section opens, lists the 12 threads grouped by core and draws
 	await expect(sections.getByRole("link")).toHaveText([
 		"Overview",
 		"Processes",
+		"Disk use",
 		"Hardware",
 		"System",
 	]);

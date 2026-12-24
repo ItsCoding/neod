@@ -318,7 +318,8 @@ describe.skipIf(skipRealHost)("saved ssh servers: ssh to a real sshd", () => {
 				comment: COMMENT,
 			});
 		await expect(attempt(22, { port: 1 })).rejects.toMatchObject({
-			message: "The jump host bastion cannot be reached: connection refused.",
+			message:
+				"The jump host bastion cannot be reached: connection refused. Check that its ssh server is on and listens on its ssh port, and that no ban list (such as fail2ban) refuses this server.",
 		});
 		// nothing listens there: the jump's channel fails, and ssh gives no reason at `LogLevel ERROR`
 		await expect(attempt(1)).rejects.toMatchObject({

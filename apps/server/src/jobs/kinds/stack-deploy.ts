@@ -305,6 +305,12 @@ export function createStackDeployJob(getDeps: () => StackJobDeps) {
 					// the server follows the box's unit and settles the revision
 					return { rev: p.rev, result: "handed-over" };
 				}
+				// the file and its risks are on the revision before the containers are touched: whoever asks which ports the
+				// stack answers on sees them while the deploy runs, and after it failed
+				store.updateRevision(row.id, p.rev, {
+					overrideText: planned.summary.overrideText,
+					riskKeys: planned.summary.riskKeys,
+				});
 				const result = await applyStack(planned.input, {
 					...sink,
 					docker,

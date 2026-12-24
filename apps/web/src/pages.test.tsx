@@ -67,6 +67,8 @@ describe("windowKeyOf (desktop spec 2.2)", () => {
 		["/files?instance=NOT-A-TOKEN", "files"],
 		["/settings", "settings"],
 		["/settings/security", "settings"],
+		["/settings/sign-in", "settings"],
+		["/settings/keys#api-tokens", "settings"],
 		["/settings/backups", "backups"],
 		["/backups", "backups"],
 		// Not pages of the table: the shell, public pages and unknown paths have no window.
@@ -122,7 +124,7 @@ describe("titleOf", () => {
 		);
 		expect(titleOf("/docker/hello/logview")).toBe("hello logs");
 		expect(titleOf("/machines/new")).toBe("New machine");
-		expect(titleOf("/settings/network")).toBe("Settings");
+		expect(titleOf("/settings/names")).toBe("Settings");
 		expect(titleOf("/notes/abcdefghij12")).toBe("Notes");
 		expect(titleOf("/files")).toBe("Files");
 		expect(titleOf("/maintenance")).toBe("Maintenance");
@@ -237,6 +239,8 @@ describe("the page table", () => {
 				"/$",
 				"/activity",
 				"/activity/$tab",
+				"/activity/use",
+				"/activity/use/$box",
 				"/activity/containers/$name",
 				"/activity/vms/$name",
 				"/activity/network",
@@ -284,6 +288,11 @@ describe("the page table", () => {
 				"/notes/$id",
 				"/files",
 				"/settings",
+				"/settings/sign-in",
+				"/settings/keys",
+				"/settings/names",
+				"/settings/tailscale",
+				"/settings/terminal",
 				"/settings/security",
 				"/settings/access",
 				"/settings/api-tokens",
@@ -320,6 +329,7 @@ describe("the page table", () => {
 				"/disk/nas",
 				"/disk/where",
 				"/disk/drives",
+				"/disk/drives/$box/$key",
 				"/disk/mounts",
 				"/disk/reserve",
 				"/drop",
@@ -391,6 +401,8 @@ describe("the page table, split per app (native UI U1a.2)", () => {
 			"/notes/$id",
 			"/activity",
 			"/activity/$tab",
+			"/activity/use",
+			"/activity/use/$box",
 			"/activity/containers/$name",
 			"/activity/vms/$name",
 			"/activity/network",
@@ -411,20 +423,25 @@ describe("the page table, split per app (native UI U1a.2)", () => {
 			"/files",
 			"/settings",
 			"/settings/security",
-			"/settings/access",
 			"/settings/api-tokens",
 			"/settings/network",
+			"/settings/system",
+			"/settings/desktop",
+			"/settings/sign-in",
+			"/settings/keys",
+			"/settings/access",
+			"/settings/names",
+			"/settings/tailscale",
+			"/settings/terminal",
 			"/settings/storage",
 			"/settings/storage/$section",
 			"/settings/cloudflare",
 			"/settings/backups",
 			"/settings/appearance",
-			"/settings/desktop",
 			"/settings/boxes",
 			"/settings/boxes/check/$box",
 			"/settings/boxes/result/$id",
 			"/settings/boxes/compare/$a/$b",
-			"/settings/system",
 			"/settings/about",
 			"/settings/docker",
 			"/settings/updates",
@@ -446,6 +463,7 @@ describe("the page table, split per app (native UI U1a.2)", () => {
 			"/disk/nas",
 			"/disk/where",
 			"/disk/drives",
+			"/disk/drives/$box/$key",
 			"/disk/mounts",
 			"/disk/reserve",
 			"/drop",
@@ -540,6 +558,11 @@ describe("the page table, split per app (native UI U1a.2)", () => {
 		["/assistant/rules", "/assistant"],
 		["/assistant/settings", "/assistant"],
 		["/settings/security", "/settings"],
+		["/settings/sign-in", "/settings"],
+		["/settings/keys", "/settings"],
+		["/settings/names", "/settings"],
+		["/settings/tailscale", "/settings"],
+		["/settings/terminal", "/settings"],
 		["/settings/access", "/settings"],
 		["/settings/api-tokens", "/settings"],
 		["/settings/network", "/settings"],
@@ -826,9 +849,12 @@ describe("buildPageRoutes", () => {
 		).toEqual({ mounts: 1, unmounts: 0 });
 	});
 
-	it("only the Assistant rows and the Maintenance tab rows opt in to sharing a mounted page", () => {
+	it("only the Disk use, Drives, Assistant and Maintenance tab rows opt in to sharing a mounted page", () => {
 		const keyed = PAGES.filter((def) => def.mountKey !== undefined);
 		expect(keyed.map((def) => [def.path, def.mountKey])).toEqual([
+			// Disk use keeps its order when the box or the range in the address changes
+			["/activity/use", "activity-use"],
+			["/activity/use/$box", "activity-use"],
 			// a finding, an auto-update item or a report opens on its tab without starting the tab over (its filters, its scan log)
 			["/maintenance/$tab", "maintenance"],
 			["/maintenance/vulnerabilities/$cve", "maintenance"],
@@ -840,6 +866,9 @@ describe("buildPageRoutes", () => {
 			["/assistant/rules", "assistant"],
 			["/assistant/settings", "assistant"],
 			["/assistant/$chatId", "assistant"],
+			// a drive's sheet opens over the list without starting it over
+			["/disk/drives", "disk-drives"],
+			["/disk/drives/$box/$key", "disk-drives"],
 		]);
 	});
 });

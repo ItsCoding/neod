@@ -6,7 +6,8 @@ import clsx from "clsx";
 import { type KeyboardEvent, useMemo } from "react";
 import { Icon } from "@/components/icons";
 import type { FilesApi } from "./client";
-import { baseName, isFolder } from "./paths";
+import { endDrag, FOLDER_TYPE, startDrag } from "./drag";
+import { baseName, isFolder, parentOf } from "./paths";
 
 interface NodeProps {
 	path: string;
@@ -18,15 +19,24 @@ interface NodeProps {
 	api: FilesApi;
 	onToggle: (path: string) => void;
 	onOpen: (path: string) => void;
+	/** A folder that is not to be listed (below a share that does not answer). */
+	blocked?: (path: string) => boolean;
+	/** Folders of this server can be dragged out, to Favorites. */
+	draggable?: boolean;
+	/** Nothing is asked for this folder now: what is held of it is shown. */
+	hold?: boolean;
+	/** Folders below one are asked only once it was answered (where each question can be a sign-in). */
+	inTurn?: boolean;
 }
 
 function Node(props: NodeProps) {
 	const { path, label, depth, current, expanded, showHidden, api } = props;
-	const open = expanded.has(path);
+	const blocked = props.blocked?.(path) === true;
+	const open = expanded.has(path) && !blocked;
 	const listing = useQuery({
 		queryKey: api.listKey(path),
 		queryFn: () => api.list(path),
-		enabled: open,
+		enabled: open && !props.hold,
 		retry: false,
 	});
 	const folders = useMemo(
@@ -53,6 +63,18 @@ function Node(props: NodeProps) {
 				className={clsx("fb-ti", current === path && "is-current")}
 				style={{ paddingLeft: 6 + depth * 14 }}
 				onClick={() => props.onOpen(path)}
+				draggable={props.draggable === true && path !== "/"}
+				onDragStart={(event) => {
+					startDrag({
+						pane: "tree",
+						dir: parentOf(path),
+						names: [baseName(path)],
+						folders: [path],
+					});
+					event.dataTransfer.effectAllowed = "link";
+					event.dataTransfer.setData(FOLDER_TYPE, path);
+				}}
+				onDragEnd={endDrag}
 			>
 				<button
 					type="button"
@@ -77,7 +99,8 @@ function Node(props: NodeProps) {
 							className="fb-ti-note"
 							style={{ paddingLeft: 30 + depth * 14 }}
 						>
-							Loading…
+							{/* held: nothing is asked while the folder on screen is not answered */}
+							{props.hold ? "Not read yet" : "Loading…"}
 						</li>
 					) : listing.isError ? (
 						<li
@@ -96,6 +119,10 @@ function Node(props: NodeProps) {
 								path={path === "/" ? `/${entry.name}` : `${path}/${entry.name}`}
 								label={entry.name}
 								depth={depth + 1}
+								hold={
+									props.inTurn === true &&
+									(props.hold === true || listing.isFetching || listing.isError)
+								}
 							/>
 						))
 					)}

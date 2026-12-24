@@ -1,10 +1,11 @@
 import { createMockHelper } from "@neo/host";
-import { DriveList, NeoError } from "@neo/shared";
+import { ListedDriveList, NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
 import { listDrives } from "../disk/drives.js";
+import { driveKey } from "../diskuse/contract.js";
 import { eligibility, NO_FACTS } from "../helper/drive-eligibility.js";
 import { appRouter } from "./index.js";
 
@@ -68,7 +69,17 @@ describe("disk.drives", () => {
 			["/dev/sdb", "sata", false],
 			["/dev/sdc", "usb", true],
 		]);
-		expect(DriveList.safeParse(withStick).success).toBe(true);
+		expect(ListedDriveList.safeParse(withStick).success).toBe(true);
+	});
+
+	// the page joins a drive to its health by this, never by its device name: two drives may swap names
+	test("each drive carries the key its health is kept under", async () => {
+		const { drives } = await caller(
+			createMockHelper({ usbStick: false }),
+		).disk.drives();
+		expect(drives.map((d) => d.key)).toEqual(
+			drives.map((d) => driveKey("local", d.id)),
+		);
 	});
 
 	test("the mock drives carry what the rule of eligibility gives for them", async () => {

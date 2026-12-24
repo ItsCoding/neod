@@ -174,8 +174,8 @@ describe("FilesBrowser with a root", () => {
 		const user = userEvent.setup();
 		renderBrowser({ root: ROOT, initialPath: `${ROOT}/app` });
 		await row("main.txt");
-		await user.click(screen.getByRole("button", { name: "Type a path" }));
-		const field = screen.getByLabelText("Go to path");
+		await user.click(screen.getByRole("button", { name: "Go to folder…" }));
+		const field = screen.getByLabelText("Go to folder");
 		await user.clear(field);
 		await user.type(field, "/home/user{Enter}");
 		await row("compose.yaml");

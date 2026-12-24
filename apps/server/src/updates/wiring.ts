@@ -25,6 +25,9 @@ const mockFiles = (apt: MockApt): AptFiles => ({
 	unattendedInstalled: () => apt.securityEnabled(),
 	unattendedLog: () => null,
 	listsChangedAt: () => null,
+	// never the kernels of the machine neo happens to run on
+	kernelRelease: () => apt.kernelRelease(),
+	newerKernel: () => null,
 });
 
 export interface UpdatesOptions {

@@ -72,11 +72,21 @@ export function useKeyboardHome({ store }: DesktopController) {
 			last = ["touch", "pen"].includes(event.pointerType) ? "touch" : "mouse";
 			down = last === "mouse";
 			const target = event.target as Element;
-			pressed = down && !target.closest(NO_TEXT) ? target : null;
+			// The whole message: a selection that starts on its icon, which holds no text, is still a selection in it.
+			pressed =
+				down && !target.closest(NO_TEXT)
+					? (target.closest(".toast") ?? target)
+					: null;
 			// A press here leaves an embedded page of a window behind, also where a drag refuses the browser's own handling of
-			// the press: that page must not get the Escape of the drag. (WebKit does not blur a frame.)
+			// the press: that page must not get the Escape of the drag. (WebKit does not blur a frame.) A press on the page's
+			// own window brings that one forward and leaves the cursor in it.
 			const active = document.activeElement;
-			if (down && active?.matches("iframe") && !front()?.contains(active))
+			if (
+				down &&
+				active?.matches("iframe") &&
+				!front()?.contains(active) &&
+				!active.closest(".wm-win")?.contains(target)
+			)
 				window.focus();
 		};
 		const release = () => {

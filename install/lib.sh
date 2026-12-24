@@ -738,13 +738,14 @@ neo_worker_docker_choice() {
 
 # neo_stage_runs <stage file or number>: whether this run executes the stage. A worker runs a short list of stages (the panel's
 # stages, the gateway, DNS, Drop, cloudflared, the state lock, the NAS and the terminal key of the panel have no place on it; stage
-# 59 takes over what 60 does for the login user). Every other host runs all stages except 59. A new stage is not run by a worker
+# 59 takes over what 60 does for the login user; of stage 63 it gets smartmontools only, the rest of the stage returns early). Every
+# other host runs all stages except 59. A new stage is not run by a worker
 # until it is listed here.
 neo_stage_runs() {
 	local number="${1##*/}"
 	number="${number%%-*}"
 	if neo_is_worker; then
-		case "$number" in 10 | 20 | 30 | 40 | 59 | 62 | 65 | 66 | 67 | 69 | 70 | 72 | 78) return 0 ;; esac
+		case "$number" in 10 | 20 | 30 | 40 | 59 | 62 | 63 | 65 | 66 | 67 | 69 | 70 | 72 | 78) return 0 ;; esac
 		return 1
 	fi
 	[ "$number" != 59 ]

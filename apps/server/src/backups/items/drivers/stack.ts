@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+	ANONYMOUS_VOLUME,
 	type BackupRunView,
 	bindKeysOfTags,
 	bindSnapshotPath,
@@ -24,6 +25,7 @@ import type { StackRow } from "../../../stacks/store.js";
 import { pointRun } from "../../cleanup.js";
 import { stackTag } from "../../docker/restic.js";
 import type { DockerBackupService } from "../../docker/service.js";
+import { heldUnnamed } from "../../docker/unnamed.js";
 import { DumpsService } from "../../dumps/service.js";
 import type { DriverItem, ItemKindDriver, RunQuery } from "../kinds.js";
 import { ItemStore } from "../store.js";
@@ -92,6 +94,7 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 		list() {
 			return d.docker.backedUpStacks().map((row): DriverItem => {
 				const eff = d.docker.effective(row);
+				const gone = d.docker.missingGoneParts(row.id);
 				return {
 					id: stackItemId(row.id),
 					name: row.name,
@@ -103,7 +106,9 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 					savedAt: eff.savedAt,
 					links: { app: `/docker/${encodeURIComponent(row.name)}` },
 					// a bind mount (or a volume) that is switched on but not in the newest backup: the item is incomplete
-					missing: d.docker.missingParts(row.id),
+					missing: d.docker.missingParts(row.id).slice(0, 50),
+					// an unnamed volume the app does not have now: no next backup takes that one
+					...(gone.length > 0 ? { missingGone: gone.slice(0, 50) } : {}),
 				};
 			});
 		},
@@ -148,10 +153,18 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 				.run();
 		},
 
-		async points(itemId): Promise<RestorePointView[]> {
+		async points(itemId, opts): Promise<RestorePointView[]> {
 			const row = stack(itemId);
 			if (!d.docker.configured()) return [];
-			return (await d.docker.snapshotsWithTag(stackTag(row.name))).map((s) => ({
+			const snapshots = await d.docker.snapshotsWithTag(stackTag(row.name));
+			const judged = opts?.forSheet
+				? await d.docker.judgeRestores(row.name, snapshots).catch((error) => {
+						// without Docker nothing can be judged: the list is still shown, and a restore judges again
+						d.onError?.("the restore points could not be judged", error);
+						return undefined;
+					})
+				: undefined;
+			return snapshots.map((s) => ({
 				pointId: s.id,
 				at: s.time,
 				bytes: s.bytes,
@@ -161,9 +174,19 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 				folder: null,
 				...pointRun(s.tags),
 				...DumpsService.pointInfo(s.tags),
+				volumes: s.tags
+					.filter((t) => t.startsWith("volume:"))
+					.map((t) => t.slice("volume:".length))
+					.filter((name) => !ANONYMOUS_VOLUME.test(name))
+					.slice(0, 400),
+				projectDir: s.tags.includes("project"),
 				...(bindKeysOfTags(s.tags).length > 0
 					? { binds: bindKeysOfTags(s.tags) }
 					: {}),
+				...(heldUnnamed(s.tags).length > 0
+					? { unnamed: heldUnnamed(s.tags).slice(0, 400) }
+					: {}),
+				...judged?.get(s.id),
 			}));
 		},
 
@@ -254,6 +277,15 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 			};
 			const bindStep = (key: string) => () =>
 				one({ kind: "bind", key }, bindHere(key) ? "in-place" : "copy");
+			// every volume must have somewhere to go before the first step stops or moves anything
+			if (target === "in-place")
+				await d.docker.checkVolumeRestores(
+					row.name,
+					listed.id,
+					listed.tags
+						.filter((t) => t.startsWith("volume:"))
+						.map((t) => t.slice(7)),
+				);
 			// the bind mounts that come back as a copy (all of them for a copy, the ones the stack cannot take back for in place) are
 			// written into neo's restore area: together they must fit beside the reserve before the first step stops or moves anything
 			const copied = binds.filter((key) => !bindHere(key));
@@ -263,6 +295,16 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 					copied.map((key) => bindSnapshotPath(key)),
 					d.restoredRoot,
 				);
+			// a volume that has moved to the NAS since: judged here, not when its part comes up
+			await d.docker.assertNasVolumes(
+				row.name,
+				listed.id,
+				listed.tags
+					.filter((t) => t.startsWith("volume:"))
+					.map((t) => t.slice(7)),
+				target,
+				copied.map((key) => bindSnapshotPath(key)),
+			);
 			const steps: (() => Promise<{ jobId: string }>)[] = [
 				...items.map((item) => () => one(item)),
 				...binds.map(bindStep),
@@ -295,9 +337,17 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 			chains.set(id, record);
 			for (const old of [...chains.keys()].slice(0, -MAX_CHAINS))
 				chains.delete(old);
+			let restored = false;
 			const fail = (message: string) => {
 				record.state = "failed";
-				record.message = message.slice(0, 500);
+				// true of one refused part, not of the whole restore once a part before it has written
+				record.message = (
+					restored
+						? message
+								.replace(" Nothing was changed.", "")
+								.replace("; nothing was touched", "")
+						: message
+				).slice(0, 500);
 			};
 			const follow = (jobId: string, rest: (typeof steps)[number][]) => {
 				const unwatch = d.jobs.watch(jobId, (view) => {
@@ -307,6 +357,7 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 						fail(view.message || "A part of the restore failed");
 						return;
 					}
+					restored = true;
 					const next = rest[0];
 					if (!next) {
 						record.state = "succeeded";

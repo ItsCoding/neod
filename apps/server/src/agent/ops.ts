@@ -12,6 +12,7 @@ import {
 	AGENT_OPS,
 	type BoxInfo,
 	BoxLoginUser,
+	type DiskCounters,
 	NeoError,
 } from "@neo/shared";
 import {
@@ -19,6 +20,7 @@ import {
 	type DockerOpsDeps,
 	dockerEvents,
 } from "./docker-ops.js";
+import type { LayerOpsDeps } from "./layer-ops.js";
 import { createNetOps, type NetOpsDeps } from "./net-ops.js";
 import { createReleaseHandlers, type ReleaseOpsDeps } from "./release-ops.js";
 import type { AgentVm } from "./safe-write.js";
@@ -142,6 +144,8 @@ export interface AgentDeps {
 	vm?: AgentVm;
 	/** Who holds a volume of this box right now (default: `flock` files; tests bring their own). */
 	volumeLocks?: VolumeLocks;
+	/** The units that hold a machine's backup layer (`vm.layer.*`); without them direct backups are not offered. */
+	layers?: LayerOpsDeps;
 	/** The clock of the network test streams (tests). */
 	net?: NetOpsDeps;
 	/** The box's own Docker: what the `docker.*` operations ask. Without it they answer UNAVAILABLE. */
@@ -154,6 +158,8 @@ export interface AgentDeps {
 	/** `docker exec -it` under a pseudo-terminal, for `docker.shell`. */
 	containerShell?: DockerOpsDeps["shell"];
 	sweepLogins?: DockerOpsDeps["sweepLogins"];
+	/** The counters of this box's drives and cgroups (`disk.counters`). */
+	diskCounters?: () => Promise<DiskCounters>;
 }
 
 /** The events of several sources on one control session. */
@@ -189,6 +195,7 @@ export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
 			...createVmHandlers(deps.vm, deps.volumeLocks, {
 				helper: deps.helper,
 				helperAllow: allow,
+				layers: deps.layers,
 			}),
 			...createDockerHandlers({
 				docker: deps.docker,
@@ -218,6 +225,15 @@ export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
 						"This box does not say which account its terminal opens",
 					);
 				return { loginUser: checked.data };
+			},
+			// the counting of disk use on box 1: the same reader as for its own drives, without root
+			"disk.counters": async () => {
+				if (!deps.diskCounters)
+					throw new NeoError(
+						"UNAVAILABLE",
+						"Disk counters cannot be read here",
+					);
+				return await deps.diskCounters();
 			},
 			"box.ping": async () => ({ t: deps.now() }),
 			"box.info": () => deps.info(),

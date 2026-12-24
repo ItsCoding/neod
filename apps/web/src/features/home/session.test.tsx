@@ -73,7 +73,10 @@ describe("session ended while Home is open", () => {
 			await screen.findByRole("dialog", { name: "Signed out" }),
 		).toBeTruthy();
 		expect(router.state.location.pathname).toBe("/home");
-		expect(screen.getByRole("region", { name: "Overview" })).toBeTruthy();
+		// still there; the cover takes it out of the accessibility tree, as the inert desktop is in a browser
+		expect(
+			screen.getByRole("region", { name: "Overview", hidden: true }),
+		).toBeTruthy();
 		act(() => vi.advanceTimersByTime(60_000));
 		expect(mocks.subscribe).toHaveBeenCalledOnce();
 	});

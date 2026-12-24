@@ -8,6 +8,7 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Icon } from "@/components/icons";
+import { DONE } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -232,7 +233,7 @@ function DeleteDialog({
 			void queryClient.invalidateQueries({ queryKey: imageProjectsKey });
 			toast(`${project.name} deleted`, { kind: "success" });
 			onClose();
-			replace("/docker/images");
+			replace("/docker/images", DONE);
 		} catch (cause) {
 			setError(messageOf(cause, "The project could not be deleted."));
 			setBusy(false);

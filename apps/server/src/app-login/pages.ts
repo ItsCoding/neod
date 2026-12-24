@@ -1,0 +1,197 @@
+// The pages of signing in to apps, until the screens of a later milestone: plain HTML made by the server, without script,
+// without any asset, in the words of the approved mock. Every value is escaped. Styled by style attributes only, so that
+// the content policy allows no style or script element at all.
+
+import type { Held } from "./settings.js";
+
+export interface Page {
+	status: number;
+	title: string;
+	/** The app's host, shown under the title. */
+	host?: string;
+	lines: string[];
+	/** Links; the first is the one to take. */
+	actions?: Array<{ label: string; href: string }>;
+}
+
+const safe = (text: string) =>
+	text
+		.replaceAll("&", "&amp;")
+		.replaceAll("<", "&lt;")
+		.replaceAll(">", "&gt;")
+		.replaceAll('"', "&quot;")
+		.replaceAll("'", "&#39;");
+
+/** The policy of a page on the sign-in host and on the panel: nothing runs, nothing loads, nobody frames it. */
+export const PAGE_CSP =
+	"default-src 'none'; style-src-attr 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+export const PAGE_HEADERS = {
+	"cache-control": "no-store",
+	"content-security-policy": PAGE_CSP,
+	"referrer-policy": "no-referrer",
+	"x-content-type-options": "nosniff",
+	"x-frame-options": "DENY",
+} as const;
+
+const dark = (prop: string, lightValue: string, darkValue: string) =>
+	`${prop}:${darkValue};${prop}:light-dark(${lightValue},${darkValue})`;
+const FG = dark("color", "#0a0a0a", "#ededed");
+const MUTED = dark("color", "#575757", "#a1a1a1");
+const LINE = dark("border-color", "#e6e6e8", "#242424");
+const BUTTON = `display:block;margin-top:10px;padding:11px 14px;border:1px solid;border-radius:8px;text-align:center;text-decoration:none;font-weight:600;${LINE};${FG}`;
+
+export function renderPage(page: Page): string {
+	const host =
+		page.host === undefined
+			? ""
+			: `<p style="margin:0 0 14px;font-family:ui-monospace,monospace;font-size:13px;word-break:break-all;${MUTED}">${safe(page.host)}</p>`;
+	const lines = page.lines
+		.map((line) => `<p style="margin:0 0 12px;${MUTED}">${safe(line)}</p>`)
+		.join("");
+	const actions = (page.actions ?? [])
+		.map(
+			(a) => `<a href="${safe(a.href)}" style="${BUTTON}">${safe(a.label)}</a>`,
+		)
+		.join("");
+	return [
+		`<!doctype html><html lang="en" style="color-scheme:dark;color-scheme:light dark">`,
+		`<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${safe(page.title)}</title></head>`,
+		`<body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;font:15px/1.5 ui-sans-serif,system-ui,sans-serif;${dark("background", "#fafafa", "#000")};${FG}">`,
+		`<main style="width:100%;max-width:420px;text-align:center">`,
+		`<h1 style="margin:0 0 10px;font-size:21px;line-height:1.3;font-weight:600">${safe(page.title)}</h1>`,
+		host,
+		lines,
+		actions,
+		"</main></body></html>",
+	].join("");
+}
+
+// ---- the pages -----------------------------------------------------------------------------------------------------
+
+export const askPage = (app: string, host: string, owner: string): Page => ({
+	status: 200,
+	title: `Sign in to open ${app}`,
+	host,
+	lines: [],
+	actions: [{ label: "Continue as owner with neod", href: owner }],
+});
+
+export const networkPage = (
+	app: string,
+	host: string,
+	owner: string,
+): Page => ({
+	status: 200,
+	title: `Sign in again to open ${app}`,
+	host,
+	lines: ["You are on a different network than when you signed in."],
+	actions: [{ label: "Continue as owner with neod", href: owner }],
+});
+
+/** `app` null: neod no longer knows which app the link was for. */
+export const expiredPage = (app: string | null, link: string | null): Page => ({
+	status: 400,
+	title: "This sign-in link has expired",
+	lines: [
+		`It works once, and only for a minute. Open ${app ?? "the app"} again to get a new one.`,
+	],
+	actions:
+		link === null
+			? []
+			: [{ label: `Open ${app ?? "the app"} again`, href: link }],
+});
+
+export const noAccessPage = (app: string): Page => ({
+	status: 403,
+	title: `You can’t open ${app}`,
+	lines: [
+		"This app is not shared with you.",
+		"If you need it, ask the person who invited you.",
+	],
+});
+
+export const passkeyPage = (
+	app: string,
+	host: string,
+	panel: string,
+): Page => ({
+	status: 403,
+	title: `${app} asks for a passkey`,
+	host,
+	lines: [
+		`Sign out of neod and sign in with your passkey. Then open ${app} again.`,
+	],
+	actions: [
+		{ label: "Open neod", href: panel },
+		{ label: `Open ${app} again`, href: `https://${host}/` },
+	],
+});
+
+/** For the signed-in owner only: why an app that neod is to tell who signed in is not opened. */
+export const heldPage = (app: string, host: string, held: Held): Page => ({
+	status: 403,
+	title: `${app} was not opened`,
+	host,
+	lines:
+		held.reason === "direct-port"
+			? [
+					`neod is set to tell this app who you are, but the app also has a direct port (${held.ports.join(", ")}). Anyone on your network can send it the same headers there, so neod holds them back.`,
+					"Remove the direct port, or stop telling the app who signed in (network.gateway.route.set).",
+				]
+			: [
+					"neod is set to tell this app who you are, but it cannot see which ports the app answers on, and nobody has confirmed that only neod reaches it.",
+					"Confirm that only neod reaches it, or stop telling the app who signed in (network.gateway.route.set).",
+				],
+});
+
+export const signOutPage = (app: string, host: string): Page => ({
+	status: 200,
+	title: `Sign out of ${app}?`,
+	host,
+	lines: ["You came here from somewhere else, so nothing was done yet."],
+	actions: [
+		{ label: "Sign out", href: `https://${host}/.well-known/neo-login/logout` },
+	],
+});
+
+export const signedOutPage = (app: string, host: string): Page => ({
+	status: 200,
+	title: `You are signed out of ${app}`,
+	lines: ["Your other apps stay signed in."],
+	actions: [{ label: "Sign in again", href: `https://${host}/` }],
+});
+
+export const oldBrowserPage = (app: string, host: string): Page => ({
+	status: 403,
+	title: `This browser cannot open ${app}`,
+	host,
+	lines: [
+		"neod checks where each request comes from, and this browser does not say (it sends no fetch metadata). Update it, or use another one.",
+	],
+});
+
+/** Two automatic rounds did not open the app. */
+export const loopPage = (app: string, host: string): Page => ({
+	status: 401,
+	title: `${app} did not open`,
+	host,
+	lines: [
+		"neod signed you in, but the app did not get it. Your browser may not keep cookies, or your address changes from one request to the next.",
+		"Wait a minute, then open it again.",
+	],
+});
+
+/** On the panel: the hop needs the owner's sign-in there. */
+export const panelSignInPage = (panel: string, again: string): Page => ({
+	status: 200,
+	title: "Sign in to neod first",
+	lines: [
+		"neod needs you to be signed in on this network before it can sign you in to the app.",
+		"Open neod, sign in, then come back to this page and continue.",
+	],
+	actions: [
+		{ label: "Continue", href: again },
+		{ label: "Open neod", href: panel },
+	],
+});

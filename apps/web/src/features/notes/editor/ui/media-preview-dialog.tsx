@@ -11,6 +11,7 @@ import type * as React from "react";
 
 import { cn } from "@/lib/utils";
 import { isOwnFileUrl } from "../embed";
+import { downloadImage } from "../image-actions";
 
 const buttonVariants = cva("rounded bg-[rgba(0,0,0,0.5)] px-1", {
 	defaultVariants: {
@@ -25,7 +26,6 @@ const buttonVariants = cva("rounded bg-[rgba(0,0,0,0.5)] px-1", {
 });
 
 const SCROLL_SPEED = 4;
-const DEFAULT_DOWNLOAD_FILENAME = "image";
 
 export function MediaPreviewDialog() {
 	const editor = useEditorRef();
@@ -55,13 +55,12 @@ export function MediaPreviewDialog() {
 	const handleDownload = () => {
 		if (!downloadUrl) return;
 
-		const link = document.createElement("a");
-		link.download = getImageDownloadFilename(downloadUrl);
-		link.href = downloadUrl;
-		link.rel = "noopener noreferrer";
-		document.body.append(link);
-		link.click();
-		link.remove();
+		// The name of the picture's file, as far as the page knows it (the server sends it too).
+		const node = editor.api.node({
+			at: [],
+			match: (n) => n.url === downloadUrl,
+		})?.[0];
+		downloadImage(downloadUrl, node?.name as string | undefined);
 	};
 
 	return (
@@ -181,17 +180,6 @@ function ScaleInput(props: React.ComponentProps<"input">) {
 	const { props: scaleInputProps, ref } = useScaleInput();
 
 	return <input {...scaleInputProps} {...props} ref={ref} />;
-}
-
-function getImageDownloadFilename(url: string) {
-	try {
-		const pathname = new URL(url, window.location.href).pathname;
-		const filename = pathname.split("/").filter(Boolean).pop();
-
-		return filename || DEFAULT_DOWNLOAD_FILENAME;
-	} catch {
-		return DEFAULT_DOWNLOAD_FILENAME;
-	}
 }
 
 function getImageDownloadUrl(url: string | undefined) {

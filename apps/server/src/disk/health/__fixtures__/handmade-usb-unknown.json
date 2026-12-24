@@ -1,0 +1,13 @@
+{
+	"json_format_version": [1, 0],
+	"smartctl": {
+		"version": [7, 4],
+		"messages": [
+			{
+				"string": "/dev/sdb: Unknown USB bridge [0x0000:0x0000 (0x100)]",
+				"severity": "error"
+			}
+		],
+		"exit_status": 1
+	}
+}

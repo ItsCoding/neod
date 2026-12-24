@@ -2,13 +2,14 @@ import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
 	type ComposeModel,
 	type ComposeProject,
 	type ContainerRecord,
 	type DockerDriver,
 	type DockerEvent,
+	isWallError,
 	withProjectEnv,
 } from "@neo/host";
 import {
@@ -74,6 +75,13 @@ import {
 	externalInventory,
 	variablesOf,
 } from "./analyze.js";
+import {
+	firstSilent,
+	mustAnswer,
+	noAnswer,
+	silentForBuild,
+	UNREAD_COMPOSE,
+} from "./answers.js";
 import { recoverApplyState } from "./apply-journal.js";
 import {
 	type BoxRefusal,
@@ -95,6 +103,7 @@ import {
 	writeComposeFile,
 	writeFileAtomic,
 } from "./compose-file.js";
+import { rawRefIssues, variableRefIssues } from "./compose-refs.js";
 import { type AutoTrigger, type DeployedHook, Deployer } from "./deploy.js";
 import { StackEnv } from "./env.js";
 import { writeEnvFile } from "./envfile.js";
@@ -110,7 +119,7 @@ import {
 	stackLayout,
 } from "./layout.js";
 import { seedMockStacks, stopSeededStoppedStacks } from "./mock-seed.js";
-import { panelMountsOf } from "./mounts.js";
+import { NAS_TOKEN, panelMountsOf } from "./mounts.js";
 import {
 	browsePaths,
 	checkDirectoryReal,
@@ -122,6 +131,7 @@ import {
 	type Footprint,
 	homeRefsOf,
 	inStackFolder,
+	namedByModel,
 	type PanelMount,
 	type Policy,
 	type RiskFlag,
@@ -130,11 +140,20 @@ import {
 import {
 	borrowedBy,
 	NOT_BACK,
+	SAVED_GONE,
 	undoRollback,
 	withNotBack,
 } from "./rollback-files.js";
 import { type Seal, serverSeal } from "./seal.js";
-import type { StorageGates } from "./storage-gate.js";
+import {
+	composeReads,
+	MAX_YAML,
+	readStackFile,
+	readsProblem,
+	StackFileRefused,
+	stackReader,
+} from "./stack-file.js";
+import type { StackStorageDep, StorageGates } from "./storage-gate.js";
 import {
 	type RevisionRow,
 	type StackPatch,
@@ -174,13 +193,16 @@ export interface StackServiceOptions {
 	onError?: (error: unknown) => void;
 	/** The stack files' snapshots (default: the repositories under `roots.state`). */
 	files?: StackFiles;
+	/** How long a put-back waits for Docker, and when it is first tried again (default 15 s and 30 s). */
+	dockerWaitMs?: number;
+	rollbackRetryMs?: number;
 }
 
 /** What the NAS storage of 3.18 gives the stack engine (set with `attachNas`, because the watch needs the engine too). */
 export interface NasHooks {
 	gates: StorageGates;
-	/** The host paths of the stack that may be on a NAS share (compose file, override, panel mounts, NFS volumes). */
-	pathsOf(row: StackRow): Promise<string[]>;
+	/** What the stack waits for on `gates`. */
+	depsOf(row: StackRow): Promise<StackStorageDep[]>;
 	/** A start or deploy was refused: the owner wants the stack running, it waits for the storage. */
 	refused(row: StackRow, message: string): void;
 	/** The owner stopped the stack: forget that it wants it running. */
@@ -294,11 +316,27 @@ export type StackEvents = {
  * on each read, and `docker.watch` only tells when to read again. Mutations of one stack are serialised through
  * `queue` (key `stack:<name>`), and a retried request with the same `opId` gets the first answer.
  */
+/** `composeText` where the folder did not answer: not a file neod does not read, and not one that is not there. */
+class SilentFolder extends StackFileRefused {
+	constructor(
+		readonly path: string,
+		message: string,
+	) {
+		super(message);
+	}
+}
+
 export class StackService {
 	readonly events = new EventEmitter<StackEvents>();
 	readonly store: StackStore;
 	readonly env: StackEnv;
 	readonly queue: OpQueue<StackOp>;
+	/** Put-backs that run now, by stack: a deploy, an action or a delete of it waits for them. */
+	private readonly putting = new Map<string, Promise<void>>();
+	private retry: NodeJS.Timeout | undefined;
+	private retryAfter = 0;
+	/** The stacks whose put-back did not work the last time. */
+	private readonly failing = new Set<string>();
 	readonly deployer: Deployer;
 	readonly roots: StackRoots;
 	/** The snapshots of the inline stacks' files (`files-snapshot.ts`). */
@@ -345,13 +383,19 @@ export class StackService {
 		});
 		this.events.setMaxListeners(100);
 		this.deployer = new Deployer({
+			putBackDone: (name) => this.putting.get(name),
 			store: this.store,
 			env: this.env,
 			jobs: opts.jobs,
 			clock: opts.clock,
 			layoutOf: (row) => this.layoutOf(row),
 			putBackRollback: (row) => this.putBackRollback(row),
-			composeText: (row) => this.composeText(row),
+			// (a git stack's file comes with the checkout, which also puts back what stood in its place)
+			// (a deploy really needs the file: a sleeping disk gets its time)
+			composeText: (row) =>
+				row.source.kind === "git"
+					? this.composeTextOrNull(row, true)
+					: this.composeText(row, true),
 			busy: (name) => this.busyByName().get(name),
 			nasMounts: async () =>
 				((await opts.storage?.list().catch(() => [])) ?? []).filter(
@@ -409,7 +453,7 @@ export class StackService {
 	private async nasGate(row: StackRow): Promise<void> {
 		const nas = this.nas;
 		if (!nas) return;
-		const deps = nas.gates.depsOf(await nas.pathsOf(row));
+		const deps = await nas.depsOf(row);
 		if (deps.length === 0) return;
 		const bad = await nas.gates.firstNotReady(deps);
 		if (!bad) return;
@@ -546,20 +590,71 @@ export class StackService {
 
 	/**
 	 * I-8: a rollback whose job ended before its containers were made leaves nothing of it in the folder. The job does
-	 * this itself; this is for the one that was killed, or cut off by a restart. A stack with a job running is its job's.
+	 * this itself; this is for the one that was killed, or cut off by a restart, and for one whose job could not. A stack
+	 * with a job or another operation is left alone and looked at later.
 	 */
-	async putBackRollback(row: StackRow): Promise<void> {
+	putBackRollback(row: StackRow): Promise<void> {
+		const running = this.putting.get(row.name);
+		if (running) return running;
+		const run = this.putBack(row).finally(() => this.putting.delete(row.name));
+		this.putting.set(row.name, run);
+		return run;
+	}
+
+	/** Every put-back that is still open. Never waited for by the start: Docker may be slow or hung. */
+	async putBackRollbacks(): Promise<void> {
 		try {
-			if (
-				row.source.kind !== "inline" ||
-				isElsewhere(row) ||
-				this.busyByName().has(row.name)
-			)
-				return;
+			for (const row of this.store.list()) {
+				if (this.stopped) return;
+				await this.putBackRollback(row);
+			}
+			if (!this.retry) this.retryAfter = 0;
+		} catch (error) {
+			this.opts.onError?.(error);
+		}
+	}
+
+	/**
+	 * A put-back that did not work is tried again later, further apart each time. A stack's first failure starts that over:
+	 * it does not wait as long as the others have come to.
+	 */
+	private retryLater(name: string): void {
+		if (this.stopped) return;
+		if (!this.failing.has(name)) {
+			this.failing.add(name);
+			this.retryAfter = 0;
+			clearTimeout(this.retry);
+			this.retry = undefined;
+		}
+		if (this.retry) return;
+		const wait = this.retryAfter || (this.opts.rollbackRetryMs ?? 30_000);
+		this.retryAfter = Math.min(wait * 2, 3_600_000);
+		this.retry = setTimeout(() => {
+			this.retry = undefined;
+			void this.putBackRollbacks();
+		}, wait);
+		this.retry.unref?.();
+	}
+
+	private async putBack(row: StackRow): Promise<void> {
+		try {
+			if (row.source.kind !== "inline" || isElsewhere(row)) return;
 			const layout = this.layoutOf(row);
 			const rev = borrowedBy(layout);
-			if (rev === null) return;
+			if (rev === null || this.stopped) {
+				this.failing.delete(row.name);
+				return;
+			}
+			if (
+				this.queue.busy(`stack:${row.name}`) ||
+				this.deployer.isStarting(row.name) ||
+				this.busyByName().has(row.name)
+			) {
+				this.retryLater(row.name);
+				return;
+			}
 			const told = await undoRollback({
+				waitMs: this.opts.dockerWaitMs,
 				files: this.files,
 				id: row.id,
 				name: row.name,
@@ -567,14 +662,20 @@ export class StackService {
 				docker: this.opts.docker,
 				log: () => {},
 			});
-			if (told === null) return;
-			this.opts.onError?.(new Error(`${row.name}: ${told}`));
+			if (told === null) {
+				this.failing.delete(row.name);
+				return;
+			}
+			const gone = told.includes(SAVED_GONE);
+			if (!gone) this.retryLater(row.name);
 			// where the owner looks: at the rollback itself, once however often it was tried
 			const note = this.store.revision(row.id, rev)?.note ?? "";
-			if (!note.includes(NOT_BACK))
+			if (!note.includes(gone ? SAVED_GONE : NOT_BACK)) {
+				this.opts.onError?.(new Error(`${row.name}: ${told}`));
 				this.store.updateRevision(row.id, rev, {
 					note: note === "" ? told : withNotBack(note, told, 500),
 				});
+			}
 		} catch (error) {
 			this.opts.onError?.(error);
 		}
@@ -584,7 +685,6 @@ export class StackService {
 		this.stopped = false;
 		this.store.scrubStoredKeys();
 		this.recoverStates();
-		for (const row of this.store.list()) await this.putBackRollback(row);
 		if (this.opts.seedMock && seedMockStacks(this))
 			await stopSeededStoppedStacks(this.opts.docker);
 		this.unwatch = this.opts.docker.watch((event) => this.onDockerEvent(event));
@@ -608,6 +708,8 @@ export class StackService {
 		this.unwatchBoxes = undefined;
 		for (const timer of this.timers.values()) clearTimeout(timer);
 		this.timers.clear();
+		clearTimeout(this.retry);
+		this.retry = undefined;
 	}
 
 	private readonly settingsHooks: Array<
@@ -682,6 +784,22 @@ export class StackService {
 	async project(name: string): Promise<ComposeProject> {
 		const row = this.require(name);
 		this.here(row, (box) => BOX_TEXT.later("Running Compose for", box));
+		// without a frozen model Compose reads the folder's compose file
+		const layout = this.layoutOf(row);
+		if (!existsSync(layout.frozen)) {
+			await mustAnswer([
+				layout.projectDir,
+				layout.composeFile,
+				join(layout.composeDir, ".env"),
+			]);
+			const unsafe = await readsProblem(
+				layout,
+				this.opts.docker.compose,
+				this.projectOf(row),
+				layout.neoDir,
+			);
+			if (unsafe) throw new NeoError("INVALID", unsafe);
+		}
 		return this.projectOf(row);
 	}
 
@@ -1001,21 +1119,29 @@ export class StackService {
 		const [view] = await this.views([row]);
 		if (!view) return null;
 		const layout = this.layoutOf(row);
-		const project = this.projectOf(row);
+		// (a deployed stack's command line comes from neod's own folder)
+		const silent =
+			!existsSync(layout.frozen) &&
+			(await firstSilent([
+				layout.composeFile,
+				join(layout.composeDir, ".env"),
+			])) !== null;
+		const project = silent ? null : this.projectOf(row);
 		const containers: (ContainerRecord & Partial<FarContainer>)[] =
 			(isElsewhere(row)
 				? (await this.farContainers([row])).get(row.id)
 				: (await this.containersByProject()).get(row.name)) ?? [];
 		const stats = await this.statsById([row]);
-		const services = await this.servicesOf(row);
+		const { services, silent: unanswered, unread } = await this.analysisOf(row);
 		const deployed =
 			row.deployedRev === null
 				? null
 				: this.store.revision(row.id, row.deployedRev);
-		const text = await this.composeText(row);
+		const text = await this.composeTextOrNull(row);
 		let commandLine = "";
 		try {
-			commandLine = this.opts.docker.compose.commandLine(project, "up");
+			if (project)
+				commandLine = this.opts.docker.compose.commandLine(project, "up");
 		} catch {
 			// a name the argv builder refuses cannot occur for a stored stack
 		}
@@ -1031,6 +1157,8 @@ export class StackService {
 			composeFile: layout.composeFile,
 			neoDir: layout.neoDir,
 			commandLine,
+			...(unanswered === undefined ? {} : { unanswered }),
+			...(unread ? { servicesUnread: true } : {}),
 			deployedRev: row.deployedRev,
 			composeDirty:
 				deployed === null || text === null
@@ -1088,31 +1216,120 @@ export class StackService {
 		row: StackRow,
 	) => Pick<StackDetail, "webhook" | "poll" | "deployKey">;
 
-	/** The compose text as it is now: the draft of an inline stack, the file of a directory or git stack. */
-	async composeText(row: StackRow): Promise<string | null> {
+	/**
+	 * The compose text as it is now: the draft of an inline stack, the file of a directory or git stack. Throws
+	 * `StackFileRefused` for a file neod does not read. The folder is asked first whether it answers: `patient` is for a
+	 * deploy, which waits as long as a sleeping disk may need.
+	 */
+	async composeText(row: StackRow, patient = false): Promise<string | null> {
 		if (row.source.kind === "inline") return row.composeDraft;
-		return readTextOrNull(this.layoutOf(row).composeFile);
-	}
-
-	/** The analysis of the current text, cached until the text or the variables change (a failure gives none). */
-	private async analysisOf(row: StackRow): Promise<{
-		services: ComposeService[];
-		variables: ComposeCheck["variables"];
-	}> {
-		const cached = this.analysed.get(row.id);
-		if (cached) return cached;
-		const text = await this.composeText(row);
-		if (text === null) return { services: [], variables: [] };
+		const layout = this.layoutOf(row);
+		// a share whose server is gone never answers, and the read below would hold up all of neod with it
+		const file = [layout.composeFile];
+		const silent = patient
+			? await silentForBuild(file, (line) =>
+					this.opts.onError?.(new Error(line)),
+				)
+			: await firstSilent(file);
+		if (silent !== null)
+			throw new SilentFolder(
+				silent,
+				`neod does not read ${basename(silent)}: its folder did not answer within ${patient ? 30 : 5} seconds (is the server of that share reachable?). Try again.`,
+			);
+		const dirs = { root: layout.projectDir };
 		try {
-			const check = await this.validate({ name: row.name as StackName, text });
-			return { services: check.services, variables: check.variables };
-		} catch {
-			return { services: [], variables: [] };
+			return readStackFile(layout.composeFile, dirs, MAX_YAML);
+		} catch (error) {
+			if (!(error instanceof StackFileRefused)) throw error;
+			// the home folder is asked for only when the file leads out of the stack's own
+			const home = await this.linkHome(row);
+			if (!home) throw error;
+			return readStackFile(layout.composeFile, { ...dirs, home }, MAX_YAML);
 		}
 	}
 
-	private servicesOf(row: StackRow): Promise<ComposeService[]> {
-		return this.analysisOf(row).then((a) => a.services);
+	/** `composeText` for what must work with a file neod does not read: what runs is shown and stopped all the same. */
+	private async composeTextOrNull(
+		row: StackRow,
+		patient = false,
+	): Promise<string | null> {
+		try {
+			return await this.composeText(row, patient);
+		} catch (error) {
+			if (error instanceof StackFileRefused) return null;
+			throw error;
+		}
+	}
+
+	/** The home folder a link of the stack's folder may lead into; none for a git stack or one on another box. */
+	private async linkHome(row: StackRow): Promise<string | null> {
+		if (row.source.kind === "git" || isElsewhere(row)) return null;
+		return (await this.opts.homeBinds?.folder()) ?? null;
+	}
+
+	/**
+	 * The analysis of the current text, cached until the text or the variables change (a failure gives none). `silent`: a
+	 * path the stack names that did not answer, so what it has is not known.
+	 */
+	private async analysisOf(
+		row: StackRow,
+		patient = false,
+	): Promise<{
+		services: ComposeService[];
+		variables: ComposeCheck["variables"];
+		silent?: string;
+		/** The file was not analysed: that no services are listed says nothing about what the stack has. */
+		unread?: true;
+	}> {
+		const cached = this.analysed.get(row.id);
+		if (cached) return cached;
+		const none = { services: [], variables: [], unread: true as const };
+		let text: string | null;
+		try {
+			text = await this.composeText(row, patient);
+		} catch (error) {
+			if (error instanceof SilentFolder) return { ...none, silent: error.path };
+			if (error instanceof StackFileRefused) return none;
+			throw error;
+		}
+		if (text === null) return none;
+		const silentOut: { path?: string } = {};
+		const analysedOut: { done?: true } = {};
+		try {
+			const check = await this.validate(
+				{ name: row.name as StackName, text },
+				{ silentOut, analysedOut, patient },
+			);
+			return {
+				services: check.services,
+				variables: check.variables,
+				...(silentOut.path ? { silent: silentOut.path } : {}),
+				...(analysedOut.done ? {} : { unread: true as const }),
+			};
+		} catch {
+			return none;
+		}
+	}
+
+	/**
+	 * The services of a stack for what acts on them: throws where they are not known (something the stack names does not
+	 * answer, or the compose file cannot be read), which is not a stack without services. `patient` gives a sleeping disk its
+	 * 30 seconds.
+	 */
+	async knownServices(
+		name: string,
+		o: { patient?: boolean } = {},
+	): Promise<ComposeService[]> {
+		const row = this.store.byName(name);
+		if (!row) return [];
+		const found = await this.analysisOf(row, o.patient);
+		if (found.silent !== undefined)
+			throw new NeoError(
+				"UNAVAILABLE",
+				noAnswer(found.silent, o.patient ? 30 : 5),
+			);
+		if (found.unread) throw new NeoError("INVALID", UNREAD_COMPOSE);
+		return found.services;
 	}
 
 	private async variablesOf(row: StackRow): Promise<ComposeCheck["variables"]> {
@@ -1281,6 +1498,7 @@ export class StackService {
 		name: string,
 	): Promise<StackSource> {
 		if (source.kind !== "directory") return source;
+		await mustAnswer([source.path]);
 		const found = await checkDirectorySource(source.path, {
 			roots: this.opts.directoryRoots ?? DIRECTORY_ROOTS,
 		});
@@ -1346,8 +1564,11 @@ export class StackService {
 				const sha = sha256Hex(input.text);
 				// Saved even when invalid: the editor shows the issues, and deploy refuses an invalid draft.
 				// the file of a stack on another box is written there, by the next deploy
-				if (!isElsewhere(row))
-					writeComposeFile(this.layoutOf(row).composeFile, input.text);
+				if (!isElsewhere(row)) {
+					const layout = this.layoutOf(row);
+					await mustAnswer([layout.projectDir]);
+					writeComposeFile(layout.composeFile, input.text);
+				}
 				this.store.update(
 					row.id,
 					{ composeDraft: input.text, draftSha256: sha },
@@ -1407,7 +1628,7 @@ export class StackService {
 					const out: { report: HomeReport | null } = { report: null };
 					await this.validate(
 						{ name: row.name, text },
-						{ homeOut: out, homeFolder: probed },
+						{ homeOut: out, homeFolder: probed, patient: true },
 					);
 					if (out.report) return out.report;
 				}
@@ -1436,6 +1657,12 @@ export class StackService {
 			homeOut?: { report: HomeReport | null };
 			/** The home folder the caller already has (the deploy's probe): the look at the home paths does not ask for it again. */
 			homeFolder?: string;
+			/** Gets the path that did not answer, when one did not. */
+			silentOut?: { path?: string };
+			/** Set when the file was analysed to the end: a check that stops earlier lists no services, which says nothing. */
+			analysedOut?: { done?: true };
+			/** A deploy asks: a sleeping disk gets its 30 seconds. */
+			patient?: boolean;
 		} = {},
 	): Promise<ComposeCheck> {
 		const row = input.name ? this.store.byName(input.name) : null;
@@ -1448,6 +1675,35 @@ export class StackService {
 		const base = this.opts.tmpDir ?? join(tmpdir(), "neo-stacks-validate");
 		mkdirSync(base, { recursive: true, mode: 0o700 });
 		const work = mkdtempSync(join(base, "v-"));
+		/**
+		 * The check of a stack where one of `paths` does not answer, else null. Asked before anything here looks at them: a
+		 * share whose server is gone would hold up all of neod.
+		 */
+		const quiet = async (paths: string[]): Promise<ComposeCheck | null> => {
+			if (far) return null;
+			const path = o.patient
+				? await silentForBuild(paths, (line) =>
+						this.opts.onError?.(new Error(line)),
+					)
+				: await firstSilent(paths);
+			if (path === null) return null;
+			if (o.silentOut) o.silentOut.path = path;
+			return {
+				ok: false,
+				issues: [
+					{
+						severity: "error",
+						code: "nas-down",
+						service: null,
+						message: noAnswer(path, o.patient ? 30 : 5),
+						line: null,
+					},
+				],
+				services: [],
+				variables: [],
+				risks: [],
+			};
+		};
 		try {
 			let directory: string;
 			/** The folder the stack's own paths must stay in: `directory`, but the checkout for a git stack. */
@@ -1460,6 +1716,8 @@ export class StackService {
 					: input.name
 						? join(this.roots.projects, input.name)
 						: work;
+				const gone = await quiet([intended]);
+				if (gone) return gone;
 				// a folder of this server says nothing about a stack on another box
 				directory = !far && existsSync(intended) ? intended : work;
 				file = join(work, "compose.yaml");
@@ -1479,6 +1737,27 @@ export class StackService {
 				projectRoot = l.projectDir;
 				file = l.composeFile;
 			}
+			const gone = await quiet([
+				projectRoot ?? directory,
+				file,
+				join(directory, ".env"),
+			]);
+			if (gone) return gone;
+			// what the text names on a share, before the checks below follow those paths
+			let text: string | null = input.text;
+			if (source.kind !== "inline")
+				try {
+					text = readStackFile(
+						file,
+						{ root: projectRoot ?? directory },
+						MAX_YAML,
+					);
+				} catch {
+					// (a file neod does not read: the checks below say why)
+					text = null;
+				}
+			const goneThere = await quiet(text?.match(NAS_TOKEN) ?? []);
+			if (goneThere) return goneThere;
 			const envFiles = await this.validationEnv(row, work);
 			if (!row && o.env && o.env.length > 0) {
 				const file = join(work, "new.env");
@@ -1488,6 +1767,15 @@ export class StackService {
 			const project: ComposeProject = {
 				name: row?.name ?? input.name ?? "validate",
 				directory,
+				// a stack that exists: its folder and its state folder; a new one has only the private folder of this check
+				...(projectRoot ? { root: projectRoot } : {}),
+				reads: row
+					? [
+							this.layoutOf(row).neoDir,
+							// where the check runs in its private folder (another box, a folder that is not there), that too
+							...(directory === work ? [work] : []),
+						]
+					: [work],
 				files: [file],
 				envFiles: withProjectEnv(directory, envFiles, existsSync),
 			};
@@ -1530,6 +1818,37 @@ export class StackService {
 							})),
 						};
 			};
+			const linkHome =
+				far || source.kind === "git"
+					? null
+					: (o.homeFolder ?? (await this.opts.homeBinds?.folder()) ?? null);
+			// before Compose: what it cannot read it quotes, and a pipe it waits for
+			const reads = {
+				composeFile: file,
+				composeDir: directory,
+				projectDir: projectRoot ?? directory,
+				home: linkHome,
+				own: source.kind === "inline",
+			};
+			const refusedCheck = (issues: ComposeIssue[]) =>
+				rewriteWork(
+					{
+						ok: false,
+						// (the box's own reasons say it better than what is not here)
+						issues: written.length > 0 ? written : issues,
+						services: [],
+						variables: [],
+						risks: [],
+					},
+					work,
+					row
+						? this.layoutOf(row).projectDir
+						: input.name
+							? join(this.roots.projects, input.name)
+							: null,
+				);
+			const refs = composeReads(reads);
+			if (refs.issues.length > 0) return refusedCheck(refs.issues);
 			const compose = this.opts.docker.compose;
 			let raw: Awaited<ReturnType<typeof compose.config>>["model"] | undefined;
 			try {
@@ -1537,6 +1856,31 @@ export class StackService {
 			} catch (error) {
 				return unreadable(error);
 			}
+			const where = { root: projectRoot ?? directory, base: directory };
+			const rawGone = await quiet(namedByModel(raw, where));
+			if (rawGone) return rawGone;
+			// the paths with a variable, and what Compose itself lists, before it opens one of them
+			const judged = {
+				base: directory,
+				projectDir: reads.projectDir,
+				...stackReader(reads),
+			};
+			let unsafe: ComposeIssue[];
+			try {
+				unsafe = [
+					...rawRefIssues(raw, refs.variables, judged),
+					...(await variableRefIssues({
+						...judged,
+						variables: refs.variables,
+						compose,
+						project,
+						work,
+					})),
+				];
+			} catch (error) {
+				return unreadable(error);
+			}
+			if (unsafe.length > 0) return refusedCheck(unsafe);
 			let interpolated: Awaited<ReturnType<typeof compose.config>>;
 			try {
 				interpolated = await compose.config(project, { interpolate: true });
@@ -1554,12 +1898,23 @@ export class StackService {
 			// The same inputs as the deploy job's gate (other stacks, the panel mounts), so that the dialog asks for what
 			// the job will ask for (G1-5 I-13). A new stack has neither.
 			const panel = row && !far ? panelMountsOf(this.opts.db, row.id) : [];
+			// (with what the deployed model names, which the check compares with)
+			const layout = row && !far ? this.layoutOf(row) : null;
+			const before = layout ? frozenModel(layout) : null;
+			const namedGone = await quiet([
+				...namedByModel(interpolated.model, where),
+				...panel.map((m) => m.source),
+				...(before ? namedByModel(before, where) : []),
+			]);
+			if (namedGone) return namedGone;
 			// a stack on another box shares no paths with the stacks here, and has no home folder or NAS share
 			const others =
 				row && !far
 					? await deployedFootprints(this.store, this.roots, row, {
 							panelOf: (id) => panelMountsOf(this.opts.db, id),
 							volumes: () => this.opts.docker.volumes(),
+							// (another stack's silent share does not stop this check; the deploy job compares again)
+							skipSilent: true,
 						}).catch(() => [])
 					: [];
 			const home = far
@@ -1572,6 +1927,7 @@ export class StackService {
 					);
 			if (o.homeOut) o.homeOut.report = home;
 			const result = analyzeCompose(interpolated.model, {
+				linkHome,
 				projectDir: projectRoot ?? directory,
 				baseDir: directory,
 				panel,
@@ -1600,6 +1956,7 @@ export class StackService {
 						directory,
 						root: projectRoot ?? directory,
 						home: home?.folder,
+						linkHome,
 						others,
 						panel,
 						seal,
@@ -1624,7 +1981,9 @@ export class StackService {
 					? { riskKeys: inStackFolder(found.riskKeys ?? [], directory) }
 					: {}),
 			};
-			if (row)
+			if (o.analysedOut) o.analysedOut.done = true;
+			// (not what an editor has open and has not saved: what acts on the services reads the stored file)
+			if (row && (source.kind !== "inline" || input.text === row.composeDraft))
 				this.analysed.set(row.id, {
 					services: check.services,
 					variables: check.variables,
@@ -1656,6 +2015,7 @@ export class StackService {
 			directory: string;
 			root: string;
 			home: string | undefined;
+			linkHome: string | null;
 			others: Footprint[];
 			panel: PanelMount[];
 			seal: Seal;
@@ -1694,7 +2054,7 @@ export class StackService {
 						docker: this.opts.docker,
 						dirs: far
 							? { root: folder, base: folder }
-							: { root: o.root, base: o.directory },
+							: { root: o.root, base: o.directory, linkHome: o.linkHome },
 						policy: { ...policy, ...(o.home ? { home: o.home } : {}) },
 						others: o.others,
 						panel: o.panel,
@@ -1965,6 +2325,7 @@ export class StackService {
 			input.opId,
 			"delete",
 			async () => {
+				await this.putting.get(input.name);
 				const row = this.require(input.name, input.id);
 				// an app on another box is removed there: its box has to be at hand
 				// a removed one can be asked nothing: the delete only forgets what is kept here
@@ -2233,7 +2594,11 @@ export class StackService {
 		if (row.approval !== null) return true;
 		if (row.deployedRev === null) return false;
 		const deployed = this.store.revision(row.id, row.deployedRev);
-		const text = await this.composeText(row);
+		const text = await this.composeText(row).catch((error) => {
+			if (error instanceof StackFileRefused && !(error instanceof SilentFolder))
+				return null;
+			throw error;
+		});
 		return (
 			deployed !== null &&
 			text !== null &&
@@ -2283,9 +2648,17 @@ export class StackService {
 		return row ? this.store.revision(row.id, rev) : null;
 	}
 
-	/** Startup, after `jobs.startup()`: settles the revisions of jobs that ended and watches the ones that still run. */
-	async settleDeploys(): Promise<void> {
-		await this.deployer.settle();
+	/**
+	 * Startup, after `start()` and `jobs.startup()`: the deletes and deploys whose job ended while neod was down, and the
+	 * ones that still run are watched again.
+	 */
+	async settleAtStart(): Promise<void> {
+		// the rows of the deploys first: a delete can wait for Docker (its hooks remove networks)
+		const tellDeployed = this.deployer.settle();
+		await this.settleDeletes();
+		await tellDeployed();
+		// after the revisions are settled (settling writes their note anew), and not waited for
+		void this.putBackRollbacks();
 	}
 
 	/** The settings of a stack. They apply to the next deploy; nothing running is touched. */
@@ -2379,6 +2752,7 @@ export class StackService {
 						`The compose file is ${row.source.composePath}. A directory stack needs it at the top of the folder as compose.yaml, compose.yml, docker-compose.yaml or docker-compose.yml, so detaching would change where the running containers' relative paths point. Move the file in the repository first.`,
 					);
 				const layout = this.layoutOf(row);
+				await mustAnswer([layout.composeFile]);
 				if (!existsSync(layout.composeFile))
 					throw new NeoError(
 						"INVALID",
@@ -2435,14 +2809,18 @@ function failedCheck(error: unknown): ComposeCheck {
 	const first =
 		raw.split("\n").find((l) => l.trim() !== "") ?? "invalid compose file";
 	const line = /\bline (\d+)\b/.exec(first)?.[1];
+	// a sentence of the limit on what Compose may open is shown whole: its end says what to do
+	const refused = isWallError(error);
 	const issue: ComposeIssue = {
 		severity: "error",
-		code: /required variable|variable is missing|is not set/i.test(first)
-			? "variable"
-			: "syntax",
+		code: refused
+			? "refused-path"
+			: /required variable|variable is missing|is not set/i.test(first)
+				? "variable"
+				: "syntax",
 		service: null,
-		message: first.slice(0, 300),
-		line: line ? Number(line) : null,
+		message: refused ? first : first.slice(0, 300),
+		line: line && !refused ? Number(line) : null,
 	};
 	return { ok: false, issues: [issue], services: [], variables: [], risks: [] };
 }

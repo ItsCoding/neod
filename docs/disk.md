@@ -13,8 +13,8 @@ Open it from the Dock (or the phone's app library). It is on every host. Only th
 | Overview | A bar per file system (used, free, percent; amber above 85 %, red above 95 %), when it was last scanned and how that ended, **Scan now**. |
 | Space | The Treemap, Sunburst or List of one scanned disk, folder by folder. |
 | NAS shares | The NFS shares neod mounts (add, mount, unmount, purposes, browse). Each share has a **role** (neod's share, the Home share, or none) and a **display name** under "Name and role"; the mount name never changes. Was Settings > Storage. |
-| Where things are | Every folder neod uses, in three tables by kind (yours, apps, neod): name, path (copyable), size and when it was scanned, what it is for, who uses it, and whether the backup holds it. System folders are marked **Fixed place**: the installer and updates expect them there, so they are not moved. This server's folder on neod's share is shown at the top; its name can be changed only while the folder is empty, and the server refuses the change otherwise. |
-| Drives | The physical drives of the host: a card each with model, device, bus, size and what may be done with it, a partition bar and a table of partitions, a **Removable** group while a USB stick or card is plugged in, and the mounted NAS shares below (read-only). Was Mounts. |
+| Where things are | Every folder neod uses, in three tables by kind (yours, apps, neod): name, path (copyable), size and when it was scanned, what it is for, who uses it, and whether the backup holds it ("yes" only when nothing in it is left out, else "partly" or "no"; a folder no backup item speaks of is "not known"). System folders are marked **Fixed place**: the installer and updates expect them there, so they are not moved. This server's folder on neod's share is shown at the top; its name can be changed only while the folder is empty, and the server refuses the change otherwise. |
+| Drives | The physical drives of this server and of an added box: a card each with health, wear, what is written per day and how long it lasts ("Drive health" below), device, bus, size, what may be done with it, a partition bar and a table of partitions, and the mounted NAS shares below (read-only). Was Mounts. |
 | VM reserve | The share of the machines' pool that is kept free. Was on Settings > Storage. |
 
 The old addresses `/settings/storage` and `/settings/storage/<section>` (also with a query) open the matching page here, so
@@ -205,6 +205,67 @@ Storage tab, the machine, Docker, Backups, Maintenance, Notes). A container of a
 stacks (started by hand) links to Docker's container list, since there is no stack page for it.
 
 If Docker or libvirt cannot be asked, those owners are left out and the rest still show.
+
+## Drive health
+
+neod asks every drive of this server and of an added box how it is, with `smartctl` (package `smartmontools`, installed by the
+installer; `install/README.md`, "Drive health"). The root helper only reads: it never starts a self-test and never wakes a hard disk
+that is asleep. It asks 3 minutes after neod starts, every 6 hours, when a drive appears, when a box connects (not a drive it asked
+within the last hour), and on "Check now" (once a minute per drive at most). A USB drive whose adapter does not answer twice is left alone until it is plugged in again. A
+virtual disk, an SD card and a loop device have no health data. neod keeps the last good answer of each drive, so a sleeping drive
+and a box that is switched off show their last values. No serial number is in what the page gets.
+A drive is shown as asleep only when `smartctl` says it is in standby; one that cannot be asked for its power mode (`smartctl`
+calls that "SLEEP") is shown as not read.
+
+A drive that warns or is failing, that at the rate it is written to lasts less than a year, or that is past the maker's figure, is
+told on Home (one item per drive) and on its card. Nothing is sent by e-mail or push.
+
+### When a drive is failing, and when it warns
+
+| Chip | What makes it |
+|---|---|
+| **Failing** | the drive's own overall verdict; an NVMe drive's critical warning (other than the temperature); 100 or more sectors that could not be read or were replaced (attributes 5, 197, 198); a value the drive itself marks as pre-failure that is below the maker's limit now |
+| **Warning** | any such sector; reads that failed for good (attribute 187, which alone never makes a drive failing); 90 % or more of the expected life used; NVMe spare space running low; too warm in two readings in a row; a failed self-test; new errors of the cable or connection in the week before the last reading; less than a year left or past the maker's figure |
+
+Any other value below the maker's limit (a warm hard disk's airflow temperature, say), and one that was below it in the past only,
+changes neither the chip nor Home; its number is among "All values from the drive". A warning does not end while a drive is asleep
+or its box is off.
+
+### On the page
+
+With more than one box the drives stand under a heading per box; with one box there is no heading. A removable drive says so on its
+card. Another box's drive has no partition table and no buttons: changes to it are made on that box. While a box does not answer
+(or is being updated) its cards show what was last read, and a banner says from when.
+
+**Health details** opens a sheet at `/disk/drives/<box>/<drive>` with a chart of what was written each day of the last 30 (the same
+numbers as a table), what the drive says about itself, the raw values and **Check now**. Home's items open the same sheet. The page
+asks the server every 60 s; the list of drives and partitions of this server is read every 5 s as before, and either one works when
+the other fails.
+
+| Number | What it is | When there is none |
+|---|---|---|
+| Wear | the drive's own figure of its expected life used: NVMe "percentage used", the standard's device statistics, or a life value that smartctl's drive database knows by that meaning | **Not reported**: many drives say nothing, and neod does not guess. Also for a hard disk, for a value that may mean something else, and where two figures of the drive contradict each other |
+| Total written | the drive's own count since it was made | **Written since** a date, neod's own count, when the drive has no usable figure |
+| Written per day | neod's count, the average of the full days counted (30 at most), today left out | **Not yet** before the first full day; **Nothing** below 50 MB a day |
+| Time left | from the wear figure and the rate, else (also where the wear figure is still too coarse) from the maker's rating you typed in | the card says why: fewer than 7 days counted, a hard disk, almost nothing written, too little wear to work from, no total (yet), no health data, a failing drive, past the maker's figure (100 % used, or more written than the rating) |
+| Temperature | the last reading | **Not reported**; **Unknown** while the box does not answer (the banner says from when), and, with when it was last read, while the drive sleeps, could not be read or was not asked since neod started |
+
+Where the wear figure says too little and the drive has a total, the card offers **Type in the maker's rating** (the TBW figure of
+the data sheet). neod keeps it with the drive. While a typed rating counts (it is what "Time left" is worked out from, the drive
+is past it, or there is not yet enough to work out a time) the sheet has a **Change** next to it: the same dialog, filled with the
+value; saved empty, the rating is gone. Another figure starts over: a warning the old one raised does not stay. A day that was not
+counted is a dash in the chart, not a zero. A reading of the counters that says more than 20 GB a second were moved cannot be true: it is not
+counted, and neod's log says so once a day.
+
+**See which apps write** in the sheet opens Activity › Disk use for that computer over 30 days ([processes.md](processes.md#disk-use)),
+all its drives together. It is there while the Activity app is on.
+
+Home also has a **Drives** row: how many there are, or how many are failing or warned about. It is left out on a network that may
+not open the Disk app.
+
+On the mock host `NEO_MOCK_DRIVE_HEALTH` picks the situation: `healthy` (the default), `worn`, `failing`, `unused`, `nowear`,
+`twodays`, `notool` or `boxoff`; `NEO_MOCK_BOX=1` adds a second box with its drive. The apps of Activity › Disk use have days
+before today that go with the situation; `NEO_MOCK_DISK_USE=fresh` leaves them out, as right after the install.
 
 ## Warnings on Home
 

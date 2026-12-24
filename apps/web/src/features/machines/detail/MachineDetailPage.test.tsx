@@ -19,6 +19,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
+import { DONE } from "@/components/shell/nav";
 import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { DEBIAN, detailOf, machine } from "@/features/machines/test-fixtures";
@@ -49,6 +50,7 @@ const mocks = vi.hoisted(() => ({
 	boxes: vi.fn(),
 	list: vi.fn(),
 	setColour: vi.fn(),
+	remove: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
@@ -57,6 +59,7 @@ vi.mock("@/lib/trpc", () => ({
 		machines: {
 			list: { query: mocks.list },
 			colour: { set: { mutate: mocks.setColour } },
+			delete: { mutate: mocks.remove },
 			get: { query: mocks.get },
 			watch: { subscribe: mocks.watch },
 			capacity: { query: mocks.capacity },
@@ -453,6 +456,27 @@ describe("MachineDetailPage tab strip", () => {
 		});
 		expect(strip.classList.contains("tabs-flush")).toBe(true);
 		expect(strip.classList.contains("mch-tabs")).toBe(true);
+	});
+});
+
+describe("deleting a machine", () => {
+	it("leaves its page for the list, marked as done so that nothing is asked", async () => {
+		const user = userEvent.setup();
+		mocks.features.mockResolvedValue(["machines", "settings"]);
+		mocks.get.mockResolvedValue(detailOf({ ...DEBIAN, state: "stopped" }));
+		mocks.remove.mockResolvedValue({ ok: true });
+		const router = renderDetail(DEBIAN.name);
+		await user.click(await screen.findByRole("button", { name: /^More/ }));
+		await user.click(await screen.findByRole("menuitem", { name: "Delete…" }));
+		await user.type(
+			await screen.findByPlaceholderText(DEBIAN.name),
+			DEBIAN.name,
+		);
+		await user.click(screen.getByRole("button", { name: "Delete machine" }));
+		await waitFor(() =>
+			expect(router.history.location.pathname).toBe("/machines"),
+		);
+		expect(router.history.location.state).toMatchObject(DONE);
 	});
 });
 

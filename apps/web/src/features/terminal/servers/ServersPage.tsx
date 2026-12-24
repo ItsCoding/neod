@@ -1,7 +1,7 @@
 import type { SshServerView } from "@neo/shared";
 import { useState } from "react";
 import { colourMark } from "@/components/colour";
-import { useGo } from "@/components/shell/nav";
+import { type GoState, useGo } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Empty, Skeleton } from "@/components/ui/empty";
@@ -49,7 +49,7 @@ export function ServersPage({
 	const servers = query.data ?? [];
 	const open = servers.find((s) => s.id === selected);
 
-	const list = () => go(win.href("/terminal/servers"));
+	const list = (state?: GoState) => go(win.href("/terminal/servers"), state);
 	const details = (id: string) =>
 		go(win.href(`/terminal/servers?server=${id}`));
 	const adding = () => go(win.href("/terminal/servers?add=true"));

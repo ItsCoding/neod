@@ -1,13 +1,11 @@
 import { Readable } from "node:stream";
 import {
-	FILE_PREVIEW_TYPES,
 	FILES,
 	FileArchiveQuery,
 	FileDownloadQuery,
 	type FilesErrorCode,
 	type FilesWhere,
 	FileUploadQuery,
-	fileExtension,
 	NeoError,
 } from "@neo/shared";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
@@ -23,9 +21,11 @@ import {
 	fetchDestAllowed,
 	PreviewSlots,
 	parseRange,
-	previewPolicy,
+	previewHeaders,
+	previewSiteAllowed,
+	previewTypeOf,
 } from "./preview.js";
-import type { AllowServers } from "./servers.js";
+import type { AllowShells } from "./servers.js";
 import {
 	FilesFailure,
 	type FilesService,
@@ -83,12 +83,17 @@ function sendFailure(reply: FastifyReply, error: unknown) {
 			.code(STATUS[error.filesCode])
 			.send({ error: error.message, code: error.filesCode });
 	}
-	if (error instanceof MachineFilesRefusal) {
-		return reply.code(error.status).send({ error: error.message });
-	}
 	if (error instanceof NeoError) {
-		const status = error.code === "UNAVAILABLE" ? 503 : 400;
-		return reply.code(status).send({ error: error.message });
+		const status =
+			error instanceof MachineFilesRefusal
+				? error.status
+				: error.code === "UNAVAILABLE"
+					? 503
+					: 400;
+		// "NEOD": the page does not count it as the other computer not answering
+		return reply
+			.code(status)
+			.send({ error: error.message, ...(error.neodOwn && { code: "NEOD" }) });
 	}
 	throw error;
 }
@@ -139,18 +144,20 @@ export function registerFilesRoutes(
 		writeAudit(deps.db, deps.clock(), { actor, action, target, ip });
 	};
 	/**
-	 * Saved servers are shells on other computers: their files need `shells` on this network as well, and only the panel's own
-	 * session reaches them.
+	 * Saved servers and machines are shells on other computers: their files need `shells` on this network as well, and only
+	 * the panel's own session reaches them.
 	 */
-	const allowServers =
-		(request: FastifyRequest, session: Session, ip: string): AllowServers =>
-		(kind) => {
+	const allowShells =
+		(request: FastifyRequest, session: Session, ip: string): AllowShells =>
+		(kind, what) => {
 			const refused = (message: string) => {
 				deps.refusedAccess?.(`shells ${kind}`, ip, session.ownerId);
 				return new MachineFilesRefusal(403, "FORBIDDEN", message);
 			};
 			if (session.tokenId !== undefined)
-				throw refused("Saved servers are not available to API tokens.");
+				throw refused(
+					`${what === "server" ? "Saved servers" : "Machines"} are not available to API tokens.`,
+				);
 			try {
 				checkAccess(
 					{
@@ -176,18 +183,27 @@ export function registerFilesRoutes(
 		where: FilesWhere,
 		mutating: boolean,
 	): FilesService | undefined => {
-		if (where.session === undefined && where.server === undefined)
+		if (
+			where.session === undefined &&
+			where.server === undefined &&
+			where.machine === undefined
+		)
 			return deps.service();
-		// never the host's files for a call that names a server, also where nothing can serve one
-		if (!deps.machines && where.server !== undefined)
+		// never the host's files for a call that names a server or a machine, also where nothing can serve one
+		if (
+			!deps.machines &&
+			(where.server !== undefined || where.machine !== undefined)
+		)
 			throw new MachineFilesRefusal(
 				501,
 				"UNAVAILABLE",
-				"Files on saved servers are not available here yet.",
+				where.server === undefined
+					? "Files of machines are not available here yet."
+					: "Files on saved servers are not available here yet.",
 			);
 		return deps.machines?.forCall(where, {
 			mutating,
-			allow: allowServers(request, session, ip),
+			allow: allowShells(request, session, ip),
 		});
 	};
 	/** Whether any service could answer (the routes answer 404 "not enabled" when none could). */
@@ -389,17 +405,11 @@ export function registerFilesRoutes(
 			}
 			const query = FileDownloadQuery.safeParse(request.query);
 			if (!query.success) return reply.code(400).send({ error: "Bad path" });
-			// Stricter than the gate, which lets a same-site page through: only neo's own page shows a preview.
-			const site = request.headers["sec-fetch-site"];
-			if (site !== undefined && site !== "same-origin") {
+			if (!previewSiteAllowed(request.headers["sec-fetch-site"])) {
 				return reply.code(403).send({ error: "Forbidden" });
 			}
 			const { path } = query.data;
-			const extension = fileExtension(path.slice(path.lastIndexOf("/") + 1));
-			const type =
-				extension !== null && Object.hasOwn(FILE_PREVIEW_TYPES, extension)
-					? FILE_PREVIEW_TYPES[extension]
-					: undefined;
+			const type = previewTypeOf(path.slice(path.lastIndexOf("/") + 1));
 			if (!type) {
 				return reply
 					.code(415)
@@ -486,13 +496,8 @@ export function registerFilesRoutes(
 			// follow-up requests of its own, whose headers are not known to pass the checks above.
 			if (type.kind !== "pdf") reply.header("accept-ranges", "bytes");
 			return reply
-				.header("content-type", type.contentType)
+				.headers(previewHeaders(type, contentDisposition(file.name, "inline")))
 				.header("content-length", String(file.size))
-				.header("content-disposition", contentDisposition(file.name, "inline"))
-				.header("cache-control", "no-store")
-				.header("x-content-type-options", "nosniff")
-				.header("cross-origin-resource-policy", "same-origin")
-				.header("content-security-policy", previewPolicy(type.kind))
 				.send(
 					cutWhenIdle(
 						file.body,

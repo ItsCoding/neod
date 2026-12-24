@@ -1,4 +1,4 @@
-import { parse } from "yaml";
+import { looseYaml } from "../stacks/compose-yaml.js";
 
 /** The compose label an owner sets on a service to say where its icon is (milestone AI), next to neo's own `dev.neo.*` ones. */
 export const ICON_LABEL = "neo.icon";
@@ -12,13 +12,7 @@ export function iconLabelOf(
 	composeText: string,
 	service: string,
 ): string | undefined {
-	let doc: unknown;
-	try {
-		// no duplicate-key check: it is quadratic, and Compose refuses a duplicate itself
-		doc = parse(composeText, { maxAliasCount: 100, uniqueKeys: false });
-	} catch {
-		return undefined;
-	}
+	const doc = looseYaml(composeText)?.doc;
 	const obj = (v: unknown): Record<string, unknown> | undefined =>
 		typeof v === "object" && v !== null && !Array.isArray(v)
 			? (v as Record<string, unknown>)

@@ -155,15 +155,29 @@ function Browser({
 	const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
 	const [sel, setSel] = useState<Picked[]>([]);
 	const list = browsablePoints(points.data ?? []);
-	const point = list.find((p) => p.pointId === picked) ?? list[0];
+	// pinned as soon as the list is in: what is picked in one backup is never carried over to a newer one by itself
+	const newest = list[0]?.pointId;
+	if (picked === null && newest) setPicked(newest);
+	const point = list.find((p) => p.pointId === (picked ?? newest));
+	const choose = (event: { target: { value: string } }) => {
+		setPicked(event.target.value);
+		setPath(root);
+		setSel([]);
+	};
+	const choices = list.map((p) => ({
+		value: p.pointId,
+		label: `${formatDateTime(p.at, zone)}${p.bytes ? ` · ${formatBytes(p.bytes)}` : ""}${p.note ? ` · ${p.note}` : ""}`,
+	}));
 	const listing = useBrowse(item.id, point?.pointId ?? null, path, !blocker);
 	const config = useItemConfig(item.id);
 	const binds = useMemo<BindNames>(() => {
 		const out: Record<string, string> = {};
 		if (config.data?.kind === "stack")
 			for (const b of config.data.bindMounts) out[bindKey(b.source)] = b.source;
+		// unnamed volumes as the chosen backup says them, not as the app has them now
+		for (const v of point?.unnamed ?? []) out[v.name] = v.label;
 		return out;
-	}, [config.data]);
+	}, [config.data, point]);
 
 	if (points.isError)
 		return (
@@ -178,11 +192,29 @@ function Browser({
 	if (!point)
 		return (
 			<Card>
-				<Empty
-					icon="folder"
-					title="Nothing to browse yet"
-					text="A backup has to exist before you can look into it."
-				/>
+				{list.length === 0 ? (
+					<Empty
+						icon="folder"
+						title="Nothing to browse yet"
+						text="A backup has to exist before you can look into it."
+					/>
+				) : (
+					<div className="stack-12">
+						<Banner
+							kind="warn"
+							title="The backup you were looking at is not there any more"
+						>
+							Choose another one. neod takes none by itself.
+						</Banner>
+						<Select
+							aria-label="Backup"
+							data-testid="bk-browse-point"
+							value=""
+							onChange={choose}
+							options={[{ value: "", label: "Choose a backup…" }, ...choices]}
+						/>
+					</div>
+				)}
 			</Card>
 		);
 
@@ -244,15 +276,8 @@ function Browser({
 							id="bk-browse-point"
 							data-testid="bk-browse-point"
 							value={point.pointId}
-							onChange={(event) => {
-								setPicked(event.target.value);
-								setPath(root);
-								setSel([]);
-							}}
-							options={list.map((p) => ({
-								value: p.pointId,
-								label: `${formatDateTime(p.at, zone)}${p.bytes ? ` · ${formatBytes(p.bytes)}` : ""}${p.note ? ` · ${p.note}` : ""}`,
-							}))}
+							onChange={choose}
+							options={choices}
 						/>
 					</div>
 					<span className="bk-help bk-br-note">{readOnlyNote(kind)}</span>

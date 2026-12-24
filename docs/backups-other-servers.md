@@ -54,6 +54,9 @@ Every backup and every daily scan compares what the item lists with what the ser
 **Incomplete** also means that the newest backup does not hold something that is switched on: a volume or folder that is new,
 switched on, followed to a new name or back again. A scan can put an item into this state; only a backup, or switching that part off, takes it out. More
 volumes or bind mounts than an item holds (100 of each) count as missing too.
+The same holds for a folder of a "Folders" item that was picked since the last backup. After a release that was rolled back has
+backed an item up, neod does not know what that backup holds: the item reads **Incomplete** until the next one. A volume or bind
+mount that is switched off and gone from the server can be taken off the list with **Remove**.
 
 **Restoring** an older backup: an unnamed volume goes into the volume that has its service and path **now**, never into a folder no
 volume of the app uses. When that is not certain (no volume at that place, more than one, or a backup so old that neod never learned

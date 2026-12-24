@@ -2,6 +2,10 @@ import {
 	APT_MAX_PACKAGES,
 	type AptCheckResult,
 	type AptPackage,
+	kernelsBeside,
+	newerKernelNote,
+	parseKernelLines,
+	SECURITY_KERNEL_HELD,
 	workloadReason,
 } from "@neo/shared";
 
@@ -60,6 +64,9 @@ export function parseCheckLog(text: string): ParsedCheck {
 	const simulate = sectionOf(lines, "simulate");
 	if (simulate === null) throw new Error("The check has no list of updates");
 	const uris = sectionOf(lines, "uris") ?? [];
+	const { waiting: kernels, manual } = parseKernelLines(
+		(sectionOf(lines, "kernel") ?? []).join("\n"),
+	);
 
 	const sizes = new Map<string, number>();
 	for (const line of uris) {
@@ -69,12 +76,16 @@ export function parseCheckLog(text: string): ParsedCheck {
 
 	const { packages, keptBack } = parseSimulate(simulate.join("\n"), sizes);
 	const known = packages.map((p) => p.sizeBytes);
+	// one that `upgrade` installs anyway (an image updated in place) is a package like the others
+	const newer = manual.filter((k) => !packages.some((p) => p.name === k.meta));
 	return {
 		packages,
 		keptBack,
 		downloadBytes: known.every((s) => s !== null)
 			? known.reduce<number>((sum, s) => sum + (s ?? 0), 0)
 			: null,
+		...(kernels.length > 0 ? { kernels } : {}),
+		...(newer.length > 0 ? { manualKernels: newer } : {}),
 	};
 }
 
@@ -140,10 +151,23 @@ export function parseSimulate(
 	return { packages, keptBack };
 }
 
-/** One line for the history: "3 updates found (1 security)". */
+/** At most `max` UTF-16 units (what an output schema counts), `…` where it was cut, never half of a surrogate pair. */
+export function cutText(text: string, max: number): string {
+	if (text.length <= max) return text;
+	const last = text.charCodeAt(max - 2);
+	const end = last >= 0xd800 && last <= 0xdbff ? max - 2 : max - 1;
+	return `${text.slice(0, end)}…`;
+}
+
+/** One line for the history: "3 updates found (1 security)". A security kernel that is only kept back counts too. */
 export function summaryOfCheck(result: ParsedCheck): string {
-	const n = result.packages.length;
-	if (n === 0) return "Everything is up to date";
-	const security = result.packages.filter((p) => p.security).length;
-	return `${n} update${n === 1 ? "" : "s"} found${security > 0 ? ` (${security} security)` : ""}`;
+	const kernels = kernelsBeside(result.packages, result.kernels).length;
+	const n = result.packages.length + kernels;
+	if (n === 0) {
+		const newer = newerKernelNote(result.manualKernels);
+		return newer ? `No updates, but ${newer}` : "Everything is up to date";
+	}
+	const security = result.packages.filter((p) => p.security).length + kernels;
+	const held = result.kernels?.find((k) => k.held !== null)?.held;
+	return `${n} update${n === 1 ? "" : "s"} found${security > 0 ? ` (${security} security)` : ""}${held ? `; ${SECURITY_KERNEL_HELD}: ${held}` : ""}`;
 }

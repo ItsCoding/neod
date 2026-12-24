@@ -8,13 +8,14 @@ import {
 	createMockUnits,
 	type MockCaddy,
 } from "@neo/host";
-import { NeoError, type TcpUpstream } from "@neo/shared";
+import { DEFAULT_LOGIN_POLICY, NeoError, type TcpUpstream } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	type FakeCloudflare,
 	startFakeCloudflare,
 } from "../../../../tests/fakes/fake-cloudflare.js";
+import { clientOf } from "../app-login/clients.js";
 import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
@@ -44,6 +45,7 @@ let apps: DesktopApps;
 let features: string[];
 let active: boolean;
 let csrfOk: boolean;
+let confirmed: boolean;
 let own: string[];
 let dns: Record<string, string[]>;
 let probed: string[];
@@ -52,6 +54,7 @@ let stackServices: Record<string, unknown[]>;
 let off: () => void;
 
 beforeEach(async () => {
+	confirmed = false;
 	dir = mkdtempSync(join(tmpdir(), "neo-desktop-apps-"));
 	fake = await startFakeCloudflare({
 		zones: ["example.test"],
@@ -72,7 +75,12 @@ beforeEach(async () => {
 		tokenFile: join(dir, "caddy", "cf-dns-token"),
 		cloudflare: { api: fake.api },
 		debounceMs: 1,
-		probe: async () => null,
+		probe: async () => ({
+			issuer: "Test CA",
+			notAfter: T0 + 90 * 86_400_000,
+			sans: ["*.lab.example.test"],
+		}),
+		appLoginSocket: "/run/neo/app-login.sock",
 	});
 	await gateway.configure({ names: NAMES, token: TOKEN });
 	own = ["192.168.1.2"];
@@ -144,6 +152,11 @@ const ctx = (signedIn = true, over: Partial<Context> = {}): Context =>
 			config: { features },
 			auth: {
 				isActive: () => active,
+				consumeCritical: () => {
+					if (!confirmed)
+						throw new NeoError("FORBIDDEN", "Confirm with your password");
+					confirmed = false;
+				},
 			},
 		},
 		csrf: { valid: () => csrfOk },
@@ -179,6 +192,38 @@ const auditActions = () =>
 		.from(audit)
 		.all()
 		.map((a) => a.action);
+
+describe("desktop.apps while Caddy does not load", () => {
+	test("what was stored is in the log too", async () => {
+		caddy.load = async () => {
+			throw new NeoError("UNAVAILABLE", "Caddy refused the configuration");
+		};
+		const address = {
+			label: "nas",
+			auth: "neo" as const,
+			access: { kind: "any" as const },
+			tlsInsecure: false,
+		};
+		await expect(
+			caller().desktop.apps.create({
+				title: "NAS",
+				url: "http://192.168.1.50:5000",
+				route: address,
+			}),
+		).rejects.toThrow(/not live yet/);
+		const [row] = rows();
+		await expect(
+			caller().desktop.apps.update({
+				id: row?.id ?? "",
+				route: { ...address, label: "disk" },
+			}),
+		).rejects.toThrow(/not live yet/);
+		expect(auditActions()).toEqual([
+			expect.stringContaining("desktop.app.create routed nas"),
+			expect.stringContaining("desktop.app.update routed disk"),
+		]);
+	});
+});
 
 describe("desktop.apps access", () => {
 	test("every procedure needs a session", async () => {
@@ -1501,5 +1546,134 @@ describe("desktop.sources.list", () => {
 			direct: [],
 			candidates: [],
 		});
+	});
+});
+
+describe("desktop.apps: an app behind neod's sign-in", () => {
+	const login = { ...route, auth: "login" as const };
+	const made = () =>
+		caller().desktop.apps.create({
+			title: "Home Assistant",
+			url: NAS,
+			route: login,
+		});
+	const refused = /sign-in with neod/;
+
+	test("is made with its rules of sign-in, the strict ones", async () => {
+		const app = await made();
+		expect(app.route?.auth).toBe("login");
+		expect(clientOf(db, { kind: "app", id: app.id })?.policy).toEqual(
+			DEFAULT_LOGIN_POLICY,
+		);
+	});
+
+	test("an old tab that knows only open or desktop-only changes nothing", async () => {
+		const app = await made();
+		for (const auth of ["none", "neo"] as const) {
+			await expect(
+				caller().desktop.apps.update({
+					id: app.id,
+					title: "Renamed",
+					route: { ...route, auth },
+				}),
+			).rejects.toThrow(refused);
+		}
+		expect(appRoutes()[0]?.auth).toBe("login");
+		expect(rows()[0]?.title).toBe("Home Assistant");
+	});
+
+	test("renamed, given another name or moved to another address it stays behind the sign-in", async () => {
+		const app = await made();
+		await caller().desktop.apps.update({ id: app.id, title: "House" });
+		await caller().desktop.apps.update({
+			id: app.id,
+			route: { ...login, label: "house" },
+		});
+		// another address leaves this one to whoever adds an app for it next: that takes the owner's step
+		const move = { id: app.id, url: "http://192.168.1.51:8123" };
+		await expect(caller().desktop.apps.update(move)).rejects.toThrow(
+			/widen: true/,
+		);
+		confirmed = true;
+		await caller().desktop.apps.update({ ...move, widen: true });
+		expect(appRoutes()).toMatchObject([{ label: "house", auth: "login" }]);
+	});
+
+	const second = (auth: "none" | "neo") =>
+		caller().desktop.apps.create({
+			title: "Beside",
+			url: NAS,
+			route: { ...route, label: "beside", auth },
+		});
+
+	test("it is not opened beside itself: not taken off, not made a second time without sign-in", async () => {
+		const app = await made();
+		for (const call of [
+			() => caller().desktop.apps.update({ id: app.id, route: null }),
+			() => second("none"),
+		])
+			await expect(call()).rejects.toThrow(/sign-in with neod.*widen: true/s);
+		expect(rows()).toHaveLength(1);
+		expect(appRoutes()).toMatchObject([{ label: "nas", auth: "login" }]);
+		// for the desktop only it is no way around
+		await expect(second("neo")).resolves.toMatchObject({ title: "Beside" });
+	});
+
+	test("the Assistant is refused whatever it sends; the panel goes on with widen and the password", async () => {
+		const app = await made();
+		const off = { id: app.id, route: null, widen: true };
+		confirmed = true;
+		await expect(
+			caller(true, {
+				assistant: { chatId: "c1" },
+			} as never).desktop.apps.update(off),
+		).rejects.toSatisfy(isCode("FORBIDDEN"));
+		expect(confirmed).toBe(true);
+		confirmed = false;
+		await expect(caller().desktop.apps.update(off)).rejects.toSatisfy(
+			isCode("FORBIDDEN"),
+		);
+		confirmed = true;
+		await expect(caller().desktop.apps.update(off)).resolves.toMatchObject({
+			id: app.id,
+		});
+		expect(appRoutes()).toEqual([]);
+	});
+
+	test("deleting it takes the panel session and no password", async () => {
+		const app = await made();
+		for (const over of [
+			{ assistant: { chatId: "c1" } },
+			{ apiToken: { id: "t1", scope: "control" } },
+		])
+			await expect(
+				caller(true, over as never).desktop.apps.delete({ id: app.id }),
+			).rejects.toThrow(/signed in to the panel.*starts without a sign-in/s);
+		expect(appRoutes()).toMatchObject([{ label: "nas", auth: "login" }]);
+		confirmed = false;
+		await caller().desktop.apps.delete({ id: app.id });
+		expect(appRoutes()).toEqual([]);
+	});
+
+	test("an app without sign-in is removed by the Assistant as before", async () => {
+		const app = await second("neo");
+		await caller(true, {
+			assistant: { chatId: "c1" },
+		} as never).desktop.apps.delete({ id: app.id });
+		expect(rows()).toEqual([]);
+	});
+
+	test("an open app is narrowed to the sign-in with the same save", async () => {
+		const app = await caller().desktop.apps.create({
+			title: "Home Assistant",
+			url: NAS,
+			route: { ...route, auth: "none" },
+		});
+		await caller().desktop.apps.update({
+			id: app.id,
+			route: { ...login, label: "house" },
+		});
+		expect(appRoutes()).toMatchObject([{ label: "house", auth: "login" }]);
+		expect(clientOf(db, { kind: "app", id: app.id })).not.toBeNull();
 	});
 });

@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { mayOpen } from "@/features/access/model";
 import { useAccess } from "@/features/access/useAccess";
+import { refreshVolumes } from "@/features/docker/queries";
 import {
 	STILL_LOOKING,
 	useOnlyCopy,
@@ -366,9 +367,18 @@ export function RestoreSheet({
 		id: b.id,
 		name: b.name,
 	}));
+	// The backup is pinned as soon as the list is in: one that arrives while the sheet is open is offered in the first step and
+	// never taken by itself. A chosen one that left the list is said to be gone there, and another is chosen by hand.
+	const newest = sorted[0]?.pointId;
+	if (draft.pointId === null && newest) update({ pointId: newest });
+	const gone =
+		draft.pointId !== null &&
+		points.data !== undefined &&
+		!points.data.some((p) => p.pointId === draft.pointId);
+	if (gone && jobId === null && stepId !== "backup") setStepId("backup");
 	const effective: RestoreDraft = {
 		...draft,
-		pointId: draft.pointId ?? sorted[0]?.pointId ?? null,
+		pointId: draft.pointId ?? newest ?? null,
 		box: shownBox(draft.box, machine, otherBoxes),
 	};
 	const ctx: RestoreContext = {
@@ -395,12 +405,18 @@ export function RestoreSheet({
 		machine,
 		last && isMachine(item) && effective.vm === "over" && effective.firmware,
 	);
-	const problem =
-		stepProblem(stepId, item, effective, {
-			blocker,
-			overBlock,
-			inPlaceBlock: inPlaceBlocker(item, config.data, effective.what),
-		}) ?? (last && onlyCopy.waiting ? STILL_LOOKING : null);
+	const problem = gone
+		? "Choose a backup."
+		: (stepProblem(stepId, item, effective, {
+				blocker,
+				overBlock,
+				inPlaceBlock: inPlaceBlocker(
+					item,
+					config.data,
+					effective.what,
+					points.data?.find((p) => p.pointId === effective.pointId),
+				),
+			}) ?? (last && onlyCopy.waiting ? STILL_LOOKING : null));
 	const replace = replaces(item, effective);
 
 	const chained = chain !== null;
@@ -420,6 +436,10 @@ export function RestoreSheet({
 		"The restore did not finish.";
 	const phase =
 		jobId === null ? "form" : done ? "done" : failed ? "fail" : "run";
+	// a restore that ends, well or not, may have made volumes and stopped or started containers
+	useEffect(() => {
+		if (phase === "done" || phase === "fail") refreshVolumes(queryClient);
+	}, [phase, queryClient]);
 
 	const start = async () => {
 		setError(undefined);

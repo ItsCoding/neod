@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
-import { StackBackupConfig } from "@neo/shared";
+import { ANONYMOUS_VOLUME, StackBackupConfig } from "@neo/shared";
 import { eq } from "drizzle-orm";
 import {
 	type LiveStackVolume,
 	nothingToBackUp,
 } from "../backups/docker/eligibility.js";
+import { storedUnnamed } from "../backups/docker/unnamed.js";
 
 // `neo-unlock conversion-exempt` (review 11, I2): phase 1 of the conversion (install/tools/state-lock/copy.sh) asks neo, on the running host, which
 // stacks have nothing to back up. While the state is off the NUC's root the visit refuses every stack without a recent backup, except these (a
@@ -17,9 +18,21 @@ export interface ConversionExemptDeps {
 	/** Every stack of this server (not one on another computer) with its stored backup settings (the raw JSON of backup_stack.config, undefined without a row), or null when unreadable. */
 	stacks: () => Promise<{ name: string; config: unknown }[] | null>;
 	/** Every Docker volume of the host with its compose project and NAS share (labels), or null when Docker cannot be asked. */
-	volumes: () => Promise<
-		{ name: string; stack: string | null; nfs: boolean }[] | null
-	>;
+	volumes: () => Promise<HostVolume[] | null>;
+}
+
+export interface HostVolume {
+	name: string;
+	stack: string | null;
+	nfs: boolean;
+	/** An unnamed volume carries no project: the compose services that mount it, and where. */
+	users?: VolumeUser[];
+}
+
+export interface VolumeUser {
+	stack: string;
+	service: string;
+	path: string;
 }
 
 export type ConversionExempt =
@@ -37,10 +50,17 @@ export async function conversionExempt(
 	const exempt = stacks
 		.filter((s) => {
 			const parsed = StackBackupConfig.safeParse(s.config);
-			const live: LiveStackVolume[] = volumes
-				.filter((v) => v.stack === s.name)
-				.map((v) => ({ name: v.name, nfs: v.nfs }));
-			return nothingToBackUp(parsed.success ? parsed.data : null, live);
+			const live: LiveStackVolume[] = volumes.flatMap((v) => {
+				const mounts = (v.users ?? []).filter((u) => u.stack === s.name);
+				if (mounts.length > 0 && ANONYMOUS_VOLUME.test(v.name))
+					return [{ name: v.name, nfs: v.nfs, mounts }];
+				return v.stack === s.name ? [{ name: v.name, nfs: v.nfs }] : [];
+			});
+			return nothingToBackUp(
+				parsed.success ? parsed.data : null,
+				live,
+				storedUnnamed(s.config),
+			);
 		})
 		.map((s) => s.name)
 		.sort();
@@ -63,6 +83,26 @@ export function parseVolumeLines(
 			return { name, stack: project === "" ? null : project, nfs: nas !== "" };
 		})
 		.filter((v) => v.name !== "");
+}
+
+/** One line per container: project, service, `oneoff`, then the name and path of each volume it mounts, tab-separated. */
+const USERS_FORMAT =
+	'{{index .Config.Labels "com.docker.compose.project"}}\t{{index .Config.Labels "com.docker.compose.service"}}\t{{index .Config.Labels "com.docker.compose.oneoff"}}{{range .Mounts}}{{if eq .Type "volume"}}\t{{.Name}}\t{{.Destination}}{{end}}{{end}}';
+
+/** Who mounts each volume, of the containers of compose services (a one-off run is not the app). */
+export function parseUserLines(text: string): Map<string, VolumeUser[]> {
+	const users = new Map<string, VolumeUser[]>();
+	for (const line of text.split("\n")) {
+		const [stack = "", service = "", oneOff = "", ...mounts] = line.split("\t");
+		if (stack === "" || service === "" || oneOff === "True") continue;
+		for (let i = 0; i + 1 < mounts.length; i += 2) {
+			const name = mounts[i] as string;
+			const list = users.get(name) ?? [];
+			list.push({ stack, service, path: mounts[i + 1] as string });
+			users.set(name, list);
+		}
+	}
+	return users;
 }
 
 export interface RealConversionExemptOptions {
@@ -101,20 +141,41 @@ export function realConversionExemptDeps(
 				close?.();
 			}
 		},
-		volumes: () =>
-			new Promise((resolve) => {
-				execFile(
-					o.docker ?? "docker",
-					[
-						"volume",
-						"ls",
-						"--format",
-						'{{.Name}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "dev.neo.nas"}}',
-					],
-					{ maxBuffer: 16 * 1024 * 1024 },
-					(err, stdout) =>
-						resolve(err ? null : parseVolumeLines(String(stdout))),
-				);
-			}),
+		volumes: async () => {
+			const run = (args: string[]) =>
+				new Promise<string | null>((resolve) => {
+					execFile(
+						o.docker ?? "docker",
+						args,
+						{ maxBuffer: 16 * 1024 * 1024 },
+						(err, stdout) => resolve(err ? null : String(stdout)),
+					);
+				});
+			const listed = await run([
+				"volume",
+				"ls",
+				"--format",
+				'{{.Name}}\t{{.Label "com.docker.compose.project"}}\t{{.Label "dev.neo.nas"}}',
+			]);
+			const ids = await run([
+				"ps",
+				"--all",
+				"--quiet",
+				"--filter",
+				"label=com.docker.compose.project",
+			]);
+			if (listed === null || ids === null) return null;
+			const containers = ids.split("\n").filter((id) => id !== "");
+			const used =
+				containers.length > 0
+					? await run(["inspect", "--format", USERS_FORMAT, ...containers])
+					: "";
+			if (used === null) return null;
+			const users = parseUserLines(used);
+			return parseVolumeLines(listed).map((v) => {
+				const mine = users.get(v.name);
+				return mine ? { ...v, users: mine } : v;
+			});
+		},
 	};
 }

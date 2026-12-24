@@ -10,6 +10,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { DONE } from "@/components/shell/nav";
 import { ToastProvider } from "@/components/ui/toast";
 import { type AppHost, AppHostContext } from "@/features/native/app-host";
 import { keptApp } from "@/test/kept-app";
@@ -152,7 +153,9 @@ describe("the Settings tab", () => {
 		);
 		await user.type(screen.getByLabelText(/Type/), "hello");
 		await user.click(screen.getByRole("button", { name: "Delete project" }));
-		await waitFor(() => expect(replace).toHaveBeenCalledWith("/docker/images"));
+		await waitFor(() =>
+			expect(replace).toHaveBeenCalledWith("/docker/images", DONE),
+		);
 	});
 
 	it("shows the server's refusal to delete, with the stacks", async () => {

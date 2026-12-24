@@ -244,29 +244,44 @@ export class StorageService {
 		const foreign = await Promise.all(
 			this.foreign
 				.filter((s) => !rows.some((r) => r.spec.name === s.name))
-				.map(
-					async (spec): Promise<NasMount> => ({
+				.map(async (spec): Promise<NasMount> => {
+					// kept as long as the status of neod's own shares: every caller would else ask that other server again
+					let cached = this.statuses.get(spec.name);
+					if (!cached || this.deps.clock() - cached.at >= maxAge) {
+						this.remember(await this.fetchStatus(spec.name));
+						cached = this.statuses.get(spec.name) as NonNullable<typeof cached>;
+					}
+					return {
 						spec,
 						purposes: [],
-						status: await this.fetchStatus(spec.name),
+						status: cached.status,
 						foreign: true,
-					}),
-				),
+					};
+				}),
 		);
 		return [...mounts, ...foreign];
 	}
 
-	/** The Home items for shares that do not answer, from the last status of each (no helper call). */
-	attention(): AttentionItem[] {
-		return storageAttention(
-			this.rows().map((row) =>
-				this.mountOf(
-					row,
-					this.statuses.get(row.spec.name)?.status ??
-						absentStatus(row.spec.name, "", "unmounted"),
-				),
+	/**
+	 * Every configured share with its last known state (the health check keeps it): no helper call, so a share that hangs
+	 * delays nobody. One that was not asked yet (just after the start) counts as waiting for its first use, as a share that is
+	 * set up does.
+	 */
+	known(): NasMount[] {
+		return this.rows().map((row) =>
+			this.mountOf(
+				row,
+				this.statuses.get(row.spec.name)?.status ?? {
+					...absentStatus(row.spec.name, "", "unmounted"),
+					onDemand: true,
+				},
 			),
 		);
+	}
+
+	/** The Home items for shares that do not answer, from the last status of each (no helper call). */
+	attention(): AttentionItem[] {
+		return storageAttention(this.known());
 	}
 
 	// ---- changing ----

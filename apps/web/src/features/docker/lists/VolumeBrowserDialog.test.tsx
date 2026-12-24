@@ -113,7 +113,7 @@ describe("looking into a volume", () => {
 			.map((r) => r.textContent ?? "");
 		expect(rows[0]).toMatch(/^keys/);
 		expect(within(dialog).getByText("Link, not followed")).toBeTruthy();
-		expect(within(dialog).getByText("Asks for a fresh login")).toBeTruthy();
+		expect(within(dialog).getByText("May hold a secret")).toBeTruthy();
 		// a folder and a link have no download
 		expect(
 			within(dialog).queryByRole("button", { name: "Download keys" }),
@@ -121,7 +121,10 @@ describe("looking into a volume", () => {
 		expect(
 			within(dialog).queryByRole("button", { name: "Download latest" }),
 		).toBeNull();
-		expect(mocks.list).toHaveBeenCalledWith({ volume: "app_data", path: "/" });
+		expect(mocks.list).toHaveBeenCalledWith(
+			{ volume: "app_data", path: "/" },
+			expect.anything(),
+		);
 	});
 
 	it("opens a folder and goes back with the path above the list", async () => {
@@ -129,10 +132,10 @@ describe("looking into a volume", () => {
 		renderDialog();
 		await user.click(await screen.findByRole("button", { name: "keys" }));
 		await screen.findByText("id_rsa");
-		expect(mocks.list).toHaveBeenLastCalledWith({
-			volume: "app_data",
-			path: "/keys",
-		});
+		expect(mocks.list).toHaveBeenLastCalledWith(
+			{ volume: "app_data", path: "/keys" },
+			expect.anything(),
+		);
 		const path = screen.getByRole("navigation", { name: "Path in the volume" });
 		expect(
 			within(path)

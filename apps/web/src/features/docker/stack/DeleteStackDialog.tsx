@@ -12,9 +12,9 @@ import {
 	useJob,
 } from "@/features/docker/JobLog";
 import {
+	refreshVolumes,
 	stackDetailKey,
 	stacksKey,
-	volumesKey,
 } from "@/features/docker/queries";
 import { BoxLost, useStackFar } from "@/features/docker/stack-box";
 import { messageOf, useShownStackId } from "@/features/docker/useStacks";
@@ -72,7 +72,7 @@ export function DeleteStackDialog({
 	if (job?.state === "succeeded" && !announced) {
 		setAnnounced(true);
 		void queryClient.invalidateQueries({ queryKey: stacksKey });
-		void queryClient.invalidateQueries({ queryKey: volumesKey });
+		refreshVolumes(queryClient);
 		queryClient.removeQueries({ queryKey: stackDetailKey(name) });
 		toast(`${label} deleted`, {
 			kind: "success",

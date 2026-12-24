@@ -2,11 +2,13 @@ import {
 	type AutoUpdateOverrides,
 	DEFAULT_AUTO_UPDATE,
 	type HeldPart,
+	NeoError,
 	type RunStep,
 	resolveSettings,
 	type SafetyRef,
 } from "@neo/shared";
 import { describe, expect, test } from "vitest";
+import { VolumePlaceError } from "../backups/docker/unnamed.js";
 import {
 	computers,
 	type Has,
@@ -71,6 +73,14 @@ interface Opts {
 	oneShots?: string[];
 	/** How the rollback's revision ends. */
 	rollbackResult?: string;
+	/** These volumes have no place to be restored into until the previous revision is deployed. */
+	placedAfterRollback?: string[];
+	/** A restore of these is refused because something else is going on. */
+	busyRestore?: string[];
+	/** The refusal such a volume gets until then. */
+	refusal?: "NOT_FOUND" | "CONFLICT" | "INVALID";
+	/** The previous revision does not give it its place back either. */
+	refusedForGood?: boolean;
 }
 
 function rig(o: Opts = {}) {
@@ -181,6 +191,23 @@ function rig(o: Opts = {}) {
 				return { jobId: "jbackup00001" };
 			},
 			restore: async (input) => {
+				if (
+					input.item.kind === "volume" &&
+					o.busyRestore?.includes(input.item.name)
+				)
+					throw new NeoError(
+						"CONFLICT",
+						"busy: the repository is being checked",
+					);
+				if (
+					input.item.kind === "volume" &&
+					o.placedAfterRollback?.includes(input.item.name) &&
+					(o.refusedForGood || !calls.includes("rollback 3"))
+				)
+					throw new VolumePlaceError(
+						o.refusal ?? "NOT_FOUND",
+						"web has no volume at /data now. Nothing was changed. Restore it as a copy.",
+					);
 				calls.push(
 					`restore ${input.snapshotId} ${input.item.kind === "volume" ? `volume:${input.item.name}` : "projectDir"} ${input.target}`,
 				);
@@ -545,6 +572,207 @@ describe("stack pipeline", () => {
 		expect(r.calls).not.toContain("forget");
 	});
 
+	const RANDOM = "a".repeat(64);
+	const UNNAMED: Mounts = [
+		{
+			id: "volume:unnamed-0123456789abcdef",
+			label: "web · /data",
+			backupable: true,
+			inSelection: true,
+			volumes: [RANDOM],
+		},
+	];
+
+	test("an unnamed volume: the safety copy names the volume of today, the run says its place", async () => {
+		const r = rig({
+			mounts: UNNAMED,
+			watches: [
+				{ healthy: false, reason: "web-1 restarted" },
+				{ healthy: true, reason: null },
+			],
+		});
+		await r.run();
+		expect(r.calls).toContain("backup volume:unnamed-0123456789abcdef");
+		expect(r.safety[0]).toMatchObject({
+			items: [{ kind: "volume", name: RANDOM }],
+		});
+		expect(stepNames(r)).toContain(
+			"Rollback: restore the volume web · /data:done",
+		);
+	});
+
+	test("an unnamed volume the app no longer has is named by its place as not backed up", async () => {
+		const gone = (inSelection: boolean): Mounts => [
+			...VOLUME_MOUNTS,
+			{
+				id: "volume:unnamed-0123456789abcdef",
+				label: "web · /data",
+				backupable: false,
+				inSelection,
+				volumes: [],
+			},
+		];
+		const r = rig({ mounts: gone(true) });
+		await r.run();
+		expect(r.safety[0]).toMatchObject({ notBackedUp: ["web · /data"] });
+		const chosen = rig({
+			mounts: VOLUME_MOUNTS,
+			overrides: {
+				backupMounts: ["volume:data", "volume:unnamed-fedcba9876543210"],
+			},
+		});
+		await chosen.run();
+		expect(chosen.safety[0]).toMatchObject({
+			notBackedUp: [
+				"an unnamed volume the app no longer has",
+				"project folder",
+			],
+		});
+	});
+
+	test("a rollback whose new version has no volume at that path restores it after the previous revision is back", async () => {
+		const r = rig({
+			mounts: [...VOLUME_MOUNTS, ...UNNAMED],
+			placedAfterRollback: [RANDOM],
+			watches: [
+				{ healthy: false, reason: "web-1 restarted" },
+				{ healthy: true, reason: null },
+			],
+		});
+		const out = await r.run();
+		expect(out.outcome).toBe("rolled-back");
+		expect(r.calls.slice(r.calls.indexOf("action stop"))).toEqual([
+			"action stop",
+			"restore snapnew projectDir in-place",
+			"restore snapnew volume:data in-place",
+			"rollback 3",
+			`restore snapnew volume:${RANDOM} in-place`,
+			"watch",
+		]);
+	});
+
+	test("a volume refused again after the previous revision is deployed is not reported as nothing changed", async () => {
+		const r = rig({
+			mounts: [...VOLUME_MOUNTS, ...UNNAMED],
+			placedAfterRollback: [RANDOM],
+			refusedForGood: true,
+			watches: [{ healthy: false, reason: "web-1 restarted" }],
+		});
+		const out = await r.run();
+		expect(r.calls).toContain("rollback 3");
+		expect(out.hold).toContain(
+			"web has no volume at /data now. Restore it as a copy.",
+		);
+		expect(out.summary).not.toContain("Nothing was changed");
+		expect(out.hold).not.toContain("Nothing was changed");
+	});
+
+	test.each([
+		[
+			"before the previous revision is deployed",
+			{ busyRestore: [RANDOM] },
+			"The rollback did not work, the app is stopped: busy",
+		],
+		[
+			"after the previous revision is deployed",
+			{ placedAfterRollback: [RANDOM], refusedForGood: true },
+			"The rollback did not work, the previous version is deployed without all of its data: web has no volume",
+		],
+		[
+			"to deploy the previous revision",
+			{ jobStates: { jrollback001: "failed" as const } },
+			"The rollback did not work, the previous version is not deployed: The rollback deploy failed",
+		],
+		// a job that ran out of time, or whose run was cancelled, may still end well
+		[
+			"because the deploy takes too long",
+			{ jobStates: { jrollback001: "timeout" as const } },
+			"The rollback did not work, the previous version may not be deployed: The rollback deploy did not finish in time",
+		],
+		[
+			"because the run is cancelled during the deploy",
+			{ jobStates: { jrollback001: "cancelled" as const } },
+			"The rollback did not work, the previous version may not be deployed: Cancelled",
+		],
+		[
+			"to deploy it with data still to restore",
+			{
+				placedAfterRollback: [RANDOM],
+				jobStates: { jrollback001: "failed" as const },
+			},
+			"The rollback did not work, the previous version is not deployed and not all of its data is restored: The rollback deploy failed",
+		],
+		[
+			"to start it for want of an approval",
+			{ placedAfterRollback: [RANDOM], rollbackResult: "needs-approval" },
+			"The rollback did not work, the app is stopped and not all of its data is restored: it waits for your approval",
+		],
+		[
+			"to move the local build's tag back",
+			{
+				images: ["local/mine:latest"],
+				updates: ["local/mine:latest"],
+				restoreLocalThrows: new Error("no such image"),
+			},
+			"The rollback did not work, the app is stopped: no such image",
+		],
+	])(
+		"a rollback that fails %s says where the app was left",
+		async (_when, fails, hold) => {
+			const r = rig({
+				mounts: [...VOLUME_MOUNTS, ...UNNAMED],
+				watches: [{ healthy: false, reason: "web-1 restarted" }],
+				...fails,
+			});
+			const out = await r.run();
+			expect(out.hold).toContain(hold);
+			expect(out.summary).toContain(
+				hold.replace("The rollback", "the rollback"),
+			);
+		},
+	);
+
+	test.each(["CONFLICT", "INVALID"] as const)(
+		"a plan refused with %s waits the same way: the rollback does not stop half way",
+		async (refusal) => {
+			const r = rig({
+				mounts: [...VOLUME_MOUNTS, ...UNNAMED],
+				placedAfterRollback: [RANDOM],
+				refusal,
+				watches: [
+					{ healthy: false, reason: "web-1 restarted" },
+					{ healthy: true, reason: null },
+				],
+			});
+			const out = await r.run();
+			expect(out.outcome).toBe("rolled-back");
+			expect(r.calls).toContain("rollback 3");
+		},
+	);
+
+	test("a refusal that is not about the volume (busy) is not put off: the previous revision is not deployed on top of it", async () => {
+		const r = rig({
+			mounts: [...VOLUME_MOUNTS, ...UNNAMED],
+			busyRestore: [RANDOM],
+			watches: [{ healthy: false, reason: "web-1 restarted" }],
+		});
+		const out = await r.run();
+		expect(out).toMatchObject({ outcome: "failed", level: "error" });
+		expect(out.hold).toContain("the repository is being checked");
+		expect(r.calls).not.toContain("rollback 3");
+	});
+
+	test("a list of its own that leaves a volume of the stack's backups out says so, by the place for an unnamed one", async () => {
+		const r = rig({
+			mounts: [...VOLUME_MOUNTS, ...UNNAMED],
+			overrides: { backupMounts: ["project"] },
+		});
+		await r.run();
+		expect(r.safety[0]).toMatchObject({
+			notBackedUp: ["volume data", "web · /data"],
+		});
+	});
+
 	test("a rollback that waits for the owner's approval did not roll back", async () => {
 		const r = rig({
 			watches: [{ healthy: false, reason: "web-1 restarted" }],
@@ -668,7 +896,7 @@ describe("stack pipeline", () => {
 		});
 		await r.run();
 		expect(r.calls).toContain("backup project,volume:data");
-		expect(r.safety[0]).toMatchObject({ notBackedUp: ["volume:media"] });
+		expect(r.safety[0]).toMatchObject({ notBackedUp: ["volume media"] });
 	});
 
 	test("an explicit list backs up exactly those mounts, and one that cannot be backed up is not backed up", async () => {
@@ -679,7 +907,8 @@ describe("stack pipeline", () => {
 		expect(r.calls).toContain("backup volume:cache");
 		expect(r.safety[0]).toMatchObject({
 			items: [{ kind: "volume", name: "cache" }],
-			notBackedUp: ["volume:gone"],
+			// what is in the stack's backups and not in this list is named too
+			notBackedUp: ["volume gone", "project folder", "volume data"],
 		});
 	});
 

@@ -28,6 +28,7 @@ import { readDnsSettings } from "../dns/service.js";
 import type { GatewayService } from "../gateway/service.js";
 import { isLoopback, unmapAddress } from "../terminal/transport.js";
 import { authedProcedure, router, sessionActive } from "../trpc.js";
+import { signInRouter } from "./network-sign-in.js";
 import { Ok } from "./stub.js";
 
 /** The gateway service, or UNAVAILABLE when the feature `gateway` is off. */
@@ -266,6 +267,8 @@ export const networkRouter = router({
 	}),
 
 	gateway: router({
+		route: signInRouter,
+
 		status: authedProcedure
 			.output(GatewayStatus)
 			.query(({ ctx }) => gatewayOf(ctx).status()),

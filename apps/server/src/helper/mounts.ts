@@ -484,6 +484,19 @@ export function createMountModule(
 		const active = shown.ActiveState ?? "";
 		const enteredActive = unixOf(shown.ActiveEnterTimestamp);
 		const enteredInactive = unixOf(shown.InactiveEnterTimestamp);
+		/** Not mounted: whether the automount waits for the first use. Asks systemd only, so it mounts nothing. */
+		const unmounted = async (
+			message: string | null = null,
+		): Promise<NfsMountStatus> => {
+			const auto = await store.show(automountUnitOf(name), ["ActiveState"]);
+			return {
+				...base,
+				state: "unmounted",
+				since: enteredInactive,
+				message,
+				...(auto.ActiveState === "active" ? { onDemand: true } : {}),
+			};
+		};
 		if (shown.LoadState === "not-found")
 			return {
 				...base,
@@ -504,15 +517,8 @@ export function createMountModule(
 				since: enteredInactive,
 				message: "The share is being unmounted and is not answering",
 			};
-		if (active === "activating")
-			return {
-				...base,
-				state: "unmounted",
-				since: enteredInactive,
-				message: "Mounting",
-			};
-		if (active !== "active")
-			return { ...base, state: "unmounted", since: enteredInactive };
+		if (active === "activating") return unmounted("Mounting");
+		if (active !== "active") return unmounted();
 		// Active: ask the file system, in a child with a kill timer, and never twice at once for the same mount point.
 		const point = join(deps.mountRoot, name);
 		let flight = inflight.get(point);
@@ -540,7 +546,7 @@ export function createMountModule(
 			const result = await withDeadline(flight.pending, waitMs);
 			if (!result.type.startsWith("nfs"))
 				// The automount is waiting, or the mount is not there: nothing mounted yet.
-				return { ...base, state: "unmounted", since: enteredInactive };
+				return await unmounted();
 			return {
 				...base,
 				state: "mounted",

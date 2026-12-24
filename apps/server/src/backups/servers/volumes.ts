@@ -52,6 +52,13 @@ const Memory = z.object({
 	 * adds to it, a scan only takes out what it no longer sees. Absent: not known, nothing is claimed.
 	 */
 	copied: z.array(z.string()).optional(),
+	/** The backup that wrote `copied` had patterns to leave files out. */
+	copiedExcluding: z.boolean().optional(),
+	/**
+	 * When a backup wrote `copied`. A good run that began after it came from a neod that does not keep the list (this one was
+	 * rolled back for a while): the list says nothing then.
+	 */
+	copiedAt: z.number().optional(),
 	/** How many volumes and bind mounts did not fit into the item. */
 	over: z.number().int().nonnegative().optional(),
 	/** Paths in the mirror of replaced volumes: removed once a backup of the new state is in the repository. */
@@ -422,7 +429,11 @@ interface Unit {
 	volumes?: unknown;
 	bindMounts?: unknown;
 	projectDir?: unknown;
+	paths?: unknown;
 }
+
+const folderPaths = (config: Unit): string[] =>
+	Array.isArray(config.paths) ? (config.paths as string[]) : [];
 
 /** What is switched on, by the keys of the memory, each with the owner's words for it. */
 function switchedOn(
@@ -452,6 +463,11 @@ function switchedOn(
 		...binds
 			.filter((b) => b.enabled)
 			.map((b) => ({ key: b.source, words: `folder ${b.source}` })),
+		// a "Folders" item: what was picked is what is switched on
+		...folderPaths(config).map((path) => ({
+			key: path,
+			words: `folder ${path}`,
+		})),
 		// Coolify's folder of a deployment is gone by design: it is not a part the owner can miss
 		...(dir?.enabled && !COOLIFY_DEPLOY_DIR.test(dir.path)
 			? [{ key: dir.path, words: "the project folder" }]
@@ -473,6 +489,13 @@ export function seedCopied(memory: UnitMemory, config: Unit): UnitMemory {
 	return { ...memory, copied: switchedOn(config, memory).map((p) => p.key) };
 }
 
+const overWords = (over: number) =>
+	`${over} more volumes or folders than the ${MAX_UNIT} of each an item holds`;
+
+/** The entry of `missingUnit` that no switch takes off the list. */
+export const isOverLimit = (words: string) =>
+	words.endsWith(overWords(0).slice(1));
+
 /**
  * The parts that are switched on and that the newest backup does not hold, or that can no longer be copied, in the owner's words.
  * `all` is every one of them; `gone` those the next backup will not take either.
@@ -480,18 +503,32 @@ export function seedCopied(memory: UnitMemory, config: Unit): UnitMemory {
 export function missingUnit(
 	config: Unit,
 	memory: UnitMemory,
+	/** When the newest good backup began. */
+	newestAt?: number,
 ): { all: string[]; gone: string[] } {
 	const absent = new Set(memory.gone);
-	const held = memory.copied ? new Set(memory.copied) : null;
+	const stale =
+		memory.copiedAt !== undefined &&
+		newestAt !== undefined &&
+		newestAt > memory.copiedAt;
+	const copied = memory.copied && stale ? [] : memory.copied;
+	// A picked folder is held by the copy of a folder around it, unless files are left out, by the item now or by the backup
+	// that made the copy: a pattern may match the inner one. A record that does not say counts as made with patterns. A volume
+	// and a bind mount are held by their own name.
+	const { excludes } = config as { excludes?: string[] };
+	const nested =
+		folderPaths(config).length > 0 &&
+		!excludes?.length &&
+		memory.copiedExcluding === false;
+	const held = (key: string) =>
+		!copied ||
+		copied.some((c) => c === key || (nested && key.startsWith(`${c}/`)));
 	const gone: string[] = [];
 	const waiting: string[] = [];
 	for (const part of switchedOn(config, memory))
 		if (absent.has(part.key)) gone.push(part.words);
-		else if (held && !held.has(part.key)) waiting.push(part.words);
-	if (memory.over)
-		gone.push(
-			`${memory.over} more volumes or folders than the ${MAX_UNIT} of each an item holds`,
-		);
+		else if (!held(part.key)) waiting.push(part.words);
+	if (memory.over) gone.push(overWords(memory.over));
 	const clipped = (words: string[]) =>
 		words.slice(0, 50).map((word) => word.slice(0, 300));
 	return { all: clipped([...gone, ...waiting]), gone: clipped(gone) };

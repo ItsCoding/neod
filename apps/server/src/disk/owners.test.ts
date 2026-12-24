@@ -496,6 +496,18 @@ describe("stacks that were never deployed", () => {
 		expect(plannedBinds("not: [yaml", "/x")).toBeNull();
 		expect(plannedBinds("- a\n- b", "/x")).toEqual([]);
 	});
+
+	test("plannedBinds: a file of several documents", () => {
+		const doc = (path: string) =>
+			`services:\n  app:\n    volumes:\n      - ${path}:/data\n`;
+		expect(
+			plannedBinds(`${doc("/srv/a")}---\n${doc("/srv/b")}`, "/x")?.map(
+				(b) => b.source,
+			),
+		).toEqual(["/srv/a", "/srv/b"]);
+		expect(plannedBinds(`${doc("/srv/a")}---\nnot: [yaml`, "/x")).toBeNull();
+		expect(plannedBinds("", "/x")).toEqual([]);
+	});
 });
 
 describe("machines (libvirt)", () => {
@@ -805,4 +817,11 @@ describe("machines on another box", () => {
 			false,
 		);
 	});
+});
+
+// (neod parses these inside the server process: a broken file must not hold it up)
+test("the binds of a compose text with a mistake at every step are given up on at once", () => {
+	const start = performance.now();
+	expect(plannedBinds("o: } ".repeat(40_000), "/srv/stacks/a")).toBeNull();
+	expect(performance.now() - start).toBeLessThan(4500);
 });

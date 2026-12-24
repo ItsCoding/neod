@@ -1,5 +1,3 @@
-import { VOLUME_FILES, type VolumeFileEntry } from "@neo/shared";
-import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Icon } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
@@ -7,22 +5,22 @@ import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Empty } from "@/components/ui/empty";
-import { useToast } from "@/components/ui/toast";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { formatSize, formatWhen } from "@/features/docker/format";
 import { iconOf } from "@/features/files/entry-icon";
 import { PathCrumbs } from "@/features/files/parts/PathCrumbs";
-import { startDownload } from "@/features/files/useDownload";
+import {
+	joinPath,
+	ListingNotes,
+	useVolumeDownload,
+	useVolumeListing,
+} from "@/features/files/volumes/VolumeFolder";
 import { errorText } from "@/features/settings/format";
 import { useHostInfo } from "@/lib/host";
-import { trpcClient } from "@/lib/trpc";
-
-const joinPath = (dir: string, name: string) =>
-	dir === "/" ? `/${name}` : `${dir}/${name}`;
 
 /**
  * Looks into a Docker volume, read only. A throwaway container on the host reads one folder at a time (links are shown, never
- * followed); a file is downloaded through a one-time link. A name that looks like a secret asks for a fresh login first.
+ * followed); a file is downloaded through a one-time link.
  */
 export function VolumeBrowserDialog({
 	volume,
@@ -31,42 +29,11 @@ export function VolumeBrowserDialog({
 	volume: string;
 	onClose: () => void;
 }) {
-	const toast = useToast();
 	const retryAfterConfirm = useRetryAfterConfirm();
 	const timeZone = useHostInfo().data?.timeZone;
 	const [path, setPath] = useState("/");
-	const [busy, setBusy] = useState<string | null>(null);
-	const listing = useQuery({
-		queryKey: ["docker", "volume-files", volume, path],
-		queryFn: () =>
-			retryAfterConfirm(() =>
-				trpcClient.docker.volumes.files.list.query({ volume, path }),
-			),
-		retry: false,
-		// a folder is read by a container: not again on every focus
-		staleTime: 30_000,
-		refetchOnWindowFocus: false,
-	});
-
-	const download = async (entry: VolumeFileEntry) => {
-		const target = joinPath(path, entry.name);
-		setBusy(entry.name);
-		try {
-			const prepared = await retryAfterConfirm(() =>
-				trpcClient.docker.volumes.files.prepareDownload.mutate({
-					volume,
-					path: target,
-				}),
-			);
-			startDownload(
-				`${VOLUME_FILES.DOWNLOAD_PATH}?ticket=${encodeURIComponent(prepared.ticket)}`,
-			);
-		} catch (error) {
-			toast.error("Could not download that", error);
-		} finally {
-			setBusy(null);
-		}
-	};
+	const listing = useVolumeListing(volume, path, retryAfterConfirm);
+	const { busy, download } = useVolumeDownload(volume, retryAfterConfirm);
 
 	const entries = [...(listing.data?.entries ?? [])].sort(
 		(a, b) =>
@@ -167,7 +134,7 @@ export function VolumeBrowserDialog({
 														<Badge kind="neutral">Special file</Badge>
 													) : null}
 													{entry.secret ? (
-														<Badge kind="warn">Asks for a fresh login</Badge>
+														<Badge kind="warn">May hold a secret</Badge>
 													) : null}
 												</span>
 											)}
@@ -183,10 +150,12 @@ export function VolumeBrowserDialog({
 												<Button
 													size="sm"
 													icon="download"
-													loading={busy === entry.name}
+													loading={busy === joinPath(path, entry.name)}
 													disabled={busy !== null}
 													aria-label={`Download ${entry.name}`}
-													onClick={() => void download(entry)}
+													onClick={() =>
+														void download(joinPath(path, entry.name))
+													}
 												>
 													Download
 												</Button>
@@ -198,19 +167,7 @@ export function VolumeBrowserDialog({
 						</table>
 					</div>
 				)}
-				{listing.data?.truncated ? (
-					<p className="muted">
-						Only the first {VOLUME_FILES.LIST_MAX_ENTRIES.toLocaleString()}{" "}
-						entries are shown.
-					</p>
-				) : null}
-				{listing.data && listing.data.unshown > 0 ? (
-					<p className="muted">
-						{listing.data.unshown}{" "}
-						{listing.data.unshown === 1 ? "entry has" : "entries have"} a name
-						that cannot be shown here.
-					</p>
-				) : null}
+				<ListingNotes listing={listing.data} className="muted" />
 			</div>
 		</Dialog>
 	);

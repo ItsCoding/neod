@@ -405,6 +405,7 @@ export const dropRouter = router({
 					session: _session,
 					device: _device,
 					server: _server,
+					machine: _machine,
 					...options
 				} = input;
 				const where = auditPath(service, path);

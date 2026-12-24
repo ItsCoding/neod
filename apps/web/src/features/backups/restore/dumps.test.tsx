@@ -249,13 +249,13 @@ beforeEach(() => {
 });
 
 async function openIncluded() {
-	renderNative("/backups/item/stack-s1/included", {
+	const { queryClient } = renderNative("/backups/item/stack-s1/included", {
 		device: "desktop",
 		features: FEATURES,
 	});
 	const win = await screen.findByRole("region", { name: "Backups" });
 	const section = await within(win).findByTestId("bk-dumps");
-	return { win, section };
+	return { win, section, queryClient };
 }
 
 describe("Database dumps in What is included", () => {
@@ -308,7 +308,7 @@ describe("Database dumps in What is included", () => {
 describe("the dump restore sheet", () => {
 	async function openSheet() {
 		const user = userEvent.setup();
-		const { section } = await openIncluded();
+		const { section, queryClient } = await openIncluded();
 		await user.click(
 			within(section).getByRole("button", {
 				name: "Restore the dump of mail_db",
@@ -317,7 +317,7 @@ describe("the dump restore sheet", () => {
 		const dialog = await screen.findByRole("dialog", {
 			name: /Restore the database of mail_db/,
 		});
-		return { user, dialog };
+		return { user, dialog, queryClient };
 	}
 
 	it("lists only the backups that hold the dump and starts on the newest", async () => {
@@ -383,6 +383,50 @@ describe("the dump restore sheet", () => {
 				mode: "load",
 				confirm: "mail_db",
 			}),
+		);
+	});
+
+	it("keeps its backup when the list is read again, and takes no other when that one is gone", async () => {
+		const chosen = point({
+			pointId: "new00002",
+			at: Date.UTC(2026, 11, 14, 3, 30),
+			dumps: ["mail_db"],
+		});
+		const newer = point({
+			pointId: "newer003",
+			at: Date.UTC(2026, 11, 15),
+			dumps: ["mail_db"],
+		});
+		api.backups.items.points.query.mockResolvedValue([chosen]);
+		const { user, dialog, queryClient } = await openSheet();
+		await within(dialog).findByRole("button", { name: "Restore as a file" });
+		const radios = () =>
+			(within(dialog).queryAllByRole("radio") as HTMLInputElement[]).filter(
+				(r) => r.name === "bk-dump-point",
+			);
+		await waitFor(() => expect(radios()).toHaveLength(1));
+		api.backups.items.points.query.mockResolvedValue([newer, chosen]);
+		await queryClient.invalidateQueries();
+		await waitFor(() => expect(radios()).toHaveLength(2));
+		expect(radios().map((r) => r.checked)).toEqual([false, true]);
+
+		api.backups.items.points.query.mockResolvedValue([newer]);
+		await queryClient.invalidateQueries();
+		expect(
+			await within(dialog).findByText(
+				"The backup you had chosen is not there any more",
+			),
+		).toBeTruthy();
+		expect(radios().map((r) => r.checked)).toEqual([false]);
+		const go = () =>
+			within(dialog).getByRole("button", { name: "Restore as a file" });
+		expect(go().getAttribute("aria-disabled")).toBe("true");
+		await user.click(radios()[0] as HTMLElement);
+		await user.click(go());
+		await waitFor(() =>
+			expect(api.backups.items.dumpRestore.mutate).toHaveBeenCalledWith(
+				expect.objectContaining({ pointId: "newer003" }),
+			),
 		);
 	});
 

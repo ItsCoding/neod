@@ -91,7 +91,7 @@ export default function ServiceWindow({
 					title="This app is gone"
 					text={
 						services.isError
-							? "neod could not read the list of apps. Check Settings, Network."
+							? "neod could not read the list of apps. Check Settings, Names & DNS."
 							: "Its address was removed, or it is not published any more."
 					}
 					actions={
@@ -112,14 +112,18 @@ export default function ServiceWindow({
 					<output className="wv-host mono" aria-label="Address of the app">
 						{host}
 					</output>
-					{service.auth === "neo" ? (
+					{service.auth === "none" ? null : (
 						<span
 							className="wv-tag"
-							title="Only reachable through the neod desktop"
+							title={
+								service.auth === "login"
+									? "Opens after a sign-in with neod, also outside the desktop"
+									: "Only reachable through the neod desktop"
+							}
 						>
-							Desktop only
+							{service.auth === "login" ? "Sign-in" : "Desktop only"}
 						</span>
-					) : null}
+					)}
 					<span className="grow" />
 					<Button
 						size="sm"

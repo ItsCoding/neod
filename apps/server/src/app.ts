@@ -18,6 +18,7 @@ import {
 	helperOn,
 	linkGuest,
 	type MockRemote,
+	parseDomainXml,
 } from "@neo/host";
 import {
 	type AttentionItem,
@@ -62,6 +63,8 @@ import {
 import { createActivity } from "./activity/wiring.js";
 import { tokenAttention } from "./api-tokens/attention.js";
 import { createTokenService } from "./api-tokens/service.js";
+import { appLoginAttention } from "./app-login/attention.js";
+import { createAppLogin } from "./app-login/wiring.js";
 import { startIdleSweep } from "./apps/idle.js";
 import { createAppOffload, startOffloadSweep } from "./apps/offload.js";
 import { createAppService } from "./apps/service.js";
@@ -160,8 +163,10 @@ import {
 	registerWallpaperRoutes,
 	WallpaperStore,
 } from "./desktop/wallpaper.js";
+import { createDriveHealth } from "./disk/health/wire.js";
 import { SystemMoveWatch } from "./disk/system-move.js";
 import { createDisk } from "./disk/wiring.js";
+import { createDiskUse } from "./diskuse/wiring.js";
 import { Dns } from "./dns/service.js";
 import { imageProjectFiles } from "./docker/image-projects/files.js";
 import { ImageProjectService } from "./docker/image-projects/service.js";
@@ -176,6 +181,7 @@ import {
 	webIconSource,
 	wireStackIcons,
 } from "./docker/stack-icons.js";
+import { folderVolumes } from "./docker/volume-places.js";
 import { registerVolumeFileRoute } from "./docker/volume-route.js";
 import { FILES_UNIT } from "./drop/files/target.js";
 import { DROP_INBOX_PATH, registerDropInbox } from "./drop/inbox.js";
@@ -184,6 +190,7 @@ import { DROP_PUBLIC_SOCKET } from "./drop/internal-protocol.js";
 import { registerDropRoutes } from "./drop/owner-routes.js";
 import { createDrop } from "./drop/wiring.js";
 import { MachineFiles } from "./files/machines.js";
+import { shareStates, silentFolders } from "./files/places.js";
 import {
 	type ArchiveTicketValue,
 	registerFilesRoutes,
@@ -198,6 +205,7 @@ import { mockGitCompose, mockGitSource } from "./git/mock.js";
 import { GitPoller } from "./git/poller.js";
 import { GitStacks } from "./git/service.js";
 import { GitSource } from "./git/source.js";
+import { headerLimit, PANEL_COOKIES } from "./header-limit.js";
 import type { HwcheckService } from "./hwcheck/service.js";
 import {
 	createHwcheck,
@@ -238,6 +246,7 @@ import { createMedia } from "./media/wiring.js";
 import { MetricsService } from "./metrics/service.js";
 import { createNetflows } from "./netflows/wiring.js";
 import { registerNotesFiles } from "./notes/attachments-route.js";
+import { notesBackupAttention } from "./notes/attention.js";
 import { createNotesBindControl } from "./notes/bind.js";
 import {
 	createNotesEvents,
@@ -282,20 +291,23 @@ import { SLEEP_PATHS, StackSleep } from "./sleep/service.js";
 import { createSpeedtest } from "./speedtest/wire.js";
 import type { ServerTerminalTargets } from "./ssh-servers/targets.js";
 import { wireSshServers } from "./ssh-servers/wiring.js";
-import type { StackBoxes } from "./stacks/boxes.js";
+import { isElsewhere, type StackBoxes } from "./stacks/boxes.js";
 import { HomeBinds } from "./stacks/home-binds.js";
 import {
 	LanSubnets,
 	ProxyIpam,
 	releaseAddressesOnDelete,
 } from "./stacks/ipam.js";
-import { StackMounts } from "./stacks/mounts.js";
+import { composeViewOf, StackMounts } from "./stacks/mounts.js";
 import { createNasGate, type NasStorage, nfsVolumeSpec } from "./stacks/nas.js";
 import { NasWanted, NasWatch } from "./stacks/nas-watch.js";
 import { policyFrom } from "./stacks/risk.js";
 import { finishedOneShot, StackService } from "./stacks/service.js";
 import { StorageGates } from "./stacks/storage-gate.js";
 import type { StackRow } from "./stacks/store.js";
+import { WallNotice } from "./stacks/wall-notice.js";
+import { WALL_REPORT } from "./stacks/wall-report.js";
+import { waitAMoment } from "./start-wait.js";
 import { runStartup } from "./startup.js";
 import { UNLOCK_DNS_DIR } from "./statelock/config.js";
 import {
@@ -309,7 +321,7 @@ import { HomeTargets } from "./storage/home-targets.js";
 import { readLayout } from "./storage/layout.js";
 import { StorageService } from "./storage/service.js";
 import { diskExportUser } from "./storage/users.js";
-import type { WhereDeps } from "./storage/where.js";
+import { machinePaths, type WhereDeps } from "./storage/where.js";
 import { PasteService } from "./terminal/paste.js";
 import { registerTerminalPaste } from "./terminal/paste-route.js";
 import { TerminalRegistry } from "./terminal/registry.js";
@@ -400,6 +412,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		forceCloseConnections: true,
 		// A foreign domain may have a name of 200 non-ASCII characters; encoded in a path it is far over the default 100.
 		routerOptions: { maxParamLength: 4096 },
+		// the larger limit and its page come with sign-in to apps
+		...(config.features.includes("app-login")
+			? headerLimit(PANEL_COOKIES)
+			: {}),
 	});
 	// Before the first request, so a client on the LAN is not taken for the Internet for a moment at start.
 	app.addHook("onReady", async () => accessService.refresh());
@@ -477,6 +493,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			driver: () => deps.host.terminal,
 			vmsEnabled: () => config.features.includes("terminal.vms"),
 			servers: () => serverFiles,
+			// made further down: asked only while a call is served
+			machines: () => (machines?.loaded ? machines.list() : undefined),
+			enrolmentOf: (id) => terminalTargets?.enrolmentOf({ id }),
+			enrolledAs: (name) => terminalTargets?.enrolledUnder(name),
+			boxName: (id) => terminalBoxName(id),
+			build: deps.machineFilesBuild,
 		});
 	const archiveTickets =
 		deps.services?.archiveTickets ??
@@ -813,6 +835,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				void maintenanceRef?.vmCollector
 					.collect(m.id)
 					.catch((error) => failed("vm collection after enrolment")(error)),
+			pretend:
+				deps.host.terminal.runsHere === true &&
+				deps.terminalAccess?.spawnPty === undefined,
 			...deps.terminalAccess,
 		});
 	}
@@ -894,11 +919,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			new LanSubnets(deps.db, stackRoots.lanSubnet ?? "172.29.0.0/16"),
 		);
 	}
-	app.addHook("onReady", async () => {
-		await stacks?.start();
-		await stacks?.settleDeletes();
-		await stacks?.settleDeploys();
-	});
+	// Settling a deploy that ended while neod was down asks Docker (the stack's volumes and images).
+	app.addHook("onReady", async () =>
+		waitAMoment(async () => {
+			await stacks?.start();
+			await stacks?.settleAtStart();
+		}, failed("the stacks could not be settled")),
+	);
 	app.addHook("onClose", async () => stacks?.stop());
 	// The App Store (docs/app-store.md): catalog templates, converted and kept on this box.
 	let catalog = deps.services?.catalog;
@@ -968,6 +995,22 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		...(deps.services?.attentionSources ?? []),
 	];
 	if (neoUpdate) attentionSources.push(() => neoUpdate.attention());
+	// What Compose may open (docs/stack-files.md): Home says when this server does not limit it, and which stacks it would
+	// stop. Looked at in the background after each start. A host with no Docker of its own (the mock) has nothing to say.
+	if (stacks && !deps.services?.stacks && deps.host.docker.wall) {
+		const service = stacks;
+		const wall = new WallNotice({
+			docker: deps.host.docker,
+			roots: { projects: stackRoots.projects, state: stackRoots.state },
+			stacks: () => service.store.list().filter((row) => !isElsewhere(row)),
+			work: join(tmpdir(), `neo-compose-wall-${process.pid}`),
+			reportFile: process.env.NEO_WALL_REPORT ?? WALL_REPORT,
+			onError: failed("the check of what Compose may open failed"),
+		});
+		attentionSources.push(() => wall.attention());
+		app.addHook("onReady", async () => wall.start());
+		app.addHook("onClose", async () => wall.stop());
+	}
 	let git = deps.services?.git;
 	let cloudflareRef: CloudflareService | undefined = deps.services?.cloudflare;
 	if (stacks && !git && !deps.services?.stacks) {
@@ -1014,6 +1057,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onClose", async () => poller.stop());
 		if (deps.git?.ingress) {
 			const ingress = await createIngressApp({
+				largeHeaders: config.features.includes("app-login"),
 				hooks: git,
 				clock: deps.clock,
 				audit: createRefusalAudit(deps.db, deps.clock, "webhook"),
@@ -1056,6 +1100,16 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				? { remote: mockRegistryRemote(deps.host.docker) }
 				: {}),
 			nfsVolume: (name, nfs) => nfsVolumeSpec(name, nfs, nasStorage),
+			// Files' list of volumes: the folder a NAS volume is, and why it is not opened while its share does not answer
+			volumeShares: () => {
+				const known = storage?.known() ?? [];
+				const states = shareStates(known);
+				return known.map(({ spec }, i) => ({
+					name: spec.name,
+					export: spec.export,
+					reason: states[i]?.reason ?? null,
+				}));
+			},
 			volumeImage: () =>
 				process.env.NEO_RESTIC_IMAGE ||
 				(process.env.NEO_HOST === "mock" ? MOCK_RESTIC_IMAGE : undefined),
@@ -1106,15 +1160,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			docker: deps.host.docker,
 			storage: nasStorage,
 			volumes: () => docker.volumes.list(),
-			composeView: async (name) => {
-				const detail = await stacks.get(name);
-				return detail
-					? {
-							services: detail.services.map((s) => s.name),
-							mounts: detail.services.flatMap((s) => s.mounts),
-						}
-					: null;
-			},
+			composeView: composeViewOf(stacks),
 			composeText: (row) => stacks.composeText(row),
 			projectsRoot: stacks.roots.projects,
 			overrideText: (row) => {
@@ -1130,7 +1176,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		const gates = new StorageGates();
 		gates.register("nas", createNasGate(nasStorage));
 		stackStorageGate = async (row) => {
-			const wanted = gates.depsOf(await mounts.pathsOf(row));
+			const wanted = await mounts.depsOf(row, gates);
 			return (await gates.firstNotReady(wanted))?.message ?? null;
 		};
 		// 2c's Disk > NAS shares refuses unmount and remove while a running stack uses the share
@@ -1150,7 +1196,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						.map((s) => ({ id: s.id, name: s.name })),
 				depsOf: async (id) => {
 					const row = stacks.store.byId(id);
-					return row ? gates.depsOf(await mounts.pathsOf(row)) : [];
+					return row ? mounts.depsOf(row, gates) : [];
 				},
 				containers: async (name) => {
 					const mine = (
@@ -1174,15 +1220,14 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		});
 		stacks.attachNas({
 			gates,
-			pathsOf: (row) => mounts.pathsOf(row),
+			depsOf: (row) => mounts.depsOf(row, gates),
 			refused: (row, message) => watch.refused(row.id, message),
 			stopped: (row) => wanted.clear(row.id),
 			waiting: (row) => watch.isWaiting(row.id),
 		});
 		// a deploy that succeeded is the owner asking for the stack to run
 		stacks.onDeployed(async (row) => {
-			if (gates.depsOf(await mounts.pathsOf(row)).length > 0)
-				wanted.mark(row.id);
+			if ((await mounts.depsOf(row, gates)).length > 0) wanted.mark(row.id);
 		});
 		stacks.onDeleted((row) => {
 			wanted.clear(row.id);
@@ -1238,12 +1283,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					return row?.box ? null : row;
 				},
 				layoutOf: (row) => stacks.layoutOf(row),
-				services: async (name) =>
-					(await stacks.get(name))?.services.map((s) => ({
+				services: async (name, o) =>
+					(await stacks.knownServices(name, o)).map((s) => ({
 						name: s.name,
 						image: s.image,
 						mounts: s.mounts,
-					})) ?? [],
+					})),
 				busy: (name) => stacks.busyByName().has(name),
 			},
 			volumes: () => docker.volumes.list(),
@@ -1270,18 +1315,19 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onReady", async () => created.settle());
 		// restic containers a killed neo left behind hold the repository lock (review 7, N2-m3)
 		app.addHook("onReady", async () => {
-			await sweepResticContainers(deps.host.docker, {
-				jobRunning: jobRunningOf(jobs),
-				log: (message) => app.log.warn(message),
-			})
-				.then((swept) => {
-					if (swept.length > 0)
-						app.log.info(
-							{ containers: swept },
-							"restic containers of an earlier start were removed",
-						);
-				})
-				.catch(failed("restic container sweep failed"));
+			const sweepFailed = failed("restic container sweep failed");
+			// a sweep that fails never keeps neod from starting, now or before
+			await waitAMoment(async () => {
+				const swept = await sweepResticContainers(deps.host.docker, {
+					jobRunning: jobRunningOf(jobs),
+					log: (message) => app.log.warn(message),
+				});
+				if (swept.length > 0)
+					app.log.info(
+						{ containers: swept },
+						"restic containers of an earlier start were removed",
+					);
+			}, sweepFailed).catch(sweepFailed);
 		});
 	}
 	// Notifications (B7): e-mail and Web Push to neo's own app. The mock host of the e2e specs may name a fake push service (loopback
@@ -1553,6 +1599,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					// Desktop-only routes ask neo's service-auth socket; a published panel name of the same site may frame them
 					// (the gateway keeps only the https origins of the zone's site).
 					svcAuthSocket: deps.desktop?.svcAuth?.socket,
+					// the sign-in host, only while the feature is on
+					appLoginSocket: config.features.includes("app-login")
+						? deps.appLogin?.socket
+						: undefined,
 					sleep: () => stackSleep?.gatewayInput(),
 					extraPanelOrigins: () => cloudflareRef?.panelOrigins() ?? [],
 					...(unlockTls
@@ -1687,8 +1737,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		app.addHook("onClose", async () => offSweep());
 	}
 	app.addHook("onReady", async () => {
-		// Docker's networks are read before the first apply, so an app route that collides with one is never served.
-		await appTargets?.refresh();
+		// Docker's networks are read before the first apply, so an app route that collides with one is never served. A Docker that
+		// does not answer is not waited for: the check then knows this server's interfaces (Docker's bridges are among them), and
+		// the gateway's later re-checks read the networks again.
+		await waitAMoment(
+			async () => appTargets?.refresh(),
+			failed("app target check failed"),
+		);
 		// An app route without an app (a crash between the two writes) is removed before the first configuration.
 		await desktopApps?.sweepOrphans().catch(() => undefined);
 		await gateway?.start();
@@ -1866,7 +1921,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			caddyPort: deps.cloudflare?.caddyPort ?? tunnelPort,
 			stacks: stacks.store,
 			services: async (name) =>
-				(await stacks.get(name))?.services.map((s) => s.name) ?? [],
+				(await stacks.knownServices(name)).map((s) => s.name),
 			// the public names of machines own their target; its checks are the web address's (`assertMachineUpstream`)
 			machines:
 				machines && webAddress
@@ -2231,69 +2286,118 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			}
 		});
 	}
-	// The Desktop view's service apps: tickets and grants in memory, the service-auth listener Caddy asks.
+	// The protected apps: the grants, and the service-auth listener Caddy asks, for the Desktop view's desktop-only apps and
+	// for signing in to apps (`app-login`), which needs neither of the desktop features.
 	let serviceGrants = deps.services?.serviceGrants;
 	let desktop = deps.services?.desktop;
-	if (
-		gateway &&
-		!desktop &&
+	const desktopOn =
 		config.features.includes("desktop") &&
-		config.features.includes("desktop.services")
-	) {
+		config.features.includes("desktop.services");
+	const appLoginOn = config.features.includes("app-login");
+	if (gateway && !desktop && (desktopOn || appLoginOn)) {
 		serviceGrants ??= new ServiceGrants({
 			clock: deps.clock,
 			routes: () => gateway.routes(),
 			names: () => gateway.names(),
 			isLive: (id) => deps.auth.isActive(id),
+			db: deps.db,
+			loginEnabled: () => config.features.includes("app-login"),
 		});
-		desktop = new DesktopServices({
-			gateway,
-			grants: serviceGrants,
-			clock: deps.clock,
-			stackName: (id) => stacks?.store.byId(id)?.name,
-			machineName: (uuid) => machines?.list().find((m) => m.id === uuid)?.name,
-			appName: (id) => desktopApps?.titleOf(id),
-			vscodeName: (id) => vscode?.nameOf(id),
-			setStackAuth: publishing
-				? (id, slot, auth) => publishing.setAuth(id, slot, auth)
-				: undefined,
-			probeGet: deps.desktop?.probeGet,
-			iconsDir: deps.desktop?.iconsDir,
-			iconGet: deps.desktop?.iconGet,
-			// The owner's compose file, read as data: a `neo.icon` label on the service that this internal name (slot) of the
-			// stack points at.
-			stackIconLabel: stacks
-				? async (stackId, slot) => {
-						const row = stacks.store.byId(stackId);
-						const name = exposuresOf(deps.db, stackId).find(
-							(e) => e.id === slot,
-						);
-						if (!row || !name) return undefined;
-						const text = await stacks.composeText(row);
-						return text === null ? undefined : iconLabelOf(text, name.service);
-					}
-				: undefined,
-			// Whether the stack behind a route runs: one bounded, shared read of Docker's containers, then a lookup per route.
-			ownerRun: stacks
-				? stackOwnerRun({
-						runningServices: () => stacks.runningServices(),
-						stackName: (id) => stacks.store.byId(id)?.name,
-						serviceOf: (id, slot) =>
-							exposuresOf(deps.db, id).find((e) => e.id === slot)?.service,
-						// opening the app of a sleeping stack wakes it: no "not running, Start" next to the moon
-						asleep: (id) => !!stackSleep?.dormant(id),
-					})
-				: undefined,
-			onError: (error) =>
+		const kept = serviceGrants;
+		const sweeper = setInterval(() => {
+			try {
+				kept.sweep();
+			} catch (error) {
 				app.log.warn(
-					{ err: error instanceof Error ? error.message : String(error) },
-					"desktop icons",
-				),
-		});
+					{ name: error instanceof Error ? error.name : "unknown" },
+					"sweeping app grants failed",
+				);
+			}
+		}, 10 * 60_000);
+		sweeper.unref();
+		app.addHook("onClose", async () => clearInterval(sweeper));
+		const networkOfHeaders = (
+			headers: IncomingHttpHeaders,
+			ip: string | undefined,
+		) => forceNetwork?.(headers) ?? accessService.classify(ip, "main");
+		const appLogin = appLoginOn
+			? createAppLogin({
+					db: deps.db,
+					clock: deps.clock,
+					routes: () => gateway.routes(),
+					names: () => gateway.names(),
+					grants: kept,
+					isLive: (id) => deps.auth.isActive(id),
+					session: (cookie, network) => deps.auth.validate(cookie, network),
+					network: networkOfHeaders,
+				})
+			: undefined;
+		if (appLogin) {
+			attentionSources.push(() => appLoginAttention(deps.db, gateway.routes()));
+			appLogin.panel(app, (request) => networkOfRequest(request));
+			if (deps.appLogin) {
+				const signIn = await appLogin.signIn();
+				const { socket } = deps.appLogin;
+				app.addHook("onReady", async () => {
+					await listenOnSocket(signIn, socket);
+				});
+				app.addHook("onClose", async () => signIn.close());
+			}
+		}
+		if (desktopOn)
+			desktop = new DesktopServices({
+				gateway,
+				grants: serviceGrants,
+				clock: deps.clock,
+				stackName: (id) => stacks?.store.byId(id)?.name,
+				machineName: (uuid) =>
+					machines?.list().find((m) => m.id === uuid)?.name,
+				appName: (id) => desktopApps?.titleOf(id),
+				vscodeName: (id) => vscode?.nameOf(id),
+				setStackAuth: publishing
+					? (id, slot, auth) => publishing.setAuth(id, slot, auth)
+					: undefined,
+				probeGet: deps.desktop?.probeGet,
+				iconsDir: deps.desktop?.iconsDir,
+				iconGet: deps.desktop?.iconGet,
+				// The owner's compose file, read as data: a `neo.icon` label on the service that this internal name (slot) of the
+				// stack points at.
+				stackIconLabel: stacks
+					? async (stackId, slot) => {
+							const row = stacks.store.byId(stackId);
+							const name = exposuresOf(deps.db, stackId).find(
+								(e) => e.id === slot,
+							);
+							if (!row || !name) return undefined;
+							// (a file neod does not read gives no icon)
+							const text = await stacks.composeText(row).catch(() => null);
+							return text === null
+								? undefined
+								: iconLabelOf(text, name.service);
+						}
+					: undefined,
+				// Whether the stack behind a route runs: one bounded, shared read of Docker's containers, then a lookup per route.
+				ownerRun: stacks
+					? stackOwnerRun({
+							runningServices: () => stacks.runningServices(),
+							stackName: (id) => stacks.store.byId(id)?.name,
+							serviceOf: (id, slot) =>
+								exposuresOf(deps.db, id).find((e) => e.id === slot)?.service,
+							// opening the app of a sleeping stack wakes it: no "not running, Start" next to the moon
+							asleep: (id) => !!stackSleep?.dormant(id),
+						})
+					: undefined,
+				onError: (error) =>
+					app.log.warn(
+						{ err: error instanceof Error ? error.message : String(error) },
+						"desktop icons",
+					),
+			});
 		if (deps.desktop?.svcAuth) {
-			const grants = serviceGrants;
 			const listener = await createServiceAuthApp({
-				grants,
+				grants: kept,
+				login: appLogin?.gate,
+				network: networkOfHeaders,
 				panelOrigins: () => gateway.framePanelOrigins(),
 				audit: createRefusalAudit(deps.db, deps.clock, "desktop-ticket"),
 			});
@@ -2385,6 +2489,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		}
 		// Everything is looked at once after a start: unchanged notes are skipped by their hash, files that went missing come back.
 		app.addHook("onReady", async () => notesFiles.backup.scheduleAll());
+		// a backup that has not got through for a while is on Home, like the other failing backups
+		attentionSources.push(() =>
+			notesBackupAttention(notesFiles.backup, deps.clock()),
+		);
 		// The last changes are written before the storage service stops (hooks run in reverse order, this one is added later).
 		const sweeper = startSweeper(notesFiles.attachments, {
 			onError: (what, error) => failed(what)(error),
@@ -2650,7 +2758,13 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			: undefined);
 	if (autoUpdate) {
 		attentionSources.push(() => autoUpdate.attention());
-		app.addHook("onReady", async () => autoUpdate.start());
+		// settling and the move of the old settings read the stacks; the first tick still comes only after both
+		app.addHook("onReady", async () =>
+			waitAMoment(
+				() => autoUpdate.start(),
+				failed("auto-update could not start"),
+			),
+		);
 		app.addHook("onClose", async () => autoUpdate.stop());
 	}
 	// The Activity app: samples the cgroups, Docker and libvirt, keeps the history in `activity_sample` and the timeline in
@@ -2828,6 +2942,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 										.filter((r) => r.fromBox === id || r.toBox === id)
 										.map((r) => ({ name: r.name, kept: r.state === "kept" }))
 							: undefined,
+						machineWork: (id) => {
+							const kinds = jobs.activeOn(id as BoxId).map((job) => job.kind);
+							if (kinds.includes("vm.backup")) return "backup";
+							if (kinds.includes("vm.restore")) return "restore";
+							return kinds.includes("machine.move") ? "move" : null;
+						},
 					},
 					deps.boxes,
 				)
@@ -3053,6 +3173,35 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	// Scans a stopped neo left running are over before the job service settles its own rows.
 	app.addHook("onReady", async () => disk.start());
 	app.addHook("onClose", async () => disk.stop());
+	// Who reads and writes how much (Disk > Drives, Activity > Disk use): one look a minute at this server and each box.
+	const diskUse = createDiskUse({
+		db: deps.db,
+		host: deps.host,
+		// the box service itself, not a stand-in a test puts in its place
+		boxes: boxesParts?.service,
+		clock: deps.clock,
+		log: (line) => app.log.warn(line),
+		onError: (what, error) => failed(what)(error),
+	});
+	app.addHook("onReady", async () => diskUse.start());
+	app.addHook("onClose", async () => diskUse.stop());
+	// The health of the drives (Disk > Drives), of this box and of the boxes. Always on, like the Disk app.
+	const driveHealth =
+		deps.services?.driveHealth ??
+		createDriveHealth({
+			db: deps.db,
+			local: deps.host.helper,
+			counts: diskUse.service,
+			boxes,
+			clock: deps.clock,
+			serverName: () => new LookStore(deps.db).local().name ?? hostname(),
+			// the mock host (development, end-to-end specs) does not make anyone wait three minutes
+			...(process.env.NEO_HOST === "mock" ? { firstAfterMs: 2000 } : {}),
+			onError: (what, error) => failed(what)(error),
+		});
+	attentionSources.push(() => driveHealth.attention());
+	app.addHook("onReady", async () => driveHealth.start());
+	app.addHook("onClose", async () => driveHealth.stop());
 	// neo Drop: the history, devices, uploads and the Drop folder. Always on (a NAS target needs the storage service).
 	const drop = createDrop({
 		db: deps.db,
@@ -3123,7 +3272,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			: undefined;
 	if (mediaWiring) {
 		const wired = mediaWiring;
-		app.addHook("onReady", async () => wired.start());
+		// the containers a stopped neod left behind are removed through Docker
+		app.addHook("onReady", async () =>
+			waitAMoment(() => wired.start(), failed("media could not start")),
+		);
 		app.addHook("onClose", async () => wired.stop());
 	}
 	// API tokens (MCP access): the table and the check of a token session. Always on; /mcp itself needs the Assistant's tools.
@@ -3225,40 +3377,79 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		});
 		wireStackIcons(stacks, stackIcons);
 	}
+	// The file browser leaves a share that does not answer alone, whatever asks it (files/places.ts).
+	if (storage) deps.files?.avoidFrom(() => silentFolders(storage.known()));
 	// What "Where things are" reads: the settings, the shares, the stack folders, the login user's home and the machines' disks.
 	const storageWhere =
 		deps.services?.storageWhere ??
 		(storage
-			? async (): Promise<WhereDeps> => ({
+			? async (o?: {
+					home?: string;
+					definitions?: boolean;
+				}): Promise<WhereDeps> => ({
 					db: deps.db,
 					storage,
 					env: {
 						stacksRoot: stackRoots.projects,
 						stacksState: stackRoots.state,
-						loginHome: deps.files
-							? await deps.files.home().then(
-									(h) => h.home,
-									() => null,
-								)
-							: null,
+						loginHome:
+							o?.home ??
+							(deps.files
+								? await deps.files.home().then(
+										(h) => h.home,
+										() => null,
+									)
+								: null),
 					},
 					machines: machines
 						? {
-								list: async () =>
-									Promise.all(
+								list: async () => {
+									let asked:
+										| ReturnType<typeof machines.driver.pools>
+										| undefined;
+									const pools = () => {
+										asked ??= machines.driver.pools();
+										return asked;
+									};
+									return Promise.all(
 										machines
 											// the disks of a machine on another box are paths of that box, not of this one
 											.list()
 											.filter((m) => m.box === "local")
 											.map(async (m) => ({
 												name: m.name,
-												disks: (await machines.get(m.name)).disks.map(
-													(d) => d.path,
-												),
+												uuid: m.id,
+												...(o?.definitions
+													? await machinePaths(
+															parseDomainXml(
+																await machines.driver.dumpXml(m.name),
+															),
+															pools,
+														)
+													: {
+															disks: (await machines.get(m.name)).disks.map(
+																(d) => d.path,
+															),
+														}),
 											})),
-									),
+									);
+								},
 							}
 						: undefined,
+					// of both computers, stopped ones included: what is bound, whoever started it
+					containers:
+						o?.definitions && config.features.includes("docker")
+							? {
+									list: () => deps.host.dockers.containers({ all: true }),
+								}
+							: undefined,
+					// this server's volumes that are a folder (a share, a bind): a mount of one is a use of that folder
+					volumes:
+						o?.definitions && config.features.includes("docker")
+							? folderVolumes(deps.host.docker, () =>
+									storage.known().map(({ spec }) => spec),
+								)
+							: undefined,
 				})
 			: undefined);
 	const services: AppServices = {
@@ -3271,6 +3462,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		activity: activityService,
 		processOverview,
 		disk: disk.parts,
+		driveHealth,
+		diskUse: diskUse.service,
 		drop,
 		media: deps.services?.media ?? mediaWiring?.service,
 		netflows: netflowsService,
@@ -3802,6 +3995,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		refusal: refusals,
 		peerAddress: deps.terminal?.peerAddress,
 		docker: () => dockerServices,
+		refusedAccess: (reason, ip, actor) =>
+			accessService.refused(reason, ip, actor),
 	});
 
 	registerTerminalPaste(app, {

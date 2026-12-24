@@ -27,8 +27,8 @@ export function MemoryPane({ openChat }: { openChat(id: string): void }) {
 	// a new memory, or a changed one, that is typed and not saved
 	useKeepMounted(
 		draft.trim() !== "" ||
-			(editing !== null &&
-				editing.text !== entries.find((e) => e.id === editing.id)?.text),
+			// (an entry that is deleted took its edit with it)
+			entries.some((e) => e.id === editing?.id && e.text !== editing.text),
 	);
 	const shown = visibleMemories(entries, query);
 

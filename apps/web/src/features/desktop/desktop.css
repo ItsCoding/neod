@@ -1576,6 +1576,7 @@ body:has(.wm-dock[data-drag]) .toasts .toast {
 	font-size: 12.5px;
 }
 .wv-tag {
+	white-space: nowrap;
 	font-size: 11px;
 	padding: 1px 6px;
 	border-radius: 999px;

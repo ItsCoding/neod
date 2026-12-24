@@ -8,6 +8,7 @@ import {
 	StackName,
 	type StackSource,
 } from "@neo/shared";
+import { stackFileProblem } from "./stack-file.js";
 
 export interface StackRoots {
 	/** Where inline and git projects live (`NEO_STACKS_ROOT`, default `/srv/stacks`). */
@@ -181,17 +182,27 @@ export function composeProjectOf(
 	l: StackLayout,
 	exists: (path: string) => boolean = existsSync,
 ): ComposeProject {
+	// what Compose may open besides these files: the stack's folder (a git stack's checkout) and its state folder
+	const folders = { root: l.projectDir, reads: [l.neoDir] };
 	if (exists(l.frozen))
 		return {
 			name,
 			directory: l.composeDir,
+			...folders,
 			files: [l.frozen, l.override],
 			envFiles: [l.frozenEnv, l.stackEnv, l.secretsEnv],
 		};
 	return {
 		name,
 		directory: l.composeDir,
+		...folders,
 		files: [l.composeFile, l.override],
-		envFiles: withProjectEnv(l.composeDir, [l.stackEnv, l.secretsEnv], exists),
+		// the project's `.env` only when it is a file neod reads: Compose follows any link and waits for a pipe
+		envFiles: withProjectEnv(
+			l.composeDir,
+			[l.stackEnv, l.secretsEnv],
+			(path) =>
+				exists(path) && stackFileProblem(path, { root: l.projectDir }) === null,
+		),
 	};
 }

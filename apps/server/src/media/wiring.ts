@@ -88,7 +88,10 @@ export function createMedia(deps: MediaWiringDeps): MediaWiring {
 		return svc;
 	};
 
+	/** The start-up removal of leftover containers: neod's start may stop waiting for it, a conversion does not. */
+	let leftovers: Promise<void> = Promise.resolve();
 	const mediaDeps: MediaDeps = {
+		leftoversGone: () => leftovers,
 		store,
 		docker,
 		serviceOf,
@@ -168,7 +171,10 @@ export function createMedia(deps: MediaWiringDeps): MediaWiring {
 		service,
 		store,
 		start: async () => {
-			await sweepMedia(mediaDeps);
+			leftovers = sweepMedia(mediaDeps, (e) =>
+				deps.onError("the leftover TV-version containers were not removed", e),
+			);
+			await leftovers;
 			sweepInBackground();
 		},
 		stop: unsubscribe,

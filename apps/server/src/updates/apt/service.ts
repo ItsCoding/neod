@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { uptime } from "node:os";
+import { release, uptime } from "node:os";
 import type { HelperClient } from "@neo/host";
 import {
 	APT_CHECK_MAX_AGE_MS,
@@ -11,14 +11,23 @@ import {
 	type AptStatusView,
 	type AptUnit,
 	type AptUnitView,
+	type KernelHold,
+	kernelHoldText,
+	kernelReleaseOf,
+	kernelsBeside,
 	NeoError,
+	parseKernelLines,
 	type RebootImpact,
+	SECURITY_KERNEL_HELD,
+	SECURITY_KERNEL_HOW,
+	SECURITY_KERNEL_WAITS,
+	securityKernelNote,
 } from "@neo/shared";
 import { desc, eq } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import { aptRun } from "../../db/schema.js";
 import { type AptFiles, lastUnattendedRun, realAptFiles } from "./files.js";
-import { parseCheckLog, summaryOfCheck } from "./parse.js";
+import { cutText, parseCheckLog, summaryOfCheck } from "./parse.js";
 
 const KEEP_RUNS = 200;
 const MAX_LOG_CHARS = 256 * 1024;
@@ -38,6 +47,13 @@ const UNIT_OF: Record<AptRunKind, AptUnit> = {
 	"upgrade-list": "upgrade-list",
 	needrestart: "needrestart",
 	"restart-services": "restart-services",
+};
+
+/** The Home line of each reason for a kernel hold. */
+const HOLD_ITEM: Record<KernelHold["why"], string> = {
+	"not-used": "apt-old-kernel",
+	incomplete: "apt-kernel-incomplete",
+	unreadable: "apt-boot-unreadable",
 };
 
 type Row = typeof aptRun.$inferSelect;
@@ -243,16 +259,29 @@ export class AptService {
 		// `needrestart -r a` restarts what its own rules allow and leaves the rest: the caller asks again to see what is left
 		if (kind === "restart-services")
 			return "needrestart ran; it restarts only what its rules allow";
+		// The security kernel comes after the list (neo-kernel-begin): its counts are not the list's.
+		const [list = "", kernelPart = ""] = log.split(/^neo-kernel-begin$/m);
+		const kernels = parseKernelLines(kernelPart).installed;
+		const kernel =
+			kernels.length > 0
+				? `the security kernel ${kernels.map((k) => kernelReleaseOf(k.image)).join(", ")} installed`
+				: null;
 		// The package-list script simulates (more than once when it holds packages back) and then runs: the last count is the run's.
-		const m = [...log.matchAll(/^(\d+) upgraded, (\d+) newly installed/gm)].at(
+		const m = [...list.matchAll(/^(\d+) upgraded, (\d+) newly installed/gm)].at(
 			-1,
 		);
-		if (/^neo-nothing-installed$/m.test(log)) return "Nothing was installed";
+		if (/^neo-nothing-installed$/m.test(list) || (!m && kernelPart !== ""))
+			return kernel
+				? `T${kernel.slice(1)}`.slice(0, 200)
+				: "Nothing was installed";
 		const back = new Set(
-			[...log.matchAll(/^neo-held-back: (\S+) /gm)].map((x) => x[1]),
+			[...list.matchAll(/^neo-held-back: (\S+) /gm)].map((x) => x[1]),
 		).size;
 		return m
-			? `${m[1]} package${m[1] === "1" ? "" : "s"} upgraded${back > 0 ? `, ${back} held back` : ""}`
+			? `${m[1]} package${m[1] === "1" ? "" : "s"} upgraded${back > 0 ? `, ${back} held back` : ""}${kernel ? `, ${kernel}` : ""}`.slice(
+					0,
+					200,
+				)
 			: "Upgrade finished";
 	}
 
@@ -300,7 +329,8 @@ export class AptService {
 				state: patch.state,
 				endedAt: patch.endedAt,
 				exitStatus: patch.exitStatus ?? null,
-				summary: patch.summary,
+				// `AptRun.summary` takes 200: one longer row would fail the whole history
+				summary: cutText(patch.summary, 200),
 				...(patch.log !== undefined ? { log: patch.log } : {}),
 				...(patch.result ? { result: patch.result } : {}),
 			})
@@ -361,7 +391,10 @@ export class AptService {
 	/** How many packages the last successful check listed, or null when there was none. */
 	waiting(): number | null {
 		const check = this.lastCheck();
-		return check ? check.result.packages.length : null;
+		if (!check) return null;
+		// a security kernel is only kept back by `upgrade`: it is in none of the packages
+		const { packages, kernels } = check.result;
+		return packages.length + kernelsBeside(packages, kernels).length;
 	}
 
 	// ---- operations ----
@@ -392,6 +425,7 @@ export class AptService {
 			lastCheck: check?.result ?? null,
 			lastCheckError: failedAfter,
 			reboot: this.files.rebootRequired(),
+			kernelHold: this.kernelHold(),
 			securityUpdates: {
 				...this.files.securityState(),
 				installed: this.files.unattendedInstalled(),
@@ -476,9 +510,31 @@ export class AptService {
 		return this.files.bootId?.() ?? null;
 	}
 
+	/** `uname -r` of the running kernel. */
+	kernelRelease(): string {
+		return this.files.kernelRelease?.() ?? release();
+	}
+
 	/** When the host booted, in the service's clock: now minus the uptime. */
 	bootedAt(): number {
 		return this.o.clock() - (this.o.uptimeSeconds ?? uptime)() * 1000;
+	}
+
+	/**
+	 * Why the host must not reboot by itself because of what is in `/boot`, or null. A newer kernel was there before this start
+	 * and does not run (the last start did not use it: a reboot could start it again, and it may be the one that does not come
+	 * up), or it has no initramfs, or `/boot` cannot be read. A kernel installed since the start has not had its chance yet.
+	 */
+	kernelHold(): KernelHold | null {
+		const kernel = this.files.newerKernel?.() ?? null;
+		if (!kernel) return null;
+		if (kernel === "unreadable")
+			return { why: "unreadable", running: this.kernelRelease(), newest: null };
+		const { running, newest } = kernel;
+		if (!kernel.complete) return { why: "incomplete", running, newest };
+		return kernel.installedAt >= this.bootedAt()
+			? null
+			: { why: "not-used", running, newest };
 	}
 
 	/**
@@ -543,15 +599,20 @@ export class AptService {
 	 * Upgrades exactly these packages: the helper installs them with `apt-get install --only-upgrade` and refuses any removal,
 	 * new package or package outside the list. Same rules as `upgrade` for the check (recent, and the lists unchanged); the
 	 * names must be in that check. The acknowledgement of workload packages is the caller's business (auto-update's classes).
+	 * `securityKernel` also lets the root side install a waiting Debian security kernel (the list may then be empty).
 	 */
-	async upgradeList(actor: string | null, packages: string[]): Promise<AptRun> {
+	async upgradeList(
+		actor: string | null,
+		packages: string[],
+		{ securityKernel = false }: { securityKernel?: boolean } = {},
+	): Promise<AptRun> {
 		const check = this.lastCheck();
 		if (!check || this.o.clock() - check.at > CHECK_MAX_AGE_MS)
 			throw new NeoError(
 				"INVALID",
 				"Check for updates first: the list is missing or old",
 			);
-		if (packages.length === 0)
+		if (packages.length === 0 && !securityKernel)
 			throw new NeoError("INVALID", "There is nothing to upgrade");
 		const known = new Set(check.result.packages.map((p) => p.name));
 		const unknown = packages.find((name) => !known.has(name));
@@ -567,7 +628,10 @@ export class AptService {
 				"The package lists changed since the check; check again",
 			);
 		return this.begin("upgrade-list", actor, () =>
-			this.o.helper.call("apt.upgrade.list", { packages }),
+			this.o.helper.call("apt.upgrade.list", {
+				packages,
+				...(securityKernel ? { securityKernel } : {}),
+			}),
 		);
 	}
 
@@ -666,7 +730,17 @@ export class AptService {
 			href: string;
 		}[] = [];
 		const reboot = this.files.rebootRequired();
-		if (reboot.required)
+		const hold = this.kernelHold();
+		const kernel = this.files.newerKernel?.() ?? null;
+		// While a reboot would be wrong (or cannot be judged) nothing here asks for one, whatever else wants it.
+		if (hold)
+			items.push({
+				id: HOLD_ITEM[hold.why],
+				level: "warn",
+				...kernelHoldText(hold),
+				href: "/settings/updates",
+			});
+		else if (reboot.required)
 			items.push({
 				id: "apt-reboot-required",
 				level: "warn",
@@ -674,18 +748,55 @@ export class AptService {
 				detail: `Updates were installed that take effect after a reboot${reboot.packages.length > 0 ? ` (${reboot.packages.slice(0, 3).join(", ")})` : ""}. Running machines and containers stop during it.`,
 				href: "/settings/updates",
 			});
+		else if (kernel && kernel !== "unreadable")
+			// a complete kernel installed since the start: it waits for its first reboot
+			items.push({
+				id: "apt-reboot-required",
+				level: "warn",
+				title: "A reboot is waiting",
+				detail: `Kernel ${kernel.newest} is installed; this computer still runs ${kernel.running}. The new one starts after a reboot.`,
+				href: "/settings/updates",
+			});
 		const check = this.lastCheck();
 		const security =
 			check?.result.packages.filter((p) => p.security).length ?? 0;
-		if (check && this.o.clock() - check.at <= 7 * 86_400_000 && security > 0)
+		const securityKernel = check
+			? securityKernelNote(check.result.packages, check.result.kernels)
+			: null;
+		if (
+			check &&
+			this.o.clock() - check.at <= 7 * 86_400_000 &&
+			(security > 0 || securityKernel)
+		) {
+			const count = `${security} security update${security === 1 ? "" : "s"} waiting`;
+			// A held one is told with the script's sentence alone. Else Maintenance's Install button keeps a new kernel back,
+			// so the line says how this one gets in.
+			const held = check.result.kernels?.find((k) => k.held !== null)?.held;
+			const kernelTitle = held ? SECURITY_KERNEL_HELD : SECURITY_KERNEL_WAITS;
+			const how = held ?? SECURITY_KERNEL_HOW;
+			// a kernel updated in place is one of the packages, and auto-update may well leave that one
+			const inPlace = check.result.kernels?.some((k) =>
+				check.result?.packages.some((p) => p.name === k.meta),
+			);
+			const packages = inPlace
+				? "Install them in Maintenance."
+				: "Install them in Maintenance, or let auto-update install them (Maintenance > Auto-update).";
 			items.push({
 				id: "apt-security-updates",
 				level: "warn",
-				title: `${security} security update${security === 1 ? "" : "s"} waiting`,
-				detail:
-					"Install them in Maintenance, or let auto-update install them (Maintenance > Auto-update).",
+				title: securityKernel
+					? security > 0
+						? `${count} · ${kernelTitle}`
+						: `A${kernelTitle.slice(1)}`
+					: count,
+				detail: securityKernel
+					? security > 0
+						? `${packages} ${how}`
+						: how
+					: packages,
 				href: "/maintenance",
 			});
+		}
 		return items;
 	}
 }

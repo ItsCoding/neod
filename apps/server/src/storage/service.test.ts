@@ -18,6 +18,7 @@ import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
+import { nasMount } from "../db/schema.js";
 import { onShare } from "./browse.js";
 import { readLayout, writeLayout } from "./layout.js";
 import { StorageService } from "./service.js";
@@ -395,6 +396,56 @@ describe("state changes and attention", () => {
 		expect(service.attention()).toEqual([]);
 	});
 
+	test("the last known states are read without asking the helper", async () => {
+		const s = spy(helper);
+		const { service } = make({ helper: s.helper });
+		await service.add(spec("nas"));
+		helper.setMountState("nas", "stalled");
+		await service.checkHealth();
+		s.calls.length = 0;
+		expect(service.known().map((m) => [m.spec.name, m.status.state])).toEqual([
+			["nas", "stalled"],
+		]);
+		expect(s.calls).toEqual([]);
+	});
+
+	test("idle, mounted, disconnected and not answering are told apart", async () => {
+		const { service } = make();
+		const known = () => {
+			const { state, onDemand } = service.known()[0]?.status ?? {};
+			return [state, onDemand === true];
+		};
+		await service.add(spec("nas"));
+		expect(known()).toEqual(["mounted", false]);
+		// as after a reboot that nothing has touched the share since
+		helper.setMountState("nas", "unmounted");
+		await service.checkHealth();
+		expect(known()).toEqual(["unmounted", true]);
+		await service.unmount("nas" as MountName);
+		expect(known()).toEqual(["unmounted", false]);
+		await service.mount("nas" as MountName);
+		helper.setMountState("nas", "stalled");
+		await service.checkHealth();
+		expect(known()).toEqual(["stalled", false]);
+	});
+
+	test("a share that was not asked yet counts as one that mounts on first use", async () => {
+		const { service, db } = make();
+		db.insert(nasMount)
+			.values({
+				name: "nas",
+				spec: spec("nas"),
+				purposes: [],
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		expect(service.known()[0]?.status).toMatchObject({
+			state: "unmounted",
+			onDemand: true,
+		});
+	});
+
 	test("a helper that is down makes every share failed, not an exception", async () => {
 		const { service, db } = make();
 		await service.add(spec("nas"));
@@ -457,6 +508,40 @@ describe("reconcile", () => {
 		});
 		expect(helper.mounts().map((m) => m.spec.name)).toEqual(["old"]);
 		expect(s.calls).toEqual([]);
+	});
+
+	test("the status of a foreign unit is kept as long as that of neod's own shares", async () => {
+		await helper.call("mount.write", { spec: spec("old") });
+		const s = spy(helper);
+		const db = openDb(":memory:");
+		runMigrations(db);
+		const service = new StorageService({
+			db,
+			helper: s.helper,
+			clock: () => clock,
+			mountRoot,
+			statusMaxAgeMs: 20_000,
+		});
+		// neod has a share of its own, as a host where a caller asks often has
+		await service.add(spec("nas"));
+		await service.reconcile();
+		const asked = () =>
+			s.calls.filter(
+				(c) =>
+					c.op === "mount.status" &&
+					(c.args as { name: string }).name === "old",
+			).length;
+		clock += 20_000;
+		s.calls.length = 0;
+		await service.list();
+		await service.list();
+		expect(asked()).toBe(1);
+		clock += 20_000;
+		expect((await service.list()).map((m) => m.spec.name)).toEqual([
+			"nas",
+			"old",
+		]);
+		expect(asked()).toBe(2);
 	});
 
 	test("with the helper down, reconcile does nothing and does not throw", async () => {

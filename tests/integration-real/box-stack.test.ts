@@ -108,6 +108,10 @@ describe.skipIf(skipRealHost)("a stack on a second box", () => {
 
 			expect(revision()?.result, seen()).toBe("succeeded");
 			await until(() => job()?.state === "succeeded", seen);
+			// the box's Compose was limited, as the deploy log says (the second server is as protected as the first)
+			expect(seen()).toContain(
+				"Compose may open only this stack's own folder and what it needs to run",
+			);
 			// the unit of the deploy was started once (a second `up` would leave one container just the same)
 			const unit = `neo-job-${started.jobId}.service`;
 			expect(unitStarts(unit), unitEvidence(unit)).toBe("1");

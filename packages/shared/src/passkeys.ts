@@ -59,7 +59,7 @@ export const PASSKEY_COUNTER_ALERT =
 	"This passkey may have been copied: its counter went backwards. Remove it unless you know why.";
 export const PASSKEY_ONLY_SUGGESTED = "Suggested: Passkey only.";
 export const PASSKEY_ONLY_NEEDS_PASSKEY =
-	"Add a passkey first (Settings › Security & keys).";
+	"Add a passkey first (Settings › Sign-in security).";
 export const PASSKEY_ONLY_INACTIVE = (rpId: string): string =>
 	`Passkey only is not in force: no passkey works for ${rpId}.`;
 export const LAN_KEEPS_PASSWORD =

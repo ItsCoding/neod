@@ -5,6 +5,7 @@ import type {
 	BoxId,
 	Container,
 	DiskBus,
+	DiskCounters,
 	ExportFormat,
 	FailedUnit,
 	GuestExecRequest,
@@ -19,6 +20,9 @@ import type {
 	ImageRef,
 	InputEvent,
 	Keymap,
+	LayerCause,
+	LayerEndWire,
+	LayerPhase,
 	Machine,
 	MachineDetail,
 	NasPoolName,
@@ -31,9 +35,16 @@ import type {
 	TerminalTarget,
 	VideoModel,
 } from "@neo/shared";
+import type { NeoError } from "@neo/shared/errors";
 import type { BoxedDocker } from "./box/boxed-docker.js";
 import type { ClaudeReadOptions, ClaudeReadResult } from "./claude-read.js";
 import type { VolumeReadSpec } from "./docker/volume-read.js";
+import type {
+	WallGrant,
+	WallMode,
+	WallPaths,
+	WallState,
+} from "./docker/wall.js";
 import type { LanDriver } from "./lan.js";
 import type { PasteStored, PasteStoreOptions } from "./paste.js";
 import type { NeoUnit } from "./real/units.js";
@@ -147,6 +158,8 @@ export interface ActivityDriver {
 	nfsTables(): Promise<NfsTables>;
 	/** The TCP sockets of the host's network; `nas`: the addresses whose NFS service counts as the NAS. */
 	tcpSockets(nas: readonly string[]): Promise<TcpSockets>;
+	/** The read and write counters of the drives and cgroups since the start of the host, for the counting of disk use. */
+	diskCounters(): Promise<DiskCounters>;
 }
 
 // ---- hardware metrics (the Hardware tab of the Activity app) ----
@@ -467,6 +480,11 @@ export interface TerminalDriver {
 	 */
 	spawnRemote?(options: SpawnRemoteOptions): Promise<RemoteProcess>;
 	/**
+	 * The pretend machines of the mock host are this computer: `spawnRemote` runs its command here. Set by the mock only, so
+	 * that nothing runs a machine's file call on the developer's computer.
+	 */
+	readonly runsHere?: boolean;
+	/**
 	 * Opens the sftp subsystem of a saved server (`target` is `srv-...`) over its generated ssh config: binary pipes (the SFTP client of
 	 * `sftp/` speaks over them), `exited` resolving once the process and its key files are gone. Only a saved server has one; anything
 	 * else is refused. ssh itself failing (no route, refused key, a changed host key) shows in `exited.failure`.
@@ -585,7 +603,13 @@ export type HostExec = (
 export type SpawnStream = (
 	file: string,
 	args: string[],
-	opts?: { env?: Record<string, string>; stderr?: boolean; stdin?: boolean },
+	opts?: {
+		env?: Record<string, string>;
+		stderr?: boolean;
+		stdin?: boolean;
+		/** `kill` ends whatever the child has started too (a pipeline behind a shell), not the child alone. */
+		group?: boolean;
+	},
 ) => {
 	stdout: NodeJS.ReadableStream;
 	stderr?: NodeJS.ReadableStream;
@@ -742,6 +766,24 @@ export interface VmKeptDefinitions {
 }
 
 /**
+ * What the agent of a second box also asks of its own driver for `vm.layer.list`: the backup layers as `backupOverlays` gives them,
+ * with the machines whose disk files cannot all be followed (a layer that looks unused may lie under one of them).
+ */
+export interface VmLayerFacts {
+	backupLayers(): Promise<{
+		layers: { id: string; volume: string | null; machine: string | null }[];
+		unread: string[];
+	}>;
+	/**
+	 * The backup layer files of the machine pool with what each takes on the disk, null where libvirt cannot say. Unlike `volumes`
+	 * it goes on when libvirt refuses to refresh the pool (a clone or a transfer runs in it), from the list it has.
+	 */
+	backupLayerVolumes(): Promise<
+		{ volume: string; allocationBytes: number | null }[]
+	>;
+}
+
+/**
  * Called by a driver method with the volumes of the machine pool it is about to create for a machine (a new disk, a snapshot's
  * overlays and memory file, a backup's scratch file), before it creates them. The agent of a second box locks them there, until the
  * method has returned and a definition names them (HOLDINGS); everyone else passes nothing.
@@ -761,7 +803,57 @@ export interface BackupSnapshot {
 	}[];
 }
 
+/**
+ * The keeper of a machine's backup layer on another box (`vm.layer.*`): a unit of that box makes the layer, watches the room,
+ * and merges it back, also when nobody asks. The driver of a box has it; box 1's own driver has not (its backup job does all
+ * of that itself). A backup job uses it instead of `beginBackupSnapshot` and `endBackupSnapshot`, because only it says who
+ * started the merge. `id` is the backup job's.
+ */
+export interface BoxLayerKeeper {
+	/** Asked again with the same id it answers the same. `busy`: the refusal passes, ask again later with the same id. */
+	begin(
+		input: {
+			id: string;
+			name: string;
+			uuid: string;
+			targets: string[];
+			floorBytes: number;
+		},
+		opts?: { signal?: AbortSignal },
+	): Promise<
+		| {
+				ok: true;
+				disks: { target: string; base: string; overlay: string }[];
+		  }
+		| { ok: false; reason: string; busy?: boolean }
+	>;
+	/** Renews the lease and says how the layer stands. The phase is no proof that the disks are whole: only `end` decides. */
+	keep(id: string): Promise<{
+		phase: LayerPhase;
+		cause: LayerCause | null;
+		overlayBytes: number;
+		freeBytes: number;
+	}>;
+	/**
+	 * Asks for the merge and waits for it; may be asked again and gives the same answer. A backup is good only with
+	 * `result: "merged"` and `cause: "asked"`.
+	 */
+	end(id: string): Promise<LayerEndWire>;
+	/** Every backup layer of the box; `held`: a unit works on it now. Nothing for a box that does not know the operations. */
+	list(): Promise<{
+		layers: {
+			id: string;
+			volume: string | null;
+			machine: string | null;
+			held: boolean;
+		}[];
+		unread: string[];
+	}>;
+}
+
 export interface VmDriver {
+	/** Only the driver of another box (see `BoxLayerKeeper`). */
+	layers?: BoxLayerKeeper;
 	capabilities(): Promise<VmCapabilities>;
 	list(): Promise<Machine[]>;
 	get(name: string): Promise<MachineDetail | null>;
@@ -958,14 +1050,23 @@ export interface VmDriver {
 	 * layer of this run (nothing is deleted then: a stray file is `removeBackupLayer`'s). A machine that is off is marked,
 	 * started paused for the merge (no guest code runs) and destroyed again; a run that ended in the middle of that is
 	 * finished by the next call. CONFLICT when a disk is not exactly this run's layer. There is no way to stop it: a merge
-	 * that was started is waited for. `targets`: the disks the caller put on layers and read meanwhile; `"part"` when one of
-	 * them was no longer on its layer, or somebody else's block job ran on one (what was there is merged all the same): a
-	 * file may have been written into while it was read.
+	 * that was started is waited for, and one that somebody else finished first counts as done (told by the running machine's
+	 * disk, and the call that saw it leaves its layer file; a later call may delete it). `targets`: the disks the caller put on
+	 * layers and read meanwhile; `"part"` when one of them was no longer on its layer, or somebody else's block job ran on one
+	 * or merged it (what was there is merged all the same): a file may have been written into while it was read. `judged` is told that verdict before anything is merged: a caller that
+	 * tries again after a failure keeps the first one. `overtaken` is told at once when another merge finished a disk first: a
+	 * call that fails afterwards answers no "part" for it. `giveUp` is asked while the merged files are waited to become known to
+	 * the pool (a copy runs in it): once true the wait ends, the merge stands and the files stay.
 	 */
 	endBackupSnapshot(
 		name: string,
 		id: string,
 		targets?: string[],
+		opts?: {
+			judged?: (whole: boolean) => void;
+			overtaken?: () => void;
+			giveUp?: () => boolean;
+		},
 	): Promise<"merged" | "part" | "nothing">;
 	/** Bytes the machine has written into the overlays of run `id` so far (the allocation of each layer). */
 	backupOverlayBytes(name: string, id: string): Promise<number>;
@@ -1126,6 +1227,10 @@ export interface JobSpec {
 	stopTimeoutSec?: number;
 	/** A stop signals the job's own process only: its children must not be cut off in the middle (`KillMode=mixed`). */
 	signalMainOnly?: boolean;
+	/** neod's state folder is read-only too: the unit writes only into `readWritePaths` (which then name its job folder). */
+	stateReadOnly?: boolean;
+	/** Services the unit is ordered after: at a shutdown it is stopped before them, so its stop still has them. */
+	after?: string[];
 }
 
 export interface JobSnapshot {
@@ -1148,6 +1253,15 @@ export interface ComposeProject {
 	name: string;
 	/** `--project-directory` */
 	directory: string;
+	/** The stack's folder when it is more than `directory` (a git stack's checkout): Compose may read and write it. */
+	root?: string;
+	/**
+	 * neod's own folders Compose may read besides the stack's folder and the files it is called with: the stack's state folder,
+	 * a private folder of a check. They may lie in neod's own places; nothing a stack can write is named here.
+	 */
+	reads?: string[];
+	/** Other folders it may read, judged like any path a stack names: the stack's folder, for a check that runs elsewhere. */
+	also?: string[];
 	/** `-f` files, in order (the user's file first, neo's override last). */
 	files: string[];
 	/** `--env-file` files, in order (later files win). */
@@ -1222,6 +1336,8 @@ export interface ImageBuildSpec {
 	buildArgs: Record<string, string>;
 	/** `--label key=value` of the image. */
 	labels?: Record<string, string>;
+	/** The context is a folder of neod's own release (a worker image), not one the owner can write. */
+	release?: true;
 }
 
 export interface ContainerStats {
@@ -1310,7 +1426,19 @@ export interface DockerInfo {
 	available: boolean;
 }
 
+/** What the `build` sections of a model need of this machine (see `WallGrant`). */
+export type ComposeBuilds = Pick<WallGrant, "read" | "write" | "make" | "list">;
+
 export interface ComposeRunner {
+	/**
+	 * The sentence for what a build of this `up` would read or write and the limit on Compose would keep closed; null when
+	 * there is none, or no limit is set. The builder sends such a folder as empty and says nothing.
+	 */
+	closedBuildInput(
+		p: ComposeProject,
+		builds: ComposeBuilds,
+		opts?: { signal?: AbortSignal },
+	): Promise<NeoError | null>;
 	config(
 		p: ComposeProject,
 		opts: { interpolate: boolean },
@@ -1328,6 +1456,10 @@ export interface ComposeRunner {
 			wait: boolean;
 			waitTimeoutS: number;
 			services?: string[];
+			/** Outside the stack's folder, what the `build` sections of the model name: Compose may open it for this `up`. */
+			builds?: ComposeBuilds;
+			/** A missing image is not built: the start then fails on it (`--no-build`). */
+			noBuild?: boolean;
 			onLine(line: string): void;
 			signal?: AbortSignal;
 		},
@@ -1464,6 +1596,8 @@ export type ShellPty = Pick<
 /** The only way neo talks to Docker (D1):the `docker` and `docker compose` CLIs, never the Engine socket. */
 export interface DockerDriver {
 	info(): Promise<DockerInfo>;
+	/** Whether Compose and builds are limited here (docker/wall.ts). A driver that runs no Docker of its own has none. */
+	wall?(): Promise<WallState>;
 	containers(filter?: {
 		project?: string;
 		all?: boolean;
@@ -1589,8 +1723,16 @@ export interface RealDockerOptions {
 	dockerConfigDir?: string;
 	/** `HOME` of every child (default `/var/lib/neo`, D2). */
 	home?: string;
-	/** Where a per-call `DOCKER_CONFIG` for registry credentials is made (default the OS temp dir). */
+	/** Where a call's temporary folders are made: registry credentials, a build's `TMPDIR` (default the OS temp dir). */
 	tmpDir?: string;
+	/** Limit what Compose and builds may open. Default "on": a caller that says nothing is limited, not open. */
+	wall?: WallMode;
+	/** How paths are looked at for that limit (default: this file system). */
+	wallPaths?: WallPaths;
+	/** Where the stacks and their state are kept (`NEO_STACKS_ROOT`, `NEO_STACKS_STATE`), for what that limit never gives. */
+	wallRoots?: { stacks?: string; state?: string };
+	/** How long one look at a path may take for that limit (default 5 s). */
+	wallAnswerMs?: number;
 	/** How long an aborted `runOnce` waits before it removes a container again that was not there yet (default 2000 ms). */
 	removeRetryMs?: number;
 	/**

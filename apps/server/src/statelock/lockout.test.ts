@@ -68,7 +68,7 @@ describe("LockoutWatch", () => {
 		expect(item?.title).toContain("locked");
 		expect(item?.detail).toContain("the lock page has no certificate yet");
 		expect(item?.detail).toContain("ssh key missing");
-		expect(item?.href).toBe("/settings/security");
+		expect(item?.href).toBe("/settings/sign-in");
 		expect(() => AttentionItem.parse(item)).not.toThrow();
 		await s.watch.run();
 		expect(s.watch.attention()).toEqual([]);

@@ -1,7 +1,7 @@
 import type { ServerTestResult } from "@neo/shared";
 import { useState } from "react";
 import { Icon } from "@/components/icons";
-import { useGo } from "@/components/shell/nav";
+import { DONE, useGo } from "@/components/shell/nav";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -400,7 +400,7 @@ export function ServerPage({ serverId }: { serverId: string }) {
 					toast(`${view.name} is removed; its backups stay in the repository`, {
 						kind: "success",
 					});
-					go("/backups");
+					go("/backups", DONE);
 				}}
 			/>
 		</BackupsFrame>

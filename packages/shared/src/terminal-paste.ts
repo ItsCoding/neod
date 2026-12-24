@@ -8,8 +8,10 @@ import { DeviceInfo, SessionId } from "./terminal.js";
 export const PASTE = {
 	/** Largest file, checked against the declared size and again while the body streams. */
 	MAX_FILE_BYTES: 25 * 1024 * 1024,
-	/** Files one session takes within `WINDOW_MS` (the browser sends one request per file; it sends at most this many per paste). */
+	/** Files per paste of files (the browser sends one request per file). */
 	MAX_FILES: 8,
+	/** Uploads one session takes within `WINDOW_MS`: more than one paste of files, and a note's 10 pictures fit. */
+	MAX_PER_WINDOW: 20,
 	WINDOW_MS: 60_000,
 	/** Uploads of one session at the same time. */
 	MAX_CONCURRENT: 3,

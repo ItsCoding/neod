@@ -108,6 +108,21 @@ describe("SystemdRunner.start", () => {
 		]);
 	});
 
+	// the unit that holds a backup layer on a second box: it needs its own folder and the lock folder, nothing else of the state
+	test("a job can be given the state folder read-only: then only the paths it names are writable", async () => {
+		const { exec, calls } = fakeExec();
+		await new SystemdRunner({ root, exec }).start({
+			id: ID,
+			argv: ["true"],
+			readWritePaths: [`${root}/${ID}`, "/var/lib/neo/locks"],
+			stateReadOnly: true,
+		});
+		expect(calls[0]?.args).toContain(
+			`--property=ReadWritePaths=${root}/${ID} /var/lib/neo/locks`,
+		);
+		expect(calls[0]?.args).toContain("--property=ProtectSystem=strict");
+	});
+
 	test("an offline job gets no network, any other job keeps it (M-14)", async () => {
 		const offline = fakeExec();
 		await new SystemdRunner({ root, exec: offline.exec }).start({
@@ -185,6 +200,20 @@ describe("SystemdRunner.start", () => {
 		expect(calls[0]?.args).toContain("--property=KillMode=mixed");
 		await runner.start({ id: ID, argv: ["true"] });
 		expect(calls[1]?.args.join(" ")).not.toContain("KillMode");
+	});
+
+	// a unit ordered after a service is stopped before it: at a shutdown it still has it
+	test("a unit can be ordered after a service", async () => {
+		const { exec, calls } = fakeExec();
+		const runner = new SystemdRunner({ root, exec });
+		await runner.start({
+			id: ID,
+			argv: ["true"],
+			after: ["libvirtd.service"],
+		});
+		expect(calls[0]?.args).toContain("--property=After=libvirtd.service");
+		await runner.start({ id: ID, argv: ["true"] });
+		expect(calls[1]?.args.join(" ")).not.toContain("After=");
 	});
 
 	test("a stop timeout is passed on, and a hostile one is refused", async () => {

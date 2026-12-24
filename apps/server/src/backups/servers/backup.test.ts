@@ -17,6 +17,7 @@ import {
 	type ServersRig,
 	serversRig,
 } from "./test-support.js";
+import { readMemory, writeMemory } from "./volumes.js";
 
 let t: ServersRig;
 beforeEach(async () => {
@@ -1573,5 +1574,78 @@ describe("a backup of your own and the schedule", () => {
 		const night = await run(Date.UTC(2027, 0, 20, 2, 0), "scheduled");
 		await run(Date.UTC(2027, 0, 20, 18, 0), "manual");
 		expect(t.rig.restic.repo?.snapshots.map((s) => s.id)).toContain(night);
+	});
+});
+
+describe("a Folders item says when its newest backup does not hold a picked folder", () => {
+	const set = (item: string, paths: string[], excludes: string[] = []) =>
+		t.items.setConfig(item, {
+			kind: "server-folders",
+			paths,
+			excludes,
+		} as never);
+
+	test("a folder added after the last backup, until the next one; one inside a held folder is held", async () => {
+		const { item } = await folders(["/data/coolify"]);
+		await t.backup(item);
+		await set(item, ["/data/coolify", "/data/coolify/inside", "/etc/caddy"]);
+		expect(t.items.get(item)).toMatchObject({
+			state: "incomplete",
+			missing: ["folder /etc/caddy"],
+		});
+		await t.backup(item);
+		expect(t.items.get(item)).toMatchObject({ state: "protected" });
+	});
+
+	test("with excludes nothing around holds a folder: a pattern may have left it out", async () => {
+		const { item } = await folders(["/data/coolify"]);
+		await t.backup(item);
+		await set(item, ["/data/coolify", "/data/coolify/inside"], ["inside"]);
+		expect(t.items.get(item)).toMatchObject({
+			state: "incomplete",
+			missing: ["folder /data/coolify/inside"],
+		});
+	});
+
+	test("nor after the pattern is taken away, until a backup without it", async () => {
+		const { item } = await folders(["/data/coolify"]);
+		await set(item, ["/data/coolify"], ["inside"]);
+		await t.backup(item);
+		// the newest backup was made with the pattern: it may have left the inner folder out
+		await set(item, ["/data/coolify", "/data/coolify/inside"]);
+		expect(t.items.get(item)).toMatchObject({
+			state: "incomplete",
+			missing: ["folder /data/coolify/inside"],
+		});
+		await t.backup(item);
+		expect(t.items.get(item)).toMatchObject({ state: "protected" });
+	});
+
+	// written before the field was there, or rewritten by a rolled back neod: nothing says the backup had no pattern
+	test("a record that does not say whether files were left out claims no inner folder", async () => {
+		const { item } = await folders(["/data/coolify"]);
+		await t.backup(item);
+		const { copiedExcluding: _, ...old } = readMemory(t.rig.h.db, item);
+		writeMemory(t.rig.h.db, item, old, t.rig.h.now.value);
+		await set(item, ["/data/coolify", "/data/coolify/inside"]);
+		expect(t.items.get(item)).toMatchObject({
+			state: "incomplete",
+			missing: ["folder /data/coolify/inside"],
+		});
+		await t.backup(item);
+		expect(t.items.get(item)).toMatchObject({ state: "protected" });
+	});
+
+	test("after a backup by a neod that does not keep the list, nothing is claimed", async () => {
+		const { item } = await folders(["/data/coolify"]);
+		await t.backup(item);
+		const before = readMemory(t.rig.h.db, item);
+		await t.backup(item);
+		// what a rolled back neod leaves: a newer good run, and the list as it was
+		writeMemory(t.rig.h.db, item, before, t.rig.h.now.value);
+		expect(t.items.get(item)).toMatchObject({
+			state: "incomplete",
+			missing: ["folder /data/coolify"],
+		});
 	});
 });

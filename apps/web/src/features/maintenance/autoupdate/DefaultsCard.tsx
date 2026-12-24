@@ -175,7 +175,7 @@ function DefaultsForm({ defaults }: { defaults: AutoUpdateDefaults }) {
 				</div>
 				<Field
 					label="Host updates"
-					help="Security: only updates from the security archive. A kernel update is never installed automatically."
+					help="Security: only updates from the security archive. A security kernel is installed only when a reboot is allowed; other kernels stay manual."
 				>
 					<Segmented
 						label="Host updates"

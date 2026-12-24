@@ -16,7 +16,7 @@ export const VSCODE = {
 	RUN_DIR: ".local/share/neo/code-server-run",
 	/** The longest a socket path can be (`sun_path` is 108 bytes with its terminator; some systems 104). */
 	SOCKET_PATH_MAX: 100,
-	/** No browser connection for this long stops the server (Settings > Terminal). */
+	/** No browser connection for this long stops the server (Settings > Terminal & Claude Code). */
 	IDLE_DEFAULT_MINUTES: 30,
 	IDLE_MIN_MINUTES: 5,
 	IDLE_MAX_MINUTES: 24 * 60,

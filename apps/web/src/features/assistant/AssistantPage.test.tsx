@@ -8,8 +8,9 @@ import {
 	within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { DONE } from "@/components/shell/nav";
 import { downloadText } from "@/features/docker/StackMenu";
 import { keptApp } from "@/test/kept-app";
 import { AssistantPage } from "./AssistantPage";
@@ -34,6 +35,9 @@ beforeAll(() => {
 	);
 });
 
+/** What the page last asked the address to become, and with which history state. */
+const chatChanges = vi.fn();
+
 function Harness({
 	server,
 	start,
@@ -45,6 +49,10 @@ function Harness({
 		() => new QueryClient({ defaultOptions: { queries: { retry: false } } }),
 	);
 	const [chatId, setChatId] = useState<string | null>(start);
+	const change = useCallback((id: string | null, state?: unknown) => {
+		chatChanges(id, state);
+		setChatId(id);
+	}, []);
 	return (
 		<QueryClientProvider client={client}>
 			<AssistantPage
@@ -53,7 +61,7 @@ function Harness({
 				api={server}
 				transportFactory={(id) => new FakeAssistantTransport(server, id)}
 				chatId={chatId}
-				onChatChange={setChatId}
+				onChatChange={change}
 				renderConsole={(ctx) => (
 					<>
 						<div data-testid="console-probe">{ctx.mode}</div>
@@ -966,6 +974,29 @@ describe("the composer on the phone", () => {
 	});
 });
 
+describe("a file on its way up", () => {
+	it("is work that leaving the chat would lose", async () => {
+		const upload = vi
+			.spyOn(FakeAssistantServer.prototype, "upload")
+			.mockReturnValue(new Promise(() => {}));
+		const user = userEvent.setup();
+		const { Kept, blocks } = keptApp();
+		render(<Harness server={new FakeAssistantServer()} start="c1" />, {
+			wrapper: Kept,
+		});
+		await field();
+		const input = document.querySelector(
+			'input[type="file"]',
+		) as HTMLInputElement;
+		await user.upload(
+			input,
+			new File(["x"], "big.txt", { type: "text/plain" }),
+		);
+		await waitFor(() => expect(blocks()).toBe(true));
+		upload.mockRestore();
+	});
+});
+
 describe("drafts that are gone do not keep the phone app", () => {
 	const openRow = (user: ReturnType<typeof userEvent.setup>, title: RegExp) =>
 		user.click(screen.getByRole("button", { name: title }));
@@ -996,5 +1027,7 @@ describe("drafts that are gone do not keep the phone app", () => {
 		await user.click(await screen.findByRole("menuitem", { name: /Delete/ }));
 		await user.click(screen.getByRole("button", { name: "Delete chat" }));
 		await waitFor(() => expect(held()).toBe(false));
+		// the chat is gone with what was typed for it: the next one opens without a question
+		expect(chatChanges).toHaveBeenLastCalledWith(expect.anything(), DONE);
 	});
 });

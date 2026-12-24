@@ -144,9 +144,9 @@ for (const size of SIZES) {
 		}, testInfo) => {
 			await page.setViewportSize(size);
 			await firstRunSetup(page, server);
-			await page.goto("/settings/security");
+			await page.goto("/settings/sign-in");
 			await expect(
-				page.getByRole("heading", { name: "Security & keys", level: 1 }),
+				page.getByRole("heading", { name: "Sign-in security", level: 1 }),
 			).toBeVisible();
 			await expectFullWidthShell(page, size.width);
 			await maximize(page, "settings");

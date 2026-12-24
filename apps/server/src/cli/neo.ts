@@ -22,9 +22,9 @@ import { endTimedOutOnPurpose } from "../auth/sessions.js";
 import { issueSetupToken } from "../auth/setup-token.js";
 import { clearTotp, createTotp } from "../auth/totp.js";
 import { runMigrations } from "../db/migrate.js";
-import type { Db } from "../db/open.js";
-import { openDb } from "../db/open.js";
-import { owner, session, sshKey } from "../db/schema.js";
+import { type Db, openDb } from "../db/open.js";
+import { owner, session, sshKey, stackExposure } from "../db/schema.js";
+import { RouteStore } from "../gateway/routes.js";
 import { readGatewaySettings, setGatewayLocked } from "../gateway/service.js";
 import { encrypt } from "../secrets/cipher.js";
 import { generateKeyFile, loadKeyFile } from "../secrets/keyfile.js";
@@ -32,9 +32,10 @@ import { unwrapWithRecovery, wrapKeyForRecovery } from "../secrets/recovery.js";
 import { generateEd25519 } from "../secrets/sshkey.js";
 import { EXIT } from "./exit.js";
 import type { RestoreSelfDeps } from "./restore-self.js";
+import type { WallCheckCliDeps } from "./wall-check.js";
 
 const USAGE =
-	"Usage: neo reset-password | disable-2fa | sessions revoke [<session-id>] | device list | device approve [--button] | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes]   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)";
+	"Usage: neo reset-password | disable-2fa | sessions revoke [<session-id>] | device list | device approve [--button] | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)";
 /**
  * A name from the database as one safe field on the terminal: control, C1, separator and bidi characters (and the tab that splits the
  * columns) print as `\u{hex}`, so a name cannot act on the terminal or make a line read differently from what it is.
@@ -283,15 +284,60 @@ export function ensureDefaultSshKey(
 		.immediate();
 }
 
+/** `gateway route-auth <label> none`: opens one address, and says what it asked before. */
+function openAddress(db: Db, now: number, label: string, io: CliIo): number {
+	const routes = new RouteStore(db, () => now);
+	const route = routes.list().find((r) => r.label === label);
+	// a stack keeps the choice in its own row too, and alone while the name is switched off
+	const name = db
+		.select()
+		.from(stackExposure)
+		.where(eq(stackExposure.label, label))
+		.get();
+	const was = route?.auth ?? name?.auth;
+	if (was === undefined) {
+		io.err(`There is no address named ${printable(label)}.`);
+		return EXIT.failed;
+	}
+	if (route?.owner.kind === "vscode") {
+		io.err("The VS Code server is only reachable through the neod desktop.");
+		return EXIT.failed;
+	}
+	if (was === "none" && (name?.auth ?? "none") === "none") {
+		io.out(`${label}: already none; nothing to do.`);
+		return EXIT.done;
+	}
+	if (name)
+		db.update(stackExposure)
+			.set({ auth: "none", updatedAt: now })
+			.where(eq(stackExposure.id, name.id))
+			.run();
+	if (route) routes.setAuth(route.id, "none", { widen: true });
+	writeAudit(db, now, {
+		actor: ACTOR,
+		action: `gateway.route.auth none (was ${was})`,
+		target: label,
+	});
+	io.out(
+		`${label}: was ${was}, now none. Anyone who reaches the address gets in without a sign-in by neod.`,
+	);
+	return EXIT.done;
+}
+
 /** Runs one command and returns the exit code. `env`, `io` and `now` are parameters so a test can drive it. */
 export async function runNeo(
 	argv: string[],
 	env: NodeJS.ProcessEnv,
 	io: CliIo,
 	now: () => number = Date.now,
-	extras: { restoreSelf?: RestoreSelfDeps } = {},
+	extras: { restoreSelf?: RestoreSelfDeps; wallCheck?: WallCheckCliDeps } = {},
 ): Promise<number> {
 	const [command, sub, ...rest] = argv;
+	if (command === "docker" && sub === "wall-check" && rest.length === 0) {
+		// its own program: it must not migrate the database, and it alone here needs Docker (cli/wall-check.ts)
+		const { wallCheck } = await import("./wall-check.js");
+		return wallCheck(env, io, extras.wallCheck);
+	}
 	if (command === "backups" && sub === "restore-self") {
 		// root only, and its own program: it opens a repository, restores and swaps neo's data in place (cli/restore-self.ts)
 		const { restoreSelf } = await import("./restore-self.js");
@@ -353,6 +399,24 @@ export async function runNeo(
 		} catch (error) {
 			io.err(error instanceof Error ? error.message : "The command failed.");
 			return EXIT.failed;
+		}
+	}
+	if (
+		command === "gateway" &&
+		sub === "route-auth" &&
+		rest.length === 2 &&
+		rest[1] === "none"
+	) {
+		// The way out when an address cannot be opened from the panel: from the host itself (root).
+		const db = openDb(env.NEO_DB ?? DEFAULT_DB);
+		try {
+			runMigrations(db);
+			return openAddress(db, now(), rest[0] ?? "", io);
+		} catch (error) {
+			io.err(error instanceof Error ? error.message : "The command failed.");
+			return EXIT.failed;
+		} finally {
+			db.$client.close();
 		}
 	}
 	if (
@@ -620,4 +684,9 @@ if (import.meta.url === pathToFileURL(entry).href) {
 				}
 			: {}),
 	});
+	// `docker wall-check` looks at shares: one that hangs must not keep the command alive
+	if (process.argv[2] === "docker") {
+		const { leave } = await import("../jobs/leave.js");
+		leave(Number(process.exitCode ?? 0));
+	}
 }

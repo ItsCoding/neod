@@ -132,6 +132,14 @@ Its sessions run in tmux in the machine, and the pasted files go the same way.
   reach its box.
 - **A machine that moves** keeps its access: it follows the machine's UUID.
 
+### Files of machines on the second box
+
+The group "Machines" of the Files app lists the machines of both boxes, each with its box's chip and colour. Their files work
+as on the first box once terminal access is set up: neod signs in directly at the machine's own LAN address, not through the
+second box, and writes nothing on the second box itself. A machine with a network card that is not on the LAN bridge stays at
+"Set up access once". While a box is away its machines are shown as they were last known; one that ran at a known address is
+still tried, and its disks are shown again when the box is back. The second box's own folders cannot be browsed.
+
 ## Removing a box
 
 Remove deletes the panel's key on the box and the pin the panel kept for it. Nothing on the box is stopped, and the box can be
@@ -140,7 +148,8 @@ added again later.
 - If the panel still lists machines or apps on that box, it refuses and offers to forget them. They keep running on the box;
   the panel stops showing them. For apps, forgetting also deletes what the panel kept of them: their settings, revisions and
   secrets. Their folders and volumes stay on that computer.
-- While an app of that box is being deployed or changed, the box is not removed. Wait for it to finish, or cancel it.
+- While an app of that box is being deployed or changed, or one of its machines is being backed up, restored or moved, the box
+  is not removed. Wait for it to finish, or cancel it.
 - If the box was online, it deletes the panel's key files itself, and the panel says it was removed.
 - If the box was offline, it could not, and the panel says so. Run `sudo neo box leave` on that computer later; it removes the
   two key files, and until then the panel's old key still opens the box.
@@ -161,11 +170,13 @@ back), it compares the two releases.
   tries once per release, then raises an item and shows the reason on the box's card with **Try again**.
 - **Machines and apps keep running.** Updating a box does not stop its machines or containers, or restart libvirt, QEMU or its
   network. Docker is restarted only when neod changed its settings.
-- **It waits for an app.** While an app of that box is being deployed or changed, the box's release is not switched. After half an
-  hour Home says so; cancel that job to update at once. Updating the first box does not wait: what runs on the second box goes on,
-  and is followed again afterwards.
-- **A first box installed by hand** has no signed build to send. Update it once in Settings > Updates (or run the installer
-  again from a signed release); the panel says so on the box's card.
+- **It waits for an app, and for a machine's backup, restore or move.** While an app of that box is being deployed or changed,
+  or one of its machines is being backed up, restored or moved, the box's release is not switched. After half an hour Home says
+  so; cancel that job to update at once. Updating the first box does not wait: what runs on the second box goes on, and is
+  followed again afterwards.
+- **A first box installed by hand** has no signed build to send: `install.sh` keeps none, also when you run it from a signed
+  release. The first update in Settings > Updates keeps one. That needs a release newer than the installed one; until then
+  the panel says on the box's card that it has nothing to send.
 - **Once, after this update:** terminal access that was set up for a machine of the second box while it was on that box's NAT
   network: remove it on the machine's page and set it up again.
 
@@ -202,6 +213,8 @@ on box-2 is not answering yet." (with your box's name). A box without Docker by 
   `/etc/docker/daemon.json` where they are missing and then restarts Docker: without `live-restore` your containers stop, and
   only those with the restart policy `always` or `unless-stopped` come back by themselves. Its firewall also keeps your
   containers off your LAN and tailnet (DNS stays open), even when `daemon.json` did not change.
+- **What Compose can open** there is limited as on the first box ([stack-files.md](stack-files.md#what-compose-can-open)). Home
+  on the first box does not say when the second one cannot do it: the deploy log and `verify.sh` on that box do.
 - **Removing neod** from the second box keeps Docker, its containers and volumes, and what is in `/srv/stacks`.
 
 ### Using it from the first box
@@ -313,23 +326,60 @@ addresses, sleep, hooks, LAN access and automatic updates; backups; a seccomp pr
 ## Backing up and restoring machines of the second box
 
 A machine on the second box is backed up like one on the first: **Backups** lists it, the schedule and the retention are the same,
-and a backup goes to the same repository or share. Its disks are copied on the box that has them and sent to the first box over
-the connection, so nothing is written to the second box's own disks except a temporary copy of the disk of a running machine.
+and a backup goes to the same repository or share.
 
-- **Room.** A backup of a running machine needs room for that temporary copy in the storage of the box the machine is on. A backup
-  into the repository is staged on the first box first and needs room there for the staged copy; a backup to a folder or share
-  needs room at the destination. If a place does not fit, the backup is refused and says how much room it needs and how much is
-  free; it is never saved unencrypted instead.
+**Into the repository** its disks are read where they lie on the second box and sent to the first box, which puts them into the
+repository. No copy of a disk is made on either box. The repository's password stays on the first box; the second box never
+gets it. Which machines are copied first instead is the same list as on the first box
+([Backups of virtual machines](vm-backups.md#when-neod-copies-the-disks-first-instead)); the run's history says so.
+
+For a running machine a small service of its own on the second box makes the working layer, watches the free room there, and
+merges the layer back. It does not live in the connection: the first box tells it every 15 seconds that it is still reading.
+
+| What happens | What the second box does | What you see |
+|---|---|---|
+| The backup is read to the end | Merges when the first box asks | The backup |
+| You cancel it, or the share fails | Merges at once | No backup |
+| The connection is gone for 5 minutes, or the first box is off that long | Merges by itself | No backup: "The connection to <box> was gone for more than 5 minutes, ..." |
+| The first box cannot reach it to ask for the merge | Merges by itself after 5 minutes without word | No backup: "neod could not reach <box> to merge the machine's disks; ..." |
+| Its disk gets too full | Stops the backup and merges | No backup, with how much room was left |
+| It is restarted or switched off | Merges on its way down, before libvirt stops. The restart waits for that, at most 15 minutes; what is not merged by then, neod merges afterwards | No backup |
+| It loses power | Nothing. neod on the first box merges when the box is connected again | No backup |
+| The backup takes more than 48 hours | Merges | No backup |
+
+A layer is never deleted before libvirt has switched the machine back to its disks. A backup is kept only when the second box
+says that it merged every disk and did so because the first box asked: else the disk may have changed while it was read, and
+the next backup starts from the beginning.
+
+While a layer that was left behind is there, new backups, exports, moves and restores of that machine are refused until it is
+merged, as on the first box ([If something goes wrong](vm-backups.md#if-something-goes-wrong)). A machine that is shut down
+when the second box is restarted may stay on its layer too, since the merge would have to start it. neod merges such a layer
+when the box is connected, and Home says when it cannot, with the box's name; a command you have to type is typed in that box's Terminal. If
+the second box lost power and the first box is off, the machine runs on its layer until the first box is back, and nothing
+watches the room meanwhile.
+
+- **Room.** A backup that reads a running machine in place needs room for the working layers only, in the machine storage of the
+  second box: twice 5 % of the machine's disks (at least 2 GiB), and 1 GiB more. The first box needs only about 0.3 GiB.
+  A backup that copies first (into a folder or share, or one of the machines that are copied) needs room for a temporary copy
+  of a running machine's disk on the second box; into the repository also room on the first box for the staged copy; to a
+  folder or share room at the destination. If a place does not fit, the backup is refused and says how much room it needs and
+  how much is free; it is never saved unencrypted instead.
+- **While a disk is cloned there.** libvirt lets no working layer be made in the second box's machine storage while a disk is
+  being cloned in it. The backup says "Waiting for <box>: ..." and tries again for up to 10 minutes, then fails.
 - **The box is off.** A scheduled backup of a machine on a box that does not answer counts as missed, not failed: it leaves no
   failed entry and is not tried again every half minute. When the box is back the backup runs, if that is within the day it was
   due; a backup that is a day late is left for the next planned time. A backup you start by hand is refused with the reason.
+  The same goes while the box runs another release than the first one. A backup that was cut off is not continued: the next one
+  reads the disks from the beginning.
 - **A damaged disk.** A disk file of no bytes (a crash truncated it) is not saved as an empty disk: the backup fails and says which disk
   looks damaged. The same goes for a UEFI variable store that names a backing file: it is not copied or restored, because libvirt
   would follow the name.
-- **A connection that breaks during a backup.** The backup fails and the temporary copy is removed as soon as the box answers
-  again; if it does not, the panel removes it when the box is back, by its name (it carries the number of the backup job), even if
-  another machine of that box cannot be read just then. The working folder a killed backup leaves on the first box is removed
-  after an hour.
+- **A connection that breaks while a disk is copied first.** The backup fails and the temporary copy is removed as soon as the
+  box answers again; if it does not, the panel removes it when the box is back, by its name (it carries the number of the backup
+  job), even if another machine of that box cannot be read just then. The working folder a killed backup leaves on the first box
+  is removed after an hour.
+- **A full disk on the second box.** A layer that was left behind is merged by a new service on that box, which needs a little
+  free room to start: on a completely full disk, free some first.
 - **Mostly empty disks.** A disk is stored on the first box as a sparse file: its empty parts take no room there. Restoring writes
   the whole disk on the box (libvirt's upload does not keep holes), and the room check counts the whole disk, so it is exact.
 - **Restore asks which box.** A new machine is made on the box you choose; it starts as the box of the machine in the backup. The
@@ -404,6 +454,9 @@ All of this is there only with a second box.
   again from what was kept. A machine that both boxes define gets one button per box: the other one is shut down the normal way
   first if it runs, and only its definition is removed. It asks for the password, and it refuses when what neod sees is no longer
   what you read.
+- **Forget the move.** When the copy of a finished move was deleted, you can have the original defined again, or, for a machine
+  you deleted on purpose, forget the move. That deletes no file, but drops the saved definition: **Go back** is over, and neod
+  cannot bring the machine back. When the first box is also gone for good, forgetting is all that is offered.
 - **A settle that is cut off** (a step fails, a box drops out, neod restarts) keeps to what you chose. neod writes the choice
   down before the first step it cannot take back. At its next look it finishes exactly that once the box you chose is the only
   one that has the machine; in any other state it does nothing by itself, and Home asks again.
@@ -471,8 +524,8 @@ and the Disk app lists them as owned by the original. It takes room: delete it w
   Choose **Go back** again in Machines, or, while the copy is still there, keep it with **Settle this move**, "Keep it on (box)".
   That also works while the box is away, and does not call it gone for good. Once neod has begun to delete the copy, or did not find
   it any more, "Keep it" is not offered: the machine may be on neither box. Home says so until a box has it again, also while a box is
-  away and after a restart. **Go back** brings the original back when both boxes answer. It also deletes what is left of the copy's
-  disks: Home and the dialog name them and say when they were written since the move, and "Settle this move" keeps them. The same
+  away and after a restart. **Go back** brings the original back when both boxes answer and all of the original's disks are still
+  there. It also deletes what is left of the copy's disks: Home and the dialog name them and say when they were written since the move, and "Settle this move" keeps them. The same
   notice comes when you deleted the moved machine yourself and its original is still kept. After a restart of neod in the middle, neod
   goes on only when both boxes answer, the copy is off, and its disks are as they were when neod had shut it down; otherwise it
   asks in the same way. When it goes on, the original stays switched off: Home says so when it ran before the move, and where the UEFI and
@@ -657,10 +710,11 @@ as one fixed job with a fixed script: no word of what you click is ever put into
 
 - **Before it starts** the panel says what it will do and write: how much memory it will test, how much it will write to the
   disk, about how many minutes it takes, how many machines are running (they slow the test down and are slowed down by it) and
-  which Debian packages it would install first. Nothing is installed until you agree: `smartmontools` (disk health),
-  `memtester`, `fio` (disk speed) and `sysbench` (processor). They come from the box's Debian mirrors, once. Debian starts
-  `smartd` (a service that watches every drive and mails root) when `smartmontools` is installed; if the check brought the
-  package, it switches that service off again. A `smartmontools` that was there before is left as it was.
+  which Debian packages it would install first. Nothing is installed until you agree: `memtester`, `fio` (disk speed),
+  `sysbench` (processor) and, where the installer could not bring it, `smartmontools` (disk health; the installer installs it
+  for the drive health of Disk > Drives, on both boxes). They come from the box's Debian mirrors, once. Debian starts `smartd`
+  (a service that watches every drive and mails root) when `smartmontools` is installed; if the check brought the package, it
+  switches that service off again. A `smartmontools` that was there before is left as it was.
 - **It refuses to start** while a backup, a restore, a move, an update, a download, an image or stack job, a machine being
   created or a disk job runs on that box, and says which; try again when it is over. The other way round too: **while a check
   runs on the first box, heavy work does not start next to it.** A backup, a restore, a move, a deployment, a download, an image
@@ -773,6 +827,9 @@ The screens use the quick disk test only. The full test, which takes hours, is n
 Apart from the colours above, nothing changes while there is one box, or where Settings is not allowed (the boxes are not read
 there).
 
+- **Disk > Drives.** The drives stand under a heading per box, with each box's health and writes (`docs/disk.md`, "Drive health").
+  The second box's drives are only looked at: no partitions, no buttons. While it is off its cards keep the last values and say
+  from when; **Check now** waits until it answers.
 - **Machines list.** Each machine carries a chip with its box's name and colour, and a second row of filter chips ("All boxes",
   each box, with counts) sits beside the status filter. The sidebar names the box under each machine and, in place of the host
   capacity, shows **Free on each box** (free memory and free disk of each; a box that is not online says so and shows no numbers).

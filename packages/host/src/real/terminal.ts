@@ -1736,7 +1736,12 @@ export function createRealTerminal(
 			// A program that does not die must not hold the shutdown.
 			let timer: ReturnType<typeof setTimeout> | undefined;
 			await Promise.race([
-				Promise.all([...attached.values(), ...shellFiles]),
+				// (a run that brings the tmux settings up to date too: its ssh holds a sign-in and a private folder)
+				Promise.all([
+					...attached.values(),
+					...shellFiles,
+					...settling.values(),
+				]),
 				new Promise<void>((resolve) => {
 					timer = setTimeout(resolve, DRAIN_TIMEOUT_MS);
 				}),

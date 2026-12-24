@@ -15,7 +15,17 @@ import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { encodeMove, MOVE_TYPE, startDrag } from "./drag";
 import { FilesBrowser } from "./FilesBrowser";
 import { type FilesTarget, FilesTargetProvider } from "./target";
-import { createFakeFs, HOME } from "./test-fixtures";
+import { createFakeFs, HOME, nobodyUses } from "./test-fixtures";
+
+const VM_UUID = "1f0e9b2a-4c3d-4e5f-8a9b-0c1d2e3f4a5b";
+const VM: FilesTarget & { kind: "machine" } = {
+	kind: "machine",
+	machineId: VM_UUID,
+	machine: "vm",
+	account: "user",
+};
+/** What a drag of its rows says about them. */
+const VM_MARK = `machine:${VM_UUID}`;
 
 const fake = createFakeFs();
 const api = vi.hoisted(() => ({
@@ -35,6 +45,9 @@ vi.mock("@/lib/trpc", () => ({
 			list: { query: api.list },
 			stat: { query: api.stat },
 			rename: { mutate: api.rename },
+			placeInfo: {
+				mutate: (input: { paths: string[] }) => nobodyUses(input),
+			},
 			copy: { mutate: api.copy },
 		},
 	},
@@ -227,13 +240,7 @@ describe("dragging items to move them", () => {
 	});
 
 	it("rows cannot be dragged in a session that only watches", async () => {
-		renderBrowser({
-			sessionId: "s1",
-			device: "d1",
-			kind: "machine",
-			machine: "vm",
-			readOnly: true,
-		});
+		renderBrowser({ ...VM, readOnly: true });
 		const notes = await row("notes.txt");
 		expect(notes.getAttribute("draggable")).not.toBe("true");
 	});
@@ -469,17 +476,11 @@ describe("dropping rows that another pane or window dragged", () => {
 	});
 
 	it("refuses a drop into a read-only pane, with its message", async () => {
-		renderBrowser({
-			sessionId: "s1",
-			device: "d1",
-			kind: "machine",
-			machine: "vm",
-			readOnly: true,
-		});
+		renderBrowser({ ...VM, readOnly: true });
 		await row("notes.txt");
 		drop(
 			screen.getByRole("region", { name: "Files" }),
-			fromElsewhere(HOME, ["notes.txt"], { target: "vm" }),
+			fromElsewhere(HOME, ["notes.txt"], { target: VM_MARK }),
 		);
 		expect(
 			await screen.findByText(/only watches the terminal session/),
@@ -602,39 +603,30 @@ describe("dropping rows that another pane or window dragged", () => {
 		await waitFor(() => expect(api.rename).toHaveBeenCalledTimes(1));
 	});
 
-	it("a pane of a machine renames through its own session when the rows come from the same machine", async () => {
-		renderBrowser({
-			kind: "machine",
-			sessionId: "s1",
-			device: "d1",
-			machine: "vm",
-		});
+	// the rows of a window opened from a terminal session and of one opened from the sidebar say the same machine
+	it("a pane of a machine renames by its UUID when the rows come from the same machine", async () => {
+		renderBrowser(VM);
 		await row("notes.txt");
 		drop(
 			screen.getByRole("region", { name: "Files" }),
-			fromElsewhere(`${HOME}/docs`, ["a.txt"], { target: "vm", session: "s1" }),
+			fromElsewhere(`${HOME}/docs`, ["a.txt"], { target: VM_MARK }),
 		);
 		await waitFor(() =>
 			expect(api.rename).toHaveBeenCalledWith({
 				from: `${HOME}/docs/a.txt`,
 				to: `${HOME}/a.txt`,
-				session: "s1",
-				device: "d1",
+				machine: VM_UUID,
 			}),
 		);
 	});
 
 	it("a read-only pane takes the drop (to say no) but lights up nothing", async () => {
-		renderBrowser({
-			sessionId: "s1",
-			device: "d1",
-			kind: "machine",
-			machine: "vm",
-			readOnly: true,
-		});
+		renderBrowser({ ...VM, readOnly: true });
 		await row("notes.txt");
 		const list = screen.getByRole("region", { name: "Files" });
-		const dataTransfer = fromElsewhere(HOME, ["notes.txt"], { target: "vm" });
+		const dataTransfer = fromElsewhere(HOME, ["notes.txt"], {
+			target: VM_MARK,
+		});
 		fireEvent.dragOver(list, { dataTransfer });
 		fireEvent.dragOver(await row("target"), { dataTransfer });
 		expect(list.className).not.toMatch(/is-over/);

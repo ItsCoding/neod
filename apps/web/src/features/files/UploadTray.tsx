@@ -7,6 +7,9 @@ import { AUTO_CLEAR_MS, progressText, uploadStats } from "./upload-rate";
 import type { FolderUploadItem, FolderUploads } from "./useFolderUploads";
 import type { UploadItem, Uploads } from "./useUploads";
 
+/** A row the saved server's refusal held back; the reason and "Try again" are said once for all of them. */
+const NOT_UPLOADED = "Not uploaded";
+
 const LABEL: Record<UploadItem["state"], string> = {
 	queued: "Waiting",
 	checking: "Checking",
@@ -53,7 +56,9 @@ function Row({ item, uploads }: { item: UploadItem; uploads: Uploads }) {
 									Date.now(),
 								),
 							)
-						: LABEL[item.state]}
+						: item.stopped
+							? NOT_UPLOADED
+							: LABEL[item.state]}
 				</span>
 				{item.state === "exists" ? (
 					<>
@@ -69,7 +74,7 @@ function Row({ item, uploads }: { item: UploadItem; uploads: Uploads }) {
 						</Button>
 					</>
 				) : null}
-				{item.state === "error" ? (
+				{item.state === "error" && !item.stopped ? (
 					<Button size="sm" onClick={() => uploads.retry(item.id)}>
 						Try again
 					</Button>
@@ -102,7 +107,7 @@ function Row({ item, uploads }: { item: UploadItem; uploads: Uploads }) {
 					ariaLabel={`Upload of ${item.name}`}
 				/>
 			) : null}
-			{item.state === "error" && item.error ? (
+			{item.state === "error" && item.error && !item.stopped ? (
 				<p className="fb-up-e">{item.error}</p>
 			) : null}
 		</li>
@@ -158,7 +163,9 @@ function FolderRow({
 						? `${plural(item.doneFiles, "file", "files")} of ${item.files.toLocaleString()}, ${progressText(item.loaded, item.bytes, uploadStats(item.loaded, item.bytes, item.startedAt, Date.now()))}`
 						: item.state === "done"
 							? `${plural(item.files, "file", "files")}${item.skipped > 0 ? `, ${item.skipped} left alone` : ""}`
-							: FOLDER_LABEL[item.state]}
+							: item.stopped
+								? NOT_UPLOADED
+								: FOLDER_LABEL[item.state]}
 				</span>
 				{busy ? (
 					<Button
@@ -212,7 +219,7 @@ function FolderRow({
 			) : null}
 			{item.state === "error" ? (
 				<>
-					<p className="fb-up-e">{item.error}</p>
+					{item.stopped ? null : <p className="fb-up-e">{item.error}</p>}
 					{item.removable ? (
 						<div className="fb-up-ask">
 							<span>
@@ -307,6 +314,8 @@ export function UploadTray({
 	const folderItems = folders?.items ?? [];
 	useAutoClear(uploads, folders);
 	if (uploads.items.length === 0 && folderItems.length === 0) return null;
+	const stopped =
+		uploads.items.find((i) => i.stopped) ?? folderItems.find((i) => i.stopped);
 	const finished =
 		uploads.items.some(
 			(i) =>
@@ -336,6 +345,20 @@ export function UploadTray({
 					</Button>
 				) : null}
 			</div>
+			{stopped ? (
+				<div className="fb-up-ask fb-up-stopped" role="alert">
+					<span>{stopped.error}</span>
+					<Button
+						size="sm"
+						onClick={() => {
+							uploads.retryStopped();
+							folders?.retryStopped();
+						}}
+					>
+						Try again
+					</Button>
+				</div>
+			) : null}
 			<ul>
 				{folders
 					? folderItems.map((item) => (

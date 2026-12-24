@@ -7,14 +7,19 @@ import {
 	type AptUnitView,
 	AptUpgradeListArgs,
 	BundleRunId,
+	kernelReleaseOf,
 	NeoError,
+	parseKernelLines,
 	rebootReason,
 } from "@neo/shared";
 
 // The apt units of the mock helper (`apt.*`, `system.reboot`): the same shapes and refusals as the real helper, a scripted run
 // with a fixture log. A run lasts `runMs` of the mock clock, or until `finish` is called when `manual` is set.
 
-/** What neo-apt-check.service writes on a Debian 13 host with three updates, one of them from the security archive. */
+/**
+ * What neo-apt-check.service writes on a Debian 13 host with three updates, two of them from the security archive, and a
+ * security kernel that `upgrade` keeps back.
+ */
 export const MOCK_APT_CHECK_LOG = `== update ==
 Hit:1 http://deb.debian.org/debian trixie InRelease
 Get:2 http://deb.debian.org/debian-security trixie-security InRelease [43.4 kB]
@@ -44,8 +49,48 @@ Conf openssh-server (1:10.0p1-7 Debian:13.1/stable, Debian-Security:13/stable-se
 'http://deb.debian.org/debian/pool/main/b/base-files/base-files_13.8%2bdeb13u1_amd64.deb' base-files_13.8+deb13u1_amd64.deb 72560 SHA256:aa
 'http://deb.debian.org/debian-security/pool/updates/main/o/openssl/libssl3t64_3.5.1-1%2bdeb13u1_amd64.deb' libssl3t64_3.5.1-1+deb13u1_amd64.deb 2349616 SHA256:bb
 'http://deb.debian.org/debian/pool/main/o/openssh/openssh-server_1%3a10.0p1-7_amd64.deb' openssh-server_1%3a10.0p1-7_amd64.deb 604160 SHA256:cc
+== kernel ==
+neo-kernel-waiting: linux-image-amd64 6.12.41-1 6.12.43-1 linux-image-6.12.43+deb13-amd64
 == end ==
 `;
+
+/** The check of a host where nothing but a kernel waits: `upgrade` keeps it back, so no package is listed. */
+const kernelOnlyLog = (...lines: string[]): string => `== update ==
+Reading package lists...
+== simulate ==
+Reading package lists...
+Building dependency tree...
+Reading state information...
+Calculating upgrade...
+The following packages have been kept back:
+  linux-image-amd64
+0 upgraded, 0 newly installed, 0 to remove and 1 not upgraded.
+== uris ==
+== kernel ==
+${lines.join("\n")}
+== end ==
+`;
+
+const SECURITY_KERNEL =
+	"neo-kernel-waiting: linux-image-amd64 6.12.41-1 6.12.43-1 linux-image-6.12.43+deb13-amd64";
+
+/**
+ * The states of the kernel lines, for the screens of the dev server (`NEO_MOCK_APT`): a security kernel alone, one that is
+ * held, and a newer kernel of Debian's main archive. Anything else: the usual check (`MOCK_APT_CHECK_LOG`).
+ */
+export function mockAptCheckLog(state: string | undefined): string | undefined {
+	if (state === "security-kernel") return kernelOnlyLog(SECURITY_KERNEL);
+	if (state === "held-kernel")
+		return kernelOnlyLog(
+			SECURITY_KERNEL,
+			"neo-kernel-held: linux-image-amd64 /boot has 20 MB free and the new kernel needs about 150 MB. Make room first (sudo apt autoremove removes old kernels).",
+		);
+	if (state === "newer-kernel")
+		return kernelOnlyLog(
+			"neo-kernel-manual: linux-image-amd64 6.12.41-1 6.12.57-1",
+		);
+	return undefined;
+}
 
 const MOCK_UPGRADE_LOG = `Reading package lists...
 Building dependency tree...
@@ -94,6 +139,8 @@ export interface MockApt {
 	securityEnabled(): boolean;
 	/** The packages of `/run/reboot-required.pkgs` (an upgrade that succeeded leaves one). */
 	rebootPackages(): string[];
+	/** `uname -r`: the installed kernel once the host was rebooted, the old one before. */
+	kernelRelease(): string;
 	clearReboot(): void;
 	/** The package lists that `apt.upgrade.list` installed, in order (a run that failed installed nothing). */
 	installedLists(): string[][];
@@ -143,6 +190,8 @@ export function createMockApt(
 
 	let securityOn = false;
 	let rebootPackages: string[] = [];
+	/** The release of the last kernel a run installed: it runs after a reboot. */
+	let installedKernel: string | null = null;
 	/** A check has ended well: the helper only upgrades what the last check listed. */
 	let checkDone = false;
 	const installed: string[][] = [];
@@ -159,7 +208,9 @@ export function createMockApt(
 		if (unit === "upgrade-list" && run?.list) {
 			installed.push([...run.list]);
 			// A new kernel, systemd or libc6 leaves the reboot flag; a new libssl makes nginx need a restart.
-			for (const name of run.list) {
+			const images = parseKernelLines(run.log).installed.map((k) => k.image);
+			if (images[0]) installedKernel = kernelReleaseOf(images[0]);
+			for (const name of [...run.list, ...images]) {
 				if (rebootReason(name) && !rebootPackages.includes(name))
 					rebootPackages = [...rebootPackages, name];
 				if (name.startsWith("libssl") && !services.includes("nginx.service"))
@@ -232,7 +283,16 @@ export function createMockApt(
 		};
 	};
 	const anyRunning = () => UNITS.some((u) => viewOf(u).state === "running");
-	const start = (unit: AptUnit, list?: string[]) => {
+	/** What the kernel step of the list script prints when the last check had a security kernel that can be installed. */
+	const kernelLog = (): string =>
+		[
+			"neo-kernel-begin",
+			...parseKernelLines(checkLog)
+				.waiting.filter((k) => k.held === null)
+				.map((k) => `neo-kernel-installed: ${k.meta} ${k.to} ${k.image}`),
+			"",
+		].join("\n");
+	const start = (unit: AptUnit, list?: string[], securityKernel = false) => {
 		settle();
 		if (anyRunning())
 			throw new NeoError("CONFLICT", "An update run is already in progress");
@@ -243,7 +303,7 @@ export function createMockApt(
 			startedAt: now(),
 			endedAt: null,
 			ok: null,
-			log: logFor(unit),
+			log: securityKernel ? `${logFor(unit)}${kernelLog()}` : logFor(unit),
 			...(list ? { list } : {}),
 		};
 		runs.set(unit, run);
@@ -305,7 +365,11 @@ export function createMockApt(
 				const unknown = parsed.data.packages.find((n) => !known.has(n));
 				if (unknown !== undefined)
 					throw new NeoError("INVALID", `${unknown} is not in the last check`);
-				return start("upgrade-list", parsed.data.packages);
+				return start(
+					"upgrade-list",
+					parsed.data.packages,
+					parsed.data.securityKernel,
+				);
 			}
 			if (op === "apt.needrestart.list") return start("needrestart");
 			if (op === "apt.needrestart.restart") return start("restart-services");
@@ -367,6 +431,8 @@ export function createMockApt(
 			checkLog = text;
 		},
 		starts: () => [...started],
+		kernelRelease: () =>
+			reboots > 0 && installedKernel ? installedKernel : "6.12.41+deb13-amd64",
 		rebootCalls: () => reboots,
 		forceRunning(unit) {
 			counter += 1;

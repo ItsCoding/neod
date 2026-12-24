@@ -9,7 +9,7 @@ import { isLoggedOut, meQueryKey, setCsrfToken } from "@/lib/session";
 import { onSignedOut, setCover } from "@/lib/signed-out";
 import { type FeatureId, reconnectLive, trpcClient } from "@/lib/trpc";
 import { Splash } from "./AuthScreen";
-import { LockScreen } from "./LockScreen";
+import { Cover, LockScreen } from "./LockScreen";
 import { forgetLogOut } from "./logout";
 import { useCoverGuards } from "./useCoverGuards";
 
@@ -206,15 +206,9 @@ export function AuthGate({
 				/>
 			) : restoring ? (
 				// Opaque: nothing of the restored desktop shows until the session is confirmed.
-				<div
-					role="dialog"
-					aria-modal="true"
-					aria-label="Checking the session"
-					className="auth-overlay"
-					tabIndex={-1}
-				>
+				<Cover label="Checking the session">
 					<Splash />
-				</div>
+				</Cover>
 			) : null}
 		</>
 	);

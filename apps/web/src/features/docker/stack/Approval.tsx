@@ -8,7 +8,12 @@ import { Dialog } from "@/components/ui/dialog";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { stackHref } from "@/features/docker/format";
 import { isJobFailure, JobLog, useJob } from "@/features/docker/JobLog";
-import { stackDetailKey, stacksKey } from "@/features/docker/queries";
+import {
+	stackDetailKey,
+	stacksKey,
+	volumePlacesKey,
+	volumesKey,
+} from "@/features/docker/queries";
 import {
 	AllowedList,
 	allAcknowledged,
@@ -48,7 +53,9 @@ function ApprovalDialog({
 	const replaced = current?.token !== shown.token;
 	const far = useStackFar(name);
 	const label = far ? `${name} on ${far.name}` : name;
-	const { job } = useJob(jobId);
+	const { job } = useJob(jobId, {
+		invalidate: [volumesKey, volumePlacesKey],
+	});
 	const approve = useMutation({
 		mutationFn: () => {
 			const opId = crypto.randomUUID();

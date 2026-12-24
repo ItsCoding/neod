@@ -47,6 +47,14 @@ function layerPoint(
 	};
 }
 
+/**
+ * An embedded page with the keyboard gets every key, also the Escape that gives a drag up: out of it. Only for a real
+ * drag, so that a plain press leaves the cursor in the page.
+ */
+export function leaveEmbeddedPage() {
+	if (document.activeElement?.matches("iframe")) window.focus();
+}
+
 /** Runs `step` for the latest pointer position once per animation frame. */
 function drive(
 	session: Session,
@@ -64,6 +72,7 @@ function drive(
 		if (!latest || ended) return;
 		const next = onMove(latest);
 		if (next) {
+			if (!rect) leaveEmbeddedPage();
 			rect = next;
 			writeRect(frame, next);
 		}

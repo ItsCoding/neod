@@ -1,4 +1,5 @@
 import type { AddMountInput, StackDetail } from "@neo/shared";
+import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -16,7 +17,7 @@ import {
 	useDockerShares,
 	useStorageLayout,
 } from "@/features/docker/nas";
-import { useDockerFeatures } from "@/features/docker/queries";
+import { refreshVolumes, useDockerFeatures } from "@/features/docker/queries";
 import { NasPathPicker } from "@/features/docker/stack/NasPathPicker";
 import { messageOf } from "@/features/docker/useStacks";
 import { trpcClient } from "@/lib/trpc";
@@ -36,6 +37,7 @@ export function AddMountDialog({
 }) {
 	const features = useDockerFeatures();
 	const retryAfterConfirm = useRetryAfterConfirm();
+	const queryClient = useQueryClient();
 	const services = stack.services.map((s) => s.name);
 	const [kind, setKind] = useState<Kind>("bind");
 	const [service, setService] = useState(services[0] ?? "");
@@ -136,6 +138,7 @@ export function AddMountDialog({
 						nfs: { mount: nas.share, subdir: nas.rel },
 					}),
 				);
+				refreshVolumes(queryClient);
 			}
 			await retryAfterConfirm(() =>
 				trpcClient.stacks.storage.addMount.mutate({

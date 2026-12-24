@@ -152,6 +152,8 @@ describe("the narrow toolbar", () => {
 		expect(barNames()).toEqual([
 			"Parent folder",
 			"Refresh",
+			// beside the path, as it is on the wide bar
+			"Copy path",
 			"Split",
 			"New",
 			"Upload",
@@ -184,7 +186,7 @@ describe("the narrow toolbar", () => {
 			"Select items",
 			"Show hidden files",
 			"Folder tree",
-			"Type a path",
+			"Go to folder…",
 			"Upload folder",
 			"Open this folder in the terminal",
 			"Home",
@@ -299,12 +301,14 @@ describe("the narrow toolbar", () => {
 		expect(await row("a.txt")).toBeTruthy();
 	});
 
-	it("'Type a path' leaves the field open with the focus in it", async () => {
+	it("'Go to folder…' leaves the field open with the focus in it", async () => {
 		const user = mount();
 		await row("notes.txt");
 		await openMore(user);
-		await user.click(screen.getByRole("menuitem", { name: "Type a path" }));
-		const field = await inBar().findByRole("textbox", { name: "Go to path" });
+		await user.click(screen.getByRole("menuitem", { name: "Go to folder…" }));
+		const field = await inBar().findByRole("combobox", {
+			name: "Go to folder",
+		});
 		// past the menu handing the focus back to its trigger
 		await act(() => new Promise((done) => setTimeout(done, 20)));
 		expect(document.activeElement).toBe(field);
@@ -386,7 +390,7 @@ describe("the width crossing 560 px", () => {
 		width = 900;
 		mount();
 		await row("notes.txt");
-		act(() => button("Type a path").focus());
+		act(() => button("Go to folder…").focus());
 		await resize(400);
 		expect(document.activeElement).toBe(button("More actions"));
 		await resize(900);
@@ -397,7 +401,7 @@ describe("the width crossing 560 px", () => {
 		width = 900;
 		mount();
 		const target = await row("notes.txt");
-		act(() => button("Type a path").focus());
+		act(() => button("Go to folder…").focus());
 		act(() => target.focus());
 		await resize(400);
 		expect(document.activeElement).toBe(target);
@@ -407,12 +411,14 @@ describe("the width crossing 560 px", () => {
 		width = 900;
 		const user = mount();
 		await row("notes.txt");
-		await user.click(button("Type a path"));
-		const field = inBar().getByRole("textbox", { name: "Go to path" });
+		await user.click(button("Go to folder…"));
+		const field = inBar().getByRole("combobox", { name: "Go to folder" });
 		expect(document.activeElement).toBe(field);
 		// a click on empty space: the field loses the focus to nothing, and goes
 		act(() => field.blur());
-		expect(inBar().queryByRole("textbox", { name: "Go to path" })).toBeNull();
+		expect(
+			inBar().queryByRole("combobox", { name: "Go to folder" }),
+		).toBeNull();
 		await resize(400);
 		expect(document.activeElement).toBe(document.body);
 	});

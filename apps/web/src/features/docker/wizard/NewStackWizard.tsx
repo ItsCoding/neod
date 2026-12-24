@@ -10,14 +10,18 @@ import {
 import "../docker.css";
 import { useQueryClient } from "@tanstack/react-query";
 import { Icon } from "@/components/icons";
-import { isPlainClick, NavLink } from "@/components/shell/nav";
+import { DONE, isPlainClick, NavLink } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { PageHeader } from "@/components/ui/page-header";
 import { Progress } from "@/components/ui/progress";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { deploymentsHref, stackHref } from "@/features/docker/format";
-import { stacksKey, useDockerFeatures } from "@/features/docker/queries";
+import {
+	refreshVolumes,
+	stacksKey,
+	useDockerFeatures,
+} from "@/features/docker/queries";
 import { serviceTargets, targetValue } from "@/features/docker/targets";
 import { usePublicHostnames } from "@/features/docker/tunnel";
 import {
@@ -321,6 +325,7 @@ export function NewStackWizard() {
 				trpcClient.stacks.create.mutate(input),
 			);
 			void queryClient.invalidateQueries({ queryKey: stacksKey });
+			refreshVolumes(queryClient);
 			if (s.src === "git") {
 				// The auto-deploy mode is a setting of the stack (create takes none): apply it right away.
 				await trpcClient.stacks.settings.update
@@ -334,7 +339,7 @@ export function NewStackWizard() {
 			}
 			if (created.jobId)
 				setJob({ jobId: created.jobId, name: created.name, box: s.box });
-			else replace(stackHref(created.name));
+			else replace(stackHref(created.name), DONE);
 		} catch (cause) {
 			// only a conflict about the name is shown at the name; "box-2 is offline." is one too
 			const why = messageOf(cause, "");
@@ -463,7 +468,8 @@ export function NewStackWizard() {
 								}
 								direct={direct}
 								checkError={checkError}
-								checkAgain={checkAgainButton}
+								// while the box is away nothing is asked: it is checked by itself once it is back
+								checkAgain={held ? null : checkAgainButton}
 								s={s}
 								patch={patch}
 								check={check}

@@ -291,7 +291,7 @@ describe.each([
 			const { choices, refused, seen } = await plan();
 			expect(choices).toEqual([]);
 			expect(refused).toMatch(
-				/on neither box, and there is no copy to keep\. .*when both boxes answer, "Go back" in Machines brings it back/,
+				/on neither box, and there is no copy to keep\. .*when both boxes answer, "Go back" in Machines brings it back if all its disks are still there/,
 			);
 			await expect(
 				settleStuckMove(m.startDeps, {
@@ -311,6 +311,7 @@ describe.each([
 			);
 			expect((await plan()).choices.map((c) => c.id)).toEqual([
 				"define-original",
+				"forget",
 			]);
 			const view = await goBack();
 			expect(view?.state, view?.message).toBe("succeeded");
@@ -358,7 +359,11 @@ describe("a finished move whose machine no box defines", () => {
 			`${MV} is on neither box`,
 		);
 		await boxTwo("away");
-		await asks(/may be on neither box/, `${MV} may be on neither box`);
+		// nobody looked at the original just now: nothing is promised about it
+		await asks(
+			/may be on neither box\. .*"Go back" in Machines then brings the original back if all its disks are still there$/,
+			`${MV} may be on neither box`,
+		);
 		restart();
 		await asks(/may be on neither box/, `${MV} may be on neither box`);
 		await boxTwo("back");
@@ -367,12 +372,39 @@ describe("a finished move whose machine no box defines", () => {
 		expect(await home()).toEqual([]);
 	});
 
+	test("a delete of the original is refused without a promise about its disks", async () => {
+		await moved();
+		await m.dst.deleteMachine(MV, { deleteDisks: true });
+		await expect(
+			startOriginalDelete(m.startDeps, { uuid: m.uuid }),
+		).rejects.toThrow(
+			/is the only copy and is kept\. Go back to it if all its disks are still there, or keep it$/,
+		);
+	});
+
 	test("the original is not complete either: no promise that going back works", async () => {
 		await moved();
 		await m.dst.deleteMachine(MV, { deleteDisks: true });
 		await m.src.deleteVolume("neo-vms", DISK);
 		expect((await item())?.detail).toMatch(
 			/^mv-1 is on neither box, and not every disk of its original is on box 1 any more, so neod cannot bring it back\. "Settle this move" shows what is there$/,
+		);
+	});
+
+	// a pool that is off, or one volume in it that cannot be read: the box answers, the list of its disks does not
+	test("the disks cannot be listed: Home still says that the machine is on neither box", async () => {
+		await moved();
+		await m.dst.deleteMachine(MV, { deleteDisks: true });
+		m.src.volumes = () =>
+			Promise.reject(new NeoError("INTERNAL", "the pool is not active"));
+		const lines: string[] = [];
+		m.startDeps.log = (line) => lines.push(line);
+		expect((await item())?.detail).toMatch(
+			/^mv-1 is on neither box\. Its original is kept on box 1, but neod cannot list the disks right now, so it cannot say whether "Go back" can bring it back\. Check the machine storage on both computers; neod looks again by itself$/,
+		);
+		// what was wrong is not swallowed
+		expect(lines).toContain(
+			"the disks of mv-1 cannot be listed: the pool is not active",
 		);
 	});
 

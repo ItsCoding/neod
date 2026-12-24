@@ -2,6 +2,7 @@ import { pipeline, type Readable, Transform } from "node:stream";
 import { pipeline as pipelineAsync } from "node:stream/promises";
 import {
 	FILES,
+	FILES_TRANSFERS_BUSY,
 	type FileArchiveSkipped,
 	type FileCopyResult,
 	type FileCount,
@@ -20,6 +21,7 @@ import {
 	type FilesErrorCode,
 	type FilesHome,
 	type FileTreeResult,
+	filesBusyText,
 	NeoError,
 	type NeoErrorCode,
 } from "@neo/shared";
@@ -32,6 +34,7 @@ import {
 } from "./executor.js";
 import { PathLocks } from "./locks.js";
 import type { ByteRange, HelperHeader, HelperRequest } from "./protocol.js";
+import type { WalkEnd, Walked } from "./walk.js";
 
 /** A failure of the file helper: a `NeoError` that also says which kind of file system problem it was. */
 export class FilesFailure extends NeoError {
@@ -70,12 +73,32 @@ const EVERYTHING: FilesCapabilities = {
 	search: true,
 	folderSize: true,
 };
+/** The group and kind of the places `home()` knows; a drive (and a plain list of shares) is a location of yours. */
+const PLACE_GROUPS: Record<string, Pick<FilePlace, "group" | "kind">> = {
+	home: { group: "favorites", kind: "yours" },
+	host: { group: "system", kind: "neod" },
+	stacks: { group: "apps", kind: "apps" },
+	images: { group: "system", kind: "neod" },
+};
 /** Only a file read has a body worth more than this in a small call (its limit is the editor's, 2 MiB). */
 const QUICK_BODY_BYTES = 64 * 1024;
 /** After an upload's answer the helper has this long to be gone; it sends nothing more. */
 const AFTER_ANSWER_MS = 10_000;
 const UPLOAD_ANSWER_MS = 30_000;
 const GRACE_MS = 2000;
+/** `resolve` gives each path its own time; this is for the call as a whole. */
+const RESOLVE_MS = 8000;
+/** A request is one line of at most 64 KiB (helper.ts), so a long list of paths goes in several. */
+const RESOLVE_BATCH_BYTES = 40 * 1024;
+const WALK_ENDS = new Set<WalkEnd>([
+	"dir",
+	"file",
+	"other",
+	"missing",
+	"denied",
+	"avoided",
+	"silent",
+]);
 const ARCHIVE_PLAN_MS = 60_000;
 const COPY_MAX_MS = 30 * 60_000;
 const MAX_QUICK = 8;
@@ -101,6 +124,11 @@ export interface FilesServiceOptions {
 	machine?: string;
 	/** What the audit log puts in front of a path; `machine` when left out. */
 	auditAs?: string;
+	/**
+	 * Home and `/` are taken as there without a look at each. For a machine, where every look is an ssh connection and the
+	 * `home` answer has just said which folder is home.
+	 */
+	placesExist?: boolean;
 	/** What the place can do; everything when left out. */
 	capabilities?: FilesCapabilities;
 	/** How long a delete may take (the quick-call limit; a saved server's walk needs longer). */
@@ -227,6 +255,7 @@ export class FilesService {
 	#machine: string | undefined;
 	#auditAs: string | undefined;
 	readonly #capabilities: FilesCapabilities;
+	readonly #placesExist: boolean;
 	readonly #removeTimeoutMs: number;
 	readonly #writeTimeoutMs: number;
 	readonly maxUploadBytes: number;
@@ -241,6 +270,7 @@ export class FilesService {
 	readonly #archivePlanMs: number;
 	readonly #copyMaxMs: number;
 	readonly #locks = new PathLocks();
+	#avoided: () => string[] = () => [];
 	#quick = 0;
 	#transfers = 0;
 
@@ -253,6 +283,7 @@ export class FilesService {
 		this.#timeoutMs = options.quickTimeoutMs ?? QUICK_TIMEOUT_MS;
 		this.#auditAs = options.auditAs ?? options.machine;
 		this.#capabilities = options.capabilities ?? EVERYTHING;
+		this.#placesExist = options.placesExist ?? false;
 		this.#removeTimeoutMs = options.removeTimeoutMs ?? this.#timeoutMs;
 		this.#writeTimeoutMs = options.writeTimeoutMs ?? this.#timeoutMs;
 		this.#maxQuick = options.maxQuick ?? MAX_QUICK;
@@ -284,6 +315,73 @@ export class FilesService {
 		this.#auditAs = auditAs;
 	}
 
+	/**
+	 * Says which folders must not be touched now (NAS shares that do not answer): asked for every request, which then carries
+	 * them to the helper.
+	 */
+	avoidFrom(avoided: () => string[]): void {
+		this.#avoided = avoided;
+	}
+
+	/** The folders of the shares that must not be touched now. */
+	avoided(): string[] {
+		return this.#avoided();
+	}
+
+	/** The home folder alone: one helper call, where `home()` also looks at every place. */
+	async homePath(): Promise<string> {
+		const { result } = await this.#quickCall({ op: "home" });
+		return String(result.home);
+	}
+
+	/** Where the place with this id is, if there is one. */
+	placePath(id: string): string | undefined {
+		return this.#places.find((place) => place.id === id)?.path;
+	}
+
+	/** Where the places served by the neo user are. */
+	get placePaths(): string[] {
+		return this.#places.map((place) => place.path);
+	}
+
+	/** Where each path really leads, in the order asked; no link into a silent share is followed. */
+	async resolve(paths: readonly string[]): Promise<Walked[]> {
+		const batches: string[][] = [];
+		let bytes = 0;
+		for (const path of paths) {
+			const size = Buffer.byteLength(JSON.stringify(path)) + 1;
+			if (batches.length === 0 || bytes + size > RESOLVE_BATCH_BYTES) {
+				batches.push([]);
+				bytes = 0;
+			}
+			batches[batches.length - 1]?.push(path);
+			bytes += size;
+		}
+		const found: Walked[] = [];
+		// one after the other: they share the quick-call slots with the rest of the panel
+		for (const batch of batches) {
+			const { result } = await this.#quickCall(
+				{ op: "resolve", paths: batch },
+				undefined,
+				RESOLVE_MS,
+			);
+			const entries = result.entries;
+			if (
+				!Array.isArray(entries) ||
+				entries.length !== batch.length ||
+				!entries.every(
+					(e) =>
+						isPlain(e) &&
+						typeof e.real === "string" &&
+						WALK_ENDS.has(e.type as WalkEnd),
+				)
+			)
+				throw this.#nonsense();
+			found.push(...(entries as Walked[]));
+		}
+		return found;
+	}
+
 	async home(): Promise<FilesHome> {
 		const { result } = await this.#quickCall({ op: "home" });
 		const home = String(result.home);
@@ -299,28 +397,58 @@ export class FilesService {
 			},
 			...this.#places.map((place) => ({ ...place, as: "neo" as const })),
 		];
+		// These are the places of a machine, a saved server and the Assistant; the panel's sidebar for this server's files is
+		// built from them (files/places.ts).
+		const complete = (
+			place: (typeof wanted)[number],
+			available: boolean,
+		): FilePlace => ({
+			...place,
+			...(PLACE_GROUPS[place.id] ?? { group: "locations", kind: "yours" }),
+			available,
+			reason: available ? null : "Folder not found",
+			detach: null,
+		});
 		// One after the other: they share the 8 quick-call slots with the rest of the panel, and a place that is
 		// refused for want of a slot must not look like a place that is not there.
 		const places: FilePlace[] = [];
 		for (const place of wanted) {
-			const available = await this.#quickCall({
-				op: "stat",
-				path: place.path,
-			}).then(
-				() => true,
-				() => false,
-			);
-			// Removable drives are a place only while one is mounted (a folder of its own below /media/neo each).
+			const gone = place.id === "home" && result.homeMissing === true;
+			const available =
+				!gone &&
+				(this.#placesExist ||
+					(await this.#quickCall({
+						op: "stat",
+						path: place.path,
+					}).then(
+						() => true,
+						() => false,
+					)));
+			// Removable drives: a place for each one that is mounted (a folder of its own below /media/neo each).
 			if (place.id === "drives") {
-				const mounted = available
+				const entries = available
 					? await this.list(place.path).then(
-							(listing) => listing.entries.length > 0,
-							() => false,
+							(listing) => listing.entries,
+							() => [],
 						)
-					: false;
-				if (!mounted) continue;
+					: [];
+				const drives = entries.filter((entry) => entry.type === "dir");
+				for (const [i, { name }] of drives.entries())
+					places.push({
+						...complete(
+							{
+								id: `drive:${i}`,
+								label: name,
+								path: `${place.path}/${name}`,
+								as: "neo",
+							},
+							true,
+						),
+						detach: { kind: "drive", name, connected: true },
+					});
+				continue;
 			}
-			places.push({ ...place, available });
+			places.push(complete(place, available));
 		}
 		return {
 			home,
@@ -760,6 +888,8 @@ export class FilesService {
 			const started = call;
 			const stop = () => started.abort();
 			input.signal?.addEventListener("abort", stop, { once: true });
+			// called off while the helper was being started: that abort is not heard again
+			if (input.signal?.aborted) stop();
 			// The helper may answer before it has read everything (the name is taken): then its input closes under the pipe.
 			const piped = pipelineAsync(input.stream, started.stdin).catch(() => {});
 			// Once the whole body is in the helper's hands it must answer soon (a machine's helper may not): then it is stopped and the slot freed.
@@ -1056,10 +1186,7 @@ export class FilesService {
 
 	#takeTransfer(): () => void {
 		if (this.#transfers >= this.#maxTransfers) {
-			throw new NeoError(
-				"UNAVAILABLE",
-				"Too many transfers are running; wait for one to finish",
-			);
+			throw new NeoError("UNAVAILABLE", FILES_TRANSFERS_BUSY);
 		}
 		this.#transfers += 1;
 		let released = false;
@@ -1089,10 +1216,12 @@ export class FilesService {
 		return new NeoError(
 			"UNAVAILABLE",
 			error instanceof HelperUnavailable && error.message !== ""
-				? error.message
+				? // neod's own sentence where it has one: the message may name a path of this server
+					(error.own ?? error.message)
 				: this.machine === undefined
 					? `Could not reach the host as ${this.user}`
 					: `Could not reach ${this.machine}`,
+			error instanceof HelperUnavailable && error.own !== undefined,
 		);
 	}
 
@@ -1100,10 +1229,16 @@ export class FilesService {
 		// A task that runs inside `confinedTo` (the Assistant's tools on a directory stack) keeps the helper inside that folder.
 		const folder =
 			this.machine === undefined ? currentConfinement() : undefined;
+		const avoid =
+			this.machine === undefined && request.op !== "home"
+				? this.#avoided()
+				: [];
 		try {
-			return await this.#executor.start(
-				folder === undefined ? request : { ...request, confineTo: folder },
-			);
+			return await this.#executor.start({
+				...request,
+				...(folder === undefined ? {} : { confineTo: folder }),
+				...(avoid.length === 0 ? {} : { avoid }),
+			});
 		} catch (error) {
 			throw this.#unavailable(error);
 		}
@@ -1317,7 +1452,7 @@ export class FilesService {
 		if (this.#quick >= this.#maxQuick) {
 			throw new NeoError(
 				"UNAVAILABLE",
-				`${this.machine ?? "The host"} is busy; try again in a moment`,
+				filesBusyText(this.machine ?? "The host"),
 			);
 		}
 		this.#quick += 1;
@@ -1349,7 +1484,12 @@ export class FilesService {
 						: 0;
 				const chunks: Buffer[] = [];
 				let total = 0;
-				for await (const chunk of call.body) {
+				// This server's own helper may stay behind after its answer, caught in a share that stopped answering: what is
+				// said in the header of a listing or of `resolve` is not held up for its end.
+				const headerOnly =
+					request.op === "resolve" ||
+					(request.op === "list" && this.machine === undefined);
+				for await (const chunk of headerOnly ? [] : call.body) {
 					total += (chunk as Buffer).length;
 					if (total > cap) {
 						call.abort();

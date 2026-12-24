@@ -75,6 +75,8 @@ const server = spawn(process.execPath, ["apps/server/dist/main.js"], {
 		// Settings > Updates works against a pretend GitHub (signed builds per channel, a pretend install); NEO_MOCK_UPDATE_FAIL
 		// (install, health, signature) makes one step fail.
 		NEO_MOCK_RELEASE_FEED: process.env.NEO_MOCK_RELEASE_FEED ?? "1",
+		// more Docker volumes to look at in Files
+		NEO_MOCK_VOLUMES: process.env.NEO_MOCK_VOLUMES ?? "1",
 		NEO_DB: join(dir, "neo.db"),
 		NEO_SECRET_KEY: secretKey,
 		// Jobs write here; the default /var/lib/neo/jobs does not exist on a development machine.
@@ -97,9 +99,12 @@ const server = spawn(process.execPath, ["apps/server/dist/main.js"], {
 		NEO_CLOUDFLARED_TOKEN_FILE: join(dir, "cloudflared", "tunnel.token"),
 		NEO_CLOUDFLARED_LOG: join(dir, "cloudflared", "cloudflared.log"),
 		NEO_SVC_AUTH_SOCKET: join(dir, "svc.sock"),
+		NEO_APP_LOGIN_SOCKET: join(dir, "login.sock"),
 		// The file browser works on this folder as its root (seeded with a few sample files); the mock NFS shares live in another.
 		NEO_MOCK_FILES_DIR: join(dir, "files"),
 		NEO_MOCK_NAS_DIR: join(dir, "nas"),
+		// two mock machines have terminal access, so Files has machines to open
+		NEO_MOCK_MACHINES: process.env.NEO_MOCK_MACHINES ?? "1",
 		// The mock machine job pauses after each step so the wizard shows its progress.
 		NEO_JOB_STEP_DELAY_MS: "600",
 	},

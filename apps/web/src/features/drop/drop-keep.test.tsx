@@ -1,6 +1,6 @@
 import { DEFAULT_DROP_SETTINGS } from "@neo/shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { act } from "react";
 import { describe, expect, it, vi } from "vitest";
@@ -15,6 +15,7 @@ import type { DirectEngine, DirectEntry } from "./direct";
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
 		features: { list: { query: vi.fn().mockResolvedValue([]) } },
+		drop: { settings: { set: { mutate: vi.fn().mockResolvedValue({}) } } },
 	},
 }));
 
@@ -114,5 +115,10 @@ describe("Drop keeps its phone app mounted", () => {
 		await user.clear(quota);
 		await user.type(quota, before);
 		expect(held()).toBe(false);
+		// the same number written another way, saved: nothing is left to lose
+		await user.type(quota, "0");
+		expect(held()).toBe(true);
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		await waitFor(() => expect(held()).toBe(false));
 	});
 });

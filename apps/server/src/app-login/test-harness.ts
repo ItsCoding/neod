@@ -1,0 +1,443 @@
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import type { IncomingHttpHeaders } from "node:http";
+import type {
+	GatewayRoute,
+	LoginPolicy,
+	Network,
+	RouteAuth,
+	RouteOwner,
+} from "@neo/shared";
+import { eq } from "drizzle-orm";
+import fastify, { type FastifyInstance } from "fastify";
+import { createAuth } from "../auth/sessions.js";
+import { runMigrations } from "../db/migrate.js";
+import { type Db, openDb } from "../db/open.js";
+import { appPerson, loginDevice, owner, session, stack } from "../db/schema.js";
+import { ServiceGrants } from "../desktop/grants.js";
+import { createServiceAuthApp } from "../desktop/listener.js";
+import { CHECK_PATH } from "../gateway/caddy-config.js";
+import { saveClient } from "./clients.js";
+import { createAppLogin } from "./wiring.js";
+
+// A small world for the sign-in to apps: the three doors Caddy leads to (the check and the app host's own paths, the
+// sign-in host, the panel), a database, and browsers with cookie jars that follow redirects. The part of Caddy is played
+// by `Browser.request`: the check before every request of an app, identity headers copied from a 2xx answer only.
+
+export const PANEL = "neo.lab.example.net";
+export const LOGIN = "login.lab.example.net";
+export const APP = "immich.lab.example.net";
+export const APP2 = "grafana.lab.example.net";
+export const HOME_IP = "192.168.1.50";
+export const TAILNET_IP = "100.64.0.9";
+
+const NAMES = { base: "example.net", sub: "lab" };
+const IDENTITY = [
+	"remote-user",
+	"remote-email",
+	"remote-name",
+	"remote-groups",
+];
+
+const POLICY: LoginPolicy = {
+	require: "session",
+	tellApp: true,
+	skipLan: false,
+	openPaths: [],
+};
+
+const route = (id: string, label: string, auth: RouteAuth): GatewayRoute => ({
+	id,
+	label,
+	listener: "internal",
+	owner: { kind: "stack", id: label },
+	upstream: {
+		host: "192.168.1.50",
+		port: 3000,
+		scheme: "http",
+		tlsInsecure: false,
+	},
+	access: { kind: "any" },
+	auth,
+	createdAt: 1,
+	updatedAt: 1,
+});
+
+export interface Answer {
+	url: string;
+	status: number;
+	headers: Record<string, string | string[] | number | undefined>;
+	body: string;
+	/** For a request that reached the app: the identity headers it was given. */
+	app?: Record<string, string>;
+}
+
+const sha256 = (text: string) =>
+	createHash("sha256").update(text).digest("hex");
+
+/** A panel session on a known device, as `test/signin.ts` makes it (a test helper the build cannot import). */
+function panelSession(db: Db, network: Network, now: number) {
+	const token = randomBytes(32).toString("hex");
+	const id = randomUUID();
+	const deviceId = randomUUID();
+	db.insert(loginDevice)
+		.values({
+			id: deviceId,
+			tokenHash: sha256(randomUUID()),
+			name: "Test browser",
+			createdAt: now,
+			approvedAt: now,
+			approvedVia: "cli",
+		})
+		.run();
+	db.insert(session)
+		.values({
+			id,
+			tokenHash: sha256(token),
+			ownerId: "owner",
+			createdAt: now,
+			lastSeenAt: now,
+			expiresAt: now + 30 * 24 * 3_600_000,
+			network,
+			deviceId,
+		})
+		.run();
+	return { id, token };
+}
+
+/** A stack with no direct port, as the owner of a route: neod sees what such an app publishes. */
+export function addStack(db: Db, id: string): void {
+	db.insert(stack)
+		.values({
+			id,
+			name: id,
+			sourceKind: "inline",
+			source: { kind: "inline" },
+			tags: [],
+			autoDeploy: {},
+			restartPolicy: "unless-stopped",
+			hooks: {},
+			limits: {},
+			createdAt: 1,
+			updatedAt: 1,
+		} as unknown as typeof stack.$inferInsert)
+		.run();
+}
+
+export async function createWorld(cleanup: Array<() => unknown>) {
+	const db: Db = openDb(":memory:");
+	cleanup.push(() => db.$client.close());
+	runMigrations(db);
+	addStack(db, "immich");
+	addStack(db, "grafana");
+	const clock = { now: 1_800_000_000_000 };
+	db.insert(owner)
+		.values({ id: "owner", passwordHash: "x", createdAt: clock.now })
+		.run();
+	db.update(appPerson)
+		.set({ shortName: "sam", email: "sam@example.com", updatedAt: 1 })
+		.where(eq(appPerson.kind, "owner"))
+		.run();
+	const auth = createAuth(db, {
+		now: () => clock.now,
+		dataKey: randomBytes(32),
+	});
+
+	let routes = [
+		route("loginroute00", "immich", "login"),
+		route("loginroute01", "grafana", "login"),
+	];
+	const ownerOf = (label: string): RouteOwner => ({ kind: "stack", id: label });
+	const clients = {
+		immich: saveClient(db, clock.now, ownerOf("immich"), {
+			name: "Immich",
+			policy: POLICY,
+			enabled: true,
+		}),
+		grafana: saveClient(db, clock.now, ownerOf("grafana"), {
+			name: "Grafana",
+			policy: POLICY,
+			enabled: true,
+		}),
+	};
+
+	const network = (
+		_headers: IncomingHttpHeaders,
+		ip: string | undefined,
+	): Network =>
+		ip?.startsWith("192.168.")
+			? "lan"
+			: ip?.startsWith("100.")
+				? "tailscale"
+				: "internet";
+
+	/** As at a start of neod: everything that is kept in memory is new. */
+	const start = async () => {
+		const grants = new ServiceGrants({
+			clock: () => clock.now,
+			routes: () => routes,
+			names: () => NAMES,
+			isLive: (id) => auth.isActive(id),
+			db,
+			loginEnabled: () => true,
+		});
+		const appLogin = createAppLogin({
+			db,
+			clock: () => clock.now,
+			routes: () => routes,
+			names: () => NAMES,
+			grants,
+			isLive: (id) => auth.isActive(id),
+			session: (cookie, at) => auth.validate(cookie, at),
+			network,
+		});
+		const listener = await createServiceAuthApp({
+			grants,
+			login: appLogin.gate,
+			network: (headers, ip) => network(headers, ip),
+			panelOrigins: () => [`https://${PANEL}`],
+			audit: () => {},
+		});
+		const signIn = await appLogin.signIn();
+		const panel: FastifyInstance = fastify({ logger: false });
+		appLogin.panel(panel, (request) =>
+			network(request.headers, String(request.headers["x-forwarded-for"])),
+		);
+		for (const app of [listener, signIn, panel])
+			cleanup.push(() => app.close());
+		return { grants, listener, signIn, panel };
+	};
+
+	let doors = await start();
+
+	const world = {
+		db,
+		clock,
+		auth,
+		clients,
+		get doors() {
+			return doors;
+		},
+		async restart() {
+			doors = await start();
+		},
+		routes: () => routes,
+		setAuth(label: string, value: RouteAuth) {
+			routes = routes.map((r) =>
+				r.label === label ? { ...r, auth: value } : r,
+			);
+		},
+		setPolicy(label: "immich" | "grafana", change: Partial<LoginPolicy>) {
+			saveClient(db, clock.now, ownerOf(label), {
+				name: label === "immich" ? "Immich" : "Grafana",
+				policy: { ...POLICY, ...change },
+				enabled: true,
+			});
+		},
+		/** A direct port for the app's stack, as the owner adds one. */
+		addPort(label: "immich" | "grafana") {
+			db.update(stack)
+				.set({ direct: { service: "web", containerPort: 80, hostPort: 8000 } })
+				.where(eq(stack.id, label))
+				.run();
+		},
+		/** The app's sign-in switched off or on, its rules as at the start. */
+		setEnabled(label: "immich" | "grafana", enabled: boolean) {
+			saveClient(db, clock.now, ownerOf(label), {
+				name: label === "immich" ? "Immich" : "Grafana",
+				policy: POLICY,
+				enabled,
+			});
+		},
+		/** A browser of the owner; `signedIn`: with a session of the panel on its network. */
+		browser(options: { signedIn?: boolean; ip?: string } = {}) {
+			const browser = new Browser(() => doors, options.ip ?? HOME_IP);
+			if (options.signedIn !== false) world.signIn(browser);
+			return browser;
+		},
+		/** A sign-in of the owner at the panel, on the browser's network; answers the session's id. */
+		signIn(browser: Browser): string {
+			const made = panelSession(db, network({}, browser.ip), clock.now);
+			browser.set(PANEL, "neo_session", made.token);
+			return made.id;
+		},
+	};
+	return world;
+}
+
+export class Browser {
+	private readonly jar = new Map<string, Map<string, string>>();
+	/** Cookie names (or their start) this browser does not keep. */
+	readonly refuses = new Set<string>();
+	/** Every `Set-Cookie` line of every answer. */
+	readonly setCookies: Array<{ host: string; line: string }> = [];
+
+	constructor(
+		private readonly doors: () => {
+			listener: FastifyInstance;
+			signIn: FastifyInstance;
+			panel: FastifyInstance;
+		},
+		public ip: string,
+	) {}
+
+	set(host: string, name: string, value: string): void {
+		const cookies = this.jar.get(host) ?? new Map<string, string>();
+		cookies.set(name, value);
+		this.jar.set(host, cookies);
+	}
+
+	forget(host: string, name: string): void {
+		this.jar.get(host)?.delete(name);
+	}
+
+	forgetAll(host: string): void {
+		this.jar.delete(host);
+	}
+
+	cookies(host: string): Record<string, string> {
+		return Object.fromEntries(this.jar.get(host) ?? []);
+	}
+
+	private cookieHeader(host: string): string | undefined {
+		const cookies = [...(this.jar.get(host) ?? [])];
+		return cookies.length === 0
+			? undefined
+			: cookies.map(([n, v]) => `${n}=${v}`).join("; ");
+	}
+
+	private keep(host: string, header: unknown): void {
+		const lines = Array.isArray(header) ? header : header ? [header] : [];
+		for (const line of lines.map(String)) {
+			this.setCookies.push({ host, line });
+			const [pair = ""] = line.split(";");
+			const at = pair.indexOf("=");
+			const name = pair.slice(0, at);
+			if ([...this.refuses].some((start) => name.startsWith(start))) continue;
+			if (/;\s*Max-Age=0(;|$)/i.test(line)) this.jar.get(host)?.delete(name);
+			else this.set(host, name, pair.slice(at + 1));
+		}
+	}
+
+	/** One request, no redirect followed. By default a top-level navigation. */
+	async request(
+		url: string,
+		options: {
+			method?: string;
+			headers?: Record<string, string>;
+			site?: string;
+		} = {},
+	): Promise<Answer> {
+		const { host, pathname, search } = new URL(url);
+		const method = (options.method ?? "GET") as "GET";
+		const path = `${pathname}${search}`;
+		const cookie = this.cookieHeader(host);
+		const headers: Record<string, string> = {
+			"sec-fetch-mode": "navigate",
+			"sec-fetch-dest": "document",
+			"sec-fetch-site": options.site ?? "none",
+			accept: "text/html,application/xhtml+xml",
+			...(cookie === undefined ? {} : { cookie }),
+			...options.headers,
+		};
+		for (const [name, value] of Object.entries(headers))
+			if (value === "") delete headers[name];
+		const { listener, signIn, panel } = this.doors();
+		const forwarded = { "x-forwarded-for": this.ip };
+		const answer = (response: {
+			statusCode: number;
+			headers: Answer["headers"];
+			body: string;
+		}): Answer => {
+			this.keep(host, response.headers["set-cookie"]);
+			return {
+				url,
+				status: response.statusCode,
+				headers: response.headers,
+				body: response.body,
+			};
+		};
+		if (host === LOGIN)
+			return answer(
+				await signIn.inject({
+					method,
+					url: path,
+					headers: {
+						...headers,
+						...forwarded,
+						host,
+						"x-neo-listener": "app-login",
+					},
+				}),
+			);
+		if (host === PANEL)
+			return answer(
+				await panel.inject({
+					method,
+					url: path,
+					remoteAddress: "127.0.0.1",
+					headers: {
+						...headers,
+						...forwarded,
+						host,
+						"x-forwarded-proto": "https",
+					},
+				}),
+			);
+		const listenerHeaders = {
+			...headers,
+			...forwarded,
+			"x-neo-listener": "svc-auth",
+			"x-forwarded-host": host,
+		};
+		if (pathname.startsWith("/.well-known/neo-"))
+			return answer(
+				await listener.inject({ method, url: path, headers: listenerHeaders }),
+			);
+		const check = await listener.inject({
+			method: "GET",
+			url: CHECK_PATH,
+			headers: {
+				...listenerHeaders,
+				"x-forwarded-method": method,
+				"x-forwarded-upgrade": headers.upgrade ?? "",
+				"x-neo-uri": path,
+			},
+		});
+		// Caddy goes on to the app for a 2xx only; anything else is the answer, as it came
+		if (check.statusCode < 200 || check.statusCode > 299) return answer(check);
+		const app = Object.fromEntries(
+			IDENTITY.flatMap((name) => {
+				const value = check.headers[name];
+				return value ? [[name, String(value)]] : [];
+			}),
+		);
+		return { url, status: 200, headers: {}, body: "the app", app };
+	}
+
+	/** A navigation: redirects followed, at most 20; the trail says where it went. */
+	async go(url: string): Promise<Answer & { trail: string[] }> {
+		const trail = [url];
+		let site = "none";
+		for (let hop = 0; hop < 20; hop++) {
+			const answer = await this.request(trail.at(-1) as string, { site });
+			const location = answer.headers.location;
+			if (answer.status < 300 || answer.status > 399 || !location)
+				return { ...answer, trail };
+			const next = new URL(String(location), answer.url);
+			site =
+				next.host === new URL(answer.url).host ? "same-origin" : "same-site";
+			trail.push(next.href);
+		}
+		throw new Error(`redirected 20 times: ${trail.join(" -> ")}`);
+	}
+
+	/** The href of the first link of a page with this label. */
+	link(answer: Answer, label: string): string {
+		const found = [
+			...answer.body.matchAll(/<a href="([^"]*)"[^>]*>([^<]*)<\/a>/g),
+		].find((m) => m[2] === label);
+		if (!found) throw new Error(`no link "${label}" on ${answer.body}`);
+		return new URL((found[1] as string).replaceAll("&amp;", "&"), answer.url)
+			.href;
+	}
+}

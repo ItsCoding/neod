@@ -6,6 +6,7 @@ import {
 	DiskScanProgress,
 	DiskScanResult,
 } from "./disk.js";
+import { DriveHealthArgs, DriveReading } from "./drive-health.js";
 import {
 	DriveEjectArgs,
 	DriveEjectResult,
@@ -307,15 +308,23 @@ export const AptLogArgs = z.strictObject({ unit: AptUnit });
  * `apt.upgrade.list` (auto-update): upgrade exactly these packages. Every name must be one the last check listed (the helper
  * reads that check itself); the unit's script checks the names and the simulation again.
  */
-export const AptUpgradeListArgs = z.strictObject({
-	packages: z
-		.array(z.string().regex(APT_PACKAGE_NAME))
-		.min(1)
-		.max(APT_MAX_PACKAGES)
-		.refine((names) => new Set(names).size === names.length, {
-			message: "a package is listed twice",
-		}),
-});
+export const AptUpgradeListArgs = z
+	.strictObject({
+		packages: z
+			.array(z.string().regex(APT_PACKAGE_NAME))
+			.max(APT_MAX_PACKAGES)
+			.refine((names) => new Set(names).size === names.length, {
+				message: "a package is listed twice",
+			}),
+		/**
+		 * A waiting Debian security kernel may be installed too (auto-update may reboot). No name goes with it: the root script
+		 * decides from apt's data what may be new (install/apt/neo-apt-security-kernel.sh).
+		 */
+		securityKernel: z.boolean().optional(),
+	})
+	.refine((a) => a.packages.length > 0 || a.securityKernel === true, {
+		message: "there is nothing to upgrade",
+	});
 
 // ---- auto-update: the host bundle (the safety copy taken before a host update) ----
 
@@ -633,6 +642,13 @@ export const HELPER_OPS = {
 		args: DrivesArgs,
 		result: DriveList,
 		timeoutMs: 20_000,
+	},
+	// The health of one drive (Disk > Drives, drive health): smartctl reads it and changes nothing, and a sleeping disk is not woken.
+	// The one argument is a drive id of `disk.drives`; path, device type and options come from the helper's own read and table.
+	"drive.health": {
+		args: DriveHealthArgs,
+		result: DriveReading,
+		timeoutMs: 60_000,
 	},
 	// Disk > Drives, D2: mount, unmount, eject, format and partition a drive. Each one names a drive by the id of `disk.drives` and
 	// a device by its `/dev` path; the helper reads the drives again as root, compares the id and applies the rule of

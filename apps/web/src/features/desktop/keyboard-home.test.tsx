@@ -484,13 +484,96 @@ describe("after a mouse action the keyboard is in the window that looks focused"
 			},
 		);
 
-		it("a press on the title bar of its own window leaves it in the page", async () => {
-			const { d, page } = embedded("list");
-			fireEvent.pointerDown(d.bar("list"), at);
-			fireEvent.pointerUp(d.bar("list"), at);
-			await wait();
-			expect(document.activeElement).toBe(page);
+		it.each(["list", "counter"])(
+			"a press on the title bar of its own window leaves it in the page (%s)",
+			async (app) => {
+				// "list" is in front; "counter" is behind it and comes forward with this press.
+				const { d, page } = embedded(app);
+				const leave = vi.spyOn(window, "focus").mockImplementation(() => {});
+				fireEvent.pointerDown(d.bar(app), at);
+				fireEvent.pointerUp(d.bar(app), at);
+				await wait();
+				expect(leave).not.toHaveBeenCalled();
+				expect(document.activeElement).toBe(page);
+				expect(d.state().focused).toBe(d.win(app).id);
+				leave.mockRestore();
+			},
+		);
+
+		it("takes the keyboard out of the page when its own window is dragged, for the Escape of the drag", () => {
+			const { d } = embedded("list");
+			// jsdom moves no keyboard between pages: what matters is that this page asks for it.
+			const leave = vi.spyOn(window, "focus").mockImplementation(() => {});
+			const bar = d.bar("list");
+			fireEvent.pointerDown(bar, { ...at, clientX: 300, clientY: 100 });
+			expect(leave).not.toHaveBeenCalled();
+			act(() => {
+				fireEvent.pointerMove(bar, {
+					pointerId: 1,
+					clientX: 500,
+					clientY: 300,
+				});
+			});
+			expect(d.controller.drag.get().dragging).toBe(true);
+			expect(leave).toHaveBeenCalledTimes(1);
+			fireEvent.pointerUp(bar, at);
+			leave.mockRestore();
 		});
+
+		// The other two drags that Escape gives up.
+		it.each<[string, (d: Desktop) => Element]>([
+			[
+				"a shared border",
+				() => screen.getByRole("separator", { name: /^Border between/ }),
+			],
+			[
+				"a Dock icon",
+				(d) => d.dock().getByRole("button", { name: "Long list" }),
+			],
+		])(
+			"takes the keyboard out of the page when %s is dragged, once",
+			(_name, target) => {
+				const { d } = embedded("list");
+				const leave = vi.spyOn(window, "focus").mockImplementation(() => {});
+				const held = target(d);
+				const move = (clientX: number) =>
+					act(() => {
+						fireEvent.pointerMove(held, {
+							pointerId: 1,
+							clientX,
+							clientY: 300,
+						});
+					});
+				fireEvent.pointerDown(held, { ...at, clientX: 300, clientY: 100 });
+				expect(leave).not.toHaveBeenCalled();
+				move(400);
+				move(450);
+				expect(leave).toHaveBeenCalledTimes(1);
+				fireEvent.keyDown(document.body, { key: "Escape" });
+				expect(d.controller.drag.get().dragging).toBe(false);
+				leave.mockRestore();
+			},
+		);
+	});
+
+	it("keeps a selection that was dragged from a message's icon into its text", async () => {
+		const d = setup();
+		d.typeIn("list");
+		const toast = document.createElement("div");
+		toast.className = "toast";
+		const icon = document.createElement("span");
+		const text = document.createElement("p");
+		text.textContent = "The session is still open";
+		toast.append(icon, text);
+		document.querySelector(".wm-desktop")?.append(toast);
+		const at = { button: 0, pointerId: 1, pointerType: "mouse" };
+		fireEvent.pointerDown(icon, at);
+		act(() => (document.activeElement as HTMLElement).blur());
+		getSelection()?.selectAllChildren(text);
+		fireEvent.pointerUp(text, at);
+		await wait();
+		expect(document.activeElement).toBe(document.body);
+		expect(String(getSelection())).toBe("The session is still open");
 	});
 
 	it("takes no key from the search palette, while text is selected behind it", async () => {

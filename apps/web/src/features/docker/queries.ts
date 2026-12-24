@@ -11,7 +11,11 @@ import type {
 	Registry,
 	Revision,
 } from "@neo/shared";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import {
+	keepPreviousData,
+	type QueryClient,
+	useQuery,
+} from "@tanstack/react-query";
 import { useFeatureIds } from "@/features/machines/detail/queries";
 import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { trpcClient } from "@/lib/trpc";
@@ -24,6 +28,13 @@ export const stackDetailKey = (name: string) =>
 export const containersKey = ["docker", "containers"] as const;
 export const imagesKey = ["docker", "images"] as const;
 export const volumesKey = ["docker", "volumes"] as const;
+/** The volumes by app that Files lists. Apart from `volumesKey`: what is under that one is rewritten as lists of volumes. */
+export const volumePlacesKey = ["docker", "volume-places"] as const;
+/** After what makes or removes a volume, or changes which container uses one: both lists of volumes are read again. */
+export const refreshVolumes = (client: QueryClient) => {
+	void client.invalidateQueries({ queryKey: volumesKey });
+	void client.invalidateQueries({ queryKey: volumePlacesKey });
+};
 export const networksKey = ["docker", "networks"] as const;
 export const registriesKey = ["docker", "registries"] as const;
 export const cloudflareKey = ["docker", "cloudflare"] as const;

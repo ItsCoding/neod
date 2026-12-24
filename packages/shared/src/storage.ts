@@ -80,6 +80,11 @@ export const NfsMountStatus = z.object({
 	message: z.string().max(300).nullable(),
 	freeBytes: z.number().int().nonnegative().nullable(),
 	sizeBytes: z.number().int().nonnegative().nullable(),
+	/**
+	 * Set while `unmounted` and the automount waits: the share mounts itself on first use. Absent: somebody disconnected it (or
+	 * its automount is not active).
+	 */
+	onDemand: z.boolean().optional(),
 });
 export type NfsMountStatus = z.infer<typeof NfsMountStatus>;
 

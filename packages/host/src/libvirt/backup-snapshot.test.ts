@@ -536,6 +536,115 @@ describe("endBackupSnapshot", () => {
 		expect(order.indexOf(commit)).toBeGreaterThan(order.indexOf(abort));
 	});
 
+	// Two merges of one layer (seen on a real host: neod's recovery merged while a driver merged). The first pivots between
+	// the second one's look and its call, and libvirt then answers the second in these words.
+	const over = {
+		code: 1,
+		stderr: `error: invalid argument: could not find image '${DIR}/fx-linux-disk0.qcow2' beneath '${DIR}/fx-linux-disk0.qcow2' in chain for 'vda'`,
+	};
+	const pivoted = (table: Record<string, Entry> = {}) =>
+		rig({
+			table: {
+				// the look before the merge sees the layer; every later one sees the disk the other merge left
+				"dumpxml --domain fx-linux": [
+					{ stdout: onLayer },
+					{ stdout: FILE_DISK },
+				],
+				"vol-list --pool neo-vms": {
+					stdout: volList("fx-linux-disk0.qcow2", overlay0),
+				},
+				[commit]: over,
+				[deleted]: {},
+				...table,
+			},
+		});
+
+	test("a merge that ended between the look and the call is seen on the machine; its file is left to who merged", async () => {
+		const r = pivoted();
+		expect(await r.backup.endBackupSnapshot("fx-linux", ID)).toBe("merged");
+		expect(names(r.calls)).not.toContain("vol-delete");
+	});
+
+	test("the caller that read the disk is told that it was not their merge", async () => {
+		const r = pivoted();
+		expect(await r.backup.endBackupSnapshot("fx-linux", ID, ["vda"])).toBe(
+			"part",
+		);
+	});
+
+	test("a job that ended before it could be aborted counts the same", async () => {
+		const r = pivoted({
+			"blockjob --domain fx-linux vda --raw": {
+				stdout: " type=Active Block Commit\n bandwidth=0\n",
+			},
+			"blockjob --domain fx-linux vda --abort": {
+				code: 1,
+				stderr: "error: Requested operation is not valid: no active job",
+			},
+		});
+		expect(await r.backup.endBackupSnapshot("fx-linux", ID)).toBe("merged");
+		expect(names(r.calls)).not.toContain("blockcommit");
+	});
+
+	test("the same words while the disk is still on its layer are a failure", async () => {
+		const r = pivoted({ "dumpxml --domain fx-linux": { stdout: onLayer } });
+		await expect(
+			r.backup.endBackupSnapshot("fx-linux", ID),
+		).rejects.toMatchObject({ message: over.stderr.slice("error: ".length) });
+		expect(names(r.calls)).not.toContain("vol-delete");
+	});
+
+	test("a machine that is off by then proves nothing: its definition could have been written by hand", async () => {
+		const r = pivoted({
+			"domstate --domain fx-linux --reason": [
+				{ stdout: "running (booted)\n" },
+				{ stdout: "shut off (destroyed)\n" },
+			],
+		});
+		await expect(
+			r.backup.endBackupSnapshot("fx-linux", ID),
+		).rejects.toMatchObject({ code: "INTERNAL" });
+		expect(names(r.calls)).not.toContain("vol-delete");
+	});
+
+	test("of two disks, only the layer that was merged here is deleted", async () => {
+		const overlay1 = layer("fx-linux-disk1.qcow2");
+		const both = layered(TWO_DISKS, [
+			{ base: "fx-linux-disk0.qcow2", active: overlay0 },
+			{ base: "fx-linux-disk1.qcow2", active: overlay1 },
+		]);
+		const second = `blockcommit --domain fx-linux vdb --active --pivot --wait --base ${DIR}/fx-linux-disk1.qcow2`;
+		const deleted1 = `vol-delete --pool neo-vms --vol ${overlay1}`;
+		const r = pivoted({
+			"dumpxml --domain fx-linux": [
+				{ stdout: both },
+				{
+					stdout: layered(TWO_DISKS, [
+						{ base: "fx-linux-disk1.qcow2", active: overlay1 },
+					]),
+				},
+				{ stdout: TWO_DISKS },
+			],
+			"vol-list --pool neo-vms": {
+				stdout: volList(
+					"fx-linux-disk0.qcow2",
+					"fx-linux-disk1.qcow2",
+					overlay0,
+					overlay1,
+				),
+			},
+			[second]: {},
+			[deleted1]: {},
+		});
+		expect(
+			await r.backup.endBackupSnapshot("fx-linux", ID, ["vda", "vdb"]),
+		).toBe("part");
+		const done = r.calls.map((c) => c.join(" "));
+		expect(done).toContain(second);
+		expect(done).toContain(deleted1);
+		expect(done).not.toContain(deleted);
+	});
+
 	test("a definition of the next start that still names the layer keeps the layer's file", async () => {
 		const r = rig({
 			inactive: onLayer,
@@ -620,6 +729,27 @@ describe("endBackupSnapshot", () => {
 			rig({ xml }).backup.endBackupSnapshot("fx-linux", ID),
 		).rejects.toMatchObject({
 			message: expect.stringContaining("without a layer of neod's: vdb"),
+		});
+	});
+
+	test("a machine neod left paused is not told to start it", async () => {
+		const xml = layered(FILE_DISK, [
+			{
+				base: "fx-linux-disk0.qcow2",
+				active: "mine.qcow2",
+				chain: [layer("fx-linux-disk0.qcow2"), "fx-linux-disk0.qcow2"],
+			},
+		]);
+		// neod's merge mark: it started the machine only to merge, so it is on as far as a command for its owner goes
+		const marked = FILE_DISK.replace(
+			"<devices>",
+			`<metadata><neomerge:merge xmlns:neomerge="urn:neod:backup-merge" run="${ID}"/></metadata><devices>`,
+		);
+		const r = rig({ xml, inactive: marked, state: "paused (unknown)" });
+		await expect(
+			r.backup.endBackupSnapshot("fx-linux", ID),
+		).rejects.toMatchObject({
+			message: expect.not.stringContaining("start fx-linux"),
 		});
 	});
 

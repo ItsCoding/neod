@@ -7,6 +7,8 @@ import {
 	readSync,
 	statSync,
 } from "node:fs";
+import { release } from "node:os";
+import { isNewerKernel } from "@neo/shared";
 
 // What neo reads about apt without asking the helper: world-readable files. Each read is bounded and never throws.
 
@@ -30,6 +32,48 @@ export interface AptFiles {
 	listsChangedAt(): number | null;
 	/** `/proc/sys/kernel/random/boot_id`: a new uuid at every boot. Auto-update tells a reboot from none by it. */
 	bootId?(): string | null;
+	/** `uname -r` of the running kernel (default: `os.release`; the mock host has its own). */
+	kernelRelease?(): string;
+	/** The kernel in `/boot` that the boot menu puts before the running one, or null; `"unreadable"` when `/boot` cannot be read. */
+	newerKernel?(): NewerKernel | "unreadable" | null;
+}
+
+export interface NewerKernel {
+	/** `uname -r`. */
+	running: string;
+	newest: string;
+	/** When its image arrived in `/boot` (ms): the change time, which dpkg sets when it puts the file in place. */
+	installedAt: number;
+	/** Its initramfs is there (or the running kernel has none either): without one it would not start. */
+	complete: boolean;
+}
+
+export interface BootFile {
+	name: string;
+	changedAt: number;
+	size: number;
+}
+
+/** The newest kernel among the `/boot` entries, when its version is newer than the running one's. */
+export function newerKernelOf(
+	running: string,
+	boot: BootFile[],
+): NewerKernel | null {
+	const size = (name: string) => boot.find((f) => f.name === name)?.size ?? 0;
+	const usesInitrd = size(`initrd.img-${running}`) > 0;
+	let best: NewerKernel | null = null;
+	for (const file of boot) {
+		const release = /^vmlinuz-([0-9a-z.+~-]{1,80})$/.exec(file.name)?.[1];
+		if (release && isNewerKernel(release, best?.newest ?? running))
+			best = {
+				running,
+				newest: release,
+				installedAt: file.changedAt,
+				complete:
+					!usesInitrd || (file.size > 0 && size(`initrd.img-${release}`) > 0),
+			};
+	}
+	return best;
 }
 
 export const BOOT_ID_FILE = "/proc/sys/kernel/random/boot_id";
@@ -39,6 +83,7 @@ export const REBOOT_PKGS = "/run/reboot-required.pkgs";
 export const APT_CONF_DIR = "/etc/apt/apt.conf.d";
 export const SECURITY_FILE_NAME = "52neo-security-updates";
 export const PKGCACHE = "/var/cache/apt/pkgcache.bin";
+const BOOT_DIR = "/boot";
 
 export interface SecurityState {
 	/** apt runs unattended upgrades every day (whoever configured that). */
@@ -155,7 +200,41 @@ export const realAptFiles = (): AptFiles => ({
 		const id = (tailOfFile(BOOT_ID_FILE, 128) ?? "").trim();
 		return /^[0-9a-f-]{36}$/.test(id) ? id : null;
 	},
+	newerKernel: () => readBoot(BOOT_DIR, release()),
 });
+
+const codeOf = (error: unknown): string | undefined =>
+	(error as NodeJS.ErrnoException).code;
+
+/**
+ * `newerKernelOf` for the files of `dir`. No such folder (a container) is "none"; a folder or file that may not be read is
+ * `"unreadable"`, so that nothing reboots on a guess.
+ */
+export function readBoot(
+	dir: string,
+	running: string,
+): NewerKernel | "unreadable" | null {
+	try {
+		const files: BootFile[] = [];
+		for (const name of readdirSync(dir)) {
+			if (!/^(vmlinuz|initrd\.img)-/.test(name)) continue;
+			try {
+				const info = statSync(`${dir}/${name}`);
+				files.push({
+					name,
+					changedAt: Math.floor(info.ctimeMs),
+					size: info.size,
+				});
+			} catch (error) {
+				// removed while the folder was read, or a link to nothing
+				if (codeOf(error) !== "ENOENT") throw error;
+			}
+		}
+		return newerKernelOf(running, files);
+	} catch (error) {
+		return codeOf(error) === "ENOENT" ? null : "unreadable";
+	}
+}
 
 // biome-ignore lint/suspicious/noControlCharactersInRegex: that is the point
 const CONTROL = /[\u0000-\u001f\u007f]/g;

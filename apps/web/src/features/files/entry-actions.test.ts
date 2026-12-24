@@ -57,6 +57,24 @@ const shown = (rows: EntryMenuRow[]) =>
 
 const TABLE: [string, FileEntry, EntryContext, string][] = [
 	[
+		"a folder that can become a favorite",
+		FOLDER,
+		{ ...PLAIN, favorite: "add" },
+		"Open, Add to Favorites, Download as zip, Info, Move to…, Copy to…, Rename, Copy path, |, Delete",
+	],
+	[
+		"a favorite folder",
+		FOLDER,
+		{ ...PLAIN, favorite: "remove" },
+		"Open, Remove from Favorites, Download as zip, Info, Move to…, Copy to…, Rename, Copy path, |, Delete",
+	],
+	[
+		"a file, which no favorite is",
+		TEXT,
+		{ ...PLAIN, favorite: "add" },
+		"Edit, Download, Info, Move to…, Copy to…, Rename, Copy path, |, Delete",
+	],
+	[
 		"a folder",
 		FOLDER,
 		PLAIN,

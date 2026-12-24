@@ -281,12 +281,16 @@ const SHELL_READS = new Set([
 	"terminal.claude.plugin.status",
 ]);
 
-/** The kind of a tRPC call: a mutation changes; a subscription or query views, except what reads a shell's output or runs VS Code. */
+// Reads that travel as a mutation because their input is too long for a URL.
+const READS_SENT_AS_CHANGES = new Set(["files.placeInfo"]);
+
+/** The kind of a tRPC call: a mutation changes, but for the reads above; a subscription or query views, except what reads a shell's output or runs VS Code. */
 export function kindOfProcedure(
 	path: string,
 	type: "query" | "mutation" | "subscription",
 ): Kind {
-	if (type === "mutation") return "change";
+	if (type === "mutation")
+		return READS_SENT_AS_CHANGES.has(path) ? "view" : "change";
 	if (SHELL_READS.has(path) || path.startsWith("vscode.")) return "change";
 	return "view";
 }

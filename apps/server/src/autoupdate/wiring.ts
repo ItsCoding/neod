@@ -282,6 +282,8 @@ export function registerHost(
 			sleep,
 			reboot: () => apt.reboot(),
 			bootId: () => apt.bootId(),
+			kernelRelease: () => apt.kernelRelease(),
+			kernelHold: () => apt.kernelHold(),
 			rebootRequired: () => apt.rebootRequired(),
 			...(o.stateLocked ? { stateLocked: o.stateLocked } : {}),
 			...(o.stateLockedFresh ? { stateLockedFresh: o.stateLockedFresh } : {}),
@@ -301,6 +303,7 @@ export function registerHost(
 				resumeMachines: (names) => powerAll(names, "resume"),
 				bootedAt: () => apt.bootedAt(),
 				bootId: () => apt.bootId(),
+				kernelRelease: () => apt.kernelRelease(),
 				setSteps: (runId, steps) => store.updateRun(runId, { steps }),
 				clock: o.clock,
 			}),
@@ -425,6 +428,7 @@ export function createAutoUpdate(
 		clock: o.clock,
 		zone: o.zone ?? hostZone,
 		...(o.stateLocked ? { stateLocked: o.stateLocked } : {}),
+		kernelHeld: () => o.updates.apt.kernelHold() !== null,
 		...(o.gate ? { gate: o.gate } : {}),
 		inventory: () =>
 			buildInventory({

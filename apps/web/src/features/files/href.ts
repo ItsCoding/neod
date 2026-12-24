@@ -30,19 +30,40 @@ export interface FilesView {
 	file?: string;
 	/** The folder of the second pane: present means the window is split. */
 	split?: string;
-	/** The machine whose files these are (the remote view); the session is how the server finds it. */
+	/** The machine whose files these are, by name. */
 	target?: string;
+	/** A disk of that machine: its page instead of its files. Never with a path, a file, a split or a session. */
+	disk?: string;
+	/** The terminal session the files were opened from. */
 	session?: string;
 	/** The saved server whose files these are. */
 	server?: string;
+	/** The group of Docker volumes shown (`stack:x`, `unused`, …). */
+	volumes?: string;
+	/** The volume looked into; `path` is the folder in it. */
+	volume?: string;
 }
+
+/** The router reads a query value as JSON where it can: a name that would be read as something else is written as JSON. */
+const asText = (name: string) => {
+	try {
+		JSON.parse(name);
+		return JSON.stringify(name);
+	} catch {
+		return name;
+	}
+};
 
 /** The address a Files window keeps for what it shows (its `instance` first, so a reload finds the same window). */
 export function filesAddress(shown: FilesView): string {
 	const query = new URLSearchParams();
 	if (shown.instance !== undefined) query.set("instance", shown.instance);
-	if (shown.target !== undefined) query.set("target", shown.target);
+	// a machine may be called `2026`: unmarked it would be read as a number and dropped, which shows this server's files
+	if (shown.target !== undefined) query.set("target", asText(shown.target));
+	if (shown.disk !== undefined) query.set("disk", asText(shown.disk));
 	if (shown.server !== undefined) query.set("server", shown.server);
+	if (shown.volumes !== undefined) query.set("volumes", shown.volumes);
+	if (shown.volume !== undefined) query.set("volume", asText(shown.volume));
 	if (shown.path !== undefined) query.set("path", shown.path);
 	if (shown.file !== undefined) query.set("file", shown.file);
 	if (shown.split !== undefined) query.set("split", shown.split);
@@ -64,7 +85,13 @@ export function filesRemoteHref(
 }
 
 /** "Files" at the top of a tree, "Files: <folder>" in one; a machine's files say which machine. */
-export const filesTitle = (search: { path?: string; target?: string }) => {
+export const filesTitle = (search: {
+	path?: string;
+	target?: string;
+	disk?: string;
+}) => {
+	if (search.target && search.disk)
+		return `Files: ${search.target} ${search.disk}`;
 	const folder = search.path?.split("/").filter(Boolean).pop();
 	const where = search.target ? ` on ${search.target}` : "";
 	return folder ? `Files${where}: ${folder}` : `Files${where}`;

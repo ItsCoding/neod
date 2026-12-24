@@ -63,7 +63,7 @@ const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
  * The window called `name`: a region of the window layer (pages have regions of their own, some with the same name). A window
- * of a page app is titled "App — Page" (P-47): `name` is the app ("Settings", which then also names "Settings — Security & keys")
+ * of a page app is titled "App — Page" (P-47): `name` is the app ("Settings", which then also names "Settings — Appearance & Dock")
  * or the page ("dev-debian-01", which names "Machines — dev-debian-01").
  */
 const win = (page: Page, name: string) =>
@@ -661,7 +661,7 @@ test("a window's dialog stays inside its content area, is modal to that window o
 	expect(dlg.y + dlg.height).toBeLessThanOrEqual(frame.y + frame.height);
 	// Not modal to the desktop: the other window works.
 	await win(page, "Settings")
-		.getByRole("heading", { name: "Security & keys" })
+		.getByRole("heading", { name: "Appearance & Dock" })
 		.click();
 	await expect(win(page, "Settings")).toHaveClass(/is-focus/);
 	// Back in the machine window the dialog still holds the focus; the title bar moves the window.
@@ -774,10 +774,10 @@ test("the Settings app embeds the classic settings pages; its sections stay in t
 	const settings = await openApp(page, "Settings");
 	// `/settings` goes to the first section (a REPLACE inside the window).
 	await expect(
-		settings.getByRole("heading", { name: /Security/ }).first(),
+		settings.getByRole("heading", { name: "Appearance & Dock", level: 1 }),
 	).toBeVisible();
 	// The address bar names the page of the front window.
-	await expect(page).toHaveURL(/\/settings\/security$/);
+	await expect(page).toHaveURL(/\/settings\/appearance$/);
 	await expect(win(page, "Settings")).toHaveCount(1);
 });
 

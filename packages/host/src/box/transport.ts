@@ -16,7 +16,10 @@ export interface BoxSession {
 	stderr: Readable;
 	/** Resolves when the process is gone; `code` is null when a signal ended it or it never started. */
 	done: Promise<{ code: number | null }>;
-	/** Ends the process (SIGTERM, SIGKILL if it does not leave). */
+	/**
+	 * Ends the process (SIGTERM, SIGKILL if it does not leave). Output not read yet is thrown away and `stream` then ends as
+	 * if it were complete: a reader that must not take part of it for all of it counts what it gets.
+	 */
 	kill(): void;
 }
 
@@ -35,7 +38,12 @@ function sessionOf(child: ChildProcess): BoxSession {
 		throw new NeoError("INTERNAL", "The agent process has no pipes");
 	let exited = false;
 	let kill: ReturnType<typeof setTimeout> | undefined;
+	// Set when the session is ended from this side: what the process still says is thrown away. It is taken from the pipe all
+	// the same: a process whose output nobody reads never counts as gone (`close`), and `done` would never come.
+	let dropped = false;
 	const terminate = (): void => {
+		dropped = true;
+		stdout.resume();
 		if (exited) return;
 		child.kill("SIGTERM");
 		kill ??= setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
@@ -58,7 +66,7 @@ function sessionOf(child: ChildProcess): BoxSession {
 		},
 	});
 	stdout.on("data", (chunk: Buffer) => {
-		if (!stream.push(chunk)) stdout.pause();
+		if (!dropped && !stream.push(chunk)) stdout.pause();
 	});
 	const end = (): void => {
 		if (eof) return;

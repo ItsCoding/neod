@@ -31,6 +31,7 @@ import {
 } from "./files.js";
 import { redact } from "./redact.js";
 import { isFinal, JobStore, toView } from "./store.js";
+import { LIBVIRT_STOP_ORDER } from "./systemd-runner.js";
 
 export type JobContext<P> = {
 	id: string;
@@ -84,6 +85,8 @@ export interface JobImpl<P> {
 	stopTimeoutSec?: number;
 	/** A cancel signals the job itself only: it has children that change something and must end on their own. */
 	signalMainOnly?(params: P): boolean;
+	/** Services a stop of this job still needs for what it undoes: at a shutdown its unit is stopped before them. */
+	stopAfter?(params: P): readonly string[];
 	// biome-ignore lint/suspicious/noConfusingVoidType: a job that has no result simply returns nothing
 	run(ctx: JobContext<P>): Promise<Record<string, unknown> | void>;
 }
@@ -666,7 +669,15 @@ export class JobService {
 				...(impl?.stopTimeoutSec
 					? { stopTimeoutSec: impl.stopTimeoutSec }
 					: {}),
-				...(impl?.signalMainOnly?.(params) ? { signalMainOnly: true } : {}),
+				...(impl?.stopAfter ? { after: [...impl.stopAfter(params)] } : {}),
+				// such a job merges a machine's disks when it is stopped, also by a shutdown; one that says what it needs (by where
+				// it runs) is ordered by that alone
+				...(impl?.signalMainOnly?.(params)
+					? {
+							signalMainOnly: true,
+							...(impl.stopAfter ? {} : { after: [...LIBVIRT_STOP_ORDER] }),
+						}
+					: {}),
 				env: {
 					NEO_HOST: "real",
 					...this.opts.env,

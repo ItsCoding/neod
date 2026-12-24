@@ -49,15 +49,14 @@ vi.mock("./upload", async (importOriginal) => ({
 	sendUpload: api.send,
 }));
 
-const SESSION = "abcde12345";
-const DEVICE = "3f2c1b7e-8a4d-4c0e-9b1a-0d5e6f7a8b9c";
+const UUID = "1f0e9b2a-4c3d-4e5f-8a9b-0c1d2e3f4a5b";
 const VM: FilesTarget = {
 	kind: "machine",
-	sessionId: SESSION,
-	device: DEVICE,
+	machineId: UUID,
 	machine: "vm-web",
+	account: "dev",
 };
-const WHERE = { session: SESSION, device: DEVICE };
+const WHERE = { machine: UUID };
 
 const file = (name: string): FileEntry => ({
 	name,
@@ -164,7 +163,7 @@ const menuOf = async (name: string, user: ReturnType<typeof userEvent.setup>) =>
 		}),
 	);
 
-describe("the file browser beside a session in a machine", () => {
+describe("the file browser on a machine", () => {
 	it("has the machine's own places, and leaves naming the machine to the page's banner", async () => {
 		renderIn(VM);
 		await row("notes.txt");
@@ -188,7 +187,7 @@ describe("the file browser beside a session in a machine", () => {
 		expect(api.list).toHaveBeenCalledWith({ path: "/home/user" });
 	});
 
-	it("every call carries the session and this device, and nothing names a machine", async () => {
+	it("every call names the machine by its UUID, and by nothing else", async () => {
 		const user = userEvent.setup();
 		renderIn(VM);
 		await user.dblClick(await row("notes.txt"));
@@ -207,7 +206,9 @@ describe("the file browser beside a session in a machine", () => {
 		});
 		for (const mock of [api.home, api.list, api.read, api.save]) {
 			for (const call of mock.mock.calls) {
-				expect(JSON.stringify(call)).not.toMatch(/host|address|machine|vm-web/);
+				expect(JSON.stringify(call)).not.toMatch(
+					/session|device|server|address|vm-web"/,
+				);
 			}
 		}
 	});
@@ -253,7 +254,7 @@ describe("the file browser beside a session in a machine", () => {
 		});
 	});
 
-	it("uploads and downloads go to the machine of the session", async () => {
+	it("uploads and downloads go to the machine", async () => {
 		const user = userEvent.setup();
 		const click = vi
 			.spyOn(HTMLAnchorElement.prototype, "click")
@@ -277,7 +278,7 @@ describe("the file browser beside a session in a machine", () => {
 		await user.click(await screen.findByRole("menuitem", { name: /Download/ }));
 		await waitFor(() => expect(click).toHaveBeenCalled());
 		expect(seen[0]).toBe(
-			`/api/files/download?path=${encodeURIComponent("/home/dev/notes.txt")}&session=${SESSION}`,
+			`/api/files/download?path=${encodeURIComponent("/home/dev/notes.txt")}&machine=${UUID}`,
 		);
 		click.mockRestore();
 	});

@@ -48,6 +48,9 @@ export function DesktopAccess({
 				trpcClient.desktop.services.setAuth.mutate({
 					routeId,
 					auth,
+					// Another address of this app may ask for sign-in with neod. The server then asks for the password (the
+					// dialog of `retry`) and opens this one; without such an address `widen` changes nothing.
+					...(auth === "none" ? { widen: true } : {}),
 				}),
 			);
 		} catch (cause) {
@@ -77,14 +80,20 @@ export function DesktopAccess({
 		}
 	}
 
-	const on = service.auth === "neo";
+	// `login` is protected too, by sign-in with neod; this switch neither opens nor changes it
+	const login = service.auth === "login";
+	const on = service.auth !== "none";
 	return (
 		<div className="svc-access">
 			<Switch
 				label="Only through the neod desktop"
-				desc={`The gateway lets a request to this ${scope} through only for a signed-in neod desktop, WebSockets included. It covers the ${scope} only: a Cloudflare public hostname or a direct port of the same app stays open as before.`}
+				desc={
+					login
+						? `This ${scope} asks for sign-in with neod, so it is not open to everyone. That cannot be changed here.`
+						: `The gateway lets a request to this ${scope} through only for a signed-in neod desktop, WebSockets included. It covers the ${scope} only: a Cloudflare public hostname or a direct port of the same app stays open as before.`
+				}
 				checked={on}
-				disabled={busy}
+				disabled={busy || login}
 				onChange={(e) => void change(e.target.checked ? "neo" : "none")}
 			/>
 			{error ? (

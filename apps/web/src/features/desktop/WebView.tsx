@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
 import { useHiddenFor } from "@/features/activity/useVisible";
 import { stackHref } from "@/features/docker/format";
-import { stacksKey } from "@/features/docker/queries";
+import { refreshVolumes, stacksKey } from "@/features/docker/queries";
 import { jobDidNotSucceed, waitForJob } from "@/features/docker/wait-for-job";
 import { servicesKey } from "@/features/services/queries";
 import { errorText } from "@/lib/errors";
@@ -229,7 +229,8 @@ export function WebView({
 
 	// The one message that is believed: the frame's own "my grant is dead" (spec 5.4 step 5).
 	useEffect(() => {
-		if (!frameable || auth !== "neo") return;
+		// Every address that asks for a sign-in has a grant that can die, `neo` and `login` alike.
+		if (!frameable || auth === "none") return;
 		const onMessage = (event: MessageEvent) => {
 			if (!isAuthSignal(event, iframeRef.current?.contentWindow, origin))
 				return;
@@ -303,6 +304,7 @@ export function WebView({
 			const jobId = (result as { jobId?: string } | undefined)?.jobId;
 			const job = jobId ? await waitForJob(jobId) : null;
 			void queryClient.invalidateQueries({ queryKey: stacksKey });
+			refreshVolumes(queryClient);
 			if (job && jobDidNotSucceed(job)) {
 				if (live())
 					setStarting({
@@ -462,8 +464,8 @@ export function WebView({
 					actions={
 						<>
 							{/gateway/i.test(state.message) ? (
-								<Button onClick={() => go("/settings/network")}>
-									Network settings
+								<Button onClick={() => go("/settings/names")}>
+									Open Names &amp; DNS
 								</Button>
 							) : null}
 							{again}

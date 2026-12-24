@@ -20,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { z } from "zod";
 import { inProcessTransport } from "../agent/in-process.js";
 import { createAgentOps, hashMachineId } from "../agent/ops.js";
+import { memoryLocks } from "../agent/volume-locks.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
 import { attachJobBoxes } from "./boxes.js";
@@ -217,6 +218,7 @@ describe("the job process", () => {
 					now: Date.now,
 					vm,
 					docker: createMockDocker({ seed: "box-2" }),
+					volumeLocks: memoryLocks(),
 				}),
 			hello: () => ({
 				v: 1 as const,

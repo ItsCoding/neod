@@ -24,6 +24,10 @@ const PINNED_EXEC: Record<string, string> = {
 	"restart-services": "/usr/sbin/needrestart -r a",
 };
 
+/** The check's last section: whether a Debian security kernel waits. `-`: a failure there never fails the check. */
+const KERNEL_CHECK =
+	"ExecStart=-/usr/share/neo/apt/neo-apt-security-kernel.sh check";
+
 describe("the apt units", () => {
 	test("the helper's table names exactly the eight unit files that exist", () => {
 		expect(UNITS.map(([, file]) => file).sort()).toEqual([
@@ -54,6 +58,8 @@ describe("the apt units", () => {
 			expect(commands.length).toBeGreaterThan(0);
 			for (const command of commands) {
 				const body = command.replace(/^Exec\w+=/, "");
+				// the one other line that is no /usr/bin program: the kernel look of the check, pinned word for word
+				if (unit === "check" && command === KERNEL_CHECK) continue;
 				if (
 					command.startsWith("ExecStart=") &&
 					PINNED_EXEC[unit] !== undefined
@@ -101,12 +107,14 @@ describe("the apt units", () => {
 		// the markers neo parses are written in this order
 		expect(
 			execs
-				.filter((l) => l.includes("echo"))
+				.filter((l) => l.includes("echo") || l === KERNEL_CHECK)
 				.map((l) => l.replace("ExecStart=/usr/bin/echo ", "")),
 		).toEqual([
 			'"== update =="',
 			'"== simulate =="',
 			'"== uris =="',
+			'"== kernel =="',
+			KERNEL_CHECK,
 			'"== end =="',
 		]);
 	});

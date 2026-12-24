@@ -83,7 +83,7 @@ export interface ItemsDeps {
 	clock: () => number;
 	/** The host's time zone: schedules, the strip and retention use it. */
 	zone: () => string;
-	jobs: Pick<JobService, "get" | "list" | "watch">;
+	jobs: Pick<JobService, "get" | "list" | "watch" | "activeParams">;
 	/** The one repository (the Docker backups' service). Absent on a host without Docker backups. */
 	restic?: ResticPort | undefined;
 	onError?: (what: string, error: unknown) => void;
@@ -576,12 +576,15 @@ export class ItemsService {
 		);
 	}
 
-	async points(id: string): Promise<RestorePointView[]> {
+	async points(
+		id: string,
+		opts?: { forSheet?: boolean },
+	): Promise<RestorePointView[]> {
 		const { driver } = this.driverOfItem(id);
 		// when the read begins: a backup that ends after this is not in the list and must not be called pruned for it
 		const readAt = this.deps.clock();
 		// a list that cannot be read throws here and changes nothing
-		const points = await driver.points(id);
+		const points = await driver.points(id, opts);
 		const ids = new Set(
 			points.flatMap((p) => (p.snapshotId ? [p.snapshotId] : [])),
 		);
@@ -842,8 +845,11 @@ export class ItemsService {
 
 	/** Adds, changes or removes the note of one backup and how long it stays. Nothing is removed at this moment. */
 	setNote(input: ItemSetNoteInput): void {
-		// the restore replaces the database this would be written into
-		if (this.deps.jobs.list({ active: true, kind: "neo.restore" }).length > 0)
+		// the restore in place replaces the database this would be written into (a restore as a copy replaces nothing)
+		const replacing = this.deps.jobs
+			.activeParams("neo.restore")
+			.some((j) => (j.params as { target?: string }).target === "in-place");
+		if (replacing)
 			throw new NeoError(
 				"CONFLICT",
 				"neod is being restored: set this afterwards",

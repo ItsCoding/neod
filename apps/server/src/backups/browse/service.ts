@@ -2,6 +2,7 @@ import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import type { DockerDriver } from "@neo/host";
 import {
+	ANONYMOUS_VOLUME,
 	type BackupItemView,
 	type BrowseInput,
 	type BrowseResult,
@@ -89,6 +90,8 @@ export interface BrowseDeps {
 		| "mountsOf"
 		| "bindsOf"
 		| "bindEnv"
+		| "volumePlan"
+		| "planReader"
 	>;
 	/** For the streams of downloads. */
 	docker: Pick<DockerDriver, "runOnceStream">;
@@ -662,6 +665,28 @@ export class BrowseService {
 							),
 						);
 					between = parser.result();
+					// restic compares by path, and a redeploy gives a volume without a name a new one
+					// a single container's volume is called by its place alone, the first of two by "(container 1)" too
+					const at = (label: string) =>
+						/\(container \d+\)$/.test(label) ? label : `${label} (container 1)`;
+					const now = point.newest.unnamed ?? [];
+					const replaced = (point.unnamed ?? []).filter(
+						(was) =>
+							!now.some((v) => v.name === was.name) &&
+							now.some((v) => at(v.label) === at(was.label)),
+					);
+					// one note for all of them, cut to what the answer takes (five notes of 300 characters)
+					if (replaced.length > 0) {
+						const which = replaced
+							.map((v) => v.label)
+							.join(", ")
+							.slice(0, 200);
+						notes.push(
+							replaced.length === 1
+								? `${which} has a new volume since then, so its files count as removed and new.`
+								: `${which} have new volumes since then, so their files count as removed and new.`,
+						);
+					}
 					if (point.kind === "neo")
 						notes.push(
 							"Parts of neod's backup that hold its secrets are not listed.",
@@ -855,6 +880,7 @@ export class BrowseService {
 	): Promise<void> {
 		const mine = await this.d.restic.mountsOf(item.name);
 		const row = this.d.stacks.byId(item.id.replace(/^stack-/, ""));
+		const read = row ? this.d.restic.planReader(row) : undefined;
 		for (const path of newest.paths) {
 			if (path === STACK_PROJECT) {
 				const dir = row ? this.d.projectDirOf(row) : null;
@@ -901,16 +927,27 @@ export class BrowseService {
 				}
 			} else if (path.startsWith(`${STACK_TREE}/`)) {
 				const name = path.slice(STACK_TREE.length + 1);
-				if (mine.some((m) => m.id === `volume:${name}` && m.backupable))
+				// an unnamed volume is compared with the one the service has at its path now
+				const plan = row
+					? await this.d.restic
+							.volumePlan(row, newest.id, name, true)
+							.catch(() => null)
+					: null;
+				const source = plan?.place
+					? plan.into
+					: mine.some((m) => m.id === `volume:${name}` && m.backupable)
+						? name
+						: null;
+				if (source)
 					mounts.push({
-						source: name,
+						source,
 						target: path,
 						readOnly: true,
 						type: "volume",
 					});
 				else
 					notes.push(
-						`The volume ${name} is not there now, so it is left out of the comparison.`,
+						`${ANONYMOUS_VOLUME.test(name) ? "An unnamed volume" : `The volume ${name}`} is not there now, so it is left out of the comparison.`,
 					);
 			}
 		}

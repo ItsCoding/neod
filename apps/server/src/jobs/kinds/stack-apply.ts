@@ -71,6 +71,7 @@ import {
 	undoRollback,
 	withNotBack,
 } from "../../stacks/rollback-files.js";
+import { wallOptions } from "../../stacks/wall-options.js";
 import { jobKeyDir } from "../files.js";
 import { ValueRedactor } from "../redact.js";
 import { defineJob } from "../service.js";
@@ -481,6 +482,7 @@ export function createStackApplyJob(getDeps: () => BoxApplyDeps) {
 							? ctx.host.docker
 							: createRealDocker({
 									tmpDir: jobKeyDir(join(dir, ".."), ctx.id),
+									...wallOptions(process.env),
 								})),
 					layout,
 					{ id: input.stackId, name: input.name },

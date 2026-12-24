@@ -27,13 +27,22 @@ import { createRealVm } from "./libvirt.js";
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 describe.skipIf(skipRealHost)("libvirt driver on a real host", () => {
+	// A neod that an earlier file installed merges every backup layer whose job it does not know, so also the ones these
+	// cases make, at any time (`stopEventProcesses` ends its event stream too, and it looks again on that): stopped meanwhile.
+	let neodRan = false;
 	beforeAll(() => {
 		ensureVmHost();
+		neodRan =
+			run(["systemctl", "is-active", "neo.service"]).out.trim() === "active";
+		if (neodRan)
+			expect(run(["systemctl", "stop", "neo.service"]).status).toBe(0);
 		removeContractLeftovers();
 	}, 900_000);
 	afterAll(() => {
 		stopEventProcesses();
 		removeContractLeftovers();
+		if (neodRan)
+			expect(run(["systemctl", "start", "neo.service"]).status).toBe(0);
 	});
 
 	runVmContract("libvirt", () => realFixture(), [
@@ -710,6 +719,38 @@ describe.skipIf(skipRealHost)("libvirt driver on a real host", () => {
 			const check = run(["qemu-img", "check", "-U", `${POOL}/${base}`]);
 			expect(check.status).toBe(0);
 			expect(run(["ls", POOL]).out).not.toContain(".neo-bk-");
+		} finally {
+			removeContractLeftovers();
+		}
+	}, 240_000);
+
+	test("backup snapshot: a merge that somebody else finished between the look and the call is seen on the machine", async () => {
+		const fixture = await realFixture();
+		const name = "ct-bk-twice";
+		/** What the two merges said: the other one first, then the driver's own. */
+		const said: { code: number; stderr: string }[] = [];
+		const driver = createRealVm({
+			exec: async (file, args, opts) => {
+				if (!args.includes("blockcommit")) return dockerExec(file, args, opts);
+				said.push(await dockerExec(file, args, opts));
+				const own = await dockerExec(file, args, opts);
+				said.push(own);
+				return own;
+			},
+			spawn: dockerSpawn,
+		});
+		try {
+			await fixture.scratch(name, { running: true });
+			const base = `${name}-disk0.qcow2`;
+			await driver.beginBackupSnapshot(name, "bktwice00001", ["vda"]);
+			expect(
+				await driver.endBackupSnapshot(name, "bktwice00001", ["vda"]),
+				JSON.stringify(said),
+			).toBe("part");
+			expect(said.map((s) => s.code === 0)).toEqual([true, false]);
+			const live = rootVirsh(["dumpxml", "--domain", name]).out;
+			expect(live).toContain(`${POOL}/${base}`);
+			expect(live).not.toContain(".neo-bk-");
 		} finally {
 			removeContractLeftovers();
 		}

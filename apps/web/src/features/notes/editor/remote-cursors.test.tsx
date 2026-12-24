@@ -121,4 +121,18 @@ describe("remote cursors", () => {
 		});
 		expect(refresh).not.toHaveBeenCalled();
 	});
+
+	it("measure again when the page changes its width, which moves the text", async () => {
+		const { container } = render(
+			<div>
+				<div id="text">one</div>
+				<RemoteCursors />
+			</div>,
+		);
+		await act(async () => {
+			container.querySelector("#text")?.setAttribute("data-width", "full");
+			await Promise.resolve();
+		});
+		expect(refresh).toHaveBeenCalled();
+	});
 });

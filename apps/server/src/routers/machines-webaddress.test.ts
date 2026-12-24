@@ -51,12 +51,17 @@ beforeEach(async () => {
 		units: createMockUnits(["neo-caddy.service"]),
 		addresses: createMockAddresses({ tailscale: createMockTailscale() }),
 		panelPort: 8080,
+		appLoginSocket: "/run/neo/app-login.sock",
 		issuer: "internal",
 		acmeCa: "production",
 		tokenFile: join(dir, "caddy", "cf-dns-token"),
 		cloudflare: { api: fake.api },
 		debounceMs: 1,
-		probe: async () => null,
+		probe: async () => ({
+			issuer: "Test CA",
+			notAfter: 1_800_000_000_000 + 90 * 86_400_000,
+			sans: ["*.lab.example.test"],
+		}),
 	});
 	gateway.registerUpstreamPolicy("machine", machineUpstreamCheck);
 	await gateway.configure({
@@ -247,6 +252,26 @@ describe("machines.webAddress", () => {
 		await expect(
 			c.machines.webAddress.set({ ...SET, auth: "all" as never }),
 		).rejects.toBeDefined();
+	});
+
+	test("auth: `login` stays through a rename, a move and an old tab that knows only open or desktop-only", async () => {
+		const c = caller();
+		const first = await c.machines.webAddress.set({ ...SET, auth: "login" });
+		expect(first.auth).toBe("login");
+		for (const auth of ["none", "neo"] as const)
+			await expect(
+				c.machines.webAddress.set({ ...SET, slot: first.slot, auth }),
+			).rejects.toThrow(/sign-in with neod/);
+		const moved = await c.machines.webAddress.set({
+			...SET,
+			slot: first.slot,
+			label: "renamed",
+			port: 3001,
+		});
+		expect(moved).toMatchObject({ label: "renamed", auth: "login" });
+		expect(gateway.routes()).toMatchObject([
+			{ label: "renamed", auth: "login" },
+		]);
 	});
 
 	test("the feature off: every call is refused and no route is made", async () => {

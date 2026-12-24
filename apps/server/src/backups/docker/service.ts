@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import type { DockerDriver } from "@neo/host";
 import {
+	ANONYMOUS_VOLUME,
 	type AttentionItem,
 	type BackupSubject,
 	type BackupTarget,
@@ -21,11 +22,15 @@ import {
 	NeoError,
 	type RepositoryState,
 	type RestorePoint,
+	type RestorePointView,
 	RetentionPolicy,
 	ServiceName,
 	StackBackupConfig,
+	type StackBackupVolume,
 	type StackName,
+	StackVolumePlace,
 	stackItemId,
+	VolumeName,
 } from "@neo/shared";
 import { and, desc, eq } from "drizzle-orm";
 import { z } from "zod";
@@ -39,6 +44,12 @@ import type { VolumeRestoreParams } from "../../jobs/kinds/volume-restore.js";
 import type { JobService } from "../../jobs/service.js";
 import { readStorageSettings } from "../../machines/storage-settings.js";
 import type { SecretStore } from "../../secrets/store.js";
+import {
+	firstSilent,
+	mustAnswer,
+	silentForBuild,
+	UNREAD_COMPOSE,
+} from "../../stacks/answers.js";
 import { isInside, type StackLayout } from "../../stacks/layout.js";
 import type { StackRow } from "../../stacks/store.js";
 import type { StorageService } from "../../storage/service.js";
@@ -55,7 +66,12 @@ import type { DumpTransport } from "../dumps/transport.js";
 import { ItemStore, ownScheduleOf } from "../items/store.js";
 import { BackupNotes } from "../notes.js";
 import type { SubjectKind } from "../scheduler.js";
-import { copyRoomProblem, type SpaceDeps } from "../space.js";
+import {
+	copyRoomProblem,
+	roomProblem,
+	type SpaceDeps,
+	snapshotBytes,
+} from "../space.js";
 import { lastPlanned, nextPlanned, zonedParts } from "../time.js";
 import { SNAPSHOT_ID, type VmResticPort, vmTag } from "../vm-restic.js";
 import { type BindEnv, bindProblem, checkBind, storedBinds } from "./binds.js";
@@ -72,8 +88,26 @@ import {
 	PASSWORD_SECRET,
 	readDockerBackup,
 	type StoredDockerBackup,
+	stackBackupOn,
 	writeDockerBackup,
 } from "./settings.js";
+import {
+	copyVolumeName,
+	gonePlaces,
+	goneSentence,
+	heldUnnamed,
+	lackingUnnamed,
+	placeId,
+	placeKey,
+	placeWords,
+	planVolumeRestore,
+	stackLiveVolumes,
+	stackUses,
+	storedUnnamed,
+	type UnnamedSwitch,
+	VolumePlaceError,
+	type VolumeRestorePlan,
+} from "./unnamed.js";
 
 /** What Docker backups take from 2c's StorageService. */
 export type BackupStorage = Pick<
@@ -85,18 +119,45 @@ const BackupParts = z.object({
 	volumes: z.array(z.string()),
 	project: z.boolean(),
 	binds: z.array(z.string()),
+	/** The places whose unnamed volumes it holds, with the volume each had then; absent in the parts of an older release. */
+	places: z.array(StackVolumePlace.extend({ name: VolumeName })).default([]),
 });
 export type BackupParts = z.infer<typeof BackupParts>;
 const StoredLast = BackupParts.extend({ at: z.number() });
 
-/** A part a backup is meant to take, and the words the owner sees for it; `id` is what `BackupParts` records (volume name, `project`, bind key). */
+/**
+ * A part a backup is meant to take, and the words the owner sees for it; `id` is what `BackupParts` records (volume name, `project`,
+ * bind key, or the place of an unnamed volume that no container has now).
+ */
 interface ExpectedPart {
-	kind: "volume" | "project" | "bind";
+	kind: "volume" | "project" | "bind" | "gone";
 	id: string;
 	label: string;
+	/** A volume without a name of its own: a backup that does not say what it took cannot hold it. */
+	unnamed?: boolean;
+}
+
+/** A stack's volumes as they are now: what a backup takes, and which containers have them. */
+interface StackVolumes {
+	config: StackBackupConfig;
+	uses: ReturnType<typeof stackUses>;
+	switches: UnnamedSwitch[];
+	all: DockerVolume[];
 }
 /** How long the expected parts of a stack are trusted before they are worked out again (a volume can go without any change of the stack). */
 const PARTS_TTL_MS = 60_000;
+/** Where Docker keeps volumes on this computer (a volume that is not on the NAS). */
+const DOCKER_ROOT = "/var/lib/docker";
+
+/** One thing of a stack that an auto-update's safety copy can cover. */
+export interface StackMount {
+	id: MountId | `bind:${string}`;
+	label: string;
+	backupable: boolean;
+	inSelection: boolean;
+	/** The unnamed volumes of one place: the names they have now. */
+	volumes?: string[];
+}
 
 /** One bind mount of a stack as the owner sees it (B8). */
 export interface BindCandidate {
@@ -125,7 +186,11 @@ export interface DockerBackupDeps {
 		byName(name: string): StackRow | null;
 		byId(id: string): StackRow | null;
 		layoutOf(row: StackRow): StackLayout;
-		services(name: string): Promise<
+		/** Throws where the services are not known (see `StackService.knownServices`). */
+		services(
+			name: string,
+			o?: { patient?: boolean },
+		): Promise<
 			{
 				name: string;
 				image: string | null;
@@ -137,7 +202,8 @@ export interface DockerBackupDeps {
 		busy(name: string): boolean;
 	};
 	volumes: () => Promise<DockerVolume[]>;
-	docker: Pick<DockerDriver, "runOnce">;
+	/** The containers say which unnamed volumes a stack has, and where. */
+	docker: Pick<DockerDriver, "runOnce" | "containers">;
 	/**
 	 * What database dumps need besides restic (B5): the host's containers to find the databases of a stack, and how a script is run
 	 * in one. Without it no database is found and no dump is offered.
@@ -163,7 +229,7 @@ export interface DockerBackupDeps {
 	onError?: (what: string, error: unknown) => void;
 }
 
-const DB_IMAGE = /\b(postgres(ql)?|mysql|mariadb|mongo(db)?|redis)\b/i;
+export const DB_IMAGE = /\b(postgres(ql)?|mysql|mariadb|mongo(db)?|redis)\b/i;
 /** The stored dump switches and last results (inside `backup_stack.config`, beside the typed configuration). */
 const StoredDumps = z.array(
 	z.object({ service: ServiceName, engine: DumpEngine, enabled: z.boolean() }),
@@ -182,6 +248,10 @@ const NO_TRANSPORT: DumpTransport = {
 		throw new NeoError("UNAVAILABLE", "Database dumps are not available here");
 	},
 };
+/** The snapshots of a stack as `snapshotsWithTag` lists them. */
+type StackSnapshots = Awaited<
+	ReturnType<DockerBackupService["snapshotsWithTag"]>
+>;
 const WEEK_MS = 7 * 24 * 3_600_000;
 /** The repository check and init run in the server, so they get a bound (the docker CLI has no wall timeout for `run`). */
 const INIT_TIMEOUT_MS = 5 * 60_000;
@@ -200,6 +270,27 @@ const sameTarget = (a: BackupTarget | null, b: BackupTarget | null): boolean =>
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
+/** A part's words as an item carries them (`BackupItemView.missing` holds 300 characters a part). */
+const shown = (label: string): string => label.slice(0, 300);
+
+/** Each container's hold of the unnamed volumes among `volumes`: what a backup records about where they were. */
+function unnamedOf(
+	volumes: readonly StackBackupVolume[],
+	uses: ReturnType<typeof stackUses>,
+): VolumeBackupParams["unnamed"] {
+	return volumes.flatMap((v) =>
+		v.mount
+			? (uses.get(v.name) ?? []).map((u) => ({
+					name: v.name,
+					service: u.service,
+					path: u.path,
+					number: u.number,
+					label: v.label ?? placeWords(u),
+				}))
+			: [],
+	);
+}
+
 /** `yyyymmdd-HHMM` of an instant in the host zone: names a copy and the folder that keeps the old content. */
 export function stampOf(ms: number, zone: string): string {
 	const p = zonedParts(ms, zone);
@@ -211,6 +302,9 @@ export function stampOf(ms: number, zone: string): string {
  * runs in a root container, and a backup, a restore and the weekly upkeep are jobs. The scheduler is 2c's: this class
  * only says which stacks are due (`subjectKind`).
  */
+const NOT_ANSWERING =
+	"It does not answer (is the server of that share reachable?)";
+
 export class DockerBackupService {
 	/** The databases of the stacks and the dumps taken of them (B5). */
 	readonly dumps: DumpsService;
@@ -617,46 +711,150 @@ export class DockerBackupService {
 	}
 
 	async stackConfig(name: string): Promise<StackBackupConfig> {
-		const row = this.requireStack(name);
+		return (await this.stackVolumes(this.requireStack(name))).config;
+	}
+
+	/**
+	 * A stack's services. `read` is false where the compose file could not be read: the empty list then says nothing about the
+	 * stack, and nothing may be forgotten or left out because of it. A folder that does not answer throws.
+	 */
+	private async servicesOf(stack: string, o: { patient?: boolean } = {}) {
+		try {
+			return { services: await this.d.stacks.services(stack, o), read: true };
+		} catch (error) {
+			if (error instanceof NeoError && error.code === "UNAVAILABLE")
+				throw error;
+			return { services: [], read: false };
+		}
+	}
+
+	/**
+	 * Before a run or a restore reads a stack's folder: one that does not answer is not one that is not there, so it fails
+	 * here, after the wait a sleeping disk may need, instead of taking less.
+	 */
+	private async folderAnswers(row: StackRow): Promise<void> {
+		const layout = this.d.stacks.layoutOf(row);
+		await mustAnswer([layout.projectDir, layout.composeFile], {
+			patient: true,
+		});
+	}
+
+	private async stackVolumes(
+		row: StackRow,
+		o: { patient?: boolean } = {},
+	): Promise<StackVolumes> {
+		const name = row.name;
 		const stored = this.storedConfig(row.id);
-		const volumes = (await this.d.volumes()).filter((v) => v.stack === name);
-		const services = await this.d.stacks.services(name).catch(() => []);
+		const switches = storedUnnamed(this.configOf(row.id));
+		const all = await this.d.volumes();
+		// a list that cannot be read throws: it must not look like an app without unnamed volumes
+		const containers = await this.d.docker.containers({
+			all: true,
+			project: name,
+		});
+		const uses = stackUses(name, containers);
+		const live = stackLiveVolumes(name, all, uses);
+		const found = new Map(live.map((v) => [v.name, v]));
+		// the one rule (eligibility.ts): a volume on the NAS is listed, never backed up; one the settings do not name is backed up
+		const volumes: StackBackupVolume[] = stackBackupVolumes(
+			stored,
+			live,
+			switches,
+		).map((v) => {
+			const mine = found.get(v.name);
+			const mount = mine?.mounts?.[0];
+			return mount && mine?.label ? { ...v, mount, label: mine.label } : v;
+		});
+		for (const gone of gonePlaces(switches, uses)) {
+			if (volumes.some((v) => v.name === gone.name)) continue;
+			volumes.push({
+				name: gone.name,
+				enabled: true,
+				nfs: false,
+				mount: { service: gone.service, path: gone.path },
+				label: placeWords(gone),
+				gone: true,
+			});
+		}
+		const { services, read } = await this.servicesOf(name, o);
+		// with a file that cannot be read, the containers say whether there is a database to stop
+		const images = read ? services : containers;
 		return {
-			stack: name as StackName,
-			// the one rule (eligibility.ts): a volume on the NAS is listed, never backed up; one the settings do not name is backed up
-			volumes: stackBackupVolumes(
-				stored,
-				volumes.map((v) => ({ name: v.name, nfs: v.nfs !== null })),
-			),
-			projectDir: stackBackupProjectDir(stored),
-			stopDuringBackup:
-				stored?.stopDuringBackup ??
-				services.some((s) => s.image !== null && DB_IMAGE.test(s.image)),
+			config: {
+				stack: name as StackName,
+				volumes,
+				projectDir: stackBackupProjectDir(stored),
+				stopDuringBackup:
+					stored?.stopDuringBackup ??
+					images.some((s) => s.image !== null && DB_IMAGE.test(s.image)),
+			},
+			uses,
+			switches,
+			all,
 		};
 	}
 
 	async setStackConfig(config: StackBackupConfig): Promise<void> {
 		const row = this.requireStack(config.stack);
-		const live = new Map(
-			(await this.d.volumes())
-				.filter((v) => v.stack === config.stack)
-				.map((v) => [v.name, v]),
-		);
-		for (const v of config.volumes)
-			if (!live.has(v.name))
+		const now = await this.stackVolumes(row);
+		const listed = new Map(now.config.volumes.map((v) => [v.name, v]));
+		const named: StackBackupConfig["volumes"] = [];
+		const asked = new Map<string, UnnamedSwitch>();
+		/** Places that have no volume now and are switched off: nothing to choose about, so one that comes back is on by default. */
+		const forget = new Set<string>();
+		for (const v of config.volumes) {
+			const mine = listed.get(v.name);
+			// an unnamed volume is switched by its place: a page loaded before a redeploy names the volume of before
+			const mount = v.mount ?? mine?.mount;
+			if (mount) {
+				const there = now.config.volumes.filter(
+					(x) => x.mount && placeKey(x.mount) === placeKey(mount),
+				);
+				if (there.length === 0)
+					throw new NeoError(
+						"INVALID",
+						`The unnamed volume ${placeWords(mount)} is not part of the stack ${config.stack} any more; load the page again`,
+					);
+				if (!v.enabled && there.every((x) => x.gone)) {
+					forget.add(placeKey(mount));
+					continue;
+				}
+				// a volume two services share is switched at both places
+				for (const x of there)
+					for (const at of (x.gone ? undefined : now.uses.get(x.name)) ?? [
+						x.mount as StackVolumePlace,
+					]) {
+						const key = placeKey(at);
+						asked.set(key, {
+							service: at.service,
+							path: at.path,
+							name: x.name,
+							enabled: (asked.get(key)?.enabled ?? false) || v.enabled,
+						});
+					}
+				continue;
+			}
+			if (!mine)
 				throw new NeoError(
 					"INVALID",
-					`${v.name} is not a volume of the stack ${config.stack}`,
+					ANONYMOUS_VOLUME.test(v.name)
+						? `That unnamed volume is not part of the stack ${config.stack} any more; load the page again`
+						: `${v.name} is not a volume of the stack ${config.stack}`,
 				);
+			named.push({
+				name: v.name,
+				nfs: mine.nfs,
+				enabled: mine.nfs ? false : v.enabled,
+			});
+		}
+		const switches = new Map(now.switches.map((s) => [placeKey(s), s]));
+		for (const [key, s] of asked) switches.set(key, s);
+		for (const key of forget) switches.delete(key);
 		const clean: StackBackupConfig = {
 			stack: config.stack,
 			projectDir: config.projectDir,
 			stopDuringBackup: config.stopDuringBackup,
-			volumes: config.volumes.map((v) => ({
-				name: v.name,
-				nfs: live.get(v.name)?.nfs !== null,
-				enabled: live.get(v.name)?.nfs ? false : v.enabled,
-			})),
+			volumes: named,
 		};
 		// what the items layer keeps in the same JSON (the switches of the bind mounts, the database dumps and their last results)
 		// is not part of this call's configuration: it stays as it is
@@ -665,9 +863,14 @@ export class DockerBackupService {
 			volumes: _v,
 			projectDir: _p,
 			stopDuringBackup: _d,
+			unnamed: _u,
 			...kept
 		} = this.configOf(row.id);
-		const value = { ...kept, ...clean };
+		const value = {
+			...kept,
+			...clean,
+			...(switches.size > 0 ? { unnamed: [...switches.values()] } : {}),
+		};
 		this.d.db
 			.insert(backupStack)
 			.values({ stackId: row.id, config: value, updatedAt: this.d.clock() })
@@ -795,7 +998,19 @@ export class DockerBackupService {
 	): void {
 		const parsed = BackupParts.safeParse((job.result ?? {}).parts);
 		if (parsed.success) {
-			this.patchConfig(stackId, { lastBackup: { at, ...parsed.data } });
+			// the places a backup took are remembered: one that has no volume later is missed by its place
+			const switches = new Map(
+				storedUnnamed(this.configOf(stackId)).map((s) => [placeKey(s), s]),
+			);
+			for (const place of parsed.data.places)
+				switches.set(placeKey(place), {
+					...place,
+					enabled: switches.get(placeKey(place))?.enabled ?? true,
+				});
+			this.patchConfig(stackId, {
+				lastBackup: { at, ...parsed.data },
+				...(switches.size > 0 ? { unnamed: [...switches.values()] } : {}),
+			});
 			// what a backup took says what was in the stack at that time: what is expected now is worked out again
 			const row = this.d.stacks.byId(stackId);
 			if (row) void this.refreshParts(row.name);
@@ -909,18 +1124,8 @@ export class DockerBackupService {
 		return this.d.stacks.busy(name);
 	}
 
-	/** The common start conditions: a repository that is there, a share that answers, a stack nothing else works on. */
-	private async prepare(
-		row: StackRow | null,
-		opts: { needsStack: boolean },
-	): Promise<{ repoDir: string; image: string; s: StoredDockerBackup }> {
-		const s = this.stored();
-		if (!s.target || !s.initialised)
-			throw new NeoError(
-				"INVALID",
-				"The backup repository is not set up yet (Settings > Backups)",
-			);
-		const image = this.requireImage();
+	/** Refuses while something else works on the stack (or, without one, while any backup job runs). */
+	private assertIdle(row: StackRow | null): void {
 		if (row && this.d.stacks.busy(row.name))
 			throw new NeoError(
 				"CONFLICT",
@@ -937,6 +1142,21 @@ export class DockerBackupService {
 							: "busy: a backup is running",
 				);
 		}
+	}
+
+	/** The common start conditions: a repository that is there, a share that answers, a stack nothing else works on. */
+	private async prepare(
+		row: StackRow | null,
+		opts: { needsStack: boolean },
+	): Promise<{ repoDir: string; image: string; s: StoredDockerBackup }> {
+		const s = this.stored();
+		if (!s.target || !s.initialised)
+			throw new NeoError(
+				"INVALID",
+				"The backup repository is not set up yet (Settings > Backups)",
+			);
+		const image = this.requireImage();
+		this.assertIdle(row);
 		await this.assertBackupShare(s.target);
 		const repoDir = await this.repoDir(s.target, false);
 		if (opts.needsStack && row && this.d.gate) {
@@ -952,12 +1172,16 @@ export class DockerBackupService {
 		trigger: "manual" | "scheduled",
 	): Promise<{ jobId: string }> {
 		const { repoDir, image, s } = await this.prepare(row, { needsStack: true });
-		const config = await this.stackConfig(row.name);
+		await this.folderAnswers(row);
+		const { config, uses } = await this.stackVolumes(row, { patient: true });
 		const layout = this.d.stacks.layoutOf(row);
-		const volumes = config.volumes
-			.filter((v) => v.enabled && !v.nfs)
-			.map((v) => v.name);
+		const taken = config.volumes.filter((v) => v.enabled && !v.nfs && !v.gone);
+		const volumes = taken.map((v) => v.name);
 		const skipped = config.volumes.filter((v) => v.nfs).map((v) => v.name);
+		const unnamed = unnamedOf(taken, uses);
+		const gone = config.volumes.flatMap((v) =>
+			v.enabled && v.gone && v.mount ? [v.mount] : [],
+		);
 		const projectDir =
 			config.projectDir && existsSync(layout.projectDir)
 				? layout.projectDir
@@ -974,9 +1198,10 @@ export class DockerBackupService {
 		)
 			throw new NeoError(
 				"INVALID",
-				bindFailures.length > 0
-					? bindFailures.map((f) => `${f.source}: ${f.message}`).join("; ")
-					: `There is nothing to back up for ${row.name}`,
+				[
+					...bindFailures.map((f) => `${f.source}: ${f.message}`),
+					...gone.map(goneSentence),
+				].join("; ") || `There is nothing to back up for ${row.name}`,
 			);
 		const runId = randomUUID();
 		const params: VolumeBackupParams = {
@@ -987,6 +1212,8 @@ export class DockerBackupService {
 			image,
 			volumes,
 			skipped,
+			unnamed,
+			gone,
 			projectDir,
 			binds,
 			failedBinds: bindFailures,
@@ -1035,27 +1262,17 @@ export class DockerBackupService {
 	}
 
 	/**
-	 * What a pre-update backup can cover for a stack: its named volumes, its project folder and the bind mounts outside that
+	 * What a pre-update backup can cover for a stack: its volumes, its project folder and the bind mounts outside that
 	 * folder (which a backup may not read, so they are listed as not backed up). `inSelection` is the stack's own backup
-	 * choice (Settings of the stack's backups).
+	 * choice (Settings of the stack's backups). The unnamed volumes of a place are one entry, whose id stays when they get
+	 * new names; `volumes` are the names they have now.
 	 */
-	async mountsOf(stack: string): Promise<
-		{
-			id: MountId | `bind:${string}`;
-			label: string;
-			backupable: boolean;
-			inSelection: boolean;
-		}[]
-	> {
+	async mountsOf(stack: string): Promise<StackMount[]> {
 		const row = this.requireStack(stack);
-		const config = await this.stackConfig(stack);
+		const { config } = await this.stackVolumes(row, { patient: true });
 		const layout = this.d.stacks.layoutOf(row);
-		const out: {
-			id: MountId | `bind:${string}`;
-			label: string;
-			backupable: boolean;
-			inSelection: boolean;
-		}[] = [
+		await mustAnswer([layout.projectDir], { patient: true });
+		const out: StackMount[] = [
 			{
 				id: "project",
 				label: "Project folder",
@@ -1063,14 +1280,32 @@ export class DockerBackupService {
 				inSelection: config.projectDir,
 			},
 		];
-		for (const v of config.volumes)
-			out.push({
-				id: `volume:${v.name}`,
-				label: v.name,
-				backupable: !v.nfs,
-				inSelection: v.enabled && !v.nfs,
-			});
-		const services = await this.d.stacks.services(stack).catch(() => []);
+		for (const v of config.volumes) {
+			if (!v.mount) {
+				out.push({
+					id: `volume:${v.name}`,
+					label: v.name,
+					backupable: !v.nfs,
+					inSelection: v.enabled && !v.nfs,
+				});
+				continue;
+			}
+			const id = `volume:${placeId(v.mount)}` as const;
+			const there = v.gone || v.nfs ? [] : [v.name];
+			const entry = out.find((m) => m.id === id);
+			if (entry) {
+				entry.volumes?.push(...there);
+				entry.inSelection ||= v.enabled;
+			} else
+				out.push({
+					id,
+					label: placeWords(v.mount),
+					backupable: there.length > 0,
+					inSelection: v.enabled && !v.nfs,
+					volumes: there,
+				});
+		}
+		const { services } = await this.servicesOf(stack, { patient: true });
 		const binds = new Set<string>();
 		for (const s of services)
 			for (const m of s.mounts ?? [])
@@ -1107,10 +1342,23 @@ export class DockerBackupService {
 	 * the owner's switch and, when a backup may not take it, why. A bind of a NAS share is listed and never taken (it is on the NAS
 	 * already, like a volume on the NAS).
 	 */
-	async bindsOf(stack: string): Promise<BindCandidate[]> {
+	async bindsOf(
+		stack: string,
+		o: { patient?: boolean } = {},
+	): Promise<BindCandidate[]> {
 		const row = this.requireStack(stack);
 		const layout = this.d.stacks.layoutOf(row);
-		const services = await this.d.stacks.services(stack).catch(() => []);
+		const { services, read } = await this.servicesOf(stack, o);
+		// what the stack binds is not known: every stored switch stays, and says why its folder is not taken
+		if (!read)
+			return storedBinds(this.d.db, row.id).map((b) => ({
+				source: b.source,
+				key: bindKey(b.source),
+				enabled: b.enabled,
+				problem: UNREAD_COMPOSE,
+				file: false,
+				nas: false,
+			}));
 		const found = new Map<string, boolean>();
 		for (const s of services)
 			for (const m of s.mounts ?? [])
@@ -1141,6 +1389,14 @@ export class DockerBackupService {
 			if (!problem && (keys.get(key) ?? 0) > 1)
 				problem =
 					"Another bind mount of this stack has the same name in a backup";
+			// asked before the checks below, which would wait for a share that is gone
+			if (
+				!problem &&
+				(o.patient
+					? await silentForBuild([source], () => {})
+					: await firstSilent([source])) !== null
+			)
+				problem = NOT_ANSWERING;
 			let file = false;
 			if (!problem)
 				// the same checks a run makes (where a link leads, what is there), so the list never says "fine" for what a run refuses
@@ -1212,9 +1468,12 @@ export class DockerBackupService {
 	 * Forgets the switches of folders the stack does not bind any more, so that a switch nobody can see cannot hold the state of
 	 * the item back. Returns the bind mounts as `bindsOf` says.
 	 */
-	async bindsOfHealed(stack: string): Promise<BindCandidate[]> {
+	async bindsOfHealed(
+		stack: string,
+		o: { patient?: boolean } = {},
+	): Promise<BindCandidate[]> {
 		const row = this.requireStack(stack);
-		const known = await this.bindsOf(stack);
+		const known = await this.bindsOf(stack, o);
 		const stored = storedBinds(this.d.db, row.id);
 		const kept = stored.filter((b) => known.some((k) => k.source === b.source));
 		if (kept.length !== stored.length) this.setBindMounts(row.id, kept);
@@ -1236,10 +1495,27 @@ export class DockerBackupService {
 	private async expectedParts(row: StackRow): Promise<ExpectedPart[]> {
 		const config = await this.stackConfig(row.name);
 		const layout = this.d.stacks.layoutOf(row);
+		// (throws: what was known is kept, see `refreshParts`)
+		await mustAnswer([layout.projectDir]);
 		const parts: ExpectedPart[] = [];
-		for (const v of config.volumes)
-			if (v.enabled && !v.nfs)
-				parts.push({ kind: "volume", id: v.name, label: v.name });
+		for (const v of config.volumes) {
+			if (!v.enabled || v.nfs) continue;
+			const label = v.label ? `unnamed volume ${v.label}` : v.name;
+			if (v.gone && v.mount)
+				parts.push({
+					kind: "gone",
+					id: placeKey(v.mount),
+					label,
+					unnamed: true,
+				});
+			else
+				parts.push({
+					kind: "volume",
+					id: v.name,
+					label,
+					unnamed: Boolean(v.mount),
+				});
+		}
 		if (config.projectDir && existsSync(layout.projectDir))
 			parts.push({
 				kind: "project",
@@ -1290,6 +1566,17 @@ export class DockerBackupService {
 	 * it exists nothing is claimed.
 	 */
 	missingParts(stackId: string): string[] {
+		return this.lacking(stackId).map((part) => shown(part.label));
+	}
+
+	/** Those of `missingParts` that the next backup cannot take either: an unnamed volume the app does not have now. */
+	missingGoneParts(stackId: string): string[] {
+		return this.lacking(stackId)
+			.filter((part) => part.kind === "gone")
+			.map((part) => shown(part.label));
+	}
+
+	private lacking(stackId: string): ExpectedPart[] {
 		const row = this.d.stacks.byId(stackId);
 		if (!row) return [];
 		const cached = this.partsCache.get(stackId);
@@ -1302,15 +1589,16 @@ export class DockerBackupService {
 			void this.refreshParts(row.name);
 		if (!cached) return [];
 		const last = this.lastParts(stackId);
-		return cached.parts
-			.filter((part) => {
-				// a backup that does not say what it took (made before the parts were recorded) is judged for the bind mounts only
-				if (!last) return part.kind === "bind";
-				if (part.kind === "project") return !last.project;
-				if (part.kind === "volume") return !last.volumes.includes(part.id);
-				return !last.binds.includes(part.id);
-			})
-			.map((part) => part.label);
+		return cached.parts.filter((part) => {
+			// a backup that does not say what it took (made before the parts were recorded) is judged for the bind mounts and the
+			// unnamed volumes only: none of those days held one
+			if (!last) return part.kind === "bind" || part.unnamed === true;
+			if (part.kind === "gone")
+				return !last.places.some((p) => placeKey(p) === part.id);
+			if (part.kind === "project") return !last.project;
+			if (part.kind === "volume") return !last.volumes.includes(part.id);
+			return !last.binds.includes(part.id);
+		});
 	}
 
 	/**
@@ -1325,7 +1613,10 @@ export class DockerBackupService {
 		if (!storedBinds(this.d.db, row.id).some((b) => b.enabled))
 			return { binds: [], failed: [] };
 		const known = new Map(
-			(await this.bindsOfHealed(row.name)).map((b) => [b.source, b]),
+			(await this.bindsOfHealed(row.name, { patient: true })).map((b) => [
+				b.source,
+				b,
+			]),
 		);
 		// a switch for a folder the compose file does not bind any more is forgotten (above), so that it cannot hold a state back
 		const kept = storedBinds(this.d.db, row.id);
@@ -1334,6 +1625,9 @@ export class DockerBackupService {
 		for (const bind of kept) {
 			if (!bind.enabled) continue;
 			const mine = known.get(bind.source) as BindCandidate;
+			// a share that is gone is not a folder that is: the run fails rather than take a backup without it
+			if (mine.problem === NOT_ANSWERING)
+				throw new NeoError("UNAVAILABLE", `${bind.source}: ${mine.problem}`);
 			// a bind mount that cannot be read now (a folder that is gone, a drive that is away, a place the rule refuses) must not stop
 			// the volumes and dumps of the stack: it is left out and the run says so
 			if (mine.problem) {
@@ -1371,12 +1665,24 @@ export class DockerBackupService {
 	): Promise<{ jobId: string }> {
 		const row = this.requireStack(stack);
 		const { repoDir, image, s } = await this.prepare(row, { needsStack: true });
+		await this.folderAnswers(row);
 		const layout = this.d.stacks.layoutOf(row);
-		const live = (await this.d.volumes()).filter((v) => v.stack === row.name);
-		const volumes = input.mounts
-			.filter((m) => m.startsWith("volume:"))
-			.map((m) => m.slice("volume:".length))
-			.filter((name) => live.some((v) => v.name === name && !v.nfs));
+		const { config, uses } = await this.stackVolumes(row, { patient: true });
+		const chosen = new Set(
+			input.mounts
+				.filter((m) => m.startsWith("volume:"))
+				.flatMap((m) => {
+					const id = m.slice("volume:".length);
+					return config.volumes.filter(
+						(v) =>
+							!v.nfs &&
+							!v.gone &&
+							(v.name === id || (v.mount && placeId(v.mount) === id)),
+					);
+				}),
+		);
+		const volumes = [...chosen].map((v) => v.name);
+		const unnamed = unnamedOf([...chosen], uses);
 		const projectDir =
 			input.mounts.includes("project") && existsSync(layout.projectDir)
 				? layout.projectDir
@@ -1395,6 +1701,8 @@ export class DockerBackupService {
 			image,
 			volumes: volumes as VolumeBackupParams["volumes"],
 			skipped: [],
+			unnamed,
+			gone: [],
 			projectDir,
 			binds: [],
 			failedBinds: [],
@@ -1553,6 +1861,11 @@ export class DockerBackupService {
 		const stamp = stampOf(this.d.clock(), this.d.zone());
 		let bindSource: string | null = null;
 		let destDir: string | null = null;
+		let item = input.item;
+		let from: string | undefined;
+		let copyName: string | undefined;
+		let volumeLabel: string | undefined;
+		let at: VolumeRestorePlan["at"];
 		if (input.item.kind === "bind") {
 			// a bind mount: the backup must hold it; in place it must still be one of the stack's, and one a backup may take
 			const key = input.item.key;
@@ -1568,7 +1881,9 @@ export class DockerBackupService {
 				);
 			if (!snap.tags.includes(bindTag(key)))
 				throw new NeoError("NOT_FOUND", "That backup holds no such bind mount");
-			const mine = (await this.bindsOf(row.name)).find((b) => b.key === key);
+			const mine = (await this.bindsOf(row.name, { patient: true })).find(
+				(b) => b.key === key,
+			);
 			if (input.target === "in-place") {
 				if (!mine)
 					throw new NeoError(
@@ -1606,22 +1921,69 @@ export class DockerBackupService {
 				destDir = `${root}/${(opts.freeName ?? free)(base)}`;
 			}
 		} else if (input.item.kind === "volume") {
-			const item = input.item;
-			const volume = live.find((v) => v.name === item.name);
-			if (volume?.nfs)
-				throw new NeoError(
-					"INVALID",
-					"A volume on the NAS is not in the backups",
-				);
-			if (input.target === "in-place" && !volume)
-				throw new NeoError(
-					"NOT_FOUND",
-					`The volume ${item.name} does not exist; restore it as a copy`,
-				);
-			if (input.target === "copy" && item.name.length > 41)
-				throw new NeoError("INVALID", "The volume name is too long for a copy");
-		} else if (!existsSync(layout.projectDir) && input.target === "in-place")
-			throw new NeoError("NOT_FOUND", "The project folder does not exist");
+			const name = input.item.name;
+			const plan = await this.volumePlan(
+				row,
+				input.snapshotId,
+				name,
+				input.target === "in-place",
+			);
+			if (plan.place) {
+				// an unnamed volume: from where the backup holds it, into the volume the service has at its path now
+				item = {
+					kind: "volume",
+					name: input.target === "in-place" ? plan.into : plan.from,
+				};
+				from = plan.from;
+				at = plan.at;
+				volumeLabel = placeWords(plan.place);
+				if (input.target === "copy")
+					copyName = copyVolumeName(row.name, plan.place, plan.from, stamp);
+			} else {
+				const volume = live.find((v) => v.name === name);
+				// one that moved to the NAS since: a backup from before holds it, and a copy of that touches nothing on the NAS
+				if (volume?.nfs) {
+					const held = (await this.snapshotsWithTag(stackTag(row.name)))
+						.find(
+							(s) =>
+								s.id === input.snapshotId ||
+								(input.snapshotId.length >= 8 &&
+									s.id.startsWith(input.snapshotId)),
+						)
+						?.tags.includes(`volume:${name}`);
+					if (!held)
+						throw new NeoError(
+							"INVALID",
+							"A volume on the NAS is not in the backups",
+						);
+					if (input.target === "in-place")
+						throw new NeoError(
+							"INVALID",
+							`The volume ${name} is on the NAS now; restore it as a copy`,
+						);
+					await this.assertNasVolumes(
+						row.name,
+						input.snapshotId,
+						[name],
+						"copy",
+					);
+				}
+				if (input.target === "in-place" && !volume)
+					throw new NeoError(
+						"NOT_FOUND",
+						`The volume ${name} does not exist; restore it as a copy`,
+					);
+				if (input.target === "copy" && name.length > 41)
+					throw new NeoError(
+						"INVALID",
+						"The volume name is too long for a copy",
+					);
+			}
+		} else {
+			await mustAnswer([layout.projectDir], { patient: true });
+			if (!existsSync(layout.projectDir) && input.target === "in-place")
+				throw new NeoError("NOT_FOUND", "The project folder does not exist");
+		}
 		// a bind mount copy is written into neo's restore area, on the disk that holds neo's database: it must fit beside the reserve
 		// (the job asks again before it writes)
 		if (destDir && input.item.kind === "bind")
@@ -1638,7 +2000,10 @@ export class DockerBackupService {
 			repoDir,
 			image,
 			snapshotId: input.snapshotId,
-			item: input.item,
+			item,
+			...(from ? { from, label: volumeLabel } : {}),
+			...(at ? { at } : {}),
+			...(copyName ? { copyName } : {}),
 			target: input.target,
 			projectDir: input.item.kind === "projectDir" ? layout.projectDir : null,
 			stamp,
@@ -1646,9 +2011,175 @@ export class DockerBackupService {
 			destDir,
 			denied: this.bindEnv().denied as string[],
 		};
+		// the plan and the room check read the repository, which takes a while: something may have started on the stack since
+		this.assertIdle(row);
 		const job = await this.d.jobs.start("volume.restore", params);
 		this.insertRun("restore", row.id, job.id, runId);
 		return { jobId: job.id };
+	}
+
+	/**
+	 * What a snapshot's volume `name` (or the volume a service has today) is restored from and into. A named volume goes by its
+	 * name, as ever; an unnamed one by the place the snapshot says it had (`planVolumeRestore`). Throws the sentence that says why
+	 * it cannot be placed; nothing has been touched then.
+	 */
+	async volumePlan(
+		row: StackRow,
+		snapshotId: string,
+		name: string,
+		inPlace: boolean,
+		read = this.planReader(row),
+	): Promise<VolumeRestorePlan> {
+		const plain = { from: name, into: name, place: null };
+		const unnamed = ANONYMOUS_VOLUME.test(name);
+		// no unnamed volume was ever here: there is nothing to look up
+		if (!unnamed && storedUnnamed(this.configOf(row.id)).length === 0)
+			return plain;
+		const { now, snapshots } = await read();
+		const snap = snapshots.find(
+			(s) =>
+				s.id === snapshotId ||
+				(snapshotId.length >= 8 && s.id.startsWith(snapshotId)),
+		);
+		if (!snap)
+			throw new NeoError("NOT_FOUND", "That backup is not part of this stack");
+		const plan = planVolumeRestore({
+			requested: name,
+			inPlace,
+			tags: snap.tags,
+			uses: now.uses,
+			switches: now.switches,
+		});
+		if (!plan.place || !inPlace) return plan;
+		const target = now.all.find((v) => v.name === plan.into);
+		const where = `${plan.place.service} at ${plan.place.path}`;
+		if (!target)
+			throw new VolumePlaceError(
+				"NOT_FOUND",
+				`The volume of ${where} does not exist; restore it as a copy`,
+			);
+		if (target.nfs)
+			throw new VolumePlaceError(
+				"INVALID",
+				`The volume of ${where} is on the NAS now. Nothing was changed. Restore it as a copy.`,
+			);
+		if (!ANONYMOUS_VOLUME.test(target.name) && target.stack !== row.name)
+			throw new VolumePlaceError(
+				"INVALID",
+				`The volume of ${where} is now ${target.name}, which is not this stack's own. Nothing was changed. Restore it as a copy.`,
+			);
+		return plan;
+	}
+
+	/**
+	 * What only the server can know about restoring from each backup of a stack, for the sheet to show as it is: which unnamed
+	 * volume cannot go back in place and why, why the whole stack cannot, and what the app has now that a backup lacks. The
+	 * reasons are the restore's own (`volumePlan`, `checkVolumeRestores`), so the sheet blocks only what a restore would refuse.
+	 */
+	async judgeRestores(
+		stack: string,
+		snapshots: StackSnapshots,
+	): Promise<
+		Map<string, Pick<RestorePointView, "unnamed" | "wholeBlocked" | "lacking">>
+	> {
+		const row = this.requireStack(stack);
+		const read = this.planReader(row, snapshots);
+		const out = new Map<
+			string,
+			Pick<RestorePointView, "unnamed" | "wholeBlocked" | "lacking">
+		>();
+		/** The sentence of a refusal; nothing was tried yet, so nothing needs to be said to be unchanged. */
+		const why = (check: Promise<unknown>): Promise<string | undefined> =>
+			check.then(
+				() => undefined,
+				(error) => {
+					if (!(error instanceof NeoError)) throw error;
+					return error.message.replace(" Nothing was changed.", "");
+				},
+			);
+		for (const snap of snapshots) {
+			const { now } = await read();
+			const held = heldUnnamed(snap.tags).slice(0, 400);
+			const unnamed: NonNullable<RestorePointView["unnamed"]> = [];
+			for (const volume of held) {
+				const blocked = await why(
+					this.volumePlan(row, snap.id, volume.name, true, read),
+				);
+				unnamed.push(blocked ? { ...volume, blocked } : volume);
+			}
+			const wholeBlocked =
+				held.length > 0
+					? await why(
+							this.checkVolumeRestores(
+								stack,
+								snap.id,
+								snap.tags
+									.filter((t) => t.startsWith("volume:"))
+									.map((t) => t.slice(7)),
+								read,
+							),
+						)
+					: undefined;
+			const lacking = lackingUnnamed(now.config.volumes, now.uses, snap.tags);
+			out.set(snap.id, {
+				...(unnamed.length > 0 ? { unnamed } : {}),
+				...(wholeBlocked ? { wholeBlocked } : {}),
+				...(lacking.length > 0 ? { lacking } : {}),
+			});
+		}
+		return out;
+	}
+
+	/**
+	 * What the plans of one request are made from, read when the first one needs it and then handed on: a listing of the
+	 * repository is a container on the NAS.
+	 */
+	planReader(row: StackRow, listed?: StackSnapshots) {
+		const load = async () => ({
+			now: await this.stackVolumes(row, { patient: true }),
+			snapshots: listed ?? (await this.snapshotsWithTag(stackTag(row.name))),
+		});
+		let read: ReturnType<typeof load> | undefined;
+		return () => {
+			read ??= load();
+			return read;
+		};
+	}
+
+	/**
+	 * The check of a restore of several volumes in place, before its first step: every one has somewhere to go, and no two the
+	 * same.
+	 */
+	async checkVolumeRestores(
+		stack: string,
+		snapshotId: string,
+		names: readonly string[],
+		read = this.planReader(this.requireStack(stack)),
+	): Promise<void> {
+		const row = this.requireStack(stack);
+		const targets = new Set<string>();
+		for (const name of names) {
+			const { into } = await this.volumePlan(
+				row,
+				snapshotId,
+				name,
+				true,
+				read,
+			).catch((error) => {
+				// the sentence of one volume: the others of this backup can still be restored, each by itself
+				if (!(error instanceof VolumePlaceError)) throw error;
+				throw new VolumePlaceError(
+					error.code,
+					`${error.message.replace(/\.?$/, ".")} The other parts can be restored one by one.`,
+				);
+			});
+			if (targets.has(into))
+				throw new NeoError(
+					"CONFLICT",
+					"Two volumes of this backup would go into the same volume. Nothing was changed. Restore the whole stack as a copy, or one volume at a time.",
+				);
+			targets.add(into);
+		}
 	}
 
 	/** The room checks of this host's disk: Disk > VM reserve, and a seam for tests. */
@@ -1676,6 +2207,40 @@ export class DockerBackupService {
 			destDir,
 		);
 		if (problem) throw new NeoError("INVALID", problem);
+	}
+
+	/**
+	 * The volumes of a backup that are on the NAS now: nothing of them goes back in place, and their copies are written to this
+	 * computer's Docker disk, which must take them (and `alongside`, what else the restore writes here) beside the reserve. Asked
+	 * before the first step of a restore.
+	 */
+	async assertNasVolumes(
+		stack: string,
+		snapshotId: string,
+		names: readonly string[],
+		target: "copy" | "in-place",
+		alongside: readonly string[] = [],
+	): Promise<void> {
+		const live = await this.d.volumes();
+		const nas = names.filter((name) =>
+			live.some((v) => v.stack === stack && v.name === name && v.nfs),
+		);
+		if (nas.length === 0) return;
+		if (target === "in-place")
+			throw new NeoError(
+				"INVALID",
+				`The volume ${nas[0]} is on the NAS now. Restore it as a copy. The other parts can be restored one by one.`,
+			);
+		const bytes = await snapshotBytes(await this.resticSetup(), snapshotId, [
+			...nas.map((name) => `/data/${name}`),
+			...alongside,
+		]);
+		const problem = await roomProblem(this.spaceDeps(), DOCKER_ROOT, bytes);
+		if (problem)
+			throw new NeoError(
+				"INVALID",
+				`${problem}. The copy of a volume that is on the NAS now is written to this computer's disk; make room, or restore less of it`,
+			);
 	}
 
 	/** `check` of the repository now (the weekly run also prunes). */
@@ -1742,7 +2307,7 @@ export class DockerBackupService {
 		const overlay = new ItemStore(this.d.db).overlay(row.id);
 		const own = overlay ? ownScheduleOf(overlay) : null;
 		return {
-			enabled: overlay ? overlay.enabled : s.enabled && s.schedule.enabled,
+			enabled: stackBackupOn(s, overlay),
 			own: own !== null,
 			at: own?.at ?? s.schedule.at,
 			days: own?.days ?? s.schedule.days,

@@ -12,7 +12,7 @@ import type { Readable } from "node:stream";
 import { NOTES_FILE_LIMITS, type NoteFileInfo, noteFileUrl } from "@neo/shared";
 import { eq, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { note, noteFile } from "../db/schema.js";
+import { note, noteFile, setting } from "../db/schema.js";
 import { DeadlineError, within, withinOrLate } from "../storage/browse.js";
 import {
 	cleanFileName,
@@ -24,10 +24,13 @@ import {
 	sniffFile,
 } from "./sniff.js";
 import {
+	ensureDirChain,
 	ensureDirs,
 	FILES_DIR,
+	isSameStorage,
 	joinInside,
 	type NotesRoot,
+	ORPHANED,
 	freeBytes as realFreeBytes,
 	rootAnswers,
 	TMP_DIR,
@@ -103,8 +106,11 @@ export interface Attachments {
 	/** Uploads running now: into one note, or (no argument) in all. A delete or a change of the storage waits for them. */
 	activeUploads(noteId?: string): number;
 	/**
-	 * Removes what no note owns: rows (and their files) of notes that are gone, files in `files/` that no row names and that
-	 * are older than `SWEEP_GRACE_MS`, leftover `up-*` temp files. Throws when the storage is not usable; rows then stay for the next run.
+	 * Deletes what belongs to notes that are gone (their rows and files). At most once a day it also looks for files no row
+	 * names: those in `files/` older than `SWEEP_GRACE_MS` are set aside in `.orphaned/`, never deleted (a database that was
+	 * reinstalled or restored does not know files that are still wanted), and old temporary uploads are deleted. With nothing
+	 * to do it does not touch the storage. Throws when the storage is not usable; rows then stay for the next run.
+	 * `files` counts both the deleted and the set aside.
 	 */
 	sweep(): Promise<{ rows: number; files: number }>;
 }
@@ -122,6 +128,9 @@ const RATE_WINDOW_MS = 60_000;
 export const SWEEP_GRACE_MS = 10 * 60_000;
 /** A leftover temporary upload is removed after this long. */
 const TMP_GRACE_MS = 60 * 60_000;
+/** Files that no row names are looked for at most this often. */
+export const LEFTOVER_LOOK_MS = 24 * 3_600_000;
+const LEFTOVER_LOOK_KEY = "notes.leftover-look";
 const SWEEP_MAX_ENTRIES = 2000;
 /** The names the server gives stored files: 32 hex characters and the sniffed extension. Nothing else is ever deleted by the sweep. */
 const STORED_NAME = /^[0-9a-f]{32}\.[a-z0-9]{1,8}$/;
@@ -290,6 +299,76 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 		}
 	};
 
+	/** Kept in the database, so that a restart of neod does not look again. */
+	const leftoverLookDue = (at: number): boolean => {
+		const last = deps.db
+			.select()
+			.from(setting)
+			.where(eq(setting.key, LEFTOVER_LOOK_KEY))
+			.get()?.value;
+		// either way round: a clock that was set back must not stop the looks for good
+		return !(
+			typeof last === "number" && Math.abs(at - last) < LEFTOVER_LOOK_MS
+		);
+	};
+	const noteLeftoverLook = (at: number) => {
+		deps.db
+			.insert(setting)
+			.values({ key: LEFTOVER_LOOK_KEY, value: at, updatedAt: at })
+			.onConflictDoUpdate({
+				target: setting.key,
+				set: { value: at, updatedAt: at },
+			})
+			.run();
+	};
+
+	/**
+	 * Deletes the file of a row. False when it is not there; "not there" lets the row go only when the storage is still the
+	 * one that was asked (a mount that goes away leaves an empty folder).
+	 */
+	const removeStored = async (
+		storage: NotesRoot & { root: string },
+		storedName: string,
+	): Promise<boolean> => {
+		try {
+			await io(() => unlink(joinInside(storage.root, FILES_DIR, storedName)));
+			return true;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") mapFsError(error);
+			const now = await deps.root().catch(() => null);
+			if (!isSameStorage(storage, now))
+				throw new AttachmentFailure(
+					409,
+					// a storage that is only away says so itself
+					(now?.kind === "down" && now.warning) ||
+						"The notes storage changed; try again",
+				);
+			return false;
+		}
+	};
+
+	/** Moves `files/<name>` to `.orphaned/<stamp>/files/<name>`. False, and nothing moved, when something is there already. */
+	const setAside = async (
+		root: string,
+		stamp: string,
+		name: string,
+	): Promise<boolean> => {
+		const dir = await io(() =>
+			ensureDirChain(root, [ORPHANED, stamp, FILES_DIR]),
+		);
+		const target = joinInside(dir, name);
+		const free = await io(() => lstat(target)).then(
+			() => false,
+			(error: NodeJS.ErrnoException) => {
+				if (error.code === "ENOENT") return true;
+				throw error;
+			},
+		);
+		if (!free) return false;
+		await io(() => rename(joinInside(root, FILES_DIR, name), target));
+		return true;
+	};
+
 	const rateLimit = () => {
 		const now = deps.clock();
 		while (recent.length > 0 && now - (recent[0] as number) >= RATE_WINDOW_MS)
@@ -407,13 +486,7 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 			renamedTo = finalPath;
 			// The upload may have taken minutes. Before the row exists, the storage must still be the one written to, and the note
 			// must still be a live page; with no foreign key, a row for a note that is gone would never be cleaned up.
-			const again = await deps.root().catch(() => null);
-			if (
-				again === null ||
-				again.kind !== resolved.kind ||
-				again.root !== root ||
-				again.share !== resolved.share
-			)
+			if (!isSameStorage(resolved, await deps.root().catch(() => null)))
 				throw new AttachmentFailure(
 					409,
 					"The notes storage changed during the upload; try again",
@@ -560,14 +633,9 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 				.where(eq(noteFile.noteId, noteId))
 				.all();
 			if (rows.length === 0) return 0;
-			const { root } = await usableRoot();
+			const storage = await usableRoot();
 			for (const row of rows) {
-				try {
-					await io(() => unlink(joinInside(root, FILES_DIR, row.storedName)));
-				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-						mapFsError(error);
-				}
+				await removeStored(storage, row.storedName);
 				deps.db.delete(noteFile).where(eq(noteFile.id, row.id)).run();
 			}
 			return rows.length;
@@ -599,56 +667,83 @@ export function createAttachments(deps: AttachmentsDeps): Attachments {
 					sql`not exists (select 1 from note where note.id = ${noteFile.noteId})`,
 				)
 				.all();
-			const { root, kind } = await usableRoot();
+			// Files that no row names (an upload whose row was refused and whose cleanup failed, a crash between rename and row)
+			// can only be found by reading the share: looked for once a day. An upload that is running now is between its rename
+			// and its row for a moment, so nothing of this kind is judged then.
+			const at = deps.clock();
+			const look = active === 0 && leftoverLookDue(at);
+			// With nothing to do the share is not touched at all: the sweep runs every hour, and a NAS would never rest.
+			if (orphans.length === 0 && !look) return { rows: 0, files: 0 };
+			const storage = await usableRoot();
+			const { root, kind } = storage;
 			let rows = 0;
 			let files = 0;
 			for (const row of orphans) {
-				try {
-					await io(() => unlink(joinInside(root, FILES_DIR, row.storedName)));
-					files++;
-				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-						mapFsError(error);
-				}
+				if (await removeStored(storage, row.storedName)) files++;
 				deps.db.delete(noteFile).where(eq(noteFile.id, row.id)).run();
 				rows++;
 			}
-			// Files that no row names (an upload whose row was refused and whose cleanup failed, a crash between rename and row).
-			// An upload that is running now is between its rename and its row for a moment: nothing of this kind is judged then.
-			if (active > 0) return { rows, files };
-			// Age is judged by the clock of the share itself (a probe file written there), not by neo's: a NAS that runs behind
-			// would make a fresh file look old. The local disk has neo's own clock.
-			const now = kind === "nas" ? await shareClock(root) : deps.clock();
+			if (!look || active > 0) return { rows, files };
+			// noted before the look: one that fails halfway waits for tomorrow too
+			noteLeftoverLook(at);
 			const isKnown = (name: string) =>
 				deps.db
 					.select({ id: noteFile.id })
 					.from(noteFile)
 					.where(eq(noteFile.storedName, name))
 					.get() !== undefined;
-			const clean = async (
+			const found: {
+				dir: string;
+				name: string;
+				mtimeMs: number;
+				grace: number;
+				isKept: (n: string) => boolean;
+			}[] = [];
+			// read once for the whole listing: a query for each of thousands of names would hold neod up
+			const stored = new Set(
+				deps.db
+					.select({ name: noteFile.storedName })
+					.from(noteFile)
+					.all()
+					.map((row) => row.name),
+			);
+			const collect = async (
 				dir: string,
 				pattern: RegExp,
 				grace: number,
 				isKept: (n: string) => boolean,
 			) => {
-				const names = (await io(() => readdir(joinInside(root, dir)))).slice(
-					0,
-					SWEEP_MAX_ENTRIES,
-				);
+				// every name is looked at; the limit is on what one look handles, so that nothing hides behind the known files
+				const names = (await io(() => readdir(joinInside(root, dir))))
+					.filter((name) => pattern.test(name) && !stored.has(name))
+					.slice(0, SWEEP_MAX_ENTRIES);
 				for (const name of names) {
-					if (!pattern.test(name)) continue;
-					const path = joinInside(root, dir, name);
-					const info = await io(() => lstat(path)).catch(() => null);
-					if (!info?.isFile() || now - info.mtimeMs < grace) continue;
-					// Looked at again right before the delete: a row that appeared meanwhile keeps its file, and so does an upload
-					// that started meanwhile.
-					if (isKept(name) || active > 0) continue;
-					await io(() => unlink(path)).catch(() => {});
-					files++;
+					const info = await io(() => lstat(joinInside(root, dir, name))).catch(
+						() => null,
+					);
+					if (info?.isFile())
+						found.push({ dir, name, mtimeMs: info.mtimeMs, grace, isKept });
 				}
 			};
-			await clean(FILES_DIR, STORED_NAME, SWEEP_GRACE_MS, isKnown);
-			await clean(TMP_DIR, TMP_NAME, TMP_GRACE_MS, () => false);
+			await collect(FILES_DIR, STORED_NAME, SWEEP_GRACE_MS, isKnown);
+			await collect(TMP_DIR, TMP_NAME, TMP_GRACE_MS, () => false);
+			if (found.length === 0) return { rows, files };
+			// Age is judged by the clock of the share itself (a file made there, only when there is something to judge), not by
+			// neo's: a NAS that runs behind would make a fresh file look old. The local disk has neo's own clock.
+			const now = kind === "nas" ? await shareClock(root) : deps.clock();
+			const stamp = new Date(deps.clock()).toISOString().replace(/[:.]/g, "-");
+			for (const { dir, name, mtimeMs, grace, isKept } of found) {
+				if (now - mtimeMs < grace) continue;
+				// Looked at again right before it goes: a row that appeared meanwhile keeps its file, and so does an upload that
+				// started meanwhile.
+				if (isKept(name) || active > 0) continue;
+				// only a temporary file is deleted; a stored file that no row names may be one a lost database had
+				const gone = await (dir === TMP_DIR
+					? io(() => unlink(joinInside(root, dir, name))).then(() => true)
+					: setAside(root, stamp, name)
+				).catch(() => false);
+				if (gone) files++;
+			}
 			return { rows, files };
 		},
 	};

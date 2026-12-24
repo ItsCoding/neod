@@ -92,6 +92,20 @@ describe("where a backup is browsed from", () => {
 	});
 });
 
+describe("an unnamed volume of a stack", () => {
+	it("is called by its service and path, never by its random name", () => {
+		const held = "a".repeat(64);
+		const names = { [held]: "web · /data" };
+		expect(nameOf("stack", `/data/${held}`, held, names)).toBe("web · /data");
+		expect(nameOf("stack", `/data/${held}`, held)).toBe("Unnamed volume");
+		expect(
+			crumbsOf("stack", "immich", `/data/${held}`, names).at(-1)?.label,
+		).toBe("web · /data");
+		// a folder inside a volume keeps its own name, whatever it looks like
+		expect(nameOf("stack", `/data/pgdata/${held}`, held)).toBe(held);
+	});
+});
+
 describe("what cannot be picked", () => {
 	it("neod's secrets, links and special files", () => {
 		expect(pickBlocker("neo", entry("/neo-self/database", "dir"))).toMatch(

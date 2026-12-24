@@ -13,8 +13,17 @@ A tick counts for what was shown with it. A setting that turns up between the di
 file of the stack changed meanwhile) waits for you on the stack's page. An app from the store that changed in the store since you
 looked at it is not installed until you have looked again.
 
-A seccomp profile read from a file is judged by what it holds. A file that cannot be read, or is larger than 1 MB, is refused; for
-a stack on a second server any profile file is refused for now. It is judged at each deploy, not at a later start.
+A seccomp profile read from a file is judged by what it holds. Compose takes every `seccomp:` value but `unconfined` and `builtin`
+for the name of a file, so neod does too; a profile written out in the compose file is refused, as is a name that starts with `~`.
+A file that cannot be read, or is larger than 1 MB, is refused; for
+a stack on a second server any profile file is refused for now. It is judged at each deploy, and the containers are made from
+neod's copy of what was judged, also at a later `up`: a change to the file takes effect only with a new deploy, which asks again.
+A link may not lead it out of the stack's folder ([stack-files.md](stack-files.md)).
+
+What a `build` section names on this server (build folders, additional contexts, Dockerfiles, SSH keys, caches) is judged as
+mounts are. What passes, with or without a question, is also what Compose may open for that stack's builds
+([stack-files.md](stack-files.md#what-compose-can-open)). A build input that is a link in the stack's folder to a place below
+`/srv`, `/mnt` or `/media` asks, and what you allow is followed once, at the deploy.
 
 An allowance belongs to one stack. It is asked for again when:
 
@@ -24,7 +33,8 @@ An allowance belongs to one stack. It is asked for again when:
 - a variable changed what a setting points at;
 - you took the setting out, deployed, and put it back.
 
-A rollback may also do what the revision it goes back to was allowed.
+A rollback may also do what the revision it goes back to was allowed. That also holds when the deploy of that revision failed
+or was stopped after you had approved it: going back to it does not ask again.
 
 ## When neod waits for you
 

@@ -54,14 +54,16 @@ desktops*, closing or minimising. A click on the desktop itself leaves no window
   you type then do not go to the window. Once you copy the text, or click anything else, the window has the keyboard again.
 - **It stays where you put it** in an open menu, search or drawer, in a field beside the windows and on a desktop icon.
 - **Embedded web apps**: a click inside one gives it the keyboard, but does not bring its window forward; another window may
-  still look focused. A click outside it puts the keyboard back into the window that looks focused.
+  still look focused. A click outside it puts the keyboard back into the window that looks focused. A press on its own
+  window's title bar leaves the cursor in the app; dragging the window, a shared border or a Dock icon takes it out, so
+  that Escape gives the drag up.
 - **If you use the keys**, it stays on the Dock or the menu you are using, and a title-bar button you were on has it again
   when you come back from another desktop or from *All desktops*.
 
 ### Keys and known limits
 
-- Option/Alt with the arrows does what it did before in a text field, a terminal, a menu, a dialog and the notes tree
-  (word jump, reordering).
+- Option/Alt with the arrows does what it did before in a text field, a terminal, a menu, a dialog, the notes tree and
+  the Favorites of Files (word jump, reordering).
 - While something is being dragged, or a window fills the screen, the keys that change the desktop do nothing.
 - Keys typed into an embedded web app never reach neod. Click the menu bar or the Dock first.
 - On Windows and Linux, Alt+Left and Alt+Right are the browser's Back and Forward. With two or more desktops neod takes
@@ -76,8 +78,8 @@ desktops*, closing or minimising. A click on the desktop itself leaves no window
 - Features `desktop` and `desktop.services` in `NEO_FEATURES`. They are part of the installer's default: a new install has
   them, and an upgrade whose list is still exactly the previous default gets them added (a list you edited is left alone: add
   the two names by hand). `--skip-gateway` leaves out `desktop.services`. The installer also adds `desktop` to a list that lacks it, because the shell is
-  the only layout now. The gateway must be set up (Settings > Network). Apps in windows
-  need the **panel locked to the gateway** (Settings > Network > "Close the plain HTTP address"), because a window asks for a
+  the only layout now. The gateway must be set up (Settings > Names & DNS). Apps in windows
+  need the **panel locked to the gateway** (Settings > Names & DNS > "Close the plain HTTP address"), because a window asks for a
   one-time ticket that only works over the panel's own `https://neo.<zone>` name.
 - Open the panel at its own name (`https://neo.lab.<base>`). Opened under any other address (the plain LAN address, a
   `localhost` tunnel) the app cannot sign in to its window, because the sign-in cookie only works inside the zone; the window
@@ -93,6 +95,26 @@ never navigate the desktop) and the real address in a strip above it.
   that opened the app from the signed-in desktop. Anyone else gets "Open this app from the neod desktop". This covers the
   internal name only: a Cloudflare public hostname of the same stack is a different door.
 - Every app behind an internal name opens in a window. neod replaces the app's own anti-framing headers (`X-Frame-Options`, `frame-ancestors`) on those names with its own rule, so only the neod panel can frame the app. An app that breaks out of frames with a script, or that signs in at another site, can still fail inside a window; "Open in new tab" is always there. See `superpowers/specs/frame-all-as-built.md`.
+- **Headers that say who signed in.** The gateway removes them from every request before an app sees it, on internal names and
+  through the tunnel, in any case and also written with `_`. So a visitor cannot pretend to be somebody by sending one.
+  - `Remote-User`, `Remote-Email`, `Remote-Name`, `Remote-Groups`
+  - `X-Forwarded-User`, `X-Forwarded-Email`, `X-Forwarded-Preferred-Username`, `X-Forwarded-Groups`,
+    `X-Forwarded-Access-Token`
+  - `X-Authentik-Username`, `-Groups`, `-Entitlements`, `-Email`, `-Name`, `-Uid`, `-Jwt`, and all `X-Authentik-Meta-*`
+  - all `X-Remote-*`, `X-Auth-Request-*`, `X-Webauth-*` and `Tailscale-User-*`
+  - `Tailscale-App-Capabilities`, `X-Authenticated-User`, `X-Neo-Jwt-Assertion`
+
+  Other headers pass, such as `X-authentik-CSRF`, which authentik's own page sends to authentik. A sign-in proxy that
+  stands in front of neod is not heard: its identity headers are removed like a visitor's. Before an app (not before the panel)
+  `X-Original-URL` and `X-Rewrite-URL` go too: they could name another address than the one asked for. So do all `X-Neo-*`
+  headers, which are neod's own. An nginx elsewhere (also SWAG or Nginx Proxy Manager) that asks Authelia or authentik
+  through its neod name therefore gets no access: point that check at the app's own address and port instead.
+- **A second neod behind this gateway cannot be signed in to.** Publish another neod as an app here and its sign-in cookies
+  and `X-Neo-*` headers are removed, as for any app. Open it at its own address.
+- **What Cloudflare Access sets.** `Cf-Access-*` headers and the `CF_Authorization` cookie are passed on only on a public
+  name that neod knows to be protected: neod made the Access application for it (Publishing, Web address, "Only these e-mail
+  addresses"). Everywhere else they are removed: on internal names, on public names open to everyone and on public names whose
+  Access application neod does not know. So an app behind a policy you made by hand in the Cloudflare dashboard gets neither.
 - **Remote use.** Over the Cloudflare-published panel the desktop itself works, but the app windows load only where
   `*.lab.<base>` resolves and routes: at home (LAN mode) or on the tailnet. Elsewhere a window shows "This app did not answer
   from this network" after 15 seconds, with "Open in new tab" and "Try again". Desktop-only apps are never published through

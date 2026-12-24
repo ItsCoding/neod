@@ -89,6 +89,13 @@ describe("appOfProcedure", () => {
 		expect(kindOfProcedure("totp.begin", "mutation")).toBe("change");
 	});
 
+	test("the question about who uses a folder is a read, though it travels as a mutation", () => {
+		expect(kindOfProcedure("files.placeInfo", "mutation")).toBe("view");
+		expect(kindOfProcedure("files.rename", "mutation")).toBe("change");
+		// asking whether a machine's files can be opened is a look
+		expect(kindOfProcedure("files.machine", "query")).toBe("view");
+	});
+
 	test("the passkeys' settings follow Settings, the sign-in and confirm calls of `auth` are open", () => {
 		for (const path of [
 			"passkeys.list",
@@ -107,6 +114,7 @@ describe("appOfProcedure", () => {
 		const spots: Array<[string, string]> = [
 			["files.list", "files"],
 			["files.save", "files"],
+			["files.machine", "files"],
 			["stacks.list", "docker"],
 			["stacks.deploy", "docker"],
 			["stacks.env.reveal", "docker"],

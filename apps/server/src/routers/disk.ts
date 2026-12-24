@@ -14,7 +14,6 @@ import {
 	DriveEjectResult,
 	DriveFormatInput,
 	DriveFormatResult,
-	DriveList,
 	DriveMountInput,
 	DriveMountResult,
 	DrivePartitionInput,
@@ -23,6 +22,7 @@ import {
 	DriveUnmountResult,
 	Filesystem,
 	JobId,
+	ListedDriveList,
 	NeoError,
 	SystemMoveEraseArgs,
 	SystemMoveEraseInput,
@@ -36,7 +36,9 @@ import { checkTypedName, driveActions } from "../disk/drive-actions.js";
 import { listDrives } from "../disk/drives.js";
 import type { DiskScanRow } from "../disk/store.js";
 import { checkEraseInput, erasePlan } from "../disk/system-move.js";
+import { driveKey } from "../diskuse/contract.js";
 import { authedProcedure, criticalStep, router } from "../trpc.js";
+import { driveHealthRouter } from "./disk-health.js";
 
 const diskOf = (ctx: Context) => {
 	const disk = ctx.services.disk;
@@ -110,6 +112,9 @@ const scanOf = (ctx: Context, id: number) => {
  * scan write an audit row. Nothing here changes a file: the app looks, and the answers carry names and sizes only.
  */
 export const diskRouter = router({
+	/** `disk.health.*`: the health of the drives. */
+	health: driveHealthRouter,
+
 	/** The local file systems and mounted NAS shares with their space. */
 	filesystems: authedProcedure
 		.output(z.array(Filesystem))
@@ -117,11 +122,19 @@ export const diskRouter = router({
 
 	/**
 	 * The physical drives with their partitions, what uses each and whether it may be changed (Disk > Drives, read only). The page
-	 * asks every 5 s while it is in front; the helper reads `lsblk` and the mount table each time.
+	 * asks every 5 s while it is in front; the helper reads `lsblk` and the mount table each time. Each drive gets the key its
+	 * health is kept under: a device name may be another drive's by the next look.
 	 */
-	drives: authedProcedure
-		.output(DriveList)
-		.query(({ ctx }) => listDrives(ctx.deps.host.helper)),
+	drives: authedProcedure.output(ListedDriveList).query(async ({ ctx }) => {
+		const list = await listDrives(ctx.deps.host.helper);
+		return {
+			...list,
+			drives: list.drives.map((drive) => ({
+				...drive,
+				key: driveKey("local", drive.id),
+			})),
+		};
+	}),
 
 	/** The newest scan of a root that has a tree (null before the first one), without the tree. */
 	latest: authedProcedure

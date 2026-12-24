@@ -25,6 +25,8 @@ export class FakeNotesApi implements NotesApi {
 	holding: Promise<void> | null = null;
 	/** Set to make the next call of that name fail. */
 	failNext = new Map<string, Error>();
+	/** The last width choice: a new page starts with it. */
+	private lastFullWidth = false;
 	private seq = 0;
 	private clock = 1_000;
 
@@ -96,6 +98,7 @@ export class FakeNotesApi implements NotesApi {
 			createdAt: ++this.clock,
 			updatedAt: this.clock,
 			trashedAt: null,
+			fullWidth: input.kind === "page" && this.lastFullWidth,
 		};
 		this.nodes.push(node);
 		return { ...node };
@@ -106,6 +109,15 @@ export class FakeNotesApi implements NotesApi {
 		this.record("rename", input);
 		const node = this.live(input.id);
 		node.title = input.title;
+		return { ...node };
+	}
+
+	async setWidth(input: { id: string; fullWidth: boolean }) {
+		await this.holding;
+		this.record("setWidth", input);
+		const node = this.live(input.id);
+		node.fullWidth = input.fullWidth;
+		this.lastFullWidth = input.fullWidth;
 		return { ...node };
 	}
 
@@ -235,5 +247,6 @@ export const makeNote = (
 	createdAt: ++counter,
 	updatedAt: counter,
 	trashedAt: null,
+	fullWidth: false,
 	...over,
 });

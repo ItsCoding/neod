@@ -12,7 +12,20 @@ import {
 } from "./files.js";
 
 const STATE_DIR = "/var/lib/neo";
+
+/**
+ * What a unit that switches or merges a machine's disks is ordered after (`JobSpec.after`): at a shutdown it is stopped before
+ * these, so its stop still has them. libvirt asks polkit about every connection of the account neo, and a polkit that stopped
+ * cannot be started again during a shutdown. libvirt-guests would save or shut down the machine in the middle of the merge.
+ * D-Bus needs no entry of its own: libvirtd is ordered after it.
+ */
+export const LIBVIRT_STOP_ORDER = [
+	"polkit.service",
+	"libvirtd.service",
+	"libvirt-guests.service",
+] as const;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const SERVICE_NAME = /^[a-z][a-z0-9-]*\.service$/;
 /**
  * A plain, quote-free alphabet: the paths are joined with spaces into one property, and systemd-run unquotes that
  * value (a `"`, `'` or `\` would make the path the unit gets differ from the path that was checked).
@@ -143,8 +156,12 @@ export class SystemdRunner implements JobRunner {
 			throw new NeoError("INVALID", "invalid job command line");
 		// ProtectSystem=strict: a jobs root outside the state directory must be writable too, or progress and status fail.
 		const paths = [
-			STATE_DIR,
-			...(this.root.startsWith(`${STATE_DIR}/`) ? [] : [this.root]),
+			...(spec.stateReadOnly
+				? []
+				: [
+						STATE_DIR,
+						...(this.root.startsWith(`${STATE_DIR}/`) ? [] : [this.root]),
+					]),
 			...(spec.readWritePaths ?? []).map(readWritePath),
 		];
 		const setenv = Object.entries(spec.env ?? {}).map(([name, value]) => {
@@ -161,6 +178,9 @@ export class SystemdRunner implements JobRunner {
 			!(Number.isInteger(stop) && stop >= 1 && stop <= 3600)
 		)
 			throw new NeoError("INVALID", "invalid job stop timeout");
+		const after = spec.after ?? [];
+		if (after.some((service) => !SERVICE_NAME.test(service)))
+			throw new NeoError("INVALID", "invalid service to start a job after");
 		const r = await this.exec("systemd-run", [
 			"--system",
 			"--no-ask-password",
@@ -171,6 +191,7 @@ export class SystemdRunner implements JobRunner {
 			"--gid=neo",
 			`--working-directory=${STATE_DIR}`,
 			...jobUnitProperties(spec.id, paths, stop),
+			...after.map((service) => `--property=After=${service}`),
 			// SIGTERM to the job's own process only: what it started (a virsh that changes a machine) ends by itself, and the job
 			// ends it or waits for it. SIGKILL still reaches everything when the stop time is over.
 			...(spec.signalMainOnly ? ["--property=KillMode=mixed"] : []),

@@ -25,4 +25,20 @@ const DATABASE_PORTS = new Set([
 	1433, 1521, 2379, 3306, 5432, 5984, 6379, 7687, 9042, 9200, 11211, 26257,
 	27017,
 ]);
-export const isDatabasePort = (port: number) => DATABASE_PORTS.has(port);
+/** Ports that are a database's in its own image only: ClickHouse's HTTP and native ports, InfluxDB 1's API. */
+const IMAGE_DATABASE_PORTS: [image: RegExp, ports: number[]][] = [
+	[/clickhouse/i, [8123, 9000]],
+	[/(^|\/)influxdb:1(\.|-|$)/, [8086]],
+];
+export function isDatabasePort(
+	{ service, port }: ServiceTarget,
+	services: Pick<ComposeService, "name" | "image">[],
+) {
+	const image = services.find((s) => s.name === service)?.image ?? "";
+	return (
+		DATABASE_PORTS.has(port) ||
+		IMAGE_DATABASE_PORTS.some(
+			([of, ports]) => ports.includes(port) && of.test(image),
+		)
+	);
+}

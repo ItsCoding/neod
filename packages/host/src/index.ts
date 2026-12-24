@@ -77,6 +77,13 @@ export {
 export { composeArgv, withProjectEnv } from "./docker/compose.js";
 export { dockerEnv } from "./docker/env.js";
 export {
+	isWallError,
+	WallError,
+	wallDeniedError,
+	wallSetupError,
+} from "./docker/errors.js";
+export { parseInspectContainers, parseVolumes } from "./docker/parse.js";
+export {
 	MEDIA_LABEL,
 	MEDIA_LABEL_FILTER,
 	runOnceHostFlags,
@@ -95,6 +102,28 @@ export {
 	volumePathProblem,
 	volumeReadArgs,
 } from "./docker/volume-read.js";
+export {
+	BUILD_ANSWER_MS,
+	type ComposeWall,
+	counted,
+	limitedPaths,
+	nodeWallPaths,
+	PATH_ANSWER_MS,
+	pendingLooks,
+	projectGrant,
+	runsUnlimited,
+	upGrant,
+	type WallDenial,
+	type WallGrant,
+	type WallMode,
+	type WallOffReason,
+	type WallPaths,
+	type WallState,
+	wallDenies,
+	wallJudge,
+	wallMode,
+	wallPlaces,
+} from "./docker/wall.js";
 export { execFileResult, spawnStream } from "./exec.js";
 export { createRealHelper } from "./helper-client.js";
 export {
@@ -105,6 +134,11 @@ export {
 } from "./key-options.js";
 export type { LanDriver, LanInterface } from "./lan.js";
 export { backupVolumeName, isScratchVolume } from "./libvirt/backup.js";
+export {
+	BACKUP_RUN_ID,
+	MergeRefused,
+	onBackupLayer,
+} from "./libvirt/backup-layer.js";
 export { OwnerStep } from "./libvirt/backup-snapshot.js";
 export {
 	assertReadable,
@@ -129,6 +163,7 @@ export {
 	headOf,
 	readQcow2Head,
 } from "./libvirt/image-guard.js";
+export { overlayIdOf, overlayName } from "./libvirt/overlay-name.js";
 export {
 	type ParsedDomain,
 	POOL_DIRS,
@@ -164,6 +199,13 @@ export {
 	type MockUnits,
 } from "./mock/caddy.js";
 export {
+	type MockDriveHistory,
+	type MockDriveScenario,
+	mockDriveHistory,
+	mockDriveReading,
+	mockDriveScenario,
+} from "./mock/disk-use.js";
+export {
 	createMockDocker,
 	type MockDocker,
 	type MockDockerOptions,
@@ -171,6 +213,7 @@ export {
 export { mockRemoteDigest } from "./mock/docker-seed.js";
 export {
 	type MockSystemMoveMode,
+	mockDrives,
 	mockSystemMoveMode,
 } from "./mock/drives.js";
 export { createMockHardware } from "./mock/hardware.js";
@@ -234,7 +277,9 @@ export type {
 	ActivityDriver,
 	AttachOptions,
 	BackupSnapshot,
+	BoxLayerKeeper,
 	CaddyAdmin,
+	ComposeBuilds,
 	ComposeModel,
 	ComposeProject,
 	ComposeRunner,
@@ -322,6 +367,7 @@ export type {
 	VmDriver,
 	VmEvent,
 	VmKeptDefinitions,
+	VmLayerFacts,
 	VolumeClaim,
 	VolumeInfo,
 	VolumeRecord,
@@ -337,6 +383,7 @@ export {
 export { remoteCommand, shellQuote } from "./quote.js";
 export { createRealAddresses, networkOf } from "./real/addresses.js";
 export { createRealCaddy } from "./real/caddy.js";
+export { readDiskCounters } from "./real/disk-counters.js";
 export { createRealDocker } from "./real/docker.js";
 export { createRealHostShell } from "./real/host-exec.js";
 export { createRealLan } from "./real/lan.js";

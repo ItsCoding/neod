@@ -261,8 +261,8 @@ test("volumes: Browse files shows the folders of a volume read only and download
 	await expect(dialog.getByText(/Read only/)).toBeVisible();
 	await dialog.getByRole("button", { name: "config", exact: true }).click();
 	await expect(dialog.getByText("system.xml")).toBeVisible();
-	// a name that looks like a secret says it will ask for a fresh login
-	await expect(dialog.getByText("Asks for a fresh login")).toBeVisible();
+	// a name that looks like a secret says so
+	await expect(dialog.getByText("May hold a secret")).toBeVisible();
 	const download = page.waitForEvent("download");
 	await dialog.getByRole("button", { name: "Download system.xml" }).click();
 	expect((await download).suggestedFilename()).toBe("system.xml");

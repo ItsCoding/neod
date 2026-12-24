@@ -154,7 +154,7 @@ test.describe("two-factor sign-in", () => {
 		server,
 	}) => {
 		await firstRunSetup(page, server);
-		await page.goto("/settings/security");
+		await page.goto("/settings/sign-in");
 		await page.getByRole("button", { name: "Set up two-factor" }).click();
 		await confirmWithPassword(page);
 		const setup = page.getByRole("dialog", { name: /two-factor/i });
@@ -187,7 +187,7 @@ test.describe("two-factor sign-in", () => {
 		await page.getByLabel("Code", { exact: true }).fill(recovery);
 		await page.getByRole("button", { name: "Sign in" }).click();
 		await expect(page).toHaveURL(/\/home$/);
-		await page.goto("/settings/security");
+		await page.goto("/settings/sign-in");
 		await expect(page.getByText("9 of 10 recovery codes left")).toBeVisible();
 		await signOut(page);
 		await submitPassword(page);

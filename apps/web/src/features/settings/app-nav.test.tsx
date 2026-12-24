@@ -13,6 +13,7 @@ const ALL: FeatureId[] = [
 	"settings.backups",
 	"docker",
 	"docker.tunnel",
+	"terminal",
 	"updates",
 	"activity",
 	"desktop",
@@ -50,34 +51,37 @@ describe("settingsNav", () => {
 	it("has one titled group per kind of setting, in the order of P-51", () => {
 		const groups = sidebarWith(ALL);
 		expect(groups.map((g) => [g.title, g.items.map((i) => i.label)])).toEqual([
+			["General", ["Appearance & Dock", "This device"]],
+			["Account & security", ["Sign-in security", "Keys & tokens"]],
 			[
-				"Account and security",
-				["Security & keys", "API tokens", "This device"],
+				"Network & remote access",
+				["Names & DNS", "Tailscale", "Cloudflare", "Access by network"],
 			],
-			["Network", ["Network", "Access by network", "Cloudflare"]],
-			["Apps and data", ["Docker", "Updates", "Backups", "Notifications"]],
-			["Appearance", ["Appearance & Dock"]],
-			["System", ["Boxes", "System", "About"]],
+			["Apps & data", ["Docker", "Terminal & Claude Code", "Backups", "Disks"]],
+			["System", ["Boxes", "Updates", "Notifications", "About"]],
 		]);
 	});
 
 	it("goes to the pages of the Settings window", () => {
 		const items = sidebarWith(ALL).flatMap((s) => s.items);
 		expect(
-			items.filter((i) => i.id !== "backups").map((i) => [i.id, i.href]),
+			items
+				.filter((i) => i.id !== "backups" && i.id !== "disks")
+				.map((i) => [i.id, i.href]),
 		).toEqual([
-			["security", "/settings/security"],
-			["api-tokens", "/settings/api-tokens"],
+			["appearance", "/settings/appearance"],
 			["device", "/settings/device"],
-			["network", "/settings/network"],
-			["access", "/settings/access"],
+			["signin", "/settings/sign-in"],
+			["keys", "/settings/keys"],
+			["names", "/settings/names"],
+			["tailscale", "/settings/tailscale"],
 			["cloudflare", "/settings/cloudflare"],
+			["access", "/settings/access"],
 			["docker", "/settings/docker"],
+			["terminal", "/settings/terminal"],
+			["boxes", "/settings/boxes"],
 			["updates", "/settings/updates"],
 			["notifications", "/settings/notifications"],
-			["appearance", "/settings/appearance"],
-			["boxes", "/settings/boxes"],
-			["system", "/settings/system"],
 			["about", "/settings/about"],
 		]);
 	});
@@ -90,20 +94,27 @@ describe("settingsNav", () => {
 		expect(backups?.trail).toBe("arrow-up-right");
 		// the arrow is for the eyes; assistive technology gets the same in words (G2 A2 M-4)
 		expect(backups?.trailLabel).toBe("Opens the Backups app");
+		const disks = sidebarWith(ALL)
+			.flatMap((s) => s.items)
+			.find((i) => i.id === "disks");
+		expect(disks?.href).toBe("/disk");
+		expect(disks?.trail).toBe("arrow-up-right");
+		expect(disks?.trailLabel).toBe("Opens the Disk app");
 		// the other entries stay inside the window
 		const others = sidebarWith(ALL)
 			.flatMap((s) => s.items)
-			.filter((i) => i.id !== "backups");
+			.filter((i) => i.id !== "backups" && i.id !== "disks");
 		expect(others.every((i) => i.trail === undefined)).toBe(true);
 	});
 
 	it("gives every entry its tile icon", () => {
 		const items = sidebarWith(ALL).flatMap((s) => s.items);
 		expect(items.every((i) => i.icon !== undefined)).toBe(true);
-		expect(items.find((i) => i.id === "security")?.icon).toBe("shield");
-		// Settings > Network is the wifi; the network icon is the Network app's (one icon per concept)
-		expect(items.find((i) => i.id === "network")?.icon).toBe("wifi");
-		expect(items.find((i) => i.id === "api-tokens")?.icon).toBe("key");
+		expect(items.find((i) => i.id === "signin")?.icon).toBe("shield");
+		// Names & DNS is the globe; the network icon stays with the Network app's kind of thing (one icon per concept)
+		expect(items.find((i) => i.id === "names")?.icon).toBe("globe");
+		expect(items.find((i) => i.id === "tailscale")?.icon).toBe("network");
+		expect(items.find((i) => i.id === "keys")?.icon).toBe("key");
 	});
 
 	it("leaves out the sections whose feature is off, and a group with none, but never Appearance & Dock", () => {
@@ -113,28 +124,25 @@ describe("settingsNav", () => {
 				g.items.map((i) => i.label),
 			]),
 		).toEqual([
-			[
-				"Account and security",
-				["Security & keys", "API tokens", "This device"],
-			],
-			["Network", ["Access by network"]],
-			["Apps and data", ["Notifications"]],
-			["Appearance", ["Appearance & Dock"]],
-			["System", ["Boxes", "System", "About"]],
+			["General", ["Appearance & Dock", "This device"]],
+			["Account & security", ["Sign-in security", "Keys & tokens"]],
+			["Network & remote access", ["Access by network"]],
+			["Apps & data", ["Disks"]],
+			["System", ["Boxes", "Notifications", "About"]],
 		]);
 		expect(labels(["settings", "docker"])).toContain("Docker");
 	});
 
 	it("shows only the always-on sections while the features load", () => {
 		expect(labels(undefined)).toEqual([
-			"Security & keys",
-			"API tokens",
-			"This device",
-			"Access by network",
-			"Notifications",
 			"Appearance & Dock",
+			"This device",
+			"Sign-in security",
+			"Keys & tokens",
+			"Access by network",
+			"Disks",
 			"Boxes",
-			"System",
+			"Notifications",
 			"About",
 		]);
 	});

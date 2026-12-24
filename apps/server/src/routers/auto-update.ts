@@ -69,7 +69,15 @@ export const autoUpdateRouter = router({
 			if (item.kind !== "stack") return { backup: backups.ready(), mounts: [] };
 			return {
 				backup: backups.ready(),
-				mounts: await backups.mountsOf(item.name),
+				// only what the schema names: the volumes behind an unnamed one are random names the browser has no use for
+				mounts: (await backups.mountsOf(item.name)).map(
+					({ id, label, backupable, inSelection }) => ({
+						id,
+						label,
+						backupable,
+						inSelection,
+					}),
+				),
 			};
 		}),
 

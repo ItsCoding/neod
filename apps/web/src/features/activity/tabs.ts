@@ -1,4 +1,5 @@
 import { createElement, type ReactNode } from "react";
+import { DiskUseTab } from "@/features/diskuse/DiskUseTab";
 import { ProcessesTab } from "@/features/processes";
 import type { FeatureId } from "@/lib/trpc";
 import { ContainersTab } from "./ContainersTab";
@@ -15,8 +16,11 @@ export type ActivityTab = {
 	subtitle: string;
 	/** Shown only when this feature is on (an off feature is hidden, not disabled). */
 	feature?: FeatureId;
-	render: () => ReactNode;
+	render: (at: ActivityAddress) => ReactNode;
 };
+
+/** What the address of a tab may name after it (Disk use: the box and the range). */
+export type ActivityAddress = { box?: string; range?: string };
 
 /** The Processes tab lives in its own feature folder (`features/processes`). A `null` slot leaves the tab out. */
 export const PROCESSES_TAB: ActivityTab | null = {
@@ -36,6 +40,13 @@ const CANDIDATES: (ActivityTab | null)[] = [
 		render: () => createElement(OverviewTab),
 	},
 	PROCESSES_TAB,
+	{
+		id: "use",
+		label: "Disk use",
+		subtitle: "Which app reads and writes the most",
+		feature: "activity",
+		render: (at) => createElement(DiskUseTab, at),
+	},
 	{
 		id: "hardware",
 		label: "Hardware",

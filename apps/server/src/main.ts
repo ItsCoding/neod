@@ -8,12 +8,14 @@ import {
 	E2E_FLOWS,
 	type HostSshIdentity,
 	loginGates,
+	mockDriveScenario,
 	mockEncryptionMode,
 } from "@neo/host";
 import { FeatureId, FILES } from "@neo/shared";
 import { z } from "zod";
 import { seedMockHistory } from "./activity/procs/mock-seed.js";
 import { createApp } from "./app.js";
+import { featuresWithAppLogin, nameOwnerPerson } from "./app-login/ground.js";
 import { mockPasskeyRpId } from "./auth/passkeys.js";
 import { createAuth } from "./auth/sessions.js";
 import { createCatchUpGate } from "./catchup.js";
@@ -21,6 +23,8 @@ import { isHttps } from "./context.js";
 import { runMigrations } from "./db/migrate.js";
 import { openDb } from "./db/open.js";
 import { owner } from "./db/schema.js";
+import { seedMockDrives } from "./diskuse/mock-seed.js";
+import { seedMockDiskApps } from "./diskuse/mock-seed-apps.js";
 import { DROP_PUBLIC_SOCKET } from "./drop/internal-protocol.js";
 import { parseFeatureList } from "./feature-list.js";
 import {
@@ -28,7 +32,11 @@ import {
 	createRoutingExecutor,
 	createSocketExecutor,
 } from "./files/executor.js";
-import { seedMockFiles } from "./files/mock.js";
+import {
+	enrolMockMachines,
+	mockMachineFiles,
+	seedMockFiles,
+} from "./files/mock.js";
 import { withImageProjects } from "./files/ops.js";
 import { FilesService } from "./files/service.js";
 import { readGatewaySettings } from "./gateway/service.js";
@@ -42,6 +50,7 @@ import { hasPowerButton } from "./power/button.js";
 import { isEncryptedHost, prebootConfPresent } from "./preboot-host/config.js";
 import { PrebootHost } from "./preboot-host/service.js";
 import { loadKeyFile } from "./secrets/keyfile.js";
+import { wallJobEnv, wallOptions } from "./stacks/wall-options.js";
 import { folderFailureText } from "./startup-error.js";
 import { UNLOCK_CERT_PREPARE_MARKER } from "./statelock/config.js";
 import { UnlockLog } from "./statelock/log.js";
@@ -122,6 +131,11 @@ const Env = z.object({
 		.string()
 		.regex(/^\/[A-Za-z0-9._/-]{1,200}\.sock$/)
 		.default("/run/neo/svc-auth.sock"),
+	// The sign-in host of `app-login` (`login.<zone>`): a Unix socket of its own, for the same reason.
+	NEO_APP_LOGIN_SOCKET: z
+		.string()
+		.regex(/^\/[A-Za-z0-9._/-]{1,200}\.sock$/)
+		.default("/run/neo/app-login.sock"),
 	// The Desktop view's custom wallpaper (one WebP named by its SHA-256). Created 0700 by the service user on first upload.
 	NEO_WALLPAPER_DIR: z.string().default("/var/lib/neo/desktop/wallpaper"),
 	// The apps' own icons found at their upstreams (milestone AI): a cache, so it may be emptied at any time.
@@ -208,6 +222,8 @@ const Env = z.object({
 	NEO_MOCK_FILES_DIR: z.string().min(1).optional(),
 	// The sockets of neo-files-host.socket and neo-files-roots.socket (install stage 73).
 	NEO_FILES_SOCKET_DIR: z.string().default("/run/neo-files"),
+	// Mock host only: "1" gives two machines of the mock seed terminal access, so their files can be looked at.
+	NEO_MOCK_MACHINES: z.enum(["1"]).optional().catch(undefined),
 	// Mock host only: the folder the mock NFS shares are made in (default: a temporary folder).
 	NEO_MOCK_NAS_DIR: z.string().min(1).optional(),
 	// Mock host only, for the e2e specs: "1" lets the request header `x-neo-mock-network` set the network of a request. A real host
@@ -221,6 +237,8 @@ const Env = z.object({
 	// host ignores all of them. NEO_MOCK_UPDATE_FIXTURES names a folder that gets the three files of a signed `local` build (for the e2e
 	// specs of the build file upload).
 	NEO_MOCK_RELEASE_FEED: z.enum(["1"]).optional().catch(undefined),
+	// Mock host only: more Docker volumes to look at in Files (scripts/dev.mjs and the volumes spec).
+	NEO_MOCK_VOLUMES: z.enum(["1"]).optional().catch(undefined),
 	NEO_MOCK_UPDATE_FAIL: z
 		.enum(["install", "health", "signature"])
 		.optional()
@@ -301,6 +319,9 @@ const host = createHost(
 		helper: { socket: env.NEO_HELPER_SOCKET },
 		caddy: { socket: env.NEO_CADDY_SOCKET, bin: env.NEO_CADDY_BIN },
 		mockNetflows: env.NEO_MOCK_FLOWS === "e2e" ? E2E_FLOWS : undefined,
+		// what Compose may open (docs/stack-files.md): the owner switches it off in neo.env only
+		docker: wallOptions(process.env),
+		mockDocker: env.NEO_MOCK_VOLUMES ? { demoVolumes: true } : undefined,
 		mockVm: env.NEO_MOCK_POOL_BYTES
 			? { poolBytes: env.NEO_MOCK_POOL_BYTES }
 			: undefined,
@@ -348,11 +369,33 @@ const mockUpdate =
 				return { update, running, base };
 			})()
 		: undefined;
-const { features, unknown: unknownFeatures } = parseFeatureList(
+const { features: listedFeatures, unknown: unknownFeatures } = parseFeatureList(
 	env.NEO_FEATURES,
 );
+// app-login stays off while an app holds the name of its sign-in host; the warning is logged with the others below
+const { features, warning: appLoginWarning } = featuresWithAppLogin(
+	db,
+	listedFeatures,
+);
+nameOwnerPerson(db, env.NEO_LOGIN_USER, Date.now());
 // Mock host only (the guard is inside): 7 scripted days for Activity > Processes > History.
 seedMockHistory(db, { host: env.NEO_HOST, features, now: Date.now() });
+// ... and 30 days written per drive for Disk > Drives, in the situation `NEO_MOCK_DRIVE_HEALTH` names.
+const driveScenario = mockDriveScenario(process.env.NEO_MOCK_DRIVE_HEALTH);
+seedMockDrives(db, {
+	host: env.NEO_HOST,
+	scenario: driveScenario,
+	secondBox: process.env.NEO_MOCK_BOX === "1",
+	now: Date.now(),
+});
+// ... and what the apps read and wrote on those days, for Activity > Disk use (not with `NEO_MOCK_DISK_USE=fresh`).
+seedMockDiskApps(db, {
+	host: env.NEO_HOST,
+	scenario: driveScenario,
+	secondBox: process.env.NEO_MOCK_BOX === "1",
+	now: Date.now(),
+	fresh: process.env.NEO_MOCK_DISK_USE === "fresh",
+});
 // The file browser. On the real host two systemd socket units serve it, each starting a helper per connection: the
 // host one runs as the account the terminal runs as (home, /etc, /var/log ...), the roots one runs as the neo user in
 // a sandbox that sees the live NAS mounts (shares, stacks, VM images). No ssh: file bytes go straight between the
@@ -470,8 +513,17 @@ const hasButton =
 			}
 		},
 	);
+if (env.NEO_HOST === "mock" && env.NEO_MOCK_MACHINES === "1")
+	enrolMockMachines(db, now());
 const app = await createApp({
 	db,
+	// The mock host's machines are this computer: their files are folders of their own, never a command run here.
+	machineFilesBuild:
+		env.NEO_HOST === "mock"
+			? mockMachineFiles(`${mockFilesRoot}-machines`, {
+					maxUploadBytes: env.NEO_FILES_MAX_UPLOAD_BYTES,
+				})
+			: undefined,
 	powerButton: () => hasButton,
 	// the record is written by the move tool; the same one-lstat rule as for preboot.conf
 	...(realHost
@@ -509,6 +561,8 @@ const app = await createApp({
 						NEO_ORIGINS: origins.join(","),
 						NEO_STACKS_ROOT: env.NEO_STACKS_ROOT,
 						NEO_STACKS_STATE: env.NEO_STACKS_STATE,
+						// the owner's switch for the limit on what Compose may open
+						...wallJobEnv(process.env),
 						NEO_RESTIC_CACHE: env.NEO_RESTIC_CACHE,
 						// G1-8 m-29: neo's folders, so the deploy-time gate refuses them as bind sources where neo.env puts them
 						NEO_JOBS_DIR: env.NEO_JOBS_DIR,
@@ -600,6 +654,7 @@ const app = await createApp({
 					learningMs: env.NEO_NETFLOWS_LEARNING_MS,
 				}
 			: undefined,
+	appLogin: { socket: env.NEO_APP_LOGIN_SOCKET },
 	// The listener Caddy asks about every request of a desktop-only app; the gateway's configuration dials the same socket.
 	desktop: {
 		svcAuth: { socket: env.NEO_SVC_AUTH_SOCKET },
@@ -653,6 +708,7 @@ const app = await createApp({
 						mock: {
 							entry: new URL("./agent/main.js", import.meta.url).pathname,
 							stackProjects: env.NEO_STACKS_ROOT,
+							offline: driveScenario === "boxoff",
 						},
 					}
 				: undefined
@@ -694,6 +750,7 @@ if (stateLockConfigError !== null) {
 	);
 }
 
+if (appLoginWarning) app.log.warn(appLoginWarning);
 if (unknownFeatures.length > 0) {
 	app.log.warn(
 		`NEO_FEATURES names ids this release does not know, ignored: ${unknownFeatures.join(", ")}`,

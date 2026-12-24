@@ -41,6 +41,21 @@ vi.mock("@/lib/trpc", () => ({
 			watch: { subscribe: vi.fn(() => ({ unsubscribe: vi.fn() })) },
 		},
 		terminal: { events: { subscribe: () => ({ unsubscribe: () => {} }) } },
+		// the Overview's tiles of machines and stacks, with rows in them so that there is something to look at
+		machines: {
+			list: {
+				query: async () =>
+					(await import("@/features/machines/test-fixtures")).SEED_MACHINES,
+			},
+			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+		},
+		stacks: {
+			list: {
+				query: async () =>
+					(await import("@/features/docker/test-fixtures")).SEED_STACKS,
+			},
+			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+		},
 		drop: {
 			me: { mutate: () => Promise.resolve({ id: "d1", name: "Mac" }) },
 			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
@@ -484,6 +499,15 @@ describe.each([true, false])(
 			renderApp("/home");
 			await (desktop ? dock() : phoneDock());
 			if (desktop) await screen.findByText("page at /home");
+			// the Overview behind them is drawn, tiles and all: a tile that crashed would be checked by nobody
+			else {
+				expect(
+					(await screen.findAllByText("dev-debian-01")).length,
+				).toBeGreaterThan(0);
+				expect((await screen.findAllByText("jellyfin")).length).toBeGreaterThan(
+					0,
+				);
+			}
 
 			const result = await axe(document.body, {
 				rules: { "color-contrast": { enabled: false } },

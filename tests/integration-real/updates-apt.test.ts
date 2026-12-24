@@ -9,6 +9,7 @@ import { securityStateOf } from "../../apps/server/src/updates/apt/files.js";
 import { parseCheckLog } from "../../apps/server/src/updates/apt/parse.js";
 import { createRealHelper } from "../../packages/host/src/helper-client.js";
 import type { HelperClient } from "../../packages/host/src/ports.js";
+import { parseKernelLines } from "../../packages/shared/src/updates.js";
 import {
 	container,
 	install,
@@ -44,6 +45,16 @@ const REPO = "/var/tmp/neo-au-repo";
 const REPO_LIST = "/etc/apt/sources.list.d/neo-au-test.list";
 const DUMMIES = ["neo-au-a", "neo-au-b", "neo-au-c", "neo-au-newdep"];
 const BUNDLES = "/var/lib/neo-apt/auto-update";
+/** A second local repository that poses as Debian-Security, with dummy kernel packages. */
+const KERNEL_REPO = "/var/tmp/neo-kernel-repo";
+const KERNEL_LIST = "/etc/apt/sources.list.d/neo-kernel-test.list";
+/**
+ * apt refuses a repository whose label changed since it last read it (until somebody accepts that), so what it remembers of
+ * this one is removed before every new release file, and at the end: a later run starts with another label.
+ */
+const FORGET_KERNEL_REPO = "rm -f /var/lib/apt/lists/*neo-kernel-repo*";
+/** The dummy kernel packages this run installed (purged at the end; empty when the kernel test did not get that far). */
+let kernelDummies: string[] = [];
 
 const relayAs = (user: string) => (): Duplex => {
 	const child = spawn(
@@ -149,6 +160,11 @@ describe.skipIf(skipRealHost)(
 			sh(
 				`dpkg --purge ${DUMMIES.join(" ")} >/dev/null 2>&1; rm -rf ${REPO} ${REPO_LIST} ${BUNDLES}/*-*-*-*-* /var/lib/neo-apt/upgrade-list.txt; true`,
 			);
+			if (kernelDummies.length > 0)
+				sh(
+					`apt-mark unhold ${kernelDummies.join(" ")} >/dev/null 2>&1; dpkg --purge ${kernelDummies.join(" ")} >/dev/null 2>&1; rm -f /run/reboot-required /run/reboot-required.pkgs; true`,
+				);
+			sh(`rm -rf ${KERNEL_REPO} ${KERNEL_LIST}; ${FORGET_KERNEL_REPO}; true`);
 			// the container image's own apt cache setting (see the check test)
 			sh(
 				"test -e /var/tmp/docker-clean.neo-test && mv /var/tmp/docker-clean.neo-test /etc/apt/apt.conf.d/docker-clean; true",
@@ -646,6 +662,135 @@ describe.skipIf(skipRealHost)(
 				sh("rm -f /tmp/neo-au-list.txt");
 			},
 			5 * 60_000,
+		);
+
+		it(
+			"a new Debian security kernel: the check names it, a list with securityKernel installs it beside the old one; a hold, a foreign label and an extra package are refused",
+			async () => {
+				const h = helper();
+				const arch = sh("dpkg --print-architecture").trim();
+				const meta = `linux-image-${arch}`;
+				const image = (v: string) => `linux-image-${v}-${arch}`;
+				// the container has no kernel of its own: the test never touches a real one
+				expect(run(["dpkg-query", "-W", meta]).status).not.toBe(0);
+				kernelDummies = [meta, image("999.1"), image("999.2"), "neo-au-extra"];
+
+				const deb = (name: string, version: string, depends = "") =>
+					sh(
+						`d=$(mktemp -d) && mkdir -p $d/DEBIAN && printf 'Package: ${name}\\nVersion: ${version}\\nArchitecture: ${arch}\\nMaintainer: neo test <neo@localhost>\\nDescription: neo kernel test package\\n${depends ? `Depends: ${depends}\\n` : ""}' > $d/DEBIAN/control && dpkg-deb --build $d ${KERNEL_REPO}/${name}_${version}_${arch}.deb >/dev/null && rm -rf $d`,
+					);
+				// a flat local repository that calls itself Debian-Security (trusted by the line in sources.list, nothing is signed)
+				const publish = (
+					label = "Debian-Security",
+					suite = "stable-security",
+					codename = "trixie-security",
+				) =>
+					sh(
+						`cd ${KERNEL_REPO} && : > Packages && for f in *.deb; do dpkg-deb -f "$f" >> Packages && printf 'Filename: ./%s\\nSize: %s\\nSHA256: %s\\n\\n' "$f" "$(stat -c %s "$f")" "$(sha256sum "$f" | cut -d' ' -f1)" >> Packages; done && printf 'Origin: Debian\\nLabel: ${label}\\nSuite: ${suite}\\nCodename: ${codename}\\nDate: %s\\nSHA256:\\n %s %s Packages\\n' "$(date -Ru)" "$(sha256sum Packages | cut -d' ' -f1)" "$(stat -c %s Packages)" > Release && ${FORGET_KERNEL_REPO} && apt-get update -q >/dev/null 2>&1; true`,
+					);
+				const kernelLines = async () => {
+					await startGap();
+					await h.call("apt.check", {});
+					const view = await finished(h, "check");
+					const log = (await h.call("apt.log", { unit: "check" })).text;
+					expect(view.state, log).toBe("succeeded");
+					const { kernels, manualKernels } = parseCheckLog(log);
+					return { kernels, manualKernels, log };
+				};
+				const install = async () => {
+					await startGap();
+					await h.call("apt.upgrade.list", {
+						packages: [],
+						securityKernel: true,
+					});
+					const view = await finished(h, "upgrade-list");
+					const log = (await h.call("apt.log", { unit: "upgrade-list" })).text;
+					expect(view.state, log).toBe("succeeded");
+					return parseKernelLines(log);
+				};
+				const installed = (name: string) =>
+					run([
+						"dpkg-query",
+						"-W",
+						// biome-ignore lint/suspicious/noTemplateCurlyInString: the ${...} is dpkg-query's
+						"-f=${db:Status-Status}",
+						name,
+					]).out.trim() === "installed";
+
+				sh(`rm -rf ${KERNEL_REPO} && mkdir -p ${KERNEL_REPO}`);
+				deb(image("999.1"), "999.1");
+				deb(meta, "999.1", `${image("999.1")} (= 999.1)`);
+				sh(
+					`dpkg -i ${KERNEL_REPO}/*.deb >/dev/null && rm -f /run/reboot-required /run/reboot-required.pkgs`,
+				);
+				deb(image("999.2"), "999.2");
+				deb(meta, "999.2", `${image("999.2")} (= 999.2)`);
+				sh(
+					`printf 'deb [trusted=yes] file:${KERNEL_REPO} ./\\n' > ${KERNEL_LIST}`,
+				);
+
+				// the same repository under another label is not the security archive: nothing is said, nothing installed
+				publish("Somebody");
+				expect(await kernelLines()).toMatchObject({
+					kernels: undefined,
+					manualKernels: undefined,
+				});
+
+				// as Debian's main archive (a point release): named for `apt upgrade`, never installed
+				publish("Debian", "stable", "trixie");
+				const main = await kernelLines();
+				expect(main.kernels, main.log).toBeUndefined();
+				expect(main.manualKernels, main.log).toEqual([
+					{ meta, from: "999.1", to: "999.2" },
+				]);
+				expect((await install()).installed).toEqual([]);
+				expect(installed(image("999.2"))).toBe(false);
+
+				publish();
+				const { kernels, log } = await kernelLines();
+				expect(kernels, log).toEqual([
+					{
+						meta,
+						from: "999.1",
+						to: "999.2",
+						image: image("999.2"),
+						held: null,
+					},
+				]);
+				expect(installed(image("999.2"))).toBe(false);
+
+				// on hold: named with the reason, and the install leaves it alone
+				sh(`apt-mark hold ${meta} >/dev/null`);
+				try {
+					expect((await kernelLines()).kernels?.[0]?.held).toMatch(/on hold/);
+					expect((await install()).held[0]?.reason).toMatch(/on hold/);
+					expect(installed(image("999.2"))).toBe(false);
+				} finally {
+					sh(`apt-mark unhold ${meta} >/dev/null`);
+				}
+
+				await kernelLines();
+				expect((await install()).installed).toEqual([
+					{ meta, to: "999.2", image: image("999.2") },
+				]);
+				expect(installed(image("999.2"))).toBe(true);
+				// the kernel before stays installed
+				expect(installed(image("999.1"))).toBe(true);
+				expect(sh("cat /run/reboot-required.pkgs")).toBe(`${image("999.2")}\n`);
+
+				// a kernel that brings a package of its own beside the image is more than the kernel
+				deb("neo-au-extra", "1.0");
+				deb(image("999.3"), "999.3", "neo-au-extra");
+				deb(meta, "999.3", `${image("999.3")} (= 999.3)`);
+				kernelDummies.push(image("999.3"));
+				publish();
+				expect((await kernelLines()).kernels?.[0]?.held).toMatch(
+					/would also install or change neo-au-extra/,
+				);
+				expect((await install()).installed).toEqual([]);
+				expect(installed("neo-au-extra")).toBe(false);
+			},
+			25 * 60_000,
 		);
 
 		it(

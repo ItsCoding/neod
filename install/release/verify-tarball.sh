@@ -180,6 +180,7 @@ REQUIRED=(
   install/apt/52neo-security-updates
   install/apt/52neo-security-updates.off
   install/apt/neo-apt-upgrade-list.sh
+  install/apt/neo-apt-security-kernel.sh
   install/apt/needrestart-neo.conf
   install/stages/78-update.sh
   install/hwcheck/run.sh

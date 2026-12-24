@@ -111,6 +111,22 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
+describe("WebView: an app behind neod's sign-in", () => {
+	it("is framed with a ticket, and a dead grant fetches a new one", async () => {
+		const { frame } = view({ service: { ...SERVICE, auth: "login" } });
+		const el = await framed();
+		expect(el.getAttribute("src")).toBe(ticketUrl("t1"));
+		fireEvent.load(el);
+		mocks.open.mockResolvedValueOnce({ url: ticketUrl("t2"), expiresAt: 1 });
+		authSignal(frame());
+		act(() => {
+			vi.advanceTimersByTime(0);
+		});
+		await flush();
+		expect((await framed()).getAttribute("src")).toBe(ticketUrl("t2"));
+	});
+});
+
 describe("WebView: the frame and the ticket", () => {
 	it("asks for a ticket and frames the app with the exact attributes", async () => {
 		const { frame } = view({ path: "/docs?x=1" });
@@ -156,13 +172,13 @@ describe("WebView: the frame and the ticket", () => {
 		expect(mocks.open).not.toHaveBeenCalled();
 	});
 
-	it("shows the server's reason and offers the network settings when the gateway is the problem", async () => {
+	it("shows the server's reason and offers Names & DNS when the gateway is the problem", async () => {
 		mocks.open.mockRejectedValueOnce(
 			new Error("Desktop apps need the gateway: lock the panel to it"),
 		);
 		view();
 		await screen.findByText(/Desktop apps need the gateway/);
-		expect(screen.getByText("Network settings")).toBeTruthy();
+		expect(screen.getByText("Open Names & DNS")).toBeTruthy();
 		expect(screen.queryByTitle("Wiki")).toBeNull();
 	});
 

@@ -79,15 +79,34 @@ function runItem(item: ItemRow, run: RunRow): AttentionItem | null {
 	};
 }
 
+/** How a host run could ask for a reboot in its summary (`host-pipeline.ts`, the ways out after "a reboot is needed"). */
+const ASKS =
+	/, (a reboot is waiting( for you \(unlock needed\))?|the reboot did not start \(.*\), it is waiting|cancelled before the reboot, it is waiting)/;
+
+/**
+ * A host run as it is shown while the kernel holds reboots (`AptService.kernelHold`): an earlier run's words and flag must not
+ * ask for one either. The hold's own part is "Kernel", the parts that ask are "Reboot". The stored run stays as it was.
+ */
+export const underKernelHold = (run: RunRow): RunRow => ({
+	...run,
+	summary: run.summary.replace(ASKS, ""),
+	held: run.held.filter((p) => p.what !== "Reboot"),
+	rebootWaiting: false,
+});
+
 /** The attention items of every auto-update item, by the name of the item. */
 export function autoUpdateAttention(
 	store: AutoUpdateStore,
-	opts: { stateLocked?: boolean } = {},
+	opts: { stateLocked?: boolean; kernelHeld?: boolean } = {},
 ): AttentionItem[] {
 	const out: AttentionItem[] = [];
 	const items = [...store.items()].sort((a, b) => a.name.localeCompare(b.name));
 	for (const item of items) {
-		const run = item.lastRunId ? store.run(item.lastRunId) : null;
+		const stored = item.lastRunId ? store.run(item.lastRunId) : null;
+		const run =
+			stored && item.kind === "host" && opts.kernelHeld
+				? underKernelHold(stored)
+				: stored;
 		if (run) {
 			const entry = runItem(item, run);
 			if (entry) out.push(entry);

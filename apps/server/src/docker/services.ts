@@ -4,6 +4,8 @@ import {
 	type DockerInfoView,
 	type StackName,
 	shownRows,
+	VOLUME_FILES,
+	VolumePlace,
 } from "@neo/shared";
 import type { Db } from "../db/open.js";
 import { Tickets } from "../files/tickets.js";
@@ -18,14 +20,30 @@ import { Registries } from "./registries.js";
 import type { RegistryOptions, remoteDigest } from "./registry.js";
 import { ImageUpdates } from "./update-check.js";
 import { FirstListings, VolumeFiles } from "./volume-files.js";
+import { type VolumeShare, volumePlaces } from "./volume-places.js";
 import { type VolumeHost, VolumeService } from "./volumes.js";
 
 /** What a download link of a volume file stands for. */
 export interface VolumeTicketValue {
 	volume: string;
 	path: string;
-	/** The name looked like a secret when the link was made: the 5 minute rule is checked again when it is used. */
+	/** The name looked like a secret when the link was made. */
 	secret: boolean;
+	/** A picture the page shows: the link answers `inline` with the type of the name, not as a download. */
+	show?: boolean;
+}
+
+/** What the link of a video, a sound or a PDF stands for: one version of one file, for one session, more than once. */
+export interface VolumeViewTicketValue {
+	volume: string;
+	path: string;
+	size: number;
+	/** Says which version of the file it was; another one is refused. */
+	version: string;
+	/** The audit row of opening it is written. */
+	opened: boolean;
+	/** The audit row of a failure to open it is written. */
+	failed: boolean;
 }
 
 export interface DockerServicesOptions {
@@ -52,6 +70,8 @@ export interface DockerServicesOptions {
 	) => Promise<VolumeSpec>;
 	/** The image the volume browser's throwaway container runs (`NEO_RESTIC_IMAGE`); without it the browser says it is not set up. */
 	volumeImage?: () => string | undefined;
+	/** The configured NAS shares, for Files' list of volumes: what a volume of one mounts and whether it answers. */
+	volumeShares?: () => VolumeShare[];
 	/** 4.4: what the volume list shows about a volume's backup. */
 	backupOf?: VolumeHost["backupOf"];
 	onError?: (error: unknown) => void;
@@ -72,12 +92,21 @@ export class DockerServices {
 	readonly updates: ImageUpdates;
 	readonly images: ImageService;
 	readonly volumes: VolumeService;
+	/** This server's volumes as Files lists them: who each belongs to and what opens it. */
+	readonly volumePlaces: () => Promise<VolumePlace[]>;
 	/** Looking into a volume (read only) and the one-time links of its downloads. */
 	readonly volumeFiles: VolumeFiles;
 	/** Which volumes a session has looked into (the audit row of opening a volume is written once). */
 	readonly volumeListed = new FirstListings();
 	readonly volumeTickets = new Tickets<VolumeTicketValue>({
 		clock: () => this.o.clock(),
+	});
+	/** The links of players, which stay: a new one pushes out the oldest, so that opening a file never fails for them. */
+	readonly volumeViews = new Tickets<VolumeViewTicketValue>({
+		clock: () => this.o.clock(),
+		ttlMs: VOLUME_FILES.VIEW_TICKET_MS,
+		max: 64,
+		dropOldest: true,
 	});
 	readonly networks: NetworkService;
 	readonly containers: ContainerService;
@@ -145,6 +174,25 @@ export class DockerServices {
 			nfsVolume: o.nfsVolume,
 			backupOf: o.backupOf,
 		});
+		this.volumePlaces = async () => {
+			const [volumes, containers] = await Promise.all([
+				o.docker.volumes(),
+				o.docker.containers({ all: true }),
+			]);
+			return shown(
+				"volumes",
+				VolumePlace,
+				volumePlaces({
+					volumes,
+					containers,
+					isStackHere: (name) => {
+						const row = rows.byName(name);
+						return row !== null && !row.box;
+					},
+					shares: o.volumeShares?.() ?? [],
+				}),
+			);
+		};
 		this.volumeFiles = new VolumeFiles({
 			docker: o.docker,
 			image: o.volumeImage ?? (() => undefined),

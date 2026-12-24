@@ -1,3 +1,4 @@
+import { DiskCounters } from "@neo/shared";
 import { describe, expect, test } from "vitest";
 import type { ActivityDriver } from "../ports.js";
 
@@ -45,6 +46,37 @@ export function runActivityContract(
 				expect(s.ioWriteBytes, s.path).toBeGreaterThanOrEqual(old.ioWriteBytes);
 			}
 			expect(second.at).toBeGreaterThanOrEqual(first.at);
+		});
+
+		test("disk counters have the one shape the counting reads, and never go backwards", async () => {
+			const driver = await createDriver();
+			const first = DiskCounters.parse(await driver.diskCounters());
+			const second = DiskCounters.parse(await driver.diskCounters());
+			expect(first.disks.length).toBeGreaterThan(0);
+			expect(first.groups.length).toBeGreaterThan(0);
+			expect(second.bootId).toBe(first.bootId);
+			expect(second.uptimeMs).toBeGreaterThanOrEqual(first.uptimeMs);
+			const names = new Set(first.disks.map((d) => d.name));
+			const paths = new Set<string>();
+			for (const g of first.groups) {
+				expect(g.path.startsWith("/"), g.path).toBe(false);
+				expect(paths.has(g.path), `${g.path} twice`).toBe(false);
+				paths.add(g.path);
+				for (const line of g.io ?? [])
+					if (line.layer === "disk")
+						expect(names.has(line.dev), `${g.path} ${line.dev}`).toBe(true);
+			}
+			// the slices whose children are counted one by one are there themselves
+			expect(paths.has("system.slice")).toBe(true);
+			const before = new Map(first.disks.map((d) => [d.name, d]));
+			for (const d of second.disks) {
+				expect(d.readBytes).toBeGreaterThanOrEqual(
+					before.get(d.name)?.readBytes ?? 0,
+				);
+				expect(d.writeBytes).toBeGreaterThanOrEqual(
+					before.get(d.name)?.writeBytes ?? 0,
+				);
+			}
 		});
 
 		test("facts are plausible", async () => {

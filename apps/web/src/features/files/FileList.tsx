@@ -13,6 +13,7 @@ import { Badge } from "@/components/ui/badge";
 import { Kebab, type MenuItem } from "@/components/ui/menu";
 import { formatBytes, formatDateTime } from "@/lib/format";
 import { iconOf } from "./entry-icon";
+import { Mark } from "./Mark";
 import { formatMode, isFolder, type SortKey } from "./paths";
 import type { ClickKeys } from "./selection";
 
@@ -62,6 +63,7 @@ export function FileList({
 	readOnly = false,
 	drag,
 	badgeOf,
+	markOf,
 }: {
 	entries: FileEntry[];
 	sort: { key: SortKey; dir: "asc" | "desc" };
@@ -80,6 +82,8 @@ export function FileList({
 	drag?: RowDrag;
 	/** A small label after the name (a host page's note about a row, such as "live data"). */
 	badgeOf?: (entry: FileEntry) => string | undefined;
+	/** The mark of a folder neod fills or an app uses: what it is. */
+	markOf?: (entry: FileEntry) => string | undefined;
 }) {
 	const rows = useRef(new Map<string, HTMLTableRowElement>());
 	const focusNext = useRef(false);
@@ -279,6 +283,7 @@ export function FileList({
 								selected === entry.name && "is-selected",
 								isChecked && "is-checked",
 								droppable && drag?.over === entry.name && "is-drop",
+								entry.name.startsWith(".") && "fg-dotfile",
 							)}
 							draggable={drag !== undefined && !readOnly}
 							onDragStart={(event) => {
@@ -343,6 +348,9 @@ export function FileList({
 									<span className="fb-name" title={entry.name}>
 										{entry.name}
 									</span>
+									{markOf?.(entry) ? (
+										<Mark name={entry.name} text={markOf(entry) as string} />
+									) : null}
 									{entry.link ? (
 										<span
 											className={clsx(

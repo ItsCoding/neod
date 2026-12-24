@@ -1,0 +1,7 @@
+{
+	"json_format_version": [1, 0],
+	"smartctl": { "version": [7, 4], "exit_status": 4 },
+	"device": { "name": "/dev/sda", "type": "sat", "protocol": "ATA" },
+	"model_name": "Example HDD 1TB",
+	"smart_support": { "available": true, "enabled": false }
+}

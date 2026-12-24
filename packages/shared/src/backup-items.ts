@@ -232,7 +232,28 @@ export const RestorePointView = z.strictObject({
 	filesStopped: z.boolean().optional(),
 	/** A stack's backup: the bind mounts that are in it, by key (B8; `bindKey` of the folder). */
 	binds: z.array(BindKey).max(50).optional(),
-	/** A server project's backup: false when the backup holds no project folder (set by the backup, absent in older ones). */
+	/** A stack's backup: the volumes in it that do have a name. */
+	volumes: z.array(z.string().min(1).max(255)).max(400).optional(),
+	/** A stack's backup: the volumes in it that have no name of their own, and what each is called. */
+	unnamed: z
+		.array(
+			z.strictObject({
+				name: z.string().min(1).max(64),
+				label: z.string().max(4400),
+				/** For the restore sheet: why this one cannot go back in place now, as the restore itself would say it. */
+				blocked: z.string().max(10_000).optional(),
+			}),
+		)
+		.max(400)
+		.optional(),
+	/** For the restore sheet: why the whole stack cannot be restored in place from this backup now. */
+	wholeBlocked: z.string().max(10_000).optional(),
+	/** For the restore sheet: the unnamed volumes the app has now that this backup holds no copy of. */
+	lacking: z.array(z.string().max(4400)).max(400).optional(),
+	/**
+	 * Whether the backup holds the project folder. A stack's backup says it both ways; a server project's says false when it
+	 * does not (absent in older ones).
+	 */
 	projectDir: z.boolean().optional(),
 	/** The owner's note on this backup. */
 	note: BackupNoteText.optional(),

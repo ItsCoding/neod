@@ -3,12 +3,12 @@ import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
 import clsx from "clsx";
 import {
-	type ComponentProps,
 	type KeyboardEvent,
 	type MutableRefObject,
 	type ReactNode,
 	type SyntheticEvent,
 	useCallback,
+	useContext,
 	useEffect,
 	useRef,
 	useState,
@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
 import { useToast } from "@/components/ui/toast";
 import { Tip } from "@/components/ui/tooltip";
+import { useAccess } from "@/features/access/useAccess";
 import { detectPlatform } from "@/features/desktop/keyboard";
 import { ShareLinkDialog } from "@/features/drop/ShareLinkDialog";
 import { useMachineColourByName } from "@/features/machines/useMachineColours";
@@ -29,13 +30,25 @@ import { useFilesApi } from "./client";
 import { DiscardDialog } from "./dialogs";
 import { FilesBrowser } from "./FilesBrowser";
 import { type FilesView, filesAddress, filesTitle } from "./href";
+import { MachinesPlaceContext } from "./machines/context";
+import { MachineDiskPlace } from "./machines/MachineDiskPlace";
+import { MachineState } from "./machines/MachineState";
+import { focusRowNext, useMachineAccess } from "./machines/queries";
+import { FolderState } from "./parts/FolderState";
 import { baseName, parentOf } from "./paths";
-import { OwnPlacesNav, PlacesScreen, ServersNav } from "./places";
+import { PlaceSidebar, PlacesScreen } from "./places";
 import { RemoteBanner } from "./RemoteBanner";
-import { type ServerPlace, useServerPlace, WithRemote } from "./remote";
+import {
+	type MachinePlace,
+	type ServerPlace,
+	useMachinePlace,
+	useServerPlace,
+} from "./remote";
 import { useFilesSidebarSlot } from "./sidebar-slot";
-import { FilesTargetProvider, useFilesTarget } from "./target";
+import { FilesTargetProvider } from "./target";
 import { useTerminalCd } from "./terminal-bridge";
+import { VolumesPlaceContext } from "./volumes/context";
+import { VolumesPlace } from "./volumes/VolumesPlace";
 
 export { filesHref } from "./href";
 
@@ -44,8 +57,8 @@ const DIRTY_MESSAGE =
 const UPLOAD_MESSAGE =
 	"An upload is still running. Closing the window cancels it.";
 
-/** Tells the page the name of the server it shows, for the window's title. */
-function ServerTitle({
+/** Tells the page the name of the server or machine it shows, for the window's title. */
+function PlaceTitle({
 	name,
 	onName,
 }: {
@@ -56,13 +69,26 @@ function ServerTitle({
 	return null;
 }
 
+/** Where "Open terminal" of a machine goes; not offered where this network has no terminals. */
+function useNewTerminal() {
+	const hidden = useAccess()?.levels?.shells === "hidden";
+	return (machine: string) =>
+		hidden ? undefined : `/terminal/new?target=${machine}`;
+}
+
 /** The banner of a machine's files, with what the files calls know: who reads them, and whether this device only watches. */
-function MachineBanner(
-	props: Omit<ComponentProps<typeof RemoteBanner>, "user" | "viewOnly">,
-) {
+function MachineBanner({
+	place,
+	path,
+	onBack,
+}: {
+	place: MachineReady;
+	path: string;
+	onBack: () => void;
+}) {
 	const api = useFilesApi();
-	const machine = useFilesTarget();
-	const colour = useMachineColourByName()(props.target);
+	const colour = useMachineColourByName()(place.files.machine);
+	const newTerminal = useNewTerminal();
 	// the browser below asks the same question: one answer serves both
 	const home = useQuery({
 		queryKey: api.homeKey,
@@ -70,13 +96,154 @@ function MachineBanner(
 		staleTime: Number.POSITIVE_INFINITY,
 		retry: false,
 	});
+	const deleted = place.problem?.line.endsWith("was deleted") === true;
+	// who reads the files now: the access can be set up anew, with another account, while they are open
+	const access = useMachineAccess(place.files.machine, !deleted);
+	// after the banner's own effect took the focus: a banner drawn later (the phone's places) leaves it where it is
+	const { focus, tookFocus } = place;
+	useEffect(() => {
+		if (focus) tookFocus();
+	}, [focus, tookFocus]);
 	return (
 		<RemoteBanner
-			{...props}
+			target={place.files.machine}
+			address={place.row?.ip ?? place.view.address ?? undefined}
+			user={access?.user ?? home.data?.user ?? place.view.user ?? undefined}
 			colour={colour}
-			user={home.data?.user}
-			viewOnly={machine?.readOnly === true}
+			viewOnly={place.files.readOnly === true}
+			problem={
+				place.problem ??
+				(place.viewOnly
+					? { line: place.viewOnly, text: place.viewOnly }
+					: undefined)
+			}
+			session={place.session}
+			newTerminal={deleted ? undefined : newTerminal(place.files.machine)}
+			focus={place.focus}
+			path={path}
+			onBack={onBack}
 		/>
+	);
+}
+
+type MachineReady = Extract<MachinePlace, { status: "ready" }>;
+
+/**
+ * The files of a machine: `children` with the browser's calls pointed at it, or what stands there instead: that neod is
+ * asking it, why it cannot show its files (with the one thing that helps), or why it is not opened at all. The sidebar
+ * stays beside each of them.
+ */
+function MachineFilesView({
+	name,
+	session,
+	sidebarSlot,
+	onOwnPlace,
+	onServer,
+	onBack,
+	children,
+}: {
+	name: string;
+	session: string | undefined;
+	sidebarSlot: HTMLElement | null | undefined;
+	onOwnPlace: (path?: string) => void;
+	onServer: (id: string) => void;
+	/** "Back to your files" from the page of a machine's state: the machine's UUID, for its row to get the focus. */
+	onBack: (id?: string) => void;
+	children: (place: MachineReady) => ReactNode;
+}) {
+	const place = useMachinePlace(name, session);
+	const host = useAppHost();
+	const where = useContext(MachinesPlaceContext);
+	const colourOf = useMachineColourByName();
+	const newTerminal = useNewTerminal();
+	// Until neod has said which machine this is, the window does not carry a title that reads as this server's.
+	useScreen(
+		place.status === "ready"
+			? null
+			: place.status === "state"
+				? {
+						title:
+							host?.kind === "phone"
+								? place.view.name
+								: filesTitle({ target: place.view.name }),
+					}
+				: { title: "Files" },
+	);
+	if (place.status === "ready")
+		return (
+			<FilesTargetProvider target={place.files}>
+				{children(place)}
+			</FilesTargetProvider>
+		);
+	const sidebar =
+		host?.kind === "window" && sidebarSlot
+			? createPortal(
+					<PlaceSidebar
+						onOpen={onOwnPlace}
+						onServer={onServer}
+						onMachine={place.status === "state" ? place.retry : undefined}
+					/>,
+					sidebarSlot,
+				)
+			: null;
+	if (place.status === "loading")
+		return (
+			<>
+				<FolderState state="loading" />
+				{sidebar}
+			</>
+		);
+	if (place.status === "refused")
+		return (
+			<>
+				<FolderState
+					state="error"
+					title={`Cannot open the files of ${name}`}
+					text={place.reason}
+					actions={
+						<>
+							{place.retry ? (
+								<Button size="sm" icon="refresh" onClick={place.retry}>
+									Try again
+								</Button>
+							) : null}
+							<Button size="sm" icon="arrow-left" onClick={() => onBack()}>
+								Back to your files
+							</Button>
+						</>
+					}
+				/>
+				{sidebar}
+			</>
+		);
+	const { view } = place;
+	return (
+		<>
+			<div className="fb-slot">
+				<RemoteBanner
+					target={view.name}
+					address={place.row?.ip ?? view.address ?? undefined}
+					user={view.user ?? undefined}
+					colour={colourOf(view.name)}
+					newTerminal={newTerminal(view.name)}
+					path="/"
+					onBack={() => onBack(view.id)}
+				/>
+				<MachineState
+					view={view}
+					row={place.row}
+					box={place.box}
+					machines={place.machines}
+					checking={place.checking}
+					starting={place.starting}
+					refusal={place.refusal}
+					onRetry={place.retry}
+					onStart={place.start}
+					onDisk={(disk) => where?.open(view.name, disk)}
+				/>
+			</div>
+			{sidebar}
+		</>
 	);
 }
 
@@ -84,11 +251,12 @@ function MachineBanner(
  * The Files app's page (native UI 9.5): the file browser at the address's folder and open file, or, on a compact frame
  * (a narrow window, the phone) with nothing in the address, the places list that is the app's root. Changing the folder or
  * opening a file replaces the address (the window keeps its key), and closing asks first while the editor holds unsaved
- * text or an upload is running. With `target` and `session` it is the remote view: the files of a machine, reached through the
- * terminal session the Terminal's Files button came from, under a banner that says which machine this is. With `server` it is
- * the files of a saved ssh server, under the same banner.
+ * text or an upload is running. With `target` it is the remote view: the files of a machine (with `session`, opened by the
+ * Terminal's Files button), under a banner that says which machine this is, and with `disk` the page of one of its disks.
+ * With `server` it is the files of a saved ssh server, under the same banner.
  */
 export function FilesPage(view: FilesView) {
+	const router = useRouter();
 	// The browser on screen holds unsaved text or a running upload, which a fresh browser would drop.
 	const busy = useRef(false);
 	const kept = useRef(view);
@@ -96,19 +264,73 @@ export function FilesPage(view: FilesView) {
 	// Files button elsewhere, the sidebar, the banner, the browser's own history.
 	const held = busy.current && browserOf(view) !== browserOf(kept.current);
 	if (!held) kept.current = view;
+	const shown = kept.current;
+	const hrefOf = (volumes: string) =>
+		filesAddress({ instance: shown.instance, volumes });
+	const machineHref = (target: string, disk?: string) =>
+		filesAddress({ instance: shown.instance, target, disk });
+	// Starting over at the machine the address names, when the files on screen are of another one with that name: the
+	// count goes up once the address is the bare one, so the new browser starts at its home and not at the old folder.
+	const round = useRef(0);
+	const startingOver = useRef(false);
+	const [, redraw] = useState(0);
+	if (
+		startingOver.current &&
+		shown.path === undefined &&
+		shown.file === undefined
+	) {
+		startingOver.current = false;
+		round.current += 1;
+	}
+	const again = (name: string) => {
+		startingOver.current = true;
+		router.history.replace(machineHref(name));
+		// the address may have been the bare one already
+		redraw((count) => count + 1);
+	};
 	return (
-		<FilesScreens
-			key={browserOf(kept.current)}
-			{...kept.current}
-			busy={busy}
-			wanted={held ? view : undefined}
-		/>
+		<VolumesPlaceContext.Provider
+			value={{
+				group: shown.volumes,
+				hrefOf,
+				open: (group) => router.history.replace(hrefOf(group)),
+			}}
+		>
+			<MachinesPlaceContext.Provider
+				value={{
+					name: shown.target,
+					disk: shown.disk,
+					hrefOf: machineHref,
+					open: (name, disk) => router.history.replace(machineHref(name, disk)),
+					again,
+				}}
+			>
+				{isVolumePage(shown) ? (
+					<VolumesPlace view={shown} />
+				) : shown.target !== undefined && shown.disk !== undefined ? (
+					<MachineDiskPlace key={browserOf(shown)} view={shown} />
+				) : (
+					<FilesScreens
+						key={`${browserOf(shown)}|${round.current}`}
+						{...shown}
+						busy={busy}
+						wanted={held ? view : undefined}
+					/>
+				)}
+			</MachinesPlaceContext.Provider>
+		</VolumesPlaceContext.Provider>
 	);
 }
 
-/** The host's, a machine's and a server's files are different browsers: switching between them starts a fresh one. */
+const isVolumePage = (view: FilesView) =>
+	view.volumes !== undefined || view.volume !== undefined;
+
+/**
+ * The host's, a machine's and a server's files are different browsers, and the volume and disk pages are none of them:
+ * switching between them starts a fresh one.
+ */
 const browserOf = (view: FilesView) =>
-	`${view.target}|${view.server}|${view.session}`;
+	`${view.target}|${view.disk}|${view.server}|${view.session}|${isVolumePage(view)}`;
 
 /**
  * The files of a saved server: `children` with the browser's calls pointed at it and its banner's facts, or, where neod does
@@ -132,12 +354,7 @@ function ServerFilesView({
 	const place = useServerPlace(id, session);
 	const go = useGo();
 	const host = useAppHost();
-	const name =
-		place.status === "ready"
-			? place.server.name
-			: place.status === "refused"
-				? place.name
-				: undefined;
+	const name = place.status === "ready" ? place.server.name : place.name;
 	// Until the list says which server this is, the window does not carry a title that reads as the host's.
 	useScreen(
 		place.status === "ready"
@@ -180,10 +397,11 @@ function ServerFilesView({
 				</div>
 				{host?.kind === "window" && sidebarSlot
 					? createPortal(
-							<>
-								<OwnPlacesNav onOpen={onOwnPlace} />
-								<ServersNav current={id} onOpen={onServer} />
-							</>,
+							<PlaceSidebar
+								onOpen={onOwnPlace}
+								server={id}
+								onServer={onServer}
+							/>,
 							sidebarSlot,
 						)
 					: null}
@@ -257,9 +475,9 @@ function FilesScreens({
 	const [firstKey, setFirstKey] = useState(0);
 	// The foot of the window where the upload trays of a split's panes meet (null until it is on screen).
 	const [traySlot, setTraySlot] = useState<HTMLDivElement | null>(null);
-	// Switching to another place starts a fresh browser, which would drop unsaved text: the address to go to, while the
-	// question is open.
-	const [leaving, setLeaving] = useState<string | null>(null);
+	// Switching to another place starts a fresh browser, which would drop unsaved text: the way there, while the question
+	// is open.
+	const [leaving, setLeaving] = useState<(() => void) | null>(null);
 	// "Share link": the file or folder a link is being made for.
 	const [sharing, setSharing] = useState<{
 		path: string;
@@ -413,41 +631,55 @@ function FilesScreens({
 
 	// A frame that has not measured itself yet follows the viewport; do not flash the wrong screen meanwhile.
 	const settled = host === null || host.measured !== false;
+	// A machine is opened into its home folder, also where the places are a screen of their own (as drawn): they are
+	// shown where the person comes back to the bare address from a folder.
+	const [arrived, setArrived] = useState(
+		path !== undefined || file !== undefined,
+	);
+	if (!arrived && (path !== undefined || file !== undefined)) setArrived(true);
 	const places =
-		host !== null && !wide && path === undefined && file === undefined;
+		host !== null &&
+		!wide &&
+		path === undefined &&
+		file === undefined &&
+		(target === undefined || arrived);
 	// The browser keeps its state (an upload in flight, a folder, the tree) while the places list is shown again.
 	const [started, setStarted] = useState(!places);
 	if (!places && !started) setStarted(true);
 	// On the phone the title of the screen is where the person is: the folder or the file, not "Files" over and over (P-100).
 	const here = shown.current.file ?? folder ?? path;
-	// The address of a server's files holds its id, not its name: the server view names the window once the list is there.
-	const [serverName, setServerName] = useState<string>();
+	// The address of a server's files holds its id, not its name, and a machine can be renamed under an open window: the
+	// view of the place names the window.
+	const [placeName, setPlaceName] = useState<string>();
 	useScreen(
 		host?.kind === "phone"
 			? {
 					title:
 						places || here === undefined
-							? (serverName ?? "Files")
+							? (placeName ?? "Files")
 							: baseName(here) || "/",
 				}
-			: serverName
-				? { title: filesTitle({ path: here, target: serverName }) }
+			: placeName
+				? { title: filesTitle({ path: here, target: placeName }) }
 				: null,
 	);
-	const leave = (href: string) => {
+	const leave = (go: () => void) => {
 		busy.current = false;
-		router.history.replace(href);
+		go();
 	};
 	// Another place starts the browser afresh, which would end an upload, so it waits for that; then it asks about unsaved
 	// text.
-	const switchTo = (href: string) => {
+	const ask = (go: () => void) => {
 		if (uploading)
 			toast("An upload is still running. Wait until it is done.", {
 				kind: "info",
 			});
-		else if (dirty) setLeaving(href);
-		else leave(href);
+		else if (dirty) setLeaving(() => go);
+		else leave(go);
 	};
+	const switchTo = (href: string) => ask(() => router.history.replace(href));
+	const where = useContext(MachinesPlaceContext);
+	const startOver = (name: string) => ask(() => where?.again(name));
 	// Held back above: the address goes back to what is on screen, then the same question as for any other way.
 	const wantedHref = wanted && filesAddress(wanted);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: once for each address asked for, with what is on screen then
@@ -461,18 +693,6 @@ function FilesScreens({
 		switchTo(wantedHref);
 	}, [wantedHref]);
 	if (!settled) return null;
-
-	// The files of a machine are reached through a terminal session: without one there is nothing to ask.
-	if (target !== undefined && session === undefined)
-		return (
-			<div className="fb-state">
-				<Empty
-					icon="alert-circle"
-					title={`Cannot open the files of ${target}`}
-					text="The files of a machine are opened from its terminal session: use the Files button there."
-				/>
-			</div>
-		);
 
 	// A wide window has a sidebar column that holds the places and the tree: the browser puts them there. In the phone, the
 	// classic layout and a narrow window they stay inside the browser (or on the places screen).
@@ -543,9 +763,15 @@ function FilesScreens({
 			path: to,
 			split: shown.current.split,
 		});
+	/** "Back to your files" from a machine: its row gets the focus where the list of places is next drawn. */
+	const backFromMachine = (id?: string) => {
+		if (id !== undefined && !dirty && !uploading)
+			focusRowNext(win?.id ?? "", id);
+		back();
+	};
 	const screens = (
-		address?: string,
 		saved?: Extract<ServerPlace, { status: "ready" }>,
+		machine?: MachineReady,
 	) => {
 		const banner = saved ? (
 			<RemoteBanner
@@ -564,16 +790,15 @@ function FilesScreens({
 				path={folder ?? path ?? "/"}
 				onBack={() => back()}
 			/>
-		) : target !== undefined ? (
+		) : machine ? (
 			<MachineBanner
-				target={target}
-				address={address}
-				session={session}
+				place={machine}
 				path={folder ?? path ?? "/"}
-				onBack={() => back()}
+				onBack={() => backFromMachine(machine.files.machineId)}
 			/>
 		) : null;
-		return (
+		const viewOnly = (saved?.viewOnly ?? machine?.viewOnly) !== undefined;
+		const drawn = (
 			<>
 				{places ? (
 					<>
@@ -607,6 +832,7 @@ function FilesScreens({
 							>
 								<FilesBrowser
 									paneLabel={splitOn ? "Left pane" : undefined}
+									keys={!splitOn || active === "a"}
 									traySlot={splitOn ? traySlot : undefined}
 									key={firstKey}
 									className="fb-win"
@@ -622,7 +848,7 @@ function FilesScreens({
 									sidebarSlot={sidebarFor("a")}
 									onOwnPlace={openOwnPlace}
 									onServer={openServer}
-									readOnly={saved?.viewOnly !== undefined}
+									readOnly={viewOnly}
 									onOpenInTerminal={onOpenInTerminal}
 									onShareLink={onShareLink}
 									barExtra={splitButton}
@@ -640,6 +866,7 @@ function FilesScreens({
 									<FilesBrowser
 										className="fb-win"
 										paneLabel="Right pane"
+										keys={active === "b"}
 										traySlot={traySlot}
 										initialPath={split}
 										followInitialPath
@@ -650,7 +877,7 @@ function FilesScreens({
 										sidebarSlot={sidebarFor("b")}
 										onOwnPlace={openOwnPlace}
 										onServer={openServer}
-										readOnly={saved?.viewOnly !== undefined}
+										readOnly={viewOnly}
 										onOpenInTerminal={onOpenInTerminal}
 										onShareLink={onShareLink}
 									/>
@@ -667,8 +894,8 @@ function FilesScreens({
 						path={sharing.path}
 						name={sharing.name}
 						isFolder={sharing.isFolder}
-						session={target !== undefined ? session : undefined}
 						server={server}
+						machine={machine?.files.machineId}
 						onClose={() => setSharing(undefined)}
 					/>
 				) : null}
@@ -691,6 +918,14 @@ function FilesScreens({
 				) : null}
 			</>
 		);
+		// in a machine, starting over asks first, like every other way out of this browser
+		return machine && where ? (
+			<MachinesPlaceContext.Provider value={{ ...where, again: startOver }}>
+				{drawn}
+			</MachinesPlaceContext.Provider>
+		) : (
+			drawn
+		);
 	};
 	if (server !== undefined)
 		return (
@@ -703,21 +938,28 @@ function FilesScreens({
 			>
 				{(saved) => (
 					<>
-						<ServerTitle name={saved.server.name} onName={setServerName} />
-						{screens(undefined, saved)}
+						<PlaceTitle name={saved.server.name} onName={setPlaceName} />
+						{screens(saved)}
 					</>
 				)}
 			</ServerFilesView>
 		);
-	return target === undefined || session === undefined ? (
-		screens()
-	) : (
-		<WithRemote
-			target={target}
+	if (target === undefined) return screens();
+	return (
+		<MachineFilesView
+			name={target}
 			session={session}
-			home={filesAddress({ instance })}
+			sidebarSlot={sidebarSlot}
+			onOwnPlace={back}
+			onServer={openServer}
+			onBack={backFromMachine}
 		>
-			{screens}
-		</WithRemote>
+			{(machine) => (
+				<>
+					<PlaceTitle name={machine.files.machine} onName={setPlaceName} />
+					{screens(undefined, machine)}
+				</>
+			)}
+		</MachineFilesView>
 	);
 }

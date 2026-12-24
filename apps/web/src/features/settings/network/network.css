@@ -1,4 +1,4 @@
-/* Settings > Network: the parts of the click dummy's settings.css (`set-gw-*`) the gateway and DNS cards use. */
+/* Settings > Names & DNS and Tailscale: the parts of the click dummy's settings.css (`set-gw-*`) the gateway and DNS cards use. */
 
 .set-gw-form > * + * {
 	margin-top: 16px;
@@ -303,6 +303,15 @@
 		padding: 7px 8px;
 		font-size: 12px;
 	}
+
+	/* The stored token's status takes its own line before the button would lie over it. */
+	.set-gw-tok {
+		flex-wrap: wrap;
+	}
+
+	.set-gw-tokv {
+		flex-basis: 240px;
+	}
 }
 
 .set-gw-up,
@@ -404,4 +413,19 @@
 .set-ts-add .field {
 	flex: 1;
 	min-width: 0;
+}
+
+/* The line under the Tailscale card that says where its private names are set up. */
+.set-ts-names {
+	font-size: 13px;
+	color: var(--fg-2);
+}
+
+.set-ts-names a {
+	color: var(--accent);
+}
+
+/* The grid spaces the two fields; the margin between stacked fields would push the second one down. */
+.set-gw-names > .field + .field {
+	margin-top: 0;
 }

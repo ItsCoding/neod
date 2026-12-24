@@ -691,7 +691,8 @@ export function createStorage(
 					"--file",
 					"/dev/fd/3",
 				],
-				{ stderr: true },
+				// a look that stops while virsh sends nothing ends virsh and `cat` with the shell
+				{ stderr: true, group: true },
 			);
 			let errText = "";
 			child.stderr?.on("data", (chunk: Buffer | string) => {
@@ -732,8 +733,7 @@ export function createStorage(
 				status = code;
 				setImmediate(settle);
 			});
-			// `kill` reaches only the shell. A reader that stops early (a look at a header) leaves `cat` blocked on a pipe nobody
-			// reads, and virsh behind it: closing the pipe ends both.
+			// A reader that stops early (a look at a header) leaves nothing behind: the pipe is closed and the group killed.
 			out.once("close", () => {
 				(child.stdout as Readable).destroy();
 				child.kill();

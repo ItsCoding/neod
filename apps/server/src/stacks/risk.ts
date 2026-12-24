@@ -25,6 +25,7 @@ import {
 	hideUserinfo,
 	isNeoWorkerImageRef,
 	isRiskMarker,
+	NeoError,
 	RISK_MORE,
 	type RiskCode,
 	type RiskLevel,
@@ -33,12 +34,13 @@ import {
 	riskDetail,
 	splitRiskKey,
 } from "@neo/shared";
-import { parse as parseYaml } from "yaml";
 import { SECCOMP_FILE } from "./box-rules.js";
+import { writeFileAtomic } from "./compose-file.js";
 import { homeClass, plainPath } from "./home-path.js";
 import { cidrOverlaps } from "./ipam.js";
 import { isInside } from "./layout.js";
 import { type Seal, unkeptSeal } from "./seal.js";
+import { type StackDirs, stackFileProblem } from "./stack-file.js";
 
 type Obj = Record<string, unknown>;
 const isObj = (value: unknown): value is Obj =>
@@ -409,7 +411,7 @@ export function realPath(path: string, base = "/", depth = 0): string {
 }
 
 /** What D7 judges: the path as written (resolved) and its real path. Either one matching refuses. */
-const refusedEither = (
+export const refusedEither = (
 	path: string,
 	base: string,
 	readOnly = false,
@@ -474,7 +476,7 @@ const issue = (
 // ---- every reference to a host path in the model ----
 
 /** One place where the compose file makes Docker (or the build) touch a host path. */
-interface HostRef {
+export interface HostRef {
 	service: string | null;
 	/** The words D7 uses: "the mount of /x is not allowed". */
 	what: string;
@@ -495,8 +497,62 @@ interface HostRef {
 
 const LOCAL_CONTEXT_REMOTE = /^([a-z][a-z0-9+.-]*:|[\w.-]+@[\w.-]+:)/i;
 /** A build context, `additional_contexts` value or Dockerfile that names a path on this host. */
-const isLocalContext = (value: string): boolean =>
+export const isLocalContext = (value: string): boolean =>
 	!LOCAL_CONTEXT_REMOTE.test(value);
+
+/** The paths of one `ssh` value as buildx reads it: several keys stand in it with commas. */
+export const sshPaths = (value: string): string[] =>
+	value.split(",").filter((path) => path !== "");
+
+/** The fields of a `cache_from` or `cache_to` entry as buildx reads them: split at commas, one may stand in quotes. */
+function cacheFields(entry: string): string[] {
+	const fields: string[] = [];
+	for (let i = 0; ; i++) {
+		let field = "";
+		if (entry[i] === '"')
+			for (i++; i < entry.length; i++) {
+				if (entry[i] === '"' && entry[++i] !== '"') break;
+				field += entry[i];
+			}
+		for (; i < entry.length && entry[i] !== ","; i++) field += entry[i];
+		fields.push(field);
+		if (i >= entry.length) return fields;
+	}
+}
+
+/**
+ * A `cache_from` or `cache_to` entry with each path it names on this host given to `change`: the value of `src` or `dest`
+ * (a key in any case) that is written as a path, or any value of a `type=local` entry. Unchanged, it is the text as it was.
+ */
+export function cacheEntry(
+	entry: string,
+	change: (path: string) => string,
+): string {
+	const fields = cacheFields(entry).map((field) => {
+		const at = field.indexOf("=");
+		return at < 0
+			? { key: field, value: null }
+			: { key: field.slice(0, at), value: field.slice(at + 1) };
+	});
+	const local = fields.some(
+		(f) => f.key.toLowerCase() === "type" && f.value === "local",
+	);
+	let changed = false;
+	const out = fields.map(({ key, value }) => {
+		if (value === null) return key;
+		let next = value;
+		if (
+			["src", "dest"].includes(key.toLowerCase()) &&
+			value !== "" &&
+			(local || value.startsWith("/") || value.startsWith("."))
+		)
+			next = change(value);
+		changed ||= next !== value;
+		const field = `${key}=${next}`;
+		return /[",]/.test(field) ? `"${field.replaceAll('"', '""')}"` : field;
+	});
+	return changed ? out.join(",") : entry;
+}
 
 /** Propagation modes that hand mounts made inside on to the host, or take the host's in. */
 const PASSING = new Set(["shared", "rshared", "slave", "rslave"]);
@@ -627,11 +683,95 @@ function pathsInOptions(value: unknown, skip: string[]): string[] {
  * paths start (Compose's project directory: the compose file's folder of a git stack). A plain string is both.
  */
 export interface ProjectDirs {
+	/** The owner's home folder, where a link of the stack's folder may lead too; absent for a git stack. */
+	linkHome?: string | null;
+	/** The seccomp profiles as they were read, by path: what is judged and what Compose gets are then the same bytes. */
+	profiles?: Map<string, Buffer | null>;
 	root: string;
 	base: string;
 }
 const dirsOf = (dirs: string | ProjectDirs): ProjectDirs =>
 	typeof dirs === "string" ? { root: dirs, base: dirs } : dirs;
+
+/**
+ * The host paths the `build` section of one service names (`build.secrets` are top-level files, see `hostRefs`). The approval
+ * of a deploy and what a build may open (build-reads.ts) both read the section here.
+ */
+export function buildRefs(
+	name: string,
+	service: Obj,
+	projectDir: string,
+): HostRef[] {
+	const refs: HostRef[] = [];
+	const push = (
+		what: string,
+		verb: string,
+		raw: string,
+		more: Pick<HostRef, "writes"> = {},
+	) =>
+		refs.push({
+			service: name,
+			what,
+			verb,
+			raw,
+			base: projectDir,
+			readOnly: false,
+			mount: false,
+			...more,
+		});
+	const build = service.build;
+	const spec: Obj = isObj(build)
+		? build
+		: typeof build === "string"
+			? { context: build }
+			: {};
+	const context = typeof spec.context === "string" ? spec.context : ".";
+	if (build !== undefined && build !== null && isLocalContext(context)) {
+		push("the build context", "builds from", context);
+		const dockerfile = spec.dockerfile;
+		if (typeof dockerfile === "string")
+			push(
+				"the Dockerfile",
+				"reads the Dockerfile",
+				isAbsolute(dockerfile)
+					? dockerfile
+					: resolve(projectDir, context, dockerfile),
+			);
+	}
+	const extra = spec.additional_contexts;
+	const extras: [string, unknown][] = isObj(extra)
+		? Object.entries(extra)
+		: strings(extra).map((e) => [
+				e.split("=")[0] ?? e,
+				e.split("=").slice(1).join("="),
+			]);
+	for (const [key, path] of extras) {
+		if (typeof path !== "string") continue;
+		// `oci-layout://<path>` looks like a URL and is a folder on this host
+		const layout = /^oci-layout:(?:\/\/)?(.+)$/i.exec(path)?.[1];
+		if (layout) push(`the build context ${key}`, "builds with", layout);
+		else if (isLocalContext(path))
+			push(`the build context ${key}`, "builds with", path);
+	}
+	const ssh = spec.ssh;
+	const sshValues = isObj(ssh)
+		? Object.values(ssh)
+		: strings(ssh).map((s) => s.split("=").slice(1).join("="));
+	for (const value of sshValues)
+		if (typeof value === "string")
+			for (const path of sshPaths(value))
+				push("the build ssh key", "uses the ssh key", path);
+	for (const [entries, writes] of [
+		[strings(spec.cache_from), false],
+		[strings(spec.cache_to), true],
+	] as const)
+		for (const cache of entries)
+			cacheEntry(cache, (path) => {
+				push("the build cache", "uses the build cache", path, { writes });
+				return path;
+			});
+	return refs;
+}
 
 /** Every host path the model reaches: service mounts, build inputs, `file:` sources, local-volume devices. */
 function hostRefs(model: ComposeModel, dirs: string | ProjectDirs): HostRef[] {
@@ -661,73 +801,7 @@ function hostRefs(model: ComposeModel, dirs: string | ProjectDirs): HostRef[] {
 					true,
 					{ options: m.options },
 				);
-		const build = service.build;
-		const spec: Obj = isObj(build)
-			? build
-			: typeof build === "string"
-				? { context: build }
-				: {};
-		const context = typeof spec.context === "string" ? spec.context : ".";
-		if (build !== undefined && build !== null && isLocalContext(context)) {
-			push(name, "the build context", "builds from", context, projectDir);
-			const dockerfile = spec.dockerfile;
-			if (typeof dockerfile === "string")
-				push(
-					name,
-					"the Dockerfile",
-					"reads the Dockerfile",
-					isAbsolute(dockerfile)
-						? dockerfile
-						: resolve(projectDir, context, dockerfile),
-					projectDir,
-				);
-		}
-		const extra = spec.additional_contexts;
-		const extras: [string, unknown][] = isObj(extra)
-			? Object.entries(extra)
-			: strings(extra).map((e) => [
-					e.split("=")[0] ?? e,
-					e.split("=").slice(1).join("="),
-				]);
-		for (const [key, path] of extras) {
-			if (typeof path !== "string") continue;
-			// `oci-layout://<path>` looks like a URL and is a folder on this host
-			const layout = /^oci-layout:(?:\/\/)?(.+)$/i.exec(path)?.[1];
-			if (layout)
-				push(
-					name,
-					`the build context ${key}`,
-					"builds with",
-					layout,
-					projectDir,
-				);
-			else if (isLocalContext(path))
-				push(name, `the build context ${key}`, "builds with", path, projectDir);
-		}
-		const ssh = spec.ssh;
-		const sshPaths = isObj(ssh)
-			? Object.values(ssh)
-			: strings(ssh).map((s) => s.split("=").slice(1).join("="));
-		for (const path of sshPaths)
-			if (typeof path === "string" && path !== "")
-				push(name, "the build ssh key", "uses the ssh key", path, projectDir);
-		for (const [entries, writes] of [
-			[strings(spec.cache_from), false],
-			[strings(spec.cache_to), true],
-		] as const)
-			for (const cache of entries)
-				for (const m of cache.matchAll(/(?:src|dest)=([^,]+)/g))
-					if (m[1]?.startsWith("/") || m[1]?.startsWith("."))
-						push(
-							name,
-							"the build cache",
-							"uses the build cache",
-							m[1],
-							projectDir,
-							false,
-							false,
-							{ writes },
-						);
+		refs.push(...buildRefs(name, service, projectDir));
 	}
 	for (const section of ["configs", "secrets"] as const) {
 		const top = (model as unknown as Obj)[section];
@@ -951,102 +1025,10 @@ export function refusedPaths(
 /** The log drivers that write on the host and connect nowhere. */
 const LOG_DRIVERS = new Set(["local", "json-file", "journald", "none"]);
 
-/**
- * M-b: `include` (its `path`, `env_file` and `project_directory`) and `extends.file` are read by Compose as neo and are
- * merged away before the model reaches the checks above. Reads the compose file itself (and what it names inside the
- * project, a few levels deep) and refuses every such path that leaves the project folder.
- */
-export function outsideReferences(
-	composeFile: string,
-	base: string,
-	projectDir: string,
-	read: (path: string) => string | null,
-	seen = new Set<string>(),
-	depth = 0,
-): ComposeIssue[] {
-	const out: ComposeIssue[] = [];
-	const project = realPath(projectDir);
-	const text = read(composeFile);
-	if (text === null || depth > 5 || seen.has(composeFile)) return out;
-	seen.add(composeFile);
-	let doc: unknown;
-	try {
-		// no duplicate-key check: it is quadratic, and Compose refuses a duplicate itself
-		doc = parseYaml(text, { uniqueKeys: false });
-	} catch {
-		return out;
-	}
-	if (!isObj(doc)) return out;
-	const check = (raw: unknown, from: string, what: string, follow: boolean) => {
-		if (typeof raw !== "string") return;
-		// A value Compose interpolates from the project's own `.env` (which a container can write) cannot be judged here.
-		if (raw.includes("$")) {
-			out.push(
-				issue(
-					"env-file",
-					null,
-					`${what} ${raw} holds a variable and cannot be checked: write the path`,
-				),
-			);
-			return;
-		}
-		const resolved = isAbsolute(raw) ? resolve(raw) : resolve(from, raw);
-		const hit = refusedEither(raw, from);
-		if (hit)
-			out.push(
-				issue(
-					"refused-path",
-					null,
-					`${what} ${raw} is not allowed (${hit} belongs to neod or to the host's system)`,
-				),
-			);
-		else if (!isInside(project, realPath(resolved)))
-			out.push(
-				issue(
-					"env-file",
-					null,
-					`${what} ${raw} must be inside the project folder`,
-				),
-			);
-		else if (follow)
-			out.push(
-				...outsideReferences(
-					resolved,
-					dirname(resolved),
-					projectDir,
-					read,
-					seen,
-					depth + 1,
-				),
-			);
-	};
-	const each = (v: unknown): unknown[] => (Array.isArray(v) ? v : [v]);
-	for (const entry of list(doc.include)) {
-		if (typeof entry === "string") check(entry, base, "the include", true);
-		else if (isObj(entry)) {
-			for (const p of each(entry.path)) check(p, base, "the include", true);
-			for (const p of each(entry.env_file))
-				check(p, base, "the include env_file", false);
-			check(
-				entry.project_directory,
-				base,
-				"the include project_directory",
-				false,
-			);
-		}
-	}
-	if (isObj(doc.services))
-		for (const svc of Object.values(doc.services)) {
-			const ext = isObj(svc) ? svc.extends : undefined;
-			if (isObj(ext)) check(ext.file, base, "the extends file", true);
-		}
-	return out;
-}
-
 const SECURITY_UNCONFINED = /^(seccomp|apparmor|systempaths)[:=]unconfined$/i;
 
 /** D8: a bind from the project folder, `/srv`, `/mnt` or `/media` is not a risk by itself. */
-const BIND_ROOTS = ["/srv", "/mnt", "/media"];
+export const BIND_ROOTS = ["/srv", "/mnt", "/media"];
 
 /** Service keys whose meaning is known (handled below or harmless). Any other key is `unreviewed_option`. */
 const SERVICE_KEYS = new Set(
@@ -1248,9 +1230,15 @@ const hasher =
 const MAX_PROFILE = 1024 * 1024;
 
 /** What a profile file says; null for one that is not a small readable file of the owner's. */
-function readProfile(path: string): Buffer | null {
+function readProfile(path: string, folder: StackDirs): Buffer | null {
 	let fd: number | null = null;
 	try {
+		// one in the stack's folder is read by the rule of the folder's files
+		if (
+			isInside(folder.root, path) &&
+			stackFileProblem(path, folder, MAX_PROFILE) !== null
+		)
+			return null;
 		const real = realPath(path);
 		if (isRefusedPath(real)) return null;
 		// what was judged is what is read: no link in its place since, and a pipe is not waited for
@@ -1268,6 +1256,59 @@ function readProfile(path: string): Buffer | null {
 	}
 }
 
+/** The profile `dirs` names as `profile`, read once per `dirs.profiles`. */
+function profileBytes(
+	dirs: string | ProjectDirs,
+	profile: string,
+): Buffer | null {
+	const { root, base, linkHome, profiles } = dirsOf(dirs);
+	const path = resolve(base, profile);
+	let bytes = profiles?.get(path);
+	if (bytes === undefined) {
+		bytes = readProfile(path, { root, home: linkHome ?? null });
+		profiles?.set(path, bytes);
+	}
+	return bytes;
+}
+
+/**
+ * The model with every seccomp profile file replaced by a copy in `into`, neod's own, of the bytes that were judged:
+ * Compose reads the profile again at each `up`, and the file in the folder may have been written since.
+ */
+export function pinProfiles(
+	model: ComposeModel,
+	dirs: string | ProjectDirs,
+	into: string,
+): ComposeModel {
+	const pinned = (opt: unknown): unknown => {
+		const profile = typeof opt === "string" && SECCOMP_FILE.exec(opt)?.[1];
+		if (!profile) return opt;
+		const bytes = profileBytes(dirs, profile);
+		if (bytes === null)
+			throw new NeoError(
+				"INVALID",
+				`The seccomp profile ${profile} cannot be read or is larger than 1 MB`,
+			);
+		const file = join(
+			into,
+			`${createHash("sha256").update(bytes).digest("hex")}.json`,
+		);
+		writeFileAtomic(file, bytes.toString("utf8"), { mode: 0o600 });
+		return `seccomp:${file}`;
+	};
+	return {
+		...model,
+		services: Object.fromEntries(
+			Object.entries(model.services).map(([name, value]) => [
+				name,
+				isObj(value) && Array.isArray(value.security_opt)
+					? { ...value, security_opt: value.security_opt.map(pinned) }
+					: value,
+			]),
+		),
+	};
+}
+
 /**
  * The profile files of the model that cannot be read: what they say cannot be kept with the approval, so a stack that
  * names one is not deployed.
@@ -1276,7 +1317,7 @@ export function profileIssues(
 	model: ComposeModel,
 	dirs: string | ProjectDirs,
 ): ComposeIssue[] {
-	const { base } = dirsOf(dirs);
+	const { root, base, linkHome } = dirsOf(dirs);
 	return Object.entries(model.services).flatMap(([name, value]) =>
 		strings(isObj(value) ? value.security_opt : []).flatMap((opt) => {
 			const profile = SECCOMP_FILE.exec(opt)?.[1];
@@ -1289,7 +1330,31 @@ export function profileIssues(
 						`the seccomp profile ${profile} is not allowed (it belongs to neod or to the host's system)`,
 					),
 				];
-			if (readProfile(resolve(base, profile)) !== null) return [];
+			// (Compose takes `~` for its own home folder, not for a folder of the stack)
+			if (profile.startsWith("~"))
+				return [
+					issue(
+						"refused-path",
+						name,
+						`the seccomp profile ${profile} starts with ~, which Compose takes as its own home folder: write the path`,
+					),
+				];
+			if (profileBytes(dirs, profile) !== null) return [];
+			if (profile.startsWith("{"))
+				return [
+					issue(
+						"security_opt_unconfined",
+						name,
+						"A seccomp profile written out in the compose file is not something Compose takes: put it in a file in the stack's folder and name that file",
+					),
+				];
+			// a link that leads away says so, and what to do
+			const path = resolve(base, profile);
+			const away =
+				isInside(root, path) && !isInside(realPath(root), realPath(path))
+					? stackFileProblem(path, { root, home: linkHome ?? null })
+					: null;
+			if (away) return [issue("refused-path", name, away)];
 			return [
 				issue(
 					"security_opt_unconfined",
@@ -1341,6 +1406,19 @@ export interface PanelMount {
 	service: string;
 	source: string;
 	readOnly: boolean;
+}
+
+/** Every path on this host that a model names, by name only: what has to answer before anything here looks at it. */
+export function namedByModel(model: ComposeModel, dirs: ProjectDirs): string[] {
+	const paths = hostRefs(model, dirs).map((ref) => resolve(ref.base, ref.raw));
+	for (const value of Object.values(model.services)) {
+		const service = isObj(value) ? value : {};
+		for (const key of ["env_file", "label_file"])
+			paths.push(
+				...envFilesOf(service, key).map((file) => resolve(dirs.base, file)),
+			);
+	}
+	return [...new Set(paths)];
 }
 
 /** A panel mount's path as written (normalised) and, when it is a link, where it points: both are judged (G1-5 I-14). */
@@ -1982,8 +2060,7 @@ export function riskFlags(
 					profile
 						? {
 								hash: seal.mac(
-									readProfile(resolve(dirsOf(dirs).base, profile)) ??
-										"unreadable profile",
+									profileBytes(dirs, profile) ?? "unreadable profile",
 								),
 							}
 						: undefined,

@@ -35,6 +35,8 @@ import { stampOf } from "../backups/docker/service.js";
 import {
 	NEO_ENV_FILE,
 	neoSelfPathsFromEnv,
+	restoredPathOf,
+	SELF_MOUNTS,
 	SELF_TREE,
 	stagingBaseOf,
 } from "../backups/neo-self/paths.js";
@@ -44,6 +46,7 @@ import {
 	swapIn,
 } from "../backups/neo-self/swap.js";
 import { realSwapDeps } from "../backups/neo-self/system.js";
+import { wallOptions } from "../stacks/wall-options.js";
 import { backupFolderCandidates } from "../storage/defaults.js";
 
 // `neo backups restore-self`: the way back after a total loss. On a fresh install of neo, as root, it opens the backup repository
@@ -111,7 +114,8 @@ const run = (file: string, args: string[]): Promise<void> =>
 
 export const realRestoreSelfDeps = (): RestoreSelfDeps => ({
 	uid: () => process.getuid?.() ?? -1,
-	docker: createRealDocker(),
+	// started by `neo` with neo.env in its environment (install/bin/neo)
+	docker: createRealDocker(wallOptions(process.env)),
 	mount: (spec, dir) =>
 		run("/usr/bin/mount", [
 			"-t",
@@ -331,6 +335,23 @@ async function findRepoFolder(
 	}
 	if (found.length > 1) return { ambiguous: found };
 	return { folder: found[0] ?? legacy };
+}
+
+/**
+ * Sign-ins to apps are not taken over from a backup: the restored neod starts without any. Done on the staged database,
+ * before it is put in place. False: they could not be taken out; a database without them (an older neod's) is fine.
+ */
+export function endAppSignIns(database: string): boolean {
+	let client: Database.Database | null = null;
+	try {
+		client = new Database(database, { fileMustExist: true });
+		client.prepare("delete from app_grant").run();
+		return true;
+	} catch (error) {
+		return /no such table/i.test(String(error));
+	} finally {
+		client?.close();
+	}
 }
 
 export async function restoreSelf(
@@ -571,6 +592,14 @@ export async function restoreSelf(
 			mounted = null;
 		}
 
+		const database = SELF_MOUNTS.find((m) => m.swap === "database");
+		if (
+			database &&
+			!endAppSignIns(join(restoredPathOf(staged, database), "neo.db"))
+		)
+			io.err(
+				"The sign-ins to apps in the backup could not be ended; each ends by itself within 12 hours.",
+			);
 		const result = await swapIn(stagingId, { ...swapDeps, settleMs: 0 });
 		io.out(result.message);
 		if (result.keptAside)

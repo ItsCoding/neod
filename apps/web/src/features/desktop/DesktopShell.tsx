@@ -105,6 +105,7 @@ export type SettingsPageRef = {
 	href: string;
 	icon: IconName;
 	sub: string;
+	words?: string | undefined;
 };
 
 /** Menu bar height (px); the window layer starts below it. */
@@ -906,7 +907,7 @@ function Desktop({
 				label: settingsPage.label,
 				icon: settingsPage.icon,
 				tone: "gray",
-				kw: `settings ${settingsPage.sub}`,
+				kw: `settings ${settingsPage.words ?? ""} ${settingsPage.sub}`,
 				sub: "Settings",
 				run: () => void open(settingsPage.href),
 			});

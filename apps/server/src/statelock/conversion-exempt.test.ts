@@ -107,6 +107,30 @@ describe("conversionExempt follows the backup service's rule", () => {
 		});
 	});
 
+	test("an unnamed volume of a stack's container counts, unless its place is switched off", async () => {
+		const unnamed = {
+			name: "a".repeat(64),
+			stack: null,
+			nfs: false,
+			users: [{ stack: "web", service: "web", path: "/data" }],
+		};
+		const answer = async (config: unknown) => {
+			const r = await conversionExempt(
+				deps([{ name: "web", config }], [unnamed]),
+			);
+			return r.ok && r.stacks;
+		};
+		expect(await answer(off([]))).toEqual([]);
+		expect(
+			await answer({
+				...off([]),
+				unnamed: [
+					{ service: "web", path: "/data", enabled: false, name: "old" },
+				],
+			}),
+		).toEqual(["web"]);
+	});
+
 	test("an unreadable database or Docker is a failure, never an empty answer", async () => {
 		expect(
 			await conversionExempt({
@@ -225,9 +249,19 @@ describe("the real reading: neod's database and `docker volume ls`", () => {
 			.run();
 		db.$client.close();
 		const docker = join(dir, "docker");
+		const unnamed = "b".repeat(64);
+		// `plain` has its project folder on; `web` has an unnamed volume only by what its container mounts
 		writeFileSync(
 			docker,
-			"#!/bin/sh\nprintf 'web_data\\tweb\\t\\nweb_media\\tweb\\tnas\\napp_db\\tapp\\t\\n'\n",
+			[
+				"#!/bin/sh",
+				'case "$1" in',
+				`volume) printf 'web_data\\tweb\\t\\nweb_media\\tweb\\tnas\\napp_db\\tapp\\t\\n${unnamed}\\t\\t\\n' ;;`,
+				"ps) printf 'c1\\n' ;;",
+				`inspect) printf 'web\\tweb\\t\\t${unnamed}\\t/data\\n' ;;`,
+				"esac",
+				"",
+			].join("\n"),
 		);
 		chmodSync(docker, 0o755);
 		const r = await conversionExempt(
@@ -235,8 +269,8 @@ describe("the real reading: neod's database and `docker volume ls`", () => {
 		);
 		expect(r).toEqual({
 			ok: true,
-			stacks: ["web"],
-			volumes: ["app_db", "web_data", "web_media"],
+			stacks: [],
+			volumes: ["app_db", unnamed, "web_data", "web_media"],
 		});
 		// Docker that cannot be asked
 		const broken = await conversionExempt(

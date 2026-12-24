@@ -6,7 +6,7 @@ import {
 import { focusManager } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { deviceId } from "@/features/terminal/device";
 import { sessionsKey } from "@/features/terminal/queries";
 import { server } from "@/features/terminal/servers/fixtures.test.support";
@@ -14,6 +14,7 @@ import { serversKey } from "@/features/terminal/servers/queries";
 import { trpcError } from "@/test/errors";
 import { renderNative } from "@/test/render-native";
 import { createFakeFs, HOME } from "./test-fixtures";
+import { UploadError } from "./upload";
 
 /**
  * The files of a saved ssh server: the same browser as for the host and a machine, with the server as its target. What this
@@ -44,6 +45,7 @@ const api = vi.hoisted(() => ({
 	dropSettings: vi.fn(),
 	send: vi.fn(),
 	access: vi.fn(),
+	machine: vi.fn(),
 }));
 
 // what the network of this browser may do (null: the server has not said, and nothing is restricted)
@@ -73,6 +75,7 @@ vi.mock("@/lib/trpc", () => ({
 			links: { shareFromFiles: { mutate: api.share } },
 		},
 		files: {
+			machine: { query: api.machine },
 			home: { query: api.home },
 			list: { query: api.list },
 			stat: { query: api.stat },
@@ -125,8 +128,10 @@ const ALL = {
 	folderSize: true,
 };
 
-type Where = { server?: string; session?: string };
-const onServer = (where?: Where) => !!(where?.server || where?.session);
+type Where = { server?: string; session?: string; machine?: string };
+const onServer = (where?: Where) =>
+	!!(where?.server || where?.session || where?.machine);
+const MACHINE = "1f0e9b2a-4c3d-4e5f-8a9b-0c1d2e3f4a5b";
 
 const session = (controller: boolean): TerminalSession => ({
 	id: SESSION,
@@ -154,6 +159,15 @@ const session = (controller: boolean): TerminalSession => ({
 beforeEach(() => {
 	vi.clearAllMocks();
 	api.access.mockReturnValue(undefined);
+	api.machine.mockResolvedValue({
+		id: MACHINE,
+		name: "web-02",
+		box: "local",
+		address: "192.168.1.21",
+		user: "user",
+		state: "ready",
+		text: null,
+	});
 	localStorage.clear();
 	host.seed();
 	remote.seed();
@@ -281,7 +295,9 @@ describe("the Servers group", () => {
 	it("is a group of its own between the places and the folders, each server with its colour", async () => {
 		const { frame } = await open("/files");
 		const servers = await nav(frame, "Servers");
-		const buttons = within(servers).getAllByRole("button");
+		// the group's head, which folds it, comes first
+		const [head, ...buttons] = within(servers).getAllByRole("button");
+		expect(head?.getAttribute("aria-expanded")).toBe("true");
 		expect(buttons.map((b) => b.textContent?.split(" ")[0])).toEqual([
 			"web-02",
 			"nas-01",
@@ -1023,38 +1039,273 @@ describe("small truths", () => {
 			focusManager.setFocused(undefined);
 		});
 
-	it("asks again on focus for a home folder that failed alone, once the server answers", async () => {
-		api.home.mockRejectedValue(
-			trpcError("The connection to web-02 is closed", "UNAVAILABLE"),
-		);
-		api.list.mockImplementation(async (input: { path: string } & Where) => {
-			await new Promise((resolve) => setTimeout(resolve, 20));
-			return remote.calls.list(input);
-		});
-		await openServer();
-		const homes = serverCalls(api.home).length;
-		await refocus();
-		expect(serverCalls(api.home).length).toBeGreaterThan(homes);
-	});
-
-	it("asks a server again when the tab gets the focus, but not one that refused", async () => {
+	it("never asks a server by itself when the tab gets the focus; 'Refresh' reads again", async () => {
+		const user = userEvent.setup();
 		const { frame } = await openServer();
 		const lists = () => serverCalls(api.list).length;
-		let before = lists();
-		await refocus();
-		expect(lists()).toBeGreaterThan(before);
-
-		api.list.mockRejectedValue(
-			trpcError("web-02 refused neod's key", "UNAVAILABLE"),
-		);
-		await refocus();
-		await within(frame).findByText("Cannot show this folder");
-		before = lists();
+		const before = lists();
 		const homes = serverCalls(api.home).length;
-		await refocus();
 		await refocus();
 		expect(lists()).toBe(before);
 		expect(serverCalls(api.home).length).toBe(homes);
+		await user.click(within(frame).getByRole("button", { name: "Refresh" }));
+		await waitFor(() => expect(lists()).toBeGreaterThan(before));
+	});
+
+	it("'Refresh' asks again for a home folder that failed alone", async () => {
+		api.home.mockRejectedValue(
+			trpcError("The connection to web-02 is closed", "UNAVAILABLE"),
+		);
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		await waitFor(() => expect(serverCalls(api.home)).not.toEqual([]));
+		const homes = serverCalls(api.home).length;
+		await user.click(within(frame).getByRole("button", { name: "Refresh" }));
+		await waitFor(() =>
+			expect(serverCalls(api.home).length).toBeGreaterThan(homes),
+		);
+	});
+
+	it("a click on a server lists its home folder alone: the tree waits to be unfolded", async () => {
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		const paths = () => [
+			...new Set(
+				serverCalls(api.list).map(([i]) => (i as { path: string }).path),
+			),
+		];
+		expect(paths()).toEqual([ROOT]);
+		const tree = within(frame).getByRole("tree", { name: "Folders" });
+		await user.click(within(tree).getByRole("button", { name: "Expand /" }));
+		await waitFor(() => expect(paths().sort()).toEqual(["/", "/home", ROOT]));
+	});
+
+	it("a restored server window signs in only once it is looked at", async () => {
+		const hidden = vi
+			.spyOn(document, "visibilityState", "get")
+			.mockReturnValue("hidden");
+		onTestFinished(() => hidden.mockRestore());
+		const { frame } = await open(serverHref());
+		await waitFor(() => expect(api.servers).toHaveBeenCalled());
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(serverCalls(api.home)).toEqual([]);
+		expect(serverCalls(api.list)).toEqual([]);
+		hidden.mockReturnValue("visible");
+		act(() => {
+			document.dispatchEvent(new Event("visibilitychange"));
+		});
+		await within(frame).findByRole("row", { name: "deploy.sh" });
+	});
+
+	it("'Try again' of a server that still refuses asks for the folder alone", async () => {
+		const gone = () => trpcError("web-02 refused neod's key", "UNAVAILABLE");
+		api.home.mockRejectedValue(gone());
+		api.list.mockRejectedValue(gone());
+		const user = userEvent.setup();
+		const { frame } = await open(serverHref());
+		await within(frame).findByText("Cannot show this folder");
+		const homes = serverCalls(api.home).length;
+		const lists = serverCalls(api.list).length;
+		await user.click(within(frame).getByRole("button", { name: "Try again" }));
+		await waitFor(() => expect(serverCalls(api.list).length).toBe(lists + 1));
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(serverCalls(api.home).length).toBe(homes);
+	});
+
+	it("showing the tree of a server that refuses by now asks for one folder", async () => {
+		const user = userEvent.setup();
+		const { frame } = await open(serverHref(), "phone");
+		const showTree = async () => {
+			await user.click(
+				await within(frame).findByRole("button", { name: "More actions" }),
+			);
+			await user.click(
+				await screen.findByRole("button", { name: "Folder tree" }),
+			);
+			const sheet = await screen.findByRole("dialog", { name: "Folder tree" });
+			return within(sheet).findByRole("tree", { name: "Folders" });
+		};
+		const tree = await showTree();
+		await within(tree).findByRole("treeitem", { name: /^user/ });
+		await user.keyboard("{Escape}");
+		await waitFor(() =>
+			expect(screen.queryByRole("dialog", { name: "Folder tree" })).toBeNull(),
+		);
+		api.list.mockClear();
+		api.list.mockRejectedValue(
+			trpcError("web-02 refused neod's key", "UNAVAILABLE"),
+		);
+		await showTree();
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(serverCalls(api.list)).toHaveLength(1);
+	});
+
+	it("this server's tree, shown again on the phone, keeps what was folded", async () => {
+		const user = userEvent.setup();
+		const { frame } = await open(
+			`/files?path=${encodeURIComponent(`${ROOT}/docs`)}`,
+			"phone",
+		);
+		const showTree = async () => {
+			await user.click(
+				await within(frame).findByRole("button", { name: "More actions" }),
+			);
+			await user.click(
+				await screen.findByRole("button", { name: "Folder tree" }),
+			);
+			const sheet = await screen.findByRole("dialog", { name: "Folder tree" });
+			return within(sheet).findByRole("tree", { name: "Folders" });
+		};
+		let tree = await showTree();
+		await user.click(
+			await within(tree).findByRole("button", { name: "Collapse home" }),
+		);
+		await user.keyboard("{Escape}");
+		await waitFor(() =>
+			expect(screen.queryByRole("dialog", { name: "Folder tree" })).toBeNull(),
+		);
+		tree = await showTree();
+		expect(
+			within(tree).getByRole("button", { name: "Expand home" }),
+		).toBeTruthy();
+	});
+
+	const refusedKey = () =>
+		trpcError("web-02 refused neod's key", "UNAVAILABLE");
+
+	it("asks nothing again on focus after a file that was opened met a refused key", async () => {
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		api.read.mockRejectedValue(refusedKey());
+		await user.dblClick(within(frame).getByRole("row", { name: "deploy.sh" }));
+		await within(frame).findByText("Cannot open this file");
+		await user.click(
+			within(frame).getByRole("button", { name: "Close the editor" }),
+		);
+		await within(frame).findByRole("row", { name: "deploy.sh" });
+		const lists = serverCalls(api.list).length;
+		const homes = serverCalls(api.home).length;
+		await refocus();
+		expect(serverCalls(api.list).length).toBe(lists);
+		expect(serverCalls(api.home).length).toBe(homes);
+	});
+
+	it("asks nothing again on focus after a change met a refused key", async () => {
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		api.rename.mockRejectedValue(refusedKey());
+		await user.click(
+			within(frame).getByRole("button", { name: "Actions for deploy.sh" }),
+		);
+		await user.click(await screen.findByRole("menuitem", { name: /Rename/ }));
+		const dialog = await screen.findByRole("dialog", { name: "Rename" });
+		await user.type(within(dialog).getByLabelText("New name"), "x");
+		await user.click(within(dialog).getByRole("button", { name: "Rename" }));
+		await within(dialog).findByText("web-02 refused neod's key");
+		await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+		const lists = serverCalls(api.list).length;
+		await refocus();
+		expect(serverCalls(api.list).length).toBe(lists);
+	});
+});
+
+describe("a refused key stops what is queued", () => {
+	const eight = () =>
+		Array.from(
+			{ length: 8 },
+			(_, i) => new File(["x"], `up-${i}.txt`, { type: "text/plain" }),
+		);
+	const refused = () => trpcError("web-02 refused neod's key", "UNAVAILABLE");
+	const notThere = () => trpcError("Not found", "NOT_FOUND");
+	const uploads = (frame: HTMLElement) =>
+		within(frame).findByRole("region", { name: "Uploads" });
+
+	it("tries no more than the two uploads on their way, says it once, and 'Try again' sends all", async () => {
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		api.stat.mockRejectedValue(refused());
+		await user.upload(within(frame).getByTestId("fb-picker"), eight());
+		const tray = await uploads(frame);
+		await within(tray).findByRole("button", { name: "Try again" });
+		await waitFor(() =>
+			expect(within(tray).getAllByText("Not uploaded")).toHaveLength(8),
+		);
+		expect(api.stat.mock.calls.length).toBeLessThanOrEqual(2);
+		expect(within(tray).getAllByText("web-02 refused neod's key")).toHaveLength(
+			1,
+		);
+		expect(
+			within(tray).getAllByRole("button", { name: "Try again" }),
+		).toHaveLength(1);
+		expect(api.send).not.toHaveBeenCalled();
+
+		api.stat.mockRejectedValue(notThere());
+		api.send.mockResolvedValue(undefined);
+		await user.click(within(tray).getByRole("button", { name: "Try again" }));
+		await waitFor(() => expect(api.send).toHaveBeenCalledTimes(8));
+	});
+
+	it("stops the queue when the upload itself is refused", async () => {
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		api.stat.mockRejectedValue(notThere());
+		api.send.mockRejectedValue(
+			new UploadError("web-02 refused neod's key", 503),
+		);
+		await user.upload(within(frame).getByTestId("fb-picker"), eight());
+		const tray = await uploads(frame);
+		await waitFor(() =>
+			expect(within(tray).getAllByText("Not uploaded")).toHaveLength(8),
+		);
+		expect(api.send.mock.calls.length).toBeLessThanOrEqual(2);
+	});
+
+	it("goes on when neod is only busy", async () => {
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		api.stat.mockRejectedValue(
+			trpcError("web-02 is busy; try again in a moment", "UNAVAILABLE"),
+		);
+		await user.upload(within(frame).getByTestId("fb-picker"), eight());
+		await waitFor(() => expect(api.stat).toHaveBeenCalledTimes(8));
+	});
+
+	it("stops a batch delete at once and offers the rest again", async () => {
+		const names = ["one", "two", "three", "four", "five", "six"];
+		for (const name of names)
+			remote.nodes.set(`${ROOT}/${name}`, { type: "file", content: name });
+		const user = userEvent.setup();
+		const { frame } = await openServer();
+		api.remove.mockRejectedValue(refused());
+		for (const name of names)
+			await user.click(
+				within(frame).getByRole("checkbox", { name: `Select ${name}` }),
+			);
+		await user.click(within(frame).getByRole("button", { name: "Delete" }));
+		const dialog = await screen.findByRole("dialog", {
+			name: "Delete 6 items?",
+		});
+		await user.click(
+			within(dialog).getByRole("button", { name: "Delete 6 items" }),
+		);
+		await within(dialog).findByRole("button", { name: "Try again" });
+		// a paragraph holds text only, no list, box or other paragraph
+		expect(dialog.querySelectorAll("p p, p ul, p div")).toHaveLength(0);
+		// the three on their way at once share one sign-in
+		expect(api.remove.mock.calls.length).toBeLessThanOrEqual(3);
+		expect(
+			within(dialog).getAllByText(/web-02 refused neod's key/),
+		).toHaveLength(1);
+
+		api.remove.mockImplementation(
+			(input: { path: string; recursive: boolean }) =>
+				remote.calls.remove(input),
+		);
+		await user.click(within(dialog).getByRole("button", { name: "Try again" }));
+		await waitFor(() =>
+			expect(names.some((n) => remote.nodes.has(`${ROOT}/${n}`))).toBe(false),
+		);
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 	});
 });
 
@@ -1084,7 +1335,7 @@ describe("a machine and a server of the same name", () => {
 			.map((q) => JSON.stringify(q.queryKey));
 		const account = "user@192.168.1.50:22";
 		expect(keys).toContain(
-			JSON.stringify(["files", "machine", "web-02", "list", ROOT]),
+			JSON.stringify(["files", "machine", MACHINE, "list", "user", ROOT]),
 		);
 		expect(keys).toContain(
 			JSON.stringify(["files", "server", SRV, "list", account, ROOT]),

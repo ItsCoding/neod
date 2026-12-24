@@ -10,9 +10,9 @@ import clsx from "clsx";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { colourMark } from "@/components/colour";
 import { Icon } from "@/components/icons";
-import { NavLink, useGo } from "@/components/shell/nav";
+import { DONE, isMac, NavLink, useGo } from "@/components/shell/nav";
 import { Button } from "@/components/ui/button";
-import { useToast } from "@/components/ui/toast";
+import { type ToastOptions, useToast } from "@/components/ui/toast";
 import { accessMineKey } from "@/features/access/keys";
 import { useAccess } from "@/features/access/useAccess";
 import { ClaudeChatView } from "@/features/claude-view/ClaudeChatView";
@@ -22,13 +22,14 @@ import {
 	type ViewChoice,
 	writeViewChoice,
 } from "@/features/claude-view/view-choice";
+import { DiscardDialog } from "@/features/files/dialogs";
 import { filesAddress, filesRemoteHref } from "@/features/files/href";
 import { hasControlChars, shellQuote } from "@/features/files/paths";
 import { registerTerminalCd } from "@/features/files/terminal-bridge";
 import { useAppHost, useImmersive } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
 import { formatBytes } from "@/lib/format";
-import { useIsDesktop } from "@/lib/hooks";
+import { TOUCH_QUERY, useIsDesktop } from "@/lib/hooks";
 import { useTheme } from "@/lib/theme";
 import { trpcClient } from "@/lib/trpc";
 import { useWindow } from "@/lib/window";
@@ -57,6 +58,7 @@ import {
 	pasteProblem,
 	uploadPasteFile,
 } from "./paste-files";
+import { withPaths } from "./paste-note";
 import { useSessionList, useTerminalSettings } from "./queries";
 import { useRenderer } from "./renderer";
 import { startHereHref } from "./SessionGroups";
@@ -84,7 +86,12 @@ import {
 	useWindowClose,
 } from "./window-close";
 import { ownerOf, readTerminalWindows } from "./windows";
-import { createXterm, resolveScheme, type XtermHandle } from "./xterm";
+import {
+	createXterm,
+	resolveScheme,
+	type XtermHandle,
+	type XtermOptions,
+} from "./xterm";
 import "./terminal.css";
 import "./phone.css";
 
@@ -403,6 +410,8 @@ function Overlay({
 	return <div className={clsx("trm-ov", card && "has-card")}>{content}</div>;
 }
 
+const picturesOf = (n: number) => `${n} ${n === 1 ? "picture" : "pictures"}`;
+
 /**
  * One session: tab strip, toolbar, the terminal, status bar. The socket and the xterm instance live as long as this
  * component; the page keys it by session id.
@@ -450,6 +459,10 @@ export function Workspace({
 	modsRef.current = mods;
 	// Files pasted or dropped on the terminal; the handler below is current on every render.
 	const onFilesRef = useRef<(files: File[]) => void>(() => {});
+	const onPlainPicturesRef = useRef<() => void>(() => {});
+	const onPicturesRef = useRef<NonNullable<XtermOptions["onPictures"]>>(
+		() => {},
+	);
 
 	// Declared before the socket's effect: the terminal exists when the socket asks for its size.
 	const initial = useRef({ settings, theme, renderer });
@@ -484,6 +497,8 @@ export function Workspace({
 				socketRef.current?.resize(next.cols, next.rows);
 			},
 			onFiles: (files) => onFilesRef.current(files),
+			onPictures: (note, text) => onPicturesRef.current(note, text),
+			onPlainPictures: () => onPlainPicturesRef.current(),
 		});
 		termRef.current = term;
 		setSize(term.size());
@@ -612,6 +627,11 @@ export function Workspace({
 	const interactive = socket.state === "live" && socket.role === "controller";
 	const interactiveRef = useRef(interactive);
 	interactiveRef.current = interactive;
+	// why this device may not type, when it may not: no connection, or another device in control
+	const lostRef = useRef(false);
+	lostRef.current = ["connecting", "reconnecting", "unreachable"].includes(
+		socket.state,
+	);
 	useEffect(() => termRef.current?.setReadOnly(!interactive), [interactive]);
 	// The chat view hides the terminal (`visibility: hidden`); a hidden terminal is never focused by code.
 	const chatShownRef = useRef(false);
@@ -769,6 +789,14 @@ export function Workspace({
 	// The chat view stays mounted once opened, so its thread survives a switch to the terminal and back.
 	const chatSeen = useRef(false);
 	if (chat) chatSeen.current = true;
+	// A message to Claude that is typed and not sent, or a file still on its way to it, goes with the tab: a step that
+	// takes the tab away asks first.
+	const unsentMessage = useRef(false);
+	const [discard, setDiscard] = useState<{ step: () => void } | null>(null);
+	const unlessUnsent = (step: () => void) => {
+		if (unsentMessage.current) setDiscard({ step });
+		else step();
+	};
 	const toggle = claude.present
 		? { view: viewChoice, onView: chooseView }
 		: undefined;
@@ -811,8 +839,65 @@ export function Workspace({
 		);
 	}, [interactive, sessionId]);
 
-	// Files pasted, dropped or chosen: each is uploaded to the machine the session runs on, then the paths are typed into
-	// the session (bracketed paste, no Enter) in one go. The terminal stays usable meanwhile; every file has its toast.
+	// Files pasted, dropped or chosen, and pictures pasted with a note's text: each is uploaded to the machine the session
+	// runs on, then the paths are typed into the session (bracketed paste, no Enter) in one go. The terminal stays usable
+	// meanwhile; every file has its toast.
+	const uploadFile = (file: File) =>
+		uploadPasteFile({ sessionId, device: device.id, file });
+	const uploadOne = async (file: File): Promise<string | undefined> => {
+		const label = labelOf(file);
+		const busy = toast(`Uploading ${label}…`, { kind: "busy" });
+		try {
+			const { path } = await uploadFile(file);
+			busy.replace(`Pasted as ${path}`, {
+				kind: "success",
+				sub: label === "file" ? undefined : label,
+				duration: 8000,
+				action: {
+					label: "Copy path",
+					onClick: () => {
+						copyText(path).catch(() =>
+							toast("The browser did not allow copying", { kind: "error" }),
+						);
+					},
+				},
+			});
+			return path;
+		} catch (error) {
+			busy.replace(`${label} was not pasted`, {
+				kind: "error",
+				sub: error instanceof PasteError ? error.message : "The upload failed",
+				duration: 8000,
+			});
+			return undefined;
+		}
+	};
+	// The terminal the paste went into: if the page has moved on (another session, the window closed) while it uploaded,
+	// the paths are shown but not typed anywhere.
+	const typeInto = (
+		target: XtermHandle | null,
+		text: string,
+		paths: readonly string[],
+	) => {
+		const refused =
+			target === null || termRef.current !== target
+				? "the terminal was closed"
+				: !interactiveRef.current
+					? lostRef.current
+						? "the connection was lost"
+						: "control of the session moved"
+					: null;
+		if (refused || target === null) {
+			toast(`The paths were not typed: ${refused}`, {
+				kind: "warn",
+				sub: paths.join(" "),
+				duration: 10_000,
+			});
+			return;
+		}
+		target.paste(text);
+		if (!chatShownRef.current) target.focus();
+	};
 	onFilesRef.current = (files) => {
 		if (!interactiveRef.current) {
 			toast("Files are not pasted into this session", {
@@ -826,62 +911,127 @@ export function Workspace({
 			toast(problem, { kind: "error" });
 			return;
 		}
-		// The terminal these files were pasted into: if the page has moved on (another session, the window closed) while
-		// they uploaded, the paths are shown but not typed anywhere.
 		const target = termRef.current;
 		void (async () => {
 			const paths: string[] = [];
 			for (const file of files) {
-				const label = labelOf(file);
-				const busy = toast(`Uploading ${label}…`, { kind: "busy" });
+				const path = await uploadOne(file);
+				if (path) paths.push(path);
+			}
+			if (paths.length > 0) typeInto(target, pastePaths(paths), paths);
+		})();
+	};
+	// Why pictures cannot go into this session at all: only the text can.
+	const noPictures = () =>
+		!interactiveRef.current
+			? "This device only watches the session. Take it over first."
+			: targets.data?.find((t) => t.id === sessionTarget)?.kind === "container"
+				? "Pictures cannot be uploaded into a container's shell."
+				: null;
+	onPlainPicturesRef.current = () => {
+		if (noPictures()) return;
+		// a touch screen and a Mac have no Shift+Insert
+		const shiftInsert = !isMac() && !window.matchMedia(TOUCH_QUERY).matches;
+		toast(
+			shiftInsert
+				? "To paste the pictures too, press Shift+Insert."
+				: "The pictures were not pasted.",
+			{ duration: 8000 },
+		);
+	};
+	// A paste from a note: the pictures are uploaded one after the other, then the text is typed with their paths, and one
+	// message says what became of all of them.
+	onPicturesRef.current = ({ pictures, leftOut }, text) => {
+		const target = termRef.current;
+		const refused = noPictures();
+		if (refused) {
+			// A device that only watches types nothing at all.
+			const typed = interactiveRef.current;
+			if (typed) target?.paste(withPaths(text, []));
+			toast(typed ? "The pictures were not taken" : "The text was not pasted", {
+				kind: "warn",
+				sub: typed ? `${refused} The text was pasted without them.` : refused,
+			});
+			return;
+		}
+		const count = pictures.length + leftOut.kind + leftOut.limit;
+		const busy =
+			pictures.length > 0
+				? toast(`Uploading ${picturesOf(pictures.length)}…`, { kind: "busy" })
+				: null;
+		void (async () => {
+			const uploaded: { line: number; path: string }[] = [];
+			const reasons = new Set<string>();
+			if (leftOut.limit > 0)
+				reasons.add("At most 10 pictures and 20 MB per paste.");
+			if (leftOut.kind > 0)
+				reasons.add("Only PNG, JPEG, GIF and WebP pictures can be pasted.");
+			for (const { line, file } of pictures) {
 				try {
-					const result = await uploadPasteFile({
-						sessionId,
-						device: device.id,
-						file,
-					});
-					paths.push(result.path);
-					busy.update(`Pasted as ${result.path}`, {
-						kind: "success",
-						sub: label === "file" ? undefined : label,
-						duration: 8000,
-						action: {
-							label: "Copy path",
-							onClick: () => {
-								copyText(result.path).catch(() =>
-									toast("The browser did not allow copying", { kind: "error" }),
-								);
-							},
-						},
-					});
+					uploaded.push({ line, path: (await uploadFile(file)).path });
 				} catch (error) {
-					busy.update(`${label} was not pasted`, {
-						kind: "error",
-						sub:
-							error instanceof PasteError ? error.message : "The upload failed",
-						duration: 8000,
-					});
+					const why =
+						error instanceof PasteError ? error.message : "The upload failed";
+					reasons.add(`${why.replace(/\.$/, "")}.`);
 				}
 			}
-			if (paths.length === 0) return;
-			if (target === null || termRef.current !== target) {
-				toast("The paths were not typed: the terminal was closed", {
+			const paths = uploaded.map((p) => p.path);
+			const report = (message: string, options: ToastOptions) =>
+				busy ? busy.replace(message, options) : toast(message, options);
+			const copy = {
+				label: paths.length === 1 ? "Copy path" : "Copy paths",
+				onClick: () => {
+					copyText(paths.join(" ")).catch(() =>
+						toast("The browser did not allow copying", { kind: "error" }),
+					);
+				},
+			};
+			// Gone while it uploaded: the terminal is another one, or closed, or another device has control.
+			const gone =
+				target === null || termRef.current !== target
+					? "The terminal was closed."
+					: !interactiveRef.current
+						? lostRef.current
+							? "The connection was lost."
+							: "Control of the session moved."
+						: null;
+			if (gone || target === null) {
+				report("The text was not pasted", {
 					kind: "warn",
-					sub: paths.join(" "),
-					duration: 10_000,
+					sub: [
+						gone,
+						...reasons,
+						...(paths.length > 0 ? [`Uploaded: ${paths.join(" ")}`] : []),
+					].join(" "),
+					action: paths.length > 0 ? copy : undefined,
 				});
 				return;
 			}
-			if (!interactiveRef.current) {
-				toast("The paths were not typed: control of the session moved", {
-					kind: "warn",
-					sub: paths.join(" "),
-					duration: 10_000,
-				});
-				return;
-			}
-			target.paste(pastePaths(paths));
+			target.paste(withPaths(text, uploaded));
 			if (!chatShownRef.current) target.focus();
+			const missing = count - paths.length;
+			if (missing === 0) {
+				report(
+					`${picturesOf(count)} pasted as ${count === 1 ? "a path" : "paths"}`,
+					{ kind: "success", duration: 8000, action: copy },
+				);
+				return;
+			}
+			const why = [...reasons].join(" ");
+			if (paths.length === 0)
+				report(
+					`${picturesOf(missing)} ${missing === 1 ? "was" : "were"} not pasted`,
+					{
+						kind: "warn",
+						sub: `${why} The text was pasted without ${missing === 1 ? "it" : "them"}.`,
+					},
+				);
+			else
+				report(`${paths.length} of ${count} pictures pasted as paths`, {
+					kind: "warn",
+					sub: why,
+					action: copy,
+				});
 		})();
 	};
 
@@ -916,11 +1066,16 @@ export function Workspace({
 	// for the sessions manager and the tab stays.
 	const detach = () => {
 		if (win) {
-			finishTabClose(sessionId);
+			unlessUnsent(() => finishTabClose(sessionId));
 			return;
 		}
-		socket.detach();
-		go(tw.href("/terminal/sessions"));
+		// asked before the socket lets go; having asked, the screen that is left does not ask again (`DONE`)
+		const leave = (state?: typeof DONE) => {
+			socket.detach();
+			go(tw.href("/terminal/sessions"), state);
+		};
+		if (unsentMessage.current) setDiscard({ step: () => leave(DONE) });
+		else leave();
 	};
 	/** Takes a tab away; the one on screen is detached and the next one (or Sessions) opens. */
 	const finishTabClose = (id: string) => {
@@ -931,13 +1086,17 @@ export function Workspace({
 			tabs.filter((t) => t !== id),
 			tabs.indexOf(id),
 		);
-		go(tw.href(next ? `/terminal/${next}` : "/terminal/sessions"));
+		// closing the tab was the owner's step, already asked about where it ends something: the tab is gone, so there is
+		// nothing to keep the screen for
+		go(tw.href(next ? `/terminal/${next}` : "/terminal/sessions"), DONE);
 	};
 	const closeTab = (id: string) => {
 		const listedTab = sessions.data?.find((s) => s.id === id);
 		const asks =
 			listedTab?.state === "running" && (id !== sessionId || askable);
+		// where it asks, the question about an unsent message comes with the answer (`answerClose`)
 		if (asks) setCloseAsk({ id, name: titleOf(listedTab).full });
+		else if (id === sessionId) unlessUnsent(() => finishTabClose(id));
 		else finishTabClose(id);
 	};
 	// The question goes by what is true now: a tab dragged to another window takes its question along.
@@ -975,11 +1134,13 @@ export function Workspace({
 				});
 				return;
 			}
-		} else if (ask.id === sessionId) {
-			socket.detach();
 		}
 		setCloseAsk(null);
-		finishTabClose(ask.id);
+		// left running, it is a plain close of the tab, whichever way the question was opened; a killed session takes its
+		// message with it
+		if (choice !== "kill" && ask.id === sessionId)
+			unlessUnsent(() => finishTabClose(ask.id));
+		else finishTabClose(ask.id);
 	};
 
 	/** "Kill session…" of a tab's menu always asks, whatever state this view of the session is in. */
@@ -1107,6 +1268,7 @@ export function Workspace({
 								active={chat}
 								onShowTerminal={() => chooseView("terminal")}
 								sessionName={name}
+								unsentRef={unsentMessage}
 							/>
 						</div>
 					) : null}
@@ -1180,6 +1342,16 @@ export function Workspace({
 			/>
 			{windowClose}
 			{actions.dialog}
+			{discard ? (
+				<DiscardDialog
+					text="What you typed or attached for Claude and did not send is lost."
+					onKeep={() => setDiscard(null)}
+					onDiscard={() => {
+						setDiscard(null);
+						discard.step();
+					}}
+				/>
+			) : null}
 			{closeAsk ? (
 				<CloseTerminalDialog
 					name={closeAsk.name}
@@ -1187,6 +1359,7 @@ export function Workspace({
 					busy={closeAsk.busy}
 					error={closeAsk.error}
 					controlledBy={askedBy}
+					unsent={closeAsk.id === sessionId && unsentMessage.current}
 					onChoice={(choice) => void answerClose(choice)}
 				/>
 			) : null}

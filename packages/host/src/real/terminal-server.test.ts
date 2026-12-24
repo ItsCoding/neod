@@ -372,7 +372,7 @@ describe("a saved server in tmux: ssh", () => {
 			],
 			[
 				"ssh: connect to host 192.168.1.50 port 22: Connection timed out",
-				/^web-02 \(192\.168\.1\.50:22\) cannot be reached: connection timed out\.$/,
+				/^web-02 \(192\.168\.1\.50:22\) cannot be reached: connection timed out\. Check that it is on and that no firewall drops the connection\.$/,
 			],
 		];
 		for (const [stderr, message] of cases) {

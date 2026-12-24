@@ -50,7 +50,7 @@ afterwards. A feature that is off does not start the code below.
 
 These run when you run the installer (`install/install.sh`), as root, and need the network once.
 
-- **Debian packages** from the configured mirrors with `apt-get` (libvirt, QEMU, NFS tools, `tmux`, `openssh-server`, `polkitd`, `dnsmasq-base` and others, per stage).
+- **Debian packages** from the configured mirrors with `apt-get` (libvirt, QEMU, NFS tools, `tmux`, `openssh-server`, `polkitd`, `dnsmasq-base` and others, per stage). That includes `smartmontools` (stage 63, for the drive health of Disk > Drives), on the first server and on a second box, when it is missing; when it cannot be fetched the install and the update go on without it.
 - **Docker's apt repository** (`download.docker.com`): the signing key is checked against a pinned SHA-256 and fingerprint (stage 72). A second box does the same from its own connection, when it is added or with the update that brings Docker to it (`docs/second-box.md`). `--no-docker` skips it.
 - **Tailscale's apt repository** (`pkgs.tailscale.com`, stage 62). `--no-tailscale` skips it.
 - **`dropbear-initramfs`** from the Debian mirrors, only on a host that has `/etc/neo/preboot.conf` (disk encryption, stage 80), or when the system move tool (`move.sh cutover --encrypted`) makes a new encrypted disk: it downloads the package before it stops anything (into its own folder, not into the host's apt cache; the `apt-get update` before it refreshes the host's package lists in `/var/lib/apt/lists`, as any apt run does) and installs it into the new disk without the network; the network is the fallback.

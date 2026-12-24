@@ -1,6 +1,7 @@
 import {
 	type Drive,
 	type DriveFs,
+	type DriveHealthView,
 	type DrivePartition,
 	driveLayoutDigest,
 	type SystemMoveInfo,
@@ -32,6 +33,13 @@ import {
 	partitionName,
 	usedText,
 } from "./format";
+import {
+	DriveTiles,
+	type HealthBox,
+	HealthChip,
+	HealthNotice,
+	WhyLine,
+} from "./health-parts";
 import { PartitionDialog } from "./PartitionDialog";
 
 /** The bar: one segment per partition in the order of the drive, what no partition covers left empty. */
@@ -249,21 +257,32 @@ function PartitionTable({
 	);
 }
 
+/** The health of a drive on its card, and what opens from it. */
+export interface CardHealth {
+	view: DriveHealthView;
+	box: HealthBox;
+	onDetails: () => void;
+	onRating: () => void;
+}
+
 /**
- * One physical drive: what it is, whether it may be changed, how it is divided and what is on each part. A removable drive that
- * only neo's own mounts hold gets Mount, Open in Files, Unmount and Eject; a drive that may be changed gets Format and Partition.
- * A locked drive shows its reason and no button.
+ * One physical drive: its health, what it is, whether it may be changed, how it is divided and what is on each part. A removable
+ * drive that only neo's own mounts hold gets Mount, Open in Files, Unmount and Eject; a drive that may be changed gets Format
+ * and Partition. A locked drive shows its reason and no button for a change. Without `health` (not read yet, or it could not be
+ * read) the card is the drive alone.
  */
 export function DriveCard({
 	drive,
 	formats,
 	systemMove,
+	health,
 }: {
 	drive: Drive;
 	/** The file systems the host can make (from the list); absent: ext4 only. */
 	formats?: readonly DriveFs[] | undefined;
 	/** The system move of the host (the record), when there is one: it decides whether this card offers to erase the old system disk. */
 	systemMove?: SystemMoveInfo | undefined;
+	health?: CardHealth | undefined;
 }) {
 	const runner = useDriveRunner();
 	const [dialog, setDialog] = useState<
@@ -281,12 +300,30 @@ export function DriveCard({
 		systemMove?.canErase === true &&
 		systemMove.oldDriveId === drive.id &&
 		drive.use.includes("old-system");
+	const view = health?.view;
+	// the health's title says what kind of drive it is; the model stays beside it
+	const model = view && drive.model ? driveTitle(drive) : null;
+	const subtitle = [
+		deviceName(drive.path),
+		busLabel(drive.bus),
+		noMedium ? "No medium" : formatSize(drive.sizeBytes),
+		model,
+	]
+		.filter(Boolean)
+		.join(" · ");
 	return (
 		<Card
-			title={driveTitle(drive)}
-			subtitle={`${deviceName(drive.path)} · ${busLabel(drive.bus)} · ${noMedium ? "No medium" : formatSize(drive.sizeBytes)}`}
+			title={view?.title ?? driveTitle(drive)}
+			subtitle={subtitle}
+			{...(view?.health === "failing" ? { tone: "bad" as const } : {})}
 			actions={
-				<>
+				<div className="drv-chips">
+					{health ? (
+						<HealthChip
+							health={health.view.health}
+							old={health.box.away !== null}
+						/>
+					) : null}
 					{drive.removable ? <Badge kind="outline">Removable</Badge> : null}
 					{drive.use.includes("old-system") ? (
 						<Badge kind="warn">Old system disk</Badge>
@@ -302,10 +339,21 @@ export function DriveCard({
 						<Badge kind="warn">Being encrypted</Badge>
 					) : null}
 					{unused ? <Badge kind="outline">Not in use</Badge> : null}
-				</>
+				</div>
 			}
 		>
 			<div className="dsk-drive">
+				{health ? (
+					<>
+						<HealthNotice view={health.view} explained={false} />
+						<DriveTiles view={health.view} box={health.box} chart />
+						<WhyLine
+							view={health.view}
+							box={health.box}
+							onRating={health.onRating}
+						/>
+					</>
+				) : null}
 				<p className={drive.changeable ? "dsk-lock dim" : "dsk-lock"}>
 					<Icon name={drive.changeable ? "unlock" : "lock"} size="sm" />
 					<span>{drive.lockedReason ?? "Can be changed"}</span>
@@ -352,8 +400,17 @@ export function DriveCard({
 						</Button>
 					</div>
 				) : null}
-				{handle || drive.changeable ? (
+				{health || handle || drive.changeable ? (
 					<div className="dsk-actions row g8 wrap-f">
+						{health ? (
+							<Button
+								icon="activity"
+								aria-haspopup="dialog"
+								onClick={health.onDetails}
+							>
+								Health details
+							</Button>
+						) : null}
 						{handle ? (
 							<Button
 								loading={runner.busy === `eject:${drive.id}`}

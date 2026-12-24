@@ -186,6 +186,21 @@ describe("the operations", () => {
 		});
 	});
 
+	test("disk.counters answers this box's counters, and says it cannot where there is no reader", async () => {
+		const counters = {
+			bootId: "boot-1",
+			uptimeMs: 1,
+			disks: [],
+			groups: [],
+			truncated: false,
+		};
+		const ops = make({ diskCounters: async () => counters });
+		expect(await ops.handlers["disk.counters"]({}, ctx())).toBe(counters);
+		await expect(
+			make().handlers["disk.counters"]({}, ctx()),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+	});
+
 	test("helper.call refuses an operation that is not on the allow-list", async () => {
 		let called = 0;
 		const ops = make({

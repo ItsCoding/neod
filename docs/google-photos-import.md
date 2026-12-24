@@ -135,6 +135,8 @@ docker build -t neo-takeout-test apps/server/takeout
 docker run --rm -v "$PWD/tests/takeout-worker:/tests:ro" -e PYTHONPATH=/opt/neo_takeout -e PYTHONDONTWRITEBYTECODE=1 -w /tests --entrypoint python neo-takeout-test -m unittest
 ```
 
+The full run in CI (`.github/workflows/real-host.yml`, job `takeout-worker`) builds the image and runs all of them, the read-only one included.
+
 The test that needs a real read-only bind mount (`test_container.py`) is skipped unless `NEO_TAKEOUT_RO_MOUNT` names one:
 
 ```sh

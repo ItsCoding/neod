@@ -14,6 +14,7 @@ import {
 import {
 	act,
 	cleanup,
+	fireEvent,
 	render,
 	screen,
 	waitFor,
@@ -22,6 +23,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
+import { DONE } from "@/components/shell/nav";
 import { ToastProvider } from "@/components/ui/toast";
 import { AccessProvider } from "@/features/access/useAccess";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
@@ -700,6 +702,189 @@ describe("in a desktop window", () => {
 			}),
 		);
 		expect(router.state.location.pathname).toBe("/terminal/sessions");
+	});
+
+	it.each([["Close build"], ["Kill session…"], ["Detach"]])(
+		"%s asks when a message to Claude is typed and not sent",
+		async (step) => {
+			// the chat thread's stick-to-bottom needs it
+			vi.stubGlobal(
+				"ResizeObserver",
+				class {
+					observe() {}
+					unobserve() {}
+					disconnect() {}
+				},
+			);
+			const user = userEvent.setup();
+			mocks.claudeProbe.mockResolvedValue({ present: true, state: "idle" });
+			localStorage.setItem("neo-terminal-tabs", JSON.stringify([OTHER]));
+			const router = renderWorkspace({}, fakeWindow());
+			await live();
+			await user.click(await screen.findByRole("button", { name: "Chat" }));
+			const message = () =>
+				screen.getByRole<HTMLTextAreaElement>("textbox", {
+					name: "Message Claude Code",
+				});
+			await screen.findByRole("textbox", { name: "Message Claude Code" });
+			// the fake session never says it listens, which keeps the field off: typed into all the same
+			fireEvent.change(message(), { target: { value: "run the tests" } });
+			const question = () =>
+				screen.findByRole("dialog", { name: "Discard unsaved changes?" });
+			/** Takes the step as far as neod's question about the message. */
+			const take = async () => {
+				if (step === "Kill session…") {
+					await user.pointer({
+						keys: "[MouseRight]",
+						target: screen.getByRole("tab", { name: /build/ }),
+					});
+					await user.click(
+						await screen.findByRole("menuitem", { name: /^Kill session/ }),
+					);
+				} else await user.click(screen.getByRole("button", { name: step }));
+				// closing a running session asks what is to become of it; leaving it running is a plain close
+				if (step !== "Detach")
+					await user.click(
+						await screen.findByRole("button", {
+							name: "Leave running in the background",
+						}),
+					);
+			};
+
+			await take();
+			await user.click(
+				within(await question()).getByRole("button", { name: "Keep editing" }),
+			);
+			expect(message().value).toBe("run the tests");
+			expect(router.state.location.pathname).toBe("/");
+			expect(localStorage.getItem("neo-terminal-windows:v1")).toContain(ID);
+
+			await take();
+			await user.click(
+				within(await question()).getByRole("button", {
+					name: "Discard changes",
+				}),
+			);
+			await waitFor(() =>
+				expect(router.state.location.pathname).toBe(`/terminal/${OTHER}`),
+			);
+			// the tab is gone by the owner's step: the router is told that nothing is left to ask about
+			expect(router.history.location.state).toMatchObject(DONE);
+			expect(mocks.kill).not.toHaveBeenCalled();
+			vi.unstubAllGlobals();
+		},
+	);
+
+	it("the question about killing the session says that an unsent message goes with it", async () => {
+		vi.stubGlobal(
+			"ResizeObserver",
+			class {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			},
+		);
+		const user = userEvent.setup();
+		mocks.claudeProbe.mockResolvedValue({ present: true, state: "idle" });
+		renderWorkspace({}, fakeWindow());
+		await live();
+		await user.click(await screen.findByRole("button", { name: "Chat" }));
+		const message = await screen.findByRole("textbox", {
+			name: "Message Claude Code",
+		});
+		const dialog = () =>
+			screen.findByRole("dialog", { name: "Close terminal" });
+		const closeTab = () =>
+			user.click(screen.getByRole("button", { name: "Close build" }));
+		const lost = /did not send is lost if you kill/;
+
+		await closeTab();
+		expect(within(await dialog()).queryByText(lost)).toBeNull();
+		await user.click(
+			within(await dialog()).getByRole("button", { name: "Cancel" }),
+		);
+		fireEvent.change(message, { target: { value: "run the tests" } });
+		await closeTab();
+		expect(within(await dialog()).getByText(lost)).toBeTruthy();
+		vi.unstubAllGlobals();
+	});
+
+	it("asks about a file on its way to Claude as well", async () => {
+		vi.stubGlobal(
+			"ResizeObserver",
+			class {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			},
+		);
+		// the upload never ends
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(() => new Promise(() => {})),
+		);
+		const user = userEvent.setup();
+		mocks.claudeProbe.mockResolvedValue({ present: true, state: "idle" });
+		renderWorkspace({}, fakeWindow());
+		await live();
+		await user.click(await screen.findByRole("button", { name: "Chat" }));
+		await screen.findByRole("textbox", { name: "Message Claude Code" });
+		const input = document.querySelector(
+			'.cv-stage [data-testid="attach-input"]',
+		) as HTMLInputElement;
+		fireEvent.change(input, {
+			target: { files: [new File([new Uint8Array(3)], "shot.png")] },
+		});
+
+		await user.click(screen.getByRole("button", { name: "Detach" }));
+		expect(
+			await screen.findByRole("dialog", { name: "Discard unsaved changes?" }),
+		).toBeTruthy();
+		vi.unstubAllGlobals();
+	});
+
+	it("Detach without a window asks before it detaches when a message to Claude is not sent", async () => {
+		vi.stubGlobal(
+			"ResizeObserver",
+			class {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			},
+		);
+		mockViewport(false);
+		const user = userEvent.setup();
+		mocks.claudeProbe.mockResolvedValue({ present: true, state: "idle" });
+		const router = renderWorkspace();
+		const socket = await live();
+		await user.click(await screen.findByRole("button", { name: "Chat" }));
+		const message = await screen.findByRole("textbox", {
+			name: "Message Claude Code",
+		});
+		fireEvent.change(message, { target: { value: "run the tests" } });
+		const question = () =>
+			screen.findByRole("dialog", { name: "Discard unsaved changes?" });
+
+		await user.click(screen.getByRole("button", { name: "Detach" }));
+		await user.click(
+			within(await question()).getByRole("button", { name: "Keep editing" }),
+		);
+		// still attached: nothing was let go of before the answer
+		expect(socket.frames.map((f) => f.t)).not.toContain("detach");
+		expect(router.state.location.pathname).toBe("/");
+
+		await user.click(screen.getByRole("button", { name: "Detach" }));
+		await user.click(
+			within(await question()).getByRole("button", {
+				name: "Discard changes",
+			}),
+		);
+		await waitFor(() =>
+			expect(router.state.location.pathname).toBe("/terminal/sessions"),
+		);
+		// one question, not a second one from the screen that is left
+		expect(router.history.location.state).toMatchObject(DONE);
+		vi.unstubAllGlobals();
 	});
 
 	it("Close tab on another session asks, and leaving it running only takes its tab away", async () => {
@@ -2881,6 +3066,241 @@ describe("pasting files", () => {
 		await waitFor(() =>
 			expect(screen_.pasted).toEqual(["'/home/a b/it'\\''s $x/.cache/p.png' "]),
 		);
+	});
+
+	const note = (...lines: number[]) => ({
+		pictures: lines.map((line) => ({
+			line,
+			file: file(`picture-${line}.png`),
+		})),
+		leftOut: { kind: 0, limit: 0 },
+	});
+
+	it("text with pictures: uploads them and pastes the text with each path on its line", async () => {
+		fetchMock
+			.mockResolvedValueOnce(answer("/h/a.png"))
+			.mockResolvedValueOnce(answer("/h/my b.png"));
+		renderWorkspace();
+		const socket = await live();
+		act(() =>
+			screen_.options?.onPictures?.(
+				note(1, 3),
+				"Look\n[Image: a]\nand\n[Image: b]\n",
+			),
+		);
+		await waitFor(() =>
+			expect(screen_.pasted).toEqual(["Look\n/h/a.png\nand\n'/h/my b.png'"]),
+		);
+		expect(socket.stdin).toEqual([]);
+	});
+
+	const paste = (value: ReturnType<typeof note>, text: string) =>
+		act(() => screen_.options?.onPictures?.(value, text));
+
+	it("text with pictures: one message for all of them, with the paths to copy", async () => {
+		fetchMock
+			.mockResolvedValueOnce(answer("/h/a.png"))
+			.mockResolvedValueOnce(answer("/h/b.png"));
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+		renderWorkspace();
+		await live();
+		paste(note(0, 1), "[Image: a]\n[Image: b]");
+		expect(await screen.findByText("2 pictures pasted as paths")).toBeTruthy();
+		expect(screen.queryByText(/^Pasted as /)).toBeNull();
+		expect(screen.getAllByRole("button", { name: "Dismiss" })).toHaveLength(1);
+		await userEvent.click(screen.getByRole("button", { name: "Copy paths" }));
+		expect(writeText).toHaveBeenCalledWith("/h/a.png /h/b.png");
+	});
+
+	it("text with pictures: a failed upload keeps its line, and the one message says why", async () => {
+		fetchMock
+			.mockResolvedValueOnce(refusal(507, "The disk is full"))
+			.mockResolvedValueOnce(answer("/h/b.png"));
+		renderWorkspace();
+		await live();
+		paste(note(0, 1), "[Image: a]\n[Image: b]");
+		expect(
+			await screen.findByText("1 of 2 pictures pasted as paths"),
+		).toBeTruthy();
+		expect(screen.getByText("The disk is full.")).toBeTruthy();
+		expect(screen_.pasted).toEqual(["[Image: a]\n/h/b.png"]);
+	});
+
+	it("text with pictures: the message names why some were not taken", async () => {
+		renderWorkspace();
+		await live();
+		paste({ ...note(0), leftOut: { kind: 1, limit: 2 } }, "[Image: a]");
+		expect(
+			await screen.findByText("1 of 4 pictures pasted as paths"),
+		).toBeTruthy();
+		expect(
+			screen.getByText(
+				"At most 10 pictures and 20 MB per paste. Only PNG, JPEG, GIF and WebP pictures can be pasted.",
+			),
+		).toBeTruthy();
+	});
+
+	it("text with pictures: a picture of another kind is not blamed on the limit", async () => {
+		renderWorkspace();
+		await live();
+		paste({ pictures: [], leftOut: { kind: 1, limit: 0 } }, "[Image: a]");
+		expect(await screen.findByText("1 picture was not pasted")).toBeTruthy();
+		expect(
+			screen.getByText(
+				"Only PNG, JPEG, GIF and WebP pictures can be pasted. The text was pasted without it.",
+			),
+		).toBeTruthy();
+		expect(screen_.pasted).toEqual(["[Image: a]"]);
+	});
+
+	it("text with pictures: when every upload fails the text is pasted as it is, and said so", async () => {
+		fetchMock
+			.mockResolvedValueOnce(refusal(507, "The disk is full"))
+			.mockResolvedValueOnce(refusal(507, "The disk is full"));
+		renderWorkspace();
+		await live();
+		paste(note(0, 1), "[Image: a]\n[Image: b]");
+		expect(await screen.findByText("2 pictures were not pasted")).toBeTruthy();
+		expect(
+			screen.getByText("The disk is full. The text was pasted without them."),
+		).toBeTruthy();
+		expect(screen_.pasted).toEqual(["[Image: a]\n[Image: b]"]);
+	});
+
+	it("text with pictures: control that moves while they upload is said, and nothing is typed", async () => {
+		let finish: (value: Response) => void = () => {};
+		fetchMock.mockImplementationOnce(
+			() => new Promise<Response>((resolve) => (finish = resolve)),
+		);
+		renderWorkspace();
+		const socket = await live();
+		paste(note(0), "[Image: a]");
+		act(() =>
+			socket.serverSend({ t: "role", role: "mirror", session: session() }),
+		);
+		await act(async () => finish(refusal(403, "Another device controls it")));
+		expect(await screen.findByText("The text was not pasted")).toBeTruthy();
+		expect(
+			screen.getByText(
+				"Control of the session moved. Another device controls it.",
+			),
+		).toBeTruthy();
+		expect(screen_.pasted).toEqual([]);
+	});
+
+	it("text with pictures: a device that only watches uploads and pastes nothing", async () => {
+		renderWorkspace();
+		await live("mirror");
+		paste(note(0), "[Image: a]");
+		expect(await screen.findByText("The text was not pasted")).toBeTruthy();
+		expect(
+			screen.getByText(
+				"This device only watches the session. Take it over first.",
+			),
+		).toBeTruthy();
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(screen_.pasted).toEqual([]);
+	});
+
+	it("text with pictures: a container's shell gets the text alone", async () => {
+		mocks.targets.mockResolvedValue([
+			HOST_TARGET,
+			{ id: "web-1", label: "web-1", kind: "container" },
+		]);
+		mocks.list.mockResolvedValue([
+			session({ id: ID, name: "build", target: "web-1" }),
+		]);
+		renderWorkspace();
+		await live();
+		await waitFor(() => expect(mocks.targets).toHaveBeenCalled());
+		await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+		paste(note(0), "[Image: a]");
+		expect(await screen.findByText("The pictures were not taken")).toBeTruthy();
+		expect(
+			screen.getByText(
+				"Pictures cannot be uploaded into a container's shell. The text was pasted without them.",
+			),
+		).toBeTruthy();
+		expect(fetchMock).not.toHaveBeenCalled();
+		expect(screen_.pasted).toEqual(["[Image: a]"]);
+		// and no word about Shift+Insert there
+		act(() => screen_.options?.onPlainPictures?.());
+		expect(screen.queryByText(/press Shift\+Insert/)).toBeNull();
+	});
+
+	const slow = () => {
+		let finish: (value: Response) => void = () => {};
+		fetchMock.mockImplementationOnce(
+			() => new Promise<Response>((resolve) => (finish = resolve)),
+		);
+		return (value: Response) => act(async () => finish(value));
+	};
+
+	it("text with pictures: the message still comes when the one about uploading was dismissed", async () => {
+		const finish = slow();
+		renderWorkspace();
+		await live();
+		paste(note(0), "[Image: a]");
+		await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+		await waitFor(() => expect(screen.queryByText(/^Uploading/)).toBeNull());
+		await finish(answer("/h/a.png"));
+		expect(await screen.findByText("1 picture pasted as a path")).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Copy path" })).toBeTruthy();
+	});
+
+	it("a pasted file: its path is still shown when the message about uploading was dismissed", async () => {
+		const finish = slow();
+		renderWorkspace();
+		await live();
+		act(() => screen_.options?.onFiles?.([file()]));
+		await userEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+		await waitFor(() => expect(screen.queryByText(/^Uploading/)).toBeNull());
+		await finish(answer());
+		expect(await screen.findByText(`Pasted as ${STORED}`)).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Copy path" })).toBeTruthy();
+	});
+
+	it("text with pictures: a lost connection is named, and the upload's reason is kept", async () => {
+		const finish = slow();
+		renderWorkspace();
+		const socket = await live();
+		paste(note(0), "[Image: a]");
+		act(() => socket.serverClose(1006));
+		await finish(refusal(507, "The disk is full"));
+		expect(await screen.findByText("The text was not pasted")).toBeTruthy();
+		expect(
+			screen.getByText("The connection was lost. The disk is full."),
+		).toBeTruthy();
+	});
+
+	it.each([
+		["a touch device", () => mockViewport(true, { touch: true })],
+		[
+			"a Mac",
+			() => vi.stubGlobal("navigator", { ...navigator, platform: "MacIntel" }),
+		],
+	])(
+		"on %s the pictures of another tab are not said to come by Shift+Insert",
+		async (_, set) => {
+			set();
+			renderWorkspace();
+			await live();
+			act(() => screen_.options?.onPlainPictures?.());
+			expect(
+				await screen.findByText("The pictures were not pasted."),
+			).toBeTruthy();
+			expect(screen.queryByText(/Shift\+Insert/)).toBeNull();
+		},
+	);
+
+	it("says how to paste the pictures of another tab", async () => {
+		renderWorkspace();
+		await live();
+		act(() => screen_.options?.onPlainPictures?.());
+		expect(
+			await screen.findByText("To paste the pictures too, press Shift+Insert."),
+		).toBeTruthy();
 	});
 
 	it("an error toast says why, and nothing is typed", async () => {

@@ -42,7 +42,7 @@ function renderTabs(features: FeatureId[], inHost: boolean) {
 			)}
 		</QueryClientProvider>
 	);
-	return render(wrap(<SettingsTabs current="security" />));
+	return render(wrap(<SettingsTabs current="signin" />));
 }
 
 describe("SettingsTabs", () => {
@@ -50,19 +50,20 @@ describe("SettingsTabs", () => {
 		renderTabs(ALL, false);
 		const tabs = screen.getAllByRole("tab").map((t) => t.textContent);
 		expect(tabs).toEqual([
-			"Security & keys",
-			"API tokens",
-			"This device",
-			"Network",
-			"Access by network",
-			"Cloudflare",
-			"Docker",
-			"Updates",
-			"Backups",
-			"Notifications",
 			"Appearance & Dock",
+			"This device",
+			"Sign-in security",
+			"Keys & tokens",
+			"Names & DNS",
+			"Tailscale",
+			"Cloudflare",
+			"Access by network",
+			"Docker",
+			"Backups",
+			"Disks",
 			"Boxes",
-			"System",
+			"Updates",
+			"Notifications",
 			"About",
 		]);
 	});

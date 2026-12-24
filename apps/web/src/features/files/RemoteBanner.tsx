@@ -26,7 +26,13 @@ export function RemoteBanner({
 	server,
 	problem,
 	colour,
+	newTerminal,
+	focus = false,
 }: {
+	/** For a machine: where "Open terminal" goes, offered where there is no session to take the folder to. */
+	newTerminal?: string | undefined;
+	/** The banner takes the focus when it appears: the button that led here is gone. */
+	focus?: boolean;
 	/** The machine's colour, when it has one. */
 	colour?: Color | undefined;
 	/** The machine's or the server's name. */
@@ -66,11 +72,12 @@ export function RemoteBanner({
 					<i className="bx-dot" {...colourMark(server.colour)} />
 				) : (
 					<>
-						<ColourDot color={colour} />
 						<Icon name="monitor" size="sm" className="fb-remote-ico" />
+						<ColourDot color={colour} />
 					</>
 				)
 			}
+			focus={focus}
 			name={target}
 			line={who ? `${who} · ${how}` : how}
 			note={
@@ -91,6 +98,10 @@ export function RemoteBanner({
 					}}
 				>
 					Open this folder in the terminal
+				</Button>
+			) : newTerminal ? (
+				<Button size="sm" icon="terminal" onClick={() => go(newTerminal)}>
+					Open terminal
 				</Button>
 			) : null}
 			<Button

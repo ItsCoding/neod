@@ -14,7 +14,7 @@ export const LOCKOUT_FIRST_RUN_MS = 60_000;
 export const LOCKOUT_INTERVAL_MS = 6 * 3600_000;
 /** How often a watch with `enabled` looks whether the host has become encrypted. */
 export const LOCKOUT_FOLLOW_MS = 60_000;
-const HREF = "/settings/security";
+const HREF = "/settings/sign-in";
 const TITLE =
 	"After a reboot this host may not be reachable while it is locked";
 
