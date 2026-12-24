@@ -3204,6 +3204,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			holds: hwcheckHolds,
 		},
 	);
+	if (memory) attentionSources.push(() => memory.attention());
 	// The unlock log of the encrypted state (main.ts makes the service when the state lock is configured): Home hears of failed tries.
 	const unlockLog = deps.services?.statelock;
 	if (unlockLog?.configured) {

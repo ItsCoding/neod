@@ -681,3 +681,9 @@
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
 }
+
+/* a choice as a settings row */
+.mm-pick .select {
+	flex: none;
+	width: 250px;
+}

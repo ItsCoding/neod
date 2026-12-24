@@ -1,4 +1,9 @@
-import { type MemoryActivityReply, MemoryActivityRequest } from "@neo/shared";
+import {
+	type MemoryActivityEvent,
+	type MemoryActivityReply,
+	MemoryActivityRequest,
+	type MemoryTimelineSettings,
+} from "@neo/shared";
 import type { FastifyReply } from "fastify";
 import type { ApiTokenRow, TokenService } from "../../api-tokens/service.js";
 import type { DeviceRow, Devices } from "../devices.js";
@@ -8,10 +13,23 @@ import type { Activity } from "./store.js";
 // `POST /api/memory/device/activity`, behind the same guards as the conversations' routes. Nothing is stored without a Yes or
 // "Only facts" for the folder; "Only facts" keeps numbers only. Nothing of a body is logged.
 
+/** Whether the owner collects what an event tells, from this computer. */
+const collected = (
+	event: MemoryActivityEvent,
+	collect: MemoryTimelineSettings["collect"],
+	device: string,
+) =>
+	event.type === "commit"
+		? collect.git
+		: event.type === "pr"
+			? collect.prs
+			: collect.usage && !collect.usageOff.includes(device);
+
 export function receiveActivity(
 	deps: {
 		projects: Pick<Projects, "activityGate">;
 		activity: Pick<Activity, "add">;
+		collect(): MemoryTimelineSettings["collect"];
 		devices: Pick<Devices, "active" | "seen">;
 		tokens: Pick<TokenService, "isActive">;
 	},
@@ -36,15 +54,15 @@ export function receiveActivity(
 		} satisfies MemoryActivityReply);
 	if (!deps.devices.active(device.id) || !deps.tokens.isActive(token.id))
 		return reply.code(403).send({ error: "forbidden" });
-	return reply.send(
-		deps.activity.add(
-			{
-				device: device.id,
-				project: gate.projectId,
-				session,
-				full: gate.full,
-			},
-			events,
-		) satisfies MemoryActivityReply,
+	// what is not collected counts as known: the computer drops it from what still waits
+	const collect = deps.collect();
+	const taken = events.filter((event) => collected(event, collect, device.id));
+	const { stored, known } = deps.activity.add(
+		{ device: device.id, project: gate.projectId, session, full: gate.full },
+		taken,
 	);
+	return reply.send({
+		stored,
+		known: known + events.length - taken.length,
+	} satisfies MemoryActivityReply);
 }

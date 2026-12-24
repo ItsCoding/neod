@@ -27,6 +27,7 @@ import { MemoryFrame } from "./MemoryFrame";
 import { memorySize, plural } from "./model";
 import { memoryKeys, useComputers, useProjects } from "./queries";
 import { visible } from "./safe-text";
+import { TimelineSettingsCards } from "./TimelineSettings";
 
 const Section = ({
 	title,
@@ -600,6 +601,8 @@ function Cards({
 						: "Nothing chosen"}
 				</p>
 			</Section>
+
+			<TimelineSettingsCards />
 
 			<AgentRightsCard />
 

@@ -5,6 +5,7 @@ import {
 	ConnectRequest,
 	HelloRequest,
 	MEMORY_BODY_MAX,
+	type MemoryTimelineSettings,
 	type RowsReply,
 	RowsRequest,
 	removeSecrets,
@@ -102,6 +103,8 @@ export interface MemoryRouteDeps {
 	devices: Devices;
 	projects: Projects;
 	activity: Pick<Activity, "add">;
+	/** Which sources the owner collects. */
+	collect(): MemoryTimelineSettings["collect"];
 	raw: RawStore;
 	limits?: Partial<MemoryLimits>;
 	/** False while neod may not take anything: its list of decisions is not to be trusted. */

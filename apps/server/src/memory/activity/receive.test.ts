@@ -1,7 +1,11 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { MemoryActivityEvent, MemoryProjectSummary } from "@neo/shared";
+import {
+	MEMORY_TIMELINE_DEFAULTS,
+	type MemoryActivityEvent,
+	type MemoryProjectSummary,
+} from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	AT,
@@ -154,6 +158,23 @@ describe("POST /api/memory/device/activity", () => {
 			(await send({ padding: "x".repeat(2 * 1024 * 1024) })).statusCode,
 		).toBe(413);
 		expect(count("memory_usage")).toBe(0);
+	});
+
+	test("a source the owner switched off is taken and not kept", async () => {
+		const { send, computer } = await answered("yes");
+		await app.run("memory.timeline.setSettings", {
+			...MEMORY_TIMELINE_DEFAULTS,
+			collect: {
+				usage: true,
+				git: false,
+				prs: true,
+				usageOff: [computer.device],
+			},
+		});
+		// the computer drops them from what still waits
+		expect((await send()).json()).toEqual({ stored: 0, known: 3 });
+		for (const table of ["memory_usage", "memory_commit", "memory_limit"])
+			expect(count(table)).toBe(0);
 	});
 
 	test("no log line and no audit line holds a subject", async () => {
