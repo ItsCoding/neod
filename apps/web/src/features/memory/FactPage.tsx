@@ -160,9 +160,11 @@ function History({ fact, chain }: { fact: FactRow; chain: FactRow[] }) {
 								{visible(other.text)}
 							</a>
 							<small>
-								{other.state === "current"
-									? "Replaced the older one"
-									: "Before"}
+								{other.state !== "current"
+									? "Before"
+									: other.replaces
+										? "Replaced the older one"
+										: "Current again"}
 							</small>
 						</>
 					)}

@@ -256,6 +256,19 @@ describe("one fact", () => {
 		expect(screen.getByText("This fact")).toBeTruthy();
 	});
 
+	test("an older one that counts again is not said to have replaced anything", async () => {
+		open(fact({ replaces: "f-old", state: "wrong", endedAt: NOW - DAY }), [
+			fact({
+				id: "f-old",
+				text: "Routes are written by hand.",
+				state: "current",
+				replaces: null,
+			}),
+		]);
+		expect(await text("Current again")).toBeTruthy();
+		expect(screen.queryByText("Replaced the older one")).toBeNull();
+	});
+
 	test("mark wrong says that the older one counts again", async () => {
 		api.memory.facts.wrong.mutate.mockResolvedValue(undefined);
 		open();
