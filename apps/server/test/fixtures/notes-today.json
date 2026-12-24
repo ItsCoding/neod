@@ -1,0 +1,1173 @@
+{
+	"about": "Notes as neod stored them before page versions. Frozen: see apps/server/test/notes-today.ts.",
+	"schema": "0098_app_client_ports",
+	"tables": {
+		"note": [
+			{
+				"id": "fixturenote1",
+				"parent_id": null,
+				"kind": "folder",
+				"title": "Garden",
+				"sort": 0,
+				"plain_text": "",
+				"created_at": 1800000000000,
+				"updated_at": 1800000000000,
+				"trashed_at": null
+			},
+			{
+				"id": "fixturenote2",
+				"parent_id": "fixturenote1",
+				"kind": "folder",
+				"title": "Plans",
+				"sort": 0,
+				"plain_text": "",
+				"created_at": 1800000000000,
+				"updated_at": 1800000000000,
+				"trashed_at": null
+			},
+			{
+				"id": "fixturenote3",
+				"parent_id": "fixturenote2",
+				"kind": "page",
+				"title": "Every block",
+				"sort": 0,
+				"plain_text": "heading 1\nheading 2\nheading 3\nheading 4\nheading 5\nheading 6\nplain paragraph with \nbold italic underline code strikethrough subscript superscript highlight kbd all of three\nsee the page: \nexample link\na quoted line\na second quoted line\nconst seeds = 12;\n\tconsole.log(seeds);\nbed\ncrop\nsown\na\nbeans\nmay\nb\nkale\nacross two\nleft\nright\na toggle with two lines under it\nhidden line one\nhidden line two\nan indented paragraph\nbullet\nnested bullet\nfifth step\nsixth step\ndone task\nopen task\na heading that is a list item\nwater in the evening. not at noon.\nleft column\nright column\nwith a bullet\nunfinished command \nlast line, typed and then changed once more.",
+				"created_at": 1800000000000,
+				"updated_at": 1800000045000,
+				"trashed_at": null
+			},
+			{
+				"id": "fixturenote4",
+				"parent_id": "fixturenote1",
+				"kind": "page",
+				"title": "Shopping",
+				"sort": 1,
+				"plain_text": "shopping\ntwine\nlabels\ncompost, two bags and pots",
+				"created_at": 1800000000000,
+				"updated_at": 1800000053000,
+				"trashed_at": null
+			},
+			{
+				"id": "fixturenote5",
+				"parent_id": null,
+				"kind": "page",
+				"title": "Seed swap",
+				"sort": 1,
+				"plain_text": "seed swap\nbring the labelled envelopes.\nseed\ncount\npeas\n30",
+				"created_at": 1800000000000,
+				"updated_at": 1800000057000,
+				"trashed_at": null
+			},
+			{
+				"id": "fixturenote6",
+				"parent_id": "fixturenote1",
+				"kind": "page",
+				"title": "Old list",
+				"sort": 2,
+				"plain_text": "an old list nobody needs for now.\nkept in the trash",
+				"created_at": 1800000000000,
+				"updated_at": 1800000060000,
+				"trashed_at": 1800000061000
+			}
+		],
+		"note_tag": [
+			{
+				"note_id": "fixturenote3",
+				"tag": "plan"
+			},
+			{
+				"note_id": "fixturenote3",
+				"tag": "spring"
+			},
+			{
+				"note_id": "fixturenote5",
+				"tag": "plan"
+			}
+		],
+		"note_update": [
+			{
+				"note_id": "fixturenote3",
+				"seq": 23,
+				"bytes": {
+					"base64": "AQGL/bKQC4IDBACL/bKQC+cCBEthbGUA"
+				}
+			},
+			{
+				"note_id": "fixturenote3",
+				"seq": 24,
+				"bytes": {
+					"base64": "AQKL/bKQC4YDKACL/bKQC8ECCGNvbFNpemVzAXUDfbgBfYgDfQAoAIv9spAL1wIKYmFja2dyb3VuZAF3ByNmZGU2OGEA"
+				}
+			},
+			{
+				"note_id": "fixturenote3",
+				"seq": 25,
+				"bytes": {
+					"base64": "ARaL/bKQC4gDx4v9spALwQLkjbG5AwAGKACL/bKQC4gDBHR5cGUBdwV0YWJsZQcAi/2ykAuIAwYoAIv9spALigMEdHlwZQF3AnRyBwCL/bKQC4oDBigAi/2ykAuMAwR0eXBlAXcCdGQoAIv9spALjAMHY29sU3BhbgF9AgcAi/2ykAuMAwYoAIv9spALjwMEdHlwZQF3AXAEAIv9spALjwMKQWNyb3NzIHR3b4eL/bKQC4oDBigAi/2ykAubAwR0eXBlAXcCdHIHAIv9spALmwMGKACL/bKQC50DBHR5cGUBdwJ0ZAcAi/2ykAudAwYoAIv9spALnwMEdHlwZQF3AXAEAIv9spALnwMEbGVmdIeL/bKQC50DBigAi/2ykAulAwR0eXBlAXcCdGQHAIv9spALpQMGKACL/bKQC6cDBHR5cGUBdwFwBACL/bKQC6cDBXJpZ2h0AA=="
+				}
+			},
+			{
+				"note_id": "fixturenote3",
+				"seq": 26,
+				"bytes": {
+					"base64": "AQOL/bKQC64Dx4v9spALiAPkjbG5AwAGKACL/bKQC64DBHR5cGUBdwZ0b2dnbGUEAIv9spALrgMgQSB0b2dnbGUgd2l0aCB0d28gbGluZXMgdW5kZXIgaXQA"
+				}
+			},
+			{
+				"note_id": "fixturenote3",
+				"seq": 27,
+				"bytes": {
+					"base64": "AQSL/bKQC9ADx4v9spALrgPkjbG5AwAGKACL/bKQC9ADBHR5cGUBdwFwKACL/bKQC9ADBmluZGVudAF9AQQAi/2ykAvQAw9IaWRkZW4gbGluZSBvbmUA"
+				}
+			},
+			{
+				"note_id": "fixturenote3",
+				"seq": 28,
+				"bytes": {
+					"base64": "AQSL/bKQC+IDx4v9spAL0APkjbG5AwAGKACL/bKQC+IDBHR5cGUBdwFwKACL/bKQC+IDBmluZGVudAF9AQQAi/2ykAviAw9IaWRkZW4gbGluZSB0d28A"
+				}
+			},
+			{
+				"note_id": "fixturenote3",
+				"seq": 29,
+				"bytes": {
+					"base64": "AQSL/bKQC/QDx4v9spAL4gPkjbG5AwAGKACL/bKQC/QDBHR5cGUBdwFwKACL/bKQC/QDBmluZGVudAF9AgQAi/2ykAv0AxVBbiBpbmRlbnRlZCBwYXJhZ3JhcGgA"
+				}
+			},
+			{
+				"note_id": "fixturenote3",
+				"seq": 30,
+				"bytes": {
+					"base64": "AQWL/bKQC4wEx4v9spAL9APkjbG5AwAGKACL/bKQC4wEBHR5cGUBdwFwKACL/bKQC4wEBmluZGVudAF9ASgAi/2ykAuMBA1saXN0U3R5bGVUeXBlAXcEZGlzYwQAi/2ykAuMBAZCdWxsZXQA"
+				}
+			},
+			{
+				"note_id": "fixturenote3",
+				"seq": 31,
+				"bytes": {
+					"base64": "AQWL/bKQC5YEx4v9spALjATkjbG5AwAGKACL/bKQC5YEBHR5cGUBdwFwKACL/bKQC5YEBmluZGVudAF9AigAi/2ykAuWBA1saXN0U3R5bGVUeXBlAXcEZGlzYwQAi/2ykAuWBA1OZXN0ZWQgYnVsbGV0AA=="
+				}
+			},
+			{
+				"note_id": "fixturenote3",
+				"seq": 32,
+				"bytes": {
+					"base64": "AQaL/bKQC6cEx4v9spALlgTkjbG5AwAGKACL/bKQC6cEBHR5cGUBdwFwKACL/bKQC6cEBmluZGVudAF9ASgAi/2ykAunBA1saXN0U3R5bGVUeXBlAXcHZGVjaW1hbCEAi/2ykAunBAlsaXN0U3RhcnQBBACL/bKQC6cECkZpZnRoIHN0ZXABi/2ykAsBqwQB"
+				}
+			},
+			{
+				"note_id": "fixturenote3",
+				"seq": 33,
+				"bytes": {
+					"base64": "AQeL/bKQC7YEx4v9spALpwTkjbG5AwAGKACL/bKQC7YEBHR5cGUBdwFwKACL/bKQC7YEBmluZGVudAF9ASgAi/2ykAu2BA1saXN0U3R5bGVUeXBlAXcHZGVjaW1hbCEAi/2ykAu2BAlsaXN0U3RhcnQBBACL/bKQC7YEClNpeHRoIHN0ZXCoi/2ykAu6BAF9AgGL/bKQCwG6BAE="
+				}
+			},
+			{
+				"note_id": "fixturenote3",
+				"seq": 34,
+				"bytes": {
+					"base64": "AQaL/bKQC8YEx4v9spALtgTkjbG5AwAGKACL/bKQC8YEBHR5cGUBdwFwKACL/bKQC8YEBmluZGVudAF9ASgAi/2ykAvGBA1saXN0U3R5bGVUeXBlAXcEdG9kbygAi/2ykAvGBAdjaGVja2VkAXgEAIv9spALxgQJRG9uZSB0YXNrAA=="
+				}
+			},
+			{
+				"note_id": "fixturenote3",
+				"seq": 35,
+				"bytes": {
+					"base64": "AQeL/bKQC9QEx4v9spALxgTkjbG5AwAGKACL/bKQC9QEBHR5cGUBdwFwKACL/bKQC9QEBmluZGVudAF9ASgAi/2ykAvUBA1saXN0U3R5bGVUeXBlAXcEdG9kbygAi/2ykAvUBAdjaGVja2VkAXkEAIv9spAL1AQJT3BlbiB0YXNrKACL/bKQC9QECWxpc3RTdGFydAF9AgA="
+				}
+			},
+			{
+				"note_id": "fixturenote3",
+				"seq": 36,
+				"bytes": {
+					"base64": "AQWL/bKQC+MEx4v9spAL1ATkjbG5AwAGKACL/bKQC+MEBHR5cGUBdwJoMigAi/2ykAvjBAZpbmRlbnQBfQEoAIv9spAL4wQNbGlzdFN0eWxlVHlwZQF3BGRpc2MEAIv9spAL4wQdQSBoZWFkaW5nIHRoYXQgaXMgYSBsaXN0IGl0ZW0A"
+				}
+			},
+			{
+				"note_id": "fixturenote3",
+				"seq": 37,
+				"bytes": {
+					"base64": "AQmL/bKQC4QFx4v9spAL4wTkjbG5AwAGKACL/bKQC4QFBHR5cGUBdwdjYWxsb3V0KACL/bKQC4QFBGljb24BdwTwn5KhKACL/bKQC4QFB3ZhcmlhbnQBdwRpbmZvKACL/bKQC4QFD2JhY2tncm91bmRDb2xvcgF3ByNkYmVhZmUEAIv9spALhAUWV2F0ZXIgaW4gdGhlIGV2ZW5pbmcuIIaL/bKQC54FBGJvbGQEdHJ1ZYSL/bKQC58FDE5vdCBhdCBub29uLoaL/bKQC6sFBGJvbGQEbnVsbAA="
+				}
+			},
+			{
+				"note_id": "fixturenote3",
+				"seq": 38,
+				"bytes": {
+					"base64": "AROL/bKQC60Fx4v9spALhAXkjbG5AwAGKACL/bKQC60FBHR5cGUBdwxjb2x1bW5fZ3JvdXAHAIv9spALrQUGKACL/bKQC68FBHR5cGUBdwZjb2x1bW4oAIv9spALrwUFd2lkdGgBdwM0MCUHAIv9spALrwUGKACL/bKQC7IFBHR5cGUBdwFwBACL/bKQC7IFC0xlZnQgY29sdW1uh4v9spALrwUGKACL/bKQC78FBHR5cGUBdwZjb2x1bW4oAIv9spALvwUFd2lkdGgBdwM2MCUHAIv9spALvwUGKACL/bKQC8IFBHR5cGUBdwFwBACL/bKQC8IFDFJpZ2h0IGNvbHVtboeL/bKQC8IFBigAi/2ykAvQBQR0eXBlAXcBcCgAi/2ykAvQBQZpbmRlbnQBfQEoAIv9spAL0AUNbGlzdFN0eWxlVHlwZQF3BGRpc2MEAIv9spAL0AUNd2l0aCBhIGJ1bGxldAA="
+				}
+			},
+			{
+				"note_id": "fixturenote3",
+				"seq": 39,
+				"bytes": {
+					"base64": "AQeL/bKQC+EFx4v9spALrQXkjbG5AwAGKACL/bKQC+EFBHR5cGUBdwNpbWcoAIv9spAL4QUDdXJsAXcdL2FwaS9ub3Rlcy9maWxlcy9maXh0dXJlZmlsZTEoAIv9spAL4QUFd2lkdGgBfYAFKACL/bKQC+EFBWFsaWduAXcEbGVmdCgAi/2ykAvhBQhpc1VwbG9hZAF4KACL/bKQC+EFB2NhcHRpb24BdQF2AQR0ZXh0dxJUaGUgYmVkcyBpbiBzcHJpbmcA"
+				}
+			},
+			{
+				"note_id": "fixturenote3",
+				"seq": 40,
+				"bytes": {
+					"base64": "AQWL/bKQC+gFx4v9spAL4QXkjbG5AwAGKACL/bKQC+gFBHR5cGUBdwttZWRpYV9lbWJlZCgAi/2ykAvoBQN1cmwBdytodHRwczovL3d3dy55b3V0dWJlLmNvbS93YXRjaD92PWFhYWFhYWFhYWFhKACL/bKQC+gFCHByb3ZpZGVyAXcHeW91dHViZSgAi/2ykAvoBQJpZAF3C2FhYWFhYWFhYWFhAA=="
+				}
+			},
+			{
+				"note_id": "fixturenote3",
+				"seq": 41,
+				"bytes": {
+					"base64": "AQWL/bKQC+0Fx4v9spAL6AXkjbG5AwAGKACL/bKQC+0FBHR5cGUBdwRmaWxlKACL/bKQC+0FA3VybAF3HS9hcGkvbm90ZXMvZmlsZXMvZml4dHVyZWZpbGUyKACL/bKQC+0FBG5hbWUBdxFwbGFudGluZy1wbGFuLnBkZigAi/2ykAvtBQhpc1VwbG9hZAF4AA=="
+				}
+			},
+			{
+				"note_id": "fixturenote3",
+				"seq": 42,
+				"bytes": {
+					"base64": "AQOL/bKQC/IFx4v9spAL7QXkjbG5AwAGKACL/bKQC/IFBHR5cGUBdwtwbGFjZWhvbGRlcigAi/2ykAvyBQltZWRpYVR5cGUBdwRmaWxlAA=="
+				}
+			},
+			{
+				"note_id": "fixturenote3",
+				"seq": 43,
+				"bytes": {
+					"base64": "AQWL/bKQC/UFx4v9spAL8gXkjbG5AwAGKACL/bKQC/UFBHR5cGUBdwFwBACL/bKQC/UFE1VuZmluaXNoZWQgY29tbWFuZCCHi/2ykAuJBgYoAIv9spALigYEdHlwZQF3C3NsYXNoX2lucHV0AA=="
+				}
+			},
+			{
+				"note_id": "fixturenote3",
+				"seq": 44,
+				"bytes": {
+					"base64": "AQOL/bKQC4wGx4v9spAL9QXkjbG5AwAGKACL/bKQC4wGBHR5cGUBdwFwBACL/bKQC4wGIkxhc3QgbGluZSwgdHlwZWQgYW5kIHRoZW4gY2hhbmdlZC4A"
+				}
+			},
+			{
+				"note_id": "fixturenote3",
+				"seq": 45,
+				"bytes": {
+					"base64": "AQGL/bKQC7AGhIv9spALrwYSY2hhbmdlZCBvbmNlIG1vcmUuAYv9spALAagGCA=="
+				}
+			},
+			{
+				"note_id": "fixturenote4",
+				"seq": 1,
+				"bytes": {
+					"base64": "AQLkjbG5AwAHAQdjb250ZW50BigA5I2xuQMABHR5cGUBdwFwAA=="
+				}
+			},
+			{
+				"note_id": "fixturenote4",
+				"seq": 2,
+				"bytes": {
+					"base64": "AQOfr8r8DgBH5I2xuQMABigAn6/K/A4ABHR5cGUBdwJoMgQAn6/K/A4ACFNob3BwaW5nAA=="
+				}
+			},
+			{
+				"note_id": "fixturenote4",
+				"seq": 3,
+				"bytes": {
+					"base64": "AQWfr8r8DgrHn6/K/A4A5I2xuQMABigAn6/K/A4KBHR5cGUBdwFwKACfr8r8DgoGaW5kZW50AX0BKACfr8r8DgoNbGlzdFN0eWxlVHlwZQF3BGRpc2MEAJ+vyvwOCgVUd2luZQA="
+				}
+			},
+			{
+				"note_id": "fixturenote4",
+				"seq": 4,
+				"bytes": {
+					"base64": "AQWfr8r8DhPHn6/K/A4K5I2xuQMABigAn6/K/A4TBHR5cGUBdwFwKACfr8r8DhMGaW5kZW50AX0BKACfr8r8DhMNbGlzdFN0eWxlVHlwZQF3BGRpc2MEAJ+vyvwOEwZMYWJlbHMA"
+				}
+			},
+			{
+				"note_id": "fixturenote4",
+				"seq": 5,
+				"bytes": {
+					"base64": "AQOfr8r8Dh3Hn6/K/A4T5I2xuQMABigAn6/K/A4dBHR5cGUBdwFwBACfr8r8Dh0cQSBsaW5lIHRoYXQgaXMgcmVtb3ZlZCBhZ2FpbgA="
+				}
+			},
+			{
+				"note_id": "fixturenote4",
+				"seq": 6,
+				"bytes": {
+					"base64": "AQOfr8r8DjvHn6/K/A4d5I2xuQMABigAn6/K/A47BHR5cGUBdwFwBACfr8r8DjsRQ29tcG9zdCwgdHdvIGJhZ3MA"
+				}
+			},
+			{
+				"note_id": "fixturenote4",
+				"seq": 7,
+				"bytes": {
+					"base64": "AAGfr8r8DgEdHg=="
+				}
+			},
+			{
+				"note_id": "fixturenote4",
+				"seq": 8,
+				"bytes": {
+					"base64": "AQGfr8r8Dk6En6/K/A5NCSBhbmQgcG90cwA="
+				}
+			}
+		],
+		"note_snapshot": [
+			{
+				"note_id": "fixturenote3",
+				"bytes": {
+					"base64": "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"
+				},
+				"up_to_seq": 22
+			},
+			{
+				"note_id": "fixturenote5",
+				"bytes": {
+					"base64": "AiDG09PfBABH5I2xuQMABigAxtPT3wQABHR5cGUBdwJoMQQAxtPT3wQACVNlZWQgc3dhcMfG09PfBADkjbG5AwAGKADG09PfBAsEdHlwZQF3AXAEAMbT098ECx1CcmluZyB0aGUgbGFiZWxsZWQgZW52ZWxvcGVzLsfG09PfBAvkjbG5AwAGKADG09PfBCoEdHlwZQF3BXRhYmxlBwDG09PfBCoGKADG09PfBCwEdHlwZQF3AnRyBwDG09PfBCwGKADG09PfBC4EdHlwZQF3AnRoBwDG09PfBC4GKADG09PfBDAEdHlwZQF3AXAEAMbT098EMARTZWVkh8bT098ELgYoAMbT098ENgR0eXBlAXcCdGgHAMbT098ENgYoAMbT098EOAR0eXBlAXcBcAQAxtPT3wQ4BUNvdW50h8bT098ELAYoAMbT098EPwR0eXBlAXcCdHIHAMbT098EPwYoAMbT098EQQR0eXBlAXcCdGQHAMbT098EQQYoAMbT098EQwR0eXBlAXcBcAQAxtPT3wRDBFBlYXOHxtPT3wRBBigAxtPT3wRJBHR5cGUBdwJ0ZAcAxtPT3wRJBigAxtPT3wRLBHR5cGUBdwFwBADG09PfBEsCMzAC5I2xuQMABwEHY29udGVudAYoAOSNsbkDAAR0eXBlAXcBcAA="
+				},
+				"up_to_seq": 4
+			},
+			{
+				"note_id": "fixturenote6",
+				"bytes": {
+					"base64": "AgaqisPFBABH5I2xuQMABigAqorDxQQABHR5cGUBdwFwBACqisPFBAAhQW4gb2xkIGxpc3Qgbm9ib2R5IG5lZWRzIGZvciBub3cux6qKw8UEAOSNsbkDAAYoAKqKw8UEIwR0eXBlAXcHY2FsbG91dAQAqorDxQQjEUtlcHQgaW4gdGhlIHRyYXNoAuSNsbkDAAcBB2NvbnRlbnQGKADkjbG5AwAEdHlwZQF3AXAA"
+				},
+				"up_to_seq": 3
+			}
+		],
+		"note_file": [
+			{
+				"id": "fixturefile1",
+				"note_id": "fixturenote3",
+				"name": "beds.png",
+				"mime": "image/png",
+				"size": 68,
+				"sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				"stored_name": "fixturefile1.png",
+				"created_at": 1800000000000
+			},
+			{
+				"id": "fixturefile2",
+				"note_id": "fixturenote3",
+				"name": "planting-plan.pdf",
+				"mime": "application/pdf",
+				"size": 512,
+				"sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+				"stored_name": "fixturefile2.pdf",
+				"created_at": 1800000000000
+			}
+		]
+	},
+	"pages": {
+		"blocks": {
+			"id": "fixturenote3",
+			"content": [
+				{
+					"type": "h1",
+					"children": [
+						{
+							"text": "Heading 1"
+						}
+					]
+				},
+				{
+					"type": "h2",
+					"children": [
+						{
+							"text": "Heading 2"
+						}
+					]
+				},
+				{
+					"type": "h3",
+					"children": [
+						{
+							"text": "Heading 3"
+						}
+					]
+				},
+				{
+					"type": "h4",
+					"children": [
+						{
+							"text": "Heading 4"
+						}
+					]
+				},
+				{
+					"type": "h5",
+					"children": [
+						{
+							"text": "Heading 5"
+						}
+					]
+				},
+				{
+					"type": "h6",
+					"children": [
+						{
+							"text": "Heading 6"
+						}
+					]
+				},
+				{
+					"type": "p",
+					"children": [
+						{
+							"text": "Plain paragraph with "
+						}
+					]
+				},
+				{
+					"type": "p",
+					"children": [
+						{
+							"bold": true,
+							"text": "bold"
+						},
+						{
+							"text": " "
+						},
+						{
+							"italic": true,
+							"text": "italic"
+						},
+						{
+							"text": " "
+						},
+						{
+							"underline": true,
+							"text": "underline"
+						},
+						{
+							"text": " "
+						},
+						{
+							"code": true,
+							"text": "code"
+						},
+						{
+							"text": " "
+						},
+						{
+							"strikethrough": true,
+							"text": "strikethrough"
+						},
+						{
+							"text": " "
+						},
+						{
+							"subscript": true,
+							"text": "subscript"
+						},
+						{
+							"text": " "
+						},
+						{
+							"superscript": true,
+							"text": "superscript"
+						},
+						{
+							"text": " "
+						},
+						{
+							"highlight": true,
+							"text": "highlight"
+						},
+						{
+							"text": " "
+						},
+						{
+							"kbd": true,
+							"text": "kbd"
+						},
+						{
+							"text": " "
+						},
+						{
+							"bold": true,
+							"italic": true,
+							"underline": true,
+							"text": "all of three"
+						}
+					]
+				},
+				{
+					"type": "p",
+					"children": [
+						{
+							"text": "See the page: "
+						},
+						{
+							"target": "_blank",
+							"type": "a",
+							"url": "https://example.com/garden",
+							"children": [
+								{
+									"text": "example link"
+								}
+							]
+						}
+					]
+				},
+				{
+					"type": "blockquote",
+					"children": [
+						{
+							"type": "p",
+							"children": [
+								{
+									"text": "A quoted line"
+								}
+							]
+						},
+						{
+							"type": "p",
+							"children": [
+								{
+									"text": "A second quoted line"
+								}
+							]
+						}
+					]
+				},
+				{
+					"type": "hr",
+					"children": [
+						{
+							"text": ""
+						}
+					]
+				},
+				{
+					"type": "code_block",
+					"lang": "typescript",
+					"children": [
+						{
+							"type": "code_line",
+							"children": [
+								{
+									"text": "const seeds = 12;"
+								}
+							]
+						},
+						{
+							"type": "code_line",
+							"children": [
+								{
+									"text": "\tconsole.log(seeds);"
+								}
+							]
+						}
+					]
+				},
+				{
+					"type": "table",
+					"colSizes": [120, 200, 0],
+					"children": [
+						{
+							"type": "tr",
+							"children": [
+								{
+									"type": "th",
+									"children": [
+										{
+											"type": "p",
+											"children": [
+												{
+													"text": "Bed"
+												}
+											]
+										}
+									]
+								},
+								{
+									"type": "th",
+									"children": [
+										{
+											"type": "p",
+											"children": [
+												{
+													"text": "Crop"
+												}
+											]
+										}
+									]
+								},
+								{
+									"type": "th",
+									"children": [
+										{
+											"type": "p",
+											"children": [
+												{
+													"text": "Sown"
+												}
+											]
+										}
+									]
+								}
+							]
+						},
+						{
+							"type": "tr",
+							"children": [
+								{
+									"type": "td",
+									"children": [
+										{
+											"type": "p",
+											"children": [
+												{
+													"text": "A"
+												}
+											]
+										}
+									]
+								},
+								{
+									"type": "td",
+									"background": "#fde68a",
+									"children": [
+										{
+											"type": "p",
+											"children": [
+												{
+													"text": "Beans"
+												}
+											]
+										}
+									]
+								},
+								{
+									"type": "td",
+									"children": [
+										{
+											"type": "p",
+											"children": [
+												{
+													"text": "May"
+												}
+											]
+										}
+									]
+								}
+							]
+						},
+						{
+							"type": "tr",
+							"children": [
+								{
+									"type": "td",
+									"children": [
+										{
+											"type": "p",
+											"children": [
+												{
+													"text": "B"
+												}
+											]
+										}
+									]
+								},
+								{
+									"type": "td",
+									"children": [
+										{
+											"type": "p",
+											"children": [
+												{
+													"text": "Kale"
+												}
+											]
+										}
+									]
+								},
+								{
+									"type": "td",
+									"children": [
+										{
+											"type": "p",
+											"children": [
+												{
+													"text": ""
+												}
+											]
+										}
+									]
+								}
+							]
+						}
+					]
+				},
+				{
+					"type": "table",
+					"children": [
+						{
+							"type": "tr",
+							"children": [
+								{
+									"type": "td",
+									"colSpan": 2,
+									"children": [
+										{
+											"type": "p",
+											"children": [
+												{
+													"text": "Across two"
+												}
+											]
+										}
+									]
+								}
+							]
+						},
+						{
+							"type": "tr",
+							"children": [
+								{
+									"type": "td",
+									"children": [
+										{
+											"type": "p",
+											"children": [
+												{
+													"text": "left"
+												}
+											]
+										}
+									]
+								},
+								{
+									"type": "td",
+									"children": [
+										{
+											"type": "p",
+											"children": [
+												{
+													"text": "right"
+												}
+											]
+										}
+									]
+								}
+							]
+						}
+					]
+				},
+				{
+					"type": "toggle",
+					"children": [
+						{
+							"text": "A toggle with two lines under it"
+						}
+					]
+				},
+				{
+					"type": "p",
+					"indent": 1,
+					"children": [
+						{
+							"text": "Hidden line one"
+						}
+					]
+				},
+				{
+					"type": "p",
+					"indent": 1,
+					"children": [
+						{
+							"text": "Hidden line two"
+						}
+					]
+				},
+				{
+					"type": "p",
+					"indent": 2,
+					"children": [
+						{
+							"text": "An indented paragraph"
+						}
+					]
+				},
+				{
+					"type": "p",
+					"indent": 1,
+					"listStyleType": "disc",
+					"children": [
+						{
+							"text": "Bullet"
+						}
+					]
+				},
+				{
+					"type": "p",
+					"indent": 2,
+					"listStyleType": "disc",
+					"children": [
+						{
+							"text": "Nested bullet"
+						}
+					]
+				},
+				{
+					"type": "p",
+					"indent": 1,
+					"listStyleType": "decimal",
+					"children": [
+						{
+							"text": "Fifth step"
+						}
+					]
+				},
+				{
+					"type": "p",
+					"indent": 1,
+					"listStyleType": "decimal",
+					"listStart": 2,
+					"children": [
+						{
+							"text": "Sixth step"
+						}
+					]
+				},
+				{
+					"type": "p",
+					"indent": 1,
+					"listStyleType": "todo",
+					"checked": true,
+					"children": [
+						{
+							"text": "Done task"
+						}
+					]
+				},
+				{
+					"type": "p",
+					"indent": 1,
+					"listStyleType": "todo",
+					"checked": false,
+					"listStart": 2,
+					"children": [
+						{
+							"text": "Open task"
+						}
+					]
+				},
+				{
+					"type": "h2",
+					"indent": 1,
+					"listStyleType": "disc",
+					"children": [
+						{
+							"text": "A heading that is a list item"
+						}
+					]
+				},
+				{
+					"type": "callout",
+					"icon": "💡",
+					"variant": "info",
+					"backgroundColor": "#dbeafe",
+					"children": [
+						{
+							"text": "Water in the evening. "
+						},
+						{
+							"bold": true,
+							"text": "Not at noon."
+						}
+					]
+				},
+				{
+					"type": "column_group",
+					"children": [
+						{
+							"type": "column",
+							"width": "40%",
+							"children": [
+								{
+									"type": "p",
+									"children": [
+										{
+											"text": "Left column"
+										}
+									]
+								}
+							]
+						},
+						{
+							"type": "column",
+							"width": "60%",
+							"children": [
+								{
+									"type": "p",
+									"children": [
+										{
+											"text": "Right column"
+										}
+									]
+								},
+								{
+									"type": "p",
+									"indent": 1,
+									"listStyleType": "disc",
+									"children": [
+										{
+											"text": "with a bullet"
+										}
+									]
+								}
+							]
+						}
+					]
+				},
+				{
+					"type": "img",
+					"url": "/api/notes/files/fixturefile1",
+					"width": 320,
+					"align": "left",
+					"isUpload": true,
+					"caption": [
+						{
+							"text": "The beds in spring"
+						}
+					],
+					"children": [
+						{
+							"text": ""
+						}
+					]
+				},
+				{
+					"type": "media_embed",
+					"url": "https://www.youtube.com/watch?v=aaaaaaaaaaa",
+					"provider": "youtube",
+					"id": "aaaaaaaaaaa",
+					"children": [
+						{
+							"text": ""
+						}
+					]
+				},
+				{
+					"type": "file",
+					"url": "/api/notes/files/fixturefile2",
+					"name": "planting-plan.pdf",
+					"isUpload": true,
+					"children": [
+						{
+							"text": ""
+						}
+					]
+				},
+				{
+					"type": "placeholder",
+					"mediaType": "file",
+					"children": [
+						{
+							"text": ""
+						}
+					]
+				},
+				{
+					"type": "p",
+					"children": [
+						{
+							"text": "Unfinished command "
+						},
+						{
+							"type": "slash_input",
+							"children": [
+								{
+									"text": ""
+								}
+							]
+						}
+					]
+				},
+				{
+					"type": "p",
+					"children": [
+						{
+							"text": "Last line, typed and then changed once more."
+						}
+					]
+				},
+				{
+					"type": "p",
+					"children": [
+						{
+							"text": ""
+						}
+					]
+				}
+			]
+		},
+		"updatesOnly": {
+			"id": "fixturenote4",
+			"content": [
+				{
+					"type": "h2",
+					"children": [
+						{
+							"text": "Shopping"
+						}
+					]
+				},
+				{
+					"type": "p",
+					"indent": 1,
+					"listStyleType": "disc",
+					"children": [
+						{
+							"text": "Twine"
+						}
+					]
+				},
+				{
+					"type": "p",
+					"indent": 1,
+					"listStyleType": "disc",
+					"children": [
+						{
+							"text": "Labels"
+						}
+					]
+				},
+				{
+					"type": "p",
+					"children": [
+						{
+							"text": "Compost, two bags and pots"
+						}
+					]
+				},
+				{
+					"type": "p",
+					"children": [
+						{
+							"text": ""
+						}
+					]
+				}
+			]
+		},
+		"snapshotOnly": {
+			"id": "fixturenote5",
+			"content": [
+				{
+					"type": "h1",
+					"children": [
+						{
+							"text": "Seed swap"
+						}
+					]
+				},
+				{
+					"type": "p",
+					"children": [
+						{
+							"text": "Bring the labelled envelopes."
+						}
+					]
+				},
+				{
+					"type": "table",
+					"children": [
+						{
+							"type": "tr",
+							"children": [
+								{
+									"type": "th",
+									"children": [
+										{
+											"type": "p",
+											"children": [
+												{
+													"text": "Seed"
+												}
+											]
+										}
+									]
+								},
+								{
+									"type": "th",
+									"children": [
+										{
+											"type": "p",
+											"children": [
+												{
+													"text": "Count"
+												}
+											]
+										}
+									]
+								}
+							]
+						},
+						{
+							"type": "tr",
+							"children": [
+								{
+									"type": "td",
+									"children": [
+										{
+											"type": "p",
+											"children": [
+												{
+													"text": "Peas"
+												}
+											]
+										}
+									]
+								},
+								{
+									"type": "td",
+									"children": [
+										{
+											"type": "p",
+											"children": [
+												{
+													"text": "30"
+												}
+											]
+										}
+									]
+								}
+							]
+						}
+					]
+				},
+				{
+					"type": "p",
+					"children": [
+						{
+							"text": ""
+						}
+					]
+				}
+			]
+		},
+		"trashed": {
+			"id": "fixturenote6",
+			"content": [
+				{
+					"type": "p",
+					"children": [
+						{
+							"text": "An old list nobody needs for now."
+						}
+					]
+				},
+				{
+					"type": "callout",
+					"children": [
+						{
+							"text": "Kept in the trash"
+						}
+					]
+				},
+				{
+					"type": "p",
+					"children": [
+						{
+							"text": ""
+						}
+					]
+				}
+			]
+		}
+	}
+}
