@@ -46,6 +46,7 @@ import {
 	memoryDirs,
 } from "./location.js";
 import { createMemoryMachines, type MemoryMachines } from "./machines.js";
+import { createMemoryMcp } from "./mcp.js";
 import { createMoveJob } from "./move-job.js";
 import type { MemoryNasBind } from "./nas-bind.js";
 import {
@@ -66,6 +67,7 @@ import {
 	registerMemoryRoute,
 } from "./route.js";
 import { createSearch, type Search } from "./search.js";
+import { createMemoryTools, type MemoryTools } from "./tools.js";
 import { createViews, type MemoryViews } from "./views.js";
 
 // Memory's parts, put together in one place. Nothing here runs while the feature `memory` is off: no folder, no key, no
@@ -156,6 +158,8 @@ export interface Memory {
 	raw: RawStore;
 	/** The short facts neod keeps, with their history. */
 	facts: Facts;
+	/** What the memory tools answer. */
+	tools: MemoryTools;
 	/** Drawing facts from sessions: the model and what waits for it. */
 	draw: { model: DrawModel; queue: DrawQueue };
 	/** The rows of "Only facts" sessions that wait for their facts. */
@@ -535,6 +539,17 @@ export function createMemory(deps: MemoryDeps): Memory {
 			void keep.run().catch(failed("memory: old conversations stayed"));
 		},
 	};
+	const search =
+		client && indexer
+			? createSearch({
+					db,
+					client,
+					going: indexer.going,
+					rebuilding: () => indexer.rebuildPercent() !== null,
+					ready: indexer.ready,
+				})
+			: undefined;
+	const tools = createMemoryTools({ db, facts, views, search, clock });
 	return {
 		devices,
 		machines: createMemoryMachines({
@@ -555,16 +570,8 @@ export function createMemory(deps: MemoryDeps): Memory {
 		keep,
 		views,
 		rebuild: indexer?.rebuild,
-		search:
-			client &&
-			indexer &&
-			createSearch({
-				db,
-				client,
-				going: indexer.going,
-				rebuilding: () => indexer.rebuildPercent() !== null,
-				ready: indexer.ready,
-			}),
+		search,
+		tools,
 		export: exporter,
 		restore,
 		async backupSource() {
@@ -621,6 +628,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 			limits: deps.limits,
 			log,
 			delivered: queue.delivered,
+			mcp: createMemoryMcp({ db, tools, projects, log }),
 			stored(session) {
 				for (const listener of listeners)
 					try {

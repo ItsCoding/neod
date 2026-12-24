@@ -67,12 +67,15 @@ const registryOf = (...tools: ToolDef<unknown>[]) => {
 };
 
 describe("the exclusion list", () => {
-	test("is the five chat-only tools of the spec", () => {
+	test("is the chat-only tools of the spec and all of Memory", () => {
 		expect([...MCP_EXCLUDED].sort()).toEqual([
 			"computer",
 			"machine_use",
 			"memory_forget",
+			"memory_project",
+			"memory_read",
 			"memory_remember",
+			"memory_search",
 			"web_access",
 		]);
 	});
@@ -102,6 +105,8 @@ describe("the exclusion list", () => {
 			db: {},
 			shellGate,
 			vm: { driver: {}, shellGate },
+			// Memory on: its tools are there, and none of them is offered
+			memoryTools: {},
 		};
 		registerToolModules(registry, deps, toolModules);
 		registerToolModules(registry, deps, [
@@ -1858,7 +1863,10 @@ const EXCLUDED_IN_REAL_REGISTRY: string[] = [
 	"machine_use",
 	"machine_wait",
 	"memory_forget",
+	"memory_project",
+	"memory_read",
 	"memory_remember",
+	"memory_search",
 	"web_access",
 ];
 const OFFERED: string[] = [

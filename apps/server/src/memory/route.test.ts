@@ -200,6 +200,7 @@ describe("who is let in", () => {
 			session: "s1",
 			rows: [message("u1")],
 		}),
+		mcp: () => ({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
 	};
 	const written = () => [
 		h.db.select().from(memoryProject).all().length,

@@ -6,6 +6,7 @@ import { writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
 import type { Db } from "../db/open.js";
 import type { FilesGateDeps } from "../files/gate.js";
+import type { MemoryTools } from "../memory/tools.js";
 import type { NotesService } from "../notes/events.js";
 import { appRouter } from "../routers/index.js";
 import type { SecretStore } from "../secrets/store.js";
@@ -83,6 +84,8 @@ export interface AssistantWiringDeps extends FilesGateDeps {
 	/** The app builder's service: `container_exec` and the class of its calls need it. Given only while Docker is on. */
 	apps?: AppService;
 	vmDriver?: VmToolDeps["driver"];
+	/** What the memory tools answer; given only while Memory is on. */
+	memoryTools?: MemoryTools;
 	options?: AssistantOptions;
 }
 
@@ -172,6 +175,7 @@ export function createAssistant(deps: AssistantWiringDeps): Assistant {
 			dockerSecretValues: deps.dockerSecretValues,
 		}),
 		...(deps.apps && { apps: deps.apps }),
+		...(deps.memoryTools && { memoryTools: deps.memoryTools }),
 		// The VM tools' own gate is the run's shell gate: every call that types, clicks, runs a command or writes a file goes through it.
 		...(deps.vmDriver && { vm: { driver: deps.vmDriver, shellGate } }),
 	};
