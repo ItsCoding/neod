@@ -1,22 +1,23 @@
 import { MemoryKind, type Passage } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Icon, type IconName } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Empty, Skeleton } from "@/components/ui/empty";
-import { Menu } from "@/components/ui/menu";
 import { Progress } from "@/components/ui/progress";
 import { errorText } from "@/lib/errors";
 import { formatDate, formatShortDate, formatTime } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
 import { AddComputerDialog } from "./AddComputerDialog";
+import { FilterChip } from "./FilterChip";
 import { MemoryFrame } from "./MemoryFrame";
 import { matchCount, nameOf, numberOf, plural, type TimeFilter } from "./model";
 import { memoryKeys, useNames, useOverview, useProjects } from "./queries";
 import { SafeText, visible } from "./safe-text";
 import { type Filters, NO_FILTERS, setSearch, useSearch } from "./search-store";
+import { setTimeline } from "./timeline-store";
 import { isNotReady, isNotRunning, useSearchResults } from "./use-search";
 
 export const KINDS: Record<
@@ -45,35 +46,6 @@ const EXAMPLES = [
 	"no space left",
 	"time zone",
 ];
-
-function FilterChip({
-	value,
-	options,
-	onPick,
-}: {
-	value: string;
-	options: [string, string][];
-	onPick: (value: string) => void;
-}) {
-	const current = options.find(([v]) => v === value) ?? options[0];
-	const label = current?.[1] ?? "";
-	return (
-		<Menu
-			label={label}
-			items={options.map(([v, l]) => ({
-				label: l,
-				checked: v === value,
-				onSelect: () => onPick(v),
-			}))}
-			trigger={
-				<button type="button" className={value ? "chip is-active" : "chip"}>
-					{visible(label)}
-					<Icon name="chevron-down" size="xs" />
-				</button>
-			}
-		/>
-	);
-}
 
 function FilterChips() {
 	const { filters } = useSearch();
@@ -356,6 +328,8 @@ export function SearchPage() {
 	const { q } = useSearch();
 	const overview = useOverview();
 	const [adding, setAdding] = useState(false);
+	// a conversation opened from here leads back here
+	useEffect(() => setTimeline({ origin: "search" }), []);
 	const data = overview.data;
 
 	let body: React.ReactNode;

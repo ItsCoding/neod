@@ -24,9 +24,11 @@ import {
 	shownAnswer,
 	summarize,
 } from "./model";
+import { ProjectNumbers } from "./ProjectNumbers";
 import { memoryKeys, useComputers, useNames, useProject } from "./queries";
 import { visible } from "./safe-text";
 import { NO_FILTERS, setSearch } from "./search-store";
+import { setTimeline } from "./timeline-store";
 
 const FACTS_NOTE =
 	"Only facts starts with a later version of neod and needs the Assistant’s key. Until then that computer sends no conversation from this folder.";
@@ -375,6 +377,8 @@ export function ProjectPage({ id }: { id: string }) {
 					</div>
 				</section>
 
+				<ProjectNumbers project={id} />
+
 				{hasStored ? (
 					<>
 						<section className="card">
@@ -400,9 +404,10 @@ export function ProjectPage({ id }: { id: string }) {
 													className="lrow is-link mm-session"
 													href={`/memory/c/${session.id}`}
 													key={session.id}
-													onClick={() =>
-														setSearch({ q: "", filters: NO_FILTERS })
-													}
+													onClick={() => {
+														setTimeline({ origin: "search" });
+														setSearch({ q: "", filters: NO_FILTERS });
+													}}
 												>
 													<div className="name-2">
 														<b>

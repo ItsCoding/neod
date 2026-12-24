@@ -1,4 +1,4 @@
-import type { MemorySearchRequest } from "@neo/shared";
+import type { MemorySearchRequest, MemoryTimelineRequest } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { trpcClient } from "@/lib/trpc";
 import { useInFrontInterval } from "@/lib/visible-interval";
@@ -16,6 +16,9 @@ export const memoryKeys = {
 	agentFiles: ["memory", "agentFiles"] as const,
 	agentFile: (name: string) => ["memory", "agentFiles", name] as const,
 	agentRights: ["memory", "agentRights"] as const,
+	timeline: (input: MemoryTimelineRequest) =>
+		["memory", "timeline", input] as const,
+	timelineSettings: ["memory", "timelineSettings"] as const,
 	search: (input: MemorySearchRequest) => ["memory", "search", input] as const,
 	conversation: (session: string, at: number) =>
 		["memory", "conversation", session, at] as const,
@@ -66,4 +69,26 @@ export function useComputers(every = POLL_MS) {
 export function useNames(): ReadonlyMap<string, string> {
 	const computers = useComputers().data;
 	return new Map(computers?.map((c) => [c.id, c.name]));
+}
+
+export function useTimelineSettings() {
+	return useQuery({
+		queryKey: memoryKeys.timelineSettings,
+		queryFn: () => trpcClient.memory.timeline.settings.query(),
+	});
+}
+
+/** `request`: null until the settings say when a day ends. */
+export function useTimeline(request: MemoryTimelineRequest | null) {
+	const key = memoryKeys.timeline(request ?? { from: 0, to: 0 });
+	const interval = useInFrontInterval(POLL_MS, key);
+	return useQuery({
+		queryKey: key,
+		queryFn: () =>
+			trpcClient.memory.timeline.range.query(request as MemoryTimelineRequest),
+		enabled: request !== null,
+		refetchInterval: interval,
+		// the week before stays on screen while another is read
+		placeholderData: (before) => before,
+	});
 }

@@ -3,6 +3,10 @@ import { type AnyPageDef, definePage } from "@/page-def";
 
 /** The screens load only when a Memory window opens. */
 const Search = lazyRouteComponent(() => import("./SearchPage"), "SearchPage");
+const Timeline = lazyRouteComponent(
+	() => import("./TimelinePage"),
+	"TimelinePage",
+);
 const Conversation = lazyRouteComponent(
 	() => import("./ConversationPage"),
 	"ConversationPage",
@@ -49,6 +53,7 @@ const page = (
 // Memory: one window. The address holds ids and row numbers only, never what was typed or what a conversation says.
 export const memoryPages: AnyPageDef[] = [
 	page("/memory", "Search", () => <Search />),
+	page("/memory/timeline", "Timeline", () => <Timeline />),
 	definePage({
 		path: "/memory/c/$id",
 		app: "memory",

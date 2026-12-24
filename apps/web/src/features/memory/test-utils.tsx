@@ -30,6 +30,9 @@ export type Api = {
 		computers: { list: Q } & Record<"remove" | "setGrants", M>;
 		agentFiles: Record<"list" | "read" | "rights", Q> &
 			Record<"delete" | "setAssistant" | "setComputer", M>;
+		timeline: Record<"range" | "place" | "settings", Q> &
+			Record<"noteAdd" | "noteDelete" | "setSettings", M>;
+		usage: Record<"limits" | "spend" | "days", Q>;
 		storage: Record<"get" | "keepSize" | "deleteSize", Q> &
 			Record<
 				"setKeep" | "delete" | "move" | "stopMove" | "export" | "rebuild",
@@ -66,6 +69,15 @@ export const makeApi = (): Api => ({
 			setAssistant: mutate(),
 			setComputer: mutate(),
 		},
+		timeline: {
+			range: query(),
+			place: query(),
+			settings: query(),
+			noteAdd: mutate(),
+			noteDelete: mutate(),
+			setSettings: mutate(),
+		},
+		usage: { limits: query(), spend: query(), days: query() },
 		storage: {
 			rebuild: mutate(),
 			get: query(),

@@ -18,6 +18,12 @@ export function MemorySidebar() {
 				{
 					id: "search",
 					items: [
+						{
+							id: "timeline",
+							label: "Timeline",
+							href: "/memory/timeline",
+							icon: "history",
+						},
 						{ id: "search", label: "Search", href: "/memory", icon: "search" },
 					],
 				},

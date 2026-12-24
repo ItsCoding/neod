@@ -27,6 +27,12 @@ export const memoryNav: AppNav = {
 	app: "memory",
 	native: true,
 	roots: [
+		{
+			id: "timeline",
+			label: "Timeline",
+			href: "/memory/timeline",
+			icon: "history",
+		},
 		{ id: "search", label: "Search", href: "/memory", icon: "search" },
 		{
 			id: "projects",

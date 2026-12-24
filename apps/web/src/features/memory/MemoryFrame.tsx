@@ -17,7 +17,13 @@ import { memoryKeys, useProjects } from "./queries";
 import "./memory.css";
 
 export type MemorySection =
-	"search" | "projects" | "computers" | "files" | "storage";
+	| "search"
+	| "timeline"
+	| "usage"
+	| "projects"
+	| "computers"
+	| "files"
+	| "storage";
 
 /**
  * The frame of every Memory page. In the native shell the title bar or the navigation bar carries the title and the sidebar or
