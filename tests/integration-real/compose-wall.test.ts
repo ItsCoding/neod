@@ -6,6 +6,10 @@ import {
 	DOCKER_CONFIG_DIR,
 	dockerEnv,
 } from "../../packages/host/src/docker/env.js";
+import {
+	WALL_FIXED,
+	WALL_RIGHTS,
+} from "../../packages/host/src/docker/wall.js";
 import { sandboxUnit } from "../support/process-sources.js";
 import {
 	cleanupInnerDocker,
@@ -62,26 +66,8 @@ interface Rule {
 	path: string;
 }
 
-/** What every call gets besides the folders of its stack. A path that is not there is left out. */
-const FIXED: Rule[] = [
-	{ kind: "rx", path: "/usr" },
-	...[
-		"/etc/ssl/certs",
-		"/etc/docker/certs.d",
-		"/etc/resolv.conf",
-		"/etc/hosts",
-		"/etc/nsswitch.conf",
-		"/etc/gai.conf",
-		"/etc/ld.so.cache",
-		"/etc/passwd",
-		"/etc/group",
-		"/etc/localtime",
-		"/dev/urandom",
-		// Compose and buildx read the CPU variant from it on arm64; without it they log an error and go on
-		"/proc/cpuinfo",
-	].map((path): Rule => ({ kind: "ro", path })),
-	{ kind: "rw", path: "/dev/null" },
-];
+/** What every call gets besides the folders of its stack, as neod gives it. A path that is not there is left out. */
+const FIXED: readonly Rule[] = WALL_FIXED;
 
 /** Paths a run turned out to need beyond the list above. */
 const learned: Rule[] = [];
@@ -128,12 +114,12 @@ allow() {
 	local kind=$1 path=$2 access
 	[ -n "$path" ] && [ -e "$path" ] || return 0
 	case $kind in
-	ro) access=read-file; [ -d "$path" ] && access=$access,read-dir ;;
-	rx) access=read-file,execute; [ -d "$path" ] && access=$access,read-dir ;;
-	rw)
-		access=read-file,write-file,truncate
-		[ -d "$path" ] && access=$access,read-dir,make-dir,make-reg,make-sym,make-sock,make-fifo,remove-dir,remove-file,refer
-		;;
+${Object.entries(WALL_RIGHTS)
+	.map(
+		([kind, rights]) =>
+			`	${kind}) access=${rights.file}; [ -d "$path" ] && access=${rights.dir} ;;`,
+	)
+	.join("\n")}
 	esac
 	rules+=(--landlock-rule "path-beneath:$access:$path")
 }`;
