@@ -224,6 +224,13 @@ describe("signEverybodyOut", () => {
 			{ id: "guest3", state: "removed", updated_at: 3 },
 			{ id: "guest4", state: "off", updated_at: 4 },
 		]);
+		// whoever is not removed is marked: switching them on says that the passkeys are as in the backup
+		expect(
+			read(
+				path,
+				"select id from app_person where restored_at is not null order by id",
+			),
+		).toEqual([{ id: "guest1" }, { id: "guest2" }, { id: "guest4" }]);
 		expect(
 			read(path, "select state from app_person where kind = 'owner'"),
 		).toEqual([{ state: "active" }]);

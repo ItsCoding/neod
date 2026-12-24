@@ -8,7 +8,12 @@ import {
 import { and, eq, ne } from "drizzle-orm";
 import { writeAudit } from "../auth/audit.js";
 import type { Db } from "../db/open.js";
-import { appAccess, appPerson } from "../db/schema.js";
+import {
+	appAccess,
+	appClient,
+	appPerson,
+	stackExposure,
+} from "../db/schema.js";
 import type { By } from "./guests.js";
 
 // Which guest may open which address. A right is kept by the owner of the route, not by the route's id: routes are deleted
@@ -166,6 +171,109 @@ export function accessOf(
 	return shareable(routes).filter(({ owner }) =>
 		had.has(keyOf(owner.kind, ownerRefOf(owner), ownerSlotOf(owner))),
 	);
+}
+
+/** A right on an address that has no route now, so it is in no list of addresses: a stack's name switched off. */
+export interface AwayRight {
+	/** Names the right for `takeAway`; it says nothing else. */
+	key: string;
+	/** The label of the address, or the name its sign-in had. */
+	name: string;
+}
+
+const awayRows = (
+	db: Db,
+	personId: string,
+	routes: readonly GatewayRoute[],
+) => {
+	const there = new Set(
+		routes.map(({ owner }) =>
+			keyOf(owner.kind, ownerRefOf(owner), ownerSlotOf(owner)),
+		),
+	);
+	return db
+		.select()
+		.from(appAccess)
+		.where(eq(appAccess.personId, personId))
+		.all()
+		.filter(
+			(row) => !there.has(keyOf(row.ownerKind, row.ownerRef, row.ownerSlot)),
+		);
+};
+
+/** The rights of this person that wait for their address to come back: it opens to them again when it does. */
+export function awayOf(
+	db: Db,
+	personId: string,
+	routes: readonly GatewayRoute[],
+): AwayRight[] {
+	return awayRows(db, personId, routes).map((row) => {
+		const stackName =
+			row.ownerKind === "stack"
+				? db
+						.select({ name: stackExposure.label })
+						.from(stackExposure)
+						.where(
+							and(
+								eq(stackExposure.id, row.ownerSlot),
+								eq(stackExposure.stackId, row.ownerRef),
+							),
+						)
+						.get()?.name
+				: undefined;
+		const signInName = () =>
+			db
+				.select({ name: appClient.name })
+				.from(appClient)
+				.where(
+					and(
+						eq(appClient.ownerKind, row.ownerKind),
+						eq(appClient.ownerRef, row.ownerRef),
+						eq(appClient.ownerSlot, row.ownerSlot),
+					),
+				)
+				.get()?.name;
+		return {
+			key: `${row.ownerKind}:${row.ownerRef}:${row.ownerSlot}`,
+			name: stackName ?? signInName() ?? `${row.ownerKind} ${row.ownerRef}`,
+		};
+	});
+}
+
+/** Takes a right that `awayOf` named. NOT_FOUND when the guest has none under this key. */
+export function takeAway(
+	db: Db,
+	now: number,
+	personId: string,
+	key: string,
+	routes: readonly GatewayRoute[],
+	by: By,
+): void {
+	db.transaction(() => {
+		guestState(db, personId);
+		const row = awayRows(db, personId, routes).find(
+			(r) => `${r.ownerKind}:${r.ownerRef}:${r.ownerSlot}` === key,
+		);
+		if (!row)
+			throw new NeoError("NOT_FOUND", "This guest has no such address.");
+		db.delete(appAccess)
+			.where(
+				and(
+					eq(appAccess.personId, personId),
+					eq(appAccess.ownerKind, row.ownerKind),
+					eq(appAccess.ownerRef, row.ownerRef),
+					eq(appAccess.ownerSlot, row.ownerSlot),
+				),
+			)
+			.run();
+		writeAudit(db, now, {
+			action: "guest.app.taken",
+			target: personId,
+			...(by.actor === undefined ? {} : { actor: by.actor }),
+			...(by.ip === undefined ? {} : { ip: by.ip }),
+			detail: { ...by.detail, address: key },
+		});
+	});
 }
 
 /** How many guests were given this address; removed ones are not counted. */

@@ -43,6 +43,8 @@ export interface GuestRecord {
 	stateSince: number;
 	/** The end of the open invitation link; null: none is open. */
 	inviteUntil: number | null;
+	/** A restore passed over them and they were not switched on since: their passkeys are as in the backup. */
+	fromBackup: boolean;
 }
 
 /** An open invitation, or why one that was made here is over. */
@@ -60,7 +62,8 @@ export interface Guests {
 	/** Null: no invitation has this secret. */
 	invitation(secret: string): Invitation | null;
 	switchOff(id: string, by: By): void;
-	switchOn(id: string, by: By): void;
+	/** `fromBackup`: neod was restored since they were last switched on, so their passkeys are as in the backup. */
+	switchOn(id: string, by: By): { fromBackup: boolean };
 	remove(id: string, by: By): void;
 	undo(id: string, by: By): void;
 	signOutEverywhere(id: string, by: By): void;
@@ -108,6 +111,7 @@ export function createGuests(
 			createdAt: row.createdAt,
 			stateSince: row.updatedAt,
 			inviteUntil: open && open.until > now ? open.until : null,
+			fromBackup: row.restoredAt !== null,
 		};
 	};
 
@@ -306,7 +310,7 @@ export function createGuests(
 		},
 
 		switchOn(id, by) {
-			db.transaction(() => {
+			const fromBackup = db.transaction(() => {
 				const row = must(id);
 				removedAlready(row);
 				if (row.state === "off") {
@@ -317,9 +321,16 @@ export function createGuests(
 						.get();
 					setState(row, passkey ? "active" : "invited");
 				}
+				if (row.restoredAt !== null)
+					db.update(appPerson)
+						.set({ restoredAt: null })
+						.where(and(eq(appPerson.id, id), eq(appPerson.kind, "guest")))
+						.run();
 				note("guest.switched-on", id, by);
+				return row.restoredAt !== null;
 			});
 			changed();
+			return { fromBackup };
 		},
 
 		remove(id, by) {

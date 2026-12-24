@@ -143,7 +143,8 @@ database of the backup, the restore stops and nothing changes.
 - **Connect Claude Code and the iPhone upload again**, and every other tool that used an API token. For Claude Code make a new
   token in Settings > API tokens ([api-tokens.md](api-tokens.md)); for the iPhone Shortcut make a new upload token in
   Drop > Settings and put it into the Shortcut ([drop.md](drop.md#the-iphone-shortcut)).
-- Guests of your apps are switched off: switch on those who should get in again
+- Guests of your apps are switched off: switch on those who should get in again, and remove the passkeys of theirs that
+  you had removed since the backup
   ([app-login.md](app-login.md#after-a-restore)).
 - Password, second factor, recovery codes, passkeys, Drop links and the browsers that get notifications are those of the
   backup. What you changed or removed since then, change or remove once more.

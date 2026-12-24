@@ -88,7 +88,7 @@ export function maskSecrets(value: unknown, depth = 0): unknown {
 // ---- the read-only summaries ----
 
 type Caller = ToolCtx["caller"];
-type Summary = (caller: Caller) => Promise<unknown>;
+type Summary = (caller: Caller, appLogin: boolean) => Promise<unknown>;
 
 const SECTIONS = [
 	"desktop",
@@ -103,7 +103,7 @@ const SECTIONS = [
 type Section = (typeof SECTIONS)[number];
 
 const summaries: Record<Section, Summary> = {
-	async desktop(caller) {
+	async desktop(caller, appLogin) {
 		const [prefs, apps] = await Promise.all([
 			caller.desktop.prefs.get(),
 			caller.desktop.apps.list(),
@@ -116,7 +116,7 @@ const summaries: Record<Section, Summary> = {
 				url: app.url,
 				icon: app.icon,
 				route: app.route && {
-					routeId: app.route.routeId,
+					...(appLogin && { routeId: app.route.routeId }),
 					label: app.route.label,
 					origin: app.route.origin,
 					auth: app.route.auth,
@@ -312,9 +312,13 @@ const summaries: Record<Section, Summary> = {
 };
 
 /** A section that cannot be read (its feature is off, a service is down) shows as that, not as a failure of the whole call. */
-async function readSection(caller: Caller, section: Section): Promise<unknown> {
+async function readSection(
+	caller: Caller,
+	section: Section,
+	appLogin: boolean,
+): Promise<unknown> {
 	try {
-		return await summaries[section](caller);
+		return await summaries[section](caller, appLogin);
 	} catch (error) {
 		const failure = asFailure(error);
 		return {
@@ -663,7 +667,7 @@ async function exposureOf(
 				url: n.url,
 				access: n.access,
 				auth: n.auth,
-				routeId: n.routeId,
+				...(appLogin && { routeId: n.routeId }),
 			})),
 			direct: view.direct,
 			lanAccess: view.lanAccess,
@@ -723,7 +727,11 @@ export const settingsTools: ToolModule = (registry, deps) => {
 			const out: Record<string, unknown> = {};
 			for (const section of wanted) {
 				if (ctx.signal.aborted) throw new ToolFailure("The run was stopped.");
-				out[section] = await readSection(ctx.caller, section);
+				out[section] = await readSection(
+					ctx.caller,
+					section,
+					Boolean(deps.appLogin),
+				);
 			}
 			const text = json(out);
 			return {

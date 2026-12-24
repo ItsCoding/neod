@@ -160,6 +160,11 @@ export type GuestAdd = z.infer<typeof GuestAdd>;
 export const GuestRef = z.strictObject({ id: PersonId });
 /** `guests.give`, `take`: `app` is the id of an address. */
 export const GuestApp = z.strictObject({ id: PersonId, app: RouteId });
+/** `guests.take` also takes a right on an address that is switched off: `away` is its key in the list. */
+export const GuestTake = z.union([
+	GuestApp,
+	z.strictObject({ id: PersonId, away: z.string().min(1).max(200) }),
+]);
 /** `guests.signOutApp`: `grant` as the list names it. */
 export const GuestSignOutApp = z.strictObject({
 	id: PersonId,
@@ -179,6 +184,25 @@ export const GuestLink = z.strictObject({
 });
 export type GuestLink = z.infer<typeof GuestLink>;
 
+/**
+ * What `guests.switchOn` answers. `fromBackup` is there when neod was restored since: the guest's passkeys are as in the
+ * backup, one removed after it included, and these are they, to be removed where they should not work.
+ */
+export const GuestSwitchedOn = z.strictObject({
+	ok: z.literal(true),
+	fromBackup: z
+		.array(
+			z.strictObject({
+				id: z.string(),
+				name: z.string(),
+				createdAt: z.number().int(),
+				lastUsedAt: z.number().int().nullable(),
+			}),
+		)
+		.optional(),
+});
+export type GuestSwitchedOn = z.infer<typeof GuestSwitchedOn>;
+
 /** One guest of `guests.list`; removed ones are listed too, without passkeys and sessions, with the apps they had. */
 export const GuestView = z.strictObject({
 	id: PersonId,
@@ -193,6 +217,12 @@ export const GuestView = z.strictObject({
 	apps: z.array(RouteId),
 	/** The end of the open invitation link; null: none is open. */
 	inviteUntil: z.number().int().nullable(),
+	/** Set while neod was restored and the guest not switched on since: their passkeys are as in the backup. */
+	fromBackup: z.literal(true).optional(),
+	/** Rights on addresses that are switched off now, with what `take` names them by. */
+	away: z
+		.array(z.strictObject({ key: z.string(), name: z.string() }))
+		.optional(),
 	passkeys: z.array(
 		z.strictObject({
 			id: z.string(),

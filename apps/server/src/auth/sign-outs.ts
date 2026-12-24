@@ -85,6 +85,13 @@ export function signEverybodyOut(database: string, now: number): string | null {
 						"update app_person set state = 'off', updated_at = ? where kind = 'guest' and state in ('invited', 'active')",
 					)
 					.run(now);
+			// their passkeys are as the backup had them, one removed since included: switching them on says so
+			if (columns("app_person").has("restored_at"))
+				open
+					.prepare(
+						"update app_person set restored_at = ? where kind = 'guest' and state != 'removed'",
+					)
+					.run(now);
 			if (has("app_assistant_access"))
 				open
 					.prepare(

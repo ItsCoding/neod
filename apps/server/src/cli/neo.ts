@@ -25,10 +25,13 @@ import { storedClient } from "../app-login/clients.js";
 import { keepGone } from "../app-login/gone.js";
 import {
 	accessOf,
+	awayOf,
 	giveAccess,
 	shareable,
 	takeAccess,
+	takeAway,
 } from "../app-login/guest-access.js";
+import { createGuestPasskeys } from "../app-login/guest-passkeys.js";
 import { createGuests } from "../app-login/guests.js";
 import {
 	createPassKeys,
@@ -77,7 +80,7 @@ import type { RestoreSelfDeps } from "./restore-self.js";
 import type { WallCheckCliDeps } from "./wall-check.js";
 
 const USAGE =
-	"Usage: neo reset-password | disable-2fa | sessions revoke [<session-id>] | signin unlock | device list | device approve [--button] | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none | app-login show [--keys] | app-login owner --email <address|none> [--name <display name>] | app-login rotate-key [--now] | app-login public [<hostname> tell on|off [--nothing-else-reaches-it]] | app-login guest list | app-login guest add --name <name> --email <address> --short <short name> | app-login guest link|off|on|remove|undo <short name> | app-login guest give|take <short name> <label> | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)";
+	"Usage: neo reset-password | disable-2fa | sessions revoke [<session-id>] | signin unlock | device list | device approve [--button] | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none | app-login show [--keys] | app-login owner --email <address|none> [--name <display name>] | app-login rotate-key [--now] | app-login public [<hostname> tell on|off [--nothing-else-reaches-it]] | app-login guest list | app-login guest add --name <name> --email <address> --short <short name> | app-login guest link|off|on|remove|undo <short name> | app-login guest give|take <short name> <label> | app-login guest passkey-remove <short name> <id> | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)";
 /**
  * A name from the database as one safe field on the terminal: control, C1, separator and bidi characters (and the tab that splits the
  * columns) print as `\u{hex}`, so a name cannot act on the terminal or make a line read differently from what it is.
@@ -385,7 +388,8 @@ type AppLoginCommand =
 			action: "link" | "off" | "on" | "remove" | "undo";
 			short: string;
 	  }
-	| { sub: "guest"; action: "give" | "take"; short: string; label: string };
+	| { sub: "guest"; action: "give" | "take"; short: string; label: string }
+	| { sub: "guest"; action: "passkey-remove"; short: string; passkey: string };
 
 interface PublicTell {
 	hostname: string;
@@ -469,6 +473,10 @@ function parseGuest(rest: string[]): AppLoginCommand | null {
 		return short !== undefined && label !== undefined && args.length === 2
 			? { sub, action, short, label }
 			: null;
+	if (action === "passkey-remove")
+		return short !== undefined && label !== undefined && args.length === 2
+			? { sub, action, short, passkey: label }
+			: null;
 	return null;
 }
 
@@ -490,7 +498,12 @@ function guestCommand(
 		const all = guests.list();
 		if (all.length === 0) io.out("There are no guests.");
 		for (const guest of all) {
-			const apps = accessOf(db, guest.id, routes).map((route) => route.label);
+			const apps = [
+				...accessOf(db, guest.id, routes).map((route) => route.label),
+				...awayOf(db, guest.id, routes).map(
+					(right) => `${printable(right.name)} (switched off)`,
+				),
+			];
 			io.out(
 				[
 					guest.shortName,
@@ -501,6 +514,7 @@ function guestCommand(
 					...(guest.inviteUntil === null
 						? []
 						: [`link open until ${new Date(guest.inviteUntil).toISOString()}`]),
+					...(guest.fromBackup ? ["passkeys as in the backup"] : []),
 				].join("  "),
 			);
 		}
@@ -537,8 +551,28 @@ function guestCommand(
 		link(guest.displayName, guests.newLink(guest.id, by));
 		return EXIT.done;
 	}
+	const passkeys = createGuestPasskeys(db, {
+		now,
+		rpId: () => names?.base ?? null,
+		origin: () => null,
+	});
+	if (command.action === "passkey-remove") {
+		passkeys.remove(guest.id, command.passkey, by, { keepOne: false });
+		io.out(`That passkey of ${guest.shortName} is removed.`);
+		return EXIT.done;
+	}
 	if (command.action === "give" || command.action === "take") {
 		const route = routes.find((r) => r.label === command.label);
+		// an address that is switched off has no route, and what was given stays until it is taken
+		const away =
+			route || command.action === "give"
+				? undefined
+				: awayOf(db, guest.id, routes).find((r) => r.name === command.label);
+		if (away) {
+			takeAway(db, now(), guest.id, away.key, routes, by);
+			io.out(`${command.label} is taken from ${guest.shortName}.`);
+			return EXIT.done;
+		}
 		if (!route) {
 			io.err(`There is no address ${command.label} that a guest can have.`);
 			return EXIT.failed;
@@ -552,11 +586,26 @@ function guestCommand(
 		);
 		return EXIT.done;
 	}
+	let fromBackup = false;
 	if (command.action === "off") guests.switchOff(guest.id, by);
-	else if (command.action === "on") guests.switchOn(guest.id, by);
+	else if (command.action === "on")
+		fromBackup = guests.switchOn(guest.id, by).fromBackup;
 	else if (command.action === "remove") guests.remove(guest.id, by);
 	else guests.undo(guest.id, by);
 	io.out(`${guest.shortName}: ${guests.get(guest.id)?.state}`);
+	const kept = fromBackup ? passkeys.list(guest.id) : [];
+	if (kept.length > 0) {
+		io.out(
+			`neod was restored: these passkeys of ${guest.shortName} are as they were in the backup, so one you removed after it works again.`,
+		);
+		for (const key of kept)
+			io.out(
+				`  ${key.id}  ${printable(key.name)}  added ${new Date(key.createdAt).toISOString()}`,
+			);
+		io.out(
+			`Remove one: sudo neo app-login guest passkey-remove ${guest.shortName} <id>`,
+		);
+	}
 	return EXIT.done;
 }
 
@@ -785,7 +834,15 @@ async function appLogin(
 			}
 			return publicNames(db, now, command.tell, io);
 		}
-		if (command.sub === "guest") return guestCommand(db, now, command, io);
+		if (command.sub === "guest") {
+			// with sign-in off the command line takes access away and gives none
+			const takes = ["list", "take", "off", "remove", "passkey-remove"];
+			if (!takes.includes(command.action) && !listed.includes("app-login")) {
+				io.err("Nothing was changed.");
+				return EXIT.failed;
+			}
+			return guestCommand(db, now, command, io);
+		}
 		const keys = createPassKeys(db, new SecretStore(db, dataKey, now), now);
 		if (command.sub === "show") {
 			if (!command.keys) return showAppLogin(db, now, io);

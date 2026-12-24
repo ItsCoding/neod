@@ -73,10 +73,15 @@ Set your own e-mail first (`sudo neo app-login owner --email <address>`). Then, 
     sudo neo app-login guest give <short name> <address name>
     sudo neo app-login guest list
 
-`off`, `on`, `remove`, `undo`, `take` and `link` work the same way. Through the API (`guests.*`), whatever lets somebody in
-asks for your password. Apps keep their accounts by the e-mail and the short name, so neither changes later, and a removed
-guest's stay refused for others. Only addresses with sign-in let a guest in; neod's own page and VS Code are never given.
-Asking for a sign-in on a desktop-only address lets in the guests who were given it, so neod asks your password for that.
+`off`, `on`, `remove`, `undo`, `take`, `link` and `passkey-remove <short name> <id>` work the same way. Through the API
+(`guests.*`), whatever lets somebody in asks for your password. Apps keep their accounts by the e-mail and the short name, so
+neither changes later, and a removed guest's stay refused for others. Only addresses with sign-in let a guest in; neod's own
+page and VS Code are never given. Asking for a sign-in on a desktop-only address lets in the guests who were given it, so
+neod asks your password for that.
+
+A name that is switched off keeps what guests were given: the list shows it as switched off, `take` takes it away, and
+switched on again it opens to them again. With the feature off the command line only takes away (`list`, `take`, `off`,
+`remove`, `passkey-remove`).
 
 Adding a guest prints a link **once**: `https://login.<zone>/invite#…`. It works once, for three days. Send it to them. They
 see their apps and set up a passkey, on a device that can hold one. A new or a lost device needs a new link
@@ -98,8 +103,9 @@ to `https://login.<zone>/`, their own page: their apps, their passkeys, sign out
 ### After a restore
 
 A restore of neod, from the command line or from the Backups app, **switches every guest off** and ends their links and
-sign-ins. Switch them on again (`guest on <short name>`): their passkeys still work. Which apps a guest may open is as it
-was when the backup was made, so look at the list.
+sign-ins. Switch them on again (`guest on <short name>`). **Their passkeys are as in the backup**, so one you removed since
+then works again: switching a guest on says so and lists them, and `guest passkey-remove <short name> <id>` removes what
+should not work. Which apps a guest may open is as it was when the backup was made, so look at the list.
 
 A guest you removed stays removed: neod keeps who is switched off or removed in `app-login-gone.json` beside its database,
 in no backup, and applies it when it starts. A restore onto a new disk has no such list: look at your guests then.

@@ -409,6 +409,44 @@ describe("guests from the panel", () => {
 		expect(db.select().from(appGrant).all()).toEqual([]);
 	});
 
+	test("a right on a name that is switched off is listed, and can be taken", async () => {
+		const blog = { kind: "stack", id: "blog" } as const;
+		const app = address(blog, "blog");
+		const { id } = await added([app]);
+		new RouteStore(db, () => T0).remove(blog);
+		const [listed] = await guests().list();
+		expect(listed?.apps).toEqual([]);
+		expect(listed?.away).toEqual([{ key: "stack:blog:", name: "blog" }]);
+		await expect(
+			guests().take({ id, away: "stack:other:" }),
+		).rejects.toMatchObject({ code: "NOT_FOUND" });
+		await guests().take({ id, away: "stack:blog:" });
+		expect((await guests().list())[0]?.away).toBeUndefined();
+		expect(db.select().from(appAccess).all()).toEqual([]);
+	});
+
+	test("after a restore, switching a guest on answers with the passkeys the backup had", async () => {
+		const app = immich();
+		const { id } = await added([app]);
+		const { passkeyId } = signedIn(id, app);
+		db.$client
+			.prepare(
+				"UPDATE app_person SET state = 'off', restored_at = ? WHERE id = ?",
+			)
+			.run(T0, id);
+		expect((await guests().list())[0]?.fromBackup).toBe(true);
+		confirm();
+		expect(await guests().switchOn({ id })).toEqual({
+			ok: true,
+			fromBackup: [
+				{ id: passkeyId, name: "Phone", createdAt: T0, lastUsedAt: null },
+			],
+		});
+		expect((await guests().list())[0]?.fromBackup).toBeUndefined();
+		confirm();
+		expect(await guests().switchOn({ id })).toEqual({ ok: true });
+	});
+
 	test("the audit says who did it and names nobody", async () => {
 		const app = immich();
 		const { id } = await added([app]);

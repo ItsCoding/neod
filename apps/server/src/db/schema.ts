@@ -2542,6 +2542,8 @@ export const appPerson = sqliteTable(
 		updatedAt: integer("updated_at").notNull(),
 		/** What a guest's passkeys carry: random, and not the id apps see. Null on the owner. */
 		userHandle: text("user_handle"),
+		/** A restore of neod passed over this guest: their passkeys are as in the backup. Null once switched on again. */
+		restoredAt: integer("restored_at"),
 	},
 	(table) => [
 		uniqueIndex("app_person_owner_idx")

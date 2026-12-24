@@ -35,6 +35,7 @@ import { openDb } from "../db/open.js";
 import {
 	appAccess,
 	appPassKey,
+	appPasskey,
 	appPerson,
 	appPublic,
 	audit,
@@ -126,11 +127,15 @@ async function fixture(env: NodeJS.ProcessEnv = {}) {
 	let clock = T + 1000;
 	const run = (...argv: string[]) =>
 		runNeo(argv, { NEO_DB: path, ...env }, io, () => clock);
+	/** The same database and terminal, with another environment. */
+	const runWith = (other: NodeJS.ProcessEnv, ...argv: string[]) =>
+		runNeo(argv, { NEO_DB: path, ...other }, io, () => clock);
 	cleanup.push(() => db.$client.close());
 	return {
 		db,
 		auth,
 		run,
+		runWith,
 		out,
 		err,
 		setPassword: (p: string) => (password = p),
@@ -1621,6 +1626,84 @@ describe("neod app-login guest", () => {
 		const listed = await f.guest("list");
 		expect(listed).not.toContain("\u001b");
 		expect(listed).toContain("Robin\\u{1b}[2J");
+	});
+
+	test("after a restore, switching on lists the passkeys of the backup, and one can be removed", async () => {
+		const f = await guests();
+		await f.add();
+		const id = f.row()?.id as string;
+		f.db
+			.insert(appPasskey)
+			.values({
+				id: "old-phone",
+				personId: id,
+				credentialId: "c",
+				publicKey: Buffer.from([1]),
+				counter: 0,
+				rpId: "example.net",
+				name: "Old phone",
+				createdAt: T,
+			})
+			.run();
+		f.db
+			.update(appPerson)
+			.set({ state: "off", restoredAt: T })
+			.where(eq(appPerson.id, id))
+			.run();
+		expect(await f.guest("list")).toContain("passkeys as in the backup");
+		const on = await f.guest("on", "robin");
+		expect(on).toContain("as they were in the backup");
+		expect(on).toContain("old-phone  Old phone");
+		expect(on).toContain("app-login guest passkey-remove robin <id>");
+		expect(await f.guest("on", "robin")).not.toContain("backup");
+		await f.guest("passkey-remove", "robin", "old-phone");
+		expect(f.db.select().from(appPasskey).all()).toEqual([]);
+	});
+
+	test("an address that is switched off is listed, and can be taken by its name", async () => {
+		const f = await guests();
+		await f.add();
+		await f.guest("give", "robin", "immich");
+		new RouteStore(f.db, () => T).remove({ kind: "stack", id: "immich" });
+		expect(await f.guest("list")).toContain("immich (switched off)");
+		await f.guest("take", "robin", "immich");
+		expect(f.apps()).toEqual([]);
+	});
+
+	test("with sign-in off it takes access away and gives none", async () => {
+		const f = await guests();
+		await f.add();
+		const run = (...argv: string[]) => {
+			f.out.length = 0;
+			return f.runWith(
+				{ NEO_FEATURES: "home,gateway" },
+				"app-login",
+				"guest",
+				...argv,
+			);
+		};
+		for (const argv of [
+			["add", "--name", "Kim", "--email", "kim@example.com", "--short", "kim"],
+			["link", "robin"],
+			["give", "robin", "immich"],
+			["on", "robin"],
+			["undo", "robin"],
+		]) {
+			f.err.length = 0;
+			expect(await run(...argv), argv.join(" ")).toBe(EXIT.failed);
+			expect(f.err.join("\n"), argv.join(" ")).toContain(
+				"Nothing was changed.",
+			);
+		}
+		expect(f.apps()).toEqual([]);
+		for (const argv of [
+			["list"],
+			["take", "robin", "immich"],
+			["off", "robin"],
+			["remove", "robin"],
+		])
+			expect(await run(...argv), argv.join(" ")).toBe(EXIT.done);
+		expect(f.row()?.state).toBe("removed");
 	});
 
 	test("says who or what is missing", async () => {

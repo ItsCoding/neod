@@ -7,6 +7,8 @@ import {
 	GuestPasskeyRef,
 	GuestRef,
 	GuestSignOutApp,
+	GuestSwitchedOn,
+	GuestTake,
 	GuestView,
 	internalHost,
 	LOGIN_LABEL,
@@ -16,9 +18,11 @@ import { z } from "zod";
 import { keepGone } from "../app-login/gone.js";
 import {
 	accessOf,
+	awayOf,
 	giveAccess,
 	shareable,
 	takeAccess,
+	takeAway,
 } from "../app-login/guest-access.js";
 import { createGuestPasskeys } from "../app-login/guest-passkeys.js";
 import { appSignIns } from "../app-login/guest-sessions.js";
@@ -84,6 +88,7 @@ function view(w: ReturnType<typeof world>): GuestView[] {
 	const routes = w.routes();
 	return w.guests.list().map((guest) => {
 		const apps = accessOf(w.db, guest.id, routes).map((route) => route.id);
+		const away = awayOf(w.db, guest.id, routes);
 		return {
 			id: guest.id,
 			shortName: guest.shortName,
@@ -94,20 +99,23 @@ function view(w: ReturnType<typeof world>): GuestView[] {
 			stateSince: guest.stateSince,
 			apps,
 			inviteUntil: guest.inviteUntil,
-			passkeys: w.passkeys
-				.list(guest.id)
-				.map(({ id, name, createdAt, lastUsedAt }) => ({
-					id,
-					name,
-					createdAt,
-					lastUsedAt,
-				})),
+			...(guest.fromBackup && { fromBackup: true as const }),
+			...(away.length > 0 && { away }),
+			passkeys: passkeysOf(w, guest.id),
 			sessions: appSignIns(w.db, w.now(), guest.id).filter((row) =>
 				apps.includes(row.app),
 			),
 		};
 	});
 }
+
+const passkeysOf = (w: ReturnType<typeof world>, id: string) =>
+	w.passkeys.list(id).map(({ id, name, createdAt, lastUsedAt }) => ({
+		id,
+		name,
+		createdAt,
+		lastUsedAt,
+	}));
 
 export const guestsRouter = router({
 	/** Every guest, removed ones too: each with its state and since when. */
@@ -159,20 +167,24 @@ export const guestsRouter = router({
 
 	switchOn: criticalProcedure
 		.input(GuestRef)
-		.output(Done)
+		.output(GuestSwitchedOn)
 		.mutation(({ ctx, input }) => {
 			const w = world(ctx);
-			w.guests.switchOn(input.id, w.by);
-			return DONE;
+			const { fromBackup } = w.guests.switchOn(input.id, w.by);
+			return fromBackup
+				? { ...DONE, fromBackup: passkeysOf(w, input.id) }
+				: DONE;
 		}),
 
 	take: authedProcedure
-		.input(GuestApp)
+		.input(GuestTake)
 		.output(Done)
 		.mutation(({ ctx, input }) => {
 			requirePanelSession(ctx);
 			const w = world(ctx);
-			takeAccess(w.db, w.now(), input.id, w.app(input.app), w.by);
+			if ("away" in input)
+				takeAway(w.db, w.now(), input.id, input.away, w.routes(), w.by);
+			else takeAccess(w.db, w.now(), input.id, w.app(input.app), w.by);
 			return DONE;
 		}),
 
