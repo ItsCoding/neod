@@ -124,6 +124,8 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 	let copied: { soon: string; full: string; key: string } | null = null;
 	/** Per storage: what each database was when it was copied there. */
 	const done = new Map<string, Map<string, string>>();
+	/** Databases whose files could not be written the last time: the others go first. */
+	const failed = new Set<string>();
 	/** Storages whose files were looked at since the start. */
 	const checked = new Set<string>();
 
@@ -347,22 +349,37 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 
 		// -- copies of databases that are not there --
 		const have = new Set(wanted);
+		/** The first call on the storage that failed: the rest is still done, then this ends the pass. */
+		let failure: { error: unknown } | null = null;
+		/** One that did not answer ends the pass at once, and so does a storage that is gone. */
+		const note = async (error: unknown) => {
+			if (error instanceof Unanswered) throw error;
+			await stillHere();
+			failure ??= { error };
+		};
+		/** Files that could not be removed or set aside: what was written there stays remembered. */
+		const stuck = new Set<string>();
 		for (const name of names) {
 			const match = COPY.exec(name);
 			if (!match) continue;
 			const [, id, suffix] = match as unknown as [string, string, string];
 			if (have.has(id)) continue;
 			const ours = known[id]?.[suffix === "json" ? "json" : "history"] ?? [];
-			const hash = await hashAt(joinInside(folder, name));
-			if (hash === null) continue;
-			await stillHere();
-			// deleted only when this database says so, and the file is what was written
-			if (deps.deleted.has(id) && ours.includes(hash))
-				await io(unlink(joinInside(folder, name)));
-			else await setAside(name);
+			try {
+				const hash = await hashAt(joinInside(folder, name));
+				if (hash === null) continue;
+				await stillHere();
+				// deleted only when this database says so, and the file is what was written
+				if (deps.deleted.has(id) && ours.includes(hash))
+					await io(unlink(joinInside(folder, name)));
+				else await setAside(name);
+			} catch (error) {
+				stuck.add(id);
+				await note(error);
+			}
 		}
 		for (const id of Object.keys(known))
-			if (!have.has(id)) {
+			if (!have.has(id) && !stuck.has(id)) {
 				delete known[id];
 				saveCopyRecords(db, storages, clock());
 			}
@@ -404,7 +421,10 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 		};
 
 		let skipped: string | null = null;
-		for (const id of wanted) {
+		const order = [...wanted].sort(
+			(a, b) => Number(failed.has(a)) - Number(failed.has(b)),
+		);
+		for (const id of order) {
 			const sig = signature(id).full;
 			if (memo.get(id) === sig) continue;
 			const title = deps.tree.get(id)?.title;
@@ -422,15 +442,23 @@ export function createDatabaseCopies(deps: DatabaseCopiesDeps): DatabaseCopies {
 				continue;
 			}
 			await stillHere();
-			await put(id, "json", bytes);
-			// With a damaged version, what is there may hold more than what can be written now: it is left alone.
-			const target = joinInside(folder, fileName(id, "history"));
-			if (!history.damaged || (await present(target)) === null)
-				await put(id, "history", history.bytes);
+			try {
+				await put(id, "json", bytes);
+				// With a damaged version, what is there may hold more than what can be written now: it is left alone.
+				const target = joinInside(folder, fileName(id, "history"));
+				if (!history.damaged || (await present(target)) === null)
+					await put(id, "history", history.bytes);
+				failed.delete(id);
+			} catch (error) {
+				failed.add(id);
+				await note(error);
+				continue;
+			}
 			if (history.damaged)
 				skipped = `A kept version of the database "${title}" is damaged and was not copied`;
 			else memo.set(id, sig);
 		}
+		if (failure) throw (failure as { error: unknown }).error;
 		checked.add(key);
 		return skipped;
 	}
