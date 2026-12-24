@@ -5,13 +5,21 @@ import {
 	createRouter,
 	RouterProvider,
 } from "@tanstack/react-router";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+	act,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
+import { trpcError } from "@/test/errors";
 import { mockViewport } from "@/test/media";
 import {
 	composeService,
@@ -60,11 +68,18 @@ const mocks = vi.hoisted(() => ({
 	providers: vi.fn(),
 	services: vi.fn(),
 	setAuth: vi.fn(),
+	confirm: vi.fn(),
+	totp: vi.fn(),
 }));
 
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
 		features: { list: { query: mocks.features } },
+		totp: { status: { query: mocks.totp } },
+		auth: {
+			confirm: { mutate: mocks.confirm },
+			status: { query: async () => ({}) },
+		},
 		desktop: {
 			services: {
 				list: { query: mocks.services },
@@ -188,6 +203,8 @@ beforeEach(() => {
 	});
 	mocks.services.mockReset().mockResolvedValue([]);
 	mocks.setAuth.mockReset().mockResolvedValue({ ok: true });
+	mocks.totp.mockReset().mockResolvedValue({ enabled: false });
+	mocks.confirm.mockReset().mockResolvedValue({ csrfToken: "c" });
 	mockViewport(true);
 });
 
@@ -881,4 +898,117 @@ describe("PublishingTab keeps up with the server", () => {
 			expect(mocks.get.mock.calls.length).toBeGreaterThan(before),
 		);
 	});
+});
+
+describe("PublishingTab: a change that would open an app beside its sign-in", () => {
+	const WHAT =
+		"wiki.lab.example.org asks for sign-in with neod, and web would be open beside it";
+	/** The server's answer until the call says `widen`. */
+	const refusing = async (input: { widen?: boolean }) => {
+		if (!input.widen)
+			throw trpcError(
+				`${WHAT}. Send widen: true (your password is asked), or switch that sign-in off first.`,
+				"INVALID",
+			);
+		return EXPOSURE;
+	};
+	const advanced = async (user: ReturnType<typeof userEvent.setup>) => {
+		await screen.findByText("webapp.lab.example.org");
+		await user.click(screen.getByText(/Direct port access \(advanced\)/));
+	};
+	const menu = async (
+		user: ReturnType<typeof userEvent.setup>,
+		entry: RegExp,
+	) => {
+		await screen.findByRole("table");
+		await user.click(
+			screen.getByRole("button", { name: "Actions for web.example.org" }),
+		);
+		await user.click(await screen.findByRole("menuitem", { name: entry }));
+	};
+
+	it.each([
+		{
+			change: "the direct port",
+			call: mocks.setDirect,
+			act: async (user: ReturnType<typeof userEvent.setup>) => {
+				mocks.get.mockResolvedValue({ ...EXPOSURE, direct: null });
+				renderTab();
+				await advanced(user);
+				await user.click(
+					screen.getByRole("switch", { name: "Direct port access" }),
+				);
+			},
+		},
+		{
+			change: "the LAN access of the containers",
+			call: mocks.setLan,
+			act: async (user: ReturnType<typeof userEvent.setup>) => {
+				renderTab();
+				await advanced(user);
+				await user.click(
+					screen.getByRole("switch", {
+						name: "Containers may reach devices on the LAN",
+					}),
+				);
+			},
+		},
+		{
+			change: "switching an internal name on or off",
+			call: mocks.updateInternal,
+			act: async (user: ReturnType<typeof userEvent.setup>) => {
+				renderTab();
+				const item = await itemOf("webapp.lab.example.org");
+				await user.click(
+					within(item).getByRole("switch", {
+						name: "Reachable on the private network",
+					}),
+				);
+			},
+		},
+		{
+			change: "switching a public name off",
+			call: mocks.update,
+			act: async (user: ReturnType<typeof userEvent.setup>) => {
+				renderTab();
+				await menu(user, /Disable|Enable/);
+			},
+		},
+		{
+			change: "removing a public name",
+			call: mocks.remove,
+			act: async (user: ReturnType<typeof userEvent.setup>) => {
+				renderTab();
+				await menu(user, /Remove address/);
+				await user.click(
+					await screen.findByRole("button", { name: "Remove address" }),
+				);
+			},
+		},
+	])(
+		"$change says what would open and sends widen after the password",
+		async ({ call, act: change }) => {
+			call.mockImplementation(refusing);
+			const user = userEvent.setup();
+			await change(user);
+			await screen.findByRole("dialog", { name: "Confirm it's you" });
+			expect(screen.getByText(`${WHAT}.`)).toBeTruthy();
+			expect(call).toHaveBeenCalledTimes(1);
+			expect(call.mock.calls[0]?.[0]).not.toHaveProperty("widen");
+			fireEvent.change(await screen.findByLabelText("Password"), {
+				target: { value: "pw" },
+			});
+			const confirm = screen.getByRole("button", { name: "Confirm" });
+			await waitFor(() =>
+				expect((confirm as HTMLButtonElement).disabled).toBe(false),
+			);
+			fireEvent.click(confirm);
+			await waitFor(() => expect(call).toHaveBeenCalledTimes(2));
+			expect(call.mock.calls[1]?.[0]).toEqual({
+				...(call.mock.calls[0]?.[0] as object),
+				widen: true,
+			});
+			expect(mocks.confirm).toHaveBeenCalledTimes(1);
+		},
+	);
 });

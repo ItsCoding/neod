@@ -20,7 +20,7 @@ import { Skeleton } from "@/components/ui/empty";
 import { Field, Input, Switch } from "@/components/ui/fields";
 import { RetryButton } from "@/components/ui/retry-button";
 import { useToast } from "@/components/ui/toast";
-import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
+import { useWidening } from "@/features/app-access/widening";
 import { formatAgo, hostOf } from "@/features/docker/format";
 import { HostnameDialog } from "@/features/docker/HostnameDialog";
 import {
@@ -78,7 +78,7 @@ function DirectPortSwitch({
 	/** The name of the other box the stack is on. */
 	box?: string | undefined;
 }) {
-	const retry = useRetryAfterConfirm();
+	const widening = useWidening();
 	const targets = serviceTargets(stack.services);
 	// on another box the port is opened with no choice of service: not a database's while the file has another
 	const first =
@@ -128,8 +128,9 @@ function DirectPortSwitch({
 					? { service: first.service, port: first.port }
 					: null;
 			if (!t) throw new Error("No service listens on a port.");
-			return retry(() =>
+			return widening((extra) =>
 				trpcClient.stacks.publishing.setDirect.mutate({
+					...extra,
 					name: stack.name,
 					id: stack.id,
 					enabled,
@@ -289,7 +290,7 @@ function InternalCard({
 }) {
 	const queryClient = useQueryClient();
 	const toast = useToast();
-	const retry = useRetryAfterConfirm();
+	const widening = useWidening();
 	const desktop = useServiceFeatures();
 	const targets = serviceTargets(stack.services);
 	// A service that shares another's network (network_mode) has no address to route to. The compose file need not name the
@@ -318,8 +319,9 @@ function InternalCard({
 		Omit<InternalUpdateInput, "name">
 	>({
 		mutationFn: (patch) =>
-			retry(() =>
+			widening((extra) =>
 				trpcClient.stacks.publishing.updateInternal.mutate({
+					...extra,
 					name: stack.name,
 					...patch,
 				}),
@@ -364,8 +366,9 @@ function InternalCard({
 	});
 	const setLan = useOptimisticMutation<unknown, boolean>({
 		mutationFn: (enabled) =>
-			retry(() =>
+			widening((extra) =>
 				trpcClient.stacks.publishing.setLanAccess.mutate({
+					...extra,
 					name: stack.name,
 					id: stack.id,
 					enabled,
@@ -592,14 +595,27 @@ function InternalCard({
 	);
 }
 
-const stackHostnameApi: HostnameApi = {
-	test: (id) => trpcClient.stacks.publishing.hostnames.test.mutate({ id }),
-	setEnabled: (id, enabled) =>
-		trpcClient.stacks.publishing.hostnames.update.mutate({ id, enabled }),
-	remove: (id) => trpcClient.stacks.publishing.hostnames.remove.mutate({ id }),
-	takeOver: (id) =>
-		trpcClient.stacks.publishing.hostnames.takeOver.mutate({ id }),
-};
+/** The list's calls on a stack's public names. Switching one off and removing it can open an app beside its sign-in. */
+function useStackHostnameApi(): HostnameApi {
+	const widening = useWidening();
+	return {
+		test: (id) => trpcClient.stacks.publishing.hostnames.test.mutate({ id }),
+		setEnabled: (id, enabled) =>
+			widening((extra) =>
+				trpcClient.stacks.publishing.hostnames.update.mutate({
+					id,
+					enabled,
+					...extra,
+				}),
+			),
+		remove: (id) =>
+			widening((extra) =>
+				trpcClient.stacks.publishing.hostnames.remove.mutate({ id, ...extra }),
+			),
+		takeOver: (id) =>
+			trpcClient.stacks.publishing.hostnames.takeOver.mutate({ id }),
+	};
+}
 
 /** The Cloudflare Tunnel hostnames of this stack. Only rendered with `docker.tunnel`. */
 function TunnelCard({
@@ -611,6 +627,7 @@ function TunnelCard({
 }) {
 	const queryClient = useQueryClient();
 	const status = useTunnelStatus(true);
+	const hostnameApi = useStackHostnameApi();
 	const [adding, setAdding] = useState(false);
 	const [editing, setEditing] = useState<PublicHostname | null>(null);
 	const hostnames = exposure.hostnames;
@@ -646,7 +663,7 @@ function TunnelCard({
 			) : (
 				<HostnameList
 					hostnames={hostnames}
-					api={stackHostnameApi}
+					api={hostnameApi}
 					refresh={refresh}
 					onEdit={setEditing}
 					targetLabel="Service"
