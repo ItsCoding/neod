@@ -10,6 +10,7 @@ import {
 } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
 import type { NotesBackupStatus } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { loginDevice, noteVersion, noteVersionRemoved } from "../db/schema.js";
 import {
@@ -179,6 +180,12 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 			.from(noteVersion)
 			.all();
 	type Version = ReturnType<typeof rows>[number];
+	const exists = (id: string) =>
+		db
+			.select({ id: noteVersion.id })
+			.from(noteVersion)
+			.where(eq(noteVersion.id, id))
+			.get() !== undefined;
 	const signature = (row: Version) =>
 		sha256(JSON.stringify([row.at, row.reason, row.name]));
 	const state = () =>
@@ -448,6 +455,8 @@ export function createVersionCopies(deps: VersionCopiesDeps): VersionCopies {
 			try {
 				bytes = compose(row, node);
 			} catch (error) {
+				// thinned or deleted since this pass began
+				if (!exists(row.id)) continue;
 				// this version alone cannot be copied
 				deps.onError?.("a page version cannot be copied", error);
 				skipped = `A version of "${node.title}" cannot be copied`;
