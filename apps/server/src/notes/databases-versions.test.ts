@@ -532,6 +532,25 @@ describe("kept columns and views", () => {
 		expect(t.databases.history.versions(id)).toEqual(before);
 	});
 
+	test("are thinned again after a run with a clock far in the past", async () => {
+		const t = await setup();
+		const id = await t.make();
+		await t.column(id, "text", "a");
+		for (const name of ["b", "c"]) {
+			t.app.clock.now += 2 * INTERVAL;
+			await t.column(id, "text", name);
+		}
+		const old = t.databases.history.versions(id).map((v) => v.id);
+		expect(old.length).toBeGreaterThan(1);
+		const real = t.app.clock.now;
+		t.app.clock.now = 1000;
+		await t.databases.housekeeping();
+		expect(t.databases.history.versions(id).map((v) => v.id)).toEqual(old);
+		t.app.clock.now = real + 3 * 365 * DAY;
+		for (let day = 0; day < 1200; day++) await t.databases.housekeeping();
+		expect(t.databases.history.versions(id)).toEqual([]);
+	}, 60_000);
+
 	test("go with their database", async () => {
 		const t = await setup();
 		const id = await t.make();

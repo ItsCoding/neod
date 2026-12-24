@@ -149,7 +149,12 @@ export interface Device {
 }
 
 /** The whole app over `db` (mock host), signed in, with a way to open a page as a device does. */
-export async function startApp(db: Db, storeOptions: NotesStoreOptions = {}) {
+export async function startApp(
+	db: Db,
+	storeOptions: NotesStoreOptions = {},
+	/** The folder for the copies of notes when no share is chosen; none when left out. */
+	notesDir?: string,
+) {
 	const clock = { now: NOW };
 	const auth = createAuth(db, { now: () => clock.now });
 	const logIn = () => signIn(auth, PASSWORD, "127.0.0.1", "test", false);
@@ -174,6 +179,7 @@ export async function startApp(db: Db, storeOptions: NotesStoreOptions = {}) {
 		host: createHost({ NEO_HOST: "mock" }),
 		clock: () => clock.now,
 		services: { notes: service },
+		...(notesDir === undefined ? {} : { notes: { dir: notesDir } }),
 		config: {
 			origins: [ORIGIN],
 			features: ["home", "notes"],
