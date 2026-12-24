@@ -13,6 +13,7 @@ import {
 	NeoError,
 } from "@neo/shared";
 import { z } from "zod";
+import { keepGone } from "../app-login/gone.js";
 import {
 	accessOf,
 	giveAccess,
@@ -51,7 +52,7 @@ function world(ctx: Context) {
 		);
 	const loginHost = internalHost(LOGIN_LABEL, names);
 	const routes = () => gateway.routes();
-	const guests = createGuests(db, clock);
+	const guests = createGuests(db, clock, keepGone(db));
 	return {
 		db,
 		now: clock,

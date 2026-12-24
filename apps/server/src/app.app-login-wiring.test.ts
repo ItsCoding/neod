@@ -1,10 +1,17 @@
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import {
+	existsSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHost, type MockCaddy } from "@neo/host";
 import { DEFAULT_GATEWAY_SETTINGS, NeoError } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { createLocalJWKSet, jwtVerify } from "jose";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -18,6 +25,7 @@ import { runMigrations } from "./db/migrate.js";
 import { openDb } from "./db/open.js";
 import {
 	appPassKey,
+	appPerson,
 	owner,
 	publicHostname,
 	setting,
@@ -438,6 +446,12 @@ describe("with the feature app-login and no desktop", () => {
 		expect((await ask()).status).toBe(503);
 	}, 30_000);
 
+	test("a guest the list names as removed is removed again at the start", async () => {
+		const { state } = listedGuest();
+		await start(["home", "gateway", "app-login"]);
+		expect(state()).toBe("removed");
+	}, 30_000);
+
 	test("/oidc is a 404", async () => {
 		await start(["home", "gateway", "app-login"]);
 		const answer = await (app as FastifyInstance).inject({
@@ -516,4 +530,42 @@ describe("without the feature app-login", () => {
 		);
 		expect(db.select().from(appPassKey).all()).toEqual([]);
 	}, 30_000);
+
+	test("without the feature no list is written or read", async () => {
+		const { file, state, listed } = listedGuest();
+		await start(["home", "gateway", "desktop", "desktop.services"]);
+		expect(state()).toBe("active");
+		expect(readFileSync(file, "utf8")).toBe(listed);
+	}, 30_000);
 });
+
+/** A database in a folder, with an active guest whom the list beside it names as removed: as after a restore. */
+function listedGuest() {
+	db.$client.close();
+	db = openDb(join(dir, "neo.db"));
+	runMigrations(db);
+	const id = "a".repeat(32);
+	db.insert(appPerson)
+		.values({
+			id,
+			kind: "guest",
+			shortName: "robin",
+			email: "robin@example.com",
+			displayName: "Robin",
+			state: "active",
+			createdAt: T0,
+			updatedAt: T0,
+		})
+		.run();
+	const file = join(dir, "app-login-gone.json");
+	const listed = JSON.stringify({
+		version: 1,
+		gone: [
+			{ id, email: "robin@example.com", shortName: "robin", state: "removed" },
+		],
+	});
+	writeFileSync(file, listed);
+	const state = () =>
+		db.select().from(appPerson).where(eq(appPerson.id, id)).get()?.state;
+	return { file, state, listed };
+}

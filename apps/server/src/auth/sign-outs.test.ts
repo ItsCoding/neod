@@ -63,7 +63,10 @@ function seeded(): string {
 		insert into passkey (id, credential_id, public_key, device_type, backed_up, rp_id, name, created_at)
 			values ('p1', 'cred', x'010203', 'singleDevice', 0, 'example.com', 'Key', 1);
 		insert into app_person (id, kind, short_name, email, state, created_at, updated_at) values
-			('guest1', 'guest', 'robin', 'robin@example.com', 'active', 1, 1);
+			('guest1', 'guest', 'robin', 'robin@example.com', 'active', 1, 1),
+			('guest2', 'guest', 'kim', 'kim@example.com', 'invited', 1, 1),
+			('guest3', 'guest', 'lee', 'lee@example.com', 'removed', 1, 3),
+			('guest4', 'guest', 'noa', 'noa@example.com', 'off', 1, 4);
 		insert into app_passkey (id, person_id, credential_id, public_key, counter, rp_id, name, created_at)
 			values ('gp1', 'guest1', 'gcred', x'01', 0, 'example.com', 'Phone', 1);
 		insert into app_session (id, token_hash, person_id, passkey_id, network, created_at, expires_at)
@@ -91,6 +94,8 @@ const STILL_GOOD: Record<string, string> = {
 	api_token: "select count(*) as n from api_token where revoked_at is null",
 	app_grant: "select count(*) as n from app_grant",
 	app_invite: "select count(*) as n from app_invite",
+	app_person:
+		"select count(*) as n from app_person where kind = 'guest' and state in ('invited', 'active')",
 	app_session: "select count(*) as n from app_session",
 	app_pass_key: "select count(*) as n from app_pass_key",
 	login_approval: "select count(*) as n from login_approval",
@@ -191,6 +196,25 @@ describe("signEverybodyOut", () => {
 				"select ts, actor from audit where action = 'restore.signed-out'",
 			),
 		).toEqual([{ ts: NOW, actor: "restore" }]);
+	});
+
+	test("switches every guest off and leaves the owner active, removed stays removed", () => {
+		const path = seeded();
+		expect(signEverybodyOut(path, NOW)).toBeNull();
+		expect(
+			read(
+				path,
+				"select id, state, updated_at from app_person where kind = 'guest' order by id",
+			),
+		).toEqual([
+			{ id: "guest1", state: "off", updated_at: NOW },
+			{ id: "guest2", state: "off", updated_at: NOW },
+			{ id: "guest3", state: "removed", updated_at: 3 },
+			{ id: "guest4", state: "off", updated_at: 4 },
+		]);
+		expect(
+			read(path, "select state from app_person where kind = 'owner'"),
+		).toEqual([{ state: "active" }]);
 	});
 
 	test("the change is in the database file itself", () => {

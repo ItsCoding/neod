@@ -12,6 +12,8 @@ export const ENDED_TABLES: readonly string[] = [
 	"app_grant",
 	"app_invite",
 	"app_pass_key",
+	// guests are switched off, never removed; the owner's row is left alone
+	"app_person",
 	"app_session",
 	"login_approval",
 	"login_device",
@@ -26,7 +28,6 @@ export const KEPT_TABLES: readonly string[] = [
 	"app_access",
 	"app_client",
 	"app_passkey",
-	"app_person",
 	"app_public",
 	"drop_device",
 	"drop_link",
@@ -74,6 +75,13 @@ export function signEverybodyOut(database: string, now: number): string | null {
 						"delete from sealed_secret where name like 'app-login/pass-key/%'",
 					)
 					.run();
+			// a guest gets in again when the owner says so; the owner's row is not a guest's and stays as it is
+			if (columns("app_person").has("kind"))
+				open
+					.prepare(
+						"update app_person set state = 'off', updated_at = ? where kind = 'guest' and state in ('invited', 'active')",
+					)
+					.run(now);
 			const sessions = columns("session");
 			if (sessions.size > 0) {
 				// Also a session that had ended by time: it is ended on purpose now, so no run goes on under it.

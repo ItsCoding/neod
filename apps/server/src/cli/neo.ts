@@ -22,6 +22,7 @@ import Database from "better-sqlite3";
 import { and, eq, isNull } from "drizzle-orm";
 import { PRESET, writePolicy } from "../access/policy.js";
 import { storedClient } from "../app-login/clients.js";
+import { keepGone } from "../app-login/gone.js";
 import {
 	accessOf,
 	giveAccess,
@@ -480,7 +481,8 @@ function guestCommand(
 	command: GuestCommand,
 	io: CliIo,
 ): number {
-	const guests = createGuests(db, now);
+	// the command line runs as root: the list takes the database's owner
+	const guests = createGuests(db, now, keepGone(db, io.err));
 	const by = { actor: ACTOR };
 	const names = readGatewaySettings(db).names;
 	const routes = shareable(new RouteStore(db, now).list());

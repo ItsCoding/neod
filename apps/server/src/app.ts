@@ -65,6 +65,7 @@ import { tokenAttention } from "./api-tokens/attention.js";
 import { createTokenService } from "./api-tokens/service.js";
 import { appLoginAttention } from "./app-login/attention.js";
 import { storedClient } from "./app-login/clients.js";
+import { applyGone, goneFileOf } from "./app-login/gone.js";
 import { createGuestSessions } from "./app-login/guest-sessions.js";
 import { createPassKeys } from "./app-login/keys.js";
 import { publicRouteIdAt } from "./app-login/public-names.js";
@@ -408,6 +409,19 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			? headerLimit(PANEL_COOKIES)
 			: {}),
 	});
+	// A restore of an older database keeps switched off and removed guests closed: read before anything can write the list.
+	const goneFile = config.features.includes("app-login")
+		? goneFileOf(deps.db)
+		: null;
+	if (goneFile)
+		try {
+			applyGone(deps.db, goneFile, deps.clock());
+		} catch (error) {
+			app.log.error(
+				{ name: error instanceof Error ? error.name : "unknown" },
+				"the list of switched off guests cannot be read: after a restore, switch them off again",
+			);
+		}
 	// Before the first request, so a client on the LAN is not taken for the Internet for a moment at start.
 	app.addHook("onReady", async () => accessService.refresh());
 	let stopAccessTimer: (() => void) | undefined;

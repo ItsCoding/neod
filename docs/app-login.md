@@ -5,8 +5,9 @@ Feature `app-login`, **off by default**: add `app-login` to `NEO_FEATURES` (it n
 then has an address of its own, `login.<your zone>`, and no app can take that name. If an app already holds the name, the
 feature stays off and neod says which one.
 
-For now it signs in the owner of neod only, and it has no screens yet: an address is set through neod's API
-(`network.gateway.route.set`), once the gateway has its certificate.
+It signs in the owner of neod and the [guests](#guests) the owner invites. It has no screens for the owner yet: an address
+is set through neod's API (`network.gateway.route.set`), once the gateway has its certificate, and guests are managed with
+the API (`guests.*`) or on the server.
 
 ## What a visitor goes through
 
@@ -61,6 +62,44 @@ gateway has loaded the change, usually a moment. If the gateway does not take it
 overview says so. Until it is loaded, the gateway goes on as it was: an address that did not ask for sign-in before, or
 let a wider network in, still does.
 
+## Guests
+
+A guest is somebody you let into some of your apps, and into nothing of neod. They get an account, a sign-in and cookies of
+their own: a guest's sign-in opens no page, desktop, terminal, file, setting or API of neod.
+
+Set your own e-mail first (`sudo neo app-login owner --email <address>`). Then, on the server:
+
+    sudo neo app-login guest add --name <name> --email <address> --short <short name>
+    sudo neo app-login guest give <short name> <address name>
+    sudo neo app-login guest list
+
+`off`, `on`, `remove`, `undo`, `take` and `link` work the same way. Through the API (`guests.*`), whatever lets somebody in
+asks for your password. Apps keep their accounts by the e-mail and the short name, so neither changes later, and a removed
+guest's stay refused for others. Only addresses with sign-in let a guest in; neod's own page and VS Code are never given.
+Asking for a sign-in on a desktop-only address lets in the guests who were given it, so neod asks your password for that.
+
+Adding a guest prints a link **once**: `https://login.<zone>/invite#…`. It works once, for three days. Send it to them. They
+see their apps and set up a passkey, on a device that can hold one. A new or a lost device needs a new link
+(`guest link <short name>`); a guest has five passkeys at most. Later they open an app and use "Sign in with passkey", or go
+to `https://login.<zone>/`, their own page: their apps, their passkeys, sign out here or everywhere.
+
+- **At home and over Tailscale only.** neod refuses a guest from the Internet. A sign-in lasts 12 hours, and another network
+  asks for the passkey again.
+- **What an app is told:** the guest's short name, e-mail and name, and the group `guest`.
+- **Taking away works at the next request:** an app taken, a guest switched off or removed, a passkey removed. A connection
+  that is already open (a websocket, a download) goes on until it ends, and a signed pass an app was given stays good for up
+  to five minutes.
+- **The audit log** says when a guest was added, given or refused an app, signed in or was switched off, by id.
+
+### After a restore
+
+A restore of neod, from the command line or from the Backups app, **switches every guest off** and ends their links and
+sign-ins. Switch them on again (`guest on <short name>`): their passkeys still work. Which apps a guest may open is as it
+was when the backup was made, so look at the list.
+
+A guest you removed stays removed: neod keeps who is switched off or removed in `app-login-gone.json` beside its database,
+in no backup, and applies it when it starts. A restore onto a new disk has no such list: look at your guests then.
+
 ## What the app is told
 
 | Header | Value |
@@ -68,7 +107,7 @@ let a wider network in, still does.
 | `Remote-User` | the person's short name |
 | `Remote-Email` | the e-mail address, when there is one |
 | `Remote-Name` | the display name |
-| `Remote-Groups` | `owner`; at a [public address](#public-addresses-behind-cloudflare-access) `external` |
+| `Remote-Groups` | `owner`, or `guest`; at a [public address](#public-addresses-behind-cloudflare-access) `external`, also for a guest |
 | `X-Neo-Jwt-Assertion` | the signed pass, see below |
 
 Header values are printable ASCII. In a name, control characters are dropped, and every byte of UTF-8 outside space to `~`,
@@ -300,7 +339,8 @@ A home address without sign-in names nobody, and such an app may then take whoev
   your mailbox arrives with your e-mail address.
 - **Restores.** After a restore of neod, addresses are as they were when the backup was made: one set to sign-in since then
   is open or desktop-only again. A restore of neod, from the command line or from the Backups app, starts with everybody signed
-  out, of the panel and of the apps ([backups-disaster-recovery.md](backups-disaster-recovery.md#signing-in-after-a-restore)).
+  out, of the panel and of the apps ([backups-disaster-recovery.md](backups-disaster-recovery.md#signing-in-after-a-restore)),
+  and [every guest switched off](#after-a-restore).
   The key that signs the pass ends with it: neod makes a new one when an app is next opened, and an app with a copied list
   needs the new list (`sudo neo app-login show --keys`).
 - **The browser keeps to https for a day.** With sign-in to apps, `neo.<zone>`, `login.<zone>` and the panel's public name
