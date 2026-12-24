@@ -14,6 +14,7 @@ import { useFeatures } from "@/lib/features";
 import { SettingsHead } from "../SettingsHead";
 import { AddGuestDialog } from "./AddGuestDialog";
 import { type GuestView, guestsApi } from "./api";
+import { KeyCard } from "./KeyCard";
 import { LinkDialog } from "./LinkDialog";
 import {
 	compactLine,
@@ -22,7 +23,8 @@ import {
 	lastSignInText,
 	STATE_BADGE,
 } from "./model";
-import { useGuests } from "./queries";
+import { OwnerCard, SET_EMAIL_FIRST } from "./OwnerCard";
+import { useGuests, useOwner } from "./queries";
 import "../settings.css";
 import "./guests.css";
 
@@ -48,6 +50,9 @@ function Guests() {
 	const present = all.filter((g) => g.state !== "removed");
 	const removed = all.filter((g) => g.state === "removed");
 	const add = () => setAdding(true);
+	const owner = useOwner().data;
+	// a guest's link names the owner by it: without one the server takes no guest
+	const noEmail = owner !== undefined && owner.email === null;
 
 	return (
 		<div className="set-page">
@@ -62,6 +67,7 @@ function Guests() {
 									label: host?.kind === "phone" ? "Add" : "Add guest",
 									icon: "user-plus",
 									primary: true,
+									disabled: noEmail,
 									onSelect: add,
 								},
 							]
@@ -81,6 +87,7 @@ function Guests() {
 					{errorText(guests.error)}
 				</Banner>
 			) : null}
+			{noEmail ? <Banner kind="warn">{SET_EMAIL_FIRST}</Banner> : null}
 			{guests.isPending ? <Skeleton kind="rows" /> : null}
 			{guests.data ? (
 				present.length > 0 ? (
@@ -98,6 +105,7 @@ function Guests() {
 								<Button
 									variant="primary"
 									icon="user-plus"
+									disabled={noEmail}
 									onClick={add}
 								>
 									Add guest
@@ -108,6 +116,8 @@ function Guests() {
 				)
 			) : null}
 			{removed.length > 0 ? <Removed guests={removed} /> : null}
+			{owner ? <OwnerCard owner={owner} /> : null}
+			<KeyCard />
 			{adding ? (
 				<AddGuestDialog
 					onClose={() => setAdding(false)}
