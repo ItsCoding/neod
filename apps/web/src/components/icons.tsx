@@ -94,6 +94,7 @@ import {
 	Smartphone,
 	Sparkles,
 	Square,
+	Star,
 	Sun,
 	Tag,
 	Terminal,
@@ -257,6 +258,7 @@ const ICONS = {
 	"share-2": Share2,
 	"shield-alert": ShieldAlert,
 	wifi: Wifi,
+	star: Star,
 } satisfies Record<string, ComponentType<SVGProps<SVGSVGElement>>>;
 
 export type IconName = keyof typeof ICONS;

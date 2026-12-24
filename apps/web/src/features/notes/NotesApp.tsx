@@ -1,6 +1,6 @@
 import type { NoteNode } from "@neo/shared";
 import clsx from "clsx";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "@/components/icons";
 import { DONE, type GoState } from "@/components/shell/nav";
@@ -8,8 +8,10 @@ import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { Empty, Skeleton } from "@/components/ui/empty";
+import { Menu } from "@/components/ui/menu";
 import { RetryButton } from "@/components/ui/retry-button";
 import { useToast } from "@/components/ui/toast";
+import { useAccess } from "@/features/access/useAccess";
 import { moveFocusOnArrows } from "@/features/native/AppSidebar";
 import { useAppHost, useWideLayout } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
@@ -39,6 +41,10 @@ import { TagEditor, TagFilter } from "./TagBar";
 import { TrashView } from "./TrashView";
 import { TreeSidebar } from "./TreeSidebar";
 import { allTags, ancestorsOf, isWithin, pathLabel, trashRoots } from "./tree";
+import { deleteMessage, useDoomedVersions } from "./versions/delete-question";
+import { History } from "./versions/History";
+import type { PageNow } from "./versions/model";
+import { useNarrow } from "./versions/use-narrow";
 import "./notes.css";
 
 const LAST_KEY = "neo.notes.last-open";
@@ -86,6 +92,9 @@ export type NotesAppProps = {
  */
 let madeHere: string | null = null;
 
+/** The trashed page whose versions were asked for: opening it can mount the app again, as above. */
+let historyHere: string | null = null;
+
 export function NotesApp({ api, ...props }: NotesAppProps) {
 	const inherited = useNotesApi();
 	return (
@@ -131,6 +140,20 @@ function NotesShell({
 	const [peers, setPeers] = useState<Peer[]>([]);
 	const [settingsOpen, setSettingsOpen] = useState(false);
 	const [label, setLabel] = useState(getDeviceLabel);
+	// "Version history" of one page; `versionId` null: no version chosen.
+	const [history, setHistory] = useState<{
+		noteId: string;
+		versionId: string | null;
+	} | null>(() =>
+		historyHere ? { noteId: historyHere, versionId: null } : null,
+	);
+	const [pageNow, setPageNow] = useState<PageNow | null>(null);
+	const readOnly = useAccess()?.levels?.notes === "view";
+	const main = useRef<HTMLDivElement>(null);
+	const narrow = useNarrow(main);
+	const menuButton = useRef<HTMLButtonElement>(null);
+	// The menu gives the focus back to its button when it closes: not when it just opened the history.
+	const openedHistory = useRef(false);
 
 	const search = useNotesSearch(query, tag);
 	const searching = query.trim() !== "" || tag !== undefined;
@@ -187,6 +210,39 @@ function NotesShell({
 		selected && selected.kind === "page" && selected.trashedAt === null
 			? selected
 			: undefined;
+	// Its history belongs to the page that is open: another page closes it.
+	const historyNote =
+		selected?.kind === "page" && history?.noteId === selected.id
+			? selected
+			: undefined;
+	useEffect(() => {
+		if (!history || !selectedId) return;
+		historyHere = null;
+		if (history.noteId !== selectedId) setHistory(null);
+	}, [history, selectedId]);
+	const shownPage = livePage ?? historyNote;
+	const versionShown =
+		historyNote !== undefined && (narrow || history?.versionId != null);
+	const selectVersion = useCallback(
+		(versionId: string | null) =>
+			setHistory((current) => current && { ...current, versionId }),
+		[],
+	);
+	const closeHistory = useCallback(() => {
+		historyHere = null;
+		setHistory(null);
+		// After whatever asked for it (a dialog, a list row) is gone.
+		setTimeout(() => menuButton.current?.focus(), 0);
+	}, []);
+	// One step back: from a version to the list on a narrow screen, else out of the history.
+	const historyBack = () => {
+		if (narrow && history?.versionId) selectVersion(null);
+		else closeHistory();
+	};
+
+	const doomed = dialog?.kind === "delete" ? dialog.node : null;
+	const doomedVersions = useDoomedVersions(doomed);
+
 	// What a new item is created inside: the open folder, or the folder of the open page.
 	const createParent =
 		selected && selected.trashedAt === null
@@ -331,6 +387,11 @@ function NotesShell({
 						nodes={nodes}
 						now={clock()}
 						onDelete={(node) => setDialog({ kind: "delete", node })}
+						onHistory={(node) => {
+							historyHere = node.id;
+							setHistory({ noteId: node.id, versionId: null });
+							open(node.id);
+						}}
 						onRestore={restore}
 					/>
 				) : empty ? (
@@ -426,76 +487,189 @@ function NotesShell({
 			>
 				{sidebar}
 
-				<div className="nt-main">
-					{livePage ? (
+				<div className="nt-main" ref={main}>
+					{shownPage ? (
 						<>
 							<header className="nt-head">
 								{host?.kind === "phone" ? null : (
 									<Button
-										aria-label="Back to the list"
+										aria-label={
+											historyNote
+												? narrow && history?.versionId
+													? "Back to the list of versions"
+													: "Back to the page"
+												: "Back to the list"
+										}
 										className="nt-back"
 										icon="arrow-left"
 										iconOnly
-										onClick={() => (host ? host.back() : setPane("tree"))}
+										onClick={() => {
+											// A trashed page has nothing behind its history but the list.
+											if (historyNote && (livePage || history?.versionId))
+												historyBack();
+											else if (host) host.back();
+											else setPane("tree");
+										}}
 										size="sm"
 										variant="ghost"
 									/>
 								)}
 								<div className="nt-titlerow">
 									<div className="nt-heading">
-										<h1 className="nt-name truncate">{livePage.title}</h1>
-										{livePage.parentId ? (
+										<h1 className="nt-name truncate">{shownPage.title}</h1>
+										{!livePage ? (
+											<div className="dim t11">In the trash</div>
+										) : livePage.parentId ? (
 											<div className="dim t11 truncate">
 												{pathLabel(nodes, livePage.id)}
 											</div>
 										) : null}
 									</div>
-									<TagEditor
-										onChange={(next) =>
-											mutations.setTags.mutateAsync({
-												id: livePage.id,
-												tags: next,
-											})
-										}
-										suggestions={tags.map((t) => t.tag)}
-										tags={livePage.tags}
-									/>
+									{livePage ? (
+										<TagEditor
+											onChange={(next) =>
+												mutations.setTags.mutateAsync({
+													id: livePage.id,
+													tags: next,
+												})
+											}
+											suggestions={tags.map((t) => t.tag)}
+											tags={livePage.tags}
+										/>
+									) : null}
 								</div>
-								<PresenceChips peers={peers} />
-								<Button
-									aria-label="Rename"
-									icon="edit"
-									iconOnly
-									onClick={() => setDialog({ kind: "rename", node: livePage })}
-									size="sm"
-									variant="ghost"
-								/>
+								{livePage ? (
+									<>
+										<PresenceChips peers={peers} />
+										<Button
+											aria-label="Rename"
+											icon="edit"
+											iconOnly
+											onClick={() =>
+												setDialog({ kind: "rename", node: livePage })
+											}
+											size="sm"
+											variant="ghost"
+										/>
+										<Menu
+											align="end"
+											items={[
+												{
+													label: "Version history",
+													icon: "history",
+													onSelect: () => {
+														openedHistory.current = true;
+														setHistory({
+															noteId: livePage.id,
+															versionId: null,
+														});
+													},
+												},
+												...(readOnly
+													? []
+													: [
+															{
+																label: "Move to trash",
+																icon: "trash" as const,
+																onSelect: () => void trash(livePage),
+															},
+														]),
+											]}
+											label="Page actions"
+											onCloseAutoFocus={(event) => {
+												if (openedHistory.current) event.preventDefault();
+												openedHistory.current = false;
+											}}
+											trigger={
+												<Button
+													aria-label="Page actions"
+													icon="more-horizontal"
+													iconOnly
+													ref={menuButton}
+													size="sm"
+													variant="ghost"
+												/>
+											}
+										/>
+									</>
+								) : null}
 							</header>
-							<div className="nt-editor">
-								<LazyNoteEditor
-									autoFocus={
-										livePage.id === justMade || livePage.id === madeHere
-									}
-									createSocket={createSocket}
-									key={livePage.id}
-									label={label}
-									noteId={livePage.id}
-									notify={notify}
-									onPeers={setPeers}
-									onState={setLive}
-								/>
+							{/* biome-ignore lint/a11y/noStaticElementInteractions: Escape steps out of the history, from anywhere in it */}
+							<div
+								className="nt-body"
+								data-narrow={narrow || undefined}
+								onKeyDown={(event) => {
+									// Not from a dialog of it (those are elsewhere in the document).
+									if (
+										event.key !== "Escape" ||
+										!historyNote ||
+										event.defaultPrevented ||
+										!event.currentTarget.contains(event.target as Node)
+									)
+										return;
+									event.preventDefault();
+									historyBack();
+								}}
+							>
+								{livePage ? (
+									// Stays mounted behind a version: it goes on syncing, and it is what a version is compared with.
+									<div className="nt-editor" hidden={versionShown}>
+										<LazyNoteEditor
+											autoFocus={
+												livePage.id === justMade || livePage.id === madeHere
+											}
+											createSocket={createSocket}
+											key={livePage.id}
+											label={label}
+											noteId={livePage.id}
+											notify={notify}
+											onPage={setPageNow}
+											onPeers={setPeers}
+											onState={setLive}
+										/>
+									</div>
+								) : null}
+								{historyNote ? (
+									<History
+										key={historyNote.id}
+										narrow={narrow}
+										noteId={historyNote.id}
+										now={clock()}
+										onClose={closeHistory}
+										onSelect={selectVersion}
+										page={livePage ? pageNow : null}
+										readOnly={readOnly}
+										trashed={!livePage}
+										versionId={history?.versionId ?? null}
+									/>
+								) : null}
 							</div>
 						</>
 					) : selected && selected.trashedAt !== null ? (
 						<div className="nt-blank">
 							<Empty
 								actions={
-									<Button
-										onClick={() => void restore(selected)}
-										variant="primary"
-									>
-										Restore
-									</Button>
+									<>
+										<Button
+											onClick={() => void restore(selected)}
+											variant="primary"
+										>
+											Restore
+										</Button>
+										{selected.kind === "page" ? (
+											<Button
+												icon="history"
+												onClick={() =>
+													setHistory({
+														noteId: selected.id,
+														versionId: null,
+													})
+												}
+											>
+												Version history
+											</Button>
+										) : null}
+									</>
 								}
 								icon="trash"
 								text="Restore it to read and edit it again."
@@ -552,6 +726,7 @@ function NotesShell({
 
 				{settingsOpen ? (
 					<SettingsDialog
+						readOnly={readOnly}
 						onClose={() => setSettingsOpen(false)}
 						onLabel={setLabel}
 					/>
@@ -606,12 +781,11 @@ function NotesShell({
 					/>
 				) : null}
 				<ConfirmDialog
+					confirmDisabled={doomedVersions.pending}
 					confirmLabel="Delete page"
 					danger
 					message={
-						dialog?.kind === "delete"
-							? `"${dialog.node.title}" and everything in it, with its text and tags, will be removed for good. This cannot be undone.`
-							: ""
+						doomed ? deleteMessage(doomed.title, doomedVersions.kept) : ""
 					}
 					onConfirm={async () => {
 						if (dialog?.kind !== "delete") return;

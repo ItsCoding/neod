@@ -14,6 +14,7 @@ import { RemoteCursors } from "./ui/remote-cursors";
 import { TooltipProvider } from "./ui/tooltip";
 import { type NoteDoc, type NoteDocOptions, useNoteDoc } from "./useNoteDoc";
 import "./editor.css";
+import type { PageNow } from "../versions/model";
 
 export const EMPTY_VALUE: Value = [{ type: "p", children: [{ text: "" }] }];
 
@@ -99,7 +100,9 @@ function CollabPlate({
 	readOnly,
 	env,
 	autoFocus,
+	onPage,
 }: {
+	onPage?: (page: PageNow | null) => void;
 	doc: NoteDoc;
 	readOnly: boolean;
 	env: NoteEditorEnv;
@@ -109,6 +112,9 @@ function CollabPlate({
 	const [, setReady] = useState(false);
 	// Read when the page is ready, not when it re-renders: a page that is already open keeps the cursor where it is.
 	const focusWhenReady = useRef(autoFocus);
+	const listeners = useRef(new Set<() => void>());
+	const tellPage = useRef(onPage);
+	tellPage.current = onPage;
 	const editor = usePlateEditor(
 		{
 			plugins: [
@@ -147,6 +153,13 @@ function CollabPlate({
 					onReady: () => {
 						if (disposed) return;
 						setReady(true);
+						tellPage.current?.({
+							read: () => editor.children,
+							subscribe: (listener) => {
+								listeners.current.add(listener);
+								return () => listeners.current.delete(listener);
+							},
+						});
 						if (focusWhenReady.current)
 							// Plate draws its editable on the render that setReady asks for: focus on the frame after it.
 							requestAnimationFrame(() => {
@@ -163,6 +176,7 @@ function CollabPlate({
 		return () => {
 			disposed = true;
 			clearTimeout(start);
+			tellPage.current?.(null);
 			yjs.destroy();
 			// Plate only destroys providers that are connected; one that is waiting to reconnect still has a timer.
 			for (const provider of editor.getOption(YjsPlugin, "_providers")) {
@@ -174,7 +188,13 @@ function CollabPlate({
 	return (
 		<NoteEditorContext.Provider value={env}>
 			<TooltipProvider delayDuration={300}>
-				<Plate editor={editor} readOnly={readOnly}>
+				<Plate
+					editor={editor}
+					onValueChange={() => {
+						for (const listener of listeners.current) listener();
+					}}
+					readOnly={readOnly}
+				>
 					<EditorContainer className="notes-editor">
 						<Editor aria-label="Note text" />
 					</EditorContainer>
@@ -190,9 +210,12 @@ export function NoteEditor({
 	notify,
 	onState,
 	onPeers,
+	onPage,
 	autoFocus,
 	...options
 }: {
+	/** Told how to read the page as it is now (its version history compares with it). */
+	onPage?: (page: PageNow | null) => void;
 	noteId: string;
 	/** Put the cursor in the page once it is ready (a page that was just made). */
 	autoFocus?: boolean;
@@ -241,6 +264,7 @@ export function NoteEditor({
 					doc={doc}
 					env={env}
 					key={doc.ydoc.guid}
+					onPage={onPage}
 					readOnly={FINAL.includes(state)}
 				/>
 			) : null}

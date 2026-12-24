@@ -11,11 +11,14 @@ export function TrashView({
 	now,
 	onRestore,
 	onDelete,
+	onHistory,
 }: {
 	nodes: readonly NoteNode[];
 	now: number;
 	onRestore(node: NoteNode): void;
 	onDelete(node: NoteNode): void;
+	/** Looks at the kept versions of a page. */
+	onHistory(node: NoteNode): void;
 }) {
 	const roots = trashRoots(nodes);
 	if (roots.length === 0) {
@@ -47,6 +50,16 @@ export function TrashView({
 							</div>
 						</div>
 						<div className="nt-trash-acts">
+							{node.kind === "page" ? (
+								<Button
+									aria-label={`Version history of ${node.title}`}
+									icon="history"
+									iconOnly
+									onClick={() => onHistory(node)}
+									size="sm"
+									variant="ghost"
+								/>
+							) : null}
 							<Button
 								aria-label={`Restore ${node.title}`}
 								icon="undo"
