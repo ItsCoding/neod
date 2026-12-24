@@ -58,6 +58,7 @@ import {
 	pasteProblem,
 	uploadPasteFile,
 } from "./paste-files";
+import { withPaths } from "./paste-note";
 import { useSessionList, useTerminalSettings } from "./queries";
 import { useRenderer } from "./renderer";
 import { startHereHref } from "./SessionGroups";
@@ -85,7 +86,12 @@ import {
 	useWindowClose,
 } from "./window-close";
 import { ownerOf, readTerminalWindows } from "./windows";
-import { createXterm, resolveScheme, type XtermHandle } from "./xterm";
+import {
+	createXterm,
+	resolveScheme,
+	type XtermHandle,
+	type XtermOptions,
+} from "./xterm";
 import "./terminal.css";
 import "./phone.css";
 
@@ -451,6 +457,9 @@ export function Workspace({
 	modsRef.current = mods;
 	// Files pasted or dropped on the terminal; the handler below is current on every render.
 	const onFilesRef = useRef<(files: File[]) => void>(() => {});
+	const onPicturesRef = useRef<NonNullable<XtermOptions["onPictures"]>>(
+		() => {},
+	);
 
 	// Declared before the socket's effect: the terminal exists when the socket asks for its size.
 	const initial = useRef({ settings, theme, renderer });
@@ -485,6 +494,7 @@ export function Workspace({
 				socketRef.current?.resize(next.cols, next.rows);
 			},
 			onFiles: (files) => onFilesRef.current(files),
+			onPictures: (note, text) => onPicturesRef.current(note, text),
 		});
 		termRef.current = term;
 		setSize(term.size());
@@ -820,8 +830,65 @@ export function Workspace({
 		);
 	}, [interactive, sessionId]);
 
-	// Files pasted, dropped or chosen: each is uploaded to the machine the session runs on, then the paths are typed into
-	// the session (bracketed paste, no Enter) in one go. The terminal stays usable meanwhile; every file has its toast.
+	// Files pasted, dropped or chosen, and pictures pasted with a note's text: each is uploaded to the machine the session
+	// runs on, then the paths are typed into the session (bracketed paste, no Enter) in one go. The terminal stays usable
+	// meanwhile; every file has its toast.
+	const uploadOne = async (file: File): Promise<string | undefined> => {
+		const label = labelOf(file);
+		const busy = toast(`Uploading ${label}…`, { kind: "busy" });
+		try {
+			const { path } = await uploadPasteFile({
+				sessionId,
+				device: device.id,
+				file,
+			});
+			busy.update(`Pasted as ${path}`, {
+				kind: "success",
+				sub: label === "file" ? undefined : label,
+				duration: 8000,
+				action: {
+					label: "Copy path",
+					onClick: () => {
+						copyText(path).catch(() =>
+							toast("The browser did not allow copying", { kind: "error" }),
+						);
+					},
+				},
+			});
+			return path;
+		} catch (error) {
+			busy.update(`${label} was not pasted`, {
+				kind: "error",
+				sub: error instanceof PasteError ? error.message : "The upload failed",
+				duration: 8000,
+			});
+			return undefined;
+		}
+	};
+	// The terminal the paste went into: if the page has moved on (another session, the window closed) while it uploaded,
+	// the paths are shown but not typed anywhere.
+	const typeInto = (
+		target: XtermHandle | null,
+		text: string,
+		paths: readonly string[],
+	) => {
+		const refused =
+			target === null || termRef.current !== target
+				? "the terminal was closed"
+				: !interactiveRef.current
+					? "control of the session moved"
+					: null;
+		if (refused || target === null) {
+			toast(`The paths were not typed: ${refused}`, {
+				kind: "warn",
+				sub: paths.join(" "),
+				duration: 10_000,
+			});
+			return;
+		}
+		target.paste(text);
+		if (!chatShownRef.current) target.focus();
+	};
 	onFilesRef.current = (files) => {
 		if (!interactiveRef.current) {
 			toast("Files are not pasted into this session", {
@@ -835,62 +902,46 @@ export function Workspace({
 			toast(problem, { kind: "error" });
 			return;
 		}
-		// The terminal these files were pasted into: if the page has moved on (another session, the window closed) while
-		// they uploaded, the paths are shown but not typed anywhere.
 		const target = termRef.current;
 		void (async () => {
 			const paths: string[] = [];
 			for (const file of files) {
-				const label = labelOf(file);
-				const busy = toast(`Uploading ${label}…`, { kind: "busy" });
-				try {
-					const result = await uploadPasteFile({
-						sessionId,
-						device: device.id,
-						file,
-					});
-					paths.push(result.path);
-					busy.update(`Pasted as ${result.path}`, {
-						kind: "success",
-						sub: label === "file" ? undefined : label,
-						duration: 8000,
-						action: {
-							label: "Copy path",
-							onClick: () => {
-								copyText(result.path).catch(() =>
-									toast("The browser did not allow copying", { kind: "error" }),
-								);
-							},
-						},
-					});
-				} catch (error) {
-					busy.update(`${label} was not pasted`, {
-						kind: "error",
-						sub:
-							error instanceof PasteError ? error.message : "The upload failed",
-						duration: 8000,
-					});
-				}
+				const path = await uploadOne(file);
+				if (path) paths.push(path);
 			}
-			if (paths.length === 0) return;
-			if (target === null || termRef.current !== target) {
-				toast("The paths were not typed: the terminal was closed", {
-					kind: "warn",
-					sub: paths.join(" "),
-					duration: 10_000,
-				});
-				return;
+			if (paths.length > 0) typeInto(target, pastePaths(paths), paths);
+		})();
+	};
+	onPicturesRef.current = ({ pictures, leftOut }, text) => {
+		const target = termRef.current;
+		// No upload where this device only watches, or into a container's shell: the text alone.
+		const refused = !interactiveRef.current
+			? "This device only watches the session. Take it over first."
+			: targets.data?.find((t) => t.id === sessionTarget)?.kind === "container"
+				? "Pictures cannot be uploaded into a container's shell."
+				: null;
+		if (refused) {
+			toast("The pictures were not taken", { kind: "warn", sub: refused });
+			target?.paste(withPaths(text, []));
+			return;
+		}
+		if (leftOut > 0) {
+			toast(
+				`${leftOut} ${leftOut === 1 ? "picture was" : "pictures were"} not taken`,
+				{ kind: "warn", sub: "At most 10 pictures and 20 MB per paste." },
+			);
+		}
+		void (async () => {
+			const paths: { line: number; path: string }[] = [];
+			for (const { line, file } of pictures) {
+				const path = await uploadOne(file);
+				if (path) paths.push({ line, path });
 			}
-			if (!interactiveRef.current) {
-				toast("The paths were not typed: control of the session moved", {
-					kind: "warn",
-					sub: paths.join(" "),
-					duration: 10_000,
-				});
-				return;
-			}
-			target.paste(pastePaths(paths));
-			if (!chatShownRef.current) target.focus();
+			typeInto(
+				target,
+				withPaths(text, paths),
+				paths.map((p) => p.path),
+			);
 		})();
 	};
 

@@ -3068,6 +3068,57 @@ describe("pasting files", () => {
 		);
 	});
 
+	const note = (...lines: number[]) => ({
+		pictures: lines.map((line) => ({
+			line,
+			file: file(`picture-${line}.png`),
+		})),
+		leftOut: 0,
+	});
+
+	it("text with pictures: uploads them and pastes the text with each path on its line", async () => {
+		fetchMock
+			.mockResolvedValueOnce(answer("/h/a.png"))
+			.mockResolvedValueOnce(answer("/h/my b.png"));
+		renderWorkspace();
+		const socket = await live();
+		act(() =>
+			screen_.options?.onPictures?.(
+				note(1, 3),
+				"Look\n[Image: a]\nand\n[Image: b]\n",
+			),
+		);
+		await waitFor(() =>
+			expect(screen_.pasted).toEqual(["Look\n/h/a.png\nand\n'/h/my b.png'"]),
+		);
+		expect(socket.stdin).toEqual([]);
+	});
+
+	it("text with pictures: a failed upload keeps its line and says so", async () => {
+		fetchMock
+			.mockResolvedValueOnce(refusal(507, "The disk is full"))
+			.mockResolvedValueOnce(answer("/h/b.png"));
+		renderWorkspace();
+		await live();
+		act(() =>
+			screen_.options?.onPictures?.(note(0, 1), "[Image: a]\n[Image: b]"),
+		);
+		await waitFor(() =>
+			expect(screen_.pasted).toEqual(["[Image: a]\n/h/b.png"]),
+		);
+		expect(screen.getByText("picture-0.png was not pasted")).toBeTruthy();
+	});
+
+	it("text with pictures: says how many the paste could not take", async () => {
+		renderWorkspace();
+		await live();
+		act(() =>
+			screen_.options?.onPictures?.({ ...note(0), leftOut: 2 }, "[Image: a]"),
+		);
+		expect(await screen.findByText("2 pictures were not taken")).toBeTruthy();
+		await waitFor(() => expect(screen_.pasted).toEqual([STORED]));
+	});
+
 	it("an error toast says why, and nothing is typed", async () => {
 		fetchMock.mockResolvedValueOnce(
 			refusal(413, "That file is larger than 25 MiB"),

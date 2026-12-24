@@ -7,6 +7,7 @@ import "@xterm/xterm/css/xterm.css";
 import "./fonts.css";
 import type { Theme } from "@/lib/theme";
 import { dragHasFiles, filesOf, namesFile } from "./paste-files";
+import { notePaste } from "./paste-note";
 import { createGpuRenderer, type RendererMode } from "./renderer";
 
 export type SchemeId = TerminalSettings["scheme"];
@@ -158,6 +159,11 @@ export type XtermOptions = {
 	 * with them itself (it can only paste text); the owner uploads them. A paste without files is xterm's, as before.
 	 */
 	onFiles?: (files: File[]) => void;
+	/** Pasted text of a note that brings its pictures (paste-note.ts): the owner uploads them and types the text. */
+	onPictures?: (
+		note: NonNullable<ReturnType<typeof notePaste>>,
+		text: string,
+	) => void;
 };
 
 export type XtermHandle = {
@@ -264,6 +270,18 @@ export function createXterm(
 	// Capture phase on the host, so this runs before xterm's own paste handler on its textarea. A paste with files
 	// uploads them; its text (if any) is pasted as it would have been. A paste without files is left alone entirely.
 	const onPaste = (event: ClipboardEvent) => {
+		const note = options.onPictures
+			? notePaste(event.clipboardData?.getData("text/html") ?? "")
+			: null;
+		if (note) {
+			event.preventDefault();
+			event.stopPropagation();
+			options.onPictures?.(
+				note,
+				event.clipboardData?.getData("text/plain") ?? "",
+			);
+			return;
+		}
 		const files = filesOf(event.clipboardData);
 		if (files.length === 0 || !options.onFiles) return;
 		const data = event.clipboardData;

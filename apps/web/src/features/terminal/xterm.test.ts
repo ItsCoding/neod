@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { XtermOptions } from "./xterm";
 
 const fakes = vi.hoisted(() => {
 	class FakeTerminal {
@@ -455,7 +456,7 @@ describe("files pasted and dropped on the terminal", () => {
 
 	const png = () => new File([new Uint8Array([1, 2, 3])], "image.png");
 
-	function setup(withFiles = true) {
+	function setup(withFiles = true, onPictures?: XtermOptions["onPictures"]) {
 		const onFiles = vi.fn();
 		const host = document.createElement("div");
 		// xterm's own paste handler lives on a textarea inside the host.
@@ -472,6 +473,7 @@ describe("files pasted and dropped on the terminal", () => {
 			onInput: vi.fn(),
 			onResize: vi.fn(),
 			...(withFiles ? { onFiles } : {}),
+			...(onPictures ? { onPictures } : {}),
 		});
 		return {
 			handle,
@@ -532,6 +534,32 @@ describe("files pasted and dropped on the terminal", () => {
 		textarea.dispatchEvent(event);
 		expect(onFiles).toHaveBeenCalledTimes(1);
 		expect(term.pasted).toEqual(["see attached"]);
+	});
+
+	it("text of a note with its pictures goes to onPictures, and xterm pastes none of it", () => {
+		const onPictures = vi.fn();
+		const { textarea, own, term } = setup(true, onPictures);
+		const { event } = transfer("paste", {
+			text: "a\n[Image: x]",
+			html: '<img data-neo-image-line="1" src="data:image/png;base64,iVBORw0KGgo=">',
+		});
+		textarea.dispatchEvent(event);
+		expect(event.defaultPrevented).toBe(true);
+		expect(own).not.toHaveBeenCalled();
+		expect(term.pasted).toEqual([]);
+		expect(onPictures).toHaveBeenCalledTimes(1);
+		expect(onPictures.mock.calls[0]?.[0].pictures).toHaveLength(1);
+		expect(onPictures.mock.calls[0]?.[1]).toBe("a\n[Image: x]");
+	});
+
+	it("HTML without the mark is left to xterm, as before", () => {
+		const onPictures = vi.fn();
+		const { textarea, own } = setup(true, onPictures);
+		const { event } = transfer("paste", { text: "a", html: "<p>a</p>" });
+		textarea.dispatchEvent(event);
+		expect(event.defaultPrevented).toBe(false);
+		expect(own).toHaveBeenCalledTimes(1);
+		expect(onPictures).not.toHaveBeenCalled();
 	});
 
 	const picture = (name = "image.png") =>
