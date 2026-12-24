@@ -285,6 +285,15 @@ test("a machine on two boxes: the buttons stand in the order of the text, on a p
 		.getByRole("button", { name: "Settle this move…" })
 		.click();
 	const dialog = page.getByRole("dialog");
+	// the sheet glides in, and the two places are read one after the other
+	await expect(
+		dialog.getByRole("button", { name: "Keep the one on box 2" }),
+	).toBeVisible();
+	await dialog.evaluate((el) =>
+		Promise.all(
+			el.getAnimations({ subtree: true }).map((running) => running.finished),
+		),
+	);
 	const one = await dialog
 		.getByRole("button", { name: "Keep the one on box 1" })
 		.boundingBox();

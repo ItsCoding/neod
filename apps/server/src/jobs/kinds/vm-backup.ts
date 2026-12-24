@@ -100,6 +100,8 @@ export const VmBackupParams = z.object({
 	route: z.enum(["copy", "stream"]).default("copy"),
 	/** Stream route: how much the machine may write meanwhile that the server reserved room for. */
 	budgetBytes: z.number().int().nonnegative().optional(),
+	/** What the owner calls the box of `box`, for the job's words. */
+	boxName: z.string().max(200).optional(),
 });
 export type VmBackupParams = z.infer<typeof VmBackupParams>;
 
@@ -166,6 +168,10 @@ export interface VmBackupJobDeps {
 	awayWait?: AwayWait;
 	/** The stream route's look at the room in the VM pool while it reads (a seam: tests make it quick and full). */
 	watch?: { everyMs?: number; freeBytes?: () => Promise<number> };
+	/** A machine on another box: how long, and how often, a refusal that passes is asked again (a seam). */
+	busyWait?: { maxMs: number; pollMs: number };
+	/** A machine on another box: without a renewal for this long the reading stops (a seam). */
+	lostMs?: number;
 }
 
 /**
@@ -190,13 +196,10 @@ export function createVmBackupJob(deps: VmBackupJobDeps = {}) {
 		boxes: (p) => boxesOf(p),
 		async run(ctx: JobContext<VmBackupParams>): Promise<VmBackupResult> {
 			const p = ctx.params;
-			if (p.route === "stream")
-				return runStreamBackup(ctx, deps, {
-					vm: vmOfJob(ctx.host, undefined),
-					helper: helperOfJob(ctx.host, undefined),
-				});
 			const vm = vmOfJob(ctx.host, p.box);
 			const helper = helperOfJob(ctx.host, p.box);
+			if (p.route === "stream")
+				return runStreamBackup(ctx, deps, { vm, helper });
 			if (!p.restic && !p.machineDir)
 				throw new NeoError("INVALID", "The backup has no folder to go to");
 			// A folder backup is written next to its final name on the share; a restic backup into a staging folder of this job.

@@ -42,7 +42,7 @@ const info = async () => ({
 	docker: null,
 });
 
-function start(vm: AgentVm, volumeLocks?: VolumeLocks) {
+function start(vm: AgentVm, volumeLocks: VolumeLocks = memoryLocks()) {
 	const input = new PassThrough();
 	const output = new PassThrough();
 	const reader = new LineReader(output, AGENT_MAX_LINE_BYTES * 8);

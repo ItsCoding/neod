@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import {
 	type HelperClient,
+	isCompositeVm,
 	type VmDriver,
 	type VmEvent,
 	vmOn,
@@ -117,10 +118,10 @@ const COPIES_DISKS: ReadonlySet<MachineOp> = new Set([
  * machine then, and a caller that words a busy machine for itself has to pass this reason on.
  */
 export class OnBackupLayer extends NeoError {
-	constructor(name: string) {
+	constructor(name: string, box?: string) {
 		super(
 			"CONFLICT",
-			`${name} still runs on the working layer of a backup; neod merges it first. Try again in a few minutes`,
+			`${name}${box ? ` on ${box}` : ""} still runs on the working layer of a backup; neod merges it first. Try again in a few minutes`,
 		);
 	}
 }
@@ -363,8 +364,11 @@ export class MachineService {
 		});
 	}
 
-	/** Marks a machine busy for a job (export, clone source) until the returned function is called. */
-	async hold(name: string, op: MachineOp): Promise<() => void> {
+	/**
+	 * Marks a machine busy for a job (export, clone source) until the returned function is called. `box`: the computer the
+	 * machine is on, when the caller knows it; without it every computer that has a machine of this name is asked.
+	 */
+	async hold(name: string, op: MachineOp, box?: BoxId): Promise<() => void> {
 		this.assertNotBusy(name);
 		const entry: Busy = { op, since: this.clock() };
 		this.holds.set(name, entry);
@@ -379,13 +383,31 @@ export class MachineService {
 		if (COPIES_DISKS.has(op)) {
 			// A disk on the working layer of a backup holds only what was written since: a copy of that one file, or new disks in
 			// its place, would lose the rest. Taken first and looked at second, so that nothing slips in between.
-			// Layers are only ever made on box 1: it is asked itself. By the name the other box would answer where both define it.
-			const detail = await vmOn(this.driver, "local")
-				.get(name)
-				.catch(() => null);
-			if (detail?.disks.some((d) => d.volume?.includes(".neo-bk-"))) {
-				release();
-				throw new OnBackupLayer(name);
+			// The computer itself is asked: by the name alone one would answer for both where two define it. A box that does
+			// not answer cannot be worked on either.
+			const driver = this.driver;
+			const boxes: BoxId[] = box ? [box] : ["local"];
+			if (!box && isCompositeVm(driver))
+				boxes.push(
+					...driver
+						.boxes()
+						.filter((other) =>
+							driver.known(other).some((m) => m.name === name),
+						),
+				);
+			for (const on of boxes) {
+				const detail = await vmOn(driver, on)
+					.get(name)
+					.catch(() => null);
+				if (detail?.disks.some((d) => d.volume?.includes(".neo-bk-"))) {
+					release();
+					throw new OnBackupLayer(
+						name,
+						on !== "local" && isCompositeVm(driver)
+							? (driver.nameOf(on) ?? "another box")
+							: undefined,
+					);
+				}
 			}
 		}
 		return release;

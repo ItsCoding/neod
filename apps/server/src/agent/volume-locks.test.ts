@@ -2,8 +2,18 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test } from "vitest";
-import { fileOf, LOCK_SCRIPT, lockDir, memoryLocks } from "./volume-locks.js";
+import type { SpawnStream } from "@neo/host";
+import { describe, expect, test, vi } from "vitest";
+import { flockStackLocks } from "./stack-locks.js";
+import {
+	bothLocks,
+	fileOf,
+	flockLocks,
+	LOCK_DIR,
+	LOCK_SCRIPT,
+	legacyLockDir,
+	memoryLocks,
+} from "./volume-locks.js";
 
 describe("the volume locks", () => {
 	test("a volume that is held makes the next one wait, then turns it away", async () => {
@@ -72,15 +82,66 @@ describe("the lock files", () => {
 		expect(fileOf(long)).not.toBe(fileOf(`neo-vms/${"a".repeat(199)}`));
 	});
 
+	// a unit has neither XDG_RUNTIME_DIR nor the agent's /tmp: with those, the agent and a unit would lock different files
+	test("the files are in neod's own folder, the one of the app locks, for every process of the box", async () => {
+		expect(LOCK_DIR).toBe("/var/lib/neo/locks");
+		const dirs: string[] = [];
+		const spawn: SpawnStream = (_command, args) => {
+			dirs.push(args[3] ?? "");
+			throw new Error("stop here");
+		};
+		vi.stubEnv("XDG_RUNTIME_DIR", "/run/user/1000");
+		try {
+			await expect(
+				flockLocks({ spawn }).hold(["neo-vms/a"], async () => 1),
+			).rejects.toThrow("stop here");
+		} finally {
+			vi.unstubAllEnvs();
+		}
+		await expect(
+			flockStackLocks({ spawn }).app("web", async () => 1),
+		).rejects.toThrow("stop here");
+		expect(dirs).toEqual([LOCK_DIR, LOCK_DIR]);
+	});
+
 	// m-h: not a directory that another local account can make first in the shared temporary folder
-	test("the files are in the account's runtime directory, else in a directory of the account's own", () => {
-		expect(lockDir({ XDG_RUNTIME_DIR: "/run/user/1000" }, 1000)).toBe(
+	test("the old folder, where agents of earlier releases lock, is the account's runtime directory, else one of its own", () => {
+		expect(legacyLockDir({ XDG_RUNTIME_DIR: "/run/user/1000" }, 1000)).toBe(
 			"/run/user/1000/neo-agent-locks",
 		);
-		expect(lockDir({}, 1000)).toBe(join(tmpdir(), "neo-agent-locks-1000"));
-		expect(lockDir({ XDG_RUNTIME_DIR: "relative" }, 7)).toBe(
+		expect(legacyLockDir({}, 1000)).toBe(
+			join(tmpdir(), "neo-agent-locks-1000"),
+		);
+		expect(legacyLockDir({ XDG_RUNTIME_DIR: "relative" }, 7)).toBe(
 			join(tmpdir(), "neo-agent-locks-7"),
 		);
+	});
+
+	// an update leaves the sessions of the old release running: they lock in the old folder only
+	test("an agent holds a volume in both folders, so neither an old session nor a unit works on it meanwhile", async () => {
+		const current = memoryLocks({ waitMs: 40, pollMs: 5 });
+		const old = memoryLocks({ waitMs: 40, pollMs: 5 });
+		const both = bothLocks(current, old);
+		// an old session has the volume: the agent is turned away, and lets the new folder's lock go again
+		await old.hold(["neo-vms/a"], async () => {
+			await expect(
+				both.hold(["neo-vms/a"], async () => 1),
+			).rejects.toMatchObject({ code: "UNAVAILABLE" });
+			expect(await current.hold(["neo-vms/a"], async () => "free")).toBe(
+				"free",
+			);
+		});
+		// while the agent holds it, the old session and a unit are both kept out, also from a volume it took later
+		await both.hold(["neo-vms/a"], async (more) => {
+			await more(["neo-vms/base"]);
+			for (const other of [current, old])
+				for (const key of ["neo-vms/a", "neo-vms/base"])
+					await expect(other.hold([key], async () => 1)).rejects.toMatchObject({
+						code: "UNAVAILABLE",
+					});
+		});
+		expect(await old.hold(["neo-vms/base"], async () => 2)).toBe(2);
+		expect(await current.hold(["neo-vms/base"], async () => 3)).toBe(3);
 	});
 
 	test("the lock refuses a directory that is a link, and makes its own 0700", () => {

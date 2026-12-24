@@ -4,14 +4,20 @@ import { join } from "node:path";
 import { type SpawnStream, spawnStream } from "@neo/host";
 import { NeoError } from "@neo/shared";
 
-// One writer at a time for a volume of this box, across every agent process on it (box 1 may hold several sessions, and a job has its
-// own). The write of a volume (`safe-write.ts`), everything that opens a volume as a disk (define, start, copy, resize, snapshot; the
-// bases of a qcow2 chain too, as the look finds them) and the check of what a machine uses hold the volume's lock, so a check and the
-// use that follows it are not split by another session's write.
+// One writer at a time for a volume of this box, across every process on it (box 1 may hold several sessions, a job has its own, and
+// a machine's layer is made and merged by a unit, `jobs/kinds/vm-layer.ts`). The write of a volume (`safe-write.ts`), everything
+// that opens a volume as a disk (define, start, copy, resize, snapshot; the bases of a qcow2 chain too, as the look finds them) and
+// the check of what a machine uses hold the volume's lock, so a check and the use that follows it are not split by another write.
 //
-// The real lock is `flock(1)` on a file in a directory of the agent's account (`lockDir`), held by a child process that sits on the
-// agent's pipe: the kernel drops it when the child ends, and the child ends when the pipe closes, whatever happens to the agent (a
-// SIGKILL included). No lock file is ever stale; the files themselves are empty and left in place.
+// The real lock is `flock(1)` on a file in `/var/lib/neo/locks` (`LOCK_DIR`, the folder of the app locks too: a unit sees neither the
+// agent's runtime directory nor its /tmp), held by a child process that sits on the holder's pipe: the kernel drops it when the child
+// ends, and the child ends when the pipe closes, whatever happens to the holder (a SIGKILL included). No lock file is ever stale;
+// the files themselves are empty and left in place.
+//
+// THE UPDATE. An update of the box does not end the sessions that run: an agent of an earlier release keeps locking in its old folder
+// (`legacyLockDir`). So an agent holds every volume in both folders (`agentLocks`); a unit cannot see the old one, and whoever asks
+// for its work holds the old locks while it starts or merges (`layer-ops.ts`). The old folder can go once no release that used it
+// can be updated from.
 
 /** Takes more locks while a `hold` runs (the bases of a chain, found as it is followed); they are let go with the others. */
 export type MoreLocks = (keys: readonly string[]) => Promise<void>;
@@ -96,11 +102,15 @@ export function memoryLocks(
 export const fileOf = (key: string): string =>
 	`vol-${createHash("sha256").update(key).digest("hex")}.lock`;
 
+/** Where the lock files are, for the agent and for the units of this box alike. */
+export const LOCK_DIR = "/var/lib/neo/locks";
+
 /**
- * Where the lock files are: the agent account's runtime directory, else a directory of its own in the temporary one (made 0700 by the
- * lock itself, which refuses one that is a link or another account's: another local account could have made it first).
+ * Where agents of earlier releases lock: the agent account's runtime directory, else a directory of its own in the temporary one
+ * (made 0700 by the lock itself, which refuses one that is a link or another account's: another local account could have made it
+ * first).
  */
-export function lockDir(
+export function legacyLockDir(
 	env: NodeJS.ProcessEnv = process.env,
 	uid: number = process.getuid?.() ?? 0,
 ): string {
@@ -129,7 +139,7 @@ export function flockLocks(
 		pollMs?: number;
 	} = {},
 ): VolumeLocks {
-	const dir = opts.dir ?? lockDir();
+	const dir = opts.dir ?? LOCK_DIR;
 	const spawn = opts.spawn ?? spawnStream;
 	const mine = new Set<string>();
 	return locksOf(
@@ -189,9 +199,43 @@ export function flockLocks(
 	);
 }
 
-/** Linux boxes use the real lock; anything else (a developer's machine) keeps the locks inside the process. */
+/** Holds every key in `first` and then in `second`: what one of them keeps out is kept out. */
+export function bothLocks(
+	first: VolumeLocks,
+	second: VolumeLocks,
+): VolumeLocks {
+	return {
+		hold: (keys, work) =>
+			first.hold(keys, (moreFirst) =>
+				second.hold(keys, (moreSecond) =>
+					work(async (extra) => {
+						await moreFirst(extra);
+						await moreSecond(extra);
+					}),
+				),
+			),
+	};
+}
+
+// Linux boxes use the real locks; anything else (a developer's machine) keeps them inside the process.
+
+/** What the agent holds a volume with: the box's folder, and the one of agents of earlier releases (THE UPDATE). */
 export function defaultLocks(): VolumeLocks {
+	return process.platform === "linux"
+		? bothLocks(flockLocks(), legacyLocks())
+		: memoryLocks();
+}
+
+/** What a unit of this box holds a volume with. */
+export function unitLocks(): VolumeLocks {
 	return process.platform === "linux" ? flockLocks() : memoryLocks();
+}
+
+/** The old folder alone: what an agent holds while a unit works for it. */
+export function legacyLocks(): VolumeLocks {
+	return process.platform === "linux"
+		? flockLocks({ dir: legacyLockDir() })
+		: memoryLocks();
 }
 
 /** The key of a volume. */

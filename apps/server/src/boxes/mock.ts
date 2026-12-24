@@ -4,8 +4,6 @@ import {
 	type DockerDriver,
 	localShellSpawner,
 	localTransport,
-	type VmDriver,
-	type VmKeptDefinitions,
 } from "@neo/host";
 import { AgentHello, type HelperOp } from "@neo/shared";
 import { MOCK_DOCKER } from "../agent/docker-info.js";
@@ -17,7 +15,9 @@ import {
 	readBoxInfo,
 	realInfoSources,
 } from "../agent/ops.js";
+import type { AgentVm } from "../agent/safe-write.js";
 import { testStacks } from "../agent/stacks-rig.js";
+import { memoryLocks } from "../agent/volume-locks.js";
 import type { SecretStore } from "../secrets/store.js";
 import { makeBoxKeys, saveBoxKeys } from "./keys.js";
 import type { BoxServiceDeps } from "./service.js";
@@ -63,7 +63,7 @@ function lastingMockHelper(): AgentHelper {
 export function mockTransportFor(o: {
 	entry: string;
 	release: string;
-	vm?: VmDriver & VmKeptDefinitions;
+	vm?: AgentVm;
 	docker?: DockerDriver;
 	/** This server's stacks folder: with it the mock box takes apps, its units run inside this process. */
 	stackProjects?: string | undefined;
@@ -71,6 +71,8 @@ export function mockTransportFor(o: {
 	if (o.vm) {
 		const vm = o.vm;
 		const helper = lastingMockHelper();
+		// one for every session, as the lock files of a box are
+		const volumeLocks = memoryLocks();
 		const stacks =
 			o.docker && o.stackProjects
 				? testStacks({
@@ -93,6 +95,7 @@ export function mockTransportFor(o: {
 					loginUser: async () => "user",
 					helper,
 					vm,
+					volumeLocks,
 					docker: o.docker,
 					stacks,
 					containerShell: localShellSpawner(),

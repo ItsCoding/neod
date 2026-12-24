@@ -26,6 +26,7 @@ import { createAgentOps } from "./ops.js";
 import type { AgentVm } from "./safe-write.js";
 import { runAgentSession } from "./session.js";
 import { sweepStaleShots } from "./vm-ops.js";
+import { memoryLocks } from "./volume-locks.js";
 
 // The `vm.*` operations as box 1 could send them if it did not check its own arguments: every refusal is the agent's own.
 
@@ -57,7 +58,12 @@ function start(vm: AgentVm | undefined) {
 		input,
 		output,
 		hello,
-		ops: createAgentOps({ info, now: () => 1, vm }),
+		ops: createAgentOps({
+			info,
+			now: () => 1,
+			vm,
+			volumeLocks: memoryLocks(),
+		}),
 		openTimeoutMs: 2000,
 		log: () => {},
 	});

@@ -1,5 +1,34 @@
-import { describe, expect, it } from "vitest";
-import { sameScreen } from "./leave-question";
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { setCover } from "@/lib/signed-out";
+import { sameScreen, useLeaveQuestion } from "./leave-question";
+
+afterEach(() => setCover(null));
+
+// A dialog that opened now would lie under the sign-in and still take the pointer from it.
+describe("Back while the sign-in covers the screen", () => {
+	it("keeps the screen without opening a question", () => {
+		const stayed = vi.fn();
+		const { result } = renderHook(() => useLeaveQuestion(() => true, stayed));
+		setCover("signed-out");
+		let answer: unknown;
+		act(() => {
+			answer = result.current.stay("/notes/n1", "/notes/n2");
+		});
+		expect(answer).toBe(true);
+		expect(stayed).toHaveBeenCalledTimes(1);
+		expect(result.current.question).toBeNull();
+	});
+
+	it("asks again once the cover is gone", () => {
+		const { result } = renderHook(() => useLeaveQuestion(() => true, vi.fn()));
+		setCover("signed-out");
+		act(() => void result.current.stay("/notes/n1", "/notes/n2"));
+		setCover(null);
+		act(() => void result.current.stay("/notes/n1", "/notes/n2"));
+		expect(result.current.question).not.toBeNull();
+	});
+});
 
 describe("sameScreen: addresses that unmount nothing", () => {
 	it.each([

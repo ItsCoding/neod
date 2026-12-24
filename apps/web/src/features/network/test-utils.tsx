@@ -4,6 +4,7 @@ import {
 	createRootRoute,
 	createRoute,
 	createRouter,
+	type RouterHistory,
 	RouterProvider,
 } from "@tanstack/react-router";
 import { type RenderResult, render } from "@testing-library/react";
@@ -77,7 +78,7 @@ export function renderNet(
 	path = "/",
 	/** Puts data into the cache before the first render (what an earlier screen has already read). */
 	seed?: (client: QueryClient) => void,
-): RenderResult & { client: QueryClient } {
+): RenderResult & { client: QueryClient; router: { history: RouterHistory } } {
 	const root = createRootRoute();
 	const router = createRouter({
 		routeTree: root.addChildren([
@@ -100,7 +101,7 @@ export function renderNet(
 			</ToastProvider>
 		</QueryClientProvider>,
 	);
-	return { ...result, client };
+	return { ...result, client, router };
 }
 
 export type { Fn };

@@ -482,7 +482,8 @@ describe("a machine of another box", () => {
 		await th?.stop();
 	});
 
-	test("is copied as before, and its row says why", async () => {
+	// the running ones and those that are still copied: `box-stream.test.ts`
+	test("is read where its disks lie, on that box", async () => {
 		th = await startTestHost(["box-vm-1"], undefined, {
 			async call(op) {
 				return op === "vm.firmware.read"
@@ -499,9 +500,7 @@ describe("a machine of another box", () => {
 		const params = jobParams();
 		const made = await backup("box-vm-1");
 		expect(made.view.state).toBe("succeeded");
-		expect(params[0]).not.toHaveProperty("route");
-		expect(made.row()?.message).toBe(
-			"Copied the old way (needs a full copy on this host): box-vm-1 runs on box 2, where neod copies its disks",
-		);
+		expect(params[0]).toMatchObject({ route: "stream", box: th.box.id });
+		expect(made.row()?.message).toBeNull();
 	});
 });

@@ -53,6 +53,12 @@ const MIB = 1024 * 1024;
 const HELPER_CPU_BUDGET_US = 2 * 30 * 50_000;
 
 /**
+ * A fixed piece of work beside the budget above, logged and not judged: the CPU that 30 plain reads of every process
+ * take on this machine. It tells a slow runner from a helper that does more, once enough runs have shown the ratio.
+ */
+const REFERENCE_SCRIPT = `const fs=require("fs");const from=process.cpuUsage();for(let n=0;n<30;n++)for(const pid of fs.readdirSync("/proc")){if(!(pid>0))continue;for(const file of ["stat","status","io"])try{fs.readFileSync("/proc/"+pid+"/"+file)}catch{}}const used=process.cpuUsage(from);console.log((used.user+used.system)/1000)`;
+
+/**
  * Between neod and the helper, to see which operations are asked: passes every byte on and writes one line per call,
  * the time and the operation's name. Nothing of the arguments or answers. Around `proc.sockets` it also reads the
  * helper's CPU counter.
@@ -323,6 +329,8 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			const cpuAfter = helperCpu();
 			const raised = opsRaised(stats, shareStats());
 			await written(to);
+			// with the sleepers still there, so that it walks as many processes as the looks did
+			const referenceCpuMs = Number(ok([NODE, "-e", REFERENCE_SCRIPT]));
 			stop("neo-p5-sleepers");
 
 			const calls = helperCalls(from, to);
@@ -333,6 +341,7 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			log("idle", {
 				helperCpuMs: used / 1000,
 				budgetMs: HELPER_CPU_BUDGET_US / 1000,
+				referenceCpuMs,
 				calls,
 				shareOps: raised,
 				recorded: recorded.map((r) => r.seconds),

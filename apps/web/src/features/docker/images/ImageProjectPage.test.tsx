@@ -55,6 +55,11 @@ vi.mock("@/lib/trpc", () => ({
 			build: { mutate: mocks.build },
 			useAsLatest: { mutate: mocks.useAsLatest },
 		},
+		// a build's log follows its job
+		jobs: {
+			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+			logTail: { subscribe: () => ({ unsubscribe: () => {} }) },
+		},
 	},
 }));
 

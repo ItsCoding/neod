@@ -69,7 +69,7 @@ describe.skipIf(skipRealHost)("the agent's disk guard on real libvirt", () => {
 	test("an image whose header names a file outside the pool: libvirt would follow it, the agent refuses it everywhere", async () => {
 		const fixture = await realFixture();
 		const driver = createRealVm({ exec: dockerExec, spawn: dockerSpawn });
-		const handlers = createVmHandlers(driver);
+		const handlers = createVmHandlers(driver, memoryLocks());
 		const n = "ct-n1-1";
 		await fixture.scratch(n);
 		try {
@@ -159,7 +159,7 @@ describe.skipIf(skipRealHost)("the agent's disk guard on real libvirt", () => {
 	test("a snapshot overlay made by libvirt (backing file in the pool) passes the guard and the revert still works", async () => {
 		const fixture = await realFixture();
 		const driver = createRealVm({ exec: dockerExec, spawn: dockerSpawn });
-		const handlers = createVmHandlers(driver);
+		const handlers = createVmHandlers(driver, memoryLocks());
 		const n = "ct-n1-snap";
 		await fixture.scratch(n, { running: true });
 		try {
@@ -190,7 +190,7 @@ describe.skipIf(skipRealHost)("the agent's disk guard on real libvirt", () => {
 	test("what libvirt 11 writes for a normal UEFI + TPM machine passes the agent's audit and is defined again by the agent, running and stopped", async () => {
 		const fixture = await realFixture();
 		const driver = createRealVm({ exec: dockerExec, spawn: dockerSpawn });
-		const handlers = createVmHandlers(driver);
+		const handlers = createVmHandlers(driver, memoryLocks());
 		const n = "ct-n1-uefi";
 		await fixture.scratch(n, { running: true, tpm: true });
 		try {

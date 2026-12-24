@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { HostExec } from "../ports.js";
+import { MergeRefused } from "./backup-layer.js";
 import { createBackupSnapshot } from "./backup-snapshot.js";
 import { createDomains } from "./domains.js";
 import { qcow2Header } from "./qcow2-fixture.js";
@@ -70,6 +71,9 @@ function libvirtd() {
 		/** Runs on every wait of neod: a test lets libvirtd finish late here. */
 		onWait: (n: number) => void;
 		unreadable: string | null;
+		/** A clone or a transfer runs in the pool: libvirt refuses to refresh it. */
+		busyPool?: boolean;
+		unreadableVolume?: string;
 	} = { snapshot: "ok", start: "ok", onWait: () => {}, unreadable: null };
 	let waits = 0;
 
@@ -152,23 +156,32 @@ function libvirtd() {
 			);
 		}
 		if (command === "pool-refresh") {
+			if (behaviour.busyPool)
+				return fail(
+					"error: internal error: pool 'neo-vms' has asynchronous jobs running\n",
+				);
 			hidden.clear();
 			return reply();
 		}
 		if (command === "vol-list")
 			return reply(
-				` Name   Path\n-----------\n${[...volumes.keys()].map((v) => ` ${v}   ${DIR}/${v}`).join("\n")}\n`,
+				` Name   Path\n-----------\n${[...volumes.keys()]
+					.filter((v) => !hidden.has(v))
+					.map((v) => ` ${v}   ${DIR}/${v}`)
+					.join("\n")}\n`,
 			);
 		if (command === "vol-dumpxml") {
 			// by name in the machine pool, or by path: any pool that knows the file answers
 			const key = flag("--vol").replace(`${DIR}/`, "");
 			const volume = hidden.has(key) ? undefined : volumes.get(key);
 			if (!volume) return fail("error: Storage volume not found\n");
+			if (behaviour.unreadableVolume === key)
+				return fail("error: internal error: cannot read the volume\n");
 			const under = volume.backing?.startsWith(".")
 				? volume.backing
 				: volume.backing && at(volume.backing);
 			return reply(
-				`<volume>${under ? `<backingStore><path>${under}</path></backingStore>` : ""}</volume>`,
+				`<volume><name>${key}</name><allocation unit='bytes'>4096</allocation>${under ? `<backingStore><path>${under}</path></backingStore>` : ""}</volume>`,
 			);
 		}
 		if (command === "vol-delete")
@@ -202,6 +215,8 @@ function libvirtd() {
 			);
 		}
 		if (command === "snapshot-create-as") {
+			// the pool learns of a new file by a refresh only
+			if (behaviour.busyPool) hidden.add(LAYER);
 			if (behaviour.snapshot === "ok") switchToLayer(d);
 			return end(behaviour.snapshot);
 		}
@@ -657,6 +672,18 @@ describe("a machine whose disk files cannot be followed to the end", () => {
 		});
 	});
 
+	// what a second box tells of its layers (`vm.layer.list`): one that looks unused may lie under such a machine
+	test("the list of layers names it beside them", async () => {
+		const l = setup({ active: OUT });
+		expect(await l.backup.backupLayers()).toEqual({
+			layers: [{ id: ID, volume: LAYER, machine: null }],
+			unread: ["db"],
+		});
+		expect(await l.backup.backupOverlays()).toEqual([
+			{ id: ID, volume: LAYER, machine: null },
+		]);
+	});
+
 	test("a file another pool knows says what it leans on", async () => {
 		const leaning = setup({ active: OUT }, { backing: LAYER });
 		expect(await drop(leaning)).toBe("used");
@@ -741,6 +768,24 @@ describe("an end that is told which disks were switched", () => {
 		l.onLayer("web", { job: "type=Active Block Commit\n" });
 		expect(await l.backup.endBackupSnapshot("web", ID)).toBe("merged");
 	});
+
+	// a caller that tries again after a failed merge keeps the first verdict: it has to have it before anything is merged
+	test.each([
+		["all of them on their layers", ["vda"], "judged true"],
+		["one of them not on its layer", ["vda", "vdb"], "judged false"],
+	])(
+		"the verdict is told before the first disk is merged: %s",
+		async (_when, targets, told) => {
+			const l = libvirtd();
+			l.onLayer();
+			await l.backup.endBackupSnapshot("web", ID, targets, {
+				judged: (whole) => l.calls.push(`judged ${whole}`),
+			});
+			expect(l.ran("judged")).toEqual([told]);
+			const merge = l.calls.findIndex((c) => c.startsWith("blockcommit "));
+			expect(merge).toBeGreaterThan(l.calls.indexOf(told));
+		},
+	);
 });
 
 // the merge is done at that point: the file stays for the recovery, the backup is not thrown away
@@ -752,6 +797,87 @@ test("a merge stands when libvirt cannot say what another machine uses", async (
 	expect(await l.backup.endBackupSnapshot("web", ID)).toBe("merged");
 	expect(l.ran("vol-delete")).toEqual([]);
 	expect(l.volumes.has(LAYER)).toBe(true);
+});
+
+// libvirt refuses a refresh of the pool while a clone or a transfer runs in it
+describe("while libvirt refuses to refresh the pool", () => {
+	test("a layer the pool knows is listed with its size and merged", async () => {
+		const l = libvirtd();
+		const web = l.onLayer();
+		l.behaviour.busyPool = true;
+		expect(await l.backup.backupLayerVolumes()).toEqual([
+			{ volume: LAYER, allocationBytes: 4096 },
+		]);
+		expect(await l.backup.endBackupSnapshot("web", ID, ["vda"])).toBe("merged");
+		expect(web.live.active).toBe(BASE);
+		expect(l.volumes.has(LAYER)).toBe(false);
+		expect(l.waits()).toBe(0);
+	});
+
+	// only a file the pool knows can be deleted, and a merged layer left behind would look like one with data for good
+	test("a layer made meanwhile is deleted after the merge, once the pool has learnt of it", async () => {
+		const l = libvirtd();
+		l.add("web");
+		l.behaviour.busyPool = true;
+		await l.backup.beginBackupSnapshot("web", ID, ["vda"]);
+		expect(await l.backup.backupLayerVolumes()).toEqual([]);
+		l.behaviour.onWait = (n) => {
+			if (n === 3) l.behaviour.busyPool = false;
+		};
+		expect(await l.backup.endBackupSnapshot("web", ID, ["vda"])).toBe("merged");
+		expect(l.waits()).toBe(3);
+		expect(l.volumes.has(LAYER)).toBe(false);
+	});
+
+	test("the wait for the pool ends, and the merge stands", async () => {
+		const l = libvirtd();
+		l.add("web");
+		l.behaviour.busyPool = true;
+		await l.backup.beginBackupSnapshot("web", ID, ["vda"]);
+		expect(await l.backup.endBackupSnapshot("web", ID, ["vda"])).toBe("merged");
+		expect(l.waits()).toBe(120);
+		expect(l.volumes.has(LAYER)).toBe(true);
+	});
+
+	// a unit that is to stop does not sit out a long clone: the merge is done, only the file of the layer stays
+	test("a caller that gives up ends the wait for the pool, and the merge stands", async () => {
+		const l = libvirtd();
+		l.add("web");
+		l.behaviour.busyPool = true;
+		await l.backup.beginBackupSnapshot("web", ID, ["vda"]);
+		expect(
+			await l.backup.endBackupSnapshot("web", ID, ["vda"], {
+				giveUp: () => l.waits() >= 2,
+			}),
+		).toBe("merged");
+		expect(l.waits()).toBe(2);
+		expect(l.volumes.has(LAYER)).toBe(true);
+	});
+
+	test("a merge the driver will never do is said so", async () => {
+		const l = libvirtd();
+		l.onLayer("web", { managedSave: true, state: "shut off" });
+		await expect(l.backup.endBackupSnapshot("web", ID)).rejects.toBeInstanceOf(
+			MergeRefused,
+		);
+	});
+
+	test("a layer whose size libvirt cannot say is listed without one", async () => {
+		const l = libvirtd();
+		l.onLayer();
+		l.behaviour.unreadableVolume = LAYER;
+		expect(await l.backup.backupLayerVolumes()).toEqual([
+			{ volume: LAYER, allocationBytes: null },
+		]);
+	});
+
+	test("a layer that is gone by the time it is looked at is left out", async () => {
+		const l = libvirtd();
+		l.onLayer();
+		l.hidden.add(LAYER);
+		l.behaviour.busyPool = true;
+		expect(await l.backup.backupLayerVolumes()).toEqual([]);
+	});
 });
 
 describe("a running machine on a base image", () => {

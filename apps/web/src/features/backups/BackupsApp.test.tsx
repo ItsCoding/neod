@@ -665,7 +665,8 @@ describe("what a machine's backup does with its disks", () => {
 	const readInPlace = /neod reads its disks in place/;
 	it.each([
 		["on this server, into the repository", "local", "repository", 0, true],
-		["on a second box", "box-2", "repository", 0, false],
+		["on a second box, into the repository", "box-2", "repository", 0, true],
+		["on a second box, into a plain folder", "box-2", "folder", 0, false],
 		["into a plain folder", "local", "folder", 0, false],
 		["running with snapshots of its own", "local", "repository", 1, false],
 		// what is copied needs the room: the words must not promise otherwise
@@ -723,6 +724,10 @@ describe("what a machine's backup does with its disks", () => {
 			expect(
 				screen.queryByText(/on a base image is copied first/) !== null,
 			).toBe(inPlace && state === "running");
+			// the room is asked of the machine's own computer, which may be another box
+			expect(
+				screen.queryByText(/The computer it runs on needs room only/) !== null,
+			).toBe(inPlace);
 		},
 	);
 });

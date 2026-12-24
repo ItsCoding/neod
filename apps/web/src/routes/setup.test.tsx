@@ -38,6 +38,11 @@ vi.mock("@/lib/trpc", () => ({
 			live: { subscribe: vi.fn(() => ({ unsubscribe: vi.fn() })) },
 			history: { query: vi.fn().mockResolvedValue([]) },
 		},
+		// the shell behind the form, once signed in: neo Drop listens from every page
+		drop: {
+			me: { mutate: () => Promise.resolve({ id: "d1", name: "Mac" }) },
+			watch: { subscribe: () => ({ unsubscribe: () => {} }) },
+		},
 	},
 }));
 

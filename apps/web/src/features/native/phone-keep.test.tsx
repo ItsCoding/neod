@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider } from "@/components/ui/toast";
+import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { appsFor } from "@/features/desktop/builtin-apps";
 import { ThemeProvider } from "@/lib/theme";
 import type { FeatureId } from "@/lib/trpc";
@@ -18,8 +19,10 @@ const idle = vi.hoisted(() => () => ({
 vi.mock("@/lib/trpc", () => ({
 	trpcClient: {
 		features: { list: { query: mocks.features } },
-		// the frame of the Machines app follows the machines and the second computers
+		// the frames of the apps follow their lists and the second computers
 		machines: { watch: idle() },
+		stacks: { watch: idle() },
+		terminal: { sessions: { watch: idle() } },
 		boxes: { watch: idle() },
 		desktop: { services: { list: { query: vi.fn().mockResolvedValue([]) } } },
 	},
@@ -95,7 +98,9 @@ function renderShell(initialOpen = "/home") {
 		>
 			<ThemeProvider>
 				<ToastProvider>
-					<PhoneShell apps={appsFor(FEATURES)} initialOpen={initialOpen} />
+					<ConfirmProvider>
+						<PhoneShell apps={appsFor(FEATURES)} initialOpen={initialOpen} />
+					</ConfirmProvider>
 				</ToastProvider>
 			</ThemeProvider>
 		</QueryClientProvider>,

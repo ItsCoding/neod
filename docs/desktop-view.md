@@ -54,7 +54,8 @@ desktops*, closing or minimising. A click on the desktop itself leaves no window
   you type then do not go to the window. Once you copy the text, or click anything else, the window has the keyboard again.
 - **It stays where you put it** in an open menu, search or drawer, in a field beside the windows and on a desktop icon.
 - **Embedded web apps**: a click inside one gives it the keyboard, but does not bring its window forward; another window may
-  still look focused. A click outside it puts the keyboard back into the window that looks focused.
+  still look focused. A click outside it puts the keyboard back into the window that looks focused. A press on its own
+  window's title bar leaves the cursor in the app; dragging the window takes it out, so that Escape gives the drag up.
 - **If you use the keys**, it stays on the Dock or the menu you are using, and a title-bar button you were on has it again
   when you come back from another desktop or from *All desktops*.
 

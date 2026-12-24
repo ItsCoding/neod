@@ -35,7 +35,12 @@ function sessionOf(child: ChildProcess): BoxSession {
 		throw new NeoError("INTERNAL", "The agent process has no pipes");
 	let exited = false;
 	let kill: ReturnType<typeof setTimeout> | undefined;
+	// Set when the session is ended from this side: what the process still says is thrown away. It is taken from the pipe all
+	// the same: a process whose output nobody reads never counts as gone (`close`), and `done` would never come.
+	let dropped = false;
 	const terminate = (): void => {
+		dropped = true;
+		stdout.resume();
 		if (exited) return;
 		child.kill("SIGTERM");
 		kill ??= setTimeout(() => child.kill("SIGKILL"), KILL_GRACE_MS);
@@ -58,7 +63,7 @@ function sessionOf(child: ChildProcess): BoxSession {
 		},
 	});
 	stdout.on("data", (chunk: Buffer) => {
-		if (!stream.push(chunk)) stdout.pause();
+		if (!dropped && !stream.push(chunk)) stdout.pause();
 	});
 	const end = (): void => {
 		if (eof) return;

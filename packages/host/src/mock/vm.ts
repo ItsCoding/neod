@@ -30,7 +30,11 @@ import {
 	SnapshotName,
 	type SnapshotSupport,
 } from "@neo/shared";
-import { keptOnLayer, retireOnLayer } from "../libvirt/backup-layer.js";
+import {
+	keptOnLayer,
+	MergeRefused,
+	retireOnLayer,
+} from "../libvirt/backup-layer.js";
 import {
 	firmwareHoldersOf,
 	holdersIn,
@@ -48,6 +52,7 @@ import type {
 	VmDriver,
 	VmEvent,
 	VmKeptDefinitions,
+	VmLayerFacts,
 	VolumeInfo,
 } from "../ports.js";
 import { compileInput } from "../real/rfb-input.js";
@@ -324,7 +329,7 @@ export type MockExecResult = Partial<GuestExecResult>;
 type MockExecScript = (req: GuestExecRequest) => MockExecResult;
 
 /** The mock driver plus what a test needs to see and script on the guest side (A4). */
-export interface MockVm extends VmDriver, VmKeptDefinitions {
+export interface MockVm extends VmDriver, VmKeptDefinitions, VmLayerFacts {
 	reset(): void;
 	/** Every input event sent to the machine so far, in order (as given, text events not split). */
 	inputLog(name: string): InputEvent[];
@@ -345,6 +350,8 @@ export interface MockVm extends VmDriver, VmKeptDefinitions {
 	setAgent(name: string, present: boolean): void;
 	/** The guest writes `bytes` while a backup snapshot is in place: the overlays grow (and the pool fills). */
 	writeToBackupOverlay(name: string, bytes: number): void;
+	/** Somebody else merges the backup layer of one disk (a `blockcommit` by hand) while the machine is on the layers. */
+	mergeBackupTarget(name: string, target: string): void;
 	/**
 	 * Gives a machine a definition neod would not write: UEFI variables under another name (raw ones, the file of an older name), a
 	 * TPM with a folder or a version of its own. Every definition the mock gives out says so, and one that is defined keeps it.
@@ -864,6 +871,16 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				const v = volumes.get(volKey("neo-vms", layer.overlay));
 				if (v) v.allocationBytes += Math.floor(bytes / layers.length);
 			}
+		},
+		mergeBackupTarget(name, target) {
+			const r = recOf(name);
+			const layer = r.backup?.disks.find((d) => d.target === target);
+			const disk = r.detail.disks.find((d) => d.target === target);
+			if (!r.backup || !layer || !disk) return;
+			disk.volume = layer.base;
+			disk.path = `${POOL_DIRS["neo-vms"]}/${layer.base}`;
+			volumes.delete(volKey("neo-vms", layer.overlay));
+			r.backup.disks = r.backup.disks.filter((d) => d !== layer);
 		},
 		onExec(pattern, result) {
 			execScripts.push({
@@ -1851,15 +1868,18 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 			};
 		},
 
-		async endBackupSnapshot(name, idIn, targets) {
+		async endBackupSnapshot(name, idIn, targets, opts) {
 			const id = backupId(idIn);
 			const r = recOf(name);
 			// a layer of another run is not ours to merge (the real driver refuses it the same way)
 			if (r.backup && r.backup.id !== id)
-				throw conflict(
+				throw new MergeRefused(
 					"The disk is not exactly this backup's layer; nothing was merged",
 				);
 			const layers = r.backup?.id === id ? r.backup.disks : [];
+			const part =
+				targets?.some((t) => !layers.some((l) => l.target === t)) ?? false;
+			if (layers.length > 0) opts?.judged?.(!part);
 			for (const layer of layers) {
 				const disk = r.detail.disks.find((d) => d.target === layer.target);
 				if (disk) {
@@ -1872,9 +1892,7 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				volumes.delete(volKey("neo-vms", layer.overlay));
 			if (layers.length > 0) r.backup = null;
 			if (layers.length === 0) return "nothing";
-			return targets?.some((t) => !layers.some((l) => l.target === t))
-				? "part"
-				: "merged";
+			return part ? "part" : "merged";
 		},
 
 		async removeBackupLayer(volume, opts) {
@@ -1898,6 +1916,20 @@ export function createMockVm(options: MockVmOptions = {}): MockVm {
 				total +=
 					volumes.get(volKey("neo-vms", layer.overlay))?.allocationBytes ?? 0;
 			return total;
+		},
+
+		async backupLayers() {
+			return { layers: await api.backupOverlays(), unread: [] };
+		},
+
+		async backupLayerVolumes() {
+			return [...volumes.values()]
+				.filter(
+					(v) =>
+						v.pool === "neo-vms" &&
+						/\.neo-bk-[a-z0-9]{12}\.qcow2$/.test(v.name),
+				)
+				.map((v) => ({ volume: v.name, allocationBytes: v.allocationBytes }));
 		},
 
 		async backupOverlays() {

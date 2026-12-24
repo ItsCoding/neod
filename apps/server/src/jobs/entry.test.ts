@@ -5,7 +5,8 @@ import { createHost } from "@neo/host";
 import { JobKind } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { z } from "zod";
-import { execute, installRedaction } from "./entry.js";
+import { LAYER_KIND } from "../agent/layer-files.js";
+import { execute, installRedaction, unitImpls } from "./entry.js";
 import { readProgress, readStatus, writeParams } from "./files.js";
 import { enabledJobKinds } from "./kinds/index.js";
 import { defineJob, type JobImpl } from "./service.js";
@@ -20,6 +21,10 @@ afterEach(() => {
 });
 
 const host = createHost({ NEO_HOST: "mock" });
+
+test("the unit of a second box's backup layer is a kind the entry runs", () => {
+	expect(unitImpls().map((impl) => impl.kind)).toContain(LAYER_KIND);
+});
 
 const impl = (run: JobImpl<{ n: number }>["run"]): JobImpl<unknown> =>
 	defineJob({

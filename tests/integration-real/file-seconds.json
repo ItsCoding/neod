@@ -19,6 +19,7 @@
 	"tests/integration-real/box-terminal.test.ts": 100,
 	"tests/integration-real/box-update.test.ts": 512,
 	"tests/integration-real/box-vm-backup-ssh.test.ts": 110,
+	"tests/integration-real/box-vm-backup-stream.test.ts": 700,
 	"tests/integration-real/box-vm-backup.test.ts": 56,
 	"tests/integration-real/box-vm-move.test.ts": 99,
 	"tests/integration-real/claude-approvals.real-claude.test.ts": 0,

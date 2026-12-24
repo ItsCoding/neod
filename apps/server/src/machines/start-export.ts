@@ -110,7 +110,7 @@ export async function startExport(
 			);
 	}
 
-	const release = await machines.hold(input.name, "export");
+	const release = await machines.hold(input.name, "export", box);
 	try {
 		// A running machine's copy is written into the machine pool first (and removed before the conversion starts):
 		// the pool is asked for that room, on top of the two copies below. Kept until the job has ended, a little more

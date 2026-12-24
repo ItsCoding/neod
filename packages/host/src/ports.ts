@@ -19,6 +19,9 @@ import type {
 	ImageRef,
 	InputEvent,
 	Keymap,
+	LayerCause,
+	LayerEndWire,
+	LayerPhase,
 	Machine,
 	MachineDetail,
 	NasPoolName,
@@ -748,6 +751,24 @@ export interface VmKeptDefinitions {
 }
 
 /**
+ * What the agent of a second box also asks of its own driver for `vm.layer.list`: the backup layers as `backupOverlays` gives them,
+ * with the machines whose disk files cannot all be followed (a layer that looks unused may lie under one of them).
+ */
+export interface VmLayerFacts {
+	backupLayers(): Promise<{
+		layers: { id: string; volume: string | null; machine: string | null }[];
+		unread: string[];
+	}>;
+	/**
+	 * The backup layer files of the machine pool with what each takes on the disk, null where libvirt cannot say. Unlike `volumes`
+	 * it goes on when libvirt refuses to refresh the pool (a clone or a transfer runs in it), from the list it has.
+	 */
+	backupLayerVolumes(): Promise<
+		{ volume: string; allocationBytes: number | null }[]
+	>;
+}
+
+/**
  * Called by a driver method with the volumes of the machine pool it is about to create for a machine (a new disk, a snapshot's
  * overlays and memory file, a backup's scratch file), before it creates them. The agent of a second box locks them there, until the
  * method has returned and a definition names them (HOLDINGS); everyone else passes nothing.
@@ -767,7 +788,57 @@ export interface BackupSnapshot {
 	}[];
 }
 
+/**
+ * The keeper of a machine's backup layer on another box (`vm.layer.*`): a unit of that box makes the layer, watches the room,
+ * and merges it back, also when nobody asks. The driver of a box has it; box 1's own driver has not (its backup job does all
+ * of that itself). A backup job uses it instead of `beginBackupSnapshot` and `endBackupSnapshot`, because only it says who
+ * started the merge. `id` is the backup job's.
+ */
+export interface BoxLayerKeeper {
+	/** Asked again with the same id it answers the same. `busy`: the refusal passes, ask again later with the same id. */
+	begin(
+		input: {
+			id: string;
+			name: string;
+			uuid: string;
+			targets: string[];
+			floorBytes: number;
+		},
+		opts?: { signal?: AbortSignal },
+	): Promise<
+		| {
+				ok: true;
+				disks: { target: string; base: string; overlay: string }[];
+		  }
+		| { ok: false; reason: string; busy?: boolean }
+	>;
+	/** Renews the lease and says how the layer stands. The phase is no proof that the disks are whole: only `end` decides. */
+	keep(id: string): Promise<{
+		phase: LayerPhase;
+		cause: LayerCause | null;
+		overlayBytes: number;
+		freeBytes: number;
+	}>;
+	/**
+	 * Asks for the merge and waits for it; may be asked again and gives the same answer. A backup is good only with
+	 * `result: "merged"` and `cause: "asked"`.
+	 */
+	end(id: string): Promise<LayerEndWire>;
+	/** Every backup layer of the box; `held`: a unit works on it now. Nothing for a box that does not know the operations. */
+	list(): Promise<{
+		layers: {
+			id: string;
+			volume: string | null;
+			machine: string | null;
+			held: boolean;
+		}[];
+		unread: string[];
+	}>;
+}
+
 export interface VmDriver {
+	/** Only the driver of another box (see `BoxLayerKeeper`). */
+	layers?: BoxLayerKeeper;
 	capabilities(): Promise<VmCapabilities>;
 	list(): Promise<Machine[]>;
 	get(name: string): Promise<MachineDetail | null>;
@@ -964,14 +1035,18 @@ export interface VmDriver {
 	 * layer of this run (nothing is deleted then: a stray file is `removeBackupLayer`'s). A machine that is off is marked,
 	 * started paused for the merge (no guest code runs) and destroyed again; a run that ended in the middle of that is
 	 * finished by the next call. CONFLICT when a disk is not exactly this run's layer. There is no way to stop it: a merge
-	 * that was started is waited for. `targets`: the disks the caller put on layers and read meanwhile; `"part"` when one of
-	 * them was no longer on its layer, or somebody else's block job ran on one (what was there is merged all the same): a
-	 * file may have been written into while it was read.
+	 * that was started is waited for, and one that somebody else finished first counts as done (told by the running machine's
+	 * disk, its layer file then stays). `targets`: the disks the caller put on layers and read meanwhile; `"part"` when one of
+	 * them was no longer on its layer, or somebody else's block job ran on one or merged it (what was there is merged all
+	 * the same): a file may have been written into while it was read. `judged` is told that verdict before anything is merged: a caller that
+	 * tries again after a failure keeps the first one. `giveUp` is asked while the merged files are waited to become known to
+	 * the pool (a copy runs in it): once true the wait ends, the merge stands and the files stay.
 	 */
 	endBackupSnapshot(
 		name: string,
 		id: string,
 		targets?: string[],
+		opts?: { judged?: (whole: boolean) => void; giveUp?: () => boolean },
 	): Promise<"merged" | "part" | "nothing">;
 	/** Bytes the machine has written into the overlays of run `id` so far (the allocation of each layer). */
 	backupOverlayBytes(name: string, id: string): Promise<number>;
@@ -1132,6 +1207,10 @@ export interface JobSpec {
 	stopTimeoutSec?: number;
 	/** A stop signals the job's own process only: its children must not be cut off in the middle (`KillMode=mixed`). */
 	signalMainOnly?: boolean;
+	/** neod's state folder is read-only too: the unit writes only into `readWritePaths` (which then name its job folder). */
+	stateReadOnly?: boolean;
+	/** Services the unit is ordered after: at a shutdown it is stopped before them, so its stop still has them. */
+	after?: string[];
 }
 
 export interface JobSnapshot {

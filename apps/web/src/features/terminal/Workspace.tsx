@@ -22,6 +22,7 @@ import {
 	type ViewChoice,
 	writeViewChoice,
 } from "@/features/claude-view/view-choice";
+import { DiscardDialog } from "@/features/files/dialogs";
 import { filesAddress, filesRemoteHref } from "@/features/files/href";
 import { hasControlChars, shellQuote } from "@/features/files/paths";
 import { registerTerminalCd } from "@/features/files/terminal-bridge";
@@ -769,6 +770,14 @@ export function Workspace({
 	// The chat view stays mounted once opened, so its thread survives a switch to the terminal and back.
 	const chatSeen = useRef(false);
 	if (chat) chatSeen.current = true;
+	// A message to Claude that is typed and not sent, or a file still on its way to it, goes with the tab: a step that
+	// takes the tab away asks first.
+	const unsentMessage = useRef(false);
+	const [discard, setDiscard] = useState<{ step: () => void } | null>(null);
+	const unlessUnsent = (step: () => void) => {
+		if (unsentMessage.current) setDiscard({ step });
+		else step();
+	};
 	const toggle = claude.present
 		? { view: viewChoice, onView: chooseView }
 		: undefined;
@@ -916,11 +925,16 @@ export function Workspace({
 	// for the sessions manager and the tab stays.
 	const detach = () => {
 		if (win) {
-			finishTabClose(sessionId);
+			unlessUnsent(() => finishTabClose(sessionId));
 			return;
 		}
-		socket.detach();
-		go(tw.href("/terminal/sessions"));
+		// asked before the socket lets go; having asked, the screen that is left does not ask again (`DONE`)
+		const leave = (state?: typeof DONE) => {
+			socket.detach();
+			go(tw.href("/terminal/sessions"), state);
+		};
+		if (unsentMessage.current) setDiscard({ step: () => leave(DONE) });
+		else leave();
 	};
 	/** Takes a tab away; the one on screen is detached and the next one (or Sessions) opens. */
 	const finishTabClose = (id: string) => {
@@ -939,7 +953,9 @@ export function Workspace({
 		const listedTab = sessions.data?.find((s) => s.id === id);
 		const asks =
 			listedTab?.state === "running" && (id !== sessionId || askable);
+		// where it asks, the question about an unsent message comes with the answer (`answerClose`)
 		if (asks) setCloseAsk({ id, name: titleOf(listedTab).full });
+		else if (id === sessionId) unlessUnsent(() => finishTabClose(id));
 		else finishTabClose(id);
 	};
 	// The question goes by what is true now: a tab dragged to another window takes its question along.
@@ -977,11 +993,13 @@ export function Workspace({
 				});
 				return;
 			}
-		} else if (ask.id === sessionId) {
-			socket.detach();
 		}
 		setCloseAsk(null);
-		finishTabClose(ask.id);
+		// left running, it is a plain close of the tab, whichever way the question was opened; a killed session takes its
+		// message with it
+		if (choice !== "kill" && ask.id === sessionId)
+			unlessUnsent(() => finishTabClose(ask.id));
+		else finishTabClose(ask.id);
 	};
 
 	/** "Kill session…" of a tab's menu always asks, whatever state this view of the session is in. */
@@ -1109,6 +1127,7 @@ export function Workspace({
 								active={chat}
 								onShowTerminal={() => chooseView("terminal")}
 								sessionName={name}
+								unsentRef={unsentMessage}
 							/>
 						</div>
 					) : null}
@@ -1182,6 +1201,16 @@ export function Workspace({
 			/>
 			{windowClose}
 			{actions.dialog}
+			{discard ? (
+				<DiscardDialog
+					text="What you typed or attached for Claude and did not send is lost."
+					onKeep={() => setDiscard(null)}
+					onDiscard={() => {
+						setDiscard(null);
+						discard.step();
+					}}
+				/>
+			) : null}
 			{closeAsk ? (
 				<CloseTerminalDialog
 					name={closeAsk.name}

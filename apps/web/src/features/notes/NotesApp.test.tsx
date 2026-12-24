@@ -11,6 +11,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
+import { DONE } from "@/components/shell/nav";
 import { ToastProvider } from "@/components/ui/toast";
 import { mockViewport } from "@/test/media";
 import { FakeNotesApi, makeNote } from "./fake-api";
@@ -190,6 +191,15 @@ describe("the tree", () => {
 		expect(await screen.findByText("Disk is read-only")).toBeTruthy();
 		await waitFor(() => expect(titles()).toEqual(["work", "home"]));
 		expect(screen.queryByText(/moved to the trash/)).toBeNull();
+	});
+
+	it("leaves the page that went to the trash without a question", async () => {
+		const onOpenNote = vi.fn();
+		mount({ noteId: id("home"), onOpenNote });
+		await screen.findByRole("tree");
+		rowOf("home").focus();
+		await userEvent.keyboard("{Delete}");
+		await waitFor(() => expect(onOpenNote).toHaveBeenCalledWith(null, DONE));
 	});
 
 	it("moves to the trash with Delete and offers Undo", async () => {

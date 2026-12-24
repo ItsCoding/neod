@@ -105,7 +105,7 @@ export async function startMove(
 	const from: BoxId = machine.box ?? "local";
 	// Held until the job is over: nothing else starts, changes or deletes the machine meanwhile (a start from outside the panel is
 	// closed by the retire itself, see `real/libvirt.ts`).
-	const release = await deps.machines.hold(input.name, "move");
+	const release = await deps.machines.hold(input.name, "move", from);
 	let unspace: () => void = () => {};
 	try {
 		// A restore that has not finished with the machine's UEFI and TPM state owns the files it kept: the move waits until it is settled

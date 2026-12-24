@@ -419,6 +419,20 @@ describe("NewStackWizard when the picked box goes away", () => {
 		});
 	});
 
+	it("offers no second check while the box is away, on Publishing", async () => {
+		mocks.validate.mockImplementation(async (input: { box?: string }) => {
+			if (input.box) throw new Error("The box did not answer the check.");
+			return composeCheck();
+		});
+		const user = userEvent.setup();
+		const queryClient = await forBox(user, "publishing");
+		await screen.findByRole("button", { name: "Check again" });
+		await boxesAre(queryClient, [LOCAL, OFFLINE]);
+		await waitFor(() =>
+			expect(screen.queryByRole("button", { name: "Check again" })).toBeNull(),
+		);
+	});
+
 	it("does not make the stack while the box could not check the file, and says why", async () => {
 		mocks.validate.mockImplementation(async (input: { box?: string }) => {
 			if (input.box) throw new Error("The box did not answer the check.");
@@ -682,6 +696,27 @@ describe("NewStackWizard: the direct port of a stack for another box", () => {
 		expect(directSwitch().checked).toBe(true);
 		expect(portField().value).toBe("8123");
 		expect(page()).not.toContain("is a database's");
+	});
+
+	it.each([
+		["clickhouse/clickhouse-server:24", 8123],
+		["bitnami/clickhouse", 9000],
+		["influxdb:1.8", 8086],
+	])("leaves the port of the database %s closed (%i)", async (image, port) => {
+		const user = userEvent.setup();
+		await withFile(
+			user,
+			`services:\n  db:\n    image: ${image}\n    ports: ["${port}:${port}"]\n`,
+			[
+				composeService({
+					name: "db",
+					image,
+					ports: [{ container: port, protocol: "tcp" }],
+				}),
+			],
+		);
+		expect(directSwitch().checked).toBe(false);
+		expect(page()).toContain(`Port ${port} is a database's`);
 	});
 
 	it("is not sent with a port that another app of that box has", async () => {

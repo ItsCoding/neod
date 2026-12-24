@@ -1,6 +1,6 @@
-import { chmod, mkdir, rm, statfs, unlink } from "node:fs/promises";
+import { chmod, mkdir, rm, unlink } from "node:fs/promises";
 import { join } from "node:path";
-import { type HelperClient, OwnerStep, type VmDriver } from "@neo/host";
+import type { HelperClient, VmDriver } from "@neo/host";
 import {
 	type BackupManifest,
 	type FirmwareReadResult,
@@ -8,7 +8,6 @@ import {
 	machineItemId,
 	NeoError,
 } from "@neo/shared";
-import { watchOverlay } from "../../backups/overlay-watch.js";
 import {
 	backupFolder,
 	backupTag,
@@ -17,14 +16,19 @@ import {
 } from "../../backups/vm-restic.js";
 import { STALL_MS, streamDiskToRestic } from "../../backups/vm-stream.js";
 import type { JobContext } from "../service.js";
-import { GIB } from "./machine-create.js";
 import type { VmBackupJobDeps, VmBackupParams } from "./vm-backup.js";
+import {
+	type BackupLayer,
+	boxLayer,
+	LayerGone,
+	localLayer,
+	PoolFull,
+} from "./vm-backup-layer.js";
 import {
 	diskProblem,
 	disksToBackUp,
 	FIRMWARE_KEY_FILE,
 	manifestMachine,
-	poolDir,
 	takeFirmwareKey,
 	type VmBackupResult,
 	writeBackupMeta,
@@ -34,30 +38,13 @@ import {
 // snapshot each ("part"); a last small snapshot ("head") holds the manifest, the definition and the firmware files. A running
 // machine gets a disk-only external snapshot first, so that the files that are read do not change, and the layers are merged back
 // whatever happens. No disk is ever written to a local folder. A backup is the head: it is made only after every disk came
-// through whole and the machine is back on its disks.
-
-/** How often the room in the VM pool is looked at while a running machine's disks are read. */
-const WATCH_MS = 15_000;
-/** Free room that stays on top of what merging the layers needs. */
-const FLOOR_BYTES = GIB;
-
-const reason = (error: unknown): string =>
-	error instanceof Error ? error.message : "unknown error";
-
-/** The watchdog's refusal; how it ends is added once the merge is over. */
-class PoolFull extends NeoError {
-	constructor(free: number, overlay: number) {
-		super(
-			"CONFLICT",
-			`The machine wrote ${(overlay / GIB).toFixed(1)} GiB while it was being backed up and the disk that holds the VM pool got too full (${(free / GIB).toFixed(1)} GiB free)`,
-		);
-	}
-}
+// through whole and the machine is back on its disks. The machine may be on another box: its drivers are then that box's, the
+// repository and its password stay here, and the layer is kept by a unit of that box (`vm-backup-layer.ts`).
 
 export async function runStreamBackup(
 	ctx: JobContext<VmBackupParams>,
 	deps: VmBackupJobDeps,
-	/** The drivers of this server: the route is not offered on another box (the job kind says which box a backup works on). */
+	/** The drivers of the box the machine is on. */
 	{ vm, helper }: { vm: VmDriver; helper: HelperClient },
 ): Promise<VmBackupResult> {
 	const p = ctx.params;
@@ -66,12 +53,7 @@ export async function runStreamBackup(
 			"INVALID",
 			"Disks are only read in place for a backup into the repository",
 		);
-	// the server never asks this of another box: it has no operations for it
-	if (p.box && p.box !== "local")
-		throw new NeoError(
-			"INVALID",
-			"Disks are only read in place on this server",
-		);
+	const boxed = p.box !== undefined && p.box !== "local";
 	// the staging folder only ever holds the head: a few MiB
 	const staging = join(
 		p.stagingDir ?? process.env.NEO_STAGING_DIR ?? "/var/lib/neo/staging",
@@ -178,72 +160,32 @@ export async function runStreamBackup(
 			const support = await vm.backupSnapshotSupport(p.machine, targets);
 			if (!support.ok) throw new NeoError("CONFLICT", support.reason);
 			abort.signal.throwIfAborted();
+			// on another box a unit there keeps the layer; here the job does it itself
+			const layer: BackupLayer = boxed
+				? boxLayer(ctx, deps, vm, abort.signal)
+				: localLayer(ctx, deps, vm);
 			let failure: unknown;
 			let watch: { stop(): void } | null = null;
 			try {
-				const made = await vm.beginBackupSnapshot(p.machine, ctx.id, targets);
+				const made = await layer.begin(targets);
 				// the point in time of the copy: the UEFI and TPM state is read at it
 				if (needFirmware) firmware = await readFirmware();
-				watch = watchOverlay({
-					freeBytes:
-						deps.watch?.freeBytes ??
-						(() =>
-							statfs((deps.poolDirOf ?? poolDir)("neo-vms")).then(
-								(s) => s.bavail * s.bsize,
-							)),
-					overlayBytes: () => vm.backupOverlayBytes(p.machine, ctx.id),
-					floorBytes: FLOOR_BYTES,
-					everyMs: deps.watch?.everyMs ?? WATCH_MS,
-					onLow: ({ free, overlay }) =>
-						abort.abort(new PoolFull(free, overlay)),
-					log: (line) => ctx.log(line),
-				});
+				watch = layer.watch(abort);
 				await readDisks((target) => {
-					const base = made.disks.find((d) => d.target === target)?.base;
+					const base = made.find((d) => d.target === target)?.base;
 					if (!base)
 						throw new NeoError("INTERNAL", `No frozen file for ${target}`);
 					return base;
 				});
 			} catch (error) {
-				// what the watchdog stopped fails with words of its own (a read that was cut, restic's start): its reason is the one
+				// what the watch stopped fails with words of its own (a read that was cut, restic's start): its reason is the one
+				const why: unknown = abort.signal.reason;
 				failure =
-					abort.signal.reason instanceof PoolFull ? abort.signal.reason : error;
+					why instanceof PoolFull || why instanceof LayerGone ? why : error;
 			}
 			watch?.stop();
-			// Whatever happened, also a snapshot whose answer never came: the machine goes back onto its disks. Not stopped by
-			// a cancel: the job's stop time is long enough for it.
-			let mergeFailure: unknown;
-			let ended: "merged" | "part" | "nothing" | null = null;
-			try {
-				ended = await vm.endBackupSnapshot(
-					p.machine,
-					ctx.id,
-					included.map((d) => d.target),
-				);
-			} catch (error) {
-				mergeFailure = error;
-				ctx.log(`the machine's disks could not be merged: ${reason(error)}`);
-			}
-			if (failure instanceof PoolFull)
-				throw new NeoError(
-					"CONFLICT",
-					`${failure.message}; neod stopped the backup and ${mergeFailure ? "could not merge the machine's disks yet (it tries again within the hour)" : "merged the machine's disks again"}. Free up space, or back it up while it is shut down`,
-				);
-			if (failure) throw failure;
-			// a layer was there when the disks were read and is gone now: somebody else wrote it into the file that was read
-			if (ended === "nothing" || ended === "part")
-				throw new NeoError(
-					"CONFLICT",
-					`The disks of ${p.machine} were merged by something else while they were read, so the copy cannot be trusted; run the backup again`,
-				);
-			if (mergeFailure)
-				throw new NeoError(
-					"UNAVAILABLE",
-					// commands for the owner would be cut in a job's message: Home has room for them, and shows the refusal
-					mergeFailure instanceof OwnerStep
-						? "The backup was read, but the machine's disks could not be merged. Home says why and what to do"
-						: `The backup was read, but merging the machine's disks failed: ${reason(mergeFailure)}. neod tries again within the hour`,
-				);
+			// merges, whatever happened, and returns only when what was read can be kept (the head below is the backup)
+			await layer.end(targets, failure);
 		}
 		ctx.signal.throwIfAborted();
 		ctx.step(1, "done");

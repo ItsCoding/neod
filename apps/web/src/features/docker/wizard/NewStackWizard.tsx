@@ -468,7 +468,8 @@ export function NewStackWizard() {
 								}
 								direct={direct}
 								checkError={checkError}
-								checkAgain={checkAgainButton}
+								// while the box is away nothing is asked: it is checked by itself once it is back
+								checkAgain={held ? null : checkAgainButton}
 								s={s}
 								patch={patch}
 								check={check}

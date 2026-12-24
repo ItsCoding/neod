@@ -12,9 +12,11 @@ import {
 	localShellSpawner,
 } from "@neo/host";
 import type { HelperOp } from "@neo/shared";
+import { offlineInaccessiblePaths } from "../jobs/offline-paths.js";
 import { SystemdRunner } from "../jobs/systemd-runner.js";
 import { dockerSocket, loginDir, neoEnv, removeLeftLogins } from "./box-env.js";
 import { MOCK_DOCKER, readBoxDocker } from "./docker-info.js";
+import type { LayerOpsDeps } from "./layer-ops.js";
 import {
 	type AgentHelper,
 	createAgentOps,
@@ -25,6 +27,7 @@ import { defaultReleaseOpsDeps } from "./release-ops.js";
 import type { AgentVm } from "./safe-write.js";
 import { defaultStackLocks } from "./stack-locks.js";
 import type { StackOpsDeps } from "./stack-ops.js";
+import { legacyLocks, memoryLocks } from "./volume-locks.js";
 
 // Every operation of the agent with every driver behind it: what ./main.ts loads for all sessions but a log stream and a shell.
 
@@ -97,6 +100,33 @@ function stackDeps(docker: DockerDriver | undefined): StackOpsDeps | undefined {
 	};
 }
 
+/**
+ * The units that hold a machine's backup layer (`layer-ops.ts`), of the same shape as a job of the panel but sandboxed as the offline
+ * ones and narrower. A dev-mode box in a child process has none.
+ */
+function layerDeps(): LayerOpsDeps | undefined {
+	if (process.env.NEO_AGENT_MOCK === "1") return undefined;
+	const jobsRoot = "/var/lib/neo/jobs";
+	return {
+		jobsRoot,
+		units: new SystemdRunner({
+			root: jobsRoot,
+			// what an offline job of the panel cannot see, where a box has it
+			inaccessiblePaths: offlineInaccessiblePaths({
+				NEO_SECRET_KEY: "/var/lib/neo/secret.key",
+				NEO_DB: "/var/lib/neo/neo.db",
+				NEO_UPLOADS_DIR: "/var/lib/neo/uploads",
+			}),
+		}),
+		entry: [
+			process.execPath,
+			fileURLToPath(new URL("../jobs/entry.js", import.meta.url)),
+		],
+		env: { NEO_HOST: "real", NEO_JOBS_DIR: jobsRoot },
+		oldLocks: legacyLocks(),
+	};
+}
+
 export async function createFullOps(release: string) {
 	const docker = await dockerDriver();
 	return createAgentOps({
@@ -111,6 +141,11 @@ export async function createFullOps(release: string) {
 		now: Date.now,
 		loginUser,
 		vm: vmDriver(),
+		// a dev-mode box is one mock in one process: no lock files
+		...(process.env.NEO_AGENT_MOCK === "1"
+			? { volumeLocks: memoryLocks() }
+			: {}),
+		layers: layerDeps(),
 		docker,
 		stacks: stackDeps(docker),
 		sweepLogins: async () => {

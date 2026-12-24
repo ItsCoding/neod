@@ -19,6 +19,7 @@ import {
 	type DockerOpsDeps,
 	dockerEvents,
 } from "./docker-ops.js";
+import type { LayerOpsDeps } from "./layer-ops.js";
 import { createNetOps, type NetOpsDeps } from "./net-ops.js";
 import { createReleaseHandlers, type ReleaseOpsDeps } from "./release-ops.js";
 import type { AgentVm } from "./safe-write.js";
@@ -142,6 +143,8 @@ export interface AgentDeps {
 	vm?: AgentVm;
 	/** Who holds a volume of this box right now (default: `flock` files; tests bring their own). */
 	volumeLocks?: VolumeLocks;
+	/** The units that hold a machine's backup layer (`vm.layer.*`); without them direct backups are not offered. */
+	layers?: LayerOpsDeps;
 	/** The clock of the network test streams (tests). */
 	net?: NetOpsDeps;
 	/** The box's own Docker: what the `docker.*` operations ask. Without it they answer UNAVAILABLE. */
@@ -189,6 +192,7 @@ export function createAgentOps(deps: AgentDeps): AgentOps<typeof AGENT_OPS> {
 			...createVmHandlers(deps.vm, deps.volumeLocks, {
 				helper: deps.helper,
 				helperAllow: allow,
+				layers: deps.layers,
 			}),
 			...createDockerHandlers({
 				docker: deps.docker,

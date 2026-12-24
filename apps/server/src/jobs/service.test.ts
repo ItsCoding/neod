@@ -686,6 +686,24 @@ describe("JobService with a runner", () => {
 		]);
 	});
 
+	// a cancel or a shutdown of such a job merges a machine's disks on its way out: polkit and libvirt must still be there
+	test("a job that signals its own process only is stopped before what a merge needs at a shutdown", async () => {
+		const runner = new FakeRunner();
+		const { service } = makeService({ mode: "runner", runner });
+		service.register({
+			...makeImpl(async () => {}, "machine.create"),
+			signalMainOnly: (p: { name: string }) => p.name === "a",
+		} as JobImpl<unknown>);
+		await service.start("machine.create", { name: "a" });
+		await service.start("machine.create", { name: "b" });
+		expect(runner.started[0]?.after).toEqual([
+			"polkit.service",
+			"libvirtd.service",
+			"libvirt-guests.service",
+		]);
+		expect(runner.started[1]).not.toHaveProperty("after");
+	});
+
 	test("a stop timeout and the step delay are handed to the runner", async () => {
 		vi.stubEnv("NEO_JOB_STEP_DELAY_MS", "15000");
 		try {

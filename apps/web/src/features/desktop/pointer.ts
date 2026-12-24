@@ -64,6 +64,9 @@ function drive(
 		if (!latest || ended) return;
 		const next = onMove(latest);
 		if (next) {
+			// An embedded page with the keyboard gets every key, also the Escape that gives the drag up: out of it, but only
+			// for a real drag. A plain press leaves the cursor in the page.
+			if (!rect && document.activeElement?.matches("iframe")) window.focus();
 			rect = next;
 			writeRect(frame, next);
 		}
