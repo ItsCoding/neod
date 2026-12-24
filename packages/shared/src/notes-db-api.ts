@@ -47,7 +47,7 @@ export const NOTES_DB_TEMPLATES: readonly {
 	{
 		id: "board",
 		name: "Project board",
-		description: "Status, area and due date.",
+		description: "Status, area, due date. Opens as a board.",
 	},
 	{
 		id: "reading",
@@ -57,8 +57,8 @@ export const NOTES_DB_TEMPLATES: readonly {
 ];
 
 /**
- * The columns, views and roles of a new database. `newId` gives a fresh id at every call. Board and to-do views come with a
- * later milestone: until then these are tables.
+ * The columns, views and roles of a new database. `newId` gives a fresh id at every call. The to-do view comes with a later
+ * change: until then that one is a table.
  */
 export function notesDbTemplate(
 	template: NotesDbTemplate,
@@ -120,7 +120,10 @@ export function notesDbTemplate(
 			return {
 				titleName: "Name",
 				columns: [status, area, due],
-				views: [table("By status", { groupBy: status.id }), table("Table")],
+				views: [
+					table("By status", { kind: "board", groupBy: status.id }),
+					table("Table"),
+				],
 				roles: {
 					done: {
 						column: status.id,

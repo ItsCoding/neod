@@ -9,11 +9,13 @@ const ids = () => {
 
 describe("database templates", () => {
 	test.each(NOTES_DB_TEMPLATES.map((t) => t.id))(
-		"%s is a schema that passes the checks, with a table first",
+		"%s is a schema that passes the checks, a table first unless it is a board",
 		(template) => {
 			const schema = notesDbTemplate(template, ids());
 			expect(parseDbSchema(schema)).toEqual({ ok: true, value: schema });
-			expect(schema.views[0]?.kind).toBe("table");
+			expect(schema.views[0]?.kind).toBe(
+				template === "board" ? "board" : "table",
+			);
 			for (const role of Object.values(schema.roles))
 				expect(schema.columns.map((c) => c.id)).toContain(
 					(role as { column: string }).column,
