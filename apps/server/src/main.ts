@@ -622,6 +622,7 @@ const app = await createApp({
 				? {
 						mock: {
 							entry: new URL("./agent/main.js", import.meta.url).pathname,
+							stackProjects: env.NEO_STACKS_ROOT,
 						},
 					}
 				: undefined

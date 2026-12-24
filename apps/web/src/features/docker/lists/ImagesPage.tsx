@@ -34,7 +34,11 @@ import {
 	imageProjectHref,
 } from "@/features/docker/format";
 import { FromDockerfileDialog } from "@/features/docker/images/FromDockerfileDialog";
-import { PruneDialog, prunableRows } from "@/features/docker/lists/PruneDialog";
+import {
+	imagesOf,
+	PruneDialog,
+	prunableRows,
+} from "@/features/docker/lists/PruneDialog";
 import { PullDialog } from "@/features/docker/lists/PullDialog";
 import { RegistriesCard } from "@/features/docker/lists/RegistriesCard";
 import { UsedBy } from "@/features/docker/lists/StackChip";
@@ -129,7 +133,7 @@ export function ImagesPage() {
 	const all = images.data ?? [];
 	const unused = all.filter(unusedOf);
 	const updates = all.filter(hasUpdate);
-	const total = all.reduce((n, i) => n + i.sizeBytes, 0);
+	const total = imagesOf(all).reduce((n, i) => n + i.sizeBytes, 0);
 	const away = (i: ImageInfo) => awayReason(i, boxes);
 	/** The apps that use an image: for another box, those of the containers there that were made from it. */
 	const usedBy = (i: ImageInfo): string[] => {
@@ -140,9 +144,9 @@ export function ImagesPage() {
 		);
 		return [...new Set([...i.usedBy, ...apps])].sort();
 	};
-	/** The containers of an image that no app of another box accounts for, as words. */
+	/** The containers of an image that no app accounts for, as words. */
 	const heldBy = (i: ImageInfo): string | undefined =>
-		boxOf(i) !== "local" && i.containers > 0 && usedBy(i).length === 0
+		i.containers > 0 && usedBy(i).length === 0
 			? `${i.containers} container${i.containers === 1 ? "" : "s"}`
 			: undefined;
 	/** The rows of the image of a row, one for each of its names. */
@@ -161,7 +165,7 @@ export function ImagesPage() {
 	);
 	const prunable = all.filter((i) => inFilter(i) && !away(i));
 	// a prune leaves a box that is away alone: nothing of it can be reclaimed now
-	const reclaimable = prunableRows(all).filter((i) => !away(i));
+	const reclaimable = imagesOf(prunableRows(all).filter((i) => !away(i)));
 	const notCounted = [
 		...new Set(unused.filter(away).map((i) => boxName(i, boxes))),
 	].join(", ");
@@ -253,10 +257,15 @@ export function ImagesPage() {
 			: []),
 		{ divider: true },
 		{
-			label: inUseBy(i) ? `In use by ${inUseBy(i)}` : "Remove image",
+			label: inUseBy(i)
+				? `In use by ${inUseBy(i)}`
+				: // Docker removes no image by its id while it has more than one name
+					namesOf(i).length > 1
+					? `Has ${namesOf(i).length} names: Prune unused removes them`
+					: "Remove image",
 			icon: "trash",
-			danger: !inUseBy(i),
-			disabled: inUse(i),
+			danger: !inUse(i) && namesOf(i).length === 1,
+			disabled: inUse(i) || namesOf(i).length > 1,
 			onSelect: () =>
 				setRemoving({ image: i, rows: new Set(namesOf(i).map(rowKey)) }),
 		},

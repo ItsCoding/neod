@@ -30,6 +30,7 @@ import {
 import { labelHolders, sameOwner } from "../gateway/routes.js";
 import type { GatewayService } from "../gateway/service.js";
 import { stackHref } from "../stacks/attention.js";
+import { isElsewhere } from "../stacks/boxes.js";
 import type { ProxyIpam } from "../stacks/ipam.js";
 import type { StackService } from "../stacks/service.js";
 import type { StackRow } from "../stacks/store.js";
@@ -51,7 +52,7 @@ import { RouteVerifier } from "./verify.js";
 // direct port on the LAN address, and LAN access for the stack's containers. Public names (3.11) are rows of
 // `public_hostname` that this service only reads and turns into Caddy's tunnel server.
 
-/** Ports neo itself listens on; a stack cannot take them as its direct port. */
+/** Ports neo itself listens on; a stack of this server cannot take them as its direct port. */
 // 8460: the dev/test TCP port of the Drop public service (NEO_DROP_PUBLIC_PORT); the installed unit listens on a unix socket instead.
 const NEO_PORTS = new Set([8080, 8091, 8444, 8460]);
 
@@ -66,7 +67,10 @@ export interface PublishingDeps {
 		| "onDeleted"
 		| "assertWeb"
 		| "boxAddress"
-	> & { summaryExtras?: StackService["summaryExtras"] };
+	> & {
+		summaryExtras?: StackService["summaryExtras"];
+		createDirect?: StackService["createDirect"];
+	};
 	gateway: GatewayService | undefined;
 	ipam: ProxyIpam;
 	docker: DockerDriver;
@@ -120,6 +124,12 @@ export class Publishing {
 			onError: d.onError,
 		});
 		d.stacks.summaryExtras = (row) => this.summary(row);
+		// the direct port a new stack on another box is made with: opened by its first deploy, so nothing waits for one
+		d.stacks.createDirect = async (row, direct) => {
+			this.assertPortFree(direct.hostPort, row.id);
+			await this.assertService(row.name, direct.service);
+			d.stacks.store.update(row.id, { direct }, d.clock());
+		};
 	}
 
 	/** Registers the upstream policies and the hooks, then puts the routes in place (once the gateway answers). */
@@ -309,8 +319,19 @@ export class Publishing {
 	private summary(row: StackRow): {
 		internalUrl: string | null;
 		publicHostnames: string[];
+		directPending?: boolean;
 	} {
 		const names = this.d.gateway?.names() ?? null;
+		// on another box the direct port is the only way in: a list must not show it as open before a deploy has opened it
+		const directPending =
+			isElsewhere(row) &&
+			row.direct !== null &&
+			(row.deployedRev === null ||
+				this.d.db
+					.select()
+					.from(stackPendingChange)
+					.where(eq(stackPendingChange.stackId, row.id))
+					.get() !== undefined);
 		// Decision: the stack list shows one address chip, so `internalUrl` stays a single value: the first enabled name in
 		// creation order (the stack's main address). The whole list is on `get()`.
 		const first = this.routes.exposures(row.id).find((e) => e.enabled);
@@ -322,6 +343,7 @@ export class Publishing {
 				.where(eq(publicHostname.stackId, row.id))
 				.all()
 				.map((h) => h.hostname),
+			...(directPending ? { directPending } : {}),
 		};
 	}
 
@@ -464,12 +486,12 @@ export class Publishing {
 
 	/** A direct port that is not neo's and not another stack's. */
 	assertPortFree(hostPort: number, ownStackId?: string): void {
-		if (NEO_PORTS.has(hostPort))
-			throw new NeoError("INVALID", `Port ${hostPort} is used by neod itself`);
 		// each computer has its own ports
-		const box = ownStackId
-			? this.d.stacks.store.byId(ownStackId)?.box
-			: undefined;
+		const own = ownStackId ? this.d.stacks.store.byId(ownStackId) : undefined;
+		// neod's own listen on this server only; another box is asked what listens there before anything starts (D17)
+		if (NEO_PORTS.has(hostPort) && !(own && isElsewhere(own)))
+			throw new NeoError("INVALID", `Port ${hostPort} is used by neod itself`);
+		const box = own?.box;
 		const clash = this.d.stacks.store
 			.list()
 			.find(

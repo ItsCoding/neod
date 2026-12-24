@@ -186,7 +186,11 @@ describe("ComposeTab", () => {
 		await user.click(screen.getByRole("button", { name: "Deploy" }));
 		await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(1));
 		expect(mocks.save).toHaveBeenCalledWith(
-			expect.objectContaining({ name: "jellyfin", baseSha256: SHA }),
+			expect.objectContaining({
+				name: "jellyfin",
+				id: JELLYFIN_DETAIL.id,
+				baseSha256: SHA,
+			}),
 		);
 		expect(
 			await screen.findByRole("heading", {

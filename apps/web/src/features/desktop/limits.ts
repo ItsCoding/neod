@@ -1,5 +1,6 @@
 /** Hard limits enforced by the window manager (spec section 4). */
 export const MAX_WINDOWS = 24;
+export const MAX_DESKS = 8;
 /** Smallest window when an app does not say otherwise. */
 export const DEFAULT_MIN_SIZE = { w: 320, h: 200 } as const;
 export const DEFAULT_SIZE = { w: 720, h: 480 } as const;

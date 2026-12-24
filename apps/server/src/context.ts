@@ -673,7 +673,7 @@ export interface BoxesOptions {
 	/** Another way to reach a box than ssh (the mock box runs the agent as a local child process). */
 	transportFor?: import("./boxes/service.js").BoxServiceDeps["transportFor"];
 	/** Dev mode (`NEO_MOCK_BOX=1`): one mock box whose agent runs as a child process with this entry, no ssh. */
-	mock?: { entry: string };
+	mock?: { entry: string; stackProjects?: string };
 	/** Waits and timers (tests). */
 	timing?: import("./boxes/service.js").BoxServiceDeps["timing"];
 	/** The update of a box to this server's release (tests): another source of the signed build, shorter waits. */

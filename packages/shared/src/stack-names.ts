@@ -55,6 +55,12 @@ export const NewStackName = StackName.refine(
 export const StackId = z.string().regex(/^[a-z0-9]{12}$/);
 export type StackId = z.infer<typeof StackId>;
 
+/**
+ * The id of the stack the caller was looking at (the panel sends it): a name can be deleted and made again, on this
+ * server or another computer, and a button of the old page must not act on the new stack. Absent: the name alone.
+ */
+export const ShownStackId = StackId.optional();
+
 /** A compose service name. Never starts with a dash or a dot. */
 export const ServiceName = z
 	.string()

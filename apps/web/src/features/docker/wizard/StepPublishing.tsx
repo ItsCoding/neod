@@ -1,5 +1,6 @@
 import type { ComposeCheck } from "@neo/shared";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
+import { BoxNote } from "@/components/BoxNote";
 import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
 import {
@@ -12,16 +13,125 @@ import {
 import { useDockerFeatures } from "@/features/docker/queries";
 import { serviceTargets, targetValue } from "@/features/docker/targets";
 import { useTunnelStatus } from "@/features/docker/tunnel";
+import type { BoxDirect } from "@/features/docker/wizard/direct";
 import type { WizardState } from "@/features/docker/wizard/state";
+
+/** The step for a stack on another box: there is no web address there yet, only one port on the box's LAN address. */
+function BoxPublishingStep({
+	box,
+	direct,
+	checking,
+	error,
+	checkAgain,
+	patch,
+}: {
+	box: { name: string; address: string };
+	direct: BoxDirect;
+	/** The file has not been checked for that box yet: its ports are not known. */
+	checking: boolean;
+	/** It could not be checked at all. */
+	error: string | null;
+	checkAgain: ReactNode;
+	patch: (p: Partial<WizardState["direct"]>) => void;
+}) {
+	return (
+		<>
+			<div className="dkr-sec">
+				<h2>Publishing</h2>
+			</div>
+			<BoxNote>
+				Web addresses for apps on {box.name} come in a later version. The app is
+				reached on its direct port.
+			</BoxNote>
+			{direct.options.length === 0 ? (
+				error ? (
+					<Banner
+						kind="warn"
+						title="The compose file was not checked"
+						action={checkAgain}
+					>
+						{error}
+					</Banner>
+				) : checking ? (
+					<p className="dim">Checking the compose file…</p>
+				) : (
+					<Banner kind="info" title="No ports found">
+						No service in the compose file names a port, so nothing can reach
+						the app. Add a ports or expose entry to a service.
+					</Banner>
+				)
+			) : (
+				<div className="dkr-panel stack-16 dkr-narrow">
+					<Switch
+						label="Direct port access"
+						desc={`Opens one port on ${box.name}'s LAN address only.${direct.why ? ` ${direct.why}` : ""}`}
+						checked={direct.on}
+						onChange={(e) => patch({ on: e.target.checked })}
+					/>
+					{direct.on ? (
+						<>
+							<Field label="Service" htmlFor="direct-target">
+								<Select
+									id="direct-target"
+									value={direct.target}
+									options={direct.options}
+									onChange={(e) => patch({ target: e.target.value })}
+								/>
+							</Field>
+							<Field
+								label={`Port on ${box.name}`}
+								htmlFor="direct-port"
+								error={direct.error ?? undefined}
+							>
+								<Input
+									id="direct-port"
+									mono
+									inputMode="numeric"
+									value={direct.port}
+									invalid={direct.error !== null}
+									onChange={(e) => patch({ port: e.target.value.trim() })}
+								/>
+							</Field>
+							{direct.value ? (
+								<div className="dkr-prev">
+									<span className="dim">Address</span>
+									<code className="mono">
+										http://{box.address}:{direct.value.hostPort}
+									</code>
+								</div>
+							) : null}
+						</>
+					) : (
+						<p className="help">
+							Without it nothing reaches this app. You can turn it on later on
+							the stack's Publishing tab.
+						</p>
+					)}
+				</div>
+			)}
+		</>
+	);
+}
 
 /** Step 4: keep the stack private (internal address through the gateway) or publish it through the tunnel. */
 export function StepPublishing({
+	box,
+	direct,
+	checkError,
+	checkAgain,
 	s,
 	patch,
 	check,
 	suggestion,
 	taken,
 }: {
+	/** The other box it is made on: no web address can be chosen for it, only its direct port. */
+	box?: { name: string; address: string } | undefined;
+	direct?: BoxDirect | undefined;
+	/** Why the file could not be checked, when it could not. */
+	checkError?: string | null | undefined;
+	/** The button that asks for the check once more. */
+	checkAgain?: ReactNode;
 	s: WizardState;
 	patch: (p: Partial<WizardState>) => void;
 	check: ComposeCheck | null;
@@ -68,6 +178,18 @@ export function StepPublishing({
 			patch({ pub: { ...s.pub, emails: [...s.pub.emails, value] } });
 		setMail("");
 	};
+
+	if (box && direct)
+		return (
+			<BoxPublishingStep
+				box={box}
+				direct={direct}
+				checking={check === null && !checkError}
+				error={check === null ? (checkError ?? null) : null}
+				checkAgain={checkAgain}
+				patch={(p) => patch({ direct: { ...s.direct, ...p } })}
+			/>
+		);
 
 	return (
 		<>

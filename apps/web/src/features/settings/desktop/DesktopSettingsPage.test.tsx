@@ -24,6 +24,7 @@ import { DesktopProvider, OpenHrefProvider } from "@/features/desktop/context";
 import { LAYOUT_KEY } from "@/features/desktop/persistence";
 import { PREFS_KEY } from "@/features/desktop/prefs";
 import { testController } from "@/features/desktop/test-utils";
+import { WINDOW_OPTIONS_KEY } from "@/features/desktop/window-options";
 import { ThemeProvider } from "@/lib/theme";
 import { DesktopSettingsPage } from "./DesktopSettingsPage";
 
@@ -224,11 +225,23 @@ describe("Settings > Desktop", () => {
 		expect(screen.getByLabelText("Magnified icon size")).toBeTruthy();
 		await user.click(screen.getByRole("switch", { name: "Magnification" }));
 		expect(screen.queryByLabelText("Magnified icon size")).toBeNull();
-		expect(screen.getByLabelText("Snap distance")).toBeTruthy();
-		await user.click(
-			screen.getByRole("switch", { name: "Snap windows to the screen edges" }),
-		);
+		const bar = screen.getByRole("switch", {
+			name: "Show layouts while dragging",
+		}) as HTMLInputElement;
+		const offer = screen.getByRole("switch", {
+			name: "Offer other windows for the free places",
+		}) as HTMLInputElement;
+		expect(bar.disabled).toBe(false);
+		// The old switches are gone.
 		expect(screen.queryByLabelText("Snap distance")).toBeNull();
+		expect(screen.queryByRole("switch", { name: /quarters/ })).toBeNull();
+		await user.click(offer);
+		expect(
+			JSON.parse(localStorage.getItem(WINDOW_OPTIONS_KEY) ?? "null"),
+		).toEqual({ bar: true, offer: false });
+		await user.click(screen.getByRole("switch", { name: "Snap windows" }));
+		expect(bar.disabled).toBe(true);
+		expect(offer.disabled).toBe(true);
 		await waitFor(() =>
 			expect(api.desktop.prefs.set.mutate).toHaveBeenCalled(),
 		);

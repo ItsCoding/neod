@@ -115,7 +115,7 @@ describe("MenuBar", () => {
 			expect(state()).toBe("normal");
 			await user.click(await screen.findByRole("button", { name: "Window" }));
 			await user.click(
-				await screen.findByRole("menuitem", { name: /^Tile left/ }),
+				await screen.findByRole("menuitem", { name: /^Left half/ }),
 			);
 			expect(state()).toBe("tiled");
 			await user.click(await screen.findByRole("button", { name: "Window" }));

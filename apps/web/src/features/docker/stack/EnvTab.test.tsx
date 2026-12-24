@@ -152,6 +152,7 @@ describe("EnvTab", () => {
 		await waitFor(() => expect(mocks.importEnv).toHaveBeenCalledTimes(1));
 		expect(mocks.importEnv).toHaveBeenCalledWith({
 			name: "jellyfin",
+			id: JELLYFIN_DETAIL.id,
 			text: "SMTP_PASSWORD=x\nTZ=UTC",
 			secretsByName: true,
 		});
@@ -201,6 +202,7 @@ describe("EnvTab", () => {
 		await waitFor(() => expect(mocks.set).toHaveBeenCalledTimes(1));
 		expect(mocks.set).toHaveBeenCalledWith({
 			name: "jellyfin",
+			id: JELLYFIN_DETAIL.id,
 			key: "API_TOKEN",
 			kind: "secret",
 			value: "abc",
@@ -225,6 +227,7 @@ describe("EnvTab", () => {
 		await waitFor(() => expect(mocks.del).toHaveBeenCalledTimes(1));
 		expect(mocks.del).toHaveBeenCalledWith({
 			name: "jellyfin",
+			id: JELLYFIN_DETAIL.id,
 			key: "OLD_FLAG",
 		});
 	});
