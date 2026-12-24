@@ -15,6 +15,7 @@ import fastifyWebsocket from "@fastify/websocket";
 import {
 	type ContainerRecord,
 	createMockVmApt,
+	helperOn,
 	linkGuest,
 	type MockRemote,
 } from "@neo/host";
@@ -76,6 +77,7 @@ import { createAssistant } from "./assistant/wiring.js";
 import { writeAudit } from "./auth/audit.js";
 import { RateLimiter } from "./auth/ratelimit.js";
 import { type Session, withoutPlainCookies } from "./auth/sessions.js";
+import { safetyBackups } from "./autoupdate/vm-safety-backups.js";
 import { createAutoUpdate } from "./autoupdate/wiring.js";
 import { logBackgroundFailure } from "./background-failure.js";
 import { attachBrowse } from "./backups/browse/index.js";
@@ -97,7 +99,6 @@ import { wireICloud } from "./backups/icloud/wiring.js";
 import { attachItemsNotify } from "./backups/items/notify.js";
 import { wireBackupItems } from "./backups/items/wiring.js";
 import { attachNeoSelfBackup } from "./backups/neo-self/index.js";
-import { startRestore } from "./backups/restore.js";
 import { BackupScheduler, dueSoonUser } from "./backups/scheduler.js";
 import { wireBackupServers } from "./backups/servers/wiring.js";
 import { takeoutAttention } from "./backups/takeout/attention.js";
@@ -213,9 +214,11 @@ import { enabledJobKinds } from "./jobs/kinds/index.js";
 import { RemoteJobs } from "./jobs/remote-jobs.js";
 import { JobService } from "./jobs/service.js";
 import { createLan } from "./lan/wire.js";
+import { LookStore } from "./look/store.js";
 import { restoreCreateClaims } from "./machines/create-claims.js";
 import { MachineEventLog } from "./machines/event-log.js";
 import { registerExportDownload } from "./machines/exports.js";
+import { keepFirmware } from "./machines/firmware-kept.js";
 import { createDiskGuard, permissiveGuard } from "./machines/guard.js";
 import { createMoves, type Moves } from "./machines/move-wiring.js";
 import { MachineRuntime } from "./machines/runtime.js";
@@ -437,6 +440,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			serverBlocked: (target) => serverTargets?.blocked(target) ?? false,
 			noteSession: (target, error) => serverTargets?.noteSession(target, error),
 			noteListed: (target, error) => serverTargets?.noteListed(target, error),
+			hostName: () => new LookStore(deps.db).local().name,
 			clock: deps.clock,
 			scrollbackLines: () => readTerminalSettings(deps.db).scrollbackLines,
 			log: (line) => app.log.info(line),
@@ -2110,7 +2114,10 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		const hostMachine: VsCodeMachine = {
 			ownerId: "host",
 			target: "host",
-			label: "This host",
+			// the window's title: what the owner named this server, also after a rename
+			get label() {
+				return new LookStore(deps.db).local().name ?? "This host";
+			},
 			user: loginUser,
 			vm: false,
 			unusable: null,
@@ -2460,7 +2467,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 						tmpDir: process.env.NEO_TMP || undefined,
 					},
 					neo: neoUpdate,
-					hostname: () => hostname(),
+					// what the lists call this server: the owner's name for it, else its host name
+					hostname: () => new LookStore(deps.db).local().name ?? hostname(),
 					onError: (what, error) => failed(what)(error),
 					// The changelog reports use the Assistant's key, model and cost meter (tests bring their own address and key).
 					changelogs: {
@@ -2563,30 +2571,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 														: deps.host.vm,
 													...(backups
 														? {
-																backups: {
-																	hasTarget: (m: { id: string }) =>
-																		backups.store.settings(m.id).schedule
-																			?.target != null,
-																	run: (input: { name: string }) =>
-																		backups.run({ name: input.name }),
-																	restoreOver: async (
-																		backupId: string,
-																		name: string,
-																	) => {
-																		const started = await startRestore(
-																			backups,
-																			{
-																				backupId,
-																				mode: "overwrite",
-																				confirmName: name,
-																				firmware: "restore",
-																				safetySnapshot: false,
-																				opId: randomUUID(),
-																			},
-																		);
-																		return { jobId: started.jobId };
-																	},
-																},
+																backups: safetyBackups(backups),
 															}
 														: {}),
 													dataKey: deps.dataKey ?? null,
@@ -2907,6 +2892,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		boxName: (id) => boxStore.get(id)?.name,
 		isKept: (box, pool, volume) =>
 			machines?.originals.isKept(box, pool, volume) ?? false,
+		keepFirmware: (box, name, uuid) =>
+			keepFirmware(helperOn(deps.host.vm, deps.host.helper, box), uuid, [name]),
 		log: (message) => app.log.warn({}, message),
 	});
 	jobs.onSettled((view) => leftovers.collect(view.id));

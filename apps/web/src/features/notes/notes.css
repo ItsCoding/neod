@@ -250,9 +250,23 @@
 }
 .nt-head {
 	display: flex;
-	align-items: center;
+	align-items: flex-start;
 	gap: 8px;
-	padding: 10px 14px 4px;
+	padding: 10px 14px 8px;
+}
+/* The title, with the tags behind it: they wrap below, one by one, when the row is full. */
+.nt-titlerow {
+	flex: 1;
+	min-width: 0;
+	min-height: 28px;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 8px;
+}
+.nt-heading {
+	min-width: 0;
+	max-width: 100%;
 }
 .nt-name {
 	font-size: 17px;
@@ -275,11 +289,7 @@
 	min-height: 0;
 }
 .nt-tags {
-	display: flex;
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 6px 8px;
-	padding: 2px 14px 8px;
+	display: contents;
 }
 .nt-tag-list {
 	display: contents;
@@ -373,9 +383,6 @@
 	.nt:not([data-native]) .nt-head {
 		padding-inline: 8px;
 	}
-	.nt:not([data-native]) .nt-tags {
-		padding-inline: 8px;
-	}
 }
 .nt[data-native] {
 	grid-template-columns: minmax(0, 1fr);
@@ -387,8 +394,7 @@
 .nt[data-native="compact"] .nt-back {
 	display: inline-grid;
 }
-.nt[data-native="compact"] .nt-head,
-.nt[data-native="compact"] .nt-tags {
+.nt[data-native="compact"] .nt-head {
 	padding-inline: 8px;
 }
 

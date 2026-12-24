@@ -199,7 +199,17 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 	return (
 		<ToastContext.Provider value={toast}>
 			{children}
-			<div className="toasts">
+			{/* A toast lies over dialogs, sheets and menus but is outside them, and those close on a press outside: the press ends
+			here, and a press on a button of a toast takes no focus from what is open. */}
+			{/* biome-ignore lint/a11y/noStaticElementInteractions: it only keeps presses on the toasts from the page behind */}
+			<div
+				className="toasts"
+				onPointerDown={(event) => event.stopPropagation()}
+				onMouseDown={(event) => {
+					if ((event.target as Element).closest("button, a"))
+						event.preventDefault();
+				}}
+			>
 				{/* Failures and warnings are announced at once, everything else politely. */}
 				<div className="toast-group" aria-live="assertive">
 					{render(attention(items, true))}

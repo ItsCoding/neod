@@ -9,6 +9,7 @@ import {
 	type SshServerView,
 } from "@neo/shared";
 import { type FormEvent, useState } from "react";
+import { ColourField } from "@/components/ColourField";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -16,7 +17,6 @@ import { Field, Input, Select } from "@/components/ui/fields";
 import { useToast } from "@/components/ui/toast";
 import { errorText } from "@/lib/errors";
 import { trpcClient } from "@/lib/trpc";
-import { ColourPicker } from "./ColourPicker";
 import { HostKeySection } from "./HostKeySection";
 import { useRefreshServers } from "./queries";
 import { RemoveServerDialog } from "./RemoveServerDialog";
@@ -224,8 +224,9 @@ export function ServerDetails({
 						onChange={(e) => set({ name: e.target.value })}
 					/>
 				</Field>
-				<ColourPicker
+				<ColourField
 					value={fields.colour}
+					sample={fields.name.trim() || server.name}
 					onChange={(colour) => set({ colour })}
 				/>
 				<div className="srv-row2">

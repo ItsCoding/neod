@@ -155,6 +155,29 @@ describe("the disks", () => {
 		expect(check.ok).toBe(false);
 		expect(check.text).toMatch(/base image/);
 	});
+
+	test("neod's own backup layer is named as that: neod merges it, and no hand command is asked for", async () => {
+		m = await moveRig({ running: true });
+		const disk = (await m.local.get(MV))?.disks.find((d) => d.volume);
+		const made = await m.local.beginBackupSnapshot(MV, "abc123def456", [
+			disk?.target as string,
+		]);
+		// like the real layer: a file that leans on the disk
+		await m.local.writeVolume(
+			"neo-vms",
+			made.disks[0]?.overlay as string,
+			65536,
+			Readable.from(
+				qcow2Header({ backing: `${MV}-disk0.qcow2`, sizeBytes: 64 * 2 ** 20 }),
+			),
+		);
+		const check = await one("disks");
+		expect(check).toMatchObject({
+			ok: false,
+			text: "A backup's working layer is still in place; neod merges it",
+			fix: "Try again in a few minutes",
+		});
+	});
 });
 
 describe("the processor", () => {

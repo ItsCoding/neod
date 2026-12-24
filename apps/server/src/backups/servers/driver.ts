@@ -17,7 +17,9 @@ import {
 	serverItemGroup,
 } from "@neo/shared";
 import { z } from "zod";
+import type { Db } from "../../db/open.js";
 import type { JobService } from "../../jobs/service.js";
+import { pointRun } from "../cleanup.js";
 import { stampOf } from "../docker/service.js";
 import { DumpsService } from "../dumps/service.js";
 import type { DriverItem, ItemKindDriver } from "../items/kinds.js";
@@ -27,6 +29,16 @@ import { type ItemStore, ownScheduleOf } from "../items/store.js";
 import { NO_PROJECT_DIR_TAG, serverPathOf } from "./manifest.js";
 import { mirrorDirOf, stageDirOf } from "./mirror.js";
 import type { ServersService } from "./service.js";
+import {
+	missingUnit,
+	readMemory,
+	removeMemory,
+	seedCopied,
+	shownUnit,
+	stableName,
+	storedUnit,
+	writeMemory,
+} from "./volumes.js";
 
 // The kinds of items of other servers (B6): `server-folders` (folders picked in the remote browser), `server-project` (a compose
 // project: its folder, volumes, bind mounts, commands and database dumps) and `server-container` (a container Compose did not start:
@@ -53,6 +65,7 @@ const GONE =
 const DETECT_MS = 8000;
 
 export interface ServerDriverDeps {
+	db: Db;
 	clock: () => number;
 	zone: () => string;
 	jobs: Pick<JobService, "start" | "get">;
@@ -129,6 +142,38 @@ export function createServerItemDriver(
 			);
 	};
 
+	/** A folder of the restore area that is not there yet. */
+	const freeFolder = (base: string): string => {
+		let dir = join(d.restoredRoot, base);
+		for (let n = 2; existsSync(dir); n += 1)
+			dir = join(d.restoredRoot, `${base}-${n}`);
+		return dir;
+	};
+
+	/**
+	 * The owner saved the item: what was new has been looked at. `before` is what it was: what an item of the release before is
+	 * taken to hold, so that what was just switched on is not.
+	 */
+	const seen = (
+		id: string,
+		before: ServerProjectConfig | ServerContainerConfig,
+	) => {
+		const memory = seedCopied(readMemory(d.db, id), before);
+		writeMemory(d.db, id, { ...memory, new: [], changes: null }, d.clock());
+	};
+
+	/** The dumps of a save, under the names they are stored by: Coolify may have renamed them since the page was opened. */
+	const underStoredNames = (
+		dumps: ServerProjectConfig["dumps"],
+		stored: ServerProjectConfig["dumps"],
+	): ServerProjectConfig["dumps"] =>
+		dumps?.map((x) => ({
+			...x,
+			service:
+				stored?.find((s) => stableName(s.service) === stableName(x.service))
+					?.service ?? x.service,
+		}));
+
 	const retentionOf = (id: string) =>
 		(ownScheduleOf(rowOf(id)) ?? d.groupDefaults()).retention;
 
@@ -154,8 +199,15 @@ export function createServerItemDriver(
 			return d.store
 				.byKind(kind)
 				.filter((row) => row.ref)
-				.map(
-					(row): DriverItem => ({
+				.map((row): DriverItem => {
+					const missing =
+						row.kind === "server-folders"
+							? null
+							: missingUnit(
+									row.config as Record<string, unknown>,
+									readMemory(d.db, row.id),
+								);
+					return {
 						id: row.id,
 						name: row.name,
 						group: serverItemGroup(row.ref as string),
@@ -163,8 +215,14 @@ export function createServerItemDriver(
 						own: ownScheduleOf(row),
 						savedAt: row.updatedAt,
 						links: {},
-					}),
-				);
+						...(missing && missing.all.length > 0
+							? { missing: missing.all }
+							: {}),
+						...(missing && missing.gone.length > 0
+							? { missingGone: missing.gone }
+							: {}),
+					};
+				});
 		},
 
 		runs(query) {
@@ -194,6 +252,7 @@ export function createServerItemDriver(
 					verifiedAt: null,
 					snapshotId: s.id,
 					folder: null,
+					...pointRun(s.tags),
 					...(info.dumps.length > 0 ? { dumps: info.dumps } : {}),
 					...(info.filesStopped ? { filesStopped: true } : {}),
 					...(s.tags.includes(NO_PROJECT_DIR_TAG) ? { projectDir: false } : {}),
@@ -217,6 +276,7 @@ export function createServerItemDriver(
 				image,
 				mirrorRoot: d.mirrorRoot,
 				retention: retentionOf(id),
+				zone: d.zone(),
 				trigger,
 				config: { kind, ...config },
 			});
@@ -320,6 +380,11 @@ export function createServerItemDriver(
 			const { repoDir, image } = await d.restic.repoReady();
 			const stamp = stampOf(d.clock(), d.zone());
 			const runId = crypto.randomUUID();
+			// a volume neod cannot place on the server any more is copied into a folder here
+			const restoreDir =
+				req.where === "copy" && (project || container)
+					? freeFolder(`${row.id}-volumes-${stamp}`)
+					: null;
 			const common = {
 				itemId: row.id,
 				runId,
@@ -333,15 +398,24 @@ export function createServerItemDriver(
 			};
 			let params: Record<string, unknown>;
 			if (what.kind === "dump") {
-				const stored = (config as ServerProjectConfig).dumps?.find(
-					(x) => x.service === what.service,
+				// a container deployed again has another name: its older backups hold the dump under the one it had then
+				const same = (name: string) =>
+					stableName(name) === stableName(what.service);
+				const stored = (config as ServerProjectConfig).dumps?.find((x) =>
+					same(x.service),
 				);
 				if (!stored)
 					throw new NeoError(
 						"NOT_FOUND",
 						`${what.service} is not a database of this item`,
 					);
-				if (!snap.tags.includes(`dump:${what.service}`))
+				const held = snap.tags
+					.filter((t) => t.startsWith("dump:"))
+					.map((t) => t.slice("dump:".length));
+				const service = held.includes(what.service)
+					? what.service
+					: held.find(same);
+				if (!service)
 					throw new NeoError(
 						"NOT_FOUND",
 						`That backup holds no dump of ${what.service}`,
@@ -349,17 +423,14 @@ export function createServerItemDriver(
 				const mode = req.where === "in-place" ? "load" : "file";
 				let destDir: string | null = null;
 				if (mode === "file") {
-					const base = `${row.id}-${what.service}-dump-${stamp}`;
-					destDir = join(d.restoredRoot, base);
-					for (let n = 2; existsSync(destDir); n += 1)
-						destDir = join(d.restoredRoot, `${base}-${n}`);
+					destDir = freeFolder(`${row.id}-${service}-dump-${stamp}`);
 				}
 				params = {
 					...common,
 					target: "copy",
 					what: {
 						kind: "dump",
-						service: what.service,
+						service,
 						engine: stored.engine,
 						mode,
 						destDir,
@@ -378,18 +449,21 @@ export function createServerItemDriver(
 				}
 				params = {
 					...common,
+					restoreDir,
 					target: req.where,
 					what: { kind: "paths", paths },
 				};
 			} else if (what.kind === "volume")
 				params = {
 					...common,
+					restoreDir,
 					target: req.where,
 					what: { kind: "volume", name: what.name },
 				};
 			else
 				params = {
 					...common,
+					restoreDir,
 					target: req.where,
 					what:
 						what.kind === "project-dir"
@@ -438,29 +512,34 @@ export function createServerItemDriver(
 						}),
 					])
 				: null;
+			// a database Coolify deployed again is the same one under its new name
+			const same = (a: string, b: string) => stableName(a) === stableName(b);
 			const dumps = [...(project.dumps ?? [])].map((x) => ({
 				...x,
 				running: found
-					? found.some((f) => f.service === x.service && f.container !== null)
+					? found.some(
+							(f) => same(f.service, x.service) && f.container !== null,
+						)
 					: false,
 			}));
 			for (const db of found ?? [])
-				if (!dumps.some((x) => x.service === db.service))
+				if (!dumps.some((x) => same(x.service, db.service)))
 					dumps.push({
 						service: db.service,
 						engine: db.engine,
 						enabled: false,
 						running: db.container !== null,
 					});
+			const shown = shownUnit(project, readMemory(d.db, id));
 			if (kind === "server-container")
 				return {
 					kind: "server-container",
-					...(config as ServerContainerConfig),
+					...(shown as ServerContainerConfig),
 					dumps,
 				};
 			return {
 				kind: "server-project",
-				...(config as ServerProjectConfig),
+				...(shown as ServerProjectConfig),
 				dumps,
 			};
 		},
@@ -488,24 +567,43 @@ export function createServerItemDriver(
 				return;
 			}
 			if (kind === "server-container") {
-				const next = ServerContainerConfig.parse(rest);
+				const sent = ServerContainerConfig.parse(rest);
 				const before = configOf(id) as ServerContainerConfig;
-				if (next.container !== before.container)
+				// a page opened before the container was deployed again still has its old name: the stored one stays
+				if (stableName(sent.container) !== stableName(before.container))
 					throw new NeoError(
 						"INVALID",
 						"The name of a container cannot change",
 					);
+				const next = {
+					...sent,
+					container: before.container,
+					...(sent.dumps
+						? { dumps: underStoredNames(sent.dumps, before.dumps) }
+						: {}),
+				};
 				for (const bind of next.bindMounts) RemoteBackupPath.parse(bind.source);
 				const dumps = await d.servers.normaliseDumps(
 					{ id: row.ref ?? "" },
 					next,
 					before.dumps,
 				);
-				d.store.update(id, { config: { ...next, dumps } }, d.clock());
+				d.store.update(
+					id,
+					{ config: storedUnit({ ...next, dumps }) },
+					d.clock(),
+				);
+				seen(id, before);
 				return;
 			}
-			const next = ServerProjectConfig.parse(rest);
+			const sent = ServerProjectConfig.parse(rest);
 			const before = configOf(id) as ServerProjectConfig;
+			const next = {
+				...sent,
+				...(sent.dumps
+					? { dumps: underStoredNames(sent.dumps, before.dumps) }
+					: {}),
+			};
 			if (next.project !== before.project)
 				throw new NeoError("INVALID", "The name of a project cannot change");
 			for (const bind of next.bindMounts) RemoteBackupPath.parse(bind.source);
@@ -514,7 +612,8 @@ export function createServerItemDriver(
 				next,
 				before.dumps,
 			);
-			d.store.update(id, { config: { ...next, dumps } }, d.clock());
+			d.store.update(id, { config: storedUnit({ ...next, dumps }) }, d.clock());
+			seen(id, before);
 		},
 
 		/**
@@ -540,6 +639,7 @@ export function createServerItemDriver(
 			await rm(mirrorDirOf(d.mirrorRoot, id), { recursive: true, force: true });
 			await rm(stageDirOf(d.mirrorRoot, id), { recursive: true, force: true });
 			d.ledger.removeOfItem(id);
+			removeMemory(d.db, id);
 			d.store.remove(id);
 		},
 

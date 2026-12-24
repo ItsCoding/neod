@@ -36,6 +36,8 @@ export interface DriverItem {
 	target?: BackupTarget | null;
 	/** The parts that are switched on but not in the newest backup yet (a bind mount turned on since), by name: the item is incomplete. */
 	missing?: string[];
+	/** Those of `missing` that the next backup cannot take either (only the server kinds tell them apart). */
+	missingGone?: string[];
 	/** Nothing runs until the owner signs in to the account again. */
 	signInNeeded?: boolean;
 }
@@ -74,6 +76,10 @@ export interface ItemKindDriver {
 	/** The progress of a restore that is a chain of jobs (a whole stack); null when this driver has no such chain. */
 	restoreChain?(chain: string): RestoreChainView | null;
 	deletePoint(itemId: string, pointId: string): Promise<void>;
+	/** The clean-up is deleting this backup right now. */
+	isBeingRemoved?(runId: string): boolean;
+	/** Backups no clean-up reaches: they are not said to go at some time. */
+	outOfReach?(itemId: string): Set<string>;
 	verify(itemId: string, pointId?: string): Promise<{ jobId: string }>;
 	getConfig(itemId: string): Promise<ItemConfig>;
 	setConfig(itemId: string, config: ItemConfig): Promise<void>;

@@ -1,9 +1,8 @@
 import type { BackupItemView, MachineItemConfig } from "@neo/shared";
-import { Banner } from "@/components/ui/banner";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/empty";
 import { Switch } from "@/components/ui/fields";
-import { FIRMWARE_WARNING } from "@/features/backups/shared";
+import { FIRMWARE_WARNING, MachineCopyNote } from "@/features/backups/shared";
 import { useMachineDetail } from "@/features/machines/detail/queries";
 import { formatBytes } from "@/lib/format";
 import { useConfigChange, useItemConfig } from "../../queries";
@@ -92,14 +91,7 @@ export function MachineIncluded({ item }: { item: BackupItemView }) {
 				</Card>
 			) : null}
 			<Card title="How the copy is made">
-				<Banner kind="info" title="The machine keeps running">
-					While it runs, the guest is not frozen: the backup is
-					crash-consistent, like pulling the plug. Unsaved data in the guest's
-					memory is missing from it, and the filesystem may need a check when a
-					restored copy boots. Disks are copied one after the other: with more
-					than one disk each is as of its own moment. Shut the machine down, or
-					leave the other disks out, for one point in time.
-				</Banner>
+				<MachineCopyNote name={item.name} title="The machine keeps running" />
 			</Card>
 		</div>
 	);

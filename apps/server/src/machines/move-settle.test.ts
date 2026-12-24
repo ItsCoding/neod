@@ -125,10 +125,8 @@ describe("the three stuck states of the review, and what settling does about the
 			action: "settle-move",
 		});
 		expect(item?.detail).toMatch(
-			/^neod could not finish this move by itself\. .*was not kept.*neod tries again every 5 minutes and when both boxes answer\. Nothing is deleted\.$/,
+			/^The definition of mv-1 was not kept\. neod deleted nothing: .*"Settle this move" shows what is on each box and what can be done, and deletes nothing$/,
 		);
-		// the dialog that settles it is not approved: nothing tells the owner to use it
-		expect(item?.detail).not.toMatch(/settle/i);
 		const deps = { ...restarted(), stuck: (u: string) => recovery.isStuck(u) };
 
 		const seen = await plan(deps);
@@ -139,7 +137,7 @@ describe("the three stuck states of the review, and what settling does about the
 		const done = await settle(deps);
 		// what was staged stays on box 2, and the answer says so
 		expect(done.message).toBe(
-			`${willOf(seen)} Copies of the UEFI or TPM files of mv-1 stay on box 2 and may be the only ones: the next restore or move of mv-1 to that box removes them, and so does deleting it there.`,
+			`${willOf(seen)} Copies of the UEFI or TPM files of mv-1 stay on box 2 and may be the only ones. neod does not delete them: a later move or restore of mv-1 to that box keeps them aside there (docs/second-box.md says how to put them back).`,
 		);
 		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
 		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
@@ -451,8 +449,9 @@ describe("a box that does not answer", () => {
 			id: `machine-move:${m.uuid}`,
 			action: "settle-move",
 		});
-		expect(item?.detail).toMatch(/box 2 does not answer/);
-		expect(item?.detail).not.toMatch(/settle/i);
+		expect(item?.detail).toMatch(
+			/box 2 does not answer.*If a box is gone for good, settle the move$/,
+		);
 		expect(recovery.isStuck(m.uuid)).toBe(true);
 		// the box is back: the item goes
 		const back = liveRecovery(m);
@@ -471,8 +470,9 @@ describe("a box that does not answer", () => {
 		const item = recovery.attention()[0];
 		expect(item?.id).toBe(`machine-move:${m.uuid}`);
 		expect(item?.action).toBeUndefined();
-		expect(item?.detail).toMatch(/Nothing needs doing/);
-		expect(item?.detail).not.toMatch(/settle/i);
+		expect(item?.detail).toMatch(
+			/Nothing needs doing; if the box stays away for a day, Home offers to settle the move$/,
+		);
 		m.startDeps.stuck = (u) => recovery.isStuck(u);
 		const seen = await plan(m.startDeps, m.dstBox);
 		expect(seen.choices).toEqual([]);
@@ -542,8 +542,9 @@ describe("I-1: a box called gone for good comes back with the copy", () => {
 			action: "settle-move",
 			title: "mv-1 is defined on box 1 and box 2",
 		});
-		expect(item?.detail).toMatch(/^It runs on box 2\. /);
-		expect(item?.detail).not.toMatch(/settle/i);
+		expect(item?.detail).toMatch(
+			/^It runs on box 2\. .*Settle it: choose the one to keep/,
+		);
 		// the advice can be followed without a move row: keep the one on box 2 (it runs on), box 1's definition goes
 		const seen = await plan();
 		expect(seen.facts[1]).toMatch(/it runs here/);
@@ -765,5 +766,54 @@ describe("Minors of the review of fix round 2", () => {
 		});
 		await answers.sweep();
 		expect(m.rig.machines.originals.notes()).toHaveLength(0);
+	});
+});
+
+// A backup's layer lies in front of box 1's disks only, and only box 1's definition names it: while box 2 defines the machine too, the
+// panel's list names box 2 for it, so whatever looks for the layer has to ask box 1.
+describe("a machine on the layer of a backup, defined on both boxes", () => {
+	const RUN = "abc123def456";
+	const LAYERED = /still runs on the working layer of a backup/;
+	/** The move is done, the original is defined on box 1 again and runs there, a backup left its layer, and box 2 was listed last. */
+	async function layeredOnBox1() {
+		await moved();
+		const row = m.rig.machines.originals.get(m.uuid);
+		await m.src.defineXml(row?.xml ?? "", "create");
+		await m.src.power(MV, "start");
+		const disk = (await m.src.get(MV))?.disks.find((d) => d.volume === DISK);
+		await m.src.beginBackupSnapshot(MV, RUN, [disk?.target as string]);
+		await m.rig.machines.refresh();
+		stuckToo();
+	}
+	const onBox1 = async () => ({
+		state: (await m.src.get(MV))?.state,
+		layers: (await m.src.backupOverlays()).length,
+	});
+
+	test("it is not taken for a move: the layer is looked for on box 1, not by the name", async () => {
+		await layeredOnBox1();
+		await expect(m.rig.machines.hold(MV, "move")).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringMatching(LAYERED),
+		});
+	});
+
+	test("keeping the one on box 2 does not take box 1's apart: it keeps running, with its definition and its layer", async () => {
+		await layeredOnBox1();
+		await expect(
+			settle(m.startDeps, { choice: `keep:${m.dstBox}` }),
+		).rejects.toMatchObject({
+			code: "CONFLICT",
+			message: expect.stringMatching(LAYERED),
+		});
+		expect(await onBox1()).toEqual({ state: "running", layers: 1 });
+		expect(await m.dst.get(MV)).not.toBeNull();
+	});
+
+	test("the recovery of layers merges it on box 1", async () => {
+		await layeredOnBox1();
+		await m.rig.backups.recoverOverlays();
+		expect(await onBox1()).toEqual({ state: "running", layers: 0 });
+		expect((await m.src.get(MV))?.disks.map((d) => d.volume)).toContain(DISK);
 	});
 });

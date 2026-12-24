@@ -35,6 +35,7 @@ vi.mock("@/features/auth/ConfirmDialog", async () => {
 	};
 });
 
+import { keptApp } from "@/test/kept-app";
 import { commandProblem, OwnerCommands } from "./OwnerCommands";
 
 const SAFE = ["usage", "cost", "context", "model", "compact", "clear"];
@@ -73,6 +74,22 @@ describe("OwnerCommands", () => {
 		expect(screen.getByText(/Never from the chat:/).textContent).toContain(
 			"/reload-plugins",
 		);
+	});
+
+	it("keeps its phone app mounted while the list is changed and not saved", async () => {
+		const user = userEvent.setup();
+		const { Kept, held } = keptApp();
+		render(
+			<Kept>
+				<QueryClientProvider client={new QueryClient()}>
+					<OwnerCommands labels={{ host: "This machine" }} />
+				</QueryClientProvider>
+			</Kept>,
+		);
+		await user.type(await screen.findByLabelText("Command name"), "forecast");
+		expect(held()).toBe(false);
+		await user.click(screen.getByRole("button", { name: "Add" }));
+		expect(held()).toBe(true);
 	});
 
 	it("adds forecast and saves it through the confirmation, then lists the machines", async () => {

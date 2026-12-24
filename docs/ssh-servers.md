@@ -20,7 +20,8 @@ server.
 - Adding, trusting a host key and everything about a password ask for your password (and code). Setting up neod's key while
   adding asks twice: once to save the server, once to put the key on it.
 
-What a session is called, and the menus on tabs, sidebar and lists, are in `terminal.md`.
+What a session is called, and the menus on tabs, sidebar and lists, are in `terminal.md`. A server's colour can be any of
+twenty or one of your own; before you go back to an earlier release, read "Names and colours" in `second-box.md`.
 
 ## Host keys
 
@@ -137,7 +138,7 @@ server; when that does not work, neod says which line to remove.
 ## What is refused
 
 - The Assistant and API tokens have no access to saved servers, and no tool of theirs takes one.
-- Zip, unzip, copy, search and the folder size are not offered for files on a saved server. neod serves those files over SFTP (`docs/files-browser.md`, "Files on a saved server"); the screens for them follow.
+- Zip, unzip, copy, search and the folder size are not offered for files on a saved server. neod serves those files over SFTP and the Files app shows them (`docs/files-browser.md`, "Files on a saved server").
 - "Open in VS Code", the Claude chat view and its plugin are not offered for a session on a saved server.
 
 Saved servers follow the "Terminals and consoles" row of the network access rules, and the terminal's transport rule. Adding or

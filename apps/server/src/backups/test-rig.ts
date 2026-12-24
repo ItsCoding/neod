@@ -16,8 +16,10 @@ import {
 	type MockHelper,
 } from "@neo/host";
 import type { BoxId, JobKind, JobView } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
+import { setting } from "../db/schema.js";
 import type { RunTool } from "../jobs/kinds/machine-create.js";
 import type { AwayWait } from "../jobs/kinds/on-box.js";
 import { createVmBackupJob } from "../jobs/kinds/vm-backup.js";
@@ -37,6 +39,7 @@ import {
 	resticSnapshots,
 } from "./docker/restic.js";
 import { BackupService } from "./engine.js";
+import { KEEP_SINCE_KEY } from "./notes.js";
 import type { VmResticJobDeps, VmResticPort } from "./vm-restic.js";
 
 const RIG_PASSWORD = "r".repeat(43);
@@ -93,6 +96,8 @@ export async function makeRig(
 		poolDirOf?: (pool: string) => string;
 		/** How much room the backup job finds in its staging folder after a failed move (default: the real file system). */
 		jobFreeBytes?: (dir: string) => Promise<number>;
+		/** The stream route's look at the room in the VM pool (default: every 15 s, of the real folder). */
+		watch?: { everyMs?: number; freeBytes?: () => Promise<number> };
 		/** `qemu-img` for the restore job's image check, used when the host cannot describe an image itself. */
 		restoreTool?: RunTool;
 		/** Backups go to a restic repository (a fake one, in memory): the port the engine is given, and the fake itself. */
@@ -116,6 +121,11 @@ export async function makeRig(
 	mkdirSync(join(base, "mnt"), { recursive: true });
 	const db = openDb(":memory:");
 	runMigrations(db);
+	// the clean-up's rule in its own form: a test of what an older backup keeps sets the stamp itself
+	db.update(setting)
+		.set({ value: 0 })
+		.where(eq(setting.key, KEEP_SINCE_KEY))
+		.run();
 	const now = { value: T0 };
 	const info: Rig["info"] = [];
 	const errors: Rig["errors"] = [];
@@ -163,6 +173,7 @@ export async function makeRig(
 		restic = new FakeRestic(() => now.value);
 		restic.repo = { password: RIG_PASSWORD, snapshots: [] };
 		host.docker.runOnce = restic.runOnce;
+		host.docker.runOnceStream = restic.runOnceStream;
 		mkdirSync(repoDir, { recursive: true });
 		const setup = (): ResticSetup => ({
 			docker: host.docker,
@@ -231,6 +242,7 @@ export async function makeRig(
 	const backup = createVmBackupJob({
 		...(opts.poolDirOf ? { poolDirOf: opts.poolDirOf as never } : {}),
 		...(opts.jobFreeBytes ? { freeBytes: opts.jobFreeBytes } : {}),
+		...(opts.watch ? { watch: opts.watch } : {}),
 		...(resticDeps ? { resticDeps } : {}),
 		...(opts.awayWait ? { awayWait: opts.awayWait } : {}),
 	});

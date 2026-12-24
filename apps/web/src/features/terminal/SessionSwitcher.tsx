@@ -1,9 +1,11 @@
 import type { DeviceInfo, TerminalSession } from "@neo/shared";
+import { colourMark } from "@/components/colour";
 import { Icon } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
 import { Dialog } from "@/components/ui/dialog";
+import { useTargetColours } from "./servers/queries";
 import { useSessionTitles } from "./session-info";
-import { dotKind, StateDot } from "./TabStrip";
+import { dotKind, SilentMark, StateDot } from "./TabStrip";
 import { useTerminalWindow } from "./useTerminalWindow";
 
 /** The phone's session list as a bottom sheet: pick a session to open it here. */
@@ -25,6 +27,7 @@ export function SessionSwitcher({
 }) {
 	const win = useTerminalWindow();
 	const titleOf = useSessionTitles(sessions);
+	const colourOf = useTargetColours(open ? sessions : undefined);
 	return (
 		<Dialog
 			open={open}
@@ -44,8 +47,14 @@ export function SessionSwitcher({
 								onOpen(session.id);
 								onOpenChange(false);
 							}}
+							{...colourMark(colourOf(session.target))}
 						>
-							<StateDot kind={dotKind(session, device)} />
+							{colourOf(session.target) &&
+							session.answering?.state === "silent" ? (
+								<SilentMark />
+							) : (
+								<StateDot kind={dotKind(session, device)} />
+							)}
 							<span className="trm-switch-n">
 								<b>{titleOf(session).name}</b>
 								<small>

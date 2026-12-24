@@ -14,6 +14,7 @@ import {
 	joinPath,
 	nameProblem,
 	parentOf,
+	previewUrl,
 	resolveTyped,
 	shellQuote,
 	sortEntries,
@@ -172,5 +173,16 @@ describe("download links of a machine's session", () => {
 			"/api/files/download?path=%2Fa%20b&session=abcde12345",
 		);
 		expect(downloadUrl("/a", {})).toBe("/api/files/download?path=%2Fa");
+	});
+});
+
+describe("addresses of a saved server's files", () => {
+	it("name the server, for a download and a preview", () => {
+		expect(downloadUrl("/a b", { server: "srv-00000001" })).toBe(
+			"/api/files/download?path=%2Fa%20b&server=srv-00000001",
+		);
+		expect(previewUrl("/a", { server: "srv-00000001" })).toBe(
+			"/api/files/preview?path=%2Fa&server=srv-00000001",
+		);
 	});
 });

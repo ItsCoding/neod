@@ -5,6 +5,7 @@ import { Readable } from "node:stream";
 import type { HostDrivers } from "@neo/host";
 import { NeoError } from "@neo/shared";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import type { AgentHelper } from "../../agent/ops.js";
 import { startTestHost, type TestHost } from "../../agent/test-rig.js";
 import { machinePicture, readLeftovers, volumePicture } from "../leftovers.js";
 import { isoUploadJob } from "./iso-upload.js";
@@ -22,7 +23,10 @@ const ID = "c".repeat(32);
 let host: TestHost;
 let dir: string;
 beforeEach(async () => {
-	host = await startTestHost(["box-vm-1"]);
+	// the box's helper: a machine is deleted only after it has kept the machine's UEFI and TPM files aside
+	host = await startTestHost(["box-vm-1"], undefined, {
+		call: async () => ({ ok: true }),
+	} as unknown as AgentHelper);
 	dir = mkdtempSync(join(tmpdir(), "neo-leftover-job-"));
 });
 afterEach(async () => {

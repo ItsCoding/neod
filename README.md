@@ -21,7 +21,7 @@ neod is a self-hosted web panel for one small Linux server. One owner signs in; 
 - **Terminal, Notes, Drop:** terminals on the host and in VMs, with a chat view of Claude Code sessions that can send messages and answer permission dialogs from a phone (`docs/claude-view.md`), a notes app, and file sharing with links.
 - **Maintenance and Activity:** pending updates on the host and in Debian VMs, an image vulnerability scan (Trivy), and a view of what the server is doing.
 - **Assistant:** a chat that works the panel's tools. It needs your own Anthropic API key. There is also an MCP endpoint with API tokens, so a coding agent can use the same tools.
-- **Sign-in:** a password with a one-time code, passkeys, and an approval step for new devices. Access can be limited per app and per network.
+- **Sign-in:** a password with a one-time code, passkeys, and an approval step for new devices. Where the sign-in page opens with the passkey, neod asks for it by itself, except right after you logged out. Access can be limited per app and per network.
 - **Updates:** neod can update itself from a release tarball you give it. Optionally the state lives in an encrypted volume that stays locked until you unlock it.
 
 Each of these has rough edges. The guides in `docs/` cover some of them in more detail.

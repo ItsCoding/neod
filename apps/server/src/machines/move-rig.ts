@@ -18,6 +18,7 @@ import {
 	createMachineMoveJob,
 	type MoveJobDeps,
 } from "../jobs/kinds/machine-move.js";
+import { volumeSeen } from "../jobs/leftovers.js";
 import type { JobImpl } from "../jobs/service.js";
 import { MoveRecovery, type MoveRecoveryDeps } from "./move-recovery.js";
 import { readMoveSpeed, writeMoveSpeed } from "./move-speed.js";
@@ -220,7 +221,8 @@ export async function moveRig(o: MoveRigOptions = {}): Promise<MoveRig> {
 	const h2 = boxHelper();
 	const local = await empty({ host: o.hostOne });
 	const remote = await empty({ host: o.hostTwo, poolBytes: o.poolBytesTwo });
-	// A real box takes the UEFI and TPM files with a machine it deletes (`undefine --nvram --tpm`); a retire keeps them.
+	// A real box takes the UEFI and TPM files with a machine it deletes (`undefine --nvram --tpm`), the ones its definition names;
+	// a retire keeps them.
 	for (const [vm, h] of [
 		[local, h1],
 		[remote, h2],
@@ -228,8 +230,9 @@ export async function moveRig(o: MoveRigOptions = {}): Promise<MoveRig> {
 		const real = vm.deleteMachine.bind(vm);
 		vm.deleteMachine = async (name, opts) => {
 			const id = (await vm.get(name))?.id;
+			const xml = id ? await vm.dumpXml(name) : "";
 			await real(name, opts);
-			if (id) h.undefine(name, id);
+			if (id) h.undefine(id, xml);
 		};
 	}
 	const box = await startTestBox({ vm: remote, helper: h2.helper });
@@ -345,4 +348,19 @@ export function liveRecovery(
 		log,
 		...extra,
 	});
+}
+
+/** Neod dies while the machine goes back: the copy is off, its disks are noted, and nothing of it is deleted yet. */
+export async function cutGoingBack(m: MoveRig): Promise<void> {
+	const { originals } = m.rig.machines;
+	const seen = await m.dst.volumes("neo-vms", { refresh: true });
+	const mine = originals.get(m.uuid)?.targetCreated ?? [];
+	originals.setFacts(m.uuid, {
+		copyOff: Object.fromEntries(
+			seen
+				.filter((v) => mine.some((t) => t.volume === v.name))
+				.map((v) => [`neo-vms/${v.name}`, volumeSeen(v) ?? "?"]),
+		),
+	});
+	originals.update(m.uuid, { state: "going-back" });
 }

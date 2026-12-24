@@ -10,7 +10,7 @@ their own pages as they land.)
 |---|---|---|---|
 | **yours** | your files | the login user's home folder, the **Home share** on the NAS | the login user |
 | **apps** | what Docker stacks and built apps keep | `/srv/stacks/<stack>`, Docker volumes, `<neo share>/<box>/docker/<stack>` | the app, or `neo` |
-| **neod** | what neod itself needs | `/var/lib/neo`, `/var/lib/libvirt`, `/opt/neo`, `/etc/neo`, `<neo share>/<box>/{backups,machines,images}` | `neo` or root |
+| **neod** | what neod itself needs | `/var/lib/neo`, `/var/lib/libvirt` (with `neo-firmware`: kept UEFI and TPM files, root only), `/opt/neo`, `/etc/neo`, `<neo share>/<box>/{backups,machines,images}` | `neo` or root |
 
 A new feature says which kind its data is, and puts it there.
 

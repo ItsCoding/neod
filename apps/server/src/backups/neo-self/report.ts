@@ -9,6 +9,7 @@ import {
 import { eq } from "drizzle-orm";
 import type { Db } from "../../db/open.js";
 import { backupRun } from "../../db/schema.js";
+import { mergeNotesFrom } from "../notes.js";
 
 // After a restore of neo in place the neo that starts is the restored one (its database is the snapshot's), so the run that began in
 // the old database is not there. The root swap leaves its result in a file next to the restored copies; the first start after it
@@ -53,6 +54,18 @@ export async function reportSelfRestore(
 		await rm(file, { force: true });
 		return null;
 	}
+	// The database is the restored one now: what the owner noted or chose after that backup is in the one that was replaced.
+	const copy = result.ok ? result.meta?.preRestoreCopy : null;
+	if (copy)
+		try {
+			if (!mergeNotesFrom(d.db, copy))
+				throw new Error("the copy holds no notes");
+		} catch (error) {
+			d.onError?.(
+				"the notes of backups could not be taken over from the database that was replaced",
+				error,
+			);
+		}
 	const good = result.ok && result.healthy;
 	const id = result.meta?.runId ?? randomUUID();
 	const startedAt = result.meta?.startedAt ?? result.at;

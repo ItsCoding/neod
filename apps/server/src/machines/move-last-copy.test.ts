@@ -2,6 +2,7 @@ import { NeoError } from "@neo/shared";
 import { afterEach, describe, expect, test } from "vitest";
 import { b64 } from "../backups/box-test-helper.js";
 import {
+	cutGoingBack,
 	type MoveRig,
 	MV,
 	moveRig,
@@ -393,8 +394,14 @@ describe("going back", () => {
 	test("a going-back that is carried on after a restart is refused too and the move is kept again", async () => {
 		await moved();
 		m.srcHelper.state.set(m.uuid, { nvram: NVRAM, tpm: null });
-		m.rig.machines.originals.update(m.uuid, { state: "going-back" });
-		await expect(recover()).rejects.toThrow(/no longer has the TPM state/);
+		await cutGoingBack(m);
+		expect(await recover()).toBe("left");
+		// Home says why, as no job does
+		expect(notes()).toEqual([
+			expect.stringMatching(
+				/^mv-1 cannot go back: box 1 no longer has the TPM state/,
+			),
+		]);
 		expect(await m.dst.get(MV)).not.toBeNull();
 		expect(await names(m.dst)).toContain(DISK);
 		expect(rowOf().state).toBe("kept");
@@ -764,7 +771,9 @@ describe("what the refusals say", () => {
 		m.dstHelper.state.set(m.uuid, TWO, MV);
 		const view = await goBackJob();
 		expect(view?.state).toBe("failed");
-		expect(view?.message).toMatch(/\.neo-new.*a move or a restore.*removes/);
+		expect(view?.message).toMatch(
+			/\.neo-new.*a move or a restore.*keeps them aside/,
+		);
 		expect(view?.message).not.toMatch(/then move it there/);
 	});
 
@@ -778,8 +787,9 @@ describe("what the refusals say", () => {
 		};
 		const { jobId } = await m.move();
 		await m.rig.jobs.ended(jobId);
+		// the end of the message, where what to do stands
 		expect(m.rig.jobs.get(jobId)?.message).toMatch(
-			/Put the files back in \/var\/lib\/libvirt on box 1 and neod tries again$/,
+			/Put the files back.*and neod tries again\. "Settle this move" on Home ends the move and keeps the files$/,
 		);
 	});
 });
@@ -788,11 +798,13 @@ describe("what the dialog that deletes the copy is told", () => {
 	test("which state only the copy holds, without writing anything down", async () => {
 		await moved();
 		const ask = () => onlyOnCopy(m.startDeps, { uuid: m.uuid });
-		expect(await ask()).toEqual([]);
+		expect((await ask()).kinds).toEqual([]);
 		m.srcHelper.state.set(m.uuid, { nvram: NVRAM, tpm: null });
-		expect(await ask()).toEqual(["tpm"]);
+		expect(await ask()).toMatchObject({ kinds: ["tpm"], unsure: [] });
 		expect(m.rig.machines.originals.facts(m.uuid)?.lost).toEqual([]);
-		expect(await onlyOnCopy(m.startDeps, { uuid: "no-original" })).toEqual([]);
+		expect(
+			(await onlyOnCopy(m.startDeps, { uuid: "no-original" })).kinds,
+		).toEqual([]);
 	});
 });
 
@@ -994,7 +1006,7 @@ describe("a definition of the original by hand beside the copy", () => {
 		const view = await goBackJob();
 		expect(view?.state).toBe("failed");
 		expect(view?.message).toMatch(
-			/defined on box 1 too, and neod deletes neither while the files differ/,
+			/defined on box 1 too: if it ran there since the move, settle it on Home first, then go back/,
 		);
 		expect(await m.dst.get(MV)).not.toBeNull();
 		expect(rowOf().state).toBe("kept");
@@ -1017,7 +1029,9 @@ describe("a definition of the original by hand beside the copy", () => {
 		await moved();
 		m.srcHelper.state.set(m.uuid, FRESH);
 		await defineByHand();
-		expect(await onlyOnCopy(m.startDeps, { uuid: m.uuid })).toEqual(["tpm"]);
+		expect((await onlyOnCopy(m.startDeps, { uuid: m.uuid })).kinds).toEqual([
+			"tpm",
+		]);
 	});
 });
 
@@ -1069,12 +1083,12 @@ describe("taking a move back where the files cannot be trusted or the helper is 
 		await expect(recovery.recover(rowOf())).rejects.toThrow(
 			/may be the only copy/,
 		);
-		// Home says all of it, and nothing about a button that is not there; both define it, so no file is to be copied anywhere
+		// Home says all of it; both define it, so no file is to be copied anywhere
 		const detail = recovery.attention()[0]?.detail;
 		expect(detail).toMatch(
-			/mv-1 is defined on box 1 too, and neod deletes neither while the files differ/,
+			/mv-1 is defined on box 1 too: "Settle this move" on Home lets you choose the one to keep/,
 		);
-		expect(detail).not.toMatch(/settle|Put the files back/i);
+		expect(detail).not.toMatch(/Put the files back/i);
 		// an empty file is written down whoever defined the original: a start there would hide it
 		expect(m.rig.machines.originals.facts(m.uuid)).toMatchObject({
 			lost: ["tpm"],
@@ -1105,6 +1119,19 @@ describe("taking a move back where the files cannot be trusted or the helper is 
 	});
 });
 
+test("a move that ends before the switch and finds a file gone: the job says that the machine stays off, and what to do", async () => {
+	m = await moveRig({ running: true });
+	m.dstHelper.before.stage = () => {
+		m.srcHelper.state.set(m.uuid, { nvram: NVRAM, tpm: null });
+		throw new NeoError("INTERNAL", "box 2 cannot write");
+	};
+	const { jobId } = await m.move();
+	await m.rig.jobs.ended(jobId);
+	expect(m.rig.jobs.get(jobId)?.message).toMatch(
+		/mv-1 is off:.*a start would make new, empty files\. Restore its last backup, or start it if new, empty files are all right/,
+	);
+});
+
 // Review of fix round 1, I-1: a notice must never tell the owner to copy older UEFI or TPM files over newer ones.
 describe("the original was put back and has been started since", () => {
 	const said = () =>
@@ -1120,35 +1147,68 @@ describe("the original was put back and has been started since", () => {
 		await expect(recover()).rejects.toThrow(/is back on box 1/);
 	}
 
-	test("it runs: nothing needs to be done, it is the current machine, and nothing is to be copied over its files", async () => {
+	test("it runs, neod asks: told as the current machine on every pass, nothing is deleted and nothing is to be copied over its files", async () => {
 		await putBack();
+		m.startDeps.endsSuchAMove = false;
 		await m.src.power(MV, "start");
 		m.srcHelper.state.set(m.uuid, FRESH);
-		const recovery = restartedRecovery(m, { stateOf: () => "running" });
-		await expect(recovery.recover(rowOf())).rejects.toThrow(
-			/mv-1 on box 1 is the current machine, and nothing needs to be done\..*do not copy older UEFI or TPM files over them.*What was copied stays on box 2/,
-		);
-		const detail = recovery.attention()[0]?.detail ?? "";
-		expect(detail).not.toMatch(/Put the files back|Do not start|settle/i);
-		expect(detail).toMatch(
-			/mv-1 is running\. This notice stays until the step that ends the move is in the panel$/,
-		);
-		// box 2 is well again: the same, and what waits there stays
-		m.dstHelper.reject.length = 0;
-		expect(await said()).not.toMatch(/Put the files back/);
-		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
-		expect(rowOf().state).toBe("undoing");
+		for (const _pass of [1, 2]) {
+			const message = await said();
+			expect(message).toMatch(
+				/^mv-1 on box 1 is the current machine, and nothing needs to be done\..*do not copy older UEFI or TPM files over them\. What was copied stays on box 2\. "Settle this move" on Home ends the move and keeps them$/,
+			);
+			expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+			expect(await names(m.dst)).toContain(DISK);
+		}
 	});
 
-	test("it is off again: the same, said as far as neod knows it", async () => {
+	test("it runs, neod ends it: the move is ended when box 2 can be cleared, and nothing is ever to be copied over its files", async () => {
 		await putBack();
+		m.startDeps.endsSuchAMove = true;
+		await m.src.power(MV, "start");
 		m.srcHelper.state.set(m.uuid, FRESH);
-		const message = await said();
-		expect(message).toMatch(
-			/mv-1 is defined on box 1, and its files there are not the ones that were moved\. If it was started there since, that is right: it is the current machine and nothing needs to be done\. Do not copy older UEFI or TPM files over its files\. What was copied stays on box 2$/,
+		// (a move that neod ends by itself only clears what a commit set aside: that is the step box 2 still fails)
+		m.dstHelper.reject.push({
+			step: "settle",
+			error: new NeoError("INTERNAL", "input/output error"),
+		});
+		const recovery = restartedRecovery(m, { stateOf: () => "running" });
+		await expect(recovery.recover(rowOf())).rejects.toThrow(
+			/mv-1 is on box 1, running\. box 2 could not clear its own UEFI and TPM files.*neod tries that again/,
 		);
+		const detail = recovery.attention()[0]?.detail ?? "";
+		expect(detail).not.toMatch(/Put the files back|Do not start/i);
 		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+		// box 2 is well again: the machine is whole and runs, so there is nothing left to ask
+		m.dstHelper.reject.length = 0;
+		await recovery.recover(rowOf());
+		expect(m.rig.machines.originals.get(m.uuid)).toBeNull();
+		// the files on box 1 differ from the copied ones, which therefore stay
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+		expect(m.srcHelper.state.get(m.uuid)).toEqual(FRESH);
+		expect(await m.src.get(MV)).toMatchObject({ state: "running" });
+		expect(recovery.attention()).toEqual([]);
 	});
+
+	test.each([
+		[
+			true,
+			" When it runs again, neod ends the move and removes the copy of its disks.",
+		],
+		[false, ""],
+	])(
+		"it is off again (neod ends such a move: %s): the same, said as far as neod knows it",
+		async (ends, announced) => {
+			await putBack();
+			m.startDeps.endsSuchAMove = ends;
+			m.srcHelper.state.set(m.uuid, FRESH);
+			const message = await said();
+			expect(message).toBe(
+				`mv-1 is defined on box 1, and its files there are not the ones that were moved. If it was started there since, that is right: it is the current machine and nothing needs to be done. Do not copy older UEFI or TPM files over its files. What was copied stays on box 2.${announced} "Settle this move" on Home ends the move and keeps them`,
+			);
+			expect(m.dstHelper.staged.has(m.uuid)).toBe(true);
+		},
+	);
 
 	test.each([
 		["missing", { nvram: NVRAM, tpm: null }],
@@ -1197,7 +1257,7 @@ describe("taking a move back while both boxes define the machine", () => {
 			(error: unknown) => (error as Error).message,
 		);
 		expect(message).toMatch(
-			/box 2 could not clear.*box 1 defines mv-1 too, so neod deletes neither/,
+			/box 2 could not clear.*box 1 defines mv-1 too: settle it on Home first/,
 		);
 		expect(message).not.toMatch(/[Dd]elete mv-1 on box 2/);
 		expect(await m.dst.get(MV)).not.toBeNull();

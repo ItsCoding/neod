@@ -48,6 +48,24 @@ import { useVerify } from "./useVerify";
 
 export type ItemTabId = "backups" | "browse" | "included" | "schedule";
 
+/**
+ * What an incomplete item lacks. A part of another server may be gone (no backup will take it, though an older copy may be kept)
+ * or only wait for the next backup; for the other kinds it is missing from the last one.
+ */
+function incompleteWords(item: BackupItemView): string {
+	const parts = item.missing?.join(", ") || "a part you switched on";
+	if (item.kind !== "server-project" && item.kind !== "server-container")
+		return `Some parts are missing from the last backup: ${parts}`;
+	const gone = item.missingGone ?? [];
+	const waiting = (item.missing ?? []).filter((p) => !gone.includes(p));
+	return [
+		...(gone.length > 0 ? [`Cannot be copied: ${gone.join(", ")}`] : []),
+		...(waiting.length > 0
+			? [`Waiting for the next backup: ${waiting.join(", ")}`]
+			: []),
+	].join(" · ");
+}
+
 /** The tabs of an item: Browse is there for kinds whose backups can be looked into (not machines) once the part exists. */
 export function tabsOf(
 	item: BackupItemView,
@@ -270,7 +288,7 @@ export function ItemPage({
 						)}
 					</>
 				}
-				sub={`${scheduleLine(it.schedule, it.enabled, it.kind)}${it.enabled ? (it.schedule.mode === "own" ? " · own schedule" : " · default schedule") : ""}${it.state === "incomplete" ? ` · Some parts are missing from the last backup: ${it.missing?.join(", ") || "a part you switched on"}` : ""}`}
+				sub={`${scheduleLine(it.schedule, it.enabled, it.kind)}${it.enabled ? (it.schedule.mode === "own" ? " · own schedule" : " · default schedule") : ""}${it.state === "incomplete" ? ` · ${incompleteWords(it)}` : ""}`}
 				facts={[
 					...(cloud
 						? []
@@ -369,8 +387,17 @@ export function ItemPage({
 						}
 						onRun={() => dialogs.open({ kind: "run", itemId: it.id })}
 						onTurnOn={() => dialogs.open({ kind: "turn-on", itemId: it.id })}
-						onDelete={(pointId, label) =>
-							dialogs.open({ kind: "delete", itemId: it.id, pointId, label })
+						onDelete={(pointId, label, note) =>
+							dialogs.open({
+								kind: "delete",
+								itemId: it.id,
+								pointId,
+								label,
+								note,
+							})
+						}
+						onNote={(run, label) =>
+							dialogs.open({ kind: "note", itemId: it.id, run, label })
 						}
 						onBrowse={(pointId) =>
 							go(

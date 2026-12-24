@@ -1,6 +1,7 @@
 import {
 	CROSS_SIDE_MESSAGE,
 	FROZEN_MESSAGE,
+	NO_COPY_MESSAGE,
 	pinnedMessage,
 	SAME_MACHINE_MESSAGE,
 	SELF_MESSAGE,
@@ -23,7 +24,8 @@ const PAGE_TOKEN = Array.from(
 
 /**
  * What a drag of rows says about itself, so that any Files pane in any window can take the drop: whose files (`target` is
- * the machine's name, or "host"; `session` is how the server reaches that machine), which folder and which names. "host" cannot
+ * `dragTargetOf`: the machine's name, a saved server's mark, or "host"; `session` is how the server reaches that machine),
+ * which folder and which names. "host" cannot
  * be a machine's name: `MachineName` and `ExistingMachineName` (`@neo/shared`, machines.ts) reserve it, so keep it reserved.
  */
 export interface MovePayload {
@@ -122,6 +124,8 @@ export function decideDrop(input: {
 	readOnlyMessage?: string;
 	sideOf: (path: string) => string;
 	pinned: (path: string) => boolean;
+	/** False where nothing can be copied. */
+	canCopy?: boolean;
 }): DropDecision {
 	const { payload, to } = input;
 	if (input.readOnly)
@@ -139,6 +143,8 @@ export function decideDrop(input: {
 	if (held !== undefined)
 		return { kind: "refuse", message: pinnedMessage(held) };
 	if (to === payload.dir && !input.altKey) return { kind: "nothing" };
+	if (input.altKey && input.canCopy === false)
+		return { kind: "refuse", message: NO_COPY_MESSAGE };
 	// A folder cannot go into itself or below itself (a copy into itself would never end).
 	if (payload.names.some((name) => isWithin(to, joinPath(payload.dir, name))))
 		return { kind: "refuse", message: SELF_MESSAGE };

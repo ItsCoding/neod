@@ -14,6 +14,7 @@ export function thisBoxOnly<
 			action: "shutdown" | "forceOff" | "start" | "resume",
 			opId: string,
 		): Promise<void>;
+		hold?(name: string, op: "snapshot"): Promise<() => void>;
 	},
 >(service: T) {
 	return {
@@ -22,5 +23,6 @@ export function thisBoxOnly<
 			return service.loaded;
 		},
 		power: service.power?.bind(service),
+		hold: service.hold?.bind(service),
 	};
 }

@@ -33,6 +33,8 @@ export interface Qcow2Head {
 	backingFormat: string | null;
 	/** True when `magic` was found. */
 	qcow2: boolean;
+	/** The types of the header extensions, in the order they are listed. */
+	extensions: number[];
 }
 
 const refuse = (why: string): NeoError =>
@@ -41,7 +43,12 @@ const refuse = (why: string): NeoError =>
 /** What the first bytes of an image say about other files. Throws INVALID for a qcow2 header that cannot be trusted. */
 export function readQcow2Head(head: Buffer): Qcow2Head {
 	if (head.length < 4 || head.readUInt32BE(0) !== MAGIC)
-		return { backing: null, backingFormat: null, qcow2: false };
+		return {
+			backing: null,
+			backingFormat: null,
+			qcow2: false,
+			extensions: [],
+		};
 	if (head.length < 72) throw refuse("its header is cut short");
 	const version = head.readUInt32BE(4);
 	if (version !== 2 && version !== 3)
@@ -58,6 +65,7 @@ export function readQcow2Head(head: Buffer): Qcow2Head {
 			throw refuse("its header length is wrong");
 	}
 	let backingFormat: string | null = null;
+	const extensions: number[] = [];
 	let at = extensionsAt;
 	// The walk is bounded by the bytes read (every step moves 8 bytes on at least). It ends at the end marker; a list that runs out of
 	// bytes without one is refused, never taken as "nothing more": libvirt reads the list on its own and must not find anything in it
@@ -67,6 +75,7 @@ export function readQcow2Head(head: Buffer): Qcow2Head {
 		const type = head.readUInt32BE(at);
 		const size = head.readUInt32BE(at + 4);
 		if (type === EXT_END) break;
+		extensions.push(type);
 		if (at + 8 + size > head.length)
 			throw refuse("a header extension is cut short");
 		if (type === EXT_DATA_FILE)
@@ -77,7 +86,7 @@ export function readQcow2Head(head: Buffer): Qcow2Head {
 	}
 	if (backingOffset === 0n) {
 		if (backingSize !== 0) throw refuse("its backing file entry is broken");
-		return { backing: null, backingFormat, qcow2: true };
+		return { backing: null, backingFormat, qcow2: true, extensions };
 	}
 	if (backingSize < 1 || backingSize > BACKING_NAME_MAX)
 		throw refuse("its backing file name is broken");
@@ -88,6 +97,7 @@ export function readQcow2Head(head: Buffer): Qcow2Head {
 		backing: head.toString("latin1", start, start + backingSize),
 		backingFormat,
 		qcow2: true,
+		extensions,
 	};
 }
 

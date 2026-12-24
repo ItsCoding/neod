@@ -516,6 +516,43 @@ describe("NotifyLoop", () => {
 				).toBe(false);
 			});
 
+			it("the newest id waited for stays when the places are full: the oldest one goes", async () => {
+				const t = await started();
+				// eight sessions announce themselves and are found by the look; a ninth one's registry file comes later
+				const early = Array.from({ length: 8 }, (_, n) => n);
+				const terminal = (n: number) => `eeeeeeeee${n}`;
+				for (const n of early) unknown(t, n);
+				t.listeners.get("host")?.({
+					event: "PermissionRequest",
+					at: 1_100,
+					session: B,
+					pane: "%4",
+					tmux: NEO,
+				});
+				const rows: Row[] = early.map((n) => [
+					`${n.toString(16).padStart(8, "0")}-2222-4222-8222-222222222222`,
+					terminal(n),
+					`%${100 + n}`,
+					1_000 + 10 * n,
+					"idle",
+				]);
+				t.state.sessions = [
+					...early.map((n) => t.session(terminal(n))),
+					t.session(T2),
+				];
+				t.rows.set("host", rows);
+				await settled();
+				// the look the budget allows finds the other eight, not yet the ninth
+				t.advance(10_000);
+				await t.fireDue();
+				expect(t.observed.some((o) => o.claudeSession === B)).toBe(false);
+				t.rows.set("host", [...rows, [B, T2, "%4", 200, "waiting", 1_004]]);
+				// it is still waited for, so the look is repeated (the budget gives the next one 10 s later)
+				t.advance(10_000);
+				await t.fireDue();
+				expect(t.observed.some((o) => o.claudeSession === B)).toBe(true);
+			});
+
 			it("gives up after two more looks when the session never shows up", async () => {
 				const t = await started();
 				t.listeners.get("host")?.({

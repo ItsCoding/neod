@@ -404,6 +404,18 @@ describe("tags and search", () => {
 		});
 	});
 
+	it("sits the tags behind the title, in the title's row", async () => {
+		mount({ noteId: id("minutes") });
+		await screen.findByTestId("editor");
+		const title = screen.getByRole("heading", { level: 1 });
+		const row = title.parentElement?.parentElement;
+		expect(row?.className).toBe("nt-titlerow");
+		expect(row?.contains(screen.getByRole("list", { name: "Tags" }))).toBe(
+			true,
+		);
+		expect(row?.contains(screen.getByLabelText("Add a tag"))).toBe(true);
+	});
+
 	it("says why a tag is refused", async () => {
 		mount({ noteId: id("minutes") });
 		await screen.findByTestId("editor");

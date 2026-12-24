@@ -111,5 +111,6 @@ export function createMoves(o: MovesOptions): Moves {
 		label: boxLabel,
 	});
 	deps.stuck = (uuid) => recovery.isStuck(uuid);
+	deps.lookAgain = () => void recovery.sweep();
 	return { deps, recovery, attention: () => recovery.attention() };
 }

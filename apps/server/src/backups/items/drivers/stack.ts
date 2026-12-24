@@ -21,6 +21,7 @@ import { dockerBackupRun } from "../../../db/schema.js";
 import type { JobService } from "../../../jobs/service.js";
 import { isFinal } from "../../../jobs/store.js";
 import type { StackRow } from "../../../stacks/store.js";
+import { pointRun } from "../../cleanup.js";
 import { stackTag } from "../../docker/restic.js";
 import type { DockerBackupService } from "../../docker/service.js";
 import { DumpsService } from "../../dumps/service.js";
@@ -158,6 +159,7 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 				verifiedAt: null,
 				snapshotId: s.id,
 				folder: null,
+				...pointRun(s.tags),
 				...DumpsService.pointInfo(s.tags),
 				...(bindKeysOfTags(s.tags).length > 0
 					? { binds: bindKeysOfTags(s.tags) }

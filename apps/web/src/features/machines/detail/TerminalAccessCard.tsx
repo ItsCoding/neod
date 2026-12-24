@@ -13,6 +13,7 @@ import { Field, Input } from "@/components/ui/fields";
 import { useRetryAfterConfirm } from "@/features/auth/ConfirmDialog";
 import { messageOf, useFeatureIds } from "@/features/machines/detail/queries";
 import { trpcClient } from "@/lib/trpc";
+import { useKeepMounted } from "@/lib/window";
 
 export const terminalAccessKey = (name: string) =>
 	["machines", "terminal", name] as const;
@@ -40,6 +41,7 @@ function AccessCard({ m }: { m: MachineDetail }) {
 	const [error, setError] = useState<string | null>(null);
 	const [confirmRemove, setConfirmRemove] = useState(false);
 	const [sudoPassword, setSudoPassword] = useState("");
+	useKeepMounted(password !== "" || sudoPassword !== "");
 
 	const running = m.state === "running";
 	const access = status.data;

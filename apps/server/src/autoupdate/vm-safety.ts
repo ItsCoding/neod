@@ -54,14 +54,18 @@ export interface VmSafetyDeps {
 	machines: {
 		list(): Machine[];
 		power(name: string, action: PowerAction, opId: string): Promise<void>;
+		/** Takes the machine while its snapshot is made (a backup refuses meanwhile, and this refuses while a backup runs). */
+		hold?(name: string, op: "snapshot"): Promise<() => void>;
 	};
 	/** The root helper: reads and writes the UEFI and TPM state (`vm.firmware.read`, `vm.firmware.write`). */
 	helper: Pick<HelperClient, "call">;
 	backups: {
 		/** Whether the machine has a NAS target for its VM backups. */
 		hasTarget(machine: Machine): boolean;
-		/** Starts a VM backup of the machine with its own target. */
-		run(input: { name: string }): Promise<{ backupId: string; jobId: string }>;
+		/** Starts the VM backup an update takes first, with the machine's own target; it stays 30 days. */
+		runBeforeUpdate(input: {
+			name: string;
+		}): Promise<{ backupId: string; jobId: string }>;
 		/** Starts the restore of a backup over the (stopped) machine it was made from. */
 		restoreOver(backupId: string, name: string): Promise<{ jobId: string }>;
 	};
@@ -252,7 +256,9 @@ export function createVmSafety(d: VmSafetyDeps): VmSafety {
 						"CONFLICT",
 						`No safety copy possible: set a backup target for this machine (${support.reason})`,
 					);
-				const started = await d.backups.run({ name: machine.name });
+				const started = await d.backups.runBeforeUpdate({
+					name: machine.name,
+				});
 				const state = await d.wait(started.jobId, BACKUP_WAIT_MS, signal);
 				if (state !== "succeeded")
 					throw new NeoError(
@@ -266,7 +272,9 @@ export function createVmSafety(d: VmSafetyDeps): VmSafety {
 			await mkdir(dir, { recursive: true, mode: 0o700 });
 			await chmod(dir, 0o700);
 			const first = await (async () => {
+				let release: (() => void) | undefined;
 				try {
+					release = await d.machines.hold?.(machine.name, "snapshot");
 					// the definition is on disk before the snapshot exists: a neo that dies after it can still revert
 					const xml = await d.driver.dumpXml(machine.name);
 					await put(join(dir, "pre.xml"), xml);
@@ -277,6 +285,8 @@ export function createVmSafety(d: VmSafetyDeps): VmSafety {
 				} catch (error) {
 					await rm(dir, { recursive: true, force: true });
 					throw error;
+				} finally {
+					release?.();
 				}
 			})();
 			// the driver read the definition under its own check, right before the snapshot: that one is what a revert defines.

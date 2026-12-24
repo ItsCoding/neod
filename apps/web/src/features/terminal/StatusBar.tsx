@@ -1,4 +1,5 @@
-import type { DeviceInfo, TerminalSession } from "@neo/shared";
+import type { Color, DeviceInfo, TerminalSession } from "@neo/shared";
+import { ColourDot } from "@/components/ColourDot";
 import { Icon } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { StatusDot } from "@/components/ui/status-dot";
@@ -67,7 +68,10 @@ export function StatusBar({
 	size,
 	server,
 	unlisted,
+	colour,
 }: {
+	/** The colour of the session's target, as on its tab. */
+	colour?: Color | undefined;
 	unlisted?: boolean;
 	/** The saved server the session is on: its name is shown, not its id. */
 	server?: { name: string; kept: boolean } | undefined;
@@ -101,6 +105,7 @@ export function StatusBar({
 			<span className="grow" />
 			{session ? (
 				<span className="trm-st-i mono" title="Target and user">
+					<ColourDot color={colour} />
 					{session.user}@{server?.name ?? session.target}
 				</span>
 			) : null}

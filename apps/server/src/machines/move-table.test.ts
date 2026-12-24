@@ -1,4 +1,4 @@
-import { NeoError, type OriginalState } from "@neo/shared";
+import { MachineState, NeoError, type OriginalState } from "@neo/shared";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { b64 } from "../backups/box-test-helper.js";
 import { goBack, noteBeforeDefine } from "./move-ops.js";
@@ -10,30 +10,15 @@ import {
 	restartedRecovery,
 	TPM,
 } from "./move-rig.js";
-import {
-	type FirstBox,
-	type Here,
-	sayCopy,
-	sayOriginal,
-	wayOut,
-} from "./move-says.js";
+import { type FirstBox, sayCopy, sayOriginal } from "./move-says.js";
 import { envFor } from "./move-start.js";
 
 // The state table of a move that does not end by itself: where the machine is defined × what the first box still has of the UEFI and TPM
 // files × whether the original has run since × which box answers. For each state: what neod may delete, what it writes down, and the one
-// sentence for the owner, with the button that settles a move switched off and on. The files that were moved wait on box 2 in every row.
-
-const approved = vi.hoisted(() => ({ value: false }));
-vi.mock("@neo/shared", async (original) => ({
-	...(await original<typeof import("@neo/shared")>()),
-	get SETTLE_APPROVED() {
-		return approved.value;
-	},
-}));
+// sentence for the owner. The files that were moved wait on box 2 in every row.
 
 let m: MoveRig;
 afterEach(async () => {
-	approved.value = false;
 	await m?.dispose();
 });
 
@@ -109,8 +94,6 @@ const UNSURE =
 	/neod cannot tell whether a start changed them or whether they were lost\. Do not copy older .* do not delete it there/;
 const GONE =
 	/The TPM state was found missing or empty on box 1, and a start makes new, empty files\. What was moved is on box 2 and may be the only copy: do not delete it there\. Keep the recovery key/;
-const CURRENT =
-	/mv-1 on box 1 is the current machine, and nothing needs to be done/;
 const FINE = /nothing needs to be done|is not affected/;
 
 const OPEN = ["moving", "undoing"] as const;
@@ -169,32 +152,57 @@ describe("defined on box 1, started after neod put it back", () => {
 				expect(detail).toMatch(said);
 				expect(detail).not.toMatch(FINE);
 				expect(detail).not.toMatch(/put the files/i);
+				expect(detail).toMatch(/"Settle this move" on Home ends the move/);
 				kept();
 			}
-			approved.value = true;
-			const detail = await home();
-			expect(detail).toMatch(said);
-			expect(detail).toMatch(/"Settle this move" on Home ends the move/);
 		},
 	);
 
-	test("its files were whole when neod defined it: it is the current machine", async () => {
-		await cut("moving");
-		await removeCopy();
-		m.dstHelper.reject.push({
-			step: "revert",
-			error: new NeoError("INTERNAL", "input/output error"),
-		});
-		expect(await home()).toMatch(/is back on box 1/);
-		expect(facts()).toMatchObject({ lost: [], whole: ["tpm", "nvram"] });
-		await startOnBox1();
-		const detail = await home();
-		expect(detail).toMatch(CURRENT);
-		expect(detail).toMatch(
-			/This notice stays until the step that ends the move is in the panel$/,
-		);
-		kept();
-	});
+	test.each([true, false])(
+		"its files were whole when neod defined it: off, it is told as the current machine; running, the move is ended (%s: by neod)",
+		async (ends) => {
+			await cut("moving");
+			m.startDeps.endsSuchAMove = ends;
+			await removeCopy();
+			m.dstHelper.reject.push({
+				step: "revert",
+				error: new NeoError("INTERNAL", "input/output error"),
+			});
+			expect(await home()).toMatch(/is back on box 1/);
+			expect(facts()).toMatchObject({ lost: [], whole: ["tpm", "nvram"] });
+			await startOnBox1();
+			await m.src.power(MV, "forceOff");
+			const detail = await home();
+			expect(detail).toMatch(
+				/If it was started there since, that is right: it is the current machine and nothing needs to be done/,
+			);
+			expect(detail).toMatch(/"Settle this move" on Home ends the move/);
+			kept();
+			await m.src.power(MV, "start");
+			if (!ends) {
+				// asked on every pass, and nothing is announced that will not happen
+				for (const said of [detail, await home(), await home()]) {
+					expect(said).not.toMatch(/neod ends the move/);
+					expect(said).toMatch(FINE);
+					expect(said).toMatch(/"Settle this move" on Home ends the move/);
+					kept();
+				}
+				return;
+			}
+			// it runs: box 2 is still failing, so the move is tried again; then it is over, and what was copied stays there
+			m.dstHelper.reject.push({
+				step: "settle",
+				error: new NeoError("INTERNAL", "input/output error"),
+			});
+			expect(await home()).toMatch(/neod tries that again/);
+			kept();
+			m.dstHelper.reject.length = 0;
+			expect(await home()).toBe("");
+			expect(rowOf()).toBeNull();
+			expect(m.srcHelper.state.get(m.uuid)).toEqual(STARTED);
+			expect(m.dstHelper.holds(TPM[0]?.data as string)).toBe(true);
+		},
+	);
 
 	test("its files were changed when a Settle that was cut defined it: never called the current machine", async () => {
 		await cut("moving");
@@ -295,7 +303,7 @@ describe("defined on both boxes by hand", () => {
 		const row = rowOf();
 		if (!row) throw new Error("no row");
 		await expect(goBack(envFor(m.startDeps, row), row)).rejects.toThrow(
-			/neod deletes neither/,
+			/settle it on Home first/,
 		);
 		expect(facts()).toMatchObject({ lost: ["tpm"], gone: ["tpm"] });
 	});
@@ -322,8 +330,10 @@ test("a finished move whose copy was removed by hand: going back says on Home th
 
 describe("an original that never left its box: cut while copying, with the files staged on box 2", () => {
 	/** The panel died while box 1 wrote its disks out: the next step would have marked the move and retired the original. */
-	async function cutWhileCopying(): Promise<void> {
-		m = await moveRig();
+	async function cutWhileCopying(
+		opts: Parameters<typeof moveRig>[0] = {},
+	): Promise<void> {
+		m = await moveRig(opts);
 		const flush = vi.fn(() => new Promise<never>(() => {}));
 		m.src.flushPool = flush;
 		await m.move();
@@ -341,6 +351,21 @@ describe("an original that never left its box: cut while copying, with the files
 		expect(await home()).toBe("");
 		expect(rowOf()).toBeNull();
 		expect(m.srcHelper.state.get(m.uuid)).toEqual(STARTED);
+		expect(m.dstHelper.staged.has(m.uuid)).toBe(false);
+	});
+
+	test("a file that was empty when it was copied is not one that was lost since", async () => {
+		const empty = { name: "tpm2-00.volatilestate", data: "" };
+		await cutWhileCopying({
+			firmware: { nvram: NVRAM, tpm: [...TPM, empty] },
+		});
+		await m.src.power(MV, "start");
+		m.srcHelper.state.set(m.uuid, {
+			nvram: NVRAM,
+			tpm: [...STARTED.tpm, empty],
+		});
+		expect(await home()).toBe("");
+		expect(rowOf()).toBeNull();
 		expect(m.dstHelper.staged.has(m.uuid)).toBe(false);
 	});
 
@@ -406,25 +431,31 @@ const LOOKS: (FirstBox & { id: First | "changed, whole before" })[] = [
 	},
 ];
 
-describe.each(BOOLS)("every sentence (approved: %s)", (value) => {
-	const all = () => {
-		approved.value = value;
-		return LOOKS.flatMap((look) =>
+const STATES = MachineState.options;
+
+describe("every sentence", () => {
+	const all = () =>
+		LOOKS.flatMap((look) =>
 			// a start after the loss: the files are there, and what was seen stays
 			[look, { ...look, nothingNewer: false }].flatMap((first) => [
-				...BOOLS.map((running) => ({
-					first,
-					running,
-					text: sayOriginal({ ...NAMES, running }, first).text,
-				})),
+				...STATES.flatMap((state) =>
+					BOOLS.map((ends) => ({
+						first,
+						running: state !== "stopped",
+						state,
+						ends,
+						text: sayOriginal({ ...NAMES, state, ends }, first),
+					})),
+				),
 				...BOOLS.map((both) => ({
 					first,
 					running: false,
+					state: "stopped" as const,
+					ends: false,
 					text: sayCopy({ ...NAMES, both }, first),
 				})),
 			]),
 		);
-	};
 
 	test("advises older files only where nothing newer can be", () => {
 		for (const { first, running, text } of all())
@@ -432,6 +463,19 @@ describe.each(BOOLS)("every sentence (approved: %s)", (value) => {
 				expect(first.nothingNewer, text).toBe(true);
 				expect(running, text).toBe(false);
 			}
+	});
+
+	test("says nothing needs to be done, or says what neod waits for, by whether the machine really runs", () => {
+		const whole = all().filter((s) => s.first.id === "changed, whole before");
+		for (const { state, ends, text } of whole) {
+			if (!/is the current machine, /.test(text)) continue;
+			expect(/nothing needs to be done/.test(text), text).toBe(
+				state === "running",
+			);
+			expect(/When it runs again, neod ends/.test(text), text).toBe(
+				ends && state !== "running",
+			);
+		}
 	});
 
 	test("calls a state fine only when the files were whole before the start", () => {
@@ -442,63 +486,11 @@ describe.each(BOOLS)("every sentence (approved: %s)", (value) => {
 			}
 	});
 
-	test("names the button only when it is there, and fits on Home with normal names", () => {
+	test("names the button, and fits on Home with normal names", () => {
 		for (const { text } of all()) {
-			expect(/settle/i.test(text), text).toBe(value);
-			if (!value)
-				expect(
-					`neod could not finish this move by itself. ${text}.`.length,
-					text,
-				).toBeLessThanOrEqual(500);
+			expect(text).toMatch(/"Settle this move" on Home|settle it on Home/);
+			// the item cuts at 500: what to do stands at the end
+			expect(text.length, text).toBeLessThanOrEqual(500);
 		}
-	});
-});
-
-describe("a box that is gone for good", () => {
-	const RESTORE = /restore the last backup/;
-	const say = (state: OriginalState, firstGone: boolean, here: Here) =>
-		wayOut({
-			name: MV,
-			state,
-			firstGone,
-			lost: firstGone ? "box 1" : "box 2",
-			left: firstGone ? "box 2" : "box 1",
-			here,
-			gone: [],
-		});
-	const STATES = [
-		"copying",
-		"moving",
-		"undoing",
-		"kept",
-		"going-back",
-		"deleting",
-	] as const;
-
-	test.each(
-		STATES.flatMap((s) => BOOLS.map((firstGone) => [s, firstGone] as const)),
-	)(
-		"%s, first box gone: %s: a backup is the first advice only when the machine is on no box that is left",
-		(state, firstGone) => {
-			expect(say(state, firstGone, "none")).toMatch(
-				/^If box \d is gone for good: restore the last backup/,
-			);
-			expect(say(state, firstGone, "running")).not.toMatch(RESTORE);
-			expect(say(state, firstGone, "off")).not.toMatch(
-				/^If box \d is gone for good: restore/,
-			);
-			const unknown = say(state, firstGone, "unknown");
-			expect(unknown).not.toMatch(/defined|affected|disks|restore/);
-		},
-	);
-
-	test("a start is named only where neod allows it", () => {
-		expect(say("moving", false, "off")).toMatch(/can be started there/);
-		expect(say("moving", true, "off")).toMatch(/neod does not start it/);
-		// the disks of an original that was being deleted may be gone
-		expect(say("deleting", false, "off")).not.toMatch(/can be started/);
-		expect(say("deleting", true, "off")).toBe(
-			"If box 1 is gone for good: mv-1 on box 2 is not affected, and the step that clears its kept original is not in the panel yet",
-		);
 	});
 });

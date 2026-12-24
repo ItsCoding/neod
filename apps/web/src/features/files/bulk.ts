@@ -96,6 +96,10 @@ export function sideOf(
 export const CROSS_SIDE_MESSAGE =
 	"The host's own files and the shares, stacks and images belong to two different accounts here, so an item cannot be moved or copied between them. Download it and upload it again.";
 
+/** A drop with Alt where the place cannot copy (a saved server). */
+export const NO_COPY_MESSAGE =
+	"Copying is not available for files on servers yet.";
+
 /** What the browser says when it is read-only (a `readOnly` prop without a note of its own). */
 export const FROZEN_MESSAGE = "Files here cannot be changed.";
 

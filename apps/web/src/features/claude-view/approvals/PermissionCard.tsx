@@ -1,6 +1,7 @@
 import type { ApprovalView, CriticalReason } from "@neo/server";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { useKeepMounted } from "@/lib/window";
 import { diffFromStrings, UnifiedDiff } from "../cards/Diff";
 import { Folded } from "../cards/Folded";
 import { Countdown } from "./Countdown";
@@ -163,6 +164,8 @@ export function PermissionCard({
 	const locked = useAnswerLock();
 	const busy = sending || locked;
 	const pending = view.state === "pending" && now < view.deadline;
+	// the typed reason is in this card only
+	useKeepMounted(pending && reason.trim() !== "");
 	const send = async (parts: AnswerParts) => {
 		setBusy(true);
 		try {

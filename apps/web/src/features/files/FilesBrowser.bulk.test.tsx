@@ -629,6 +629,7 @@ describe("a session that only watches", () => {
 	const watching: FilesTarget = {
 		sessionId: "abcde12345",
 		device: "3f2c1b7e-8a4d-4c0e-9b1a-0d5e6f7a8b9c",
+		kind: "machine",
 		machine: "vm-web",
 		readOnly: true,
 	};

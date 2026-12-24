@@ -7,7 +7,8 @@ page says what is in that backup, what you must keep **outside neod**, and the s
 ## What neod's backup holds
 
 One backup of neod is one snapshot in the same restic repository as your Docker stacks (tag `item:neo`). It runs daily at 02:30
-(Backups › Settings changes the time) and keeps 7 daily, 4 weekly and 6 monthly backups.
+(Backups › Settings changes the time) and keeps 7 daily, 4 weekly and 6 monthly backups. Backups you start yourself do not
+count towards these; `docs/backups.md` says how long each stays.
 
 | In it | What it is |
 |---|---|
@@ -96,6 +97,8 @@ and process lists: prefer a prompt). `--password` is refused on purpose.
 The restore brings neod back, not your machines and stack volumes. Open **Backups**: every machine and stack that has backups in
 the repository lists them. For a stack, **Restore** a volume or the project folder; for a machine, **Restore** as a new machine
 or over the old one. Machines whose definitions are gone are restored as new machines from their backup.
+
+How machine backups work, and how to get a machine's disks out of the repository without neod: [vm-backups.md](vm-backups.md).
 
 ## Restoring neod from the Backups app (neod is running)
 

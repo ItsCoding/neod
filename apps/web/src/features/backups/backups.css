@@ -727,6 +727,30 @@
 .bk-ev-run {
 	margin-top: 8px;
 }
+/* the owner's own note on a backup: their words, set apart from what neod says */
+.bk-ev-label,
+.bk-run-words {
+	font-size: 12.5px;
+	line-height: 1.5;
+	color: var(--fg);
+	overflow-wrap: anywhere;
+}
+.bk-ev-label {
+	margin-top: 4px;
+}
+.bk-run-label {
+	grid-column: 2 / -1;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+}
+.bk-del-note {
+	display: block;
+	margin-top: 8px;
+	overflow-wrap: anywhere;
+}
 .bk-ev-a {
 	flex: none;
 	display: flex;
@@ -837,6 +861,10 @@
 	font-style: normal;
 	font-size: 12px;
 	color: var(--fg-3);
+}
+/* the 64 characters of a volume Docker named itself */
+.bk-ir .r-main i.mono {
+	overflow-wrap: anywhere;
 }
 .bk-ir .r-main i.bad-t {
 	color: var(--bad);
@@ -1530,7 +1558,8 @@ button.bk-fn:hover span {
 		grid-column: 1 / -1;
 		flex-wrap: wrap;
 	}
-	.bk-run-note {
+	.bk-run-note,
+	.bk-run-label {
 		grid-column: 1 / -1;
 	}
 	.bk-run-btns,

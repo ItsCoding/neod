@@ -7,6 +7,7 @@ import {
 	type MoveCheckResult,
 	NeoError,
 } from "@neo/shared";
+import { firmwareNotMoved, firmwareRefused } from "./move-firmware.js";
 import type { MachineService } from "./service.js";
 
 // Moving a machine to the other box: what is looked at before anything stops (second box, phase 2, milestone 3). Every check says what
@@ -347,8 +348,10 @@ export async function moveChecks(
 		/<hostdev\b|<redirdev\b|<filesystem\b|qemu:commandline|<disk\b[^>]*type=['"]block['"]/.test(
 			xml,
 		);
+	// the layer of a backup is neod's own file: neod merges it, and a merge by hand is what the owner should not do
+	const layered = detail.disks.some((d) => d.volume?.includes(".neo-bk-"));
 	const backed: string[] = [];
-	if (strange.length === 0 && !passthrough)
+	if (strange.length === 0 && !passthrough && !layered)
 		for (const d of detail.disks)
 			if (d.pool && d.volume && (await backingOf(sourceVm, d.pool, d.volume)))
 				backed.push(d.target);
@@ -366,6 +369,14 @@ export async function moveChecks(
 				"disks",
 				"The machine has a device of the box passed through (a PCI or USB device, a shared folder or a raw disk)",
 				"Remove that device from the machine, and try again",
+			),
+		);
+	else if (layered)
+		checks.push(
+			refuse(
+				"disks",
+				"A backup's working layer is still in place; neod merges it",
+				"Try again in a few minutes",
 			),
 		);
 	else if (backed.length > 0)
@@ -400,6 +411,9 @@ export async function moveChecks(
 		),
 	);
 	checks.push(cpuCheck(detail, fromCaps.host, toCaps.host, toInfo.name));
+	const notMoved =
+		firmwareNotMoved(xml, detail.name) ??
+		firmwareRefused(xml, toCaps.bridges, toInfo.name);
 	if (detail.arch !== "other" && detail.arch !== toCaps.arch)
 		checks.push(
 			refuse(
@@ -424,6 +438,8 @@ export async function moveChecks(
 				`Install swtpm on ${toInfo.name}, and try again`,
 			),
 		);
+	else if (notMoved)
+		checks.push(refuse("firmware", notMoved.text, notMoved.fix));
 	else
 		checks.push(
 			pass(

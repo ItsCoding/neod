@@ -19,7 +19,7 @@ const FILE = `/var/lib/libvirt/qemu/nvram/${MV}_VARS.qcow2`;
 const THEIRS = { nvram: b64("NVRAM-OF-THE-RENAMED-MACHINE"), tpm: null };
 const LEFTOVER = `${MV}-disk0.qcow2`;
 
-/** `mv-old` on the target, whose definitions are what `kept` makes of its own one (the mock writes the path of the current name). */
+/** `mv-old` on the target, whose definitions are what `kept` makes of its own one (which names a UEFI file of its own). */
 async function renamedOnTarget(
 	kept: (own: string, named: string) => KeptDefinition[],
 ): Promise<void> {
@@ -27,6 +27,7 @@ async function renamedOnTarget(
 	const xml = (await m.src.dumpXml(MV))
 		.replace(`<name>${MV}</name>`, `<name>${OLD}</name>`)
 		.replace(/<uuid>[^<]+<\/uuid>/, `<uuid>${OWNER}</uuid>`)
+		.replace(`${MV}_VARS.qcow2`, `${OLD}_VARS.qcow2`)
 		.replaceAll(LEFTOVER, "old-disk0.qcow2")
 		.replaceAll(/02:00:00:00:00:0/g, "02:00:00:00:01:0");
 	await m.dst.defineXml(xml, "create");

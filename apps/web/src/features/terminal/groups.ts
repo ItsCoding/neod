@@ -1,4 +1,5 @@
 import type {
+	Color,
 	TargetAnswer,
 	TerminalSession,
 	TerminalTarget,
@@ -15,6 +16,8 @@ export type SessionGroup = {
 	state: GroupState;
 	/** The box of a machine that is away, by its name. */
 	away?: string;
+	/** The colour of the target's tabs, when it has one. */
+	colour?: Color;
 	/** Newest activity first. */
 	sessions: TerminalSession[];
 	ended: number;
@@ -72,6 +75,7 @@ export function groupSessions(
 			label: target?.label ?? (id === "host" ? "This host" : id),
 			kind,
 			...(target?.away ? { away: target.away } : {}),
+			...(target?.colour ? { colour: target.colour } : {}),
 			state: target
 				? stateOf(target)
 				: targets && id !== "host"

@@ -29,8 +29,9 @@ import { setEnv, sleep, type TrpcAnswer, waitFor } from "./vm-api.js";
 // the export of a second dev-target container, nfs-server.ts), through the running neo.service: the share is added over
 // the API (the helper writes the mount units), the repository is made with a password neo generates, backups run as jobs
 // that start restic in a root container, and restores come back as a copy and over the machine.
-// Not verified here (NUC only): the real NAS export and its squashing, a repository of many GB, a scheduled run at
-// 02:30 (the scheduler is unit-tested with a fake clock), the pinned image pulled from Docker Hub when the NUC is online.
+// Scheduled runs are started by setting the schedule to the next minute.
+// Not verified here (NUC only): the real NAS export and its squashing, a repository of many GB, the pinned image pulled
+// from Docker Hub when the NUC is online.
 const remote = `/var/tmp/neo-backups-${process.pid}`;
 const MINUTES = 60_000;
 const BUSYBOX = TEST_IMAGES.busybox?.tag ?? "busybox:1.37";
@@ -385,23 +386,78 @@ describe.skipIf(skipRealHost || skipNfs !== null)(
 			expect(config.volumes.find((v) => v.name === VOLUME)?.enabled).toBe(true);
 		});
 
-		it("retention forgets old snapshots with restic's own ids, and keeps the newest", async () => {
+		it("the clean-up thins scheduled backups with restic's own ids and leaves the ones started by hand", async () => {
+			const ids = () => points().map((p) => p.snapshotId);
+			/** Sets the stack schedule to the next full minute and waits for the backup the scheduler then starts. */
+			const scheduledBackup = async () => {
+				// the upkeep that follows a scheduled run holds the repository: wait, so the next one starts on time
+				await waitFor(
+					"no job to be queued or running",
+					() =>
+						host.api.query<unknown[]>("jobs.list", { active: true }).length ===
+						0,
+					5 * MINUTES,
+					1000,
+				);
+				const before = new Set(runs().map((r) => r.jobId));
+				host.api.do("backups.docker.update", {
+					enabled: true,
+					schedule: {
+						enabled: true,
+						// at least 10 s ahead: a time that has passed when it is saved waits for tomorrow
+						at: sh("date -d '+70 seconds' +%H:%M").trim(),
+						days: [],
+					},
+				});
+				const row = await waitFor(
+					"the scheduled backup to start",
+					() => runs().find((r) => !before.has(r.jobId)),
+					3 * MINUTES,
+					2000,
+				);
+				const job = await finish(row.jobId);
+				expect(job.state, job.message).toBe("succeeded");
+				return job;
+			};
+
+			// one day is all the rule keeps
 			host.api.do("backups.docker.update", {
 				retention: { daily: 1, weekly: 0, monthly: 0 },
 			});
-			inVolume(VOLUME, "echo v2 > /d/file");
-			const second = await finish(backupNow().jobId);
-			expect(second.state, second.message).toBe("succeeded");
-			const afterSecond = points();
-			// three days kept by the default, one by this policy: all of today's older snapshots are gone
-			expect(afterSecond).toHaveLength(1);
-			expect(afterSecond[0]?.paths.sort()).toEqual(
-				[`/data/${VOLUME}`, "/data/_project"].sort(),
-			);
-			expect(second.result).toMatchObject({ forgotten: 1 });
-			host.api.do("backups.docker.update", {
-				retention: { daily: 7, weekly: 4, monthly: 6 },
-			});
+			try {
+				const [first] = ids();
+				inVolume(VOLUME, "echo v2 > /d/file");
+				const second = await finish(backupNow().jobId);
+				expect(second.state, second.message).toBe("succeeded");
+				// two backups by hand on one day: the rule counts scheduled ones only, both stay
+				expect(second.result).toMatchObject({ forgotten: 0 });
+				const byHand = ids();
+				expect(byHand).toHaveLength(2);
+				expect(byHand[1]).toBe(first);
+
+				const thinned = await scheduledBackup();
+				expect(thinned.result).toMatchObject({ forgotten: 0 });
+				const [older] = ids();
+				expect(ids()).toEqual([older, ...byHand]);
+
+				// a second scheduled one of the same day takes the first one's place, and nothing else goes
+				const newest = await scheduledBackup();
+				expect(newest.result).toMatchObject({ forgotten: 1 });
+				const left = ids();
+				expect(left).toHaveLength(3);
+				expect(left).not.toContain(older);
+				expect(left.slice(1)).toEqual(byHand);
+				expect(runs()[0]?.snapshotId).toBe(left[0]);
+				expect(points()[0]?.paths.sort()).toEqual(
+					[`/data/${VOLUME}`, "/data/_project"].sort(),
+				);
+			} finally {
+				host.api.do("backups.docker.update", {
+					enabled: false,
+					schedule: { enabled: false },
+					retention: { daily: 7, weekly: 4, monthly: 6 },
+				});
+			}
 		});
 
 		it("restore as a copy makes a new volume with the old content and leaves the volume alone", async () => {

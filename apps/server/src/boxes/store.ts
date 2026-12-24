@@ -1,4 +1,4 @@
-import type { BoxColor } from "@neo/shared";
+import { type BoxColor, BoxName, Color } from "@neo/shared";
 import { eq, lt, sql } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { box, boxAdoption } from "../db/schema.js";
@@ -15,21 +15,42 @@ export type AdoptionStored =
 /** Adoptions that ended are kept this long, then forgotten. */
 export const ADOPTION_KEPT_MS = 24 * 3_600_000;
 
+/**
+ * A row as it is read back: names and colours go out as data (lists, audit, terminal tabs), so they are checked again. One that
+ * no way in would have taken is replaced: the id for a name, gray for a colour.
+ */
+const checked = (row: StoredBox): StoredBox => ({
+	...row,
+	name: BoxName.safeParse(row.name).success ? row.name : row.id,
+	color: Color.safeParse(row.color).success ? row.color : "gray",
+});
+
 export class BoxStore {
 	constructor(private readonly db: Db) {}
 
 	// ---- boxes ----
 
 	list(): StoredBox[] {
-		return this.db.select().from(box).orderBy(box.createdAt, box.id).all();
+		return this.db
+			.select()
+			.from(box)
+			.orderBy(box.createdAt, box.id)
+			.all()
+			.map(checked);
 	}
 
 	get(id: string): StoredBox | undefined {
-		return this.db.select().from(box).where(eq(box.id, id)).get();
+		const row = this.db.select().from(box).where(eq(box.id, id)).get();
+		return row && checked(row);
 	}
 
 	byMachineId(machineId: string): StoredBox | undefined {
-		return this.db.select().from(box).where(eq(box.machineId, machineId)).get();
+		const row = this.db
+			.select()
+			.from(box)
+			.where(eq(box.machineId, machineId))
+			.get();
+		return row && checked(row);
 	}
 
 	/** Whether a name is taken by a box, whatever its case, leaving out `except` (a rename keeps its own name). */

@@ -18,6 +18,7 @@ function show(
 	const api = {
 		read,
 		where: {},
+		key: (...parts: string[]) => ["files", ...parts],
 		listKey: (p: string) => ["files", "list", p],
 	} as unknown as FilesApi;
 	const on = {

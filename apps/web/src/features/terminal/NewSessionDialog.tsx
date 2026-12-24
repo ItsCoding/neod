@@ -1,6 +1,7 @@
 import { CreateSessionInput } from "@neo/shared";
 import { useQuery } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
+import { colourMark } from "@/components/colour";
 import { Icon } from "@/components/icons";
 import { NavLink, useGo } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
@@ -18,7 +19,6 @@ import { SetUpAccessList } from "./SetUpAccessList";
 import { useServers, useServersFeature } from "./servers/queries";
 import { serverState } from "./servers/server-state";
 import { addressOf } from "./servers/words";
-import "@/components/box-chip.css";
 
 export { targetsKey };
 
@@ -275,7 +275,7 @@ export function NewSessionDialog({
 								<div className="trm-tgs">
 									{options.map((option) => (
 										<label
-											data-c={option.colour}
+											{...colourMark(option.colour)}
 											key={option.id}
 											className={`trm-tg${option.id === target ? " is-on" : ""}`}
 										>

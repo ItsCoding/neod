@@ -511,6 +511,7 @@ describe("the disks of the target leave the leftover list at the point of no ret
 			boxExists: () => true,
 			boxName: () => "box 2",
 			isKept: (b, pool, vol) => m.rig.machines.originals.isKept(b, pool, vol),
+			keepFirmware: async () => null,
 			log: () => {},
 			intervalMs: 3_600_000,
 		});

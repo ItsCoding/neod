@@ -1705,8 +1705,54 @@ describe("what is remembered for later is neod's own", () => {
 
 	test("a new file that failed is taken away while the call still runs", async () => {
 		const t = setup({ fake: { hostile: { mode: "fail-flush" } } });
-		await errorOf(t.service.create("/notes.txt", "file"));
+		const error = await errorOf(t.service.create("/notes.txt", "file"));
 		expect(t.all()).toEqual([]);
+		expect(error.message).not.toContain("may have stayed");
+	});
+
+	test.each([
+		["refused", { code: 3 }],
+		["lost", "drop"],
+	] as const)(
+		"a new file that may have stayed behind is said so: the removal is %s",
+		async (_how, answer) => {
+			const t = setup({
+				fake: {
+					intercept: (req) => {
+						if (isExtended(req, "fsync")) return { code: 4 };
+						return req.type === FXP.REMOVE ? answer : undefined;
+					},
+				},
+			});
+			const error = await errorOf(t.service.create("/notes.txt", "file"));
+			expect(error.message).toContain(
+				"An empty file may have stayed under that name.",
+			);
+			expect(t.all()).toEqual(["notes.txt"]);
+		},
+	);
+
+	test("a new file that failed does not take away what was put at its name", async () => {
+		const held = gate();
+		const t = setup({
+			fake: {
+				intercept: (req) =>
+					isExtended(req, "fsync")
+						? held.shut.then(() => ({ code: 4 }))
+						: undefined,
+			},
+		});
+		const failed = errorOf(t.service.create("/notes.txt", "file"));
+		await vi.waitFor(() =>
+			expect(
+				t.requests().some((r) => "name" in r && r.name.startsWith("fsync")),
+			).toBe(true),
+		);
+		writeFileSync(t.at("notes.txt"), "the owner's");
+		held.open();
+		const error = await failed;
+		expect(readFileSync(t.at("notes.txt"), "utf8")).toBe("the owner's");
+		expect(error.message).not.toContain("may have stayed");
 	});
 });
 

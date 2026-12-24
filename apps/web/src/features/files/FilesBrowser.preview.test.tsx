@@ -180,6 +180,7 @@ describe("opening by type", () => {
 			{
 				sessionId: "abcde12345",
 				device: "3f2c1b7e-8a4d-4c0e-9b1a-0d5e6f7a8b9c",
+				kind: "machine",
 				machine: "vm-web",
 			},
 		);

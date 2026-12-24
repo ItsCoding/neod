@@ -146,18 +146,21 @@ afterEach(() => {
 });
 
 describe("a session on a saved server", () => {
-	it("names the server, not its id, and greys Files with the reason", async () => {
-		renderWorkspace();
+	it("names the server, not its id, and opens the server's files", async () => {
+		const router = renderWorkspace();
 		await live();
 		expect(await screen.findByText("user@web-02")).toBeTruthy();
 		expect(screen.getByText(/tmux session/)).toBeTruthy();
 		expect(screen.queryByRole("note")).toBeNull();
 		const files = screen.getByRole("button", { name: /Files/ });
-		expect(files.getAttribute("aria-disabled")).toBe("true");
-		await userEvent.hover(files);
-		expect((await screen.findByRole("tooltip")).textContent).toContain(
-			"Files on servers come with the next update",
+		expect(files.getAttribute("aria-disabled")).not.toBe("true");
+		await userEvent.click(files);
+		await waitFor(() =>
+			expect(router.state.location.href).toContain(
+				`/files?server=${SRV}&path=`,
+			),
 		);
+		expect(router.state.location.href).toContain(`&session=${ID}`);
 	});
 
 	it("does not open a socket while the saved password is refused, and connects once the mark is gone", async () => {

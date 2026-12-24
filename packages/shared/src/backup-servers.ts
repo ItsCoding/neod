@@ -201,16 +201,82 @@ export const ServerDumpConfig = z.strictObject({
 });
 export type ServerDumpConfig = z.infer<typeof ServerDumpConfig>;
 
+/**
+ * A volume Docker named itself: 64 hex characters (a `VOLUME` of an image, a compose volume without a name, `-v /path`). Docker
+ * makes a new one, with a new name, whenever the container is made again, so such a volume is told by the service and the path
+ * inside the container that has it, never by its name.
+ */
+export const ANONYMOUS_VOLUME = /^[0-9a-f]{64}$/;
+
+/** Where a container has a volume: the compose service (null for a container Compose did not start) and the path inside it. */
+export const VolumeMount = z.strictObject({
+	service: z.string().min(1).max(100).nullable(),
+	path: RemotePath,
+});
+export type VolumeMount = z.infer<typeof VolumeMount>;
+
+/**
+ * A volume of an item. `name` and `enabled` are what is stored; the rest is read only (where the volume is mounted, and what the
+ * last backup or scan saw) and ignored when saved.
+ */
+export const ServerVolumeConfig = z.strictObject({
+	name: RemoteVolumeName,
+	enabled: z.boolean(),
+	mounts: z.array(VolumeMount).max(20).optional(),
+	/** A backup or scan found it, and the settings of the item were not saved since. */
+	isNew: z.boolean().optional(),
+	/** It was not on the server at the last backup or scan. */
+	gone: z.boolean().optional(),
+});
+export type ServerVolumeConfig = z.infer<typeof ServerVolumeConfig>;
+
+/** A bind mount of an item: `source` and `enabled` are stored, the rest is read only, as for a volume. */
+export const ServerBindConfig = z.strictObject({
+	source: RemoteBackupPath,
+	enabled: z.boolean(),
+	isNew: z.boolean().optional(),
+	gone: z.boolean().optional(),
+});
+export type ServerBindConfig = z.infer<typeof ServerBindConfig>;
+
+/** What the newest backup or scan that changed an item by itself changed (read only). */
+export const ServerUnitChanges = z.strictObject({
+	at: EpochMs,
+	lines: z.array(z.string().max(1000)).max(20),
+});
+export type ServerUnitChanges = z.infer<typeof ServerUnitChanges>;
+
+/** How the panel calls a volume: its name, or for one Docker named itself what it is. */
+export function volumeTitle(volume: {
+	name: string;
+	mounts?: readonly VolumeMount[] | undefined;
+}): string {
+	if (!ANONYMOUS_VOLUME.test(volume.name)) return volume.name;
+	const at = volume.mounts?.[0];
+	if (!at) return `Unnamed volume ${volume.name.slice(0, 12)}`;
+	return at.service === null
+		? `Unnamed volume at ${at.path}`
+		: `Unnamed volume of ${at.service}, ${at.path}`;
+}
+
+/** The same inside a sentence: "volume app_db", "unnamed volume of web, /data". */
+export function volumeWords(volume: {
+	name: string;
+	mounts?: readonly VolumeMount[] | undefined;
+}): string {
+	if (!ANONYMOUS_VOLUME.test(volume.name)) return `volume ${volume.name}`;
+	const title = volumeTitle(volume);
+	return title.charAt(0).toLowerCase() + title.slice(1);
+}
+
 /** What a compose project and a container started by hand have in common: volumes, bind mounts, stop, commands and dumps. */
 const serverUnitFields = {
-	/** Named volumes (copied from their mount point on the server: needs root or passwordless sudo). */
-	volumes: z
-		.array(z.strictObject({ name: RemoteVolumeName, enabled: z.boolean() }))
-		.max(100),
+	/** Named and unnamed volumes (copied from their mount point on the server: needs root or passwordless sudo). */
+	volumes: z.array(ServerVolumeConfig).max(100),
 	/** Bind mounts of the project's containers that lie outside its folder. */
-	bindMounts: z
-		.array(z.strictObject({ source: RemoteBackupPath, enabled: z.boolean() }))
-		.max(100),
+	bindMounts: z.array(ServerBindConfig).max(100),
+	/** Read only and ignored when saved. */
+	changes: ServerUnitChanges.optional(),
 	stopDuringBackup: z.boolean(),
 	commands: z.strictObject({
 		before: RemoteCommand.optional(),

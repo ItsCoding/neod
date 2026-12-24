@@ -12,6 +12,7 @@ import {
 import { XMLParser } from "fast-xml-parser";
 import { spawnStream } from "../exec.js";
 import type { PoolInfo, SpawnStream, VmDriver, VolumeInfo } from "../ports.js";
+import { keptOnLayer, onBackupLayer } from "./backup-layer.js";
 import { type Domains, domainRef } from "./domains.js";
 import { virshError } from "./errors.js";
 import { POOL_DIRS, parseDomainXml } from "./parse.js";
@@ -46,14 +47,14 @@ function invalid(message: string): never {
 	throw new NeoError("INVALID", message);
 }
 
-function poolOf(pool: string): PoolName {
+export function poolOf(pool: string): PoolName {
 	const parsed = PoolName.safeParse(pool);
 	if (!parsed.success) invalid(`Unknown storage pool: ${pool}`);
 	return parsed.data;
 }
 
 /** Volume names in neo's pools follow the image name rules: no `/`, no leading `.` or `-`, no spaces. */
-function volumeOf(name: string): string {
+export function volumeOf(name: string): string {
 	if (!IsoName.safeParse(name).success)
 		invalid(`Invalid volume name: ${name.slice(0, 60)}`);
 	return name;
@@ -731,7 +732,12 @@ export function createStorage(
 				status = code;
 				setImmediate(settle);
 			});
-			out.once("close", () => child.kill());
+			// `kill` reaches only the shell. A reader that stops early (a look at a header) leaves `cat` blocked on a pipe nobody
+			// reads, and virsh behind it: closing the pipe ends both.
+			out.once("close", () => {
+				(child.stdout as Readable).destroy();
+				child.kill();
+			});
 			const stop = (): void => {
 				out.destroy(opts?.signal?.reason);
 			};
@@ -769,9 +775,25 @@ export function createStorage(
 			const ref = await domainRef(virsh, name);
 			// NOT_FOUND when missing.
 			const { state } = await domains.state(name);
+			if (opts.onlyOff && state !== "stopped")
+				throw new NeoError(
+					"CONFLICT",
+					`${name} is not switched off, so it is not deleted`,
+				);
 			const inactive = parseDomainXml(
 				await virsh.run(["dumpxml", "--domain", ref, "--inactive"]),
 			);
+			// a disk on the working layer of a backup holds what was written since only in that layer: kept alone, it would end at
+			// the backup (and the layer would have no machine any more)
+			if (!opts.deleteDisks) {
+				const live =
+					state === "stopped"
+						? []
+						: parseDomainXml(await virsh.run(["dumpxml", "--domain", ref]))
+								.disks;
+				if (onBackupLayer([...live, ...inactive.disks]))
+					throw new NeoError("CONFLICT", keptOnLayer(name));
+			}
 			if (state !== "stopped") await virsh.run(["destroy", "--domain", ref]);
 			// L5: the real delete takes the NVRAM, the vTPM, the snapshot metadata and a managed save with it.
 			await virsh.run([
