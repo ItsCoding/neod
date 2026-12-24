@@ -10,6 +10,7 @@ import {
 } from "@neo/shared";
 import type { Db } from "../db/open.js";
 import { saveClient, storedClient } from "./clients.js";
+import { GUESTS_GET_IN, guestsWithAccess } from "./guest-access.js";
 import { directPorts } from "./ports.js";
 import { publicForAnyone } from "./public-rules.js";
 
@@ -133,6 +134,9 @@ export function planSignIn(
 			);
 	}
 	const found = openings(before, { auth: "login", policy });
+	// a desktop-only address takes nobody but the owner; with a sign-in it takes whoever was given it
+	if (route.auth === "neo" && guestsWithAccess(db, route.owner) > 0)
+		found.push(GUESTS_GET_IN);
 	// the other order of "no public address for anyone beside a sign-in" (`public-rules.ts`): the address was there first
 	const open = route.auth === "login" ? null : publicForAnyone(db, route);
 	if (open)

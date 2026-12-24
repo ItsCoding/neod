@@ -1,13 +1,16 @@
 import { DEFAULT_LOGIN_POLICY, type LoginPolicy } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, test } from "vitest";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
-import { stack, stackRevision } from "../db/schema.js";
+import { appPerson, stack, stackRevision } from "../db/schema.js";
 import { RouteStore } from "../gateway/routes.js";
 import { appLoginAttention } from "./attention.js";
 import { saveClient, storedClient } from "./clients.js";
+import { giveAccess } from "./guest-access.js";
+import { createGuests } from "./guests.js";
 import { directPorts } from "./ports.js";
-import { openings, type Reach, storeSignIn } from "./settings.js";
+import { openings, planSignIn, type Reach, storeSignIn } from "./settings.js";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => {
@@ -74,6 +77,51 @@ describe("what opens an address to more", () => {
 		["the sign-in unchanged", login(), login()],
 	] as [string, Reach, Reach][])("not: %s", (_name, before, after) => {
 		expect(openings(before, after)).toEqual([]);
+	});
+});
+
+describe("an address that guests have", () => {
+	function world(auth: "none" | "neo") {
+		const db = openDb(":memory:");
+		cleanup.push(() => db.$client.close());
+		runMigrations(db);
+		db.update(appPerson)
+			.set({ email: "sam@example.com", updatedAt: 1 })
+			.where(eq(appPerson.kind, "owner"))
+			.run();
+		const route = new RouteStore(db, () => 1).put({
+			owner: { kind: "machine", uuid: "00000000-0000-4000-8000-000000000001" },
+			label: "immich",
+			upstream: {
+				host: "192.168.1.60",
+				port: 80,
+				scheme: "http",
+				tlsInsecure: false,
+			},
+			access: { kind: "any" },
+			auth,
+		});
+		const { id } = createGuests(db, () => 1).add(
+			{ name: "Robin", email: "robin@example.com", shortName: "robin" },
+			{},
+		);
+		const plan = () => planSignIn(db, route, { id: route.id, auth: "login" });
+		return { db, route, id, plan };
+	}
+
+	test("a desktop-only address with guests needs the password to ask for sign-in", () => {
+		const w = world("neo");
+		expect(w.plan().openings).toEqual([]);
+		giveAccess(w.db, 1, w.id, w.route, {});
+		expect(w.plan().openings).toEqual([
+			"the guests you gave this address get in",
+		]);
+	});
+
+	test("an open one does not", () => {
+		const w = world("none");
+		giveAccess(w.db, 1, w.id, w.route, {});
+		expect(w.plan().openings).toEqual([]);
 	});
 });
 

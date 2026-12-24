@@ -17,6 +17,7 @@ import {
 	nameClient,
 	renewClient,
 } from "../app-login/clients.js";
+import { GUESTS_GET_IN, guestsWithAccess } from "../app-login/guest-access.js";
 import type { Db } from "../db/open.js";
 import { appGrant, gatewayRoute, stackExposure } from "../db/schema.js";
 
@@ -133,6 +134,24 @@ export function assertStaysProtected(
 			"INVALID",
 			"This address asks for sign-in with neod, so it is not changed from here: that could open it. Change it with network.gateway.route.set (widen: true, your password), or on the server `sudo neo gateway route-auth <label> none` opens it.",
 		);
+}
+
+/**
+ * A desktop-only address that guests were given does not take a sign-in by the way either: that would let them in. The way
+ * is the one above, the call that carries the password step.
+ */
+function assertNoGuestsLetIn(
+	db: Db,
+	owner: RouteOwner,
+	stored: string,
+	wanted: RouteAuth | undefined,
+): void {
+	if (stored !== "neo" || wanted !== "login") return;
+	if (guestsWithAccess(db, owner) === 0) return;
+	throw new NeoError(
+		"INVALID",
+		`Not done from here: ${GUESTS_GET_IN}. Change it with network.gateway.route.set (widen: true, your password).`,
+	);
 }
 
 /** A call that would open, beside it, what an address asks sign-in for. */
@@ -305,6 +324,7 @@ export class RouteStore {
 			.get();
 		if (existing) {
 			assertStaysProtected(existing.auth, wanted);
+			assertNoGuestsLetIn(this.db, input.owner, existing.auth, wanted);
 			const auth = wanted ?? existing.auth;
 			const was = RouteUpstream.safeParse(existing.upstream);
 			if (!was.success || placeOf(was.data) !== placeOf(input.upstream))
@@ -410,7 +430,10 @@ export class RouteStore {
 				"INVALID",
 				"The VS Code server is only reachable through the neod desktop; that cannot be changed",
 			);
-		if (!widen) assertStaysProtected(existing.auth, auth);
+		if (!widen) {
+			assertStaysProtected(existing.auth, auth);
+			assertNoGuestsLetIn(this.db, ownerOfRow(existing), existing.auth, auth);
+		}
 		const updatedAt = this.clock();
 		this.db
 			.update(gatewayRoute)
