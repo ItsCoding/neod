@@ -256,7 +256,7 @@ test.describe("inside a session", () => {
 		await expect(lock).toBeVisible();
 		// The window is still mounted under it, the address did not change, and the saved layout is untouched.
 		await expect(frame).toBeAttached();
-		await expect(page).toHaveURL(/\/settings\/security$/);
+		await expect(page).toHaveURL(/\/settings\/sign-in$/);
 		expect(
 			await page.evaluate(() => localStorage.getItem("neo-desktop:v2")),
 		).toBe(saved);
@@ -266,7 +266,7 @@ test.describe("inside a session", () => {
 		await lock.getByRole("button", { name: "Sign in" }).click();
 		await expect(lock).toHaveCount(0);
 		await expect(frame).toBeVisible();
-		await expect(page).toHaveURL(/\/settings\/security$/);
+		await expect(page).toHaveURL(/\/settings\/sign-in$/);
 	});
 
 	test("saving the network access asks to confirm first, once", async ({

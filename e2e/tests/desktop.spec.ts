@@ -774,10 +774,10 @@ test("the Settings app embeds the classic settings pages; its sections stay in t
 	const settings = await openApp(page, "Settings");
 	// `/settings` goes to the first section (a REPLACE inside the window).
 	await expect(
-		settings.getByRole("heading", { name: /Security/ }).first(),
+		settings.getByRole("heading", { name: "Appearance & Dock", level: 1 }),
 	).toBeVisible();
 	// The address bar names the page of the front window.
-	await expect(page).toHaveURL(/\/settings\/security$/);
+	await expect(page).toHaveURL(/\/settings\/appearance$/);
 	await expect(win(page, "Settings")).toHaveCount(1);
 });
 

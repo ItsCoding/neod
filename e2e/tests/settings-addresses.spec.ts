@@ -7,7 +7,7 @@ import { firstRunSetup } from "../fixtures/session.ts";
 // page that holds its part today, with the cards that were on it. Both projects.
 test.use({
 	serverEnv: {
-		NEO_FEATURES: `${DOCKER_FEATURES},vscode,assistant,updates,desktop`,
+		NEO_FEATURES: `${DOCKER_FEATURES},vscode,assistant,updates,activity,desktop`,
 	},
 });
 
@@ -105,7 +105,7 @@ test("the old API tokens address lands on the tokens, further down Keys & tokens
 	});
 	await expect(tokens.getByRole("button", { name: "New token" })).toBeVisible();
 	await expect(
-		tokens.getByRole("heading", { name: "API tokens" }),
+		tokens.getByRole("heading", { name: "API tokens", exact: true }),
 	).toBeInViewport();
 });
 
