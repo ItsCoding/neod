@@ -134,7 +134,8 @@ export function diskUseView(
 		range,
 		at: health.at,
 		since,
-		firstDayOnly: counted.firstDayOnly,
+		// of the apps: the drives may have older days, which this page does not show
+		firstDayOnly: firstDay === null || firstDay >= dayKey(health.at, zone),
 		away: found.away && {
 			why: found.away.why,
 			lastAt: counted.lastAt ?? found.away.lastAt,

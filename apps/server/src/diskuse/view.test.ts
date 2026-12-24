@@ -159,7 +159,6 @@ const BOXES: DriveHealthList["boxes"] = [
 function deps(o: {
 	since?: number | null;
 	lastAt?: number | null;
-	firstDayOnly?: boolean;
 	firstDay?: string | null;
 	rows?: CountedApp[];
 	drives?: DriveHealthList["drives"];
@@ -179,7 +178,8 @@ function deps(o: {
 			counted: () => ({
 				since: o.since ?? null,
 				lastAt: o.lastAt ?? null,
-				firstDayOnly: o.firstDayOnly ?? false,
+				// the drives have older days
+				firstDayOnly: false,
 			}),
 			firstDay: () => o.firstDay ?? null,
 		},
@@ -251,5 +251,19 @@ describe("diskUseView", () => {
 		expect(since({ since: null, firstDay: "2026-11-24" })).toBe(first);
 		expect(since({ since: NOW })).toBe(NOW);
 		expect(since({})).toBeNull();
+	});
+});
+
+describe("diskUseView, the first day", () => {
+	const first = (firstDay: string | null) =>
+		diskUseView(deps({ since: NOW, firstDay }), {
+			box: "local",
+			range: "today",
+		}).firstDayOnly;
+
+	test("is about the apps' days: older days of the drives do not count", () => {
+		expect(first(null)).toBe(true);
+		expect(first("2026-12-24")).toBe(true);
+		expect(first("2026-12-23")).toBe(false);
 	});
 });
