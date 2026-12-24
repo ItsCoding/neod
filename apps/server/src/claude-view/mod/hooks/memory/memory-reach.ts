@@ -1323,7 +1323,8 @@ const sed: Rule = ({ ev, args, state }) => {
 };
 
 /** Words of `awk` after which a value begins. */
-const AWK_WORDS = /^(?:print|printf|return|in|else|do|case|exit|getline)$/;
+const AWK_WORDS =
+	/^(?:print|printf|return|in|else|do|case|exit|getline|length)$/;
 
 /** An `awk` program without its texts, patterns and notes; null where it cannot be said which is which. */
 function awkCode(text: string): string | null {

@@ -323,6 +323,10 @@ export const OUTSIDE: readonly Row[] = [
 	["awk 'BEGIN{} 1system(\"env\")' src/a.ts", "only awk"],
 	["awk 'NR==1system(\"env\")' src/a.ts", "only awk"],
 	// where it cannot be said whether a sign divides or begins a pattern
+	[
+		'awk \'{print length/["]/; system("env"); print 1/["]/}\' src/a.ts',
+		"only awk",
+	],
 	['awk \'{x = 1 1print /"/; system("env")} #"\' src/a.ts', "only awk"],
 	['awk \'{print /"/; system("env")} #"\' src/a.ts', "only awk"],
 	['awk \'1\n/"/ {system("env")} #"\' src/a.ts', "only awk"],
