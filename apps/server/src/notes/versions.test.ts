@@ -25,6 +25,7 @@ import { createAttachments } from "./attachments.js";
 import { serializeBackup } from "./backup-format.js";
 import type { NotesLive } from "./events.js";
 import { createNoteContentSource } from "./readers.js";
+import { keepSharedFiles } from "./version-files.js";
 import { canonicalContent, createNoteVersions } from "./versions.js";
 
 const MINUTE = 60_000;
@@ -799,6 +800,54 @@ describe("a picture that two pages use", () => {
 		const { id, info } = await t.owner();
 		await t.remove(id);
 		expect(t.ownerOf(info.fileId)).toBeUndefined();
+	});
+
+	test("lets the server do other things between the pages it looks through", async () => {
+		const t = await withFiles();
+		const { id } = await t.owner();
+		t.env.seed([p("one")]);
+		t.env.seed([p("two")]);
+		let between = false;
+		setImmediate(() => {
+			between = true;
+		});
+		await keepSharedFiles(
+			{ db: t.env.db, store: t.env.app.store },
+			new Set([id]),
+			new Set([id]),
+		);
+		expect(between).toBe(true);
+	});
+
+	test("sees a picture that came into a page after that page was looked through", async () => {
+		const t = await withFiles();
+		const { id, info } = await t.owner();
+		const early = t.env.seed([p("one")]);
+		const late = t.env.seed([p("two")]);
+		const { store } = t.env.app;
+		let pasted = false;
+		await keepSharedFiles(
+			{
+				db: t.env.db,
+				store: {
+					...store,
+					loadDoc: (page) => {
+						if (page === late && !pasted) {
+							pasted = true;
+							setImmediate(() =>
+								t.env.live.edit(early, AUTHOR, (c) =>
+									append(c, [picture(info.url)]),
+								),
+							);
+						}
+						return store.loadDoc(page);
+					},
+				},
+			},
+			new Set([id]),
+			new Set([id]),
+		);
+		expect(t.ownerOf(info.fileId)).toBe(early);
 	});
 
 	test("stays, and the page too, when another page cannot be checked", async () => {
