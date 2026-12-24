@@ -36,8 +36,18 @@ export interface PassKeys {
 	published(): { keys: JWK[] };
 	/** False: a key exists and does not open, or there is no vault key. Synchronous, writes nothing. */
 	usable(): boolean;
-	/** A new key, listed at once; it signs after the overlap, or now with `immediately`, which drops the old ones. */
-	rotate(immediately: boolean): Promise<{ kid: string; signsFrom: number }>;
+	/**
+	 * A new key, listed at once; it signs after the overlap, or now with `immediately`, which drops the old ones. What
+	 * `record` writes belongs to the change: when it throws, nothing is changed.
+	 */
+	rotate(
+		immediately: boolean,
+		record?: (kid: string) => void,
+	): Promise<{ kid: string; signsFrom: number }>;
+	/** When the next key leaves the list; null: none is on its way out. */
+	retiring(): number | null;
+	/** Takes away the keys that have left the list, their private halves with them. Never throws. */
+	sweep(): void;
 }
 
 type Row = typeof appPassKey.$inferSelect;
@@ -115,6 +125,20 @@ export function createPassKeys(
 		opened.delete(kid);
 	};
 
+	/** A key that has left the list is of no use any more, and its private half is not to stay behind in backups. */
+	const sweep = () => {
+		try {
+			db.$client
+				.transaction(() => {
+					const now = clock();
+					for (const row of rows()) if (isRetired(row, now)) drop(row.id);
+				})
+				.immediate();
+		} catch {
+			// a full disk or a locked database: the next look tries again
+		}
+	};
+
 	/** The first key. Whoever else made one meanwhile wins: the table is looked at again before anything is written. */
 	const first = async () => {
 		const made = await generate();
@@ -130,8 +154,12 @@ export function createPassKeys(
 		async signing() {
 			if (!secrets.available) return null;
 			try {
-				// this runs for every file of every app: the table is read once, and again only after the first key
-				let row = signer(rows(), clock());
+				// this runs for every file of every app: the table is read once, and again only after the first key or
+				// when there is something to take away
+				const all = rows();
+				const now = clock();
+				if (all.some((r) => isRetired(r, now))) sweep();
+				let row = signer(all, now);
 				if (!row) {
 					await first();
 					row = signer(rows(), clock());
@@ -172,7 +200,17 @@ export function createPassKeys(
 			}
 		},
 
-		async rotate(immediately) {
+		retiring() {
+			const now = clock();
+			const leaving = rows().flatMap((r) =>
+				r.retiredAt !== null && r.retiredAt > now ? [r.retiredAt] : [],
+			);
+			return leaving.length > 0 ? Math.min(...leaving) : null;
+		},
+
+		sweep,
+
+		async rotate(immediately, record) {
 			if (!secrets.available)
 				throw new NeoError("UNAVAILABLE", "the secret key is not loaded");
 			const made = await generate();
@@ -200,6 +238,7 @@ export function createPassKeys(
 							.run();
 					}
 					insert(made, now, signsFrom);
+					record?.(made.kid);
 					return { kid: made.kid, signsFrom };
 				})
 				.immediate();

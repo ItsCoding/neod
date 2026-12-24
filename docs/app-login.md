@@ -95,7 +95,15 @@ It is a JWT signed with ES256, with `typ` `neod-app+jwt` and the id of the key (
 | `groups` | `["owner"]` |
 | `iat`, `nbf`, `exp` | when it was made, and until when it is good: five minutes |
 
-An app checks the signature, `typ`, `iss`, `aud` and `exp`. `sudo neo app-login show` prints what it needs for that: the
+An app checks the signature, `typ`, `iss`, `aud` and `exp`, and in doing so:
+
+- accepts `ES256` only, whatever the token's own header says, and takes keys from the list only, never from the token;
+- treats **no pass as nobody**: it does not fall back to `Remote-*`. neod opens the app without the pass when it cannot
+  sign, so a check that only looks at a pass when there is one checks nothing;
+- keeps a list it fetched for less than an hour, and fetches again for an unknown `kid`, at most every half minute;
+- does not write the header to a log: whoever reads it there is you at this app for five minutes.
+
+`sudo neo app-login show` prints what it needs for that: the
 issuer, the header, the address of the keys, and the audience of every address with sign-in.
 
 **The audience changes when the address leads somewhere else:** another service or port behind a stack's name, another port
@@ -182,9 +190,16 @@ sudo neo app-login rotate-key [--now]
 ```
 
 The new key is listed at once and signs an hour later, so that apps have fetched it by then; the old one leaves the list a
-few minutes after that. A list you copied by hand has to be copied again within that hour. With `--now` the new key signs at
-once and the old ones are gone: an app may refuse passes until it has the new list. If neod can no longer open its key, apps
-still open, with the headers and without the pass, and the overview says so. If `secret.key` is missing, bring it back with
+few minutes after that. A list you copied by hand has to be copied twice: within that hour, and once more after the old key
+has left (the command says when). The list copied in between still holds the old key, and an app goes on accepting passes
+made with it for as long as its list holds it.
+
+**If somebody else may know the key,** use `--now` and give every app with a copied list the new one at once. The new key
+signs at once and the old ones leave neod's list, but **an app accepts what an old key signed until it has the new list**: an
+app with a copied list until you copy it, an app that fetches the list for up to ten minutes. Until an app has the new list
+it may also refuse the new passes.
+
+If neod can no longer open its key, apps still open, with the headers and without the pass, and the overview says so. If `secret.key` is missing, bring it back with
 `sudo neo secrets recover` and restart neod (`sudo systemctl restart neo`), which reads it only when it starts. Make a new
 key with `rotate-key --now` only if the notice stays.
 

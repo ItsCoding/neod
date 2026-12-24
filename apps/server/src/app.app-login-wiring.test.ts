@@ -257,6 +257,20 @@ describe("with the feature app-login and no desktop", () => {
 		expect(payload.preferred_username).toBe("owner");
 	}, 30_000);
 
+	test("a key that left the list is taken away at the start", async () => {
+		db.insert(appPassKey)
+			.values({
+				id: "gone",
+				publicJwk: "{}",
+				createdAt: 1,
+				signsFrom: 1,
+				retiredAt: T0 - 1,
+			})
+			.run();
+		await start(["home", "gateway", "app-login"]);
+		expect(db.select().from(appPassKey).all()).toEqual([]);
+	});
+
 	test("the gateway serves the sign-in host and guards the app", async () => {
 		await start(["home", "gateway", "app-login"]);
 		const routes = await loadedRoutes();

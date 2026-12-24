@@ -123,6 +123,62 @@ describe("the keys that sign the pass", () => {
 		expect(w.rows()).toHaveLength(2);
 	});
 
+	test("a key that left the list goes as soon as it is seen, its private half with it", async () => {
+		for (const see of ["signing", "sweep"] as const) {
+			const w = world();
+			const old = (await w.keys.signing())?.kid;
+			const next = await w.keys.rotate(false);
+			w.keys.sweep();
+			expect(w.rows()).toHaveLength(2);
+			w.clock.now = next.signsFrom + PASS_KEY_TAIL_MS;
+			await w.keys[see]();
+			expect(
+				w.rows().map((r) => r.id),
+				see,
+			).toEqual([next.kid]);
+			expect(w.secrets.has(`${PASS_KEY_PREFIX}${old}`), see).toBe(false);
+		}
+	});
+
+	test("a key that cannot be taken away does not stop the signing", async () => {
+		const w = world();
+		await w.keys.signing();
+		const next = await w.keys.rotate(false);
+		w.clock.now = next.signsFrom + PASS_KEY_TAIL_MS;
+		vi.spyOn(w.secrets, "delete").mockImplementation(() => {
+			throw new Error("the disk is full");
+		});
+		expect((await w.keys.signing())?.kid).toBe(next.kid);
+		expect(w.rows()).toHaveLength(2);
+	});
+
+	test("says when the next key leaves the list", async () => {
+		const w = world();
+		await w.keys.signing();
+		expect(w.keys.retiring()).toBeNull();
+		const next = await w.keys.rotate(false);
+		expect(w.keys.retiring()).toBe(next.signsFrom + PASS_KEY_TAIL_MS);
+		w.clock.now = next.signsFrom + PASS_KEY_TAIL_MS;
+		expect(w.keys.retiring()).toBeNull();
+	});
+
+	test("what is written beside a change is written with it or not at all", async () => {
+		const w = world();
+		const old = (await w.keys.signing())?.kid;
+		const seen: string[] = [];
+		await expect(
+			w.keys.rotate(true, (kid) => {
+				seen.push(kid);
+				throw new Error("the disk is full");
+			}),
+		).rejects.toThrow("the disk is full");
+		expect(w.listed()).toEqual([old]);
+		expect(w.secrets.has(`${PASS_KEY_PREFIX}${old}`)).toBe(true);
+		expect(w.secrets.has(`${PASS_KEY_PREFIX}${seen[0]}`)).toBe(false);
+		const next = await w.keys.rotate(true, (kid) => seen.push(kid));
+		expect(seen[1]).toBe(next.kid);
+	});
+
 	test("with immediately the old key is gone at once", async () => {
 		const w = world();
 		const old = (await w.keys.signing())?.kid;

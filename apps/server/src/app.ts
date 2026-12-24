@@ -2308,6 +2308,8 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		const passKeys = appLoginOn
 			? createPassKeys(deps.db, secrets, deps.clock)
 			: undefined;
+		// a key that left the list while neod was down, or long after the last pass
+		passKeys?.sweep();
 		const appLogin = passKeys
 			? createAppLogin({
 					db: deps.db,

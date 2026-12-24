@@ -499,24 +499,39 @@ async function appLogin(
 				io.err(
 					"There is no key yet: neod makes one at the first sign-in. To make it now: sudo neo app-login rotate-key",
 				);
+			const leaves = keys.retiring();
+			if (leaves !== null)
+				io.err(
+					`A key on this list leaves it at ${new Date(leaves).toISOString()}: copy the list again then.`,
+				);
 			return EXIT.done;
 		}
-		const made = await keys.rotate(command.now);
-		writeAudit(db, now(), {
-			actor: ACTOR,
-			action: "app-login.key.rotated",
-			detail: { kid: made.kid, immediately: command.now },
-		});
+		const open = db;
+		const made = await keys.rotate(command.now, (kid) =>
+			writeAudit(open, now(), {
+				actor: ACTOR,
+				action: "app-login.key.rotated",
+				detail: { kid, immediately: command.now },
+			}),
+		);
 		io.out(
 			made.signsFrom > now()
 				? `A new key is listed now and signs from ${new Date(made.signsFrom).toISOString()}.`
 				: "A new key signs from now.",
 		);
-		io.out(
-			command.now
-				? "The old keys are gone from the list: an app may refuse passes until it fetches the list again."
-				: "An app with a copied list needs it again: sudo neo app-login show --keys",
-		);
+		const leaves = keys.retiring();
+		if (command.now)
+			io.out(
+				"The old keys are gone from the list. An app goes on accepting what they signed until it has the new list: give a copied list to every app now (sudo neo app-login show --keys). An app that fetches the list has it within ten minutes.",
+			);
+		else if (leaves === null)
+			io.out(
+				"An app with a copied list needs it now: sudo neo app-login show --keys",
+			);
+		else
+			io.out(
+				`An app with a copied list needs it within the hour, and once more after ${new Date(leaves).toISOString()}, when the old key leaves: the list copied before still holds it. sudo neo app-login show --keys`,
+			);
 		return EXIT.done;
 	} catch (error) {
 		io.err(error instanceof Error ? error.message : "The command failed.");

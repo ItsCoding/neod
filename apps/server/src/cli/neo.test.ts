@@ -1290,6 +1290,41 @@ describe("neod app-login", () => {
 		});
 	});
 
+	test("says how long a copied list is good, and what a sudden change does not do", async () => {
+		const f = await apps();
+		// the first key: nothing to lose, nothing to come back for
+		const first = await f.printed("app-login", "rotate-key");
+		expect(first).toContain("sudo neo app-login show --keys");
+		expect(first).not.toContain("once more");
+		await f.listed();
+		expect(f.err.join("\n")).not.toContain("leaves it at");
+
+		const planned = await f.printed("app-login", "rotate-key");
+		// the old key leaves six minutes after the new one took over
+		const [old, next] = f.keys().sort((a, b) => a.signsFrom - b.signsFrom);
+		expect(old?.retiredAt).toBe((next?.signsFrom ?? 0) + 6 * 60_000);
+		const leaves = new Date(old?.retiredAt ?? 0).toISOString();
+		expect(planned).toContain(`once more after ${leaves}`);
+		f.err.length = 0;
+		await f.listed();
+		expect(f.err.join("\n")).toContain(`leaves it at ${leaves}`);
+
+		const sudden = await f.printed("app-login", "rotate-key", "--now");
+		expect(sudden).toContain("goes on accepting what they signed");
+		expect(sudden).toContain("ten minutes");
+	});
+
+	test("a change whose audit line cannot be written is not made", async () => {
+		const f = await apps();
+		await f.printed("app-login", "rotate-key");
+		const before = f.keys();
+		f.db.$client.exec(
+			"create trigger no_audit before insert on audit begin select raise(abort, 'no room'); end",
+		);
+		expect(await f.run("app-login", "rotate-key", "--now")).toBe(EXIT.failed);
+		expect(f.keys()).toEqual(before);
+	});
+
 	test("without the key file it changes nothing", async () => {
 		const f = await apps({ keyFile: false });
 		expect(await f.run("app-login", "rotate-key")).toBe(EXIT.failed);
