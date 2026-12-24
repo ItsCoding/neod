@@ -23,6 +23,7 @@ test("the Activity app shows the host, who uses what and the System section", as
 	await expect(sections.getByRole("link")).toHaveText([
 		/^Overview$/,
 		/^Processes$/,
+		/^Disk use$/,
 		/^Hardware$/,
 		/^Containers\s*\d*$/,
 		/^Machines\s*\d*$/,
