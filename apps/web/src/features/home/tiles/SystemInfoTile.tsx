@@ -63,5 +63,5 @@ export const systemInfoTile: TileDef = {
 	feature: "settings",
 	featureOff: "Needs Settings, which is off on this host.",
 	component: ({ size }) => <SystemInfoBody size={size} />,
-	open: () => "/settings/system",
+	open: () => "/settings/about",
 };

@@ -293,9 +293,9 @@ describe("Composer hints", () => {
 		expect(screen.getByText(/\/reload-plugins in the terminal/)).toBeTruthy();
 		expect(
 			screen
-				.getByRole("link", { name: /Security & keys/ })
+				.getByRole("link", { name: /Terminal & Claude Code/ })
 				.getAttribute("href"),
-		).toBe("/settings/security");
+		).toBe("/settings/terminal");
 	});
 
 	it("an outdated mod says to press Update and then Load", () => {

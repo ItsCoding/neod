@@ -172,13 +172,13 @@ describe("WebView: the frame and the ticket", () => {
 		expect(mocks.open).not.toHaveBeenCalled();
 	});
 
-	it("shows the server's reason and offers the network settings when the gateway is the problem", async () => {
+	it("shows the server's reason and offers Names & DNS when the gateway is the problem", async () => {
 		mocks.open.mockRejectedValueOnce(
 			new Error("Desktop apps need the gateway: lock the panel to it"),
 		);
 		view();
 		await screen.findByText(/Desktop apps need the gateway/);
-		expect(screen.getByText("Network settings")).toBeTruthy();
+		expect(screen.getByText("Open Names & DNS")).toBeTruthy();
 		expect(screen.queryByTitle("Wiki")).toBeNull();
 	});
 

@@ -123,7 +123,7 @@ function Block({ m }: { m: MachineDetail }) {
 			<div className="mch-web">
 				<p className="help">
 					<Icon name="info" size="sm" /> A web address needs the gateway.{" "}
-					<NavLink href="/settings/network">Set it up in Settings</NavLink>.
+					<NavLink href="/settings/names">Set it up in Settings</NavLink>.
 				</p>
 			</div>
 		);

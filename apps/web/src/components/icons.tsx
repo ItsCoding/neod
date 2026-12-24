@@ -116,16 +116,18 @@ import { cn } from "@/lib/utils";
  * One icon per concept (v1 polish, rule 1). The map the sidebars follow; a new row picks its icon from here:
  *
  *   concept                         icon                 not
- *   Network app, network segments   network              NAS shares, Docker networks, Settings > Network
+ *   Network app, network segments   network              NAS shares, Docker networks
+ *   Tailscale                       network              wifi
  *   NAS shares                      hard-drive           network
  *   Mounts                          plug                 server
  *   Docker networks                 share-2              network
- *   Settings > Network              wifi                 network
+ *   Settings > Names & DNS          globe                network
  *   Network devices                 monitor-smartphone
  *   Traffic / Activity              activity
  *   Speed                           gauge
  *   Automation, schedules           clock
  *   Connectivity (checks)           globe                (the Web apps use their own tiles)
+ *   SSH keys and API tokens         key
  *   Machine (VM)                    monitor              VM reserve (memory)
  *   VM reserve                      memory               monitor
  *   Stack                           layers

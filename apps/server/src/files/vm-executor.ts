@@ -62,7 +62,7 @@ export interface SshExecutor extends FilesExecutor {
 const notStarted = (machine: string, why = "") =>
 	/ssh key vault is (disabled|off)/i.test(why)
 		? `The ssh key vault is off, so neod cannot sign in to ${machine}. Run "sudo neo secrets init" on the server.`
-		: `neod could not start ssh on this server, so ${machine} was not asked. Check that the ssh key vault has a default key (Settings > Security & keys) and that the server's temporary folder can be written.`;
+		: `neod could not start ssh on this server, so ${machine} was not asked. Check that the ssh key vault has a default key (Settings > Keys & tokens) and that the server's temporary folder can be written.`;
 
 /**
  * A refusal of the driver (a machine that is stopped, no ssh key) as the "cannot be reached" of the file service. It comes

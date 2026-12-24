@@ -4,9 +4,9 @@ import { useFeatures } from "@/lib/features";
 import { visibleGroups } from "./sections";
 
 /**
- * The sidebar of the Settings window: one titled section per group (Account and security, Network, Apps and data, Appearance,
- * System), with the tile icon of each page. Backups is a link into the Backups app (marked with an arrow). A section whose
- * feature is off is left out, and a group with none is left out with it.
+ * The sidebar of the Settings window: one titled section per group (General, Account & security, Network & remote access, Apps &
+ * data, System), with the tile icon of each page. Backups and Disks are links into their apps (marked with an arrow). A section
+ * whose feature is off is left out, and a group with none is left out with it.
  */
 function useSettingsSidebar(): SidebarSection[] {
 	const features = useFeatures();
@@ -21,7 +21,7 @@ function useSettingsSidebar(): SidebarSection[] {
 			...(s.opens
 				? {
 						trail: "arrow-up-right" as const,
-						trailLabel: `Opens the ${s.label} app`,
+						trailLabel: `Opens the ${s.opens} app`,
 					}
 				: {}),
 		})),

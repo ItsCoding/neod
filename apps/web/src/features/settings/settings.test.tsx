@@ -20,7 +20,7 @@ import { ToastProvider } from "@/components/ui/toast";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
 import { confirmRequiredError } from "@/test/errors";
 import { mockViewport } from "@/test/media";
-import { SecurityKeysPage } from "./SecurityKeysPage";
+import { KeysPage } from "./KeysPage";
 import { SettingsPage } from "./SettingsPage";
 
 const api = vi.hoisted(() => ({
@@ -34,7 +34,7 @@ const api = vi.hoisted(() => ({
 		setDefault: { mutate: vi.fn() },
 	},
 	knownHosts: { list: { query: vi.fn() }, remove: { mutate: vi.fn() } },
-	statelock: { status: { query: vi.fn() } },
+	apiTokens: { list: { query: vi.fn() } },
 }));
 
 vi.mock("@/lib/trpc", () => ({ trpcClient: api }));
@@ -71,7 +71,7 @@ const host: KnownHost = {
 	firstSeenAt: T0,
 };
 
-/** Renders the settings pages in a memory router at `path` (only the two settings routes exist). */
+/** Renders the settings pages in a memory router at `path` (only these routes exist). */
 function renderAt(path: string) {
 	const root = createRootRoute();
 	const routeTree = root.addChildren([
@@ -82,8 +82,13 @@ function renderAt(path: string) {
 		}),
 		createRoute({
 			getParentRoute: () => root,
-			path: "/settings/security",
-			component: SecurityKeysPage,
+			path: "/settings/keys",
+			component: KeysPage,
+		}),
+		createRoute({
+			getParentRoute: () => root,
+			path: "/settings/appearance",
+			component: () => <p>appearance page</p>,
 		}),
 	]);
 	const router = createRouter({
@@ -116,11 +121,7 @@ beforeEach(() => {
 	mockViewport(true);
 	api.sshKeys.list.query.mockResolvedValue([ed, rsa]);
 	api.knownHosts.list.query.mockResolvedValue([host]);
-	api.statelock.status.query.mockResolvedValue({
-		configured: false,
-		lastUnlock: null,
-		failedSinceLast: 0,
-	});
+	api.apiTokens.list.query.mockResolvedValue([]);
 	api.sshKeys.generate.mutate.mockReset();
 	api.sshKeys.import.mutate.mockReset();
 	api.sshKeys.delete.mutate.mockReset();
@@ -134,12 +135,12 @@ beforeEach(() => {
 	});
 });
 
-describe("Security & keys: list", () => {
+describe("Keys & tokens: list", () => {
 	it.each(["light", "dark"])(
 		"lists the keys and the known host with the default marker in the %s theme",
 		async (theme) => {
 			document.documentElement.setAttribute("data-theme", theme);
-			renderAt("/settings/security");
+			renderAt("/settings/keys");
 			expect(await screen.findByText("neo-host.lan:22")).toBeTruthy();
 			expect(screen.getAllByText("id_neo_1").length).toBeGreaterThan(0);
 			expect(screen.getAllByText("laptop").length).toBeGreaterThan(0);
@@ -150,13 +151,13 @@ describe("Security & keys: list", () => {
 	);
 });
 
-describe("Security & keys: the vault is not available", () => {
+describe("Keys & tokens: the vault is not available", () => {
 	it("blocks Import and Generate with a reachable reason, names the way out and offers Try again", async () => {
 		const user = userEvent.setup();
 		api.sshKeys.list.query
 			.mockRejectedValueOnce(new Error("The key vault is not available"))
 			.mockResolvedValue([ed, rsa]);
-		renderAt("/settings/security");
+		renderAt("/settings/keys");
 		expect(await screen.findByText("Could not load the keys")).toBeTruthy();
 		expect(screen.getAllByText(/sudo neo secrets init/).length).toBeGreaterThan(
 			0,
@@ -184,7 +185,7 @@ describe("Security & keys: the vault is not available", () => {
 	});
 });
 
-describe("Security & keys: generate", () => {
+describe("Keys & tokens: generate", () => {
 	it("generates one key with the typed name and comment", async () => {
 		const user = userEvent.setup();
 		api.sshKeys.generate.mutate.mockResolvedValue({
@@ -192,7 +193,7 @@ describe("Security & keys: generate", () => {
 			name: "deploy",
 			comment: "ci",
 		});
-		renderAt("/settings/security");
+		renderAt("/settings/keys");
 		await user.click(
 			await screen.findByRole("button", { name: "Generate key" }),
 		);
@@ -221,7 +222,7 @@ describe("Security & keys: generate", () => {
 		"x".repeat(64),
 	])("rejects the name %s on the client", async (name) => {
 		const user = userEvent.setup();
-		renderAt("/settings/security");
+		renderAt("/settings/keys");
 		await user.click(
 			await screen.findByRole("button", { name: "Generate key" }),
 		);
@@ -236,13 +237,13 @@ describe("Security & keys: generate", () => {
 	});
 });
 
-describe("Security & keys: import", () => {
+describe("Keys & tokens: import", () => {
 	it("asks to sign in again when the server asks for a confirmation, then imports the key once confirmed", async () => {
 		const user = userEvent.setup();
 		api.sshKeys.import.mutate
 			.mockRejectedValueOnce(confirmRequiredError())
 			.mockResolvedValueOnce({ ...rsa, name: "tablet" });
-		renderAt("/settings/security");
+		renderAt("/settings/keys");
 		const form = await openImport(user);
 		await user.type(form.getByLabelText("Name"), "tablet");
 		fireEvent.change(form.getByLabelText("Private key"), {
@@ -265,7 +266,7 @@ describe("Security & keys: import", () => {
 	it("sends the key once and clears the secret from the form while the request is pending", async () => {
 		const user = userEvent.setup();
 		api.sshKeys.import.mutate.mockReturnValue(new Promise(() => {}));
-		renderAt("/settings/security");
+		renderAt("/settings/keys");
 		const form = await openImport(user);
 		await user.type(form.getByLabelText("Name"), "tablet");
 		fireEvent.change(form.getByLabelText("Private key"), {
@@ -293,7 +294,7 @@ describe("Security & keys: import", () => {
 
 	it("drops the typed key when the dialog is cancelled", async () => {
 		const user = userEvent.setup();
-		renderAt("/settings/security");
+		renderAt("/settings/keys");
 		const form = await openImport(user);
 		fireEvent.change(form.getByLabelText("Private key"), {
 			target: { value: PEM },
@@ -310,7 +311,7 @@ describe("Security & keys: import", () => {
 
 	it("reads a chosen key file into the form", async () => {
 		const user = userEvent.setup();
-		renderAt("/settings/security");
+		renderAt("/settings/keys");
 		const form = await openImport(user);
 		await user.upload(
 			form.getByLabelText("Key file"),
@@ -324,7 +325,7 @@ describe("Security & keys: import", () => {
 	});
 });
 
-describe("Security & keys: key actions", () => {
+describe("Keys & tokens: key actions", () => {
 	it("asks before deleting and shows the server's refusal", async () => {
 		const user = userEvent.setup();
 		api.sshKeys.delete.mutate.mockRejectedValue(
@@ -332,7 +333,7 @@ describe("Security & keys: key actions", () => {
 				"The default key cannot be deleted. Make another key the default first.",
 			),
 		);
-		renderAt("/settings/security");
+		renderAt("/settings/keys");
 		const [firstRow] = await screen.findAllByRole("button", {
 			name: "More actions",
 		});
@@ -360,7 +361,7 @@ describe("Security & keys: key actions", () => {
 	it("keeps the delete dialog open without an error when the sign-in is cancelled", async () => {
 		const user = userEvent.setup();
 		api.sshKeys.delete.mutate.mockRejectedValue(confirmRequiredError());
-		renderAt("/settings/security");
+		renderAt("/settings/keys");
 		const [firstRow] = await screen.findAllByRole("button", {
 			name: "More actions",
 		});
@@ -378,7 +379,7 @@ describe("Security & keys: key actions", () => {
 	it("warns about authorized_keys, then makes another key the default from its menu", async () => {
 		const user = userEvent.setup();
 		api.sshKeys.setDefault.mutate.mockResolvedValue({ ok: true });
-		renderAt("/settings/security");
+		renderAt("/settings/keys");
 		const rows = await screen.findAllByRole("button", { name: "More actions" });
 		await user.click(rows[1] as HTMLElement);
 		await user.click(
@@ -397,13 +398,13 @@ describe("Security & keys: key actions", () => {
 	});
 });
 
-describe("Security & keys: known hosts", () => {
+describe("Keys & tokens: known hosts", () => {
 	it("asks to sign in again when the server asks for a confirmation, then forgets the host once confirmed", async () => {
 		const user = userEvent.setup();
 		api.knownHosts.remove.mutate
 			.mockRejectedValueOnce(confirmRequiredError())
 			.mockResolvedValueOnce({ ok: true });
-		renderAt("/settings/security");
+		renderAt("/settings/keys");
 		await screen.findByText("neo-host.lan:22");
 		const rows = await screen.findAllByRole("button", { name: "More actions" });
 		await user.click(rows.at(-1) as HTMLElement);
@@ -427,7 +428,7 @@ describe("Security & keys: known hosts", () => {
 	it("confirms before forgetting a host", async () => {
 		const user = userEvent.setup();
 		api.knownHosts.remove.mutate.mockResolvedValue({ ok: true });
-		renderAt("/settings/security");
+		renderAt("/settings/keys");
 		await screen.findByText("neo-host.lan:22");
 		const rows = await screen.findAllByRole("button", { name: "More actions" });
 		await user.click(rows.at(-1) as HTMLElement);
@@ -448,11 +449,11 @@ describe("Security & keys: known hosts", () => {
 	});
 });
 
-describe("Security & keys: layout", () => {
+describe("Keys & tokens: layout", () => {
 	it("uses list rows below 720 px and a table from 720 px, with full-screen sheets on phone", async () => {
 		const user = userEvent.setup();
 		const viewport = mockViewport(false);
-		renderAt("/settings/security");
+		renderAt("/settings/keys");
 		await screen.findByText("id_neo_1");
 		expect(document.querySelector(".rt-list")).not.toBeNull();
 		expect(document.querySelector(".rt-table")).toBeNull();
@@ -469,21 +470,113 @@ describe("Security & keys: layout", () => {
 	});
 });
 
+describe("Keys & tokens: the API tokens", () => {
+	it("stands under the known hosts, headed API tokens", async () => {
+		renderAt("/settings/keys");
+		const tokens = await screen.findByRole("region", { name: "API tokens" });
+		expect(tokens.id).toBe("api-tokens");
+		expect(
+			within(tokens).getByRole("heading", { name: "API tokens" }),
+		).toBeTruthy();
+		expect(await within(tokens).findByText("No API tokens")).toBeTruthy();
+		const headings = screen
+			.getAllByRole("heading", { level: 2 })
+			.map((h) => h.textContent);
+		expect(headings).toEqual(["SSH key vault", "Known hosts", "API tokens"]);
+	});
+
+	it("is scrolled to by /settings/keys#api-tokens, once more when the lists above are there", async () => {
+		const scrolled: string[] = [];
+		Element.prototype.scrollIntoView = function (this: Element) {
+			scrolled.push(this.id);
+		};
+		let answer: (hosts: KnownHost[]) => void = () => {};
+		api.knownHosts.list.query.mockReturnValue(
+			new Promise((resolve) => {
+				answer = resolve;
+			}),
+		);
+		try {
+			renderAt("/settings/keys#api-tokens");
+			await waitFor(() => expect(scrolled).toEqual(["api-tokens"]));
+			answer([host]);
+			await waitFor(() =>
+				expect(scrolled).toEqual(["api-tokens", "api-tokens"]),
+			);
+		} finally {
+			Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+		}
+	});
+
+	it("takes the focus on arrival by /settings/keys#api-tokens", async () => {
+		Element.prototype.scrollIntoView = () => {};
+		try {
+			renderAt("/settings/keys#api-tokens");
+			const tokens = await screen.findByRole("region", { name: "API tokens" });
+			await waitFor(() => expect(document.activeElement).toBe(tokens));
+			expect(tokens.tabIndex).toBe(-1);
+		} finally {
+			Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+		}
+	});
+
+	it.each(["wheel", "touchmove", "pointerdown", "keydown"])(
+		"is not pulled back to when a list arrives late, after a %s of the user",
+		async (input) => {
+			const scrolled: string[] = [];
+			Element.prototype.scrollIntoView = function (this: Element) {
+				scrolled.push(this.id);
+			};
+			let answer: (hosts: KnownHost[]) => void = () => {};
+			api.knownHosts.list.query.mockReturnValue(
+				new Promise((resolve) => {
+					answer = resolve;
+				}),
+			);
+			try {
+				renderAt("/settings/keys#api-tokens");
+				await waitFor(() => expect(scrolled).not.toEqual([]));
+				// the router scrolls to the fragment once by itself; let that pass
+				await new Promise((resolve) => setTimeout(resolve, 50));
+				const before = scrolled.length;
+				document.body.dispatchEvent(new Event(input, { bubbles: true }));
+				answer([host]);
+				await screen.findByText("neo-host.lan:22");
+				expect(scrolled).toHaveLength(before);
+			} finally {
+				Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+			}
+		},
+	);
+
+	it("is not scrolled to without the fragment", async () => {
+		const scroll = vi.fn();
+		Element.prototype.scrollIntoView = scroll;
+		try {
+			renderAt("/settings/keys");
+			await screen.findByText("neo-host.lan:22");
+			expect(scroll).not.toHaveBeenCalled();
+		} finally {
+			Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+		}
+	});
+});
+
 describe("Settings section list", () => {
-	it("redirects /settings to Security & keys on desktop", async () => {
+	it("redirects /settings to Appearance & Dock on desktop", async () => {
 		const router = renderAt("/settings");
 		await waitFor(() =>
-			expect(router.state.location.pathname).toBe("/settings/security"),
+			expect(router.state.location.pathname).toBe("/settings/appearance"),
 		);
 	});
 
-	it("shows Security & keys as the only section on phone and opens it", async () => {
+	it("lists Keys & tokens on the phone and opens it", async () => {
 		const user = userEvent.setup();
 		mockViewport(false);
 		const router = renderAt("/settings");
-		await user.click(await screen.findByText("Security & keys"));
+		await user.click(await screen.findByText("Keys & tokens"));
 		await waitFor(() =>
-			expect(router.state.location.pathname).toBe("/settings/security"),
+			expect(router.state.location.pathname).toBe("/settings/keys"),
 		);
 	});
 });

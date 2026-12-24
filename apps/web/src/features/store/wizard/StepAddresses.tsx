@@ -65,7 +65,7 @@ export function StepAddresses({ ctx, state, update }: StepProps) {
 		<>
 			{homeSuffix ? null : (
 				<p className="sto-note muted">
-					Home addresses need neod's gateway (Settings › Network).
+					Home addresses need neod's gateway (Settings › Names & DNS).
 				</p>
 			)}
 			{zones.length > 0 ? null : (

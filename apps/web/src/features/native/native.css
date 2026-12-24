@@ -494,6 +494,27 @@ header.nx-nav {
 	justify-content: flex-end;
 	min-width: 0;
 }
+/* A 320 px phone: the title keeps its room. Where the back label does not fit beside its chevron, it wraps to a second line
+   that the button cuts off; the button keeps its name ("Back to Settings"). */
+@media (max-width: 359.98px) {
+	header.nx-nav {
+		grid-template-columns: minmax(28px, 1fr) auto 1fr;
+	}
+	.nx-nav-back {
+		flex-wrap: wrap;
+		align-content: flex-start;
+		min-width: 0;
+		height: 44px;
+		overflow: hidden;
+	}
+	.nx-nav-back > * {
+		height: 44px;
+		line-height: 44px;
+	}
+	.nx-nav-t {
+		max-width: calc(100vw - 72px);
+	}
+}
 .nx-nav-act,
 .nx-nav-r .kebab {
 	display: grid;

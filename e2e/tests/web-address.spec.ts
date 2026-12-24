@@ -6,7 +6,7 @@ import {
 import { appFrame, gotoApp } from "../fixtures/native.ts";
 import { firstRunSetup } from "../fixtures/session.ts";
 
-// The web address of a machine on the mock host: the gateway is set up in Settings > Network first, then a name and a
+// The web address of a machine on the mock host: the gateway is set up in Settings > Names & DNS first, then a name and a
 // port are saved in the machine's Publishing tab (Internal address), the route line and the links appear, Verify answers, and removing the
 // address takes the links away. The mock's machines have private addresses (dev-debian-01 is 192.168.1.41).
 test.use({
@@ -30,7 +30,7 @@ test("a machine's web address: save, see the links, verify, remove", async ({
 		machines.getByText(/A web address needs the gateway/),
 	).toBeVisible();
 
-	await gotoApp(page, "/settings/network");
+	await gotoApp(page, "/settings/names");
 	await settings.getByLabel("Base domain").fill("example.test");
 	await settings.getByLabel("Cloudflare API token").fill(FAKE_CLOUDFLARE_TOKEN);
 	await settings

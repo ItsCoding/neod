@@ -213,11 +213,11 @@ describe("the phone's section list", () => {
 		mockViewport(false);
 		const first = wrap(<SettingsPage />);
 		expect(await screen.findByText("Updates")).toBeTruthy();
-		expect(screen.getByText("neod updates and host reboot")).toBeTruthy();
+		expect(screen.getByText("neod releases and going back")).toBeTruthy();
 		first.unmount();
 		api.features.list.query.mockResolvedValue(["home", "settings"]);
 		wrap(<SettingsPage />);
-		await screen.findByText("Security & keys");
+		await screen.findByText("Keys & tokens");
 		await waitFor(() => expect(screen.queryByText("Updates")).toBeNull());
 	});
 });

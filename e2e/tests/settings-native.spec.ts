@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "../fixtures/mock-server.ts";
-import { appFrame, gotoApp } from "../fixtures/native.ts";
+import { appFrame, gotoApp, openFromDock } from "../fixtures/native.ts";
 import { firstRunSetup } from "../fixtures/session.ts";
 
 // Settings in the native shell (native UI A2): the sidebar of the window (the grouped list on the phone), Appearance & Dock,
@@ -47,30 +47,34 @@ test("the sidebar lists the sections of Settings, with no strip of tabs, and Bac
 	const settings = appFrame(page, "settings");
 	// a wide window opens on the first section
 	await expect(
-		settings.getByRole("heading", { name: "Security & keys", level: 1 }),
+		settings.getByRole("heading", { name: "Appearance & Dock", level: 1 }),
 	).toBeVisible();
 	const nav = settings.getByRole("navigation", { name: "Settings sections" });
 	await expect(nav.getByRole("link")).toHaveText([
-		"Security & keys",
-		"API tokens",
-		"This device",
-		"Network",
-		"Access by network",
-		"Backups",
-		"Notifications",
 		"Appearance & Dock",
+		"This device",
+		"Sign-in security",
+		"Keys & tokens",
+		"Names & DNS",
+		"Tailscale",
+		"Access by network",
+		"Terminal & Claude Code",
+		"Backups",
+		"Disks",
 		"Boxes",
-		"System",
+		"Notifications",
 		"About",
 	]);
 	// the network pages sit together under one title, not on tabs far apart
-	await expect(nav.getByRole("group", { name: "Network" })).toBeVisible();
+	await expect(
+		nav.getByRole("group", { name: "Network & remote access" }),
+	).toBeVisible();
 	await expect(settings.getByRole("tablist")).toHaveCount(0);
 	// the title bar keeps the app's name; the page has its own heading
 	await expect(win(page, "Settings")).toBeVisible();
-	await nav.getByRole("link", { name: "API tokens" }).click();
+	await nav.getByRole("link", { name: "Keys & tokens" }).click();
 	await expect(
-		settings.getByRole("heading", { name: "API tokens", level: 1 }),
+		settings.getByRole("heading", { name: "Keys & tokens", level: 1 }),
 	).toBeVisible();
 	await expect(win(page, "Settings")).toHaveCount(1);
 });
@@ -84,19 +88,22 @@ test("Settings opens its pages from the list on the phone and the bar goes back 
 	await firstRunSetup(page, server);
 	await gotoApp(page, "/settings");
 	const settings = appFrame(page, "settings");
-	await expect(settings.getByText("Account and security")).toBeVisible();
-	await openSection(page, true, "API tokens");
-	await expect(settings.getByText("Account and security")).toHaveCount(0);
+	await expect(settings.getByText("Account & security")).toBeVisible();
+	await openSection(page, true, "Keys & tokens");
+	await expect(settings.getByText("Account & security")).toHaveCount(0);
 	await settings.getByRole("button", { name: "Back to Settings" }).click();
-	await expect(settings.getByText("Account and security")).toBeVisible();
-	// the groups end with Appearance & Dock, Boxes, System and About
+	await expect(settings.getByText("Account & security")).toBeVisible();
+	// the groups begin with General and end with System
 	const hrefs = await settings
 		.locator("[data-href]")
 		.evaluateAll((rows) => rows.map((r) => r.getAttribute("data-href")));
-	expect(hrefs.slice(-4)).toEqual([
+	expect(hrefs.slice(0, 2)).toEqual([
 		"/settings/appearance",
+		"/settings/device",
+	]);
+	expect(hrefs.slice(-3)).toEqual([
 		"/settings/boxes",
-		"/settings/system",
+		"/settings/notifications",
 		"/settings/about",
 	]);
 });
@@ -249,4 +256,64 @@ test("desktop: Keyboard shortcuts on This device opens the shell's dialog", asyn
 	await expect(
 		page.getByRole("dialog", { name: /Keyboard shortcuts/ }),
 	).toBeVisible();
+});
+
+test("the search finds a page of Settings under its old name", async ({
+	page,
+	server,
+	isMobile,
+}) => {
+	await firstRunSetup(page, server);
+	await gotoApp(page, "/settings/device");
+	if (isMobile) {
+		await openFromDock(page, "All apps");
+		await page.getByRole("searchbox", { name: "Search apps" }).fill("system");
+		await page.getByRole("button", { name: "About Settings" }).click();
+	} else {
+		await page.keyboard.press("ControlOrMeta+k");
+		await page.getByRole("combobox", { name: /Search apps/ }).fill("system");
+		await page.getByRole("option").filter({ hasText: "About" }).first().click();
+	}
+	// (the phone has its title in the bar, so the check is a card of the page)
+	await expect(
+		appFrame(page, "settings").getByRole("region", { name: "About neod" }),
+	).toBeVisible();
+});
+
+test("on a 320 px phone the bar keeps the whole title, and the way back keeps its name", async ({
+	page,
+	server,
+	isMobile,
+}) => {
+	test.skip(!isMobile, "the phone's bar");
+	await firstRunSetup(page, server);
+	const settings = appFrame(page, "settings");
+	const back = settings.getByRole("button", { name: "Back to Settings" });
+	const title = settings.locator(".nx-nav-t");
+	/** The word beside the chevron is inside the button, not on the line the button cuts off. */
+	const labelShows = () =>
+		back.evaluate((button) => {
+			const label = button.querySelector("span") as HTMLElement;
+			return (
+				label.getBoundingClientRect().top <
+				button.getBoundingClientRect().bottom - 1
+			);
+		});
+	const titleFits = () =>
+		title.evaluate((el) => el.scrollWidth <= el.clientWidth);
+
+	await page.setViewportSize({ width: 320, height: 640 });
+	await gotoApp(page, "/settings/terminal");
+	await expect(title).toHaveText("Terminal & Claude Code");
+	await expect.poll(titleFits).toBe(true);
+	await expect.poll(labelShows).toBe(false);
+	await expect(back).toBeVisible();
+
+	// a short title leaves the word its room, and so does a wider phone
+	await gotoApp(page, "/settings/about");
+	await expect.poll(labelShows).toBe(true);
+	await page.setViewportSize({ width: 390, height: 844 });
+	await gotoApp(page, "/settings/terminal");
+	await expect.poll(titleFits).toBe(true);
+	await expect.poll(labelShows).toBe(true);
 });
