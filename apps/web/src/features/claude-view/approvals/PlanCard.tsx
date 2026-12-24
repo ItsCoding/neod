@@ -1,6 +1,7 @@
 import type { ApprovalView } from "@neo/server";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
+import { useKeepMounted } from "@/lib/window";
 import { Countdown } from "./Countdown";
 import { answerButton, useAnswerLock } from "./context";
 import { Extras, FactorNote, FlagLines } from "./Extras";
@@ -26,6 +27,10 @@ export function PlanCard({
 	// disabled while a send is under way, and for a moment after the cards moved (the dock says so)
 	const locked = useAnswerLock();
 	const busy = sending || locked;
+	// the typed feedback is in this card only
+	useKeepMounted(
+		view.state === "pending" && now < view.deadline && feedback.trim() !== "",
+	);
 	if (view.display.type !== "plan") return null;
 	const { plan, planFilePath } = view.display;
 	const open = view.state === "pending" && now < view.deadline;
