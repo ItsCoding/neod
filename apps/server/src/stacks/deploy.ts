@@ -104,8 +104,11 @@ export class Deployer {
 			);
 	}
 
-	/** The stacks whose deploy is on its way to a job: nothing else may begin on their folders. */
-	private readonly starting = new Set<string>();
+	/**
+	 * The stacks whose deploy is on its way to a job, and how many calls are: nothing else may begin on their folders
+	 * before the last of them is through.
+	 */
+	private readonly starting = new Map<string, number>();
 
 	isStarting(name: string): boolean {
 		return this.starting.has(name);
@@ -116,12 +119,13 @@ export class Deployer {
 		row: StackRow,
 		input: StartDeployInput,
 	): Promise<{ jobId: string; rev: number }> {
-		const first = !this.starting.has(row.name);
-		this.starting.add(row.name);
+		this.starting.set(row.name, (this.starting.get(row.name) ?? 0) + 1);
 		try {
 			return await this.startJob(row, input);
 		} finally {
-			if (first) this.starting.delete(row.name);
+			const left = (this.starting.get(row.name) ?? 1) - 1;
+			if (left > 0) this.starting.set(row.name, left);
+			else this.starting.delete(row.name);
 		}
 	}
 
