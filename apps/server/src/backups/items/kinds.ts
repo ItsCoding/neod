@@ -61,8 +61,14 @@ export interface ItemKindDriver {
 	list(): DriverItem[];
 	/** Runs of this kind's items, newest first. */
 	runs(query: RunQuery): BackupRunView[];
-	/** Real restore points of one item (snapshots after retention), newest first. */
-	points(itemId: string): Promise<RestorePointView[]>;
+	/**
+	 * Real restore points of one item (snapshots after retention), newest first. `forSheet`: also say what only the server can
+	 * know about restoring each one (a kind that has nothing to say ignores it).
+	 */
+	points(
+		itemId: string,
+		opts?: { forSheet?: boolean },
+	): Promise<RestorePointView[]>;
 	/** Starts a backup; rejects with CONFLICT ("busy: ...") while the item is busy with something else. */
 	start(
 		itemId: string,

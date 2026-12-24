@@ -24,6 +24,7 @@ import type { StackRow } from "../../../stacks/store.js";
 import { pointRun } from "../../cleanup.js";
 import { stackTag } from "../../docker/restic.js";
 import type { DockerBackupService } from "../../docker/service.js";
+import { heldUnnamed } from "../../docker/unnamed.js";
 import { DumpsService } from "../../dumps/service.js";
 import type { DriverItem, ItemKindDriver, RunQuery } from "../kinds.js";
 import { ItemStore } from "../store.js";
@@ -92,6 +93,7 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 		list() {
 			return d.docker.backedUpStacks().map((row): DriverItem => {
 				const eff = d.docker.effective(row);
+				const gone = d.docker.missingGoneParts(row.id);
 				return {
 					id: stackItemId(row.id),
 					name: row.name,
@@ -103,7 +105,9 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 					savedAt: eff.savedAt,
 					links: { app: `/docker/${encodeURIComponent(row.name)}` },
 					// a bind mount (or a volume) that is switched on but not in the newest backup: the item is incomplete
-					missing: d.docker.missingParts(row.id),
+					missing: d.docker.missingParts(row.id).slice(0, 50),
+					// an unnamed volume the app does not have now: no next backup takes that one
+					...(gone.length > 0 ? { missingGone: gone.slice(0, 50) } : {}),
 				};
 			});
 		},
@@ -148,10 +152,18 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 				.run();
 		},
 
-		async points(itemId): Promise<RestorePointView[]> {
+		async points(itemId, opts): Promise<RestorePointView[]> {
 			const row = stack(itemId);
 			if (!d.docker.configured()) return [];
-			return (await d.docker.snapshotsWithTag(stackTag(row.name))).map((s) => ({
+			const snapshots = await d.docker.snapshotsWithTag(stackTag(row.name));
+			const judged = opts?.forSheet
+				? await d.docker.judgeRestores(row.name, snapshots).catch((error) => {
+						// without Docker nothing can be judged: the list is still shown, and a restore judges again
+						d.onError?.("the restore points could not be judged", error);
+						return undefined;
+					})
+				: undefined;
+			return snapshots.map((s) => ({
 				pointId: s.id,
 				at: s.time,
 				bytes: s.bytes,
@@ -164,6 +176,10 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 				...(bindKeysOfTags(s.tags).length > 0
 					? { binds: bindKeysOfTags(s.tags) }
 					: {}),
+				...(heldUnnamed(s.tags).length > 0
+					? { unnamed: heldUnnamed(s.tags).slice(0, 400) }
+					: {}),
+				...judged?.get(s.id),
 			}));
 		},
 
@@ -254,6 +270,15 @@ export function createStackDriver(d: StackDriverDeps): ItemKindDriver {
 			};
 			const bindStep = (key: string) => () =>
 				one({ kind: "bind", key }, bindHere(key) ? "in-place" : "copy");
+			// every volume must have somewhere to go before the first step stops or moves anything
+			if (target === "in-place")
+				await d.docker.checkVolumeRestores(
+					row.name,
+					listed.id,
+					listed.tags
+						.filter((t) => t.startsWith("volume:"))
+						.map((t) => t.slice(7)),
+				);
 			// the bind mounts that come back as a copy (all of them for a copy, the ones the stack cannot take back for in place) are
 			// written into neo's restore area: together they must fit beside the reserve before the first step stops or moves anything
 			const copied = binds.filter((key) => !bindHere(key));

@@ -1,3 +1,4 @@
+import { ANONYMOUS_VOLUME } from "@neo/shared";
 import { Banner } from "@/components/ui/banner";
 import { Skeleton } from "@/components/ui/empty";
 import { RadioCards } from "@/components/ui/fields";
@@ -39,7 +40,15 @@ export function BackupStep({ item, draft, update, ctx }: StepProps) {
 					<RadioCards
 						name="bk-restore-point"
 						value={draft.pointId ?? ""}
-						onValueChange={(pointId) => update({ pointId })}
+						onValueChange={(pointId) =>
+							// which unnamed volumes there are to pick goes by the backup: another one starts at the whole again
+							update(
+								draft.what.kind === "volume" &&
+									ANONYMOUS_VOLUME.test(draft.what.name)
+									? { pointId, what: { kind: "whole" } }
+									: { pointId },
+							)
+						}
 						options={points.map((p) => ({
 							value: p.pointId,
 							title: formatDateTime(p.at, ctx.zone),

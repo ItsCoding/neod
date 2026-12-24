@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
+	ANONYMOUS_VOLUME,
 	type BackupItemView,
 	bindTag,
 	HostFoldersConfig,
@@ -17,6 +18,7 @@ import type { StackRow } from "../../stacks/store.js";
 import { checkBind } from "../docker/binds.js";
 import type { DockerBackupService } from "../docker/service.js";
 import { stampOf } from "../docker/service.js";
+import { placeWords, type VolumeRestorePlan } from "../docker/unnamed.js";
 import { ASIDE_EXCLUDE } from "../folders/aside.js";
 import {
 	checkHostFolder,
@@ -57,6 +59,8 @@ export interface FilesPlanDeps {
 		| "stackConfig"
 		| "stackBusy"
 		| "assertCopyRoom"
+		| "volumePlan"
+		| "planReader"
 	>;
 	jobs: Pick<JobService, "start">;
 	db: Db;
@@ -174,7 +178,7 @@ export class FilesRestore {
 				id: row.id as never,
 				stop: inPlace && config.stopDuringBackup,
 			};
-			if (inPlace) roots = await this.stackRoots(row.name, paths);
+			if (inPlace) roots = await this.stackRoots(row, point.snapshotId, paths);
 		} else {
 			for (const path of paths)
 				if (!snap.paths.some((s) => path === s || path.startsWith(`${s}/`)))
@@ -209,6 +213,12 @@ export class FilesRestore {
 			stamp,
 			destDir,
 		};
+		// planning reads the repository, which takes a while: something may have started on the stack since
+		if (stack && this.d.restic.stackBusy(stack.name))
+			throw new NeoError(
+				"CONFLICT",
+				`${stack.name} is busy with another operation`,
+			);
 		const job = await this.d.jobs.start("files.restore", params);
 		this.record(kind, item, job.id, runId);
 		return { jobId: job.id };
@@ -298,19 +308,29 @@ export class FilesRestore {
 
 	/** In place for a stack: each picked path lies in a volume that exists now (not on the NAS) or in the project folder. */
 	private async stackRoots(
-		stackName: string,
+		row: StackRow,
+		snapshotId: string,
 		paths: string[],
 	): Promise<FilesRestoreParams["roots"]> {
+		const stackName = row.name;
 		const mounts = await this.d.restic.mountsOf(stackName);
 		const byRoot = new Map<string, string[]>();
 		const binds = new Map<string, string>();
+		/** The unnamed volumes among the roots: the volume of today each goes into. */
+		const unnamed = new Map<
+			string,
+			{ volume: string; label: string; at: VolumeRestorePlan["at"] }
+		>();
+		const read = this.d.restic.planReader(row);
 		for (const path of paths) {
 			const root = stackRootOf(path) as string;
-			if (path === root)
+			if (path === root) {
+				const name = path.slice(STACK_TREE.length + 1);
 				throw new NeoError(
 					"INVALID",
-					`${path.slice(STACK_TREE.length + 1)} is a whole volume or folder; restore it from What, or pick what is inside`,
+					`${ANONYMOUS_VOLUME.test(name) ? "An unnamed volume" : name} is a whole volume or folder; restore it from What, or pick what is inside`,
 				);
+			}
 			const key = bindKeyOfRoot(root);
 			if (key) {
 				// a bind mount: still one of the stack's, a folder, one a restore may write over (the rules of the host folders)
@@ -341,7 +361,20 @@ export class FilesRestore {
 					);
 			} else {
 				const name = root.slice(STACK_TREE.length + 1);
-				if (!mounts.some((m) => m.id === `volume:${name}` && m.backupable))
+				const plan = await this.d.restic.volumePlan(
+					row,
+					snapshotId,
+					name,
+					true,
+					read,
+				);
+				if (plan.place)
+					unnamed.set(root, {
+						volume: plan.into,
+						at: plan.at,
+						label: `the unnamed volume ${placeWords(plan.place)}`,
+					});
+				else if (!mounts.some((m) => m.id === `volume:${name}` && m.backupable))
 					throw new NeoError(
 						"NOT_FOUND",
 						`The volume ${name} does not exist (or is on the NAS); restore it as a copy`,
@@ -352,9 +385,16 @@ export class FilesRestore {
 				throw new NeoError("INVALID", `${path} cannot be restored in place`);
 			byRoot.set(root, [...(byRoot.get(root) ?? []), rel]);
 		}
+		const targets = [...unnamed.values()].map((u) => u.volume);
+		if (new Set(targets).size !== targets.length)
+			throw new NeoError(
+				"CONFLICT",
+				"Files of two volumes of this backup would go into the same volume. Restore them as a copy, or one volume at a time.",
+			);
 		return [...byRoot].map(([snapshotRoot, rels]) => ({
 			snapshotRoot,
 			rels,
+			...unnamed.get(snapshotRoot),
 			...(binds.has(snapshotRoot)
 				? { bindSource: binds.get(snapshotRoot) as string }
 				: {}),
