@@ -34,6 +34,7 @@ describe("where the public service listens", () => {
 			listenTargetOf(
 				{ LISTEN_FDS: "1", LISTEN_PID: "42", NEO_DROP_PUBLIC_PORT: 8460 },
 				42,
+				PORT,
 			).kind,
 		).toBe("fd");
 		expect(listenTargetOf({ NEO_DROP_PUBLIC_PORT: 8460 }, 42, PORT)).toEqual({
@@ -46,7 +47,11 @@ describe("where the public service listens", () => {
 		expect(() => listenTargetOf({}, 42, PORT)).toThrow(/nothing to listen on/);
 		// the name of the test port is the caller's: another service's does not count
 		expect(() =>
-			listenTargetOf({ NEO_DROP_PUBLIC_PORT: 8460 }, 42, "NEO_OTHER_PORT"),
+			listenTargetOf(
+				{ NEO_DROP_PUBLIC_PORT: 8460 } as { LISTEN_FDS?: string },
+				42,
+				"NEO_OTHER_PORT",
+			),
 		).toThrow(/no NEO_OTHER_PORT/);
 	});
 });
