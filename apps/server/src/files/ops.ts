@@ -2604,11 +2604,21 @@ function buildOps(options: OpsOptions): Ops {
 					process.umask(0o002);
 				}
 				switch (request.op) {
-					case "home":
+					case "home": {
+						const home =
+							root === undefined ? os.homedir() : (options.home ?? "/");
+						// A machine's account can be without its home folder; no place is made of one that is not there.
+						const homeMissing =
+							root === undefined &&
+							!(await stat(home).then(
+								(found) => found.isDirectory(),
+								() => false,
+							));
 						return {
 							result: {
-								home: root === undefined ? os.homedir() : (options.home ?? "/"),
+								home,
 								user,
+								...(homeMissing ? { homeMissing } : {}),
 								// The account the helper runs as: what a folder made in the home folder belongs to.
 								// Left out where the platform has no ids: a made-up 0 would pass for root.
 								...(process.getuid && process.getgid
@@ -2616,6 +2626,7 @@ function buildOps(options: OpsOptions): Ops {
 									: {}),
 							},
 						};
+					}
 					case "resolve":
 						return await resolvePaths(request.paths, request.avoid ?? []);
 					case "list":

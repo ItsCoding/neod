@@ -14,7 +14,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { NeoError } from "@neo/shared";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import {
+	afterEach,
+	beforeEach,
+	describe,
+	expect,
+	onTestFinished,
+	test,
+	vi,
+} from "vitest";
 import {
 	createFakeVm,
 	type FakeVm,
@@ -767,6 +775,27 @@ describe("a machine that cannot serve files says why", () => {
 		const message = await code(side.service.home());
 		expect(message).toContain("ssh key vault");
 		expect(message).not.toMatch(/EACCES|neo-ssh|\/run/);
+	});
+
+	test("a machine account without its home folder has no Home, at the cost of no further call", async () => {
+		vi.stubEnv("HOME", join(dir, "gone"));
+		onTestFinished(() => void vi.unstubAllEnvs());
+		const vm = createFakeVm({ node: "ok" });
+		fakes.push(vm);
+		const service = new FilesService({
+			executor: createSshExecutor({ driver: () => vm.driver, target: "vm1" }),
+			machine: "vm1",
+			placesExist: true,
+			user: "vm1",
+			maxUploadBytes: 100,
+		});
+		const home = await service.home();
+		expect(home.places.map((p) => [p.id, p.available])).toEqual([
+			["home", false],
+			["host", true],
+		]);
+		// the Node probe and the home answer
+		expect(vm.started).toBe(2);
 	});
 
 	test("a pinned host key that changed is told as it is", async () => {

@@ -413,15 +413,17 @@ export class FilesService {
 		// refused for want of a slot must not look like a place that is not there.
 		const places: FilePlace[] = [];
 		for (const place of wanted) {
+			const gone = place.id === "home" && result.homeMissing === true;
 			const available =
-				this.#placesExist ||
-				(await this.#quickCall({
-					op: "stat",
-					path: place.path,
-				}).then(
-					() => true,
-					() => false,
-				));
+				!gone &&
+				(this.#placesExist ||
+					(await this.#quickCall({
+						op: "stat",
+						path: place.path,
+					}).then(
+						() => true,
+						() => false,
+					)));
 			// Removable drives: a place for each one that is mounted (a folder of its own below /media/neo each).
 			if (place.id === "drives") {
 				const entries = available
