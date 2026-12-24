@@ -76,6 +76,7 @@ import {
 	forgetOtherNeod,
 	markOtherNeod,
 	otherNeodProblem,
+	otherNeodsOf,
 } from "../gateway/other-neod.js";
 import { RouteStore } from "../gateway/routes.js";
 import { readGatewaySettings, setGatewayLocked } from "../gateway/service.js";
@@ -84,13 +85,18 @@ import { generateKeyFile, loadKeyFile } from "../secrets/keyfile.js";
 import { unwrapWithRecovery, wrapKeyForRecovery } from "../secrets/recovery.js";
 import { generateEd25519 } from "../secrets/sshkey.js";
 import { SecretStore } from "../secrets/store.js";
-import { addAlsoAt, parseAlsoAt, removeAlsoAt } from "../settings/also-at.js";
+import {
+	addAlsoAt,
+	parseAlsoAt,
+	readAlsoAt,
+	removeAlsoAt,
+} from "../settings/also-at.js";
 import { EXIT } from "./exit.js";
 import type { RestoreSelfDeps } from "./restore-self.js";
 import type { WallCheckCliDeps } from "./wall-check.js";
 
 const USAGE =
-	"Usage: neo reset-password | disable-2fa | sessions revoke [<session-id>] | signin unlock | device list | device approve [--button] | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none | gateway other-neod <label> --host <name> | gateway other-neod <label> off | gateway also-at <url> | gateway also-at off <url> | app-login show [--keys] | app-login owner --email <address|none> [--name <display name>] | app-login rotate-key [--now] | app-login public [<hostname> tell on|off [--nothing-else-reaches-it]] | app-login guest list | app-login guest add --name <name> --email <address> --short <short name> | app-login guest link|off|on|remove|undo <short name> | app-login guest give|take <short name> <label> | app-login guest passkey-remove <short name> <id> | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)";
+	"Usage: neo reset-password | disable-2fa | sessions revoke [<session-id>] | signin unlock | device list | device approve [--button] | device revoke <id> | passkey list | passkey remove <id> | passkey only-off | setup-token | access reset | secrets init | secrets recover | keygen --default | gateway status | gateway unlock | gateway route-auth <label> none | gateway other-neod <label> --host <name> [--yes] | gateway other-neod <label> off | gateway also-at <url> | gateway also-at off <url> | app-login show [--keys] | app-login owner --email <address|none> [--name <display name>] | app-login rotate-key [--now] | app-login public [<hostname> tell on|off [--nothing-else-reaches-it]] | app-login guest list | app-login guest add --name <name> --email <address> --short <short name> | app-login guest link|off|on|remove|undo <short name> | app-login guest give|take <short name> <label> | app-login guest passkey-remove <short name> <id> | backups restore-self [--share <server>:/<export> --folder <folder> | --repo <path>] [--snapshot <id>] [--yes] | docker wall-check   (database: NEO_DB, default /var/lib/neo/neo.db; key file: NEO_SECRET_KEY, default /var/lib/neo/secret.key)";
 /**
  * A name from the database as one safe field on the terminal: control, C1, separator and bidi characters (and the tab that splits the
  * columns) print as `\u{hex}`, so a name cannot act on the terminal or make a line read differently from what it is.
@@ -912,6 +918,7 @@ function markAddress(
 	now: number,
 	label: string,
 	host: string | undefined,
+	yes: boolean,
 	io: CliIo,
 ): number {
 	const route = new RouteStore(db, () => now)
@@ -940,8 +947,15 @@ function markAddress(
 			action: "gateway.other-neod off",
 			target: label,
 		});
+		// an address with sign-in says what it was built for, so neod can turn the old route away; any other goes on as it
+		// was until Caddy has the new one
 		io.out(
-			`${label}: no longer marked. Within a minute the gateway serves it like any other app.`,
+			route.auth === "login"
+				? `${label}: no longer marked. Nobody gets in there until the gateway has loaded the change, within a minute.`
+				: `${label}: no longer marked. Its sign-in cookies still pass until the gateway has loaded the change: within a minute, unless it cannot load (the panel's overview says so).`,
+		);
+		io.out(
+			`On the other server, run: sudo neo gateway also-at off https://${label}.${zone}`,
 		);
 		return EXIT.done;
 	}
@@ -950,11 +964,19 @@ function markAddress(
 		io.err(problem);
 		return EXIT.failed;
 	}
+	if (!yes && storedClient(db, route.owner)?.policy.tellApp) {
+		io.err(
+			`${label} tells its app who signed in. Marked as another neod it is told nothing: the app gets no name for anybody, guests included, while the panel still shows "Tell the app" as on. Another neod reads no such name; an ordinary app may take everybody without one for its owner.`,
+		);
+		io.err("To mark it all the same, run the command again with --yes.");
+		return EXIT.failed;
+	}
 	markOtherNeod(db, now, route.owner, host);
 	writeAudit(db, now, {
 		actor: ACTOR,
 		action: "gateway.other-neod on",
 		target: label,
+		detail: { host },
 	});
 	io.out(
 		`${label}: marked as another neod. Within a minute its own sign-in cookies and headers pass to it, under the name ${host}.`,
@@ -981,6 +1003,7 @@ function alsoAt(
 		writeAudit(db, now, {
 			actor: ACTOR,
 			action: `gateway.also-at ${add ? "add" : "remove"}`,
+			target: origin,
 		});
 	io.out(
 		add
@@ -1099,7 +1122,8 @@ export async function runNeo(
 		sub === "other-neod" &&
 		(rest.length === 2
 			? rest[1] === "off"
-			: rest.length === 3 && rest[1] === "--host");
+			: rest[1] === "--host" &&
+				(rest.length === 3 || (rest.length === 4 && rest[3] === "--yes")));
 	const also =
 		command === "gateway" &&
 		sub === "also-at" &&
@@ -1109,7 +1133,14 @@ export async function runNeo(
 		try {
 			runMigrations(db);
 			return marking
-				? markAddress(db, now(), rest[0] ?? "", rest[2], io)
+				? markAddress(
+						db,
+						now(),
+						rest[0] ?? "",
+						rest[2],
+						rest[3] === "--yes",
+						io,
+					)
 				: alsoAt(db, now(), rest.at(-1) ?? "", rest.length === 1, io);
 		} catch (error) {
 			io.err(error instanceof Error ? error.message : "The command failed.");
@@ -1138,6 +1169,17 @@ export async function runNeo(
 						? "panel: locked to the gateway (listens on 127.0.0.1 only)"
 						: "panel: also on its plain address",
 				);
+				const routes = new RouteStore(db, now).list();
+				const marks = otherNeodsOf(db, routes);
+				for (const route of routes) {
+					const host = marks.get(route.id);
+					if (host && settings.names)
+						io.out(
+							`other neod: https://${route.label}.${zoneOf(settings.names)} leads to ${host}`,
+						);
+				}
+				for (const origin of readAlsoAt(db))
+					io.out(`panel also answers to: ${origin}`);
 				return EXIT.done;
 			}
 			if (!settings.locked) {

@@ -64,7 +64,7 @@ export function addAlsoAt(db: Db, url: string, now: number): boolean {
 	if (all.length >= MAX_ALSO_AT)
 		throw new NeoError(
 			"INVALID",
-			`A panel answers to ${MAX_ALSO_AT} other addresses at most: remove one first`,
+			`A panel answers to ${MAX_ALSO_AT} other addresses at most: remove one first (sudo neo gateway status lists them)`,
 		);
 	write(db, [...all, origin], now);
 	return true;

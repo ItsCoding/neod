@@ -1798,6 +1798,66 @@ describe("neo gateway other-neod", () => {
 		]);
 	});
 
+	test("an address that tells its app who signed in is marked only with --yes", async () => {
+		const { db, put, run, err, marks } = await published();
+		put("secondsecond", "second");
+		saveClient(
+			db,
+			T,
+			{ kind: "app", id: "secondsecond" },
+			{
+				name: "Photos",
+				policy: { ...DEFAULT_LOGIN_POLICY, tellApp: true },
+				enabled: true,
+			},
+		);
+		expect(await run("gateway", "other-neod", "second", "--host", HOST)).toBe(
+			EXIT.failed,
+		);
+		expect(marks()).toEqual([]);
+		expect(err.join("\n")).toContain("no name for anybody, guests included");
+		expect(err.join("\n")).toContain("--yes");
+		expect(
+			await run("gateway", "other-neod", "second", "--host", HOST, "--yes"),
+		).toBe(EXIT.done);
+		expect(marks()).toHaveLength(1);
+	});
+
+	test("status shows what is marked and which other addresses the panel answers to", async () => {
+		const { put, run, out } = await published();
+		put("secondsecond", "second");
+		await run("gateway", "other-neod", "second", "--host", HOST);
+		await run("gateway", "also-at", "https://elsewhere.example.org");
+		out.length = 0;
+		expect(await run("gateway", "status")).toBe(EXIT.done);
+		expect(out.join("\n")).toContain(
+			`other neod: https://second.lab.example.com leads to ${HOST}`,
+		);
+		expect(out.join("\n")).toContain(
+			"panel also answers to: https://elsewhere.example.org",
+		);
+	});
+
+	test("unmarking says when it holds and what to do on the other server", async () => {
+		const { db, put, run, out } = await published();
+		put("secondsecond", "second");
+		await run("gateway", "other-neod", "second", "--host", HOST);
+		out.length = 0;
+		await run("gateway", "other-neod", "second", "off");
+		expect(out.join("\n")).toContain("until the gateway has loaded the change");
+		expect(out.join("\n")).toContain(
+			"sudo neo gateway also-at off https://second.lab.example.com",
+		);
+		expect(
+			db
+				.select()
+				.from(audit)
+				.all()
+				.filter((r) => r.action === "gateway.other-neod on")
+				.map((r) => r.detail),
+		).toEqual([{ host: HOST }]);
+	});
+
 	test("what cannot be another neod is refused and nothing is stored", async () => {
 		const { put, run, err, marks } = await published();
 		put("plainplainpl", "plain", "http");
@@ -1849,8 +1909,8 @@ describe("neo gateway other-neod", () => {
 				.filter((r) => r.action.startsWith("gateway.also-at"))
 				.map((r) => [r.action, r.target]),
 		).toEqual([
-			["gateway.also-at add", null],
-			["gateway.also-at remove", null],
+			["gateway.also-at add", url],
+			["gateway.also-at remove", url],
 		]);
 	});
 });
