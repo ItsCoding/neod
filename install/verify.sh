@@ -201,7 +201,8 @@ syscall_filter_is_system_service() {
 	[[ "$list" == *" epoll_wait "* && "$list" != *" reboot "* && "$list" != *" mount "* ]]
 }
 
-# The filter also leaves out @privileged (setuid, chown, ...) and @resources (setrlimit, nice, ...).
+# The filter also leaves out @privileged (setuid, chown, ...; capset alone comes back, see the unit) and @resources
+# (setrlimit, nice, ...).
 syscall_filter_drops_privileged() {
 	local list
 	list=" $(systemctl show neo.service --property SystemCallFilter --value) "
