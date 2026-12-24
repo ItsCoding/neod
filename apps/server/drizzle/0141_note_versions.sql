@@ -1,0 +1,21 @@
+-- Kept versions of Notes pages (neo-notes-upgrade). Versions are a copy of their own: compaction deletes old Yjs updates.
+-- An older neod does not know these tables; deleting a page for good takes its rows along (cascade).
+CREATE TABLE IF NOT EXISTS `note_version` (
+	`id` text PRIMARY KEY NOT NULL,
+	`note_id` text NOT NULL REFERENCES `note`(`id`) ON DELETE cascade,
+	`at` integer NOT NULL,
+	`device` text NOT NULL DEFAULT '',
+	`reason` text NOT NULL,
+	`name` text,
+	`content` blob NOT NULL,
+	`sha256` text NOT NULL,
+	`size` integer NOT NULL,
+	`file_ids` text NOT NULL DEFAULT '[]'
+);
+--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS `note_version_note_idx` ON `note_version` (`note_id`, `at`);
+--> statement-breakpoint
+CREATE TABLE IF NOT EXISTS `note_last_edit` (
+	`note_id` text PRIMARY KEY NOT NULL REFERENCES `note`(`id`) ON DELETE cascade,
+	`device` text NOT NULL
+);

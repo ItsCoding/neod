@@ -954,6 +954,39 @@ export const noteDeleted = sqliteTable("note_deleted", {
 	deletedAt: integer("deleted_at").notNull(),
 });
 
+/**
+ * A kept version of a page (0141): `content` is the gzip of the canonical JSON of its blocks, `at` when that content was
+ * last changed, `device` who changed it. `name` is the owner's: a named version is never thinned.
+ */
+export const noteVersion = sqliteTable(
+	"note_version",
+	{
+		id: text("id").primaryKey(),
+		noteId: text("note_id")
+			.notNull()
+			.references(() => note.id, { onDelete: "cascade" }),
+		at: integer("at").notNull(),
+		device: text("device").notNull().default(""),
+		reason: text("reason", {
+			enum: ["edit", "deletion", "restore", "ai"],
+		}).notNull(),
+		name: text("name"),
+		content: blob("content", { mode: "buffer" }).notNull(),
+		sha256: text("sha256").notNull(),
+		size: integer("size").notNull(),
+		fileIds: text("file_ids", { mode: "json" }).$type<string[]>().notNull(),
+	},
+	(table) => [index("note_version_note_idx").on(table.noteId, table.at)],
+);
+
+/** The device that changed a page last (0141), written only when it changes. */
+export const noteLastEdit = sqliteTable("note_last_edit", {
+	noteId: text("note_id")
+		.primaryKey()
+		.references(() => note.id, { onDelete: "cascade" }),
+	device: text("device").notNull(),
+});
+
 /** Settings > Updates: one run of an apt unit that neo started (0028). `result` is the parsed list of a check. */
 export const aptRun = sqliteTable(
 	"apt_run",
