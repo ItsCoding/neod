@@ -31,6 +31,7 @@ import { composeKey, DeployDialog } from "@/features/docker/stack/DeployDialog";
 import { DeployedDialog } from "@/features/docker/stack/DeployedDialog";
 import { DiffView } from "@/features/docker/stack/DiffView";
 import { RollbackDialog } from "@/features/docker/stack/RollbackDialog";
+import { stackBox } from "@/features/docker/stack-box";
 import { messageOf } from "@/features/docker/useStacks";
 import {
 	diffLines,
@@ -42,6 +43,7 @@ import {
 	serviceChanges,
 	syntaxIssues,
 } from "@/features/docker/yaml-tools";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { neoCode } from "@/lib/errors";
 import { useHostInfo } from "@/lib/host";
 import { trpcClient } from "@/lib/trpc";
@@ -373,6 +375,9 @@ export function ComposeTab({ stack }: { stack: StackDetail }) {
 	const [conflict, setConflict] = useState(false);
 	const [showDeployed, setShowDeployed] = useState(false);
 	const editor = useRef<EditorHandle>(null);
+	const boxes = useMachineBoxes(stack.box !== undefined);
+	const far = stackBox(stack, boxes);
+	const label = far ? `${stack.name} on ${far.name}` : stack.name;
 
 	const saved = compose.data?.text;
 	const readOnly = compose.data?.readOnly ?? stack.source !== "inline";
@@ -583,11 +588,33 @@ export function ComposeTab({ stack }: { stack: StackDetail }) {
 					>
 						What gets deployed
 					</Button>
+					{/* the file is kept here: it can be saved while its box is away, the deploy waits */}
+					{far?.away && dirty && !readOnly ? (
+						<Button
+							size="sm"
+							loading={save.isPending}
+							onClick={async () => {
+								try {
+									await save.mutateAsync();
+								} catch {
+									return;
+								}
+								await reload();
+								await queryClient.invalidateQueries({
+									queryKey: stackDetailKey(stack.name),
+								});
+								toast(`Compose file of ${label} saved`, { kind: "success" });
+							}}
+						>
+							Save
+						</Button>
+					) : null}
 					<Button
 						size="sm"
 						variant="primary"
 						icon="rocket"
 						loading={save.isPending}
+						disabledReason={far?.away}
 						onClick={() => void onDeploy()}
 					>
 						{dirty ? "Deploy" : "Redeploy"}
@@ -724,11 +751,7 @@ export function ComposeTab({ stack }: { stack: StackDetail }) {
 							});
 						}
 					}}
-					title={
-						dirty
-							? `Deploy changes to ${stack.name}?`
-							: `Redeploy ${stack.name}`
-					}
+					title={dirty ? `Deploy changes to ${label}?` : `Redeploy ${label}`}
 					cta={deploying.changes ? "Deploy changes" : "Redeploy"}
 					intro={
 						compose.data.deployedText === null

@@ -10,7 +10,7 @@ import { Empty, Skeleton } from "@/components/ui/empty";
 import { PageHeader } from "@/components/ui/page-header";
 import { RetryButton } from "@/components/ui/retry-button";
 import { Tabs } from "@/components/ui/tabs";
-import { stackHref, stateBadge } from "@/features/docker/format";
+import { stackHref } from "@/features/docker/format";
 import { useStackEnv } from "@/features/docker/queries";
 import { ApprovalBanner } from "@/features/docker/stack/Approval";
 import { StackHeader } from "@/features/docker/stack/StackHeader";
@@ -18,12 +18,14 @@ import {
 	isJellyfinStack,
 	useMediaSupported,
 } from "@/features/docker/stack/tv-versions";
+import { stackStatus } from "@/features/docker/stack-box";
 import {
 	messageOf,
 	useStackDetail,
 	useStackSeed,
 	useWatchStacks,
 } from "@/features/docker/useStacks";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { useWideLayout } from "@/features/native/app-host";
 import { neoCode } from "@/lib/errors";
 
@@ -53,6 +55,9 @@ export type StackTab = {
 	) => number | undefined;
 };
 
+/** The tabs a stack on another box does not have. */
+const ONLY_HERE: StackTabId[] = ["files", "storage", "tv-versions"];
+
 /** The tab of a URL segment: a known tab of this page, or Overview. */
 export function resolveStackTab(
 	segment: string | undefined,
@@ -77,6 +82,7 @@ export function StackDetailPage({
 }) {
 	const detail = useStackDetail(name);
 	const seed = useStackSeed(name);
+	const boxes = useMachineBoxes(Boolean(seed?.box));
 	const wide = useWideLayout();
 	const env = useStackEnv(name);
 	useWatchStacks();
@@ -118,8 +124,8 @@ export function StackDetailPage({
 						title={seed.name}
 						back={{ label: "Stacks", href: "/docker" }}
 						status={
-							<Badge kind={stateBadge(seed.state, seed.sleep).kind} dot>
-								{stateBadge(seed.state, seed.sleep).label}
+							<Badge kind={stackStatus(seed, boxes).kind} dot>
+								{stackStatus(seed, boxes).label}
 							</Badge>
 						}
 					/>
@@ -133,7 +139,10 @@ export function StackDetailPage({
 
 	const stack = detail.data;
 	const shown = tabs.filter(
-		(t) => t.id !== "tv-versions" || tvVersions.data?.supported === true,
+		(t) =>
+			(t.id !== "tv-versions" || tvVersions.data?.supported === true) &&
+			// files and storage of an app on another box come in a later version
+			!(stack.box && ONLY_HERE.includes(t.id)),
 	);
 	const current = shown.find((t) => t.id === tab) ?? shown[0];
 	if (!current) return null;

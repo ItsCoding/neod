@@ -1,6 +1,7 @@
-import { isLocalImageRef, type Revision } from "@neo/shared";
+import { BOX_TEXT, isLocalImageRef, type Revision } from "@neo/shared";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { BoxNote } from "@/components/BoxNote";
 import { NavLink } from "@/components/shell/nav";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
@@ -23,6 +24,7 @@ import { DeployWaiting } from "@/features/docker/stack/Approval";
 import { composeKey } from "@/features/docker/stack/DeployDialog";
 import { DiffView } from "@/features/docker/stack/DiffView";
 import { FilesPlan } from "@/features/docker/stack/FilesPlan";
+import { BoxLost, useStackFar } from "@/features/docker/stack-box";
 import { messageOf } from "@/features/docker/useStacks";
 import { diffLines, diffStat, hunks } from "@/features/docker/yaml-tools";
 import { trpcClient } from "@/lib/trpc";
@@ -40,6 +42,8 @@ export function RollbackDialog({
 	onClose: () => void;
 }) {
 	const queryClient = useQueryClient();
+	const far = useStackFar(name);
+	const label = far ? `${name} on ${far.name}` : name;
 	const [jobId, setJobId] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
@@ -49,6 +53,7 @@ export function RollbackDialog({
 	const waiting = waitsForApproval(job);
 	const done = job?.state === "succeeded" && !waiting;
 	const running = jobId !== null && !done && !failed && !waiting;
+	const lost = running && far?.away !== undefined;
 
 	const old = useQuery({
 		queryKey: ["docker", "revision-compose", name, revision.rev],
@@ -99,12 +104,12 @@ export function RollbackDialog({
 	return (
 		<Dialog
 			open
-			onOpenChange={(open) => !open && !running && onClose()}
+			onOpenChange={(open) => !open && (!running || lost) && onClose()}
 			title={`Roll back to r${revision.rev}`}
 			subtitle={revision.message}
 			icon="undo"
 			size="lg"
-			persistent={running}
+			persistent={running && !lost}
 			footer={
 				done || failed || waiting ? (
 					<>
@@ -119,14 +124,15 @@ export function RollbackDialog({
 					</>
 				) : (
 					<>
-						<Button onClick={onClose} disabled={running}>
-							Cancel
+						<Button onClick={onClose} disabled={running && !lost}>
+							{lost ? "Close" : "Cancel"}
 						</Button>
 						<Button
 							variant="primary"
 							icon="undo"
 							loading={busy || running}
 							disabled={busy || running}
+							disabledReason={jobId ? undefined : far?.away}
 							onClick={() => void start()}
 						>
 							Roll back and deploy
@@ -142,10 +148,11 @@ export function RollbackDialog({
 						onStarted={(approved) => setJobId(approved.jobId)}
 					/>
 				) : null}
+				{lost && far && jobId ? <BoxLost box={far.name} jobId={jobId} /> : null}
 				{jobId ? (
 					<JobLog
 						jobId={jobId}
-						title={`Rollback log · ${name}`}
+						title={`Rollback log · ${label}`}
 						height={280}
 						job={job}
 						showError={false}
@@ -153,7 +160,8 @@ export function RollbackDialog({
 				) : (
 					<>
 						<p className="muted" style={{ fontSize: 13, lineHeight: 1.55 }}>
-							Redeploy <b>{name}</b> as it was in revision{" "}
+							Redeploy <b>{name}</b>
+							{far ? ` on ${far.name}` : ""} as it was in revision{" "}
 							<b className="mono">r{revision.rev}</b> (
 							{formatWhen(revision.at, Date.now(), timeZone)}
 							{revision.commit ? (
@@ -191,7 +199,11 @@ export function RollbackDialog({
 								{`${localImages.join(", ")} ${localImages.length === 1 ? "has" : "have"} no digest, so the rollback starts the current build of ${localImages.length === 1 ? "it" : "them"}, not the one that ran in r${revision.rev}. Use another build of the image project first if you need that one.`}
 							</Banner>
 						) : null}
-						<FilesPlan name={name} rev={revision.rev} />
+						{far ? (
+							<BoxNote>{BOX_TEXT.restorePlan(far.name)}</BoxNote>
+						) : (
+							<FilesPlan name={name} rev={revision.rev} />
+						)}
 					</>
 				)}
 				{failed ? (
@@ -203,7 +215,7 @@ export function RollbackDialog({
 					</Banner>
 				) : null}
 				{done ? (
-					<Banner kind="success" title={`${name} is running r${revision.rev}`}>
+					<Banner kind="success" title={`${label} is running r${revision.rev}`}>
 						The deploy of that revision finished.
 					</Banner>
 				) : null}

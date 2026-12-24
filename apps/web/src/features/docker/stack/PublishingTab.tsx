@@ -1,16 +1,19 @@
-import type {
-	Exposure,
-	InternalName,
-	InternalUpdateInput,
-	PublicHostname,
-	RouteCheck,
-	StackDetail,
+import {
+	BOX_TEXT,
+	type Exposure,
+	type InternalName,
+	type InternalUpdateInput,
+	type PublicHostname,
+	type RouteCheck,
+	type StackDetail,
 } from "@neo/shared";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { BoxNote } from "@/components/BoxNote";
 import { Icon } from "@/components/icons";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/empty";
 import { Switch } from "@/components/ui/fields";
@@ -34,6 +37,7 @@ import {
 	stacksKey,
 	useDockerFeatures,
 } from "@/features/docker/queries";
+import { stackBox } from "@/features/docker/stack-box";
 import { TunnelStatusCard } from "@/features/docker/TunnelStatusCard";
 import { serviceTargets } from "@/features/docker/targets";
 import {
@@ -44,6 +48,7 @@ import {
 	useTunnelStatus,
 } from "@/features/docker/tunnel";
 import { messageOf } from "@/features/docker/useStacks";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import {
 	DesktopAccess,
 	OpenInDesktop,
@@ -54,6 +59,116 @@ import { copyText } from "@/lib/hooks";
 import { useOptimisticMutation } from "@/lib/mutations";
 import { trpcClient } from "@/lib/trpc";
 import { useRefreshWhenDone } from "@/lib/use-watch-job";
+
+/** The switch of a stack's one direct port on the LAN: of this server, or of the other box the stack is on. */
+function DirectPortSwitch({
+	stack,
+	exposure,
+	note,
+}: {
+	stack: StackDetail;
+	exposure: Exposure;
+	note: string;
+}) {
+	const retry = useRetryAfterConfirm();
+	const first = serviceTargets(stack.services)[0];
+	const settled = [
+		publishingKey(stack.name),
+		stackDetailKey(stack.name),
+		stacksKey,
+		servicesKey,
+	];
+	const setDirect = useOptimisticMutation<unknown, boolean>({
+		updates: [
+			{
+				queryKey: publishingKey(stack.name),
+				updater: (current: Exposure, enabled) => ({
+					...current,
+					direct: current.direct ? { ...current.direct, enabled } : null,
+				}),
+			},
+		],
+		invalidate: settled,
+		errorTitle: "Could not change direct port access",
+		mutationFn: async (enabled: boolean) => {
+			const t = exposure.direct
+				? {
+						service: exposure.direct.service,
+						port: exposure.direct.containerPort,
+					}
+				: first
+					? { service: first.service, port: first.port }
+					: null;
+			if (!t) throw new Error("No service listens on a port.");
+			return retry(() =>
+				trpcClient.stacks.publishing.setDirect.mutate({
+					name: stack.name,
+					enabled,
+					service: t.service,
+					containerPort: t.port,
+					// The service's own port, as the compose file states it (a fixed 8080 is neo's own).
+					hostPort: exposure.direct?.hostPort ?? t.port,
+				}),
+			);
+		},
+	});
+	/** What the switch shows while its call runs: the value that was asked for. */
+	const direct = setDirect.isPending
+		? setDirect.variables
+		: (exposure.direct?.enabled ?? false);
+	return (
+		<Switch
+			label="Direct port access"
+			desc={
+				exposure.direct
+					? `Publishes ${exposure.direct.url} on the LAN address only. ${note}`
+					: `Publishes one port on the LAN address only. ${note}`
+			}
+			checked={direct}
+			disabled={first === undefined || setDirect.isPending}
+			onChange={(e) => setDirect.mutate(e.target.checked)}
+		/>
+	);
+}
+
+/** Publishing of a stack on another box: there are no web addresses for it yet, only its direct port. */
+function BoxPublishing({
+	stack,
+	exposure,
+}: {
+	stack: StackDetail;
+	exposure: Exposure;
+}) {
+	const boxes = useMachineBoxes();
+	const far = stackBox(stack, boxes);
+	const name = far?.name ?? "another computer";
+	const address = far?.box?.address;
+	const port = exposure.direct?.enabled ? exposure.direct.hostPort : null;
+	const text = BOX_TEXT.web(
+		name,
+		address ?? "",
+		address === undefined ? null : port,
+	);
+	return (
+		<Card title="Web addresses">
+			<div className="stack-16">
+				<BoxNote>{text}</BoxNote>
+				<DirectPortSwitch
+					stack={stack}
+					exposure={exposure}
+					note={`It is how this app on ${name} is reached.`}
+				/>
+				<Switch
+					label="Containers may reach devices on the LAN"
+					desc={BOX_TEXT.lan(name)}
+					checked={false}
+					disabled
+					onChange={() => {}}
+				/>
+			</div>
+		</Card>
+	);
+}
 
 /**
  * The internal names of a stack: each one is its own gateway route with its own label, target, access and desktop switch.
@@ -141,40 +256,6 @@ function InternalCard({
 		onSettled: refresh,
 		onSuccess: () => toast("Internal name removed", { kind: "info" }),
 	});
-	const setDirect = useOptimisticMutation<unknown, boolean>({
-		updates: [
-			{
-				queryKey: publishingKey(stack.name),
-				updater: (current: Exposure, enabled) => ({
-					...current,
-					direct: current.direct ? { ...current.direct, enabled } : null,
-				}),
-			},
-		],
-		invalidate: settled,
-		errorTitle: "Could not change direct port access",
-		mutationFn: async (enabled: boolean) => {
-			const t = exposure.direct
-				? {
-						service: exposure.direct.service,
-						port: exposure.direct.containerPort,
-					}
-				: first
-					? { service: first.service, port: first.port }
-					: null;
-			if (!t) throw new Error("No service listens on a port.");
-			return retry(() =>
-				trpcClient.stacks.publishing.setDirect.mutate({
-					name: stack.name,
-					enabled,
-					service: t.service,
-					containerPort: t.port,
-					// The service's own port, as the compose file states it (a fixed 8080 is neo's own).
-					hostPort: exposure.direct?.hostPort ?? t.port,
-				}),
-			);
-		},
-	});
 	const setLan = useOptimisticMutation<unknown, boolean>({
 		mutationFn: (enabled) =>
 			retry(() =>
@@ -203,12 +284,6 @@ function InternalCard({
 			);
 		},
 	});
-	/** What a switch shows while its call runs: the value that was asked for. */
-	const direct = setDirect.isPending
-		? setDirect.variables
-		: (exposure.direct?.enabled ?? false);
-	/** A port the compose file names: what the direct port and a public name start from. */
-	const hasTarget = targets.length > 0;
 	const canAdd = publishable.length > 0;
 	/** 2c's `RouteCheck`: the upstream answers and the certificate is the right one. */
 	const routeIsGood = (c: RouteCheck) =>
@@ -340,16 +415,10 @@ function InternalCard({
 					<span>{exposure.direct?.enabled ? "On" : "Off"}</span>
 				</summary>
 				<div className="dkr-int-advb">
-					<Switch
-						label="Direct port access"
-						desc={
-							exposure.direct
-								? `Publishes ${exposure.direct.url} on the LAN address only. Not needed when using the internal address.`
-								: "Publishes one port on the LAN address only. Not needed when using the internal address."
-						}
-						checked={direct}
-						disabled={!hasTarget || setDirect.isPending}
-						onChange={(e) => setDirect.mutate(e.target.checked)}
+					<DirectPortSwitch
+						stack={stack}
+						exposure={exposure}
+						note="Not needed when using the internal address."
 					/>
 					<Switch
 						label="Containers may reach devices on the LAN"
@@ -537,6 +606,8 @@ export function PublishingTab({ stack }: { stack: StackDetail }) {
 	if (!exposure.data) {
 		return <Skeleton kind="rows" lines={3} />;
 	}
+	if (stack.box)
+		return <BoxPublishing stack={stack} exposure={exposure.data} />;
 	return (
 		<>
 			{exposure.data.gateway ? (

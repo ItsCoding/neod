@@ -1,15 +1,25 @@
-import type { Stack } from "@neo/shared";
-import { useQuery } from "@tanstack/react-query";
+import type { Stack, StackDetail } from "@neo/shared";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { BoxChip } from "@/components/BoxChip";
+import { Banner } from "@/components/ui/banner";
+import { Button } from "@/components/ui/button";
 import type { StatusKind } from "@/components/ui/status-dot";
+import { useToast } from "@/components/ui/toast";
 import {
 	BUSY_TEXT,
 	isAway,
 	isCutOff,
 	stateBadge,
 } from "@/features/docker/format";
-import { revisionsKey } from "@/features/docker/queries";
-import type { MachineBoxes } from "@/features/machines/useMachineBoxes";
+import {
+	revisionsKey,
+	stackDetailKey,
+	stacksKey,
+} from "@/features/docker/queries";
+import {
+	type MachineBoxes,
+	useMachineBoxes,
+} from "@/features/machines/useMachineBoxes";
 import { formatTime } from "@/lib/format";
 import { trpcClient } from "@/lib/trpc";
 
@@ -150,4 +160,63 @@ export function useCutOff(stack: Stack, boxes: MachineBoxes) {
 		at,
 		title: `The deploy of ${stack.name} on ${name} was cut off${at ? ` ${at}` : ""}`,
 	};
+}
+
+/**
+ * The other box of a stack that is named only (dialogs), from the lists already read. `away` follows the box itself, so a
+ * dialog that stays open sees the connection go and come back.
+ */
+export function useStackFar(name: string) {
+	const queryClient = useQueryClient();
+	const stack =
+		queryClient
+			.getQueryData<Stack[]>(stacksKey)
+			?.find((s) => s.name === name) ??
+		queryClient.getQueryData<StackDetail>(stackDetailKey(name));
+	const boxes = useMachineBoxes(Boolean(stack?.box));
+	if (!stack?.box) return undefined;
+	const box = boxes.byId.get(stack.box);
+	return stackBox(
+		{
+			box: stack.box,
+			...(box
+				? box.link === "online"
+					? {}
+					: { offlineSince: box.since }
+				: stack.offlineSince === undefined
+					? {}
+					: { offlineSince: stack.offlineSince }),
+		},
+		boxes,
+	);
+}
+
+/** While a deploy waits for its box: it goes on there, and the only thing to do is to cancel it, sent when the box is back. */
+export function BoxLost({ box, jobId }: { box: string; jobId: string }) {
+	const toast = useToast();
+	const cancel = useMutation({
+		mutationFn: () => trpcClient.jobs.cancel.mutate({ id: jobId }),
+		onSuccess: () =>
+			toast(`The cancel is sent to ${box} when it is back`, { kind: "info" }),
+		onError: (error) => toast.error(`Could not cancel on ${box}`, error),
+	});
+	return (
+		<Banner
+			kind="warn"
+			title={`The connection to ${box} was lost`}
+			action={
+				<Button
+					size="sm"
+					disabled={cancel.isSuccess}
+					loading={cancel.isPending}
+					onClick={() => cancel.mutate()}
+				>
+					Cancel the deploy
+				</Button>
+			}
+		>
+			The deploy keeps running on {box}. neod looks at it again as soon as {box}{" "}
+			answers, and carries on from where it is. You do not need to do anything.
+		</Banner>
+	);
 }

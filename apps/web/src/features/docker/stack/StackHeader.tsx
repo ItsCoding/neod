@@ -1,6 +1,7 @@
 import type { DeployResult, StackDetail } from "@neo/shared";
 import { useState } from "react";
 import { Icon } from "@/components/icons";
+import { NotBackedUp } from "@/components/NotBackedUp";
 import { useGo } from "@/components/shell/nav";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -11,7 +12,7 @@ import {
 	formatCpu,
 	formatSize,
 	formatWhen,
-	stateBadge,
+	isAway,
 } from "@/features/docker/format";
 import { SOURCE_ICON, StackIcon } from "@/features/docker/StackIcon";
 import { downloadText } from "@/features/docker/StackMenu";
@@ -20,8 +21,15 @@ import { DeleteStackDialog } from "@/features/docker/stack/DeleteStackDialog";
 import { DeployDialog } from "@/features/docker/stack/DeployDialog";
 import { DuplicateDialog } from "@/features/docker/stack/DuplicateDialog";
 import { StackIconDialog } from "@/features/docker/stack/StackIconDialog";
+import {
+	StackBoxChip,
+	stackBox,
+	stackStatus,
+	useCutOff,
+} from "@/features/docker/stack-box";
 import { useStackAction } from "@/features/docker/useStacks";
 import { useReplace } from "@/features/machines/chrome";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { useNow } from "@/features/machines/useMachines";
 import { HeroCard, type HeroFact } from "@/features/native/HeroCard";
 import { useServicesOf } from "@/features/services/queries";
@@ -65,7 +73,12 @@ export function StackHeader({ stack }: { stack: StackDetail }) {
 		"deploy" | "delete" | "duplicate" | null
 	>(null);
 	const [iconOpen, setIconOpen] = useState(false);
-	const badge = stateBadge(stack.state, stack.sleep);
+	const boxes = useMachineBoxes(stack.box !== undefined);
+	const far = stackBox(stack, boxes);
+	const label = far ? `${stack.name} on ${far.name}` : stack.name;
+	const cut = useCutOff(stack, boxes);
+	const badge = stackStatus(stack, boxes, cut?.at);
+	const away = isAway(stack);
 	const up = stack.state !== "stopped";
 	const busy = stack.busy !== null;
 
@@ -77,14 +90,16 @@ export function StackHeader({ stack }: { stack: StackDetail }) {
 			downloadText(`${stack.name}-compose.yaml`, compose.text, "text/yaml");
 			toast(`Downloaded ${stack.name}-compose.yaml`, { kind: "success" });
 		} catch (error) {
-			toast.error(`Could not export ${stack.name}`, error);
+			toast.error(`Could not export ${label}`, error);
 		}
 	};
 
 	const facts: HeroFact[] = [
 		{
 			label: "Containers",
-			value: `${stack.containers.up} of ${stack.containers.total} up`,
+			value: away
+				? "—"
+				: `${stack.containers.up} of ${stack.containers.total} up`,
 		},
 		{
 			label: "CPU · Memory",
@@ -111,6 +126,7 @@ export function StackHeader({ stack }: { stack: StackDetail }) {
 					{
 						label: "Duplicate…",
 						icon: "copy" as const,
+						disabled: far?.away !== undefined,
 						onSelect: () => setDialog("duplicate"),
 					},
 				]
@@ -141,6 +157,7 @@ export function StackHeader({ stack }: { stack: StackDetail }) {
 			label: "Delete stack…",
 			icon: "trash",
 			danger: true,
+			disabled: far?.away !== undefined && !far.removed,
 			onSelect: () => setDialog("delete"),
 		},
 	];
@@ -162,13 +179,19 @@ export function StackHeader({ stack }: { stack: StackDetail }) {
 				}
 				title={stack.name}
 				badges={
-					<Badge
-						kind={BADGE_KIND[badge.kind as keyof typeof BADGE_KIND]}
-						dot={!badge.asleep}
-						icon={badge.asleep ? "moon" : undefined}
-					>
-						{badge.label}
-					</Badge>
+					<>
+						<Badge
+							kind={BADGE_KIND[badge.kind as keyof typeof BADGE_KIND]}
+							dot={!badge.asleep}
+							icon={badge.asleep ? "moon" : undefined}
+						>
+							{badge.label}
+						</Badge>
+						<StackBoxChip stack={stack} boxes={boxes} large />
+						{far ? (
+							<NotBackedUp box={far.name} thisName={far.thisName} />
+						) : null}
+					</>
 				}
 				sub={
 					<span className="dkr-hsub">
@@ -193,7 +216,7 @@ export function StackHeader({ stack }: { stack: StackDetail }) {
 								))}
 							</span>
 						) : null}
-						<ExposureChips stack={stack} />
+						<ExposureChips stack={stack} address={far?.box?.address} />
 					</span>
 				}
 				facts={facts}
@@ -201,8 +224,9 @@ export function StackHeader({ stack }: { stack: StackDetail }) {
 					<>
 						<Button
 							icon="restart"
-							loading={stack.busy?.op === "restart"}
+							loading={!far?.away && stack.busy?.op === "restart"}
 							disabled={busy}
+							disabledReason={far?.away}
 							onClick={() => void act(stack.name, "restart")}
 						>
 							Restart
@@ -210,8 +234,12 @@ export function StackHeader({ stack }: { stack: StackDetail }) {
 						{up ? (
 							<Button
 								icon="stop"
-								loading={stack.busy?.op === "down" || stack.busy?.op === "stop"}
+								loading={
+									!far?.away &&
+									(stack.busy?.op === "down" || stack.busy?.op === "stop")
+								}
 								disabled={busy}
+								disabledReason={far?.away}
 								onClick={() => void act(stack.name, "down")}
 							>
 								Stop
@@ -219,8 +247,12 @@ export function StackHeader({ stack }: { stack: StackDetail }) {
 						) : (
 							<Button
 								icon="play"
-								loading={stack.busy?.op === "up" || stack.busy?.op === "start"}
+								loading={
+									!far?.away &&
+									(stack.busy?.op === "up" || stack.busy?.op === "start")
+								}
 								disabled={busy}
+								disabledReason={far?.away}
 								onClick={() => void act(stack.name, "up")}
 							>
 								Start
@@ -229,15 +261,16 @@ export function StackHeader({ stack }: { stack: StackDetail }) {
 						<Button
 							variant="primary"
 							icon="rocket"
-							loading={stack.busy?.op === "deploy"}
+							loading={!far?.away && stack.busy?.op === "deploy"}
 							disabled={busy}
+							disabledReason={far?.away}
 							onClick={() => setDialog("deploy")}
 						>
 							Redeploy
 						</Button>
 					</>
 				}
-				more={more}
+				more={far?.away ? [{ heading: far.away }, ...more] : more}
 				moreLabel={`More actions for ${stack.name}`}
 			/>
 			{dialog === "deploy" ? (
@@ -252,6 +285,7 @@ export function StackHeader({ stack }: { stack: StackDetail }) {
 					name={stack.name}
 					source={stack.source}
 					ownFolder={stack.ownFolder}
+					far={far}
 					open
 					onOpenChange={(open) => !open && setDialog(null)}
 					onDeleted={() => replace("/docker")}
@@ -260,6 +294,7 @@ export function StackHeader({ stack }: { stack: StackDetail }) {
 			{dialog === "duplicate" ? (
 				<DuplicateDialog
 					stack={stack}
+					onBox={far?.name}
 					open
 					onOpenChange={(open) => !open && setDialog(null)}
 				/>

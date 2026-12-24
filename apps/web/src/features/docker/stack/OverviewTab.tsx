@@ -1,18 +1,29 @@
-import type { Container, StackDetail, LogLine as WireLine } from "@neo/shared";
+import {
+	BOX_TEXT,
+	type Container,
+	type StackDetail,
+	type LogLine as WireLine,
+} from "@neo/shared";
 import { useState } from "react";
+import { BoxNote } from "@/components/BoxNote";
 import { Icon } from "@/components/icons";
 import { NavLink } from "@/components/shell/nav";
+import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { type LogLevel, LogViewer } from "@/components/ui/log-viewer";
 import { ActivityBreakdown } from "@/features/activity/ActivityBreakdown";
-import { formatUp, stackHref } from "@/features/docker/format";
+import { formatUp, isAway, stackHref } from "@/features/docker/format";
 import { useRevisions } from "@/features/docker/queries";
 import { ContainersTable } from "@/features/docker/stack/ContainersTable";
+import { DeployDialog } from "@/features/docker/stack/DeployDialog";
 import { DeployTimeline } from "@/features/docker/stack/DeployTimeline";
 import { ResourceCharts } from "@/features/docker/stack/ResourceCharts";
 import { RollbackDialog } from "@/features/docker/stack/RollbackDialog";
+import { stackBox, useCutOff } from "@/features/docker/stack-box";
 import { useLogStream } from "@/features/docker/useLogStream";
 import { useStackAction } from "@/features/docker/useStacks";
+import { AwayBoxes } from "@/features/machines/MachineBox";
+import { useMachineBoxes } from "@/features/machines/useMachineBoxes";
 import { AutoUpdateLine } from "@/features/maintenance/autoupdate/AutoUpdateLine";
 import { formatTime } from "@/lib/format";
 import { useHostInfo } from "@/lib/host";
@@ -52,7 +63,14 @@ function Stat({
 	);
 }
 
-function StatsStrip({ stack }: { stack: StackDetail }) {
+function StatsStrip({
+	stack,
+	host,
+}: {
+	stack: StackDetail;
+	/** What the CPU share is of: "the host", or the other box. */
+	host: string;
+}) {
 	const cs = stack.containerList;
 	const healthy = cs.filter((c) => c.health === "healthy").length;
 	const unhealthy = cs.filter((c) => c.health === "unhealthy").length;
@@ -62,6 +80,23 @@ function StatsStrip({ stack }: { stack: StackDetail }) {
 	const stopped = stack.state === "stopped";
 	const cpu = stack.cpuPercent;
 	const mem = stack.memoryBytes;
+	if (isAway(stack))
+		return (
+			<div className="dkr-stats">
+				<Stat
+					k="Containers"
+					v={
+						<>
+							—<small> / {total} up</small>
+						</>
+					}
+					sub="not known"
+				/>
+				{["Health", "CPU", "Memory", "Restarts"].map((k) => (
+					<Stat key={k} k={k} v="—" sub="not known" />
+				))}
+			</div>
+		);
 	return (
 		<div className="dkr-stats">
 			<Stat
@@ -102,7 +137,7 @@ function StatsStrip({ stack }: { stack: StackDetail }) {
 						</>
 					)
 				}
-				sub={cpu === null ? "not running" : "of the host"}
+				sub={cpu === null ? "not running" : `of ${host}`}
 			/>
 			<Stat
 				k="Memory"
@@ -251,20 +286,95 @@ function CrashCallout({
 	);
 }
 
+/** What a stack on another box says above its figures: its box is away, its deploy was cut off, it is not backed up. */
+function BoxNotes({
+	stack,
+	onRollback,
+}: {
+	stack: StackDetail;
+	onRollback: (rev: number) => void;
+}) {
+	const boxes = useMachineBoxes();
+	const far = stackBox(stack, boxes);
+	const cut = useCutOff(stack, boxes);
+	const revisions = useRevisions(stack.name);
+	const [deploying, setDeploying] = useState(false);
+	const good = revisions.data?.find((r) => r.result === "succeeded");
+	if (!far) return null;
+	return (
+		<div className="stack-12 mb12">
+			{isAway(stack) ? (
+				<AwayBoxes entries={[stack]} boxes={boxes}>
+					{(box) => (
+						<>
+							This stack is shown the way it was. You cannot start, stop or open
+							it until {box.name} is back. You can still edit its compose file
+							and environment.
+						</>
+					)}
+				</AwayBoxes>
+			) : null}
+			{cut ? (
+				<Banner
+					kind="warn"
+					title={cut.title}
+					action={
+						<div className="dkr-alert-a">
+							{good ? (
+								<Button
+									size="sm"
+									icon="undo"
+									onClick={() => onRollback(good.rev)}
+								>
+									Roll back to r{good.rev}
+								</Button>
+							) : null}
+							<Button
+								size="sm"
+								variant="primary"
+								icon="rocket"
+								onClick={() => setDeploying(true)}
+							>
+								Deploy again
+							</Button>
+						</div>
+					}
+				>
+					Nothing was retried. Deploy again, or roll back to the last good
+					version.
+				</Banner>
+			) : null}
+			<BoxNote icon="archive">
+				<b>Not backed up.</b> {BOX_TEXT.notBackedUp(far.name, far.thisName)}
+			</BoxNote>
+			{deploying ? (
+				<DeployDialog name={stack.name} open onOpenChange={setDeploying} />
+			) : null}
+		</div>
+	);
+}
+
 export function OverviewTab({ stack }: { stack: StackDetail }) {
+	const boxes = useMachineBoxes(stack.box !== undefined);
+	const far = stackBox(stack, boxes);
 	const timeZone = useHostInfo().data?.timeZone;
 	const revisions = useRevisions(stack.name);
 	const [rolling, setRolling] = useState<number | null>(null);
 	const rollingRevision = revisions.data?.find((r) => r.rev === rolling);
 	return (
 		<>
-			<CrashCallout
-				stack={stack}
-				timeZone={timeZone}
-				onRollback={(rev) => setRolling(rev)}
-			/>
-			<AutoUpdateLine kind="stack" itemRef={stack.id} />
-			<StatsStrip stack={stack} />
+			{stack.box ? (
+				<BoxNotes stack={stack} onRollback={(rev) => setRolling(rev)} />
+			) : null}
+			{isAway(stack) ? null : (
+				<CrashCallout
+					stack={stack}
+					timeZone={timeZone}
+					onRollback={(rev) => setRolling(rev)}
+				/>
+			)}
+			{far ? null : <AutoUpdateLine kind="stack" itemRef={stack.id} />}
+			<StatsStrip stack={stack} host={far?.name ?? "the host"} />
 			<div className="dkr-sec-h">
 				<h2>
 					Containers <span className="count">{stack.containerList.length}</span>
@@ -272,17 +382,26 @@ export function OverviewTab({ stack }: { stack: StackDetail }) {
 			</div>
 			<ContainersTable stack={stack} />
 			<div className="dkr-ov-grid">
-				<ResourceCharts stack={stack} timeZone={timeZone} />
+				{far ? null : <ResourceCharts stack={stack} timeZone={timeZone} />}
 				<DeployTimeline
 					name={stack.name}
 					revisions={revisions.data ?? []}
 					timeZone={timeZone}
 				/>
 			</div>
-			<ActivityBreakdown
-				subject={{ kind: "stack", key: stack.name }}
-				label={stack.name}
-			/>
+			{far ? (
+				<div className="mt12">
+					<BoxNote>
+						History charts for CPU and memory are not shown for apps on{" "}
+						{far.name} yet.
+					</BoxNote>
+				</div>
+			) : (
+				<ActivityBreakdown
+					subject={{ kind: "stack", key: stack.name }}
+					label={stack.name}
+				/>
+			)}
 			{rollingRevision ? (
 				<RollbackDialog
 					name={stack.name}

@@ -4086,3 +4086,10 @@ div > .dkr-diffcap + .dkr-diff {
 .dkr-icon-address > :first-child {
 	align-self: stretch;
 }
+
+/* why a switch of a stack on another box is off */
+.dkr-why {
+	display: block;
+	margin-top: 2px;
+	color: var(--fg);
+}
