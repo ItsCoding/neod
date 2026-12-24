@@ -22,6 +22,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { TRPCClientError } from "@trpc/client";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { Dialog } from "@/components/ui/dialog";
 import { useDesktopKeyboard } from "@/features/desktop/keyboard";
 import { usePasteToDrop } from "@/features/drop/DropZone";
 import { markLoggedOut, setCsrfToken } from "@/lib/session";
@@ -355,6 +356,28 @@ describe("AuthGate: a sign-in over the signed-out cover", () => {
 			"Sign in again: you are on Tailscale now.",
 		);
 		expect(draft.closest("[inert]")).not.toBeNull();
+	});
+
+	it("takes clicks and keys with a dialog open below it, which keeps what was typed", async () => {
+		await openDesktop();
+		render(
+			<Dialog open title="Below">
+				<input aria-label="below" />
+			</Dialog>,
+		);
+		await userEvent.type(await screen.findByLabelText("below"), "kept");
+		const cover = await signOut();
+		const password = (await within(cover).findByLabelText(
+			"Password",
+		)) as HTMLInputElement;
+		// (userEvent refuses a click on what has `pointer-events: none`)
+		await userEvent.click(password);
+		await userEvent.keyboard("pw");
+		expect(document.activeElement).toBe(password);
+		expect(password.value).toBe("pw");
+		expect((screen.getByLabelText("below") as HTMLInputElement).value).toBe(
+			"kept",
+		);
 	});
 
 	it("opens the live connections again with the new cookie first, and only then reads every query again", async () => {

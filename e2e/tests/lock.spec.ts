@@ -45,7 +45,12 @@ test("a session that was revoked: the sign-in over the desktop says why, and the
 		cover.getByText("Your session ended. Sign in to continue."),
 	).toBeVisible();
 	// The live status behind the cover says why it is silent (the retries are backing off meanwhile: 1 s, 2 s, 4 s, ...).
-	await expect(status.getByRole("heading")).toHaveText("Signed out");
+	// (behind the cover it is out of the accessibility tree, like the rest of the inert desktop)
+	await expect(
+		page
+			.getByRole("region", { name: "System status", includeHidden: true })
+			.getByRole("heading", { includeHidden: true }),
+	).toHaveText("Signed out");
 	await page.waitForTimeout(9_000);
 
 	// Keys typed in the sign-in are its own: the window shortcuts (close, the launcher) do not act behind it.
