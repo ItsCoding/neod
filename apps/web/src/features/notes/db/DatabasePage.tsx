@@ -562,7 +562,10 @@ export function DatabasePage({
 							? "This entry is not shown any more."
 							: (offline ?? moveBlocked(schema, view, sorts))
 					}
-					move={(to) => moveEntry(popup.entry, to)}
+					move={(to) => {
+						closePopup();
+						moveEntry(popup.entry, to);
+					}}
 					of={db.rows.length}
 					title={popup.title}
 				/>
@@ -893,7 +896,7 @@ export function DatabasePage({
 					/>
 				) : null}
 				<p className="sr-only" role="status">
-					{popup?.kind === "row" || !menu ? said : ""}
+					{menu ? "" : said}
 				</p>
 				{db.hasMore ? (
 					<div className="db-more">

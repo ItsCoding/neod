@@ -1,5 +1,5 @@
 import type { DbSchema, DbView, NotesDbEntriesInput } from "@neo/shared";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
@@ -85,6 +85,11 @@ const inSort = (name: string | RegExp) =>
 			name,
 		}),
 	);
+/** The list is read again after a change, and then the entry it left out on its own. */
+const readAgain = async () => {
+	await waitFor(() => expect(api.called("entry").length).toBeGreaterThan(0));
+	await act(async () => {});
+};
 const view = (at = 0) => api.schema.views[at] as DbView;
 const asked = () => api.called<NotesDbEntriesInput>("entries").at(-1);
 /** The cell of the entry with this title, in the column at this place. */
@@ -192,7 +197,7 @@ describe("filtering", () => {
 		await userEvent.click(screen.getByRole("option", { name: "Roof" }));
 		await userEvent.click(screen.getByRole("option", { name: "Hall" }));
 		await waitFor(() => expect(asked()).toBeTruthy());
-		await new Promise((resolve) => setTimeout(resolve, 300));
+		await readAgain();
 		expect(titles()).toEqual(["Tiles"]);
 		await userEvent.keyboard("{Escape}");
 		await shows();
@@ -248,7 +253,7 @@ describe("filtering", () => {
 		await waitFor(() =>
 			expect(api.entryList().map((e) => e.title)).toContain("Paint"),
 		);
-		await new Promise((resolve) => setTimeout(resolve, 300));
+		await readAgain();
 		expect(titles()).toEqual(["Tiles", "Paint"]);
 		await userEvent.click(screen.getByRole("tab", { name: "All" }));
 		await shows("Tiles", "Apple tree", "Boiler", "Paint");
