@@ -3,6 +3,7 @@ import { act, fireEvent, screen, within } from "@testing-library/react";
 import { TRPCClientError } from "@trpc/client";
 import { useEffect, useMemo } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { sendUpload } from "@/features/files/upload";
 import { useUploads } from "@/features/files/useUploads";
 import { DEVICE, FakeWebSocket, hello } from "@/features/terminal/test-socket";
 import { useTerminalSocket } from "@/features/terminal/useTerminalSocket";
@@ -15,9 +16,14 @@ import { renderDesktop, testController } from "./test-utils";
 // A window on another desktop stays mounted: what runs in it goes on. The real terminal socket and upload queue, in the
 // real shell.
 
-vi.mock("@/features/files/client", () => ({
-	useFilesApi: () => ({
+vi.mock("@/features/files/client", () => {
+	// One object, as the real hook memoises it: a new one per render would add the upload again and again.
+	const api = {
 		where: undefined,
+		upload: (input: Parameters<typeof sendUpload>[0]) => sendUpload(input),
+		refusals: () => 0,
+		refusedSince: () => undefined,
+		refused: () => false,
 		// The name is free.
 		stat: () =>
 			Promise.reject(
@@ -25,8 +31,9 @@ vi.mock("@/features/files/client", () => ({
 					data: { neoCode: "NOT_FOUND" },
 				}),
 			),
-	}),
-}));
+	};
+	return { useFilesApi: () => api };
+});
 
 class Xhr {
 	static last: Xhr | undefined;

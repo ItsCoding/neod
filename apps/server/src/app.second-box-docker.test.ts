@@ -284,6 +284,8 @@ describe("a second box's Docker does not leak into this server's facts", () => {
 			"docker: deps.host.dockers,",
 			"boxes: deps.host.dockers,",
 			"dockers: deps.host.dockers,",
+			// who uses a folder: the answer names the computer of each container
+			"list: () => deps.host.dockers.containers({ all: true }),",
 			"() => deps.host.dockers.boxes().length > 0,",
 		]);
 	});
