@@ -14,6 +14,12 @@ const CLOCK_SLACK_MS = 5 * 60_000;
 const HOLD_MAX_MS = 3_600_000;
 /** At most this much time is filled in behind a reading. */
 const FILL_MAX_MS = 31 * 86_400_000;
+/** No drive and no program moves more than this: a reading that says so is wrong (a box's answer is input from outside). */
+const BYTES_PER_SECOND_MAX = 20e9;
+/** The least time the limit is worked out for, so that two looks close together are not doubted. */
+const LIMIT_MIN_SECONDS = 60;
+/** Drives that are gone stay known, the last of them up to this many. */
+const GONE_KEPT = 32;
 
 const PARENTS = ["system.slice", "machine.slice", "docker"] as const;
 
@@ -79,6 +85,8 @@ export interface MeterStep {
 	intervals: MeterInterval[];
 	/** The clock moved: nothing was consumed, the state only remembers that it waits. */
 	held: boolean;
+	/** The reading said more than can be true: it was consumed, and its interval counts no bytes. */
+	refused?: boolean;
 }
 
 const zero = (): Bytes => ({ read: 0, write: 0 });
@@ -92,14 +100,29 @@ const minus = (a: Bytes, b: Bytes): void => {
 };
 const since = (now: number, before: number | undefined): number =>
 	before === undefined ? now : Math.max(0, now - before);
+/** A sum of bytes, never past the largest exact number. */
+export const addBytes = (a: number, b: number): number =>
+	Math.min(Number.MAX_SAFE_INTEGER, a + b);
+
+/** What is there now, and of what is gone the last `GONE_KEPT`: a box must not make the state grow without end. */
+export function keepRecent<T>(
+	record: Record<string, T>,
+	present: ReadonlySet<string>,
+): Record<string, T> {
+	const gone = Object.keys(record).filter((key) => !present.has(key));
+	const dropped = new Set(gone.slice(0, -GONE_KEPT));
+	return Object.fromEntries(
+		Object.entries(record).filter(([key]) => !dropped.has(key)),
+	);
+}
 
 /** A rest that may be below zero, less what was owed: what is left to show, and what is owed now. */
 function settle(raw: Bytes, debt: Bytes): Bytes {
 	const out = zero();
 	for (const key of ["read", "write"] as const) {
 		const value = raw[key] - debt[key];
-		out[key] = Math.max(0, value);
-		debt[key] = Math.max(0, -value);
+		out[key] = Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, value));
+		debt[key] = Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, -value));
 	}
 	return out;
 }
@@ -267,15 +290,18 @@ export function advance(
 		bootId: now.bootId,
 		uptimeMs: now.uptimeMs,
 		wallMs: wall,
-		disks: {
-			...(sameBoot ? prev.disks : {}),
-			...Object.fromEntries(
-				now.disks.map((d) => [
-					d.name,
-					{ seq: d.seq, read: d.readBytes, write: d.writeBytes },
-				]),
-			),
-		},
+		disks: keepRecent(
+			{
+				...(sameBoot ? prev.disks : {}),
+				...Object.fromEntries(
+					now.disks.map((d) => [
+						d.name,
+						{ seq: d.seq, read: d.readBytes, write: d.writeBytes },
+					]),
+				),
+			},
+			new Set(now.disks.map((d) => d.name)),
+		),
 		groups,
 		debt,
 		truncated: now.truncated,
@@ -283,7 +309,21 @@ export function advance(
 	};
 	if (!prev) return { state, intervals: [], held: false };
 
-	const drives = driveDeltas(prev, now);
+	let drives = driveDeltas(prev, now);
+	// the counters of a new boot count from its start
+	const counted = sameBoot ? now.uptimeMs - prev.uptimeMs : now.uptimeMs;
+	const most = Math.min(
+		Number.MAX_SAFE_INTEGER,
+		BYTES_PER_SECOND_MAX *
+			Math.max(LIMIT_MIN_SECONDS, Math.min(counted, FILL_MAX_MS) / 1000),
+	);
+	const refused = [...drives, ...deltas.values()].some(
+		(d) => d.read > most || d.write > most,
+	);
+	if (refused) {
+		drives = drives.map((d) => ({ name: d.name, ...zero() }));
+		deltas.clear();
+	}
 	const intervals: MeterInterval[] = [];
 	let from = wall - (now.uptimeMs - prev.uptimeMs);
 	if (!sameBoot) {
@@ -312,5 +352,5 @@ export function advance(
 			...rows(now, drives, deltas, named, debt),
 		}),
 	);
-	return { state, intervals, held: false };
+	return { state, intervals, held: false, refused };
 }

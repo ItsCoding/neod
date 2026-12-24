@@ -56,6 +56,9 @@ export interface Changes {
 	drives: OwnSum[];
 }
 
+/** SQLite adds past the largest exact number of JavaScript, and what it then gives back is refused by the page's shape. */
+const EXACT_MAX = sql.raw(String(Number.MAX_SAFE_INTEGER));
+
 export class DiskUseStore {
 	constructor(private readonly db: Db) {}
 
@@ -82,8 +85,8 @@ export class DiskUseStore {
 							diskAppDay.part,
 						],
 						set: {
-							readBytes: sql`${diskAppDay.readBytes} + ${row.read}`,
-							writeBytes: sql`${diskAppDay.writeBytes} + ${row.write}`,
+							readBytes: sql`min(${diskAppDay.readBytes} + ${row.read}, ${EXACT_MAX})`,
+							writeBytes: sql`min(${diskAppDay.writeBytes} + ${row.write}, ${EXACT_MAX})`,
 						},
 					})
 					.run();
@@ -101,8 +104,8 @@ export class DiskUseStore {
 					.onConflictDoUpdate({
 						target: [diskDriveDay.box, diskDriveDay.drive, diskDriveDay.day],
 						set: {
-							readBytes: sql`${diskDriveDay.readBytes} + ${row.read}`,
-							writeBytes: sql`${diskDriveDay.writeBytes} + ${row.write}`,
+							readBytes: sql`min(${diskDriveDay.readBytes} + ${row.read}, ${EXACT_MAX})`,
+							writeBytes: sql`min(${diskDriveDay.writeBytes} + ${row.write}, ${EXACT_MAX})`,
 							// a clock that was set back covers the same hours twice
 							coveredMs: sql`min(${diskDriveDay.coveredMs} + ${row.coveredMs}, ${length})`,
 						},
@@ -123,7 +126,7 @@ export class DiskUseStore {
 						target: [diskDrive.box, diskDrive.drive],
 						set: {
 							driveId: row.driveId,
-							ownBytes: sql`${diskDrive.ownBytes} + ${row.bytes}`,
+							ownBytes: sql`min(${diskDrive.ownBytes} + ${row.bytes}, ${EXACT_MAX})`,
 							countedSince: sql`coalesce(${diskDrive.countedSince}, ${row.since})`,
 							seenAt: row.seenAt,
 						},
