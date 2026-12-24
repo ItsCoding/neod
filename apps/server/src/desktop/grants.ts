@@ -59,6 +59,8 @@ export interface ServiceGrantsDeps {
 	isLive: (sessionId: string) => boolean;
 	/** Whether a guest's sign-in is still good. Without it no grant of a guest is live. */
 	isGuestLive?: (sessionId: string) => boolean;
+	/** Whether the Assistant's leave for an app still runs. Without it no grant of the Assistant is live. */
+	isAssistantLive?: (accessId: string) => boolean;
 	ticketTtlMs?: number;
 	grantMaxMs?: number;
 	/** Where grants are kept between runs; memory only without. */
@@ -291,9 +293,10 @@ export class ServiceGrants {
 
 	/** Whether the sign-in a grant hangs on is still good, each holder asked in its own way. */
 	private live(holder: GrantHolder, sessionId: string): boolean {
-		return holder === "owner"
-			? this.d.isLive(sessionId)
-			: (this.d.isGuestLive?.(sessionId) ?? false);
+		if (holder === "owner") return this.d.isLive(sessionId);
+		return holder === "guest"
+			? (this.d.isGuestLive?.(sessionId) ?? false)
+			: (this.d.isAssistantLive?.(sessionId) ?? false);
 	}
 
 	/** Null when it cannot be kept. */

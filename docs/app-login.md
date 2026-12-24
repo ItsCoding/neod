@@ -100,6 +100,38 @@ was when the backup was made, so look at the list.
 A guest you removed stays removed: neod keeps who is switched off or removed in `app-login-gone.json` beside its database,
 in no backup, and applies it when it starts. A restore onto a new disk has no such list: look at your guests then.
 
+## The Assistant and one app
+
+The Assistant can use an app for you, one app at a time, after you say yes. Nothing is asked again while the leave runs, so
+these are its bounds:
+
+- **Only your click in the panel gives it**, with your password; for an address that asks for a passkey, with a passkey. An
+  API token, the MCP server and the Assistant itself cannot. You see the app, its address and the time before you say yes:
+  15 minutes, at most an hour.
+- **One app, one conversation.** A new leave ends the one before. Only addresses with sign-in of a stack, a machine or an app
+  of your own: never neod itself, the sign-in address or VS Code, and never a stack with a container that can reach the
+  server (privileged, the Docker socket, host networking and the like) or that neod cannot judge.
+- **It reads and changes there as you**: the app is told your name, with the groups `owner` and `assistant`.
+- **It ends** when the time is over, when you end it, when you sign out of neod, when the address is switched off or pointed
+  elsewhere, after a restore, and after 500 requests. A request already on its way finishes.
+- **Every request is written down before it is sent**: time, method, path (without the query). No body and no header. The
+  overview says so while a leave runs.
+- neod sends the request through its own gateway and follows no redirect. The app's cookies stay in neod, in memory, for that
+  leave only; no token or cookie comes back to the Assistant, except the value an app wants returned against forged requests.
+
+What it cannot do, and what neod cannot promise:
+
+- Requests only: no pages clicked through, no script run, no websockets, no file upload.
+- neod cannot see what a machine or a device can reach from there.
+- An app that fetches addresses itself may reach other containers on the proxy network.
+- The container check stops the plain cases, not every way out of a container.
+- A shell on the server that you let the Assistant use is as strong as you are, leave or no leave.
+
+The Assistant may also switch a sign-in **on** for an address, where that lets nobody new in. It can never switch one off,
+loosen its rules or tell an app who signed in.
+
+The calls are `network.gateway.assistant.*`; the screens for them come later.
+
 ## What the app is told
 
 | Header | Value |
@@ -107,7 +139,7 @@ in no backup, and applies it when it starts. A restore onto a new disk has no su
 | `Remote-User` | the person's short name |
 | `Remote-Email` | the e-mail address, when there is one |
 | `Remote-Name` | the display name |
-| `Remote-Groups` | `owner`, or `guest`; at a [public address](#public-addresses-behind-cloudflare-access) `external`, also for a guest |
+| `Remote-Groups` | `owner`, or `guest`; `owner,assistant` for the Assistant; at a [public address](#public-addresses-behind-cloudflare-access) `external`, also for a guest |
 | `X-Neo-Jwt-Assertion` | the signed pass, see below |
 
 Header values are printable ASCII. In a name, control characters are dropped, and every byte of UTF-8 outside space to `~`,

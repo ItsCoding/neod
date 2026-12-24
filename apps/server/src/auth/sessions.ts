@@ -235,8 +235,11 @@ export interface Auth {
 		code: string | undefined,
 		ip: string,
 	): Promise<void>;
-	/** Throws FORBIDDEN with `CONFIRM_MESSAGE` unless `confirm` ran within 2 minutes and no critical call used it yet; clears it. */
-	consumeCritical(session: Session): void;
+	/**
+	 * Throws FORBIDDEN with `CONFIRM_MESSAGE` unless `confirm` ran within 2 minutes and no critical call used it yet; clears
+	 * it. With `require`, the confirmation must have been made with a passkey; one made another way stays unspent.
+	 */
+	consumeCritical(session: Session, require?: "passkey"): void;
 	/**
 	 * Where the password path is allowed: needs the password and a current 6-digit code (INVALID without them). Where it is switched
 	 * off (passwordless, or the session's network is Passkey only): needs one confirmation by passkey (`confirmPasskey`, spent here;
@@ -370,6 +373,23 @@ function addressKey(
 	const key = method === "passkey" ? `passkey:${ip}` : ip;
 	return deviceId ? `${key} device:${deviceId}` : key;
 }
+
+/**
+ * TypeScript lets a function with fewer parameters stand for one with more: a wrapper `(s) => inner(s)` for
+ * `consumeCritical(session, require?)` compiles, and the argument is gone. These are the methods of `Impl` that take fewer
+ * parameters than `Declared` gives them.
+ */
+type ShortOfArguments<Impl, Declared> = {
+	[K in keyof Declared & keyof Impl]: Declared[K] extends (
+		...args: infer Wanted
+	) => unknown
+		? Impl[K] extends (...args: infer Taken) => unknown
+			? Required<Wanted>["length"] extends Required<Taken>["length"]
+				? never
+				: K
+			: never
+		: never;
+}[keyof Declared & keyof Impl];
 
 export function createAuth(db: Db, opts: AuthOptions): Auth {
 	const { now } = opts;
@@ -815,7 +835,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 		return best ? toSession(best) : null;
 	};
 
-	return {
+	const made = {
 		devices,
 		passkeys,
 
@@ -1174,7 +1194,7 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 			});
 		},
 
-		consumeCritical: (s) => consumeCritical(s),
+		consumeCritical,
 
 		async disableTotp(s, password, code, ip, panel) {
 			if (!totp.enabled()) {
@@ -1363,5 +1383,10 @@ export function createAuth(db: Db, opts: AuthOptions): Auth {
 		},
 
 		clearCookie: (secure = true) => cookieOf("", 0, secure),
-	};
+	} satisfies Auth;
+	// does not compile when a method above takes fewer parameters than `Auth` declares; the error names it
+	const whole: [ShortOfArguments<typeof made, Auth>] extends [never]
+		? Auth
+		: ShortOfArguments<typeof made, Auth> = made;
+	return whole;
 }

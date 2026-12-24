@@ -75,6 +75,9 @@ function seeded(): string {
 			values ('g2', 'gg', 'login', 'guest1', 'gs1', 'r', 'app.example.com', 's', 'lan', 1, 2, 1);
 		insert into app_invite (id, person_id, secret_hash, created_at, expires_at) values ('i1', 'guest1', 'ih', 1, 2);
 		insert into app_access (person_id, owner_kind, owner_ref, created_at) values ('guest1', 'stack', 'immich', 1);
+		insert into app_assistant_access (id, client_id, session_id, chat_id, name, host, upstream, passkey, created_at, expires_at)
+			values ('aa1', 'c', 'live', 'chat', 'Immich', 'immich.example.com', '{}', 0, 1, 2);
+		insert into app_assistant_request (access_id, at, method, path) values ('aa1', 1, 'GET', '/');
 	`);
 	db.$client.close();
 	return path;
@@ -92,6 +95,8 @@ const read = (path: string, sql: string): unknown[] => {
 /** For each table of which a restore ends something: how many of its rows still sign somebody in. */
 const STILL_GOOD: Record<string, string> = {
 	api_token: "select count(*) as n from api_token where revoked_at is null",
+	app_assistant_access:
+		"select count(*) as n from app_assistant_access where ended_at is null",
 	app_grant: "select count(*) as n from app_grant",
 	app_invite: "select count(*) as n from app_invite",
 	app_person:
@@ -190,6 +195,13 @@ describe("signEverybodyOut", () => {
 			{ password_hash: "the hash" },
 		]);
 		expect(read(path, "select id from passkey")).toEqual([{ id: "p1" }]);
+		// the record of what the Assistant did stays
+		expect(read(path, "select id from app_assistant_access")).toEqual([
+			{ id: "aa1" },
+		]);
+		expect(read(path, "select path from app_assistant_request")).toEqual([
+			{ path: "/" },
+		]);
 		expect(
 			read(
 				path,

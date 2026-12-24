@@ -2672,6 +2672,44 @@ export const appAccess = sqliteTable(
 	],
 );
 
+/**
+ * The owner's leave for one conversation of the Assistant to use one app (`app-login`). No reference to the address or the
+ * session: the record stays when they go, and whether a leave runs is asked every time.
+ */
+export const appAssistantAccess = sqliteTable("app_assistant_access", {
+	id: text("id").primaryKey(),
+	/** The `app_client` of the address at the OK: another one, and the leave is over. */
+	clientId: text("client_id").notNull(),
+	/** The owner's panel session that gave the leave: signing it out ends the leave. */
+	sessionId: text("session_id").notNull(),
+	chatId: text("chat_id").notNull(),
+	/** The app's name, host and upstream as the owner was shown them. */
+	name: text("name").notNull(),
+	host: text("host").notNull(),
+	upstream: text("upstream").notNull(),
+	/** Whether the OK was confirmed with a passkey, which an address can ask for. */
+	passkey: integer("passkey", { mode: "boolean" }).notNull(),
+	createdAt: integer("created_at").notNull(),
+	expiresAt: integer("expires_at").notNull(),
+	endedAt: integer("ended_at"),
+});
+
+/** What the Assistant asked an app with a leave: written before it is sent. No query, header or body. */
+export const appAssistantRequest = sqliteTable(
+	"app_assistant_request",
+	{
+		id: integer("id").primaryKey(),
+		accessId: text("access_id")
+			.notNull()
+			.references(() => appAssistantAccess.id, { onDelete: "cascade" }),
+		at: integer("at").notNull(),
+		method: text("method").notNull(),
+		path: text("path").notNull(),
+		status: integer("status"),
+	},
+	(table) => [index("app_assistant_request_access_idx").on(table.accessId)],
+);
+
 /** The cookie a browser holds for one host; only the hash of its value is stored. */
 export const appGrant = sqliteTable(
 	"app_grant",
@@ -2690,6 +2728,11 @@ export const appGrant = sqliteTable(
 		guestSessionId: text("guest_session_id").references(() => appSession.id, {
 			onDelete: "cascade",
 		}),
+		/** For the one request of the Assistant with the owner's leave: never a browser's cookie. */
+		assistantAccessId: text("assistant_access_id").references(
+			() => appAssistantAccess.id,
+			{ onDelete: "cascade" },
+		),
 		routeId: text("route_id").notNull(),
 		clientId: text("client_id").references(() => appClient.id, {
 			onDelete: "cascade",

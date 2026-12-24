@@ -128,3 +128,17 @@ export function appLoginAttention(
 	}
 	return items;
 }
+
+/** The running leaves of the Assistant: that it may change something somewhere is in sight while it may. */
+export function assistantAttention(
+	leaves: ReadonlyArray<{ id: string; name: string; expiresAt: number }>,
+): AttentionItem[] {
+	return leaves.map((leave) => ({
+		id: `app-login-assistant:${leave.id}`,
+		level: "warn",
+		title: `The Assistant may change things in ${leave.name} until ${new Date(leave.expiresAt).toISOString().slice(11, 16)} UTC`,
+		detail:
+			"You allowed it. End it early with network.gateway.assistant.end; network.gateway.assistant.log says what it asked the app.",
+		href: null,
+	}));
+}

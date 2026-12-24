@@ -10,7 +10,13 @@ import {
 import { and, eq, ne } from "drizzle-orm";
 import { writeAudit } from "../auth/audit.js";
 import type { Db } from "../db/open.js";
-import { appPasskey, appPerson, appSession, session } from "../db/schema.js";
+import {
+	appAssistantAccess,
+	appPasskey,
+	appPerson,
+	appSession,
+	session,
+} from "../db/schema.js";
 import type { ServiceGrants } from "../desktop/grants.js";
 import { createRefusalAudit } from "../terminal/ws.js";
 import { clientOf, type LoginClient } from "./clients.js";
@@ -155,6 +161,13 @@ export function createState(deps: AppLoginDeps) {
 				? { route: found.route, client: found.client }
 				: null;
 		},
+		/** Whether the owner confirmed the Assistant's leave with a passkey. */
+		assistantProven: (accessId: string): boolean =>
+			db
+				.select({ passkey: appAssistantAccess.passkey })
+				.from(appAssistantAccess)
+				.where(eq(appAssistantAccess.id, accessId))
+				.get()?.passkey === true,
 		passkeyProven: (sessionId: string): boolean =>
 			db
 				.select({ at: session.passkeyAt })

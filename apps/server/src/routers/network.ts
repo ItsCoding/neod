@@ -28,6 +28,7 @@ import { readDnsSettings } from "../dns/service.js";
 import type { GatewayService } from "../gateway/service.js";
 import { isLoopback, unmapAddress } from "../terminal/transport.js";
 import { authedProcedure, router, sessionActive } from "../trpc.js";
+import { assistantAccessRouter } from "./assistant-access.js";
 import { signInRouter } from "./network-sign-in.js";
 import { Ok } from "./stub.js";
 
@@ -268,6 +269,7 @@ export const networkRouter = router({
 
 	gateway: router({
 		route: signInRouter,
+		assistant: assistantAccessRouter,
 
 		status: authedProcedure
 			.output(GatewayStatus)

@@ -141,11 +141,13 @@ export function createGate(state: AppLoginState): LoginGate {
 		if (!grant) return "no-grant";
 		if (grant.kind === "login" && grant.clientId !== client.id)
 			return "other-client";
-		// a guest signs in with a passkey and no other way, so only the owner's sign-in is asked how it was made
+		// a guest signs in with a passkey and no other way, so only the owner is asked how: the sign-in, or the OK they gave
+		// the Assistant
 		if (
 			client.policy.require === "passkey" &&
-			grant.holder === "owner" &&
-			!state.passkeyProven(grant.sessionId)
+			((grant.holder === "owner" && !state.passkeyProven(grant.sessionId)) ||
+				(grant.holder === "assistant" &&
+					!state.assistantProven(grant.sessionId)))
 		)
 			return "passkey-needed";
 		return null;

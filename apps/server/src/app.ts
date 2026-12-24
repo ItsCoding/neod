@@ -63,7 +63,15 @@ import {
 import { createActivity } from "./activity/wiring.js";
 import { tokenAttention } from "./api-tokens/attention.js";
 import { createTokenService } from "./api-tokens/service.js";
-import { appLoginAttention } from "./app-login/attention.js";
+import {
+	assistantLive,
+	createAssistantAccess,
+	judgeStack,
+} from "./app-login/assistant-access.js";
+import {
+	appLoginAttention,
+	assistantAttention,
+} from "./app-login/attention.js";
 import { storedClient } from "./app-login/clients.js";
 import { applyGone, goneFileOf } from "./app-login/gone.js";
 import { createGuestSessions } from "./app-login/guest-sessions.js";
@@ -2301,6 +2309,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	// The protected apps: the grants, and the service-auth listener Caddy asks, for the Desktop view's desktop-only apps and
 	// for signing in to apps (`app-login`), which needs neither of the desktop features.
 	let serviceGrants = deps.services?.serviceGrants;
+	let assistantAccess = deps.services?.assistantAccess;
 	let desktop = deps.services?.desktop;
 	const desktopOn =
 		config.features.includes("desktop") &&
@@ -2317,6 +2326,11 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			names: () => gateway.names(),
 			isLive: (id) => deps.auth.isActive(id),
 			isGuestLive: (id) => guestSessions?.live(id) ?? false,
+			isAssistantLive: (id) =>
+				appLoginOn &&
+				assistantLive(deps.db, deps.clock(), id, (session) =>
+					deps.auth.isActive(session),
+				),
 			db: deps.db,
 			loginEnabled: () => config.features.includes("app-login"),
 		});
@@ -2359,6 +2373,27 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				})
 			: undefined;
 		if (appLogin) {
+			assistantAccess = createAssistantAccess({
+				db: deps.db,
+				clock: deps.clock,
+				routes: () => gateway.routes(),
+				names: () => gateway.names(),
+				gateway,
+				grants: kept,
+				isLive: (id) => deps.auth.isActive(id),
+				network: (address) => networkOfHeaders({}, address),
+				stack: judgeStack({
+					containersOf: async (stackId) => {
+						const name = stacks?.store.byId(stackId)?.name;
+						return name && stacks
+							? ((await stacks.get(name))?.containerList ?? null)
+							: null;
+					},
+					docker: deps.host.docker,
+				}),
+			});
+			const leaves = assistantAccess;
+			attentionSources.push(() => assistantAttention(leaves.running()));
 			attentionSources.push(() =>
 				appLoginAttention(
 					deps.db,
@@ -3405,6 +3440,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		wallpaper,
 		desktop,
 		serviceGrants,
+		assistantAccess,
 		appTargets,
 		desktopApps,
 		stacks,

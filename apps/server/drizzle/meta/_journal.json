@@ -628,6 +628,13 @@
 		{
 			"idx": 89,
 			"version": "6",
+			"when": 1793500128000,
+			"tag": "0128_assistant_access",
+			"breakpoints": true
+		},
+		{
+			"idx": 90,
+			"version": "6",
 			"when": 1793500129000,
 			"tag": "0129_app_public",
 			"breakpoints": true

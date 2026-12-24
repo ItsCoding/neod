@@ -71,7 +71,9 @@ export function personOf(
 		.from(appPerson)
 		.where(eq(appPerson.id, personId))
 		.get();
-	if (person?.state !== "active" || person.kind !== as) return null;
+	// the Assistant acts as the owner, and the app is told that it is the Assistant
+	const kind = as === "assistant" ? "owner" : as;
+	if (person?.state !== "active" || person.kind !== kind) return null;
 	const user = PersonShortName.safeParse(person.shortName);
 	if (!user.success) return null;
 	const email = PersonEmail.safeParse(person.email);
@@ -80,7 +82,7 @@ export function personOf(
 		shortName: user.data,
 		email: email.success ? email.data : null,
 		name: person.displayName.trim() ? person.displayName : user.data,
-		groups: [as],
+		groups: as === "assistant" ? ["owner", "assistant"] : [as],
 	};
 }
 

@@ -10,13 +10,16 @@ import { appGrant, appPerson, appSession } from "../db/schema.js";
 
 export type GrantKind = "desktop" | "login";
 
-/** Who holds a grant: the owner (a session of the panel) or a guest (a session of the sign-in host, `app_session`). */
-export type GrantHolder = "owner" | "guest";
+/**
+ * Who holds a grant: the owner (a session of the panel), a guest (a session of the sign-in host, `app_session`) or the
+ * Assistant (the owner's leave for one app, `app_assistant_access`; for one request only).
+ */
+export type GrantHolder = "owner" | "guest" | "assistant";
 
 export interface GrantEntry {
 	kind: GrantKind;
 	holder: GrantHolder;
-	/** The sign-in it ends with: a session of the panel for the owner, of the sign-in host for a guest. */
+	/** What it ends with: a session of the panel, of the sign-in host for a guest, or the Assistant's leave. */
 	sessionId: string;
 	/** Who it is for (`app_person.id`); null without a database. */
 	personId: string | null;
@@ -100,19 +103,20 @@ export class TableGrants implements GrantStore {
 			.get();
 		const row = found?.grant;
 		if (!row) return undefined;
-		// one sign-in or the other, never both and never none
-		const { sessionId: ownerSession, guestSessionId } = row;
-		const holder: GrantHolder = guestSessionId === null ? "owner" : "guest";
-		const sessionId =
-			holder === "owner"
-				? ownerSession
-				: ownerSession === null
-					? guestSessionId
-					: null;
-		// and whoever it is for is the one who signed in: the owner with the panel's, a guest with their own
+		// one of the three and no more: a row with none or with two is nobody's
+		const hung = (
+			[
+				["owner", row.sessionId],
+				["guest", row.guestSessionId],
+				["assistant", row.assistantAccessId],
+			] as const
+		).filter(([, id]) => id !== null);
+		if (hung.length !== 1) return undefined;
+		const [holder, sessionId] = hung[0] as [GrantHolder, string];
+		// and whoever it is for is the one who signed in: the owner with the panel's or the Assistant for the owner, a guest
+		// with their own
 		if (
-			sessionId === null ||
-			found?.personKind !== holder ||
+			found?.personKind !== (holder === "guest" ? "guest" : "owner") ||
 			(holder === "guest" && found.guestPerson !== row.personId)
 		)
 			return undefined;
@@ -144,6 +148,8 @@ export class TableGrants implements GrantStore {
 				personId,
 				sessionId: entry.holder === "owner" ? entry.sessionId : null,
 				guestSessionId: entry.holder === "guest" ? entry.sessionId : null,
+				assistantAccessId:
+					entry.holder === "assistant" ? entry.sessionId : null,
 				routeId: entry.routeId,
 				clientId: entry.clientId,
 				host: entry.host,
@@ -162,8 +168,11 @@ export class TableGrants implements GrantStore {
 	}
 
 	ofSession(holder: GrantHolder, sessionId: string): string[] {
-		const column =
-			holder === "owner" ? appGrant.sessionId : appGrant.guestSessionId;
+		const column = {
+			owner: appGrant.sessionId,
+			guest: appGrant.guestSessionId,
+			assistant: appGrant.assistantAccessId,
+		}[holder];
 		return this.db
 			.select({ key: appGrant.tokenHash })
 			.from(appGrant)

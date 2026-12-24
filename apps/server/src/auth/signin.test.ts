@@ -795,6 +795,14 @@ describe("the critical confirmation", () => {
 		expect(() => auth.consumeCritical(s)).toThrow(CONFIRM_MESSAGE);
 	});
 
+	test("where a passkey is asked for, a password confirmation is refused and stays unspent", async () => {
+		const { auth } = await setup();
+		const { session: s } = await signIn(auth, PASSWORD, IP, undefined, false);
+		await auth.confirm(s, PASSWORD, undefined, IP);
+		expect(() => auth.consumeCritical(s, "passkey")).toThrow(CONFIRM_MESSAGE);
+		auth.consumeCritical(s);
+	});
+
 	test("a confirmation belongs to its session", async () => {
 		const { auth } = await setup();
 		const a = await signIn(auth, PASSWORD, IP, undefined, false);

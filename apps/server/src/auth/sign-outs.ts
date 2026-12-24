@@ -9,6 +9,8 @@ import Database from "better-sqlite3";
 /** Tables of which a restore ends or removes what signs somebody in (of `sealed_secret` only the pass keys). */
 export const ENDED_TABLES: readonly string[] = [
 	"api_token",
+	// the Assistant's leaves end; their record stays
+	"app_assistant_access",
 	"app_grant",
 	"app_invite",
 	"app_pass_key",
@@ -26,6 +28,7 @@ export const ENDED_TABLES: readonly string[] = [
 export const KEPT_TABLES: readonly string[] = [
 	"api_token_call",
 	"app_access",
+	"app_assistant_request",
 	"app_client",
 	"app_passkey",
 	"app_public",
@@ -80,6 +83,12 @@ export function signEverybodyOut(database: string, now: number): string | null {
 				open
 					.prepare(
 						"update app_person set state = 'off', updated_at = ? where kind = 'guest' and state in ('invited', 'active')",
+					)
+					.run(now);
+			if (has("app_assistant_access"))
+				open
+					.prepare(
+						"update app_assistant_access set ended_at = ? where ended_at is null",
 					)
 					.run(now);
 			const sessions = columns("session");

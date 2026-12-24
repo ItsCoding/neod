@@ -31,6 +31,7 @@ import { and, eq } from "drizzle-orm";
 import { publicForAnyone } from "../app-login/public-rules.js";
 import type { Db } from "../db/open.js";
 import { setting, stackExposure } from "../db/schema.js";
+import { type AppReply, type AppRequest, appRequest } from "./app-request.js";
 import {
 	buildCaddyConfig,
 	type CaddyConfig,
@@ -174,6 +175,14 @@ export interface GatewayService {
 	checkVisitor(id: string): Promise<VisitorCheck>;
 	/** Throws NeoError INVALID when the route's stored upstream would be refused by the policy now (the frame probe dials it). */
 	assertRouteUpstream(route: GatewayRoute): void;
+	/** This server's own address as the loaded gateway answers on it; null before anything is loaded. */
+	ownAddress(): string | null;
+	/** One request to an app through the gateway, at that address. Null: there is none, or no answer came. */
+	appRequest(
+		routeId: string,
+		request: AppRequest,
+		options: { limit: number },
+	): Promise<AppReply | null>;
 	/** The same check for an upstream that is not stored (yet): the policies of the owner's kind. Throws NeoError INVALID. */
 	assertUpstream(owner: RouteOwner, upstream: RouteUpstream): void;
 	/**
@@ -250,6 +259,8 @@ export interface GatewayDeps {
 		address: string,
 		host: string,
 	) => Promise<{ status: number; location: string | null } | null>;
+	/** The request of `appRequest` (a test's own gateway). */
+	appRequest?: typeof appRequest;
 	/** Default: a request through the gateway itself. */
 	gatewayRequest?: (
 		address: string,
@@ -685,6 +696,27 @@ export class Gateway implements GatewayService {
 
 	assertRouteUpstream(route: GatewayRoute): void {
 		this.assertUpstream(route.owner, route.upstream);
+	}
+
+	ownAddress(): string | null {
+		return this.applied?.lan ?? this.applied?.tailscale ?? null;
+	}
+
+	async appRequest(
+		routeId: string,
+		request: AppRequest,
+		options: { limit: number },
+	): Promise<AppReply | null> {
+		const route = this.store.byId(routeId);
+		const names = this.names();
+		const address = this.ownAddress();
+		if (!route || !names || !address) return null;
+		return (this.deps.appRequest ?? appRequest)(
+			address,
+			internalHost(route.label, names),
+			request,
+			options,
+		);
 	}
 
 	assertUpstream(owner: RouteOwner, upstream: RouteUpstream): void {
