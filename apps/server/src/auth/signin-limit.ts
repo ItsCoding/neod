@@ -40,7 +40,8 @@ const waitAfter = (failures: number): number =>
 export function createSigninLimit(db: Db): SigninLimit {
 	return {
 		take(key, now) {
-			return db.$client.transaction(() => {
+			// `immediate`: the write lock is taken before the row is read, so a write of the command line cannot come between.
+			const counted = db.$client.transaction(() => {
 				const row = db
 					.select()
 					.from(signinFailure)
@@ -64,7 +65,8 @@ export function createSigninLimit(db: Db): SigninLimit {
 					})
 					.run();
 				return failures;
-			})();
+			});
+			return counted.immediate();
 		},
 		clear(key) {
 			db.delete(signinFailure).where(eq(signinFailure.key, key)).run();
