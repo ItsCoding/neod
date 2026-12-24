@@ -174,9 +174,12 @@ sudo neo-unlock header-backup       # an encrypted copy of the LUKS header on th
 ```
 
 Do **not** make a header backup before the pass has ended and the recovery key exists: a copy of a half-finished header is no use.
-`neo-unlock header-backup` is meant to refuse then, but its check looks only at the progress file of the running pass; it can let a
-copy through while the pass service is failing or right after a reboot, before the service has started. Until that check is
-widened (a change on the neod side), the rule is on you.
+`neo-unlock header-backup` refuses then. It asks the progress of the running pass, the last progress it wrote, the header of the
+volume and the step record, and refuses when any of them says the pass is not over or cannot be read.
+
+The password waits in memory (`/run/neo-preboot/resume.key`) until the recovery key is made. Memory can be swapped out, to the swap
+file on the disk that is being encrypted: what is written there before the pass has reached that place is unencrypted until it does,
+and an SSD may keep the old blocks.
 
 If the pass has ended but no recovery key was made (a cut in the short window between the two), the host says so and names
 `sudo neo-unlock passwd --recovery-key` as the way to make it. That command must work on a host in this layout without an existing

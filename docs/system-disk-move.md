@@ -505,11 +505,17 @@ At every stage, what undoes it. Nothing on the **old** disk is ever lost until y
 | After `finish`, before the old disk is erased | The same two commands. **Do not reboot again before `way-back --confirm`:** it puts the old disk first in the boot order again. Without it the next reboot goes to the new disk. |
 | After G4 | There is no way back. The data is in your backups, and in the new disk. |
 
-What `way-back --confirm` does on the old disk: asks `Type exactly  use the old disk again  to go on`, removes the hold-back, starts neod, Docker and the VMs, and
-says `==> this old disk is the system again.` **What changed on the new disk since the cut-over is not on the old one.** After a way back, the new disk still
+What `way-back --confirm` does on the old disk: asks `Type exactly  use the old disk again  to go on`, removes the hold-back, starts neod, Docker and the VMs,
+deletes the firmware entry `neod new disk`, and says `==> this old disk is the system again.` **What changed on the new disk since the cut-over is not on the old one.** After a way back, the new disk still
 holds the copy. `prepare --redo` erases it before you try again.
 
 `move.sh status` on the old disk says `next: nothing; move.sh prepare --redo to try again` after a way back.
+
+The tool trusts a firmware entry only when it points at the partition it has to start, not for its name: entries of an earlier try are replaced at the
+next cut-over. When there is no right entry `neod old disk`, `way-back` says so and you choose the old disk in the firmware boot menu.
+
+**Once the host is encrypted, do not roll neod back to a release from before preboot encryption.** Such a release cannot rebuild the unlock environment
+and does not know the record of the move. A rollback by hand to one is refused.
 
 ## When it goes wrong
 
@@ -545,7 +551,8 @@ Then, in the panel: **Disk > Drives**, the card with the badge `Old system disk`
 1. NVMe: format with user-data erase, then format with cryptographic erase (each only where the drive says it supports it). A drive
    that says a format reaches all of its namespaces is formatted only when it has room for one namespace.
 2. A secure discard of every block (`blkdiscard --secure`).
-3. A discard with zeroes (`blkdiscard -z`).
+3. A discard with zeros (`blkdiscard -z`): the drive does it where it has such a command, otherwise the kernel writes the zeros itself,
+   with no progress figure. Like 4, it does not reach the blocks an SSD keeps aside.
 4. A zero fill with `dd`. **This is the weakest:** an SSD keeps some blocks aside, and zeros do not reach them.
 
 **Two firmware erases are left out on purpose.** A SATA drive's own secure erase (ATA security erase) needs a temporary password on the
