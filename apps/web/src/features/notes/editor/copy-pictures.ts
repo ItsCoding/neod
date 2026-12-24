@@ -154,9 +154,23 @@ export function buildCopy(
 		return item;
 	};
 
-	const block = (node: CopyNode, parent: Node) => {
-		if (!node.listStyleType) lists = [];
+	/** What a block holds starts its own lists; the list around the block goes on after it. */
+	const inside = (children: readonly CopyNode[], parent: Node) => {
+		const around = lists;
+		lists = [];
+		for (const child of children) block(child, parent);
+		lists = around;
+	};
+
+	const block = (node: CopyNode, into: Node) => {
 		const children = node.children ?? [];
+		// A list item stays in its list, whatever it is (a table is too much for one); anything else ends the list.
+		const listed =
+			Boolean(node.listStyleType) &&
+			node.type !== "table" &&
+			node.type !== "tr";
+		if (!listed) lists = [];
+		const parent = listed ? listItem(node, into) : into;
 		if (isPicture(node)) {
 			image(node as CopyNode & { url: string }, parent);
 			return;
@@ -200,7 +214,7 @@ export function buildCopy(
 				for (const cell of children) {
 					const from = lines.length;
 					const made = element(cell.type === "th" ? "th" : "td", row);
-					for (const child of cell.children ?? []) block(child, made);
+					inside(cell.children ?? [], made);
 					// a row without pictures is one line, its cells apart by tabs
 					if (cells) cells.push(lines.splice(from).join(" "));
 				}
@@ -214,14 +228,11 @@ export function buildCopy(
 				? "div"
 				: "p";
 		if (children.some(isBlock)) {
-			const at = element(tag, parent);
-			for (const child of children) block(child, at);
+			inside(children, element(tag, parent));
 			return;
 		}
-		const at = node.listStyleType
-			? listItem(node, parent)
-			: element(tag, parent);
-		if (node.indent && !node.listStyleType)
+		const at = listed ? (parent as HTMLElement) : element(tag, parent);
+		if (node.indent && !listed)
 			at.setAttribute("style", `margin-left: ${Number(node.indent) * 24}px`);
 		inline(children, at);
 		lines.push(...plainText(node).split("\n"));

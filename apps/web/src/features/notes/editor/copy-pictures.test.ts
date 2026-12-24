@@ -180,6 +180,76 @@ describe("buildCopy", () => {
 		).toBe("3");
 	});
 
+	const item = (text: string) => p(text, { indent: 1, listStyleType: "disc" });
+	const between: [string, object][] = [
+		["a picture", img(1)],
+		["a line", { type: "hr", children: [{ text: "" }] }],
+		["a file", { type: "file", name: "a.pdf", children: [{ text: "" }] }],
+		[
+			"another site's picture",
+			{
+				type: "img",
+				url: "https://example.com/x.png",
+				children: [{ text: "" }],
+			},
+		],
+		[
+			"an embed",
+			{
+				type: "media_embed",
+				url: "https://example.com/v",
+				children: [{ text: "" }],
+			},
+		],
+		[
+			"code",
+			{
+				type: "code_block",
+				children: [{ type: "code_line", children: [{ text: "x" }] }],
+			},
+		],
+		[
+			"a table",
+			{
+				type: "table",
+				children: [
+					{ type: "tr", children: [{ type: "td", children: [p("x")] }] },
+				],
+			},
+		],
+	];
+	const made = (nodes: object[]) =>
+		parse(
+			buildCopy([img(9), ...nodes] as never, "E", () => bytes()).html,
+		).querySelector("[data-slate-fragment]") as Element;
+	const tags = (root: Element) =>
+		[...root.children].slice(1).map((child) => child.tagName);
+
+	it.each(between)(
+		"keeps %s between two list items in its place",
+		(_, node) => {
+			const found = tags(made([item("a"), node, item("b")]));
+			expect(found).toHaveLength(3);
+			expect([found[0], found[2]]).toEqual(["UL", "UL"]);
+			expect(found[1]).not.toBe("UL");
+		},
+	);
+
+	it.each(between.filter(([name]) => name !== "a table"))(
+		"keeps %s that is itself a list item inside the list",
+		(_, node) => {
+			const root = made([
+				item("a"),
+				{ ...node, indent: 1, listStyleType: "disc" },
+				item("b"),
+			]);
+			expect(tags(root)).toEqual(["UL"]);
+			const items = root.querySelectorAll(":scope > ul > li");
+			expect(items).toHaveLength(3);
+			expect(items[1]?.textContent === "a").toBe(false);
+		},
+	);
+
 	it("leaves out what is over 10 pictures or 20 MB, keeping its line", () => {
 		const eleven = Array.from({ length: 11 }, (_, i) => img(i));
 		const many = buildCopy(eleven, "E", () => bytes());
