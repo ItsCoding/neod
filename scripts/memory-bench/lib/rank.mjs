@@ -1,14 +1,5 @@
-// The words of a search and the join of two rankings, for the engines that have neither of their own.
-import { wordsOf } from "./words.mjs";
-
-/**
- * A query for the word search of SQLite (FTS5): the words of the text, each quoted and named once, any of them. A quoted
- * word is never read as syntax. Empty when the text has no word.
- */
-export const ftsQuery = (text) => anyOf(wordsOf(text));
-
-/** The same for words that are already cut. */
-export const anyOf = (words) => words.map((word) => `"${word}"`).join(" OR ");
+// The queries of a word search and the join of two rankings, for the engines that have neither of their own.
+import { anyOf } from "./score.mjs";
 
 /**
  * The FTS5 queries of a search whose pieces only the `choosing` words pick, while BM25 ranks them with all `words`: the

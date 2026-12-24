@@ -17,10 +17,9 @@ import {
 	findInFiles,
 	percentiles,
 } from "../../scripts/memory-bench/lib/measure.mjs";
-import {
-	ftsQuery,
-	reciprocalRank,
-} from "../../scripts/memory-bench/lib/rank.mjs";
+import { reciprocalRank } from "../../scripts/memory-bench/lib/rank.mjs";
+import { anyOf } from "../../scripts/memory-bench/lib/score.mjs";
+import { wordsOf } from "../../scripts/memory-bench/lib/words.mjs";
 
 let dir: string;
 beforeEach(() => {
@@ -36,16 +35,9 @@ const put = (path: string, content: string | Buffer) => {
 };
 
 describe("word search queries", () => {
-	test("quotes every word, so that no character is taken as syntax", () => {
-		expect(ftsQuery('say "no" - C++ * ERR_X:42')).toBe(
-			'"say" OR "no" OR "C" OR "ERR_X" OR "42"',
-		);
-	});
-	test("is empty when there is no word", () => {
-		expect(ftsQuery('  "- * ')).toBe("");
-	});
+	// The quoting itself is tested with lib/score.mjs.
 	test("names a repeated word once", () => {
-		expect(ftsQuery("a a b a")).toBe('"a" OR "b"');
+		expect(anyOf(wordsOf('a "a" - b:a'))).toBe('"a" OR "b"');
 	});
 });
 

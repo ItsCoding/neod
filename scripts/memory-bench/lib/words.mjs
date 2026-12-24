@@ -1,10 +1,9 @@
 // The words of a search for the engines that use SQLite's full text search (FTS5): which of them are left out as too
 // common, and BM25 with counts that were added up over several files.
+import { wordsOf as everyWordOf } from "./score.mjs";
 
-/** The words of a search as `ftsQuery` cuts them (lib/rank.mjs), each once. */
-export const wordsOf = (text) => [
-	...new Set(text.match(/[\p{L}\p{M}\p{N}_]+/gu) ?? []),
-];
+/** The words of a search as lib/score.mjs cuts them, each once. */
+export const wordsOf = (text) => [...new Set(everyWordOf(text))];
 
 const PAST_ASCII = /[\u{80}-\u{10FFFF}]/u;
 

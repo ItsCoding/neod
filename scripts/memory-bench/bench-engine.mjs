@@ -190,6 +190,7 @@ const fingerprintOf = (input) =>
 			"lib/measure.mjs",
 			"lib/per-project.mjs",
 			"lib/rank.mjs",
+			"lib/score.mjs",
 			"lib/words.mjs",
 		].map((file) => readFileSync(new URL(file, import.meta.url), "utf8")),
 	]);
