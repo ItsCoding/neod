@@ -1455,19 +1455,102 @@ describe("Copy to…", () => {
 		expect(api.prepare).not.toHaveBeenCalled();
 	});
 
-	it("takes Home itself, and lists what the server refused", async () => {
-		api.copyOut.mockRejectedValue(trpcError("Already exists", "CONFLICT"));
+	/** The picker, open for a.png, with its folders listed; the name field and the button that copies. */
+	const named = async () => {
 		const { frame, me } = await open(PLAIN);
 		await chooseCopy(me, frame, "a.png");
 		const dialog = await picker();
 		await within(dialog).findByRole("button", { name: "docs" });
-		await me.click(within(dialog).getByRole("button", { name: /^Copy to / }));
-		await within(dialog).findByText(/Already exists/);
-		expect(api.copyOut.mock.calls[0]?.[0]).toMatchObject({ dir: HOME });
-		// the footer's Close, after the X of the header
-		const close = within(dialog).getAllByRole("button", { name: "Close" });
-		await me.click(close[close.length - 1] as HTMLElement);
-		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		const field = within(dialog).getByRole<HTMLInputElement>("textbox", {
+			name: "Name",
+		});
+		const go = () =>
+			within(dialog).getByRole<HTMLButtonElement>("button", {
+				name: /^Copy to /,
+			});
+		const retype = async (name: string) => {
+			await me.clear(field);
+			if (name !== "") await me.type(field, name);
+		};
+		return { me, dialog, field, go, retype };
+	};
+
+	it("copies under the name that is typed, which starts as the file's", async () => {
+		const { me, field, go, retype } = await named();
+		expect(field.value).toBe("a.png");
+		await retype("second.png");
+		await me.click(go());
+		await screen.findByText(`Copied “second.png” to ${HOME}`);
+		expect(api.copyOut.mock.calls[0]?.[0]).toEqual({
+			volume: "immich_model-cache",
+			path: "/a.png",
+			dir: HOME,
+			name: "second.png",
+		});
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("says at the field what a name cannot be, and which one is there already", async () => {
+		const { me, dialog, field, go, retype } = await named();
+		for (const [name, words] of [
+			["x/y", "A name cannot contain /"],
+			["..", "That name is not allowed"],
+			["", "Enter a name"],
+			// a file of the folder the copy would go to
+			["notes.txt", "Already exists"],
+		] as const) {
+			await retype(name);
+			expect(within(dialog).getByText(words), name).toBeTruthy();
+			expect(field.getAttribute("aria-invalid"), name).toBe("true");
+			expect(go().disabled, name).toBe(true);
+		}
+		await me.type(field, "{Enter}");
+		expect(api.copyOut).not.toHaveBeenCalled();
+	});
+
+	it("says at the field that the server found the name taken, and takes another one", async () => {
+		api.copyOut.mockRejectedValueOnce(trpcError("Already exists", "CONFLICT"));
+		const { me, dialog, go, retype } = await named();
+		await me.click(go());
+		await within(dialog).findByText("Already exists");
+		expect(api.copyOut.mock.calls[0]?.[0]).toMatchObject({
+			dir: HOME,
+			name: "a.png",
+		});
+		expect(go().disabled).toBe(true);
+		await retype("a-2.png");
+		expect(within(dialog).queryByText("Already exists")).toBeNull();
+		await me.click(go());
+		await screen.findByText(`Copied “a-2.png” to ${HOME}`);
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("says what else the server refused, and may be tried again", async () => {
+		api.copyOut.mockRejectedValueOnce(
+			trpcError(
+				"The file could not be read from the volume to its end; nothing was copied",
+				"UNAVAILABLE",
+			),
+		);
+		const { me, dialog, go } = await named();
+		await me.click(go());
+		await within(dialog).findByText(/nothing was copied/);
+		expect(go().disabled).toBe(false);
+		await me.click(go());
+		await screen.findByText(`Copied “a.png” to ${HOME}`);
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("has no name field where files of this server are copied", async () => {
+		const { frame, me } = await open(`/files?path=${encodeURIComponent(HOME)}`);
+		await me.click(
+			within(
+				await within(frame).findByRole("row", { name: "notes.txt" }),
+			).getByRole("button", { name: "Actions for notes.txt" }),
+		);
+		await me.click(await screen.findByRole("menuitem", { name: "Copy to…" }));
+		const dialog = await picker();
+		expect(within(dialog).queryByRole("textbox", { name: "Name" })).toBeNull();
 	});
 
 	/** A copy that runs until it is called off. */

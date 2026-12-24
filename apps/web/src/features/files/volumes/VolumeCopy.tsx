@@ -9,7 +9,8 @@ import { joinPath } from "../paths";
 
 /**
  * "Copy to…" for one file of a volume: the folder picker of Files over this server's folders, starting in Home. The server
- * writes the copy as the login user and replaces nothing; what it refuses is listed in the dialog. A copy that runs is
+ * writes the copy as the login user and replaces nothing; what it refuses is said in the dialog, where the name can be
+ * changed for another try. A copy that runs is
  * called off by "Stop", by closing the dialog and by leaving the view; the server then leaves nothing behind.
  */
 export function VolumeCopy({
@@ -64,12 +65,12 @@ export function VolumeCopy({
 			grouped={home.data.favorites !== undefined}
 			home={home.data.home}
 			onStop={() => running.current?.abort()}
-			onSubmit={async (dir) => {
+			onSubmit={async (dir, [as = name]) => {
 				const call = new AbortController();
 				running.current = call;
-				const results = await runBatch([name], async () => {
+				const results = await runBatch([as], async () => {
 					await trpcClient.docker.volumes.files.copyOut.mutate(
-						{ volume, path, dir, name },
+						{ volume, path, dir, name: as },
 						{ context: { skipBatch: true }, signal: call.signal },
 					);
 				});
@@ -78,12 +79,12 @@ export function VolumeCopy({
 				const done =
 					!failure ||
 					(call.signal.aborted &&
-						(await api.stat(joinPath(dir, name)).then(
+						(await api.stat(joinPath(dir, as)).then(
 							() => true,
 							() => false,
 						)));
 				if (done) {
-					toast(`Copied “${name}” to ${dir}`, { kind: "success" });
+					toast(`Copied “${as}” to ${dir}`, { kind: "success" });
 					void queryClient.invalidateQueries({ queryKey: api.listKey(dir) });
 				} else if (call.signal.aborted)
 					toast("Copy stopped. Nothing was copied.", { kind: "info" });
