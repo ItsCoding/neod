@@ -55,6 +55,8 @@ export interface Pipeline {
 	not?: true;
 	/** What stands behind it. */
 	then: "&&" | "||" | ";";
+	/** `&` stands behind it: what follows does not wait for it. */
+	apart?: true;
 }
 
 /** Pipelines joined by `&&` and `||`, up to the next `;` or line. */
@@ -213,6 +215,7 @@ class Reader {
 			const not = this.peek() === "!";
 			const commands = this.pipeline();
 			let then: Pipeline["then"] = ";";
+			const apart = this.at("&") && !this.at("&&");
 			if (this.at("&&")) {
 				then = "&&";
 				this.i += 2;
@@ -223,7 +226,12 @@ class Reader {
 			else if (this.at(";") || this.at("&")) this.i++;
 			else if (this.at("\n")) this.newline();
 			else if (this.i < this.text.length && !this.at(")")) fail();
-			chain.push({ commands, then, ...(not ? { not } : {}) });
+			chain.push({
+				commands,
+				then,
+				...(not ? { not } : {}),
+				...(apart ? { apart } : {}),
+			});
 			if (then === ";") {
 				chains.push(chain);
 				chain = [];

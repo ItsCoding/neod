@@ -204,8 +204,17 @@ class Evaluator {
 	readonly above: Reading["above"] = [];
 	bare = false;
 	foreign = false;
-	/** Files in a temporary folder that this very command wrote, with the text it wrote where that is known. */
-	private readonly wrote = new Map<string, string | null>();
+	/**
+	 * Files in a temporary folder that hold what this very command wrote, with the text where that is known. Only while that is
+	 * certain: where the writing may not have happened, the file may still hold what another project left there.
+	 */
+	private wrote = new Map<string, string | null>();
+	/** Those of them that are written whether the command that writes succeeds or not (`>` empties its file first). */
+	private always = new Set<string>();
+	/** Whether nothing can keep the command at hand from being started at all. */
+	private starts = true;
+	/** The same for a program that writes its files itself. */
+	plain = false;
 	private readonly temps: readonly string[];
 	private steps = 0;
 
@@ -219,9 +228,19 @@ class Evaluator {
 		for (const chain of chains) {
 			const seen = new Set(state.folders);
 			const before = new Set(state.vars.keys());
+			const start = new Map(this.wrote);
+			let first = start;
 			let either = false;
-			for (const { commands, then, not } of chain) {
+			for (const [index, { commands, then, not }] of chain.entries()) {
+				const always = this.always;
+				this.always = new Set();
 				this.pipe(commands, state);
+				// the first one runs for certain, those behind `&&` and `||` do not
+				if (index === 0 && !chain.at(-1)?.apart) {
+					first = this.kept(start);
+					for (const path of this.always) always.add(path);
+				}
+				this.always = always;
 				for (const folder of state.folders) seen.add(folder);
 				if (seen.size > FOLDERS_MAX) fail();
 				// from the first `||` or `!` on, any of the commands before may have failed or not have run
@@ -229,12 +248,31 @@ class Evaluator {
 				if (either) {
 					state.folders = [...seen];
 					this.maybe(state, before);
+					this.wrote = new Map(first);
 				}
 			}
+			this.wrote = new Map(first);
 			// without `&&` a change of folder may have failed, and the next command runs where this one did
 			state.folders = [...seen];
 			if (chain.length > 1) this.maybe(state, before);
 		}
+	}
+
+	/** What was written before, and what was since written for certain. */
+	private kept(before: ReadonlyMap<string, string | null>) {
+		const out = new Map(before);
+		for (const path of this.always) out.set(path, this.wrote.get(path) ?? null);
+		return out;
+	}
+
+	/** Runs something that may not run, or not to its end: what it writes counts within it only. */
+	private within(run: () => void): void {
+		const { wrote, always } = this;
+		this.wrote = new Map(wrote);
+		this.always = new Set();
+		run();
+		this.wrote = wrote;
+		this.always = always;
 	}
 
 	/** Variables that were perhaps not set hold what they held before the command, which nobody knows. */
@@ -250,15 +288,28 @@ class Evaluator {
 	});
 
 	private pipe(commands: Command[], state: State): void {
-		for (const [i, command] of commands.entries()) {
-			const last = i === commands.length - 1;
-			// some shells run the last part of a pipe themselves, so what it sets may stay
-			const own = last ? state : this.copy(state);
-			const folders = [...state.folders];
-			this.command(command, own, { piped: i > 0 });
-			if (last && commands.length > 1)
-				state.folders = [...new Set([...folders, ...state.folders])];
-		}
+		if (commands.length > 1) {
+			// they run side by side: none can count on what another one writes
+			const before = this.wrote;
+			const after = new Map(before);
+			for (const i of commands.keys()) {
+				this.wrote = new Map(before);
+				this.part(commands, i, state);
+				for (const path of this.always) after.set(path, null);
+			}
+			this.wrote = after;
+		} else this.part(commands, 0, state);
+	}
+
+	private part(commands: Command[], i: number, state: State): void {
+		const command = commands[i] as Command;
+		const last = i === commands.length - 1;
+		// some shells run the last part of a pipe themselves, so what it sets may stay
+		const own = last ? state : this.copy(state);
+		const folders = [...state.folders];
+		this.command(command, own, { piped: i > 0 });
+		if (last && commands.length > 1)
+			state.folders = [...new Set([...folders, ...state.folders])];
 	}
 
 	private command(command: Command, state: State, fed: Fed): void {
@@ -267,21 +318,24 @@ class Evaluator {
 			this.simple(command, state, fed);
 			return;
 		}
+		this.starts = true;
 		this.redirect(command.redirects, state, fed);
 		if (command.is === "test") {
 			// a pattern to compare with, not one of file names
 			for (const word of command.words)
 				for (const value of this.expand(word, state))
 					if (value.glob < 0) this.judge(value, state, { silent: true });
-		} else if (command.is === "group")
-			this.run(command.body, command.sub ? this.copy(state) : state);
-		else if (command.is === "either") {
+		} else if (command.is === "group") {
+			if (command.sub)
+				this.within(() => this.run(command.body, this.copy(state)));
+			else this.run(command.body, state);
+		} else if (command.is === "either") {
 			const before = new Set(state.vars.keys());
 			const folders = new Set(state.folders);
 			// twice, so that what a loop sets is there when it begins again
 			for (let round = 0; round < 2; round++)
 				for (const part of command.parts) {
-					this.run(part, state);
+					this.within(() => this.run(part, state));
 					for (const folder of state.folders) folders.add(folder);
 					state.folders = [...folders];
 				}
@@ -294,7 +348,7 @@ class Evaluator {
 			for (let round = 0; round < 2; round++)
 				for (const value of values) {
 					state.vars.set(command.name, [value]);
-					this.run(command.body, state);
+					this.within(() => this.run(command.body, state));
 					for (const folder of state.folders) folders.add(folder);
 					state.folders = [...folders];
 				}
@@ -308,6 +362,14 @@ class Evaluator {
 		state: State,
 		fed: Fed,
 	): void {
+		// zsh does not start a command whose pattern finds nothing or whose `=name` is no program, no shell one that divides by zero
+		this.starts =
+			command.words.length > 0 &&
+			![...command.words, ...command.sets.map((s) => s.value)].some(
+				([first, ...more]) =>
+					(first?.is === "text" && !first.quoted && first.text[0] === "=") ||
+					[first, ...more].some((p) => p?.is === "glob" || p?.is === "number"),
+			);
 		const given = this.redirect(command.redirects, state, fed);
 		for (const { name, value } of command.sets) {
 			if (command.words.length > 0) this.setting(name);
@@ -329,6 +391,7 @@ class Evaluator {
 			else lines = lines.flatMap((line) => choice.map((one) => [...line, one]));
 			if (lines.length > CHOICES_MAX) fail();
 		}
+		this.plain = command.redirects.length === 0 && this.starts;
 		for (const line of lines) this.dispatch(line, state, given);
 	}
 
@@ -370,7 +433,13 @@ class Evaluator {
 					given = { piped: true };
 					this.path(value, state, { reads: true });
 				} else
-					this.write(value, state, sign === ">" ? (given.text ?? null) : null);
+					this.write(value, state, {
+						text: sign === ">" ? (given.text ?? null) : null,
+						adds: sign === ">>",
+						always: this.starts,
+					});
+				// where this one fails, those behind it are not opened
+				this.starts = false;
 			}
 		}
 		return given;
@@ -442,7 +511,9 @@ class Evaluator {
 	private output(of: Chain[], quoted: boolean, state: State): Arg {
 		const outer = this.foreign;
 		this.foreign = false;
-		this.run(of, this.copy(state));
+		const { starts } = this;
+		this.within(() => this.run(of, this.copy(state)));
+		this.starts = starts;
 		const { foreign } = this;
 		this.foreign = outer;
 		const pipeline = of.length === 1 && of[0]?.length === 1 ? of[0][0] : null;
@@ -507,16 +578,16 @@ class Evaluator {
 	shell(text: string | null, state: State): void {
 		const chains = text === null ? null : readShell(text);
 		if (!chains) fail();
-		this.run(chains, this.copy(state));
+		this.within(() => this.run(chains, this.copy(state)));
 	}
 
 	/** The text of a file this command wrote; null: it wrote it and the text is not known; undefined: it did not. */
 	written(file: Arg, state: State): string | null | undefined {
-		for (const folder of state.folders) {
-			const text = this.wrote.get(resolved(file.text, folder, []));
-			if (text !== undefined) return text;
-		}
-		return undefined;
+		const texts = new Set(
+			state.folders.map((f) => this.wrote.get(resolved(file.text, f, []))),
+		);
+		const [text] = texts;
+		return texts.has(undefined) ? undefined : texts.size > 1 ? null : text;
 	}
 
 	/** `$NAME` a program sets, whatever it puts there. */
@@ -542,12 +613,24 @@ class Evaluator {
 	private isTemp = (path: string) =>
 		this.temps.some((temp) => within(path, temp));
 
-	/** A file only written to. */
-	write(file: Arg, state: State, text: string | null = null): void {
+	/** A file only written to. `adds`: behind what it holds; `always`: also when the command then fails. */
+	write(
+		file: Arg,
+		state: State,
+		{
+			text = null,
+			adds = false,
+			always = false,
+		}: { text?: string | null; adds?: boolean; always?: boolean } = {},
+	): void {
 		if (holed(file) || file.glob >= 0) fail();
 		const paths = state.folders.map((f) => resolved(file.text, f, []));
 		if (paths.every((path) => this.isTemp(path)) && !this.secret(file.text)) {
-			for (const path of paths) this.wrote.set(path, text);
+			const [path, ...others] = new Set(paths);
+			if (path === undefined || others.length > 0) return;
+			if (adds && !this.wrote.has(path)) return;
+			this.wrote.set(path, text);
+			if (always) this.always.add(path);
 			return;
 		}
 		this.path(file, state, {});
@@ -1049,8 +1132,9 @@ const reads: Rule = ({ ev, args, state }) => {
 
 const setOptions: Rule = ({ ev, args }) => {
 	if (args.length === 0) ev.bare = true;
+	// (`-C`: `>` then leaves a file that is there as it is)
 	for (const { text } of args)
-		if (!/^[-+][a-zA-Z]+$|^(?:pipefail|errexit|nounset|xtrace)$/.test(text))
+		if (!/^[-+][a-zABD-Z]+$|^(?:pipefail|errexit|nounset|xtrace)$/.test(text))
 			fail();
 };
 
@@ -1222,7 +1306,11 @@ function awkCode(text: string): string | null {
 		const value = /[\w)\]$"]/.test(last);
 		if (char === "/" && last !== "") {
 			// `print /x/` and `a++ / 2` look like the other one, and after a line's end it may be either
-			if ((value && line) || /[+-]/.test(last) || AWK_WORDS.test(word))
+			if (
+				(value && line) ||
+				/[+-]/.test(last) ||
+				AWK_WORDS.test(word.replace(/^\d+/, ""))
+			)
 				return null;
 		}
 		const pattern = char === "/" && !value;
@@ -1259,7 +1347,8 @@ function awkCode(text: string): string | null {
 function harmlessAwk(text: string): boolean {
 	const bare = awkCode(text);
 	if (bare === null) return false;
-	return !/\b(?:getline|system|close|ENVIRON|ARGV|ARGC|ARGIND|PROCINFO|SYMTAB|FUNCTAB)\b|["@]|(?<!\|)\|(?!\|)/.test(
+	// (`1system(…)`: a number ends where a letter begins)
+	return !/(?<![A-Za-z_])(?:getline|system|close|ENVIRON|ARGV|ARGC|ARGIND|PROCINFO|SYMTAB|FUNCTAB)\b|["@]|(?<!\|)\|(?!\|)/.test(
 		bare,
 	);
 }
@@ -1616,8 +1705,10 @@ const download =
 	};
 
 const tee: Rule = ({ ev, args, state }) => {
+	const adds = matches(args, /^-[a-zA-Z]*a|^--append$/);
 	for (const word of args)
-		if (!word.text.startsWith("-")) ev.write(word, state);
+		if (!word.text.startsWith("-"))
+			ev.write(word, state, { adds, always: ev.plain });
 		else if (!/^(?:-a|-i|--append)$/.test(word.text)) fail();
 };
 

@@ -254,6 +254,11 @@ function tokensOf(code: string, python: boolean, depth = 0): Token[] {
 		NUMBER.lastIndex = i;
 		const number = NUMBER.exec(code)?.[0];
 		if (number !== undefined) {
+			// `1..constructor`, `1if x`: what is glued to it is no part of it
+			if (
+				!/^(?:0[xob][\da-f_]+n?|[\d_]*\.?[\d_]*(?:e\d*)?[jn]?)$/i.test(number)
+			)
+				fail();
 			out.push({ is: "number", text: number });
 			i += number.length;
 			continue;

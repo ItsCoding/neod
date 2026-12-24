@@ -86,6 +86,8 @@ describe("small programs on the command line", () => {
 		["python", "print(globals, end=''); print(globals())"],
 		["python", "d = {}; d[globals] = 1; print(globals())"],
 		["python", "if 0: vars = 1\nprint(vars())"],
+		["node", "1..constructor"],
+		["python", "x = 1 if 0else (1).__class__"],
 	] as const)("%s hides nothing in %j", (language, code) => {
 		expect(readCode(language, code)).toBeNull();
 	});
