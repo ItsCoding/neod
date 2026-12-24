@@ -622,6 +622,8 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 
 		/** Stops the stack, puts the safety copy back, deploys the previous revision and watches it. */
 		async function rollBack(reason: string): Promise<PipelineResult> {
+			/** Where the app is when a restore of the rollback fails. */
+			let left = "";
 			try {
 				await rec.step("Rollback: stop", async (s) => {
 					const { jobId } = await d.stacks.action(name, "stop");
@@ -662,6 +664,7 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 				};
 				/** Unnamed volumes the new version has no place for: they wait for the previous one. */
 				const later: Part[] = [];
+				left = ", the app is stopped";
 				for (const part of copy?.items ?? [])
 					await rec.step(
 						`Rollback: restore the ${labelOf(part)}`,
@@ -683,6 +686,7 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 							}
 						},
 					);
+				left = "";
 				// The tag of a local image points to the new build: move it back to the one that ran before, or the previous
 				// revision would deploy the new build again.
 				if (pinState.pins.length > 0) {
@@ -711,10 +715,13 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 							"it waits for your approval on the stack's page: it asks for what was not allowed yet",
 						);
 				});
+				if (later.length > 0)
+					left = ", the previous version is deployed without all of its data";
 				for (const part of later)
 					await rec.step(`Rollback: restore the ${labelOf(part)}`, (s) =>
 						restorePart(part, s),
 					);
+				left = "";
 				await rec.step("Rollback: watch", async (s) => {
 					const health = await d.watch(name, signal, oneShot);
 					s.detail(health.healthy ? "Healthy" : (health.reason ?? "Unhealthy"));
@@ -728,12 +735,12 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 				return {
 					outcome: "failed",
 					summary:
-						`The update failed (${reason}) and the rollback did not work: ${text}`.slice(
+						`The update failed (${reason}) and the rollback did not work${left}: ${text}`.slice(
 							0,
 							300,
 						),
 					level: "error",
-					hold: `The rollback did not work: ${text}`.slice(0, 300),
+					hold: `The rollback did not work${left}: ${text}`.slice(0, 300),
 				};
 			}
 			return {

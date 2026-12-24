@@ -667,6 +667,33 @@ describe("stack pipeline", () => {
 		expect(out.hold).not.toContain("Nothing was changed");
 	});
 
+	test.each([
+		[
+			"before the previous revision is deployed",
+			{ busyRestore: [RANDOM] },
+			"The rollback did not work, the app is stopped: busy",
+		],
+		[
+			"after the previous revision is deployed",
+			{ placedAfterRollback: [RANDOM], refusedForGood: true },
+			"The rollback did not work, the previous version is deployed without all of its data: web has no volume",
+		],
+	])(
+		"a restore that fails %s says where the app was left",
+		async (_when, fails, hold) => {
+			const r = rig({
+				mounts: [...VOLUME_MOUNTS, ...UNNAMED],
+				watches: [{ healthy: false, reason: "web-1 restarted" }],
+				...fails,
+			});
+			const out = await r.run();
+			expect(out.hold).toContain(hold);
+			expect(out.summary).toContain(
+				hold.replace("The rollback", "the rollback"),
+			);
+		},
+	);
+
 	test.each(["CONFLICT", "INVALID"] as const)(
 		"a plan refused with %s waits the same way: the rollback does not stop half way",
 		async (refusal) => {
