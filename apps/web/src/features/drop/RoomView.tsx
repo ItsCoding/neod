@@ -177,6 +177,7 @@ export function RoomView({
 					kind: "error",
 					sub: error instanceof Error ? error.message : undefined,
 				});
+				return false;
 			},
 		);
 	const upload = (dropped: Dropped, pasted = false) => {

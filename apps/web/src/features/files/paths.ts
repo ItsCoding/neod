@@ -163,29 +163,26 @@ export const toEditorText = (text: string) => text.replace(/\r\n/g, "\n");
 export const fromEditorText = (text: string, eol: "\n" | "\r\n") =>
 	eol === "\n" ? text : text.replace(/\n/g, "\r\n");
 
-const fileUrl = (
-	route: string,
-	path: string,
-	where: { session?: string; server?: string },
-) => {
-	const whose = where.session
-		? `&session=${encodeURIComponent(where.session)}`
-		: where.server
-			? `&server=${encodeURIComponent(where.server)}`
-			: "";
+/** What names a place in the address of a download or a preview. */
+type UrlWhere = { session?: string; server?: string; machine?: string };
+
+const fileUrl = (route: string, path: string, where: UrlWhere) => {
+	const whose = where.machine
+		? `&machine=${encodeURIComponent(where.machine)}`
+		: where.session
+			? `&session=${encodeURIComponent(where.session)}`
+			: where.server
+				? `&server=${encodeURIComponent(where.server)}`
+				: "";
 	return `${route}?path=${encodeURIComponent(path)}${whose}`;
 };
 
-export const downloadUrl = (
-	path: string,
-	where: { session?: string; server?: string } = {},
-) => fileUrl("/api/files/download", path, where);
+export const downloadUrl = (path: string, where: UrlWhere = {}) =>
+	fileUrl("/api/files/download", path, where);
 
 /** A file shown inline: an element's `src`, or a tab for a PDF. */
-export const previewUrl = (
-	path: string,
-	where: { session?: string; server?: string } = {},
-) => fileUrl(FILES.PREVIEW_PATH, path, where);
+export const previewUrl = (path: string, where: UrlWhere = {}) =>
+	fileUrl(FILES.PREVIEW_PATH, path, where);
 
 /** The link of a prepared zip (`files.archivePrepare`): the ticket is the whole address, it is good once and for a minute. */
 export const archiveUrl = (ticket: string) =>

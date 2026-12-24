@@ -17,12 +17,13 @@ import {
 	composeReads,
 	stackReader,
 } from "../../apps/server/src/stacks/stack-file.js";
-import { createRealDocker } from "../../packages/host/src/real/docker.js";
+import type { DockerDriver } from "../../packages/host/src/ports.js";
 import {
 	cleanupInnerDocker,
 	dockerExec,
-	dockerSpawn,
 	ensureDockerHost,
+	expectWallOn,
+	targetDocker,
 } from "./docker-host.js";
 import { container, skipRealHost } from "./helpers.js";
 
@@ -41,10 +42,11 @@ const OTHER = `services:\n  db:\n    image: busybox:1.37\n    command: ['true']\
 
 describe.skipIf(skipRealHost)("compose references against real Compose", () => {
 	let base = "";
-	beforeAll(() => {
+	beforeAll(async () => {
 		ensureDockerHost();
 		cleanupInnerDocker();
 		base = realpathSync(mkdtempSync("/var/tmp/neo-refs-"));
+		await expectWallOn();
 	}, 45 * MINUTES);
 	afterAll(() => {
 		cleanupInnerDocker();
@@ -52,8 +54,9 @@ describe.skipIf(skipRealHost)("compose references against real Compose", () => {
 		rmSync(base, { recursive: true, force: true });
 	}, 5 * MINUTES);
 
-	const driver = () =>
-		createRealDocker({ exec: dockerExec, spawn: dockerSpawn });
+	/** The driver as the server has it: limited. */
+	const driver = () => targetDocker();
+	const unlimited = () => targetDocker({ wall: "off" });
 
 	/** The folder of this machine, as it is, at the same path in the dev target. */
 	function carry(folder: string): void {
@@ -108,10 +111,12 @@ describe.skipIf(skipRealHost)("compose references against real Compose", () => {
 	}
 
 	/** neod's gate as the deploy runs it: its own reading, then what Compose answers. */
-	async function gate(s: ReturnType<typeof stack>): Promise<string[]> {
+	async function gate(
+		s: ReturnType<typeof stack>,
+		compose: DockerDriver["compose"],
+	): Promise<string[]> {
 		const refs = composeReads(s.reads);
 		if (refs.issues.length > 0) return refs.issues.map((i) => i.message);
-		const compose = driver().compose;
 		const raw = (await compose.config(s.project, { interpolate: false })).model;
 		const judged = {
 			base: s.dir,
@@ -135,9 +140,11 @@ describe.skipIf(skipRealHost)("compose references against real Compose", () => {
 		].map((i) => i.message);
 	}
 
+	/** What Compose makes of the stack when it is not limited. */
 	const seen = async (s: ReturnType<typeof stack>) =>
 		JSON.stringify(
-			(await driver().compose.config(s.project, { interpolate: true })).model,
+			(await unlimited().compose.config(s.project, { interpolate: true }))
+				.model,
 		);
 
 	/** What the files of `ordinary-forms` set, each from another folder. */
@@ -145,7 +152,8 @@ describe.skipIf(skipRealHost)("compose references against real Compose", () => {
 
 	const EXT = "extends: {file: ../other/compose.yaml, service: db}";
 
-	test.each<[string, Record<string, string>]>([
+	/** Each names a file of the other folder in a way Compose follows. */
+	const LEADS_OUT: [string, Record<string, string>][] = [
 		[
 			"default",
 			{ "compose.yaml": `${web}    env_file: "\${NOPE:-../other/.env}"\n` },
@@ -265,18 +273,85 @@ describe.skipIf(skipRealHost)("compose references against real Compose", () => {
 					"services:\n  base:\n    extends: {file: ../../other/compose.yaml, service: db}\n",
 			},
 		],
-	])(
+	];
+
+	/** The stack of a case of `LEADS_OUT`, with the links it needs. */
+	function leading(name: string, files: Record<string, string>) {
+		const s = stack(name, files);
+		// (the included file's `.env` leads to the other folder's)
+		if (name.endsWith("empty-env-list"))
+			link(s, "sub/.env", "../../other/.env");
+		// (the name the escape stands for; a plain file `x y` lies beside it)
+		if (name.endsWith("escaped-line-break"))
+			link(s, "x\u0085y", "../other/.env");
+		return s;
+	}
+
+	// (neod's own check is what is under test here: Compose is not limited, so that it shows what it would follow)
+	test.each(LEADS_OUT)(
 		"%s: Compose takes in the other folder's file, and neod refuses it first",
 		async (name, files) => {
-			const s = stack(name, files);
-			// (the included file's `.env` leads to the other folder's)
-			if (name === "empty-env-list") link(s, "sub/.env", "../../other/.env");
-			// (the name the escape stands for; a plain file `x y` lies beside it)
-			if (name === "escaped-line-break") link(s, "x\u0085y", "../other/.env");
+			const s = leading(name, files);
 			expect(await seen(s)).toContain(MARK);
-			const refused = await gate(s);
+			const refused = await gate(s, unlimited().compose);
 			expect(refused.length).toBeGreaterThan(0);
 			expect(refused.join("\n")).not.toContain(MARK);
+		},
+		10 * MINUTES,
+	);
+
+	// The acceptance test of the limit: neod's own checks are out of the way, and it alone keeps the other folder's content out.
+	test.each(LEADS_OUT)(
+		"%s: with the limit on and none of neod's checks, nothing of the other folder comes back",
+		async (name, files) => {
+			const s = leading(`limit-${name}`, files);
+			let got: string;
+			let failed = false;
+			try {
+				const { model, warnings } = await driver().compose.config(s.project, {
+					interpolate: true,
+				});
+				got = JSON.stringify([model, warnings]);
+			} catch (error) {
+				failed = true;
+				got = error instanceof Error ? error.message : String(error);
+			}
+			expect(got).not.toContain(MARK);
+			// a call that failed failed at the limit, not for a reason that would prove nothing
+			if (failed) expect(got).toMatch(/permission denied|outside/i);
+		},
+		10 * MINUTES,
+	);
+
+	test(
+		"a seccomp profile that leads out of the folder is read without the limit and not with it",
+		async () => {
+			const s = stack("seccomp-out", {
+				"compose.yaml": `${web}    security_opt: ['seccomp:p.json']\n`,
+				"../other/p.json": `{"defaultAction": "SCMP_ACT_ALLOW", "comment": "${MARK}"}\n`,
+			});
+			link(s, "p.json", "../other/p.json");
+			const up = (docker: DockerDriver) =>
+				docker.compose.up(s.project, {
+					pull: "never",
+					build: false,
+					wait: false,
+					waitTimeoutS: 60,
+					onLine: () => {},
+				});
+			await expect(up(driver())).rejects.toThrow(
+				/p\.json leads to a place outside/,
+			);
+			expect(await driver().compose.ps(s.project)).toEqual([]);
+			await up(unlimited());
+			const [made] = await driver().compose.ps(s.project);
+			const opts = await dockerExec("docker", [
+				"inspect",
+				"--format",
+				"{{json .HostConfig.SecurityOpt}}",
+				made?.id ?? "",
+			]);
+			expect(opts.stdout).toContain(MARK);
 		},
 		10 * MINUTES,
 	);
@@ -397,7 +472,7 @@ services:
 		"%s: nothing is refused and it starts",
 		async (name, files) => {
 			const s = stack(name, files);
-			expect(await gate(s)).toEqual([]);
+			expect(await gate(s, driver().compose)).toEqual([]);
 			// (what Compose took from the folders neod judged)
 			for (const file of name === "ordinary-forms" ? FROM : [])
 				expect(await seen(s)).toContain(file);

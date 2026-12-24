@@ -12,6 +12,7 @@ import { and, eq } from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import { stackEnv } from "../db/schema.js";
 import type { SecretStore } from "../secrets/store.js";
+import { firstSilent } from "./answers.js";
 import { parseDotenv } from "./dotenv.js";
 import { envFileLine, writeEnvFile } from "./envfile.js";
 import type { StackLayout } from "./layout.js";
@@ -87,7 +88,9 @@ export class StackEnv {
 			usedBy: used.get(r.key)?.usedBy ?? [],
 			updatedAt: r.updatedAt,
 		}));
-		const fromDotenv = this.dotenv(row);
+		// (not waited for in a folder that does not answer: reading it would hold up all of neod)
+		const silent = await firstSilent([this.host.layoutOf(row).dotEnv]);
+		const fromDotenv = silent === null ? this.dotenv(row) : [];
 		const dotenvKeys = new Set(fromDotenv.map((e) => e.key));
 		for (const e of fromDotenv) {
 			// The project's file is not encrypted, but a secret-looking value does not go to the browser without a re-login.

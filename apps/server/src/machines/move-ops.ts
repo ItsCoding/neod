@@ -1834,6 +1834,17 @@ export function askAgain(
 
 /** What is left of a copy that is not defined any more, and what the ways on do to it. */
 async function sayNeither(env: MoveEnv, row: OriginalRow): Promise<string> {
+	return whatIsLeft(env, row).catch((error: unknown) => {
+		if (away(error)) throw error;
+		// the boxes answered for the machine: a list of disks that cannot be read must not take the whole notice with it
+		env.log(
+			`the disks of ${row.name} cannot be listed: ${error instanceof Error ? error.message : "unknown error"}`,
+		);
+		return `${row.name} is on neither box. Its original is kept on ${env.from.label}, but neod cannot list the disks right now, so it cannot say whether "Go back" can bring it back. Check the machine storage on both computers; neod looks again by itself`;
+	});
+}
+
+async function whatIsLeft(env: MoveEnv, row: OriginalRow): Promise<string> {
 	const [from, to] = [env.from.label, env.to.label];
 	const { disks, age } = await copyLook(env, row, null);
 	const left =
@@ -1848,7 +1859,7 @@ async function sayNeither(env: MoveEnv, row: OriginalRow): Promise<string> {
 
 /** The same while a box does not answer and the copy cannot be counted on (`MoveFacts.copyGone`). */
 const maybeNeither = (env: MoveEnv, row: OriginalRow): string =>
-	`A box does not answer now. The copy on ${env.to.label} was being deleted or is gone, so ${row.name} may be on neither box. neod looks again when the box answers; "Go back" in Machines then brings the original back`;
+	`A box does not answer now. The copy on ${env.to.label} was being deleted or is gone, so ${row.name} may be on neither box. neod looks again when the box answers; "Go back" in Machines then brings the original back if all its disks are still there`;
 
 /** What Home says of a finished move whose machine no box defines, or may not define (null: one does, or nothing speaks against it). */
 export async function onNeither(
@@ -2159,7 +2170,7 @@ async function deleteOriginalNow(
 		}
 		throw new NeoError(
 			"CONFLICT",
-			`${row.name} is not on ${env.to.label} any more, so its original on ${env.from.label} is the only copy and is kept. Go back to it, or keep it`,
+			`${row.name} is not on ${env.to.label} any more, so its original on ${env.from.label} is the only copy and is kept. Go back to it if all its disks are still there, or keep it`,
 		);
 	}
 	for (const v of row.volumes) {

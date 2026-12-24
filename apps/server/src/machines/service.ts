@@ -401,11 +401,19 @@ export class MachineService {
 					.catch(() => null);
 				if (detail?.disks.some((d) => d.volume?.includes(".neo-bk-"))) {
 					release();
+					// this server is named only where another box has a machine of that name too, which could be read into it
+					const twin =
+						isCompositeVm(driver) &&
+						driver
+							.boxes()
+							.some((o) => driver.known(o).some((m) => m.name === name));
 					throw new OnBackupLayer(
 						name,
 						on !== "local" && isCompositeVm(driver)
 							? (driver.nameOf(on) ?? "another box")
-							: undefined,
+							: twin
+								? "this server"
+								: undefined,
 					);
 				}
 			}

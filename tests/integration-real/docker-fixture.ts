@@ -3,20 +3,19 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DockerContractFixture } from "../../packages/host/src/contract/docker.contract.js";
-import { createRealDocker } from "../../packages/host/src/real/docker.js";
 import {
 	cleanupInnerDocker,
-	dockerExec,
-	dockerSpawn,
+	expectWallOn,
 	innerDocker,
 	TEST_IMAGES,
+	targetDocker,
 } from "./docker-host.js";
 import { container, run } from "./helpers.js";
 
 // The real `DockerContractFixture`: the driver on the Mac, docker inside the dev target as `neo`; stacks live under
-// /var/lib/neo/test-stacks/neo-t-*; a local registry (`registry:3` on 127.0.0.1:5000) takes the pushes of the tests.
+// /srv/neo-test-stacks/neo-t-*; a local registry (`registry:3` on 127.0.0.1:5000) takes the pushes of the tests.
 
-export const STACKS_ROOT = "/var/lib/neo/test-stacks";
+export const STACKS_ROOT = "/srv/neo-test-stacks";
 export const REGISTRY = "localhost:5000";
 export const REGISTRY_NAME = "neo-t-registry";
 
@@ -73,12 +72,9 @@ function pushTag(busybox: string, tag: string): void {
 export async function realDockerFixture(): Promise<DockerContractFixture> {
 	const busybox = TEST_IMAGES.busybox?.tag ?? "busybox:1.37";
 	ensureRegistry();
-	const driver = createRealDocker({
-		exec: dockerExec,
-		spawn: dockerSpawn,
-		// the shim of docker-host.ts copies a per-call config directory into the target
-		tmpDir: tmpdir(),
-	});
+	// limited as on a server: the contract holds with Compose and builds started under their rules
+	await expectWallOn();
+	const driver = targetDocker();
 	const scratch: string[] = [];
 	return {
 		driver,

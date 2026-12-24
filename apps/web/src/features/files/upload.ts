@@ -48,8 +48,13 @@ export function sendUpload(input: {
 	name: string;
 	overwrite: boolean;
 	file: Blob;
-	/** Beside a terminal session on a machine: the session and this device, so the server uploads into that machine. */
-	where?: { session?: string; device?: string; server?: string };
+	/** What names a place that is not this server: a machine, a saved server, or a session on one and this device. */
+	where?: {
+		session?: string;
+		device?: string;
+		server?: string;
+		machine?: string;
+	};
 	onProgress?: (loaded: number) => void;
 	signal?: AbortSignal;
 }): Promise<void> {
@@ -63,6 +68,7 @@ export function sendUpload(input: {
 		if (input.where?.session) query.set("session", input.where.session);
 		if (input.where?.device) query.set("device", input.where.device);
 		if (input.where?.server) query.set("server", input.where.server);
+		if (input.where?.machine) query.set("machine", input.where.machine);
 		xhr.open("PUT", `${FILES.UPLOAD_PATH}?${query}`);
 		xhr.setRequestHeader("content-type", "application/octet-stream");
 		const token = getCsrfToken();

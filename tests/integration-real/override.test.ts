@@ -4,14 +4,13 @@ import type {
 	ComposeModel,
 	ComposeProject,
 } from "../../packages/host/src/index.js";
-import { createRealDocker } from "../../packages/host/src/real/docker.js";
 import { realDockerFixture } from "./docker-fixture.js";
 import {
 	cleanupInnerDocker,
-	dockerExec,
-	dockerSpawn,
 	ensureDockerHost,
+	expectWallOn,
 	TEST_IMAGES,
+	targetDocker,
 } from "./docker-host.js";
 import { run, skipRealHost } from "./helpers.js";
 
@@ -31,13 +30,14 @@ networks:
 `;
 
 describe.skipIf(skipRealHost)("compose override against Docker", () => {
-	beforeAll(() => {
+	beforeAll(async () => {
 		ensureDockerHost();
 		cleanupInnerDocker();
+		await expectWallOn();
 	}, 45 * MINUTES);
 	afterAll(() => cleanupInnerDocker(), 5 * MINUTES);
 
-	const driver = createRealDocker({ exec: dockerExec, spawn: dockerSpawn });
+	const driver = targetDocker();
 	const busybox = TEST_IMAGES.busybox?.tag ?? "busybox:1.37";
 
 	async function withOverride(

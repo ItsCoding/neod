@@ -14,6 +14,9 @@
 #      rest is installed (see "Held back" below). A new package is never installed;
 #   4. then the same command runs for real (-y instead of -s) with the packages that stayed.
 #
+# The one new package that is ever installed is a Debian security kernel: when the first line of the list file is
+# `+security-kernel`, neo-apt-security-kernel.sh runs after the list (and alone when the list has no name).
+#
 # Held back: when the simulation of the whole list shows a package outside it or a new package, every package of the list is
 # simulated alone.
 # The ones that need something outside the list (or a removal, a new package, or whose simulation fails) are dropped; so are
@@ -53,7 +56,16 @@ refuse() {
 names=()
 # A newline before, between and after the names: `case` finds a whole name in it without associative arrays.
 wanted=$'\n'
+# 1 when the first line is `+security-kernel` (never a package name): a waiting security kernel may be installed too.
+kernel=0
+first=1
 while IFS= read -r name || [ -n "$name" ]; do
+	if [ "$first" -eq 1 ] && [ "$name" = +security-kernel ]; then
+		kernel=1
+		first=0
+		continue
+	fi
+	first=0
 	[[ $name =~ $NAME_RE ]] || refuse "a line of the package list is not a package name"
 	case "$wanted" in
 	*$'\n'"$name"$'\n'*) refuse "a package is listed twice" ;;
@@ -61,7 +73,19 @@ while IFS= read -r name || [ -n "$name" ]; do
 	wanted="$wanted$name"$'\n'
 	names+=("$name")
 done <"$LIST"
-[ "${#names[@]}" -ge 1 ] || refuse "the package list is empty"
+
+# The security kernel, after the list: its own script decides from apt's data what may be new (see there).
+kernel_step() {
+	[ "$kernel" -eq 1 ] || return 0
+	echo "neo-kernel-begin"
+	"$(dirname "$0")/neo-apt-security-kernel.sh" install
+}
+
+if [ "${#names[@]}" -eq 0 ]; then
+	[ "$kernel" -eq 1 ] || refuse "the package list is empty"
+	kernel_step
+	exit 0
+fi
 [ "${#names[@]}" -le "$MAX_NAMES" ] || refuse "the package list is too long"
 
 options=(
@@ -232,6 +256,7 @@ if [ "$sim_problem" = foreign ] || [ "$sim_problem" = new ]; then
 
 	if [ "${#keep[@]}" -eq 0 ]; then
 		echo "neo-nothing-installed"
+		kernel_step
 		exit 0
 	fi
 
@@ -249,5 +274,6 @@ refuse_for_problem
 
 status=0
 "$APT_GET" -y "${options[@]}" install "${keep[@]}" || status=$?
+if [ "$status" -eq 0 ]; then kernel_step || status=$?; fi
 if [ "${#held_lines[@]}" -gt 0 ]; then printf '%s\n' "${held_lines[@]}"; fi
 exit "$status"

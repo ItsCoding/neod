@@ -5,8 +5,9 @@ Wants=network-online.target
 
 # Started by neo-helper (op apt.check) with `systemctl restart --no-block`; nothing else starts it and it has no [Install]
 # section. It changes no package: `apt-get update` refreshes the lists, the two other apt-get calls only print (-s, and
-# --print-uris, which names the files and their sizes). The command lines are fixed here; no caller reaches them. The
-# markers are what neo parses (apps/server/src/updates/apt/parse.ts). The log is truncated at every start (the truncate
+# --print-uris, which names the files and their sizes). The script of the last section says whether a Debian security kernel
+# waits (`apt-get upgrade` only keeps it back) and why it could not be installed. The command lines are fixed here; no
+# caller reaches them. The markers are what neo parses (apps/server/src/updates/apt/parse.ts). The log is truncated at every start (the truncate
 # call) and appended to by the commands, so each command keeps the same file.
 
 [Service]
@@ -24,4 +25,6 @@ ExecStart=/usr/bin/echo "== simulate =="
 ExecStart=/usr/bin/apt-get -q -s -o DPkg::Lock::Timeout=300 -o APT::Color=0 upgrade
 ExecStart=/usr/bin/echo "== uris =="
 ExecStart=/usr/bin/apt-get -q -qq --print-uris -o DPkg::Lock::Timeout=300 -o APT::Color=0 upgrade
+ExecStart=/usr/bin/echo "== kernel =="
+ExecStart=-/usr/share/neo/apt/neo-apt-security-kernel.sh check
 ExecStart=/usr/bin/echo "== end =="

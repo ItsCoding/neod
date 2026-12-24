@@ -39,9 +39,12 @@ export const exportsKey = ["machines", "exports"] as const;
  */
 export function ExportDialog({
 	machine,
+	disk: chosen,
 	onClose,
 }: {
 	machine: MachineDetail;
+	/** The disk that is chosen first (Files opens it from one disk's page); without it the first one. */
+	disk?: string;
 	onClose: () => void;
 }) {
 	const queryClient = useQueryClient();
@@ -59,7 +62,9 @@ export function ExportDialog({
 		queryFn: () => trpcClient.machines.exports.list.query(),
 	});
 	const disks = machine.disks.filter((d) => !d.readonly);
-	const [target, setTarget] = useState(disks[0]?.target ?? "");
+	const [target, setTarget] = useState(
+		disks.find((d) => d.target === chosen)?.target ?? disks[0]?.target ?? "",
+	);
 	const [format, setFormat] = useState<ExportFormat>("vmdk");
 	const [destination, setDestination] = useState<"exports" | "nas">("exports");
 	const [busy, setBusy] = useState(false);

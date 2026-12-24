@@ -25,8 +25,11 @@ export function VolumeFrame({
 	up,
 	onRefresh,
 	badge,
+	refusal = "Files in a volume cannot be changed here.",
 	children,
 }: {
+	/** What a file dropped onto the page is told. */
+	refusal?: string;
 	banner: ReactNode;
 	crumbs: Omit<ComponentProps<typeof PathCrumbs>, "label" | "currentPage">;
 	/** Where "Parent folder" goes; left out, there is nothing above. */
@@ -49,8 +52,7 @@ export function VolumeFrame({
 			className="fb-slot"
 			onDragOver={takes}
 			onDrop={(event) => {
-				if (takes(event))
-					toast("Files in a volume cannot be changed here.", { kind: "info" });
+				if (takes(event)) toast(refusal, { kind: "info" });
 			}}
 		>
 			{banner}

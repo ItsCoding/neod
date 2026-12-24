@@ -273,7 +273,7 @@ export async function planSettle(
 		);
 	if (request && lost === null && away.length > 0)
 		return no(
-			`${away.map((a) => a.label).join(" and ")} does not answer. The copy of ${name} on ${env.to.label} ${to.known ? "is gone" : "was being deleted or is gone"}, so ${name} ${to.known && from.known && !from.machine ? "is" : "may be"} on neither box, and there is no copy to keep. Its original is kept on ${env.from.label}: when both boxes answer, "Go back" in Machines brings it back${away.some((a) => a.canBeLost) ? ". If the box is gone for good, say so and neod decides from the other box alone" : ""}`,
+			`${away.map((a) => a.label).join(" and ")} does not answer. The copy of ${name} on ${env.to.label} ${to.known ? "is gone" : "was being deleted or is gone"}, so ${name} ${to.known && from.known && !from.machine ? "is" : "may be"} on neither box, and there is no copy to keep. Its original is kept on ${env.from.label}: when both boxes answer, "Go back" in Machines brings it back if all its disks are still there${away.some((a) => a.canBeLost) ? ". If the box is gone for good, say so and neod decides from the other box alone" : ""}`,
 		);
 
 	if (away.length > 0) {
