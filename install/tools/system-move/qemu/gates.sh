@@ -32,11 +32,20 @@ cmd_e7() {
 	mark="$(log_mark)"
 	mvq status || true
 	c_expect G5 "after the refusal the record says copied: status names cutover as next" '^==> next: move.sh copy .*or move.sh cutover$' "$mark"
-	left="$(g 'findmnt -rn -o TARGET | grep neo-move; ls /dev/mapper | grep -e neo-move-root -e neo-root; echo end' || true)"
+	# /run/neo-move alone may stay: the memory file system of the recovery key, which lives until the reboot. No mount of either disk may.
+	left="$(g 'findmnt -rn -o TARGET | grep neo-move | grep -vx /run/neo-move; ls /dev/mapper | grep -e neo-move-root -e neo-root; echo end' || true)"
 	if [ "$left" = end ]; then
 		c_pass G5 "after the refusal no mount of the move is left and the new volume is closed"
 	else
 		c_fail G5 "after the refusal something of the move is left open: $(printf '%s' "$left" | tr '\n' '|' | head -c 300)"
+	fi
+	local key_fs
+	key_fs="$(g 'sudo findmnt -rn -o FSTYPE,OPTIONS /run/neo-move' || true)"
+	# one line, so one mount: a second one on top would hide the first
+	if [[ "$key_fs" =~ ^tmpfs\ ([^[:space:]]*,)?noswap(,[^[:space:]]*)?$ ]]; then
+		c_pass G5 "the one mount that stays is the memory file system of the recovery key, never swapped out"
+	else
+		c_fail G5 "/run/neo-move is not one tmpfs with noswap: $(printf '%s' "$key_fs" | tr '\n' '|' | head -c 300)"
 	fi
 	gcheck "$GUEST/discard-reserve.sh" G5 || true
 	mark="$(log_mark)"

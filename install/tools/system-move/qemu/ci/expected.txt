@@ -255,6 +255,7 @@ e7 G5 the leak check found the token in the reserve and the cut-over stopped: re
 e7 use old-normal G5
 e7 G5 after the refusal the record says copied
 e7 G5 after the refusal no mount of the move is left
+e7 G5 the one mount that stays is the memory file system of the recovery key, never swapped out
 e7 reserve the reserve of .* is discarded again
 e7 G5 after the discard the leak check passed and the cut-over completed
 e7 E7 finish completed
