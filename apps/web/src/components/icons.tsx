@@ -9,6 +9,7 @@ import {
 	ArrowUp,
 	ArrowUpDown,
 	ArrowUpRight,
+	AtSign,
 	Book,
 	Box,
 	Calendar,
@@ -160,6 +161,7 @@ import { cn } from "@/lib/utils";
 // the design system has one). Add more names here as pages need them.
 const ICONS = {
 	archive: Archive,
+	at: AtSign,
 	box: Box,
 	"arrow-right": ArrowRight,
 	cloud: Cloud,

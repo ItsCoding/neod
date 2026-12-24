@@ -20,6 +20,7 @@ import { useOptimisticMutation } from "@/lib/mutations";
 import { trpcClient } from "@/lib/trpc";
 import { useInFrontInterval } from "@/lib/visible-interval";
 import { type NotesDbApi, trpcNotesDbApi } from "./db/api";
+import { type NotesThingsApi, trpcThingsApi } from "./things/api";
 import { type NoteVersionsApi, trpcVersionsApi } from "./versions/api";
 
 /** What `notes.status` answers: where the files and the JSON backup go, how full that is, and how the copy is doing. */
@@ -46,6 +47,8 @@ export type NotesApi = {
 	versions: NoteVersionsApi;
 	/** Databases. */
 	db: NotesDbApi;
+	/** neod's own things with their names and states. */
+	things: NotesThingsApi;
 };
 
 export const trpcNotesApi: NotesApi = {
@@ -64,6 +67,7 @@ export const trpcNotesApi: NotesApi = {
 	chooseShare: (input) => trpcClient.notes.chooseShare.mutate(input),
 	versions: trpcVersionsApi,
 	db: trpcNotesDbApi,
+	things: trpcThingsApi,
 };
 
 export const NotesApiContext = createContext<NotesApi>(trpcNotesApi);
