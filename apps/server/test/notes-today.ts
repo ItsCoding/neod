@@ -239,6 +239,17 @@ export async function startApp(db: Db, storeOptions: NotesStoreOptions = {}) {
 		for (const ws of sockets) ws.terminate();
 		await app.close();
 	};
-	return { app, store, events, service, auth, session, clock, open, close };
+	return {
+		app,
+		store,
+		events,
+		service,
+		auth,
+		cookie,
+		session,
+		clock,
+		open,
+		close,
+	};
 }
 export type RunningApp = Awaited<ReturnType<typeof startApp>>;

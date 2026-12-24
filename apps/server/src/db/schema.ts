@@ -1026,7 +1026,6 @@ export const noteEntry = sqliteTable(
 		updatedAt: integer("updated_at").notNull(),
 		deletedAt: integer("deleted_at"),
 		bytes: integer("bytes").notNull(),
-		searchText: text("search_text").notNull().default(""),
 	},
 	(table) => [
 		primaryKey({ columns: [table.databaseId, table.id] }),

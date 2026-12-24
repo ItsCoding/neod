@@ -2457,6 +2457,7 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				db: deps.db,
 				clock: deps.clock,
 				store: notesBase.store,
+				events: notesBase.events,
 			}),
 	};
 	if (notesOn && notesFiles) {
@@ -2496,10 +2497,12 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 				void notes.versions
 					?.thin()
 					.catch(failed("the old versions of pages could not be removed"));
+				notes.databases?.housekeeping();
 				notes.store.pruneDeleted(deps.clock() - 30 * 24 * 3_600_000);
 			},
 		});
 		app.addHook("onClose", async () => {
+			notes.databases?.stop();
 			unfollow();
 			sweeper.stop();
 			await stopBackup(notesFiles.backup);
@@ -3682,6 +3685,21 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		const own = error.statusCode;
 		const status =
 			typeof own === "number" && own >= 400 && own <= 599 ? own : 500;
+		// A change of a database that is over the body limit never reaches tRPC: it is answered as tRPC would, so that the
+		// page can say what happened and keeps what was typed.
+		if (
+			status === 413 &&
+			request.url.startsWith("/trpc/") &&
+			request.url.split("?", 1)[0]?.includes("notes.db.")
+		)
+			return reply.code(413).send({
+				error: {
+					message:
+						"This change is too large to send at once, so nothing was changed. Make it in smaller steps.",
+					code: -32013,
+					data: { code: "PAYLOAD_TOO_LARGE", httpStatus: 413 },
+				},
+			});
 		if (status < 500) {
 			return reply.code(status).send({
 				statusCode: status,

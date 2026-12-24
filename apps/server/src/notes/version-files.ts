@@ -1,14 +1,28 @@
 import { NeoError } from "@neo/shared";
 import { eq, inArray } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { noteFile, noteVersion } from "../db/schema.js";
+import { noteEntry, noteFile, noteVersion } from "../db/schema.js";
 import { attachmentIdsOf } from "./backup-format.js";
 import { createNoteContentSource } from "./readers.js";
 import type { NotesStore } from "./store.js";
 
 // A picture or file can be used by more than the page it was uploaded into (copy and paste). Before "delete forever" removes
-// the files of a note, every file that something that stays still uses is given to that page: a page (also one in the trash)
-// or a version of a page. A page that cannot be checked stops the delete: the note stays in the trash.
+// the files of a note, every file that something that stays still uses is given to that page: a page (also one in the trash),
+// a database whose entry names it (also a deleted entry, also in a column deleted since) or a version of a page. A page or
+// entry that cannot be checked stops the delete: the note stays in the trash.
+
+/** The files the values of an entry name: in a file column, or by their address in a text or link. */
+function fileIdsOf(values: unknown): string[] {
+	const found = attachmentIdsOf(values);
+	const walk = (value: unknown, depth: number) => {
+		if (depth > 16 || value === null || typeof value !== "object") return;
+		const { fileId } = value as { fileId?: unknown };
+		if (typeof fileId === "string") found.push(fileId);
+		for (const item of Object.values(value)) walk(item, depth + 1);
+	};
+	walk(values, 0);
+	return found;
+}
 
 /**
  * `going`: the notes about to be deleted. `busy`: every note being deleted right now (also `going`): a file that only those
@@ -31,7 +45,7 @@ export async function keepSharedFiles(
 			files.push(row.id);
 	if (files.length === 0) return;
 	const wanted = new Set(files);
-	/** Who uses each file, the best one to give it to first: pages, then trashed pages, then versions. */
+	/** Who uses each file, the best one to give it to first: pages, then trashed pages, databases, then versions. */
 	const users = new Map<string, string[]>();
 	const uses = (noteId: string, found: readonly string[]) => {
 		for (const id of found) {
@@ -50,6 +64,11 @@ export async function keepSharedFiles(
 		);
 	for (const page of pages)
 		uses(page.id, attachmentIdsOf(await content.slateJson(page.id)));
+	for (const row of db
+		.select({ databaseId: noteEntry.databaseId, data: noteEntry.data })
+		.from(noteEntry)
+		.all())
+		if (!going.has(row.databaseId)) uses(row.databaseId, fileIdsOf(row.data));
 	for (const row of db
 		.select({ noteId: noteVersion.noteId, fileIds: noteVersion.fileIds })
 		.from(noteVersion)

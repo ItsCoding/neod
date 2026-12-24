@@ -19,6 +19,7 @@ import {
 	type NotesDbApplyInput,
 	type NotesDbCreateInput,
 	type NotesDbEntriesInput,
+	type NotesDbEvent,
 	type NotesDbInfo,
 	type NotesDbPage,
 	type NotesDbPlanTypeInput,
@@ -27,11 +28,20 @@ import {
 	parseDbCommands,
 	planTypeChange,
 	queryEntries,
+	searchable,
 	sumColumn,
+	valueText,
 } from "@neo/shared";
-import { and, eq, lt } from "drizzle-orm";
+import { and, eq, inArray, lt } from "drizzle-orm";
 import type { Db } from "../db/open.js";
-import { noteDatabase, noteDatabaseRequest } from "../db/schema.js";
+import {
+	note,
+	noteDatabase,
+	noteDatabaseRequest,
+	noteEntry,
+} from "../db/schema.js";
+import { deletingOf } from "./delete-note.js";
+import type { NotesChange, NotesEvents } from "./events.js";
 import { createNoteContentSource } from "./readers.js";
 import type { NotesStore } from "./store.js";
 
@@ -41,8 +51,14 @@ import type { NotesStore } from "./store.js";
 
 /** How many databases stay in memory. */
 const CACHED = 4;
-/** How long a request is remembered, so that one sent again is not done again. */
-const REQUEST_KEPT_MS = 24 * 3_600_000;
+/**
+ * How long a request is remembered, so that one sent again is not done again. Short, because the answer holds values of
+ * entries.
+ */
+const REQUEST_KEPT_MS = 3_600_000;
+/** What is kept for a device that was away a moment: so many events, holding so many entries. */
+const KEPT_EVENTS = 100;
+const KEPT_ENTRIES = 1_000;
 /** More changed entries than this are not sent back: the device reads anew. */
 const SEND_MAX = 500;
 const ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
@@ -59,8 +75,55 @@ export interface NoteDatabases {
 	entries(input: NotesDbEntriesInput): NotesDbPage;
 	/** Also a deleted one. */
 	entry(id: string, entryId: string): DbEntry;
-	apply(input: NotesDbApplyInput, device: string): NotesDbApplied;
+	apply(input: NotesDbApplyInput, device: string): NotesDbDone;
 	planType(input: NotesDbPlanTypeInput): NotesDbTypePlan;
+	/** The page of an entry, made (or brought back from the trash) if need be. */
+	openPage(
+		id: string,
+		entryId: string,
+		device: string,
+	): { pageId: string; created: boolean };
+	/**
+	 * `listener` gets every change from now on (with the id of the device, not its name); `missed` is what happened after
+	 * `rev`, or one reset where that is not known any more.
+	 */
+	watch(
+		id: string,
+		rev: number,
+		listener: (event: NotesDbEvent) => void,
+	): { missed: NotesDbEvent[]; stop(): void };
+	exists(id: string): boolean;
+	/** The databases whose entries say this (`searchable` text). */
+	idsWithText(term: string): Set<string>;
+	/** Forgets the remembered requests that are too old. */
+	housekeeping(): void;
+	/** Stops following the notes. */
+	stop(): void;
+}
+
+export interface NotesDbDone {
+	answer: NotesDbApplied;
+	/** What to write into the audit (`notes.db.<action>`). Values and moving entries write nothing. */
+	audit: string[];
+	/** Pages of entries deleted for good, now in the trash, to be deleted for good too. */
+	purgePages: string[];
+}
+
+/** The audit's word for a command, or null. */
+function auditOf(command: DbCommand): string | null {
+	switch (command.op) {
+		case "entry.add":
+			return "entry.create";
+		case "entry.delete":
+		case "entry.restore":
+		case "entry.purge":
+			return command.op;
+		case "entry.set":
+		case "entry.move":
+			return null;
+		default:
+			return "schema";
+	}
 }
 
 /** A database as it is in the tables. */
@@ -132,8 +195,9 @@ export function createNoteDatabases(deps: {
 	db: Db;
 	clock: () => number;
 	store: NotesStore;
+	events: NotesEvents;
 }): NoteDatabases {
-	const { db, clock, store } = deps;
+	const { db, clock, store, events } = deps;
 	const client = db.$client;
 	const cache = new Map<string, Loaded>();
 
@@ -243,7 +307,10 @@ export function createNoteDatabases(deps: {
 		commandId: string,
 	): NotesDbApplied | undefined => {
 		const done = db
-			.select({ result: noteDatabaseRequest.result })
+			.select({
+				result: noteDatabaseRequest.result,
+				at: noteDatabaseRequest.at,
+			})
 			.from(noteDatabaseRequest)
 			.where(
 				and(
@@ -252,17 +319,234 @@ export function createNoteDatabases(deps: {
 				),
 			)
 			.get();
-		return done
+		return done && done.at >= clock() - REQUEST_KEPT_MS
 			? (JSON.parse(gunzipSync(done.result).toString("utf8")) as NotesDbApplied)
 			: undefined;
 	};
 
-	const apply = (input: NotesDbApplyInput, device: string): NotesDbApplied => {
+	const listeners = new Map<string, Set<(event: NotesDbEvent) => void>>();
+	/** The latest events of each database, without a gap; lost with a restart, and then a device reads anew. */
+	const recent = new Map<string, Extract<NotesDbEvent, { rev: number }>[]>();
+	const busy = deletingOf(store);
+
+	const publish = (id: string, event: NotesDbEvent) => {
+		if ("reset" in event) recent.delete(id);
+		else {
+			const kept = recent.get(id) ?? [];
+			const last = kept.at(-1);
+			if (last && last.rev !== event.rev - 1) kept.length = 0;
+			kept.push(event);
+			let held = kept.reduce((sum, e) => sum + e.entries.length, 0);
+			while (kept.length > KEPT_EVENTS || held > KEPT_ENTRIES)
+				held -= kept.shift()?.entries.length ?? 0;
+			recent.set(id, kept);
+		}
+		for (const listener of [...(listeners.get(id) ?? [])]) listener(event);
+	};
+
+	const changedEvent = (
+		rev: number,
+		entries: DbEntry[],
+		device: string | null,
+	): NotesDbEvent => ({ rev, commandId: null, device, entries, gone: [] });
+
+	/** Puts changed entries into the tables, outside of a command: the revision grows by one. */
+	const writeEntries = (id: string, changed: DbEntry[], device: string) => {
+		const loaded = load(id);
+		const rev = loaded.rev + 1;
+		const now = clock();
+		client.transaction(() => {
+			for (const entry of changed)
+				upsert.run({
+					databaseId: id,
+					id: entry.id,
+					pageId: entry.pageId,
+					title: entry.title,
+					data: JSON.stringify(entry.values),
+					sort: entry.sort,
+					createdAt: entry.createdAt,
+					updatedAt: now,
+					deletedAt: entry.deletedAt,
+					bytes: entryBytes(entry),
+				});
+			db.update(noteDatabase)
+				.set({ rev, updatedAt: now })
+				.where(eq(noteDatabase.noteId, id))
+				.run();
+		})();
+		for (const entry of changed) {
+			const old = loaded.entries.get(entry.id);
+			loaded.stats.bytes += entryBytes(entry) - (old ? entryBytes(old) : 0);
+			loaded.entries.set(entry.id, entry);
+		}
+		loaded.rev = rev;
+		publish(id, changedEvent(rev, changed, device || null));
+	};
+
+	/** Entry pages renamed on their own (also by an older neod) give their entry the title. */
+	const takeTitles = (pageIds: string[] | "all") => {
+		const differing = (pages: string[] | "all") =>
+			db
+				.select({
+					databaseId: noteEntry.databaseId,
+					entryId: noteEntry.id,
+					title: note.title,
+					old: noteEntry.title,
+				})
+				.from(noteEntry)
+				.innerJoin(note, eq(note.id, noteEntry.pageId))
+				.where(pages === "all" ? undefined : inArray(noteEntry.pageId, pages))
+				.all()
+				.filter((r) => r.title !== r.old);
+		const rows: ReturnType<typeof differing> = [];
+		if (pageIds === "all") rows.push(...differing("all"));
+		else
+			for (let i = 0; i < pageIds.length; i += 500)
+				rows.push(...differing(pageIds.slice(i, i + 500)));
+		const byDatabase = new Map<string, typeof rows>();
+		for (const r of rows) {
+			const list = byDatabase.get(r.databaseId);
+			if (list) list.push(r);
+			else byDatabase.set(r.databaseId, [r]);
+		}
+		for (const [id, list] of byDatabase) {
+			const { entries } = load(id);
+			writeEntries(
+				id,
+				list.flatMap((r) => {
+					const entry = entries.get(r.entryId);
+					return entry ? [{ ...entry, title: r.title }] : [];
+				}),
+				"",
+			);
+		}
+	};
+
+	const exists = (id: string) =>
+		db
+			.select({ id: noteDatabase.noteId })
+			.from(noteDatabase)
+			.where(eq(noteDatabase.noteId, id))
+			.get() !== undefined;
+
+	/** Entry pages deleted for good: the tables have let go of them already, what is in memory and the watchers follow. */
+	const pagesGone = (ids: ReadonlySet<string>) => {
+		for (const id of new Set([...cache.keys(), ...listeners.keys()])) {
+			if (!exists(id)) {
+				cache.delete(id);
+				publish(id, { reset: true });
+				continue;
+			}
+			const known = cache.get(id);
+			const { rev } = row(id);
+			if (!known) {
+				publish(id, { reset: true });
+				continue;
+			}
+			if (known.rev === rev) continue;
+			const changed = [...known.entries.values()].flatMap((e) =>
+				e.pageId !== null && ids.has(e.pageId) ? [{ ...e, pageId: null }] : [],
+			);
+			// Something else changed it too: read anew.
+			if (rev !== known.rev + changed.length) {
+				cache.delete(id);
+				publish(id, { reset: true });
+				continue;
+			}
+			for (const e of changed) known.entries.set(e.id, e);
+			known.rev = rev;
+			publish(id, changedEvent(rev, changed, null));
+		}
+	};
+
+	const follow = (change: NotesChange) => {
+		if (change.kind === "tree") takeTitles(change.ids);
+		else if (change.kind === "deleted") pagesGone(new Set(change.ids));
+		else if (change.kind === "trashed" || change.kind === "restored")
+			// What can be done with a database changed: watchers read anew.
+			for (const id of change.ids)
+				if (listeners.has(id)) publish(id, { reset: true });
+	};
+	const unfollow = events.subscribe(follow);
+
+	const openPage: NoteDatabases["openPage"] = (id, entryId, device) => {
+		row(id);
+		if (store.get(id)?.trashedAt !== null)
+			fail("CONFLICT", "This database is in the trash. Restore it first.");
+		const entry =
+			load(id).entries.get(entryId) ??
+			fail("NOT_FOUND", "This entry is not there any more.");
+		if (entry.deletedAt !== null) fail("CONFLICT", "This entry was deleted.");
+		const page = entry.pageId === null ? undefined : store.get(entry.pageId);
+		if (page) {
+			if (page.trashedAt !== null) {
+				if (busy.has(page.id)) fail("CONFLICT", "That page is being deleted");
+				events.emit({ kind: "restored", ids: store.restore(page.id) });
+			}
+			return { pageId: page.id, created: false };
+		}
+		const pageId = client.transaction(() => {
+			const made = store.createEntryPage(id, entry.title).id;
+			writeEntries(id, [{ ...entry, pageId: made }], device);
+			return made;
+		})();
+		events.emit({ kind: "tree", ids: [pageId] });
+		return { pageId, created: true };
+	};
+
+	/** What a change of entries does to their pages; inside the transaction of the change. */
+	const followPages = (
+		id: string,
+		changes: readonly {
+			before: DbEntry | undefined;
+			after: DbEntry | undefined;
+		}[],
+		forGood: ReadonlySet<string>,
+	) => {
+		const emit: NotesChange[] = [];
+		const purgePages: string[] = [];
+		for (const { before, after } of changes) {
+			const pageId = after?.pageId ?? before?.pageId;
+			const page = pageId ? store.get(pageId) : undefined;
+			if (!page) continue;
+			const own = page.parentId === id;
+			const trash = () => {
+				if (own && page.trashedAt === null)
+					emit.push({ kind: "trashed", ids: store.trash(page.id) });
+			};
+			if (!after) {
+				// Gone from the database: a page the owner put elsewhere stays.
+				trash();
+				if (own && before && forGood.has(before.id)) purgePages.push(page.id);
+				continue;
+			}
+			if (page.title !== after.title) {
+				db.update(note)
+					.set({ title: after.title, updatedAt: clock() })
+					.where(eq(note.id, page.id))
+					.run();
+				emit.push({ kind: "tree", ids: [page.id] });
+			}
+			if (after.deletedAt !== null) {
+				if (!before || before.deletedAt === null) trash();
+			} else if (
+				own &&
+				page.trashedAt !== null &&
+				(!before || before.deletedAt !== null)
+			) {
+				if (busy.has(page.id)) fail("CONFLICT", "That page is being deleted");
+				emit.push({ kind: "restored", ids: store.restore(page.id) });
+			}
+		}
+		return { emit, purgePages };
+	};
+
+	const apply = (input: NotesDbApplyInput, device: string): NotesDbDone => {
 		const { id, commandId } = input;
 		const undo = input.undo === true;
 		row(id);
 		const before = replayed(id, commandId);
-		if (before) return before;
+		if (before) return { answer: before, audit: [], purgePages: [] };
 		if (store.get(id)?.trashedAt !== null)
 			fail("CONFLICT", "This database is in the trash. Restore it first.");
 		const parsed = parseDbCommands(input.commands);
@@ -307,7 +591,27 @@ export function createNoteDatabases(deps: {
 			...(tooMany ? { reload: true as const } : {}),
 		};
 
-		client.transaction(() => {
+		const skipped = new Set(done.skipped.map((x) => x.index));
+		const actions = new Set(
+			changed
+				? commands.flatMap((c, i) => (skipped.has(i) ? [] : (auditOf(c) ?? [])))
+				: [],
+		);
+		/** Entries the owner deleted for good (not the undo of adding one): nothing of them is to stay behind. */
+		const forGood = new Set(
+			commands.flatMap((c, i) =>
+				c.op === "entry.purge" && c.expect === undefined && !skipped.has(i)
+					? [c.entry]
+					: [],
+			),
+		);
+		const changes = touched.entries.map((entryId) => ({
+			before: loaded.entries.get(entryId),
+			after: state.entries.get(entryId),
+		}));
+		// D2c keeps a version of `loaded.schema` here, before the change is written, when `touched.schema`.
+
+		const pages = client.transaction(() => {
 			for (const entryId of touched.entries) {
 				const entry = state.entries.get(entryId);
 				if (!entry) {
@@ -351,22 +655,26 @@ export function createNoteDatabases(deps: {
 					})
 					.where(eq(noteDatabase.noteId, id))
 					.run();
-			db.delete(noteDatabaseRequest)
-				.where(
-					and(
-						eq(noteDatabaseRequest.databaseId, id),
-						lt(noteDatabaseRequest.at, now - REQUEST_KEPT_MS),
-					),
-				)
-				.run();
+			housekeeping();
+			if (forGood.size > 0)
+				db.delete(noteDatabaseRequest)
+					.where(eq(noteDatabaseRequest.databaseId, id))
+					.run();
 			db.insert(noteDatabaseRequest)
 				.values({
 					databaseId: id,
 					commandId,
 					at: now,
-					result: gzipSync(JSON.stringify(answer), { level: 1 }),
+					// An inverse of "delete for good" holds the whole entry: not stored.
+					result: gzipSync(
+						JSON.stringify(
+							forGood.size > 0 ? { ...answer, inverses: [] } : answer,
+						),
+						{ level: 1 },
+					),
 				})
 				.run();
+			return followPages(id, changes, forGood);
 		})();
 
 		// Only after the tables have it.
@@ -378,8 +686,56 @@ export function createNoteDatabases(deps: {
 		loaded.schema = state.schema;
 		loaded.stats = state.stats;
 		loaded.rev = rev;
-		return answer;
+		if (changed)
+			publish(
+				id,
+				tooMany
+					? { reset: true }
+					: {
+							rev,
+							commandId,
+							device,
+							...(touched.schema ? { schema: state.schema } : {}),
+							entries,
+							gone,
+						},
+			);
+		for (const change of pages.emit) events.emit(change);
+		return { answer, audit: [...actions], purgePages: pages.purgePages };
 	};
+
+	const housekeeping = () => {
+		db.delete(noteDatabaseRequest)
+			.where(lt(noteDatabaseRequest.at, clock() - REQUEST_KEPT_MS))
+			.run();
+	};
+
+	/** What the entries of each database say, made when a search asks and the database changed since. */
+	const texts = new Map<string, { rev: number; text: string }>();
+	const textOf = (id: string, rev: number, schema: DbSchema): string => {
+		const known = texts.get(id);
+		if (known?.rev === rev) return known.text;
+		const parts: string[] = [];
+		const rows = client
+			.prepare(
+				"select title, data from note_entry where database_id = ? and deleted_at is null",
+			)
+			.all(id) as { title: string; data: string }[];
+		for (const r of rows) {
+			parts.push(r.title);
+			const values = JSON.parse(r.data) as Record<string, unknown>;
+			for (const column of schema.columns) {
+				const text = valueText(column, values[column.id]);
+				if (text) parts.push(text);
+			}
+		}
+		const text = searchable(parts.join("\n"));
+		texts.set(id, { rev, text });
+		return text;
+	};
+
+	// What an older neod renamed while this one was not running.
+	takeTitles("all");
 
 	return {
 		create(input, device) {
@@ -498,6 +854,47 @@ export function createNoteDatabases(deps: {
 		},
 
 		apply,
+		openPage,
+		exists,
+		housekeeping,
+
+		watch(id, rev, listener) {
+			const current = row(id).rev;
+			// In memory, so that a change of an entry's page can be told as one.
+			load(id);
+			const set = listeners.get(id) ?? new Set();
+			set.add(listener);
+			listeners.set(id, set);
+			const kept = (recent.get(id) ?? []).filter((e) => e.rev > rev);
+			const whole =
+				rev <= current &&
+				kept.length === current - rev &&
+				(kept.length === 0 || kept.at(-1)?.rev === current);
+			return {
+				missed: whole ? kept : [{ reset: true }],
+				stop() {
+					set.delete(listener);
+					if (set.size === 0 && listeners.get(id) === set) listeners.delete(id);
+				},
+			};
+		},
+
+		idsWithText(term) {
+			const found = new Set<string>();
+			const wanted = searchable(term);
+			const all = db.select().from(noteDatabase).all();
+			const ids = new Set(all.map((d) => d.noteId));
+			for (const id of texts.keys()) if (!ids.has(id)) texts.delete(id);
+			for (const d of all)
+				if (textOf(d.noteId, d.rev, d.schema as DbSchema).includes(wanted))
+					found.add(d.noteId);
+			return found;
+		},
+
+		stop() {
+			unfollow();
+			listeners.clear();
+		},
 
 		planType(input) {
 			const loaded = load(input.id);

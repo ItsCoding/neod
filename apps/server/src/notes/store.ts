@@ -8,12 +8,24 @@ import {
 	NoteTitle,
 	normaliseTag,
 } from "@neo/shared";
-import { and, asc, eq, inArray, isNull, lt, lte, ne, sql } from "drizzle-orm";
+import {
+	and,
+	asc,
+	eq,
+	inArray,
+	isNotNull,
+	isNull,
+	lt,
+	lte,
+	ne,
+	sql,
+} from "drizzle-orm";
 import type { Db } from "../db/open.js";
 import {
 	note,
 	noteDatabase,
 	noteDeleted,
+	noteEntry,
 	noteSnapshot,
 	noteTag,
 	noteUpdate,
@@ -74,7 +86,14 @@ export interface NotesStore {
 	pruneDeleted(before: number): number;
 	setTags(id: string, tags: string[]): NoteNode;
 	/** Words that must all be found in the title, the tags or the text; `tag` narrows to notes that have it. Trash is left out. */
-	search(query: string, tag?: string): NoteNode[];
+	search(
+		query: string,
+		tag?: string,
+		/** Further notes that hold a word, beside title, tags and text. */
+		alsoHolds?: (term: string) => ReadonlySet<string> | undefined,
+	): NoteNode[];
+	/** A page below a database, for one of its entries (`create` only puts notes into folders). */
+	createEntryPage(databaseId: string, title: string): NoteNode;
 	/** Appends one Yjs update; refuses one longer than `maxBytes`. Returns its seq, which only grows per note. */
 	appendUpdate(id: string, bytes: Uint8Array, maxBytes?: number): number;
 	loadDoc(id: string): NoteDocState;
@@ -110,7 +129,12 @@ export function createNotesStore(
 	/** A query runner: the database or a transaction of it. */
 	type Q = Db | Tx;
 
-	const toNode = (row: Row, tags: string[], database: boolean): NoteNode => ({
+	const toNode = (
+		row: Row,
+		tags: string[],
+		database: boolean,
+		entryOf: string | undefined,
+	): NoteNode => ({
 		id: row.id,
 		parentId: row.parentId,
 		kind: row.kind,
@@ -121,7 +145,16 @@ export function createNotesStore(
 		updatedAt: row.updatedAt,
 		trashedAt: row.trashedAt,
 		...(database ? { database: true as const } : {}),
+		// Only while the page is where the entry's page belongs: moved elsewhere it is a page like any other.
+		...(entryOf !== undefined && entryOf === row.parentId ? { entryOf } : {}),
 	});
+
+	const entryOfPage = (q: Q, id: string): string | undefined =>
+		q
+			.select({ databaseId: noteEntry.databaseId })
+			.from(noteEntry)
+			.where(eq(noteEntry.pageId, id))
+			.get()?.databaseId;
 
 	const isDatabase = (q: Q, id: string): boolean =>
 		q
@@ -142,7 +175,7 @@ export function createNotesStore(
 	const nodeOf = (q: Q, id: string): NoteNode => {
 		const row = q.select().from(note).where(eq(note.id, id)).get();
 		if (!row) return fail("NOT_FOUND", "No such note");
-		return toNode(row, tagsOf(q, id), isDatabase(q, id));
+		return toNode(row, tagsOf(q, id), isDatabase(q, id), entryOfPage(q, id));
 	};
 
 	/** The text as the search reads it: cut to the limit, lower case. */
@@ -266,8 +299,21 @@ export function createNotesStore(
 				.all()
 				.map((d) => d.id),
 		);
+		const entries = new Map(
+			db
+				.select({ pageId: noteEntry.pageId, databaseId: noteEntry.databaseId })
+				.from(noteEntry)
+				.where(isNotNull(noteEntry.pageId))
+				.all()
+				.map((e) => [e.pageId, e.databaseId]),
+		);
 		return rows.map((row) =>
-			toNode(row, byNote.get(row.id) ?? [], databases.has(row.id)),
+			toNode(
+				row,
+				byNote.get(row.id) ?? [],
+				databases.has(row.id),
+				entries.get(row.id),
+			),
 		);
 	};
 
@@ -276,7 +322,9 @@ export function createNotesStore(
 
 		get(id) {
 			const row = db.select().from(note).where(eq(note.id, id)).get();
-			return row ? toNode(row, tagsOf(db, id), isDatabase(db, id)) : undefined;
+			return row
+				? toNode(row, tagsOf(db, id), isDatabase(db, id), entryOfPage(db, id))
+				: undefined;
 		},
 
 		create(input) {
@@ -296,6 +344,27 @@ export function createNotesStore(
 						kind: input.kind,
 						title,
 						sort: nextSort(tx, input.parentId),
+						createdAt: now,
+						updatedAt: now,
+					})
+					.run();
+				return nodeOf(tx, id);
+			});
+		},
+
+		createEntryPage(databaseId, title) {
+			const clean = validTitle(title);
+			return db.transaction((tx) => {
+				liveRow(tx, databaseId);
+				const now = clock();
+				const id = newId();
+				tx.insert(note)
+					.values({
+						id,
+						parentId: databaseId,
+						kind: "page",
+						title: clean,
+						sort: nextSort(tx, databaseId),
 						createdAt: now,
 						updatedAt: now,
 					})
@@ -450,7 +519,7 @@ export function createNotesStore(
 			});
 		},
 
-		search(query, tag) {
+		search(query, tag, alsoHolds) {
 			const terms = [
 				...new Set(query.toLowerCase().split(/\s+/).filter(Boolean)),
 			].slice(0, MAX_TERMS);
@@ -460,13 +529,14 @@ export function createNotesStore(
 			// The text lives in SQL (lowercased); `instr` compares literally, so `%` and `_` mean themselves.
 			const inText = terms.map(
 				(term) =>
-					new Set(
-						db
+					new Set([
+						...db
 							.all<{ id: string }>(
 								sql`select id from note where trashed_at is null and instr(plain_text, ${term}) > 0`,
 							)
 							.map((r) => r.id),
-					),
+						...(alsoHolds?.(term) ?? []),
+					]),
 			);
 			const hits: { node: NoteNode; inTitle: number }[] = [];
 			for (const node of live) {

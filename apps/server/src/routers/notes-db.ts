@@ -5,13 +5,19 @@ import {
 	NotesDbCreateInput,
 	NotesDbEntriesInput,
 	NotesDbEntryInput,
+	type NotesDbEvent,
 	NotesDbIdInput,
 	NotesDbPlanTypeInput,
+	NotesDbWatchInput,
 } from "@neo/shared";
 import { auditActor, writeAudit } from "../auth/audit.js";
 import type { Context } from "../context.js";
+import { deleteNoteForever } from "../notes/delete-note.js";
 import type { NotesService } from "../notes/events.js";
-import { authedProcedure, router } from "../trpc.js";
+import { authedProcedure, router, sessionActive } from "../trpc.js";
+
+/** More unsent events than this and the device reads anew. */
+const QUEUED_MAX = 50;
 
 // `notes.db.*`: Notes databases. Reading needs view on Notes, everything else change (the access map goes by query and
 // mutation). The audit gets the id of the database, never a title, a column or a value.
@@ -64,10 +70,75 @@ export function notesDbRouter(notesOf: (ctx: Context) => NotesService) {
 		// Not `apply`: tRPC reserves that name.
 		change: authedProcedure
 			.input(NotesDbApplyInput)
+			.mutation(async ({ ctx, input }) => {
+				const notes = of(ctx);
+				const done = notes.databases.apply(input, device(ctx));
+				for (const action of done.audit) audit(ctx, action, input.id);
+				// The pages of entries deleted for good. One whose files cannot be removed now stays in the trash.
+				for (const pageId of done.purgePages) {
+					try {
+						const ids = await deleteNoteForever(ctx.deps.db, notes, pageId);
+						notes.events.emit({ kind: "deleted", ids });
+					} catch (error) {
+						if (!(error instanceof NeoError)) throw error;
+					}
+				}
+				return done.answer;
+			}),
+
+		openPage: authedProcedure
+			.input(NotesDbEntryInput)
 			.mutation(({ ctx, input }) => {
-				const answer = of(ctx).databases.apply(input, device(ctx));
-				audit(ctx, "change", input.id);
-				return answer;
+				const { pageId, created } = of(ctx).databases.openPage(
+					input.id,
+					input.entryId,
+					device(ctx),
+				);
+				if (created) audit(ctx, "openPage", pageId);
+				return { pageId };
+			}),
+
+		watch: authedProcedure
+			.input(NotesDbWatchInput)
+			.subscription(async function* ({ ctx, input, signal }) {
+				const { databases } = of(ctx);
+				const queue: NotesDbEvent[] = [];
+				let wake = () => {};
+				const push = (event: NotesDbEvent) => {
+					queue.push(event);
+					if (queue.length > QUEUED_MAX)
+						queue.splice(0, queue.length, { reset: true });
+					wake();
+				};
+				const watch = databases.watch(input.id, input.rev, push);
+				const abort = () => wake();
+				signal?.addEventListener("abort", abort);
+				try {
+					queue.unshift(...watch.missed);
+					while (!signal?.aborted) {
+						const event = queue.shift();
+						if (!event) {
+							if (!databases.exists(input.id)) return;
+							await new Promise<void>((resolve) => {
+								wake = resolve;
+							});
+							continue;
+						}
+						// The context was built when the socket opened: a revoked or expired session must not keep receiving.
+						if (!ctx.session || !sessionActive(ctx, ctx.session))
+							throw new NeoError("UNAUTHENTICATED", "Sign in first");
+						if ("reset" in event || event.device === null) yield event;
+						else {
+							const known = ctx.deps.auth.devices
+								.list()
+								.find((d) => d.id === event.device);
+							yield { ...event, device: known?.name ?? null };
+						}
+					}
+				} finally {
+					signal?.removeEventListener("abort", abort);
+					watch.stop();
+				}
 			}),
 
 		planType: authedProcedure

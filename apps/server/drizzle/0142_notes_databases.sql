@@ -25,14 +25,19 @@ CREATE TABLE IF NOT EXISTS `note_entry` (
 	`deleted_at` integer,
 	-- the bytes it counts towards the limit of its database
 	`bytes` integer NOT NULL,
-	-- what the search reads, lower case
-	`search_text` text NOT NULL DEFAULT '',
 	PRIMARY KEY (`database_id`, `id`)
 );
 --> statement-breakpoint
 CREATE INDEX IF NOT EXISTS `note_entry_order_idx` ON `note_entry` (`database_id`, `deleted_at`, `sort`);
 --> statement-breakpoint
 CREATE UNIQUE INDEX IF NOT EXISTS `note_entry_page_idx` ON `note_entry` (`page_id`);
+--> statement-breakpoint
+-- An entry's page deleted for good, also by an older neod that knows nothing of this: the database counts it as a change.
+CREATE TRIGGER IF NOT EXISTS `note_entry_page_gone` AFTER UPDATE OF `page_id` ON `note_entry`
+WHEN new.`page_id` IS NULL AND old.`page_id` IS NOT NULL
+BEGIN
+	UPDATE `note_database` SET `rev` = `rev` + 1 WHERE `note_id` = old.`database_id`;
+END;
 --> statement-breakpoint
 -- The list of changes of an entry.
 CREATE TABLE IF NOT EXISTS `note_entry_change` (
