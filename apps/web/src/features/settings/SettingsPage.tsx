@@ -31,8 +31,16 @@ export function SettingsPage() {
 		<div className="set set-phone">
 			{host ? null : <PageHeader title="Settings" />}
 			{visibleGroups(features).map((group) => (
-				<div className="set-lg" key={group.id}>
-					<div className="set-lg-h">{group.title}</div>
+				// biome-ignore lint/a11y/useSemanticElements: a fieldset is for form fields; these are links
+				<div
+					className="set-lg"
+					key={group.id}
+					role="group"
+					aria-labelledby={`set-lg-${group.id}`}
+				>
+					<div className="set-lg-h" id={`set-lg-${group.id}`}>
+						{group.title}
+					</div>
 					<List>
 						{group.sections.map((s) => (
 							<ListRow

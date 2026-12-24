@@ -17,6 +17,7 @@ import {
 import type { FeatureId } from "@/lib/trpc";
 import { mockViewport } from "@/test/media";
 import { SettingsPage } from "./SettingsPage";
+import { SETTINGS_GROUPS } from "./sections";
 
 const ALL: FeatureId[] = [
 	"settings",
@@ -176,6 +177,15 @@ describe("SettingsPage in a native app", () => {
 			"Apps & data",
 			"System",
 		]);
+	});
+
+	it("names each group of the list for a screen reader", async () => {
+		renderRoot({ host: host({ kind: "phone" }) });
+		const groups = await screen.findAllByRole("group");
+		expect(groups).toHaveLength(SETTINGS_GROUPS.length);
+		for (const { title } of SETTINGS_GROUPS) {
+			expect(screen.getByRole("group", { name: title })).toBeTruthy();
+		}
 	});
 
 	it("says in text that Backups and Disks open another app, and its arrow replaces the chevron (G2 A2 M-4)", async () => {
