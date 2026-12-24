@@ -54,7 +54,15 @@ const full = code("real-host.yml");
 const label = code("real-host-label.yml");
 
 const VERDICT = "Real host and e2e: all green";
-const TEST_JOBS = ["unit", "web", "state-lock", "release", "real-host", "e2e"];
+const TEST_JOBS = [
+	"unit",
+	"web",
+	"state-lock",
+	"takeout-worker",
+	"release",
+	"real-host",
+	"e2e",
+];
 
 describe("ci.yml (every push to a pull request, and main)", () => {
 	test("is only Biome and types", () => {
@@ -109,7 +117,7 @@ describe("real-host.yml (the full run)", () => {
 			"gate",
 			...TEST_JOBS,
 		]);
-		for (const v of ["UNIT", "WEB", "STATE_LOCK", "EARLIER_RUN"])
+		for (const v of ["UNIT", "WEB", "STATE_LOCK", "TAKEOUT", "EARLIER_RUN"])
 			expect(verdict).toContain(`${v}: \${{ needs.`);
 	});
 

@@ -198,6 +198,24 @@ jobs:
       # the scripts did not really run under a bash 5 (on a Mac /bin/bash is 3.2); the runner's /usr/bin/bash is 5.x.
       - run: sh scripts/test-state-lock-bash5.sh
 
+  takeout-worker:
+    name: Takeout worker tests (Python)
+    needs: gate
+    if: needs.gate.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      # The worker's own image (pinned base, hashed requirements): the Python and the packages a box runs.
+      - run: docker build -t neo-takeout-test apps/server/takeout
+      # The repository at /repo (test_xmp compares with the iCloud worker's files); the read-only /ro is for test_container.
+      - run: >-
+          docker run --rm -v "$PWD:/repo:ro" -v "$PWD/tests:/ro:ro" -e NEO_TAKEOUT_RO_MOUNT=/ro -e PYTHONPATH=/opt/neo_takeout
+          -e PYTHONDONTWRITEBYTECODE=1 -w /repo/tests/takeout-worker --entrypoint python neo-takeout-test -m unittest
+
   release:
     name: Release tarball (arm64)
     needs: gate
@@ -394,7 +412,7 @@ jobs:
   # cancelled run too, not be skipped with it. The needs results are constants of GitHub, passed through env, never in the shell.
   all-green:
     name: "Real host and e2e: all green"
-    needs: [gate, unit, web, state-lock, release, real-host, e2e]
+    needs: [gate, unit, web, state-lock, takeout-worker, release, real-host, e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -412,6 +430,7 @@ jobs:
           UNIT: ${{ needs.unit.result }}
           WEB: ${{ needs.web.result }}
           STATE_LOCK: ${{ needs.state-lock.result }}
+          TAKEOUT: ${{ needs.takeout-worker.result }}
           RELEASE: ${{ needs.release.result }}
           REAL_HOST: ${{ needs.real-host.result }}
           E2E: ${{ needs.e2e.result }}
