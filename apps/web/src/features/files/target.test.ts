@@ -4,9 +4,9 @@ import { dragTargetOf, type FilesTarget, scopeOf, whereOf } from "./target";
 
 const MACHINE: FilesTarget = {
 	kind: "machine",
-	sessionId: "abcde12345",
-	device: "d1",
+	machineId: "1f0e9b2a-4c3d-4e5f-8a9b-0c1d2e3f4a5b",
 	machine: "web-02",
+	account: "user",
 };
 const SERVER: FilesTarget = {
 	kind: "server",
@@ -22,9 +22,15 @@ describe("whose files", () => {
 		expect(new Set([null, MACHINE, SERVER].map(dragTargetOf)).size).toBe(3);
 	});
 
-	it("names the server, or the session the files were opened from", () => {
+	it("names the machine by its UUID alone, and the server or the session its files were opened from", () => {
 		expect(whereOf(null)).toEqual({});
-		expect(whereOf(MACHINE)).toEqual({ session: "abcde12345", device: "d1" });
+		expect(whereOf(MACHINE)).toEqual({
+			machine: "1f0e9b2a-4c3d-4e5f-8a9b-0c1d2e3f4a5b",
+		});
+		// a watching device reads and no more, and still names the machine the same way
+		expect(whereOf({ ...MACHINE, readOnly: true })).toEqual({
+			machine: "1f0e9b2a-4c3d-4e5f-8a9b-0c1d2e3f4a5b",
+		});
 		expect(whereOf(SERVER)).toEqual({ server: "srv-00000001" });
 		expect(
 			whereOf({ ...SERVER, sessionId: "fghij67890", device: "d1" }),

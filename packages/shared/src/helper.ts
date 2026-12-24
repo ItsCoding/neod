@@ -292,15 +292,23 @@ export const AptLogArgs = z.strictObject({ unit: AptUnit });
  * `apt.upgrade.list` (auto-update): upgrade exactly these packages. Every name must be one the last check listed (the helper
  * reads that check itself); the unit's script checks the names and the simulation again.
  */
-export const AptUpgradeListArgs = z.strictObject({
-	packages: z
-		.array(z.string().regex(APT_PACKAGE_NAME))
-		.min(1)
-		.max(APT_MAX_PACKAGES)
-		.refine((names) => new Set(names).size === names.length, {
-			message: "a package is listed twice",
-		}),
-});
+export const AptUpgradeListArgs = z
+	.strictObject({
+		packages: z
+			.array(z.string().regex(APT_PACKAGE_NAME))
+			.max(APT_MAX_PACKAGES)
+			.refine((names) => new Set(names).size === names.length, {
+				message: "a package is listed twice",
+			}),
+		/**
+		 * A waiting Debian security kernel may be installed too (auto-update may reboot). No name goes with it: the root script
+		 * decides from apt's data what may be new (install/apt/neo-apt-security-kernel.sh).
+		 */
+		securityKernel: z.boolean().optional(),
+	})
+	.refine((a) => a.packages.length > 0 || a.securityKernel === true, {
+		message: "there is nothing to upgrade",
+	});
 
 // ---- auto-update: the host bundle (the safety copy taken before a host update) ----
 

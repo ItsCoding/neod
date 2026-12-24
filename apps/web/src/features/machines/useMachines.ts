@@ -23,12 +23,12 @@ type Link = "connecting" | "live" | "reconnecting";
  * `machines.watch` keeps the list cache and every loaded machine detail current. Every subscription starts with a
  * full snapshot, so a reconnect replaces the cache instead of patching a stale one. The detail page uses it too, so a
  * machine opened by its link follows its power state. One subscription serves every page and window that calls it
- * (`useSharedSubscription`).
+ * (`useSharedSubscription`). `wanted` false: nothing is subscribed (a place that does not offer machines).
  */
-export function useWatchMachines(): Link {
+export function useWatchMachines(wanted = true): Link {
 	const queryClient = useQueryClient();
 	return useSharedSubscription<Link>(
-		"machines.watch",
+		wanted ? "machines.watch" : null,
 		(set) => {
 			const subscription = trpcClient.machines.watch.subscribe(undefined, {
 				onData: (event: MachinesEvent) => {

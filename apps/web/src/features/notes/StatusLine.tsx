@@ -141,7 +141,8 @@ export function StatusLine({
 			icon: "archive",
 			kind: backup.lastError ? "bad" : backup.pending > 0 ? "warn" : "dim",
 			text: backup.lastError
-				? `Backup failing: ${backup.lastError}`
+				? // when it last went through, so that an old copy is not taken for a fresh one; the server knows it since its start
+					`Backup failing: ${backup.lastError} (${backup.lastOk ? `last worked ${ago(backup.lastOk, now)}` : "not since neod started"})`
 				: backup.pending > 0
 					? `Backup: ${backup.pending} waiting`
 					: backup.lastOk

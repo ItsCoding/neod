@@ -278,11 +278,16 @@ device 192.168.1.5:/volume1/neo mounted on /mnt/neo/nas with fstype nfs statvers
 			"User=neo",
 			"ProtectProc=invisible",
 			"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK",
-			"SystemCallFilter=@system-service",
-			"SystemCallFilter=~@privileged @resources",
 			"CapabilityBoundingSet=",
+			"NoNewPrivileges=yes",
 		])
 			expect(lines, line).toContain(line);
+		// in this order: the last line gives back one call of what the second takes away, and only that one
+		expect(lines.filter((l) => l.startsWith("SystemCallFilter="))).toEqual([
+			"SystemCallFilter=@system-service",
+			"SystemCallFilter=~@privileged @resources",
+			"SystemCallFilter=capset",
+		]);
 		expect(lines.filter((l) => l.startsWith("RuntimeDirectory"))).toEqual([]);
 		expect(lines.filter((l) => l.startsWith("ExecStart="))).toEqual([
 			"ExecStart=/usr/bin/ss -tinHOe",

@@ -1217,6 +1217,7 @@ export class FilesService {
 				: this.machine === undefined
 					? `Could not reach the host as ${this.user}`
 					: `Could not reach ${this.machine}`,
+			error instanceof HelperUnavailable && error.own !== undefined,
 		);
 	}
 

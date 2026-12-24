@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import "../files.css";
 
 /**
@@ -12,8 +12,11 @@ export function PlaceBanner({
 	line,
 	note,
 	noteTitle,
+	focus = false,
 	children,
 }: {
+	/** It takes the focus when it appears (the button that led here is gone). */
+	focus?: boolean;
 	/** What a screen reader calls the banner. */
 	label: string;
 	/** What kind of place it is, before the name: an icon or a colour dot. */
@@ -27,8 +30,19 @@ export function PlaceBanner({
 	/** The buttons, at the end. */
 	children?: ReactNode;
 }) {
+	const section = useRef<HTMLElement>(null);
+	// a banner that was given the focus stays able to hold it, also once it is not asked to take it any more
+	const [given] = useState(focus);
+	useEffect(() => {
+		if (focus) section.current?.focus();
+	}, [focus]);
 	return (
-		<section className="fb-remote" aria-label={label}>
+		<section
+			ref={section}
+			className="fb-remote"
+			aria-label={label}
+			tabIndex={focus || given ? -1 : undefined}
+		>
 			{mark}
 			<span className="fb-remote-text">
 				<b className="fb-remote-name">{name}</b>
