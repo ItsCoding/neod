@@ -503,7 +503,7 @@ conv_backup_check() {
 		[ -z "$tmp" ] || rm -rf "$tmp"
 		return 2
 	fi
-	out="$(sqlite3 -readonly "$dbfile" "SELECT s.name, EXISTS (SELECT 1 FROM backup_stack b WHERE b.stack_id = s.id AND json_valid(b.config) AND json_extract(b.config, '\$.projectDir') = 0 AND NOT EXISTS (SELECT 1 FROM json_each(b.config, '\$.volumes') v WHERE json_extract(v.value, '\$.enabled') = 1)) FROM stack s WHERE NOT EXISTS (SELECT 1 FROM docker_backup_run r WHERE r.stack_id = s.id AND r.kind = 'backup' AND r.result = 'succeeded' AND r.at >= $cutoff) ORDER BY s.name;" 2>&1)" || {
+	out="$(sqlite3 -readonly "$dbfile" "SELECT s.name, EXISTS (SELECT 1 FROM backup_stack b WHERE b.stack_id = s.id AND json_valid(b.config) AND json_extract(b.config, '\$.projectDir') = 0 AND NOT EXISTS (SELECT 1 FROM json_each(b.config, '\$.volumes') v WHERE json_extract(v.value, '\$.enabled') = 1) AND NOT EXISTS (SELECT 1 FROM json_each(b.config, '\$.unnamed') u WHERE json_extract(u.value, '\$.enabled') = 1)) FROM stack s WHERE NOT EXISTS (SELECT 1 FROM docker_backup_run r WHERE r.stack_id = s.id AND r.kind = 'backup' AND r.result = 'succeeded' AND r.at >= $cutoff) ORDER BY s.name;" 2>&1)" || {
 		CONV_BACKUP_ERROR="the backup records could not be read from $db: $out"
 		[ -z "$tmp" ] || rm -rf "$tmp"
 		return 2
