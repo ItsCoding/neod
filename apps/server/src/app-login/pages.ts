@@ -2,7 +2,11 @@
 // asset, in the words of the approved mock. Every value is escaped. Styled by style attributes only, so that the content
 // policy allows no style element at all; the only script is the guests' own file (`/guest.js`).
 
+import { logoSvg } from "@neo/shared";
 import type { Held } from "./settings.js";
+
+/** As tall as on the panel's own sign-in page. */
+const LOGO_HEIGHT = 30;
 
 export interface Page {
 	status: number;
@@ -70,7 +74,9 @@ export function renderPage(page: Page): string {
 		`<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${escapeHtml(page.title)}</title></head>`,
 		`<body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;font:15px/1.5 ui-sans-serif,system-ui,sans-serif;${dark("background", "#fafafa", "#000")};${FG}">`,
 		`<main style="width:100%;max-width:420px;text-align:center">`,
-		`<h1 style="margin:0 0 10px;font-size:21px;line-height:1.3;font-weight:600">${escapeHtml(page.title)}</h1>`,
+		// small above the heading: the page is about the app, and neod says who asks
+		`<p style="margin:0 0 28px">${logoSvg(LOGO_HEIGHT)}</p>`,
+		`<h1 style="margin:0 0 10px;font-size:24px;line-height:1.3;font-weight:600">${escapeHtml(page.title)}</h1>`,
 		host,
 		lines,
 		actions,

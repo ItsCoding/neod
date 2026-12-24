@@ -1,3 +1,4 @@
+import { logoSvg } from "@neo/shared";
 import type { AllowedPlaceholder } from "./placeholders.js";
 
 // The pages the gateway itself answers with: a name nobody serves (404), a name that exists but whose access does not admit
@@ -72,6 +73,8 @@ export interface PageDef {
 	brand?: string;
 	/** More of the HTML page, as it is: fixed text of neod's own. */
 	extra?: string;
+	/** neod's logo at the top, drawn in the page: for the pages of signing in. */
+	logo?: boolean;
 }
 
 // neo's own colours (the web app's tokens): dark by default, the light set where the browser prefers it.
@@ -106,6 +109,7 @@ export function pageHtml(
 		`<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${title}</title></head>`,
 		`<body style="margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;box-sizing:border-box;font:15px/1.5 ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif;${BG};${FG}">`,
 		`<main style="width:100%;max-width:480px;box-sizing:border-box;padding:28px;border:1px solid;border-radius:12px;${SURFACE};${LINE}">`,
+		def.logo ? `<p style="margin:0 0 22px">${logoSvg(30)}</p>` : "",
 		`<div style="display:flex;align-items:center;gap:10px;margin-bottom:18px"><span style="${MONO};font-size:13px;font-weight:600;padding:2px 8px;border:1px solid;border-radius:999px;${ACCENT};${ACCENT_LINE}">${safe(def.code)}</span><span style="font-size:13px;${FG_3}">${safe(def.brand ?? "neod gateway")}</span></div>`,
 		`<h1 style="margin:0 0 12px;font-size:22px;line-height:1.25;font-weight:600">${title}</h1>`,
 		def.host === ""
@@ -249,7 +253,9 @@ export const SIGN_IN_DOWN: PageDef = {
 	line: "neod may be restarting.",
 	next: "This page tries again by itself.",
 	plain: "The sign-in cannot be reached",
-	brand: "neod",
+	// the logo names neod; no label beside the status
+	brand: "",
+	logo: true,
 	extra: '<meta http-equiv="refresh" content="10">',
 };
 
