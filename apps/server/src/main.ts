@@ -28,7 +28,11 @@ import {
 	createRoutingExecutor,
 	createSocketExecutor,
 } from "./files/executor.js";
-import { seedMockFiles } from "./files/mock.js";
+import {
+	enrolMockMachines,
+	mockMachineFiles,
+	seedMockFiles,
+} from "./files/mock.js";
 import { withImageProjects } from "./files/ops.js";
 import { FilesService } from "./files/service.js";
 import { readGatewaySettings } from "./gateway/service.js";
@@ -213,6 +217,8 @@ const Env = z.object({
 	NEO_MOCK_FILES_DIR: z.string().min(1).optional(),
 	// The sockets of neo-files-host.socket and neo-files-roots.socket (install stage 73).
 	NEO_FILES_SOCKET_DIR: z.string().default("/run/neo-files"),
+	// Mock host only: "1" gives two machines of the mock seed terminal access, so their files can be looked at.
+	NEO_MOCK_MACHINES: z.enum(["1"]).optional().catch(undefined),
 	// Mock host only: the folder the mock NFS shares are made in (default: a temporary folder).
 	NEO_MOCK_NAS_DIR: z.string().min(1).optional(),
 	// Mock host only, for the e2e specs: "1" lets the request header `x-neo-mock-network` set the network of a request. A real host
@@ -459,8 +465,17 @@ const hasButton =
 			}
 		},
 	);
+if (env.NEO_HOST === "mock" && env.NEO_MOCK_MACHINES === "1")
+	enrolMockMachines(db, now());
 const app = await createApp({
 	db,
+	// The mock host's machines are this computer: their files are folders of their own, never a command run here.
+	machineFilesBuild:
+		env.NEO_HOST === "mock"
+			? mockMachineFiles(`${mockFilesRoot}-machines`, {
+					maxUploadBytes: env.NEO_FILES_MAX_UPLOAD_BYTES,
+				})
+			: undefined,
 	powerButton: () => hasButton,
 	services: { statelock: unlockLog },
 	// What neo missed while it was down (and, with the state lock, while it was locked) runs once, two minutes after the start and a

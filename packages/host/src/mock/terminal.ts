@@ -176,6 +176,8 @@ export function createMockTerminal(
 	};
 
 	return {
+		runsHere: true,
+
 		useResolver(next) {
 			resolver = next;
 		},

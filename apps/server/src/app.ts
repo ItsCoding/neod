@@ -478,6 +478,9 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 			driver: () => deps.host.terminal,
 			vmsEnabled: () => config.features.includes("terminal.vms"),
 			servers: () => serverFiles,
+			// made further down: asked only while a call is served
+			machines: () => (machines?.loaded ? machines.list() : undefined),
+			build: deps.machineFilesBuild,
 		});
 	const archiveTickets =
 		deps.services?.archiveTickets ??

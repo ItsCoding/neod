@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { NeoError, TerminalSession } from "@neo/shared";
+import type { Machine, NeoError, TerminalSession } from "@neo/shared";
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
@@ -245,26 +245,31 @@ describe("which service answers", () => {
 	});
 
 	test("the test seam builds the service once per machine", () => {
-		const build = vi.fn(
-			(target: string) =>
-				new FilesService({
-					user: target,
-					machine: target,
-					maxUploadBytes: 1,
-					executor: createLocalExecutor({ root: dir }),
-				}),
-		);
+		const build = vi.fn(({ name }: { id: string; name: string }) => ({
+			service: new FilesService({
+				user: name,
+				machine: name,
+				maxUploadBytes: 1,
+				executor: createLocalExecutor({ root: dir }),
+			}),
+			probe: async () => ({ ok: true as const, version: "v22", path: "/n" }),
+		}));
 		const seamed = new MachineFiles({
 			host: () => hostService,
 			registry: { get: (id) => sessions.get(id) },
 			driver: () => vm.driver,
 			vmsEnabled: () => true,
+			machines: () =>
+				[
+					{ id: "11111111-1111-4111-8111-111111111111", name: "vm1" },
+					{ id: "22222222-2222-4222-8222-222222222222", name: "vm2" },
+				] as Machine[],
 			build,
 		});
 		seamed.forCall({ session: VM_SESSION }, { mutating: false });
 		seamed.forCall({ session: VM_SESSION }, { mutating: false });
 		seamed.forCall({ session: OTHER_VM_SESSION }, { mutating: false });
-		expect(build.mock.calls.map((c) => c[0])).toEqual(["vm1", "vm2"]);
+		expect(build.mock.calls.map((c) => c[0].name)).toEqual(["vm1", "vm2"]);
 	});
 });
 

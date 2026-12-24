@@ -103,6 +103,8 @@ const server = spawn(process.execPath, ["apps/server/dist/main.js"], {
 		// The file browser works on this folder as its root (seeded with a few sample files); the mock NFS shares live in another.
 		NEO_MOCK_FILES_DIR: join(dir, "files"),
 		NEO_MOCK_NAS_DIR: join(dir, "nas"),
+		// two mock machines have terminal access, so Files has machines to open
+		NEO_MOCK_MACHINES: process.env.NEO_MOCK_MACHINES ?? "1",
 		// The mock machine job pauses after each step so the wizard shows its progress.
 		NEO_JOB_STEP_DELAY_MS: "600",
 	},

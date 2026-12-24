@@ -58,7 +58,7 @@ import type { DropLinks } from "./drop/links.js";
 import type { DropRooms } from "./drop/rooms.js";
 import type { DropStorage } from "./drop/storage.js";
 import type { DropUploads } from "./drop/uploads.js";
-import type { MachineFiles } from "./files/machines.js";
+import type { BuildMachineFiles, MachineFiles } from "./files/machines.js";
 import type { ArchiveTicketValue } from "./files/routes.js";
 import type { FilesService } from "./files/service.js";
 import type { Tickets } from "./files/tickets.js";
@@ -349,6 +349,8 @@ export interface AppDeps {
 	powerButton?: () => boolean;
 	/** Replaces parts of the VM services, for tests. */
 	services?: Partial<AppServices>;
+	/** The mock host's stand-in for a machine's files (`files/mock.ts`); a real host reaches the machine over ssh. */
+	machineFilesBuild?: BuildMachineFiles;
 	/** Defaults to in-process jobs in a temporary directory. */
 	jobs?: JobsConfig;
 	/** Where exports are kept and staged (`NEO_EXPORTS_DIR`, `NEO_STAGING_DIR`); default to temporary directories. */
