@@ -124,6 +124,27 @@ const isNode = (value: unknown): value is ViewNode =>
 	typeof value === "object" && value !== null;
 
 /**
+ * The blocks of a kept page. The server keeps a page nothing was written on as a text outside any block, and an editor
+ * cannot draw that, nor an element without any child.
+ */
+export function pageBlocks(content: readonly unknown[]): ViewNode[] {
+	const whole = (node: ViewNode): ViewNode => {
+		if (!Array.isArray(node.children)) return node;
+		const children = node.children.filter(isNode).map(whole);
+		return {
+			...node,
+			children: children.length > 0 ? children : [{ text: "" }],
+		};
+	};
+	return content
+		.filter(isNode)
+		.filter((node) => Array.isArray(node.children))
+		.map(whole);
+}
+
+const BLANK: ViewNode = { type: "p", children: [{ text: "" }] };
+
+/**
  * A copy of the content for a viewer. Every element gets an id of its own (a removed and an added block of a comparison can
  * carry the same one), and the ids of the toggles are listed, so that a comparison can show them open.
  */
@@ -140,7 +161,9 @@ export function withFreshIds(content: readonly unknown[]): {
 		if (node.type === "toggle") toggles.push(id);
 		return { ...node, id, children: node.children.filter(isNode).map(copy) };
 	};
-	return { value: content.filter(isNode).map(copy), toggles };
+	const value = content.filter(isNode).map(copy);
+	// An editor needs at least one block.
+	return { value: value.length > 0 ? value : [copy(BLANK)], toggles };
 }
 
 /** The content without the ids of its blocks: what goes to the clipboard. */

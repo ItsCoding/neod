@@ -13,7 +13,7 @@ import { Editor, EditorContainer } from "../editor/ui/editor";
 import { TooltipProvider } from "../editor/ui/tooltip";
 import { copyContent } from "./copy";
 import { DiffKit } from "./diff-kit";
-import { withFreshIds } from "./model";
+import { pageBlocks, withFreshIds } from "./model";
 import "../editor/editor.css";
 
 export type VersionPageProps = {
@@ -26,7 +26,10 @@ export type VersionPageProps = {
 
 export function VersionPage({ content, changes, pageNow }: VersionPageProps) {
 	const diff = useMemo(
-		() => (changes && pageNow ? diffPages(content, pageNow) : null),
+		() =>
+			changes && pageNow
+				? diffPages(pageBlocks(content), pageBlocks(pageNow))
+				: null,
 		[changes, content, pageNow],
 	);
 	if (changes && !diff)
@@ -58,7 +61,7 @@ export function VersionPage({ content, changes, pageNow }: VersionPageProps) {
 				</p>
 			) : null}
 			<Viewer
-				content={diff ? diff.content : content}
+				content={diff ? diff.content : pageBlocks(content)}
 				key={changes ? "changes" : "then"}
 				marked={diff !== null}
 			/>
@@ -97,7 +100,11 @@ function Viewer({
 		<TooltipProvider delayDuration={300}>
 			<Plate editor={editor} readOnly>
 				<EditorContainer className="notes-editor">
-					<Editor aria-label={marked ? "Changes" : "The page then"} />
+					<Editor
+						aria-label={marked ? "Changes" : "The page then"}
+						// Read only, the editor has no role of its own, and a name needs one.
+						role="region"
+					/>
 					{marked ? null : <CopyPart />}
 				</EditorContainer>
 			</Plate>

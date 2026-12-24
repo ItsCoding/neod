@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+	cleanup,
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
@@ -53,10 +59,48 @@ describe("the page as it was", () => {
 		expect(editable().querySelector("h1")?.textContent).toBe("Garden first");
 		expect(editable().querySelector("table")).toBeTruthy();
 		expect(editable().textContent).toContain("Needs a newer neod");
+		expect(screen.getByRole("region", { name: "The page then" })).toBeTruthy();
 		// Nothing to edit with.
 		expect(screen.queryByRole("toolbar")).toBeNull();
 		// No paragraph is added at the end, as the editor of a page does.
 		expect(editable().lastElementChild?.textContent).toContain("newer neod");
+	});
+});
+
+describe("a version of an empty page", () => {
+	// What the server keeps of a page nothing was ever written on: a text outside any block.
+	const never = [{ text: "" }];
+
+	it("shows a page that was never written on", async () => {
+		mount(never);
+		await waitFor(() =>
+			expect(
+				editable().querySelector('[data-slate-node="element"]'),
+			).toBeTruthy(),
+		);
+		cleanup();
+		mount(never, [p("written since")], true);
+		await waitFor(() =>
+			expect(editable().textContent).toContain("written since"),
+		);
+		expect(editable().querySelector("del")).toBeNull();
+	});
+
+	it("shows an empty page", async () => {
+		mount([]);
+		await waitFor(() =>
+			expect(editable().querySelector("[data-slate-node]")).toBeTruthy(),
+		);
+	});
+
+	it("shows what was written since, and an element that lost its text", async () => {
+		mount([{ type: "p", children: [] }], [p("new")], true);
+		await waitFor(() => expect(editable().textContent).toContain("new"));
+		cleanup();
+		mount([], [], true);
+		expect(
+			await screen.findByText("Nothing has changed since then."),
+		).toBeTruthy();
 	});
 });
 
