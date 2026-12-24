@@ -996,6 +996,11 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 	}
 	let git = deps.services?.git;
 	let cloudflareRef: CloudflareService | undefined = deps.services?.cloudflare;
+	// rules made by hand in Cloudflare beside a public name of neod's, with or without sign-in to apps
+	attentionSources.push(
+		() =>
+			cloudflareRef?.outsideRules(config.features.includes("app-login")) ?? [],
+	);
 	if (stacks && !git && !deps.services?.stacks) {
 		const keys = new DeployKeys(
 			deps.db,

@@ -2295,6 +2295,42 @@ export class CloudflareService {
 
 	// ---- health report ----
 
+	/**
+	 * For the overview: the public names behind Access where the last report found a rule neod did not make, with what it
+	 * covers. `signInToApps`: neod then checks Cloudflare's pass of its own application itself, and refuses what such a
+	 * rule lets through.
+	 */
+	outsideRules(signInToApps: boolean): AttentionItem[] {
+		const report = this.settings().healthReport;
+		if (!report) return [];
+		const rows = new Map(this.rows().map((r) => [r.id, r]));
+		const where = "Cloudflare Zero Trust (Access > Applications)";
+		return report.findings.flatMap((f) => {
+			const row = f.hostnameId ? rows.get(f.hostnameId) : undefined;
+			const access = AccessPolicy.safeParse(row?.access);
+			if (!f.outside || !row?.enabled || access.data?.mode !== "access")
+				return [];
+			const { what, signIn } = f.outside;
+			const says = signInToApps
+				? `neod does not let visitors into ${what} without the sign-in of ${row.hostname}'s own application, although a Cloudflare rule of yours covers it.`
+				: signIn
+					? `${what} has an Access application of its own, which neod did not make.`
+					: `Visitors reach ${what} without signing in.`;
+			return [
+				{
+					id: `cloudflare-outside:${f.id}`.slice(0, 200),
+					level: "warn" as const,
+					title: `${row.hostname}: a Cloudflare rule neod did not make`.slice(
+						0,
+						300,
+					),
+					detail: `${says} Change it in ${where}.`.slice(0, 1000),
+					href: "/settings/cloudflare",
+				},
+			];
+		});
+	}
+
 	/** The last report (a quiet read: nothing is asked of Cloudflare). */
 	healthReport(): HealthReport | null {
 		return this.settings().healthReport;

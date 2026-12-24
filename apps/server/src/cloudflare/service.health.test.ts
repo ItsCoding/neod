@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { HealthCode, HealthFinding } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import {
 	type FakeCloudflare,
@@ -468,6 +469,100 @@ describe("Access findings", () => {
 			expect(JSON.stringify(theirs)).toBe(snapshot);
 		},
 	);
+
+	const own = () => {
+		const appId = db
+			.select()
+			.from(publicHostname)
+			.where(eq(publicHostname.id, blog.id))
+			.get()?.accessAppId as string;
+		return fake.apps.get(appId) as NonNullable<
+			ReturnType<typeof fake.apps.get>
+		>;
+	};
+
+	test("a rule neod did not make is named for the overview, with what it covers", async () => {
+		expect(svc.outsideRules(false)).toEqual([]);
+		fake.provoke({
+			kind: "access-foreign-scope",
+			name: HOST,
+			shape: "path",
+			policy: "bypass",
+			appName: "Their path",
+		});
+		await report();
+		const theirs = [...fake.apps.values()].find((a) => a.name === "Their path");
+		const [item] = svc.outsideRules(false);
+		expect(item).toMatchObject({
+			level: "warn",
+			href: "/settings/cloudflare",
+		});
+		expect(item?.title).toContain(HOST);
+		expect(item?.detail).toContain(
+			`Visitors reach ${theirs?.domain} without signing in`,
+		);
+		expect(item?.detail).toContain("Cloudflare Zero Trust");
+		// with sign-in to apps on, the same rule is named by what neod does with it
+		expect(svc.outsideRules(true)[0]?.detail).toContain(
+			`neod does not let visitors into ${theirs?.domain}`,
+		);
+		expect(svc.outsideRules(true)[0]?.id).toBe(item?.id);
+	});
+
+	test("a path application with a sign-in of its own is named too, a harmless wildcard is not", async () => {
+		fake.provoke({
+			kind: "access-foreign-scope",
+			name: HOST,
+			shape: "wildcard",
+			policy: "everyone",
+		});
+		await report();
+		expect(svc.outsideRules(false)).toEqual([]);
+		fake.provoke({
+			kind: "access-foreign-scope",
+			name: HOST,
+			shape: "path",
+			policy: "emails",
+			appName: "Their login",
+		});
+		await report();
+		expect(svc.outsideRules(false)).toHaveLength(1);
+		expect(svc.outsideRules(false)[0]?.detail).toContain(
+			"has an Access application of its own",
+		);
+	});
+
+	test("a bypass rule added by hand on neod's own application is named for the whole name", async () => {
+		own().policies.push({
+			id: "by-hand",
+			name: "Let the scanner in",
+			decision: "bypass",
+			include: [{ everyone: {} }],
+		});
+		await report();
+		const [item] = svc.outsideRules(false);
+		expect(item?.detail).toContain(`Visitors reach ${HOST} without signing in`);
+	});
+
+	test("a name that is public or gone is not named", async () => {
+		own().policies.push({
+			id: "by-hand",
+			name: "Let the scanner in",
+			decision: "bypass",
+			include: [{ everyone: {} }],
+		});
+		await report();
+		db.update(publicHostname)
+			.set({ enabled: false })
+			.where(eq(publicHostname.id, blog.id))
+			.run();
+		expect(svc.outsideRules(false)).toEqual([]);
+		db.update(publicHostname)
+			.set({ enabled: true, access: { mode: "public" } })
+			.where(eq(publicHostname.id, blog.id))
+			.run();
+		expect(svc.outsideRules(false)).toEqual([]);
+	});
 
 	test("access.foreign-scope: harmless wildcard applications never hide a path-scoped bypass application behind them", async () => {
 		for (const n of [1, 2, 3, 4])
@@ -966,9 +1061,9 @@ describe("permissions and the token", () => {
 		expect(codes(list)).toEqual(["token.invalid"]);
 		expect(list[0]?.severity).toBe("error");
 		// Home already has an item for it: it is not repeated
-		expect(svc.attention().filter((a) => a.id.includes("token"))).toHaveLength(
-			1,
-		);
+		expect(
+			svc.attention().filter((a) => a.id.includes("token")),
+		).toHaveLength(1);
 	});
 
 	test("no finding, audit line, error or setting holds a token or a tunnel token", async () => {
