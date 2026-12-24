@@ -8,7 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { ConfirmDialog } from "@/components/ui/dialog";
+import { ConfirmDialog, Dialog } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/empty";
 import { Select } from "@/components/ui/fields";
 import { Tile } from "@/components/ui/table";
@@ -81,6 +81,8 @@ function Guest({ guest }: { guest: GuestView }) {
 	const [link, setLink] = useState<string>();
 	const [busy, setBusy] = useState(false);
 	const [picked, setPicked] = useState<string>();
+	/** After a switch-on that follows a restore: the ids of the passkeys the backup brought. */
+	const [fromBackup, setFromBackup] = useState<string[]>();
 
 	const first = firstName(guest.displayName);
 	const appOf = (route: string) => {
@@ -153,13 +155,14 @@ function Guest({ guest }: { guest: GuestView }) {
 		}
 	};
 	const switchOn = () =>
-		act(
-			() =>
-				retry(() => trpcClient.guests.switchOn.mutate({ id: guest.id }), {
-					summary: [`${guest.displayName} can sign in again.`],
-				}),
-			`${guest.displayName} is switched on`,
-		);
+		act(async () => {
+			const answer = await retry(
+				() => trpcClient.guests.switchOn.mutate({ id: guest.id }),
+				{ summary: [`${guest.displayName} can sign in again.`] },
+			);
+			if (answer.fromBackup?.length)
+				setFromBackup(answer.fromBackup.map((key) => key.id));
+		}, `${guest.displayName} is switched on`);
 	const give = () => {
 		if (!adding) return;
 		void act(
@@ -215,6 +218,9 @@ function Guest({ guest }: { guest: GuestView }) {
 					}
 				>
 					{first} can’t sign in.
+					{guest.fromBackup
+						? " neod was restored. Their passkeys are as in the backup: switch them on to look through them."
+						: null}
 				</Banner>
 			) : guest.state === "invited" ? (
 				<Banner
@@ -275,7 +281,35 @@ function Guest({ guest }: { guest: GuestView }) {
 							</li>
 						);
 					})}
-					{guest.apps.length === 0 ? (
+					{guest.away?.map((right) => (
+						<li className="gs-row" key={right.key}>
+							<Tile icon="box" />
+							<div className="gs-main">
+								<b>{right.name}</b>
+								<span className="gs-warn">Its address is switched off</span>
+							</div>
+							<div className="gs-acts">
+								<Button
+									size="sm"
+									disabled={busy}
+									aria-label={`Take away ${right.name}`}
+									onClick={() =>
+										void act(
+											() =>
+												trpcClient.guests.take.mutate({
+													id: guest.id,
+													away: right.key,
+												}),
+											`${right.name} taken away`,
+										)
+									}
+								>
+									Take away
+								</Button>
+							</div>
+						</li>
+					))}
+					{guest.apps.length === 0 && !guest.away ? (
 						<Row text="No apps. They can sign in but open nothing." />
 					) : null}
 					{adding ? (
@@ -499,6 +533,63 @@ function Guest({ guest }: { guest: GuestView }) {
 						: undefined
 				}
 			/>
+			{fromBackup ? (
+				<Dialog
+					open
+					onOpenChange={(open) => !open && setFromBackup(undefined)}
+					title="Passkeys from the backup"
+					icon="fingerprint"
+					size="sm"
+					flush
+					footer={
+						<Button variant="primary" onClick={() => setFromBackup(undefined)}>
+							Done
+						</Button>
+					}
+				>
+					<p className="gs-say">
+						These passkeys are from the backup. Remove the ones that are not in
+						use any more.
+					</p>
+					<ul className="gs-rows">
+						{guest.passkeys
+							.filter((k) => fromBackup.includes(k.id))
+							.map((k) => (
+								<li className="gs-row" key={k.id}>
+									<Icon name="fingerprint" />
+									<div className="gs-main">
+										<b>{k.name}</b>
+										<span>
+											Added {formatShortDate(k.createdAt)} ·{" "}
+											{k.lastUsedAt === null
+												? "never used"
+												: `last used ${when(k.lastUsedAt)}`}
+										</span>
+									</div>
+									<div className="gs-acts">
+										<Button
+											size="sm"
+											disabled={busy}
+											aria-label={`Remove ${k.name}`}
+											onClick={() =>
+												void act(
+													() =>
+														trpcClient.guests.removePasskey.mutate({
+															id: guest.id,
+															passkey: k.id,
+														}),
+													"Passkey removed",
+												)
+											}
+										>
+											Remove
+										</Button>
+									</div>
+								</li>
+							))}
+					</ul>
+				</Dialog>
+			) : null}
 			{link ? (
 				<LinkDialog
 					name={guest.displayName}

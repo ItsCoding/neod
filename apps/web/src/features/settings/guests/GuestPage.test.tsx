@@ -210,6 +210,85 @@ describe("GuestPage", () => {
 		expect(await screen.findByText("No such guest")).toBeTruthy();
 	});
 
+	it("lists the passkeys of the backup after switching on, each with a remove button", async () => {
+		const laptop = {
+			id: "p2",
+			name: "Robin’s laptop",
+			createdAt: 1,
+			lastUsedAt: null,
+		};
+		const phone = guest().passkeys[0] as GuestView["passkeys"][number];
+		stored = [
+			guest({
+				state: "off",
+				sessions: [],
+				fromBackup: true,
+				passkeys: [phone, laptop],
+			}),
+		];
+		mocks.switchOn.mockImplementation(async () => {
+			stored = [guest({ sessions: [], passkeys: [phone, laptop] })];
+			return { ok: true, fromBackup: [phone, laptop] };
+		});
+		mocks.removePasskey.mockImplementation(async () => {
+			stored = [guest({ sessions: [], passkeys: [phone] })];
+			return ok;
+		});
+		const { user } = show();
+		expect(
+			await screen.findByText(/Their passkeys are as in the backup/),
+		).toBeTruthy();
+		await user.click(
+			screen.getAllByRole("button", { name: "Switch on" })[0] as Element,
+		);
+		const kept = await screen.findByRole("dialog", {
+			name: "Passkeys from the backup",
+		});
+		expect(kept.textContent).toContain(
+			"These passkeys are from the backup. Remove the ones that are not in use any more.",
+		);
+		await click(user, "Remove Robin’s laptop", kept);
+		await waitFor(() =>
+			expect(mocks.removePasskey).toHaveBeenCalledWith({
+				id: ROBIN_ID,
+				passkey: "p2",
+			}),
+		);
+		await waitFor(() =>
+			expect(
+				within(kept).queryByRole("button", { name: "Remove Robin’s laptop" }),
+			).toBeNull(),
+		);
+		expect(
+			within(kept).getByRole("button", { name: "Remove Robin’s phone" }),
+		).toBeTruthy();
+		await click(user, "Done", kept);
+		await waitFor(() =>
+			expect(
+				screen.queryByRole("dialog", { name: "Passkeys from the backup" }),
+			).toBeNull(),
+		);
+	});
+
+	it("takes away an app whose address is switched off", async () => {
+		stored = [
+			guest({
+				apps: [SPOTIFY],
+				away: [{ key: "stack:recipes:x", name: "recipes" }],
+			}),
+		];
+		const { user } = show();
+		expect(await screen.findByText("Its address is switched off")).toBeTruthy();
+		await click(user, "Take away recipes");
+		await waitFor(() =>
+			expect(mocks.take).toHaveBeenCalledWith({
+				id: ROBIN_ID,
+				away: "stack:recipes:x",
+			}),
+		);
+		expect(await screen.findByText("recipes taken away")).toBeTruthy();
+	});
+
 	it("shows the list for an unknown or removed guest", async () => {
 		const { history } = show("e".repeat(32));
 		await waitFor(() =>
