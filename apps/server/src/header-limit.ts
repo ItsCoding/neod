@@ -30,17 +30,17 @@ const TOO_LARGE_PAGE = `<!doctype html>
 type ParseError = Error & {
 	code?: string;
 	bytesParsed?: number;
-	rawPacket?: Buffer;
+	/** A `Buffer`, whatever Fastify's own type of the error says. */
+	rawPacket?: unknown;
 };
 
 /**
  * Whether the headers, not the address, grew too long: the cookie separator `; ` cannot be part of an address. Any site can
  * link to a very long one, and that must not sign the owner out.
  */
-const inHeaders = (error: ParseError) =>
-	error.rawPacket
-		?.subarray(0, error.bytesParsed ?? error.rawPacket.length)
-		.includes("; ") ?? false;
+const inHeaders = ({ rawPacket, bytesParsed }: ParseError) =>
+	Buffer.isBuffer(rawPacket) &&
+	rawPacket.subarray(0, bytesParsed ?? rawPacket.length).includes("; ");
 
 const expire = (cookie: string) =>
 	`${cookie}=; Max-Age=0; Path=/; HttpOnly${cookie.startsWith("__Host-") ? "; Secure" : ""}`;

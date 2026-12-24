@@ -88,9 +88,9 @@ async function ingress(): Promise<number> {
 		await createIngressApp({
 			hooks: {
 				handleHook: async () => ({
-					status: 404,
-					body: { error: "no" },
-					hookId: "none",
+					status: 202,
+					body: { result: "queued" },
+					hookId: "h".repeat(22),
 				}),
 			},
 			clock: () => 0,
