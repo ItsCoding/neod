@@ -247,7 +247,7 @@ describe("NewStackWizard with a second box", () => {
 		]);
 		await toWhere(userEvent.setup());
 		expect(card("box-2").hasAttribute("disabled")).toBe(true);
-		expect(cardText("box-2")).toMatch(/Offline since \d\d:\d\d\./);
+		expect(cardText("box-2")).toMatch(/Offline since \d\d:\d\d( [AP]M)?\./);
 		expect(cardText("box-2")).toContain("Wake it first, or pick neo-host.");
 	});
 

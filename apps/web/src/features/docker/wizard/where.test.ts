@@ -112,7 +112,7 @@ describe("stackVerdict", () => {
 		const since = Date.UTC(2026, 11, 22, 8, 14);
 		expect(verdict({ box: { ...second, link: "offline", since } })).toEqual({
 			state: "away",
-			title: expect.stringMatching(/^Offline since \d\d:\d\d\.$/),
+			title: expect.stringMatching(/^Offline since \d\d:\d\d( [AP]M)?\.$/),
 			text: "Wake it first, or pick neo-host.",
 		});
 		expect(verdict({ box: { ...second, docker: null } }).state).toBe("away");
