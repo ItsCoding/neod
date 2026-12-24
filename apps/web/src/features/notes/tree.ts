@@ -17,9 +17,15 @@ export type Row = {
 const bySort = (a: NoteNode, b: NoteNode) =>
 	a.sort - b.sort || a.createdAt - b.createdAt;
 
+/** The page of a database's entry: part of its database, so not listed as a page of its own. */
+export const iconOfNote = (node: NoteNode) =>
+	node.kind === "folder" ? "folder" : node.database ? "table" : "file-text";
+
+export const isListed = (node: NoteNode) => node.entryOf === undefined;
+
 /** The live notes (not in the trash) as a forest, siblings ordered by `sort`. */
 export function buildTree(nodes: readonly NoteNode[]): TreeItem[] {
-	const live = nodes.filter((n) => n.trashedAt === null);
+	const live = nodes.filter((n) => n.trashedAt === null && isListed(n));
 	const children = new Map<string | null, NoteNode[]>();
 	for (const node of live) {
 		const list = children.get(node.parentId) ?? [];
@@ -140,7 +146,7 @@ export function trashRoots(nodes: readonly NoteNode[]): NoteNode[] {
 	const map = byId(nodes);
 	return nodes
 		.filter((n) => {
-			if (n.trashedAt === null) return false;
+			if (n.trashedAt === null || !isListed(n)) return false;
 			const parent = n.parentId ? map.get(n.parentId) : undefined;
 			return !(parent && parent.trashedAt === n.trashedAt);
 		})
@@ -155,6 +161,7 @@ export function trashedBelow(
 	return nodes.filter(
 		(n) =>
 			n.id !== root.id &&
+			isListed(n) &&
 			n.trashedAt === root.trashedAt &&
 			isWithin(nodes, n.id, root.id),
 	).length;

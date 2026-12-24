@@ -9,6 +9,7 @@ import {
 	ArrowUp,
 	ArrowUpDown,
 	ArrowUpRight,
+	Book,
 	Box,
 	Calendar,
 	Camera,
@@ -56,6 +57,7 @@ import {
 	Link,
 	List,
 	ListFilter,
+	ListTodo,
 	Loader,
 	Lock,
 	LockOpen,
@@ -97,6 +99,7 @@ import {
 	Smartphone,
 	Sparkles,
 	Square,
+	SquareKanban,
 	Star,
 	Sun,
 	Table,
@@ -268,6 +271,9 @@ const ICONS = {
 	filter: ListFilter,
 	paperclip: Paperclip,
 	table: Table,
+	"list-todo": ListTodo,
+	kanban: SquareKanban,
+	book: Book,
 	type: Type,
 } satisfies Record<string, ComponentType<SVGProps<SVGSVGElement>>>;
 

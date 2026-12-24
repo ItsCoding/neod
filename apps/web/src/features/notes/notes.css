@@ -507,3 +507,43 @@
 	flex: 1;
 	height: auto;
 }
+
+/* ---- new database (mock db-new) ---------------------------------------------------------------------------------- */
+.nt-db-templates {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+	gap: 10px;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	min-width: 0;
+}
+.nt-db-templates button {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 14px;
+	border: 1px solid var(--line-2);
+	border-radius: var(--r-md);
+	background: var(--surface);
+	text-align: left;
+}
+.nt-db-templates button:hover {
+	border-color: var(--fg-3);
+	background: var(--hover);
+}
+.nt-db-templates .i {
+	width: 20px;
+	height: 20px;
+	margin-bottom: 4px;
+	color: var(--accent);
+}
+.nt-db-templates b {
+	font-size: 13px;
+	font-weight: 600;
+}
+.nt-db-templates span {
+	font-size: 12px;
+	color: var(--fg-3);
+	line-height: 1.45;
+}

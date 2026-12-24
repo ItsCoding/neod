@@ -4,6 +4,7 @@ import type {
 	NoteNode,
 	NoteSearchInput,
 	NoteSetTagsInput,
+	NotesDbCreateInput,
 	NotesShares,
 	NotesStatus,
 } from "@neo/shared";
@@ -17,6 +18,7 @@ import { createContext, useContext } from "react";
 import { useOptimisticMutation } from "@/lib/mutations";
 import { trpcClient } from "@/lib/trpc";
 import { useInFrontInterval } from "@/lib/visible-interval";
+import { type NotesDbApi, trpcNotesDbApi } from "./db/api";
 import { type NoteVersionsApi, trpcVersionsApi } from "./versions/api";
 
 /** What `notes.status` answers: where the files and the JSON backup go, how full that is, and how the copy is doing. */
@@ -40,6 +42,8 @@ export type NotesApi = {
 	chooseShare(input: { share: string | null }): Promise<StatusView>;
 	/** The kept versions of pages. */
 	versions: NoteVersionsApi;
+	/** Databases. */
+	db: NotesDbApi;
 };
 
 export const trpcNotesApi: NotesApi = {
@@ -56,6 +60,7 @@ export const trpcNotesApi: NotesApi = {
 	shares: () => trpcClient.notes.shares.query(),
 	chooseShare: (input) => trpcClient.notes.chooseShare.mutate(input),
 	versions: trpcVersionsApi,
+	db: trpcNotesDbApi,
 };
 
 export const NotesApiContext = createContext<NotesApi>(trpcNotesApi);
@@ -194,6 +199,11 @@ export function useNotesMutations() {
 		create: useMutation({
 			mutationFn: (input: NoteCreateInput) => api.create(input),
 			...options,
+		}),
+		createDatabase: useMutation({
+			mutationFn: (input: NotesDbCreateInput) => api.db.create(input),
+			// Waited for, so that the new database is in the tree when it is opened.
+			onSettled: () => queryClient.invalidateQueries({ queryKey: ["notes"] }),
 		}),
 		rename: useOptimisticMutation<NoteNode, { id: string; title: string }>({
 			mutationFn: (input) => api.rename(input),

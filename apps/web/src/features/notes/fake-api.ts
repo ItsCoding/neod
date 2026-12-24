@@ -8,6 +8,7 @@ import {
 	type NoteVersionContent,
 	type NoteVersionInfo,
 } from "@neo/shared";
+import { FakeNotesDbApi } from "./db/fake-db-api";
 import type { NotesApi, StatusView } from "./queries";
 
 export type FakeCall = { name: string; input: unknown };
@@ -31,6 +32,13 @@ export class FakeNotesApi implements NotesApi {
 	/** Kept versions of all pages, newest first. */
 	versionRows: NoteVersionContent[] = [];
 	versionSettings: NotesVersionsSettings = { ...NOTES_VERSIONS_DEFAULTS };
+	db = new FakeNotesDbApi(
+		{ titleName: "Name", columns: [], views: [], roles: {} },
+		[],
+		(node) => {
+			this.nodes.push({ ...node, sort: this.siblings(node.parentId).length });
+		},
+	);
 	/** While set, rename, move, trash and restore wait for it (a slow server: the screen must not wait with it). */
 	holding: Promise<void> | null = null;
 	/** Set to make the next call of that name fail. */

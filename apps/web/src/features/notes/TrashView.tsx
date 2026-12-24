@@ -3,7 +3,7 @@ import { Icon } from "@/components/icons";
 import { Button } from "@/components/ui/button";
 import { Empty } from "@/components/ui/empty";
 import { ago } from "@/lib/ago";
-import { trashedBelow, trashRoots } from "./tree";
+import { iconOfNote, trashedBelow, trashRoots } from "./tree";
 
 /** What was moved to the trash, newest first, with Restore and Delete forever. */
 export function TrashView({
@@ -37,10 +37,7 @@ export function TrashView({
 				return (
 					<li className="nt-trash-row" key={node.id}>
 						<div className="nt-trash-main">
-							<Icon
-								name={node.kind === "folder" ? "folder" : "file-text"}
-								size="sm"
-							/>
+							<Icon name={iconOfNote(node)} size="sm" />
 							<div className="min0 grow">
 								<div className="nt-trash-title">{node.title}</div>
 								<div className="dim t11">
@@ -50,7 +47,7 @@ export function TrashView({
 							</div>
 						</div>
 						<div className="nt-trash-acts">
-							{node.kind === "page" ? (
+							{node.kind === "page" && !node.database ? (
 								<Button
 									aria-label={`Version history of ${node.title}`}
 									icon="history"

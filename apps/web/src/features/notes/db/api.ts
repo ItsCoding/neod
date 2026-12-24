@@ -1,6 +1,7 @@
 // The `notes.db.*` procedures. The page talks to `NotesDbApi` (reached through `NotesApi.db`), so tests can hand it a fake.
 import type {
 	DbEntry,
+	DbFileRef,
 	NoteNode,
 	NotesDbApplied,
 	NotesDbApplyInput,
@@ -16,6 +17,7 @@ import type {
 	NotesDbWatchInput,
 } from "@neo/shared";
 import { trpcClient } from "@/lib/trpc";
+import { uploadNoteFile } from "../editor/upload";
 
 export type NotesDbWatcher = {
 	onEvent(event: NotesDbEvent): void;
@@ -33,6 +35,8 @@ export type NotesDbApi = {
 	planType(input: NotesDbPlanTypeInput): Promise<NotesDbTypePlan>;
 	/** The entry's page, made if it has none. */
 	openPage(input: NotesDbEntryInput): Promise<{ pageId: string }>;
+	/** Adds a file to the database's note, for a cell. */
+	upload(databaseId: string, file: File): Promise<DbFileRef>;
 	/** Returns what ends the watch. */
 	watch(input: NotesDbWatchInput, watcher: NotesDbWatcher): () => void;
 };
@@ -77,6 +81,10 @@ export const trpcNotesDbApi: NotesDbApi = {
 	apply: (input) => router().apply.mutate(input),
 	planType: (input) => router().planType.query(input),
 	openPage: (input) => router().openPage.mutate(input),
+	upload: async (databaseId, file) => {
+		const info = await uploadNoteFile(databaseId, file);
+		return { fileId: info.fileId, name: info.name };
+	},
 	watch: (input, watcher) => {
 		const subscription = router().watch.subscribe(input, {
 			onData: (event) => {

@@ -3,6 +3,7 @@ import {
 	applyAll,
 	type DbCommand,
 	type DbEntry,
+	type DbFileRef,
 	type DbSchema,
 	type DbState,
 	dbState,
@@ -61,7 +62,12 @@ export class FakeNotesDbApi implements NotesDbApi {
 	hasText = false;
 	private seen = new Map<string, NotesDbApplied>();
 
-	constructor(schema: DbSchema, entries: DbEntry[] = []) {
+	constructor(
+		schema: DbSchema,
+		entries: DbEntry[] = [],
+		/** Told of a new database, so that the fake tree can show it. */
+		private readonly onCreate?: (node: NoteNode) => void,
+	) {
 		this.state = dbState(schema, entries);
 	}
 
@@ -95,7 +101,7 @@ export class FakeNotesDbApi implements NotesDbApi {
 	async create(input: NotesDbCreateInput): Promise<NoteNode> {
 		this.record("create", input);
 		this.state = dbState(notesDbTemplate(input.template, fakeId), []);
-		return {
+		const node: NoteNode = {
 			id: DB_ID,
 			parentId: input.parentId,
 			kind: "page",
@@ -107,6 +113,13 @@ export class FakeNotesDbApi implements NotesDbApi {
 			trashedAt: null,
 			database: true,
 		};
+		this.onCreate?.(node);
+		return { ...node };
+	}
+
+	async upload(databaseId: string, file: File): Promise<DbFileRef> {
+		this.record("upload", { databaseId, name: file.name });
+		return { fileId: fakeId(), name: file.name };
 	}
 
 	async get(input: NotesDbIdInput): Promise<NotesDbInfo> {

@@ -60,6 +60,8 @@ type Job =
 
 export type DbStoreOptions = {
 	onMessage?: (message: string) => void;
+	/** The server took a change of this device (not an undo). */
+	onSaved?: (commands: readonly DbCommand[]) => void;
 	timeZone?: string;
 	newCommandId?: () => string;
 };
@@ -124,8 +126,8 @@ export class DbStore {
 		return this.snapshot;
 	};
 
-	setMessageHandler(onMessage: (message: string) => void) {
-		this.options.onMessage = onMessage;
+	setHandlers(handlers: Pick<DbStoreOptions, "onMessage" | "onSaved">): void {
+		Object.assign(this.options, handlers);
 	}
 
 	private say(message: string) {
@@ -270,6 +272,10 @@ export class DbStore {
 			this.say(errorMessage(error));
 		}
 		this.changed();
+	}
+
+	upload(file: File) {
+		return this.api.upload(this.id, file);
 	}
 
 	// --- live -----------------------------------------------------------------------------------------------------------
@@ -441,6 +447,7 @@ export class DbStore {
 				if (stack.length > UNDO_STEPS) stack.shift();
 				const skipped = applied.skipped[0];
 				if (skipped) this.say(skipped.message);
+				if (job.kind === "change") this.options.onSaved?.(job.commands);
 			} catch (error) {
 				this.queue.shift();
 				this.say(errorMessage(error));

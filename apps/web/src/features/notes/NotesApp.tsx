@@ -17,6 +17,8 @@ import { useAppHost, useWideLayout } from "@/features/native/app-host";
 import { useScreen } from "@/features/native/ScreenChrome";
 import { errorText } from "@/features/settings/format";
 import { useWindow } from "@/lib/window";
+import { DatabasePage } from "./db/DatabasePage";
+import { NewDatabaseDialog } from "./db/NewDatabaseDialog";
 import { getDeviceLabel } from "./device";
 import { MoveDialog, TitleDialog } from "./dialogs";
 import type { CollabState, SocketLike } from "./editor/collab";
@@ -67,6 +69,7 @@ const writeLast = (id: string | null) => {
 
 type Dialogs =
 	| { kind: "create"; type: "folder" | "page"; parentId: string | null }
+	| { kind: "database"; parentId: string | null }
 	| { kind: "rename"; node: NoteNode }
 	| { kind: "move"; node: NoteNode }
 	| { kind: "delete"; node: NoteNode }
@@ -214,6 +217,7 @@ function NotesShell({
 			? selected
 			: undefined;
 	// Its history belongs to the page that is open: another page closes it.
+	const database = livePage?.database ? livePage : undefined;
 	const historyNote =
 		selected?.kind === "page" && history?.noteId === selected.id
 			? selected
@@ -321,6 +325,14 @@ function NotesShell({
 	);
 
 	const empty = !tree.isPending && nodes.every((n) => n.trashedAt !== null);
+	// What a page column may point to.
+	const linkable = useMemo(
+		() =>
+			nodes.filter(
+				(n) => n.kind === "page" && n.trashedAt === null && !n.entryOf,
+			),
+		[nodes],
+	);
 	const trashCount = trashRoots(nodes).length;
 	const tags = useMemo(() => allTags(nodes), [nodes]);
 
@@ -329,20 +341,43 @@ function NotesShell({
 		<>
 			<SearchBox onSearch={setQuery} value={query} />
 			<div className="nt-actions">
-				<Button
-					icon="plus"
-					onClick={() =>
-						setDialog({
-							kind: "create",
-							type: "page",
-							parentId: createParent,
-						})
-					}
-					size="sm"
-					variant="primary"
-				>
-					New page
-				</Button>
+				<div className="btn-split">
+					<Button
+						icon="plus"
+						onClick={() =>
+							setDialog({
+								kind: "create",
+								type: "page",
+								parentId: createParent,
+							})
+						}
+						size="sm"
+						variant="primary"
+					>
+						New page
+					</Button>
+					<Menu
+						items={[
+							{
+								label: "New database",
+								icon: "table",
+								disabled: readOnly,
+								onSelect: () =>
+									setDialog({ kind: "database", parentId: createParent }),
+							},
+						]}
+						label="More kinds of page"
+						trigger={
+							<Button
+								aria-label="More kinds of page"
+								icon="chevron-down"
+								iconOnly
+								size="sm"
+								variant="primary"
+							/>
+						}
+					/>
+				</div>
 				<Button
 					icon="folder"
 					onClick={() =>
@@ -561,17 +596,22 @@ function NotesShell({
 										<Menu
 											align="end"
 											items={[
-												{
-													label: "Version history",
-													icon: "history",
-													onSelect: () => {
-														openedHistory.current = true;
-														setHistory({
-															noteId: livePage.id,
-															versionId: null,
-														});
-													},
-												},
+												// The history of a database is another one (of its columns and entries).
+												...(livePage.database
+													? []
+													: [
+															{
+																label: "Version history",
+																icon: "history" as const,
+																onSelect: () => {
+																	openedHistory.current = true;
+																	setHistory({
+																		noteId: livePage.id,
+																		versionId: null,
+																	});
+																},
+															},
+														]),
 												...(readOnly
 													? []
 													: [
@@ -618,7 +658,18 @@ function NotesShell({
 									historyBack();
 								}}
 							>
-								{livePage ? (
+								{database ? (
+									<DatabasePage
+										id={database.id}
+										key={database.id}
+										name={database.title}
+										now={clock}
+										onLive={setLive}
+										pages={linkable}
+										readOnly={readOnly}
+									/>
+								) : null}
+								{livePage && !database ? (
 									// Stays mounted behind a version: it goes on syncing, and it is what a version is compared with.
 									<div className="nt-editor" hidden={versionShown}>
 										<LazyNoteEditor
@@ -756,6 +807,21 @@ function NotesShell({
 						}}
 						submitLabel="Create"
 						title={dialog.type === "folder" ? "New folder" : "New page"}
+					/>
+				) : null}
+				{dialog?.kind === "database" ? (
+					<NewDatabaseDialog
+						folder={nodes.find((n) => n.id === dialog.parentId)?.title ?? null}
+						onClose={() => setDialog(null)}
+						onSubmit={async ({ title, template }) => {
+							const created = await mutations.createDatabase.mutateAsync({
+								parentId: dialog.parentId,
+								title,
+								template,
+							});
+							if (dialog.parentId) toggle(dialog.parentId, true);
+							open(created.id);
+						}}
 					/>
 				) : null}
 				{dialog?.kind === "rename" ? (
