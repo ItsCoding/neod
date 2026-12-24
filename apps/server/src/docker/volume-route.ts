@@ -32,7 +32,12 @@ export interface VolumeRouteDeps extends FilesGateDeps {
 	refusedAccess?: (reason: string, ip: string, actor: string) => void;
 	/** How long a shown file may send nothing (`VIEW_IDLE_MS`; tests shorten it). */
 	readonly idleMs?: number | undefined;
+	/** How long a player's request waits for a place that is about to be free (`PLACE_WAIT_MS`; tests shorten it). */
+	readonly placeWaitMs?: number | undefined;
 }
+
+/** A killed reader gives its place back when its output closes, which the driver forces after 2 s. */
+const PLACE_WAIT_MS = 4_000;
 
 const STATUS: Partial<Record<NeoError["code"], number>> = {
 	NOT_FOUND: 404,
@@ -90,6 +95,36 @@ export function registerVolumeFileRoute(
 	);
 	const idle = () => deps.idleMs ?? VOLUME_FILES.VIEW_IDLE_MS;
 
+	// Places whose caller has left while the reader was starting, by session: each resolves when its place is free.
+	const leaving = new Map<string, Set<Promise<void>>>();
+
+	/**
+	 * A place for one more reader of the session. A player drops and repeats requests while they start, and a place is held
+	 * until its reader is gone: where one of the session's own is about to be free, this waits for it, until the caller
+	 * leaves or the time is over. Nothing is freed early: the places are what bounds the containers.
+	 */
+	async function place(
+		session: string,
+		left: AbortSignal,
+	): Promise<PreviewSlot | null> {
+		let slot = views.take(session);
+		if (slot) return slot;
+		const over = AbortSignal.any([
+			left,
+			AbortSignal.timeout(deps.placeWaitMs ?? PLACE_WAIT_MS),
+		]);
+		const given = new Promise<void>((resolve) =>
+			over.addEventListener("abort", () => resolve(), { once: true }),
+		);
+		while (!slot && !over.aborted) {
+			const own = leaving.get(session);
+			if (!own?.size) break;
+			await Promise.race([...own, given]);
+			if (!left.aborted) slot = views.take(session);
+		}
+		return slot;
+	}
+
 	const audit = (
 		session: Session,
 		ip: string,
@@ -132,21 +167,39 @@ export function registerVolumeFileRoute(
 					.send({ error: "That range is not in the file" });
 			part = found;
 		}
-		const slot = views.take(session.id);
-		if (!slot)
-			return reply.code(503).send({
-				error: "Too many files of volumes are being opened; try again",
-			});
+		let slot: PreviewSlot | null = null;
 		let file: VolumeDownload | undefined;
+		let free = () => {};
+		const freed = new Promise<void>((resolve) => {
+			free = resolve;
+		});
+		const release = () => {
+			slot?.release();
+			free();
+			leaving.get(session.id)?.delete(freed);
+		};
 		// the place is given back when the reader is gone
-		const end = () => void file?.abort().then(() => slot.release());
-		// Registered before the wait below: a player gives up on requests all the time, and a `close` that has already
+		const end = () => void file?.abort().then(release);
+		// Registered before the waits below: a player gives up on requests all the time, and a `close` that has already
 		// happened is never heard. It also stops a container that has not answered yet.
 		const left = new AbortController();
 		reply.raw.once("close", () => {
 			left.abort();
 			if (file) end();
+			else if (slot) {
+				const own = leaving.get(session.id) ?? new Set();
+				leaving.set(session.id, own.add(freed));
+			}
 		});
+		slot = await place(session.id, left.signal);
+		if (left.signal.aborted) {
+			release();
+			return reply;
+		}
+		if (!slot)
+			return reply.code(503).send({
+				error: "Too many files of volumes are being opened; try again",
+			});
 		try {
 			file = await docker.volumeFiles.view(
 				held.volume,

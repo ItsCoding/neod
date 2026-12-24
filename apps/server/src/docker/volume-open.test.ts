@@ -96,6 +96,7 @@ let now: number;
 let network: "lan" | "tailscale" | "internet";
 let peerAddress: string;
 let idleMs: number | undefined;
+let placeWaitMs: number | undefined;
 let routeConfig: { ownCsp?: boolean } | undefined;
 /** What the reading container does instead of the mock's, when a test sets it. */
 let readVolume: DockerDriver["readVolume"] | undefined;
@@ -116,6 +117,7 @@ beforeEach(async () => {
 	network = "lan";
 	peerAddress = "127.0.0.1";
 	idleMs = undefined;
+	placeWaitMs = undefined;
 	places = [{ name: "v", folder: null, closed: null }];
 	readVolume = undefined;
 	db = openDb(":memory:");
@@ -205,6 +207,9 @@ beforeEach(async () => {
 		refusal: vi.fn(),
 		peerAddress: () => peerAddress,
 		docker: () => dockerServices as never,
+		get placeWaitMs() {
+			return placeWaitMs;
+		},
 		get idleMs() {
 			return idleMs;
 		},
@@ -924,6 +929,93 @@ describe("how many readers run, and for how long", () => {
 		const after = await open(ticket);
 		expect((await after.res).statusCode).toBe(206);
 		after.leave();
+	});
+
+	/** A reading container that says nothing, and is not gone when it is killed: only when the test ends it. */
+	function stubborn() {
+		const held = { started: 0, killed: 0, ends: [] as (() => void)[] };
+		const start: DockerDriver["readVolume"] = () => {
+			held.started += 1;
+			const stdout = new PassThrough();
+			const listeners: ((code: number | null) => void)[] = [];
+			held.ends.push(() => {
+				stdout.destroy();
+				for (const listener of listeners) listener(null);
+			});
+			return {
+				stdout,
+				stderr: new PassThrough(),
+				kill() {
+					held.killed += 1;
+				},
+				onExit(cb) {
+					listeners.push(cb);
+				},
+			};
+		};
+		return { held, start };
+	}
+	/** A player that asked as often as it may at once, and dropped every request while the readers were starting. */
+	async function dropped() {
+		const ticket = await show("/film.mp4");
+		const { held, start } = stubborn();
+		readVolume = start;
+		const starting = [];
+		for (let i = 0; i < VOLUME_FILES.VIEWS_PER_SESSION; i += 1)
+			starting.push(await open(ticket));
+		await vi.waitFor(() =>
+			expect(held.started).toBe(VOLUME_FILES.VIEWS_PER_SESSION),
+		);
+		for (const one of starting) one.leave();
+		await vi.waitFor(() => expect(held.killed).toBe(held.started));
+		return { ticket, held };
+	}
+	const moment = () => new Promise((done) => setTimeout(done, 100));
+
+	test("a player whose dropped readers are still ending waits for a place, and gets the first that is free", async () => {
+		const { ticket, held } = await dropped();
+		readVolume = undefined;
+		const before = reads();
+		const next = await open(ticket);
+		let status: number | undefined;
+		void next.res.then((res) => {
+			status = res.statusCode;
+		});
+		// the places are not freed at the abort: nothing starts while the old readers are there
+		await moment();
+		expect(status).toBeUndefined();
+		expect(reads()).toBe(before);
+		held.ends[0]?.();
+		expect((await next.res).statusCode).toBe(206);
+		expect(reads()).toBe(before + 1);
+		next.leave();
+		for (const end of held.ends) end();
+	});
+
+	test("waits for such a place a few seconds at most", async () => {
+		placeWaitMs = 100;
+		const { ticket, held } = await dropped();
+		const next = await open(ticket);
+		expect((await next.res).statusCode).toBe(503);
+		expect(held.started).toBe(VOLUME_FILES.VIEWS_PER_SESSION);
+		for (const end of held.ends) end();
+	});
+
+	test("stops waiting for a place when its caller leaves", async () => {
+		const { ticket, held } = await dropped();
+		readVolume = undefined;
+		const before = reads();
+		const next = await open(ticket);
+		await moment();
+		next.leave();
+		await moment();
+		for (const end of held.ends) end();
+		await moment();
+		expect(reads()).toBe(before);
+		// and no place is lost by it
+		const after = [await open(ticket), await open(ticket), await open(ticket)];
+		for (const one of after) expect((await one.res).statusCode).toBe(206);
+		for (const one of after) one.leave();
 	});
 
 	test("a player that reads nothing for a while loses its container", async () => {
