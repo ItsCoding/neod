@@ -12,6 +12,7 @@ import {
 } from "@neo/shared";
 import {
 	type KeyboardEvent,
+	type ReactNode,
 	useCallback,
 	useEffect,
 	useLayoutEffect,
@@ -33,6 +34,7 @@ import type { CollabState, SocketLike } from "../editor/collab";
 import { CellEditor } from "./CellEditor";
 import { CellPopup } from "./CellPopup";
 import { rawCell } from "./CellValue";
+import { ChangesList } from "./ChangesList";
 import { type ColumnMode, ColumnPanel } from "./ColumnPanel";
 import {
 	addColumn,
@@ -46,6 +48,7 @@ import { type CellRef, cellKey, DbTable, type Foot } from "./DbTable";
 import { waitingEntries } from "./drafts";
 import { EntryPage } from "./EntryPage";
 import { EntryPanel } from "./EntryPanel";
+import { HistoryDialog, type HistoryView } from "./HistoryDialog";
 import { newDbId } from "./ids";
 import {
 	dayOfInstant,
@@ -128,6 +131,9 @@ export function DatabasePage({
 	onTreeChanged,
 	trashedPages = NO_PAGES,
 	createSocket,
+	history = null,
+	onHistory,
+	pageTags,
 }: {
 	/** The note id of the database. */
 	id: string;
@@ -150,6 +156,11 @@ export function DatabasePage({
 	trashedPages?: ReadonlySet<string>;
 	/** Replaces the browser WebSocket of an entry's page (tests). */
 	createSocket?: (url: string) => SocketLike;
+	/** The history that is asked for (the page's menu). */
+	history?: HistoryView | null;
+	onHistory?: (view: HistoryView | null) => void;
+	/** The tags of an entry's page, to show and change. */
+	pageTags?: (pageId: string, disabled: boolean) => ReactNode;
 }) {
 	const [store, db] = useDbStore(id);
 	const toast = useToast();
@@ -157,6 +168,11 @@ export function DatabasePage({
 	const [editing, setEditing] = useState<Editing | null>(null);
 	const [panel, setPanel] = useState<Panel | null>(null);
 	const [wide, setWide] = useState(false);
+	/** The entry whose page's version history is open. */
+	const [pastOf, setPastOf] = useState<string | null>(null);
+	// Another entry, or none, closes it.
+	if (pastOf !== null && pastOf !== panel?.entry) setPastOf(null);
+	const past = pastOf !== null && pastOf === panel?.entry;
 	/** Entries whose typed text is not in their page yet. */
 	// Also from before, so that it is sent now.
 	const [pending, setPending] = useState<readonly string[]>(() =>
@@ -1204,6 +1220,20 @@ export function DatabasePage({
 							: undefined
 					}
 					onPrevious={rowOfPanel > 0 ? () => void step(-1) : undefined}
+					changes={(of) => (
+						<ChangesList
+							context={context}
+							databaseId={id}
+							entry={of}
+							locked={locked}
+							now={now()}
+							online={db.online}
+							onPutBack={(column, value) =>
+								set({ entry: of.id, column: column.id }, value)
+							}
+							rev={db.rev}
+						/>
+					)}
 					onRestore={() => {
 						if (panel?.entry)
 							change(
@@ -1217,6 +1247,7 @@ export function DatabasePage({
 						set({ entry: panel.entry, column }, at === true ? undefined : true);
 					}}
 					open={panel !== null}
+					past={past}
 					panelRef={panelRef}
 					state={
 						panel?.gone || (panel?.entry && db.gone(panel.entry))
@@ -1233,6 +1264,10 @@ export function DatabasePage({
 								<div hidden={of.id !== panel?.entry} key={of.id}>
 									<EntryPage
 										createSocket={createSocket}
+										history={past && of.id === panel?.entry}
+										now={now}
+										onHistory={(open) => setPastOf(open ? of.id : null)}
+										tags={pageTags}
 										databaseId={id}
 										online={db.online}
 										deleted={of.deletedAt !== null}
@@ -1336,6 +1371,31 @@ export function DatabasePage({
 					/>
 				</CellPopup>
 			) : null}
+			{history ? (
+				<HistoryDialog
+					name={name}
+					now={now()}
+					onBringBack={async (entryId) => {
+						// The change is made to an entry that is at hand.
+						if (await store.show(entryId))
+							change(
+								[{ op: "entry.restore", entry: entryId }],
+								"Entry restored",
+							);
+					}}
+					onClose={() => onHistory?.(null)}
+					online={db.online}
+					onView={(view) => onHistory?.(view)}
+					readOnly={readOnly}
+					restored={() => saved.current?.dismiss()}
+					rev={db.rev}
+					saving={db.saving}
+					schema={schema}
+					stillDeleted={(entryId) => db.entry(entryId)?.deletedAt !== null}
+					store={store}
+					view={history}
+				/>
+			) : null}
 			{popup ? (
 				<CellPopup
 					anchor={
@@ -1407,7 +1467,7 @@ export function DatabasePage({
 					message={
 						goneMessage(removing.before, schema, removing.column) ??
 						(db.online
-							? "The column and what is in it are not shown any more, in no view. The entries stay. Undo brings the column back with its values."
+							? "The column and what is in it are not shown any more, in no view. The entries stay. Undo brings the column back with its values, and the columns as they were stay in the database’s history."
 							: OFFLINE)
 					}
 					onConfirm={() => {

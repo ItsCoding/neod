@@ -61,6 +61,7 @@ export * from "./notes.js";
 export * from "./notes-db-api.js";
 export * from "./notes-db-apply.js";
 export * from "./notes-db-convert.js";
+export * from "./notes-db-history.js";
 export * from "./notes-db-map.js";
 export * from "./notes-db-query.js";
 export * from "./notes-db-types.js";

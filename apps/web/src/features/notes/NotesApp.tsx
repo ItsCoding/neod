@@ -19,6 +19,7 @@ import { useScreen } from "@/features/native/ScreenChrome";
 import { errorText } from "@/features/settings/format";
 import { useWindow } from "@/lib/window";
 import { DatabasePage } from "./db/DatabasePage";
+import type { HistoryView } from "./db/HistoryDialog";
 import { NewDatabaseDialog } from "./db/NewDatabaseDialog";
 import { getDeviceLabel } from "./device";
 import { MoveDialog, TitleDialog } from "./dialogs";
@@ -156,6 +157,11 @@ function NotesShell({
 			: null,
 	);
 	const [pageNow, setPageNow] = useState<PageNow | null>(null);
+	// The history of a database (its columns and views, its deleted entries): another one than a page's.
+	const [databaseHistory, setDatabaseHistory] = useState<{
+		id: string;
+		view: HistoryView;
+	} | null>(null);
 	const readOnly = useAccess()?.levels?.notes === "view";
 	const main = useRef<HTMLDivElement>(null);
 	const narrow = useNarrow(main);
@@ -643,7 +649,30 @@ function NotesShell({
 											items={[
 												// The history of a database is another one (of its columns and entries).
 												...(livePage.database
-													? []
+													? [
+															{
+																label: "Version history",
+																icon: "history" as const,
+																onSelect: () => {
+																	openedHistory.current = true;
+																	setDatabaseHistory({
+																		id: livePage.id,
+																		view: "versions",
+																	});
+																},
+															},
+															{
+																label: "Deleted entries",
+																icon: "trash" as const,
+																onSelect: () => {
+																	openedHistory.current = true;
+																	setDatabaseHistory({
+																		id: livePage.id,
+																		view: "deleted",
+																	});
+																},
+															},
+														]
 													: [
 															{
 																label: "Version history",
@@ -705,8 +734,34 @@ function NotesShell({
 							>
 								{database ? (
 									<DatabasePage
+										history={
+											databaseHistory?.id === database.id
+												? databaseHistory.view
+												: null
+										}
 										id={database.id}
 										key={database.id}
+										onHistory={(view) => {
+											setDatabaseHistory(view && { id: database.id, view });
+											if (!view)
+												setTimeout(() => menuButton.current?.focus(), 0);
+										}}
+										pageTags={(pageId, disabled) => {
+											const node = nodes.find((n) => n.id === pageId);
+											return node ? (
+												<TagEditor
+													disabled={disabled}
+													onChange={(next) =>
+														mutations.setTags.mutateAsync({
+															id: pageId,
+															tags: next,
+														})
+													}
+													suggestions={tags.map((t) => t.tag)}
+													tags={node.tags}
+												/>
+											) : null;
+										}}
 										name={database.title}
 										now={clock}
 										onLive={setLive}
@@ -772,7 +827,7 @@ function NotesShell({
 										>
 											Restore
 										</Button>
-										{selected.kind === "page" ? (
+										{selected.kind === "page" && !selected.database ? (
 											<Button
 												icon="history"
 												onClick={() =>

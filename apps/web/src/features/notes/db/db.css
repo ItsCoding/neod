@@ -919,3 +919,127 @@ body:has(.db-entry-scrim:not([hidden])) [data-radix-popper-content-wrapper] {
 	[role="toolbar"] {
 	display: none;
 }
+
+/* ---- history: of a database, of an entry ------------------------------------------------------------------------ */
+.db-log {
+	list-style: none;
+	margin: 0 0 8px;
+	padding: 0;
+}
+.db-log > * {
+	display: flex;
+	align-items: flex-start;
+	gap: 10px;
+	padding: 9px 0;
+	border-bottom: 1px solid var(--line);
+	font-size: 13px;
+}
+.db-log time {
+	flex: none;
+	width: 104px;
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.db-log-what {
+	display: flex;
+	flex: 1;
+	flex-direction: column;
+	min-width: 0;
+	overflow-wrap: anywhere;
+}
+.db-log-what small {
+	color: var(--fg-3);
+	font-size: 12px;
+}
+.db-log-what .db-choice {
+	margin-right: 3px;
+}
+.db-log-name {
+	display: flex;
+	align-items: center;
+	gap: 5px;
+}
+.db-log-text {
+	white-space: pre-wrap;
+}
+.db-log-more {
+	align-self: flex-start;
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--accent);
+	font: inherit;
+	cursor: pointer;
+}
+.db-log-acts {
+	display: flex;
+	flex: none;
+	align-items: center;
+	gap: 4px;
+}
+.db-log-none {
+	font-size: 13px;
+}
+@media (max-width: 719px) {
+	.db-log time {
+		width: 72px;
+	}
+}
+.db-entry-tabs {
+	margin-bottom: 12px;
+}
+.db-page-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	margin-bottom: 8px;
+}
+.db-page-history {
+	margin-left: auto;
+}
+.db-entry-editor[hidden] {
+	display: none;
+}
+/* The history of the page takes the panel, which scrolls as a whole. */
+.db-entry-page:has(> .db-page-past) {
+	margin-top: 0;
+	border-top: 0;
+	padding-top: 0;
+}
+.db-page-past {
+	display: flex;
+	flex-direction: column;
+	min-height: 60vh;
+}
+.db-page-past > .nt-history {
+	flex: 1 0 auto;
+	margin: 0;
+	border-left: 0;
+	background: transparent;
+}
+.db-page-past .nt-history-b {
+	flex: none;
+	overflow: visible;
+}
+.db-page-past > .nt-version {
+	flex: 1 0 auto;
+}
+/* On the phone the history of a database and of an entry's page fill the screen. */
+@media (max-width: 719.98px) {
+	.dlg.is-drawer:has(.db-history) {
+		height: 100dvh;
+		max-height: none;
+		padding-top: env(safe-area-inset-top, 0px);
+		border-radius: 0;
+	}
+	.dlg.is-drawer:has(.db-history) .dlg-grab {
+		display: none;
+	}
+	.dlg.is-drawer:has(.db-history) .dlg-b {
+		flex: 1 1 0;
+	}
+	.db-page-past {
+		min-height: calc(100dvh - 90px);
+	}
+}
