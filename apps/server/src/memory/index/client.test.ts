@@ -201,6 +201,36 @@ describe("the index client", () => {
 		expect(await code(calls.call(wake))).toBe("closed");
 	});
 
+	it("says when another process answers, and not for the same one", async () => {
+		let pid = 7;
+		await listen(({ id }, socket) => socket.write(reply(id, OK(pid))));
+		const calls = client();
+		const heard = vi.fn();
+		calls.onProcess(heard);
+		await calls.call(wake);
+		await calls.call(wake);
+		expect(heard).not.toHaveBeenCalled();
+		pid = 8;
+		await calls.call(wake);
+		expect(heard).toHaveBeenCalledTimes(1);
+	});
+
+	it("tries at once when asked to, also during a pause", async () => {
+		let tries = 0;
+		const calls = client({
+			transport: {
+				open: async () => {
+					tries++;
+					throw new Error("gone");
+				},
+			},
+		});
+		await code(calls.call(wake));
+		expect(await code(calls.call(wake))).toBe("waiting");
+		expect(await code(calls.call(wake, { anyway: true }))).toBe("unreachable");
+		expect(tries).toBe(2);
+	});
+
 	it("passes on what the worker refuses", async () => {
 		await listen(({ id }, socket) =>
 			socket.write(reply(id, { ok: false, code: "no-space" })),

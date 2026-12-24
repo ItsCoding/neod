@@ -23,11 +23,13 @@ export class IndexDown extends Error {
 type Reply = WorkerReply & { ok: true };
 
 export interface IndexClient {
-	/** Throws `IndexDown`. */
+	/** Throws `IndexDown`. `anyway`: tries at once, also during the pause after a failure. */
 	call(
 		request: WorkerRequest,
-		options?: { timeoutMs?: number },
+		options?: { timeoutMs?: number; anyway?: boolean },
 	): Promise<Reply>;
+	/** Called when another process answers than before: what it holds may be another index. Returns the way to stop. */
+	onProcess(listener: () => void): () => void;
 	/**
 	 * Ends the process and empties the index folder, which stays. Works with the process dead and the disk full; rejects only
 	 * when the folder cannot be emptied.
@@ -78,6 +80,7 @@ export function createIndexClient(deps: {
 	let ids = 0;
 	let dropping: Promise<void> | undefined;
 	let closed = false;
+	const restarts = new Set<() => void>();
 
 	function failed(code: IndexDownCode) {
 		until =
@@ -111,7 +114,9 @@ export function createIndexClient(deps: {
 		failures = 0;
 		const { reply } = message;
 		if (!reply.ok) return waiting.reject(new IndexDown(reply.code));
+		const other = pid !== undefined && reply.pid !== pid;
 		pid = reply.pid;
+		if (other) for (const listener of restarts) listener();
 		waiting.resolve(reply);
 	}
 
@@ -202,14 +207,14 @@ export function createIndexClient(deps: {
 
 	async function call(
 		request: WorkerRequest,
-		options: { timeoutMs?: number } = {},
+		options: { timeoutMs?: number; anyway?: boolean } = {},
 	): Promise<Reply> {
 		while (dropping) await dropping.catch(() => {});
 		const timeout =
 			options.timeoutMs ??
 			(request.op === "search" || request.op === "wake" ? QUICK_MS : SLOW_MS);
 		try {
-			return await send(request, timeout);
+			return await send(request, timeout, options.anyway);
 		} catch (error) {
 			if (
 				(error as IndexDown).code !== "too-large" ||
@@ -259,6 +264,10 @@ export function createIndexClient(deps: {
 
 	return {
 		call,
+		onProcess(listener) {
+			restarts.add(listener);
+			return () => void restarts.delete(listener);
+		},
 		drop() {
 			dropping ??= quitAndEmpty().finally(() => {
 				dropping = undefined;
