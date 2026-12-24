@@ -12,7 +12,7 @@ import {
 	shareLabel,
 } from "@neo/shared";
 import { FilesFailure, type FilesService } from "./service.js";
-import { inTime, type Walked } from "./walk.js";
+import { inTime, LOOK_MS, type Walked } from "./walk.js";
 
 // The places of the Files sidebar for this server's own files: Favorites, Locations (NAS shares and USB drives), Apps and
 // System, in the order they are shown. A place on a NAS share is judged by the share's last known state alone, and a folder
@@ -30,7 +30,6 @@ const NOT_FOUND = "Folder not found";
 const NO_ANSWER = "Does not answer";
 const CANNOT = "Cannot be opened";
 /** A folder the login user may not look into is asked of the helper that serves it; it has this long. */
-const STAT_MS = 2000;
 const DRIVES = "/media/neo";
 
 /** Mounted, or not yet and will be on first use: the share can be opened. */
@@ -142,7 +141,7 @@ export async function sidebarPlaces(
 	/** A folder the login user may not look into (one of the neo user's): the helper that serves it says. */
 	const statReason = async (path: string): Promise<string | null> => {
 		try {
-			const entry = await inTime(o.stat(path), STAT_MS, () => null);
+			const entry = await inTime(o.stat(path), LOOK_MS, () => null);
 			if (entry === null) return NO_ANSWER;
 			return entry.type === "dir" || entry.link?.kind === "dir"
 				? null

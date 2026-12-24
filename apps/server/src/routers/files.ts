@@ -151,7 +151,7 @@ async function managed(
 	if (!where) return [];
 	const deps = await where({ home });
 	return managedFolders(
-		{ ...deps, machines: undefined },
+		{ ...deps, machines: undefined, avoid: filesOf(ctx).avoided() },
 		home,
 		areas,
 		undefined,

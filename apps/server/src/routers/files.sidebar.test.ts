@@ -11,6 +11,8 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { createHost } from "@neo/host";
 import type { FilesHome, MountName, NfsMountState } from "@neo/shared";
+import { fastifyTRPCPlugin } from "@trpc/server/adapters/fastify";
+import fastify from "fastify";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { signIn } from "../../test/signin.js";
 import { createAuth } from "../auth/sessions.js";
@@ -24,13 +26,14 @@ import {
 	nasMount,
 	setting,
 	stack,
+	stackEnv,
 	stackMount,
 } from "../db/schema.js";
 import { createLocalExecutor, type FilesExecutor } from "../files/executor.js";
 import { silentFolders } from "../files/places.js";
 import { FilesService } from "../files/service.js";
 import { writeLayout } from "../storage/layout.js";
-import type { WhereDeps } from "../storage/where.js";
+import { folderUses, type WhereDeps } from "../storage/where.js";
 import { createRefusalAudit } from "../terminal/ws.js";
 import { appRouter } from "./index.js";
 
@@ -41,6 +44,8 @@ import { appRouter } from "./index.js";
 const hang = vi.hoisted(() => ({
 	under: undefined as string | undefined,
 	touched: [] as string[],
+	/** Answer after this long instead of never: a share or a drive that is waking up. */
+	wakes: undefined as number | undefined,
 }));
 
 vi.mock("node:fs/promises", async (original) => {
@@ -80,7 +85,15 @@ vi.mock("node:fs/promises", async (original) => {
 				inHang(lands(path, follow))
 			) {
 				hang.touched.push(path);
-				return new Promise(() => {});
+				const { wakes } = hang;
+				return new Promise((done) => {
+					if (wakes !== undefined)
+						setTimeout(
+							done,
+							wakes,
+							(call as (...a: unknown[]) => unknown)(...args),
+						);
+				});
 			}
 			return (call as (...a: unknown[]) => unknown)(...args);
 		}) as F;
@@ -94,6 +107,7 @@ vi.mock("node:fs/promises", async (original) => {
 		readdir: guard(fs.readdir, true),
 		open: guard(fs.open, true),
 		statfs: guard(fs.statfs, true),
+		readFile: guard(fs.readFile, true),
 	};
 	return { ...wrapped, default: wrapped };
 });
@@ -105,6 +119,7 @@ const HOME = "/home/user";
 const cleanup: Array<() => void> = [];
 afterEach(() => {
 	hang.under = undefined;
+	hang.wakes = undefined;
 	hang.touched.length = 0;
 	for (const fn of cleanup.splice(0).reverse()) fn();
 });
@@ -124,6 +139,9 @@ interface Options {
 	/** The stacks' folders lie on disk below the test's folder, so their compose files can be written and read. */
 	diskStacks?: boolean;
 	machines?: WhereDeps["machines"];
+	containers?: WhereDeps["containers"];
+	/** The helper's time limit for one look; null: the one a real host has. */
+	stuckMs?: number | null;
 	/** The helper stays behind after its answer (caught in a share that hangs): what follows the header never ends. */
 	lingering?: boolean;
 }
@@ -136,6 +154,8 @@ async function setup(options: Options = {}) {
 		shareRoot = "/mnt/neo",
 		diskStacks = false,
 		lingering = false,
+		containers,
+		stuckMs = 200,
 		machines = {
 			list: async () => [
 				{ name: "web", disks: ["/srv/vm-disks/web/disk.qcow2"] },
@@ -165,7 +185,11 @@ async function setup(options: Options = {}) {
 	const { session } = login;
 	const csrf = createCsrf(db, T0);
 
-	const local = createLocalExecutor({ root, user: "user", stuckMs: 200 });
+	const local = createLocalExecutor({
+		root,
+		user: "user",
+		...(stuckMs === null ? {} : { stuckMs }),
+	});
 	/** The helper calls, one process each on a real host. */
 	const starts: string[] = [];
 	const executor: FilesExecutor = {
@@ -258,6 +282,7 @@ async function setup(options: Options = {}) {
 			hostname: () => "neo-host",
 		},
 		machines,
+		...(containers ? { containers } : {}),
 	});
 
 	const ctx = {
@@ -302,6 +327,8 @@ async function setup(options: Options = {}) {
 		starts,
 		/** The helper itself, for what the router has no call for. */
 		local,
+		service,
+		where,
 		caller,
 		home: () => caller.files.home(),
 		/** `<group>: <label> <path>` of every place, in order. */
@@ -1165,4 +1192,351 @@ describe.each([
 			untouched();
 		},
 	);
+});
+
+/** A compose file of a stack below `folder` (a real folder of the test's disk). */
+function compose(t: T, folder: string, ...binds: string[]) {
+	t.dir(folder);
+	writeFileSync(
+		join(t.root, folder, "compose.yaml"),
+		`services:\n  app:\n    volumes:\n${binds.map((b) => `      - "${b}"\n`).join("")}`,
+	);
+}
+
+/** A stack of a folder that somebody already had (adopted, or a git stack after "detach"). */
+function addDirectoryStack(t: T, name: string, id: string) {
+	addStack(t, name, id, {
+		sourceKind: "directory",
+		source: {
+			kind: "directory",
+			path: join(t.root, "adopted", name),
+			composeFile: "compose.yaml",
+		},
+	});
+}
+
+/** One question as the panel's browser sends it, to a listening server: a request line and a body as large as a real one's. */
+async function listening(t: T) {
+	const app = fastify({ routerOptions: { maxParamLength: 4096 } });
+	await app.register(fastifyTRPCPlugin, {
+		prefix: "/trpc",
+		trpcOptions: { router: appRouter, createContext: () => t.ctx },
+	});
+	const url = await app.listen({ host: "127.0.0.1", port: 0 });
+	cleanup.push(() => void app.close());
+	return (input: unknown) =>
+		fetch(`${url}/trpc/files.placeInfo`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(input),
+		});
+}
+
+/** A container as Docker tells of it: its binds, of this server unless `box` says otherwise. */
+const container = (
+	name: string,
+	sources: string[],
+	more: { project?: string; box?: string; type?: "bind" | "volume" } = {},
+) => ({
+	name,
+	project: more.project ?? null,
+	box: more.box ?? "local",
+	mounts: sources.map((source) => ({
+		type: more.type ?? ("bind" as const),
+		source,
+		target: "/data",
+		rw: true,
+		volume: null,
+	})),
+});
+
+describe("who uses a folder: nothing is silently left out", () => {
+	const ask = (t: T, path: string) =>
+		t.caller.files.placeInfo({ paths: [path] });
+	const users = async (t: T, path: string) =>
+		(await ask(t, path)).users.map((u) => `${u.type} ${u.name}`);
+
+	test("the binds of a directory stack are read", async () => {
+		const t = await setup({ diskStacks: true });
+		addDirectoryStack(t, "adopted", "aaaaaaaaaaaa");
+		compose(t, "adopted/adopted", "/mnt/neo/movies/upload:/data");
+		expect(await users(t, "/mnt/neo/movies/upload")).toEqual(["stack adopted"]);
+	});
+
+	test("a bind of a folder of a USB drive is read", async () => {
+		const t = await setup({ diskStacks: true });
+		addStack(t, "jellyfin", "bbbbbbbbbbbb");
+		compose(t, "projects/jellyfin", "/media/neo/STICK/movies:/movies");
+		expect(await users(t, "/media/neo/STICK/movies")).toEqual([
+			"stack jellyfin",
+		]);
+	});
+
+	test("a bind of all shares, of all drives or of the homes is read", async () => {
+		const t = await setup({ diskStacks: true });
+		addStack(t, "arr", "bbbbbbbbbbbb");
+		compose(t, "projects/arr", "/mnt/neo:/shares", "/media/neo/:/usb:ro");
+		expect(await users(t, "/mnt/neo/movies/Films")).toEqual(["stack arr"]);
+		expect(await users(t, "/media/neo/STICK")).toEqual(["stack arr"]);
+		expect(await users(t, `${HOME}/Documents`)).toEqual([]);
+		compose(t, "projects/arr", "/home:/homes");
+		expect(await users(t, `${HOME}/Documents`)).toEqual(["stack arr"]);
+	});
+
+	test("a bind made of variables of the .env and of neod's own is read", async () => {
+		const t = await setup({ diskStacks: true });
+		addStack(t, "media", "cccccccccccc");
+		// biome-ignore-start lint/suspicious/noTemplateCurlyInString: Compose variables
+		compose(
+			t,
+			"projects/media",
+			"/mnt/neo/${FROM_FILE}:/a",
+			"${FROM_NEOD}/music:/b",
+		);
+		writeFileSync(
+			join(t.root, "projects/media/.env"),
+			"BASE=movies\nFROM_FILE=${BASE}/Films\n",
+		);
+		// biome-ignore-end lint/suspicious/noTemplateCurlyInString: Compose variables
+		t.db
+			.insert(stackEnv)
+			.values({
+				stackId: "cccccccccccc",
+				key: "FROM_NEOD",
+				kind: "plain",
+				valuePlain: "/mnt/neo/private",
+				updatedAt: 1,
+			})
+			.run();
+		expect(await users(t, "/mnt/neo/movies/Films")).toEqual(["stack media"]);
+		expect(await users(t, "/mnt/neo/private/music")).toEqual(["stack media"]);
+	});
+
+	test("a relative bind that is a link into a share is read", async () => {
+		const t = await setup({ diskStacks: true });
+		addStack(t, "media", "cccccccccccc");
+		compose(t, "projects/media", "./photos:/photos");
+		// the folder as Files shows it
+		t.dir("/srv/stacks/media");
+		t.dir("/mnt/neo/movies/linked");
+		symlinkSync(
+			"../../../mnt/neo/movies/linked",
+			join(t.root, "srv/stacks/media/photos"),
+		);
+		expect(await users(t, "/mnt/neo/movies/linked")).toEqual(["stack media"]);
+	});
+
+	test("a container neod did not start is named; its system binds and volumes are not", async () => {
+		const t = await setup({
+			containers: {
+				list: async () => [
+					container("watchtower", ["/var/run/docker.sock", "/"]),
+					container("postgres", ["/srv/pg"], { type: "volume" }),
+					container("plex", ["/mnt/neo/movies/Films"]),
+				],
+			},
+		});
+		expect(await ask(t, "/mnt/neo/movies")).toMatchObject({
+			users: [
+				{ type: "container", name: "plex", path: "/mnt/neo/movies/Films" },
+			],
+			unchecked: false,
+		});
+		expect(await users(t, "/srv/pg")).toEqual([]);
+		expect(await users(t, `${HOME}/Documents`)).toEqual([]);
+	});
+
+	test("a container of one of neod's stacks is named as the stack", async () => {
+		const t = await setup({
+			containers: {
+				list: async () => [
+					container("immich-server-1", ["/mnt/neo/private/photos"], {
+						project: "immich",
+					}),
+				],
+			},
+		});
+		addStack(t, "immich", "aaaaaaaaaaaa");
+		expect(await users(t, "/mnt/neo/private/photos")).toEqual(["stack immich"]);
+	});
+
+	test("of a container of the second computer only what it binds of a share counts", async () => {
+		const t = await setup({
+			containers: {
+				list: async () => [
+					container("far", ["/mnt/neo/movies/Films", "/srv/far"], {
+						box: "box-0a1b2c3d",
+					}),
+				],
+			},
+		});
+		expect((await ask(t, "/mnt/neo/movies")).users).toEqual([
+			{
+				type: "container",
+				name: "far",
+				path: "/mnt/neo/movies/Films",
+				second: true,
+			},
+		]);
+		expect(await users(t, "/srv/far")).toEqual([]);
+	});
+
+	test.each([
+		["fails", () => Promise.reject(new Error("docker is away"))],
+		["never answers", () => new Promise<never>(() => {})],
+	])(
+		"a Docker that %s leaves the answer unchecked",
+		async (_how, list) => {
+			const t = await setup({ containers: { list } });
+			expect((await ask(t, `${HOME}/Documents`)).unchecked).toBe(true);
+		},
+		10_000,
+	);
+
+	test("a shared folder or a CD image of a machine is in use itself", async () => {
+		const t = await setup({
+			machines: {
+				list: async () => [
+					{
+						name: "web",
+						disks: [],
+						paths: ["/mnt/neo/movies/shared", `${HOME}/Downloads/os.iso`],
+					},
+				],
+			},
+		});
+		expect(await users(t, "/mnt/neo/movies/shared")).toEqual(["machine web"]);
+		expect(await users(t, `${HOME}/Downloads/os.iso`)).toEqual(["machine web"]);
+		// not the folder the image lies in: what is beside it is nobody's
+		expect(await users(t, `${HOME}/Downloads/other.iso`)).toEqual([]);
+	});
+
+	test("a disk of a machine that cannot be placed leaves the answer unchecked", async () => {
+		const t = await setup({
+			machines: {
+				list: async () => [{ name: "web", disks: [], unread: true }],
+			},
+		});
+		expect((await ask(t, `${HOME}/Documents`)).unchecked).toBe(true);
+	});
+
+	test("a stack file that is a link inside the stack's folder is read", async () => {
+		const t = await setup({ diskStacks: true });
+		addStack(t, "site", "dddddddddddd");
+		compose(t, "projects/site/deploy", "/srv/www:/www");
+		symlinkSync(
+			"deploy/compose.yaml",
+			join(t.root, "projects/site/compose.yaml"),
+		);
+		writeFileSync(join(t.root, "projects/site/deploy/env"), "D=/srv/data\n");
+		symlinkSync("deploy/env", join(t.root, "projects/site/.env"));
+		expect(await ask(t, "/srv/www")).toMatchObject({
+			users: [{ type: "stack", name: "site" }],
+			unchecked: false,
+		});
+		expect(await users(t, "/srv/data")).toEqual(["stack site"]);
+	});
+
+	test("a folder in use that cannot be looked at leaves the answer unchecked", async () => {
+		const t = await setup({
+			shares: { silent: "stalled" },
+			layout: false,
+			containers: {
+				list: async () => [container("plex", ["/mnt/neo/silent/films"])],
+			},
+		});
+		expect((await ask(t, `${HOME}/Documents`)).unchecked).toBe(true);
+	});
+
+	test("a stored backup target that cannot be read leaves the answer unchecked; a share that is gone does not", async () => {
+		const t = await setup();
+		const target = (value: unknown) =>
+			t.db
+				.insert(setting)
+				.values({ key: "backups.docker", value, updatedAt: 1 })
+				.onConflictDoUpdate({ target: setting.key, set: { value } })
+				.run();
+		t.db
+			.insert(nasMount)
+			.values({
+				name: "kept",
+				spec: { name: "kept" },
+				purposes: [],
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		target({ target: "what" });
+		expect((await ask(t, `${HOME}/Documents`)).unchecked).toBe(true);
+		// the storage service of this test has a path for every name, so the gone share is one `pathOf` refuses
+		const deps = await t.where();
+		let short = false;
+		target({ target: { mount: "removed", folder: "backups" } });
+		await folderUses(
+			{
+				...deps,
+				machines: undefined,
+				storage: {
+					...deps.storage,
+					pathOf: (name, rel) => {
+						if (name === "removed") throw new Error("no such share");
+						return deps.storage.pathOf(name, rel);
+					},
+				},
+			},
+			() => {
+				short = true;
+			},
+		);
+		expect(short).toBe(false);
+	});
+
+	test("no stack file is read from a share that does not answer", async () => {
+		const t = await setup({
+			shares: { silent: "stalled" },
+			layout: false,
+			diskStacks: true,
+		});
+		addStack(t, "media", "cccccccccccc");
+		t.dir("/mnt/neo/silent");
+		t.dir("/projects/media");
+		const share = join(realpathSync(t.root), "mnt/neo/silent");
+		writeFileSync(join(share, "compose.yaml"), "services: {}\n");
+		symlinkSync(
+			join(share, "compose.yaml"),
+			join(t.root, "projects/media/compose.yaml"),
+		);
+		hang.under = share;
+		// the test's folder stands for `/`, so the share to be left alone is named by its place below it
+		t.service.avoidFrom(() => [share]);
+		expect((await ask(t, `${HOME}/Documents`)).unchecked).toBe(true);
+		expect(hang.touched).toEqual([]);
+	});
+
+	test("a share that is only waking up is waited for", async () => {
+		const t = await setup({ stuckMs: null });
+		t.dir("/mnt/neo/movies/Films");
+		hang.under = join(realpathSync(t.root), "mnt/neo/movies/Films");
+		hang.wakes = 2500;
+		expect(await t.service.resolve(["/mnt/neo/movies/Films"])).toEqual([
+			{ real: "/mnt/neo/movies/Films", type: "dir" },
+		]);
+		// the look did wait for the mock
+		expect(hang.touched).toHaveLength(1);
+	}, 10_000);
+
+	test("a thousand chosen files are asked about in one question", async () => {
+		const t = await setup();
+		const send = await listening(t);
+		const paths = Array.from(
+			{ length: 1000 },
+			(_, i) => `${HOME}/Pictures/IMG_${i}.jpg`,
+		);
+		const response = await send({ paths });
+		expect(response.status).toBe(200);
+		const answer = (await response.json()) as {
+			result: { data: { items: unknown[] } };
+		};
+		expect(answer.result.data.items).toHaveLength(1000);
+	});
 });

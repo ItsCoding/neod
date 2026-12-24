@@ -17,20 +17,20 @@ import { managedFolders } from "./managed.js";
 import type { FilesService } from "./service.js";
 import { inTime, isIn, type Walked } from "./walk.js";
 
-/** The machines of this server have this long to say where their disks are. */
-const MACHINES_MS = 3000;
+/** The machines and Docker have this long to say what they use. */
+const ANSWER_MS = 3000;
 
 export async function placeInfo(
 	asked: readonly string[],
 	o: {
 		service: Pick<
 			FilesService,
-			"homePath" | "resolve" | "placePath" | "placePaths"
+			"homePath" | "resolve" | "placePath" | "placePaths" | "avoided"
 		>;
 		areas: FileAreas;
 		/** What the storage registry reads; absent without NAS storage. */
 		where: ((home: string) => Promise<WhereDeps>) | undefined;
-		machinesMs?: number;
+		answerMs?: number;
 	},
 ): Promise<FilePlaceInfo> {
 	const paths = [...new Set(asked)];
@@ -39,21 +39,22 @@ export async function placeInfo(
 	let folders: ManagedFolder[] = [];
 	if (o.where) {
 		const deps = await o.where(home);
-		const { machines } = deps;
+		const { machines, containers } = deps;
+		const answered = async <T>(answer: Promise<T>): Promise<T> => {
+			const got = await inTime<T | null>(
+				answer,
+				o.answerMs ?? ANSWER_MS,
+				() => null,
+			);
+			if (got === null) throw new Error("no answer in time");
+			return got;
+		};
 		folders = await managedFolders(
 			{
 				...deps,
-				machines: machines && {
-					list: async () => {
-						const list = await inTime(
-							machines.list(),
-							o.machinesMs ?? MACHINES_MS,
-							() => null,
-						);
-						if (list === null) throw new Error("the machines do not answer");
-						return list;
-					},
-				},
+				avoid: o.service.avoided(),
+				machines: machines && { list: () => answered(machines.list()) },
+				containers: containers && { list: () => answered(containers.list()) },
 			},
 			home,
 			o.areas,
@@ -86,6 +87,9 @@ export async function placeInfo(
 		found.type === "avoided" ||
 		(found.type === "denied" &&
 			!o.service.placePaths.some((root) => isIn(root, found.real)));
+	// a folder in use that could not be looked at may lead to what was chosen
+	if (folders.some((folder) => blind(walked.get(folder.path))))
+		unchecked = true;
 	const items = paths.map((path) => {
 		const parent = walked.get(posix.dirname(path));
 		if (blind(parent)) unchecked = true;

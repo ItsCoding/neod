@@ -87,7 +87,7 @@ const AFTER_ANSWER_MS = 10_000;
 const UPLOAD_ANSWER_MS = 30_000;
 const GRACE_MS = 2000;
 /** `resolve` gives each path its own time; this is for the call as a whole. */
-const RESOLVE_MS = 5000;
+const RESOLVE_MS = 8000;
 /** A request is one line of at most 64 KiB (helper.ts), so a long list of paths goes in several. */
 const RESOLVE_BATCH_BYTES = 40 * 1024;
 const WALK_ENDS = new Set<WalkEnd>([
@@ -314,6 +314,11 @@ export class FilesService {
 	 */
 	avoidFrom(avoided: () => string[]): void {
 		this.#avoided = avoided;
+	}
+
+	/** The folders of the shares that must not be touched now. */
+	avoided(): string[] {
+		return this.#avoided();
 	}
 
 	/** The home folder alone: one helper call, where `home()` also looks at every place. */

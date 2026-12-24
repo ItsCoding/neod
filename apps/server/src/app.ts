@@ -299,7 +299,7 @@ import { HomeTargets } from "./storage/home-targets.js";
 import { readLayout } from "./storage/layout.js";
 import { StorageService } from "./storage/service.js";
 import { diskExportUser } from "./storage/users.js";
-import type { WhereDeps } from "./storage/where.js";
+import { machinePaths, type WhereDeps } from "./storage/where.js";
 import { PasteService } from "./terminal/paste.js";
 import { registerTerminalPaste } from "./terminal/paste-route.js";
 import { TerminalRegistry } from "./terminal/registry.js";
@@ -3183,25 +3183,45 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 					},
 					machines: machines
 						? {
-								list: async () =>
-									Promise.all(
+								list: async () => {
+									let asked:
+										| ReturnType<typeof machines.driver.pools>
+										| undefined;
+									const pools = () => {
+										asked ??= machines.driver.pools();
+										return asked;
+									};
+									return Promise.all(
 										machines
 											// the disks of a machine on another box are paths of that box, not of this one
 											.list()
 											.filter((m) => m.box === "local")
 											.map(async (m) => ({
 												name: m.name,
-												disks: o?.definitions
-													? parseDomainXml(
-															await machines.driver.dumpXml(m.name),
-														).disks.flatMap((d) => (d.path ? [d.path] : []))
-													: (await machines.get(m.name)).disks.map(
-															(d) => d.path,
-														),
+												...(o?.definitions
+													? await machinePaths(
+															parseDomainXml(
+																await machines.driver.dumpXml(m.name),
+															),
+															pools,
+														)
+													: {
+															disks: (await machines.get(m.name)).disks.map(
+																(d) => d.path,
+															),
+														}),
 											})),
-									),
+									);
+								},
 							}
 						: undefined,
+					// of both computers, stopped ones included: what is bound, whoever started it
+					containers:
+						o?.definitions && config.features.includes("docker")
+							? {
+									list: () => deps.host.dockers.containers({ all: true }),
+								}
+							: undefined,
 				})
 			: undefined);
 	const services: AppServices = {

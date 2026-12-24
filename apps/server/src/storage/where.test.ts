@@ -24,7 +24,12 @@ import {
 } from "../db/schema.js";
 import { DiskStore } from "../disk/store.js";
 import { writeLayout } from "./layout.js";
-import { pathRefs, usedFolders, type WhereDeps } from "./where.js";
+import {
+	machinePaths,
+	pathRefs,
+	usedFolders,
+	type WhereDeps,
+} from "./where.js";
 
 let base: string;
 let db: Db;
@@ -777,4 +782,57 @@ describe("usedFolders", () => {
 		);
 		expect(folders.find((f) => f.path === "/opt/neo")?.backedUp).toBe("no");
 	});
+});
+
+test("the paths of a machine's definition: disks and what lies behind them, CD images, shared folders", async () => {
+	const disk = { pool: null, volume: null, path: "", backing: [] as string[] };
+	const cdrom = { image: null, path: null };
+	const pools = async () => [
+		{ name: "neo-vms", path: "/var/lib/libvirt/images/neo-vms" },
+		{ name: "neo-nas", path: "/mnt/neo/media/iso" },
+	];
+	expect(
+		await machinePaths(
+			{
+				disks: [
+					{
+						...disk,
+						path: "/srv/vms/web.qcow2",
+						backing: ["/srv/base/a.qcow2"],
+					},
+					{ ...disk, pool: "neo-vms", volume: "data.qcow2" },
+				] as never,
+				cdroms: [
+					{ ...cdrom, path: "/home/user/os.iso" },
+					{ ...cdrom, image: { pool: "neo-nas", volume: "nas.iso" } },
+				] as never,
+				filesystems: [
+					{ source: "/mnt/neo/media/shared", target: "s", readonly: false },
+				],
+			},
+			pools,
+		),
+	).toEqual({
+		disks: [
+			"/srv/vms/web.qcow2",
+			"/srv/base/a.qcow2",
+			"/var/lib/libvirt/images/neo-vms/data.qcow2",
+		],
+		paths: [
+			"/home/user/os.iso",
+			"/mnt/neo/media/iso/nas.iso",
+			"/mnt/neo/media/shared",
+		],
+	});
+	// a volume of a pool nobody knows cannot be placed: the answer is said to be short
+	expect(
+		await machinePaths(
+			{
+				disks: [{ ...disk, volume: "x.qcow2" }] as never,
+				cdroms: [],
+				filesystems: [],
+			},
+			pools,
+		),
+	).toMatchObject({ disks: [], unread: true });
 });

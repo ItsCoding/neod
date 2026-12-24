@@ -47,12 +47,12 @@ import {
 	type UnzipEntry,
 	UnzipError,
 } from "./unzip.js";
-import { inTime, isIn, walk } from "./walk.js";
+import { inTime, isIn, LOOK_MS, walk } from "./walk.js";
 import { writeZip, type ZipItem, zipLayout } from "./zip.js";
 
 export const MAX_EDIT_BYTES = 2 * 1024 * 1024;
 /** How long one look at a file system that may have stopped answering takes before it is left behind. */
-const STUCK_MS = 1500;
+const STUCK_MS = LOOK_MS;
 /** Where the NAS shares are mounted. */
 const SHARES = "/mnt/neo";
 /** What one archive may name and hold, whatever the server asks for (it asks for less). */

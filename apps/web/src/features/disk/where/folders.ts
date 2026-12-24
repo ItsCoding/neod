@@ -41,6 +41,7 @@ const USER_TYPE_LABEL: Record<FolderUserType, string> = {
 	apps: "App",
 	drop: "Share",
 	neod: "neod",
+	container: "Container",
 };
 
 export const BACKED_UP_TEXT: Record<BackedUp, string> = {

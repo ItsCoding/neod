@@ -29,6 +29,12 @@ export interface WalkOptions {
 
 const HOPS = 40;
 
+/**
+ * The longest one look may take before it counts as no answer. A share that is only waking up (an automount, the disks of
+ * a NAS or of a USB drive spinning up) needs a few seconds.
+ */
+export const LOOK_MS = 5000;
+
 /** `path` is `folder` or lies in it. */
 export const isIn = (folder: string, path: string): boolean =>
 	path === folder || path.startsWith(folder === "/" ? "/" : `${folder}/`);

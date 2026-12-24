@@ -141,3 +141,26 @@ describe("the question before a change", () => {
 		expect(localQuestion(["/etc"], "delete", home)).toMatch(/system folder/);
 	});
 });
+
+describe("questionFor names containers and machines", () => {
+	const asked = (type: "container" | "machine", names: string[]) =>
+		questionFor(["/srv/films"], "rename", {
+			uses: names.map((name) => ({ type, name, path: "/srv/films" })),
+			kinds: ["neod"],
+		});
+
+	it("a container that binds the folder", () => {
+		expect(asked("container", ["plex"])).toBe(
+			"The container “plex” uses this folder. After renaming it, it may not find its data.",
+		);
+		expect(asked("container", ["plex", "arr"])).toBe(
+			"The containers “plex” and “arr” use this folder. After renaming it, they may not find their data.",
+		);
+	});
+
+	it("a machine, whether a disk, an image or a shared folder", () => {
+		expect(asked("machine", ["web"])).toBe(
+			"The machine “web” uses this folder. After renaming it, it may not start.",
+		);
+	});
+});

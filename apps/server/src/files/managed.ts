@@ -38,6 +38,7 @@ const TEXT: Record<FolderUserType, (use: FolderUseRef) => string> = {
 	iso: () => "Installation images for virtual machines.",
 	drop: () => "neo Drop keeps files here.",
 	neod: () => "neod's own files: deployments, logs and uploads.",
+	container: ({ name }) => `The container “${name}” uses this folder.`,
 };
 const ORDER = Object.keys(TEXT);
 

@@ -790,7 +790,7 @@ describe("what only the server knows is said on every way of changing", () => {
 			info(paths, { users: [MACHINE] }),
 		);
 	});
-	const SAID = /The machine “web” has a disk in/;
+	const SAID = /The machine “web” uses/;
 
 	it("deleting several", async () => {
 		const user = renderBrowser();

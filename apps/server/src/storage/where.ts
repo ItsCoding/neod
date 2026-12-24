@@ -1,7 +1,8 @@
-import { existsSync } from "node:fs";
-import { lstat, readFile } from "node:fs/promises";
+import { constants, existsSync } from "node:fs";
+import { open, readFile } from "node:fs/promises";
 import { hostname as osHostname } from "node:os";
 import { dirname, posix } from "node:path";
+import type { ContainerRecord, ParsedDomain } from "@neo/host";
 import {
 	type BackedUp,
 	ICLOUD_LOCAL_ROOT,
@@ -13,6 +14,7 @@ import {
 	TAKEOUT_LOCAL_ROOT,
 	type UsedFolder,
 } from "@neo/shared";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { OFFLOAD_FOLDER } from "../apps/contract.js";
 import type { Db } from "../db/open.js";
@@ -23,11 +25,15 @@ import {
 	nasMount,
 	setting,
 	stack,
+	stackEnv,
 	stackMount,
 	vmBackup,
 } from "../db/schema.js";
+import { plannedBinds } from "../disk/owners.js";
 import { DiskStore } from "../disk/store.js";
 import { findNode } from "../disk/tree.js";
+import { inTime, isIn, LOOK_MS, walk } from "../files/walk.js";
+import { parseDotenv } from "../stacks/dotenv.js";
 import { stackLayout } from "../stacks/layout.js";
 import { readLayout } from "./layout.js";
 import type { StorageService } from "./service.js";
@@ -60,8 +66,16 @@ export interface WhereDeps {
 		hostname?: () => string;
 	};
 	machines?: {
-		list(): Promise<{ name: string; disks: string[] }[]>;
+		list(): Promise<({ name: string } & MachinePaths)[]>;
 	};
+	/** The containers of this server and of the second computer (`folderUses` only); absent without Docker. */
+	containers?: {
+		list(): Promise<
+			(Pick<ContainerRecord, "name" | "project" | "mounts"> & { box: string })[]
+		>;
+	};
+	/** The folders of shares that do not answer (`silentFolders`): no stack file is read from one. */
+	avoid?: readonly string[];
 	/** The space scans (default: a store over `db`). */
 	disk?: Pick<DiskStore, "roots" | "latest" | "tree">;
 }
@@ -70,6 +84,48 @@ type UserType = UsedFolder["users"][number]["type"];
 interface Found {
 	ref: PathRef;
 	user: { type: UserType; name: string };
+	/** Unreadable because its share is configured no more: no folder of this server is behind it. */
+	gone?: true;
+}
+
+/** What of this server's files a machine's definition names. */
+export interface MachinePaths {
+	/** Disk files, the files behind them included: the folder of each is in use. */
+	disks: string[];
+	/** CD images and shared folders: each is in use itself. */
+	paths?: string[];
+	/** A disk or image could not be placed. */
+	unread?: true;
+}
+
+/** The paths a machine's definition names; a volume without a file path is looked up in its pool. */
+export async function machinePaths(
+	domain: Pick<ParsedDomain, "disks" | "cdroms" | "filesystems">,
+	pools: () => Promise<{ name: string; path: string }[]>,
+): Promise<MachinePaths> {
+	const disks: string[] = [];
+	const paths: string[] = [];
+	let unread = false;
+	const inPool = async (
+		pool: string | null,
+		volume: string,
+	): Promise<string | null> => {
+		const dir = (await pools()).find((p) => p.name === pool)?.path;
+		if (dir) return posix.join(dir, volume);
+		unread = true;
+		return null;
+	};
+	for (const d of domain.disks) {
+		const file = d.path || (d.volume ? await inPool(d.pool, d.volume) : null);
+		disks.push(...(file ? [file] : []), ...d.backing);
+	}
+	for (const c of domain.cdroms) {
+		const file =
+			c.path || (c.image ? await inPool(c.image.pool, c.image.volume) : null);
+		if (file) paths.push(file);
+	}
+	paths.push(...domain.filesystems.map((f) => f.source));
+	return { disks, paths, ...(unread ? { unread } : {}) };
 }
 
 const DEFAULT_LEGACY_ROOTS = [
@@ -81,9 +137,13 @@ const DEFAULT_LEGACY_ROOTS = [
 // or `${NAME-default}` is read as its default first) or the whole source of a compose bind (`/srv/x:/data`). Never a piece of a longer
 // value: a secret that holds `=`, `,`, a quote or a space before `/srv` shows nothing of itself.
 const PATH_VALUE = /^(?:\/mnt\/neo|\/srv|\/home)\/[^\s"'`:,}\]#]+$/;
-// The same with blanks in it, for the question of the Files sidebar (`folderUses`), which shows who uses a folder and never
-// the text of a file.
-const PATH_WITH_BLANKS = /^(?:\/mnt\/neo|\/srv|\/home)\/[^"'`:,}\]#\r\n\t]+$/;
+// The same with blanks in it and USB drives, for the question of the Files sidebar (`folderUses`), which shows who uses a
+// folder and never the text of a file.
+const PATH_WITH_BLANKS =
+	/^(?:\/mnt\/neo|\/srv|\/home|\/media)\/[^"'`:,}\]#\r\n\t]+$/;
+// Where a bind of a stack or a container is named in the question: the shares, `/srv`, homes and USB drives, the folder
+// itself included (`/mnt/neo:/data`). Anything else is a system folder, which is asked about anyway.
+const BOUND = /^\/(?:mnt|srv|home|media)(?:\/|$)/;
 // A default that holds no `$`, `{` or `}`; a nested `${A:-${B:-/srv/n}}` is not read (it lists nothing).
 const DEFAULTED = /\$\{[A-Za-z_]\w*:?-([^${}]*)\}/g;
 const ASSIGNED = /^[A-Za-z_][\w.-]*=(.*)$/;
@@ -205,8 +265,18 @@ const inside = (root: string, path: string): boolean =>
 	path === root || path.startsWith(root === "/" ? "/" : `${root}/`);
 
 /** Every place a path is written, with whose it is. */
-async function collect(deps: WhereDeps): Promise<Found[]> {
+async function collect(
+	deps: WhereDeps,
+	{ stackFiles = true } = {},
+): Promise<Found[]> {
 	const found: Found[] = [];
+	const configured = new Set<string>(
+		deps.db
+			.select({ name: nasMount.name })
+			.from(nasMount)
+			.all()
+			.map((m) => m.name),
+	);
 	const add = (
 		user: Found["user"],
 		where: PathRef["where"],
@@ -221,10 +291,12 @@ async function collect(deps: WhereDeps): Promise<Found[]> {
 		where: PathRef["where"],
 		key: string,
 		field: string,
+		gone = false,
 	): void => {
 		found.push({
 			user,
 			ref: { where, key, field, value: "", unreadable: true },
+			...(gone ? { gone } : {}),
 		});
 	};
 	const pathOf = (share: string, folder: string): string | null => {
@@ -245,7 +317,7 @@ async function collect(deps: WhereDeps): Promise<Found[]> {
 		folder: string,
 	): void => {
 		const path = pathOf(share, folder);
-		if (path === null) broken(user, where, key, field);
+		if (path === null) broken(user, where, key, field, !configured.has(share));
 		else add(user, where, key, field, path);
 	};
 
@@ -599,7 +671,7 @@ async function collect(deps: WhereDeps): Promise<Found[]> {
 	}
 
 	// ---- the compose file and .env of every inline stack ----
-	for (const s of deps.db.select().from(stack).all()) {
+	for (const s of stackFiles ? deps.db.select().from(stack).all() : []) {
 		if (s.sourceKind !== "inline") continue;
 		const user = { type: "stack", name: s.name } as const;
 		let layout: ReturnType<typeof stackLayout>;
@@ -632,7 +704,7 @@ async function collect(deps: WhereDeps): Promise<Found[]> {
 
 	// ---- libvirt disks ----
 	if (deps.machines) {
-		let list: { name: string; disks: string[] }[] | null = null;
+		let list: ({ name: string } & MachinePaths)[] | null = null;
 		try {
 			list = await deps.machines.list();
 		} catch {
@@ -643,9 +715,13 @@ async function collect(deps: WhereDeps): Promise<Found[]> {
 				"disks",
 			);
 		}
-		for (const m of list ?? [])
-			for (const disk of m.disks)
-				add({ type: "machine", name: m.name }, "libvirt", m.name, "disk", disk);
+		for (const m of list ?? []) {
+			const user = { type: "machine", name: m.name } as const;
+			for (const disk of m.disks) add(user, "libvirt", m.name, "disk", disk);
+			for (const path of m.paths ?? [])
+				add(user, "libvirt", m.name, "path", path);
+			if (m.unread) broken(user, "libvirt", m.name, "disk");
+		}
 	}
 
 	return found;
@@ -657,7 +733,7 @@ export interface FolderUseRef {
 	type: UserType;
 	name: string;
 	field: string;
-	/** A stack of the second computer. */
+	/** A stack or a container of the second computer. */
 	second?: true;
 }
 
@@ -665,31 +741,58 @@ export interface FolderUseRef {
 const STACK_TEXT_BYTES = 1024 * 1024;
 
 /**
- * The text of a stack's file, or null when there is none. Nothing is followed: a link on the way (a repository or a
- * container can put one there) or anything but a regular file of a sane size throws.
+ * The text of a stack's file, or null when there is none. A link is followed only while it stays in the stack's folder
+ * (a repository may bring one; a container may put one there), and nothing in a folder of `avoid` is touched. Anything
+ * else, and what is no regular file of a sane size or gives no answer, throws.
  */
-async function stackText(folder: string, file: string): Promise<string | null> {
-	const steps = posix.relative(folder, file).split("/");
-	try {
-		let at = folder;
-		for (const [i, step] of steps.entries()) {
-			at = posix.join(at, step);
-			const st = await lstat(at);
-			if (i < steps.length - 1) {
-				if (!st.isDirectory()) throw new Error("not a plain folder");
-			} else if (!st.isFile() || st.size > STACK_TEXT_BYTES)
+async function stackText(
+	folder: string,
+	file: string,
+	avoid: readonly string[],
+): Promise<string | null> {
+	const look = (path: string) =>
+		walk(path, { disk: (p) => p, avoid, ms: LOOK_MS });
+	const at = await look(file);
+	if (at.type === "missing") return null;
+	const root = await look(folder);
+	if (at.type !== "file" || root.type !== "dir" || !isIn(root.real, at.real))
+		throw new Error("not a file of this stack");
+	const read = async (): Promise<string> => {
+		const handle = await open(
+			at.real,
+			constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+		);
+		try {
+			const st = await handle.stat();
+			if (!st.isFile() || st.size > STACK_TEXT_BYTES)
 				throw new Error("not a plain file");
+			return await handle.readFile("utf8");
+		} finally {
+			await handle.close();
 		}
-		return await readFile(at, "utf8");
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-		throw error;
-	}
+	};
+	const text = await inTime<string | null>(read(), LOOK_MS, () => null);
+	if (text === null) throw new Error("no answer");
+	return text;
 }
 
+// `${NAME}`, `${NAME:-default}` and `$NAME`; `$$` is a dollar and stays
+const VARIABLE =
+	/\$\$|\$\{([A-Za-z_]\w*)(?::?[-?][^${}]*)?\}|\$([A-Za-z_]\w*)/g;
+// a value that can be a part of a path and cannot change what the text around it says
+const PATH_PART = /^[^\r\n"'`{}[\]#:]+$/;
+
+/** `text` with the variables that have such a value filled in, as Compose does it; the rest stays as written. */
+const filled = (text: string, values: ReadonlyMap<string, string>): string =>
+	text.replace(VARIABLE, (all, braced?: string, bare?: string) => {
+		const value = values.get(braced ?? bare ?? "");
+		return value !== undefined && PATH_PART.test(value) ? value : all;
+	});
+
 /**
- * What the compose file and `.env` of every inline and git stack name, more generously than `pathRefs`: a path with blanks
- * counts, and so does what a git stack brought along.
+ * What the compose file and `.env` of every stack name, more generously than `pathRefs`: a path with blanks counts, and so
+ * does a folder of a USB drive, a relative bind and a bind made of variables (the `.env` and the plain variables neod
+ * keeps; never a secret).
  */
 async function stackFileUses(
 	deps: WhereDeps,
@@ -697,25 +800,41 @@ async function stackFileUses(
 ): Promise<FolderUseRef[]> {
 	const uses: FolderUseRef[] = [];
 	for (const s of deps.db.select().from(stack).all()) {
-		if (s.sourceKind !== "inline" && s.sourceKind !== "git") continue;
 		try {
 			const layout = stackLayout(
 				{ projects: deps.env.stacksRoot, state: deps.env.stacksState },
 				{ id: s.id, name: s.name, source: StackSource.parse(s.source) },
 			);
-			for (const [file, field, paths] of [
-				[layout.composeFile, "compose.yaml", composePaths],
-				[layout.dotEnv, ".env", envPaths],
-			] as const) {
-				const text = await stackText(layout.projectDir, file);
-				for (const path of new Set(paths(text ?? "", PATH_WITH_BLANKS)))
-					uses.push({
-						path: normal(path),
-						type: "stack",
-						name: s.name,
-						field,
-					});
-			}
+			const text = async (file: string) =>
+				(await stackText(layout.projectDir, file, deps.avoid ?? [])) ?? "";
+			const compose = await text(layout.composeFile);
+			const env = await text(layout.dotEnv);
+
+			const values = new Map<string, string>();
+			for (const { key, value } of parseDotenv(env).entries)
+				values.set(key, filled(value, values));
+			for (const row of deps.db
+				.select()
+				.from(stackEnv)
+				.where(eq(stackEnv.stackId, s.id))
+				.all())
+				if (row.kind === "plain" && row.valuePlain !== null)
+					values.set(row.key, row.valuePlain);
+
+			const model = filled(compose, values);
+			const binds = plannedBinds(model, layout.composeDir);
+			// not YAML: the lines below still count, but what it binds is not known
+			if (binds === null) unread();
+			const paths = [
+				...composePaths(model, PATH_WITH_BLANKS),
+				...envPaths(filled(env, values), PATH_WITH_BLANKS),
+				// a relative bind stays listed: a link in the stack's folder may lead anywhere
+				...(binds ?? [])
+					.map((b) => b.source)
+					.filter((p) => BOUND.test(p) || isIn(layout.projectDir, p)),
+			];
+			for (const path of new Set(paths.map(normal)))
+				uses.push({ path, type: "stack", name: s.name, field: "compose" });
 		} catch {
 			unread();
 		}
@@ -723,29 +842,36 @@ async function stackFileUses(
 	return uses;
 }
 
-/** Where a failed read means a folder in use may be missing: the machines and the files of the stacks. */
-const UNREAD = new Set<PathRef["where"]>(["libvirt", "compose", "env"]);
+/** A folder that a backup only reads: it is not listed. */
+const ONLY_READ = /^config\.(paths|bindMounts)\b/;
 
 /**
  * The folders neod fills or an app uses, one entry per use: what the Files sidebar marks and asks about. Unlike
  * `usedFolders` nothing is grouped or measured, a stack on this server also uses its own project folder, and a folder that
- * a backup only reads is not listed (the backup does not manage it). Of a stack on the second computer only what it uses of
- * a share counts: its other paths are folders of that computer. `unread` is told when the list may be short.
+ * a backup only reads is not listed (the backup does not manage it). Of the second computer only what a stack or a
+ * container uses of a share counts: its other paths are folders of that computer. `unread` is told when the list may be
+ * short.
  */
 export async function folderUses(
 	deps: WhereDeps,
 	unread: () => void = () => {},
 ): Promise<FolderUseRef[]> {
+	// asked first: Docker answers while the rest is read
+	const listed = deps.containers?.list().catch(() => null);
 	const uses: FolderUseRef[] = [];
-	for (const { ref, user } of await collect(deps)) {
+	for (const { ref, user, gone } of await collect(deps, {
+		stackFiles: false,
+	})) {
 		if (ref.unreadable) {
-			if (UNREAD.has(ref.where)) unread();
+			if (!gone && !ONLY_READ.test(ref.field)) unread();
 			continue;
 		}
-		if (ref.key.startsWith("nas_mount:")) continue;
-		if (/^config\.(paths|bindMounts)\./.test(ref.field)) continue;
+		if (ref.key.startsWith("nas_mount:") || ONLY_READ.test(ref.field)) continue;
 		uses.push({
-			path: ref.where === "libvirt" ? dirname(ref.value) : ref.value,
+			path:
+				ref.where === "libvirt" && ref.field === "disk"
+					? dirname(ref.value)
+					: ref.value,
 			type: user.type,
 			name: user.name,
 			field: ref.field,
@@ -768,7 +894,37 @@ export async function folderUses(
 				field: "project",
 			});
 		} catch {
-			// a row that names no folder: `pathRefs` reports it
+			// a row that names no folder: `stackFileUses` said so
+		}
+	}
+
+	const shares = deps.db
+		.select({ name: nasMount.name })
+		.from(nasMount)
+		.all()
+		.map(({ name }) => deps.storage.pathOf(name as MountName));
+	const onShare = (path: string) => shares.some((share) => inside(share, path));
+
+	// what is bound right now, whoever wrote it: also containers neod did not start
+	const containers = await listed;
+	if (containers === null) unread();
+	const names = new Set(stacks.map((s) => s.name));
+	for (const c of containers ?? []) {
+		const owner =
+			c.project !== null && names.has(c.project)
+				? ({ type: "stack", name: c.project } as const)
+				: ({ type: "container", name: c.name } as const);
+		for (const m of c.mounts ?? []) {
+			if (m.type !== "bind" || !BOUND.test(m.source)) continue;
+			const path = normal(m.source);
+			const second = c.box !== "local" && owner.type === "container";
+			if (second && !onShare(path)) continue;
+			uses.push({
+				path,
+				...owner,
+				field: "container",
+				...(second ? { second } : {}),
+			});
 		}
 	}
 
@@ -776,16 +932,9 @@ export async function folderUses(
 	const away = new Set(
 		stacks.filter((s) => s.box !== "local").map((s) => s.name),
 	);
-	const shares = deps.db
-		.select({ name: nasMount.name })
-		.from(nasMount)
-		.all()
-		.map(({ name }) => deps.storage.pathOf(name as MountName));
 	return uses.flatMap((use) => {
 		if (use.type !== "stack" || !away.has(use.name)) return [use];
-		return shares.some((share) => inside(share, use.path))
-			? [{ ...use, second: true as const }]
-			: [];
+		return onShare(use.path) ? [{ ...use, second: true as const }] : [];
 	});
 }
 
@@ -809,6 +958,7 @@ const PURPOSE: Record<UserType, string> = {
 	apps: "Apps built in neod",
 	drop: "neo Drop",
 	neod: "A NAS share neod mounts",
+	container: "Files of a Docker container",
 };
 
 const KIND_OF_USER: Record<UserType, StorageKind> = {
@@ -822,6 +972,7 @@ const KIND_OF_USER: Record<UserType, StorageKind> = {
 	apps: "apps",
 	drop: "apps",
 	neod: "neod",
+	container: "apps",
 };
 
 interface Entry {
