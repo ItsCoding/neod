@@ -64,6 +64,10 @@ function useDiskUse(box: string, range: DiskUseRange) {
 	});
 }
 
+/** The rows that are not one app. */
+const isRest = (row: DiskUseView["rows"][number]) =>
+	row.kind === "ended" || row.kind === "host" || row.kind === "system";
+
 /** Who wrote the most, in a sentence, then every app. Keyed by box: opened rows are of one box. */
 function Numbers({
 	view,
@@ -88,8 +92,12 @@ function Numbers({
 		});
 
 	const top = view.rows
-		.filter((r) => !["ended", "host", "system"].includes(r.kind))
+		.filter((r) => !isRest(r))
 		.sort((a, b) => b.writtenBytes - a.writtenBytes)[0];
+	// a row that is not one app may have written more: then "the most" is only true of the apps
+	const ofApps =
+		top !== undefined &&
+		view.rows.some((r) => isRest(r) && r.writtenBytes > top.writtenBytes);
 	const show = (id: string) => {
 		setOpen((before) => new Set(before).add(id));
 		const row = [
@@ -129,7 +137,7 @@ function Numbers({
 						<b>{top.name}</b>
 						{top.writtenBytes > view.writtenBytes / 2
 							? ` wrote about ${roundSize(top.writtenBytes)} of the ${roundSize(view.writtenBytes)} written ${words}.`
-							: ` wrote the most ${words}: about ${roundSize(top.writtenBytes)} of ${roundSize(view.writtenBytes)}.`}
+							: ` wrote the most ${ofApps ? "of any app " : ""}${words}: about ${roundSize(top.writtenBytes)} of ${roundSize(view.writtenBytes)}.`}
 					</p>
 					<button
 						type="button"

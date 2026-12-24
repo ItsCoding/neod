@@ -195,6 +195,24 @@ describe("Activity > Disk use", () => {
 		);
 	});
 
+	it.each([
+		["ended", "Ended containers and builds"],
+		["host", "Other programs of the host"],
+		["system", "Not from one app"],
+	] as const)(
+		"does not say an app wrote the most when the %s row wrote more",
+		async (kind, name) => {
+			answer({
+				rows: [row(kind, name, 50), row("stack", "immich", 1.4)],
+			});
+			const { frame } = await open();
+			await table(frame);
+			expect(frame.querySelector(".use-say p")?.textContent).toBe(
+				"immich wrote the most of any app today: about 1.4 GB of 51 GB.",
+			);
+		},
+	);
+
 	it("sorts by name and by what was read, and keeps that across ranges", async () => {
 		const user = userEvent.setup();
 		const { frame } = await open();
