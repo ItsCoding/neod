@@ -88,7 +88,7 @@ Press the arrow beside "New page", choose "New database", type a name and pick w
 |---|---|
 | Empty table | One column, "Name". |
 | To-do list | "Done" (a checkbox) and "Due" (a date). The view "To do" shows what is not ticked, soonest due first; "All" shows everything. |
-| Project board | "Status", "Area" and "Due". It is a table: the view "By status" lists the entries in the order of their status. |
+| Project board | "Status", "Area" and "Due". It opens as a board by status ("By status"); "Table" shows the same entries as lines. |
 | Reading list | "Title", "Author", "Status", "Link" and "Rating" (a number). |
 
 Everything a template makes can be renamed, changed or deleted.
@@ -149,7 +149,7 @@ The old values are not thrown away at once: "Undo" brings the column back as it 
 
 ### Views, filter, sort, search and sums
 
-A **view** is one way of looking at the same entries. The tabs above the table switch between views; "+" beside them adds one, and "⋯" renames, copies, moves or deletes the open one (the last view cannot be deleted). Deleting a view keeps the entries. A view remembers its filter, order, hidden columns, column order, column widths and sums, for everybody who opens it.
+A **view** is one way of looking at the same entries, as a table or as a board. The tabs above switch between views; "+" beside them adds a table or a board, and "⋯" renames, copies, moves or deletes the open one (the last view cannot be deleted). Deleting a view keeps the entries. A view remembers its filter, order, hidden columns, column order, column widths and sums, for everybody who opens it.
 
 - **Filter**: one or more conditions on columns; all of them or any of them have to fit. What can be asked depends on the column (contains, is more than, is before, is overdue, is empty and so on).
 - **Sort**: by up to five columns.
@@ -157,9 +157,20 @@ A **view** is one way of looking at the same entries. The tabs above the table s
 - **Search** (the magnifier): finds any part of a word or number in the names and cells, so `17` also finds `117`. It does not look into the text of entry pages; the search field above the tree does that. A search is not saved.
 - **Sums**: below a column, "Count", "Filled in" or "Empty"; "Sum" for numbers and "Ticked" for checkboxes. They count what the filter and search let through, also lines not shown yet.
 
-A long database shows 100 entries at a time; "Load 100 more" shows the next ones. Search, filters and sorting look through all of them.
+A long table shows 100 entries at a time; "Load 100 more" shows the next ones (a board: 50 in each group). Search, filters and sorting look through all of them.
 
-**Your own order.** Without a sort, drag an entry by the handle before its name, pick a place in the handle's menu, or press Alt+Up and Alt+Down. The order is the same in every view. A sorted view, and the view "By status", cannot be reordered by hand.
+**Your own order.** Without a sort, drag an entry by the handle before its name, pick a place in the handle's menu, or press Alt+Up and Alt+Down. The order is the same in every view. A sorted view cannot be reordered by hand.
+
+### Boards
+
+A board shows the entries as cards, in groups by one column: a choice, several choices or a checkbox. A new board asks which column; if the database has none of these, it offers to add a "Status" column (To do, Doing, Done). "⋯" beside the views changes a table into a board ("Change to board…") and back; filter, sort and column widths stay. There you also find "Group by…" and "Hide empty groups".
+
+- **Groups** follow the choices of the column: their names, colours and order. Entries without a choice stand first, under "No <column>", when there are any. With several choices an entry stands in every group of its choices. A checkbox gives "No <column>" and "<column>". "⋯" at a group renames, recolours, reorders or deletes choices, as in the table, and folds the group away.
+- **Cards** show the name and the columns of the view that are filled in (choose them with the slider button). Click a card to open the entry; values are changed there. "+ New" at the foot of a group makes an entry with that group's value, filled in to fit the filter where possible. A group shows 50 cards; "Load more" shows the next 50.
+- **Moving a card**: drag it with the mouse; on a touch screen press and hold it first (a swipe scrolls). Into another group it gets that group's value and the place you drop it, and one "Undo" takes both back. With several choices only the choice you took it from is replaced; dropped into "No <column>", that choice is removed. Within a group you change your own order, which a sorted view does not allow (moving between groups still works there). The board scrolls when you drag to its edge, and Escape gives up.
+- **Without dragging**: "⋯" on a card has "Move to" every group, Up, Down and Open. With the keyboard the arrows go from card to card, Enter opens, Alt with the arrows moves the card, and the menu key (or Shift+F10) opens "⋯".
+
+If another device moves or deletes a card while you drag it, or deletes its column or choice, the drag ends with a message. If the column a board is grouped by is deleted or changes to a kind that cannot group, the board says so and asks for another; no entry changes.
 
 ### Entries and their pages
 
@@ -190,7 +201,7 @@ Type `/` in a page and choose "Show a database" or "New database". The block sho
 ### Several devices, offline, view only
 
 - **Several devices**: a change shows on the other devices that have the database open. Two devices changing different cells never overwrite each other; in the same cell the last change wins.
-- **Offline**: you can read what is on the screen, not change the database. Another view, or a search, is answered from what was already loaded; if that is not enough, the table says that the entries cannot be read without a connection. The pages of entries you have open can still be typed in, as any page. A change that was on its way when the connection dropped is sent again when the connection is back, while neod stays open in that tab; after about 50 minutes it is given up with a message.
+- **Offline**: you can read what is on the screen, not change the database, and cards cannot be moved. Another view, or a search, is answered from what was already loaded; if that is not enough, the table says that the entries cannot be read without a connection. The pages of entries you have open can still be typed in, as any page. A change that was on its way when the connection dropped is sent again when the connection is back, while neod stays open in that tab; after about 50 minutes it is given up with a message.
 - **View only** (Settings > Access by network): nothing can be changed. You can still switch views, search, and filter and sort for yourself; that is not saved.
 
 ### How much fits
