@@ -1,0 +1,253 @@
+import { randomBytes } from "node:crypto";
+import {
+	DnsLabel,
+	NeoError,
+	OidcClientInput,
+	PersonEmail,
+	type ProviderClient,
+} from "@neo/shared";
+import { and, asc, count, eq } from "drizzle-orm";
+import { writeAudit } from "../../auth/audit.js";
+import type { Db } from "../../db/open.js";
+import { appPerson, oidcClient, oidcClientAccess } from "../../db/schema.js";
+import type { SecretStore } from "../../secrets/store.js";
+import type { Records } from "./records.js";
+
+// The apps that sign people in through the sign-in from outside, registered by the owner by hand. Each is a confidential
+// client: it has a secret, which is shown once and sealed in the secret store. The owner may use every app; a guest only the
+// ones given to them. That is read at every call, and taking it away ends what was open.
+
+export const MAX_CLIENTS = 20;
+const SECRET_PREFIX = "app-login/client/";
+
+/** Who acts, as `auditActor` says it. */
+export interface By {
+	actor?: string;
+	detail?: Record<string, unknown>;
+}
+
+export interface OidcClients {
+	list(): Array<{
+		id: string;
+		name: string;
+		redirectUris: string[];
+		/** The guests who were given the app. */
+		people: string[];
+		createdAt: number;
+	}>;
+	/** The secret is returned here and nowhere again. */
+	add(input: OidcClientInput, by: By): { id: string; secret: string };
+	/** Cloudflare Access of the Zero Trust team `teamName` (`<teamName>.cloudflareaccess.com`). */
+	addCloudflare(teamName: string, by: By): { id: string; secret: string };
+	newSecret(id: string, by: By): string;
+	remove(id: string, by: By): void;
+	give(clientId: string, personId: string, by: By): void;
+	take(clientId: string, personId: string, by: By): void;
+	/** What the provider is told. Null: no such app, or its secret does not open. */
+	metadata(id: string): ProviderClient | null;
+	/** Read at every call. */
+	mayUse(personId: string, clientId: string): boolean;
+}
+
+const random = (bytes: number) => randomBytes(bytes).toString("base64url");
+
+export function createOidcClients(
+	db: Db,
+	secrets: SecretStore,
+	clock: () => number,
+	records: Records,
+): OidcClients {
+	const rowOf = (id: string) =>
+		db.select().from(oidcClient).where(eq(oidcClient.id, id)).get();
+
+	const known = (id: string) => {
+		const row = rowOf(id);
+		if (!row) throw new NeoError("NOT_FOUND", "there is no such app");
+		return row;
+	};
+
+	const personRow = (id: string) =>
+		db.select().from(appPerson).where(eq(appPerson.id, id)).get();
+
+	const access = (clientId: string, personId: string) =>
+		and(
+			eq(oidcClientAccess.clientId, clientId),
+			eq(oidcClientAccess.personId, personId),
+		);
+
+	const unlocked = () => {
+		if (!secrets.available)
+			throw new NeoError("UNAVAILABLE", "the secret key is not loaded");
+	};
+
+	/** The change and its line in the activity log, together or not at all. A change that changed nothing has no line. */
+	const change = (
+		by: By,
+		action: string,
+		target: string,
+		make: () => unknown,
+		detail?: Record<string, unknown>,
+	) =>
+		db.$client
+			.transaction(() => {
+				if (make() === false) return;
+				writeAudit(db, clock(), {
+					actor: by.actor,
+					action: `signin.client.${action}`,
+					target,
+					...(by.detail || detail
+						? { detail: { ...by.detail, ...detail } }
+						: {}),
+				});
+			})
+			.immediate();
+
+	const add = (input: OidcClientInput, by: By) => {
+		unlocked();
+		const { name, redirectUris } = OidcClientInput.parse(input);
+		const id = random(16);
+		const secret = random(32);
+		change(by, "added", id, () => {
+			const there = db.select({ n: count() }).from(oidcClient).get()?.n ?? 0;
+			if (there >= MAX_CLIENTS)
+				throw new NeoError("CONFLICT", `there are already ${MAX_CLIENTS} apps`);
+			db.insert(oidcClient)
+				.values({ id, name, redirectUris, createdAt: clock() })
+				.run();
+			secrets.put(SECRET_PREFIX + id, secret);
+		});
+		return { id, secret };
+	};
+
+	return {
+		list() {
+			const given = db.select().from(oidcClientAccess).all();
+			return db
+				.select()
+				.from(oidcClient)
+				.orderBy(asc(oidcClient.createdAt))
+				.all()
+				.map((row) => ({
+					id: row.id,
+					name: row.name,
+					redirectUris: row.redirectUris as string[],
+					people: given
+						.filter((a) => a.clientId === row.id)
+						.map((a) => a.personId),
+					createdAt: row.createdAt,
+				}));
+		},
+
+		add,
+
+		addCloudflare(teamName, by) {
+			const team = DnsLabel.parse(teamName);
+			return add(
+				{
+					name: "Cloudflare Access",
+					redirectUris: [
+						`https://${team}.cloudflareaccess.com/cdn-cgi/access/callback`,
+					],
+				},
+				by,
+			);
+		},
+
+		newSecret(id, by) {
+			unlocked();
+			const secret = random(32);
+			change(by, "secret-changed", id, () => {
+				known(id);
+				secrets.put(SECRET_PREFIX + id, secret);
+				records.endClient(id);
+			});
+			return secret;
+		},
+
+		remove(id, by) {
+			change(by, "removed", id, () => {
+				known(id);
+				db.delete(oidcClient).where(eq(oidcClient.id, id)).run();
+				secrets.delete(SECRET_PREFIX + id);
+				records.endClient(id);
+			});
+		},
+
+		give(clientId, personId, by) {
+			change(
+				by,
+				"given",
+				clientId,
+				() => {
+					known(clientId);
+					const person = personRow(personId);
+					if (!person || person.state === "removed")
+						throw new NeoError("NOT_FOUND", "there is no such person");
+					if (person.kind === "owner")
+						throw new NeoError("INVALID", "the owner may use every app");
+					return (
+						db
+							.insert(oidcClientAccess)
+							.values({ clientId, personId, createdAt: clock() })
+							.onConflictDoNothing()
+							.run().changes > 0
+					);
+				},
+				{ person: personId },
+			);
+		},
+
+		take(clientId, personId, by) {
+			change(
+				by,
+				"taken",
+				clientId,
+				() => {
+					known(clientId);
+					const { changes } = db
+						.delete(oidcClientAccess)
+						.where(access(clientId, personId))
+						.run();
+					// also when they were not given it: whatever is open there ends
+					records.endFor(personId, clientId);
+					return changes > 0;
+				},
+				{ person: personId },
+			);
+		},
+
+		metadata(id) {
+			const row = rowOf(id);
+			if (!row) return null;
+			let secret: string | undefined;
+			try {
+				secret = secrets.get(SECRET_PREFIX + id)?.reveal();
+			} catch {
+				// sealed under another key: the app cannot be served
+				return null;
+			}
+			return secret
+				? {
+						client_id: row.id,
+						client_secret: secret,
+						client_name: row.name,
+						redirect_uris: row.redirectUris as string[],
+					}
+				: null;
+		},
+
+		mayUse(personId, clientId) {
+			const person = personRow(personId);
+			if (person?.state !== "active" || !rowOf(clientId)) return false;
+			if (!PersonEmail.safeParse(person.email).success) return false;
+			return (
+				person.kind === "owner" ||
+				!!db
+					.select()
+					.from(oidcClientAccess)
+					.where(access(clientId, personId))
+					.get()
+			);
+		},
+	};
+}

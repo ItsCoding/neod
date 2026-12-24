@@ -1,9 +1,11 @@
 import { describe, expect, test } from "vitest";
 import {
+	OidcClientInput,
 	PasskeyVerifyAsk,
 	RECORD_MODELS,
 	RecordModel,
 	RecordPut,
+	RedirectUri,
 	SIGNIN_ID,
 	SignInAccount,
 	SignInConfig,
@@ -75,5 +77,54 @@ describe("what the public sign-in and neod say to each other", () => {
 		expect(SignInEvent.safeParse({ reason: "anything else" }).success).toBe(
 			false,
 		);
+	});
+});
+
+describe("an app registered by hand", () => {
+	test("only exact https addresses", () => {
+		for (const good of [
+			"https://app.example.com/callback",
+			"https://app.example.com/",
+			"https://app.example.com:8443/o/oauth2?from=neod",
+			"https://192.168.1.20/callback",
+		])
+			expect(RedirectUri.safeParse(good).success, good).toBe(true);
+		for (const bad of [
+			"",
+			"app.example.com/callback",
+			"/callback",
+			"http://app.example.com/callback",
+			"myapp://callback",
+			"javascript:alert(1)",
+			"https://*.example.com/callback",
+			"https://app.example.com/*",
+			"https://app.example.com/callback#x",
+			"https://app.example.com/callback#",
+			"https://a@app.example.com/callback",
+			"https://a:b@app.example.com/callback",
+			"https://App.Example.com/callback",
+			"HTTPS://app.example.com/callback",
+			"https://app.example.com./callback",
+			"https://app.example.com:443/callback",
+			"https://app.example.com/a/../callback",
+			"https://app.example.com",
+			" https://app.example.com/callback",
+			`https://app.example.com/${"a".repeat(2000)}`,
+		])
+			expect(RedirectUri.safeParse(bad).success, bad).toBe(false);
+	});
+
+	test("has a name and one to five addresses", () => {
+		const uri = "https://app.example.com/callback";
+		const input = { name: " Photos ", redirectUris: [uri] };
+		expect(OidcClientInput.parse(input).name).toBe("Photos");
+		for (const bad of [
+			{ ...input, name: " " },
+			{ ...input, name: "a".repeat(61) },
+			{ ...input, redirectUris: [] },
+			{ ...input, redirectUris: Array(6).fill(uri) },
+			{ ...input, more: true },
+		])
+			expect(OidcClientInput.safeParse(bad).success).toBe(false);
 	});
 });

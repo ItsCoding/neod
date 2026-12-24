@@ -30,6 +30,35 @@ export const SignInConfig = z.strictObject({
 });
 export type SignInConfig = z.infer<typeof SignInConfig>;
 
+/** An address neod sends a browser back to: https, written exactly as a browser writes it, so it is matched as it is. */
+export const RedirectUri = z
+	.string()
+	.max(2000)
+	.refine((value) => {
+		let url: URL;
+		try {
+			url = new URL(value);
+		} catch {
+			return false;
+		}
+		return (
+			url.protocol === "https:" &&
+			url.href === value &&
+			!url.username &&
+			!url.password &&
+			!url.hostname.endsWith(".") &&
+			!value.includes("#") &&
+			!value.includes("*")
+		);
+	}, "an https address as a browser writes it, with no user, fragment or *");
+
+/** An app the owner registers. */
+export const OidcClientInput = z.strictObject({
+	name: z.string().trim().min(1).max(60),
+	redirectUris: z.array(RedirectUri).min(1).max(5),
+});
+export type OidcClientInput = z.infer<typeof OidcClientInput>;
+
 /** `GET /client/:id`. */
 export const ProviderClient = z.strictObject({
 	client_id: Id,
