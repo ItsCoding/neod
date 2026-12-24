@@ -25,12 +25,13 @@ import {
 import { createDevices, type Devices } from "./devices.js";
 import { MemoryLater } from "./errors.js";
 import { createExport, type MemoryExport } from "./export.js";
+import { createFacts, type Facts } from "./facts/store.js";
 import { createIndexClient } from "./index/client.js";
 import { createIndexer, type Indexer } from "./index/indexer.js";
 import { createModel, type ModelState } from "./index/model.js";
 import type { Transport } from "./index/transport.js";
 import { createKeep, type Keep } from "./keep.js";
-import { createProjectKeys } from "./keys.js";
+import { createFactKeys, createProjectKeys } from "./keys.js";
 import {
 	createLocations,
 	type LocationDeps,
@@ -128,6 +129,8 @@ export interface Memory {
 	machines: MemoryMachines;
 	projects: Projects;
 	raw: RawStore;
+	/** The short facts neod keeps, with their history. */
+	facts: Facts;
 	places: MemoryLocations;
 	/** The raw folder on neod's disk and the ones beside it (deletions, index, model). */
 	dirs: ReturnType<typeof memoryDirs>;
@@ -237,6 +240,13 @@ export function createMemory(deps: MemoryDeps): Memory {
 		},
 	});
 	const projects = createProjects({ db, clock, record: note });
+	const facts = createFacts({
+		db,
+		keys: createFactKeys(deps.secrets),
+		clock,
+		record: (decision) => decisions.record(decision),
+		log,
+	});
 	const listeners = new Set<(session: RawSession) => void>();
 	const failed = (what: string) => (error: unknown) =>
 		log?.(what, { code: (error as Error).name });
@@ -447,6 +457,7 @@ export function createMemory(deps: MemoryDeps): Memory {
 		}),
 		projects,
 		raw,
+		facts,
 		places,
 		dirs,
 		decisions,

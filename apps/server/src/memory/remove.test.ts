@@ -165,6 +165,22 @@ describe("deleting conversations", () => {
 		expect(sessions()).toEqual(ids(young));
 	});
 
+	test("only the keep time's records say that facts stay", async () => {
+		const aged = await stored("p1", "dev1", 400);
+		const chosen = await stored("p2", "dev1");
+		await memory.removal.deleteBefore(NOW - 300 * DAY);
+		await memory.removal.delete({ by: "project", project: "p2" });
+		const records = memory.decisions
+			.read()
+			.decisions.flatMap((d) =>
+				d.kind === "session" ? [[d.id, d.facts]] : [],
+			);
+		expect(records).toEqual([
+			[aged.id, "kept"],
+			[chosen.id, undefined],
+		]);
+	});
+
 	test("everything: every conversation, no project and no answer", async () => {
 		await stored("p1");
 		await stored("p2", "dev2");

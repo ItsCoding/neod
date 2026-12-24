@@ -11,13 +11,15 @@ import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createTokenService } from "../api-tokens/service.js";
-import { memoryProject, memorySession } from "../db/schema.js";
+import { assistantMemory, memoryProject, memorySession } from "../db/schema.js";
 import {
 	applyDecisions,
 	createDecisionLog,
 	type Decision,
 } from "./decisions.js";
 import { createDevices } from "./devices.js";
+import { createFacts } from "./facts/store.js";
+import { createFactKeys } from "./keys.js";
 import { createProjects } from "./projects.js";
 import { createRawStore } from "./raw-store.js";
 import {
@@ -183,5 +185,94 @@ describe("the list of decisions", () => {
 		const left = await filesBelow(join(h.nasRoot, "nas1/box1/memory"));
 		expect(left.filter((f) => f.startsWith("p1/"))).toEqual([]);
 		expect(left).toHaveLength(2);
+	});
+});
+
+describe("facts in an older database", () => {
+	const facts = () =>
+		createFacts({
+			db: h.db,
+			keys: createFactKeys(h.secrets),
+			clock: h.clock,
+			mirror: {
+				put: (id, fact) =>
+					void h.db
+						.insert(assistantMemory)
+						.values({ id, text: fact.text, manual: true, createdAt: 1 })
+						.run(),
+				drop: (id) =>
+					void h.db
+						.delete(assistantMemory)
+						.where(eq(assistantMemory.id, id))
+						.run(),
+			},
+		});
+	const add = (
+		text: string,
+		session: string | null,
+		origin: "session" | "app" = "session",
+	) =>
+		facts().add({
+			project: session === null ? null : "p2",
+			kind: "fact",
+			text,
+			level: origin === "app" ? "owner" : "guess",
+			origin,
+			source:
+				session === null
+					? { type: "none" }
+					: {
+							type: "session",
+							session,
+							number: 1,
+							device: "d1",
+							stored: true,
+						},
+			happenedAt: 1,
+		}).fact?.id as string;
+	const left = () =>
+		facts()
+			.list({ projects: null, everywhere: true })
+			.facts.map((f) => f.text)
+			.sort();
+	const notes = () =>
+		h.db
+			.select()
+			.from(assistantMemory)
+			.all()
+			.map((n) => n.text);
+
+	test("a deleted fact does not come back, nor its note", async () => {
+		await filled();
+		const gone = add("zz gone", null, "app");
+		add("zz stays", null, "app");
+		expect(notes().sort()).toEqual(["zz gone", "zz stays"]);
+		log.record({ kind: "fact", id: gone, at: 2 });
+		await apply();
+		expect(left()).toEqual(["zz stays"]);
+		expect(notes()).toEqual(["zz stays"]);
+	});
+
+	test("a deleted session takes what was drawn from it, the keep time's deletion does not", async () => {
+		const { a, b, c } = await filled();
+		add("from the deleted one", c.id);
+		add("written in the app", c.id, "app");
+		add("from the one that aged out", b.id);
+		log.record(
+			{ kind: "session", project: c.projectId, id: c.id, at: 2 },
+			{
+				kind: "session",
+				project: b.projectId,
+				id: b.id,
+				at: 2,
+				facts: "kept",
+			},
+		);
+		await apply();
+		expect(sessionIds()).toEqual([a.id]);
+		expect(left()).toEqual([
+			"from the one that aged out",
+			"written in the app",
+		]);
 	});
 });

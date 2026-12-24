@@ -12,12 +12,18 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { MemoryId } from "@neo/shared";
-import { eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/open.js";
-import { memoryProject, memorySession } from "../db/schema.js";
+import {
+	assistantMemory,
+	memoryFact,
+	memoryProject,
+	memorySession,
+} from "../db/schema.js";
 import type { Devices } from "./devices.js";
 import { MemoryLater } from "./errors.js";
+import { dropFactRows } from "./facts/store.js";
 import type { Projects } from "./projects.js";
 import type { RawStore } from "./raw-store.js";
 
@@ -34,13 +40,16 @@ export const Decision = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("start"), at: At }),
 	/** A whole project was deleted. */
 	z.object({ kind: z.literal("project"), id: MemoryId, at: At }),
-	/** One stored session was deleted; its project stays. */
+	/** One stored session was deleted; its project stays. `facts: "kept"`: by the keep time, which leaves facts alone. */
 	z.object({
 		kind: z.literal("session"),
 		project: MemoryId,
 		id: MemoryId,
 		at: At,
+		facts: z.literal("kept").optional(),
 	}),
+	/** One fact was deleted for good. */
+	z.object({ kind: z.literal("fact"), id: MemoryId, at: At }),
 	/** A folder's answer left Yes, or became No or Only facts; `revision` as the answer row then had it. */
 	z.object({
 		kind: z.enum(["no", "facts", "later"]),
@@ -195,6 +204,31 @@ export function applyDecisions(deps: {
 	const projects: string[] = [];
 	const sessions: { id: string; projectId: string }[] = [];
 	deps.db.transaction(() => {
+		const facts: string[] = [];
+		for (const decision of deps.decisions)
+			if (decision.kind === "fact") facts.push(decision.id);
+			// also what was drawn from a deleted session while its deletion ran
+			else if (decision.kind === "session" && decision.facts !== "kept")
+				facts.push(
+					...deps.db
+						.select({ id: memoryFact.id })
+						.from(memoryFact)
+						.where(
+							and(
+								eq(memoryFact.sessionId, decision.id),
+								ne(memoryFact.origin, "app"),
+							),
+						)
+						.all()
+						.map((fact) => fact.id),
+				);
+		// before the projects: a note goes with its fact
+		dropFactRows(deps.db, facts, (noteId) =>
+			deps.db
+				.delete(assistantMemory)
+				.where(eq(assistantMemory.id, noteId))
+				.run(),
+		);
 		// deletions first: an answer taken back asks "keep or delete?" only for what is still there
 		for (const decision of deps.decisions) {
 			if (decision.kind === "project") {

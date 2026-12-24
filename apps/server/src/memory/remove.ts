@@ -215,13 +215,14 @@ export function createRemoval(deps: {
 		if (whole.size) await tell({ projects: [...whole], sessions: [] });
 	}
 
-	async function deleteFound(list: Found, whole?: Set<string>) {
+	async function deleteFound(list: Found, whole?: Set<string>, facts?: "kept") {
 		note(
 			list.map((s) => ({
 				kind: "session",
 				project: s.projectId,
 				id: s.id,
 				at: clock(),
+				facts,
 			})),
 		);
 		await remove(list, whole);
@@ -285,7 +286,7 @@ export function createRemoval(deps: {
 			alone(() => deleteFound(matching(what), wholeFolders(what))),
 		sizeBefore: (before) => sizeOf(found(endedBefore(before))),
 		deleteBefore: (before) =>
-			alone(() => deleteFound(found(endedBefore(before)))),
+			alone(() => deleteFound(found(endedBefore(before)), undefined, "kept")),
 		forget: (projectId) =>
 			alone(async () => {
 				if (!projectOf(projectId))
