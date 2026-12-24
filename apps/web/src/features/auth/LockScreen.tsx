@@ -36,6 +36,7 @@ export function Cover({
 						>
 							<div
 								ref={cover}
+								role="dialog"
 								aria-modal="true"
 								className="auth-overlay"
 								tabIndex={-1}
