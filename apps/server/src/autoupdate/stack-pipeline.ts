@@ -686,7 +686,10 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 							}
 						},
 					);
-				left = "";
+				// said too when a later step fails: those volumes are still without their data then
+				const missing =
+					later.length > 0 ? " and not all of its data is restored" : "";
+				left = `, the app is stopped${missing}`;
 				// The tag of a local image points to the new build: move it back to the one that ran before, or the previous
 				// revision would deploy the new build again.
 				if (pinState.pins.length > 0) {
@@ -708,15 +711,22 @@ export function createStackPipeline(d: StackPipelineDeps): Pipeline {
 						await d.localImages.restore(pinState.pins);
 					const started = await d.stacks.rollback(name, previousRev);
 					s.job(started.jobId);
+					// a deploy that fails half way may have started some of the containers: "stopped" is not said of it
+					left = `, the previous version is not deployed${missing}`;
 					await waitOk(started.jobId, DEPLOY_MS, "The rollback deploy");
 					// a job that stopped for the owner ends well, and started nothing
-					if (d.stacks.revision(name, started.rev)?.result === "needs-approval")
+					if (
+						d.stacks.revision(name, started.rev)?.result === "needs-approval"
+					) {
+						left = `, the app is stopped${missing}`;
 						throw new Error(
 							"it waits for your approval on the stack's page: it asks for what was not allowed yet",
 						);
+					}
 				});
-				if (later.length > 0)
-					left = ", the previous version is deployed without all of its data";
+				left = missing
+					? ", the previous version is deployed without all of its data"
+					: "";
 				for (const part of later)
 					await rec.step(`Rollback: restore the ${labelOf(part)}`, (s) =>
 						restorePart(part, s),

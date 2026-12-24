@@ -678,8 +678,35 @@ describe("stack pipeline", () => {
 			{ placedAfterRollback: [RANDOM], refusedForGood: true },
 			"The rollback did not work, the previous version is deployed without all of its data: web has no volume",
 		],
+		[
+			"to deploy the previous revision",
+			{ jobStates: { jrollback001: "failed" as const } },
+			"The rollback did not work, the previous version is not deployed: The rollback deploy failed",
+		],
+		[
+			"to deploy it with data still to restore",
+			{
+				placedAfterRollback: [RANDOM],
+				jobStates: { jrollback001: "failed" as const },
+			},
+			"The rollback did not work, the previous version is not deployed and not all of its data is restored: The rollback deploy failed",
+		],
+		[
+			"to start it for want of an approval",
+			{ placedAfterRollback: [RANDOM], rollbackResult: "needs-approval" },
+			"The rollback did not work, the app is stopped and not all of its data is restored: it waits for your approval",
+		],
+		[
+			"to move the local build's tag back",
+			{
+				images: ["local/mine:latest"],
+				updates: ["local/mine:latest"],
+				restoreLocalThrows: new Error("no such image"),
+			},
+			"The rollback did not work, the app is stopped: no such image",
+		],
 	])(
-		"a restore that fails %s says where the app was left",
+		"a rollback that fails %s says where the app was left",
 		async (_when, fails, hold) => {
 			const r = rig({
 				mounts: [...VOLUME_MOUNTS, ...UNNAMED],
