@@ -24,6 +24,8 @@ const REASONS: Record<Exclude<NfsMountState, "mounted">, string> = {
 	failed: "The share could not be mounted",
 	missing: "The mount unit is gone",
 };
+/** The states in which a look into the share may never come back. */
+const HANGS: readonly NfsMountState[] = ["stalled", "failed"];
 const NOT_FOUND = "Folder not found";
 const NO_ANSWER = "Does not answer";
 const CANNOT = "Cannot be opened";
@@ -49,11 +51,14 @@ export const shareStates = (
 			: REASONS[status.state as Exclude<NfsMountState, "mounted">],
 	}));
 
-/** The folders of the shares that must not be touched. */
+/**
+ * The folders of the shares that must not be touched: a call into one could hang. A disconnected share (and one without a
+ * unit) is an empty local folder, which answers.
+ */
 export const silentFolders = (shares: NasMount[]): string[] =>
-	shareStates(shares)
-		.filter((share) => share.reason !== null)
-		.map((share) => share.path);
+	shares
+		.filter(({ status }) => HANGS.includes(status.state))
+		.map(({ spec }) => `${MOUNT_ROOT}/${spec.name}`);
 
 /** Where the apps keep their folders, and neod's share: what `folderKind` needs beside the home folder. */
 export function areasOf(

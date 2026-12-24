@@ -513,7 +513,12 @@ function buildOps(options: OpsOptions): Ops {
 			"copy",
 		].includes(request.op);
 		const walks = ["tree", "grep", "count", "remove", "copy", "archive"];
-		for (const value of namedPaths(request)) {
+		// an upload over a link replaces what the link points at
+		const over =
+			request.op === "upload"
+				? [join(checkPath(request.dir), checkName(request.name))]
+				: [];
+		for (const value of [...namedPaths(request), ...over]) {
 			const path = checkPath(value);
 			if (avoid.some((folder) => isIn(folder, path))) throw unanswered();
 			if (walks.includes(request.op) && avoid.some((f) => isIn(path, f))) {

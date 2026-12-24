@@ -300,6 +300,8 @@ async function setup(options: Options = {}) {
 		dir,
 		stats,
 		starts,
+		/** The helper itself, for what the router has no call for. */
+		local,
 		caller,
 		home: () => caller.files.home(),
 		/** `<group>: <label> <path>` of every place, in order. */
@@ -997,6 +999,16 @@ test("a listing and `resolve` are answered by their header, also while the helpe
 	).toContain("Documents");
 });
 
+test("a share somebody disconnected cannot hang: its empty folder is not refused", async () => {
+	const t = await setup({
+		shares: { movies: "unmounted", nas: "mounted", private: "mounted" },
+	});
+	t.dir("/mnt/neo/movies");
+	expect(
+		(await t.caller.files.list({ path: "/mnt/neo/movies" })).entries,
+	).toEqual([]);
+});
+
 describe("how many helper calls", () => {
 	test("opening looks at every favorite in one, and asks for the home folder once", async () => {
 		const t = await setup();
@@ -1105,6 +1117,32 @@ describe.each([
 		).toMatchObject({ unchecked: false });
 		untouched();
 	});
+
+	test.runIf(reported)(
+		"an upload over a link into the share is refused",
+		async () => {
+			const t = await silent();
+			symlinkSync(
+				"../../mnt/neo/silent/photo.jpg",
+				join(t.root, HOME, "photo.jpg"),
+			);
+			const call = await t.local.start({
+				op: "upload",
+				dir: HOME,
+				name: "photo.jpg",
+				size: 0,
+				overwrite: true,
+				maxBytes: 10,
+				avoid: ["/mnt/neo/silent"],
+			});
+			call.stdin.end();
+			expect(await call.header).toMatchObject({
+				ok: false,
+				message: "The NAS does not answer",
+			});
+			untouched();
+		},
+	);
 
 	test.runIf(reported)(
 		"a folder behind the link and a walk above the share are refused at once",

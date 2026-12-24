@@ -79,6 +79,7 @@ const DIRS = [
 	"/mnt/neo",
 	"/mnt/neo/media",
 	"/mnt/neo/nas",
+	"/mnt/neo/slow",
 	"/srv",
 	"/srv/stacks",
 	"/srv/stacks/immich",
@@ -685,6 +686,8 @@ describe("until neod has said who uses a folder", () => {
 		await tick(user, "docs", "notes.txt");
 		await user.click(bulk(/Delete/));
 		let dialog = await screen.findByRole("dialog", { name: /Delete 2 items/ });
+		// with a folder chosen the number is typed: that alone must not free the button
+		await user.type(within(dialog).getByRole("textbox"), "2");
 		expect(within(dialog).getByText(CHECKING)).toBeTruthy();
 		expect(
 			off(within(dialog).getByRole("button", { name: /Delete 2 items/ })),
