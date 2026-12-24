@@ -184,6 +184,7 @@ test.describe("Notes", () => {
 		const before = await createPage(page, "Made before");
 		await createPage(page, "Wide");
 		await editor(page).pressSequentially("a line of text");
+		await expect(editor(page)).toContainText("a line of text");
 		const button = page.getByRole("button", { name: "Full width" });
 		// the paragraph is a block: its box is the text column
 		const line = () =>
