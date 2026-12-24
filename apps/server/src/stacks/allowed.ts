@@ -114,9 +114,16 @@ export async function revisionModel(o: {
 		envFiles: [env.stackEnv, env.secretsEnv],
 	};
 	try {
-		// (an old revision may name a file Compose would read from somewhere else)
+		// (an old revision may name a file Compose would read from somewhere else; one of the stack's own folder, written
+		// in full, is not somewhere else)
 		const unsafe = await readsProblem(
-			{ composeFile: file, composeDir: o.work, projectDir: o.work, own: true },
+			{
+				composeFile: file,
+				composeDir: o.work,
+				projectDir: o.work,
+				also: o.folder,
+				own: true,
+			},
 			o.compose,
 			project,
 			o.work,
