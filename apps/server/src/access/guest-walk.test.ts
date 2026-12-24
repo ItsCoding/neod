@@ -10,7 +10,7 @@ import {
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { createHost } from "@neo/host";
+import { createHost, type MockCaddy } from "@neo/host";
 import {
 	DEFAULT_GATEWAY_SETTINGS,
 	FeatureId,
@@ -37,7 +37,14 @@ import { createJwtVerifier } from "../cloudflare/access-jwt.js";
 import { createCsrf } from "../csrf.js";
 import { runMigrations } from "../db/migrate.js";
 import { type Db, openDb } from "../db/open.js";
-import { appPerson, owner, setting } from "../db/schema.js";
+import {
+	appPerson,
+	audit,
+	owner,
+	publicHostname,
+	setting,
+	stackIp,
+} from "../db/schema.js";
 import { RouteStore } from "../gateway/routes.js";
 import { createIngressApp } from "../ingress/app.js";
 import { appRouter } from "../routers/index.js";
@@ -61,6 +68,8 @@ const APP = "immich.lab.example.net";
 const OTHER = "grafana.lab.example.net";
 const DESKTOP = "wiki.lab.example.net";
 const HOME = "192.168.1.50";
+/** A public name behind Cloudflare Access, of the stack `immich`. */
+const PUBLIC = "share.example.com";
 const REPO = join(import.meta.dirname, "../../../..");
 
 type Door = "panel" | "sign-in" | "check" | "tunnel" | "drop-api";
@@ -277,6 +286,39 @@ let ids: { route: string };
 /** What the real guest holds. */
 let guest: Held;
 let fake: FakeCloudflare;
+/** By host: what the route Caddy was given says of itself. Caddy writes it on every check, over a visitor's own. */
+let says: ReadonlyMap<string, string>;
+
+/** Without it neod lets nobody through an address with a sign-in, and every refusal below would mean nothing. */
+async function saidByCaddy(
+	caddy: MockCaddy,
+	hosts: readonly string[],
+): Promise<Map<string, string>> {
+	for (let i = 0; i < 400; i++) {
+		const config = (await caddy.config()) as {
+			apps?: {
+				http?: {
+					servers?: Record<
+						string,
+						{ routes?: { match?: { host?: string[] }[] }[] }
+					>;
+				};
+			};
+		} | null;
+		const found = new Map<string, string>();
+		for (const server of Object.values(config?.apps?.http?.servers ?? {}))
+			for (const entry of server.routes ?? []) {
+				const host = entry.match?.[0]?.host?.[0];
+				const said = /"X-Neo-Leads-To":\["([^"]+)"\]/.exec(
+					JSON.stringify(entry),
+				)?.[1];
+				if (host && said && !found.has(host)) found.set(host, said);
+			}
+		if (hosts.every((host) => found.has(host))) return found;
+		await new Promise((resolve) => setTimeout(resolve, 25));
+	}
+	throw new Error("Caddy was not given every route with a sign-in");
+}
 
 const token = () => randomBytes(32).toString("base64url");
 
@@ -509,13 +551,15 @@ beforeAll(async () => {
 	clientOfMachine(1, "Immich");
 	clientOfMachine(2, "Grafana");
 	ids = { route: immich.id };
+	publicName();
 
 	const recorder = recordServers();
 	cleanup.push(() => recorder.stop());
+	const host = createHost({ NEO_HOST: "mock" });
 	app = await createApp({
 		db,
 		auth: createAuth(db, { now: () => T0, dataKey }),
-		host: createHost({ NEO_HOST: "mock" }),
+		host,
 		clock: () => T0,
 		dataKey,
 		config: {
@@ -549,6 +593,7 @@ beforeAll(async () => {
 			built.find((s) => s.routes.some((r) => r.url === mark)),
 		]),
 	) as typeof doors;
+	says = await saidByCaddy(host.caddy as MockCaddy, [APP, OTHER, PUBLIC]);
 	guest = await realGuest(immich);
 	credentials = paired(guest);
 	fake = await startFakeCloudflare({ tokens: { x: {} } });
@@ -757,8 +802,58 @@ async function opened(
 	return { status, body: JSON.stringify({ code: closed, sent: seen.frames }) };
 }
 
-/** A panel door's check request, as Caddy writes it for the host of an app. */
+/** A public name behind Cloudflare Access, as the Cloudflare side hands it to the gateway. */
+function publicName() {
+	const upstream = {
+		host: "172.30.1.2",
+		port: 80,
+		scheme: "http" as const,
+		tlsInsecure: false,
+	};
+	db.insert(stackIp)
+		.values({ stackId: "immich", service: "web", ip: upstream.host })
+		.run();
+	db.insert(publicHostname)
+		.values({
+			id: "h1",
+			kind: "stack",
+			stackId: "immich",
+			hostname: PUBLIC,
+			zone: "example.com",
+			service: "web",
+			port: upstream.port,
+			access: { mode: "access", emails: ["robin@example.com"] },
+			createdAt: T0,
+		})
+		.run();
+	db.insert(setting)
+		.values({
+			key: "gateway.tunnel",
+			value: {
+				input: {
+					port: 8444,
+					ingressPort: 8091,
+					hooksHostname: null,
+					panelHostname: null,
+					routes: [
+						{
+							host: PUBLIC,
+							to: { kind: "upstream", upstream },
+							pathPrefix: null,
+							cloudflareAccess: true,
+							check: { tellApp: false },
+						},
+					],
+				},
+			},
+			updatedAt: T0,
+		})
+		.run();
+}
+
+/** The check's request, as Caddy writes it for the host of an app. */
 const asCaddy = (host: string, method: string, page: boolean) => ({
+	...(says.has(host) ? { "x-neo-leads-to": says.get(host) as string } : {}),
 	"x-neo-listener": "svc-auth",
 	"x-forwarded-host": host,
 	"x-forwarded-for": HOME,
@@ -992,21 +1087,26 @@ describe("a guest is never the owner", () => {
 
 	test("the check opens nothing a guest was not given", async () => {
 		// the addresses with a sign-in do ask for it here: otherwise every answer below would be a plain refusal
-		for (const [host, status] of [
-			[APP, 302],
-			[OTHER, 302],
-			[DESKTOP, 401],
+		for (const [host, url, status] of [
+			[APP, "/check/address", 302],
+			[OTHER, "/check/address", 302],
+			[DESKTOP, "/check/address", 401],
+			// past the hold to the question about Cloudflare's pass, which is not set up here (`public-gate.test.ts`)
+			[PUBLIC, "/check/public", 403],
 		] as const) {
 			const answer = await doors.check.app.inject({
 				method: "GET",
-				url: "/check/address",
+				url,
 				headers: asCaddy(host, "GET", true),
 			});
 			expect(answer.statusCode, host).toBe(status);
 		}
+		expect(
+			db.select({ action: audit.action }).from(audit).all(),
+		).toContainEqual({ action: "app-login.refused public-unready" });
 		const findings: string[] = [];
 		// signing in as a stranger starts ends in a redirect with an id of its own each time: only the status is equal
-		for (const host of [APP, OTHER, DESKTOP, PANEL])
+		for (const host of [APP, OTHER, DESKTOP, PANEL, PUBLIC])
 			for (const { method, url } of plainRoutes("check"))
 				for (const page of [true, false]) {
 					const ask = async (credential: Credential | null) => {
@@ -1060,10 +1160,11 @@ describe("a guest is never the owner", () => {
 				[OTHER, false],
 				[DESKTOP, false],
 				[PANEL, false],
+				[PUBLIC, false],
 			] as const) {
 				const answer = await doors.check.app.inject({
 					method: "GET",
-					url: "/check/address",
+					url: host === PUBLIC ? "/check/public" : "/check/address",
 					headers: { ...asCaddy(host, "GET", true), ...credential.headers },
 				});
 				const where = `${credential.name} on ${host}`;
