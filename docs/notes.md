@@ -54,9 +54,14 @@ The list is grouped into Today, Yesterday, the ones you kept by a name, and olde
 
 ### Restore
 
-"Restore" makes the page read as the version did, on all your devices at once, and keeps the page as it was first, so "Undo" in the message (or restoring the "Before a restore" version) brings it back. Only the content is restored, not the title, tags or folder.
+"Restore" makes the page read as the version did, on all your devices at once, and keeps the page as it was first, so "Undo" in the message (or restoring the "Before a restore" version) brings it back. A page with nothing on it is not kept, so restoring onto one has no Undo. Only the content is restored, not the title, tags or folder.
 
-What another device had already sent when the restore happens is part of the page at that moment: it goes back with the rest, and is in the "Before a restore" version. What is typed into ordinary text and arrives afterwards stays on the page, also from a device that was offline. What is typed at that moment into a table, a code block, columns, a link or a block that the restored version does not have can be lost.
+What another device had already sent when the restore happens is part of the page at that moment: it goes back with the rest, and is in the "Before a restore" version. What is typed into ordinary text (paragraphs, headings, lists, links in them) and arrives afterwards stays on the page, also from a device that was offline, though it may stand at an odd spot where the restore changed the words around it. What is typed at that moment, or offline before it arrives, can be lost only here:
+
+- in a table, a code block, columns, or a quote of several paragraphs that the restore changes;
+- in a block that the restored version does not have, has in another place, or has as another kind of block (a picture or a table instead of text);
+- in a link that the restored version does not have;
+- in the caption of a picture or in an equation that the restore changes.
 
 ### How long they stay
 
