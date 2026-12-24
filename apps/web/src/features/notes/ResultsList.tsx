@@ -47,7 +47,9 @@ export function ResultsList({
 						<span className="min0 grow">
 							<span className="truncate nt-result-title">{node.title}</span>
 							<span className="truncate dim t11 nt-result-path">
-								{pathLabel(nodes, node.id)}
+								{node.entryOf
+									? `Entry in ${nodes.find((n) => n.id === node.entryOf)?.title ?? "a database"}`
+									: pathLabel(nodes, node.id)}
 								{node.tags.length > 0 ? ` · ${node.tags.join(", ")}` : ""}
 							</span>
 						</span>

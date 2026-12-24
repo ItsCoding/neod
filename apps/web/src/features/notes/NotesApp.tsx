@@ -1,4 +1,5 @@
 import type { NoteNode } from "@neo/shared";
+import { useQueryClient } from "@tanstack/react-query";
 import clsx from "clsx";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -28,6 +29,7 @@ import { PresenceChips } from "./PresenceChips";
 import {
 	type NotesApi,
 	NotesApiContext,
+	treeKey,
 	useNotesApi,
 	useNotesMutations,
 	useNotesSearch,
@@ -114,6 +116,7 @@ function NotesShell({
 	now,
 }: Omit<NotesAppProps, "api">) {
 	const toast = useToast();
+	const queryClient = useQueryClient();
 	const clock = now ?? Date.now;
 	const tree = useNotesTree();
 	const status = useNotesStatus();
@@ -166,12 +169,15 @@ function NotesShell({
 	const open = useCallback(
 		(id: string | null, state?: GoState) => {
 			setOwn(id);
-			writeLast(id);
+			const of = queryClient
+				.getQueryData<NoteNode[]>(treeKey)
+				?.find((n) => n.id === id)?.entryOf;
+			writeLast(of ?? id);
 			if (id) setPane("note");
 			if (state) onOpenNote?.(id, state);
 			else onOpenNote?.(id);
 		},
-		[onOpenNote],
+		[onOpenNote, queryClient],
 	);
 
 	useEffect(() => {
@@ -209,9 +215,28 @@ function NotesShell({
 		);
 	}, [selectedId, nodes]);
 
-	const selected = selectedId
-		? nodes.find((n) => n.id === selectedId)
+	const named = selectedId ? nodes.find((n) => n.id === selectedId) : undefined;
+	// The page of a database's entry is not shown on its own: its database is, with the entry in the panel.
+	const entryPage = named?.entryOf ? named : undefined;
+	const databaseOfEntry = entryPage
+		? nodes.find((n) => n.id === entryPage.entryOf)
 		: undefined;
+	const selected = entryPage ? databaseOfEntry : named;
+	const linked = useMemo(
+		() => entryPage && { pageId: entryPage.id, title: entryPage.title },
+		[entryPage],
+	);
+	const trashedPages = useMemo(
+		() =>
+			new Set(
+				nodes.filter((n) => n.entryOf && n.trashedAt !== null).map((n) => n.id),
+			),
+		[nodes],
+	);
+	const readTree = useCallback(
+		() => void queryClient.invalidateQueries({ queryKey: ["notes"] }),
+		[queryClient],
+	);
 	const livePage =
 		selected && selected.kind === "page" && selected.trashedAt === null
 			? selected
@@ -457,7 +482,7 @@ function NotesShell({
 						nodes={nodes}
 						onProblem={problem}
 						onToggle={toggle}
-						selectedId={selectedId}
+						selectedId={databaseOfEntry?.id ?? selectedId}
 					/>
 				)}
 			</div>
@@ -665,8 +690,13 @@ function NotesShell({
 										name={database.title}
 										now={clock}
 										onLive={setLive}
+										createSocket={createSocket}
+										linked={linked}
+										onLinkedClose={() => open(database.id, DONE)}
+										onTreeChanged={readTree}
 										pages={linkable}
 										readOnly={readOnly}
+										trashedPages={trashedPages}
 									/>
 								) : null}
 								{livePage && !database ? (
