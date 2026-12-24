@@ -92,6 +92,8 @@ export function InternalNameDialog({
 		edit?.access.kind === "cidrs" ? edit.access.cidrs.join(", ") : "",
 	);
 	const [desktopOnly, setDesktopOnly] = useState(edit?.auth === "neo");
+	// sign-in with neod is not one of the two choices of the switch: a save of such a name sends neither
+	const signIn = edit?.auth === "login";
 	const [busy, setBusy] = useState(false);
 	const [error, setError] = useState<string>();
 
@@ -153,8 +155,8 @@ export function InternalNameDialog({
 						service,
 						port,
 						access,
-						// without the desktop the switch is not shown: the stored choice stays
-						...(desktop ? { auth } : {}),
+						// without the switch (no desktop, or a name that asks for sign-in) the stored choice stays
+						...(desktop && !signIn ? { auth } : {}),
 					}),
 				);
 			} else {
@@ -283,7 +285,11 @@ export function InternalNameDialog({
 						/>
 					</Field>
 				) : null}
-				{desktop ? (
+				{signIn ? (
+					<p className="muted" style={{ margin: 0, fontSize: 13 }}>
+						This address asks for sign-in with neod.
+					</p>
+				) : desktop ? (
 					<Switch
 						label="Only through the neod desktop"
 						desc="The gateway lets a request through only for a signed-in neod desktop, WebSockets included."

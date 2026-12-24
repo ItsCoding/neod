@@ -3,6 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "@/features/auth/ConfirmDialog";
+import { trpcError } from "@/test/errors";
 import { InternalNameDialog } from "./InternalNameDialog";
 import { internalName } from "./test-fixtures";
 
@@ -182,5 +183,52 @@ describe("InternalNameDialog", () => {
 			access: { kind: "any" },
 		});
 		expect(mocks.add).not.toHaveBeenCalled();
+	});
+
+	const signInName = () =>
+		internalName({
+			label: "webapp",
+			id: "r1",
+			auth: "login",
+			routeId: "aaaaaaaaaaaa",
+		});
+
+	it("saving a name that asks for sign-in sends no auth", async () => {
+		const user = userEvent.setup();
+		renderDialog({ edit: signInName(), desktop: true });
+		const dialog = await screen.findByRole("dialog");
+		expect(
+			within(dialog).getByText("This address asks for sign-in with neod."),
+		).toBeTruthy();
+		expect(within(dialog).queryByRole("switch")).toBeNull();
+		await user.click(
+			within(dialog).getByRole("button", { name: "Save changes" }),
+		);
+		await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(1));
+		expect(Object.keys(mocks.update.mock.calls[0]?.[0])).not.toContain("auth");
+	});
+
+	it("a refused save shows the server's words and saves once", async () => {
+		mocks.update.mockRejectedValue(
+			trpcError(
+				"This address asks for sign-in with neod. Reload neod and change it under Sign-in.",
+				"BAD_REQUEST",
+			),
+		);
+		const user = userEvent.setup();
+		const { onOpenChange } = renderDialog({
+			edit: signInName(),
+			desktop: true,
+		});
+		const dialog = await screen.findByRole("dialog");
+		await user.click(
+			within(dialog).getByRole("button", { name: "Save changes" }),
+		);
+		expect(
+			await within(dialog).findByText(/Reload neod and change it/),
+		).toBeTruthy();
+		expect(mocks.update).toHaveBeenCalledTimes(1);
+		expect(screen.getAllByRole("dialog")).toHaveLength(1);
+		expect(onOpenChange).not.toHaveBeenCalled();
 	});
 });
