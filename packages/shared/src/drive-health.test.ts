@@ -109,9 +109,8 @@ describe("estimateLife", () => {
 		}
 		// also before a rate is known, and without a total
 		expect(
-			estimateLife(
-				input({ wearPercent: 100, totalBytes: null, fullDays: 0 }),
-			).kind,
+			estimateLife(input({ wearPercent: 100, totalBytes: null, fullDays: 0 }))
+				.kind,
 		).toBe("past");
 		expect(estimateLife(input({ wearPercent: 100, bytesPerDay: 0 })).kind).toBe(
 			"past",
@@ -146,9 +145,7 @@ describe("estimateLife", () => {
 		// a typed-in rating is used instead, as it was at 1 %
 		for (const wearPercent of [1, 2, 4])
 			expect(
-				estimateLife(
-					input({ wearPercent, totalBytes: 1e12, ratingTb: 300 }),
-				),
+				estimateLife(input({ wearPercent, totalBytes: 1e12, ratingTb: 300 })),
 			).toMatchObject({ kind: "rating", days: (300e12 - 1e12) / 200e9 });
 		// 10 TB at 2 %: 490 TB left, 2450 days
 		const long = estimateLife(input({ wearPercent: 2, totalBytes: 10e12 }));
@@ -235,9 +232,7 @@ describe("estimateLife", () => {
 							if (totalBytes !== null)
 								expect(basis, about).not.toContain("how much was written");
 						}
-		expect(
-			estimateLife(input({ wearPercent: 6, totalBytes: null })),
-		).toEqual(
+		expect(estimateLife(input({ wearPercent: 6, totalBytes: null }))).toEqual(
 			none(
 				"nothing",
 				"This drive says 6 % worn, but not (yet) how much was written to it.",

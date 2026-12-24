@@ -121,18 +121,16 @@ export const diskRouter = router({
 	 * asks every 5 s while it is in front; the helper reads `lsblk` and the mount table each time. Each drive gets the key its
 	 * health is kept under: a device name may be another drive's by the next look.
 	 */
-	drives: authedProcedure
-		.output(ListedDriveList)
-		.query(async ({ ctx }) => {
-			const list = await listDrives(ctx.deps.host.helper);
-			return {
-				...list,
-				drives: list.drives.map((drive) => ({
-					...drive,
-					key: driveKey("local", drive.id),
-				})),
-			};
-		}),
+	drives: authedProcedure.output(ListedDriveList).query(async ({ ctx }) => {
+		const list = await listDrives(ctx.deps.host.helper);
+		return {
+			...list,
+			drives: list.drives.map((drive) => ({
+				...drive,
+				key: driveKey("local", drive.id),
+			})),
+		};
+	}),
 
 	/** The newest scan of a root that has a tree (null before the first one), without the tree. */
 	latest: authedProcedure

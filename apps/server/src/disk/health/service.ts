@@ -703,8 +703,7 @@ export class DriveHealthService {
 		}
 		if (shortLife && health !== "warning" && health !== "failing") {
 			health = "warning";
-			text =
-				estimate.kind === "past" ? PAST_FIGURE_TEXT : SHORT_LIFE_TEXT;
+			text = estimate.kind === "past" ? PAST_FIGURE_TEXT : SHORT_LIFE_TEXT;
 		}
 
 		let facts: DriveHealthView["facts"] = null;

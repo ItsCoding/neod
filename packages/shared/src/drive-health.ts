@@ -2,13 +2,7 @@ import { z } from "zod";
 import { formatWritten } from "./bytes.js";
 import { BoxColor } from "./colors.js";
 import { BoxAway, DiskDayKey, DriveKey } from "./disk-use.js";
-import {
-	Drive,
-	DriveBus,
-	DriveId,
-	DriveList,
-	DRIVES_MAX,
-} from "./drives.js";
+import { DRIVES_MAX, Drive, DriveBus, DriveId, DriveList } from "./drives.js";
 import { BoxId } from "./ids.js";
 
 // The health of a drive (Disk > Drives). The root helper's `drive.health` asks the drive with smartctl and answers a `DriveReading`:

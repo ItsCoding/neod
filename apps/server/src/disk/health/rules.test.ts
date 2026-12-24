@@ -187,7 +187,12 @@ describe("the table of the judgement", () => {
 			{ badSectors: 3 },
 			"(5 more than a week ago)",
 		],
-		["reads that failed for good", ata({ reportedUncorrectable: 3 }), {}, "failed for good"],
+		[
+			"reads that failed for good",
+			ata({ reportedUncorrectable: 3 }),
+			{},
+			"failed for good",
+		],
 		["90 % worn", ata({ wearPercent: 90 }), {}, "90 % of its expected life"],
 		[
 			"90 % worn (NVMe)",

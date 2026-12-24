@@ -357,7 +357,9 @@ describe("wear", () => {
 	test("an attribute that means something else is not wear", () => {
 		// a WD SSD counts GB written in 233, a hard disk address mark errors in 202
 		expect(
-			wearOf(table(attribute(233, 100, 45_000, { name: "NAND_GB_Written_TLC" }))),
+			wearOf(
+				table(attribute(233, 100, 45_000, { name: "NAND_GB_Written_TLC" })),
+			),
 		).toBeNull();
 		expect(
 			wearOf(table(attribute(202, 1, 5, { name: "Data_Address_Mark_Errs" }))),

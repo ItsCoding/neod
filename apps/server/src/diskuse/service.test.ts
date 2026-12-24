@@ -622,10 +622,7 @@ describe("DiskUseService", () => {
 			coveredMs: 2 * DAY,
 		};
 		const add = () =>
-			store.flush(
-				{ states: [], apps: [], days: [sum], drives: [] },
-				() => DAY,
-			);
+			store.flush({ states: [], apps: [], days: [sum], drives: [] }, () => DAY);
 		const covered = () => db.select().from(diskDriveDay).get()?.coveredMs;
 		add();
 		expect(covered()).toBe(DAY);
