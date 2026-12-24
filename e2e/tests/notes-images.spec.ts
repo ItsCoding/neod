@@ -251,9 +251,7 @@ test.describe("Pictures in a note", () => {
 			await expect.poll(screen).not.toContain("stty");
 		};
 		const path = "\\/\\S+?\\/paste-\\d+-[0-9a-f]+\\.png";
-		const pasted = new RegExp(
-			`Look at these${path}and then${path}That is all`,
-		);
+		const pasted = new RegExp(`Look at these${path}and then${path}That is all`);
 		const done = page.getByText("2 pictures pasted as paths");
 		const hint = page.getByText(
 			"To paste the pictures too, press Shift+Insert.",
