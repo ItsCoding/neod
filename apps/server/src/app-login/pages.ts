@@ -14,10 +14,12 @@ export interface Page {
 	/** The app's host, shown under the title. */
 	host?: string;
 	lines: string[];
-	/** Links; the first is the one to take. */
-	actions?: Array<{ label: string; href: string }>;
-	/** Offers the passkey sign-in of guests under the links. */
+	/** Links; the first is the one to take, unless it is `quiet` or the page offers the passkey. */
+	actions?: Array<{ label: string; href: string; quiet?: boolean }>;
+	/** Offers the passkey sign-in of guests, above the links and as the one to take. */
 	passkey?: boolean;
+	/** A short note under the buttons. */
+	after?: string;
 	/** The page has buttons that `/guest.js` moves. */
 	script?: boolean;
 	/** HTML that `guest-pages.ts` made, its values escaped there. */
@@ -49,25 +51,27 @@ const dark = (prop: string, lightValue: string, darkValue: string) =>
 const FG = dark("color", "#0a0a0a", "#ededed");
 const MUTED = dark("color", "#575757", "#a1a1a1");
 export const MUTED_STYLE = MUTED;
-const LINE = dark("border-color", "#e6e6e8", "#242424");
-const BUTTON = `display:block;margin-top:10px;padding:11px 14px;border:1px solid;border-radius:8px;text-align:center;text-decoration:none;font-weight:600;${LINE};${FG}`;
-export const BUTTON_STYLE = BUTTON;
+export const LINE_STYLE = dark("border-color", "#d4d4d8", "#353535");
+export const SURFACE_STYLE = dark("background", "#fff", "#0a0a0a");
+// the values of the panel's buttons: the one to take is filled, the others are outlined
+const BLOCK = `display:block;box-sizing:border-box;width:100%;margin-top:10px;padding:11px 14px;border:1px solid;border-radius:8px;text-align:center;text-decoration:none;font:inherit;font-weight:600;cursor:pointer`;
+export const BUTTON_STYLE = `${BLOCK};${LINE_STYLE};${SURFACE_STYLE};${FG}`;
+export const PRIMARY_STYLE = `${BLOCK};${dark("border-color", "#0a0a0a", "#ededed")};${dark("background", "#0a0a0a", "#ededed")};${dark("color", "#fff", "#0a0a0a")}`;
 
 export function renderPage(page: Page): string {
 	const host =
 		page.host === undefined
 			? ""
 			: `<p style="margin:0 0 14px;font-family:ui-monospace,monospace;font-size:13px;word-break:break-all;${MUTED}">${escapeHtml(page.host)}</p>`;
-	const lines = page.lines
-		.map(
-			(line) => `<p style="margin:0 0 12px;${MUTED}">${escapeHtml(line)}</p>`,
-		)
-		.join("");
+	const paragraph = (line: string, style = "margin:0 0 12px") =>
+		`<p style="${style};text-wrap:balance;${MUTED}">${escapeHtml(line)}</p>`;
+	const lines = page.lines.map((line) => paragraph(line)).join("");
 	const actions = (page.actions ?? [])
-		.map(
-			(a) =>
-				`<a href="${escapeHtml(a.href)}" style="${BUTTON}">${escapeHtml(a.label)}</a>`,
-		)
+		.map((a, at) => {
+			const style =
+				at === 0 && !a.quiet && !page.passkey ? PRIMARY_STYLE : BUTTON_STYLE;
+			return `<a href="${escapeHtml(a.href)}" style="${style}">${escapeHtml(a.label)}</a>`;
+		})
 		.join("");
 	return [
 		`<!doctype html><html lang="en" style="color-scheme:dark;color-scheme:light dark">`,
@@ -76,13 +80,16 @@ export function renderPage(page: Page): string {
 		`<main style="width:100%;max-width:420px;text-align:center">`,
 		// small above the heading: the page is about the app, and neod says who asks
 		`<p style="margin:0 0 28px">${logoSvg(LOGO_HEIGHT)}</p>`,
-		`<h1 style="margin:0 0 10px;font-size:24px;line-height:1.3;font-weight:600">${escapeHtml(page.title)}</h1>`,
+		`<h1 style="margin:0 0 10px;font-size:24px;line-height:1.3;font-weight:600;text-wrap:balance">${escapeHtml(page.title)}</h1>`,
 		host,
 		lines,
-		actions,
 		page.passkey
-			? `<button type="button" id="signin" style="${BUTTON};width:100%;background:none;font:inherit;font-weight:600;cursor:pointer">Sign in with passkey</button>`
+			? `<button type="button" id="signin" style="${PRIMARY_STYLE}">Sign in with passkey</button>`
 			: "",
+		actions,
+		page.after === undefined
+			? ""
+			: paragraph(page.after, "margin:12px 0 0;font-size:13px"),
 		page.extra ?? "",
 		page.passkey || page.script
 			? `<p id="note" role="alert" style="margin:12px 0 0;${MUTED}"></p><script src="/guest.js"></script>`
@@ -92,6 +99,13 @@ export function renderPage(page: Page): string {
 }
 
 // ---- the pages -----------------------------------------------------------------------------------------------------
+
+/** The owner's way is on every such page, as the quieter button. */
+const asOwner = (href: string) => ({
+	label: "Continue as owner with neod",
+	href,
+	quiet: true,
+});
 
 export const askPage = (
 	app: string,
@@ -103,8 +117,14 @@ export const askPage = (
 	title: `Sign in to open ${app}`,
 	host,
 	lines: [],
-	actions: [{ label: "Continue as owner with neod", href: owner }],
-	...(passkey ? { passkey } : {}),
+	actions: [asOwner(owner)],
+	...(passkey
+		? {
+				passkey,
+				after:
+					"No passkey yet? Ask the person who runs this server for an invitation link.",
+			}
+		: {}),
 });
 
 export const networkPage = (
@@ -117,7 +137,7 @@ export const networkPage = (
 	title: `Sign in again to open ${app}`,
 	host,
 	lines: ["You are on a different network than when you signed in."],
-	actions: [{ label: "Continue as owner with neod", href: owner }],
+	actions: [asOwner(owner)],
 	...(passkey ? { passkey } : {}),
 });
 
@@ -166,21 +186,31 @@ export const expiredPage = (app: string | null, link: string | null): Page => ({
 			: [{ label: `Open ${app ?? "the app"} again`, href: link }],
 });
 
-/** `signOut`: the address that ends this browser's sign-in to the app, so that a shared browser is not stuck. */
-export const noAccessPage = (app: string, signOut?: string): Page => ({
+/**
+ * `signOut`: the address that ends this browser's sign-in to the app, so that a shared browser is not stuck. `apps`: the
+ * guest's own page.
+ */
+export const noAccessPage = (
+	app: string,
+	signOut?: string,
+	apps?: string,
+): Page => ({
 	status: 403,
 	title: `You can’t open ${app}`,
 	lines: [
 		"This app is not shared with you.",
 		"If you need it, ask the person who invited you.",
 	],
-	...(signOut ? { actions: [{ label: "Sign out", href: signOut }] } : {}),
+	actions: [
+		...(apps ? [{ label: "Your apps", href: apps }] : []),
+		...(signOut ? [{ label: "Sign out", href: signOut, quiet: true }] : []),
+	],
 });
 
 /** For a signed-in guest on the sign-in host: not theirs; whoever is the owner can go on as that. */
 export const notSharedPage = (app: string, owner: string): Page => ({
 	...noAccessPage(app),
-	actions: [{ label: "Continue as owner with neod", href: owner }],
+	actions: [{ label: "Your apps", href: "/" }, asOwner(owner)],
 });
 
 /** For a guest: the app is not opened, and why is the owner's business. */

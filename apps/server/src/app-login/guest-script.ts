@@ -125,12 +125,14 @@ export const GUEST_SCRIPT = `"use strict";
 	const open = async () => {
 		if (!secret) return say("Open your invitation link again.");
 		const answer = await post("/guest/invite/open", { secret });
-		if (answer.closed)
-			return say(
-				answer.closed === "used"
-					? "This link was used already. Sign in with your passkey, or ask for a new link."
-					: "This link no longer works. Ask for a new one.",
-			);
+		if (answer.closed === "used") {
+			byId("used").hidden = false;
+			return say("This link was used already. If you set up your passkey with it, sign in. If not, ask for a new link.");
+		}
+		if (answer.closed) return say("This link no longer works. Ask for a new one.");
+		// said before anything is tried, so that the link stays unused
+		if (!window.PublicKeyCredential)
+			return say("This browser can't use passkeys. Open the same link in a current Safari, Chrome, Firefox or Edge. The link has not been used up.");
 		byId("hello").textContent = "Hello, " + answer.name;
 		const list = byId("apps");
 		for (const app of answer.apps) {

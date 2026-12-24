@@ -166,9 +166,15 @@ export function createGate(state: AppLoginState): LoginGate {
 			!fromAnotherSite(request)) ||
 		isOpenPath(policy.openPaths, request.uri);
 
-	/** Where a guest ends the sign-in to this one app. */
-	const signOutOf = (host: string) =>
-		`https://${host}/.well-known/neo-login/logout`;
+	/** For a guest who was not given this app: their own page, and the end of this one app's sign-in. */
+	const notTheirs = (app: string, host: string): Page => {
+		const login = state.loginHost();
+		return noAccessPage(
+			app,
+			`https://${host}/.well-known/neo-login/logout`,
+			login ? `https://${login}/` : undefined,
+		);
+	};
 
 	const allow = (identity: Record<string, string> = {}): GateAnswer => ({
 		status: 204,
@@ -246,7 +252,7 @@ export function createGate(state: AppLoginState): LoginGate {
 						state.refuse("not-shared", request.ip, client.id);
 						// no redirect, and the grant stays: given the app again, it opens without a new sign-in
 						return isPageView(request.method, headers)
-							? page(noAccessPage(client.name, signOutOf(request.host)))
+							? page(notTheirs(client.name, request.host))
 							: text(403, "Refused by neod");
 					}
 					if (!client.policy.tellApp) return allow();
@@ -385,7 +391,7 @@ export function createGate(state: AppLoginState): LoginGate {
 					return fail("session-ended", again);
 				if (!mayOpen(state.db, who.personId, found.route.owner))
 					return page(
-						noAccessPage(found.client.name, signOutOf(host)),
+						notTheirs(found.client.name, host),
 						own ? [clearCookie(cookie)] : [],
 					);
 				personId = who.personId;
