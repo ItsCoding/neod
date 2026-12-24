@@ -1298,8 +1298,9 @@ describe("desktop.apps: routes that must not be left behind (R3 I1)", () => {
 		const link = await apps.create({ title: "NAS", url: NAS }, {});
 		// update() adds a route; the process dies before the row is updated
 		const realUpdate = db.update.bind(db);
-		db.update = (() => {
-			throw new Error("crash");
+		db.update = ((table: Parameters<typeof db.update>[0]) => {
+			if (table === desktopApp) throw new Error("crash");
+			return realUpdate(table);
 		}) as never;
 		await expect(
 			apps.update({ id: link.id, route: { ...route, auth: "none" } }, {}),

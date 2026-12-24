@@ -21,9 +21,14 @@ import {
 	type StackName,
 } from "@neo/shared";
 import { and, eq } from "drizzle-orm";
-import { forgetPortsWord, renewClient } from "../app-login/clients.js";
+import {
+	forgetPortsWord,
+	renewClient,
+	storedClient,
+} from "../app-login/clients.js";
 import type { Db } from "../db/open.js";
 import {
+	gatewayRoute,
 	publicHostname,
 	stackExposure,
 	stackPendingChange,
@@ -675,23 +680,36 @@ export class Publishing {
 			allow,
 		);
 		const before = new Set(servedServices(this.d.db, row.id));
-		this.d.db
-			.update(stackExposure)
-			// auth is written only when the call gave it: `previous` was read before the wait on Docker, and a setAuth that
-			// narrowed the name meanwhile must not be put back to the stale value (omitted: the choice stays, through a
-			// switch-off and on and through a rollback)
-			.set({
-				...next,
-				...(input.auth !== undefined ? { auth: input.auth } : {}),
-				updatedAt: this.d.clock(),
-			})
-			.where(eq(stackExposure.id, previous.id))
-			.run();
-		// here and not where the route is put: a stack's upstream is its container's address, which a deploy changes too
-		const oldId =
-			next.service === previous.service && next.port === previous.port
-				? null
-				: renewClient(this.d.db, "stack", row.id, previous.id);
+		const moved =
+			next.service !== previous.service || next.port !== previous.port;
+		const owner = ownerOf(row.id, previous.id);
+		let oldId: (() => void) | null = null;
+		let oldRoute: typeof gatewayRoute.$inferSelect | undefined;
+		// One transaction: the name never leads elsewhere under the id its passes had. The route built from the old place
+		// goes with it, so that nothing is told there under the new id; the sync below puts the new one.
+		this.d.db.transaction((tx) => {
+			tx.update(stackExposure)
+				// auth is written only when the call gave it: `previous` was read before the wait on Docker, and a setAuth that
+				// narrowed the name meanwhile must not be put back to the stale value (omitted: the choice stays, through a
+				// switch-off and on and through a rollback)
+				.set({
+					...next,
+					...(input.auth !== undefined ? { auth: input.auth } : {}),
+					updatedAt: this.d.clock(),
+				})
+				.where(eq(stackExposure.id, previous.id))
+				.run();
+			// here and not where the route is put: a stack's upstream is its container's address, which a deploy changes too
+			if (!moved || !storedClient(this.d.db, owner)) return;
+			oldId = renewClient(this.d.db, "stack", row.id, previous.id);
+			const its = and(
+				eq(gatewayRoute.ownerKind, "stack"),
+				eq(gatewayRoute.ownerRef, row.id),
+				eq(gatewayRoute.ownerSlot, previous.id),
+			);
+			oldRoute = tx.select().from(gatewayRoute).where(its).get();
+			tx.delete(gatewayRoute).where(its).run();
+		});
 		const refused = await this.syncSlot(row.id, previous.id);
 		if (refused && !(refused.error instanceof NotLiveError)) {
 			// a refused route leaves the name as it was: every column the update changed. Auth is compare-and-set: it goes back
@@ -717,7 +735,14 @@ export class Publishing {
 					})
 					.where(eq(stackExposure.id, previous.id))
 					.run();
-				oldId?.();
+				this.d.db.transaction((tx) => {
+					(oldId as (() => void) | null)?.();
+					if (oldRoute)
+						tx.insert(gatewayRoute)
+							.values(oldRoute)
+							.onConflictDoNothing()
+							.run();
+				});
 			} catch (restoreError) {
 				// the freed label was taken meanwhile (unique index): report it, the refusal below stays the answer
 				this.d.onError(restoreError);

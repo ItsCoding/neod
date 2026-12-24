@@ -251,6 +251,11 @@ export class RouteStore {
 		/** The caller knows that the address leads to something else now (a custom app given another origin). */
 		elsewhere?: boolean;
 	}): GatewayRoute {
+		// one transaction: a new id for the passes of an address is never there without what it is for
+		return this.db.$client.transaction(() => this.#put(input))();
+	}
+
+	#put(input: Parameters<RouteStore["put"]>[0]): GatewayRoute {
 		const ref = ownerRefOf(input.owner);
 		const slot = ownerSlotOf(input.owner);
 		const taken = this.db
@@ -368,7 +373,18 @@ export class RouteStore {
 	setAuth(
 		id: string,
 		auth: RouteAuth,
-		{ widen = false }: { widen?: boolean } = {},
+		options: { widen?: boolean } = {},
+	): GatewayRoute {
+		// one transaction: what the old value opened is never left behind by a change that was made
+		return this.db.$client.transaction(() =>
+			this.#setAuth(id, auth, options),
+		)();
+	}
+
+	#setAuth(
+		id: string,
+		auth: RouteAuth,
+		{ widen = false }: { widen?: boolean },
 	): GatewayRoute {
 		const existing = this.db
 			.select()
@@ -395,6 +411,10 @@ export class RouteStore {
 
 	/** Removes exactly the route of this owner and slot (no slot is the slot `""`). */
 	remove(owner: RouteOwner): boolean {
+		return this.db.$client.transaction(() => this.#remove(owner))();
+	}
+
+	#remove(owner: RouteOwner): boolean {
 		forgetPortsWord(this.db, owner.kind, ownerRefOf(owner), ownerSlotOf(owner));
 		// What comes under this owner next is another address. A stack's route also goes while its name is switched off.
 		if (owner.kind === "machine" || owner.kind === "app")
@@ -414,6 +434,10 @@ export class RouteStore {
 
 	/** Removes every route of one owner, whatever its slot; returns how many. */
 	removeAll(kind: RouteOwner["kind"], ref: string): number {
+		return this.db.$client.transaction(() => this.#removeAll(kind, ref))();
+	}
+
+	#removeAll(kind: RouteOwner["kind"], ref: string): number {
 		forgetPortsWord(this.db, kind, ref);
 		if (kind === "machine") renewClient(this.db, kind, ref);
 		return this.db

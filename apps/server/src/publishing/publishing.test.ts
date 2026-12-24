@@ -1497,6 +1497,52 @@ describe("publishing: direct port and LAN access", { timeout: 30_000 }, () => {
 		expect(id()).not.toBe(second);
 	});
 
+	test("a moved name with sign-in has no route under its new id until the new one is put", async () => {
+		await make("blog");
+		await addName("blog", { label: "docs" });
+		await deployed("blog");
+		await waitFor(() => stackRoutes().length === 1, "the route");
+		const owner = {
+			kind: "stack",
+			id: h.service.store.byName("blog")?.id ?? "",
+			slot: await nameId("blog"),
+		} as const;
+		saveClient(h.db, h.now.value, owner, {
+			name: "docs",
+			policy: DEFAULT_LOGIN_POLICY,
+			enabled: true,
+		});
+		const before = stackRoutes()[0]?.id;
+		const first = storedClient(h.db, owner)?.id;
+		// whatever stands between the change and the new route sees no route for the address, so nothing can be told there
+		const put = gateway.putRoute.bind(gateway);
+		let between: unknown = "not asked";
+		gateway.putRoute = async (input) => {
+			// the first put after the change; a later sync of everything puts it again
+			if (between === "not asked") between = stackRoutes().map((r) => r.id);
+			return put(input);
+		};
+		await editName("blog", { port: 8081 });
+		expect(between).toEqual([]);
+		expect(storedClient(h.db, owner)?.id).not.toBe(first);
+		expect(stackRoutes()[0]?.id).not.toBe(before);
+
+		// refused: the old route stands again, with the id its passes had
+		const kept = { route: stackRoutes()[0], id: storedClient(h.db, owner)?.id };
+		let refuse = true;
+		gateway.putRoute = async (input) => {
+			if (!refuse) return put(input);
+			refuse = false;
+			throw new NeoError("CONFLICT", "refused by the gateway");
+		};
+		await expect(editName("blog", { port: 9000 })).rejects.toThrow(
+			"refused by the gateway",
+		);
+		gateway.putRoute = put;
+		expect(stackRoutes()[0]?.id).toBe(kept.route?.id);
+		expect(storedClient(h.db, owner)?.id).toBe(kept.id);
+	});
+
 	test("a direct port is stored, needs a deploy, conflicts with another stack and cannot be neod's own", async () => {
 		await make("one");
 		await make("two");
