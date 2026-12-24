@@ -59,9 +59,9 @@ const NOT_TEXT =
 	/^(?:(?=.*\d)[-+.\d][\da-fotxz_:.+ -]*|y|n|yes|no|on|off|true|false|null)$/i;
 
 const INCLUDE =
-	"an include is not written in a form neod takes ({line}). Write a list of plain paths below the stack's folder (./sub/compose.yaml), or of entries with only path, env_file and project_directory, each such a path: letters, digits, spaces and . _ - + only, no address, no variable, and a name that looks like a number in quotes";
+	"an include is not written in a form neod takes ({line}). Write a list of plain paths below the stack's folder (./sub/compose.yaml), or of entries with only path, env_file and project_directory, each such a path: letters without accents (a to z), digits, spaces and . _ - + only, an @ only where a name begins, no address, no variable, and a name that looks like a number in quotes";
 const EXTENDS =
-	"an extends is not written in a form neod takes ({line}). Write the name of a service, or service and file, the file as a plain path below the stack's folder (./common.yaml): letters, digits, spaces and . _ - + only, no address, no variable, and a name that looks like a number in quotes";
+	"an extends is not written in a form neod takes ({line}). Write the name of a service, or service and file, the file as a plain path below the stack's folder (./common.yaml): letters without accents (a to z), digits, spaces and . _ - + only, an @ only where a name begins, no address, no variable, and a name that looks like a number in quotes";
 
 /** Whether `node` is a text that fits `form`, written on one line just as it is, so that every YAML reader has the same. */
 const isText = (node: unknown, form: RegExp, plain: string): boolean => {
