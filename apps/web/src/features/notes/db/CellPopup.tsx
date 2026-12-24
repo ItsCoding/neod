@@ -10,8 +10,11 @@ export function CellPopup({
 	anchor,
 	label,
 	onDismiss,
+	keepOnAnchor,
 	children,
 }: {
+	/** A click on what it belongs to leaves it open: the second one of a double click is one. */
+	keepOnAnchor?: boolean;
 	anchor: HTMLElement;
 	label: string;
 	/** Escape leaves without saving; anything else (a click elsewhere) saves what was typed. */
@@ -43,6 +46,22 @@ export function CellPopup({
 			event.preventDefault();
 			first.focus();
 			if (first instanceof HTMLInputElement) first.select();
+		},
+		onInteractOutside: (event: CustomEvent<{ originalEvent: Event }>) => {
+			if (!keepOnAnchor) return;
+			const at = anchorRef.current;
+			// On the phone a second tap lands on the dimmed page over the cell, not on the cell.
+			const pointer = event.detail.originalEvent as Partial<PointerEvent>;
+			const { left, right, top, bottom, width } = at.getBoundingClientRect();
+			const over =
+				width > 0 &&
+				pointer.clientX !== undefined &&
+				pointer.clientY !== undefined &&
+				pointer.clientX >= left &&
+				pointer.clientX <= right &&
+				pointer.clientY >= top &&
+				pointer.clientY <= bottom;
+			if (over || at.contains(event.target as Node)) event.preventDefault();
 		},
 		// The page gives the focus back to the cell itself.
 		onCloseAutoFocus: (event: Event) => event.preventDefault(),

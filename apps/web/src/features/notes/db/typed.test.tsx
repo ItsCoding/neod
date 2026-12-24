@@ -357,3 +357,35 @@ describe("a reload or a closed tab", () => {
 		expect(asks()).toBe(false);
 	});
 });
+
+describe("a double click on a cell", () => {
+	it.each([
+		["desktop", true],
+		["phone", false],
+	])("opens its editor, which stays (%s)", async (_, desktop) => {
+		mockViewport(desktop);
+		await mount();
+		await userEvent.dblClick(cell(TEXT));
+		await new Promise((done) => requestAnimationFrame(done));
+		expect(field("Note")).toBeTruthy();
+		expect(api.called("change")).toEqual([]);
+	});
+});
+
+it("keeps the sheet on the phone, where the second tap lands behind it", async () => {
+	mockViewport(false);
+	await mount();
+	cell(TEXT).getBoundingClientRect = () => new DOMRect(0, 0, 100, 30);
+	await userEvent.click(cell(TEXT));
+	const scrim = () => document.querySelector(".menu-scrim") as HTMLElement;
+	const tap = (clientY: number) =>
+		userEvent.pointer({
+			keys: "[MouseLeft]",
+			target: scrim(),
+			coords: { clientX: 10, clientY },
+		});
+	await tap(10);
+	expect(field("Note")).toBeTruthy();
+	await tap(300);
+	await waitFor(() => expect(noField("Note")).toBeNull());
+});

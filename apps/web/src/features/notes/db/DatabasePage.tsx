@@ -494,8 +494,14 @@ export function DatabasePage({
 	};
 
 	const open = (ref: Editing) => {
-		if (editing && cellKey(editing) === cellKey(ref)) {
-			if (!!editing.panel === !!ref.panel) return;
+		// The second click of a double one: the keyboard goes back into the editor.
+		const again =
+			editing &&
+			cellKey(editing) === cellKey(ref) &&
+			!!editing.panel === !!ref.panel;
+		if (again) {
+			leave.current?.focus();
+			return;
 		}
 		if (!settle()) return;
 		store.pin(ref.entry);
@@ -1275,6 +1281,7 @@ export function DatabasePage({
 			{editing && anchor && entry && column ? (
 				<CellPopup
 					anchor={anchor.isConnected ? anchor : (root.current ?? anchor)}
+					keepOnAnchor
 					key={cellKey(editing)}
 					label={`${column.name} of ${entry.title}`}
 					onDismiss={(reason) => {
