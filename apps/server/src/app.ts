@@ -274,6 +274,7 @@ import { createNotify } from "./notify/wiring.js";
 import { createPanelPolicy, registerOriginSource } from "./panel-policy.js";
 import { exposuresOf } from "./publishing/routes.js";
 import { Publishing } from "./publishing/service.js";
+import { retrying } from "./retrying.js";
 import { healthStatus } from "./routers/health.js";
 import { appRouter } from "./routers/index.js";
 import { SecretStore } from "./secrets/store.js";
@@ -1301,20 +1302,28 @@ export async function createApp(deps: AppDeps): Promise<FastifyInstance> {
 		attentionSources.push(() => created.attention());
 		app.addHook("onReady", async () => created.settle());
 		// restic containers a killed neo left behind hold the repository lock (review 7, N2-m3)
+		const sweepRestic = async () => {
+			const swept = await sweepResticContainers(deps.host.docker, {
+				jobRunning: jobRunningOf(jobs),
+				log: (message) => app.log.warn(message),
+			});
+			if (swept.length > 0)
+				app.log.info(
+					{ containers: swept },
+					"restic containers of an earlier start were removed",
+				);
+		};
+		const sweepAgain = retrying(sweepRestic);
+		app.addHook("onClose", async () => sweepAgain.stop());
 		app.addHook("onReady", async () => {
 			const sweepFailed = failed("restic container sweep failed");
-			// a sweep that fails never keeps neod from starting, now or before
-			await waitAMoment(async () => {
-				const swept = await sweepResticContainers(deps.host.docker, {
-					jobRunning: jobRunningOf(jobs),
-					log: (message) => app.log.warn(message),
+			// a sweep that fails never keeps neod from starting, now or before; it is made again later
+			const first = () =>
+				sweepRestic().catch((error) => {
+					sweepFailed(error);
+					sweepAgain.schedule();
 				});
-				if (swept.length > 0)
-					app.log.info(
-						{ containers: swept },
-						"restic containers of an earlier start were removed",
-					);
-			}, sweepFailed).catch(sweepFailed);
+			await waitAMoment(first, sweepFailed);
 		});
 	}
 	// Notifications (B7): e-mail and Web Push to neo's own app. The mock host of the e2e specs may name a fake push service (loopback

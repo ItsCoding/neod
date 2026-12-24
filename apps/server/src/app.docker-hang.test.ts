@@ -150,6 +150,51 @@ describe("neod while Docker does not answer", () => {
 		});
 	}, 60_000);
 
+	test("a removal of left-over containers that failed is made again after a pause", async () => {
+		const server = await usedServer();
+		const docker = server.host.docker;
+		// a restic container that a killed neod left: its job is no more, and it holds the repository's lock
+		const removed: string[] = [];
+		const containers = docker.containers.bind(docker);
+		const action = docker.containerAction.bind(docker);
+		docker.containers = async (filter) => [
+			...(await containers(filter)),
+			...(removed.length === 0
+				? [
+						{
+							id: "leftover",
+							name: "neo-restic-leftover",
+							state: "exited",
+							labels: { "dev.neo.backup": "1", "dev.neo.job": "job-of-before" },
+						} as never,
+					]
+				: []),
+		];
+		docker.containerAction = async (id, what) => {
+			if (id !== "leftover") return action(id, what);
+			removed.push(what);
+		};
+		let down = true;
+		everyCall(server.host, async (real, args) => {
+			if (down)
+				throw new NeoError("UNAVAILABLE", "docker did not finish in time");
+			return real(...args);
+		});
+		vi.useFakeTimers({
+			toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+		});
+		const app = await server.start();
+		const ready = app.ready();
+		await vi.advanceTimersByTimeAsync(5_000);
+		await ready;
+		expect(removed).toEqual([]);
+
+		down = false;
+		await vi.advanceTimersByTimeAsync(61_000);
+
+		expect(removed).toEqual(["remove"]);
+	}, 60_000);
+
 	test("no call it makes by itself is left to fail unheard", async () => {
 		const server = await usedServer();
 		const unheard: string[] = [];
