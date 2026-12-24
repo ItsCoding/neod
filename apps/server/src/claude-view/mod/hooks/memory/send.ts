@@ -59,6 +59,14 @@ export interface Runtime {
 	open?: string;
 	/** The answers as neod last gave them. */
 	server: Map<string, HelloProject>;
+	/** The last prompt a person typed at this terminal; what a quote is checked against. */
+	typed?: string;
+	/** The summary was asked for. */
+	told: boolean;
+	/** The id neod gave the folder's project. */
+	project?: { localId: string; id: string };
+	/** The memory tools while they are on the session's list. */
+	tools?: Promise<{ dispose: () => Promise<void> }>[];
 	timer?: { cancel: () => void };
 }
 
@@ -74,6 +82,7 @@ export const newRuntime = (config: Config): Runtime => ({
 	asking: false,
 	booted: false,
 	server: new Map(),
+	told: false,
 });
 
 // ------------------------------------------------------------------------------------------------------------- requests
@@ -192,7 +201,7 @@ const rowsRequest = (
 	...(waiting === undefined ? {} : { waiting }),
 });
 
-type Reply =
+export type Reply =
 	| { why: "ok"; data: Record<string, unknown> }
 	| { why: "refused" | "away" | "wait" | "rejected" | "blocked" };
 
@@ -213,11 +222,11 @@ export const REFUSED =
 	"neod refused this computer, so nothing is sent. Connect this computer again with a new command from neod’s Memory app (Computers, Add a computer), or remove the plugin: claude plugin marketplace remove neo-os";
 
 /** The one way out. */
-async function post(
+export async function post(
 	$: Api,
 	rt: Runtime,
-	path: "hello" | "answer" | "rows",
-	body: HelloRequest | AnswerRequest | RowsRequest,
+	path: "hello" | "answer" | "rows" | "summary" | "remember" | "mcp",
+	body: HelloRequest | AnswerRequest | RowsRequest | Record<string, unknown>,
 ): Promise<Reply> {
 	if (rt.refused || !(await mayLeave($))) return { why: "blocked" };
 	if ((await $.clock.now()) < rt.holdUntil) return { why: "wait" };
@@ -228,6 +237,9 @@ async function post(
 			headers: {
 				authorization: `Bearer ${rt.config.token}`,
 				"content-type": "application/json",
+				...(path === "mcp"
+					? { accept: "application/json, text/event-stream" }
+					: {}),
 			},
 			body: JSON.stringify(body),
 			redirect: "manual",

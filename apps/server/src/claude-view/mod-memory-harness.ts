@@ -6,7 +6,9 @@ import {
 	HelloRequest,
 	type MemoryAnswer,
 	type MemoryRow,
+	RememberRequest,
 	RowsRequest,
+	SummaryRequest,
 } from "@neo/shared";
 import { registerMemory } from "./mod/hooks/memory/ask.js";
 
@@ -48,6 +50,12 @@ export class Neod {
 	onRows: (() => void | Promise<void>) | undefined;
 	/** neod can draw facts now: only then is an Only facts folder taken. */
 	drawing = false;
+	/** What `summary` tells an approved folder. */
+	summary = "";
+	/** What `remember` answers. */
+	outcome: "added" | "known" | "contradiction" | "secret" = "added";
+	/** A `summary` is not answered until the test says so. */
+	slow: Promise<void> | undefined;
 	/** The next reply is lost after the request was taken. */
 	lose = false;
 	/** neod is asked too often, or cannot write just now. */
@@ -111,12 +119,15 @@ export class Neod {
 			if (this.status !== undefined)
 				return { status: this.status, ok: false, text: "" };
 			const path = url.split("/api/memory/device/")[1];
-			const schema =
-				path === "hello"
-					? HelloRequest
-					: path === "answer"
-						? AnswerRequest
-						: RowsRequest;
+			const schema = {
+				hello: HelloRequest,
+				answer: AnswerRequest,
+				rows: RowsRequest,
+				summary: SummaryRequest,
+				remember: RememberRequest,
+				// a JSON-RPC message of the tools
+				mcp: { safeParse: (data: unknown) => ({ success: true, data }) },
+			}[path as "hello"] as typeof HelloRequest;
 			if (this.busy) {
 				const { status, retryAfter } = this.busy;
 				return {
@@ -169,6 +180,30 @@ export class Neod {
 			}
 			return { localId: request.localId, ...this.told(request.localId) };
 		}
+		if (path === "summary" || path === "remember") {
+			const { localId } = data as { localId: string };
+			const { answer } = this.project(localId);
+			const approved = answer === "yes" || answer === "facts";
+			if (path === "summary") {
+				await this.slow;
+				return approved
+					? { text: this.summary, project: "p-garden" }
+					: { text: "" };
+			}
+			return approved
+				? { id: "f1", outcome: this.outcome }
+				: { stop: true, answer };
+		}
+		if (path === "mcp") {
+			const { params } = data as { params: { name: string } };
+			return {
+				jsonrpc: "2.0",
+				id: 1,
+				result: {
+					content: [{ type: "text", text: `RESULT of ${params.name}` }],
+				},
+			};
+		}
 		const request = data as RowsRequest;
 		await this.onRows?.();
 		const project = this.project(request.localId);
@@ -219,6 +254,8 @@ export interface Computer {
 	logs: string[];
 	toasts: string[];
 	commands: string[];
+	/** The tools on the session's list. */
+	tools: string[];
 	env: Record<string, string>;
 	redactions: number;
 }
@@ -243,6 +280,7 @@ export function computer(): Computer {
 		logs: [],
 		toasts: [],
 		commands: [],
+		tools: [],
 		env: { HOME },
 		redactions: 0,
 	};
@@ -419,15 +457,36 @@ export function claudeCode(
 				pc.commands.push(name);
 			},
 		},
+		tool: {
+			register: async ({ name }: { name: string }) => {
+				pc.tools.push(name);
+				return {
+					tool: `mcp__neo__${name}`,
+					dispose: async () => {
+						pc.tools = pc.tools.filter((t) => t !== name);
+					},
+				};
+			},
+		},
 	};
 	registerMemory(on as never, options);
 
 	/** Runs an event through the hooks that hear it, as Claude Code does. */
 	const emit = async (event: string, e: Record<string, unknown>) => {
-		const chain = hooks.filter((hook) => hook.event === event);
+		// a matcher that names a tool or a command hears that one only
+		const chain = hooks.filter(
+			(hook) =>
+				hook.event === event &&
+				["tool", "command"].every(
+					(key) =>
+						typeof hook.matcher[key] !== "string" ||
+						hook.matcher[key] === e[key],
+				),
+		);
 		const run = async (index: number, value: unknown): Promise<unknown> => {
 			const hook = chain[index];
-			if (!hook) return {};
+			// what the engine would do at the bottom: take the input as it arrived
+			if (!hook) return value;
 			return hook.handler($, value, (next) => run(index + 1, next));
 		};
 		return run(0, e);
@@ -456,6 +515,41 @@ export function claudeCode(
 			});
 			await settle();
 			return result as { text?: string };
+		},
+		/** A prompt is submitted; returns what enters the session. */
+		prompt: async (text: string, origin = "composer") => {
+			const result = await emit("prompt.submit", {
+				text,
+				origin: { kind: origin },
+				wait: false,
+			});
+			await settle();
+			return result as { text: string; context?: string[] };
+		},
+		/** The model calls a memory tool; returns what it reads. */
+		tool: async (
+			name: string,
+			args: Record<string, unknown> = {},
+			more: Record<string, unknown> = {},
+		) => {
+			const result = await emit("tool.call", {
+				tool: `mcp__neo__${name}`,
+				tool_use_id: "t1",
+				...args,
+				...more,
+			});
+			await settle();
+			return (result as { result?: string }).result;
+		},
+		/** `/neo-remember`, from where it came. */
+		remember: async (args: string, origin = "composer") => {
+			const result = await emit("command.run", {
+				command: "neo-remember",
+				args,
+				origin: { kind: origin },
+			});
+			await settle();
+			return (result as { text?: string }).text;
 		},
 	};
 }
