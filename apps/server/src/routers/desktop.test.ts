@@ -561,6 +561,7 @@ describe("desktop.services.setAuth", () => {
 	});
 
 	test("opening an address beside one that asks for sign-in takes the owner's step", async () => {
+		features.push("app-login");
 		const guarded = await stackRoute("notes", "notes", "neo", "aaaaaaaaaaaa");
 		const side = await stackRoute("notes", "side", "neo", "bbbbbbbbbbbb");
 		await caller().desktop.services.setAuth({
@@ -571,6 +572,29 @@ describe("desktop.services.setAuth", () => {
 			caller().desktop.services.setAuth({ routeId: side.id, auth: "none" }),
 		).rejects.toThrow(/notes asks for sign-in with neod.*widen: true/s);
 		expect(gateway.routes().find((r) => r.id === side.id)?.auth).toBe("neo");
+	});
+
+	test("with no address behind the sign-in, or without the feature, opening one needs the session only", async () => {
+		const first = await stackRoute("notes", "notes", "neo", "aaaaaaaaaaaa");
+		const side = await stackRoute("notes", "side", "neo", "bbbbbbbbbbbb");
+		const open = () =>
+			caller().desktop.services.setAuth({ routeId: side.id, auth: "none" });
+		const authOfSide = () =>
+			gateway.routes().find((r) => r.id === side.id)?.auth;
+
+		features.push("app-login");
+		await open();
+		expect(authOfSide()).toBe("none");
+
+		// an address left behind the sign-in from a time when the feature was on
+		await caller().desktop.services.setAuth({ routeId: side.id, auth: "neo" });
+		await caller().desktop.services.setAuth({
+			routeId: first.id,
+			auth: "login",
+		});
+		features = features.filter((f) => f !== "app-login");
+		await open();
+		expect(authOfSide()).toBe("none");
 	});
 
 	test("setting what it already is changes nothing", async () => {

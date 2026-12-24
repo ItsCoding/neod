@@ -327,7 +327,11 @@ export const desktopRouter = router({
 				if (!route || route.owner.kind === "panel")
 					throw new NeoError("NOT_FOUND", "No such app");
 				const gateway = ctx.services.gateway;
-				if (route.auth !== input.auth && input.auth === "none") {
+				if (
+					route.auth !== input.auth &&
+					input.auth === "none" &&
+					ctx.deps.config.features.includes("app-login")
+				) {
 					// opened beside an address that asks for sign-in: the owner's password step
 					// a stack's name that is switched off has no route, so its stack is asked as well
 					const beside =
