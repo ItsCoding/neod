@@ -2621,7 +2621,7 @@ export const appGrant = sqliteTable(
 	],
 );
 
-// Drive health and disk use (migration 0160, kind "neod"). `box` is "local" or a box id, `day` a local day `YYYY-MM-DD`, `drive`
+// Drive health and disk use (migration 0100, kind "neod"). `box` is "local" or a box id, `day` a local day `YYYY-MM-DD`, `drive`
 // a `DriveKey`. Two parts of neod write `disk_drive` and `disk_drive_day`: the counting and the drive health. An upsert sets only
 // the columns of its writer.
 
