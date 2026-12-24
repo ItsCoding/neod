@@ -37,6 +37,7 @@ import {
 } from "../db/schema.js";
 import {
 	type AllowOpening,
+	askedOnce,
 	assertOpeningAllowed,
 	assertStaysProtected,
 	labelHolders,
@@ -603,8 +604,9 @@ export class Publishing {
 
 	async addInternal(
 		input: InternalAddInput,
-		{ allow }: { allow?: AllowOpening } = {},
+		options: { allow?: AllowOpening } = {},
 	): Promise<Exposure> {
+		const allow = askedOnce(options.allow);
 		const row = this.require(input.name);
 		this.d.stacks.assertWeb(row.name);
 		this.validLabel(input.label);
@@ -700,8 +702,9 @@ export class Publishing {
 
 	async updateInternal(
 		input: InternalUpdateInput,
-		{ allow }: { allow?: AllowOpening } = {},
+		options: { allow?: AllowOpening } = {},
 	): Promise<Exposure> {
+		const allow = askedOnce(options.allow);
 		const row = this.require(input.name);
 		const previous = this.nameRow(row.id, input.id);
 		// before anything is written: a name that is switched off has no route that would refuse it later
@@ -781,32 +784,40 @@ export class Publishing {
 			// meanwhile through setAuth is not undone.
 			try {
 				const stored = this.routes.exposure(row.id, previous.id);
-				this.d.db
-					.update(stackExposure)
-					.set({
-						label: previous.label,
-						service: previous.service,
-						port: previous.port,
-						enabled: previous.enabled,
-						access: previous.access,
-						// a switch to `login` stays stored: putting the old value back would open it, and needs more than this
-						...(input.auth !== undefined &&
-						input.auth !== "login" &&
-						stored?.auth === input.auth
-							? { auth: previous.auth }
-							: {}),
-						updatedAt: previous.updatedAt,
-					})
+				const now = this.d.db
+					.select()
+					.from(stackExposure)
 					.where(eq(stackExposure.id, previous.id))
-					.run();
-				this.d.db.transaction((tx) => {
-					(oldId as (() => void) | null)?.();
-					if (oldRoute)
-						tx.insert(gatewayRoute)
-							.values(oldRoute)
-							.onConflictDoNothing()
-							.run();
-				});
+					.get();
+				// only what this change wrote is taken back: a change made meanwhile stays, with the id and the route it made
+				if (now && asRead(now) === asRead(next)) {
+					this.d.db
+						.update(stackExposure)
+						.set({
+							label: previous.label,
+							service: previous.service,
+							port: previous.port,
+							enabled: previous.enabled,
+							access: previous.access,
+							// a switch to `login` stays stored: putting the old value back would open it, and needs more than this
+							...(input.auth !== undefined &&
+							input.auth !== "login" &&
+							stored?.auth === input.auth
+								? { auth: previous.auth }
+								: {}),
+							updatedAt: previous.updatedAt,
+						})
+						.where(eq(stackExposure.id, previous.id))
+						.run();
+					this.d.db.transaction((tx) => {
+						(oldId as (() => void) | null)?.();
+						if (oldRoute)
+							tx.insert(gatewayRoute)
+								.values(oldRoute)
+								.onConflictDoNothing()
+								.run();
+					});
+				}
 			} catch (restoreError) {
 				// the freed label was taken meanwhile (unique index): report it, the refusal below stays the answer
 				this.d.onError(restoreError);

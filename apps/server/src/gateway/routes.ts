@@ -152,6 +152,17 @@ export type AllowOpening = (opening: Opening) => void;
 export const openFirst = (label: string) =>
 	`open ${label} itself first with \`sudo neo gateway route-auth ${label} none\` on the server`;
 
+/** One password covers every opening of one change: a confirmation counts once, so it is asked for once. */
+export function askedOnce(allow?: AllowOpening): AllowOpening | undefined {
+	if (!allow) return undefined;
+	let asked = false;
+	return (opening) => {
+		if (asked) return;
+		allow(opening);
+		asked = true;
+	};
+}
+
 /** Throws unless there is nothing to open or the call may. Without `allow` a call may not. */
 export function assertOpeningAllowed(
 	opening: Opening | null,

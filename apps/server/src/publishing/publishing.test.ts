@@ -1633,6 +1633,33 @@ describe("publishing: direct port and LAN access", { timeout: 30_000 }, () => {
 		else expect([name?.label, w.id()]).toEqual(["papers", first]);
 	});
 
+	test("a refused change does not write its old values over one made meanwhile", async () => {
+		const w = await namedWithSignIn();
+		const id = await nameId("blog");
+		const put = gateway.putRoute.bind(gateway);
+		let other: string | undefined;
+		gateway.putRoute = async (input) => {
+			if (!("port" in input.upstream) || input.upstream.port !== 9000)
+				return put(input);
+			// another change of the same name lands while this one is at the gateway
+			h.db
+				.update(stackExposure)
+				.set({ port: 9001, updatedAt: h.now.value + 1 })
+				.where(eq(stackExposure.id, id))
+				.run();
+			other = w.id();
+			throw new NeoError("CONFLICT", "The name is taken");
+		};
+		try {
+			await expect(editName("blog", { port: 9000 })).rejects.toThrow(/taken/);
+		} finally {
+			gateway.putRoute = put;
+		}
+		expect((await publishing.get("blog")).internal[0]?.port).toBe(9001);
+		// nor the id of the passes it had before
+		expect(w.id()).toBe(other);
+	});
+
 	test("a move that cannot be written whole changes nothing", async () => {
 		const w = await namedWithSignIn();
 		const first = w.id();
