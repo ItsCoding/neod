@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
 	chmodSync,
 	existsSync,
@@ -9,7 +10,6 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { statfs } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
 	NEO_ITEM_ID,
@@ -22,6 +22,7 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { backupRun } from "../../db/schema.js";
 import type { JobImpl } from "../../jobs/service.js";
+import { tarEntries } from "../browse/tar-zip.js";
 import {
 	APP_COMPOSE,
 	type DockerBackupRig,
@@ -49,8 +50,6 @@ let conversations: () => Promise<{
 	mark: string | null;
 	partial?: true;
 } | null>;
-/** What is free on neod's disk, when a test says so. */
-let free: number | undefined;
 
 const write = (path: string, text: string, mode = 0o600) => {
 	mkdirSync(join(path, ".."), { recursive: true });
@@ -84,18 +83,12 @@ beforeEach(async () => {
 	const memory = at("memory");
 	write(join(memory, "p1", "s1.mem"), "sealed");
 	conversations = async () => ({ dir: memory, mark: null });
-	free = undefined;
 
 	const holder: { rig?: DockerBackupRig } = {};
 	const deps = () => (holder.rig as DockerBackupRig).jobDeps;
 	rig = await dockerBackupRig({
 		extraJobs: [
-			createNeoBackupJob(deps, {
-				free: (async (path: string) =>
-					free === undefined
-						? statfs(path)
-						: { bsize: 1, bavail: free }) as typeof statfs,
-			}) as JobImpl<unknown>,
+			createNeoBackupJob(deps) as JobImpl<unknown>,
 			createNeoRestoreJob(deps, {
 				outcomeWaitMs: 200,
 				outcomePollMs: 10,
@@ -381,7 +374,7 @@ describe("Memory's conversations in neod's backup", () => {
 		);
 	});
 
-	test("when they cannot be read, the run goes through, says so, is not complete and forgets nothing", async () => {
+	test("when they cannot be read, the run goes through, says so, is not complete and keeps the last that has them", async () => {
 		await short();
 		await scheduled();
 		conversations = async () => {
@@ -410,7 +403,7 @@ describe("Memory's conversations in neod's backup", () => {
 		expect(lastRun()).toMatchObject({ warnings: 1 });
 	});
 
-	/** As a NAS hands them out: with its mark, and read by neod, which hands the run a copy. */
+	/** As a NAS hands them out: with its mark, and read by neod itself. */
 	const onShare = (extra: { partial?: true } = {}) => {
 		const mark = join(base, "memory", ".neo-memory");
 		write(mark, "mark");
@@ -421,44 +414,79 @@ describe("Memory's conversations in neod's backup", () => {
 		});
 		return mark;
 	};
-	const inSnapshot = () =>
-		[...(rig.restic.repo?.snapshots.at(-1)?.files?.keys() ?? [])]
-			.filter((path) => path.startsWith("/neo-self/memory/"))
-			.sort();
+	const snapshots = () => rig.restic.repo?.snapshots ?? [];
+	const ofNeod = () => snapshots().filter((s) => s.tags.includes("item:neo"));
+	const archives = () =>
+		snapshots().filter((s) => s.tags.includes("part:conversations"));
+	/** What the newest archive holds. */
+	const inArchive = async () => {
+		const out: Record<string, string> = {};
+		const data = archives().at(-1)?.files?.get("/conversations.tar");
+		for await (const entry of tarEntries(
+			(async function* () {
+				yield data ?? Buffer.alloc(0);
+			})(),
+		)) {
+			const parts: Buffer[] = [];
+			for await (const chunk of entry.body) parts.push(chunk);
+			out[entry.name] = Buffer.concat(parts).toString();
+		}
+		return out;
+	};
+	const long = join("p3", `${"x".repeat(60)}`, `${"y".repeat(60)}.mem`);
 
-	test("from a share they are copied by neod first, and the run reads the copy", async () => {
-		const mark = onShare();
-		write(join(base, "memory", "p2", "s2.mem"), "sealed 2");
-		// what the share does after that loses nothing
-		rig.restic.onBackup = () => rmSync(mark);
+	test("from a share they go into the repository as neod reads them, and nothing of them is written to neod's disk", async () => {
+		onShare();
+		write(join(base, "memory", "p2", "s2.mem"), "sealed 2".repeat(300));
+		write(join(base, "memory", long), "a long name");
+		rig.restic.onBackup = (spec) => {
+			const staged = spec.mounts.find(
+				(m) => m.target === "/neo-self/database",
+			)?.source;
+			expect(readdirSync(join(staged as string, ".."))).not.toContain("memory");
+		};
 		await backup();
 		items.ledger.settle();
-		expect(mountOfMemory()?.source).toContain(stagingBase());
-		expect(inSnapshot()).toEqual([
-			"/neo-self/memory/.neo-memory",
-			"/neo-self/memory/p1/s1.mem",
-			"/neo-self/memory/p2/s2.mem",
-		]);
+		// no container is given the share
+		for (const { spec } of rig.restic.calls)
+			for (const mount of spec.mounts)
+				expect(mount.source).not.toContain(join(base, "memory"));
+		expect(await inArchive()).toEqual({
+			".neo-memory": "mark",
+			"p1/s1.mem": "sealed",
+			"p2/s2.mem": "sealed 2".repeat(300),
+			[long]: "a long name",
+		});
+		// as the page about restoring by hand has it
+		const listed = spawnSync("tar", ["-t"], {
+			input: archives()[0]?.files?.get("/conversations.tar"),
+			encoding: "utf8",
+		});
+		expect(listed.stderr).toBe("");
+		expect(listed.stdout.trim().split("\n")).toContain(long);
+		expect(ofNeod()).toHaveLength(1);
+		expect(ofNeod()[0]?.tags).toContain("conversations:apart");
 		expect(lastRun()?.warnings ?? 0).toBe(0);
 		expect(lastRun()?.error).toBeNull();
 		expect(stagedRuns()).toEqual([]);
+		// the archive is no backup of neod by itself
+		expect(await items.points(NEO_ITEM_ID)).toHaveLength(1);
 	});
 
 	test("a file that refuses to be read is said to be missing, and everything else is backed up", async () => {
 		onShare();
 		write(join(base, "memory", "p2", "s2.mem"), "sealed 2");
 		chmodSync(join(base, "memory", "p2", "s2.mem"), 0o000);
-		await short();
 		await scheduled();
-		await scheduled();
-		expect(inSnapshot()).toContain("/neo-self/memory/p1/s1.mem");
-		expect(inSnapshot()).not.toContain("/neo-self/memory/p2/s2.mem");
+		expect(Object.keys(await inArchive())).toEqual([
+			".neo-memory",
+			"p1/s1.mem",
+		]);
 		expect(lastRun()).toMatchObject({
 			result: "succeeded",
 			warnings: 1,
 			error: expect.stringContaining("Not all conversations of Memory"),
 		});
-		expect(rig.restic.forgets).toEqual([]);
 		expect(items.attention()).toContainEqual(
 			expect.objectContaining({ title: "Backup of neod is not complete" }),
 		);
@@ -476,21 +504,26 @@ describe("Memory's conversations in neod's backup", () => {
 				await backup();
 				items.ledger.settle();
 				expect(lastRun()).toMatchObject({ result: "succeeded", warnings: 1 });
-				expect(rig.restic.repo?.snapshots.at(-1)?.paths).toContain(
-					"/neo-self/database",
-				);
+				expect(ofNeod().at(-1)?.paths).toContain("/neo-self/database");
 			} finally {
 				chmodSync(join(base, below), 0o700);
 			}
 		},
 	);
 
-	test("no room on neod's disk for the copy leaves them out, and says so", async () => {
+	test("a repository that does not take the archive does not fail the rest, which says so", async () => {
 		onShare();
-		free = 0;
+		const { runOnceStream } = rig.restic;
+		const docker = rig.h.host.docker as { runOnceStream: unknown };
+		docker.runOnceStream = (spec: Parameters<typeof runOnceStream>[0]) => {
+			const child = runOnceStream(spec);
+			child.kill();
+			return child;
+		};
 		await backup();
 		items.ledger.settle();
-		expect(mountOfMemory()).toBeUndefined();
+		expect(archives()).toEqual([]);
+		expect(ofNeod().at(-1)?.tags).not.toContain("conversations:apart");
 		expect(lastRun()).toMatchObject({
 			result: "succeeded",
 			warnings: 1,
@@ -502,12 +535,102 @@ describe("Memory's conversations in neod's backup", () => {
 		onShare({ partial: true });
 		await backup();
 		items.ledger.settle();
-		expect(inSnapshot()).toContain("/neo-self/memory/p1/s1.mem");
+		expect(await inArchive()).toHaveProperty("p1/s1.mem");
 		expect(lastRun()).toMatchObject({
 			result: "succeeded",
 			warnings: 1,
 			error: expect.stringContaining("Not all conversations of Memory"),
 		});
+	});
+
+	test("old backups go on being cleaned up without them, but the newest that has them all stays, with its archive", async () => {
+		await short();
+		onShare();
+		await scheduled();
+		const complete = ofNeod()[0]?.id;
+		// from now on a file refuses to be read, and later the share is away
+		write(join(base, "memory", "p2", "s2.mem"), "sealed 2");
+		chmodSync(join(base, "memory", "p2", "s2.mem"), 0o000);
+		await scheduled();
+		await scheduled();
+		conversations = async () => {
+			throw new Error("The NAS share nas1 is not mounted");
+		};
+		await scheduled();
+		await scheduled();
+		expect(ofNeod()).toHaveLength(2);
+		expect(ofNeod()[0]?.id).toBe(complete);
+		expect(archives()).toHaveLength(1);
+		expect(await inArchive()).toHaveProperty("p1/s1.mem", "sealed");
+		// it is there again: one complete backup, and its archive
+		chmodSync(join(base, "memory", "p2", "s2.mem"), 0o600);
+		onShare();
+		await scheduled();
+		expect(ofNeod()).toHaveLength(1);
+		expect(ofNeod()[0]?.id).not.toBe(complete);
+		expect(archives()).toHaveLength(1);
+		expect(await inArchive()).toHaveProperty("p2/s2.mem", "sealed 2");
+	});
+
+	describe("restored from such a backup", () => {
+		const restored = async () => {
+			const [point] = await items.points(NEO_ITEM_ID);
+			const { jobId } = await items.restore({
+				itemId: NEO_ITEM_ID,
+				pointId: point?.pointId as string,
+				what: { kind: "whole" },
+				where: "copy",
+			});
+			await rig.done(jobId);
+			const view = rig.h.jobs.get(jobId);
+			expect(view?.state).toBe("succeeded");
+			return {
+				note: view?.result?.note,
+				folder: join(view?.result?.restoredTo as string, "neo-self"),
+			};
+		};
+
+		test("they are where every other backup has them", async () => {
+			onShare();
+			write(join(base, "memory", long), "a long name");
+			await backup();
+			const { folder, note } = await restored();
+			expect(note).toBeUndefined();
+			expect(readFileSync(join(folder, "memory", "p1", "s1.mem"), "utf8")).toBe(
+				"sealed",
+			);
+			expect(readFileSync(join(folder, "memory", long), "utf8")).toBe(
+				"a long name",
+			);
+			expect(statSync(join(folder, "memory", long)).mode & 0o777).toBe(0o600);
+		});
+
+		test.each([
+			["is gone", null],
+			["holds a name that leads elsewhere", "../../elsewhere"],
+			["is cut off", "cut"],
+		])(
+			"an archive that %s: everything else is restored, and it says so",
+			async (_what, name) => {
+				onShare();
+				await backup();
+				const archive = archives()[0];
+				const file = archive?.files?.get("/conversations.tar") as Buffer;
+				if (name === null)
+					rig.restic.repo?.snapshots.splice(
+						snapshots().indexOf(archive as never),
+						1,
+					);
+				else if (name === "cut")
+					archive?.files?.set("/conversations.tar", file.subarray(0, 600));
+				else file.write(`${name}\0`, 0);
+				const { folder, note } = await restored();
+				expect(note).toContain("could not be read");
+				expect(existsSync(join(folder, "memory"))).toBe(false);
+				expect(existsSync(join(folder, "..", "..", "elsewhere"))).toBe(false);
+				expect(existsSync(join(folder, "database", "neo.db"))).toBe(true);
+			},
+		);
 	});
 
 	test("none stored: nothing is missing", async () => {

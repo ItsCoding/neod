@@ -21,8 +21,13 @@ count towards these; `docs/backups.md` says how long each stays.
 | Memory’s conversations | With the feature `memory`: the stored conversations as they are, sealed with keys that are in the database, from neod’s disk or from the NAS. Not the search index, which is built again. |
 
 When the conversations cannot be read (they are on the NAS and it does not answer), the rest is backed up, the run is marked
-**Saved with warnings** and says so, and no older backup is removed by that run. A restore puts them into
-`/var/lib/neo/memory-restored`, never over the ones that are there; `docs/memory.md` says what neod then does.
+**Saved with warnings** and says so. Older backups are cleaned up as usual, but the newest one that has all the conversations is
+kept, however old it gets. A restore puts them into `/var/lib/neo/memory-restored`, never over the ones that are there;
+`docs/memory.md` says what neod then does.
+
+Conversations on the NAS are read by neod itself (a NAS may refuse root) and go straight into the repository, as one archive in a
+snapshot of its own (tag `part:conversations`), which belongs to the backup made in the same run. Nothing of them is written to
+neod's disk. neod restores the two together and removes the archive with its backup.
 
 **Not in it:** machines (back them up as their own items), stack volumes (they are backed up with their stacks), NAS content,
 neod Drop files, caches, jobs, uploads and exports. Files that neod keeps outside its own folders are not in it either: the
@@ -164,6 +169,16 @@ The restored tree is `/var/tmp/restore/neo-self/`:
 | `stack-files/generated` | `/var/lib/neo/stacks` |
 | `desktop/wallpaper`, `desktop/icons` | `/var/lib/neo/desktop/wallpaper`, `/var/lib/neo/desktop/icons` |
 | `notes-files` | `/var/lib/neo/notes` |
+| `memory` | `/var/lib/neo/memory-restored`; neod puts back what is missing when it starts |
+
+A backup with the tag `conversations:apart` has Memory's conversations in an archive of their own. Take the `run:<id>` tag of the
+backup you restored, look up the archive with the same id, and unpack it (before `unset RESTIC_PASSWORD`):
+
+```sh
+eval $RUN -v $REPO:/repo:ro "$IMAGE" -r /repo --no-lock snapshots --tag part:conversations,of:<id>
+sudo install -d -o neo -g neo -m 700 /var/tmp/restore/neo-self/memory
+eval $RUN -v $REPO:/repo:ro "$IMAGE" -r /repo --no-lock dump <ID> /conversations.tar | sudo -u neo tar -x -C /var/tmp/restore/neo-self/memory
+```
 
 Give everything to the neo user (`sudo chown -R neo:neo <path>`), then `sudo systemctl start neo`.
 

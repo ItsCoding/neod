@@ -182,11 +182,11 @@ The index and the model stay when `memory` is switched off, until `uninstall.sh 
 - **A move takes what neod knows.** On the old place it removes only the files it has copied and checked (and what you have
   deleted), and folders only when they are empty. Anything else stays; the Storage page says how many files and how much
   space. A file with other content under a name neod is about to use is set aside as `…mem.kept`, not written over.
-- **The conversations are in neod's backup**, sealed as they are stored, from wherever they are. From the NAS, neod first
-  copies them to its own disk for the run and removes the copy after it, so a NAS that refuses root can be backed up. When
-  they cannot be read (all or some), there is no room for the copy, or a move or a restore is under way, the backup of
-  everything else goes through, says in its result and on Home that conversations are missing, and does not count as
-  complete: nothing older is removed.
+- **The conversations are in neod's backup**, sealed as they are stored, from wherever they are. From the NAS, neod
+  reads them itself, so a NAS that refuses root can be backed up, and hands them straight to the repository: nothing of
+  them is written to neod's own disk for it. When they cannot be read (all or some), or a move or a restore is under way,
+  the backup of everything else goes through, says in its result and on Home that conversations are missing, and does not
+  count as complete. Older backups are cleaned up as usual, but the newest one that has all the conversations is kept.
 - Beside them, never backed up: the list of what was deleted and decided (`/var/lib/neo/memory-deletions/`), the search
   index (`/var/lib/neo/memory-index/`) and its model (`/var/lib/neo/memory-model/`).
 - **The search index holds readable text on neod's own disk, open only to neod and root, never on the NAS and never in the

@@ -55,7 +55,10 @@ const io = () => ({
 function deps(over: Partial<RestoreSelfDeps> = {}): RestoreSelfDeps {
 	return {
 		uid: () => uid,
-		docker: { runOnce: restic.runOnce },
+		docker: {
+			runOnce: restic.runOnce,
+			runOnceStream: restic.runOnceStream as never,
+		},
 		mount: async (spec, dir) => {
 			mounts.push({ ...spec, dir });
 		},

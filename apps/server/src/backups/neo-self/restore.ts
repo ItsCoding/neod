@@ -19,6 +19,7 @@ import {
 } from "../docker/restic.js";
 import { GIVE_TO_NEO_SCRIPT } from "../folders/jobs.js";
 import { setupOf } from "./backup.js";
+import { restoreConversations } from "./conversations-stream.js";
 import { peekSwapResult } from "./report.js";
 import { runningStacks, stopStacksForSwap } from "./stacks.js";
 import { BEFORE_PREFIX, preflightSwap, SwapRefused } from "./swap.js";
@@ -35,6 +36,10 @@ const Common = {
 	image: z.string().min(3).max(300),
 	snapshotId: z.string().regex(/^[a-f0-9]{8,64}$/),
 };
+
+/** Said when the backup has them and they could not be had: everything else is restored. */
+export const CONVERSATIONS_NOT_READ =
+	"The conversations of Memory in this backup could not be read, so they are not among what was restored";
 
 const STAGED_RESTORE = /^\/.+\/neo-self\/[0-9]{8}-[0-9]{4}(-[0-9]{1,3})?$/;
 
@@ -161,6 +166,13 @@ export function createNeoRestoreJob(
 					})
 					.catch(() => {});
 				if (out.code !== 0) throw new Error(resticFailure(out.lines, out.code));
+				const conversations = await restoreConversations({
+					setup: { ...setup, docker: ctx.host.docker },
+					snapshot: snap,
+					folder,
+					signal: ctx.signal,
+					log: (line) => ctx.log(line),
+				});
 				ctx.step(1, "done");
 				if (!inPlace)
 					return {
@@ -170,6 +182,7 @@ export function createNeoRestoreJob(
 						restoredTo: folder,
 						keptAside: null,
 						preRestoreCopy: null,
+						...(conversations ? {} : { note: CONVERSATIONS_NOT_READ }),
 					};
 
 				// in place: the staged tree must hold what the swap needs, then root takes over
@@ -255,7 +268,7 @@ export function createNeoRestoreJob(
 					restoredTo: null,
 					keptAside: join(p.restoredRoot, `${BEFORE_PREFIX}${p.stagingId}`),
 					preRestoreCopy: p.meta.preRestoreCopy,
-					note: "neod restarts with the restored data; the result follows after the restart",
+					note: `neod restarts with the restored data; the result follows after the restart${conversations ? "" : `. ${CONVERSATIONS_NOT_READ}`}`,
 				};
 			} catch (error) {
 				// nothing was swapped in: the staged copy of an in-place restore is of no use (a copy for the owner stays, as far as it got)

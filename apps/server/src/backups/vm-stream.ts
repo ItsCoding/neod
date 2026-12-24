@@ -22,8 +22,12 @@ import { SNAPSHOT_ID } from "./vm-restic.js";
 // neod mounts shares `hard`, so a NAS that goes away fails nothing by itself: restic waits for ever, and a running machine
 // would stay on its layer for as long. Both ways therefore fail when no byte moved for `STALL_MS`.
 
-/** The files of a streamed backup are named after the disk's target: `vda.qcow2`. Nothing else reaches restic's argv. */
-const FILENAME = /^(?:vd|sd|nvme|hd)[a-z0-9]{1,4}\.qcow2$/;
+/**
+ * The files of a streamed backup are named after the disk's target, `vda.qcow2`, or they are the archive of Memory's conversations
+ * (`neo-self/conversations-stream.ts`). Nothing else reaches restic's argv.
+ */
+const FILENAME =
+	/^(?:(?:vd|sd|nvme|hd)[a-z0-9]{1,4}\.qcow2|conversations\.tar)$/;
 /** A tag as neod makes them (`vm:<uuid>`, `backup:<id>`, `item:<…>`, `part:disk`, `disk:vda`): no space, comma or control character. */
 const TAG = /^[A-Za-z0-9][A-Za-z0-9:._@+=-]{0,199}$/;
 /** What `inspect` is given of a restored disk: enough for a qcow2 header with its extensions. */

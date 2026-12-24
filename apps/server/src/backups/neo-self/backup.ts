@@ -1,12 +1,4 @@
-import {
-	chmod,
-	copyFile,
-	mkdir,
-	readdir,
-	rm,
-	stat,
-	type statfs,
-} from "node:fs/promises";
+import { chmod, copyFile, mkdir, readdir, rm, stat } from "node:fs/promises";
 import { basename, join } from "node:path";
 import {
 	BackupItemId,
@@ -31,7 +23,13 @@ import {
 	resticFailure,
 	resticRun,
 } from "../docker/restic.js";
-import { copyConversations } from "./conversations-copy.js";
+import {
+	APART_TAG,
+	backUpConversations,
+	cleanUpConversations,
+	holdsConversations,
+	SOME_TAG,
+} from "./conversations-stream.js";
 import {
 	type Conversations,
 	MEMORY_MOUNT,
@@ -82,10 +80,10 @@ const PERCENT = /"percent_done":\s*([0-9.]+)/;
 
 /** The note of a run without Memory's conversations: the run does not count as complete. */
 export const NO_CONVERSATIONS =
-	"The conversations of Memory are not in this backup: neod could not read them (the NAS share is not there or refuses it, neod's disk has no room for the copy, or a restore is still being finished). Earlier backups keep them.";
+	"The conversations of Memory are not in this backup: neod could not read them (the NAS share is not there or refuses it, or a restore is still being finished), or the repository did not take them. The newest backup that has them is kept.";
 /** The same for a run that has a part of them. */
 export const SOME_CONVERSATIONS =
-	"Not all conversations of Memory are in this backup: neod could not read some of them, or some are elsewhere while a move or a restore is unfinished. Earlier backups keep them.";
+	"Not all conversations of Memory are in this backup: neod could not read some of them, or some are elsewhere while a move or a restore is unfinished. The newest backup that has all of them is kept.";
 
 /** `total_bytes_processed` of restic's backup summary: the size of what the snapshot covers. */
 function parseProcessed(lines: string[]): number | null {
@@ -118,11 +116,7 @@ export const setupOf = (
 });
 
 /** Backs up neo: one snapshot tagged `item:neo`, then the item's retention over its series. */
-export function createNeoBackupJob(
-	getDeps: () => BackupJobDeps,
-	/** How much room neod's disk has (tests). */
-	room: { free?: typeof statfs } = {},
-) {
+export function createNeoBackupJob(getDeps: () => BackupJobDeps) {
 	return defineJob({
 		kind: "neo.backup",
 		params: NeoBackupParams,
@@ -150,29 +144,12 @@ export function createNeoBackupJob(
 				}
 				let missing = p.conversationsMissing === true;
 				let partial = p.conversationsPartial === true;
-				const share = byId.get(MEMORY_MOUNT);
-				// on a NAS (it has a mark): neod reads them itself and the container gets the copy
-				if (share !== undefined && p.conversationsMark !== undefined) {
-					ctx.progress(null, "Copy the conversations of Memory");
-					const copy = join(p.staged, MEMORY_MOUNT);
-					const outcome = (await exists(p.conversationsMark))
-						? await copyConversations(share, copy, {
-								signal: ctx.signal,
-								free: room.free,
-							})
-						: "none";
-					// a share that went while it was read may have left an empty folder behind
-					if (
-						(outcome === "all" || outcome === "some") &&
-						(await exists(p.conversationsMark))
-					) {
-						byId.set(MEMORY_MOUNT, copy);
-						partial ||= outcome === "some";
-					} else {
-						byId.delete(MEMORY_MOUNT);
-						missing = true;
-					}
-				}
+				// on a NAS (it has a mark): neod reads them itself, and they go into the repository on their own
+				const share =
+					p.conversationsMark === undefined
+						? undefined
+						: byId.get(MEMORY_MOUNT);
+				if (share !== undefined) byId.delete(MEMORY_MOUNT);
 				const mounts = SELF_MOUNTS.filter((m) => byId.has(m.id)).map((m) => ({
 					target: m.target,
 					source: byId.get(m.id) as string,
@@ -187,6 +164,21 @@ export function createNeoBackupJob(
 				ctx.step(0, "done");
 
 				ctx.step(1, "running");
+				let apart = false;
+				if (share !== undefined && p.conversationsMark !== undefined) {
+					ctx.progress(null, "Back up the conversations of Memory");
+					const outcome = await backUpConversations({
+						setup: { ...setup, docker: ctx.host.docker },
+						from: share,
+						mark: p.conversationsMark,
+						runId: p.runId,
+						signal: ctx.signal,
+						log: (line) => ctx.log(line),
+					});
+					apart = outcome !== "none";
+					missing ||= outcome === "none";
+					partial ||= outcome === "some";
+				}
 				ctx.progress(0, "Back up");
 				const out = await resticRun(
 					setup,
@@ -200,6 +192,8 @@ export function createNeoBackupJob(
 						itemTag(p.itemId),
 						"--tag",
 						runTag(p.runId),
+						...(apart ? ["--tag", APART_TAG] : []),
+						...(partial && !missing ? ["--tag", SOME_TAG] : []),
 						// a share or drive mounted inside a folder is not part of it
 						"--one-file-system",
 						...mounts.map((m) => m.target),
@@ -236,25 +230,27 @@ export function createNeoBackupJob(
 				let note = lacking;
 				if (lacking) ctx.log(lacking);
 				try {
-					// nothing is forgotten by a run that lacks them: an older one may be the last that has them
-					if (!lacking)
-						await cleanUpItemSnapshots({
-							setup,
-							db: deps.stack.db,
-							itemId: p.itemId,
-							runId: p.runId,
-							snapshotId: summary.snapshotId,
-							trigger: p.trigger,
-							good: true,
-							retention: p.retention,
-							zone: p.zone,
-							now: deps.stack.clock(),
-							signal: ctx.signal,
-						});
+					await cleanUpItemSnapshots({
+						setup,
+						db: deps.stack.db,
+						itemId: p.itemId,
+						runId: p.runId,
+						snapshotId: summary.snapshotId,
+						trigger: p.trigger,
+						good: true,
+						retention: p.retention,
+						zone: p.zone,
+						now: deps.stack.clock(),
+						signal: ctx.signal,
+						// a run that lacks them: the newest one that has them stays, however old it gets
+						...(lacking ? { keepNewest: holdsConversations } : {}),
+					});
+					await cleanUpConversations(setup, itemTag(p.itemId), ctx.signal);
 				} catch (error) {
 					// the backup itself succeeded: an old snapshot that stays is reported, not a failed backup
-					note = `retention did not finish: ${error instanceof Error ? error.message : String(error)}`;
-					ctx.log(note);
+					const unfinished = `retention did not finish: ${error instanceof Error ? error.message : String(error)}`;
+					ctx.log(unfinished);
+					note = lacking ? `${lacking} ${unfinished}` : unfinished;
 				}
 				ctx.step(2, "done");
 				return {
