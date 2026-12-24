@@ -6,7 +6,7 @@ import {
 	type VolumePlace,
 } from "@neo/shared";
 import { useQueryClient } from "@tanstack/react-query";
-import { type MouseEvent, useEffect, useState } from "react";
+import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/icons";
 import { Badge } from "@/components/ui/badge";
 import { Banner } from "@/components/ui/banner";
@@ -71,6 +71,14 @@ export function VolumeView({
 	/** The file whose download waits for the list of who uses the volume. */
 	const [checking, setChecking] = useState<string | null>(null);
 	const working = checking ?? busy;
+	/** Who has left the volume while the list was read does not get the file on another page. */
+	const here = useRef(true);
+	useEffect(() => {
+		here.current = true;
+		return () => {
+			here.current = false;
+		};
+	}, []);
 
 	const readPlaces = () =>
 		void queryClient.invalidateQueries({ queryKey: volumePlacesKey });
@@ -101,6 +109,7 @@ export function VolumeView({
 		// the question goes by who writes now, not by the list the page was opened with
 		setChecking(file);
 		const read = await currentVolumePlaces(queryClient);
+		if (!here.current) return;
 		setChecking(null);
 		const known =
 			read ?? queryClient.getQueryData<VolumePlace[]>(volumePlacesKey);
@@ -222,7 +231,8 @@ export function VolumeView({
 													type="button"
 													className="fg-open fb-name"
 													title={entry.name}
-													disabled={fetching}
+													// not `disabled`: that would take the keyboard focus from it
+													aria-disabled={fetching || undefined}
 													aria-busy={fetching || undefined}
 												>
 													{entry.name}

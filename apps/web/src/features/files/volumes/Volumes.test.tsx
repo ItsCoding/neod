@@ -816,7 +816,9 @@ describe("a download where the list cannot be read", () => {
 		vi.setSystemTime(Date.now() + 10_000);
 
 		fireEvent.click(button);
-		await waitFor(() => expect(button.disabled).toBe(true));
+		await waitFor(() =>
+			expect(button.getAttribute("aria-disabled")).toBe("true"),
+		);
 		expect(button.getAttribute("aria-busy")).toBe("true");
 		fireEvent.click(button);
 		fireEvent.click(row);
@@ -827,7 +829,54 @@ describe("a download where the list cannot be read", () => {
 		expect((await question()).textContent).toContain(UNKNOWN);
 		expect(api.places).toHaveBeenCalledTimes(reads + 1);
 		expect(api.prepare).not.toHaveBeenCalled();
-		expect(button.disabled).toBe(false);
+		expect(button.getAttribute("aria-disabled")).toBeNull();
+	});
+
+	it("downloads nothing once the volume was left while the list was read", async () => {
+		const { frame, me } = await open(
+			volumeHref("stack:immich", "immich_model-cache"),
+		);
+		const file = await rowOf(frame, "PG_VERSION");
+		let answer: (places: VolumePlace[]) => void = () => {};
+		const reads = api.places.mock.calls.length;
+		api.places.mockReturnValue(
+			new Promise((resolve) => {
+				answer = resolve;
+			}),
+		);
+		later(10_000);
+		await me.click(file);
+		await waitFor(() => expect(api.places).toHaveBeenCalledTimes(reads + 1));
+		await me.click(
+			within(frame).getByRole("button", { name: "Back to your files" }),
+		);
+		await waitFor(() => expect(file.isConnected).toBe(false));
+		await act(async () => answer(PLACES));
+		await act(() => new Promise((done) => setTimeout(done, 50)));
+		expect(api.prepare).not.toHaveBeenCalled();
+		expect(clicked).toEqual([]);
+	});
+
+	it("goes by a read of its own, not by one that began before the click", async () => {
+		const { frame, me } = await open(
+			volumeHref("stack:immich", "immich_model-cache"),
+		);
+		await rowOf(frame, "PG_VERSION");
+		let answerOld: (places: VolumePlace[]) => void = () => {};
+		const reads = api.places.mock.calls.length;
+		api.places.mockReturnValueOnce(
+			new Promise((resolve) => {
+				answerOld = resolve;
+			}),
+		);
+		await me.click(within(frame).getByRole("button", { name: "Refresh" }));
+		await waitFor(() => expect(api.places).toHaveBeenCalledTimes(reads + 1));
+		api.places.mockResolvedValue(withWriter);
+		await me.click(await rowOf(frame, "PG_VERSION"));
+		answerOld(PLACES);
+		expect((await question()).textContent).toContain("model_db is running");
+		expect(api.places).toHaveBeenCalledTimes(reads + 2);
+		expect(api.prepare).not.toHaveBeenCalled();
 	});
 });
 

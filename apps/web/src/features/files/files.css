@@ -1312,7 +1312,7 @@ a.fb-place-row:focus-visible {
 	white-space: nowrap;
 	cursor: pointer;
 }
-.fg-open:disabled {
+.fg-open[aria-disabled="true"] {
 	cursor: progress;
 }
 /* a row without actions (a folder) is as high as the others */

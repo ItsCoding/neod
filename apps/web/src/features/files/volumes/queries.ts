@@ -38,12 +38,15 @@ export const readOldVolumePlaces = (client: QueryClient) =>
 /**
  * The list as it is now, a few seconds old at most. Undefined where it cannot be read or does not come in time: nobody then
  * knows who writes, which is not the same as nobody writing.
+ * A read that began before is given up: it may tell of a time before the click.
  */
 export const currentVolumePlaces = (
 	client: QueryClient,
 ): Promise<VolumePlace[] | undefined> =>
 	Promise.race([
-		read(client, DECIDING_MS),
+		client
+			.cancelQueries({ queryKey: volumePlacesKey, exact: true })
+			.then(() => read(client, DECIDING_MS)),
 		new Promise<undefined>((late) => setTimeout(late, DECIDING_WAIT_MS)),
 	]).catch(() => undefined);
 
