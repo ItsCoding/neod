@@ -153,9 +153,10 @@ answers: by distance for meaning, and for words by BM25 computed again with the 
 scores as they are (Zvec, which tells no counts). `byRank` joins by places instead, to compare. Only some files are open at
 once (`PER_PROJECT.maxOpen`, `ZVEC.maxOpen`).
 
-The three SQLite engines with FTS5 leave very common words out of a word search (`WORDS` in `engines/settings.mjs`, the
-rule in `lib/words.mjs`). The way `plain` searches every word; it is measured beside the default, and `compare-words` says
-how much of what one common index finds with `plain` each engine and way finds (`results/words-agreement.json`).
+In the three SQLite engines with FTS5, very common words do not choose the pieces of a word search, they only count in
+their order (`WORDS` in `engines/settings.mjs`, the rule in `lib/words.mjs`). With the way `plain` every word chooses; it
+is measured beside the default, and `compare-words` says how much of what one common index finds with `plain` each engine
+and way finds (`results/words-agreement.json`).
 
 The index is built anew in `engines/<name>/` of the data folder. `results/exact.json` holds the exact neighbours all engines
 are compared with, `results/engine-<name>.partial.json` what was measured before a run died. A stored result is only used again
