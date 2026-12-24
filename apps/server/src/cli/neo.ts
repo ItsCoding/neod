@@ -19,7 +19,7 @@ import {
 	PersonEmail,
 } from "@neo/shared";
 import Database from "better-sqlite3";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { PRESET, writePolicy } from "../access/policy.js";
 import { storedClient } from "../app-login/clients.js";
 import { keepGone } from "../app-login/gone.js";
@@ -590,6 +590,23 @@ function setOwnerDetails(
 			.get();
 		if (!person) {
 			io.err("There is no owner yet; finish the first-run setup first.");
+			return EXIT.failed;
+		}
+		// one e-mail names one person, here and at a public address
+		const theirs =
+			!none &&
+			db
+				.select({ id: appPerson.id })
+				.from(appPerson)
+				.where(
+					and(
+						ne(appPerson.id, person.id),
+						sql`${appPerson.email} = ${input.email} COLLATE NOCASE`,
+					),
+				)
+				.get() !== undefined;
+		if (theirs) {
+			io.err("A guest has this e-mail address, or had it: use another one.");
 			return EXIT.failed;
 		}
 		db.update(appPerson)

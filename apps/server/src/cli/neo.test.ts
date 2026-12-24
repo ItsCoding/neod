@@ -1530,6 +1530,25 @@ describe("neod app-login guest", () => {
 	const LINK =
 		/https:\/\/login\.[a-z.]*example\.net\/invite#([A-Za-z0-9_-]{43})/g;
 
+	test("does not take a guest's e-mail for the owner, also a removed guest's", async () => {
+		const f = await guests();
+		await f.add();
+		const take = () =>
+			f.run("app-login", "owner", "--email", "Robin@example.com");
+		for (const step of ["list", "remove"]) {
+			if (step === "remove") await f.guest("remove", "robin");
+			f.err.length = 0;
+			expect(await take(), step).toBe(EXIT.failed);
+			expect(f.err.join("\n"), step).toContain("A guest has this e-mail");
+		}
+		const owner = f.db
+			.select()
+			.from(appPerson)
+			.where(eq(appPerson.kind, "owner"))
+			.get();
+		expect(owner?.email).toBe("sam@example.com");
+	});
+
 	test("adds a guest and prints the link once", async () => {
 		const f = await guests();
 		const out = await f.add();
