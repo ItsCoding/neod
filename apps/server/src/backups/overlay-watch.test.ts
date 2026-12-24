@@ -73,6 +73,34 @@ describe("watchOverlay", () => {
 		w.handle.stop();
 	});
 
+	test("the room is looked at also while the layers' size cannot be read", async () => {
+		const state = { free: 3 * GIB, overlay: GIB as number | Error };
+		const low: { free: number; overlay: number }[] = [];
+		const logged: string[] = [];
+		watchOverlay({
+			freeBytes: async () => state.free,
+			overlayBytes: async () => {
+				if (state.overlay instanceof Error) throw state.overlay;
+				return state.overlay;
+			},
+			floorBytes: GIB,
+			everyMs: 15_000,
+			onLow: (s) => low.push(s),
+			log: (line) => logged.push(line),
+		});
+		await vi.advanceTimersByTimeAsync(15_000);
+		state.overlay = new Error("no domblkinfo");
+		await vi.advanceTimersByTimeAsync(15_000);
+		expect(low).toEqual([]);
+		// half a GiB went since the last read: it may all be in the layers, and merging it needs it too
+		state.free = 2.5 * GIB - 1;
+		await vi.advanceTimersByTimeAsync(15_000);
+		expect(low).toEqual([{ free: 2.5 * GIB - 1, overlay: 1.5 * GIB + 1 }]);
+		expect(logged).toEqual([
+			"the room in the VM pool could not be looked at: no domblkinfo",
+		]);
+	});
+
 	test("stop clears the timer, and nothing is said after it", async () => {
 		const state = { free: 0, overlay: 0 };
 		const w = watch(state);
