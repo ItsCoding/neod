@@ -316,6 +316,26 @@ describe("what another process writes counts at the next request", () => {
 });
 
 describe("a login grant", () => {
+	test("of the owner's sign-in is nobody's when it names a guest", () => {
+		const grants = start();
+		const grant = issued(grants);
+		expect(reason(check(grants, grant))).toBe("ok");
+		db.insert(appPerson)
+			.values({
+				id: "0123456789abcdef0123456789abcdef",
+				kind: "guest",
+				shortName: "kim",
+				state: "active",
+				createdAt: now,
+				updatedAt: now,
+			})
+			.run();
+		db.update(appGrant)
+			.set({ personId: "0123456789abcdef0123456789abcdef" })
+			.run();
+		expect(reason(check(grants, grant))).toBe("unknown-grant");
+	});
+
 	test("is of the person the caller names, never filled in with another", () => {
 		const grants = start();
 		db.insert(appPerson)

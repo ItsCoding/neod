@@ -375,6 +375,29 @@ describe("the way into an app", () => {
 		expect(grantsOf(w, id)).toHaveLength(2);
 	});
 
+	test("an app taken while the sign-in is on its way there gives no sign-in", async () => {
+		const w = await world();
+		const { id, browser, authenticator } = await returning(w, ["immich"]);
+		const asked = await browser.go(appUrl());
+		const signedIn = await passkeySignIn(
+			browser,
+			authenticator,
+			pendingOf(asked),
+		);
+		// up to the callback at the app, not into it
+		let url = at(JSON.parse(signedIn.body).next);
+		while (!url.includes("/.well-known/neo-login/")) {
+			const answer = await browser.request(url);
+			url = new URL(String(answer.headers.location), url).href;
+		}
+		w.take({ id }, "immich");
+		const done = await browser.request(url, { site: "same-site" });
+		expect(done.status).toBe(403);
+		expect(done.body).toContain("You can’t open Immich");
+		expect(done.headers.location).toBeUndefined();
+		expect(grantsOf(w, id)).toEqual([]);
+	});
+
 	test("an app that is not theirs says so, and offers the owner's way", async () => {
 		const w = await world();
 		const { id, browser } = await joined(w);

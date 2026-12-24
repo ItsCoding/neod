@@ -1824,6 +1824,13 @@ describe("publishing: direct port and LAN access", { timeout: 30_000 }, () => {
 		await editName("blog", { enabled: true });
 		await waitFor(() => stackRoutes().length === 1, "the route again");
 		expect(stackRoutes()).toMatchObject([{ auth: "neo" }]);
+		// after the owner's password step it is switched on, and the guest has it
+		const route = stackRoutes()[0] as GatewayRoute;
+		const slot = (route.owner.kind === "stack" && route.owner.slot) || "";
+		await publishing.setAuth(id, slot, "login", { widen: true });
+		expect(stored()?.auth).toBe("login");
+		expect(stackRoutes()).toMatchObject([{ auth: "login" }]);
+		expect(mayOpen(h.db, "guest", route.owner)).toBe(true);
 	});
 
 	test("a name that leads elsewhere is taken from its guests, a renamed one is not", async () => {

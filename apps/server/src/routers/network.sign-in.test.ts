@@ -19,7 +19,7 @@ import {
 	startFakeCloudflare,
 } from "../../../../tests/fakes/fake-cloudflare.js";
 import { clientOf } from "../app-login/clients.js";
-import { giveAccess } from "../app-login/guest-access.js";
+import { giveAccess, mayOpen } from "../app-login/guest-access.js";
 import type { Context } from "../context.js";
 import { runMigrations } from "../db/migrate.js";
 import { openDb } from "../db/open.js";
@@ -460,6 +460,37 @@ describe("the Assistant switches a sign-in on", () => {
 		);
 		expect(authOf(id)).toBe("neo");
 		expect(confirmed).toBe(true);
+	});
+
+	test("the owner switches a desktop-only stack address that guests were given, with widen and the password", async () => {
+		const id = await addressOf("stack");
+		await api().set({ id, auth: "neo" });
+		db.insert(appPerson)
+			.values({
+				id: "guest",
+				kind: "guest",
+				shortName: "robin",
+				email: "robin@example.com",
+				displayName: "Robin",
+				state: "active",
+				createdAt: 1,
+				updatedAt: 1,
+			})
+			.run();
+		const route = gateway.routes().find((r) => r.id === id) as GatewayRoute;
+		giveAccess(db, T0, "guest", route, {});
+		await expect(api().set({ id, auth: "login" })).rejects.toThrow(
+			/the guests you gave this address get in/,
+		);
+		confirmed = true;
+		stackCalls.length = 0;
+		await api().set({ id, auth: "login", widen: true });
+		expect(authOf(id)).toBe("login");
+		expect(confirmed).toBe(false);
+		expect(stackCalls).toMatchObject([
+			["paperless", "", "login", { widen: true }],
+		]);
+		expect(mayOpen(db, "guest", route.owner)).toBe(true);
 	});
 
 	test("not beside a public name for anyone: that is the owner's password", async () => {

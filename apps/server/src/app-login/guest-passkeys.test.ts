@@ -173,6 +173,27 @@ describe("a guest's passkeys", () => {
 		expect(rows(w)).toEqual([]);
 	});
 
+	test("a guest switched off while the passkey is made gets none, also with the link still there", async () => {
+		const w = world();
+		const robin = w.invite();
+		const options = await w.passkeys.registrationOptions(robin.id);
+		// the state alone, so that the link is not what refuses
+		w.db
+			.update(appPerson)
+			.set({ state: "off" })
+			.where(eq(appPerson.id, robin.id))
+			.run();
+		await expect(
+			w.passkeys.register(
+				robin.inviteId,
+				"Phone",
+				options.challenge,
+				createSoftAuthenticator().register(options, { origin: ORIGIN }),
+			),
+		).rejects.toMatchObject({ code: "FORBIDDEN" });
+		expect(rows(w)).toEqual([]);
+	});
+
 	test("the user handle is not the id apps see", async () => {
 		const w = world();
 		const robin = w.invite();
