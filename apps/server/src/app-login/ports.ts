@@ -16,6 +16,12 @@ const UNSEEN: DirectPorts = { seen: false };
 /** The risk keys of a file whose containers can be reached on addresses neod does not publish. */
 const OWN_NETWORK = /^network_(driver|mode_host)(\||$)/;
 
+/**
+ * How a deploy ends that may have started containers and left no override text: a revision gets its text when its deploy
+ * succeeds or is handed over. One that waits for an approval stopped before it started anything.
+ */
+const UNFINISHED = new Set(["failed", "cancelled", "interrupted"]);
+
 /** The host ports the deployed override file publishes; null: the file cannot be read. */
 function publishedBy(override: string): number[] | null {
 	let document: unknown;
@@ -42,7 +48,7 @@ function publishedBy(override: string): number[] | null {
 
 /**
  * A planned direct port counts as open, and so does one that only a deploy will close. A revision newer than the deployed
- * one counts too: a deploy that failed late can have left its containers running.
+ * one counts too: a deploy that failed late can have left its containers running, with ports neod may have no file of.
  */
 export function directPorts(db: Db, owner: RouteOwner): DirectPorts {
 	if (owner.kind === "panel" || owner.kind === "vscode")
@@ -59,14 +65,19 @@ export function directPorts(db: Db, owner: RouteOwner): DirectPorts {
 			rev: stackRevision.rev,
 			text: stackRevision.overrideText,
 			risks: stackRevision.risks,
+			result: stackRevision.result,
 		})
 		.from(stackRevision)
 		.where(eq(stackRevision.stackId, row.id))
 		.all();
 	let doubt =
 		deployed !== null && !revisions.find((r) => r.rev === deployed)?.text;
-	for (const { rev, text, risks } of revisions) {
-		if (!text || (deployed !== null && rev < deployed)) continue;
+	for (const { rev, text, risks, result } of revisions) {
+		if (deployed !== null && rev < deployed) continue;
+		if (!text) {
+			if (UNFINISHED.has(result)) doubt = true;
+			continue;
+		}
 		const published = publishedBy(text);
 		if (!published || risks?.some((key) => OWN_NETWORK.test(key))) doubt = true;
 		for (const port of published ?? []) ports.add(port);
