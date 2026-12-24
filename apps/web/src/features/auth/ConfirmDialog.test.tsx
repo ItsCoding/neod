@@ -583,6 +583,21 @@ describe("confirm dialog: what it confirms and where the focus is", () => {
 		await waitFor(() => expect(document.activeElement).toBe(button));
 	});
 
+	it("shows no password field until the status has said what confirms here", async () => {
+		let answer!: (value: unknown) => void;
+		api.auth.status.query.mockReturnValue(
+			new Promise((resolve) => {
+				answer = resolve;
+			}),
+		);
+		const user = renderWith(["x"]);
+		await user.click(screen.getByRole("button", { name: "Ask with summary" }));
+		expect(screen.queryByLabelText("Password")).toBeNull();
+		answer(statusOf(undefined));
+		const password = await screen.findByLabelText("Password");
+		expect(document.activeElement).toBe(password);
+	});
+
 	it("with a passkey and a password the password field keeps the focus", async () => {
 		api.auth.status.query.mockResolvedValue(statusOf({}));
 		const user = renderWith(["x"]);
