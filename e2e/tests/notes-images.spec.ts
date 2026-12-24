@@ -224,28 +224,75 @@ test.describe("Pictures in a note", () => {
 		await selectAllText(page);
 		await page.keyboard.press("ControlOrMeta+C");
 
-		await page.goto("/terminal/new");
-		await page.getByLabel("Session name").fill("paste");
-		await page.getByRole("button", { name: "Create session" }).click();
+		// by the dock, without a reload, as a person goes there: what was copied is still remembered
+		await page
+			.getByRole("toolbar", { name: "Dock" })
+			.getByRole("button", { name: "Terminal" })
+			.click();
+		await page
+			.getByRole("link", { name: /New session/ })
+			.first()
+			.click();
+		const dialog = page.getByRole("dialog", { name: "New terminal session" });
+		await dialog.getByLabel("Session name").fill("paste");
+		await dialog.getByRole("button", { name: "Create session" }).click();
 		await expect(page).toHaveURL(/\/terminal\/[a-z0-9]{10}$/);
 		await expect(page.locator(".trm-status")).toContainText("Controller");
-		await page.locator(".xterm-screen").click();
-		// `cat` shows what arrives without running any of it; with no echo and no line buffering it appears once, as it is
-		await page.keyboard.type("stty -echo -icanon; clear; cat");
-		await page.keyboard.press("Enter");
-		// Shift+Insert brings the formatted text; Chrome's Ctrl+Shift+V pastes the plain text only (docs/notes.md)
-		await page.keyboard.press("Shift+Insert");
-
-		await expect(page.getByText(/^Pasted as /)).toHaveCount(2);
 		const rows = page.locator(".xterm-rows > div");
 		// long paths wrap anywhere, so the rows are read as one string
 		const screen = async () =>
 			(await rows.allTextContents()).map((row) => row.trimEnd()).join("");
+		// `cat` shows what arrives without running any of it; with no echo and no line buffering it appears once, as it is
+		const listen = async () => {
+			await page.locator(".xterm-screen").click();
+			await page.keyboard.press("Control+C");
+			await page.keyboard.type("stty -echo -icanon; clear; cat");
+			await page.keyboard.press("Enter");
+			await expect.poll(screen).not.toContain("stty");
+		};
 		const path = "\\/\\S+?\\/paste-\\d+-[0-9a-f]+\\.png";
-		await expect
-			.poll(screen)
-			.toMatch(new RegExp(`Look at these${path}and then${path}That is all`));
+		const pasted = new RegExp(
+			`Look at these${path}and then${path}That is all`,
+		);
+		const done = page.getByText("2 pictures pasted as paths");
+		const hint = page.getByText(
+			"To paste the pictures too, press Shift+Insert.",
+		);
+
+		// Ctrl+Shift+V gives the page the plain text only
+		await listen();
+		await page.keyboard.press("Control+Shift+V");
+		await expect(done).toBeVisible();
+		await expect.poll(screen).toMatch(pasted);
 		expect(await screen()).not.toContain("[Image:");
+		await expect(hint).toHaveCount(0);
+
+		// after a reload, as in another tab, nothing is remembered: the text is pasted, and a word says what to press
+		await page.reload();
+		await expect(page.locator(".trm-status")).toContainText("Controller");
+		await listen();
+		await page.keyboard.press("Control+Shift+V");
+		await expect(hint).toBeVisible();
+		await expect.poll(screen).toContain("[Image: boat.png]");
+
+		await listen();
+		await page.keyboard.press("Shift+Insert");
+		await expect(done).toBeVisible();
+		await expect.poll(screen).toMatch(pasted);
+
+		// a single file's message holds its whole path, which wraps inside it
+		const chooser = page.waitForEvent("filechooser");
+		await page.getByRole("button", { name: /Attach/ }).click();
+		await (await chooser).setFiles({
+			name: "note.txt",
+			mimeType: "text/plain",
+			buffer: Buffer.from("x"),
+		});
+		const long = page.locator(".toast .tx", { hasText: /^Pasted as / });
+		await expect(long).toBeVisible();
+		expect(
+			await long.evaluate((box) => box.scrollWidth - box.clientWidth),
+		).toBeLessThanOrEqual(0);
 	});
 
 	test("the picture's entries by right click: copy, download with its name, open large", async ({
