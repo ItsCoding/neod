@@ -11,6 +11,7 @@ import { messageOf } from "@/features/docker/useStacks";
 import { formatShortDate, formatTime } from "@/lib/format";
 import { useHostInfo } from "@/lib/host";
 import { trpcClient } from "@/lib/trpc";
+import { useKeepMounted } from "@/lib/window";
 
 const DEFAULTS: SleepSettings = {
 	idleMinutes: 30,
@@ -76,6 +77,7 @@ export function SleepCard({ name }: { name: string }) {
 		readyTimeout: string;
 		ignorePaths: string;
 	} | null>(null);
+	useKeepMounted(text !== null);
 
 	if (query.isError)
 		return (
