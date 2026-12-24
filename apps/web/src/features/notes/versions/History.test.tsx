@@ -348,6 +348,18 @@ describe("keeping and restoring", () => {
 		);
 	});
 
+	it("offers no Undo when there was nothing on the page to keep", async () => {
+		const u = user();
+		mount();
+		await openOld();
+		vi.spyOn(api.versions, "restore").mockResolvedValue({ keptId: null });
+		await u.click(screen.getByRole("button", { name: "Restore" }));
+		const dialog = await screen.findByRole("dialog");
+		await u.click(within(dialog).getByRole("button", { name: "Restore" }));
+		await screen.findByText(/^Restored the version of today, /);
+		expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+	});
+
 	it("restores after a question, and undoes it from the message", async () => {
 		const u = user();
 		mount();

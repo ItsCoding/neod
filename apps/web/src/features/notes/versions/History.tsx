@@ -381,9 +381,19 @@ function VersionBar({
 	const reread = () =>
 		queryClient.invalidateQueries({ queryKey: versionKeys.all });
 
+	const undo = (id: string) => ({
+		label: "Undo",
+		onClick: () =>
+			void api.versions
+				.restore({ id })
+				.then(() => toast("Restore undone", { kind: "success" }))
+				.catch((error) => toast.error("Could not undo the restore", error))
+				.finally(() => void reread()),
+	});
+
 	// The message and its Undo outlive this view: they use nothing of it.
 	const restore = async () => {
-		let keptId: string;
+		let keptId: string | null;
 		try {
 			({ keptId } = await api.versions.restore({ id: info.id }));
 		} finally {
@@ -394,15 +404,8 @@ function VersionBar({
 		toast(`Restored the version of ${versionWhenInText(info.at, now)}`, {
 			kind: "success",
 			duration: 15_000,
-			action: {
-				label: "Undo",
-				onClick: () =>
-					void api.versions
-						.restore({ id: keptId })
-						.then(() => toast("Restore undone", { kind: "success" }))
-						.catch((error) => toast.error("Could not undo the restore", error))
-						.finally(() => void reread()),
-			},
+			// Nothing was on the page: there is nothing kept to go back to.
+			...(keptId !== null && { action: undo(keptId) }),
 		});
 	};
 
